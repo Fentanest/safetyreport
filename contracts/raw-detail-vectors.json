@@ -111,6 +111,47 @@
       "canonical": "{\"result\":{}}",
       "sha256": "1c9d64ce7719748bf26cd81580ea58245e2a130baf32cd5fc92e08602626c26c",
       "size": 13
+    },
+    {
+      "name": "native_source_reporter_and_tokens_removed_recursively",
+      "input": {
+        "source_api": "safepeople-app-v1",
+        "result": {
+          "C_NO": "SYN1",
+          "C_ID": "reporter-secret",
+          "C_BIRTH": "birth-secret",
+          "answers": [
+            {
+              "C_MANAGE_MAN_PHONE": "synthetic-staff-contact",
+              "C_MANAGE_ORG": "0012345"
+            }
+          ]
+        },
+        "native": {
+          "detail": {
+            "singoList": {
+              "cNo": "SYN1",
+              "cId": "reporter-secret",
+              "cPhone2": "phone-secret",
+              "tokens": "file-secret",
+              "business": "keep"
+            },
+            "answerList": [
+              {
+                "cManageFileTokens": "attachment-secret",
+                "cManageContentsSub": "합성 답변"
+              }
+            ],
+            "accessToken": "auth-secret"
+          }
+        },
+        "compatibility": {
+          "date_precision": "minute"
+        }
+      },
+      "canonical": "{\"source_api\":\"safepeople-app-v1\",\"result\":{\"C_NO\":\"SYN1\",\"answers\":[{\"C_MANAGE_MAN_PHONE\":\"synthetic-staff-contact\",\"C_MANAGE_ORG\":\"0012345\"}]},\"native\":{\"detail\":{\"singoList\":{\"cNo\":\"SYN1\",\"business\":\"keep\"},\"answerList\":[{\"cManageContentsSub\":\"합성 답변\"}]}},\"compatibility\":{\"date_precision\":\"minute\"}}",
+      "sha256": "8f7931f4f305e664cfda5257d5e0bc55c87749ad4691a27c1ed11d093a7ba5a8",
+      "size": 310
     }
   ]
 }

@@ -96,6 +96,8 @@ flutter:
   assets:
     - assets/branding/logo_lockup_light.png
     - assets/branding/logo_lockup_dark.png
+    # 스타팅 화면 아이콘(2026-10-24 모바일 일원화 계획 1절).
+    - assets/branding/app_icon.png
     # 공유 동의문은 앱에 넣지 않고 중앙 `policy` 로 받는다(2026-09-27).
     # 기관·지역 registry 런타임 스냅샷(읽기 전용, AgencyRegistry.ensureLoaded).
     # vectors·provenance·data-sources 는 검증용이라 번들에 넣지 않는다.

@@ -5,7 +5,10 @@
 ## 이 앱
 - "나만의 안전신문고" Android 앱. 안전신문고에 **이미 접수한 신고를 조회·관리**한다. 신고 접수 기능은 없다.
 - Flutter(UI, Provider, sqflite) + Kotlin(백그라운드 서비스 3개, MethodChannel `com.fentanest.mysafetyreport/permissions`).
-- 두 실행 모드: **Client**(`AppMode.server`, 사용자가 운영하는 크롤링 서버 `/home/better0101/projects/safetyreport`에 연결) / **Standalone**(안전신문고 API 직접 호출 + 로컬 SQLite). 크롤링(Client)과 동기화(Standalone)는 다른 기능이다.
+- 실행 모드는 **Standalone**(안전신문고 API 직접 호출 + 로컬 SQLite) 하나다. **2026-10-24 모바일 일원화**로 Client 모드(`AppMode.server`,
+  PC 앱 `~/projects/safetyreport`에 연결)는 진입을 막았다. 코드는 남아 있고 기존 Client 사용자는 첫 실행에 Standalone으로 전환한다.
+  PC 앱은 더 배포하지 않는다. 계획: [docs/plans/2026-10-24-mobile-unification-plan.md](docs/plans/2026-10-24-mobile-unification-plan.md).
+- 공식 안전신문고 조회: 목록은 포털 API(`www`), 상세는 공식 앱용 API(`m.safetyreport.go.kr`) 우선 — [official-app-read-api.md](docs/architecture/official-app-read-api.md).
 
 ## 반드시 지킬 것
 [PROJECT_RULES.md](PROJECT_RULES.md) — 제품 불변조건, 권한, 기능 보존, 정본 우선순위, 완료 기준.
@@ -16,6 +19,7 @@
 | 구조·화면·흐름 | [docs/architecture/overview.md](docs/architecture/overview.md) |
 | Kotlin·권한·FGS·알림·빌드/서명 | [docs/architecture/android-runtime.md](docs/architecture/android-runtime.md) |
 | 서버 계약·SQLite·인증·집계 함정 | [docs/architecture/data-contracts.md](docs/architecture/data-contracts.md) |
+| 공식 앱용 API·요청 식별정보 | [official-app-read-api.md](docs/architecture/official-app-read-api.md) · [official-app-request-identity-and-session.md](docs/architecture/official-app-request-identity-and-session.md) |
 | 로컬 셀프호스트 운영 접속 설정(`.env.supabase.local`) | [docs/architecture/community-account.md](docs/architecture/community-account.md) |
 | 원래 CLAUDE.md 원문과 이관 대응표 | [docs/architecture/README.md](docs/architecture/README.md) |
 | UI 리뉴얼 설계 정본 | [docs/design/ui-renewal-spec.md](docs/design/ui-renewal-spec.md) |

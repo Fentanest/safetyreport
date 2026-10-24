@@ -20,7 +20,7 @@ class DbOptimizeState {
   static const metaKey = 'detail_raw_optimize';
 
   /// 최적화 때문에 크롤 시작을 뒤로 미뤘을 때 크롤 창 로그에 남기는 한 줄(명세 3-3 고정 문구, 서버와 같은 문구).
-  static const deferLogLine = 'DB 최적화 중입니다. 최적화가 끝난 뒤 크롤링을 시작합니다.';
+  static const deferLogLine = 'DB 최적화 중입니다. 최적화가 끝난 뒤 동기화를 시작합니다.';
 
   /// 원본 표에 없던 신고를 다시 받아올 때 원본 표 `source` 열 값(명세 3-2, 서버와 같음).
   static const backfillSource = 'backfill';

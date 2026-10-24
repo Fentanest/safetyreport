@@ -3,15 +3,62 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show visibleForTesting, debugPrint;
 import 'package:http/http.dart' as http;
 import 'network_retry_config.dart';
 import 'sync_inventory.dart';
 import 'standalone_auth_service.dart';
+import 'safepeople_api_service.dart';
+import 'safepeople_adapter.dart';
+import 'local_db_service.dart';
+import 'raw_detail.dart';
 
 /// 안전신문고 직접 API 클라이언트 (Authorization: BEARER 토큰 사용)
 /// 토큰 만료 시 자동 재로그인 후 재시도
 class StandaloneApiService {
+  @visibleForTesting
+  static Future<Map<String, dynamic>?> Function(String id)?
+  nativeEvidenceForTest;
+
+  static Future<Map<String, dynamic>?> _nativeEvidence(String id) async {
+    final injected = nativeEvidenceForTest;
+    if (injected != null) return injected(id);
+    final evidence = <String, dynamic>{};
+    try {
+      final raw = await LocalDbService.getDetailRaw(id);
+      if (raw != null) {
+        final bytes = decompressAndVerifyRawDetail(
+          Uint8List.fromList((raw['raw_zlib'] as List).cast<int>()),
+          raw['raw_sha256'] as String,
+        );
+        if (bytes.length == raw['raw_size']) {
+          final parsed = jsonDecode(utf8.decode(bytes));
+          if (parsed is Map<String, dynamic>) evidence.addAll(parsed);
+        }
+      }
+    } catch (_) {}
+    try {
+      final record = await LocalDbService.readReparseBase(id);
+      if (record != null) {
+        evidence['stored_record'] = {
+          for (final k in [
+            'ID',
+            '처리기관코드',
+            '처리기관',
+            '담당자',
+            '답변일',
+            '처리내용',
+            '처리상태',
+            '종결여부',
+          ])
+            k: record[k],
+        };
+      }
+    } catch (_) {}
+    return evidence.isEmpty ? null : evidence;
+  }
+
   @visibleForTesting
   static Future<Map<String, dynamic>> Function(int start, int end)? listForTest;
 
@@ -213,6 +260,9 @@ class StandaloneApiService {
   /// 공개 사진이 인증을 요구할 때도 목록과 같은 세션 갱신·쿠키 규칙을 사용한다.
   static Future<http.Response> fetchOfficialAttachment(Uri uri) async {
     if (!isOfficialUri(uri)) throw ArgumentError('공식 사이트 주소가 아닙니다.');
+    if (uri.host == 'm.safetyreport.go.kr') {
+      return SafepeopleApiService.fetchAttachment(uri);
+    }
     return _getWithRetry(uri);
   }
 
@@ -260,7 +310,7 @@ class StandaloneApiService {
 
   static DateTime _nextRequestAt = DateTime.fromMillisecondsSinceEpoch(0);
   static DateTime _cooldownUntil = DateTime.fromMillisecondsSinceEpoch(0);
-  static Future<void> _pacingTail = Future<void>.value();
+  static Future<void>? _pacingTail;
   static Duration? _interval;
   static int _okStreak = 0;
 
@@ -271,7 +321,7 @@ class StandaloneApiService {
   static void resetPacingForTest() {
     _nextRequestAt = DateTime.fromMillisecondsSinceEpoch(0);
     _cooldownUntil = DateTime.fromMillisecondsSinceEpoch(0);
-    _pacingTail = Future<void>.value();
+    _pacingTail = null;
     _interval = null;
     _okStreak = 0;
   }
@@ -299,7 +349,7 @@ class StandaloneApiService {
     final previous = _pacingTail;
     final released = Completer<void>();
     _pacingTail = released.future;
-    await previous;
+    if (previous != null) await previous;
     try {
       var now = _now();
       var at = _nextRequestAt.isAfter(now) ? _nextRequestAt : now;
@@ -323,6 +373,7 @@ class StandaloneApiService {
       _nextRequestAt = sentAt.add(interval);
     } finally {
       released.complete();
+      if (identical(_pacingTail, released.future)) _pacingTail = null;
     }
   }
 
@@ -602,6 +653,32 @@ class StandaloneApiService {
   fetchReportDetail(String cNo) async {
     final injected = detailForTest;
     if (injected != null) return injected(cNo);
+    try {
+      final native = await SafepeopleApiService.fetchDetail(
+        cNo,
+        previous: () => _nativeEvidence(cNo),
+        stop: abortWait,
+        notice: rateLimitNotice,
+      );
+      if (native != null) {
+        return (
+          result: native['result'] as Map<String, dynamic>,
+          envelope: native,
+        );
+      }
+    } on NativeCompatibilityException catch (e) {
+      // 포털은 앱용으로 얻을 수 없는 자료(기관코드 미확인·진행 중 보완·형식 미확인 등)를 보충할 때만 쓴다.
+      debugPrint('[official_api] native_fallback=${e.code}');
+    } on NativeUnavailable catch (e) {
+      // 앱용 호출 실패(네트워크·서버 오류·로그인 불가)는 포털로 돌리지 않는다(2026-10-25 사용자 결정).
+      // 재시도 뒤에도 실패하면 일시 오류로 동기화를 멈추고, 남은 신고는 다음 동기화가 이어 받는다.
+      debugPrint('[official_api] native_unavailable=$e');
+      throw e.code == 'native_login_unavailable'
+          ? const AuthTemporarilyUnavailableException(
+              '안전신문고 앱 로그인을 하지 못했습니다. 잠시 후 다시 시도해 주세요.',
+            )
+          : const OfficialNetworkException();
+    }
     final uri = Uri.parse('$_base/api/v1/portal/mypage/mysafereport/$cNo');
     final res = await _getWithRetry(uri);
 

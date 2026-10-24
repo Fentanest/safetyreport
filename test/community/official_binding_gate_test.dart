@@ -302,18 +302,11 @@ void main() {
     );
     expect(tester.widget<PopScope>(find.byType(PopScope)).canPop, isFalse);
     expect(find.text('Demo 보기'), findsNothing);
-    expect(
-      tester
-          .widget<IconButton>(
-            find.byWidgetPredicate(
-              (w) => w is IconButton && w.tooltip == '모드 선택으로 돌아가기',
-            ),
-          )
-          .onPressed,
-      isNull,
-    );
+    // 모바일 일원화(2026-10-24): 모드 선택 화면이 없어져 되돌아갈 버튼 자체가 없다.
+    expect(find.byTooltip('모드 선택으로 돌아가기'), findsNothing);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
-    expect(find.text('안전신문고 로그인'), findsOneWidget);
+    expect(find.widgetWithText(TextField, '아이디'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, '로그인'), findsOneWidget);
   });
 }

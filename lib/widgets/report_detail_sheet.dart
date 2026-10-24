@@ -28,6 +28,7 @@ import '../screens/raw_detail_view_screen.dart';
 import '../services/client_media_access.dart';
 import '../services/client_compatibility.dart';
 import '../services/local_db_service.dart';
+import '../services/safepeople_api_service.dart';
 import '../theme/sr_tokens.dart';
 import '../utils/format.dart';
 import 'sr_snack_bar.dart';
@@ -44,6 +45,15 @@ Future<Map<String, String>?> _clientMediaHeaders(
   }
   if (p.appMode != AppMode.server) return null;
   return ClientMediaAccess.headers(url, baseUrl: p.baseUrl, apiKey: p.apiKey);
+}
+
+/// 사진·동영상 요청 헤더: Client 는 PC 서버 매체 헤더, 그 밖에는 주소에 맞는 안전신문고 쿠키
+/// (앱용 주소 → 앱용 세션 쿠키·UA, 포털 주소 → 포털 쿠키, 다음·카카오 지도 등 외부 → 없음; 2026-10-24 사용자 결정).
+Future<Map<String, String>?> _mediaHeaders(BuildContext context, String url) async {
+  final client = await _clientMediaHeaders(context, url);
+  if (client != null) return client;
+  final uri = Uri.tryParse(url);
+  return uri == null ? null : SafepeopleApiService.officialFileHeaders(uri);
 }
 
 const _officialSafetyReportUrl = 'https://www.safetyreport.go.kr/';
@@ -621,7 +631,9 @@ class ReportDetailSheet extends StatelessWidget {
       final epoch = provider.datasetEpoch;
       final scope =
           '${provider.appMode}:${provider.baseUrl}:$epoch:${provider.dataRevision}';
-      final headers = await _clientMediaHeaders(context, url);
+      final clientHeaders = await _clientMediaHeaders(context, url);
+      final headers =
+          clientHeaders ?? await SafepeopleApiService.officialFileHeaders(uri);
       final dir = await getTemporaryDirectory();
       final file = await AttachmentCache.fetch(
         root: dir,
@@ -631,7 +643,7 @@ class ReportDetailSheet extends StatelessWidget {
         isCancelled: () => !context.mounted || provider.datasetEpoch != epoch,
         onStatus: (status) {
           if (status == 409 &&
-              headers != null &&
+              clientHeaders != null &&
               context.mounted &&
               provider.datasetEpoch == epoch) {
             ClientCompatibility.reject(
@@ -1320,8 +1332,8 @@ class _RetryableImageState extends State<_RetryableImage> {
 
   Future<void> _prepareHeaders() async {
     try {
-      _headers = await _clientMediaHeaders(context, widget.url);
-      _authRetried = false; // 공개 첨부는 만료된 저장 토큰 없이 먼저 읽는다.
+      _headers = await _mediaHeaders(context, widget.url);
+      _authRetried = false; // 첫 요청은 저장 쿠키로, 401/403 이면 세션을 새로 받아 한 번 더 읽는다.
       if (mounted) setState(() => _headersReady = true);
     } catch (_) {
       if (mounted) {
@@ -1586,7 +1598,7 @@ class _VideoPlayerState extends State<_VideoPlayer>
     _VideoLoadQueue.run(() async {
       if (!mounted) return; // 차례가 오기 전에 시트가 닫혔다
       try {
-        final headers = await _clientMediaHeaders(context, widget.url);
+        final headers = await _mediaHeaders(context, widget.url);
         if (!mounted) return;
         _ctrl = headers == null
             ? ReportDetailSheet.videoControllerFactory(Uri.parse(widget.url))

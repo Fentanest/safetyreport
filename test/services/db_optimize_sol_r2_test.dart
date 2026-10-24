@@ -9,6 +9,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/widgets/app_splash.dart';
 import 'package:safetyreport/community/capture/community_capture.dart';
 import 'package:safetyreport/main.dart';
 import 'package:safetyreport/models/report.dart';
@@ -191,8 +192,9 @@ void main() {
       ),
     );
     await tester.pump();
-    // DB 열기 전 첫 프레임부터 로딩이 보인다. 아직 본 화면은 아니다.
-    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    // DB 열기 전 첫 프레임부터 스타팅 화면(A안, 2026-10-24)의 진행 막대가 보인다. 아직 본 화면은 아니다.
+    expect(find.byType(AppSplash), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
     expect(find.text('MAIN'), findsNothing);
     expect(find.text('DB 최적화 중입니다…'), findsOneWidget);
     // 열기 중간: 단계 문구가 상태 변경마다 streaming 된다.

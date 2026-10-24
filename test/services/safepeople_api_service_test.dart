@@ -1,0 +1,738 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:safetyreport/services/app_prefs_keys.dart';
+import 'package:safetyreport/services/official_session.dart';
+import 'package:safetyreport/services/safepeople_api_service.dart';
+import 'package:safetyreport/services/safepeople_client_identity.dart';
+import 'package:safetyreport/services/standalone_api_service.dart';
+import 'package:safetyreport/services/standalone_auth_service.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const secure = FlutterSecureStorage();
+  final contract =
+      jsonDecode(
+            File('contracts/safepeople-read-vectors.json').readAsStringSync(),
+          )
+          as Map;
+  late Map<String, dynamic> input;
+  late DateTime now;
+  var logins = 0, portalCalls = 0;
+  final paths = <String>[], times = <DateTime>[], sleeps = <Duration>[];
+  final requests = <http.Request>[];
+  // 기관 이름 검색 응답(말단명 → 결과 행). 비어 있으면 결과 없음(rowEnd 1).
+  var agencyRows = <Map<String, dynamic>>[];
+  Future<http.Response?> Function(http.Request)? handler;
+  void loadCase(String prefix) {
+    final c = (contract['cases'] as List).firstWhere(
+      (c) => (c['name'] as String).startsWith(prefix),
+    );
+    input = jsonDecode(jsonEncode(contract['base'])) as Map<String, dynamic>;
+    for (final edit in c['edits'] as List) {
+      final parts = (edit['path'] as String).split('.');
+      dynamic current = input;
+      for (final part in parts.take(parts.length - 1)) {
+        current = current is List ? current[int.parse(part)] : current[part];
+      }
+      final key = current is List ? int.parse(parts.last) : parts.last;
+      if (edit['remove'] == true) {
+        current.remove(key);
+      } else {
+        current[key] = jsonDecode(jsonEncode(edit['value']));
+      }
+    }
+  }
+
+  http.Response response(
+    Map<String, dynamic> body, {
+    int status = 200,
+    String code = '200',
+    Map<String, String>? headers,
+  }) => http.Response(
+    jsonEncode({
+      'head': {'result_code': code},
+      'body': body,
+    }),
+    status,
+    headers: {'content-type': 'application/json; charset=UTF-8', ...?headers},
+  );
+
+  setUp(() {
+    StandaloneAuthService.invalidateOperations();
+    SafepeopleApiService.resetForTest();
+    StandaloneApiService.resetPacingForTest();
+    now = DateTime.utc(2026, 10, 24);
+    input = jsonDecode(jsonEncode(contract['base'])) as Map<String, dynamic>;
+    paths.clear();
+    times.clear();
+    sleeps.clear();
+    requests.clear();
+    agencyRows = [];
+    SafepeopleClientIdentity.setDeviceForTest('30', 'Redmi K20 Pro');
+    handler = null;
+    logins = portalCalls = 0;
+    SharedPreferences.setMockInitialValues({
+      AppPrefsKeys.standaloneUsername: 'tester',
+      AppPrefsKeys.appMode: 'standalone',
+      AppPrefsKeys.secureStorageV10Migrated: true,
+    });
+    FlutterSecureStorage.setMockInitialValues({
+      AppPrefsKeys.standalonePassword: 'password-secret',
+      StandaloneAuthService.sessionStorageKey: OfficialSession(
+        token: 'portal-secret',
+        username: 'tester',
+        epoch: '',
+        expiresAt: DateTime.now()
+            .add(const Duration(hours: 1))
+            .millisecondsSinceEpoch,
+        cookies: const {'JSESSIONID': 'portal-cookie-secret'},
+      ).encode(),
+    });
+    SafepeopleApiService.enabledForTest = true;
+    SafepeopleApiService.nowForTest = () => now;
+    SafepeopleApiService.sleepForTest = (delay) async {
+      sleeps.add(delay);
+      now = now.add(delay);
+    };
+    StandaloneApiService.abortWait = null;
+    StandaloneApiService.nativeEvidenceForTest = (_) async =>
+        input['previous'] as Map<String, dynamic>?;
+    StandaloneApiService.httpClientFactoryForTest = () =>
+        MockClient((request) async {
+          portalCalls++;
+          expect(request.url.host, 'www.safetyreport.go.kr');
+          expect(request.headers['Authorization'], 'BEARER portal-secret');
+          return http.Response('{"result":{"C_NO":"SYN1","portal":true}}', 200);
+        });
+    SafepeopleApiService.httpClientFactoryForTest = () => MockClient((
+      request,
+    ) async {
+      paths.add(request.url.path);
+      times.add(now);
+      requests.add(request);
+      expect(request.url.host, 'm.safetyreport.go.kr');
+      expect(
+        request.method,
+        request.url.path.startsWith('/fileDown/') ? 'GET' : 'POST',
+      );
+      expect(request.followRedirects, isFalse);
+      expect(request.headers.containsKey('Authorization'), isFalse);
+      final custom = await handler?.call(request);
+      if (custom != null) return custom;
+      final body = (jsonDecode(request.body) as Map)['body'] as Map;
+      if (request.url.path == '/api/sys/insttSub3') {
+        expect(body.containsKey('accessToken'), isFalse);
+        final start = (body['rNum'] as int) - 1;
+        final page = agencyRows.skip(start).take(10).toList();
+        return response({
+          'resCd': '0',
+          'subList': page,
+          'rowEnd': start + 10 >= agencyRows.length ? '1' : '0',
+        });
+      }
+      if (request.url.path == '/api/usr/login') {
+        logins++;
+        expect(body['cPass'], 'password-secret');
+        return response(
+          {'resCd': '0', 'accessToken': 'native-secret-$logins'},
+          headers: {'set-cookie': 'JSESSIONID=native-cookie-secret; Path=/'},
+        );
+      }
+      expect(body['accessToken'], 'native-secret-$logins');
+      expect(body.containsKey('cPass'), isFalse);
+      if (request.url.path.endsWith('mySingoDetail')) {
+        return response(input['detail'] as Map<String, dynamic>);
+      }
+      if (request.url.path.endsWith('selectVhclSafeReport')) {
+        return response({'resCd': '0', 'vhclData': input['vehicle']});
+      }
+      if (request.url.path.endsWith('selectMySafeReportSplmnt')) {
+        return response({'resCd': '0', 'splmntData': input['supplement']});
+      }
+      fail('Unexpected read route');
+    });
+  });
+
+  tearDown(() {
+    SafepeopleApiService.enabledForTest = false;
+    SafepeopleApiService.httpClientFactoryForTest = null;
+    SafepeopleApiService.sleepForTest = null;
+    SafepeopleApiService.nowForTest = null;
+    StandaloneApiService.nativeEvidenceForTest = null;
+    StandaloneApiService.httpClientFactoryForTest = null;
+    StandaloneApiService.abortWait = null;
+  });
+
+  test(
+    'actual detail entry point uses native, keeps portal session, reuses secure native token',
+    () async {
+      final first = await StandaloneApiService.fetchReportDetail('SYN1');
+      expect(first.envelope['source_api'], 'safepeople-app-v1');
+      expect(jsonEncode(first.envelope), isNot(contains('secret')));
+      await StandaloneApiService.fetchReportDetail('SYN1');
+      expect(logins, 1);
+      expect(portalCalls, 0);
+      expect(await StandaloneAuthService.getStoredToken(), 'portal-secret');
+      final stored = OfficialSession.decode(
+        await secure.read(key: StandaloneAuthService.nativeSessionStorageKey),
+      );
+      expect(stored?.token, 'native-secret-1');
+      for (var i = 1; i < times.length; i++) {
+        expect(
+          times[i].difference(times[i - 1]),
+          greaterThanOrEqualTo(SafepeopleApiService.requestInterval),
+        );
+      }
+    },
+  );
+
+  void useNewAnswer() {
+    final cases = contract['cases'] as List;
+    final testCase = cases.firstWhere(
+      (c) => (c['name'] as String).startsWith('new answer without code'),
+    );
+    input['detail']['answerList'] = jsonDecode(
+      jsonEncode(testCase['edits'][0]['value']),
+    );
+  }
+
+  test(
+    'agency search without a match keeps portal fallback before extra reads',
+    () async {
+      useNewAnswer();
+      agencyRows = [
+        {'cd': '7654321', 'fullNm': '다른 합성기관'},
+      ];
+      final result = await StandaloneApiService.fetchReportDetail('SYN1');
+      expect(result.result['portal'], true);
+      expect(portalCalls, 1);
+      expect(paths, contains('/api/sys/insttSub3'));
+      expect(paths.any((p) => p.endsWith('selectVhclSafeReport')), false);
+    },
+  );
+
+  test(
+    'unique full-name agency search fills the code, records the source and is cached',
+    () async {
+      useNewAnswer();
+      agencyRows = [
+        for (var i = 0; i < 14; i++) {'cd': '90000$i', 'fullNm': '서울 합성기관 $i'},
+        {'cd': '1234567', 'fullNm': '합성기관'},
+      ];
+      final first = await StandaloneApiService.fetchReportDetail('SYN1');
+      expect(first.envelope['source_api'], 'safepeople-app-v1');
+      expect(
+        (first.result['answers'] as List).single['C_MANAGE_ORG'],
+        '1234567',
+      );
+      expect(
+        (first.envelope['compatibility'] as Map)['agency_code_sources'],
+        ['instt_search'],
+      );
+      // 15건 → 두 쪽(1, 11)을 끝까지 읽는다.
+      final searches = requests
+          .where((r) => r.url.path == '/api/sys/insttSub3')
+          .map((r) => ((jsonDecode(r.body) as Map)['body'] as Map)['rNum'])
+          .toList();
+      expect(searches, [1, 11]);
+      expect(portalCalls, 0);
+      requests.clear();
+      await StandaloneApiService.fetchReportDetail('SYN1');
+      expect(requests.where((r) => r.url.path == '/api/sys/insttSub3'), isEmpty);
+    },
+  );
+
+  test(
+    'a business error on a later agency search page does not confirm or cache the earlier match',
+    () async {
+      useNewAnswer();
+      agencyRows = [
+        {'cd': '1234567', 'fullNm': '합성기관'},
+        for (var i = 0; i < 14; i++) {'cd': '90000$i', 'fullNm': '서울 합성기관 $i'},
+      ];
+      handler = (request) async {
+        if (request.url.path == '/api/sys/insttSub3') {
+          final body = (jsonDecode(request.body) as Map)['body'] as Map;
+          if (body['rNum'] == 11) return response({'resCd': '1'});
+        }
+        return null;
+      };
+      final result = await StandaloneApiService.fetchReportDetail('SYN1');
+      expect(result.result['portal'], true);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString(AppPrefsKeys.nativeAgencyCodeCache), isNull);
+    },
+  );
+
+  test('agency search keeps cookies the search responses set', () async {
+    useNewAnswer();
+    agencyRows = [
+      for (var i = 0; i < 14; i++) {'cd': '90000$i', 'fullNm': '서울 합성기관 $i'},
+      {'cd': '1234567', 'fullNm': '합성기관'},
+    ];
+    handler = (request) async {
+      if (request.url.path == '/api/sys/insttSub3') {
+        final body = (jsonDecode(request.body) as Map)['body'] as Map;
+        if (body['rNum'] == 1) {
+          return response(
+            {
+              'resCd': '0',
+              'subList': agencyRows.take(10).toList(),
+              'rowEnd': '0',
+            },
+            headers: {'set-cookie': 'SEARCHID=s1; Path=/'},
+          );
+        }
+      }
+      return null;
+    };
+    await StandaloneApiService.fetchReportDetail('SYN1');
+    final second = requests.firstWhere(
+      (r) =>
+          r.url.path == '/api/sys/insttSub3' &&
+          ((jsonDecode(r.body) as Map)['body'] as Map)['rNum'] == 11,
+    );
+    expect(second.headers['Cookie'], contains('SEARCHID=s1'));
+    final vehicle = requests.firstWhere(
+      (r) => r.url.path.endsWith('selectVhclSafeReport'),
+    );
+    expect(vehicle.headers['Cookie'], contains('SEARCHID=s1'));
+  });
+
+  test('a forced re-login keeps the stored app cookies', () async {
+    var expired = false;
+    var loginCount = 0;
+    handler = (request) async {
+      if (request.url.path == '/api/usr/login') {
+        loginCount++;
+        logins++;
+        return response(
+          {'resCd': '0', 'accessToken': 'native-secret-$logins'},
+          headers: loginCount == 1
+              ? {'set-cookie': 'JSESSIONID=native-cookie-secret; Path=/,KEEP=k1; Path=/'}
+              : {'set-cookie': 'JSESSIONID=rotated; Path=/'},
+        );
+      }
+      if (request.url.path.endsWith('mySingoDetail') && !expired) {
+        expired = true;
+        return response({}, status: 401, code: '401');
+      }
+      return null;
+    };
+    await StandaloneApiService.fetchReportDetail('SYN1');
+    final relogin = requests.where((r) => r.url.path == '/api/usr/login').last;
+    expect(relogin.headers['Cookie'], contains('KEEP=k1'));
+    final after = requests.lastWhere(
+      (r) => r.url.path.endsWith('mySingoDetail'),
+    );
+    expect(after.headers['Cookie'], 'JSESSIONID=rotated; KEEP=k1');
+  });
+
+  test('ambiguous agency search result uses the portal', () async {
+    useNewAnswer();
+    agencyRows = [
+      {'cd': '1234567', 'fullNm': '합성기관'},
+      {'cd': '2345678', 'fullNm': '합성기관'},
+    ];
+    final result = await StandaloneApiService.fetchReportDetail('SYN1');
+    expect(result.result['portal'], true);
+  });
+
+  test(
+    'requests carry the official app identity, head and per-path markers',
+    () async {
+      await StandaloneApiService.fetchReportDetail('SYN1');
+      for (final r in requests) {
+        expect(r.headers['User-Agent'], 'TECH_REAL');
+        expect(r.headers['content_type'], 'application/json; charset=utf-8');
+        expect(r.headers['Accept'], 'application/json');
+        expect(r.headers.containsKey('Referer'), isFalse);
+        final envelope = jsonDecode(r.body) as Map;
+        final head = envelope['head'] as Map;
+        expect(head['app_name'], '안전신문고');
+        expect(head['app_version'], '3.2.8');
+        expect(head['appid'], 'kr.go.safepeople');
+        expect(head['system_name'], 'Android');
+        expect(head['system_version'], '30');
+        expect(head['device_id'], 'UNKNOWN');
+        expect(head['device_md'], 'Redmi K20 Pro');
+        expect(head['action'], 'defensiveCode');
+        expect(head['service_id'], 'smartOffice');
+        expect(head['callback_request_data_flag'], 'n');
+        final body = envelope['body'] as Map;
+        expect(body['langType'], 'K');
+        if (r.url.path == '/api/usr/login') {
+          expect(body.containsKey('jwtClientVersion'), isFalse);
+          expect(body.containsKey('capabilityClientVersion'), isFalse);
+          expect(r.headers.containsKey('Cookie'), isFalse);
+        } else {
+          expect(body['jwtClientVersion'], 'jwt-attach-d8a-v3');
+          expect(body['capabilityClientVersion'], 'nis-auth-capability-t2-v1');
+          expect(r.headers['Cookie'], 'JSESSIONID=native-cookie-secret');
+        }
+      }
+      final ids = [
+        for (final r in requests)
+          int.parse(((jsonDecode(r.body) as Map)['head'] as Map)['screen_id']),
+      ];
+      expect(ids, List.generate(ids.length, (i) => i));
+    },
+  );
+
+  test('native session keeps every cookie the app host sets', () async {
+    handler = (request) async => request.url.path == '/api/usr/login'
+        ? response(
+            {'resCd': '0', 'accessToken': 'native-secret-${++logins}'},
+            headers: {
+              'set-cookie':
+                  'JSESSIONID=native-cookie-secret; Path=/,SCOUTER=x1; Path=/',
+            },
+          )
+        : null;
+    await StandaloneApiService.fetchReportDetail('SYN1');
+    final read = requests.firstWhere(
+      (r) => r.url.path.endsWith('mySingoDetail'),
+    );
+    expect(read.headers['Cookie'], 'JSESSIONID=native-cookie-secret; SCOUTER=x1');
+  });
+
+  test(
+    'active supplement uses portal before vehicle or supplement reads',
+    () async {
+      loadCase('ongoing unanswered incomplete supplement early portal');
+      final result = await StandaloneApiService.fetchReportDetail('SYN1');
+      expect(result.result['portal'], true);
+      expect(portalCalls, 1);
+      expect(paths, ['/api/usr/login', '/api/singo/mySingoDetail']);
+    },
+  );
+
+  test('native 401 refreshes once without replacing portal token', () async {
+    var expired = false;
+    handler = (request) async {
+      if (request.url.path.endsWith('mySingoDetail') && !expired) {
+        expired = true;
+        return response({}, status: 401, code: '401');
+      }
+      return null;
+    };
+    await StandaloneApiService.fetchReportDetail('SYN1');
+    expect(logins, 2);
+    expect(portalCalls, 0);
+    expect(await StandaloneAuthService.getStoredToken(), 'portal-secret');
+  });
+
+  test(
+    'numeric zero uses the same early supplement gate as the parser',
+    () async {
+      loadCase('decimal zero ongoing incomplete supplement requires portal');
+      final result = await StandaloneApiService.fetchReportDetail('SYN1');
+      expect(result.result['portal'], true);
+      expect(paths, ['/api/usr/login', '/api/singo/mySingoDetail']);
+    },
+  );
+
+  test(
+    'withdrawn incomplete round ignores the display status grouping',
+    () async {
+      loadCase('withdrawn incomplete supplement ignores display cNowStat');
+      final result = await StandaloneApiService.fetchReportDetail('SYN1');
+      expect(result.envelope['source_api'], 'safepeople-app-v1');
+      expect(result.result['C_NOW'], '20');
+      expect(portalCalls, 0);
+      expect(paths.last, '/api/singo/selectMySafeReportSplmnt');
+    },
+  );
+
+  test(
+    'disagreeing completion flags fall back after the supplement read',
+    () async {
+      loadCase('mismatched supplement completion flag requires portal');
+      final result = await StandaloneApiService.fetchReportDetail('SYN1');
+      expect(result.result['portal'], true);
+      expect(portalCalls, 1);
+      expect(paths.last, '/api/singo/selectMySafeReportSplmnt');
+    },
+  );
+
+  test(
+    'one unavailable record does not turn off subsequent native reads',
+    () async {
+      var first = true;
+      handler = (request) async {
+        if (request.url.path.endsWith('mySingoDetail') && first) {
+          first = false;
+          return response({'resCd': '1'});
+        }
+        return null;
+      };
+      expect(
+        (await StandaloneApiService.fetchReportDetail('SYN1')).result['portal'],
+        true,
+      );
+      expect(
+        (await StandaloneApiService.fetchReportDetail(
+          'SYN1',
+        )).envelope['source_api'],
+        'safepeople-app-v1',
+      );
+      expect(portalCalls, 1);
+    },
+  );
+
+  test('a transient app network error is retried instead of using the portal', () async {
+    var failed = 0;
+    handler = (request) async {
+      if (request.url.path.endsWith('mySingoDetail') && failed < 2) {
+        failed++;
+        throw http.ClientException('connection reset');
+      }
+      return null;
+    };
+    final result = await StandaloneApiService.fetchReportDetail('SYN1');
+    expect(result.envelope['source_api'], 'safepeople-app-v1');
+    expect(portalCalls, 0);
+    expect(failed, 2);
+  });
+
+  test(
+    'an app call that keeps failing stops the sync as a temporary error and never reads the portal',
+    () async {
+      var down = true;
+      handler = (request) async {
+        if (down && request.url.path.endsWith('mySingoDetail')) {
+          throw http.ClientException('connection reset');
+        }
+        return null;
+      };
+      await expectLater(
+        StandaloneApiService.fetchReportDetail('SYN1'),
+        throwsA(isA<OfficialNetworkException>()),
+      );
+      expect(portalCalls, 0, reason: '앱용 호출 실패는 포털로 돌리지 않는다');
+      // 재시도 대기 1·3·10초 뒤 포기.
+      expect(sleeps.where((d) => d >= const Duration(seconds: 1)).take(3), [
+        const Duration(seconds: 1),
+        const Duration(seconds: 3),
+        const Duration(seconds: 10),
+      ]);
+      // 복구되면 다음 신고는 곧바로 앱용으로 받는다(차단 없음).
+      down = false;
+      expect(
+        (await StandaloneApiService.fetchReportDetail(
+          'SYN1',
+        )).envelope['source_api'],
+        'safepeople-app-v1',
+      );
+      expect(portalCalls, 0);
+    },
+  );
+
+  test(
+    'legacy record without raw JSON stays on native when answer is unchanged',
+    () async {
+      loadCase('legacy DB official');
+      final result = await StandaloneApiService.fetchReportDetail('SYN1');
+      expect(result.envelope['source_api'], 'safepeople-app-v1');
+      expect(
+        (result.result['answers'] as List).single['C_MANAGE_ORG'],
+        '0012345',
+      );
+      expect(portalCalls, 0);
+    },
+  );
+
+  test(
+    'completed supplement is read and converted at the real detail entry point',
+    () async {
+      loadCase('completed supplement');
+      final result = await StandaloneApiService.fetchReportDetail('SYN1');
+      expect(result.result['SPLMNT_VHRNO'], 'SYNTHETIC-UPDATED');
+      expect(paths.last, '/api/singo/selectMySafeReportSplmnt');
+      expect(portalCalls, 0);
+    },
+  );
+
+  test('native login 401 is not bypassed with a portal read', () async {
+    handler = (request) async => response({}, status: 401, code: '401');
+    await expectLater(
+      StandaloneApiService.fetchReportDetail('SYN1'),
+      throwsA(isA<OfficialSessionRejectedException>()),
+    );
+    expect(paths, ['/api/usr/login']);
+    expect(portalCalls, 0);
+  });
+
+  test(
+    'missing native login endpoint is a temporary error, not a portal read',
+    () async {
+      handler = (request) async => request.url.path == '/api/usr/login'
+          ? response({}, status: 404, code: '404')
+          : null;
+      await expectLater(
+        StandaloneApiService.fetchReportDetail('SYN1'),
+        throwsA(isA<OfficialNetworkException>()),
+      );
+      expect(portalCalls, 0);
+    },
+  );
+
+  test('403 is not bypassed using portal and does not refresh', () async {
+    handler = (request) async => request.url.path.endsWith('mySingoDetail')
+        ? response({}, status: 403, code: '403')
+        : null;
+    await expectLater(
+      StandaloneApiService.fetchReportDetail('SYN1'),
+      throwsA(isA<OfficialSessionRejectedException>()),
+    );
+    expect(logins, 1);
+    expect(portalCalls, 0);
+  });
+
+  test('429 honors Retry-After and does not switch APIs', () async {
+    handler = (request) async => request.url.path.endsWith('mySingoDetail')
+        ? response(
+            {},
+            status: 429,
+            code: '429',
+            headers: {'retry-after': '900'},
+          )
+        : null;
+    await expectLater(
+      StandaloneApiService.fetchReportDetail('SYN1'),
+      throwsA(isA<OfficialRateLimitedException>()),
+    );
+    expect(portalCalls, 0);
+    expect(sleeps.where((d) => d == const Duration(seconds: 900)).length, 6);
+  });
+
+  test(
+    'HTTP 200 ownership denial is not treated as a compatibility fallback',
+    () async {
+      handler = (request) async => request.url.path.endsWith('mySingoDetail')
+          ? response({'resCd': '1', 'errorCode': 'IDOR_OWNER_MISMATCH'})
+          : null;
+      await expectLater(
+        StandaloneApiService.fetchReportDetail('SYN1'),
+        throwsA(isA<OfficialSessionRejectedException>()),
+      );
+      expect(portalCalls, 0);
+    },
+  );
+
+  test('stop during short retry ends without another request', () async {
+    var stopped = false;
+    StandaloneApiService.abortWait = () => stopped;
+    handler = (request) async => request.url.path.endsWith('mySingoDetail')
+        ? response({}, status: 429, code: '429')
+        : null;
+    SafepeopleApiService.sleepForTest = (delay) async {
+      now = now.add(delay);
+      if (delay >= const Duration(seconds: 10)) stopped = true;
+    };
+    await expectLater(
+      StandaloneApiService.fetchReportDetail('SYN1'),
+      throwsA(isA<OfficialRateLimitedException>()),
+    );
+    expect(paths.where((p) => p.endsWith('mySingoDetail')).length, 1);
+    expect(portalCalls, 0);
+  });
+
+  test(
+    'logout while native login is in flight cannot recreate its token',
+    () async {
+      final started = Completer<void>(), release = Completer<void>();
+      handler = (request) async {
+        if (request.url.path == '/api/usr/login') {
+          started.complete();
+          await release.future;
+          return response({'resCd': '0', 'accessToken': 'late-native-secret'});
+        }
+        return null;
+      };
+      final pending = StandaloneApiService.fetchReportDetail('SYN1');
+      final checked = expectLater(
+        pending,
+        throwsA(isA<AuthTemporarilyUnavailableException>()),
+      );
+      await started.future;
+      await StandaloneAuthService.clearToken();
+      release.complete();
+      await checked;
+      expect(
+        await secure.read(key: StandaloneAuthService.nativeSessionStorageKey),
+        isNull,
+      );
+      expect(portalCalls, 0);
+    },
+  );
+
+  test('late cookie cannot replace a refreshed native token', () async {
+    final scope = (await StandaloneAuthService.nativeCredentials())!;
+    final old = OfficialSession(
+      token: 'old',
+      username: 'tester',
+      epoch: '',
+      cookies: const {'JSESSIONID': 'old-cookie'},
+    );
+    final current = OfficialSession(
+      token: 'new',
+      username: 'tester',
+      epoch: '',
+      cookies: const {'JSESSIONID': 'new-cookie'},
+    );
+    await StandaloneAuthService.saveNativeSession(scope, old);
+    await StandaloneAuthService.saveNativeSession(scope, current);
+    await StandaloneAuthService.updateNativeCookies(
+      scope,
+      old,
+      'JSESSIONID=late-cookie',
+    );
+    expect(
+      (await StandaloneAuthService.readNativeSession(scope))?.token,
+      'new',
+    );
+    expect(
+      (await StandaloneAuthService.readNativeSession(
+        scope,
+      ))?.cookies['JSESSIONID'],
+      'new-cookie',
+    );
+  });
+
+  test(
+    'native attachments use native cookies and never portal credentials',
+    () async {
+      await StandaloneApiService.fetchReportDetail('SYN1');
+      handler = (request) async {
+        if (request.method == 'GET') {
+          expect(request.headers['Cookie'], contains('native-cookie-secret'));
+          expect(
+            request.headers['Cookie'],
+            isNot(contains('portal-cookie-secret')),
+          );
+          expect(request.headers.containsKey('Authorization'), false);
+          return http.Response('synthetic image bytes', 200);
+        }
+        return null;
+      };
+      final response = await StandaloneApiService.fetchOfficialAttachment(
+        Uri.parse('https://m.safetyreport.go.kr/fileDown/singo/synthetic.jpg'),
+      );
+      expect(response.statusCode, 200);
+      expect(portalCalls, 0);
+      await expectLater(
+        SafepeopleApiService.fetchAttachment(
+          Uri.parse('https://other.invalid/fileDown/x'),
+        ),
+        throwsArgumentError,
+      );
+    },
+  );
+}

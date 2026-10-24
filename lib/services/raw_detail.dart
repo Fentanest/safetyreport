@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import 'app_storage_paths.dart';
+import 'safepeople_adapter.dart';
 
 // 상세 원본 정규 직렬화(2026-10-17 명세 1-1, 서버 core/utils/raw_detail.py 와 같은 규칙).
 // 응답 envelope(JSON 객체) 전체를 저장한다. `result` 가 객체일 때만 그 안의 신고자 키 5개
@@ -47,17 +48,21 @@ class RawDetailUpsert {
 }
 
 /// 정규 직렬화 결과: 신고자 키를 뺀 사본, 그 UTF-8 바이트, 바이트의 sha256(hex 소문자).
-({
-  Map<String, dynamic> sanitized,
-  Uint8List canonical,
-  String sha256,
-}) prepareRawDetail(Map<String, dynamic> envelope) {
+({Map<String, dynamic> sanitized, Uint8List canonical, String sha256})
+prepareRawDetail(Map<String, dynamic> envelope) {
   final sanitized = _sanitizeEnvelope(envelope);
   final canonical = Uint8List.fromList(utf8.encode(jsonEncode(sanitized)));
-  return (sanitized: sanitized, canonical: canonical, sha256: sha256Hex(canonical));
+  return (
+    sanitized: sanitized,
+    canonical: canonical,
+    sha256: sha256Hex(canonical),
+  );
 }
 
 Map<String, dynamic> _sanitizeEnvelope(Map<String, dynamic> envelope) {
+  if (envelope['source_api'] == safepeopleSourceApi) {
+    return sanitizeNative(envelope) as Map<String, dynamic>;
+  }
   final copy = Map<String, dynamic>.from(envelope);
   final result = copy['result'];
   if (result is Map<String, dynamic>) {

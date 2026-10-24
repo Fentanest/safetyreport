@@ -368,7 +368,7 @@ class LocalDbService {
   ) async {
     throw LegacyDatabaseException(
       '이전 버전 앱 DB(스키마 $oldV)는 이번 업데이트에서 옮기지 않습니다(지금 $newV). '
-      '초기화 크롤링으로 안전신문고에서 다시 수집하세요.',
+      '초기화 동기화로 안전신문고에서 다시 수집하세요.',
     );
   }
 
@@ -384,7 +384,7 @@ class LocalDbService {
     if (version < min) {
       throw LegacyDatabaseException(
         '이전 버전 $label DB(스키마 $version)는 가져올 수 없습니다(지원 $min~$max). '
-        '초기화 크롤링으로 안전신문고에서 다시 수집하세요.',
+        '초기화 동기화로 안전신문고에서 다시 수집하세요.',
       );
     }
     if (version > max) {
@@ -531,7 +531,7 @@ class LocalDbService {
     if (owner == null) {
       throw ForeignDatabaseException(
         '누구의 자료인지 알 수 없는 DB(카카오 계정 정보가 없는 이전 DB)는 가져올 수 없습니다. '
-        '초기화 크롤링으로 안전신문고에서 다시 받으세요.',
+        '초기화 동기화로 안전신문고에서 다시 받으세요.',
       );
     }
     if (owner != current) {
@@ -5428,6 +5428,47 @@ class LocalDbService {
   ///
   /// [serverDbPath] 서버에서 받은 .db 파일의 절대 경로.
   /// 반환: 임포트한 신고 건수.
+  /// 모바일 일원화(Client 사용자 전환): PC DB를 실제로 가져오기 **전에** 같은 검사를 미리 돌린다.
+  /// 스키마 버전 범위·스키마 구조·행 사전 점검·모르는 열 거절을 임시 사본과 임시 대상 DB로만 확인하고,
+  /// 개인 DB·설정은 건드리지 않는다. 카카오 계정 소유자 확인은 로그인 뒤 [importFromServerDb] 가 한다.
+  /// 문제가 있으면 [importFromServerDb] 와 같은 예외를 던진다.
+  static Future<void> preflightServerDbImport(String serverDbPath) async {
+    final preparedDbPath = await _prepareExternalDbSnapshot(serverDbPath);
+    Database? serverDb;
+    Directory? stagingDir;
+    Database? target;
+    try {
+      serverDb = await openAppDatabase(preparedDbPath, readOnly: true);
+      _refuseOutOfRangeVersion(
+        await serverDb.getVersion(),
+        min: serverMinSupportedSchema,
+        max: serverSchemaVersion,
+        label: '서버',
+      );
+      await _validateServerDbSchema(serverDb);
+      final serverTables = (await serverDb.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type='table'",
+      )).map((r) => r['name'] as String).toSet();
+      await _preflightServerPopulation(serverDb, serverTables);
+      stagingDir = await Directory.systemTemp.createTemp(
+        'mysafetyreport_preflight_',
+      );
+      target = await _createImportTargetDb(
+        join(stagingDir.path, 'preflight_target.db'),
+      );
+      await _refuseUnknownServerColumns(serverDb, serverTables, target);
+    } finally {
+      await target?.close();
+      await serverDb?.close();
+      if (stagingDir != null) {
+        try {
+          await stagingDir.delete(recursive: true);
+        } catch (_) {}
+      }
+      await _cleanupPreparedSnapshot(preparedDbPath);
+    }
+  }
+
   static Future<int> importFromServerDb(String serverDbPath) async {
     _refuseDuringBackgroundWork('서버 DB 가져오기를');
     try {

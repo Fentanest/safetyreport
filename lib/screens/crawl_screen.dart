@@ -185,7 +185,8 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
         await _startSync(fullSync: false);
         return;
       case 'quick_crawl':
-        if (_isStandalone) return;
+        // 모바일 일원화(2026-10-24): 옛 크롤링 바로가기도 동기화로 처리한다.
+        if (_isStandalone) return handleQuickAction('quick_sync');
         if (_isRunning) {
           if (messenger != null) showSrSnackOn(messenger, '이미 크롤링이 진행 중입니다.');
           return;

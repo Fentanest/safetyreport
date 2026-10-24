@@ -8,6 +8,39 @@ import 'package:path/path.dart' as p;
 
 class AttachmentCancelled implements Exception {}
 
+/// 주소에 확장자가 없을 때(예: 카카오·다음 정적 지도 `…/imageservice?…`) 받은 형식으로 확장자를 정한다.
+/// Content-Type 을 먼저 보고, 모르면 파일 시그니처를 본다. 그래도 모르면 `.bin`.
+String extensionForContent(String? contentType, List<int> head) {
+  final type = (contentType ?? '').split(';').first.trim().toLowerCase();
+  const byType = {
+    'image/png': '.png',
+    'image/jpeg': '.jpg',
+    'image/jpg': '.jpg',
+    'image/gif': '.gif',
+    'image/webp': '.webp',
+    'image/bmp': '.bmp',
+    'video/mp4': '.mp4',
+    'video/quicktime': '.mov',
+    'video/x-matroska': '.mkv',
+    'application/pdf': '.pdf',
+  };
+  final known = byType[type];
+  if (known != null) return known;
+  bool starts(List<int> sig) =>
+      head.length >= sig.length &&
+      List.generate(sig.length, (i) => head[i] == sig[i]).every((ok) => ok);
+  if (starts([0x89, 0x50, 0x4E, 0x47])) return '.png';
+  if (starts([0xFF, 0xD8, 0xFF])) return '.jpg';
+  if (starts([0x47, 0x49, 0x46, 0x38])) return '.gif';
+  if (starts([0x25, 0x50, 0x44, 0x46])) return '.pdf';
+  if (head.length >= 12 &&
+      starts([0x52, 0x49, 0x46, 0x46]) &&
+      String.fromCharCodes(head.sublist(8, 12)) == 'WEBP') {
+    return '.webp';
+  }
+  return '.bin';
+}
+
 /// A private, scope-bound cache. A completed file is published only after the
 /// entire response arrived; a matching filename is never a cache identity.
 class AttachmentCache {
@@ -45,8 +78,12 @@ class AttachmentCache {
             !RegExp(r'^[a-f0-9]{64}$').hasMatch(raw['sha256'] as String)) {
           throw const FormatException('캐시 식별자 오류');
         }
+        final storedExtension = raw['ext'] is String &&
+                RegExp(r'^\.[a-zA-Z0-9]{1,8}$').hasMatch(raw['ext'] as String)
+            ? raw['ext'] as String
+            : safeExtension;
         final ready = File(
-          p.join(folder.path, '${raw['sha256']}$safeExtension'),
+          p.join(folder.path, '${raw['sha256']}$storedExtension'),
         );
         final digest = (await sha256.bind(ready.openRead()).first).toString();
         if (raw['bytes'] == await ready.length() && raw['sha256'] == digest) {
@@ -99,6 +136,7 @@ class AttachmentCache {
         throw HttpException('첨부 다운로드 실패: ${response.statusCode}');
       }
       output = part.openWrite();
+      final head = <int>[];
       var bytes = 0;
       var bufferedBytes = 0;
       final iterator = StreamIterator(response.stream);
@@ -111,6 +149,9 @@ class AttachmentCache {
           if (!await iterator.moveNext().timeout(remaining)) break;
           if (expired || isCancelled()) throw AttachmentCancelled();
           output.add(iterator.current);
+          if (head.length < 16) {
+            head.addAll(iterator.current.take(16 - head.length));
+          }
           bytes += iterator.current.length;
           bufferedBytes += iterator.current.length;
           if (bufferedBytes >= 256 * 1024) {
@@ -132,12 +173,16 @@ class AttachmentCache {
       if (expired || isCancelled()) throw AttachmentCancelled();
       // Each caller returns an immutable content file. Concurrent responses may
       // replace the metadata pointer, but cannot overwrite another caller's bytes.
-      final ready = File(p.join(folder.path, '$digest$safeExtension'));
+      final extension = safeExtension == '.bin'
+          ? extensionForContent(response.headers['content-type'], head)
+          : safeExtension;
+      final ready = File(p.join(folder.path, '$digest$extension'));
       await part.rename(ready.path);
       await metaPart.writeAsString(
         jsonEncode({
           'bytes': bytes,
           'sha256': digest,
+          'ext': extension,
           'etag': response.headers['etag'],
           'modified': response.headers['last-modified'],
         }),

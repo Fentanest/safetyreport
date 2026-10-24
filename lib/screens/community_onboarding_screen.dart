@@ -444,7 +444,7 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
           leading: widget.onBackToModeSelection == null
               ? null
               : IconButton(
-                  tooltip: '모드 선택으로 돌아가기',
+                  tooltip: '로그인으로 돌아가기',
                   icon: const Icon(Icons.arrow_back),
                   onPressed: widget.onBackToModeSelection,
                 ),

@@ -436,14 +436,14 @@ class _NotificationsScreenState extends State<NotificationsScreen>
         bottom: SrTabBar(
           controller: _tabController,
           textScaler: MediaQuery.textScalerOf(context),
-          labels: const ['크롤링 현황', '신고 결과', '별점 주기'],
+          labels: const ['동기화 현황', '신고 결과', '별점 주기'],
           badgeCounts: [crawlUnread, reportUnread, ratingUnread],
         ),
       ),
       body: TabBarView(
         controller: _tabController,
         children: [
-          // 하위 탭 이름 "크롤링 현황"은 불변 항목이라 그대로 두고, 빈 상태 문구만 모드에 맞춘다(SQ-U08).
+          // 하위 탭 이름: 모바일 일원화로 '크롤링 현황' → '동기화 현황'(2026-10-25 사용자 결정). 빈 상태 문구는 모드에 맞춘다(SQ-U08).
           // Standalone 동기화는 이 탭에 시작/완료 기록을 남기지 않고, 바뀐 신고만 "신고 결과" 탭에 남긴다.
           _buildGenericList(
             items: crawlItems,

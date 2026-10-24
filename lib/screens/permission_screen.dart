@@ -176,7 +176,7 @@ class _PermissionScreenState extends State<PermissionScreen>
                 const SizedBox(width: 10),
                 const Expanded(
                   child: Text(
-                    '카카오톡·안전신문고 알림에서 신고번호를 자동 감지하고,\n크롤링 완료 결과를 알림으로 받으려면\n아래 권한이 모두 필요합니다.',
+                    '카카오톡·안전신문고 알림에서 신고번호를 자동 감지하고,\n동기화 결과를 알림으로 받으려면\n아래 권한이 모두 필요합니다.',
                     style: TextStyle(fontSize: 13, height: 1.5),
                   ),
                 ),
@@ -225,7 +225,7 @@ class _PermissionScreenState extends State<PermissionScreen>
             _PermCard(
               icon: Icons.circle_notifications,
               title: '알림 표시 권한 (Android 13+)',
-              desc: '크롤링 완료 후 처리 결과를 팝업 알림으로 받으려면\n알림 표시 권한이 필요합니다.',
+              desc: '동기화 후 처리 결과를 팝업 알림으로 받으려면\n알림 표시 권한이 필요합니다.',
               granted: _notifGranted,
               grantedLabel: '허용됨',
               deniedLabel: '거부됨',

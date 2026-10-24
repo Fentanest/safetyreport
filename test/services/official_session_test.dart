@@ -129,7 +129,15 @@ void main() {
   test(
     'real login path stores RSA and rotated token cookies with token in secure bundle',
     () async {
+      await secure.write(
+        key: StandaloneAuthService.nativeSessionStorageKey,
+        value: 'old-native-session',
+      );
       await StandaloneAuthService.login('tester', 'password-secret');
+      expect(
+        await secure.read(key: StandaloneAuthService.nativeSessionStorageKey),
+        isNull,
+      );
       final session = await StandaloneAuthService.storedSession();
       expect(session!.token, 'token-secret-1');
       await StandaloneAuthService.clearOtherAccountSession('tester');
@@ -403,33 +411,74 @@ void main() {
     },
   );
 
-  test('login rejection keeps the official site notice (e.g. locked account)', () async {
-    StandaloneAuthService.httpClientFactoryForTest = () => _Client((req) {
-      if (req.uri.path.endsWith('getPublicKey')) {
+  test(
+    'login rejection keeps the official site notice (e.g. locked account)',
+    () async {
+      StandaloneAuthService.httpClientFactoryForTest = () => _Client((req) {
+        if (req.uri.path.endsWith('getPublicKey')) {
+          return _Response(
+            200,
+            jsonEncode({
+              'RSAModulus': List.filled(128, 'c7').join(),
+              'RSAExponent': '10001',
+            }),
+            [Cookie('JSESSIONID', 'rsa-secret')],
+          );
+        }
         return _Response(
-          200,
-          jsonEncode({
-            'RSAModulus': List.filled(128, 'c7').join(),
-            'RSAExponent': '10001',
-          }),
-          [Cookie('JSESSIONID', 'rsa-secret')],
+          400,
+          jsonEncode({'error_description': '비밀번호 5회 오류로 계정이 잠겼습니다.'}),
+          const [],
         );
-      }
-      return _Response(
-        400,
-        jsonEncode({'error_description': '비밀번호 5회 오류로 계정이 잠겼습니다.'}),
-        const [],
-      );
-    });
-    await expectLater(
-      StandaloneAuthService.login('tester', 'password-secret'),
-      throwsA(
-        isA<LoginRejectedException>().having(
-          (e) => e.message,
-          'message',
-          '비밀번호 5회 오류로 계정이 잠겼습니다.',
+      });
+      await expectLater(
+        StandaloneAuthService.login('tester', 'password-secret'),
+        throwsA(
+          isA<LoginRejectedException>().having(
+            (e) => e.message,
+            'message',
+            '비밀번호 5회 오류로 계정이 잠겼습니다.',
+          ),
         ),
+      );
+    },
+  );
+
+  test('native session drops cookies whose Max-Age or Expires has passed', () {
+    final merged = OfficialSession.mergeNativeCookies(
+      const {},
+      const {},
+      OfficialSession.parseSetCookie(
+        'A=1; Path=/,B=2; Max-Age=3600,C=3; Max-Age=0,D=4; Expires=Wed, 21 Oct 2015 07:28:00 GMT',
       ),
     );
+    expect(merged.cookies.keys, unorderedEquals(['A', 'B']));
+    expect(merged.expiry.keys, ['B']);
+    final stale = OfficialSession(
+      token: 't',
+      username: 'u',
+      epoch: '',
+      allCookies: true,
+      cookies: const {'A': '1', 'B': '2'},
+      cookieExpiry: {
+        'B': DateTime.now()
+            .subtract(const Duration(seconds: 1))
+            .millisecondsSinceEpoch,
+      },
+    );
+    expect(stale.cookieHeader, 'A=1');
+    final roundTrip = OfficialSession.decode(
+      OfficialSession(
+        token: 't',
+        username: 'u',
+        epoch: '',
+        allCookies: true,
+        cookies: merged.cookies,
+        cookieExpiry: merged.expiry,
+      ).encode(),
+      allCookies: true,
+    )!;
+    expect(roundTrip.cookieExpiry, merged.expiry);
+    expect(roundTrip.cookieHeader, contains('B=2'));
   });
 }

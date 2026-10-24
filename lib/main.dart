@@ -1,4 +1,8 @@
 import 'package:safetyreport/community/manifest_result.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'services/app_prefs_keys.dart';
+import 'widgets/app_splash.dart';
+import 'screens/client_retirement_screen.dart';
 import 'widgets/client_notice_host.dart';
 import 'services/bundled_sqlite.dart';
 import 'services/cache_hygiene.dart';
@@ -255,6 +259,8 @@ class _SafetyReportAppState extends State<SafetyReportApp>
   String? _okBaseUrl;
   String? _okApiKey;
 
+  // 모바일 일원화(2026-10-24): Client 진입만 막고 코드는 이번에 지우지 않는다(사용자 결정). 지금은 부르지 않는다.
+  // ignore: unused_element
   Future<ServerConnectionResult> _checkServer(ReportProvider provider) {
     if (_serverVersionFuture != null &&
         _checkedBaseUrl == provider.baseUrl &&
@@ -477,16 +483,8 @@ class _SafetyReportAppState extends State<SafetyReportApp>
           );
           final provider = context.read<ReportProvider>();
           final gate = context.read<CommunityGate>();
-          if (provider.isInitialized &&
-              !provider.isStandaloneDemo &&
-              provider.appMode == AppMode.server &&
-              provider.isConfigured) {
-            return FutureBuilder<ServerConnectionResult>(
-              future: _checkServer(provider),
-              builder: (context, check) =>
-                  _buildHome(provider, gate, check.data),
-            );
-          }
+          // 모바일 일원화(2026-10-24): Client(PC 서버) 연결 확인을 하지 않는다. 남은 Client 설정은 _buildHome 이
+          // 전환 안내 화면으로 보낸다.
           return _buildHome(provider, gate, null);
         },
       ),
@@ -498,7 +496,7 @@ class _SafetyReportAppState extends State<SafetyReportApp>
     CommunityGate gate,
     ServerConnectionResult? serverVersion,
   ) {
-    // 최초 설정: 모드 선택 → 카카오 동의 → 공통 권한 → 해당 모드 설정.
+    // 최초 설정(모바일 일원화): 로그인 입력 → 카카오 동의 → 공통 권한 → 같은 입력으로 로그인.
     // 데모는 합성 자료만 쓰므로 인증·권한·서비스를 시작하지 않는다.
     if (!provider.isInitialized) {
       return const StartupLoadingScreen();
@@ -516,11 +514,15 @@ class _SafetyReportAppState extends State<SafetyReportApp>
         }
       });
     }
-    // 모드 선택으로 돌아갔거나 설정이 끝났으면 메모리 자격을 남기지 않는다.
+    // 로그인 화면으로 돌아갔거나 설정이 끝났으면 메모리 자격을 남기지 않는다.
     if (provider.isConfigured || _initialModeChoice != AppMode.standalone) {
       _pendingCredentials.clear();
     }
     if (provider.isStandaloneDemo) return const MainNavigationScreen();
+    // 모바일 일원화: 업데이트 뒤 처음 실행한 기존 Client 사용자 → Standalone 전환 안내(PC DB 받아 변환 / 나중에 하기).
+    if (provider.isConfigured && provider.appMode == AppMode.server) {
+      return const ClientRetirementScreen();
+    }
     if (!provider.isConfigured && _initialModeChoice == null) {
       return SetupScreen(
         credentials: _pendingCredentials,
@@ -528,7 +530,7 @@ class _SafetyReportAppState extends State<SafetyReportApp>
       );
     }
     if (!gate.isChecked) {
-      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+      return const StartupLoadingScreen();
     }
     if (!gate.canEnter && gate.canBrowse && provider.isConfigured) {
       return const MainNavigationScreen();
@@ -646,10 +648,13 @@ class StartupLoadingApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const MaterialApp(
+    // 스타팅 화면도 앱 테마로 그린다(테마 없으면 Flutter 기본 보라색). 저장된 테마 선택은 아직 읽기 전이라 기기 설정을 따른다.
+    return MaterialApp(
       title: '나만의 안전신문고',
       debugShowCheckedModeBanner: false,
-      home: StartupLoadingScreen(),
+      theme: AppTheme.light(),
+      darkTheme: AppTheme.dark(),
+      home: const StartupLoadingScreen(),
     );
   }
 }
@@ -686,7 +691,12 @@ class _StartupBootstrapState extends State<StartupBootstrap> {
   @override
   Widget build(BuildContext context) {
     if (_ready) return widget.child;
-    return const MaterialApp(home: StartupLoadingScreen());
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: AppTheme.light(),
+      darkTheme: AppTheme.dark(),
+      home: const StartupLoadingScreen(),
+    );
   }
 }
 
@@ -711,30 +721,10 @@ class StartupLoadingScreen extends StatelessWidget {
             (optimize != null &&
                 (optimize['state'] == 'running' ||
                     optimize['state'] == 'paused'));
-        return Scaffold(
-          body: SafeArea(
-            child: Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const CircularProgressIndicator(),
-                  if (showOptimize) ...[
-                    const SizedBox(height: 16),
-                    const Text('DB 최적화 중입니다…'),
-                    if (logs.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
-                        child: Text(
-                          logs.take(3).join('\n'),
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                      ),
-                  ],
-                ],
-              ),
-            ),
-          ),
+        // 스타팅 화면(A안). DB 최적화 중이면 상태 문구 자리에 단계 기록을 보인다.
+        return AppSplash(
+          status: showOptimize ? 'DB 최적화 중입니다…' : null,
+          details: showOptimize ? logs.take(3).toList() : const [],
         );
       },
     );
@@ -1189,9 +1179,7 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
       future: _future,
       builder: (context, snap) {
         if (snap.connectionState != ConnectionState.done) {
-          return const Scaffold(
-            body: Center(child: CircularProgressIndicator()),
-          );
+          return const StartupLoadingScreen();
         }
         if (snap.error is ForeignDatabaseException) {
           return SetupScreen(
@@ -1291,9 +1279,39 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
       _historyListened = history..addListener(_onHistoryChanged);
       history.load();
       _checkPendingChanges();
+      unawaited(_maybeShowPcRestoreHint());
       unawaited(_maybeShowAnnouncements());
     });
     unawaited(ReviewPromptService.recordAppOpen());
+  }
+
+  /// 모바일 일원화: 전환 안내에서 '나중에 하기'를 고른 옛 Client 사용자에게 첫 로그인 뒤 한 번만 알린다.
+  /// 보통은 로그인 화면이 Standalone 을 켜기 전에 이미 띄우고 표시를 지운다(SetupScreen). 이것은 그 경로를 거치지 않은
+  /// 경우(예: 로그인 중 앱 종료 뒤 다른 경로로 설정 완료)를 위한 예비 경로다.
+  Future<void> _maybeShowPcRestoreHint() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool(AppPrefsKeys.pcRestoreHintPending) != true) return;
+    if (!mounted) return;
+    final p = context.read<ReportProvider>();
+    if (p.isStandaloneDemo || p.appMode != AppMode.standalone) return;
+    await prefs.remove(AppPrefsKeys.pcRestoreHintPending);
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('PC 버전 DB 복원'),
+        content: const Text(
+          'PC 버전의 DB를 복원할 예정이면 동기화하기 전에 복원해 주세요.\n'
+          'PC 버전에서 DB를 백업한 뒤 설정 > 데이터 관리 > DB 복원을 이용하면 됩니다.',
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('확인'),
+          ),
+        ],
+      ),
+    );
   }
 
   /// 앱 공지(9절): 메인 화면 진입·복귀 때. 게이트를 못 지났거나(둘러보기만 가능) 잠금 중이면 부르지 않는다.

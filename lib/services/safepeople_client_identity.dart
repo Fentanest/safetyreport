@@ -1,0 +1,130 @@
+// 공식 안전신문고 앱(kr.go.safepeople 3.2.8)과 같은 요청 식별정보.
+// 근거: docs/architecture/official-app-request-identity-and-session.md (정적 분석), 2026-10-24 사용자 결정.
+// 공식 앱이 업데이트되면 이 파일의 값만 바꾼다.
+import 'dart:io';
+
+class SafepeopleClientIdentity {
+  SafepeopleClientIdentity._();
+
+  /// 일반 JSON API 경로의 UA(Manifest `<server>TECH_REAL</server>` → HttpProtocolParams.setUserAgent).
+  static const userAgent = 'TECH_REAL';
+  static const appVersion = '3.2.8';
+  static const appName = '안전신문고';
+
+  /// 공식 라이선스 파일(mcore.mobile.lic)의 application_id.
+  static const appId = 'kr.go.safepeople';
+  static const jwtClientVersion = 'jwt-attach-d8a-v3';
+  static const capabilityClientVersion = 'nis-auth-capability-t2-v1';
+
+  /// 공식 앱은 IMEI를 시도하고 막히면 UNKNOWN을 보낸다. targetSdk 35라 Android 10 이상에서는 늘 UNKNOWN이다.
+  /// 우리는 전화 권한을 쓰지 않으므로 항상 UNKNOWN(2026-10-25 사용자 확정).
+  static const deviceId = 'UNKNOWN';
+
+  /// `JwtManager.OBSERVATION_TRCODES` 중 우리가 부르는 읽기 경로. 이 경로에만 회원 토큰과 JWT 표식을 붙인다.
+  static const jwtPaths = {
+    'api/singo/mySingoList',
+    'api/singo/mySingoDetail',
+    'api/singo/selectVhclSafeReport',
+    'api/singo/selectMySafeReportSplmnt',
+    'api/singo/getExtensionHistory',
+  };
+
+  /// `CapabilityManager.CONSUMER_TRCODES` 중 우리가 부르는 읽기 경로. 표식만 붙이고 capability 토큰은 쓰지 않는다.
+  static const capabilityPaths = {
+    'api/singo/mySingoDetail',
+    'api/singo/selectVhclSafeReport',
+    'api/singo/selectMySafeReportSplmnt',
+    'api/singo/getExtensionHistory',
+  };
+
+  /// HTTP 헤더. 공식 앱은 `content_type`(밑줄 이름 그대로)·`Accept`를 넣고, 본문은 문자열 엔티티라
+  /// 표준 Content-Type이 text/plain이 된다. Referer는 보내지 않는다. 쿠키가 없으면 Cookie 헤더를 뺀다.
+  static Map<String, String> jsonHeaders(String cookieHeader) => {
+    'User-Agent': userAgent,
+    'content_type': 'application/json; charset=utf-8',
+    'Accept': 'application/json',
+    'Accept-Encoding': 'gzip',
+    'Content-Type': 'text/plain; charset=utf-8',
+    if (cookieHeader.isNotEmpty) 'Cookie': cookieHeader,
+  };
+
+  /// 첨부·사진 GET 헤더(같은 앱용 세션 쿠키와 UA).
+  static Map<String, String> fileHeaders(String cookieHeader) => {
+    'User-Agent': userAgent,
+    'Accept-Encoding': 'gzip',
+    if (cookieHeader.isNotEmpty) 'Cookie': cookieHeader,
+  };
+
+  static int _packetSeq = 0;
+
+  /// 공식 앱 `screen_id`는 HTTP 패킷 순번(프로세스 시작 때 0부터 1씩)이다.
+  static int nextScreenId() => _packetSeq++;
+
+  static void resetForTest() => _packetSeq = 0;
+
+  static Future<({String sdk, String model})>? _device;
+
+  /// `system_version`(Build.VERSION.SDK_INT)과 `device_md`(Build.MODEL). 백그라운드 isolate 에서도 읽도록
+  /// 채널 대신 시스템 속성을 읽는다. 못 읽으면 빈 값.
+  static Future<({String sdk, String model})> device() => _device ??= () async {
+    if (!Platform.isAndroid) return (sdk: '', model: '');
+    Future<String> prop(String key) async {
+      try {
+        final r = await Process.run('getprop', [key]);
+        return r.exitCode == 0 ? '${r.stdout}'.trim() : '';
+      } catch (_) {
+        return '';
+      }
+    }
+
+    return (
+      sdk: await prop('ro.build.version.sdk'),
+      model: await prop('ro.product.model'),
+    );
+  }();
+
+  static void setDeviceForTest(String sdk, String model) =>
+      _device = Future.value((sdk: sdk, model: model));
+
+  /// JSON `head`. 공식 `HttpDefaultNetworkManager.setRequestHeader()`와 같은 키·값.
+  static Future<Map<String, String>> head() async {
+    final d = await device();
+    return {
+      'app_version': appVersion,
+      'app_name': appName,
+      'appid': appId,
+      'screen_id': '${nextScreenId()}',
+      'system_version': d.sdk,
+      'system_name': 'Android',
+      'device_id': deviceId,
+      'device_md': d.model,
+      'callback_request_data_flag': 'n',
+      'action': 'defensiveCode',
+      'service_id': 'smartOffice',
+    };
+  }
+
+  /// 공식 `JwtManager.injectObservationToken` + `CapabilityManager.injectForRequest` 와 같은 본문 표식 부착.
+  static Map<String, dynamic> body(
+    String path,
+    Map<String, dynamic> data, {
+    String? accessToken,
+  }) {
+    final out = Map<String, dynamic>.of(data)
+      ..remove('accessToken')
+      ..remove('jwtClientVersion')
+      ..remove('capabilityToken')
+      ..remove('capabilityClientVersion');
+    out['langType'] = 'K';
+    if (jwtPaths.contains(path)) {
+      out['jwtClientVersion'] = jwtClientVersion;
+      if (accessToken != null && accessToken.isNotEmpty) {
+        out['accessToken'] = accessToken;
+      }
+    }
+    if (capabilityPaths.contains(path)) {
+      out['capabilityClientVersion'] = capabilityClientVersion;
+    }
+    return out;
+  }
+}

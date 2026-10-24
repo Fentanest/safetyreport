@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="ic_launcher_background">#0035B9</color>
+    <!-- 스타팅 화면(A안) 배경과 같은 테마 배경색 — 시스템 시작 화면에서 Flutter 첫 프레임까지 색이 바뀌지 않게 한다. -->
+    <color name="launch_background">#F8FAFC</color>
 </resources>

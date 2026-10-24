@@ -803,7 +803,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     final dialogMsg = isStandalone
         ? '선택한 .db 파일 형식을 자동 감지합니다.\n'
-              '모바일 백업이면 그대로 복원하고, 서버 DB면 standalone 형식으로 변환합니다.\n'
+              '모바일 백업이면 그대로 복원하고, PC 버전 DB면 앱 형식으로 변환합니다.\n'
               '같은 폴더에 -wal/-shm 파일이 있으면 함께 반영합니다.\n'
               '계속하시겠습니까?'
         : '서버의 DB가 선택한 파일로 교체됩니다. (서버 형식·모바일 형식 모두 자동 감지)\n'
@@ -848,7 +848,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           await LocalDbService.replaceFromBackup(selectedPath);
         } else {
           throw Exception(
-            '알 수 없는 DB 형식입니다. 서버 DB 또는 모바일 백업 .db 파일만 사용할 수 있습니다.',
+            '알 수 없는 DB 형식입니다. PC 버전 DB 또는 모바일 백업 .db 파일만 사용할 수 있습니다.',
           );
         }
 
@@ -857,7 +857,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           if (!mounted) return;
           showSrSnack(
             context,
-            kind == 'server' ? '서버 DB 변환 복원이 완료되었습니다.' : '모바일 백업 복원이 완료되었습니다.',
+            kind == 'server' ? 'PC 버전 DB 변환 복원이 완료되었습니다.' : '모바일 백업 복원이 완료되었습니다.',
             kind: SrSnackKind.success,
           );
         }
@@ -904,13 +904,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final p = context.read<ReportProvider>();
     final isStandalone = p.appMode == AppMode.standalone;
     if (isStandalone) {
-      await _confirmStandaloneToServer();
+      // 모바일 일원화(2026-10-24): PC 버전 서비스 종료로 Client 전환을 열지 않는다(코드는 남겨 둔다).
+      showSrSnack(context, 'PC 버전 서비스가 종료되어 연결 방식을 바꿀 수 없습니다.');
+      return;
     } else {
       await _confirmServerToStandalone();
     }
   }
 
   /// Standalone → Client: 현재 standalone DB 를 자동 백업 후 reset.
+  // 모바일 일원화(2026-10-24): 진입만 막고 코드는 이번에 지우지 않는다(사용자 결정).
+  // ignore: unused_element
   Future<void> _confirmStandaloneToServer() async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -1289,10 +1293,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         ],
                       ),
                     ),
-                    TextButton(
-                      onPressed: _confirmModeReset,
-                      child: const Text('변경'),
-                    ),
+                    // 모바일 일원화(2026-10-24): Client(PC) 전환 진입을 없앴다. 남은 Client 설정은 시작 때 전환 안내로 간다.
+                    if (!isStandalone)
+                      TextButton(
+                        onPressed: _confirmModeReset,
+                        child: const Text('변경'),
+                      ),
                   ],
                 ),
               ),
