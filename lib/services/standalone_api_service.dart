@@ -219,19 +219,32 @@ class StandaloneApiService {
   /// 네트워크 에러(connection reset, timeout 등) 시 1초 sleep 후 최대 3회 재시도.
   /// 401 시 자동 재로그인 후 1회 재시도.
   // ── 공식 사이트 요청 속도(2026-10-24 실측) ──
-  // 상세를 간격 없이 보내면 약 19건, 1초 간격 27건, 3초 간격 60건(186초) 뒤 429 `detail_rate_limited`(Retry-After 없음).
-  // 막히면 60초 쉬어도 그대로, 120초 뒤 다시 받는다. 한 번에 약 40건 + 10초에 1건꼴로 차는 한도로 보인다.
-  // 정확한 값에 기대지 않고 간격을 자동 조절한다: 429 면 두 배(최대 15초), 20건 연속 성공마다 15%씩 줄인다(최소 기본값).
+  // 환경마다 제한 시점이 다르다. 1초 간격은 40/54건 뒤 429가 났고, 같은 세션에서 10초 뒤 회복한 경우도 확인했다.
+  // 상세의 3초 기본 간격은 유지한다. 확인된 상세 제한만 짧게 재개를 확인하되, 계속 막히면 긴 대기로 물러난다.
 
-  /// 인증 요청 사이 최소 간격(기본값). 모든 공식 API 인증 요청(목록·상세·사진)이 이 관문을 지난다.
+  /// 상세·사진 인증 요청 기본 간격. 목록도 같은 관문을 지나지만 정상 상태에서는 1초 간격을 쓴다.
   @visibleForTesting
   static Duration officialRequestInterval = const Duration(seconds: 3);
+  // 실제 전체 목록 3,162건(80요청)을 1초 간격으로 누락·중복 없이 확인했다. 상세 기본 간격과 구분한다.
+  static const _listRequestInterval = Duration(seconds: 1);
   static const _maxRequestInterval = Duration(seconds: 15);
 
-  /// 429 를 받은 같은 요청을 다시 보내기 전 기다리는 시간(초). 다 쓰면 [OfficialRateLimitedException].
-  /// 실측상 60초로는 풀리지 않아 2분부터 기다린다(짧게 다시 두드리면 한도만 더 쓴다).
+  /// 사유가 불명확한 429의 보수적인 대기(초). 다 쓰면 [OfficialRateLimitedException].
+  /// 상세 제한과 서버 Retry-After는 아래 별도 정책을 따른다.
   @visibleForTesting
   static List<int> rateLimitWaitSeconds = const [120, 180, 300];
+
+  /// 누적 재시도 시각 10·30·60·120·300·600초. 기존 120·300·600초도 유지한다.
+  /// 사유가 불명확한 429에는 적용하지 않는다. 서버 Retry-After가 있으면 그 값을 우선한다.
+  @visibleForTesting
+  static List<int> detailRateLimitWaitSeconds = const [
+    10,
+    20,
+    30,
+    60,
+    180,
+    300,
+  ];
 
   /// 기다리는 동안 true 면 바로 그만둔다(동기화 중지·백그라운드 마감).
   static bool Function()? abortWait;
@@ -241,8 +254,13 @@ class StandaloneApiService {
 
   @visibleForTesting
   static Future<void> Function(Duration)? sleepForTest;
+  @visibleForTesting
+  static DateTime Function()? nowForTest;
+  static DateTime _now() => nowForTest?.call() ?? DateTime.now();
 
   static DateTime _nextRequestAt = DateTime.fromMillisecondsSinceEpoch(0);
+  static DateTime _cooldownUntil = DateTime.fromMillisecondsSinceEpoch(0);
+  static Future<void> _pacingTail = Future<void>.value();
   static Duration? _interval;
   static int _okStreak = 0;
 
@@ -252,6 +270,8 @@ class StandaloneApiService {
   @visibleForTesting
   static void resetPacingForTest() {
     _nextRequestAt = DateTime.fromMillisecondsSinceEpoch(0);
+    _cooldownUntil = DateTime.fromMillisecondsSinceEpoch(0);
+    _pacingTail = Future<void>.value();
     _interval = null;
     _okStreak = 0;
   }
@@ -274,12 +294,36 @@ class StandaloneApiService {
     }
   }
 
-  /// 다음 요청 자리를 먼저 잡고 기다린다 — 동시에 불려도 간격이 겹치지 않는다.
-  static Future<void> _pace() async {
-    final now = DateTime.now();
-    final at = _nextRequestAt.isAfter(now) ? _nextRequestAt : now;
-    _nextRequestAt = at.add(currentRequestInterval);
-    if (at.isAfter(now)) await _sleep(at.difference(now));
+  /// 실제 전송 직전 순서대로 입장한다. 이미 대기하던 요청도 새 429 쿨다운을 다시 확인한다.
+  static Future<void> _pace(Uri uri) async {
+    final previous = _pacingTail;
+    final released = Completer<void>();
+    _pacingTail = released.future;
+    await previous;
+    try {
+      var now = _now();
+      var at = _nextRequestAt.isAfter(now) ? _nextRequestAt : now;
+      if (_cooldownUntil.isAfter(at)) at = _cooldownUntil;
+      while (at.isAfter(now)) {
+        await _sleep(
+          at.difference(now),
+          abortable: _cooldownUntil.isAfter(now),
+        );
+        // 대기 중 다른 응답이 더 긴 제한을 알렸다면 먼저 잡은 자리를 버리고 그 시각까지 기다린다.
+        if (!_cooldownUntil.isAfter(at)) break;
+        now = _now();
+        at = _cooldownUntil;
+      }
+      final afterWait = _now();
+      final sentAt = afterWait.isAfter(at) ? afterWait : at;
+      final interval =
+          _interval == null && uri.path == '/api/v1/portal/mypage/mysafereport'
+          ? _listRequestInterval
+          : currentRequestInterval;
+      _nextRequestAt = sentAt.add(interval);
+    } finally {
+      released.complete();
+    }
   }
 
   static void _noteSuccess() {
@@ -310,30 +354,61 @@ class StandaloneApiService {
     }
   }
 
+  static Duration _rateLimitDelay(http.Response res, int fallbackSeconds) {
+    final value = res.headers['retry-after']?.trim();
+    if (value != null) {
+      final seconds = int.tryParse(value);
+      if (seconds != null && seconds >= 0) return Duration(seconds: seconds);
+      try {
+        final until = HttpDate.parse(value);
+        var reference = _now();
+        // 단말 시계가 잘못돼도 서버가 지정한 대기를 줄이지 않는다.
+        try {
+          final date = res.headers['date'];
+          if (date != null) reference = HttpDate.parse(date);
+        } catch (_) {}
+        final delay = until.difference(reference);
+        return delay < Duration.zero ? Duration.zero : delay;
+      } catch (_) {}
+    }
+    return Duration(seconds: fallbackSeconds);
+  }
+
   static Future<http.Response> _pacedGet(
     Uri uri,
     Map<String, String> headers,
   ) async {
-    await _pace();
+    await _pace(uri);
     return _ownedGet(uri, headers, const Duration(seconds: 20));
   }
 
   static Future<http.Response> _getWithRetry(Uri uri) async {
     var res = await _getOnce(uri);
-    // 429: 같은 요청을 늘려 가며 기다렸다 다시 보낸다. 다음 신고로 넘어가며 계속 두드리지 않는다.
-    for (final seconds in rateLimitWaitSeconds) {
-      if (res.statusCode != 429) break;
+    var attempt = 0;
+    while (res.statusCode == 429) {
+      final waits = _limitReason(res) == 'detail_rate_limited'
+          ? detailRateLimitWaitSeconds
+          : rateLimitWaitSeconds;
+      final delay = _rateLimitDelay(
+        res,
+        waits[math.min(attempt, waits.length - 1)],
+      );
       _noteLimited();
+      final until = _now().add(delay);
+      if (until.isAfter(_cooldownUntil)) _cooldownUntil = until;
+      // 마지막 실패도 다른 요청에 쿨다운을 알린다. 큐의 다음 신고가 즉시 다시 두드리지 않는다.
+      if (attempt >= waits.length) throw const OfficialRateLimitedException();
+      attempt++;
+      final seconds = (delay.inMilliseconds + 999) ~/ 1000;
       debugPrint(
         '[official_api] status=429 reason=${_limitReason(res) ?? 'none'} wait=${seconds}s',
       );
       rateLimitNotice?.call(
         '안전신문고가 요청이 많다며 잠시 막았습니다. $seconds초 기다린 뒤 이어서 받습니다.',
       );
-      await _sleep(Duration(seconds: seconds), abortable: true);
+      // 이 요청만 sleep하지 않는다. _pace가 모든 인증 요청의 공통 대기를 담당한다.
       res = await _getOnce(uri);
     }
-    if (res.statusCode == 429) throw const OfficialRateLimitedException();
     if (res.statusCode == 200) _noteSuccess();
     return res;
   }
