@@ -12,6 +12,7 @@ import '../services/server_connection_service.dart';
 import '../services/crawl_unresolved.dart';
 import '../services/local_db_service.dart';
 import '../services/sync_engine.dart';
+import '../services/sync_operation_admission.dart';
 import '../widgets/auth_status_notice.dart';
 import '../widgets/sync_exit_guard.dart';
 import '../widgets/rebuild_progress_card.dart';
@@ -284,14 +285,16 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
 
     // 끝날 때까지 기다리지 않는다(바로가기 처리 등이 동기화 내내 묶이지 않게).
     unawaited(
-      SyncEngine.start(fullSync: fullSync).then((result) {
+      SyncEngine.start(fullSync: fullSync).then((result) async {
         // 다른 작업(다시 불러오기·개별 동기화)이 작업 소유권을 갖고 있으면 이벤트 없이 busy 로 끝난다 —
-        // 진행 표시를 풀고 이유를 남긴다.
+        // 진행 표시를 풀고, 언제 다시 누르면 되는지 알린다(2026-10-25 사용자 결정).
         if (!mounted || !result.busy || SyncEngine.isRunning) return;
+        final remaining = await SyncOperationAdmission.busyRemaining();
+        if (!mounted) return;
         _setRunning(false);
         setState(
           () => _logLines.add(
-            '[안내] 다른 동기화 작업이 진행 중이라 시작하지 않았습니다. 끝난 뒤 다시 시도해 주세요.',
+            '[안내] ${SyncOperationAdmission.busyMessage(remaining)}',
           ),
         );
       }),

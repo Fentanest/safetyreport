@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-10-25 — 동기화 잠금 5분·거절 안내 문구 정리
+
+- `personal_sync` 잠금 유효 시간을 10분 → 5분으로 줄였다(1분마다 연장은 그대로). 동기화 중 앱이 강제 종료됐을 때 다음 동기화를 막는 시간이 최대 5분이 된다.
+- 동기화를 시작하지 못했을 때의 안내를 엔드유저 문구로 바꿨다. 같은 앱에서 동기화가 돌고 있으면 "다른 동기화가 진행 중입니다. 끝나면 다시 눌러 주세요.",
+  그 밖에는 남은 잠금 시간을 분 단위로 올려 "약 N분 뒤 다시 눌러 주세요."로 알린다(`SyncOperationAdmission.busyRemaining`/`busyMessage`, `crawl_screen.dart`).
+- 시험: `test/services/sync_lease_message_test.dart` 5건 추가. `flutter analyze --no-pub lib test` 문제 없음, 전체 `flutter test` 2,928 통과 / 48 skip / 0 실패(구분 보강 전 실행) — 보강 뒤 관련 테스트(신규·community·db_optimize) 827 통과.
+  실기기 강제 종료 재현은 미검증.
+
 ## 2026-10-25 — 모바일 일원화: 스타팅·로그인·Client 전환, 앱용 API 식별정보·기관 이름 검색 (미커밋·미출시)
 
 계획: `docs/plans/2026-10-24-mobile-unification-plan.md`(사용자 결정 기록). 구현 Opus, 교차 검토 Codex(읽기 전용, 7건 지적 → 모두 반영).
