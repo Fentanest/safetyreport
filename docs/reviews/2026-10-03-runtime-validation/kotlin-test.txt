@@ -454,7 +454,7 @@ If you are a plugin author, please migrate your plugin to Built-in Kotlin using 
 > Task :workmanager_android:processDebugManifest UP-TO-DATE
 
 > Task :app:processDebugMainManifest
-/home/better0101/projects/safetyreport-mobile/android/app/src/debug/AndroidManifest.xml Warning:
+~/projects/safetyreport-mobile/android/app/src/debug/AndroidManifest.xml Warning:
 	provider#com.crazecoder.openfile.FileProvider@android:authorities was tagged at AndroidManifest.xml:0 to replace other declarations but no other declaration present
 
 > Task :app:outputDebugAppLinkSettings
@@ -528,7 +528,7 @@ If you are a plugin author, please migrate your plugin to Built-in Kotlin using 
 > Task :workmanager_android:processDebugJavaRes UP-TO-DATE
 
 > Task :app:compileDebugKotlin
-w: file:///home/better0101/projects/safetyreport-mobile/android/app/src/main/kotlin/com/fentanest/mysafetyreport/WsService.kt:559:14 'fun addAction(p0: Int, p1: CharSequence!, p2: PendingIntent!): Notification.Builder!' is deprecated. Deprecated in Java.
+w: file://~/projects/safetyreport-mobile/android/app/src/main/kotlin/com/fentanest/mysafetyreport/WsService.kt:559:14 'fun addAction(p0: Int, p1: CharSequence!, p2: PendingIntent!): Notification.Builder!' is deprecated. Deprecated in Java.
 
 > Task :app:compileDebugJavaWithJavac UP-TO-DATE
 > Task :app:processDebugJavaRes UP-TO-DATE
@@ -540,7 +540,7 @@ w: file:///home/better0101/projects/safetyreport-mobile/android/app/src/main/kot
 > Task :app:processDebugUnitTestJavaRes UP-TO-DATE
 > Task :app:testDebugUnitTest
 
-[Incubating] Problems report is available at: file:///home/better0101/projects/safetyreport-mobile/build/reports/problems/problems-report.html
+[Incubating] Problems report is available at: file://~/projects/safetyreport-mobile/build/reports/problems/problems-report.html
 
 Deprecated Gradle features were used in this build, making it incompatible with Gradle 10.
 

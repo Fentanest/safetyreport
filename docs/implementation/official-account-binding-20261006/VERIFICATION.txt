@@ -1,5 +1,5 @@
 r2 verification (2026-10-06)
-Flutter: /home/better0101/development/flutter-3.47.5/bin/flutter
+Flutter: ~/development/flutter-3.47.5/bin/flutter
 Environment: FLUTTER_SUPPRESS_ANALYTICS=true DART_SUPPRESS_ANALYTICS=true
 Branch: fix/official-account-binding
 HEAD: 1c6e27cb (uncommitted implementation)

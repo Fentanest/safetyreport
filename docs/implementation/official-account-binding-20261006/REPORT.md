@@ -46,7 +46,7 @@
 
 ## 검사
 
-Flutter는 `/home/better0101/development/flutter-3.47.5/bin/flutter`만 사용한다. 명령 앞에
+Flutter는 `~/development/flutter-3.47.5/bin/flutter`만 사용한다. 명령 앞에
 `FLUTTER_SUPPRESS_ANALYTICS=true DART_SUPPRESS_ANALYTICS=true`를 지정했다.
 
 - `flutter analyze --no-pub`: **error 0 / warning 9 / info 0**, 종료 **1**. 기존 `agency_registry_wiring_test.dart` 6개·`registry_vectors_test.dart` 3개 unnecessary_cast이며 신규 진단 0. 경고 때문에 명령 자체는 성공 종료가 아니다.

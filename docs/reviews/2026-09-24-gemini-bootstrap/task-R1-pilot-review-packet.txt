@@ -1,9 +1,9 @@
 [작업서 R1 — UI 리뉴얼 시범 구현 독립 검수 / Opus 5.5 발행 / 상향 권한(사용자 승인)]
 워크스페이스:
-- 모바일: /home/better0101/projects/safetyreport-mobile-gemini-pilot (base c64be69a + Opus 미커밋 변경을 복사한 폐기용 사본. `git diff` + untracked 가 검수 대상)
-- 서버: /home/better0101/projects/safetyreport-gemini-pilot (base 17df6cb + 변경 복사본. tests/test_report_stats_service.py 는 .gitignore 대상이라 untracked 아님 — 직접 열어 볼 것)
-허용: 셸(grep, git diff, flutter analyze, flutter test, 서버는 `PYTHONPATH=. /home/better0101/projects/safetyreport/venv/bin/python -m unittest tests/test_report_stats_service.py`), 두 사본 내부 파일 생성(검수용 테스트는 test/_review/ 아래만).
-금지: 두 사본 밖 쓰기(특히 원본 레포 /home/better0101/projects/safetyreport-mobile, /home/better0101/projects/safetyreport), git commit/push/stash, 전역 설치·설정, 에뮬레이터/adb, 골든 갱신(--update-goldens), 운영 API 호출.
+- 모바일: ~/projects/safetyreport-mobile-gemini-pilot (base c64be69a + Opus 미커밋 변경을 복사한 폐기용 사본. `git diff` + untracked 가 검수 대상)
+- 서버: ~/projects/safetyreport-gemini-pilot (base 17df6cb + 변경 복사본. tests/test_report_stats_service.py 는 .gitignore 대상이라 untracked 아님 — 직접 열어 볼 것)
+허용: 셸(grep, git diff, flutter analyze, flutter test, 서버는 `PYTHONPATH=. ~/projects/safetyreport/venv/bin/python -m unittest tests/test_report_stats_service.py`), 두 사본 내부 파일 생성(검수용 테스트는 test/_review/ 아래만).
+금지: 두 사본 밖 쓰기(특히 원본 레포 ~/projects/safetyreport-mobile, ~/projects/safetyreport), git commit/push/stash, 전역 설치·설정, 에뮬레이터/adb, 골든 갱신(--update-goldens), 운영 API 호출.
 
 먼저 읽을 것: AGENTS.md, PROJECT_RULES.md, docs/design/ui-renewal-spec.md, docs/design/statistics-spec.md, docs/design/feature-matrix.csv, docs/testing/ui-test-plan.md
 사용자 결정(2026-09-24): D-01 다크=슬레이트(토큰 보드 값), D-02 상태색 모바일 먼저 변경(웹은 나중), D-03 primary 통합+모드 별도 표시, D-04 기기 기본 글꼴, S-02 평균 처리일 계산 기능(Standalone 직접, Client 서버 API), Client 월별 추이 = 서버 신규 API, 과태료 월별 차트 만들지 않음.

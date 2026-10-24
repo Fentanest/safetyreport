@@ -1,5 +1,5 @@
 [작업서 R2 — UI 리뉴얼 최종 독립 검수 / Opus 5.5 발행 / 상향 권한(사용자 승인)]
-워크스페이스: /home/better0101/projects/safetyreport-mobile-gemini-final (base 119647fae17cbe72389b0c1936a518b91c6cef72, 폐기용 사본). 검수 대상: base c64be69a 이후 전체 변경(git log c64be69a..HEAD, git diff c64be69a..HEAD -- lib test).
+워크스페이스: ~/projects/safetyreport-mobile-gemini-final (base 119647fae17cbe72389b0c1936a518b91c6cef72, 폐기용 사본). 검수 대상: base c64be69a 이후 전체 변경(git log c64be69a..HEAD, git diff c64be69a..HEAD -- lib test).
 허용: 셸(grep, git log/diff, flutter analyze, flutter test), test/_review/ 아래 검수용 테스트 작성. 금지: 워크스페이스 밖 쓰기, git commit/push/stash, **dart format 등 파일 일괄 재작성**, 전역 설치, 에뮬레이터/adb, 네트워크 API, --update-goldens.
 먼저 읽기: AGENTS.md, PROJECT_RULES.md, docs/design/ui-renewal-spec.md(결정 D-01~D-09), docs/design/statistics-spec.md(S-01~S-10), docs/design/feature-matrix.csv, docs/testing/ui-test-plan.md, CHANGELOG.md 2026-09-24 항목.
 실제 렌더: .review-inputs/screens/{light,dark}_*.png — 에뮬레이터(Android 15, 1080x2400) Standalone **데모 데이터(3건)** 전 화면. 시안: .review-inputs/design/*.png. 승인된 골든: test/golden/goldens/*.png.

@@ -9,9 +9,9 @@
 
 ## 검증
 
-- `/home/better0101/development/flutter/bin/flutter analyze --no-pub lib`: **통과**, No issues found.
-- `/home/better0101/development/flutter/bin/flutter analyze --no-pub lib/widgets/consent_markdown.dart test/widgets/consent_markdown_test.dart`: **통과**, No issues found.
-- `/home/better0101/development/flutter/bin/flutter test --no-pub test/widgets/consent_markdown_test.dart`: **실행 전 차단**. Flutter SDK의 `bin/cache/engine.stamp`가 읽기 전용이어서 `update_engine_version.sh`에서 종료했다. 첫 `flutter test` 시도도 같은 오류였다. 위젯 테스트 통과 및 실제 렌더 스크린샷은 이 작업 환경에서 확인하지 못했다.
+- `~/development/flutter/bin/flutter analyze --no-pub lib`: **통과**, No issues found.
+- `~/development/flutter/bin/flutter analyze --no-pub lib/widgets/consent_markdown.dart test/widgets/consent_markdown_test.dart`: **통과**, No issues found.
+- `~/development/flutter/bin/flutter test --no-pub test/widgets/consent_markdown_test.dart`: **실행 전 차단**. Flutter SDK의 `bin/cache/engine.stamp`가 읽기 전용이어서 `update_engine_version.sh`에서 종료했다. 첫 `flutter test` 시도도 같은 오류였다. 위젯 테스트 통과 및 실제 렌더 스크린샷은 이 작업 환경에서 확인하지 못했다.
 - `flutter analyze lib` 실행 중 자동 변경된 `pubspec.lock`은 원래 상태로 되돌렸다. 의존성 파일은 변경하지 않았다.
 
 ## 통합자(community-map 세션) 후속 조정

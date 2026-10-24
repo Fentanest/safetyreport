@@ -2,7 +2,7 @@
 
 ## 범위와 원인
 
-- 작업 위치: `/home/better0101/projects/worktree/mobile-demo-fix`, 브랜치 `fix/demo-mode-bypass`.
+- 작업 위치: `~/projects/worktree/mobile-demo-fix`, 브랜치 `fix/demo-mode-bypass`.
 - 기준: `450938b4` (`origin/dev`, v2.0.3+34). 버전 원본 `VERSION`과 `pubspec.yaml`을 **2.0.4+35**로 변경했다.
 - 9552b937은 `main.dart`의 데모 즉시 진입을 게이트/클라우드/계정 복구 화면 뒤로 옮기고, 게이트 상실 시 데모 예외와 `communityNavAllowed`의 데모 예외를 제거했다. `SetupScreen`의 심사 계정 판별에도 `!accountRecovery` 조건을 추가했다.
 - 그 결과 합성 자료만 보여야 하는 데모에도 카카오·클라우드 연결이 필수가 됐다. 새 설치에서는 Standalone 선택 직후 카카오 화면으로 이동하여 심사용 로그인 입력 자체에도 도달할 수 없었다.
@@ -37,7 +37,7 @@
 
 ## 검사
 
-Flutter는 `/home/better0101/development/flutter-3.47.5/bin/flutter`만 사용했다. 새 worktree의 `.dart_tool` 준비는 `flutter pub get --offline`으로 했으며 lockfile/의존성 버전은 바꾸지 않았다. 분석/테스트에는 `--no-pub`을 사용했다.
+Flutter는 `~/development/flutter-3.47.5/bin/flutter`만 사용했다. 새 worktree의 `.dart_tool` 준비는 `flutter pub get --offline`으로 했으며 lockfile/의존성 버전은 바꾸지 않았다. 분석/테스트에는 `--no-pub`을 사용했다.
 
 | 검사 | 결과 |
 |---|---|
@@ -51,7 +51,7 @@ Flutter는 `/home/better0101/development/flutter-3.47.5/bin/flutter`만 사용�
 
 초기 추가 테스트에는 기기 이름 MethodChannel을 주입하지 않아 가상 시간 timeout을 기다리는 문제가 있었다. 기기 이름을 명시적으로 주입하고 테스트 종료 시 poll을 정리한 후 2개 모두 통과했다. 전체 테스트의 최종 재실행 결과만 완료 결과에 사용한다.
 
-빌드는 Kotlin 데몬의 기본 임시 디렉터리(`/home/better0101/.local/share/kotlin/daemon`) 쓰기 제한 경고 후 fallback으로 성공했다. 프로젝트/SDK 버전이나 빌드 설정을 바꾸지 않았다. `android/key.properties`가 없는 것을 확인했으며 배포 서명키·키스토어를 열지 않았다.
+빌드는 Kotlin 데몬의 기본 임시 디렉터리(`~/.local/share/kotlin/daemon`) 쓰기 제한 경고 후 fallback으로 성공했다. 프로젝트/SDK 버전이나 빌드 설정을 바꾸지 않았다. `android/key.properties`가 없는 것을 확인했으며 배포 서명키·키스토어를 열지 않았다.
 
 ## 에뮬레이터 증거
 

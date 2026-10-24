@@ -19,7 +19,7 @@
 - **테스트 파일 경로**: `test/_tooling_probe/p2_golden_test.dart`
 - **생성된 골든 파일 경로**: `test/_tooling_probe/goldens/korean_icon_golden.png`
 - **한글 폰트(호스트) 경로**: `/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc`
-- **아이콘 폰트(Flutter SDK) 경로**: `/home/better0101/development/flutter/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf`
+- **아이콘 폰트(Flutter SDK) 경로**: `~/development/flutter/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf`
 - **검증 결과**: `FontLoader`를 이용해 위 경로의 폰트들을 로드하도록 구성한 골든 테스트를 `--update-goldens`로 최초 생성한 뒤, 옵션 없이 두 번째 실행(`flutter test test/_tooling_probe/p2_golden_test.dart`)했을 때 성공적으로 비교 통과(`All tests passed!`)함을 확인했습니다. 
 
 ## P3 결과

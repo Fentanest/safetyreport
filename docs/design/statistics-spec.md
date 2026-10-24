@@ -75,7 +75,7 @@ S-02 외에는 코드를 수정하지 않았다. 새 요약은 각 모드의 기
 
 | 지표 | Standalone | Client | 계약 변경 |
 |---|---|---|---|
-| 월별 신고/답변 | 로컬 SQL 집계 추가 | **서버 신규 endpoint (사용자 결정 2026-09-24)** | **서버 계약 변경 의존성**: 서버 레포(`/home/better0101/projects/safetyreport`)에 월별 집계 API 추가 → `server_contract.dart`/`ServerContract.kt` 에 경로 추가. 필터(연도·법규·취하·대표건·경찰 정규화)를 쿼리로 받아 Standalone 과 같은 정의로 집계. 구서버 404 는 "미지원" 표시(중복 API 호환 방식과 동일) |
+| 월별 신고/답변 | 로컬 SQL 집계 추가 | **서버 신규 endpoint (사용자 결정 2026-09-24)** | **서버 계약 변경 의존성**: 서버 레포(`~/projects/safetyreport`)에 월별 집계 API 추가 → `server_contract.dart`/`ServerContract.kt` 에 경로 추가. 필터(연도·법규·취하·대표건·경찰 정규화)를 쿼리로 받아 Standalone 과 같은 정의로 집계. 구서버 404 는 "미지원" 표시(중복 API 호환 방식과 동일) |
 | 전체 평균 처리기간 (S-02) | **구현**: `LocalDbService.computeStatsOverview` 가 원자료에서 직접 계산 | **구현**: 서버 `/stats/overview` 가 계산해 `avg_days`·`avg_days_count` 로 내려줌 | 기관 평균 합산 안 함. 기존 `/stats` 는 변경 없음 |
 | 금액 미확인 건수 | 로컬 집계 추가 | 서버 필드 추가 필요 | **서버 계약 변경 의존성** |
 | 대표건 기준 일치(S-07) | 해당 없음 | `getStats` 에 `dedupe` 전달 | 서버는 이미 `dedupe` 파라미터를 받음 → 앱만 수정 |

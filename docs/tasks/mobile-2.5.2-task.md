@@ -1,6 +1,6 @@
 # 모바일 2.5.2 긴급 수정 지시서 (2026-10-23)
 
-담당: Astra(Codex gpt-6-astra). 작업 폴더: `/home/better0101/projects/backfill-resume-ws/mobile-252`(branch `fix/rebuild-manifest-252`, 기준 2.5.1+180 `4ad9881d`).
+담당: Astra(Codex gpt-6-astra). 작업 폴더: `~/projects/backfill-resume-ws/mobile-252`(branch `fix/rebuild-manifest-252`, 기준 2.5.1+180 `4ad9881d`).
 검수: Claude. 커밋·push·버전 변경·원격 접속 금지. Flutter 는 `~/development/flutter-3.47.5/bin/flutter`.
 
 ## A. 이슈 12번 — 공식 사이트 목록 조회가 401(“로그인이 만료되었습니다”) **[긴급, 모든 Standalone 사용자]**
