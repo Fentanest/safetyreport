@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'app_prefs_keys.dart';
 import 'official_session.dart';
@@ -69,6 +70,8 @@ class SafepeopleApiService {
     _nextAt = DateTime.fromMillisecondsSinceEpoch(0);
     _loginFuture = null;
     _loginScope = null;
+    sendTimeout = const Duration(seconds: 10);
+    _dropSharedClient();
     SafepeopleClientIdentity.resetForTest();
   }
 
@@ -116,6 +119,26 @@ class SafepeopleApiService {
     return Duration(seconds: fallback);
   }
 
+  /// 앱용 JSON 요청이 함께 쓰는 연결. 공식 앱(OkHttp)처럼 연결을 다시 쓰고, 요청마다 DNS·TCP·TLS 를 새로 맺지 않는다.
+  /// 2026-10-25 실기기 측정: 새 연결마다 맺던 때 약 50~100건에 한 번 응답 헤더 전에 멈춰 20초 타임아웃을 기다렸다.
+  /// 네트워크 오류가 나면 멈춘 연결이 남지 않게 버리고 다음 요청에서 새로 만든다.
+  static http.Client? _client;
+
+  /// 응답 헤더까지 기다리는 시간. 실측 응답은 1초 미만(최대 약 0.4초)이라 멈춘 요청을 오래 기다리지 않는다.
+  @visibleForTesting
+  static Duration sendTimeout = const Duration(seconds: 10);
+
+  static http.Client _sharedClient() => _client ??= IOClient(
+    HttpClient()
+      ..connectionTimeout = const Duration(seconds: 5)
+      ..idleTimeout = const Duration(seconds: 15),
+  );
+
+  static void _dropSharedClient() {
+    _client?.close();
+    _client = null;
+  }
+
   /// 앱용 요청 하나가 지나가는 관문: 앞 요청이 끝나고 [requestInterval]이 지나야 다음 요청을 보낸다.
   static Future<T> _gate<T>(
     Future<T> Function() send, {
@@ -155,7 +178,8 @@ class SafepeopleApiService {
       try {
         response = await _gate(
           () async {
-            final client = httpClientFactoryForTest?.call() ?? http.Client();
+            final testClient = httpClientFactoryForTest?.call();
+            final client = testClient ?? _sharedClient();
             try {
               final request = http.Request('POST', Uri.parse('$_base/$path'))
                 ..followRedirects = false
@@ -169,25 +193,28 @@ class SafepeopleApiService {
                   'body': body,
                 });
               return await http.Response.fromStream(
-                await client.send(request).timeout(const Duration(seconds: 20)),
+                await client.send(request).timeout(sendTimeout),
               ).timeout(const Duration(seconds: 20));
             } on SocketException catch (e) {
+              _dropSharedClient();
               throw NativeUnavailable(
                 'native_network',
                 'SocketException:${e.osError?.errorCode ?? '-'}',
               );
             } on TimeoutException {
+              _dropSharedClient();
               throw const NativeUnavailable(
                 'native_network',
                 'TimeoutException',
               );
             } on http.ClientException catch (e) {
+              _dropSharedClient();
               throw NativeUnavailable(
                 'native_network',
                 e.runtimeType.toString(),
               );
             } finally {
-              client.close();
+              testClient?.close();
             }
           },
           scope: scope,

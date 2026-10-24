@@ -231,10 +231,9 @@ void main() {
         (first.result['answers'] as List).single['C_MANAGE_ORG'],
         '1234567',
       );
-      expect(
-        (first.envelope['compatibility'] as Map)['agency_code_sources'],
-        ['instt_search'],
-      );
+      expect((first.envelope['compatibility'] as Map)['agency_code_sources'], [
+        'instt_search',
+      ]);
       // 15건 → 두 쪽(1, 11)을 끝까지 읽는다.
       final searches = requests
           .where((r) => r.url.path == '/api/sys/insttSub3')
@@ -244,7 +243,10 @@ void main() {
       expect(portalCalls, 0);
       requests.clear();
       await StandaloneApiService.fetchReportDetail('SYN1');
-      expect(requests.where((r) => r.url.path == '/api/sys/insttSub3'), isEmpty);
+      expect(
+        requests.where((r) => r.url.path == '/api/sys/insttSub3'),
+        isEmpty,
+      );
     },
   );
 
@@ -315,7 +317,10 @@ void main() {
         return response(
           {'resCd': '0', 'accessToken': 'native-secret-$logins'},
           headers: loginCount == 1
-              ? {'set-cookie': 'JSESSIONID=native-cookie-secret; Path=/,KEEP=k1; Path=/'}
+              ? {
+                  'set-cookie':
+                      'JSESSIONID=native-cookie-secret; Path=/,KEEP=k1; Path=/',
+                }
               : {'set-cookie': 'JSESSIONID=rotated; Path=/'},
         );
       }
@@ -399,7 +404,10 @@ void main() {
     final read = requests.firstWhere(
       (r) => r.url.path.endsWith('mySingoDetail'),
     );
-    expect(read.headers['Cookie'], 'JSESSIONID=native-cookie-secret; SCOUTER=x1');
+    expect(
+      read.headers['Cookie'],
+      'JSESSIONID=native-cookie-secret; SCOUTER=x1',
+    );
   });
 
   test(
@@ -486,20 +494,23 @@ void main() {
     },
   );
 
-  test('a transient app network error is retried instead of using the portal', () async {
-    var failed = 0;
-    handler = (request) async {
-      if (request.url.path.endsWith('mySingoDetail') && failed < 2) {
-        failed++;
-        throw http.ClientException('connection reset');
-      }
-      return null;
-    };
-    final result = await StandaloneApiService.fetchReportDetail('SYN1');
-    expect(result.envelope['source_api'], 'safepeople-app-v1');
-    expect(portalCalls, 0);
-    expect(failed, 2);
-  });
+  test(
+    'a transient app network error is retried instead of using the portal',
+    () async {
+      var failed = 0;
+      handler = (request) async {
+        if (request.url.path.endsWith('mySingoDetail') && failed < 2) {
+          failed++;
+          throw http.ClientException('connection reset');
+        }
+        return null;
+      };
+      final result = await StandaloneApiService.fetchReportDetail('SYN1');
+      expect(result.envelope['source_api'], 'safepeople-app-v1');
+      expect(portalCalls, 0);
+      expect(failed, 2);
+    },
+  );
 
   test(
     'an app call that keeps failing stops the sync as a temporary error and never reads the portal',
@@ -622,6 +633,25 @@ void main() {
         StandaloneApiService.fetchReportDetail('SYN1'),
         throwsA(isA<OfficialSessionRejectedException>()),
       );
+      expect(portalCalls, 0);
+    },
+  );
+
+  test(
+    'a request stuck before headers is retried, not sent to the portal',
+    () async {
+      SafepeopleApiService.sendTimeout = const Duration(milliseconds: 50);
+      var detailCalls = 0;
+      handler = (request) async {
+        if (request.url.path.endsWith('mySingoDetail') && detailCalls++ == 0) {
+          await Completer<void>().future; // 응답 헤더 전에 멈춘 연결
+        }
+        return null;
+      };
+      final fetched = await StandaloneApiService.fetchReportDetail('SYN1');
+      expect(fetched.envelope['source_api'], 'safepeople-app-v1');
+      expect(paths.where((p) => p.endsWith('mySingoDetail')).length, 2);
+      expect(sleeps, contains(const Duration(seconds: 1)));
       expect(portalCalls, 0);
     },
   );
