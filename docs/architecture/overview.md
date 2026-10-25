@@ -4,6 +4,14 @@
 > 본문은 원문을 **그대로** 옮겼다. 코드와 달라진 부분은 아래 "코드 대조 정정"에만 적고 원문은 고치지 않았다.
 > 원본 전체 사본: [legacy-claude-reference.md](legacy-claude-reference.md) · 제목별 대응표: [README.md](README.md)
 
+## 코드 대조 정정: 파일 화면 (2026-10-25)
+
+- 설정 > 데이터 관리 및 옛 네이티브 파일 탭 인덱스 5는 `AppRoutes.openFiles`를 통해 Standalone의 `FileManagerScreen`으로 간다. Client는 기존 `FileBrowserScreen`을 유지한다.
+- 홈은 원본 JSON(앱 내부), DB 백업(짝 파일 묶음), 엑셀, 지역 순위, 기타(내용이 있을 때)를 합산한다. 기타의 하위 폴더도 탐색하며 모든 파일 검색·최근 파일은 하위 파일까지 포함한다. 예전 공용 `raw_details`만 명시적으로 제외한다.
+- `FileManagerSource`가 별도 isolate에서 나열·stat·검색·정렬한다. 화면은 `SliverList.builder`로 필요한 행만 만든다. 정렬·방향은 SharedPreferences에 기억한다.
+- 선택 작업은 공유(짝 파일 포함 100개 한도), SAF 내보내기, 확인 뒤 파일 삭제다. 원본 메뉴에서 기존 `RawDetailViewScreen`과 `LocalDbService.getReport` → `showReportDetailSheet`로 이동한다. 신고 레코드는 삭제하지 않는다.
+- 원본 폴더 메뉴와 빈 화면의 재생성은 DB를 ID 순서 64건씩 읽어 없는 사본만 만들며 진행·취소·실패 개수를 알린다. 엑셀은 기존 `ExcelExportService` 및 취하 제외 설정·문서 저장 위치·진행·취소를 보존한다.
+
 ## 코드 대조 정정 (2026-09-24, base `c64be69a`)
 
 대용량 SQL/페이지·revision 캐시, protocol 3, 키보드 사유 입력 및 공유 DB 저장의 현재 구조는 [bounded-reads.md](bounded-reads.md)를 우선한다. Client의 추가 서버 계약은 [client-read-handoff.md](client-read-handoff.md), 실행 증거/한계는 [검증 기록](../reviews/2026-10-03-runtime-validation.md)을 따른다.

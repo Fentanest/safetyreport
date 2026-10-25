@@ -1,0 +1,753 @@
+Compiled from "FlutterEngine.java"
+public class io.flutter.embedding.engine.FlutterEngine implements io.flutter.util.ViewUtils$DisplayUpdater {
+  public static void resetNextEngineId();
+    Code:
+       0: lconst_1
+       1: putstatic     #19                 // Field nextEngineId:J
+       4: return
+
+  public io.flutter.embedding.engine.FlutterEngine(android.content.Context);
+    Code:
+       0: aload_0
+       1: aload_1
+       2: aconst_null
+       3: invokespecial #23                 // Method "<init>":(Landroid/content/Context;[Ljava/lang/String;)V
+       6: return
+
+  public io.flutter.embedding.engine.FlutterEngine(android.content.Context, java.lang.String[]);
+    Code:
+       0: aload_0
+       1: aload_1
+       2: aconst_null
+       3: aconst_null
+       4: aload_2
+       5: iconst_1
+       6: invokespecial #27                 // Method "<init>":(Landroid/content/Context;Lio/flutter/embedding/engine/loader/FlutterLoader;Lio/flutter/embedding/engine/FlutterJNI;[Ljava/lang/String;Z)V
+       9: return
+
+  public io.flutter.embedding.engine.FlutterEngine(android.content.Context, java.lang.String[], boolean);
+    Code:
+       0: aload_0
+       1: aload_1
+       2: aconst_null
+       3: aconst_null
+       4: aload_2
+       5: iload_3
+       6: invokespecial #27                 // Method "<init>":(Landroid/content/Context;Lio/flutter/embedding/engine/loader/FlutterLoader;Lio/flutter/embedding/engine/FlutterJNI;[Ljava/lang/String;Z)V
+       9: return
+
+  public io.flutter.embedding.engine.FlutterEngine(android.content.Context, java.lang.String[], boolean, boolean);
+    Code:
+       0: aload_0
+       1: aload_1
+       2: aconst_null
+       3: aconst_null
+       4: new           #30                 // class io/flutter/plugin/platform/PlatformViewsController
+       7: dup
+       8: invokespecial #32                 // Method io/flutter/plugin/platform/PlatformViewsController."<init>":()V
+      11: aload_2
+      12: iload_3
+      13: iload         4
+      15: invokespecial #35                 // Method "<init>":(Landroid/content/Context;Lio/flutter/embedding/engine/loader/FlutterLoader;Lio/flutter/embedding/engine/FlutterJNI;Lio/flutter/plugin/platform/PlatformViewsController;[Ljava/lang/String;ZZ)V
+      18: return
+
+  public io.flutter.embedding.engine.FlutterEngine(android.content.Context, io.flutter.embedding.engine.loader.FlutterLoader, io.flutter.embedding.engine.FlutterJNI);
+    Code:
+       0: aload_0
+       1: aload_1
+       2: aload_2
+       3: aload_3
+       4: aconst_null
+       5: iconst_1
+       6: invokespecial #27                 // Method "<init>":(Landroid/content/Context;Lio/flutter/embedding/engine/loader/FlutterLoader;Lio/flutter/embedding/engine/FlutterJNI;[Ljava/lang/String;Z)V
+       9: return
+
+  public io.flutter.embedding.engine.FlutterEngine(android.content.Context, io.flutter.embedding.engine.loader.FlutterLoader, io.flutter.embedding.engine.FlutterJNI, java.lang.String[], boolean);
+    Code:
+       0: aload_0
+       1: aload_1
+       2: aload_2
+       3: aload_3
+       4: new           #30                 // class io/flutter/plugin/platform/PlatformViewsController
+       7: dup
+       8: invokespecial #32                 // Method io/flutter/plugin/platform/PlatformViewsController."<init>":()V
+      11: aload         4
+      13: iload         5
+      15: invokespecial #38                 // Method "<init>":(Landroid/content/Context;Lio/flutter/embedding/engine/loader/FlutterLoader;Lio/flutter/embedding/engine/FlutterJNI;Lio/flutter/plugin/platform/PlatformViewsController;[Ljava/lang/String;Z)V
+      18: return
+
+  public io.flutter.embedding.engine.FlutterEngine(android.content.Context, io.flutter.embedding.engine.loader.FlutterLoader, io.flutter.embedding.engine.FlutterJNI, io.flutter.plugin.platform.PlatformViewsController, java.lang.String[], boolean);
+    Code:
+       0: aload_0
+       1: aload_1
+       2: aload_2
+       3: aload_3
+       4: aload         4
+       6: aload         5
+       8: iload         6
+      10: iconst_0
+      11: invokespecial #35                 // Method "<init>":(Landroid/content/Context;Lio/flutter/embedding/engine/loader/FlutterLoader;Lio/flutter/embedding/engine/FlutterJNI;Lio/flutter/plugin/platform/PlatformViewsController;[Ljava/lang/String;ZZ)V
+      14: return
+
+  public io.flutter.embedding.engine.FlutterEngine(android.content.Context, io.flutter.embedding.engine.loader.FlutterLoader, io.flutter.embedding.engine.FlutterJNI, io.flutter.plugin.platform.PlatformViewsController, java.lang.String[], boolean, boolean);
+    Code:
+       0: aload_0
+       1: aload_1
+       2: aload_2
+       3: aload_3
+       4: aload         4
+       6: aload         5
+       8: iload         6
+      10: iload         7
+      12: aconst_null
+      13: invokespecial #41                 // Method "<init>":(Landroid/content/Context;Lio/flutter/embedding/engine/loader/FlutterLoader;Lio/flutter/embedding/engine/FlutterJNI;Lio/flutter/plugin/platform/PlatformViewsController;[Ljava/lang/String;ZZLio/flutter/embedding/engine/FlutterEngineGroup;)V
+      16: return
+
+  public io.flutter.embedding.engine.FlutterEngine(android.content.Context, io.flutter.embedding.engine.loader.FlutterLoader, io.flutter.embedding.engine.FlutterJNI, io.flutter.plugin.platform.PlatformViewsController, java.lang.String[], boolean, boolean, io.flutter.embedding.engine.FlutterEngineGroup);
+    Code:
+       0: aload_0
+       1: invokespecial #44                 // Method java/lang/Object."<init>":()V
+       4: aload_0
+       5: new           #47                 // class java/util/HashSet
+       8: dup
+       9: invokespecial #49                 // Method java/util/HashSet."<init>":()V
+      12: putfield      #15                 // Field engineLifecycleListeners:Ljava/util/Set;
+      15: aload_0
+      16: new           #50                 // class io/flutter/embedding/engine/FlutterEngine$1
+      19: dup
+      20: aload_0
+      21: invokespecial #52                 // Method io/flutter/embedding/engine/FlutterEngine$1."<init>":(Lio/flutter/embedding/engine/FlutterEngine;)V
+      24: putfield      #55                 // Field engineLifecycleListener:Lio/flutter/embedding/engine/FlutterEngine$EngineLifecycleListener;
+      27: aload_0
+      28: getstatic     #19                 // Field nextEngineId:J
+      31: dup2
+      32: lconst_1
+      33: ladd
+      34: putstatic     #19                 // Field nextEngineId:J
+      37: putfield      #59                 // Field engineId:J
+      40: getstatic     #62                 // Field idToEngine:Ljava/util/Map;
+      43: aload_0
+      44: getfield      #59                 // Field engineId:J
+      47: invokestatic  #66                 // Method java/lang/Long.valueOf:(J)Ljava/lang/Long;
+      50: aload_0
+      51: invokeinterface #72,  3           // InterfaceMethod java/util/Map.put:(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+      56: pop
+      57: aload_1
+      58: aload_1
+      59: invokevirtual #78                 // Method android/content/Context.getPackageName:()Ljava/lang/String;
+      62: iconst_0
+      63: invokevirtual #84                 // Method android/content/Context.createPackageContext:(Ljava/lang/String;I)Landroid/content/Context;
+      66: invokevirtual #88                 // Method android/content/Context.getAssets:()Landroid/content/res/AssetManager;
+      69: astore        9
+      71: goto          82
+      74: astore        10
+      76: aload_1
+      77: invokevirtual #88                 // Method android/content/Context.getAssets:()Landroid/content/res/AssetManager;
+      80: astore        9
+      82: invokestatic  #94                 // Method io/flutter/FlutterInjector.instance:()Lio/flutter/FlutterInjector;
+      85: astore        10
+      87: aload_3
+      88: ifnonnull     100
+      91: aload         10
+      93: invokevirtual #100                // Method io/flutter/FlutterInjector.getFlutterJNIFactory:()Lio/flutter/embedding/engine/FlutterJNI$Factory;
+      96: invokevirtual #104                // Method io/flutter/embedding/engine/FlutterJNI$Factory.provideFlutterJNI:()Lio/flutter/embedding/engine/FlutterJNI;
+      99: astore_3
+     100: aload_0
+     101: aload_3
+     102: putfield      #110                // Field flutterJNI:Lio/flutter/embedding/engine/FlutterJNI;
+     105: aload_0
+     106: new           #114                // class io/flutter/embedding/engine/dart/DartExecutor
+     109: dup
+     110: aload_3
+     111: aload         9
+     113: aload_0
+     114: getfield      #59                 // Field engineId:J
+     117: invokespecial #116                // Method io/flutter/embedding/engine/dart/DartExecutor."<init>":(Lio/flutter/embedding/engine/FlutterJNI;Landroid/content/res/AssetManager;J)V
+     120: putfield      #119                // Field dartExecutor:Lio/flutter/embedding/engine/dart/DartExecutor;
+     123: aload_0
+     124: getfield      #119                // Field dartExecutor:Lio/flutter/embedding/engine/dart/DartExecutor;
+     127: invokevirtual #123                // Method io/flutter/embedding/engine/dart/DartExecutor.onAttachedToJNI:()V
+     130: invokestatic  #94                 // Method io/flutter/FlutterInjector.instance:()Lio/flutter/FlutterInjector;
+     133: invokevirtual #126                // Method io/flutter/FlutterInjector.deferredComponentManager:()Lio/flutter/embedding/engine/deferredcomponents/DeferredComponentManager;
+     136: astore        11
+     138: aload_0
+     139: new           #130                // class io/flutter/embedding/engine/systemchannels/AccessibilityChannel
+     142: dup
+     143: aload_0
+     144: getfield      #119                // Field dartExecutor:Lio/flutter/embedding/engine/dart/DartExecutor;
+     147: aload_3
+     148: invokespecial #132                // Method io/flutter/embedding/engine/systemchannels/AccessibilityChannel."<init>":(Lio/flutter/embedding/engine/dart/DartExecutor;Lio/flutter/embedding/engine/FlutterJNI;)V
+     151: putfield      #135                // Field accessibilityChannel:Lio/flutter/embedding/engine/systemchannels/AccessibilityChannel;
+     154: aload_0
+     155: new           #139                // class io/flutter/embedding/engine/systemchannels/DeferredComponentChannel
+     158: dup
+     159: aload_0
+     160: getfield      #119                // Field dartExecutor:Lio/flutter/embedding/engine/dart/DartExecutor;
+     163: invokespecial #141                // Method io/flutter/embedding/engine/systemchannels/DeferredComponentChannel."<init>":(Lio/flutter/embedding/engine/dart/DartExecutor;)V
+     166: putfield      #144                // Field deferredComponentChannel:Lio/flutter/embedding/engine/systemchannels/DeferredComponentChannel;
+     169: aload_0
+     170: new           #148                // class io/flutter/embedding/engine/systemchannels/LifecycleChannel
+     173: dup
+     174: aload_0
+     175: getfield      #119                // Field dartExecutor:Lio/flutter/embedding/engine/dart/DartExecutor;
+     178: invokespecial #150                // Method io/flutter/embedding/engine/systemchannels/LifecycleChannel."<init>":(Lio/flutter/embedding/engine/dart/DartExecutor;)V
+     181: putfield      #151                // Field lifecycleChannel:Lio/flutter/embedding/engine/systemchannels/LifecycleChannel;
+     184: aload_0
+     185: new           #155                // class io/flutter/embedding/engine/systemchannels/LocalizationChannel
+     188: dup
+     189: aload_0
+     190: getfield      #119                // Field dartExecutor:Lio/flutter/embedding/engine/dart/DartExecutor;
+     193: invokespecial #157                // Method io/flutter/embedding/engine/systemchannels/LocalizationChannel."<init>":(Lio/flutter/embedding/engine/dart/DartExecutor;)V
+     196: putfield      #158                // Field localizationChannel:Lio/flutter/embedding/engine/systemchannels/LocalizationChannel;
+     199: aload_0
+     200: new           #162                // class io/flutter/embedding/engine/systemchannels/MouseCursorChannel
+     203: dup
+     204: aload_0
+     205: getfield      #119                // Field dartExecutor:Lio/flutter/embedding/engine/dart/DartExecutor;
+     208: invokespecial #164                // Method io/flutter/embedding/engine/systemchannels/MouseCursorChannel."<init>":(Lio/flutter/embedding/engine/dart/DartExecutor;)V
+     211: putfield      #165                // Field mouseCursorChannel:Lio/flutter/embedding/engine/systemchannels/MouseCursorChannel;
+     214: aload_0
+     215: new           #169                // class io/flutter/embedding/engine/systemchannels/NavigationChannel
+     218: dup
+     219: aload_0
+     220: getfield      #119                // Field dartExecutor:Lio/flutter/embedding/engine/dart/DartExecutor;
+     223: invokespecial #171                // Method io/flutter/embedding/engine/systemchannels/NavigationChannel."<init>":(Lio/flutter/embedding/engine/dart/DartExecutor;)V
+     226: putfield      #172                // Field navigationChannel:Lio/flutter/embedding/engine/systemchannels/NavigationChannel;
+     229: aload_0
+     230: new           #176                // class io/flutter/embedding/engine/systemchannels/BackGestureChannel
+     233: dup
+     234: aload_0
+     235: getfield      #119                // Field dartExecutor:Lio/flutter/embedding/engine/dart/DartExecutor;
+     238: invokespecial #178                // Method io/flutter/embedding/engine/systemchannels/BackGestureChannel."<init>":(Lio/flutter/embedding/engine/dart/DartExecutor;)V
+     241: putfield      #179                // Field backGestureChannel:Lio/flutter/embedding/engine/systemchannels/BackGestureChannel;
+     244: aload_0
+     245: new           #183                // class io/flutter/embedding/engine/systemchannels/PlatformChannel
+     248: dup
+     249: aload_0
+     250: getfield      #119                // Field dartExecutor:Lio/flutter/embedding/engine/dart/DartExecutor;
+     253: invokespecial #185                // Method io/flutter/embedding/engine/systemchannels/PlatformChannel."<init>":(Lio/flutter/embedding/engine/dart/DartExecutor;)V
+     256: putfield      #186                // Field platformChannel:Lio/flutter/embedding/engine/systemchannels/PlatformChannel;
+     259: aload_0
+     260: new           #190                // class io/flutter/embedding/engine/systemchannels/ProcessTextChannel
+     263: dup
+     264: aload_0
+     265: getfield      #119                // Field dartExecutor:Lio/flutter/embedding/engine/dart/DartExecutor;
+     268: aload_1
+     269: invokevirtual #192                // Method android/content/Context.getPackageManager:()Landroid/content/pm/PackageManager;
+     272: invokespecial #196                // Method io/flutter/embedding/engine/systemchannels/ProcessTextChannel."<init>":(Lio/flutter/embedding/engine/dart/DartExecutor;Landroid/content/pm/PackageManager;)V
+     275: putfield      #199                // Field processTextChannel:Lio/flutter/embedding/engine/systemchannels/ProcessTextChannel;
+     278: aload_0
+     279: new           #203                // class io/flutter/embedding/engine/systemchannels/RestorationChannel
+     282: dup
+     283: aload_0
+     284: getfield      #119                // Field dartExecutor:Lio/flutter/embedding/engine/dart/DartExecutor;
+     287: iload         7
+     289: invokespecial #205                // Method io/flutter/embedding/engine/systemchannels/RestorationChannel."<init>":(Lio/flutter/embedding/engine/dart/DartExecutor;Z)V
+     292: putfield      #1                  // Field restorationChannel:Lio/flutter/embedding/engine/systemchannels/RestorationChannel;
+     295: aload_0
+     296: new           #208                // class io/flutter/embedding/engine/systemchannels/ScribeChannel
+     299: dup
+     300: aload_0
+     301: getfield      #119                // Field dartExecutor:Lio/flutter/embedding/engine/dart/DartExecutor;
+     304: invokespecial #210                // Method io/flutter/embedding/engine/systemchannels/ScribeChannel."<init>":(Lio/flutter/embedding/engine/dart/DartExecutor;)V
+     307: putfield      #211                // Field scribeChannel:Lio/flutter/embedding/engine/systemchannels/ScribeChannel;
+     310: aload_0
+     311: new           #215                // class io/flutter/embedding/engine/systemchannels/SensitiveContentChannel
+     314: dup
+     315: aload_0
+     316: getfield      #119                // Field dartExecutor:Lio/flutter/embedding/engine/dart/DartExecutor;
+     319: invokespecial #217                // Method io/flutter/embedding/engine/systemchannels/SensitiveContentChannel."<init>":(Lio/flutter/embedding/engine/dart/DartExecutor;)V
+     322: putfield      #218                // Field sensitiveContentChannel:Lio/flutter/embedding/engine/systemchannels/SensitiveContentChannel;
+     325: aload_0
+     326: new           #222                // class io/flutter/embedding/engine/systemchannels/SettingsChannel
+     329: dup
+     330: aload_0
+     331: getfield      #119                // Field dartExecutor:Lio/flutter/embedding/engine/dart/DartExecutor;
+     334: invokespecial #224                // Method io/flutter/embedding/engine/systemchannels/SettingsChannel."<init>":(Lio/flutter/embedding/engine/dart/DartExecutor;)V
+     337: putfield      #225                // Field settingsChannel:Lio/flutter/embedding/engine/systemchannels/SettingsChannel;
+     340: aload_0
+     341: new           #229                // class io/flutter/embedding/engine/systemchannels/SpellCheckChannel
+     344: dup
+     345: aload_0
+     346: getfield      #119                // Field dartExecutor:Lio/flutter/embedding/engine/dart/DartExecutor;
+     349: invokespecial #231                // Method io/flutter/embedding/engine/systemchannels/SpellCheckChannel."<init>":(Lio/flutter/embedding/engine/dart/DartExecutor;)V
+     352: putfield      #232                // Field spellCheckChannel:Lio/flutter/embedding/engine/systemchannels/SpellCheckChannel;
+     355: aload_0
+     356: new           #236                // class io/flutter/embedding/engine/systemchannels/SystemChannel
+     359: dup
+     360: aload_0
+     361: getfield      #119                // Field dartExecutor:Lio/flutter/embedding/engine/dart/DartExecutor;
+     364: invokespecial #238                // Method io/flutter/embedding/engine/systemchannels/SystemChannel."<init>":(Lio/flutter/embedding/engine/dart/DartExecutor;)V
+     367: putfield      #239                // Field systemChannel:Lio/flutter/embedding/engine/systemchannels/SystemChannel;
+     370: aload_0
+     371: new           #243                // class io/flutter/embedding/engine/systemchannels/TextInputChannel
+     374: dup
+     375: aload_0
+     376: getfield      #119                // Field dartExecutor:Lio/flutter/embedding/engine/dart/DartExecutor;
+     379: invokespecial #245                // Method io/flutter/embedding/engine/systemchannels/TextInputChannel."<init>":(Lio/flutter/embedding/engine/dart/DartExecutor;)V
+     382: putfield      #246                // Field textInputChannel:Lio/flutter/embedding/engine/systemchannels/TextInputChannel;
+     385: aload         11
+     387: ifnull        401
+     390: aload         11
+     392: aload_0
+     393: getfield      #144                // Field deferredComponentChannel:Lio/flutter/embedding/engine/systemchannels/DeferredComponentChannel;
+     396: invokeinterface #250,  2          // InterfaceMethod io/flutter/embedding/engine/deferredcomponents/DeferredComponentManager.setDeferredComponentChannel:(Lio/flutter/embedding/engine/systemchannels/DeferredComponentChannel;)V
+     401: aload_0
+     402: new           #256                // class io/flutter/plugin/localization/LocalizationPlugin
+     405: dup
+     406: aload_1
+     407: aload_0
+     408: getfield      #158                // Field localizationChannel:Lio/flutter/embedding/engine/systemchannels/LocalizationChannel;
+     411: invokespecial #258                // Method io/flutter/plugin/localization/LocalizationPlugin."<init>":(Landroid/content/Context;Lio/flutter/embedding/engine/systemchannels/LocalizationChannel;)V
+     414: putfield      #261                // Field localizationPlugin:Lio/flutter/plugin/localization/LocalizationPlugin;
+     417: aload_2
+     418: ifnonnull     427
+     421: aload         10
+     423: invokevirtual #265                // Method io/flutter/FlutterInjector.flutterLoader:()Lio/flutter/embedding/engine/loader/FlutterLoader;
+     426: astore_2
+     427: aload_3
+     428: invokevirtual #269                // Method io/flutter/embedding/engine/FlutterJNI.isAttached:()Z
+     431: ifne          449
+     434: aload_2
+     435: aload_1
+     436: invokevirtual #275                // Method android/content/Context.getApplicationContext:()Landroid/content/Context;
+     439: invokevirtual #279                // Method io/flutter/embedding/engine/loader/FlutterLoader.startInitialization:(Landroid/content/Context;)V
+     442: aload_2
+     443: aload_1
+     444: aload         5
+     446: invokevirtual #285                // Method io/flutter/embedding/engine/loader/FlutterLoader.ensureInitializationComplete:(Landroid/content/Context;[Ljava/lang/String;)V
+     449: new           #288                // class io/flutter/plugin/platform/PlatformViewsController2
+     452: dup
+     453: invokespecial #290                // Method io/flutter/plugin/platform/PlatformViewsController2."<init>":()V
+     456: astore        12
+     458: aload         12
+     460: aload         4
+     462: invokevirtual #291                // Method io/flutter/plugin/platform/PlatformViewsController.getRegistry:()Lio/flutter/plugin/platform/PlatformViewRegistry;
+     465: invokevirtual #295                // Method io/flutter/plugin/platform/PlatformViewsController2.setRegistry:(Lio/flutter/plugin/platform/PlatformViewRegistry;)V
+     468: aload         12
+     470: aload_3
+     471: invokevirtual #299                // Method io/flutter/plugin/platform/PlatformViewsController2.setFlutterJNI:(Lio/flutter/embedding/engine/FlutterJNI;)V
+     474: aload         4
+     476: aload_3
+     477: invokevirtual #303                // Method io/flutter/plugin/platform/PlatformViewsController.setFlutterJNI:(Lio/flutter/embedding/engine/FlutterJNI;)V
+     480: aload_3
+     481: aload_0
+     482: getfield      #55                 // Field engineLifecycleListener:Lio/flutter/embedding/engine/FlutterEngine$EngineLifecycleListener;
+     485: invokevirtual #304                // Method io/flutter/embedding/engine/FlutterJNI.addEngineLifecycleListener:(Lio/flutter/embedding/engine/FlutterEngine$EngineLifecycleListener;)V
+     488: aload_3
+     489: aload         4
+     491: invokevirtual #308                // Method io/flutter/embedding/engine/FlutterJNI.setPlatformViewsController:(Lio/flutter/plugin/platform/PlatformViewsController;)V
+     494: aload_3
+     495: aload         12
+     497: invokevirtual #312                // Method io/flutter/embedding/engine/FlutterJNI.setPlatformViewsController2:(Lio/flutter/plugin/platform/PlatformViewsController2;)V
+     500: aload_3
+     501: aload_0
+     502: getfield      #261                // Field localizationPlugin:Lio/flutter/plugin/localization/LocalizationPlugin;
+     505: invokevirtual #316                // Method io/flutter/embedding/engine/FlutterJNI.setLocalizationPlugin:(Lio/flutter/plugin/localization/LocalizationPlugin;)V
+     508: aload_3
+     509: aload         10
+     511: invokevirtual #126                // Method io/flutter/FlutterInjector.deferredComponentManager:()Lio/flutter/embedding/engine/deferredcomponents/DeferredComponentManager;
+     514: invokevirtual #320                // Method io/flutter/embedding/engine/FlutterJNI.setDeferredComponentManager:(Lio/flutter/embedding/engine/deferredcomponents/DeferredComponentManager;)V
+     517: aload_3
+     518: aload_0
+     519: getfield      #225                // Field settingsChannel:Lio/flutter/embedding/engine/systemchannels/SettingsChannel;
+     522: invokevirtual #324                // Method io/flutter/embedding/engine/FlutterJNI.setSettingsChannel:(Lio/flutter/embedding/engine/systemchannels/SettingsChannel;)V
+     525: aload_3
+     526: invokevirtual #269                // Method io/flutter/embedding/engine/FlutterJNI.isAttached:()Z
+     529: ifne          536
+     532: aload_0
+     533: invokespecial #328                // Method attachToJni:()V
+     536: aload_0
+     537: new           #331                // class io/flutter/embedding/engine/renderer/FlutterRenderer
+     540: dup
+     541: aload_3
+     542: invokespecial #333                // Method io/flutter/embedding/engine/renderer/FlutterRenderer."<init>":(Lio/flutter/embedding/engine/FlutterJNI;)V
+     545: putfield      #335                // Field renderer:Lio/flutter/embedding/engine/renderer/FlutterRenderer;
+     548: aload_0
+     549: aload         4
+     551: putfield      #11                 // Field platformViewsController:Lio/flutter/plugin/platform/PlatformViewsController;
+     554: aload_0
+     555: aload         12
+     557: putfield      #7                  // Field platformViewsController2:Lio/flutter/plugin/platform/PlatformViewsController2;
+     560: aload_0
+     561: new           #339                // class io/flutter/plugin/platform/PlatformViewsControllerDelegator
+     564: dup
+     565: aload         4
+     567: aload         12
+     569: invokespecial #341                // Method io/flutter/plugin/platform/PlatformViewsControllerDelegator."<init>":(Lio/flutter/plugin/platform/PlatformViewsController;Lio/flutter/plugin/platform/PlatformViewsController2;)V
+     572: putfield      #344                // Field platformViewsControllerDelegator:Lio/flutter/plugin/platform/PlatformViewsControllerDelegator;
+     575: aload_0
+     576: new           #348                // class io/flutter/embedding/engine/FlutterEngineConnectionRegistry
+     579: dup
+     580: aload_1
+     581: invokevirtual #275                // Method android/content/Context.getApplicationContext:()Landroid/content/Context;
+     584: aload_0
+     585: aload_2
+     586: aload         8
+     588: invokespecial #350                // Method io/flutter/embedding/engine/FlutterEngineConnectionRegistry."<init>":(Landroid/content/Context;Lio/flutter/embedding/engine/FlutterEngine;Lio/flutter/embedding/engine/loader/FlutterLoader;Lio/flutter/embedding/engine/FlutterEngineGroup;)V
+     591: putfield      #353                // Field pluginRegistry:Lio/flutter/embedding/engine/FlutterEngineConnectionRegistry;
+     594: aload_0
+     595: getfield      #261                // Field localizationPlugin:Lio/flutter/plugin/localization/LocalizationPlugin;
+     598: aload_1
+     599: invokevirtual #357                // Method android/content/Context.getResources:()Landroid/content/res/Resources;
+     602: invokevirtual #361                // Method android/content/res/Resources.getConfiguration:()Landroid/content/res/Configuration;
+     605: invokevirtual #367                // Method io/flutter/plugin/localization/LocalizationPlugin.sendLocalesToFlutter:(Landroid/content/res/Configuration;)V
+     608: iload         6
+     610: ifeq          624
+     613: aload_2
+     614: invokevirtual #371                // Method io/flutter/embedding/engine/loader/FlutterLoader.automaticallyRegisterPlugins:()Z
+     617: ifeq          624
+     620: aload_0
+     621: invokestatic  #374                // Method io/flutter/embedding/engine/plugins/util/GeneratedPluginRegister.registerGeneratedPlugins:(Lio/flutter/embedding/engine/FlutterEngine;)V
+     624: aload_1
+     625: aload_0
+     626: invokestatic  #379                // Method io/flutter/util/ViewUtils.calculateMaximumDisplayMetrics:(Landroid/content/Context;Lio/flutter/util/ViewUtils$DisplayUpdater;)V
+     629: new           #385                // class io/flutter/plugin/text/ProcessTextPlugin
+     632: dup
+     633: aload_0
+     634: invokevirtual #387                // Method getProcessTextChannel:()Lio/flutter/embedding/engine/systemchannels/ProcessTextChannel;
+     637: invokespecial #391                // Method io/flutter/plugin/text/ProcessTextPlugin."<init>":(Lio/flutter/embedding/engine/systemchannels/ProcessTextChannel;)V
+     640: astore        13
+     642: aload_0
+     643: getfield      #353                // Field pluginRegistry:Lio/flutter/embedding/engine/FlutterEngineConnectionRegistry;
+     646: aload         13
+     648: invokevirtual #394                // Method io/flutter/embedding/engine/FlutterEngineConnectionRegistry.add:(Lio/flutter/embedding/engine/plugins/FlutterPlugin;)V
+     651: return
+    Exception table:
+       from    to  target type
+          57    71    74   Class android/content/pm/PackageManager$NameNotFoundException
+
+  io.flutter.embedding.engine.FlutterEngine spawn(android.content.Context, io.flutter.embedding.engine.dart.DartExecutor$DartEntrypoint, java.lang.String, java.util.List<java.lang.String>, io.flutter.plugin.platform.PlatformViewsController, boolean, boolean);
+    Code:
+       0: aload_0
+       1: invokespecial #411                // Method isAttachedToJni:()Z
+       4: ifne          18
+       7: new           #421                // class java/lang/IllegalStateException
+      10: dup
+      11: ldc_w         #423                // String Spawn can only be called on a fully constructed FlutterEngine
+      14: invokespecial #425                // Method java/lang/IllegalStateException."<init>":(Ljava/lang/String;)V
+      17: athrow
+      18: aload_0
+      19: getfield      #110                // Field flutterJNI:Lio/flutter/embedding/engine/FlutterJNI;
+      22: aload_2
+      23: getfield      #426                // Field io/flutter/embedding/engine/dart/DartExecutor$DartEntrypoint.dartEntrypointFunctionName:Ljava/lang/String;
+      26: aload_2
+      27: getfield      #432                // Field io/flutter/embedding/engine/dart/DartExecutor$DartEntrypoint.dartEntrypointLibrary:Ljava/lang/String;
+      30: aload_3
+      31: aload         4
+      33: getstatic     #19                 // Field nextEngineId:J
+      36: invokevirtual #435                // Method io/flutter/embedding/engine/FlutterJNI.spawn:(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;J)Lio/flutter/embedding/engine/FlutterJNI;
+      39: astore        8
+      41: new           #2                  // class io/flutter/embedding/engine/FlutterEngine
+      44: dup
+      45: aload_1
+      46: aconst_null
+      47: aload         8
+      49: aload         5
+      51: aconst_null
+      52: iload         6
+      54: iload         7
+      56: invokespecial #35                 // Method "<init>":(Landroid/content/Context;Lio/flutter/embedding/engine/loader/FlutterLoader;Lio/flutter/embedding/engine/FlutterJNI;Lio/flutter/plugin/platform/PlatformViewsController;[Ljava/lang/String;ZZ)V
+      59: areturn
+
+  public void destroy();
+    Code:
+       0: ldc_w         #398                // String FlutterEngine
+       3: ldc_w         #439                // String Destroying.
+       6: invokestatic  #402                // Method io/flutter/Log.v:(Ljava/lang/String;Ljava/lang/String;)V
+       9: aload_0
+      10: getfield      #15                 // Field engineLifecycleListeners:Ljava/util/Set;
+      13: invokeinterface #441,  1          // InterfaceMethod java/util/Set.iterator:()Ljava/util/Iterator;
+      18: astore_1
+      19: aload_1
+      20: invokeinterface #447,  1          // InterfaceMethod java/util/Iterator.hasNext:()Z
+      25: ifeq          47
+      28: aload_1
+      29: invokeinterface #452,  1          // InterfaceMethod java/util/Iterator.next:()Ljava/lang/Object;
+      34: checkcast     #456                // class io/flutter/embedding/engine/FlutterEngine$EngineLifecycleListener
+      37: astore_2
+      38: aload_2
+      39: invokeinterface #458,  1          // InterfaceMethod io/flutter/embedding/engine/FlutterEngine$EngineLifecycleListener.onEngineWillDestroy:()V
+      44: goto          19
+      47: aload_0
+      48: getfield      #353                // Field pluginRegistry:Lio/flutter/embedding/engine/FlutterEngineConnectionRegistry;
+      51: invokevirtual #461                // Method io/flutter/embedding/engine/FlutterEngineConnectionRegistry.destroy:()V
+      54: aload_0
+      55: getfield      #11                 // Field platformViewsController:Lio/flutter/plugin/platform/PlatformViewsController;
+      58: invokevirtual #464                // Method io/flutter/plugin/platform/PlatformViewsController.onDetachedFromJNI:()V
+      61: aload_0
+      62: getfield      #7                  // Field platformViewsController2:Lio/flutter/plugin/platform/PlatformViewsController2;
+      65: invokevirtual #467                // Method io/flutter/plugin/platform/PlatformViewsController2.onDetachedFromJNI:()V
+      68: aload_0
+      69: getfield      #119                // Field dartExecutor:Lio/flutter/embedding/engine/dart/DartExecutor;
+      72: invokevirtual #468                // Method io/flutter/embedding/engine/dart/DartExecutor.onDetachedFromJNI:()V
+      75: aload_0
+      76: getfield      #110                // Field flutterJNI:Lio/flutter/embedding/engine/FlutterJNI;
+      79: aload_0
+      80: getfield      #55                 // Field engineLifecycleListener:Lio/flutter/embedding/engine/FlutterEngine$EngineLifecycleListener;
+      83: invokevirtual #469                // Method io/flutter/embedding/engine/FlutterJNI.removeEngineLifecycleListener:(Lio/flutter/embedding/engine/FlutterEngine$EngineLifecycleListener;)V
+      86: aload_0
+      87: getfield      #110                // Field flutterJNI:Lio/flutter/embedding/engine/FlutterJNI;
+      90: aconst_null
+      91: invokevirtual #320                // Method io/flutter/embedding/engine/FlutterJNI.setDeferredComponentManager:(Lio/flutter/embedding/engine/deferredcomponents/DeferredComponentManager;)V
+      94: aload_0
+      95: getfield      #110                // Field flutterJNI:Lio/flutter/embedding/engine/FlutterJNI;
+      98: invokevirtual #472                // Method io/flutter/embedding/engine/FlutterJNI.detachFromNativeAndReleaseResources:()V
+     101: invokestatic  #94                 // Method io/flutter/FlutterInjector.instance:()Lio/flutter/FlutterInjector;
+     104: invokevirtual #126                // Method io/flutter/FlutterInjector.deferredComponentManager:()Lio/flutter/embedding/engine/deferredcomponents/DeferredComponentManager;
+     107: ifnull        129
+     110: invokestatic  #94                 // Method io/flutter/FlutterInjector.instance:()Lio/flutter/FlutterInjector;
+     113: invokevirtual #126                // Method io/flutter/FlutterInjector.deferredComponentManager:()Lio/flutter/embedding/engine/deferredcomponents/DeferredComponentManager;
+     116: invokeinterface #475,  1          // InterfaceMethod io/flutter/embedding/engine/deferredcomponents/DeferredComponentManager.destroy:()V
+     121: aload_0
+     122: getfield      #144                // Field deferredComponentChannel:Lio/flutter/embedding/engine/systemchannels/DeferredComponentChannel;
+     125: aconst_null
+     126: invokevirtual #476                // Method io/flutter/embedding/engine/systemchannels/DeferredComponentChannel.setDeferredComponentManager:(Lio/flutter/embedding/engine/deferredcomponents/DeferredComponentManager;)V
+     129: getstatic     #62                 // Field idToEngine:Ljava/util/Map;
+     132: aload_0
+     133: getfield      #59                 // Field engineId:J
+     136: invokestatic  #66                 // Method java/lang/Long.valueOf:(J)Ljava/lang/Long;
+     139: invokeinterface #477,  2          // InterfaceMethod java/util/Map.remove:(Ljava/lang/Object;)Ljava/lang/Object;
+     144: pop
+     145: return
+
+  public void addEngineLifecycleListener(io.flutter.embedding.engine.FlutterEngine$EngineLifecycleListener);
+    Code:
+       0: aload_0
+       1: getfield      #15                 // Field engineLifecycleListeners:Ljava/util/Set;
+       4: aload_1
+       5: invokeinterface #481,  2          // InterfaceMethod java/util/Set.add:(Ljava/lang/Object;)Z
+      10: pop
+      11: return
+
+  public void removeEngineLifecycleListener(io.flutter.embedding.engine.FlutterEngine$EngineLifecycleListener);
+    Code:
+       0: aload_0
+       1: getfield      #15                 // Field engineLifecycleListeners:Ljava/util/Set;
+       4: aload_1
+       5: invokeinterface #484,  2          // InterfaceMethod java/util/Set.remove:(Ljava/lang/Object;)Z
+      10: pop
+      11: return
+
+  public io.flutter.embedding.engine.dart.DartExecutor getDartExecutor();
+    Code:
+       0: aload_0
+       1: getfield      #119                // Field dartExecutor:Lio/flutter/embedding/engine/dart/DartExecutor;
+       4: areturn
+
+  public io.flutter.embedding.engine.renderer.FlutterRenderer getRenderer();
+    Code:
+       0: aload_0
+       1: getfield      #335                // Field renderer:Lio/flutter/embedding/engine/renderer/FlutterRenderer;
+       4: areturn
+
+  public io.flutter.embedding.engine.systemchannels.AccessibilityChannel getAccessibilityChannel();
+    Code:
+       0: aload_0
+       1: getfield      #135                // Field accessibilityChannel:Lio/flutter/embedding/engine/systemchannels/AccessibilityChannel;
+       4: areturn
+
+  public io.flutter.embedding.engine.systemchannels.LifecycleChannel getLifecycleChannel();
+    Code:
+       0: aload_0
+       1: getfield      #151                // Field lifecycleChannel:Lio/flutter/embedding/engine/systemchannels/LifecycleChannel;
+       4: areturn
+
+  public io.flutter.embedding.engine.systemchannels.LocalizationChannel getLocalizationChannel();
+    Code:
+       0: aload_0
+       1: getfield      #158                // Field localizationChannel:Lio/flutter/embedding/engine/systemchannels/LocalizationChannel;
+       4: areturn
+
+  public io.flutter.embedding.engine.systemchannels.NavigationChannel getNavigationChannel();
+    Code:
+       0: aload_0
+       1: getfield      #172                // Field navigationChannel:Lio/flutter/embedding/engine/systemchannels/NavigationChannel;
+       4: areturn
+
+  public io.flutter.embedding.engine.systemchannels.BackGestureChannel getBackGestureChannel();
+    Code:
+       0: aload_0
+       1: getfield      #179                // Field backGestureChannel:Lio/flutter/embedding/engine/systemchannels/BackGestureChannel;
+       4: areturn
+
+  public io.flutter.embedding.engine.systemchannels.PlatformChannel getPlatformChannel();
+    Code:
+       0: aload_0
+       1: getfield      #186                // Field platformChannel:Lio/flutter/embedding/engine/systemchannels/PlatformChannel;
+       4: areturn
+
+  public io.flutter.embedding.engine.systemchannels.ProcessTextChannel getProcessTextChannel();
+    Code:
+       0: aload_0
+       1: getfield      #199                // Field processTextChannel:Lio/flutter/embedding/engine/systemchannels/ProcessTextChannel;
+       4: areturn
+
+  public io.flutter.embedding.engine.systemchannels.RestorationChannel getRestorationChannel();
+    Code:
+       0: aload_0
+       1: getfield      #1                  // Field restorationChannel:Lio/flutter/embedding/engine/systemchannels/RestorationChannel;
+       4: areturn
+
+  public io.flutter.embedding.engine.systemchannels.SettingsChannel getSettingsChannel();
+    Code:
+       0: aload_0
+       1: getfield      #225                // Field settingsChannel:Lio/flutter/embedding/engine/systemchannels/SettingsChannel;
+       4: areturn
+
+  public io.flutter.embedding.engine.systemchannels.DeferredComponentChannel getDeferredComponentChannel();
+    Code:
+       0: aload_0
+       1: getfield      #144                // Field deferredComponentChannel:Lio/flutter/embedding/engine/systemchannels/DeferredComponentChannel;
+       4: areturn
+
+  public io.flutter.embedding.engine.systemchannels.SystemChannel getSystemChannel();
+    Code:
+       0: aload_0
+       1: getfield      #239                // Field systemChannel:Lio/flutter/embedding/engine/systemchannels/SystemChannel;
+       4: areturn
+
+  public io.flutter.embedding.engine.systemchannels.MouseCursorChannel getMouseCursorChannel();
+    Code:
+       0: aload_0
+       1: getfield      #165                // Field mouseCursorChannel:Lio/flutter/embedding/engine/systemchannels/MouseCursorChannel;
+       4: areturn
+
+  public io.flutter.embedding.engine.systemchannels.TextInputChannel getTextInputChannel();
+    Code:
+       0: aload_0
+       1: getfield      #246                // Field textInputChannel:Lio/flutter/embedding/engine/systemchannels/TextInputChannel;
+       4: areturn
+
+  public io.flutter.embedding.engine.systemchannels.ScribeChannel getScribeChannel();
+    Code:
+       0: aload_0
+       1: getfield      #211                // Field scribeChannel:Lio/flutter/embedding/engine/systemchannels/ScribeChannel;
+       4: areturn
+
+  public io.flutter.embedding.engine.systemchannels.SensitiveContentChannel getSensitiveContentChannel();
+    Code:
+       0: aload_0
+       1: getfield      #218                // Field sensitiveContentChannel:Lio/flutter/embedding/engine/systemchannels/SensitiveContentChannel;
+       4: areturn
+
+  public io.flutter.embedding.engine.systemchannels.SpellCheckChannel getSpellCheckChannel();
+    Code:
+       0: aload_0
+       1: getfield      #232                // Field spellCheckChannel:Lio/flutter/embedding/engine/systemchannels/SpellCheckChannel;
+       4: areturn
+
+  public io.flutter.embedding.engine.plugins.PluginRegistry getPlugins();
+    Code:
+       0: aload_0
+       1: getfield      #353                // Field pluginRegistry:Lio/flutter/embedding/engine/FlutterEngineConnectionRegistry;
+       4: areturn
+
+  public io.flutter.plugin.localization.LocalizationPlugin getLocalizationPlugin();
+    Code:
+       0: aload_0
+       1: getfield      #261                // Field localizationPlugin:Lio/flutter/plugin/localization/LocalizationPlugin;
+       4: areturn
+
+  public io.flutter.plugin.platform.PlatformViewsController getPlatformViewsController();
+    Code:
+       0: aload_0
+       1: getfield      #11                 // Field platformViewsController:Lio/flutter/plugin/platform/PlatformViewsController;
+       4: areturn
+
+  public io.flutter.plugin.platform.PlatformViewsController2 getPlatformViewsController2();
+    Code:
+       0: aload_0
+       1: getfield      #7                  // Field platformViewsController2:Lio/flutter/plugin/platform/PlatformViewsController2;
+       4: areturn
+
+  public io.flutter.plugin.platform.PlatformViewsControllerDelegator getPlatformViewsControllerDelegator();
+    Code:
+       0: aload_0
+       1: getfield      #344                // Field platformViewsControllerDelegator:Lio/flutter/plugin/platform/PlatformViewsControllerDelegator;
+       4: areturn
+
+  public io.flutter.embedding.engine.plugins.activity.ActivityControlSurface getActivityControlSurface();
+    Code:
+       0: aload_0
+       1: getfield      #353                // Field pluginRegistry:Lio/flutter/embedding/engine/FlutterEngineConnectionRegistry;
+       4: areturn
+
+  public io.flutter.embedding.engine.plugins.service.ServiceControlSurface getServiceControlSurface();
+    Code:
+       0: aload_0
+       1: getfield      #353                // Field pluginRegistry:Lio/flutter/embedding/engine/FlutterEngineConnectionRegistry;
+       4: areturn
+
+  public io.flutter.embedding.engine.plugins.broadcastreceiver.BroadcastReceiverControlSurface getBroadcastReceiverControlSurface();
+    Code:
+       0: aload_0
+       1: getfield      #353                // Field pluginRegistry:Lio/flutter/embedding/engine/FlutterEngineConnectionRegistry;
+       4: areturn
+
+  public io.flutter.embedding.engine.plugins.contentprovider.ContentProviderControlSurface getContentProviderControlSurface();
+    Code:
+       0: aload_0
+       1: getfield      #353                // Field pluginRegistry:Lio/flutter/embedding/engine/FlutterEngineConnectionRegistry;
+       4: areturn
+
+  public long getEngineId();
+    Code:
+       0: aload_0
+       1: getfield      #59                 // Field engineId:J
+       4: lreturn
+
+  public static io.flutter.embedding.engine.FlutterEngine engineForId(long);
+    Code:
+       0: getstatic     #62                 // Field idToEngine:Ljava/util/Map;
+       3: lload_0
+       4: invokestatic  #66                 // Method java/lang/Long.valueOf:(J)Ljava/lang/Long;
+       7: invokeinterface #486,  2          // InterfaceMethod java/util/Map.get:(Ljava/lang/Object;)Ljava/lang/Object;
+      12: checkcast     #2                  // class io/flutter/embedding/engine/FlutterEngine
+      15: areturn
+
+  public void updateDisplayMetrics(float, float, float);
+    Code:
+       0: aload_0
+       1: getfield      #110                // Field flutterJNI:Lio/flutter/embedding/engine/FlutterJNI;
+       4: iconst_0
+       5: fload_1
+       6: fload_2
+       7: fload_3
+       8: invokevirtual #489                // Method io/flutter/embedding/engine/FlutterJNI.updateDisplayMetrics:(IFFF)V
+      11: return
+
+  static java.util.Set access$000(io.flutter.embedding.engine.FlutterEngine);
+    Code:
+       0: aload_0
+       1: getfield      #15                 // Field engineLifecycleListeners:Ljava/util/Set;
+       4: areturn
+
+  static io.flutter.plugin.platform.PlatformViewsController access$100(io.flutter.embedding.engine.FlutterEngine);
+    Code:
+       0: aload_0
+       1: getfield      #11                 // Field platformViewsController:Lio/flutter/plugin/platform/PlatformViewsController;
+       4: areturn
+
+  static io.flutter.plugin.platform.PlatformViewsController2 access$200(io.flutter.embedding.engine.FlutterEngine);
+    Code:
+       0: aload_0
+       1: getfield      #7                  // Field platformViewsController2:Lio/flutter/plugin/platform/PlatformViewsController2;
+       4: areturn
+
+  static io.flutter.embedding.engine.systemchannels.RestorationChannel access$300(io.flutter.embedding.engine.FlutterEngine);
+    Code:
+       0: aload_0
+       1: getfield      #1                  // Field restorationChannel:Lio/flutter/embedding/engine/systemchannels/RestorationChannel;
+       4: areturn
+
+  static {};
+    Code:
+       0: lconst_1
+       1: putstatic     #19                 // Field nextEngineId:J
+       4: new           #493                // class java/util/HashMap
+       7: dup
+       8: invokespecial #495                // Method java/util/HashMap."<init>":()V
+      11: putstatic     #62                 // Field idToEngine:Ljava/util/Map;
+      14: return
+}

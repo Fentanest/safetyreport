@@ -4,6 +4,14 @@
 > 본문은 원문을 **그대로** 옮겼다. 코드와 달라진 부분은 아래 "코드 대조 정정"에만 적고 원문은 고치지 않았다.
 > 원본 전체 사본: [legacy-claude-reference.md](legacy-claude-reference.md) · 제목별 대응표: [README.md](README.md)
 
+## 코드 대조 정정: 원본 JSON 사본 위치 (2026-10-25)
+
+아래 과거 기록의 `Documents/mysafetyreport/raw_details`는 이제 쓰지 않는다. 모든 새 사본은
+`getApplicationSupportDirectory()/raw_details/<ID>.json`에 저장한다(`AppStoragePaths.rawDetailsDirectory`).
+Android 공용 저장소는 이전 설치본 소유 파일에 새 설치본이 접근하지 못하므로 이전 Documents/Download 원본 폴더를 읽거나 이동·삭제하지 않는다.
+DB `report_detail_raw`와 교환 형식은 그대로다. 사본은 같은 sanitize·들여쓰기 2칸 UTF-8 인코더로 만들며 임시 파일 쓰기/rename 실패 시 임시 파일 정리를 시도하고 예외를 호출자에게 전달한다.
+`AppRoutes.openRawDetails`는 새 `FileManagerScreen(folder: FileFolder.raw)`를 연다. DB 원본에서 없는 파일만 다시 만들 수 있다. 앱 삭제 시 사본도 지워지므로 보관할 사본은 SAF로 내보낸다.
+
 ## 코드 대조 정정 (2026-09-24, base `c64be69a`)
 
 대용량 SQL/페이지·revision 캐시, protocol 3, 키보드 사유 입력 및 공유 DB 저장의 현재 구조는 [bounded-reads.md](bounded-reads.md)를 우선한다. Client의 추가 서버 계약은 [client-read-handoff.md](client-read-handoff.md), 실행 증거/한계는 [검증 기록](../reviews/2026-10-03-runtime-validation.md)을 따른다.
