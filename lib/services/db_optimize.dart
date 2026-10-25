@@ -834,14 +834,17 @@ class DbOptimize {
     Map<String, dynamic> sanitized, {
     Directory? dir,
   }) async {
-    final targetDir =
-        dir ?? rawFileDirForTest ?? AppStoragePaths.subDir('raw_details');
-    final targetPath = rawFilePath(reportId, targetDir);
-    if (targetPath == null) return;
-    if (File(targetPath).existsSync()) return;
     try {
+      final targetDir =
+          dir ??
+          rawFileDirForTest ??
+          await AppStoragePaths.rawDetailsDirectory();
+      final targetPath = rawFilePath(reportId, targetDir);
+      if (targetPath == null || await File(targetPath).exists()) return;
       await writeRawDetailFile(reportId, sanitized, dir: targetDir);
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('원본 파일 쓰기 실패 — DB 저장은 유지합니다: ${e.runtimeType}');
+    }
   }
 
   /// 신고 ID 순으로 전부 처리한다(동기 — 시험·백그라운드 작업이 함께 쓴다, 서버와 같음).
@@ -1216,7 +1219,9 @@ class DbOptimize {
           prepared.sanitized,
           dir: rawFileDirForTest,
         );
-      } catch (_) {}
+      } catch (e) {
+        debugPrint('원본 파일 쓰기 실패 — DB 저장은 유지합니다: ${e.runtimeType}');
+      }
       return 'resolved';
     }
 

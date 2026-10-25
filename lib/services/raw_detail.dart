@@ -128,7 +128,7 @@ String? rawFilePath(String reportId, Directory directory) {
 
 /// 원본 파일(사람이 보는 사본): 신고자 키를 뺀 객체를 들여쓰기 2칸 UTF-8 JSON(비ASCII 그대로)으로 쓴다.
 /// 신고당 최신 1개, 받을 때마다 덮어쓴다(임시 파일 → rename).
-/// 기본 위치는 `Documents/mysafetyreport/raw_details/<ID>.json`([AppStoragePaths.subDir]).
+/// 기본 위치는 앱 내부 `raw_details/<ID>.json`([AppStoragePaths.rawDetailsDirectory]).
 /// [dir] 을 지정하면 그곳에 쓴다(시험용).
 /// ID 가 파일 이름 규칙에 안 맞거나 최종 경로가 디렉터리를 벗어나면 쓰지 않고
 /// 진단 기록만 남기고 null 을 돌려준다(서버 `write_raw_file` 과 같음). 쓴 경로면 그 경로.
@@ -138,7 +138,7 @@ Future<String?> writeRawDetailFile(
   Map<String, dynamic> sanitized, {
   Directory? dir,
 }) async {
-  final targetDir = dir ?? AppStoragePaths.subDir('raw_details');
+  final targetDir = dir ?? await AppStoragePaths.rawDetailsDirectory();
   final targetPath = rawFilePath(reportId, targetDir);
   if (targetPath == null) {
     debugPrint('원본 파일 쓰기 건너뜀 — 안전하지 않은 ID: $reportId');
@@ -146,8 +146,20 @@ Future<String?> writeRawDetailFile(
   }
   final tmp = File('$targetPath.tmp');
   final target = File(targetPath);
-  const encoder = JsonEncoder.withIndent('  ');
-  await tmp.writeAsString(encoder.convert(sanitized), encoding: utf8);
-  await tmp.rename(target.path);
+  try {
+    await tmp.writeAsString(encodeRawDetailFile(sanitized), encoding: utf8);
+    await tmp.rename(target.path);
+  } catch (_) {
+    try {
+      await tmp.delete();
+    } catch (_) {
+      /* 원래 쓰기 오류를 유지한다. */
+    }
+    rethrow;
+  }
   return targetPath;
 }
+
+/// 동기화·DB 재생성·원본 보기에서 쓰는 같은 sanitize/인코더.
+String encodeRawDetailFile(Map<String, dynamic> envelope) =>
+    const JsonEncoder.withIndent('  ').convert(_sanitizeEnvelope(envelope));

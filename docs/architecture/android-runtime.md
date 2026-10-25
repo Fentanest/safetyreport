@@ -4,6 +4,21 @@
 > 본문은 원문을 **그대로** 옮겼다. 코드와 달라진 부분은 아래 "코드 대조 정정"에만 적고 원문은 고치지 않았다.
 > 원본 전체 사본: [legacy-claude-reference.md](legacy-claude-reference.md) · 제목별 대응표: [README.md](README.md)
 
+## 코드 대조 정정: 파일 내보내기 SAF (2026-10-25)
+
+`MainActivity`가 `FileExportChannel`을 소유하며 `com.fentanest.mysafetyreport/file_export`를 등록한다.
+Dart `export`의 `paths: List<String>`은 단일 파일이면 `ACTION_CREATE_DOCUMENT`, 여러 파일이면 `ACTION_OPEN_DOCUMENT_TREE`를 연다.
+폴더의 기존 이름을 조회하고 충돌 시 `(N)` 이름으로 `DocumentsContract.createDocument`를 호출한다. DB 백업이 이름을 바꾸면 짝 파일의 접미사도 같은 새 이름에 붙인다. 덮어쓰기나 원본 이동은 하지 않는다.
+복사는 별도 Thread에서 64 KiB 버퍼 스트림으로 수행한다. `progress` 콜백 `{done,total}`은 최대 약 10회/초와 마지막 파일에서 보내며, 최종 `{exported,failed,cancelled,errors}`를 반환한다.
+고르기 창 취소는 null이다. `cancel`은 원자 플래그를 세우고 다음 버퍼/파일 경계에서 멈춘다. 실패·취소 중인 출력 문서는 삭제를 시도하고 이미 완성된 파일은 남긴다. 공급자가 삭제를 거절하면 불완전 파일이 남을 수 있다.
+Activity 종료 시 진행 작업을 취소한다. 프로세스 종료 후 작업 재개는 제공하지 않는다. Manifest·Gradle·의존성 변경은 없다.
+
+원본 JSON 경로는 `AppStoragePaths.rawDetailsDirectory()`의 application support 아래다.
+잠금 버전 `path_provider_android 2.3.1`은 JNI의 application context `filesDir`를 사용하여 Activity를 필요로 하지 않는다.
+`NotificationWork`는 자동 플러그인 등록을 사용하는 `FlutterEngine(applicationContext)`를 만들고, 생성된 registrant는 JNI/JNI Flutter 플러그인을 등록한다.
+Workmanager 엔진도 기본 자동 등록을 사용하고 Dart 진입점에서 `DartPluginRegistrant.ensureInitialized()`를 호출한다.
+등록/경로 획득 실패는 파일 쓰기 catch에서 로그만 남기며 먼저 저장된 DB를 되돌리지 않는다. 실제 headless 쓰기는 기기 검수 대상이다.
+
 ## 코드 대조 정정 (2026-09-24, base `c64be69a`)
 
 대용량 SQL/페이지·revision 캐시, protocol 3, 키보드 사유 입력 및 공유 DB 저장의 현재 구조는 [bounded-reads.md](bounded-reads.md)를 우선한다. Client의 추가 서버 계약은 [client-read-handoff.md](client-read-handoff.md), 실행 증거/한계는 [검증 기록](../reviews/2026-10-03-runtime-validation.md)을 따른다.
