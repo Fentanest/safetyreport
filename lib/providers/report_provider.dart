@@ -541,6 +541,9 @@ class ReportProvider with ChangeNotifier {
   /// 실제 서버 상태는 다음 [refreshCrawlStatus] 가 바로 다시 맞춘다 — 값 자체([_isSyncing])는 바꾸지
   /// 않으므로 재확인이 성공하면 바로 원래 값으로 돌아온다.
   bool get isSyncing {
+    // Standalone 은 화면이 아니라 엔진 실행 상태로 본다 — 동기화 화면을 나간 뒤 끝나도 표시가 남지 않게
+    // (2026-10-26 사용자 보고: 동기화가 끝났는데 대시보드·앱바 표시가 계속 돎).
+    if (appMode == AppMode.standalone) return _engineSyncing;
     if (!_isSyncing) return false;
     final confirmedAt = _syncingConfirmedAt;
     if (confirmedAt == null) return false;
@@ -552,6 +555,26 @@ class ReportProvider with ChangeNotifier {
     if (_isSyncing == val) return;
     _isSyncing = val;
     notifyListeners();
+  }
+
+  /// Standalone 수집(전체·증분·다시 불러오기·대기열 처리)이 도는 중인가. [SyncEngine.runStateChanges] 로 맞춘다.
+  /// 별점 주기도 같은 알림(FGS)을 쓰지만 수집이 아니므로 세지 않는다.
+  bool _engineSyncing = false;
+  bool _engineSyncWired = false;
+
+  void _onSyncEngineRunningChanged() {
+    final active = SyncEngine.isRunning || StandaloneAutoSyncService.isRunning;
+    if (active == _engineSyncing) return;
+    _engineSyncing = active;
+    notifyListeners();
+    // 끝나면 화면이 열려 있지 않아도 자료를 다시 읽는다. 바뀐 것이 있을 때만 dataRevision 이 올라
+    // 목록·통계·중복 신고 등이 스스로 새로 읽는다(2026-10-26 사용자 보고).
+    if (!active &&
+        _appMode == AppMode.standalone &&
+        !_isStandaloneDemo &&
+        isConfigured) {
+      unawaited(refreshAll().catchError((_) {}));
+    }
   }
 
   bool _crawlStatusChecking = false;
@@ -985,6 +1008,10 @@ class ReportProvider with ChangeNotifier {
         _pendingChangesNonce++;
         notifyListeners();
       });
+      if (!_engineSyncWired) {
+        _engineSyncWired = true;
+        SyncEngine.runStateChanges.addListener(_onSyncEngineRunningChanged);
+      }
 
       // 시작 화면 업그레이드 표시와 실제 DB 열기를 연결한다(명세 3-4): 17→18 변환이
       // 실제로 일어나는 지점이다. 시작 화면(_StartupLoadingScreen)이 보이는 동안 변환
@@ -1160,6 +1187,9 @@ class ReportProvider with ChangeNotifier {
     _datasetEpoch++;
     _serverPageInFlight.clear();
     _changesEmittedSub?.cancel();
+    if (_engineSyncWired) {
+      SyncEngine.runStateChanges.removeListener(_onSyncEngineRunningChanged);
+    }
     StandaloneAuthService.stopKeepAlive();
     super.dispose();
   }

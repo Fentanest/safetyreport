@@ -103,13 +103,29 @@ class SyncRunResult {
 class SyncEngine {
   static bool _running = false;
   static final ValueNotifier<bool> _runningNotifier = ValueNotifier(false);
-  static void _refreshRunningNotifier() =>
-      _runningNotifier.value = _running || _fgsRefCount > 0;
+  static final ValueNotifier<int> _runStateChanges = ValueNotifier(0);
+  static void _refreshRunningNotifier() {
+    _runningNotifier.value = _running || _fgsRefCount > 0;
+    _runStateChanges.value++;
+  }
+
   static ValueListenable<bool> get runningListenable => _runningNotifier;
+
+  /// [isRunning]·FGS 보유가 바뀔 때마다 울린다. [runningListenable] 은 합친 값이 같으면 울리지 않아
+  /// (예: 별점 주기가 FGS 를 잡은 채 동기화가 시작·종료) 수집 여부만 따로 보려면 이것을 듣는다.
+  static Listenable get runStateChanges => _runStateChanges;
 
   /// 끝날 때까지 true — [stop] 은 멈춤을 요청할 뿐이라 루프가 실제로 빠져나가야 false 가 된다(M-21: 예전엔 바로
   /// false 로 바꿔 돌던 작업 위에 새 동기화가 겹쳐 시작될 수 있었다).
   static bool get isRunning => _running;
+
+  /// 시험용: 실제 수집 없이 실행 상태와 [runningListenable] 알림을 바꾼다.
+  @visibleForTesting
+  static void setRunningForTest(bool running) {
+    _running = running;
+    _refreshRunningNotifier();
+  }
+
   static bool _stopRequested = false;
 
   /// 사용자 중지 또는 DB 연결 닫기 요청(백업·복원·로그아웃 — M-25).

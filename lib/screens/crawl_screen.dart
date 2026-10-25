@@ -249,8 +249,8 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
             _setRunning(false);
             _syncProgress = event.current;
             _syncTotal = event.total;
+            // 자료 다시 읽기는 ReportProvider 가 엔진이 멈출 때 한다(이 화면을 닫아도 반영되게).
             _loadStandaloneInfo();
-            unawaited(context.read<ReportProvider>().refreshAll());
           case SyncEventType.error:
             _setRunning(false);
             _logLines.add('[오류] ${event.message}');

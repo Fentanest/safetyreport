@@ -451,7 +451,10 @@ class _MonthlyTrendCard extends StatelessWidget {
                     );
                     if (width <= constraints.maxWidth) return chart;
                     // 기간이 길면 가로 스크롤. 가장 최근 달이 먼저 보이도록 오른쪽부터.
+                    // 자기 저장 키가 없으면 바깥 통계 목록('stats-list')과 같은 이름으로 위치를 저장해, 아래로
+                    // 내렸다 올라오면 세로 스크롤 값이 이 가로 위치로 들어가 그래프가 옛날 달로 밀렸다(2026-10-26).
                     return SingleChildScrollView(
+                      key: const PageStorageKey('stats-trend-scroll'),
                       scrollDirection: Axis.horizontal,
                       reverse: true,
                       child: chart,
