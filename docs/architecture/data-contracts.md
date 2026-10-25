@@ -770,8 +770,12 @@ PC 저장소 `scripts/debug/extractor.py`가 저장한 `testresults/*_api_raw.js
 
 ## registry 2026-09-29.1과 통계 키 전환 (2026-09-29)
 
-- `shared/agency-region-registry`(스키마 v2, PC·지도와 바이트 동일)를 asset 으로 번들한다:
+- `shared/agency-region-registry`(스키마 v2, 지도 레포 정본과 바이트 동일)를 asset 으로 번들한다:
   manifest·links·index·legacy·institutions·region_events(vectors·provenance·data-sources 제외).
+  **정본 이전(2026-10-25)**: 목록의 정본과 빌드·검증·전파 도구는 PC 레포에서 지도 레포(`safetyreport-community-map`)로 옮겼다.
+  갱신은 지도 레포에서 빌드한 뒤 `scripts/agency_registry/sync.py --to <이 레포>` 로 받고 `check.py --repos <지도> <이 레포>` 로 확인한다
+  (절차: 지도 레포 `.agents/skills/cm-agency-registry/SKILL.md`). 이 레포에서 목록 파일을 직접 고치지 않는다.
+  스냅샷 안 `schema.md` 의 "빌더는 safetyreport 에 있다" 문장은 다음 목록 빌드 때 지도 레포에서 고친다(바이트 계약이라 문서 한 줄 때문에 바꾸지 않았다).
 - 통계(기관·담당자 표, 지도 브레이크다운·기관수)의 묶음 기준이 표시 이름에서 `agency_stat_key` 로
   바뀌었다(서버와 같은 규칙·같은 동점 정렬). 출력 행·breakdown에 `agency_key` 추가.
   원문 `처리기관`·`처리기관코드`는 덮어쓰지 않으며, 과거 신고는 조회 시 새 registry 로 다시
