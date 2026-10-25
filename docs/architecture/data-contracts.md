@@ -870,6 +870,25 @@ SharedPreferences의 disk commit 실패는 메모리 변경을 되돌리지 않�
 사용자 r2 정정으로 개인 DB 공식 계정 해시와 복원 거절 규칙을 제거했다. PC 교환 DB에
 `official_account_key`를 요구하지 않으며 스키마/임의 메타 보존 계약도 변경하지 않는다.
 
+### 코드 대조 정정 — 전체 재동기화와 완료 기준선 (2026-10-25)
+
+- 전체 재동기화는 공유 사본의 데이터셋 ID를 바꾸지만 이미 끝낸 분류 갱신을 무효화하지 않는다.
+  `CommunityRebuild.rotateForFullResync`는 바로 전 데이터셋의 같은 `required_version`·`source_account_namespace`에
+  `completed` 또는 `completed_with_gaps`가 있을 때만 새 범위에 완료 기준선을 기록한다. 새 설치·PC 가져오기 기준선도
+  기존 완료 행이므로 해당한다. 회전과 기준선 삽입은 같은 트랜잭션이며 삽입 실패 시 모두 롤백한다.
+  전체 재동기화가 끝나거나 중간에 중지되어도 이미 끝낸 다시 불러오기 사실은 유지된다. 미완료를 성공으로 바꾸지는 않는다.
+- 2.6.0에서 이미 회전한 경우 `required()`가 현재 ID와 `dataset_history`를 같은 트랜잭션에서 읽는다.
+  기존 이력은 **떠난 데이터셋**의 ID를 시간순 배열에 적으므로, 마지막 항목의 `reason == full_resync`일 때 그 ID만
+  완료 근거로 쓴다. 더 먼 조상을 검색하거나 다른 사유 회전을 건너뛰지 않는다. 계정이 비었거나 버전·계정이 다르면 적용하지 않는다.
+  현재 범위에 실행·중단 등 미완료 작업이 있으면 checkpoint를 보존하고 기존 재개 동작을 유지한다.
+- 저장 형식: 기존 `community.db.rebuild_jobs`에 `state=completed`, `phase=done`, `list_complete=1`,
+  `confirmed_at=full_resync_carry`, `counts_json={"baseline":"full_resync_carry"}`를 기록한다.
+  기준선 run ID는 `baseline-<UUID>`로 만들어 같은 밀리초의 다른 범위 기록이 충돌하지 않게 한다.
+  이는 전체 수집 성공·건수 표시가 아닌 **이전 분류 갱신 완료의 기준선**이다.
+- `dataset_history`의 키·배열 형식, community 스키마 버전, 개인/교환 DB, PC 계약, 중앙 manifest와 업로드 payload는 그대로다.
+  기존 코드도 `state=completed`를 읽으며 `confirmed_at` 문자열은 기존 기준선 표식과 같은 로컬 진단 값이다.
+  새 설치/PC 가져오기/계정 변경/DB 교체의 독립 판정과 실제 다시 불러오기 안내 문구는 유지한다.
+
 ### 코드 대조 정정 — Standalone 초기화 중단 복구 (2026-10-08)
 
 - 초기화 화면은 `RebuildCoordinator`가 DB 경로·dataset·공식 계정·Provider 세대별로 보유한 `CommunityRebuild`에 연결한다. 화면 종료는 작업 종료가 아니다. 계정/자료 범위가 바뀌면 이전 작업에 중단을 요청하고 실제 종료 뒤 해제한다. Client의 서버 job 경로는 사용하지 않는다.

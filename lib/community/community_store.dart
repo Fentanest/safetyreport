@@ -270,7 +270,12 @@ class CommunityStore {
       (await meta('local_dataset_id')) ?? '';
 
   /// 개인 DB 가 다른 데이터셋이 됐을 때(복원·서버 DB 가져오기·모드 전환·공식 계정 변경). 이전 journal/outbox 는 지우지 않는다.
-  Future<String> rotateDataset(String reason, {String? newDatasetId}) async {
+  Future<String> rotateDataset(
+    String reason, {
+    String? newDatasetId,
+    Future<void> Function(Transaction tx, String? oldId, String newId)?
+    onRotate,
+  }) async {
     final newId = newDatasetId ?? newUuidV4();
     await transaction((tx) async {
       final old = await meta('local_dataset_id', tx);
@@ -284,6 +289,8 @@ class CommunityStore {
       });
       await setMeta('dataset_history', jsonEncode(history), tx);
       await setMeta('local_dataset_id', newId, tx);
+      // 회전에 딸린 로컬 기준선도 함께 확정한다. 실패하면 회전까지 롤백한다.
+      await onRotate?.call(tx, old, newId);
     });
     return newId;
   }

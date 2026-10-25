@@ -77,6 +77,9 @@ const String communityRebuildFreshInstallBaseline = 'fresh_install';
 /// PC 서버 DB 가져오기에서 이미 새 분류 기준 자료로 판단한 데이터셋의 완료 기준선(`LocalDbService.pcImportCurrentMetaPrefix`).
 const String communityRebuildPcImportBaseline = 'pc_import_current';
 
+/// 같은 버전·공식 계정의 완료 사실을 전체 재동기화 데이터셋으로 이어받은 기준선.
+const String communityRebuildFullResyncBaseline = 'full_resync_carry';
+
 /// 초기화 필요·진행 중 전역 가드. 수동·자동 동기화 시작点에서 확인한다.
 class CommunityRebuildGuard {
   CommunityRebuildGuard._();
@@ -326,14 +329,15 @@ class CommunityRebuild extends ChangeNotifier {
     return facts.reports == 0 && facts.legacyReset == null;
   }
 
-  /// 새 설치: 다시 읽을 기존 신고가 없으니 이 범위 키를 완료로 적는다(빈 목록 완료와 같은 뜻). 첫 수집은 일반 동기화가 한다.
-  Future<void> _recordFreshBaseline(
+  /// 실제 수집 run과 구분되는 완료 기준선. 기존 표의 표시 필드만 사용한다.
+  static Future<void> _recordBaseline(
+    DatabaseExecutor executor,
     Map<String, Object?> s, {
     String baseline = communityRebuildFreshInstallBaseline,
   }) async {
     final now = isoUtc(DateTime.now());
-    await _store.db.insert('rebuild_jobs', {
-      'run_id': 'baseline-${DateTime.now().toUtc().millisecondsSinceEpoch}',
+    await executor.insert('rebuild_jobs', {
+      'run_id': 'baseline-${newUuidV4()}',
       'required_version': s['required_version'],
       'local_dataset_id': s['local_dataset_id'],
       'source_account_namespace': s['source_account_namespace'],
@@ -347,6 +351,92 @@ class CommunityRebuild extends ChangeNotifier {
       'counts_json': jsonEncode({'baseline': baseline}),
     }, conflictAlgorithm: ConflictAlgorithm.ignore);
   }
+
+  /// 전체 수집의 성공 여부와 별개인, 이미 끝낸 분류 갱신의 완료 사실만 보존한다.
+  static Future<String> rotateForFullResync(
+    CommunityStore store, {
+    required String sourceNamespace,
+  }) => store.rotateDataset(
+    'full_resync',
+    onRotate: (tx, oldId, newId) async {
+      if (sourceNamespace.isEmpty || oldId == null || oldId == newId) return;
+      final scope = {
+        'required_version': communityRebuildRequiredVersion,
+        'local_dataset_id': newId,
+        'source_account_namespace': sourceNamespace,
+      };
+      await _carryBaseline(tx, scope, oldId);
+    },
+  );
+
+  static Future<bool> _carryBaseline(
+    DatabaseExecutor executor,
+    Map<String, Object?> scope,
+    String previousDataset,
+  ) async {
+    final rows = await executor.query(
+      'rebuild_jobs',
+      columns: ['state'],
+      where:
+          'required_version=? AND local_dataset_id=? AND source_account_namespace=?',
+      whereArgs: [
+        scope['required_version'],
+        previousDataset,
+        scope['source_account_namespace'],
+      ],
+    );
+    if (!rows.any((r) => RebuildStates.terminalOk.contains(r['state']))) {
+      return false;
+    }
+    await _recordBaseline(
+      executor,
+      scope,
+      baseline: communityRebuildFullResyncBaseline,
+    );
+    return true;
+  }
+
+  /// 2.6.0 회전 이력은 목적지 ID 없이 이전 ID를 순서대로 저장한다.
+  /// 현재 ID와 마지막 회전을 한 트랜잭션에서 읽어 바로 전 데이터셋만 검사한다.
+  Future<bool> _recoverFullResyncBaseline(
+    Map<String, Object?> scope,
+  ) => _store.transaction((tx) async {
+    if (await _store.meta('local_dataset_id', tx) !=
+        scope['local_dataset_id']) {
+      return false;
+    }
+    final rows = await tx.query(
+      'rebuild_jobs',
+      columns: ['state'],
+      where:
+          'required_version=? AND local_dataset_id=? AND source_account_namespace=?',
+      whereArgs: [
+        scope['required_version'],
+        scope['local_dataset_id'],
+        scope['source_account_namespace'],
+      ],
+    );
+    if (rows.any((r) => RebuildStates.terminalOk.contains(r['state']))) {
+      return true;
+    }
+    // 기존 실행·중단 checkpoint를 기준선으로 가리지 않는다.
+    if (rows.any((r) => !RebuildStates.inactiveTerminal.contains(r['state']))) {
+      return false;
+    }
+    final history = jsonDecode(
+      await _store.meta('dataset_history', tx) ?? '[]',
+    );
+    if (history is! List || history.isEmpty) return false;
+    final last = history.last;
+    if (last is! Map || last['reason'] != 'full_resync') return false;
+    final previous = last['dataset_id'];
+    if (previous is! String ||
+        previous.isEmpty ||
+        previous == scope['local_dataset_id']) {
+      return false;
+    }
+    return _carryBaseline(tx, scope, previous);
+  });
 
   /// 초기화 필요 여부. 완료 행이 없으면 필요. 새 설치([_isFreshInstall])는 필요 없음 — 공식 계정이 있으면 그 자리에서
   /// 완료 기준선을 적어, 첫 동기화로 신고가 생긴 뒤에도 다시 필요해지지 않는다(PC community_rebuild.required 와 같은 규칙).
@@ -379,12 +469,14 @@ class CommunityRebuild extends ChangeNotifier {
       (r) => !RebuildStates.inactiveTerminal.contains(r['state']),
     );
     if (!active && (s['source_account_namespace'] as String).isNotEmpty) {
+      if (await _recoverFullResyncBaseline(s)) return false;
       if (fresh) {
-        await _recordFreshBaseline(s);
+        await _recordBaseline(_store.db, s);
         return false;
       }
       if (pcCurrent) {
-        await _recordFreshBaseline(
+        await _recordBaseline(
+          _store.db,
           s,
           baseline: communityRebuildPcImportBaseline,
         );
