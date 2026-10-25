@@ -364,7 +364,7 @@ fire-and-forget 으로 시작한다. 사용자는 즉시 선택 모드에서 빠
   위 원문 "하단 탭 구조"(7개)는 **구버전**이다. 네이티브는 여전히 nav_tab 5/6 을 보낼 수 있고 Flutter 가 화면으로 변환한다.
   동기화 화면은 GlobalKey 를 쓰므로 반드시 `AppRoutes.openCrawl` 로만 연다(동기 open 플래그로 중복 push 방지).
   동기화 화면은 닫히면 이벤트를 받지 않는다. 그래서 Standalone 의 '동기화 중'(`ReportProvider.isSyncing`)과 끝난 뒤
-  자료 다시 읽기(`refreshAll` → 바뀌었으면 `dataRevision`)는 `ReportProvider` 가 `SyncEngine.runningListenable` 을 직접
+  자료 다시 읽기(`refreshAll` → 바뀌었으면 `dataRevision`)는 `ReportProvider` 가 `SyncEngine.runStateChanges` 를 직접
   구독해 맡는다(2026-10-26). 한 번 읽고 끝나는 패널(예: 중복 신고)은 `dataRevision` 을 구독해야 동기화 결과가 반영된다.
 - **중첩 스크롤 위치 저장**: 통계 목록은 `PageStorageKey('stats-list')` 로 위치를 기억한다. 그 안의 가로 스크롤(추이 그래프·칩 줄)은
   자기 `PageStorageKey` 가 없으면 같은 이름으로 저장돼 바깥 세로 위치를 가로 위치로 복원한다 — 새 가로 스크롤을 넣을 때 키를 준다.

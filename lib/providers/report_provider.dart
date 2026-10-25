@@ -557,7 +557,7 @@ class ReportProvider with ChangeNotifier {
     notifyListeners();
   }
 
-  /// Standalone 수집(전체·증분·다시 불러오기·대기열 처리)이 도는 중인가. [SyncEngine.runningListenable] 로 맞춘다.
+  /// Standalone 수집(전체·증분·다시 불러오기·대기열 처리)이 도는 중인가. [SyncEngine.runStateChanges] 로 맞춘다.
   /// 별점 주기도 같은 알림(FGS)을 쓰지만 수집이 아니므로 세지 않는다.
   bool _engineSyncing = false;
   bool _engineSyncWired = false;
@@ -1010,7 +1010,7 @@ class ReportProvider with ChangeNotifier {
       });
       if (!_engineSyncWired) {
         _engineSyncWired = true;
-        SyncEngine.runningListenable.addListener(_onSyncEngineRunningChanged);
+        SyncEngine.runStateChanges.addListener(_onSyncEngineRunningChanged);
       }
 
       // 시작 화면 업그레이드 표시와 실제 DB 열기를 연결한다(명세 3-4): 17→18 변환이
@@ -1188,7 +1188,7 @@ class ReportProvider with ChangeNotifier {
     _serverPageInFlight.clear();
     _changesEmittedSub?.cancel();
     if (_engineSyncWired) {
-      SyncEngine.runningListenable.removeListener(_onSyncEngineRunningChanged);
+      SyncEngine.runStateChanges.removeListener(_onSyncEngineRunningChanged);
     }
     StandaloneAuthService.stopKeepAlive();
     super.dispose();

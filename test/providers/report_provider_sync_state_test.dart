@@ -17,6 +17,7 @@ class _Counting extends ReportProvider {
 // (2) 중복 신고 탭 등이 당겨서 새로고침하기 전까지 옛 자료를 보였다. Standalone 의 '동기화 중' 표시와
 // 끝난 뒤 자료 다시 읽기는 화면이 아니라 엔진 실행 상태를 따라야 한다.
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   late Directory dir;
   setUpAll(() async {
     sqfliteFfiInit();
@@ -59,6 +60,22 @@ void main() {
     // 동기화 화면이 남긴 옛 값(setSyncing)은 Standalone 표시를 다시 켜지 않는다.
     p.setSyncing(true);
     expect(p.isSyncing, isFalse);
+  });
+
+  test('Standalone: 별점 주기가 FGS 를 잡은 동안 시작·종료한 동기화도 놓치지 않는다', () async {
+    final p = await provider({
+      'appMode': 'standalone',
+      'standaloneUsername': 'fixture',
+    });
+    await SyncEngine.acquireFgs('별점 주기 진행 중...');
+    addTearDown(SyncEngine.releaseFgs);
+    expect(p.isSyncing, isFalse); // 별점 주기는 수집이 아니다.
+
+    SyncEngine.setRunningForTest(true);
+    expect(p.isSyncing, isTrue);
+    SyncEngine.setRunningForTest(false);
+    expect(p.isSyncing, isFalse);
+    expect(p.refreshes, 1);
   });
 
   test('Standalone 데모: 표시만 따라가고 자료 다시 읽기는 하지 않는다', () async {
