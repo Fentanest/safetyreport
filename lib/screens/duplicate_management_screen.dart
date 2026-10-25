@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import '../utils/report_display_text.dart';
 import 'package:provider/provider.dart';
@@ -39,16 +41,49 @@ class _DuplicateManagementPanelState extends State<DuplicateManagementPanel>
   int _request = 0;
   bool _paged = false;
 
+  /// 마지막으로 본 (datasetEpoch, dataRevision). 바뀌면 다시 읽는다 — 동기화가 끝난 뒤 당겨서 새로고침하지 않아도
+  /// 반영되게(2026-10-26 사용자 보고). 숨은 탭이면 표시만 해 두고 다시 보일 때 읽는다(LocalPagedReportList 와 같음).
+  (int, int)? _seenData;
+  bool _stale = false;
+  bool _datasetChanged = false;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
   }
 
-  Future<void> _load({int page = 0}) async {
+  /// build 에서 부른다(context.select 는 build 안에서만 쓸 수 있다).
+  void _watchData(BuildContext context) {
+    final next = context.select<ReportProvider, (int, int)>(
+      (p) => (p.datasetEpoch, p.dataRevision),
+    );
+    final seen = _seenData;
+    if (seen != null && seen != next) {
+      _stale = true;
+      if (seen.$1 != next.$1) _datasetChanged = true;
+    }
+    _seenData = next;
+    if (!_stale || !TickerMode.valuesOf(context).enabled) return;
+    final datasetChanged = _datasetChanged;
+    _stale = false;
+    _datasetChanged = false;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      // 계정·자료가 바뀌면 처음부터, 같은 자료의 갱신이면 보던 페이지를 그대로 둔 채 조용히 다시 읽는다.
+      if (datasetChanged) {
+        _load();
+      } else {
+        _load(page: _page, silent: true);
+      }
+    });
+  }
+
+  /// [silent] 면 로딩 표시로 목록을 바꾸지 않는다(보던 위치 유지).
+  Future<void> _load({int page = 0, bool silent = false}) async {
     final request = ++_request;
     setState(() {
-      _loading = true;
+      if (!silent) _loading = true;
       _error = null;
       _infoMessage = null;
     });
@@ -63,6 +98,11 @@ class _DuplicateManagementPanelState extends State<DuplicateManagementPanel>
       );
       final counts = paged ? await repo.getStatusCounts() : <String, int>{};
       if (!mounted || request != _request || epoch != provider.datasetEpoch) {
+        return;
+      }
+      // 다시 읽는 사이 그룹이 줄어 보던 페이지가 비면 첫 페이지로 돌아간다.
+      if (silent && paged && groups.isEmpty && page > 0) {
+        unawaited(_load(silent: true));
         return;
       }
       setState(() {
@@ -448,6 +488,7 @@ class _DuplicateManagementPanelState extends State<DuplicateManagementPanel>
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    _watchData(context);
     if (_loading) {
       return const Center(child: CircularProgressIndicator());
     }

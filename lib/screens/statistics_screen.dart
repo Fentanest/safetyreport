@@ -944,6 +944,8 @@ class _Conditions extends StatelessWidget {
         SizedBox(
           height: 36,
           child: ListView.separated(
+            // 바깥 'stats-list' 와 위치 저장 이름이 겹치지 않게 자기 키를 둔다(월별 추이 그래프와 같은 이유).
+            key: const PageStorageKey('stats-year-chips'),
             scrollDirection: Axis.horizontal,
             itemCount: yearOptions.length,
             separatorBuilder: (_, _) => const SizedBox(width: 6),
@@ -971,6 +973,7 @@ class _Conditions extends StatelessWidget {
               ) *
                   1.5,
           child: ListView.separated(
+            key: const PageStorageKey('stats-category-chips'),
             scrollDirection: Axis.horizontal,
             itemCount: cats.length,
             separatorBuilder: (_, _) => const SizedBox(width: 6),
