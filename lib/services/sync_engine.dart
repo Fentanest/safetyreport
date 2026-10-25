@@ -17,6 +17,8 @@ import '../community/capture/list_refetch.dart';
 import '../community/capture/rebuild_helpers.dart';
 import '../community/capture/report_adapter.dart';
 import '../community/community_store.dart';
+import '../community/gate/gate_state.dart' show datasetKeyForOfficialId;
+import '../community/rebuild/community_rebuild.dart';
 import '../models/report.dart';
 import 'app_prefs_keys.dart';
 import 'db_optimize.dart';
@@ -572,7 +574,7 @@ class SyncEngine {
           await community.store!.meta('offline_capture') == null) {
         // 새 로컬 사본에서 전 건을 다시 capture 한다. 이전 journal/outbox 는 이미 보낸 사실과
         // 미전송 수정 기록을 잃지 않도록 보존하고, 중앙 manifest 도 그대로 둔다.
-        await community.store!.rotateDataset('full_resync');
+        await _rotateFullResyncDataset(community.store!);
         _log('로컬 공유 사본을 새로 시작합니다. 이전 전송 기록과 서버에 공유한 자료는 유지합니다.');
       }
 
@@ -663,7 +665,7 @@ class SyncEngine {
           await community.store!.meta('offline_capture') == null) {
         // 새 로컬 사본에서 전 건을 다시 capture 한다. 이전 journal/outbox 는 이미 보낸 사실과
         // 미전송 수정 기록을 잃지 않도록 보존하고, 중앙 manifest 도 그대로 둔다.
-        await community.store!.rotateDataset('full_resync');
+        await _rotateFullResyncDataset(community.store!);
         _log('로컬 공유 사본을 새로 시작합니다. 이전 전송 기록과 서버에 공유한 자료는 유지합니다.');
       }
 
@@ -1164,6 +1166,15 @@ class SyncEngine {
   /// scope 가 다르면 [ensureManifestFresh](T5 연결)로 새로 받는다.
   static Future<bool> communityCaptureReady(CommunityStore store) =>
       _ensureCommunityScope(store: store, isRebuild: false);
+
+  static Future<void> _rotateFullResyncDataset(CommunityStore store) async {
+    final prefs = await SharedPreferences.getInstance();
+    final id = prefs.getString(AppPrefsKeys.standaloneUsername) ?? '';
+    await CommunityRebuild.rotateForFullResync(
+      store,
+      sourceNamespace: id.isEmpty ? '' : datasetKeyForOfficialId(id),
+    );
+  }
 
   static Future<bool> _ensureCommunityScope({
     required CommunityStore store,

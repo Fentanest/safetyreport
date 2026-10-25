@@ -19,7 +19,8 @@ A의 제출·큐가 B의 제출을 건너뛰게 하거나 B로 rebind되지 않�
 서버는 비적격 payload·`status_correction` 이벤트를 이벤트 단위 `rejected:non_final_not_accepted`(durable=false)로 거절하며 배치 나머지는 정상 처리한다.
 답변 완료로 올라간 신고가 나중에 비종결 상태로 돌아가면(드묾) 중앙은 마지막 답변 상태를 유지한다.
 
-전체 재동기화는 `SyncEngine`이 `CommunityStore.rotateDataset('full_resync')`으로
+전체 재동기화는 `SyncEngine`이 `CommunityRebuild.rotateForFullResync`를 거쳐
+`CommunityStore.rotateDataset('full_resync')`으로
 새 로컬 공유 데이터셋을 시작한 뒤 모든 신고를 다시 수집한다. 이전 journal·outbox는
 미전송 수정 사실을 잃지 않도록 남기며, 중앙 manifest와 Supabase 자료도 지우지 않는다.
 동기화 전 manifest 확인에 실패하면 로컬 데이터셋을 바꾸거나 신고를 저장하지 않는다.
