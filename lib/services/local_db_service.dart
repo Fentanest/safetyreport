@@ -396,6 +396,13 @@ class LocalDbService {
 
   static const legacyResetMetaKey = 'legacy_reset';
 
+  /// PC 서버 DB 가져오기에서 '이미 새 분류 기준으로 모은 자료'로 판단한 커뮤니티 데이터셋 표시(community.db meta 접두사 + local_dataset_id).
+  /// 이 표시가 있는 데이터셋은 1회 다시 불러오기(`source-rebuild-2026-10-11.1`)를 끝낸 것으로 본다(2026-10-25 사용자 결정).
+  static const pcImportCurrentMetaPrefix = 'pc_import_current:';
+
+  /// PC 3.1.0(새 분류 기준·1회 다시 불러오기) 출시일 2026-10-12 00:00 KST. 이보다 늦게 받은 상세 원본만 새 기준 자료로 본다.
+  static const pcSourceStandardSince = '2026-10-11T15:00:00Z';
+
   /// DB 업그레이드(17→18 등)가 지금 도는가. 시작 화면 하단 "DB 최적화 중입니다…" 표시에 쓴다(명세 3-4).
   static bool upgradeRunning = false;
 
@@ -5523,9 +5530,13 @@ class LocalDbService {
       // 서버 sync_meta 의 'watchlist' 는 구서버의 낡은 사본일 수 있어 쓰지 않는다(S-15). 원천은 mysafety_watchlist.
       final syncMetaRows =
           (await _readServerTable(serverDb, serverTables, 'mysafety_sync_meta'))
+              // 'legacy_reset' 은 PC 서버가 자기 DB 를 비웠던 기록(PC 컨테이너 백업 경로 포함)이라 이 기기와 무관하다 —
+              // 가져오면 앱이 '이 기기 DB 를 비웠다'는 안내를 잘못 띄운다(2026-10-25 사용자 결정: 가져오지 않는다).
               .where(
                 (r) =>
-                    r['key'] != 'map_backfill_state' && r['key'] != 'watchlist',
+                    r['key'] != 'map_backfill_state' &&
+                    r['key'] != 'watchlist' &&
+                    r['key'] != legacyResetMetaKey,
               )
               .toList();
       final watchNumbers =
@@ -5715,6 +5726,20 @@ class LocalDbService {
         throw const FormatException('임포트 원본과 결과의 신고 수가 다릅니다.');
       }
 
+      // 이미 새 분류 기준으로 모은 PC 자료인가: 스키마 7 이상(상세 원본 저장은 2026-10-17 부터)이고
+      // 모든 신고에 PC 3.1.0 출시 뒤에 받은 상세 원본이 있다 → 1회 다시 불러오기를 건너뛴다.
+      final standardRows = await localDb.rawQuery(
+        'SELECT COUNT(*) AS n, '
+        'SUM(CASE WHEN d.fetched_at >= ? THEN 1 ELSE 0 END) AS current '
+        'FROM reports r LEFT JOIN report_detail_raw d ON d.ID = r.ID',
+        [pcSourceStandardSince],
+      );
+      final standardTotal = (standardRows.single['n'] as int?) ?? 0;
+      final pcCurrentStandard =
+          await serverDb.getVersion() >= 7 &&
+          standardTotal > 0 &&
+          standardRows.single['current'] == standardTotal;
+
       await localDb.close();
       localDb = null;
       // 개인 DB 교체 직전 커뮤니티 dataset 선회전 — 실패하면 교체하지 않는다(H-02).
@@ -5726,6 +5751,16 @@ class LocalDbService {
         generation: generation,
       );
       _invalidateProjectRowsCache();
+      if (pcCurrentStandard) {
+        // 표시를 못 남겨도 가져오기는 끝났다 — 그 경우 예전처럼 다시 불러오기를 한 번 한다.
+        try {
+          final store = await CommunityStore.open();
+          await store.setMeta(
+            '$pcImportCurrentMetaPrefix${await store.localDatasetId()}',
+            DateTime.now().toUtc().toIso8601String(),
+          );
+        } catch (_) {}
+      }
       return imported;
     } finally {
       await serverDb.close();

@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/rebuild/community_rebuild.dart';
+import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/sync_engine.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -106,6 +107,27 @@ void main() {
       expect(await rows(), isEmpty);
       expect(await makeRebuild().required(), isFalse); // 계정을 저장하면 그때 기준선
       expect(await rows(), hasLength(1));
+    },
+  );
+
+  test(
+    'a PC DB judged current at import needs no rebuild and records its own baseline',
+    () async {
+      await store.setMeta(
+        '${LocalDbService.pcImportCurrentMetaPrefix}${await store.localDatasetId()}',
+        '2026-10-25T00:00:00Z',
+      );
+      final rebuild = makeRebuild(facts: (reports: 3162, legacyReset: null));
+      expect(await rebuild.required(), isFalse);
+      expect((await rows()).map((r) => (r['state'], r['confirmed_at'])), [
+        (RebuildStates.completed, communityRebuildPcImportBaseline),
+      ]);
+      // 다른 데이터셋(다시 복원·가져오기)이 되면 표시는 따라가지 않는다.
+      await store.rotateDataset('restore');
+      expect(
+        await makeRebuild(facts: (reports: 3, legacyReset: null)).required(),
+        isTrue,
+      );
     },
   );
 

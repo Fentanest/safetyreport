@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-10-25 — PC DB 가져오기: 이미 새 기준이면 다시 불러오기 건너뛰기·PC 초기화 기록 제외
+
+- 실기기 전환 시험에서 PC DB 를 가져온 뒤 동기화 화면에 (1) 전체 다시 불러오기 요구와 (2) PC 서버의 9-30 초기화 안내
+  (PC 컨테이너 경로 `/app/data/backups/…`)가 떴다.
+- (1) 사용자 결정: 데이터로 판단한다. 서버 스키마 7 이상 + 모든 신고에 PC 3.1.0 출시(2026-10-12 KST) 뒤 상세 원본이 있으면
+  가져온 데이터셋에 `pc_import_current` 표시를 남기고 다시 불러오기를 완료로 본다(`local_db_service.dart`, `community_rebuild.dart`).
+  205 PC 는 같은 기준(`source-rebuild-2026-10-11.1`)을 10-12 에 끝냈고 원본 3,162건 모두 10-17~10-23 수집이라 해당한다.
+- (2) 사용자 결정: PC 의 `legacy_reset` 기록은 가져오지 않는다(의도한 제외 목록에 추가, `docs/architecture/data-contracts.md`).
+- 시험: 표시가 있으면 다시 불러오기 불필요·데이터셋이 바뀌면 다시 필요, 모든 원본이 기준 뒤면 표시·원본 하나 없음/오래됨이면 표시 없음,
+  `legacy_reset` 미가져오기 — 시험 5개 추가. 실기기 재확인은 아직 안 함(현재 폰은 이 변경 전 빌드로 다시 불러오기 중).
+
 ## 2026-10-25 — GitHub 레포 개편·배포는 Play 하나로
 
 - 사용자 지시로 GitHub 레포를 개편했다: PC 레포 `safetyreport` → `safetyreport-pc`(비공개), 이 레포 `safetyreport-mobile` → `safetyreport`(비공개),

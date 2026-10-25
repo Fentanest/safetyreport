@@ -74,6 +74,9 @@ typedef PersonalDbFacts = ({int? reports, Map<String, Object?>? legacyReset});
 /// 새 설치 기준선 표시(`rebuild_jobs.confirmed_at`). PC community_rebuild.FRESH_INSTALL_BASELINE 과 같다.
 const String communityRebuildFreshInstallBaseline = 'fresh_install';
 
+/// PC 서버 DB 가져오기에서 이미 새 분류 기준 자료로 판단한 데이터셋의 완료 기준선(`LocalDbService.pcImportCurrentMetaPrefix`).
+const String communityRebuildPcImportBaseline = 'pc_import_current';
+
 /// 초기화 필요·진행 중 전역 가드. 수동·자동 동기화 시작点에서 확인한다.
 class CommunityRebuildGuard {
   CommunityRebuildGuard._();
@@ -324,7 +327,10 @@ class CommunityRebuild extends ChangeNotifier {
   }
 
   /// 새 설치: 다시 읽을 기존 신고가 없으니 이 범위 키를 완료로 적는다(빈 목록 완료와 같은 뜻). 첫 수집은 일반 동기화가 한다.
-  Future<void> _recordFreshBaseline(Map<String, Object?> s) async {
+  Future<void> _recordFreshBaseline(
+    Map<String, Object?> s, {
+    String baseline = communityRebuildFreshInstallBaseline,
+  }) async {
     final now = isoUtc(DateTime.now());
     await _store.db.insert('rebuild_jobs', {
       'run_id': 'baseline-${DateTime.now().toUtc().millisecondsSinceEpoch}',
@@ -333,14 +339,12 @@ class CommunityRebuild extends ChangeNotifier {
       'source_account_namespace': s['source_account_namespace'],
       'state': RebuildStates.completed,
       'phase': 'done',
-      'confirmed_at': communityRebuildFreshInstallBaseline,
+      'confirmed_at': baseline,
       'started_at': now,
       'updated_at': now,
       'completed_at': now,
       'list_complete': 1,
-      'counts_json': jsonEncode({
-        'baseline': communityRebuildFreshInstallBaseline,
-      }),
+      'counts_json': jsonEncode({'baseline': baseline}),
     }, conflictAlgorithm: ConflictAlgorithm.ignore);
   }
 
@@ -349,7 +353,14 @@ class CommunityRebuild extends ChangeNotifier {
   Future<bool> required() async {
     final s = await _scope();
     final fresh = await _isFreshInstall();
-    if ((s['source_account_namespace'] as String).isEmpty && fresh) {
+    // PC 서버 DB 가져오기가 '이미 새 기준 자료'로 판단한 데이터셋(2026-10-25 사용자 결정).
+    final pcCurrent =
+        await _store.meta(
+          '${LocalDbService.pcImportCurrentMetaPrefix}${s['local_dataset_id']}',
+        ) !=
+        null;
+    if ((s['source_account_namespace'] as String).isEmpty &&
+        (fresh || pcCurrent)) {
       return false;
     }
     final rows = await _store.db.rawQuery(
@@ -366,11 +377,18 @@ class CommunityRebuild extends ChangeNotifier {
     final active = rows.any(
       (r) => !RebuildStates.inactiveTerminal.contains(r['state']),
     );
-    if (!active &&
-        fresh &&
-        (s['source_account_namespace'] as String).isNotEmpty) {
-      await _recordFreshBaseline(s);
-      return false;
+    if (!active && (s['source_account_namespace'] as String).isNotEmpty) {
+      if (fresh) {
+        await _recordFreshBaseline(s);
+        return false;
+      }
+      if (pcCurrent) {
+        await _recordFreshBaseline(
+          s,
+          baseline: communityRebuildPcImportBaseline,
+        );
+        return false;
+      }
     }
     return true;
   }

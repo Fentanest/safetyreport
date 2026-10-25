@@ -278,6 +278,15 @@ CREATE TABLE sync_meta (key TEXT PRIMARY KEY, value TEXT);
   - 서버 duplicate group/member 테이블이 이미 있으면 import 직후 재계산으로 덮어쓰지 않고 exact copy 를 유지한다
   - 서버 `last_sync`, `watchlist`, 기타 sync meta key/value 도 함께 복원한다
   - 단, `map_backfill_state` 같은 서버측 지도 백필 런타임 상태는 그대로 들고 오지 않는다. standalone 에서는 import/restore 뒤 `refreshAll()` → `LocalGeocodeService.ensureMapBackfillStartedFromStoredKey()` 흐름으로 다시 계산한다.
+  - **`legacy_reset` 도 가져오지 않는다(2026-10-25 사용자 결정)**: PC 서버가 자기 DB 를 비웠던 기록(PC 컨테이너 백업 경로 포함)이라
+    이 기기와 무관하다. 가져오면 다시 불러오기 화면이 "이 기기의 이전 DB 를 비웠다"는 안내와 PC 경로를 잘못 보인다.
+    `watchlist`·`map_backfill_state` 와 같은 의도한 제외 목록이다(모르는 값을 버리는 것이 아니다).
+  - **1회 다시 불러오기 판단(2026-10-25 사용자 결정)**: 서버 스키마 7 이상이고 모든 신고에 PC 3.1.0 출시(2026-10-12 00:00 KST,
+    `LocalDbService.pcSourceStandardSince`) 뒤에 받은 상세 원본이 있으면 이미 새 분류 기준 자료로 본다. 가져온 뒤 회전된
+    커뮤니티 데이터셋에 `community.db` meta `pc_import_current:<local_dataset_id>` 를 남기고, `CommunityRebuild.required()` 는
+    그 데이터셋을 완료 기준선(`confirmed_at = pc_import_current`)으로 적어 다시 불러오기를 요구하지 않는다.
+    하나라도 원본이 없거나 그보다 오래되면 예전처럼 다시 불러오기를 한다. 개인 DB 표·값은 바꾸지 않는다(교환 대상 아님).
+    근거: 205 운영 PC 는 같은 기준 `source-rebuild-2026-10-11.1` 를 2026-10-12 에 끝냈고, 그 DB 의 상세 원본 3,162건은 모두 10-17~10-23 수집.
 - `LocalGeocodeService`
   - 진행률 상태는 `config_required/config_warning/queued/running/error/completed`
   - `SyncEngine.isRunning` 또는 `StandaloneAutoSyncService.isRunning` 이면 백필을 즉시 돌리지 않고 `queued` 로 남긴다. standalone 은 서버와 달리 self-lock보다는 sqflite 단일 큐 포화가 주요 리스크다.
