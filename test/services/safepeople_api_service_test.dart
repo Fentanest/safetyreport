@@ -855,4 +855,148 @@ void main() {
       );
     },
   );
+  Uri video(int i) =>
+      Uri.https('m.safetyreport.go.kr', '/fileDown/synthetic/$i.mp4');
+  String videoToken(int i) =>
+      base64Url.encode(utf8.encode('synthetic-video-$i'));
+  void addVideos() {
+    input['detail']['singoList']['cFilesArr'] = ['1.mp4', '0.mp4'];
+    input['detail']['singoList']['urlRfilesArr'] = [
+      video(0).path,
+      video(1).path,
+    ];
+    input['detail']['singoList']['tokens'] =
+        '${videoToken(0)}|${videoToken(1)}';
+  }
+
+  test(
+    'video session shares one detail read concurrently and sequentially, without extra APIs',
+    () async {
+      addVideos();
+      final session = SafepeopleVideoSession('SYN1');
+      addTearDown(session.dispose);
+      final results = await Future.wait([
+        session.resolve(video(0)),
+        session.resolve(video(1)),
+      ]);
+      expect(results[0].queryParameters['token'], videoToken(0));
+      expect(results[1].queryParameters['token'], videoToken(1));
+      expect(await session.resolve(video(0)), results[0]);
+      expect(paths.where((p) => p.endsWith('mySingoDetail')), hasLength(1));
+      expect(paths, ['/api/usr/login', '/api/singo/mySingoDetail']);
+      expect(portalCalls, 0);
+      final headers = await SafepeopleApiService.officialFileHeaders(
+        results[0],
+      );
+      expect(headers, await SafepeopleApiService.officialFileHeaders(video(0)));
+      expect(headers?['User-Agent'], 'TECH_REAL');
+      // Session storage retains only the member session, never attachment tokens.
+      final stored = jsonEncode(await secure.readAll());
+      for (var i = 0; i < 2; i++) {
+        expect(stored.contains(videoToken(i)), isFalse);
+      }
+    },
+  );
+
+  for (final status in [403, 429, 500]) {
+    test(
+      'video detail $status is shared failure; explicit retry fetches fresh tokens',
+      () async {
+        addVideos();
+        final session = SafepeopleVideoSession('SYN1');
+        addTearDown(session.dispose);
+        var blocked = true;
+        handler = (request) async {
+          if (blocked && request.url.path.endsWith('mySingoDetail')) {
+            return response(
+              {},
+              status: status,
+              code: '$status',
+              headers: {'retry-after': '12'},
+            );
+          }
+          return null;
+        };
+        await expectLater(session.resolve(video(0)), throwsA(isA<Exception>()));
+        await expectLater(session.resolve(video(1)), throwsA(isA<Exception>()));
+        expect(paths.where((p) => p.endsWith('mySingoDetail')), hasLength(1));
+        expect(portalCalls, 0);
+        blocked = false;
+        expect(
+          (await session.resolve(
+            video(0),
+            refresh: true,
+          )).queryParameters['token'],
+          videoToken(0),
+        );
+        expect(paths.where((p) => p.endsWith('mySingoDetail')), hasLength(2));
+        if (status == 429) {
+          expect(sleeps, contains(const Duration(seconds: 12)));
+        }
+      },
+    );
+  }
+
+  test(
+    'playback failure retry replaces successful cached token and dispose drops it',
+    () async {
+      addVideos();
+      final session = SafepeopleVideoSession('SYN1');
+      await session.resolve(video(0));
+      input['detail']['singoList']['tokens'] =
+          '${videoToken(2)}|${videoToken(3)}';
+      expect(
+        (await session.resolve(
+          video(0),
+          refresh: true,
+        )).queryParameters['token'],
+        videoToken(2),
+      );
+      expect(paths.where((p) => p.endsWith('mySingoDetail')), hasLength(2));
+      session.dispose();
+      await expectLater(
+        session.resolve(video(0)),
+        throwsA(isA<NativeUnavailable>()),
+      );
+      final reopened = SafepeopleVideoSession('SYN1');
+      addTearDown(reopened.dispose);
+      await reopened.resolve(video(0));
+      expect(paths.where((p) => p.endsWith('mySingoDetail')), hasLength(3));
+    },
+  );
+
+  test(
+    'video cached tokens cannot cross account generation, mode or closed sheet',
+    () async {
+      addVideos();
+      final session = SafepeopleVideoSession('SYN1');
+      addTearDown(session.dispose);
+      await session.resolve(video(0));
+      StandaloneAuthService.invalidateOperations();
+      await expectLater(session.resolve(video(0)), throwsA(isA<Exception>()));
+      expect(paths.where((p) => p.endsWith('mySingoDetail')), hasLength(1));
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(AppPrefsKeys.appMode, 'server');
+      final client = SafepeopleVideoSession('SYN1');
+      addTearDown(client.dispose);
+      await expectLater(
+        client.resolve(video(0)),
+        throwsA(isA<TokenExpiredException>()),
+      );
+      expect(paths.where((p) => p.endsWith('mySingoDetail')), hasLength(1));
+    },
+  );
+
+  test('pictures, portal and PC videos bypass the video token API', () async {
+    final session = SafepeopleVideoSession('SYN1');
+    addTearDown(session.dispose);
+    for (final uri in [
+      Uri.https('m.safetyreport.go.kr', '/fileDown/synthetic/photo.jpg'),
+      Uri.https('www.safetyreport.go.kr', '/fileDown/synthetic/video.mp4'),
+      Uri.https('pc.invalid', '/media/video.mp4'),
+    ]) {
+      expect(await session.resolve(uri), uri);
+    }
+    expect(paths, isEmpty);
+  });
 }

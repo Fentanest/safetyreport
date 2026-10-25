@@ -1,11 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/safepeople_adapter.dart';
 import 'package:safetyreport/services/raw_detail.dart';
+import 'package:safetyreport/services/native_video_tokens.dart';
 import 'package:safetyreport/services/standalone_parser.dart';
 
 dynamic clone(dynamic value) => jsonDecode(jsonEncode(value));
@@ -181,6 +183,85 @@ void main() {
       expect(jsonEncode(data), before);
     });
   }
+
+  test(
+    'transient video tokens never enter normalized DB rows, raw blob, file or upload payload',
+    () async {
+      final data = clone(contract['base']) as Map<String, dynamic>;
+      final detail = data['detail'] as Map<String, dynamic>;
+      final sentinel = base64Url.encode(
+        utf8.encode('synthetic-ephemeral-video-only'),
+      );
+      final uri = Uri.https(
+        'm.safetyreport.go.kr',
+        '/fileDown/synthetic/storage.mp4',
+      );
+      detail['singoList']['cFilesArr'] = ['storage.mp4'];
+      detail['singoList']['urlRfilesArr'] = [uri.path];
+      detail['singoList']['tokens'] = sentinel;
+      // 다른 첨부 토큰 키도 저장 경계에서 재귀 제거된다.
+      detail['singoList']['syntheticNested'] = [
+        {
+          'cManageFileTokens': sentinel,
+          'cResultFileTokens': sentinel,
+          'cResultFile2Tokens': sentinel,
+        },
+      ];
+      detail['singoList']['splmntTokens'] = sentinel;
+      final tokens = NativeVideoTokens.fromDetail(
+        data['report_id'] as String,
+        detail,
+      );
+      expect(tokens.resolve(uri).queryParameters['token'], sentinel);
+      final envelope = normalizeNativeDetail(
+        reportId: data['report_id'] as String,
+        detail: detail,
+        vehicle: data['vehicle'] as Map<String, dynamic>,
+        supplement: data['supplement'] as Map<String, dynamic>?,
+        previous: data['previous'] as Map<String, dynamic>?,
+      );
+      final result = envelope['result'] as Map<String, dynamic>;
+      final rows = await persisted(result);
+      final prepared = prepareRawDetail(envelope);
+      final report = parseJsonToReport({}, result);
+      final entry = entryValueFromDetail({}, result);
+      await LocalDbService.upsertReport(
+        report,
+        categoryFromDetail(report, entry),
+        entry,
+        rawDetail: RawDetailUpsert(
+          zlib: compressRawDetail(prepared.canonical),
+          sha256: prepared.sha256,
+          size: prepared.canonical.length,
+          fetchedAt: '2026-10-25T00:00:00Z',
+          source: 'test',
+        ),
+      );
+      final db = await LocalDbService.db;
+      final raw = (await db.query('report_detail_raw')).single;
+      final bytes = decompressAndVerifyRawDetail(
+        raw['raw_zlib'] as Uint8List,
+        raw['raw_sha256'] as String,
+      );
+      final file = await writeRawDetailFile(
+        report.id,
+        prepared.sanitized,
+        dir: tempDb,
+      );
+      for (final text in [
+        jsonEncode(envelope),
+        jsonEncode(rows),
+        utf8.decode(bytes),
+        await File(file!).readAsString(),
+        utf8.decode(prepared.canonical),
+      ]) {
+        expect(text.contains(sentinel), isFalse);
+        expect(text.contains('?token='), isFalse);
+      }
+      // 토큰 조회 전후 원본 저장 입력은 여전히 정제 규칙에 종속된다.
+      expect(detail['singoList']['tokens'], sentinel);
+    },
+  );
   tearDownAll(() {
     final path = Platform.environment['SR_NATIVE_DART_PARITY'];
     if (path != null) File(path).writeAsStringSync(jsonEncode(exports));

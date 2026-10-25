@@ -6,6 +6,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart'
     show ValueListenable, visibleForTesting;
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 import 'package:flutter/services.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
@@ -29,6 +30,7 @@ import '../services/client_media_access.dart';
 import '../services/client_compatibility.dart';
 import '../services/local_db_service.dart';
 import '../services/safepeople_api_service.dart';
+import '../services/native_video_tokens.dart';
 import '../theme/sr_tokens.dart';
 import '../utils/format.dart';
 import 'sr_snack_bar.dart';
@@ -130,7 +132,7 @@ void _showReportDetailSheetNow(BuildContext context, Report report) {
   });
 }
 
-class ReportDetailSheet extends StatelessWidget {
+class ReportDetailSheet extends StatefulWidget {
   final Report report;
   const ReportDetailSheet({super.key, required this.report});
 
@@ -142,6 +144,12 @@ class ReportDetailSheet extends StatelessWidget {
   static VideoPlayerController Function(Uri url, Map<String, String> headers)
   videoWithHeadersControllerFactory = (url, headers) =>
       VideoPlayerController.networkUrl(url, httpHeaders: headers);
+
+  @visibleForTesting
+  static http.Client Function()? externalClientFactoryForTest;
+  @visibleForTesting
+  static Future<OpenResult> Function(String path) externalFileOpener =
+      OpenFilex.open;
 
   /// 테스트마다 동영상 불러오기 순서(정적 대기열)를 비운다. 이전 테스트의 가짜 시간 영역에 묶인
   /// 대기열 꼬리가 다음 테스트의 불러오기를 막지 않게 한다.
@@ -158,6 +166,40 @@ class ReportDetailSheet extends StatelessWidget {
   }) {
     if (mode == AppMode.standalone) return true;
     return rawDetailSupported;
+  }
+
+  @override
+  State<ReportDetailSheet> createState() => _ReportDetailSheetState();
+}
+
+class _ReportDetailSheetState extends State<ReportDetailSheet> {
+  Report get report => widget.report;
+  late SafepeopleVideoSession _videos = SafepeopleVideoSession(report.id);
+  bool _externalVideoFailed = false;
+
+  @override
+  void didUpdateWidget(ReportDetailSheet oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.report.id != report.id) {
+      _videos.dispose();
+      _videos = SafepeopleVideoSession(report.id);
+      _externalVideoFailed = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    _videos.dispose();
+    super.dispose();
+  }
+
+  Future<Uri> _videoUri(String url, {bool refresh = false}) {
+    final uri = Uri.parse(url);
+    // Client 매체 경로는 공식 앱 API를 조회하지 않는다.
+    if (context.read<ReportProvider?>()?.appMode == AppMode.server) {
+      return Future.value(uri);
+    }
+    return _videos.resolve(uri, refresh: refresh);
   }
 
   String _ratingLabel() {
@@ -506,7 +548,12 @@ class ReportDetailSheet extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      _VideoPlayer(key: ValueKey('video:$url'), url: url),
+                      _VideoPlayer(
+                        key: ValueKey('video:${report.id}:$url'),
+                        url: url,
+                        resolveUri: ({bool refresh = false}) =>
+                            _videoUri(url, refresh: refresh),
+                      ),
                       const SizedBox(height: 4),
                       OutlinedButton.icon(
                         icon: Icon(Icons.open_in_new, size: 14),
@@ -544,8 +591,10 @@ class ReportDetailSheet extends StatelessWidget {
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 8),
                   child: _VideoPlayer(
-                    key: ValueKey('file:$url'),
+                    key: ValueKey('file:${report.id}:$url'),
                     url: url,
+                    resolveUri: ({bool refresh = false}) =>
+                        _videoUri(url, refresh: refresh),
                     label: fileName,
                   ),
                 );
@@ -624,8 +673,9 @@ class ReportDetailSheet extends StatelessWidget {
 
   /// 파일을 캐시에 다운로드한 뒤 Android ACTION_VIEW로 다른 앱에 전달
   Future<void> _openExternal(BuildContext context, String url) async {
-    final uri = Uri.tryParse(url);
+    var uri = Uri.tryParse(url);
     if (uri == null) return;
+    final isVideo = NativeVideoTokens.isVideo(uri);
 
     showSrSnack(context, '파일 불러오는 중...', duration: const Duration(seconds: 10));
 
@@ -634,6 +684,10 @@ class ReportDetailSheet extends StatelessWidget {
       final epoch = provider.datasetEpoch;
       final scope =
           '${provider.appMode}:${provider.baseUrl}:$epoch:${provider.dataRevision}';
+      if (isVideo) {
+        uri = await _videoUri(url, refresh: _externalVideoFailed);
+        if (!context.mounted || provider.datasetEpoch != epoch) return;
+      }
       final clientHeaders = await _clientMediaHeaders(context, url);
       final headers =
           clientHeaders ?? await SafepeopleApiService.officialFileHeaders(uri);
@@ -643,6 +697,7 @@ class ReportDetailSheet extends StatelessWidget {
         uri: uri,
         scope: scope,
         headers: headers,
+        clientFactory: ReportDetailSheet.externalClientFactoryForTest,
         isCancelled: () => !context.mounted || provider.datasetEpoch != epoch,
         onStatus: (status) {
           if (status == 409 &&
@@ -662,7 +717,8 @@ class ReportDetailSheet extends StatelessWidget {
         ScaffoldMessenger.of(context).hideCurrentSnackBar();
       }
 
-      final result = await OpenFilex.open(file.path);
+      _externalVideoFailed = false;
+      final result = await ReportDetailSheet.externalFileOpener(file.path);
       if (result.type != ResultType.done && context.mounted) {
         showSrSnack(
           context,
@@ -670,10 +726,16 @@ class ReportDetailSheet extends StatelessWidget {
           kind: SrSnackKind.error,
         );
       }
-    } catch (e) {
+    } catch (_) {
+      if (isVideo) _externalVideoFailed = true;
       if (context.mounted) {
         ScaffoldMessenger.of(context).hideCurrentSnackBar();
-        showSrSnack(context, '파일을 열지 못했습니다: $e', kind: SrSnackKind.error);
+        // 네트워크 예외에는 일시적인 영상 자격 주소가 포함될 수 있다.
+        showSrSnack(
+          context,
+          '파일을 열지 못했습니다. 다시 시도해 주세요.',
+          kind: SrSnackKind.error,
+        );
       }
     }
   }
@@ -1009,7 +1071,7 @@ class _DetailFieldRow extends StatelessWidget {
       softWrap: false,
       overflow: TextOverflow.ellipsis,
       style: TextStyle(
-        fontSize: ReportDetailSheet._labelFontSize,
+        fontSize: _ReportDetailSheetState._labelFontSize,
         color: context.sr.textSecondary,
       ),
     );
@@ -1527,7 +1589,13 @@ class _RetryableImageState extends State<_RetryableImage> {
 class _VideoPlayer extends StatefulWidget {
   final String url;
   final String? label; // 파일명 표시용 (otherFiles에서 사용)
-  const _VideoPlayer({super.key, required this.url, this.label});
+  final Future<Uri> Function({bool refresh}) resolveUri;
+  const _VideoPlayer({
+    super.key,
+    required this.url,
+    this.label,
+    required this.resolveUri,
+  });
 
   @override
   State<_VideoPlayer> createState() => _VideoPlayerState();
@@ -1627,22 +1695,21 @@ class _VideoPlayerState extends State<_VideoPlayer>
     _initController();
   }
 
-  void _initController() {
+  void _initController({bool refresh = false}) {
     _VideoLoadQueue.run(() async {
       if (!mounted) return; // 차례가 오기 전에 시트가 닫혔다
       try {
         // 요청 당시 멈춰 있었더라도 대기열/헤더 조회 사이에 다시 스크롤할 수 있다.
         if (!_manualLoad && !await _waitForIdle()) return;
         if (!mounted) return;
-        final headers = await _mediaHeaders(context, widget.url);
+        final uri = await widget.resolveUri(refresh: refresh);
+        if (!mounted) return;
+        final headers = await _mediaHeaders(context, uri.toString());
         if (!_manualLoad && !await _waitForIdle()) return;
         if (!mounted) return;
         _ctrl = headers == null
-            ? ReportDetailSheet.videoControllerFactory(Uri.parse(widget.url))
-            : ReportDetailSheet.videoWithHeadersControllerFactory(
-                Uri.parse(widget.url),
-                headers,
-              );
+            ? ReportDetailSheet.videoControllerFactory(uri)
+            : ReportDetailSheet.videoWithHeadersControllerFactory(uri, headers);
         _ctrlCreated = true;
         await _ctrl.initialize();
         if (!mounted) return;
@@ -1736,7 +1803,7 @@ class _VideoPlayerState extends State<_VideoPlayer>
                     _seeking = false;
                     _seekPosition = Duration.zero;
                   });
-                  _initController();
+                  _initController(refresh: true);
                 },
                 child: const Text('재시도'),
               ),
