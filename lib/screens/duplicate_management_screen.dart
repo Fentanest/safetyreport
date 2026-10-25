@@ -25,7 +25,10 @@ class DuplicateManagementPanel extends StatefulWidget {
       _DuplicateManagementPanelState();
 }
 
-class _DuplicateManagementPanelState extends State<DuplicateManagementPanel> {
+class _DuplicateManagementPanelState extends State<DuplicateManagementPanel>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
   bool _loading = true;
   String? _error;
   String? _infoMessage;
@@ -444,6 +447,7 @@ class _DuplicateManagementPanelState extends State<DuplicateManagementPanel> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     if (_loading) {
       return const Center(child: CircularProgressIndicator());
     }

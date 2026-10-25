@@ -49,7 +49,10 @@ Future<Map<String, String>?> _clientMediaHeaders(
 
 /// 사진·동영상 요청 헤더: Client 는 PC 서버 매체 헤더, 그 밖에는 주소에 맞는 안전신문고 쿠키
 /// (앱용 주소 → 앱용 세션 쿠키·UA, 포털 주소 → 포털 쿠키, 다음·카카오 지도 등 외부 → 없음; 2026-10-24 사용자 결정).
-Future<Map<String, String>?> _mediaHeaders(BuildContext context, String url) async {
+Future<Map<String, String>?> _mediaHeaders(
+  BuildContext context,
+  String url,
+) async {
   final client = await _clientMediaHeaders(context, url);
   if (client != null) return client;
   final uri = Uri.tryParse(url);
@@ -1549,6 +1552,11 @@ class _VideoPlayerState extends State<_VideoPlayer>
   // 자리표시를 누르면 바로 불러온다.
   bool _requested = false;
   bool _initialized = false;
+  bool _readyToAttach = false;
+  bool _textureAttached = false;
+  bool _manualLoad = false;
+  Timer? _idleTimer;
+  Completer<bool>? _idleWaiter;
   ValueListenable<bool>? _scrolling;
   bool _error = false;
   bool _seeking = false;
@@ -1562,10 +1570,34 @@ class _VideoPlayerState extends State<_VideoPlayer>
     super.didChangeDependencies();
     final scrolling = Scrollable.maybeOf(context)?.position.isScrollingNotifier;
     if (!identical(scrolling, _scrolling)) {
-      _scrolling?.removeListener(_maybeAutoLoad);
-      _scrolling = scrolling?..addListener(_maybeAutoLoad);
+      _scrolling?.removeListener(_onScrollChanged);
+      _scrolling = scrolling?..addListener(_onScrollChanged);
     }
-    WidgetsBinding.instance.addPostFrameCallback((_) => _maybeAutoLoad());
+    WidgetsBinding.instance.addPostFrameCallback((_) => _onScrollChanged());
+  }
+
+  /// 짧은 idle 신호 사이로 자동 작업이 연달아 시작되지 않게 한다.
+  /// 이미 시작한 initialize는 그대로 끝내고 텍스처 연결만 기다린다.
+  void _onScrollChanged() {
+    _idleTimer?.cancel();
+    if (!mounted || (_scrolling?.value ?? false)) return;
+    _idleTimer = Timer(const Duration(milliseconds: 120), () {
+      if (!mounted || (_scrolling?.value ?? false)) return;
+      _idleWaiter?.complete(true);
+      _idleWaiter = null;
+      if (_readyToAttach && !_textureAttached) {
+        setState(() => _initialized = true);
+      }
+      _maybeAutoLoad();
+    });
+  }
+
+  Future<bool> _waitForIdle() {
+    if (!mounted) return Future.value(false);
+    if (!(_scrolling?.value ?? false) && !(_idleTimer?.isActive ?? false)) {
+      return Future.value(true);
+    }
+    return (_idleWaiter ??= Completer<bool>()).future;
   }
 
   /// 화면에 보이고 스크롤이 멈춰 있으면 불러오기를 건다.
@@ -1584,11 +1616,12 @@ class _VideoPlayerState extends State<_VideoPlayer>
     final vpTop = viewport.localToGlobal(Offset.zero).dy;
     final visible =
         top + box.size.height > vpTop && top < vpTop + viewport.size.height;
-    if (visible) _requestLoad();
+    if (visible) _requestLoad(manual: false);
   }
 
-  void _requestLoad() {
+  void _requestLoad({bool manual = true}) {
     if (_requested) return;
+    _manualLoad = manual;
     setState(() => _requested = true);
     updateKeepAlive();
     _initController();
@@ -1598,7 +1631,11 @@ class _VideoPlayerState extends State<_VideoPlayer>
     _VideoLoadQueue.run(() async {
       if (!mounted) return; // 차례가 오기 전에 시트가 닫혔다
       try {
+        // 요청 당시 멈춰 있었더라도 대기열/헤더 조회 사이에 다시 스크롤할 수 있다.
+        if (!_manualLoad && !await _waitForIdle()) return;
+        if (!mounted) return;
         final headers = await _mediaHeaders(context, widget.url);
+        if (!_manualLoad && !await _waitForIdle()) return;
         if (!mounted) return;
         _ctrl = headers == null
             ? ReportDetailSheet.videoControllerFactory(Uri.parse(widget.url))
@@ -1608,7 +1645,11 @@ class _VideoPlayerState extends State<_VideoPlayer>
               );
         _ctrlCreated = true;
         await _ctrl.initialize();
-        if (mounted) setState(() => _initialized = true);
+        if (!mounted) return;
+        _readyToAttach = true;
+        if (await _waitForIdle() && mounted && !_initialized) {
+          setState(() => _initialized = true);
+        }
       } catch (_) {
         if (mounted) setState(() => _error = true);
       }
@@ -1634,7 +1675,10 @@ class _VideoPlayerState extends State<_VideoPlayer>
   @override
   void dispose() {
     _hideTimer?.cancel();
-    _scrolling?.removeListener(_maybeAutoLoad);
+    _idleTimer?.cancel();
+    _idleWaiter?.complete(false);
+    _idleWaiter = null;
+    _scrolling?.removeListener(_onScrollChanged);
     if (_ctrlCreated) _ctrl.dispose();
     super.dispose();
   }
@@ -1686,6 +1730,9 @@ class _VideoPlayerState extends State<_VideoPlayer>
                   setState(() {
                     _error = false;
                     _initialized = false;
+                    _readyToAttach = false;
+                    _textureAttached = false;
+                    _manualLoad = true;
                     _seeking = false;
                     _seekPosition = Duration.zero;
                   });
@@ -1730,11 +1777,14 @@ class _VideoPlayerState extends State<_VideoPlayer>
         ),
       );
     }
-    if (!_initialized) {
+    // idle 콜백 뒤 실제 프레임을 그리기 전에 드래그가 재개된 경우도 막는다.
+    // 한 번 연결해 재생 중인 텍스처는 그대로 유지한다.
+    if (!_initialized || (!_textureAttached && (_scrolling?.value ?? false))) {
       return _frame(
         const Center(child: CircularProgressIndicator(color: Colors.white)),
       );
     }
+    _textureAttached = true;
     return _frame(
       Stack(
         alignment: Alignment.bottomCenter,

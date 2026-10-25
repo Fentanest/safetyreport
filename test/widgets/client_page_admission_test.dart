@@ -68,7 +68,7 @@ void main() {
   );
 
   testWidgets(
-    'next page is prefetched without a limit-1 probe and navigation reuses it',
+    'next page is prefetched and revision refresh retains the current page',
     (tester) async {
       final provider = ReportProvider();
       await provider.init();
@@ -100,10 +100,15 @@ void main() {
           await tester.pumpAndSettle();
           expect(
             requests.where((r) => r.queryParameters['offset'] == '0'),
-            hasLength(2),
+            hasLength(1),
           );
           expect(
             requests.where((r) => r.queryParameters['offset'] == '200'),
+            hasLength(2),
+          );
+          expect(find.textContaining('2 / 3 페이지'), findsOneWidget);
+          expect(
+            requests.where((r) => r.queryParameters['offset'] == '400'),
             hasLength(2),
           );
           await tester.pumpWidget(const SizedBox.shrink());
@@ -114,6 +119,79 @@ void main() {
         }),
       );
       provider.dispose();
+    },
+  );
+
+  testWidgets(
+    'missing anchor in 50000 reports reads at most two adjacent pages',
+    (tester) async {
+      final provider = ReportProvider();
+      addTearDown(provider.dispose);
+      await provider.init();
+      final offsets = <int>[];
+      var anchorExcluded = false;
+      await http.runWithClient(
+        () async {
+          await tester.pumpWidget(
+            ChangeNotifierProvider<ReportProvider>.value(
+              value: provider,
+              child: MaterialApp(
+                home: Scaffold(
+                  body: LocalPagedReportList(
+                    category: 'traffic',
+                    itemBuilder: (_, r) => SizedBox(
+                      height: 80,
+                      child: Text(r.id, key: ValueKey(r.id)),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          await tester.tap(find.byTooltip('다음 페이지'));
+          await tester.pumpAndSettle();
+          expect(find.textContaining('2 / 250 페이지'), findsOneWidget);
+          expect(find.byKey(const ValueKey('fixture-200')), findsOneWidget);
+
+          // 상태 변경으로 기준 신고가 조회 조건에서 빠진 결과를 모사한다.
+          anchorExcluded = true;
+          offsets.clear();
+          provider.markDataChanged();
+          await tester.pumpAndSettle();
+          expect(offsets.first, 200); // 현재 페이지 재조회
+          expect(offsets.length - 1, lessThanOrEqualTo(2));
+          expect(offsets, [200, 400, 0]);
+          expect(find.textContaining('2 / 250 페이지'), findsOneWidget);
+          expect(find.byKey(const ValueKey('fixture-200')), findsNothing);
+          expect(find.byKey(const ValueKey('fixture-201')), findsOneWidget);
+
+          // 탐색한 세 페이지는 기존 캐시를 쓰며 다음 페이지 prefetch도 중복하지 않는다.
+          await tester.tap(find.byTooltip('이전 페이지'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byTooltip('다음 페이지'));
+          await tester.pumpAndSettle();
+          expect(offsets, [200, 400, 0]);
+          await tester.pumpWidget(const SizedBox.shrink());
+        },
+        () => selfhostMockClient((request) async {
+          final offset = int.parse(request.url.queryParameters['offset']!);
+          offsets.add(offset);
+          final total = anchorExcluded ? 49999 : 50000;
+          final count = (total - offset).clamp(0, 200);
+          return http.Response(
+            jsonEncode({
+              'data': List.generate(count, (i) {
+                final index = offset + i;
+                final id = index + (anchorExcluded && index >= 200 ? 1 : 0);
+                return {'ID': 'fixture-$id'};
+              }),
+              'total': total,
+            }),
+            200,
+          );
+        }),
+      );
     },
   );
 

@@ -61,7 +61,10 @@ class LocalPagedReportList extends StatefulWidget {
   State<LocalPagedReportList> createState() => _LocalPagedReportListState();
 }
 
-class _LocalPagedReportListState extends State<LocalPagedReportList> {
+class _LocalPagedReportListState extends State<LocalPagedReportList>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
   int _page = 0, _total = 0, _seq = 0;
   final _scrollController = ScrollController();
   int get _pageSize => widget.groupPage ? 20 : 200;
@@ -76,7 +79,32 @@ class _LocalPagedReportListState extends State<LocalPagedReportList> {
     super.dispose();
   }
 
-  String? _datasetSettings;
+  (int, bool, bool)? _datasetSettings;
+  int? _revision;
+  final _viewportKey = GlobalKey();
+  final _centerKey = UniqueKey();
+  final _rowKeys = <String, GlobalKey>{};
+  String? _centerId;
+
+  /// 현재 화면에 걸친 첫 카드와 viewport 안 위치. 행 높이를 추정하지 않는다.
+  ({String id, double dy})? _visibleAnchor() {
+    final viewport = _viewportKey.currentContext?.findRenderObject();
+    if (viewport is! RenderBox || !viewport.hasSize) return null;
+    for (final report in _reports) {
+      final box = _rowKeys[report.id]?.currentContext?.findRenderObject();
+      if (box is! RenderBox || !box.attached || !box.hasSize) continue;
+      final dy = box.localToGlobal(Offset.zero, ancestor: viewport).dy;
+      if (dy + box.size.height > 0 && dy < viewport.size.height) {
+        return (id: report.id, dy: dy);
+      }
+    }
+    return null;
+  }
+
+  void _resetPosition() {
+    _centerId = null;
+    if (_scrollController.hasClients) _scrollController.jumpTo(0);
+  }
 
   /// 숨은 탭(TickerMode 꺼짐)에서 자료가 바뀌면 표시만 해 두고, 다시 보일 때 한 번 읽는다(SQ-P02).
   /// 필터 변경으로 숨은 동안 미룬 전체 스캔도 같은 표시로 둔다(2026-10-17 명세 5절).
@@ -117,6 +145,7 @@ class _LocalPagedReportListState extends State<LocalPagedReportList> {
 
   Future<void> _refresh() async {
     _invalidate();
+    _resetPosition();
     await _load();
   }
 
@@ -132,31 +161,37 @@ class _LocalPagedReportListState extends State<LocalPagedReportList> {
   /// 미룬 필터 스캔(_pendingFilter)도 여기서 보일 때 한 번 실행한다(2026-10-17 명세 5절).
   void _watchDataset(BuildContext context) {
     final visible = TickerMode.valuesOf(context).enabled;
-    final next = context.select<ReportProvider, String>(
-      (p) =>
-          '${p.datasetEpoch}:${p.dataRevision}:${p.excludeWithdraw}:${p.useRepresentativeRecords}',
+    final next = context.select<ReportProvider, (int, bool, bool)>(
+      (p) => (p.datasetEpoch, p.excludeWithdraw, p.useRepresentativeRecords),
     );
-    if (_datasetSettings != null && _datasetSettings != next) {
+    final revision = context.select<ReportProvider, int>((p) => p.dataRevision);
+    final reset = _datasetSettings != null && _datasetSettings != next;
+    if (reset || (_revision != null && _revision != revision)) {
       _invalidate();
       _seq++; // 이전 자료의 늦은 응답을 버린다.
-      _reports = [];
-      _page = 0;
-      _stale = true;
-      if (!visible && _loading) {
-        // 숨은 동안 스캔 중이던 표시는 끈다. 버려진 스캔이 _loading 을 남기지 않게 하고,
-        // 보일 때 새로 읽는다(2026-10-17 명세 5절).
-        _loading = false;
+      if (reset) {
+        _reports = [];
+        _page = 0;
+        _centerId = null;
+        _pendingFilter = true;
       }
+      // revision 갱신은 기존 페이지와 행을 유지한다. 빈 로딩 행으로 바꾸면
+      // scroll extent가 줄어 Flutter가 위치를 맨 위로 보정한다.
+      _stale = true;
+      _loading = false;
     }
     _datasetSettings = next;
+    _revision = revision;
     if ((_stale || _pendingFilter) && visible) {
+      final preservePosition = !_pendingFilter;
       _stale = false;
       _pendingFilter = false;
-      _invalidate();
-      _page = 0;
       _selected.clear();
+      final seq = _seq;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _load();
+        if (!mounted || seq != _seq) return;
+        if (!preservePosition) _resetPosition();
+        _load(preservePosition: preservePosition);
       });
     }
   }
@@ -182,7 +217,8 @@ class _LocalPagedReportListState extends State<LocalPagedReportList> {
             oldWidget.metric == widget.metric &&
             oldWidget.answerYear == widget.answerYear,
       );
-      if (_scrollController.hasClients) _scrollController.jumpTo(0);
+      _seq++;
+      _resetPosition();
       _page = 0;
       _selected.clear();
       final visible = TickerMode.valuesOf(context).enabled;
@@ -198,31 +234,84 @@ class _LocalPagedReportListState extends State<LocalPagedReportList> {
     }
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool preservePosition = false}) async {
     final seq = ++_seq;
     final p = context.read<ReportProvider>();
     final epoch = p.datasetEpoch;
+    final revision = p.dataRevision;
     setState(() {
       _loading = true;
       _error = null;
       _selected.clear();
     });
     try {
-      final result = _pages[_page] ?? await _readPage(_page);
+      var result = _pages[_page] ?? await _readPage(_page);
+      if (!mounted || seq != _seq) return;
+      // 새 신고로 경계를 넘은 카드는 현재 페이지 ±1 안에서만 찾는다.
+      // 최대 3페이지 캐시를 유지하며, 없거나 더 멀리 밀린 카드는 현재 페이지로 대체한다.
+      var anchor = preservePosition ? _visibleAnchor() : null;
+      var resultPage = _page;
+      final lastPage = result.total > 0 ? (result.total - 1) ~/ _pageSize : 0;
+      if (resultPage > lastPage) {
+        resultPage = lastPage;
+        result = await _readPage(resultPage);
+        if (!mounted || seq != _seq) return;
+      }
+      if (anchor != null && !result.reports.any((r) => r.id == anchor!.id)) {
+        for (final candidate in [_page + 1, _page - 1]) {
+          if (candidate < 0 || candidate > lastPage) continue;
+          final other = await _readPage(candidate);
+          if (!mounted || seq != _seq) return;
+          if (other.reports.any((r) => r.id == anchor!.id)) {
+            result = other;
+            resultPage = candidate;
+            break;
+          }
+        }
+        // 조회 중 사용자가 계속 스크롤했다면 오래된 카드 위치로 되돌리지 않는다.
+        final latest = _visibleAnchor();
+        if (latest?.id != anchor.id) {
+          resultPage = _page.clamp(0, lastPage);
+          result = _pages[resultPage] ?? await _readPage(resultPage);
+        }
+        anchor = latest;
+      }
       _candidateCount =
           p.appMode == AppMode.standalone && widget.predicate != null;
       if (!mounted || seq != _seq) return;
-      if (epoch != p.datasetEpoch) {
+      if (epoch != p.datasetEpoch || revision != p.dataRevision) {
         // 스캔 중 자료 세대가 바뀌어 결과를 버릴 때도 표시는 정상으로 돌린다.
         // 새 읽기가 이미 시작됐으면(seq 가 다르면 위에서 반환) 그 읽기가 표시를 맡는다.
         setState(() => _loading = false);
         _stale = true;
         return;
       }
+      final nextReports =
+          widget.predicate == null || p.appMode == AppMode.server
+          ? result.reports
+          : result.reports.where(widget.predicate!).toList();
+      anchor = preservePosition ? _visibleAnchor() : null;
+      // 보던 카드를 양방향 lazy sliver의 원점으로 삼는다. 순서가 같아도
+      // 앞 카드의 답변/높이가 바뀔 수 있으므로 실제 화면 좌표를 기준으로 삼는다.
+      if (anchor != null && nextReports.any((r) => r.id == anchor!.id)) {
+        _centerId = anchor.id;
+        final topPadding = nextReports.first.id == anchor.id
+            ? srPagePadding(context, const EdgeInsets.all(12)).top
+            : 0.0;
+        _scrollController.jumpTo(topPadding - anchor.dy);
+        // center가 바뀌기 전의 scroll bounds로 시작한 복귀 애니메이션을 취소한다.
+        // 다음 레이아웃에서 새 양방향 sliver의 범위가 확정된다.
+        (_scrollController.position as ScrollPositionWithSingleContext)
+            .goIdle();
+      } else if (_centerId != null &&
+          !nextReports.any((r) => r.id == _centerId)) {
+        _resetPosition();
+      }
       setState(() {
-        _reports = widget.predicate == null || p.appMode == AppMode.server
-            ? result.reports
-            : result.reports.where(widget.predicate!).toList();
+        _page = resultPage;
+        _reports = nextReports;
+        final ids = _reports.map((r) => r.id).toSet();
+        _rowKeys.removeWhere((id, _) => !ids.contains(id));
         _total = result.total;
         _loading = false;
       });
@@ -235,7 +324,7 @@ class _LocalPagedReportListState extends State<LocalPagedReportList> {
       }
     } catch (e) {
       if (!mounted || seq != _seq) return;
-      if (epoch != p.datasetEpoch) {
+      if (epoch != p.datasetEpoch || revision != p.dataRevision) {
         // 버려진 스캔의 오류 표시는 남기지 않고 로딩만 푼다. 보일 때 다시 읽는다.
         if (_loading) {
           setState(() => _loading = false);
@@ -396,6 +485,7 @@ class _LocalPagedReportListState extends State<LocalPagedReportList> {
   });
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     _watchDataset(context);
     return _buildList(context);
   }
@@ -422,6 +512,7 @@ class _LocalPagedReportListState extends State<LocalPagedReportList> {
                 onPressed: _loading || _page == 0
                     ? null
                     : () {
+                        _resetPosition();
                         _page--;
                         _load();
                       },
@@ -432,6 +523,7 @@ class _LocalPagedReportListState extends State<LocalPagedReportList> {
                 onPressed: _loading || (_page + 1) * _pageSize >= _total
                     ? null
                     : () {
+                        _resetPosition();
                         _page++;
                         _load();
                       },
@@ -447,84 +539,16 @@ class _LocalPagedReportListState extends State<LocalPagedReportList> {
             ],
           ),
         ),
-        if (_loading) const LinearProgressIndicator(),
+        SizedBox(
+          height: 4,
+          child: _loading ? const LinearProgressIndicator() : null,
+        ),
         Expanded(
           child: RefreshIndicator(
             onRefresh: _refresh,
             child: !_loading && _reports.isEmpty
                 ? _buildEmptyOrError()
-                : ListView.builder(
-                    controller: _scrollController,
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    padding: srPagePadding(context, const EdgeInsets.all(12)),
-                    itemCount: _reports.isEmpty ? 1 : _reports.length,
-                    itemBuilder: (context, index) {
-                      if (_reports.isEmpty) {
-                        return const Padding(
-                          padding: EdgeInsets.all(24),
-                          child: Text('불러오는 중…'),
-                        );
-                      }
-                      final r = _reports[index];
-                      if (widget.itemBuilder != null) {
-                        return widget.itemBuilder!(context, r);
-                      }
-                      return ReportListCard(
-                        report: r,
-                        selectionMode: _selected.isNotEmpty,
-                        isSelected: _selected.contains(r.reportNumber),
-                        onTap: () => _selected.isNotEmpty
-                            ? _toggle(r)
-                            : showReportDetailSheet(context, r),
-                        onLongPress: () => _toggle(r),
-                        headerSuffix: widget.onRemove != null
-                            ? IconButton(
-                                tooltip: '감시 목록에서 제거',
-                                icon: const Icon(
-                                  Icons.bookmark_remove_outlined,
-                                ),
-                                onPressed: () async {
-                                  await widget.onRemove!(r);
-                                  if (mounted) _refresh();
-                                },
-                              )
-                            : r.totalCount > 0
-                            ? StatusBadge(
-                                label: '${r.validCount}/${r.totalCount}회',
-                                color: Theme.of(context).colorScheme.primary,
-                              )
-                            : null,
-                        metaItems: [
-                          ReportCardMetaItem(
-                            icon: Icons.calendar_today,
-                            text: r.date.isNotEmpty ? '신고: ${r.date}' : '',
-                            wrapText: true,
-                          ),
-                          // 답변 전에는 빈 아이콘 줄을 두지 않는다.
-                          if (r.responseDate.isNotEmpty)
-                            ReportCardMetaItem(
-                              icon: Icons.event_available,
-                              text: '답변: ${r.responseDate}',
-                              wrapText: true,
-                            ),
-                          ReportCardMetaItem(
-                            icon: Icons.business,
-                            text: r.agency,
-                          ),
-                          ReportCardMetaItem(
-                            icon: Icons.person_outline,
-                            text: r.manager,
-                          ),
-                          // 다른 목록 카드와 같이 과태료(금액 미확인이면 추정 보조 표기) — redroid 실기기 확인 2026-10-12
-                          ReportCardMetaItem.fine(r),
-                          ReportCardMetaItem(
-                            icon: Icons.location_on_outlined,
-                            text: r.location,
-                          ),
-                        ],
-                      );
-                    },
-                  ),
+                : _buildScrollView(context),
           ),
         ),
         if (_selected.isNotEmpty)
@@ -541,4 +565,110 @@ class _LocalPagedReportListState extends State<LocalPagedReportList> {
       ],
     ),
   );
+
+  Widget _buildScrollView(BuildContext context) {
+    final center = _reports.indexWhere((r) => r.id == _centerId);
+    final split = center < 0 ? 0 : center;
+    final padding = srPagePadding(context, const EdgeInsets.all(12));
+    Widget row(BuildContext context, int index) => KeyedSubtree(
+      key: _rowKeys.putIfAbsent(_reports[index].id, GlobalKey.new),
+      child: _buildRow(context, index),
+    );
+    return CustomScrollView(
+      key: _viewportKey,
+      controller: _scrollController,
+      center: _centerKey,
+      physics: const AlwaysScrollableScrollPhysics(),
+      semanticChildCount: _reports.length,
+      slivers: [
+        if (split > 0)
+          SliverPadding(
+            padding: EdgeInsets.only(
+              left: padding.left,
+              right: padding.right,
+              top: padding.top,
+            ),
+            sliver: SliverList(
+              key: ValueKey(_centerId),
+              delegate: SliverChildBuilderDelegate(
+                (context, index) => row(context, split - index - 1),
+                childCount: split,
+                semanticIndexCallback: (_, index) => split - index - 1,
+              ),
+            ),
+          ),
+        SliverPadding(
+          key: _centerKey,
+          padding: EdgeInsets.only(
+            left: padding.left,
+            right: padding.right,
+            top: split == 0 ? padding.top : 0,
+            bottom: padding.bottom,
+          ),
+          sliver: SliverList(
+            key: ValueKey(_centerId),
+            delegate: SliverChildBuilderDelegate(
+              (context, index) => _reports.isEmpty
+                  ? const Padding(
+                      padding: EdgeInsets.all(24),
+                      child: Text('불러오는 중…'),
+                    )
+                  : row(context, split + index),
+              childCount: _reports.isEmpty ? 1 : _reports.length - split,
+              semanticIndexOffset: split,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildRow(BuildContext context, int index) {
+    final r = _reports[index];
+    if (widget.itemBuilder != null) {
+      return widget.itemBuilder!(context, r);
+    }
+    return ReportListCard(
+      report: r,
+      selectionMode: _selected.isNotEmpty,
+      isSelected: _selected.contains(r.reportNumber),
+      onTap: () =>
+          _selected.isNotEmpty ? _toggle(r) : showReportDetailSheet(context, r),
+      onLongPress: () => _toggle(r),
+      headerSuffix: widget.onRemove != null
+          ? IconButton(
+              tooltip: '감시 목록에서 제거',
+              icon: const Icon(Icons.bookmark_remove_outlined),
+              onPressed: () async {
+                await widget.onRemove!(r);
+                if (mounted) _refresh();
+              },
+            )
+          : r.totalCount > 0
+          ? StatusBadge(
+              label: '${r.validCount}/${r.totalCount}회',
+              color: Theme.of(context).colorScheme.primary,
+            )
+          : null,
+      metaItems: [
+        ReportCardMetaItem(
+          icon: Icons.calendar_today,
+          text: r.date.isNotEmpty ? '신고: ${r.date}' : '',
+          wrapText: true,
+        ),
+        // 답변 전에는 빈 아이콘 줄을 두지 않는다.
+        if (r.responseDate.isNotEmpty)
+          ReportCardMetaItem(
+            icon: Icons.event_available,
+            text: '답변: ${r.responseDate}',
+            wrapText: true,
+          ),
+        ReportCardMetaItem(icon: Icons.business, text: r.agency),
+        ReportCardMetaItem(icon: Icons.person_outline, text: r.manager),
+        // 다른 목록 카드와 같이 과태료(금액 미확인이면 추정 보조 표기) — redroid 실기기 확인 2026-10-12
+        ReportCardMetaItem.fine(r),
+        ReportCardMetaItem(icon: Icons.location_on_outlined, text: r.location),
+      ],
+    );
+  }
 }
