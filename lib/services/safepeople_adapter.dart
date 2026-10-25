@@ -408,11 +408,14 @@ Map<String, dynamic> normalizeNativeDetail({
   result['STTEMNT_IMAGE_URL_ORG'] = originalMap;
   result['answers'] = answers;
   final names = report['cFilesArr'], urls = report['urlRfilesArr'];
-  if (names is! List || urls is! List || names.length != urls.length) {
-    _fail('native_attachment_mismatch');
-  }
+  if (names is! List || urls is! List) _fail('native_attachment_mismatch');
+  // 공식 서버는 지워진(보존 기간이 지난) 첨부의 이름만 남기고 주소 목록은 비워서 준다. 포털 원문도 같은 신고에
+  // 첨부 0개다(2026-10-25 실측 10건, 2024~2025년 신고). 주소가 하나도 없으면 첨부 없음으로 본다.
+  // 주소가 일부만 빠진 경우는 예전처럼 포털로 보강한다.
+  final present = urls.isEmpty ? const [] : names;
+  if (present.length != urls.length) _fail('native_attachment_mismatch');
   result['ARR_C_FILES'] = [
-    for (final value in names)
+    for (final value in present)
       (() {
         // 확장자로 거절하지 않는다(2026-10-24 사용자 결정: DB에는 링크만 저장, .mkv 등 허용).
         final name = _text(value);

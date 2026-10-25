@@ -101,8 +101,10 @@ String _attachmentShape(Map<String, dynamic>? detail) {
       urls.where((u) => '$n'.isNotEmpty && '$u'.split('/').last == '$n').length,
   ];
   final dupNames = names.length - names.map((n) => '$n').toSet().length;
+  final emptyNames = names.where((n) => '${n ?? ''}'.trim().isEmpty).length;
   return 'names=${names.length} urls=${urls.length} contains_matches=$counts '
-      'exact_tail_matches=$tail duplicate_names=$dupNames';
+      'exact_tail_matches=$tail duplicate_names=$dupNames empty_names=$emptyNames '
+      'name_types=${names.map((n) => n.runtimeType).toSet()}';
 }
 
 void main() {

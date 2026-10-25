@@ -524,11 +524,43 @@
       "error": "native_incomplete_supplement_detail"
     },
     {
-      "name": "attachment mismatch requires portal",
+      "name": "all attachment addresses missing reads as no attachments",
       "edits": [
         {
           "path": "detail.singoList.urlRfilesArr",
           "value": []
+        }
+      ],
+      "expected": {
+        "result.ARR_C_FILES": []
+      }
+    },
+    {
+      "name": "name-only attachments with no addresses read as no attachments",
+      "edits": [
+        {
+          "path": "detail.singoList.cFilesArr",
+          "value": [
+            "PHOTO_gone.jpg"
+          ]
+        },
+        {
+          "path": "detail.singoList.urlRfilesArr",
+          "value": []
+        }
+      ],
+      "expected": {
+        "result.ARR_C_FILES": []
+      }
+    },
+    {
+      "name": "one missing address among several still requires portal",
+      "edits": [
+        {
+          "path": "detail.singoList.urlRfilesArr",
+          "value": [
+            "fileDown/singo/PHOTO_a.jpg"
+          ]
         }
       ],
       "error": "native_attachment_mismatch"
