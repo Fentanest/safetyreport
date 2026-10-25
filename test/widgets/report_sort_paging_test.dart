@@ -76,7 +76,7 @@ void main() {
           );
           await tester.pump();
           if (find.byType(LinearProgressIndicator).evaluate().isEmpty &&
-              find.byType(ListView).evaluate().isNotEmpty) {
+              find.byType(CustomScrollView).evaluate().isNotEmpty) {
             return;
           }
         }
@@ -88,10 +88,10 @@ void main() {
       await tester.pump();
       await ready();
       expect(find.textContaining('2 / 4 페이지'), findsOneWidget);
-      await tester.drag(find.byType(ListView), const Offset(0, -350));
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, -350));
       await tester.pumpAndSettle();
       final controller = tester
-          .widget<ListView>(find.byType(ListView))
+          .widget<CustomScrollView>(find.byType(CustomScrollView))
           .controller!;
       expect(controller.offset, greaterThan(0));
       await tester.tap(find.text('change sort'));

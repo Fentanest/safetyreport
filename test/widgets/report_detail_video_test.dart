@@ -7,7 +7,7 @@ import 'package:safetyreport/theme/app_theme.dart';
 import 'package:safetyreport/widgets/report_detail_sheet.dart';
 import 'package:video_player/video_player.dart';
 
-Report _reportWithVideos() => Report(
+Report _reportWithVideos({int count = 2}) => Report(
   id: 'v1',
   reportNumber: 'SPP-2604-0000001',
   name: '동영상 신고',
@@ -26,7 +26,10 @@ Report _reportWithVideos() => Report(
   occurrenceTime: '17:45',
   reportContent: '신고 내용',
   processContent: '처리 내용',
-  attachedFiles: 'https://example.invalid/a.mp4\nhttps://example.invalid/b.mp4',
+  attachedFiles: List.generate(
+    count,
+    (i) => 'https://example.invalid/$i.mp4',
+  ).join('\n'),
   category: 'traffic',
 );
 
@@ -34,6 +37,23 @@ Report _reportWithVideos() => Report(
 class _FakeController extends VideoPlayerController {
   _FakeController(super.url) : super.networkUrl();
   final done = Completer<void>();
+  bool disposed = false;
+
+  @override
+  Future<void> dispose() async {
+    disposed = true;
+    super.dispose();
+  }
+
+  @override
+  Future<void> play() async {
+    value = value.copyWith(isPlaying: true);
+  }
+
+  @override
+  Future<void> pause() async {
+    value = value.copyWith(isPlaying: false);
+  }
 
   @override
   Future<void> initialize() => done.future;
@@ -59,6 +79,7 @@ void main() {
   // 스크롤이 멈췄다. 이제는 자동으로 불러오되 (1) 스크롤 중엔 시작하지 않고 (2) 하나씩 불러오며
   // (3) 로딩이 끝나도 칸 높이가 바뀌지 않는다.
   testWidgets('첨부 동영상은 보이고 스크롤이 멈췄을 때 하나씩 자동으로 불러온다', (tester) async {
+    ReportDetailSheet.resetVideoLoadQueue();
     tester.view.physicalSize = const Size(400, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -97,7 +118,7 @@ void main() {
     await gesture.up();
     // 로딩 스피너는 끝없이 돌아서 pumpAndSettle 대신 시간을 흘린다(관성 스크롤 정지 + 다음 프레임).
     await tester.pump(const Duration(seconds: 2));
-    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 150));
     final extentBefore = position.maxScrollExtent;
 
     // 멈추면 첫 동영상만 불러오고, 두 번째는 첫 번째가 끝날 때까지 기다린다.
@@ -136,5 +157,167 @@ void main() {
       expect(barRect.bottom, frameRect.bottom);
       expect(barRect.height, lessThanOrEqualTo(60));
     }
+  });
+
+  Future<ScrollPosition> showVideos(
+    WidgetTester tester, {
+    int count = 2,
+  }) async {
+    ReportDetailSheet.resetVideoLoadQueue();
+    tester.view.physicalSize = const Size(400, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final today = DateTime.now().toIso8601String().split('T').first;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.build(Brightness.light),
+        home: Scaffold(
+          body: ReportDetailSheet(
+            report: _reportWithVideos(
+              count: count,
+            ).copyWith(date: today, responseDate: today),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final position = tester
+        .state<ScrollableState>(find.byType(Scrollable).first)
+        .position;
+    position.jumpTo(position.maxScrollExtent);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 150));
+    return position;
+  }
+
+  testWidgets(
+    'initialize finishes during drag: no texture or next controller until idle',
+    (tester) async {
+      final position = await showVideos(tester);
+      expect(created, hasLength(1));
+      final extent = position.maxScrollExtent;
+      final gesture = await tester.startGesture(
+        tester.getCenter(find.byType(Scrollable).first),
+      );
+      await gesture.moveBy(const Offset(0, 35));
+      await tester.pump();
+      expect(position.isScrollingNotifier.value, isTrue);
+      created.first.done.complete();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byType(VideoPlayer), findsNothing);
+      expect(
+        created,
+        hasLength(1),
+        reason: 'queued controller creation also waits',
+      );
+      expect(created.first.disposed, isFalse);
+      expect(position.maxScrollExtent, extent);
+      await gesture.up();
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pump(const Duration(milliseconds: 150));
+      await tester.pump();
+      expect(find.byType(VideoPlayer), findsOneWidget);
+      expect(created, hasLength(2));
+      created.last.done.complete();
+      await tester.pumpAndSettle();
+      expect(find.byType(VideoPlayer), findsNWidgets(2));
+      expect(position.maxScrollExtent, extent);
+      await tester.pumpWidget(const SizedBox());
+      expect(created.every((c) => c.disposed), isTrue);
+    },
+  );
+
+  testWidgets('placeholder tap starts immediately even before idle debounce', (
+    tester,
+  ) async {
+    ReportDetailSheet.resetVideoLoadQueue();
+    tester.view.physicalSize = const Size(400, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final today = DateTime.now().toIso8601String().split('T').first;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ReportDetailSheet(
+            report: _reportWithVideos(count: 1).copyWith(date: today),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final position = tester
+        .state<ScrollableState>(find.byType(Scrollable).first)
+        .position;
+    position.jumpTo(position.maxScrollExtent);
+    await tester.pump();
+    expect(created, isEmpty);
+    await tester.tap(find.byIcon(Icons.play_circle_outline));
+    await tester.pump();
+    expect(created, hasLength(1));
+    created.single.done.complete();
+    await tester.pump(const Duration(milliseconds: 150));
+    await tester.pumpAndSettle();
+    expect(find.byType(VideoPlayer), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+    'five videos retain initialized playback across offscreen scroll and dispose on close',
+    (tester) async {
+      final position = await showVideos(tester, count: 5);
+      // Scroll through all five slots; only visible slots start, with one initialize at a time.
+      for (var pass = 0; pass < 14; pass++) {
+        for (final c in created.toList()) {
+          if (!c.done.isCompleted) c.done.complete();
+        }
+        await tester.pump(const Duration(milliseconds: 150));
+        position.jumpTo(
+          (position.maxScrollExtent - (pass % 7) * 170).clamp(
+            0.0,
+            position.maxScrollExtent,
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 150));
+      }
+      for (final c in created.toList()) {
+        if (!c.done.isCompleted) c.done.complete();
+      }
+      await tester.pumpAndSettle();
+      expect(created, hasLength(5));
+      final first = created.first;
+      await first.play();
+      final count = created.length;
+      position.jumpTo(0);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(first.disposed, isFalse);
+      expect(first.value.isPlaying, isTrue);
+      position.jumpTo(position.maxScrollExtent);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(created, hasLength(count));
+      expect(first.value.isPlaying, isTrue);
+      expect(created.every((c) => !c.disposed), isTrue);
+      await tester.pumpWidget(const SizedBox());
+      expect(created.every((c) => c.disposed), isTrue);
+    },
+  );
+
+  testWidgets('scroll restarts after idle completion but before texture build', (
+    tester,
+  ) async {
+    final position = await showVideos(tester, count: 1);
+    expect(created, hasLength(1));
+    created.single.done.complete();
+    await tester
+        .idle(); // initialize continuation, without drawing the scheduled frame
+    position.isScrollingNotifier.value = true;
+    await tester.pump();
+    expect(find.byType(VideoPlayer), findsNothing);
+    position.isScrollingNotifier.value = false;
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(find.byType(VideoPlayer), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
   });
 }
