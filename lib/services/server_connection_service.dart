@@ -175,6 +175,9 @@ class ServerConnectionService {
           );
         }
       }
+      if (response.statusCode == 403 && _isCommunityGateBlock(response.body)) {
+        return ServerConnectionResult.pcLoginRequired(normalizedUrl: cleanUrl);
+      }
       if (const [401, 403].contains(response.statusCode)) {
         return ServerConnectionResult.unauthorized(normalizedUrl: cleanUrl);
       }
@@ -186,6 +189,17 @@ class ServerConnectionService {
       if (client == null) {
         ownedClient.close();
       }
+    }
+  }
+
+  /// PC 의 커뮤니티 게이트(카카오 로그인·공유 동의)가 막혀 API 가 거절된 응답인가. 키는 맞으므로 키 오류로 안내하지 않는다.
+  static bool _isCommunityGateBlock(String body) {
+    try {
+      final decoded = jsonDecode(body);
+      return decoded is Map &&
+          decoded['code'] == 'COMMUNITY_ONBOARDING_REQUIRED';
+    } catch (_) {
+      return false;
     }
   }
 
@@ -296,6 +310,18 @@ class ServerConnectionResult {
     normalizedUrl: normalizedUrl,
     statusCode: 401,
     message: 'API Key 인증 실패 (401)',
+  );
+
+  /// PC 앱의 카카오 로그인(커뮤니티 연결)이 풀려 PC 가 API 를 막았다. API 키 문제가 아니다.
+  factory ServerConnectionResult.pcLoginRequired({
+    required String normalizedUrl,
+  }) => ServerConnectionResult._(
+    status: ServerConnectionStatus.httpError,
+    normalizedUrl: normalizedUrl,
+    statusCode: 403,
+    message:
+        'PC 버전의 카카오 로그인이 풀려 있어 PC에 접속할 수 없습니다. '
+        'PC 버전에서 카카오 로그인과 공유 동의를 마친 뒤 다시 시도해 주세요.',
   );
 
   factory ServerConnectionResult.incompatibleServer({
