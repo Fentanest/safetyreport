@@ -182,6 +182,103 @@ void main() {
     expect(mobileParserVersion, 'mobile-parser-13');
   });
 
+  test('메타 없는 빈 DB는 시작/완료 표시와 로그 없이 기존 완료 메타를 쓴다', () async {
+    expect(await DbOptimize.readMeta(), isNull);
+    expect(await DbOptimize.needsRun(), isTrue);
+    final snapshots = <Map<String, dynamic>?>[];
+    void listen() => snapshots.add(DbOptimizeState.jobForStatus());
+    DbOptimizeState.revision.addListener(listen);
+    addTearDown(() => DbOptimizeState.revision.removeListener(listen));
+    var deferredStarts = 0;
+    await DbOptimize.markDrainDeferred();
+    DbOptimize.drainStarter = () async {
+      deferredStarts++;
+      return true;
+    };
+    await DbOptimize.maybeStart(
+      fetchFn: (_) async => throw StateError('빈 DB에서 조회하면 안 됨'),
+      wait: true,
+    );
+    expect(snapshots, isNotEmpty);
+    expect(snapshots, everyElement(isNull));
+    expect(MaintenanceService.localJobs(), isEmpty);
+    expect(await DbOptimize.readMeta(), {
+      'target': mobileParserVersion,
+      'cursor': '',
+      'done': true,
+      'total': 0,
+      'stats': {
+        'reused': 0,
+        'refetched': 0,
+        'changed': 0,
+        'events': 0,
+        'forwarded': 0,
+        'skipped': <String, dynamic>{},
+      },
+      'attempts': <String, int>{},
+      'holds': <String>[],
+      'round': 1,
+    });
+    expect(await DbOptimize.needsRun(), isFalse);
+    expect(deferredStarts, 1);
+    expect(await DbOptimize.isDrainDeferred(), isFalse);
+    await DbOptimize.maybeStart(wait: true);
+    expect((await DbOptimize.readMeta())!['round'], 1);
+    expect(snapshots, everyElement(isNull));
+  });
+
+  test('신고가 있어도 커서 뒤 처리 대상이 없으면 조용히 완료하고 round를 보존한다', () async {
+    const id = '90000001';
+    await seedReports([id]);
+    await DbOptimize.writeMeta({
+      'target': 'pc-parser-13',
+      'cursor': id,
+      'done': false,
+      'total': 1,
+      'stats': {'reused': 1},
+      'attempts': <String, int>{},
+      'holds': <String>[],
+      'round': 3,
+    });
+    final snapshots = <Map<String, dynamic>?>[];
+    void listen() => snapshots.add(DbOptimizeState.jobForStatus());
+    DbOptimizeState.revision.addListener(listen);
+    addTearDown(() => DbOptimizeState.revision.removeListener(listen));
+    await DbOptimize.maybeStart(
+      fetchFn: (_) async => throw StateError('처리 대상이 없음'),
+      wait: true,
+    );
+    expect(snapshots, everyElement(isNull));
+    final meta = (await DbOptimize.readMeta())!;
+    expect(meta['done'], isTrue);
+    expect(meta['round'], 4);
+    expect(meta['cursor'], id);
+    expect(meta['total'], 1);
+    expect(meta['stats']['reused'], 1);
+    expect(meta.containsKey('next_retry_at'), isFalse);
+  });
+
+  test('실제로 처리한 회차는 변경 0건이어도 진행과 완료를 표시한다', () async {
+    const id = '90000001';
+    await seedReports([id]);
+    // 영구 없음 응답도 실제로 확인한 대상이 있으므로 완료 표시 대상이다.
+    final states = <String>[];
+    void listen() => states.add(DbOptimizeState.state);
+    DbOptimizeState.revision.addListener(listen);
+    addTearDown(() => DbOptimizeState.revision.removeListener(listen));
+    await DbOptimize.maybeStart(
+      fetchFn: (_) async => throw StateError('404'),
+      wait: true,
+    );
+    expect(states, contains('running'));
+    expect(states.last, 'completed');
+    final job = MaintenanceService.localJobs().single;
+    expect(job.message, '재파싱 변경 0건');
+    expect(DateTime.tryParse(job.finishedAt), isNotNull);
+    expect(job.log.any((line) => line.contains('DB 최적화 시작(대상 1건')), isTrue);
+    expect((await DbOptimize.readMeta())!['round'], 1);
+  });
+
   test('원본 있음 → 네트워크 없이 재파싱, 커서 이어하기', () async {
     final ids = ['90000001', '90000002', '90000003'];
     await seedReports(ids);

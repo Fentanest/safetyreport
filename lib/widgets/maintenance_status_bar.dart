@@ -32,6 +32,11 @@ class _MaintenanceStatusBarState extends State<MaintenanceStatusBar>
   Timer? _timer;
   Timer? _hideTimer;
 
+  // 완료 문구를 지워도 소비한 회차는 기억한다. 앱 복귀·주기 확인은 새 완료가 아니다.
+  final Set<(String, String)> _seenCompletions = {};
+  final Set<(String, String)> _visibleCompletions = {};
+  List<MaintenanceJob> _latestJobs = const [];
+
   /// 앱이 보이는가. hidden/paused 면 확인을 멈추고 resumed 에서 즉시 한 번 확인한다(SQ-P04).
   bool _foreground = true;
   bool _inFlight = false;
@@ -126,9 +131,7 @@ class _MaintenanceStatusBarState extends State<MaintenanceStatusBar>
           x.message != y.message ||
           x.stage != y.stage ||
           x.log.length != y.log.length ||
-          (x.log.isNotEmpty &&
-              y.log.isNotEmpty &&
-              x.log.last != y.log.last)) {
+          (x.log.isNotEmpty && y.log.isNotEmpty && x.log.last != y.log.last)) {
         return false;
       }
     }
@@ -138,6 +141,11 @@ class _MaintenanceStatusBarState extends State<MaintenanceStatusBar>
   /// 표시가 실제로 바뀔 때만 다시 그린다(같은 결과면 setState 하지 않는다).
   void _apply(List<MaintenanceJob> jobs) {
     if (!mounted) return;
+    _latestJobs = jobs;
+    // finished_at 없는 구서버는 관측한 새 실행 전환으로만 다음 완료를 구분한다.
+    for (final job in jobs.where((j) => j.active)) {
+      _seenCompletions.remove((job.key, ''));
+    }
     final active = jobs.any((j) => j.active);
     if (active) {
       final activeJobs = jobs.where((j) => j.active).toList();
@@ -145,6 +153,7 @@ class _MaintenanceStatusBarState extends State<MaintenanceStatusBar>
         return;
       }
       _hideTimer?.cancel();
+      _visibleCompletions.clear();
       setState(() {
         _jobs = activeJobs;
         _doneText = null;
@@ -165,7 +174,15 @@ class _MaintenanceStatusBarState extends State<MaintenanceStatusBar>
       // 유지한다(6초 자동 숨김 없음 — 완료만 잠깐 보였다 사라진다).
       // partial(보류만 남음, 실행 중 아님)도 조용히 사라지지 않고 보인다 —
       // 다음 회차 시작·완료·중단 때 바뀐다(명세 7-1).
-      final done = jobs.where((j) => j.state == 'completed').toList();
+      final done = jobs.where((j) {
+        final identity = (j.key, j.finishedAt);
+        return j.state == 'completed' &&
+            (!_seenCompletions.contains(identity) ||
+                _visibleCompletions.contains(identity));
+      }).toList();
+      final hasNewCompletion = done.any(
+        (j) => !_seenCompletions.contains((j.key, j.finishedAt)),
+      );
       // 작업 예외(error)는 '작업 완료'가 아닌 '오류'와 로그로 보인다(서버 표시줄과 같음).
       final errors = jobs.where((j) => j.state == 'error').toList();
       final partials = jobs.where((j) => j.state == 'partial').toList();
@@ -174,6 +191,7 @@ class _MaintenanceStatusBarState extends State<MaintenanceStatusBar>
           // idle 정리(복원·닫기로 멈춤) — '작업 완료'로 보이지 않게 조용히 지운다.
           // error 표시는 다음 상태 변화 전까지 유지한다(기존 동작).
           _hideTimer?.cancel();
+          _visibleCompletions.clear();
           setState(() {
             _jobs = const [];
             _doneText = null;
@@ -183,7 +201,7 @@ class _MaintenanceStatusBarState extends State<MaintenanceStatusBar>
             _wasActive = false;
           });
         }
-        // 표시 중인 완료·오류는 타이머가 지운다(여기서 건드리지 않음).
+        // 표시 중인 완료는 타이머가 지우고, 오류는 다음 상태 변화까지 유지한다.
         return;
       }
       final errorText = errors
@@ -194,8 +212,7 @@ class _MaintenanceStatusBarState extends State<MaintenanceStatusBar>
           .join('   |   ');
       final doneText = done
           .map(
-            (j) =>
-                '${j.label} 완료${j.message.isEmpty ? '' : ' · ${j.message}'}',
+            (j) => '${j.label} 완료${j.message.isEmpty ? '' : ' · ${j.message}'}',
           )
           .join('   |   ');
       final partialText = partials.map((j) => j.line).join('   |   ');
@@ -205,20 +222,25 @@ class _MaintenanceStatusBarState extends State<MaintenanceStatusBar>
         if (partialText.isNotEmpty) partialText,
       ].join('   |   ');
       final logs = [
-        for (final j in [...errors, ...done, ...partials])
-          ...j.log,
+        for (final j in [...errors, ...done, ...partials]) ...j.log,
       ];
       final isError = errors.isNotEmpty;
-      final isPartial = errors.isEmpty && done.isEmpty && partials.isNotEmpty;
+      final isPartial = errors.isEmpty && partials.isNotEmpty;
       // 같은 표시면 다시 그리지 않는다(완료·오류·보류 뒤 따라붙는 로그는 갱신한다).
-      if (!_wasActive &&
+      if (!hasNewCompletion &&
+          !_wasActive &&
           text == _doneText &&
           isError == _doneIsError &&
           isPartial == _doneIsPartial &&
           listEquals(logs, _doneLogs)) {
         return;
       }
-      _hideTimer?.cancel();
+      _visibleCompletions.clear();
+      for (final job in done) {
+        final identity = (job.key, job.finishedAt);
+        _seenCompletions.add(identity);
+        _visibleCompletions.add(identity);
+      }
       setState(() {
         _doneText = text;
         _doneLogs = logs;
@@ -227,17 +249,23 @@ class _MaintenanceStatusBarState extends State<MaintenanceStatusBar>
         _jobs = const [];
         _wasActive = false;
       });
-      // 오류·보류는 다음 상태 변화(재시도 시작·완료 등) 전까지 유지한다 — 6초 자동 숨김 없음.
-      if (isError || isPartial) return;
+      // 로그 갱신·동일 응답은 완료의 6초 수명을 연장하지 않는다.
+      // 다른 작업의 오류·보류와 함께 있어도 완료만 숨기고 나머지는 유지한다.
+      if (done.isEmpty ||
+          (!hasNewCompletion && (_hideTimer?.isActive ?? false))) {
+        return;
+      }
+      _hideTimer?.cancel();
       _hideTimer = Timer(const Duration(seconds: 6), () {
-        if (mounted) {
-          setState(() {
-            _doneText = null;
-            _doneLogs = const [];
-            _doneIsError = false;
-            _doneIsPartial = false;
-          });
-        }
+        if (!mounted) return;
+        _visibleCompletions.clear();
+        setState(() {
+          _doneText = null;
+          _doneLogs = const [];
+          _doneIsError = false;
+          _doneIsPartial = false;
+        });
+        _apply(_latestJobs);
       });
     }
   }
