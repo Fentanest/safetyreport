@@ -211,6 +211,16 @@ void main() {
       ];
       final result = await StandaloneApiService.fetchReportDetail('SYN1');
       expect(result.result['portal'], true);
+      expect(
+        StandaloneApiService.lastPortalReason,
+        'native_agency_code_unverified',
+      );
+      expect(
+        StandaloneApiService.portalReasonLabel(
+          StandaloneApiService.lastPortalReason!,
+        ),
+        '처리기관 코드를 앱용 조회로 확인하지 못함',
+      );
       expect(portalCalls, 1);
       expect(paths, contains('/api/sys/insttSub3'));
       expect(paths.any((p) => p.endsWith('selectVhclSafeReport')), false);
@@ -292,6 +302,7 @@ void main() {
       ];
       final first = await StandaloneApiService.fetchReportDetail('SYN1');
       expect(first.envelope['source_api'], 'safepeople-app-v1');
+      expect(StandaloneApiService.lastPortalReason, isNull);
       expect(
         (first.result['answers'] as List).single['C_MANAGE_ORG'],
         '1234567',

@@ -652,6 +652,7 @@ class StandaloneApiService {
   static Future<({Map<String, dynamic> result, Map<String, dynamic> envelope})>
   fetchReportDetail(String cNo) async {
     final injected = detailForTest;
+    lastPortalReason = null;
     if (injected != null) return injected(cNo);
     String? nativeFallback;
     try {
@@ -667,6 +668,8 @@ class StandaloneApiService {
           envelope: native,
         );
       }
+      // 앱용 로그인 정보가 없어 앱용 조회를 하지 않았다(Demo 등).
+      nativeFallback = 'native_not_configured';
     } on NativeCompatibilityException catch (e) {
       // 포털은 앱용으로 얻을 수 없는 자료(기관코드 미확인·진행 중 보완·형식 미확인 등)를 보충할 때만 쓴다.
       debugPrint('[official_api] native_fallback=${e.code}');
@@ -689,6 +692,7 @@ class StandaloneApiService {
     }
 
     final envelope = jsonDecode(res.body) as Map<String, dynamic>;
+    lastPortalReason = nativeFallback;
     if (nativeFallback == 'native_agency_code_unverified') {
       // 같은 옛 기관명의 다른 신고는 포털로 가지 않게, 이 답변의 기관 전체명 → 코드를 배운다.
       try {
@@ -700,6 +704,18 @@ class StandaloneApiService {
       envelope: envelope,
     );
   }
+
+  /// 바로 앞 [fetchReportDetail] 이 포털로 보강했으면 그 사유 코드(앱용으로 받았으면 null). 동기화가 신고마다 사유를 남기는 데 쓴다.
+  static String? lastPortalReason;
+
+  /// 포털 보강 사유를 사용자에게 보일 말로 바꾼다. 모르는 코드는 코드를 그대로 붙인다.
+  static String portalReasonLabel(String code) => switch (code) {
+    'native_agency_code_unverified' => '처리기관 코드를 앱용 조회로 확인하지 못함',
+    'native_attachment_mismatch' => '첨부 목록이 앱용 응답에서 맞지 않음',
+    'native_snapshot_changed' => '조회하는 사이 신고 내용이 바뀜',
+    'native_not_configured' => '앱용 로그인 정보 없음',
+    _ => '앱용 응답 형식을 확인하지 못함($code)',
+  };
 
   /// 전체 신고 건수 확인 (totalCnt 필드)
   /// [years] 를 주면 그 연도 구간만 센다(DB 에 없는 신고를 찾는 연도 한정 동기화).

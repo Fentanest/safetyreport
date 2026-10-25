@@ -759,6 +759,8 @@ class SyncEngine {
         }
       }
 
+      // 포털로 보강한 사유별 건수(앱용 조회로 못 받은 이유를 사용자·검수자가 알 수 있게, 2026-10-25 사용자 지시).
+      final portalReasons = <String, int>{};
       await for (final page in stage.pages(todoOnly: true)) {
         for (final staged in page) {
           final item = staged.item;
@@ -785,6 +787,14 @@ class SyncEngine {
           try {
             await SyncOperationAdmission.checkOwnership();
             final fetched = await StandaloneApiService.fetchReportDetail(cNo);
+            final portalReason = StandaloneApiService.lastPortalReason;
+            if (portalReason != null) {
+              portalReasons[portalReason] =
+                  (portalReasons[portalReason] ?? 0) + 1;
+              _log(
+                '[포털 보강] $cNo: ${StandaloneApiService.portalReasonLabel(portalReason)}',
+              );
+            }
             await SyncOperationAdmission.checkOwnership();
             final saved = await captureAndSaveDetail(
               cNo: cNo,
@@ -858,6 +868,13 @@ class SyncEngine {
           // 요청 간격은 StandaloneApiService 의 공식 요청 관문이 지킨다(429 실측 기반 자동 조절).
         }
         if (_stopping) break;
+      }
+
+      if (portalReasons.isNotEmpty) {
+        final total = portalReasons.values.fold<int>(0, (a, b) => a + b);
+        _log(
+          '[포털 보강] 이번 동기화 $total건 — ${portalReasons.entries.map((e) => '${StandaloneApiService.portalReasonLabel(e.key)} ${e.value}건').join(', ')}',
+        );
       }
 
       if (!_stopping) {
