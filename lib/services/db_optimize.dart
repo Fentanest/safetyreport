@@ -520,10 +520,10 @@ class DbOptimize {
         DbOptimizeState.update(
           state: 'paused',
           stage: 'waiting_crawl',
-          message: '크롤링이 끝나면 이어서 합니다',
+          message: '동기화가 끝나면 이어서 합니다',
         );
         if (first) {
-          DbOptimizeState.appendLog('크롤링이 끝나면 시작합니다');
+          DbOptimizeState.appendLog('동기화가 끝나면 시작합니다');
           first = false;
         }
       } else {

@@ -14,6 +14,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/standalone_api_service.dart';
+import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:safetyreport/services/sync_engine.dart';
 import 'package:safetyreport/community/upload_hooks.dart';
 import 'package:safetyreport/community/rebuild/community_rebuild.dart';
@@ -197,6 +198,37 @@ void main() {
         ),
         isEmpty,
       );
+    },
+  );
+
+  test(
+    'stopping while an official request waits is a stop, not a rate-limit error',
+    () async {
+      StandaloneApiService.listForTest = (_, _) async => {
+        'totalCnt': 2,
+        'result': [
+          {'C_NO': '101'},
+          {'C_NO': '102'},
+        ],
+      };
+      var detailCalls = 0;
+      StandaloneApiService.detailForTest = (_) async {
+        detailCalls++;
+        // 공식 요청 관문은 중지를 요청 제한 예외로 끊는다(SafepeopleApiService._checkStop).
+        SyncEngine.stop();
+        throw const OfficialRateLimitedException();
+      };
+      final errors = <SyncEvent>[];
+      final sub = SyncEngine.events
+          .where((e) => e.type == SyncEventType.error)
+          .listen(errors.add);
+      addTearDown(sub.cancel);
+      final result = await SyncEngine.start(fullSync: true);
+      await Future<void>.delayed(Duration.zero);
+      expect(detailCalls, 1, reason: '중지 뒤 다음 신고를 읽지 않는다');
+      expect(errors, isEmpty, reason: '중지를 요청 제한 오류로 알리지 않는다');
+      expect(result.cancelled, isTrue);
+      expect(result.errorMessage ?? '', isNot(contains('요청')));
     },
   );
 

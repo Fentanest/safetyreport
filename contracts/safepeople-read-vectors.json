@@ -1,0 +1,3367 @@
+{
+  "schema": 1,
+  "description": "Synthetic fixtures only. Same app-to-parser compatibility contract in Python and Dart.",
+  "base": {
+    "report_id": "SYN1",
+    "detail": {
+      "resCd": "0",
+      "singoList": {
+        "cNo": "SYN1",
+        "cATitle": "(테스트) 합성 신고",
+        "cAContents": "합성 첫 줄<br>합성 둘째 줄",
+        "cNow": "0",
+        "cDate": "202610241230",
+        "sttemntNo": "SPP-SYNTHETIC",
+        "cScore": "0",
+        "ssnpcCd": "TV",
+        "ssnpcType": "01",
+        "cFilesArr": [
+          "PHOTO_a.jpg",
+          "CLIP_b.mp4"
+        ],
+        "urlRfilesArr": [
+          "fileDown/singo/PHOTO_a.jpg",
+          "fileDown/singo/CLIP_b.mp4"
+        ],
+        "cId": "reporter-secret",
+        "cPhone2": "phone-secret",
+        "tokens": "file-secret"
+      },
+      "answerList": [],
+      "splmntList": [],
+      "unrecognized": {
+        "business_field": "preserved",
+        "accessToken": "auth-secret"
+      }
+    },
+    "vehicle": {
+      "C_NO": "SYN1",
+      "C_NOW": "0",
+      "C_A_W": 37.5,
+      "C_A_E": 127.1,
+      "VHRNO": "SYNTHETIC-CAR",
+      "RN_ADRES": "합성 위치",
+      "C_A_ADD2": "합성 위치",
+      "STTEMNT_IMAGE_URL": "fileDown/singo/MAPIMG.png",
+      "C_ID": "reporter-secret",
+      "C_BIRTH": "birth-secret"
+    },
+    "supplement": null,
+    "previous": null
+  },
+  "cases": [
+    {
+      "name": "pending preserves text files unknown fields and privacy",
+      "edits": [],
+      "expected": {
+        "result.C_A_CONTENTS": "합성 첫 줄\n합성 둘째 줄",
+        "result.C_DATE": "2026-10-24 12:30",
+        "result.C_NOW": "0",
+        "result.ARR_C_FILES.0.FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/PHOTO_a.jpg",
+        "native.detail.unrecognized.business_field": "preserved"
+      }
+    },
+    {
+      "name": "native explicit institution code retains leading zero",
+      "edits": [
+        {
+          "path": "detail.answerList",
+          "value": [
+            {
+              "cNo": "SYN1",
+              "cRelation": "1",
+              "cDate": "20261024",
+              "cManageOrgName": "합성기관",
+              "cManageMan": "합성담당자",
+              "cManagerTypeName": "수용",
+              "cManageContentsSub": "합성 답변<br>다음 줄",
+              "cResultContents": "",
+              "cResultContents2": "",
+              "cManageOrg": "0012345"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "result.answers.0.C_MANAGE_ORG": "0012345",
+        "result.answers.0.C_MANAGE_CONTENTS": "합성 답변\n다음 줄"
+      }
+    },
+    {
+      "name": "same stored answer keeps its original institution code",
+      "edits": [
+        {
+          "path": "detail.answerList",
+          "value": [
+            {
+              "cNo": "SYN1",
+              "cRelation": "1",
+              "cDate": "20261024",
+              "cManageOrgName": "합성기관",
+              "cManageMan": "합성담당자",
+              "cManagerTypeName": "수용",
+              "cManageContentsSub": "합성 답변<br>다음 줄",
+              "cResultContents": "",
+              "cResultContents2": ""
+            }
+          ]
+        },
+        {
+          "path": "previous",
+          "value": {
+            "result": {
+              "C_NO": "SYN1",
+              "answers": [
+                {
+                  "C_NO": "SYN1",
+                  "C_RELATION": "1",
+                  "C_DATE": "2026-10-24",
+                  "C_MANAGE_ORG_NAME": "합성기관",
+                  "C_MANAGE_MAN": "합성담당자",
+                  "C_MANAGER_TYPE_NM": "수용",
+                  "C_MANAGE_CONTENTS": "합성 답변\n다음 줄",
+                  "C_RESULT_CONTENTS": "",
+                  "C_RESULT_CONTENTS2": "",
+                  "C_MANAGE_ORG": "0012345"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result.answers.0.C_MANAGE_ORG": "0012345"
+      }
+    },
+    {
+      "name": "new answer without code requires portal",
+      "edits": [
+        {
+          "path": "detail.answerList",
+          "value": [
+            {
+              "cNo": "SYN1",
+              "cRelation": "1",
+              "cDate": "20261024",
+              "cManageOrgName": "합성기관",
+              "cManageMan": "합성담당자",
+              "cManagerTypeName": "수용",
+              "cManageContentsSub": "합성 답변<br>다음 줄",
+              "cResultContents": "",
+              "cResultContents2": ""
+            }
+          ]
+        }
+      ],
+      "error": "native_agency_code_unverified"
+    },
+    {
+      "name": "new answer uses unique agency search code",
+      "edits": [
+        {
+          "path": "detail.answerList",
+          "value": [
+            {
+              "cNo": "SYN1",
+              "cRelation": "1",
+              "cDate": "20261024",
+              "cManageOrgName": "합성기관",
+              "cManageMan": "합성담당자",
+              "cManagerTypeName": "수용",
+              "cManageContentsSub": "합성 답변<br>다음 줄",
+              "cResultContents": "",
+              "cResultContents2": ""
+            }
+          ]
+        }
+      ],
+      "searched_codes": {
+        "합성기관": "1234567"
+      },
+      "expected": {
+        "result.answers.0.C_MANAGE_ORG": "1234567",
+        "compatibility.agency_code_sources.0": "instt_search"
+      }
+    },
+    {
+      "name": "changed answer cannot reuse institution code",
+      "edits": [
+        {
+          "path": "detail.answerList",
+          "value": [
+            {
+              "cNo": "SYN1",
+              "cRelation": "1",
+              "cDate": "20261024",
+              "cManageOrgName": "합성기관",
+              "cManageMan": "합성담당자",
+              "cManagerTypeName": "수용",
+              "cManageContentsSub": "합성 답변<br>다음 줄",
+              "cResultContents": "",
+              "cResultContents2": ""
+            }
+          ]
+        },
+        {
+          "path": "previous",
+          "value": {
+            "result": {
+              "C_NO": "SYN1",
+              "answers": [
+                {
+                  "C_NO": "SYN1",
+                  "C_RELATION": "1",
+                  "C_DATE": "2026-10-24",
+                  "C_MANAGE_ORG_NAME": "합성기관",
+                  "C_MANAGE_MAN": "합성담당자",
+                  "C_MANAGER_TYPE_NM": "수용",
+                  "C_MANAGE_CONTENTS": "합성 답변\n다음 줄",
+                  "C_RESULT_CONTENTS": "",
+                  "C_RESULT_CONTENTS2": "",
+                  "C_MANAGE_ORG": "0012345"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "path": "detail.answerList.0.cManageContentsSub",
+          "value": "바뀐 답변"
+        }
+      ],
+      "error": "native_agency_code_unverified"
+    },
+    {
+      "name": "foreign report cannot supply cached code",
+      "edits": [
+        {
+          "path": "detail.answerList",
+          "value": [
+            {
+              "cNo": "SYN1",
+              "cRelation": "1",
+              "cDate": "20261024",
+              "cManageOrgName": "합성기관",
+              "cManageMan": "합성담당자",
+              "cManagerTypeName": "수용",
+              "cManageContentsSub": "합성 답변<br>다음 줄",
+              "cResultContents": "",
+              "cResultContents2": ""
+            }
+          ]
+        },
+        {
+          "path": "previous",
+          "value": {
+            "result": {
+              "C_NO": "SYN1",
+              "answers": [
+                {
+                  "C_NO": "SYN1",
+                  "C_RELATION": "1",
+                  "C_DATE": "2026-10-24",
+                  "C_MANAGE_ORG_NAME": "합성기관",
+                  "C_MANAGE_MAN": "합성담당자",
+                  "C_MANAGER_TYPE_NM": "수용",
+                  "C_MANAGE_CONTENTS": "합성 답변\n다음 줄",
+                  "C_RESULT_CONTENTS": "",
+                  "C_RESULT_CONTENTS2": "",
+                  "C_MANAGE_ORG": "0012345"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "path": "previous.result.C_NO",
+          "value": "OTHER"
+        }
+      ],
+      "error": "native_agency_code_unverified"
+    },
+    {
+      "name": "completed supplement accepts minute precision in KST",
+      "edits": [
+        {
+          "path": "detail.singoList.cNow",
+          "value": "10"
+        },
+        {
+          "path": "vehicle.C_NOW",
+          "value": "10"
+        },
+        {
+          "path": "detail.splmntList",
+          "value": [
+            {
+              "splmntDmndNo": 2,
+              "splmntRqstr": "합성 요청자",
+              "splmntRqstrTelno": "synthetic-staff-contact",
+              "splmntDmndDt": "202610231015",
+              "splmntCmptnDt": "202610241210",
+              "splmntFnshDt": null
+            }
+          ]
+        },
+        {
+          "path": "supplement",
+          "value": {
+            "C_NO": "SYN1",
+            "SPLMNT_DMND_NO": 2,
+            "SPLMNT_CMPTN_YN": "Y",
+            "SPLMNT_DMND_CONTENTS": "합성 요청",
+            "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+            "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+            "SPLMNT_RN_ADRES": "합성 수정 위치",
+            "SPLMNT_C_A_ADD2": "합성 수정 위치",
+            "SPLMNT_C_A_W": 37.6,
+            "SPLMNT_C_A_E": 127.2,
+            "SPLMNT_DEVEL_DATE": "20261023",
+            "SPLMNT_DEVEL_TIME": "1015",
+            "SPLMNT_C_FILES": "supplement.jpg",
+            "SPLMNT_C_R_FILES": "supplement.jpg"
+          }
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": "Y"
+        }
+      ],
+      "expected": {
+        "result.SPLMNT_DMND_NO": 2,
+        "result.SPLMNT_RQSTR": "합성 요청자",
+        "result.SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+        "result.SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+        "result.SPLMNT_DMND_DT": 1792718100000,
+        "result.SPLMNT_CMPTN_DT": 1792811400000
+      }
+    },
+    {
+      "name": "withdrawn incomplete supplement stays closed",
+      "edits": [
+        {
+          "path": "detail.singoList.cNow",
+          "value": "20"
+        },
+        {
+          "path": "vehicle.C_NOW",
+          "value": "20"
+        },
+        {
+          "path": "detail.splmntList",
+          "value": [
+            {
+              "splmntDmndNo": 2,
+              "splmntRqstr": "합성 요청자",
+              "splmntRqstrTelno": "synthetic-staff-contact",
+              "splmntDmndDt": "202610231015",
+              "splmntCmptnDt": null,
+              "splmntFnshDt": null
+            }
+          ]
+        },
+        {
+          "path": "supplement",
+          "value": {
+            "C_NO": "SYN1",
+            "SPLMNT_DMND_NO": 2,
+            "SPLMNT_CMPTN_YN": "N",
+            "SPLMNT_DMND_CONTENTS": "합성 요청",
+            "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+            "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+            "SPLMNT_RN_ADRES": "합성 수정 위치",
+            "SPLMNT_C_A_ADD2": "합성 수정 위치",
+            "SPLMNT_C_A_W": 37.6,
+            "SPLMNT_C_A_E": 127.2,
+            "SPLMNT_DEVEL_DATE": "20261023",
+            "SPLMNT_DEVEL_TIME": "1015",
+            "SPLMNT_C_FILES": "supplement.jpg",
+            "SPLMNT_C_R_FILES": "supplement.jpg"
+          }
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": "N"
+        }
+      ],
+      "expected": {
+        "result.C_NOW": "20",
+        "result.SPLMNT_CMPTN_DT": null
+      }
+    },
+    {
+      "name": "active incomplete supplement stays on the app API",
+      "edits": [
+        {
+          "path": "detail.splmntList",
+          "value": [
+            {
+              "splmntDmndNo": 2,
+              "splmntRqstr": "합성 요청자",
+              "splmntRqstrTelno": "synthetic-staff-contact",
+              "splmntDmndDt": "202610231015",
+              "splmntCmptnDt": null,
+              "splmntFnshDt": null
+            }
+          ]
+        },
+        {
+          "path": "supplement",
+          "value": {
+            "C_NO": "SYN1",
+            "SPLMNT_DMND_NO": 2,
+            "SPLMNT_CMPTN_YN": "N",
+            "SPLMNT_DMND_CONTENTS": "합성 요청",
+            "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+            "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+            "SPLMNT_RN_ADRES": "합성 수정 위치",
+            "SPLMNT_C_A_ADD2": "합성 수정 위치",
+            "SPLMNT_C_A_W": 37.6,
+            "SPLMNT_C_A_E": 127.2,
+            "SPLMNT_DEVEL_DATE": "20261023",
+            "SPLMNT_DEVEL_TIME": "1015",
+            "SPLMNT_C_FILES": "supplement.jpg",
+            "SPLMNT_C_R_FILES": "supplement.jpg"
+          }
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": "N"
+        }
+      ],
+      "expected": {
+        "result.SPLMNT_DMND_NO": 2,
+        "result.SPLMNT_CMPTN_YN": "N",
+        "result.SPLMNT_FNSH_YN": null
+      }
+    },
+    {
+      "name": "changed supplement round requires portal",
+      "edits": [
+        {
+          "path": "detail.splmntList",
+          "value": [
+            {
+              "splmntDmndNo": 2,
+              "splmntRqstr": "합성 요청자",
+              "splmntRqstrTelno": "synthetic-staff-contact",
+              "splmntDmndDt": "202610231015",
+              "splmntCmptnDt": "202610241210",
+              "splmntFnshDt": null
+            }
+          ]
+        },
+        {
+          "path": "supplement",
+          "value": {
+            "C_NO": "SYN1",
+            "SPLMNT_DMND_NO": 3,
+            "SPLMNT_CMPTN_YN": "Y",
+            "SPLMNT_DMND_CONTENTS": "합성 요청",
+            "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+            "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+            "SPLMNT_RN_ADRES": "합성 수정 위치",
+            "SPLMNT_C_A_ADD2": "합성 수정 위치",
+            "SPLMNT_C_A_W": 37.6,
+            "SPLMNT_C_A_E": 127.2,
+            "SPLMNT_DEVEL_DATE": "20261023",
+            "SPLMNT_DEVEL_TIME": "1015",
+            "SPLMNT_C_FILES": "supplement.jpg",
+            "SPLMNT_C_R_FILES": "supplement.jpg"
+          }
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": "Y"
+        }
+      ],
+      "error": "native_snapshot_changed"
+    },
+    {
+      "name": "missing supplement location does not become empty",
+      "edits": [
+        {
+          "path": "detail.splmntList",
+          "value": [
+            {
+              "splmntDmndNo": 2,
+              "splmntRqstr": "합성 요청자",
+              "splmntRqstrTelno": "synthetic-staff-contact",
+              "splmntDmndDt": "202610231015",
+              "splmntCmptnDt": "202610241210",
+              "splmntFnshDt": null
+            }
+          ]
+        },
+        {
+          "path": "supplement",
+          "value": {
+            "C_NO": "SYN1",
+            "SPLMNT_DMND_NO": 2,
+            "SPLMNT_CMPTN_YN": "Y",
+            "SPLMNT_DMND_CONTENTS": "합성 요청",
+            "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+            "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+            "SPLMNT_RN_ADRES": "합성 수정 위치",
+            "SPLMNT_C_A_ADD2": "합성 수정 위치",
+            "SPLMNT_C_A_W": 37.6,
+            "SPLMNT_C_A_E": 127.2,
+            "SPLMNT_DEVEL_DATE": "20261023",
+            "SPLMNT_DEVEL_TIME": "1015",
+            "SPLMNT_C_FILES": "supplement.jpg",
+            "SPLMNT_C_R_FILES": "supplement.jpg"
+          }
+        },
+        {
+          "path": "supplement.SPLMNT_C_A_W",
+          "remove": true
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": "Y"
+        }
+      ],
+      "error": "native_incomplete_supplement_detail"
+    },
+    {
+      "name": "all attachment addresses missing reads as no attachments",
+      "edits": [
+        {
+          "path": "detail.singoList.urlRfilesArr",
+          "value": []
+        }
+      ],
+      "expected": {
+        "result.ARR_C_FILES": []
+      }
+    },
+    {
+      "name": "name-only attachments with no addresses read as no attachments",
+      "edits": [
+        {
+          "path": "detail.singoList.cFilesArr",
+          "value": [
+            "PHOTO_gone.jpg"
+          ]
+        },
+        {
+          "path": "detail.singoList.urlRfilesArr",
+          "value": []
+        }
+      ],
+      "expected": {
+        "result.ARR_C_FILES": []
+      }
+    },
+    {
+      "name": "one missing address among several still requires portal",
+      "edits": [
+        {
+          "path": "detail.singoList.urlRfilesArr",
+          "value": [
+            "fileDown/singo/PHOTO_a.jpg"
+          ]
+        }
+      ],
+      "error": "native_attachment_mismatch"
+    },
+    {
+      "name": "a name contained in another file name still pairs with its own address",
+      "edits": [
+        {
+          "path": "detail.singoList.cFilesArr",
+          "value": [
+            "1.jpg",
+            "21.jpg"
+          ]
+        },
+        {
+          "path": "detail.singoList.urlRfilesArr",
+          "value": [
+            "fileDown/singo/21.jpg",
+            "fileDown/singo/1.jpg"
+          ]
+        }
+      ],
+      "expected": {
+        "result.ARR_C_FILES": [
+          {
+            "FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/1.jpg",
+            "ORGINL_FILE_NM": "1.jpg"
+          },
+          {
+            "FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/21.jpg",
+            "ORGINL_FILE_NM": "21.jpg"
+          }
+        ]
+      }
+    },
+    {
+      "name": "one address cannot serve two attachment names",
+      "edits": [
+        {
+          "path": "detail.singoList.cFilesArr",
+          "value": [
+            "a.jpg",
+            "a.jpg"
+          ]
+        },
+        {
+          "path": "detail.singoList.urlRfilesArr",
+          "value": [
+            "fileDown/singo/a.jpg",
+            "fileDown/singo/b.jpg"
+          ]
+        }
+      ],
+      "error": "native_attachment_mismatch"
+    },
+    {
+      "name": "foreign attachment host is rejected",
+      "edits": [
+        {
+          "path": "detail.singoList.urlRfilesArr.0",
+          "value": "https://example.invalid/PHOTO_a.jpg"
+        }
+      ],
+      "error": "native_invalid_file_url"
+    },
+    {
+      "name": "credential query is rejected",
+      "edits": [
+        {
+          "path": "detail.singoList.urlRfilesArr.0",
+          "value": "fileDown/singo/PHOTO_a.jpg?accessToken=secret"
+        }
+      ],
+      "error": "native_invalid_file_url"
+    },
+    {
+      "name": "response ID mismatch requires portal",
+      "edits": [
+        {
+          "path": "vehicle.C_NO",
+          "value": "OTHER"
+        }
+      ],
+      "error": "native_report_mismatch"
+    },
+    {
+      "name": "concurrent status change requires portal",
+      "edits": [
+        {
+          "path": "vehicle.C_NOW",
+          "value": "10"
+        }
+      ],
+      "error": "native_snapshot_changed"
+    },
+    {
+      "name": "invalid calendar date requires portal",
+      "edits": [
+        {
+          "path": "detail.singoList.cDate",
+          "value": "202602301200"
+        }
+      ],
+      "error": "native_invalid_date"
+    },
+    {
+      "name": "Kakao static map has explicit host and query allowance",
+      "edits": [
+        {
+          "path": "vehicle.STTEMNT_IMAGE_URL",
+          "value": "https://spi.map.kakao.com/map2/map/static?CX=127&CY=37&service=map"
+        }
+      ],
+      "expected": {
+        "result.STTEMNT_IMAGE_URL": "https://spi.map.kakao.com/map2/map/static?CX=127&CY=37&service=map"
+      }
+    },
+    {
+      "name": "original static map URL replaces saved portal snapshot",
+      "edits": [
+        {
+          "path": "vehicle.STTEMNT_IMAGE_URL",
+          "value": "https://spi.map.kakao.com/map2/map/static?CX=127&CY=37&service=map"
+        },
+        {
+          "path": "previous",
+          "value": {
+            "result": {
+              "C_NO": "SYN1",
+              "STTEMNT_IMAGE_URL_ORG": "https://spi.map.kakao.com/map2/map/static?CX=127&CY=37&service=map",
+              "STTEMNT_IMAGE_URL": "https://www.safetyreport.go.kr/fileDown/singo/old-map"
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result.STTEMNT_IMAGE_URL": "https://spi.map.kakao.com/map2/map/static?CX=127&CY=37&service=map",
+        "result.STTEMNT_IMAGE_URL_ORG": "https://spi.map.kakao.com/map2/map/static?CX=127&CY=37&service=map"
+      }
+    },
+    {
+      "name": "day-only supplement time requires portal",
+      "edits": [
+        {
+          "path": "detail.singoList.cNow",
+          "value": "10"
+        },
+        {
+          "path": "vehicle.C_NOW",
+          "value": "10"
+        },
+        {
+          "path": "detail.splmntList",
+          "value": [
+            {
+              "splmntDmndNo": 2,
+              "splmntRqstr": "합성 요청자",
+              "splmntRqstrTelno": "synthetic-staff-contact",
+              "splmntDmndDt": "202610231015",
+              "splmntCmptnDt": "202610241210",
+              "splmntFnshDt": null
+            }
+          ]
+        },
+        {
+          "path": "supplement",
+          "value": {
+            "C_NO": "SYN1",
+            "SPLMNT_DMND_NO": 2,
+            "SPLMNT_CMPTN_YN": "Y",
+            "SPLMNT_DMND_CONTENTS": "합성 요청",
+            "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+            "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+            "SPLMNT_RN_ADRES": "합성 수정 위치",
+            "SPLMNT_C_A_ADD2": "합성 수정 위치",
+            "SPLMNT_C_A_W": 37.6,
+            "SPLMNT_C_A_E": 127.2,
+            "SPLMNT_DEVEL_DATE": "20261023",
+            "SPLMNT_DEVEL_TIME": "1015",
+            "SPLMNT_C_FILES": "supplement.jpg",
+            "SPLMNT_C_R_FILES": "supplement.jpg"
+          }
+        },
+        {
+          "path": "detail.splmntList.0.splmntDmndDt",
+          "value": "20261023"
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": "Y"
+        }
+      ],
+      "error": "native_invalid_date"
+    },
+    {
+      "name": "legacy DB official code reused only for unchanged completed answer",
+      "edits": [
+        {
+          "path": "detail.singoList.cNow",
+          "value": "10"
+        },
+        {
+          "path": "vehicle.C_NOW",
+          "value": "10"
+        },
+        {
+          "path": "detail.answerList",
+          "value": [
+            {
+              "cNo": "SYN1",
+              "cRelation": "1",
+              "cDate": "20261024",
+              "cManageOrgName": "합성기관",
+              "cManageMan": "합성담당자",
+              "cManagerTypeName": "수용",
+              "cManageContentsSub": "합성 답변<br>다음 줄",
+              "cResultContents": "",
+              "cResultContents2": ""
+            }
+          ]
+        },
+        {
+          "path": "previous",
+          "value": {
+            "stored_record": {
+              "ID": "SYN1",
+              "처리기관코드": "0012345",
+              "처리기관": "합성기관",
+              "담당자": "합성담당자",
+              "답변일": "2026-10-24",
+              "처리내용": "합성 답변\n다음 줄",
+              "처리상태": "수용",
+              "종결여부": "Y"
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result.answers.0.C_MANAGE_ORG": "0012345"
+      }
+    },
+    {
+      "name": "legacy DB changed content cannot reuse code",
+      "edits": [
+        {
+          "path": "detail.singoList.cNow",
+          "value": "10"
+        },
+        {
+          "path": "vehicle.C_NOW",
+          "value": "10"
+        },
+        {
+          "path": "detail.answerList",
+          "value": [
+            {
+              "cNo": "SYN1",
+              "cRelation": "1",
+              "cDate": "20261024",
+              "cManageOrgName": "합성기관",
+              "cManageMan": "합성담당자",
+              "cManagerTypeName": "수용",
+              "cManageContentsSub": "합성 답변<br>다음 줄",
+              "cResultContents": "",
+              "cResultContents2": ""
+            }
+          ]
+        },
+        {
+          "path": "previous",
+          "value": {
+            "stored_record": {
+              "ID": "SYN1",
+              "처리기관코드": "0012345",
+              "처리기관": "합성기관",
+              "담당자": "합성담당자",
+              "답변일": "2026-10-24",
+              "처리내용": "합성 답변\n다음 줄",
+              "처리상태": "수용",
+              "종결여부": "Y"
+            }
+          }
+        },
+        {
+          "path": "previous.stored_record.처리내용",
+          "value": "다른 내용"
+        }
+      ],
+      "error": "native_agency_code_unverified"
+    },
+    {
+      "name": "legacy DB foreign ID cannot reuse code",
+      "edits": [
+        {
+          "path": "detail.singoList.cNow",
+          "value": "10"
+        },
+        {
+          "path": "vehicle.C_NOW",
+          "value": "10"
+        },
+        {
+          "path": "detail.answerList",
+          "value": [
+            {
+              "cNo": "SYN1",
+              "cRelation": "1",
+              "cDate": "20261024",
+              "cManageOrgName": "합성기관",
+              "cManageMan": "합성담당자",
+              "cManagerTypeName": "수용",
+              "cManageContentsSub": "합성 답변<br>다음 줄",
+              "cResultContents": "",
+              "cResultContents2": ""
+            }
+          ]
+        },
+        {
+          "path": "previous",
+          "value": {
+            "stored_record": {
+              "ID": "SYN1",
+              "처리기관코드": "0012345",
+              "처리기관": "합성기관",
+              "담당자": "합성담당자",
+              "답변일": "2026-10-24",
+              "처리내용": "합성 답변\n다음 줄",
+              "처리상태": "수용",
+              "종결여부": "Y"
+            }
+          }
+        },
+        {
+          "path": "previous.stored_record.ID",
+          "value": "OTHER"
+        }
+      ],
+      "error": "native_agency_code_unverified"
+    },
+    {
+      "name": "unverified HTML wrapper falls back without losing literal text",
+      "edits": [
+        {
+          "path": "detail.singoList.cAContents",
+          "value": "<p>합성 본문</p>"
+        }
+      ],
+      "error": "native_text_format_unverified"
+    },
+    {
+      "name": "ambiguous entity encoding requires portal source",
+      "edits": [
+        {
+          "path": "detail.singoList.cATitle",
+          "value": "&lt;합성&gt;"
+        }
+      ],
+      "error": "native_text_format_unverified"
+    },
+    {
+      "name": "newest supplement selected by round rather than array order",
+      "edits": [
+        {
+          "path": "detail.singoList.cNow",
+          "value": "10"
+        },
+        {
+          "path": "vehicle.C_NOW",
+          "value": "10"
+        },
+        {
+          "path": "detail.splmntList",
+          "value": [
+            {
+              "splmntDmndNo": 2,
+              "splmntRqstr": "합성 요청자",
+              "splmntRqstrTelno": "synthetic-staff-contact",
+              "splmntDmndDt": "202610231015",
+              "splmntCmptnDt": "202610241210",
+              "splmntFnshDt": null
+            },
+            {
+              "splmntDmndNo": 1,
+              "splmntRqstr": "이전 합성 요청자",
+              "splmntRqstrTelno": "synthetic-staff-contact",
+              "splmntDmndDt": "202610231015",
+              "splmntCmptnDt": "202610241210",
+              "splmntFnshDt": null
+            }
+          ]
+        },
+        {
+          "path": "supplement",
+          "value": {
+            "C_NO": "SYN1",
+            "SPLMNT_DMND_NO": 2,
+            "SPLMNT_CMPTN_YN": "Y",
+            "SPLMNT_DMND_CONTENTS": "합성 요청",
+            "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+            "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+            "SPLMNT_RN_ADRES": "합성 수정 위치",
+            "SPLMNT_C_A_ADD2": "합성 수정 위치",
+            "SPLMNT_C_A_W": 37.6,
+            "SPLMNT_C_A_E": 127.2,
+            "SPLMNT_DEVEL_DATE": "20261023",
+            "SPLMNT_DEVEL_TIME": "1015",
+            "SPLMNT_C_FILES": "supplement.jpg",
+            "SPLMNT_C_R_FILES": "supplement.jpg"
+          }
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": "Y"
+        }
+      ],
+      "expected": {
+        "result.SPLMNT_DMND_NO": 2,
+        "result.SPLMNT_RQSTR": "합성 요청자",
+        "result.SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+        "result.SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+        "result.SPLMNT_DMND_DT": 1792718100000,
+        "result.SPLMNT_CMPTN_DT": 1792811400000
+      }
+    },
+    {
+      "name": "duplicate supplement round requires portal",
+      "edits": [
+        {
+          "path": "detail.singoList.cNow",
+          "value": "10"
+        },
+        {
+          "path": "vehicle.C_NOW",
+          "value": "10"
+        },
+        {
+          "path": "detail.splmntList",
+          "value": [
+            {
+              "splmntDmndNo": 2,
+              "splmntRqstr": "합성 요청자",
+              "splmntRqstrTelno": "synthetic-staff-contact",
+              "splmntDmndDt": "202610231015",
+              "splmntCmptnDt": "202610241210",
+              "splmntFnshDt": null
+            },
+            {
+              "splmntDmndNo": 2,
+              "splmntRqstr": "이전 합성 요청자",
+              "splmntRqstrTelno": "synthetic-staff-contact",
+              "splmntDmndDt": "202610231015",
+              "splmntCmptnDt": "202610241210",
+              "splmntFnshDt": null
+            }
+          ]
+        },
+        {
+          "path": "supplement",
+          "value": {
+            "C_NO": "SYN1",
+            "SPLMNT_DMND_NO": 2,
+            "SPLMNT_CMPTN_YN": "Y",
+            "SPLMNT_DMND_CONTENTS": "합성 요청",
+            "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+            "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+            "SPLMNT_RN_ADRES": "합성 수정 위치",
+            "SPLMNT_C_A_ADD2": "합성 수정 위치",
+            "SPLMNT_C_A_W": 37.6,
+            "SPLMNT_C_A_E": 127.2,
+            "SPLMNT_DEVEL_DATE": "20261023",
+            "SPLMNT_DEVEL_TIME": "1015",
+            "SPLMNT_C_FILES": "supplement.jpg",
+            "SPLMNT_C_R_FILES": "supplement.jpg"
+          }
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": "Y"
+        }
+      ],
+      "error": "native_invalid_supplement_round"
+    },
+    {
+      "name": "unknown file extension keeps the link",
+      "edits": [
+        {
+          "path": "detail.singoList.cFilesArr.0",
+          "value": "PHOTO_a.heic"
+        },
+        {
+          "path": "detail.singoList.urlRfilesArr.0",
+          "value": "fileDown/singo/PHOTO_a.heic"
+        }
+      ],
+      "expected": {
+        "result.ARR_C_FILES.0.ORGINL_FILE_NM": "PHOTO_a.heic",
+        "result.ARR_C_FILES.0.FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/PHOTO_a.heic"
+      }
+    },
+    {
+      "name": "default incomplete flag with zero rounds does not invent supplement history",
+      "edits": [
+        {
+          "path": "detail.singoList.splmntDmndNo",
+          "value": 0
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": "N"
+        }
+      ],
+      "expected": {
+        "result.C_NO": "SYN1"
+      }
+    },
+    {
+      "name": "answered incomplete supplement C_NOW 10 parser DB parity",
+      "edits": [
+        {
+          "path": "detail.singoList.cNow",
+          "value": "10"
+        },
+        {
+          "path": "vehicle.C_NOW",
+          "value": "10"
+        },
+        {
+          "path": "detail.splmntList",
+          "value": [
+            {
+              "splmntDmndNo": 2,
+              "splmntRqstr": "합성 요청자",
+              "splmntRqstrTelno": "synthetic-staff-contact",
+              "splmntDmndDt": "202610231015",
+              "splmntCmptnDt": null,
+              "splmntFnshDt": null
+            }
+          ]
+        },
+        {
+          "path": "supplement",
+          "value": {
+            "C_NO": "SYN1",
+            "SPLMNT_DMND_NO": 2,
+            "SPLMNT_CMPTN_YN": "N",
+            "SPLMNT_DMND_CONTENTS": "합성 요청",
+            "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+            "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+            "SPLMNT_RN_ADRES": "합성 수정 위치",
+            "SPLMNT_C_A_ADD2": "합성 수정 위치",
+            "SPLMNT_C_A_W": 37.6,
+            "SPLMNT_C_A_E": 127.2,
+            "SPLMNT_DEVEL_DATE": "20261023",
+            "SPLMNT_DEVEL_TIME": "1015",
+            "SPLMNT_C_FILES": "supplement.jpg",
+            "SPLMNT_C_R_FILES": "supplement.jpg"
+          }
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": "N"
+        },
+        {
+          "path": "detail.answerList",
+          "value": [
+            {
+              "cNo": "SYN1",
+              "cRelation": "1",
+              "cDate": "20261024",
+              "cManageOrgName": "합성기관",
+              "cManageMan": "합성담당자",
+              "cManagerTypeName": "수용",
+              "cManageContentsSub": "합성 답변<br>다음 줄",
+              "cResultContents": "",
+              "cResultContents2": "",
+              "cManageOrg": "0012345"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "result.C_NOW": "10",
+        "result.SPLMNT_FNSH_YN": null
+      },
+      "portal_result": {
+        "C_NO": "SYN1",
+        "C_NOW": "10",
+        "C_A_W": 37.5,
+        "C_A_E": 127.1,
+        "VHRNO": "SYNTHETIC-CAR",
+        "RN_ADRES": "합성 위치",
+        "C_A_ADD2": "합성 위치",
+        "STTEMNT_IMAGE_URL": "https://m.safetyreport.go.kr/fileDown/singo/MAPIMG.png",
+        "C_ID": "reporter-secret",
+        "C_BIRTH": "birth-secret",
+        "C_A_TITLE": "(테스트) 합성 신고",
+        "C_A_CONTENTS": "합성 첫 줄\n합성 둘째 줄",
+        "C_DATE": "2026-10-24 12:30",
+        "STTEMNT_NO": "SPP-SYNTHETIC",
+        "STSFDG_SCORE": "0",
+        "SSNPC_CD": "TV",
+        "SSNPC_TYPE": "01",
+        "STTEMNT_IMAGE_URL_ORG": "fileDown/singo/MAPIMG.png",
+        "ARR_C_FILES": [
+          {
+            "FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/PHOTO_a.jpg",
+            "ORGINL_FILE_NM": "PHOTO_a.jpg"
+          },
+          {
+            "FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/CLIP_b.mp4",
+            "ORGINL_FILE_NM": "CLIP_b.mp4"
+          }
+        ],
+        "answers": [
+          {
+            "C_NO": "SYN1",
+            "C_RELATION": "1",
+            "C_MANAGE_ORG_NAME": "합성기관",
+            "C_MANAGE_MAN": "합성담당자",
+            "C_MANAGER_TYPE_NM": "수용",
+            "C_MANAGE_CONTENTS": "합성 답변\n다음 줄",
+            "C_RESULT_CONTENTS": "",
+            "C_RESULT_CONTENTS2": "",
+            "C_MANAGE_ORG": "0012345",
+            "C_DATE": "2026-10-24"
+          }
+        ],
+        "SPLMNT_DMND_NO": 2,
+        "SPLMNT_CMPTN_YN": "N",
+        "SPLMNT_DMND_CONTENTS": "합성 요청",
+        "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+        "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+        "SPLMNT_RN_ADRES": "합성 수정 위치",
+        "SPLMNT_C_A_ADD2": "합성 수정 위치",
+        "SPLMNT_C_A_W": 37.6,
+        "SPLMNT_C_A_E": 127.2,
+        "SPLMNT_DEVEL_DATE": "20261023",
+        "SPLMNT_DEVEL_TIME": "1015",
+        "SPLMNT_C_FILES": "supplement.jpg",
+        "SPLMNT_C_R_FILES": "supplement.jpg",
+        "SPLMNT_RQSTR": "합성 요청자",
+        "SPLMNT_RQSTR_TELNO": "synthetic-staff-contact",
+        "SPLMNT_FNSH_DT": null,
+        "SPLMNT_DMND_DT": 1792718100000,
+        "SPLMNT_CMPTN_DT": null,
+        "SPLMNT_FNSH_YN": "N"
+      }
+    },
+    {
+      "name": "answered incomplete supplement C_NOW 11 parser DB parity",
+      "edits": [
+        {
+          "path": "detail.singoList.cNow",
+          "value": "11"
+        },
+        {
+          "path": "vehicle.C_NOW",
+          "value": "11"
+        },
+        {
+          "path": "detail.splmntList",
+          "value": [
+            {
+              "splmntDmndNo": 2,
+              "splmntRqstr": "합성 요청자",
+              "splmntRqstrTelno": "synthetic-staff-contact",
+              "splmntDmndDt": "202610231015",
+              "splmntCmptnDt": null,
+              "splmntFnshDt": null
+            }
+          ]
+        },
+        {
+          "path": "supplement",
+          "value": {
+            "C_NO": "SYN1",
+            "SPLMNT_DMND_NO": 2,
+            "SPLMNT_CMPTN_YN": "N",
+            "SPLMNT_DMND_CONTENTS": "합성 요청",
+            "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+            "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+            "SPLMNT_RN_ADRES": "합성 수정 위치",
+            "SPLMNT_C_A_ADD2": "합성 수정 위치",
+            "SPLMNT_C_A_W": 37.6,
+            "SPLMNT_C_A_E": 127.2,
+            "SPLMNT_DEVEL_DATE": "20261023",
+            "SPLMNT_DEVEL_TIME": "1015",
+            "SPLMNT_C_FILES": "supplement.jpg",
+            "SPLMNT_C_R_FILES": "supplement.jpg"
+          }
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": "N"
+        },
+        {
+          "path": "detail.answerList",
+          "value": [
+            {
+              "cNo": "SYN1",
+              "cRelation": "1",
+              "cDate": "20261024",
+              "cManageOrgName": "합성기관",
+              "cManageMan": "합성담당자",
+              "cManagerTypeName": "수용",
+              "cManageContentsSub": "합성 답변<br>다음 줄",
+              "cResultContents": "",
+              "cResultContents2": "",
+              "cManageOrg": "0012345"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "result.C_NOW": "11",
+        "result.SPLMNT_FNSH_YN": null
+      },
+      "portal_result": {
+        "C_NO": "SYN1",
+        "C_NOW": "11",
+        "C_A_W": 37.5,
+        "C_A_E": 127.1,
+        "VHRNO": "SYNTHETIC-CAR",
+        "RN_ADRES": "합성 위치",
+        "C_A_ADD2": "합성 위치",
+        "STTEMNT_IMAGE_URL": "https://m.safetyreport.go.kr/fileDown/singo/MAPIMG.png",
+        "C_ID": "reporter-secret",
+        "C_BIRTH": "birth-secret",
+        "C_A_TITLE": "(테스트) 합성 신고",
+        "C_A_CONTENTS": "합성 첫 줄\n합성 둘째 줄",
+        "C_DATE": "2026-10-24 12:30",
+        "STTEMNT_NO": "SPP-SYNTHETIC",
+        "STSFDG_SCORE": "0",
+        "SSNPC_CD": "TV",
+        "SSNPC_TYPE": "01",
+        "STTEMNT_IMAGE_URL_ORG": "fileDown/singo/MAPIMG.png",
+        "ARR_C_FILES": [
+          {
+            "FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/PHOTO_a.jpg",
+            "ORGINL_FILE_NM": "PHOTO_a.jpg"
+          },
+          {
+            "FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/CLIP_b.mp4",
+            "ORGINL_FILE_NM": "CLIP_b.mp4"
+          }
+        ],
+        "answers": [
+          {
+            "C_NO": "SYN1",
+            "C_RELATION": "1",
+            "C_MANAGE_ORG_NAME": "합성기관",
+            "C_MANAGE_MAN": "합성담당자",
+            "C_MANAGER_TYPE_NM": "수용",
+            "C_MANAGE_CONTENTS": "합성 답변\n다음 줄",
+            "C_RESULT_CONTENTS": "",
+            "C_RESULT_CONTENTS2": "",
+            "C_MANAGE_ORG": "0012345",
+            "C_DATE": "2026-10-24"
+          }
+        ],
+        "SPLMNT_DMND_NO": 2,
+        "SPLMNT_CMPTN_YN": "N",
+        "SPLMNT_DMND_CONTENTS": "합성 요청",
+        "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+        "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+        "SPLMNT_RN_ADRES": "합성 수정 위치",
+        "SPLMNT_C_A_ADD2": "합성 수정 위치",
+        "SPLMNT_C_A_W": 37.6,
+        "SPLMNT_C_A_E": 127.2,
+        "SPLMNT_DEVEL_DATE": "20261023",
+        "SPLMNT_DEVEL_TIME": "1015",
+        "SPLMNT_C_FILES": "supplement.jpg",
+        "SPLMNT_C_R_FILES": "supplement.jpg",
+        "SPLMNT_RQSTR": "합성 요청자",
+        "SPLMNT_RQSTR_TELNO": "synthetic-staff-contact",
+        "SPLMNT_FNSH_DT": null,
+        "SPLMNT_DMND_DT": 1792718100000,
+        "SPLMNT_CMPTN_DT": null,
+        "SPLMNT_FNSH_YN": "N"
+      }
+    },
+    {
+      "name": "answered incomplete supplement C_NOW 12 parser DB parity",
+      "edits": [
+        {
+          "path": "detail.singoList.cNow",
+          "value": "12"
+        },
+        {
+          "path": "vehicle.C_NOW",
+          "value": "12"
+        },
+        {
+          "path": "detail.splmntList",
+          "value": [
+            {
+              "splmntDmndNo": 2,
+              "splmntRqstr": "합성 요청자",
+              "splmntRqstrTelno": "synthetic-staff-contact",
+              "splmntDmndDt": "202610231015",
+              "splmntCmptnDt": null,
+              "splmntFnshDt": null
+            }
+          ]
+        },
+        {
+          "path": "supplement",
+          "value": {
+            "C_NO": "SYN1",
+            "SPLMNT_DMND_NO": 2,
+            "SPLMNT_CMPTN_YN": "N",
+            "SPLMNT_DMND_CONTENTS": "합성 요청",
+            "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+            "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+            "SPLMNT_RN_ADRES": "합성 수정 위치",
+            "SPLMNT_C_A_ADD2": "합성 수정 위치",
+            "SPLMNT_C_A_W": 37.6,
+            "SPLMNT_C_A_E": 127.2,
+            "SPLMNT_DEVEL_DATE": "20261023",
+            "SPLMNT_DEVEL_TIME": "1015",
+            "SPLMNT_C_FILES": "supplement.jpg",
+            "SPLMNT_C_R_FILES": "supplement.jpg"
+          }
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": "N"
+        },
+        {
+          "path": "detail.answerList",
+          "value": [
+            {
+              "cNo": "SYN1",
+              "cRelation": "1",
+              "cDate": "20261024",
+              "cManageOrgName": "합성기관",
+              "cManageMan": "합성담당자",
+              "cManagerTypeName": "수용",
+              "cManageContentsSub": "합성 답변<br>다음 줄",
+              "cResultContents": "",
+              "cResultContents2": "",
+              "cManageOrg": "0012345"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "result.C_NOW": "12",
+        "result.SPLMNT_FNSH_YN": null
+      },
+      "portal_result": {
+        "C_NO": "SYN1",
+        "C_NOW": "12",
+        "C_A_W": 37.5,
+        "C_A_E": 127.1,
+        "VHRNO": "SYNTHETIC-CAR",
+        "RN_ADRES": "합성 위치",
+        "C_A_ADD2": "합성 위치",
+        "STTEMNT_IMAGE_URL": "https://m.safetyreport.go.kr/fileDown/singo/MAPIMG.png",
+        "C_ID": "reporter-secret",
+        "C_BIRTH": "birth-secret",
+        "C_A_TITLE": "(테스트) 합성 신고",
+        "C_A_CONTENTS": "합성 첫 줄\n합성 둘째 줄",
+        "C_DATE": "2026-10-24 12:30",
+        "STTEMNT_NO": "SPP-SYNTHETIC",
+        "STSFDG_SCORE": "0",
+        "SSNPC_CD": "TV",
+        "SSNPC_TYPE": "01",
+        "STTEMNT_IMAGE_URL_ORG": "fileDown/singo/MAPIMG.png",
+        "ARR_C_FILES": [
+          {
+            "FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/PHOTO_a.jpg",
+            "ORGINL_FILE_NM": "PHOTO_a.jpg"
+          },
+          {
+            "FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/CLIP_b.mp4",
+            "ORGINL_FILE_NM": "CLIP_b.mp4"
+          }
+        ],
+        "answers": [
+          {
+            "C_NO": "SYN1",
+            "C_RELATION": "1",
+            "C_MANAGE_ORG_NAME": "합성기관",
+            "C_MANAGE_MAN": "합성담당자",
+            "C_MANAGER_TYPE_NM": "수용",
+            "C_MANAGE_CONTENTS": "합성 답변\n다음 줄",
+            "C_RESULT_CONTENTS": "",
+            "C_RESULT_CONTENTS2": "",
+            "C_MANAGE_ORG": "0012345",
+            "C_DATE": "2026-10-24"
+          }
+        ],
+        "SPLMNT_DMND_NO": 2,
+        "SPLMNT_CMPTN_YN": "N",
+        "SPLMNT_DMND_CONTENTS": "합성 요청",
+        "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+        "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+        "SPLMNT_RN_ADRES": "합성 수정 위치",
+        "SPLMNT_C_A_ADD2": "합성 수정 위치",
+        "SPLMNT_C_A_W": 37.6,
+        "SPLMNT_C_A_E": 127.2,
+        "SPLMNT_DEVEL_DATE": "20261023",
+        "SPLMNT_DEVEL_TIME": "1015",
+        "SPLMNT_C_FILES": "supplement.jpg",
+        "SPLMNT_C_R_FILES": "supplement.jpg",
+        "SPLMNT_RQSTR": "합성 요청자",
+        "SPLMNT_RQSTR_TELNO": "synthetic-staff-contact",
+        "SPLMNT_FNSH_DT": null,
+        "SPLMNT_DMND_DT": 1792718100000,
+        "SPLMNT_CMPTN_DT": null,
+        "SPLMNT_FNSH_YN": "N"
+      }
+    },
+    {
+      "name": "answered incomplete supplement C_NOW 13 parser DB parity",
+      "edits": [
+        {
+          "path": "detail.singoList.cNow",
+          "value": "13"
+        },
+        {
+          "path": "vehicle.C_NOW",
+          "value": "13"
+        },
+        {
+          "path": "detail.splmntList",
+          "value": [
+            {
+              "splmntDmndNo": 2,
+              "splmntRqstr": "합성 요청자",
+              "splmntRqstrTelno": "synthetic-staff-contact",
+              "splmntDmndDt": "202610231015",
+              "splmntCmptnDt": null,
+              "splmntFnshDt": null
+            }
+          ]
+        },
+        {
+          "path": "supplement",
+          "value": {
+            "C_NO": "SYN1",
+            "SPLMNT_DMND_NO": 2,
+            "SPLMNT_CMPTN_YN": "N",
+            "SPLMNT_DMND_CONTENTS": "합성 요청",
+            "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+            "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+            "SPLMNT_RN_ADRES": "합성 수정 위치",
+            "SPLMNT_C_A_ADD2": "합성 수정 위치",
+            "SPLMNT_C_A_W": 37.6,
+            "SPLMNT_C_A_E": 127.2,
+            "SPLMNT_DEVEL_DATE": "20261023",
+            "SPLMNT_DEVEL_TIME": "1015",
+            "SPLMNT_C_FILES": "supplement.jpg",
+            "SPLMNT_C_R_FILES": "supplement.jpg"
+          }
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": "N"
+        },
+        {
+          "path": "detail.answerList",
+          "value": [
+            {
+              "cNo": "SYN1",
+              "cRelation": "1",
+              "cDate": "20261024",
+              "cManageOrgName": "합성기관",
+              "cManageMan": "합성담당자",
+              "cManagerTypeName": "수용",
+              "cManageContentsSub": "합성 답변<br>다음 줄",
+              "cResultContents": "",
+              "cResultContents2": "",
+              "cManageOrg": "0012345"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "result.C_NOW": "13",
+        "result.SPLMNT_FNSH_YN": null
+      },
+      "portal_result": {
+        "C_NO": "SYN1",
+        "C_NOW": "13",
+        "C_A_W": 37.5,
+        "C_A_E": 127.1,
+        "VHRNO": "SYNTHETIC-CAR",
+        "RN_ADRES": "합성 위치",
+        "C_A_ADD2": "합성 위치",
+        "STTEMNT_IMAGE_URL": "https://m.safetyreport.go.kr/fileDown/singo/MAPIMG.png",
+        "C_ID": "reporter-secret",
+        "C_BIRTH": "birth-secret",
+        "C_A_TITLE": "(테스트) 합성 신고",
+        "C_A_CONTENTS": "합성 첫 줄\n합성 둘째 줄",
+        "C_DATE": "2026-10-24 12:30",
+        "STTEMNT_NO": "SPP-SYNTHETIC",
+        "STSFDG_SCORE": "0",
+        "SSNPC_CD": "TV",
+        "SSNPC_TYPE": "01",
+        "STTEMNT_IMAGE_URL_ORG": "fileDown/singo/MAPIMG.png",
+        "ARR_C_FILES": [
+          {
+            "FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/PHOTO_a.jpg",
+            "ORGINL_FILE_NM": "PHOTO_a.jpg"
+          },
+          {
+            "FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/CLIP_b.mp4",
+            "ORGINL_FILE_NM": "CLIP_b.mp4"
+          }
+        ],
+        "answers": [
+          {
+            "C_NO": "SYN1",
+            "C_RELATION": "1",
+            "C_MANAGE_ORG_NAME": "합성기관",
+            "C_MANAGE_MAN": "합성담당자",
+            "C_MANAGER_TYPE_NM": "수용",
+            "C_MANAGE_CONTENTS": "합성 답변\n다음 줄",
+            "C_RESULT_CONTENTS": "",
+            "C_RESULT_CONTENTS2": "",
+            "C_MANAGE_ORG": "0012345",
+            "C_DATE": "2026-10-24"
+          }
+        ],
+        "SPLMNT_DMND_NO": 2,
+        "SPLMNT_CMPTN_YN": "N",
+        "SPLMNT_DMND_CONTENTS": "합성 요청",
+        "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+        "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+        "SPLMNT_RN_ADRES": "합성 수정 위치",
+        "SPLMNT_C_A_ADD2": "합성 수정 위치",
+        "SPLMNT_C_A_W": 37.6,
+        "SPLMNT_C_A_E": 127.2,
+        "SPLMNT_DEVEL_DATE": "20261023",
+        "SPLMNT_DEVEL_TIME": "1015",
+        "SPLMNT_C_FILES": "supplement.jpg",
+        "SPLMNT_C_R_FILES": "supplement.jpg",
+        "SPLMNT_RQSTR": "합성 요청자",
+        "SPLMNT_RQSTR_TELNO": "synthetic-staff-contact",
+        "SPLMNT_FNSH_DT": null,
+        "SPLMNT_DMND_DT": 1792718100000,
+        "SPLMNT_CMPTN_DT": null,
+        "SPLMNT_FNSH_YN": "N"
+      }
+    },
+    {
+      "name": "answered incomplete supplement C_NOW 14 parser DB parity",
+      "edits": [
+        {
+          "path": "detail.singoList.cNow",
+          "value": "14"
+        },
+        {
+          "path": "vehicle.C_NOW",
+          "value": "14"
+        },
+        {
+          "path": "detail.splmntList",
+          "value": [
+            {
+              "splmntDmndNo": 2,
+              "splmntRqstr": "합성 요청자",
+              "splmntRqstrTelno": "synthetic-staff-contact",
+              "splmntDmndDt": "202610231015",
+              "splmntCmptnDt": null,
+              "splmntFnshDt": null
+            }
+          ]
+        },
+        {
+          "path": "supplement",
+          "value": {
+            "C_NO": "SYN1",
+            "SPLMNT_DMND_NO": 2,
+            "SPLMNT_CMPTN_YN": "N",
+            "SPLMNT_DMND_CONTENTS": "합성 요청",
+            "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+            "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+            "SPLMNT_RN_ADRES": "합성 수정 위치",
+            "SPLMNT_C_A_ADD2": "합성 수정 위치",
+            "SPLMNT_C_A_W": 37.6,
+            "SPLMNT_C_A_E": 127.2,
+            "SPLMNT_DEVEL_DATE": "20261023",
+            "SPLMNT_DEVEL_TIME": "1015",
+            "SPLMNT_C_FILES": "supplement.jpg",
+            "SPLMNT_C_R_FILES": "supplement.jpg"
+          }
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": "N"
+        },
+        {
+          "path": "detail.answerList",
+          "value": [
+            {
+              "cNo": "SYN1",
+              "cRelation": "1",
+              "cDate": "20261024",
+              "cManageOrgName": "합성기관",
+              "cManageMan": "합성담당자",
+              "cManagerTypeName": "수용",
+              "cManageContentsSub": "합성 답변<br>다음 줄",
+              "cResultContents": "",
+              "cResultContents2": "",
+              "cManageOrg": "0012345"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "result.C_NOW": "14",
+        "result.SPLMNT_FNSH_YN": null
+      },
+      "portal_result": {
+        "C_NO": "SYN1",
+        "C_NOW": "14",
+        "C_A_W": 37.5,
+        "C_A_E": 127.1,
+        "VHRNO": "SYNTHETIC-CAR",
+        "RN_ADRES": "합성 위치",
+        "C_A_ADD2": "합성 위치",
+        "STTEMNT_IMAGE_URL": "https://m.safetyreport.go.kr/fileDown/singo/MAPIMG.png",
+        "C_ID": "reporter-secret",
+        "C_BIRTH": "birth-secret",
+        "C_A_TITLE": "(테스트) 합성 신고",
+        "C_A_CONTENTS": "합성 첫 줄\n합성 둘째 줄",
+        "C_DATE": "2026-10-24 12:30",
+        "STTEMNT_NO": "SPP-SYNTHETIC",
+        "STSFDG_SCORE": "0",
+        "SSNPC_CD": "TV",
+        "SSNPC_TYPE": "01",
+        "STTEMNT_IMAGE_URL_ORG": "fileDown/singo/MAPIMG.png",
+        "ARR_C_FILES": [
+          {
+            "FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/PHOTO_a.jpg",
+            "ORGINL_FILE_NM": "PHOTO_a.jpg"
+          },
+          {
+            "FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/CLIP_b.mp4",
+            "ORGINL_FILE_NM": "CLIP_b.mp4"
+          }
+        ],
+        "answers": [
+          {
+            "C_NO": "SYN1",
+            "C_RELATION": "1",
+            "C_MANAGE_ORG_NAME": "합성기관",
+            "C_MANAGE_MAN": "합성담당자",
+            "C_MANAGER_TYPE_NM": "수용",
+            "C_MANAGE_CONTENTS": "합성 답변\n다음 줄",
+            "C_RESULT_CONTENTS": "",
+            "C_RESULT_CONTENTS2": "",
+            "C_MANAGE_ORG": "0012345",
+            "C_DATE": "2026-10-24"
+          }
+        ],
+        "SPLMNT_DMND_NO": 2,
+        "SPLMNT_CMPTN_YN": "N",
+        "SPLMNT_DMND_CONTENTS": "합성 요청",
+        "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+        "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+        "SPLMNT_RN_ADRES": "합성 수정 위치",
+        "SPLMNT_C_A_ADD2": "합성 수정 위치",
+        "SPLMNT_C_A_W": 37.6,
+        "SPLMNT_C_A_E": 127.2,
+        "SPLMNT_DEVEL_DATE": "20261023",
+        "SPLMNT_DEVEL_TIME": "1015",
+        "SPLMNT_C_FILES": "supplement.jpg",
+        "SPLMNT_C_R_FILES": "supplement.jpg",
+        "SPLMNT_RQSTR": "합성 요청자",
+        "SPLMNT_RQSTR_TELNO": "synthetic-staff-contact",
+        "SPLMNT_FNSH_DT": null,
+        "SPLMNT_DMND_DT": 1792718100000,
+        "SPLMNT_CMPTN_DT": null,
+        "SPLMNT_FNSH_YN": "N"
+      }
+    },
+    {
+      "name": "answered incomplete supplement C_NOW 15 parser DB parity",
+      "edits": [
+        {
+          "path": "detail.singoList.cNow",
+          "value": "15"
+        },
+        {
+          "path": "vehicle.C_NOW",
+          "value": "15"
+        },
+        {
+          "path": "detail.splmntList",
+          "value": [
+            {
+              "splmntDmndNo": 2,
+              "splmntRqstr": "합성 요청자",
+              "splmntRqstrTelno": "synthetic-staff-contact",
+              "splmntDmndDt": "202610231015",
+              "splmntCmptnDt": null,
+              "splmntFnshDt": null
+            }
+          ]
+        },
+        {
+          "path": "supplement",
+          "value": {
+            "C_NO": "SYN1",
+            "SPLMNT_DMND_NO": 2,
+            "SPLMNT_CMPTN_YN": "N",
+            "SPLMNT_DMND_CONTENTS": "합성 요청",
+            "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+            "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+            "SPLMNT_RN_ADRES": "합성 수정 위치",
+            "SPLMNT_C_A_ADD2": "합성 수정 위치",
+            "SPLMNT_C_A_W": 37.6,
+            "SPLMNT_C_A_E": 127.2,
+            "SPLMNT_DEVEL_DATE": "20261023",
+            "SPLMNT_DEVEL_TIME": "1015",
+            "SPLMNT_C_FILES": "supplement.jpg",
+            "SPLMNT_C_R_FILES": "supplement.jpg"
+          }
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": "N"
+        },
+        {
+          "path": "detail.answerList",
+          "value": [
+            {
+              "cNo": "SYN1",
+              "cRelation": "1",
+              "cDate": "20261024",
+              "cManageOrgName": "합성기관",
+              "cManageMan": "합성담당자",
+              "cManagerTypeName": "수용",
+              "cManageContentsSub": "합성 답변<br>다음 줄",
+              "cResultContents": "",
+              "cResultContents2": "",
+              "cManageOrg": "0012345"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "result.C_NOW": "15",
+        "result.SPLMNT_FNSH_YN": null
+      },
+      "portal_result": {
+        "C_NO": "SYN1",
+        "C_NOW": "15",
+        "C_A_W": 37.5,
+        "C_A_E": 127.1,
+        "VHRNO": "SYNTHETIC-CAR",
+        "RN_ADRES": "합성 위치",
+        "C_A_ADD2": "합성 위치",
+        "STTEMNT_IMAGE_URL": "https://m.safetyreport.go.kr/fileDown/singo/MAPIMG.png",
+        "C_ID": "reporter-secret",
+        "C_BIRTH": "birth-secret",
+        "C_A_TITLE": "(테스트) 합성 신고",
+        "C_A_CONTENTS": "합성 첫 줄\n합성 둘째 줄",
+        "C_DATE": "2026-10-24 12:30",
+        "STTEMNT_NO": "SPP-SYNTHETIC",
+        "STSFDG_SCORE": "0",
+        "SSNPC_CD": "TV",
+        "SSNPC_TYPE": "01",
+        "STTEMNT_IMAGE_URL_ORG": "fileDown/singo/MAPIMG.png",
+        "ARR_C_FILES": [
+          {
+            "FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/PHOTO_a.jpg",
+            "ORGINL_FILE_NM": "PHOTO_a.jpg"
+          },
+          {
+            "FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/CLIP_b.mp4",
+            "ORGINL_FILE_NM": "CLIP_b.mp4"
+          }
+        ],
+        "answers": [
+          {
+            "C_NO": "SYN1",
+            "C_RELATION": "1",
+            "C_MANAGE_ORG_NAME": "합성기관",
+            "C_MANAGE_MAN": "합성담당자",
+            "C_MANAGER_TYPE_NM": "수용",
+            "C_MANAGE_CONTENTS": "합성 답변\n다음 줄",
+            "C_RESULT_CONTENTS": "",
+            "C_RESULT_CONTENTS2": "",
+            "C_MANAGE_ORG": "0012345",
+            "C_DATE": "2026-10-24"
+          }
+        ],
+        "SPLMNT_DMND_NO": 2,
+        "SPLMNT_CMPTN_YN": "N",
+        "SPLMNT_DMND_CONTENTS": "합성 요청",
+        "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+        "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+        "SPLMNT_RN_ADRES": "합성 수정 위치",
+        "SPLMNT_C_A_ADD2": "합성 수정 위치",
+        "SPLMNT_C_A_W": 37.6,
+        "SPLMNT_C_A_E": 127.2,
+        "SPLMNT_DEVEL_DATE": "20261023",
+        "SPLMNT_DEVEL_TIME": "1015",
+        "SPLMNT_C_FILES": "supplement.jpg",
+        "SPLMNT_C_R_FILES": "supplement.jpg",
+        "SPLMNT_RQSTR": "합성 요청자",
+        "SPLMNT_RQSTR_TELNO": "synthetic-staff-contact",
+        "SPLMNT_FNSH_DT": null,
+        "SPLMNT_DMND_DT": 1792718100000,
+        "SPLMNT_CMPTN_DT": null,
+        "SPLMNT_FNSH_YN": "N"
+      }
+    },
+    {
+      "name": "answered incomplete supplement C_NOW 16 parser DB parity",
+      "edits": [
+        {
+          "path": "detail.singoList.cNow",
+          "value": "16"
+        },
+        {
+          "path": "vehicle.C_NOW",
+          "value": "16"
+        },
+        {
+          "path": "detail.splmntList",
+          "value": [
+            {
+              "splmntDmndNo": 2,
+              "splmntRqstr": "합성 요청자",
+              "splmntRqstrTelno": "synthetic-staff-contact",
+              "splmntDmndDt": "202610231015",
+              "splmntCmptnDt": null,
+              "splmntFnshDt": null
+            }
+          ]
+        },
+        {
+          "path": "supplement",
+          "value": {
+            "C_NO": "SYN1",
+            "SPLMNT_DMND_NO": 2,
+            "SPLMNT_CMPTN_YN": "N",
+            "SPLMNT_DMND_CONTENTS": "합성 요청",
+            "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+            "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+            "SPLMNT_RN_ADRES": "합성 수정 위치",
+            "SPLMNT_C_A_ADD2": "합성 수정 위치",
+            "SPLMNT_C_A_W": 37.6,
+            "SPLMNT_C_A_E": 127.2,
+            "SPLMNT_DEVEL_DATE": "20261023",
+            "SPLMNT_DEVEL_TIME": "1015",
+            "SPLMNT_C_FILES": "supplement.jpg",
+            "SPLMNT_C_R_FILES": "supplement.jpg"
+          }
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": "N"
+        },
+        {
+          "path": "detail.answerList",
+          "value": [
+            {
+              "cNo": "SYN1",
+              "cRelation": "1",
+              "cDate": "20261024",
+              "cManageOrgName": "합성기관",
+              "cManageMan": "합성담당자",
+              "cManagerTypeName": "수용",
+              "cManageContentsSub": "합성 답변<br>다음 줄",
+              "cResultContents": "",
+              "cResultContents2": "",
+              "cManageOrg": "0012345"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "result.C_NOW": "16",
+        "result.SPLMNT_FNSH_YN": null
+      },
+      "portal_result": {
+        "C_NO": "SYN1",
+        "C_NOW": "16",
+        "C_A_W": 37.5,
+        "C_A_E": 127.1,
+        "VHRNO": "SYNTHETIC-CAR",
+        "RN_ADRES": "합성 위치",
+        "C_A_ADD2": "합성 위치",
+        "STTEMNT_IMAGE_URL": "https://m.safetyreport.go.kr/fileDown/singo/MAPIMG.png",
+        "C_ID": "reporter-secret",
+        "C_BIRTH": "birth-secret",
+        "C_A_TITLE": "(테스트) 합성 신고",
+        "C_A_CONTENTS": "합성 첫 줄\n합성 둘째 줄",
+        "C_DATE": "2026-10-24 12:30",
+        "STTEMNT_NO": "SPP-SYNTHETIC",
+        "STSFDG_SCORE": "0",
+        "SSNPC_CD": "TV",
+        "SSNPC_TYPE": "01",
+        "STTEMNT_IMAGE_URL_ORG": "fileDown/singo/MAPIMG.png",
+        "ARR_C_FILES": [
+          {
+            "FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/PHOTO_a.jpg",
+            "ORGINL_FILE_NM": "PHOTO_a.jpg"
+          },
+          {
+            "FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/CLIP_b.mp4",
+            "ORGINL_FILE_NM": "CLIP_b.mp4"
+          }
+        ],
+        "answers": [
+          {
+            "C_NO": "SYN1",
+            "C_RELATION": "1",
+            "C_MANAGE_ORG_NAME": "합성기관",
+            "C_MANAGE_MAN": "합성담당자",
+            "C_MANAGER_TYPE_NM": "수용",
+            "C_MANAGE_CONTENTS": "합성 답변\n다음 줄",
+            "C_RESULT_CONTENTS": "",
+            "C_RESULT_CONTENTS2": "",
+            "C_MANAGE_ORG": "0012345",
+            "C_DATE": "2026-10-24"
+          }
+        ],
+        "SPLMNT_DMND_NO": 2,
+        "SPLMNT_CMPTN_YN": "N",
+        "SPLMNT_DMND_CONTENTS": "합성 요청",
+        "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+        "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+        "SPLMNT_RN_ADRES": "합성 수정 위치",
+        "SPLMNT_C_A_ADD2": "합성 수정 위치",
+        "SPLMNT_C_A_W": 37.6,
+        "SPLMNT_C_A_E": 127.2,
+        "SPLMNT_DEVEL_DATE": "20261023",
+        "SPLMNT_DEVEL_TIME": "1015",
+        "SPLMNT_C_FILES": "supplement.jpg",
+        "SPLMNT_C_R_FILES": "supplement.jpg",
+        "SPLMNT_RQSTR": "합성 요청자",
+        "SPLMNT_RQSTR_TELNO": "synthetic-staff-contact",
+        "SPLMNT_FNSH_DT": null,
+        "SPLMNT_DMND_DT": 1792718100000,
+        "SPLMNT_CMPTN_DT": null,
+        "SPLMNT_FNSH_YN": "N"
+      }
+    },
+    {
+      "name": "answered incomplete supplement C_NOW 17 parser DB parity",
+      "edits": [
+        {
+          "path": "detail.singoList.cNow",
+          "value": "17"
+        },
+        {
+          "path": "vehicle.C_NOW",
+          "value": "17"
+        },
+        {
+          "path": "detail.splmntList",
+          "value": [
+            {
+              "splmntDmndNo": 2,
+              "splmntRqstr": "합성 요청자",
+              "splmntRqstrTelno": "synthetic-staff-contact",
+              "splmntDmndDt": "202610231015",
+              "splmntCmptnDt": null,
+              "splmntFnshDt": null
+            }
+          ]
+        },
+        {
+          "path": "supplement",
+          "value": {
+            "C_NO": "SYN1",
+            "SPLMNT_DMND_NO": 2,
+            "SPLMNT_CMPTN_YN": "N",
+            "SPLMNT_DMND_CONTENTS": "합성 요청",
+            "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+            "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+            "SPLMNT_RN_ADRES": "합성 수정 위치",
+            "SPLMNT_C_A_ADD2": "합성 수정 위치",
+            "SPLMNT_C_A_W": 37.6,
+            "SPLMNT_C_A_E": 127.2,
+            "SPLMNT_DEVEL_DATE": "20261023",
+            "SPLMNT_DEVEL_TIME": "1015",
+            "SPLMNT_C_FILES": "supplement.jpg",
+            "SPLMNT_C_R_FILES": "supplement.jpg"
+          }
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": "N"
+        },
+        {
+          "path": "detail.answerList",
+          "value": [
+            {
+              "cNo": "SYN1",
+              "cRelation": "1",
+              "cDate": "20261024",
+              "cManageOrgName": "합성기관",
+              "cManageMan": "합성담당자",
+              "cManagerTypeName": "수용",
+              "cManageContentsSub": "합성 답변<br>다음 줄",
+              "cResultContents": "",
+              "cResultContents2": "",
+              "cManageOrg": "0012345"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "result.C_NOW": "17",
+        "result.SPLMNT_FNSH_YN": null
+      },
+      "portal_result": {
+        "C_NO": "SYN1",
+        "C_NOW": "17",
+        "C_A_W": 37.5,
+        "C_A_E": 127.1,
+        "VHRNO": "SYNTHETIC-CAR",
+        "RN_ADRES": "합성 위치",
+        "C_A_ADD2": "합성 위치",
+        "STTEMNT_IMAGE_URL": "https://m.safetyreport.go.kr/fileDown/singo/MAPIMG.png",
+        "C_ID": "reporter-secret",
+        "C_BIRTH": "birth-secret",
+        "C_A_TITLE": "(테스트) 합성 신고",
+        "C_A_CONTENTS": "합성 첫 줄\n합성 둘째 줄",
+        "C_DATE": "2026-10-24 12:30",
+        "STTEMNT_NO": "SPP-SYNTHETIC",
+        "STSFDG_SCORE": "0",
+        "SSNPC_CD": "TV",
+        "SSNPC_TYPE": "01",
+        "STTEMNT_IMAGE_URL_ORG": "fileDown/singo/MAPIMG.png",
+        "ARR_C_FILES": [
+          {
+            "FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/PHOTO_a.jpg",
+            "ORGINL_FILE_NM": "PHOTO_a.jpg"
+          },
+          {
+            "FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/CLIP_b.mp4",
+            "ORGINL_FILE_NM": "CLIP_b.mp4"
+          }
+        ],
+        "answers": [
+          {
+            "C_NO": "SYN1",
+            "C_RELATION": "1",
+            "C_MANAGE_ORG_NAME": "합성기관",
+            "C_MANAGE_MAN": "합성담당자",
+            "C_MANAGER_TYPE_NM": "수용",
+            "C_MANAGE_CONTENTS": "합성 답변\n다음 줄",
+            "C_RESULT_CONTENTS": "",
+            "C_RESULT_CONTENTS2": "",
+            "C_MANAGE_ORG": "0012345",
+            "C_DATE": "2026-10-24"
+          }
+        ],
+        "SPLMNT_DMND_NO": 2,
+        "SPLMNT_CMPTN_YN": "N",
+        "SPLMNT_DMND_CONTENTS": "합성 요청",
+        "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+        "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+        "SPLMNT_RN_ADRES": "합성 수정 위치",
+        "SPLMNT_C_A_ADD2": "합성 수정 위치",
+        "SPLMNT_C_A_W": 37.6,
+        "SPLMNT_C_A_E": 127.2,
+        "SPLMNT_DEVEL_DATE": "20261023",
+        "SPLMNT_DEVEL_TIME": "1015",
+        "SPLMNT_C_FILES": "supplement.jpg",
+        "SPLMNT_C_R_FILES": "supplement.jpg",
+        "SPLMNT_RQSTR": "합성 요청자",
+        "SPLMNT_RQSTR_TELNO": "synthetic-staff-contact",
+        "SPLMNT_FNSH_DT": null,
+        "SPLMNT_DMND_DT": 1792718100000,
+        "SPLMNT_CMPTN_DT": null,
+        "SPLMNT_FNSH_YN": "N"
+      }
+    },
+    {
+      "name": "answered incomplete supplement C_NOW 18 parser DB parity",
+      "edits": [
+        {
+          "path": "detail.singoList.cNow",
+          "value": "18"
+        },
+        {
+          "path": "vehicle.C_NOW",
+          "value": "18"
+        },
+        {
+          "path": "detail.splmntList",
+          "value": [
+            {
+              "splmntDmndNo": 2,
+              "splmntRqstr": "합성 요청자",
+              "splmntRqstrTelno": "synthetic-staff-contact",
+              "splmntDmndDt": "202610231015",
+              "splmntCmptnDt": null,
+              "splmntFnshDt": null
+            }
+          ]
+        },
+        {
+          "path": "supplement",
+          "value": {
+            "C_NO": "SYN1",
+            "SPLMNT_DMND_NO": 2,
+            "SPLMNT_CMPTN_YN": "N",
+            "SPLMNT_DMND_CONTENTS": "합성 요청",
+            "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+            "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+            "SPLMNT_RN_ADRES": "합성 수정 위치",
+            "SPLMNT_C_A_ADD2": "합성 수정 위치",
+            "SPLMNT_C_A_W": 37.6,
+            "SPLMNT_C_A_E": 127.2,
+            "SPLMNT_DEVEL_DATE": "20261023",
+            "SPLMNT_DEVEL_TIME": "1015",
+            "SPLMNT_C_FILES": "supplement.jpg",
+            "SPLMNT_C_R_FILES": "supplement.jpg"
+          }
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": "N"
+        },
+        {
+          "path": "detail.answerList",
+          "value": [
+            {
+              "cNo": "SYN1",
+              "cRelation": "1",
+              "cDate": "20261024",
+              "cManageOrgName": "합성기관",
+              "cManageMan": "합성담당자",
+              "cManagerTypeName": "수용",
+              "cManageContentsSub": "합성 답변<br>다음 줄",
+              "cResultContents": "",
+              "cResultContents2": "",
+              "cManageOrg": "0012345"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "result.C_NOW": "18",
+        "result.SPLMNT_FNSH_YN": null
+      },
+      "portal_result": {
+        "C_NO": "SYN1",
+        "C_NOW": "18",
+        "C_A_W": 37.5,
+        "C_A_E": 127.1,
+        "VHRNO": "SYNTHETIC-CAR",
+        "RN_ADRES": "합성 위치",
+        "C_A_ADD2": "합성 위치",
+        "STTEMNT_IMAGE_URL": "https://m.safetyreport.go.kr/fileDown/singo/MAPIMG.png",
+        "C_ID": "reporter-secret",
+        "C_BIRTH": "birth-secret",
+        "C_A_TITLE": "(테스트) 합성 신고",
+        "C_A_CONTENTS": "합성 첫 줄\n합성 둘째 줄",
+        "C_DATE": "2026-10-24 12:30",
+        "STTEMNT_NO": "SPP-SYNTHETIC",
+        "STSFDG_SCORE": "0",
+        "SSNPC_CD": "TV",
+        "SSNPC_TYPE": "01",
+        "STTEMNT_IMAGE_URL_ORG": "fileDown/singo/MAPIMG.png",
+        "ARR_C_FILES": [
+          {
+            "FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/PHOTO_a.jpg",
+            "ORGINL_FILE_NM": "PHOTO_a.jpg"
+          },
+          {
+            "FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/CLIP_b.mp4",
+            "ORGINL_FILE_NM": "CLIP_b.mp4"
+          }
+        ],
+        "answers": [
+          {
+            "C_NO": "SYN1",
+            "C_RELATION": "1",
+            "C_MANAGE_ORG_NAME": "합성기관",
+            "C_MANAGE_MAN": "합성담당자",
+            "C_MANAGER_TYPE_NM": "수용",
+            "C_MANAGE_CONTENTS": "합성 답변\n다음 줄",
+            "C_RESULT_CONTENTS": "",
+            "C_RESULT_CONTENTS2": "",
+            "C_MANAGE_ORG": "0012345",
+            "C_DATE": "2026-10-24"
+          }
+        ],
+        "SPLMNT_DMND_NO": 2,
+        "SPLMNT_CMPTN_YN": "N",
+        "SPLMNT_DMND_CONTENTS": "합성 요청",
+        "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+        "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+        "SPLMNT_RN_ADRES": "합성 수정 위치",
+        "SPLMNT_C_A_ADD2": "합성 수정 위치",
+        "SPLMNT_C_A_W": 37.6,
+        "SPLMNT_C_A_E": 127.2,
+        "SPLMNT_DEVEL_DATE": "20261023",
+        "SPLMNT_DEVEL_TIME": "1015",
+        "SPLMNT_C_FILES": "supplement.jpg",
+        "SPLMNT_C_R_FILES": "supplement.jpg",
+        "SPLMNT_RQSTR": "합성 요청자",
+        "SPLMNT_RQSTR_TELNO": "synthetic-staff-contact",
+        "SPLMNT_FNSH_DT": null,
+        "SPLMNT_DMND_DT": 1792718100000,
+        "SPLMNT_CMPTN_DT": null,
+        "SPLMNT_FNSH_YN": "N"
+      }
+    },
+    {
+      "name": "answered incomplete supplement C_NOW 19 parser DB parity",
+      "edits": [
+        {
+          "path": "detail.singoList.cNow",
+          "value": "19"
+        },
+        {
+          "path": "vehicle.C_NOW",
+          "value": "19"
+        },
+        {
+          "path": "detail.splmntList",
+          "value": [
+            {
+              "splmntDmndNo": 2,
+              "splmntRqstr": "합성 요청자",
+              "splmntRqstrTelno": "synthetic-staff-contact",
+              "splmntDmndDt": "202610231015",
+              "splmntCmptnDt": null,
+              "splmntFnshDt": null
+            }
+          ]
+        },
+        {
+          "path": "supplement",
+          "value": {
+            "C_NO": "SYN1",
+            "SPLMNT_DMND_NO": 2,
+            "SPLMNT_CMPTN_YN": "N",
+            "SPLMNT_DMND_CONTENTS": "합성 요청",
+            "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+            "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+            "SPLMNT_RN_ADRES": "합성 수정 위치",
+            "SPLMNT_C_A_ADD2": "합성 수정 위치",
+            "SPLMNT_C_A_W": 37.6,
+            "SPLMNT_C_A_E": 127.2,
+            "SPLMNT_DEVEL_DATE": "20261023",
+            "SPLMNT_DEVEL_TIME": "1015",
+            "SPLMNT_C_FILES": "supplement.jpg",
+            "SPLMNT_C_R_FILES": "supplement.jpg"
+          }
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": "N"
+        },
+        {
+          "path": "detail.answerList",
+          "value": [
+            {
+              "cNo": "SYN1",
+              "cRelation": "1",
+              "cDate": "20261024",
+              "cManageOrgName": "합성기관",
+              "cManageMan": "합성담당자",
+              "cManagerTypeName": "수용",
+              "cManageContentsSub": "합성 답변<br>다음 줄",
+              "cResultContents": "",
+              "cResultContents2": "",
+              "cManageOrg": "0012345"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "result.C_NOW": "19",
+        "result.SPLMNT_FNSH_YN": null
+      },
+      "portal_result": {
+        "C_NO": "SYN1",
+        "C_NOW": "19",
+        "C_A_W": 37.5,
+        "C_A_E": 127.1,
+        "VHRNO": "SYNTHETIC-CAR",
+        "RN_ADRES": "합성 위치",
+        "C_A_ADD2": "합성 위치",
+        "STTEMNT_IMAGE_URL": "https://m.safetyreport.go.kr/fileDown/singo/MAPIMG.png",
+        "C_ID": "reporter-secret",
+        "C_BIRTH": "birth-secret",
+        "C_A_TITLE": "(테스트) 합성 신고",
+        "C_A_CONTENTS": "합성 첫 줄\n합성 둘째 줄",
+        "C_DATE": "2026-10-24 12:30",
+        "STTEMNT_NO": "SPP-SYNTHETIC",
+        "STSFDG_SCORE": "0",
+        "SSNPC_CD": "TV",
+        "SSNPC_TYPE": "01",
+        "STTEMNT_IMAGE_URL_ORG": "fileDown/singo/MAPIMG.png",
+        "ARR_C_FILES": [
+          {
+            "FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/PHOTO_a.jpg",
+            "ORGINL_FILE_NM": "PHOTO_a.jpg"
+          },
+          {
+            "FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/CLIP_b.mp4",
+            "ORGINL_FILE_NM": "CLIP_b.mp4"
+          }
+        ],
+        "answers": [
+          {
+            "C_NO": "SYN1",
+            "C_RELATION": "1",
+            "C_MANAGE_ORG_NAME": "합성기관",
+            "C_MANAGE_MAN": "합성담당자",
+            "C_MANAGER_TYPE_NM": "수용",
+            "C_MANAGE_CONTENTS": "합성 답변\n다음 줄",
+            "C_RESULT_CONTENTS": "",
+            "C_RESULT_CONTENTS2": "",
+            "C_MANAGE_ORG": "0012345",
+            "C_DATE": "2026-10-24"
+          }
+        ],
+        "SPLMNT_DMND_NO": 2,
+        "SPLMNT_CMPTN_YN": "N",
+        "SPLMNT_DMND_CONTENTS": "합성 요청",
+        "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+        "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+        "SPLMNT_RN_ADRES": "합성 수정 위치",
+        "SPLMNT_C_A_ADD2": "합성 수정 위치",
+        "SPLMNT_C_A_W": 37.6,
+        "SPLMNT_C_A_E": 127.2,
+        "SPLMNT_DEVEL_DATE": "20261023",
+        "SPLMNT_DEVEL_TIME": "1015",
+        "SPLMNT_C_FILES": "supplement.jpg",
+        "SPLMNT_C_R_FILES": "supplement.jpg",
+        "SPLMNT_RQSTR": "합성 요청자",
+        "SPLMNT_RQSTR_TELNO": "synthetic-staff-contact",
+        "SPLMNT_FNSH_DT": null,
+        "SPLMNT_DMND_DT": 1792718100000,
+        "SPLMNT_CMPTN_DT": null,
+        "SPLMNT_FNSH_YN": "N"
+      }
+    },
+    {
+      "name": "transferred incomplete supplement parser DB parity",
+      "edits": [
+        {
+          "path": "detail.singoList.cNow",
+          "value": "30"
+        },
+        {
+          "path": "vehicle.C_NOW",
+          "value": "30"
+        },
+        {
+          "path": "detail.splmntList",
+          "value": [
+            {
+              "splmntDmndNo": 2,
+              "splmntRqstr": "합성 요청자",
+              "splmntRqstrTelno": "synthetic-staff-contact",
+              "splmntDmndDt": "202610231015",
+              "splmntCmptnDt": null,
+              "splmntFnshDt": null
+            }
+          ]
+        },
+        {
+          "path": "supplement",
+          "value": {
+            "C_NO": "SYN1",
+            "SPLMNT_DMND_NO": 2,
+            "SPLMNT_CMPTN_YN": "N",
+            "SPLMNT_DMND_CONTENTS": "합성 요청",
+            "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+            "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+            "SPLMNT_RN_ADRES": "합성 수정 위치",
+            "SPLMNT_C_A_ADD2": "합성 수정 위치",
+            "SPLMNT_C_A_W": 37.6,
+            "SPLMNT_C_A_E": 127.2,
+            "SPLMNT_DEVEL_DATE": "20261023",
+            "SPLMNT_DEVEL_TIME": "1015",
+            "SPLMNT_C_FILES": "supplement.jpg",
+            "SPLMNT_C_R_FILES": "supplement.jpg"
+          }
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": "N"
+        }
+      ],
+      "expected": {
+        "result.C_NOW": "30",
+        "result.SPLMNT_FNSH_YN": null
+      },
+      "portal_result": {
+        "C_NO": "SYN1",
+        "C_NOW": "30",
+        "C_A_W": 37.5,
+        "C_A_E": 127.1,
+        "VHRNO": "SYNTHETIC-CAR",
+        "RN_ADRES": "합성 위치",
+        "C_A_ADD2": "합성 위치",
+        "STTEMNT_IMAGE_URL": "https://m.safetyreport.go.kr/fileDown/singo/MAPIMG.png",
+        "C_ID": "reporter-secret",
+        "C_BIRTH": "birth-secret",
+        "C_A_TITLE": "(테스트) 합성 신고",
+        "C_A_CONTENTS": "합성 첫 줄\n합성 둘째 줄",
+        "C_DATE": "2026-10-24 12:30",
+        "STTEMNT_NO": "SPP-SYNTHETIC",
+        "STSFDG_SCORE": "0",
+        "SSNPC_CD": "TV",
+        "SSNPC_TYPE": "01",
+        "STTEMNT_IMAGE_URL_ORG": "fileDown/singo/MAPIMG.png",
+        "ARR_C_FILES": [
+          {
+            "FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/PHOTO_a.jpg",
+            "ORGINL_FILE_NM": "PHOTO_a.jpg"
+          },
+          {
+            "FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/CLIP_b.mp4",
+            "ORGINL_FILE_NM": "CLIP_b.mp4"
+          }
+        ],
+        "answers": [],
+        "SPLMNT_DMND_NO": 2,
+        "SPLMNT_CMPTN_YN": "N",
+        "SPLMNT_DMND_CONTENTS": "합성 요청",
+        "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+        "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+        "SPLMNT_RN_ADRES": "합성 수정 위치",
+        "SPLMNT_C_A_ADD2": "합성 수정 위치",
+        "SPLMNT_C_A_W": 37.6,
+        "SPLMNT_C_A_E": 127.2,
+        "SPLMNT_DEVEL_DATE": "20261023",
+        "SPLMNT_DEVEL_TIME": "1015",
+        "SPLMNT_C_FILES": "supplement.jpg",
+        "SPLMNT_C_R_FILES": "supplement.jpg",
+        "SPLMNT_RQSTR": "합성 요청자",
+        "SPLMNT_RQSTR_TELNO": "synthetic-staff-contact",
+        "SPLMNT_FNSH_DT": null,
+        "SPLMNT_DMND_DT": 1792718100000,
+        "SPLMNT_CMPTN_DT": null,
+        "SPLMNT_FNSH_YN": "N"
+      }
+    },
+    {
+      "name": "withdrawn incomplete supplement parser DB parity",
+      "edits": [
+        {
+          "path": "detail.singoList.cNow",
+          "value": "20"
+        },
+        {
+          "path": "vehicle.C_NOW",
+          "value": "20"
+        },
+        {
+          "path": "detail.splmntList",
+          "value": [
+            {
+              "splmntDmndNo": 2,
+              "splmntRqstr": "합성 요청자",
+              "splmntRqstrTelno": "synthetic-staff-contact",
+              "splmntDmndDt": "202610231015",
+              "splmntCmptnDt": null,
+              "splmntFnshDt": null
+            }
+          ]
+        },
+        {
+          "path": "supplement",
+          "value": {
+            "C_NO": "SYN1",
+            "SPLMNT_DMND_NO": 2,
+            "SPLMNT_CMPTN_YN": "N",
+            "SPLMNT_DMND_CONTENTS": "합성 요청",
+            "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+            "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+            "SPLMNT_RN_ADRES": "합성 수정 위치",
+            "SPLMNT_C_A_ADD2": "합성 수정 위치",
+            "SPLMNT_C_A_W": 37.6,
+            "SPLMNT_C_A_E": 127.2,
+            "SPLMNT_DEVEL_DATE": "20261023",
+            "SPLMNT_DEVEL_TIME": "1015",
+            "SPLMNT_C_FILES": "supplement.jpg",
+            "SPLMNT_C_R_FILES": "supplement.jpg"
+          }
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": "N"
+        }
+      ],
+      "expected": {
+        "result.C_NOW": "20",
+        "result.SPLMNT_FNSH_YN": null
+      },
+      "portal_result": {
+        "C_NO": "SYN1",
+        "C_NOW": "20",
+        "C_A_W": 37.5,
+        "C_A_E": 127.1,
+        "VHRNO": "SYNTHETIC-CAR",
+        "RN_ADRES": "합성 위치",
+        "C_A_ADD2": "합성 위치",
+        "STTEMNT_IMAGE_URL": "https://m.safetyreport.go.kr/fileDown/singo/MAPIMG.png",
+        "C_ID": "reporter-secret",
+        "C_BIRTH": "birth-secret",
+        "C_A_TITLE": "(테스트) 합성 신고",
+        "C_A_CONTENTS": "합성 첫 줄\n합성 둘째 줄",
+        "C_DATE": "2026-10-24 12:30",
+        "STTEMNT_NO": "SPP-SYNTHETIC",
+        "STSFDG_SCORE": "0",
+        "SSNPC_CD": "TV",
+        "SSNPC_TYPE": "01",
+        "STTEMNT_IMAGE_URL_ORG": "fileDown/singo/MAPIMG.png",
+        "ARR_C_FILES": [
+          {
+            "FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/PHOTO_a.jpg",
+            "ORGINL_FILE_NM": "PHOTO_a.jpg"
+          },
+          {
+            "FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/CLIP_b.mp4",
+            "ORGINL_FILE_NM": "CLIP_b.mp4"
+          }
+        ],
+        "answers": [],
+        "SPLMNT_DMND_NO": 2,
+        "SPLMNT_CMPTN_YN": "N",
+        "SPLMNT_DMND_CONTENTS": "합성 요청",
+        "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+        "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+        "SPLMNT_RN_ADRES": "합성 수정 위치",
+        "SPLMNT_C_A_ADD2": "합성 수정 위치",
+        "SPLMNT_C_A_W": 37.6,
+        "SPLMNT_C_A_E": 127.2,
+        "SPLMNT_DEVEL_DATE": "20261023",
+        "SPLMNT_DEVEL_TIME": "1015",
+        "SPLMNT_C_FILES": "supplement.jpg",
+        "SPLMNT_C_R_FILES": "supplement.jpg",
+        "SPLMNT_RQSTR": "합성 요청자",
+        "SPLMNT_RQSTR_TELNO": "synthetic-staff-contact",
+        "SPLMNT_FNSH_DT": null,
+        "SPLMNT_DMND_DT": 1792718100000,
+        "SPLMNT_CMPTN_DT": null,
+        "SPLMNT_FNSH_YN": "N"
+      }
+    },
+    {
+      "name": "answered ongoing incomplete supplement parser DB parity",
+      "edits": [
+        {
+          "path": "detail.singoList.cNow",
+          "value": "0"
+        },
+        {
+          "path": "vehicle.C_NOW",
+          "value": "0"
+        },
+        {
+          "path": "detail.splmntList",
+          "value": [
+            {
+              "splmntDmndNo": 2,
+              "splmntRqstr": "합성 요청자",
+              "splmntRqstrTelno": "synthetic-staff-contact",
+              "splmntDmndDt": "202610231015",
+              "splmntCmptnDt": null,
+              "splmntFnshDt": null
+            }
+          ]
+        },
+        {
+          "path": "supplement",
+          "value": {
+            "C_NO": "SYN1",
+            "SPLMNT_DMND_NO": 2,
+            "SPLMNT_CMPTN_YN": "N",
+            "SPLMNT_DMND_CONTENTS": "합성 요청",
+            "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+            "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+            "SPLMNT_RN_ADRES": "합성 수정 위치",
+            "SPLMNT_C_A_ADD2": "합성 수정 위치",
+            "SPLMNT_C_A_W": 37.6,
+            "SPLMNT_C_A_E": 127.2,
+            "SPLMNT_DEVEL_DATE": "20261023",
+            "SPLMNT_DEVEL_TIME": "1015",
+            "SPLMNT_C_FILES": "supplement.jpg",
+            "SPLMNT_C_R_FILES": "supplement.jpg"
+          }
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": "N"
+        },
+        {
+          "path": "detail.answerList",
+          "value": [
+            {
+              "cNo": "SYN1",
+              "cRelation": "1",
+              "cDate": "20261024",
+              "cManageOrgName": "합성기관",
+              "cManageMan": "합성담당자",
+              "cManagerTypeName": "수용",
+              "cManageContentsSub": "합성 답변<br>다음 줄",
+              "cResultContents": "",
+              "cResultContents2": "",
+              "cManageOrg": "0012345"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "result.C_NOW": "0",
+        "result.SPLMNT_FNSH_YN": null
+      },
+      "portal_result": {
+        "C_NO": "SYN1",
+        "C_NOW": "0",
+        "C_A_W": 37.5,
+        "C_A_E": 127.1,
+        "VHRNO": "SYNTHETIC-CAR",
+        "RN_ADRES": "합성 위치",
+        "C_A_ADD2": "합성 위치",
+        "STTEMNT_IMAGE_URL": "https://m.safetyreport.go.kr/fileDown/singo/MAPIMG.png",
+        "C_ID": "reporter-secret",
+        "C_BIRTH": "birth-secret",
+        "C_A_TITLE": "(테스트) 합성 신고",
+        "C_A_CONTENTS": "합성 첫 줄\n합성 둘째 줄",
+        "C_DATE": "2026-10-24 12:30",
+        "STTEMNT_NO": "SPP-SYNTHETIC",
+        "STSFDG_SCORE": "0",
+        "SSNPC_CD": "TV",
+        "SSNPC_TYPE": "01",
+        "STTEMNT_IMAGE_URL_ORG": "fileDown/singo/MAPIMG.png",
+        "ARR_C_FILES": [
+          {
+            "FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/PHOTO_a.jpg",
+            "ORGINL_FILE_NM": "PHOTO_a.jpg"
+          },
+          {
+            "FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/CLIP_b.mp4",
+            "ORGINL_FILE_NM": "CLIP_b.mp4"
+          }
+        ],
+        "answers": [
+          {
+            "C_NO": "SYN1",
+            "C_RELATION": "1",
+            "C_MANAGE_ORG_NAME": "합성기관",
+            "C_MANAGE_MAN": "합성담당자",
+            "C_MANAGER_TYPE_NM": "수용",
+            "C_MANAGE_CONTENTS": "합성 답변\n다음 줄",
+            "C_RESULT_CONTENTS": "",
+            "C_RESULT_CONTENTS2": "",
+            "C_MANAGE_ORG": "0012345",
+            "C_DATE": "2026-10-24"
+          }
+        ],
+        "SPLMNT_DMND_NO": 2,
+        "SPLMNT_CMPTN_YN": "N",
+        "SPLMNT_DMND_CONTENTS": "합성 요청",
+        "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+        "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+        "SPLMNT_RN_ADRES": "합성 수정 위치",
+        "SPLMNT_C_A_ADD2": "합성 수정 위치",
+        "SPLMNT_C_A_W": 37.6,
+        "SPLMNT_C_A_E": 127.2,
+        "SPLMNT_DEVEL_DATE": "20261023",
+        "SPLMNT_DEVEL_TIME": "1015",
+        "SPLMNT_C_FILES": "supplement.jpg",
+        "SPLMNT_C_R_FILES": "supplement.jpg",
+        "SPLMNT_RQSTR": "합성 요청자",
+        "SPLMNT_RQSTR_TELNO": "synthetic-staff-contact",
+        "SPLMNT_FNSH_DT": null,
+        "SPLMNT_DMND_DT": 1792718100000,
+        "SPLMNT_CMPTN_DT": null,
+        "SPLMNT_FNSH_YN": "N"
+      }
+    },
+    {
+      "name": "unanswered completed incomplete supplement parser DB parity",
+      "edits": [
+        {
+          "path": "detail.singoList.cNow",
+          "value": "10"
+        },
+        {
+          "path": "vehicle.C_NOW",
+          "value": "10"
+        },
+        {
+          "path": "detail.splmntList",
+          "value": [
+            {
+              "splmntDmndNo": 2,
+              "splmntRqstr": "합성 요청자",
+              "splmntRqstrTelno": "synthetic-staff-contact",
+              "splmntDmndDt": "202610231015",
+              "splmntCmptnDt": null,
+              "splmntFnshDt": null
+            }
+          ]
+        },
+        {
+          "path": "supplement",
+          "value": {
+            "C_NO": "SYN1",
+            "SPLMNT_DMND_NO": 2,
+            "SPLMNT_CMPTN_YN": "N",
+            "SPLMNT_DMND_CONTENTS": "합성 요청",
+            "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+            "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+            "SPLMNT_RN_ADRES": "합성 수정 위치",
+            "SPLMNT_C_A_ADD2": "합성 수정 위치",
+            "SPLMNT_C_A_W": 37.6,
+            "SPLMNT_C_A_E": 127.2,
+            "SPLMNT_DEVEL_DATE": "20261023",
+            "SPLMNT_DEVEL_TIME": "1015",
+            "SPLMNT_C_FILES": "supplement.jpg",
+            "SPLMNT_C_R_FILES": "supplement.jpg"
+          }
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": "N"
+        }
+      ],
+      "expected": {
+        "result.C_NOW": "10",
+        "result.SPLMNT_FNSH_YN": null
+      },
+      "portal_result": {
+        "C_NO": "SYN1",
+        "C_NOW": "10",
+        "C_A_W": 37.5,
+        "C_A_E": 127.1,
+        "VHRNO": "SYNTHETIC-CAR",
+        "RN_ADRES": "합성 위치",
+        "C_A_ADD2": "합성 위치",
+        "STTEMNT_IMAGE_URL": "https://m.safetyreport.go.kr/fileDown/singo/MAPIMG.png",
+        "C_ID": "reporter-secret",
+        "C_BIRTH": "birth-secret",
+        "C_A_TITLE": "(테스트) 합성 신고",
+        "C_A_CONTENTS": "합성 첫 줄\n합성 둘째 줄",
+        "C_DATE": "2026-10-24 12:30",
+        "STTEMNT_NO": "SPP-SYNTHETIC",
+        "STSFDG_SCORE": "0",
+        "SSNPC_CD": "TV",
+        "SSNPC_TYPE": "01",
+        "STTEMNT_IMAGE_URL_ORG": "fileDown/singo/MAPIMG.png",
+        "ARR_C_FILES": [
+          {
+            "FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/PHOTO_a.jpg",
+            "ORGINL_FILE_NM": "PHOTO_a.jpg"
+          },
+          {
+            "FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/CLIP_b.mp4",
+            "ORGINL_FILE_NM": "CLIP_b.mp4"
+          }
+        ],
+        "answers": [],
+        "SPLMNT_DMND_NO": 2,
+        "SPLMNT_CMPTN_YN": "N",
+        "SPLMNT_DMND_CONTENTS": "합성 요청",
+        "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+        "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+        "SPLMNT_RN_ADRES": "합성 수정 위치",
+        "SPLMNT_C_A_ADD2": "합성 수정 위치",
+        "SPLMNT_C_A_W": 37.6,
+        "SPLMNT_C_A_E": 127.2,
+        "SPLMNT_DEVEL_DATE": "20261023",
+        "SPLMNT_DEVEL_TIME": "1015",
+        "SPLMNT_C_FILES": "supplement.jpg",
+        "SPLMNT_C_R_FILES": "supplement.jpg",
+        "SPLMNT_RQSTR": "합성 요청자",
+        "SPLMNT_RQSTR_TELNO": "synthetic-staff-contact",
+        "SPLMNT_FNSH_DT": null,
+        "SPLMNT_DMND_DT": 1792718100000,
+        "SPLMNT_CMPTN_DT": null,
+        "SPLMNT_FNSH_YN": "N"
+      }
+    },
+    {
+      "name": "ongoing unanswered incomplete supplement stays on the app API",
+      "edits": [
+        {
+          "path": "detail.singoList.cNow",
+          "value": "0"
+        },
+        {
+          "path": "vehicle.C_NOW",
+          "value": "0"
+        },
+        {
+          "path": "detail.splmntList",
+          "value": [
+            {
+              "splmntDmndNo": 2,
+              "splmntRqstr": "합성 요청자",
+              "splmntRqstrTelno": "synthetic-staff-contact",
+              "splmntDmndDt": "202610231015",
+              "splmntCmptnDt": null,
+              "splmntFnshDt": null
+            }
+          ]
+        },
+        {
+          "path": "supplement",
+          "value": {
+            "C_NO": "SYN1",
+            "SPLMNT_DMND_NO": 2,
+            "SPLMNT_CMPTN_YN": "N",
+            "SPLMNT_DMND_CONTENTS": "합성 요청",
+            "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+            "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+            "SPLMNT_RN_ADRES": "합성 수정 위치",
+            "SPLMNT_C_A_ADD2": "합성 수정 위치",
+            "SPLMNT_C_A_W": 37.6,
+            "SPLMNT_C_A_E": 127.2,
+            "SPLMNT_DEVEL_DATE": "20261023",
+            "SPLMNT_DEVEL_TIME": "1015",
+            "SPLMNT_C_FILES": "supplement.jpg",
+            "SPLMNT_C_R_FILES": "supplement.jpg"
+          }
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": "N"
+        }
+      ],
+      "expected": {
+        "result.SPLMNT_DMND_NO": 2,
+        "result.SPLMNT_CMPTN_YN": "N",
+        "result.SPLMNT_FNSH_YN": null
+      }
+    },
+    {
+      "name": "mismatched supplement completion flag requires portal",
+      "edits": [
+        {
+          "path": "detail.singoList.cNow",
+          "value": "20"
+        },
+        {
+          "path": "vehicle.C_NOW",
+          "value": "20"
+        },
+        {
+          "path": "detail.splmntList",
+          "value": [
+            {
+              "splmntDmndNo": 2,
+              "splmntRqstr": "합성 요청자",
+              "splmntRqstrTelno": "synthetic-staff-contact",
+              "splmntDmndDt": "202610231015",
+              "splmntCmptnDt": null,
+              "splmntFnshDt": null
+            }
+          ]
+        },
+        {
+          "path": "supplement",
+          "value": {
+            "C_NO": "SYN1",
+            "SPLMNT_DMND_NO": 2,
+            "SPLMNT_CMPTN_YN": "N",
+            "SPLMNT_DMND_CONTENTS": "합성 요청",
+            "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+            "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+            "SPLMNT_RN_ADRES": "합성 수정 위치",
+            "SPLMNT_C_A_ADD2": "합성 수정 위치",
+            "SPLMNT_C_A_W": 37.6,
+            "SPLMNT_C_A_E": 127.2,
+            "SPLMNT_DEVEL_DATE": "20261023",
+            "SPLMNT_DEVEL_TIME": "1015",
+            "SPLMNT_C_FILES": "supplement.jpg",
+            "SPLMNT_C_R_FILES": "supplement.jpg"
+          }
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": "N"
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": "Y"
+        }
+      ],
+      "error": "native_snapshot_changed"
+    },
+    {
+      "name": "missing supplement completion flag requires portal",
+      "edits": [
+        {
+          "path": "detail.singoList.cNow",
+          "value": "20"
+        },
+        {
+          "path": "vehicle.C_NOW",
+          "value": "20"
+        },
+        {
+          "path": "detail.splmntList",
+          "value": [
+            {
+              "splmntDmndNo": 2,
+              "splmntRqstr": "합성 요청자",
+              "splmntRqstrTelno": "synthetic-staff-contact",
+              "splmntDmndDt": "202610231015",
+              "splmntCmptnDt": null,
+              "splmntFnshDt": null
+            }
+          ]
+        },
+        {
+          "path": "supplement",
+          "value": {
+            "C_NO": "SYN1",
+            "SPLMNT_DMND_NO": 2,
+            "SPLMNT_CMPTN_YN": "N",
+            "SPLMNT_DMND_CONTENTS": "합성 요청",
+            "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+            "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+            "SPLMNT_RN_ADRES": "합성 수정 위치",
+            "SPLMNT_C_A_ADD2": "합성 수정 위치",
+            "SPLMNT_C_A_W": 37.6,
+            "SPLMNT_C_A_E": 127.2,
+            "SPLMNT_DEVEL_DATE": "20261023",
+            "SPLMNT_DEVEL_TIME": "1015",
+            "SPLMNT_C_FILES": "supplement.jpg",
+            "SPLMNT_C_R_FILES": "supplement.jpg"
+          }
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": "N"
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": null
+        }
+      ],
+      "error": "native_snapshot_changed"
+    },
+    {
+      "name": "answered supplement with null detail completion flag keeps portal null",
+      "edits": [
+        {
+          "path": "detail.singoList.cNow",
+          "value": "10"
+        },
+        {
+          "path": "vehicle.C_NOW",
+          "value": "10"
+        },
+        {
+          "path": "detail.splmntList",
+          "value": [
+            {
+              "splmntDmndNo": 2,
+              "splmntRqstr": "합성 요청자",
+              "splmntRqstrTelno": "synthetic-staff-contact",
+              "splmntDmndDt": "202610231015",
+              "splmntCmptnDt": "202610241210",
+              "splmntFnshDt": null
+            }
+          ]
+        },
+        {
+          "path": "supplement",
+          "value": {
+            "C_NO": "SYN1",
+            "SPLMNT_DMND_NO": 2,
+            "SPLMNT_CMPTN_YN": null,
+            "SPLMNT_DMND_CONTENTS": "합성 요청",
+            "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+            "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+            "SPLMNT_RN_ADRES": "합성 수정 위치",
+            "SPLMNT_C_A_ADD2": "합성 수정 위치",
+            "SPLMNT_C_A_W": 37.6,
+            "SPLMNT_C_A_E": 127.2,
+            "SPLMNT_DEVEL_DATE": "20261023",
+            "SPLMNT_DEVEL_TIME": "1015",
+            "SPLMNT_C_FILES": "supplement.jpg",
+            "SPLMNT_C_R_FILES": "supplement.jpg"
+          }
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": "Y"
+        }
+      ],
+      "expected": {
+        "result.SPLMNT_DMND_NO": 2,
+        "result.SPLMNT_CMPTN_YN": null,
+        "result.SPLMNT_CMPTN_DT": 1792811400000
+      }
+    },
+    {
+      "name": "ongoing unanswered supplement with null detail completion flag stays on the app API",
+      "edits": [
+        {
+          "path": "detail.singoList.cNow",
+          "value": "0"
+        },
+        {
+          "path": "vehicle.C_NOW",
+          "value": "0"
+        },
+        {
+          "path": "detail.splmntList",
+          "value": [
+            {
+              "splmntDmndNo": 2,
+              "splmntRqstr": "합성 요청자",
+              "splmntRqstrTelno": "synthetic-staff-contact",
+              "splmntDmndDt": "202610231015",
+              "splmntCmptnDt": null,
+              "splmntFnshDt": null
+            }
+          ]
+        },
+        {
+          "path": "supplement",
+          "value": {
+            "C_NO": "SYN1",
+            "SPLMNT_DMND_NO": 2,
+            "SPLMNT_CMPTN_YN": null,
+            "SPLMNT_DMND_CONTENTS": "합성 요청",
+            "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+            "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+            "SPLMNT_RN_ADRES": "합성 수정 위치",
+            "SPLMNT_C_A_ADD2": "합성 수정 위치",
+            "SPLMNT_C_A_W": 37.6,
+            "SPLMNT_C_A_E": 127.2,
+            "SPLMNT_DEVEL_DATE": "20261023",
+            "SPLMNT_DEVEL_TIME": "1015",
+            "SPLMNT_C_FILES": "supplement.jpg",
+            "SPLMNT_C_R_FILES": "supplement.jpg"
+          }
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": "N"
+        }
+      ],
+      "expected": {
+        "result.SPLMNT_DMND_NO": 2,
+        "result.SPLMNT_CMPTN_YN": null,
+        "result.SPLMNT_FNSH_YN": null
+      }
+    },
+    {
+      "name": "withdrawn incomplete supplement ignores display cNowStat",
+      "edits": [
+        {
+          "path": "detail.singoList.cNow",
+          "value": "20"
+        },
+        {
+          "path": "vehicle.C_NOW",
+          "value": "20"
+        },
+        {
+          "path": "detail.splmntList",
+          "value": [
+            {
+              "splmntDmndNo": 2,
+              "splmntRqstr": "합성 요청자",
+              "splmntRqstrTelno": "synthetic-staff-contact",
+              "splmntDmndDt": "202610231015",
+              "splmntCmptnDt": null,
+              "splmntFnshDt": null
+            }
+          ]
+        },
+        {
+          "path": "supplement",
+          "value": {
+            "C_NO": "SYN1",
+            "SPLMNT_DMND_NO": 2,
+            "SPLMNT_CMPTN_YN": "N",
+            "SPLMNT_DMND_CONTENTS": "합성 요청",
+            "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+            "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+            "SPLMNT_RN_ADRES": "합성 수정 위치",
+            "SPLMNT_C_A_ADD2": "합성 수정 위치",
+            "SPLMNT_C_A_W": 37.6,
+            "SPLMNT_C_A_E": 127.2,
+            "SPLMNT_DEVEL_DATE": "20261023",
+            "SPLMNT_DEVEL_TIME": "1015",
+            "SPLMNT_C_FILES": "supplement.jpg",
+            "SPLMNT_C_R_FILES": "supplement.jpg"
+          }
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": "N"
+        },
+        {
+          "path": "detail.singoList.cNowStat",
+          "value": "1"
+        }
+      ],
+      "expected": {
+        "result.C_NOW": "20",
+        "result.SPLMNT_FNSH_YN": null
+      },
+      "portal_result": {
+        "C_NO": "SYN1",
+        "C_NOW": "20",
+        "C_A_W": 37.5,
+        "C_A_E": 127.1,
+        "VHRNO": "SYNTHETIC-CAR",
+        "RN_ADRES": "합성 위치",
+        "C_A_ADD2": "합성 위치",
+        "STTEMNT_IMAGE_URL": "https://m.safetyreport.go.kr/fileDown/singo/MAPIMG.png",
+        "C_ID": "reporter-secret",
+        "C_BIRTH": "birth-secret",
+        "C_A_TITLE": "(테스트) 합성 신고",
+        "C_A_CONTENTS": "합성 첫 줄\n합성 둘째 줄",
+        "C_DATE": "2026-10-24 12:30",
+        "STTEMNT_NO": "SPP-SYNTHETIC",
+        "STSFDG_SCORE": "0",
+        "SSNPC_CD": "TV",
+        "SSNPC_TYPE": "01",
+        "STTEMNT_IMAGE_URL_ORG": "fileDown/singo/MAPIMG.png",
+        "ARR_C_FILES": [
+          {
+            "FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/PHOTO_a.jpg",
+            "ORGINL_FILE_NM": "PHOTO_a.jpg"
+          },
+          {
+            "FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/CLIP_b.mp4",
+            "ORGINL_FILE_NM": "CLIP_b.mp4"
+          }
+        ],
+        "answers": [],
+        "SPLMNT_DMND_NO": 2,
+        "SPLMNT_CMPTN_YN": "N",
+        "SPLMNT_DMND_CONTENTS": "합성 요청",
+        "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+        "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+        "SPLMNT_RN_ADRES": "합성 수정 위치",
+        "SPLMNT_C_A_ADD2": "합성 수정 위치",
+        "SPLMNT_C_A_W": 37.6,
+        "SPLMNT_C_A_E": 127.2,
+        "SPLMNT_DEVEL_DATE": "20261023",
+        "SPLMNT_DEVEL_TIME": "1015",
+        "SPLMNT_C_FILES": "supplement.jpg",
+        "SPLMNT_C_R_FILES": "supplement.jpg",
+        "SPLMNT_RQSTR": "합성 요청자",
+        "SPLMNT_RQSTR_TELNO": "synthetic-staff-contact",
+        "SPLMNT_FNSH_DT": null,
+        "SPLMNT_DMND_DT": 1792718100000,
+        "SPLMNT_CMPTN_DT": null,
+        "SPLMNT_FNSH_YN": "N"
+      }
+    },
+    {
+      "name": "incomplete supplement raw vehicle status mismatch requires portal",
+      "edits": [
+        {
+          "path": "detail.singoList.cNow",
+          "value": "20"
+        },
+        {
+          "path": "vehicle.C_NOW",
+          "value": "20"
+        },
+        {
+          "path": "detail.splmntList",
+          "value": [
+            {
+              "splmntDmndNo": 2,
+              "splmntRqstr": "합성 요청자",
+              "splmntRqstrTelno": "synthetic-staff-contact",
+              "splmntDmndDt": "202610231015",
+              "splmntCmptnDt": null,
+              "splmntFnshDt": null
+            }
+          ]
+        },
+        {
+          "path": "supplement",
+          "value": {
+            "C_NO": "SYN1",
+            "SPLMNT_DMND_NO": 2,
+            "SPLMNT_CMPTN_YN": "N",
+            "SPLMNT_DMND_CONTENTS": "합성 요청",
+            "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+            "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+            "SPLMNT_RN_ADRES": "합성 수정 위치",
+            "SPLMNT_C_A_ADD2": "합성 수정 위치",
+            "SPLMNT_C_A_W": 37.6,
+            "SPLMNT_C_A_E": 127.2,
+            "SPLMNT_DEVEL_DATE": "20261023",
+            "SPLMNT_DEVEL_TIME": "1015",
+            "SPLMNT_C_FILES": "supplement.jpg",
+            "SPLMNT_C_R_FILES": "supplement.jpg"
+          }
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": "N"
+        },
+        {
+          "path": "vehicle.C_NOW",
+          "value": "0"
+        }
+      ],
+      "error": "native_snapshot_changed"
+    },
+    {
+      "name": "decimal zero ongoing incomplete supplement stays on the app API",
+      "edits": [
+        {
+          "path": "detail.singoList.cNow",
+          "value": "0"
+        },
+        {
+          "path": "vehicle.C_NOW",
+          "value": "0"
+        },
+        {
+          "path": "detail.splmntList",
+          "value": [
+            {
+              "splmntDmndNo": 2,
+              "splmntRqstr": "합성 요청자",
+              "splmntRqstrTelno": "synthetic-staff-contact",
+              "splmntDmndDt": "202610231015",
+              "splmntCmptnDt": null,
+              "splmntFnshDt": null
+            }
+          ]
+        },
+        {
+          "path": "supplement",
+          "value": {
+            "C_NO": "SYN1",
+            "SPLMNT_DMND_NO": 2,
+            "SPLMNT_CMPTN_YN": "N",
+            "SPLMNT_DMND_CONTENTS": "합성 요청",
+            "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+            "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+            "SPLMNT_RN_ADRES": "합성 수정 위치",
+            "SPLMNT_C_A_ADD2": "합성 수정 위치",
+            "SPLMNT_C_A_W": 37.6,
+            "SPLMNT_C_A_E": 127.2,
+            "SPLMNT_DEVEL_DATE": "20261023",
+            "SPLMNT_DEVEL_TIME": "1015",
+            "SPLMNT_C_FILES": "supplement.jpg",
+            "SPLMNT_C_R_FILES": "supplement.jpg"
+          }
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": "N"
+        },
+        {
+          "path": "detail.singoList.cNow",
+          "value": "0.0"
+        },
+        {
+          "path": "vehicle.C_NOW",
+          "value": 0.0
+        }
+      ],
+      "expected": {
+        "result.SPLMNT_DMND_NO": 2,
+        "result.SPLMNT_CMPTN_YN": "N",
+        "result.SPLMNT_FNSH_YN": null
+      }
+    },
+    {
+      "name": "Daum http static map URL is accepted",
+      "edits": [
+        {
+          "path": "vehicle.STTEMNT_IMAGE_URL",
+          "value": "http://map2.daum.net/map/imageservice?IW=704&IH=321&MX=0&MY=0&SCALE=2.5&service=open"
+        }
+      ],
+      "expected": {
+        "result.STTEMNT_IMAGE_URL": "http://map2.daum.net/map/imageservice?IW=704&IH=321&MX=0&MY=0&SCALE=2.5&service=open"
+      }
+    },
+    {
+      "name": "foreign map host falls back to portal",
+      "edits": [
+        {
+          "path": "vehicle.STTEMNT_IMAGE_URL",
+          "value": "http://example.com/map/imageservice?x=1"
+        }
+      ],
+      "error": "native_invalid_file_url"
+    }
+  ]
+}

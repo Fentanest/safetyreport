@@ -1,0 +1,175 @@
+// TEMPORARY splash design render (Opus). Writes PNGs to SR_SPLASH_OUT; delete after review.
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/theme/app_theme.dart';
+import 'package:safetyreport/theme/sr_colors.dart';
+
+final _iconImage = MemoryImage(File('assets/branding/app_icon.png').readAsBytesSync());
+
+/// A: 테마형 — 앱 배경색 위에 아이콘·글자. 라이트/다크를 따른다.
+class SplashA extends StatelessWidget {
+  const SplashA({super.key, this.status});
+  final String? status;
+  @override
+  Widget build(BuildContext context) {
+    final sr = context.sr;
+    final cs = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return Scaffold(
+      body: SizedBox.expand(child: DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: RadialGradient(
+            center: const Alignment(0, -0.32),
+            radius: 0.75,
+            colors: [sr.brand.withValues(alpha: dark ? 0.22 : 0.12), Theme.of(context).scaffoldBackgroundColor],
+          ),
+        ),
+        child: SafeArea(
+          child: Column(
+            children: [
+              const Spacer(flex: 5),
+              Container(
+                width: 112,
+                height: 112,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(28),
+                ),
+                child: ClipRRect(borderRadius: BorderRadius.circular(28), child: Image(image: _iconImage)),
+              ),
+              const SizedBox(height: 28),
+              Text.rich(
+                TextSpan(children: [
+                  TextSpan(text: '나만의 ', style: TextStyle(color: sr.textPrimary)),
+                  TextSpan(text: '안전신문고', style: TextStyle(color: cs.primary)),
+                ]),
+                style: const TextStyle(fontSize: 30, fontWeight: FontWeight.w700, letterSpacing: -0.5, height: 1.2),
+              ),
+              const SizedBox(height: 10),
+              Text('내가 접수한 신고의 처리 결과를 한눈에', style: TextStyle(fontSize: 15, color: sr.textSecondary)),
+              const Spacer(flex: 6),
+              SizedBox(
+                width: 132,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(999),
+                  child: LinearProgressIndicator(minHeight: 4, value: 0.62, backgroundColor: sr.border, color: cs.primary),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(status ?? '불러오는 중…', style: TextStyle(fontSize: 13, color: sr.textSecondary)),
+              const SizedBox(height: 36),
+              Text('안전신문고 비공식 앱', style: TextStyle(fontSize: 12, color: sr.textDisabled)),
+              const SizedBox(height: 20),
+            ],
+          ),
+        ),
+      )),
+    );
+  }
+}
+
+/// B: 브랜드형 — 런처 아이콘 배경(#0035B9)에서 이어지는 파란 그라데이션. 테마와 무관.
+class SplashB extends StatelessWidget {
+  const SplashB({super.key});
+  @override
+  Widget build(BuildContext context) {
+    const white = Color(0xFFFFFFFF); // sr-allow (브랜드 화면 고정색)
+    return Scaffold(
+      body: SizedBox.expand(child: DecoratedBox(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0xFF0035B9), Color(0xFF1D4ED8), Color(0xFF0B1E5B)], // sr-allow
+            stops: [0, 0.55, 1],
+          ),
+        ),
+        child: SafeArea(
+          child: Column(
+            children: [
+              const Spacer(flex: 5),
+              Container(
+                width: 112,
+                height: 112,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(28),
+                  border: Border.all(color: white.withValues(alpha: 0.35), width: 1.5),
+                ),
+                child: ClipRRect(borderRadius: BorderRadius.circular(27), child: Image(image: _iconImage)),
+              ),
+              const SizedBox(height: 28),
+              const Text.rich(
+                TextSpan(children: [
+                  TextSpan(text: '나만의 ', style: TextStyle(color: white)),
+                  TextSpan(text: '안전신문고', style: TextStyle(color: Color(0xFFBFDBFE))), // sr-allow
+                ]),
+                style: TextStyle(fontSize: 30, fontWeight: FontWeight.w700, letterSpacing: -0.5, height: 1.2),
+              ),
+              const SizedBox(height: 10),
+              Text('내가 접수한 신고의 처리 결과를 한눈에', style: TextStyle(fontSize: 15, color: white.withValues(alpha: 0.82))),
+              const Spacer(flex: 6),
+              SizedBox(
+                width: 132,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(999),
+                  child: LinearProgressIndicator(minHeight: 4, value: 0.62, backgroundColor: white.withValues(alpha: 0.22), color: white),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text('불러오는 중…', style: TextStyle(fontSize: 13, color: white.withValues(alpha: 0.82))),
+              const SizedBox(height: 36),
+              Text('안전신문고 비공식 앱', style: TextStyle(fontSize: 12, color: white.withValues(alpha: 0.6))),
+              const SizedBox(height: 20),
+            ],
+          ),
+        ),
+      )),
+    );
+  }
+}
+
+Future<void> _fonts() async {
+  final ko = FontLoader('Roboto');
+  for (final w in ['Regular', 'Medium', 'Bold']) {
+    final f = File('/usr/share/fonts/opentype/noto/NotoSansCJK-$w.ttc');
+    ko.addFont(Future.value(ByteData.sublistView(f.readAsBytesSync())));
+  }
+  await ko.load();
+}
+
+void main() {
+  final out = Platform.environment['SR_SPLASH_OUT'];
+  testWidgets('splash design renders', (tester) async {
+    await _fonts();
+    await tester.binding.setSurfaceSize(const Size(412, 915));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final cases = <String, (ThemeData, Widget)>{
+      'A_light': (AppTheme.light(), const SplashA()),
+      'A_dark': (AppTheme.dark(), const SplashA()),
+      'A_dark_dbopt': (AppTheme.dark(), const SplashA(status: 'DB 최적화 중입니다…')),
+      'B_brand': (AppTheme.dark(), const SplashB()),
+    };
+    for (final e in cases.entries) {
+      final key = GlobalKey();
+      await tester.pumpWidget(RepaintBoundary(
+        key: key,
+        child: MaterialApp(debugShowCheckedModeBanner: false, theme: e.value.$1, home: e.value.$2),
+      ));
+      await tester.runAsync(() async {
+        await precacheImage(_iconImage, key.currentContext!);
+      });
+      await tester.pump();
+      final boundary = tester.renderObject<RenderRepaintBoundary>(find.byKey(key));
+      await tester.runAsync(() async {
+        final image = await boundary.toImage(pixelRatio: 2);
+        final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+        await File('$out/${e.key}.png').writeAsBytes(bytes!.buffer.asUint8List());
+        image.dispose();
+      });
+    }
+  }, skip: out == null);
+}

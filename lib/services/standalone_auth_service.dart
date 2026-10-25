@@ -49,6 +49,12 @@ class OfficialSessionRejectedException
   String get code => 'official_session_rejected';
 }
 
+/// 안전신문고가 요청 속도 제한(429 `request_limited`)으로 기다린 뒤에도 계속 거절한다. 몇 분 뒤 다시 시도하면 된다.
+class OfficialRateLimitedException extends AuthTemporarilyUnavailableException {
+  const OfficialRateLimitedException()
+    : super('안전신문고가 요청이 많다며 잠시 막았습니다. 몇 분 뒤 다시 시도해 주세요.');
+}
+
 /// 공식 API 요청이 네트워크 재시도를 모두 실패했다. 1회 전송은 이 타입으로 일시 오류(network)를 판정한다.
 class OfficialNetworkException extends AuthTemporarilyUnavailableException {
   const OfficialNetworkException()
@@ -56,6 +62,20 @@ class OfficialNetworkException extends AuthTemporarilyUnavailableException {
 }
 
 enum ReloginOutcome { success, noCredentials, rejected, transient }
+
+/// Short-lived scope. Never serialize/log: it holds the secure-storage password.
+class OfficialCredentialScope {
+  const OfficialCredentialScope(
+    this.username,
+    this.password,
+    this.epoch,
+    this.generation,
+  );
+  final String username;
+  final String password;
+  final String epoch;
+  final int generation;
+}
 
 class ReloginResult {
   final ReloginOutcome outcome;
@@ -97,6 +117,7 @@ class StandaloneAuthService {
   );
   static Timer? _keepAliveTimer;
   static const sessionStorageKey = 'official_session_v1';
+  static const nativeSessionStorageKey = 'official_app_session_v1';
   static const _sessionEpochKey = 'official_session_epoch';
   @visibleForTesting
   static HttpClient Function()? httpClientFactoryForTest;
@@ -384,6 +405,8 @@ class StandaloneAuthService {
           checkCurrent();
           await _secureStorage.write(key: _securePasswordKey, value: password);
           checkCurrent();
+          await _secureStorage.delete(key: nativeSessionStorageKey);
+          checkCurrent();
         });
         // 사용자가 직접 로그인에 성공하면 이전 실패 기록·경고는 해소된 것이다.
         await _recordResult(
@@ -544,6 +567,120 @@ class StandaloneAuthService {
     return prefs.getString(AppPrefsKeys.standalonePhoneNumber) ?? '';
   }
 
+  static Future<OfficialCredentialScope?> nativeCredentials() async {
+    final generation = _credentialGeneration;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    if (prefs.getString(AppPrefsKeys.appMode) == 'server' ||
+        prefs.getBool(AppPrefsKeys.standaloneDemoMode) == true) {
+      return null;
+    }
+    final username = prefs.getString(AppPrefsKeys.standaloneUsername) ?? '';
+    final epoch = prefs.getString(_sessionEpochKey) ?? '';
+    String? password;
+    try {
+      password =
+          await (passwordReaderOverride?.call() ??
+              _secureStorage.read(key: _securePasswordKey));
+    } catch (_) {
+      return null;
+    }
+    if (username.isEmpty || password == null || password.isEmpty) return null;
+    final scope = OfficialCredentialScope(
+      username,
+      password,
+      epoch,
+      generation,
+    );
+    await checkNativeScope(scope);
+    return scope;
+  }
+
+  static Future<void> checkNativeScope(OfficialCredentialScope scope) async {
+    _checkGeneration(scope.generation);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    if (prefs.getString(AppPrefsKeys.appMode) == 'server' ||
+        prefs.getBool(AppPrefsKeys.standaloneDemoMode) == true ||
+        prefs.getString(AppPrefsKeys.standaloneUsername) != scope.username ||
+        (prefs.getString(_sessionEpochKey) ?? '') != scope.epoch) {
+      throw const AuthTemporarilyUnavailableException(
+        '계정이나 실행 모드가 바뀌어 조회를 중지했습니다.',
+      );
+    }
+    _checkGeneration(scope.generation);
+  }
+
+  static Future<OfficialSession?> readNativeSession(
+    OfficialCredentialScope scope,
+  ) async {
+    final session = OfficialSession.decode(
+      await _secureStorage.read(key: nativeSessionStorageKey),
+      allCookies: true,
+    );
+    await checkNativeScope(scope);
+    return session?.username == scope.username && session?.epoch == scope.epoch
+        ? session
+        : null;
+  }
+
+  static Future<void> saveNativeSession(
+    OfficialCredentialScope scope,
+    OfficialSession session,
+  ) => _writeCredentials(() async {
+    await checkNativeScope(scope);
+    if (session.username != scope.username || session.epoch != scope.epoch) {
+      throw const AuthTemporarilyUnavailableException(
+        '공식 앱 세션의 계정이 일치하지 않습니다.',
+      );
+    }
+    await _secureStorage.write(
+      key: nativeSessionStorageKey,
+      value: session.encode(),
+    );
+    _checkGeneration(scope.generation);
+  });
+
+  static Future<void> updateNativeCookies(
+    OfficialCredentialScope scope,
+    OfficialSession sent,
+    String cookie,
+  ) => _writeCredentials(() async {
+    final current = await readNativeSession(scope);
+    if (current == null ||
+        current.token != sent.token ||
+        current.cookieHeader != sent.cookieHeader) {
+      return;
+    }
+    final merged = OfficialSession.mergeNativeCookies(
+      current.cookies,
+      current.cookieExpiry,
+      OfficialSession.parseSetCookie(cookie),
+    );
+    await _secureStorage.write(
+      key: nativeSessionStorageKey,
+      value: OfficialSession(
+        token: current.token,
+        username: current.username,
+        epoch: current.epoch,
+        expiresAt: current.expiresAt,
+        allCookies: true,
+        cookies: merged.cookies,
+        cookieExpiry: merged.expiry,
+      ).encode(),
+    );
+    _checkGeneration(scope.generation);
+  });
+
+  /// 포털(`www.safetyreport.go.kr`) 사진·첨부 요청에 붙일 포털 세션 쿠키. 없으면 빈 문자열.
+  static Future<String> portalCookieHeader() async {
+    try {
+      return (await storedSession())?.cookieHeader ?? '';
+    } catch (_) {
+      return '';
+    }
+  }
+
   /// 토큰이 유효한지(존재하고, 만료되지 않았는지) 확인
   static Future<bool> isTokenValid() async {
     final session = await storedSession();
@@ -577,6 +714,7 @@ class StandaloneAuthService {
         '${DateTime.now().microsecondsSinceEpoch}:${Random.secure().nextInt(1 << 32)}',
       );
       await _secureStorage.delete(key: sessionStorageKey);
+      await _secureStorage.delete(key: nativeSessionStorageKey);
       await prefs.remove(_tokenKey);
       await prefs.remove(_expiresAtKey);
       await prefs.remove(_tokenUsernameKey);

@@ -12,6 +12,7 @@ import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/community_onboarding_screen.dart';
 import 'package:safetyreport/screens/permission_screen.dart';
 import 'package:safetyreport/screens/setup_screen.dart';
+import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/pending_standalone_credentials.dart';
 import 'package:safetyreport/services/server_connection_service.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
@@ -73,14 +74,6 @@ Widget _app(ReportProvider p, CommunityGate g) => MultiProvider(
   ),
 );
 
-Future<void> _tapMode(WidgetTester tester, String title) async {
-  tester
-      .widget<InkWell>(
-        find.ancestor(of: find.text(title), matching: find.byType(InkWell)),
-      )
-      .onTap!();
-  await tester.pumpAndSettle();
-}
 
 Future<void> _settle(WidgetTester tester) async {
   for (var i = 0; i < 10; i++) {
@@ -129,7 +122,8 @@ void main() {
   Future<void> firstLogin(WidgetTester tester, {String pw = 'pw1'}) async {
     await tester.pumpWidget(_app(provider, gate));
     await tester.pumpAndSettle();
-    await _tapMode(tester, 'Standalone 모드');
+    // 모바일 일원화(2026-10-24): 모드 선택 없이 바로 로그인 화면이다.
+    expect(find.text('Client 모드'), findsNothing);
     await tester.enterText(find.widgetWithText(TextField, '아이디'), 'user');
     await tester.enterText(find.widgetWithText(TextField, '비밀번호'), pw);
     await tester.enterText(
@@ -170,6 +164,29 @@ void main() {
     expect(_text(tester, '비밀번호'), 'pw1');
   });
 
+  testWidgets(
+    'former Client user who chose Later sees the restore hint before Standalone is enabled',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.pcRestoreHintPending: true,
+      });
+      await firstLogin(tester);
+      await passGateAndPermissions(tester);
+      await _settle(tester);
+      expect(find.text('PC 버전 DB 복원'), findsOneWidget);
+      expect(events, ['login:user:pw1'], reason: '안내를 닫기 전에는 Standalone 을 켜지 않는다');
+      await tester.tap(find.widgetWithText(FilledButton, '확인'));
+      await _settle(tester);
+      expect(events.last, 'activate:user:01012345678:demo=false');
+      expect(
+        (await SharedPreferences.getInstance()).getBool(
+          AppPrefsKeys.pcRestoreHintPending,
+        ),
+        isNull,
+      );
+    },
+  );
+
   testWidgets('failure shows the form prefilled with the error', (
     tester,
   ) async {
@@ -206,7 +223,7 @@ void main() {
     ]);
   });
 
-  testWidgets('going back to mode selection drops the carried credentials', (
+  testWidgets('going back to the login screen drops the carried credentials', (
     tester,
   ) async {
     await firstLogin(tester);
@@ -214,15 +231,13 @@ void main() {
     tester
         .widget<IconButton>(
           find.ancestor(
-            of: find.byTooltip('모드 선택으로 돌아가기'),
+            of: find.byTooltip('로그인으로 돌아가기'),
             matching: find.byType(IconButton),
           ),
         )
         .onPressed!();
     await tester.pumpAndSettle();
     expect(find.text('Demo 보기'), findsOneWidget);
-
-    await _tapMode(tester, 'Standalone 모드');
     expect(_text(tester, '아이디'), isEmpty);
     await tester.enterText(find.widgetWithText(TextField, '아이디'), 'other');
     await tester.enterText(find.widgetWithText(TextField, '비밀번호'), 'pw2');
@@ -243,7 +258,8 @@ void main() {
   ) async {
     await tester.pumpWidget(_app(provider, gate));
     await tester.pumpAndSettle();
-    await _tapMode(tester, 'Standalone 모드');
+    // 모바일 일원화(2026-10-24): 모드 선택 없이 바로 로그인 화면이다.
+    expect(find.text('Client 모드'), findsNothing);
     await tester.enterText(find.widgetWithText(TextField, '아이디'), 'user');
     await tester.tap(find.text('로그인'));
     await tester.pumpAndSettle();
@@ -256,7 +272,8 @@ void main() {
   ) async {
     await tester.pumpWidget(_app(provider, gate));
     await tester.pumpAndSettle();
-    await _tapMode(tester, 'Standalone 모드');
+    // 모바일 일원화(2026-10-24): 모드 선택 없이 바로 로그인 화면이다.
+    expect(find.text('Client 모드'), findsNothing);
     await tester.enterText(find.widgetWithText(TextField, '아이디'), 'demo');
     await tester.enterText(find.widgetWithText(TextField, '비밀번호'), 'demo');
     await tester.tap(find.text('로그인'));

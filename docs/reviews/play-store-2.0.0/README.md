@@ -36,8 +36,8 @@ Gradle wrapper 실행 파일은 git archive에 없어서, 태그의 wrapper prop
 재현 명령의 구조:
 
 ```sh
-/home/better0101/development/flutter-3.47.5/bin/flutter pub get
-JAVA_HOME=/home/better0101/development/android-studio/jbr <Gradle-8.14-or-9.3.1>/bin/gradle -p android :app:processReleaseManifest --console=plain
+~/development/flutter-3.47.5/bin/flutter pub get
+JAVA_HOME=~/development/android-studio/jbr <Gradle-8.14-or-9.3.1>/bin/gradle -p android :app:processReleaseManifest --console=plain
 ```
 
 재빌드만으로 과거 공개물을 추정하지 않도록 [GitHub v1.3.5 공개 릴리즈](https://github.com/Fentanest/safetyreport-mobile/releases/tag/v1.3.5)의 `mysafetyreport.apk`도 다운로드하고 `apkanalyzer manifest print`로 추출했다. **공개 APK와 구버전 재병합의 권한·maxSdk·min/targetSdk·queries·컴포넌트 이름 집합이 일치**한다. APK의 FGS 정수값 `0x1 / 0x8 / 0x40000000`은 각각 dataSync/location/specialUse다. Play Console에 실제 등록된 AAB 자체와의 동일성은 미확인이다.

@@ -22,7 +22,7 @@
 
 스크린샷은 모두 합성 계정/자료이며 `adb -s emulator-5580 exec-out screencap -p` 원본이다.
 
-- SDK: `/home/better0101/development/flutter-3.47.5/bin/flutter`.
+- SDK: `~/development/flutter-3.47.5/bin/flutter`.
 - 장치: 이미 실행 중인 `emulator-5580`, `sr_uitest_api35`, Android 15 / API 35, 1080×2400 / 420dpi(약 411dp), font scale 1.0, 기본 라이트 테마. 별도 앱 ID `com.fentanest.mysafetyreport.bindingrc`.
 - 테스트 전용 `integration_test/official_binding_rc_test.dart`에서 실제 `SafetyReportApp`, `CommunityGate`, `SetupScreen`, `SettingsScreen`, Android SQLite를 사용한다. 가짜 카카오 세션/HTTP/공식 로그인과 파일 선택 결과만 주입한다. 백그라운드 작업은 시험 provider에서 시작하지 않으며 외부 HTTP 연결은 차단한다.
 - 테스트 진입점은 `lib/main.dart`에서 import하지 않는다. `integration_test`는 SDK dev_dependency이며 기존 의존성 버전은 바꾸지 않았다. 일반 debug 빌드와 시험 APK를 구분한다.
@@ -32,10 +32,10 @@
 ```bash
 export DASH__SUPPRESS_ANALYTICS=true
 export FLUTTER_SUPPRESS_ANALYTICS=true
-/home/better0101/development/flutter-3.47.5/bin/flutter pub get
-/home/better0101/development/flutter-3.47.5/bin/flutter analyze --no-pub
-/home/better0101/development/flutter-3.47.5/bin/flutter test --no-pub --concurrency=2 --reporter expanded
-/home/better0101/development/flutter-3.47.5/bin/flutter build apk --debug --no-pub
+~/development/flutter-3.47.5/bin/flutter pub get
+~/development/flutter-3.47.5/bin/flutter analyze --no-pub
+~/development/flutter-3.47.5/bin/flutter test --no-pub --concurrency=2 --reporter expanded
+~/development/flutter-3.47.5/bin/flutter build apk --debug --no-pub
 python3 tool/run_official_binding_rc.py
 ```
 
@@ -80,7 +80,7 @@ python3 tool/run_official_binding_rc.py
 6. 로컬 서명 빌드가 필요한 경우 승인된 키 보유 환경에서만 아래를 실행한다. 스크립트가 APK → APK mapping 보존 → AAB → AAB mapping 보존 순서로 처리한다.
 
    ```bash
-   FLUTTER_BIN=/home/better0101/development/flutter-3.47.5/bin/flutter bash ./build_android_release.sh
+   FLUTTER_BIN=~/development/flutter-3.47.5/bin/flutter bash ./build_android_release.sh
    ```
 
    `ALLOW_DEBUG_SIGNED_RELEASE=1` 결과는 배포하지 않는다. 산출물은 `dist/<버전>-<커밋>/` 및 `build/app/outputs/`에 생성된다.

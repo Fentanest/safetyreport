@@ -1,4 +1,4 @@
-Process 2132360: /home/better0101/projects/safetyreport/.venv/bin/python -c
+Process 2132360: ~/projects/safetyreport/.venv/bin/python -c
 import sys
 from services import db_backup
 from core.storage import exchange

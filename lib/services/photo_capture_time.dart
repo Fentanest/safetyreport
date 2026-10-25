@@ -8,6 +8,9 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
+import 'safepeople_api_service.dart';
+import 'standalone_auth_service.dart';
+
 const photoCaptureMaxBytes = 128 * 1024;
 const _timeout = Duration(seconds: 15);
 const _tagDateTime = 0x0132;
@@ -143,12 +146,25 @@ String? parseExifDateTime(Uint8List data) {
 
 /// 사진 앞부분만 받아 촬영 시각을 읽는다. 원본 서버가 Range 를 지원하지 않아 스트리밍하다 끊는다.
 /// 네트워크·HTTP 오류는 예외로 올린다(호출하는 쪽이 다음에 다시 시도).
+///
+/// 쿠키(2026-10-24 사용자 결정): 앱용 주소(`m.safetyreport.go.kr`)는 앱용 세션 쿠키·UA로 앱용 관문(0.5초 간격)을 거치고,
+/// 포털 주소(`www.safetyreport.go.kr`)는 포털 세션 쿠키를 붙인다. 그 밖의 주소에는 쿠키를 보내지 않는다.
 Future<String?> fetchCaptureTime(String url, {http.Client? client}) async {
   final c = client ?? http.Client();
   try {
-    final req = http.Request('GET', Uri.parse(url))
-      ..headers['User-Agent'] = 'Mozilla/5.0';
-    final res = await c.send(req).timeout(_timeout);
+    final uri = Uri.parse(url);
+    final http.StreamedResponse res;
+    if (SafepeopleApiService.isNativeFileUri(uri)) {
+      res = await SafepeopleApiService.openAttachment(uri, c);
+    } else {
+      final req = http.Request('GET', uri)
+        ..headers['User-Agent'] = 'Mozilla/5.0';
+      if (uri.scheme == 'https' && uri.host == 'www.safetyreport.go.kr') {
+        final cookie = await StandaloneAuthService.portalCookieHeader();
+        if (cookie.isNotEmpty) req.headers['Cookie'] = cookie;
+      }
+      res = await c.send(req).timeout(_timeout);
+    }
     if (res.statusCode != 200) {
       throw http.ClientException('HTTP ${res.statusCode}', Uri.parse(url));
     }

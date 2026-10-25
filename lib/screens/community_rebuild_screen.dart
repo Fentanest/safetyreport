@@ -518,7 +518,7 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
                   ? '작업 확인 중...'
                   : rebuild.state == RebuildStates.required ||
                         rebuild.state == RebuildStates.prerequisitesRequired
-                  ? '확인 — 초기화 크롤링 시작'
+                  ? '확인 — 초기화 동기화 시작'
                   : '이어서 진행',
             ),
           ),
@@ -630,7 +630,7 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
                     setState(() => _error = res.message ?? '서버 초기화에 실패했습니다.');
                   }
                 }),
-          child: Text(_busy ? '진행 중...' : '확인 — 초기화 크롤링 시작'),
+          child: Text(_busy ? '진행 중...' : '확인 — 초기화 동기화 시작'),
         ),
       ],
     );
@@ -760,7 +760,7 @@ class StandaloneRebuildGuideScreen extends StatelessWidget {
               FilledButton(
                 key: const Key('rebuildGuideConfirm'),
                 onPressed: busy ? null : onConfirm,
-                child: const Text('확인 — 초기화 크롤링 시작'),
+                child: const Text('확인 — 초기화 동기화 시작'),
               ),
             ],
           ),

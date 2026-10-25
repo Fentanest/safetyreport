@@ -1,4 +1,4 @@
-00:00 +0: loading /home/better0101/projects/safetyreport-mobile/test/services/read_snapshot_test.dart
+00:00 +0: loading ~/projects/safetyreport-mobile/test/services/read_snapshot_test.dart
 00:00 +0: (setUpAll)
 00:00 +0: statistics reads a native snapshot while a same-count sync writer commits; next read invalidates
 00:36 +1: covering watch count preserves overrides and canonical membership

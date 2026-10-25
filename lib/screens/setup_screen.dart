@@ -9,6 +9,7 @@ import '../providers/report_provider.dart';
 import '../models/app_mode.dart';
 import '../services/app_prefs_keys.dart';
 import '../services/local_db_service.dart';
+import '../widgets/app_splash.dart';
 import '../widgets/official_account_reset_dialog.dart';
 import '../services/pending_db_import_action.dart';
 import '../services/pending_standalone_credentials.dart';
@@ -30,7 +31,7 @@ class SetupScreen extends StatefulWidget {
     this.credentials,
   });
 
-  /// 첫 화면(모드 선택, [onModeSelected] 있음)에서는 입력한 Standalone 자격을 여기에 메모리로만 남긴다.
+  /// 첫 화면(로그인, [onModeSelected] 있음)에서는 입력한 Standalone 자격을 여기에 메모리로만 남긴다.
   /// 게이트·권한 뒤 [initialMode] 가 standalone 으로 다시 열릴 때 값이 있으면 같은 로그인 경로를 자동 실행한다.
   final PendingStandaloneCredentials? credentials;
 
@@ -55,10 +56,11 @@ class _SetupScreenState extends State<SetupScreen> {
   void initState() {
     super.initState();
     _errorMessage = widget.initialNotice;
+    // 모바일 일원화(2026-10-24): 모드 선택 화면 없이 바로 안전신문고 로그인으로 시작한다.
+    // Client 서버 설정 단계는 코드만 남기고 진입하지 않는다(initialMode server 를 넘기는 호출부도 없앴다).
     _step = switch (widget.initialMode) {
       AppMode.server => _Step.serverConfig,
-      AppMode.standalone => _Step.standaloneConfig,
-      null => _Step.selectMode,
+      AppMode.standalone || null => _Step.standaloneConfig,
     };
     final carried = widget.credentials;
     if (widget.onModeSelected == null &&
@@ -143,6 +145,32 @@ class _SetupScreenState extends State<SetupScreen> {
   }
 
   Future<void> _enterDemo() async {
+    // PC 버전 DB 가져오기가 남아 있으면 Demo 로 들어가기 전에 묻는다 — Demo 는 그 대기 작업을 버린다(받은 파일은 지우지 않는다).
+    if (await PendingDbImportAction.read() != null) {
+      if (!mounted) return;
+      final proceed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('PC 버전 DB 가져오기 취소'),
+          content: const Text(
+            '받아 둔 PC 버전 DB를 아직 가져오지 않았습니다.\n'
+            'Demo로 들어가면 이 가져오기를 취소합니다. 받은 파일은 지우지 않으므로 '
+            '나중에 설정 > 데이터 관리 > DB 복원으로 가져올 수 있습니다.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('돌아가기'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Demo로 들어가기'),
+            ),
+          ],
+        ),
+      );
+      if (proceed != true || !mounted) return;
+    }
     setState(() {
       _loading = true;
       _errorMessage = null;
@@ -290,6 +318,10 @@ class _SetupScreenState extends State<SetupScreen> {
         }
         return;
       }
+      // 모바일 일원화: 전환 안내에서 '나중에 하기'를 고른 옛 Client 사용자에게, Standalone 을 켜서 동기화·대기열
+      // 처리가 시작되기 **전에** 한 번만 알린다(표시를 먼저 지워 다시 뜨지 않게).
+      await _maybeShowPcRestoreHint(imported.status);
+      if (!mounted) return;
       await provider.setStandaloneConfig(
         username,
         phoneNumber: phoneNumber,
@@ -314,6 +346,33 @@ class _SetupScreenState extends State<SetupScreen> {
         });
       }
     }
+  }
+
+  Future<void> _maybeShowPcRestoreHint(
+    PendingDbImportStatus importStatus,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool(AppPrefsKeys.pcRestoreHintPending) != true) return;
+    await prefs.remove(AppPrefsKeys.pcRestoreHintPending);
+    // 이번 로그인에서 PC DB를 이미 탑재했으면 안내할 필요가 없다.
+    if (importStatus == PendingDbImportStatus.applied || !mounted) return;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('PC 버전 DB 복원'),
+        content: const Text(
+          'PC 버전의 DB를 복원할 예정이면 동기화하기 전에 복원해 주세요.\n'
+          'PC 버전에서 DB를 백업한 뒤 설정 > 데이터 관리 > DB 복원을 이용하면 됩니다.',
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('확인'),
+          ),
+        ],
+      ),
+    );
   }
 
   /// `pending_db_import` 키에 저장된 [PendingDbImportAction] 을 적용한다.
@@ -578,37 +637,49 @@ class _SetupScreenState extends State<SetupScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              IconButton(
-                icon: Icon(Icons.arrow_back),
-                tooltip: '모드 선택으로 돌아가기',
-                // 로그인·DB 가져오기 중에는 떠나지 않는다(SQ-B03).
-                onPressed: _loading || widget.accountRecovery
-                    ? null
-                    : () => _goToStep(_Step.selectMode),
+          const SizedBox(height: 32),
+          // 스타팅 화면과 같은 앱 아이콘·이름(2026-10-24 모바일 일원화 계획 2절).
+          Center(
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(SrRadius.xl),
+              child: Image.asset(
+                AppSplash.iconAsset,
+                width: 72,
+                height: 72,
+                excludeFromSemantics: true,
               ),
-              const SizedBox(width: 4),
-              Text(
-                '안전신문고 로그인',
-                style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.bold,
-                  color: context.tone(SrTone.success).foreground,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 24),
-          Icon(
-            Icons.lock_open_rounded,
-            size: 52,
-            color: context.tone(SrTone.success).foreground,
+            ),
           ),
           const SizedBox(height: 16),
+          Center(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text.rich(
+                TextSpan(
+                  children: [
+                    TextSpan(
+                      text: '나만의 ',
+                      style: TextStyle(color: context.sr.textPrimary),
+                    ),
+                    TextSpan(
+                      text: '안전신문고',
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.primary,
+                      ),
+                    ),
+                  ],
+                ),
+                style: const TextStyle(
+                  fontSize: 24,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.3,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
           Text(
-            '안전신문고 아이디와 비밀번호를 입력하세요.\n서버 없이 앱에서 직접 신고 현황을 조회합니다.',
+            '안전신문고 아이디와 비밀번호로 로그인하세요.\n내가 접수한 신고의 처리 결과를 모아 보여 줍니다.',
             textAlign: TextAlign.center,
             style: TextStyle(color: context.sr.textSecondary, height: 1.5),
           ),
@@ -677,11 +748,25 @@ class _SetupScreenState extends State<SetupScreen> {
               _importing ? 'DB 가져오는 중...' : (_loading ? '로그인 중...' : '로그인'),
             ),
             style: FilledButton.styleFrom(
-              backgroundColor: context.sr.successFill,
               padding: const EdgeInsets.symmetric(vertical: 16),
             ),
             onPressed: _loading ? null : _loginStandalone,
           ),
+          // 앱 심사용 Demo(2026-10-24 사용자 결정): 로그인 없이 가상 신고로 둘러본다. 계정 복구 화면에서는 숨긴다.
+          if (!widget.accountRecovery) ...[
+            const SizedBox(height: 8),
+            Center(
+              child: TextButton(
+                onPressed: _loading ? null : _enterDemo,
+                style: TextButton.styleFrom(
+                  textStyle: const TextStyle(
+                    decoration: TextDecoration.underline,
+                  ),
+                ),
+                child: const Text('Demo 보기'),
+              ),
+            ),
+          ],
           const SizedBox(height: 20),
           Container(
             padding: const EdgeInsets.all(14),

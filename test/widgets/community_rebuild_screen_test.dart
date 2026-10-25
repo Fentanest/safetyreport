@@ -256,7 +256,7 @@ void main() {
 
   for (final source in ['fetch', 'start', 'resume']) {
     final onFetch = source == 'fetch';
-    const actionLabel = '확인 — 초기화 크롤링 시작';
+    const actionLabel = '확인 — 초기화 동기화 시작';
     for (final code in ['server_login_required', 'user_token_required']) {
       testWidgets(
         'Client $code opens server pairing and refreshes on return ($source)',
@@ -586,7 +586,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.textContaining('바뀐 기준을 반영하기 위해'), findsOneWidget);
-    final confirm = find.widgetWithText(FilledButton, '확인 — 초기화 크롤링 시작');
+    final confirm = find.widgetWithText(FilledButton, '확인 — 초기화 동기화 시작');
     expect(confirm, findsOneWidget);
     await tester.ensureVisible(confirm);
     await tester.pumpAndSettle();
@@ -648,7 +648,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('서버 권한 확인'), findsOneWidget);
       expect(find.textContaining('PC 앱 설정 > 4. 커뮤니티 계정'), findsOneWidget);
-      expect(find.text('확인 — 초기화 크롤링 시작'), findsNothing);
+      expect(find.text('확인 — 초기화 동기화 시작'), findsNothing);
       expect(find.textContaining('바뀐 기준을 반영하기 위해'), findsNothing);
       expect(find.textContaining('HTTP 403'), findsNothing);
       expect(done, 0);
@@ -764,8 +764,8 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(done, 0);
-      await tester.ensureVisible(find.text('확인 — 초기화 크롤링 시작'));
-      await tester.tap(find.text('확인 — 초기화 크롤링 시작'));
+      await tester.ensureVisible(find.text('확인 — 초기화 동기화 시작'));
+      await tester.tap(find.text('확인 — 초기화 동기화 시작'));
       await tester.pumpAndSettle();
       expect(client.starts, 1);
       expect(done, 1);

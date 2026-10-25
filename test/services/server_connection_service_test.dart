@@ -122,6 +122,37 @@ void main() {
       expect(result.statusCode, 401);
     });
 
+    test(
+      'a PC whose Kakao gate is closed is not reported as a bad API key',
+      () async {
+        final client = MockClient((request) async {
+          if (request.url.path == '/api/v1/summary') {
+            return http.Response(
+              '{"detail":"COMMUNITY_ONBOARDING_REQUIRED","code":"COMMUNITY_ONBOARDING_REQUIRED",'
+              '"gate":{"state":"kakao_required","reasons":["session_none"]}}',
+              403,
+            );
+          }
+          return http.Response(
+            '{"version":"3.6.2","protocol_version":3,"supported_client_protocols":[3]}',
+            200,
+          );
+        });
+
+        final result = await ServerConnectionService.testConnection(
+          baseUrl: 'https://example.com',
+          apiKey: 'secret',
+          client: client,
+        );
+
+        expect(result.isOk, isFalse);
+        expect(result.status, isNot(ServerConnectionStatus.unauthorized));
+        expect(result.isTransient, isFalse);
+        expect(result.message, contains('카카오 로그인'));
+        expect(result.message, isNot(contains('API Key')));
+      },
+    );
+
     test('returns httpError for non-401 http failures', () async {
       final client = MockClient((_) async => http.Response('oops', 503));
 
@@ -185,10 +216,8 @@ void main() {
 
     test('5분류를 아는 서버는 report_taxonomy 를 보낸다', () async {
       final client = MockClient(
-        (_) async => http.Response(
-          '{"version":"3.5.0","report_taxonomy":5}',
-          200,
-        ),
+        (_) async =>
+            http.Response('{"version":"3.5.0","report_taxonomy":5}', 200),
       );
 
       final info = await ServerConnectionService.fetchVersionInfo(

@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/rebuild/community_rebuild.dart';
+import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/sync_engine.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -106,6 +107,47 @@ void main() {
       expect(await rows(), isEmpty);
       expect(await makeRebuild().required(), isFalse); // 계정을 저장하면 그때 기준선
       expect(await rows(), hasLength(1));
+    },
+  );
+
+  test(
+    'a PC DB judged current at import needs no rebuild and records its own baseline',
+    () async {
+      expect(
+        LocalDbService.pcImportStandardVersion,
+        communityRebuildRequiredVersion,
+        reason: '가져오기 표시 기준과 다시 불러오기 기준 버전이 같아야 한다(기준을 올리면 함께 검토)',
+      );
+      await store.setMeta(
+        '${LocalDbService.pcImportCurrentMetaPrefix}${await store.localDatasetId()}',
+        LocalDbService.pcImportStandardVersion,
+      );
+      final rebuild = makeRebuild(facts: (reports: 3162, legacyReset: null));
+      expect(await rebuild.required(), isFalse);
+      expect((await rows()).map((r) => (r['state'], r['confirmed_at'])), [
+        (RebuildStates.completed, communityRebuildPcImportBaseline),
+      ]);
+      // 다른 데이터셋(다시 복원·가져오기)이 되면 표시는 따라가지 않는다.
+      await store.rotateDataset('restore');
+      expect(
+        await makeRebuild(facts: (reports: 3, legacyReset: null)).required(),
+        isTrue,
+      );
+    },
+  );
+
+  test(
+    'a PC import mark for an older rebuild standard does not skip a newer one',
+    () async {
+      await store.setMeta(
+        '${LocalDbService.pcImportCurrentMetaPrefix}${await store.localDatasetId()}',
+        'source-rebuild-2000-01-01.1',
+      );
+      expect(
+        await makeRebuild(facts: (reports: 3, legacyReset: null)).required(),
+        isTrue,
+      );
+      expect(await rows(), isEmpty);
     },
   );
 

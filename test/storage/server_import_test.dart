@@ -7,6 +7,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/raw_detail.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -347,8 +348,9 @@ void main() {
   /// 합성 envelope(신고자 키 5개 포함)을 서버 원본 행으로 넣는다. 반환: 넣은 정규 바이트·sha.
   Future<({Uint8List zlib, String sha256, int size})> insertServerDetail(
     String path,
-    String id,
-  ) async {
+    String id, {
+    String fetchedAt = '2026-10-17T12:00:00.000Z',
+  }) async {
     final envelope = <String, dynamic>{
       'result': {
         'C_NO': int.parse(id.substring(1)),
@@ -369,12 +371,62 @@ void main() {
       'raw_zlib': zlib,
       'raw_sha256': prepared.sha256,
       'raw_size': prepared.canonical.length,
-      'fetched_at': '2026-10-17T12:00:00.000Z',
+      'fetched_at': fetchedAt,
       'source': 'crawl',
     });
     await db.close();
     return (zlib: zlib, sha256: prepared.sha256, size: prepared.canonical.length);
   }
+
+  Future<String?> pcCurrentMark() async {
+    final store = await CommunityStore.open();
+    return store.meta(
+      '${LocalDbService.pcImportCurrentMetaPrefix}${await store.localDatasetId()}',
+    );
+  }
+
+  test('every report with a post-3.1.0 detail original marks the dataset current', () async {
+    final path = await _serverDb(dir, watchlist: []);
+    await insertServerDetail(path, 's1');
+    await insertServerDetail(path, 's2');
+    expect(await LocalDbService.importFromServerDb(path), 2);
+    expect(await pcCurrentMark(), isNotNull);
+  });
+
+  for (final (label, s2FetchedAt) in [
+    ('a missing detail original', null),
+    ('a pre-3.1.0 detail original', '2026-10-11T14:59:59.000Z'),
+  ]) {
+    test('$label keeps the one-time reload', () async {
+      final path = await _serverDb(dir, watchlist: []);
+      await insertServerDetail(path, 's1');
+      if (s2FetchedAt != null) {
+        await insertServerDetail(path, 's2', fetchedAt: s2FetchedAt);
+      }
+      expect(await LocalDbService.importFromServerDb(path), 2);
+      expect(await pcCurrentMark(), isNull);
+    });
+  }
+
+  test('the PC legacy_reset record is not imported', () async {
+    final path = await _serverDb(dir, watchlist: []);
+    final source = await openDatabase(path, singleInstance: false);
+    await source.insert('mysafety_sync_meta', {
+      'key': 'legacy_reset',
+      'value': '{"backup":"/app/data/backups/legacy_v0_x.db"}',
+    });
+    await source.close();
+    expect(await LocalDbService.importFromServerDb(path), 2);
+    expect(
+      await (await LocalDbService.db).query(
+        'sync_meta',
+        where: 'key = ?',
+        whereArgs: ['legacy_reset'],
+      ),
+      isEmpty,
+    );
+    expect((await LocalDbService.personalDbFacts()).legacyReset, isNull);
+  });
 
   test('server 6 DB (no detail table) imports; the detail table stays empty', () async {
     final path = await _serverDb(

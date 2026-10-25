@@ -11,11 +11,10 @@ import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/community_onboarding_screen.dart';
 import 'package:safetyreport/screens/permission_screen.dart';
 import 'package:safetyreport/screens/setup_screen.dart';
+import 'package:safetyreport/screens/client_retirement_screen.dart';
 import 'package:safetyreport/screens/cloud_unavailable_screen.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
-import 'package:safetyreport/services/client_compatibility.dart';
 import 'package:safetyreport/services/server_connection_service.dart';
-import 'package:safetyreport/services/server_contract.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -48,6 +47,11 @@ class StubGate extends CommunityGate {
 
   @override
   void startPolling() {}
+}
+
+class _FailingResetProvider extends ReportProvider {
+  @override
+  Future<void> resetConfig() async => throw Exception('설정 저장 실패(합성)');
 }
 
 Future<ReportProvider> _providerWith(Map<String, Object> prefs) async {
@@ -152,15 +156,7 @@ void main() {
       addTearDown(gate.dispose);
       await tester.pumpWidget(_app(provider, gate));
       await tester.pumpAndSettle();
-      tester
-          .widget<InkWell>(
-            find.ancestor(
-              of: find.text('Standalone 모드'),
-              matching: find.byType(InkWell),
-            ),
-          )
-          .onTap!();
-      await tester.pumpAndSettle();
+      // 모바일 일원화(2026-10-24): 첫 화면이 곧 로그인 화면이다.
       // Play 심사 자격을 게이트 전에 입력할 수 있어야 한다. 일반 자격은
       // 로그인 API·대기 가져오기를 시작하기 전에 기존 온보딩으로 이동한다.
       expect(find.widgetWithText(TextField, '아이디'), findsOneWidget);
@@ -184,7 +180,7 @@ void main() {
   );
 
   testWidgets(
-    'F01: fresh install selects mode before onboarding, zero permission calls',
+    'F01: fresh install opens login (no mode selection) before onboarding, zero permission calls',
     (tester) async {
       final provider = await _providerWith({});
       final gate = StubGate(enter: false);
@@ -192,7 +188,9 @@ void main() {
       await tester.pumpWidget(_app(provider, gate));
       await tester.pumpAndSettle();
       expect(find.byType(SetupScreen), findsOneWidget);
+      expect(find.widgetWithText(TextField, '아이디'), findsOneWidget);
       expect(find.text('Demo 보기'), findsOneWidget);
+      expect(find.text('Client 모드'), findsNothing);
       expect(find.byType(PermissionScreen), findsNothing);
       expect(find.byType(MainNavigationScreen), findsNothing);
       expect(
@@ -200,21 +198,20 @@ void main() {
         isEmpty,
         reason: '게이트 전 PermissionScreen·OS 권한 요청 호출 0',
       );
-      tester
-          .widget<InkWell>(
-            find.ancestor(
-              of: find.text('Client 모드'),
-              matching: find.byType(InkWell),
-            ),
-          )
-          .onTap!();
+      await tester.enterText(find.widgetWithText(TextField, '아이디'), 'user');
+      await tester.enterText(find.widgetWithText(TextField, '비밀번호'), 'pw');
+      await tester.enterText(
+        find.widgetWithText(TextField, '휴대폰번호'),
+        '010-1234-5678',
+      );
+      await tester.tap(find.text('로그인'));
       await tester.pumpAndSettle();
       expect(find.byType(CommunityOnboardingScreen), findsOneWidget);
       expect(find.byType(PermissionScreen), findsNothing);
       tester
           .widget<IconButton>(
             find.ancestor(
-              of: find.byTooltip('모드 선택으로 돌아가기'),
+              of: find.byTooltip('로그인으로 돌아가기'),
               matching: find.byType(IconButton),
             ),
           )
@@ -254,24 +251,25 @@ void main() {
     expect(find.byType(CommunityOnboardingScreen), findsOneWidget);
   });
 
-  testWidgets('S-21: mode selection precedes common permissions', (
+  testWidgets('S-21: login entry precedes common permissions', (
     tester,
   ) async {
     final provider = await _providerWith({});
     final gate = StubGate(enter: true);
     addTearDown(gate.dispose);
+    SetupScreen.standaloneLoginOverride = (_, _) async {};
+    addTearDown(() => SetupScreen.standaloneLoginOverride = null);
     await tester.pumpWidget(_app(provider, gate));
     await tester.pumpAndSettle();
     expect(find.byType(SetupScreen), findsOneWidget);
     expect(find.byType(PermissionScreen), findsNothing);
-    tester
-        .widget<InkWell>(
-          find.ancestor(
-            of: find.text('Client 모드'),
-            matching: find.byType(InkWell),
-          ),
-        )
-        .onTap!();
+    await tester.enterText(find.widgetWithText(TextField, '아이디'), 'user');
+    await tester.enterText(find.widgetWithText(TextField, '비밀번호'), 'pw');
+    await tester.enterText(
+      find.widgetWithText(TextField, '휴대폰번호'),
+      '010-1234-5678',
+    );
+    await tester.tap(find.text('로그인'));
     await tester.pumpAndSettle();
     expect(find.byType(PermissionScreen), findsOneWidget);
     expect(
@@ -279,27 +277,11 @@ void main() {
       PermissionPhase.common,
     );
     expect(find.text('백그라운드 서버 연결 (WebSocket)'), findsNothing);
-    // common 완료 → 선택한 Client 설정 화면.
-    final later = find.widgetWithText(FilledButton, '나중에 설정하기');
-    await tester.ensureVisible(later);
-    await tester.pumpAndSettle();
-    tester.widget<FilledButton>(later).onPressed!();
-    await tester.pumpAndSettle();
-    expect(find.byType(SetupScreen), findsOneWidget);
-    expect(find.text('서버 연결 설정'), findsOneWidget);
-    await provider.setConfig('http://127.0.0.1:9', 'k');
-    for (var i = 0; i < 10; i++) {
-      await tester.pump(const Duration(milliseconds: 100));
-    }
-    expect(
-      find.byType(PermissionScreen),
-      findsNothing,
-      reason: '서버 설정을 저장한 뒤 권한 화면이 다시 열리면 안 된다',
-    );
+    expect(permCalls, isNot(contains('startWsService')));
   });
 
   testWidgets(
-    'S-21: server mode starts WebSocket without reopening permissions',
+    'stored Client config shows the Standalone conversion notice and starts no PC connection',
     (tester) async {
       final provider = await _providerWith({
         AppPrefsKeys.appMode: 'server',
@@ -308,12 +290,28 @@ void main() {
       });
       final gate = StubGate(enter: true);
       addTearDown(gate.dispose);
-      await tester.pumpWidget(_app(provider, gate));
+      var versionChecks = 0;
+      await tester.pumpWidget(
+        _app(
+          provider,
+          gate,
+          serverVersionCheck: (_, _) async {
+            versionChecks++;
+            return ServerConnectionResult.ok(normalizedUrl: 'http://test');
+          },
+        ),
+      );
       for (var i = 0; i < 10; i++) {
         await tester.pump(const Duration(milliseconds: 100));
       }
+      expect(find.byType(ClientRetirementScreen), findsOneWidget);
+      expect(find.textContaining('PC 버전의 서비스 종료로'), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, '확인'), findsOneWidget);
+      expect(find.widgetWithText(OutlinedButton, '나중에 하기'), findsOneWidget);
       expect(find.byType(PermissionScreen), findsNothing);
-      expect(permCalls, contains('startWsService'));
+      expect(find.byType(MainNavigationScreen), findsNothing);
+      expect(permCalls, isNot(contains('startWsService')));
+      expect(versionChecks, 0);
     },
   );
 
@@ -337,158 +335,241 @@ void main() {
     StandaloneAuthService.stopKeepAlive();
   });
 
-  testWidgets('stored Client config blocks a PC server below v3', (
-    tester,
-  ) async {
-    final provider = await _providerWith({
-      AppPrefsKeys.appMode: 'server',
-      AppPrefsKeys.baseUrl: 'http://old-server',
-      AppPrefsKeys.apiKey: 'k',
-    });
-    final gate = StubGate(enter: true);
-    addTearDown(gate.dispose);
-    await tester.pumpWidget(
-      _app(
-        provider,
-        gate,
-        serverVersionCheck: (_, _) async =>
-            ServerConnectionResult.incompatibleServer(
-              normalizedUrl: 'http://old-server',
-            ),
-      ),
-    );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(find.textContaining('v3 이상'), findsOneWidget);
-    expect(find.byType(MainNavigationScreen), findsNothing);
-    expect(permCalls, isNot(contains('startWsService')));
-  });
-
   Future<ReportProvider> clientProvider() => _providerWith({
     AppPrefsKeys.appMode: 'server',
     AppPrefsKeys.baseUrl: 'http://pc-server',
     AppPrefsKeys.apiKey: 'k',
   });
 
-  testWidgets('PC unreachable after it worked does not replace the app with the blocking screen', (
-    tester,
-  ) async {
-    final provider = await clientProvider();
-    final gate = StubGate(enter: true);
-    addTearDown(gate.dispose);
-    addTearDown(ClientCompatibility.invalidate);
-    await tester.pumpWidget(
-      _app(
-        provider,
-        gate,
-        serverVersionCheck: (_, _) async =>
-            ServerConnectionResult.ok(normalizedUrl: 'http://pc-server'),
-      ),
-    );
-    for (var i = 0; i < 10; i++) {
-      await tester.pump(const Duration(milliseconds: 100));
-    }
-    expect(permCalls, contains('startWsService'));
-    expect(find.text('PC 서버 연결 확인'), findsNothing);
-    ClientCompatibility.failure.value = ServerConnectionResult.networkError(
-      normalizedUrl: ServerContract.normalizeBaseUrl('http://pc-server'),
-      message: 'timeout',
-    );
-    await tester.pump(const Duration(milliseconds: 100));
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(find.text('PC 서버 연결 확인'), findsNothing);
-    expect(find.text('다시 확인'), findsNothing);
-    // An explicit refusal still blocks.
-    ClientCompatibility.failure.value = ServerConnectionResult.unauthorized(
-      normalizedUrl: ServerContract.normalizeBaseUrl('http://pc-server'),
-    );
-    await tester.pump(const Duration(milliseconds: 100));
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(find.text('다시 확인'), findsOneWidget);
-  });
-
-  testWidgets('first launch with an unreachable PC still needs the PC (blocking screen)', (
-    tester,
-  ) async {
-    final provider = await clientProvider();
-    final gate = StubGate(enter: true);
-    addTearDown(gate.dispose);
-    await tester.pumpWidget(
-      _app(
-        provider,
-        gate,
-        serverVersionCheck: (_, _) async => ServerConnectionResult.networkError(
-          normalizedUrl: 'http://pc-server',
-          message: 'down',
+  testWidgets(
+    'Later: explains DB restore, clears Client config, opens login and leaves the post-login hint',
+    (tester) async {
+      final provider = await clientProvider();
+      final gate = StubGate(enter: false);
+      addTearDown(gate.dispose);
+      await tester.pumpWidget(_app(provider, gate));
+      for (var i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      await tester.tap(find.widgetWithText(OutlinedButton, '나중에 하기'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('DB 복원을 이용해 주세요'), findsOneWidget);
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.widgetWithText(FilledButton, '확인'),
         ),
-      ),
-    );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(find.text('다시 확인'), findsOneWidget);
-    expect(find.byType(MainNavigationScreen), findsNothing);
-  });
+      );
+      await tester.pumpAndSettle();
+      expect(provider.isConfigured, isFalse);
+      expect(provider.baseUrl, isEmpty);
+      expect(provider.apiKey, isEmpty);
+      expect(find.byType(ClientRetirementScreen), findsNothing);
+      expect(find.widgetWithText(TextField, '아이디'), findsOneWidget);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getBool(AppPrefsKeys.pcRestoreHintPending), isTrue);
+      expect(prefs.getString(AppPrefsKeys.pendingDbImport), isNull);
+    },
+  );
 
-  testWidgets('retry enters Client flow after the PC server is updated', (
+  testWidgets(
+    'Confirm with an unreachable PC shows retry and keeps the Client config',
+    (tester) async {
+      final provider = await clientProvider();
+      final gate = StubGate(enter: true);
+      addTearDown(gate.dispose);
+      ClientRetirementScreen.connectionCheckOverride = (url, _) async =>
+          ServerConnectionResult.networkError(
+            normalizedUrl: url,
+            message: 'PC 버전에 연결할 수 없습니다.',
+          );
+      addTearDown(() => ClientRetirementScreen.connectionCheckOverride = null);
+      await tester.pumpWidget(_app(provider, gate));
+      for (var i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      await tester.tap(find.widgetWithText(FilledButton, '확인'));
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+        if (find.text('다시 시도').evaluate().isNotEmpty) break;
+      }
+      expect(find.widgetWithText(FilledButton, '다시 시도'), findsOneWidget);
+      expect(find.widgetWithText(OutlinedButton, '나중에 하기'), findsOneWidget);
+      expect(provider.isConfigured, isTrue);
+      expect(provider.baseUrl, 'http://pc-server');
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString(AppPrefsKeys.pendingDbImport), isNull);
+    },
+  );
+
+  testWidgets(
+    'Confirm downloads the PC DB, keeps conversion for after login and opens login',
+    (tester) async {
+      final provider = await clientProvider();
+      final gate = StubGate(enter: true);
+      addTearDown(gate.dispose);
+      final saved = <String>[];
+      ClientRetirementScreen.connectionCheckOverride = (url, _) async =>
+          ServerConnectionResult.ok(normalizedUrl: url);
+      ClientRetirementScreen.downloadOverride = (path) async => saved.add(path);
+      ClientRetirementScreen.detectKindOverride = (_) async => 'server';
+      final preflighted = <String>[];
+      ClientRetirementScreen.preflightOverride = (path) async =>
+          preflighted.add(path);
+      addTearDown(() {
+        ClientRetirementScreen.connectionCheckOverride = null;
+        ClientRetirementScreen.downloadOverride = null;
+        ClientRetirementScreen.detectKindOverride = null;
+        ClientRetirementScreen.preflightOverride = null;
+      });
+      await tester.pumpWidget(_app(provider, gate));
+      for (var i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      await tester.tap(find.widgetWithText(FilledButton, '확인'));
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+        if (find.byType(ClientRetirementScreen).evaluate().isEmpty) break;
+      }
+      expect(saved, hasLength(1));
+      expect(preflighted, saved, reason: '설정을 지우기 전에 가져오기 사전 검사를 끝낸다');
+      final prefs = await SharedPreferences.getInstance();
+      // 변환·탑재는 로그인 직후 기존 대기 작업 경로에서 한다.
+      expect(prefs.getString(AppPrefsKeys.pendingDbImport), 'convert:${saved.single}');
+      expect(prefs.getBool(AppPrefsKeys.pcRestoreHintPending), isFalse);
+      expect(provider.isConfigured, isFalse);
+      expect(find.byType(ClientRetirementScreen), findsNothing);
+      expect(find.widgetWithText(TextField, '아이디'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'a failure after queuing the import clears the queued import with the deleted file',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.appMode: 'server',
+        AppPrefsKeys.baseUrl: 'http://pc-server',
+        AppPrefsKeys.apiKey: 'k',
+      });
+      final provider = _FailingResetProvider();
+      await provider.init();
+      final gate = StubGate(enter: true);
+      addTearDown(gate.dispose);
+      ClientRetirementScreen.connectionCheckOverride = (url, _) async =>
+          ServerConnectionResult.ok(normalizedUrl: url);
+      ClientRetirementScreen.downloadOverride = (_) async {};
+      ClientRetirementScreen.detectKindOverride = (_) async => 'server';
+      ClientRetirementScreen.preflightOverride = (_) async {};
+      addTearDown(() {
+        ClientRetirementScreen.connectionCheckOverride = null;
+        ClientRetirementScreen.downloadOverride = null;
+        ClientRetirementScreen.detectKindOverride = null;
+        ClientRetirementScreen.preflightOverride = null;
+      });
+      await tester.pumpWidget(_app(provider, gate));
+      for (var i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      await tester.tap(find.widgetWithText(FilledButton, '확인'));
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+        if (find.text('다시 시도').evaluate().isNotEmpty) break;
+      }
+      expect(find.textContaining('설정 저장 실패'), findsOneWidget);
+      expect(
+        (await SharedPreferences.getInstance()).getString(
+          AppPrefsKeys.pendingDbImport,
+        ),
+        isNull,
+        reason: '지운 파일을 가리키는 대기 작업을 남기지 않는다',
+      );
+    },
+  );
+
+  testWidgets('Confirm refuses a downloaded file that is not a PC DB', (
     tester,
   ) async {
-    final provider = await _providerWith({
-      AppPrefsKeys.appMode: 'server',
-      AppPrefsKeys.baseUrl: 'http://old-server',
-      AppPrefsKeys.apiKey: 'k',
-    });
+    final provider = await clientProvider();
     final gate = StubGate(enter: true);
     addTearDown(gate.dispose);
-    var updated = false;
-    await tester.pumpWidget(
-      _app(
-        provider,
-        gate,
-        serverVersionCheck: (_, _) async => updated
-            ? ServerConnectionResult.ok(normalizedUrl: 'http://old-server')
-            : ServerConnectionResult.incompatibleServer(
-                normalizedUrl: 'http://old-server',
-              ),
-      ),
-    );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(find.text('다시 확인'), findsOneWidget);
-    updated = true;
-    tester
-        .widget<FilledButton>(find.widgetWithText(FilledButton, '다시 확인'))
-        .onPressed!();
-    for (var i = 0; i < 10; i++) {
+    ClientRetirementScreen.connectionCheckOverride = (url, _) async =>
+        ServerConnectionResult.ok(normalizedUrl: url);
+    ClientRetirementScreen.downloadOverride = (_) async {};
+    ClientRetirementScreen.detectKindOverride = (_) async => 'unknown';
+    addTearDown(() {
+      ClientRetirementScreen.connectionCheckOverride = null;
+      ClientRetirementScreen.downloadOverride = null;
+      ClientRetirementScreen.detectKindOverride = null;
+    });
+    await tester.pumpWidget(_app(provider, gate));
+    for (var i = 0; i < 5; i++) {
       await tester.pump(const Duration(milliseconds: 100));
     }
-    expect(find.text('다시 확인'), findsNothing);
-    expect(permCalls, contains('startWsService'));
+    await tester.tap(find.widgetWithText(FilledButton, '확인'));
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+      if (find.text('다시 시도').evaluate().isNotEmpty) break;
+    }
+    expect(find.textContaining('PC 버전 DB 형식이 아닙니다'), findsOneWidget);
+    expect(provider.isConfigured, isTrue);
+    expect(
+      (await SharedPreferences.getInstance()).getString(
+        AppPrefsKeys.pendingDbImport,
+      ),
+      isNull,
+    );
   });
 
-  testWidgets('Kakao consent gate remains in front of server version error', (
+  testWidgets('Confirm keeps the Client config when the import preflight fails', (
     tester,
   ) async {
-    final provider = await _providerWith({
-      AppPrefsKeys.appMode: 'server',
-      AppPrefsKeys.baseUrl: 'http://old-server',
-      AppPrefsKeys.apiKey: 'k',
+    final provider = await clientProvider();
+    final gate = StubGate(enter: true);
+    addTearDown(gate.dispose);
+    ClientRetirementScreen.connectionCheckOverride = (url, _) async =>
+        ServerConnectionResult.ok(normalizedUrl: url);
+    ClientRetirementScreen.downloadOverride = (_) async {};
+    ClientRetirementScreen.detectKindOverride = (_) async => 'server';
+    ClientRetirementScreen.preflightOverride = (_) async =>
+        throw Exception('더 새 버전 서버 DB(스키마 99)는 가져올 수 없습니다');
+    addTearDown(() {
+      ClientRetirementScreen.connectionCheckOverride = null;
+      ClientRetirementScreen.downloadOverride = null;
+      ClientRetirementScreen.detectKindOverride = null;
+      ClientRetirementScreen.preflightOverride = null;
     });
+    await tester.pumpWidget(_app(provider, gate));
+    for (var i = 0; i < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    await tester.tap(find.widgetWithText(FilledButton, '확인'));
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+      if (find.text('다시 시도').evaluate().isNotEmpty) break;
+    }
+    expect(find.textContaining('스키마 99'), findsOneWidget);
+    expect(provider.isConfigured, isTrue);
+    expect(provider.baseUrl, 'http://pc-server');
+    expect(
+      (await SharedPreferences.getInstance()).getString(
+        AppPrefsKeys.pendingDbImport,
+      ),
+      isNull,
+    );
+  });
+
+  testWidgets('conversion notice comes before the Kakao consent gate', (
+    tester,
+  ) async {
+    final provider = await clientProvider();
     final gate = StubGate(enter: false);
     addTearDown(gate.dispose);
-    await tester.pumpWidget(
-      _app(
-        provider,
-        gate,
-        serverVersionCheck: (_, _) async =>
-            ServerConnectionResult.incompatibleServer(
-              normalizedUrl: 'http://old-server',
-            ),
-      ),
-    );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(find.byType(CommunityOnboardingScreen), findsOneWidget);
-    expect(find.textContaining('v3 이상'), findsNothing);
+    await tester.pumpWidget(_app(provider, gate));
+    for (var i = 0; i < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(find.byType(ClientRetirementScreen), findsOneWidget);
+    expect(find.byType(CommunityOnboardingScreen), findsNothing);
     expect(find.byType(MainNavigationScreen), findsNothing);
   });
 

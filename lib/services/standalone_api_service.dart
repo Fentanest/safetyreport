@@ -3,15 +3,62 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show visibleForTesting, debugPrint;
 import 'package:http/http.dart' as http;
 import 'network_retry_config.dart';
 import 'sync_inventory.dart';
 import 'standalone_auth_service.dart';
+import 'safepeople_api_service.dart';
+import 'safepeople_adapter.dart';
+import 'local_db_service.dart';
+import 'raw_detail.dart';
 
 /// 안전신문고 직접 API 클라이언트 (Authorization: BEARER 토큰 사용)
 /// 토큰 만료 시 자동 재로그인 후 재시도
 class StandaloneApiService {
+  @visibleForTesting
+  static Future<Map<String, dynamic>?> Function(String id)?
+  nativeEvidenceForTest;
+
+  static Future<Map<String, dynamic>?> _nativeEvidence(String id) async {
+    final injected = nativeEvidenceForTest;
+    if (injected != null) return injected(id);
+    final evidence = <String, dynamic>{};
+    try {
+      final raw = await LocalDbService.getDetailRaw(id);
+      if (raw != null) {
+        final bytes = decompressAndVerifyRawDetail(
+          Uint8List.fromList((raw['raw_zlib'] as List).cast<int>()),
+          raw['raw_sha256'] as String,
+        );
+        if (bytes.length == raw['raw_size']) {
+          final parsed = jsonDecode(utf8.decode(bytes));
+          if (parsed is Map<String, dynamic>) evidence.addAll(parsed);
+        }
+      }
+    } catch (_) {}
+    try {
+      final record = await LocalDbService.readReparseBase(id);
+      if (record != null) {
+        evidence['stored_record'] = {
+          for (final k in [
+            'ID',
+            '처리기관코드',
+            '처리기관',
+            '담당자',
+            '답변일',
+            '처리내용',
+            '처리상태',
+            '종결여부',
+          ])
+            k: record[k],
+        };
+      }
+    } catch (_) {}
+    return evidence.isEmpty ? null : evidence;
+  }
+
   @visibleForTesting
   static Future<Map<String, dynamic>> Function(int start, int end)? listForTest;
 
@@ -213,19 +260,218 @@ class StandaloneApiService {
   /// 공개 사진이 인증을 요구할 때도 목록과 같은 세션 갱신·쿠키 규칙을 사용한다.
   static Future<http.Response> fetchOfficialAttachment(Uri uri) async {
     if (!isOfficialUri(uri)) throw ArgumentError('공식 사이트 주소가 아닙니다.');
+    if (uri.host == 'm.safetyreport.go.kr') {
+      return SafepeopleApiService.fetchAttachment(uri);
+    }
     return _getWithRetry(uri);
   }
 
   /// 네트워크 에러(connection reset, timeout 등) 시 1초 sleep 후 최대 3회 재시도.
   /// 401 시 자동 재로그인 후 1회 재시도.
+  // ── 공식 사이트 요청 속도(2026-10-24 실측) ──
+  // 환경마다 제한 시점이 다르다. 1초 간격은 40/54건 뒤 429가 났고, 같은 세션에서 10초 뒤 회복한 경우도 확인했다.
+  // 상세의 3초 기본 간격은 유지한다. 확인된 상세 제한만 짧게 재개를 확인하되, 계속 막히면 긴 대기로 물러난다.
+
+  /// 상세·사진 인증 요청 기본 간격. 목록도 같은 관문을 지나지만 정상 상태에서는 1초 간격을 쓴다.
+  @visibleForTesting
+  static Duration officialRequestInterval = const Duration(seconds: 3);
+  // 실제 전체 목록 3,162건(80요청)을 1초 간격으로 누락·중복 없이 확인했다. 상세 기본 간격과 구분한다.
+  static const _listRequestInterval = Duration(seconds: 1);
+  static const _maxRequestInterval = Duration(seconds: 15);
+
+  /// 사유가 불명확한 429의 보수적인 대기(초). 다 쓰면 [OfficialRateLimitedException].
+  /// 상세 제한과 서버 Retry-After는 아래 별도 정책을 따른다.
+  @visibleForTesting
+  static List<int> rateLimitWaitSeconds = const [120, 180, 300];
+
+  /// 누적 재시도 시각 10·30·60·120·300·600초. 기존 120·300·600초도 유지한다.
+  /// 사유가 불명확한 429에는 적용하지 않는다. 서버 Retry-After가 있으면 그 값을 우선한다.
+  @visibleForTesting
+  static List<int> detailRateLimitWaitSeconds = const [
+    10,
+    20,
+    30,
+    60,
+    180,
+    300,
+  ];
+
+  /// 기다리는 동안 true 면 바로 그만둔다(동기화 중지·백그라운드 마감).
+  static bool Function()? abortWait;
+
+  /// 429 로 기다릴 때 사용자에게 보일 한 줄(동기화 로그).
+  static void Function(String message)? rateLimitNotice;
+
+  @visibleForTesting
+  static Future<void> Function(Duration)? sleepForTest;
+  @visibleForTesting
+  static DateTime Function()? nowForTest;
+  static DateTime _now() => nowForTest?.call() ?? DateTime.now();
+
+  static DateTime _nextRequestAt = DateTime.fromMillisecondsSinceEpoch(0);
+  static DateTime _cooldownUntil = DateTime.fromMillisecondsSinceEpoch(0);
+  static Future<void>? _pacingTail;
+  static Duration? _interval;
+  static int _okStreak = 0;
+
+  static Duration get currentRequestInterval =>
+      _interval ?? officialRequestInterval;
+
+  @visibleForTesting
+  static void resetPacingForTest() {
+    _nextRequestAt = DateTime.fromMillisecondsSinceEpoch(0);
+    _cooldownUntil = DateTime.fromMillisecondsSinceEpoch(0);
+    _pacingTail = null;
+    _interval = null;
+    _okStreak = 0;
+  }
+
+  static Future<void> _sleep(Duration d, {bool abortable = false}) async {
+    if (abortable && (abortWait?.call() ?? false)) {
+      throw const OfficialRateLimitedException();
+    }
+    if (sleepForTest != null) return sleepForTest!(d);
+    final until = DateTime.now().add(d);
+    while (true) {
+      final left = until.difference(DateTime.now());
+      if (left <= Duration.zero) return;
+      if (abortable && (abortWait?.call() ?? false)) {
+        throw const OfficialRateLimitedException();
+      }
+      await Future<void>.delayed(
+        left < const Duration(seconds: 1) ? left : const Duration(seconds: 1),
+      );
+    }
+  }
+
+  /// 실제 전송 직전 순서대로 입장한다. 이미 대기하던 요청도 새 429 쿨다운을 다시 확인한다.
+  static Future<void> _pace(Uri uri) async {
+    final previous = _pacingTail;
+    final released = Completer<void>();
+    _pacingTail = released.future;
+    if (previous != null) await previous;
+    try {
+      var now = _now();
+      var at = _nextRequestAt.isAfter(now) ? _nextRequestAt : now;
+      if (_cooldownUntil.isAfter(at)) at = _cooldownUntil;
+      while (at.isAfter(now)) {
+        await _sleep(
+          at.difference(now),
+          abortable: _cooldownUntil.isAfter(now),
+        );
+        // 대기 중 다른 응답이 더 긴 제한을 알렸다면 먼저 잡은 자리를 버리고 그 시각까지 기다린다.
+        if (!_cooldownUntil.isAfter(at)) break;
+        now = _now();
+        at = _cooldownUntil;
+      }
+      final afterWait = _now();
+      final sentAt = afterWait.isAfter(at) ? afterWait : at;
+      final interval =
+          _interval == null && uri.path == '/api/v1/portal/mypage/mysafereport'
+          ? _listRequestInterval
+          : currentRequestInterval;
+      _nextRequestAt = sentAt.add(interval);
+    } finally {
+      released.complete();
+      if (identical(_pacingTail, released.future)) _pacingTail = null;
+    }
+  }
+
+  static void _noteSuccess() {
+    final interval = currentRequestInterval;
+    if (interval <= officialRequestInterval) return;
+    if (++_okStreak >= 20) {
+      _okStreak = 0;
+      final next = interval * 0.85;
+      _interval = next < officialRequestInterval ? null : next;
+    }
+  }
+
+  static void _noteLimited() {
+    _okStreak = 0;
+    final next = currentRequestInterval * 2;
+    _interval = next > _maxRequestInterval ? _maxRequestInterval : next;
+  }
+
+  static String? _limitReason(http.Response res) {
+    try {
+      final body = jsonDecode(res.body);
+      final code = body is Map ? (body['reason'] ?? body['error']) : null;
+      return code is String && RegExp(r'^[A-Za-z0-9_.:-]{1,64}$').hasMatch(code)
+          ? code
+          : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Duration _rateLimitDelay(http.Response res, int fallbackSeconds) {
+    final value = res.headers['retry-after']?.trim();
+    if (value != null) {
+      final seconds = int.tryParse(value);
+      if (seconds != null && seconds >= 0) return Duration(seconds: seconds);
+      try {
+        final until = HttpDate.parse(value);
+        var reference = _now();
+        // 단말 시계가 잘못돼도 서버가 지정한 대기를 줄이지 않는다.
+        try {
+          final date = res.headers['date'];
+          if (date != null) reference = HttpDate.parse(date);
+        } catch (_) {}
+        final delay = until.difference(reference);
+        return delay < Duration.zero ? Duration.zero : delay;
+      } catch (_) {}
+    }
+    return Duration(seconds: fallbackSeconds);
+  }
+
+  static Future<http.Response> _pacedGet(
+    Uri uri,
+    Map<String, String> headers,
+  ) async {
+    await _pace(uri);
+    return _ownedGet(uri, headers, const Duration(seconds: 20));
+  }
+
   static Future<http.Response> _getWithRetry(Uri uri) async {
+    var res = await _getOnce(uri);
+    var attempt = 0;
+    while (res.statusCode == 429) {
+      final waits = _limitReason(res) == 'detail_rate_limited'
+          ? detailRateLimitWaitSeconds
+          : rateLimitWaitSeconds;
+      final delay = _rateLimitDelay(
+        res,
+        waits[math.min(attempt, waits.length - 1)],
+      );
+      _noteLimited();
+      final until = _now().add(delay);
+      if (until.isAfter(_cooldownUntil)) _cooldownUntil = until;
+      // 마지막 실패도 다른 요청에 쿨다운을 알린다. 큐의 다음 신고가 즉시 다시 두드리지 않는다.
+      if (attempt >= waits.length) throw const OfficialRateLimitedException();
+      attempt++;
+      final seconds = (delay.inMilliseconds + 999) ~/ 1000;
+      debugPrint(
+        '[official_api] status=429 reason=${_limitReason(res) ?? 'none'} wait=${seconds}s',
+      );
+      rateLimitNotice?.call(
+        '안전신문고가 요청이 많다며 잠시 막았습니다. $seconds초 기다린 뒤 이어서 받습니다.',
+      );
+      // 이 요청만 sleep하지 않는다. _pace가 모든 인증 요청의 공통 대기를 담당한다.
+      res = await _getOnce(uri);
+    }
+    if (res.statusCode == 200) _noteSuccess();
+    return res;
+  }
+
+  static Future<http.Response> _getOnce(Uri uri) async {
     var session = await StandaloneAuthService.ensureValidSession();
     var headers = _headers(session);
     http.Response? res;
 
     for (var attempt = 1; attempt <= mobileMaxRetryAttempts; attempt++) {
       try {
-        res = await _ownedGet(uri, headers, const Duration(seconds: 20));
+        res = await _pacedGet(uri, headers);
         break;
       } on SocketException catch (_) {
         // errno 104 (connection reset), 110 (timeout) 등 네트워크 일시 오류
@@ -249,7 +495,9 @@ class StandaloneApiService {
       session = await StandaloneAuthService.ensureValidSession(refresh: true);
       headers = _headers(session);
       try {
-        res = await _ownedGet(uri, headers, const Duration(seconds: 20));
+        res = await _pacedGet(uri, headers);
+      } on OfficialRateLimitedException {
+        rethrow; // 중지·마감으로 기다림이 끊긴 것 — 네트워크 오류로 바꾸지 않는다.
       } catch (_) {
         debugPrint('[official_api] status=none retry=1 format=none');
         throw const OfficialNetworkException();
@@ -406,7 +654,38 @@ class StandaloneApiService {
   static Future<({Map<String, dynamic> result, Map<String, dynamic> envelope})>
   fetchReportDetail(String cNo) async {
     final injected = detailForTest;
+    lastPortalReason = null;
     if (injected != null) return injected(cNo);
+    String? nativeFallback;
+    try {
+      final native = await SafepeopleApiService.fetchDetail(
+        cNo,
+        previous: () => _nativeEvidence(cNo),
+        stop: abortWait,
+        notice: rateLimitNotice,
+      );
+      if (native != null) {
+        return (
+          result: native['result'] as Map<String, dynamic>,
+          envelope: native,
+        );
+      }
+      // 앱용 로그인 정보가 없어 앱용 조회를 하지 않았다(Demo 등).
+      nativeFallback = 'native_not_configured';
+    } on NativeCompatibilityException catch (e) {
+      // 포털은 앱용으로 얻을 수 없는 자료(기관코드 미확인·진행 중 보완·형식 미확인 등)를 보충할 때만 쓴다.
+      debugPrint('[official_api] native_fallback=${e.code}');
+      nativeFallback = e.code;
+    } on NativeUnavailable catch (e) {
+      // 앱용 호출 실패(네트워크·서버 오류·로그인 불가)는 포털로 돌리지 않는다(2026-10-25 사용자 결정).
+      // 재시도 뒤에도 실패하면 일시 오류로 동기화를 멈추고, 남은 신고는 다음 동기화가 이어 받는다.
+      debugPrint('[official_api] native_unavailable=$e');
+      throw e.code == 'native_login_unavailable'
+          ? const AuthTemporarilyUnavailableException(
+              '안전신문고 앱 로그인을 하지 못했습니다. 잠시 후 다시 시도해 주세요.',
+            )
+          : const OfficialNetworkException();
+    }
     final uri = Uri.parse('$_base/api/v1/portal/mypage/mysafereport/$cNo');
     final res = await _getWithRetry(uri);
 
@@ -415,11 +694,31 @@ class StandaloneApiService {
     }
 
     final envelope = jsonDecode(res.body) as Map<String, dynamic>;
+    lastPortalReason = nativeFallback;
+    if (nativeFallback == 'native_agency_code_unverified') {
+      // 같은 옛 기관명의 다른 신고는 포털로 가지 않게, 이 답변의 기관 전체명 → 코드를 배운다.
+      try {
+        await SafepeopleApiService.learnAgencyCodesFromPortal(envelope);
+      } catch (_) {}
+    }
     return (
       result: (envelope['result'] as Map<String, dynamic>?) ?? envelope,
       envelope: envelope,
     );
   }
+
+  /// 바로 앞 [fetchReportDetail] 이 포털로 보강했으면 그 사유 코드(앱용으로 받았으면 null). 동기화가 신고마다 사유를 남기는 데 쓴다.
+  static String? lastPortalReason;
+
+  /// 포털 보강 사유를 사용자에게 보일 말로 바꾼다. 모르는 코드는 코드를 그대로 붙인다.
+  static String portalReasonLabel(String code) => switch (code) {
+    'native_agency_code_unverified' => '처리기관 코드를 앱용 조회로 확인하지 못함',
+    'native_attachment_mismatch' => '첨부 목록이 앱용 응답에서 맞지 않음',
+    'native_snapshot_changed' => '조회하는 사이 신고 내용이 바뀜',
+    'native_report_unavailable' => '앱용 조회가 이 신고를 주지 않음',
+    'native_not_configured' => '앱용 로그인 정보 없음',
+    _ => '앱용 응답 형식을 확인하지 못함($code)',
+  };
 
   /// 전체 신고 건수 확인 (totalCnt 필드)
   /// [years] 를 주면 그 연도 구간만 센다(DB 에 없는 신고를 찾는 연도 한정 동기화).

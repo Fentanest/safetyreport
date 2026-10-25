@@ -25,6 +25,17 @@ class AppPrefsKeys {
   /// 서버 변경 기록의 기기별 읽은 위치에 쓰는 식별자(설치마다 한 번 만듦, 개인정보 아님 — 저장 계층 재설계 R5).
   static const deviceInstallId = 'deviceInstallId';
   static const standaloneKakaoRestApiKey = 'standaloneKakaoRestApiKey';
+
+  /// 공식 앱용 기관 이름 검색(`api/sys/insttSub3`) 결과 캐시: 기관 전체명 → 기관코드(JSON). 공개 기관 목록이라 계정과 무관하다.
+  static const nativeAgencyCodeCache = 'nativeAgencyCodeCacheV1';
+
+  /// 이름 검색으로 못 찾아 포털로 받은 신고의 답변에서 배운 기관 전체명 → 기관코드(JSON, 값 'conflict' 는 같은 이름에 다른 코드가 보여 쓰지 않음).
+  /// 같은 옛 기관의 다른 신고가 포털로 가지 않게 한다(2026-10-25 사용자 결정). 공개 기관 코드라 계정과 무관하다.
+  static const nativeAgencyLearnedCodes = 'nativeAgencyLearnedCodesV1';
+
+  /// 모바일 일원화: 기존 Client 사용자가 전환 안내에서 '나중에 하기'를 고르면 true. 첫 로그인 뒤
+  /// "PC DB를 복원할 예정이면 동기화 전에 복원하세요" 안내를 한 번 띄우고 지운다.
+  static const pcRestoreHintPending = 'pcRestoreHintPending';
   static const standaloneToken = 'standaloneToken';
   static const standaloneTokenExpiresAt = 'standaloneTokenExpiresAt';
 

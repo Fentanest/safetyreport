@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 다크 테마 배경(SrColors.dark.background). -->
+    <color name="launch_background">#0B0B0C</color>
+</resources>

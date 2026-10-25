@@ -103,6 +103,19 @@ Client 모드 서버 경로와 이벤트 문자열은 Flutter/Dart 와 Android/K
 
 `lib/services/standalone_auth_service.dart`
 
+### 공식 읽기 요청 속도와 429 재개
+
+- `StandaloneApiService`의 인증 GET 관문은 정상 상태에서 목록 1초, 상세·사진 3초의 요청 시작 간격을 둔다.
+  감속 상태에서는 목록도 학습된 공통 간격(최대 15초)을 따른다. 기간 1년·페이지 50건과 전체 목록 검증은 그대로다.
+- `detail_rate_limited`이고 `Retry-After`가 없으면 10·20·30·60·180·300초 순으로 기다린다.
+  응답·다른 요청 소요 시간을 제외한 누적 재개 시점은 10·30·60·120·300·600초다. 사유 미상은 기존 120·180·300초를 쓴다.
+- 유효한 `Retry-After`(초 또는 HTTP 날짜)가 있으면 이를 우선한다. HTTP 날짜는 응답 Date를 기준으로 계산하고,
+  Date가 없거나 잘못됐으면 현재 시각을 쓴다. 429를 받으면 공통 쿨다운을 늘리고, 이미 기다리던 요청도 전송 전에 재확인한다.
+  재시도 소진 후에도 마지막 쿨다운을 남겨 다음 요청의 즉시 재진입을 막는다. 서버 인증정보나 UA를 바꿔 재시도하지 않는다.
+- 관문의 쿨다운·학습 간격은 **동일 isolate의 메모리**에만 존재한다. WorkManager isolate·PC 프로세스와 공유하거나
+  앱 재시작 뒤 복원하지 않는다. 공개 별점 GET/제출은 이 인증 GET 관문에 포함되지 않는다.
+  향후 여러 실행 주체를 연결할 때도 데이터 선정·목록 무누락 검사·저장 완료 조건을 속도 때문에 완화하지 않는다.
+
 ### 로그인 흐름 (`dart:io HttpClient` + 명시적 세션 쿠키 전달)
 
 ```
@@ -265,6 +278,15 @@ CREATE TABLE sync_meta (key TEXT PRIMARY KEY, value TEXT);
   - 서버 duplicate group/member 테이블이 이미 있으면 import 직후 재계산으로 덮어쓰지 않고 exact copy 를 유지한다
   - 서버 `last_sync`, `watchlist`, 기타 sync meta key/value 도 함께 복원한다
   - 단, `map_backfill_state` 같은 서버측 지도 백필 런타임 상태는 그대로 들고 오지 않는다. standalone 에서는 import/restore 뒤 `refreshAll()` → `LocalGeocodeService.ensureMapBackfillStartedFromStoredKey()` 흐름으로 다시 계산한다.
+  - **`legacy_reset` 도 가져오지 않는다(2026-10-25 사용자 결정)**: PC 서버가 자기 DB 를 비웠던 기록(PC 컨테이너 백업 경로 포함)이라
+    이 기기와 무관하다. 가져오면 다시 불러오기 화면이 "이 기기의 이전 DB 를 비웠다"는 안내와 PC 경로를 잘못 보인다.
+    `watchlist`·`map_backfill_state` 와 같은 의도한 제외 목록이다(모르는 값을 버리는 것이 아니다).
+  - **1회 다시 불러오기 판단(2026-10-25 사용자 결정)**: 서버 스키마 7 이상이고 모든 신고에 PC 3.1.0 출시(2026-10-12 00:00 KST,
+    `LocalDbService.pcSourceStandardSince`) 뒤에 받은 상세 원본이 있으면 이미 새 분류 기준 자료로 본다. 가져온 뒤 회전된
+    커뮤니티 데이터셋에 `community.db` meta `pc_import_current:<local_dataset_id>` 를 남기고, `CommunityRebuild.required()` 는
+    그 데이터셋을 완료 기준선(`confirmed_at = pc_import_current`)으로 적어 다시 불러오기를 요구하지 않는다.
+    하나라도 원본이 없거나 그보다 오래되면 예전처럼 다시 불러오기를 한다. 개인 DB 표·값은 바꾸지 않는다(교환 대상 아님).
+    근거: 205 운영 PC 는 같은 기준 `source-rebuild-2026-10-11.1` 를 2026-10-12 에 끝냈고, 그 DB 의 상세 원본 3,162건은 모두 10-17~10-23 수집.
 - `LocalGeocodeService`
   - 진행률 상태는 `config_required/config_warning/queued/running/error/completed`
   - `SyncEngine.isRunning` 또는 `StandaloneAutoSyncService.isRunning` 이면 백필을 즉시 돌리지 않고 `queued` 로 남긴다. standalone 은 서버와 달리 self-lock보다는 sqflite 단일 큐 포화가 주요 리스크다.
@@ -757,8 +779,12 @@ PC 저장소 `scripts/debug/extractor.py`가 저장한 `testresults/*_api_raw.js
 
 ## registry 2026-09-29.1과 통계 키 전환 (2026-09-29)
 
-- `shared/agency-region-registry`(스키마 v2, PC·지도와 바이트 동일)를 asset 으로 번들한다:
+- `shared/agency-region-registry`(스키마 v2, 지도 레포 정본과 바이트 동일)를 asset 으로 번들한다:
   manifest·links·index·legacy·institutions·region_events(vectors·provenance·data-sources 제외).
+  **정본 이전(2026-10-25)**: 목록의 정본과 빌드·검증·전파 도구는 PC 레포에서 지도 레포(`safetyreport-community-map`)로 옮겼다.
+  갱신은 지도 레포에서 빌드한 뒤 `scripts/agency_registry/sync.py --to <이 레포>` 로 받고 `check.py --repos <지도> <이 레포>` 로 확인한다
+  (절차: 지도 레포 `.agents/skills/cm-agency-registry/SKILL.md`). 이 레포에서 목록 파일을 직접 고치지 않는다.
+  스냅샷 안 `schema.md` 의 "빌더는 safetyreport 에 있다" 문장은 다음 목록 빌드 때 지도 레포에서 고친다(바이트 계약이라 문서 한 줄 때문에 바꾸지 않았다).
 - 통계(기관·담당자 표, 지도 브레이크다운·기관수)의 묶음 기준이 표시 이름에서 `agency_stat_key` 로
   바뀌었다(서버와 같은 규칙·같은 동점 정렬). 출력 행·breakdown에 `agency_key` 추가.
   원문 `처리기관`·`처리기관코드`는 덮어쓰지 않으며, 과거 신고는 조회 시 새 registry 로 다시
