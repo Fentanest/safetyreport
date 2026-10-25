@@ -566,6 +566,57 @@
       "error": "native_attachment_mismatch"
     },
     {
+      "name": "a name contained in another file name still pairs with its own address",
+      "edits": [
+        {
+          "path": "detail.singoList.cFilesArr",
+          "value": [
+            "1.jpg",
+            "21.jpg"
+          ]
+        },
+        {
+          "path": "detail.singoList.urlRfilesArr",
+          "value": [
+            "fileDown/singo/21.jpg",
+            "fileDown/singo/1.jpg"
+          ]
+        }
+      ],
+      "expected": {
+        "result.ARR_C_FILES": [
+          {
+            "FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/1.jpg",
+            "ORGINL_FILE_NM": "1.jpg"
+          },
+          {
+            "FILE_URL": "https://m.safetyreport.go.kr/fileDown/singo/21.jpg",
+            "ORGINL_FILE_NM": "21.jpg"
+          }
+        ]
+      }
+    },
+    {
+      "name": "one address cannot serve two attachment names",
+      "edits": [
+        {
+          "path": "detail.singoList.cFilesArr",
+          "value": [
+            "a.jpg",
+            "a.jpg"
+          ]
+        },
+        {
+          "path": "detail.singoList.urlRfilesArr",
+          "value": [
+            "fileDown/singo/a.jpg",
+            "fileDown/singo/b.jpg"
+          ]
+        }
+      ],
+      "error": "native_attachment_mismatch"
+    },
+    {
       "name": "foreign attachment host is rejected",
       "edits": [
         {

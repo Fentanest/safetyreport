@@ -496,6 +496,8 @@ class StandaloneApiService {
       headers = _headers(session);
       try {
         res = await _pacedGet(uri, headers);
+      } on OfficialRateLimitedException {
+        rethrow; // 중지·마감으로 기다림이 끊긴 것 — 네트워크 오류로 바꾸지 않는다.
       } catch (_) {
         debugPrint('[official_api] status=none retry=1 format=none');
         throw const OfficialNetworkException();
@@ -713,6 +715,7 @@ class StandaloneApiService {
     'native_agency_code_unverified' => '처리기관 코드를 앱용 조회로 확인하지 못함',
     'native_attachment_mismatch' => '첨부 목록이 앱용 응답에서 맞지 않음',
     'native_snapshot_changed' => '조회하는 사이 신고 내용이 바뀜',
+    'native_report_unavailable' => '앱용 조회가 이 신고를 주지 않음',
     'native_not_configured' => '앱용 로그인 정보 없음',
     _ => '앱용 응답 형식을 확인하지 못함($code)',
   };

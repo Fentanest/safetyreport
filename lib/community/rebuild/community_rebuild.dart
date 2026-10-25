@@ -354,11 +354,12 @@ class CommunityRebuild extends ChangeNotifier {
     final s = await _scope();
     final fresh = await _isFreshInstall();
     // PC 서버 DB 가져오기가 '이미 새 기준 자료'로 판단한 데이터셋(2026-10-25 사용자 결정).
+    // 표시 값은 그때 만족한 기준 버전이다 — 기준이 바뀌면(새 다시 불러오기) 통하지 않는다.
     final pcCurrent =
         await _store.meta(
           '${LocalDbService.pcImportCurrentMetaPrefix}${s['local_dataset_id']}',
-        ) !=
-        null;
+        ) ==
+        s['required_version'];
     if ((s['source_account_namespace'] as String).isEmpty &&
         (fresh || pcCurrent)) {
       return false;

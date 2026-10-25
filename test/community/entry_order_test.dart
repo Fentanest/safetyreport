@@ -49,6 +49,11 @@ class StubGate extends CommunityGate {
   void startPolling() {}
 }
 
+class _FailingResetProvider extends ReportProvider {
+  @override
+  Future<void> resetConfig() async => throw Exception('설정 저장 실패(합성)');
+}
+
 Future<ReportProvider> _providerWith(Map<String, Object> prefs) async {
   SharedPreferences.setMockInitialValues(prefs);
   final provider = ReportProvider();
@@ -435,6 +440,49 @@ void main() {
       expect(provider.isConfigured, isFalse);
       expect(find.byType(ClientRetirementScreen), findsNothing);
       expect(find.widgetWithText(TextField, '아이디'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'a failure after queuing the import clears the queued import with the deleted file',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.appMode: 'server',
+        AppPrefsKeys.baseUrl: 'http://pc-server',
+        AppPrefsKeys.apiKey: 'k',
+      });
+      final provider = _FailingResetProvider();
+      await provider.init();
+      final gate = StubGate(enter: true);
+      addTearDown(gate.dispose);
+      ClientRetirementScreen.connectionCheckOverride = (url, _) async =>
+          ServerConnectionResult.ok(normalizedUrl: url);
+      ClientRetirementScreen.downloadOverride = (_) async {};
+      ClientRetirementScreen.detectKindOverride = (_) async => 'server';
+      ClientRetirementScreen.preflightOverride = (_) async {};
+      addTearDown(() {
+        ClientRetirementScreen.connectionCheckOverride = null;
+        ClientRetirementScreen.downloadOverride = null;
+        ClientRetirementScreen.detectKindOverride = null;
+        ClientRetirementScreen.preflightOverride = null;
+      });
+      await tester.pumpWidget(_app(provider, gate));
+      for (var i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      await tester.tap(find.widgetWithText(FilledButton, '확인'));
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+        if (find.text('다시 시도').evaluate().isNotEmpty) break;
+      }
+      expect(find.textContaining('설정 저장 실패'), findsOneWidget);
+      expect(
+        (await SharedPreferences.getInstance()).getString(
+          AppPrefsKeys.pendingDbImport,
+        ),
+        isNull,
+        reason: '지운 파일을 가리키는 대기 작업을 남기지 않는다',
+      );
     },
   );
 

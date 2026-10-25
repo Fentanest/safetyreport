@@ -270,6 +270,12 @@ class SafepeopleApiService {
         }
         throw const NativeUnavailable('native_unauthorized');
       }
+      // 앱용이 신고 한 건을 찾지 못하면(404) 그 신고만 포털로 보강한다 — 세션 거부로 보면 그 신고 하나 때문에 매번
+      // 동기화 전체가 멈춘다(2026-10-25 검토). 소유 불일치(IDOR)는 계정·세션 문제일 수 있어 예전처럼 멈춘다.
+      if (_reportPaths.contains(path) &&
+          (response.statusCode == 404 || code == '404')) {
+        throw const NativeCompatibilityException('native_report_unavailable');
+      }
       if (response.statusCode == 403 ||
           code == '403' ||
           (path != 'api/usr/login' &&
@@ -625,6 +631,13 @@ class SafepeopleApiService {
   }
 
   static const _learnedConflict = 'conflict';
+
+  /// 신고 한 건을 읽는 경로. 이 경로의 404 는 그 신고만의 문제다.
+  static const _reportPaths = {
+    'api/singo/mySingoDetail',
+    'api/singo/selectVhclSafeReport',
+    'api/singo/selectMySafeReportSplmnt',
+  };
 
   static Map<String, String> _readLearnedCodes(SharedPreferences prefs) {
     try {

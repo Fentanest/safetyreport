@@ -73,6 +73,7 @@ class _ClientRetirementScreenState extends State<ClientRetirementScreen> {
       _progress.value = (0, null);
     });
     File? target;
+    var pendingSaved = false;
     try {
       final check =
           await (ClientRetirementScreen.connectionCheckOverride?.call(
@@ -136,10 +137,17 @@ class _ClientRetirementScreenState extends State<ClientRetirementScreen> {
       if (!mounted) return;
       // 변환·탑재는 로그인 직후 기존 경로에서 한다(로그인 계정과 DB 계정 확인, 동기화 전에 넣기).
       await PendingDbImportAction.save(ConvertServerDbAction(target.path));
-      await _leaveClient(hint: false);
+      pendingSaved = true;
+      await _leaveClient(hint: false, provider: provider);
     } on DownloadCancelled {
       _fail('DB 받기를 취소했습니다.', target);
     } catch (e) {
+      // 대기 작업을 남긴 뒤 실패하면 그 작업도 지운다 — 받은 파일을 지우는데 대기 작업이 그 파일을 가리키면 안 된다(2026-10-25 검토).
+      if (pendingSaved) {
+        try {
+          await PendingDbImportAction.save(null);
+        } catch (_) {}
+      }
       _fail(e.toString().replaceFirst('Exception: ', ''), target);
     } finally {
       if (mounted) {
@@ -171,6 +179,7 @@ class _ClientRetirementScreenState extends State<ClientRetirementScreen> {
   }
 
   Future<void> _later() async {
+    final provider = context.read<ReportProvider>();
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -188,11 +197,14 @@ class _ClientRetirementScreenState extends State<ClientRetirementScreen> {
       ),
     );
     if (!mounted) return;
-    await _leaveClient(hint: true);
+    await _leaveClient(hint: true, provider: provider);
   }
 
-  Future<void> _leaveClient({required bool hint}) async {
-    final provider = context.read<ReportProvider>();
+  /// [provider] 는 호출부가 await 전에 잡아 둔 것(화면이 닫힌 뒤 context 를 읽지 않게).
+  Future<void> _leaveClient({
+    required bool hint,
+    required ReportProvider provider,
+  }) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(AppPrefsKeys.pcRestoreHintPending, hint);
     // Client 설정(PC 주소·API 키)을 지우고 백그라운드 Client 동작을 멈춘다 → 루트가 로그인 화면을 연다.

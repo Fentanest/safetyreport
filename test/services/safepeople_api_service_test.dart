@@ -698,6 +698,22 @@ void main() {
   });
 
   test(
+    'a report the app API cannot find (404) falls back to the portal alone',
+    () async {
+      handler = (request) async => request.url.path.endsWith('mySingoDetail')
+          ? response({}, status: 404, code: '404')
+          : null;
+      final result = await StandaloneApiService.fetchReportDetail('SYN1');
+      expect(result.result['portal'], true);
+      expect(
+        StandaloneApiService.lastPortalReason,
+        'native_report_unavailable',
+      );
+      expect(portalCalls, 1);
+    },
+  );
+
+  test(
     'HTTP 200 ownership denial is not treated as a compatibility fallback',
     () async {
       handler = (request) async => request.url.path.endsWith('mySingoDetail')

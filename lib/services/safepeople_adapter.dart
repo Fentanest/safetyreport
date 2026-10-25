@@ -414,16 +414,32 @@ Map<String, dynamic> normalizeNativeDetail({
   // 주소가 일부만 빠진 경우는 예전처럼 포털로 보강한다.
   final present = urls.isEmpty ? const [] : names;
   if (present.length != urls.length) _fail('native_attachment_mismatch');
+  // 이름과 주소를 1:1 로 짝짓는다. 주소의 마지막 경로 조각이 이름과 같은 것을 먼저 쓰고, 없을 때만 포함 검사로 찾는다
+  // ('1.jpg' 가 '.../21.jpg' 에 포함되는 오검출 방지). 같은 주소를 두 이름에 쓰지 않는다(2026-10-25 검토).
+  final usedUrls = <int>{};
   result['ARR_C_FILES'] = [
     for (final value in present)
       (() {
         // 확장자로 거절하지 않는다(2026-10-24 사용자 결정: DB에는 링크만 저장, .mkv 등 허용).
         final name = _text(value);
-        final matches = urls
-            .where((u) => name.isNotEmpty && _text(u).contains(name))
-            .toList();
-        if (matches.length != 1) _fail('native_attachment_mismatch');
-        return {'FILE_URL': _fileUrl(matches.single), 'ORGINL_FILE_NM': name};
+        bool tail(Object? u) => _text(u).split('?').first.split('/').last == name;
+        var matches = [
+          for (var i = 0; i < urls.length; i++)
+            if (name.isNotEmpty && tail(urls[i])) i,
+        ];
+        if (matches.isEmpty) {
+          matches = [
+            for (var i = 0; i < urls.length; i++)
+              if (name.isNotEmpty && _text(urls[i]).contains(name)) i,
+          ];
+        }
+        if (matches.length != 1 || !usedUrls.add(matches.single)) {
+          _fail('native_attachment_mismatch');
+        }
+        return {
+          'FILE_URL': _fileUrl(urls[matches.single]),
+          'ORGINL_FILE_NM': name,
+        };
       })(),
   ];
   final history = detail['splmntList'];

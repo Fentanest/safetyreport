@@ -400,6 +400,10 @@ class LocalDbService {
   /// 이 표시가 있는 데이터셋은 1회 다시 불러오기(`source-rebuild-2026-10-11.1`)를 끝낸 것으로 본다(2026-10-25 사용자 결정).
   static const pcImportCurrentMetaPrefix = 'pc_import_current:';
 
+  /// 위 표시의 값: 어떤 1회 다시 불러오기 기준을 이미 만족하는지. 기준 버전이 바뀌면 표시가 더는 통하지 않는다
+  /// (`communityRebuildRequiredVersion` 과 같아야 한다 — 시험이 확인).
+  static const pcImportStandardVersion = 'source-rebuild-2026-10-11.1';
+
   /// PC 3.1.0(새 분류 기준·1회 다시 불러오기) 출시일 2026-10-12 00:00 KST. 이보다 늦게 받은 상세 원본만 새 기준 자료로 본다.
   static const pcSourceStandardSince = '2026-10-11T15:00:00Z';
 
@@ -5757,7 +5761,7 @@ class LocalDbService {
           final store = await CommunityStore.open();
           await store.setMeta(
             '$pcImportCurrentMetaPrefix${await store.localDatasetId()}',
-            DateTime.now().toUtc().toIso8601String(),
+            pcImportStandardVersion,
           );
         } catch (_) {}
       }

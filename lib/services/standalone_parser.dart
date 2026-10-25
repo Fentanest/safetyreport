@@ -300,14 +300,19 @@ Report parseJsonToReport(
     splmntDmndNo = int.tryParse(rawDmndNo) ?? 0;
   }
   final answersList = detailData['answers'] as List? ?? [];
-  // 앱용 원본에는 보완 기한 종료 여부(SPLMNT_FNSH_YN)가 없어 null 이다. 2026-10-25 사용자 결정: 그 경우는 기한과 관계없이
-  // 보완 중으로 본다(포털 원본의 'Y' = 기한 지남은 예전처럼 보완요청이 아니다). 완료 플래그도 'Y' 가 아니면 미완료로 본다.
+  // 앱용 원본에는 보완 기한 종료 여부(SPLMNT_FNSH_YN)가 없어 null 이다. 2026-10-25 사용자 결정: 앱용 원본은 기한과 관계없이
+  // 보완 중으로 보고, 완료 플래그도 'Y' 가 아니면 미완료로 본다. 포털·PC 원본은 PC 파서와 같은 규칙('N' 만)을 그대로 쓴다.
+  // 앱용 원본 표시는 safepeople_adapter 만 넣는 `STTEMNT_IMAGE_URL_ORG` 열이다.
+  final nativeResult = detailData.containsKey('STTEMNT_IMAGE_URL_ORG');
   final splmntOpen =
       splmntDmndNo > 0 &&
-      detailData['SPLMNT_FNSH_YN'] != 'Y' &&
-      detailData['SPLMNT_CMPTN_YN'] != 'Y' &&
       answersList.isEmpty &&
-      cNow == 0;
+      cNow == 0 &&
+      (nativeResult
+          ? detailData['SPLMNT_FNSH_YN'] != 'Y' &&
+                detailData['SPLMNT_CMPTN_YN'] != 'Y'
+          : detailData['SPLMNT_FNSH_YN'] == 'N' &&
+                detailData['SPLMNT_CMPTN_YN'] == 'N');
 
   final rawStatus = _cNowStatus[cNow] ?? (cNow > 0 ? cNow.toString() : '진행');
   // 답변완료 대역(C_NOW 10~19)에 답변이 있는데 상태를 못 알아보면 '처리중'으로 떨어지지 않게 한다.

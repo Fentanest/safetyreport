@@ -113,9 +113,14 @@ void main() {
   test(
     'a PC DB judged current at import needs no rebuild and records its own baseline',
     () async {
+      expect(
+        LocalDbService.pcImportStandardVersion,
+        communityRebuildRequiredVersion,
+        reason: '가져오기 표시 기준과 다시 불러오기 기준 버전이 같아야 한다(기준을 올리면 함께 검토)',
+      );
       await store.setMeta(
         '${LocalDbService.pcImportCurrentMetaPrefix}${await store.localDatasetId()}',
-        '2026-10-25T00:00:00Z',
+        LocalDbService.pcImportStandardVersion,
       );
       final rebuild = makeRebuild(facts: (reports: 3162, legacyReset: null));
       expect(await rebuild.required(), isFalse);
@@ -128,6 +133,21 @@ void main() {
         await makeRebuild(facts: (reports: 3, legacyReset: null)).required(),
         isTrue,
       );
+    },
+  );
+
+  test(
+    'a PC import mark for an older rebuild standard does not skip a newer one',
+    () async {
+      await store.setMeta(
+        '${LocalDbService.pcImportCurrentMetaPrefix}${await store.localDatasetId()}',
+        'source-rebuild-2000-01-01.1',
+      );
+      expect(
+        await makeRebuild(facts: (reports: 3, legacyReset: null)).required(),
+        isTrue,
+      );
+      expect(await rows(), isEmpty);
     },
   );
 

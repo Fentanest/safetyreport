@@ -842,6 +842,12 @@ class SyncEngine {
             // API 계층이 이미 자동 재로그인을 해 봤고 실패했다(비밀번호 거부·로그인 정보 없음) — 동기화를 멈추고 안내.
             rethrow;
           } on AuthTemporarilyUnavailableException {
+            // 중지 요청·백그라운드 마감이면 공식 요청 관문이 요청 제한 예외로 끊는다 — 오류가 아니라 중지다(2026-10-25 검토).
+            if (StandaloneApiService.abortWait?.call() == true) {
+              _stopRequested = true;
+              _log('중지 요청 — 상세 조회를 멈춤 ($done/$todoCount건 저장됨)');
+              break;
+            }
             // 네트워크·점검 — 남은 건도 같은 이유로 실패하므로 멈춘다. '토큰 만료'로 안내하지 않는다.
             rethrow;
           } on CaptureStoreUnavailable catch (e) {
