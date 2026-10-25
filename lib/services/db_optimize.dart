@@ -1255,13 +1255,25 @@ class DbOptimize {
     }
     var doneCount = holdsOnly ? 0 : startIndex;
     var lastCursor = cursor;
-    DbOptimizeState.update(
-      total: total,
-      done: doneCount,
-      state: 'running',
-      stage: 'running',
-      message: '',
-    );
+    // DB 전체 건수가 아니라 커서·보류를 반영한 이번 처리 목록으로 표시를 결정한다.
+    // 빈 회차도 아래 공통 완료 경로에서 기존 메타·round·보류 배출 규칙을 따른다.
+    final hasWork = sweep.isNotEmpty;
+    if (hasWork) {
+      await clearLastError();
+      DbOptimizeState.update(
+        total: total,
+        done: doneCount,
+        state: 'running',
+        stage: 'running',
+        message: '',
+        finishedAt: '',
+      );
+      DbOptimizeState.appendLog(
+        'DB 최적화 시작(대상 ${sweep.length}건, 파서 $mobileParserVersion)'
+        '${cursor.isNotEmpty ? ', 커서 $cursor부터 이어서' : ''}'
+        '${holds.isNotEmpty ? ', 보류 ${holds.length}건부터 다시 시도' : ''}',
+      );
+    }
 
     // 같은 회차 재시도분(시도 1~2회). 보류로 넘어간 신고·다음 회차분은 제외한다.
     bool retryable(String id) {
@@ -1591,22 +1603,23 @@ class DbOptimize {
           0,
           (a, e) => a + ((e as num?)?.toInt() ?? 0),
         );
-        DbOptimizeState.appendLog(
-          '완료(재파싱 변경 $changed건, 공유 재전송 $events건'
-          '${forwarded > 0 ? ', 일반 크롤로 넘김 $forwarded건' : ''}'
-          '${skippedTotal > 0 ? ', 건너뜀 $skippedTotal건' : ''})',
-        );
-        final now = DateTime.now();
-        String two(int v) => v.toString().padLeft(2, '0');
-        final finishedAt =
-            '${now.year}-${two(now.month)}-${two(now.day)} ${two(now.hour)}:${two(now.minute)}:${two(now.second)}';
-        DbOptimizeState.update(
-          state: 'completed',
-          stage: 'done',
-          done: total,
-          finishedAt: finishedAt,
-          message: '재파싱 변경 $changed건${events > 0 ? ', 공유 재전송 $events건' : ''}',
-        );
+        if (hasWork) {
+          DbOptimizeState.appendLog(
+            '완료(재파싱 변경 $changed건, 공유 재전송 $events건'
+            '${forwarded > 0 ? ', 일반 크롤로 넘김 $forwarded건' : ''}'
+            '${skippedTotal > 0 ? ', 건너뜀 $skippedTotal건' : ''})',
+          );
+          DbOptimizeState.update(
+            state: 'completed',
+            stage: 'done',
+            done: total,
+            finishedAt: DateTime.now().toUtc().toIso8601String(),
+            message: '재파싱 변경 $changed건${events > 0 ? ', 공유 재전송 $events건' : ''}',
+          );
+        } else {
+          // 새 설치·빈 DB·커서 끝: 진행/완료 알림이나 로그를 만들지 않는다.
+          DbOptimizeState.clearDisplay();
+        }
         if (changed > 0) {
           try {
             await DuplicateProjectionService.refreshDuplicateGroups(
@@ -2043,24 +2056,6 @@ class DbOptimize {
       if (!_startAllowedNow) return;
       _stopRequested = false;
       _restArmed = false;
-      final d = await LocalDbService.db;
-      final countRows = await d.query('reports', columns: ['ID']);
-      DbOptimizeState.update(
-        state: 'running',
-        stage: 'starting',
-        total: countRows.length,
-        done: 0,
-        message: '',
-        finishedAt: '',
-      );
-      // 재시도 시작: 남았던 마지막 오류 표시를 해제한다(표시줄 복원용 영속분 포함).
-      await clearLastError();
-      final meta = await readMeta() ?? {};
-      DbOptimizeState.appendLog(
-        'DB 최적화 시작(대상 ${countRows.length}건, 파서 $mobileParserVersion)'
-        '${(meta['cursor'] as String?)?.isNotEmpty == true ? ', 커서 ${meta['cursor']}부터 이어서' : ''}'
-        '${((meta['holds'] ?? meta['pending']) as List?)?.isNotEmpty == true ? ', 보류 ${((meta['holds'] ?? meta['pending']) as List).length}건부터 다시 시도' : ''}',
-      );
       // 시작 때 DB 정체를 잡는다(쉼 중 교체 감지용).
       final driverIdentity = await _captureIdentity();
       try {

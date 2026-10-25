@@ -217,6 +217,7 @@ class MaintenanceService {
       total: total,
       done: done,
       message: '$filled건 채움${failed > 0 ? ', $failed건은 다음에 다시' : ''}',
+      finishedAt: DateTime.now().toUtc().toIso8601String(),
     );
   }
 

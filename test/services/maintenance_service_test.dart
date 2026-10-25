@@ -145,6 +145,7 @@ void main() {
 
       final job = MaintenanceService.photoJob.value!;
       expect(job.state, 'completed');
+      expect(DateTime.tryParse(job.finishedAt), isNotNull);
       expect(job.done, 2);
       expect(job.message, '2건 채움');
       expect(await LocalDbService.pendingPhotoRows(), isEmpty);
