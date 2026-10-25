@@ -100,10 +100,7 @@ String _fileUrl(Object? value) {
 String _mapUrl(Object? value) {
   final text = _text(value);
   final uri = Uri.tryParse(text);
-  const hosts = {
-    'spi.map.kakao.com': '/map2/',
-    'map2.daum.net': '/map/',
-  };
+  const hosts = {'spi.map.kakao.com': '/map2/', 'map2.daum.net': '/map/'};
   final prefix = uri == null ? null : hosts[uri.host];
   if (uri != null &&
       prefix != null &&
@@ -480,7 +477,10 @@ Map<String, dynamic> normalizeNativeDetail({
       _fail('native_snapshot_changed');
     }
     final complete = supplement['SPLMNT_CMPTN_YN'];
-    if (!['Y', 'N'].contains(complete)) {
+    // 공식 서버는 답변까지 난 신고의 보완 상세에서 이 값을 null 로 주기도 한다(2026-10-25 실측 10건, 포털 원문도 같은 null).
+    // 답변이 있거나 처리 중이 아니면 보완 상태가 결과를 바꾸지 않으므로 null 을 그대로 받는다.
+    final settled = answers.isNotEmpty || !_isOngoing(vehicle['C_NOW']);
+    if (!['Y', 'N'].contains(complete) && !(complete == null && settled)) {
       _fail('native_supplement_status_unverified');
     }
     if (!['splmntDmndDt', 'splmntCmptnDt'].every(latest.containsKey) ||
@@ -488,7 +488,7 @@ Map<String, dynamic> normalizeNativeDetail({
         (complete == 'Y' && _text(latest['splmntCmptnDt']).isEmpty)) {
       _fail('native_incomplete_supplement_history');
     }
-    if (report['splmntCmptnYn'] != complete) {
+    if (complete != null && report['splmntCmptnYn'] != complete) {
       _fail('native_snapshot_changed');
     }
     if (complete == 'N' && _isOngoing(vehicle['C_NOW']) && answers.isEmpty) {

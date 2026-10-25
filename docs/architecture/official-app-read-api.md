@@ -67,6 +67,9 @@ PC 레포는 배포하지 않으므로 반영하지 않는다(모바일 일원�
 3. 기관 이름 검색: `api/sys/insttSub3`를 말단 기관명으로 끝까지(쪽당 10건, 최대 60쪽) 읽어 `fullNm`이 답변의 기관 전체명과 **정확히 하나** 일치하면 그 `cd` — 출처 `instt_search`.
    결과는 기관 전체명별로 앱 내부 저장소(`AppPrefsKeys.nativeAgencyCodeCache`)에 180일 보관하고, 못 찾음은 7일 뒤 다시 검색한다. 신고 DB 표는 바꾸지 않는다.
 4. 그래도 없거나(후보 0·2개 이상·끝까지 못 읽음) 기관명이 없으면 `native_agency_code_unverified`로 그 신고만 포털 보강한다. 이 판정은 차량·보완 추가 조회 전에 한다.
+   이름 검색이 실패하는 주된 이유는 기관 개편이다(2026-10-25 실측 11곳): 신고에는 답변 당시 기관명·코드가 남고 공식 목록은 현재 이름만 준다
+   (예: 김포경찰서 교통과 → 현재 목록은 경비교통과, 전라남도경찰청 → 전남경찰청). 비슷한 이름으로 맞추면 다른 부서 코드가 붙으므로 맞추지 않는다.
+   첫 동기화에서 포털로 보강한 신고는 다음 동기화부터 2번(`stored_answer`)으로 앱용 조회가 된다.
 출처는 앱용 원본의 `compatibility.agency_code_sources`(답변 순서)에 남는다. 검색 결과의 첫 행이나 상위기관 코드(`bestInsttCode`/`sehighInsttCode`)로 대체하지 않는다.
 같은 사용자 DB의 다른 신고에서 기관명→코드를 가져오는 방안(나)은 채택하지 않았다.
 기존 `agency_registry`가 이름으로 계산하는 현행 통계 코드(`code_derived`)와 신고 답변 원문 `C_MANAGE_ORG`를 혼동하지 않는다.
@@ -144,7 +147,7 @@ PC 레포는 배포하지 않으므로 반영하지 않는다(모바일 일원�
 | 요청·실제 완료 시각 | 기본 상세의 `splmntDmndDt`, `splmntCmptnDt` | 관측 형식은 `yyyyMMddHHmm`(분 단위). 전용 조회의 `SPLMNT_CMPTN_DT`는 `yyyyMMdd`(일 단위). 포털의 epoch milliseconds를 그대로 복원할 수 있는 계약이 아니다 |
 | 보완된 위치·차량·발생 시각 | 전용 조회의 `SPLMNT_VHRNO`, `SPLMNT_C_A_W/E`, `SPLMNT_RN_ADRES`, `SPLMNT_C_A_ADD*`, `SPLMNT_DEVEL_DATE/TIME` | 기존과 같이 보완 완료 조건을 확인한 뒤 원래 신고 값에 반영 |
 | 보완 첨부 | `SPLMNT_C_FILES`, `SPLMNT_C_R_FILES` 및 정렬된 `C_FILE_NAMES`, `C_FILE_TY_LIST`, 토큰·크기·출처 배열 | 새 파일 경로의 날짜 기준은 서버 `C_FILE_DATE_BASE`를 사용한다. `FQ_SPLMNT_DMND_NO`와 최신 차수를 맞춘다 |
-| 완료·미응답 | `SPLMNT_CMPTN_YN`, 신고의 `cNow/cNowStat`, 이력의 보완 가능 기간 | `SPLMNT_FNSH_YN`은 확인한 두 앱용 응답에 없다. N 완료 플래그만으로 미응답이라고 판단하면 취하 신고를 잘못 표시한다 |
+| 완료·미응답 | `SPLMNT_CMPTN_YN`, 신고의 `cNow/cNowStat`, 이력의 보완 가능 기간 | `SPLMNT_FNSH_YN`은 확인한 두 앱용 응답에 없다. N 완료 플래그만으로 미응답이라고 판단하면 취하 신고를 잘못 표시한다<br>답변까지 난 신고는 전용 조회의 `SPLMNT_CMPTN_YN`이 JSON null 로 오기도 한다(2026-10-25 실측 10건, 포털 원문도 같은 null, 신고의 `splmntCmptnYn`은 Y). 답변이 있거나 처리 중이 아니면 null 을 그대로 받고, 처리 중·답변 없음일 때만 포털 보강한다 |
 
 현재 구현은 사용자 지시에 따라 분 단위 보완 시각을 허용하고 기존 epoch-ms 입력 형식으로 변환한다.
 초·밀리초 정밀도 부족만으로 포털 보강하지 않으며, 원래 포털 시각과 완전히 같은 정밀도라고 주장하지 않는다.

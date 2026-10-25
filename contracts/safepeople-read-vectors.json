@@ -2920,6 +2920,110 @@
       "error": "native_snapshot_changed"
     },
     {
+      "name": "answered supplement with null detail completion flag keeps portal null",
+      "edits": [
+        {
+          "path": "detail.singoList.cNow",
+          "value": "10"
+        },
+        {
+          "path": "vehicle.C_NOW",
+          "value": "10"
+        },
+        {
+          "path": "detail.splmntList",
+          "value": [
+            {
+              "splmntDmndNo": 2,
+              "splmntRqstr": "합성 요청자",
+              "splmntRqstrTelno": "synthetic-staff-contact",
+              "splmntDmndDt": "202610231015",
+              "splmntCmptnDt": "202610241210",
+              "splmntFnshDt": null
+            }
+          ]
+        },
+        {
+          "path": "supplement",
+          "value": {
+            "C_NO": "SYN1",
+            "SPLMNT_DMND_NO": 2,
+            "SPLMNT_CMPTN_YN": null,
+            "SPLMNT_DMND_CONTENTS": "합성 요청",
+            "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+            "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+            "SPLMNT_RN_ADRES": "합성 수정 위치",
+            "SPLMNT_C_A_ADD2": "합성 수정 위치",
+            "SPLMNT_C_A_W": 37.6,
+            "SPLMNT_C_A_E": 127.2,
+            "SPLMNT_DEVEL_DATE": "20261023",
+            "SPLMNT_DEVEL_TIME": "1015",
+            "SPLMNT_C_FILES": "supplement.jpg",
+            "SPLMNT_C_R_FILES": "supplement.jpg"
+          }
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": "Y"
+        }
+      ],
+      "expected": {
+        "result.SPLMNT_DMND_NO": 2,
+        "result.SPLMNT_CMPTN_YN": null,
+        "result.SPLMNT_CMPTN_DT": 1792811400000
+      }
+    },
+    {
+      "name": "ongoing unanswered supplement with null detail completion flag requires portal",
+      "edits": [
+        {
+          "path": "detail.singoList.cNow",
+          "value": "0"
+        },
+        {
+          "path": "vehicle.C_NOW",
+          "value": "0"
+        },
+        {
+          "path": "detail.splmntList",
+          "value": [
+            {
+              "splmntDmndNo": 2,
+              "splmntRqstr": "합성 요청자",
+              "splmntRqstrTelno": "synthetic-staff-contact",
+              "splmntDmndDt": "202610231015",
+              "splmntCmptnDt": null,
+              "splmntFnshDt": null
+            }
+          ]
+        },
+        {
+          "path": "supplement",
+          "value": {
+            "C_NO": "SYN1",
+            "SPLMNT_DMND_NO": 2,
+            "SPLMNT_CMPTN_YN": null,
+            "SPLMNT_DMND_CONTENTS": "합성 요청",
+            "SPLMNT_ANS_CONTENTS": "합성 보완 의견",
+            "SPLMNT_VHRNO": "SYNTHETIC-UPDATED",
+            "SPLMNT_RN_ADRES": "합성 수정 위치",
+            "SPLMNT_C_A_ADD2": "합성 수정 위치",
+            "SPLMNT_C_A_W": 37.6,
+            "SPLMNT_C_A_E": 127.2,
+            "SPLMNT_DEVEL_DATE": "20261023",
+            "SPLMNT_DEVEL_TIME": "1015",
+            "SPLMNT_C_FILES": "supplement.jpg",
+            "SPLMNT_C_R_FILES": "supplement.jpg"
+          }
+        },
+        {
+          "path": "detail.singoList.splmntCmptnYn",
+          "value": "N"
+        }
+      ],
+      "error": "native_supplement_status_unverified"
+    },
+    {
       "name": "withdrawn incomplete supplement ignores display cNowStat",
       "edits": [
         {
