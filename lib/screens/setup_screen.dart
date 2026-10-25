@@ -145,6 +145,32 @@ class _SetupScreenState extends State<SetupScreen> {
   }
 
   Future<void> _enterDemo() async {
+    // PC 버전 DB 가져오기가 남아 있으면 Demo 로 들어가기 전에 묻는다 — Demo 는 그 대기 작업을 버린다(받은 파일은 지우지 않는다).
+    if (await PendingDbImportAction.read() != null) {
+      if (!mounted) return;
+      final proceed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('PC 버전 DB 가져오기 취소'),
+          content: const Text(
+            '받아 둔 PC 버전 DB를 아직 가져오지 않았습니다.\n'
+            'Demo로 들어가면 이 가져오기를 취소합니다. 받은 파일은 지우지 않으므로 '
+            '나중에 설정 > 데이터 관리 > DB 복원으로 가져올 수 있습니다.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('돌아가기'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Demo로 들어가기'),
+            ),
+          ],
+        ),
+      );
+      if (proceed != true || !mounted) return;
+    }
     setState(() {
       _loading = true;
       _errorMessage = null;
@@ -322,7 +348,9 @@ class _SetupScreenState extends State<SetupScreen> {
     }
   }
 
-  Future<void> _maybeShowPcRestoreHint(PendingDbImportStatus importStatus) async {
+  Future<void> _maybeShowPcRestoreHint(
+    PendingDbImportStatus importStatus,
+  ) async {
     final prefs = await SharedPreferences.getInstance();
     if (prefs.getBool(AppPrefsKeys.pcRestoreHintPending) != true) return;
     await prefs.remove(AppPrefsKeys.pcRestoreHintPending);
