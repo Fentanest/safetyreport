@@ -19,10 +19,10 @@ import '../widgets/sr_snack_bar.dart';
 
 /// 들여쓰기 2칸 고정폭 JSON(사람이 보는 사본·원본 보기 화면 공용 형식).
 /// 서버 `<datapath>/raw_details/<ID>.json`, 모바일
-/// `Documents/mysafetyreport/raw_details/<ID>.json` 과 같은 직렬화다.
+/// 앱 내부 `raw_details/<ID>.json` 과 같은 직렬화다.
 @visibleForTesting
 String prettyRawJson(Map<String, dynamic> json) =>
-    const JsonEncoder.withIndent('  ').convert(json);
+    encodeRawDetailFile(json);
 
 /// 원본 보기 줄 한 개의 대략 높이(고정폭 12pt·줄간격 1.5 → 18 + 여유).
 /// 검색 이동의 첫 점프 씨앗에만 쓰고(줄 번호 비율), 반복 어림에는 쓰지 않는다 —

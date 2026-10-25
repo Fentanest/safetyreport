@@ -1,4 +1,7 @@
 import 'package:flutter/services.dart';
+import 'package:safetyreport/community/gate/gate_state.dart'
+    show datasetKeyForOfficialId;
+import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/standalone_auto_sync_service.dart';
 import 'package:safetyreport/services/standalone_pending_queue_store.dart';
 import 'dart:io';
@@ -69,6 +72,100 @@ void main() {
     await CommunityStore.closeForTest(store.path);
     await dir.delete(recursive: true);
   });
+  for (final scenario in [
+    'empty',
+    'complete',
+    'stop',
+    'unfinished',
+    'preserve',
+  ]) {
+    test('full resync rebuild baseline: $scenario', () async {
+      const account = 'synthetic-official-id';
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(AppPrefsKeys.standaloneUsername, account);
+      final namespace = datasetKeyForOfficialId(account);
+      final old = await store.localDatasetId();
+      if (scenario != 'unfinished') {
+        await store.db.insert('rebuild_jobs', {
+          'run_id': 'previous-completion',
+          'required_version': communityRebuildRequiredVersion,
+          'local_dataset_id': old,
+          'source_account_namespace': namespace,
+          'state': RebuildStates.completed,
+          'updated_at': isoUtc(DateTime.now()),
+        });
+      }
+      StandaloneApiService.listForTest = (_, _) async => {
+        'totalCnt': scenario == 'empty' ? 0 : 1,
+        'result': scenario == 'empty'
+            ? []
+            : [
+                {'C_NO': '002'},
+              ],
+      };
+      var calls = 0;
+      StandaloneApiService.detailForTest = (_) async {
+        calls++;
+        // 상세 완료/중지 전에 회전과 기준선이 이미 함께 저장돼 있어야 한다.
+        final current = await store.db.query(
+          'rebuild_jobs',
+          where: 'local_dataset_id=?',
+          whereArgs: [await store.localDatasetId()],
+        );
+        expect(current, scenario == 'unfinished' ? isEmpty : hasLength(1));
+        if (scenario == 'stop') {
+          SyncEngine.stop();
+          throw const OfficialRateLimitedException();
+        }
+        final detail = <String, dynamic>{
+          'C_NO': '002',
+          'C_TITLE': '합성 신고',
+          'C_NOW': 0,
+          'C_DATE': '2026-09-01',
+          'C_CONTENT': '합성 내용',
+        };
+        return (result: detail, envelope: {'result': detail});
+      };
+      final result = await SyncEngine.start(
+        fullSync: true,
+        preserveDataset: scenario == 'preserve',
+      );
+      expect(result.cancelled, scenario == 'stop');
+      if (scenario != 'stop') {
+        expect(result.failed, isFalse, reason: result.errorMessage);
+      }
+      expect(calls, scenario == 'empty' ? 0 : 1);
+      final current = await store.localDatasetId();
+      expect(current, scenario == 'preserve' ? old : isNot(old));
+      await CommunityStore.closeForTest(store.path);
+      store = await CommunityStore.open(
+        path: store.path,
+        factory: databaseFactoryFfi,
+      );
+      final rebuild = CommunityRebuild(
+        store: store,
+        localDatasetId: store.localDatasetId,
+        sourceNamespace: () async => namespace,
+        gateFresh: () async => false,
+        personalDbFacts: () async => (reports: 1, legacyReset: null),
+      );
+      addTearDown(rebuild.dispose);
+      expect(await rebuild.required(), scenario == 'unfinished');
+      final rows = await store.db.query(
+        'rebuild_jobs',
+        where: 'local_dataset_id=?',
+        whereArgs: [current],
+      );
+      if (scenario == 'unfinished') {
+        expect(rows, isEmpty);
+      } else if (scenario == 'preserve') {
+        expect(rows.single['run_id'], 'previous-completion');
+      } else {
+        expect(rows.single['confirmed_at'], communityRebuildFullResyncBaseline);
+      }
+    });
+  }
+
   test(
     'headless notification drain fetches without Activity FGS and keeps offline work',
     () async {

@@ -337,6 +337,35 @@ Set<String> nativeAgencyNamesToSearch(
   return missing;
 }
 
+/// 첨부 이름 → 주소 인덱스. 마지막 경로 조각을 우선하고 유일한 포함 일치만
+/// 허용한다. 저장용 정규화와 일시적인 영상 토큰 조회가 같은 규칙을 쓴다.
+List<int> nativeAttachmentIndices(List names, List urls) {
+  if (names.length != urls.length) _fail('native_attachment_mismatch');
+  final used = <int>{};
+  return [
+    for (final value in names)
+      (() {
+        final name = _text(value);
+        var matches = [
+          for (var i = 0; i < urls.length; i++)
+            if (name.isNotEmpty &&
+                _text(urls[i]).split('?').first.split('/').last == name)
+              i,
+        ];
+        if (matches.isEmpty) {
+          matches = [
+            for (var i = 0; i < urls.length; i++)
+              if (name.isNotEmpty && _text(urls[i]).contains(name)) i,
+          ];
+        }
+        if (matches.length != 1 || !used.add(matches.single)) {
+          _fail('native_attachment_mismatch');
+        }
+        return matches.single;
+      })(),
+  ];
+}
+
 Map<String, dynamic> normalizeNativeDetail({
   required String reportId,
   required Map<String, dynamic> detail,
@@ -414,33 +443,13 @@ Map<String, dynamic> normalizeNativeDetail({
   // 주소가 일부만 빠진 경우는 예전처럼 포털로 보강한다.
   final present = urls.isEmpty ? const [] : names;
   if (present.length != urls.length) _fail('native_attachment_mismatch');
-  // 이름과 주소를 1:1 로 짝짓는다. 주소의 마지막 경로 조각이 이름과 같은 것을 먼저 쓰고, 없을 때만 포함 검사로 찾는다
-  // ('1.jpg' 가 '.../21.jpg' 에 포함되는 오검출 방지). 같은 주소를 두 이름에 쓰지 않는다(2026-10-25 검토).
-  final usedUrls = <int>{};
+  final indices = nativeAttachmentIndices(present, urls);
   result['ARR_C_FILES'] = [
-    for (final value in present)
-      (() {
-        // 확장자로 거절하지 않는다(2026-10-24 사용자 결정: DB에는 링크만 저장, .mkv 등 허용).
-        final name = _text(value);
-        bool tail(Object? u) => _text(u).split('?').first.split('/').last == name;
-        var matches = [
-          for (var i = 0; i < urls.length; i++)
-            if (name.isNotEmpty && tail(urls[i])) i,
-        ];
-        if (matches.isEmpty) {
-          matches = [
-            for (var i = 0; i < urls.length; i++)
-              if (name.isNotEmpty && _text(urls[i]).contains(name)) i,
-          ];
-        }
-        if (matches.length != 1 || !usedUrls.add(matches.single)) {
-          _fail('native_attachment_mismatch');
-        }
-        return {
-          'FILE_URL': _fileUrl(urls[matches.single]),
-          'ORGINL_FILE_NM': name,
-        };
-      })(),
+    for (var i = 0; i < present.length; i++)
+      {
+        'FILE_URL': _fileUrl(urls[indices[i]]),
+        'ORGINL_FILE_NM': _text(present[i]),
+      },
   ];
   final history = detail['splmntList'];
   if (history is! List) _fail('native_missing_supplements');

@@ -33,6 +33,7 @@ class MainActivity : FlutterFragmentActivity() {
     private val QUICK_ACTION_ID = "mode_primary_action"
     private val EVENT_QUICK_SYNC = "quick_sync"
     private val EVENT_QUICK_CRAWL = "quick_crawl"
+    private var fileExportChannel: FileExportChannel? = null
     private var exportResult: MethodChannel.Result? = null
     private var exportSource: java.io.File? = null
     private val EXPORT_REQUEST = 9136
@@ -68,6 +69,8 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun onDestroy() {
+        fileExportChannel?.dispose()
+        fileExportChannel = null
         if (SyncForegroundService.stoppedListener === syncStoppedListener) {
             if (shouldDestroyEngineWithHost()) {
                 SyncForegroundService.activeOwner?.let { owner -> syncStoppedListener?.invoke(owner, "engine_destroyed") }
@@ -422,6 +425,7 @@ class MainActivity : FlutterFragmentActivity() {
     @Deprecated("Activity callback required by the existing MethodChannel")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (fileExportChannel?.onActivityResult(requestCode, resultCode, data) == true) return
         if (requestCode != EXPORT_REQUEST) return
         val result = exportResult ?: return
         val source = exportSource
@@ -453,6 +457,7 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        fileExportChannel = FileExportChannel(this, flutterEngine.dartExecutor.binaryMessenger)
 
         communityDartReady = false
         val authChannel = MethodChannel(

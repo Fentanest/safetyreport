@@ -7,6 +7,7 @@ import 'package:http/io_client.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'app_prefs_keys.dart';
 import 'official_session.dart';
+import 'native_video_tokens.dart';
 import 'safepeople_adapter.dart';
 import 'safepeople_client_identity.dart';
 import 'standalone_auth_service.dart';
@@ -169,6 +170,7 @@ class SafepeopleApiService {
     OfficialSession? session,
     bool Function()? stop,
     void Function(String)? notice,
+    bool stopOnRateLimit = false,
   }) async {
     if (!_paths.contains(path)) throw ArgumentError('지원하지 않는 공식 읽기 경로입니다.');
     const waits = [10, 20, 30, 60, 180, 300];
@@ -258,7 +260,9 @@ class SafepeopleApiService {
           waits[attempt < waits.length ? attempt : waits.length - 1],
         );
         _nextAt = _now().add(wait);
-        if (path == 'api/usr/login' || attempt >= waits.length) {
+        if (stopOnRateLimit ||
+            path == 'api/usr/login' ||
+            attempt >= waits.length) {
           throw const OfficialRateLimitedException();
         }
         notice?.call('안전신문고 요청 제한으로 ${wait.inSeconds}초 기다린 뒤 이어서 받습니다.');
@@ -386,6 +390,7 @@ class SafepeopleApiService {
     OfficialCredentialScope scope, {
     bool Function()? stop,
     void Function(String)? notice,
+    bool stopOnRateLimit = false,
   }) async {
     for (var attempt = 0; attempt < 2; attempt++) {
       final session = await _session(scope, refresh: attempt == 1, stop: stop);
@@ -397,6 +402,7 @@ class SafepeopleApiService {
           session: session,
           stop: stop,
           notice: notice,
+          stopOnRateLimit: stopOnRateLimit,
         );
         if (response.cookie != null) {
           await StandaloneAuthService.updateNativeCookies(
@@ -754,5 +760,62 @@ class SafepeopleApiService {
     _checkStop(stop);
     await StandaloneAuthService.checkNativeScope(scope);
     return envelope;
+  }
+}
+
+/// 신고 상세 시트 하나의 영상 자격. 응답 원문은 보관하지 않고 파일별 토큰만
+/// 메모리에 남긴다. 실패도 공유하며 명시적인 재시도에서만 다시 조회한다.
+class SafepeopleVideoSession {
+  SafepeopleVideoSession(this.reportId);
+  final String reportId;
+  Future<OfficialCredentialScope?>? _credentials;
+  Future<NativeVideoTokens>? _pending;
+  bool _loading = false;
+  bool _disposed = false;
+
+  Future<Uri> resolve(Uri uri, {bool refresh = false}) async {
+    if (!SafepeopleApiService.isNativeFileUri(uri) ||
+        !NativeVideoTokens.isVideo(uri)) {
+      return uri;
+    }
+    if (_disposed) throw const NativeUnavailable('native_video_closed');
+    final scope = await (_credentials ??=
+        StandaloneAuthService.nativeCredentials());
+    if (scope == null) {
+      _credentials = null;
+      throw const TokenExpiredException();
+    }
+    await StandaloneAuthService.checkNativeScope(scope);
+    if (_disposed) throw const NativeUnavailable('native_video_closed');
+    if (refresh && !_loading) _pending = null;
+    final pending = _pending ??= _load(scope);
+    final tokens = await pending;
+    await StandaloneAuthService.checkNativeScope(scope);
+    if (_disposed) throw const NativeUnavailable('native_video_closed');
+    return tokens.resolve(uri);
+  }
+
+  Future<NativeVideoTokens> _load(OfficialCredentialScope scope) async {
+    _loading = true;
+    try {
+      final detail = await SafepeopleApiService._read(
+        'api/singo/mySingoDetail',
+        {'cNo': reportId, 'sttemntNo': '', 'cPhoneNumber': ''},
+        scope,
+        stop: () => _disposed,
+        // 시트에서 긴 자동 재시도를 하지 않는다. 관문의 Retry-After는 유지된다.
+        stopOnRateLimit: true,
+      );
+      if (_disposed) throw const NativeUnavailable('native_video_closed');
+      return NativeVideoTokens.fromDetail(reportId, detail);
+    } finally {
+      _loading = false;
+    }
+  }
+
+  void dispose() {
+    _disposed = true;
+    _pending = null;
+    _credentials = null;
   }
 }

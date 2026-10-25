@@ -4,6 +4,14 @@
 > 본문은 원문을 **그대로** 옮겼다. 코드와 달라진 부분은 아래 "코드 대조 정정"에만 적고 원문은 고치지 않았다.
 > 원본 전체 사본: [legacy-claude-reference.md](legacy-claude-reference.md) · 제목별 대응표: [README.md](README.md)
 
+## 코드 대조 정정: 원본 JSON 사본 위치 (2026-10-25)
+
+아래 과거 기록의 `Documents/mysafetyreport/raw_details`는 이제 쓰지 않는다. 모든 새 사본은
+`getApplicationSupportDirectory()/raw_details/<ID>.json`에 저장한다(`AppStoragePaths.rawDetailsDirectory`).
+Android 공용 저장소는 이전 설치본 소유 파일에 새 설치본이 접근하지 못하므로 이전 Documents/Download 원본 폴더를 읽거나 이동·삭제하지 않는다.
+DB `report_detail_raw`와 교환 형식은 그대로다. 사본은 같은 sanitize·들여쓰기 2칸 UTF-8 인코더로 만들며 임시 파일 쓰기/rename 실패 시 임시 파일 정리를 시도하고 예외를 호출자에게 전달한다.
+`AppRoutes.openRawDetails`는 새 `FileManagerScreen(folder: FileFolder.raw)`를 연다. DB 원본에서 없는 파일만 다시 만들 수 있다. 앱 삭제 시 사본도 지워지므로 보관할 사본은 SAF로 내보낸다.
+
 ## 코드 대조 정정 (2026-09-24, base `c64be69a`)
 
 대용량 SQL/페이지·revision 캐시, protocol 3, 키보드 사유 입력 및 공유 DB 저장의 현재 구조는 [bounded-reads.md](bounded-reads.md)를 우선한다. Client의 추가 서버 계약은 [client-read-handoff.md](client-read-handoff.md), 실행 증거/한계는 [검증 기록](../reviews/2026-10-03-runtime-validation.md)을 따른다.
@@ -664,6 +672,15 @@ Client 모드 URI/헤더는 실제 코드에서 `lib/services/server_contract.da
   zone 에서 정적 캐시 비동기 초기화가 영원히 대기하므로), 재시도 시작·완료 때 해제한다.
   Standalone은 로컬 작업, Client는 서버 상태 API(`/api/v1/maintenance/status`)의 추가 필드를 읽는다
   (필드 없으면 예전처럼 보인다 — 구서버 호환).
+  **코드 대조 정정(2026-10-25, 완료 표시)**: 이번 처리 목록(커서 뒤 꼬리·보류·재시도)의
+  대상이 0건이면 시작/완료 표시·로그 없이 공통 완료 경로의 메타만 기록한다. `done=true`,
+  `round+1`, 통계·커서·보류 및 완료 뒤 대기 요청 배출 규칙은 바꾸지 않는다.
+  처리 대상이 있던 회차는 변경 건수가 0이어도 표시한다. 표시줄은 살아 있는 위젯 동안
+  `(key, finished_at)`으로 완료를 한 번만 6초 표시하며 주기 확인·앱 복귀·추가 로그는
+  다시 띄우거나 수명을 연장하지 않는다. 로컬 최적화·사진 작업은 UTC ISO8601 완료 시각
+  (소수 초 포함)을 남긴다. Client도 같은 표시 규칙을 사용한다. 완료 시각 없는 구서버는
+  새 running/paused 상태를 관측한 경우에만 다음 완료를 허용한다(진행 상태를 놓친 회차는
+  구분할 수 없음). 오류·보류와 다른 작업 완료가 함께 있으면 6초 뒤 완료만 숨긴다.
   모바일 DB 업그레이드(17→18 등)는 시작 화면이 먼저 그려진 뒤(`main` 2단계 `runApp`의
   1단계 `StartupLoadingApp`) `ReportProvider.init` 때 실제 DB 열기에서 수행하고, 시작 화면
   하단에 "DB 최적화 중입니다…"와 단계 로그(백업·표 생성·버전)를 보여 준다. 시작 화면은 상태 변경
@@ -869,6 +886,25 @@ SharedPreferences의 disk commit 실패는 메모리 변경을 되돌리지 않�
 
 사용자 r2 정정으로 개인 DB 공식 계정 해시와 복원 거절 규칙을 제거했다. PC 교환 DB에
 `official_account_key`를 요구하지 않으며 스키마/임의 메타 보존 계약도 변경하지 않는다.
+
+### 코드 대조 정정 — 전체 재동기화와 완료 기준선 (2026-10-25)
+
+- 전체 재동기화는 공유 사본의 데이터셋 ID를 바꾸지만 이미 끝낸 분류 갱신을 무효화하지 않는다.
+  `CommunityRebuild.rotateForFullResync`는 바로 전 데이터셋의 같은 `required_version`·`source_account_namespace`에
+  `completed` 또는 `completed_with_gaps`가 있을 때만 새 범위에 완료 기준선을 기록한다. 새 설치·PC 가져오기 기준선도
+  기존 완료 행이므로 해당한다. 회전과 기준선 삽입은 같은 트랜잭션이며 삽입 실패 시 모두 롤백한다.
+  전체 재동기화가 끝나거나 중간에 중지되어도 이미 끝낸 다시 불러오기 사실은 유지된다. 미완료를 성공으로 바꾸지는 않는다.
+- 2.6.0에서 이미 회전한 경우 `required()`가 현재 ID와 `dataset_history`를 같은 트랜잭션에서 읽는다.
+  기존 이력은 **떠난 데이터셋**의 ID를 시간순 배열에 적으므로, 마지막 항목의 `reason == full_resync`일 때 그 ID만
+  완료 근거로 쓴다. 더 먼 조상을 검색하거나 다른 사유 회전을 건너뛰지 않는다. 계정이 비었거나 버전·계정이 다르면 적용하지 않는다.
+  현재 범위에 실행·중단 등 미완료 작업이 있으면 checkpoint를 보존하고 기존 재개 동작을 유지한다.
+- 저장 형식: 기존 `community.db.rebuild_jobs`에 `state=completed`, `phase=done`, `list_complete=1`,
+  `confirmed_at=full_resync_carry`, `counts_json={"baseline":"full_resync_carry"}`를 기록한다.
+  기준선 run ID는 `baseline-<UUID>`로 만들어 같은 밀리초의 다른 범위 기록이 충돌하지 않게 한다.
+  이는 전체 수집 성공·건수 표시가 아닌 **이전 분류 갱신 완료의 기준선**이다.
+- `dataset_history`의 키·배열 형식, community 스키마 버전, 개인/교환 DB, PC 계약, 중앙 manifest와 업로드 payload는 그대로다.
+  기존 코드도 `state=completed`를 읽으며 `confirmed_at` 문자열은 기존 기준선 표식과 같은 로컬 진단 값이다.
+  새 설치/PC 가져오기/계정 변경/DB 교체의 독립 판정과 실제 다시 불러오기 안내 문구는 유지한다.
 
 ### 코드 대조 정정 — Standalone 초기화 중단 복구 (2026-10-08)
 

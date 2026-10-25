@@ -4,6 +4,14 @@
 > 본문은 원문을 **그대로** 옮겼다. 코드와 달라진 부분은 아래 "코드 대조 정정"에만 적고 원문은 고치지 않았다.
 > 원본 전체 사본: [legacy-claude-reference.md](legacy-claude-reference.md) · 제목별 대응표: [README.md](README.md)
 
+## 코드 대조 정정: 파일 화면 (2026-10-25)
+
+- 설정 > 데이터 관리 및 옛 네이티브 파일 탭 인덱스 5는 `AppRoutes.openFiles`를 통해 Standalone의 `FileManagerScreen`으로 간다. Client는 기존 `FileBrowserScreen`을 유지한다.
+- 홈은 원본 JSON(앱 내부), DB 백업(짝 파일 묶음), 엑셀, 지역 순위, 기타(내용이 있을 때)를 합산한다. 기타의 하위 폴더도 탐색하며 모든 파일 검색·최근 파일은 하위 파일까지 포함한다. 예전 공용 `raw_details`만 명시적으로 제외한다.
+- `FileManagerSource`가 별도 isolate에서 나열·stat·검색·정렬한다. 화면은 `SliverList.builder`로 필요한 행만 만든다. 정렬·방향은 SharedPreferences에 기억한다.
+- 선택 작업은 공유(짝 파일 포함 100개 한도), SAF 내보내기, 확인 뒤 파일 삭제다. 원본 메뉴에서 기존 `RawDetailViewScreen`과 `LocalDbService.getReport` → `showReportDetailSheet`로 이동한다. 신고 레코드는 삭제하지 않는다.
+- 원본 폴더 메뉴와 빈 화면의 재생성은 DB를 ID 순서 64건씩 읽어 없는 사본만 만들며 진행·취소·실패 개수를 알린다. 엑셀은 기존 `ExcelExportService` 및 취하 제외 설정·문서 저장 위치·진행·취소를 보존한다.
+
 ## 코드 대조 정정 (2026-09-24, base `c64be69a`)
 
 대용량 SQL/페이지·revision 캐시, protocol 3, 키보드 사유 입력 및 공유 DB 저장의 현재 구조는 [bounded-reads.md](bounded-reads.md)를 우선한다. Client의 추가 서버 계약은 [client-read-handoff.md](client-read-handoff.md), 실행 증거/한계는 [검증 기록](../reviews/2026-10-03-runtime-validation.md)을 따른다.
@@ -356,3 +364,11 @@ fire-and-forget 으로 시작한다. 사용자는 즉시 선택 모드에서 빠
   위 원문 "하단 탭 구조"(7개)는 **구버전**이다. 네이티브는 여전히 nav_tab 5/6 을 보낼 수 있고 Flutter 가 화면으로 변환한다.
   동기화 화면은 GlobalKey 를 쓰므로 반드시 `AppRoutes.openCrawl` 로만 연다(동기 open 플래그로 중복 push 방지).
 - 전 화면 토큰 통일 완료(2026-09-24). 남긴 색 목록은 CHANGELOG 같은 날짜 항목 참조. SnackBar 성공/실패는 `srSnackSuccess`/`srSnackError`.
+
+## 코드 대조 정정 — 상세 동영상 로딩과 스크롤
+
+상세 동영상 자동 로딩은 스크롤이 120ms 동안 멈춘 뒤 보이는 슬롯에서 요청한다. 직렬 대기열 차례와 비동기 헤더 조회 뒤에도
+스크롤 상태를 다시 확인하고 컨트롤러 생성을 미룬다. 시작한 `initialize()`는 취소하지 않으며, 완료해도 스크롤 중에는
+16:9 로딩 슬롯을 유지하고 멈춘 뒤 `VideoPlayer`를 연결한다. 슬롯 탭/재시도는 컨트롤러 로딩을 즉시 요청하되 화면 연결은 같은 idle 조건을 따른다.
+기존 재생 중인 플레이어는 스크롤 때문에 재생을 멈추거나 제거하지 않고 keep-alive하며, 상세를 닫을 때 컨트롤러·대기·타이머를 정리한다.
+기존 큐의 30초 대기 상한은 유지한다(상한 뒤에도 진행 중인 초기화는 보존). 실제 텍스처/디코더 프레임 비용은 기기 측정 대상이다.

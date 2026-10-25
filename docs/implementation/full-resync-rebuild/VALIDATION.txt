@@ -1,0 +1,26 @@
+Flutter: ~/development/flutter-3.47.5/bin/flutter
+Worktree: ~/projects/safetyreport-wt/full-resync
+TMPDIR: $PWD/.dart_tool/full-resync-validation/tmp
+Baseline: supplied by reviewer; not rerun
+
+$ flutter test --no-pub test/community/rebuild_full_resync_test.dart test/services/sync_inventory_safety_test.dart
+00:06 +54: All tests passed!
+exit_code=0
+raw_log=.dart_tool/full-resync-validation/targeted.log
+
+$ flutter analyze --no-pub
+No issues found! (ran in 23.4s)
+exit_code=0
+raw_log=.dart_tool/full-resync-validation/analyze-final.log
+Initial analyze found one new test-only curly_braces_in_flow_control_structures info; fixed before final analyze/full test.
+
+$ flutter test --no-pub --reporter expanded
+04:37 +2985 ~50: All tests passed!
+exit_code=0
+raw_log=.dart_tool/full-resync-validation/full-test.log
+
+$ git diff --check
+exit_code=0
+Forbidden-file audit: PASS
+Rebuild guide text unchanged against HEAD: PASS
+Device / emulator / production API: NOT_RUN (prohibited by task)

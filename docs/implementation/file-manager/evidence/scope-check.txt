@@ -1,0 +1,3 @@
+PASS: protected version/dependencies/Manifest/Gradle and legacy FileBrowserScreen unchanged
+PASS: git diff --check
+HEAD: 7c6c4747
