@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-10-25 — 출시 준비: 미출시 노트·릴리스 링크 레포 이름
+
+- `docs/releases/unreleased.md` 에 이번 출시 노트(모바일 일원화·전환 안내·상세 조회 속도·라벨·시작 화면, 고친 점)를 적었다. Play "새로운 기능" 변환 490자.
+- 레포 이름이 `safetyreport` 로 바뀌어 `production.yml` 의 Full Changelog 링크를 고정 이름 대신 `$GITHUB_REPOSITORY` 로 만든다.
+
 ## 2026-10-25 — 브랜치 전체 버그 검토 반영
 
 - 검토(코드 읽기 10건)를 코드로 확인하고 고쳤다:

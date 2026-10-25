@@ -341,7 +341,7 @@ jobs:
           printf '**나만의 안전신문고 Android 앱 v%s · 빌드 %s**\n\n' "$VERSION_INPUT" "$VERSION_CODE"
           printf '%s\n\n' "$BODY"
           printf '앱은 Google Play 스토어에서 설치·업데이트해 주세요: https://play.google.com/store/apps/details?id=com.fentanest.mysafetyreport\n\n'
-          printf '**Full Changelog**: https://github.com/Fentanest/safetyreport-mobile/compare/%s...v%s\n' "$PREV_TAG" "$VERSION_INPUT"
+          printf '**Full Changelog**: https://github.com/%s/compare/%s...v%s\n' "$GITHUB_REPOSITORY" "$PREV_TAG" "$VERSION_INPUT"
         } > "$NOTES_FILE"
         echo "✅ $NOTES_FILE"
         cat "$NOTES_FILE"
