@@ -205,10 +205,11 @@ void main() {
       expect(opened.single.toString(), playStoreUrl);
     });
 
-    test('update target: Play first, GitHub APK goes to releases', () {
+    test('update target: always Play (GitHub APK distribution stopped 2026-10-25)', () {
       const r = UpdateRequirement(locked: true, url: 'https://play.google.com/store/apps/details?id=com.fentanest.mysafetyreport');
       expect(updateTarget(r, 'com.android.vending').host, 'play.google.com');
-      expect(updateTarget(r, 'com.google.android.packageinstaller').toString(), githubReleaseUrl);
+      expect(updateTarget(r, 'com.google.android.packageinstaller').host, 'play.google.com');
+      expect(updateTarget(const UpdateRequirement(locked: true), 'com.google.android.packageinstaller').toString(), playStoreUrl);
       expect(updateTarget(const UpdateRequirement(locked: true), null).toString(), playStoreUrl);
       expect(updateTarget(const UpdateRequirement(locked: true, url: 'javascript:x'), null).toString(), playStoreUrl);
     });

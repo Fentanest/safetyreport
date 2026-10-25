@@ -52,7 +52,7 @@ Flutter + Kotlin 하이브리드 Android 앱. 안전신문고 신고 처리 현�
 
 | 모드 | 데이터 소스 | 사용 시점 |
 |------|------------|-----------|
-| **Client** (server) | 직접 운영하는 크롤링 서버 (`~/projects/safetyreport`) | 라즈베리파이 등 24/7 서버 운영자 |
+| **Client** (server) | 직접 운영하는 크롤링 서버 (`~/projects/safetyreport-pc`, 2026-10-24 진입 막음) | 라즈베리파이 등 24/7 서버 운영자 |
 | **Standalone** | 안전신문고 공식 API 직접 호출 + 로컬 SQLite | 서버 없이 모바일 단독 |
 
 `AppMode` enum (`lib/models/app_mode.dart`) 으로 식별. `ReportProvider.appMode` 가 단일 source of truth.
@@ -334,7 +334,7 @@ fire-and-forget 으로 시작한다. 사용자는 즉시 선택 모드에서 빠
 
 ## 외부 참조
 
-- **Client 모드 서버 프로젝트 (로컬)**: `~/projects/safetyreport`
+- **Client 모드 서버 프로젝트 (로컬)**: `~/projects/safetyreport-pc` (GitHub 비공개 `Fentanest/safetyreport-pc`, 동결)
 - **사용자 가이드 (모바일)**: <https://hb.worklazy.net/mysafetyreport/>
 - **라즈베리파이 서버 설정**: <https://hb.worklazy.net/raspberry-pi-mysafetyreport-setup/>
 - **서버 GitHub**: <https://github.com/Fentanest/safetyreport>

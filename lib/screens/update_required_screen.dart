@@ -41,10 +41,9 @@ class UpdateRequiredScreen extends StatefulWidget {
 const _playInstaller = 'com.android.vending';
 
 /// 업데이트 주소 고르기(시험 가능하게 뺀 순수 함수).
+/// 2026-10-25 사용자 결정으로 배포는 Google Play 하나다(GitHub 레포 비공개 전환, APK 배포 중단) —
+/// 설치 출처와 관계없이 Play 주소로 보낸다. [installer] 는 호출부 호환을 위해 남긴다.
 Uri updateTarget(UpdateRequirement requirement, String? installer) {
-  if (installer != null && installer.isNotEmpty && installer != _playInstaller) {
-    return Uri.parse(githubReleaseUrl);
-  }
   final server = requirement.url;
   final parsed = server == null ? null : Uri.tryParse(server);
   if (parsed != null && parsed.scheme == 'https') return parsed;

@@ -6,8 +6,11 @@
 - "나만의 안전신문고" Android 앱. 안전신문고에 **이미 접수한 신고를 조회·관리**한다. 신고 접수 기능은 없다.
 - Flutter(UI, Provider, sqflite) + Kotlin(백그라운드 서비스 3개, MethodChannel `com.fentanest.mysafetyreport/permissions`).
 - 실행 모드는 **Standalone**(안전신문고 API 직접 호출 + 로컬 SQLite) 하나다. **2026-10-24 모바일 일원화**로 Client 모드(`AppMode.server`,
-  PC 앱 `~/projects/safetyreport`에 연결)는 진입을 막았다. 코드는 남아 있고 기존 Client 사용자는 첫 실행에 Standalone으로 전환한다.
+  PC 앱 `~/projects/safetyreport-pc`에 연결)는 진입을 막았다. 코드는 남아 있고 기존 Client 사용자는 첫 실행에 Standalone으로 전환한다.
   PC 앱은 더 배포하지 않는다. 계획: [docs/plans/2026-10-24-mobile-unification-plan.md](docs/plans/2026-10-24-mobile-unification-plan.md).
+- GitHub(2026-10-25 개편): 이 레포는 비공개 `Fentanest/safetyreport`(예전 이름 safetyreport-mobile), PC 앱은 비공개 `Fentanest/safetyreport-pc`.
+  공개 레포 `Fentanest/safetyreport-mobile`은 사용 안내(README)와 이슈(버그 제보·기능 요청 양식) 전용이다 — 앱의 도움·문의 링크가 여기로 간다.
+  배포는 Google Play 하나다(GitHub APK 배포 중단).
 - 공식 안전신문고 조회: 목록은 포털 API(`www`), 상세는 공식 앱용 API(`m.safetyreport.go.kr`) 우선 — [official-app-read-api.md](docs/architecture/official-app-read-api.md).
 
 ## 반드시 지킬 것

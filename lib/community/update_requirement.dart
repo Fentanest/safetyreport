@@ -39,10 +39,6 @@ int? compareAppVersions(Object? a, Object? b) {
 const playStoreUrl =
     'https://play.google.com/store/apps/details?id=com.fentanest.mysafetyreport';
 
-/// GitHub APK 설치본의 업데이트 주소.
-const githubReleaseUrl =
-    'https://github.com/Fentanest/safetyreport-mobile/releases/latest';
-
 class UpdateRequirement {
   const UpdateRequirement({
     required this.locked,

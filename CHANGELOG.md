@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-10-25 — GitHub 레포 개편·배포는 Play 하나로
+
+- 사용자 지시로 GitHub 레포를 개편했다: PC 레포 `safetyreport` → `safetyreport-pc`(비공개), 이 레포 `safetyreport-mobile` → `safetyreport`(비공개),
+  새 공개 레포 `safetyreport-mobile` 에 사용 안내 README·이슈 양식 5개·LICENSE 만 올렸다(README 는 비공개가 된 GitHub Releases·PC 레포·개발 문서 링크만 뺐다).
+  예전 이슈 19개(열림 7)는 비공개 전환 전에 같은 번호로 새 공개 레포에 옮겼고(`deletion-request` 라벨 포함), 앱의 버그 제보 링크(`SupportLinks`)는 그대로 맞다.
+  로컬 원격 주소도 바꿨다(이 레포 origin → `Fentanest/safetyreport`, PC → `Fentanest/safetyreport-pc`). 로컬 PC 폴더는 `~/projects/safetyreport-pc` 로 바꿨다.
+- 사용자 결정 "Play 스토어만": GitHub 설치본이어도 업데이트 안내는 Play 로 보낸다(`updateTarget`, `githubReleaseUrl` 삭제). PC 공지의 PC 릴리스 링크는 그대로 둔다(PC 종료).
+- 시험: `flutter analyze --no-pub lib test` 문제 없음, 업데이트·지원 링크 시험 통과.
+
 ## 2026-10-25 — 포털 보강 사유를 동기화 기록에 남김
 
 - 사용자 지시: 포털로 넘어간 신고는 왜 넘어갔는지 알 수 있게 한다. 동기화 기록에 신고마다 `[포털 보강] <신고ID>: <사유>`,
