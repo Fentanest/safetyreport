@@ -217,6 +217,71 @@ void main() {
     },
   );
 
+  void portalAnswers(String Function() code) {
+    StandaloneApiService.httpClientFactoryForTest = () =>
+        MockClient((request) async {
+          portalCalls++;
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'result': {
+                  'C_NO': 'SYN1',
+                  'portal': true,
+                  'answers': [
+                    {'C_MANAGE_ORG_NAME': '합성기관', 'C_MANAGE_ORG': code()},
+                  ],
+                },
+              }),
+            ),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        });
+  }
+
+  test(
+    'a code learned from a portal answer keeps later reports of that agency on the app API',
+    () async {
+      useNewAnswer();
+      portalAnswers(() => '7777777');
+      final first = await StandaloneApiService.fetchReportDetail('SYN1');
+      expect(first.result['portal'], true);
+      expect(portalCalls, 1);
+
+      final second = await StandaloneApiService.fetchReportDetail('SYN1');
+      expect(second.envelope['source_api'], 'safepeople-app-v1');
+      expect(
+        (second.result['answers'] as List).single['C_MANAGE_ORG'],
+        '7777777',
+      );
+      expect((second.envelope['compatibility'] as Map)['agency_code_sources'], [
+        'portal_answer',
+      ]);
+      expect(portalCalls, 1, reason: '같은 기관의 두 번째 신고는 포털로 가지 않는다');
+    },
+  );
+
+  test(
+    'two different portal codes for one agency name stop the reuse',
+    () async {
+      useNewAnswer();
+      var code = '7777777';
+      portalAnswers(() => code);
+      await StandaloneApiService.fetchReportDetail('SYN1');
+      await SafepeopleApiService.learnAgencyCodesFromPortal({
+        'result': {
+          'answers': [
+            {'C_MANAGE_ORG_NAME': '합성기관', 'C_MANAGE_ORG': '8888888'},
+          ],
+        },
+      });
+      code = '8888888';
+      final again = await StandaloneApiService.fetchReportDetail('SYN1');
+      expect(again.result['portal'], true);
+      expect(portalCalls, 2, reason: '코드가 엇갈린 이름은 다시 포털로 받는다');
+    },
+  );
+
   test(
     'unique full-name agency search fills the code, records the source and is cached',
     () async {
@@ -411,13 +476,14 @@ void main() {
   });
 
   test(
-    'active supplement uses portal before vehicle or supplement reads',
+    'active supplement stays on the app API (no portal deadline flag)',
     () async {
-      loadCase('ongoing unanswered incomplete supplement early portal');
+      loadCase('ongoing unanswered incomplete supplement stays on the app API');
       final result = await StandaloneApiService.fetchReportDetail('SYN1');
-      expect(result.result['portal'], true);
-      expect(portalCalls, 1);
-      expect(paths, ['/api/usr/login', '/api/singo/mySingoDetail']);
+      expect(result.envelope['source_api'], 'safepeople-app-v1');
+      expect(result.result['SPLMNT_FNSH_YN'], isNull);
+      expect(portalCalls, 0);
+      expect(paths.last, '/api/singo/selectMySafeReportSplmnt');
     },
   );
 
@@ -436,15 +502,12 @@ void main() {
     expect(await StandaloneAuthService.getStoredToken(), 'portal-secret');
   });
 
-  test(
-    'numeric zero uses the same early supplement gate as the parser',
-    () async {
-      loadCase('decimal zero ongoing incomplete supplement requires portal');
-      final result = await StandaloneApiService.fetchReportDetail('SYN1');
-      expect(result.result['portal'], true);
-      expect(paths, ['/api/usr/login', '/api/singo/mySingoDetail']);
-    },
-  );
+  test('numeric zero active supplement also stays on the app API', () async {
+    loadCase('decimal zero ongoing incomplete supplement stays on the app API');
+    final result = await StandaloneApiService.fetchReportDetail('SYN1');
+    expect(result.envelope['source_api'], 'safepeople-app-v1');
+    expect(portalCalls, 0);
+  });
 
   test(
     'withdrawn incomplete round ignores the display status grouping',

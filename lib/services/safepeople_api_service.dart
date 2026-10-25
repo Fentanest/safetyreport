@@ -624,6 +624,51 @@ class SafepeopleApiService {
     return code;
   }
 
+  static const _learnedConflict = 'conflict';
+
+  static Map<String, String> _readLearnedCodes(SharedPreferences prefs) {
+    try {
+      final raw = prefs.getString(AppPrefsKeys.nativeAgencyLearnedCodes);
+      if (raw == null) return {};
+      return (jsonDecode(raw) as Map).map((k, v) => MapEntry('$k', '$v'));
+    } catch (_) {
+      return {};
+    }
+  }
+
+  /// 이름 검색으로 기관코드를 못 찾아 포털로 받은 신고의 답변에서 '기관 전체명 → 기관코드'를 배운다(2026-10-25 사용자 결정).
+  /// 옛 기관명의 신고가 여러 건이어도 포털은 처음 한 번만 간다. 같은 이름에 다른 코드가 한 번이라도 보이면
+  /// 그 이름은 더 쓰지 않는다(그 이름의 신고는 다시 포털로 보강).
+  static Future<void> learnAgencyCodesFromPortal(
+    Map<String, dynamic> envelope,
+  ) async {
+    final result = envelope['result'];
+    final answers = (result is Map ? result : envelope)['answers'];
+    if (answers is! List) return;
+    final prefs = await SharedPreferences.getInstance();
+    final learned = _readLearnedCodes(prefs);
+    var changed = false;
+    for (final answer in answers) {
+      if (answer is! Map) continue;
+      final name = _normalizeAgencyName('${answer['C_MANAGE_ORG_NAME'] ?? ''}');
+      final code = '${answer['C_MANAGE_ORG'] ?? ''}'.trim();
+      if (name.isEmpty || code.isEmpty || code == 'null') continue;
+      final old = learned[name];
+      final next = old == null || old == code ? code : _learnedConflict;
+      if (next != old) {
+        learned[name] = next;
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    try {
+      await prefs.setString(
+        AppPrefsKeys.nativeAgencyLearnedCodes,
+        jsonEncode(learned),
+      );
+    } catch (_) {}
+  }
+
   static Future<Map<String, dynamic>> _fetchScoped(
     String id,
     OfficialCredentialScope scope, {
@@ -640,12 +685,17 @@ class SafepeopleApiService {
     );
     final evidence = await previous();
     await StandaloneAuthService.checkNativeScope(scope);
-    verifyNativeSupplementStatus(detail);
-    final searched = <String, String>{};
+    final searched = <String, String>{}, learnedHits = <String, String>{};
+    final learned = _readLearnedCodes(await SharedPreferences.getInstance());
     for (final name in nativeAgencyNamesToSearch(
       detail,
       nativeEvidenceForReport(id, evidence),
     )) {
+      final hit = learned[_normalizeAgencyName(name)];
+      if (hit != null && hit != _learnedConflict) {
+        learnedHits[name] = hit;
+        continue;
+      }
       final code = await _agencyCode(name, scope, stop: stop, notice: notice);
       if (code == null) {
         throw const NativeCompatibilityException(
@@ -686,6 +736,7 @@ class SafepeopleApiService {
       supplement: supplement,
       previous: evidence,
       searchedCodes: searched,
+      learnedCodes: learnedHits,
     );
     _checkStop(stop);
     await StandaloneAuthService.checkNativeScope(scope);

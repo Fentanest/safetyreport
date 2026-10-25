@@ -300,10 +300,12 @@ Report parseJsonToReport(
     splmntDmndNo = int.tryParse(rawDmndNo) ?? 0;
   }
   final answersList = detailData['answers'] as List? ?? [];
+  // 앱용 원본에는 보완 기한 종료 여부(SPLMNT_FNSH_YN)가 없어 null 이다. 2026-10-25 사용자 결정: 그 경우는 기한과 관계없이
+  // 보완 중으로 본다(포털 원본의 'Y' = 기한 지남은 예전처럼 보완요청이 아니다). 완료 플래그도 'Y' 가 아니면 미완료로 본다.
   final splmntOpen =
       splmntDmndNo > 0 &&
-      detailData['SPLMNT_FNSH_YN'] == 'N' &&
-      detailData['SPLMNT_CMPTN_YN'] == 'N' &&
+      detailData['SPLMNT_FNSH_YN'] != 'Y' &&
+      detailData['SPLMNT_CMPTN_YN'] != 'Y' &&
       answersList.isEmpty &&
       cNow == 0;
 

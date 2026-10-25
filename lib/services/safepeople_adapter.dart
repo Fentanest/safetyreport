@@ -177,15 +177,18 @@ Map<String, dynamic>? nativeEvidenceForReport(
   return found.isEmpty ? null : found;
 }
 
-/// 답변별 기관코드 출처: `native`(앱 응답) / `stored_answer`(같은 신고의 기존 원문) / `instt_search`(기관 이름 검색).
+/// 답변별 기관코드 출처: `native`(앱 응답) / `stored_answer`(같은 신고의 기존 원문) / `instt_search`(기관 이름 검색) /
+/// `portal_answer`(이름 검색으로 못 찾아 포털로 받은 다른 신고의 같은 기관명 답변 코드).
 const agencyCodeSourceNative = 'native';
 const agencyCodeSourceStored = 'stored_answer';
+const agencyCodeSourceLearned = 'portal_answer';
 const agencyCodeSourceSearch = 'instt_search';
 
 List<Map<String, dynamic>> _answers(
   Map<String, dynamic> detail,
   Map<String, dynamic>? previous, {
   Map<String, String> searchedCodes = const {},
+  Map<String, String> learnedCodes = const {},
   List<String>? sources,
   Set<String>? missingNames,
 }) {
@@ -297,9 +300,13 @@ List<Map<String, dynamic>> _answers(
     if (code.isEmpty) {
       final name = appText(value['cManageOrgName']).trim();
       final searched = searchedCodes[name] ?? '';
+      final learned = learnedCodes[name] ?? '';
       if (searched.isNotEmpty) {
         code = searched;
         source = agencyCodeSourceSearch;
+      } else if (learned.isNotEmpty) {
+        code = learned;
+        source = agencyCodeSourceLearned;
       } else if (missingNames != null && name.isNotEmpty) {
         missingNames.add(name);
       } else {
@@ -330,26 +337,6 @@ Set<String> nativeAgencyNamesToSearch(
   return missing;
 }
 
-/// Only an unanswered C_NOW=0 round depends on the portal deadline flag.
-/// cNowStat is a display grouping, not the parser's raw processing state.
-bool _isOngoing(Object? value) =>
-    (double.tryParse(_text(value).trim())?.toInt() ?? 0) == 0;
-
-void verifyNativeSupplementStatus(Map<String, dynamic> detail) {
-  final report = detail['singoList'];
-  if (report is! Map) _fail('native_missing_report');
-  final history = detail['splmntList'];
-  final answers = detail['answerList'];
-  if (history is List &&
-      history.isNotEmpty &&
-      _isOngoing(report['cNow']) &&
-      answers is List &&
-      answers.isEmpty &&
-      report['splmntCmptnYn'] == 'N') {
-    _fail('native_supplement_status_unverified');
-  }
-}
-
 Map<String, dynamic> normalizeNativeDetail({
   required String reportId,
   required Map<String, dynamic> detail,
@@ -357,6 +344,7 @@ Map<String, dynamic> normalizeNativeDetail({
   Map<String, dynamic>? supplement,
   Map<String, dynamic>? previous,
   Map<String, String> searchedCodes = const {},
+  Map<String, String> learnedCodes = const {},
 }) {
   final report = detail['singoList'];
   if (report is! Map) _fail('native_missing_report');
@@ -395,6 +383,7 @@ Map<String, dynamic> normalizeNativeDetail({
     detail,
     previous,
     searchedCodes: searchedCodes,
+    learnedCodes: learnedCodes,
     sources: codeSources,
   );
   final result = Map<String, dynamic>.from(vehicle);
@@ -478,9 +467,9 @@ Map<String, dynamic> normalizeNativeDetail({
     }
     final complete = supplement['SPLMNT_CMPTN_YN'];
     // 공식 서버는 답변까지 난 신고의 보완 상세에서 이 값을 null 로 주기도 한다(2026-10-25 실측 10건, 포털 원문도 같은 null).
-    // 답변이 있거나 처리 중이 아니면 보완 상태가 결과를 바꾸지 않으므로 null 을 그대로 받는다.
-    final settled = answers.isNotEmpty || !_isOngoing(vehicle['C_NOW']);
-    if (!['Y', 'N'].contains(complete) && !(complete == null && settled)) {
+    // 보완 기한 종료 여부(포털 SPLMNT_FNSH_YN)는 앱용 응답에 없다. 2026-10-25 사용자 결정: 그 하나 때문에 포털로 가지 않는다 —
+    // 답변 없이 보완이 안 끝난 신고는 기한과 관계없이 '보완요청'으로 본다(커뮤니티 지도는 완료 신고만 받으므로 영향 없음).
+    if (!['Y', 'N', null].contains(complete)) {
       _fail('native_supplement_status_unverified');
     }
     if (!['splmntDmndDt', 'splmntCmptnDt'].every(latest.containsKey) ||
@@ -490,9 +479,6 @@ Map<String, dynamic> normalizeNativeDetail({
     }
     if (complete != null && report['splmntCmptnYn'] != complete) {
       _fail('native_snapshot_changed');
-    }
-    if (complete == 'N' && _isOngoing(vehicle['C_NOW']) && answers.isEmpty) {
-      _fail('native_supplement_status_unverified');
     }
     result.addAll({
       for (final entry in supplement.entries)

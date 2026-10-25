@@ -157,6 +157,10 @@ void main() {
         if ((testCase['name'] as String).startsWith('withdrawn')) {
           expect(report.status, '취하');
         }
+        // 2026-10-25 사용자 결정: 답변 없이 진행 중인 보완은 기한 플래그 없이 앱용으로 받고 '보완요청'으로 본다.
+        if ((testCase['name'] as String).endsWith('stays on the app API')) {
+          expect(report.status, '보완요청', reason: testCase['name'] as String);
+        }
         if (testCase.containsKey('portal_result')) {
           final nativeRows = await persisted(
             value['result'] as Map<String, dynamic>,

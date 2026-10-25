@@ -390,7 +390,7 @@
       }
     },
     {
-      "name": "active incomplete supplement requires portal deadline flag",
+      "name": "active incomplete supplement stays on the app API",
       "edits": [
         {
           "path": "detail.splmntList",
@@ -429,7 +429,11 @@
           "value": "N"
         }
       ],
-      "error": "native_supplement_status_unverified"
+      "expected": {
+        "result.SPLMNT_DMND_NO": 2,
+        "result.SPLMNT_CMPTN_YN": "N",
+        "result.SPLMNT_FNSH_YN": null
+      }
     },
     {
       "name": "changed supplement round requires portal",
@@ -2762,7 +2766,7 @@
       }
     },
     {
-      "name": "ongoing unanswered incomplete supplement early portal",
+      "name": "ongoing unanswered incomplete supplement stays on the app API",
       "edits": [
         {
           "path": "detail.singoList.cNow",
@@ -2809,7 +2813,11 @@
           "value": "N"
         }
       ],
-      "error": "native_supplement_status_unverified"
+      "expected": {
+        "result.SPLMNT_DMND_NO": 2,
+        "result.SPLMNT_CMPTN_YN": "N",
+        "result.SPLMNT_FNSH_YN": null
+      }
     },
     {
       "name": "mismatched supplement completion flag requires portal",
@@ -2974,7 +2982,7 @@
       }
     },
     {
-      "name": "ongoing unanswered supplement with null detail completion flag requires portal",
+      "name": "ongoing unanswered supplement with null detail completion flag stays on the app API",
       "edits": [
         {
           "path": "detail.singoList.cNow",
@@ -3021,7 +3029,11 @@
           "value": "N"
         }
       ],
-      "error": "native_supplement_status_unverified"
+      "expected": {
+        "result.SPLMNT_DMND_NO": 2,
+        "result.SPLMNT_CMPTN_YN": null,
+        "result.SPLMNT_FNSH_YN": null
+      }
     },
     {
       "name": "withdrawn incomplete supplement ignores display cNowStat",
@@ -3185,7 +3197,7 @@
       "error": "native_snapshot_changed"
     },
     {
-      "name": "decimal zero ongoing incomplete supplement requires portal",
+      "name": "decimal zero ongoing incomplete supplement stays on the app API",
       "edits": [
         {
           "path": "detail.singoList.cNow",
@@ -3240,7 +3252,11 @@
           "value": 0.0
         }
       ],
-      "error": "native_supplement_status_unverified"
+      "expected": {
+        "result.SPLMNT_DMND_NO": 2,
+        "result.SPLMNT_CMPTN_YN": "N",
+        "result.SPLMNT_FNSH_YN": null
+      }
     },
     {
       "name": "Daum http static map URL is accepted",

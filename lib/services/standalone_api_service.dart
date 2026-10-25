@@ -653,6 +653,7 @@ class StandaloneApiService {
   fetchReportDetail(String cNo) async {
     final injected = detailForTest;
     if (injected != null) return injected(cNo);
+    String? nativeFallback;
     try {
       final native = await SafepeopleApiService.fetchDetail(
         cNo,
@@ -669,6 +670,7 @@ class StandaloneApiService {
     } on NativeCompatibilityException catch (e) {
       // 포털은 앱용으로 얻을 수 없는 자료(기관코드 미확인·진행 중 보완·형식 미확인 등)를 보충할 때만 쓴다.
       debugPrint('[official_api] native_fallback=${e.code}');
+      nativeFallback = e.code;
     } on NativeUnavailable catch (e) {
       // 앱용 호출 실패(네트워크·서버 오류·로그인 불가)는 포털로 돌리지 않는다(2026-10-25 사용자 결정).
       // 재시도 뒤에도 실패하면 일시 오류로 동기화를 멈추고, 남은 신고는 다음 동기화가 이어 받는다.
@@ -687,6 +689,12 @@ class StandaloneApiService {
     }
 
     final envelope = jsonDecode(res.body) as Map<String, dynamic>;
+    if (nativeFallback == 'native_agency_code_unverified') {
+      // 같은 옛 기관명의 다른 신고는 포털로 가지 않게, 이 답변의 기관 전체명 → 코드를 배운다.
+      try {
+        await SafepeopleApiService.learnAgencyCodesFromPortal(envelope);
+      } catch (_) {}
+    }
     return (
       result: (envelope['result'] as Map<String, dynamic>?) ?? envelope,
       envelope: envelope,
