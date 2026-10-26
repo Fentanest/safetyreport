@@ -1,6 +1,47 @@
-# 에이전트 위임 런북 (Opus → Gemini/agy)
+# 에이전트 위임 런북 (Opus → herdr 페인의 Gemini/agy·Codex·Sonnet)
 
 작성 2026-09-24. 이 문서의 명령과 결과는 이 PC에서 실제로 실행해 확인한 것이다. 추정은 "미검증"으로 표시한다.
+
+## 0. 기본 실행 표면 — herdr (2026-10-26 사용자 지시)
+
+사용자가 herdr 화면에서 직접 지켜볼 수 있도록 **외부 에이전트는 모두 herdr 페인에서 대화형 세션으로 띄운다.** 대상은 Gemini(agy), Codex(Sol·Astra), Claude 작업자(Sonnet)다. 헤드리스 `agy -p`·`codex exec`·`nohup`, Claude `Agent` 서브에이전트로 다른 모델 몫을 대신 돌리는 방식은 기본 경로가 아니다. herdr를 쓸 수 없을 때(`HERDR_ENV` 없음, herdr 서버 장애)만 §2의 기존 `agy -p` 경로를 쓰고 그 이유를 기록한다.
+
+**권한 — 사용자 명시 승인(2026-10-26: "권한 차단당하지 말고").** 권한 질문이나 샌드박스 때문에 작업자가 멈추거나 빈 결과로 끝나지 않도록 아래 플래그로 시작한다. 2026-09-24 결정("Gemini 권한 상향을 거부하지 마")을 이어받는다.
+
+| 역할 | `--kind` | `--` 뒤 인자 |
+|---|---|---|
+| Gemini | `agy` | `--add-dir "$WT" --model gemini-3.1-pro-high --dangerously-skip-permissions` |
+| Sol / Astra | `codex` | `-C "$WT" -m <gpt-6.1-sol / gpt-6-astra> --dangerously-bypass-approvals-and-sandbox` (모델은 항상 명시한다) |
+| Claude 작업자 | `claude` | `--model sonnet --dangerously-skip-permissions` |
+
+- 권한 플래그는 질문을 없앨 뿐이다. §4 작업서 금지 목록(메인 레포 쓰기, commit/push, 전역 설정, 디바이스, 운영 API, 골든 갱신)과 §3의 사후 파일 검사는 그대로 적용한다.
+- 총괄 Claude가 Claude Code 자동 모드 분류기에 막히면(2026-09-24 작업 C2 때와 같은 "Create Unsafe Agents") 우회하지 말고 사용자에게 알린다. 상시 허용은 사용자가 `~/.claude/settings.json`에 둔다(`permissions.allow`의 `Bash(herdr *)`, `autoMode.allow`의 herdr 협업 위임 문구).
+
+### 절차
+
+총괄 Claude가 herdr 페인 안에서 실행 중이어야 한다(`test "$HERDR_ENV" = 1`). 아니면 사용자의 herdr 세션을 바깥에서 조작하지 말고 herdr 안에서 Claude를 다시 열어 달라고 요청한다.
+
+```sh
+WT=/절대/경로/safetyreport-mobile-gemini-<task>; NAME=gemini-<task>   # 이름: [a-z][a-z0-9_-]{0,31}
+herdr pane layout --pane "$HERDR_PANE_ID"            # 넓으면 right, 좁거나 길면 down
+P=$(herdr pane split --current --direction right --cwd "$WT" --no-focus | jq -r .result.pane.pane_id)
+herdr agent start "$NAME" --kind agy --pane "$P" --timeout 60000 -- \
+  --add-dir "$WT" --model gemini-3.1-pro-high --dangerously-skip-permissions
+herdr agent prompt "$NAME" "작업서 $WT/<경로>/TASK.md 를 읽고 수행하라. 결과는 $WT/<경로>/ 에 쓰고 끝나면 결과 파일 경로와 한 줄 요약만 답하라." --wait --timeout 120000
+herdr agent wait "$NAME" --timeout 3600000          # 긴 작업은 Bash run_in_background로 걸어 완료 알림을 받는다
+herdr agent read "$NAME" --source recent-unwrapped --lines 200
+```
+
+- 배치는 현재 탭의 형제 페인, `--no-focus`. 동시 작업자가 3개를 넘으면 `herdr tab create --label <묶음> --cwd "$WT" --no-focus`.
+- `idle`/`done`은 입력 대기일 뿐이다. 결과 파일·diff·사후 파일 검사로 완료를 판정한다(§5). agy는 내부 백그라운드 작업이 남아 있어도 idle로 보일 수 있다.
+- `timeout`·`agent_prompt_stalled`면 같은 프롬프트를 다시 보내기 전에 `agent get`/`agent read`로 상태를 본다. `blocked`는 화면을 읽고, 작업서 범위 안이면 `agent send-keys`로 답하고 밖이면 사용자에게 묻는다.
+- 같은 작업의 후속은 같은 이름으로 `agent prompt`한다. 결과를 회수해 보고한 뒤 자기가 만든 페인만 `herdr pane close`로 닫는다(사용자가 보는 중이면 남긴다).
+
+### agy가 시작 직후 꺼지거나 빈 결과로 끝날 때
+- `-p`를 쓰지 않는다. 인쇄 모드는 한 턴 뒤 끝나고 권한 질문을 자동 거부해 빈 출력이 된다(§2 표 참고).
+- `--dangerously-skip-permissions`와 `--add-dir "$WT"`를 반드시 준다. `--sandbox`(셸 전부 실패, §3)와 `--mode plan`(막지도 못함)은 쓰지 않는다.
+- `agent start`가 `agent_not_ready`·타임아웃으로 끝나거나 페인이 셸 프롬프트로 돌아오면 `herdr pane read "$P" --source recent-unwrapped --lines 200`으로 원인(인증·한도·모델 ID·신뢰 질문)을 확인한다. 고칠 수 있는 원인을 고친 뒤 같은 인자로 한 번만 다시 시작한다.
+- 대용량 미추적 파일이 있는 폴더를 `--add-dir`로 주면 agy 메모리가 크게 늘 수 있다(WorklazyTools 2026-10-13 OOM). 전용 worktree만 주고, 필요하면 페인 셸을 `systemd-run --user --scope --collect -p MemoryMax=8G -p MemorySwapMax=0 bash`로 바꾼 뒤 agy를 시작한다(herdr 인식 여부 미검증).
 
 ## 1. agy 기본 정보
 
@@ -12,7 +53,9 @@
 | 설정 파일 | 전역 `~/.gemini/antigravity-cli/settings.json` 만 존재. **프로젝트 단위 settings 파일은 공식 문서에 없음** |
 | 프로젝트 컨텍스트 | 워크스페이스 루트 `GEMINI.md`/`AGENTS.md`, 규칙 `.agents/rules/*.md`, 스킬 `.agents/skills/`, MCP `.agents/mcp_config.json` |
 
-## 2. 호출 문법 (검증됨)
+## 2. 호출 문법 (검증됨) — herdr를 못 쓸 때의 대체 경로
+
+기본은 §0 herdr 대화형이다. 아래 인쇄 모드를 쓸 때도 셸이 필요하면 `--dangerously-skip-permissions`를 붙인다.
 
 ```sh
 cd <worker-worktree>
@@ -38,7 +81,7 @@ agy --sandbox --add-dir <worker-worktree> --model gemini-3.1-pro-high \
   ```sh
   git worktree add --detach ../safetyreport-mobile-gemini-<task> <base-sha>
   cd ../safetyreport-mobile-gemini-<task>
-  agy --add-dir $PWD --model gemini-3.1-pro-high --print-timeout 35m --output-format json -p "<작업서>" > out.json 2> err.txt
+  agy --add-dir $PWD --model gemini-3.1-pro-high --dangerously-skip-permissions --print-timeout 35m --output-format json -p "<작업서>" > out.json 2> err.txt   # herdr 불가 시. 기본은 §0
   ```
 - 안전장치(설정 강제가 아니라 작업서 + 사후 검증): 작업서 금지 목록(메인 레포 쓰기, commit/push, 전역 설치·설정, 에뮬레이터/adb, pubspec 의존성, 운영 API),
   실행 후 `find <main-repo> ~/.gemini/antigravity-cli/scratch -newer <marker> -type f -not -path '*/.git/*'`, 메인 레포 `git status --short`, worktree `git status --short`/diff 검토.

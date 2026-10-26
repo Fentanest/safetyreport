@@ -29,7 +29,7 @@
 | 기능 보존표 / 에셋 목록 | [docs/design/feature-matrix.csv](docs/design/feature-matrix.csv) · [docs/design/asset-manifest.csv](docs/design/asset-manifest.csv) |
 | 통계 지표 정의 | [docs/design/statistics-spec.md](docs/design/statistics-spec.md) |
 | 테스트 계획/베이스라인 | [docs/testing/ui-test-plan.md](docs/testing/ui-test-plan.md) |
-| 에이전트 위임 절차(agy 호출·권한·검증) | [docs/agent-dispatch-runbook.md](docs/agent-dispatch-runbook.md) |
+| 에이전트 위임 절차(herdr 페인 실행·agy 호출·권한·검증) | [docs/agent-dispatch-runbook.md](docs/agent-dispatch-runbook.md) |
 | 검수 기록 | [docs/reviews/](docs/reviews/) |
 | 백로그(아직 안 한 일) / 계획 | [docs/plans/backlog.md](docs/plans/backlog.md) · [docs/plans/](docs/plans/) |
 

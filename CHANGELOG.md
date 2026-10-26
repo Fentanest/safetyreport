@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-10-26 — Play 개인정보처리방침 링크 복구
+
+- 2.6.3 업데이트가 Play 정책 검토에서 "잘못된 개인정보처리방침"으로 거부됐다. 2026-10-25 레포 개편으로 코드 레포가 비공개(`Fentanest/safetyreport`)가 되면서 방침 공개 주소 `https://github.com/Fentanest/safetyreport-mobile/blob/main/PRIVACY_POLICY.md`가 404였다.
+- 공개 레포 `Fentanest/safetyreport-mobile` main 루트에 현행 `PRIVACY_POLICY.md`(시행일 2026-09-27)를 그대로 복원했다. 비로그인 HTTP 200 확인.
+- 방침을 모바일 일원화 기준으로 다듬었다(시행 2026-10-26): PC·Docker 서버·서버 모드·PC 계정 연결 중계 내용을 빼고 이용자 눈높이로 줄였다. 문의·삭제 요청 게시판을 비공개가 된 `safetyreport-community-map` 이슈에서 공개 레포 `safetyreport-mobile` 이슈(공유 신고 삭제 요청 양식 있음)로 바꿨다. 공유 항목·공개 범위·위탁·보관 기준은 그대로다.
+- 운영 주의: 이 레포의 `PRIVACY_POLICY.md`를 고치면 공개 레포 사본도 함께 맞춘다. Play Console 재검토 요청은 사용자가 한다.
+
 ## 2026-10-26 — 변화 없는 단건 재조회 알림 중복 방지
 
 - 사용자 추가 재현 관찰: 공식 안전신문고 앱 알림을 처리한 뒤 같은 신고의 카카오톡 후속 알림이 오면 다시 조회된다. 발신 패키지가 다른 입력의 처리 전 병합·처리 중 보존·처리 후 재조회 네이티브 큐 시험과, 동일 상세 억제·실제 후속 답변 변경 보존 서비스 시험을 추가했다. 제품 로직 추가 변경은 없다.
