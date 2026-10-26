@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-10-26 — 업로드 계약 사본 갱신(빈 contracts 뜻)
+
+- 지도 정본 `contracts/community-ingest-v2/`(account-api.md·README.md·MANIFEST.sha256)를 같은 바이트로 복사했다. 서버는 v1 업로드를 426 으로 막고
+  status 의 `ingest.contracts` 를 수신 켜짐 `[2]`, 꺼짐 `[]`(받는 계약 없음)로 알린다. 앱 코드는 바꾸지 않았다 — `rawV2Ready` 는 `contracts` 에 2 가
+  있는지만 보므로 `[]` 에서 예외 없이 v2 를 쓰지 않는다(임시 시험으로 확인).
+- 확인: `test/community/{raw_ingest_v2,contract_vectors,pause_update,gate_evaluate}_test.dart` 147개 통과(Flutter 3.47.5), `dart run scripts/check_raw_ingest.dart` 통과.
+
 ## 2026-10-26 — 변화 없는 단건 재조회 알림 중복 방지
 
 - 사용자 추가 재현 관찰: 공식 안전신문고 앱 알림을 처리한 뒤 같은 신고의 카카오톡 후속 알림이 오면 다시 조회된다. 발신 패키지가 다른 입력의 처리 전 병합·처리 중 보존·처리 후 재조회 네이티브 큐 시험과, 동일 상세 억제·실제 후속 답변 변경 보존 서비스 시험을 추가했다. 제품 로직 추가 변경은 없다.

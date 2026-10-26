@@ -62,6 +62,8 @@ null 로 주거나 키가 없으면 안내와 426 표시를 지운다. 426 을 �
 
 v1 복귀: 한 번 v2 로 전환한 뒤에도 status.ingest.contracts 에 2 가 없으면 v1 으로 돌아간다. 대기 중인 실시간·수동·재공유
 이벤트는 같은 event_id 의 v1 payload 로 보내고, raw_backfill 이벤트는 v2 가 다시 켜질 때까지 보류한다.
+2026-10-26: 서버는 v1 업로드를 426 으로 거절한다. 위 v1 복귀로 보낸 v1 은 426 을 받으므로 앱은 그 줄을 재시도 대기로 두게 된다
+(426 처리 규칙). `contracts` 가 `[]` 이면 받는 계약이 없다는 뜻이고 앱은 v2 로 전환하지 않는다(`2` 가 없으므로).
 
 ## 2026-10-22 추가 (1회 전송 재개·점검 스위치·필수 버전)
 
@@ -77,6 +79,8 @@ v1 복귀: 한 번 v2 로 전환한 뒤에도 status.ingest.contracts 에 2 가 
 - 필수 버전: `client-requirement.schema.json`. 적용 중인 요구보다 envelope `client_version` 이 낮은 v1·v2 는 426 `client_upgrade_required`.
   버전 규칙은 `version-vectors.json`(해석 못 하면 막지 않음). progress·setup-progress 는 426 없이 받는다.
   `v1_sunset` 과 같은 일을 하므로 둘 중 하나만 쓴다: 요구 버전을 PC 3.6.0 / 모바일 2.5.0 이상으로 두면 v1 은 전부 막히니 `v1_sunset` 은 null 로 둔다.
+- 2026-10-26: v1 업로드는 설정(`v1_sunset`·필수 버전)과 상관없이 서버 코드에서 426 `client_upgrade_required` 다(필수 버전은 본문 버전 글자만 봐서
+  위조 클라이언트가 v1 로 계속 올릴 수 있었다). status·capabilities 의 `contracts` 는 `[2]`(수신 켜짐) 또는 `[]`(꺼짐)이다 — account-api.md.
 
 재생성: `python3 scripts/raw-ingest/generate_contract.py`.
 사본 검사: `python3 scripts/raw-ingest/check_contract.py --copies ../pc ../mobile`.
