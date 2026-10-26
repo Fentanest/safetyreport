@@ -1,0 +1,523 @@
+// https://github.com/Fentanest/safetyreport-mobile/issues/20
+// 실제 단건 drain·SQLite 저장·pending handoff·이력 재로드를 합성 응답으로 검증한다.
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+// Test-only adapter from the existing path_provider dependency.
+// ignore: depend_on_referenced_packages
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:safetyreport/community/capture/capture_retry_store.dart';
+import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/providers/notification_history_provider.dart';
+import 'package:safetyreport/services/app_prefs_keys.dart';
+import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/pending_changes_store.dart';
+import 'package:safetyreport/services/standalone_api_service.dart';
+import 'package:safetyreport/services/standalone_auto_sync_service.dart';
+import 'package:safetyreport/services/standalone_pending_queue_store.dart';
+import 'package:safetyreport/services/sync_engine.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+const _number = 'SPP-2610-0000020';
+const _id = 'DIAG20';
+const _channel = MethodChannel('com.fentanest.mysafetyreport/permissions');
+
+class _TempPaths extends PathProviderPlatform {
+  _TempPaths(this.path);
+  final String path;
+  @override
+  Future<String?> getApplicationDocumentsPath() async => path;
+  @override
+  Future<String?> getApplicationSupportPath() async => path;
+}
+
+class _NoNetwork extends HttpOverrides {
+  int attempts = 0;
+  @override
+  HttpClient createHttpClient(SecurityContext? context) {
+    attempts++;
+    throw StateError('Network forbidden by fixture');
+  }
+}
+
+Map<String, dynamic> _detail({
+  bool complete = true,
+  String text = '합성 답변',
+  String answerDate = '2026-10-02',
+}) => {
+  'C_NO': _id,
+  'STTEMNT_NO': _number,
+  'C_NOW': complete ? 10 : 3,
+  'C_A_TITLE': '(자동차·교통위반) 신호위반',
+  'C_DATE': '2026-10-01 08:00:00',
+  'C_A_CONTENTS': '본 신고는 안전신문고 앱의 자동차·교통위반 메뉴로 접수된 신고입니다\n합성 신고',
+  'STSFDG_SCORE': 0,
+  'answers': complete
+      ? [
+          {
+            'C_MANAGER_TYPE_NM': '수용',
+            'C_MANAGE_CONTENTS': text,
+            'C_MANAGE_ORG_NAME': '시험기관',
+            'C_DATE': answerDate,
+          },
+        ]
+      : [],
+};
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory dir;
+  late CommunityStore store;
+  late _NoNetwork network;
+  late PathProviderPlatform originalPaths;
+  late HttpOverrides? originalHttp;
+  late StreamSubscription<SyncEvent> subscription;
+  final events = <SyncEvent>[];
+  final nativeCalls = <MethodCall>[];
+
+  setUpAll(() {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+  });
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    dir = await Directory.systemTemp.createTemp('sr_single_changes_');
+    originalPaths = PathProviderPlatform.instance;
+    PathProviderPlatform.instance = _TempPaths(dir.path);
+    await LocalDbService.closeDb();
+    await databaseFactory.setDatabasesPath(dir.path);
+    store = await CommunityStore.open(
+      path: '${dir.path}/community.db',
+      factory: databaseFactoryFfi,
+    );
+    SyncEngine.openCommunityStoreForTest = () async => store;
+    SyncEngine.retryFileForTest = File('${dir.path}/retry.json');
+    SyncEngine.backfillForTest = () async => 0;
+    nativeCalls.clear();
+    events.clear();
+    subscription = SyncEngine.events.listen(events.add);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(_channel, (call) async {
+          nativeCalls.add(call);
+          return null;
+        });
+    originalHttp = HttpOverrides.current;
+    network = _NoNetwork();
+    HttpOverrides.global = network;
+  });
+  tearDown(() async {
+    HttpOverrides.global = originalHttp;
+    PathProviderPlatform.instance = originalPaths;
+    StandaloneApiService.detailForTest = null;
+    StandaloneApiService.listForTest = null;
+    SyncEngine.openCommunityStoreForTest = null;
+    SyncEngine.retryFileForTest = null;
+    SyncEngine.backfillForTest = null;
+    await subscription.cancel();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(_channel, null);
+    await LocalDbService.closeDb();
+    await CommunityStore.closeForTest(store.path);
+    await dir.delete(recursive: true);
+    expect(network.attempts, 0);
+  });
+
+  Future<SavedDetail> save(Map<String, dynamic> detail) =>
+      SyncEngine.captureAndSaveDetail(
+        cNo: _id,
+        item: {},
+        detail: detail,
+        trigger: 'realtime',
+        tracker: CaptureTracker(),
+        communityStore: store,
+        retryFile: SyncEngine.retryFileForTest!,
+        projectNamespace: 'diagnosis',
+        captureActive: true,
+      );
+
+  void respondWith(Map<String, dynamic> detail) {
+    StandaloneApiService.detailForTest = (_) async =>
+        (result: detail, envelope: {'result': detail});
+  }
+
+  Future<void> drainQueued() async {
+    expect(
+      await StandaloneAutoSyncService.drainIfPending(backgroundWorker: true),
+      isTrue,
+    );
+  }
+
+  Future<List<Map<String, dynamic>>> drain(Map<String, dynamic> detail) async {
+    respondWith(detail);
+    await StandalonePendingQueueStore.append([_number]);
+    await drainQueued();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    expect(StandalonePendingQueueStore.read(prefs), isEmpty);
+    return PendingChangesStore.readAndClear();
+  }
+
+  Future<void> expectPersistedOnce(List<Map<String, dynamic>> changes) async {
+    final history = NotificationHistoryProvider();
+    addTearDown(history.dispose);
+    await history.recordPendingChanges(changes);
+    await history.recordPendingChanges(changes);
+    expect(history.items, hasLength(1));
+    expect(
+      history.items.single.body,
+      contains('[${changes.single['change_type']}]'),
+    );
+    final prefs = await SharedPreferences.getInstance();
+    expect(
+      jsonDecode(prefs.getString(AppPrefsKeys.notificationsHistory)!) as List,
+      hasLength(1),
+    );
+    final reloaded = NotificationHistoryProvider();
+    addTearDown(reloaded.dispose);
+    await reloaded.load();
+    expect(reloaded.items, hasLength(1));
+    await reloaded.recordPendingChanges(changes);
+    expect(reloaded.items, hasLength(1));
+    var notified = 0;
+    reloaded.addListener(() => notified++);
+    await reloaded.load();
+    expect(notified, 0);
+  }
+
+  test('동일 상세 재조회는 신고 1행과 synced_at를 유지하고 완료 신호만 보낸다', () async {
+    await save(_detail());
+    final before = await (await LocalDbService.db).query('reports');
+    expect((await save(_detail())).saved.changed, isFalse);
+    expect(await drain(_detail()), isEmpty);
+    expect(await drain(_detail()), isEmpty);
+    expect(await (await LocalDbService.db).query('reports'), before);
+    expect(before, hasLength(1));
+    expect(nativeCalls.where((c) => c.method == 'showNotification'), isEmpty);
+    expect(events.where((e) => e.type == SyncEventType.done), hasLength(2));
+    expect((await LocalDbService.getDetailRaw(_id))!['source'], 'notification');
+  });
+
+  test('처리변경 뒤 동일 상세 재조회는 두 번째 이력을 만들지 않는다', () async {
+    await save(_detail(complete: false));
+    final first = await drain(_detail());
+    expect(first, hasLength(1));
+    expect(first.single['change_type'], ChangeType.statusChanged);
+    final stored = (await LocalDbService.getReport(_id))!;
+    expect(first.single['synced_at'], stored.syncedAt);
+    expect(first.single['synced_at'], isNotNull);
+    expect((await save(_detail())).saved.changed, isFalse);
+    expect(await drain(_detail()), isEmpty);
+    await expectPersistedOnce(first);
+    expect(
+      nativeCalls.where((c) => c.method == 'showNotification'),
+      hasLength(1),
+    );
+  });
+
+  for (final field in ['처리내용', '답변일', '범칙금_과태료']) {
+    test('상태 동일·$field 변경은 변경 이력으로 저장하고 재조회는 억제한다', () async {
+      final baseline = await save(_detail());
+      final changed = _detail(
+        text: field == '범칙금_과태료'
+            ? '과태료 40,000원을 부과하였습니다.'
+            : field == '처리내용'
+            ? '수정된 합성 답변'
+            : '합성 답변',
+        answerDate: field == '답변일' ? '2026-10-03' : '2026-10-02',
+      );
+      final changes = await drain(changed);
+      expect(changes, hasLength(1));
+      expect(changes.single['처리상태'], baseline.report.status);
+      expect(changes.single['change_type'], ChangeType.contentChanged);
+      final old = SyncEngine.reportToChangeMap(
+        baseline.report,
+        ChangeType.contentChanged,
+      );
+      expect(changes.single[field], isNot(old[field]));
+      expect(
+        changes.single['synced_at'],
+        (await LocalDbService.getReport(_id))!.syncedAt,
+      );
+      expect(changes.single['synced_at'], isNotNull);
+      expect((await save(changed)).saved.changed, isFalse);
+      expect(await drain(changed), isEmpty);
+      await expectPersistedOnce(changes);
+      expect(
+        nativeCalls.where((c) => c.method == 'showNotification'),
+        hasLength(1),
+      );
+    });
+  }
+
+  test('보존 큐는 일반 동기화 뒤 새 OS 알림 없이 처리해도 이력을 늘리지 않는다', () async {
+    await save(_detail(complete: false));
+    await StandalonePendingQueueStore.append([_number]);
+    respondWith(_detail());
+    StandaloneApiService.listForTest = (_, _) async => {
+      'totalCnt': 1,
+      'result': [
+        {'C_NO': _id},
+      ],
+    };
+    final result = await SyncEngine.start();
+    expect(result.failed, isFalse, reason: result.errorMessage);
+    final first = await PendingChangesStore.readAndClear();
+    expect(first, hasLength(1));
+    expect(first.single['change_type'], ChangeType.statusChanged);
+    expect(first.single['synced_at'], isNotNull);
+    // 앱 복귀/재시도는 새 enqueue 없이 이미 남은 큐만 처리한다.
+    await drainQueued();
+    expect((await PendingChangesStore.readPending()).items, isEmpty);
+    expect(
+      StandalonePendingQueueStore.read(await SharedPreferences.getInstance()),
+      isEmpty,
+    );
+    await expectPersistedOnce(first);
+  });
+
+  test('조회 실패는 큐를 보존하고 동일 상세 재시도 성공은 알림 없이 완료한다', () async {
+    await save(_detail());
+    await StandalonePendingQueueStore.append([_number]);
+    StandaloneApiService.detailForTest = (_) async =>
+        throw const SocketException('synthetic offline');
+    await drainQueued();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    expect(StandalonePendingQueueStore.read(prefs), [_number]);
+    expect((await PendingChangesStore.readPending()).items, isEmpty);
+    respondWith(_detail());
+    await drainQueued();
+    await prefs.reload();
+    expect(StandalonePendingQueueStore.read(prefs), isEmpty);
+    expect((await PendingChangesStore.readPending()).items, isEmpty);
+    expect(nativeCalls.where((c) => c.method == 'showNotification'), isEmpty);
+    expect(events.where((e) => e.type == SyncEventType.done), hasLength(2));
+  });
+
+  test('처리 중 같은 번호의 새 큐 항목은 재조회하되 실제 변경 한 번만 알린다', () async {
+    await save(_detail(complete: false));
+    var fetches = 0;
+    StandaloneApiService.detailForTest = (_) async {
+      if (++fetches == 1) await StandalonePendingQueueStore.append([_number]);
+      final detail = _detail();
+      return (result: detail, envelope: {'result': detail});
+    };
+    await StandalonePendingQueueStore.append([_number]);
+    await drainQueued();
+    expect(fetches, 2);
+    final changes = await PendingChangesStore.readAndClear();
+    expect(changes, hasLength(1));
+    expect(changes.single['change_type'], ChangeType.statusChanged);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    expect(StandalonePendingQueueStore.read(prefs), isEmpty);
+    await expectPersistedOnce(changes);
+  });
+
+  test('DB 미발견 fallback은 증분 저장 뒤 단건 재조회해도 신규 알림 한 번만 만든다', () async {
+    var fetches = 0;
+    StandaloneApiService.detailForTest = (_) async {
+      fetches++;
+      final detail = _detail();
+      return (result: detail, envelope: {'result': detail});
+    };
+    StandaloneApiService.listForTest = (_, _) async => {
+      'totalCnt': 1,
+      'result': [
+        {'C_NO': _id},
+      ],
+    };
+    await StandalonePendingQueueStore.append([_number]);
+    await drainQueued();
+    expect(fetches, 2, reason: '증분 상세 저장 후 같은 drain의 단건 재조회');
+    final changes = await PendingChangesStore.readAndClear();
+    expect(changes, hasLength(1));
+    expect(changes.single['change_type'], ChangeType.newReport);
+    expect(await (await LocalDbService.db).query('reports'), hasLength(1));
+    expect(
+      StandalonePendingQueueStore.read(await SharedPreferences.getInstance()),
+      isEmpty,
+    );
+    await expectPersistedOnce(changes);
+    expect(
+      nativeCalls.where((c) => c.method == 'showNotification'),
+      hasLength(1),
+    );
+  });
+
+  test('전체 재동기화 뒤 보존 큐의 동일 상세 조회는 변경 알림을 만들지 않는다', () async {
+    await save(_detail());
+    await StandalonePendingQueueStore.append([_number]);
+    respondWith(_detail());
+    StandaloneApiService.listForTest = (_, _) async => {
+      'totalCnt': 1,
+      'result': [
+        {'C_NO': _id},
+      ],
+    };
+    final result = await SyncEngine.start(
+      fullSync: true,
+      preserveDataset: true,
+    );
+    expect(result.failed, isFalse, reason: result.errorMessage);
+    expect((await PendingChangesStore.readPending()).items, isEmpty);
+    await drainQueued();
+    expect((await PendingChangesStore.readPending()).items, isEmpty);
+    expect(
+      StandalonePendingQueueStore.read(await SharedPreferences.getInstance()),
+      isEmpty,
+    );
+    expect(nativeCalls.where((c) => c.method == 'showNotification'), isEmpty);
+  });
+
+  test('단건 처리변경 뒤 일반 증분의 동일 상세 재조회도 두 번째 알림을 만들지 않는다', () async {
+    await save(_detail(complete: false));
+    final first = await drain(_detail());
+    expect(first.single['change_type'], ChangeType.statusChanged);
+    // 완료 신고도 retry 의도가 있으면 일반 증분이 실제로 상세를 다시 읽는다.
+    await SyncEngine.queueCaptureRetry(_id, 'fixture_recheck');
+    var fetches = 0;
+    StandaloneApiService.detailForTest = (_) async {
+      fetches++;
+      final detail = _detail();
+      return (result: detail, envelope: {'result': detail});
+    };
+    StandaloneApiService.listForTest = (_, _) async => {
+      'totalCnt': 1,
+      'result': [
+        {'C_NO': _id},
+      ],
+    };
+    final result = await SyncEngine.start();
+    expect(result.failed, isFalse, reason: result.errorMessage);
+    expect(fetches, 1);
+    expect((await PendingChangesStore.readPending()).items, isEmpty);
+    await expectPersistedOnce(first);
+  });
+
+  test('백그라운드 drain 중 포그라운드 drain은 겹치지 않고 변경 한 번만 발행한다', () async {
+    await save(_detail(complete: false));
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    var fetches = 0;
+    StandaloneApiService.detailForTest = (_) async {
+      fetches++;
+      entered.complete();
+      await release.future;
+      final detail = _detail();
+      return (result: detail, envelope: {'result': detail});
+    };
+    await StandalonePendingQueueStore.append([_number]);
+    final background = StandaloneAutoSyncService.drainIfPending(
+      backgroundWorker: true,
+    );
+    await entered.future;
+    try {
+      expect(await StandaloneAutoSyncService.drainIfPending(), isFalse);
+    } finally {
+      release.complete();
+      expect(await background, isTrue);
+    }
+    expect(fetches, 1);
+    final changes = await PendingChangesStore.readAndClear();
+    expect(changes, hasLength(1));
+    await expectPersistedOnce(changes);
+    expect(
+      StandalonePendingQueueStore.read(await SharedPreferences.getInstance()),
+      isEmpty,
+    );
+  });
+
+  test('상태·답변일이 같은 후속 내용 변경도 각각 보존한다', () async {
+    await save(_detail());
+    final first = await drain(_detail(text: '첫 수정 답변'));
+    expect(first.single['synced_at'], isNotNull);
+    // DB 변경 시각의 정밀도는 millisecond다. 서로 다른 관측 시각을 만든다.
+    await Future<void>.delayed(const Duration(milliseconds: 2));
+    final second = await drain(_detail(text: '다음 수정 답변'));
+    expect(second.single['change_type'], ChangeType.contentChanged);
+    expect(second.single['처리상태'], first.single['처리상태']);
+    expect(second.single['답변일'], first.single['답변일']);
+    expect(
+      NotificationHistoryProvider.changeKeyOf(second.single),
+      isNot(NotificationHistoryProvider.changeKeyOf(first.single)),
+    );
+    final history = NotificationHistoryProvider();
+    addTearDown(history.dispose);
+    await history.recordPendingChanges(first);
+    await history.recordPendingChanges(second);
+    expect(history.items, hasLength(2));
+    await history.recordPendingChanges(second);
+    expect(history.items, hasLength(2));
+    final reload = NotificationHistoryProvider();
+    addTearDown(reload.dispose);
+    await reload.load();
+    expect(reload.items.map((i) => i.extraData!['처리내용']), [
+      second.single['처리내용'],
+      first.single['처리내용'],
+    ]);
+  });
+
+  // Native sender acceptance/coalescing is covered by NotificationSenderQueueTest.
+  // This boundary fixture represents distinct queue events admitted by native code;
+  // the actual queue payload contains the report number, not the sender package.
+  for (final secondChanged in [false, true]) {
+    test('공식 앱 처리 후 카카오톡 후속 알림: 실제 변경=$secondChanged', () async {
+      await save(_detail(complete: false));
+      final prefs = await SharedPreferences.getInstance();
+      Future<void> admittedNotification(String sender) async {
+        expect(sender, isIn(['kr.go.safepeople', 'com.kakao.talk']));
+        await prefs.setString(
+          'inbox.queue.native.notification.fixture-$sender',
+          _number,
+        );
+      }
+
+      respondWith(_detail());
+      await admittedNotification('kr.go.safepeople');
+      await drainQueued();
+      final first = await PendingChangesStore.readAndClear();
+      expect(first.single['change_type'], ChangeType.statusChanged);
+      final history = NotificationHistoryProvider();
+      addTearDown(history.dispose);
+      await history.recordPendingChanges(first);
+      expect(StandalonePendingQueueStore.read(prefs), isEmpty);
+
+      final secondDetail = _detail(text: secondChanged ? '후속 수정 답변' : '합성 답변');
+      if (!secondChanged) {
+        expect((await save(secondDetail)).saved.changed, isFalse);
+      }
+      respondWith(secondDetail);
+      await admittedNotification('com.kakao.talk');
+      await drainQueued();
+      final second = await PendingChangesStore.readAndClear();
+      await prefs.reload();
+      expect(
+        StandalonePendingQueueStore.read(prefs),
+        isEmpty,
+        reason: '카카오톡 입력도 성공 ACK',
+      );
+      if (secondChanged) {
+        expect(second.single['change_type'], ChangeType.contentChanged);
+        expect(second.single['처리내용'], contains('후속 수정 답변'));
+        await history.recordPendingChanges(second);
+      } else {
+        expect(second, isEmpty, reason: '발신 앱만 달라진 동일 응답은 새 변경이 아니다');
+      }
+      expect(history.items, hasLength(secondChanged ? 2 : 1));
+      expect(await (await LocalDbService.db).query('reports'), hasLength(1));
+      expect(
+        nativeCalls.where((c) => c.method == 'showNotification'),
+        hasLength(secondChanged ? 2 : 1),
+      );
+      final reloaded = NotificationHistoryProvider();
+      addTearDown(reloaded.dispose);
+      await reloaded.load();
+      expect(reloaded.items, hasLength(secondChanged ? 2 : 1));
+    });
+  }
+}

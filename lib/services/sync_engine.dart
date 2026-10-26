@@ -50,8 +50,8 @@ class ChangeType {
   /// 처리상태 변경 (DB 에 있던 ID + 처리상태가 바뀜)
   static const statusChanged = '처리변경';
 
-  /// 사용자가 알림 탭으로 명시적 요청한 개별 fetch — 처리상태 변동 없음
-  /// (Standalone 모드 _tryFetchSingle 에서 사용)
+  /// 구버전 단건 조회의 완료 피드백. 기존 이력·payload 표시 호환용으로 유지한다.
+  /// 현재 단건 동기화는 실제 저장 변경만 statusChanged/contentChanged 로 알린다.
   static const individualConfirm = '개별확인';
 
   /// 처리상태는 그대로이고 다른 내용(과태료·답변·보완 등)이 바뀜 — 서버 crawl_changes 의 '변경' 과 같은 값.

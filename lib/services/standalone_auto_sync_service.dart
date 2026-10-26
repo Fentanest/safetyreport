@@ -44,7 +44,7 @@ enum _FetchResult {
 /// FGS는 프로세스 우선순위를 높인다. Activity 소유 FlutterEngine의 생존이나
 /// 완료를 보장하지 않으며, 엔진 종료·취소 시 미완료 의도를 유지한다.
 ///
-/// drain 종료 후 신규/처리변경/개별확인된 신고는 SyncEngine.emitChanges 로:
+/// drain 종료 후 실제로 변경된 신고는 SyncEngine.emitChanges 로:
 ///   - flutter.pending_crawl_changes SharedPref 에 누적 → main.dart 카드 시트
 ///   - 20건 이하면 개별 heads-up, 21건 이상이면 총건수 알림 한 건 (MainActivity.showNotification)
 class StandaloneAutoSyncService {
@@ -279,7 +279,7 @@ class StandaloneAutoSyncService {
   ///   - 임시·불명 실패: 큐 보존
   ///
   /// 답변 알림에 대한 갱신 요청이므로 종결여부와 무관하게 항상 크롤링.
-  /// 처리상태 변동 여부와 무관하게 변경 카드 표시 (사용자 피드백).
+  /// 실제 저장 변경만 알린다. 변화 없는 조회도 큐를 완료 처리하고 로그·done 으로 완료를 알린다.
   static Future<_FetchResult> _tryFetchSingle(String reportNumber) async {
     SyncEngine.emitLog('개별 동기화: $reportNumber 조회 중...');
     final existing = await LocalDbService.getReportByNumber(reportNumber);
@@ -331,16 +331,29 @@ class StandaloneAutoSyncService {
             await LocalDbService.db,
             trackChanges: true,
           );
-      final changeType = beforeStatus != report.status
-          ? ChangeType.statusChanged
-          : ChangeType.individualConfirm;
-      _singleFetchChanges.add(SyncEngine.reportToChangeMap(report, changeType));
+      // 일반 동기화의 _trackChange 와 같은 저장 결과·분류를 쓴다.
+      // 상태가 같아도 답변·처분 등의 변경은 알리고, 동일 응답 재조회는 이력을 늘리지 않는다.
+      String? changeType;
+      if (saved.saved.isNew || saved.saved.changed) {
+        changeType = saved.saved.isNew
+            ? ChangeType.newReport
+            : beforeStatus != report.status
+            ? ChangeType.statusChanged
+            : ChangeType.contentChanged;
+        _singleFetchChanges.add(
+          SyncEngine.reportToChangeMap(
+            report,
+            changeType,
+            syncedAt: saved.saved.syncedAt,
+          ),
+        );
+      }
       _singleFetchChanges.addAll(
         (duplicateRefresh['changes'] as List? ?? const [])
             .whereType<Map<String, dynamic>>(),
       );
       SyncEngine.emitLog(
-        '완료: $reportNumber → $changeType (상태=${report.status})',
+        '완료: $reportNumber → ${changeType ?? '변경 없음'} (상태=${report.status})',
       );
       return _FetchResult.success;
     } on TokenExpiredException catch (e) {
