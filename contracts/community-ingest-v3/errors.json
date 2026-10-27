@@ -232,5 +232,29 @@
     "message": "지원하지 않는 전송 형식입니다.",
     "retryable": false,
     "retry_condition": "전송 형식 수정 뒤"
+  },
+  "device_integrity_failed": {
+    "status": 403,
+    "message": "이 기기에서 필요한 앱 증명 조건을 충족하지 못했습니다.",
+    "retryable": false,
+    "retry_condition": "기기 조건 해결 뒤"
+  },
+  "app_unrecognized": {
+    "status": 403,
+    "message": "앱 증명을 확인하지 못했습니다. 정식 앱인지 확인해 주세요.",
+    "retryable": false,
+    "retry_condition": "정식 앱 확인 뒤"
+  },
+  "play_services_unavailable": {
+    "status": 503,
+    "message": "Google Play 서비스를 확인한 뒤 다시 시도해 주세요.",
+    "retryable": true,
+    "retry_condition": "예"
+  },
+  "attestation_temporary": {
+    "status": 503,
+    "message": "앱 증명을 일시적으로 확인하지 못했습니다. 잠시 후 다시 시도합니다.",
+    "retryable": true,
+    "retry_condition": "예"
   }
 }

@@ -35,11 +35,13 @@ Edge는 JWT를 확인하고 `getUser`로 현재 커뮤니티 계정 UUID를 검�
 3. 모든 row seq와 gap 범위를 합친 구간이 `expected_ack_seq+1`부터 연속이어야 한다. 빈 구간, 범위 역전, 중복·겹침, 안전정수 초과, gap 32개 초과, 단일 gap 100,000 seq 초과는 거절한다.
 4. 로그 삽입, gap 감사 기록, 새 ACK, batch 영수증을 **한 트랜잭션**으로 확정한다. 파티션 부재·잠금 실패 등은 ACK 없이 재시도 가능 오류다. 성공 응답은 `batch_id`, `ack_seq`, `received_count`(이번 batch에 새로 저장된 로그 행 수), `lost_count`(이번 batch에 gap으로 기록된 seq 수), `server_time`을 준다. 동일 batch 재시도는 같은 수치를 돌린다.
 
-ACK는 **처리한 연속 cursor**다. `ack_seq`를 로그 수신 건수 또는 캠페인 완료 건수로 해석하지 않는다. `received_count`와 `lost_count`도 누적값이 아니라 해당 batch 값이다. 누적·기간 증가량을 운영 화면에서 따로 계산한다.
+ACK는 **처리한 연속 cursor**다. `ack_seq`를 로그 수신 건수 또는 캠페인 완료 건수로 해석하지 않는다. `received_count`와 `lost_count`도 누적값이 아니라 해당 batch 값이다. 누적·기간 증가량을 운영 화면에서 따로 계산한다. `invalid_gap`에 `row_index`/`gap_index`가 없으면 특정 항목의 형식 오류가 아니라 **batch 전체의 seq 연속성 위반**이다. 앱은 임의 행을 격리하거나 ACK를 넘기지 않고 로컬 row/gap 원장을 다시 대조해 같은 batch ID를 버린 뒤 올바른 새 batch ID로 재시도한다. 복원할 수 없으면 `stream_conflict` health 진단 뒤 새 stream epoch를 시작한다.
 
 batch 영수증은 `(JWT owner, install_id, stream_epoch, batch_id)` 키, 정규 payload SHA-256 digest, ACK/두 건수/수신 시각을 저장하며 **서버 수신 기준 최근 14개 UTC 날짜** 동안 여러 건 보존한다. 늦게 도착한 옛 동일 batch도 이 기간에는 안전하게 판별한다. 만료된 영수증의 오래된 요청은 `stale_batch_unknown`으로 거절한다. 서버 ACK가 단말의 내구적 최고 seq보다 앞서거나 영수증이 단말의 batch와 맞지 않으면 단말은 skip하지 않고 복원 진단을 남기며 기존 스트림 전송을 멈춘다. 이어지는 기록은 새 stream epoch에서 시작한다.
 
-정규 payload는 `contract_version`, `kind`, owner/install/stream/batch ID, expected ACK, rows, gaps의 파싱된 JSON을 키 이름 Unicode code point 오름차순, 배열 원순서, 정수·boolean·null·문자열 표준 JSON 표기로 직렬화한 UTF-8이다. 부동소수점은 금지한다. JSON의 중복 객체 키가 있으면 파싱된 마지막 값 기준으로 검증·digest를 계산하며, 클라이언트는 중복 키를 생성하지 않는다. digest는 이 바이트의 SHA-256 소문자 64 hex다. 클라이언트가 digest를 보내거나 계산할 필요는 없으나 사본 검사 벡터는 같은 바이트를 확인한다.
+작은 `client_log_streams` ACK 상태는 로그/영수증 14 UTC 날짜 보관과 **분리**해 마지막 활동 후 **1년** 보관한다. 따라서 장기간 오프라인 기기가 돌아와 아직 가진 로그를 같은 epoch의 다음 seq로 보낼 수 있다. 그 사이 단말의 14날짜/20 MiB 정리로 잃은 seq는 `reason=retention` gap으로 먼저 보고하고 남은 행을 이어 보낸다. 상태가 1년 뒤 만료되어 `expected_ack_seq>0` 요청에 `stale_batch_unknown`이 오면 옛 ACK를 추정하지 않는다. `stream_conflict` health 진단을 남기고 **새 stream epoch·seq 1**로 시작한다. 계정 삭제 때는 상태도 즉시 삭제한다.
+
+정규 payload는 `contract_version`, `kind`, owner/install/stream/batch ID, expected ACK, rows, gaps의 파싱된 JSON을 키 이름 Unicode code point 오름차순, 배열 원순서, 정수·boolean·null·문자열 표준 JSON 표기로 직렬화한 UTF-8이다. 부동소수점과 **중복 객체 키는 거절**한다(이스케이프가 다른 같은 키도 중복). digest는 이 바이트의 SHA-256 소문자 64 hex다. 클라이언트가 digest를 보내거나 계산할 필요는 없으나 사본 검사 벡터는 같은 바이트를 확인한다.
 
 ## health ACK와 오류
 
@@ -47,7 +49,7 @@ health 성공 응답은 같은 `report_id`, 서버 `received_at`을 준다. 앱�
 
 오류 응답은 [`error.schema.json`](error.schema.json)과 [`codes.json`](codes.json)의 오류 코드를 쓴다. `401`은 JWT 갱신 뒤 같은 ID 재시도, `413`은 batch 분할(1행도 크면 격리+gap), `429`는 `Retry-After`, `503`은 재시도. 영구 형식 오류는 `row_index` 또는 `gap_index`로 문제 항목을 알려 해당 항목만 격리하고 gap으로 보고한다. 잘못된 전체 envelope에는 항목 인덱스 없이 거절한다. `409`의 서버 ACK는 복구 정보이며 클라이언트 seq를 건너뛰라는 지시가 아니다. 개인정보/본문은 오류나 Edge 로그에 반사하지 않는다.
 
-서버 `private.client_logs`는 `received_at` 기준 최근 14개 UTC 날짜 파티션을 보관한다(정확한 336시간이 아님). gap 감사 기록과 batch 영수증도 최소 같은 기간 유지한다. 만료 job 실행 시각·가장 오래 남은 UTC 날짜를 운영 화면에 표시한다. 휴대폰은 기기 날짜 기준 최근 14개 날짜 파일과 20 MiB를 지킨다.
+서버 `private.client_logs`는 `received_at` 기준 최근 14개 UTC 날짜 파티션을 보관한다(정확한 336시간이 아님). gap 감사 기록과 batch 영수증도 같은 기간 유지하며 스트림 ACK 상태는 마지막 활동 후 1년이다. 만료 함수는 migration에 정의하지만 **pg_cron 등록은 배포 승인 뒤 별도 SQL 단계**다. job 실제 실행 시각·가장 오래 남은 UTC 날짜를 운영 화면에 표시한다. 휴대폰은 기기 날짜 기준 최근 14개 날짜 파일과 20 MiB를 지킨다.
 
 ## 금지 자료
 

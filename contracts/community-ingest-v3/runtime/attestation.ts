@@ -26,22 +26,24 @@ export class PlayIntegrityProvider implements AttestationProvider {
     try { decoded = await this.decode(token, e.packageName); } catch (error) { if (error instanceof AttestationError) throw error; throw new AttestationError('attestation_unavailable'); }
     let summary: Record<string, unknown> = {};
     const deny = (reason = 'verdict_invalid'): never => { throw new AttestationError('attestation_failed',reason,summary); };
-    if (!object(decoded) || !object(decoded.tokenPayloadExternal)) return deny();
+    if (!object(decoded) || !object(decoded.tokenPayloadExternal)) throw new AttestationError('attestation_unavailable','verdict_invalid');
     const payload = decoded.tokenPayloadExternal;
     const req = payload.requestDetails, app = payload.appIntegrity, device = payload.deviceIntegrity;
-    if (!object(req) || !object(app) || !object(device)) return deny();
-    summary={appRecognitionVerdict:typeof app.appRecognitionVerdict==='string'?app.appRecognitionVerdict:null,deviceRecognitionVerdict:Array.isArray(device.deviceRecognitionVerdict)?device.deviceRecognitionVerdict.filter(x=>['MEETS_BASIC_INTEGRITY','MEETS_DEVICE_INTEGRITY','MEETS_STRONG_INTEGRITY','MEETS_VIRTUAL_INTEGRITY'].includes(x as string)):[]};
+    if (!object(req) || !object(app) || !object(device)) throw new AttestationError('attestation_unavailable','verdict_invalid');
+    summary={classificationVersion:VERIFIER_VERSION};
     if (req.requestPackageName !== e.packageName || req.requestHash !== e.requestHash ||
         typeof req.timestampMillis !== 'string' || !/^\d+$/.test(req.timestampMillis)) return deny('request_binding_invalid');
     const timestamp = Number(req.timestampMillis);
     // Google/server clocks only. A large future skew is a server diagnostic, not a device failure.
     if (!Number.isSafeInteger(timestamp) || e.now - timestamp > e.maxAgeMs) return deny('attestation_expired');
     if (timestamp > e.now + (e.futureSkewMs ?? 60000)) throw new AttestationError('attestation_clock_skew');
+    if (Object.hasOwn(device,'deviceRecognitionVerdict') && !Array.isArray(device.deviceRecognitionVerdict)) throw new AttestationError('attestation_unavailable','verdict_invalid',summary);
+    const labels=Array.isArray(device.deviceRecognitionVerdict)?device.deviceRecognitionVerdict:[];
     // Device failure is primary; an unevaluated app can be a downstream consequence.
-    if (!Array.isArray(device.deviceRecognitionVerdict) || !device.deviceRecognitionVerdict.includes('MEETS_DEVICE_INTEGRITY')) {
+    if (!labels.includes('MEETS_DEVICE_INTEGRITY')) {
       summary={...summary,classificationVersion:VERIFIER_VERSION,
-        detailReasonCode:Array.isArray(device.deviceRecognitionVerdict)&&device.deviceRecognitionVerdict.length===0?'device_labels_empty_basic_not_met':'device_integrity_level_not_met',
-        secondaryReasons:app.appRecognitionVerdict==='UNEVALUATED'?['app_unevaluated']:[]};
+        detailReasonCode:labels.length===0?'no_attested_device_labels':'device_integrity_level_not_met',deviceVerdictPresent:Object.hasOwn(device,'deviceRecognitionVerdict'),
+        secondaryReasons:app.appRecognitionVerdict==='UNEVALUATED'?['app_unevaluated']:app.appRecognitionVerdict!=='PLAY_RECOGNIZED'?['app_unrecognized']:[]};
       return deny('device_integrity_failed');
     }
     if (app.appRecognitionVerdict !== 'PLAY_RECOGNIZED') return deny('app_unrecognized');
@@ -50,7 +52,7 @@ export class PlayIntegrityProvider implements AttestationProvider {
     if (!Array.isArray(app.certificateSha256Digest) || app.certificateSha256Digest.length===0 || !app.certificateSha256Digest.every(v=>typeof v==='string'&&e.certificateDigests.includes(v))) return deny('certificate_mismatch');
     return { provider:this.id, subject:e.subject, keyId:e.keyId, build:app.versionCode,
       attestedAt:new Date(timestamp).toISOString(), requestHash:e.requestHash, trustLevel:'MEETS_DEVICE_INTEGRITY',
-      verifiedVerdict:payload, verifierVersion:VERIFIER_VERSION };
+      verifiedVerdict:{request_verified:true,app_recognized:true,device_integrity_verified:true}, verifierVersion:VERIFIER_VERSION };
   }
 }
 export function base64url(bytes: Uint8Array): string {
@@ -80,3 +82,15 @@ export async function keyFingerprint(jwk: JsonWebKey): Promise<string> {
   return canonicalDigest(jwk);
 }
 export const tokenHash = sha256V3;
+
+/** Coarse client explanation. Detailed Google grades and secondary causes stay server-side. */
+export function publicAttestationReason(error: AttestationError): string {
+  if(error.code==='attestation_configuration_error')return 'attestation_configuration_error';
+  if(error.code==='attestation_unavailable'||error.code==='attestation_clock_skew')return 'attestation_temporary';
+  return error.reasonCode==='device_integrity_failed'?'device_integrity_failed':'app_unrecognized';
+}
+
+export function attestationDiagnosticSummary(error: AttestationError): Record<string, unknown> {
+ const source=error.verdictSummary;
+ return Object.fromEntries(['classificationVersion','detailReasonCode','secondaryReasons','deviceVerdictPresent'].filter(k=>Object.hasOwn(source,k)).map(k=>[k,source[k]]));
+}

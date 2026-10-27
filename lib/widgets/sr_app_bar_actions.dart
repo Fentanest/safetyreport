@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../models/report_filter.dart';
 import '../screens/settings_screen.dart';
 import '../theme/sr_colors.dart';
+import '../services/play_update_status.dart';
 
 /// 하단 5개 탭 앱바의 공통 동작(SQ-U16).
 ///
@@ -16,7 +17,13 @@ class SettingsActionButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => IconButton(
-    icon: const Icon(Icons.settings),
+    icon: ListenableBuilder(
+      listenable: PlayUpdateStatus.shared,
+      builder: (context, _) => Badge(
+        isLabelVisible: PlayUpdateStatus.shared.hasUpdate,
+        child: const Icon(Icons.settings),
+      ),
+    ),
     tooltip: '설정',
     onPressed: () => Navigator.push(
       context,

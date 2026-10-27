@@ -3,10 +3,12 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:http/http.dart' as http;
 import '../community_store.dart' show newUuidV4;
+import 'attestation_issue.dart';
 
 class SpikeHarnessFailure implements Exception {
-  const SpikeHarnessFailure(this.code);
+  const SpikeHarnessFailure(this.code, {this.reason});
   final String code;
+  final String? reason;
 }
 
 class LocalSpikeHarness {
@@ -66,6 +68,9 @@ class LocalSpikeHarness {
         code is String && RegExp(r'^[a-z0-9_]{1,80}$').hasMatch(code)
             ? code
             : 'request_failed',
+        reason: error is Map
+            ? publicAttestationReason(error['reason_code'])
+            : null,
       );
     }
     return decoded;

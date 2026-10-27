@@ -95,4 +95,6 @@ python3 scripts/integration/sync_contract_copy.py --contract community-ingest-v3
 
 보관 정의/공통 고지 문장은 retention.md 및 사용자 지정 `.team/privacy-text.md`. 계약 MANIFEST에 runtime·schema·vector 포함. 원본 사본 직접 수정 금지.
 
-판정 우선순위 패치(play-integrity-v3.2): 요청 결합/신선도 검증 뒤 deviceRecognitionVerdict에 MEETS_DEVICE_INTEGRITY가 없으면 primary reason=device_integrity_failed. 빈 배열은 detailReasonCode=device_labels_empty_basic_not_met. appRecognition=UNEVALUATED는 secondaryReasons=[app_unevaluated]로 별도 보존한다. 단말 주장으로 판정을 대체하지 않는다.
+판정 우선순위 패치(play-integrity-v3.2): 요청 결합/신선도 검증 뒤 deviceRecognitionVerdict에 MEETS_DEVICE_INTEGRITY가 없으면 primary reason=device_integrity_failed. 빈 배열 또는 Google 규격상 필드 생략은 detailReasonCode=no_attested_device_labels. Basic/Strong은 선택적 라벨이므로 미제공을 별도 평가 실패로 단정하지 않는다. appRecognition=UNEVALUATED는 secondaryReasons=[app_unevaluated]로 별도 보존한다. 단말 주장으로 판정을 대체하지 않는다.
+
+공개 사유 패치: 세션 error.reason_code는 device_integrity_failed/app_unrecognized/play_services_unavailable/attestation_temporary/attestation_configuration_error만 허용한다. Google 원판정 등급 배열과 내부 secondary/detail은 앱으로 보내지 않는다. 서버도 원문 등급 필드를 저장하지 않고, 성공 시 검증 완료 boolean·공통 receipt의 신뢰 수준, 실패 시 primary/detail/secondary 코드·분류 버전만 보존한다. deviceRecognitionVerdict 생략은 Google 규격의 빈 판정으로 처리하고, 존재하는 비배열/null만 verdict_invalid다.

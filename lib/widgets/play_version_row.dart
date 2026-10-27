@@ -1,0 +1,95 @@
+import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
+import '../community/update_requirement.dart' show playStoreUrl;
+import '../services/play_update_status.dart';
+
+class PlayVersionRow extends StatefulWidget {
+  const PlayVersionRow({super.key, required this.version, this.status});
+  final String version;
+  final PlayUpdateStatus? status;
+  @override
+  State<PlayVersionRow> createState() => _PlayVersionRowState();
+}
+
+class _PlayVersionRowState extends State<PlayVersionRow>
+    with WidgetsBindingObserver {
+  PlayUpdateStatus get status => widget.status ?? PlayUpdateStatus.shared;
+  bool get foreground =>
+      mounted &&
+      (ModalRoute.of(context)?.isCurrent ?? true) &&
+      [
+        null,
+        AppLifecycleState.resumed,
+      ].contains(WidgetsBinding.instance.lifecycleState);
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) status.refresh(foreground: foreground);
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      status.refresh(foreground: foreground);
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: status,
+    builder: (context, _) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '앱 버전  ${widget.version.isEmpty ? '...' : 'v${widget.version}'} · ${status.label}',
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '최신 여부는 이 기기에 Google Play가 제공하는 버전을 기준으로 합니다.',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          if (status.message != null) Text(status.message!),
+          if (status.state == PlayVersionState.available)
+            TextButton(
+              onPressed: status.busy
+                  ? null
+                  : () async {
+                      if (!foreground) return;
+                      if (status.flexibleAllowed) {
+                        await status.startDownload();
+                      } else {
+                        await status.openStore(
+                          () => launchUrl(
+                            Uri.parse(playStoreUrl),
+                            mode: LaunchMode.externalApplication,
+                          ),
+                        );
+                      }
+                    },
+              child: const Text('업데이트'),
+            ),
+          if (status.state == PlayVersionState.downloaded)
+            TextButton(
+              onPressed: status.busy
+                  ? null
+                  : () {
+                      if (foreground) status.installDownloaded();
+                    },
+              child: const Text('설치하고 다시 시작'),
+            ),
+        ],
+      ),
+    ),
+  );
+}

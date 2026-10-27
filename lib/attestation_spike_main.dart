@@ -6,6 +6,7 @@ import 'package:community_attestation/community_attestation.dart';
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'community/attestation/local_spike_harness.dart';
+import 'community/attestation/attestation_issue.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -99,6 +100,7 @@ Future<void> _runConfiguredSpike(
   final harness = LocalSpikeHarness(config, client);
   final attemptId = input['attempt_id'] as String;
   var phase = 'key', resultCode = 'attestation_unavailable';
+  String? reasonCode;
   var accepted = false, diagnosticsAcked = false;
   Map<String, Object?> device = {};
   try {
@@ -137,6 +139,7 @@ Future<void> _runConfiguredSpike(
     resultCode = 'session_accepted';
   } on SpikeHarnessFailure catch (e) {
     resultCode = e.code;
+    reasonCode = e.reason;
   } on PlatformException catch (e) {
     resultCode = RegExp(r'^[a-z0-9_-]{1,80}$').hasMatch(e.code)
         ? e.code
@@ -193,16 +196,25 @@ Future<void> _runConfiguredSpike(
       'json': jsonEncode({
         'attempt_id': attemptId,
         'phase': phase,
-        'result_code': resultCode,
+        'result_code': reasonCode ?? resultCode,
+        'error_code': resultCode,
         'session_accepted': accepted,
         'diagnostics_acked': diagnosticsAcked,
       }),
     },
   );
+  try {
+    await AttestationIssueStore.save(
+      config['account_id'] as String,
+      accepted ? null : AttestationIssue(code: resultCode, reason: reasonCode),
+    );
+  } catch (_) {
+    // The native run result and diagnostics ACK remain authoritative.
+  }
   await _control.invokeMethod<void>('finish', {
     'ok': accepted,
     'phase': phase,
-    'result_code': resultCode,
+    'result_code': reasonCode ?? resultCode,
     'diagnostics_acked': diagnosticsAcked,
   });
 }

@@ -30,6 +30,15 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 86400
+        },
+        "reason_code": {
+          "enum": [
+            "device_integrity_failed",
+            "app_unrecognized",
+            "play_services_unavailable",
+            "attestation_temporary",
+            "attestation_configuration_error"
+          ]
         }
       },
       "required": [

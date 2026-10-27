@@ -32,6 +32,8 @@ import '../community/rebuild/standalone_rebuild_runner.dart';
 import '../widgets/community_account_card.dart';
 import '../widgets/community_server_account_card.dart';
 import '../widgets/dispose_on_unmount.dart';
+import '../widgets/play_version_row.dart';
+import '../widgets/attestation_issue_notice.dart';
 import '../widgets/mode_badge.dart';
 import '../widgets/sr_page_padding.dart';
 import '../server_palette.dart';
@@ -1406,10 +1408,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     try {
                       gate = Provider.of<CommunityGate>(context, listen: false);
                     } catch (_) {}
-                    return CommunityAccountCard(
-                      gate: gate,
-                      accountClient: gate?.accountClient,
-                    );
+                    return Column(children: [
+                      CommunityAccountCard(gate: gate, accountClient: gate?.accountClient),
+                      const AttestationIssueNotice(),
+                    ]);
                   },
                 ),
               ],
@@ -2156,10 +2158,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ],
                     ),
                     const SizedBox(height: 12),
-                    _InfoRow(
-                      label: '앱 버전',
-                      value: _appVersion.isEmpty ? '...' : 'v$_appVersion',
-                    ),
+                    PlayVersionRow(version: _appVersion),
                     _InfoRow(
                       label: '빌드 번호',
                       value: _appBuildNumber.isEmpty ? '...' : _appBuildNumber,

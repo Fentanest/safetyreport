@@ -1,0 +1,7 @@
+[
+ {"code":"attestation_failed","internal_reason":"device_integrity_failed","expected_reason":"device_integrity_failed"},
+ {"code":"attestation_failed","internal_reason":"certificate_mismatch","expected_reason":"app_unrecognized"},
+ {"code":"attestation_unavailable","internal_reason":"verdict_invalid","expected_reason":"attestation_temporary"},
+ {"code":"attestation_clock_skew","internal_reason":"clock_skew","expected_reason":"attestation_temporary"},
+ {"code":"attestation_configuration_error","internal_reason":"oauth_failure","expected_reason":"attestation_configuration_error"}
+]

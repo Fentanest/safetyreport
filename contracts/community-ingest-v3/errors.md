@@ -53,3 +53,16 @@
 | route_unknown | 404 | 경로 수정 뒤 | 요청한 기능을 찾을 수 없습니다. |
 | method_not_allowed | 405 | 요청 방식 수정 뒤 | 지원하지 않는 요청 방식입니다. |
 | unsupported_media_type | 415 | 전송 형식 수정 뒤 | 지원하지 않는 전송 형식입니다. |
+
+## 세션 거절의 공개 reason_code
+
+세션 error.code/HTTP 의미는 그대로 두고 선택적 error.reason_code로 아래 거친 코드만 보낸다. 이 행은 공개 사유 사전이며 단독 error.code 전환을 요구하지 않는다. Google 원판정·등급·secondaryReasons·detailReasonCode는 절대 클라이언트 응답에 넣지 않는다.
+
+| code | HTTP | 재시도 | 한국어 message |
+|---|---:|---|---|
+| device_integrity_failed | 403 | 기기 조건 해결 뒤 | 이 기기에서 필요한 앱 증명 조건을 충족하지 못했습니다. |
+| app_unrecognized | 403 | 정식 앱 확인 뒤 | 앱 증명을 확인하지 못했습니다. 정식 앱인지 확인해 주세요. |
+| play_services_unavailable | 503 | 예 | Google Play 서비스를 확인한 뒤 다시 시도해 주세요. |
+| attestation_temporary | 503 | 예 | 앱 증명을 일시적으로 확인하지 못했습니다. 잠시 후 다시 시도합니다. |
+
+attestation_configuration_error는 위 기존 오류표 문구와 같다. 빈/잘못된 판정 **형식**은 서버 내부 verdict_invalid이며 단말에는 attestation_temporary만 보낸다. deviceRecognitionVerdict가 실제 빈 배열이거나 Google 규격에 따라 생략되면 device_integrity_failed다. 필드가 존재하지만 배열이 아니면 형식 오류다.
