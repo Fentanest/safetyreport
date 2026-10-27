@@ -233,7 +233,7 @@ resolve_pinned_flutter() {
 preserve_android_outputs() {
   local repo_dir="$1" kind="$2" artifact="$3" dist_dir="$4" expect_release="$5"
   local out="$dist_dir/$kind"
-  local mapping_dir="$repo_dir/build/app/outputs/mapping/release"
+  local mapping_dir="$repo_dir/build/app/outputs/mapping/${6:-release}"
   mkdir -p "$out"
   cp "$artifact" "$out/"
   local f

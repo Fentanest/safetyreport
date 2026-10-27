@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-10-28 — 승인된 staging 내부 테스트 CI 입력 (D14)
+
+- 기존 수동 build-apk workflow에 staging-internal 선택을 추가했다. 기본 alpha·무-flavor는 유지하며 staging만 별도 entry/HTTPS/공개 Cloud 번호로 빌드해 internal에 올린다. production workflow·트랙 승격은 바꾸지 않았다.
+- Play 전체 bundles/apks 최대+1·공통 concurrency·CI 기존 서명 경로를 유지한다. stagingRelease mapping·AAB를 기존 artifact 소비 경로로 보존한다. CI가 정식 AOT에서 staging 코드 부재, staging AAB에서 전용 코드 존재, debug 서명 아님을 검사한다. 공개 변수 누락 시 운영 키로 대체하지 않고 중단한다.
+- YAML 파싱·bash 문법·staging 경계 시험 통과. source와 로컬 debug 서명 AOT는 검증했으며, 실제 제출 AAB·versionCode·공개 서명 지문은 승인된 CI 실행 뒤 확정한다.
+
 ## 2026-10-28 — 내부 트랙 최소 v3 업로드 연결 (계획 §4·§7·§15)
 
 - staging의 일반 동의 화면에 실제 consent proof/protocol3을, 일반 uploader에 별도 upload 증명·발급 scope 고정·P1363 서명·gzip·ACK/receipt 경로를 연결했다. 기존 gate/lease를 유지하고 최소 합성 DB 10건을 한 행씩 전송한다. 캠페인·챌린지·운영 전체 v3 전환은 별도다.

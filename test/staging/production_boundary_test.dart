@@ -18,7 +18,13 @@ void main() {
       final script = File('build_android_release.sh').readAsStringSync();
       expect(script, contains('outputs/flutter-apk/app-release.apk'));
       expect(script, contains('outputs/bundle/release/app-release.aab'));
-      expect(script, isNot(contains('staging_main.dart')));
+      expect(
+        script,
+        contains(
+          'ANDROID_BUILD_PROFILE="\${ANDROID_BUILD_PROFILE:-production}"',
+        ),
+      );
+      expect(script, contains('PROFILE_ARGS=()'));
       final gradle = File('android/app/build.gradle.kts').readAsStringSync();
       expect(gradle, contains('staging requires an explicit --flavor staging'));
       expect(

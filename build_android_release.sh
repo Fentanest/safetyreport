@@ -97,6 +97,25 @@ BUILD_NAME="${ANDROID_VERSION_NAME:-$BUILD_NAME}"
 VERSION="$BUILD_NAME+$BUILD_NUMBER"
 SKIP_APK_BUILD="${SKIP_APK_BUILD:-0}"
 
+# Explicit CI choice only; normal release retains its original task/output paths.
+ANDROID_BUILD_PROFILE="${ANDROID_BUILD_PROFILE:-production}"
+PROFILE_ARGS=()
+PROFILE_MAPPING=release
+case "$ANDROID_BUILD_PROFILE" in
+  production) ;;
+  staging)
+    [[ "${COMMUNITY_SUPABASE_URL:-}" == "https://v3-staging.worklazy.net" ]] || { echo 'staging HTTPS origin required' >&2; exit 1; }
+    [[ -n "${COMMUNITY_SUPABASE_PUBLISHABLE_KEY:-}" ]] || { echo 'staging public key required' >&2; exit 1; }
+    [[ "${PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER:-}" =~ ^[1-9][0-9]+$ ]] || { echo 'Integrity Cloud project number required' >&2; exit 1; }
+    [[ -z "${SR_TEST_APPLICATION_ID:-}" ]] || { echo 'Play package override forbidden' >&2; exit 1; }
+    export SR_STAGING_BUILD=1
+    PROFILE_ARGS=(--flavor staging --target lib/staging_main.dart "--dart-define=PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER=$PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER")
+    PROFILE_MAPPING=stagingRelease
+    ;;
+  *) echo 'Unknown Android build profile' >&2; exit 1;;
+esac
+
+
 if [[ "$DEBUG_SIGNED" != "1" ]]; then
   KEY_PROPERTIES_PATH="$(resolve_abs_path "$KEY_PROPERTIES_PATH")"
   KEYSTORE_PATH="$(resolve_abs_path "$KEYSTORE_PATH")"
@@ -152,25 +171,32 @@ APK_PATH=""
 if [[ "$SKIP_APK_BUILD" == "1" ]]; then
   echo "⏭️  SKIP_APK_BUILD=1 — APK 빌드를 건너뛰고 AAB 만 만듭니다."
 else
-  "$FLUTTER_BIN" build apk --release \
+  "$FLUTTER_BIN" build apk --release "${PROFILE_ARGS[@]}" \
     --build-name="$BUILD_NAME" \
     --build-number="$BUILD_NUMBER" \
     "${COMMUNITY_DART_DEFINE_ARGS[@]}"
   APK_BUILT="$SCRIPT_DIR/build/app/outputs/flutter-apk/app-release.apk"
+  if [[ "$ANDROID_BUILD_PROFILE" == staging ]]; then APK_BUILT="$SCRIPT_DIR/build/app/outputs/flutter-apk/app-staging-release.apk"; fi
   APK_PATH="$SCRIPT_DIR/build/app/outputs/flutter-apk/mysafetyreport$NAME_SUFFIX.apk"
   cp "$APK_BUILT" "$APK_PATH"
-  preserve_android_outputs "$SCRIPT_DIR" apk "$APK_PATH" "$DIST_DIR" "$EXPECT_RELEASE_KEY"
+  preserve_android_outputs "$SCRIPT_DIR" apk "$APK_PATH" "$DIST_DIR" "$EXPECT_RELEASE_KEY" "$PROFILE_MAPPING"
 fi
 
-"$FLUTTER_BIN" build appbundle --release \
+"$FLUTTER_BIN" build appbundle --release "${PROFILE_ARGS[@]}" \
   --build-name="$BUILD_NAME" \
   --build-number="$BUILD_NUMBER" \
   "${COMMUNITY_DART_DEFINE_ARGS[@]}"
 AAB_BUILT="$SCRIPT_DIR/build/app/outputs/bundle/release/app-release.aab"
 AAB_PATH="$SCRIPT_DIR/build/app/outputs/bundle/release/mysafetyreport$NAME_SUFFIX.aab"
+if [[ "$ANDROID_BUILD_PROFILE" == staging ]]; then
+  AAB_BUILT="$SCRIPT_DIR/build/app/outputs/bundle/stagingRelease/app-staging-release.aab"
+  python3 tool/check_staging_artifacts.py --staging "$AAB_BUILT"
+fi
+mkdir -p "$(dirname "$AAB_PATH")"
 cp "$AAB_BUILT" "$AAB_PATH"
-preserve_android_outputs "$SCRIPT_DIR" aab "$AAB_PATH" "$DIST_DIR" "$EXPECT_RELEASE_KEY"
+preserve_android_outputs "$SCRIPT_DIR" aab "$AAB_PATH" "$DIST_DIR" "$EXPECT_RELEASE_KEY" "$PROFILE_MAPPING"
 
+printf '%s\n' "$ANDROID_BUILD_PROFILE" > "$DIST_DIR/build-profile.txt"
 write_android_build_meta "$SCRIPT_DIR" "$DIST_DIR" "$BUILD_NAME" "$BUILD_NUMBER" "$SIGNING_LABEL"
 
 echo
