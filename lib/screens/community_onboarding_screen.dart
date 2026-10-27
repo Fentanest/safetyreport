@@ -1,3 +1,6 @@
+import '../services/app_storage_scope.dart';
+import '../community/v3/app_runtime.dart';
+import '../community/v3/client.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -102,10 +105,13 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
     try {
       final token = await _auth.getAccessToken();
       if (token == null || token.isEmpty) {
-        final unavailable = _auth.state.value.phase == CommunityAccountPhase.connected;
+        final unavailable =
+            _auth.state.value.phase == CommunityAccountPhase.connected;
         throw CommunityAccountError(
           code: unavailable ? 'cloud_unavailable' : 'kakao_required',
-          message: unavailable ? '서버 연결이 지연되고 있습니다. 잠시 후 자동으로 확인합니다.' : '먼저 카카오 인증을 완료해 주세요.',
+          message: unavailable
+              ? '서버 연결이 지연되고 있습니다. 잠시 후 자동으로 확인합니다.'
+              : '먼저 카카오 인증을 완료해 주세요.',
           transient: unavailable,
         );
       }
@@ -178,10 +184,13 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
       }
       final token = await _auth.getAccessToken();
       if (token == null || token.isEmpty) {
-        final unavailable = _auth.state.value.phase == CommunityAccountPhase.connected;
+        final unavailable =
+            _auth.state.value.phase == CommunityAccountPhase.connected;
         throw CommunityAccountError(
           code: unavailable ? 'cloud_unavailable' : 'kakao_required',
-          message: unavailable ? '서버 연결이 지연되고 있습니다. 잠시 후 자동으로 확인합니다.' : '먼저 카카오 인증을 완료해 주세요.',
+          message: unavailable
+              ? '서버 연결이 지연되고 있습니다. 잠시 후 자동으로 확인합니다.'
+              : '먼저 카카오 인증을 완료해 주세요.',
           transient: unavailable,
         );
       }
@@ -200,7 +209,11 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
         );
       }
       // 화면에 보인 본문의 (버전, 해시) 그대로 보낸다. 그 사이 중앙 정책이 바뀌었으면 policy_mismatch — 새 본문을 다시 보인다.
+      final proof = isStagingBuild
+          ? await V3AppRuntime.consentProof(policy)
+          : null;
       await client.consent(
+        proofId: proof,
         accessToken: token,
         policyVersion: policy.version,
         consentTextSha256: policy.consentTextSha256,
@@ -209,7 +222,10 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
       // 설정 단계 보고(4-2): 동의 성공. Client 는 consent_ok 대신 서버 판정(client_server_checked)을 보낸다.
       if (gate.isWriter) {
         unawaited(
-          SetupProgressReporter.report(stage: 'consent_ok', mode: gate.setupMode),
+          SetupProgressReporter.report(
+            stage: 'consent_ok',
+            mode: gate.setupMode,
+          ),
         );
       }
       // 이 기기에서 동의했다 — 업로드 연결이 다른 기기에 있으면 이 기기로 가져온다(2026-09-28).
@@ -222,8 +238,15 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
       } else {
         setState(() => _consentError = '동의 저장 뒤 서버 확인에 실패했습니다. 다시 시도해 주세요.');
       }
+    } on V3Failure catch (e) {
+      if (mounted) {
+        setState(
+          () => _consentError =
+              '앱 증명을 확인하지 못했습니다 (${e.reason ?? e.code}). ${e.retryable ? '잠시 뒤 다시 시도해 주세요.' : 'Play 설치본과 기기 상태를 확인해 주세요.'}',
+        );
+      }
     } on CommunityAccountError catch (e) {
-      if (e.code == 'policy_mismatch') {
+      if (e.code == 'policy_mismatch' || e.code == 'consent_outdated') {
         if (mounted) {
           setState(() {
             _consentChecked = false;
@@ -309,7 +332,11 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
       await _auth.startLogin();
     } catch (_) {
       if (mounted) {
-        showSrSnack(context, '로그아웃하지 못했습니다. 다시 시도해 주세요.', kind: SrSnackKind.error);
+        showSrSnack(
+          context,
+          '로그아웃하지 못했습니다. 다시 시도해 주세요.',
+          kind: SrSnackKind.error,
+        );
       }
     } finally {
       if (mounted) setState(() => _relogBusy = false);
@@ -505,7 +532,10 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
                       const SizedBox(height: 8),
                       OutlinedButton.icon(
                         key: const Key('openServerAccountCard'),
-                        icon: const Icon(Icons.manage_accounts_outlined, size: 16),
+                        icon: const Icon(
+                          Icons.manage_accounts_outlined,
+                          size: 16,
+                        ),
                         label: const Text('서버의 커뮤니티 계정 열기'),
                         onPressed: _openServerAccountCard,
                       ),
@@ -514,7 +544,8 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
                 ),
               ),
             ),
-          if (gateState == 'client_account_mismatch') _clientAccountLockBox(context),
+          if (gateState == 'client_account_mismatch')
+            _clientAccountLockBox(context),
           if (gateState == 'revoke_pending')
             Card(
               child: Padding(

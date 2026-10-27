@@ -1,0 +1,182 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+import 'package:crypto/crypto.dart';
+import '../attestation/session_contract.dart';
+import '../community_store.dart' show newUuidV4;
+import 'canonical.dart';
+
+String v3HashForRequest(Map<String, Object?> body) => sha256
+    .convert(signingBytes('POST', '/community-ingest-v3', body))
+    .toString();
+String v3Hash(Object? value) =>
+    sha256.convert(utf8.encode(canonicalV3(value))).toString();
+String v3SourceKey(String id) =>
+    sha256.convert(utf8.encode('safetyreport|$id')).toString();
+
+/// Strict ASN.1 DER positive INTEGERs -> fixed-width P-256 IEEE-P1363.
+Uint8List p1363FromDer(List<int> der) {
+  var at = 0;
+  int take() {
+    if (at >= der.length) throw const FormatException('signature_der_invalid');
+    return der[at++];
+  }
+
+  if (take() != 0x30 || take() != der.length - 2) {
+    throw const FormatException('signature_der_invalid');
+  }
+  final out = <int>[];
+  for (var n = 0; n < 2; n++) {
+    if (take() != 2) throw const FormatException('signature_der_invalid');
+    final length = take();
+    if (length < 1 || length > 33 || at + length > der.length) {
+      throw const FormatException('signature_der_invalid');
+    }
+    var value = der.sublist(at, at + length);
+    at += length;
+    if (value.first >= 128 ||
+        (length > 1 && value.first == 0 && value[1] < 128)) {
+      throw const FormatException('signature_der_invalid');
+    }
+    if (value.first == 0 && value.length > 1) value = value.sublist(1);
+    if (value.length > 32 || value.every((v) => v == 0)) {
+      throw const FormatException('signature_der_invalid');
+    }
+    out.addAll([...List.filled(32 - value.length, 0), ...value]);
+  }
+  if (at != der.length) throw const FormatException('signature_der_invalid');
+  return Uint8List.fromList(out);
+}
+
+Map<String, Object?> v3Envelope({
+  required IssuedUploadSession session,
+  required List<Map<String, Object?>> events,
+  required int sequence,
+  required String runId,
+  required String version,
+  required String trigger,
+}) => {
+  'protocol': 3,
+  'contract': 'community-ingest-v3',
+  'request_id': newUuidV4(),
+  'purpose': 'upload',
+  ...session.signingScope,
+  'campaign_generation': null,
+  'manifest_version': null,
+  'sequence': sequence,
+  'source_app': 'safetyreport-mobile',
+  'source_mode': 'standalone',
+  'client_version': version,
+  'parser_version': 'mobile-v3-1',
+  'trigger': trigger,
+  'run_id': runId,
+  'events': [
+    for (final e in events)
+      {...e, 'writer_epoch': session.scope.fields['writer_epoch']},
+  ],
+};
+
+class SignedV3Batch {
+  SignedV3Batch(this.body, this.digest, this.gzipBytes);
+  final Map<String, Object?> body;
+  final String digest;
+  final List<int> gzipBytes;
+}
+
+Future<SignedV3Batch> signV3Batch(
+  Map<String, Object?> body,
+  Future<Uint8List> Function(Uint8List) sign,
+) async {
+  final events = body['events'] as List;
+  if (events.isEmpty || events.length > 20) {
+    throw const FormatException('event_limit');
+  }
+  for (final e in events) {
+    final raw = (e as Map)['raw'] as Map;
+    final bytes = utf8.encode(raw['body'] as String);
+    if (bytes.length > 1048576) throw const FormatException('raw_too_large');
+    if (bytes.length != raw['size'] ||
+        sha256.convert(bytes).toString() != raw['sha256']) {
+      throw const FormatException('raw_hash_mismatch');
+    }
+  }
+  final signed = signingBytes('POST', '/community-ingest-v3', body);
+  final signature = p1363FromDer(await sign(Uint8List.fromList(signed)));
+  final result = {
+    ...body,
+    'signature': base64UrlEncode(signature).replaceAll('=', ''),
+  };
+  final plain = utf8.encode(canonicalV3(result));
+  if (plain.length > 3 * 1024 * 1024) {
+    throw const FormatException('envelope_too_large');
+  }
+  final compressed = gzip.encode(plain);
+  if (compressed.length > 2 * 1024 * 1024) {
+    throw const FormatException('envelope_too_large');
+  }
+  return SignedV3Batch(result, sha256.convert(signed).toString(), compressed);
+}
+
+/// Bind every row to both event identity and exact content before durable ACK.
+void validateV3Ack(
+  Map<String, Object?> response,
+  Map<String, Object?> request,
+  String digest,
+) {
+  if (response['protocol'] != 3 ||
+      response['request_id'] != request['request_id'] ||
+      response['request_digest'] != digest ||
+      response['results'] is! List) {
+    throw const FormatException('ack_conflict');
+  }
+  if (response['dataset_revision'] is! String ||
+      response['eligibility_revision'] is! String ||
+      !response.containsKey('challenge')) {
+    throw const FormatException('ack_conflict');
+  }
+  final events = {
+    for (final e in request['events'] as List) (e as Map)['event_id']: e,
+  };
+  final rows = response['results'] as List;
+  if (rows.length != events.length) throw const FormatException('ack_conflict');
+  final seen = <Object?>{};
+  for (final value in rows) {
+    if (value is! Map ||
+        !events.containsKey(value['event_id']) ||
+        !seen.add(value['event_id']) ||
+        value['durable'] is! bool ||
+        value['attested'] is! bool) {
+      throw const FormatException('ack_conflict');
+    }
+    if (value['parse_status'] is! String ||
+        value['publication_status'] is! String ||
+        !value.containsKey('not_public_reason')) {
+      throw const FormatException('ack_conflict');
+    }
+    final status = value['status'];
+    if (![
+      'stored',
+      'attestation_promoted',
+      'duplicate',
+      'stale_ignored',
+      'superseded',
+      'quarantined',
+      'rejected',
+    ].contains(status)) {
+      throw const FormatException('ack_unknown');
+    }
+    if (status != 'rejected') {
+      final e = events[value['event_id']] as Map, c = value['content'];
+      if (value['durable'] != true ||
+          value['receipt_id'] is! String ||
+          c is! Map ||
+          c['source_report_key'] !=
+              v3SourceKey(e['source_report_id'] as String) ||
+          c['raw_sha256'] != (e['raw'] as Map)['sha256'] ||
+          c['supplement_sha256'] != e['supplement_sha256'] ||
+          c['content_revision'] is! int) {
+        throw const FormatException('ack_conflict');
+      }
+    }
+  }
+}

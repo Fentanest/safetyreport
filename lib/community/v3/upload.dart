@@ -1,0 +1,207 @@
+import 'dart:typed_data';
+import '../attestation/session_contract.dart';
+import '../community_store.dart' show newUuidV4;
+import 'client.dart';
+import 'persistence.dart';
+import 'wire.dart';
+
+/// Durable v3 event/body/ACK/receipt lane; legacy outbox records are untouched.
+/// A caller must hold the upload lease and recheck its owner/dataset/connection.
+class V3Upload {
+  V3Upload({
+    required this.api,
+    required this.state,
+    required this.session,
+    required this.sequence,
+    required this.sign,
+    required this.current,
+    DateTime Function()? now,
+  }) : now = now ?? DateTime.now;
+  final V3Api api;
+  final V3State state;
+  final Future<IssuedUploadSession> Function() session;
+  final Future<int> Function(String sessionId) sequence;
+  final Future<Uint8List> Function(Uint8List) sign;
+  final Future<bool> Function() current;
+  final DateTime Function() now;
+  Future<void> fence() async {
+    if (!await current()) {
+      throw const V3Failure('context_mismatch', retryable: false);
+    }
+  }
+
+  Future<Map<String, Object?>> event(Map<String, Object?> rawEvent) async {
+    // Transport/session/attempt IDs are deliberately absent from the content key.
+    final content = v3Hash({
+      'source_report_id': rawEvent['source_report_id'],
+      'raw_sha256': (rawEvent['raw'] as Map)['sha256'],
+      'supplement_sha256': rawEvent['supplement_sha256'],
+    });
+    final key = 'event:$content';
+    final old = await state.read(key);
+    if (old != null) return old;
+    final head = await state.read('head:${rawEvent['source_report_id']}');
+    if (head?['content'] == content && head?['event'] is Map) {
+      final row = (head!['event'] as Map).cast<String, Object?>();
+      await state.write(key, row);
+      return row;
+    }
+    final revision = (head?['revision'] as int? ?? 0) + 1;
+    final row = {
+      ...rawEvent,
+      'event_id': newUuidV4(),
+      'source_revision': revision,
+    };
+    // Head contains the recoverable event, so a crash cannot reuse a revision.
+    await state.write('head:${rawEvent['source_report_id']}', {
+      'revision': revision,
+      'content': content,
+      'event': row,
+    });
+    await state.write(key, row);
+    return row;
+  }
+
+  Future<Map<String, int>> run({
+    required List<Map<String, Object?>> inputs,
+    required String version,
+    required String trigger,
+    required String datasetKey,
+    Map<String, Object?>? binding,
+  }) async {
+    await fence();
+    final result = {
+      'sent': 0,
+      'acked': 0,
+      'waiting': 0,
+      'published': 0,
+      'not_public': 0,
+      'blocked': 0,
+    };
+    final clock = await state.read('retry');
+    if ((clock?['after_ms'] as int? ?? 0) > now().millisecondsSinceEpoch) {
+      throw const V3Failure('cooldown', retryable: true);
+    }
+    final run = await state.read('run') ?? {'id': newUuidV4()};
+    await state.write('run', run);
+    IssuedUploadSession? issued;
+    for (final input in inputs.take(10)) {
+      await fence();
+      final e = await event(input);
+      final id = e['event_id'] as String;
+      var ack = await state.read('ack:$id');
+      if (binding != null &&
+          ack != null &&
+          ack['_binding'] != v3Hash(binding)) {
+        await state.remove('ack:$id');
+        ack = null;
+      }
+      if (ack == null) {
+        var body = await state.read('batch:$id');
+        if (binding != null &&
+            body != null &&
+            binding.keys.any((k) => body![k] != binding[k])) {
+          await state.remove('batch:$id');
+          body = null;
+        }
+        try {
+          if (body == null) {
+            issued ??= await session();
+            body = v3Envelope(
+              session: issued,
+              events: [e],
+              sequence: await sequence(issued.sessionId),
+              runId: run['id'] as String,
+              version: version,
+              trigger: trigger,
+            );
+            final signed = await signV3Batch(body, sign);
+            body = signed.body;
+            await fence();
+            await state.write('batch:$id', body);
+          }
+          final digest = v3HashForRequest(body);
+          await fence();
+          ack = await api.post('community-ingest-v3', body, compressed: true);
+          validateV3Ack(ack, body, digest);
+          await fence();
+          await state.write('ack:$id', {
+            ...ack,
+            if (binding != null) '_binding': v3Hash(binding),
+          });
+          await state.remove('batch:$id');
+          result['sent'] = result['sent']! + 1;
+        } on FormatException catch (error) {
+          if (['raw_too_large', 'envelope_too_large'].contains(error.message)) {
+            await state.write('blocked:$id', {'code': error.message});
+            result['blocked'] = result['blocked']! + 1;
+            continue;
+          }
+          rethrow;
+        } on V3Failure catch (error) {
+          if ([
+                'upload_session_expired',
+                'session_expired',
+                'session_invalid',
+                'attestation_required',
+              ].contains(error.code) ||
+              error.mode == AttestationRetryMode.reattest) {
+            // Only a definitive expired/rejected session allows replacing the envelope.
+            await state.remove('batch:$id');
+          }
+          if (error.retryable) {
+            await state.write('retry', {
+              'after_ms': now().add(error.retryAfter).millisecondsSinceEpoch,
+            });
+          }
+          rethrow;
+        }
+      }
+      final ackRow = (ack['results'] as List).single as Map;
+      if (ackRow['status'] == 'rejected') {
+        result['blocked'] = result['blocked']! + 1;
+        continue;
+      }
+      result['acked'] = result['acked']! + 1;
+      final response = await api.post('community-ingest-v3/receipts', {
+        'protocol': 3,
+        'request_id': newUuidV4(),
+        'dataset_key': datasetKey,
+        'event_ids': [id],
+      });
+      if (response['protocol'] != 3 ||
+          response['results'] is! List ||
+          (response['results'] as List).length != 1) {
+        throw const FormatException('receipt_invalid');
+      }
+      final row = (response['results'] as List).single;
+      if (row is! Map || row['event_id'] != id || row['attested'] is! bool) {
+        throw const FormatException('receipt_invalid');
+      }
+      if (row['state'] != 'unknown' &&
+          row['receipt_id'] != ackRow['receipt_id']) {
+        throw const FormatException('receipt_conflict');
+      }
+      final content = row['content'];
+      final status = row['state'];
+      if (status != 'unknown' &&
+          (content is! Map ||
+              content['source_report_key'] !=
+                  v3SourceKey(e['source_report_id'] as String) ||
+              content['raw_sha256'] != (e['raw'] as Map)['sha256'] ||
+              content['supplement_sha256'] != e['supplement_sha256'])) {
+        throw const FormatException('receipt_content_mismatch');
+      }
+      await fence();
+      await state.write('receipt:$id', row.cast<String, Object?>());
+      if (status == 'published' && row['attested'] == true) {
+        result['published'] = result['published']! + 1;
+      } else if (status == 'not_public' && row['attested'] == true) {
+        result['not_public'] = result['not_public']! + 1;
+      } else {
+        result['waiting'] = result['waiting']! + 1;
+      }
+    }
+    return result;
+  }
+}

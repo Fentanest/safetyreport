@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-10-28 — 내부 트랙 최소 v3 업로드 연결 (계획 §4·§7·§15)
+
+- staging의 일반 동의 화면에 실제 consent proof/protocol3을, 일반 uploader에 별도 upload 증명·발급 scope 고정·P1363 서명·gzip·ACK/receipt 경로를 연결했다. 기존 gate/lease를 유지하고 최소 합성 DB 10건을 한 행씩 전송한다. 캠페인·챌린지·운영 전체 v3 전환은 별도다.
+- 암호화 증명 pending과 SQLite 요청/이벤트/ACK/receipt를 보존한다. 동일 내용은 event ID를 재사용하고 응답 유실은 같은 서명 요청으로 재조회한다. 크기 초과를 행별 격리하며 수신/파싱 대기/공개를 구분한다. 로그아웃 시 pending 토큰을 삭제한다.
+- 계약 schema·독립 Node P256 검증·ACK 유실/내용 불일치/범위 변경을 포함한 v3/인증/백그라운드 회귀87개 통과. 전체 시험에서 발견한 버전 텍스트 회귀를 기존 표시를 보존하도록 수정했고 관련 시험18개 통과. 전체 회귀의 구형 fixture도 필수 namespace·typed 404로 갱신했고, 파일 I/O 시험은 고정 지연 대신 완료를 기다린다. 실제 Play 앱 인식/일반앱 positive는 내부 트랙 설치 후 시험한다.
+
 ## 2026-10-28 — 작업 로그·진단 전송과 staging 격리 (계획 §7·§16, D12)
 
 - 여러 Flutter 엔진의 작업 시작/종료를 네이티브 단일 writer로 기록하고 계정/로그인 세대를 고정한다. 중단 복구·14일/20MiB 보관·seq gap·단일 송신·정확한 ACK를 구현했다. health/work_log는 JWT만으로 전송하며 DB 실패의 작업 수는 null로 보존한다. 보관 한도 전 stream-status 조회로 수신 확정/retention gap/새 epoch를 구분한다. 파일 화면에 현재 계정의 날짜·종류 필터와 사본 내보내기를 추가했다.

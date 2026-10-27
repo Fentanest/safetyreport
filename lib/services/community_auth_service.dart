@@ -791,6 +791,7 @@ class CommunityAuthService {
       }
       if (access.isNotEmpty) confirmed = await _logoutLocal(access);
     }
+    await _storage.delete(key: 'community_v3_attestation_pending');
     await _storage.delete(key: sessionKey);
     await _emitBase(
       notice: s == null
@@ -811,6 +812,7 @@ class CommunityAuthService {
     final candidate = _candidate;
     _candidate = null;
     final s = await _readSession();
+    await _storage.delete(key: 'community_v3_attestation_pending');
     await _storage.delete(key: sessionKey);
     await _storage.delete(key: pendingLoginKey);
     await _storage.delete(key: consumedCallbackKey);

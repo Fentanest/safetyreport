@@ -1,3 +1,6 @@
+import '../../services/app_storage_scope.dart';
+import '../v3/app_runtime.dart';
+import '../v3/client.dart';
 import '../../services/work_log.dart';
 import '../cloud_availability.dart';
 import '../client_notice.dart';
@@ -420,6 +423,16 @@ class CommunityUploader {
     final store = await _openStore();
     final ctx = await store.activeContext();
     if (ctx == null) return null;
+    if (isStagingBuild) {
+      final saved = await store.meta(
+        'v3_status:${ctx['contributor_fingerprint']}',
+      );
+      return saved == null
+          ? null
+          : DateTime.tryParse(
+              (jsonDecode(saved) as Map)['next_retry_at'] as String? ?? '',
+            );
+    }
     final (control, waitUntil, _) = await _controlGate(store, _scopes(ctx));
     if (control == 'cooldown') return waitUntil;
     final rows = await store.db.rawQuery(
@@ -530,6 +543,25 @@ class CommunityUploader {
           lastRequest = id.length > 8 ? id.substring(0, 8) : id;
         }
       } catch (_) {}
+    }
+    if (isStagingBuild && ctx != null) {
+      final saved = await store.meta('v3_status:$fingerprint');
+      if (saved != null) {
+        final data = jsonDecode(saved) as Map,
+            previous = jsonDecode(saved)['context'] as Map;
+        if ([
+          'dataset_key',
+          'connection_id',
+          'consent_grant_id',
+          'writer_epoch',
+        ].every((k) => previous[k] == ctx[k])) {
+          final totals = data['counts'] as Map;
+          stored = totals['acked'] as int;
+          published = totals['published'] as int;
+          states['retry_wait'] = totals['waiting'] as int;
+          states['blocked'] = totals['blocked'] as int;
+        }
+      }
     }
     return UploadStatus(
       pending:
@@ -720,8 +752,58 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
       return finish('cooldown');
     }
     final owner = 'run:$runId:$trigger';
-    if (!await store.acquireLease('upload', owner, uploadLeaseDuration)) {
+    if (!await store.acquireLease(
+      'upload',
+      owner,
+      isStagingBuild ? const Duration(minutes: 5) : uploadLeaseDuration,
+    )) {
       return finish('busy_other_run');
+    }
+    if (isStagingBuild) {
+      V3AppRuntime? runtime;
+      try {
+        runtime = await V3AppRuntime.open();
+        final outcome = await runtime.upload(
+          ctx,
+          clientVersion,
+          trigger,
+          ownsLease: () =>
+              store.renewLease('upload', owner, const Duration(minutes: 5)),
+        );
+        counts['sent'] = outcome['sent']!;
+        counts['acked'] = outcome['acked']!;
+        counts['blocked'] = outcome['blocked']!;
+        counts['receipt_waiting'] = outcome['waiting']!;
+        counts['published'] = outcome['published']!;
+        counts['not_public'] = outcome['not_public']!;
+        await store.setMeta(
+          'v3_status:${ctx['contributor_fingerprint']}',
+          jsonEncode({
+            'context': ctx,
+            'counts': outcome,
+            'next_retry_at': outcome['waiting']! > 0
+                ? isoUtc(_now().add(const Duration(minutes: 15)))
+                : null,
+          }),
+        );
+        _progress(
+          'v3 수신 ${outcome['acked']}건 · 영수증 대기 ${outcome['waiting']}건 · 공개 ${outcome['published']}건 · 비공개 ${outcome['not_public']}건',
+        );
+        return await finish(
+          outcome['waiting']! > 0
+              ? 'partial'
+              : outcome['blocked']! > 0
+              ? 'blocked_gate'
+              : 'sent',
+        );
+      } on V3Failure catch (e) {
+        state.errorCode = e.reason ?? e.code;
+        if (e.retryable) state.nextAttemptAt = isoUtc(_now().add(e.retryAfter));
+        return await finish(e.retryable ? 'cooldown' : 'blocked_gate');
+      } finally {
+        runtime?.client.close();
+        await store.releaseLease('upload', owner);
+      }
     }
     final client = CommunityIngestClient(
       supabaseUrl: supabaseUrl,

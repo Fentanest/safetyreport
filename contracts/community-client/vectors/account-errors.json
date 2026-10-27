@@ -1,5 +1,5 @@
 {
- "description": "community-account HTTP 응답 분류(client-rules \u00a72). central_codes 는 중앙(auth account.ts)이 각 코드로 내는 HTTP 상태와 retryable 값.",
+ "description": "community-account HTTP 응답 분류(client-rules §2). central_codes 는 중앙(auth account.ts)이 각 코드로 내는 HTTP 상태와 retryable 값.",
  "cases": [
   {
    "name": "성공",
@@ -232,7 +232,7 @@
    }
   },
   {
-   "name": "서비스 꺼짐(retryable 없음 \u2192 5xx)",
+   "name": "서비스 꺼짐(retryable 없음 → 5xx)",
    "transport": null,
    "http_status": 503,
    "body": "{\"error\": {\"code\": \"service_disabled\", \"message\": \"m\", \"requestTraceId\": \"t\"}}",
@@ -398,6 +398,38 @@
   "server_error": {
    "http_status": 500,
    "retryable": true
+  },
+  "attestation_failed": {
+   "http_status": 403,
+   "retryable": false
+  },
+  "attestation_unavailable": {
+   "http_status": 503,
+   "retryable": true
+  },
+  "client_upgrade_required": {
+   "http_status": 426,
+   "retryable": false
+  },
+  "consent_required": {
+   "http_status": 403,
+   "retryable": false
+  },
+  "consent_revoked": {
+   "http_status": 403,
+   "retryable": false
+  },
+  "consent_outdated": {
+   "http_status": 403,
+   "retryable": false
+  },
+  "upgrade_reconsent_required": {
+   "http_status": 403,
+   "retryable": false
+  },
+  "recovery_required": {
+   "http_status": 403,
+   "retryable": false
   }
  }
 }

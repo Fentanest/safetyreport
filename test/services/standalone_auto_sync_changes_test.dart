@@ -94,6 +94,7 @@ void main() {
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );
+    SyncEngine.projectNamespaceForTest = 'diagnosis';
     SyncEngine.openCommunityStoreForTest = () async => store;
     SyncEngine.retryFileForTest = File('${dir.path}/retry.json');
     SyncEngine.backfillForTest = () async => 0;
@@ -114,6 +115,7 @@ void main() {
     PathProviderPlatform.instance = originalPaths;
     StandaloneApiService.detailForTest = null;
     StandaloneApiService.listForTest = null;
+    SyncEngine.projectNamespaceForTest = null;
     SyncEngine.openCommunityStoreForTest = null;
     SyncEngine.retryFileForTest = null;
     SyncEngine.backfillForTest = null;

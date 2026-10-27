@@ -1,3 +1,4 @@
+import 'package:safetyreport/services/official_api_error.dart';
 // DB 최적화 작업(상세 원본 기반 재파싱, 2026-10-17 명세 3절) — 서버 tests/test_db_optimize.py 와 대응.
 import 'dart:convert';
 import 'dart:io';
@@ -267,7 +268,11 @@ void main() {
     DbOptimizeState.revision.addListener(listen);
     addTearDown(() => DbOptimizeState.revision.removeListener(listen));
     await DbOptimize.maybeStart(
-      fetchFn: (_) async => throw StateError('404'),
+      fetchFn: (_) async => throw const OfficialApiException(
+        operation: OfficialApiOperation.detail,
+        httpStatus: 404,
+        reportUnavailable: true,
+      ),
       wait: true,
     );
     expect(states, contains('running'));
@@ -289,8 +294,9 @@ void main() {
     final events = <String>[];
     DbOptimize.captureForTest = fakeCapture(seen, events);
     var networkUsed = false;
-    Future<({Map<String, dynamic> result, Map<String, dynamic> envelope})>
-    boom(String id) async {
+    Future<({Map<String, dynamic> result, Map<String, dynamic> envelope})> boom(
+      String id,
+    ) async {
       networkUsed = true;
       throw StateError('네트워크를 쓰면 안 됨');
     }
@@ -339,6 +345,7 @@ void main() {
         envelope: envelope,
       );
     }
+
     final result = await DbOptimize.processAll(
       fetchFn: fetch,
       isSyncing: () => false,
@@ -355,7 +362,10 @@ void main() {
         row['raw_zlib'] as Uint8List,
         row['raw_sha256'] as String,
       );
-      expect(payload, prepareRawDetail(envelopeFor(id, cNow: 0, answerDate: null)).canonical);
+      expect(
+        payload,
+        prepareRawDetail(envelopeFor(id, cNow: 0, answerDate: null)).canonical,
+      );
       final file = File('${tempRawDir.path}/$id.json');
       expect(file.existsSync(), isTrue);
       final stored =
@@ -373,9 +383,14 @@ void main() {
       await insertRaw(id, envelopeFor(id));
     }
     final d = await LocalDbService.db;
-    await d.update('report_detail_raw', {
-      'raw_zlib': Uint8List.fromList([0, 1, 2, 3]),
-    }, where: 'ID = ?', whereArgs: [ids.first]);
+    await d.update(
+      'report_detail_raw',
+      {
+        'raw_zlib': Uint8List.fromList([0, 1, 2, 3]),
+      },
+      where: 'ID = ?',
+      whereArgs: [ids.first],
+    );
     final seen = <String, String>{};
     final events = <String>[];
     DbOptimize.captureForTest = fakeCapture(seen, events);
@@ -392,6 +407,7 @@ void main() {
         envelope: envelope,
       );
     }
+
     final result = await DbOptimize.processAll(
       fetchFn: fetch,
       isSyncing: () => false,
@@ -423,6 +439,7 @@ void main() {
         envelope: envelope,
       );
     }
+
     final first = await DbOptimize.processAll(
       fetchFn: fetch,
       isSyncing: () => false,
@@ -468,6 +485,7 @@ void main() {
         envelope: envelope,
       );
     }
+
     final result = await DbOptimize.processAll(
       fetchFn: fetch,
       isSyncing: () => false,
@@ -502,11 +520,18 @@ void main() {
       // 원본 표에 행이 있으므로 쓰이지 않는다.
       throw StateError('unreachable');
     }
+
     // 원본 답변을 불수용으로 바꾼다(파서 열은 바뀐다).
     await d.delete('report_detail_raw', where: 'ID = ?', whereArgs: [id]);
     await insertRaw(
       id,
-      envelopeFor(id, status: '불수용', agency: '새 처리기관', amount: '처분이 불가합니다.', cNow: 14),
+      envelopeFor(
+        id,
+        status: '불수용',
+        agency: '새 처리기관',
+        amount: '처분이 불가합니다.',
+        cNow: 14,
+      ),
     );
     final result = await DbOptimize.processAll(
       fetchFn: fetch,
@@ -514,14 +539,16 @@ void main() {
       rebuildPending: () async => false,
     );
     expect(result.finished, isTrue);
-    final after =
-        (await d.query('reports', where: 'ID = ?', whereArgs: [id])).single;
-    final effective =
-        (await d.query(
-          LocalDbService.effectiveReportsView,
-          where: 'ID = ?',
-          whereArgs: [id],
-        )).single;
+    final after = (await d.query(
+      'reports',
+      where: 'ID = ?',
+      whereArgs: [id],
+    )).single;
+    final effective = (await d.query(
+      LocalDbService.effectiveReportsView,
+      where: 'ID = ?',
+      whereArgs: [id],
+    )).single;
     expect(after['처리상태'], '불수용');
     expect(after['처리기관'], '새 처리기관');
     expect(effective['처리상태'], '불수용');
@@ -538,8 +565,9 @@ void main() {
     final seen = <String, String>{};
     final events = <String>[];
     DbOptimize.captureForTest = fakeCapture(seen, events);
-    Future<({Map<String, dynamic> result, Map<String, dynamic> envelope})>
-    boom(String id) async => throw StateError('네트워크를 쓰면 안 됨');
+    Future<({Map<String, dynamic> result, Map<String, dynamic> envelope})> boom(
+      String id,
+    ) async => throw StateError('네트워크를 쓰면 안 됨');
     final first = await DbOptimize.processAll(
       fetchFn: boom,
       isSyncing: () => false,
@@ -606,7 +634,12 @@ void main() {
   });
 
   test('최적화 중 수동 동기화는 하나로 합쳐 영속·끝나면 한 번 시작', () async {
-    DbOptimizeState.update(state: 'running', stage: 'running', total: 2, done: 0);
+    DbOptimizeState.update(
+      state: 'running',
+      stage: 'running',
+      total: 2,
+      done: 0,
+    );
     final messages = <String>[];
     final sub = SyncEngine.events.listen((e) {
       if (e.type == SyncEventType.log) messages.add(e.message);
@@ -646,7 +679,12 @@ void main() {
   });
 
   test('최적화 중 알림 동기화는 바로 시작하지 않고 표시만 영속', () async {
-    DbOptimizeState.update(state: 'running', stage: 'running', total: 1, done: 0);
+    DbOptimizeState.update(
+      state: 'running',
+      stage: 'running',
+      total: 1,
+      done: 0,
+    );
     // 큐를 비워 둬도 defer 판단이 먼저다 — 로그 한 줄과 함께 표시만 남기고 그냥 돌아온다.
     // 알림 대기열 자체는 기존 영속 큐가 맡는다.
     final started = await StandaloneAutoSyncService.drainIfPending();
@@ -657,7 +695,12 @@ void main() {
   });
 
   test('상태 표시는 label·done/total·stage·log 50줄, Client 는 추가 필드를 읽고 없으면 호환', () {
-    DbOptimizeState.update(state: 'running', stage: 'running', total: 24, done: 7);
+    DbOptimizeState.update(
+      state: 'running',
+      stage: 'running',
+      total: 24,
+      done: 7,
+    );
     DbOptimizeState.appendLog('원본 채우기 7/24');
     final jobs = MaintenanceService.localJobs();
     final job = jobs.singleWhere((j) => j.key == 'db_optimize');

@@ -1,3 +1,4 @@
+import 'package:safetyreport/community/capture/fine_estimate_resend.dart';
 // 업데이트 뒤 한 번 훑기(주정차 사진 촬영 시각) — 서버 tests/test_maintenance_service.py 와 같은 규칙.
 import 'dart:io';
 
@@ -73,8 +74,15 @@ void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     await _resetDb();
+    // Use a real capture with an explicit synthetic namespace, like configured builds.
+    MaintenanceService.refreshSharedEstimateForTest = (id) async {
+      await refreshFineEstimateFor(id, projectNamespaceOverride: 'photo-test');
+    };
   });
-  tearDown(_resetDb);
+  tearDown(() async {
+    MaintenanceService.refreshSharedEstimateForTest = null;
+    await _resetDb();
+  });
 
   Future<void> seed() async {
     const entry = '불법주정차신고-기타 불법주정차';
@@ -453,10 +461,9 @@ void main() {
       expect((await _row('1'))['사진_촬영수'], isNull);
       expect(refreshed, ['2']);
       // 다음 훑기에서 새 첨부로 다시 시도한다.
-      expect(
-        (await LocalDbService.pendingPhotoRows()).map((r) => r.photos),
-        ['https://x/new.jpg'],
-      );
+      expect((await LocalDbService.pendingPhotoRows()).map((r) => r.photos), [
+        'https://x/new.jpg',
+      ]);
     });
 
     test(
@@ -487,4 +494,3 @@ void main() {
     );
   });
 }
-

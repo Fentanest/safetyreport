@@ -1,0 +1,346 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:crypto/crypto.dart';
+import 'package:safetyreport/community/v3/upload.dart';
+import 'package:safetyreport/community/v3/wire.dart';
+import 'package:safetyreport/community/v3/client.dart';
+import 'package:safetyreport/community/v3/persistence.dart';
+import 'package:safetyreport/community/attestation/session_contract.dart';
+
+class Memory implements V3State {
+  final rows = <String, Map<String, Object?>>{};
+  @override
+  Future<Map<String, Object?>?> read(String key) async => rows[key] == null
+      ? null
+      : (jsonDecode(jsonEncode(rows[key])) as Map).cast<String, Object?>();
+  @override
+  Future<void> write(String key, Map<String, Object?> value) async {
+    rows[key] = (jsonDecode(jsonEncode(value)) as Map).cast<String, Object?>();
+  }
+
+  @override
+  Future<void> remove(String key) async {
+    rows.remove(key);
+  }
+}
+
+class Api implements V3Api {
+  final sent = <Map<String, Object?>>[];
+  final originals = <String, Map>{};
+  bool lose = false, badAck = false, badReceipt = false;
+  String receiptState = 'parse_pending';
+  @override
+  Future<Map<String, Object?>> post(
+    String route,
+    Map<String, Object?> body, {
+    bool compressed = false,
+  }) async {
+    if (route.endsWith('/receipts')) {
+      final id = (body['event_ids'] as List).single;
+      final e = originals[id]!;
+      return {
+        'protocol': 3,
+        'results': [
+          {
+            'event_id': id,
+            'state': receiptState,
+            'attested': true,
+            'receipt_id': '44444444-4444-4444-8444-444444444444',
+            'content': content(e, badReceipt),
+            'not_public_reason': null,
+          },
+        ],
+      };
+    }
+    expect(compressed, true);
+    sent.add(body);
+    final e = (body['events'] as List).single as Map;
+    originals[e['event_id'] as String] = e;
+    if (lose && sent.length == 1) {
+      throw TimeoutException('synthetic unknown outcome');
+    }
+    return {
+      'protocol': 3,
+      'request_id': body['request_id'],
+      'request_digest': badAck ? '0' * 64 : v3HashForRequest(body),
+      'results': [
+        {
+          'event_id': e['event_id'],
+          'status': 'stored',
+          'durable': true,
+          'attested': true,
+          'receipt_id': '44444444-4444-4444-8444-444444444444',
+          'content': content(e, false),
+          'parse_status': 'pending',
+          'publication_status': 'pending',
+          'not_public_reason': null,
+        },
+      ],
+      'challenge': null,
+      'dataset_revision': '1',
+      'eligibility_revision': '1',
+    };
+  }
+
+  Map<String, Object?> content(Map e, bool bad) => {
+    'source_report_key': v3SourceKey(e['source_report_id'] as String),
+    'raw_sha256': bad ? '0' * 64 : (e['raw'] as Map)['sha256'],
+    'supplement_sha256': e['supplement_sha256'],
+    'content_revision': e['source_revision'],
+  };
+}
+
+Map<String, Object?> input([String id = 'synthetic', int length = 20]) {
+  final body = jsonEncode({
+    'result': {'C_NO': id, 'text': 'x' * length},
+  });
+  final vector =
+      (jsonDecode(
+                File(
+                  'contracts/community-ingest-v3/vectors/composed.json',
+                ).readAsStringSync(),
+              )
+              as List)
+          .firstWhere((v) => v['name'] == 'envelope');
+  final supplement = vector['envelope']['events'][0]['supplement'];
+  return {
+    'event_type': 'completed_observation',
+    'source_system': 'safetyreport',
+    'source_report_id': id,
+    'captured_at': '2026-10-28T00:00:00Z',
+    'raw': {
+      'body': body,
+      'sha256': sha256.convert(utf8.encode(body)).toString(),
+      'size': utf8.encode(body).length,
+      'fetched_at': '2026-10-28T00:00:00Z',
+      'source': 'crawl',
+    },
+    'supplement': supplement,
+    'supplement_sha256': v3Hash(supplement),
+    'metadata': {
+      'collection_purpose': 'stored_backfill',
+      'freshly_fetched': false,
+      'collected_at': null,
+      'original_client_version': null,
+    },
+  };
+}
+
+IssuedUploadSession issued() => IssuedUploadSession.fromJson({
+  'protocol': 3,
+  'purpose': 'upload',
+  'session_id': '11111111-1111-4111-8111-111111111111',
+  'key_id': '22222222-2222-4222-8222-222222222222',
+  'account_id': '33333333-3333-4333-8333-333333333333',
+  'policy_version': 'test',
+  'issued_at': '2026-10-28T00:00:00Z',
+  'renew_after': '2026-10-28T00:50:00Z',
+  'expires_at': '2026-10-28T01:00:00Z',
+  'upload_scope': {
+    'account_id': '33333333-3333-4333-8333-333333333333',
+    'dataset_key': 'a' * 64,
+    'connection_id': '55555555-5555-4555-8555-555555555555',
+    'consent_grant_id': '66666666-6666-4666-8666-666666666666',
+    'consent_epoch': 3,
+    'writer_epoch': 7,
+    'policy_version': 'test',
+  },
+});
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  for (final loss in [false, true]) {
+    test('auth central v3 codes match server-owned error table', () {
+      final central =
+          (jsonDecode(
+                    File(
+                      'contracts/community-client/vectors/account-errors.json',
+                    ).readAsStringSync(),
+                  )
+                  as Map)['central_codes']
+              as Map;
+      final errors =
+          jsonDecode(
+                File(
+                  'contracts/community-ingest-v3/errors.json',
+                ).readAsStringSync(),
+              )
+              as Map;
+      for (final code in [
+        'attestation_failed',
+        'attestation_unavailable',
+        'client_upgrade_required',
+        'consent_required',
+        'consent_revoked',
+        'consent_outdated',
+        'upgrade_reconsent_required',
+        'recovery_required',
+      ]) {
+        expect(central[code], {
+          'http_status': errors[code]['status'],
+          'retryable': errors[code]['retryable'],
+        });
+      }
+    });
+    test('signed upload durable ACK/receipt and restart loss=$loss', () async {
+      final state = Memory(), api = Api()..lose = loss;
+      var sessions = 0, signs = 0;
+      V3Upload create() => V3Upload(
+        api: api,
+        state: state,
+        session: () async {
+          sessions++;
+          return issued();
+        },
+        sequence: (_) async => 1,
+        sign: (_) async {
+          signs++;
+          return Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]);
+        },
+        current: () async => true,
+      );
+      Future<Map<String, int>> run() => create().run(
+        inputs: [input()],
+        version: '2.7.0',
+        trigger: 'manual',
+        datasetKey: 'a' * 64,
+      );
+      if (loss) await expectLater(run(), throwsA(isA<TimeoutException>()));
+      final first = await run();
+      expect(first['acked'], 1);
+      expect(first['waiting'], 1);
+      expect(first['published'], 0);
+      api.receiptState = 'published';
+      final second = await run();
+      expect(second['published'], 1);
+      expect(sessions, 1);
+      expect(signs, 1);
+      if (loss) expect(jsonEncode(api.sent[0]), jsonEncode(api.sent[1]));
+      expect((api.sent.first['events'] as List).single['writer_epoch'], 7);
+    });
+  }
+  test('wrong ACK never commits; wrong receipt cannot publish', () async {
+    final state = Memory(), api = Api()..badAck = true;
+    final uploader = V3Upload(
+      api: api,
+      state: state,
+      session: () async => issued(),
+      sequence: (_) async => 1,
+      sign: (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
+      current: () async => true,
+    );
+    Future<Map<String, int>> run() => uploader.run(
+      inputs: [input()],
+      version: '2.7.0',
+      trigger: 'manual',
+      datasetKey: 'a' * 64,
+    );
+    await expectLater(run(), throwsFormatException);
+    expect(state.rows.keys.where((k) => k.startsWith('ack:')), isEmpty);
+    api.badAck = false;
+    api.badReceipt = true;
+    api.receiptState = 'published';
+    await expectLater(run(), throwsFormatException);
+    expect(state.rows.keys.where((k) => k.startsWith('receipt:')), isEmpty);
+  });
+  test('oversized raw is isolated and following report reaches ACK', () async {
+    final state = Memory(), api = Api();
+    final uploader = V3Upload(
+      api: api,
+      state: state,
+      session: () async => issued(),
+      sequence: (_) async => 1,
+      sign: (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
+      current: () async => true,
+    );
+    final result = await uploader.run(
+      inputs: [input('too_big', 1048576), input('valid')],
+      version: '2.7.0',
+      trigger: 'manual',
+      datasetKey: 'a' * 64,
+    );
+    expect(result['blocked'], 1);
+    expect(result['acked'], 1);
+    expect(api.sent.length, 1);
+  });
+  test('changed context prevents token/signature/network activity', () async {
+    final api = Api();
+    final uploader = V3Upload(
+      api: api,
+      state: Memory(),
+      session: () async => throw StateError('not called'),
+      sequence: (_) async => throw StateError('not called'),
+      sign: (_) async => throw StateError('not called'),
+      current: () async => false,
+    );
+    await expectLater(
+      uploader.run(
+        inputs: [input()],
+        version: '2.7.0',
+        trigger: 'manual',
+        datasetKey: 'a' * 64,
+      ),
+      throwsA(isA<V3Failure>()),
+    );
+    expect(api.sent, isEmpty);
+  });
+  test('actual emitted request satisfies owner JSON schemas', () async {
+    final state = Memory(), api = Api();
+    final uploader = V3Upload(
+      api: api,
+      state: state,
+      session: () async => issued(),
+      sequence: (_) async => 1,
+      sign: (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
+      current: () async => true,
+    );
+    await uploader.run(
+      inputs: [input()],
+      version: '2.7.0',
+      trigger: 'manual',
+      datasetKey: 'a' * 64,
+    );
+    final dir = await Directory.systemTemp.createTemp('v3-schema-');
+    try {
+      final file = File('${dir.path}/synthetic.json');
+      await file.writeAsString(jsonEncode(api.sent.single));
+      final r = await Process.run('python3', [
+        '-W',
+        'ignore',
+        '-c',
+        "import json,sys,pathlib,jsonschema; p=pathlib.Path('contracts/community-ingest-v3').resolve(); s=json.loads((p/'envelope.schema.json').read_text()); docs=[json.loads(f.read_text()) for f in p.glob('*.schema.json')]; store={d[chr(36)+'id']:d for d in docs}; store.update({'https://safemap.worklazy.net/contracts/community-ingest-v3/'+f.name:json.loads(f.read_text()) for f in p.glob('*.schema.json')}); resolver=jsonschema.RefResolver(base_uri=p.as_uri()+'/',referrer=s,store=store,handlers={'https':lambda u:(_ for _ in ()).throw(ValueError('remote schema forbidden'))}); jsonschema.Draft202012Validator(s,resolver=resolver).validate(json.loads(pathlib.Path(sys.argv[1]).read_text())); print('schema PASS')",
+        file.path,
+      ]);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+    } finally {
+      await dir.delete(recursive: true);
+    }
+  });
+  test(
+    'native DER conversion verifies with independent Node P256 verifier',
+    () async {
+      final r = await Process.run('node', [
+        '-e',
+        "const c=require('crypto');let k=c.generateKeyPairSync('ec',{namedCurve:'prime256v1'});console.log(JSON.stringify({key:k.publicKey.export({type:'spki',format:'pem'}),der:c.sign('sha256',Buffer.from('wire-test'),k.privateKey).toString('base64')}));",
+      ]);
+      expect(r.exitCode, 0);
+      final fixture = jsonDecode(r.stdout as String) as Map;
+      final p1363 = p1363FromDer(base64Decode(fixture['der'] as String));
+      expect(p1363.length, 64);
+      final verified = await Process.run('node', [
+        '-e',
+        "const c=require('crypto');console.log(c.verify('sha256',Buffer.from('wire-test'),{key:process.argv[1],dsaEncoding:'ieee-p1363'},Buffer.from(process.argv[2],'base64')))",
+        '--',
+        fixture['key'] as String,
+        base64Encode(p1363),
+      ]);
+      expect((verified.stdout as String).trim(), 'true');
+      expect(
+        () => p1363FromDer([0x30, 6, 2, 1, 0, 2, 1, 1]),
+        throwsFormatException,
+      );
+    },
+  );
+}

@@ -39,8 +39,9 @@ class CommunityAccountClient {
       versionForTest ?? AppVersion.value;
 
   /// `X-Client-App`: `mobile/android` · `mobile/ios`.
-  static String get clientApp =>
-      defaultTargetPlatform == TargetPlatform.iOS ? 'mobile/ios' : 'mobile/android';
+  static String get clientApp => defaultTargetPlatform == TargetPlatform.iOS
+      ? 'mobile/ios'
+      : 'mobile/android';
 
   /// community-account 의 **모든 요청**에 붙이는 버전 헤더(서버 기록용, 6-3). 버전을 모르면 빈 맵.
   static Future<Map<String, String>> versionHeaders() async {
@@ -93,8 +94,11 @@ class CommunityAccountClient {
     required String policyVersion,
     required String consentTextSha256,
     required String via,
+    String? proofId,
   }) async {
     final json = await _post('consent', {
+      if (proofId != null) 'protocol': 3,
+      'proof_id': ?proofId,
       'policy_version': policyVersion,
       'consent_text_sha256': consentTextSha256,
       'via': via,

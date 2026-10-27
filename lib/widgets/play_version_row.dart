@@ -51,8 +51,14 @@ class _PlayVersionRowState extends State<PlayVersionRow>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            '앱 버전  ${widget.version.isEmpty ? '...' : 'v${widget.version}'} · ${status.label}',
+          Wrap(
+            spacing: 12,
+            runSpacing: 4,
+            children: [
+              const Text('앱 버전'),
+              Text(widget.version.isEmpty ? '...' : 'v${widget.version}'),
+              Text(status.label),
+            ],
           ),
           const SizedBox(height: 4),
           Text(
