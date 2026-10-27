@@ -14,6 +14,7 @@ import '../services/standalone_auth_service.dart'
     show OfficialNetworkException, OfficialRateLimitedException;
 
 import 'raw_backfill.dart' show BackfillPaused;
+import '../services/official_api_error.dart';
 
 /// 1회 전송 안에서 "일시적"으로 확정한 사유를 싣는 예외(예: 상세 응답에 `result` 가 없음 → `no_result`).
 class BackfillTransient implements Exception {
@@ -23,14 +24,12 @@ class BackfillTransient implements Exception {
   String toString() => 'BackfillTransient($reason)';
 }
 
-/// 공식 사이트 API 가 던지는 일반 예외 문구(`상세 조회 실패 (id, 503)`, `목록 조회 실패 (429)`)의 HTTP 상태.
-final _officialHttp = RegExp(r'조회 실패 \((?:[^,()]*, )?(\d{3})\)');
-
 /// `StandaloneApiService._getWithRetry` 가 재시도를 다 쓴 네트워크 오류 문구.
 const _officialNetwork = '네트워크 오류';
 
 /// 일시적이면 사유 코드(진행 보고 `reason` 과 같은 값), 고정적이면 null.
 String? transientBackfillReason(Object error) {
+  if (error is OfficialApiException) return error.transientReason;
   if (error is BackfillTransient) return error.reason;
   if (error is BackfillPaused) {
     // sync_busy·list_* 등 이미 사유가 정해진 멈춤. 로그인 멈춤은 표 밖이지만 일시적으로 다룬다(횟수에 넣지 않음).
@@ -66,9 +65,8 @@ String? transientBackfillReason(Object error) {
     return null;
   }
   final text = error.toString();
-  final match = _officialHttp.firstMatch(text);
-  if (match != null) {
-    final status = int.parse(match.group(1)!);
+  final status = legacyOfficialHttpStatus(error);
+  if (status != null) {
     if (status == 429) return 'rate_limited';
     if (status >= 500 && status <= 599) return 'server_5xx';
     return null;
@@ -102,4 +100,7 @@ int holdBackoffSeconds(int holdCount) {
 const int holdStaleSeconds = 30 * 24 * 3600;
 
 /// 공식 로그인 사유(1절 표 밖 — 지금 규칙 그대로 자기 간격을 쓴다).
-const officialLoginReasons = {'official_login_required', 'official_login_retry'};
+const officialLoginReasons = {
+  'official_login_required',
+  'official_login_retry',
+};

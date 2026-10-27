@@ -13,6 +13,7 @@ import 'safepeople_api_service.dart';
 import 'safepeople_adapter.dart';
 import 'local_db_service.dart';
 import 'raw_detail.dart';
+import 'official_api_error.dart';
 
 /// 안전신문고 직접 API 클라이언트 (Authorization: BEARER 토큰 사용)
 /// 토큰 만료 시 자동 재로그인 후 재시도
@@ -584,8 +585,10 @@ class StandaloneApiService {
           reason = code;
         }
       } catch (_) {}
-      throw Exception(
-        '목록 조회 실패 (${res.statusCode})${reason == null ? '' : ' $reason'}',
+      throw OfficialApiException(
+        operation: OfficialApiOperation.list,
+        httpStatus: res.statusCode,
+        appCode: reason,
       );
     }
     return jsonDecode(res.body) as Map<String, dynamic>;
@@ -690,7 +693,10 @@ class StandaloneApiService {
     final res = await _getWithRetry(uri);
 
     if (res.statusCode != 200) {
-      throw Exception('상세 조회 실패 ($cNo, ${res.statusCode})');
+      throw OfficialApiException(
+        operation: OfficialApiOperation.detail,
+        httpStatus: res.statusCode,
+      );
     }
 
     final envelope = jsonDecode(res.body) as Map<String, dynamic>;

@@ -292,7 +292,7 @@ void main() {
     expect(DbOptimize.classifyFetchError(Exception('HTTP 401')), 'auth');
     expect(
       DbOptimize.classifyFetchError(Exception('로그인 화면이 돌아옴')),
-      'auth',
+      'retryable',
     );
     expect(
       DbOptimize.classifyFetchError(Exception('상세 조회 실패 (x, 404)')),

@@ -43,6 +43,7 @@ import 'local_db_service.dart';
 import 'raw_detail.dart';
 import 'standalone_api_service.dart';
 import 'standalone_auth_service.dart';
+import 'official_api_error.dart';
 import 'standalone_parser.dart';
 import 'standalone_pending_queue_store.dart';
 import 'sync_operation_admission.dart';
@@ -556,24 +557,26 @@ class DbOptimize {
     }
   }
 
-  /// 상세 조회 실패 분류(서버 crawldetail_api.classify_fetch_error 와 같은 뜻).
-  /// 모바일 상세 조회는 `상세 조회 실패 (<id>, 404)` 처럼 bare 코드를 던지므로
-  /// `HTTP ` 접두사 없이 숫자 코드를 본다. 401·403·419·토큰 만료·로그인 화면 응답은
-  /// 로그인 문제(auth)다(명세 7-1). 영구는 그 신고가 없음·삭제됨이 분명한 응답
-  /// (404·410)만이다. 나머지는 일시 실패다.
+  /// HTTP 상태와 신고 소멸 증거를 따로 판정한다. 신고 ID나 예외 전문의
+  /// 숫자·로그인 문구로 실패 유형을 정하지 않는다. 구 어댑터는 HTTP 위치만 해석한다.
   static String classifyFetchError(Object error) {
     if (error is TokenExpiredException) return 'auth';
-    final text = error.toString();
-    final lower = text.toLowerCase();
-    if (RegExp(r'\b40[13]\b|\b419\b').hasMatch(text) ||
-        lower.contains('unauthorized') ||
-        lower.contains('login') ||
-        text.contains('로그인')) {
+    if (error is OfficialApiException) {
+      if (error.requiresLogin) return 'auth';
+      return error.reportUnavailable &&
+              const [404, 410].contains(error.httpStatus)
+          ? 'permanent'
+          : 'retryable';
+    }
+    if (error is OfficialNetworkException ||
+        error is OfficialRateLimitedException)
+      return 'retryable';
+    if (error is AuthTemporarilyUnavailableException ||
+        error is LoginRejectedException)
       return 'auth';
-    }
-    if (RegExp(r'\b404\b|\b410\b').hasMatch(text)) {
-      return 'permanent';
-    }
+    final status = legacyOfficialHttpStatus(error);
+    if (const [401, 403, 419].contains(status)) return 'auth';
+    if (const [404, 410].contains(status)) return 'permanent';
     return 'retryable';
   }
 

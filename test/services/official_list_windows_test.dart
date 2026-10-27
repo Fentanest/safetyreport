@@ -198,7 +198,9 @@ void main() {
       throwsA(
         predicate(
           (e) =>
-              '$e'.contains('목록 조회 실패 (400) list_page_size_too_large') &&
+              '$e'.contains(
+                'OfficialApiException(list, 400, list_page_size_too_large)',
+              ) &&
               !'$e'.contains('secret'),
         ),
       ),
