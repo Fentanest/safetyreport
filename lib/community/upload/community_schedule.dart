@@ -1,3 +1,4 @@
+import '../../services/native_work_scheduler.dart';
 // 자정 업로드 스케줄 (contracts/community-ingest/schedule.md).
 //
 // 기준 Asia/Seoul 00:00. 한국은 DST 가 없어 KST = UTC+9 고정으로 계산한다.
@@ -69,7 +70,7 @@ bool shouldRun(DateTime nowUtc, Map<String, Map<String, Object?>>? runs) {
   return true;
 }
 
-/// Workmanager 등록: 1시간 주기 periodic(복구·누락 자정 보충) + 다음 KST 자정 one-off. 이미 있으면 교체.
+/// 1시간 periodic + 자정 one-off. 주기는 native KEEP/정의 변경 UPDATE로 실행 시각을 보존한다.
 const communityRecoveryTaskName = 'community-cloud-recovery';
 const communityRecoveryUniqueName = 'community-cloud-recovery-v1';
 
@@ -92,7 +93,7 @@ Future<void> scheduleCloudRecovery(
 }) async {
   try {
     final delay = cloudRecoveryDelay(deadline, (now ?? DateTime.now)());
-    await Workmanager().registerOneOffTask(
+    await const NativeWorkScheduler().registerOneOffTask(
       communityRecoveryUniqueName,
       communityRecoveryTaskName,
       initialDelay: delay,
@@ -104,12 +105,12 @@ Future<void> scheduleCloudRecovery(
 
 Future<void> registerBackgroundJobs() async {
   try {
-    await Workmanager().registerPeriodicTask(
+    await const NativeWorkScheduler().registerPeriodicTask(
       communityPeriodicUniqueName,
       communityPeriodicTaskName,
       frequency: const Duration(hours: 1),
       constraints: Constraints(networkType: NetworkType.connected),
-      existingWorkPolicy: ExistingPeriodicWorkPolicy.replace,
+      existingWorkPolicy: ExistingPeriodicWorkPolicy.keep,
     );
   } catch (_) {
     // 플러그인이 없는 환경(테스트 등)에서는 조용히 넘어간다.
@@ -158,7 +159,7 @@ Future<void> registerMidnightTask({
   try {
     final t = (now ?? DateTime.now()).toUtc();
     final offset = offsetSecondsOverride ?? await midnightOffsetSeconds();
-    await Workmanager().registerOneOffTask(
+    await const NativeWorkScheduler().registerOneOffTask(
       communityMidnightUniqueName,
       communityMidnightTaskName,
       initialDelay: midnightTaskDelay(t, offset),
@@ -171,9 +172,9 @@ Future<void> registerMidnightTask({
 /// Client 전환·로그아웃 시 해제.
 Future<void> cancelBackgroundJobs() async {
   try {
-    await Workmanager().cancelByUniqueName(communityRecoveryUniqueName);
-    await Workmanager().cancelByUniqueName(communityPeriodicUniqueName);
-    await Workmanager().cancelByUniqueName(communityMidnightUniqueName);
+    await const NativeWorkScheduler().cancelByUniqueName(communityRecoveryUniqueName);
+    await const NativeWorkScheduler().cancelByUniqueName(communityPeriodicUniqueName);
+    await const NativeWorkScheduler().cancelByUniqueName(communityMidnightUniqueName);
   } catch (_) {}
 }
 

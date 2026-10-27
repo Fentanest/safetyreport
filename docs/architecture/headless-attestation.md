@@ -8,7 +8,7 @@ Play Integrity 표준 API는 application context로 provider를 준비한 뒤 op
 
 ## 고정 진입점
 
-업데이트 후 오래된 숫자 callback handle이 남는 문제를 피하기 위해 네이티브 `AttestationSpikeWorker`가 현재 빌드의 `attestationBackgroundMain`을 이름으로 실행한다. 함수에는 `vm:entry-point`를 붙인다. Worker는 Flutter bootstrap 전에 150초 수명을 제한하고 native 시작 실패를 `bootstrap_failed`, 기한 초과를 `background_session_unavailable`로 남긴다. 일반 background 스케줄의 고정 진입점 이전은 아직 별도 작업이다. 이 카나리아가 기존 모든 Workmanager callback을 교체했다는 뜻은 아니다.
+업데이트 후 오래된 숫자 callback handle이 남는 문제를 피하기 위해 네이티브 `AttestationSpikeWorker`가 현재 빌드의 `attestationBackgroundMain`을 이름으로 실행한다. 함수에는 `vm:entry-point`를 붙인다. Worker는 Flutter bootstrap 전에 150초 수명을 제한하고 native 시작 실패를 `bootstrap_failed`, 기한 초과를 `background_session_unavailable`로 남긴다. 일반 작업도 `CommunityBackgroundWorker` → `communityBackgroundMain`으로 실행한다. 기존 task 이름은 호환 dispatcher의 입력으로 보존한다. 패키지 업데이트 수신기가 독립 상태 점검을 등록하고 즉시 bootstrap을 예약한다. 이전 plugin Worker는 최초 등록 때 UPDATE/REPLACE로 이전하며 이후 같은 주기 정의는 KEEP으로 유지한다. K20 카나리아와 별개로 이 일반 작업의 업데이트 직후 실기기 시험은 아직 필요하다.
 
 ## K20 로컬 부정 경로
 
@@ -21,3 +21,11 @@ Play Integrity 표준 API는 application context로 provider를 준비한 뒤 op
 설정 없는 독립 토큰 시험만 `tool/export_attestation_spike_token.py`로 private 파일을 권한 600인 호스트 파일로 옮긴다. 이 도구는 토큰 바이트를 출력하지 않고 기기 토큰 사본을 제거한다. server가 한 번 decode한 뒤 호스트 파일도 삭제한다.
 
 카나리아의 진단은 실제 단계 결과를 health/work_log로 만들고 native AtomicFile outbox에 고정 ID·본문을 저장한다. ACK는 같은 report_id/batch_id와 순번·수신/유실 수가 맞을 때만 전진한다. health ACK와 work_log ACK를 별도로 보존하며 다른 owner 항목은 보내지 않는다. 이는 기기 시험용 최대 16개 실행 outbox이고, 제품의 모든 category·14일/20MB 단일 로그 writer 구현과 구분한다. 일반 앱 기능이 진단 전송에 의존하지 않도록 분리된 경로를 유지해야 한다.
+
+## 예약과 상태 점검
+
+`NativeWorkScheduler`가 등록 결과와 실제 WorkInfo를 확인한다. 주기 정의(작업·간격·초기지연·배터리 조건)가 바뀌면 UPDATE, 같으면 KEEP이다. 취소된 예약은 재등록으로 복구한다. 업로드·자정·복구·로그인 점검·동의 철회 재시도는 같은 고정 Worker를 쓴다. `community-status-check-v3`는 별도 15분 주기로 유지하며 업로드 게이트가 취소하는 목록에 포함하지 않는다. 상태 점검은 공식 신고 수집/전송을 직접 호출하지 않고 업로드 가능한 경우 별도 Worker를 깨운다.
+
+작업 결과는 실행됨·미룸·대상 아님·준비 필요·모르는 task·bootstrap 실패로 기록한다. 시작/종료/중단의 최소 native 기록은 community.db와 독립된 `community_native_work` preferences에 보존한다. WorkManager 정상 종료나 상태 점검 성공은 신고 수신/캠페인 완료의 증거가 아니다.
+
+설정의 증명 불가 표시는 현재 커뮤니티 계정에 귀속된 `AttestationIssueStore`만 읽는다. HTTP error.reason_code의 공개 다섯 코드만 쓰며 상세 등급·2차 사유를 추정하거나 표시하지 않는다. 카나리아 결과는 이 저장 경로를 검증하지만 일반 v3 세션/업로드의 전체 연결은 별도 작업이다.

@@ -1,3 +1,4 @@
+import '../services/native_work_scheduler.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -120,7 +121,7 @@ class RawBackfillRuntime {
       return;
     }
     try {
-      await Workmanager().registerOneOffTask(
+      await const NativeWorkScheduler().registerOneOffTask(
         rawBackfillWakeUniqueName,
         rawBackfillWakeTaskName,
         initialDelay: delay,

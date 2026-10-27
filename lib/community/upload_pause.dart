@@ -1,3 +1,4 @@
+import '../services/native_work_scheduler.dart';
 // 업로드 일시 중지(서버 점검) — CLIENT-RULES 5절(2-9).
 //
 // 서버가 본체다: 중지 중이면 업로드·manifest·진행 보고가 DB 쓰기 전에 503 `maintenance` 로 끝난다.
@@ -292,7 +293,7 @@ class UploadPause {
       return;
     }
     try {
-      await Workmanager().registerOneOffTask(
+      await const NativeWorkScheduler().registerOneOffTask(
         uploadResumeUniqueName,
         uploadResumeTaskName,
         initialDelay: delay,
@@ -305,7 +306,7 @@ class UploadPause {
   static Future<void> cancelResumeWake() async {
     if (scheduleForTest != null) return;
     try {
-      await Workmanager().cancelByUniqueName(uploadResumeUniqueName);
+      await const NativeWorkScheduler().cancelByUniqueName(uploadResumeUniqueName);
     } catch (_) {}
   }
 }

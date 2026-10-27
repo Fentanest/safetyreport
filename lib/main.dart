@@ -1,6 +1,7 @@
 import 'package:safetyreport/community/manifest_result.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'services/app_prefs_keys.dart';
+import 'services/native_work_scheduler.dart';
 import 'widgets/app_splash.dart';
 import 'screens/client_retirement_screen.dart';
 import 'widgets/client_notice_host.dart';
@@ -90,6 +91,9 @@ import 'theme/sr_tokens.dart';
 @pragma('vm:entry-point')
 Future<void> notificationBackgroundMain() => runNotificationBackground();
 
+@pragma('vm:entry-point')
+Future<void> communityBackgroundMain() => runFixedCommunityBackground();
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // Kotlin → Dart 호출(알림 탭 이동·동기화 서비스 중지)은 화면과 무관하게 앱 루트에서 한 번 받는다(SQ-B05).
@@ -105,6 +109,7 @@ Future<void> main() async {
     );
     return;
   }
+  unawaited(NativeWorkScheduler.ensureStatusCheck().catchError((_) {}));
   await BundledSqlite.initialize();
   // 첫 프레임을 DB 열기(17→18 업그레이드 포함)보다 먼저 그린다(Sol 재검수 R2 #1).
   // DB 를 여는 동안 시작 화면(StartupLoadingScreen)이 그려지고, 업그레이드 단계 로그가

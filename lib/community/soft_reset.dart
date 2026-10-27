@@ -1,3 +1,4 @@
+import '../services/native_work_scheduler.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -113,7 +114,7 @@ class CommunityReset {
       if (left > 60) wait = Duration(seconds: left.ceil());
     }
     try {
-      await Workmanager().registerOneOffTask(
+      await const NativeWorkScheduler().registerOneOffTask(
         retryName,
         retryTask,
         initialDelay: wait,
@@ -290,7 +291,7 @@ class CommunityReset {
     _timer?.cancel();
     _timer = null;
     try {
-      await Workmanager().cancelByUniqueName(retryName);
+      await const NativeWorkScheduler().cancelByUniqueName(retryName);
     } catch (_) {}
   }
 }

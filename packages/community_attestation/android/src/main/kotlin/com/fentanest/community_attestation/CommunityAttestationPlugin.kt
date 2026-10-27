@@ -35,13 +35,18 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
         channel?.setMethodCallHandler(null); channel = null
     }
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
-        if (call.method !in setOf("key", "sign", "token", "nextSequence", "deviceInfo", "scheduleSpike", "verify", "spikeStatus", "persistSpikeToken", "loadSpikeState", "saveSpikeState")) {
+        if (call.method !in setOf("key", "sign", "token", "nextSequence", "deviceInfo", "scheduleSpike", "verify", "spikeStatus", "persistSpikeToken", "loadSpikeState", "saveSpikeState", "scheduleWork", "cancelWork")) {
             result.notImplemented(); return
         }
         io.execute {
             try {
                 val runtime = AttestationRuntime.get(app)
                 val value: Any? = when (call.method) {
+                    "scheduleWork" -> CommunityBackgroundWorker.schedule(app,
+                        call.argument<String>("unique") ?: "", call.argument<String>("task") ?: "",
+                        call.argument<Number>("frequency_ms")?.toLong(), call.argument<Number>("delay_ms")?.toLong() ?: 0,
+                        call.argument<String>("policy") ?: "keep", call.argument<Boolean>("battery_not_low") ?: false)
+                    "cancelWork" -> { androidx.work.WorkManager.getInstance(app).cancelUniqueWork(call.argument<String>("unique") ?: "").result.get(); null }
                     "key" -> runtime.key()
                     "sign" -> runtime.sign(call.argument<ByteArray>("bytes") ?: error("bytes_required"))
                     "token" -> runtime.token(

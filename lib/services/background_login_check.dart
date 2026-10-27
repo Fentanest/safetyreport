@@ -1,4 +1,7 @@
+import 'native_work_scheduler.dart';
 import 'bundled_sqlite.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter/services.dart';
 import '../community/raw_backfill_runtime.dart';
 import '../community/soft_reset.dart';
 import '../community/cloud_availability.dart';
@@ -7,7 +10,6 @@ import '../community/community_wiring.dart';
 import 'sync_engine.dart';
 import 'dart:ui' show DartPluginRegistrant;
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:workmanager/workmanager.dart';
 
@@ -30,35 +32,104 @@ import 'standalone_auth_service.dart';
 /// WorkManager 백그라운드 isolate 진입점(main.dart 가 initialize 에 넘긴다).
 @pragma('vm:entry-point')
 void backgroundTaskDispatcher() {
+  // Compatibility dispatcher for already persisted old Worker names.
   Workmanager().executeTask((task, inputData) async {
+    final result = await dispatchFixedBackgroundTask(task);
+    return result != 'unknown_task' && result != 'bootstrap_failed';
+  });
+}
+
+Future<void> runFixedCommunityBackground() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  DartPluginRegistrant.ensureInitialized();
+  const channel = MethodChannel('com.fentanest.mysafetyreport/community_work');
+  var outcome = 'bootstrap_failed';
+  try {
+    final input = await channel.invokeMapMethod<String, Object?>('ready');
+    outcome = await dispatchFixedBackgroundTask(
+      input?['task']?.toString() ?? 'unknown',
+    );
+  } catch (_) {
+    // Native minimal diagnostic survives even if community.db could not open.
+  }
+  await channel.invokeMethod<void>('finish', {'outcome': outcome});
+}
+
+Future<String> dispatchFixedBackgroundTask(String task) async {
+  const known = {
+    communityStatusTaskName,
+    communityPeriodicTaskName,
+    communityMidnightTaskName,
+    communityRecoveryTaskName,
+    uploadResumeTaskName,
+    rawBackfillWakeTaskName,
+    CommunityReset.retryTask,
+    BackgroundLoginCheck.taskName,
+  };
+  if (!known.contains(task)) return 'unknown_task';
+  try {
     DartPluginRegistrant.ensureInitialized();
     await BundledSqlite.initialize();
-    await AppVersion.load(); // 필수 버전 판정·버전 헤더(CLIENT-RULES 6절)
+    await AppVersion.load();
+    if (!await SecureStorageMigration.isDone()) return 'bootstrap_required';
+    if (task == communityStatusTaskName) return await runCommunityStatusTask();
     if (task == CommunityReset.retryTask) {
-      if (!await SecureStorageMigration.isDone()) return false;
       final store = await CommunityStore.open();
-      // Honour the persisted backoff; success or "nothing pending" ends the work, a failed attempt has
-      // already queued the next run (appended, never replacing this running work).
       await CommunityReset.attempt(store, fromWorker: true);
-      return true;
+      return 'executed';
     }
-    if (task == communityPeriodicTaskName ||
-        task == communityMidnightTaskName ||
-        task == communityRecoveryTaskName ||
-        task == uploadResumeTaskName ||
-        task == rawBackfillWakeTaskName) {
-      // 상태를 저장했으면 true, 저장 전 예기치 못한 예외면 false(OS 가 백오프로 다시 실행).
-      return runCommunityUploadTask(task);
+    if (task == BackgroundLoginCheck.taskName) {
+      await BackgroundLoginCheck.run();
+      return 'executed';
     }
-    try {
-      if (task == BackgroundLoginCheck.taskName) {
-        await BackgroundLoginCheck.run();
-      }
-    } catch (_) {
-      // 로그인 점검은 부가 기능이다. 실패해도 WorkManager 재시도를 요청하지 않는다.
+    return await runCommunityUploadTask(task) ? 'executed' : 'deferred';
+  } catch (_) {
+    return 'bootstrap_failed';
+  }
+}
+
+/// Status discovery persists independently of upload gates and never collects reports.
+Future<String> runCommunityStatusTask({
+  Future<CommunityStore?> Function()? openStore,
+  Future<HeadlessGate> Function(CommunityStore, SharedPreferences)? verifyGate,
+  Future<void> Function()? wakeUpload,
+}) async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    if (AppModeX.fromString(prefs.getString(AppPrefsKeys.appMode)) !=
+            AppMode.standalone ||
+        (prefs.getBool(AppPrefsKeys.standaloneDemoMode) ?? false)) {
+      return 'not_eligible';
     }
-    return true;
-  });
+    if (!await SecureStorageMigration.isDone(prefs)) {
+      return 'bootstrap_required';
+    }
+    final store = await (openStore ?? openCommunityStoreForBackground)();
+    if (store == null) return 'bootstrap_failed';
+    final gate =
+        await (verifyGate?.call(store, prefs) ??
+            refreshGateHeadless(store, prefs: prefs));
+    await store.setMeta(
+      'last_status_work_at',
+      DateTime.now().toUtc().toIso8601String(),
+    );
+    if (gate != HeadlessGate.ok) return 'deferred';
+    if (wakeUpload != null) {
+      await wakeUpload();
+    } else {
+      await registerBackgroundJobs();
+      await const NativeWorkScheduler().registerOneOffTask(
+        'community-upload-wake-v3',
+        communityPeriodicTaskName,
+        constraints: Constraints(networkType: NetworkType.connected),
+        existingWorkPolicy: ExistingWorkPolicy.keep,
+      );
+    }
+    return 'executed';
+  } catch (_) {
+    return 'bootstrap_failed';
+  }
 }
 
 /// 커뮤니티 업로드 백그라운드 작업 (UC-1 §2 모바일).
@@ -241,7 +312,7 @@ class BackgroundLoginCheck {
   static Future<void> schedule() async {
     if (!schedulingEnabled) return;
     try {
-      await Workmanager().registerPeriodicTask(
+      await const NativeWorkScheduler().registerPeriodicTask(
         _uniqueName,
         taskName,
         frequency: const Duration(hours: 24),
@@ -261,7 +332,7 @@ class BackgroundLoginCheck {
   static Future<void> cancel() async {
     if (!schedulingEnabled) return;
     try {
-      await Workmanager().cancelByUniqueName(_uniqueName);
+      await const NativeWorkScheduler().cancelByUniqueName(_uniqueName);
     } catch (_) {}
   }
 }
