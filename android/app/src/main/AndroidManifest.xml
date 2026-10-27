@@ -24,7 +24,8 @@
         android:label="나만의 안전신문고"
         android:name=".SafetyReportApplication"
         android:icon="@mipmap/ic_launcher"
-        android:usesCleartextTraffic="true"
+        android:usesCleartextTraffic="false"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:allowBackup="false">
         <activity
             android:name=".MainActivity"

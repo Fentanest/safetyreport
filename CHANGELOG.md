@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-10-27 — 화면 없는 앱 증명 스파이크·K20 로컬 실패 경로 (계획 §4·§7·§15·§16)
+
+- application-context Flutter 플러그인에 Android Keystore P-256 생성·서명·검증과 Play Integrity 표준 요청을 추가했다. generated registrant로 여러 엔진에 등록하며 네이티브 singleton/파일 lock과 AtomicFile 순번을 사용한다. Activity와 사용자 인증 팝업을 요구하지 않는다.
+- 별도 debug 패키지의 WorkManager가 현재 빌드의 고정 Dart 진입점을 실행한다. Cloud 번호는 공개 설정으로 받고 로컬 nonce의 base64url43을 변환 없이 요청한다. 운영 v3 envelope 서명 연결과 기존 모든 스케줄 이전은 아직 별도 작업이다.
+- 로컬 harness 설정/JWT 주입 도구와 consent 증명·진단 canary를 만들었다. 계정별 durable outbox의 health/work_log ACK를 따로 기록하고 토큰·JWT·예외 전문을 화면/로그에 넣지 않는다. 정식 앱은 평문 금지·시스템 CA만, debug만 loopback 예외를 둔다.
+- K20 Pro 실기기에서 별도 2.7.0+42 debug APK 설치 후 HOME 상태의 Worker가 키 서명·표준 토큰·로컬 세션 endpoint까지 진행했다. Google 결과는 앱 인식 UNEVALUATED/기기 무결성 목록 공백이고 서버는 app_unrecognized로 세션 0건을 유지했다. 앱의 실패 사유·진단 ACK 화면을 실제 확인했으며 서버/ops가 같은 run의 health1/work_log1/receipt1(ack_seq1, 수신1, 유실0)을 로컬 DB에서 대조했다. 운영 서버·계정은 사용하지 않았다.
+- 앱 미인식이 겹쳐 언락 단독 기기 무결성 실패로 단정할 수 없다. 정상 Play 설치본·잠긴 기기, 프로세스 강제 종료·재부팅·Doze는 미시험이다. 일반 앱의 14일/20MB 로그 writer 전체도 아직 구현 전이다.
+- Flutter canary/HTTP/진단 계약 회귀 14개, 네이티브 순번 경합·중단 복구·입력 검증 4개 통과. ARM64 debug 빌드 성공. 상세 경계는 `docs/architecture/headless-attestation.md`.
+
 ## 2026-10-27 — 진단 계약 사본 (계획 §7·§16, 분담 C5)
 
 - ops 정본 `335bcf9`의 `diagnostics-v1`을 바이트 그대로 복사했다. `scripts/sync_community_contracts.py`가 ingest-v3와 diagnostics-v1의 소유자별 입력 경로·manifest를 확인한다. ingest-v3는 확정본 수신 전이라 아직 복사하지 않았다.

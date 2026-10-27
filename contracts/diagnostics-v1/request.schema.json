@@ -81,8 +81,20 @@
         "app_standby_bucket": { "enum": ["active", "working_set", "frequent", "rare", "restricted", "unknown"] },
         "battery_restricted": { "type": ["boolean", "null"] },
         "attempt_id": { "oneOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
-        "client_reported_device": { "oneOf": [{ "$ref": "#/$defs/device" }, { "type": "null" }] }
-      }
+        "client_reported_device": { "oneOf": [{ "$ref": "#/$defs/device" }, { "type": "null" }] },
+        "attestation_error_code": { "enum": ["provider_sdk_error", "provider_unavailable", "key_unavailable", "token_unavailable", "session_request_failed", "background_session_unavailable", "unknown"] },
+        "provider_error_code": { "type": "integer", "minimum": -100000, "maximum": 100000 }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "attestation_error_code": { "const": "provider_sdk_error" } }, "required": ["attestation_error_code"] },
+          "then": { "required": ["provider_error_code"] }
+        },
+        {
+          "if": { "required": ["provider_error_code"] },
+          "then": { "properties": { "attestation_error_code": { "const": "provider_sdk_error" } }, "required": ["attestation_error_code"] }
+        }
+      ]
     },
     "row": {
       "type": "object",

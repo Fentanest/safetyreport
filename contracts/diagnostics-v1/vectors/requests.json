@@ -53,6 +53,28 @@
           "app_version": "2.7.0"
         }]
       }
+    },
+    {
+      "name": "health_provider_sdk_failure",
+      "canonical_sha256": "887cacaadeda0d67631def706c52bb2840eab7aaeb2aa45a3137ca3356e48c87",
+      "request": {
+        "contract_version": 1,
+        "kind": "health",
+        "owner_user_id": "11111111-1111-4111-8111-111111111111",
+        "install_id": "22222222-2222-4222-8222-222222222222",
+        "report_id": "99999999-9999-4999-8999-999999999999",
+        "observed_at_client": "2026-10-27T05:02:00Z",
+        "app_version": "2.7.0",
+        "stage": "attestation",
+        "result_code": "request_failed",
+        "work_available_count": 1,
+        "app_standby_bucket": "unknown",
+        "battery_restricted": null,
+        "attempt_id": "44444444-4444-4444-8444-444444444444",
+        "client_reported_device": null,
+        "attestation_error_code": "provider_sdk_error",
+        "provider_error_code": -8
+      }
     }
   ],
   "invalid": [
@@ -60,6 +82,8 @@
     {"name": "overlap", "based_on": "work_log_with_gap", "set": {"gaps": [{"from_seq": 1, "to_seq": 3, "reason": "retention"}]}, "error": "sequence"},
     {"name": "gap_reverse", "based_on": "work_log_with_gap", "set": {"gaps": [{"from_seq": 3, "to_seq": 2, "reason": "retention"}]}, "error": "sequence"},
     {"name": "unsafe_seq", "based_on": "work_log_with_gap", "set": {"expected_ack_seq": 9007199254740992}, "error": "schema"},
-    {"name": "gap_too_long", "based_on": "work_log_with_gap", "set": {"gaps": [{"from_seq": 2, "to_seq": 100002, "reason": "retention"}]}, "error": "sequence"}
+    {"name": "gap_too_long", "based_on": "work_log_with_gap", "set": {"gaps": [{"from_seq": 2, "to_seq": 100002, "reason": "retention"}]}, "error": "sequence"},
+    {"name": "sdk_code_missing", "based_on": "health_provider_sdk_failure", "set": {"provider_error_code": null}, "error": "schema"},
+    {"name": "sdk_code_out_of_range", "based_on": "health_provider_sdk_failure", "set": {"provider_error_code": -100001}, "error": "schema"}
   ]
 }

@@ -2,8 +2,9 @@ import 'dart:convert';
 
 /// diagnostics-v1 only. Upload canonicalJson is a separate contract.
 String canonicalDiagnostics(Object? value) {
-  if (value == null || value is bool || value is String)
+  if (value == null || value is bool || value is String) {
     return jsonEncode(value);
+  }
   if (value is int && value.abs() <= 9007199254740991) return '$value';
   if (value is List) return '[${value.map(canonicalDiagnostics).join(',')}]';
   if (value is Map<String, dynamic>) {

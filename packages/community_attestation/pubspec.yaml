@@ -1,0 +1,15 @@
+name: community_attestation
+description: Application-context device key and Play Integrity bridge.
+version: 0.1.0
+publish_to: none
+environment:
+  sdk: '>=3.11.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: com.fentanest.community_attestation
+        pluginClass: CommunityAttestationPlugin

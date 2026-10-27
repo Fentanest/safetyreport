@@ -97,6 +97,13 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "1.19.1"
+  community_attestation:
+    dependency: "direct main"
+    description:
+      path: "packages/community_attestation"
+      relative: true
+    source: path
+    version: "0.1.0"
   convert:
     dependency: transitive
     description:

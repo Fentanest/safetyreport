@@ -18,6 +18,8 @@ Edge는 JWT를 확인하고 `getUser`로 현재 커뮤니티 계정 UUID를 검�
 
 `kind=health`는 `report_id` UUID로 멱등이다. 계정/설치별 최근 상태와 24시간 이력에 저장한다. `observed_at_client`는 단말 시각이고 서버 수신 시각 `received_at`은 별도다. 상태에는 마지막 작업 실행·다음 예약, 대기 단계·코드, 남은 일감 수, 앱 대기 버킷·배터리 제한, 세션 전 attestation 시도 ID와 기기 제조사/모델/Android/SDK/패치 날짜를 허용한다. 기기 정보는 `client_reported_device`이며 검증된 Google verdict로 표시하지 않는다. 불가한 OS 값은 null/`unknown`으로 보내고 진단 전송은 계속한다. health 수신은 생존 확인일 뿐 v3 수신·coverage 진전이 아니다.
 
+세션 요청 **전**의 실패는 `stage=attestation`, `result_code=request_failed`, 같은 `attempt_id`에 선택 `attestation_error_code`를 붙인다. 값은 `codes.json`의 allowlist만 가능하다. Play SDK가 정수 코드를 반환했다면 `attestation_error_code=provider_sdk_error`와 `provider_error_code`(-100000..100000)를 함께 보낸다. 오류 문자열·SDK 메시지는 전송하지 않는다. 서버가 세션을 거절한 이유는 서버 verdict/receipt를 `attempt_id`로 조인하고 클라이언트 health 주장으로 대체하지 않는다.
+
 `kind=work_log`는 `owner_user_id`, `install_id`, `stream_epoch`, `batch_id`, `expected_ack_seq`, `rows`, `gaps`를 가진다. 설치/스트림 epoch는 UUID다. writer는 `(owner UUID, install ID, stream epoch)`별 seq를 1부터 단조 증가시키고 run 시작 owner/login epoch를 바꾸지 않는다. 같은 owner 재로그인 뒤 과거 기록은 전송 가능하다. 한 스트림은 **단일 in-flight batch**만 허용한다. ACK 영속 기록 또는 복원 판정 전에는 다음 batch를 보내지 않는다.
 
 `rows`는 `(seq, occurred_at_client, run_id, category, stage, result_code, counts, duration_ms, app_version)`의 코드·숫자 필드만 허용한다. category/stage/result_code와 한국어 문구는 [`codes.json`](codes.json)이다. 날짜별 JSONL 로컬 파일은 기기 기준 최근 14개 날짜, 총 20 MiB. 네이티브 단일 writer가 seq 발급·append·flush·보관 정리를 한다.
