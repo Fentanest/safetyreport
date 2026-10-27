@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-10-28 — internal 190 게시 및 S20 설치 확인 대기
+
+- 승인된 복구 CI40546497538에서 원본 서명 AAB2.7.0+190을 재사용해 internal 커밋했다. changesNotSentForReview=true, 별도 Play lifecycle API의 PUBLISHED/activeArtifacts190 및 generatedApks190의 실제 Play 서명을 확인했다. production 전후 동일, Console 검토 전송 없음.
+- S20 Play 화면을 열었으나 제공 버전은2.6.2였다. internal190을 확인하지 못해 설치를 누르지 않고 화면 캡처·판정표를 남겼다. 테스터 등록/전파 지연 원인은 미확정이며 새 로그인·증명·업로드 시험은 시작하지 않았다.
+
 ## 2026-10-28 — 같은 서명 AAB의 internal 커밋 복구 준비
 
 - Google의 자동 검토 전송 거절에 따라 staging 업로드는 changesNotSentForReview=true로 커밋한다. 검증/빌드 성공한 원본 CI artifact의 버전·서명·SHA를 확인해 같은 AAB를 재사용하는 internal 전용 복구 job을 추가했다. 새 versionCode를 손으로 만들지 않는다.
