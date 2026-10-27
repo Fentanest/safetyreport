@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""Reuse a verified CI staging AAB; commit internal only, never send for review.
+
+Credentials stay in the approved GitHub environment. --validate-only is offline.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import time
+
+PKG = 'com.fentanest.mysafetyreport'
+REPO = 'Fentanest/safetyreport'
+
+
+def artifact(root, code):
+    files = list(root.rglob('build-meta.json'))
+    if len(files) != 1:
+        raise ValueError('one verified build metadata file required')
+    meta_path = files[0]
+    meta = json.loads(meta_path.read_text())
+    if meta['version'] != f'2.7.0+{code}' or meta['signing'] != 'release':
+        raise ValueError('artifact version/signing mismatch')
+    if (meta_path.parent / 'build-profile.txt').read_text().strip() != 'staging':
+        raise ValueError('only staging artifacts may be recovered')
+    aab = meta_path.parent / 'aab/mysafetyreport.aab'
+    expected = meta['outputs']['aab']['files']['mysafetyreport.aab']
+    actual = hashlib.sha256(aab.read_bytes()).hexdigest()
+    if actual != expected:
+        raise ValueError('artifact digest mismatch')
+    if 'Android Debug' in meta['outputs']['aab']['signing_cert']:
+        raise ValueError('debug signing forbidden')
+    return meta, aab, actual
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--directory', required=True, type=Path)
+    parser.add_argument('--version-code', required=True, type=int)
+    parser.add_argument('--source-run', required=True, type=int)
+    parser.add_argument('--validate-only', action='store_true')
+    args = parser.parse_args()
+    meta, aab, digest = artifact(args.directory, args.version_code)
+    print(json.dumps({'version_code': args.version_code, 'aab_sha256': digest, 'source_commit': meta['commit']}))
+    if args.validate_only:
+        return
+    import requests
+    from google.oauth2 import service_account
+    from google.auth.transport.requests import Request
+    github = {'Authorization': 'Bearer ' + os.environ['GH_TOKEN'], 'Accept': 'application/vnd.github+json'}
+    r = requests.get(f'https://api.github.com/repos/{REPO}/actions/runs/{args.source_run}', headers=github, timeout=60)
+    r.raise_for_status()
+    source = r.json()
+    if source['head_sha'] != meta['commit'] or source['head_branch'] != 'feat/2.7.0':
+        raise ValueError('source run identity mismatch')
+    r = requests.get(f'https://api.github.com/repos/{REPO}/actions/runs/{args.source_run}/jobs?per_page=100', headers=github, timeout=60)
+    r.raise_for_status()
+    jobs = {j['name']: j['conclusion'] for j in r.json()['jobs']}
+    if jobs.get('build-aab') != 'success' or jobs.get('verify / verify') != 'success':
+        raise ValueError('source build and verification must have succeeded')
+    creds = service_account.Credentials.from_service_account_info(
+        json.loads(os.environ['SA_JSON']), scopes=['https://www.googleapis.com/auth/androidpublisher'])
+    creds.refresh(Request())
+    headers = {'Authorization': 'Bearer ' + creds.token}
+    base = f'https://androidpublisher.googleapis.com/androidpublisher/v3/applications/{PKG}'
+
+    def call(method, url, body=None):
+        for attempt in range(4):
+            response = requests.request(method, url, headers=headers, json=body, timeout=60)
+            if method != 'GET' or response.status_code not in (429, 500, 502, 503, 504) or attempt == 3:
+                response.raise_for_status()
+                return response.json() if response.content else {}
+            time.sleep(2 ** (attempt + 1))
+        raise RuntimeError('request exhausted')
+
+    edit = call('POST', base + '/edits')['id']
+    committed = False
+    try:
+        endpoint = f'{base}/edits/{edit}'
+        production_before = call('GET', endpoint + '/tracks/production')
+        bundles = call('GET', endpoint + '/bundles').get('bundles', [])
+        existing = next((b for b in bundles if int(b['versionCode']) == args.version_code), None)
+        if existing:
+            if existing.get('sha256', '').lower() != digest:
+                raise ValueError('existing Play bundle differs from verified artifact')
+            print('Verified existing bundle reused; no new AAB upload.')
+        else:
+            upload = f'https://androidpublisher.googleapis.com/upload/androidpublisher/v3/applications/{PKG}/edits/{edit}/bundles?uploadType=media'
+            with aab.open('rb') as stream:
+                response = requests.post(upload, headers={**headers, 'Content-Type': 'application/octet-stream'}, data=stream, timeout=600)
+            response.raise_for_status()
+            uploaded = response.json()
+            if int(uploaded['versionCode']) != args.version_code or uploaded.get('sha256', '').lower() != digest:
+                raise ValueError('uploaded bundle identity mismatch')
+            print('Original signed CI artifact uploaded with its original versionCode.')
+        call('PUT', endpoint + '/tracks/internal', {'track': 'internal', 'releases': [{
+            'name': f'2.7.0 ({args.version_code}) staging', 'versionCodes': [str(args.version_code)], 'status': 'completed',
+            'releaseNotes': [{'language': 'ko-KR', 'text': 'v3 스테이징 검증용입니다. 시험계정과 합성 자료만 사용하며 앱 증명·서명 업로드·수신 영수증 경로를 확인합니다.'}],
+        }]})
+        call('POST', endpoint + ':commit?changesNotSentForReview=true')
+        committed = True
+        print('Internal edit committed with changesNotSentForReview=true; Console review was NOT requested.')
+    finally:
+        if not committed:
+            requests.delete(f'{base}/edits/{edit}', headers=headers, timeout=60)
+
+    inspect = call('POST', base + '/edits')['id']
+    try:
+        endpoint = f'{base}/edits/{inspect}'
+        internal = call('GET', endpoint + '/tracks/internal')
+        production_after = call('GET', endpoint + '/tracks/production')
+        if production_after != production_before:
+            raise ValueError('production changed outside this internal-only operation; investigate')
+        summary = {'version_code': args.version_code, 'internal_releases': [
+            {k: row.get(k) for k in ('name', 'versionCodes', 'status')} for row in internal.get('releases', [])
+        ], 'production_unchanged': True, 'changes_not_sent_for_review': True,
+            'tester_installability': 'not_proven_by_track_status', 'console_review_submitted': False}
+        # Current Play API exposes lifecycle separately from the edit track status.
+        summary['release_lifecycle'] = {}
+        for track in ('internal', 'alpha', 'production'):
+            lifecycle = requests.get(f'{base}/tracks/{track}/releases', headers=headers, timeout=60)
+            record = {'http_status': lifecycle.status_code}
+            if lifecycle.ok:
+                record['releases'] = [{k: row.get(k) for k in ('releaseName', 'track', 'releaseLifecycleState', 'activeArtifacts')}
+                                      for row in lifecycle.json().get('releases', [])]
+            summary['release_lifecycle'][track] = record
+        current = [row for row in summary['release_lifecycle']['internal'].get('releases', [])
+                   if any(int(a.get('versionCode', -1)) == args.version_code for a in (row.get('activeArtifacts') or []))]
+        states = [row.get('releaseLifecycleState') for row in current]
+        if 'RELEASE_LIFECYCLE_STATE_PUBLISHED' in states:
+            summary['tester_installability'] = 'api_published_on_internal'
+        elif 'RELEASE_LIFECYCLE_STATE_NOT_SENT_FOR_REVIEW' in states:
+            summary['tester_installability'] = 'console_review_submission_required'
+        summary['version_lifecycle_states'] = states
+        generated = requests.get(f'{base}/generatedApks/{args.version_code}', headers=headers, timeout=60)
+        summary['generated_apks_http'] = generated.status_code
+        if generated.ok:
+            summary['play_certificate_sha256'] = sorted({g['certificateSha256Hash'] for g in generated.json().get('generatedApks', []) if g.get('certificateSha256Hash')})
+        Path('internal-recovery-result.json').write_text(json.dumps(summary, ensure_ascii=False, indent=2) + '\n')
+        print(json.dumps(summary, ensure_ascii=False))
+    finally:
+        call('DELETE', f'{base}/edits/{inspect}')
+
+
+if __name__ == '__main__':
+    main()

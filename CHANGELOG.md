@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-10-28 — 같은 서명 AAB의 internal 커밋 복구 준비
+
+- Google의 자동 검토 전송 거절에 따라 staging 업로드는 changesNotSentForReview=true로 커밋한다. 검증/빌드 성공한 원본 CI artifact의 버전·서명·SHA를 확인해 같은 AAB를 재사용하는 internal 전용 복구 job을 추가했다. 새 versionCode를 손으로 만들지 않는다.
+- 복구는 internal만 변경하고 production 전후를 대조한다. 별도 Play release lifecycle API로 published/not-sent-for-review를 읽어 트랙 설정 completed와 실제 이용 가능 상태를 구분한다. Console 검토 전송은 수행하지 않는다.
+
 ## 2026-10-28 — 내부 트랙 CI 첫 실행 복구
 
 - 첫 CI의 Play bundles 조회 HTTP503에 대응해 읽기 GET만 429/5xx에서 최대3회 재시도한다. 번호 계산 실패를 성공으로 바꾸거나 수동 번호를 쓰지 않는다.

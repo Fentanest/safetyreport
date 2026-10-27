@@ -26,6 +26,14 @@ on:
         options: [alpha, staging-internal]
         default: alpha
         required: true
+      reuse_run_id:
+        description: '승인된 staging AAB 재사용: 원본 CI run ID (일반 빌드는 비움)'
+        type: string
+        default: ''
+      reuse_version_code:
+        description: '원본 CI metadata의 versionCode (재사용 때만, 새 번호 지정 아님)'
+        type: string
+        default: ''
       whatsnew:
         description: 'alpha 출시 노트(선택, 500자 이내). 비우면 docs/releases/unreleased.md → 없으면 "테스트 빌드 <이름> (<versionCode>) · <커밋>"'
         type: string
@@ -44,6 +52,7 @@ concurrency:
 
 jobs:
   verify:
+    if: inputs.reuse_run_id == ''
     uses: ./.github/workflows/verify.yml
     permissions:
       contents: read
@@ -53,6 +62,7 @@ jobs:
   # ────────────────────────────────────────────────────────────────
   # Play 에 이미 있는 최대 versionCode(번들·APK 전부)를 읽어 +1 한다. 비밀값은 environment: play 의 이 job 에만 간다.
   next-version-code:
+    if: inputs.reuse_run_id == ''
     runs-on: ubuntu-latest
     environment: play
     permissions:
@@ -276,8 +286,47 @@ jobs:
         releaseFiles: ${{ steps.paths.outputs.aab }}
         track: ${{ inputs.profile == 'staging-internal' && 'internal' || 'alpha' }}
         status: completed
+        changesNotSentForReview: ${{ inputs.profile == 'staging-internal' }}
         mappingFile: ${{ steps.paths.outputs.mapping }}
         whatsNewDirectory: whatsnew
 
   # 정식 릴리즈(태그·GitHub Release·Play production 업로드·릴리스 노트 확정)는 `.github/workflows/production.yml`
   # 로 옮겼다(2026-10-13). 이 파일은 더 이상 태그·Release 를 만들지 않는다.
+
+  recover-internal:
+    if: inputs.profile == 'staging-internal' && inputs.reuse_run_id != '' && github.ref == 'refs/heads/feat/2.7.0'
+    runs-on: ubuntu-latest
+    environment: play
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v6
+      - name: Validate artifact selectors
+        env:
+          SOURCE_RUN: ${{ inputs.reuse_run_id }}
+          SOURCE_CODE: ${{ inputs.reuse_version_code }}
+        run: |
+          [[ "$SOURCE_RUN" =~ ^[0-9]+$ && "$SOURCE_CODE" =~ ^[0-9]+$ ]]
+      - uses: actions/download-artifact@v5
+        with:
+          run-id: ${{ inputs.reuse_run_id }}
+          github-token: ${{ github.token }}
+          pattern: mysafetyreport-2.7.0+${{ inputs.reuse_version_code }}-*-mapping
+          path: reuse-artifact
+      - name: Commit original signed AAB to internal without review submission
+        env:
+          SA_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.reuse_run_id }}
+          SOURCE_CODE: ${{ inputs.reuse_version_code }}
+        run: |
+          pip install --quiet google-auth requests
+          python3 tool/recover_staging_internal.py --directory reuse-artifact --source-run "$SOURCE_RUN" --version-code "$SOURCE_CODE"
+      - name: Preserve read-only API result
+        uses: actions/upload-artifact@v7
+        with:
+          name: internal-recovery-${{ inputs.reuse_version_code }}-result
+          path: internal-recovery-result.json
+          if-no-files-found: error
+          retention-days: 7
