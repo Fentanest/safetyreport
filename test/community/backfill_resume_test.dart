@@ -211,7 +211,7 @@ void main() {
   });
 
   group('2-2 upload receipts', () {
-    test('three retry receipts → hold (upload_retry), blocked → not_eligible', () async {
+    test('three retry receipts and local blocks remain held, never excluded', () async {
       final b = Backend()..receipts = {'A': 'retry', 'B': 'blocked'};
       final h = Harness(b);
       var m = await h.run(); // fill all → uploading
@@ -221,7 +221,8 @@ void main() {
       expect(h.item('A')['state'], 'hold');
       expect(h.item('A')['error'], 'upload_retry');
       expect(h.item('A')['next_attempt_at'], isNotNull);
-      expect(h.item('B')['state'], 'not_eligible');
+      expect(h.item('B')['state'], 'hold');
+      expect(h.item('B')['eligible'], true);
       expect(h.item('B')['error'], 'upload_rejected');
       expect(m['state'], anyOf('holds', 'uploading'));
     });

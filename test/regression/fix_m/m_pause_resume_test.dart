@@ -126,10 +126,10 @@ void main() {
   test('R1-4: 운영자가 일찍 재개하면 503 maintenance 로 묶인 행이 곧바로 올라간다', () async {
     final c = await capture(
       {...u.adapter('수용'), 'report_number': 'SPP-2609-8000002'},
+      scope: await UploadScope.read(projectNamespace: u.kNs, store: store),
       sourceReportId: 'R2',
       trigger: 'realtime',
       store: store,
-      projectNamespace: u.kNs,
     );
     final resume = DateTime.now().toUtc().add(const Duration(hours: 2));
     var maintenance = true;
@@ -200,17 +200,17 @@ void main() {
   test('R1-4: 재개 확인은 maintenance 로 미룬 행만 되돌린다(426 등 다른 대기 행은 그대로)', () async {
     final a = await capture(
       {...u.adapter('수용'), 'report_number': 'SPP-2609-8000003'},
+      scope: await UploadScope.read(projectNamespace: u.kNs, store: store),
       sourceReportId: 'R3',
       trigger: 'realtime',
       store: store,
-      projectNamespace: u.kNs,
     );
     final b = await capture(
       {...u.adapter('수용'), 'report_number': 'SPP-2609-8000004'},
+      scope: await UploadScope.read(projectNamespace: u.kNs, store: store),
       sourceReportId: 'R4',
       trigger: 'realtime',
       store: store,
-      projectNamespace: u.kNs,
     );
     final later = isoUtc(DateTime.now().toUtc().add(const Duration(hours: 2)));
     for (final (String? id, String code) in [

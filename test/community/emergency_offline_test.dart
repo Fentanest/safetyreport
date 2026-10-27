@@ -341,10 +341,10 @@ void main() {
       await h.store.deactivateContext('consent_required');
       final event = await capture.capture(
         u.adapter(),
+        scope: await capture.UploadScope.read(projectNamespace: u.kNs, store: h.store),
         sourceReportId: 'offline',
         trigger: 'realtime',
         store: h.store,
-        projectNamespace: u.kNs,
       );
       await capture.markPersonalSave(event.eventId, true, store: h.store);
       expect(await h.store.db.query('outbox'), isEmpty);

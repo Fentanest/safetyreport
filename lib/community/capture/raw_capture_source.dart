@@ -5,27 +5,59 @@ import '../../services/raw_detail.dart' as stored;
 import '../community_store.dart';
 import 'raw_ingest.dart';
 
+enum RawSnapshotState { ready, missing, corrupt, unsupported, unavailable }
+
+class RawSnapshotLoad {
+  const RawSnapshotLoad(this.state, [this.snapshot]);
+  final RawSnapshotState state;
+  final Map<String, Object?>? snapshot;
+}
+
 Future<Map<String, Object?>?> storedRawSnapshot(
   String id, {
   Map<String, Object?> fields = const {},
 }) async {
-  final raw = await LocalDbService.getDetailRaw(id);
-  if (raw == null) return null;
+  return (await loadStoredRawSnapshot(id, fields: fields)).snapshot;
+}
+
+Future<RawSnapshotLoad> loadStoredRawSnapshot(
+  String id, {
+  Map<String, Object?> fields = const {},
+}) async {
+  final Map<String, Object?>? raw;
   try {
-    final bytes = stored.decompressAndVerifyRawDetail(
+    raw = await LocalDbService.getDetailRaw(id);
+  } catch (_) {
+    return const RawSnapshotLoad(RawSnapshotState.unavailable);
+  }
+  if (raw == null) return const RawSnapshotLoad(RawSnapshotState.missing);
+  final List<int> bytes;
+  try {
+    bytes = stored.decompressAndVerifyRawDetail(
       Uint8List.fromList((raw['raw_zlib'] as List).cast<int>()),
       raw['raw_sha256'] as String,
     );
-    if (bytes.length != raw['raw_size']) return null;
-    final base = await LocalDbService.readReparseBase(id);
-    return rawSnapshot(
-      utf8.decode(bytes),
-      raw['fetched_at'] as String,
-      raw['source'] as String,
-      {...?base, ...fields},
-    );
+    if (bytes.length != raw['raw_size']) {
+      return const RawSnapshotLoad(RawSnapshotState.corrupt);
+    }
   } catch (_) {
-    return null;
+    return const RawSnapshotLoad(RawSnapshotState.corrupt);
+  }
+  try {
+    final base = await LocalDbService.readReparseBase(id);
+    return RawSnapshotLoad(
+      RawSnapshotState.ready,
+      rawSnapshot(
+        utf8.decode(bytes),
+        raw['fetched_at'] as String,
+        raw['source'] as String,
+        {...?base, ...fields},
+      ),
+    );
+  } on FormatException {
+    return const RawSnapshotLoad(RawSnapshotState.unsupported);
+  } catch (_) {
+    return const RawSnapshotLoad(RawSnapshotState.unavailable);
   }
 }
 

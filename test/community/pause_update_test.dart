@@ -305,10 +305,10 @@ void main() {
     test('while paused the uploader makes zero upload requests', () async {
       await capture(
         {...u.adapter('수용'), 'report_number': 'SPP-2609-8000001'},
+        scope: await UploadScope.read(projectNamespace: u.kNs, store: store),
         sourceReportId: 'R1',
         trigger: 'realtime',
         store: store,
-        projectNamespace: u.kNs,
       );
       await UploadPause.applyStatus(store, ingest(true), now: now);
       var requests = 0;
@@ -332,10 +332,10 @@ void main() {
     test('a 503 maintenance answer pauses, keeps the row and does not count an attempt', () async {
       final c = await capture(
         {...u.adapter('수용'), 'report_number': 'SPP-2609-8000002'},
+        scope: await UploadScope.read(projectNamespace: u.kNs, store: store),
         sourceReportId: 'R2',
         trigger: 'realtime',
         store: store,
-        projectNamespace: u.kNs,
       );
       var requests = 0;
       final uploader = u.makeUploader(

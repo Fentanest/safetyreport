@@ -75,6 +75,7 @@ void main() {
     () => true,
     slice: slice,
     background: background,
+    projectNamespaceOverride: u.kNs,
   );
 
   Future<void> setLogin(ReloginOutcome outcome) async {

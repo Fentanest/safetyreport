@@ -38,6 +38,7 @@ void main() {
       factory: databaseFactoryFfi,
     );
     SyncEngine.openCommunityStoreForTest = () async => store;
+    SyncEngine.projectNamespaceForTest = fixture.kNs;
     SyncEngine.retryFileForTest = File('${dir.path}/retry.json');
     SyncEngine.backfillForTest = () async => 0;
     StandaloneApiService.detailForTest = (_) async =>
@@ -66,6 +67,7 @@ void main() {
     StandaloneApiService.listForTest = null;
     StandaloneApiService.detailForTest = null;
     SyncEngine.openCommunityStoreForTest = null;
+    SyncEngine.projectNamespaceForTest = null;
     SyncEngine.retryFileForTest = null;
     SyncEngine.backfillForTest = null;
     await LocalDbService.closeDb();
@@ -417,10 +419,10 @@ void main() {
       expect(await store.localDatasetId(), dataset);
       final captured = await capture.capture(
         fixture.adapter(),
+        scope: await capture.UploadScope.read(projectNamespace: fixture.kNs, store: store),
         sourceReportId: 'scope-check',
         trigger: 'realtime',
         store: store,
-        projectNamespace: fixture.kNs,
       );
       await capture.markPersonalSave(captured.eventId, true, store: store);
       final row = (await store.db.query('source_journal')).single;

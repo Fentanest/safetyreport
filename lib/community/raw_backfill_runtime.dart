@@ -8,6 +8,7 @@ import 'package:workmanager/workmanager.dart';
 import '../models/app_mode.dart';
 import '../models/report.dart';
 import '../services/app_prefs_keys.dart';
+import '../services/community_auth_config.dart';
 import '../services/attachment_policy.dart';
 import '../services/db_optimize.dart';
 import '../services/local_db_service.dart';
@@ -21,6 +22,7 @@ import '../services/sync_engine.dart';
 import '../services/sync_inventory.dart';
 import '../services/sync_operation_admission.dart';
 import 'backfill_errors.dart';
+import 'backfill_failure.dart';
 import 'backfill_progress.dart';
 import 'backfill_store.dart';
 import 'capture/capture_retry_store.dart';
@@ -199,7 +201,9 @@ class RawBackfillRuntime {
         return waiting && hold > holdsWaitingWake ? holdsWaitingWake : hold;
       case 'uploading':
         // 업로드 단계는 업로더가 영수증을 받기를 기다릴 뿐이다 — 15초마다 대기 항목을 훑지 않는다.
-        return yielded ? const Duration(seconds: 3) : const Duration(seconds: 60);
+        return yielded
+            ? const Duration(seconds: 3)
+            : const Duration(seconds: 60);
       default:
         return yielded
             ? const Duration(seconds: 3)
@@ -237,9 +241,11 @@ class RawBackfillRuntime {
   ) async {
     if (marker == null || marker['state'] != 'done') return false;
     if (await store.meta('raw_backfill_retry') == 'true') return false;
-    if (await store.activeContext() == null) return true;
-    // The run identity is the local database only.
-    return marker['local_dataset_id'] == await store.localDatasetId();
+    final context = await store.activeContext();
+    if (context == null) return false;
+    return marker['local_dataset_id'] == await store.localDatasetId() &&
+        marker['contributor_fingerprint'] == context['contributor_fingerprint'] &&
+        marker['dataset_key'] == context['dataset_key'];
   }
 
   static Future<Map<String, dynamic>?> run({
@@ -359,8 +365,11 @@ class RawBackfillRuntime {
       /* Never mark an interrupted run complete. */
     } finally {
       heartbeat?.cancel();
-      await store.releaseLease('raw_backfill', owner);
-      _running = false;
+      try {
+        await store.releaseLease('raw_backfill', owner);
+      } finally {
+        _running = false;
+      }
     }
     final latest = outcome ?? await status(store);
     if (generation == _generation && !background) {
@@ -385,7 +394,7 @@ class _Slot<T> {
 /// Production adapter of [RawBackfill] (official site, personal DB, community store).
 @visibleForTesting
 class RawBackfillRuntimeBackend
-    implements RawBackfillBackend, BatchedReceipts {
+    implements RawBackfillBackend, BatchedReceipts, BackfillFailureDetails {
   /// Replaced in tests: the satisfaction lookup (official site).
   static Future<({int? score, String cause, bool confirmed, bool exists})>
   Function(String reportNumber)?
@@ -399,7 +408,12 @@ class RawBackfillRuntimeBackend
     this.allowed, {
     required Duration slice,
     this.background = false,
-  }) : sliceEnd = DateTime.now().add(slice);
+    String? projectNamespaceOverride,
+  }) : namespace =
+           projectNamespaceOverride ??
+           projectNamespace(CommunityAuthConfig.fromEnvironment.supabaseUrl),
+       sliceEnd = DateTime.now().add(slice);
+  final String namespace;
   final CommunityStore store;
   final bool Function() allowed;
 
@@ -471,6 +485,11 @@ class RawBackfillRuntimeBackend
       return false;
     }
     final ctx = await store.activeContext();
+    final statusText = await store.meta('ingest_status');
+    if (statusText == null ||
+        !rawV2Ready((jsonDecode(statusText) as Map).cast<String, Object?>())) {
+      return false;
+    }
     return ctx != null &&
         await store.localDatasetId() == scope['local_dataset_id'] &&
         _scopeKeys.every((k) => ctx[k] == scope[k]);
@@ -622,7 +641,6 @@ class RawBackfillRuntimeBackend
       (await (await LocalDbService.db).query(
         'reports',
         columns: ['ID'],
-        where: "처리상태 IN ('수용','일부수용','불수용','답변완료','기타')",
       )).map((r) => r['ID'].toString()).toList();
 
   // ── supplement markers ────────────────────────────────────────────────────
@@ -693,15 +711,14 @@ class RawBackfillRuntimeBackend
     var row = await LocalDbService.readReparseBase(id);
     var filled = 0, unfilled = 0;
     String? photoUnavailable;
-    final snapshot = row == null ? null : await storedRawSnapshot(id);
+    var loaded = await loadStoredRawSnapshot(id);
+    final snapshot = loaded.snapshot;
     if (row == null || snapshot == null) {
       // B: the report (or its raw body) is missing/damaged. One normal detail save creates the
       // single raw event of this report; enqueue() adopts it instead of issuing a second one.
       try {
-        final ({
-          Map<String, dynamic> result,
-          Map<String, dynamic> envelope,
-        }) fetched;
+        final ({Map<String, dynamic> result, Map<String, dynamic> envelope})
+        fetched;
         try {
           fetched = await StandaloneApiService.fetchReportDetail(id);
         } on FormatException {
@@ -736,6 +753,7 @@ class RawBackfillRuntimeBackend
         await check();
         filled++;
         row = await LocalDbService.readReparseBase(id);
+        loaded = await loadStoredRawSnapshot(id);
       } catch (e) {
         if (e is BackfillCancelled || e is BackfillPaused) rethrow;
         final kind = DbOptimize.classifyFetchError(e);
@@ -747,8 +765,22 @@ class RawBackfillRuntimeBackend
       }
     }
     if (row == null) throw StateError('missing_report');
-    if (!_answered.contains(row['처리상태'])) {
-      return {'eligible': false, 'filled': filled, 'unfilled': 0};
+    if (loaded.snapshot == null) {
+      return {
+        'raw_unavailable': true,
+        'raw_state': loaded.state.name,
+        'filled': filled,
+        'unfilled': 1,
+      };
+    }
+    final parsed = _reportFromSnapshot(id, row, loaded.snapshot!);
+    if (!_answered.contains(parsed.status)) {
+      return {
+        'eligible': false,
+        'raw_state': 'ready',
+        'filled': filled,
+        'unfilled': 0,
+      };
     }
 
     // C: supplements. Whatever happens here is recorded as a marker and NEVER blocks the raw event:
@@ -846,6 +878,7 @@ class RawBackfillRuntimeBackend
     return {
       'eligible': true,
       'raw_unavailable': false,
+      'raw_state': 'ready',
       'filled': filled,
       'unfilled': unfilled,
       'photo_unavailable': photoUnavailable,
@@ -857,11 +890,28 @@ class RawBackfillRuntimeBackend
     await check();
     final row = await LocalDbService.readReparseBase(id);
     if (row == null) throw StateError('missing_report');
+    final loaded = await loadStoredRawSnapshot(id);
+    final snapshot = loaded.snapshot;
+    if (snapshot == null) throw BackfillBlocked('raw_${loaded.state.name}');
+    final report = _reportFromSnapshot(id, row, snapshot);
+    final input = buildReportAdapterInput(
+      report,
+      (row['entry_value'] ?? '').toString(),
+      photoFirstCapture: row['사진_첫촬영'] as String?,
+      photoLastCapture: row['사진_끝촬영'] as String?,
+    );
+    final expected = rawWithObservation(snapshot, buildPayload(input));
     // A previous attempt (or the detail save of step B, which labels itself plain `raw_backfill`)
     // may already have issued this report's event: adopt it, never issue a second one.
     final prior = await store.db.query(
       'source_journal',
-      columns: ['event_id', 'ack_status', 'capture_trigger'],
+      columns: [
+        'event_id',
+        'ack_status',
+        'capture_trigger',
+        'raw_event_json',
+        'project_namespace',
+      ],
       where:
           "source_report_id=? AND capture_trigger IN ('raw_backfill', ?) AND raw_event_json IS NOT NULL AND consent_grant_id=? AND local_dataset_id=? AND connection_id=? AND writer_epoch=?",
       whereArgs: [
@@ -875,7 +925,14 @@ class RawBackfillRuntimeBackend
       orderBy: 'source_revision DESC',
       limit: 1,
     );
-    if (prior.isNotEmpty) {
+    if (prior.isNotEmpty &&
+        prior.first['project_namespace'] == namespace &&
+        jsonEncode(
+              rawContentKey(
+                jsonDecode(prior.first['raw_event_json'] as String) as Map,
+              ),
+            ) ==
+            jsonEncode(rawContentKey(expected))) {
       final previous = prior.first['event_id'] as String;
       final box = await store.db.query(
         'outbox',
@@ -903,17 +960,13 @@ class RawBackfillRuntimeBackend
         return previous;
       }
     }
-    final report = Report.fromJson(row.cast<String, dynamic>());
-    final input = buildReportAdapterInput(
-      report,
-      (row['entry_value'] ?? '').toString(),
-      photoFirstCapture: row['사진_첫촬영'] as String?,
-      photoLastCapture: row['사진_끝촬영'] as String?,
-    );
-    final snapshot = await storedRawSnapshot(id);
     final result = await local(
-      () => capture(
+      () async => capture(
         input,
+        scope: await UploadScope.read(
+          projectNamespace: namespace,
+          store: store,
+        ),
         sourceReportId: id,
         trigger: 'raw_backfill',
         store: store,
@@ -943,6 +996,21 @@ class RawBackfillRuntimeBackend
     );
     await markPersonalSave(result.eventId, true, store: store);
     return result.eventId;
+  }
+
+  Report _reportFromSnapshot(
+    String id,
+    Map<String, Object?> row,
+    Map<String, Object?> snapshot,
+  ) {
+    final body = (snapshot['raw'] as Map)['body'] as String;
+    final envelope = jsonDecode(body) as Map;
+    return parseJsonToReport({
+      'C_NO': id,
+      'C_A_TITLE': row['신고명'],
+      'C_DATE': row['신고일'],
+      'STTEMNT_NO': row['신고번호'],
+    }, (envelope['result'] as Map).cast<String, dynamic>());
   }
 
   /// event_id -> 영수증 판정. [prefetchReceipts] 가 채우고 [receipt] 가 한 번 쓰고 비운다.
@@ -1035,6 +1103,32 @@ class RawBackfillRuntimeBackend
     }
     if (rows.isEmpty || rows.first['ack_status'] != null) return 'retry';
     return 'pending';
+  }
+
+  @override
+  Future<BackfillFailure?> receiptFailure(String event) async {
+    await check();
+    final rows = await store.db.rawQuery(
+      'SELECT j.blocked_reason, j.ack_status, o.last_error_code FROM source_journal j LEFT JOIN outbox o ON o.event_id=j.event_id WHERE j.event_id=?',
+      [event],
+    );
+    if (rows.isEmpty) return null;
+    final row = rows.single;
+    final code =
+        (row['last_error_code'] ?? row['blocked_reason'] ?? 'upload_rejected')
+            .toString();
+    return BackfillFailure(
+      stage: code == 'raw_required'
+          ? BackfillFailureStage.raw
+          : BackfillFailureStage.upload,
+      code: RegExp(r'^[a-zA-Z0-9_:.-]{1,80}$').hasMatch(code)
+          ? code
+          : 'upload_rejected',
+      source: row['ack_status'] == null
+          ? BackfillFailureSource.local
+          : BackfillFailureSource.server,
+      retryable: true,
+    );
   }
 
   @override

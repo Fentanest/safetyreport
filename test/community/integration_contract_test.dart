@@ -407,10 +407,10 @@ void main() {
         final ns = projectNamespace('https://example.supabase.co');
         await capture(
           _adapter(),
+          scope: await UploadScope.read(projectNamespace: ns, store: store),
           sourceReportId: 'L1',
           trigger: 'realtime',
           store: store,
-          projectNamespace: ns,
         );
         Future<List<String>> states() async => [
           for (final r in await store.db.rawQuery(

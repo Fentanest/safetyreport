@@ -133,7 +133,8 @@ void main() {
     final input = Map<String, Object?>.from((vectors['cases'] as List).first['input'] as Map);
     final reportId = 'MLIVE${DateTime.now().microsecondsSinceEpoch}';
     final ns = projectNamespace(api);
-    final captured = await capture(input, sourceReportId: reportId, trigger: 'realtime', store: store, projectNamespace: ns);
+    final captured = await capture(input,
+    scope: await UploadScope.read(projectNamespace: ns, store: store), sourceReportId: reportId, trigger: 'realtime', store: store,);
     expect(captured.eventId, isNotNull);
 
     final uploader = CommunityUploader(gate: _Gate(), tokens: _Tokens(token), appMode: () async => AppMode.standalone,
@@ -156,7 +157,8 @@ void main() {
     await account.revokeConsent(accessToken: token, grantId: grant.grantId);
     final ledger = sql('select count(*) from private.community_ingest_events;');
     final other = Map<String, Object?>.from(input);
-    await capture(other, sourceReportId: '${reportId}B', trigger: 'realtime', store: store, projectNamespace: ns);
+    await capture(other,
+    scope: await UploadScope.read(projectNamespace: ns, store: store), sourceReportId: '${reportId}B', trigger: 'realtime', store: store,);
     final blocked = await uploader.requestCommunityUpload('manual');
     expect(blocked.result, 'needs_consent', reason: '원격 철회는 403 consent_revoked');
     expect(sql('select count(*) from private.community_ingest_events;'), ledger);

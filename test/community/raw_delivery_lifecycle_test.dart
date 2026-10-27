@@ -194,6 +194,7 @@ void main() {
       );
       final first = await capture(
         input,
+        scope: await UploadScope.read(projectNamespace: 'test', store: store),
         sourceReportId: 'SYNTHETIC01',
         trigger: 'realtime',
         store: store,
@@ -207,6 +208,7 @@ void main() {
       );
       final second = await capture(
         input,
+        scope: await UploadScope.read(projectNamespace: 'test', store: store),
         sourceReportId: 'SYNTHETIC01',
         trigger: 'realtime',
         store: store,

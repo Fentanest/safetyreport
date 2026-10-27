@@ -52,11 +52,11 @@ class _FakeEngine extends RebuildEngine {
             'penalty_points': '',
             'progress_status': '처리중',
           },
+          scope: await UploadScope.read(projectNamespace: 'fixture', store: store),
           sourceReportId: id,
           trigger: 'rebuild',
           rebuildRunId: runId,
           store: store,
-          projectNamespace: 'fixture',
         );
         await store!.db.insert('rebuild_items', {
           'run_id': runId,

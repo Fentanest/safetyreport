@@ -57,16 +57,17 @@ String _projectNamespace() {
 Future<CaptureResult?> refreshFineEstimateFor(
   String id, {
   CommunityStore? store,
+  String? projectNamespaceOverride,
 }) async {
   final rows = await LocalDbService.communityResendRows([id]);
   if (rows.isEmpty) return null;
   final s = store ?? await CommunityStore.open();
   final cap = await capture(
     adapterInputFromResendRow(rows.first),
+    scope: await UploadScope.read(projectNamespace: projectNamespaceOverride ?? _projectNamespace(), store: s),
     sourceReportId: id,
     trigger: 'fine_estimate_resend',
     store: s,
-    projectNamespace: _projectNamespace(),
     beforeWrite: (tx) => SyncOperationAdmission.checkOwnership(executor: tx),
   );
   // 개인 DB 는 이미 커밋돼 있다(사진 시각 저장 뒤) — PC 와 같이 saved 로 표시한다.
@@ -80,7 +81,7 @@ Future<CaptureResult?> refreshFineEstimateFor(
 /// 이미 이 (rule_version, parser_version) 로 끝났으면 바로 반환(0). 아니면 ID 오름차순으로
 /// 기존에 한 번이라도 적격 캡처된 신고(`report_latest`)를 훑어 capture() 를 다시 돌린다.
 /// 반환값 = 새 이벤트를 만든(=payload 가 바뀐) 신고 수.
-Future<int> resendFineEstimateIfNeeded({CommunityStore? store}) async {
+Future<int> resendFineEstimateIfNeeded({CommunityStore? store, String? projectNamespaceOverride}) async {
   final s = store ?? await CommunityStore.open();
   final target = _targetVersion();
   if (await s.meta(_metaDoneKey) == target) return 0;
@@ -90,7 +91,7 @@ Future<int> resendFineEstimateIfNeeded({CommunityStore? store}) async {
     () => SyncOperationAdmission.run(
       () async {
         var resent = 0;
-        final ns = _projectNamespace();
+        final ns = projectNamespaceOverride ?? _projectNamespace();
         final datasetId = await s.localDatasetId();
         final cursorVersion = await s.meta(_metaCursorVersionKey);
         var afterId = cursorVersion == target
@@ -121,10 +122,10 @@ Future<int> resendFineEstimateIfNeeded({CommunityStore? store}) async {
               try {
                 final cap = await capture(
                   adapterInputFromResendRow(row),
+                  scope: await UploadScope.read(projectNamespace: ns, store: s),
                   sourceReportId: id,
                   trigger: 'fine_estimate_resend',
                   store: s,
-                  projectNamespace: ns,
                   beforeWrite: (tx) =>
                       SyncOperationAdmission.checkOwnership(executor: tx),
                 );

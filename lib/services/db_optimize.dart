@@ -569,11 +569,13 @@ class DbOptimize {
           : 'retryable';
     }
     if (error is OfficialNetworkException ||
-        error is OfficialRateLimitedException)
+        error is OfficialRateLimitedException) {
       return 'retryable';
+    }
     if (error is AuthTemporarilyUnavailableException ||
-        error is LoginRejectedException)
+        error is LoginRejectedException) {
       return 'auth';
+    }
     final status = legacyOfficialHttpStatus(error);
     if (const [401, 403, 419].contains(status)) return 'auth';
     if (const [404, 410].contains(status)) return 'permanent';
@@ -815,11 +817,11 @@ class DbOptimize {
     Map<String, Object?> rawFields = const {},
   }) async => capture(
     adapterInput,
+    scope: await UploadScope.read(projectNamespace: projectNamespace, store: store),
     sourceReportId: id,
     trigger: DbOptimizeState.reparseTrigger,
     rawDetailSnapshot: await rawSnapshotIfReady(store, rawDetail, rawFields),
     store: store,
-    projectNamespace: projectNamespace,
   );
 
   static String _projectNamespace() {

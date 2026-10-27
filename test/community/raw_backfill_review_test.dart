@@ -132,6 +132,7 @@ void main() {
   RawBackfillRuntimeBackend backend() => RawBackfillRuntimeBackend(
     store,
     () => true,
+    projectNamespaceOverride: u.kNs,
     slice: const Duration(minutes: 5),
   );
 
@@ -158,6 +159,7 @@ void main() {
           whereArgs: [event],
         );
         expect(rows.single['raw_event_json'], isNotNull);
+        expect(rows.single['project_namespace'], u.kNs);
         expect(rows.single['capture_trigger'], 'raw_backfill:run-1');
         // Same report again (next run): the marker stops the lookup — no repeated request,
         // no inflated "filled" count.
@@ -204,6 +206,47 @@ void main() {
   });
 
   group('one event per report (B path)', () {
+    test(
+      'changed raw bytes do not adopt an older event from this run',
+      () async {
+        await seed('changed');
+        final b = backend();
+        await b.scope();
+        final first = await b.enqueue('changed', 'same-run');
+        final envelope = envelopeFor('changed');
+        (envelope['result'] as Map)['C_A_CONTENTS'] = '새 원문';
+        final raw = prepareRawDetail(envelope);
+        await (await LocalDbService.db).update(
+          'report_detail_raw',
+          {
+            'raw_zlib': compressRawDetail(raw.canonical),
+            'raw_sha256': raw.sha256,
+            'raw_size': raw.canonical.length,
+          },
+          where: 'ID=?',
+          whereArgs: ['changed'],
+        );
+        final next = await b.enqueue('changed', 'same-run');
+        expect(next, isNot(first));
+      },
+    );
+
+    test('stored raw status wins over stale personal status', () async {
+      await seed('stale');
+      await (await LocalDbService.db).update(
+        'reports',
+        {'처리상태': '진행'},
+        where: 'ID=?',
+        whereArgs: ['stale'],
+      );
+      RawBackfillRuntimeBackend.satisfactionForTest = (_) async =>
+          (score: null, cause: '', confirmed: true, exists: false);
+      final b = backend();
+      await b.scope();
+      expect(await b.eligibleIds(), contains('stale'));
+      expect((await b.prepare('stale'))['eligible'], true);
+      expect(await b.enqueue('stale', 'run'), isNotNull);
+    });
     test(
       'an event issued by the detail save is adopted, never duplicated',
       () async {
@@ -399,10 +442,14 @@ void main() {
         expect(same['cursor'], 2);
         expect(same['consent_grant_id'], 'fresh-grant');
         fixture.identity['contributor_fingerprint'] = 'another-account';
-      fixture.identity['dataset_key'] = 'another-dataset';
-      final account = (await make().run(budget: 1))!;
-      expect(account['run_id'], run, reason: 'run identity is local_dataset_id only');
-      fixture.identity['local_dataset_id'] = 'restored-db';
+        fixture.identity['dataset_key'] = 'another-dataset';
+        final account = (await make().run(budget: 1))!;
+        expect(
+          account['run_id'],
+          isNot(run),
+          reason: 'plan §7: account and official dataset belong to run identity',
+        );
+        fixture.identity['local_dataset_id'] = 'restored-db';
         final restarted = (await make().run(budget: 1))!;
         expect(restarted['run_id'], isNot(run));
         expect(restarted['cursor'], 1);

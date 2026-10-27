@@ -74,6 +74,7 @@ void main() {
       try {
         final first = await capture(
           adapter(),
+          scope: await UploadScope.read(projectNamespace: 'test', store: store),
           sourceReportId: 'R-rating',
           trigger: 'realtime',
           store: store,
@@ -81,6 +82,7 @@ void main() {
         final rated = {...adapter(), 'rating': 4, 'rating_cause': '비공개 사유'};
         final second = await capture(
           rated,
+          scope: await UploadScope.read(projectNamespace: 'test', store: store),
           sourceReportId: 'R-rating',
           trigger: 'realtime',
           store: store,
@@ -90,6 +92,7 @@ void main() {
         expect(
           (await capture(
             rated,
+            scope: await UploadScope.read(projectNamespace: 'test', store: store),
             sourceReportId: 'R-rating',
             trigger: 'realtime',
             store: store,
@@ -165,12 +168,14 @@ void main() {
       try {
         final first = await capture(
           adapter(),
+          scope: await UploadScope.read(projectNamespace: 'test', store: store),
           sourceReportId: 'R1',
           trigger: 'realtime',
           store: store,
         );
         final second = await capture(
           {...adapter(), 'report_number': 'SPP-2609-8000001'},
+          scope: await UploadScope.read(projectNamespace: 'test', store: store),
           sourceReportId: 'R1',
           trigger: 'realtime',
           store: store,
@@ -267,10 +272,10 @@ void main() {
     test('첫 capture: journal+outbox+report_latest+revision', () async {
       final r = await capture(
         adapter(),
+        scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
         sourceReportId: 'R1',
         trigger: 'realtime',
         store: store,
-        projectNamespace: 'ns1',
       );
       expect(r.eventType, equals('completed_observation'));
       expect(r.eventId, isNotNull);
@@ -303,17 +308,17 @@ void main() {
     test('이중 capture 없음: 같은 내용 두 번째는 이벤트 없음', () async {
       final r1 = await capture(
         adapter(),
+        scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
         sourceReportId: 'R1',
         trigger: 'realtime',
         store: store,
-        projectNamespace: 'ns1',
       );
       final r2 = await capture(
         adapter(),
+        scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
         sourceReportId: 'R1',
         trigger: 'realtime',
         store: store,
-        projectNamespace: 'ns1',
       );
       expect(r1.eventId, isNotNull);
       expect(r2.eventId, isNull);
@@ -328,10 +333,10 @@ void main() {
       // A의 제출 뒤 B로 context 전환: 파일 단위 포인터 때문에 B가 건너뛰면 안 된다.
       final r1 = await capture(
         adapter(),
+        scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
         sourceReportId: 'R1',
         trigger: 'realtime',
         store: store,
-        projectNamespace: 'ns1',
       );
       expect(r1.eventType, equals('completed_observation'));
       await store.setContext({
@@ -347,10 +352,10 @@ void main() {
       });
       final r2 = await capture(
         adapter(),
+        scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
         sourceReportId: 'R1',
         trigger: 'realtime',
         store: store,
-        projectNamespace: 'ns1',
       );
       expect(r2.eventType, equals('completed_observation'));
       expect(r2.eventId, isNot(equals(r1.eventId)));
@@ -378,10 +383,10 @@ void main() {
       });
       final r3 = await capture(
         adapter(),
+        scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
         sourceReportId: 'R1',
         trigger: 'realtime',
         store: store,
-        projectNamespace: 'ns1',
       );
       expect(r3.eventId, isNull); // A는 이미 같은 내용을 냈다
     });
@@ -389,17 +394,17 @@ void main() {
     test('상태 변경: 적격→취하도 이벤트 없음(중앙은 마지막 답변 유지)', () async {
       await capture(
         adapter(),
+        scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
         sourceReportId: 'R1',
         trigger: 'realtime',
         store: store,
-        projectNamespace: 'ns1',
       );
       final r = await capture(
         adapter(status: '취하', fine: '', progress: '취하'),
+        scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
         sourceReportId: 'R1',
         trigger: 'realtime',
         store: store,
-        projectNamespace: 'ns1',
       );
       expect(r.eventType, isNull);
       expect(r.eventId, isNull);
@@ -418,10 +423,10 @@ void main() {
     test('무이벤트·무prev: report_latest 안 씀, detail_status 만', () async {
       final r = await capture(
         adapter(status: '처리중', fine: '', progress: '처리중'),
+        scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
         sourceReportId: 'R9',
         trigger: 'realtime',
         store: store,
-        projectNamespace: 'ns1',
       );
       expect(r.eventId, isNull);
       final latest = await store.db.rawQuery(
@@ -440,10 +445,10 @@ void main() {
       await store.deactivateContext('test');
       final r = await capture(
         adapter(),
+        scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
         sourceReportId: 'R2',
         trigger: 'realtime',
         store: store,
-        projectNamespace: 'ns1',
       );
       expect(r.eventId, isNotNull);
       final outbox = await store.db.rawQuery(
@@ -456,10 +461,10 @@ void main() {
     test('길이 초과 기관코드는 명시적 사유로 전송 제외된다 (REVIEW3 낮음-1)', () async {
       final r = await capture(
         {...adapter(), 'agency_code': 'N' * 33},
+        scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
         sourceReportId: 'LONG1',
         trigger: 'realtime',
         store: store,
-        projectNamespace: 'ns1',
       );
       expect(r.eventType, equals('completed_observation'));
       final journal = await store.db.rawQuery(
@@ -486,19 +491,19 @@ void main() {
       // 같은 관측 반복 수집은 조용히 유지된다(저널 폭증 없음).
       final again = await capture(
         {...adapter(), 'agency_code': 'N' * 33},
+        scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
         sourceReportId: 'LONG1',
         trigger: 'realtime',
         store: store,
-        projectNamespace: 'ns1',
       );
       expect(again.eventType, isNull);
       // 32자 이내는 정상 pending 전송 후보가 된다.
       final ok = await capture(
         {...adapter(), 'agency_code': 'N' * 32},
+        scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
         sourceReportId: 'LONG2',
         trigger: 'realtime',
         store: store,
-        projectNamespace: 'ns1',
       );
       final okJournal = await store.db.rawQuery(
         'SELECT blocked_reason FROM source_journal WHERE event_id=?',
@@ -517,18 +522,18 @@ void main() {
       // 버리지 않고 blocked 이벤트로 명시 기록한다(서버·PC와 1:1).
       final first = await capture(
         {...adapter(), 'agency_code': null},
+        scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
         sourceReportId: 'LONG-SAME',
         trigger: 'realtime',
         store: store,
-        projectNamespace: 'ns1',
       );
       expect(first.eventType, equals('completed_observation'));
       final blocked = await capture(
         {...adapter(), 'agency_code': 'N' * 33},
+        scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
         sourceReportId: 'LONG-SAME',
         trigger: 'realtime',
         store: store,
-        projectNamespace: 'ns1',
       );
       expect(blocked.eventType, equals('completed_observation'));
       final journal = await store.db.rawQuery(
@@ -555,18 +560,18 @@ void main() {
       // 같은 장문 반복은 조용히 유지(이미 명시 기록됨).
       final again = await capture(
         {...adapter(), 'agency_code': 'N' * 33},
+        scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
         sourceReportId: 'LONG-SAME',
         trigger: 'realtime',
         store: store,
-        projectNamespace: 'ns1',
       );
       expect(again.eventType, isNull);
       final fixed = await capture(
         {...adapter(), 'agency_code': null},
+        scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
         sourceReportId: 'LONG-SAME',
         trigger: 'realtime',
         store: store,
-        projectNamespace: 'ns1',
       );
       expect(fixed.eventType, 'completed_observation');
       expect(fixed.payloadSha256, blocked.payloadSha256);
@@ -575,11 +580,11 @@ void main() {
     test('rebuild: staging 에 쓰고 report_latest 는 그대로', () async {
       final r = await capture(
         adapter(),
+        scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
         sourceReportId: 'R3',
         trigger: 'rebuild',
         rebuildRunId: 'run1',
         store: store,
-        projectNamespace: 'ns1',
       );
       expect(r.eventType, equals('completed_observation'));
       final staging = await store.db.rawQuery(
@@ -595,11 +600,11 @@ void main() {
       // 무변경 재관측 → 기존 포인터 carry-forward.
       final r2 = await capture(
         adapter(),
+        scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
         sourceReportId: 'R3',
         trigger: 'rebuild',
         rebuildRunId: 'run1',
         store: store,
-        projectNamespace: 'ns1',
       );
       expect(r2.eventId, isNull);
       final staging2 = await store.db.rawQuery(
@@ -613,18 +618,18 @@ void main() {
     test('revision 은 파일 전체 단조 (회전 뒤에도 초기화 안 됨)', () async {
       await capture(
         adapter(),
+        scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
         sourceReportId: 'R1',
         trigger: 'realtime',
         store: store,
-        projectNamespace: 'ns1',
       );
       await store.rotateDataset('test');
       final r = await capture(
         adapter(),
+        scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
         sourceReportId: 'R2',
         trigger: 'realtime',
         store: store,
-        projectNamespace: 'ns1',
       );
       expect(r.sourceRevision, equals(2));
     });
@@ -632,10 +637,10 @@ void main() {
     test('markPersonalSave + reconcilePendingSaves', () async {
       final r = await capture(
         adapter(),
+        scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
         sourceReportId: 'R1',
         trigger: 'realtime',
         store: store,
-        projectNamespace: 'ns1',
       );
       await markPersonalSave(r.eventId, true, store: store);
       final row = await store.db.rawQuery(
@@ -803,10 +808,10 @@ void main() {
       () async {
         await capture(
           adapter(),
+          scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
           sourceReportId: 'R1',
           trigger: 'realtime',
           store: store,
-          projectNamespace: 'ns1',
         );
         await store.db.insert('server_completed', {
           'dataset_key': 'ds1',
@@ -835,10 +840,10 @@ void main() {
     test('issueReshare: payload·captured_at 유지, 새 revision', () async {
       final r = await capture(
         adapter(),
+        scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
         sourceReportId: 'R1',
         trigger: 'realtime',
         store: store,
-        projectNamespace: 'ns1',
       );
       final id = await issueReshare('R1', store: store);
       expect(id, isNotNull);
@@ -871,10 +876,10 @@ void main() {
       });
       final r = await capture(
         adapter(status: '처리중', fine: '', progress: '처리중'),
+        scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
         sourceReportId: 'RX',
         trigger: 'realtime',
         store: store,
-        projectNamespace: 'ns1',
       );
       expect(r.eventType, isNull);
       expect(r.eventId, isNull);

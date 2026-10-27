@@ -188,7 +188,7 @@ class Harness {
   Future<String> capture(String rid, {String? location}) async {
     final c = await captureFn(
         location == null ? adapter() : adapter(location: location),
-        sourceReportId: rid, trigger: 'realtime', store: store, projectNamespace: kNs);
+        sourceReportId: rid, trigger: 'realtime', store: store, scope: await UploadScope.read(store: store, projectNamespace: kNs));
     return c.eventId!;
   }
 

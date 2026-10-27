@@ -14,6 +14,8 @@ import 'canonical_json.dart';
 import 'raw_ingest.dart';
 import 'raw_capture_source.dart';
 import 'observation_rules.dart';
+import 'upload_scope.dart';
+export 'upload_scope.dart';
 
 export 'canonical_json.dart' show canonicalJson;
 export 'observation_rules.dart' show buildPayload;
@@ -166,7 +168,7 @@ Future<CaptureResult> capture(
   String? rebuildRunId,
   Map<String, Object?>? rawDetailSnapshot,
   CommunityStore? store,
-  String? projectNamespace,
+  required UploadScope scope,
   DateTime? now,
   bool force = false,
   Future<void> Function(DatabaseExecutor)? beforeWrite,
@@ -193,14 +195,11 @@ Future<CaptureResult> capture(
   final progressStatus = adapterInput['progress_status']?.toString() ?? '';
   final at = isoUtc(now ?? DateTime.now());
 
-  final statusText = await s.meta('ingest_status');
-  final statusBefore = statusText == null
-      ? <String, Object?>{}
-      : (jsonDecode(statusText) as Map).cast<String, Object?>();
-  // v2 is chosen from the CURRENT status only (ingest.contracts contains 2). When the operator turns v2
-  // off the next status check puts the app back on v1: there is no sticky "once v2, always v2".
+  final statusBefore = scope.status;
+  // The captured status is checked again in the write transaction. A change
+  // parks this attempt; raw events must never silently downgrade to v1.
   final rawBefore = rawV2Ready(statusBefore);
-  // Computing the raw snapshot must never block the personal save: a failure means "no raw" (v1 DTO path).
+  // Raw preparation failure leaves raw_required evidence; it is not a v1 fallback.
   if (rawDetailSnapshot == null && rawBefore) {
     try {
       rawDetailSnapshot = await rawForAdapter(sourceReportId, adapterInput);
@@ -210,6 +209,7 @@ Future<CaptureResult> capture(
   }
   return s.transaction((tx) async {
     await beforeWrite?.call(tx);
+    await scope.validate(s, tx);
     final localDatasetId = await s.meta('local_dataset_id', tx) ?? '';
     // Resend is a reinterpretation of an old observation, not a new collection.
     // Recheck under the publishing transaction: deletion may follow candidate selection.
@@ -377,15 +377,28 @@ Future<CaptureResult> capture(
         consent is Map &&
         consent['grant_id'] == contextRow?['consent_grant_id'];
     final rawMode = contextRow != null && ready;
-    if (eligible && rawDetailSnapshot != null && rawMode) {
+    if (rawDetailSnapshot != null && rawMode) {
+      final raw = rawDetailSnapshot['raw'];
+      if (raw is! Map || raw['body'] is! String) {
+        throw const FormatException('raw_body_required');
+      }
+      final bytes = utf8.encode(raw['body'] as String);
+      if (sha256.convert(bytes).toString() != raw['sha256'] ||
+          bytes.length != raw['size']) {
+        throw const FormatException('raw_digest_mismatch');
+      }
       rawEvent = rawWithObservation(rawDetailSnapshot, payload);
       final previous = await tx.rawQuery(
-        'SELECT raw_event_json FROM source_journal WHERE local_dataset_id=? AND source_report_id=? AND dataset_key IS ? AND contributor_fingerprint IS ? ORDER BY source_revision DESC LIMIT 1',
+        'SELECT raw_event_json FROM source_journal WHERE local_dataset_id=? AND source_report_id=? AND dataset_key IS ? AND contributor_fingerprint IS ? AND project_namespace=? AND consent_grant_id IS ? AND connection_id IS ? AND writer_epoch IS ? ORDER BY source_revision DESC LIMIT 1',
         [
           localDatasetId,
           sourceReportId,
           contextDatasetKey,
           contextRow['contributor_fingerprint'],
+          scope.projectNamespace,
+          contextRow['consent_grant_id'],
+          contextRow['connection_id'],
+          contextRow['writer_epoch'],
         ],
       );
       final prior =
@@ -403,15 +416,9 @@ Future<CaptureResult> capture(
         (force || (rawMissing && prev?['blocked_reason'] != 'raw_required'))) {
       eventType = 'completed_observation';
     }
-    // v2 -> v1 fallback: the newest journal row of this report is a v2 event that was never acknowledged
-    // (it waits for v2). Issue a v1 event once so the report is not stuck; the v2 row stays parked.
-    if (eventType == null &&
-        eligible &&
-        !rawMode &&
-        prev?['raw_event_json'] != null &&
-        prev?['ack_status'] == null &&
-        prev?['blocked_reason'] == null) {
-      eventType = 'completed_observation';
+    // Capability loss parks raw work. Never downgrade an existing raw event to v1.
+    if (!rawMode && prev?['raw_event_json'] != null) {
+      throw const UploadScopeChanged();
     }
 
     // REVIEW4 낮음: 길이 초과 원문 코드는 payload가 직전과 같아도 명시적
@@ -467,7 +474,7 @@ Future<CaptureResult> capture(
 
     final revision = await s.nextRevision(tx);
     final eventId = newUuidV4();
-    final ns = projectNamespace ?? 'unconfigured';
+    final ns = scope.projectNamespace;
     await tx.insert('source_journal', {
       'event_id': eventId,
       'project_namespace': ns,

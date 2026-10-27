@@ -232,12 +232,12 @@ class SqliteBackfillItems implements BackfillItems {
   @override
   Future<Map<String, int>> summary(String run) async {
     final row = (await store.db.rawQuery(
-      """SELECT COUNT(CASE WHEN eligible=1 AND state!='not_eligible' THEN 1 END) total,
-      COUNT(CASE WHEN eligible=1 AND state='raw_unavailable' THEN 1 END) raw_unavailable,
+      r"""SELECT COUNT(CASE WHEN eligible=1 AND state!='not_eligible' THEN 1 END) total,
+      COUNT(CASE WHEN eligible=1 AND (state='raw_unavailable' OR json_extract(detail_json,'$.raw_unavailable')=1) THEN 1 END) raw_unavailable,
       COUNT(CASE WHEN eligible=1 AND state='stored' THEN 1 END) sent,
       COALESCE(SUM(filled),0) filled,COALESCE(SUM(unfilled),0) unfilled,COALESCE(SUM(was_missing),0) missing_reports,
       COUNT(CASE WHEN state='hold' THEN 1 END) holds,
-      COUNT(CASE WHEN state NOT IN ('stored','raw_unavailable','not_eligible') THEN 1 END) unfinished,
+      COUNT(CASE WHEN state NOT IN ('stored','not_eligible') THEN 1 END) unfinished,
       COUNT(CASE WHEN state='pending' THEN 1 END) pending,
       COUNT(CASE WHEN state='queued' THEN 1 END) queued
       FROM raw_backfill_items WHERE run_id=?""",
@@ -248,5 +248,20 @@ class SqliteBackfillItems implements BackfillItems {
     };
     result['available'] = result['total']! - result['raw_unavailable']!;
     return result;
+  }
+
+  @override
+  Future<Map<String, int>> failureCounts(String run) async {
+    final counts = <String, int>{};
+    for (final row in await store.db.rawQuery(r'''
+      SELECT COALESCE(json_extract(detail_json,'$.failure.code'),json_extract(detail_json,'$.error')) code, COUNT(*) n
+      FROM raw_backfill_items WHERE run_id=? AND state NOT IN ('stored','not_eligible') GROUP BY code
+    ''', [run])) {
+      final code = row['code'];
+      if (code is String && RegExp(r'^[A-Za-z0-9_.:-]{1,80}$').hasMatch(code)) {
+        counts[code] = row['n'] as int;
+      }
+    }
+    return counts;
   }
 }

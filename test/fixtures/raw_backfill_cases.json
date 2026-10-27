@@ -2,7 +2,7 @@
   "synthetic": true,
   "cases": [
     {
-      "name": "stored_ack_and_unavailable_denominator",
+      "name": "raw_unavailable_waits_for_repair",
       "initial": {
         "unavailable": [
           "B"
@@ -12,7 +12,7 @@
         {
           "run": true,
           "expect": {
-            "state": "uploading",
+            "state": "holds",
             "total": 3,
             "available": 2,
             "raw_unavailable": 1,
@@ -26,7 +26,7 @@
           },
           "run": true,
           "expect": {
-            "state": "done",
+            "state": "holds",
             "total": 3,
             "available": 2,
             "raw_unavailable": 1,

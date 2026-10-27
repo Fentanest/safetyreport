@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'backfill_errors.dart';
+import 'backfill_failure.dart';
 
 class BackfillPaused implements Exception {
   BackfillPaused(this.reason, {this.retrySeconds = 300});
@@ -34,6 +35,10 @@ abstract class BatchedReceipts {
   Future<void> prefetchReceipts(Iterable<String> events);
 }
 
+abstract class BackfillFailureDetails {
+  Future<BackfillFailure?> receiptFailure(String event);
+}
+
 abstract class BackfillItems {
   Future<void> reset(String run, Map<String, Map<String, dynamic>> items);
   Future<void> loadLegacy(String run, Map<String, dynamic> items);
@@ -53,6 +58,7 @@ abstract class BackfillItems {
   Future<void> put(String run, String id, Map<String, dynamic> item);
   Future<int> size(String run);
   Future<Map<String, int>> summary(String run);
+  Future<Map<String, int>> failureCounts(String run);
 }
 
 Map<String, dynamic> _copy(Map value) =>
@@ -122,6 +128,8 @@ class MemoryBackfillItems implements BackfillItems {
   @override
   Future<Map<String, int>> summary(String run) async =>
       summarizeBackfill(items.values);
+  @override
+  Future<Map<String, int>> failureCounts(String run) async => countBackfillFailures(items.values);
   Map<String, dynamic> get holds => {
     for (final e in items.entries)
       if (e.value['state'] == 'hold')
@@ -130,6 +138,19 @@ class MemoryBackfillItems implements BackfillItems {
           'attempts': e.value['attempts'],
         },
   };
+}
+
+Map<String, int> countBackfillFailures(Iterable<Map<String, dynamic>> items) {
+  final counts = <String, int>{};
+  for (final item in items) {
+    if (item['state'] == 'stored' || item['state'] == 'not_eligible') continue;
+    final failure = item['failure'];
+    final code = failure is Map ? failure['code'] : item['error'];
+    if (code is String && RegExp(r'^[A-Za-z0-9_.:-]{1,80}$').hasMatch(code)) {
+      counts.update(code, (n) => n + 1, ifAbsent: () => 1);
+    }
+  }
+  return counts;
 }
 
 Map<String, int> summarizeBackfill(Iterable<Map<String, dynamic>> items) {
@@ -154,7 +175,8 @@ Map<String, int> summarizeBackfill(Iterable<Map<String, dynamic>> items) {
     if (eligible) {
       s['total'] = s['total']! + 1;
     }
-    if (eligible && i['state'] == 'raw_unavailable') {
+    if (eligible &&
+        (i['state'] == 'raw_unavailable' || i['raw_unavailable'] == true)) {
       s['raw_unavailable'] = s['raw_unavailable']! + 1;
     }
     if (eligible && i['state'] == 'stored') {
@@ -171,7 +193,7 @@ Map<String, int> summarizeBackfill(Iterable<Map<String, dynamic>> items) {
     }
     if (i['state'] == 'pending') s['pending'] = s['pending']! + 1;
     if (i['state'] == 'queued') s['queued'] = s['queued']! + 1;
-    if (!['stored', 'raw_unavailable', 'not_eligible'].contains(i['state'])) {
+    if (!['stored', 'not_eligible'].contains(i['state'])) {
       s['unfinished'] = s['unfinished']! + 1;
     }
   }
@@ -283,7 +305,13 @@ class RawBackfill {
     }
     var m = await load();
     final repo = items ?? MemoryBackfillItems();
-    if (m == null || ['local_dataset_id'].any((k) => m![k] != scope[k])) {
+    if (m == null ||
+        const [
+          'local_dataset_id',
+          'contributor_fingerprint',
+          'dataset_key',
+          'campaign_generation',
+        ].any((k) => m![k] != scope[k])) {
       m = <String, dynamic>{
         'contract': 'v2',
         ...scope,
@@ -326,6 +354,7 @@ class RawBackfill {
         throw BackfillCancelled();
       }
       final stats = await repo.summary(run);
+      marker['failure_counts'] = await repo.failureCounts(run);
       marker['stats'] = {
         for (final e in stats.entries)
           if (e.key != 'unfinished') e.key: e.value,
@@ -393,7 +422,16 @@ class RawBackfill {
         final remoteEligible = (inventory['eligible_ids'] as List? ?? [])
             .cast<String>()
             .toSet();
-        final ids = eligible.union(missing).toList()..sort();
+        final unresolved = (inventory['unresolved_ids'] as List? ?? [])
+            .cast<String>()
+            .toSet();
+        final ids =
+            eligible
+                .union(remoteEligible)
+                .union(missing)
+                .union(unresolved)
+                .toList()
+              ..sort();
         await repo.reset(run, {
           for (final id in ids)
             id: <String, dynamic>{
@@ -442,11 +480,25 @@ class RawBackfill {
             if (!await b.current(scope)) {
               throw BackfillCancelled();
             }
-            if (item['eligible'] != true) {
+            if (item['raw_unavailable'] == true) {
+              item.addAll({
+                'raw_state': item['raw_state'] ?? 'unavailable',
+                'wait_state': 'local_repair',
+                'error': 'raw_unavailable',
+                'failure': const BackfillFailure(
+                  stage: BackfillFailureStage.raw,
+                  code: 'raw_unavailable',
+                  source: BackfillFailureSource.official,
+                  retryable: true,
+                ).toJson(),
+              });
+              holdItem(item, _whole);
+            } else if (item['eligible'] != true && item['raw_state'] != 'ready') {
               item['state'] = 'not_eligible';
-            } else if (item['raw_unavailable'] == true) {
-              item['state'] = 'raw_unavailable';
+              item['server_state'] = 'not_eligible';
             } else {
+              item['eligible'] = true; // Raw transport eligibility is decided by the server.
+              item['raw_state'] = 'ready';
               item['event_id'] = await b.enqueue(id, run);
               if (item['event_id'] == null) {
                 throw StateError('raw_event_not_created');
@@ -460,11 +512,23 @@ class RawBackfill {
             marker['transient_failures'] = 0;
             marker['cursor'] = index + 1;
           } on BackfillBlocked catch (e) {
-            item.addAll({
-              'state': 'not_eligible',
-              'eligible': false,
-              'error': e.reason,
-            });
+            if (const [
+              'deleted',
+              'deleted_by_user',
+              'not_eligible',
+            ].contains(e.reason)) {
+              item.addAll({
+                'state': 'not_eligible',
+                'eligible': false,
+                'error': e.reason,
+                'exclusion_state': e.reason == 'not_eligible'
+                    ? 'policy'
+                    : 'user_deleted',
+              });
+            } else {
+              item.addAll({'error': e.reason, 'wait_state': 'local_repair'});
+              holdItem(item, _whole);
+            }
             marker['cursor'] = index + 1;
           } on BackfillPaused {
             marker['cursor'] = index;
@@ -540,13 +604,31 @@ class RawBackfill {
           final result = await b.receipt(id, item['event_id'] as String);
           if (result == 'stored') {
             item['state'] = 'stored';
+            item['server_state'] = 'received';
+            item['wait_state'] = null;
+            item.remove('failure');
+            item.remove('error');
             clearHoldHistory(item);
           } else if (result == 'blocked') {
+            final failure = b is BackfillFailureDetails
+                ? await (b as BackfillFailureDetails).receiptFailure(
+                    item['event_id'] as String,
+                  )
+                : null;
             item.addAll({
-              'state': 'not_eligible',
-              'eligible': false,
-              'error': 'upload_rejected',
+              'error': failure?.code ?? 'upload_rejected',
+              'wait_state': 'local_repair',
+              'failure':
+                  (failure ??
+                          const BackfillFailure(
+                            stage: BackfillFailureStage.upload,
+                            code: 'upload_rejected',
+                            source: BackfillFailureSource.local,
+                            retryable: true,
+                          ))
+                      .toJson(),
             });
+            holdItem(item, _whole);
           } else if (result == 'rebind') {
             item.addAll({'state': 'pending', 'attempts': 0});
             marker.addAll({'phase': 'filling', 'cursor': 0});

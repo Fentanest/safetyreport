@@ -261,6 +261,8 @@ class SyncEngine {
   static Future<CommunityStore> Function()? openCommunityStoreForTest;
   static File? retryFileForTest;
   @visibleForTesting
+  static String? projectNamespaceForTest;
+  @visibleForTesting
   static Future<int> Function()? backfillForTest;
 
   /// 중앙 manifest 신선도 확보 (T5 가 refreshServerCompleted 로 연결).
@@ -1154,7 +1156,7 @@ class SyncEngine {
     } catch (e) {
       _log('[community] 저장소 열기 실패: $e');
     }
-    return (store: store, retryFile: retryFile, projectNamespace: ns);
+    return (store: store, retryFile: retryFile, projectNamespace: projectNamespaceForTest ?? ns);
   }
 
   /// 사이트가 숫자 별점을 확인한 신고는 다음 증분 동기화에서 공식 상세를 다시 읽는다.
@@ -1414,11 +1416,11 @@ class SyncEngine {
       try {
         cap = await capture(
           adapterInput,
+          scope: await UploadScope.read(projectNamespace: projectNamespace, store: communityStore),
           sourceReportId: cNo,
           trigger: trigger,
           rebuildRunId: rebuildRunId,
           store: communityStore,
-          projectNamespace: projectNamespace,
           rawDetailSnapshot: await rawSnapshotIfReady(
             communityStore,
             rawDetail,

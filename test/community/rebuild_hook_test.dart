@@ -93,15 +93,18 @@ void main() {
       try {
         // 기존 완료 행 R0.
         await capture(adapter('수용'),
+            scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
             sourceReportId: 'R0', trigger: 'realtime',
-            store: store, projectNamespace: 'ns1');
+            store: store,);
         // rebuild run: R1 신규 + R0 무변경 포인터 carry.
         await capture(adapter('수용'),
+            scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
             sourceReportId: 'R1', trigger: 'rebuild', rebuildRunId: 'run1',
-            store: store, projectNamespace: 'ns1');
+            store: store,);
         await capture(adapter('수용'),
+            scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
             sourceReportId: 'R0', trigger: 'rebuild', rebuildRunId: 'run1',
-            store: store, projectNamespace: 'ns1');
+            store: store,);
         final merged = await mergeRebuildStaging('run1', store: store);
         expect(merged, equals(2));
         final latest = await store.db.rawQuery(

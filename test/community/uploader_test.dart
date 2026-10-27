@@ -142,10 +142,10 @@ void main() {
     test('B01: capture 뒤 realtime 업로드 → accepted 삭제·투영 저장', () async {
       final c = await capture(
         {...adapter('수용'), 'report_number': 'SPP-2609-8000001'},
+        scope: await UploadScope.read(projectNamespace: kNs, store: store),
         sourceReportId: 'R1',
         trigger: 'realtime',
         store: store,
-        projectNamespace: kNs,
       );
       final eventId = c.eventId!;
       final httpClient = MockClient((req) async {
@@ -195,10 +195,10 @@ void main() {
     test('2026-09-28: 잔여 status_correction 은 보내지 않고 blocked 로 보존', () async {
       final c = await capture(
         adapter('수용'),
+        scope: await UploadScope.read(projectNamespace: kNs, store: store),
         sourceReportId: 'R1',
         trigger: 'realtime',
         store: store,
-        projectNamespace: kNs,
       );
       final goodId = c.eventId!;
       // 구버전이 적어 둔 잔여 행 흉내.
@@ -296,10 +296,10 @@ void main() {
         for (final id in ['A1', 'A2', 'A3', 'A4']) {
           final c = await capture(
             {...adapter('수용'), 'person_in_charge': id},
+            scope: await UploadScope.read(projectNamespace: kNs, store: store),
             sourceReportId: id,
             trigger: 'realtime',
             store: store,
-            projectNamespace: kNs,
           );
           events.add(c.eventId!);
         }
@@ -348,10 +348,10 @@ void main() {
         // 미ACK 이벤트는 여전히 보낸다.
         final c = await capture(
           {...adapter('수용'), 'person_in_charge': 'U1'},
+          scope: await UploadScope.read(projectNamespace: kNs, store: store),
           sourceReportId: 'U1',
           trigger: 'realtime',
           store: store,
-          projectNamespace: kNs,
         );
         events.add(c.eventId!);
         statuses.add('accepted');
@@ -367,25 +367,25 @@ void main() {
     test('B02: 같은 신고 두 이벤트는 앞 ACK 뒤 다음 요청으로', () async {
       await capture(
         adapter('수용'),
+        scope: await UploadScope.read(projectNamespace: kNs, store: store),
         sourceReportId: 'R1',
         trigger: 'realtime',
         store: store,
-        projectNamespace: kNs,
       );
       await capture(
         adapter('수용'),
+        scope: await UploadScope.read(projectNamespace: kNs, store: store),
         sourceReportId: 'R1',
         trigger: 'manual',
         store: store,
-        projectNamespace: kNs,
       );
       // payload 가 같으면 두 번째는 이벤트 없음 → 다른 내용으로 다시.
       await capture(
         {...adapter('수용'), 'penalty_amount': '과태료: 50,000원'},
+        scope: await UploadScope.read(projectNamespace: kNs, store: store),
         sourceReportId: 'R1',
         trigger: 'manual',
         store: store,
-        projectNamespace: kNs,
       );
       var requestCount = 0;
       final seenPerRequest = <List<String>>[];
@@ -430,10 +430,10 @@ void main() {
     test('B03: 403 consent_revoked → blocked + 게이트 무효화', () async {
       final c = await capture(
         adapter('수용'),
+        scope: await UploadScope.read(projectNamespace: kNs, store: store),
         sourceReportId: 'R1',
         trigger: 'realtime',
         store: store,
-        projectNamespace: kNs,
       );
       final httpClient = MockClient(
         (_) async => http.Response(
@@ -467,10 +467,10 @@ void main() {
     test('B04: 429 → Retry-After 뒤 재시도 예약', () async {
       await capture(
         adapter('수용'),
+        scope: await UploadScope.read(projectNamespace: kNs, store: store),
         sourceReportId: 'R1',
         trigger: 'realtime',
         store: store,
-        projectNamespace: kNs,
       );
       final httpClient = MockClient(
         (_) async => http.Response(
@@ -503,10 +503,10 @@ void main() {
     test('B05: 500 → 지수 백오프 retry_wait', () async {
       await capture(
         adapter('수용'),
+        scope: await UploadScope.read(projectNamespace: kNs, store: store),
         sourceReportId: 'R1',
         trigger: 'realtime',
         store: store,
-        projectNamespace: kNs,
       );
       final httpClient = MockClient((_) async => http.Response('boom', 500));
       final u = makeUploader(
@@ -526,17 +526,17 @@ void main() {
     test('B08: conflict → dead_letter, rejected → blocked 보존', () async {
       final c1 = await capture(
         adapter('수용'),
+        scope: await UploadScope.read(projectNamespace: kNs, store: store),
         sourceReportId: 'R1',
         trigger: 'realtime',
         store: store,
-        projectNamespace: kNs,
       );
       final c2 = await capture(
         adapter('수용'),
+        scope: await UploadScope.read(projectNamespace: kNs, store: store),
         sourceReportId: 'R2',
         trigger: 'realtime',
         store: store,
-        projectNamespace: kNs,
       );
       final httpClient = MockClient(
         (_) async => http.Response(
@@ -583,10 +583,10 @@ void main() {
     test('B11: 401 → 토큰 갱신 1회 재시도', () async {
       await capture(
         adapter('수용'),
+        scope: await UploadScope.read(projectNamespace: kNs, store: store),
         sourceReportId: 'R1',
         trigger: 'realtime',
         store: store,
-        projectNamespace: kNs,
       );
       var calls = 0;
       String? authed;
@@ -639,10 +639,10 @@ void main() {
     test('C04: 다른 귀속 journal 은 context_mismatch 로 차단·미전송', () async {
       final c = await capture(
         adapter('수용'),
+        scope: await UploadScope.read(projectNamespace: kNs, store: store),
         sourceReportId: 'R1',
         trigger: 'realtime',
         store: store,
-        projectNamespace: kNs,
       );
       // 다른 계정으로 context 교체.
       await store.setContext({
@@ -683,10 +683,10 @@ void main() {
     test('Client 모드에서는 어떤 업로드도 하지 않는다', () async {
       await capture(
         adapter('수용'),
+        scope: await UploadScope.read(projectNamespace: kNs, store: store),
         sourceReportId: 'R1',
         trigger: 'realtime',
         store: store,
-        projectNamespace: kNs,
       );
       var calls = 0;
       final httpClient = MockClient((_) async {
@@ -738,17 +738,17 @@ void main() {
         addTearDown(() => closeStore(store));
         await capture(
           adapter('처리완료'),
+          scope: await UploadScope.read(projectNamespace: kNs, store: store),
           sourceReportId: 'D1',
           trigger: 'realtime',
           store: store,
-          projectNamespace: kNs,
         );
         await capture(
           adapter('처리완료'),
+          scope: await UploadScope.read(projectNamespace: kNs, store: store),
           sourceReportId: 'D2',
           trigger: 'realtime',
           store: store,
-          projectNamespace: kNs,
         );
         await store.db.rawUpdate(
           "UPDATE source_journal SET captured_at='2099-01-01T00:00:00.000Z' WHERE source_report_id='D2'",
@@ -762,10 +762,10 @@ void main() {
         expect(await states(store), isEmpty);
         await capture(
           adapter('처리완료'),
+          scope: await UploadScope.read(projectNamespace: kNs, store: store),
           sourceReportId: 'D3',
           trigger: 'realtime',
           store: store,
-          projectNamespace: kNs,
         );
         expect(
           (await journal(store))['D3'],
@@ -782,10 +782,10 @@ void main() {
         addTearDown(() => closeStore(store));
         await capture(
           adapter('처리완료'),
+          scope: await UploadScope.read(projectNamespace: kNs, store: store),
           sourceReportId: 'D1',
           trigger: 'realtime',
           store: store,
-          projectNamespace: kNs,
         );
         var calls = 0;
         final uploader = makeUploader(
@@ -811,10 +811,10 @@ void main() {
         final outcome = await CommunityUploadHooks.requestDeletion(() async {
           await capture(
             adapter('처리완료'),
+            scope: await UploadScope.read(projectNamespace: kNs, store: store),
             sourceReportId: 'D9',
             trigger: 'realtime',
             store: store,
-            projectNamespace: kNs,
           );
           during = await uploader.requestCommunityUpload('manual');
           expect(await issueReshare('D1', store: store), isNull);
@@ -843,10 +843,10 @@ void main() {
         addTearDown(() => closeStore(store));
         await capture(
           adapter('처리완료'),
+          scope: await UploadScope.read(projectNamespace: kNs, store: store),
           sourceReportId: 'D1',
           trigger: 'realtime',
           store: store,
-          projectNamespace: kNs,
         );
         CommunityUploadHooks.beginDeletion = () => beginDeletion(store: store);
         CommunityUploadHooks.cancelDeletion = (id) =>
@@ -892,10 +892,10 @@ void main() {
         final store = await openStore();
         await capture(
           adapter('처리완료'),
+          scope: await UploadScope.read(projectNamespace: kNs, store: store),
           sourceReportId: 'D1',
           trigger: 'realtime',
           store: store,
-          projectNamespace: kNs,
         );
         await beginDeletion(store: store);
         await beginDeletion(store: store);

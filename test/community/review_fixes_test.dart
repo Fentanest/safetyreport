@@ -67,10 +67,10 @@ void main() {
     await store.setMeta('ingest_status', jsonEncode(v2Status(ctx)));
     final result = await capture(
       u.adapter('수용'),
+      scope: await UploadScope.read(projectNamespace: u.kNs, store: store),
       sourceReportId: id,
       trigger: 'realtime',
       store: store,
-      projectNamespace: u.kNs,
       rawDetailSnapshot: rawSnapshot(
         '{"result":{"C_NO":"$id"}}',
         '2026-10-21T00:00:00Z',
@@ -87,10 +87,10 @@ void main() {
       () async {
         final v1 = (await capture(
           u.adapter('수용'),
+          scope: await UploadScope.read(projectNamespace: u.kNs, store: store),
           sourceReportId: 'OLD',
           trigger: 'realtime',
           store: store,
-          projectNamespace: u.kNs,
         )).eventId!;
         await store.setMeta('ingest_status', jsonEncode(v2Status(ctx)));
         final protocols = <Object?>[];
@@ -127,7 +127,7 @@ void main() {
     );
 
     test(
-      'when status stops listing 2 a parked v2 row waits and a v1 event is issued for the report',
+      'when status stops listing 2 raw work waits without issuing a downgraded event',
       () async {
         final v2 = (await capV2('SW1'))!;
         final rows = await store.db.query(
@@ -138,32 +138,18 @@ void main() {
         expect(rows.single['raw_event_json'], isNotNull);
         // Server operator turns v2 off: the next status answer lacks 2.
         await saveIngestStatus(store, v2Status(ctx, v2: false));
-        final back = await capture(
+        await expectLater(capture(
           u.adapter('수용'),
+          scope: await UploadScope.read(projectNamespace: u.kNs, store: store),
           sourceReportId: 'SW1',
           trigger: 'realtime',
           store: store,
-          projectNamespace: u.kNs,
-        );
-        expect(back.eventId, isNotNull, reason: 'v1 이벤트를 다시 만든다');
-        final v1 = await store.db.query(
-          'source_journal',
-          where: 'event_id=?',
-          whereArgs: [back.eventId],
-        );
-        expect(v1.single['raw_event_json'], isNull);
+        ), throwsA(isA<UploadScopeChanged>()));
+        expect(await store.db.query('source_journal'), hasLength(1));
         final sent = <Object?>[];
         final client = MockClient((req) async {
-          final b = body(req);
-          sent.add(b['protocol']);
-          return http.Response(
-            jsonEncode({
-              'protocol': 1,
-              'request_id': 'req2',
-              'results': [u.ackFor(back.eventId!, 'accepted')],
-            }),
-            200,
-          );
+          sent.add(body(req)['protocol']);
+          return http.Response('{}', 500);
         });
         await u
             .makeUploader(
@@ -173,7 +159,7 @@ void main() {
               httpClient: client,
             )
             .requestCommunityUpload('realtime');
-        expect(sent, [1]);
+        expect(sent, isEmpty);
         final parked = await store.db.query(
           'outbox',
           where: 'event_id=?',
@@ -272,10 +258,10 @@ void main() {
         // The change detection still sees the same content keys (no spurious new event).
         final again = await capture(
           u.adapter('수용'),
+          scope: await UploadScope.read(projectNamespace: u.kNs, store: store),
           sourceReportId: 'CMP1',
           trigger: 'realtime',
           store: store,
-          projectNamespace: u.kNs,
           rawDetailSnapshot: rawSnapshot(
             '{"result":{"C_NO":"CMP1"}}',
             '2026-10-21T00:00:00Z',
@@ -373,10 +359,10 @@ void main() {
       () async {
         final v1 = (await capture(
           u.adapter('수용'),
+          scope: await UploadScope.read(projectNamespace: u.kNs, store: store),
           sourceReportId: 'U1',
           trigger: 'realtime',
           store: store,
-          projectNamespace: u.kNs,
         )).eventId!;
         final client = MockClient(
           (req) async => http.Response(
@@ -517,10 +503,10 @@ void main() {
         FlutterSecureStorage.setMockInitialValues({});
         final v1 = (await capture(
           u.adapter('수용'),
+          scope: await UploadScope.read(projectNamespace: u.kNs, store: store),
           sourceReportId: 'KEEP1',
           trigger: 'realtime',
           store: store,
-          projectNamespace: u.kNs,
         )).eventId!;
         await store.db.update(
           'source_journal',
