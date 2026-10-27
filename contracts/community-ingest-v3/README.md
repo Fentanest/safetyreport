@@ -97,4 +97,12 @@ python3 scripts/integration/sync_contract_copy.py --contract community-ingest-v3
 
 판정 우선순위 패치(play-integrity-v3.2): 요청 결합/신선도 검증 뒤 deviceRecognitionVerdict에 MEETS_DEVICE_INTEGRITY가 없으면 primary reason=device_integrity_failed. 빈 배열 또는 Google 규격상 필드 생략은 detailReasonCode=no_attested_device_labels. Basic/Strong은 선택적 라벨이므로 미제공을 별도 평가 실패로 단정하지 않는다. appRecognition=UNEVALUATED는 secondaryReasons=[app_unevaluated]로 별도 보존한다. 단말 주장으로 판정을 대체하지 않는다.
 
-공개 사유 패치: 세션 error.reason_code는 device_integrity_failed/app_unrecognized/play_services_unavailable/attestation_temporary/attestation_configuration_error만 허용한다. Google 원판정 등급 배열과 내부 secondary/detail은 앱으로 보내지 않는다. 서버도 원문 등급 필드를 저장하지 않고, 성공 시 검증 완료 boolean·공통 receipt의 신뢰 수준, 실패 시 primary/detail/secondary 코드·분류 버전만 보존한다. deviceRecognitionVerdict 생략은 Google 규격의 빈 판정으로 처리하고, 존재하는 비배열/null만 verdict_invalid다.
+공개 사유 패치: 세션 error.reason_code는 device_integrity_failed/app_unrecognized/play_services_unavailable/attestation_temporary/attestation_configuration_error만 허용한다. Google 원판정 등급 배열과 내부 secondary/detail은 앱으로 보내지 않는다. D11 정정에 따라 서버는 Google 판정을 구조화 allowlist로 90일 보관한다(appRecognitionVerdict, deviceRecognitionVerdict 라벨, appLicensingVerdict, 패키지/요청해시 일치, timestampMillis, versionCode/인증서 digest, 제공자/판정 시각/attempt ID). 원본 토큰은 저장하지 않는다. 콘솔은 해당 구조화 필드와 상세 사유 코드를 읽지만 앱에는 공개 reason_code 5개만 전달한다. deviceRecognitionVerdict 생략은 Google 규격의 빈 판정으로 처리하고, 존재하는 비배열/null만 verdict_invalid다.
+
+D11 운영 분류: build_not_allowed는 attestation_configuration_error(503), attestation_expired/request_binding_invalid는 attestation_unavailable+공개 attestation_temporary(503)다. Play 출시 전에 서버 허용 versionCode 목록을 먼저 배포하고, 허용되지 않은 versionCode 급증을 서버 설정 경보로 관찰한다.
+
+증명 재시도: `/attestation/session`이 error.retry_mode=reattest를 반환하면 **기존 nonce/token/request/attempt를 폐기하고 nonce 발급부터 새 attempt·새 request ID·새 Google 토큰으로 다시 시작**한다. attestation_expired/request_binding_invalid 및 명시적 일시/설정 검증 실패는 이 경로다. 설정 오류는 설정 복구·backoff 후 재준비한다. 같은 실패 토큰의 재전송은 저장된 실패를 반환하며 decode와 시간당 quota를 다시 쓰지 않는다.
+
+error.retry_mode=same_request는 검증이 진행 중인 동일 요청에만 쓰며 Retry-After 뒤 같은 request를 확인한다. HTTP 응답 자체를 잃은 경우도 먼저 같은 request를 재전송해 저장된 성공/실패를 찾는다. 저장된 결과가 없고 검증 lease가 끝났으면 reattest로 전환한다. raw event_id/content identity는 세션 재준비 때문에 바꾸지 않는다. 공통 장애 집계는 **code만으로 판단하지 않고** 내부 reason_code가 Google/네트워크 장애인 경우만 센다. 만료/요청 결합 오류는 공통 장애·infra_exempt 자동 판단에서 제외한다.
+
+서명 scope 공급: upload session 응답의 upload_scope(account_id,dataset_key,connection_id,consent_grant_id,consent_epoch,writer_epoch)는 서버가 증명에 결합한 값이다. 앱은 배치 서명에 이 값을 그대로 사용하고 새 status 값으로 임의 교체하지 않는다. status.account.consent_epoch도 제공하므로 정책/동의 변경을 감지해 세션을 새로 준비한다. auth consent protocol3 응답은 protocol3/grant 결과이며 기존 protocol1 요청은 그대로 protocol1이다.

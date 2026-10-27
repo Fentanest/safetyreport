@@ -66,3 +66,27 @@
 | attestation_temporary | 503 | 예 | 앱 증명을 일시적으로 확인하지 못했습니다. 잠시 후 다시 시도합니다. |
 
 attestation_configuration_error는 위 기존 오류표 문구와 같다. 빈/잘못된 판정 **형식**은 서버 내부 verdict_invalid이며 단말에는 attestation_temporary만 보낸다. deviceRecognitionVerdict가 실제 빈 배열이거나 Google 규격에 따라 생략되면 device_integrity_failed다. 필드가 존재하지만 배열이 아니면 형식 오류다.
+
+## 병행 기간 DB 호환 오류
+
+v2 원문 수신의 기존 권한 경계에서 올라올 수 있는 코드도 같은 표에서 해석한다. 새 v3 scope는 가능한 한 공통 코드를 사용한다.
+
+| code | HTTP | 재시도 | 한국어 message |
+|---|---:|---|---|
+| invalid_request | 422 | 요청 수정 뒤 | 요청 내용을 확인하지 못했습니다. |
+| kakao_required | 403 | 로그인 뒤 | 카카오로 연결한 커뮤니티 계정이 필요합니다. |
+| session_revoked | 401 | 로그인 뒤 | 로그인 세션이 종료되었습니다. 다시 로그인해 주세요. |
+| contributor_suspended | 403 | 계정 상태 확인 뒤 | 커뮤니티 계정 상태를 확인해 주세요. |
+| consent_missing | 403 | 동의 뒤 | 신고내용 공유에 동의해 주세요. |
+| consent_grant_unknown | 403 | 상태 확인 뒤 | 공유 동의 정보를 다시 확인해 주세요. |
+| connection_unknown | 409 | 연결 뒤 | 이 기기의 공유 연결을 준비해 주세요. |
+| connection_session_mismatch | 409 | 재연결 뒤 | 로그인 연결을 다시 확인해 주세요. |
+| connection_mode_mismatch | 409 | 재연결 뒤 | 이 기기의 공유 연결 방식을 확인해 주세요. |
+| official_account_mismatch | 409 | 계정 연결 뒤 | 안전신문고 계정 연결을 다시 확인해 주세요. |
+
+재시도 방식은 error.retry_mode로 구분한다: reattest=새 nonce부터 새 attempt/요청/토큰 발급, same_request=진행 중인 검증의 동일 요청 결과 재조회. 만료/요청 결합 오류에 같은 토큰을 반복 제출하지 않는다. 저장된 실패 토큰은 추가 decode/시간당 quota 소비 없이 같은 분류를 반환한다.
+
+| code | HTTP | 재시도 | 한국어 message |
+|---|---:|---|---|
+| policy_mismatch | 409 | 정책 확인·새 증명 뒤 | 새 동의 내용을 확인하고 앱 증명을 다시 준비해 주세요. |
+| client_upgrade_required | 426 | 앱 업데이트 뒤 | 앱을 최신 버전으로 업데이트한 뒤 신고내용 공유에 다시 동의해 주세요. |

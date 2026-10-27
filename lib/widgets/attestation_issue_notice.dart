@@ -19,7 +19,8 @@ class _AttestationIssueNoticeState extends State<AttestationIssueNotice>
     AttestationIssue? issue;
     try {
       issue = await AttestationIssueStore.load(
-        await (widget.owner?.call() ?? CommunityAuthService.instance.sessionUserId()),
+        await (widget.owner?.call() ??
+            CommunityAuthService.instance.sessionUserId()),
       );
     } catch (_) {}
     if (mounted && generation == _generation) setState(() => _issue = issue);
@@ -57,7 +58,7 @@ class _AttestationIssueNoticeState extends State<AttestationIssueNotice>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '증명 불가 기기 (${_issue!.displayCode})',
+                  '${_issue!.retryable ? '앱 증명 대기' : '증명 불가 기기'} (${_issue!.displayCode})',
                   style: Theme.of(context).textTheme.titleSmall,
                 ),
                 const SizedBox(height: 6),

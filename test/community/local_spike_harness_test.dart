@@ -1,4 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
+import 'package:community_attestation/community_attestation.dart';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -26,7 +29,148 @@ Map<String, dynamic> request(http.Request r) =>
             as Map)
         .cast<String, dynamic>();
 
+class SyntheticProvider implements AttestationProvider {
+  int tokens = 0;
+  @override
+  Future<Map<String, Object?>> key() async => {
+    'public_key_jwk': {'kty': 'EC'},
+  };
+  @override
+  Future<Uint8List> sign(Uint8List bytes) async => bytes;
+  @override
+  Future<String> token({
+    required int cloudProjectNumber,
+    required String requestHash,
+  }) async => 'synthetic-${++tokens}';
+}
+
 void main() {
+  final vectors =
+      (jsonDecode(
+                File(
+                  'contracts/community-ingest-v3/vectors/attestation-retry.json',
+                ).readAsStringSync(),
+              )
+              as List)
+          .cast<Map>();
+  for (final vector in vectors) {
+    test('HTTP canary follows contract ${vector['internal_reason']}', () async {
+      final provider = SyntheticProvider();
+      var nonces = 0;
+      final nonceIds = <Object?>[];
+      final sent = <String>[];
+      final attempts = <String>[];
+      final h = LocalSpikeHarness(
+        config(),
+        MockClient((r) async {
+          final body = request(r);
+          if (r.url.path == '/nonce') {
+            nonces++;
+            nonceIds.add(body['request_id']);
+            return http.Response(
+              jsonEncode({
+                'request_hash': 'A' * 43,
+                'challenge_id': 'challenge-$nonces',
+                'key_id': 'key',
+              }),
+              200,
+            );
+          }
+          sent.add(r.body);
+          if (sent.length == 1) {
+            return http.Response(
+              jsonEncode({
+                'error': {
+                  'code': 'attestation_unavailable',
+                  'reason_code': vector['reason_code'],
+                  'retry_mode': vector['retry_mode'],
+                  'retryable': true,
+                  'retry_after_seconds': 1,
+                },
+              }),
+              vector['http_status'] as int,
+            );
+          }
+          return http.Response(
+            jsonEncode({
+              'protocol': 3,
+              'purpose': 'consent',
+              'account_id': config()['account_id'],
+              'policy_version': 'test',
+              'policy_sha256': 'a' * 64,
+              'challenge_id': body['challenge_id'],
+              'key_id': 'key',
+              'proof_id': '33333333-3333-4333-8333-333333333333',
+              'issued_at': '2026-10-27T00:00:00Z',
+              'expires_at': '2026-10-27T00:10:00Z',
+            }),
+            200,
+          );
+        }),
+        delay: (_) async {},
+      );
+      await h.attest(
+        provider: provider,
+        key: await provider.key(),
+        cloudProjectNumber: 1,
+        initialAttemptId: '11111111-1111-4111-8111-111111111111',
+        device: {},
+        progress: (id, phase) {
+          if (phase == 'nonce') attempts.add(id);
+        },
+      );
+      final fresh = vector['new_nonce'] == true;
+      expect(nonces, fresh ? 2 : 1);
+      expect(provider.tokens, vector['new_token'] == true ? 2 : 1);
+      if (fresh) {
+        final first = jsonDecode(sent[0]) as Map,
+            second = jsonDecode(sent[1]) as Map;
+        for (final key in [
+          'request_id',
+          'attempt_id',
+          'challenge_id',
+          'integrity_token',
+        ]) {
+          expect(first[key], isNot(second[key]), reason: key);
+        }
+        expect(nonceIds.toSet().length, 2);
+        expect(attempts.toSet().length, 2);
+      } else {
+        expect(sent[0], sent[1]);
+      }
+    });
+  }
+  test(
+    'unknown HTTP outcome retries identical bytes without another token',
+    () async {
+      final bodies = <String>[];
+      final h = LocalSpikeHarness(
+        config(),
+        MockClient((r) async {
+          bodies.add(r.body);
+          if (bodies.length == 1) {
+            throw TimeoutException('synthetic response loss');
+          }
+          return http.Response(
+            '{"error":{"code":"attestation_failed","retryable":false}}',
+            403,
+          );
+        }),
+        delay: (_) async {},
+      );
+      await expectLater(
+        h.session(
+          attemptId: 'attempt',
+          challenge: {'challenge_id': 'challenge'},
+          token: 'synthetic-token',
+          device: {},
+        ),
+        throwsA(isA<SpikeHarnessFailure>()),
+      );
+      expect(bodies.length, 2);
+      expect(bodies[0], bodies[1]);
+    },
+  );
   test(
     'consent nonce has no grant/connection requirement and uses public JWK',
     () async {

@@ -1,0 +1,6 @@
+[
+ {"internal_reason":"attestation_expired","http_status":503,"reason_code":"attestation_temporary","retry_mode":"reattest","new_nonce":true,"new_token":true},
+ {"internal_reason":"request_binding_invalid","http_status":503,"reason_code":"attestation_temporary","retry_mode":"reattest","new_nonce":true,"new_token":true},
+ {"internal_reason":"build_not_allowed","http_status":503,"reason_code":"attestation_configuration_error","retry_mode":"reattest","new_nonce":true,"new_token":true},
+ {"internal_reason":"verification_pending","http_status":503,"reason_code":"attestation_temporary","retry_mode":"same_request","new_nonce":false,"new_token":false}
+]

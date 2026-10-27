@@ -1,0 +1,60 @@
+{
+  "contract_version": 1,
+  "cases": [
+    {
+      "name": "accepted_ack_lost",
+      "pending_batch_max_seq": 3,
+      "response": {
+        "contract_version": 1,
+        "kind": "stream_status",
+        "stream_exists": true,
+        "ack_seq": 3,
+        "recent_batches": [{
+          "batch_id": "55555555-5555-4555-8555-555555555555",
+          "payload_sha256": "8e80fe73de010558ea9c7e2d868771607f4f7ca9b058a91ce9cd26e203d0d5fb",
+          "ack_seq": 3,
+          "received_at": "2026-10-27T05:00:00Z"
+        }],
+        "requested_batch_receipt": {
+          "batch_id": "55555555-5555-4555-8555-555555555555",
+          "payload_sha256": "8e80fe73de010558ea9c7e2d868771607f4f7ca9b058a91ce9cd26e203d0d5fb",
+          "ack_seq": 3,
+          "received_at": "2026-10-27T05:00:00Z"
+        },
+        "has_more": false,
+        "server_time": "2026-10-27T05:01:00Z"
+      },
+      "expected": { "action": "persist_ack_then_delete_pending", "ack_seq": 3 }
+    },
+    {
+      "name": "not_received_retention_gap",
+      "pending_batch_max_seq": 7,
+      "response": {
+        "contract_version": 1,
+        "kind": "stream_status",
+        "stream_exists": true,
+        "ack_seq": 4,
+        "recent_batches": [],
+        "requested_batch_receipt": null,
+        "has_more": false,
+        "server_time": "2026-10-27T05:01:00Z"
+      },
+      "expected": { "action": "replace_with_retention_gap", "from_seq": 5, "to_seq": 7, "expected_ack_seq": 4 }
+    },
+    {
+      "name": "expired_stream_new_epoch",
+      "pending_batch_max_seq": 7,
+      "response": {
+        "contract_version": 1,
+        "kind": "stream_status",
+        "stream_exists": false,
+        "ack_seq": null,
+        "recent_batches": [],
+        "requested_batch_receipt": null,
+        "has_more": false,
+        "server_time": "2027-11-01T05:00:00Z"
+      },
+      "expected": { "action": "diagnose_then_new_stream_epoch" }
+    }
+  ]
+}

@@ -57,7 +57,7 @@ class AttestationSpikeWorker(context: Context, params: WorkerParameters) : Liste
                             if (!Regex("^[a-z0-9_-]{1,80}$").matches(code) || !Regex("^[a-z_]{1,30}$").matches(phase)) {
                                 reply.error("invalid_result", "invalid_result", null)
                             } else {
-                                val data = Data.Builder().putString("result_code", code).putString("phase", phase).putBoolean("diagnostics_acked", call.argument<Boolean>("diagnostics_acked") == true).build()
+                                val data = Data.Builder().putString("result_code", code).putString("phase", phase).putBoolean("diagnostics_acked", call.argument<Boolean>("diagnostics_acked") == true).putBoolean("retryable", call.argument<Boolean>("retryable") == true).build()
                                 reply.success(null)
                                 finish(if (call.argument<Boolean>("ok") == true) Result.success(data) else Result.failure(data))
                             }

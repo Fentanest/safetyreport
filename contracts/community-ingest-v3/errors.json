@@ -256,5 +256,77 @@
     "message": "앱 증명을 일시적으로 확인하지 못했습니다. 잠시 후 다시 시도합니다.",
     "retryable": true,
     "retry_condition": "예"
+  },
+  "invalid_request": {
+    "status": 422,
+    "message": "요청 내용을 확인하지 못했습니다.",
+    "retryable": false,
+    "retry_condition": "요청 수정 뒤"
+  },
+  "kakao_required": {
+    "status": 403,
+    "message": "카카오로 연결한 커뮤니티 계정이 필요합니다.",
+    "retryable": false,
+    "retry_condition": "로그인 뒤"
+  },
+  "session_revoked": {
+    "status": 401,
+    "message": "로그인 세션이 종료되었습니다. 다시 로그인해 주세요.",
+    "retryable": false,
+    "retry_condition": "로그인 뒤"
+  },
+  "contributor_suspended": {
+    "status": 403,
+    "message": "커뮤니티 계정 상태를 확인해 주세요.",
+    "retryable": false,
+    "retry_condition": "계정 상태 확인 뒤"
+  },
+  "consent_missing": {
+    "status": 403,
+    "message": "신고내용 공유에 동의해 주세요.",
+    "retryable": false,
+    "retry_condition": "동의 뒤"
+  },
+  "consent_grant_unknown": {
+    "status": 403,
+    "message": "공유 동의 정보를 다시 확인해 주세요.",
+    "retryable": false,
+    "retry_condition": "상태 확인 뒤"
+  },
+  "connection_unknown": {
+    "status": 409,
+    "message": "이 기기의 공유 연결을 준비해 주세요.",
+    "retryable": false,
+    "retry_condition": "연결 뒤"
+  },
+  "connection_session_mismatch": {
+    "status": 409,
+    "message": "로그인 연결을 다시 확인해 주세요.",
+    "retryable": false,
+    "retry_condition": "재연결 뒤"
+  },
+  "connection_mode_mismatch": {
+    "status": 409,
+    "message": "이 기기의 공유 연결 방식을 확인해 주세요.",
+    "retryable": false,
+    "retry_condition": "재연결 뒤"
+  },
+  "official_account_mismatch": {
+    "status": 409,
+    "message": "안전신문고 계정 연결을 다시 확인해 주세요.",
+    "retryable": false,
+    "retry_condition": "계정 연결 뒤"
+  },
+  "policy_mismatch": {
+    "status": 409,
+    "message": "새 동의 내용을 확인하고 앱 증명을 다시 준비해 주세요.",
+    "retryable": false,
+    "retry_condition": "정책 확인·새 증명 뒤"
+  },
+  "client_upgrade_required": {
+    "status": 426,
+    "message": "앱을 최신 버전으로 업데이트한 뒤 신고내용 공유에 다시 동의해 주세요.",
+    "retryable": false,
+    "retry_condition": "앱 업데이트 뒤"
   }
 }

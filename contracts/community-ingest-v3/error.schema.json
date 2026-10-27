@@ -31,6 +31,12 @@
           "minimum": 1,
           "maximum": 86400
         },
+        "retry_mode": {
+          "enum": [
+            "reattest",
+            "same_request"
+          ]
+        },
         "reason_code": {
           "enum": [
             "device_integrity_failed",

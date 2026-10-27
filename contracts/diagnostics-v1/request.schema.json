@@ -4,7 +4,8 @@
   "title": "Community diagnostics v1 request",
   "oneOf": [
     { "$ref": "#/$defs/health" },
-    { "$ref": "#/$defs/work_log" }
+    { "$ref": "#/$defs/work_log" },
+    { "$ref": "#/$defs/stream_status" }
   ],
   "$defs": {
     "uuid": {
@@ -75,7 +76,7 @@
         "app_version": { "$ref": "#/$defs/app_version" },
         "stage": { "$ref": "#/$defs/stage" },
         "result_code": { "$ref": "#/$defs/result_code" },
-        "work_available_count": { "$ref": "#/$defs/safe_int" },
+        "work_available_count": { "oneOf": [{ "$ref": "#/$defs/safe_int" }, { "type": "null" }] },
         "last_work_at_client": { "oneOf": [{ "$ref": "#/$defs/utc_time" }, { "type": "null" }] },
         "next_work_at_client": { "oneOf": [{ "$ref": "#/$defs/utc_time" }, { "type": "null" }] },
         "app_standby_bucket": { "enum": ["active", "working_set", "frequent", "rare", "restricted", "unknown"] },
@@ -141,6 +142,19 @@
         { "properties": { "rows": { "minItems": 1 } } },
         { "properties": { "gaps": { "minItems": 1 } } }
       ]
+    },
+    "stream_status": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contract_version", "kind", "owner_user_id", "install_id", "stream_epoch"],
+      "properties": {
+        "contract_version": { "const": 1 },
+        "kind": { "const": "stream_status" },
+        "owner_user_id": { "$ref": "#/$defs/uuid" },
+        "install_id": { "$ref": "#/$defs/uuid" },
+        "stream_epoch": { "$ref": "#/$defs/uuid" },
+        "batch_id": { "$ref": "#/$defs/uuid" }
+      }
     }
   }
 }

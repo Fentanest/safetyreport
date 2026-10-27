@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-10-27 — 증명 재시도 모드·발급 범위 고정 (계획 §4·§7·§15)
+
+- server 정본 `7ab173f`와 ops `d5eeb70`을 byte sync했다. 두 소유자 경로를 지정한 `--check`로 사본/manifest 일치를 검증했다. 런타임용 Dart canonical 사본도 원본 바이트로 생성·검사하며 기존 canonicalJson은 변경하지 않았다.
+- debug 카나리아에서 reattest는 새 nonce/attempt/request/token으로, same_request는 같은 요청 본문 재전송으로 연결했다. 응답 유실은 먼저 같은 요청을 조회하고 설정/일시 오류는 재시도 가능 상태로 표시한다. 일반 handshake에는 pending 재개·계정 변경 폐기 경계를, 발급 upload_scope에는 불변 모델을 추가했다. 제품용 암호화 pending 저장소와 일반 v3 uploader 연결은 아직 별도 작업이다.
+- 공용 재시도 벡터 4개·응답 유실·pending 복원·계정 변경·기존 계약/표시 회귀를 포함한 Flutter 45개 통과. 네이티브 시험 13개 통과(작업 중인 writer 7개 포함). 이 패치로 새 Google 실기기 요청을 실행하지 않았으며 기존 K20 1차 결과를 재시험 결과로 바꾸지 않았다.
+
 ## 2026-10-27 — 고정 백그라운드 진입점·상태 점검 독립 예약 (계획 §7·§16)
 
 - 커뮤니티 업로드/자정/복구/원문 보류/철회 재시도·로그인 점검 예약을 네이티브 Worker로 연결했다. 현재 빌드의 `communityBackgroundMain`을 이름으로 실행하고 기존 task 이름은 호환 dispatcher가 처리한다. 패키지 업데이트 수신기가 상태 점검과 즉시 bootstrap을 등록한다.

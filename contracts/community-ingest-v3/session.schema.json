@@ -40,6 +40,55 @@
       "format": "date-time",
       "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,6})?Z$"
     },
+    "upload_scope": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "account_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "dataset_key": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "connection_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "consent_grant_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "consent_epoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "writer_epoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "policy_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "account_id",
+        "dataset_key",
+        "connection_id",
+        "consent_grant_id",
+        "consent_epoch",
+        "writer_epoch",
+        "policy_version"
+      ]
+    },
     "policy_version": {
       "anyOf": [
         {
@@ -73,6 +122,7 @@
     "issued_at",
     "expires_at",
     "renew_after",
+    "upload_scope",
     "policy_version",
     "policy_sha256"
   ]

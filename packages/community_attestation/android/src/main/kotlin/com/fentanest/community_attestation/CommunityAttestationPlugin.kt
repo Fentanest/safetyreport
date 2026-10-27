@@ -83,7 +83,7 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
                     "spikeStatus" -> {
                         val id = app.getSharedPreferences("attestation_spike", Context.MODE_PRIVATE).getString("work_id", null)
                         val info = id?.let { androidx.work.WorkManager.getInstance(app).getWorkInfoById(java.util.UUID.fromString(it)).get() }
-                        listOfNotNull(info?.let { mapOf("id" to it.id.toString(), "state" to it.state.name, "result_code" to it.outputData.getString("result_code"), "phase" to it.outputData.getString("phase"), "diagnostics_acked" to it.outputData.getBoolean("diagnostics_acked", false)) })
+                        listOfNotNull(info?.let { mapOf("id" to it.id.toString(), "state" to it.state.name, "result_code" to it.outputData.getString("result_code"), "phase" to it.outputData.getString("phase"), "diagnostics_acked" to it.outputData.getBoolean("diagnostics_acked", false), "retryable" to it.outputData.getBoolean("retryable", false)) })
                     }
                     "scheduleSpike" -> AttestationSpikeWorker.schedule(app,
                         call.argument<Number>("cloud_project_number")?.toLong()).toString()

@@ -1,5 +1,5 @@
 import { canonicalDigest, sha256V3 } from './canonical.ts';
-export const VERIFIER_VERSION = 'play-integrity-v3.2';
+export const VERIFIER_VERSION = 'play-integrity-v3.3';
 export class AttestationError extends Error {
   constructor(readonly code: 'attestation_failed' | 'attestation_unavailable' | 'attestation_configuration_error' | 'attestation_clock_skew', readonly reasonCode: string = code, readonly verdictSummary: Record<string, unknown> = {}) { super(code); }
 }
@@ -30,13 +30,23 @@ export class PlayIntegrityProvider implements AttestationProvider {
     const payload = decoded.tokenPayloadExternal;
     const req = payload.requestDetails, app = payload.appIntegrity, device = payload.deviceIntegrity;
     if (!object(req) || !object(app) || !object(device)) throw new AttestationError('attestation_unavailable','verdict_invalid');
-    summary={classificationVersion:VERIFIER_VERSION};
+    const bounded=(v:unknown,max=256)=>typeof v==='string'&&v.length<=max?v:null;
+    const account=object(payload.accountDetails)?payload.accountDetails:{};
+    summary={classificationVersion:VERIFIER_VERSION,provider:this.id,
+      appRecognitionVerdict:bounded(app.appRecognitionVerdict,80),
+      deviceRecognitionVerdict:Array.isArray(device.deviceRecognitionVerdict)?device.deviceRecognitionVerdict.filter(v=>['MEETS_BASIC_INTEGRITY','MEETS_DEVICE_INTEGRITY','MEETS_STRONG_INTEGRITY','MEETS_VIRTUAL_INTEGRITY'].includes(v as string)):[],
+      deviceVerdictPresent:Object.hasOwn(device,'deviceRecognitionVerdict'),
+      appLicensingVerdict:bounded(account.appLicensingVerdict,80),
+      requestPackageName:bounded(req.requestPackageName),requestPackageMatches:req.requestPackageName===e.packageName,
+      requestHashMatches:req.requestHash===e.requestHash,timestampMillis:bounded(req.timestampMillis,20),
+      packageName:bounded(app.packageName),versionCode:bounded(app.versionCode,24),
+      certificateSha256Digest:Array.isArray(app.certificateSha256Digest)?app.certificateSha256Digest.filter(v=>typeof v==='string'&&v.length<=128).slice(0,10):[]};
     if (req.requestPackageName !== e.packageName || req.requestHash !== e.requestHash ||
-        typeof req.timestampMillis !== 'string' || !/^\d+$/.test(req.timestampMillis)) return deny('request_binding_invalid');
+        typeof req.timestampMillis !== 'string' || !/^\d+$/.test(req.timestampMillis)) throw new AttestationError('attestation_unavailable','request_binding_invalid',summary);
     const timestamp = Number(req.timestampMillis);
     // Google/server clocks only. A large future skew is a server diagnostic, not a device failure.
-    if (!Number.isSafeInteger(timestamp) || e.now - timestamp > e.maxAgeMs) return deny('attestation_expired');
-    if (timestamp > e.now + (e.futureSkewMs ?? 60000)) throw new AttestationError('attestation_clock_skew');
+    if (!Number.isSafeInteger(timestamp) || e.now - timestamp > e.maxAgeMs) throw new AttestationError('attestation_unavailable','attestation_expired',summary);
+    if (timestamp > e.now + (e.futureSkewMs ?? 60000)) throw new AttestationError('attestation_clock_skew','clock_skew',summary);
     if (Object.hasOwn(device,'deviceRecognitionVerdict') && !Array.isArray(device.deviceRecognitionVerdict)) throw new AttestationError('attestation_unavailable','verdict_invalid',summary);
     const labels=Array.isArray(device.deviceRecognitionVerdict)?device.deviceRecognitionVerdict:[];
     // Device failure is primary; an unevaluated app can be a downstream consequence.
@@ -48,11 +58,11 @@ export class PlayIntegrityProvider implements AttestationProvider {
     }
     if (app.appRecognitionVerdict !== 'PLAY_RECOGNIZED') return deny('app_unrecognized');
     if (app.packageName !== e.packageName) return deny('package_mismatch');
-    if (typeof app.versionCode !== 'string' || !e.versionCodes.includes(app.versionCode)) return deny('build_not_allowed');
+    if (typeof app.versionCode !== 'string' || !e.versionCodes.includes(app.versionCode)) throw new AttestationError('attestation_configuration_error','build_not_allowed',summary);
     if (!Array.isArray(app.certificateSha256Digest) || app.certificateSha256Digest.length===0 || !app.certificateSha256Digest.every(v=>typeof v==='string'&&e.certificateDigests.includes(v))) return deny('certificate_mismatch');
     return { provider:this.id, subject:e.subject, keyId:e.keyId, build:app.versionCode,
       attestedAt:new Date(timestamp).toISOString(), requestHash:e.requestHash, trustLevel:'MEETS_DEVICE_INTEGRITY',
-      verifiedVerdict:{request_verified:true,app_recognized:true,device_integrity_verified:true}, verifierVersion:VERIFIER_VERSION };
+      verifiedVerdict:summary, verifierVersion:VERIFIER_VERSION };
   }
 }
 export function base64url(bytes: Uint8Array): string {
@@ -92,5 +102,5 @@ export function publicAttestationReason(error: AttestationError): string {
 
 export function attestationDiagnosticSummary(error: AttestationError): Record<string, unknown> {
  const source=error.verdictSummary;
- return Object.fromEntries(['classificationVersion','detailReasonCode','secondaryReasons','deviceVerdictPresent'].filter(k=>Object.hasOwn(source,k)).map(k=>[k,source[k]]));
+ return Object.fromEntries(['classificationVersion','detailReasonCode','secondaryReasons','deviceVerdictPresent','provider','appRecognitionVerdict','deviceRecognitionVerdict','appLicensingVerdict','requestPackageName','requestPackageMatches','requestHashMatches','timestampMillis','packageName','versionCode','certificateSha256Digest'].filter(k=>Object.hasOwn(source,k)).map(k=>[k,source[k]]));
 }

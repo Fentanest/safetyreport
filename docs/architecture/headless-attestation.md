@@ -29,3 +29,13 @@ Play Integrity 표준 API는 application context로 provider를 준비한 뒤 op
 작업 결과는 실행됨·미룸·대상 아님·준비 필요·모르는 task·bootstrap 실패로 기록한다. 시작/종료/중단의 최소 native 기록은 community.db와 독립된 `community_native_work` preferences에 보존한다. WorkManager 정상 종료나 상태 점검 성공은 신고 수신/캠페인 완료의 증거가 아니다.
 
 설정의 증명 불가 표시는 현재 커뮤니티 계정에 귀속된 `AttestationIssueStore`만 읽는다. HTTP error.reason_code의 공개 다섯 코드만 쓰며 상세 등급·2차 사유를 추정하거나 표시하지 않는다. 카나리아 결과는 이 저장 경로를 검증하지만 일반 v3 세션/업로드의 전체 연결은 별도 작업이다.
+
+## 재증명·동일 요청 재조회
+
+서버 계약 `7ab173f`의 `retry_mode`를 재시도 가능 여부와 별도로 해석한다. `reattest`이면 이전 nonce/token/request/attempt를 폐기하고, backoff 뒤 nonce부터 다시 요청한다. `same_request`이면 검증 중인 요청의 결과를 찾기 위해 request ID·attempt ID·Google token을 포함한 같은 JSON 바이트를 재전송한다. 응답 자체를 잃었을 때도 먼저 같은 요청으로 결과를 찾는다. 새 증명을 준비해도 신고 event/content identity를 새로 발급하는 이유가 되지 않는다.
+
+`AttestationHandshake`는 계정/로그인 세대/nonce scope/기기 키/Cloud 번호로 pending 범위를 나눈다. transport 호출 전에 pending을 보존하며 계정이 바뀐 응답은 채택하지 않는다. 실제 제품 연결에서는 pending 저장소가 토큰을 암호화하고 로그아웃/범위 상실 때 제거해야 한다. 현재는 이 경계와 재개 시험을 구현했으며 제품용 암호화 저장소·일반 uploader 연결은 아직 별도 작업이다. HTTP 응답 유실 예외는 pending을 유지하여 다음 호출에서 같은 요청을 복원한다.
+
+debug 카나리아는 별도 `LocalSpikeHarness.attest` 경로에서 실제 HTTP 재시도를 수행한다. 명시된 `reattest`만 새 증명을 시작하고, `same_request`와 응답 유실만 같은 세션 요청을 재전송한다. 각 분기는 최초 실행에 추가 재시도 최대 두 번, 대기 최대 30초로 제한한다. 더 긴 backoff나 소진은 실패/재시도 가능 상태로 반환하며 다음 명시적 카나리아 실행을 기다린다. 카나리아의 중단 시 토큰 영속 재개는 구현하지 않았다. 진단 attempt/run은 마지막 실제 증명 시도 ID에 맞춘다. 설정/일시 오류는 ‘앱 증명 대기’로 표시하고 기기 영구 거절과 구분한다.
+
+`IssuedUploadSession`은 발급된 upload_scope와 session/key ID를 읽기 전용으로 고정한다. 이후 상태 조회의 새 writer/consent epoch로 이 서명 범위를 덮어쓰지 않는다. 제품의 envelope 서명 호출부 연결은 별도이며 이 모델만으로 일반 v3 업로드 완료를 뜻하지 않는다. 패키지 내부 Dart import를 위해 sync 스크립트가 `runtime/canonical.dart`를 `lib/community/v3/canonical.dart`에도 바이트 복사하고 `--check`와 공용 벡터 시험에서 일치를 검증한다. 기존 v2 `canonicalJson()`은 변경하지 않는다.

@@ -98,9 +98,10 @@ Future<void> _runConfiguredSpike(
   const provider = AndroidAttestationProvider();
   final client = http.Client();
   final harness = LocalSpikeHarness(config, client);
-  final attemptId = input['attempt_id'] as String;
+  var attemptId = input['attempt_id'] as String;
   var phase = 'key', resultCode = 'attestation_unavailable';
   String? reasonCode;
+  var retryable = false;
   var accepted = false, diagnosticsAcked = false;
   Map<String, Object?> device = {};
   try {
@@ -116,36 +117,30 @@ Future<void> _runConfiguredSpike(
         true) {
       throw const SpikeHarnessFailure('signature_verification_failed');
     }
-    phase = 'nonce';
-    final challenge = await harness.nonce(key);
-    final hash = challenge['request_hash'];
-    if (hash is! String || !RegExp(r'^[A-Za-z0-9_-]{43}$').hasMatch(hash)) {
-      throw const SpikeHarnessFailure('invalid_request_hash');
-    }
-    phase = 'token';
-    final token = await provider.token(
+    await harness.attest(
+      provider: provider,
+      key: key,
       cloudProjectNumber: (input['cloud_project_number'] as num).toInt(),
-      requestHash: hash,
-    );
-    phase = 'session';
-    // This endpoint owns the ONE Google decode. Never also export/decode this token.
-    await harness.session(
-      attemptId: attemptId,
-      challenge: challenge,
-      token: token,
+      initialAttemptId: attemptId,
       device: device,
+      progress: (id, stage) {
+        attemptId = id;
+        phase = stage;
+      },
     );
     accepted = true;
     resultCode = 'session_accepted';
   } on SpikeHarnessFailure catch (e) {
     resultCode = e.code;
     reasonCode = e.reason;
+    retryable = e.retryable;
   } on PlatformException catch (e) {
     resultCode = RegExp(r'^[a-z0-9_-]{1,80}$').hasMatch(e.code)
         ? e.code
         : 'attestation_unavailable';
   } catch (_) {
     resultCode = 'session_request_failed';
+    retryable = true;
   }
   try {
     final previous = await AndroidAttestationProvider.channel
@@ -199,6 +194,7 @@ Future<void> _runConfiguredSpike(
         'result_code': reasonCode ?? resultCode,
         'error_code': resultCode,
         'session_accepted': accepted,
+        'retryable': retryable,
         'diagnostics_acked': diagnosticsAcked,
       }),
     },
@@ -206,13 +202,20 @@ Future<void> _runConfiguredSpike(
   try {
     await AttestationIssueStore.save(
       config['account_id'] as String,
-      accepted ? null : AttestationIssue(code: resultCode, reason: reasonCode),
+      accepted
+          ? null
+          : AttestationIssue(
+              code: resultCode,
+              reason: reasonCode,
+              retryable: retryable,
+            ),
     );
   } catch (_) {
     // The native run result and diagnostics ACK remain authoritative.
   }
   await _control.invokeMethod<void>('finish', {
     'ok': accepted,
+    'retryable': retryable,
     'phase': phase,
     'result_code': reasonCode ?? resultCode,
     'diagnostics_acked': diagnosticsAcked,
@@ -245,7 +248,7 @@ class _AttestationSpikeScreenState extends State<AttestationSpikeScreen> {
         _status = code == 'headless_token_obtained'
             ? '표준 요청 토큰 발급 완료 · 서버 판정 확인 전'
             : row['state'] == 'FAILED'
-            ? '증명 불가 기기/요청 실패 (${code ?? 'unknown'})\n단계: ${row['phase'] ?? 'bootstrap'}\n진단 ACK: ${row['diagnostics_acked'] == true ? '확인' : '대기'}'
+            ? '${row['retryable'] == true ? '앱 증명 대기 · 재시도 가능' : '증명 불가 기기/요청 실패'} (${code ?? 'unknown'})\n단계: ${row['phase'] ?? 'bootstrap'}\n진단 ACK: ${row['diagnostics_acked'] == true ? '확인' : '대기'}'
             : '작업: ${row['state']}\n결과: ${code ?? '대기'}';
       });
     } on PlatformException catch (error) {

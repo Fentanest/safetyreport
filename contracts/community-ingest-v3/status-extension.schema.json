@@ -81,13 +81,19 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 80
+        },
+        "consent_epoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
         }
       },
       "required": [
         "hidden_reason",
         "recovery_required",
         "recovery_epoch",
-        "eligibility_revision"
+        "eligibility_revision",
+        "consent_epoch"
       ]
     },
     "attestation": {

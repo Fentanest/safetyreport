@@ -13,9 +13,14 @@ String? publicAttestationReason(Object? value) =>
     value is String && publicAttestationReasons.contains(value) ? value : null;
 
 class AttestationIssue {
-  const AttestationIssue({required this.code, this.reason});
+  const AttestationIssue({
+    required this.code,
+    this.reason,
+    this.retryable = false,
+  });
   final String code;
   final String? reason;
+  final bool retryable;
   String get displayCode => reason ?? code;
   String get message => switch (reason) {
     'device_integrity_failed' => '기기가 필요한 무결성 기준을 충족하지 못했습니다.',
@@ -39,6 +44,7 @@ class AttestationIssueStore {
         jsonEncode({
           'code': issue.code,
           'reason': publicAttestationReason(issue.reason),
+          'retryable': issue.retryable,
           'at': DateTime.now().toUtc().toIso8601String(),
         }),
       );
@@ -61,6 +67,7 @@ class AttestationIssueStore {
       return AttestationIssue(
         code: code,
         reason: publicAttestationReason(value['reason']),
+        retryable: value['retryable'] == true,
       );
     } catch (_) {
       return null;

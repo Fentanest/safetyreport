@@ -2,7 +2,7 @@
   "contract_id": "community-ingest-v3.1",
   "canonical_id": "community-canonical-v3",
   "schema_id": "community-v3-20261027051335",
-  "verifier_id": "play-integrity-v3.2",
+  "verifier_id": "play-integrity-v3.3",
   "parser_compatibility_id": "community-v3-parser-1",
   "advertise_v3": false,
   "generation_storage": false,

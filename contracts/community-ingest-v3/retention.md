@@ -29,3 +29,11 @@ D5: 마지막 점수 가산·정정·초기화부터 180일 동안 변동이 없
 foreign_hold의 30일 처리는 raw 행 자체의 삭제가 아니다. 본문/신고번호/보충 내용만 지우고 원문 해시와 receipt 대조를 유지한다. 재전송은 서버 received_at을 갱신하며, 만료 작업이 새 전송을 조기 삭제하지 않도록 같은 raw 행을 잠근다. 정상 원문은 이 30일 정리의 대상이 아니다.
 
 request 보관 30일이 지난 재시도는 저장 ACK 복구를 보장하지 않는다. 앱은 receipt 및 현재 서버 목록으로 다시 대조하고 새 request_id를 사용한다. 완료 확인서 만료 후 앱의 오래된 완료 표시를 새 캠페인의 완료로 재사용하지 않는다. 만료 작업은 internal_community_v3_campaign_retention(500), 스케줄은 승인된 배포에서 heartbeat와 함께 명시 등록한다.
+
+## D11 구조화 증명 판정
+
+Google decode 판정 allowlist(appRecognitionVerdict, deviceRecognitionVerdict 라벨, appLicensingVerdict, 패키지/요청 해시 일치, timestampMillis, versionCode/인증서 digest, 제공자·판정 시각·attempt ID)는 서버 수신 후 **90일** 보관한다. 성공 세션 기록30일과 별도 `community_v3_attestation_verdicts`에 보존한다. 실패 attempt 기록도90일이며 동일 정리 작업이 만료 행을 삭제한다. 원본 토큰은 저장 금지, 앱 응답은 공개 reason_code5개만. 콘솔은 구조화 allowlist와 내부 사유 코드만 읽는다. 기록되지 않았거나 이전 정책으로 제거된 판정 원문을 추정해 채우지 않는다.
+
+작업 로그 전송 순번 기록(ops 소유 client_log_streams): 커뮤니티 UUID·설치 ID·순번·마지막 배치 요약값, 로그 내용 없음. 마지막 전송 후1년. work_log/배치 영수증의14 UTC 날짜와 구분한다.
+
+일일 업로드 quota는 UUID·KST 날짜·신규 식별자 건수·raw byte 합계만, 일일 행 생성 후30일 보관한다. 신고 식별자/본문은 없다. internal_community_v3_quota_retention으로 만료된 일일 행만 정리하며 현재 날짜 한도를 초기화하지 않는다.

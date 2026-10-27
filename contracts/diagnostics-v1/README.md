@@ -18,6 +18,8 @@ Edge는 JWT를 확인하고 `getUser`로 현재 커뮤니티 계정 UUID를 검�
 
 `kind=health`는 `report_id` UUID로 멱등이다. 계정/설치별 최근 상태와 24시간 이력에 저장한다. `observed_at_client`는 단말 시각이고 서버 수신 시각 `received_at`은 별도다. 상태에는 마지막 작업 실행·다음 예약, 대기 단계·코드, 남은 일감 수, 앱 대기 버킷·배터리 제한, 세션 전 attestation 시도 ID와 기기 제조사/모델/Android/SDK/패치 날짜를 허용한다. 기기 정보는 `client_reported_device`이며 검증된 Google verdict로 표시하지 않는다. 불가한 OS 값은 null/`unknown`으로 보내고 진단 전송은 계속한다. health 수신은 생존 확인일 뿐 v3 수신·coverage 진전이 아니다.
 
+`work_available_count`는 key 자체는 필수지만 값은 **0 이상의 정수 또는 null**이다. `null`은 커뮤니티 DB 열기 실패 등으로 **일감 수를 아직 모름**이며 0건이 아니다. `stage=bootstrap`, `result_code=bootstrap_failed` health는 이 값을 null로 보내도 커뮤니티 JWT만 있으면 받아야 한다. 콘솔·경보는 null을 정상 0건 분모로 세지 않는다.
+
 세션 요청 **전**의 실패는 `stage=attestation`, `result_code=request_failed`, 같은 `attempt_id`에 선택 `attestation_error_code`를 붙인다. 값은 `codes.json`의 allowlist만 가능하다. Play SDK가 정수 코드를 반환했다면 `attestation_error_code=provider_sdk_error`와 `provider_error_code`(-100000..100000)를 함께 보낸다. 오류 문자열·SDK 메시지는 전송하지 않는다. 서버가 세션을 거절한 이유는 서버 verdict/receipt를 `attempt_id`로 조인하고 클라이언트 health 주장으로 대체하지 않는다.
 
 `kind=work_log`는 `owner_user_id`, `install_id`, `stream_epoch`, `batch_id`, `expected_ack_seq`, `rows`, `gaps`를 가진다. 설치/스트림 epoch는 UUID다. writer는 `(owner UUID, install ID, stream epoch)`별 seq를 1부터 단조 증가시키고 run 시작 owner/login epoch를 바꾸지 않는다. 같은 owner 재로그인 뒤 과거 기록은 전송 가능하다. 한 스트림은 **단일 in-flight batch**만 허용한다. ACK 영속 기록 또는 복원 판정 전에는 다음 batch를 보내지 않는다.
@@ -46,6 +48,12 @@ batch 영수증은 `(JWT owner, install_id, stream_epoch, batch_id)` 키, 정규
 ## health ACK와 오류
 
 health 성공 응답은 같은 `report_id`, 서버 `received_at`을 준다. 앱은 서버 ACK까지 제한된 outbox에서 재시도한다. work_log도 HTTP 200 자체로 성공 처리하지 않고 일치하는 `batch_id`와 `ack_seq`를 영속 기록한다.
+
+### 보관 한도에 닿은 미확인 batch · 스트림 상태 조회
+
+`POST /functions/v1/community-diagnostics/stream-status`는 같은 JWT·계약 버전 헤더로 본인 `(owner_user_id, install_id, stream_epoch)`의 상태만 읽는다. 요청은 `{"contract_version":1,"kind":"stream_status","owner_user_id":"<uuid>","install_id":"<uuid>","stream_epoch":"<uuid>","batch_id":"<확인할 batch UUID, 선택>"}`. 응답은 `stream_exists`, 현재 `ack_seq`, 최근 14개 서버 수신 UTC 날짜의 batch 영수증 최대 32개(`batch_id`, 정규 payload `payload_sha256`, `ack_seq`, `received_at`), 선택 batch의 `requested_batch_receipt`, `has_more`, `server_time`이다. 영수증이 32개를 넘으면 `has_more=true`이지만 선택 batch 조회는 이 제한과 무관하다. 영수증이 만료돼도 1년 보관 스트림의 ACK cursor는 남는다. 이 경로는 DB 상태를 읽기만 하고 업로드·로그 ACK를 전진시키지 않는다. 응답은 `Cache-Control: no-store`다.
+
+단일 in-flight batch의 ACK 응답이 유실된 채 폰의 14날짜/20 MiB 한도에 닿으면 **pending payload를 버리기 전에** 이 경로를 조회한다. 서버 `ack_seq >=` 그 immutable batch의 최대 seq면 로컬 ACK를 영속 확정하고 payload를 지운다. 그보다 작으면 아직 서버가 확인하지 않은 범위 `ack_seq+1..batch_max_seq`를 `reason=retention` gap으로 바꿔 **새 batch ID**로 보고한다. 새 batch의 `expected_ack_seq`는 조회한 서버 ACK다. gap도 서버 ACK 전까지 영속 보관하며, 그 뒤에 살아 있는 로그 행을 연속으로 붙인다. 같은 ID 영수증의 digest가 로컬 canonical payload와 다르면 충돌이므로 자동 확정/전환을 멈춘다. `stream_exists=false`(1년 만료)면 옛 cursor를 추정하지 않고 `stream_conflict` health 진단 뒤 새 stream epoch·seq 1로 시작한다. 이 조회가 실패하면 pending batch를 확인 없이 성공/삭제로 처리하지 않는다.
 
 오류 응답은 [`error.schema.json`](error.schema.json)과 [`codes.json`](codes.json)의 오류 코드를 쓴다. `401`은 JWT 갱신 뒤 같은 ID 재시도, `413`은 batch 분할(1행도 크면 격리+gap), `429`는 `Retry-After`, `503`은 재시도. 영구 형식 오류는 `row_index` 또는 `gap_index`로 문제 항목을 알려 해당 항목만 격리하고 gap으로 보고한다. 잘못된 전체 envelope에는 항목 인덱스 없이 거절한다. `409`의 서버 ACK는 복구 정보이며 클라이언트 seq를 건너뛰라는 지시가 아니다. 개인정보/본문은 오류나 Edge 로그에 반사하지 않는다.
 

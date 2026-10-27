@@ -75,6 +75,38 @@
         "attestation_error_code": "provider_sdk_error",
         "provider_error_code": -8
       }
+    },
+    {
+      "name": "stream_status_with_pending_batch",
+      "canonical_sha256": "0408b5093241fedc4c41adaae62b8a0da7990ea7e7df46b19b8cc43735af75c1",
+      "request": {
+        "contract_version": 1,
+        "kind": "stream_status",
+        "owner_user_id": "11111111-1111-4111-8111-111111111111",
+        "install_id": "22222222-2222-4222-8222-222222222222",
+        "stream_epoch": "66666666-6666-4666-8666-666666666666",
+        "batch_id": "55555555-5555-4555-8555-555555555555"
+      }
+    },
+    {
+      "name": "bootstrap_failed_unknown_work",
+      "canonical_sha256": "4913221865311f74c4784967da8b3ed65f2c28fcc537344d0f2053e266398660",
+      "request": {
+        "contract_version": 1,
+        "kind": "health",
+        "owner_user_id": "11111111-1111-4111-8111-111111111111",
+        "install_id": "22222222-2222-4222-8222-222222222222",
+        "report_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "observed_at_client": "2026-10-27T05:03:00Z",
+        "app_version": "2.7.0",
+        "stage": "bootstrap",
+        "result_code": "bootstrap_failed",
+        "work_available_count": null,
+        "app_standby_bucket": "unknown",
+        "battery_restricted": null,
+        "attempt_id": null,
+        "client_reported_device": null
+      }
     }
   ],
   "invalid": [
@@ -84,6 +116,8 @@
     {"name": "unsafe_seq", "based_on": "work_log_with_gap", "set": {"expected_ack_seq": 9007199254740992}, "error": "schema"},
     {"name": "gap_too_long", "based_on": "work_log_with_gap", "set": {"gaps": [{"from_seq": 2, "to_seq": 100002, "reason": "retention"}]}, "error": "sequence"},
     {"name": "sdk_code_missing", "based_on": "health_provider_sdk_failure", "set": {"provider_error_code": null}, "error": "schema"},
-    {"name": "sdk_code_out_of_range", "based_on": "health_provider_sdk_failure", "set": {"provider_error_code": -100001}, "error": "schema"}
+    {"name": "sdk_code_out_of_range", "based_on": "health_provider_sdk_failure", "set": {"provider_error_code": -100001}, "error": "schema"},
+    {"name": "status_extra_scope", "based_on": "stream_status_with_pending_batch", "set": {"dataset_key": "private"}, "error": "schema"},
+    {"name": "work_count_negative", "based_on": "bootstrap_failed_unknown_work", "set": {"work_available_count": -1}, "error": "schema"}
   ]
 }

@@ -58,6 +58,14 @@ def main():
                 raise ValueError(f'{name}: not synchronized yet')
             continue
         verify(target)
+        if name == 'community-ingest-v3':
+            runtime = ROOT / 'lib/community/v3/canonical.dart'
+            expected = (target / 'runtime/canonical.dart').read_bytes()
+            if not args.check:
+                runtime.parent.mkdir(parents=True, exist_ok=True)
+                runtime.write_bytes(expected)
+            if not runtime.is_file() or runtime.read_bytes() != expected:
+                raise ValueError('Dart package runtime differs from canonical contract copy')
         print(f'{name}: byte manifest verified')
 
 
