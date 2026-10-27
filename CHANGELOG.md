@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-10-28 — S20 내부 테스트 참여 후 스토어 재확인
+
+- 사용자 internal 참여 뒤 S20 Play 상세를 다시 확인하고, 허용된 Play Store 강제종료·재실행을 한 차례 수행했다. 재실행 전후 모두2.6.2와 “베타 테스트 프로그램에서 계정을 삭제하는 중” 안내가 남아 단계별 캡처 후 중단했다.
+- 190 설치·자격증명 읽기·로그인·새 증명·실제 v3 업로드는 시작하지 않았다. 서버190 READY와 단말 Store 미노출을 구분해 팀 판정표에 기록했다.
+
 ## 2026-10-28 — internal 190 게시 및 S20 설치 확인 대기
 
 - 승인된 복구 CI40546497538에서 원본 서명 AAB2.7.0+190을 재사용해 internal 커밋했다. changesNotSentForReview=true, 별도 Play lifecycle API의 PUBLISHED/activeArtifacts190 및 generatedApks190의 실제 Play 서명을 확인했다. production 전후 동일, Console 검토 전송 없음.
