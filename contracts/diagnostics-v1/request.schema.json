@@ -1,0 +1,134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://safemap.worklazy.net/contracts/diagnostics-v1/request.schema.json",
+  "title": "Community diagnostics v1 request",
+  "oneOf": [
+    { "$ref": "#/$defs/health" },
+    { "$ref": "#/$defs/work_log" }
+  ],
+  "$defs": {
+    "uuid": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "utc_time": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?Z$"
+    },
+    "safe_int": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "positive_seq": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "app_version": {
+      "type": "string",
+      "maxLength": 32,
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(?:\\+[0-9]+)?$"
+    },
+    "stage": {
+      "enum": ["bootstrap", "schedule", "auth", "consent", "connection", "attestation", "manifest", "prepare_raw", "enqueue", "upload", "receipt", "parse", "publication", "reconcile", "challenge", "work_log", "health"]
+    },
+    "result_code": {
+      "enum": ["started", "checkpoint", "completed", "interrupted", "deferred", "not_eligible", "bootstrap_failed", "waiting_auth", "waiting_consent", "waiting_connection", "waiting_attestation", "waiting_schedule", "os_throttled", "raw_required", "raw_missing", "context_mismatch", "request_failed", "rate_limited", "service_unavailable", "invalid_payload", "ack_pending", "ack_conflict", "gap_reported", "stream_conflict", "source_unavailable", "inconclusive"]
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "attempted": { "$ref": "#/$defs/safe_int" },
+        "succeeded": { "$ref": "#/$defs/safe_int" },
+        "waiting": { "$ref": "#/$defs/safe_int" },
+        "failed": { "$ref": "#/$defs/safe_int" }
+      }
+    },
+    "device": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["manufacturer", "model", "android_version", "sdk", "security_patch_date"],
+      "properties": {
+        "manufacturer": { "type": ["string", "null"], "maxLength": 80 },
+        "model": { "type": ["string", "null"], "maxLength": 80 },
+        "android_version": { "type": ["string", "null"], "maxLength": 32, "pattern": "^[0-9A-Za-z._ -]{1,32}$" },
+        "sdk": { "type": ["integer", "null"], "minimum": 1, "maximum": 1000 },
+        "security_patch_date": { "type": ["string", "null"], "format": "date", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" }
+      }
+    },
+    "health": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contract_version", "kind", "owner_user_id", "install_id", "report_id", "observed_at_client", "app_version", "stage", "result_code", "work_available_count", "app_standby_bucket", "battery_restricted"],
+      "properties": {
+        "contract_version": { "const": 1 },
+        "kind": { "const": "health" },
+        "owner_user_id": { "$ref": "#/$defs/uuid" },
+        "install_id": { "$ref": "#/$defs/uuid" },
+        "report_id": { "$ref": "#/$defs/uuid" },
+        "observed_at_client": { "$ref": "#/$defs/utc_time" },
+        "app_version": { "$ref": "#/$defs/app_version" },
+        "stage": { "$ref": "#/$defs/stage" },
+        "result_code": { "$ref": "#/$defs/result_code" },
+        "work_available_count": { "$ref": "#/$defs/safe_int" },
+        "last_work_at_client": { "oneOf": [{ "$ref": "#/$defs/utc_time" }, { "type": "null" }] },
+        "next_work_at_client": { "oneOf": [{ "$ref": "#/$defs/utc_time" }, { "type": "null" }] },
+        "app_standby_bucket": { "enum": ["active", "working_set", "frequent", "rare", "restricted", "unknown"] },
+        "battery_restricted": { "type": ["boolean", "null"] },
+        "attempt_id": { "oneOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
+        "client_reported_device": { "oneOf": [{ "$ref": "#/$defs/device" }, { "type": "null" }] }
+      }
+    },
+    "row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["seq", "occurred_at_client", "run_id", "category", "stage", "result_code", "counts", "duration_ms", "app_version"],
+      "properties": {
+        "seq": { "$ref": "#/$defs/positive_seq" },
+        "occurred_at_client": { "$ref": "#/$defs/utc_time" },
+        "run_id": { "$ref": "#/$defs/uuid" },
+        "category": { "enum": ["sync", "rating", "upload", "campaign", "challenge", "attestation", "schedule", "bootstrap"] },
+        "stage": { "$ref": "#/$defs/stage" },
+        "result_code": { "$ref": "#/$defs/result_code" },
+        "counts": { "$ref": "#/$defs/counts" },
+        "duration_ms": { "$ref": "#/$defs/safe_int" },
+        "app_version": { "$ref": "#/$defs/app_version" }
+      }
+    },
+    "gap": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from_seq", "to_seq", "reason"],
+      "properties": {
+        "from_seq": { "$ref": "#/$defs/positive_seq" },
+        "to_seq": { "$ref": "#/$defs/positive_seq" },
+        "reason": { "enum": ["retention", "oversize", "schema_invalid"] }
+      }
+    },
+    "work_log": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contract_version", "kind", "owner_user_id", "install_id", "stream_epoch", "batch_id", "expected_ack_seq", "rows", "gaps"],
+      "properties": {
+        "contract_version": { "const": 1 },
+        "kind": { "const": "work_log" },
+        "owner_user_id": { "$ref": "#/$defs/uuid" },
+        "install_id": { "$ref": "#/$defs/uuid" },
+        "stream_epoch": { "$ref": "#/$defs/uuid" },
+        "batch_id": { "$ref": "#/$defs/uuid" },
+        "expected_ack_seq": { "$ref": "#/$defs/safe_int" },
+        "rows": { "type": "array", "maxItems": 32, "items": { "$ref": "#/$defs/row" } },
+        "gaps": { "type": "array", "maxItems": 32, "items": { "$ref": "#/$defs/gap" } }
+      },
+      "anyOf": [
+        { "properties": { "rows": { "minItems": 1 } } },
+        { "properties": { "gaps": { "minItems": 1 } } }
+      ]
+    }
+  }
+}

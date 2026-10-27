@@ -1,0 +1,65 @@
+{
+  "contract_version": 1,
+  "valid": [
+    {
+      "name": "health_before_attestation",
+      "canonical_sha256": "b76bd0b7fe9f964b4d0ea6fa19394f2ad81f025e3d386c5f68879492589dc7df",
+      "request": {
+        "kind": "health",
+        "contract_version": 1,
+        "owner_user_id": "11111111-1111-4111-8111-111111111111",
+        "install_id": "22222222-2222-4222-8222-222222222222",
+        "report_id": "33333333-3333-4333-8333-333333333333",
+        "observed_at_client": "2026-10-27T05:00:00Z",
+        "app_version": "2.7.0",
+        "stage": "attestation",
+        "result_code": "waiting_attestation",
+        "work_available_count": 2,
+        "last_work_at_client": null,
+        "next_work_at_client": "2026-10-27T05:15:00Z",
+        "app_standby_bucket": "restricted",
+        "battery_restricted": false,
+        "attempt_id": "44444444-4444-4444-8444-444444444444",
+        "client_reported_device": {
+          "model": "Test Device",
+          "manufacturer": "Example",
+          "android_version": "16",
+          "sdk": 36,
+          "security_patch_date": "2026-10-01"
+        }
+      }
+    },
+    {
+      "name": "work_log_with_gap",
+      "canonical_sha256": "8e80fe73de010558ea9c7e2d868771607f4f7ca9b058a91ce9cd26e203d0d5fb",
+      "request": {
+        "kind": "work_log",
+        "contract_version": 1,
+        "owner_user_id": "11111111-1111-4111-8111-111111111111",
+        "install_id": "22222222-2222-4222-8222-222222222222",
+        "stream_epoch": "66666666-6666-4666-8666-666666666666",
+        "batch_id": "55555555-5555-4555-8555-555555555555",
+        "expected_ack_seq": 0,
+        "gaps": [{"to_seq": 3, "from_seq": 2, "reason": "schema_invalid"}],
+        "rows": [{
+          "seq": 1,
+          "occurred_at_client": "2026-10-27T05:00:00Z",
+          "run_id": "77777777-7777-4777-8777-777777777777",
+          "category": "upload",
+          "stage": "upload",
+          "result_code": "completed",
+          "counts": {"succeeded": 1, "attempted": 1},
+          "duration_ms": 1200,
+          "app_version": "2.7.0"
+        }]
+      }
+    }
+  ],
+  "invalid": [
+    {"name": "extra_secret_field", "based_on": "work_log_with_gap", "set": {"access_token": "synthetic-canary"}, "error": "schema"},
+    {"name": "overlap", "based_on": "work_log_with_gap", "set": {"gaps": [{"from_seq": 1, "to_seq": 3, "reason": "retention"}]}, "error": "sequence"},
+    {"name": "gap_reverse", "based_on": "work_log_with_gap", "set": {"gaps": [{"from_seq": 3, "to_seq": 2, "reason": "retention"}]}, "error": "sequence"},
+    {"name": "unsafe_seq", "based_on": "work_log_with_gap", "set": {"expected_ack_seq": 9007199254740992}, "error": "schema"},
+    {"name": "gap_too_long", "based_on": "work_log_with_gap", "set": {"gaps": [{"from_seq": 2, "to_seq": 100002, "reason": "retention"}]}, "error": "sequence"}
+  ]
+}

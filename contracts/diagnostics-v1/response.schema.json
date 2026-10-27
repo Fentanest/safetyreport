@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://safemap.worklazy.net/contracts/diagnostics-v1/response.schema.json",
+  "title": "Community diagnostics v1 success response",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contract_version", "kind", "report_id", "received_at"],
+      "properties": {
+        "contract_version": { "const": 1 },
+        "kind": { "const": "health" },
+        "report_id": { "type": "string", "format": "uuid" },
+        "received_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contract_version", "kind", "batch_id", "ack_seq", "received_count", "lost_count", "server_time"],
+      "properties": {
+        "contract_version": { "const": 1 },
+        "kind": { "const": "work_log" },
+        "batch_id": { "type": "string", "format": "uuid" },
+        "ack_seq": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "received_count": { "type": "integer", "minimum": 0, "maximum": 32 },
+        "lost_count": { "type": "integer", "minimum": 0, "maximum": 3200000 },
+        "server_time": { "type": "string", "format": "date-time" }
+      }
+    }
+  ]
+}

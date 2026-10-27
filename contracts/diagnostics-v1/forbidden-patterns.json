@@ -1,0 +1,33 @@
+{
+  "contract_version": 1,
+  "forbidden_fields": [
+    "source_report_key",
+    "report_number",
+    "source_report_id",
+    "vehicle_number",
+    "plate_number",
+    "raw_json",
+    "raw_body",
+    "http_body",
+    "request_body",
+    "response_body",
+    "access_token",
+    "refresh_token",
+    "password",
+    "address",
+    "exception_message",
+    "stack_trace",
+    "free_text"
+  ],
+  "forbidden_value_patterns": {
+    "bearer_token": "\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\s+[A-Za-z0-9._~+/-]{8,}",
+    "jwt": "\\beyJ[A-Za-z0-9_-]{8,}\\.eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\b",
+    "supabase_secret": "\\bsb_secret_[A-Za-z0-9_-]{8,}\\b",
+    "phone_number": "\\b01[016789][- ]?[0-9]{3,4}[- ]?[0-9]{4}\\b",
+    "vehicle_plate": "\\b[0-9]{2,3}[가-힣][0-9]{4}\\b"
+  },
+  "scan_only_fields": [
+    "client_reported_device.manufacturer",
+    "client_reported_device.model"
+  ]
+}

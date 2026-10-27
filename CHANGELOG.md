@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-10-27 — 진단 계약 사본 (계획 §7·§16, 분담 C5)
+
+- ops 정본 `335bcf9`의 `diagnostics-v1`을 바이트 그대로 복사했다. `scripts/sync_community_contracts.py`가 ingest-v3와 diagnostics-v1의 소유자별 입력 경로·manifest를 확인한다. ingest-v3는 확정본 수신 전이라 아직 복사하지 않았다.
+- 업로드의 기존 `canonicalJson()`과 독립적인 diagnostics 정규 직렬화 및 사본 manifest 검사·공유 health/work_log 바이트 벡터·float 거절 시험 4개 통과. 실제 HTTP 전송·서버 수신 ACK는 아직 연결하지 않았다.
+
 ## 2026-10-27 — v3 준비: capture 범위·재업로드 실패 보존 (계획 §2·§7·§16)
 
 - 모든 capture 호출에 `UploadScope`를 명시한다. namespace 미설정은 발급 전에 거절하고 계정·동의·연결·데이터셋·세대·지원 계약을 쓰기 트랜잭션에서 재검사한다. 저장 원문 재전송의 namespace 누락과 v1 하향 발급을 막는다.
