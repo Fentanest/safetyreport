@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-10-28 — 계정 바인딩 오류 정본 보존 (C5)
+
+- auth에 이미 있는 official_account_mismatch/official_account_taken의 409·재시도 불가 매핑을 모바일 소유 community-client 정본에 복구하고 manifest를 갱신했다. v3 신규8개와 함께 유지한다.
+
 ## 2026-10-28 — 승인된 staging 내부 테스트 CI 입력 (D14)
 
 - 기존 수동 build-apk workflow에 staging-internal 선택을 추가했다. 기본 alpha·무-flavor는 유지하며 staging만 별도 entry/HTTPS/공개 Cloud 번호로 빌드해 internal에 올린다. production workflow·트랙 승격은 바꾸지 않았다.

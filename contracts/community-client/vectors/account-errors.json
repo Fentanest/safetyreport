@@ -430,6 +430,14 @@
   "recovery_required": {
    "http_status": 403,
    "retryable": false
+  },
+  "official_account_mismatch": {
+   "http_status": 409,
+   "retryable": false
+  },
+  "official_account_taken": {
+   "http_status": 409,
+   "retryable": false
   }
  }
 }
