@@ -24,6 +24,7 @@ import android.util.Log
  * Ref counting 은 Flutter 쪽에서 관리.
  */
 class SyncForegroundService : Service() {
+    override fun attachBaseContext(base: Context) { super.attachBaseContext(StorageContextHooks.wrap(base)) }
     companion object {
         const val TAG = "SyncFgs"
         const val ACTION_START = "com.fentanest.mysafetyreport.SYNC_FGS_START"

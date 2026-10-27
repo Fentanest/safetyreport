@@ -1,3 +1,4 @@
+import '../../services/app_storage_scope.dart';
 import '../upload/community_schedule.dart' as schedule;
 import '../consent_catchup.dart';
 import '../cloud_availability.dart';
@@ -82,9 +83,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
        _store = store,
        _secureStorage =
            secureStorage ??
-           const FlutterSecureStorage(
-             aOptions: AndroidOptions(resetOnError: false),
-           ),
+           const FlutterSecureStorage(aOptions: appSecureStorageOptions),
        _httpClient = httpClient,
        _accountClientOverride = accountClient,
        _configStatusOverride = configStatus,

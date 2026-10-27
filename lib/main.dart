@@ -2,6 +2,7 @@ import 'package:safetyreport/community/manifest_result.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'services/app_prefs_keys.dart';
 import 'services/native_work_scheduler.dart';
+import 'services/work_log.dart';
 import 'widgets/app_splash.dart';
 import 'screens/client_retirement_screen.dart';
 import 'widgets/client_notice_host.dart';
@@ -94,7 +95,19 @@ Future<void> notificationBackgroundMain() => runNotificationBackground();
 @pragma('vm:entry-point')
 Future<void> communityBackgroundMain() => runFixedCommunityBackground();
 
+WorkResult _bootstrapLogResult = WorkResult.completed;
 Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  _bootstrapLogResult = WorkResult.completed;
+  await WorkLog.track<void>(
+    WorkCategory.bootstrap,
+    WorkStage.bootstrap,
+    _mainWithoutWorkLog,
+    result: (_) => _bootstrapLogResult,
+  );
+}
+
+Future<void> _mainWithoutWorkLog() async {
   WidgetsFlutterBinding.ensureInitialized();
   // Kotlin → Dart 호출(알림 탭 이동·동기화 서비스 중지)은 화면과 무관하게 앱 루트에서 한 번 받는다(SQ-B05).
   // 이동 요청은 메인 화면이 붙을 때까지 보관하고, Kotlin 은 dartReady 를 받은 뒤 보류한 요청을 보낸다.
@@ -104,6 +117,7 @@ Future<void> main() async {
   // v11 은 v9 자료를 이관하지 못한다. 표시 확인과 읽기 검증을 다른 접근보다 먼저 한다.
   final storageReadiness = await SecureStorageMigration.checkReady();
   if (storageReadiness != SecureStorageReadiness.ready) {
+    _bootstrapLogResult = WorkResult.deferred;
     runApp(
       SecureStorageRecoveryApp(readiness: storageReadiness, onRecovered: main),
     );
@@ -122,8 +136,26 @@ Future<void> main() async {
   // 각 단계의 실패 처리는 예전과 같다(카카오 세션 복원 실패만 시작을 멈춘다).
   final communityAuth = CommunityAuthService.instance;
   final communityStoreFuture = CommunityStore.open().then<CommunityStore?>(
-    (store) => store,
-    onError: (Object _) => null,
+    (store) {
+      unawaited(
+        SharedPreferences.getInstance().then(
+          (p) => p.remove('community_bootstrap_failure'),
+        ),
+      );
+      return store;
+    },
+    onError: (Object _) {
+      _bootstrapLogResult = WorkResult.bootstrapFailed;
+      unawaited(
+        SharedPreferences.getInstance().then(
+          (p) => p.setString(
+            'community_bootstrap_failure',
+            'community_db_open_failed',
+          ),
+        ),
+      );
+      return null;
+    },
   );
   await Future.wait<void>([
     // Standalone 하루 1회 로그인 점검(BackgroundLoginCheck). 등록/해제는 ReportProvider 가 모드에 따라 한다.
@@ -216,6 +248,7 @@ Future<void> main() async {
     // 앱 시작: 사용자 조치 알림 판단(8절)과 진행 보고 start(4-1, 연결이 있고 중지·잠금이 아닐 때만 보낸다).
     unawaited(BackfillProgress.report(communityStore, start: true));
   }
+  unawaited(WorkLog.initialize());
   runApp(
     MultiProvider(
       providers: [
@@ -251,6 +284,7 @@ class _SafetyReportAppState extends State<SafetyReportApp>
   Timer? _credentialsExpiry;
   bool _gateWasOpen = false;
   bool _gateWasBrowsable = false;
+
   /// 첫 실행에서 고른 모드. 게이트도 같은 값을 읽는다([FirstRunMode], 2-5).
   AppMode? get _initialModeChoice => FirstRunMode.choice.value;
   set _initialModeChoice(AppMode? value) => FirstRunMode.choice.value = value;

@@ -1,3 +1,4 @@
+import 'work_log.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -53,6 +54,33 @@ class RatingService {
   }
 
   static Future<RatingBatchResult> submit({
+    required AppMode appMode,
+    required List<Report> selectedReports,
+    required int score,
+    String cause = '',
+    ApiService? api,
+    required bool isStandaloneDemo,
+  }) => WorkLog.track(
+    WorkCategory.rating,
+    WorkStage.upload,
+    () => _submitWithoutWorkLog(
+      appMode: appMode,
+      selectedReports: selectedReports,
+      score: score,
+      cause: cause,
+      api: api,
+      isStandaloneDemo: isStandaloneDemo,
+    ),
+    result: (r) =>
+        r.failureCount > 0 ? WorkResult.failed : WorkResult.completed,
+    counts: (r) => WorkCounts(
+      attempted: r.successCount + r.failureCount,
+      succeeded: r.successCount,
+      failed: r.failureCount,
+    ),
+  );
+
+  static Future<RatingBatchResult> _submitWithoutWorkLog({
     required AppMode appMode,
     required List<Report> selectedReports,
     required int score,

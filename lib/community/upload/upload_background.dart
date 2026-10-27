@@ -1,3 +1,4 @@
+import '../../services/app_storage_scope.dart';
 import '../cloud_availability.dart';
 import '../consent_history.dart';
 import '../soft_reset.dart';
@@ -206,9 +207,7 @@ Future<HeadlessGate> refreshGateHeadless(
   try {
     final raw =
         await (secureStorage ??
-                const FlutterSecureStorage(
-                  aOptions: AndroidOptions(resetOnError: false),
-                ))
+                const FlutterSecureStorage(aOptions: appSecureStorageOptions))
             .read(key: 'community_connection_v1');
     final decoded = raw == null || raw.isEmpty ? null : jsonDecode(raw);
     stored = decoded is Map ? decoded.cast<String, Object?>() : null;

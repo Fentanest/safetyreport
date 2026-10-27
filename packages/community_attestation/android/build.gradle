@@ -29,3 +29,11 @@ dependencies {
     testImplementation "androidx.work:work-testing:2.11.2"
     testImplementation "org.robolectric:robolectric:4.16.1"
 }
+
+// Byte-for-byte contract assets; native bootstrap can validate before Dart starts.
+def diagnosticsAssets = tasks.register("syncDiagnosticsAssets", Copy) {
+    from("../../../contracts/diagnostics-v1") { include "codes.json", "forbidden-patterns.json" }
+    into(layout.buildDirectory.dir("generated/diagnosticsAssets/diagnostics-v1"))
+}
+android.sourceSets.main.assets.srcDir(layout.buildDirectory.dir("generated/diagnosticsAssets").get().asFile)
+tasks.named("preBuild").configure { dependsOn(diagnosticsAssets) }

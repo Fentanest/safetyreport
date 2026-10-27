@@ -1,3 +1,4 @@
+import 'app_storage_scope.dart';
 import 'official_session.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -113,7 +114,7 @@ class StandaloneAuthService {
   // FlutterSecureStorage 키 (비밀번호 암호화 저장)
   static const _securePasswordKey = AppPrefsKeys.standalonePassword;
   static const _secureStorage = FlutterSecureStorage(
-    aOptions: AndroidOptions(resetOnError: false),
+    aOptions: appSecureStorageOptions,
   );
   static Timer? _keepAliveTimer;
   static const sessionStorageKey = 'official_session_v1';
@@ -184,6 +185,7 @@ class StandaloneAuthService {
     String password, {
     bool saveCredentials = true,
   }) async {
+    requireProductionSource();
     if (saveCredentials) invalidateOperations();
     final generation = _credentialGeneration;
     void checkCurrent() {

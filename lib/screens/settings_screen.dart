@@ -1,3 +1,4 @@
+import '../services/app_storage_scope.dart';
 import '../services/db_export_location.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -793,6 +794,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _restoreDb() async {
+    if (isStagingBuild) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('시험 환경에서는 합성 자료만 사용합니다.')));
+      }
+      return;
+    }
     if (_blockedByRebuild('DB 복원을')) return;
     final p = context.read<ReportProvider>();
     final isStandalone = p.appMode == AppMode.standalone;
@@ -859,7 +868,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
           if (!mounted) return;
           showSrSnack(
             context,
-            kind == 'server' ? 'PC 버전 DB 변환 복원이 완료되었습니다.' : '모바일 백업 복원이 완료되었습니다.',
+            kind == 'server'
+                ? 'PC 버전 DB 변환 복원이 완료되었습니다.'
+                : '모바일 백업 복원이 완료되었습니다.',
             kind: SrSnackKind.success,
           );
         }
@@ -1408,10 +1419,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     try {
                       gate = Provider.of<CommunityGate>(context, listen: false);
                     } catch (_) {}
-                    return Column(children: [
-                      CommunityAccountCard(gate: gate, accountClient: gate?.accountClient),
-                      const AttestationIssueNotice(),
-                    ]);
+                    return Column(
+                      children: [
+                        CommunityAccountCard(
+                          gate: gate,
+                          accountClient: gate?.accountClient,
+                        ),
+                        const AttestationIssueNotice(),
+                      ],
+                    );
                   },
                 ),
               ],

@@ -1,4 +1,6 @@
 import 'native_work_scheduler.dart';
+import 'work_log.dart';
+import '../community/diagnostics/diagnostics_delivery.dart';
 import 'bundled_sqlite.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
@@ -34,6 +36,7 @@ import 'standalone_auth_service.dart';
 void backgroundTaskDispatcher() {
   // Compatibility dispatcher for already persisted old Worker names.
   Workmanager().executeTask((task, inputData) async {
+    DartPluginRegistrant.ensureInitialized();
     final result = await dispatchFixedBackgroundTask(task);
     return result != 'unknown_task' && result != 'bootstrap_failed';
   });
@@ -55,8 +58,25 @@ Future<void> runFixedCommunityBackground() async {
   await channel.invokeMethod<void>('finish', {'outcome': outcome});
 }
 
-Future<String> dispatchFixedBackgroundTask(String task) async {
+Future<String> dispatchFixedBackgroundTask(String task) =>
+    task == diagnosticsTaskName
+    ? _dispatchFixedBackgroundTask(task)
+    : WorkLog.track(
+        WorkCategory.schedule,
+        WorkStage.schedule,
+        () => _dispatchFixedBackgroundTask(task),
+        result: (value) => value == 'executed'
+            ? WorkResult.completed
+            : value == 'not_eligible'
+            ? WorkResult.notEligible
+            : value == 'bootstrap_failed'
+            ? WorkResult.bootstrapFailed
+            : WorkResult.deferred,
+      );
+
+Future<String> _dispatchFixedBackgroundTask(String task) async {
   const known = {
+    diagnosticsTaskName,
     communityStatusTaskName,
     communityPeriodicTaskName,
     communityMidnightTaskName,
@@ -72,6 +92,18 @@ Future<String> dispatchFixedBackgroundTask(String task) async {
     await BundledSqlite.initialize();
     await AppVersion.load();
     if (!await SecureStorageMigration.isDone()) return 'bootstrap_required';
+    if (task == diagnosticsTaskName) {
+      final result = await DiagnosticsDelivery.runForApp();
+      if (result == 'deferred') {
+        await const NativeWorkScheduler().registerOneOffTask(
+          'community-diagnostics-retry-v1',
+          diagnosticsTaskName,
+          initialDelay: const Duration(minutes: 1),
+          existingWorkPolicy: ExistingWorkPolicy.update,
+        );
+      }
+      return result == 'waiting_auth' ? 'deferred' : result;
+    }
     if (task == communityStatusTaskName) return await runCommunityStatusTask();
     if (task == CommunityReset.retryTask) {
       final store = await CommunityStore.open();

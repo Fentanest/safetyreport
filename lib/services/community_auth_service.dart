@@ -1,7 +1,10 @@
+import 'app_storage_scope.dart';
 import '../community/cloud_availability.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
+import 'dart:io' show Platform;
+import 'package:flutter/services.dart';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show ValueNotifier, visibleForTesting;
@@ -159,12 +162,20 @@ class CommunityAuthService {
   };
 
   static const _defaultStorage = FlutterSecureStorage(
-    aOptions: AndroidOptions(resetOnError: false),
+    aOptions: appSecureStorageOptions,
   );
 
   static CommunityAuthService? _instance;
   static CommunityAuthService get instance =>
       _instance ??= CommunityAuthService();
+  static CommunityAuthService? get configuredProvider => _instance;
+  static void configureProvider(CommunityAuthService provider) {
+    if (_instance != null && !identical(_instance, provider)) {
+      throw StateError('auth_provider_already_initialized');
+    }
+    _instance = provider;
+  }
+
   @visibleForTesting
   static set instance(CommunityAuthService value) => _instance = value;
 
@@ -188,7 +199,7 @@ class CommunityAuthService {
     Duration timeout = const Duration(seconds: 15),
     CommunityRefreshLock? refreshLock,
   }) : config = config ?? CommunityAuthConfig.fromEnvironment,
-       _refreshLock = refreshLock ?? communityDbRefreshLock,
+       _refreshLock = refreshLock ?? defaultCommunityRefreshLock,
        _client = client,
        _storage = storage ?? _defaultStorage,
        _launcher = launcher ?? _launchExternal,
@@ -412,6 +423,36 @@ class CommunityAuthService {
       return CommunityLinkOutcome.failed;
     }
 
+    return _offerVerifiedTokens(tokens, existing);
+  }
+
+  /// Provider-neutral completion of a token exchange. Always verifies /user and
+  /// preserves the normal candidate-confirmation step; it never grants consent.
+  Future<CommunityLinkOutcome> offerAuthenticationTokens(
+    Map<String, dynamic> response,
+  ) async {
+    if (!config.isConfigured) return CommunityLinkOutcome.failed;
+    final existing = await _readSession();
+    _emit(CommunityAccountPhase.exchanging, account: existing?.info);
+    try {
+      return await _offerVerifiedTokens(
+        _Tokens.parse(jsonEncode(response), _now()),
+        existing,
+      );
+    } catch (_) {
+      await _emitBase(notice: '계정 정보를 확인하지 못했습니다. 다시 로그인해 주세요.');
+      return CommunityLinkOutcome.failed;
+    }
+  }
+
+  Future<CommunityLinkOutcome> _offerVerifiedTokens(
+    _Tokens tokens,
+    _StoredSession? existing,
+  ) async {
+    if (_hasForeignAccessIssuer(tokens.access)) {
+      await _emitBase(notice: '현재 서버에서 발급한 로그인 정보가 아닙니다.');
+      return CommunityLinkOutcome.failed;
+    }
     final _User user;
     try {
       final res = await _get(config.authUri('user'), bearer: tokens.access);
@@ -524,6 +565,22 @@ class CommunityAuthService {
 
   Future<String?> sessionUserId() async => (await _readSession())?.userId;
 
+  /// Immutable owner/login-generation snapshot for a work log run; never exposes credentials.
+  Future<({String owner, String loginEpoch})?> workLogIdentity() async {
+    final session = await _readSession();
+    if (session == null || session.userId.isEmpty) return null;
+    return (
+      owner: session.userId,
+      loginEpoch: sha256
+          .convert(
+            utf8.encode(
+              '${session.userId}|${session.connectedAt?.toUtc().toIso8601String() ?? 'legacy'}',
+            ),
+          )
+          .toString(),
+    );
+  }
+
   /// 이 세션을 만든(로그인 확정) 시각. 철회 요청 뒤 새로 로그인한 세션을 구별하는 데 쓴다(PC `connected_at` 과 같은 뜻). 없으면 null.
   Future<String?> sessionConnectedAt() async =>
       (await _readSession())?.connectedAt?.toUtc().toIso8601String();
@@ -596,7 +653,9 @@ class CommunityAuthService {
     }
     if (_hasForeignIssuer(s)) {
       // 잠금 획득 실패로 아직 폐기하지 못한 이전 토큰도 전송하지 않는다.
-      return const CommunityTokenResult(CommunityTokenStatus.temporarilyUnavailable);
+      return const CommunityTokenResult(
+        CommunityTokenStatus.temporarilyUnavailable,
+      );
     }
     if (_freshEnough(s, rejected)) {
       return CommunityTokenResult(CommunityTokenStatus.ok, s.accessToken);
@@ -801,8 +860,12 @@ class CommunityAuthService {
     if (!config.isConfigured || session == null || session.reauthRequired) {
       return false;
     }
+    return _hasForeignAccessIssuer(session.accessToken);
+  }
+
+  bool _hasForeignAccessIssuer(String accessToken) {
     try {
-      final parts = session.accessToken.split('.');
+      final parts = accessToken.split('.');
       if (parts.length != 3) return false;
       final claims = jsonDecode(
         utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))),
@@ -1165,4 +1228,35 @@ Future<CommunityTokenResult> communityDbRefreshLock(
   } finally {
     await store.releaseLease('auth_refresh', owner);
   }
+}
+
+/// Diagnostics can refresh a JWT even if community.db is unavailable. Android's
+/// native file lock coordinates engines without using the broken database.
+Future<CommunityTokenResult> defaultCommunityRefreshLock(
+  Future<CommunityTokenResult> Function() body,
+) async {
+  if (!Platform.isAndroid) return communityDbRefreshLock(body);
+  const channel = MethodChannel('com.fentanest.mysafetyreport/attestation');
+  final owner = newUuidV4();
+  final wait = Stopwatch()..start();
+  while (wait.elapsed < const Duration(seconds: 30)) {
+    final acquired =
+        await channel.invokeMethod<bool>('authLockAcquire', {
+          'lease_id': owner,
+        }) ==
+        true;
+    if (acquired) {
+      try {
+        return await body();
+      } finally {
+        await channel.invokeMethod<void>('authLockRelease', {
+          'lease_id': owner,
+        });
+      }
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+  }
+  return const CommunityTokenResult(
+    CommunityTokenStatus.temporarilyUnavailable,
+  );
 }

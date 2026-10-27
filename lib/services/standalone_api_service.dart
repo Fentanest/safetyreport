@@ -1,3 +1,4 @@
+import 'app_storage_scope.dart';
 import 'official_session.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -192,6 +193,7 @@ class StandaloneApiService {
   }
 
   static Future<http.Response?> _getPublicWithRetry(Uri uri) async {
+    requireProductionSource();
     Object? lastError;
     for (var attempt = 1; attempt <= mobileMaxRetryAttempts; attempt++) {
       try {
@@ -226,6 +228,7 @@ class StandaloneApiService {
     required Map<String, String> body,
     String? referer,
   }) async {
+    requireProductionSource();
     final client = _client();
     try {
       return await client
@@ -435,6 +438,7 @@ class StandaloneApiService {
   }
 
   static Future<http.Response> _getWithRetry(Uri uri) async {
+    requireProductionSource();
     var res = await _getOnce(uri);
     var attempt = 0;
     while (res.statusCode == 429) {
@@ -656,6 +660,7 @@ class StandaloneApiService {
   /// [envelope] 은 저장용 상세 원본(신고자 키 제거 전 전체) — [SyncEngine.captureAndSaveDetail] 이 같은 시점에 저장한다.
   static Future<({Map<String, dynamic> result, Map<String, dynamic> envelope})>
   fetchReportDetail(String cNo) async {
+    requireProductionSource();
     final injected = detailForTest;
     lastPortalReason = null;
     if (injected != null) return injected(cNo);

@@ -70,3 +70,6 @@ docs/images/readme/raw/
 
 # 로컬 테스트용 로그인 정보(ID·PW·PN) — 커밋 금지
 .env
+
+# Gradle configuration failure reports (before shared build-directory setup).
+/android/build/

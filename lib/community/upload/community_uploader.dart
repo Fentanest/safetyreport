@@ -1,3 +1,4 @@
+import '../../services/work_log.dart';
 import '../cloud_availability.dart';
 import '../client_notice.dart';
 import '../capture/raw_ingest.dart';
@@ -380,7 +381,24 @@ class CommunityUploader {
     final runId = newUuidV4(_random);
     UploadRunResult result;
     try {
-      result = await _runUpload(runId, trigger);
+      result = await WorkLog.track(
+        WorkCategory.upload,
+        WorkStage.upload,
+        () => _runUpload(runId, trigger),
+        result: (r) => r.result == 'failed'
+            ? WorkResult.failed
+            : ['sent', 'no_pending'].contains(r.result)
+            ? WorkResult.completed
+            : WorkResult.deferred,
+        counts: (r) => WorkCounts(
+          attempted: r.counts.values.fold(0, (a, b) => a + b),
+          succeeded:
+              (r.counts['accepted'] ?? 0) +
+              (r.counts['stored'] ?? 0) +
+              (r.counts['duplicate'] ?? 0),
+          failed: (r.counts['rejected'] ?? 0),
+        ),
+      );
     } catch (e) {
       result = UploadRunResult(
         runId: runId,
@@ -1139,10 +1157,7 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
           ? DateTime.fromMillisecondsSinceEpoch(wake * 1000, isUtc: true)
           : _now().add(
               Duration(
-                seconds: max(
-                  interp.hint ?? 0,
-                  uploadPauseDefaultRetrySeconds,
-                ),
+                seconds: max(interp.hint ?? 0, uploadPauseDefaultRetrySeconds),
               ),
             );
       await store.transaction((tx) async {

@@ -23,6 +23,7 @@ import '../widgets/sr_empty_state.dart';
 import '../widgets/sr_snack_bar.dart';
 import 'file_browser_screen.dart' show formatFileSize, mimeForPath;
 import 'raw_detail_view_screen.dart';
+import 'work_log_screen.dart';
 
 const _rawNotice =
     '신고 상세를 받을 때마다 자동으로 저장됩니다. 앱을 지우면 함께 지워지니, 남겨 둘 파일은 내보내기 하세요.';
@@ -835,6 +836,20 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
             ),
           ),
           _notice(_documentsNotice),
+          _card(
+            ListTile(
+              leading: const Icon(Icons.receipt_long_outlined),
+              title: const Text('작업 로그'),
+              subtitle: const Text('현재 계정 · 최근 14개 날짜'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: _busy
+                  ? null
+                  : () => Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const WorkLogScreen()),
+                    ),
+            ),
+          ),
           if (_inventory.errors.isNotEmpty)
             _notice('일부 파일을 읽지 못했습니다: ${_inventory.errors.join('\n')}'),
           Row(

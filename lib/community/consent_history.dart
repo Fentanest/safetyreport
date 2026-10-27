@@ -1,3 +1,4 @@
+import '../services/app_storage_scope.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -11,9 +12,7 @@ class ConsentHistory {
   ConsentHistory(this.store, {FlutterSecureStorage? storage})
     : storage =
           storage ??
-          const FlutterSecureStorage(
-            aOptions: AndroidOptions(resetOnError: false),
-          );
+          const FlutterSecureStorage(aOptions: appSecureStorageOptions);
   final CommunityStore store;
   final FlutterSecureStorage storage;
   static String key(String account) => 'community_consent_history_v1:$account';

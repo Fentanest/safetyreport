@@ -1,3 +1,4 @@
+import 'app_storage_scope.dart';
 import '../models/report_sort.dart';
 import 'report_sort_store.dart';
 import 'law_values.dart';
@@ -707,7 +708,8 @@ class LocalDbService {
               await txn.rawQuery('SELECT COUNT(*) FROM reports'),
             ) ??
             -1;
-        if (after != before.length || await _reportDigest(txn) != digestBefore) {
+        if (after != before.length ||
+            await _reportDigest(txn) != digestBefore) {
           throw StateError('앱 DB 17 변환 대조 실패 — 되돌렸습니다(DB 는 그대로).');
         }
         await txn.execute('PRAGMA user_version = 17');
@@ -754,12 +756,13 @@ class LocalDbService {
           "SELECT name FROM sqlite_master WHERE type='table' AND name='report_detail_raw'",
         ));
         if (tables.isEmpty) {
-          throw StateError('앱 DB 18 변환 실패 — report_detail_raw 표가 없습니다(DB 는 그대로).');
+          throw StateError(
+            '앱 DB 18 변환 실패 — report_detail_raw 표가 없습니다(DB 는 그대로).',
+          );
         }
         final columns = (await txn.rawQuery(
           'PRAGMA table_info("report_detail_raw")',
-        )).map((r) => r['name'] as String).toList()
-          ..sort();
+        )).map((r) => r['name'] as String).toList()..sort();
         const expected = [
           'ID',
           'fetched_at',
@@ -769,7 +772,9 @@ class LocalDbService {
           'source',
         ];
         if (columns.join(',') != expected.join(',')) {
-          throw StateError('앱 DB 18 변환 대조 실패 — report_detail_raw 열이 다릅니다(DB 는 그대로).');
+          throw StateError(
+            '앱 DB 18 변환 대조 실패 — report_detail_raw 열이 다릅니다(DB 는 그대로).',
+          );
         }
         await txn.execute('PRAGMA user_version = 18');
         info = {'from_version': version, 'backup': backup};
@@ -825,7 +830,9 @@ class LocalDbService {
         final version =
             Sqflite.firstIntValue(await txn.rawQuery('PRAGMA user_version')) ??
             0;
-        if (version < 1 || version >= inPlaceFrom) return; // 다른 연결이 먼저 끝냈거나 제자리 변환 대상
+        if (version < 1 || version >= inPlaceFrom) {
+          return; // 다른 연결이 먼저 끝냈거나 제자리 변환 대상
+        }
         final oldTables = [
           for (final r in await txn.rawQuery(
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
@@ -1221,9 +1228,17 @@ class LocalDbService {
     return d.query(
       'reports',
       columns: const [
-        'ID', '신고명', '차량번호', '발생시각', 'entry_value',
-        'ssnpc_cd', 'ssnpc_type', '사진_첫촬영', '사진_끝촬영',
-        '범칙금_과태료', '위반법규',
+        'ID',
+        '신고명',
+        '차량번호',
+        '발생시각',
+        'entry_value',
+        'ssnpc_cd',
+        'ssnpc_type',
+        '사진_첫촬영',
+        '사진_끝촬영',
+        '범칙금_과태료',
+        '위반법규',
       ],
       where: 'ID IN ($placeholders)',
       whereArgs: ids,
@@ -2013,7 +2028,8 @@ class LocalDbService {
                 existing['entry_value'] != entryValue) ||
             // 처음 채워지는 코드는 변경 아님(17 변환 직후 가짜 변경 방지) — 이전 값이 있을 때만
             (existing['ssnpc_cd'] != null && existing['ssnpc_cd'] != cd) ||
-            (existing['ssnpc_type'] != null && existing['ssnpc_type'] != type) ||
+            (existing['ssnpc_type'] != null &&
+                existing['ssnpc_type'] != type) ||
             rawChanged;
         syncedAt = changed
             ? now
@@ -2177,7 +2193,11 @@ class LocalDbService {
           ? report_category.categoryOf(cd, type, entryValue)
           : category;
       // 좌표는 파서 결과에서 계산한다 — 일반 저장과 같은 함수·같은 규칙(위 트랜잭션 안에서).
-      final geoPayload = officialGeoPayload(r.location, r.latitude, r.longitude);
+      final geoPayload = officialGeoPayload(
+        r.location,
+        r.latitude,
+        r.longitude,
+      );
       final siteRow = <String, Object?>{
         '처리상태': r.status,
         '차량번호': r.carNumber,
@@ -2227,18 +2247,10 @@ class LocalDbService {
           (existing['ssnpc_type'] != null && existing['ssnpc_type'] != type);
       // 좌표는 쓰되 변경 판정에는 넣지 않는다 — 일반 저장([upsertReport]의
       // [_syncedAtTrackedKeys], 서버 CHANGE_TRACKED)와 같은 규칙.
-      const geoKeys = {
-        '주소정규화',
-        '행정구역',
-        '위도',
-        '경도',
-        '지오코딩상태',
-      };
+      const geoKeys = {'주소정규화', '행정구역', '위도', '경도', '지오코딩상태'};
       final changed =
           classificationChanged ||
-          siteRow.keys
-              .where((k) => !geoKeys.contains(k))
-              .any(cellChanged) ||
+          siteRow.keys.where((k) => !geoKeys.contains(k)).any(cellChanged) ||
           rawChanged;
       changedResult = changed;
       await txn.update(
@@ -2401,7 +2413,10 @@ class LocalDbService {
           'code': row['code'],
           'raw': row['raw'],
           'display': registryDisplayAgency(row['code'], row['raw'] as String),
-          'stats_key': registryKeyedAgency(row['code'], row['raw'] as String).key,
+          'stats_key': registryKeyedAgency(
+            row['code'],
+            row['raw'] as String,
+          ).key,
         });
       }
       await batch.commit(noResult: true);
@@ -2460,186 +2475,194 @@ class LocalDbService {
     }
     if (isCancelled?.call() == true) throw const QueryCancelled();
     final connection = await db;
-    return connection.transaction((d) async {
-      if (isCancelled?.call() == true) throw const QueryCancelled();
-      var agencyExpression = "trim(IFNULL(처리기관,''))";
-      if (filter.agencyKey.isNotEmpty ||
-          filter.agency.isNotEmpty ||
-          filter.onlyPolice ||
-          filter.excludePolice) {
-        await _ensureAgencyLookup(connection, executor: d);
-        agencyExpression =
-            "(SELECT display FROM temp.sr_agencies a WHERE a.code = IFNULL(r.처리기관코드,'') AND a.raw = IFNULL(r.처리기관,''))";
-      }
-      List<String>? lawValues;
-      if (filter.law.isNotEmpty) {
-        // Resolve inside the count/page read transaction. No persistent index,
-        // no schema migration, and no filtering after LIMIT.
-        final distinct = await d.rawQuery(
-          'SELECT DISTINCT CAST(위반법규 AS BLOB) AS value FROM $effectiveReportsView',
-        );
-        lawValues = distinct
-            .map((r) => lawSqlRawValue(r['value']))
-            .where(
-              (value) => filter.lawExact
-                  ? matchesLawKeys(value, filter.law)
-                  : matchesLaws(value, filter.law),
-            )
-            .toList();
-      }
-      List<String>? managerValues;
-      if (filter.managerExact) {
-        final distinct = await d.rawQuery(
-          'SELECT DISTINCT CAST(담당자 AS BLOB) AS value FROM $effectiveReportsView',
-        );
-        managerValues = distinct
-            .map((r) => lawSqlRawValue(r['value']))
-            .where(
-              (value) =>
-                  ReportFilterSpec.matchesExactText(value, filter.manager),
-            )
-            .toList();
-      }
-      final displaySearch = ReportDisplaySearch(filter);
-      final q = ReportQuery(
-        displaySearch.rawFilter,
-        agencyExpression: agencyExpression,
-        lawValues: lawValues,
-        managerValues: managerValues,
-      );
-      if (displaySearch.isActive) {
-        await _ensureDisplaySearchLookup(
-          connection,
-          d,
-          displaySearch,
-          isCancelled: isCancelled,
-        );
-        q.clauses.add(
-          'EXISTS (SELECT 1 FROM temp.sr_display_search_match m WHERE m.id=r.ID)',
-        );
-      }
-      if (answerYear != null && answerYear != 'all') {
-        q.clauses.add('r.답변일 LIKE ?');
-        q.args.add('$answerYear%');
-      }
-      if (sort != ReportSort.defaults &&
-          sort.field != ReportSortField.duplicateCount) {
-        await _ensureReportSortLookup(connection, d);
-      }
-      if (scope == 'duplicates') {
-        return _getDuplicatePage(
-          connection,
-          d,
-          page,
-          pageSize,
-          excludeWithdraw,
-          q,
-          compact: compact,
-          sort: sort,
-          groupPage: groupPage,
-        );
-      }
-      if (metric != null) {
-        final condition = switch (metric) {
-          '전체' => '1=1',
-          // 대시보드 막대·타일과 같은 규칙(ReportPolicy, 서버 대시보드와 같음)
-          '보완 요청' => ReportPolicy.sqlStatusIs(
-            '처리상태',
-            ReportPolicy.supplementStatus,
-          ),
-          '처리 중' => ReportPolicy.sqlListStatusFilter(
-            '처리상태',
-            ReportPolicy.processingLabel,
-          ),
-          '수용' => ReportPolicy.sqlStatusIs('처리상태', '수용'),
-          '일부수용' => ReportPolicy.sqlStatusIs('처리상태', '일부수용'),
-          '불수용/기타' => ReportPolicy.sqlListStatusFilter('처리상태', '불수용'),
-          '취하' => ReportPolicy.sqlStatusIs(
-            '처리상태',
-            ReportPolicy.withdrawnStatus,
-          ),
-          'traffic:과태료' => ReportPolicy.sqlHasFine('범칙금_과태료'),
-          'traffic:경고/범칙금' => ReportPolicy.sqlHasWarning('범칙금_과태료'),
-          'traffic:불수용' => ReportPolicy.sqlListStatusFilter('처리상태', '불수용'),
-          'traffic:과태료 미확인' => ReportPolicy.sqlFineUnknown('범칙금_과태료', '처리상태'),
-          _ => throw ArgumentError('알 수 없는 요약 항목'),
-        };
-        q.clauses.add(condition);
-      }
-      q.clauses.add(_representativeWhere(useRepresentativeRecords));
-      if (scope == 'watchlist') {
-        q.clauses.add(_watchWhere(useRepresentativeRecords));
-      }
-      if (scope == 'missing') {
-        await _ensureMissingLookup(connection, executor: d);
-        q.clauses.add(
-          'EXISTS (SELECT 1 FROM temp.sr_missing_addresses m WHERE m.ID=r.ID${missingAddress == null ? "" : " AND m.address_key = ?"})',
-        );
-        if (missingAddress != null) q.args.add(missingAddress);
-      }
-      if (scope == 'recent') {
-        final today = DateTime.now();
-        String date(DateTime t) =>
-            '${t.year.toString().padLeft(4, '0')}-${t.month.toString().padLeft(2, '0')}-${t.day.toString().padLeft(2, '0')}';
-        q.clauses.add(
-          "${ReportPolicy.sqlListStatusFilter('처리상태', '완료')} AND 답변일>=? AND 답변일<=?",
-        );
-        q.args.addAll([
-          date(today.subtract(const Duration(days: 3))),
-          '${date(today)} 99',
-        ]);
-      }
-      if (scope == 'rating') {
-        q.clauses.add("trim(IFNULL(만족도조사여부,'')) NOT IN ('참여 완료','참여 불가')");
-        q.clauses.add(
-          ReportPolicy.sqlNotIn(ReportPolicy.sqlNorm('처리상태'), const [
-            '취하',
-            '답변 대기',
-            ...ReportPolicy.processingOrder,
-          ]),
-        );
-      }
-      if (category != 'all') {
-        q.clauses.add('category = ?');
-        q.args.add(category);
-      }
-      if (excludeWithdraw) q.clauses.add(ReportPolicy.sqlNotWithdrawn('처리상태'));
-      final count = await PerformanceTrace.sql(
-        'list.sql_count',
-        () => d.rawQuery(
-          'SELECT COUNT(*) AS n FROM $effectiveReportsView r WHERE ${q.where}',
-          q.args,
-        ),
-      );
-      final sortJoin = sort == ReportSort.defaults
-          ? ''
-          : 'LEFT JOIN temp.sr_report_sort sv ON sv.sort_id=r.ID';
-      final order = sort == ReportSort.defaults
-          ? (scope == 'recent'
-                ? 'CAST(synced_at AS INTEGER) DESC, 답변일 DESC, 신고번호 DESC, r.ID DESC'
-                : '신고번호 DESC, r.ID DESC')
-          : sort.orderBy('sv.${sort.field.column}');
-      final rows = await PerformanceTrace.sql(
-        'list.sql_page',
-        () => d.rawQuery(
-          'SELECT ${compact ? _listCardSelect : 'r.*'} FROM $effectiveReportsView r $sortJoin WHERE ${q.where} ORDER BY $order LIMIT ? OFFSET ?',
-          [...q.args, pageSize, page * pageSize],
-        ),
-      );
-      return (
-        reports: PerformanceTrace.sync(
-          'list.report_objects',
-          () =>
-              rows.map((r) => _rowToReport(r, detailLoaded: !compact)).toList(),
-        ),
-        total: count.first['n'] as int,
-      );
-    }, exclusive: false).catchError((Object error, StackTrace stack) {
-      // 뒤의 COUNT/정렬 조회가 실패해 TEMP 변경까지 rollback된 경우도
-      // 완료 표시를 버린다. 다음 요청은 부분/이전 ID 표를 재사용하지 않는다.
-      _displaySearchLookupKey = null;
-      Error.throwWithStackTrace(error, stack);
-    });
+    return connection
+        .transaction((d) async {
+          if (isCancelled?.call() == true) throw const QueryCancelled();
+          var agencyExpression = "trim(IFNULL(처리기관,''))";
+          if (filter.agencyKey.isNotEmpty ||
+              filter.agency.isNotEmpty ||
+              filter.onlyPolice ||
+              filter.excludePolice) {
+            await _ensureAgencyLookup(connection, executor: d);
+            agencyExpression =
+                "(SELECT display FROM temp.sr_agencies a WHERE a.code = IFNULL(r.처리기관코드,'') AND a.raw = IFNULL(r.처리기관,''))";
+          }
+          List<String>? lawValues;
+          if (filter.law.isNotEmpty) {
+            // Resolve inside the count/page read transaction. No persistent index,
+            // no schema migration, and no filtering after LIMIT.
+            final distinct = await d.rawQuery(
+              'SELECT DISTINCT CAST(위반법규 AS BLOB) AS value FROM $effectiveReportsView',
+            );
+            lawValues = distinct
+                .map((r) => lawSqlRawValue(r['value']))
+                .where(
+                  (value) => filter.lawExact
+                      ? matchesLawKeys(value, filter.law)
+                      : matchesLaws(value, filter.law),
+                )
+                .toList();
+          }
+          List<String>? managerValues;
+          if (filter.managerExact) {
+            final distinct = await d.rawQuery(
+              'SELECT DISTINCT CAST(담당자 AS BLOB) AS value FROM $effectiveReportsView',
+            );
+            managerValues = distinct
+                .map((r) => lawSqlRawValue(r['value']))
+                .where(
+                  (value) =>
+                      ReportFilterSpec.matchesExactText(value, filter.manager),
+                )
+                .toList();
+          }
+          final displaySearch = ReportDisplaySearch(filter);
+          final q = ReportQuery(
+            displaySearch.rawFilter,
+            agencyExpression: agencyExpression,
+            lawValues: lawValues,
+            managerValues: managerValues,
+          );
+          if (displaySearch.isActive) {
+            await _ensureDisplaySearchLookup(
+              connection,
+              d,
+              displaySearch,
+              isCancelled: isCancelled,
+            );
+            q.clauses.add(
+              'EXISTS (SELECT 1 FROM temp.sr_display_search_match m WHERE m.id=r.ID)',
+            );
+          }
+          if (answerYear != null && answerYear != 'all') {
+            q.clauses.add('r.답변일 LIKE ?');
+            q.args.add('$answerYear%');
+          }
+          if (sort != ReportSort.defaults &&
+              sort.field != ReportSortField.duplicateCount) {
+            await _ensureReportSortLookup(connection, d);
+          }
+          if (scope == 'duplicates') {
+            return _getDuplicatePage(
+              connection,
+              d,
+              page,
+              pageSize,
+              excludeWithdraw,
+              q,
+              compact: compact,
+              sort: sort,
+              groupPage: groupPage,
+            );
+          }
+          if (metric != null) {
+            final condition = switch (metric) {
+              '전체' => '1=1',
+              // 대시보드 막대·타일과 같은 규칙(ReportPolicy, 서버 대시보드와 같음)
+              '보완 요청' => ReportPolicy.sqlStatusIs(
+                '처리상태',
+                ReportPolicy.supplementStatus,
+              ),
+              '처리 중' => ReportPolicy.sqlListStatusFilter(
+                '처리상태',
+                ReportPolicy.processingLabel,
+              ),
+              '수용' => ReportPolicy.sqlStatusIs('처리상태', '수용'),
+              '일부수용' => ReportPolicy.sqlStatusIs('처리상태', '일부수용'),
+              '불수용/기타' => ReportPolicy.sqlListStatusFilter('처리상태', '불수용'),
+              '취하' => ReportPolicy.sqlStatusIs(
+                '처리상태',
+                ReportPolicy.withdrawnStatus,
+              ),
+              'traffic:과태료' => ReportPolicy.sqlHasFine('범칙금_과태료'),
+              'traffic:경고/범칙금' => ReportPolicy.sqlHasWarning('범칙금_과태료'),
+              'traffic:불수용' => ReportPolicy.sqlListStatusFilter('처리상태', '불수용'),
+              'traffic:과태료 미확인' => ReportPolicy.sqlFineUnknown(
+                '범칙금_과태료',
+                '처리상태',
+              ),
+              _ => throw ArgumentError('알 수 없는 요약 항목'),
+            };
+            q.clauses.add(condition);
+          }
+          q.clauses.add(_representativeWhere(useRepresentativeRecords));
+          if (scope == 'watchlist') {
+            q.clauses.add(_watchWhere(useRepresentativeRecords));
+          }
+          if (scope == 'missing') {
+            await _ensureMissingLookup(connection, executor: d);
+            q.clauses.add(
+              'EXISTS (SELECT 1 FROM temp.sr_missing_addresses m WHERE m.ID=r.ID${missingAddress == null ? "" : " AND m.address_key = ?"})',
+            );
+            if (missingAddress != null) q.args.add(missingAddress);
+          }
+          if (scope == 'recent') {
+            final today = DateTime.now();
+            String date(DateTime t) =>
+                '${t.year.toString().padLeft(4, '0')}-${t.month.toString().padLeft(2, '0')}-${t.day.toString().padLeft(2, '0')}';
+            q.clauses.add(
+              "${ReportPolicy.sqlListStatusFilter('처리상태', '완료')} AND 답변일>=? AND 답변일<=?",
+            );
+            q.args.addAll([
+              date(today.subtract(const Duration(days: 3))),
+              '${date(today)} 99',
+            ]);
+          }
+          if (scope == 'rating') {
+            q.clauses.add("trim(IFNULL(만족도조사여부,'')) NOT IN ('참여 완료','참여 불가')");
+            q.clauses.add(
+              ReportPolicy.sqlNotIn(ReportPolicy.sqlNorm('처리상태'), const [
+                '취하',
+                '답변 대기',
+                ...ReportPolicy.processingOrder,
+              ]),
+            );
+          }
+          if (category != 'all') {
+            q.clauses.add('category = ?');
+            q.args.add(category);
+          }
+          if (excludeWithdraw) {
+            q.clauses.add(ReportPolicy.sqlNotWithdrawn('처리상태'));
+          }
+          final count = await PerformanceTrace.sql(
+            'list.sql_count',
+            () => d.rawQuery(
+              'SELECT COUNT(*) AS n FROM $effectiveReportsView r WHERE ${q.where}',
+              q.args,
+            ),
+          );
+          final sortJoin = sort == ReportSort.defaults
+              ? ''
+              : 'LEFT JOIN temp.sr_report_sort sv ON sv.sort_id=r.ID';
+          final order = sort == ReportSort.defaults
+              ? (scope == 'recent'
+                    ? 'CAST(synced_at AS INTEGER) DESC, 답변일 DESC, 신고번호 DESC, r.ID DESC'
+                    : '신고번호 DESC, r.ID DESC')
+              : sort.orderBy('sv.${sort.field.column}');
+          final rows = await PerformanceTrace.sql(
+            'list.sql_page',
+            () => d.rawQuery(
+              'SELECT ${compact ? _listCardSelect : 'r.*'} FROM $effectiveReportsView r $sortJoin WHERE ${q.where} ORDER BY $order LIMIT ? OFFSET ?',
+              [...q.args, pageSize, page * pageSize],
+            ),
+          );
+          return (
+            reports: PerformanceTrace.sync(
+              'list.report_objects',
+              () => rows
+                  .map((r) => _rowToReport(r, detailLoaded: !compact))
+                  .toList(),
+            ),
+            total: count.first['n'] as int,
+          );
+        }, exclusive: false)
+        .catchError((Object error, StackTrace stack) {
+          // 뒤의 COUNT/정렬 조회가 실패해 TEMP 변경까지 rollback된 경우도
+          // 완료 표시를 버린다. 다음 요청은 부분/이전 ID 표를 재사용하지 않는다.
+          _displaySearchLookupKey = null;
+          Error.throwWithStackTrace(error, stack);
+        });
   });
 
   /// 목록 카드·선택 동작·별점 판정이 쓰는 열(SQ-P06). 긴 본문(신고내용·처리내용·보완 내용)과
@@ -3866,7 +3889,9 @@ class LocalDbService {
             'FROM temp.$pairs p JOIN temp.${best}_n w ON w.addr_key = p.addr_key AND p.n = w.mn '
             'JOIN temp.${best}_lat w2 ON w2.addr_key = p.addr_key AND p.plat = w2.mlat GROUP BY p.addr_key',
           );
-          await d.execute('CREATE UNIQUE INDEX temp.${best}_key ON $best(addr_key)');
+          await d.execute(
+            'CREATE UNIQUE INDEX temp.${best}_key ON $best(addr_key)',
+          );
           checkCancelled();
           await d.execute(
             "UPDATE temp.$table SET lat = (SELECT b.plat FROM temp.$best b WHERE b.addr_key = $table.addr_key), "
@@ -4016,182 +4041,173 @@ class LocalDbService {
     // writer is queued. Pages still yield to navigation on the Dart isolate.
     try {
       return await d.transaction((d) async {
-      // The transaction may have waited behind a native statistics snapshot.
-      if (isCancelled?.call() == true || closeRequested) {
-        throw const QueryCancelled();
-      }
-      final normalizedCategory = _normalizeMapCategory(category);
-      final (:scope, :args) = _mapScope(
-        normalizedCategory,
-        year,
-        excludeWithdraw,
-        useRepresentativeRecords,
-      );
-      // 신고별 effective 좌표 표(핀 기준 적용, 주소키는 Dart trim). coords 면 좌표는 원값 그대로다.
-      // revision·모집단·핀 기준이 같으면 다시 만들지 않는다(Sol 1차 M1·M6).
-      const eff = _mapEffectiveTable;
-      await _ensureStatsMapEffective(
-        d,
-        database,
-        normalizedCategory,
-        year,
-        excludeWithdraw,
-        useRepresentativeRecords,
-        basis,
-        isCancelled,
-      );
-      // Full population metadata is independent of the viewport. Retain this
-      // small result even if a later viewport read is abandoned.
-      final meta =
-          _mapMetaCache[metaKey] ??
-          await (() async {
-            final metaRows = await PerformanceTrace.sql(
-              'map.sql_meta',
-              () => d.rawQuery(
-                'SELECT COUNT(*) AS total, COUNT(lat) AS geo, '
-                "COUNT(CASE WHEN lat IS NULL AND addr_display != '' THEN 1 END) AS missing, "
-                // 2026-10-05 후속 A(서버 정의가 정본): effective 좌표가 있는 신고의 서로 다른
-                // (위도, 경도, 주소키) 수. 실수는 문자열로 바꾸지 않고 숫자 그대로 비교한다(Sol 1차 M3).
-                '(SELECT COUNT(*) FROM (SELECT DISTINCT lat, lng, addr_key FROM temp.$eff WHERE lat IS NOT NULL)) AS address_groups '
-                'FROM temp.$eff',
-              ),
-            );
-            final agencyRows = await d.rawQuery(
-              'SELECT DISTINCT 처리기관코드, 처리기관 FROM $effectiveReportsView r WHERE $scope',
-              args,
-            );
-            final agencyCount = agencyRows
-                .map(
-                  (r) => registryKeyedAgency(
-                    r['처리기관코드'],
-                    r['처리기관']?.toString() ?? '',
-                  ),
-                )
-                .where((a) => a.display.isNotEmpty)
-                .map((a) => a.key)
-                .toSet()
-                .length;
-            final years = await d.rawQuery(
-              'SELECT DISTINCT substr(답변일,1,4) AS y FROM $effectiveReportsView ORDER BY y DESC',
-            );
-            final meta = <String, dynamic>{
-              'available_years': years
-                  .map((r) => r['y'])
-                  .whereType<String>()
-                  .where((y) => y.isNotEmpty)
-                  .toList(),
-              'current_year': year ?? 'all',
-              'selected_category': normalizedCategory,
-              'dedupe_mode': useRepresentativeRecords ? 'canonical' : 'raw',
-              'pin_basis': basis,
-              'total_reports': metaRows.first['total'],
-              'geocoded_reports': metaRows.first['geo'],
-              'missing_reports': metaRows.first['missing'],
-              'address_groups': metaRows.first['address_groups'],
-              'agency_count': agencyCount,
-            };
-            if (await _readRevision(d) == revision) {
-              if (_mapMetaCache.length >= 4) _mapMetaCache.clear();
-              _mapMetaCache[metaKey] = meta;
-            }
-            return meta;
-          })();
-      if (isCancelled?.call() == true || closeRequested) {
-        throw const QueryCancelled();
-      }
-      // All coordinates remain unmodified. Cell centroids are presentation only.
-      final box = bounds ?? const [-90.0, -180.0, 90.0, 180.0];
-      if (box.length != 4 ||
-          box.any((n) => !n.isFinite) ||
-          box[0] >= box[2] ||
-          box[1] >= box[3]) {
-        throw ArgumentError('잘못된 지도 범위');
-      }
-      final latStep = (box[2] - box[0]) / 32;
-      final lngStep = (box[3] - box[1]) / 32;
-      final table = 'sr_map_${++_statsQuerySerial}';
-      final cells = <String, _MapCellAccumulator>{};
-      final timer = Stopwatch()..start();
-      try {
-        await d.execute(
-          'CREATE TEMP TABLE $table AS SELECT '
-          'CAST((e.lat-?)/? AS INTEGER) AS cy, CAST((e.lng-?)/? AS INTEGER) AS cx, '
-          'AVG(e.lat) AS lat, AVG(e.lng) AS lng, COUNT(*) AS _weight, '
-          'e.처리상태 AS 처리상태, e.범칙금_과태료 AS 범칙금_과태료, e.처리기관 AS 처리기관, e.처리기관코드 AS 처리기관코드, '
-          'e.category AS category, MIN(e.위반장소) AS address, hex(MIN(e.위반장소)) AS address_hex, '
-          'COUNT(DISTINCT e.위반장소) AS addresses, MIN(e.lat) AS min_lat, MAX(e.lat) AS max_lat, MIN(e.lng) AS min_lng, MAX(e.lng) AS max_lng, '
-          // 2026-10-05 후속 B: 칸 묶음 이름용 주소키별 건수·최소 표시문구(SQLite BINARY = 코드포인트 순서).
-          // Dart UTF-8 디코더는 맨 앞 BOM 을 지우므로 키·문구 비교는 hex(바이트 = 코드포인트 순서)로 한다.
-          "e.addr_key AS addr_key, hex(e.addr_key) AS addr_key_hex, "
-          "MIN(CASE WHEN e.addr_display != '' THEN e.addr_display END) AS addr_display, "
-          "hex(MIN(CASE WHEN e.addr_display != '' THEN e.addr_display END)) AS addr_display_hex "
-          'FROM temp.$eff e '
-          'WHERE e.lat IS NOT NULL AND e.lat >= ? AND e.lat < ? AND e.lng >= ? AND e.lng < ? '
-          'GROUP BY cy, cx, e.처리상태, e.범칙금_과태료, e.처리기관, e.처리기관코드, e.category, e.addr_key',
-          [
-            box[0],
-            latStep,
-            box[1],
-            lngStep,
-            box[0],
-            box[2],
-            box[1],
-            box[3],
-          ],
-        );
-        var last = 0;
-        while (true) {
-          if (isCancelled?.call() == true || closeRequested) {
-            throw const QueryCancelled();
-          }
-          final rows = await PerformanceTrace.sql(
-            'map.sql_page',
-            () => d.rawQuery(
-              'SELECT rowid AS cursor, * FROM $table WHERE rowid > ? ORDER BY rowid LIMIT 1000',
-              [last],
-            ),
-          );
-          if (rows.isEmpty) break;
-          PerformanceTrace.sync('map.cell_data', () {
-            for (final row in rows) {
-              cells
-                  .putIfAbsent(
-                    '${row['cy']}:${row['cx']}',
-                    _MapCellAccumulator.new,
-                  )
-                  .add(row);
-            }
-          });
-          last = rows.last['cursor'] as int;
-          await Future<void>.delayed(Duration.zero);
-        }
-        final points = cells.values.map((c) => c.toJson()).toList()
-          ..sort((a, b) => (b['total'] as int).compareTo(a['total'] as int));
-        final result = <String, dynamic>{
-          'points': points,
-          'meta': {
-            ...meta,
-            'rendered_cells': cells.length,
-            'point_mode': 'spatial_cells',
-            'viewport_reports': cells.values.fold<int>(
-              0,
-              (n, c) => n + c.total,
-            ),
-          },
-        };
+        // The transaction may have waited behind a native statistics snapshot.
         if (isCancelled?.call() == true || closeRequested) {
           throw const QueryCancelled();
         }
-        if (await _readRevision(d) == revision) {
-          if (_mapCache.length >= 8) _mapCache.clear();
-          _mapCache[cacheKey] = result;
+        final normalizedCategory = _normalizeMapCategory(category);
+        final (:scope, :args) = _mapScope(
+          normalizedCategory,
+          year,
+          excludeWithdraw,
+          useRepresentativeRecords,
+        );
+        // 신고별 effective 좌표 표(핀 기준 적용, 주소키는 Dart trim). coords 면 좌표는 원값 그대로다.
+        // revision·모집단·핀 기준이 같으면 다시 만들지 않는다(Sol 1차 M1·M6).
+        const eff = _mapEffectiveTable;
+        await _ensureStatsMapEffective(
+          d,
+          database,
+          normalizedCategory,
+          year,
+          excludeWithdraw,
+          useRepresentativeRecords,
+          basis,
+          isCancelled,
+        );
+        // Full population metadata is independent of the viewport. Retain this
+        // small result even if a later viewport read is abandoned.
+        final meta =
+            _mapMetaCache[metaKey] ??
+            await (() async {
+              final metaRows = await PerformanceTrace.sql(
+                'map.sql_meta',
+                () => d.rawQuery(
+                  'SELECT COUNT(*) AS total, COUNT(lat) AS geo, '
+                  "COUNT(CASE WHEN lat IS NULL AND addr_display != '' THEN 1 END) AS missing, "
+                  // 2026-10-05 후속 A(서버 정의가 정본): effective 좌표가 있는 신고의 서로 다른
+                  // (위도, 경도, 주소키) 수. 실수는 문자열로 바꾸지 않고 숫자 그대로 비교한다(Sol 1차 M3).
+                  '(SELECT COUNT(*) FROM (SELECT DISTINCT lat, lng, addr_key FROM temp.$eff WHERE lat IS NOT NULL)) AS address_groups '
+                  'FROM temp.$eff',
+                ),
+              );
+              final agencyRows = await d.rawQuery(
+                'SELECT DISTINCT 처리기관코드, 처리기관 FROM $effectiveReportsView r WHERE $scope',
+                args,
+              );
+              final agencyCount = agencyRows
+                  .map(
+                    (r) => registryKeyedAgency(
+                      r['처리기관코드'],
+                      r['처리기관']?.toString() ?? '',
+                    ),
+                  )
+                  .where((a) => a.display.isNotEmpty)
+                  .map((a) => a.key)
+                  .toSet()
+                  .length;
+              final years = await d.rawQuery(
+                'SELECT DISTINCT substr(답변일,1,4) AS y FROM $effectiveReportsView ORDER BY y DESC',
+              );
+              final meta = <String, dynamic>{
+                'available_years': years
+                    .map((r) => r['y'])
+                    .whereType<String>()
+                    .where((y) => y.isNotEmpty)
+                    .toList(),
+                'current_year': year ?? 'all',
+                'selected_category': normalizedCategory,
+                'dedupe_mode': useRepresentativeRecords ? 'canonical' : 'raw',
+                'pin_basis': basis,
+                'total_reports': metaRows.first['total'],
+                'geocoded_reports': metaRows.first['geo'],
+                'missing_reports': metaRows.first['missing'],
+                'address_groups': metaRows.first['address_groups'],
+                'agency_count': agencyCount,
+              };
+              if (await _readRevision(d) == revision) {
+                if (_mapMetaCache.length >= 4) _mapMetaCache.clear();
+                _mapMetaCache[metaKey] = meta;
+              }
+              return meta;
+            })();
+        if (isCancelled?.call() == true || closeRequested) {
+          throw const QueryCancelled();
         }
-        return result;
-      } finally {
-        await d.execute('DROP TABLE IF EXISTS temp.$table');
-        PerformanceTrace.record('map.total', timer, rows: cells.length);
-      }
-    }, exclusive: false);
+        // All coordinates remain unmodified. Cell centroids are presentation only.
+        final box = bounds ?? const [-90.0, -180.0, 90.0, 180.0];
+        if (box.length != 4 ||
+            box.any((n) => !n.isFinite) ||
+            box[0] >= box[2] ||
+            box[1] >= box[3]) {
+          throw ArgumentError('잘못된 지도 범위');
+        }
+        final latStep = (box[2] - box[0]) / 32;
+        final lngStep = (box[3] - box[1]) / 32;
+        final table = 'sr_map_${++_statsQuerySerial}';
+        final cells = <String, _MapCellAccumulator>{};
+        final timer = Stopwatch()..start();
+        try {
+          await d.execute(
+            'CREATE TEMP TABLE $table AS SELECT '
+            'CAST((e.lat-?)/? AS INTEGER) AS cy, CAST((e.lng-?)/? AS INTEGER) AS cx, '
+            'AVG(e.lat) AS lat, AVG(e.lng) AS lng, COUNT(*) AS _weight, '
+            'e.처리상태 AS 처리상태, e.범칙금_과태료 AS 범칙금_과태료, e.처리기관 AS 처리기관, e.처리기관코드 AS 처리기관코드, '
+            'e.category AS category, MIN(e.위반장소) AS address, hex(MIN(e.위반장소)) AS address_hex, '
+            'COUNT(DISTINCT e.위반장소) AS addresses, MIN(e.lat) AS min_lat, MAX(e.lat) AS max_lat, MIN(e.lng) AS min_lng, MAX(e.lng) AS max_lng, '
+            // 2026-10-05 후속 B: 칸 묶음 이름용 주소키별 건수·최소 표시문구(SQLite BINARY = 코드포인트 순서).
+            // Dart UTF-8 디코더는 맨 앞 BOM 을 지우므로 키·문구 비교는 hex(바이트 = 코드포인트 순서)로 한다.
+            "e.addr_key AS addr_key, hex(e.addr_key) AS addr_key_hex, "
+            "MIN(CASE WHEN e.addr_display != '' THEN e.addr_display END) AS addr_display, "
+            "hex(MIN(CASE WHEN e.addr_display != '' THEN e.addr_display END)) AS addr_display_hex "
+            'FROM temp.$eff e '
+            'WHERE e.lat IS NOT NULL AND e.lat >= ? AND e.lat < ? AND e.lng >= ? AND e.lng < ? '
+            'GROUP BY cy, cx, e.처리상태, e.범칙금_과태료, e.처리기관, e.처리기관코드, e.category, e.addr_key',
+            [box[0], latStep, box[1], lngStep, box[0], box[2], box[1], box[3]],
+          );
+          var last = 0;
+          while (true) {
+            if (isCancelled?.call() == true || closeRequested) {
+              throw const QueryCancelled();
+            }
+            final rows = await PerformanceTrace.sql(
+              'map.sql_page',
+              () => d.rawQuery(
+                'SELECT rowid AS cursor, * FROM $table WHERE rowid > ? ORDER BY rowid LIMIT 1000',
+                [last],
+              ),
+            );
+            if (rows.isEmpty) break;
+            PerformanceTrace.sync('map.cell_data', () {
+              for (final row in rows) {
+                cells
+                    .putIfAbsent(
+                      '${row['cy']}:${row['cx']}',
+                      _MapCellAccumulator.new,
+                    )
+                    .add(row);
+              }
+            });
+            last = rows.last['cursor'] as int;
+            await Future<void>.delayed(Duration.zero);
+          }
+          final points = cells.values.map((c) => c.toJson()).toList()
+            ..sort((a, b) => (b['total'] as int).compareTo(a['total'] as int));
+          final result = <String, dynamic>{
+            'points': points,
+            'meta': {
+              ...meta,
+              'rendered_cells': cells.length,
+              'point_mode': 'spatial_cells',
+              'viewport_reports': cells.values.fold<int>(
+                0,
+                (n, c) => n + c.total,
+              ),
+            },
+          };
+          if (isCancelled?.call() == true || closeRequested) {
+            throw const QueryCancelled();
+          }
+          if (await _readRevision(d) == revision) {
+            if (_mapCache.length >= 8) _mapCache.clear();
+            _mapCache[cacheKey] = result;
+          }
+          return result;
+        } finally {
+          await d.execute('DROP TABLE IF EXISTS temp.$table');
+          PerformanceTrace.record('map.total', timer, rows: cells.length);
+        }
+      }, exclusive: false);
     } catch (_) {
       // 되돌려진 트랜잭션은 temp 표 내용도 되돌린다. 다음 조회가 다시 만들게 한다.
       _mapEffectiveKeys.remove(_mapEffectiveTable);
@@ -5115,7 +5131,9 @@ class LocalDbService {
     if (!tableNames.contains('mysafety_report')) {
       throw Exception('유효하지 않은 서버 DB 형식입니다: mysafety_report 표가 없습니다.');
     }
-    final columns = await serverDb.rawQuery('PRAGMA table_info(mysafety_report)');
+    final columns = await serverDb.rawQuery(
+      'PRAGMA table_info(mysafety_report)',
+    );
     final columnNames = columns
         .map((c) => c['name']?.toString() ?? '')
         .where((name) => name.isNotEmpty)
@@ -5135,7 +5153,8 @@ class LocalDbService {
     Database serverDb,
     Set<String> tables,
   ) async {
-    final listOnly = Sqflite.firstIntValue(
+    final listOnly =
+        Sqflite.firstIntValue(
           await serverDb.rawQuery(
             'SELECT count(*) FROM mysafety_report WHERE category IS NULL',
           ),
@@ -5147,7 +5166,8 @@ class LocalDbService {
         '서버 크롤링이 끝난 뒤 DB를 다시 내려받아 주세요.',
       );
     }
-    const source = 'SELECT ID, category FROM mysafety_report WHERE category IS NOT NULL';
+    const source =
+        'SELECT ID, category FROM mysafety_report WHERE category IS NOT NULL';
     final invalid = await serverDb.rawQuery(
       "SELECT 1 FROM ($source) WHERE ID IS NULL OR typeof(ID)!='text' OR trim(ID)='' OR trim(ID)!=ID LIMIT 1",
     );
@@ -5481,6 +5501,7 @@ class LocalDbService {
   }
 
   static Future<int> importFromServerDb(String serverDbPath) async {
+    requireProductionSource();
     _refuseDuringBackgroundWork('서버 DB 가져오기를');
     try {
       return await _withFileExclusive(

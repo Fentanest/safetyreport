@@ -18,6 +18,11 @@ if (keystorePropertiesFile.exists()) {
 // 빌드 스크립트가 산출물 이름·메타에 debug 서명을 표시한다(배포용 성공으로 취급하지 않는다).
 val allowDebugSignedRelease = System.getenv("ALLOW_DEBUG_SIGNED_RELEASE") == "1"
 
+val stagingRequested = System.getenv("SR_STAGING_BUILD") == "1" || gradle.startParameter.taskNames.any { it.contains("Staging", ignoreCase = true) }
+if ((project.findProperty("target")?.toString() ?: "").replace('\\','/').endsWith("lib/staging_main.dart")) {
+    require(stagingRequested) { "staging entry must use the isolated staging flavor" }
+}
+
 @Suppress("DEPRECATION_ERROR")
 android {
     namespace = "com.fentanest.mysafetyreport"
@@ -27,6 +32,24 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    // Preserve all unflavored production tasks/output paths. The staging variant
+    // exists only when explicitly requested; it cannot become the default release.
+    if (System.getenv("SR_STAGING_BUILD") == "1" ||
+        gradle.startParameter.taskNames.any { it.contains("Staging", ignoreCase = true) }) {
+        val packagesArtifact = gradle.startParameter.taskNames.any {
+            it.contains("assemble", ignoreCase = true) || it.contains("bundle", ignoreCase = true)
+        }
+        if (packagesArtifact) {
+            require(gradle.startParameter.taskNames.any { it.contains("Staging") }) { "staging requires an explicit --flavor staging" }
+            require((project.findProperty("target")?.toString() ?: "").replace('\\', '/').endsWith("lib/staging_main.dart")) { "staging requires lib/staging_main.dart" }
+            if (gradle.startParameter.taskNames.any { it.contains("Release") }) {
+                require(System.getenv("SR_TEST_APPLICATION_ID").isNullOrBlank()) { "staging release must retain the Play package name" }
+            }
+        }
+        flavorDimensions += "environment"
+        productFlavors { create("staging") { dimension = "environment" } }
     }
 
     defaultConfig {
@@ -77,7 +100,8 @@ kotlin {
 // 서명키도 명시 허용도 없으면 release 패키징을 멈춘다(unsigned·debug 서명 산출물이 배포 경로로 새지 않게).
 if (!keystorePropertiesFile.exists() && !allowDebugSignedRelease) {
     tasks.configureEach {
-        if (name == "packageRelease" || name == "signReleaseBundle") {
+        if ((name.startsWith("package") && name.endsWith("Release")) ||
+            (name.startsWith("sign") && name.endsWith("ReleaseBundle"))) {
             doFirst {
                 throw GradleException(
                     "release 서명키(android/key.properties)가 없습니다. 배포용은 build_android_release.sh 로 서명키를 배치하고, " +

@@ -12,11 +12,15 @@ import java.util.concurrent.Executors
 /** GeneratedPluginRegistrant attaches this to every engine, with no ActivityAware dependency. */
 class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     private lateinit var app: Context
+    private val engineId=java.util.UUID.randomUUID().toString()
     private var channel: MethodChannel? = null
     private val main = Handler(Looper.getMainLooper())
     companion object {
         const val CHANNEL = "com.fentanest.mysafetyreport/attestation"
         private val io = Executors.newSingleThreadExecutor()
+        private val logIo = Executors.newSingleThreadExecutor()
+        private val lockIo = Executors.newSingleThreadExecutor()
+        private val logMethods = setOf("workLogBegin","workLogFinish","workLogDates","workLogRead","workLogExport","workLogNextBatch","workLogAck","workLogProbe","workLogResolveProbe","workLogMetadata","workLogClaim","workLogRelease","workLogOwns","workLogRequestProbe","workLogReject")
         fun errorCode(error: Throwable): String {
             val cause = generateSequence(error) { it.cause }.last()
             return when (cause) {
@@ -33,15 +37,34 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
     }
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         channel?.setMethodCallHandler(null); channel = null
+        logIo.execute { runCatching { NativeWorkLogStore.detached(engineId) } }
     }
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
-        if (call.method !in setOf("key", "sign", "token", "nextSequence", "deviceInfo", "scheduleSpike", "verify", "spikeStatus", "persistSpikeToken", "loadSpikeState", "saveSpikeState", "scheduleWork", "cancelWork")) {
+        if (call.method !in setOf("key", "sign", "token", "nextSequence", "deviceInfo", "scheduleSpike", "verify", "spikeStatus", "persistSpikeToken", "loadSpikeState", "saveSpikeState", "scheduleWork", "cancelWork", "workStatus", "authLockAcquire", "authLockRelease") && call.method !in logMethods) {
             result.notImplemented(); return
         }
-        io.execute {
+        (if(call.method.startsWith("authLock"))lockIo else if(call.method in logMethods) logIo else io).execute {
             try {
                 val runtime = AttestationRuntime.get(app)
                 val value: Any? = when (call.method) {
+                    "authLockAcquire" -> NativeOperationLocks.acquire(app,call.argument<String>("lease_id") ?: "")
+                    "authLockRelease" -> {NativeOperationLocks.release(app,call.argument<String>("lease_id") ?: "");true}
+                    "workLogBegin" -> NativeWorkLogStore.get(app).begin(call.argument<String>("owner_user_id"), call.argument<String>("login_epoch") ?: "unbound", call.argument<String>("run_id") ?: "", call.argument<String>("category") ?: "", call.argument<String>("stage") ?: "", app.packageManager.getPackageInfo(app.packageName,0).versionName ?: error("version_unavailable"),engineId)
+                    "workLogFinish" -> { NativeWorkLogStore.get(app).finish(call.argument<String>("run_id") ?: "",call.argument<String>("result_code") ?: "",org.json.JSONObject(call.argument<Map<String,Any?>>("counts") ?: emptyMap<String,Any?>()));true }
+                    "workLogDates" -> NativeWorkLogStore.get(app).dates(call.argument<String>("owner_user_id") ?: "")
+                    "workLogRead" -> NativeWorkLogStore.get(app).read(call.argument<String>("owner_user_id") ?: "",call.argument<String>("date") ?: "",call.argument<String>("category"),call.argument<Number>("offset")?.toInt() ?: 0)
+                    "workLogExport" -> NativeWorkLogStore.get(app).export(call.argument<String>("owner_user_id") ?: "",call.argument<String>("date") ?: "",call.argument<String>("category"),java.io.File(app.cacheDir,"work_log_exports"))
+                    "workLogNextBatch" -> NativeWorkLogStore.get(app).nextBatch(call.argument<String>("owner_user_id") ?: "")
+                    "workLogAck" -> { NativeWorkLogStore.get(app).acknowledge(call.argument<String>("owner_user_id") ?: "",org.json.JSONObject(call.argument<String>("ack") ?: ""));true }
+                    "workLogMetadata" -> NativeWorkLogStore.get(app).metadata(call.argument<String>("owner_user_id") ?: "")
+                    "workLogClaim" -> NativeWorkLogStore.get(app).claimTransfer(call.argument<String>("owner_user_id") ?: "",call.argument<String>("lease_id") ?: "")
+                    "workLogRelease" -> { NativeWorkLogStore.get(app).releaseTransfer(call.argument<String>("owner_user_id") ?: "",call.argument<String>("lease_id") ?: "");true }
+                    "workLogOwns" -> NativeWorkLogStore.get(app).ownsTransfer(call.argument<String>("owner_user_id") ?: "",call.argument<String>("lease_id") ?: "")
+                    "workLogRequestProbe" -> {NativeWorkLogStore.get(app).requestProbe(call.argument<String>("owner_user_id") ?: "");true}
+                    "workLogReject" -> {NativeWorkLogStore.get(app).rejectPending(call.argument<String>("owner_user_id") ?: "",call.argument<String>("code") ?: "",call.argument<Number>("row_index")?.toInt());true}
+                    "workLogProbe" -> NativeWorkLogStore.get(app).pendingProbe(call.argument<String>("owner_user_id") ?: "")
+                    "workLogResolveProbe" -> NativeWorkLogStore.get(app).resolveProbe(call.argument<String>("owner_user_id") ?: "",call.argument<String>("stream_epoch") ?: "",call.argument<Number>("ack_seq")?.toLong(),call.argument<Boolean>("stream_exists") == true)
+                    "workStatus" -> CommunityBackgroundWorker.status(app)
                     "scheduleWork" -> CommunityBackgroundWorker.schedule(app,
                         call.argument<String>("unique") ?: "", call.argument<String>("task") ?: "",
                         call.argument<Number>("frequency_ms")?.toLong(), call.argument<Number>("delay_ms")?.toLong() ?: 0,
@@ -89,10 +112,10 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
                         call.argument<Number>("cloud_project_number")?.toLong()).toString()
                     else -> null
                 }
-                main.post { result.success(value) }
+                main.post { if(channel!=null) result.success(value) }
             } catch (e: Exception) {
                 // Never forward exception text, token, request bytes or key material.
-                main.post { result.error(errorCode(e), "앱 증명을 준비하지 못했습니다.", null) }
+                main.post { if(channel!=null) result.error(if(call.method in logMethods) "work_log_unavailable" else errorCode(e), if(call.method in logMethods) "작업 로그를 처리하지 못했습니다." else "앱 증명을 준비하지 못했습니다.", null) }
             }
         }
     }

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-10-28 — 작업 로그·진단 전송과 staging 격리 (계획 §7·§16, D12)
+
+- 여러 Flutter 엔진의 작업 시작/종료를 네이티브 단일 writer로 기록하고 계정/로그인 세대를 고정한다. 중단 복구·14일/20MiB 보관·seq gap·단일 송신·정확한 ACK를 구현했다. health/work_log는 JWT만으로 전송하며 DB 실패의 작업 수는 null로 보존한다. 보관 한도 전 stream-status 조회로 수신 확정/retention gap/새 epoch를 구분한다. 파일 화면에 현재 계정의 날짜·종류 필터와 사본 내보내기를 추가했다.
+- staging 전용 entry/password 로그인, DB·preferences·secure storage·기기 키·내보내기 namespace와 합성 seed를 분리했다. staging의 실제 공식 수집·DB 복원을 차단하고 운영 자료를 읽지 않는 native 시험을 추가했다. 무-flavor 정식 빌드 경로는 유지한다.
+- Flutter 회귀96개·staging 시험7개·native app45개/plugin13개 통과, 전체 analyze 이상 없음. 정식 AOT APK에서 staging 로그인/합성 seed/서버 주소가 없고 staging AOT에는 포함됨을 검사했다. 로컬 AOT 검증은 debug 서명이며 Play 제출용이 아니다. 일반 writer의 실폰 보관 한도 복구·staging 내부트랙 설치 검증은 아직 미실행이다.
+
 ## 2026-10-27 — 잠긴 Galaxy S20 Ultra 기기 증명 실측 (계획 §4·§15)
 
 - SM-G988N(Android13, verifiedbootstate green, 보안 패치 2025-03-01)에 별도 .v3spike debug2.7.0+42만 설치했다. 버튼 직후 HOME 상태에서 headless Worker의 키 서명·표준 토큰·로컬 세션 요청을 확인했다. 본앱 package와 운영 데이터는 조작하지 않았다.

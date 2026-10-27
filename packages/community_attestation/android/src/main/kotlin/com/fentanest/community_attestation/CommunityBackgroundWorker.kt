@@ -27,27 +27,33 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
         const val STATUS_TASK = "community-status-check-v3"
         private const val PREFS = "community_native_work"
         fun record(context: Context, task: String, run: String, outcome: String) {
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("last:$task", JSONObject()
+            context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("last:$task", JSONObject()
                 .put("task",task).put("run_id",run).put("outcome",outcome).put("at_ms",System.currentTimeMillis()).toString()).commit()
+        }
+        fun status(context:Context):Map<String,Any?> {
+            val rows=context.applicationContext.getSharedPreferences(PREFS,Context.MODE_PRIVATE).all.filter {it.key.startsWith("last:")&&!it.key.contains("diagnostics")}.values.mapNotNull {runCatching {JSONObject(it as String)}.getOrNull()}
+            val latest=rows.maxByOrNull {it.optLong("at_ms")}
+            val next=runCatching {WorkManager.getInstance(context).getWorkInfosByTag(CommunityBackgroundWorker::class.java.name).get().filter {!it.state.isFinished&&it.nextScheduleTimeMillis<Long.MAX_VALUE}.minOfOrNull {it.nextScheduleTimeMillis}}.getOrNull()
+            return mapOf("last_at_ms" to latest?.optLong("at_ms"),"last_outcome" to latest?.optString("outcome"),"next_at_ms" to next)
         }
         fun schedule(context: Context, unique: String, task: String, frequency: Long?, delay: Long, policy: String, batteryNotLow: Boolean): Map<String, Any> {
             require(Regex("^[a-zA-Z0-9_.:-]{1,100}$").matches(unique) && Regex("^[a-zA-Z0-9_.:-]{1,100}$").matches(task))
             require(delay >= 0 && (frequency == null || frequency >= TimeUnit.MINUTES.toMillis(15)))
             val manager = WorkManager.getInstance(context)
-            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).setRequiresBatteryNotLow(batteryNotLow).build()
             val input = Data.Builder().putString("task",task).build()
             try {
                 if (frequency != null) {
                     val request = PeriodicWorkRequest.Builder(CommunityBackgroundWorker::class.java, frequency, TimeUnit.MILLISECONDS)
-                        .setInputData(input).setConstraints(constraints).setInitialDelay(delay,TimeUnit.MILLISECONDS).build()
+                        .setInputData(input).addTag("community-task:$task").setConstraints(constraints).setInitialDelay(delay,TimeUnit.MILLISECONDS).build()
                     // First registration upgrades an old plugin Worker in place; later calls preserve cadence.
                     val definition="fixed-entry-v1|$task|$frequency|$delay|$batteryNotLow"
                     manager.enqueueUniquePeriodicWork(unique, if(prefs.getString("definition:$unique",null)!=definition) ExistingPeriodicWorkPolicy.UPDATE else ExistingPeriodicWorkPolicy.KEEP, request).result.get()
                     check(prefs.edit().putString("definition:$unique",definition).commit())
                 } else {
-                    val requested = when(policy) { "replace" -> ExistingWorkPolicy.REPLACE; "append" -> ExistingWorkPolicy.APPEND; "appendOrReplace" -> ExistingWorkPolicy.APPEND_OR_REPLACE; else -> ExistingWorkPolicy.KEEP }
-                    val request = OneTimeWorkRequest.Builder(CommunityBackgroundWorker::class.java).setInputData(input).setConstraints(constraints)
+                    val requested = when(policy) { "replace" -> ExistingWorkPolicy.REPLACE; "append" -> ExistingWorkPolicy.APPEND; "appendOrReplace", "update" -> ExistingWorkPolicy.APPEND_OR_REPLACE; else -> ExistingWorkPolicy.KEEP }
+                    val request = OneTimeWorkRequest.Builder(CommunityBackgroundWorker::class.java).setInputData(input).addTag("community-task:$task").setConstraints(constraints)
                         .setInitialDelay(delay,TimeUnit.MILLISECONDS).setBackoffCriteria(BackoffPolicy.EXPONENTIAL,30,TimeUnit.SECONDS).build()
                     manager.enqueueUniqueWork(unique, if(prefs.getInt("schema:$unique",0)<1 && requested==ExistingWorkPolicy.KEEP) ExistingWorkPolicy.REPLACE else requested, request).result.get()
                 }

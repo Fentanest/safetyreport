@@ -1,3 +1,4 @@
+import '../services/app_storage_scope.dart';
 import '../services/native_work_scheduler.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -274,9 +275,7 @@ class CommunityReset {
       );
     });
     await (storage ??
-            const FlutterSecureStorage(
-              aOptions: AndroidOptions(resetOnError: false),
-            ))
+            const FlutterSecureStorage(aOptions: appSecureStorageOptions))
         .delete(key: 'community_connection_v1');
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(

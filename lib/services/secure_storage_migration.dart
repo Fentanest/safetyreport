@@ -1,3 +1,4 @@
+import 'app_storage_scope.dart';
 // v11 cannot migrate v9 ciphertext. Check the v10 marker before opening storage;
 // never reinterpret a read failure as an empty account or erase it to proceed.
 import 'package:flutter/foundation.dart'
@@ -14,7 +15,7 @@ class SecureStorageMigration {
   SecureStorageMigration._();
 
   static const _storage = FlutterSecureStorage(
-    aOptions: AndroidOptions(resetOnError: false),
+    aOptions: appSecureStorageOptions,
   );
   static const _channel = MethodChannel(
     'com.fentanest.mysafetyreport/secure_storage',

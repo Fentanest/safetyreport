@@ -16,7 +16,7 @@ import android.content.SharedPreferences
  * 없으므로, Dart 가 `flutter.standalone_auth_alert` 키를 쓰면 같은 프로세스의 이 리스너가 받아서 띄운다.
  * WorkManager 가 앱 프로세스를 새로 띄워도 Application.onCreate 가 먼저 돌므로 리스너가 등록돼 있다.
  */
-class SafetyReportApplication : Application() {
+open class SafetyReportApplication : Application() {
 
     companion object {
         private const val PREFS_NAME = "FlutterSharedPreferences"

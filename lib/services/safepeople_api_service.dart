@@ -1,3 +1,4 @@
+import 'app_storage_scope.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -172,6 +173,7 @@ class SafepeopleApiService {
     void Function(String)? notice,
     bool stopOnRateLimit = false,
   }) async {
+    requireProductionSource();
     if (!_paths.contains(path)) throw ArgumentError('지원하지 않는 공식 읽기 경로입니다.');
     const waits = [10, 20, 30, 60, 180, 300];
     var networkRetries = 0;
@@ -452,6 +454,7 @@ class SafepeopleApiService {
     http.Client client, {
     Map<String, String> extraHeaders = const {},
   }) async {
+    requireProductionSource();
     if (!isNativeFileUri(uri)) throw ArgumentError('공식 앱 첨부 주소가 아닙니다.');
     final scope = await StandaloneAuthService.nativeCredentials();
     if (scope == null) throw const TokenExpiredException();

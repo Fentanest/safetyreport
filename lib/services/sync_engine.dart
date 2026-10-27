@@ -1,3 +1,4 @@
+import 'work_log.dart';
 import '../community/capture/raw_capture_source.dart' show rawSnapshotIfReady;
 import '../models/rating_lookup.dart';
 import 'dart:async';
@@ -282,6 +283,38 @@ class SyncEngine {
   /// [listYears] 를 주면 그 연도 목록만 받아 증분한다(큐의 신고가 DB 에 없을 때). 목록 전체를 본 것이 아니므로
   /// 마지막 동기화 시각은 남기지 않는다. 증분은 목록에 없는 기존 신고를 지우지 않으므로 다른 연도 신고는 그대로다.
   static Future<SyncRunResult> start({
+    bool fullSync = false,
+    bool preserveDataset = false,
+    String? catchupKey,
+    bool backgroundWorker = false,
+    String? rebuildRunId,
+    Set<int>? listYears,
+  }) => WorkLog.track(
+    WorkCategory.sync,
+    WorkStage.prepareRaw,
+    () => _startWithoutWorkLog(
+      fullSync: fullSync,
+      preserveDataset: preserveDataset,
+      catchupKey: catchupKey,
+      backgroundWorker: backgroundWorker,
+      rebuildRunId: rebuildRunId,
+      listYears: listYears,
+    ),
+    result: (r) => r.cancelled
+        ? WorkResult.interrupted
+        : r.busy
+        ? WorkResult.deferred
+        : r.failed
+        ? WorkResult.failed
+        : WorkResult.completed,
+    counts: (r) => WorkCounts(
+      attempted: r.done + r.errors,
+      succeeded: r.done,
+      failed: r.errors,
+    ),
+  );
+
+  static Future<SyncRunResult> _startWithoutWorkLog({
     bool fullSync = false,
     bool preserveDataset = false,
     String? catchupKey,
@@ -1156,7 +1189,11 @@ class SyncEngine {
     } catch (e) {
       _log('[community] 저장소 열기 실패: $e');
     }
-    return (store: store, retryFile: retryFile, projectNamespace: projectNamespaceForTest ?? ns);
+    return (
+      store: store,
+      retryFile: retryFile,
+      projectNamespace: projectNamespaceForTest ?? ns,
+    );
   }
 
   /// 사이트가 숫자 별점을 확인한 신고는 다음 증분 동기화에서 공식 상세를 다시 읽는다.
@@ -1416,7 +1453,10 @@ class SyncEngine {
       try {
         cap = await capture(
           adapterInput,
-          scope: await UploadScope.read(projectNamespace: projectNamespace, store: communityStore),
+          scope: await UploadScope.read(
+            projectNamespace: projectNamespace,
+            store: communityStore,
+          ),
           sourceReportId: cNo,
           trigger: trigger,
           rebuildRunId: rebuildRunId,

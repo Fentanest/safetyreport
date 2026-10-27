@@ -21,6 +21,7 @@ import io.flutter.plugin.common.MethodChannel
 import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : FlutterFragmentActivity() {
+    override fun attachBaseContext(base: Context) { super.attachBaseContext(StorageContextHooks.wrap(base)) }
     private val CHANNEL = "com.fentanest.mysafetyreport/permissions"
     private val notifIdGen = AtomicInteger(3000)
     private val NOTIF_CHANNEL_APP = "app_push_v2"

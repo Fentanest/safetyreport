@@ -22,13 +22,14 @@ import java.util.concurrent.TimeUnit
 /** Shared by all Flutter engines and Workers. No Activity or auth prompt. */
 class AttestationRuntime private constructor(context: Context) {
     private val app = context.applicationContext
+    private val alias = BASE_ALIAS + (app.packageManager.getApplicationInfo(app.packageName,android.content.pm.PackageManager.GET_META_DATA).metaData?.getString("sr.storage.namespace")?.let { "_$it" } ?: "")
     private val root = File(app.noBackupFilesDir, "community_attestation").apply { mkdirs() }
     private val mutex = Any()
     private var provider: StandardIntegrityManager.StandardIntegrityTokenProvider? = null
     private var preparedProject: Long? = null
 
     companion object {
-        private const val ALIAS = "community_attestation_ec_v1"
+        private const val BASE_ALIAS = "community_attestation_ec_v1"
         @Volatile private var instance: AttestationRuntime? = null
         fun get(context: Context): AttestationRuntime = instance ?: synchronized(this) {
             instance ?: AttestationRuntime(context).also { instance = it }
@@ -45,9 +46,9 @@ class AttestationRuntime private constructor(context: Context) {
     }
     private fun keys(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     private fun ensureKey(store: KeyStore) {
-        if (store.containsAlias(ALIAS)) return
+        if (store.containsAlias(alias)) return
         KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").apply {
-            initialize(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
+            initialize(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
                 .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
                 .setDigests(KeyProperties.DIGEST_SHA256)
                 .setUserAuthenticationRequired(false).build())
@@ -55,7 +56,7 @@ class AttestationRuntime private constructor(context: Context) {
     }
     fun key(): Map<String, Any> = locked {
         val store = keys(); ensureKey(store)
-        val publicKey = store.getCertificate(ALIAS).publicKey as ECPublicKey
+        val publicKey = store.getCertificate(alias).publicKey as ECPublicKey
         fun coordinate(value: java.math.BigInteger): String {
             val source = value.toByteArray()
             val fixed = ByteArray(32)
@@ -70,12 +71,12 @@ class AttestationRuntime private constructor(context: Context) {
     fun sign(bytes: ByteArray): ByteArray = locked {
         require(bytes.isNotEmpty() && bytes.size <= 4 * 1024 * 1024) { "sign_input_invalid" }
         val store = keys(); ensureKey(store)
-        val privateKey = store.getKey(ALIAS, null) as java.security.PrivateKey
+        val privateKey = store.getKey(alias, null) as java.security.PrivateKey
         Signature.getInstance("SHA256withECDSA").run { initSign(privateKey); update(bytes); sign() }
     }
     fun verify(bytes: ByteArray, signature: ByteArray): Boolean = locked {
         Signature.getInstance("SHA256withECDSA").run {
-            initVerify(keys().getCertificate(ALIAS).publicKey); update(bytes); verify(signature)
+            initVerify(keys().getCertificate(alias).publicKey); update(bytes); verify(signature)
         }
     }
     /** Durable allocation. Skipped allocations are never silently reused. */
@@ -111,9 +112,16 @@ class AttestationRuntime private constructor(context: Context) {
         }
     }
     fun deviceInfo(): Map<String, Any?> = mapOf(
+        "install_id" to NativeInstallation.id(app),
         "manufacturer" to Build.MANUFACTURER, "model" to Build.MODEL,
         "android_version" to Build.VERSION.RELEASE, "sdk" to Build.VERSION.SDK_INT,
         "security_patch" to Build.VERSION.SECURITY_PATCH, "source" to "client_reported_device",
         "app_version" to app.packageManager.getPackageInfo(app.packageName, 0).versionName,
+        "app_standby_bucket" to if(Build.VERSION.SDK_INT>=28) runCatching {
+            when((app.getSystemService(Context.USAGE_STATS_SERVICE) as android.app.usage.UsageStatsManager).appStandbyBucket) {
+                10 -> "active";20 -> "working_set";30 -> "frequent";40 -> "rare";45 -> "restricted";else -> "unknown"
+            }
+        }.getOrDefault("unknown") else "unknown",
+        "battery_restricted" to if(Build.VERSION.SDK_INT>=28) runCatching {(app.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).isBackgroundRestricted}.getOrNull() else null,
     )
 }
