@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-10-28 — 내부 트랙 CI 첫 실행 복구
+
+- 첫 CI의 Play bundles 조회 HTTP503에 대응해 읽기 GET만 429/5xx에서 최대3회 재시도한다. 번호 계산 실패를 성공으로 바꾸거나 수동 번호를 쓰지 않는다.
+- 검증 job에서 잡힌 동영상 시험 완료 대기의 중괄호 경고를 고쳤다. 첫 run은 번호/AAB/업로드를 만들지 않았다.
+
 ## 2026-10-28 — 계정 바인딩 오류 정본 보존 (C5)
 
 - auth에 이미 있는 official_account_mismatch/official_account_taken의 409·재시도 불가 매핑을 모바일 소유 community-client 정본에 복구하고 manifest를 갱신했다. v3 신규8개와 함께 유지한다.

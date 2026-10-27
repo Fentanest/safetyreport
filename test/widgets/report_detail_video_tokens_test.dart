@@ -322,8 +322,9 @@ void main() {
           );
           if (failDownload
               ? find.text('파일을 열지 못했습니다. 다시 시도해 주세요.').evaluate().isNotEmpty
-              : opens > previousOpens)
+              : opens > previousOpens) {
             return;
+          }
         }
         fail(
           'External-open operation did not complete within the I/O deadline',
