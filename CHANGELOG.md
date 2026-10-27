@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-10-27 — 잠긴 Galaxy S20 Ultra 기기 증명 실측 (계획 §4·§15)
+
+- SM-G988N(Android13, verifiedbootstate green, 보안 패치 2025-03-01)에 별도 .v3spike debug2.7.0+42만 설치했다. 버튼 직후 HOME 상태에서 headless Worker의 키 서명·표준 토큰·로컬 세션 요청을 확인했다. 본앱 package와 운영 데이터는 조작하지 않았다.
+- server가 한 번 decode해 저장한 Google 판정은 deviceRecognitionVerdict=[MEETS_DEVICE_INTEGRITY], appRecognitionVerdict=UNRECOGNIZED_VERSION이다. 기기 기준은 통과했지만 debug 앱 인식이 미충족이라 app_unrecognized로 거절·세션0건인 예상 동작을 확인했다. 앱에서 같은 사유와 health/work_log ACK를 표시한 실제 화면도 확인했다. ops가 동일 attempt의 health1/log1/receipt1, ACK1·수신1·유실0, owner/install/stream 결합을 로컬 DB에서 대조했다.
+- 토큰 재decode·원문 출력 없음. 이 시험은 Play 앱 인식·정상 세션·일반 v3 원문 업로드/receipt 또는 강제 종료/Doze/재부팅 성공 증거가 아니다. 상세 시각·attempt/report/batch·APK hash·판정표는 팀 status/mobile.md에 기록했다.
+
 ## 2026-10-27 — 증명 재시도 모드·발급 범위 고정 (계획 §4·§7·§15)
 
 - server 정본 `7ab173f`와 ops `d5eeb70`을 byte sync했다. 두 소유자 경로를 지정한 `--check`로 사본/manifest 일치를 검증했다. 런타임용 Dart canonical 사본도 원본 바이트로 생성·검사하며 기존 canonicalJson은 변경하지 않았다.
