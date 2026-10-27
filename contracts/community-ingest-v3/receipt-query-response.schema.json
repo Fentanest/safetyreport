@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://safemap.worklazy.net/contracts/community-ingest-v3/receipt-query-response.schema.json",
+  "type": "object",
+  "additionalProperties": true,
+  "properties": {
+    "protocol": {
+      "const": 3
+    },
+    "results": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "event_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "state": {
+            "enum": [
+              "unknown",
+              "received",
+              "parse_pending",
+              "parse_failed",
+              "quarantined",
+              "published",
+              "hidden",
+              "not_public",
+              "superseded",
+              "rejected",
+              "stale_ignored"
+            ]
+          },
+          "receipt_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "content": {
+            "anyOf": [
+              {
+                "$ref": "content-key.schema.json"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "attested": {
+            "type": "boolean"
+          },
+          "not_public_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "event_id",
+          "state",
+          "receipt_id",
+          "content",
+          "attested",
+          "not_public_reason"
+        ]
+      },
+      "minItems": 1,
+      "maxItems": 20
+    }
+  },
+  "required": [
+    "protocol",
+    "results"
+  ]
+}

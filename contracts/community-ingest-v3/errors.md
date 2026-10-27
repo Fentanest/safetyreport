@@ -1,0 +1,55 @@
+# 오류·대기 코드 (M1 검토 대기)
+
+오류 형태는 error.schema.json. 코드·한국어 문구는 같게 유지한다. 원문/번호/토큰/내부 DB 오류를 message에 넣지 않는다. 요청 ID는 서버 상관관계 식별자다. 기술 실패는 not_eligible/완료가 아니다. 429/503은 Retry-After 헤더와 retry_after_seconds를 함께 준다.
+
+| code | HTTP | 재시도 | 한국어 message |
+|---|---:|---|---|
+| authentication_required | 401 | 인증 뒤 | 커뮤니티에 다시 로그인해 주세요. |
+| capability_unavailable | 503 | 예 | 업로드 설정을 확인하지 못했습니다. 잠시 후 다시 확인합니다. |
+| ingest_paused | 503 | 예 | 서버에서 업로드를 잠시 쉬고 있습니다. |
+| contract_unsupported | 426 | 업데이트/정책 변경 뒤 | 앱을 최신 버전으로 업데이트해 주세요. |
+| consent_required | 403 | 동의 뒤 | 신고내용 공유에 동의해 주세요. |
+| consent_outdated | 403 | 재동의 뒤 | 새 공유 동의 내용을 확인해 주세요. |
+| consent_revoked | 403 | 재동의 뒤 | 신고내용 공유 동의가 철회되었습니다. |
+| upgrade_reconsent_required | 403 | 업데이트·재동의 뒤 | 최신 앱에서 신고내용 공유에 다시 동의해 주세요. |
+| recovery_required | 403 | 복구 경로 | 신고 자료를 다시 수집해 공유를 복구해 주세요. |
+| connection_required | 409 | 연결 뒤 | 이 기기의 공유 연결을 준비해 주세요. |
+| writer_superseded | 409 | 새 writer 확인 | 다른 기기에서 공유 중입니다. 이 기기는 기다립니다. |
+| session_binding_mismatch | 409 | rebind 뒤 | 로그인 연결을 다시 확인해 주세요. |
+| official_binding_mismatch | 409 | rebind 뒤 | 안전신문고 계정 연결을 다시 확인해 주세요. |
+| upload_session_required | 401 | 세션 발급 뒤 | 업로드 증명을 준비하고 있습니다. |
+| upload_session_expired | 401 | 갱신 뒤 | 업로드 증명을 갱신하고 있습니다. |
+| attestation_failed | 403 | 원인 해결 뒤 | 이 기기의 앱 증명을 확인하지 못했습니다. |
+| attestation_unavailable | 503 | 예 | 앱 증명 서비스에 연결하지 못했습니다. |
+| attestation_replayed | 409 | 새 증명 | 이미 사용한 앱 증명입니다. 새로 확인해 주세요. |
+| signature_invalid | 403 | 새 요청 | 업로드 요청의 서명을 확인하지 못했습니다. |
+| request_conflict | 409 | 새 요청 ID | 같은 요청 번호의 내용이 달라 처리하지 못했습니다. |
+| schema_invalid | 422 | 형식 수정 뒤 | 업로드 자료 형식을 확인하지 못했습니다. |
+| raw_hash_mismatch | 422 | 원문 복구 뒤 | 보관된 원문을 확인하지 못했습니다. |
+| manifest_incomplete | 409 | 누락 전송 뒤 | 공유 목록의 일부가 아직 도착하지 않았습니다. |
+| manifest_conflict | 409 | 목록 재대조 뒤 | 공유 목록이 변경되어 다시 확인해야 합니다. |
+| needs_source_device | 409 | 원 기기 자료 확보 뒤 | 다른 기기에 남아 있는 신고 자료가 필요합니다. |
+| payload_too_large | 413 | 분할 뒤 | 자료를 작은 묶음으로 나누어 다시 보냅니다. |
+| rate_limited | 429 | 예 | 요청이 많아 잠시 기다린 뒤 다시 시도합니다. |
+| service_unavailable | 503 | 예 | 서버에 연결하지 못했습니다. 잠시 후 다시 시도합니다. |
+
+공유 업로드 gate는 upload-allowed.schema.json의 작업별 code를 사용한다. 재시도 가능 표시는 권한 변경 없이 즉시 재전송해도 된다는 뜻이 아니다. `report_owned_elsewhere`는 어떤 외부 응답에서도 사용하지 않는다. 타 계정 소유 여부에 따라 개인 상태/대조 응답의 존재·건수·사유를 달리하지 않는다.
+
+| code | HTTP | 재시도 | 한국어 message |
+|---|---:|---|---|
+| ingest_stopped | 503 | 상태 재확인 | 서버에서 현재 업로드를 받지 않고 있습니다. 잠시 후 다시 확인합니다. |
+| attestation_configuration_error | 503 | 운영 설정 수정 뒤 | 앱 증명 서버 설정을 확인하고 있습니다. |
+| attestation_clock_skew | 503 | 서버 시각 복구 뒤 | 서버 시각을 확인하고 있습니다. 잠시 후 다시 시도합니다. |
+
+`contracts=[]`는 ingest_stopped이며 업데이트 요구가 아니다. 비어 있지 않은 목록에 3이 없을 때만 contract_unsupported다. Google 토큰 4xx는 공통 장애/면제 분모에서 제외한다.
+
+| code | HTTP | 재시도 | 한국어 message |
+|---|---:|---|---|
+| raw_invalid | 422 | 원문 형식 복구 뒤 | 신고 원문 형식을 확인하지 못했습니다. |
+| supplement_invalid | 422 | 보충값 수정 뒤 | 신고 보충 정보 형식을 확인하지 못했습니다. |
+| supplement_hash_mismatch | 422 | 보충값 복구 뒤 | 신고 보충 정보가 전송 중 달라졌습니다. |
+| client_observation_hash_mismatch | 422 | 비교값 복구 뒤 | 신고 비교 정보가 전송 중 달라졌습니다. |
+| raw_reporter_keys_present | 422 | 개인정보 제거 뒤 | 신고자 개인정보가 포함되어 업로드할 수 없습니다. |
+| route_unknown | 404 | 경로 수정 뒤 | 요청한 기능을 찾을 수 없습니다. |
+| method_not_allowed | 405 | 요청 방식 수정 뒤 | 지원하지 않는 요청 방식입니다. |
+| unsupported_media_type | 415 | 전송 형식 수정 뒤 | 지원하지 않는 전송 형식입니다. |

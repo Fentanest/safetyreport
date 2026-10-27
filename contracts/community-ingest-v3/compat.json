@@ -1,0 +1,23 @@
+{
+  "contract_id": "community-ingest-v3.1",
+  "canonical_id": "community-canonical-v3",
+  "schema_id": "community-v3-20261027051335",
+  "verifier_id": "play-integrity-v3.2",
+  "parser_compatibility_id": "community-v3-parser-1",
+  "advertise_v3": false,
+  "generation_storage": false,
+  "recovery_implemented": false,
+  "purpose": [
+    "upload",
+    "consent",
+    "campaign",
+    "recovery"
+  ],
+  "max_wire_bytes": 2097152,
+  "max_decompressed_bytes": 4194304,
+  "max_raw_utf8_bytes": 1048576,
+  "max_events": 20,
+  "review_state": "approved_d6",
+  "edge_function": "community-ingest-v3",
+  "client_batch_plain_bytes": 3145728
+}

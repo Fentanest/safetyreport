@@ -1,0 +1,150 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://safemap.worklazy.net/contracts/community-ingest-v3/upload-allowed.schema.json",
+  "type": "object",
+  "additionalProperties": true,
+  "properties": {
+    "can_register_connection": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "allowed": {
+          "type": "boolean"
+        },
+        "code": {
+          "enum": [
+            "allowed",
+            "authentication_required",
+            "capability_unavailable",
+            "ingest_paused",
+            "ingest_stopped",
+            "contract_unsupported",
+            "consent_required",
+            "consent_outdated",
+            "consent_revoked",
+            "upgrade_reconsent_required",
+            "recovery_required",
+            "connection_required",
+            "writer_superseded",
+            "session_binding_mismatch",
+            "official_binding_mismatch",
+            "upload_session_required",
+            "upload_session_expired"
+          ]
+        }
+      },
+      "required": [
+        "allowed",
+        "code"
+      ]
+    },
+    "can_rebind": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "allowed": {
+          "type": "boolean"
+        },
+        "code": {
+          "enum": [
+            "allowed",
+            "authentication_required",
+            "capability_unavailable",
+            "ingest_paused",
+            "ingest_stopped",
+            "contract_unsupported",
+            "consent_required",
+            "consent_outdated",
+            "consent_revoked",
+            "upgrade_reconsent_required",
+            "recovery_required",
+            "connection_required",
+            "writer_superseded",
+            "session_binding_mismatch",
+            "official_binding_mismatch",
+            "upload_session_required",
+            "upload_session_expired"
+          ]
+        }
+      },
+      "required": [
+        "allowed",
+        "code"
+      ]
+    },
+    "can_issue_upload_session": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "allowed": {
+          "type": "boolean"
+        },
+        "code": {
+          "enum": [
+            "allowed",
+            "authentication_required",
+            "capability_unavailable",
+            "ingest_paused",
+            "ingest_stopped",
+            "contract_unsupported",
+            "consent_required",
+            "consent_outdated",
+            "consent_revoked",
+            "upgrade_reconsent_required",
+            "recovery_required",
+            "connection_required",
+            "writer_superseded",
+            "session_binding_mismatch",
+            "official_binding_mismatch",
+            "upload_session_required",
+            "upload_session_expired"
+          ]
+        }
+      },
+      "required": [
+        "allowed",
+        "code"
+      ]
+    },
+    "can_upload_batch": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "allowed": {
+          "type": "boolean"
+        },
+        "code": {
+          "enum": [
+            "allowed",
+            "authentication_required",
+            "capability_unavailable",
+            "ingest_paused",
+            "ingest_stopped",
+            "contract_unsupported",
+            "consent_required",
+            "consent_outdated",
+            "consent_revoked",
+            "upgrade_reconsent_required",
+            "recovery_required",
+            "connection_required",
+            "writer_superseded",
+            "session_binding_mismatch",
+            "official_binding_mismatch",
+            "upload_session_required",
+            "upload_session_expired"
+          ]
+        }
+      },
+      "required": [
+        "allowed",
+        "code"
+      ]
+    }
+  },
+  "required": [
+    "can_register_connection",
+    "can_rebind",
+    "can_issue_upload_session",
+    "can_upload_batch"
+  ]
+}

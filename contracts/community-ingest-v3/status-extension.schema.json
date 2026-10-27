@@ -1,0 +1,187 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://safemap.worklazy.net/contracts/community-ingest-v3/status-extension.schema.json",
+  "type": "object",
+  "additionalProperties": true,
+  "properties": {
+    "campaign": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "generation": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "started_at": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,6})?Z$"
+            },
+            "state": {
+              "enum": [
+                "active",
+                "paused",
+                "completed"
+              ]
+            },
+            "purpose": {
+              "enum": [
+                "campaign",
+                "recovery"
+              ]
+            }
+          },
+          "required": [
+            "generation",
+            "started_at",
+            "state",
+            "purpose"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "account": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "hidden_reason": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "upgrade_reconsent_required",
+              "challenge_sanction",
+              "user_withdrawal"
+            ]
+          },
+          "minItems": 0,
+          "maxItems": 3
+        },
+        "recovery_required": {
+          "type": "boolean"
+        },
+        "recovery_epoch": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,6})?Z$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "eligibility_revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        }
+      },
+      "required": [
+        "hidden_reason",
+        "recovery_required",
+        "recovery_epoch",
+        "eligibility_revision"
+      ]
+    },
+    "attestation": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "required_level": {
+          "const": "MEETS_DEVICE_INTEGRITY"
+        },
+        "provider": {
+          "const": "play_integrity"
+        },
+        "session_lifetime_seconds": {
+          "const": 3600
+        },
+        "renew_before_seconds": {
+          "const": 600
+        }
+      },
+      "required": [
+        "required_level",
+        "provider",
+        "session_lifetime_seconds",
+        "renew_before_seconds"
+      ]
+    },
+    "capability": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "state": {
+          "enum": [
+            "available",
+            "capability_unavailable"
+          ]
+        },
+        "contracts": {
+          "type": "array",
+          "items": {
+            "enum": [
+              2,
+              3
+            ]
+          },
+          "minItems": 0,
+          "maxItems": 2
+        },
+        "checked_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,6})?Z$"
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "error_code": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "state",
+        "contracts",
+        "checked_at",
+        "revision",
+        "error_code"
+      ]
+    },
+    "upload_allowed": {
+      "$ref": "upload-allowed.schema.json"
+    }
+  },
+  "required": [
+    "campaign",
+    "account",
+    "attestation",
+    "capability",
+    "upload_allowed"
+  ]
+}

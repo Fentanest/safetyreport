@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-10-27 — 확정 v3 계약 사본·공용 서명 벡터 (계획 §4, 분담 C5)
+
+- server 정본 `4d15d6b`의 community-ingest-v3를 동기화했다. 별도 함수 경로, run_id, raw.body를 제외한 digest 기반 서명 범위, base64url43 nonce, 동의 증명과 receipt/reconcile 계약을 포함한다.
+- 두 계약 사본 manifest, v3 codec5/composed9의 UTF-8·SHA-256·서명 입력, run_id 변조 시 서명 바이트 변경과 diagnostics 벡터를 검증해 21개 통과했다. 정본 codec의 분석 경고도 제거됐다. 서버 1차 증명 실패 사유의 앱 표시 연결은 안전한 HTTP reason 필드 패치 수신 후 진행한다.
+
 ## 2026-10-27 — 화면 없는 앱 증명 스파이크·K20 로컬 실패 경로 (계획 §4·§7·§15·§16)
 
 - application-context Flutter 플러그인에 Android Keystore P-256 생성·서명·검증과 Play Integrity 표준 요청을 추가했다. generated registrant로 여러 엔진에 등록하며 네이티브 singleton/파일 lock과 AtomicFile 순번을 사용한다. Activity와 사용자 인증 팝업을 요구하지 않는다.

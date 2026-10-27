@@ -1,0 +1,98 @@
+# community-ingest-v3 — D6 확정 계약
+
+2026-10-27 오케스트레이터 D6 승인. 정본은 map의 이 디렉터리. 계약 확정은 구현·배포 완료가 아니다. `compat.json`의 advertise_v3는 false이며 nonce→증명→압축 수신→파싱→읽기 실검증 뒤에만 운영 지원 목록에 3을 넣는다. 계획 §1과 `.team/decisions.md`가 과거 raw-only 10건·가린 번호 집계 규칙을 대체한다.
+
+## 경로와 인증
+
+별도 Edge 함수 **community-ingest-v3**. 기존 community-ingest의 `/manifest` suffix와 완전히 분리한다. 배포·롤백·Google 자격증명은 v3 함수만의 경계다. 공통 JWT 인증은 실제 getUser와 auth session을 확인하며 본문 account_id가 JWT와 다르면 422다.
+
+| POST 경로(앞에 /functions/v1) | 요청 schema | 응답 schema/조건 |
+|---|---|---|
+| /community-ingest-v3 | envelope | ack; upload session + P-256 서명 |
+| /community-ingest-v3/attestation/nonce | attestation-nonce-request | attestation-nonce; consent는 JWT만으로 가능 |
+| /community-ingest-v3/attestation/session | session-request | upload는 session, consent는 consent-proof |
+| /community-ingest-v3/receipts | receipt-query | receipt-query-response; JWT 소유자 확인, 업로드 gate 독립 |
+| /community-ingest-v3/campaign/manifest | manifest | manifest-ack; 페이지 수신만, 완료 아님 |
+| /community-ingest-v3/campaign/manifest/commit | manifest-commit | reconcile; 모든 페이지 검증 후 commit |
+| /community-ingest-v3/campaign/reconcile | reconcile-request | reconcile; cursor를 포함한 요청 전체 서명 |
+| /community-ingest-v3/challenge/{id}/received | challenge-received | challenge-ack; JWT 소유자, 멱등 |
+| /community-ingest-v3/challenge/{id}/respond | challenge-response | challenge-ack; 독립 challenge gate |
+
+서명 route는 /functions/v1을 제외한 위 문자열이다. JWT → 압축 전 2MiB 제한 → gzip 해제 후 4MiB 제한 → protocol=3/schema → 서버 해시 재계산 순서. Content-Length 없이도 읽은 바이트를 제한한다. 한 요청 20 events, raw 하나 UTF-8 1MiB. 앱은 **해제 후 요청 JSON 3MiB 이하**를 기준으로 분할한다. 원문을 자르지 않는다. 1MiB 초과는 raw_too_large 미해결로 남긴다. `[3]`에서 gzip v3 가능, 구 v2는 426. `[]`는 ingest_stopped 503, capability 조회 실패는 capability_unavailable 503, 비어 있지 않은 목록에 3이 없을 때만 contract_unsupported 426.
+
+## 실행·내용 키
+
+| 계획 의미 | wire/영속 대응 |
+|---|---|
+| 커뮤니티 계정 | account_id = JWT UUID |
+| 공식 데이터셋 | dataset_key = 기존 연결/공식 계정 바인딩의 64hex |
+| 로컬 데이터셋 | 앱 로컬 DB 정체성. 실행 키에 포함하되 서버에 그 원값을 보낼 필요 없음 |
+| 단말 실행 | run_id = (account_id,dataset_key,local dataset identity,campaign_generation)에 대해 앱이 영속 저장한 v4 UUID |
+| 캠페인 | campaign_generation = 서버 세대 |
+| 고정 목록 판·페이지 | manifest_version + page |
+
+재시작·재시도는 run_id 유지, 로컬 데이터셋 변경/soft reset은 새 run. 이전 run의 미충족 목표는 새 run으로 넘긴다. envelope.run_id는 nullable이나 campaign_generation이 있으면 run_id·manifest_version을 함께 지정한다. campaign 배치가 목록보다 먼저 와도 run으로 묶는다.
+
+논리 content 키 = account_id + dataset_key + source_report_key + raw_sha256 + supplement_sha256 + content_revision. raw는 원문 UTF-8 바이트 SHA-256; supplement/observation은 canonical SHA-256. source_report_key는 기존 sourceReportKey 규칙을 유지한다. receipt는 당시 값을 보존하고 현재 raw/parsed 포인터와 일치할 때 현재 coverage다. 새 v2 revision은 이전 v3 증명을 상속하지 않는다. 물리 content ID는 이후 단계 6.5에서 이 의미를 보존하며 도입한다.
+
+같은 원문 v3는 attestation_promoted. raw+supplement+목표 parser/rule의 **실제 성공 parsed**가 있을 때만 파싱 재사용. pending/failed/dead/행 없음/옛 parser는 큐가 필요하다. grant 변경은 공개 귀속을 다시 평가한다. stale_ignored는 더 새 revision의 동일 내용 coverage만 충족이며 다른 내용이면 superseded·재대조. 같은 신고는 이벤트 수와 무관하게 공개 고유 신고 한 건이다.
+
+## 목적·상태
+
+공통 purpose enum upload/consent/campaign/recovery. recovery는 예약값이며 이번 출시 수신/복구 확인서 구현 없음(426).
+
+| 요청 목적 | 이벤트 collection_purpose | 새 챌린지 |
+|---|---|---|
+| upload 평소 | sync, freshly_fetched=true | 확률 발급 가능 |
+| upload 저장 원문 | stored_backfill | 불가 |
+| campaign | 모든 event campaign | 불가 |
+| recovery | recovery(예약) | 불가 |
+| challenge 응답 | purpose=upload + 별도 route/ID/nonce | 불가 |
+
+상위 writer_epoch와 event writer_epoch는 동일. metadata.collected_at/original_client_version을 모르면 null. ACK durable은 수신만 의미한다. parse/publication/receipt/completion은 별도다. rejected ACK의 content는 null 가능. receipt state unknown은 본인 receipt 없음; rejected는 수신 거절; stale_ignored는 동일 coverage; superseded는 다른 내용. 품질 격리·소유권 충돌은 동일 **not_public**, 동일 generic policy 사유로 보인다. 공개 불가를 기술 재시도 실패로 바꾸지 않는다.
+
+서버 응답의 모르는 필드는 모든 중첩에서 무시한다(content-key 포함). 필수 필드 누락·타입 오류는 거부. 새 enum은 성공/완료로 추정하지 않고 unknown 대기 후 재조회. ACK challenge의 알 수 없는 키를 보존할 필요 없음. 요청은 닫힌 schema. 응답 시각은 UTC Z로 강제한다. errors.json은 errors.md에서 생성하는 단일 코드/HTTP/한국어 표다. 모르는 RPC 오류는 내부 내용을 숨긴 service_unavailable 503이다.
+
+## 동의 proof·업로드 gate
+
+nonce purpose=consent는 현재 policy_version/policy_sha256, connection_id/dataset_key=null. 업로드 동의·10건·writer 없이 JWT만으로 bootstrap한다. Google 검증 후 10분짜리 consent-proof 발급. auth `/community-account/consent`에 protocol=3, proof_id, policy_version, consent_text_sha256, via, accepted=true를 보낸다. policy_sha256=consent_text_sha256.
+
+**private.consume_consent_proof** 하나가 proof 사용자·정책·미사용·만료 확인, 동의 grant 생성, proof 소비를 같은 DB 트랜잭션으로 처리한다. 동의 실패면 proof는 소비하지 않고 실패 횟수만 센다. 성공 재시도는 같은 grant 결과. auth는 proof 행만 소비하며 Google 키·decode/검증기 런타임이 필요 없다. session endpoint는 사용자당 시간당 12회 Google 검증 시도 한도(429), 동일 토큰/요청의 저장 결과 조회는 새 검증으로 세지 않는다.
+
+재동의 성공 트랜잭션이 upgrade_reconsent_required/user_withdrawal 숨김 사유를 닫고 세션/consent epoch·자격/공개/dirty revision을 갱신한다. challenge_sanction은 유지. 이는 업로드 차단만 풀며 과거 미증명 v1/v2를 자동 재공개하지 않는다. 사용자 철회 tombstone도 자동 해제하지 않는다.
+
+upload_allowed 네 작업은 runtime/uploadAllowed.ts·공용 벡터에 따른다. registration/rebind는 스스로 만들·복구할 연결을 선행 요건으로 삼지 않는다. 정책 게시 후 [게시,게시+14일)에는 2026-10-21.1 이상 미철회 grant 허용. status gate는 purpose=upload 기준, campaign.completed는 캠페인 세대 종료이며 사용자 완료가 아니다.
+
+## 챌린지
+
+비교기 규격은 challenge-comparator.md. 앱은 실제 원값+extractor version만, 서버만 정규화. 발급 baseline/comparator/policy/mode/score generation을 고정한다. KST 하루 2개·미결 1개, 정상 fresh sync만, 동일 업로드 재시도는 같은 챌린지.
+
+응답 gate는 can_upload_batch와 독립: 인증+유효 증명 세션+동일 사용자/키 계보를 확인한다. 연결/writer가 바뀌었으면 **중립 cancelled**로 마치며 timeout 점수를 주지 않는다. 기한 안 전체 접수/검증 대기는 timeout을 보류한다. received 없는 undelivered는 0점. 서버 확인 중지/장애 시간대는 infra_exempt; 단말 주장만으로 면제하지 않는다.
+
+점수/초기화/철회는 사용자 advisory lock hashtextextended(user_id::text,3903)로 직렬화한다. 원장 sequence는 사용자 전체 단조·유일, 챌린지 발급 순번은 별도. 미결이 있으면 180일 자동 초기화 연기. 철회는 중립 취소 후 종료. 관찰 종료는 현재 시행 config mode/revision의 새 0점 구간. D4상 실제 제재·원문 삭제·복구 확인서는 비활성이다.
+
+## manifest·대조·소유권
+
+목록 키는 account/dataset/run/generation/version/page. 페이지는 0부터 연속, 각 페이지 및 전체 items는 source_report_key ASCII 오름차순, 중복 금지. page_sha256은 **state/exclusion_reason 포함 전체 items** canonical SHA-256. manifest_sha256은 페이지 순서대로 items를 하나의 배열로 합친 뒤 canonical SHA-256(페이지 문자열 연결 금지). 전체 페이지·항목 수/digest가 고정 값과 일치해야 commit. raw hash null은 미해결.
+
+대상 = 기기 목록 ∪ 본인 서버 목록 ∪ 이전 run/writer 미충족 − 서버 승인 제외. 클라이언트 exclusion_requested는 승인 아님. takeover coverage 재사용, 빠진 이전 목표는 needs_source_device, 옛 writer는 superseded_waiting. 7일은 표시만.
+
+coverage는 **본인 dataset의 같은 content 키 receipt가 파싱 단계를 마쳤는가**로 판정한다. 공개 여부는 coverage 조건 아님. 충돌도 covered, 승인 제외/completed_with_gaps로 보내지 않는다. typed 비대상은 covered, 재시도 가능한 parse_failed는 missing. reconcile missing에는 not_public이 없다. 공개 불가 수는 certificate.not_public_count 집계로만 표시한다. target_count=covered_count+approved_exclusion_count, unresolved=0, 실제 content 대조 후 서버만 certificate 생성. device 완료와 account 완료 구분, account는 active writer 고정 목록 기준이다.
+
+소유 충돌 raw는 foreign_hold로 비공개 보관하고 guard/통계/공개/챌린지 대상에서 제외한다. 정상 건과 같은 ACK/revision·queue 단계, 공개 조회 state/generic 사유. 본인 서버 목록에 포함한다. ops만 구체사유를 본다. 앱·확장에 '다른 사람이 공유' 문구 금지. 계정 KST 일일 신규 식별자 3,000 및 raw bytes 1GiB(잠정), 충돌과 무관한 429. 기존 식별자 재전송은 신규 수 제외, bytes는 별도 계산한다. 공개 집계 결과 차분 채널은 여전히 남는 위험이며 식별자 선점 대응은 D7에 따라 이번 범위 밖이다.
+
+## 신호·호환·사본
+
+Realtime `community-campaign:<JWT UUID>` private topic, event campaign_changed, payload `{generation}`만. 본인 authenticated SELECT만 허용, client INSERT 금지, 서버 send(private=true). 동의/10건 없이 수신 후 status 재조회, 주기 점검 fallback. 206 v2.134.10/messages RLS on·정책0개 확인, 실제 구독은 로컬 시험/승인된 선배포 뒤 검증한다.
+
+parser compatibility community-v3-parser-1, schema/verifier/canonical ID는 compat.json. diagnostics는 ops `contracts/diagnostics-v1` 별도 함수 계약. auth는 v3 계약을 복사하되 Google 검증기를 실행하지 않는다. 각 소비자는 자기 소유 worktree에서 byte copy한다.
+
+```
+python3 scripts/integration/sync_contract_copy.py --manifest community-ingest-v3
+python3 scripts/integration/sync_contract_copy.py --contract community-ingest-v3 --to <target>
+python3 scripts/integration/sync_contract_copy.py --contract community-ingest-v3 --to <target> --check
+```
+
+보관 정의/공통 고지 문장은 retention.md 및 사용자 지정 `.team/privacy-text.md`. 계약 MANIFEST에 runtime·schema·vector 포함. 원본 사본 직접 수정 금지.
+
+판정 우선순위 패치(play-integrity-v3.2): 요청 결합/신선도 검증 뒤 deviceRecognitionVerdict에 MEETS_DEVICE_INTEGRITY가 없으면 primary reason=device_integrity_failed. 빈 배열은 detailReasonCode=device_labels_empty_basic_not_met. appRecognition=UNEVALUATED는 secondaryReasons=[app_unevaluated]로 별도 보존한다. 단말 주장으로 판정을 대체하지 않는다.

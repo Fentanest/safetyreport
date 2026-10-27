@@ -1,0 +1,469 @@
+[
+  {
+    "name": "grace-start",
+    "context": {
+      "authenticated": true,
+      "capabilityAvailable": true,
+      "contracts": [
+        2,
+        3
+      ],
+      "ingestPaused": false,
+      "consent": {
+        "version": "2026-10-21.1",
+        "current": false,
+        "revoked": false
+      },
+      "policyPublishedAt": 1793059200000,
+      "now": 1793059200000,
+      "hiddenReasons": [],
+      "purpose": "upload",
+      "recoveryRequired": false,
+      "connectionActive": true,
+      "activeWriter": true,
+      "authSessionBound": true,
+      "officialAccountBound": true,
+      "uploadSession": "valid"
+    },
+    "expected": {
+      "can_register_connection": "allowed",
+      "can_rebind": "allowed",
+      "can_issue_upload_session": "allowed",
+      "can_upload_batch": "allowed"
+    }
+  },
+  {
+    "name": "grace-last-ms",
+    "context": {
+      "authenticated": true,
+      "capabilityAvailable": true,
+      "contracts": [
+        2,
+        3
+      ],
+      "ingestPaused": false,
+      "consent": {
+        "version": "2026-10-21.1",
+        "current": false,
+        "revoked": false
+      },
+      "policyPublishedAt": 1793059200000,
+      "now": 1794268799999,
+      "hiddenReasons": [],
+      "purpose": "upload",
+      "recoveryRequired": false,
+      "connectionActive": true,
+      "activeWriter": true,
+      "authSessionBound": true,
+      "officialAccountBound": true,
+      "uploadSession": "valid"
+    },
+    "expected": {
+      "can_register_connection": "allowed",
+      "can_rebind": "allowed",
+      "can_issue_upload_session": "allowed",
+      "can_upload_batch": "allowed"
+    }
+  },
+  {
+    "name": "grace-expired",
+    "context": {
+      "authenticated": true,
+      "capabilityAvailable": true,
+      "contracts": [
+        2,
+        3
+      ],
+      "ingestPaused": false,
+      "consent": {
+        "version": "2026-10-21.1",
+        "current": false,
+        "revoked": false
+      },
+      "policyPublishedAt": 1793059200000,
+      "now": 1794268800000,
+      "hiddenReasons": [],
+      "purpose": "upload",
+      "recoveryRequired": false,
+      "connectionActive": true,
+      "activeWriter": true,
+      "authSessionBound": true,
+      "officialAccountBound": true,
+      "uploadSession": "valid"
+    },
+    "expected": {
+      "can_register_connection": "consent_outdated",
+      "can_rebind": "consent_outdated",
+      "can_issue_upload_session": "consent_outdated",
+      "can_upload_batch": "consent_outdated"
+    }
+  },
+  {
+    "name": "intentional-stop",
+    "context": {
+      "authenticated": true,
+      "capabilityAvailable": true,
+      "contracts": [],
+      "ingestPaused": false,
+      "consent": {
+        "version": "2026-10-21.1",
+        "current": false,
+        "revoked": false
+      },
+      "policyPublishedAt": 1793059200000,
+      "now": 1793059200000,
+      "hiddenReasons": [],
+      "purpose": "upload",
+      "recoveryRequired": false,
+      "connectionActive": true,
+      "activeWriter": true,
+      "authSessionBound": true,
+      "officialAccountBound": true,
+      "uploadSession": "valid"
+    },
+    "expected": {
+      "can_register_connection": "allowed",
+      "can_rebind": "allowed",
+      "can_issue_upload_session": "ingest_stopped",
+      "can_upload_batch": "ingest_stopped"
+    }
+  },
+  {
+    "name": "capability-unavailable",
+    "context": {
+      "authenticated": true,
+      "capabilityAvailable": false,
+      "contracts": [
+        2,
+        3
+      ],
+      "ingestPaused": false,
+      "consent": {
+        "version": "2026-10-21.1",
+        "current": false,
+        "revoked": false
+      },
+      "policyPublishedAt": 1793059200000,
+      "now": 1793059200000,
+      "hiddenReasons": [],
+      "purpose": "upload",
+      "recoveryRequired": false,
+      "connectionActive": true,
+      "activeWriter": true,
+      "authSessionBound": true,
+      "officialAccountBound": true,
+      "uploadSession": "valid"
+    },
+    "expected": {
+      "can_register_connection": "allowed",
+      "can_rebind": "allowed",
+      "can_issue_upload_session": "capability_unavailable",
+      "can_upload_batch": "capability_unavailable"
+    }
+  },
+  {
+    "name": "bootstrap-connection",
+    "context": {
+      "authenticated": true,
+      "capabilityAvailable": true,
+      "contracts": [
+        2,
+        3
+      ],
+      "ingestPaused": false,
+      "consent": {
+        "version": "2026-10-21.1",
+        "current": false,
+        "revoked": false
+      },
+      "policyPublishedAt": 1793059200000,
+      "now": 1793059200000,
+      "hiddenReasons": [],
+      "purpose": "upload",
+      "recoveryRequired": false,
+      "connectionActive": false,
+      "activeWriter": false,
+      "authSessionBound": false,
+      "officialAccountBound": false,
+      "uploadSession": "missing"
+    },
+    "expected": {
+      "can_register_connection": "allowed",
+      "can_rebind": "allowed",
+      "can_issue_upload_session": "connection_required",
+      "can_upload_batch": "connection_required"
+    }
+  },
+  {
+    "name": "recover-binding",
+    "context": {
+      "authenticated": true,
+      "capabilityAvailable": true,
+      "contracts": [
+        2,
+        3
+      ],
+      "ingestPaused": false,
+      "consent": {
+        "version": "2026-10-21.1",
+        "current": false,
+        "revoked": false
+      },
+      "policyPublishedAt": 1793059200000,
+      "now": 1793059200000,
+      "hiddenReasons": [],
+      "purpose": "upload",
+      "recoveryRequired": false,
+      "connectionActive": true,
+      "activeWriter": true,
+      "authSessionBound": false,
+      "officialAccountBound": false,
+      "uploadSession": "valid"
+    },
+    "expected": {
+      "can_register_connection": "allowed",
+      "can_rebind": "allowed",
+      "can_issue_upload_session": "session_binding_mismatch",
+      "can_upload_batch": "session_binding_mismatch"
+    }
+  },
+  {
+    "name": "recovery-only",
+    "context": {
+      "authenticated": true,
+      "capabilityAvailable": true,
+      "contracts": [
+        2,
+        3
+      ],
+      "ingestPaused": false,
+      "consent": {
+        "version": "2026-10-21.1",
+        "current": false,
+        "revoked": false
+      },
+      "policyPublishedAt": 1793059200000,
+      "now": 1793059200000,
+      "hiddenReasons": [
+        "challenge_sanction"
+      ],
+      "purpose": "upload",
+      "recoveryRequired": true,
+      "connectionActive": true,
+      "activeWriter": true,
+      "authSessionBound": true,
+      "officialAccountBound": true,
+      "uploadSession": "valid"
+    },
+    "expected": {
+      "can_register_connection": "recovery_required",
+      "can_rebind": "recovery_required",
+      "can_issue_upload_session": "recovery_required",
+      "can_upload_batch": "recovery_required"
+    }
+  },
+  {
+    "name": "recovery-bootstrap",
+    "context": {
+      "authenticated": true,
+      "capabilityAvailable": true,
+      "contracts": [
+        2,
+        3
+      ],
+      "ingestPaused": false,
+      "consent": {
+        "version": "2026-10-21.1",
+        "current": false,
+        "revoked": false
+      },
+      "policyPublishedAt": 1793059200000,
+      "now": 1793059200000,
+      "hiddenReasons": [
+        "challenge_sanction"
+      ],
+      "purpose": "recovery",
+      "recoveryRequired": true,
+      "connectionActive": true,
+      "activeWriter": true,
+      "authSessionBound": true,
+      "officialAccountBound": true,
+      "uploadSession": "valid"
+    },
+    "expected": {
+      "can_register_connection": "allowed",
+      "can_rebind": "allowed",
+      "can_issue_upload_session": "allowed",
+      "can_upload_batch": "allowed"
+    }
+  },
+  {
+    "name": "revoked",
+    "context": {
+      "authenticated": true,
+      "capabilityAvailable": true,
+      "contracts": [
+        2,
+        3
+      ],
+      "ingestPaused": false,
+      "consent": {
+        "version": "2026-10-21.1",
+        "current": true,
+        "revoked": true
+      },
+      "policyPublishedAt": 1793059200000,
+      "now": 1793059200000,
+      "hiddenReasons": [],
+      "purpose": "upload",
+      "recoveryRequired": false,
+      "connectionActive": true,
+      "activeWriter": true,
+      "authSessionBound": true,
+      "officialAccountBound": true,
+      "uploadSession": "valid"
+    },
+    "expected": {
+      "can_register_connection": "consent_revoked",
+      "can_rebind": "consent_revoked",
+      "can_issue_upload_session": "consent_revoked",
+      "can_upload_batch": "consent_revoked"
+    }
+  },
+  {
+    "name": "upgrade-before-reconsent",
+    "context": {
+      "authenticated": true,
+      "capabilityAvailable": true,
+      "contracts": [
+        2,
+        3
+      ],
+      "ingestPaused": false,
+      "consent": {
+        "version": "2026-10-21.1",
+        "current": false,
+        "revoked": false
+      },
+      "policyPublishedAt": 1793059200000,
+      "now": 1793059200000,
+      "hiddenReasons": [
+        "upgrade_reconsent_required"
+      ],
+      "purpose": "upload",
+      "recoveryRequired": false,
+      "connectionActive": true,
+      "activeWriter": true,
+      "authSessionBound": true,
+      "officialAccountBound": true,
+      "uploadSession": "valid"
+    },
+    "expected": {
+      "can_register_connection": "upgrade_reconsent_required",
+      "can_rebind": "upgrade_reconsent_required",
+      "can_issue_upload_session": "upgrade_reconsent_required",
+      "can_upload_batch": "upgrade_reconsent_required"
+    }
+  },
+  {
+    "name": "upgrade-after-reconsent",
+    "context": {
+      "authenticated": true,
+      "capabilityAvailable": true,
+      "contracts": [
+        2,
+        3
+      ],
+      "ingestPaused": false,
+      "consent": {
+        "version": "2026-10-27.1",
+        "current": true,
+        "revoked": false
+      },
+      "policyPublishedAt": 1793059200000,
+      "now": 1793059200000,
+      "hiddenReasons": [],
+      "purpose": "upload",
+      "recoveryRequired": false,
+      "connectionActive": true,
+      "activeWriter": true,
+      "authSessionBound": true,
+      "officialAccountBound": true,
+      "uploadSession": "valid"
+    },
+    "expected": {
+      "can_register_connection": "allowed",
+      "can_rebind": "allowed",
+      "can_issue_upload_session": "allowed",
+      "can_upload_batch": "allowed"
+    }
+  },
+  {
+    "name": "withdrawal-before-reconsent",
+    "context": {
+      "authenticated": true,
+      "capabilityAvailable": true,
+      "contracts": [
+        2,
+        3
+      ],
+      "ingestPaused": false,
+      "consent": {
+        "version": "2026-10-21.1",
+        "current": false,
+        "revoked": false
+      },
+      "policyPublishedAt": 1793059200000,
+      "now": 1793059200000,
+      "hiddenReasons": [
+        "user_withdrawal"
+      ],
+      "purpose": "upload",
+      "recoveryRequired": false,
+      "connectionActive": true,
+      "activeWriter": true,
+      "authSessionBound": true,
+      "officialAccountBound": true,
+      "uploadSession": "valid"
+    },
+    "expected": {
+      "can_register_connection": "consent_revoked",
+      "can_rebind": "consent_revoked",
+      "can_issue_upload_session": "consent_revoked",
+      "can_upload_batch": "consent_revoked"
+    }
+  },
+  {
+    "name": "withdrawal-after-reconsent",
+    "context": {
+      "authenticated": true,
+      "capabilityAvailable": true,
+      "contracts": [
+        2,
+        3
+      ],
+      "ingestPaused": false,
+      "consent": {
+        "version": "2026-10-27.1",
+        "current": true,
+        "revoked": false
+      },
+      "policyPublishedAt": 1793059200000,
+      "now": 1793059200000,
+      "hiddenReasons": [],
+      "purpose": "upload",
+      "recoveryRequired": false,
+      "connectionActive": true,
+      "activeWriter": true,
+      "authSessionBound": true,
+      "officialAccountBound": true,
+      "uploadSession": "valid"
+    },
+    "expected": {
+      "can_register_connection": "allowed",
+      "can_rebind": "allowed",
+      "can_issue_upload_session": "allowed",
+      "can_upload_batch": "allowed"
+    }
+  }
+]

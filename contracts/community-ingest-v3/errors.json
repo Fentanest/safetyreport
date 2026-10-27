@@ -1,0 +1,236 @@
+{
+  "authentication_required": {
+    "status": 401,
+    "message": "커뮤니티에 다시 로그인해 주세요.",
+    "retryable": false,
+    "retry_condition": "인증 뒤"
+  },
+  "capability_unavailable": {
+    "status": 503,
+    "message": "업로드 설정을 확인하지 못했습니다. 잠시 후 다시 확인합니다.",
+    "retryable": true,
+    "retry_condition": "예"
+  },
+  "ingest_paused": {
+    "status": 503,
+    "message": "서버에서 업로드를 잠시 쉬고 있습니다.",
+    "retryable": true,
+    "retry_condition": "예"
+  },
+  "contract_unsupported": {
+    "status": 426,
+    "message": "앱을 최신 버전으로 업데이트해 주세요.",
+    "retryable": false,
+    "retry_condition": "업데이트/정책 변경 뒤"
+  },
+  "consent_required": {
+    "status": 403,
+    "message": "신고내용 공유에 동의해 주세요.",
+    "retryable": false,
+    "retry_condition": "동의 뒤"
+  },
+  "consent_outdated": {
+    "status": 403,
+    "message": "새 공유 동의 내용을 확인해 주세요.",
+    "retryable": false,
+    "retry_condition": "재동의 뒤"
+  },
+  "consent_revoked": {
+    "status": 403,
+    "message": "신고내용 공유 동의가 철회되었습니다.",
+    "retryable": false,
+    "retry_condition": "재동의 뒤"
+  },
+  "upgrade_reconsent_required": {
+    "status": 403,
+    "message": "최신 앱에서 신고내용 공유에 다시 동의해 주세요.",
+    "retryable": false,
+    "retry_condition": "업데이트·재동의 뒤"
+  },
+  "recovery_required": {
+    "status": 403,
+    "message": "신고 자료를 다시 수집해 공유를 복구해 주세요.",
+    "retryable": false,
+    "retry_condition": "복구 경로"
+  },
+  "connection_required": {
+    "status": 409,
+    "message": "이 기기의 공유 연결을 준비해 주세요.",
+    "retryable": false,
+    "retry_condition": "연결 뒤"
+  },
+  "writer_superseded": {
+    "status": 409,
+    "message": "다른 기기에서 공유 중입니다. 이 기기는 기다립니다.",
+    "retryable": false,
+    "retry_condition": "새 writer 확인"
+  },
+  "session_binding_mismatch": {
+    "status": 409,
+    "message": "로그인 연결을 다시 확인해 주세요.",
+    "retryable": false,
+    "retry_condition": "rebind 뒤"
+  },
+  "official_binding_mismatch": {
+    "status": 409,
+    "message": "안전신문고 계정 연결을 다시 확인해 주세요.",
+    "retryable": false,
+    "retry_condition": "rebind 뒤"
+  },
+  "upload_session_required": {
+    "status": 401,
+    "message": "업로드 증명을 준비하고 있습니다.",
+    "retryable": false,
+    "retry_condition": "세션 발급 뒤"
+  },
+  "upload_session_expired": {
+    "status": 401,
+    "message": "업로드 증명을 갱신하고 있습니다.",
+    "retryable": false,
+    "retry_condition": "갱신 뒤"
+  },
+  "attestation_failed": {
+    "status": 403,
+    "message": "이 기기의 앱 증명을 확인하지 못했습니다.",
+    "retryable": false,
+    "retry_condition": "원인 해결 뒤"
+  },
+  "attestation_unavailable": {
+    "status": 503,
+    "message": "앱 증명 서비스에 연결하지 못했습니다.",
+    "retryable": true,
+    "retry_condition": "예"
+  },
+  "attestation_replayed": {
+    "status": 409,
+    "message": "이미 사용한 앱 증명입니다. 새로 확인해 주세요.",
+    "retryable": false,
+    "retry_condition": "새 증명"
+  },
+  "signature_invalid": {
+    "status": 403,
+    "message": "업로드 요청의 서명을 확인하지 못했습니다.",
+    "retryable": false,
+    "retry_condition": "새 요청"
+  },
+  "request_conflict": {
+    "status": 409,
+    "message": "같은 요청 번호의 내용이 달라 처리하지 못했습니다.",
+    "retryable": false,
+    "retry_condition": "새 요청 ID"
+  },
+  "schema_invalid": {
+    "status": 422,
+    "message": "업로드 자료 형식을 확인하지 못했습니다.",
+    "retryable": false,
+    "retry_condition": "형식 수정 뒤"
+  },
+  "raw_hash_mismatch": {
+    "status": 422,
+    "message": "보관된 원문을 확인하지 못했습니다.",
+    "retryable": false,
+    "retry_condition": "원문 복구 뒤"
+  },
+  "manifest_incomplete": {
+    "status": 409,
+    "message": "공유 목록의 일부가 아직 도착하지 않았습니다.",
+    "retryable": false,
+    "retry_condition": "누락 전송 뒤"
+  },
+  "manifest_conflict": {
+    "status": 409,
+    "message": "공유 목록이 변경되어 다시 확인해야 합니다.",
+    "retryable": false,
+    "retry_condition": "목록 재대조 뒤"
+  },
+  "needs_source_device": {
+    "status": 409,
+    "message": "다른 기기에 남아 있는 신고 자료가 필요합니다.",
+    "retryable": false,
+    "retry_condition": "원 기기 자료 확보 뒤"
+  },
+  "payload_too_large": {
+    "status": 413,
+    "message": "자료를 작은 묶음으로 나누어 다시 보냅니다.",
+    "retryable": false,
+    "retry_condition": "분할 뒤"
+  },
+  "rate_limited": {
+    "status": 429,
+    "message": "요청이 많아 잠시 기다린 뒤 다시 시도합니다.",
+    "retryable": true,
+    "retry_condition": "예"
+  },
+  "service_unavailable": {
+    "status": 503,
+    "message": "서버에 연결하지 못했습니다. 잠시 후 다시 시도합니다.",
+    "retryable": true,
+    "retry_condition": "예"
+  },
+  "ingest_stopped": {
+    "status": 503,
+    "message": "서버에서 현재 업로드를 받지 않고 있습니다. 잠시 후 다시 확인합니다.",
+    "retryable": true,
+    "retry_condition": "상태 재확인"
+  },
+  "attestation_configuration_error": {
+    "status": 503,
+    "message": "앱 증명 서버 설정을 확인하고 있습니다.",
+    "retryable": true,
+    "retry_condition": "운영 설정 수정 뒤"
+  },
+  "attestation_clock_skew": {
+    "status": 503,
+    "message": "서버 시각을 확인하고 있습니다. 잠시 후 다시 시도합니다.",
+    "retryable": true,
+    "retry_condition": "서버 시각 복구 뒤"
+  },
+  "raw_invalid": {
+    "status": 422,
+    "message": "신고 원문 형식을 확인하지 못했습니다.",
+    "retryable": false,
+    "retry_condition": "원문 형식 복구 뒤"
+  },
+  "supplement_invalid": {
+    "status": 422,
+    "message": "신고 보충 정보 형식을 확인하지 못했습니다.",
+    "retryable": false,
+    "retry_condition": "보충값 수정 뒤"
+  },
+  "supplement_hash_mismatch": {
+    "status": 422,
+    "message": "신고 보충 정보가 전송 중 달라졌습니다.",
+    "retryable": false,
+    "retry_condition": "보충값 복구 뒤"
+  },
+  "client_observation_hash_mismatch": {
+    "status": 422,
+    "message": "신고 비교 정보가 전송 중 달라졌습니다.",
+    "retryable": false,
+    "retry_condition": "비교값 복구 뒤"
+  },
+  "raw_reporter_keys_present": {
+    "status": 422,
+    "message": "신고자 개인정보가 포함되어 업로드할 수 없습니다.",
+    "retryable": false,
+    "retry_condition": "개인정보 제거 뒤"
+  },
+  "route_unknown": {
+    "status": 404,
+    "message": "요청한 기능을 찾을 수 없습니다.",
+    "retryable": false,
+    "retry_condition": "경로 수정 뒤"
+  },
+  "method_not_allowed": {
+    "status": 405,
+    "message": "지원하지 않는 요청 방식입니다.",
+    "retryable": false,
+    "retry_condition": "요청 방식 수정 뒤"
+  },
+  "unsupported_media_type": {
+    "status": 415,
+    "message": "지원하지 않는 전송 형식입니다.",
+    "retryable": false,
+    "retry_condition": "전송 형식 수정 뒤"
+  }
+}

@@ -1,0 +1,163 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://safemap.worklazy.net/contracts/community-ingest-v3/reconcile.schema.json",
+  "type": "object",
+  "additionalProperties": true,
+  "properties": {
+    "protocol": {
+      "const": 3
+    },
+    "campaign_generation": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "manifest_version": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "run_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "state": {
+      "enum": [
+        "manifest_incomplete",
+        "pending",
+        "superseded_waiting",
+        "complete"
+      ]
+    },
+    "scope": {
+      "enum": [
+        "device",
+        "account"
+      ]
+    },
+    "target_count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "covered_count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "approved_exclusion_count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "unresolved_count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "next_cursor": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "missing": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "source_report_key": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "raw_sha256": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "supplement_sha256": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "content_revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "enum": [
+              "raw_missing",
+              "unresolved",
+              "parse_pending",
+              "parse_failed",
+              "needs_source_device",
+              "superseded"
+            ]
+          }
+        },
+        "required": [
+          "source_report_key",
+          "raw_sha256",
+          "supplement_sha256",
+          "content_revision",
+          "reason"
+        ]
+      },
+      "minItems": 0,
+      "maxItems": 500
+    },
+    "certificate": {
+      "anyOf": [
+        {
+          "$ref": "completion.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "protocol",
+    "campaign_generation",
+    "manifest_version",
+    "run_id",
+    "state",
+    "scope",
+    "target_count",
+    "covered_count",
+    "approved_exclusion_count",
+    "unresolved_count",
+    "next_cursor",
+    "missing",
+    "certificate"
+  ]
+}

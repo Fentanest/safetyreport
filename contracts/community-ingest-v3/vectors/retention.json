@@ -1,0 +1,8 @@
+[
+  {"name":"before-180-days","days_without_change":179,"score":9,"sanctioned":false,"reset":false},
+  {"name":"at-180-days","days_without_change":180,"score":9,"sanctioned":false,"reset":true},
+  {"name":"zero-observation","days_without_change":181,"score":0,"sanctioned":false,"reset":true},
+  {"name":"ten-points-excluded","days_without_change":181,"score":10,"sanctioned":false,"reset":false},
+  {"name":"twelve-points-excluded","days_without_change":181,"score":12,"sanctioned":false,"reset":false},
+  {"name":"sanction-excluded","days_without_change":181,"score":9,"sanctioned":true,"reset":false}
+]
