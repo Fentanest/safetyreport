@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-10-28 — 새 checkout의 staging native CI 순서 보완
+
+- 전체 검증은 통과했지만 build job의 새 checkout에는 무시된 gradlew가 없어 staging native시험을 시작하지 못했다. Flutter가 wrapper를 생성하는 정식 AOT 패키징 뒤에 native시험을 배치했다. 앱 코드·시험 단언·번호 계산은 변경하지 않았다.
+
 ## 2026-10-28 — staging 첫 실행 디렉터리 생성 경합 수정
 
 - Play190 첫 실행에서 WorkManager와 다른 엔진이 staging 디렉터리를 동시에 만들 때 exists 검사 뒤 mkdirs가 false가 되어 앱이 종료되는 문제를 재현했다. mkdirs 뒤 디렉터리 존재를 다시 확인하고 실제 실패·파일 충돌은 계속 거절한다.
