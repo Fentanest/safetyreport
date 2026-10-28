@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-10-28 — 첫 v3 세션의 순환 gate 수정 (§4·§15)
+
+- S20 Play192에서 nonce 전에 batch 권한을 요구하여 `upload_session_required`로 멈추는 순환 조건을 확인했다. 세션 발급 권한 확인 → 실제 증명/세션 → 같은 connection의 batch 권한 재확인 순서로 고쳤다.
+- 서명은 발급된 upload_scope를 그대로 사용한다. 증명 중 철회·writer 변경, 증명 실패·잘못된 세션은 batch 전송을 차단하며 v2로 우회하지 않는다. 공개 gate 오류 코드는 일반 blocked_gate로 지우지 않는다.
+- 실제 auth status 형상의 초기 issue=true/batch=false를 포함한 handshake→서명→ACK/receipt 회귀와 발급 거절·proof 실패·철회·scope mismatch 시험을 추가했다. 192의 실기기 업로드0 및 diagnostics deferred ACK는 실패 증거로 별도 보존한다.
+
 ## 2026-10-28 — staging fixture 초기화 및 v3 이벤트·복구 수정 (§4·§15·§16)
 
 - 합성 fixture를 먼저 만든 탓에 legacy 재수집 화면에 걸리는 경로를 수정했다. 고정 ID/원문을 검증하고 현재 parser로 재생성한 staging 전용 기준선은 실제 수집 run과 구분한다. production 기준선과 원격 gate는 보존한다.

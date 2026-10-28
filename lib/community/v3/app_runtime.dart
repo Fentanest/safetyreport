@@ -9,13 +9,13 @@ import '../../services/raw_detail.dart';
 import '../../services/work_log.dart';
 import '../attestation/attestation_issue.dart';
 import '../attestation/handshake.dart';
-import '../attestation/session_contract.dart';
 import '../capture/raw_ingest.dart';
 import '../community_store.dart';
 import '../gate/community_account_client.dart';
 import 'client.dart';
 import 'persistence.dart';
 import 'upload.dart';
+import 'upload_gate.dart';
 import 'wire.dart';
 
 const v3CloudProject = int.fromEnvironment(
@@ -172,16 +172,6 @@ class V3AppRuntime {
     }
 
     scopeCurrent = current;
-    final remote = await api.post('community-account/status', {
-      'protocol': 1,
-      'connection_id': context['connection_id'],
-    });
-    final allowed = remote['upload_allowed'];
-    if (allowed is! Map ||
-        allowed['can_upload_batch'] is! Map ||
-        (allowed['can_upload_batch'] as Map)['allowed'] != true) {
-      throw const V3Failure('blocked_gate', retryable: false);
-    }
     if (!await current()) {
       throw const V3Failure('context_mismatch', retryable: false);
     }
@@ -221,21 +211,13 @@ class V3AppRuntime {
       api: api,
       state: state,
       current: current,
-      session: () async {
-        final issued = IssuedUploadSession.fromJson(
-          await prove('upload', context: context),
-        );
-        if (issued.scope.fields['account_id'] != identity.owner ||
-            [
-              'dataset_key',
-              'connection_id',
-              'consent_grant_id',
-              'writer_epoch',
-            ].any((k) => issued.scope.fields[k] != context[k])) {
-          throw const V3Failure('context_mismatch', retryable: false);
-        }
-        return issued;
-      },
+      session: () => prepareV3UploadSession(
+        api: api,
+        context: context,
+        owner: identity.owner,
+        prove: () => prove('upload', context: context),
+        current: current,
+      ),
       sequence: (id) => provider.nextSequence(v3Hash(id)),
       sign: provider.sign,
     ).run(

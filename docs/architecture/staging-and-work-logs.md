@@ -21,7 +21,7 @@
 
 ## 내부 트랙 최소 v3 경로
 
-staging 동의 화면은 표시한 policy/hash로 consent 전용 nonce·실제 Google 토큰을 얻고 proof_id를 protocol3 동의 요청에 넣는다. 연결 등록은 기존 일반 앱 경로를 사용한다. staging 일반 uploader는 기존 로그인/동의/writer/삭제/업데이트 gate와 업로드 lease를 통과한 뒤 서버 can_upload_batch를 다시 확인한다. 별도 upload nonce/token으로 발급된 upload_scope를 고정하고 Android DER 서명을 P1363로 바꿔 gzip 요청을 보낸다. 정상 production 빌드의 v3 전환은 이번 내부 트랙 단계에서 활성화하지 않는다.
+staging 동의 화면은 표시한 policy/hash로 consent 전용 nonce·실제 Google 토큰을 얻고 proof_id를 protocol3 동의 요청에 넣는다. 연결 등록은 기존 일반 앱 경로를 사용한다. staging 일반 uploader는 기존 로그인/동의/writer/삭제/업데이트 gate와 업로드 lease를 통과한 뒤 먼저 서버 can_issue_upload_session을 확인한다. 별도 upload nonce/token 발급 뒤 같은 JWT/auth-session과 발급 connection_id로 status를 재조회하여 can_upload_batch를 확인한다. 초기 upload_session_required를 세션 발급 차단 조건으로 쓰지 않는다. 발급된 upload_scope를 고정하고 Android DER 서명을 P1363로 바꿔 gzip 요청을 보낸다. 정상 production 빌드의 v3 전환은 이번 내부 트랙 단계에서 활성화하지 않는다.
 
 최소 시험 입력은 격리된 합성 DB의 저장 원문 10건이다. 이 단계는 모든 원문을 순회하는 캠페인 구현이 아니다. 이벤트 내용 키는 계정/공식 데이터셋/로컬 DB 아래 source ID+raw hash+supplement hash이며 현재 head와 내용·binding이 같을 때만 이벤트를 재사용한다. A→B→A는 새 revision이며 세션/요청 교체만으로는 새 관측이 되지 않는다. 단일 작성 lease 아래 revision/event ID를 저장하고, head에 복구 가능한 이벤트를 먼저 보존한다. grant/connection/writer가 바뀌면 새 event ID와 source head의 다음 revision을 발급한다. 이전 ACK는 보존하며 불확정 이전 scope 봉투는 superseded로 보관하고 새 scope로 재서명하지 않는다. 같은 binding의 응답 유실은 서명 bytes 그대로 먼저 재전송한다. background recovery는 durable batch/head/ACK/receipt와 retry clock을 읽고, receipt가 대기 중이면 15분 후 다시 조회한다. 암호화 pending은 로그인 세대에 결합하며 로그아웃 때 삭제한다.
 
