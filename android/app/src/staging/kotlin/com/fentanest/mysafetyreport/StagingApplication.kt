@@ -11,6 +11,14 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 
+/** A different engine/process may create the directory after our first check. */
+internal fun ensureStagingDirectory(directory: File): File {
+    if (!directory.isDirectory && !directory.mkdirs() && !directory.isDirectory) {
+        throw IllegalStateException("staging_directory_unavailable")
+    }
+    return directory
+}
+
 /** This file is compiled only into the explicit staging flavor. */
 class StagingApplication : SafetyReportApplication(), Configuration.Provider {
     override fun attachBaseContext(base:Context) {
@@ -22,8 +30,8 @@ class StagingApplication : SafetyReportApplication(), Configuration.Provider {
 }
 
 class StagingStorageContext(base:Context):ContextWrapper(base) {
-    private val scopeRoot:File get()=File(baseContext.packageManager.getApplicationInfo(packageName,0).dataDir,"app_staging_runtime").apply {check(exists()||mkdirs())}
-    private fun directory(name:String)=File(scopeRoot,name).apply {check(exists()||mkdirs())}
+    private val scopeRoot:File get()=ensureStagingDirectory(File(baseContext.packageManager.getApplicationInfo(packageName,0).dataDir,"app_staging_runtime"))
+    private fun directory(name:String)=ensureStagingDirectory(File(scopeRoot,name))
     override fun getDataDir():File=scopeRoot
     override fun getFilesDir():File=directory("files")
     override fun getCacheDir():File=directory("cache")
@@ -39,7 +47,7 @@ class StagingStorageContext(base:Context):ContextWrapper(base) {
     }
     override fun getSharedPreferences(name:String,mode:Int):SharedPreferences=baseContext.getSharedPreferences(preferenceName(name),mode)
     override fun deleteSharedPreferences(name:String):Boolean=baseContext.deleteSharedPreferences(preferenceName(name))
-    private fun external(file:File?):File?=file?.let {if(it.name=="sr_staging_v3")it else File(it,"sr_staging_v3").apply {check(exists()||mkdirs())}}
+    private fun external(file:File?):File?=file?.let {ensureStagingDirectory(if(it.name=="sr_staging_v3")it else File(it,"sr_staging_v3"))}
     override fun getExternalFilesDir(type:String?):File?=external(baseContext.getExternalFilesDir(type))
     override fun getExternalFilesDirs(type:String?):Array<File> = baseContext.getExternalFilesDirs(type).mapNotNull {external(it)}.toTypedArray()
     override fun getExternalCacheDir():File?=external(baseContext.externalCacheDir)

@@ -167,6 +167,7 @@ jobs:
         source ./build_android_common.sh
         resolve_pinned_flutter "$PWD"
         "$FLUTTER_BIN" test --flavor staging test/staging
+        SR_STAGING_BUILD=1 bash android/gradlew -p android :app:testStagingDebugUnitTest --tests '*StagingStorageContextTest'
         test ! -f android/key.properties
         ALLOW_DEBUG_SIGNED_RELEASE=1 "$FLUTTER_BIN" build apk --release --target lib/main.dart --target-platform android-arm64 --build-name 2.7.0 --build-number "$CHECK_VERSION_CODE"
         python3 tool/check_staging_artifacts.py --production build/app/outputs/flutter-apk/app-release.apk

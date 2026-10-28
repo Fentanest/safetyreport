@@ -14,6 +14,39 @@ import java.io.File
 @RunWith(RobolectricTestRunner::class)
 @Config(application=Application::class,sdk=[28])
 class StagingStorageContextTest {
+    @Test fun anotherCreatorBetweenCheckAndMkdirsIsAccepted() {
+        val root=RuntimeEnvironment.getApplication().cacheDir
+        val path=File(root,"race-${java.util.UUID.randomUUID()}")
+        val concurrentFile=object:File(path.path) {
+            override fun mkdirs():Boolean {check(File(path.path).mkdirs());return false}
+        }
+        assertSame(concurrentFile,ensureStagingDirectory(concurrentFile))
+        assertTrue(path.isDirectory)
+    }
+    @Test fun regularFileCannotMasqueradeAsDirectory() {
+        val path=File(RuntimeEnvironment.getApplication().cacheDir,"collision-${java.util.UUID.randomUUID()}")
+        path.writeText("synthetic")
+        assertThrows(IllegalStateException::class.java){ensureStagingDirectory(path)}
+        assertEquals("synthetic",path.readText())
+    }
+    @Test fun freshDirectoriesAreSafeAcrossConcurrentEngines() {
+        val production=RuntimeEnvironment.getApplication()
+        val root=File(production.applicationInfo.dataDir,"app_staging_runtime")
+        val pool=java.util.concurrent.Executors.newFixedThreadPool(12)
+        try {
+            repeat(80) {
+                root.deleteRecursively()
+                val start=java.util.concurrent.CountDownLatch(1)
+                val futures=(0 until 12).map { n->pool.submit<java.io.File> {
+                    start.await()
+                    val stage=StagingStorageContext(production)
+                    when(n%3) {0->stage.getDatabasePath("androidx.work.workdb").parentFile!!;1->stage.filesDir;else->stage.noBackupFilesDir}
+                }}
+                start.countDown()
+                futures.forEach {assertTrue(it.get(10,java.util.concurrent.TimeUnit.SECONDS).isDirectory)}
+            }
+        } finally {pool.shutdownNow()}
+    }
     @Test fun stagingCannotReadOrModifyProductionPreferencesFilesOrDatabase() {
         val production=RuntimeEnvironment.getApplication()
         production.getSharedPreferences("FlutterSharedPreferences",Context.MODE_PRIVATE).edit().putString("flutter.owner","production-marker").commit()

@@ -45,7 +45,8 @@ android {
             require(gradle.startParameter.taskNames.any { it.contains("Staging") }) { "staging requires an explicit --flavor staging" }
             require((project.findProperty("target")?.toString() ?: "").replace('\\', '/').endsWith("lib/staging_main.dart")) { "staging requires lib/staging_main.dart" }
             if (gradle.startParameter.taskNames.any { it.contains("Release") }) {
-                require(System.getenv("SR_TEST_APPLICATION_ID").isNullOrBlank()) { "staging release must retain the Play package name" }
+                val localProbe = allowDebugSignedRelease && System.getenv("SR_STAGING_LOCAL_PROBE") == "1" && System.getenv("SR_TEST_APPLICATION_ID") == "com.fentanest.mysafetyreport.v3stagingprobe"
+                require(System.getenv("SR_TEST_APPLICATION_ID").isNullOrBlank() || localProbe) { "staging release must retain the Play package name" }
             }
         }
         flavorDimensions += "environment"

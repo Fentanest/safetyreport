@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-10-28 — staging 첫 실행 디렉터리 생성 경합 수정
+
+- Play190 첫 실행에서 WorkManager와 다른 엔진이 staging 디렉터리를 동시에 만들 때 exists 검사 뒤 mkdirs가 false가 되어 앱이 종료되는 문제를 재현했다. mkdirs 뒤 디렉터리 존재를 다시 확인하고 실제 실패·파일 충돌은 계속 거절한다.
+- 수정 전 로컬 R8 release에서도 같은 crash 재현, 수정 후 native5시험과 S20 fresh cold start5회 통과(로그인화면·WorkManager 실행·새crash0). 임시 시험 package만 사용·제거했고 Play190 데이터는 유지했다.
+- 해당 코드는 staging 전용이다. 정식 R8 APK에서 staging 클래스/주소 부재, S20 정식경로 cold start·WorkManager 성공·crash0을 확인했다. CI staging 단계에 디렉터리 경합·격리 native시험을 추가했다.
+
 ## 2026-10-28 — S20 내부 테스트 참여 후 스토어 재확인
 
 - 사용자 internal 참여 뒤 S20 Play 상세를 다시 확인하고, 허용된 Play Store 강제종료·재실행을 한 차례 수행했다. 재실행 전후 모두2.6.2와 “베타 테스트 프로그램에서 계정을 삭제하는 중” 안내가 남아 단계별 캡처 후 중단했다.
