@@ -34,6 +34,10 @@ on:
         description: '원본 CI metadata의 versionCode (재사용 때만, 새 번호 지정 아님)'
         type: string
         default: ''
+      automatic_internal_commit:
+        description: '재사용 복구 시에만: 별도 승인된 internal 자동 모드(검토 query 생략)'
+        type: boolean
+        default: false
       whatsnew:
         description: 'alpha 출시 노트(선택, 500자 이내). 비우면 docs/releases/unreleased.md → 없으면 "테스트 빌드 <이름> (<versionCode>) · <커밋>"'
         type: string
@@ -322,10 +326,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SOURCE_RUN: ${{ inputs.reuse_run_id }}
           SOURCE_CODE: ${{ inputs.reuse_version_code }}
+          AUTOMATIC_INTERNAL_COMMIT: ${{ inputs.automatic_internal_commit }}
         run: |
           pip install --quiet google-auth requests
-          python3 tool/recover_staging_internal.py --directory reuse-artifact --source-run "$SOURCE_RUN" --version-code "$SOURCE_CODE"
+          REVIEW_ARGS=()
+          if [[ "$AUTOMATIC_INTERNAL_COMMIT" == true ]]; then REVIEW_ARGS+=(--automatic-internal); fi
+          python3 tool/recover_staging_internal.py --directory reuse-artifact --source-run "$SOURCE_RUN" --version-code "$SOURCE_CODE" "${REVIEW_ARGS[@]}"
       - name: Preserve read-only API result
+        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: internal-recovery-${{ inputs.reuse_version_code }}-result

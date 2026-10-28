@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reuse a verified CI staging AAB; commit internal only, never send for review.
+"""Reuse a verified CI staging AAB; commit internal only under explicit review mode.
 
 Credentials stay in the approved GitHub environment. --validate-only is offline.
 """
@@ -40,6 +40,7 @@ def main():
     parser.add_argument('--version-code', required=True, type=int)
     parser.add_argument('--source-run', required=True, type=int)
     parser.add_argument('--validate-only', action='store_true')
+    parser.add_argument('--automatic-internal', action='store_true', help='Explicitly approved internal automatic mode; omit review query parameter')
     args = parser.parse_args()
     meta, aab, digest = artifact(args.directory, args.version_code)
     print(json.dumps({'version_code': args.version_code, 'aab_sha256': digest, 'source_commit': meta['commit']}))
@@ -78,7 +79,7 @@ def main():
     committed = False
     try:
         endpoint = f'{base}/edits/{edit}'
-        production_before = call('GET', endpoint + '/tracks/production')
+        guarded_before = {track: call('GET', endpoint + '/tracks/' + track) for track in ('production', 'alpha')}
         bundles = call('GET', endpoint + '/bundles').get('bundles', [])
         existing = next((b for b in bundles if int(b['versionCode']) == args.version_code), None)
         if existing:
@@ -98,9 +99,10 @@ def main():
             'name': f'2.7.0 ({args.version_code}) staging', 'versionCodes': [str(args.version_code)], 'status': 'completed',
             'releaseNotes': [{'language': 'ko-KR', 'text': 'v3 스테이징 검증용입니다. 시험계정과 합성 자료만 사용하며 앱 증명·서명 업로드·수신 영수증 경로를 확인합니다.'}],
         }]})
-        call('POST', endpoint + ':commit?changesNotSentForReview=true')
+        review_query = '' if args.automatic_internal else '?changesNotSentForReview=true'
+        call('POST', endpoint + ':commit' + review_query)
         committed = True
-        print('Internal edit committed with changesNotSentForReview=true; Console review was NOT requested.')
+        print('Internal edit committed; review parameter=' + ('omitted (approved automatic internal)' if args.automatic_internal else 'true') + '; Console button was not used.')
     finally:
         if not committed:
             requests.delete(f'{base}/edits/{edit}', headers=headers, timeout=60)
@@ -109,12 +111,13 @@ def main():
     try:
         endpoint = f'{base}/edits/{inspect}'
         internal = call('GET', endpoint + '/tracks/internal')
-        production_after = call('GET', endpoint + '/tracks/production')
-        if production_after != production_before:
-            raise ValueError('production changed outside this internal-only operation; investigate')
+        guarded_after = {track: call('GET', endpoint + '/tracks/' + track) for track in ('production', 'alpha')}
+        unchanged = {track: guarded_after[track] == guarded_before[track] for track in guarded_before}
         summary = {'version_code': args.version_code, 'internal_releases': [
             {k: row.get(k) for k in ('name', 'versionCodes', 'status')} for row in internal.get('releases', [])
-        ], 'production_unchanged': True, 'changes_not_sent_for_review': True,
+        ], 'production_unchanged': unchanged['production'], 'alpha_unchanged': unchanged['alpha'],
+            'changes_not_sent_for_review': not args.automatic_internal,
+            'commit_review_parameter': 'omitted' if args.automatic_internal else 'true',
             'tester_installability': 'not_proven_by_track_status', 'console_review_submitted': False}
         # Current Play API exposes lifecycle separately from the edit track status.
         summary['release_lifecycle'] = {}
@@ -139,6 +142,8 @@ def main():
             summary['play_certificate_sha256'] = sorted({g['certificateSha256Hash'] for g in generated.json().get('generatedApks', []) if g.get('certificateSha256Hash')})
         Path('internal-recovery-result.json').write_text(json.dumps(summary, ensure_ascii=False, indent=2) + '\n')
         print(json.dumps(summary, ensure_ascii=False))
+        if not all(unchanged.values()):
+            raise RuntimeError('Other track state changed; evidence saved, no rollback or further writes attempted')
     finally:
         call('DELETE', f'{base}/edits/{inspect}')
 

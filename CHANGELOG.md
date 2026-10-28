@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-10-28 — 191 internal 자동 모드 커밋 복구
+
+- Play가191 커밋에 changesNotSentForReview 생략을 요구해, 사용자 추가 승인에 한해 같은 서명 AAB를 재사용하는 internal 자동 모드를 추가했다. 기본 복구는 기존 true를 유지한다.
+- internal 외 PUT은 없고 commit 전후 production·alpha 전체 트랙 응답을 비교한다. Console 버튼은 조작하지 않으며 lifecycle API 결과와 변경 여부를 보존한다.
+
 ## 2026-10-28 — 새 checkout의 staging native CI 순서 보완
 
 - 전체 검증은 통과했지만 build job의 새 checkout에는 무시된 gradlew가 없어 staging native시험을 시작하지 못했다. Flutter가 wrapper를 생성하는 정식 AOT 패키징 뒤에 native시험을 배치했다. 앱 코드·시험 단언·번호 계산은 변경하지 않았다.
