@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-10-28 — upload session의 nullable 최상위 정책 필드 수정 (§4·§15)
+
+- 실제 S20 193 저장 응답은 정본대로 최상위 policy_version=null이고 정책 문자열은 upload_scope에 있었다. decoder의 무조건 일치 검사가 전송 전 FormatException을 내는 것을 재현해 null을 허용하고, nonnull일 때만 scope와 대조하도록 수정했다. scope 정책·계정·epoch·시간 검사는 유지한다.
+- 실제 응답의 식별자/시각을 합성 값으로 치환한 안전 fixture를 정본 JSON schema로 검증했다. upload null·일치/불일치·wrong type 및 consent의 정책/hash 필수성 회귀를 추가하고, gate→nonce/session→서명→ACK/receipt 합성 시험도 실제 nullable 형상으로 바꿨다.
+
 ## 2026-10-28 — 첫 v3 세션의 순환 gate 수정 (§4·§15)
 
 - S20 Play192에서 nonce 전에 batch 권한을 요구하여 `upload_session_required`로 멈추는 순환 조건을 확인했다. 세션 발급 권한 확인 → 실제 증명/세션 → 같은 connection의 batch 권한 재확인 순서로 고쳤다.

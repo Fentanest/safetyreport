@@ -78,8 +78,13 @@ class IssuedUploadSession {
         throw const FormatException('upload_session_invalid');
       }
     }
-    if (value['account_id'] != scope.fields['account_id'] ||
-        value['policy_version'] != scope.fields['policy_version']) {
+    // Upload policy is authoritative inside upload_scope. The shared response
+    // schema allows the consent-only top-level policy fields to be null.
+    // A supplied non-null duplicate must still agree; never substitute it.
+    if (!value.containsKey('policy_version') ||
+        value['account_id'] != scope.fields['account_id'] ||
+        (value['policy_version'] != null &&
+            value['policy_version'] != scope.fields['policy_version'])) {
       throw const FormatException('upload_session_scope_mismatch');
     }
     DateTime time(String key) {

@@ -46,3 +46,5 @@ staging entry에서만 고정 10개 ID와 원문 bytes/hash를 검사한 뒤 현
 정식 release script는 APK/AAB 모두의 AOT에 staging 로그인/seed/주소가 없음을 검사한 뒤 산출물을 보존한다. Node/Python schema 교차 검사는 staging CI의 opt-in 입력으로 설치·실행하며 production shared verify에는 새로운 설치 의존성을 넣지 않는다.
 
 정상 staging internal 업로드와 재시도는 같은 artifact 검증 도구를 쓴다. build/verify 성공·source SHA·AAB SHA·release 서명을 확인한 뒤 internal만 갱신한다. R8 mapping은 [공식 deobfuscation 업로드 API](https://developers.google.com/android-publisher/api-ref/rest/v3/edits.deobfuscationfiles/upload)로 같은 edit에 보낸다. commit 전후 alpha/production 전체 응답을 비교하고 API lifecycle을 보존한다. Console 검토 전송은 하지 않는다.
+
+Upload session 응답의 최상위 `policy_version`/`policy_sha256`은 null일 수 있다. 서명 정책은 반드시 검증된 `upload_scope.policy_version`에서 가져온다. 최상위 정책이 nonnull이면 scope와 일치해야 하며, null은 scope 검사를 생략한다는 뜻이 아니다. Consent proof의 정책/version hash는 계속 필수 nonnull이다. `test/fixtures/v3/upload-session-null-policy.json`은 실제 응답 형상을 보존하되 식별자와 시각은 합성 값으로 바꾼 회귀 자료다.
