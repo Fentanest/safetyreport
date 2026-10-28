@@ -31,6 +31,14 @@
 | 캠페인 | campaign_generation = 서버 세대 |
 | 고정 목록 판·페이지 | manifest_version + page |
 
+### 이벤트 head·binding·재시도
+
+`source_revision`은 같은 계정·dataset·신고 source head에서 단조 증가하는 정수다. A→B→A는 과거 A를 재사용하는 것이 아니라 현재 B 다음의 새 head이므로 새 revision과 event_id를 쓴다. 이전 outbox 본문은 제자리 수정하지 않고 superseded 기록과 대체 관계를 보존한다.
+
+동의 grant·connection·writer_epoch가 바뀌면 내용이 같아도 새 binding에 대한 새 event_id와 더 큰 source_revision으로 전송한다. 새 scope는 upload session의 upload_scope에서 가져온다. 다른 dataset_key는 별도 scope이며 기존 receipt 완료를 그대로 이전하지 않는다. 이 규칙은 서버의 ownership_state를 클라이언트가 선택하거나 소유권을 이전할 수 있다는 뜻이 아니다.
+
+HTTP 응답 유실은 event_id/source_revision/body/request를 바꾸지 않고 동일 요청을 재전송해 저장된 ACK를 조회한다. 같은 binding에서 upload session만 만료·갱신되면 불변 이벤트의 event_id/source_revision/body는 유지할 수 있으며, 새 session/request_id/sequence로 envelope를 다시 서명한다. request_id와 sequence는 동일 세션 내 멱등 식별자이므로 서로 다른 요청에 재사용하지 않는다. 이미 사용한 event_id를 변경된 event 본문에 붙이면 immutable conflict다.
+
 재시작·재시도는 run_id 유지, 로컬 데이터셋 변경/soft reset은 새 run. 이전 run의 미충족 목표는 새 run으로 넘긴다. envelope.run_id는 nullable이나 campaign_generation이 있으면 run_id·manifest_version을 함께 지정한다. campaign 배치가 목록보다 먼저 와도 run으로 묶는다.
 
 논리 content 키 = account_id + dataset_key + source_report_key + raw_sha256 + supplement_sha256 + content_revision. raw는 원문 UTF-8 바이트 SHA-256; supplement/observation은 canonical SHA-256. source_report_key는 기존 sourceReportKey 규칙을 유지한다. receipt는 당시 값을 보존하고 현재 raw/parsed 포인터와 일치할 때 현재 coverage다. 새 v2 revision은 이전 v3 증명을 상속하지 않는다. 물리 content ID는 이후 단계 6.5에서 이 의미를 보존하며 도입한다.

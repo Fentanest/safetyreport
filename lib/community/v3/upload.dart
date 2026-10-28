@@ -30,21 +30,24 @@ class V3Upload {
     }
   }
 
-  Future<Map<String, Object?>> event(Map<String, Object?> rawEvent) async {
-    // Transport/session/attempt IDs are deliberately absent from the content key.
+  Future<Map<String, Object?>> event(
+    Map<String, Object?> rawEvent, {
+    Map<String, Object?>? binding,
+  }) async {
     final content = v3Hash({
       'source_report_id': rawEvent['source_report_id'],
       'raw_sha256': (rawEvent['raw'] as Map)['sha256'],
       'supplement_sha256': rawEvent['supplement_sha256'],
     });
-    final key = 'event:$content';
-    final old = await state.read(key);
-    if (old != null) return old;
-    final head = await state.read('head:${rawEvent['source_report_id']}');
-    if (head?['content'] == content && head?['event'] is Map) {
-      final row = (head!['event'] as Map).cast<String, Object?>();
-      await state.write(key, row);
-      return row;
+    final headKey = 'head:${rawEvent['source_report_id']}';
+    final head = await state.read(headKey);
+    final bindingHash = binding == null ? null : v3Hash(binding);
+    // Only the current observation can be reused: A -> B -> A is revision 3.
+    // Ownership is immutable too; a rebind gets a new event, never a rewritten one.
+    if (head?['content'] == content &&
+        head?['binding'] == bindingHash &&
+        head?['event'] is Map) {
+      return (head!['event'] as Map).cast<String, Object?>();
     }
     final revision = (head?['revision'] as int? ?? 0) + 1;
     final row = {
@@ -52,17 +55,41 @@ class V3Upload {
       'event_id': newUuidV4(),
       'source_revision': revision,
     };
-    // Head contains the recoverable event, so a crash cannot reuse a revision.
-    await state.write('head:${rawEvent['source_report_id']}', {
+    await state.write(headKey, {
       'revision': revision,
       'content': content,
+      'binding': bindingHash,
       'event': row,
     });
-    await state.write(key, row);
     return row;
   }
 
   Future<Map<String, int>> run({
+    required List<Map<String, Object?>> inputs,
+    required String version,
+    required String trigger,
+    required String datasetKey,
+    Map<String, Object?>? binding,
+  }) async {
+    try {
+      return await _run(
+        inputs: inputs,
+        version: version,
+        trigger: trigger,
+        datasetKey: datasetKey,
+        binding: binding,
+      );
+    } on V3Failure catch (error) {
+      if (error.retryable && error.code != 'cooldown') {
+        await state.write('retry', {
+          'after_ms': now().add(error.retryAfter).millisecondsSinceEpoch,
+        });
+      }
+      rethrow;
+    }
+  }
+
+  Future<Map<String, int>> _run({
     required List<Map<String, Object?>> inputs,
     required String version,
     required String trigger,
@@ -85,28 +112,40 @@ class V3Upload {
     final run = await state.read('run') ?? {'id': newUuidV4()};
     await state.write('run', run);
     IssuedUploadSession? issued;
+    final events = <String, Map<String, Object?>>{};
+    // Resume uncertain outcomes before observing new content. Superseded scopes
+    // retain their exact signed bytes for audit but are never sent under a new binding.
+    for (final entry in (await state.entries('batch:')).entries) {
+      final body = entry.value;
+      final e = (body['events'] as List).single as Map;
+      final id = e['event_id'] as String;
+      if (binding != null && binding.keys.any((k) => body[k] != binding[k])) {
+        await state.write('superseded:$id', body);
+        await state.remove(entry.key);
+      } else {
+        events[id] = e.cast<String, Object?>();
+      }
+    }
     for (final input in inputs.take(10)) {
       await fence();
-      final e = await event(input);
+      final e = await event(input, binding: binding);
+      events[e['event_id'] as String] = e;
+    }
+    for (final e in events.values) {
+      await fence();
       final id = e['event_id'] as String;
       var ack = await state.read('ack:$id');
-      if (binding != null &&
-          ack != null &&
-          ack['_binding'] != v3Hash(binding)) {
-        await state.remove('ack:$id');
-        ack = null;
-      }
       if (ack == null) {
         var body = await state.read('batch:$id');
-        if (binding != null &&
-            body != null &&
-            binding.keys.any((k) => body![k] != binding[k])) {
-          await state.remove('batch:$id');
-          body = null;
-        }
         try {
           if (body == null) {
             issued ??= await session();
+            if (binding != null &&
+                binding.keys.any(
+                  (k) => issued!.scope.fields[k] != binding[k],
+                )) {
+              throw const V3Failure('context_mismatch', retryable: false);
+            }
             body = v3Envelope(
               session: issued,
               events: [e],
@@ -149,11 +188,6 @@ class V3Upload {
             // Only a definitive expired/rejected session allows replacing the envelope.
             await state.remove('batch:$id');
           }
-          if (error.retryable) {
-            await state.write('retry', {
-              'after_ms': now().add(error.retryAfter).millisecondsSinceEpoch,
-            });
-          }
           rethrow;
         }
       }
@@ -193,7 +227,12 @@ class V3Upload {
         throw const FormatException('receipt_content_mismatch');
       }
       await fence();
-      await state.write('receipt:$id', row.cast<String, Object?>());
+      await state.write('receipt:$id', {
+        ...row.cast<String, Object?>(),
+        '_next_poll_ms': now()
+            .add(const Duration(minutes: 15))
+            .millisecondsSinceEpoch,
+      });
       if (status == 'published' && row['attested'] == true) {
         result['published'] = result['published']! + 1;
       } else if (status == 'not_public' && row['attested'] == true) {

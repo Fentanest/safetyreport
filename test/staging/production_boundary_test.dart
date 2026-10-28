@@ -25,6 +25,14 @@ void main() {
         ),
       );
       expect(script, contains('PROFILE_ARGS=()'));
+      expect(
+        script,
+        contains(r'check_staging_artifacts.py --production "$AAB_BUILT"'),
+      );
+      expect(
+        script,
+        contains(r'check_staging_artifacts.py --production "$APK_BUILT"'),
+      );
       final gradle = File('android/app/build.gradle.kts').readAsStringSync();
       expect(gradle, contains('staging requires an explicit --flavor staging'));
       expect(

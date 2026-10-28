@@ -3,11 +3,13 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:sqflite/sqflite.dart';
 import '../../services/app_storage_scope.dart';
 import '../attestation/handshake.dart';
+import 'wire.dart';
 
 const v3PendingStorageKey = 'community_v3_attestation_pending';
 
 abstract class V3State {
   Future<Map<String, Object?>?> read(String key);
+  Future<Map<String, Map<String, Object?>>> entries(String prefix);
   Future<void> write(String key, Map<String, Object?> value);
   Future<void> remove(String key);
 }
@@ -34,6 +36,20 @@ class SqlV3State implements V3State {
   }
 
   @override
+  Future<Map<String, Map<String, Object?>>> entries(String prefix) async {
+    final rows = await db.query(
+      'v3_client_state',
+      where: 'scope=? AND substr(key,1,?)=?',
+      whereArgs: [scope, prefix.length, prefix],
+    );
+    return {
+      for (final r in rows)
+        r['key'] as String: (jsonDecode(r['value'] as String) as Map)
+            .cast<String, Object?>(),
+    };
+  }
+
+  @override
   Future<void> write(String key, Map<String, Object?> value) async {
     await db.insert('v3_client_state', {
       'scope': scope,
@@ -50,6 +66,56 @@ class SqlV3State implements V3State {
       whereArgs: [scope, key],
     );
   }
+}
+
+String v3StateScope({
+  required String owner,
+  required String local,
+  required Object? dataset,
+}) => v3Hash({'owner': owner, 'dataset': dataset, 'local': local});
+
+/// Durable work, including a failure before the first successful run summary.
+Future<DateTime?> v3NextDue(V3State state, {required DateTime now}) async {
+  DateTime? due;
+  void consider(DateTime value) {
+    if (due == null || value.isBefore(due!)) due = value;
+  }
+
+  if ((await state.entries('batch:')).isNotEmpty) consider(now);
+  for (final head in (await state.entries('head:')).values) {
+    if (head['event'] is! Map) continue;
+    final id = (head['event'] as Map)['event_id'];
+    if (await state.read('blocked:$id') != null) continue;
+    final ack = await state.read('ack:$id');
+    if (ack == null) {
+      consider(now);
+      continue;
+    }
+    final results = ack['results'];
+    if (results is List &&
+        results.length == 1 &&
+        (results.single as Map)['status'] == 'rejected') {
+      continue;
+    }
+    final receipt = await state.read('receipt:$id');
+    if (receipt?['attested'] == true &&
+        ['published', 'not_public'].contains(receipt?['state'])) {
+      continue;
+    }
+    consider(
+      DateTime.fromMillisecondsSinceEpoch(
+        receipt?['_next_poll_ms'] as int? ?? now.millisecondsSinceEpoch,
+        isUtc: true,
+      ),
+    );
+  }
+  if (due == null) return null;
+  final retry = (await state.read('retry'))?['after_ms'] as int?;
+  if (retry != null) {
+    final cooldown = DateTime.fromMillisecondsSinceEpoch(retry, isUtc: true);
+    if (cooldown.isAfter(due!)) due = cooldown;
+  }
+  return due;
 }
 
 class SecureAttestationPending implements AttestationPendingStore {

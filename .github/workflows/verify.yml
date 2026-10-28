@@ -5,6 +5,10 @@ on:
     branches: [dev, main]
   workflow_dispatch:
   workflow_call:
+    inputs:
+      staging_contracts:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -16,14 +20,18 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
+        if: inputs.staging_contracts == true
         with:
           node-version: 22
       - uses: actions/setup-python@v6
+        if: inputs.staging_contracts == true
         with:
           python-version: '3.12'
       - name: Install contract schema validator
+        if: inputs.staging_contracts == true
         run: python -m pip install jsonschema==4.25.1
       - name: Verify with pinned SDK and fixtures
         env:
           FLUTTER_BIN: ${{ vars.FLUTTER_BIN }}
+          VERIFY_STAGING_CONTRACTS: ${{ inputs.staging_contracts }}
         run: bash tool/verify_refactoring.sh

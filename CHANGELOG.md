@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-10-28 — staging fixture 초기화 및 v3 이벤트·복구 수정 (§4·§15·§16)
+
+- 합성 fixture를 먼저 만든 탓에 legacy 재수집 화면에 걸리는 경로를 수정했다. 고정 ID/원문을 검증하고 현재 parser로 재생성한 staging 전용 기준선은 실제 수집 run과 구분한다. production 기준선과 원격 gate는 보존한다.
+- A→B→A와 grant/connection/writer 변경 시 새 event ID·증가 revision을 발급한다. 응답 유실의 기존 봉투 bytes와 과거 ACK는 보존한다.
+- 재시작 복구는 저장된 batch/ACK/receipt 및 retry clock으로 판단한다. 첫 요청 응답 유실·429의 DB 재연결 회귀 시험을 추가했다.
+- staging 전용 Node/Python 검증 준비를 opt-in으로 분리하고 정식 APK/AAB에도 staging AOT 부재 검사를 연결했다.
+- 전체 회귀에서 드러난 철회 완료 시험의 고정 300ms 대기를 최대 5초의 실제 SQLite 완료 조건 대기로 바꿨다. 철회 완료 단언은 유지한다.
+- 정상 staging internal 업로드에도 검증된 artifact 복구 도구를 사용한다. source commit·서명·해시 검증, R8 mapping 전송, production/alpha 전후 비교와 lifecycle 기록을 유지한다.
+
 ## 2026-10-28 — 191 internal 자동 모드 커밋 복구
 
 - Play가191 커밋에 changesNotSentForReview 생략을 요구해, 사용자 추가 승인에 한해 같은 서명 AAB를 재사용하는 internal 자동 모드를 추가했다. 기본 복구는 기존 true를 유지한다.

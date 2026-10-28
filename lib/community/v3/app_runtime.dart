@@ -147,11 +147,11 @@ class V3AppRuntime {
     required Future<bool> Function() ownsLease,
   }) async {
     final local = await store.localDatasetId();
-    final scope = v3Hash({
-      'owner': identity.owner,
-      'dataset': context['dataset_key'],
-      'local': local,
-    });
+    final scope = v3StateScope(
+      owner: identity.owner,
+      dataset: context['dataset_key'],
+      local: local,
+    );
     final state = SqlV3State(store.db, scope);
     await state.initialize();
     Future<bool> current() async {
@@ -230,6 +230,7 @@ class V3AppRuntime {
               'dataset_key',
               'connection_id',
               'consent_grant_id',
+              'writer_epoch',
             ].any((k) => issued.scope.fields[k] != context[k])) {
           throw const V3Failure('context_mismatch', retryable: false);
         }

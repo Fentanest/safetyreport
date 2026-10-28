@@ -40,6 +40,7 @@ def main():
     parser.add_argument('--version-code', required=True, type=int)
     parser.add_argument('--source-run', required=True, type=int)
     parser.add_argument('--validate-only', action='store_true')
+    parser.add_argument('--upload-mapping', action='store_true')
     parser.add_argument('--automatic-internal', action='store_true', help='Explicitly approved internal automatic mode; omit review query parameter')
     args = parser.parse_args()
     meta, aab, digest = artifact(args.directory, args.version_code)
@@ -95,6 +96,16 @@ def main():
             if int(uploaded['versionCode']) != args.version_code or uploaded.get('sha256', '').lower() != digest:
                 raise ValueError('uploaded bundle identity mismatch')
             print('Original signed CI artifact uploaded with its original versionCode.')
+        if args.upload_mapping:
+            mapping = aab.parent / 'mapping.txt'
+            expected_mapping = meta['outputs']['aab']['files']['mapping.txt']
+            if hashlib.sha256(mapping.read_bytes()).hexdigest() != expected_mapping:
+                raise ValueError('mapping digest mismatch')
+            # Official edits.deobfuscationfiles.upload media endpoint.
+            upload_mapping = f'https://androidpublisher.googleapis.com/upload/androidpublisher/v3/applications/{PKG}/edits/{edit}/apks/{args.version_code}/deobfuscationFiles/proguard?uploadType=media'
+            with mapping.open('rb') as stream:
+                response = requests.post(upload_mapping, headers={**headers, 'Content-Type': 'application/octet-stream'}, data=stream, timeout=120)
+            response.raise_for_status()
         call('PUT', endpoint + '/tracks/internal', {'track': 'internal', 'releases': [{
             'name': f'2.7.0 ({args.version_code}) staging', 'versionCodes': [str(args.version_code)], 'status': 'completed',
             'releaseNotes': [{'language': 'ko-KR', 'text': 'v3 스테이징 검증용입니다. 시험계정과 합성 자료만 사용하며 앱 증명·서명 업로드·수신 영수증 경로를 확인합니다.'}],

@@ -503,7 +503,13 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 50));
       accept = true;
       auth.setPhase(CommunityAccountPhase.connected);
-      await Future<void>.delayed(const Duration(milliseconds: 300));
+      // Real SQLite/secure-storage work can exceed a fixed 300 ms under the
+      // full suite. Wait for the actual durable completion, with a hard bound.
+      final completion = Stopwatch()..start();
+      while (await CommunityReset.pending(store) != null &&
+          completion.elapsed < const Duration(seconds: 5)) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
       expect(
         await CommunityReset.pending(store),
         isNull,

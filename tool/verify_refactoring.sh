@@ -35,7 +35,13 @@ if actual - allowed or ('issues found.' not in text and 'No issues found!' not i
 if int(sys.argv[2]) not in (0, 1):
     raise SystemExit('Analyzer process failed')
 PY
-"$flutter_cli" test --no-pub --concurrency=4
+test_args=()
+if [[ "${VERIFY_STAGING_CONTRACTS:-false}" == true ]]; then
+  test_args+=(--concurrency=4)
+else
+  test_args+=(--exclude-tags=v3-external)
+fi
+"$flutter_cli" test --no-pub "${test_args[@]}"
 # Gradle's settings read flutter.sdk from an ignored local file. Temporarily
 # point it at the same pinned SDK used above, and restore the original bytes.
 flutter_sdk=$(dirname "$(dirname "$(readlink -f "$flutter_cli")")")

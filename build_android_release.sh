@@ -177,6 +177,9 @@ else
     "${COMMUNITY_DART_DEFINE_ARGS[@]}"
   APK_BUILT="$SCRIPT_DIR/build/app/outputs/flutter-apk/app-release.apk"
   if [[ "$ANDROID_BUILD_PROFILE" == staging ]]; then APK_BUILT="$SCRIPT_DIR/build/app/outputs/flutter-apk/app-staging-release.apk"; fi
+  if [[ "$ANDROID_BUILD_PROFILE" == production ]]; then
+    python3 tool/check_staging_artifacts.py --production "$APK_BUILT"
+  fi
   APK_PATH="$SCRIPT_DIR/build/app/outputs/flutter-apk/mysafetyreport$NAME_SUFFIX.apk"
   cp "$APK_BUILT" "$APK_PATH"
   preserve_android_outputs "$SCRIPT_DIR" apk "$APK_PATH" "$DIST_DIR" "$EXPECT_RELEASE_KEY" "$PROFILE_MAPPING"
@@ -191,6 +194,8 @@ AAB_PATH="$SCRIPT_DIR/build/app/outputs/bundle/release/mysafetyreport$NAME_SUFFI
 if [[ "$ANDROID_BUILD_PROFILE" == staging ]]; then
   AAB_BUILT="$SCRIPT_DIR/build/app/outputs/bundle/stagingRelease/app-staging-release.aab"
   python3 tool/check_staging_artifacts.py --staging "$AAB_BUILT"
+else
+  python3 tool/check_staging_artifacts.py --production "$AAB_BUILT"
 fi
 mkdir -p "$(dirname "$AAB_PATH")"
 cp "$AAB_BUILT" "$AAB_PATH"

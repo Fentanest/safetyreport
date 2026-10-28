@@ -23,7 +23,7 @@
 
 staging 동의 화면은 표시한 policy/hash로 consent 전용 nonce·실제 Google 토큰을 얻고 proof_id를 protocol3 동의 요청에 넣는다. 연결 등록은 기존 일반 앱 경로를 사용한다. staging 일반 uploader는 기존 로그인/동의/writer/삭제/업데이트 gate와 업로드 lease를 통과한 뒤 서버 can_upload_batch를 다시 확인한다. 별도 upload nonce/token으로 발급된 upload_scope를 고정하고 Android DER 서명을 P1363로 바꿔 gzip 요청을 보낸다. 정상 production 빌드의 v3 전환은 이번 내부 트랙 단계에서 활성화하지 않는다.
 
-최소 시험 입력은 격리된 합성 DB의 저장 원문 10건이다. 이 단계는 모든 원문을 순회하는 캠페인 구현이 아니다. 이벤트 내용 키는 계정/공식 데이터셋/로컬 DB 아래 source ID+raw hash+supplement hash이며 세션/요청/연결 교체 때문에 새 내용으로 만들지 않는다. 단일 작성 lease 아래 revision/event ID를 저장하고, head에 복구 가능한 이벤트를 먼저 보존한다. grant/connection/writer가 바뀌면 봉투·ACK 범위를 재준비하고 원문 이벤트 identity는 유지한다. 암호화 pending은 로그인 세대에 결합하며 로그아웃 때 삭제한다.
+최소 시험 입력은 격리된 합성 DB의 저장 원문 10건이다. 이 단계는 모든 원문을 순회하는 캠페인 구현이 아니다. 이벤트 내용 키는 계정/공식 데이터셋/로컬 DB 아래 source ID+raw hash+supplement hash이며 현재 head와 내용·binding이 같을 때만 이벤트를 재사용한다. A→B→A는 새 revision이며 세션/요청 교체만으로는 새 관측이 되지 않는다. 단일 작성 lease 아래 revision/event ID를 저장하고, head에 복구 가능한 이벤트를 먼저 보존한다. grant/connection/writer가 바뀌면 새 event ID와 source head의 다음 revision을 발급한다. 이전 ACK는 보존하며 불확정 이전 scope 봉투는 superseded로 보관하고 새 scope로 재서명하지 않는다. 같은 binding의 응답 유실은 서명 bytes 그대로 먼저 재전송한다. background recovery는 durable batch/head/ACK/receipt와 retry clock을 읽고, receipt가 대기 중이면 15분 후 다시 조회한다. 암호화 pending은 로그인 세대에 결합하며 로그아웃 때 삭제한다.
 
 봉투는 ACK까지 SQLite에 보존해 응답 유실 시 같은 ID·sequence·서명·본문을 재전송한다. 확인된 세션 만료 때만 새 세션/봉투를 준비한다. 원문 1MiB·JSON3MiB·gzip2MiB 한도를 넘으면 그 행을 blocked로 격리하고 다음 행을 진행한다. 이 최소 경로는 한 봉투에 한 이벤트를 사용한다. ACK의 request ID/digest/event/content를 확인한 뒤 영속 저장하고, receipt는 같은 event/receipt/content 결합을 다시 확인한다. 수신·파싱 대기·공개·비공개를 분리하고 알 수 없는 receipt enum은 대기로 남긴다. 파싱 대기는 15분 뒤 재조회한다. 캠페인 완료·챌린지 처리·운영 v3 일괄 전환은 별도 단계다.
 
@@ -38,3 +38,11 @@ staging 동의 화면은 표시한 policy/hash로 consent 전용 nonce·실제 G
 사용자가 승인한 범위는 `feat/2.7.0` push, 필요한 공개 변수 설정, `gh workflow run build-apk.yml --ref feat/2.7.0 -f profile=staging-internal` 실행과 이 run의 internal 업로드를 묶는다. PR/merge/production 배포는 포함하지 않는다. 다른 브랜치 workflow 실행은 GitHub의 [수동 실행 --ref 안내](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow?tool=cli)를 따른다. 실제 AAB/versionCode/upload certificate SHA256은 승인된 CI가 만든 artifact와 build-meta/signing-cert에서 확정한다. 아직 발급되지 않은 값을 실제 산출물로 표시하지 않는다. 추가 사용자 승인으로 internal 직접 출시가 허용됐으며 production/main은 여전히 제외한다. server 허용 목록에는 upload certificate가 아니라 Play App Signing 공개 certificate digest를 별도로 전달해야 한다.
 
 같은 package·높은 versionCode의 내부 트랙 설치는 운영 앱 위의 업데이트다. 운영 복귀는 더 높은 production 2.7.0을 기다리거나 앱 삭제 후 재설치가 필요하며, 삭제하면 로컬 데이터가 손실된다. S20은 내부 트랙 설치 뒤 실제 PLAY_RECOGNIZED + MEETS_DEVICE_INTEGRITY → 동의/연결/세션 → signed raw → ACK/receipt를 확인한다. debug의 기기 통과 기록을 이 전체 성공 증거로 대체하지 않는다.
+
+## 합성 fixture의 로컬 분류 기준선
+
+staging entry에서만 고정 10개 ID와 원문 bytes/hash를 검사한 뒤 현재 parser로 다시 생성한다. 191의 이미 완성된 fixture도 같은 검사를 통과해야 한다. 외부 ID/변조 원문/불완전 complete marker/실행 중 rebuild checkpoint는 중단한다. `staging_fixture_current` 기준선은 현재 분류가 반영된 합성 입력이라는 뜻이며 공식 수집 run·서버 consent·Integrity 성공을 뜻하지 않는다. production의 fresh-install/legacy 기준선 코드와 원격 gate는 바뀌지 않는다.
+
+정식 release script는 APK/AAB 모두의 AOT에 staging 로그인/seed/주소가 없음을 검사한 뒤 산출물을 보존한다. Node/Python schema 교차 검사는 staging CI의 opt-in 입력으로 설치·실행하며 production shared verify에는 새로운 설치 의존성을 넣지 않는다.
+
+정상 staging internal 업로드와 재시도는 같은 artifact 검증 도구를 쓴다. build/verify 성공·source SHA·AAB SHA·release 서명을 확인한 뒤 internal만 갱신한다. R8 mapping은 [공식 deobfuscation 업로드 API](https://developers.google.com/android-publisher/api-ref/rest/v3/edits.deobfuscationfiles/upload)로 같은 edit에 보낸다. commit 전후 alpha/production 전체 응답을 비교하고 API lifecycle을 보존한다. Console 검토 전송은 하지 않는다.

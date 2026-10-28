@@ -22,6 +22,11 @@ class Memory implements V3State {
   }
 
   @override
+  Future<Map<String, Map<String, Object?>>> entries(String prefix) async => {
+    for (final key in rows.keys.where((k) => k.startsWith(prefix)))
+      key: (await read(key))!,
+  };
+  @override
   Future<void> remove(String key) async {
     rows.remove(key);
   }
@@ -129,26 +134,28 @@ Map<String, Object?> input([String id = 'synthetic', int length = 20]) {
   };
 }
 
-IssuedUploadSession issued() => IssuedUploadSession.fromJson({
-  'protocol': 3,
-  'purpose': 'upload',
-  'session_id': '11111111-1111-4111-8111-111111111111',
-  'key_id': '22222222-2222-4222-8222-222222222222',
-  'account_id': '33333333-3333-4333-8333-333333333333',
-  'policy_version': 'test',
-  'issued_at': '2026-10-28T00:00:00Z',
-  'renew_after': '2026-10-28T00:50:00Z',
-  'expires_at': '2026-10-28T01:00:00Z',
-  'upload_scope': {
-    'account_id': '33333333-3333-4333-8333-333333333333',
-    'dataset_key': 'a' * 64,
-    'connection_id': '55555555-5555-4555-8555-555555555555',
-    'consent_grant_id': '66666666-6666-4666-8666-666666666666',
-    'consent_epoch': 3,
-    'writer_epoch': 7,
-    'policy_version': 'test',
-  },
-});
+IssuedUploadSession issued({Map<String, Object?> overrides = const {}}) =>
+    IssuedUploadSession.fromJson({
+      'protocol': 3,
+      'purpose': 'upload',
+      'session_id': '11111111-1111-4111-8111-111111111111',
+      'key_id': '22222222-2222-4222-8222-222222222222',
+      'account_id': '33333333-3333-4333-8333-333333333333',
+      'policy_version': 'test',
+      'issued_at': '2026-10-28T00:00:00Z',
+      'renew_after': '2026-10-28T00:50:00Z',
+      'expires_at': '2026-10-28T01:00:00Z',
+      'upload_scope': {
+        'account_id': '33333333-3333-4333-8333-333333333333',
+        'dataset_key': 'a' * 64,
+        'connection_id': '55555555-5555-4555-8555-555555555555',
+        'consent_grant_id': '66666666-6666-4666-8666-666666666666',
+        'consent_epoch': 3,
+        'writer_epoch': 7,
+        'policy_version': 'test',
+        ...overrides,
+      },
+    });
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   for (final loss in [false, true]) {
@@ -221,6 +228,123 @@ void main() {
       expect((api.sent.first['events'] as List).single['writer_epoch'], 7);
     });
   }
+  V3Upload uploader(
+    Memory state,
+    Api api, {
+    IssuedUploadSession Function()? session,
+    DateTime Function()? now,
+  }) => V3Upload(
+    state: state,
+    api: api,
+    session: () async => (session ?? issued)(),
+    sequence: (_) async => 1,
+    sign: (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
+    current: () async => true,
+    now: now,
+  );
+  Future<Map<String, int>> send(
+    V3Upload u,
+    List<Map<String, Object?>> rows, {
+    Map<String, Object?>? binding,
+  }) => u.run(
+    inputs: rows,
+    version: '2.7.0',
+    trigger: 'recovery',
+    datasetKey: 'a' * 64,
+    binding: binding,
+  );
+  test(
+    'A -> B -> A sends new revisions; only unchanged head reuses ACK',
+    () async {
+      final state = Memory(), api = Api();
+      for (final size in [20, 21, 20, 20]) {
+        await send(uploader(state, api), [input('same', size)]);
+      }
+      final events = api.sent
+          .map((b) => (b['events'] as List).single as Map)
+          .toList();
+      expect(events.map((e) => e['source_revision']), [1, 2, 3]);
+      expect(events.map((e) => e['event_id']).toSet(), hasLength(3));
+    },
+  );
+  for (final changed in ['consent_grant_id', 'connection_id', 'writer_epoch']) {
+    test('immutable event is reissued after $changed changes', () async {
+      final state = Memory(), api = Api();
+      var session = issued();
+      Map<String, Object?> binding() => {
+        for (final k in ['consent_grant_id', 'connection_id', 'writer_epoch'])
+          k: session.scope.fields[k],
+      };
+      await send(uploader(state, api), [input()], binding: binding());
+
+      // Use the response fixture so the session carries the new binding itself.
+      final scope = Map<String, Object?>.from(session.scope.fields);
+      scope[changed] = changed == 'writer_epoch'
+          ? 8
+          : '77777777-7777-4777-8777-777777777777';
+      session = issued(overrides: scope);
+      await send(uploader(state, api, session: () => session), [
+        input(),
+      ], binding: binding());
+      final first = (api.sent.first['events'] as List).single as Map;
+      final last = (api.sent.last['events'] as List).single as Map;
+      expect(last['event_id'], isNot(first['event_id']));
+      expect(last['source_revision'], 2);
+      expect(await state.read('ack:${first['event_id']}'), isNotNull);
+    });
+  }
+  test(
+    'unknown old content is replayed unchanged before a new observation',
+    () async {
+      final state = Memory(), api = Api()..lose = true;
+      await expectLater(
+        send(uploader(state, api), [input()]),
+        throwsA(isA<TimeoutException>()),
+      );
+      final exact = jsonEncode(api.sent.first);
+      await send(uploader(state, api), [input('synthetic', 21)]);
+      expect(jsonEncode(api.sent[1]), exact);
+      expect(
+        ((api.sent[2]['events'] as List).single as Map)['source_revision'],
+        2,
+      );
+    },
+  );
+  test(
+    'pending old binding is archived without rewriting signed bytes',
+    () async {
+      final state = Memory(), api = Api()..lose = true;
+      final oldBinding = {
+        for (final k in ['connection_id', 'consent_grant_id', 'writer_epoch'])
+          k: issued().scope.fields[k],
+      };
+      await expectLater(
+        send(uploader(state, api), [input()], binding: oldBinding),
+        throwsA(isA<TimeoutException>()),
+      );
+      final original = jsonEncode(api.sent.single);
+      final next = {...oldBinding, 'writer_epoch': 8};
+      await send(
+        uploader(
+          state,
+          api,
+          session: () => issued(overrides: {'writer_epoch': 8}),
+        ),
+        [input()],
+        binding: next,
+      );
+      expect(api.sent, hasLength(2));
+      final first = (api.sent.first['events'] as List).single as Map;
+      final last = (api.sent.last['events'] as List).single as Map;
+      expect(last['event_id'], isNot(first['event_id']));
+      expect(last['source_revision'], 2);
+      expect(
+        jsonEncode(await state.read('superseded:${first['event_id']}')),
+        original,
+      );
+      expect(await state.read('batch:${first['event_id']}'), isNull);
+    },
+  );
   test('wrong ACK never commits; wrong receipt cannot publish', () async {
     final state = Memory(), api = Api()..badAck = true;
     final uploader = V3Upload(
@@ -317,7 +441,7 @@ void main() {
     } finally {
       await dir.delete(recursive: true);
     }
-  });
+  }, tags: ['v3-external']);
   test(
     'native DER conversion verifies with independent Node P256 verifier',
     () async {
@@ -342,5 +466,6 @@ void main() {
         throwsFormatException,
       );
     },
+    tags: ['v3-external'],
   );
 }

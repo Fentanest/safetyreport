@@ -37,3 +37,5 @@ Google decode 판정 allowlist(appRecognitionVerdict, deviceRecognitionVerdict �
 작업 로그 전송 순번 기록(ops 소유 client_log_streams): 커뮤니티 UUID·설치 ID·순번·마지막 배치 요약값, 로그 내용 없음. 마지막 전송 후1년. work_log/배치 영수증의14 UTC 날짜와 구분한다.
 
 일일 업로드 quota는 UUID·KST 날짜·신규 식별자 건수·raw byte 합계만, 일일 행 생성 후30일 보관한다. 신고 식별자/본문은 없다. internal_community_v3_quota_retention으로 만료된 일일 행만 정리하며 현재 날짜 한도를 초기화하지 않는다.
+
+D8 추가 확정: 운영자 조작 감사(`community_v3_ops_actions` 및 기존 ops 감사)는 기록 생성 시각부터 UTC 달력 1년 보관 후 삭제한다. 결과/재시도 갱신으로 만료를 연장하지 않는다. 만료된 요청 키의 멱등 보장은 종료되며 오래된 generation/revision은 CAS로 재확인한다. 정리 job은 만료 행만 제한된 묶음으로 삭제하고 재실행 가능하다.

@@ -1,3 +1,4 @@
+import '../v3/persistence.dart';
 import '../../services/app_storage_scope.dart';
 import '../v3/app_runtime.dart';
 import '../v3/client.dart';
@@ -31,7 +32,7 @@ import 'package:sqflite/sqflite.dart';
 
 import '../../models/app_mode.dart';
 import '../../services/community_auth_service.dart'
-    show CommunityTokenResult, CommunityTokenStatus;
+    show CommunityAuthService, CommunityTokenResult, CommunityTokenStatus;
 import '../capture/community_capture.dart';
 import '../capture/reshare.dart';
 import '../capture/server_completed.dart' show deletionCleanupPending;
@@ -424,14 +425,22 @@ class CommunityUploader {
     final ctx = await store.activeContext();
     if (ctx == null) return null;
     if (isStagingBuild) {
-      final saved = await store.meta(
-        'v3_status:${ctx['contributor_fingerprint']}',
+      final auth = CommunityAuthService.instance;
+      final owner = await auth.sessionUserId();
+      if (owner == null ||
+          await auth.sessionFingerprint() != ctx['contributor_fingerprint']) {
+        return null;
+      }
+      final state = SqlV3State(
+        store.db,
+        v3StateScope(
+          owner: owner,
+          dataset: ctx['dataset_key'],
+          local: await store.localDatasetId(),
+        ),
       );
-      return saved == null
-          ? null
-          : DateTime.tryParse(
-              (jsonDecode(saved) as Map)['next_retry_at'] as String? ?? '',
-            );
+      await state.initialize();
+      return v3NextDue(state, now: DateTime.now().toUtc());
     }
     final (control, waitUntil, _) = await _controlGate(store, _scopes(ctx));
     if (control == 'cooldown') return waitUntil;

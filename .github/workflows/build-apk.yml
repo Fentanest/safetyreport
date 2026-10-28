@@ -58,6 +58,8 @@ jobs:
   verify:
     if: inputs.reuse_run_id == ''
     uses: ./.github/workflows/verify.yml
+    with:
+      staging_contracts: ${{ inputs.profile == 'staging-internal' }}
     permissions:
       contents: read
 
@@ -170,6 +172,7 @@ jobs:
       run: |
         source ./build_android_common.sh
         resolve_pinned_flutter "$PWD"
+        python3 tool/test_recover_staging_internal.py
         "$FLUTTER_BIN" test --flavor staging test/staging
         test ! -f android/key.properties
         ALLOW_DEBUG_SIGNED_RELEASE=1 "$FLUTTER_BIN" build apk --release --target lib/main.dart --target-platform android-arm64 --build-name 2.7.0 --build-number "$CHECK_VERSION_CODE"
@@ -222,6 +225,7 @@ jobs:
     environment: play
     permissions:
       contents: read
+      actions: read
 
     steps:
     - name: Checkout repository
@@ -285,16 +289,38 @@ jobs:
     # 같은 versionCode 가 이미 Play 에 있으면 Google Play Developer API 가 그대로 오류를 내고,
     # 이 action 도 그 오류로 실패한다 — 메시지를 가리거나 삼키지 않는다(continue-on-error 없음).
     - name: Upload to selected test track
+      if: inputs.profile != 'staging-internal'
       uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
       with:
         serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
         packageName: com.fentanest.mysafetyreport
         releaseFiles: ${{ steps.paths.outputs.aab }}
-        track: ${{ inputs.profile == 'staging-internal' && 'internal' || 'alpha' }}
+        track: alpha
         status: completed
-        changesNotSentForReview: ${{ inputs.profile == 'staging-internal' }}
         mappingFile: ${{ steps.paths.outputs.mapping }}
         whatsNewDirectory: whatsnew
+
+    - name: Commit verified staging AAB to internal with guarded tracks
+      if: inputs.profile == 'staging-internal' && github.ref == 'refs/heads/feat/2.7.0'
+      env:
+        SA_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+        GH_TOKEN: ${{ github.token }}
+        SOURCE_RUN: ${{ github.run_id }}
+        SOURCE_CODE: ${{ needs.build-aab.outputs.version_code }}
+        AUTOMATIC_INTERNAL_COMMIT: ${{ inputs.automatic_internal_commit }}
+      run: |
+        pip install --quiet google-auth requests
+        REVIEW_ARGS=()
+        if [[ "$AUTOMATIC_INTERNAL_COMMIT" == true ]]; then REVIEW_ARGS+=(--automatic-internal); fi
+        python3 tool/recover_staging_internal.py --directory artifacts/mapping --source-run "$SOURCE_RUN" --version-code "$SOURCE_CODE" --upload-mapping "${REVIEW_ARGS[@]}"
+    - name: Preserve internal track and lifecycle comparison
+      if: always() && inputs.profile == 'staging-internal'
+      uses: actions/upload-artifact@v7
+      with:
+        name: internal-${{ needs.build-aab.outputs.version_code }}-result
+        path: internal-recovery-result.json
+        if-no-files-found: error
+        retention-days: 7
 
   # 정식 릴리즈(태그·GitHub Release·Play production 업로드·릴리스 노트 확정)는 `.github/workflows/production.yml`
   # 로 옮겼다(2026-10-13). 이 파일은 더 이상 태그·Release 를 만들지 않는다.
