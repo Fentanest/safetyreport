@@ -195,15 +195,54 @@ void main() {
       );
       await StandaloneApiService.fetchReportDetail('R1');
       await StandaloneApiService.fetchReportDetail('R2');
-      expect(sentAt.map((at) => at.difference(sentAt.first).inSeconds), [
+      // 2026-10-30: 목록 2.2초(서버 분당 약 30건 제한), 상세 3초.
+      expect(sentAt.map((at) => at.difference(sentAt.first).inMilliseconds), [
         0,
-        1,
-        2,
-        3,
-        6,
+        2200,
+        4400,
+        6600,
+        9600,
       ]);
     },
   );
+
+  test('list_rate_limited waits only until the next server minute', () async {
+    // 2026-10-30 실측: Retry-After 없이 매분 0초에 풀린다. 120초가 아니라 다음 분까지만 기다린다.
+    var calls = 0;
+    StandaloneApiService.httpClientFactoryForTest = () =>
+        MockClient((req) async {
+          if (++calls == 1) {
+            return http.Response(
+              '{"error":"request_limited","reason":"list_rate_limited"}',
+              429,
+              headers: {'date': 'Fri, 30 Oct 2026 04:23:12 GMT'},
+            );
+          }
+          return http.Response('{"result":[],"totalCnt":0}', 200);
+        });
+    final year = DateTime.now().year;
+    final base = StandaloneApiService.currentRequestInterval;
+    await StandaloneApiService.fetchTotalCount(years: {year});
+    expect(sleeps, [const Duration(seconds: 49)]);
+    expect(notices.single, contains('49초'));
+    // 목록 제한은 상세 간격을 늘리지 않는다.
+    expect(StandaloneApiService.currentRequestInterval, base);
+  });
+
+  test('list_rate_limited without a Date header waits 61 seconds', () async {
+    var calls = 0;
+    StandaloneApiService.httpClientFactoryForTest = () =>
+        MockClient((req) async {
+          return ++calls == 1
+              ? http.Response(
+                  '{"error":"request_limited","reason":"list_rate_limited"}',
+                  429,
+                )
+              : http.Response('{"result":[],"totalCnt":0}', 200);
+        });
+    await StandaloneApiService.fetchTotalCount(years: {DateTime.now().year});
+    expect(sleeps, [const Duration(seconds: 61)]);
+  });
 
   for (final header in ['900', 'Sat, 24 Oct 2026 00:15:00 GMT']) {
     test(
