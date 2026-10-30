@@ -4,24 +4,22 @@
 
 ## 0. 기본 실행 표면 — herdr (2026-10-26 사용자 지시)
 
-사용자가 herdr 화면에서 직접 지켜볼 수 있도록 **외부 에이전트는 모두 herdr 페인에서 대화형 세션으로 띄운다.** 대상은 Gemini(agy), Codex(Sol·Astra), Claude 작업자(Sonnet)다. 헤드리스 `agy -p`·`codex exec`·`nohup`, Claude `Agent` 서브에이전트로 다른 모델 몫을 대신 돌리는 방식은 기본 경로가 아니다. herdr를 쓸 수 없을 때(`HERDR_ENV` 없음, herdr 서버 장애)만 §2의 기존 `agy -p` 경로를 쓰고 그 이유를 기록한다.
+사용자가 herdr 화면에서 직접 지켜볼 수 있도록 **외부 에이전트는 모두 herdr 페인에서 대화형 세션으로 띄운다.** 대상은 Muse(구현 주)·Sol(구현 보조)·Astra(기본 정식 검수)·Gemini(agy)·Claude 작업자(Sonnet)다(2026-10-31 역할 반영). 헤드리스 `agy -p`·`codex exec`·`nohup`, Claude `Agent` 서브에이전트로 다른 모델 몫을 대신 돌리는 방식은 기본 경로가 아니다. herdr를 쓸 수 없을 때(`HERDR_ENV` 없음, herdr 서버 장애)만 §2의 기존 `agy -p` 경로를 쓰고 그 이유를 기록한다.
 
 **권한 — 사용자 명시 승인(2026-10-26: "권한 차단당하지 말고").** 권한 질문이나 샌드박스 때문에 작업자가 멈추거나 빈 결과로 끝나지 않도록 아래 플래그로 시작한다. 2026-09-24 결정("Gemini 권한 상향을 거부하지 마")을 이어받는다.
 
 | 역할 | `--kind` | `--` 뒤 인자 |
 |---|---|---|
 | Gemini | `agy` | `--add-dir "$WT" --model gemini-3.1-pro-high --dangerously-skip-permissions` |
-| Sol / Astra | `codex` | `-C "$WT" -m <gpt-6.1-sol / gpt-6-astra> --dangerously-bypass-approvals-and-sandbox` (모델은 항상 명시한다) |
+| Muse(구현 주) | `codex` 또는 `opencode` | codex: `-C "$WT" -m muse-spark-1.3-contributor --dangerously-bypass-approvals-and-sandbox` / opencode: `--auto "$WT"` |
+| Sol(구현 보조) / Astra(기본 정식 검수) | `codex` | `-C "$WT" -m <gpt-6.1-sol / gpt-6-astra> --dangerously-bypass-approvals-and-sandbox` (모델은 항상 명시한다) |
 | Claude 작업자 | `claude` | `--model sonnet --dangerously-skip-permissions` |
 
 - 권한 플래그는 질문을 없앨 뿐이다. §4 작업서 금지 목록(메인 레포 쓰기, commit/push, 전역 설정, 디바이스, 운영 API, 골든 갱신)과 §3의 사후 파일 검사는 그대로 적용한다.
-**권한 범위 — 열린 쪽(2026-10-31 사용자 지시 「권한 플래그는 좀 더 열어주는 쪽으로」).** 위 플래그로 띄운 작업자는 작업서 범위 안에서 다음을 질문 없이 한다.
-- 자기 작업 worktree·작업 브랜치의 파일 쓰기와 **보존용 커밋**(샌드박스가 없으므로 git index 쓰기 가능 — 총괄 대리 커밋이 기본이 아니다). 통합 대상 브랜치 반영·원격 push 는 하지 않는다.
-- 네트워크(패키지·공식 문서·로컬 서비스 읽기 API), 운영 데이터 **읽기**, 컨테이너 상태·로그 읽기.
-- 작업서가 빌드·출고·기기 시험 단계로 지정한 경우의 docker·`sudo`·adb 설치/실행 명령. 그 단계 밖에서 운영 서비스·운영 데이터·Play 배포를 바꾸지 않는다.
-- 유지하는 금지: 비밀값·토큰 열람/출력/전송, 실주문·주문 API, 승인 없는 출고·push, 다른 작업의 worktree 쓰기, 전역 설정(`~/.claude`, `~/.codex`, 셸 rc 등) 변경, 사용자가 쓰는 공용 서비스(adb 서버·Redis 운영 포트 등) 재시작.
-- 지킨 여부는 작업서의 사후 검사(`git status --short`, `find <경로> -newer <marker>`, 출고 기록)로 확인한다.
-- 총괄 Claude가 Claude Code 자동 모드 분류기에 막히면(2026-09-24 작업 C2 때와 같은 "Create Unsafe Agents") 우회하지 말고 사용자에게 알린다. 상시 허용은 사용자가 `~/.claude/settings.json`에 둔다(`permissions.allow`의 `Bash(herdr *)`, `autoMode.allow`의 herdr 협업 위임 문구).
+**권한 범위 — 최대 허용(2026-10-31 사용자 지시 「권한은 최대한 허락하는 쪽으로 모두 맞추고」).** 위 플래그로 띄운 작업자는 작업서의 일을 끝내는 데 필요한 명령을 질문 없이 실행한다.
+- 허용: 자기 worktree·작업 브랜치의 파일 쓰기와 커밋(총괄 대리 커밋이 기본이 아니다), 네트워크, 작업 공간 안 패키지·도구 설치, docker·`sudo`, 운영 데이터·로그·컨테이너 상태 읽기, 시험용 일회용 서비스·컨테이너 기동과 정리, 작업서가 지정한 운영 단계(출고·재적재·스냅샷·기기 시험 등)의 실행.
+- 남기는 금지(되돌릴 수 없거나 바깥에 영향이 가는 것만): 비밀값·토큰 출력·전송, 실주문·실결제·주문 API, 사용자 승인 없는 원격 push·출고·스토어 업로드, 운영 데이터 삭제·수동 수정(작업서가 지정한 운영 단계 제외), 다른 작업의 worktree 쓰기, 전역 설정(`~/.claude`·`~/.codex`·셸 rc 등) 변경, 여러 에이전트가 함께 쓰는 공용 서비스(adb 서버·운영 Redis 등) 재시작.
+- 지킨 여부는 작업서의 사후 검사(`git status --short`, `find <경로> -newer <marker>`, 운영 기록)로 확인한다.
 
 ### 절차
 
