@@ -238,5 +238,27 @@ jobs:
         mappingFile: ${{ steps.paths.outputs.mapping }}
         whatsNewDirectory: whatsnew
 
+  # 다 쓴 artifact 삭제(2026-10-30 사용자 지시). 계정 artifact 용량 한도에 걸려 alpha 의 AAB 업로드가
+  # "Artifact storage quota has been hit" 으로 실패했다. play-upload 가 성공하면 AAB·mapping 은 Play 에 들어갔으므로
+  # 이 실행의 artifact 를 모두 지운다. 실패하면 원인 확인·재실행을 위해 남기고 보존 1일 뒤 만료된다.
+  cleanup-artifacts:
+    needs: play-upload
+    if: needs.play-upload.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+    - name: Delete this run's artifacts
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+        RUN_ID: ${{ github.run_id }}
+      run: |
+        ids=$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts?per_page=100" --jq '.artifacts[].id')
+        for id in $ids; do
+          gh api -X DELETE "repos/$REPO/actions/artifacts/$id"
+          echo "✅ artifact $id 삭제"
+        done
+
   # 정식 릴리즈(태그·GitHub Release·Play production 업로드·릴리스 노트 확정)는 `.github/workflows/production.yml`
   # 로 옮겼다(2026-10-13). 이 파일은 더 이상 태그·Release 를 만들지 않는다.
