@@ -10,7 +10,8 @@
 
 | 역할 | `--kind` | `--` 뒤 인자 |
 |---|---|---|
-| Terra(조사) | `codex` (World 프로필 Code Analyst) | `-C "$WT" -m gpt-6.1-terra` (World 실행 시 프로필이 모델·승인 never를 넘긴다) |
+| Gemini(웹 검색·조사) | `agy` (World 프로필 Web Researcher) | `--add-dir "$WT" --model gemini-4-argon-high --dangerously-skip-permissions` (World 실행 시에는 agy 기본 설정이 모델·모드를 정한다) |
+| Terra(조사 대체, Gemini 한도 시만) | `codex` (World 프로필 Code Analyst) | `-C "$WT" -m gpt-6.1-terra` |
 | Muse(구현 1순위) | `opencode` | opencode: `--auto "$WT"` (Muse는 OpenCode로만 호출한다. Codex로는 호출하지 않는다) |
 | Sol(구현 보조) / Astra(기본 정식 검수) | `codex` | `-C "$WT" -m <gpt-6.1-sol / gpt-6-astra> --dangerously-bypass-approvals-and-sandbox` (모델은 항상 명시한다) |
 | Claude 작업자 | `claude` | `--model sonnet --dangerously-skip-permissions` |
