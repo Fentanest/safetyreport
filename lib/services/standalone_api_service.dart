@@ -275,14 +275,21 @@ class StandaloneApiService {
   /// 상세·사진 인증 요청 기본 간격. 목록도 같은 관문을 지나지만 정상 상태에서는 1초 간격을 쓴다.
   @visibleForTesting
   static Duration officialRequestInterval = const Duration(seconds: 3);
-  // 실제 전체 목록 3,162건(80요청)을 1초 간격으로 누락·중복 없이 확인했다. 상세 기본 간격과 구분한다.
-  static const _listRequestInterval = Duration(seconds: 1);
+  // 2026-10-30 실측: 목록은 서버 시계의 매분 약 30요청까지 받고(`list_rate_limited`, Retry-After 없음),
+  // 다음 분 0초에 풀린다. 1초 간격은 30~45건 뒤 429, 1.5초는 31건째 429, 2초는 120건 연속 통과했다.
+  // 2.2초(분당 최대 27~28건)로 토큰 갱신 요청이 끼어도 한도 밑에 둔다. 상세 기본 간격과 구분한다.
+  static const _listRequestInterval = Duration(milliseconds: 2200);
   static const _maxRequestInterval = Duration(seconds: 15);
 
   /// 사유가 불명확한 429의 보수적인 대기(초). 다 쓰면 [OfficialRateLimitedException].
   /// 상세 제한과 서버 Retry-After는 아래 별도 정책을 따른다.
   @visibleForTesting
   static List<int> rateLimitWaitSeconds = const [120, 180, 300];
+
+  /// 목록 제한(`list_rate_limited`)의 재시도 횟수와, 응답에 Date 가 없을 때의 대기(초).
+  /// Date 가 있으면 서버 시각의 다음 분 0초(+1초)까지만 기다린다 — 분 단위로 풀리기 때문이다(2026-10-30 실측).
+  @visibleForTesting
+  static List<int> listRateLimitWaitSeconds = const [61, 61, 61, 61, 61];
 
   /// 누적 재시도 시각 10·30·60·120·300·600초. 기존 120·300·600초도 유지한다.
   /// 사유가 불명확한 429에는 적용하지 않는다. 서버 Retry-After가 있으면 그 값을 우선한다.
@@ -425,6 +432,19 @@ class StandaloneApiService {
     return Duration(seconds: fallbackSeconds);
   }
 
+  /// 서버 Date 기준 다음 분 0초 + 1초까지. Date 를 못 읽으면 [fallbackSeconds].
+  static Duration _untilNextServerMinute(
+    http.Response res,
+    int fallbackSeconds,
+  ) {
+    try {
+      final date = HttpDate.parse(res.headers['date']!);
+      return Duration(seconds: 61 - date.second);
+    } catch (_) {
+      return Duration(seconds: fallbackSeconds);
+    }
+  }
+
   static Future<http.Response> _pacedGet(
     Uri uri,
     Map<String, String> headers,
@@ -437,14 +457,19 @@ class StandaloneApiService {
     var res = await _getOnce(uri);
     var attempt = 0;
     while (res.statusCode == 429) {
-      final waits = _limitReason(res) == 'detail_rate_limited'
+      final reason = _limitReason(res);
+      final listLimited = reason == 'list_rate_limited';
+      final waits = reason == 'detail_rate_limited'
           ? detailRateLimitWaitSeconds
+          : listLimited
+          ? listRateLimitWaitSeconds
           : rateLimitWaitSeconds;
-      final delay = _rateLimitDelay(
-        res,
-        waits[math.min(attempt, waits.length - 1)],
-      );
-      _noteLimited();
+      final fallback = waits[math.min(attempt, waits.length - 1)];
+      final delay = listLimited && res.headers['retry-after'] == null
+          ? _untilNextServerMinute(res, fallback)
+          : _rateLimitDelay(res, fallback);
+      // 목록 제한은 분마다 풀리므로 간격을 늘리지 않는다(늘리면 상세 간격까지 함께 느려진다).
+      if (!listLimited) _noteLimited();
       final until = _now().add(delay);
       if (until.isAfter(_cooldownUntil)) _cooldownUntil = until;
       // 마지막 실패도 다른 요청에 쿨다운을 알린다. 큐의 다음 신고가 즉시 다시 두드리지 않는다.
@@ -605,11 +630,11 @@ class StandaloneApiService {
   }
 
   /// 신고 목록 조회 (전체 목록의 행 번호 기준, 페이지 단위)
-  /// [startRow] 1부터 시작, [endRow] 최대 200. 공식 사이트 제한 때문에 안에서 연도 구간·50건 단위로 나눠 받아
+  /// [startRow] 1부터 시작. 호출부는 [officialListPageLimit](50건) 단위로 부른다. 안에서 연도 구간·50건 단위로 나눠 받아
   /// 예전 한 번 조회와 같은 모양(`result` 최신순, `totalCnt` 전체 건수)으로 이어 붙인다.
   static Future<Map<String, dynamic>> fetchReportList({
     int startRow = 1,
-    int endRow = 200,
+    int endRow = officialListPageLimit,
     Set<int>? years,
   }) async {
     lastListYears = years;

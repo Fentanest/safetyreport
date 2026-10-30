@@ -620,7 +620,8 @@ class SyncEngine {
       _log(fullSync ? '전체 재동기화 모드 (사용자 데이터 유지)' : '신규/변경 확인 시작');
       var listPageErrors = 0;
       int start = 1;
-      const pageSize = 200;
+      // 공식 목록의 한 번 최대치(50건)와 같게 받는다 — 로그의 'N~M건 조회 중' 이 실제 요청 단위다.
+      const pageSize = StandaloneApiService.officialListPageLimit;
 
       while (start <= totalCount) {
         if (workerDeadline != null && DateTime.now().isAfter(workerDeadline)) {
