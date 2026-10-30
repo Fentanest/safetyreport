@@ -15,7 +15,7 @@
 | Sol(구현 보조) / Astra(기본 정식 검수) | `codex` | `-C "$WT" -m <gpt-6.1-sol / gpt-6-astra> --dangerously-bypass-approvals-and-sandbox` (모델은 항상 명시한다) |
 | Claude 작업자 | `claude` | `--model sonnet --dangerously-skip-permissions` |
 
-- 권한 플래그는 질문을 없앨 뿐이다. §4 작업서 금지 목록(메인 레포 쓰기, commit/push, 전역 설정, 디바이스, 운영 API, 골든 갱신)과 §3의 사후 파일 검사는 그대로 적용한다.
+- 권한 플래그와 아래 「최대 허용」 범위를 따른다. 작업서 금지는 아래 남기는 금지와 PROJECT_RULES §3 제품 금지(VERSION·서명·키스토어·실서버 데이터·main 직접 push·태그/릴리즈·실계정 변경·골든 자동 갱신)만 둔다. §3의 사후 파일 검사는 그대로 한다.
 **권한 범위 — 최대 허용(2026-10-31 사용자 지시 「권한은 최대한 허락하는 쪽으로 모두 맞추고」).** 위 플래그로 띄운 작업자는 작업서의 일을 끝내는 데 필요한 명령을 질문 없이 실행한다.
 - 허용: 자기 worktree·작업 브랜치의 파일 쓰기와 커밋(총괄 대리 커밋이 기본이 아니다), 네트워크, 작업 공간 안 패키지·도구 설치, docker·`sudo`, 운영 데이터·로그·컨테이너 상태 읽기, 시험용 일회용 서비스·컨테이너 기동과 정리, 작업서가 지정한 운영 단계(출고·재적재·스냅샷·기기 시험 등)의 실행.
 - 남기는 금지(되돌릴 수 없거나 바깥에 영향이 가는 것만): 비밀값·토큰 출력·전송, 실주문·실결제·주문 API, 사용자 승인 없는 원격 push·출고·스토어 업로드, 운영 데이터 삭제·수동 수정(작업서가 지정한 운영 단계 제외), 다른 작업의 worktree 쓰기, 전역 설정(`~/.claude`·`~/.codex`·셸 rc 등) 변경, 여러 에이전트가 함께 쓰는 공용 서비스(adb 서버·운영 Redis 등) 재시작.
@@ -87,7 +87,7 @@ agy --sandbox --add-dir <worker-worktree> --model gemini-4-argon-high \
   cd ../safetyreport-mobile-gemini-<task>
   agy --add-dir $PWD --model gemini-4-argon-high --dangerously-skip-permissions --print-timeout 35m --output-format json -p "<작업서>" > out.json 2> err.txt   # herdr 불가 시. 기본은 §0
   ```
-- 안전장치(설정 강제가 아니라 작업서 + 사후 검증): 작업서 금지 목록(메인 레포 쓰기, commit/push, 전역 설치·설정, 에뮬레이터/adb, pubspec 의존성, 운영 API),
+- 안전장치(설정 강제가 아니라 작업서 + 사후 검증): 작업서 금지 목록(메인 레포 직접 쓰기, 원격 push, 전역 설정, 운영 API 쓰기 — 자기 작업 브랜치 커밋·작업 공간 안 설치·작업서가 지정한 에뮬레이터/시험 기기 adb·작업서가 지정한 pubspec 의존성 변경은 허용, 2026-10-31),
   실행 후 `find <main-repo> ~/.gemini/antigravity-cli/scratch -newer <marker> -type f -not -path '*/.git/*'`, 메인 레포 `git status --short`, worktree `git status --short`/diff 검토.
 - 읽기 전용 구성(`chmod -R a-w` worktree + `--sandbox`)은 순수 조사 작업에서만 선택적으로 쓴다.
 - 경과: 첫 상향 시도는 Claude Code 자동 모드 분류기가 "Create Unsafe Agents"로 거부 → 사용자 명시 승인 후 재시도에서 실행됨(작업 C2).
@@ -101,7 +101,7 @@ agy --sandbox --add-dir <worker-worktree> --model gemini-4-argon-high \
 - 다크 모드 대비 결함(밝아진 톤 위 흰 글자 등)은 Gemini 가 스스로 잡지 못했다 → 실렌더 스크린샷 검수를 Opus 가 따로 한다.
 
 ## 4. 작업서(task packet) 필수 항목
-base SHA, 워크스페이스 경로(전용 worktree), 읽기/쓰기 허용 경로, 금지 사항(메인 레포 쓰기, commit/push, 전역 설정, 디바이스, 운영 API, 골든 갱신),
+base SHA, 워크스페이스 경로(전용 worktree), 읽기/쓰기 허용 경로, 금지 사항(메인 레포 직접 쓰기, 원격 push, 전역 설정, 지정하지 않은 기기 조작, 운영 API 쓰기, 골든 자동 갱신 — 자기 작업 브랜치 커밋은 허용),
 입력 파일/이미지 경로, 반환 형식, 증거 요구(파일:줄, 명령+종료코드, "실행 증거" 절), 타임아웃, 재시도 정책(원인 보정 후 1회, 이후 BLOCKED).
 템플릿: 핸드오프 패키지 `templates/task-packet.example.json` 형식을 따른다.
 
