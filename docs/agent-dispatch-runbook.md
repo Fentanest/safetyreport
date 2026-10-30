@@ -10,7 +10,7 @@
 
 | 역할 | `--kind` | `--` 뒤 인자 |
 |---|---|---|
-| Gemini | `agy` | `--add-dir "$WT" --model gemini-3.1-pro-high --dangerously-skip-permissions` |
+| Gemini | `agy` | `--add-dir "$WT" --model gemini-4-argon-high --dangerously-skip-permissions` |
 | Muse(구현 주) | `codex` 또는 `opencode` | codex: `-C "$WT" -m muse-spark-1.3-contributor --dangerously-bypass-approvals-and-sandbox` / opencode: `--auto "$WT"` |
 | Sol(구현 보조) / Astra(기본 정식 검수) | `codex` | `-C "$WT" -m <gpt-6.1-sol / gpt-6-astra> --dangerously-bypass-approvals-and-sandbox` (모델은 항상 명시한다) |
 | Claude 작업자 | `claude` | `--model sonnet --dangerously-skip-permissions` |
@@ -30,7 +30,7 @@ WT=/절대/경로/safetyreport-mobile-gemini-<task>; NAME=gemini-<task>   # 이�
 herdr pane layout --pane "$HERDR_PANE_ID"            # 넓으면 right, 좁거나 길면 down
 P=$(herdr pane split --current --direction right --cwd "$WT" --no-focus | jq -r .result.pane.pane_id)
 herdr agent start "$NAME" --kind agy --pane "$P" --timeout 60000 -- \
-  --add-dir "$WT" --model gemini-3.1-pro-high --dangerously-skip-permissions
+  --add-dir "$WT" --model gemini-4-argon-high --dangerously-skip-permissions
 herdr agent prompt "$NAME" "작업서 $WT/<경로>/TASK.md 를 읽고 수행하라. 결과는 $WT/<경로>/ 에 쓰고 끝나면 결과 파일 경로와 한 줄 요약만 답하라." --wait --timeout 120000
 herdr agent wait "$NAME" --timeout 3600000          # 긴 작업은 Bash run_in_background로 걸어 완료 알림을 받는다
 herdr agent read "$NAME" --source recent-unwrapped --lines 200
@@ -53,7 +53,7 @@ herdr agent read "$NAME" --source recent-unwrapped --lines 200
 |---|---|
 | 실행 파일 | `~/.local/bin/agy`, 버전 **1.2.9** (`agy --version`) |
 | 인증 | 기존 Google OAuth (`~/.gemini/oauth_creds.json`). 구 `gemini` CLI 없음, API 키 경로 사용 안 함 |
-| 고정 모델 | **`gemini-3.1-pro-high`** (`agy models` 목록의 Pro 최상위 effort). 다른 후보: `gemini-3.8-flash-high` 등. 변경 시 이 표를 고친다 |
+| 고정 모델 | **`gemini-4-argon-high`** (`agy models` 목록의 Pro 최상위 effort). 다른 후보: `gemini-4-argon-high` 등. 변경 시 이 표를 고친다 |
 | 설정 파일 | 전역 `~/.gemini/antigravity-cli/settings.json` 만 존재. **프로젝트 단위 settings 파일은 공식 문서에 없음** |
 | 프로젝트 컨텍스트 | 워크스페이스 루트 `GEMINI.md`/`AGENTS.md`, 규칙 `.agents/rules/*.md`, 스킬 `.agents/skills/`, MCP `.agents/mcp_config.json` |
 
@@ -63,7 +63,7 @@ herdr agent read "$NAME" --source recent-unwrapped --lines 200
 
 ```sh
 cd <worker-worktree>
-agy --sandbox --add-dir <worker-worktree> --model gemini-3.1-pro-high \
+agy --sandbox --add-dir <worker-worktree> --model gemini-4-argon-high \
     --print-timeout 25m --output-format json -p "<작업서 본문>" > out.json 2> err.txt
 ```
 - `-p` 뒤에는 **바로 프롬프트**가 와야 한다. `-p --mode plan "..."` 처럼 쓰면 `--mode` 를 프롬프트로 먹고 종료코드 2로 실패한다(실측).
@@ -85,7 +85,7 @@ agy --sandbox --add-dir <worker-worktree> --model gemini-3.1-pro-high \
   ```sh
   git worktree add --detach ../safetyreport-mobile-gemini-<task> <base-sha>
   cd ../safetyreport-mobile-gemini-<task>
-  agy --add-dir $PWD --model gemini-3.1-pro-high --dangerously-skip-permissions --print-timeout 35m --output-format json -p "<작업서>" > out.json 2> err.txt   # herdr 불가 시. 기본은 §0
+  agy --add-dir $PWD --model gemini-4-argon-high --dangerously-skip-permissions --print-timeout 35m --output-format json -p "<작업서>" > out.json 2> err.txt   # herdr 불가 시. 기본은 §0
   ```
 - 안전장치(설정 강제가 아니라 작업서 + 사후 검증): 작업서 금지 목록(메인 레포 쓰기, commit/push, 전역 설치·설정, 에뮬레이터/adb, pubspec 의존성, 운영 API),
   실행 후 `find <main-repo> ~/.gemini/antigravity-cli/scratch -newer <marker> -type f -not -path '*/.git/*'`, 메인 레포 `git status --short`, worktree `git status --short`/diff 검토.
