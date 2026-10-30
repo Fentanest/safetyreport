@@ -1,5 +1,10 @@
 name: Production Release (build + Play production + release notes)
 
+# 2026-10-30 1회용(사용자 명시 승인): 계정 artifact 용량 한도로 artifact 를 쓸 수 없어, 빌드한 러너에서 바로 Play
+# production 에 올린다(비밀값이 self-hosted build-aab job 에 전달된다). 이 브랜치(release/v2.6.4-direct)에서만 실행하고
+# main 에는 합치지 않는다. finalize 는 main 을 checkout 해 노트·VERSION·CHANGELOG 를 커밋하고, 빌드한 코드와 같은 main
+# 커밋에 태그를 단다(워크플로 변경은 main 에 들어가지 않는다).
+
 # 2026-10-13 사용자 결정: 정식 릴리즈는 이 파일 하나로 한다(workflow_dispatch, main 에서만).
 # build-apk.yml(alpha 전용 수동)과 같은 concurrency group 을 써서 서로 직렬화한다 — alpha 빌드 중에
 # 정식 릴리즈를 실행해도(또는 반대로) Play versionCode 경합이 나지 않는다.
@@ -49,7 +54,6 @@ jobs:
   # 뒤 단계(특히 finalize)로 넘긴다. 여기서 실패하면 Play 에 아무것도 올리지 않고 끝난다.
   # ────────────────────────────────────────────────────────────────
   prepare:
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -117,7 +121,6 @@ jobs:
   # Play 에 이미 있는 최대 versionCode(번들·APK 전부)를 읽어 +1 한다.
   # ────────────────────────────────────────────────────────────────
   next-version-code:
-    if: github.ref == 'refs/heads/main'
     needs: prepare
     runs-on: ubuntu-latest
     environment: play
@@ -163,7 +166,6 @@ jobs:
         PY
 
   verify:
-    if: github.ref == 'refs/heads/main'
     needs: prepare
     uses: ./.github/workflows/verify.yml
     permissions:
@@ -174,9 +176,9 @@ jobs:
   # 입력 version 을 쓴다(ANDROID_VERSION_NAME) — VERSION 파일은 finalize 가 마지막에 갱신한다.
   # ────────────────────────────────────────────────────────────────
   build-aab:
-    if: github.ref == 'refs/heads/main'
     needs: [verify, next-version-code]
     runs-on: [self-hosted, Linux, X64, 235]
+    environment: play
     permissions:
       contents: read
     outputs:
@@ -218,52 +220,11 @@ jobs:
         rm -rf -- ./dist   # self-hosted 작업 폴더에 남은 이전 빌드 보존본을 이번 artifact 에 섞지 않는다
         bash ./build_android_release.sh
 
-    - name: Upload mapping and build metadata
-      uses: actions/upload-artifact@v7
-      with:
-        name: mysafetyreport-${{ inputs.version }}+${{ steps.version.outputs.version_code }}-${{ github.sha }}-mapping
-        # build_android_release.sh 가 dist/…/aab·apk 에 서명 산출물 자체도 복사한다(SHA256SUMS 기록용). 그대로 올리면
-        # AAB(약 85MB)가 아래 AAB artifact 와 두 번 올라가 계정 artifact 용량을 채웠다(2026-10-30). 산출물은 빼고 올린다.
-        path: |
-          dist/
-          !dist/**/*.aab
-          !dist/**/*.apk
-        if-no-files-found: error
-        retention-days: 1
-
-    - name: Upload AAB artifact (Play Store용)
-      uses: actions/upload-artifact@v7
-      with:
-        name: mysafetyreport-${{ inputs.version }}+${{ steps.version.outputs.version_code }}-aab
-        path: build/app/outputs/bundle/release/mysafetyreport.aab
-        retention-days: 1
-
-  # ────────────────────────────────────────────────────────────────
-  # build-aab 와 분리된 job — 비밀값(PLAY_SERVICE_ACCOUNT_JSON)은 이 job(environment: play)에만 전달된다.
-  # Google Play **production** 트랙에 업로드한다(alpha 가 아니다). "새로운 기능"은 unreleased.md 본문을
-  # generate_whatsnew.mjs 로 변환한다 — 스토어 안내 줄·Full Changelog 는 unreleased.md 에 없으므로 섞이지 않는다.
-  # ────────────────────────────────────────────────────────────────
-  play-production:
-    if: github.ref == 'refs/heads/main'
-    needs: build-aab
-    runs-on: ubuntu-latest
-    environment: play
-    permissions:
-      contents: read
-
-    steps:
-    - name: Checkout repository
-      uses: actions/checkout@v6
-      with:
-        ref: ${{ github.sha }}
-
     - name: Set up Node.js
       uses: actions/setup-node@v6
       with:
         node-version: 22
 
-    # 미출시 노트는 prepare 가 이미 비어있지 않음을 확인했다 — 여기서는 대체 문구로 넘어가지 않는다
-    # (WHATSNEW_ALLOW_MISSING 미설정, 기본 off). 비어 있으면 그대로 실패한다.
     - name: Generate Play "what's new" (ko-KR) from unreleased.md
       env:
         WHATSNEW_UNRELEASED: '1'
@@ -271,37 +232,23 @@ jobs:
         node scripts/generate_whatsnew.mjs
         echo "--- 출시 노트 ---"; cat whatsnew/whatsnew-ko-KR
 
-    - name: Download AAB artifact
-      uses: actions/download-artifact@v5
-      with:
-        name: mysafetyreport-${{ inputs.version }}+${{ needs.build-aab.outputs.version_code }}-aab
-        path: artifacts/aab
-
-    - name: Download mapping artifact
-      uses: actions/download-artifact@v5
-      with:
-        name: mysafetyreport-${{ inputs.version }}+${{ needs.build-aab.outputs.version_code }}-${{ github.sha }}-mapping
-        path: artifacts/mapping
-
     - name: Resolve AAB and AAB mapping.txt paths
       id: paths
       run: |
-        AAB_PATH=$(find artifacts/aab -type f -name '*.aab' | head -n1)
-        MAPPING_PATH=$(find artifacts/mapping -type f -path '*/aab/mapping.txt' | head -n1)
-        if [[ -z "$AAB_PATH" ]]; then
-          echo "::error::다운로드한 artifact 에서 AAB 파일을 찾지 못했습니다."
+        AAB_PATH=build/app/outputs/bundle/release/mysafetyreport.aab
+        MAPPING_PATH=$(find dist -type f -path '*/aab/mapping.txt' | head -n1)
+        if [[ ! -s "$AAB_PATH" ]]; then
+          echo "::error::AAB 파일을 찾지 못했습니다: $AAB_PATH"
           exit 1
         fi
         if [[ -z "$MAPPING_PATH" ]]; then
-          echo "::error::다운로드한 artifact 에서 AAB 의 mapping.txt 를 찾지 못했습니다."
+          echo "::error::dist 에서 AAB 의 mapping.txt 를 찾지 못했습니다."
           exit 1
         fi
         echo "aab=$AAB_PATH" >> "$GITHUB_OUTPUT"
         echo "mapping=$MAPPING_PATH" >> "$GITHUB_OUTPUT"
+        ls -la "$AAB_PATH" "$MAPPING_PATH"
 
-    # r0adkll/upload-google-play v1.1.5 를 커밋 SHA 로 고정(build-apk.yml 과 동일한 SHA).
-    # 같은 versionCode 가 이미 Play 에 있으면 Google Play Developer API 가 그대로 오류를 내고,
-    # 이 action 도 그 오류로 실패한다(continue-on-error 없음).
     - name: Upload to Google Play production track
       uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
       with:
@@ -318,19 +265,36 @@ jobs:
   # main(+가능하면 dev)에 커밋을 push 한 뒤, 빌드한 커밋(github.sha)에 태그를 만들고 GitHub Release 를 만든다.
   # ────────────────────────────────────────────────────────────────
   finalize:
-    if: github.ref == 'refs/heads/main'
-    needs: [prepare, build-aab, play-production]
+    needs: [prepare, build-aab]
     runs-on: ubuntu-latest
     permissions:
       contents: write
 
     steps:
-    - name: Checkout repository
+    - name: Checkout main
       uses: actions/checkout@v6
       with:
-        ref: ${{ github.sha }}
+        ref: main
         fetch-depth: 0
         fetch-tags: true
+
+    # 빌드한 커밋(github.sha)은 main + 워크플로·노트·CHANGELOG 변경뿐이어야 한다. 그 main 커밋에 태그를 단다.
+    - name: Check the built commit is main plus release-only files
+      id: built
+      run: |
+        git fetch -q origin "${{ github.sha }}"
+        if ! git merge-base --is-ancestor HEAD "${{ github.sha }}"; then
+          echo "::error::빌드한 커밋이 현재 main 위에 있지 않습니다(그 사이 main 이 바뀌었을 수 있습니다)."
+          exit 1
+        fi
+        CHANGED="$(git diff --name-only HEAD "${{ github.sha }}" | LC_ALL=C sort | tr '\n' ' ')"
+        echo "빌드 커밋과 main 의 차이: $CHANGED"
+        if [ "$CHANGED" != ".github/workflows/production.yml CHANGELOG.md docs/releases/unreleased.md " ]; then
+          echo "::error::빌드 커밋에 출시용이 아닌 변경이 있습니다: $CHANGED"
+          exit 1
+        fi
+        echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        git checkout "${{ github.sha }}" -- CHANGELOG.md
 
     - name: Write final release note, clear unreleased.md, bump VERSION
       id: notes
@@ -368,7 +332,7 @@ jobs:
       run: |
         git config user.name "github-actions[bot]"
         git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-        git add "$NOTES_FILE" docs/releases/unreleased.md VERSION
+        git add "$NOTES_FILE" docs/releases/unreleased.md VERSION CHANGELOG.md
         git commit -m "chore(release): ${VERSION_INPUT}+${VERSION_CODE} — 프로덕션 출시 노트 확정"
         if ! git push origin HEAD:main; then
           echo "::error::main 에 fast-forward push 하지 못했습니다(그 사이 main 에 다른 커밋이 올라갔을 수 있습니다). 태그·Release 는 만들지 않았습니다. 충돌을 해소하고 release 노트를 수동으로 반영한 뒤 다시 실행하세요."
@@ -393,39 +357,18 @@ jobs:
       env:
         TAG: ${{ steps.notes.outputs.tag }}
       run: |
-        git tag "$TAG" "${{ github.sha }}"
+        git tag "$TAG" "${{ steps.built.outputs.sha }}"
         git push origin "$TAG"
-        echo "✅ 태그 $TAG -> ${{ github.sha }}"
+        echo "✅ 태그 $TAG -> ${{ steps.built.outputs.sha }}"
 
     - name: Create GitHub Release (tag + release notes + default source zip only)
       uses: softprops/action-gh-release@v2
       with:
         tag_name: ${{ steps.notes.outputs.tag }}
-        target_commitish: ${{ github.sha }}
+        target_commitish: ${{ steps.built.outputs.sha }}
         name: "나만의 안전신문고 앱 ${{ steps.notes.outputs.tag }}"
         body_path: ${{ steps.notes.outputs.notes_file }}
         draft: false
         prerelease: false
         generate_release_notes: false
 
-  # 다 쓴 artifact 삭제(2026-10-30 사용자 지시). 계정 artifact 용량 한도에 걸려 alpha 의 AAB 업로드가
-  # "Artifact storage quota has been hit" 으로 실패했다. play-production 가 성공하면 AAB·mapping 은 Play 에 들어갔으므로
-  # 이 실행의 artifact 를 모두 지운다. 실패하면 원인 확인·재실행을 위해 남기고 보존 1일 뒤 만료된다.
-  cleanup-artifacts:
-    needs: play-production
-    if: github.ref == 'refs/heads/main' && needs.play-production.result == 'success'
-    runs-on: ubuntu-latest
-    permissions:
-      actions: write
-    steps:
-    - name: Delete this run's artifacts
-      env:
-        GH_TOKEN: ${{ github.token }}
-        REPO: ${{ github.repository }}
-        RUN_ID: ${{ github.run_id }}
-      run: |
-        ids=$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts?per_page=100" --jq '.artifacts[].id')
-        for id in $ids; do
-          gh api -X DELETE "repos/$REPO/actions/artifacts/$id"
-          echo "✅ artifact $id 삭제"
-        done
