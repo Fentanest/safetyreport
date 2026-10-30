@@ -42,6 +42,21 @@ void main() {
       }
     });
 
+    test('$name: dist/ uploads exclude the signed AAB/APK copies', () {
+      // build_android_release.sh 가 dist/ 에 AAB·APK 를 복사한다. mapping artifact 에 섞이면 AAB 가 두 번 올라간다.
+      for (var i = 0; i < lines.length; i++) {
+        if (!RegExp(r'^\s+dist/\s*$|path:\s*dist/?\s*$').hasMatch(lines[i])) {
+          continue;
+        }
+        final block = lines.skip(i).take(4).join('\n');
+        expect(
+          block,
+          allOf(contains('!dist/**/*.aab'), contains('!dist/**/*.apk')),
+          reason: '$name:${i + 1} dist/ 를 올릴 때 AAB·APK 를 빼야 합니다',
+        );
+      }
+    });
+
     test('$name: artifacts downloaded in the same workflow are deleted', () {
       final text = lines.join('\n');
       if (!text.contains('actions/download-artifact')) return;
