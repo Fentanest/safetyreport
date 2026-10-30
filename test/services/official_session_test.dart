@@ -163,6 +163,249 @@ void main() {
   );
 
   test(
+    'cookie-delivered portal token logs in and authorizes requests',
+    () async {
+      // 2026-10-30 실측: 포털이 본문에 access_token 없이
+      // Set-Cookie(safepeople.accessToken)로만 토큰을 내린다. expires_in도
+      // 빠져 JWT exp로 만료를 정한다.
+      final header = base64Url.encode(utf8.encode(jsonEncode({'alg': 'none'})));
+      final payload = base64Url.encode(
+        utf8.encode(
+          jsonEncode({
+            'exp': DateTime.now().millisecondsSinceEpoch ~/ 1000 + 1200,
+          }),
+        ),
+      );
+      final cookieToken = '$header.$payload.sig';
+      StandaloneAuthService.httpClientFactoryForTest = () => _Client((req) {
+        if (req.uri.path.endsWith('getPublicKey')) {
+          return _Response(
+            200,
+            jsonEncode({
+              'RSAModulus': List.filled(128, 'c7').join(),
+              'RSAExponent': '10001',
+            }),
+            [
+              Cookie('JSESSIONID', 'rsa-secret'),
+              Cookie('WMONID', 'monitor-secret'),
+            ],
+          );
+        }
+        return _Response(200, jsonEncode({'token_type': 'bearer'}), [
+          Cookie('JSESSIONID', 'session-secret-cookie'),
+          Cookie('safepeople.accessToken', cookieToken),
+        ]);
+      });
+      await StandaloneAuthService.login('tester', 'password-secret');
+      final session = await StandaloneAuthService.storedSession();
+      expect(session!.token, cookieToken);
+      expect(
+        session.cookieHeader,
+        contains('safepeople.accessToken=$cookieToken'),
+      );
+      expect(
+        session.cookieHeader,
+        contains('JSESSIONID=session-secret-cookie'),
+      );
+      // JWT exp(1200초)를 썼다는 증거 — 고정 기본값(600초)이면 1000초를 넘지 않는다.
+      expect(
+        await StandaloneAuthService.tokenRemainingSeconds(),
+        greaterThan(1000),
+      );
+      StandaloneApiService.httpClientFactoryForTest = () =>
+          MockClient((req) async {
+            expect(req.headers['Authorization'], 'BEARER $cookieToken');
+            expect(
+              req.headers['Cookie'],
+              contains('safepeople.accessToken=$cookieToken'),
+            );
+            return http.Response('{}', 200);
+          });
+      final res = await StandaloneApiService.fetchOfficialAttachment(
+        Uri.parse('https://www.safetyreport.go.kr/fileDown/synthetic'),
+      );
+      expect(res.statusCode, 200);
+    },
+  );
+
+  group('portal refresh token', () {
+    // 2026-10-30 실측: 포털 토큰은 쿠키로만 오고 10분짜리다. 재로그인은 포털 웹처럼
+    // grant_type=refresh_token 을 먼저 쓰고, 안 되면 비밀번호 로그인으로 넘어간다.
+    var refreshStatus = 200;
+    var refreshGivesToken = true;
+    final refreshRequests = <_Request>[];
+    var passwordLogins = 0;
+    Cookie cookie(String name, String value, int maxAge) =>
+        Cookie(name, value)..maxAge = maxAge;
+    setUp(() {
+      refreshStatus = 200;
+      refreshGivesToken = true;
+      refreshRequests.clear();
+      passwordLogins = 0;
+      StandaloneAuthService.httpClientFactoryForTest = () => _Client((req) {
+        if (req.uri.path.endsWith('getPublicKey')) {
+          return _Response(
+            200,
+            jsonEncode({
+              'RSAModulus': List.filled(128, 'c7').join(),
+              'RSAExponent': '10001',
+            }),
+            [Cookie('JSESSIONID', 'rsa-secret')],
+          );
+        }
+        expect(req.uri.path, '/oauth/token');
+        if (req.body.toString().contains('grant_type=refresh_token')) {
+          refreshRequests.add(req);
+          if (refreshStatus != 200) {
+            return _Response(
+              refreshStatus,
+              jsonEncode({
+                'error': 'invalid_grant',
+                'error_description': 'session has expired',
+              }),
+              [
+                cookie('safepeople.accessToken', '', 0),
+                cookie('safepeople.refreshToken', '', 0),
+              ],
+            );
+          }
+          return _Response(
+            200,
+            jsonEncode({'token_type': 'bearer', 'expires_in': 599}),
+            [
+              if (refreshGivesToken)
+                cookie('safepeople.accessToken', 'refreshed-access', 600),
+              cookie('safepeople.refreshToken', 'refreshed-refresh', 1800),
+              Cookie('JSESSIONID', 'refreshed-session'),
+            ],
+          );
+        }
+        passwordLogins++;
+        return _Response(
+          200,
+          jsonEncode({'token_type': 'bearer', 'expires_in': 599}),
+          [
+            cookie(
+              'safepeople.accessToken',
+              'login-access-$passwordLogins',
+              600,
+            ),
+            cookie(
+              'safepeople.refreshToken',
+              'login-refresh-$passwordLogins',
+              1800,
+            ),
+            cookie('safepeople.loginState', 'Y', 1800),
+            Cookie('JSESSIONID', 'login-session-$passwordLogins'),
+          ],
+        );
+      });
+    });
+
+    test(
+      'relogin refreshes with the whole session cookie set, no password',
+      () async {
+        await StandaloneAuthService.login('tester', 'password-secret');
+        expect(passwordLogins, 1);
+        final result = await StandaloneAuthService.relogin();
+        expect(result.outcome, ReloginOutcome.success);
+        expect(result.token, 'refreshed-access');
+        expect(passwordLogins, 1);
+        expect(refreshRequests, hasLength(1));
+        expect(
+          refreshRequests.single.cookies.map((c) => '${c.name}=${c.value}'),
+          containsAll([
+            'JSESSIONID=login-session-1',
+            'safepeople.refreshToken=login-refresh-1',
+          ]),
+        );
+        expect(
+          refreshRequests.single.body.toString(),
+          isNot(contains('password')),
+        );
+        final session = await StandaloneAuthService.storedSession();
+        expect(session!.token, 'refreshed-access');
+        expect(session.cookies['JSESSIONID'], 'refreshed-session');
+        expect(session.cookies['safepeople.refreshToken'], 'refreshed-refresh');
+        expect(session.cookieLive('safepeople.refreshToken'), isTrue);
+        // 갱신된 리프레시 쿠키로 다시 갱신한다(회전된 값).
+        await StandaloneAuthService.relogin();
+        expect(
+          refreshRequests.last.cookies.map((c) => '${c.name}=${c.value}'),
+          contains('safepeople.refreshToken=refreshed-refresh'),
+        );
+        expect(passwordLogins, 1);
+      },
+    );
+
+    test(
+      'refresh without a new access token is not saved as the old token',
+      () async {
+        await StandaloneAuthService.login('tester', 'password-secret');
+        refreshGivesToken = false;
+        final result = await StandaloneAuthService.relogin();
+        expect(refreshRequests, hasLength(1));
+        expect(result.token, 'login-access-2');
+        expect(passwordLogins, 2);
+      },
+    );
+
+    test('after a password rejection relogin skips the refresh', () async {
+      await StandaloneAuthService.login('tester', 'password-secret');
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        AppPrefsKeys.standaloneAuthLastOutcome,
+        ReloginOutcome.rejected.name,
+      );
+      final result = await StandaloneAuthService.relogin();
+      expect(refreshRequests, isEmpty);
+      expect(result.token, 'login-access-2');
+    });
+
+    test('rejected refresh falls back to password login', () async {
+      await StandaloneAuthService.login('tester', 'password-secret');
+      refreshStatus = 400;
+      final result = await StandaloneAuthService.relogin();
+      expect(result.outcome, ReloginOutcome.success);
+      expect(result.token, 'login-access-2');
+      expect(refreshRequests, hasLength(1));
+      expect(passwordLogins, 2);
+      final session = await StandaloneAuthService.storedSession();
+      expect(session!.cookies['safepeople.refreshToken'], 'login-refresh-2');
+    });
+
+    test(
+      'expired refresh cookie is not sent; password login instead',
+      () async {
+        await StandaloneAuthService.login('tester', 'password-secret');
+        final stored = (await StandaloneAuthService.storedSession())!;
+        final past = DateTime.now()
+            .subtract(const Duration(seconds: 1))
+            .millisecondsSinceEpoch;
+        await StandaloneAuthService.saveToken(
+          stored.token,
+          expiresAt: past,
+          username: stored.username,
+          cookies: stored.cookies,
+          cookieExpiry: {
+            ...stored.cookieExpiry,
+            'safepeople.refreshToken': past,
+          },
+        );
+        final reloaded = (await StandaloneAuthService.storedSession())!;
+        expect(reloaded.cookieLive('safepeople.refreshToken'), isFalse);
+        expect(
+          reloaded.cookieHeader,
+          isNot(contains('safepeople.refreshToken')),
+        );
+        final result = await StandaloneAuthService.relogin();
+        expect(result.token, 'login-access-2');
+        expect(refreshRequests, isEmpty);
+      },
+    );
+  });
+
+  test(
     'legacy token without cookies logs in BEFORE first list request; list/detail/photo send matching cookies',
     () async {
       final prefs = await SharedPreferences.getInstance();

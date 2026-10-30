@@ -187,7 +187,7 @@ Future<bool> headlessRebuildRequired(
 
 /// Standalone 하루 1회 로그인 점검.
 ///
-/// 토큰은 1시간짜리라 미리 갱신해 둘 이유는 없다. 대신 앱이 닫혀 있는 동안 비밀번호가 바뀌거나
+/// 토큰은 10분짜리라(2026-10-30 실측, 예전 1시간 아님) 미리 갱신해 둘 이유는 없다. 대신 앱이 닫혀 있는 동안 비밀번호가 바뀌거나
 /// 계정이 잠긴 것을 미리 알아채서, 사용자가 동기화하다 실패하기 전에 "재로그인 필요" 알림을 띄운다.
 /// 알림은 Kotlin `SafetyReportApplication` 이 [AppPrefsKeys.standaloneAuthAlert] 변경을 듣고 띄운다
 /// (백그라운드 엔진에는 MainActivity 의 MethodChannel 이 없다).

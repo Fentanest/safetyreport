@@ -3,7 +3,9 @@ import 'dart:io';
 
 /// 공식 사이트 토큰과 서버 세션을 한 저장 단위로 묶는다. 로그에 출력하지 않는다.
 ///
-/// 포털 세션은 [cookieNames] 두 개만 다룬다. 앱용 세션([allCookies] true)은 공식 앱의 쿠키 저장소처럼
+/// 포털 세션은 [cookieNames]을 다룬다. 2026-10-30 실측부터 포털 `/oauth/token` 이
+/// 토큰을 JSON 본문 대신 `Set-Cookie`(`safepeople.accessToken` 등)로 내리므로
+/// 이 이름들도 보관·전송한다. 앱용 세션([allCookies] true)은 공식 앱의 쿠키 저장소처럼
 /// 앱용 주소가 준 쿠키를 이름 제한 없이 모두 보관·전송한다(2026-10-24 사용자 결정).
 class OfficialSession {
   const OfficialSession({
@@ -22,8 +24,9 @@ class OfficialSession {
   final Map<String, String> cookies;
   final bool allCookies;
 
-  /// 앱용 세션([allCookies])의 쿠키별 만료 시각(epoch ms). `Max-Age`/`Expires`가 없던 쿠키(세션 쿠키)는 없다.
-  /// 만료된 쿠키는 보내지 않는다. Path·Domain 은 보존하지 않는다(앱용 주소 한 곳에만 보내므로).
+  /// 쿠키별 만료 시각(epoch ms). `Max-Age`/`Expires`가 없던 쿠키(세션 쿠키)는 없다.
+  /// 만료된 쿠키는 보내지 않는다. Path·Domain 은 보존하지 않는다(한 주소에만 보내므로).
+  /// 포털 세션도 2026-10-30부터 기록한다 — 리프레시 토큰 쿠키(30분)가 살아 있는지 알아야 한다.
   final Map<String, int> cookieExpiry;
 
   bool _live(String name) {
@@ -31,14 +34,25 @@ class OfficialSession {
     return at == null || at > DateTime.now().millisecondsSinceEpoch;
   }
 
+  /// 값이 있고 만료되지 않은 쿠키인지.
+  bool cookieLive(String name) =>
+      (cookies[name]?.isNotEmpty ?? false) && _live(name);
+
   bool get ready =>
       token.isNotEmpty && (cookies['JSESSIONID']?.isNotEmpty ?? false);
   String get cookieHeader => [
     for (final name in allCookies ? cookies.keys : cookieNames)
-      if ((cookies[name]?.isNotEmpty ?? false) && (!allCookies || _live(name)))
-        '$name=${cookies[name]}',
+      if (cookieLive(name)) '$name=${cookies[name]}',
   ].join('; ');
-  static const cookieNames = ['JSESSIONID', 'WMONID'];
+  static const cookieNames = [
+    'JSESSIONID',
+    'WMONID',
+    // 2026-10-30 실측: 포털이 토큰을 이 쿠키로 내린다. 없으면 로그인·동기화가
+    // '응답에 토큰이 없습니다'로 막힌다(이슈 22).
+    'safepeople.accessToken',
+    'safepeople.refreshToken',
+    'safepeople.loginState',
+  ];
 
   static Map<String, String> mergeCookies(
     Map<String, String> previous,
@@ -58,6 +72,29 @@ class OfficialSession {
         result[c.name] = c.value;
       }
     }
+    return result;
+  }
+
+  /// [mergeCookies] 와 짝을 이루는 포털 쿠키 만료 시각 갱신. 만료 속성이 없는 쿠키는 기록을 지우고,
+  /// 병합 결과 [cookies] 에 없는 이름도 뺀다.
+  static Map<String, int> mergeExpiry(
+    Map<String, int> previous,
+    Iterable<Cookie> updates,
+    Map<String, String> cookies,
+  ) {
+    final now = DateTime.now();
+    final result = Map<String, int>.of(previous);
+    for (final c in updates) {
+      final at = c.maxAge != null
+          ? now.add(Duration(seconds: c.maxAge!))
+          : c.expires;
+      if (at == null) {
+        result.remove(c.name);
+      } else {
+        result[c.name] = at.millisecondsSinceEpoch;
+      }
+    }
+    result.removeWhere((name, _) => !cookies.containsKey(name));
     return result;
   }
 
@@ -129,10 +166,12 @@ class OfficialSession {
         epoch: m['epoch'] as String,
         expiresAt: m['expires_at'] as int?,
         allCookies: allCookies,
-        cookieExpiry: allCookies && m['cookie_expiry'] is Map
-            ? (m['cookie_expiry'] as Map).map(
-                (k, v) => MapEntry(k as String, (v as num).toInt()),
-              )
+        cookieExpiry: m['cookie_expiry'] is Map
+            ? {
+                for (final e in (m['cookie_expiry'] as Map).entries)
+                  if (allCookies || cookieNames.contains(e.key))
+                    e.key as String: (e.value as num).toInt(),
+              }
             : const {},
         cookies: allCookies
             ? Map<String, String>.of(cookies)

@@ -9,6 +9,7 @@
 ## 역할
 - Opus는 요구사항 해석, 기능 보존표 최종화, 디자인 정본, 공유 테마/컴포넌트 API, 작업 분해, 위험 판단, 통합, 최종 판정을 맡는다.
 - Gemini 위임 전 `docs/agent-dispatch-runbook.md`를 읽는다. 네이티브 subagent에 "Gemini" 이름을 붙이는 것으로 Gemini 협업을 대체하지 않는다.
+- 외부 에이전트(Gemini·Sol·Astra·Sonnet 작업자)는 사용자가 직접 볼 수 있게 herdr 페인으로 띄운다(2026-10-26 사용자 지시, 런북 §0).
 - Gemini의 자기 설명은 독립 검증이 아니다. 수용/반박은 코드·렌더·테스트 증거로 판단하고 `docs/reviews/`에 남긴다.
 
 ## 추적 문서 원칙 (원문 유지)
