@@ -11,7 +11,7 @@
 | 역할 | `--kind` | `--` 뒤 인자 |
 |---|---|---|
 | Gemini | `agy` | `--add-dir "$WT" --model gemini-4-argon-high --dangerously-skip-permissions` |
-| Muse(구현 주) | `codex` 또는 `opencode` | codex: `-C "$WT" -m muse-spark-1.3-contributor --dangerously-bypass-approvals-and-sandbox` / opencode: `--auto "$WT"` |
+| Muse(구현 1순위) | `opencode` | opencode: `--auto "$WT"` (Muse는 OpenCode로만 호출한다. Codex로는 호출하지 않는다) |
 | Sol(구현 보조) / Astra(기본 정식 검수) | `codex` | `-C "$WT" -m <gpt-6.1-sol / gpt-6-astra> --dangerously-bypass-approvals-and-sandbox` (모델은 항상 명시한다) |
 | Claude 작업자 | `claude` | `--model sonnet --dangerously-skip-permissions` |
 
