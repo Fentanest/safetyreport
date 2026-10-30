@@ -1,5 +1,11 @@
 # Changelog
 
+
+## 2026-10-30 — mapping artifact 에서 AAB 중복 제거
+
+- `build_android_release.sh`(`preserve_android_outputs`)가 `dist/…/aab` 에 서명 AAB 자체를 복사하고, 워크플로가 `dist/` 전체를 "mapping" artifact 로 올려 AAB 가 두 번 올라갔다. 2.7.0+194 alpha 실측: mapping 88.2MB + aab 85.1MB, 실행당 약 173MB 중 85MB 가 중복. 10월 27~28일 alpha 반복과 함께 계정 artifact 용량을 채운 원인이다.
+- `build-apk.yml`·`production.yml` 의 mapping 업로드에서 `!dist/**/*.aab`·`!dist/**/*.apk` 로 산출물을 뺀다(Play 업로드가 쓰는 `aab/mapping.txt` 는 그대로). 빌드 스크립트의 로컬 보존(SHA256SUMS)은 바꾸지 않았다.
+- `workflow_artifact_policy_test.dart` 에 `dist/` 업로드가 AAB·APK 를 빼는지 검사 추가. 예전 워크플로로 되돌리면 실패하는 것을 확인했다.
 ## 2026-10-30 — GitHub Actions artifact 정리 규칙
 
 - 2.6.3 뒤 첫 alpha(포털 토큰 수정, run 40987076560)가 build-aab 의 AAB 업로드에서 `Artifact storage quota has been hit` 으로 실패했다. 계정 용량을 WorklazyTools 의 GitHub Pages 배포 artifact 두 개(각 329MB, 배포 완료)가 차지하고 있었다. 이 레포에 남은 artifact 는 5개, 0MB였다.

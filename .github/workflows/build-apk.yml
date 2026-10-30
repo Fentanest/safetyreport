@@ -144,7 +144,12 @@ jobs:
       uses: actions/upload-artifact@v7
       with:
         name: mysafetyreport-${{ steps.version.outputs.build_name }}+${{ steps.version.outputs.version_code }}-${{ github.sha }}-mapping
-        path: dist/
+        # build_android_release.sh 가 dist/…/aab·apk 에 서명 산출물 자체도 복사한다(SHA256SUMS 기록용). 그대로 올리면
+        # AAB(약 85MB)가 아래 AAB artifact 와 두 번 올라가 계정 artifact 용량을 채웠다(2026-10-30). 산출물은 빼고 올린다.
+        path: |
+          dist/
+          !dist/**/*.aab
+          !dist/**/*.apk
         if-no-files-found: error
         retention-days: 1
 
