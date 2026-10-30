@@ -15,6 +15,12 @@
 | Claude 작업자 | `claude` | `--model sonnet --dangerously-skip-permissions` |
 
 - 권한 플래그는 질문을 없앨 뿐이다. §4 작업서 금지 목록(메인 레포 쓰기, commit/push, 전역 설정, 디바이스, 운영 API, 골든 갱신)과 §3의 사후 파일 검사는 그대로 적용한다.
+**권한 범위 — 열린 쪽(2026-10-31 사용자 지시 「권한 플래그는 좀 더 열어주는 쪽으로」).** 위 플래그로 띄운 작업자는 작업서 범위 안에서 다음을 질문 없이 한다.
+- 자기 작업 worktree·작업 브랜치의 파일 쓰기와 **보존용 커밋**(샌드박스가 없으므로 git index 쓰기 가능 — 총괄 대리 커밋이 기본이 아니다). 통합 대상 브랜치 반영·원격 push 는 하지 않는다.
+- 네트워크(패키지·공식 문서·로컬 서비스 읽기 API), 운영 데이터 **읽기**, 컨테이너 상태·로그 읽기.
+- 작업서가 빌드·출고·기기 시험 단계로 지정한 경우의 docker·`sudo`·adb 설치/실행 명령. 그 단계 밖에서 운영 서비스·운영 데이터·Play 배포를 바꾸지 않는다.
+- 유지하는 금지: 비밀값·토큰 열람/출력/전송, 실주문·주문 API, 승인 없는 출고·push, 다른 작업의 worktree 쓰기, 전역 설정(`~/.claude`, `~/.codex`, 셸 rc 등) 변경, 사용자가 쓰는 공용 서비스(adb 서버·Redis 운영 포트 등) 재시작.
+- 지킨 여부는 작업서의 사후 검사(`git status --short`, `find <경로> -newer <marker>`, 출고 기록)로 확인한다.
 - 총괄 Claude가 Claude Code 자동 모드 분류기에 막히면(2026-09-24 작업 C2 때와 같은 "Create Unsafe Agents") 우회하지 말고 사용자에게 알린다. 상시 허용은 사용자가 `~/.claude/settings.json`에 둔다(`permissions.allow`의 `Bash(herdr *)`, `autoMode.allow`의 herdr 협업 위임 문구).
 
 ### 절차
