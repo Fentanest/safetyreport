@@ -141,6 +141,7 @@ final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
 | 모든 API는 `m.safetyreport.go.kr`로 향함 | `constant.js`의 주석 처리된 URL만으로 모든 요청 목적지를 확정할 수 없다. 우리 앱 Standalone은 `www.safetyreport.go.kr`를 사용한다. |
 | exported Service가 없으므로 IPC 불가 | 시스템용 exported Service도 있어 “없음”은 부정확하다. exported 여부만으로 신고 데이터 조회 계약이 있다는 뜻은 아니다. |
 | 서버 크롤링이 유일한 수집 수단 | Client는 사용자 서버의 크롤링, Standalone은 별도 인증 후 직접 API 동기화를 사용한다. |
+| (2026-10-30, 3.2.9 대조) 비로그인 상태의 링크는 해당 화면이 직접 처리 | 3.2.9(D44)는 `isLoginRequiredPage` 목록의 화면이면 로그인 화면을 먼저 열고 로그인 뒤 목적지로 보낸다(최초 실행·복귀 모두). 상세 `M_MY_01_S0002.html`은 목록에 없어 그대로 상세로 가고 상세 자체 확인이 로그인으로 보낸다. 우리 링크 형식은 바꾸지 않는다 |
 
 ## 데이터 접근 경계
 

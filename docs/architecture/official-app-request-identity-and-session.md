@@ -472,6 +472,8 @@ Cookie: <저장된 쿠키 문자열; 존재 시>
 | 공식 앱 요청의 `deviceId`는 하나 | 일반 `head.device_id`(IMEI 시도/UNKNOWN 등)와 업로드 해시의 `deviceId`(ANDROID_ID 원값/UNKNOWN_DEVICE)는 출처가 다름 |
 | 자동 로그인은 세션 쿠키를 재사용 | 코드상 저장된 `cId`와 복호화한 비밀번호로 `api/sys/commCd`를 다시 호출 |
 | 공식 앱이 `WMONID`를 직접 다룸 | 로컬 소스 전체에서 해당 문자열을 찾지 못함 |
+| (2026-10-30 대조) 우리 앱용 API UA는 `MySafetyReport/official-read`, 쿠키는 JSESSIONID·WMONID 두 개(1·8절 표) | 2026-10-24 사용자 결정 뒤 코드는 UA `TECH_REAL`(`safepeople_client_identity.dart`)이고 앱용 세션은 받은 쿠키를 이름 제한 없이 만료 시각과 함께 보관·전송한다(`OfficialSession.allCookies`). 1·8절 표는 결정 전 기록이다 |
+| (2026-10-30, 3.2.9 대조) 앱용 업무 오류(200 + `resCd`≠0)는 모두 호환성 문제 | 3.2.9 `common_api.js`(D37/D38)는 `errorCode` `IDOR_APP_UPDATE_REQUIRED`·`IDOR_LOGIN_REQUIRED` 를 무토큰·만료 토큰 거절로 보고 재로그인한다. 우리도 이 둘을 401 처럼 재로그인 뒤 1회 재시도하고, 다시 오면 포털로 우회하지 않고 멈춘다 |
 
 ## 14. 소스 재현 기준
 

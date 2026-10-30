@@ -437,7 +437,7 @@ void main() {
         final envelope = jsonDecode(r.body) as Map;
         final head = envelope['head'] as Map;
         expect(head['app_name'], '안전신문고');
-        expect(head['app_version'], '3.2.8');
+        expect(head['app_version'], '3.2.9');
         expect(head['appid'], 'kr.go.safepeople');
         expect(head['system_name'], 'Android');
         expect(head['system_version'], '30');
@@ -512,6 +512,46 @@ void main() {
     expect(portalCalls, 0);
     expect(await StandaloneAuthService.getStoredToken(), 'portal-secret');
   });
+
+  test(
+    'login-required error code re-logs in once instead of using the portal',
+    () async {
+      // 공식 3.2.9 D37/D38: 무토큰·만료 토큰 요청은 200 + errorCode 로 거절된다.
+      await StandaloneApiService.fetchReportDetail('SYN1'); // 앱용 세션을 먼저 만든다
+      for (final errorCode in [
+        'IDOR_APP_UPDATE_REQUIRED',
+        'IDOR_LOGIN_REQUIRED',
+      ]) {
+        var rejected = false;
+        handler = (request) async {
+          if (request.url.path.endsWith('mySingoDetail') && !rejected) {
+            rejected = true;
+            return response({'resCd': '-1', 'errorCode': errorCode});
+          }
+          return null;
+        };
+        final before = logins;
+        final result = await StandaloneApiService.fetchReportDetail('SYN1');
+        expect(result.envelope['source_api'], 'safepeople-app-v1');
+        expect(logins, before + 1, reason: errorCode);
+        expect(portalCalls, 0, reason: errorCode);
+      }
+    },
+  );
+
+  test(
+    'repeated login-required error stops instead of using the portal',
+    () async {
+      handler = (request) async => request.url.path.endsWith('mySingoDetail')
+          ? response({'resCd': '-1', 'errorCode': 'IDOR_LOGIN_REQUIRED'})
+          : null;
+      await expectLater(
+        StandaloneApiService.fetchReportDetail('SYN1'),
+        throwsA(isA<OfficialSessionRejectedException>()),
+      );
+      expect(portalCalls, 0);
+    },
+  );
 
   test('numeric zero active supplement also stays on the app API', () async {
     loadCase('decimal zero ongoing incomplete supplement stays on the app API');
