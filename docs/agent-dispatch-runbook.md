@@ -10,7 +10,7 @@
 
 | 역할 | `--kind` | `--` 뒤 인자 |
 |---|---|---|
-| Gemini | `agy` | `--add-dir "$WT" --model gemini-4-argon-high --dangerously-skip-permissions` |
+| Terra(조사) | `codex` (World 프로필 Code Analyst) | `-C "$WT" -m gpt-6.1-terra` (World 실행 시 프로필이 모델·승인 never를 넘긴다) |
 | Sol / Astra | `codex` | `-C "$WT" -m <gpt-6.1-sol / gpt-6-astra> --dangerously-bypass-approvals-and-sandbox` (모델은 항상 명시한다) |
 | Claude 작업자 | `claude` | `--model sonnet --dangerously-skip-permissions` |
 
