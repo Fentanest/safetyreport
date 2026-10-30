@@ -1,0 +1,58 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+
+// PROJECT_RULES.md "GitHub Actions artifact" (2026-10-30 사용자 지시): 계정 artifact 용량 한도에 걸려
+// alpha 업로드가 실패했다. 모든 artifact 는 보존 1일, 같은 워크플로 안에서 받아 쓰는 artifact 는 다 쓴 뒤 지운다.
+void main() {
+  final workflows = Directory('.github/workflows')
+      .listSync()
+      .whereType<File>()
+      .where((f) => f.path.endsWith('.yml') || f.path.endsWith('.yaml'))
+      .toList();
+
+  test('workflow files are found', () {
+    expect(workflows, isNotEmpty);
+  });
+
+  for (final file in workflows) {
+    final name = file.uri.pathSegments.last;
+    final lines = file.readAsLinesSync();
+
+    test('$name: every upload-artifact keeps artifacts for 1 day', () {
+      for (var i = 0; i < lines.length; i++) {
+        if (!lines[i].contains('actions/upload-artifact')) continue;
+        final indent = lines[i].indexOf('uses:');
+        // 같은 step(다음 `- ` 항목 전)의 with: 블록에서 retention-days 를 찾는다.
+        String? retention;
+        for (var j = i + 1; j < lines.length; j++) {
+          final line = lines[j];
+          final trimmed = line.trimLeft();
+          if (trimmed.isEmpty || trimmed.startsWith('#')) continue;
+          final lineIndent = line.length - trimmed.length;
+          if (lineIndent < indent) break;
+          final m = RegExp(r'^retention-days:\s*(\S+)').firstMatch(trimmed);
+          if (m != null) retention = m.group(1);
+        }
+        expect(
+          retention,
+          '1',
+          reason: '$name:${i + 1} upload-artifact 에 retention-days: 1 이 없습니다',
+        );
+      }
+    });
+
+    test('$name: artifacts downloaded in the same workflow are deleted', () {
+      final text = lines.join('\n');
+      if (!text.contains('actions/download-artifact')) return;
+      expect(
+        text,
+        contains('cleanup-artifacts:'),
+        reason:
+            '$name 은 artifact 를 받아 쓰므로 다 쓴 뒤 지우는 cleanup-artifacts job 이 있어야 합니다',
+      );
+      expect(text, contains('actions: write'));
+      expect(text, contains('-X DELETE "repos/\$REPO/actions/artifacts/\$id"'));
+    });
+  }
+}

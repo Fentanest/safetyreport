@@ -62,6 +62,14 @@
   내보내기(별도 열), 화면 라벨에서 섞지 않는다. 추정값을 `범칙금_과태료`에 쓰지 않는다.
 - 둘을 함께 보일 때는 "확정 N원 / 추정 M원(K건)"처럼 각각을 보이고, 합쳐진 한 숫자만 보이지 않는다. 밤샘주차(법적으로는 과징금)도 내부적으로는 과태료로 분류한다(2026-09-24 결정).
 
+## GitHub Actions artifact 용량 (2026-10-30 사용자 지시)
+
+- 계정 artifact 용량 한도에 걸려 alpha 업로드가 "Artifact storage quota has been hit" 으로 실패한 일이 있다. 용량은 계정의 모든 레포가 함께 쓴다.
+- 새 브랜치를 파서 PR 하거나 워크플로를 새로 만들거나 고칠 때 모든 `actions/upload-artifact` 는 `retention-days: 1` 로 둔다.
+- 같은 워크플로 안에서 받아 쓰는 artifact(AAB·mapping 등)는 다 쓴 뒤 그 실행의 artifact 를 지우는 `cleanup-artifacts` job 으로 삭제한다. 사용 단계가 실패하면 원인 확인·재실행을 위해 남기고 1일 뒤 만료되게 둔다.
+- 사람이 내려받는 artifact(dev APK 등)는 1일 보존으로 두고, 받은 뒤 필요 없으면 지운다.
+- `test/tool/workflow_artifact_policy_test.dart` 가 `.github/workflows/` 의 보존 1일과 정리 job 을 검사한다. 이 시험을 끄거나 예외를 넣어 통과시키지 않는다.
+
 ## GitHub 이슈 자동참조를 유발하는 AI 내부 번호 표기 금지
 
 - AI 답변·리뷰·검수·작업 목록의 내부 번호를 인용할 때 해시 기호 바로 뒤에 숫자를 붙이는 이슈 참조형 축약 표기를 사용하지 않는다.

@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-10-30 — GitHub Actions artifact 정리 규칙
+
+- 2.6.3 뒤 첫 alpha(포털 토큰 수정, run 40987076560)가 build-aab 의 AAB 업로드에서 `Artifact storage quota has been hit` 으로 실패했다. 계정 용량을 WorklazyTools 의 GitHub Pages 배포 artifact 두 개(각 329MB, 배포 완료)가 차지하고 있었다. 이 레포에 남은 artifact 는 5개, 0MB였다.
+- `build-apk.yml`·`production.yml` 에 `cleanup-artifacts` job 추가: Play 업로드가 성공하면 그 실행의 artifact(AAB·mapping)를 모두 지운다. 실패하면 남겨 두고 보존 1일 뒤 만료.
+- `PROJECT_RULES.md` 에 artifact 보존 1일·다 쓴 artifact 삭제 규칙, `test/tool/workflow_artifact_policy_test.dart` 로 검사(현재 워크플로 통과). `feat/2.7.0` 의 `build-apk.yml` 에는 보존 7일 artifact 두 곳이 있어 그 브랜치를 합칠 때 맞춰야 한다.
+- 같은 PR 의 첫 verify 실패(run 40984963275)는 용량과 무관한 `report_detail_video_tokens_test` 흔들림이었고 PR 24 에서 고쳤다.
+
 ## 2026-10-30 — 포털 토큰 쿠키 전달 대응 (공개 레포 이슈 22 "동기화")
 
 - 포털 `/oauth/token` 이 본문 `access_token` 없이 `{"token_type":"bearer","expires_in":599}` 만 주고 토큰은 HttpOnly `Set-Cookie`(`safepeople.accessToken` Max-Age 600, `safepeople.refreshToken` 1800, `safepeople.loginState`)로만 내린다. 포털 웹 `common.util.js` 도 "토큰은 HttpOnly 쿠키로만 온다"로 바뀌었다. 그래서 재로그인·동기화가 '응답에 토큰이 없습니다'로 막혔다.
