@@ -47,3 +47,16 @@ flutter test               # 2026-09-24: 121 passed (골든은 `golden` 태그, 
 빌드/릴리즈 스크립트(`build_android_release.sh`, `.github/workflows/build-apk.yml`(alpha 수동),
 `.github/workflows/production.yml`(정식 릴리즈 — 빌드·Play production 업로드·main 커밋·태그·GitHub Release))는
 배포 경로다. 승인 없이 실행하지 않는다.
+
+## 에이전트 배정 (worklazytools 표준 준용)
+
+| 역할 | 담당 | 모델 |
+|---|---|---|
+| 총괄·계획·최종 판정·통합 | Opus (Claude) | — |
+| 조사·입력표·증거 수집 | Gemini | `gemini-4-argon-high` (agy) |
+| 독립 검수 | Sonnet (Claude 작업자) | `--model sonnet` |
+| 구현·수정 | Codex Sol / Astra | `-m gpt-6.1-sol / gpt-6-astra` |
+
+호출 기본은 herdr 페인 대화형 세션이다(런북 §0, 사용자가 화면 직접 관찰).
+Gemini 결론은 Opus가 코드·이미지·테스트로 재확인한 뒤 수용·반박한다.
+모델 문자열이 바뀌면 이 표와 `docs/agent-dispatch-runbook.md`를 함께 고친다.
