@@ -89,9 +89,12 @@ jobs:
             f.write(f"version_code={nxt}\n")
         PY
 
+  # 2026-10-30 1회용(사용자 명시 승인): 계정 artifact 용량 한도로 AAB 업로드가 막혀, 빌드한 러너에서
+  # artifact 없이 바로 Play alpha 에 올린다. 비밀값이 이 self-hosted job 에 전달된다. 원래 경로로 되돌리는 것은 별도 지시.
   build-aab:
     needs: [verify, next-version-code]
     runs-on: [self-hosted, Linux, X64, 235]
+    environment: play
     permissions:
       contents: read
     outputs:
@@ -139,99 +142,40 @@ jobs:
         rm -rf -- ./dist   # self-hosted 작업 폴더에 남은 이전 빌드 보존본을 이번 artifact 에 섞지 않는다
         bash ./build_android_release.sh
 
-    # 산출물별 R8 mapping·configuration·usage·resources·서명 인증서·SHA-256·build-meta.json (Play 스택 추적용 — 릴리즈에는 넣지 않음)
-    - name: Upload mapping and build metadata
-      uses: actions/upload-artifact@v7
-      with:
-        name: mysafetyreport-${{ steps.version.outputs.build_name }}+${{ steps.version.outputs.version_code }}-${{ github.sha }}-mapping
-        # build_android_release.sh 가 dist/…/aab·apk 에 서명 산출물 자체도 복사한다(SHA256SUMS 기록용). 그대로 올리면
-        # AAB(약 85MB)가 아래 AAB artifact 와 두 번 올라가 계정 artifact 용량을 채웠다(2026-10-30). 산출물은 빼고 올린다.
-        path: |
-          dist/
-          !dist/**/*.aab
-          !dist/**/*.apk
-        if-no-files-found: error
-        retention-days: 1
-
-    - name: Upload AAB artifact (Play Store용)
-      uses: actions/upload-artifact@v7
-      with:
-        name: mysafetyreport-${{ steps.version.outputs.build_name }}+${{ steps.version.outputs.version_code }}-aab
-        path: build/app/outputs/bundle/release/mysafetyreport.aab
-        retention-days: 1
-
-  # build-aab 와 분리된 job — 비밀값(PLAY_SERVICE_ACCOUNT_JSON)은 이 job(environment: play)에만 전달되고
-  # self-hosted 빌드 러너에는 전달되지 않는다. build-aab 가 만든 서명 AAB·R8 mapping artifact 를 받아
-  # Google Play 비공개 테스트(closed testing, API 트랙 이름 alpha) 트랙에 올린다. 매 실행마다 versionCode 가
-  # 새로(Play 최대+1) 만들어지므로, 같은 태그가 있어 건너뛰는 조건은 없다 — 매 실행이 올린다.
-  play-upload:
-    needs: build-aab
-    runs-on: ubuntu-latest
-    environment: play
-    permissions:
-      contents: read
-
-    steps:
-    - name: Checkout repository
-      uses: actions/checkout@v6
-      with:
-        ref: ${{ github.sha }}
-
     - name: Set up Node.js
       uses: actions/setup-node@v6
       with:
         node-version: 22
 
-    # docs/releases/unreleased.md(다음 버전 번호가 정해지기 전 누적하는 미출시 노트)가 있으면 그 내용으로
-    # "새로운 기능" 문구를 만든다. alpha 수동 실행은 아직 정식 릴리스 노트(v<이름>.md)가 없는 경우가 보통이라,
-    # 없으면(WHATSNEW_ALLOW_MISSING=1) 짧은 기본 문구("테스트 빌드 <이름> (<versionCode>)")로 대체하고
-    # 실패하지 않는다(2026-10-13 사용자 결정).
-    # 출시 노트 우선순위: 실행 때 입력한 문구 → docs/releases/unreleased.md(비었으면 건너뜀) →
-    # "테스트 빌드 <이름> (<versionCode>) · <커밋>". 버전별 노트(v<이름>.md)는 쓰지 않는다.
     - name: Generate Play "what's new" (ko-KR)
       env:
         WHATSNEW_ALLOW_MISSING: '1'
         WHATSNEW_UNRELEASED: '1'
         WHATSNEW_TEXT: ${{ inputs.whatsnew }}
         WHATSNEW_COMMIT: ${{ github.sha }}
-        ANDROID_VERSION_CODE: ${{ needs.build-aab.outputs.version_code }}
+        ANDROID_VERSION_CODE: ${{ steps.version.outputs.version_code }}
       run: |
         export WHATSNEW_COMMIT="${WHATSNEW_COMMIT:0:7}"
         node scripts/generate_whatsnew.mjs
         echo "--- 출시 노트 ---"; cat whatsnew/whatsnew-ko-KR
 
-    - name: Download AAB artifact
-      uses: actions/download-artifact@v5
-      with:
-        name: mysafetyreport-${{ needs.build-aab.outputs.build_name }}+${{ needs.build-aab.outputs.version_code }}-aab
-        path: artifacts/aab
-
-    - name: Download mapping artifact
-      uses: actions/download-artifact@v5
-      with:
-        name: mysafetyreport-${{ needs.build-aab.outputs.build_name }}+${{ needs.build-aab.outputs.version_code }}-${{ github.sha }}-mapping
-        path: artifacts/mapping
-
     - name: Resolve AAB and AAB mapping.txt paths
       id: paths
       run: |
-        AAB_PATH=$(find artifacts/aab -type f -name '*.aab' | head -n1)
-        MAPPING_PATH=$(find artifacts/mapping -type f -path '*/aab/mapping.txt' | head -n1)
-        if [[ -z "$AAB_PATH" ]]; then
-          echo "::error::다운로드한 artifact 에서 AAB 파일을 찾지 못했습니다."
+        AAB_PATH=build/app/outputs/bundle/release/mysafetyreport.aab
+        MAPPING_PATH=$(find dist -type f -path '*/aab/mapping.txt' | head -n1)
+        if [[ ! -s "$AAB_PATH" ]]; then
+          echo "::error::AAB 파일을 찾지 못했습니다: $AAB_PATH"
           exit 1
         fi
         if [[ -z "$MAPPING_PATH" ]]; then
-          echo "::error::다운로드한 artifact 에서 AAB 의 mapping.txt 를 찾지 못했습니다."
+          echo "::error::dist 에서 AAB 의 mapping.txt 를 찾지 못했습니다."
           exit 1
         fi
         echo "aab=$AAB_PATH" >> "$GITHUB_OUTPUT"
         echo "mapping=$MAPPING_PATH" >> "$GITHUB_OUTPUT"
+        ls -la "$AAB_PATH" "$MAPPING_PATH"
 
-    # r0adkll/upload-google-play v1.1.5 를 커밋 SHA 로 고정(태그 → 커밋 확인:
-    # gh api repos/r0adkll/upload-google-play/git/ref/tags/v1.1.5).
-    # 같은 versionCode 가 이미 Play 에 있으면 Google Play Developer API 가 그대로 오류를 내고,
-    # 이 action 도 그 오류로 실패한다 — 메시지를 가리거나 삼키지 않는다(continue-on-error 없음).
     - name: Upload to Google Play closed testing (alpha) track
       uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
       with:
@@ -242,28 +186,3 @@ jobs:
         status: completed
         mappingFile: ${{ steps.paths.outputs.mapping }}
         whatsNewDirectory: whatsnew
-
-  # 다 쓴 artifact 삭제(2026-10-30 사용자 지시). 계정 artifact 용량 한도에 걸려 alpha 의 AAB 업로드가
-  # "Artifact storage quota has been hit" 으로 실패했다. play-upload 가 성공하면 AAB·mapping 은 Play 에 들어갔으므로
-  # 이 실행의 artifact 를 모두 지운다. 실패하면 원인 확인·재실행을 위해 남기고 보존 1일 뒤 만료된다.
-  cleanup-artifacts:
-    needs: play-upload
-    if: needs.play-upload.result == 'success'
-    runs-on: ubuntu-latest
-    permissions:
-      actions: write
-    steps:
-    - name: Delete this run's artifacts
-      env:
-        GH_TOKEN: ${{ github.token }}
-        REPO: ${{ github.repository }}
-        RUN_ID: ${{ github.run_id }}
-      run: |
-        ids=$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts?per_page=100" --jq '.artifacts[].id')
-        for id in $ids; do
-          gh api -X DELETE "repos/$REPO/actions/artifacts/$id"
-          echo "✅ artifact $id 삭제"
-        done
-
-  # 정식 릴리즈(태그·GitHub Release·Play production 업로드·릴리스 노트 확정)는 `.github/workflows/production.yml`
-  # 로 옮겼다(2026-10-13). 이 파일은 더 이상 태그·Release 를 만들지 않는다.
