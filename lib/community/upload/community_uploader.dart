@@ -155,6 +155,7 @@ class UploadStatus {
     this.nextRetryAt,
     this.lastCentralAckAt,
     this.lastCentralAckUnknown = false,
+    this.unreadSources = 0,
     this.controlState = 'ready',
     this.controlUntil,
     this.controlReason,
@@ -186,6 +187,10 @@ class UploadStatus {
   /// 옛 v3_status(acked_at 없음)로 저장 건수는 있는데 확인 시각을 모를 때 true.
   /// 패널이 "기록 없음" 대신 모순 없는 문구를 낸다.
   final bool lastCentralAckUnknown;
+
+  /// 읽지 못한 원문(source) 수: 전송 시점 재조회가 반복 실패해 소진된 것.
+  /// v3 lane 진단으로 패널에 보인다.
+  final int unreadSources;
 
   /// ready | cooling_down | probing.
   final String controlState;
@@ -492,6 +497,7 @@ class CommunityUploader {
     String? oldest, nextRetry, lastAck, lastProjection;
     var quarantined = 0, stored = 0, published = 0;
     var lastAckUnknown = false;
+    var unreadSources = 0;
     if (fingerprint != null) {
       for (final row in await store.db.rawQuery(
         'SELECT o.state AS s, COUNT(*) AS n FROM outbox o JOIN source_journal j ON j.event_id=o.event_id'
@@ -595,6 +601,26 @@ class CommunityUploader {
         lastProjection = null;
       }
     }
+    if (ctx != null) {
+      // v3 lane 진단(P2-C): 소진된 원문 수를 읽히는 곳으로 올린다.
+      // queue 표가 없거나(구 설치·정식 경로) scope이 다르면 0이다.
+      try {
+        final localId = await store.localDatasetId();
+        // 와일드카드는 접두사 1개만 쓰고, 값 부분의 LIKE 특수문자는 이스케이프한다.
+        final tail = '${ctx['dataset_key']}/$localId'
+            .replaceAll('\\', '\\\\')
+            .replaceAll('%', '\\%')
+            .replaceAll('_', '\\_');
+        final like = '%/$tail';
+        final rows = await store.db.rawQuery(
+          "SELECT COUNT(DISTINCT source_id) n FROM v3_source_queue WHERE delivery='pending' AND source_state='unavailable_exhausted' AND scope LIKE ? ESCAPE '\\'",
+          [like],
+        );
+        unreadSources = (rows.single['n'] as int?) ?? 0;
+      } catch (_) {
+        unreadSources = 0;
+      }
+    }
     return UploadStatus(
       pending:
           states['pending']! + states['retry_wait']! + states['in_flight']!,
@@ -616,6 +642,7 @@ class CommunityUploader {
       nextRetryAt: nextRetry,
       lastCentralAckAt: lastAck,
       lastCentralAckUnknown: lastAckUnknown,
+      unreadSources: unreadSources,
       controlState: controlState,
       controlUntil: controlUntil,
       controlReason: controlReason,

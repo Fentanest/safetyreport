@@ -51,6 +51,7 @@ class CommunityPanelData {
     this.nextRetryAt,
     this.lastCentralAckAt,
     this.lastCentralAckUnknown = false,
+    this.unreadSources = 0,
     this.controlState = 'ready',
     this.controlUntil,
     this.controlReason,
@@ -81,6 +82,9 @@ class CommunityPanelData {
 
   /// 저장 건수는 있는데 확인 시각을 모를 때(이전 버전 기록) true.
   final bool lastCentralAckUnknown;
+
+  /// 읽지 못한 원문(source) 수(v3 소진 진단).
+  final int unreadSources;
   final String controlState;
   final String? controlUntil;
   final String? controlReason;
@@ -127,6 +131,7 @@ Future<CommunityPanelData> loadCommunityPanelData({
       nextRetryAt: status.nextRetryAt,
       lastCentralAckAt: status.lastCentralAckAt,
       lastCentralAckUnknown: status.lastCentralAckUnknown,
+      unreadSources: status.unreadSources,
       controlState: status.controlState,
       controlUntil: status.controlUntil,
       controlReason: status.controlReason,
@@ -520,6 +525,8 @@ class CommunityUploadPanel extends StatelessWidget {
     }
     final lines = <String>[
       '전송 대기 ${data.pending}건',
+      if (data.unreadSources > 0)
+        '읽지 못한 원문 ${data.unreadSources}건(다시 시도 중)',
       if (data.authRequired > 0)
         '인증 필요 ${data.authRequired}건 — 다시 연결하면 대기 중인 자료를 그대로 보냅니다',
       if (data.controlState == 'cooling_down')

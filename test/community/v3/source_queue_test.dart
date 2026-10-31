@@ -515,4 +515,104 @@ void main() {
             actionableNowMs: DateTime.now().millisecondsSinceEpoch),
         hasLength(1));
   });
+  test('P2-C outage ends mid-pass: expired exhausted rows send again',
+      () async {
+    await rows(6);
+    var tick = DateTime.utc(2026, 10, 28);
+    var outage = true;
+    final seen = <String>{};
+    V3StoredSource flaky() => V3StoredSource(
+          db: personal,
+          current: () async => true,
+          load: (id) async {
+            // capture(첫 관찰)는 항상 ready, drain 재조회만 장애.
+            if (seen.add(id)) {
+              return RawSnapshotLoad(
+                  RawSnapshotState.ready, fixture.input(id));
+            }
+            if (outage) {
+              return const RawSnapshotLoad(RawSnapshotState.unavailable);
+            }
+            return RawSnapshotLoad(
+                RawSnapshotState.ready, fixture.input(id));
+          },
+        );
+    Future<V3OutboxDrain> collect() => collectV3OutboxInputs(
+          source: flaky(),
+          queue: queue,
+          now: () => tick,
+        );
+    // 장애 12회 → 소진. seen 집합은 유지되므로 drain 재조회만 실패한다.
+    V3OutboxDrain? exhausted;
+    for (var i = 0; i < 12 && exhausted == null; i++) {
+      tick = tick.add(const Duration(hours: 3));
+      final drain = await collect();
+      // 성공 분은 그때그때 ack한다(실행 순서 그대로).
+      await queue.acknowledge(drain.deliveredIds);
+      if (drain.exhausted.isNotEmpty) exhausted = drain;
+    }
+    expect(exhausted, isNotNull);
+    expect(await queue.pendingActionableCount(
+        tick.millisecondsSinceEpoch), 0);
+    // 장애가 끝나고 1일이 지나면 소진 행이 다시 actionable이 되어 전송된다.
+    outage = false;
+    tick = tick.add(const Duration(hours: 25));
+    final redelivered = <String>[];
+    for (var i = 0;
+        i < 6 &&
+            await queue.pendingActionableCount(
+                    tick.millisecondsSinceEpoch) >
+                0;
+        i++) {
+      final drain = await collect();
+      redelivered.addAll(
+          drain.inputs.map((e) => e['source_report_id'] as String));
+      await queue.acknowledge(drain.deliveredIds);
+    }
+    expect(redelivered.toSet(), hasLength(6));
+    expect(await queue.pendingActionableCount(
+        tick.millisecondsSinceEpoch), 0);
+  });
+  test('P3-1 missing at send time does not stall; restore resends', () async {
+    await rows(1);
+    var tick = DateTime.utc(2026, 10, 28);
+    var calls = 0;
+    var missing = true;
+    V3StoredSource flap() => V3StoredSource(
+          db: personal,
+          current: () async => true,
+          load: (id) async {
+            calls++;
+            // 홀수 번째 호출(capture 쪽)은 ready, 짝수 번째(drain 재조회)는 missing.
+            if (calls.isOdd || !missing) {
+              return RawSnapshotLoad(
+                  RawSnapshotState.ready, fixture.input(id));
+            }
+            return const RawSnapshotLoad(RawSnapshotState.missing);
+          },
+        );
+    Future<V3OutboxDrain> collect() => collectV3OutboxInputs(
+          source: flap(),
+          queue: queue,
+          now: () => tick,
+        );
+    // 삭제된 동안에는 전송 없이 끝나고(pending 0), missing 관찰이 쌓인다.
+    for (var i = 0; i < 6; i++) {
+      tick = tick.add(const Duration(hours: 3));
+      final drain = await collect();
+      expect(drain.inputs, isEmpty);
+      await queue.acknowledge(drain.deliveredIds);
+    }
+    // 내용이 돌아오면 새 identity로 다시 들어와 전송된다.
+    missing = false;
+    V3OutboxDrain drain = await collect();
+    for (var i = 0; i < 4 && drain.inputs.isEmpty; i++) {
+      tick = tick.add(const Duration(hours: 1));
+      drain = await collect();
+    }
+    expect(drain.inputs.map((e) => e['source_report_id']), ['0001']);
+    await queue.acknowledge(drain.deliveredIds);
+    expect(await queue.pendingActionableCount(
+        tick.millisecondsSinceEpoch), 0);
+  });
 }

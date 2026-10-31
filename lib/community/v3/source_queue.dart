@@ -267,12 +267,11 @@ class V3SourceQueue {
   }) {
     if (limit < 1 || limit > 20) throw ArgumentError.value(limit, 'limit');
     if (offset < 0) throw ArgumentError.value(offset, 'offset');
-    // P3-2: backoff rows (and exhausted rows) must not occupy the bounded
-    // drain scan meant for actionable rows.
+    // P2-C·P3-2: backoff 중인 행은 창에서 뺀다. 소진 행도 next_retry_ms가
+    // 지나야 다시 보인다(1일 간격 재시도).
     final extra = actionableNowMs == null
         ? ''
-        : ' AND source_state<>\'unavailable_exhausted\''
-            ' AND (next_retry_ms IS NULL OR next_retry_ms<=$actionableNowMs)';
+        : ' AND (next_retry_ms IS NULL OR next_retry_ms<=$actionableNowMs)';
     return db.query(
       'v3_source_queue',
       where: "scope=? AND delivery='pending'$extra",
@@ -292,12 +291,11 @@ class V3SourceQueue {
   }
 
   /// Pending rows that can be worked now: backoff-waiting rows
-  /// (`next_retry_ms` in the future) and exhausted rows are excluded from
-  /// pass and cap decisions.
+  /// (`next_retry_ms` in the future) are excluded from pass and cap decisions.
+  /// 소진 행은 backoff가 끝나면 다시 포함된다(1일 간격 재시도, P2-C).
   Future<int> pendingActionableCount(int nowMs) async {
     final rows = await db.rawQuery(
       "SELECT COUNT(*) n FROM v3_source_queue WHERE scope=? AND delivery='pending'"
-      " AND source_state<>'unavailable_exhausted'"
       ' AND (next_retry_ms IS NULL OR next_retry_ms<=?)',
       [scope, nowMs],
     );
@@ -331,12 +329,18 @@ class V3SourceQueue {
         whereArgs: [scope, itemId],
       );
 
-  /// Refresh a queued row's identity after the send-time reload recovered it
-  /// (capture-time `unavailable` → drain-time ready). Without this the next
-  /// pass would requeue the same content once more.
-  Future<void> setIdentity(String itemId, String identity) => db.update(
+  /// Refresh a queued row's identity (and optionally state): used when the
+  /// send-time reload recovers (unavailable → ready, no requeue next pass)
+  /// or when a missing row is finalized (P3-1: delivered with the missing
+  /// identity, so capture rediscovers if the content returns).
+  Future<void> setIdentity(String itemId, String identity,
+          [String? state]) =>
+      db.update(
         'v3_source_queue',
-        {'identity': identity, 'source_state': 'ready'},
+        {
+          'identity': identity,
+          if (state case final s) 'source_state': s,
+        },
         where: 'scope=? AND item_id=?',
         whereArgs: [scope, itemId],
       );

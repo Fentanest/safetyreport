@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-10-31 — I2 수정 4 (P2-C·P3-1)
+
+- P2-C: 소진 행은 backoff가 끝나면 다시 actionable이 된다(1일 간격 재시도). drain이 만난 소진 행은 재조회해 맞으면 보내고, 틀리면 supersede, 실패하면 1일 뒤로 미룬다. capture dedup은 superseded만 빼고 소진 행은 살려 같은 identity 재등록을 막는다.
+- exhausted 소진은 v3 lane 진단 행(`unavailable_exhausted:<id>`)에 더해 패널 '읽지 못한 원문 N건'과 `UploadStatus.unreadSources`로 보인다.
+- P3-1: 전송 시점 missing은 3회까지만 backoff하고, capture가 missing을 보면 즉시 final(delivered, missing identity)로 끝낸다. 내용이 돌아오면 새 identity로 다시 들어와 전송된다.
+
 ## 2026-10-31 — I2 수정 3 (P2-B·P3)
 
 - P2-B: superseded는 "같은 source에 더 새 identity가 확인된 경우"에만 쓴다. capture 중복 판단에서 superseded 행을 빼서 ABA·복원이 다시 들어오게 했다. 전송 시점 재조회 실패는 defer(재시도)로 돌리고, 내용 변경은 즉시 supersede한 뒤 다음 pass에서 다시 찾는다(다음 pass가 아니면 리뷰 probe 3 시나리오가 전송됨을 시험으로 단언).

@@ -221,4 +221,29 @@ void main() {
     expect(s.authRequired, 1);
     expect(s.blockedReasons, {'quota': 1});
   });
+
+  test('exhausted queue rows surface as unread sources', () async {
+    await seedLegacy();
+    await store.setMeta('local_dataset_id', 'local-1');
+    await store.db.execute(
+      'CREATE TABLE IF NOT EXISTS v3_source_queue(position INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, item_id TEXT NOT NULL UNIQUE, source_id TEXT NOT NULL, identity TEXT NOT NULL, source_state TEXT NOT NULL, input_json TEXT, supersedes_id TEXT, delivery TEXT NOT NULL DEFAULT \'pending\', retry_count INTEGER NOT NULL DEFAULT 0, next_retry_ms INTEGER)',
+    );
+    for (final id in ['u1', 'u2']) {
+      await store.db.insert('v3_source_queue', {
+        'scope': 'fp1/d1/local-1',
+        'item_id': 'item-$id',
+        'source_id': 'src-$id',
+        'identity': 'id-$id',
+        'source_state': 'unavailable_exhausted',
+        'delivery': 'pending',
+        'retry_count': 10,
+      });
+    }
+    final s = await uploader().uploadStatus();
+    expect(s.unreadSources, 2);
+    // 패널이 읽히는 곳에 같은 문구로 보인다.
+    final panel =
+        File('lib/widgets/community_upload_panel.dart').readAsStringSync();
+    expect(panel, contains('읽지 못한 원문 \${data.unreadSources}건'));
+  });
 }
