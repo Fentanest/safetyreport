@@ -103,14 +103,17 @@ void main() {
       auth.tokenResult = 'fresh-token';
       auth.connectedAt = '2026-10-21T02:00:00.000Z';
       auth.setPhase(CommunityAccountPhase.connected);
-      // 고정 대기가 아니라 완료 조건을 최대 5s까지 폴링한다(부하 flake 방지).
-      var settled = false;
-      for (var i = 0;
-          i < 100 && !(settled = await CommunityReset.pending(store) == null);
-          i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 50));
+      // 완료 조건은 최종 관찰값으로 잡는다(상한 5s). revoke_pending 삭제 직후에
+      // 멈추면 연결·캐시 정리가 끝나기 전 상태를 볼 수 있다(P2-D).
+      var completed = false;
+      for (var i = 0; i < 100 && !completed; i++) {
+        completed =
+            (await gate.refreshNow()).state == 'consent_required';
+        if (!completed) {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
       }
-      expect(settled, isTrue, reason: 'revoke completed');
+      expect(completed, isTrue, reason: 'revoke completed');
       expect(await CommunityReset.pending(store), isNull,
           reason: 'revoke completed');
       expect(auth.state.value.phase, CommunityAccountPhase.connected, reason: 'no second login');
@@ -130,13 +133,12 @@ void main() {
     test('with the original session disconnects to the Kakao step (unchanged)', () async {
       final server = FakeAccountServer(status: () => statusJson());
       await CommunityReset.begin(store, 'g', auth: auth, client: server.accountClient());
-      // A background attempt left by an earlier test may still hold the static in-flight flag; retry briefly.
-      var ok = false;
-      for (var i = 0; i < 20 && !ok; i++) {
-        ok = await CommunityReset.attempt(store, auth: auth, client: server.accountClient(), force: true);
-        if (!ok) await Future<void>.delayed(const Duration(milliseconds: 50));
-      }
-      expect(ok, isTrue);
+      // tearDown의 resetForTest()가 static in-flight를 정리하므로 재시도 우회가 필요 없다.
+      expect(
+        await CommunityReset.attempt(store,
+            auth: auth, client: server.accountClient(), force: true),
+        isTrue,
+      );
       expect(await CommunityReset.pending(store), isNull);
       expect(auth.state.value.phase, CommunityAccountPhase.disconnected);
     });

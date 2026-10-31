@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-11-01 — 부하 flake 수정 2 (revoke 시험, R2⁗ P2-D·P3-5)
+
+- P2-D: 완료 조건을 `pending==null`에서 최종 관찰값(`gate.refreshNow().state=='consent_required'`, 상한 5s)으로 바꿨다. revoke_pending 삭제와 연결·캐시 정리 사이 상태를 더 이상 최종으로 오인하지 않는다. 부하(`while :; do :; done` 20개, load ~30) 6회 연속 0 실패.
+- P3-5: 두 번째 시험의 in-flight 우회 루프를 걷어내고 tearDown `resetForTest()`에 맡긴다. `resetForTest()`에 `@visibleForTesting`을 붙였다.
+
 ## 2026-10-31 — 부하 flake 수정 (revoke·rebuild 시험)
 
 - `revoke_pending_gate_test`의 300ms 고정 대기를 완료 조건 폴링(50ms×100, 상한 5s)으로 바꿨다. `CommunityReset.resetForTest()`(static timer·in-flight 초기화)를 tearDown에서 부른다.

@@ -2,6 +2,7 @@ import '../services/app_storage_scope.dart';
 import '../services/native_work_scheduler.dart';
 import 'dart:async';
 import 'dart:convert';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:workmanager/workmanager.dart';
@@ -99,6 +100,7 @@ class CommunityReset {
   /// Test-only: drop the static in-flight flag and timer so one file's
   /// background attempt cannot leak into the next test. Production code
   /// never calls this; tests call it in tearDown.
+  @visibleForTesting
   static void resetForTest() {
     _timer?.cancel();
     _timer = null;
