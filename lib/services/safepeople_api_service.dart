@@ -276,6 +276,18 @@ class SafepeopleApiService {
         }
         throw const NativeUnavailable('native_unauthorized');
       }
+      // 공식 3.2.9 `common_api.js`(D37/D38): 서버는 토큰이 없거나 만료된 요청을 200 + `errorCode`
+      // IDOR_APP_UPDATE_REQUIRED/IDOR_LOGIN_REQUIRED 로 거절하고, 공식 앱은 토큰을 지우고 다시 로그인한다.
+      // 업무 오류로 보면 그 신고를 포털로 우회하므로 401 과 같이 다시 로그인한 뒤 한 번 재시도한다.
+      // 회원 토큰을 싣는 경로(모두 `_read` 의 재로그인·재시도를 탄다)에만 적용한다 — 기관 검색은 토큰이 없고
+      // `_read` 를 거치지 않아 여기서 던지면 재시도 없이 네트워크 오류로 바뀐다.
+      if (SafepeopleClientIdentity.jwtPaths.contains(path) &&
+          [
+            'IDOR_APP_UPDATE_REQUIRED',
+            'IDOR_LOGIN_REQUIRED',
+          ].contains(appError)) {
+        throw const NativeUnavailable('native_unauthorized');
+      }
       // 앱용이 신고 한 건을 찾지 못하면(404) 그 신고만 포털로 보강한다 — 세션 거부로 보면 그 신고 하나 때문에 매번
       // 동기화 전체가 멈춘다(2026-10-25 검토). 소유 불일치(IDOR)는 계정·세션 문제일 수 있어 예전처럼 멈춘다.
       if (_reportPaths.contains(path) &&

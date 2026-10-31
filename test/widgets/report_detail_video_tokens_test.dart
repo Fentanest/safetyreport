@@ -302,36 +302,27 @@ void main() {
         return http.Response.bytes([0, 1, 2, 3], 200);
       });
       String? opened;
-      var opens = 0;
       ReportDetailSheet.externalFileOpener = (path) async {
         opened = path;
-        opens++;
         return OpenResult(type: ResultType.done, message: 'done');
       };
       await show(tester);
       await tester.ensureVisible(find.text('다른 앱으로 열기').first);
       await tester.pumpAndSettle();
-      Future<void> tapExternal() async {
-        final previousOpens = opens;
+      const failedText = '파일을 열지 못했습니다. 다시 시도해 주세요.';
+      Future<void> tapExternal(bool Function() done) async {
         await tester.tap(find.text('다른 앱으로 열기').first);
-        // Complete on the observed file-open/error result, not a fixed 300ms I/O delay.
-        for (var i = 0; i < 500; i++) {
+        // 세션 mock은 fake async, 파일 캐시는 실제 I/O: 두 실행 영역을 모두 진행한다.
+        // 고정 횟수(300ms)만 기다리면 CI 부하에서 파일 쓰기가 끝나기 전에 단언했다 — 끝날 때까지(최대 약 5초) 진행한다.
+        for (var i = 0; i < 500 && !done(); i++) {
           await tester.pump();
           await tester.runAsync(
             () async => Future<void>.delayed(const Duration(milliseconds: 10)),
           );
-          if (failDownload
-              ? find.text('파일을 열지 못했습니다. 다시 시도해 주세요.').evaluate().isNotEmpty
-              : opens > previousOpens) {
-            return;
-          }
         }
-        fail(
-          'External-open operation did not complete within the I/O deadline',
-        );
       }
 
-      await tapExternal();
+      await tapExternal(() => opened != null);
       await tester.pumpAndSettle();
       expect(downloads, hasLength(1), reason: 'download started');
       expect(opened, isNotNull);
@@ -346,12 +337,13 @@ void main() {
         );
       }
       failDownload = true;
-      await tapExternal();
+      await tapExternal(() => find.text(failedText).evaluate().isNotEmpty);
       await tester.pumpAndSettle();
-      expect(find.text('파일을 열지 못했습니다. 다시 시도해 주세요.'), findsOneWidget);
+      expect(find.text(failedText), findsOneWidget);
       expect(logs.join().contains(_token(1, 0)), isFalse);
       failDownload = false;
-      await tapExternal();
+      opened = null;
+      await tapExternal(() => opened != null);
       await tester.pumpAndSettle();
       expect(details, 2);
       expect(downloads.last.queryParameters['token'], _token(2, 0));

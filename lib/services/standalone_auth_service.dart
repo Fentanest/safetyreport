@@ -6,7 +6,8 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:math';
 
-import 'package:flutter/foundation.dart' show ValueNotifier, visibleForTesting;
+import 'package:flutter/foundation.dart'
+    show ValueNotifier, debugPrint, visibleForTesting;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:pointycastle/export.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -250,6 +251,11 @@ class StandaloneAuthService {
       // JSESSIONID 쿠키 추출 — 서버가 RSA 키를 세션에 바인딩하므로 토큰 요청에 필수
       // dart:io HttpClient의 자동 쿠키 관리가 Flutter Android에서 불안정하므로 수동 처리
       var cookies = OfficialSession.mergeCookies({}, keyRes.cookies);
+      var cookieExpiry = OfficialSession.mergeExpiry(
+        const {},
+        keyRes.cookies,
+        cookies,
+      );
 
       // 점검 중에는 JSON 대신 HTML 안내 페이지가 200 으로 올 수 있다.
       final String modulusHex;
@@ -335,6 +341,11 @@ class StandaloneAuthService {
       }
 
       cookies = OfficialSession.mergeCookies(cookies, tokenRes.cookies);
+      cookieExpiry = OfficialSession.mergeExpiry(
+        cookieExpiry,
+        tokenRes.cookies,
+        cookies,
+      );
       if (tokenRes.statusCode == 401 || tokenRes.statusCode == 400) {
         // 서버가 반환하는 에러 메시지가 있으면 포함
         String detail = '아이디 또는 비밀번호가 올바르지 않습니다.';
@@ -358,17 +369,16 @@ class StandaloneAuthService {
         );
       }
 
-      String? token;
-      Map<String, dynamic> tokenData;
+      final ({String? token, int expiresAt}) issued;
       try {
-        tokenData = jsonDecode(tokenBody) as Map<String, dynamic>;
-        token = tokenData['access_token'] as String?;
+        issued = _issuedToken(tokenBody, cookies);
       } catch (_) {
         throw const AuthTemporarilyUnavailableException(
           '안전신문고 로그인 응답을 읽지 못했습니다. 잠시 후 다시 시도해 주세요.',
         );
       }
-      if (token == null || token.isEmpty) {
+      final token = issued.token;
+      if (token == null) {
         throw const AuthTemporarilyUnavailableException(
           '안전신문고 로그인 응답에 토큰이 없습니다. 잠시 후 다시 시도해 주세요.',
         );
@@ -380,23 +390,18 @@ class StandaloneAuthService {
         );
       }
 
-      // 토큰 만료 시간 계산 (서버 응답 expires_in, 기본 3599초)
-      final expiresIn = (tokenData['expires_in'] as num?)?.toInt() ?? 3599;
-      final expiresAt = DateTime.now()
-          .add(Duration(seconds: expiresIn))
-          .millisecondsSinceEpoch;
-
       // 토큰 + 만료 시간 저장
       checkCurrent();
       await saveToken(
         token,
-        expiresAt: expiresAt,
+        expiresAt: issued.expiresAt,
         generation: generation,
         username: username,
         // 자동 재로그인(백그라운드 isolate 포함)은 저장 직전에도 설정 아이디가 그대로일 때만 저장한다.
         // 사용자가 직접 로그인하는 경우(saveCredentials)는 아이디 저장이 뒤따른다.
         requireCurrentUsername: !saveCredentials,
         cookies: cookies,
+        cookieExpiry: cookieExpiry,
         expectedEpoch: sessionEpoch,
       );
       checkCurrent();
@@ -443,6 +448,131 @@ class StandaloneAuthService {
     return utf8.decode(bytes.takeBytes());
   }
 
+  static const _accessCookie = 'safepeople.accessToken';
+  static const _refreshCookie = 'safepeople.refreshToken';
+
+  /// `/oauth/token` 응답(로그인·갱신 공통)에서 토큰과 만료 시각을 꺼낸다. 본문이 JSON 이 아니면 던진다.
+  ///
+  /// 2026-10-30 실측: 포털이 토큰을 JSON 본문 대신 HttpOnly `Set-Cookie`(`safepeople.accessToken`, JWT)로만
+  /// 내린다(포털 웹 `common.util.js` 도 같다). 본문에 없으면 쿠키에서 꺼내고, 둘 다 없으면 토큰은 null.
+  /// 만료는 본문 `expires_in`(실측 599초, 예전 3599초) → 토큰 JWT `exp` → 600초 순이다.
+  static ({String? token, int expiresAt}) _issuedToken(
+    String body,
+    Map<String, String> cookies,
+  ) {
+    final data = jsonDecode(body) as Map<String, dynamic>;
+    var token = data['access_token'] as String?;
+    if (token == null || token.isEmpty) token = cookies[_accessCookie];
+    if (token != null && token.isEmpty) token = null;
+    // JWT exp 는 기기 시계와 비교하므로 시계가 빠르면 방금 받은 토큰도 만료로 보인다. 그때는 600초를 쓴다
+    // (그렇지 않으면 요청마다 다시 로그인한다). 실제로 만료됐으면 401 재로그인이 맡는다.
+    final jwtLeft = token == null ? null : _jwtExpiryInSeconds(token);
+    final expiresIn =
+        (data['expires_in'] as num?)?.toInt() ??
+        (jwtLeft != null && jwtLeft > tokenExpiryBuffer.inSeconds
+            ? jwtLeft
+            : 600);
+    return (
+      token: token,
+      expiresAt: DateTime.now()
+          .add(Duration(seconds: expiresIn))
+          .millisecondsSinceEpoch,
+    );
+  }
+
+  /// 포털 리프레시 토큰 쿠키로 새 액세스 토큰을 받는다. 포털 웹 `LoginUtil.refreshAuthIfNeeded` 와 같은
+  /// 요청이다(`client_id=web&grant_type=refresh_token`, 토큰은 쿠키로만 간다).
+  ///
+  /// 2026-10-30 실측: 리프레시 쿠키만 보내면 400 `session has expired` — 같은 세션의 쿠키(JSESSIONID 포함)를
+  /// 함께 보내야 한다. 성공하면 액세스·리프레시 토큰과 JSESSIONID 가 모두 바뀌고 이전 리프레시 토큰은 다시 쓸 수 없다.
+  /// 리프레시 쿠키는 30분짜리다. 성공하면 새 토큰, 쿠키가 없거나 만료됐거나 거부·오류면 null — 호출하는 쪽이
+  /// 비밀번호 로그인으로 넘어간다. 실패 응답이 지우라고 보낸 쿠키는 저장하지 않는다(비밀번호 로그인이 새로 받는다).
+  static Future<String?> _refreshWithCookie(
+    String username,
+    int generation,
+  ) async {
+    final OfficialSession? session;
+    try {
+      session = await storedSession();
+    } catch (_) {
+      return null;
+    }
+    if (session == null ||
+        session.username != username ||
+        !session.ready ||
+        !session.cookieLive(_refreshCookie)) {
+      return null;
+    }
+    final client = _newClient();
+    _activeClients.add(client);
+    final deadline = Timer(
+      const Duration(seconds: 30),
+      () => client.close(force: true),
+    );
+    try {
+      const body = 'client_id=web&grant_type=refresh_token';
+      final req = await client.postUrl(Uri.parse('$_base/oauth/token'));
+      req.followRedirects = false;
+      _commonHeaders.forEach((k, v) => req.headers.set(k, v));
+      req.headers.contentType = ContentType(
+        'application',
+        'x-www-form-urlencoded',
+        charset: 'utf-8',
+      );
+      for (final entry in session.cookies.entries) {
+        if (session.cookieLive(entry.key)) {
+          req.cookies.add(Cookie(entry.key, entry.value));
+        }
+      }
+      req.headers.contentLength = body.length;
+      req.write(body);
+      final res = await req.close().timeout(const Duration(seconds: 15));
+      final text = await _boundedAuthBody(
+        res,
+      ).timeout(const Duration(seconds: 15));
+      if (res.statusCode != 200) {
+        debugPrint('[auth] portal_refresh_rejected status=${res.statusCode}');
+        return null;
+      }
+      final cookies = OfficialSession.mergeCookies(
+        session.cookies,
+        res.cookies,
+      );
+      // 토큰은 이 응답에서만 읽는다. 병합한 쿠키에는 이전 액세스 토큰이 남아 있어, 새 토큰이 안 오면
+      // 만료된 토큰을 새 만료 시각으로 다시 저장하게 된다.
+      final issued = _issuedToken(text, {
+        for (final c in res.cookies)
+          if (c.value.isNotEmpty) c.name: c.value,
+      });
+      final token = issued.token;
+      if (token == null || cookies['JSESSIONID']?.isNotEmpty != true) {
+        return null;
+      }
+      await saveToken(
+        token,
+        expiresAt: issued.expiresAt,
+        generation: generation,
+        username: username,
+        requireCurrentUsername: true,
+        cookies: cookies,
+        cookieExpiry: OfficialSession.mergeExpiry(
+          session.cookieExpiry,
+          res.cookies,
+          cookies,
+        ),
+        expectedEpoch: session.epoch,
+      );
+      return token;
+    } catch (e) {
+      debugPrint('[auth] portal_refresh_failed ${e.runtimeType}');
+      return null;
+    } finally {
+      deadline.cancel();
+      _activeClients.remove(client);
+      client.close(force: true);
+    }
+  }
+
   // ── 토큰 저장/조회/삭제 ──────────────────────────────────────
 
   /// 토큰과 받은 아이디를 함께 저장한다. [requireCurrentUsername] 이면 다른 isolate 가 쓴 최신 설정을 다시 읽어
@@ -455,6 +585,7 @@ class StandaloneAuthService {
     String? username,
     bool requireCurrentUsername = false,
     Map<String, String> cookies = const {},
+    Map<String, int> cookieExpiry = const {},
     String? expectedEpoch,
   }) => _writeCredentials(() async {
     _checkGeneration(generation);
@@ -485,6 +616,7 @@ class StandaloneAuthService {
       epoch: epoch,
       expiresAt: expiresAt,
       cookies: cookies,
+      cookieExpiry: cookieExpiry,
     );
     await _secureStorage.write(key: sessionStorageKey, value: session.encode());
     // 구버전의 평문 토큰은 새 세션 저장 성공 뒤에 제거한다.
@@ -530,10 +662,8 @@ class StandaloneAuthService {
           current.cookieHeader != sent.cookieHeader) {
         return;
       }
-      final cookies = OfficialSession.mergeCookies(
-        current.cookies,
-        OfficialSession.parseSetCookie(setCookie),
-      );
+      final updates = OfficialSession.parseSetCookie(setCookie).toList();
+      final cookies = OfficialSession.mergeCookies(current.cookies, updates);
       await _secureStorage.write(
         key: sessionStorageKey,
         value: OfficialSession(
@@ -542,6 +672,11 @@ class StandaloneAuthService {
           epoch: current.epoch,
           expiresAt: current.expiresAt,
           cookies: cookies,
+          cookieExpiry: OfficialSession.mergeExpiry(
+            current.cookieExpiry,
+            updates,
+            cookies,
+          ),
         ).encode(),
       );
     });
@@ -684,13 +819,18 @@ class StandaloneAuthService {
   }
 
   /// 토큰이 유효한지(존재하고, 만료되지 않았는지) 확인
+  ///
+  /// 여유는 60초다. 포털 토큰이 10분짜리가 되면서(2026-10-30 실측) 예전 5분 여유로는 받은 지 5분 만에
+  /// 무효로 보고 재로그인했다. 포털 웹도 30초 여유로 갱신한다. 그 사이 만료되면 401 재로그인이 맡는다.
   static Future<bool> isTokenValid() async {
     final session = await storedSession();
     if (session == null || !session.ready) return false;
     return session.expiresAt == null ||
         DateTime.now().millisecondsSinceEpoch <
-            session.expiresAt! - 5 * 60 * 1000;
+            session.expiresAt! - tokenExpiryBuffer.inMilliseconds;
   }
+
+  static const tokenExpiryBuffer = Duration(seconds: 60);
 
   static Future<int> tokenRemainingSeconds() async {
     final expiresAt = (await storedSession())?.expiresAt;
@@ -799,7 +939,18 @@ class StandaloneAuthService {
     }
 
     ReloginResult result;
-    if (username.isEmpty || password == null || password.isEmpty) {
+    // 포털 웹처럼 리프레시 토큰으로 먼저 갱신한다. 리프레시 쿠키가 없거나(30분 경과) 거부되면 비밀번호로 로그인한다.
+    // 직전 결과가 비밀번호 거부면 갱신하지 않는다 — 비밀번호를 바꾼 뒤 30분 안의 갱신 성공이 '재로그인 필요'
+    // 경고를 지웠다가 다음 비밀번호 로그인에서 다시 띄우는 일을 막는다.
+    final lastRejected =
+        prefs.getString(AppPrefsKeys.standaloneAuthLastOutcome) ==
+        ReloginOutcome.rejected.name;
+    final refreshed = username.isEmpty || lastRejected
+        ? null
+        : await _refreshWithCookie(username, generation);
+    if (refreshed != null) {
+      result = ReloginResult(ReloginOutcome.success, token: refreshed);
+    } else if (username.isEmpty || password == null || password.isEmpty) {
       result = const ReloginResult(
         ReloginOutcome.noCredentials,
         message: '저장된 로그인 정보가 없습니다. 설정 > 재로그인에서 다시 로그인해 주세요.',
@@ -956,6 +1107,24 @@ class StandaloneAuthService {
     final input = Uint8List.fromList(utf8.encode(plaintext));
     final encrypted = cipher.process(input);
     return encrypted.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+  }
+
+  // JWT payload exp → 남은 유효 초. 서명 검증이 아니라 만료 사전 계산용이며
+  // 읽기에 실패하면 null(호출하는 쪽이 기본값을 쓴다). 토큰 본체는 로그에 남기지 않는다.
+  static int? _jwtExpiryInSeconds(String token) {
+    try {
+      final parts = token.split('.');
+      if (parts.length != 3) return null;
+      final payload = jsonDecode(
+        utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))),
+      );
+      final exp = (payload as Map)['exp'];
+      if (exp is! num || !exp.isFinite) return null;
+      final left = (exp * 1000).toInt() - DateTime.now().millisecondsSinceEpoch;
+      return left > 0 ? (left / 1000).ceil() : 0;
+    } catch (_) {
+      return null;
+    }
   }
 
   static SecureRandom _buildSecureRandom() {

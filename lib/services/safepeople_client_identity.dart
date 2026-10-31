@@ -1,4 +1,4 @@
-// 공식 안전신문고 앱(kr.go.safepeople 3.2.8)과 같은 요청 식별정보.
+// 공식 안전신문고 앱(kr.go.safepeople 3.2.9)과 같은 요청 식별정보.
 // 근거: docs/architecture/official-app-request-identity-and-session.md (정적 분석), 2026-10-24 사용자 결정.
 // 공식 앱이 업데이트되면 이 파일의 값만 바꾼다.
 import 'dart:io';
@@ -8,7 +8,7 @@ class SafepeopleClientIdentity {
 
   /// 일반 JSON API 경로의 UA(Manifest `<server>TECH_REAL</server>` → HttpProtocolParams.setUserAgent).
   static const userAgent = 'TECH_REAL';
-  static const appVersion = '3.2.8';
+  static const appVersion = '3.2.9';
   static const appName = '안전신문고';
 
   /// 공식 라이선스 파일(mcore.mobile.lic)의 application_id.

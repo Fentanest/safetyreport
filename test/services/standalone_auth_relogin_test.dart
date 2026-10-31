@@ -162,6 +162,36 @@ void main() {
     expect(loginCalls, 0);
   });
 
+  // 2026-10-30: 포털 토큰이 10분짜리가 됐다. 남은 4분짜리 토큰은 그대로 쓰고, 60초 여유 안쪽이면 다시 로그인한다.
+  test('10분 토큰은 만료 60초 전까지 재로그인 없이 쓴다', () async {
+    SharedPreferences.setMockInitialValues({
+      AppPrefsKeys.standaloneUsername: 'tester',
+    });
+    StandaloneAuthService.loginOverride = (u, p) async {
+      loginCalls++;
+      return 'new';
+    };
+    await StandaloneAuthService.saveToken(
+      'cached',
+      username: 'tester',
+      cookies: {'JSESSIONID': 'fixture'},
+      expiresAt: DateTime.now()
+          .add(const Duration(minutes: 4))
+          .millisecondsSinceEpoch,
+    );
+    expect(await StandaloneAuthService.isTokenValid(), isTrue);
+    await StandaloneAuthService.saveToken(
+      'cached',
+      username: 'tester',
+      cookies: {'JSESSIONID': 'fixture'},
+      expiresAt: DateTime.now()
+          .add(const Duration(seconds: 30))
+          .millisecondsSinceEpoch,
+    );
+    expect(await StandaloneAuthService.isTokenValid(), isFalse);
+    expect(loginCalls, 0);
+  });
+
   // 기술일지 A2-01: 계정을 바꾼 뒤 이전 계정 토큰을 쓰지 않는다(서버 auth_token.json username 과 같은 규칙).
   test('다른 아이디로 받은 토큰은 쓰지 않고 다시 로그인한다', () async {
     SharedPreferences.setMockInitialValues({

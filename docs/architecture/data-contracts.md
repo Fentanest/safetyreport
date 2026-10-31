@@ -113,8 +113,11 @@ Client 모드 서버 경로와 이벤트 문자열은 Flutter/Dart 와 Android/K
 
 ### 공식 읽기 요청 속도와 429 재개
 
-- `StandaloneApiService`의 인증 GET 관문은 정상 상태에서 목록 1초, 상세·사진 3초의 요청 시작 간격을 둔다.
-  감속 상태에서는 목록도 학습된 공통 간격(최대 15초)을 따른다. 기간 1년·페이지 50건과 전체 목록 검증은 그대로다.
+- `StandaloneApiService`의 인증 GET 관문은 정상 상태에서 목록 2.2초, 상세·사진 3초의 요청 시작 간격을 둔다.
+  2026-10-30 실측: 목록은 서버 시계의 매분 약 30요청까지 받고 `429 list_rate_limited`(Retry-After 없음)로 막은 뒤 다음 분 0초에 푼다
+  (1초 간격 30~45건 뒤·1.5초 31건째 429, 2초 120건 연속 통과). 목록 429 는 응답 Date 기준 다음 분+1초(Date 없으면 61초)만 기다리고
+  공통 간격을 늘리지 않는다. 그 밖의 429 감속 상태에서는 목록도 학습된 공통 간격(최대 15초)을 따른다.
+  기간 1년·페이지 50건과 전체 목록 검증은 그대로다. 동기화·백필은 목록을 50건 단위로 부른다(로그의 'N~M건 조회 중' 이 실제 요청 단위).
 - `detail_rate_limited`이고 `Retry-After`가 없으면 10·20·30·60·180·300초 순으로 기다린다.
   응답·다른 요청 소요 시간을 제외한 누적 재개 시점은 10·30·60·120·300·600초다. 사유 미상은 기존 120·180·300초를 쓴다.
 - 유효한 `Retry-After`(초 또는 HTTP 날짜)가 있으면 이를 우선한다. HTTP 날짜는 응답 Date를 기준으로 계산하고,
@@ -144,6 +147,7 @@ Client 모드 서버 경로와 이벤트 문자열은 Flutter/Dart 와 Android/K
 - `StandaloneApiService`의 인증 요청은 항상 토큰과 해당 세션의 Cookie를 함께 보낸다. 응답 Set-Cookie를 반영하되 현재 토큰·계정·세대·요청 쿠키가 일치할 때만 갱신한다. 사진은 공개 접근을 먼저 유지하고 인증을 요구할 때 이 공통 API 경로로 읽어 메모리 이미지로 표시한다. 만족도 조회·제출은 기존의 비인증 공개 API 계약을 유지한다.
 - API 401은 새 로그인 뒤 1회 재시도한다. 다시 401이면 `OfficialSessionRejectedException`(`official_session_rejected`)이며 만료/비밀번호 불일치로 단정하지 않는다. 진단은 상태·재시도 횟수·응답 형식만 기록하고 로그인 오류 본문·토큰·쿠키·비밀번호는 기록하지 않는다. 인증 요청은 자동 리다이렉트를 따르지 않는다.
 - 포그라운드·WorkManager·알림은 같은 보안 저장소를 읽는다. 앱 내 재로그인은 isolate별 single-flight이다. 설정은 읽을 때 reload하며 계정/세대를 검사한다. 로그아웃·Standalone→Client/데모 전환은 세션·비밀번호를 함께 삭제하고, 자동 로그인 저장 전에도 최신 모드·계정·세대를 확인한다. 로그인 뒤 모드 확정 전인 수동 설정 흐름은 유지한다.
+- 2026-10-30 실측: 포털 `/oauth/token` 이 본문 `access_token` 없이 `{"token_type":"bearer","expires_in":599}` 만 돌려주고 토큰은 HttpOnly `Set-Cookie`(`safepeople.accessToken` Max-Age 600, JWT)로 내린다. 포털 API는 이 값을 `BEARER` 헤더로 보내도 받는다(목록 200 확인). 토큰 유효 판정 여유는 60초다(10분 토큰). 재로그인은 리프레시 토큰을 먼저 쓴다: `/oauth/token` `client_id=web&grant_type=refresh_token` 에 세션 쿠키 전체(JSESSIONID 포함 — 리프레시 쿠키만이면 400 `session has expired`)를 보낸다. 성공 시 액세스·리프레시 토큰·JSESSIONID 가 모두 바뀌고 이전 리프레시 토큰은 재사용할 수 없다. 리프레시 쿠키(Max-Age 1800)가 없거나 만료·거부면 비밀번호 로그인. 포털 세션도 `cookie_expiry` 를 저장하고 만료 쿠키는 보내지 않는다. `login()` 은 본문에 없으면 그 쿠키 값을 토큰으로 쓰고, 만료는 `expires_in`→없으면 JWT `exp`→없으면 600초 순으로 정한다. 포털 세션 보관·전송 쿠키에 `safepeople.accessToken/refreshToken/loginState` 를 포함한다(위 "두 개만" 서술은 구버전 기준). 앱용(`m.`) 로그인은 본문 `accessToken` 그대로다.
 
 ### Demo 보기 (Play Console 검토에도 사용)
 

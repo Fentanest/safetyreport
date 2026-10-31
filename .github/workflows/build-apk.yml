@@ -204,7 +204,12 @@ jobs:
       uses: actions/upload-artifact@v7
       with:
         name: mysafetyreport-${{ steps.version.outputs.build_name }}+${{ steps.version.outputs.version_code }}-${{ github.sha }}-mapping
-        path: dist/
+        # build_android_release.sh 가 dist/…/aab·apk 에 서명 산출물 자체도 복사한다(SHA256SUMS 기록용). 그대로 올리면
+        # AAB(약 85MB)가 아래 AAB artifact 와 두 번 올라가 계정 artifact 용량을 채웠다(2026-10-30). 산출물은 빼고 올린다.
+        path: |
+          dist/
+          !dist/**/*.aab
+          !dist/**/*.apk
         if-no-files-found: error
         retention-days: 1
 
@@ -320,7 +325,29 @@ jobs:
         name: internal-${{ needs.build-aab.outputs.version_code }}-result
         path: internal-recovery-result.json
         if-no-files-found: error
-        retention-days: 7
+        retention-days: 1
+
+  # 다 쓴 artifact 삭제(2026-10-30 사용자 지시). 계정 artifact 용량 한도에 걸려 alpha 의 AAB 업로드가
+  # "Artifact storage quota has been hit" 으로 실패했다. play-upload 가 성공하면 AAB·mapping 은 Play 에 들어갔으므로
+  # 이 실행의 artifact 를 모두 지운다. 실패하면 원인 확인·재실행을 위해 남기고 보존 1일 뒤 만료된다.
+  cleanup-artifacts:
+    needs: play-upload
+    if: needs.play-upload.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+    - name: Delete this run's artifacts
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+        RUN_ID: ${{ github.run_id }}
+      run: |
+        ids=$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts?per_page=100" --jq '.artifacts[].id')
+        for id in $ids; do
+          gh api -X DELETE "repos/$REPO/actions/artifacts/$id"
+          echo "✅ artifact $id 삭제"
+        done
 
   # 정식 릴리즈(태그·GitHub Release·Play production 업로드·릴리스 노트 확정)는 `.github/workflows/production.yml`
   # 로 옮겼다(2026-10-13). 이 파일은 더 이상 태그·Release 를 만들지 않는다.
@@ -365,4 +392,4 @@ jobs:
           name: internal-recovery-${{ inputs.reuse_version_code }}-result
           path: internal-recovery-result.json
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1

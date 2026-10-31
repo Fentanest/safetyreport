@@ -1,5 +1,42 @@
 # Changelog
 
+## 2026-10-30 — 2.6.4 프로덕션 출시
+
+- 포함: 포털 쿠키 토큰·리프레시 토큰 로그인(PR 24), 목록 분당 제한 대응·50건 단위(PR 27), 2.6.3 의 알림 중복 수정(PR 23 — 2.6.3 은 Play 정책 검토에서 개인정보처리방침 링크 문제로 거부됐었다). CI 정리(PR 25·26)는 앱 동작 변경 없음.
+- 오늘 alpha 196 도 같은 코드(main `fbe17f07`)지만 versionName 이 VERSION 파일의 2.6.3 이라 그대로 승격하지 않고 2.6.4 로 새로 빌드했다(기존 태그 v2.6.3 과 이름이 겹치지 않게).
+- 계정 artifact 용량 한도 때문에 이번 한 번만 `release/v2.6.4-direct` 브랜치의 수정된 `production.yml` 로 러너에서 바로 Play production 에 올렸다(사용자 명시 승인). finalize 는 main 을 checkout 해 노트·VERSION·이 CHANGELOG 를 커밋하고, 빌드 코드와 같은 main 커밋에 태그 v2.6.4 를 단다. 원래 출시 경로 복귀는 별도 지시.
+## 2026-10-30 — 목록 요청 속도를 서버 분당 제한에 맞춤
+
+- 포털 목록(`mysafereport`, `seachType=tit`)도 429 `list_rate_limited` 를 내기 시작해 동기화가 "요청이 많다며 잠시 막았습니다. 120초 기다린 뒤…" 로 멈췄다.
+- 실측(시험 계정, 읽기만, 상태·시각만 기록): 한 번 최대 50건 그대로(100건은 400 `list_page_size_too_large`). 1초 간격은 30~45건 뒤 429, 1.5초는 31건째 429, 2초는 120건(4분) 연속 통과. 매분 1초부터 몰아 보내면 29건 성공 뒤 429, 정확히 다음 분 0초에 풀림 → 서버 시계 분 단위 약 30요청. Retry-After 없음.
+- 목록 간격 1초 → 2.2초(분당 최대 27~28건). 목록 429 는 120·180·300초 대신 응답 Date 기준 다음 분+1초(없으면 61초)만 기다리고 상세 간격을 늘리지 않는다. 3,162건 계정 기준 목록 약 77요청 ≈ 2분 50초.
+- 동기화(`sync_engine`)·커뮤니티 백필 목록 단위 200 → 50건(`officialListPageLimit`). 로그의 'N~M건 조회 중' 이 실제 요청 단위가 된다.
+- 시험: 목록 2.2초·상세 3초 간격, 다음 분까지 대기(Date 12초 → 49초), Date 없을 때 61초, 목록 429 가 상세 간격을 늘리지 않음.
+## 2026-10-30 — mapping artifact 에서 AAB 중복 제거
+
+- `build_android_release.sh`(`preserve_android_outputs`)가 `dist/…/aab` 에 서명 AAB 자체를 복사하고, 워크플로가 `dist/` 전체를 "mapping" artifact 로 올려 AAB 가 두 번 올라갔다. 2.7.0+194 alpha 실측: mapping 88.2MB + aab 85.1MB, 실행당 약 173MB 중 85MB 가 중복. 10월 27~28일 alpha 반복과 함께 계정 artifact 용량을 채운 원인이다.
+- `build-apk.yml`·`production.yml` 의 mapping 업로드에서 `!dist/**/*.aab`·`!dist/**/*.apk` 로 산출물을 뺀다(Play 업로드가 쓰는 `aab/mapping.txt` 는 그대로). 빌드 스크립트의 로컬 보존(SHA256SUMS)은 바꾸지 않았다.
+- `workflow_artifact_policy_test.dart` 에 `dist/` 업로드가 AAB·APK 를 빼는지 검사 추가. 예전 워크플로로 되돌리면 실패하는 것을 확인했다.
+## 2026-10-30 — GitHub Actions artifact 정리 규칙
+
+- 2.6.3 뒤 첫 alpha(포털 토큰 수정, run 40987076560)가 build-aab 의 AAB 업로드에서 `Artifact storage quota has been hit` 으로 실패했다. 계정 용량을 WorklazyTools 의 GitHub Pages 배포 artifact 두 개(각 329MB, 배포 완료)가 차지하고 있었다. 이 레포에 남은 artifact 는 5개, 0MB였다.
+- `build-apk.yml`·`production.yml` 에 `cleanup-artifacts` job 추가: Play 업로드가 성공하면 그 실행의 artifact(AAB·mapping)를 모두 지운다. 실패하면 남겨 두고 보존 1일 뒤 만료.
+- `PROJECT_RULES.md` 에 artifact 보존 1일·다 쓴 artifact 삭제 규칙, `test/tool/workflow_artifact_policy_test.dart` 로 검사(현재 워크플로 통과). `feat/2.7.0` 의 `build-apk.yml` 에는 보존 7일 artifact 두 곳이 있어 그 브랜치를 합칠 때 맞춰야 한다.
+- 같은 PR 의 첫 verify 실패(run 40984963275)는 용량과 무관한 `report_detail_video_tokens_test` 흔들림이었고 PR 24 에서 고쳤다.
+
+## 2026-10-30 — 포털 토큰 쿠키 전달 대응 (공개 레포 이슈 22 "동기화")
+
+- 포털 `/oauth/token` 이 본문 `access_token` 없이 `{"token_type":"bearer","expires_in":599}` 만 주고 토큰은 HttpOnly `Set-Cookie`(`safepeople.accessToken` Max-Age 600, `safepeople.refreshToken` 1800, `safepeople.loginState`)로만 내린다. 포털 웹 `common.util.js` 도 "토큰은 HttpOnly 쿠키로만 온다"로 바뀌었다. 그래서 재로그인·동기화가 '응답에 토큰이 없습니다'로 막혔다.
+- `login()` 이 본문에 없으면 쿠키 토큰을 쓰고 만료는 `expires_in`→JWT `exp`→600초 순으로 정한다. 포털 세션 보관·전송 쿠키에 `safepeople.*` 3종을 포함한다.
+- 재로그인은 포털 웹(`LoginUtil.refreshAuthIfNeeded`)처럼 리프레시 토큰을 먼저 쓴다: `/oauth/token` 에 `grant_type=refresh_token` 을 세션 쿠키 전체와 함께 보낸다. 실측으로 리프레시 쿠키만 보내면 400 `session has expired`, 성공하면 액세스·리프레시 토큰과 JSESSIONID 가 모두 바뀌고 쓴 리프레시 토큰은 재사용 불가였다. 리프레시 쿠키(30분)가 없거나 만료·거부되면 비밀번호 로그인으로 넘어간다. 이를 위해 포털 세션도 쿠키 만료 시각을 기록하고 만료된 쿠키는 보내지 않는다.
+- 토큰 유효 판정 여유를 5분→60초로 줄였다. 10분 토큰에서 5분 여유는 받은 지 5분 만에 비밀번호 재로그인을 일으킨다(포털 웹은 30초 여유).
+- 공식 앱이 3.2.9(versionCode 166)로 올라 앱용 API `head.app_version` 을 3.2.9로 맞췄다. UA·`jwtClientVersion`·`capabilityClientVersion`·head 필드·`api/usr/login` 본문은 3.2.9 소스에서 바뀌지 않았다.
+- 공식 3.2.9 대조(Sonnet 정적 검토, Opus 재확인, `docs/reviews/2026-10-30-official-app-3.2.9-audit.md`): 서버가 무토큰·만료 토큰 요청을 200 + `IDOR_APP_UPDATE_REQUIRED`/`IDOR_LOGIN_REQUIRED` 로 거절하는 계약(D37/D38)을 우리는 업무 오류로 보고 그 신고를 포털로 우회했다. 이제 401 처럼 앱용 재로그인 뒤 1회 재시도하고, 다시 오면 우회 없이 멈춘다. 문서 정정(UA·쿠키 서술, 딥링크 D44).
+- 실서버 확인(시험 계정, 읽기만): 포털 로그인 200·쿠키 토큰 수신, 그 토큰을 `BEARER` 로 보낸 목록 조회 200, 리프레시로 받은 토큰의 목록 조회 200. 앱용 `api/usr/login` 은 그대로 본문 `accessToken` 을 준다. 토큰·쿠키 값은 기록하지 않았다.
+- 버그 검토 반영: 갱신 응답에 새 토큰이 없으면 이전 토큰을 다시 저장하지 않고 비밀번호 로그인, 직전 결과가 비밀번호 거부면 갱신을 건너뜀(경고 깜빡임 방지), JWT `exp` 가 기기 시계로 이미 지난 것처럼 보이면 600초 사용, 로그인 필요 오류 코드는 토큰을 싣는 경로에만 적용(기관 검색 제외). 다른 isolate 와 동시에 갱신하면 한쪽이 400 뒤 비밀번호 로그인으로 넘어가는 것은 그대로 둔다.
+- 회귀 시험 9개 추가(새 토큰 없는 갱신, 거부 뒤 갱신 건너뜀, 로그인 필요 오류 코드 재로그인·반복 시 중지, 쿠키 토큰 로그인·헤더 전송·JWT 만료, 10분 토큰 60초 여유, 리프레시 성공·회전, 거부 시 비밀번호 로그인, 만료 리프레시 쿠키 미전송). `flutter analyze` 이슈 없음, `flutter test` 3084 통과/49 skip/1 실패 — 실패한 `report_detail_video_tokens_test` 의 외부 열기 시험은 단독 실행 때 변경 전후 모두 통과(전체 실행 부하에서만 흔들림). 실기기 시험은 하지 않았다.
+- CI 에서도 흔들린 `report_detail_video_tokens_test` 외부 열기 시험이 실제 파일 쓰기를 고정 300ms 만 기다리던 것을 끝날 때까지(최대 약 5초) 기다리도록 고쳤다. 부하 병렬 실행에서 통과.
+
 ## 2026-10-28 — upload session의 nullable 최상위 정책 필드 수정 (§4·§15)
 
 - 실제 S20 193 저장 응답은 정본대로 최상위 policy_version=null이고 정책 문자열은 upload_scope에 있었다. decoder의 무조건 일치 검사가 전송 전 FormatException을 내는 것을 재현해 null을 허용하고, nonnull일 때만 scope와 대조하도록 수정했다. scope 정책·계정·epoch·시간 검사는 유지한다.
