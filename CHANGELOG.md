@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-10-31 — I2 R2 수정 (P1-1·P2-1·P2-2·P3)
+
+- P1-1: queue 트랜잭션 안의 fence가 `store.db`를 직접 읽던 교착을 고쳤다. `CommunityStore`에 executor 전달(`context`·`activeContext`·`localDatasetId`·`renewLease`)을 추가하고, `app_runtime`의 queue fence(`v3QueueFence`)는 넘겨받은 executor로만 읽는다. 실제 store+트랜잭션으로 교착 재현 시험을 달았다(구 패턴이면 timeout 실패).
+- P2-1: `acknowledge`를 삭제에서 `delivered` 표시로 바꿔 pass 사이 중복 제거가 유지된다. head가 남아 바뀌지 않은 원문은 다시 들어가지 않고, 내용이 바뀌면 supersede 사슬이 이어진다. `unavailable`은 pending에 남겨 다음 pass에서 재시도한다. waiting 영수증은 `_next_poll_ms`가 due일 때 한 번에 최대 20건까지 다시 조회한다(발행済み는 묻지 않는다).
+- P2-2: queue 행은 source_id+identity만 들고 원문 사본을 저장하지 않는다. 보낼 때 다시 읽어 identity를 대조하고, 바뀌었으면 다음 pass로 넘긴다. 대기 20건 이상이면 capture를 건너뛰어 실패 중에도 대기열이 상한(약 40행)을 넘지 않는다.
+- P3-1 정정: 요청당 event 1건(한 실행 최대 20건)이라 20 events·JSON·gzip 예산은 자연히 지켜지지만, 여러 event를 한 envelope에 묶지는 않는다. 묶기(다건 ACK·event_ids 일괄 영수증)는 A1-2 이후 최적화로 남긴다.
+- P3-2: `capability.dart` 머리에 "A1-2에서 runtime에 연결"을 적었다.
+
 ## 2026-10-31 — 194 화면 결함 수정 (I2s)
 
 - `uploadStatus()` staging 분기가 legacy pending·`source_journal` 시각과 v3 waiting을 섞던 것을 고쳤다. v3 활성 문맥의 대기·저장·공개·최근 확인 시각은 v3 저장소 한 곳(`v3_status` outcome JSON)에서 계산하고 legacy와 더하지 않는다. 최근 확인 시각(`acked_at`)은 저장 건수와 같은 원천에 둔다.

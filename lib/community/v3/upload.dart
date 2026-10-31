@@ -197,50 +197,102 @@ class V3Upload {
         continue;
       }
       result['acked'] = result['acked']! + 1;
-      final response = await api.post('community-ingest-v3/receipts', {
-        'protocol': 3,
-        'request_id': newUuidV4(),
-        'dataset_key': datasetKey,
-        'event_ids': [id],
-      });
-      if (response['protocol'] != 3 ||
-          response['results'] is! List ||
-          (response['results'] as List).length != 1) {
-        throw const FormatException('receipt_invalid');
-      }
-      final row = (response['results'] as List).single;
-      if (row is! Map || row['event_id'] != id || row['attested'] is! bool) {
-        throw const FormatException('receipt_invalid');
-      }
-      if (row['state'] != 'unknown' &&
-          row['receipt_id'] != ackRow['receipt_id']) {
-        throw const FormatException('receipt_conflict');
-      }
-      final content = row['content'];
-      final status = row['state'];
-      if (status != 'unknown' &&
-          (content is! Map ||
-              content['source_report_key'] !=
-                  v3SourceKey(e['source_report_id'] as String) ||
-              content['raw_sha256'] != (e['raw'] as Map)['sha256'] ||
-              content['supplement_sha256'] != e['supplement_sha256'])) {
-        throw const FormatException('receipt_content_mismatch');
-      }
-      await fence();
-      await state.write('receipt:$id', {
-        ...row.cast<String, Object?>(),
-        '_next_poll_ms': now()
-            .add(const Duration(minutes: 15))
-            .millisecondsSinceEpoch,
-      });
-      if (status == 'published' && row['attested'] == true) {
-        result['published'] = result['published']! + 1;
-      } else if (status == 'not_public' && row['attested'] == true) {
-        result['not_public'] = result['not_public']! + 1;
-      } else {
-        result['waiting'] = result['waiting']! + 1;
-      }
+      final bucket = await _pollReceipt(
+        datasetKey: datasetKey,
+        id: id,
+        event: e,
+        receiptId: ackRow['receipt_id'] as String,
+      );
+      result[bucket] = result[bucket]! + 1;
     }
+    // Waiting receipts whose poll time is due are re-polled here (bounded),
+    // so an unchanged source does not stall them while the queue stays quiet.
+    await _pollDueReceipts(result, datasetKey);
     return result;
+  }
+
+  /// Post one receipts query and store the row. Returns the result bucket.
+  Future<String> _pollReceipt({
+    required String datasetKey,
+    required String id,
+    required Map<String, Object?> event,
+    required String receiptId,
+  }) async {
+    final e = event;
+    final response = await api.post('community-ingest-v3/receipts', {
+      'protocol': 3,
+      'request_id': newUuidV4(),
+      'dataset_key': datasetKey,
+      'event_ids': [id],
+    });
+    if (response['protocol'] != 3 ||
+        response['results'] is! List ||
+        (response['results'] as List).length != 1) {
+      throw const FormatException('receipt_invalid');
+    }
+    final row = (response['results'] as List).single;
+    if (row is! Map || row['event_id'] != id || row['attested'] is! bool) {
+      throw const FormatException('receipt_invalid');
+    }
+    if (row['state'] != 'unknown' && row['receipt_id'] != receiptId) {
+      throw const FormatException('receipt_conflict');
+    }
+    final content = row['content'];
+    final status = row['state'];
+    if (status != 'unknown' &&
+        (content is! Map ||
+            content['source_report_key'] !=
+                v3SourceKey(e['source_report_id'] as String) ||
+            content['raw_sha256'] != (e['raw'] as Map)['sha256'] ||
+            content['supplement_sha256'] != e['supplement_sha256'])) {
+      throw const FormatException('receipt_content_mismatch');
+    }
+    await fence();
+    await state.write('receipt:$id', {
+      ...row.cast<String, Object?>(),
+      '_source_report_id': e['source_report_id'],
+      '_next_poll_ms': now().add(const Duration(minutes: 15)).millisecondsSinceEpoch,
+    });
+    if (status == 'published' && row['attested'] == true) {
+      return 'published';
+    } else if (status == 'not_public' && row['attested'] == true) {
+      return 'not_public';
+    } else {
+      return 'waiting';
+    }
+  }
+
+  Future<void> _pollDueReceipts(
+    Map<String, int> result,
+    String datasetKey,
+  ) async {
+    final nowMs = now().millisecondsSinceEpoch;
+    var done = 0;
+    for (final entry in (await state.entries('receipt:')).entries) {
+      if (done >= 20) break;
+      final id = entry.key.substring('receipt:'.length);
+      final row = entry.value;
+      if (row['state'] == 'published') continue;
+      if ((row['_next_poll_ms'] as int? ?? 0) > nowMs) continue;
+      final sourceId = row['_source_report_id'] as String?;
+      if (sourceId == null) continue;
+      final head = await state.read('head:$sourceId');
+      final event = (head?['event'] as Map?)?.cast<String, Object?>();
+      if (event == null || event['event_id'] != id) continue;
+      await fence();
+      final ack = await state.read('ack:$id');
+      final ackRow = ack == null
+          ? null
+          : ((ack['results'] as List).single as Map);
+      if (ackRow == null || ackRow['status'] == 'rejected') continue;
+      final bucket = await _pollReceipt(
+        datasetKey: datasetKey,
+        id: id,
+        event: event,
+        receiptId: ackRow['receipt_id'] as String,
+      );
+      result[bucket] = result[bucket]! + 1;
+      done++;
+    }
   }
 }

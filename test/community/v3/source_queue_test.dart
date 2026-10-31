@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -135,12 +134,34 @@ void main() {
       expect(items.map((i) => i['item_id']).toSet(), hasLength(3));
       expect(items[1]['supersedes_id'], items[0]['item_id']);
       expect(items[2]['supersedes_id'], items[1]['item_id']);
-      expect(
-        jsonDecode(items[0]['input_json'] as String)['raw'],
-        jsonDecode(items[2]['input_json'] as String)['raw'],
-      );
+      // Queue rows carry no payload; same content means same identity.
+      expect(items[0]['identity'], items[2]['identity']);
+      expect(items[0]['identity'], isNot(items[1]['identity']));
     },
   );
+  test('ABA across acknowledge keeps the supersede chain', () async {
+    await rows(1);
+    V3StoredSource sized(int size) => source(
+          load: (id) async => RawSnapshotLoad(
+            RawSnapshotState.ready,
+            fixture.input(id, size),
+          ),
+        );
+    expect(await queue.captureNext(sized(20)), 1);
+    final first =
+        (await queue.pending()).single['item_id'] as String;
+    await queue.acknowledge([first]);
+    await queue.beginNextPass();
+    expect(await queue.captureNext(sized(21)), 1);
+    final second = await queue.pending();
+    expect(second.single['supersedes_id'], first);
+    await queue.acknowledge([second.single['item_id'] as String]);
+    await queue.beginNextPass();
+    expect(await queue.captureNext(sized(20)), 1);
+    final third = await queue.pending();
+    expect(third.single['supersedes_id'],
+        second.single['item_id']);
+  });
   test('20000 rows stay bounded across pages with a fixed upper snapshot',
       () async {
     final batch = personal.batch();
@@ -158,34 +179,94 @@ void main() {
     final drained = await queue.pending(limit: 20);
     expect(drained.first['source_id'], '00001');
   });
-  test('acknowledge removes drained items and the cursor keeps going',
-      () async {
+  test('acknowledge marks delivered and the cursor keeps going', () async {
     await rows(45);
     expect(await queue.captureNext(source()), 20);
     final drained = await queue.pending(limit: 20);
     expect(drained, hasLength(20));
-    final split = splitPendingDrain(drained, limit: 20);
-    expect(split.inputs, hasLength(20));
-    expect(await queue.acknowledge(split.ackIds), 20);
+    expect(
+        await queue.acknowledge(
+            drained.map((r) => r['item_id'] as String)),
+        20);
     expect(await queue.pending(), isEmpty);
     expect(await queue.captureNext(source()), 20);
     expect((await queue.pending()).first['source_id'], '0021');
   });
-  test('drain skips rows without input but still acks them as observed',
-      () async {
+  test('delivered rows are not requeued in the next pass', () async {
     await rows(3);
+    expect(await queue.captureNext(source()), 3);
+    final drained = await queue.pending();
+    expect(
+        await queue.acknowledge(
+            drained.map((r) => r['item_id'] as String)),
+        3);
+    await queue.beginNextPass();
+    expect(await queue.captureNext(source()), 0);
+    expect(await queue.pending(), isEmpty);
+  });
+  test('changed content is requeued once with a supersede link', () async {
+    await rows(1);
+    expect(await queue.captureNext(source(load: (id) async =>
+        RawSnapshotLoad(RawSnapshotState.ready, fixture.input(id, 20)))), 1);
+    await queue.acknowledge(
+        (await queue.pending()).map((r) => r['item_id'] as String));
+    await queue.beginNextPass();
+    expect(await queue.captureNext(source(load: (id) async =>
+        RawSnapshotLoad(RawSnapshotState.ready, fixture.input(id, 21)))), 1);
+    final items = await queue.pending();
+    expect(items, hasLength(1));
+    expect(items.single['supersedes_id'], isNotNull);
+    // Unchanged third pass adds nothing.
+    final head = items.single['item_id'];
+    await queue.acknowledge([head as String]);
+    await queue.beginNextPass();
+    expect(await queue.captureNext(source(load: (id) async =>
+        RawSnapshotLoad(RawSnapshotState.ready, fixture.input(id, 21)))), 0);
+  });
+  test('unavailable stays pending and is retried, final states are delivered',
+      () async {
+    await rows(4);
     await queue.captureNext(
       source(
-          load: (id) async =>
-              const RawSnapshotLoad(RawSnapshotState.missing)),
+        load: (id) async {
+          final n = int.parse(id);
+          if (n == 1) {
+            return const RawSnapshotLoad(RawSnapshotState.unavailable);
+          }
+          if (n == 2) {
+            return const RawSnapshotLoad(RawSnapshotState.missing);
+          }
+          return RawSnapshotLoad(
+              RawSnapshotState.ready, fixture.input(id));
+        },
+      ),
     );
     final drained = await queue.pending();
-    expect(drained, hasLength(3));
-    final split = splitPendingDrain(drained);
-    expect(split.inputs, isEmpty);
-    expect(split.ackIds, hasLength(3));
-    expect(await queue.acknowledge(split.ackIds), 3);
-    expect(await queue.pending(), isEmpty);
+    expect(drained, hasLength(4));
+    final byState = {
+      for (final r in drained) r['source_id']: r['source_state']
+    };
+    expect(byState, {
+      '0001': 'unavailable',
+      '0002': 'missing',
+      '0003': 'ready',
+      '0004': 'ready',
+    });
+    // Only final states are marked delivered; unavailable is retried.
+    final finalIds = drained
+        .where((r) => v3FinalSourceStates.contains(r['source_state']))
+        .map((r) => r['item_id'] as String);
+    expect(await queue.acknowledge(finalIds), 1);
+    final rest = await queue.pending();
+    expect(rest.map((r) => r['source_id']), ['0001', '0003', '0004']);
+    await queue.beginNextPass();
+    // 0001(unavailable→ready)과 0002(missing→ready)가 바뀌어 각각 1건씩
+    // 다시 들어간다. 0003·0004는 그대로라 0건이다.
+    expect(await queue.captureNext(source()), 2);
+    // The recovered row is requeued exactly once (new ready identity).
+    final recovered =
+        (await queue.pending()).where((r) => r['source_id'] == '0001');
+    expect(recovered, hasLength(2));
   });
   test(
     'transaction failure rolls back items and cursor, retry loses no row',

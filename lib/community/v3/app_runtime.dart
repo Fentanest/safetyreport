@@ -1,11 +1,13 @@
 import 'package:community_attestation/community_attestation.dart';
 import 'package:http/http.dart' as http;
+import 'package:sqflite/sqflite.dart';
 import '../../services/community_auth_config.dart';
 import '../../services/community_auth_service.dart';
 import '../../services/local_db_service.dart';
 import '../../services/work_log.dart';
 import '../attestation/attestation_issue.dart';
 import '../attestation/handshake.dart';
+import '../capture/raw_capture_source.dart';
 import '../community_store.dart';
 import '../gate/community_account_client.dart';
 import 'client.dart';
@@ -18,6 +20,95 @@ import 'wire.dart';
 const v3CloudProject = int.fromEnvironment(
   'PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER',
 );
+
+/// Executor-aware queue fence for [V3SourceQueue] transactions.
+///
+/// Everything inside the transaction reads through the supplied executor —
+/// touching `store.db` directly here deadlocks sqflite (P1-1). The upload
+/// lease heartbeat stays outside (the `ownsLease` closure in `upload()` runs
+/// with no transaction active); inside we only verify the scope is unchanged.
+Future<bool> Function(DatabaseExecutor) v3QueueFence({
+  required CommunityStore store,
+  required String local,
+  required Map<String, Object?> context,
+}) =>
+    (ex) async {
+      if (await store.localDatasetId(ex) != local) return false;
+      final now = await store.activeContext(ex);
+      if (now == null) return false;
+      return [
+        'dataset_key',
+        'connection_id',
+        'consent_grant_id',
+        'writer_epoch',
+        'contributor_fingerprint',
+      ].every((k) => now[k] == context[k]);
+    };
+
+/// Capture (when there is room) and drain the durable outbox: reload each
+/// ready snapshot at send time and compare the identity, so a changed row
+/// waits for the next pass instead of uploading stale bytes. 확정 비대성은
+/// 바로 전달 표시하고, 일시 기술실패(`unavailable`)는 pending으로 남긴다.
+/// Upload failures never grow the queue: capture is skipped while `limit`
+/// pending rows wait.
+Future<V3OutboxDrain> collectV3OutboxInputs({
+  required V3StoredSource source,
+  required V3SourceQueue queue,
+  int limit = 20,
+  DateTime Function()? now,
+}) async {
+  Future<V3OutboxDrain> once() async {
+    if (await queue.pendingCount() < limit) {
+      await queue.captureNext(source, limit: limit);
+    }
+    final inputs = <Map<String, Object?>>[];
+    final deliveredIds = <String>[];
+    var offset = 0;
+    // Bounded scan: transient-unavailable heads must not starve ready rows.
+    for (var pages = 0; pages < 5 && inputs.length < limit; pages++) {
+      final rows = await queue.pending(limit: limit, offset: offset);
+      if (rows.isEmpty) break;
+      offset += rows.length;
+      for (final row in rows) {
+        if (inputs.length >= limit) break;
+        final state = row['source_state'] as String?;
+        if (state != 'ready') {
+          if (v3FinalSourceStates.contains(state)) {
+            deliveredIds.add(row['item_id'] as String);
+          }
+          continue;
+        }
+        final id = row['source_id'] as String;
+        final loaded = await source.load(id);
+        final snapshot = loaded.snapshot;
+        if (loaded.state != RawSnapshotState.ready || snapshot == null) {
+          continue;
+        }
+        if (v3SourceIdentity(
+              sourceId: id,
+              state: 'ready',
+              rawSha256: (snapshot['raw'] as Map)['sha256'],
+              supplementSha256: v3Hash(snapshot['supplement']),
+            ) !=
+            row['identity']) {
+          continue;
+        }
+        inputs.add(v3ReadyInput(id, snapshot, (now ?? DateTime.now)()));
+        deliveredIds.add(row['item_id'] as String);
+      }
+    }
+    return V3OutboxDrain(inputs: inputs, deliveredIds: deliveredIds);
+  }
+
+  var drain = await once();
+  if (drain.inputs.isEmpty &&
+      drain.deliveredIds.isEmpty &&
+      await queue.pendingCount() == 0) {
+    await queue.beginNextPass();
+    drain = await once();
+  }
+  return drain;
+}
 
 class V3AppRuntime {
   V3AppRuntime._(this.auth, this.identity, this.client, this.api, this.store);
@@ -186,17 +277,16 @@ class V3AppRuntime {
     final queue = V3SourceQueue(
       store.db,
       '${identity.owner}/${context['dataset_key']}/$local',
-      current: (_) => current(),
+      current: v3QueueFence(store: store, local: local, context: context),
     );
     await queue.initialize();
-    await queue.captureNext(source, limit: 20);
-    var drained = await queue.pending(limit: 20);
-    if (drained.isEmpty) {
-      await queue.beginNextPass();
-      await queue.captureNext(source, limit: 20);
-      drained = await queue.pending(limit: 20);
+    if (!await current()) {
+      throw const V3Failure('context_mismatch', retryable: false);
     }
-    final split = splitPendingDrain(drained, limit: 20);
+    final drain = await collectV3OutboxInputs(
+      source: source,
+      queue: queue,
+    );
     final result = await V3Upload(
       api: api,
       state: state,
@@ -211,7 +301,7 @@ class V3AppRuntime {
       sequence: (id) => provider.nextSequence(v3Hash(id)),
       sign: provider.sign,
     ).run(
-      inputs: split.inputs,
+      inputs: drain.inputs,
       version: version,
       trigger: trigger,
       datasetKey: context['dataset_key'] as String,
@@ -220,7 +310,7 @@ class V3AppRuntime {
           k: context[k],
       },
     );
-    await queue.acknowledge(split.ackIds);
+    await queue.acknowledge(drain.deliveredIds);
     return result;
   }
 }

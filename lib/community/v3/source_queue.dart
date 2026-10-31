@@ -4,16 +4,59 @@ import '../capture/raw_capture_source.dart';
 import '../community_store.dart' show newUuidV4;
 import 'wire.dart';
 
+String v3SourceIdentity({
+  required String sourceId,
+  required String state,
+  Object? rawSha256,
+  Object? supplementSha256,
+}) => v3Hash({
+  'source_report_id': sourceId,
+  'state': state,
+  'raw_sha256': rawSha256,
+  'supplement_sha256': supplementSha256,
+});
+
+/// Ready snapshot → upload input. Discovery와 전송 시점이 같은 모양을 쓴다.
+Map<String, Object?> v3ReadyInput(
+  String id,
+  Map<String, Object?> snapshot,
+  DateTime now,
+) {
+  final raw = snapshot['raw'] as Map;
+  return {
+    'event_type': 'completed_observation',
+    'source_system': 'safetyreport',
+    'source_report_id': id,
+    'captured_at': now.toUtc().toIso8601String(),
+    ...snapshot,
+    'supplement_sha256': v3Hash(snapshot['supplement']),
+    'metadata': {
+      'collection_purpose': 'stored_backfill',
+      'freshly_fetched': false,
+      'original_client_version': null,
+      'collected_at': raw['fetched_at'],
+    },
+  };
+}
+
+/// 비대상이 확정된 상태: 같은 identity를 다시 넣지 않는다.
+const v3FinalSourceStates = {
+  'missing',
+  'corrupt',
+  'unsupported',
+  'raw_too_large',
+};
+
 class V3SourceItem {
   const V3SourceItem(this.sourceId, this.state, this.input);
   final String sourceId, state;
   final Map<String, Object?>? input;
-  String get identity => v3Hash({
-    'source_report_id': sourceId,
-    'state': state,
-    'raw_sha256': (input?['raw'] as Map?)?['sha256'],
-    'supplement_sha256': input?['supplement_sha256'],
-  });
+  String get identity => v3SourceIdentity(
+        sourceId: sourceId,
+        state: state,
+        rawSha256: (input?['raw'] as Map?)?['sha256'],
+        supplementSha256: input?['supplement_sha256'],
+      );
 }
 
 class V3SourcePage {
@@ -91,22 +134,7 @@ class V3StoredSource {
         items.add(V3SourceItem(id, 'raw_too_large', null));
         continue;
       }
-      items.add(
-        V3SourceItem(id, 'ready', {
-          'event_type': 'completed_observation',
-          'source_system': 'safetyreport',
-          'source_report_id': id,
-          'captured_at': now().toUtc().toIso8601String(),
-          ...snapshot,
-          'supplement_sha256': v3Hash(snapshot['supplement']),
-          'metadata': {
-            'collection_purpose': 'stored_backfill',
-            'freshly_fetched': false,
-            'original_client_version': null,
-            'collected_at': raw['fetched_at'],
-          },
-        }),
-      );
+      items.add(V3SourceItem(id, 'ready', v3ReadyInput(id, snapshot, now())));
     }
     await _fence();
     final next = ids.isEmpty ? after : ids.last['ID'] as String;
@@ -121,7 +149,11 @@ class V3StoredSource {
 
 /// Durable capture queue. This is local discovery, never a server ACK/certificate.
 /// The caller scopes it to owner/dataset/local identity/binding and holds a lease.
-/// Its transaction fence must read context using the supplied executor.
+/// Its transaction fence must read context using the supplied executor —
+/// reading the same database outside the transaction deadlocks sqflite.
+/// Queue rows keep source_id+identity only; the raw snapshot is reloaded at
+/// send time (report_detail_raw already holds the zlib bytes), so a stalled
+/// upload never duplicates multi-MiB payloads in community.db.
 class V3SourceQueue {
   V3SourceQueue(this.db, this.scope, {required this.current});
   final Database db;
@@ -182,7 +214,9 @@ class V3SourceQueue {
           'source_id': item.sourceId,
           'identity': item.identity,
           'source_state': item.state,
-          'input_json': item.input == null ? null : jsonEncode(item.input),
+          // No payload copy: the snapshot is reloaded at send time and the
+          // identity is compared, so stalled uploads stay small.
+          'input_json': null,
           'supersedes_id': head.isEmpty ? null : head.single['item_id'],
         });
         inserted++;
@@ -201,54 +235,65 @@ class V3SourceQueue {
     if (!await current(tx)) throw StateError('v3_source_scope_changed');
     await tx.delete('v3_source_cursor', where: 'scope=?', whereArgs: [scope]);
   });
-  Future<List<Map<String, Object?>>> pending({int limit = 20}) {
+  Future<List<Map<String, Object?>>> pending({
+    int limit = 20,
+    int offset = 0,
+  }) {
     if (limit < 1 || limit > 20) throw ArgumentError.value(limit, 'limit');
+    if (offset < 0) throw ArgumentError.value(offset, 'offset');
     return db.query(
       'v3_source_queue',
       where: "scope=? AND delivery='pending'",
       whereArgs: [scope],
       orderBy: 'position',
       limit: limit,
+      offset: offset,
     );
   }
 
-  /// Remove drained rows after a successful upload pass.
-  /// Redelivery after a kill/reopen is deduplicated by the upload lane
-  /// (same content reuses the durable event/ACK), so acknowledging only on
-  /// success never loses a row and never resends bytes.
+  Future<int> pendingCount() async {
+    final rows = await db.rawQuery(
+      "SELECT COUNT(*) n FROM v3_source_queue WHERE scope=? AND delivery='pending'",
+      [scope],
+    );
+    return (rows.single['n'] as int?) ?? 0;
+  }
+
+  /// Mark rows delivered (never delete): the head identity stays so an
+  /// unchanged source is not requeued in the next pass. Older delivered rows
+  /// behind the newest row of the same source are pruned.
+  /// Transient states (`unavailable`) are NOT delivered here — the caller
+  /// leaves them pending so the next pass retries them.
   Future<int> acknowledge(Iterable<String> itemIds) async {
     final ids = itemIds.toList();
     if (ids.isEmpty) return 0;
-    var removed = 0;
+    var marked = 0;
     for (var i = 0; i < ids.length; i += 100) {
       final chunk = ids.sublist(i, (i + 100).clamp(0, ids.length));
-      removed += await db.delete(
+      marked += await db.update(
         'v3_source_queue',
+        {'delivery': 'delivered'},
         where:
-            'scope=? AND item_id IN (${List.filled(chunk.length, '?').join(',')})',
+            'scope=? AND delivery=\'pending\' AND item_id IN (${List.filled(chunk.length, '?').join(',')})',
         whereArgs: [scope, ...chunk],
       );
     }
-    return removed;
+    await db.execute(
+      '''
+      DELETE FROM v3_source_queue
+      WHERE scope = ? AND delivery = 'delivered' AND position < (
+        SELECT MAX(p2.position) FROM v3_source_queue p2
+        WHERE p2.scope = ? AND p2.source_id = v3_source_queue.source_id
+      )''',
+      [scope, scope],
+    );
+    return marked;
   }
 }
 
-/// Split drained pending rows into upload inputs and ack ids.
-/// Rows without input (missing/corrupt/unsupported/unavailable/raw_too_large)
-/// are acked as observed so they never block the queue head; the next pass
-/// re-discovers them when their content actually changes (new identity).
-({List<Map<String, Object?>> inputs, List<String> ackIds}) splitPendingDrain(
-  List<Map<String, Object?>> rows, {
-  int limit = 20,
-}) {
-  final inputs = <Map<String, Object?>>[];
-  final ackIds = <String>[];
-  for (final row in rows.take(limit)) {
-    ackIds.add(row['item_id'] as String);
-    final raw = row['input_json'];
-    if (raw is String) {
-      inputs.add((jsonDecode(raw) as Map).cast<String, Object?>());
-    }
-  }
-  return (inputs: inputs, ackIds: ackIds);
+/// Drain result for the reload-at-send protocol (queue rows carry no payload).
+class V3OutboxDrain {
+  const V3OutboxDrain({required this.inputs, required this.deliveredIds});
+  final List<Map<String, Object?>> inputs;
+  final List<String> deliveredIds;
 }

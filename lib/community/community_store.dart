@@ -266,8 +266,8 @@ class CommunityStore {
         'value': value,
       }, conflictAlgorithm: ConflictAlgorithm.replace);
 
-  Future<String> localDatasetId() async =>
-      (await meta('local_dataset_id')) ?? '';
+  Future<String> localDatasetId([DatabaseExecutor? ex]) async =>
+      (await meta('local_dataset_id', ex)) ?? '';
 
   /// 개인 DB 가 다른 데이터셋이 됐을 때(복원·서버 DB 가져오기·모드 전환·공식 계정 변경). 이전 journal/outbox 는 지우지 않는다.
   Future<String> rotateDataset(
@@ -309,13 +309,16 @@ class CommunityStore {
     }
   });
 
-  Future<Map<String, Object?>?> context() async {
-    final rows = await db.rawQuery('SELECT * FROM context WHERE id=1');
+  Future<Map<String, Object?>?> context([DatabaseExecutor? ex]) async {
+    final rows = await (ex ?? db)
+        .rawQuery('SELECT * FROM context WHERE id=1');
     return rows.isEmpty ? null : Map<String, Object?>.from(rows.first);
   }
 
-  Future<Map<String, Object?>?> activeContext() async {
-    final c = await context();
+  Future<Map<String, Object?>?> activeContext([
+    DatabaseExecutor? ex,
+  ]) async {
+    final c = await context(ex);
     return (c != null && c['state'] == 'active') ? c : null;
   }
 
@@ -391,8 +394,14 @@ class CommunityStore {
       });
 
   /// 소유자가 같을 때만 연장(heartbeat). 다른 실행이 가져갔으면 false — 그 뒤로는 새 배치를 보내지 않는다.
-  Future<bool> renewLease(String name, String owner, Duration duration) async {
-    final n = await db.rawUpdate(
+  /// 트랜잭션 안에서는 같은 executor로 호출한다(직접 db를 쓰면 sqflite 교착).
+  Future<bool> renewLease(
+    String name,
+    String owner,
+    Duration duration, [
+    DatabaseExecutor? ex,
+  ]) async {
+    final n = await (ex ?? db).rawUpdate(
       'UPDATE leases SET until=? WHERE name=? AND owner=? AND until>?',
       [
         isoUtc(DateTime.now().add(duration)),
