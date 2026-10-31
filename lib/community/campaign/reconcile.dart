@@ -117,16 +117,19 @@ String reconcileContentKey({
   return sha256.convert(utf8.encode(canonicalV3(value))).toString();
 }
 
-/// Computes coverage for one scope (device or account).
+/// Local coverage estimate for one scope (device or account).
 ///
+/// REFERENCE ONLY — never a completion or diff basis. Completion and the
+/// coverage diff are decided from the server reconcile response alone
+/// (see `reconcile_client.dart`); this estimate only helps the client
+/// decide what to put in the next reconcile request.
 /// * target = device list ∪ server list ∪ previous unmet − approved exclusions
 /// * raw null → unresolved (`raw_missing`)
 /// * same content key with finished parsing → covered even when not_public
-/// * typed non-target / conflict receipts → covered, never missing
-/// * retryable parse failure / pending → missing (parse_failed/parse_pending)
+/// * any failed parse (retryable or permanent, like the server) → missing
 /// * v2 or other-generation receipts → not covering (missing/superseded)
 /// * previous goals absent from both lists → `needs_source_device`
-ReconcileResult computeReconcile({
+ReconcileResult computeLocalCoverageEstimate({
   required Set<String> deviceKeys,
   required Map<String, ReconcileReceipt> serverByContentKey,
   required Set<String> serverKeys,
@@ -215,6 +218,10 @@ ReconcileResult computeReconcile({
           ),
         );
       case 'parse_failed_retryable':
+      case 'parse_failed_permanent':
+        // Server parity: parse_state failed/dead is always parse_failed
+        // (missing), never covered. The reconcile missing reason enum has
+        // no permanent/retryable split.
         missing.add(
           ReconcileMissing(
             sourceReportKey: sourceOf(key),
@@ -224,9 +231,6 @@ ReconcileResult computeReconcile({
             reason: ReconcileReasons.parseFailed,
           ),
         );
-      case 'parse_failed_permanent':
-        // Typed non-target: treated as covered, never blocking.
-        covered.add(key);
       default:
         missing.add(
           ReconcileMissing(

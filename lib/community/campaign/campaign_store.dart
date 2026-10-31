@@ -106,6 +106,13 @@ ON campaign_runs(account_id, dataset_key, local_dataset_id, generation)
 
 /// Durable store for the A2-1 state machine. Wraps a sqflite [Database]
 /// opened by the caller (ffi in tests, app database on device).
+///
+/// WARNING (P3-3): every mutating method opens its own exclusive
+/// `db.transaction` when [executor] is omitted. Inside an outer transaction
+/// always pass the transaction executor (`executor: tx`); opening a nested
+/// transaction on the same database deadlocks (I2 R2 P1 precedent,
+/// `reviews/mobile-7f82a1b6.md`). Reads combined with writes in one
+/// transaction must use the same executor throughout.
 class CampaignStore {
   CampaignStore(this.db);
 
@@ -200,26 +207,50 @@ class CampaignStore {
     }
     // Newer generation: supersede older unfinished rows and carry unmet.
     final carried = <String>{};
+    var supersededAny = false;
     for (final row in siblings) {
       if (row['state'] == CampaignStates.complete) continue;
-      final unmet = ((row['unmet_json'] == null || (row['unmet_json'] as String).isEmpty)
-          ? <String>[]
-          : (jsonDecode(row['unmet_json'] as String) as List).map((e) => '$e').toList());
-      carried.addAll(unmet);
-      await ex.update(
+      carried.addAll(_unmetOf(row));
+      await _terminate(row['run_key'] as String, now, ex);
+      supersededAny = true;
+    }
+    if (siblings.isEmpty) {
+      // Soft reset: same account+dataset under a previous local identity.
+      // Carry its unmet goals over and terminate the old run so that
+      // `needs_source_device` guidance is not lost (P3-1).
+      final previous = await ex.query(
         'campaign_runs',
-        {
-          'state': CampaignStates.superseded,
-          'updated_at_ms': now.toUtc().millisecondsSinceEpoch,
-        },
-        where: 'run_key=?',
-        whereArgs: [row['run_key']],
+        where: 'account_id=? AND dataset_key=? AND local_dataset_id!=? AND state IN (?,?)',
+        whereArgs: [key.accountId, key.datasetKey, key.localDatasetId, CampaignStates.scheduled, CampaignStates.active],
       );
+      for (final row in previous) {
+        carried.addAll(_unmetOf(row));
+        await _terminate(row['run_key'] as String, now, ex);
+        supersededAny = true;
+      }
     }
     await ex.insert('campaign_runs', _rowOf(key, state: CampaignStates.scheduled, now: now, unmet: carried.toList()));
-    return siblings.isEmpty
-        ? CampaignSignalOutcome.acceptedNew
-        : CampaignSignalOutcome.supersededPrevious;
+    return supersededAny
+        ? CampaignSignalOutcome.supersededPrevious
+        : CampaignSignalOutcome.acceptedNew;
+  }
+
+  static List<String> _unmetOf(Map<String, Object?> row) {
+    final raw = row['unmet_json'];
+    if (raw == null || (raw as String).isEmpty) return <String>[];
+    return (jsonDecode(raw) as List).map((e) => '$e').toList();
+  }
+
+  Future<void> _terminate(String runKey, DateTime now, DatabaseExecutor ex) async {
+    await ex.update(
+      'campaign_runs',
+      {
+        'state': CampaignStates.superseded,
+        'updated_at_ms': now.toUtc().millisecondsSinceEpoch,
+      },
+      where: 'run_key=?',
+      whereArgs: [runKey],
+    );
   }
 
   /// Records one incoming campaign signal. Idempotent for duplicates,
@@ -259,52 +290,122 @@ class CampaignStore {
     return rows.map(_parse).toList();
   }
 
-  Future<void> _writeCheckpoint(CampaignRunKey key, Map<String, Object?> checkpoint, DateTime now, DatabaseExecutor ex) async {
-    await ex.update(
+  /// Fence shared by checkpoint/retry/complete writes (P2-1): the row must
+  /// still be non-terminal, still be the same generation, and still be held
+  /// by [owner]. Returns the number of affected rows (0 = lost race:
+  /// superseded, completed, wrong generation, or foreign lease).
+  static String _writeFence(String extraState) =>
+      'run_key=? AND generation=? AND state $extraState AND lease_owner=?';
+
+  Future<int> _guardedUpdate(
+    CampaignRunKey key,
+    String owner,
+    Map<String, Object?> values,
+    DatabaseExecutor ex, {
+    String states = "IN ('${CampaignStates.scheduled}','${CampaignStates.active}')",
+  }) async {
+    return ex.update(
       'campaign_runs',
-      {
-        'checkpoint_json': jsonEncode(checkpoint),
-        'updated_at_ms': now.toUtc().millisecondsSinceEpoch,
-        if (checkpoint['state'] is String) 'state': checkpoint['state'],
-      },
-      where: 'run_key=?',
-      whereArgs: [key.stableId],
+      values,
+      where: _writeFence(states),
+      whereArgs: [key.stableId, key.generation, owner],
     );
   }
 
-  /// Durable progress marker. Never transitions to `complete`; use
-  /// [markCompleteCertified] for certified completion only.
-  Future<void> writeCheckpoint(
+  Future<bool> _guarded(
     CampaignRunKey key,
-    Map<String, Object?> checkpoint, {
-    required DateTime now,
-    DatabaseExecutor? executor,
+    String owner,
+    Map<String, Object?> values,
+    DateTime now,
+    DatabaseExecutor? executor, {
+    String states = "IN ('${CampaignStates.scheduled}','${CampaignStates.active}')",
   }) async {
-    if (checkpoint['state'] == CampaignStates.complete) {
-      throw ArgumentError('checkpoint cannot complete; use markCompleteCertified');
-    }
-    if (executor != null) {
-      return _writeCheckpoint(key, checkpoint, now, executor);
-    }
-    return transaction((tx) => _writeCheckpoint(key, checkpoint, now, tx));
-  }
-
-  Future<void> setNextRetry(
-    CampaignRunKey key,
-    DateTime? at, {
-    required DateTime now,
-    DatabaseExecutor? executor,
-  }) async {
-    final values = {
-      'next_retry_ms': at?.toUtc().millisecondsSinceEpoch,
+    final stamped = {
+      ...values,
       'updated_at_ms': now.toUtc().millisecondsSinceEpoch,
     };
     if (executor != null) {
-      await executor.update('campaign_runs', values, where: 'run_key=?', whereArgs: [key.stableId]);
-      return;
+      return (await _guardedUpdate(key, owner, stamped, executor, states: states)) > 0;
     }
-    await transaction((tx) => tx.update('campaign_runs', values, where: 'run_key=?', whereArgs: [key.stableId]));
+    return transaction(
+      (tx) async => (await _guardedUpdate(key, owner, stamped, tx, states: states)) > 0,
+    );
   }
+
+  /// State transitions go through dedicated methods only (P2-1):
+  /// `scheduled -> active` on slice claim, `active -> scheduled` on retry.
+  /// `superseded` and `complete` are terminal and never left.
+  /// Returns false when the fence no longer holds (0 rows affected).
+  Future<bool> activateRun(
+    CampaignRunKey key, {
+    required String owner,
+    required DateTime now,
+    DatabaseExecutor? executor,
+  }) =>
+      _guarded(
+        key,
+        owner,
+        {'state': CampaignStates.active},
+        now,
+        executor,
+        states: "='${CampaignStates.scheduled}'",
+      );
+
+  /// Retry path back to `scheduled`. Terminal states never leave.
+  Future<bool> rescheduleRun(
+    CampaignRunKey key, {
+    required String owner,
+    required DateTime now,
+    DatabaseExecutor? executor,
+  }) =>
+      _guarded(
+        key,
+        owner,
+        {'state': CampaignStates.scheduled},
+        now,
+        executor,
+        states: "='${CampaignStates.active}'",
+      );
+
+  /// Durable progress marker. Never touches `state`: pass a checkpoint
+  /// without a `state` key (throws otherwise); state changes go through
+  /// [activateRun]/[rescheduleRun]/[markCompleteCertified] only.
+  /// Fenced by run key + generation + non-terminal state + lease owner;
+  /// returns false when the writer already lost the run (P2-1).
+  Future<bool> writeCheckpoint(
+    CampaignRunKey key,
+    Map<String, Object?> checkpoint, {
+    required String owner,
+    required DateTime now,
+    DatabaseExecutor? executor,
+  }) async {
+    if (checkpoint.containsKey('state')) {
+      throw ArgumentError('checkpoint cannot carry state; use activateRun/rescheduleRun/markCompleteCertified');
+    }
+    return _guarded(
+      key,
+      owner,
+      {'checkpoint_json': jsonEncode(checkpoint)},
+      now,
+      executor,
+    );
+  }
+
+  /// Fenced like [writeCheckpoint]; false when the run is gone or foreign.
+  Future<bool> setNextRetry(
+    CampaignRunKey key,
+    DateTime? at, {
+    required String owner,
+    required DateTime now,
+    DatabaseExecutor? executor,
+  }) =>
+      _guarded(
+        key,
+        owner,
+        {'next_retry_ms': at?.toUtc().millisecondsSinceEpoch},
+        now,
+        executor,
+      );
 
   /// Time passing never completes a run (7-day rule): returns false always.
   /// Kept as an explicit gate so reviewers see the rule is enforced.
@@ -312,25 +413,28 @@ class CampaignStore {
   static bool autoCompleteAllowed(DateTime createdAt, DateTime now) => false;
 
   /// Certified completion only: requires a non-empty verified certificate id.
-  Future<void> markCompleteCertified(
+  /// Fenced like [writeCheckpoint]; false when the run is gone or foreign,
+  /// so a certified completion can never be rolled back by a stale write
+  /// (and no write can roll back a completion either: terminal states fail
+  /// every fence).
+  Future<bool> markCompleteCertified(
     CampaignRunKey key, {
     required String certificateId,
     required bool certificateVerified,
+    required String owner,
     required DateTime now,
     DatabaseExecutor? executor,
   }) async {
     if (certificateId.isEmpty || !certificateVerified) {
       throw ArgumentError('completion requires a verified server certificate');
     }
-    final values = {
-      'state': CampaignStates.complete,
-      'updated_at_ms': now.toUtc().millisecondsSinceEpoch,
-    };
-    if (executor != null) {
-      await executor.update('campaign_runs', values, where: 'run_key=?', whereArgs: [key.stableId]);
-      return;
-    }
-    await transaction((tx) => tx.update('campaign_runs', values, where: 'run_key=?', whereArgs: [key.stableId]));
+    return _guarded(
+      key,
+      owner,
+      {'state': CampaignStates.complete},
+      now,
+      executor,
+    );
   }
 
   /// Exclusive run lease. Same owner may re-acquire; another owner is

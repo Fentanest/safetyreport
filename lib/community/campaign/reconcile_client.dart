@@ -97,8 +97,16 @@ ReconcileClientFault _checkMissing(Object? missing) {
   return ReconcileClientFault.none;
 }
 
-ReconcileClientFault _checkDevice(Object? device) {
+/// Device block validation. The block is optional in the contract: a null
+/// (absent) device block means "device verdict unavailable", never an
+/// error (P3-3). A present block must carry its 6 fields, satisfy the
+/// counts invariant, and — when it carries a certificate — that device
+/// certificate must agree with the enclosing response ids and the device
+/// block counts (shape alone is not enough, P2-1).
+ReconcileClientFault _checkDevice(Object? device, Map<String, Object?> response) {
+  if (device == null) return ReconcileClientFault.none;
   if (device is! Map) return ReconcileClientFault.badDevice;
+  final block = device.cast<String, Object?>();
   for (final field in [
     'target_count',
     'covered_count',
@@ -107,19 +115,30 @@ ReconcileClientFault _checkDevice(Object? device) {
     'certificate',
     'state',
   ]) {
-    if (!device.containsKey(field)) return ReconcileClientFault.badDevice;
+    if (!block.containsKey(field)) return ReconcileClientFault.badDevice;
   }
-  final counts = _checkCounts(device.cast<String, Object?>());
+  final counts = _checkCounts(block);
   if (counts != ReconcileClientFault.none) return ReconcileClientFault.badDevice;
-  if (!deviceStates.contains(device['state'])) {
+  if (!deviceStates.contains(block['state'])) {
     return ReconcileClientFault.badDevice;
   }
-  final cert = device['certificate'];
+  final cert = block['certificate'];
   if (cert != null) {
     if (cert is! Map) return ReconcileClientFault.badDevice;
-    if (_checkCertificate(cert.cast<String, Object?>(), deviceScope: 'device') !=
+    final certMap = cert.cast<String, Object?>();
+    if (_checkCertificate(certMap, deviceScope: 'device') !=
         ReconcileClientFault.none) {
       return ReconcileClientFault.badDevice;
+    }
+    for (final field in ['campaign_generation', 'manifest_version', 'run_id']) {
+      if (certMap[field] != response[field]) {
+        return ReconcileClientFault.badDevice;
+      }
+    }
+    for (final field in ['target_count', 'covered_count', 'approved_exclusion_count', 'unresolved_count']) {
+      if (certMap[field] != block[field]) {
+        return ReconcileClientFault.badDevice;
+      }
     }
   }
   return ReconcileClientFault.none;
@@ -191,10 +210,11 @@ ReconcileClientFault validateReconcileResponse(Map<String, Object?> response) {
     'next_cursor',
     'missing',
     'certificate',
-    'device',
   ]) {
     if (!response.containsKey(field)) return ReconcileClientFault.missingField;
   }
+  // `device` is optional in the contract; absence means "device verdict
+  // unavailable" (P3-3). Presence with a wrong shape is still a fault.
   if (response['protocol'] != 3) return ReconcileClientFault.badEnum;
   if (!reconcileStates.contains(response['state'])) {
     return ReconcileClientFault.badEnum;
@@ -213,7 +233,7 @@ ReconcileClientFault validateReconcileResponse(Map<String, Object?> response) {
   if (_checkMissing(response['missing']) != ReconcileClientFault.none) {
     return ReconcileClientFault.badMissing;
   }
-  if (_checkDevice(response['device']) != ReconcileClientFault.none) {
+  if (_checkDevice(response['device'], response) != ReconcileClientFault.none) {
     return ReconcileClientFault.badDevice;
   }
   final cert = response['certificate'];
@@ -238,7 +258,8 @@ class ReconcileCompletionView {
   const ReconcileCompletionView({
     required this.deviceComplete,
     required this.accountComplete,
-    required this.completionAllowed,
+    required this.deviceCompletionAllowed,
+    required this.accountCompletionAllowed,
   });
 
   /// Own-device target fully covered (device block complete + unresolved 0).
@@ -247,29 +268,70 @@ class ReconcileCompletionView {
   /// Top-level (account) scope fully covered.
   final bool accountComplete;
 
-  /// Either scope may complete only with a consistent, verified certificate.
-  final bool completionAllowed;
+  /// Device scope may complete on its own device certificate
+  /// (scope=device, consistent, verified) even while account is pending
+  /// (P2-1: `device_complete_account_pending` vector).
+  final bool deviceCompletionAllowed;
+
+  /// Account scope needs the top-level certificate under the same rule.
+  final bool accountCompletionAllowed;
+
+  /// Either scope allowed. Kept for callers that only need "can finish".
+  bool get completionAllowed =>
+      deviceCompletionAllowed || accountCompletionAllowed;
 }
 
-/// Completion view of a validated response. `certificateVerified` is the
-/// app-side verification result; false (or a missing/inconsistent
-/// certificate) never completes — the certificate gate.
+/// Binds a certificate to this run and session (P3-1). The completion
+/// schema has no signature field, so "verification" on the client is this
+/// cross-check: the certificate must name the current account, dataset,
+/// manifest digest, run_id, generation and manifest version. A certificate
+/// cut for another run or board never counts, even when internally
+/// consistent.
+bool certificateBindingMatches(
+  Map<String, Object?> cert, {
+  required String accountId,
+  required String datasetKey,
+  required String manifestSha256,
+  required String runId,
+  required int generation,
+  required String manifestVersion,
+}) =>
+    cert['account_id'] == accountId &&
+    cert['dataset_key'] == datasetKey &&
+    cert['manifest_sha256'] == manifestSha256 &&
+    cert['run_id'] == runId &&
+    cert['campaign_generation'] == generation &&
+    cert['manifest_version'] == manifestVersion;
+
+/// Completion view of a validated response, decided per scope (P2-1).
+/// Each scope needs its own consistent, verified certificate; a missing,
+/// inconsistent or unverified certificate never completes its scope.
 ReconcileCompletionView reconcileCompletionView(
   Map<String, Object?> response, {
-  required bool certificateVerified,
+  required bool deviceCertificateVerified,
+  required bool accountCertificateVerified,
 }) {
-  final device = (response['device'] as Map).cast<String, Object?>();
-  final deviceComplete =
-      device['state'] == 'complete' && (device['unresolved_count'] as int) == 0;
+  final deviceRaw = response['device'];
+  final device = deviceRaw is Map ? deviceRaw.cast<String, Object?>() : null;
+  final deviceComplete = device != null &&
+      device['state'] == 'complete' &&
+      (device['unresolved_count'] as int?) == 0;
   final accountComplete = response['state'] == 'complete' &&
-      (response['unresolved_count'] as int) == 0;
-  final cert = response['certificate'];
-  final consistent = cert != null &&
+      (response['unresolved_count'] as int?) == 0;
+  final valid =
       validateReconcileResponse(response) == ReconcileClientFault.none;
+  final deviceCert = device?['certificate'];
+  final accountCert = response['certificate'];
   return ReconcileCompletionView(
     deviceComplete: deviceComplete,
     accountComplete: accountComplete,
-    completionAllowed:
-        (deviceComplete || accountComplete) && consistent && certificateVerified,
+    deviceCompletionAllowed: deviceComplete &&
+        deviceCert != null &&
+        valid &&
+        deviceCertificateVerified,
+    accountCompletionAllowed: accountComplete &&
+        accountCert != null &&
+        valid &&
+        accountCertificateVerified,
   );
 }

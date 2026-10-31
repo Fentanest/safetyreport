@@ -29,7 +29,7 @@ void main() {
         'ck-2': const ReconcileReceipt(contentKey: 'ck-2', generation: 3, protocol: 3, parseState: 'parse_pending', isPublic: false),
         'ck-3': const ReconcileReceipt(contentKey: 'ck-3', generation: 3, protocol: 3, parseState: 'parse_failed_retryable', isPublic: false),
       };
-      final result = computeReconcile(
+      final result = computeLocalCoverageEstimate(
         deviceKeys: device,
         serverByContentKey: server,
         serverKeys: {'ck-1', 'ck-2', 'ck-3'},
@@ -45,7 +45,7 @@ void main() {
     });
 
     test('raw null is unresolved; v2/other-generation receipts do not cover', () {
-      final result = computeReconcile(
+      final result = computeLocalCoverageEstimate(
         deviceKeys: {'ck-1', 'ck-2', 'ck-3'},
         serverByContentKey: {
           'ck-2': const ReconcileReceipt(contentKey: 'ck-2', generation: 3, protocol: 2, parseState: 'parsed', isPublic: true),
@@ -78,8 +78,8 @@ void main() {
       expect(a, isNot(b));
     });
 
-    test('permanent parse failure (typed non-target) is covered, not blocking', () {
-      final result = computeReconcile(
+    test('permanent parse failure is missing like the server (never covered)', () {
+      final result = computeLocalCoverageEstimate(
         deviceKeys: {'ck-1'},
         serverByContentKey: {
           'ck-1': const ReconcileReceipt(contentKey: 'ck-1', generation: 3, protocol: 3, parseState: 'parse_failed_permanent', isPublic: false),
@@ -90,8 +90,9 @@ void main() {
         metaByContentKey: metaOf([1]),
         generation: 3,
       );
-      expect(result.coveredKeys, {'ck-1'});
-      expect(result.unresolvedCount, 0);
+      expect(result.coveredKeys, isEmpty);
+      expect(result.unresolvedCount, 1);
+      expect(result.missing.single.reason, 'parse_failed');
     });
 
     test('takeover diff keeps previous goals; dropped ones need source device', () {
@@ -99,7 +100,7 @@ void main() {
       expect(diff.kept, [k(2)]);
       expect(diff.added, [k(3)]);
       expect(diff.droppedNeedsSourceDevice, [k(1)]);
-      final result = computeReconcile(
+      final result = computeLocalCoverageEstimate(
         deviceKeys: {k(2), k(3)}.map((s) => 'ck-$s').toSet(),
         serverByContentKey: {
           'ck-${k(2)}': ReconcileReceipt(contentKey: 'ck-${k(2)}', generation: 3, protocol: 3, parseState: 'parsed', isPublic: true),
@@ -118,7 +119,7 @@ void main() {
     });
 
     test('device/account completion split + certificate gate', () {
-      final full = computeReconcile(
+      final full = computeLocalCoverageEstimate(
         deviceKeys: {'ck-1'},
         serverByContentKey: {
           'ck-1': const ReconcileReceipt(contentKey: 'ck-1', generation: 3, protocol: 3, parseState: 'parsed', isPublic: true),
@@ -135,7 +136,7 @@ void main() {
       // Certificate verification is required before completion.
       expect(completeAllowed(full, certificateVerified: false), isFalse);
       expect(completeAllowed(full, certificateVerified: true), isTrue);
-      final partial = computeReconcile(
+      final partial = computeLocalCoverageEstimate(
         deviceKeys: {'ck-1', 'ck-2'},
         serverByContentKey: {
           'ck-1': const ReconcileReceipt(contentKey: 'ck-1', generation: 3, protocol: 3, parseState: 'parsed', isPublic: true),

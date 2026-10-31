@@ -71,15 +71,20 @@ class RecordingCampaignSideEffects implements CampaignSideEffects {
   void collectAll() => collectAlls++;
 }
 
-/// One claimable unit of campaign work.
+/// One claimable unit of campaign work. `runId` comes from the W4-owned
+/// [CampaignRunIdResolver] and is required: the contract mandates run_id
+/// whenever campaign_generation is present, so a null resolution means
+/// "run not ready" and no slice is issued (P3-2).
 class CampaignSlicePlan {
   const CampaignSlicePlan({
     required this.key,
+    required this.runId,
     required this.budget,
     required this.scheduledStart,
   });
 
   final CampaignRunKey key;
+  final String runId;
   final CampaignSliceBudget budget;
   final DateTime scheduledStart;
 }
@@ -160,12 +165,15 @@ class CampaignCoordinator {
         record.leaseUntil!.isAfter(now.toUtc())) {
       return null;
     }
+    // Resolve run_id (W4-owned) before taking the lease: a null resolution
+    // means the v3 lane has no run yet, so this run waits instead of
+    // issuing a slice the contract would reject (P3-2). The value is
+    // carried on the plan, never persisted by this package (B2).
+    final runId = await resolver.resolveRunId(key);
+    if (runId == null) return null;
     final acquired = await store.acquireLease(key, owner, leaseDuration, now: now);
     if (!acquired) return null;
-    // Resolve run_id for the caller (W4-owned); the value is returned, never
-    // persisted by this package.
-    await resolver.resolveRunId(key);
-    return CampaignSlicePlan(key: key, budget: budget, scheduledStart: scheduledStart);
+    return CampaignSlicePlan(key: key, runId: runId, budget: budget, scheduledStart: scheduledStart);
   }
 
   /// JWT campaign status check: consent / 10-count gate inputs are not

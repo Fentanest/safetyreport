@@ -26,25 +26,51 @@ void main() {
     });
 
     test('owned_and_foreign_covered: device+account complete, cert consistent', () {
-      final view = reconcileCompletionView(vector('owned_and_foreign_covered'), certificateVerified: true);
+      final view = reconcileCompletionView(
+        vector('owned_and_foreign_covered'),
+        deviceCertificateVerified: true,
+        accountCertificateVerified: true,
+      );
       expect(view.deviceComplete, isTrue);
       expect(view.accountComplete, isTrue);
+      expect(view.deviceCompletionAllowed, isTrue);
+      expect(view.accountCompletionAllowed, isTrue);
       expect(view.completionAllowed, isTrue);
       // Same vector without verification never completes.
       expect(
-        reconcileCompletionView(vector('owned_and_foreign_covered'), certificateVerified: false).completionAllowed,
+        reconcileCompletionView(
+          vector('owned_and_foreign_covered'),
+          deviceCertificateVerified: false,
+          accountCertificateVerified: false,
+        ).completionAllowed,
         isFalse,
       );
     });
 
-    test('device_complete_account_pending: split scopes, no completion without cert', () {
+    test('device_complete_account_pending: device allowed, account not', () {
       final response = vector('device_complete_account_pending');
-      final view = reconcileCompletionView(response, certificateVerified: true);
+      expect(response['certificate'], isNull);
+      final view = reconcileCompletionView(
+        response,
+        deviceCertificateVerified: true,
+        accountCertificateVerified: true,
+      );
       expect(view.deviceComplete, isTrue);
       expect(view.accountComplete, isFalse);
-      // Top-level certificate is null: nothing may complete.
-      expect(response['certificate'], isNull);
-      expect(view.completionAllowed, isFalse);
+      // Device has its own scope=device certificate: the device run may
+      // finish even while account stays pending (P2-1).
+      expect(view.deviceCompletionAllowed, isTrue);
+      expect(view.accountCompletionAllowed, isFalse);
+      expect(view.completionAllowed, isTrue);
+      // Without device verification the device run waits too.
+      expect(
+        reconcileCompletionView(
+          response,
+          deviceCertificateVerified: false,
+          accountCertificateVerified: true,
+        ).deviceCompletionAllowed,
+        isFalse,
+      );
       final missing = (response['missing'] as List).single as Map;
       expect(missing['reason'], 'needs_source_device');
     });
@@ -52,10 +78,72 @@ void main() {
     test('approved_exclusion_only: completed_with_gaps with a verified cert', () {
       final response = vector('approved_exclusion_only');
       expect((response['certificate'] as Map)['status'], 'completed_with_gaps');
-      final view = reconcileCompletionView(response, certificateVerified: true);
+      final view = reconcileCompletionView(
+        response,
+        deviceCertificateVerified: true,
+        accountCertificateVerified: true,
+      );
       expect(view.deviceComplete, isTrue);
       expect(view.accountComplete, isTrue);
-      expect(view.completionAllowed, isTrue);
+      expect(view.deviceCompletionAllowed, isTrue);
+      expect(view.accountCompletionAllowed, isTrue);
+    });
+
+    test('certificate binds to this run and board (P3-1)', () {
+      final response = vector('owned_and_foreign_covered');
+      final cert = (response['certificate'] as Map).cast<String, Object?>();
+      expect(
+        certificateBindingMatches(
+          cert,
+          accountId: '00000000-0000-4000-8000-000000000001',
+          datasetKey: 'a' * 64,
+          manifestSha256: 'b' * 64,
+          runId: '00000000-0000-4000-8000-000000000001',
+          generation: 1,
+          manifestVersion: '00000000-0000-4000-8000-000000000001',
+        ),
+        isTrue,
+      );
+      // Another run's certificate never counts.
+      expect(
+        certificateBindingMatches(
+          cert,
+          accountId: '00000000-0000-4000-8000-000000000001',
+          datasetKey: 'a' * 64,
+          manifestSha256: 'b' * 64,
+          runId: '00000000-0000-4000-8000-000000000002',
+          generation: 1,
+          manifestVersion: '00000000-0000-4000-8000-000000000001',
+        ),
+        isFalse,
+      );
+      // Another board's certificate never counts.
+      expect(
+        certificateBindingMatches(
+          cert,
+          accountId: '00000000-0000-4000-8000-000000000001',
+          datasetKey: 'a' * 64,
+          manifestSha256: 'c' * 64,
+          runId: '00000000-0000-4000-8000-000000000001',
+          generation: 1,
+          manifestVersion: '00000000-0000-4000-8000-000000000001',
+        ),
+        isFalse,
+      );
+    });
+
+    test('absent device block is allowed: device verdict unavailable (P3-3)', () {
+      final response = copyOf(vector('owned_and_foreign_covered'))..remove('device');
+      expect(validateReconcileResponse(response), ReconcileClientFault.none);
+      final view = reconcileCompletionView(
+        response,
+        deviceCertificateVerified: true,
+        accountCertificateVerified: true,
+      );
+      expect(view.deviceComplete, isFalse);
+      expect(view.deviceCompletionAllowed, isFalse);
+      expect(view.accountComplete, isTrue);
+      expect(view.accountCompletionAllowed, isTrue);
     });
   });
 
@@ -87,6 +175,15 @@ void main() {
       final certMismatch = copyOf(vector('owned_and_foreign_covered'));
       ((certMismatch['certificate'] as Map))['covered_count'] = 1;
       expect(validateReconcileResponse(certMismatch), ReconcileClientFault.badCertificate);
+      // Device certificate naming another run is rejected (shape is not enough).
+      final deviceCertRun = copyOf(vector('owned_and_foreign_covered'));
+      (((deviceCertRun['device'] as Map)['certificate']) as Map)['run_id'] =
+          '00000000-0000-4000-8000-000000000002';
+      expect(validateReconcileResponse(deviceCertRun), ReconcileClientFault.badDevice);
+      // Device certificate disagreeing with the device block counts is rejected.
+      final deviceCertCounts = copyOf(vector('owned_and_foreign_covered'));
+      (((deviceCertCounts['device'] as Map)['certificate']) as Map)['covered_count'] = 1;
+      expect(validateReconcileResponse(deviceCertCounts), ReconcileClientFault.badDevice);
       // Response claiming complete while unresolved != 0 is inconsistent.
       final inconsistent = copyOf(vector('device_complete_account_pending'))
         ..['state'] = 'complete'
