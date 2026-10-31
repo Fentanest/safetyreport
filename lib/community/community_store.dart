@@ -395,6 +395,7 @@ class CommunityStore {
 
   /// 소유자가 같을 때만 연장(heartbeat). 다른 실행이 가져갔으면 false — 그 뒤로는 새 배치를 보내지 않는다.
   /// 트랜잭션 안에서는 같은 executor로 호출한다(직접 db를 쓰면 sqflite 교착).
+  /// 트랜잭션 안에서 lease 소유권을 읽기 전용으로 확인한다(heartbeat 없음).
   Future<bool> renewLease(
     String name,
     String owner,
@@ -411,6 +412,17 @@ class CommunityStore {
       ],
     );
     return n == 1;
+  }
+
+  /// 트랜잭션 안에서 lease 소유권을 읽기 전용으로 확인한다(heartbeat 없음).
+  /// queue fence처럼 같은 DB 트랜잭션 안에서는 executor로 읽어야 한다.
+  Future<Map<String, Object?>?> leaseRow(String name,
+      [DatabaseExecutor? ex]) async {
+    final rows = await (ex ?? db).rawQuery(
+      'SELECT owner, until FROM leases WHERE name=?',
+      [name],
+    );
+    return rows.isEmpty ? null : Map<String, Object?>.from(rows.single);
   }
 
   Future<void> releaseLease(String name, String owner) => db.delete(

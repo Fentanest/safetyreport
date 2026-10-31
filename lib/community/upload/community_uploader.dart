@@ -802,6 +802,7 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
           trigger,
           ownsLease: () =>
               store.renewLease('upload', owner, const Duration(minutes: 5)),
+          leaseOwner: owner,
         );
         counts['sent'] = outcome['sent']!;
         counts['acked'] = outcome['acked']!;

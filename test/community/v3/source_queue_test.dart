@@ -115,7 +115,7 @@ void main() {
     },
   );
   test(
-    'A -> B -> A preserves three immutable queued observations and replacement links',
+    'A -> B -> A keeps one pending observation with a replacement chain',
     () async {
       await rows(1);
       for (final size in [20, 21, 20, 20]) {
@@ -129,14 +129,18 @@ void main() {
           ),
         );
       }
-      final items = await queue.pending();
-      expect(items, hasLength(3));
-      expect(items.map((i) => i['item_id']).toSet(), hasLength(3));
-      expect(items[1]['supersedes_id'], items[0]['item_id']);
-      expect(items[2]['supersedes_id'], items[1]['item_id']);
+      final pending = await queue.pending();
+      expect(pending, hasLength(1));
+      final all = await queueDb.query('v3_source_queue',
+          orderBy: 'position');
+      expect(all, hasLength(3));
+      expect(all.map((r) => r['delivery']),
+          ['superseded', 'superseded', 'pending']);
+      expect(all[1]['supersedes_id'], all[0]['item_id']);
+      expect(all[2]['supersedes_id'], all[1]['item_id']);
       // Queue rows carry no payload; same content means same identity.
-      expect(items[0]['identity'], items[2]['identity']);
-      expect(items[0]['identity'], isNot(items[1]['identity']));
+      expect(all[0]['identity'], all[2]['identity']);
+      expect(all[0]['identity'], isNot(all[1]['identity']));
     },
   );
   test('ABA across acknowledge keeps the supersede chain', () async {
@@ -263,10 +267,12 @@ void main() {
     // 0001(unavailable→ready)과 0002(missing→ready)가 바뀌어 각각 1건씩
     // 다시 들어간다. 0003·0004는 그대로라 0건이다.
     expect(await queue.captureNext(source()), 2);
-    // The recovered row is requeued exactly once (new ready identity).
+    // The recovered row is requeued exactly once; the stale unavailable
+    // observation is superseded at insert so it never stalls the queue.
     final recovered =
         (await queue.pending()).where((r) => r['source_id'] == '0001');
-    expect(recovered, hasLength(2));
+    expect(recovered, hasLength(1));
+    expect(recovered.single['source_state'], 'ready');
   });
   test(
     'transaction failure rolls back items and cursor, retry loses no row',

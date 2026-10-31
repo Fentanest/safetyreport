@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-10-31 — I2 수정 2 (P1-A·P2-A·P3)
+
+- P1-A: 전송 불가 행이 큐를 영구 정지시키던 것을 고쳤다. drain 때 재조회·대조에서 걸러진 행은 즉시 `superseded`로 종결하고, 일시 실패는 재시도 시각을 둬 pass·capture 계산에서 뺀다. 새 identity를 넣을 때 같은 source의 옛 pending 행도 superseded로 바꾼다. "전송 불가 1행 + 정상 다수" runtime 순서 시험으로 새 신고가 결국 전송됨을 단언한다.
+- P2-A: 영수증 조회를 `event_ids` 최대 20건 일괄로 바꿨다(계약 maxItems 20). 한 실행은 session 2 + ingest 20 + receipts 2 = 최대 24요청으로 uid 60/min 한도 안에 든다(시험으로 센다). `not_public`은 24시간 간격으로만 다시 묻는다. 재조회 결과는 `repolled_*` 별도 키에 둔다.
+- P3-B: due 재조회는 `receipt_due:<id>` 색인으로 due만 읽는다(2만 행 전체 decode 없음). P3-C: queue fence가 트랜잭션 안에서 `leases` 행도 읽어 lease 소유권을 확인한다.
+
 ## 2026-10-31 — I2s R2 수정 (P2-1·P2-2·P3)
 
 - P2-1: v3 활성 문맥에서 대기 시각·인증·보류 사유·전송 불가까지 v3 한 곳에서 낸다. `nextRetryAt`은 v3 outcome의 값, `oldestUnsentAt`은 비움(v3 queue에 시각 열 없음), legacy 전용 필드(auth·deadLetter·사유·quarantined·projection)는 0·빈 값으로 둔다. 194 legacy 시각·사유가 섞이던 것을 DB fixture 시험으로 잠근다.

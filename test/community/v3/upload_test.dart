@@ -35,8 +35,10 @@ class Memory implements V3State {
 class Api implements V3Api {
   final sent = <Map<String, Object?>>[];
   final originals = <String, Map>{};
+  final receiptBatchSizes = <int>[];
   bool lose = false, badAck = false, badReceipt = false;
   String receiptState = 'parse_pending';
+  int get receiptCalls => receiptBatchSizes.length;
   @override
   Future<Map<String, Object?>> post(
     String route,
@@ -44,19 +46,23 @@ class Api implements V3Api {
     bool compressed = false,
   }) async {
     if (route.endsWith('/receipts')) {
-      final id = (body['event_ids'] as List).single;
-      final e = originals[id]!;
+      final ids = (body['event_ids'] as List).cast<String>();
+      receiptBatchSizes.add(ids.length);
       return {
         'protocol': 3,
         'results': [
-          {
-            'event_id': id,
-            'state': receiptState,
-            'attested': true,
-            'receipt_id': '44444444-4444-4444-8444-444444444444',
-            'content': content(e, badReceipt),
-            'not_public_reason': null,
-          },
+          for (final id in ids)
+            () {
+              final e = originals[id]!;
+              return {
+                'event_id': id,
+                'state': receiptState,
+                'attested': true,
+                'receipt_id': '44444444-4444-4444-8444-444444444444',
+                'content': content(e, badReceipt),
+                'not_public_reason': null,
+              };
+            }(),
         ],
       };
     }
@@ -385,25 +391,57 @@ void main() {
     final first = await run([input()]);
     expect(first['acked'], 1);
     expect(first['waiting'], 1);
-    // 5분 뒤에는 아직 due가 아니다.
+    // 5분 뒤에는 아직 due가 아니다. 재조회 결과는 별도 키에 든다.
     tick = tick.add(const Duration(minutes: 5));
     final idle = await run([]);
+    expect(idle['repolled_waiting'], isNull);
     expect(idle['waiting'], 0);
-    expect(idle['published'], 0);
     // 15분이 지나면 due: 영수증만 다시 조회하고 envelope은 보내지 않는다.
     tick = tick.add(const Duration(minutes: 11));
     final repolled = await run([]);
-    expect(repolled['waiting'], 1);
+    expect(repolled['repolled_waiting'], 1);
+    expect(repolled['waiting'], 0);
     expect(repolled['sent'], 0);
     expect(api.sent, hasLength(1));
-    // 공개로 바뀌면 published 버킷에 들고, 그 뒤에는 다시 묻지 않는다.
+    // 공개로 바뀌면 repolled_published에 들고, 그 뒤에는 다시 묻지 않는다.
     api.receiptState = 'published';
     tick = tick.add(const Duration(minutes: 16));
     final published = await run([]);
-    expect(published['published'], 1);
+    expect(published['repolled_published'], 1);
     final quiet = await run([]);
-    expect(quiet['published'], 0);
-    expect(quiet['waiting'], 0);
+    expect(quiet['repolled_published'], isNull);
+    expect(quiet['repolled_waiting'], isNull);
+  });
+  test('a run stays within the uid 60/min budget with batched receipts',
+      () async {
+    final state = Memory(), api = Api();
+    var sessions = 0;
+    final u = V3Upload(
+      api: api,
+      state: state,
+      session: () async {
+        sessions++;
+        return issued();
+      },
+      sequence: (_) async => 1,
+      sign: (_) async =>
+          Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
+      current: () async => true,
+    );
+    final rows = [for (var i = 0; i < 20; i++) input('batch-$i')];
+    final first = await u.run(
+      inputs: rows,
+      version: '2.7.0',
+      trigger: 'manual',
+      datasetKey: 'a' * 64,
+    );
+    expect(first['acked'], 20);
+    // session(nonce+session) 2 + ingest 20 + receipts 1(inline 20건 일괄).
+    expect(api.sent, hasLength(20));
+    expect(api.receiptCalls, 1);
+    expect(api.receiptBatchSizes.single, 20);
+    expect(sessions, 1);
+    expect(api.sent.length + api.receiptCalls + 2, lessThanOrEqualTo(30));
   });
   test('wrong ACK never commits; wrong receipt cannot publish', () async {
     final state = Memory(), api = Api()..badAck = true;

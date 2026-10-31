@@ -113,6 +113,7 @@ class V3Upload {
     await state.write('run', run);
     IssuedUploadSession? issued;
     final events = <String, Map<String, Object?>>{};
+    final fresh = <_ReceiptQuery>[];
     // Resume uncertain outcomes before observing new content. Superseded scopes
     // retain their exact signed bytes for audit but are never sent under a new binding.
     for (final entry in (await state.entries('batch:')).entries) {
@@ -197,68 +198,97 @@ class V3Upload {
         continue;
       }
       result['acked'] = result['acked']! + 1;
-      final bucket = await _pollReceipt(
-        datasetKey: datasetKey,
+      fresh.add(_ReceiptQuery(
         id: id,
         event: e,
         receiptId: ackRow['receipt_id'] as String,
-      );
-      result[bucket] = result[bucket]! + 1;
+      ));
     }
+    // Receipts go out batched (contract event_ids maxItems 20): one batch per
+    // 20 ids, so a run stays within the uid 60/min server budget.
+    await _pollReceipts(result, datasetKey, fresh, repolled: false);
     // Waiting receipts whose poll time is due are re-polled here (bounded),
     // so an unchanged source does not stall them while the queue stays quiet.
     await _pollDueReceipts(result, datasetKey);
     return result;
   }
 
-  /// Post one receipts query and store the row. Returns the result bucket.
-  Future<String> _pollReceipt({
-    required String datasetKey,
-    required String id,
-    required Map<String, Object?> event,
-    required String receiptId,
+  /// One receipts query batch (≤20 ids). Returns per-id buckets.
+  /// Re-polled rows land in `repolled_<bucket>` keys so fresh-run counts
+  /// (`acked`/`waiting`/`published`) are never inflated by catch-up polls.
+  Future<void> _pollReceipts(
+    Map<String, int> result,
+    String datasetKey,
+    List<_ReceiptQuery> queries, {
+    required bool repolled,
   }) async {
-    final e = event;
-    final response = await api.post('community-ingest-v3/receipts', {
-      'protocol': 3,
-      'request_id': newUuidV4(),
-      'dataset_key': datasetKey,
-      'event_ids': [id],
-    });
-    if (response['protocol'] != 3 ||
-        response['results'] is! List ||
-        (response['results'] as List).length != 1) {
-      throw const FormatException('receipt_invalid');
-    }
-    final row = (response['results'] as List).single;
-    if (row is! Map || row['event_id'] != id || row['attested'] is! bool) {
-      throw const FormatException('receipt_invalid');
-    }
-    if (row['state'] != 'unknown' && row['receipt_id'] != receiptId) {
-      throw const FormatException('receipt_conflict');
-    }
-    final content = row['content'];
-    final status = row['state'];
-    if (status != 'unknown' &&
-        (content is! Map ||
-            content['source_report_key'] !=
-                v3SourceKey(e['source_report_id'] as String) ||
-            content['raw_sha256'] != (e['raw'] as Map)['sha256'] ||
-            content['supplement_sha256'] != e['supplement_sha256'])) {
-      throw const FormatException('receipt_content_mismatch');
-    }
-    await fence();
-    await state.write('receipt:$id', {
-      ...row.cast<String, Object?>(),
-      '_source_report_id': e['source_report_id'],
-      '_next_poll_ms': now().add(const Duration(minutes: 15)).millisecondsSinceEpoch,
-    });
-    if (status == 'published' && row['attested'] == true) {
-      return 'published';
-    } else if (status == 'not_public' && row['attested'] == true) {
-      return 'not_public';
-    } else {
-      return 'waiting';
+    for (var i = 0; i < queries.length; i += 20) {
+      final chunk = queries.sublist(
+          i, (i + 20).clamp(0, queries.length));
+      final response = await api.post('community-ingest-v3/receipts', {
+        'protocol': 3,
+        'request_id': newUuidV4(),
+        'dataset_key': datasetKey,
+        'event_ids': [for (final q in chunk) q.id],
+      });
+      if (response['protocol'] != 3 ||
+          response['results'] is! List ||
+          (response['results'] as List).length != chunk.length) {
+        throw const FormatException('receipt_invalid');
+      }
+      final byId = {
+        for (final row in (response['results'] as List))
+          if (row is Map) row['event_id']: row,
+      };
+      for (final q in chunk) {
+        final row = byId[q.id];
+        if (row is! Map ||
+            row['event_id'] != q.id ||
+            row['attested'] is! bool) {
+          throw const FormatException('receipt_invalid');
+        }
+        if (row['state'] != 'unknown' && row['receipt_id'] != q.receiptId) {
+          throw const FormatException('receipt_conflict');
+        }
+        final content = row['content'];
+        final status = row['state'];
+        if (status != 'unknown' &&
+            (content is! Map ||
+                content['source_report_key'] !=
+                    v3SourceKey(q.event['source_report_id'] as String) ||
+                content['raw_sha256'] !=
+                    (q.event['raw'] as Map)['sha256'] ||
+                content['supplement_sha256'] != q.event['supplement_sha256'])) {
+          throw const FormatException('receipt_content_mismatch');
+        }
+        await fence();
+        final published =
+            status == 'published' && row['attested'] == true;
+        final notPublic =
+            status == 'not_public' && row['attested'] == true;
+        final nextMs = now()
+            .add(Duration(
+                hours: notPublic
+                    ? 24
+                    : 0,
+                minutes: notPublic ? 0 : 15))
+            .millisecondsSinceEpoch;
+        await state.write('receipt:${q.id}', {
+          ...row.cast<String, Object?>(),
+          '_source_report_id': q.event['source_report_id'],
+          '_next_poll_ms': nextMs,
+        });
+        if (published) {
+          await state.remove('receipt_due:${q.id}');
+        } else {
+          await state.write('receipt_due:${q.id}', {'ms': nextMs});
+        }
+        final bucket = published
+            ? 'published'
+            : (notPublic ? 'not_public' : 'waiting');
+        final key = repolled ? 'repolled_$bucket' : bucket;
+        result[key] = (result[key] ?? 0) + 1;
+      }
     }
   }
 
@@ -267,13 +297,19 @@ class V3Upload {
     String datasetKey,
   ) async {
     final nowMs = now().millisecondsSinceEpoch;
-    var done = 0;
-    for (final entry in (await state.entries('receipt:')).entries) {
-      if (done >= 20) break;
-      final id = entry.key.substring('receipt:'.length);
-      final row = entry.value;
-      if (row['state'] == 'published') continue;
-      if ((row['_next_poll_ms'] as int? ?? 0) > nowMs) continue;
+    final due = (await state.entries('receipt_due:')).entries.toList()
+      ..sort((a, b) => ((a.value['ms'] as int? ?? 0))
+          .compareTo(b.value['ms'] as int? ?? 0));
+    final queries = <_ReceiptQuery>[];
+    for (final entry in due) {
+      if (queries.length >= 20) break;
+      if ((entry.value['ms'] as int? ?? 0) > nowMs) break;
+      final id = entry.key.substring('receipt_due:'.length);
+      final row = await state.read('receipt:$id');
+      if (row == null || row['state'] == 'published') {
+        if (row != null) await state.remove(entry.key);
+        continue;
+      }
       final sourceId = row['_source_report_id'] as String?;
       if (sourceId == null) continue;
       final head = await state.read('head:$sourceId');
@@ -285,14 +321,20 @@ class V3Upload {
           ? null
           : ((ack['results'] as List).single as Map);
       if (ackRow == null || ackRow['status'] == 'rejected') continue;
-      final bucket = await _pollReceipt(
-        datasetKey: datasetKey,
+      queries.add(_ReceiptQuery(
         id: id,
         event: event,
         receiptId: ackRow['receipt_id'] as String,
-      );
-      result[bucket] = result[bucket]! + 1;
-      done++;
+      ));
     }
+    await _pollReceipts(result, datasetKey, queries, repolled: true);
   }
+}
+
+class _ReceiptQuery {
+  const _ReceiptQuery(
+      {required this.id, required this.event, required this.receiptId});
+  final String id;
+  final Map<String, Object?> event;
+  final String receiptId;
 }

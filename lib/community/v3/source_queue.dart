@@ -164,8 +164,18 @@ class V3SourceQueue {
       'CREATE TABLE IF NOT EXISTS v3_source_cursor(scope TEXT PRIMARY KEY, after_id TEXT NOT NULL, upper_id TEXT NOT NULL, complete INTEGER NOT NULL)',
     );
     await db.execute(
-      'CREATE TABLE IF NOT EXISTS v3_source_queue(position INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, item_id TEXT NOT NULL UNIQUE, source_id TEXT NOT NULL, identity TEXT NOT NULL, source_state TEXT NOT NULL, input_json TEXT, supersedes_id TEXT, delivery TEXT NOT NULL DEFAULT \'pending\')',
+      'CREATE TABLE IF NOT EXISTS v3_source_queue(position INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, item_id TEXT NOT NULL UNIQUE, source_id TEXT NOT NULL, identity TEXT NOT NULL, source_state TEXT NOT NULL, input_json TEXT, supersedes_id TEXT, delivery TEXT NOT NULL DEFAULT \'pending\', retry_count INTEGER NOT NULL DEFAULT 0, next_retry_ms INTEGER)',
     );
+    for (final column in ['retry_count', 'next_retry_ms']) {
+      final info = await db.rawQuery(
+        'PRAGMA table_info(v3_source_queue)',
+      );
+      if (!info.any((c) => c['name'] == column)) {
+        await db.execute(
+          'ALTER TABLE v3_source_queue ADD COLUMN $column ${column == 'retry_count' ? 'INTEGER NOT NULL DEFAULT 0' : 'INTEGER'}',
+        );
+      }
+    }
     await db.execute(
       'CREATE INDEX IF NOT EXISTS v3_source_queue_head ON v3_source_queue(scope,source_id,position DESC)',
     );
@@ -219,6 +229,17 @@ class V3SourceQueue {
           'input_json': null,
           'supersedes_id': head.isEmpty ? null : head.single['item_id'],
         });
+        if (head.isNotEmpty) {
+          // A newer observation replaces older pending ones; they must not
+          // linger and stall the next passes.
+          await tx.update(
+            'v3_source_queue',
+            {'delivery': 'superseded'},
+            where:
+                'scope=? AND source_id=? AND delivery=\'pending\' AND identity<>?',
+            whereArgs: [scope, item.sourceId, item.identity],
+          );
+        }
         inserted++;
       }
       await tx.insert('v3_source_cursor', {
@@ -259,11 +280,33 @@ class V3SourceQueue {
     return (rows.single['n'] as int?) ?? 0;
   }
 
+  /// Pending rows that can be worked now: backoff-waiting rows
+  /// (`next_retry_ms` in the future) are excluded from pass and cap decisions.
+  Future<int> pendingActionableCount(int nowMs) async {
+    final rows = await db.rawQuery(
+      "SELECT COUNT(*) n FROM v3_source_queue WHERE scope=? AND delivery='pending'"
+      ' AND (next_retry_ms IS NULL OR next_retry_ms<=?)',
+      [scope, nowMs],
+    );
+    return (rows.single['n'] as int?) ?? 0;
+  }
+
+  /// Push a transient failure back with a retry time. The row stays pending
+  /// (so the next passes retry it) but no longer stalls passes or capture.
+  Future<void> defer(String itemId,
+      {required int retryCount, required int nextRetryMs}) =>
+      db.update(
+        'v3_source_queue',
+        {'retry_count': retryCount, 'next_retry_ms': nextRetryMs},
+        where: 'scope=? AND item_id=?',
+        whereArgs: [scope, itemId],
+      );
+
   /// Mark rows delivered (never delete): the head identity stays so an
-  /// unchanged source is not requeued in the next pass. Older delivered rows
+  /// unchanged source is not requeued in the next pass. Older terminal rows
   /// behind the newest row of the same source are pruned.
   /// Transient states (`unavailable`) are NOT delivered here — the caller
-  /// leaves them pending so the next pass retries them.
+  /// defers them with `defer` so the next passes retry them.
   Future<int> acknowledge(Iterable<String> itemIds) async {
     final ids = itemIds.toList();
     if (ids.isEmpty) return 0;
@@ -278,22 +321,54 @@ class V3SourceQueue {
         whereArgs: [scope, ...chunk],
       );
     }
-    await db.execute(
-      '''
+    await _pruneTerminal();
+    return marked;
+  }
+
+  /// Mark stale observations superseded (terminal like delivered): the next
+  /// pass rediscovers the current state instead of retrying bytes that no
+  /// longer match. Used when the send-time reload or identity differs.
+  Future<int> markSuperseded(Iterable<String> itemIds) async {
+    final ids = itemIds.toList();
+    if (ids.isEmpty) return 0;
+    var marked = 0;
+    for (var i = 0; i < ids.length; i += 100) {
+      final chunk = ids.sublist(i, (i + 100).clamp(0, ids.length));
+      marked += await db.update(
+        'v3_source_queue',
+        {'delivery': 'superseded'},
+        where:
+            'scope=? AND delivery=\'pending\' AND item_id IN (${List.filled(chunk.length, '?').join(',')})',
+        whereArgs: [scope, ...chunk],
+      );
+    }
+    await _pruneTerminal();
+    return marked;
+  }
+
+  Future<void> _pruneTerminal() => db.execute(
+        '''
       DELETE FROM v3_source_queue
-      WHERE scope = ? AND delivery = 'delivered' AND position < (
+      WHERE scope = ? AND delivery IN ('delivered','superseded') AND position < (
         SELECT MAX(p2.position) FROM v3_source_queue p2
         WHERE p2.scope = ? AND p2.source_id = v3_source_queue.source_id
       )''',
-      [scope, scope],
-    );
-    return marked;
-  }
+        [scope, scope],
+      );
 }
 
 /// Drain result for the reload-at-send protocol (queue rows carry no payload).
 class V3OutboxDrain {
   const V3OutboxDrain({required this.inputs, required this.deliveredIds});
   final List<Map<String, Object?>> inputs;
+
+  /// Verified ready rows plus observations whose non-delivery is final.
+  /// The caller marks them delivered only after a successful upload.
   final List<String> deliveredIds;
+}
+
+/// Backoff for transient send-time failures: 15m, 30m, 1h, 2h, then 2h.
+Duration v3DeferDelay(int retryCount) {
+  final shift = retryCount.clamp(0, 3);
+  return Duration(minutes: 15 * (1 << shift));
 }
