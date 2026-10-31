@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-11-01 — W4 1단계: run/attempt 상관 ID 원천 (B2)
+
+- v3 lane run 레코드를 (account, dataset_key, local dataset, campaign_generation) 키로 확장하고 `run_id`를 영속한다(`run_identity.dart`). 같은 키면 같은 ID, 키가 바뀌면 새 ID, 재시작 뒤에도 유지된다. `CampaignRunIdResolver` 추상 타입 + `SqlV3RunIdResolver` 구현을 내놓는다(W1이 fake로 쓰는 모양). envelope `run_id`가 이 ID를 쓴다.
+- 업로드 세션마다 stable `attempt_id`를 v3 lane에 기록한다(`session_attempt:<session_id>`). health 페이로드는 prefs 브리지(`v3_corr:<owner>`)로 같은 attempt_id를 싣는다. `health.attempt_id = upload session attempt_id`, envelope·영수증은 서버가 run_id로 join한다(시간 창 근사 금지).
+- 광고 `[3]`·`purpose=campaign` 채우기는 A2 통합 단계에서 한다.
+
 ## 2026-11-01 — 부하 flake 수정 2 (revoke 시험, R2⁗ P2-D·P3-5)
 
 - P2-D: 완료 조건을 `pending==null`에서 최종 관찰값(`gate.refreshNow().state=='consent_required'`, 상한 5s)으로 바꿨다. revoke_pending 삭제와 연결·캐시 정리 사이 상태를 더 이상 최종으로 오인하지 않는다. 부하(`while :; do :; done` 20개, load ~30) 6회 연속 0 실패.

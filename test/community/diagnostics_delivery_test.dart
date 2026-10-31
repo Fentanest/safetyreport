@@ -138,6 +138,36 @@ void main() {
       expect(queue.held, false);
     },
   );
+
+  test(
+    'health carries the v3 session attempt id when the lane published one',
+    () async {
+      await (await SharedPreferences.getInstance()).setString(
+          'v3_corr:$owner',
+          jsonEncode({
+            'run_id': '55555555-5555-4555-8555-555555555555',
+            'session_id': '66666666-6666-4666-8666-666666666666',
+            'attempt_id': '77777777-7777-4777-8777-777777777777',
+          }));
+      final queue = Queue()..entries.add(batch());
+      final kinds = <Object?>[];
+      String? attempt;
+      final result = await delivery(
+        queue,
+        MockClient((r) async {
+          final b = body(r);
+          kinds.add(b['kind']);
+          if (b['kind'] == 'health') {
+            attempt = b['attempt_id'] as String?;
+          }
+          return success(b);
+        }),
+      ).flush();
+      expect(kinds, ['health', 'work_log']);
+      expect(result, 'executed');
+      expect(attempt, '77777777-7777-4777-8777-777777777777');
+    },
+  );
   test('401 refresh retries the same request with same owner', () async {
     final queue = Queue();
     final ids = <Object?>[];

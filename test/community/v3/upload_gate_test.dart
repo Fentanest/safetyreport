@@ -132,6 +132,7 @@ void main() {
   Future<Map<String, int>> run() async {
     final context = fixture.issued().scope.fields;
     return V3Upload(
+      runId: () async => '11111111-1111-4111-8111-111111111111',
       api: server,
       state: fixture.Memory(),
       current: () async => true,

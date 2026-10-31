@@ -201,6 +201,7 @@ void main() {
       final state = Memory(), api = Api()..lose = loss;
       var sessions = 0, signs = 0;
       V3Upload create() => V3Upload(
+        runId: () async => '11111111-1111-4111-8111-111111111111',
         api: api,
         state: state,
         session: () async {
@@ -240,6 +241,7 @@ void main() {
     IssuedUploadSession Function()? session,
     DateTime Function()? now,
   }) => V3Upload(
+    runId: () async => '11111111-1111-4111-8111-111111111111',
     state: state,
     api: api,
     session: () async => (session ?? issued)(),
@@ -372,6 +374,7 @@ void main() {
     final state = Memory(), api = Api();
     var tick = DateTime.utc(2026, 10, 28);
     V3Upload create() => V3Upload(
+      runId: () async => '11111111-1111-4111-8111-111111111111',
           api: api,
           state: state,
           session: () async => issued(),
@@ -417,6 +420,7 @@ void main() {
     final state = Memory(), api = Api();
     var tick = DateTime.utc(2026, 10, 28);
     V3Upload create() => V3Upload(
+      runId: () async => '11111111-1111-4111-8111-111111111111',
           api: api,
           state: state,
           session: () async => issued(),
@@ -454,6 +458,7 @@ void main() {
     final state = Memory(), api = Api();
     var sessions = 0;
     final u = V3Upload(
+      runId: () async => '11111111-1111-4111-8111-111111111111',
       api: api,
       state: state,
       session: () async {
@@ -483,6 +488,7 @@ void main() {
   test('wrong ACK never commits; wrong receipt cannot publish', () async {
     final state = Memory(), api = Api()..badAck = true;
     final uploader = V3Upload(
+      runId: () async => '11111111-1111-4111-8111-111111111111',
       api: api,
       state: state,
       session: () async => issued(),
@@ -507,6 +513,7 @@ void main() {
   test('oversized raw is isolated and following report reaches ACK', () async {
     final state = Memory(), api = Api();
     final uploader = V3Upload(
+      runId: () async => '11111111-1111-4111-8111-111111111111',
       api: api,
       state: state,
       session: () async => issued(),
@@ -527,6 +534,7 @@ void main() {
   test('changed context prevents token/signature/network activity', () async {
     final api = Api();
     final uploader = V3Upload(
+      runId: () async => '11111111-1111-4111-8111-111111111111',
       api: api,
       state: Memory(),
       session: () async => throw StateError('not called'),
@@ -548,6 +556,7 @@ void main() {
   test('actual emitted request satisfies owner JSON schemas', () async {
     final state = Memory(), api = Api();
     final uploader = V3Upload(
+      runId: () async => '11111111-1111-4111-8111-111111111111',
       api: api,
       state: state,
       session: () async => issued(),

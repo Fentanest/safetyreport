@@ -15,6 +15,7 @@ class V3Upload {
     required this.sequence,
     required this.sign,
     required this.current,
+    required this.runId,
     DateTime Function()? now,
   }) : now = now ?? DateTime.now;
   final V3Api api;
@@ -23,6 +24,10 @@ class V3Upload {
   final Future<int> Function(String sessionId) sequence;
   final Future<Uint8List> Function(Uint8List) sign;
   final Future<bool> Function() current;
+  /// Durable v3 lane run id for this (account, dataset, local, generation).
+  /// Callers resolve it through [CampaignRunIdResolver] so envelopes,
+  /// receipts and diagnostics join on the same id.
+  final Future<String> Function() runId;
   final DateTime Function() now;
   Future<void> fence() async {
     if (!await current()) {
@@ -110,8 +115,7 @@ class V3Upload {
     if ((clock?['after_ms'] as int? ?? 0) > now().millisecondsSinceEpoch) {
       throw const V3Failure('cooldown', retryable: true);
     }
-    final run = await state.read('run') ?? {'id': newUuidV4()};
-    await state.write('run', run);
+    final run = await runId();
     IssuedUploadSession? issued;
     final events = <String, Map<String, Object?>>{};
     final fresh = <_ReceiptQuery>[];
@@ -152,7 +156,7 @@ class V3Upload {
               session: issued,
               events: [e],
               sequence: await sequence(issued.sessionId),
-              runId: run['id'] as String,
+              runId: run,
               version: version,
               trigger: trigger,
             );

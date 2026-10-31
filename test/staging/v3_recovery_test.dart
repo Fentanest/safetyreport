@@ -87,6 +87,7 @@ void main() {
   });
   Future<Map<String, int>> run(fixture.Api api, DateTime now) =>
       V3Upload(
+        runId: () async => '11111111-1111-4111-8111-111111111111',
         api: api,
         state: state,
         session: () async => fixture.issued(),

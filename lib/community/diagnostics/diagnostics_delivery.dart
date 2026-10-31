@@ -8,6 +8,8 @@ import '../../services/community_auth_config.dart';
 import '../../services/community_auth_service.dart';
 import '../../services/work_log.dart';
 import '../community_store.dart' show newUuidV4;
+import '../v3/run_identity.dart'
+    show healthAttemptIdFromCorr, v3CorrelationPrefsKey;
 
 abstract class DiagnosticsQueue {
   Future<bool> claim(String owner, String lease);
@@ -336,7 +338,11 @@ class DiagnosticsDelivery {
         'next_work_at_client': iso(work['next_at_ms']),
         'app_standby_bucket': info['app_standby_bucket'] ?? 'unknown',
         'battery_restricted': info['battery_restricted'],
-        'attempt_id': null,
+        // B2 join: health.attempt_id = upload session attempt_id. The v3
+        // lane publishes the current pair through the prefs bridge; absent
+        // means no upload session yet (null, exactly as before).
+        'attempt_id': healthAttemptIdFromCorr(
+            _prefs.getString(v3CorrelationPrefsKey(initial.owner))),
         'client_reported_device': {
           'manufacturer': text('manufacturer', 80),
           'model': text('model', 80),

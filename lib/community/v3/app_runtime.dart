@@ -1,5 +1,8 @@
+import 'dart:convert';
+
 import 'package:community_attestation/community_attestation.dart';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 import '../../services/community_auth_config.dart';
 import '../../services/community_auth_service.dart';
@@ -12,6 +15,7 @@ import '../community_store.dart';
 import '../gate/community_account_client.dart';
 import 'client.dart';
 import 'persistence.dart';
+import 'run_identity.dart';
 import 'source_queue.dart';
 import 'upload.dart';
 import 'upload_gate.dart';
@@ -356,17 +360,45 @@ class V3AppRuntime {
       source: source,
       queue: queue,
     );
+    // B2 run_id source: one durable id per
+    // (account, dataset_key, local dataset identity, campaign_generation).
+    final runs = SqlV3RunIdResolver(state);
+    Future<String> runId() => runs.resolveRunId(
+          account: identity.owner,
+          datasetKey: context['dataset_key'] as String,
+          localDatasetId: local,
+          campaignGeneration: context['campaign_generation'],
+        );
     final result = await V3Upload(
       api: api,
       state: state,
       current: current,
-      session: () => prepareV3UploadSession(
-        api: api,
-        context: context,
-        owner: identity.owner,
-        prove: () => prove('upload', context: context),
-        current: current,
-      ),
+      runId: runId,
+      session: () async {
+        final issued = await prepareV3UploadSession(
+          api: api,
+          context: context,
+          owner: identity.owner,
+          prove: () => prove('upload', context: context),
+          current: current,
+        );
+        // health.attempt_id = upload session attempt_id: stable per session,
+        // persisted in the v3 lane; health payloads join through the prefs
+        // bridge. Best effort — bookkeeping never breaks the upload.
+        try {
+          final attempt =
+              await noteUploadSessionAttempt(state, issued.sessionId);
+          final rid = await runId();
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString(
+              v3CorrelationPrefsKey(identity.owner),
+              jsonEncode(v3CorrelationEntry(
+                  runId: rid,
+                  sessionId: issued.sessionId,
+                  attemptId: attempt)));
+        } catch (_) {}
+        return issued;
+      },
       sequence: (id) => provider.nextSequence(v3Hash(id)),
       sign: provider.sign,
     ).run(
