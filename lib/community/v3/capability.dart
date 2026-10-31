@@ -1,6 +1,44 @@
 import 'client.dart';
 
-/// A1-2에서 runtime에 연결한다. 지금은 계약 판정만 제공하고 호출처가 없다.
+/// Bundled default mirrors `contracts/community-ingest-v3/compat.json`
+/// `advertise_v3` (currently false). A dedicated test asserts the two stay
+/// in sync, so flipping the contract without touching this gate fails loudly.
+const bool kBundledAdvertiseV3 = false;
+
+/// v3 vs legacy routing decision. A1-2 connects the runtime to the server
+/// advertisement instead of the compile-time flavor gate.
+enum V3Activation { v3, v2 }
+
+/// Decide the upload lane.
+///
+/// - Live status advertising 3 (`[3]`, `[2, 3]`, ...) → v3 on any flavor.
+///   The runtime `upload_allowed` gate still applies per execution.
+/// - Live status without 3 (`[]`, 3-less list) → v2, even on staging:
+///   an explicit server stop is honored.
+/// - Live status missing/malformed, or fetch failed (`null`) → staging
+///   keeps v3 (the staging server is the v3 reference env; preserves the
+///   current behavior), production follows the bundled default
+///   (`advertise_v3: false` → v2).
+/// - Once v3 is decided for a run, failures never silently fall back to v2
+///   (`requireV3Capability` doc): the v3 lane finishes with
+///   cooldown/blocked_gate and the legacy lane is untouched.
+V3Activation resolveV3Activation({
+  required bool isStagingBuild,
+  required Map<String, Object?>? liveStatus,
+  required bool bundledAdvertiseV3,
+}) {
+  if (liveStatus != null) {
+    try {
+      requireV3Capability(liveStatus);
+      return V3Activation.v3;
+    } on V3Failure {
+      return V3Activation.v2;
+    }
+  }
+  if (isStagingBuild) return V3Activation.v3;
+  return bundledAdvertiseV3 ? V3Activation.v3 : V3Activation.v2;
+}
+
 /// A v3-capable client has no v2 fallback, including after attestation failure.
 /// Missing/malformed capability is unavailable, not a definitive rejection.
 void requireV3Capability(Map<String, Object?>? status) {

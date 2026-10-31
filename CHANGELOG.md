@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-11-01 — W4 2단계: A1-2 정식 v3 capability 연결
+
+- 업로드 lane 라우팅을 컴파일 flavor에서 서버 광고 기반으로 바꿨다(`resolveV3Activation`). `[3]`·`[2,3]`이면 v3, `[]`·3 없는 목록·형식 오류·조회 실패·`advertise_v3:false`·`[2]`면 v2 유지. 조회 실패 시 staging은 기존처럼 v3, 정식은 v2(번들 기본 거부). 번들 기본값은 `compat.json`과 동기화 시험으로 묶었다.
+- v3로 결정된 실행은 실패해도 legacy로 내려가지 않는다(cooldown/blocked_gate 종료, legacy outbox·HTTP 무접촉 — 시험으로 잠금). `uploadStatus` 표시는 저장된 v3 outcome 유무로 판단한다(서버 조회 없음).
+- staging 전용(비밀번호 로그인·합성 seed·저장소 namespace·staging entry·debug 서명)은 그대로 staging 전용이다. onboarding consent proof 선택은 서버 광고 확인 뒤 후속으로 둔다.
+- production-like 수직 시험·production AOT(CI)·실기기는 N1 범위 밖이라 미실행이다.
+
 ## 2026-11-01 — W4 1단계: run/attempt 상관 ID 원천 (B2)
 
 - v3 lane run 레코드를 (account, dataset_key, local dataset, campaign_generation) 키로 확장하고 `run_id`를 영속한다(`run_identity.dart`). 같은 키면 같은 ID, 키가 바뀌면 새 ID, 재시작 뒤에도 유지된다. `CampaignRunIdResolver` 추상 타입 + `SqlV3RunIdResolver` 구현을 내놓는다(W1이 fake로 쓰는 모양). envelope `run_id`가 이 ID를 쓴다.

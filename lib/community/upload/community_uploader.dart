@@ -2,7 +2,9 @@ import '../v3/persistence.dart';
 import 'staging_status_view.dart';
 import '../../services/app_storage_scope.dart';
 import '../v3/app_runtime.dart';
+import '../v3/capability.dart';
 import '../v3/client.dart';
+import '../../services/community_auth_config.dart';
 import '../../services/work_log.dart';
 import '../cloud_availability.dart';
 import '../client_notice.dart';
@@ -262,10 +264,64 @@ Future<int> blockSupersededCorrections({CommunityStore? store}) async {
 }
 
 class CommunityUploader {
-  /// 테스트 전용: staging 분기 강제. null이면 컴파일 flavor를 따른다.
-  /// DB fixture로 uploadStatus의 staging 분기를 실제 호출하기 위해서만 쓴다.
+  /// 테스트 전용: v3 활성화 강제. null이면 컴파일 flavor와 서버 광고를 따른다.
+  /// DB fixture로 v3 분기를 실제 호출하기 위해서만 쓴다.
   @visibleForTesting
   static bool? stagingBranchForTest;
+
+  /// A1-2 v3 lane routing: capability advertisement first, flavor second.
+  /// Best effort — any failure resolves through [resolveV3Activation] with a
+  /// null live status (production defaults to v2, staging keeps v3).
+  Future<V3Activation> _resolveV3Activation(
+      Map<String, Object?> context) async {
+    if (stagingBranchForTest != null) {
+      return stagingBranchForTest!
+          ? V3Activation.v3
+          : V3Activation.v2;
+    }
+    return resolveV3Activation(
+      isStagingBuild: isStagingBuild,
+      liveStatus: await _fetchV3Advertisement(context),
+      bundledAdvertiseV3: kBundledAdvertiseV3,
+    );
+  }
+
+  /// Fetch the server-advertised ingest contracts, or null when unavailable.
+  /// Unconfigured builds, missing sessions and any error all mean null —
+  /// routing treats that as "no advertisement" (never as v3 permission).
+  Future<Map<String, Object?>?> _fetchV3Advertisement(
+      Map<String, Object?> context) async {
+    try {
+      final config = CommunityAuthConfig.fromEnvironment;
+      if (config.supabaseUrl.isEmpty || config.publishableKey.isEmpty) {
+        return null;
+      }
+      final auth = CommunityAuthService.instance;
+      final client = http.Client();
+      try {
+        final api = V3Http(
+          origin: config.supabaseUrl,
+          publicKey: config.publishableKey,
+          client: client,
+          current: () async => true,
+          token: ({rejected}) async =>
+              (await auth.getAccessTokenResult(rejected: rejected))
+                  .accessToken,
+        );
+        final response = await api
+            .post('community-account/status', {
+              'protocol': 1,
+              'connection_id': context['connection_id'],
+            })
+            .timeout(const Duration(seconds: 15));
+        return response;
+      } finally {
+        client.close();
+      }
+    } catch (_) {
+      return null;
+    }
+  }
 
   CommunityUploader({
     required this.gate,
@@ -440,7 +496,7 @@ class CommunityUploader {
     final store = await _openStore();
     final ctx = await store.activeContext();
     if (ctx == null) return null;
-    if (isStagingBuild) {
+    if (await _resolveV3Activation(ctx) == V3Activation.v3) {
       final auth = CommunityAuthService.instance;
       final owner = await auth.sessionUserId();
       if (owner == null ||
@@ -571,7 +627,9 @@ class CommunityUploader {
         }
       } catch (_) {}
     }
-    if ((stagingBranchForTest ?? isStagingBuild) && ctx != null) {
+    // v3 활성 문맥의 표시는 저장된 v3 outcome 유무로 판단한다(서버 조회 없음).
+    // legacy outbox 경로와 v3 lane을 flavor가 아니라 데이터로 구분한다.
+    if (ctx != null) {
       // 194 화면 결함 수정: v3 활성 문맥의 상태는 v3 저장소 한 곳에서 계산하고
       // legacy와 더하지 않는다. flavor 분기와 떨어진 순수 함수로만 옮긴다.
       final v3 = parseV3ActiveNumbers(
@@ -819,7 +877,7 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
     )) {
       return finish('busy_other_run');
     }
-    if (isStagingBuild) {
+    if (await _resolveV3Activation(ctx) == V3Activation.v3) {
       V3AppRuntime? runtime;
       try {
         runtime = await V3AppRuntime.open();

@@ -3,8 +3,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/services/app_storage_scope.dart';
 
-// A1-1: v3 runtime은 isStagingBuild일 때만 돈다. 이 gate를 걷어내는 것은
-// A1-2 범위이므로, 무-flavor(정식) 빌드 경로는 그대로여야 한다.
+// A1-2: v3 라우팅은 서버 광고 기반 resolveV3Activation으로만 한다.
+// staging 전용 진입(비밀번호 로그인·합성 seed·저장소 namespace)은 그대로 둔다.
 void main() {
   test('test env is unflavored and staging sources stay gated', () {
     expect(isStagingBuild, isFalse);
@@ -17,13 +17,15 @@ void main() {
     expect(scope, contains("appFlavor == 'staging'"));
   });
 
-  test('V3AppRuntime is referenced only from staging-guarded code', () {
+  test('v3 routing goes through the capability decision, not the flavor flag',
+      () {
     final hits = <String>[];
     for (final entity in Directory('lib').listSync(recursive: true)) {
       if (entity is! File || !entity.path.endsWith('.dart')) continue;
       final text = entity.readAsStringSync();
       if (text.contains('V3AppRuntime')) hits.add(entity.path);
     }
+    // 참조는 v3 lane·업로더·온보딩 staging 분기로 한정된다(신규 진입점 없음).
     expect(
       hits.map((p) => p.replaceAll('\\', '/')).toSet(),
       {
@@ -34,7 +36,10 @@ void main() {
     );
     final uploader =
         File('lib/community/upload/community_uploader.dart').readAsStringSync();
-    expect(uploader, contains('if (isStagingBuild)'));
+    expect(uploader, contains('resolveV3Activation'));
+    expect(uploader, contains('V3Activation.v3'));
+    // 업로드 lane 라우팅에 flavor 분기가 남아 있지 않다(리스 기간 제외).
+    expect(uploader, isNot(contains('if (isStagingBuild)')));
     final onboarding =
         File('lib/screens/community_onboarding_screen.dart').readAsStringSync();
     expect(onboarding, contains('isStagingBuild'));

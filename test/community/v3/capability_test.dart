@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/v3/capability.dart';
 import 'package:safetyreport/community/v3/client.dart';
@@ -66,4 +69,77 @@ void main() {
       );
     });
   }
+
+  group('resolveV3Activation (A1-2 branches)', () {
+    V3Activation decide({bool staging = false, Map<String, Object?>? live}) =>
+        resolveV3Activation(
+          isStagingBuild: staging,
+          liveStatus: live,
+          bundledAdvertiseV3: kBundledAdvertiseV3,
+        );
+
+    Map<String, Object?> advertised(List<int> contracts) => {
+          'ingest': {'contracts': contracts},
+        };
+
+    test('[3] and [2,3] advertise v3 on any flavor', () {
+      for (final contracts in [
+        [3],
+        [2, 3],
+        [3, 4],
+      ]) {
+        expect(decide(live: advertised(contracts)), V3Activation.v3);
+        expect(decide(staging: true, live: advertised(contracts)),
+            V3Activation.v3);
+      }
+    });
+
+    test('[] and 3-less lists stay on v2, even on staging', () {
+      for (final contracts in [
+        <int>[],
+        [1, 2],
+        [4],
+        [2],
+      ]) {
+        expect(decide(live: advertised(contracts)), V3Activation.v2);
+        expect(decide(staging: true, live: advertised(contracts)),
+            V3Activation.v2);
+      }
+    });
+
+    test('missing/malformed advertisement stays on v2', () {
+      for (final live in [
+        <String, Object?>{},
+        {'ingest': null},
+        {'ingest': 'v3'},
+        {'ingest': {'contracts': '3'}},
+      ]) {
+        expect(decide(live: live), V3Activation.v2);
+        expect(decide(staging: true, live: live), V3Activation.v2);
+      }
+    });
+
+    test('fetch failure (null) splits by flavor default', () {
+      expect(decide(live: null), V3Activation.v2);
+      expect(decide(staging: true), V3Activation.v3);
+    });
+
+    test('no advertisement: staging keeps v3, production follows bundled default',
+        () {
+      expect(decide(staging: true), V3Activation.v3);
+      expect(decide(), V3Activation.v2);
+      expect(kBundledAdvertiseV3, isFalse,
+          reason: 'bundled default denies v3 until the server advertises it');
+    });
+
+    test('bundled default mirrors contracts/community-ingest-v3/compat.json',
+        () {
+      final file = File('contracts/community-ingest-v3/compat.json');
+      final json =
+          (jsonDecode(file.readAsStringSync()) as Map).cast<String, Object?>();
+      expect(json['advertise_v3'], kBundledAdvertiseV3,
+          reason: 'flip the contract file and the gate constant together');
+      expect(json['advertise_v3'], isFalse);
+    });
+  });
 }
