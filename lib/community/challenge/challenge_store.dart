@@ -19,6 +19,20 @@ import 'challenge_models.dart';
 /// response attempts 1..3 after issuance).
 const challengeRetryInterval = Duration(minutes: 15);
 
+/// `received` is idempotent and light, so a failed call backs off briefly
+/// (1, 2, 4, 8 minutes, then 15) instead of spending the one hour response
+/// window on 15 minute gaps. The 15 minute gap belongs to signed response
+/// attempts (server `095905:703`), see [challengeAttemptNotBefore].
+Duration challengeReceivedBackoff(int failures) {
+  if (failures < 0) failures = 0;
+  final minutes = failures >= 4 ? 15 : (1 << failures);
+  final d = Duration(minutes: minutes);
+  return d > challengeRetryInterval ? challengeRetryInterval : d;
+}
+
+/// How many times one challenge may restart with a fresh request id.
+const challengeMaxRequestResets = 3;
+
 /// Lease an owner holds on a claimed row.
 const challengeLeaseDuration = Duration(minutes: 2);
 
@@ -68,6 +82,8 @@ class ChallengeJob {
     required this.finalized,
     required this.outcome,
     required this.lastError,
+    required this.receivedFailures,
+    required this.requestResets,
   });
 
   final String scope, uploadRequestId;
@@ -83,6 +99,13 @@ class ChallengeJob {
   final String? owner, outcome, lastError;
   final int epoch;
   final bool finalized;
+
+  /// Failed `received` calls so far (drives [challengeReceivedBackoff]).
+  final int receivedFailures;
+
+  /// Restarts with a new request id so far (bounded by
+  /// [challengeMaxRequestResets]).
+  final int requestResets;
 
   String get id => challenge.id;
 }
@@ -134,6 +157,8 @@ class ChallengeStore {
       'expires_ms INTEGER NOT NULL,owner TEXT,'
       'epoch INTEGER NOT NULL DEFAULT 0,lease_until_ms INTEGER NOT NULL DEFAULT 0,'
       'outcome TEXT,finalized INTEGER NOT NULL DEFAULT 0,last_error TEXT,'
+      'received_failures INTEGER NOT NULL DEFAULT 0,'
+      'request_resets INTEGER NOT NULL DEFAULT 0,'
       'created_ms INTEGER NOT NULL,updated_ms INTEGER NOT NULL,'
       'PRIMARY KEY(scope,challenge_id))',
     );
@@ -319,7 +344,7 @@ class ChallengeStore {
   });
 
   /// Retryable failure: release the lease and try again at [after] (default
-  /// now + 15 minutes). Never earlier than 15 minutes unless [after] says so.
+  /// now + [challengeReceivedBackoff] for the failures so far).
   Future<bool> retryLater(
     ChallengeJob job, {
     required DateTime now,
@@ -328,9 +353,12 @@ class ChallengeStore {
     bool newRequest = false,
   }) => _fenced(job, now, {
     if (newRequest) 'received_request_id': null,
-    'next_due_ms': (after ?? now.add(challengeRetryInterval))
-        .toUtc()
-        .millisecondsSinceEpoch,
+    'received_failures': job.receivedFailures + 1,
+    if (newRequest) 'request_resets': job.requestResets + 1,
+    'next_due_ms':
+        (after ?? now.add(challengeReceivedBackoff(job.receivedFailures)))
+            .toUtc()
+            .millisecondsSinceEpoch,
     'last_error': reason,
     'owner': null,
     'lease_until_ms': 0,
@@ -394,6 +422,8 @@ class ChallengeStore {
       finalized: (r['finalized'] as int) == 1,
       outcome: r['outcome'] as String?,
       lastError: r['last_error'] as String?,
+      receivedFailures: r['received_failures'] as int,
+      requestResets: r['request_resets'] as int,
     );
   }
 }

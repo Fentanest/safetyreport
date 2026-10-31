@@ -238,21 +238,35 @@ void main() {
       expect(await store.ensureReceivedRequestId(b), id1);
     });
 
-    test('retry waits 15 minutes and is not due earlier', () async {
-      await enqueue();
-      final a = (await store.claim(owner: 'a', now: t0))!;
-      await store.retryLater(a, now: t0, reason: 'network');
-      expect(
-        await store.claim(owner: 'a', now: t0.add(const Duration(minutes: 14))),
-        isNull,
-      );
-      final again = await store.claim(
-        owner: 'a',
-        now: t0.add(const Duration(minutes: 15)),
-      );
-      expect(again!.lastError, 'network');
-      expect(await store.nextDue(), isNotNull);
-    });
+    test(
+      'received backoff is 1,2,4,8 then 15 minutes, never earlier',
+      () async {
+        expect(
+          [for (var n = 0; n < 7; n++) challengeReceivedBackoff(n).inMinutes],
+          [1, 2, 4, 8, 15, 15, 15],
+        );
+        await enqueue();
+        var now = t0;
+        for (final wait in [1, 2, 4]) {
+          final a = (await store.claim(owner: 'a', now: now))!;
+          await store.retryLater(a, now: now, reason: 'network');
+          expect(
+            await store.claim(
+              owner: 'a',
+              now: now.add(
+                Duration(minutes: wait) - const Duration(seconds: 1),
+              ),
+            ),
+            isNull,
+          );
+          now = now.add(Duration(minutes: wait));
+        }
+        final again = await store.claim(owner: 'a', now: now);
+        expect(again!.lastError, 'network');
+        expect(again.receivedFailures, 3);
+        expect(await store.nextDue(), isNotNull);
+      },
+    );
 
     test('attempt schedule is issue + 0/15/30/45 minutes', () async {
       await enqueue();
@@ -362,14 +376,11 @@ void main() {
       },
     );
 
-    test('server retry-after only ever lengthens the 15 minute wait', () async {
+    test('server retry-after only lengthens the backoff', () async {
       await enqueue();
       await worker(
         _Transport(
-          (j, i) => const ReceivedRetry(
-            'too_early',
-            retryAfter: Duration(minutes: 40),
-          ),
+          (j, i) => const ReceivedRetry('x', retryAfter: Duration(minutes: 40)),
         ),
       ).runDue();
       expect(
@@ -379,16 +390,91 @@ void main() {
       clock[0] = t0.add(const Duration(minutes: 41));
       await worker(
         _Transport(
-          (j, i) => const ReceivedRetry(
-            'too_early',
-            retryAfter: Duration(seconds: 5),
-          ),
+          (j, i) => const ReceivedRetry('x', retryAfter: Duration(seconds: 5)),
         ),
       ).runDue();
+      // backoff for the 2nd failure is 2 minutes, longer than 5 seconds
       expect(
         (await store.get(cid))!.nextDue,
-        clock.single.add(challengeRetryInterval),
+        clock.single.add(const Duration(minutes: 2)),
       );
+    });
+
+    test(
+      'retry_too_early is followed exactly, with no 15 minute floor',
+      () async {
+        await enqueue();
+        await worker(
+          _Transport(
+            (j, i) => const ReceivedRetry(
+              'retry_too_early',
+              retryAfter: Duration(seconds: 10),
+              exactRetryAfter: true,
+            ),
+          ),
+        ).runDue();
+        expect(
+          (await store.get(cid))!.nextDue,
+          t0.add(const Duration(seconds: 10)),
+        );
+      },
+    );
+
+    test(
+      'new-request restarts are capped, then the row closes neutral',
+      () async {
+        await enqueue();
+        var now = t0;
+        final reset = _Transport(
+          (j, i) =>
+              const ReceivedRetry('context_receipt_invalid', newRequest: true),
+        );
+        for (var n = 0; n < challengeMaxRequestResets; n++) {
+          await ChallengeQueueWorker(
+            store: store,
+            transport: reset,
+            owner: 'w',
+            clock: () => now,
+          ).runDue();
+          now = now.add(const Duration(minutes: 15));
+          expect((await store.get(cid))!.requestResets, n + 1);
+        }
+        await ChallengeQueueWorker(
+          store: store,
+          transport: reset,
+          owner: 'w',
+          clock: () => now,
+        ).runDue();
+        final job = (await store.get(cid))!;
+        expect(job.state, ChallengeQueueState.abandoned);
+        expect(job.lastError, startsWith('request_reset_limit'));
+        expect(job.outcome, isNull);
+      },
+    );
+
+    test('already-final error closes as finalized without a receipt', () async {
+      await enqueue();
+      await worker(
+        _Transport((j, i) => const ReceivedAlreadyFinal('challenge_finalized')),
+      ).runDue();
+      final job = (await store.get(cid))!;
+      expect(job.state, ChallengeQueueState.finalized);
+      expect(job.finalized, isFalse); // we never saw a server outcome
+      expect(job.outcome, isNull);
+      expect(job.lastError, 'challenge_finalized');
+    });
+
+    test('a worker cannot be built over a transaction', () async {
+      await db.transaction((txn) async {
+        expect(
+          () => ChallengeQueueWorker(
+            store: ChallengeStore(txn, 's'),
+            transport: _Transport((j, i) => const ReceivedRetry('x')),
+            owner: 'w',
+          ),
+          throwsArgumentError,
+        );
+      });
     });
 
     test('a second runDue while one is running does nothing', () async {

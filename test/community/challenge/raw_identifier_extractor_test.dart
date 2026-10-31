@@ -97,6 +97,31 @@ void main() {
     expect(x({'C_NO': '1', 'result': <Object?>[]}).internalId, isNull);
   });
 
+  // 서버 baseline(095905:417-419)과의 비대칭. 모두 inconclusive 방향이다.
+  test('known asymmetries with the server baseline stay on the null side', () {
+    // (a) server coalesces C_NO; we refuse to guess between disagreeing keys.
+    expect(
+      x({
+        'result': {'C_NO': '1', 'cNo': '2'},
+      }).internalId,
+      isNull,
+    );
+    // (b) server reads C_DATE only; we also read cDate (informational only).
+    expect(
+      x({
+        'result': {'cDate': '2026-10-01'},
+      }).firstReportedAt,
+      '2026-10-01',
+    );
+    // (c) server reads a JSON double as text; we send null.
+    expect(
+      x({
+        'result': {'C_NO': 12.5},
+      }).internalId,
+      isNull,
+    );
+  });
+
   test('toExtracted matches challenge-response.schema.json', () {
     final e = x({
       'result': {'C_NO': '1'},

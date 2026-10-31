@@ -45,6 +45,15 @@ class RawChallengeIdentifiers {
   };
 }
 
+/// Known asymmetries with the server baseline (095905:417-419), all of which
+/// can only end in `inconclusive`, never in a mismatch (pinned by tests):
+///  * `C_NO` and `cNo` both present and different: the server uses `C_NO`
+///    (coalesce), we send null.
+///  * auxiliary date: the server reads `C_DATE` only, we also read `cDate`
+///    (informational, never decides).
+///  * a JSON number that is not an integer: the server reads its text, we send
+///    null.
+///
 /// [decoded] is the already JSON-decoded original detail response. Values are
 /// read from `result` only (the same place the server reads its baseline).
 RawChallengeIdentifiers extractRawChallengeIdentifiers(

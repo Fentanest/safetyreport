@@ -34,11 +34,64 @@ void main() {
         .where((k) => k != ChallengeErrorKind.other)
         .map((k) => k.code)
         .toSet();
-    expect(codes.length, 9);
+    expect(codes.length, 10); // 9 lifecycle codes + request_conflict
     for (final c in codes) {
       expect(contract.containsKey(c), isTrue, reason: c);
       expect(parseChallengeError(409, body(c)).kind.code, c);
     }
+  });
+
+  test(
+    'lifecycle codes keep the contract status/retryable/retry_condition',
+    () {
+      const pinned = {
+        'challenge_finalized': (409, false, '상태 재조회 뒤'),
+        'challenge_not_open': (409, false, '상태 재조회 뒤'),
+        'challenge_not_received': (409, false, '수신 확인 뒤'),
+        'challenge_scope_mismatch': (409, false, '새 요청'),
+        'challenge_unknown': (404, false, '상태 재조회 뒤'),
+        'context_receipt_expired': (422, false, '새 요청'),
+        'context_receipt_invalid': (422, false, '새 요청'),
+        'response_not_accepted': (409, false, '수락 뒤'),
+        'retry_too_early': (429, true, '예'),
+        'request_conflict': (409, false, '새 요청 ID'),
+      };
+      for (final e in pinned.entries) {
+        final c = (contract[e.key] as Map).cast<String, Object?>();
+        expect(
+          (c['status'], c['retryable'], c['retry_condition']),
+          e.value,
+          reason: e.key,
+        );
+      }
+    },
+  );
+
+  test('request_conflict restarts with a new request id', () {
+    final a = challengeActionFor(
+      parseChallengeError(409, body('request_conflict')),
+    );
+    expect(a.kind, ChallengeActionKind.retryNewRequest);
+  });
+
+  test('retry_too_early is exact, other retries are not', () {
+    final t = challengeActionFor(
+      parseChallengeError(429, body('retry_too_early', after: 10)),
+    );
+    expect(t.exactRetryAfter, isTrue);
+    expect(t.retryAfter, const Duration(seconds: 10));
+    expect(
+      challengeActionFor(
+        parseChallengeError(503, body('x', after: 10)),
+      ).exactRetryAfter,
+      isFalse,
+    );
+    expect(
+      challengeActionFor(
+        parseChallengeError(429, body('retry_too_early')),
+      ).exactRetryAfter,
+      isFalse, // no seconds given: normal backoff
+    );
   });
 
   test('each code maps to its action', () {
@@ -102,6 +155,9 @@ void main() {
     for (final k in ChallengeErrorKind.values) {
       final o = receivedOutcomeForError(ChallengeError(k, status: 409));
       if (o is ReceivedAck) expect(o.outcome, isNull); // never invents one
+      if (k == ChallengeErrorKind.finalized) {
+        expect(o, isA<ReceivedAlreadyFinal>()); // not a receipt
+      }
     }
   });
 
@@ -149,18 +205,21 @@ void main() {
       expect(j.finalized, isFalse);
     });
 
-    test('context_receipt_* retries with a brand new request id', () async {
-      final first = await store.claim(owner: 'p', now: t0);
-      final id1 = await store.ensureReceivedRequestId(first!);
-      await store.retryLater(first, now: t0, after: t0);
-      final j = await run(
-        ChallengeError(ChallengeErrorKind.contextReceiptExpired),
-      );
-      expect(j.state, ChallengeQueueState.receivedPending);
-      expect(j.receivedRequestId, isNull); // dropped, next try is new
-      expect(j.nextDue, t0.add(challengeRetryInterval));
-      expect(id1, isNotNull);
-    });
+    test(
+      'context_receipt_* retries with a brand new request id (backoff, reset counted)',
+      () async {
+        final first = await store.claim(owner: 'p', now: t0);
+        final id1 = await store.ensureReceivedRequestId(first!);
+        await store.retryLater(first, now: t0, after: t0);
+        final j = await run(
+          ChallengeError(ChallengeErrorKind.contextReceiptExpired),
+        );
+        expect(j.state, ChallengeQueueState.receivedPending);
+        expect(j.receivedRequestId, isNull); // dropped, next try is new
+        expect(j.nextDue, t0.add(const Duration(minutes: 2)));
+        expect(id1, isNotNull);
+      },
+    );
 
     test(
       'retry_too_early waits at least retry_after, never less than 15m',

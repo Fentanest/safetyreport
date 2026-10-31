@@ -18,6 +18,11 @@ enum ChallengeErrorKind {
   responseNotAccepted('response_not_accepted'),
   retryTooEarly('retry_too_early'),
 
+  /// Not a lifecycle code but both received and response can return it: the
+  /// same request id carried different content. Resending that id repeats the
+  /// conflict, so it restarts with a new request id.
+  requestConflict('request_conflict'),
+
   /// Not a challenge lifecycle code: network, login, 5xx, unknown body.
   other('');
 
@@ -73,10 +78,20 @@ enum ChallengeActionKind {
 }
 
 class ChallengeAction {
-  const ChallengeAction(this.kind, this.reason, {this.retryAfter});
+  const ChallengeAction(
+    this.kind,
+    this.reason, {
+    this.retryAfter,
+    this.exactRetryAfter = false,
+  });
   final ChallengeActionKind kind;
   final String reason;
   final Duration? retryAfter;
+
+  /// True for `retry_too_early`: the server sends the seconds until the window
+  /// opens, so wait exactly that (no 15 minute floor). The 15 minute spacing
+  /// of signed attempts comes from the attempt number, not from this wait.
+  final bool exactRetryAfter;
 }
 
 ChallengeAction challengeActionFor(ChallengeError e) {
@@ -92,6 +107,7 @@ ChallengeAction challengeActionFor(ChallengeError e) {
     case ChallengeErrorKind.scopeMismatch:
     case ChallengeErrorKind.contextReceiptExpired:
     case ChallengeErrorKind.contextReceiptInvalid:
+    case ChallengeErrorKind.requestConflict:
       return ChallengeAction(ChallengeActionKind.retryNewRequest, reason);
     case ChallengeErrorKind.responseNotAccepted:
       return ChallengeAction(ChallengeActionKind.retrySameRequest, reason);
@@ -100,6 +116,7 @@ ChallengeAction challengeActionFor(ChallengeError e) {
         ChallengeActionKind.retrySameRequest,
         reason,
         retryAfter: e.retryAfter,
+        exactRetryAfter: e.retryAfter != null,
       );
     case ChallengeErrorKind.other:
       return ChallengeAction(

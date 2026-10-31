@@ -6,6 +6,8 @@
 /// only the server's comparator does).
 library;
 
+import 'package:sqflite/sqflite.dart' show Transaction;
+
 import 'challenge_errors.dart';
 import 'challenge_store.dart';
 
@@ -23,12 +25,27 @@ class ReceivedAck extends ReceivedOutcome {
 /// Network, login or server trouble: try again later. [retryAfter] is a floor
 /// on the delay when the server supplied one (stage 2 maps `retry_after_seconds`).
 class ReceivedRetry extends ReceivedOutcome {
-  const ReceivedRetry(this.reason, {this.retryAfter, this.newRequest = false});
+  const ReceivedRetry(
+    this.reason, {
+    this.retryAfter,
+    this.newRequest = false,
+    this.exactRetryAfter = false,
+  });
   final String reason;
   final Duration? retryAfter;
 
+  /// Wait exactly [retryAfter] (server `retry_too_early`), no backoff floor.
+  final bool exactRetryAfter;
+
   /// Drop the stored request id so the next attempt is a new request.
   final bool newRequest;
+}
+
+/// The server reports the challenge as already finalized (an error answer, not
+/// a receipt). Closed as finalized without claiming that we confirmed receipt.
+class ReceivedAlreadyFinal extends ReceivedOutcome {
+  const ReceivedAlreadyFinal(this.reason);
+  final String reason;
 }
 
 /// The server will never accept this challenge from us (e.g. unknown id).
@@ -43,14 +60,18 @@ ReceivedOutcome receivedOutcomeForError(ChallengeError e) {
   final a = challengeActionFor(e);
   switch (a.kind) {
     case ChallengeActionKind.closeFinalized:
-      return const ReceivedAck(finalized: true, outcome: null);
+      return ReceivedAlreadyFinal(a.reason);
     case ChallengeActionKind.closeNeutral:
       return ReceivedRefused(a.reason);
     case ChallengeActionKind.retryNewRequest:
       return ReceivedRetry(a.reason, newRequest: true);
     case ChallengeActionKind.retrySameRequest:
     case ChallengeActionKind.redoReceived: // already doing `received`
-      return ReceivedRetry(a.reason, retryAfter: a.retryAfter);
+      return ReceivedRetry(
+        a.reason,
+        retryAfter: a.retryAfter,
+        exactRetryAfter: a.exactRetryAfter,
+      );
   }
 }
 
@@ -66,7 +87,17 @@ class ChallengeQueueWorker {
     required this.transport,
     required this.owner,
     DateTime Function()? clock,
-  }) : _clock = clock ?? DateTime.now;
+  }) : _clock = clock ?? DateTime.now {
+    // The worker makes HTTP calls. Over a transaction it would hold the DB lock
+    // across the network and lose the stored request id on rollback.
+    if (store.ex is Transaction) {
+      throw ArgumentError.value(
+        store,
+        'store',
+        'ChallengeQueueWorker needs a Database-backed store, not a Transaction',
+      );
+    }
+  }
 
   final ChallengeStore store;
   final ChallengeTransport transport;
@@ -115,15 +146,42 @@ class ChallengeQueueWorker {
           outcome: o,
           now: now,
         );
-      case ReceivedRetry(:final reason, :final retryAfter, :final newRequest):
+      case ReceivedRetry(
+        :final reason,
+        :final retryAfter,
+        :final newRequest,
+        :final exactRetryAfter,
+      ):
+        if (newRequest && job.requestResets >= challengeMaxRequestResets) {
+          await store.close(
+            job,
+            state: ChallengeQueueState.abandoned,
+            now: now,
+            reason: 'request_reset_limit:$reason',
+          );
+          return;
+        }
         final floor = retryAfter == null ? null : now.add(retryAfter);
-        final base = now.add(challengeRetryInterval);
+        final base = now.add(challengeReceivedBackoff(job.receivedFailures));
+        final DateTime at;
+        if (exactRetryAfter && floor != null) {
+          at = floor;
+        } else {
+          at = floor != null && floor.isAfter(base) ? floor : base;
+        }
         await store.retryLater(
           job,
           now: now,
-          after: floor != null && floor.isAfter(base) ? floor : base,
+          after: at,
           reason: reason,
           newRequest: newRequest,
+        );
+      case ReceivedAlreadyFinal(:final reason):
+        await store.close(
+          job,
+          state: ChallengeQueueState.finalized,
+          now: now,
+          reason: reason,
         );
       case ReceivedRefused(:final reason):
         await store.close(
