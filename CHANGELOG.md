@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-10-31 — 194 화면 결함 수정 (I2s)
+
+- `uploadStatus()` staging 분기가 legacy pending·`source_journal` 시각과 v3 waiting을 섞던 것을 고쳤다. v3 활성 문맥의 대기·저장·공개·최근 확인 시각은 v3 저장소 한 곳(`v3_status` outcome JSON)에서 계산하고 legacy와 더하지 않는다. 최근 확인 시각(`acked_at`)은 저장 건수와 같은 원천에 둔다.
+- 규칙을 flavor 분기와 떨어진 순수 함수(`staging_status_view.dart`의 `parseV3ActiveNumbers`)로 만들고, 문맥 4키가 다르면 legacy 표시를 그대로 둔다.
+
 ## 2026-10-31 — A1-1 일반 원문 source/outbox (I2)
 
 - `v3/app_runtime.dart`의 `LIMIT 10` 합성 스캔을 ID cursor·고정 snapshot·영속 pending 작업으로 분리했다. `V3StoredSource`가 페이지당 20건씩 고정 upper까지 스캔하고, `V3SourceQueue`가 발견·cursor를 영속한다. kill/reopen은 DB를 다시 열어 이어간다. wire 예산(20 events·JSON 3MiB·gzip 2MiB·raw 1MiB)은 그대로 두고 `upload.dart`가 20건까지 묶으며 큰 행만 격리한다.

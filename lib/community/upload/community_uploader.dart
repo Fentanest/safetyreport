@@ -1,4 +1,5 @@
 import '../v3/persistence.dart';
+import 'staging_status_view.dart';
 import '../../services/app_storage_scope.dart';
 import '../v3/app_runtime.dart';
 import '../v3/client.dart';
@@ -554,22 +555,20 @@ class CommunityUploader {
       } catch (_) {}
     }
     if (isStagingBuild && ctx != null) {
-      final saved = await store.meta('v3_status:$fingerprint');
-      if (saved != null) {
-        final data = jsonDecode(saved) as Map,
-            previous = jsonDecode(saved)['context'] as Map;
-        if ([
-          'dataset_key',
-          'connection_id',
-          'consent_grant_id',
-          'writer_epoch',
-        ].every((k) => previous[k] == ctx[k])) {
-          final totals = data['counts'] as Map;
-          stored = totals['acked'] as int;
-          published = totals['published'] as int;
-          states['retry_wait'] = totals['waiting'] as int;
-          states['blocked'] = totals['blocked'] as int;
-        }
+      // 194 화면 결함 수정: v3 활성 문맥의 상태는 v3 저장소 한 곳에서 계산하고
+      // legacy와 더하지 않는다. flavor 분기와 떨어진 순수 함수로만 옮긴다.
+      final v3 = parseV3ActiveNumbers(
+        savedJson: await store.meta('v3_status:$fingerprint'),
+        activeCtx: ctx,
+      );
+      if (v3 != null) {
+        states['pending'] = 0;
+        states['in_flight'] = 0;
+        states['retry_wait'] = v3.retryWait;
+        states['blocked'] = v3.blocked;
+        stored = v3.stored;
+        published = v3.published;
+        lastAck = v3.ackedAt;
       }
     }
     return UploadStatus(
@@ -785,11 +784,21 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
         counts['receipt_waiting'] = outcome['waiting']!;
         counts['published'] = outcome['published']!;
         counts['not_public'] = outcome['not_public']!;
+        // 최근 확인 시각은 저장 건수와 같은 v3 outcome JSON에 둔다.
+        // 새로 받은 ACK가 없으면 이전 시각을 유지한다.
+        final v3key = 'v3_status:${ctx['contributor_fingerprint']}';
+        final prior = parseV3ActiveNumbers(
+          savedJson: await store.meta(v3key),
+          activeCtx: ctx,
+        );
         await store.setMeta(
-          'v3_status:${ctx['contributor_fingerprint']}',
+          v3key,
           jsonEncode({
             'context': ctx,
             'counts': outcome,
+            'acked_at': outcome['acked']! > 0
+                ? isoUtc(_now())
+                : prior?.ackedAt,
             'next_retry_at': outcome['waiting']! > 0
                 ? isoUtc(_now().add(const Duration(minutes: 15)))
                 : null,
