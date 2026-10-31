@@ -5,22 +5,27 @@ import 'dart:convert';
 /// flavor 분기와 떨어진 순수 함수다. 호출자가 v3 활성 여부를 판단한다
 /// (지문 문맥 일치 + 저장된 v3 outcome 존재). 이 함수는 주어진 v3 데이터만
 /// 숫자로 옮기고, 비활성이면 null을 돌려줘 기존 legacy 표시를 그대로 둔다.
-/// 최근 확인 시각과 저장 건수는 같은 v3 outcome JSON에서 가져온다.
+/// 최근 확인 시각·저장 건수·다음 재시도는 같은 v3 outcome JSON에서 가져온다.
 class V3ActivePanelNumbers {
   const V3ActivePanelNumbers({
-    required this.pending,
     required this.stored,
     required this.published,
     required this.blocked,
     required this.retryWait,
+    this.nextRetryAt,
     this.ackedAt,
+    this.timeUnknown = false,
   });
-  final int pending;
   final int stored;
   final int published;
   final int blocked;
   final int retryWait;
+  final String? nextRetryAt;
   final String? ackedAt;
+
+  /// 옛 형식(outcome에 acked_at 없음)인데 저장 건수가 있으면 확인 시각을
+  /// 모른다고 표시한다. "기록 없음"과 "저장 N건"을 동시에 내지 않기 위해서다.
+  final bool timeUnknown;
 }
 
 /// 저장된 v3 outcome JSON을 활성 문맥에 대해 해석한다.
@@ -55,12 +60,16 @@ V3ActivePanelNumbers? parseV3ActiveNumbers({
   if (counts is! Map) return null;
   int toInt(Object? v) => (v as num?)?.toInt() ?? 0;
   final ackedAt = saved['acked_at'];
+  final stored = toInt(counts['acked']);
+  final nextRetryAt = saved['next_retry_at'];
   return V3ActivePanelNumbers(
-    pending: toInt(counts['waiting']),
-    stored: toInt(counts['acked']),
+    stored: stored,
     published: toInt(counts['published']),
     blocked: toInt(counts['blocked']),
     retryWait: toInt(counts['waiting']),
+    nextRetryAt:
+        nextRetryAt is String && nextRetryAt.isNotEmpty ? nextRetryAt : null,
     ackedAt: ackedAt is String && ackedAt.isNotEmpty ? ackedAt : null,
+    timeUnknown: stored > 0 && (ackedAt is! String || ackedAt.isEmpty),
   );
 }

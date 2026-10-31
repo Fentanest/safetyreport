@@ -1,0 +1,224 @@
+// uploadStatus의 staging 분기를 DB fixture로 실제 호출한다(P3-2).
+// legacy pending 10 + v3 waiting 10 + legacy 시각·사유·인증을 깔고,
+// v3 JSON(새 형식·옛 형식·문맥 불일치)별로 패널 수치를 확인한다.
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/upload/community_uploader.dart';
+import 'package:safetyreport/models/app_mode.dart';
+
+class _Gate implements CommunityGateCheck {
+  @override
+  Future<bool> requireFresh() async => true;
+  @override
+  String? get blockedState => null;
+  @override
+  void invalidate(String reason) {}
+}
+
+class _Tokens implements CommunityTokenSource {
+  @override
+  Future<CommunityTokenResult> getAccessTokenResult({String? rejected}) async =>
+      const CommunityTokenResult(CommunityTokenStatus.ok, 't');
+}
+
+const _fp = 'fp1';
+Map<String, Object?> _ctx() => {
+      'contributor_fingerprint': _fp,
+      'connection_id': 'c1',
+      'writer_epoch': 7,
+      'dataset_key': 'd1',
+      'consent_grant_id': 'g1',
+      'policy_version': 'p1',
+      'consent_text_sha256': 's1',
+      'source_app': 'safetyreport-mobile',
+      'source_mode': 'standalone',
+    };
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory dir;
+  late CommunityStore store;
+
+  int rev = 0;
+
+  Future<void> journal(String eventId,
+      {String? state,
+      String? capturedAt,
+      String? nextRetry,
+      String? error,
+      String? blockedReason,
+      String? ackStatus,
+      String? ackedAt,
+      String? projection}) async {
+    await store.db.insert('source_journal', {
+      'event_id': eventId,
+      'project_namespace': 'ns',
+      'local_dataset_id': 'local-1',
+      'dataset_key': 'd1',
+      'source_report_id': 'r-$eventId',
+      'source_revision': ++rev,
+      'event_type': 'completed_observation',
+      'captured_at': capturedAt ?? '2026-10-20T00:00:00Z',
+      'capture_trigger': 'manual',
+      'schema_version': 1,
+      'parser_version': 'v1',
+      'payload_json': '{}',
+      'payload_sha256': 'x',
+      'eligible': 1,
+      'contributor_fingerprint': _fp,
+      if (ackStatus case final v) 'ack_status': v,
+      if (ackedAt case final v) 'acked_at': v,
+      if (projection case final v) 'projection_status': v,
+      if (blockedReason case final v) 'blocked_reason': v,
+    });
+    if (state != null) {
+      await store.db.insert('outbox', {
+        'event_id': eventId,
+        'state': state,
+        if (nextRetry case final v) 'next_retry_at': v,
+        if (error case final v) 'last_error_code': v,
+        'enqueued_trigger': 'manual',
+        'enqueued_at': '2026-10-20T00:00:00Z',
+      });
+    }
+  }
+
+  Future<void> seedLegacy() async {
+    for (var i = 0; i < 10; i++) {
+      await journal('pending-$i',
+          state: 'pending', nextRetry: '2026-01-01T00:00:00Z');
+    }
+    await journal('auth-0', state: 'auth_required');
+    await journal('blocked-0',
+        state: 'blocked', error: 'quota', blockedReason: 'quota');
+    for (var i = 0; i < 2; i++) {
+      await journal('acked-$i',
+          ackStatus: 'acked',
+          ackedAt: '2026-10-21T00:00:00Z',
+          projection: 'published');
+    }
+  }
+
+  Future<void> seedV3({Object? ackedAt = '2026-10-22T00:00:00Z'}) async {
+    await store.setMeta(
+      'v3_status:$_fp',
+      jsonEncode({
+        'context': {
+          'dataset_key': 'd1',
+          'connection_id': 'c1',
+          'consent_grant_id': 'g1',
+          'writer_epoch': 7,
+        },
+        'counts': {
+          'sent': 10,
+          'acked': 10,
+          'waiting': 10,
+          'published': 10,
+          'not_public': 0,
+          'blocked': 0,
+        },
+        'acked_at': ackedAt,
+        'next_retry_at': '2026-10-22T00:15:00Z',
+      }),
+    );
+  }
+
+  CommunityUploader uploader() => CommunityUploader(
+        gate: _Gate(),
+        tokens: _Tokens(),
+        appMode: () async => AppMode.standalone,
+        supabaseUrl: 'https://example.supabase.co',
+        publishableKey: 'k',
+        clientVersion: '2.7.0',
+        openStore: () async => store,
+        random: Random(1),
+      );
+
+  setUp(() async {
+    sqfliteFfiInit();
+    rev = 0;
+    SharedPreferences.setMockInitialValues({});
+    dir = await Directory.systemTemp.createTemp('v3-status-db-');
+    store = await CommunityStore.open(
+        path: '${dir.path}/community.db',
+        factory: databaseFactoryFfi);
+    await store.setContext(_ctx());
+    CommunityUploader.stagingBranchForTest = true;
+    addTearDown(() {
+      CommunityUploader.stagingBranchForTest = null;
+    });
+  });
+
+  tearDown(() async {
+    final path = store.path;
+    await store.db.close();
+    await CommunityStore.closeForTest(path);
+    await dir.delete(recursive: true);
+  });
+
+  test('v3 active: waiting 10, stored 10 with time, legacy mix removed',
+      () async {
+    await seedLegacy();
+    await seedV3();
+    final s = await uploader().uploadStatus();
+    // 구 코드면 pending 20(legacy 10 + v3 waiting 10)이 나온다.
+    expect(s.pending, 10);
+    expect(s.stored, 10);
+    expect(s.published, 10);
+    expect(s.lastCentralAckAt, '2026-10-22T00:00:00Z');
+    expect(s.lastCentralAckUnknown, isFalse);
+    // 대기 시각·인증·보류 사유·전송 불가는 legacy에서 오지 않는다.
+    expect(s.oldestUnsentAt, isNull);
+    expect(s.nextRetryAt, '2026-10-22T00:15:00Z');
+    expect(s.authRequired, 0);
+    expect(s.deadLetter, 0);
+    expect(s.blockedReasons, isEmpty);
+    expect(s.quarantined, 0);
+    expect(s.lastProjection, isNull);
+    expect(s.states['blocked'], 0);
+  });
+
+  test('old v3 format: stored 10 with unknown time text flag', () async {
+    await seedLegacy();
+    await seedV3(ackedAt: null);
+    // acked_at 키가 없으면 null로 저장된다.
+    final s = await uploader().uploadStatus();
+    expect(s.stored, 10);
+    expect(s.lastCentralAckAt, isNull);
+    expect(s.lastCentralAckUnknown, isTrue);
+  });
+
+  test('context mismatch keeps the legacy display', () async {
+    await seedLegacy();
+    await store.setMeta(
+      'v3_status:$_fp',
+      jsonEncode({
+        'context': {
+          'dataset_key': 'd1',
+          'connection_id': 'c1',
+          'consent_grant_id': 'g1',
+          'writer_epoch': 8,
+        },
+        'counts': {
+          'acked': 10,
+          'waiting': 10,
+          'published': 10,
+          'blocked': 0,
+        },
+      }),
+    );
+    final s = await uploader().uploadStatus();
+    expect(s.stored, 2);
+    expect(s.lastCentralAckAt, '2026-10-21T00:00:00Z');
+    expect(s.nextRetryAt, '2026-01-01T00:00:00Z');
+    expect(s.authRequired, 1);
+    expect(s.blockedReasons, {'quota': 1});
+  });
+}

@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-10-31 — I2s R2 수정 (P2-1·P2-2·P3)
+
+- P2-1: v3 활성 문맥에서 대기 시각·인증·보류 사유·전송 불가까지 v3 한 곳에서 낸다. `nextRetryAt`은 v3 outcome의 값, `oldestUnsentAt`은 비움(v3 queue에 시각 열 없음), legacy 전용 필드(auth·deadLetter·사유·quarantined·projection)는 0·빈 값으로 둔다. 194 legacy 시각·사유가 섞이던 것을 DB fixture 시험으로 잠근다.
+- P2-2: 옛 `v3_status`(acked_at 없음)인데 저장 건수가 있으면 "기록 없음" 대신 "중앙 저장 확인 시각 미기록(이전 버전 기록)"을 낸다. 새 형식은 같은 JSON의 시각을 그대로 쓴다.
+- P3-2: 문자열 포함 검사를 DB fixture의 실제 `uploadStatus()` 호출 시험으로 교체했다. P3-3: 쓰지 않던 `pending`을 `V3ActivePanelNumbers`에서 지웠다.
+- P3-1(A1-2 권고로 남김): 저장·공개 수치는 마지막 실행 count다. 누적값(v3 상태 저장소 기준)으로 바꾸는 것은 A1-2에서 한다.
+
 ## 2026-10-31 — I2 R2 수정 (P1-1·P2-1·P2-2·P3)
 
 - P1-1: queue 트랜잭션 안의 fence가 `store.db`를 직접 읽던 교착을 고쳤다. `CommunityStore`에 executor 전달(`context`·`activeContext`·`localDatasetId`·`renewLease`)을 추가하고, `app_runtime`의 queue fence(`v3QueueFence`)는 넘겨받은 executor로만 읽는다. 실제 store+트랜잭션으로 교착 재현 시험을 달았다(구 패턴이면 timeout 실패).

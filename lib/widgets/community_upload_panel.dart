@@ -50,6 +50,7 @@ class CommunityPanelData {
     this.oldestUnsentAt,
     this.nextRetryAt,
     this.lastCentralAckAt,
+    this.lastCentralAckUnknown = false,
     this.controlState = 'ready',
     this.controlUntil,
     this.controlReason,
@@ -77,6 +78,9 @@ class CommunityPanelData {
   final String? oldestUnsentAt;
   final String? nextRetryAt;
   final String? lastCentralAckAt;
+
+  /// 저장 건수는 있는데 확인 시각을 모를 때(이전 버전 기록) true.
+  final bool lastCentralAckUnknown;
   final String controlState;
   final String? controlUntil;
   final String? controlReason;
@@ -122,6 +126,7 @@ Future<CommunityPanelData> loadCommunityPanelData({
       oldestUnsentAt: status.oldestUnsentAt,
       nextRetryAt: status.nextRetryAt,
       lastCentralAckAt: status.lastCentralAckAt,
+      lastCentralAckUnknown: status.lastCentralAckUnknown,
       controlState: status.controlState,
       controlUntil: status.controlUntil,
       controlReason: status.controlReason,
@@ -525,6 +530,8 @@ class CommunityUploadPanel extends StatelessWidget {
       if (data.nextRetryAt != null) '다음 재시도: ${kstLabel(data.nextRetryAt)}',
       data.lastCentralAckAt != null
           ? '마지막 중앙 저장 확인: ${kstLabel(data.lastCentralAckAt)}'
+          : data.lastCentralAckUnknown
+          ? '중앙 저장 확인 시각 미기록(이전 버전 기록)'
           : '중앙 저장 확인 기록 없음',
       if (data.stored > 0) '중앙 저장 ${data.stored}건 중 지도 반영 ${data.published}건',
       if (data.quarantined > 0) '중앙 보관·지도 미반영 ${data.quarantined}건(확인 필요)',

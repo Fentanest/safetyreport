@@ -154,6 +154,7 @@ class UploadStatus {
     this.oldestUnsentAt,
     this.nextRetryAt,
     this.lastCentralAckAt,
+    this.lastCentralAckUnknown = false,
     this.controlState = 'ready',
     this.controlUntil,
     this.controlReason,
@@ -181,6 +182,10 @@ class UploadStatus {
   final String? oldestUnsentAt;
   final String? nextRetryAt;
   final String? lastCentralAckAt;
+
+  /// 옛 v3_status(acked_at 없음)로 저장 건수는 있는데 확인 시각을 모를 때 true.
+  /// 패널이 "기록 없음" 대신 모순 없는 문구를 낸다.
+  final bool lastCentralAckUnknown;
 
   /// ready | cooling_down | probing.
   final String controlState;
@@ -252,6 +257,11 @@ Future<int> blockSupersededCorrections({CommunityStore? store}) async {
 }
 
 class CommunityUploader {
+  /// 테스트 전용: staging 분기 강제. null이면 컴파일 flavor를 따른다.
+  /// DB fixture로 uploadStatus의 staging 분기를 실제 호출하기 위해서만 쓴다.
+  @visibleForTesting
+  static bool? stagingBranchForTest;
+
   CommunityUploader({
     required this.gate,
     required this.tokens,
@@ -481,6 +491,7 @@ class CommunityUploader {
     final reasons = <String, int>{};
     String? oldest, nextRetry, lastAck, lastProjection;
     var quarantined = 0, stored = 0, published = 0;
+    var lastAckUnknown = false;
     if (fingerprint != null) {
       for (final row in await store.db.rawQuery(
         'SELECT o.state AS s, COUNT(*) AS n FROM outbox o JOIN source_journal j ON j.event_id=o.event_id'
@@ -554,7 +565,7 @@ class CommunityUploader {
         }
       } catch (_) {}
     }
-    if (isStagingBuild && ctx != null) {
+    if ((stagingBranchForTest ?? isStagingBuild) && ctx != null) {
       // 194 화면 결함 수정: v3 활성 문맥의 상태는 v3 저장소 한 곳에서 계산하고
       // legacy와 더하지 않는다. flavor 분기와 떨어진 순수 함수로만 옮긴다.
       final v3 = parseV3ActiveNumbers(
@@ -569,6 +580,19 @@ class CommunityUploader {
         stored = v3.stored;
         published = v3.published;
         lastAck = v3.ackedAt;
+        lastAckUnknown = v3.timeUnknown;
+        lastAckUnknown = v3.timeUnknown;
+        // 대기 관련 시각도 v3 한 곳에서 온다. legacy outbox 행은 v3 runtime이
+        // 다시 보내지 않는 유령이므로 MIN(captured_at)·MIN(next_retry_at)을
+        // 쓰지 않는다. v3 queue에는 확인 시각 열이 없어 oldest는 비운다.
+        oldest = null;
+        nextRetry = v3.nextRetryAt;
+        // legacy 전용 필드는 v3 활성 문맥에서 0·빈 값으로 둔다.
+        states['auth_required'] = 0;
+        states['dead_letter'] = 0;
+        reasons.clear();
+        quarantined = 0;
+        lastProjection = null;
       }
     }
     return UploadStatus(
@@ -591,6 +615,7 @@ class CommunityUploader {
       oldestUnsentAt: oldest,
       nextRetryAt: nextRetry,
       lastCentralAckAt: lastAck,
+      lastCentralAckUnknown: lastAckUnknown,
       controlState: controlState,
       controlUntil: controlUntil,
       controlReason: controlReason,
