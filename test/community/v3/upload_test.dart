@@ -412,6 +412,43 @@ void main() {
     expect(quiet['repolled_published'], isNull);
     expect(quiet['repolled_waiting'], isNull);
   });
+  test('old receipt rows without due keys are polled once after migration',
+      () async {
+    final state = Memory(), api = Api();
+    var tick = DateTime.utc(2026, 10, 28);
+    V3Upload create() => V3Upload(
+          api: api,
+          state: state,
+          session: () async => issued(),
+          sequence: (_) async => 1,
+          sign: (_) async =>
+              Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
+          current: () async => true,
+          now: () => tick,
+        );
+    Future<Map<String, int>> run(List<Map<String, Object?>> inputs) =>
+        create().run(
+          inputs: inputs,
+          version: '2.7.0',
+          trigger: 'manual',
+          datasetKey: 'a' * 64,
+        );
+    await run([input()]);
+    final id = ((api.sent.single['events'] as List).single
+        as Map)['event_id'] as String;
+    // 옛 형식 행을 흉내: due 키와 이관 표시를 지우고 시각을 과거로 둔다.
+    await state.remove('receipt_due:$id');
+    await state.remove('receipt_due_backfilled');
+    final row = (await state.read('receipt:$id'))!;
+    await state.write('receipt:$id', {
+      ...row,
+      '_next_poll_ms': tick.millisecondsSinceEpoch,
+    });
+    tick = tick.add(const Duration(hours: 1));
+    final repolled = await run([]);
+    expect(repolled['repolled_waiting'], 1);
+    expect(await state.read('receipt_due:$id'), isNotNull);
+  });
   test('a run stays within the uid 60/min budget with batched receipts',
       () async {
     final state = Memory(), api = Api();

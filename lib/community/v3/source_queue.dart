@@ -208,9 +208,13 @@ class V3SourceQueue {
       }
       var inserted = 0;
       for (final item in page.items) {
+        // "Already there" compares against the latest pending/delivered row.
+        // Superseded rows are excluded: they record that an older observation
+        // was replaced, and must not block rediscovery of live content (P2-B).
         final head = await tx.query(
           'v3_source_queue',
-          where: 'scope=? AND source_id=?',
+          where:
+              'scope=? AND source_id=? AND delivery IN (\'pending\',\'delivered\')',
           whereArgs: [scope, item.sourceId],
           orderBy: 'position DESC',
           limit: 1,
@@ -259,12 +263,19 @@ class V3SourceQueue {
   Future<List<Map<String, Object?>>> pending({
     int limit = 20,
     int offset = 0,
+    int? actionableNowMs,
   }) {
     if (limit < 1 || limit > 20) throw ArgumentError.value(limit, 'limit');
     if (offset < 0) throw ArgumentError.value(offset, 'offset');
+    // P3-2: backoff rows (and exhausted rows) must not occupy the bounded
+    // drain scan meant for actionable rows.
+    final extra = actionableNowMs == null
+        ? ''
+        : ' AND source_state<>\'unavailable_exhausted\''
+            ' AND (next_retry_ms IS NULL OR next_retry_ms<=$actionableNowMs)';
     return db.query(
       'v3_source_queue',
-      where: "scope=? AND delivery='pending'",
+      where: "scope=? AND delivery='pending'$extra",
       whereArgs: [scope],
       orderBy: 'position',
       limit: limit,
@@ -281,10 +292,12 @@ class V3SourceQueue {
   }
 
   /// Pending rows that can be worked now: backoff-waiting rows
-  /// (`next_retry_ms` in the future) are excluded from pass and cap decisions.
+  /// (`next_retry_ms` in the future) and exhausted rows are excluded from
+  /// pass and cap decisions.
   Future<int> pendingActionableCount(int nowMs) async {
     final rows = await db.rawQuery(
       "SELECT COUNT(*) n FROM v3_source_queue WHERE scope=? AND delivery='pending'"
+      " AND source_state<>'unavailable_exhausted'"
       ' AND (next_retry_ms IS NULL OR next_retry_ms<=?)',
       [scope, nowMs],
     );
@@ -298,6 +311,32 @@ class V3SourceQueue {
       db.update(
         'v3_source_queue',
         {'retry_count': retryCount, 'next_retry_ms': nextRetryMs},
+        where: 'scope=? AND item_id=?',
+        whereArgs: [scope, itemId],
+      );
+
+  /// Close a row that kept failing transiently: it stays pending (so future
+  /// content changes still rediscover it) but is excluded from pass, cap and
+  /// drain decisions. The caller writes a diagnostic row to the v3 lane.
+  Future<void> markExhausted(String itemId,
+          {required int retryCount, required int nextRetryMs}) =>
+      db.update(
+        'v3_source_queue',
+        {
+          'source_state': 'unavailable_exhausted',
+          'retry_count': retryCount,
+          'next_retry_ms': nextRetryMs,
+        },
+        where: 'scope=? AND item_id=?',
+        whereArgs: [scope, itemId],
+      );
+
+  /// Refresh a queued row's identity after the send-time reload recovered it
+  /// (capture-time `unavailable` → drain-time ready). Without this the next
+  /// pass would requeue the same content once more.
+  Future<void> setIdentity(String itemId, String identity) => db.update(
+        'v3_source_queue',
+        {'identity': identity, 'source_state': 'ready'},
         where: 'scope=? AND item_id=?',
         whereArgs: [scope, itemId],
       );
@@ -359,13 +398,31 @@ class V3SourceQueue {
 
 /// Drain result for the reload-at-send protocol (queue rows carry no payload).
 class V3OutboxDrain {
-  const V3OutboxDrain({required this.inputs, required this.deliveredIds});
+  const V3OutboxDrain(
+      {required this.inputs,
+      required this.deliveredIds,
+      this.exhausted = const []});
   final List<Map<String, Object?>> inputs;
 
   /// Verified ready rows plus observations whose non-delivery is final.
   /// The caller marks them delivered only after a successful upload.
   final List<String> deliveredIds;
+
+  /// Rows closed as `unavailable_exhausted` during this drain. The caller
+  /// writes a diagnostic row per source to the v3 lane.
+  final List<ExhaustedRow> exhausted;
 }
+
+class ExhaustedRow {
+  const ExhaustedRow(
+      {required this.itemId, required this.sourceId, required this.retries});
+  final String itemId;
+  final String sourceId;
+  final int retries;
+}
+
+/// Retries before a transient row is closed as `unavailable_exhausted`.
+const v3MaxDeferRetries = 10;
 
 /// Backoff for transient send-time failures: 15m, 30m, 1h, 2h, then 2h.
 Duration v3DeferDelay(int retryCount) {

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-10-31 — I2 수정 3 (P2-B·P3)
+
+- P2-B: superseded는 "같은 source에 더 새 identity가 확인된 경우"에만 쓴다. capture 중복 판단에서 superseded 행을 빼서 ABA·복원이 다시 들어오게 했다. 전송 시점 재조회 실패는 defer(재시도)로 돌리고, 내용 변경은 즉시 supersede한 뒤 다음 pass에서 다시 찾는다(다음 pass가 아니면 리뷰 probe 3 시나리오가 전송됨을 시험으로 단언).
+- P3-1: 재시도 10회 뒤 `unavailable_exhausted`로 종결하고 v3 lane에 진단 행(`unavailable_exhausted:<id>`)을 남긴다(1일 뒤 재시도). pass·cap·drain 계산에서 뺀다. 회복된 행은 identity를 ready로 고쳐 다음 pass 재진입을 없앴다.
+- P3-2: drain 조회가 backoff·exhausted 행을 빼고 최대 100 actionable행만 훑는다. P3-3: 실행 시작 때 due 키 없는 구 receipt 행을 한 번만 이관한다. P3-4는 A1-2 메모로 남긴다(다음 실행 시각에 queue actionable 반영).
+
 ## 2026-10-31 — I2 수정 2 (P1-A·P2-A·P3)
 
 - P1-A: 전송 불가 행이 큐를 영구 정지시키던 것을 고쳤다. drain 때 재조회·대조에서 걸러진 행은 즉시 `superseded`로 종결하고, 일시 실패는 재시도 시각을 둬 pass·capture 계산에서 뺀다. 새 identity를 넣을 때 같은 source의 옛 pending 행도 superseded로 바꾼다. "전송 불가 1행 + 정상 다수" runtime 순서 시험으로 새 신고가 결국 전송됨을 단언한다.

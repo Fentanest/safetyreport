@@ -97,6 +97,7 @@ class V3Upload {
     Map<String, Object?>? binding,
   }) async {
     await fence();
+    await _backfillDueKeys();
     final result = {
       'sent': 0,
       'acked': 0,
@@ -211,6 +212,26 @@ class V3Upload {
     // so an unchanged source does not stall them while the queue stays quiet.
     await _pollDueReceipts(result, datasetKey);
     return result;
+  }
+
+  /// One-time migration (P3-3): receipt rows written before the due index
+  /// existed get a `receipt_due` key once, so the first pass polls them and
+  /// later passes use the index. `v3NextDue` readings of their old
+  /// `_next_poll_ms` stop after the first pass covers them.
+  Future<void> _backfillDueKeys() async {
+    if (await state.read('receipt_due_backfilled') != null) return;
+    final have =
+        (await state.entries('receipt_due:')).keys.toSet();
+    final nowMs = now().millisecondsSinceEpoch;
+    for (final entry in (await state.entries('receipt:')).entries) {
+      final id = entry.key.substring('receipt:'.length);
+      if (entry.value['state'] == 'published') continue;
+      if (have.contains('receipt_due:$id')) continue;
+      final due = entry.value['_next_poll_ms'] as int?;
+      await state.write('receipt_due:$id',
+          {'ms': due == null || due < nowMs ? nowMs : due});
+    }
+    await state.write('receipt_due_backfilled', {'v': 1});
   }
 
   /// One receipts query batch (≤20 ids). Returns per-id buckets.

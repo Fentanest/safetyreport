@@ -58,13 +58,13 @@ Future<bool> Function(DatabaseExecutor) v3QueueFence({
     };
 
 /// Capture (when there is room) and drain the durable outbox: reload each
-/// ready snapshot at send time and compare the identity, so a changed row
-/// waits for the next pass instead of uploading stale bytes. 확정 비대성은
-/// 바로 전달 표시한다. 일시 기술실패(`unavailable`)는 그 자리에서 다시
-/// 읽어보고, 계속 실패하면 재시도 시각을 둬 pass·capture 계산에서 뺀다.
+/// ready snapshot at send time and compare the identity. A stale ready row
+/// (changed content) is superseded at once — superseded rows are ignored by
+/// capture dedup, so ABA and reverts re-enter on the next pass (P2-B).
+/// A send-time reload failure is deferred with backoff, never superseded;
+/// after [v3MaxDeferRetries] the row is closed as `unavailable_exhausted`.
 /// Upload failures never grow the queue: capture is skipped while `limit`
-/// actionable rows wait. A row that can never be sent is superseded right
-/// away so the queue never stalls (P1-A): the next pass rediscovers it.
+/// actionable rows wait.
 Future<V3OutboxDrain> collectV3OutboxInputs({
   required V3StoredSource source,
   required V3SourceQueue queue,
@@ -79,70 +79,86 @@ Future<V3OutboxDrain> collectV3OutboxInputs({
     }
     final inputs = <Map<String, Object?>>[];
     final deliveredIds = <String>[];
-    final staleIds = <String>[];
+    final exhausted = <ExhaustedRow>[];
+    Future<void> deferOrExhaust(Map<String, Object?> row, String itemId,
+        {required String sourceId}) async {
+      final retry = (row['retry_count'] as int? ?? 0) + 1;
+      if (retry >= v3MaxDeferRetries) {
+        await queue.markExhausted(itemId,
+            retryCount: retry,
+            nextRetryMs: nowMs + const Duration(days: 1).inMilliseconds);
+        exhausted.add(ExhaustedRow(
+            itemId: itemId, sourceId: sourceId, retries: retry));
+      } else {
+        await queue.defer(itemId,
+            retryCount: retry,
+            nextRetryMs: nowMs + v3DeferDelay(retry).inMilliseconds);
+      }
+    }
+
     var offset = 0;
-    // Bounded scan: deferred rows must not starve ready rows.
+    // Bounded scan over actionable rows only; deferred/exhausted rows no
+    // longer occupy the scan window (P3-2).
     for (var pages = 0; pages < 5 && inputs.length < limit; pages++) {
-      final rows = await queue.pending(limit: limit, offset: offset);
+      final rows = await queue.pending(
+          limit: limit, offset: offset, actionableNowMs: nowMs);
       if (rows.isEmpty) break;
       offset += rows.length;
       for (final row in rows) {
         if (inputs.length >= limit) break;
         final itemId = row['item_id'] as String;
-        final retryAt = row['next_retry_ms'] as int?;
-        if (retryAt != null && retryAt > nowMs) continue;
+        final id = row['source_id'] as String;
         final state = row['source_state'] as String?;
-        if (state != 'ready') {
+        if (state != 'ready' && state != 'unavailable') {
           if (v3FinalSourceStates.contains(state)) {
             deliveredIds.add(itemId);
-            continue;
-          }
-          // Transient: reload right here; keep sending when it recovers.
-          final id = row['source_id'] as String;
-          final loaded = await source.load(id);
-          final snapshot = loaded.snapshot;
-          if (loaded.state == RawSnapshotState.ready && snapshot != null) {
-            inputs.add(v3ReadyInput(id, snapshot, clock()));
-            deliveredIds.add(itemId);
-          } else {
-            final retry = (row['retry_count'] as int? ?? 0) + 1;
-            await queue.defer(itemId,
-                retryCount: retry,
-                nextRetryMs:
-                    nowMs + v3DeferDelay(retry).inMilliseconds);
           }
           continue;
         }
-        final id = row['source_id'] as String;
         final loaded = await source.load(id);
         final snapshot = loaded.snapshot;
-        if (loaded.state != RawSnapshotState.ready ||
-            snapshot == null ||
-            v3SourceIdentity(
-              sourceId: id,
-              state: 'ready',
-              rawSha256: (snapshot['raw'] as Map)['sha256'],
-              supplementSha256: v3Hash(snapshot['supplement']),
-            ) !=
-                row['identity']) {
-          // Stale observation (changed, moved or deleted): supersede now so
-          // the next pass rediscovers the current state instead of stalling.
-          staleIds.add(itemId);
+        if (loaded.state != RawSnapshotState.ready || snapshot == null) {
+          // Send-time transient failure (or still missing): back off and
+          // retry, never supersede — the content may come back (P2-B).
+          await deferOrExhaust(row, itemId, sourceId: id);
+          continue;
+        }
+        final identity = v3SourceIdentity(
+          sourceId: id,
+          state: 'ready',
+          rawSha256: (snapshot['raw'] as Map)['sha256'],
+          supplementSha256: v3Hash(snapshot['supplement']),
+        );
+        if (state == 'unavailable') {
+          // Recovered since capture: refresh the queued identity so the
+          // next pass does not requeue the same content (P3-1).
+          await queue.setIdentity(itemId, identity);
+        } else if (identity != row['identity']) {
+          // The queued observation is stale, but no newer identity row
+          // exists yet — supersede now; capture ignores superseded rows
+          // when deduping, so the next pass rediscovers live content.
+          await queue.markSuperseded([itemId]);
           continue;
         }
         inputs.add(v3ReadyInput(id, snapshot, clock()));
         deliveredIds.add(itemId);
       }
     }
-    if (staleIds.isNotEmpty) await queue.markSuperseded(staleIds);
-    return V3OutboxDrain(inputs: inputs, deliveredIds: deliveredIds);
+    return V3OutboxDrain(
+        inputs: inputs, deliveredIds: deliveredIds, exhausted: exhausted);
   }
 
   final nowMs = clock().millisecondsSinceEpoch;
   var drain = await once();
-  if (drain.inputs.isEmpty &&
-      drain.deliveredIds.isEmpty &&
-      await queue.pendingActionableCount(nowMs) == 0) {
+  // A reverted or recovered source may need two extra passes (supersede the
+  // stale row, rediscover, send). Bound the chain so one run stays small.
+  for (var i = 0;
+      i < 2 &&
+          drain.inputs.isEmpty &&
+          drain.deliveredIds.isEmpty &&
+          drain.exhausted.isEmpty;
+      i++) {
+    if (await queue.pendingActionableCount(nowMs) != 0) break;
     await queue.beginNextPass();
     drain = await once();
   }
@@ -355,6 +371,15 @@ class V3AppRuntime {
       },
     );
     await queue.acknowledge(drain.deliveredIds);
+    // Diagnostic signal (§16) for rows that kept failing transiently:
+    // observable in the v3 lane, retried daily, never stalling the queue.
+    for (final row in drain.exhausted) {
+      await state.write('unavailable_exhausted:${row.sourceId}', {
+        'source_id': row.sourceId,
+        'retries': row.retries,
+        'at_ms': DateTime.now().millisecondsSinceEpoch,
+      });
+    }
     return result;
   }
 }

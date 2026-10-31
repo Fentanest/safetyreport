@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/community/capture/raw_capture_source.dart';
+import 'package:safetyreport/community/v3/app_runtime.dart';
 import 'package:safetyreport/community/v3/source_queue.dart';
 import 'upload_test.dart' as fixture;
 
@@ -349,5 +350,169 @@ void main() {
       throwsA(isA<DatabaseException>()),
     );
     expect(await queueDb.query('v3_source_cursor'), isEmpty);
+  });
+  test('superseded rows do not block rediscovery of live content', () async {
+    await rows(1);
+    expect(await queue.captureNext(source()), 1);
+    final id =
+        (await queue.pending()).single['item_id'] as String;
+    expect(await queue.markSuperseded([id]), 1);
+    await queue.beginNextPass();
+    // 같은 내용이어도 superseded는 중복 판단에서 빠지므로 다시 들어간다.
+    // 살아 있는 head가 없으므로 supersedes_id는 비어 있다.
+    expect(await queue.captureNext(source()), 1);
+    final again = await queue.pending();
+    expect(again, hasLength(1));
+    expect(again.single['supersedes_id'], isNull);
+  });
+  test('P2-B(1) transient reload failure is deferred, then sent next pass',
+      () async {
+    await rows(1);
+    var tick = DateTime.utc(2026, 10, 28);
+    var calls = 0;
+    V3StoredSource flaky() => V3StoredSource(
+          db: personal,
+          current: () async => true,
+          load: (id) async {
+            calls++;
+            if (calls == 2) {
+              return const RawSnapshotLoad(RawSnapshotState.unavailable);
+            }
+            return RawSnapshotLoad(
+                RawSnapshotState.ready, fixture.input(id));
+          },
+        );
+    Future<V3OutboxDrain> collect() => collectV3OutboxInputs(
+          source: flaky(),
+          queue: queue,
+          now: () => tick,
+        );
+    // capture는 ready, drain 재조회는 일시 실패 → supersede가 아니라 defer.
+    var drain = await collect();
+    expect(drain.inputs, isEmpty);
+    var row = (await queueDb.query('v3_source_queue')).single;
+    expect(row['delivery'], 'pending');
+    expect(row['retry_count'], 1);
+    // backoff(retry 1 → 30m)가 지나면 다음 pass에서 전송된다.
+    // superseded가 아니다.
+    tick = tick.add(const Duration(minutes: 31));
+    drain = await collect();
+    expect(drain.inputs.map((i) => i['source_report_id']), ['0001']);
+    expect(await queue.acknowledge(drain.deliveredIds), 1);
+    row = (await queueDb.query('v3_source_queue')).single;
+    expect(row['delivery'], 'delivered');
+  });
+  test('P2-B(2) ABA reverts to the final content and sends it', () async {
+    await rows(1);
+    // capture A → drain B(stale) → capture B → drain A(stale) → capture A →
+    // drain A(전송). collect 한 번에 pass가 이어진다.
+    final sizes = [20, 21, 21, 20, 20, 20];
+    var calls = 0;
+    V3StoredSource shifting() => V3StoredSource(
+          db: personal,
+          current: () async => true,
+          load: (id) async => RawSnapshotLoad(RawSnapshotState.ready,
+              fixture.input(id, sizes[calls++ % sizes.length])),
+        );
+    final drain = await collectV3OutboxInputs(
+      source: shifting(),
+      queue: queue,
+    );
+    expect(drain.inputs.map((i) => i['source_report_id']), ['0001']);
+    expect(await queue.acknowledge(drain.deliveredIds), 1);
+    // 최종 A가 전송됐고, 중간 상태는 superseded로만 남는다.
+    final states = await queueDb.query('v3_source_queue',
+        columns: ['source_state', 'delivery'], orderBy: 'position');
+    expect(states.last['delivery'], 'delivered');
+    expect(
+        states.where((r) => r['delivery'] == 'pending'), isEmpty);
+  });
+  test('P2-B(3) a real replacement keeps the old row delivered', () async {
+    await rows(1);
+    var drain = await collectV3OutboxInputs(
+        source: source(), queue: queue);
+    expect(drain.inputs, hasLength(1));
+    expect(await queue.acknowledge(drain.deliveredIds), 1);
+    // 내용이 바뀌면 새 identity 행이 들고, 옛 delivered 행은 그대로 둔다.
+    await queue.beginNextPass();
+    expect(
+        await queue.captureNext(source(
+            load: (id) async => RawSnapshotLoad(RawSnapshotState.ready,
+                fixture.input(id, 21)))),
+        1);
+    final rowsNow = await queueDb.query('v3_source_queue',
+        orderBy: 'position');
+    expect(rowsNow, hasLength(2));
+    expect(rowsNow[0]['delivery'], 'delivered');
+    expect(rowsNow[1]['supersedes_id'], rowsNow[0]['item_id']);
+    drain = await collectV3OutboxInputs(source: source(
+        load: (id) async => RawSnapshotLoad(RawSnapshotState.ready,
+            fixture.input(id, 21))), queue: queue);
+    expect(drain.inputs.map((i) => i['source_report_id']), ['0001']);
+  });
+  test('exhausted rows stop retrying and leave a terminal state', () async {
+    await rows(1);
+    var tick = DateTime.utc(2026, 10, 28);
+    V3StoredSource down() => V3StoredSource(
+          db: personal,
+          current: () async => true,
+          load: (id) async =>
+              const RawSnapshotLoad(RawSnapshotState.unavailable),
+        );
+    Future<V3OutboxDrain> collect() => collectV3OutboxInputs(
+          source: down(),
+          queue: queue,
+          now: () => tick,
+        );
+    V3OutboxDrain? found;
+    for (var i = 0; i < 12 && found == null; i++) {
+      tick = tick.add(const Duration(hours: 3));
+      final d = await collect();
+      if (d.exhausted.isNotEmpty) found = d;
+    }
+    expect(found, isNotNull);
+    expect(found!.exhausted.single.retries, v3MaxDeferRetries);
+    final row = (await queueDb.query('v3_source_queue')).single;
+    expect(row['source_state'], 'unavailable_exhausted');
+    // pass·cap 계산에서 빠진다.
+    expect(await queue.pendingActionableCount(
+        tick.millisecondsSinceEpoch), 0);
+  });
+  test('recovered rows refresh their identity and do not requeue', () async {
+    await rows(1);
+    var ready = false;
+    V3StoredSource flap() => V3StoredSource(
+          db: personal,
+          current: () async => true,
+          load: (id) async => ready
+              ? RawSnapshotLoad(
+                  RawSnapshotState.ready, fixture.input(id))
+              : const RawSnapshotLoad(RawSnapshotState.unavailable),
+        );
+    expect(await queue.captureNext(flap()), 1);
+    ready = true;
+    final drain = await collectV3OutboxInputs(
+        source: flap(), queue: queue);
+    expect(drain.inputs, hasLength(1));
+    expect(await queue.acknowledge(drain.deliveredIds), 1);
+    await queue.beginNextPass();
+    // identity가 ready로 고쳐졌으므로 같은 내용은 다시 들어가지 않는다.
+    expect(await queue.captureNext(flap()), 0);
+  });
+  test('pending() can exclude backoff rows from the scan window', () async {
+    await rows(2);
+    expect(await queue.captureNext(source()), 2);
+    final ids = (await queue.pending())
+        .map((r) => r['item_id'] as String)
+        .toList();
+    await queue.defer(ids.first,
+        retryCount: 1,
+        nextRetryMs:
+            DateTime.now().millisecondsSinceEpoch + 3600000);
+    expect(await queue.pending(), hasLength(2));
+    expect(
+        await queue.pending(
+            actionableNowMs: DateTime.now().millisecondsSinceEpoch),
+        hasLength(1));
   });
 }
