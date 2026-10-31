@@ -29,6 +29,8 @@ Google decode 결과는 token hash에 귀속한다. 같은 요청/digest 재시�
 
 공용 벡터는 코덱·schema-valid envelope/manifest/challenge 서명·page/manifest/target 해시·실제 P-256 JWK 지문·nonce hash를 포함한다. TS/Dart 실실행:
 
+manifest/reconcile commit에서 DB가 검증하는 canonical bytes는 Edge TS가 생성한 문자열 그대로다. DB는 현재 JSON 값과의 동일성을 검사하고 전달된 UTF-8 bytes의 SHA-256만 계산한다. jsonb를 다시 직렬화한 결과를 wire digest로 사용하지 않는다. DB 내부 증거 변경 감지용 fingerprint는 공개 target_sha256과 별도다.
+
 ```
 npm test -- tests/v3
 dart run scripts/v3/check_vectors.dart

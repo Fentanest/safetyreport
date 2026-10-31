@@ -90,3 +90,20 @@ v2 원문 수신의 기존 권한 경계에서 올라올 수 있는 코드도 �
 |---|---:|---|---|
 | policy_mismatch | 409 | 정책 확인·새 증명 뒤 | 새 동의 내용을 확인하고 앱 증명을 다시 준비해 주세요. |
 | client_upgrade_required | 426 | 앱 업데이트 뒤 | 앱을 최신 버전으로 업데이트한 뒤 신고내용 공유에 다시 동의해 주세요. |
+| campaign_not_participant | 409 | 캠페인 상태 재조회 뒤 | 현재 캠페인의 대상 정보를 확인해 주세요. |
+
+## 챌린지 생명주기 오류 (R1 P2-2)
+
+`private.community_v3_challenge_error`가 돌려주는 코드다. handler는 그대로 status·재시도로 바꾼다. 종결 코드는 재시도하지 않고(`retryable:false`), `retry_too_early`만 429로 잠시 뒤 다시 시도한다.
+
+| code | HTTP | 재시도 | 한국어 message |
+|---|---:|---|---|
+| challenge_finalized | 409 | 상태 재조회 뒤 | 챌린지가 이미 종료되었습니다. 최신 상태를 확인해 주세요. |
+| challenge_not_open | 409 | 상태 재조회 뒤 | 챌린지가 열려 있지 않습니다. 최신 상태를 확인해 주세요. |
+| challenge_not_received | 409 | 수신 확인 뒤 | 챌린지 수신을 먼저 확인한 뒤 응답해 주세요. |
+| challenge_scope_mismatch | 409 | 새 요청 | 챌린지 요청 범위를 다시 확인해 주세요. |
+| challenge_unknown | 404 | 상태 재조회 뒤 | 챌린지를 찾을 수 없습니다. 최신 상태를 확인해 주세요. |
+| context_receipt_expired | 422 | 새 요청 | 요청 확인 시간이 만료되었습니다. 새로 요청해 주세요. |
+| context_receipt_invalid | 422 | 새 요청 | 요청 확인 정보를 확인하지 못했습니다. 새로 요청해 주세요. |
+| response_not_accepted | 409 | 수락 뒤 | 응답하기 전에 챌린지 수락을 먼저 완료해 주세요. |
+| retry_too_early | 429 | 예 | 너무 빨리 다시 시도했습니다. 잠시 후 다시 시도합니다. |

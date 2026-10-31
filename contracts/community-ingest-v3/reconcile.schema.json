@@ -143,6 +143,56 @@
           "type": "null"
         }
       ]
+    },
+    "device": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "target_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "covered_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "approved_exclusion_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "unresolved_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "certificate": {
+          "anyOf": [
+            {
+              "$ref": "completion.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "enum": [
+            "pending",
+            "complete"
+          ]
+        }
+      },
+      "required": [
+        "target_count",
+        "covered_count",
+        "approved_exclusion_count",
+        "unresolved_count",
+        "certificate",
+        "state"
+      ]
     }
   },
   "required": [

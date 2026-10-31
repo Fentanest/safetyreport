@@ -1,8 +1,8 @@
-9306e2cbd1a60650ae7228881c1b0d868af0eae18b0f3c2e41c6db23eb126bd6  ./README.md
+65f3e910cd124267723b791dcf9bb3a62e0da18ebd348afee8d3f97689227f18  ./README.md
 1cd7618e789ee1ffe1f41b49007cf33609ec9e5464352f20c25ade8f58f4c98e  ./ack.schema.json
 4116635f2347702e69c9be87d957a1e034dd07db32633c596ca78e583fe3458e  ./attestation-nonce-request.schema.json
 92341bc07986bf14b4ca355f8966c8d1f173d623c3d9ca3f04de27496f6113bc  ./attestation-nonce.schema.json
-afc8faa02981d7d1c648706a273256f15f421772c52289f22dcf9a152e579dc3  ./canonical.md
+b1ed16cda384a5f6ccd30d62c3a51da563146eb3564931e57fed27d81f5ff25d  ./canonical.md
 e893d7b4b8544f648e3d5e1e6643554bebafca384236f76ceb318f29cd757200  ./challenge-ack.schema.json
 c3effcc87da0d1cfb867d88121022d101e721ce756c2fb57d34a2edb9f213952  ./challenge-comparator.md
 6424ae8bc6697e45e363a9655e48611f21ecc4915da6498cfca53de86cc1949c  ./challenge-received.schema.json
@@ -14,8 +14,8 @@ c4034b1b3ba67c19a4022675a9d611cd498e1672536c2bda45a7a2cff0fc59cc  ./consent-proo
 fa44fab1dee1e0b17348d9ab760a7f8406e66c78489c5733aeb635ba21935d91  ./content-key.schema.json
 7cff5e1c6f003077090726874860558199e159cc3968ec88a3a3314b2814a23c  ./envelope.schema.json
 771cc5a1f687214b25f70a5d1d92e0132ac95258891e9f606b5900ef0dd0f7b8  ./error.schema.json
-d7a3a010bec361d63008d59615d9b6a4af36cb83f8008e7e50666a898d71e72b  ./errors.json
-98dce684324e056e171fdf71a5fc734f7403b63aaa056aeb6f5f3885372b937b  ./errors.md
+b0fb4e385a773dd0151792fe13d51f465488093a98af8a1f9e328c1a47c96d22  ./errors.json
+c35a679fbf3b193e61e5b499b400b1271598ecc20bb4bce9786659f05b7ce82d  ./errors.md
 0b9dfbd02fc3acd4ae0fb3cc3476e2078433dd60cde08f01309fe046871e8a17  ./event.schema.json
 fadfa2e26d5528234bf83d4475ef2dd4f52d1c418b04afd2136e974671f7f542  ./manifest-ack.schema.json
 d452a016f25a2cfa81ab8bf0e331e3831d1f60575ba27907e895bbddeb250c68  ./manifest-commit.schema.json
@@ -23,8 +23,8 @@ c13a516bc7bda77ee02714bfb6273e373188808b599e6c5280444c66a52eb8cf  ./manifest.sch
 e5b4ac22d2a1dde2d8d83ce7fab1b5569dcccfa02efb5778c6ef9fb21ad86e50  ./observation.schema.json
 caa4a36bbec47d0e800f7565e6dc57992fe839d2f1bf2f6150c89b80af7db866  ./receipt-query-response.schema.json
 a2268d2434bb327c1f942b1944fc53f1a8c1f44d0ea89b2d3d5d3c946c871777  ./receipt-query.schema.json
-2dba8d456845c9861ab293548fc89a08245876463880516ff079c4ab8f328390  ./reconcile-request.schema.json
-ef7ffb6cdf0fc8d1363693a6916f202d24ab05663b0f9f27cf0e6f3f2972eb12  ./reconcile.schema.json
+20e79138fda0e7b3817ee96ddee79fe5fbd4c3abc308c089fbb59277a4fb7abf  ./reconcile-request.schema.json
+2dc4e30da118a09ac53f2caaa2904fb8839b52d57c033307df0f780d4261aa27  ./reconcile.schema.json
 3e58217da67de33f939bad691f0c31c34064dea4015ade4ef55a3bf88c21f9f7  ./retention.md
 b18b7cf2fa9e7a55b74da8e601d15d6639cbcebd67cfea2a56cc727802554ff5  ./runtime/attestation.ts
 ba3eacc72051c25ffdf1842fe40b3ccca577c28e6ae1b03ab8085d2bce289605  ./runtime/canonical.dart
@@ -39,5 +39,6 @@ fcf167e3f1da95d44e687bdff898a030b05d7ed380fb1c66ec83d149ab9cf9f8  ./upload-allow
 68131be6003c913f4569a11456f026b4d3540d703aa12e434967da8328c4e9db  ./vectors/canonical.json
 4db087ba871572e940d458a3906584140d91f8d08a1e874630fee8bf37747a52  ./vectors/composed.json
 b4f6dfc4c2db438a2dcf1545dab284565f685cf0b07eb50e0db7b24bf94980a4  ./vectors/public-reasons.json
+1aeb1b8b4acafde458e288558be38a649847d84de4ae9d150a343d0aa964be32  ./vectors/reconcile.json
 624a9b8632bd2d86c6214e65e82cadc6029ccc06e54407760d6e384ccd27e57f  ./vectors/retention.json
 bb7014f311f0c50639c7c691f4d977bebae34e662dc68a336acf558c6c0421dd  ./vectors/upload-allowed.json
