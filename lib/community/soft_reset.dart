@@ -96,6 +96,15 @@ class CommunityReset {
     _timer = null;
   }
 
+  /// Test-only: drop the static in-flight flag and timer so one file's
+  /// background attempt cannot leak into the next test. Production code
+  /// never calls this; tests call it in tearDown.
+  static void resetForTest() {
+    _timer?.cancel();
+    _timer = null;
+    _attempting = false;
+  }
+
   /// Backoff (PC `community_reset.attempt` too): 60s doubling, at most 30 minutes.
   static int backoffSeconds(int attempts) =>
       (60 * (1 << (attempts - 1).clamp(0, 5))).clamp(60, 1800);

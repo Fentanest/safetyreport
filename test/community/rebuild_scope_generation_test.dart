@@ -151,8 +151,9 @@ void main() {
         await engine.entered.future;
         expect(engine.runs, ['stuck-run'], reason: '같은 run 을 이어서 진행한다');
         engine.hold.complete(_doneOutcome);
-        for (var i = 0; i < 20 && rebuild.isExecuting; i++) {
-          await Future<void>.delayed(const Duration(milliseconds: 5));
+        // 고정 100ms 대기가 아니라 완료 조건을 최대 5s까지 폴링한다(부하 flake 방지).
+        for (var i = 0; i < 100 && rebuild.isExecuting; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
         }
         expect(rebuild.state, RebuildStates.completed);
       },

@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-10-31 — 부하 flake 수정 (revoke·rebuild 시험)
+
+- `revoke_pending_gate_test`의 300ms 고정 대기를 완료 조건 폴링(50ms×100, 상한 5s)으로 바꿨다. `CommunityReset.resetForTest()`(static timer·in-flight 초기화)를 tearDown에서 부른다.
+- `rebuild_scope_generation_test`의 완료 대기(20×5ms)를 조건 polling(50ms×100, 상한 5s)으로 바꿨다. I2 판정과 분리된 별도 커밋이다.
+
 ## 2026-10-31 — I2 수정 4 (P2-C·P3-1)
 
 - P2-C: 소진 행은 backoff가 끝나면 다시 actionable이 된다(1일 간격 재시도). drain이 만난 소진 행은 재조회해 맞으면 보내고, 틀리면 supersede, 실패하면 1일 뒤로 미룬다. capture dedup은 superseded만 빼고 소진 행은 살려 같은 identity 재등록을 막는다.

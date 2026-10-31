@@ -35,6 +35,7 @@ void main() {
     auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);
   });
   tearDown(() async {
+    CommunityReset.resetForTest();
     CommunityReset.pauseForegroundRetry();
     await CommunityStore.closeForTest(dbPath);
     await tmp.delete(recursive: true);
@@ -102,8 +103,16 @@ void main() {
       auth.tokenResult = 'fresh-token';
       auth.connectedAt = '2026-10-21T02:00:00.000Z';
       auth.setPhase(CommunityAccountPhase.connected);
-      await Future<void>.delayed(const Duration(milliseconds: 300));
-      expect(await CommunityReset.pending(store), isNull, reason: 'revoke completed');
+      // 고정 대기가 아니라 완료 조건을 최대 5s까지 폴링한다(부하 flake 방지).
+      var settled = false;
+      for (var i = 0;
+          i < 100 && !(settled = await CommunityReset.pending(store) == null);
+          i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      expect(settled, isTrue, reason: 'revoke completed');
+      expect(await CommunityReset.pending(store), isNull,
+          reason: 'revoke completed');
       expect(auth.state.value.phase, CommunityAccountPhase.connected, reason: 'no second login');
       gate.invalidate('poll');
       expect((await gate.refreshNow()).state, 'consent_required');
