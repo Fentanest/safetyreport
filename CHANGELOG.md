@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-10-31 — A1-1 일반 원문 source/outbox (I2)
+
+- `v3/app_runtime.dart`의 `LIMIT 10` 합성 스캔을 ID cursor·고정 snapshot·영속 pending 작업으로 분리했다. `V3StoredSource`가 페이지당 20건씩 고정 upper까지 스캔하고, `V3SourceQueue`가 발견·cursor를 영속한다. kill/reopen은 DB를 다시 열어 이어간다. wire 예산(20 events·JSON 3MiB·gzip 2MiB·raw 1MiB)은 그대로 두고 `upload.dart`가 20건까지 묶으며 큰 행만 격리한다.
+- 정상·비대상·기술실패는 capture/raw_backfill 상태를 재사용하고 v1/v2 증거를 건드리지 않는다. v3 완료 증거(ACK/receipt)는 v3 lane에만 둔다. staging 전용 경로와 무-flavor 정식 빌드 경로는 바꾸지 않았다(v3 runtime gate 유지, A1-2 범위 밖).
+
 ## 2026-10-31 — I3a R2 수정 (P2-1·P3-1·P3-2)
 
 - `VERSION 2.7.0+197`의 `+197`은 참고용 표시다(2.6.4 production 빌드 번호). versionCode는 CI가 Play 최대값+1로 정한다. `build_android_release.sh`를 인자 없이 실행하면 참고용 번호로 빌드되므로 Play 업로드용이면 `ANDROID_VERSION_CODE`를 명시한다. `play-track.yml`의 `version_code` 입력은 필수다.

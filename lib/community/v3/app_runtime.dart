@@ -1,19 +1,16 @@
-import 'dart:convert';
-import 'dart:typed_data';
 import 'package:community_attestation/community_attestation.dart';
 import 'package:http/http.dart' as http;
 import '../../services/community_auth_config.dart';
 import '../../services/community_auth_service.dart';
 import '../../services/local_db_service.dart';
-import '../../services/raw_detail.dart';
 import '../../services/work_log.dart';
 import '../attestation/attestation_issue.dart';
 import '../attestation/handshake.dart';
-import '../capture/raw_ingest.dart';
 import '../community_store.dart';
 import '../gate/community_account_client.dart';
 import 'client.dart';
 import 'persistence.dart';
+import 'source_queue.dart';
 import 'upload.dart';
 import 'upload_gate.dart';
 import 'wire.dart';
@@ -177,37 +174,30 @@ class V3AppRuntime {
     }
     // The ordinary uploader already owns the upload lease and fresh gate. Server
     // session issuance rechecks consent/writer/capability; no local gate bypass.
-    final rows = await (await LocalDbService.db).rawQuery(
-      'SELECT r.*, d.raw_zlib, d.raw_sha256, d.fetched_at, d.source FROM reports r JOIN report_detail_raw d ON d.ID=r.ID ORDER BY r.ID LIMIT 10',
+    //
+    // A1-1 general source/outbox: paged ID cursor with a fixed upper snapshot
+    // per pass (V3StoredSource) plus durable pending work (V3SourceQueue).
+    // Non-ready states reuse the capture/raw_backfill classification and never
+    // touch v1/v2 evidence; v3 completion evidence stays in the v3 lane.
+    final source = V3StoredSource(
+      db: await LocalDbService.db,
+      current: current,
     );
-    final inputs = <Map<String, Object?>>[];
-    for (final row in rows) {
-      final bytes = decompressAndVerifyRawDetail(
-        Uint8List.fromList((row['raw_zlib'] as List).cast<int>()),
-        row['raw_sha256'] as String,
-      );
-      final snapshot = rawSnapshot(
-        utf8.decode(bytes),
-        row['fetched_at'] as String,
-        row['source'] as String,
-        row,
-      );
-      inputs.add({
-        'event_type': 'completed_observation',
-        'source_system': 'safetyreport',
-        'source_report_id': row['ID'] as String,
-        'captured_at': DateTime.now().toUtc().toIso8601String(),
-        ...snapshot,
-        'supplement_sha256': v3Hash(snapshot['supplement']),
-        'metadata': {
-          'collection_purpose': 'stored_backfill',
-          'freshly_fetched': false,
-          'original_client_version': null,
-          'collected_at': row['fetched_at'],
-        },
-      });
+    final queue = V3SourceQueue(
+      store.db,
+      '${identity.owner}/${context['dataset_key']}/$local',
+      current: (_) => current(),
+    );
+    await queue.initialize();
+    await queue.captureNext(source, limit: 20);
+    var drained = await queue.pending(limit: 20);
+    if (drained.isEmpty) {
+      await queue.beginNextPass();
+      await queue.captureNext(source, limit: 20);
+      drained = await queue.pending(limit: 20);
     }
-    return V3Upload(
+    final split = splitPendingDrain(drained, limit: 20);
+    final result = await V3Upload(
       api: api,
       state: state,
       current: current,
@@ -221,7 +211,7 @@ class V3AppRuntime {
       sequence: (id) => provider.nextSequence(v3Hash(id)),
       sign: provider.sign,
     ).run(
-      inputs: inputs,
+      inputs: split.inputs,
       version: version,
       trigger: trigger,
       datasetKey: context['dataset_key'] as String,
@@ -230,5 +220,7 @@ class V3AppRuntime {
           k: context[k],
       },
     );
+    await queue.acknowledge(split.ackIds);
+    return result;
   }
 }

@@ -1,0 +1,254 @@
+import 'dart:convert';
+import 'package:sqflite/sqflite.dart';
+import '../capture/raw_capture_source.dart';
+import '../community_store.dart' show newUuidV4;
+import 'wire.dart';
+
+class V3SourceItem {
+  const V3SourceItem(this.sourceId, this.state, this.input);
+  final String sourceId, state;
+  final Map<String, Object?>? input;
+  String get identity => v3Hash({
+    'source_report_id': sourceId,
+    'state': state,
+    'raw_sha256': (input?['raw'] as Map?)?['sha256'],
+    'supplement_sha256': input?['supplement_sha256'],
+  });
+}
+
+class V3SourcePage {
+  const V3SourcePage(this.items, this.after, this.upper, this.complete);
+  final List<V3SourceItem> items;
+  final String after, upper;
+  final bool complete;
+}
+
+/// Stored-raw adapter only: never fetches an official list or starts collection.
+/// An upper ID bounds this pass; a later pass observes inserts/changes behind it.
+/// Campaign immutable manifests are a separate snapshot protocol.
+class V3StoredSource {
+  V3StoredSource({
+    required this.db,
+    required this.current,
+    Future<RawSnapshotLoad> Function(String)? load,
+    DateTime Function()? now,
+  }) : load = load ?? ((id) => loadStoredRawSnapshot(id)),
+       now = now ?? DateTime.now;
+  final DatabaseExecutor db;
+  final Future<bool> Function() current;
+  final Future<RawSnapshotLoad> Function(String) load;
+  final DateTime Function() now;
+  Future<void> _fence() async {
+    if (!await current()) throw StateError('v3_source_scope_changed');
+  }
+
+  Future<V3SourcePage> page({
+    String after = '',
+    String? upper,
+    int limit = 20,
+  }) async {
+    if (limit < 1 || limit > 20) throw ArgumentError.value(limit, 'limit');
+    await _fence();
+    upper ??=
+        (await db.rawQuery(
+              'SELECT MAX(ID COLLATE BINARY) id FROM reports',
+            )).single['id']
+            as String? ??
+        '';
+    final ids = await db.rawQuery(
+      'SELECT ID FROM reports WHERE ID COLLATE BINARY>? AND ID COLLATE BINARY<=? ORDER BY ID COLLATE BINARY LIMIT ?',
+      [after, upper, limit],
+    );
+    final items = <V3SourceItem>[];
+    for (final row in ids) {
+      await _fence();
+      final id = row['ID'] as String;
+      RawSnapshotLoad loaded;
+      try {
+        loaded = await load(id);
+      } catch (_) {
+        loaded = const RawSnapshotLoad(RawSnapshotState.unavailable);
+      }
+      final snapshot = loaded.snapshot;
+      if (loaded.state != RawSnapshotState.ready || snapshot == null) {
+        items.add(
+          V3SourceItem(
+            id,
+            loaded.state == RawSnapshotState.ready
+                ? 'unavailable'
+                : loaded.state.name,
+            null,
+          ),
+        );
+        continue;
+      }
+      final raw = snapshot['raw'];
+      if (raw is! Map || raw['size'] is! int) {
+        items.add(V3SourceItem(id, 'corrupt', null));
+        continue;
+      }
+      if ((raw['size'] as int) > 1024 * 1024) {
+        items.add(V3SourceItem(id, 'raw_too_large', null));
+        continue;
+      }
+      items.add(
+        V3SourceItem(id, 'ready', {
+          'event_type': 'completed_observation',
+          'source_system': 'safetyreport',
+          'source_report_id': id,
+          'captured_at': now().toUtc().toIso8601String(),
+          ...snapshot,
+          'supplement_sha256': v3Hash(snapshot['supplement']),
+          'metadata': {
+            'collection_purpose': 'stored_backfill',
+            'freshly_fetched': false,
+            'original_client_version': null,
+            'collected_at': raw['fetched_at'],
+          },
+        }),
+      );
+    }
+    await _fence();
+    final next = ids.isEmpty ? after : ids.last['ID'] as String;
+    return V3SourcePage(
+      items,
+      next,
+      upper,
+      ids.length < limit || next == upper,
+    );
+  }
+}
+
+/// Durable capture queue. This is local discovery, never a server ACK/certificate.
+/// The caller scopes it to owner/dataset/local identity/binding and holds a lease.
+/// Its transaction fence must read context using the supplied executor.
+class V3SourceQueue {
+  V3SourceQueue(this.db, this.scope, {required this.current});
+  final Database db;
+  final String scope;
+  final Future<bool> Function(DatabaseExecutor) current;
+  Future<void> initialize() async {
+    await db.execute(
+      'CREATE TABLE IF NOT EXISTS v3_source_cursor(scope TEXT PRIMARY KEY, after_id TEXT NOT NULL, upper_id TEXT NOT NULL, complete INTEGER NOT NULL)',
+    );
+    await db.execute(
+      'CREATE TABLE IF NOT EXISTS v3_source_queue(position INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, item_id TEXT NOT NULL UNIQUE, source_id TEXT NOT NULL, identity TEXT NOT NULL, source_state TEXT NOT NULL, input_json TEXT, supersedes_id TEXT, delivery TEXT NOT NULL DEFAULT \'pending\')',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS v3_source_queue_head ON v3_source_queue(scope,source_id,position DESC)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS v3_source_queue_pending ON v3_source_queue(scope,delivery,position)',
+    );
+  }
+
+  Future<Map<String, Object?>?> _cursor(DatabaseExecutor tx) async {
+    final rows = await tx.query(
+      'v3_source_cursor',
+      where: 'scope=?',
+      whereArgs: [scope],
+    );
+    return rows.isEmpty ? null : rows.single;
+  }
+
+  Future<int> captureNext(V3StoredSource source, {int limit = 20}) async {
+    final before = await _cursor(db);
+    if (before?['complete'] == 1) return 0;
+    final page = await source.page(
+      after: before?['after_id'] as String? ?? '',
+      upper: before?['upper_id'] as String?,
+      limit: limit,
+    );
+    return db.transaction((tx) async {
+      if (!await current(tx)) throw StateError('v3_source_scope_changed');
+      if (jsonEncode(await _cursor(tx)) != jsonEncode(before)) {
+        throw StateError('v3_source_cursor_changed');
+      }
+      var inserted = 0;
+      for (final item in page.items) {
+        final head = await tx.query(
+          'v3_source_queue',
+          where: 'scope=? AND source_id=?',
+          whereArgs: [scope, item.sourceId],
+          orderBy: 'position DESC',
+          limit: 1,
+        );
+        if (head.isNotEmpty && head.single['identity'] == item.identity) {
+          continue;
+        }
+        await tx.insert('v3_source_queue', {
+          'scope': scope,
+          'item_id': newUuidV4(),
+          'source_id': item.sourceId,
+          'identity': item.identity,
+          'source_state': item.state,
+          'input_json': item.input == null ? null : jsonEncode(item.input),
+          'supersedes_id': head.isEmpty ? null : head.single['item_id'],
+        });
+        inserted++;
+      }
+      await tx.insert('v3_source_cursor', {
+        'scope': scope,
+        'after_id': page.after,
+        'upper_id': page.upper,
+        'complete': page.complete ? 1 : 0,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      return inserted;
+    });
+  }
+
+  Future<void> beginNextPass() => db.transaction((tx) async {
+    if (!await current(tx)) throw StateError('v3_source_scope_changed');
+    await tx.delete('v3_source_cursor', where: 'scope=?', whereArgs: [scope]);
+  });
+  Future<List<Map<String, Object?>>> pending({int limit = 20}) {
+    if (limit < 1 || limit > 20) throw ArgumentError.value(limit, 'limit');
+    return db.query(
+      'v3_source_queue',
+      where: "scope=? AND delivery='pending'",
+      whereArgs: [scope],
+      orderBy: 'position',
+      limit: limit,
+    );
+  }
+
+  /// Remove drained rows after a successful upload pass.
+  /// Redelivery after a kill/reopen is deduplicated by the upload lane
+  /// (same content reuses the durable event/ACK), so acknowledging only on
+  /// success never loses a row and never resends bytes.
+  Future<int> acknowledge(Iterable<String> itemIds) async {
+    final ids = itemIds.toList();
+    if (ids.isEmpty) return 0;
+    var removed = 0;
+    for (var i = 0; i < ids.length; i += 100) {
+      final chunk = ids.sublist(i, (i + 100).clamp(0, ids.length));
+      removed += await db.delete(
+        'v3_source_queue',
+        where:
+            'scope=? AND item_id IN (${List.filled(chunk.length, '?').join(',')})',
+        whereArgs: [scope, ...chunk],
+      );
+    }
+    return removed;
+  }
+}
+
+/// Split drained pending rows into upload inputs and ack ids.
+/// Rows without input (missing/corrupt/unsupported/unavailable/raw_too_large)
+/// are acked as observed so they never block the queue head; the next pass
+/// re-discovers them when their content actually changes (new identity).
+({List<Map<String, Object?>> inputs, List<String> ackIds}) splitPendingDrain(
+  List<Map<String, Object?>> rows, {
+  int limit = 20,
+}) {
+  final inputs = <Map<String, Object?>>[];
+  final ackIds = <String>[];
+  for (final row in rows.take(limit)) {
+    ackIds.add(row['item_id'] as String);
+    final raw = row['input_json'];
+    if (raw is String) {
+      inputs.add((jsonDecode(raw) as Map).cast<String, Object?>());
+    }
+  }
+  return (inputs: inputs, ackIds: ackIds);
+}

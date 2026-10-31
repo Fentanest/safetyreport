@@ -126,7 +126,7 @@ class V3Upload {
         events[id] = e.cast<String, Object?>();
       }
     }
-    for (final input in inputs.take(10)) {
+    for (final input in inputs.take(20)) {
       await fence();
       final e = await event(input, binding: binding);
       events[e['event_id'] as String] = e;

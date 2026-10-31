@@ -345,6 +345,22 @@ void main() {
       expect(await state.read('batch:${first['event_id']}'), isNull);
     },
   );
+  test('same bytes retransmission sends once and reuses the durable ACK',
+      () async {
+    final state = Memory(), api = Api();
+    Future<Map<String, int>> run() => uploader(state, api).run(
+          inputs: [input()],
+          version: '2.7.0',
+          trigger: 'manual',
+          datasetKey: 'a' * 64,
+        );
+    final first = await run();
+    expect(first['acked'], 1);
+    final second = await run();
+    expect(second['acked'], 1);
+    expect(api.sent, hasLength(1));
+    expect(second['sent'], 0);
+  });
   test('wrong ACK never commits; wrong receipt cannot publish', () async {
     final state = Memory(), api = Api()..badAck = true;
     final uploader = V3Upload(
