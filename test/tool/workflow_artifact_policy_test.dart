@@ -69,5 +69,21 @@ void main() {
       expect(text, contains('actions: write'));
       expect(text, contains('-X DELETE "repos/\$REPO/actions/artifacts/\$id"'));
     });
+
+    test('$name: staging recovery reads the AAB from a separate artifact', () {
+      final text = lines.join('\n');
+      if (!text.contains('recover_staging_internal.py')) return;
+      // mapping artifact에는 AAB가 없다(main 3758c2a7). 회수 경로는 별도 -aab artifact를 받아 --aab로 넘겨야 한다.
+      expect(
+        text,
+        contains('--aab'),
+        reason: '$name 의 recover_staging_internal.py 호출에 --aab 이 없습니다',
+      );
+      expect(
+        text,
+        contains('-aab'),
+        reason: '$name 의 recover 경로는 별도 -aab artifact 를 내려받아야 합니다',
+      );
+    });
   }
 }

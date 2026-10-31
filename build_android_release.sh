@@ -89,6 +89,11 @@ fi
 # versionCode(빌드 번호): ANDROID_VERSION_CODE 가 있으면 그 값을 쓰고, 없으면 VERSION 파일의 +N 그대로.
 # (2026-10-13 사용자 결정) CI alpha 경로는 Play versionCode 단조 증가를 위해 Play 최대 versionCode + 1 을 전달한다 —
 # 이 경로에서 VERSION 파일의 +N 은 실제 빌드 번호가 아니라 참고용 표시로만 남는다.
+# 경고: VERSION의 +N(예: 2.7.0+197의 197은 2.6.4 production 번호)을 그대로 쓰면 이미 Play에 있는 번호와 겹친다.
+# 로컬 수동 빌드가 아니면 ANDROID_VERSION_CODE를 넘겨라.
+if [[ -z "${ANDROID_VERSION_CODE:-}" ]]; then
+  echo "⚠️ ANDROID_VERSION_CODE 없음 — VERSION 파일의 +N($BUILD_NUMBER_FROM_VERSION_FILE)을 참고용으로 씁니다. Play 업로드용이면 번호를 명시하세요." >&2
+fi
 BUILD_NUMBER="${ANDROID_VERSION_CODE:-$BUILD_NUMBER_FROM_VERSION_FILE}"
 # versionName(버전 이름): ANDROID_VERSION_NAME 이 있으면 그 값을 쓰고, 없으면 VERSION 파일의 이름(+ 앞) 그대로.
 # (2026-10-13 사용자 결정) production.yml 은 정식 릴리즈 입력 버전을 여기로 전달한다 — VERSION 파일 갱신 전에

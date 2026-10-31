@@ -317,7 +317,7 @@ jobs:
         pip install --quiet google-auth requests
         REVIEW_ARGS=()
         if [[ "$AUTOMATIC_INTERNAL_COMMIT" == true ]]; then REVIEW_ARGS+=(--automatic-internal); fi
-        python3 tool/recover_staging_internal.py --directory artifacts/mapping --source-run "$SOURCE_RUN" --version-code "$SOURCE_CODE" --upload-mapping "${REVIEW_ARGS[@]}"
+        python3 tool/recover_staging_internal.py --directory artifacts/mapping --aab "${{ steps.paths.outputs.aab }}" --source-run "$SOURCE_RUN" --version-code "$SOURCE_CODE" --upload-mapping "${REVIEW_ARGS[@]}"
     - name: Preserve internal track and lifecycle comparison
       if: always() && inputs.profile == 'staging-internal'
       uses: actions/upload-artifact@v7
@@ -326,6 +326,15 @@ jobs:
         path: internal-recovery-result.json
         if-no-files-found: error
         retention-days: 1
+    - name: Summarize internal recovery result
+      if: always() && inputs.profile == 'staging-internal'
+      run: |
+        if [ -f internal-recovery-result.json ]; then
+          echo "### internal recovery result" >> "$GITHUB_STEP_SUMMARY"
+          echo '```json' >> "$GITHUB_STEP_SUMMARY"
+          cat internal-recovery-result.json >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+        fi
 
   # 다 쓴 artifact 삭제(2026-10-30 사용자 지시). 계정 artifact 용량 한도에 걸려 alpha 의 AAB 업로드가
   # "Artifact storage quota has been hit" 으로 실패했다. play-upload 가 성공하면 AAB·mapping 은 Play 에 들어갔으므로
@@ -373,6 +382,12 @@ jobs:
           github-token: ${{ github.token }}
           pattern: mysafetyreport-2.7.0+${{ inputs.reuse_version_code }}-*-mapping
           path: reuse-artifact
+      - uses: actions/download-artifact@v5
+        with:
+          run-id: ${{ inputs.reuse_run_id }}
+          github-token: ${{ github.token }}
+          pattern: mysafetyreport-2.7.0+${{ inputs.reuse_version_code }}-aab
+          path: reuse-aab
       - name: Commit original signed AAB to internal without review submission
         env:
           SA_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
@@ -384,7 +399,9 @@ jobs:
           pip install --quiet google-auth requests
           REVIEW_ARGS=()
           if [[ "$AUTOMATIC_INTERNAL_COMMIT" == true ]]; then REVIEW_ARGS+=(--automatic-internal); fi
-          python3 tool/recover_staging_internal.py --directory reuse-artifact --source-run "$SOURCE_RUN" --version-code "$SOURCE_CODE" "${REVIEW_ARGS[@]}"
+          AAB_PATH=$(find reuse-aab -type f -name '*.aab' | head -n1)
+          test -n "$AAB_PATH"
+          python3 tool/recover_staging_internal.py --directory reuse-artifact --aab "$AAB_PATH" --source-run "$SOURCE_RUN" --version-code "$SOURCE_CODE" "${REVIEW_ARGS[@]}"
       - name: Preserve read-only API result
         if: always()
         uses: actions/upload-artifact@v7
@@ -393,3 +410,12 @@ jobs:
           path: internal-recovery-result.json
           if-no-files-found: error
           retention-days: 1
+      - name: Summarize internal recovery result
+        if: always()
+        run: |
+          if [ -f internal-recovery-result.json ]; then
+            echo "### internal recovery result" >> "$GITHUB_STEP_SUMMARY"
+            echo '```json' >> "$GITHUB_STEP_SUMMARY"
+            cat internal-recovery-result.json >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          fi

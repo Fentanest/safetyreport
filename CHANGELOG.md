@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-10-31 — I3a R2 수정 (P2-1·P3-1·P3-2)
+
+- `VERSION 2.7.0+197`의 `+197`은 참고용 표시다(2.6.4 production 빌드 번호). versionCode는 CI가 Play 최대값+1로 정한다. `build_android_release.sh`를 인자 없이 실행하면 참고용 번호로 빌드되므로 Play 업로드용이면 `ANDROID_VERSION_CODE`를 명시한다. `play-track.yml`의 `version_code` 입력은 필수다.
+- staging-internal 회수 경로가 mapping AAB 제외와 충돌하던 것을 고쳤다. 회수 도구에 `--aab`를 추가하고 build-meta SHA 대조는 유지한다.
+
 ## 2026-10-30 — 2.6.4 프로덕션 출시
 
 - 포함: 포털 쿠키 토큰·리프레시 토큰 로그인(PR 24), 목록 분당 제한 대응·50건 단위(PR 27), 2.6.3 의 알림 중복 수정(PR 23 — 2.6.3 은 Play 정책 검토에서 개인정보처리방침 링크 문제로 거부됐었다). CI 정리(PR 25·26)는 앱 동작 변경 없음.

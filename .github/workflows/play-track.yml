@@ -7,9 +7,8 @@ on:
   workflow_dispatch:
     inputs:
       version_code:
-        description: 'versionCode (비우면 VERSION 의 + 뒤 숫자)'
-        required: false
-        default: ''
+        description: 'versionCode (필수. VERSION의 +N을 기본값으로 쓰지 않는다)'
+        required: true
       to_track:
         description: '배정할 트랙 (alpha = 비공개 테스트)'
         required: true
@@ -61,7 +60,10 @@ jobs:
         pkg = "com.fentanest.mysafetyreport"
         version = open("VERSION").read().strip()
         name, _, build = version.partition("+")
-        code = os.environ["VERSION_CODE"].strip() or build
+        code = os.environ["VERSION_CODE"].strip()
+        # VERSION의 +N은 참고용이다(2.7.0+197의 197은 2.6.4 production 번호). 트랙 이동은 명시 versionCode만 쓴다.
+        if not code:
+            sys.exit("::error::version_code 입력이 비어 있습니다. VERSION의 +N을 기본값으로 쓰지 않습니다.")
         to_track = os.environ["TO_TRACK"].strip()
         mode = os.environ["MODE"].strip()
         if mode not in ("inspect", "validate", "commit", "clear"):

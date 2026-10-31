@@ -14,7 +14,7 @@ PKG = 'com.fentanest.mysafetyreport'
 REPO = 'Fentanest/safetyreport'
 
 
-def artifact(root, code):
+def artifact(root, code, aab_path=None):
     files = list(root.rglob('build-meta.json'))
     if len(files) != 1:
         raise ValueError('one verified build metadata file required')
@@ -24,7 +24,9 @@ def artifact(root, code):
         raise ValueError('artifact version/signing mismatch')
     if (meta_path.parent / 'build-profile.txt').read_text().strip() != 'staging':
         raise ValueError('only staging artifacts may be recovered')
-    aab = meta_path.parent / 'aab/mysafetyreport.aab'
+    # main의 mapping AAB 제외(3758c2a7) 이후 mapping artifact에 AAB가 없다.
+    # AAB는 별도 -aab artifact로 받아 --aab로 넘긴다. 없으면 예전 배치(같은 dist 안) 그대로 둔다.
+    aab = Path(aab_path) if aab_path is not None else meta_path.parent / 'aab/mysafetyreport.aab'
     expected = meta['outputs']['aab']['files']['mysafetyreport.aab']
     actual = hashlib.sha256(aab.read_bytes()).hexdigest()
     if actual != expected:
@@ -34,16 +36,25 @@ def artifact(root, code):
     return meta, aab, actual
 
 
+def mapping_path(root):
+    files = list(root.rglob('aab/mapping.txt'))
+    if len(files) != 1:
+        raise ValueError('one verified mapping file required')
+    return files[0]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--directory', required=True, type=Path)
+    parser.add_argument('--aab', required=False, default=None, type=Path,
+                        help='Separate AAB file (mapping-excluded -aab artifact). Omit only for legacy same-dist layout.')
     parser.add_argument('--version-code', required=True, type=int)
     parser.add_argument('--source-run', required=True, type=int)
     parser.add_argument('--validate-only', action='store_true')
     parser.add_argument('--upload-mapping', action='store_true')
     parser.add_argument('--automatic-internal', action='store_true', help='Explicitly approved internal automatic mode; omit review query parameter')
     args = parser.parse_args()
-    meta, aab, digest = artifact(args.directory, args.version_code)
+    meta, aab, digest = artifact(args.directory, args.version_code, args.aab)
     print(json.dumps({'version_code': args.version_code, 'aab_sha256': digest, 'source_commit': meta['commit']}))
     if args.validate_only:
         return
@@ -97,7 +108,7 @@ def main():
                 raise ValueError('uploaded bundle identity mismatch')
             print('Original signed CI artifact uploaded with its original versionCode.')
         if args.upload_mapping:
-            mapping = aab.parent / 'mapping.txt'
+            mapping = mapping_path(args.directory)
             expected_mapping = meta['outputs']['aab']['files']['mapping.txt']
             if hashlib.sha256(mapping.read_bytes()).hexdigest() != expected_mapping:
                 raise ValueError('mapping digest mismatch')

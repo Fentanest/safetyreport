@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from recover_staging_internal import artifact
+from recover_staging_internal import artifact, mapping_path
 
 
 class ArtifactGuards(unittest.TestCase):
@@ -47,6 +47,30 @@ class ArtifactGuards(unittest.TestCase):
         self.save()
         with self.assertRaisesRegex(ValueError, 'debug signing'):
             artifact(self.root, 192)
+
+    def test_mapping_without_aab_with_separate_aab_path(self):
+        # main 3758c2a7 이후 mapping artifact에는 AAB가 없다. 별도 -aab 경로로 성공해야 한다.
+        mapping_root = self.root / 'mapping-only'
+        (mapping_root / 'aab').mkdir(parents=True)
+        (mapping_root / 'build-profile.txt').write_text('staging\n')
+        (mapping_root / 'build-meta.json').write_text(json.dumps(self.meta))
+        (mapping_root / 'aab/mapping.txt').write_bytes(b'synthetic mapping')
+        separate = self.root / 'separate.aab'
+        separate.write_bytes(self.aab.read_bytes())
+        _, path, digest = artifact(mapping_root, 192, separate)
+        self.assertEqual(path, separate)
+        self.assertEqual(digest, hashlib.sha256(separate.read_bytes()).hexdigest())
+        self.assertEqual(mapping_path(mapping_root), mapping_root / 'aab/mapping.txt')
+
+    def test_separate_aab_digest_mismatch_rejected(self):
+        mapping_root = self.root / 'mapping-only-bad'
+        (mapping_root / 'aab').mkdir(parents=True)
+        (mapping_root / 'build-profile.txt').write_text('staging\n')
+        (mapping_root / 'build-meta.json').write_text(json.dumps(self.meta))
+        bad = self.root / 'bad.aab'
+        bad.write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, 'digest'):
+            artifact(mapping_root, 192, bad)
 
 
 if __name__ == '__main__':
