@@ -6,6 +6,7 @@
 /// only the server's comparator does).
 library;
 
+import 'challenge_errors.dart';
 import 'challenge_store.dart';
 
 sealed class ReceivedOutcome {
@@ -22,15 +23,35 @@ class ReceivedAck extends ReceivedOutcome {
 /// Network, login or server trouble: try again later. [retryAfter] is a floor
 /// on the delay when the server supplied one (stage 2 maps `retry_after_seconds`).
 class ReceivedRetry extends ReceivedOutcome {
-  const ReceivedRetry(this.reason, {this.retryAfter});
+  const ReceivedRetry(this.reason, {this.retryAfter, this.newRequest = false});
   final String reason;
   final Duration? retryAfter;
+
+  /// Drop the stored request id so the next attempt is a new request.
+  final bool newRequest;
 }
 
 /// The server will never accept this challenge from us (e.g. unknown id).
 class ReceivedRefused extends ReceivedOutcome {
   const ReceivedRefused(this.reason);
   final String reason;
+}
+
+/// Map a failed `received` call to a queue outcome. Only the typed code
+/// decides; no input can yield a verdict.
+ReceivedOutcome receivedOutcomeForError(ChallengeError e) {
+  final a = challengeActionFor(e);
+  switch (a.kind) {
+    case ChallengeActionKind.closeFinalized:
+      return const ReceivedAck(finalized: true, outcome: null);
+    case ChallengeActionKind.closeNeutral:
+      return ReceivedRefused(a.reason);
+    case ChallengeActionKind.retryNewRequest:
+      return ReceivedRetry(a.reason, newRequest: true);
+    case ChallengeActionKind.retrySameRequest:
+    case ChallengeActionKind.redoReceived: // already doing `received`
+      return ReceivedRetry(a.reason, retryAfter: a.retryAfter);
+  }
 }
 
 abstract class ChallengeTransport {
@@ -94,7 +115,7 @@ class ChallengeQueueWorker {
           outcome: o,
           now: now,
         );
-      case ReceivedRetry(:final reason, :final retryAfter):
+      case ReceivedRetry(:final reason, :final retryAfter, :final newRequest):
         final floor = retryAfter == null ? null : now.add(retryAfter);
         final base = now.add(challengeRetryInterval);
         await store.retryLater(
@@ -102,6 +123,7 @@ class ChallengeQueueWorker {
           now: now,
           after: floor != null && floor.isAfter(base) ? floor : base,
           reason: reason,
+          newRequest: newRequest,
         );
       case ReceivedRefused(:final reason):
         await store.close(

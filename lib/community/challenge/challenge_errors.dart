@@ -1,0 +1,111 @@
+/// Typed handling of challenge lifecycle errors (plan §7 W2 stage 2).
+///
+/// Codes come from `contracts/community-ingest-v3/errors.json` (map 56f026e,
+/// "챌린지 생명주기 오류"). Nothing here can produce a verdict: the client
+/// never decides pass/mismatch, so 404s, withdrawn reports, login errors and
+/// network failures end up as retry or neutral close only. Only the exact
+/// `error.code` matters; a bare HTTP status (a gateway 404, a 401) is a retry.
+library;
+
+enum ChallengeErrorKind {
+  finalized('challenge_finalized'),
+  notOpen('challenge_not_open'),
+  notReceived('challenge_not_received'),
+  scopeMismatch('challenge_scope_mismatch'),
+  unknown('challenge_unknown'),
+  contextReceiptExpired('context_receipt_expired'),
+  contextReceiptInvalid('context_receipt_invalid'),
+  responseNotAccepted('response_not_accepted'),
+  retryTooEarly('retry_too_early'),
+
+  /// Not a challenge lifecycle code: network, login, 5xx, unknown body.
+  other('');
+
+  const ChallengeErrorKind(this.code);
+  final String code;
+}
+
+class ChallengeError {
+  const ChallengeError(this.kind, {this.status, this.retryAfter, this.code});
+  final ChallengeErrorKind kind;
+  final int? status;
+  final String? code;
+
+  /// `error.retry_after_seconds` (1..86400) when the server gave a usable one.
+  final Duration? retryAfter;
+}
+
+/// [body] is the decoded JSON (`{"error":{...}}`) or null when not JSON.
+ChallengeError parseChallengeError(int? status, Object? body) {
+  final e = body is Map && body['error'] is Map ? body['error'] as Map : null;
+  final code = e?['code'] is String ? e!['code'] as String : null;
+  final secs = e?['retry_after_seconds'];
+  final retryAfter = secs is int && secs >= 1 && secs <= 86400
+      ? Duration(seconds: secs)
+      : null;
+  final kind = ChallengeErrorKind.values.firstWhere(
+    (k) => k != ChallengeErrorKind.other && k.code == code,
+    orElse: () => ChallengeErrorKind.other,
+  );
+  return ChallengeError(
+    kind,
+    status: status,
+    code: code,
+    retryAfter: retryAfter,
+  );
+}
+
+enum ChallengeActionKind {
+  /// Try again later with the same request id (it is idempotent).
+  retrySameRequest,
+
+  /// Try again later with a fresh request id / fresh context.
+  retryNewRequest,
+
+  /// The server has no record that we confirmed receipt: do `received` again.
+  redoReceived,
+
+  /// Server says it is already finalized. Stop; the outcome is read elsewhere.
+  closeFinalized,
+
+  /// Nothing more can be done for this challenge. Carries no score meaning.
+  closeNeutral,
+}
+
+class ChallengeAction {
+  const ChallengeAction(this.kind, this.reason, {this.retryAfter});
+  final ChallengeActionKind kind;
+  final String reason;
+  final Duration? retryAfter;
+}
+
+ChallengeAction challengeActionFor(ChallengeError e) {
+  final reason = e.code ?? (e.status == null ? 'network' : 'http_${e.status}');
+  switch (e.kind) {
+    case ChallengeErrorKind.finalized:
+      return ChallengeAction(ChallengeActionKind.closeFinalized, reason);
+    case ChallengeErrorKind.notOpen:
+    case ChallengeErrorKind.unknown:
+      return ChallengeAction(ChallengeActionKind.closeNeutral, reason);
+    case ChallengeErrorKind.notReceived:
+      return ChallengeAction(ChallengeActionKind.redoReceived, reason);
+    case ChallengeErrorKind.scopeMismatch:
+    case ChallengeErrorKind.contextReceiptExpired:
+    case ChallengeErrorKind.contextReceiptInvalid:
+      return ChallengeAction(ChallengeActionKind.retryNewRequest, reason);
+    case ChallengeErrorKind.responseNotAccepted:
+      return ChallengeAction(ChallengeActionKind.retrySameRequest, reason);
+    case ChallengeErrorKind.retryTooEarly:
+      return ChallengeAction(
+        ChallengeActionKind.retrySameRequest,
+        reason,
+        retryAfter: e.retryAfter,
+      );
+    case ChallengeErrorKind.other:
+      return ChallengeAction(
+        ChallengeActionKind.retrySameRequest,
+        reason,
+        retryAfter: e.retryAfter,
+      );
+  }
+}

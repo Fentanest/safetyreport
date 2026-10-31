@@ -325,7 +325,9 @@ class ChallengeStore {
     required DateTime now,
     DateTime? after,
     String? reason,
+    bool newRequest = false,
   }) => _fenced(job, now, {
+    if (newRequest) 'received_request_id': null,
     'next_due_ms': (after ?? now.add(challengeRetryInterval))
         .toUtc()
         .millisecondsSinceEpoch,
