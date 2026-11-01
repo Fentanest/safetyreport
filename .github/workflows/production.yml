@@ -210,6 +210,7 @@ jobs:
       env:
         COMMUNITY_SUPABASE_URL: ${{ vars.LOCAL_SUPABASE_URL }}
         COMMUNITY_SUPABASE_PUBLISHABLE_KEY: ${{ vars.LOCAL_SUPABASE_PUBLISHABLE_KEY }}
+        PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER: ${{ vars.PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER }}
         FLUTTER_BIN: ${{ vars.FLUTTER_BIN || 'flutter' }}
         ANDROID_VERSION_NAME: ${{ inputs.version }}
         ANDROID_VERSION_CODE: ${{ steps.version.outputs.version_code }}

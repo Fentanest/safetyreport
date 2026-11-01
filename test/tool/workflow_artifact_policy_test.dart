@@ -85,5 +85,35 @@ void main() {
         reason: '$name 의 recover 경로는 별도 -aab artifact 를 내려받아야 합니다',
       );
     });
+
+    test('$name: release builds pass the Integrity project number', () {
+      // M1b P1-A: 정식 proof 필수화에 따라 production/alpha 빌드도 승인된 public
+      // project number를 환경변수(PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER)로 받아야
+      // 한다. staging 전용 값을 하드코딩하거나 staging flavor로 우회하지 않는다.
+      final text = lines.join('\n');
+      if (!text.contains('build_android_release.sh')) return;
+      expect(
+        text,
+        contains('PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER'),
+        reason: '$name 은 build_android_release.sh 에 project number 를 넘겨야 합니다',
+      );
+    });
   }
+
+  test('build_android_release.sh: production validates and injects the project number',
+      () {
+    // M1b P1-A: production 분기는 staging과 같은 환경변수 경로로 검증·주입하고,
+    // 없으면 빌드 단계에서 실패한다.
+    final text = File('build_android_release.sh').readAsStringSync();
+    final prodStart = text.indexOf('production)');
+    final stagingStart = text.indexOf('staging)', prodStart);
+    expect(stagingStart, greaterThan(prodStart));
+    final prodBranch = text.substring(prodStart, stagingStart);
+    expect(prodBranch, contains('PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER'));
+    expect(
+      prodBranch,
+      contains('--dart-define=PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER='),
+    );
+    expect(prodBranch, contains('exit 1'));
+  });
 }

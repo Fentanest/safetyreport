@@ -107,7 +107,12 @@ ANDROID_BUILD_PROFILE="${ANDROID_BUILD_PROFILE:-production}"
 PROFILE_ARGS=()
 PROFILE_MAPPING=release
 case "$ANDROID_BUILD_PROFILE" in
-  production) ;;
+  production)
+    # M1b P1-A: 정식 proof 필수화에 따라 production도 Integrity project number를
+    # staging과 같은 환경변수 경로로 검증·주입한다. 없으면 빌드 단계에서 실패한다.
+    [[ "${PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER:-}" =~ ^[1-9][0-9]+$ ]] || { echo 'Integrity Cloud project number required (PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER)' >&2; exit 1; }
+    PROFILE_ARGS=("--dart-define=PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER=$PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER")
+    ;;
   staging)
     [[ "${COMMUNITY_SUPABASE_URL:-}" == "https://v3-staging.worklazy.net" ]] || { echo 'staging HTTPS origin required' >&2; exit 1; }
     [[ -n "${COMMUNITY_SUPABASE_PUBLISHABLE_KEY:-}" ]] || { echo 'staging public key required' >&2; exit 1; }
