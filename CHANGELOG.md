@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-11-02 — W4 R2‴ 대응 (P2-A 행 귀속 봉인 · P2-B gate 확정 뒤 id)
+
+- P2-A: 봉인을 현재 세션 기준이 아니라 각 행의 원래 (fingerprint, dataset) 귀속으로 판정한다. `_markV3Active`가 봉인 당시 계정 지문을 activation 값에 함께 적고, legacy SQL은 모든 `v3_activation:` 값을 모아 (지문, dataset) 봉인 집합을 만든다. owner 전환 뒤에도 이전 owner 봉인 행은 제외되고, 새 owner/dataset 미활성 정책은 유지된다. 시험: owner-1/d1 봉인 → owner-2/d2 전환 → legacy HTTP 0·행 무변화·`no_pending`·d2 미봉인. (수정 중 발견: meta 접두사가 `v3_activation:`(콜론)이므로 LIKE/substr 조건을 그에 맞춤.)
+- P2-B: keyed run id를 gate·context·owner 검증이 끝난 scope에서 한 번만 계산한다(`_runUpload`의 epoch 검사 뒤). gate 전 snapshot과 후 snapshot을 혼용하지 않고, 이 id를 uploader 결과·envelope(`fixedRunId`)가 공유한다. dataset·owner가 없어 keyed를 만들 수 없으면 임의 UUID를 쓰되 결과 코드에 `run_id_unkeyed`를 덧붙여 표시한다(기존 outcome 코드 유지). 시험: gate가 d1→d2로 갱신해도 결과 id는 d2 keyed와 같고 d1과 다름.
+
 ## 2026-11-02 — W4 R2″ 대응 (D26수정 P2-B · P2-C · P2-A · P3-A)
 
 - P2-B (D26수정): work_log run_id를 다시 실행 고유 id로 되돌렸다. keyed 재사용은 native `recover`(`NativeWorkLogStore.kt:61–80`)가 보관된 과거 terminal 행의 run_id로 현재 active를 지우므로, 프로세스 종료 뒤 재시작에서 interrupted 행이 소실된다(Astra 원본 Kotlin probe 재현). keyed begin + 거부 시 대체 마커(`work_log_run_id_fallback`)를 제거했다. W3 join은 work_log에 대해 unknown을 수용한다(N2에서 native가 active/terminal을 seq·별도 실행 키로 구분한 뒤 복원). envelope·receipts의 keyed run id와 health attempt_id 연결은 그대로 둔다.

@@ -11,6 +11,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/upload/community_uploader.dart';
+import 'package:safetyreport/community/v3/run_identity.dart';
 import 'package:safetyreport/models/app_mode.dart';
 import 'package:safetyreport/services/work_log.dart';
 
@@ -27,6 +28,23 @@ class _Tokens implements CommunityTokenSource {
   @override
   Future<CommunityTokenResult> getAccessTokenResult({String? rejected}) async =>
       const CommunityTokenResult(CommunityTokenStatus.ok, 'tok');
+}
+
+/// P2-B 재현용: requireFresh 때 저장된 context를 새 값으로 갱신한다.
+class _SwitchGate implements CommunityGateCheck {
+  _SwitchGate(this.store, this.next);
+  final CommunityStore store;
+  final Map<String, Object?> next;
+  @override
+  Future<bool> requireFresh() async {
+    await store.setContext(next);
+    return true;
+  }
+
+  @override
+  String? get blockedState => null;
+  @override
+  void invalidate(String reason) {}
 }
 
 // P1-3: sticky v3 활성화. fetch를 주입해 [3] → 실패(null) → [1] → [] 순서로
@@ -201,6 +219,105 @@ void main() {
         reason: 'stocked legacy outbox untouched after rotation');
   });
 
+  test('owner 전환 뒤에도 이전 owner의 봉인 outbox를 건드리지 않는다(P2-A)',
+      () async {
+    await seedLegacy(2);
+    fetchScript.addAll([
+      {'ingest': {'contracts': [3]}},
+    ]);
+    expect((await uploader().requestCommunityUpload('manual')).result,
+        'cooldown');
+    expect(await store.meta('v3_activation:owner-1/d1'), isNotNull);
+    // owner-2로 로그인 전환 + 새 dataset. d1 봉인(fp1)과 activation은 남는다.
+    FlutterSecureStorage.setMockInitialValues({
+      'community_session_v1': jsonEncode({
+        'v': 1,
+        'access_token': 't2',
+        'refresh_token': 'r2',
+        'expires_at':
+            (DateTime.now().millisecondsSinceEpoch ~/ 1000) + 3600,
+        'user_id': 'owner-2',
+        'display_name': 't2',
+        'has_email': false,
+        'connected_at': null,
+        'state': 'active',
+      }),
+    });
+    await store.rotateDataset('official_account_change');
+    await store.setContext({
+      'contributor_fingerprint': 'fp2',
+      'connection_id': 'c2',
+      'writer_epoch': 7,
+      'dataset_key': 'd2',
+      'consent_grant_id': 'g2',
+      'policy_version': 'p1',
+      'consent_text_sha256': 's1',
+      'source_app': 'safetyreport-mobile',
+      'source_mode': 'standalone',
+    });
+    final before = await outboxSnapshot();
+    fetchScript.addAll([null]);
+    final result = await uploader().requestCommunityUpload('manual');
+    // 새 owner/dataset은 미활성이지만 이전 봉인 행은 legacy가 건드리지 않는다.
+    // (봉인은 현재 세션이 아니라 각 행의 원래 귀속으로 판정한다.)
+    expect(legacyCalls, 0, reason: 'no legacy HTTP to sealed rows');
+    expect(jsonEncode(await outboxSnapshot()), jsonEncode(before),
+        reason: 'previous owner sealed outbox untouched after owner switch');
+    expect(result.result, 'no_pending');
+    // 새 owner/dataset 미활성 정책 유지: d2 봉인은 생기지 않는다.
+    expect(await store.meta('v3_activation:owner-2/d2'), isNull);
+  });
+
+  test('gate가 context를 갱신해도 결과·envelope id는 갱신 뒤 scope다(P2-B)',
+      () async {
+    // gate 전 d1 스냅샷의 keyed id와 gate 후 d2의 keyed id는 다르다.
+    final beforeCtx = {
+      'contributor_fingerprint': 'fp1',
+      'connection_id': 'c1',
+      'writer_epoch': 7,
+      'dataset_key': 'd1',
+      'consent_grant_id': 'g1',
+      'policy_version': 'p1',
+      'consent_text_sha256': 's1',
+      'source_app': 'safetyreport-mobile',
+      'source_mode': 'standalone',
+    };
+    final before = await resolveUploadRunId(
+        store: store, context: beforeCtx, owner: 'owner-1');
+    final afterCtx = {
+      'contributor_fingerprint': 'fp2',
+      'connection_id': 'c2',
+      'writer_epoch': 7,
+      'dataset_key': 'd2',
+      'consent_grant_id': 'g2',
+      'policy_version': 'p1',
+      'consent_text_sha256': 's1',
+      'source_app': 'safetyreport-mobile',
+      'source_mode': 'standalone',
+    };
+    fetchScript.addAll([null]);
+    final up = CommunityUploader(
+      gate: _SwitchGate(store, afterCtx),
+      tokens: _Tokens(),
+      appMode: () async => AppMode.standalone,
+      supabaseUrl: 'https://example.supabase.co',
+      publishableKey: 'k',
+      clientVersion: '2.7.0',
+      httpClient: MockClient((_) async {
+        legacyCalls++;
+        return http.Response('{}', 500);
+      }),
+      openStore: () async => store,
+      random: Random(1),
+    );
+    final result = await up.requestCommunityUpload('manual');
+    // d2는 미활성이라 legacy 실행이지만, 결과 id는 gate 후 context의 keyed다.
+    final expected = await resolveUploadRunId(
+        store: store, context: afterCtx, owner: 'owner-1');
+    expect(result.runId, expected);
+    expect(result.runId, isNot(before));
+  });
+
   test('활성화 전 []이면 v3가 아니라 legacy 경로를 탄다(활성화 없음)', () async {
     await seedLegacy(1);
     fetchScript.addAll([
@@ -245,5 +362,18 @@ void main() {
     expect(jsonEncode(await outboxSnapshot()), jsonEncode(before),
         reason: 'sealed legacy outbox untouched after dataset change');
     expect(result.result, 'no_pending');
+  });
+
+  test('활성화 전 []이면 v3가 아니라 legacy 경로를 탄다(활성화 없음)', () async {
+    await seedLegacy(1);
+    fetchScript.addAll([
+      {'ingest': {'contracts': []}},
+    ]);
+    final r = await uploader().requestCommunityUpload('manual');
+    // v3 lane은 attestation 설정이 없어 cooldown에서 멈춘다. legacy 경로는
+    // 그 코드가 나올 수 없으므로, cooldown 아님 = legacy lane을 탄 것이다.
+    // (적재 1건은 legacy lane의 조회 조건을 다 갖추지 못해 no_pending이다.)
+    expect(r.result, 'no_pending');
+    expect(await store.meta('v3_activation:owner-1/d1'), isNull);
   });
 }

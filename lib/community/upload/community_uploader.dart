@@ -248,45 +248,85 @@ class _Sent {
 String _inPlaceholders(Iterable<Object?> values) =>
     values.isEmpty ? '' : '(${values.map((_) => '?').join(',')})';
 
+/// Sticky-v3 sealed scopes for legacy-SQL exclusion (P2-A).
+///
+/// [fpDatasets] maps an account fingerprint to its sealed datasets (activation
+/// values record the fingerprint present at seal time). [legacyDatasets] are
+/// datasets sealed before the fingerprint was recorded — matched dataset-wide.
+class SealedScopes {
+  const SealedScopes({
+    this.legacyDatasets = const {},
+    this.fpDatasets = const {},
+  });
+  final Set<String> legacyDatasets;
+  final Map<String, Set<String>> fpDatasets;
+  bool get isEmpty => legacyDatasets.isEmpty && fpDatasets.isEmpty;
+}
+
 /// 대상: outbox 대기(pending/retry_wait/auth_required) 중 journal event_type='status_correction' 인 행 +
 /// outbox 에 없고 미ACK 인 같은 event_type journal 행(journal blocked_reason 표시로 enqueue 제외).
 /// 이미 전송돼 ACK 를 받은 행(역사 기록)은 건드리지 않는다. 반환=새로 차단한 outbox 행 수.
 ///
-/// [excludeDatasets]: sticky v3에 봉인된 scope의 dataset_key. 봉인된 outbox는
-/// legacy가 건드리지 않는다(P2-A) — journal·outbox 양쪽 UPDATE에서 제외한다.
+/// [exclude]: sticky v3에 봉인된 scope. 봉인된 outbox는 legacy가
+/// 건드리지 않는다(P2-A) — journal·outbox 양쪽 UPDATE에서 제외한다.
+/// NULL fingerprint/dataset 행은 귀속을 알 수 없어 제외하지 않는다.
 Future<int> blockSupersededCorrections(
-    {CommunityStore? store, Set<String> excludeDatasets = const {}}) async {
+    {CommunityStore? store, SealedScopes exclude = const SealedScopes()}) async {
   final s = store ?? await CommunityStore.open();
-  // dataset_key NULL 행은 봉인 판정 불가 → legacy가 그대로 다룬다.
-  final sealedJournal = excludeDatasets.isEmpty
-      ? ''
-      : ' AND (dataset_key IS NULL OR dataset_key NOT IN ${_inPlaceholders(excludeDatasets)})';
-  final sealedOutbox = excludeDatasets.isEmpty
+  final journalArgs = <Object?>[];
+  final journalCond = _sealedCondition(exclude, journalArgs,
+      datasetCol: 'dataset_key', fpCol: 'contributor_fingerprint');
+  final sealedJournal =
+      journalCond.isEmpty ? '' : ' AND NOT ($journalCond)';
+  final outboxArgs = <Object?>[];
+  final outboxCond = _sealedCondition(exclude, outboxArgs,
+      datasetCol: 'dataset_key', fpCol: 'contributor_fingerprint');
+  final sealedOutbox = outboxCond.isEmpty
       ? ''
       : ' AND event_id NOT IN (SELECT event_id FROM source_journal'
-        ' WHERE dataset_key IN ${_inPlaceholders(excludeDatasets)})';
-  final sealedList = excludeDatasets.toList();
+        ' WHERE $outboxCond)';
   return s.transaction((tx) async {
     final hit = await tx.rawQuery(
       "SELECT 1 FROM source_journal WHERE event_type='status_correction' AND ack_status IS NULL"
       " AND (blocked_reason IS NULL OR blocked_reason='')$sealedJournal LIMIT 1",
-      sealedList,
+      journalArgs,
     );
     if (hit.isEmpty) return 0;
     await tx.rawUpdate(
       "UPDATE source_journal SET blocked_reason='blocked:deprecated_status_correction'"
       " WHERE event_type='status_correction' AND ack_status IS NULL"
       " AND (blocked_reason IS NULL OR blocked_reason='')$sealedJournal",
-      sealedList,
+      journalArgs,
     );
     return await tx.rawUpdate(
       "UPDATE outbox SET state='blocked', last_error_code='deprecated_status_correction',"
       " lease_owner=NULL, lease_until=NULL WHERE state IN ('pending','retry_wait','auth_required')"
       " AND event_id IN (SELECT event_id FROM source_journal WHERE event_type='status_correction')"
       '$sealedOutbox',
-      sealedList,
+      outboxArgs,
     );
   });
+}
+
+/// Sealed-scope match for one journal row: true when the row's own
+/// (fingerprint, dataset) was sealed, or its dataset carries a legacy seal.
+/// [datasetCol]/[fpCol] are the column references (with or without alias).
+/// Appended args go to [args]. Empty when nothing is sealed.
+String _sealedCondition(SealedScopes sealed, List<Object?> args,
+    {required String datasetCol, required String fpCol}) {
+  final parts = <String>[];
+  if (sealed.legacyDatasets.isNotEmpty) {
+    parts.add('$datasetCol IN ${_inPlaceholders(sealed.legacyDatasets)}');
+    args.addAll(sealed.legacyDatasets);
+  }
+  sealed.fpDatasets.forEach((fp, datasets) {
+    if (datasets.isEmpty) return;
+    parts.add('($fpCol IS ?'
+        ' AND $datasetCol IN ${_inPlaceholders(datasets)})');
+    args.add(fp);
+    args.addAll(datasets);
+  });
+  return parts.join(' OR ');
 }
 
 class CommunityUploader {
@@ -338,56 +378,81 @@ class CommunityUploader {
     }
   }
 
-  Future<void> _markV3Active(String scopeKey) async {
+  /// P2-A: activation 값에 봉인 당시의 계정 지문을 함께 적는다. 행 귀속
+  /// (fingerprint, dataset) 판정의 근거다. 지문 없는 옛값은 dataset 단위
+  /// 봉인(legacy)으로 읽는다.
+  Future<void> _markV3Active(
+      String scopeKey, Map<String, Object?> context) async {
     try {
       final store = await _openStore();
       if (await store.meta(scopeKey) == null) {
-        await store.setMeta(scopeKey, jsonEncode({'since': isoUtc(_now())}));
+        final fp = context['contributor_fingerprint'];
+        await store.setMeta(
+            scopeKey,
+            jsonEncode({
+              'since': isoUtc(_now()),
+              if (fp is String && fp.isNotEmpty)
+                'contributor_fingerprint': fp,
+            }));
       }
     } catch (_) {}
   }
 
-  /// 현재 세션 owner가 sticky v3로 봉인한 dataset 집합(P2-A).
-  /// dataset이 바뀌면 새 dataset은 미활성으로 시작하지만, 이전 봉인 scope의
-  /// legacy outbox는 legacy 복구·정리·선택 SQL에서 제외해야 한다. journal에
-  /// dataset_key가 찍힌 행만 귀속을 알 수 있고, NULL 행은 제외하지 않는다.
-  Future<Set<String>> _sealedDatasets(CommunityStore store) async {
+  /// Sticky-v3 sealed scopes (P2-A): (account fingerprint, dataset) pairs,
+  /// plus legacy dataset-wide seals whose activation value predates the
+  /// recorded fingerprint. A legacy row is sealed when its OWN original scope
+  /// matches — the seal is never re-derived from the current session, so an
+  /// owner switch cannot unseal the previous owner's outbox.
+  Future<SealedScopes> _sealedScopes(CommunityStore store) async {
     try {
-      final owner = await CommunityAuthService.instance.sessionUserId();
-      if (owner == null) return const {};
       final rows = await store.db.rawQuery(
-        'SELECT DISTINCT dataset_key FROM source_journal WHERE dataset_key IS NOT NULL',
+        "SELECT key, value FROM meta WHERE substr(key,1,14)='v3_activation:'",
       );
-      final sealed = <String>{};
+      final legacy = <String>{};
+      final fp = <String, Set<String>>{};
       for (final row in rows) {
-        final ds = row['dataset_key'] as String?;
-        if (ds == null) continue;
-        if (await store.meta('v3_activation:$owner/$ds') != null) {
-          sealed.add(ds);
+        final key = row['key'] as String? ?? '';
+        final slash = key.indexOf('/', 'v3_activation:'.length);
+        if (slash < 0) continue;
+        final ds = key.substring(slash + 1);
+        if (ds.isEmpty) continue;
+        String? rowFp;
+        try {
+          final parsed = jsonDecode(row['value'] as String) as Map;
+          final f = parsed['contributor_fingerprint'];
+          if (f is String && f.isNotEmpty) rowFp = f;
+        } catch (_) {}
+        if (rowFp == null) {
+          legacy.add(ds);
+        } else {
+          (fp[rowFp] ??= {}).add(ds);
         }
       }
-      return sealed;
+      return SealedScopes(legacyDatasets: legacy, fpDatasets: fp);
     } catch (_) {
-      return const {};
+      return const SealedScopes();
     }
   }
 
   /// journal 조인 SELECT용 봉인 제외 조각(별칭 [alias]). 비어 있으면 ''라서
   /// 봉인 없음 때 SQL이 바이트 단위로 같다. 인자는 [args]에 덧붙인다.
+  /// NULL fingerprint/dataset 행은 귀속을 알 수 없어 제외하지 않는다.
   String _sealedExclusion(
-      Set<String> sealed, List<Object?> args, String alias) {
-    if (sealed.isEmpty) return '';
-    args.addAll(sealed);
-    return ' AND ($alias.dataset_key IS NULL OR $alias.dataset_key'
-        ' NOT IN ${_inPlaceholders(sealed)})';
+      SealedScopes sealed, List<Object?> args, String alias) {
+    final cond = _sealedCondition(sealed, args,
+        datasetCol: '$alias.dataset_key',
+        fpCol: '$alias.contributor_fingerprint');
+    if (cond.isEmpty) return '';
+    return ' AND NOT ($cond)';
   }
 
   /// outbox 단독 UPDATE용 봉인 제외 조각. 인자는 [args]에 덧붙인다.
-  String _sealedOutboxExclusion(Set<String> sealed, List<Object?> args) {
-    if (sealed.isEmpty) return '';
-    args.addAll(sealed);
+  String _sealedOutboxExclusion(SealedScopes sealed, List<Object?> args) {
+    final cond = _sealedCondition(sealed, args,
+        datasetCol: 'dataset_key', fpCol: 'contributor_fingerprint');
+    if (cond.isEmpty) return '';
     return ' AND event_id NOT IN (SELECT event_id FROM source_journal'
-        ' WHERE dataset_key IN ${_inPlaceholders(sealed)})';
+        ' WHERE $cond)';
   }
 
   /// A1-2 v3 lane routing with sticky activation (D23) and staging default
@@ -418,7 +483,7 @@ class CommunityUploader {
         ? (live!['ingest'] as Map)['contracts']
         : null;
     if (contracts is List && contracts.contains(3)) {
-      if (scopeKey != null) await _markV3Active(scopeKey);
+      if (scopeKey != null) await _markV3Active(scopeKey, context);
       return V3Activation.v3;
     }
     final active =
@@ -616,9 +681,9 @@ class CommunityUploader {
     // 받아들이고, uploader run 기록·envelope의 keyed id로 join한다.
     // Mutual exclusion은 실행별 고유 `leaseOwner`를 work_log 행보다 먼저
     // 획득해 보장한다. busy 실행은 work_log 행 없이 끝난다.
-    // P2-C: keyed run id는 lease 안에서 확정한다. lease 전에 resolve하면
-    // 동시 최초 두 실행이 서로 다른 id를 만들고, 뒤에 envelope 조회가 다른
-    // 값을 읽어 B2 join이 깨진다.
+    // P2-B: keyed run id는 gate·context 확정 뒤 _runUpload 안에서 한 번만
+    // 계산한다. 여기서 미리 만들면 gate 갱신 전 snapshot이 envelope에
+    // 고정된다. busy 경로용 임시 id만 둔다.
     var runId = newUuidV4(_random);
     final leaseOwner = 'run:${newUuidV4(_random)}:$trigger';
     UploadRunResult result;
@@ -639,23 +704,19 @@ class CommunityUploader {
         );
       } else {
         leasedStore = earlyStore;
-        // P2-C: keyed id를 lease 안에서 확정한다. 같은 lease를 쥔 실행만
-        // 여기까지 오므로, 동시 최초 실행의 resolver 경쟁은 원자적
-        // insert-if-absent가 막고, envelope는 아래 같은 값을 공유한다.
-        try {
-          final leaseCtx = await earlyStore.activeContext();
-          final leaseOwnerId =
-              await CommunityAuthService.instance.sessionUserId();
-          if (leaseCtx != null && leaseOwnerId != null) {
-            runId = await resolveUploadRunId(
-                store: earlyStore, context: leaseCtx, owner: leaseOwnerId);
-          }
-        } catch (_) {}
+        // _runUpload이 gate 확정 뒤 resolve한 id·keyed 여부. 예외로 _runUpload이
+        // 값을 못 돌려줄 때 failed 기록이 같은 id를 공유하게 한다.
+        var resolvedRunId = runId;
+        bool? resolvedKeyed;
         try {
           result = await WorkLog.track<UploadRunResult>(
             WorkCategory.upload,
             WorkStage.upload,
-            () => _runUpload(runId, trigger, leaseOwner),
+            () => _runUpload(runId, trigger, leaseOwner,
+                onResolved: (id, keyed) {
+                  resolvedRunId = id;
+                  resolvedKeyed = keyed;
+                }),
             result: (r) => r.result == 'failed'
                 ? WorkResult.failed
                 : ['sent', 'no_pending'].contains(r.result)
@@ -672,9 +733,11 @@ class CommunityUploader {
           );
         } catch (e) {
           result = UploadRunResult(
-            runId: runId,
+            runId: resolvedRunId,
             result: 'failed',
-            errorCode: e.runtimeType.toString(),
+            errorCode: resolvedKeyed == false
+                ? _withUnkeyedMarker(e.runtimeType.toString())
+                : e.runtimeType.toString(),
           );
           try {
             await _recordRun(
@@ -727,7 +790,7 @@ class CommunityUploader {
     final (control, waitUntil, _) = await _controlGate(store, _scopes(ctx));
     if (control == 'cooldown') return waitUntil;
     // P2-A: 봉인 행은 legacy 다음 기상 계산에서도 제외한다.
-    final sealed = await _sealedDatasets(store);
+    final sealed = await _sealedScopes(store);
     final sealedOuter = <Object?>[];
     final sealedInner = <Object?>[];
     final rows = await store.db.rawQuery(
@@ -976,8 +1039,21 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
     return 'blocked_gate';
   }
 
+  /// keyed run_id 보장이 없을 때(로그아웃·dataset 없음·resolver 실패) 결과에
+  /// 남기는 표시. 기존 outcome 코드는 유지하고 뒤에 덧붙인다. 조용한 임의
+  /// UUID 고정을 막는다.
+  static String _withUnkeyedMarker(String? code) {
+    if (code == null) return 'run_id_unkeyed';
+    if (code.contains('run_id_unkeyed')) return code;
+    return '$code+run_id_unkeyed';
+  }
+
   Future<UploadRunResult> _runUpload(
-      String runId, String trigger, String leaseOwner) async {
+    String runId,
+    String trigger,
+    String leaseOwner, {
+    void Function(String runId, bool keyed)? onResolved,
+  }) async {
     final store = await _openStore();
     final started = isoUtc(_now());
     final counts = {
@@ -991,13 +1067,18 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
     };
     final requestIds = <String>[];
     final state = _RunState();
+    // P2-B: gate·context 확정 뒤 resolve를 시도하기 전까지는 null이다.
+    // resolve를 시도했는데 keyed가 아니면 결과 코드에 표시한다.
+    bool? resolvedKeyed;
 
     Future<UploadRunResult> finish(String result) async {
       final out = UploadRunResult(
         runId: runId,
         result: result,
         counts: Map.of(counts),
-        errorCode: state.errorCode,
+        errorCode: resolvedKeyed == false
+            ? _withUnkeyedMarker(state.errorCode)
+            : state.errorCode,
         requestIds: List.of(requestIds),
         nextAttemptAt: state.nextAttemptAt,
       );
@@ -1077,6 +1158,22 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
       state.errorCode = 'writer_epoch_missing'; // 지어낸 epoch 로 보내지 않는다
       return finish('blocked_gate');
     }
+    // P2-B: keyed id는 gate·context·owner 검증이 끝난 이 scope에서 한 번만
+    // 계산한다. gate 전 snapshot과 gate 후 snapshot을 혼용하지 않으며,
+    // 이 runId를 uploader 결과·envelope가 공유한다. dataset·owner가 없어
+    // keyed를 만들 수 없으면 임의 UUID를 쓰되 결과 코드에 표시한다.
+    var keyed = false;
+    try {
+      final resolveOwner =
+          await CommunityAuthService.instance.sessionUserId();
+      if (ctx['dataset_key'] is String && resolveOwner != null) {
+        runId = await resolveUploadRunId(
+            store: store, context: ctx, owner: resolveOwner);
+        keyed = true;
+      }
+    } catch (_) {}
+    resolvedKeyed = keyed;
+    onResolved?.call(runId, keyed);
     final scopes = _scopes(ctx);
     final (control, waitUntil, lastError) = await _controlGate(store, scopes);
     if (control == 'cooldown') {
@@ -1171,7 +1268,7 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
     try {
       // P2-A: 이전 봉인 scope의 legacy outbox는 이 실행의 legacy 복구·정리·
       // 선택에서 제외한다. 새 dataset은 미활성으로 시작해도 봉인 행은 그대로다.
-      final sealed = await _sealedDatasets(store);
+      final sealed = await _sealedScopes(store);
 
       final sealedArgs = <Object?>[];
       final sealedOutbox = _sealedOutboxExclusion(sealed, sealedArgs);
@@ -1187,7 +1284,7 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
       try {
         counts['blocked'] = counts['blocked']! +
             await blockSupersededCorrections(
-                store: store, excludeDatasets: sealed);
+                store: store, exclude: sealed);
       } catch (_) {}
       if (trigger == 'manual' ||
           trigger == 'midnight' ||
@@ -1233,7 +1330,7 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
     _RunState state,
     Future<UploadRunResult> Function(String) finish,
     // P2-A: 봉인 scope의 legacy outbox 제외 집합(호출자가 lease 안에서 확정).
-    Set<String> sealed,
+    SealedScopes sealed,
   ) async {
     final started = _monotonicFn();
     final run = _Drain(owner);
@@ -1831,7 +1928,7 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
   /// manual/midnight/recovery: 현재 context 의 미ACK journal → outbox.
   /// P2-A: [sealed] dataset의 봉인 행은 legacy 정리·복구에서 제외한다.
   Future<void> _enqueueUnacked(CommunityStore store, String trigger,
-      [Set<String> sealed = const {}]) async {
+      [SealedScopes sealed = const SealedScopes()]) async {
     final context = await store.activeContext();
     if (context == null) return;
     final namespace = projectNamespace(supabaseUrl);
@@ -1840,11 +1937,10 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
     // journal 직접 조건과 서브쿼리 안 journal 조건에 같은 조각을 쓴다.
     final sealedJ = _sealedExclusion(sealed, sealedJArgs, 'j');
     final sealedPlainArgs = <Object?>[];
-    final sealedPlain = sealed.isEmpty
-        ? ''
-        : ' AND (dataset_key IS NULL OR dataset_key'
-            ' NOT IN ${_inPlaceholders(sealed)})';
-    sealedPlainArgs.addAll(sealed);
+    final sealedPlainCond = _sealedCondition(sealed, sealedPlainArgs,
+        datasetCol: 'dataset_key', fpCol: 'contributor_fingerprint');
+    final sealedPlain =
+        sealedPlainCond.isEmpty ? '' : ' AND NOT ($sealedPlainCond)';
     final sealedOutboxArgs = <Object?>[];
     final sealedOutbox = _sealedOutboxExclusion(sealed, sealedOutboxArgs);
     await store.transaction((tx) async {
@@ -1938,7 +2034,7 @@ OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)$sealedJ)
     String now,
     int limit,
     Set<String> exclude, [
-    Set<String> sealed = const {},
+    SealedScopes sealed = const SealedScopes(),
   ]) async {
     // While the server does not accept v2, a v2 row parked for it must not hold back the newer v1 row of the
     // same report (the v2 -> v1 fallback issues that v1 event); once v2 is back the parked row is the front again.
@@ -1982,7 +2078,7 @@ OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)$sealedJ)
   Future<int> _sendableCount(
     CommunityStore store,
     Map<String, Object?> ctx, [
-    Set<String> sealed = const {},
+    SealedScopes sealed = const SealedScopes(),
   ]) async {
     final sealedArgs = <Object?>[];
     final sealedSql = _sealedExclusion(sealed, sealedArgs, 'j');
