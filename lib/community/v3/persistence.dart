@@ -15,8 +15,12 @@ abstract class V3State {
 }
 
 class SqlV3State implements V3State {
+  // M1b item6: Database가 아니라 DatabaseExecutor를 받는다. 호출자가 sqflite
+  // transaction 콜백의 tx를 넘기면 v3 state 쓰기가 그 트랜잭션에 참여한다
+  // (challenge store·campaign store와 같은 joint transaction).
+  // Database는 DatabaseExecutor이므로 기존 호출(store.db)은 그대로 된다.
   SqlV3State(this.db, this.scope);
-  final Database db;
+  final DatabaseExecutor db;
   final String scope;
   Future<void> initialize() => db.execute(
     'CREATE TABLE IF NOT EXISTS v3_client_state(scope TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(scope,key))',

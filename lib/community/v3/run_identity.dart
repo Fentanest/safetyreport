@@ -240,16 +240,18 @@ Future<UploadRunSnapshot> resolveUploadRunSnapshot({
   required CommunityStore store,
   required Map<String, Object?> context,
   required String owner,
+  // M1b item6: joint transaction 참여용 executor. 주면 그 executor로 읽고 쓰고
+  // 트랜잭션을 새로 열지 않는다(호출자가 원자성을 소유). 안 주면 기존처럼
+  // exclusive 트랜잭션으로 읽고 쓴다.
+  DatabaseExecutor? executor,
 }) async {
   final dataset = context['dataset_key'];
   if (dataset is! String) throw StateError('dataset_key missing');
-  final local = await store.localDatasetId();
+  final local = await store.localDatasetId(executor);
   final scope = v3StateScope(owner: owner, dataset: dataset, local: local);
-  await SqlV3State(store.db, scope).initialize();
-  // Exclusive: concurrent first runs serialize here, so the second sees the
-  // first run's committed row and returns the same id.
-  final runId = await store.db.transaction((tx) async {
-    final rows = await tx.query(
+  await SqlV3State(executor ?? store.db, scope).initialize();
+  Future<String> readWrite(DatabaseExecutor ex) async {
+    final rows = await ex.query(
       'v3_client_state',
       columns: ['value'],
       where: 'scope=? AND key=?',
@@ -276,13 +278,19 @@ Future<UploadRunSnapshot> resolveUploadRunSnapshot({
       localDatasetId: local,
       campaignGeneration: context['campaign_generation'],
     );
-    await tx.insert(
+    await ex.insert(
       'v3_client_state',
       {'scope': scope, 'key': 'run_identity', 'value': jsonEncode(record.toJson())},
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
     return record.runId;
-  }, exclusive: true);
+  }
+
+  // Exclusive: concurrent first runs serialize here, so the second sees the
+  // first run's committed row and returns the same id.
+  final runId = executor != null
+      ? await readWrite(executor)
+      : await store.db.transaction(readWrite, exclusive: true);
   return UploadRunSnapshot(
     runId: runId,
     owner: owner,
@@ -308,10 +316,11 @@ Future<String> resolveUploadRunId({
   required CommunityStore store,
   required Map<String, Object?> context,
   required String owner,
+  DatabaseExecutor? executor,
 }) async {
   try {
     return (await resolveUploadRunSnapshot(
-            store: store, context: context, owner: owner))
+            store: store, context: context, owner: owner, executor: executor))
         .runId;
   } catch (_) {
     return newUuidV4();
@@ -328,13 +337,14 @@ Future<String?> recordUploadSessionAttempt({
   required ({String owner, String loginEpoch}) identity,
   required Map<String, Object?> context,
   required Map<String, Object?> request,
+  DatabaseExecutor? executor,
 }) async {
   try {
     final dataset = context['dataset_key'];
     if (dataset is! String) return null;
-    final local = await store.localDatasetId();
-    final state = SqlV3State(
-        store.db, v3StateScope(owner: identity.owner, dataset: dataset, local: local));
+    final local = await store.localDatasetId(executor);
+    final state = SqlV3State(executor ?? store.db,
+        v3StateScope(owner: identity.owner, dataset: dataset, local: local));
     await state.initialize();
     // P3-A: shared write path with linkSessionAttempt — records AND prunes
     // to 100 rows, so sustained rejections cannot accumulate unboundedly.
@@ -342,7 +352,8 @@ Future<String?> recordUploadSessionAttempt({
     if (attemptId == null) return null;
     // P2-C: same atomic helper as the uploader/envelope path.
     final runId = await resolveUploadRunId(
-        store: store, context: context, owner: identity.owner);
+        store: store, context: context, owner: identity.owner,
+        executor: executor);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
         v3CorrelationPrefsKey(identity.owner),
