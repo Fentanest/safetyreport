@@ -5,6 +5,21 @@ import 'client.dart';
 import 'persistence.dart';
 import 'wire.dart';
 
+/// 복구 batch의 소유 lane·generation namespace (P2-A handoff).
+///
+/// namespace는 현재 전송 worker가 아니라 검증된 원본 batch에서 복원한다.
+/// signed canonical 바이트의 일부인 purpose·campaign_generation을 보므로,
+/// 변조되면 digest·서명 검증에서 걸린다. campaign batch는 생성 때
+/// [campaignHeadNamespace] 아래 head를 만들므로 같은 함수로 복원하면
+/// 정확히 일치한다. normal batch는 ''이다.
+String _batchHeadNamespace(Map<String, Object?> body) {
+  if (body['purpose'] == 'campaign') {
+    final generation = body['campaign_generation'];
+    if (generation != null) return campaignHeadNamespace(generation);
+  }
+  return '';
+}
+
 /// Durable v3 event/body/ACK/receipt lane; legacy outbox records are untouched.
 /// A caller must hold the upload lease and recheck its owner/dataset/connection.
 class V3Upload {
@@ -205,6 +220,10 @@ class V3Upload {
     final run = await runId();
     IssuedUploadSession? issued;
     final events = <String, Map<String, Object?>>{};
+    // event_id별 소유 lane·generation namespace (P2-A handoff).
+    // 재개 batch는 원본 batch에서 복원하고, 새로 만든 event는 이 worker의
+    // namespace를 쓴다. receipt 저장·due 조회까지 전달된다.
+    final eventNamespaces = <String, String>{};
     final fresh = <_ReceiptQuery>[];
     // Resume uncertain outcomes before observing new content. Superseded scopes
     // retain their exact signed bytes for audit but are never sent under a new binding.
@@ -217,6 +236,7 @@ class V3Upload {
         await state.remove(entry.key);
       } else {
         events[id] = e.cast<String, Object?>();
+        eventNamespaces[id] = _batchHeadNamespace(body);
       }
     }
     for (final input in inputs.take(20)) {
@@ -228,6 +248,7 @@ class V3Upload {
             revisionOverrides?[input['source_report_id'] as String],
       );
       events[e['event_id'] as String] = e;
+      eventNamespaces[e['event_id'] as String] = headNamespace;
     }
     for (final e in events.values) {
       await fence();
@@ -315,6 +336,7 @@ class V3Upload {
         id: id,
         event: e,
         receiptId: ackRow['receipt_id'] as String,
+        headNamespace: eventNamespaces[id] ?? headNamespace,
       ));
     }
     // Receipts go out batched (contract event_ids maxItems 20): one batch per
@@ -414,13 +436,11 @@ class V3Upload {
           ...row.cast<String, Object?>(),
           '_source_report_id': q.event['source_report_id'],
           '_next_poll_ms': nextMs,
-          // 인계 정보 (P2-A handoff): 이 receipt가 속한 lane·세대 head
-          // namespace. 일반 due worker가 campaign event의 정확한 head를
-          // 찾을 때 쓴다. 없으면 normal lane 것으로 본다.
-          // 재조회가 덮어쓰지 않게 기존 값을 유지한다.
-          '_head_namespace': (await state.read('receipt:${q.id}'))?[
-                  '_head_namespace'] ??
-              headNamespace,
+          // 인계 정보 (P2-A handoff): 소유 lane·generation namespace를
+          // _ReceiptQuery가 들고 오므로 처리 worker와 무관하게 정확하다.
+          // 복구 batch는 원본 batch에서, 신규 event는 생성 worker에서,
+          // due 재조회는 저장된 값에서 가져온다.
+          '_head_namespace': q.headNamespace,
         });
         if (published) {
           await state.remove('receipt_due:${q.id}');
@@ -476,6 +496,7 @@ class V3Upload {
         id: id,
         event: event,
         receiptId: ackRow['receipt_id'] as String,
+        headNamespace: ns,
       ));
     }
     await _pollReceipts(result, datasetKey, queries, repolled: true);
@@ -484,8 +505,16 @@ class V3Upload {
 
 class _ReceiptQuery {
   const _ReceiptQuery(
-      {required this.id, required this.event, required this.receiptId});
+      {required this.id,
+      required this.event,
+      required this.receiptId,
+      required this.headNamespace});
   final String id;
   final Map<String, Object?> event;
   final String receiptId;
+
+  /// 이 receipt가 속한 lane·generation head namespace (P2-A handoff).
+  /// fresh 조회는 소유 batch·worker에서, due 조회는 저장된 인계 정보에서
+  /// 가져온다.
+  final String headNamespace;
 }

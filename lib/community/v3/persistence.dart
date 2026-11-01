@@ -7,6 +7,14 @@ import 'wire.dart';
 
 const v3PendingStorageKey = 'community_v3_attestation_pending';
 
+/// lane·세대별 head namespace. normal lane은 '' 그대로 쓴다.
+/// campaign은 generation까지 포함해 lane·세대가 다르면 head/event_id를
+/// 공유하지 않는다. 같은 report라도 normal head를 campaign이 재사용해
+/// purpose가 섞이는 일이 없고, 기존 signed event를 변조하지도 않는다.
+/// v3 state key 배치의 공유 계약이라 v3 층에 둔다 (P2-A).
+String campaignHeadNamespace(Object? generation) =>
+    'campaign:${generation ?? 'x'}:';
+
 abstract class V3State {
   Future<Map<String, Object?>?> read(String key);
   Future<Map<String, Map<String, Object?>>> entries(String prefix);

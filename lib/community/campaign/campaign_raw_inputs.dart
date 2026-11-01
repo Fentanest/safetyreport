@@ -20,12 +20,10 @@ import '../v3/source_queue.dart' show v3ReadyInput;
 import '../v3/wire.dart' show v3SourceKey;
 import 'manifest.dart';
 
-/// campaign lane head namespace. normal lane은 '' 그대로 쓴다.
-/// generation까지 포함해 lane·세대가 다르면 head/event_id를 공유하지
-/// 않는다. 같은 report라도 normal head를 campaign이 재사용해 purpose가
-/// 섞이는 일이 없고, 기존 signed event를 변조하지도 않는다 (P2-A).
-String campaignHeadNamespace(Object? generation) =>
-    'campaign:${generation ?? 'x'}:';
+/// campaign lane head namespace. v3 층의 공유 계약을 재노출한다.
+/// 새 코드는 `package:safetyreport/community/v3/persistence.dart`에서
+/// 직접 가져온다.
+export '../v3/persistence.dart' show campaignHeadNamespace;
 
 /// board 항목과 저장 원문 대조 결과.
 class ResolvedCampaignInputs {

@@ -1721,4 +1721,178 @@ void main() {
     expect((normalHead!['event'] as Map)['event_id'],
         isNot((campHead['event'] as Map)['event_id']));
   });
+
+  test('복구 batch의 최초 receipt도 원본 lane namespace를 유지한다 (P2-A)',
+      () async {
+    // Astra recovered_receipt probe 이관 (출처 표기): campaign batch가
+    // 중단된 뒤 일반 lane이 복구해 최초 receipt를 저장해도 namespace는
+    // 원본 소유 lane·generation(campaign:1:)이다.
+    var published = false;
+    var rejectIngest = true;
+    String? initialDigest;
+    final events = <String, Map<String, Object?>>{};
+    Map<String, Object?> content(Map e) => {
+          'source_report_key': v3SourceKey(e['source_report_id'] as String),
+          'raw_sha256': (e['raw'] as Map)['sha256'],
+          'supplement_sha256': e['supplement_sha256'],
+          'content_revision': e['source_revision'],
+        };
+    var polls = 0;
+    final lane = await openLane(intercept: (req) async {
+      final body = decodeBody(req);
+      if (req.url.path.endsWith('/community-ingest-v3') &&
+          !req.url.path.endsWith('/receipts')) {
+        final e = (body['events'] as List).single as Map;
+        events[e['event_id'] as String] = e.cast<String, Object?>();
+        if (rejectIngest) {
+          initialDigest = v3HashForRequest(body);
+          return http.Response(
+              '{"error": {"code": "temporary", "retryable": true}}', 503);
+        }
+        // 원본 canonical 요청 그대로 재전송해야 한다.
+        expect(v3HashForRequest(body), initialDigest);
+        return http.Response(
+            jsonEncode({
+              'protocol': 3,
+              'request_id': body['request_id'],
+              'request_digest': v3HashForRequest(body),
+              'dataset_revision': '1',
+              'eligibility_revision': '1',
+              'challenge': null,
+              'results': [
+                {
+                  'event_id': e['event_id'],
+                  'status': 'stored',
+                  'durable': true,
+                  'attested': true,
+                  'receipt_id': 'receipt-x',
+                  'content': content(e),
+                  'parse_status': 'pending',
+                  'publication_status': 'pending',
+                  'not_public_reason': null,
+                },
+              ],
+            }),
+            200);
+      }
+      if (req.url.path.endsWith('/receipts')) {
+        polls++;
+        return http.Response(
+            jsonEncode({
+              'protocol': 3,
+              'results': [
+                for (final id in (body['event_ids'] as List).cast<String>())
+                  {
+                    'event_id': id,
+                    'attested': true,
+                    'state': published ? 'published' : 'parse_pending',
+                    'receipt_id': 'receipt-x',
+                    'content': content(events[id]!),
+                    'not_public_reason': null,
+                  },
+              ],
+            }),
+            200);
+      }
+      return null;
+    });
+    var seq = 9300;
+    Future<CampaignSendResult> send() => runCampaignLane(
+          key: lane.key,
+          status: CampaignStatusInput(
+              generation: 1,
+              state: 'pending',
+              operation: 'collect',
+              uploadAllowed: 'allowed'),
+          liveAdvertisement: const {'ingest': {'contracts': [3]}},
+          isStaging: false,
+          listItems: () => [
+            CampaignItem(
+              sourceReportKey: v3SourceKey('r-camp-1'),
+              rawSha256:
+                  sha256.convert(utf8.encode(lane.rawBody)).toString(),
+              supplementSha256:
+                  lane.snapshot['supplement_sha256'] as String?,
+              contentRevision: 1,
+              state: 'candidate',
+              exclusionReason: null,
+            ),
+          ],
+          now: DateTime.now().toUtc(),
+          sessionFactory: () async => testSession(),
+          sign: (_) async => fakeDer(),
+          sequenceAllocator: () async => ++seq,
+          loadRaw: (_) async =>
+              RawSnapshotLoad(RawSnapshotState.ready, lane.snapshot),
+          store: lane.store,
+          httpClient: lane.counting,
+          token: ({rejected}) async => 'tok-test',
+          sessionOwner: () async => _account,
+          sessionLoginEpoch: () async => 'e1',
+          current: () async => true,
+        );
+    final first = await send();
+    expect(first.decision, CampaignSendDecision.notReady);
+    expect(polls, 0);
+    // 실제 DB close/reopen: campaign head와 pending batch가 남는다.
+    final path = lane.store.path;
+    await CommunityStore.closeForTest(path);
+    final reopened = await CommunityStore.open(
+        path: path, factory: databaseFactoryFfi);
+    addTearDown(() => CommunityStore.closeForTest(reopened.path));
+    final scope = v3StateScope(
+        owner: _account, dataset: 'a' * 64, local: 'local-1');
+    final state = SqlV3State(reopened.db, scope);
+    final id = events.keys.single;
+    expect(await state.read('batch:$id'), isNotNull);
+    expect(await state.read('receipt:$id'), isNull);
+    expect(await state.read('head:campaign:1:r-camp-1'), isNotNull);
+    // 일반 worker가 같은 scope의 pending batch를 재개한다 (입력 없음).
+    rejectIngest = false;
+    var later = DateTime.now().toUtc().add(const Duration(minutes: 2));
+    Future<Map<String, int>> normal() => V3Upload(
+          api: lane.api,
+          state: state,
+          session: () async => testSession(),
+          sequence: (_) async => ++seq,
+          sign: (_) async => fakeDer(),
+          current: () async => true,
+          runId: () async => 'normal-test-run',
+          now: () => later,
+        ).run(
+          inputs: const [],
+          version: '2.7.0',
+          trigger: 'manual',
+          datasetKey: 'a' * 64,
+          binding: const {
+            'connection_id': _connection,
+            'consent_grant_id': _grant,
+            'writer_epoch': 7,
+          },
+        );
+    final recovered = await normal();
+    expect(recovered['sent'], 1);
+    expect(polls, 1);
+    expect(await state.read('batch:$id'), isNull);
+    final stored = await state.read('receipt:$id');
+    expect(stored!['state'], 'parse_pending');
+    // 최초 receipt의 namespace는 복구 worker가 아니라 원본 lane 것이다.
+    expect(stored['_head_namespace'], 'campaign:1:');
+    expect(await state.read('head:r-camp-1'), isNull,
+        reason: '복구는 normal head를 만들지 않는다');
+    // due 도래 뒤 같은 worker가 다시 실행하면 갱신·정리된다.
+    published = true;
+    later = later.add(const Duration(minutes: 20));
+    await normal();
+    expect(polls, 2);
+    expect((await state.read('receipt:$id'))!['state'], 'published');
+    expect(await state.read('receipt_due:$id'), isNull);
+    // owner/dataset/local scope 격리: 다른 저장소에는 보이지 않는다.
+    final foreign = SqlV3State(
+        reopened.db,
+        v3StateScope(
+            owner: _account, dataset: 'a' * 64, local: 'other-local'));
+    expect(await foreign.read('receipt:$id'), isNull);
+    expect(await foreign.read('head:campaign:1:r-camp-1'), isNull);
+  });
 }
