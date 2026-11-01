@@ -542,13 +542,13 @@ class CommunityUploader {
     _active = done.future;
     _activeSeq = ++_runSeq;
     _activeTrigger = trigger;
-    // P1-2: uploader run + envelope share one keyed run id (B2 join).
-    // Falls back to a fresh uuid when logged out, as before.
-    // NOTE (P1-A/P2-A fix): the keyed id is used for correlation records
-    // ONLY. Mutual exclusion uses the separate per-execution `leaseOwner`
+    // D26: the keyed id is the B2 join key (work_log.run_id = envelope
+    // run_id). Mutual exclusion uses the separate per-execution `leaseOwner`
     // acquired below, *before* any work_log row, so concurrent executions
-    // can never collide on the shared key and a busy execution leaves no
-    // orphaned diagnostic row.
+    // never reach begin together; a busy execution leaves no orphaned row.
+    // If native still refuses the keyed begin (duplicate active key), the
+    // work_log row falls back to an execution-unique id and the result
+    // errorCode carries `work_log_run_id_fallback` (never silent).
     var runId = newUuidV4(_random);
     try {
       final earlyStore = await _openStore();
@@ -578,11 +578,18 @@ class CommunityUploader {
         );
       } else {
         leasedStore = earlyStore;
+        // Set by onBegin before the action runs; read by _runUpload when it
+        // stamps its result, so the single upload_runs record carries the
+        // fallback marker without a second write.
+        var workLogFellBack = false;
         try {
           result = await WorkLog.track<UploadRunResult>(
             WorkCategory.upload,
             WorkStage.upload,
-            () => _runUpload(runId, trigger, leaseOwner),
+            () => _runUpload(
+                runId, trigger, leaseOwner, () => workLogFellBack),
+            runId: runId,
+            onBegin: (r) => workLogFellBack = r.fellBack,
             result: (r) => r.result == 'failed'
                 ? WorkResult.failed
                 : ['sent', 'no_pending'].contains(r.result)
@@ -601,7 +608,8 @@ class CommunityUploader {
           result = UploadRunResult(
             runId: runId,
             result: 'failed',
-            errorCode: e.runtimeType.toString(),
+            errorCode: _withWorkLogFallback(
+                e.runtimeType.toString(), workLogFellBack),
           );
           try {
             await _recordRun(
@@ -899,8 +907,19 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
     return 'blocked_gate';
   }
 
-  Future<UploadRunResult> _runUpload(
-      String runId, String trigger, String leaseOwner) async {
+  /// D26 fallback marker: the work_log row could not use the keyed run id,
+  /// so its join to the envelope is unknown. Appended, never replacing the
+  /// upload outcome code, and recorded in upload_runs.error_code via the
+  /// single _recordRun write (no silent omission).
+  static String? _withWorkLogFallback(String? code, bool fellBack) {
+    if (!fellBack) return code;
+    if (code == null) return 'work_log_run_id_fallback';
+    if (code.contains('work_log_run_id_fallback')) return code;
+    return '$code+work_log_run_id_fallback';
+  }
+
+  Future<UploadRunResult> _runUpload(String runId, String trigger,
+      String leaseOwner, bool Function() workLogFellBack) async {
     final store = await _openStore();
     final started = isoUtc(_now());
     final counts = {
@@ -920,7 +939,7 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
         runId: runId,
         result: result,
         counts: Map.of(counts),
-        errorCode: state.errorCode,
+        errorCode: _withWorkLogFallback(state.errorCode, workLogFellBack()),
         requestIds: List.of(requestIds),
         nextAttemptAt: state.nextAttemptAt,
       );
@@ -937,7 +956,7 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
       return UploadRunResult(
         runId: runId,
         result: 'blocked_gate',
-        errorCode: state.errorCode,
+        errorCode: _withWorkLogFallback(state.errorCode, workLogFellBack()),
       );
     }
     // 삭제 뒤 로컬 차단이 끝나기 전에는 아무것도 보내지 않는다(Sol H-03, PC 와 같음).

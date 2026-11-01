@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-11-02 — W4 D26 (B2 work_log.run_id = envelope keyed id)
+
+- D26: 업로드 lease를 얻은 뒤에 work_log를 keyed run id로 begin한다(lease 직렬화). keyed begin이 native에 거부되면(중복 active 키) 실행 고유 id로 1회 대체하고, 그 사실을 결과 errorCode에 `work_log_run_id_fallback`으로 남긴다(기존 코드에 추가, 조용한 누락 금지). 근거: `NativeWorkLogStore.begin`은 `require(!active.has(run))`으로 동시 중복만 거부하고(`NativeWorkLogStore.kt:117-119`), `finish`가 active에서 지우며(`:125-129`), 프로세스 재시작 시 `recover`가 잔류 active를 interrupted 행으로 정리하므로(`:75-80`) 순차 재사용은 거부되지 않는다 — D26 두 번째 경우(순차 거부)가 아니라 첫 경우(lease 직렬화 + 충돌 시 대체)에 해당한다.
+- 시험(`work_log_run_id_test`): 두 순차 실행의 work_log begin이 모두 keyed와 같음; keyed begin 1회 거부 시 대체 id 행 1건 + 결과 코드에 마커 포함; 선점 lease 시 busy + begin 0회(기존 유지).
+
 ## 2026-11-02 — W4 재수정 (P1-A 분리·P2-A·D23 봉인 범위·P3)
 
 - P1-A: lease owner를 실행마다 고유하게(`run:<uuid>:<trigger>`) 만들고, 업로드 실행 전에 먼저 획득한다. keyed run id는 work_log·envelope·run 기록 같은 상관 기록에만 쓴다. busy_other_run은 work_log 행 없이 끝난다(실행 안 함). 시험: keyed owner로 선점된 lease에서 실행하면 busy + workLogBegin 0회.

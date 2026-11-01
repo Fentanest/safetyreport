@@ -73,21 +73,47 @@ class WorkLog {
   static bool get enabled => enabledForTest ?? Platform.isAndroid;
   static Future<WorkLogRun> begin(
     WorkCategory category,
-    WorkStage stage,
-  ) async {
+    WorkStage stage, {
+    /// Explicit run id (D26: the v3 lane keyed run id, so the work_log row
+    /// joins the envelope on run_id). Falls back to a fresh uuid when null.
+    /// A keyed begin rejected by native (duplicate active key) is retried
+    /// once with a fresh uuid and reported via [WorkLogRun.fellBack].
+    String? runId,
+  }) async {
     if (!enabled) return WorkLogRun._(null);
     try {
       final identity = await SecureStorageMigration.isDone()
           ? await CommunityAuthService.instance.workLogIdentity()
           : null;
+      Future<void> invoke(String id) => channel.invokeMethod<Object?>(
+            'workLogBegin',
+            {
+              'owner_user_id': identity?.owner,
+              'login_epoch': identity?.loginEpoch ?? 'unbound',
+              'run_id': id,
+              'category': category.name,
+              'stage': stage.code,
+            },
+          );
+      if (runId != null) {
+        try {
+          await invoke(runId);
+          return WorkLogRun._(runId);
+        } catch (_) {
+          // D26: native refused the keyed id (active key collision).
+          // Retry once with an execution-unique id instead of losing the row.
+          try {
+            final fallback = newUuidV4();
+            await invoke(fallback);
+            return WorkLogRun._(fallback, fellBack: true);
+          } catch (_) {
+            await recordFailure();
+            return WorkLogRun._(null);
+          }
+        }
+      }
       final id = newUuidV4();
-      await channel.invokeMethod<Object?>('workLogBegin', {
-        'owner_user_id': identity?.owner,
-        'login_epoch': identity?.loginEpoch ?? 'unbound',
-        'run_id': id,
-        'category': category.name,
-        'stage': stage.code,
-      });
+      await invoke(id);
       return WorkLogRun._(id);
     } catch (_) {
       await recordFailure();
@@ -141,8 +167,11 @@ class WorkLog {
     Future<T> Function() action, {
     WorkResult Function(T)? result,
     WorkCounts Function(T)? counts,
+    String? runId,
+    void Function(WorkLogRun)? onBegin,
   }) async {
-    final run = await begin(category, stage);
+    final run = await begin(category, stage, runId: runId);
+    onBegin?.call(run);
     var outcome = WorkResult.failed;
     var tally = const WorkCounts(failed: 1);
     try {
@@ -158,8 +187,12 @@ class WorkLog {
 }
 
 class WorkLogRun {
-  WorkLogRun._(this.id);
+  WorkLogRun._(this.id, {this.fellBack = false});
   final String? id;
+
+  /// True when the requested keyed run id was refused and a fresh id was
+  /// used instead (D26 fallback). Callers record this in their result code.
+  final bool fellBack;
   bool _closed = false;
   Future<void> finish(
     WorkResult result, [
