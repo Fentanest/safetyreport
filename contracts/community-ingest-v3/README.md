@@ -87,6 +87,18 @@ upload_allowed 네 작업은 runtime/uploadAllowed.ts·공용 벡터에 따른�
 
 coverage는 **본인 dataset의 같은 content 키 receipt가 파싱 단계를 마쳤는가**로 판정한다. 공개 여부는 coverage 조건 아님. 충돌도 covered, 승인 제외/completed_with_gaps로 보내지 않는다. typed 비대상은 covered, 재시도 가능한 parse_failed는 missing. reconcile missing에는 not_public이 없다. 공개 불가 수는 certificate.not_public_count 집계로만 표시한다. target_count=covered_count+approved_exclusion_count, unresolved=0, 실제 content 대조 후 서버만 certificate 생성. device 완료와 account 완료 구분, account는 active writer 고정 목록 기준이다.
 
+`POST /community-ingest-v3/campaign/reconcile`은 서명된 `reconcile-request`를 받는다. 같은 generation/run/manifest의 commit과 header를 확인하며, 원문 현재 포인터가 v3이고 이번 캠페인의 같은 content·writer/grant receipt 및 성공한 목표 parser/registry 결과를 가리킬 때 covered다. receipt가 참조하는 run/manifest도 commit되어야 한다. writer 인계 전 같은 캠페인의 coverage는 재사용할 수 있지만 다른 캠페인·v2·다른 내용은 재사용하지 않는다. 같은 해시의 더 새 current revision은 옛 동일 내용 목표를 충족할 수 있다. 현재 동의 lineage와 원문 동의 lineage도 일치해야 한다.
+
+최상위 결과는 account 합집합, 선택 `device`는 요청한 불변 manifest 항목 자체의 상태/건수/확인서다. account의 알려진 해시로 device의 null 원문을 채워 완료 처리하지 않는다. account pending + device complete, account complete + device pending 모두 가능하다. 밀려난 writer 또는 더 새 commit에 대체된 목록은 `superseded_waiting`/certificate=null. 제외 요청만으로는 승인되지 않으며, 승인된 content와 일치하는 서버 승인만 별도 분모로 센다. 일반 캠페인 확인서로 복구를 완료하지 않는다.
+
+`target_sha256`은 source_report_key 순으로 정렬한 `{content_revision,raw_sha256,source_report_key,supplement_sha256}` 배열의 canonical SHA-256이다(기존 공용 target 벡터). Edge가 서명 후 서버 snapshot 배열을 정규화하고, DB는 잠금 안에서 배열의 현재값 일치와 전달된 바이트 해시를 검사한다. snapshot 경합이면 재시도 가능한 오류이며 확인서를 저장하지 않는다. parser/registry/current receipt의 내부 evidence fingerprint는 이 공개 digest와 별도로 보관한다. 확인서는 발급 시점의 역사적 증거다. 상태가 바뀐 뒤에는 새 request_id로 다시 대조하며, 동일 request_id 재생은 저장된 응답 그대로다.
+
+`missing`은 source_report_key 오름차순 최대 500개, cursor는 마지막 키(hex64) 또는 null이다. 각 페이지 응답의 전체 건수는 해당 요청 시점의 전체 합집합 기준이다. 페이지 사이 변경 가능하므로 마지막 페이지에서 건수 합산으로 완료를 추정하지 않는다. 서버 certificate만 완료 근거다.
+
+O3 시작은 `ops.v3_campaign_start(actor,request_key,reason)` 한 트랜잭션에서 계정/데이터셋·당시 모바일 writer·동의 상태를 고정한다. `snapshot_finalized_at`, `expected_participant_count`, `target_snapshot_revision`이 함께 저장된 세대만 확인서를 발급한다. 0명 확정과 미생성을 구분하며, 이후 참여자 삭제/철회로 고정 기대 분모를 다시 줄이지 않는다. `campaign_runtime_ready`는 기본 false로, 이 구현만으로 실제 캠페인 시작이나 O7/O12 전체 준비를 선언하지 않는다.
+
+확인서 발급에는 `(generation, account_id, dataset_key)` participant가 존재하고 그 `target_revision`이 세대의 `target_snapshot_revision`과 같아야 한다. 시작 이후 새 계정을 자동 편입하거나 분모 밖에서 완료시키지 않는다. 미참여/스냅샷 불일치는 `campaign_not_participant`(409, 상태 재조회)다. 서버 승인 제외는 승인된 원문·보충값·revision에만 유효하다. 같은 키에 다른 current raw가 생기면 옛 승인 기록은 보존하되 제외 집계에서 빼고 미해결로 남긴다. 기기 확인서에도 같은 제한이 적용된다.
+
 소유 충돌 raw는 foreign_hold로 비공개 보관하고 guard/통계/공개/챌린지 대상에서 제외한다. 정상 건과 같은 ACK/revision·queue 단계, 공개 조회 state/generic 사유. 본인 서버 목록에 포함한다. ops만 구체사유를 본다. 앱·확장에 '다른 사람이 공유' 문구 금지. 계정 KST 일일 신규 식별자 3,000 및 raw bytes 1GiB(잠정), 충돌과 무관한 429. 기존 식별자 재전송은 신규 수 제외, bytes는 별도 계산한다. 공개 집계 결과 차분 채널은 여전히 남는 위험이며 식별자 선점 대응은 D7에 따라 이번 범위 밖이다.
 
 ## 신호·호환·사본
