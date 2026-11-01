@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/rebuild/community_rebuild.dart';
 import 'package:safetyreport/community/upload/community_uploader.dart';
 import 'package:safetyreport/community/v3/run_identity.dart';
 import 'package:safetyreport/models/app_mode.dart';
@@ -493,5 +494,42 @@ void main() {
     await uploader().requestCommunityUpload('manual');
     expect(legacyCalls, greaterThan(0),
         reason: 'NULL-dataset row must stay selectable under legacy seal');
+  });
+
+  test('광고 대기 중 full resync 회전은 고정 id와 새 scope를 섞지 않는다(누적 P2-A)',
+      () async {
+    // 검수자 재현(local_rotation_test.dart "ASTRA full resync during
+    // advertisement keeps run id scope valid")을 저장소 시험으로 옮김.
+    // 광고 fetch seam에서 실제 rotateForFullResync를 호출한 뒤 [3] 반환.
+    final ctx = (await store.activeContext())!;
+    final oldLocal = await store.localDatasetId();
+    final oldKey = await resolveUploadRunId(
+        store: store, context: ctx, owner: 'owner-1');
+    CommunityUploader.fetchV3AdvertisementForTest = (_) async {
+      await CommunityRebuild.rotateForFullResync(store,
+          sourceNamespace: 'synthetic-source');
+      return {
+        'ingest': {
+          'contracts': [3]
+        }
+      };
+    };
+    final result = await uploader().requestCommunityUpload('manual');
+    final local = await store.localDatasetId();
+    final key = await resolveUploadRunId(
+        store: store,
+        context: (await store.activeContext())!,
+        owner: 'owner-1');
+    expect(local, isNot(oldLocal));
+    final fenced = result.errorCode == 'context_mismatch' ||
+        result.errorCode == 'context_changed' ||
+        result.errorCode == 'scope_changed';
+    expect(fenced || result.runId == key, isTrue,
+        reason:
+            'must reject changed local scope or pin the id for the local scope actually used by runtime');
+    if (fenced) {
+      expect(result.runId, oldKey);
+      expect(key, isNot(oldKey));
+    }
   });
 }

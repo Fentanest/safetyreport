@@ -1172,16 +1172,23 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
     // 계산한다. gate 전 snapshot과 gate 후 snapshot을 혼용하지 않으며,
     // 이 runId를 uploader 결과·envelope가 공유한다. dataset·owner가 없어
     // keyed를 만들 수 없으면 임의 UUID를 쓰되 결과 코드에 표시한다.
+    // 누적 P2-A: id와 함께 전체 scope snapshot을 고정한다. 광고 조회 await
+    // 동안 local이 회전해도 고정 id와 새로 읽은 scope를 섞지 않고, 진입·전송
+    // fence에서 대조해 중단한다.
     var keyed = false;
+    UploadRunSnapshot? runSnapshot;
     try {
       final resolveOwner =
           await CommunityAuthService.instance.sessionUserId();
       if (ctx['dataset_key'] is String && resolveOwner != null) {
-        runId = await resolveUploadRunId(
+        runSnapshot = await resolveUploadRunSnapshot(
             store: store, context: ctx, owner: resolveOwner);
+        runId = runSnapshot.runId;
         keyed = true;
       }
-    } catch (_) {}
+    } catch (_) {
+      runSnapshot = null;
+    }
     resolvedKeyed = keyed;
     onResolved?.call(runId, keyed);
     final scopes = _scopes(ctx);
@@ -1212,6 +1219,24 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
       return finish(e.retryable ? 'cooldown' : 'blocked_gate');
     }
     if (activation == V3Activation.v3) {
+      // 누적 P2-A 진입 fence: 광고 조회 await 동안 local이 회전했으면 고정
+      // id(L1)와 새 scope(L2)를 섞지 않고 이 실행을 중단한다. 다음 실행이
+      // 새 scope의 id로 다시 시작한다. runtime 진입·전송 fence가 2차로
+      // 같은 snapshot을 대조한다.
+      if (keyed && runSnapshot != null) {
+        try {
+          final snapshot = runSnapshot;
+          final liveLocal = await store.localDatasetId();
+          final liveCtx = await store.activeContext();
+          final liveOwner =
+              await CommunityAuthService.instance.sessionUserId();
+          if (!snapshot.matches(
+              owner: liveOwner, context: liveCtx, local: liveLocal)) {
+            state.errorCode = 'context_mismatch';
+            return await finish('blocked_gate');
+          }
+        } catch (_) {}
+      }
       V3AppRuntime? runtime;
       try {
         runtime = await V3AppRuntime.open();
@@ -1223,6 +1248,7 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
               store.renewLease('upload', owner, const Duration(minutes: 5)),
           leaseOwner: owner,
           fixedRunId: runId,
+          fixedRunScope: runSnapshot,
         );
         counts['sent'] = outcome['sent']!;
         counts['acked'] = outcome['acked']!;

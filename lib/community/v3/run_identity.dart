@@ -175,28 +175,81 @@ Future<void> _pruneSessionAttempts(V3State state) async {
 /// hygiene; the server holds the verdicts).
 const int v3MaxSessionAttemptsKept = 100;
 
-/// Resolve the v3 lane run id for an upload execution. Single shared helper
-/// so the uploader (uploader run record) and the v3 lane (envelope) compute
-/// the identical value. Never throws for a missing dataset key — callers
-/// fall back to a fresh uuid and keep uploading.
-///
-/// P2-C: the read-check-write is one exclusive SQLite transaction
-/// (insert-if-absent), so two concurrent first runs on the same scope mint a
-/// single id instead of racing past each other.
-Future<String> resolveUploadRunId({
+/// Fixed scope snapshot pinned together with a resolved upload run id
+/// (cumulative P2-A). The uploader resolves the keyed run id for one scope,
+/// then awaits the v3 advertisement fetch. A concurrent full-resync rotation
+/// ([CommunityRebuild.rotateForFullResync]) can change `local_dataset_id`
+/// during that await while owner/dataset/connection stay the same. Without
+/// the snapshot the runtime re-reads the NEW local as its baseline but keeps
+/// the OLD fixed id, so source/queue (new scope) and envelope run_id (old
+/// scope) diverge. The snapshot travels with the id to the runtime; entry
+/// and transmission fences compare it against the live state and abort the
+/// run (`context_mismatch`) instead of mixing two baselines.
+class UploadRunSnapshot {
+  const UploadRunSnapshot({
+    required this.runId,
+    required this.owner,
+    required this.datasetKey,
+    required this.localDatasetId,
+    this.campaignGeneration,
+    this.connectionId,
+    this.consentGrantId,
+    this.writerEpoch,
+    this.contributorFingerprint,
+  });
+
+  final String runId;
+  final String owner;
+  final String datasetKey;
+  final String localDatasetId;
+  final Object? campaignGeneration;
+  final Object? connectionId;
+  final Object? consentGrantId;
+  final Object? writerEpoch;
+  final Object? contributorFingerprint;
+
+  /// True when the live state still matches the pinned scope. [context] is
+  /// the currently active context (null when there is none), [local] the
+  /// current `local_dataset_id`, [owner] the current session owner.
+  bool matches({
+    required String? owner,
+    required Map<String, Object?>? context,
+    required String local,
+  }) {
+    if (owner != this.owner) return false;
+    if (context == null) return false;
+    if (local != localDatasetId) return false;
+    if (context['dataset_key'] != datasetKey) return false;
+    if (context['campaign_generation'] != campaignGeneration) return false;
+    if (context['connection_id'] != connectionId) return false;
+    if (context['consent_grant_id'] != consentGrantId) return false;
+    if (context['writer_epoch'] != writerEpoch) return false;
+    if (context['contributor_fingerprint'] != contributorFingerprint) {
+      return false;
+    }
+    return true;
+  }
+}
+
+/// Resolve the v3 lane run id together with its scope snapshot in one go.
+/// The local id is read ONCE so the returned id and snapshot can never
+/// describe different locals (no double-read race around a concurrent
+/// rotation). Throws when the dataset key is missing — callers fall back to
+/// a random uuid and keep uploading (same policy as [resolveUploadRunId]).
+Future<UploadRunSnapshot> resolveUploadRunSnapshot({
   required CommunityStore store,
   required Map<String, Object?> context,
   required String owner,
 }) async {
   final dataset = context['dataset_key'];
-  if (dataset is! String) return newUuidV4();
+  if (dataset is! String) throw StateError('dataset_key missing');
   final local = await store.localDatasetId();
-  final scope =
-      v3StateScope(owner: owner, dataset: dataset, local: local);
+  final scope = v3StateScope(owner: owner, dataset: dataset, local: local);
   await SqlV3State(store.db, scope).initialize();
   // Exclusive: concurrent first runs serialize here, so the second sees the
   // first run's committed row and returns the same id.
-  return store.db.transaction((tx) async {    final rows = await tx.query(
+  final runId = await store.db.transaction((tx) async {
+    final rows = await tx.query(
       'v3_client_state',
       columns: ['value'],
       where: 'scope=? AND key=?',
@@ -230,6 +283,39 @@ Future<String> resolveUploadRunId({
     );
     return record.runId;
   }, exclusive: true);
+  return UploadRunSnapshot(
+    runId: runId,
+    owner: owner,
+    datasetKey: dataset,
+    localDatasetId: local,
+    campaignGeneration: context['campaign_generation'],
+    connectionId: context['connection_id'],
+    consentGrantId: context['consent_grant_id'],
+    writerEpoch: context['writer_epoch'],
+    contributorFingerprint: context['contributor_fingerprint'],
+  );
+}
+
+/// Resolve the v3 lane run id for an upload execution. Single shared helper
+/// so the uploader (uploader run record) and the v3 lane (envelope) compute
+/// the identical value. Never throws for a missing dataset key — callers
+/// fall back to a fresh uuid and keep uploading.
+///
+/// P2-C: the read-check-write is one exclusive SQLite transaction
+/// (insert-if-absent), so two concurrent first runs on the same scope mint a
+/// single id instead of racing past each other.
+Future<String> resolveUploadRunId({
+  required CommunityStore store,
+  required Map<String, Object?> context,
+  required String owner,
+}) async {
+  try {
+    return (await resolveUploadRunSnapshot(
+            store: store, context: context, owner: owner))
+        .runId;
+  } catch (_) {
+    return newUuidV4();
+  }
 }
 
 /// Pre-send session attempt bookkeeping (P1-1): call this with the handshake

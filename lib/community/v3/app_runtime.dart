@@ -313,6 +313,10 @@ class V3AppRuntime {
     // P2-C: uploader가 lease 안에서 확정한 keyed run id. 있으면 envelope·
     // health bridge가 같은 값을 공유하고, 없으면 기존처럼 resolve한다.
     String? fixedRunId,
+    // 누적 P2-A: 고정 id와 함께 확정한 전체 scope snapshot. 진입·전송
+    // fence에서 현재 상태와 대조하고, 다르면 고정 id와 새 scope를 섞지 않고
+    // 중단한다(다음 실행이 새 scope로 다시 시작).
+    UploadRunSnapshot? fixedRunScope,
   }) async {
     final local = await store.localDatasetId();
     final scope = v3StateScope(
@@ -322,14 +326,26 @@ class V3AppRuntime {
     );
     final state = SqlV3State(store.db, scope);
     await state.initialize();
+    // 진입 fence: 광고 대기 중 회전한 옛 snapshot이면 새 baseline으로
+    // 진행하지 않고 즉시 중단한다.
+    if (fixedRunScope != null) {
+      final liveCtx = await store.activeContext();
+      if (!fixedRunScope.matches(
+          owner: identity.owner, context: liveCtx, local: local)) {
+        throw const V3Failure('context_mismatch', retryable: false);
+      }
+    }
     Future<bool> current() async {
       if (!await ownsLease()) return false;
-      if (await auth.workLogIdentity() != identity ||
-          await store.localDatasetId() != local) {
+      if (await auth.workLogIdentity() != identity) return false;
+      final liveLocal = await store.localDatasetId();
+      if (liveLocal != local) return false;
+      // 전송 fence: 진입 뒤 회전도 고정 snapshot 기준에서 벗어나면 중단한다.
+      if (fixedRunScope != null && liveLocal != fixedRunScope.localDatasetId) {
         return false;
       }
       final now = await store.activeContext();
-      return now != null &&
+      final ok = now != null &&
           [
             'dataset_key',
             'connection_id',
@@ -337,6 +353,13 @@ class V3AppRuntime {
             'writer_epoch',
             'contributor_fingerprint',
           ].every((k) => now[k] == context[k]);
+      if (!ok) return false;
+      if (fixedRunScope != null &&
+          !fixedRunScope.matches(
+              owner: identity.owner, context: now, local: liveLocal)) {
+        return false;
+      }
+      return true;
     }
 
     scopeCurrent = current;
