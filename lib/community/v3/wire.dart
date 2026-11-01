@@ -48,6 +48,9 @@ Uint8List p1363FromDer(List<int> der) {
   return Uint8List.fromList(out);
 }
 
+/// M1c: campaign 실행은 purpose=campaign + campaign_generation +
+/// manifest_version을 함께 싣는다(계약: generation이 있으면 run_id·manifest_version
+/// 동반). 일반 업로드는 기본값 그대로 purpose=upload·둘 다 null이다.
 Map<String, Object?> v3Envelope({
   required IssuedUploadSession session,
   required List<Map<String, Object?>> events,
@@ -55,14 +58,17 @@ Map<String, Object?> v3Envelope({
   required String runId,
   required String version,
   required String trigger,
+  String purpose = 'upload',
+  Object? campaignGeneration,
+  String? manifestVersion,
 }) => {
   'protocol': 3,
   'contract': 'community-ingest-v3',
   'request_id': newUuidV4(),
-  'purpose': 'upload',
+  'purpose': purpose,
   ...session.signingScope,
-  'campaign_generation': null,
-  'manifest_version': null,
+  'campaign_generation': campaignGeneration,
+  'manifest_version': manifestVersion,
   'sequence': sequence,
   'source_app': 'safetyreport-mobile',
   'source_mode': 'standalone',

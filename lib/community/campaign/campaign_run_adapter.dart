@@ -107,8 +107,13 @@ class W4CampaignRunIdAdapter implements CampaignRunIdResolver {
       })();
 
   @override
-  Future<String?> resolveRunId(CampaignRunKey key) async {
-    // live를 한 번 읽어 pre-resolve fence에 쓴다. 같은 값을 resolver에도
+  Future<String?> resolveRunId(CampaignRunKey key) async =>
+      (await resolveSnapshot(key))?.runId;
+
+  /// Snapshot 반환형 진입점 (M1c). ID와 그 ID를 확정한 snapshot을 함께
+  /// 보존해 전송 직전에 검증한다. String run ID만 받아 새 live scope를
+  /// 기대값으로 재구성하지 않는다.
+  Future<v3.UploadRunSnapshot?> resolveSnapshot(CampaignRunKey key) async {    // live를 한 번 읽어 pre-resolve fence에 쓴다. 같은 값을 resolver에도
     // 넘겨 local을 두 번 읽는 race(P2-A)를 없앤다.
     final live = await store.activeContext();
     final local = await store.localDatasetId();
@@ -146,6 +151,6 @@ class W4CampaignRunIdAdapter implements CampaignRunIdResolver {
     )) {
       return null;
     }
-    return snapshot.runId;
+    return snapshot;
   }
 }

@@ -1,8 +1,11 @@
 // M1b item5: challenge 진입 fence (account/grant/epoch).
 // live activeContext와 ACK challenge의 account/dataset/connection 대조 +
 // live grant/epoch 존재·일치 확인. 통과하지 못하면 enqueue하지 않는다.
-// [expectedGrantId]/[expectedEpoch]는 ACK 수신 시점에 본 grant/epoch이며,
-// 주면 live 값과 동일해야 한다(grant/epoch 교체 검출, P2-A).
+// [expectedGrantId]/[expectedEpoch]는 요청을 보내기 전에 고정한 upload
+// snapshot에서 가져온 grant/epoch이며, 주면 live 값과 동일해야 한다.
+// 응답 대기 중 grant/epoch이 교체돼도 이전 요청의 ACK를 걸러낼 수 있다.
+// 수신한 뒤 새 live 값을 expected로 채우면 비교가 항상 맞아 이전 요청의
+// ACK를 걸러내지 못하므로 금지한다 (M1e 배선 주의).
 library;
 
 import 'challenge_models.dart';
