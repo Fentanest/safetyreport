@@ -486,6 +486,8 @@ void main() {
 
     for (final (choice, via) in [(AppMode.standalone, 'mobile_standalone'), (AppMode.server, 'mobile_client')]) {
       testWidgets('fresh install, ${choice.name} chosen → consent via=$via', (tester) async {
+        CommunityOnboardingScreen.proofForTest = (policy) async => 'test-proof-id';
+        addTearDown(() => CommunityOnboardingScreen.proofForTest = null);
         FirstRunMode.choice.value = choice;
         var consented = false;
         final server = FakeAccountServer(
