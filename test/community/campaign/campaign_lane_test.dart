@@ -20,6 +20,8 @@ import 'package:safetyreport/community/campaign/campaign_sender.dart'
         runCampaignLane,
         CampaignSendDecision,
         CampaignSendResult;
+import 'package:safetyreport/community/campaign/campaign_store.dart'
+    show CampaignStore;
 import 'package:safetyreport/community/campaign/manifest.dart';
 import 'package:safetyreport/community/campaign/run_key.dart';
 import 'package:safetyreport/community/capture/raw_capture_source.dart'
@@ -416,6 +418,107 @@ void main() {
     expect(calls, greaterThan(0));
   });
 
+  test('시작 거부·완료·지연은 증명/발급 전에 중단한다 (P2-B)', () async {
+    final lane = await openLane();
+    final store = lane.store;
+    final snapshot = lane.snapshot;
+    final key = lane.key;
+    Future<CampaignSendResult> runDenied(String uploadAllowed) async {
+      var factories = 0;
+      final r = await runCampaignLane(
+        key: key,
+        status: CampaignStatusInput(
+            generation: 1,
+            state: 'pending',
+            operation: 'collect',
+            uploadAllowed: uploadAllowed),
+        liveAdvertisement: const {'ingest': {'contracts': [3]}},
+        isStaging: false,
+        listItems: () => throw StateError('must not list'),
+        now: DateTime.now().toUtc(),
+        sessionFactory: () async {
+          factories++;
+          return testSession();
+        },
+        sign: (_) async => fakeDer(),
+        loadRaw: (_) async =>
+            RawSnapshotLoad(RawSnapshotState.ready, snapshot),
+        store: store,
+        api: lane.api,
+        sessionOwner: () async => _account,
+        sessionLoginEpoch: () async => 'e1',
+        current: () async => true,
+      );
+      expect(factories, 0, reason: '거부된 실행은 발급하지 않는다');
+      return r;
+    }
+
+    // 1. 시작 거부: uploadAllowed denied면 sessionFactory 호출 없이 notReady.
+    final denied = await runDenied('denied');
+    expect(denied.decision, CampaignSendDecision.notReady);
+    expect(lane.requests, isEmpty);
+
+    // 2. 완료된 run: sessionFactory 호출 없이 notReady.
+    final campaignStore = CampaignStore(store.db);
+    await campaignStore.init();
+    final now = DateTime.now().toUtc();
+    await campaignStore.observeSignal(key, now: now);
+    expect(await campaignStore.acquireLease(key, _account, const Duration(minutes: 5), now: now), isTrue);
+    expect(
+        await campaignStore.markCompleteCertified(
+            key, certificateId: 'cert-1', certificateVerified: true, owner: _account, now: now),
+        isTrue);
+    final done = await runDenied('allowed');
+    expect(done.decision, CampaignSendDecision.notReady);
+
+    // 3. 지연된 run(next_retry 미래): sessionFactory 호출 없이 notReady.
+    final key2 = CampaignRunKey(
+      accountId: _account,
+      datasetKey: 'a' * 64,
+      localDatasetId: 'local-1',
+      generation: 1,
+    );
+    // 같은 key는 이미 complete이므로 지연은 별도 store에서 확인한다.
+    final lane2 = await openLane();
+    final cs2 = CampaignStore(lane2.store.db);
+    await cs2.init();
+    final now2 = DateTime.now().toUtc();
+    await cs2.observeSignal(key2, now: now2);
+    expect(await cs2.acquireLease(key2, _account, const Duration(minutes: 5), now: now2), isTrue);
+    expect(
+        await cs2.setNextRetry(key2, now2.add(const Duration(minutes: 10)),
+            owner: _account, now: now2),
+        isTrue);
+    var factories2 = 0;
+    final delayed = await runCampaignLane(
+      key: key2,
+      status: CampaignStatusInput(
+          generation: 1,
+          state: 'pending',
+          operation: 'collect',
+          uploadAllowed: 'allowed'),
+      liveAdvertisement: const {'ingest': {'contracts': [3]}},
+      isStaging: false,
+      listItems: () => throw StateError('must not list'),
+      now: now2,
+      sessionFactory: () async {
+        factories2++;
+        return testSession();
+      },
+      sign: (_) async => fakeDer(),
+      loadRaw: (_) async =>
+          RawSnapshotLoad(RawSnapshotState.ready, lane2.snapshot),
+      store: lane2.store,
+      api: lane2.api,
+      sessionOwner: () async => _account,
+      sessionLoginEpoch: () async => 'e1',
+      current: () async => true,
+    );
+    expect(delayed.decision, CampaignSendDecision.notReady);
+    expect(factories2, 0);
+    expect(lane2.requests, isEmpty);
+  });
+
   test('예산은 실제 전송 횟수로 집계된다 (P2-D, httpClient 경로)', () async {
     final lane = await openLane();
     final store = lane.store;
@@ -454,6 +557,7 @@ void main() {
           store: store,
           httpClient: lane.counting,
           token: ({rejected}) async => 'tok-test',
+          current: () async => true,
           sessionOwner: () async => _account,
           sessionLoginEpoch: () async => 'e1',
           budget: CampaignSliceBudget(
@@ -518,6 +622,7 @@ void main() {
       store: store,
       httpClient: lane.counting,
       token: ({rejected}) async => 'tok-test',
+      current: () async => true,
       sessionOwner: () async => _account,
       sessionLoginEpoch: () async => 'e1',
       budget: const CampaignSliceBudget(
@@ -529,5 +634,60 @@ void main() {
         .where((r) => r.url.path.endsWith('community-ingest-v3'))
         .toList();
     expect(ingests, hasLength(2));
+  });
+
+  test('ingest 전 upload lease 상실은 HTTP 0건으로 중단한다 (P2-C)', () async {
+    final lane = await openLane();
+    final store = lane.store;
+    final snapshot = lane.snapshot;
+    final key = lane.key;
+    var broke = false;
+    final result = await runCampaignLane(
+      key: key,
+      status: CampaignStatusInput(
+          generation: 1,
+          state: 'pending',
+          operation: 'collect',
+          uploadAllowed: 'allowed'),
+      liveAdvertisement: const {'ingest': {'contracts': [3]}},
+      isStaging: false,
+      listItems: () => [
+        CampaignItem(
+          sourceReportKey: v3SourceKey('r-camp-1'),
+          rawSha256:
+              sha256.convert(utf8.encode(lane.rawBody)).toString(),
+          supplementSha256:
+              snapshot['supplement_sha256'] as String?,
+          contentRevision: 1,
+          state: 'candidate',
+          exclusionReason: null,
+        ),
+      ],
+      now: DateTime.now().toUtc(),
+      sessionFactory: () async => testSession(),
+      sign: (_) async => fakeDer(),
+      sequenceAllocator: (() {
+        var n = 9000;
+        return () async => ++n;
+      })(),
+      loadRaw: (_) async {
+        if (!broke) {
+          broke = true;
+          // 원문 대조와 ingest 사이에 다른 실행이 upload lease를
+          // 가져갔다고 가정한다.
+          await store.db.update('leases', {'owner': 'upload:other'},
+              where: 'name=?', whereArgs: ['upload']);
+        }
+        return RawSnapshotLoad(RawSnapshotState.ready, snapshot);
+      },
+      store: store,
+      api: lane.api,
+      sessionOwner: () async => _account,
+      sessionLoginEpoch: () async => 'e1',
+      current: () async => true,
+    );
+    expect(result.decision, isNot(CampaignSendDecision.sent));
+    expect(lane.requests, isEmpty,
+        reason: 'lease 상실 뒤에는 ingest·manifest HTTP를 보내지 않는다');
   });
 }

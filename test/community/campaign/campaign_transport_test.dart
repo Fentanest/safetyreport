@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -16,7 +17,7 @@ import 'package:safetyreport/community/campaign/campaign_sender.dart'
     show V3HttpCampaignTransport;
 import 'package:safetyreport/community/capture/raw_ingest.dart'
     show rawSnapshot;
-import 'package:safetyreport/community/v3/client.dart' show V3Http;
+import 'package:safetyreport/community/v3/client.dart' show V3Api, V3Http;
 import 'package:safetyreport/community/v3/persistence.dart' show SqlV3State;
 import 'package:safetyreport/community/v3/source_queue.dart'
     show v3ReadyInput;
@@ -138,6 +139,14 @@ MockClient mockLaneClient(
       }
       return http.Response('{"error": {"code": "request_failed"}}', 400);
     });
+
+/// event() 단위 시험용 더미 API. event 경로는 state만 쓰므로 호출되면 실패한다.
+class _NoApi implements V3Api {
+  @override
+  Future<Map<String, Object?>> post(String route, Map<String, Object?> body,
+          {bool compressed = false}) =>
+      throw StateError('unexpected api call: $route');
+}
 
 void main() {
   test('V3HttpCampaignTransport는 실제 route·JWT·header로 보낸다', () async {
@@ -354,7 +363,8 @@ void main() {
         reason: 'campaign head는 normal 재실행에 흔들리지 않는다');
   });
 
-  test('revision 3인 manifest target은 event revision 3으로 나간다 (P2-A)',
+  test(
+      'revision 3인 manifest target은 event revision 3으로 나간다 (P2-A)',
       () async {
     sqfliteFfiInit();
     final requests = <http.Request>[];
@@ -481,5 +491,130 @@ void main() {
     // batch/ack 행은 event_id별로 분리돼 서로 덮지 않는다.
     final acks = await state.entries('ack:');
     expect(acks.length, 2);
+  });
+
+  test('campaign pending batch는 normal lane에서도 원본 그대로 재개된다 (P2-A 전환)',
+      () async {
+    sqfliteFfiInit();
+    final requests = <http.Request>[];
+    final eventsById = <String, Map<String, Object?>>{};
+    final api = V3Http(
+      origin: 'https://x.test',
+      publicKey: 'pk-test',
+      client: mockLaneClient(requests, eventsById),
+      token: ({rejected}) async => 'tok-test',
+      current: () async => true,
+    );
+    final db = await databaseFactoryFfi.openDatabase(inMemoryDatabasePath);
+    addTearDown(db.close);
+    final state = SqlV3State(db, 'owner/dataset/local');
+    await state.initialize();
+    final session = testSession();
+    const rawBody = '{"result": {"clean": true}}';
+    final rawSha = sha256.convert(utf8.encode(rawBody)).toString();
+    // campaign이 서명까지 마쳤으나 ACK 전에 중단된 pending batch.
+    // lane이 바뀌어도 원래 서명 바이트 그대로 재개하고, 재작성하지 않는다.
+    final pendingBody = {
+      'protocol': 3,
+      'request_id': 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+      'purpose': 'campaign',
+      'campaign_generation': 1,
+      'manifest_version': 'cccccccc-cccc-4ccc-cccc-cccccccccccc',
+      'run_id': 'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',
+      'events': [
+        {
+          'event_id': 'pending-evt-1',
+          'source_report_id': 'r-pend',
+          'source_revision': 2,
+          'raw': {
+            'body': rawBody,
+            'size': utf8.encode(rawBody).length,
+            'sha256': rawSha,
+          },
+          'supplement_sha256': 'e' * 64,
+        },
+      ],
+    };
+    await state.write('batch:pending-evt-1', pendingBody);
+    final snapshot = rawSnapshot(
+        rawBody, '2026-10-20T00:00:00Z', 'official', const {});
+    final result = await V3Upload(
+      api: api,
+      state: state,
+      session: () async => session,
+      sequence: (_) async => 1,
+      sign: (_) async => fakeDer(),
+      current: () async => true,
+      runId: () async => 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+    ).run(
+      inputs: [
+        {
+          ...v3ReadyInput('r-new', snapshot, DateTime.now().toUtc()),
+        },
+      ],
+      version: '2.7.0',
+      trigger: 'manual',
+      datasetKey: 'a' * 64,
+    );
+    expect(result['sent'], 2);
+    final ingests = requests
+        .where((r) => r.url.path.endsWith('community-ingest-v3'))
+        .toList();
+    expect(ingests, hasLength(2));
+    final first = decodeBody(ingests[0]);
+    expect(first['purpose'], 'campaign',
+        reason: 'pending은 원래 campaign 바이트 그대로 재개한다');
+    expect(first['request_id'], 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa');
+    final second = decodeBody(ingests[1]);
+    expect(second['purpose'], 'upload');
+    expect(await state.read('batch:pending-evt-1'), isNull,
+        reason: 'ACK된 pending은 정리된다');
+  });
+
+  test('campaign head는 revision·content 일치 때만 재사용한다 (P2-A identity 규칙)',
+      () async {
+    sqfliteFfiInit();
+    final db = await databaseFactoryFfi.openDatabase(inMemoryDatabasePath);
+    addTearDown(db.close);
+    final state = SqlV3State(db, 'owner/dataset/local');
+    await state.initialize();
+    Map<String, Object?> rawInput(String reportId, String body) => {
+          'source_report_id': reportId,
+          'raw': {
+            'body': body,
+            'size': utf8.encode(body).length,
+            'sha256':
+                sha256.convert(utf8.encode(body)).toString(),
+          },
+          'supplement_sha256': 'e' * 64,
+        };
+    V3Upload lane(String namespace) => V3Upload(
+          api: _NoApi(),
+          state: state,
+          session: () async => testSession(),
+          sequence: (_) async => 1,
+          sign: (_) async => fakeDer(),
+          current: () async => true,
+          runId: () async => 'run-id',
+          headNamespace: namespace,
+        );
+    const body = '{"result": {"clean": true}}';
+    // campaign head가 없으면 revisionOverride 그대로 새 event를 만든다.
+    final first = await lane('campaign:1:')
+        .event(rawInput('r-h', body), revisionOverride: 3);
+    expect(first['source_revision'], 3);
+    final firstId = first['event_id'];
+    // 같은 revision·content면 같은 event를 재사용한다 (멱등).
+    final again = await lane('campaign:1:')
+        .event(rawInput('r-h', body), revisionOverride: 3);
+    expect(again['event_id'], firstId);
+    // 다른 revision이면 덮어쓰지 않고 실패한다 (재대조 대상).
+    await expectLater(
+        lane('campaign:1:')
+            .event(rawInput('r-h', body), revisionOverride: 4),
+        throwsStateError);
+    // normal lane은 campaign head와 무관하게 자기 head를 쓴다.
+    final normal = await lane('').event(rawInput('r-h', body));
+    expect(normal['event_id'], isNot(firstId));
   });
 }

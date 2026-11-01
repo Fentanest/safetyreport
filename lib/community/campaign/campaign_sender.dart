@@ -496,7 +496,7 @@ class CampaignSender {
                 input['source_report_id'] as String:
                     resolved.revisions[input['source_report_id']] ?? 1,
             },
-            current: () => _stillCurrent(key, fixed, sessionLoginEpoch),
+            current: () => _envelopeCurrent(key, token, fixed, sessionLoginEpoch),
           );
           requests += result['requests'] ?? 0;
         }
@@ -759,6 +759,16 @@ class CampaignSender {
   /// 세대 일치 + 고정 snapshot live 동등 + upload lease 보유.
   /// 서명·HTTP 대기 뒤 호출한다. 실제 저장은 [_saveFenced]가 같은 조건을
   /// 하나의 transaction으로 확인하며 수행한다.
+  ///
+  /// ingest envelope 진행 fence: 서명·HTTP·ingest 대기점마다 owner/epoch/
+  /// snapshot + campaign run lease/state + upload lease를 함께 확인한다
+  /// (P2-C). lease 상실·superseded·epoch 변경 중 하나라도 걸리면 ingest
+  /// HTTP를 더 보내지 않고 중단한다.
+  Future<bool> _envelopeCurrent(CampaignRunKey key, String token,
+      _FixedScope fixed, Future<String?> Function()? sessionLoginEpoch) async {
+    if (!await _stillCurrent(key, fixed, sessionLoginEpoch)) return false;
+    return _checkpointFenced(key, token, fixed.snapshot);
+  }
   Future<bool> _checkpointFenced(CampaignRunKey key, String token,
       UploadRunSnapshot snapshot) async {
     CampaignRunRecord record;
@@ -1475,7 +1485,7 @@ Future<CampaignSendResult> runCampaignLane({
   Future<String?> Function()? sessionLoginEpoch,
   Future<int> Function()? sequenceAllocator,
   Future<RawSnapshotLoad> Function(String)? loadRaw,
-  Future<bool> Function()? current,
+  required Future<bool> Function() current,
   Future<String?> Function({String? rejected})? token,
   String? leaseToken,
   CampaignSliceBudget? budget,
@@ -1491,12 +1501,80 @@ Future<CampaignSendResult> runCampaignLane({
   );
   final campaignStore = CampaignStore(owned.db);
   await campaignStore.init();
+  // P2-B: 시작 거부·지연·완료·실행권 판정을 증명/발급보다 먼저 적용한다.
+  // 최종 판정은 아래 sender.send가 고정 snapshot·lease 기준으로 다시
+  // 내리므로, 여기는 부수 작업(sessionFactory) 생략용 사전 판정이다.
+  if (CampaignCoordinator.evaluateCampaignStatus(status) != 'allowed' ||
+      status.generation != key.generation) {
+    return const CampaignSendResult(
+        decision: CampaignSendDecision.notReady,
+        pagesSent: 0,
+        committed: false);
+  }
+  if (!isStaging) {
+    try {
+      requireV3Capability(liveAdvertisement);
+    } on V3Failure {
+      return const CampaignSendResult(
+          decision: CampaignSendDecision.notReady,
+          pagesSent: 0,
+          committed: false);
+    }
+  }
+  final preRecord = await campaignStore.loadRun(key);
+  if (preRecord != null) {
+    if (preRecord.state == CampaignStates.complete ||
+        preRecord.state == CampaignStates.superseded) {
+      return const CampaignSendResult(
+          decision: CampaignSendDecision.notReady,
+          pagesSent: 0,
+          committed: false);
+    }
+    if (preRecord.nextRetryAt != null &&
+        preRecord.nextRetryAt!.isAfter(now.toUtc())) {
+      return const CampaignSendResult(
+          decision: CampaignSendDecision.notReady,
+          pagesSent: 0,
+          committed: false);
+    }
+    if (preRecord.leaseOwner != null &&
+        preRecord.leaseUntil != null &&
+        preRecord.leaseUntil!.isAfter(now.toUtc())) {
+      return const CampaignSendResult(
+          decision: CampaignSendDecision.notReady,
+          pagesSent: 0,
+          committed: false);
+    }
+  }
   // 실제 와이어 전송을 센다 (401 재시도 같은 내부 재전송 포함, P2-D).
   var httpSends = 0;
   final countingHttp =
       CountingHttpClient(httpClient ?? http.Client(), () => httpSends++);
+  // P2-C: V3Http(JWT 발급·갱신 포함)의 current도 같은 실행 fence에 연결한다.
+  // 고정 snapshot 이전에 만들므로 run 상태·지연 기준으로 검사하고,
+  // 고정 이후의 scope·lease 검사는 sender fence가 각 전송 직전에 맡는다.
+  // 호출자 current는 필수이며, 생략 시 true로 열리는 fallback은 없다.
+  Future<bool> laneCurrent() async {
+    if (!await current()) return false;
+    CampaignRunRecord? rec;
+    try {
+      rec = await campaignStore.loadRun(key);
+    } catch (_) {
+      return false;
+    }
+    if (rec == null) return true;
+    if (rec.state == CampaignStates.complete ||
+        rec.state == CampaignStates.superseded) {
+      return false;
+    }
+    if (rec.nextRetryAt != null &&
+        rec.nextRetryAt!.isAfter(now.toUtc())) {
+      return false;
+    }
+    return true;
+  }
   final v3api = api ??
-      _defaultCampaignApi(countingHttp, current, token: token);
+      _defaultCampaignApi(countingHttp, laneCurrent, token: token);
   final transport = V3HttpCampaignTransport(v3api);
   final session = await sessionFactory();
   final sessionScope = Map<String, Object?>.from(session.signingScope);
@@ -1574,8 +1652,9 @@ Future<CampaignSendResult> runCampaignLane({
 /// 제품 배선용 실제 V3 HTTP 경계. JWT·30초 timeout·응답 검증은 [V3Http]가 맡고,
 /// scope 안전은 sender fence가 매 전송마다 보증한다. [current]는 토큰 갱신
 /// 전후에 호출되는 같은 실행 fence다 (P2-C: JWT 대기 중 scope 변경 차단).
+/// 의도적 필수 인자다: 생략 시 true로 열리는 fallback을 두지 않는다 (P2-C).
 V3Api _defaultCampaignApi(http.Client? httpClient,
-    Future<bool> Function()? current,
+    Future<bool> Function() current,
     {Future<String?> Function({String? rejected})? token}) {
   final config = CommunityAuthConfig.fromEnvironment;
   final auth = CommunityAuthService.instance;
@@ -1586,6 +1665,6 @@ V3Api _defaultCampaignApi(http.Client? httpClient,
     token: token ??
         ({String? rejected}) async =>
             (await auth.getAccessTokenResult(rejected: rejected)).accessToken,
-    current: current ?? (() async => true),
+    current: current,
   );
 }
