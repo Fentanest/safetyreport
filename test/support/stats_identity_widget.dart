@@ -85,6 +85,9 @@ Future<void> _checkIdentityCards(WidgetTester tester, String category) async {
     }
     await _waitFor(tester, one);
     await tester.ensureVisible(one);
+    // ensureVisible 뒤에는 pump하고 눌러야 한다. 이전 위치 좌표로 탭하면
+    // 목록이 열리지 않아 '전체 1건 ·'을 찾지 못한다(부하·레이아웃 의존 flake).
+    await tester.pump();
     await tester.tap(one);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));

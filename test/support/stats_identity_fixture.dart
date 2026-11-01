@@ -16,14 +16,19 @@ void injectIdentityRegistry() => AgencyRegistry.testInject(
 
 Future<void> seedIdentityReports() async {
   injectIdentityRegistry();
+  // 달과 무관하게: 픽스처를 이번 달에 둔다. 고정 날짜(2026-10-01)는
+  // 11월이 되면 '이번 달' 요소가 사라져 레이아웃이 바뀌고 탭이 빗나간다.
+  final now = DateTime.now();
+  final ym =
+      '${now.year}-${now.month.toString().padLeft(2, '0')}';
   for (var i = 0; i < 202; i++) {
     await LocalDbService.upsertReport(
       Report.fromJson({
         'ID': i == 0 ? 'target' : (i == 201 ? 'old' : 'other-$i'),
         '신고번호': 'SYN-${i.toString().padLeft(4, '0')}',
         '신고명': i == 0 ? '정확한 대상 신고' : '다른 신고 $i',
-        '신고일': '2026-10-01',
-        '답변일': '2026-10-02',
+        '신고일': '$ym-01',
+        '답변일': '$ym-02',
         '처리상태': '수용',
         '상태': '답변완료',
         '처리기관코드': i == 0 ? '9999991' : (i == 201 ? '9999993' : '9999992'),

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-11-02 — 날짜 flake 수정 (stats identity 시험 2건, W4 판정 분리)
+
+- 고정 픽스처 날짜(2026-10-01)가 11월이 되자 '이번 달' 요소가 사라져 레이아웃이 바뀌고 `ensureVisible` 직후 탭이 빗나갔다. 픽스처를 이번 달 기준으로 만들고, 탭 전에 `pump()`를 넣어 좌표를 확정한다. 제품 코드 변경 없음. 10-01(실패 재현)·10-31·11-01 고정 날짜와 동적 날짜에서 모두 통과 확인.
+
 ## 2026-11-02 — W4 2단계 수정 (D23 sticky·D24·P3)
 
 - D23: v3 활성화 결정을 scope별(`owner/dataset/local`)로 영속한다. `[3]` 광고에 활성화하고, 활성 뒤에는: 정상 non-`[3]` → v3 lane이 `ingest_stopped` 표출; 조회 실패·형식 오류·`[1]` 대체값 → `capability_unavailable` 재시도(cooldown). 어느 경우도 legacy 전송 0, 적재된 legacy outbox 무변경. 처음 활성화 전에는 번들 기본값(v2)을 따른다. `fetchV3AdvertisementForTest` 주입점으로 P1-3 회귀 시험([3]→실패/[1]/[] 순서)을 실제 uploader 경로로 돌린다.
