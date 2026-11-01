@@ -110,5 +110,37 @@ void main() {
         isFalse,
       );
     });
+
+    test('expected grant/epoch와 live가 다르면 거부 (교체 검출, P2-A)', () {
+      // ACK 수신 시 g1/7이었는데 live가 g2/8이면 거부.
+      expect(
+        challengeEnqueueAllowed(
+          challenge: testChallenge(),
+          liveContext: {
+            ...liveCtx(),
+            'consent_grant_id': 'g2',
+            'writer_epoch': 8,
+          },
+          liveOwner: '22222222-2222-4222-8222-222222222222',
+          expectedGrantId: 'g1',
+          expectedEpoch: 7,
+        ),
+        isFalse,
+      );
+      expect(
+        challengeEnqueueAllowed(
+          challenge: testChallenge(),
+          liveContext: {
+            ...liveCtx(),
+            'consent_grant_id': 'g2',
+            'writer_epoch': 8,
+          },
+          liveOwner: '22222222-2222-4222-8222-222222222222',
+          expectedGrantId: 'g2',
+          expectedEpoch: 8,
+        ),
+        isTrue,
+      );
+    });
   });
 }

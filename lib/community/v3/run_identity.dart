@@ -13,6 +13,17 @@ import 'persistence.dart';
 /// This is the B2 run_id source for envelope and uploader run records.
 /// (D26수정: work_log.run_id는 실행 고유 id를 쓰므로 W3 join에서 work_log는
 /// unknown이다. No time-window approximation.
+///
+/// Storage model (M1b P2-B): normal lane and each campaign generation keep
+/// SEPARATE persisted identities. The v3_client_state row key is
+/// [runIdentityKey]: `run_identity` for the normal lane (generation null,
+/// backward compatible) and `run_identity:campaign:<generation>` per
+/// campaign generation. Interleaving normal→G1→normal→G1 (or G1/G2) never
+/// replaces the other lane's row, so the same campaign key always resolves
+/// to the same ID. No separate ID store lives in `campaign/**` (B2).
+String runIdentityKey(Object? campaignGeneration) => campaignGeneration == null
+    ? 'run_identity'
+    : 'run_identity:campaign:$campaignGeneration';
 class V3RunRecord {
   const V3RunRecord({
     required this.runId,
@@ -95,7 +106,8 @@ class SqlV3RunIdResolver implements CampaignRunIdResolver {
     required String localDatasetId,
     Object? campaignGeneration,
   }) async {
-    final current = V3RunRecord.tryDecode(await state.read('run_identity'));
+    final key = runIdentityKey(campaignGeneration);
+    final current = V3RunRecord.tryDecode(await state.read(key));
     if (current != null &&
         current.matches(
           account: account,
@@ -112,7 +124,7 @@ class SqlV3RunIdResolver implements CampaignRunIdResolver {
       localDatasetId: localDatasetId,
       campaignGeneration: campaignGeneration,
     );
-    await state.write('run_identity', record.toJson());
+    await state.write(key, record.toJson());
     return record.runId;
   }
 }
@@ -234,8 +246,14 @@ class UploadRunSnapshot {
 /// Resolve the v3 lane run id together with its scope snapshot in one go.
 /// The local id is read ONCE so the returned id and snapshot can never
 /// describe different locals (no double-read race around a concurrent
-/// rotation). Throws when the dataset key is missing — callers fall back to
-/// a random uuid and keep uploading (same policy as [resolveUploadRunId]).
+/// rotation). Callers that already read local (e.g. the campaign adapter's
+/// pre-resolve fence) pass it as [localOverride] so the resolver reuses the
+/// same value instead of reading a second time. Throws when the dataset key
+/// is missing — callers fall back to a random uuid and keep uploading
+/// (same policy as [resolveUploadRunId]).
+///
+/// The identity row key is [runIdentityKey]: normal and campaign generations
+/// resolve against separate persisted rows (M1b P2-B).
 Future<UploadRunSnapshot> resolveUploadRunSnapshot({
   required CommunityStore store,
   required Map<String, Object?> context,
@@ -244,18 +262,21 @@ Future<UploadRunSnapshot> resolveUploadRunSnapshot({
   // 트랜잭션을 새로 열지 않는다(호출자가 원자성을 소유). 안 주면 기존처럼
   // exclusive 트랜잭션으로 읽고 쓴다.
   DatabaseExecutor? executor,
+  // M1b P2-A: 호출자가 fence용으로 이미 읽은 local. 주면 재조회하지 않는다.
+  String? localOverride,
 }) async {
   final dataset = context['dataset_key'];
   if (dataset is! String) throw StateError('dataset_key missing');
-  final local = await store.localDatasetId(executor);
+  final local = localOverride ?? await store.localDatasetId(executor);
   final scope = v3StateScope(owner: owner, dataset: dataset, local: local);
+  final identityKey = runIdentityKey(context['campaign_generation']);
   await SqlV3State(executor ?? store.db, scope).initialize();
   Future<String> readWrite(DatabaseExecutor ex) async {
     final rows = await ex.query(
       'v3_client_state',
       columns: ['value'],
       where: 'scope=? AND key=?',
-      whereArgs: [scope, 'run_identity'],
+      whereArgs: [scope, identityKey],
     );
     final current = rows.isEmpty
         ? null
@@ -280,7 +301,7 @@ Future<UploadRunSnapshot> resolveUploadRunSnapshot({
     );
     await ex.insert(
       'v3_client_state',
-      {'scope': scope, 'key': 'run_identity', 'value': jsonEncode(record.toJson())},
+      {'scope': scope, 'key': identityKey, 'value': jsonEncode(record.toJson())},
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
     return record.runId;
@@ -317,14 +338,68 @@ Future<String> resolveUploadRunId({
   required Map<String, Object?> context,
   required String owner,
   DatabaseExecutor? executor,
+  String? localOverride,
 }) async {
   try {
     return (await resolveUploadRunSnapshot(
-            store: store, context: context, owner: owner, executor: executor))
+            store: store,
+            context: context,
+            owner: owner,
+            executor: executor,
+            localOverride: localOverride))
         .runId;
   } catch (_) {
     return newUuidV4();
   }
+}
+
+/// Strict snapshot resolve for the campaign boundary (M1b P2-C).
+/// Returns the keyed snapshot on success and null when the dataset key is
+/// missing or the store read/write fails — never a non-persisted fallback
+/// UUID. A null means "not ready / retry", so the coordinator issues no
+/// slice plan. The general uploader keeps its own `runIdKeyed` fallback
+/// policy ([resolveUploadRunId]) unchanged.
+Future<UploadRunSnapshot?> tryResolveUploadRunSnapshot({
+  required CommunityStore store,
+  required Map<String, Object?> context,
+  required String owner,
+  DatabaseExecutor? executor,
+  String? localOverride,
+}) async {
+  try {
+    return await resolveUploadRunSnapshot(
+      store: store,
+      context: context,
+      owner: owner,
+      executor: executor,
+      localOverride: localOverride,
+    );
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Common scope fence (M1b P2-A): an expected [UploadRunSnapshot] only
+/// authorizes the live state when every pinned field still matches.
+///
+/// M1c/M1e usage points (same predicate, different moments):
+/// - 진입(entry): resolve 직후 snapshot vs 재조회 live 대조. 다르면 옛 실행
+///   거부(null/재시도)하고 다음 실행이 새 scope로 회복한다.
+/// - 전송(transmission): HTTP 송신 직전 같은 대조. fence 실패 시 송신하지
+///   않고 keyed 값도 싣지 않는다.
+/// - 저장(storage): ACK·challenge·campaign 영속 쓰기와 같은 transaction에
+///   snapshot 판독을 묶을 때 executor를 넘겨 참여한다(원자성은 호출자가 소유).
+///   executor를 넘겼다고 자동 exclusive가 되지 않으므로, 단독 호출은 executor
+///   없이 두어 내부 exclusive 트랜잭션을 쓰게 한다.
+bool scopeSnapshotMatchesLive({
+  required UploadRunSnapshot expected,
+  required String? liveOwner,
+  required Map<String, Object?>? liveContext,
+  required String liveLocal,
+}) {
+  if (liveOwner == null || liveContext == null) return false;
+  return expected.matches(
+      owner: liveOwner, context: liveContext, local: liveLocal);
 }
 
 /// Pre-send session attempt bookkeeping (P1-1): call this with the handshake
