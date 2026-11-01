@@ -109,7 +109,50 @@ void main() {
         random: Random(1),
       );
 
+  // P3-A: 각 분기에 적재된 legacy 행을 깔고 행·상태·오류코드 불변 + HTTP 횟수를
+  // 직접 연결한다. namespace·귀속은 실제 전송 조건을 갖춘 값으로 둔다.
+  // - 미활성 v2 분기: 적재행이 legacy HTTP로 전송된다 (라우팅 증명).
+  // - 활성 v3 유지 분기: 적재행 불변 + legacy HTTP 0 (봉인).
+  Future<void> seedLegacy(int n) async {
+    final ns = projectNamespace('https://example.supabase.co');
+    for (var i = 0; i < n; i++) {
+      final id = 'legacy-$i';
+      await store.db.insert('source_journal', {
+        'event_id': id,
+        'project_namespace': ns,
+        'local_dataset_id': 'local-1',
+        'dataset_key': 'd1',
+        'source_report_id': 'r-$id',
+        'source_revision': i + 1,
+        'event_type': 'completed_observation',
+        'captured_at': '2026-10-20T00:00:00Z',
+        'capture_trigger': 'manual',
+        'schema_version': 1,
+        'parser_version': 'v1',
+        'payload_json': '{}',
+        'payload_sha256': 'x',
+        'eligible': 1,
+        'contributor_fingerprint': 'fp1',
+        'connection_id': 'c1',
+        'writer_epoch': 7,
+        'consent_grant_id': 'g1',
+      });
+      await store.db.insert('outbox', {
+        'event_id': id,
+        'state': 'pending',
+        'next_retry_at': '2026-01-01T00:00:00Z',
+        'enqueued_trigger': 'manual',
+        'enqueued_at': '2026-10-20T00:00:00Z',
+      });
+    }
+  }
+
+  Future<List<Map<String, Object?>>> outboxSnapshot() =>
+      store.db.query('outbox', orderBy: 'event_id');
+
   test('미활성 scope + [2]는 v2를 유지한다 (활성화 없음)', () async {
+    await seedLegacy(2);
+    final callsBefore = legacyCalls;
     fetchScript.addAll([
       {
         'ingest': {
@@ -118,12 +161,17 @@ void main() {
       },
     ]);
     final r = await uploader().requestCommunityUpload('manual');
-    // v3 lane 진입 코드가 아니면 legacy lane이다.
-    expect(r.result, isNot('cooldown'));
+    // v2 lane 유지: v3 활성화 없음 + legacy HTTP 시도 있음 (v3 분기는 legacy 0).
+    // legacy mock이 500을 돌려주므로 결과는 legacy 경로의 cooldown이다.
     expect(await store.meta('v3_activation:owner-1/d1'), isNull);
+    expect(legacyCalls, greaterThan(callsBefore),
+        reason: 'inactive scope sends stocked rows via legacy');
+    expect(r.errorCode, isNot('attestation_configuration_error'));
+    expect(r.errorCode, isNot('capability_unavailable'));
   });
 
   test('활성 scope + [2]는 v3에 남는다 (legacy 0·봉인 유지)', () async {
+    await seedLegacy(2);
     fetchScript.addAll([
       {
         'ingest': {
@@ -139,15 +187,17 @@ void main() {
     expect((await uploader().requestCommunityUpload('manual')).result,
         'cooldown');
     expect(await store.meta('v3_activation:owner-1/d1'), isNotNull);
-    final before = await store.db.query('outbox');
+    final before = await outboxSnapshot();
+    final callsBefore = legacyCalls;
     final r = await uploader().requestCommunityUpload('manual');
     expect(r.result, 'cooldown');
     expect(r.errorCode, 'attestation_configuration_error');
-    expect(legacyCalls, 0);
-    expect(jsonEncode(await store.db.query('outbox')), jsonEncode(before));
+    expect(legacyCalls, callsBefore, reason: 'v3 retained: no legacy HTTP');
+    expect(jsonEncode(await outboxSnapshot()), jsonEncode(before));
   });
 
   test('활성 scope + 광고 없음은 capability_unavailable (legacy 0)', () async {
+    await seedLegacy(2);
     fetchScript.addAll([
       {
         'ingest': {
@@ -158,14 +208,18 @@ void main() {
     ]);
     expect((await uploader().requestCommunityUpload('manual')).result,
         'cooldown');
+    final before = await outboxSnapshot();
+    final callsBefore = legacyCalls;
     final r = await uploader().requestCommunityUpload('manual');
     expect(r.result, 'cooldown');
     expect(r.errorCode, 'capability_unavailable');
-    expect(legacyCalls, 0);
+    expect(legacyCalls, callsBefore, reason: 'retry, not legacy');
+    expect(jsonEncode(await outboxSnapshot()), jsonEncode(before));
   });
 
   test('활성 scope + 형식 오류는 capability_unavailable (M1b 오형식 경계)',
       () async {
+    await seedLegacy(2);
     fetchScript.addAll([
       {
         'ingest': {
@@ -184,15 +238,19 @@ void main() {
     ]);
     expect((await uploader().requestCommunityUpload('manual')).result,
         'cooldown');
+    final before = await outboxSnapshot();
+    final callsBefore = legacyCalls;
     for (var i = 0; i < 3; i++) {
       final r = await uploader().requestCommunityUpload('manual');
       expect(r.result, 'cooldown', reason: 'malformed #$i');
       expect(r.errorCode, 'capability_unavailable', reason: 'malformed #$i');
     }
-    expect(legacyCalls, 0);
+    expect(legacyCalls, callsBefore, reason: 'malformed: retry, not legacy');
+    expect(jsonEncode(await outboxSnapshot()), jsonEncode(before));
   });
 
   test('활성 scope + [1]은 capability_unavailable (legacy 0)', () async {
+    await seedLegacy(2);
     fetchScript.addAll([
       {
         'ingest': {
@@ -207,9 +265,12 @@ void main() {
     ]);
     expect((await uploader().requestCommunityUpload('manual')).result,
         'cooldown');
+    final before = await outboxSnapshot();
+    final callsBefore = legacyCalls;
     final r = await uploader().requestCommunityUpload('manual');
     expect(r.errorCode, 'capability_unavailable');
-    expect(legacyCalls, 0);
+    expect(legacyCalls, callsBefore, reason: 'auth-fallback: retry, not legacy');
+    expect(jsonEncode(await outboxSnapshot()), jsonEncode(before));
   });
 
   test('staging 분기는 광고와 무관하게 v3다 (D24)', () async {

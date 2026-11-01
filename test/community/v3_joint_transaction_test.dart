@@ -1,5 +1,5 @@
 // M1b item6: 공통 transaction executor API — v3 state·campaign·challenge가
-// 같은 트랜잭션에 참여한다. kill/reopen 뒤에도 원자성이 유지된다.
+// 같은 트랜잭션에 참여한다. 정상 close/reopen 뒤에도 원자성이 유지된다.
 // (ACK+challenge 결합 저장은 M1e에서 이 API 위에 얹는다.)
 import 'dart:io';
 
@@ -71,7 +71,7 @@ void main() {
     await dir.delete(recursive: true);
   });
 
-  test('v3 state·campaign·challenge가 한 트랜잭션에 들어가고 kill/reopen 뒤에도 산다',
+  test('v3 state·campaign·challenge가 한 트랜잭션에 들어가고 정상 close/reopen 뒤에도 산다',
       () async {
     final scope = 'joint-scope';
     final key = CampaignRunKey(
@@ -103,7 +103,7 @@ void main() {
       expect(enqueued, isA<Enqueued>());
     });
 
-    // kill: 캐시를 비우고 DB를 닫았다가 다시 연다.
+    // 정상 close/reopen: 캐시를 비우고 DB를 닫았다가 다시 연다.
     final reopenedPath = store.path;
     await CommunityStore.closeForTest(reopenedPath);
     store = await CommunityStore.open(
@@ -123,6 +123,7 @@ void main() {
 
   test('트랜잭션 중간 실패는 세 저장소 모두 롤백한다', () async {
     final scope = 'joint-rollback';
+    const challengeId = '11111111-1111-4111-8111-111111111111';
     final key = CampaignRunKey(
       accountId: 'owner-1',
       datasetKey: 'a' * 64,
@@ -141,7 +142,14 @@ void main() {
         final campaign = CampaignStore(store.db);
         await campaign.init(tx);
         await campaign.observeSignal(key, now: t0, executor: tx);
-        throw StateError('kill mid-transaction');
+        final challenges = ChallengeStore(tx, scope);
+        final enqueued = await challenges.enqueueFromAck(
+          uploadRequestId: 'up1',
+          ack: ackWith(challengeJson()),
+          now: t0,
+        );
+        expect(enqueued, isA<Enqueued>());
+        throw StateError('fail mid-transaction');
       }),
       throwsStateError,
     );
@@ -149,5 +157,7 @@ void main() {
     expect(await v3.read('joint_probe'), isNull);
     final campaign = CampaignStore(store.db);
     expect(await campaign.loadRun(key, store.db), isNull);
+    final challenges = ChallengeStore(store.db, scope);
+    expect(await challenges.get(challengeId), isNull);
   });
 }
