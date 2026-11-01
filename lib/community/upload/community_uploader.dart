@@ -270,19 +270,101 @@ class CommunityUploader {
   @visibleForTesting
   static bool? stagingBranchForTest;
 
-  /// A1-2 v3 lane routing: capability advertisement first, flavor second.
-  /// Best effort — any failure resolves through [resolveV3Activation] with a
-  /// null live status (production defaults to v2, staging keeps v3).
+  /// Test seam: replaces the network fetch (decision logic stays real).
+  /// The P1-3 regression test drives [3] → fail/[1]/[] through the real
+  /// uploader path with this stub. Never bypasses the decision itself.
+  @visibleForTesting
+  static Future<Map<String, Object?>?> Function(Map<String, Object?>)?
+      fetchV3AdvertisementForTest;
+
+  /// Scheduling-side activation check (P3-3): local record only, no fetch.
+  /// nextDueAt must not hit the network on every wake-up calculation.
+  Future<bool> _isV3ActiveLocal(Map<String, Object?> context) async {
+    if (stagingBranchForTest != null) return stagingBranchForTest!;
+    if (isStagingBuild) return true;
+    final key = await _v3ActivationKey(context);
+    return key != null && await _isV3Active(key);
+  }
+
+  /// Scope key for the sticky v3 decision (D23). Null when owner/dataset
+  /// are unknown — then no record is read or written.
+  Future<String?> _v3ActivationKey(Map<String, Object?> context) async {
+    try {
+      final owner = await CommunityAuthService.instance.sessionUserId();
+      final dataset = context['dataset_key'];
+      final store = await _openStore();
+      if (owner == null || dataset is! String) return null;
+      return 'v3_activation:$owner/$dataset/${await store.localDatasetId()}';
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<bool> _isV3Active(String scopeKey) async {
+    try {
+      return await (await _openStore()).meta(scopeKey) != null;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _markV3Active(String scopeKey) async {
+    try {
+      final store = await _openStore();
+      if (await store.meta(scopeKey) == null) {
+        await store.setMeta(scopeKey, jsonEncode({'since': isoUtc(_now())}));
+      }
+    } catch (_) {}
+  }
+
+  /// A1-2 v3 lane routing with sticky activation (D23) and staging default
+  /// (D24). Never falls back to legacy silently:
+  /// - staging builds always use v3 (no fetch, no advertisement gate).
+  /// - live `[3]` activates the scope and uses v3.
+  /// - an active scope stays v3: genuine non-`[3]` lists run the v3 lane
+  ///   (which surfaces `ingest_stopped`); null/malformed/`[1]`-shaped answers
+  ///   throw `capability_unavailable` for retry. The caller turns it into a
+  ///   cooldown retry, never into legacy sends.
   Future<V3Activation> _resolveV3Activation(
       Map<String, Object?> context) async {
     if (stagingBranchForTest != null) {
-      return stagingBranchForTest!
-          ? V3Activation.v3
-          : V3Activation.v2;
+      return stagingBranchForTest! ? V3Activation.v3 : V3Activation.v2;
     }
+    // D24: staging builds always use v3 (no fetch, no advertisement gate).
+    if (isStagingBuild) return V3Activation.v3;
+    Map<String, Object?>? live;
+    try {
+      live = fetchV3AdvertisementForTest != null
+          ? await fetchV3AdvertisementForTest!(context)
+          : await _fetchV3Advertisement(context);
+    } catch (_) {
+      live = null;
+    }
+    final scopeKey = await _v3ActivationKey(context);
+    final contracts = live?['ingest'] is Map
+        ? (live!['ingest'] as Map)['contracts']
+        : null;
+    if (contracts is List && contracts.contains(3)) {
+      if (scopeKey != null) await _markV3Active(scopeKey);
+      return V3Activation.v3;
+    }
+    final active =
+        scopeKey != null && await _isV3Active(scopeKey);
+    if (active) {
+      final definitiveStop = contracts is List &&
+          !contracts.contains(3) &&
+          !(contracts.length == 1 && contracts.first == 1);
+      if (definitiveStop) {
+        // Genuine stop: run the v3 lane so it surfaces ingest_stopped.
+        return V3Activation.v3;
+      }
+      // Null/malformed/auth-fallback [1]: retry, never legacy.
+      throw const V3Failure('capability_unavailable', retryable: true);
+    }
+    // Never activated: stateless decision (bundled default denies).
     return resolveV3Activation(
-      isStagingBuild: isStagingBuild,
-      liveStatus: await _fetchV3Advertisement(context),
+      isStagingBuild: false,
+      liveStatus: live,
       bundledAdvertiseV3: kBundledAdvertiseV3,
     );
   }
@@ -509,7 +591,7 @@ class CommunityUploader {
     final store = await _openStore();
     final ctx = await store.activeContext();
     if (ctx == null) return null;
-    if (await _resolveV3Activation(ctx) == V3Activation.v3) {
+    if (await _isV3ActiveLocal(ctx)) {
       final auth = CommunityAuthService.instance;
       final owner = await auth.sessionUserId();
       if (owner == null ||
@@ -890,7 +972,16 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
     )) {
       return finish('busy_other_run');
     }
-    if (await _resolveV3Activation(ctx) == V3Activation.v3) {
+    V3Activation activation;
+    try {
+      activation = await _resolveV3Activation(ctx);
+    } on V3Failure catch (e) {
+      // Sticky-active but unusable advertisement (D23): retry, never legacy.
+      state.errorCode = e.code;
+      if (e.retryable) state.nextAttemptAt = isoUtc(_now().add(e.retryAfter));
+      return finish(e.retryable ? 'cooldown' : 'blocked_gate');
+    }
+    if (activation == V3Activation.v3) {
       V3AppRuntime? runtime;
       try {
         runtime = await V3AppRuntime.open();

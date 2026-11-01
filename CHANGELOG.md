@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-11-02 — W4 2단계 수정 (D23 sticky·D24·P3)
+
+- D23: v3 활성화 결정을 scope별(`owner/dataset/local`)로 영속한다. `[3]` 광고에 활성화하고, 활성 뒤에는: 정상 non-`[3]` → v3 lane이 `ingest_stopped` 표출; 조회 실패·형식 오류·`[1]` 대체값 → `capability_unavailable` 재시도(cooldown). 어느 경우도 legacy 전송 0, 적재된 legacy outbox 무변경. 처음 활성화 전에는 번들 기본값(v2)을 따른다. `fetchV3AdvertisementForTest` 주입점으로 P1-3 회귀 시험([3]→실패/[1]/[] 순서)을 실제 uploader 경로로 돌린다.
+- D24: staging 빌드는 서버 광고와 관계없이 v3 고정(조회 생략). 시험·CHANGELOG를 맞췄다.
+- P3-2: `setIdentity`의 nullable 분기를 `is` 검사로 바꿨다(잠재 null 기록 제거).
+- P3-1: 전송 시점 missing은 3회까지만 backoff하고 capture가 missing을 보면 final로 끝낸다. 내용이 돌아오면 새 identity로 재시작한다.
+- P3-4: `nextDueAt`은 로컬 활성화 기록만 보고 네트워크 조회를 하지 않는다.
+
 ## 2026-11-02 — W4 1단계 수정 (P1-1·P1-2·P3)
 
 - P1-1: 세션 요청 본문의 `attempt_id`를 원천으로 삼는다. handshake가 전송 직전에 `onRequest`로 알리고, v3 lane이 `attempt_session:<id>`에 먼저 기록한 뒤 prefs 브리지에 싣는다. 발급 성공 뒤 `session_attempt:<session>`과 양방향으로 연결한다. 거절돼도 health는 같은 attempt_id를 싣는다.

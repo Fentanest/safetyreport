@@ -38,8 +38,9 @@ void main() {
         File('lib/community/upload/community_uploader.dart').readAsStringSync();
     expect(uploader, contains('resolveV3Activation'));
     expect(uploader, contains('V3Activation.v3'));
-    // 업로드 lane 라우팅에 flavor 분기가 남아 있지 않다(리스 기간 제외).
-    expect(uploader, isNot(contains('if (isStagingBuild)')));
+    // 업로드 lane과 nextDueAt의 분기는 활성화 판정을 통한다(직접 flavor 분기 없음).
+    expect(uploader, contains('await _resolveV3Activation(ctx)'));
+    expect(uploader, contains('if (await _isV3ActiveLocal(ctx))'));
     final onboarding =
         File('lib/screens/community_onboarding_screen.dart').readAsStringSync();
     expect(onboarding, contains('isStagingBuild'));

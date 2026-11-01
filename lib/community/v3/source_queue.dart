@@ -339,7 +339,7 @@ class V3SourceQueue {
         'v3_source_queue',
         {
           'identity': identity,
-          if (state case final s) 'source_state': s,
+          if (state is String) 'source_state': state,
         },
         where: 'scope=? AND item_id=?',
         whereArgs: [scope, itemId],

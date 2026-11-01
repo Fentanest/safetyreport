@@ -94,20 +94,16 @@ void main() {
       }
     });
 
-    test('[] and 3-less lists stay on v2, even on staging', () {
+    test('non-3 and malformed advertisements stay on v2 (production)', () {
       for (final contracts in [
         <int>[],
         [1, 2],
         [4],
         [2],
+        [1],
       ]) {
         expect(decide(live: advertised(contracts)), V3Activation.v2);
-        expect(decide(staging: true, live: advertised(contracts)),
-            V3Activation.v2);
       }
-    });
-
-    test('missing/malformed advertisement stays on v2', () {
       for (final live in [
         <String, Object?>{},
         {'ingest': null},
@@ -115,7 +111,18 @@ void main() {
         {'ingest': {'contracts': '3'}},
       ]) {
         expect(decide(live: live), V3Activation.v2);
-        expect(decide(staging: true, live: live), V3Activation.v2);
+      }
+    });
+
+    test('staging ignores advertisements (D24)', () {
+      for (final live in [
+        null,
+        <String, Object?>{},
+        advertised([]),
+        advertised([2]),
+        advertised([1]),
+      ]) {
+        expect(decide(staging: true, live: live), V3Activation.v3);
       }
     });
 

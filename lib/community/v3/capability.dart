@@ -9,15 +9,20 @@ const bool kBundledAdvertiseV3 = false;
 /// advertisement instead of the compile-time flavor gate.
 enum V3Activation { v3, v2 }
 
-/// Decide the upload lane.
+/// Decide the upload lane for a single stateless check.
 ///
-/// - Live status advertising 3 (`[3]`, `[2, 3]`, ...) → v3 on any flavor.
+/// Sticky activation (D23) lives in the uploader around this kernel: once a
+/// scope is active it stays v3, and fetch failures/malformed/`[1]`-shaped
+/// answers become lane retries instead of v2.
+///
+/// - `isStagingBuild` → v3 (D24: staging builds always use v3, no fetch,
+///   no advertisement gate; the staging server is the v3 reference env).
+/// - Live status advertising 3 (`[3]`, `[2, 3]`, ...) → v3.
 ///   The runtime `upload_allowed` gate still applies per execution.
-/// - Live status without 3 (`[]`, 3-less list) → v2, even on staging:
-///   an explicit server stop is honored.
-/// - Live status missing/malformed, or fetch failed (`null`) → staging
-///   keeps v3 (the staging server is the v3 reference env; preserves the
-///   current behavior), production follows the bundled default
+/// - Live status without 3 (`[]`, 3-less list) or malformed → v2 here.
+///   An active scope is handled by the caller (lane `ingest_stopped` or
+///   `capability_unavailable` retry), never silent legacy.
+/// - Live status missing (fetch failed) → bundled default
 ///   (`advertise_v3: false` → v2).
 /// - Once v3 is decided for a run, failures never silently fall back to v2
 ///   (`requireV3Capability` doc): the v3 lane finishes with
@@ -27,6 +32,7 @@ V3Activation resolveV3Activation({
   required Map<String, Object?>? liveStatus,
   required bool bundledAdvertiseV3,
 }) {
+  if (isStagingBuild) return V3Activation.v3;
   if (liveStatus != null) {
     try {
       requireV3Capability(liveStatus);
@@ -35,7 +41,6 @@ V3Activation resolveV3Activation({
       return V3Activation.v2;
     }
   }
-  if (isStagingBuild) return V3Activation.v3;
   return bundledAdvertiseV3 ? V3Activation.v3 : V3Activation.v2;
 }
 

@@ -1,0 +1,183 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/upload/community_uploader.dart';
+import 'package:safetyreport/models/app_mode.dart';
+import 'package:safetyreport/services/work_log.dart';
+
+class _Gate implements CommunityGateCheck {
+  @override
+  Future<bool> requireFresh() async => true;
+  @override
+  String? get blockedState => null;
+  @override
+  void invalidate(String reason) {}
+}
+
+class _Tokens implements CommunityTokenSource {
+  @override
+  Future<CommunityTokenResult> getAccessTokenResult({String? rejected}) async =>
+      const CommunityTokenResult(CommunityTokenStatus.ok, 'tok');
+}
+
+// P1-3: sticky v3 활성화. fetch를 주입해 [3] → 실패(null) → [1] → [] 순서로
+// 실제 업로더 경로를 돌린다(stagingBranchForTest 우회 금지).
+// legacy HTTP 0회 + 적재된 legacy outbox 무변화 + 활성화 레코드 생성을 단언한다.
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory dir;
+  late CommunityStore store;
+  var legacyCalls = 0;
+  final fetchScript = <Map<String, Object?>?>[];
+  var fetchCalls = 0;
+
+  Future<void> seedLegacy(int n) async {
+    for (var i = 0; i < n; i++) {
+      final id = 'legacy-$i';
+      await store.db.insert('source_journal', {
+        'event_id': id,
+        'project_namespace': 'ns',
+        'local_dataset_id': 'local-1',
+        'dataset_key': 'd1',
+        'source_report_id': 'r-$id',
+        'source_revision': i + 1,
+        'event_type': 'completed_observation',
+        'captured_at': '2026-10-20T00:00:00Z',
+        'capture_trigger': 'manual',
+        'schema_version': 1,
+        'parser_version': 'v1',
+        'payload_json': '{}',
+        'payload_sha256': 'x',
+        'eligible': 1,
+        'contributor_fingerprint': 'fp1',
+      });
+      await store.db.insert('outbox', {
+        'event_id': id,
+        'state': 'pending',
+        'next_retry_at': '2026-01-01T00:00:00Z',
+        'enqueued_trigger': 'manual',
+        'enqueued_at': '2026-10-20T00:00:00Z',
+      });
+    }
+  }
+
+  Future<List<Map<String, Object?>>> outboxSnapshot() =>
+      store.db.query('outbox', orderBy: 'event_id');
+
+  setUp(() async {
+    sqfliteFfiInit();
+    SharedPreferences.setMockInitialValues({});
+    // 로그인 세션을 심는다(활성화 scope owner용).
+    FlutterSecureStorage.setMockInitialValues({
+      'community_session_v1': jsonEncode({
+        'v': 1,
+        'access_token': 't',
+        'refresh_token': 'r',
+        'expires_at':
+            (DateTime.now().millisecondsSinceEpoch ~/ 1000) + 3600,
+        'user_id': 'owner-1',
+        'display_name': 't',
+        'has_email': false,
+        'connected_at': null,
+        'state': 'active',
+      }),
+    });
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(WorkLog.channel, (_) async => null);
+    dir = await Directory.systemTemp.createTemp('v3-sticky-');
+    store = await CommunityStore.open(
+        path: '${dir.path}/community.db',
+        factory: databaseFactoryFfi);
+    await store.setContext({
+      'contributor_fingerprint': 'fp1',
+      'connection_id': 'c1',
+      'writer_epoch': 7,
+      'dataset_key': 'd1',
+      'consent_grant_id': 'g1',
+      'policy_version': 'p1',
+      'consent_text_sha256': 's1',
+      'source_app': 'safetyreport-mobile',
+      'source_mode': 'standalone',
+    });
+    await store.setMeta('local_dataset_id', 'local-1');
+    legacyCalls = 0;
+    fetchCalls = 0;
+    fetchScript.clear();
+    CommunityUploader.stagingBranchForTest = null;
+    CommunityUploader.fetchV3AdvertisementForTest = (_) async {
+      fetchCalls++;
+      return fetchScript.removeAt(0);
+    };
+    addTearDown(() {
+      CommunityUploader.stagingBranchForTest = null;
+      CommunityUploader.fetchV3AdvertisementForTest = null;
+    });
+  });
+
+  tearDown(() async {
+    final path = store.path;
+    await store.db.close();
+    await CommunityStore.closeForTest(path);
+    await dir.delete(recursive: true);
+  });
+
+  CommunityUploader uploader() => CommunityUploader(
+        gate: _Gate(),
+        tokens: _Tokens(),
+        appMode: () async => AppMode.standalone,
+        supabaseUrl: 'https://example.supabase.co',
+        publishableKey: 'k',
+        clientVersion: '2.7.0',
+        httpClient: MockClient((_) async {
+          legacyCalls++;
+          return http.Response('{}', 500);
+        }),
+        openStore: () async => store,
+        random: Random(1),
+      );
+
+  test('[3] → 실패 → [1] → []: legacy 무접촉, 적재 그대로, 활성화 유지', () async {
+    await seedLegacy(3);
+    final before = await outboxSnapshot();
+    fetchScript.addAll([
+      {'ingest': {'contracts': [3]}},
+      null,
+      {'ingest': {'contracts': [1]}},
+      {'ingest': {'contracts': []}},
+    ]);
+    for (var i = 0; i < 4; i++) {
+      final result = await uploader().requestCommunityUpload('manual');
+      // v3 lane 진입 시도(attestation 설정이 없어 cooldown에서 멈춘다).
+      expect(result.result, 'cooldown');
+    }
+    expect(fetchCalls, 4);
+    expect(legacyCalls, 0, reason: 'legacy HTTP must never fire');
+    final after = await outboxSnapshot();
+    expect(jsonEncode(after), jsonEncode(before),
+        reason: 'stocked legacy outbox untouched');
+    final activation = await store.meta('v3_activation:owner-1/d1/local-1');
+    expect(activation, isNotNull, reason: '[3] activated the scope');
+  });
+
+  test('활성화 전 []이면 v3가 아니라 legacy 경로를 탄다(활성화 없음)', () async {
+    await seedLegacy(1);
+    fetchScript.addAll([
+      {'ingest': {'contracts': []}},
+    ]);
+    final r = await uploader().requestCommunityUpload('manual');
+    // v3 lane은 attestation 설정이 없어 cooldown에서 멈춘다. legacy 경로는
+    // 그 코드가 나오지 않는다.
+    expect(r.result, isNot('cooldown'),
+        reason: 'never-activated scope with [] takes the v2 lane');
+    expect(await store.meta('v3_activation:owner-1/d1/local-1'), isNull);
+  });
+}
