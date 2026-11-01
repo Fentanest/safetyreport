@@ -18,7 +18,8 @@ import 'package:safetyreport/community/campaign/campaign_sender.dart'
 import 'package:safetyreport/community/capture/raw_ingest.dart'
     show rawSnapshot;
 import 'package:safetyreport/community/v3/client.dart' show V3Api, V3Http;
-import 'package:safetyreport/community/v3/persistence.dart' show SqlV3State;
+import 'package:safetyreport/community/v3/persistence.dart'
+    show SqlV3State, V3State;
 import 'package:safetyreport/community/v3/source_queue.dart'
     show v3ReadyInput;
 import 'package:safetyreport/community/v3/upload.dart' show V3Upload;
@@ -658,4 +659,197 @@ void main() {
         .event(rawInput('r-s', '{"a": 3}'), revisionOverride: 2);
     expect(same['source_revision'], 2);
   });
+
+  test('ACK 저장·batch 제거 사이 중단 뒤 일치 쌍은 원본 namespace로 진행한다 (P2-A)',
+      () async {
+    sqfliteFfiInit();
+    final requests = <http.Request>[];
+    final eventsById = <String, Map<String, Object?>>{};
+    final api = V3Http(
+      origin: 'https://x.test',
+      publicKey: 'pk-test',
+      client: mockLaneClient(requests, eventsById),
+      token: ({rejected}) async => 'tok-test',
+      current: () async => true,
+    );
+    final db = await databaseFactoryFfi.openDatabase(inMemoryDatabasePath);
+    addTearDown(db.close);
+    final state = SqlV3State(db, 'owner/dataset/local');
+    await state.initialize();
+    final session = testSession();
+    const binding = {
+      'connection_id': '55555555-5555-4555-8555-555555555555',
+      'consent_grant_id': '66666666-6666-4666-8666-666666666666',
+      'writer_epoch': 7,
+    };
+    final snapshot =
+        rawSnapshot('{"result": {"clean": true}}', '2026-10-20T00:00:00Z',
+            'official', const {});
+    V3Upload worker(V3State s, String ns) => V3Upload(
+          api: api,
+          state: s,
+          session: () async => session,
+          sequence: (_) async => 1,
+          sign: (_) async => fakeDer(),
+          current: () async => true,
+          runId: () async => 'run-id',
+          headNamespace: ns,
+        );
+    // campaign batch를 만들고 ACK 저장 뒤 batch 제거 직전에 실패시킨다.
+    // ACK와 원본 batch가 함께 남는다.
+    await expectLater(
+        worker(_FailBatchRemove(state), 'campaign:1:').run(
+          inputs: [
+            {
+              ...v3ReadyInput('r-x', snapshot, DateTime.now().toUtc()),
+            },
+          ],
+          version: '2.7.0',
+          trigger: 'manual',
+          datasetKey: 'a' * 64,
+          binding: binding,
+          purpose: 'campaign',
+          campaignGeneration: 1,
+          manifestVersion: 'cccccccc-cccc-4ccc-cccc-cccccccccccc',
+          revisionOverrides: const {'r-x': 1},
+        ),
+        throwsStateError);
+    final ingests = requests
+        .where((r) => r.url.path.endsWith('community-ingest-v3'))
+        .toList();
+    expect(ingests, hasLength(1));
+    // 일반 worker가 재개해도 재전송 없이 원본 namespace로 receipt를 받는다.
+    final resumed = await worker(state, '').run(
+      inputs: const [],
+      version: '2.7.0',
+      trigger: 'manual',
+      datasetKey: 'a' * 64,
+      binding: binding,
+    );
+    expect(
+        requests
+            .where((r) => r.url.path.endsWith('community-ingest-v3')),
+        hasLength(1),
+        reason: '캐시 ACK가 있으면 재전송하지 않는다');
+    expect(resumed['acked'], 1);
+    final id = ((decodeBody(ingests.single)['events'] as List).single
+        as Map)['event_id'] as String;
+    final receipt = await state.read('receipt:$id');
+    expect(receipt, isNotNull);
+    expect(receipt!['_head_namespace'], 'campaign:1:');
+  });
+
+  test('캐시 ACK와 다른 digest의 batch는 receipt 없이 격리된다 (P2-A)', () async {
+    sqfliteFfiInit();
+    final requests = <http.Request>[];
+    final eventsById = <String, Map<String, Object?>>{};
+    final api = V3Http(
+      origin: 'https://x.test',
+      publicKey: 'pk-test',
+      client: mockLaneClient(requests, eventsById),
+      token: ({rejected}) async => 'tok-test',
+      current: () async => true,
+    );
+    final db = await databaseFactoryFfi.openDatabase(inMemoryDatabasePath);
+    addTearDown(db.close);
+    final state = SqlV3State(db, 'owner/dataset/local');
+    await state.initialize();
+    final session = testSession();
+    const binding = {
+      'connection_id': '55555555-5555-4555-8555-555555555555',
+      'consent_grant_id': '66666666-6666-4666-8666-666666666666',
+      'writer_epoch': 7,
+    };
+    final snapshot =
+        rawSnapshot('{"result": {"clean": true}}', '2026-10-20T00:00:00Z',
+            'official', const {});
+    V3Upload worker(V3State s, String ns) => V3Upload(
+          api: api,
+          state: s,
+          session: () async => session,
+          sequence: (_) async => 1,
+          sign: (_) async => fakeDer(),
+          current: () async => true,
+          runId: () async => 'run-id',
+          headNamespace: ns,
+        );
+    await expectLater(
+        worker(_FailBatchRemove(state), 'campaign:1:').run(
+          inputs: [
+            {
+              ...v3ReadyInput('r-x', snapshot, DateTime.now().toUtc()),
+            },
+          ],
+          version: '2.7.0',
+          trigger: 'manual',
+          datasetKey: 'a' * 64,
+          binding: binding,
+          purpose: 'campaign',
+          campaignGeneration: 1,
+          manifestVersion: 'cccccccc-cccc-4ccc-cccc-cccccccccccc',
+          revisionOverrides: const {'r-x': 1},
+        ),
+        throwsStateError);
+    final id = ((decodeBody(requests.singleWhere(
+                (r) => r.url.path.endsWith('community-ingest-v3')))['events']
+            as List)
+        .single as Map)['event_id'] as String;
+    final ack = await state.read('ack:$id');
+    // batch의 generation만 1→2로 바꾼다 (서명·ACK은 그대로).
+    final tampered =
+        Map<String, Object?>.from((await state.read('batch:$id'))!);
+    tampered['campaign_generation'] = 2;
+    expect(v3HashForRequest(tampered), isNot(ack!['request_digest']),
+        reason: '전제: 변조 body와 캐시 ACK의 digest가 다르다');
+    await state.write('batch:$id', tampered);
+    final httpBefore = requests.length;
+    // 일반 worker 재개: 명시적으로 중단하고 receipt를 쓰지 않는다.
+    await expectLater(
+        worker(state, '').run(
+          inputs: const [],
+          version: '2.7.0',
+          trigger: 'manual',
+          datasetKey: 'a' * 64,
+          binding: binding,
+        ),
+        throwsA(isA<FormatException>()));
+    expect(requests, hasLength(httpBefore), reason: '추가 HTTP 0');
+    expect(await state.read('receipt:$id'), isNull,
+        reason: '불일치 batch로 receipt를 쓰지 않는다');
+    // 격리 표시만 남고 원본은 재서명·덮어쓰기하지 않는다.
+    final quarantined = await state.read('quarantined:$id');
+    expect(quarantined, isNotNull);
+    expect(quarantined!['reason'], 'ack_batch_mismatch');
+    expect((await state.read('batch:$id'))!['campaign_generation'], 2);
+    expect(await state.read('ack:$id'), ack);
+  });
+}
+
+/// ACK 저장 뒤 batch 제거 직전에 한 번만 실패시키는 wrapper
+/// (P2-A 캐시 ACK+batch 공존 경계 시험용).
+class _FailBatchRemove implements V3State {
+  _FailBatchRemove(this.base);
+
+  final V3State base;
+  var failed = false;
+
+  @override
+  Future<Map<String, Object?>?> read(String key) => base.read(key);
+
+  @override
+  Future<Map<String, Map<String, Object?>>> entries(String prefix) =>
+      base.entries(prefix);
+
+  @override
+  Future<void> write(String key, Map<String, Object?> value) =>
+      base.write(key, value);
+
+  @override
+  Future<void> remove(String key) async {
+    if (key.startsWith('batch:') && !failed) {
+      failed = true;
+      throw StateError('crash after ACK saved before batch cleanup');
+    }
+    await base.remove(key);
+  }
 }

@@ -235,6 +235,24 @@ class V3Upload {
         await state.write('superseded:$id', body);
         await state.remove(entry.key);
       } else {
+        // 캐시 ACK와 pending batch의 결합 검증 (P2-A): ACK이 이미 있으면
+        // 이 batch가 그 ACK의 원본인지 request_id·canonical digest·
+        // event identity로 확인한다. digest가 다르면 이 body의
+        // purpose/generation으로 namespace를 계산하지 않고, receipt 쓰기
+        // 없이 명시적으로 중단·격리한다 (원본 재서명·덮어쓰기 금지).
+        final cachedAck = await state.read('ack:$id');
+        if (cachedAck != null) {
+          try {
+            validateV3Ack(cachedAck, body, v3HashForRequest(body));
+          } on FormatException {
+            await state.write('quarantined:$id', {
+              'reason': 'ack_batch_mismatch',
+              'request_id': body['request_id'],
+              'ack_request_id': cachedAck['request_id'],
+            });
+            rethrow;
+          }
+        }
         events[id] = e.cast<String, Object?>();
         eventNamespaces[id] = _batchHeadNamespace(body);
       }
