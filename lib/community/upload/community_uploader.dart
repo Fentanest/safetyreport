@@ -497,15 +497,23 @@ class CommunityUploader {
     final contracts = live?['ingest'] is Map
         ? (live!['ingest'] as Map)['contracts']
         : null;
-    if (contracts is List && contracts.contains(3)) {
+    // M1b: 형식 오류(비-int 원소 포함)는 capability가 아니라 malformed로 취급한다.
+    // 활성 scope가 문자열 '3' 같은 오형식을 확정 중단으로 오인해 v3 lane에
+    // 들어가면 안 되고, capability_unavailable 재시도여야 한다(D23).
+    final isIntContracts =
+        contracts is List && contracts.every((e) => e is int);
+    if (isIntContracts && contracts.contains(3)) {
       if (scopeKey != null) await _markV3Active(scopeKey, context);
       return V3Activation.v3;
     }
     final active =
         scopeKey != null && await _isV3Active(scopeKey);
     if (active) {
-      final definitiveStop = contracts is List &&
-          !contracts.contains(3) &&
+      if (!isIntContracts) {
+        // Null/비리스트/비-int 원소: 재시도, legacy 복귀 없음.
+        throw const V3Failure('capability_unavailable', retryable: true);
+      }
+      final definitiveStop = !contracts.contains(3) &&
           !(contracts.length == 1 && contracts.first == 1);
       if (definitiveStop) {
         // Genuine stop: run the v3 lane so it surfaces ingest_stopped.
