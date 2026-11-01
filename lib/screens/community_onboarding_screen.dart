@@ -1,4 +1,3 @@
-import '../services/app_storage_scope.dart';
 import '../community/v3/app_runtime.dart';
 import '../community/v3/client.dart';
 import 'dart:async';
@@ -23,6 +22,21 @@ import '../widgets/sr_snack_bar.dart';
 /// - `다음` 은 둘 다 완료 전 비활성. 서버 재검증 실패 시 이동하지 않는다.
 /// - 생략·연기 동작 없음. 도움말·개인정보·로그아웃·앱 종료는 항상 가능.
 /// - Android back = 앱 종료 (`SystemNavigator.pop()`).
+/// - 동의 proof(M1b/D25): 정식 fresh·reconsent 모두에서 attestation proof를
+///   만들어 보낸다. staging 분기로 proof 유무를 가리지 않는다. proof는
+///   생성 시점의 정책(버전·해시)과 로그인 epoch에 묶이며, 생성 중 정책이나
+///   epoch이 바뀌면 버리고 policy_mismatch로 새 본문을 다시 보인다.
+bool isConsentProofStale({
+  required String proofPolicyVersion,
+  required String proofHash,
+  required String? proofLoginEpoch,
+  required CommunityPolicy currentPolicy,
+  required String? currentLoginEpoch,
+}) =>
+    proofPolicyVersion != currentPolicy.version ||
+    proofHash != currentPolicy.consentTextSha256 ||
+    proofLoginEpoch != currentLoginEpoch;
+
 class CommunityOnboardingScreen extends StatefulWidget {
   const CommunityOnboardingScreen({
     super.key,
@@ -35,6 +49,10 @@ class CommunityOnboardingScreen extends StatefulWidget {
     this.clientServer,
     this.onBackToModeSelection,
   });
+
+  /// 시험 주입용 proof 생성기. null이면 실제 V3 attestation proof를 만든다.
+  /// 위젯 시험에서는 attestation 없이 proof 유무·무효화 경로를 검증한다.
+  static Future<String> Function(CommunityPolicy policy)? proofForTest;
 
   final CommunityGate? gate;
   final CommunityAuthService? auth;
@@ -209,9 +227,29 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
         );
       }
       // 화면에 보인 본문의 (버전, 해시) 그대로 보낸다. 그 사이 중앙 정책이 바뀌었으면 policy_mismatch — 새 본문을 다시 보인다.
-      final proof = isStagingBuild
-          ? await V3AppRuntime.consentProof(policy)
-          : null;
+      // M1b/D25: 정식 fresh·reconsent 모두 proof를 만들어 보낸다. staging
+      // 분기로 proof 유무를 가리지 않는다(프로토콜 선택 분리).
+      final proofPolicyVersion = policy.version;
+      final proofHash = policy.consentTextSha256;
+      final proofEpoch = (await _auth.workLogIdentity())?.loginEpoch;
+      final proofRunner =
+          CommunityOnboardingScreen.proofForTest ?? V3AppRuntime.consentProof;
+      final proof = await proofRunner(policy);
+      // 정책 판본·epoch 무효화: 생성 중 화면 정책이나 로그인 epoch이 바뀌면
+      // 이전 proof를 버린다. 서버 policy_mismatch와 같은 처리(새 본문 로드).
+      final currentEpoch = (await _auth.workLogIdentity())?.loginEpoch;
+      if (isConsentProofStale(
+        proofPolicyVersion: proofPolicyVersion,
+        proofHash: proofHash,
+        proofLoginEpoch: proofEpoch,
+        currentPolicy: _policy ?? policy,
+        currentLoginEpoch: currentEpoch,
+      )) {
+        throw const CommunityAccountError(
+          code: 'policy_mismatch',
+          message: '동의 문서가 바뀌었습니다. 새 문서를 확인한 뒤 다시 동의해 주세요.',
+        );
+      }
       await client.consent(
         proofId: proof,
         accessToken: token,

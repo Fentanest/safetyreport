@@ -25,7 +25,8 @@ void main() {
       final text = entity.readAsStringSync();
       if (text.contains('V3AppRuntime')) hits.add(entity.path);
     }
-    // 참조는 v3 lane·업로더·온보딩 staging 분기로 한정된다(신규 진입점 없음).
+    // 참조는 v3 lane·업로더·온보딩 proof 경로로 한정된다(M1b: 온보딩 staging 분기 해소).
+    // campaign/challenge adapter는 V3AppRuntime을 직접 참조하지 않고 run_identity 경유.
     expect(
       hits.map((p) => p.replaceAll('\\', '/')).toSet(),
       {
@@ -43,7 +44,36 @@ void main() {
     expect(uploader, contains('if (await _isV3ActiveLocal(ctx))'));
     final onboarding =
         File('lib/screens/community_onboarding_screen.dart').readAsStringSync();
-    expect(onboarding, contains('isStagingBuild'));
+    // M1b/D25: proof는 staging 분기로 가리지 않는다. 정식 fresh·reconsent 모두 생성.
+    expect(onboarding, isNot(contains('isStagingBuild')));
+    expect(onboarding, contains('consentProof'));
+    expect(onboarding, contains('isConsentProofStale'));
+  });
+
+  test('staging-only modules stay gated; campaign/challenge are production-allowed (M1b)',
+      () {
+    // 비밀번호 로그인·합성 seed·저장소 namespace·AOT 자산은 staging 전용이다.
+    final seed =
+        File('lib/staging/seed_fixture.dart').readAsStringSync();
+    expect(seed, contains('staging_flavor_required'));
+    final stagingAuth =
+        File('lib/staging/staging_auth_service.dart').readAsStringSync();
+    expect(stagingAuth, contains('staging_flavor_required'));
+    final scope = File('lib/services/app_storage_scope.dart').readAsStringSync();
+    expect(scope, contains("appFlavor == 'staging'"));
+    // campaign·challenge는 정식 경로에 포함될 수 있다: staging gate가 없다.
+    for (final path in [
+      'lib/community/campaign/campaign_coordinator.dart',
+      'lib/community/campaign/campaign_store.dart',
+      'lib/community/challenge/challenge_store.dart',
+      'lib/community/challenge/challenge_worker.dart',
+    ]) {
+      final text = File(path).readAsStringSync();
+      expect(text, isNot(contains('staging_flavor_required')),
+          reason: '$path must not be staging-gated');
+      expect(text, isNot(contains("lib/staging/")),
+          reason: '$path must not import staging-only code');
+    }
   });
 
   test('panel has no flavor branch; numbers come from the status lane', () {
