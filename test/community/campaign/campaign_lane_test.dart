@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -82,157 +83,180 @@ Map<String, Object?> decodeBody(http.Request request) {
   return jsonDecode(utf8.decode(bytes)) as Map<String, Object?>;
 }
 
-void main() {
-  test('runCampaignLane: 실제 store·adapter·V3Upload·V3Http로 전송한다', () async {
-    sqfliteFfiInit();
-    final dir = await Directory.systemTemp.createTemp('campaign-lane-');
-    addTearDown(() => dir.delete(recursive: true));
-    final store = await CommunityStore.open(
-        path: '${dir.path}/community.db', factory: databaseFactoryFfi);
-    addTearDown(() => CommunityStore.closeForTest(store.path));
-    await store.setContext(liveCtx());
-    await store.setMeta('local_dataset_id', 'local-1');
-    // 실제 저장 원문: journal 행 + raw 스냅샷 (item 해시의 역상).
-    const rawBody = '{"result": {"clean": true}}';
-    final snapshot = rawSnapshot(
-      rawBody,
-      '2026-10-20T00:00:00Z',
-      'official',
-      const {},
-    );
-    await store.db.insert('source_journal', {
-      'event_id': 'evt-1',
-      'project_namespace': 'ns-test',
-      'local_dataset_id': 'local-1',
-      'dataset_key': 'a' * 64,
-      'source_report_id': 'r-camp-1',
-      'source_revision': 1,
-      'event_type': 'completed_observation',
-      'captured_at': '2026-10-20T00:00:00Z',
-      'capture_trigger': 'manual',
-      'schema_version': 1,
-      'parser_version': 'v1',
-      'payload_json': '{}',
-      'payload_sha256': '0' * 64,
-      'eligible': 1,
-      'contributor_fingerprint': 'fp1',
-      'connection_id': _connection,
-      'writer_epoch': 7,
-      'consent_grant_id': _grant,
-    });
 
-    final requests = <http.Request>[];
-    final eventsById = <String, Map<String, Object?>>{};
-    final api = V3Http(
-      origin: 'https://x.test',
-      publicKey: 'pk-test',
-      client: MockClient((request) async {
-        final req = request;
-        requests.add(req);
-        final path = req.url.path;
-        if (path.endsWith('/community-ingest-v3/receipts')) {
-          final body = decodeBody(req);
-          final ids = (body['event_ids'] as List).cast<String>();
-          return http.Response(
-              jsonEncode({
-                'protocol': 3,
-                'results': [
-                  for (final id in ids)
-                    {
-                      'event_id': id,
-                      'attested': true,
-                      'state': 'published',
-                      'receipt_id': 'receipt-1',
-                      'content': {
-                        'source_report_key': v3SourceKey(eventsById[id]![
-                            'source_report_id'] as String),
-                        'raw_sha256':
-                            (eventsById[id]!['raw'] as Map)['sha256'],
-                        'supplement_sha256': eventsById[id]![
-                            'supplement_sha256'],
-                        'content_revision': 1,
-                      },
-                    },
-                ],
-              }),
-              200);
-        }
-        if (path.endsWith('/community-ingest-v3')) {
-          final body = decodeBody(req);
-          final events = (body['events'] as List).cast<Map>();
-          final event = events.single;
-          eventsById[event['event_id'] as String] =
-              event.cast<String, Object?>();
-          return http.Response(
-              jsonEncode({
-                'protocol': 3,
-                'request_id': body['request_id'],
-                'request_digest': v3HashForRequest(
-                    body),
-                'dataset_revision': '1',
-                'eligibility_revision': '1',
-                'challenge': null,
-                'results': [
+
+/// 실제 저장 원문(journal 행 + raw 스냅샷)이 있는 lane 하네스.
+Future<({
+      CommunityStore store,
+      V3Http api,
+      List<http.Request> requests,
+      CampaignRunKey key,
+      Map<String, Object?> snapshot,
+      String rawBody,
+    })> openLane({Future<bool> Function()? current}) async {
+  sqfliteFfiInit();
+  final dir = await Directory.systemTemp.createTemp('campaign-lane-');
+  addTearDown(() => dir.delete(recursive: true));
+  final store = await CommunityStore.open(
+      path: '${dir.path}/community.db', factory: databaseFactoryFfi);
+  addTearDown(() => CommunityStore.closeForTest(store.path));
+  await store.setContext(liveCtx());
+  await store.setMeta('local_dataset_id', 'local-1');
+  const rawBody = '{"result": {"clean": true}}';
+  final snapshot = rawSnapshot(
+    rawBody,
+    '2026-10-20T00:00:00Z',
+    'official',
+    const {},
+  );
+  await store.db.insert('source_journal', {
+    'event_id': 'evt-1',
+    'project_namespace': 'ns-test',
+    'local_dataset_id': 'local-1',
+    'dataset_key': 'a' * 64,
+    'source_report_id': 'r-camp-1',
+    'source_revision': 1,
+    'event_type': 'completed_observation',
+    'captured_at': '2026-10-20T00:00:00Z',
+    'capture_trigger': 'manual',
+    'schema_version': 1,
+    'parser_version': 'v1',
+    'payload_json': '{}',
+    'payload_sha256': '0' * 64,
+    'eligible': 1,
+    'contributor_fingerprint': 'fp1',
+    'connection_id': _connection,
+    'writer_epoch': 7,
+    'consent_grant_id': _grant,
+  });
+  final requests = <http.Request>[];
+  final eventsById = <String, Map<String, Object?>>{};
+  final api = V3Http(
+    origin: 'https://x.test',
+    publicKey: 'pk-test',
+    client: MockClient((request) async {
+      final req = request;
+      requests.add(req);
+      final path = req.url.path;
+      if (path.endsWith('/community-ingest-v3/receipts')) {
+        final body = decodeBody(req);
+        final ids = (body['event_ids'] as List).cast<String>();
+        return http.Response(
+            jsonEncode({
+              'protocol': 3,
+              'results': [
+                for (final id in ids)
                   {
-                    'event_id': event['event_id'],
-                    'status': 'stored',
-                    'durable': true,
+                    'event_id': id,
                     'attested': true,
-                    'receipt_id': 'receipt-1',
+                    'state': 'published',
+                    'receipt_id': 'receipt-x',
                     'content': {
-                      'source_report_key': v3SourceKey(
-                          event['source_report_id'] as String),
-                      'raw_sha256': (event['raw'] as Map)['sha256'],
-                      'supplement_sha256': event['supplement_sha256'],
+                      'source_report_key': v3SourceKey(eventsById[id]![
+                          'source_report_id'] as String),
+                      'raw_sha256':
+                          (eventsById[id]!['raw'] as Map)['sha256'],
+                      'supplement_sha256': eventsById[id]![
+                          'supplement_sha256'],
                       'content_revision': 1,
                     },
-                    'parse_status': 'parsed',
-                    'publication_status': 'published',
-                    'not_public_reason': null,
                   },
-                ],
-              }),
-              200);
-        }
-        if (path.endsWith('/campaign/manifest')) {
-          final body = decodeBody(req);
-          return http.Response(
-              jsonEncode({
-                'protocol': 3,
-                'request_id': body['request_id'],
-                'campaign_generation': body['campaign_generation'],
-                'manifest_version': body['manifest_version'],
-                'page': body['page'],
-                'page_sha256': body['page_sha256'],
-                'stored': true,
-                'committed': false,
-              }),
-              200);
-        }
-        if (path.endsWith('/campaign/manifest/commit')) {
-          final body = decodeBody(req);
-          return http.Response(
-              jsonEncode({
-                'protocol': 3,
-                'request_id': body['request_id'],
-                'campaign_generation': body['campaign_generation'],
-                'manifest_version': body['manifest_version'],
-                'run_id': body['run_id'],
-              }),
-              200);
-        }
-        return http.Response('{"error": {"code": "request_failed"}}', 400);
-      }),
-      token: ({rejected}) async => 'tok-test',
-      current: () async => true,
-    );
+              ],
+            }),
+            200);
+      }
+      if (path.endsWith('/community-ingest-v3')) {
+        final body = decodeBody(req);
+        final events = (body['events'] as List).cast<Map>();
+        final event = events.single;
+        eventsById[event['event_id'] as String] =
+            event.cast<String, Object?>();
+        return http.Response(
+            jsonEncode({
+              'protocol': 3,
+              'request_id': body['request_id'],
+              'request_digest': v3HashForRequest(body),
+              'dataset_revision': '1',
+              'eligibility_revision': '1',
+              'challenge': null,
+              'results': [
+                {
+                  'event_id': event['event_id'],
+                  'status': 'stored',
+                  'durable': true,
+                  'attested': true,
+                  'receipt_id': 'receipt-x',
+                  'content': {
+                    'source_report_key': v3SourceKey(
+                        event['source_report_id'] as String),
+                    'raw_sha256': (event['raw'] as Map)['sha256'],
+                    'supplement_sha256': event['supplement_sha256'],
+                    'content_revision': 1,
+                  },
+                  'parse_status': 'parsed',
+                  'publication_status': 'published',
+                  'not_public_reason': null,
+                },
+              ],
+            }),
+            200);
+      }
+      if (path.endsWith('/campaign/manifest')) {
+        final body = decodeBody(req);
+        return http.Response(
+            jsonEncode({
+              'protocol': 3,
+              'request_id': body['request_id'],
+              'campaign_generation': body['campaign_generation'],
+              'manifest_version': body['manifest_version'],
+              'page': body['page'],
+              'page_sha256': body['page_sha256'],
+              'stored': true,
+              'committed': false,
+            }),
+            200);
+      }
+      if (path.endsWith('/campaign/manifest/commit')) {
+        final body = decodeBody(req);
+        return http.Response(
+            jsonEncode({
+              'protocol': 3,
+              'request_id': body['request_id'],
+              'campaign_generation': body['campaign_generation'],
+              'manifest_version': body['manifest_version'],
+              'run_id': body['run_id'],
+            }),
+            200);
+      }
+      return http.Response('{"error": {"code": "request_failed"}}', 400);
+    }),
+    token: ({rejected}) async => 'tok-test',
+    current: current ?? (() async => true),
+  );
+  final key = CampaignRunKey(
+    accountId: _account,
+    datasetKey: 'a' * 64,
+    localDatasetId: 'local-1',
+    generation: 1,
+  );
+  return (
+    store: store,
+    api: api,
+    requests: requests,
+    key: key,
+    snapshot: snapshot,
+    rawBody: rawBody,
+  );
+}
 
-    final key = CampaignRunKey(
-      accountId: _account,
-      datasetKey: 'a' * 64,
-      localDatasetId: 'local-1',
-      generation: 1,
-    );
+void main() {
+  test('runCampaignLane: 실제 store·adapter·V3Upload·V3Http로 전송한다', () async {
+    final lane = await openLane();
+    final store = lane.store;
+    final api = lane.api;
+    final requests = lane.requests;
+    final snapshot = lane.snapshot;
+    final key = lane.key;
     final result = await runCampaignLane(
       key: key,
       status: CampaignStatusInput(
@@ -316,5 +340,62 @@ void main() {
     final commitBody = decodeBody(requests.singleWhere(
         (r) => r.url.path.endsWith('/campaign/manifest/commit')));
     expect(commitBody['sequence'], 1002);
+  });
+
+  test('V3Http current가 끊기면 전송하지 않는다 (P2-C JWT 갱신 fence)', () async {
+    var calls = 0;
+    final lane = await openLane(current: () async {
+      calls++;
+      return false;
+    });
+    final store = lane.store;
+    final api = lane.api;
+    final requests = lane.requests;
+    final snapshot = lane.snapshot;
+    final rawBody = lane.rawBody;
+    final key = lane.key;
+    final result = await runCampaignLane(
+      key: key,
+      status: CampaignStatusInput(
+          generation: 1,
+          state: 'pending',
+          operation: 'collect',
+          uploadAllowed: 'allowed'),
+      liveAdvertisement: const {'ingest': {'contracts': [3]}},
+      isStaging: false,
+      listItems: () => [
+        CampaignItem(
+          sourceReportKey: v3SourceKey('r-camp-1'),
+          rawSha256: sha256.convert(utf8.encode(rawBody)).toString(),
+          supplementSha256: snapshot['supplement_sha256'] as String?,
+          contentRevision: 1,
+          state: 'candidate',
+          exclusionReason: null,
+        ),
+      ],
+      now: DateTime.now().toUtc(),
+      sessionFactory: () async => testSession(),
+      sign: (_) async => fakeDer(),
+      sequenceAllocator: (() {
+        var n = 2000;
+        return () async => ++n;
+      })(),
+      loadRaw: (_) async =>
+          RawSnapshotLoad(RawSnapshotState.ready, snapshot),
+      store: store,
+      api: api,
+      sessionOwner: () async => _account,
+      sessionLoginEpoch: () async => 'e1',
+      current: () async {
+        calls++;
+        return false;
+      },
+    );
+    // V3Http current가 거부하면 HTTP 호출 없이 중단한다.
+    expect(result.decision, isNot(CampaignSendDecision.sent));
+    expect(
+        requests.where((r) => r.url.path.endsWith('/campaign/manifest')),
+        isEmpty);
+    expect(calls, greaterThan(0));
   });
 }

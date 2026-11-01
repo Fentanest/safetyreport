@@ -23,6 +23,7 @@ import 'package:safetyreport/community/v3/canonical.dart';
 import 'package:safetyreport/community/v3/client.dart' show V3Failure;
 import 'package:safetyreport/community/v3/run_identity.dart'
     show UploadRunSnapshot;
+import 'package:safetyreport/community/v3/wire.dart' show p1363FromDer;
 import 'package:safetyreport/community/v3/wire.dart' show v3SourceKey;
 
 CampaignRunKey testKey({int generation = 1, String local = 'local-1'}) =>
@@ -279,11 +280,16 @@ void main() {
     expect(commit['purpose'], 'campaign');
     expect(commit['manifest_sha256'], p0['manifest_sha256']);
     expect(commit['total_pages'], 2);
-    // 서명 모양 (base64url 86자).
-    expect(
-        RegExp(r'^[A-Za-z0-9_-]{86}$')
-            .hasMatch(p0['signature'] as String),
-        isTrue);
+    // 서명 모양 (base64url 86자, DER→P1363 단일 계약).
+    final expectedSig =
+        base64Url.encode(p1363FromDer(fakeDerSign())).replaceAll('=', '');
+    expect(expectedSig, hasLength(86));
+    for (final sent in [
+      ...transport.manifestCalls,
+      ...transport.commitCalls
+    ]) {
+      expect(sent['signature'], expectedSig);
+    }
     // run_id는 W4 단일 원천과 같다.
     final direct = await adapter.resolveSnapshot(testKey());
     expect(p0['run_id'], direct!.runId);
@@ -635,6 +641,49 @@ void main() {
     final record = await store.loadRun(testKey());
     expect(record!.checkpoint['next_page'], 0);
     expect(record.nextRetryAt, isNotNull);
+  });
+
+  test('DB 재오픈 뒤 재시도는 같은 canonical 요청을 보낸다 (재시작)', () async {
+    var calls = 0;
+    transport.onManifest = (body) {
+      calls++;
+      if (calls == 1) {
+        throw const V3Failure('timeout', retryable: true);
+      }
+      return {
+        'protocol': 3,
+        'request_id': body['request_id'],
+        'campaign_generation': body['campaign_generation'],
+        'manifest_version': body['manifest_version'],
+        'page': body['page'],
+        'page_sha256': body['page_sha256'],
+        'stored': true,
+        'committed': false,
+      };
+    };
+    final first = await runSend();
+    expect(first.decision, CampaignSendDecision.notReady);
+    final lostBody = transport.manifestCalls.single;
+    // 프로세스 재시작을 흉내낸다: DB를 닫았다 열고 새 store·adapter로 잇는다.
+    final path = cstore.path;
+    await CommunityStore.closeForTest(path);
+    cstore = await CommunityStore.open(
+        path: path, factory: databaseFactoryFfi);
+    store = CampaignStore(cstore.db);
+    await store.init();
+    adapter = W4CampaignRunIdAdapter(
+      store: cstore,
+      owner: 'owner-1',
+      sessionOwner: () async => 'owner-1',
+      sessionLoginEpoch: () async => 'e1',
+    );
+    final second = await runSend();
+    expect(second.decision, CampaignSendDecision.sent);
+    final resent =
+        transport.manifestCalls.where((b) => b['page'] == 0).toList();
+    expect(resent, hasLength(2));
+    expect(resent[1]['request_id'], lostBody['request_id']);
+    expect(canonicalOf(resent[1]), canonicalOf(lostBody));
   });
 
   test('upload lease를 가진 실행과 겹치지 않는다 (P2-D 공유 state 보호)',

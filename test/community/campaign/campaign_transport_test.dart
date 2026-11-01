@@ -233,6 +233,8 @@ void main() {
     expect(sent['campaign_generation'], 1);
     expect(sent['manifest_version'], 'cccccccc-cccc-4ccc-cccc-cccccccccccc');
     expect(sent['run_id'], 'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb');
+    // ingest 서명도 같은 DER→P1363 단일 계약을 따른다 (86자).
+    expect((sent['signature'] as String), hasLength(86));
     // 원문 바이트가 그대로 실린다 (item JSON 대용이 아님).
     final event = (sent['events'] as List).single as Map;
     expect((event['raw'] as Map)['body'], rawBody);
