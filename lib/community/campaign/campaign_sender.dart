@@ -158,13 +158,23 @@ typedef CampaignEnvelopeSender = Future<Map<String, int>> Function({
 /// 전에는 호출자 fence + run 상태 fence이며, 고정 뒤에는 sender 실행 fence가
 /// JWT 발급·갱신을 포함한 모든 HTTP를 같은 규칙으로 검사한다.
 class CampaignTransportFence {
-  CampaignTransportFence(Future<bool> Function() initial) : _check = initial;
+  CampaignTransportFence(Future<bool> Function() initial)
+      : _caller = initial;
 
-  Future<bool> Function() _check;
+  final Future<bool> Function() _caller;
+  Future<bool> Function()? _rule;
 
-  Future<bool> check() => _check();
+  /// caller fence와 sender 실행 fence를 함께 검사한다 (P2-C).
+  /// 고정 이후에도 caller current가 버려지지 않는다.
+  Future<bool> check() async {
+    if (!await _caller()) return false;
+    final rule = _rule;
+    if (rule != null && !await rule()) return false;
+    return true;
+  }
 
-  void update(Future<bool> Function() next) => _check = next;
+  /// sender 실행 fence를 덧붙인다. caller fence를 대체하지 않는다.
+  void update(Future<bool> Function() next) => _rule = next;
 }
 
 class CampaignSender {
@@ -182,6 +192,7 @@ class CampaignSender {
     this.sequenceAllocator,
     this.loadRaw,
     this.transportFence,
+    this.callerCurrent,
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now;
 
@@ -214,6 +225,11 @@ class CampaignSender {
   /// 저장 원문 조회. null이면 실제 저장소에서 읽는다.
   /// 시험에서는 가짜를 주입한다.
   final Future<RawSnapshotLoad> Function(String)? loadRaw;
+
+  /// 호출자 취소·유효성 조건 (P2-C). [_envelopeCurrent]가 sender 실행 조건과
+  /// 함께 검사하므로, 고정 이후에도 caller current가 유지된다.
+  /// null이면 검사하지 않는다.
+  final Future<bool> Function()? callerCurrent;
 
   /// 제품 HTTP 경계(V3Http current)와 실행 fence를 잇는 셀 (P2-C).
   /// runCampaignLane이 기본 HTTP 경로를 쓸 때 넘긴다. sender는 snapshot·
@@ -807,8 +823,12 @@ class CampaignSender {
   /// HTTP를 더 보내지 않고 중단한다.
   /// manifest/commit HTTP 직전 재검증과 ACK 쓰기 fence도 이 하나로 통일한다:
   /// HTTP 직전·401 재시도·ACK 쓰기 모두 같은 실행 유효성 규칙을 쓴다.
+  /// 고정 이후에도 호출자 current를 함께 검사하므로, fence 교체가 caller
+  /// 조건을 버리지 않는다.
   Future<bool> _envelopeCurrent(CampaignRunKey key, String token,
       _FixedScope fixed, Future<String?> Function()? sessionLoginEpoch) async {
+    final caller = callerCurrent;
+    if (caller != null && !await caller()) return false;
     if (!await _stillCurrent(key, fixed, sessionLoginEpoch)) return false;
     return _checkpointFenced(key, token, fixed.snapshot);
   }
@@ -1703,6 +1723,7 @@ Future<CampaignSendResult> runCampaignLane({
     sessionOwner: sessionOwner,
     loadRaw: loadRaw,
     transportFence: api == null ? fence : null,
+    callerCurrent: current,
     budget: laneBudget,
     pageSize: pageSize,
   );

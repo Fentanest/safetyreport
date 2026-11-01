@@ -76,14 +76,25 @@ class V3Upload {
     // 같은 바이트의 멱등 재전송은 floor와 무관하게 같은 event를 돌려준다:
     // 이미 서버가 아는 revision을 다시 만드는 것이 아니라 재사용이므로
     // 뒤로 가지 않는다.
-    if (head?['content'] == content &&
-        head?['binding'] == bindingHash &&
-        head?['event'] is Map) {
+    final h = head;
+    if (h != null &&
+        h['content'] == content &&
+        h['binding'] == bindingHash &&
+        h['event'] is Map) {
       if (revisionOverride != null &&
-          head!['revision'] != revisionOverride) {
+          h['revision'] != revisionOverride) {
         throw StateError('campaign_head_revision_mismatch');
       }
-      return (head!['event'] as Map).cast<String, Object?>();
+      // head 재사용 때 floor 복구 (P2-A): head durable 저장 뒤 floor write가
+      // 중간에 실패한 상태(DB reopen 등)에서도 단조성을 복구한다.
+      // 같은 바이트 멱등 재전송은 복구 후 같은 event를 돌려준다.
+      final headRevReuse = (h['revision'] as int?) ?? 0;
+      if (headRevReuse > sharedMax) {
+        await state.write('rev:${rawEvent['source_report_id']}', {
+          'max': headRevReuse,
+        });
+      }
+      return (h['event'] as Map).cast<String, Object?>();
     }
     if (head != null && revisionOverride != null) {
       // 기존 head와 다른 revision·content: 덮어쓰지 않는다.
@@ -278,6 +289,14 @@ class V3Upload {
         continue;
       }
       result['acked'] = result['acked']! + 1;
+      // 이미 종결된 receipt는 재조회하지 않는다 (P2-D): 완료 chunk 반복이
+      // slice 예산을 독점해 manifest로 전진하지 못하는 정체를 막는다.
+      // ACK만 있고 receipt가 없는 미확인은 계속 조회한다.
+      final receiptRow = await state.read('receipt:$id');
+      final receiptState = receiptRow?['state'];
+      if (receiptState == 'published' || receiptState == 'not_public') {
+        continue;
+      }
       fresh.add(_ReceiptQuery(
         id: id,
         event: e,

@@ -22,6 +22,8 @@ import 'package:safetyreport/community/campaign/campaign_sender.dart'
         CampaignSendResult;
 import 'package:safetyreport/community/campaign/campaign_store.dart'
     show CampaignStore;
+import 'package:safetyreport/community/campaign/campaign_raw_inputs.dart'
+    show campaignHeadNamespace;
 import 'package:safetyreport/community/campaign/manifest.dart';
 import 'package:safetyreport/community/campaign/run_key.dart';
 import 'package:safetyreport/community/capture/raw_capture_source.dart'
@@ -31,7 +33,7 @@ import 'package:safetyreport/community/capture/raw_ingest.dart'
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/v3/client.dart' show V3Http;
 import 'package:safetyreport/community/v3/persistence.dart'
-    show SqlV3State, v3StateScope;
+    show SqlV3State, V3State, v3StateScope;
 import 'package:safetyreport/community/v3/source_queue.dart'
     show v3ReadyInput;
 import 'package:safetyreport/community/v3/upload.dart' show V3Upload;
@@ -92,6 +94,34 @@ Map<String, Object?> decodeBody(http.Request request) {
     bytes = gzip.decode(bytes);
   }
   return jsonDecode(utf8.decode(bytes)) as Map<String, Object?>;
+}
+
+/// head 저장은 통과시키고 뒤따르는 rev write 한 번만 실패시키는 wrapper
+/// (P2-A 중단 재개 시험용).
+class _FailRevisionWrite implements V3State {
+  _FailRevisionWrite(this.inner);
+
+  final V3State inner;
+  bool failed = false;
+
+  @override
+  Future<Map<String, Object?>?> read(String key) => inner.read(key);
+
+  @override
+  Future<Map<String, Map<String, Object?>>> entries(String prefix) =>
+      inner.entries(prefix);
+
+  @override
+  Future<void> remove(String key) => inner.remove(key);
+
+  @override
+  Future<void> write(String key, Map<String, Object?> value) async {
+    if (key.startsWith('rev:') && !failed) {
+      failed = true;
+      throw StateError('simulated failure between head and floor');
+    }
+    await inner.write(key, value);
+  }
 }
 
 
@@ -857,6 +887,108 @@ void main() {
         reason: '이미 commit된 실행은 재전송하지 않는다');
   });
 
+  test('기본 HTTP 경로: caller current 거부는 HTTP 0건이다 (P2-C)', () async {
+    final lane = await openLane();
+    final snapshot = lane.snapshot;
+    var seq = 8700;
+    var calls = 0;
+    final result = await runCampaignLane(
+      key: lane.key,
+      status: CampaignStatusInput(
+          generation: 1,
+          state: 'pending',
+          operation: 'collect',
+          uploadAllowed: 'allowed'),
+      liveAdvertisement: const {'ingest': {'contracts': [3]}},
+      isStaging: false,
+      listItems: () => [
+        CampaignItem(
+          sourceReportKey: v3SourceKey('r-camp-1'),
+          rawSha256:
+              sha256.convert(utf8.encode(lane.rawBody)).toString(),
+          supplementSha256:
+              snapshot['supplement_sha256'] as String?,
+          contentRevision: 1,
+          state: 'candidate',
+          exclusionReason: null,
+        ),
+      ],
+      now: DateTime.now().toUtc(),
+      sessionFactory: () async => testSession(),
+      sign: (_) async => fakeDer(),
+      sequenceAllocator: () async => ++seq,
+      loadRaw: (_) async =>
+          RawSnapshotLoad(RawSnapshotState.ready, snapshot),
+      store: lane.store,
+      httpClient: lane.counting,
+      token: ({rejected}) async => 'tok-test',
+      sessionOwner: () async => _account,
+      sessionLoginEpoch: () async => 'e1',
+      current: () async {
+        calls++;
+        return false;
+      },
+      budget: const CampaignSliceBudget(
+          timeBudget: Duration(seconds: 30), maxRequests: 100),
+    );
+    expect(result.decision, isNot(CampaignSendDecision.sent));
+    expect(lane.requests, isEmpty);
+    expect(calls, greaterThan(0),
+        reason: '고정 이후에도 caller current가 검사된다');
+  });
+
+  test('기본 HTTP 경로: 진행 중 caller 취소는 추가 전송을 막는다 (P2-C)', () async {
+    final lane = await openLane();
+    final snapshot = lane.snapshot;
+    var seq = 8800;
+    var calls = 0;
+    final result = await runCampaignLane(
+      key: lane.key,
+      status: CampaignStatusInput(
+          generation: 1,
+          state: 'pending',
+          operation: 'collect',
+          uploadAllowed: 'allowed'),
+      liveAdvertisement: const {'ingest': {'contracts': [3]}},
+      isStaging: false,
+      listItems: () => [
+        CampaignItem(
+          sourceReportKey: v3SourceKey('r-camp-1'),
+          rawSha256:
+              sha256.convert(utf8.encode(lane.rawBody)).toString(),
+          supplementSha256:
+              snapshot['supplement_sha256'] as String?,
+          contentRevision: 1,
+          state: 'candidate',
+          exclusionReason: null,
+        ),
+      ],
+      now: DateTime.now().toUtc(),
+      sessionFactory: () async => testSession(),
+      sign: (_) async => fakeDer(),
+      sequenceAllocator: () async => ++seq,
+      loadRaw: (_) async =>
+          RawSnapshotLoad(RawSnapshotState.ready, snapshot),
+      store: lane.store,
+      httpClient: lane.counting,
+      token: ({rejected}) async => 'tok-test',
+      sessionOwner: () async => _account,
+      sessionLoginEpoch: () async => 'e1',
+      current: () async {
+        calls++;
+        return calls <= 2;
+      },
+      budget: const CampaignSliceBudget(
+          timeBudget: Duration(seconds: 30), maxRequests: 100),
+    );
+    expect(result.decision, isNot(CampaignSendDecision.sent));
+    // ingest 1건까지만 나가고, 뒤쪽 전송은 취소된다.
+    expect(lane.requests.length, lessThanOrEqualTo(1));
+    expect(
+        lane.requests.where((r) => r.url.path.endsWith('/campaign/manifest')),
+        isEmpty);
+  });
+
   test('기본 HTTP 경로: maxRequests=1이면 실제 전송 1건 뒤 중단한다 (P2-D)',
       () async {
     final lane = await openLane();
@@ -1073,5 +1205,239 @@ void main() {
     final record = await campaignStore.loadRun(lane.key);
     expect(record!.checkpoint['next_page'], 0,
         reason: 'epoch 경쟁에서 checkpoint는 전진하지 않는다');
+  });
+
+  test('중단된 head+floor 쓰기 뒤 재개도 revision을 낮추지 않는다 (P2-A)', () async {
+    final lane = await openLane();
+    final store = lane.store;
+    await store.db.update('source_journal', {'source_revision': 3});
+    final scope = v3StateScope(
+        owner: _account, dataset: 'a' * 64, local: 'local-1');
+    final state = SqlV3State(store.db, scope);
+    await state.initialize();
+    const binding = {
+      'connection_id': _connection,
+      'consent_grant_id': _grant,
+      'writer_epoch': 7,
+    };
+    V3Upload uploader(V3State s, String ns) => V3Upload(
+          api: lane.api,
+          state: s,
+          session: () async => testSession(),
+          sequence: (_) async => 999,
+          sign: (_) async => fakeDer(),
+          current: () async => true,
+          runId: () async => 'test-run',
+          headNamespace: ns,
+        );
+    await uploader(state, '').event(
+        v3ReadyInput('r-camp-1', lane.snapshot, DateTime.now().toUtc()),
+        binding: binding);
+    // head 저장은 통과시키고, 뒤따르는 rev write 한 번만 실패시킨다.
+    final interrupted =
+        uploader(_FailRevisionWrite(state), campaignHeadNamespace(1));
+    final campaignInput =
+        v3ReadyInput('r-camp-1', lane.snapshot, DateTime.now().toUtc());
+    await expectLater(
+        interrupted.event(campaignInput,
+            binding: binding, revisionOverride: 3),
+        throwsStateError);
+    expect((await state.read('head:campaign:1:r-camp-1'))!['revision'], 3);
+    expect((await state.read('rev:r-camp-1'))!['max'], 1);
+    // 실제 DB close/reopen 뒤 같은 lane으로 재개한다.
+    final path = store.path;
+    await CommunityStore.closeForTest(path);
+    final reopened = await CommunityStore.open(
+        path: path, factory: databaseFactoryFfi);
+    addTearDown(() => CommunityStore.closeForTest(reopened.path));
+    var seq = 8600;
+    final resumed = await runCampaignLane(
+      key: lane.key,
+      status: CampaignStatusInput(
+          generation: 1,
+          state: 'pending',
+          operation: 'collect',
+          uploadAllowed: 'allowed'),
+      liveAdvertisement: const {'ingest': {'contracts': [3]}},
+      isStaging: false,
+      listItems: () => [
+        CampaignItem(
+          sourceReportKey: v3SourceKey('r-camp-1'),
+          rawSha256:
+              sha256.convert(utf8.encode(lane.rawBody)).toString(),
+          supplementSha256:
+              lane.snapshot['supplement_sha256'] as String?,
+          contentRevision: 3,
+          state: 'candidate',
+          exclusionReason: null,
+        ),
+      ],
+      now: DateTime.now().toUtc(),
+      sessionFactory: () async => testSession(),
+      sign: (_) async => fakeDer(),
+      sequenceAllocator: () async => ++seq,
+      loadRaw: (_) async =>
+          RawSnapshotLoad(RawSnapshotState.ready, lane.snapshot),
+      store: reopened,
+      api: lane.api,
+      sessionOwner: () async => _account,
+      sessionLoginEpoch: () async => 'e1',
+      current: () async => true,
+    );
+    expect(resumed.decision, CampaignSendDecision.sent);
+    final wire = decodeBody(lane.requests.firstWhere(
+        (r) => r.url.path.endsWith('community-ingest-v3')));
+    expect(
+        ((wire['events'] as List).single as Map)['source_revision'], 3);
+    // head 재사용 때 floor가 복구되므로, 변경된 normal은 3보다 커진다.
+    final changed = rawSnapshot('{"result": {"clean": false}}',
+        '2026-11-02T00:00:00Z', 'official', const {});
+    final nextState = SqlV3State(reopened.db, scope);
+    final next = await uploader(nextState, '').event(
+        v3ReadyInput('r-camp-1', changed, DateTime.now().toUtc()),
+        binding: binding);
+    expect(next['source_revision'], greaterThan(3));
+  });
+
+  test('작은 slice 반복은 완료 receipt를 반복하지 않고 전진한다 (P2-D)', () async {
+    final lane = await openLane();
+    final snapshot = lane.snapshot;
+    var seq = 8900;
+    Future<CampaignSendResult> send(int max, int step) => runCampaignLane(
+          key: lane.key,
+          status: CampaignStatusInput(
+              generation: 1,
+              state: 'pending',
+              operation: 'collect',
+              uploadAllowed: 'allowed'),
+          liveAdvertisement: const {'ingest': {'contracts': [3]}},
+          isStaging: false,
+          listItems: () => [
+            CampaignItem(
+              sourceReportKey: v3SourceKey('r-camp-1'),
+              rawSha256:
+                  sha256.convert(utf8.encode(lane.rawBody)).toString(),
+              supplementSha256:
+                  snapshot['supplement_sha256'] as String?,
+              contentRevision: 1,
+              state: 'candidate',
+              exclusionReason: null,
+            ),
+          ],
+          now: DateTime.now().toUtc().add(Duration(minutes: 16 * step)),
+          sessionFactory: () async => testSession(),
+          sign: (_) async => fakeDer(),
+          sequenceAllocator: () async => ++seq,
+          loadRaw: (_) async =>
+              RawSnapshotLoad(RawSnapshotState.ready, snapshot),
+          store: lane.store,
+          httpClient: lane.counting,
+          token: ({rejected}) async => 'tok-test',
+          sessionOwner: () async => _account,
+          sessionLoginEpoch: () async => 'e1',
+          current: () async => true,
+          budget: CampaignSliceBudget(maxRequests: max),
+        );
+    final first = await send(2, 0);
+    expect(first.decision, CampaignSendDecision.budgetExhausted);
+    CampaignSendResult? last;
+    for (var i = 1; i <= 4; i++) {
+      last = await send(1, i);
+    }
+    expect(last!.decision, CampaignSendDecision.sent,
+        reason: '완료된 receipt 재조회가 예산을 독점하면 안 된다');
+    // ingest는 최초 1건만 나가고, 이후 slice는 manifest·commit으로 전진한다.
+    expect(
+        lane.requests
+            .where((r) => r.url.path.endsWith('community-ingest-v3')),
+        hasLength(1));
+    expect(
+        lane.requests.where((r) => r.url.path.endsWith('/campaign/manifest')),
+        hasLength(1));
+  });
+
+  test('100건 처리 뒤 maxRequests=4 slice가 끝까지 재개한다 (P2-D)', () async {
+    var rejectManifest = true;
+    final lane = await openLane(intercept: (req) async {
+      if (rejectManifest && req.url.path.endsWith('/campaign/manifest')) {
+        return http.Response(
+            '{"error": {"code": "temporary", "retryable": true}}', 503);
+      }
+      return null;
+    });
+    final original = (await lane.store.db.query('source_journal')).single;
+    final ids = ['r-camp-1'];
+    for (var i = 2; i <= 100; i++) {
+      final id = 'r-camp-$i';
+      ids.add(id);
+      await lane.store.db.insert('source_journal', {
+        ...original,
+        'event_id': 'evt-$i',
+        'source_report_id': id,
+        'source_revision': i,
+      });
+    }
+    var seq = 9000;
+    Future<CampaignSendResult> send(int max, int attempt) => runCampaignLane(
+          key: lane.key,
+          status: CampaignStatusInput(
+              generation: 1,
+              state: 'pending',
+              operation: 'collect',
+              uploadAllowed: 'allowed'),
+          liveAdvertisement: const {'ingest': {'contracts': [3]}},
+          isStaging: false,
+          listItems: () => [
+            for (final id in ids)
+              CampaignItem(
+                sourceReportKey: v3SourceKey(id),
+                rawSha256:
+                    sha256.convert(utf8.encode(lane.rawBody)).toString(),
+                supplementSha256:
+                    lane.snapshot['supplement_sha256'] as String?,
+                contentRevision: int.parse(id.split('-').last),
+                state: 'candidate',
+                exclusionReason: null,
+              ),
+          ],
+          now: DateTime.now().toUtc().add(Duration(minutes: 16 * attempt)),
+          sessionFactory: () async => testSession(),
+          sign: (_) async => fakeDer(),
+          sequenceAllocator: () async => ++seq,
+          loadRaw: (_) async =>
+              RawSnapshotLoad(RawSnapshotState.ready, lane.snapshot),
+          store: lane.store,
+          httpClient: lane.counting,
+          token: ({rejected}) async => 'tok-test',
+          sessionOwner: () async => _account,
+          sessionLoginEpoch: () async => 'e1',
+          current: () async => true,
+          budget: CampaignSliceBudget(
+              maxRequests: max, timeBudget: const Duration(minutes: 2)),
+        );
+    final first = await send(1000, 0);
+    expect(first.decision, CampaignSendDecision.notReady);
+    expect(
+        lane.requests
+            .where((r) => r.url.path.endsWith('community-ingest-v3')),
+        hasLength(100));
+    rejectManifest = false;
+    final start = lane.requests.length;
+    CampaignSendResult? last;
+    for (var i = 1; i <= 3; i++) {
+      last = await send(4, i);
+    }
+    final retries = lane.requests.skip(start).toList();
+    // 완료 receipt 재조회가 예산을 독점하지 않는다: 재개분은 manifest·commit이다.
+    expect(
+        retries.where((r) => r.url.path.endsWith('/receipts')), isEmpty);
+    expect(
+        retries.where((r) => r.url.path.endsWith('/campaign/manifest')),
+        hasLength(1));
+    expect(
+        retries.where((r) => r.url.path.endsWith('/campaign/manifest/commit')),
+        hasLength(1));
+    expect(last!.decision, CampaignSendDecision.sent);
+    expect(last.committed, isTrue);
   });
 }

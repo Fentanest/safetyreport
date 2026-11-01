@@ -162,12 +162,14 @@ void main() {
           Future<List<int>> Function(List<int>)? sign,
           Future<RawSnapshotLoad> Function(String)? loadRaw,
           DateTime Function()? clock,
-          void Function(List<Map<String, Object?>>)? onEnvelopeChunk}) =>
+          void Function(List<Map<String, Object?>>)? onEnvelopeChunk,
+          Future<bool> Function()? caller}) =>
       CampaignSender(
         store: store,
         resolver: adapter,
         transport: transport,
         sign: sign ?? (bytes) async => fakeDerSign(),
+        callerCurrent: caller,
         envelopeSender: ({
           required List<Map<String, Object?>> inputs,
           required CampaignManifestFix fix,
@@ -237,6 +239,7 @@ void main() {
     Future<String?> Function()? loginEpoch,
     DateTime Function()? clock,
     void Function(List<Map<String, Object?>>)? onEnvelopeChunk,
+    Future<bool> Function()? caller,
   }) =>
       sender(
               budget: budget,
@@ -245,7 +248,8 @@ void main() {
               sign: sign,
               loadRaw: loadRaw,
               clock: clock,
-              onEnvelopeChunk: onEnvelopeChunk)
+              onEnvelopeChunk: onEnvelopeChunk,
+              caller: caller)
           .send(
         key: testKey(),
         owner: 'owner-1',
@@ -619,6 +623,24 @@ void main() {
     expect((record.checkpoint['reserved_sequences'] as List), isNotEmpty);
     expect((record.checkpoint['page_request_ids'] as Map), isNotEmpty);
     expect(record.checkpoint['commit_request_id'], isNotNull);
+  });
+
+  test('서명 대기 중 caller 취소는 저장·전송을 막는다 (P2-C)', () async {
+    var allow = true;
+    final result = await runSend(
+      sign: (bytes) async {
+        // 첫 서명 대기 중에 호출자가 취소한다.
+        allow = false;
+        return fakeDerSign();
+      },
+      caller: () async => allow,
+    );
+    expect(result.decision, CampaignSendDecision.stoppedStaleScope);
+    expect(result.pagesSent, 0);
+    expect(transport.manifestCalls, isEmpty);
+    expect(transport.commitCalls, isEmpty);
+    final record = await store.loadRun(testKey());
+    expect(record!.checkpoint['next_page'], 0);
   });
 
   test('서명 대기 중 lease 상실은 보내지 않고 중단한다 (P2-C/D)', () async {
