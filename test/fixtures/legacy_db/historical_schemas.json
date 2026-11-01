@@ -1,0 +1,265 @@
+{
+  "format": 1,
+  "sources": {
+    "v2.5.2": {
+      "commit": "10fa6cd3cfaf5e9bd38036d1d1a89f16bc4577bc",
+      "schema": "94cbb86e68fb3a75e665bc6e48fffba6b82496b081cbb3a0912a50874b9e91e7",
+      "files_sha256": {
+        "lib/community/community_store.dart": "b4c7b949d5c1356ff676a1bdf9118dcd290ba113aff298ad5c3466c3079db4fb",
+        "lib/community/backfill_store.dart": "7a56b910d7901a9293bcbc114ec421fe7c71e8450aff31df146369905f913ecb",
+        "lib/services/local_db_service.dart": "48ea2e3a38670ce3790f187772ce0e6735e959933e4da26bedee8159640a7e6f",
+        "lib/services/duplicate_projection_service.dart": "926ba5adb376f5af158bb110ddade9ab53a0a4b5c5277ba327bbb2079766d6d7"
+      }
+    },
+    "v2.6.0": {
+      "commit": "4614fb833ed7708060bf9bc8116d887da9277f88",
+      "schema": "94cbb86e68fb3a75e665bc6e48fffba6b82496b081cbb3a0912a50874b9e91e7",
+      "files_sha256": {
+        "lib/community/community_store.dart": "b4c7b949d5c1356ff676a1bdf9118dcd290ba113aff298ad5c3466c3079db4fb",
+        "lib/community/backfill_store.dart": "7a56b910d7901a9293bcbc114ec421fe7c71e8450aff31df146369905f913ecb",
+        "lib/services/local_db_service.dart": "e09783e4d2114ed8c9159e025bd37d1615b812b8d33a7ab4246b32b4bb91f619",
+        "lib/services/duplicate_projection_service.dart": "926ba5adb376f5af158bb110ddade9ab53a0a4b5c5277ba327bbb2079766d6d7"
+      }
+    },
+    "v2.6.1": {
+      "commit": "2a1f68e7f320251044c04dd979f2e4b8e813c52e",
+      "schema": "94cbb86e68fb3a75e665bc6e48fffba6b82496b081cbb3a0912a50874b9e91e7",
+      "files_sha256": {
+        "lib/community/community_store.dart": "0a53a20b93f374a0d3fe7e475745e08e470055fcc91234baee873d50295cb169",
+        "lib/community/backfill_store.dart": "7a56b910d7901a9293bcbc114ec421fe7c71e8450aff31df146369905f913ecb",
+        "lib/services/local_db_service.dart": "e09783e4d2114ed8c9159e025bd37d1615b812b8d33a7ab4246b32b4bb91f619",
+        "lib/services/duplicate_projection_service.dart": "926ba5adb376f5af158bb110ddade9ab53a0a4b5c5277ba327bbb2079766d6d7"
+      }
+    },
+    "v2.6.2": {
+      "commit": "bb0e4c095d53816c1ad9d0abaf62c787e00da20d",
+      "schema": "94cbb86e68fb3a75e665bc6e48fffba6b82496b081cbb3a0912a50874b9e91e7",
+      "files_sha256": {
+        "lib/community/community_store.dart": "0a53a20b93f374a0d3fe7e475745e08e470055fcc91234baee873d50295cb169",
+        "lib/community/backfill_store.dart": "7a56b910d7901a9293bcbc114ec421fe7c71e8450aff31df146369905f913ecb",
+        "lib/services/local_db_service.dart": "e09783e4d2114ed8c9159e025bd37d1615b812b8d33a7ab4246b32b4bb91f619",
+        "lib/services/duplicate_projection_service.dart": "926ba5adb376f5af158bb110ddade9ab53a0a4b5c5277ba327bbb2079766d6d7"
+      }
+    },
+    "v2.6.3": {
+      "commit": "47aba142f608913c0363edcab90a1d4dce3386b9",
+      "schema": "94cbb86e68fb3a75e665bc6e48fffba6b82496b081cbb3a0912a50874b9e91e7",
+      "files_sha256": {
+        "lib/community/community_store.dart": "0a53a20b93f374a0d3fe7e475745e08e470055fcc91234baee873d50295cb169",
+        "lib/community/backfill_store.dart": "7a56b910d7901a9293bcbc114ec421fe7c71e8450aff31df146369905f913ecb",
+        "lib/services/local_db_service.dart": "e09783e4d2114ed8c9159e025bd37d1615b812b8d33a7ab4246b32b4bb91f619",
+        "lib/services/duplicate_projection_service.dart": "926ba5adb376f5af158bb110ddade9ab53a0a4b5c5277ba327bbb2079766d6d7"
+      }
+    },
+    "v2.6.4": {
+      "commit": "fbe17f0772d14292f3dc6dc95cd5c81196bb781d",
+      "schema": "94cbb86e68fb3a75e665bc6e48fffba6b82496b081cbb3a0912a50874b9e91e7",
+      "files_sha256": {
+        "lib/community/community_store.dart": "0a53a20b93f374a0d3fe7e475745e08e470055fcc91234baee873d50295cb169",
+        "lib/community/backfill_store.dart": "7a56b910d7901a9293bcbc114ec421fe7c71e8450aff31df146369905f913ecb",
+        "lib/services/local_db_service.dart": "e09783e4d2114ed8c9159e025bd37d1615b812b8d33a7ab4246b32b4bb91f619",
+        "lib/services/duplicate_projection_service.dart": "926ba5adb376f5af158bb110ddade9ab53a0a4b5c5277ba327bbb2079766d6d7"
+      }
+    },
+    "origin/release/2.6.3": {
+      "commit": "676514f495813e730fd782498b706f8fafcb2e43",
+      "schema": "94cbb86e68fb3a75e665bc6e48fffba6b82496b081cbb3a0912a50874b9e91e7",
+      "files_sha256": {
+        "lib/community/community_store.dart": "0a53a20b93f374a0d3fe7e475745e08e470055fcc91234baee873d50295cb169",
+        "lib/community/backfill_store.dart": "7a56b910d7901a9293bcbc114ec421fe7c71e8450aff31df146369905f913ecb",
+        "lib/services/local_db_service.dart": "e09783e4d2114ed8c9159e025bd37d1615b812b8d33a7ab4246b32b4bb91f619",
+        "lib/services/duplicate_projection_service.dart": "926ba5adb376f5af158bb110ddade9ab53a0a4b5c5277ba327bbb2079766d6d7"
+      }
+    },
+    "origin/release/v2.6.4-direct": {
+      "commit": "74e74e0a619f0c9de717ee8c70b44ad6c27347e2",
+      "schema": "94cbb86e68fb3a75e665bc6e48fffba6b82496b081cbb3a0912a50874b9e91e7",
+      "files_sha256": {
+        "lib/community/community_store.dart": "0a53a20b93f374a0d3fe7e475745e08e470055fcc91234baee873d50295cb169",
+        "lib/community/backfill_store.dart": "7a56b910d7901a9293bcbc114ec421fe7c71e8450aff31df146369905f913ecb",
+        "lib/services/local_db_service.dart": "e09783e4d2114ed8c9159e025bd37d1615b812b8d33a7ab4246b32b4bb91f619",
+        "lib/services/duplicate_projection_service.dart": "926ba5adb376f5af158bb110ddade9ab53a0a4b5c5277ba327bbb2079766d6d7"
+      }
+    },
+    "schema-v1": {
+      "commit": "b39875fa6d0ad431f1315f5052ede93d7ef8d4cb",
+      "schema": "c9bd796cd625ffe54cbe9d1bfffd058c93779e294ff5b3bbe669ac2101baeffd",
+      "files_sha256": {
+        "lib/community/community_store.dart": "90b17dc7d6498c48ceccbfe2b322776c5673ee087dd4cd065ce2f7c85da3ea16"
+      }
+    },
+    "schema-v2": {
+      "commit": "5393d69d24f6188a849ad7276a81f0f02de59fe9",
+      "schema": "215415228ea944f30f87cd1883a1574915f0b39df05e765cb5b7e907bc88ae98",
+      "files_sha256": {
+        "lib/community/community_store.dart": "2f89f18326468e0f377a89d769731365053fd7f33287bcbf69867f6f8df2c122"
+      }
+    },
+    "schema-v3": {
+      "commit": "3b52c207a6acb7b86be6eb6d0c1b88a1b71cd791",
+      "schema": "4933305b4d9b29c8185bd0be94f0fb5ed10bbff60044f6e3c9add4243d7bdf41",
+      "files_sha256": {
+        "lib/community/community_store.dart": "fa41ba8b8f93ac9e540a2b887d1993d523053894589db684034e681aa5b9e237"
+      }
+    }
+  },
+  "schemas": {
+    "94cbb86e68fb3a75e665bc6e48fffba6b82496b081cbb3a0912a50874b9e91e7": {
+      "community_version": 4,
+      "community": {
+        "base": [
+          "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+          "CREATE TABLE IF NOT EXISTS context (\n  id INTEGER PRIMARY KEY CHECK (id = 1),\n  state TEXT NOT NULL CHECK (state IN ('active','inactive')),\n  contributor_fingerprint TEXT, connection_id TEXT, writer_epoch INTEGER, dataset_key TEXT,\n  consent_grant_id TEXT, policy_version TEXT, consent_text_sha256 TEXT, source_app TEXT, source_mode TEXT,\n  verified_at TEXT, inactive_reason TEXT)",
+          "CREATE TABLE IF NOT EXISTS source_journal (\n  event_id TEXT PRIMARY KEY,\n  project_namespace TEXT NOT NULL, local_dataset_id TEXT NOT NULL, dataset_key TEXT,\n  source_report_id TEXT NOT NULL, source_revision INTEGER NOT NULL,\n  event_type TEXT NOT NULL, captured_at TEXT NOT NULL, capture_trigger TEXT NOT NULL,\n  rebuild_run_id TEXT, schema_version INTEGER NOT NULL, parser_version TEXT NOT NULL,\n  payload_json TEXT NOT NULL, payload_sha256 TEXT NOT NULL, eligible INTEGER NOT NULL,\n  contributor_fingerprint TEXT, connection_id TEXT, writer_epoch INTEGER, consent_grant_id TEXT,\n  personal_save_state TEXT NOT NULL DEFAULT 'pending' CHECK (personal_save_state IN ('pending','saved','failed')),\n  ack_status TEXT, receipt_id TEXT, acked_at TEXT, projection_status TEXT, blocked_reason TEXT,\n  UNIQUE (local_dataset_id, source_revision))",
+          "CREATE INDEX IF NOT EXISTS source_journal_report ON source_journal(local_dataset_id, source_report_id, source_revision)",
+          "CREATE TABLE IF NOT EXISTS outbox (\n  event_id TEXT PRIMARY KEY REFERENCES source_journal(event_id),\n  state TEXT NOT NULL CHECK (state IN ('pending','in_flight','retry_wait','auth_required','blocked','dead_letter')),\n  attempt_count INTEGER NOT NULL DEFAULT 0, next_retry_at TEXT, lease_owner TEXT, lease_until TEXT,\n  last_error_code TEXT, last_request_id TEXT, enqueued_trigger TEXT NOT NULL, enqueued_at TEXT NOT NULL)",
+          "CREATE INDEX IF NOT EXISTS outbox_due ON outbox(state, next_retry_at)",
+          "CREATE TABLE IF NOT EXISTS report_latest (\n  local_dataset_id TEXT NOT NULL, source_report_id TEXT NOT NULL, event_id TEXT NOT NULL,\n  payload_sha256 TEXT NOT NULL, eligible INTEGER NOT NULL, source_generation INTEGER NOT NULL,\n  PRIMARY KEY (local_dataset_id, source_report_id))",
+          "CREATE TABLE IF NOT EXISTS report_latest_staging (\n  run_id TEXT NOT NULL, source_report_id TEXT NOT NULL, event_id TEXT NOT NULL,\n  payload_sha256 TEXT NOT NULL, eligible INTEGER NOT NULL, PRIMARY KEY (run_id, source_report_id))",
+          "CREATE TABLE IF NOT EXISTS detail_status (\n  local_dataset_id TEXT NOT NULL, source_report_id TEXT NOT NULL, c_now_label TEXT NOT NULL, observed_at TEXT NOT NULL,\n  PRIMARY KEY (local_dataset_id, source_report_id))",
+          "CREATE TABLE IF NOT EXISTS server_completed (\n  dataset_key TEXT NOT NULL, key_prefix TEXT NOT NULL, fetched_at TEXT NOT NULL, PRIMARY KEY (dataset_key, key_prefix))",
+          "CREATE TABLE IF NOT EXISTS upload_runs (\n  run_id TEXT PRIMARY KEY, trigger TEXT NOT NULL, schedule_key TEXT, contributor_fingerprint TEXT,\n  started_at TEXT NOT NULL, finished_at TEXT,\n  result TEXT CHECK (result IN ('running','no_change','success','partial','auth_required','consent_required',\n                                'connection_required','offline','failed','deferred')),\n  counts_json TEXT NOT NULL DEFAULT '{}', request_ids TEXT NOT NULL DEFAULT '[]', error_code TEXT)",
+          "CREATE TABLE IF NOT EXISTS schedule_runs (\n  project_namespace TEXT NOT NULL, contributor_fingerprint TEXT NOT NULL, local_dataset_id TEXT NOT NULL,\n  writer_epoch INTEGER NOT NULL, schedule_key TEXT NOT NULL, scheduled_date_kst TEXT NOT NULL, due_at_utc TEXT NOT NULL,\n  state TEXT NOT NULL CHECK (state IN ('due','running','succeeded','deferred','failed')),\n  attempts INTEGER NOT NULL DEFAULT 0, last_attempt_at TEXT, finished_at TEXT, deferred_reason TEXT,\n  lease_owner TEXT, lease_until TEXT, run_id TEXT,\n  PRIMARY KEY (project_namespace, contributor_fingerprint, local_dataset_id, writer_epoch, schedule_key))",
+          "CREATE TABLE IF NOT EXISTS leases (name TEXT PRIMARY KEY, owner TEXT NOT NULL, until TEXT NOT NULL)",
+          "CREATE TABLE IF NOT EXISTS rebuild_jobs (\n  run_id TEXT PRIMARY KEY, required_version TEXT NOT NULL, local_dataset_id TEXT NOT NULL,\n  source_account_namespace TEXT NOT NULL, state TEXT NOT NULL, phase TEXT, confirmed_at TEXT,\n  started_at TEXT, updated_at TEXT NOT NULL, completed_at TEXT, list_complete INTEGER NOT NULL DEFAULT 0,\n  counts_json TEXT NOT NULL DEFAULT '{}', backup_ref TEXT, backup_check TEXT, last_error TEXT,\n  source_generation INTEGER, gaps_accepted_at TEXT)",
+          "CREATE UNIQUE INDEX IF NOT EXISTS rebuild_one_active ON rebuild_jobs(required_version, local_dataset_id, source_account_namespace)\n  WHERE state NOT IN ('completed','completed_with_gaps','abandoned')",
+          "CREATE TABLE IF NOT EXISTS rebuild_items (\n  run_id TEXT NOT NULL, source_report_id TEXT NOT NULL,\n  state TEXT NOT NULL CHECK (state IN ('pending','fetched','failed_retryable','failed_permanent')),\n  attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT, event_id TEXT, last_list_label TEXT,\n  PRIMARY KEY (run_id, source_report_id))"
+        ],
+        "backfill": [
+          "CREATE TABLE IF NOT EXISTS raw_backfill_items (run_id TEXT NOT NULL,report_id TEXT NOT NULL,position INTEGER NOT NULL,state TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,eligible INTEGER NOT NULL DEFAULT 0,was_missing INTEGER NOT NULL DEFAULT 0,event_id TEXT,filled INTEGER NOT NULL DEFAULT 0,unfilled INTEGER NOT NULL DEFAULT 0,detail_json TEXT NOT NULL DEFAULT '{}',PRIMARY KEY(run_id,report_id))",
+          "CREATE INDEX IF NOT EXISTS raw_backfill_position ON raw_backfill_items(run_id,position)",
+          "CREATE INDEX IF NOT EXISTS raw_backfill_state ON raw_backfill_items(run_id,state,position)",
+          "CREATE TABLE IF NOT EXISTS raw_backfill_supplements (local_dataset_id TEXT NOT NULL,report_id TEXT NOT NULL,kind TEXT NOT NULL,status TEXT NOT NULL,PRIMARY KEY(local_dataset_id,report_id,kind))",
+          "CREATE TABLE IF NOT EXISTS raw_body_blobs (sha256 TEXT PRIMARY KEY,raw_zlib BLOB NOT NULL)"
+        ],
+        "migrations": {
+          "4": [
+            "ALTER TABLE source_journal ADD COLUMN raw_event_json TEXT"
+          ],
+          "3": [
+            "ALTER TABLE source_journal ADD COLUMN report_number TEXT"
+          ],
+          "2": [
+            "CREATE TABLE IF NOT EXISTS upload_control (scope TEXT PRIMARY KEY, state TEXT NOT NULL CHECK (state IN ('ready','cooling_down','probing')), next_attempt_at TEXT, consecutive_failures INTEGER NOT NULL DEFAULT 0, last_error_code TEXT, updated_at TEXT NOT NULL)",
+            "CREATE TABLE upload_runs_v2 (run_id TEXT PRIMARY KEY, trigger TEXT NOT NULL, schedule_key TEXT, contributor_fingerprint TEXT, started_at TEXT NOT NULL, finished_at TEXT, result TEXT CHECK (result IN ('running','no_change','success','partial','auth_required','consent_required','connection_required','offline','failed','deferred','sent','no_pending','not_due','cooldown','busy_other_run','needs_auth','needs_consent','blocked_gate','more_pending')), counts_json TEXT NOT NULL DEFAULT '{}', request_ids TEXT NOT NULL DEFAULT '[]', error_code TEXT)",
+            "INSERT INTO upload_runs_v2 SELECT run_id, trigger, schedule_key, contributor_fingerprint, started_at, finished_at, result, counts_json, request_ids, error_code FROM upload_runs",
+            "DROP TABLE upload_runs",
+            "ALTER TABLE upload_runs_v2 RENAME TO upload_runs",
+            "CREATE INDEX IF NOT EXISTS upload_runs_started ON upload_runs(started_at)",
+            "CREATE INDEX IF NOT EXISTS journal_ack ON source_journal(acked_at)"
+          ]
+        }
+      },
+      "personal_version": 18,
+      "personal": [
+        "\n      CREATE TABLE reports (\n        ID              TEXT PRIMARY KEY,\n        상태             TEXT,\n        신고번호          TEXT,\n        신고명            TEXT,\n        신고일            TEXT,\n        만족도조사여부     TEXT,\n        별점             INTEGER,\n        별점사유          TEXT DEFAULT '',\n        감시목록          TEXT DEFAULT 'N',\n        처리상태          TEXT,\n        차량번호          TEXT,\n        위반법규          TEXT,\n        범칙금_과태료      TEXT,\n        벌점             TEXT,\n        처리기관          TEXT,\n        처리기관코드        TEXT,\n        담당자            TEXT,\n        답변일            TEXT,\n        발생일자          TEXT,\n        발생시각          TEXT,\n        위반장소          TEXT,\n        주소정규화        TEXT DEFAULT '',\n        행정구역          TEXT DEFAULT '',\n        위도             REAL,\n        경도             REAL,\n        지오코딩상태      TEXT DEFAULT '',\n        종결여부          TEXT DEFAULT 'N',\n        신고내용          TEXT,\n        처리내용          TEXT,\n        지도             TEXT,\n        첨부사진          TEXT,\n        첨부파일          TEXT,\n        category        TEXT,\n        entry_value     TEXT DEFAULT '',\n        ssnpc_cd        TEXT,\n        ssnpc_type      TEXT,\n        raw_content     TEXT DEFAULT '',\n        synced_at       INTEGER,\n        보완횟수         INTEGER DEFAULT 0,\n        보완_미응답      TEXT DEFAULT 'N',\n        보완_요청자      TEXT DEFAULT '',\n        보완_요청일시    TEXT DEFAULT '',\n        보완_완료일시    TEXT DEFAULT '',\n        보완_요청_내용   TEXT DEFAULT '',\n        보완_신고자_의견 TEXT DEFAULT '',\n        사진_첫촬영       TEXT,\n        사진_끝촬영       TEXT,\n        사진_촬영수       INTEGER\n      )\n    ",
+        "\n      CREATE TABLE sync_meta (\n        key   TEXT PRIMARY KEY,\n        value TEXT\n      )\n    ",
+        "\n      CREATE TABLE IF NOT EXISTS report_raw (\n        ID          TEXT PRIMARY KEY,\n        raw_content TEXT NOT NULL DEFAULT '',\n        raw_type    TEXT NOT NULL DEFAULT '',\n        saved_at    INTEGER\n      )\n    ",
+        "\n      CREATE TABLE IF NOT EXISTS report_detail_raw (\n        ID         TEXT PRIMARY KEY,\n        raw_zlib   BLOB NOT NULL,\n        raw_sha256 TEXT NOT NULL,\n        raw_size   INTEGER NOT NULL,\n        fetched_at TEXT NOT NULL,\n        source     TEXT NOT NULL\n      )\n    ",
+        "\n      CREATE TABLE IF NOT EXISTS geocode_cache (\n        주소정규화 TEXT PRIMARY KEY,\n        원본주소   TEXT,\n        행정구역   TEXT,\n        위도      REAL,\n        경도      REAL,\n        상태      TEXT NOT NULL DEFAULT '',\n        source    TEXT NOT NULL DEFAULT 'kakao',\n        error_message TEXT DEFAULT '',\n        updated_at INTEGER\n      )\n    ",
+        "\n      CREATE TABLE IF NOT EXISTS report_override (\n        ID          TEXT NOT NULL,\n        column_name TEXT NOT NULL,\n        value       TEXT,\n        updated_at  INTEGER NOT NULL,\n        PRIMARY KEY (ID, column_name)\n      )\n    ",
+        "\n      CREATE TABLE IF NOT EXISTS duplicate_decision (\n        group_id            TEXT PRIMARY KEY,\n        status              TEXT NOT NULL,\n        representative_mode TEXT NOT NULL,\n        representative_id   TEXT,\n        apply_globally      INTEGER NOT NULL,\n        note                TEXT,\n        updated_at          INTEGER NOT NULL\n      )\n    ",
+        "\n      CREATE TABLE IF NOT EXISTS duplicate_group (\n        group_id TEXT PRIMARY KEY,\n        fingerprint TEXT NOT NULL,\n        match_type TEXT NOT NULL,\n        status TEXT NOT NULL,\n        representative_mode TEXT NOT NULL DEFAULT 'auto',\n        representative_id TEXT,\n        member_count INTEGER NOT NULL DEFAULT 0,\n        apply_globally INTEGER NOT NULL DEFAULT 1,\n        note TEXT DEFAULT '',\n        created_at INTEGER,\n        updated_at INTEGER\n      )\n    ",
+        "\n      CREATE TABLE IF NOT EXISTS duplicate_member (\n        group_id TEXT NOT NULL,\n        report_id TEXT NOT NULL,\n        report_number TEXT NOT NULL,\n        category TEXT NOT NULL,\n        is_representative INTEGER NOT NULL DEFAULT 0,\n        priority_score INTEGER NOT NULL DEFAULT 0,\n        raw_match INTEGER NOT NULL DEFAULT 0,\n        field_match INTEGER NOT NULL DEFAULT 0,\n        created_at INTEGER,\n        updated_at INTEGER,\n        PRIMARY KEY (group_id, report_id)\n      )\n    "
+      ]
+    },
+    "c9bd796cd625ffe54cbe9d1bfffd058c93779e294ff5b3bbe669ac2101baeffd": {
+      "community_version": 1,
+      "community": {
+        "base": [
+          "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+          "CREATE TABLE IF NOT EXISTS context (\n  id INTEGER PRIMARY KEY CHECK (id = 1),\n  state TEXT NOT NULL CHECK (state IN ('active','inactive')),\n  contributor_fingerprint TEXT, connection_id TEXT, writer_epoch INTEGER, dataset_key TEXT,\n  consent_grant_id TEXT, policy_version TEXT, consent_text_sha256 TEXT, source_app TEXT, source_mode TEXT,\n  verified_at TEXT, inactive_reason TEXT)",
+          "CREATE TABLE IF NOT EXISTS source_journal (\n  event_id TEXT PRIMARY KEY,\n  project_namespace TEXT NOT NULL, local_dataset_id TEXT NOT NULL, dataset_key TEXT,\n  source_report_id TEXT NOT NULL, source_revision INTEGER NOT NULL,\n  event_type TEXT NOT NULL, captured_at TEXT NOT NULL, capture_trigger TEXT NOT NULL,\n  rebuild_run_id TEXT, schema_version INTEGER NOT NULL, parser_version TEXT NOT NULL,\n  payload_json TEXT NOT NULL, payload_sha256 TEXT NOT NULL, eligible INTEGER NOT NULL,\n  contributor_fingerprint TEXT, connection_id TEXT, writer_epoch INTEGER, consent_grant_id TEXT,\n  personal_save_state TEXT NOT NULL DEFAULT 'pending' CHECK (personal_save_state IN ('pending','saved','failed')),\n  ack_status TEXT, receipt_id TEXT, acked_at TEXT, projection_status TEXT, blocked_reason TEXT,\n  UNIQUE (local_dataset_id, source_revision))",
+          "CREATE INDEX IF NOT EXISTS source_journal_report ON source_journal(local_dataset_id, source_report_id, source_revision)",
+          "CREATE TABLE IF NOT EXISTS outbox (\n  event_id TEXT PRIMARY KEY REFERENCES source_journal(event_id),\n  state TEXT NOT NULL CHECK (state IN ('pending','in_flight','retry_wait','auth_required','blocked','dead_letter')),\n  attempt_count INTEGER NOT NULL DEFAULT 0, next_retry_at TEXT, lease_owner TEXT, lease_until TEXT,\n  last_error_code TEXT, last_request_id TEXT, enqueued_trigger TEXT NOT NULL, enqueued_at TEXT NOT NULL)",
+          "CREATE INDEX IF NOT EXISTS outbox_due ON outbox(state, next_retry_at)",
+          "CREATE TABLE IF NOT EXISTS report_latest (\n  local_dataset_id TEXT NOT NULL, source_report_id TEXT NOT NULL, event_id TEXT NOT NULL,\n  payload_sha256 TEXT NOT NULL, eligible INTEGER NOT NULL, source_generation INTEGER NOT NULL,\n  PRIMARY KEY (local_dataset_id, source_report_id))",
+          "CREATE TABLE IF NOT EXISTS report_latest_staging (\n  run_id TEXT NOT NULL, source_report_id TEXT NOT NULL, event_id TEXT NOT NULL,\n  payload_sha256 TEXT NOT NULL, eligible INTEGER NOT NULL, PRIMARY KEY (run_id, source_report_id))",
+          "CREATE TABLE IF NOT EXISTS detail_status (\n  local_dataset_id TEXT NOT NULL, source_report_id TEXT NOT NULL, c_now_label TEXT NOT NULL, observed_at TEXT NOT NULL,\n  PRIMARY KEY (local_dataset_id, source_report_id))",
+          "CREATE TABLE IF NOT EXISTS server_completed (\n  dataset_key TEXT NOT NULL, key_prefix TEXT NOT NULL, fetched_at TEXT NOT NULL, PRIMARY KEY (dataset_key, key_prefix))",
+          "CREATE TABLE IF NOT EXISTS upload_runs (\n  run_id TEXT PRIMARY KEY, trigger TEXT NOT NULL, schedule_key TEXT, contributor_fingerprint TEXT,\n  started_at TEXT NOT NULL, finished_at TEXT,\n  result TEXT CHECK (result IN ('running','no_change','success','partial','auth_required','consent_required',\n                                'connection_required','offline','failed','deferred')),\n  counts_json TEXT NOT NULL DEFAULT '{}', request_ids TEXT NOT NULL DEFAULT '[]', error_code TEXT)",
+          "CREATE TABLE IF NOT EXISTS schedule_runs (\n  project_namespace TEXT NOT NULL, contributor_fingerprint TEXT NOT NULL, local_dataset_id TEXT NOT NULL,\n  writer_epoch INTEGER NOT NULL, schedule_key TEXT NOT NULL, scheduled_date_kst TEXT NOT NULL, due_at_utc TEXT NOT NULL,\n  state TEXT NOT NULL CHECK (state IN ('due','running','succeeded','deferred','failed')),\n  attempts INTEGER NOT NULL DEFAULT 0, last_attempt_at TEXT, finished_at TEXT, deferred_reason TEXT,\n  lease_owner TEXT, lease_until TEXT, run_id TEXT,\n  PRIMARY KEY (project_namespace, contributor_fingerprint, local_dataset_id, writer_epoch, schedule_key))",
+          "CREATE TABLE IF NOT EXISTS leases (name TEXT PRIMARY KEY, owner TEXT NOT NULL, until TEXT NOT NULL)",
+          "CREATE TABLE IF NOT EXISTS rebuild_jobs (\n  run_id TEXT PRIMARY KEY, required_version TEXT NOT NULL, local_dataset_id TEXT NOT NULL,\n  source_account_namespace TEXT NOT NULL, state TEXT NOT NULL, phase TEXT, confirmed_at TEXT,\n  started_at TEXT, updated_at TEXT NOT NULL, completed_at TEXT, list_complete INTEGER NOT NULL DEFAULT 0,\n  counts_json TEXT NOT NULL DEFAULT '{}', backup_ref TEXT, backup_check TEXT, last_error TEXT,\n  source_generation INTEGER, gaps_accepted_at TEXT)",
+          "CREATE UNIQUE INDEX IF NOT EXISTS rebuild_one_active ON rebuild_jobs(required_version, local_dataset_id, source_account_namespace)\n  WHERE state NOT IN ('completed','completed_with_gaps','abandoned')",
+          "CREATE TABLE IF NOT EXISTS rebuild_items (\n  run_id TEXT NOT NULL, source_report_id TEXT NOT NULL,\n  state TEXT NOT NULL CHECK (state IN ('pending','fetched','failed_retryable','failed_permanent')),\n  attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT, event_id TEXT, last_list_label TEXT,\n  PRIMARY KEY (run_id, source_report_id))"
+        ],
+        "backfill": [],
+        "migrations": {}
+      }
+    },
+    "215415228ea944f30f87cd1883a1574915f0b39df05e765cb5b7e907bc88ae98": {
+      "community_version": 2,
+      "community": {
+        "base": [
+          "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+          "CREATE TABLE IF NOT EXISTS context (\n  id INTEGER PRIMARY KEY CHECK (id = 1),\n  state TEXT NOT NULL CHECK (state IN ('active','inactive')),\n  contributor_fingerprint TEXT, connection_id TEXT, writer_epoch INTEGER, dataset_key TEXT,\n  consent_grant_id TEXT, policy_version TEXT, consent_text_sha256 TEXT, source_app TEXT, source_mode TEXT,\n  verified_at TEXT, inactive_reason TEXT)",
+          "CREATE TABLE IF NOT EXISTS source_journal (\n  event_id TEXT PRIMARY KEY,\n  project_namespace TEXT NOT NULL, local_dataset_id TEXT NOT NULL, dataset_key TEXT,\n  source_report_id TEXT NOT NULL, source_revision INTEGER NOT NULL,\n  event_type TEXT NOT NULL, captured_at TEXT NOT NULL, capture_trigger TEXT NOT NULL,\n  rebuild_run_id TEXT, schema_version INTEGER NOT NULL, parser_version TEXT NOT NULL,\n  payload_json TEXT NOT NULL, payload_sha256 TEXT NOT NULL, eligible INTEGER NOT NULL,\n  contributor_fingerprint TEXT, connection_id TEXT, writer_epoch INTEGER, consent_grant_id TEXT,\n  personal_save_state TEXT NOT NULL DEFAULT 'pending' CHECK (personal_save_state IN ('pending','saved','failed')),\n  ack_status TEXT, receipt_id TEXT, acked_at TEXT, projection_status TEXT, blocked_reason TEXT,\n  UNIQUE (local_dataset_id, source_revision))",
+          "CREATE INDEX IF NOT EXISTS source_journal_report ON source_journal(local_dataset_id, source_report_id, source_revision)",
+          "CREATE TABLE IF NOT EXISTS outbox (\n  event_id TEXT PRIMARY KEY REFERENCES source_journal(event_id),\n  state TEXT NOT NULL CHECK (state IN ('pending','in_flight','retry_wait','auth_required','blocked','dead_letter')),\n  attempt_count INTEGER NOT NULL DEFAULT 0, next_retry_at TEXT, lease_owner TEXT, lease_until TEXT,\n  last_error_code TEXT, last_request_id TEXT, enqueued_trigger TEXT NOT NULL, enqueued_at TEXT NOT NULL)",
+          "CREATE INDEX IF NOT EXISTS outbox_due ON outbox(state, next_retry_at)",
+          "CREATE TABLE IF NOT EXISTS report_latest (\n  local_dataset_id TEXT NOT NULL, source_report_id TEXT NOT NULL, event_id TEXT NOT NULL,\n  payload_sha256 TEXT NOT NULL, eligible INTEGER NOT NULL, source_generation INTEGER NOT NULL,\n  PRIMARY KEY (local_dataset_id, source_report_id))",
+          "CREATE TABLE IF NOT EXISTS report_latest_staging (\n  run_id TEXT NOT NULL, source_report_id TEXT NOT NULL, event_id TEXT NOT NULL,\n  payload_sha256 TEXT NOT NULL, eligible INTEGER NOT NULL, PRIMARY KEY (run_id, source_report_id))",
+          "CREATE TABLE IF NOT EXISTS detail_status (\n  local_dataset_id TEXT NOT NULL, source_report_id TEXT NOT NULL, c_now_label TEXT NOT NULL, observed_at TEXT NOT NULL,\n  PRIMARY KEY (local_dataset_id, source_report_id))",
+          "CREATE TABLE IF NOT EXISTS server_completed (\n  dataset_key TEXT NOT NULL, key_prefix TEXT NOT NULL, fetched_at TEXT NOT NULL, PRIMARY KEY (dataset_key, key_prefix))",
+          "CREATE TABLE IF NOT EXISTS upload_runs (\n  run_id TEXT PRIMARY KEY, trigger TEXT NOT NULL, schedule_key TEXT, contributor_fingerprint TEXT,\n  started_at TEXT NOT NULL, finished_at TEXT,\n  result TEXT CHECK (result IN ('running','no_change','success','partial','auth_required','consent_required',\n                                'connection_required','offline','failed','deferred')),\n  counts_json TEXT NOT NULL DEFAULT '{}', request_ids TEXT NOT NULL DEFAULT '[]', error_code TEXT)",
+          "CREATE TABLE IF NOT EXISTS schedule_runs (\n  project_namespace TEXT NOT NULL, contributor_fingerprint TEXT NOT NULL, local_dataset_id TEXT NOT NULL,\n  writer_epoch INTEGER NOT NULL, schedule_key TEXT NOT NULL, scheduled_date_kst TEXT NOT NULL, due_at_utc TEXT NOT NULL,\n  state TEXT NOT NULL CHECK (state IN ('due','running','succeeded','deferred','failed')),\n  attempts INTEGER NOT NULL DEFAULT 0, last_attempt_at TEXT, finished_at TEXT, deferred_reason TEXT,\n  lease_owner TEXT, lease_until TEXT, run_id TEXT,\n  PRIMARY KEY (project_namespace, contributor_fingerprint, local_dataset_id, writer_epoch, schedule_key))",
+          "CREATE TABLE IF NOT EXISTS leases (name TEXT PRIMARY KEY, owner TEXT NOT NULL, until TEXT NOT NULL)",
+          "CREATE TABLE IF NOT EXISTS rebuild_jobs (\n  run_id TEXT PRIMARY KEY, required_version TEXT NOT NULL, local_dataset_id TEXT NOT NULL,\n  source_account_namespace TEXT NOT NULL, state TEXT NOT NULL, phase TEXT, confirmed_at TEXT,\n  started_at TEXT, updated_at TEXT NOT NULL, completed_at TEXT, list_complete INTEGER NOT NULL DEFAULT 0,\n  counts_json TEXT NOT NULL DEFAULT '{}', backup_ref TEXT, backup_check TEXT, last_error TEXT,\n  source_generation INTEGER, gaps_accepted_at TEXT)",
+          "CREATE UNIQUE INDEX IF NOT EXISTS rebuild_one_active ON rebuild_jobs(required_version, local_dataset_id, source_account_namespace)\n  WHERE state NOT IN ('completed','completed_with_gaps','abandoned')",
+          "CREATE TABLE IF NOT EXISTS rebuild_items (\n  run_id TEXT NOT NULL, source_report_id TEXT NOT NULL,\n  state TEXT NOT NULL CHECK (state IN ('pending','fetched','failed_retryable','failed_permanent')),\n  attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT, event_id TEXT, last_list_label TEXT,\n  PRIMARY KEY (run_id, source_report_id))"
+        ],
+        "backfill": [],
+        "migrations": {
+          "2": [
+            "CREATE TABLE IF NOT EXISTS upload_control (scope TEXT PRIMARY KEY, state TEXT NOT NULL CHECK (state IN ('ready','cooling_down','probing')), next_attempt_at TEXT, consecutive_failures INTEGER NOT NULL DEFAULT 0, last_error_code TEXT, updated_at TEXT NOT NULL)",
+            "CREATE TABLE upload_runs_v2 (run_id TEXT PRIMARY KEY, trigger TEXT NOT NULL, schedule_key TEXT, contributor_fingerprint TEXT, started_at TEXT NOT NULL, finished_at TEXT, result TEXT CHECK (result IN ('running','no_change','success','partial','auth_required','consent_required','connection_required','offline','failed','deferred','sent','no_pending','not_due','cooldown','busy_other_run','needs_auth','needs_consent','blocked_gate','more_pending')), counts_json TEXT NOT NULL DEFAULT '{}', request_ids TEXT NOT NULL DEFAULT '[]', error_code TEXT)",
+            "INSERT INTO upload_runs_v2 SELECT run_id, trigger, schedule_key, contributor_fingerprint, started_at, finished_at, result, counts_json, request_ids, error_code FROM upload_runs",
+            "DROP TABLE upload_runs",
+            "ALTER TABLE upload_runs_v2 RENAME TO upload_runs",
+            "CREATE INDEX IF NOT EXISTS upload_runs_started ON upload_runs(started_at)",
+            "CREATE INDEX IF NOT EXISTS journal_ack ON source_journal(acked_at)"
+          ]
+        }
+      }
+    },
+    "4933305b4d9b29c8185bd0be94f0fb5ed10bbff60044f6e3c9add4243d7bdf41": {
+      "community_version": 3,
+      "community": {
+        "base": [
+          "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+          "CREATE TABLE IF NOT EXISTS context (\n  id INTEGER PRIMARY KEY CHECK (id = 1),\n  state TEXT NOT NULL CHECK (state IN ('active','inactive')),\n  contributor_fingerprint TEXT, connection_id TEXT, writer_epoch INTEGER, dataset_key TEXT,\n  consent_grant_id TEXT, policy_version TEXT, consent_text_sha256 TEXT, source_app TEXT, source_mode TEXT,\n  verified_at TEXT, inactive_reason TEXT)",
+          "CREATE TABLE IF NOT EXISTS source_journal (\n  event_id TEXT PRIMARY KEY,\n  project_namespace TEXT NOT NULL, local_dataset_id TEXT NOT NULL, dataset_key TEXT,\n  source_report_id TEXT NOT NULL, source_revision INTEGER NOT NULL,\n  event_type TEXT NOT NULL, captured_at TEXT NOT NULL, capture_trigger TEXT NOT NULL,\n  rebuild_run_id TEXT, schema_version INTEGER NOT NULL, parser_version TEXT NOT NULL,\n  payload_json TEXT NOT NULL, payload_sha256 TEXT NOT NULL, eligible INTEGER NOT NULL,\n  contributor_fingerprint TEXT, connection_id TEXT, writer_epoch INTEGER, consent_grant_id TEXT,\n  personal_save_state TEXT NOT NULL DEFAULT 'pending' CHECK (personal_save_state IN ('pending','saved','failed')),\n  ack_status TEXT, receipt_id TEXT, acked_at TEXT, projection_status TEXT, blocked_reason TEXT,\n  UNIQUE (local_dataset_id, source_revision))",
+          "CREATE INDEX IF NOT EXISTS source_journal_report ON source_journal(local_dataset_id, source_report_id, source_revision)",
+          "CREATE TABLE IF NOT EXISTS outbox (\n  event_id TEXT PRIMARY KEY REFERENCES source_journal(event_id),\n  state TEXT NOT NULL CHECK (state IN ('pending','in_flight','retry_wait','auth_required','blocked','dead_letter')),\n  attempt_count INTEGER NOT NULL DEFAULT 0, next_retry_at TEXT, lease_owner TEXT, lease_until TEXT,\n  last_error_code TEXT, last_request_id TEXT, enqueued_trigger TEXT NOT NULL, enqueued_at TEXT NOT NULL)",
+          "CREATE INDEX IF NOT EXISTS outbox_due ON outbox(state, next_retry_at)",
+          "CREATE TABLE IF NOT EXISTS report_latest (\n  local_dataset_id TEXT NOT NULL, source_report_id TEXT NOT NULL, event_id TEXT NOT NULL,\n  payload_sha256 TEXT NOT NULL, eligible INTEGER NOT NULL, source_generation INTEGER NOT NULL,\n  PRIMARY KEY (local_dataset_id, source_report_id))",
+          "CREATE TABLE IF NOT EXISTS report_latest_staging (\n  run_id TEXT NOT NULL, source_report_id TEXT NOT NULL, event_id TEXT NOT NULL,\n  payload_sha256 TEXT NOT NULL, eligible INTEGER NOT NULL, PRIMARY KEY (run_id, source_report_id))",
+          "CREATE TABLE IF NOT EXISTS detail_status (\n  local_dataset_id TEXT NOT NULL, source_report_id TEXT NOT NULL, c_now_label TEXT NOT NULL, observed_at TEXT NOT NULL,\n  PRIMARY KEY (local_dataset_id, source_report_id))",
+          "CREATE TABLE IF NOT EXISTS server_completed (\n  dataset_key TEXT NOT NULL, key_prefix TEXT NOT NULL, fetched_at TEXT NOT NULL, PRIMARY KEY (dataset_key, key_prefix))",
+          "CREATE TABLE IF NOT EXISTS upload_runs (\n  run_id TEXT PRIMARY KEY, trigger TEXT NOT NULL, schedule_key TEXT, contributor_fingerprint TEXT,\n  started_at TEXT NOT NULL, finished_at TEXT,\n  result TEXT CHECK (result IN ('running','no_change','success','partial','auth_required','consent_required',\n                                'connection_required','offline','failed','deferred')),\n  counts_json TEXT NOT NULL DEFAULT '{}', request_ids TEXT NOT NULL DEFAULT '[]', error_code TEXT)",
+          "CREATE TABLE IF NOT EXISTS schedule_runs (\n  project_namespace TEXT NOT NULL, contributor_fingerprint TEXT NOT NULL, local_dataset_id TEXT NOT NULL,\n  writer_epoch INTEGER NOT NULL, schedule_key TEXT NOT NULL, scheduled_date_kst TEXT NOT NULL, due_at_utc TEXT NOT NULL,\n  state TEXT NOT NULL CHECK (state IN ('due','running','succeeded','deferred','failed')),\n  attempts INTEGER NOT NULL DEFAULT 0, last_attempt_at TEXT, finished_at TEXT, deferred_reason TEXT,\n  lease_owner TEXT, lease_until TEXT, run_id TEXT,\n  PRIMARY KEY (project_namespace, contributor_fingerprint, local_dataset_id, writer_epoch, schedule_key))",
+          "CREATE TABLE IF NOT EXISTS leases (name TEXT PRIMARY KEY, owner TEXT NOT NULL, until TEXT NOT NULL)",
+          "CREATE TABLE IF NOT EXISTS rebuild_jobs (\n  run_id TEXT PRIMARY KEY, required_version TEXT NOT NULL, local_dataset_id TEXT NOT NULL,\n  source_account_namespace TEXT NOT NULL, state TEXT NOT NULL, phase TEXT, confirmed_at TEXT,\n  started_at TEXT, updated_at TEXT NOT NULL, completed_at TEXT, list_complete INTEGER NOT NULL DEFAULT 0,\n  counts_json TEXT NOT NULL DEFAULT '{}', backup_ref TEXT, backup_check TEXT, last_error TEXT,\n  source_generation INTEGER, gaps_accepted_at TEXT)",
+          "CREATE UNIQUE INDEX IF NOT EXISTS rebuild_one_active ON rebuild_jobs(required_version, local_dataset_id, source_account_namespace)\n  WHERE state NOT IN ('completed','completed_with_gaps','abandoned')",
+          "CREATE TABLE IF NOT EXISTS rebuild_items (\n  run_id TEXT NOT NULL, source_report_id TEXT NOT NULL,\n  state TEXT NOT NULL CHECK (state IN ('pending','fetched','failed_retryable','failed_permanent')),\n  attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT, event_id TEXT, last_list_label TEXT,\n  PRIMARY KEY (run_id, source_report_id))"
+        ],
+        "backfill": [],
+        "migrations": {
+          "3": [
+            "ALTER TABLE source_journal ADD COLUMN report_number TEXT"
+          ],
+          "2": [
+            "CREATE TABLE IF NOT EXISTS upload_control (scope TEXT PRIMARY KEY, state TEXT NOT NULL CHECK (state IN ('ready','cooling_down','probing')), next_attempt_at TEXT, consecutive_failures INTEGER NOT NULL DEFAULT 0, last_error_code TEXT, updated_at TEXT NOT NULL)",
+            "CREATE TABLE upload_runs_v2 (run_id TEXT PRIMARY KEY, trigger TEXT NOT NULL, schedule_key TEXT, contributor_fingerprint TEXT, started_at TEXT NOT NULL, finished_at TEXT, result TEXT CHECK (result IN ('running','no_change','success','partial','auth_required','consent_required','connection_required','offline','failed','deferred','sent','no_pending','not_due','cooldown','busy_other_run','needs_auth','needs_consent','blocked_gate','more_pending')), counts_json TEXT NOT NULL DEFAULT '{}', request_ids TEXT NOT NULL DEFAULT '[]', error_code TEXT)",
+            "INSERT INTO upload_runs_v2 SELECT run_id, trigger, schedule_key, contributor_fingerprint, started_at, finished_at, result, counts_json, request_ids, error_code FROM upload_runs",
+            "DROP TABLE upload_runs",
+            "ALTER TABLE upload_runs_v2 RENAME TO upload_runs",
+            "CREATE INDEX IF NOT EXISTS upload_runs_started ON upload_runs(started_at)",
+            "CREATE INDEX IF NOT EXISTS journal_ack ON source_journal(acked_at)"
+          ]
+        }
+      }
+    }
+  }
+}
