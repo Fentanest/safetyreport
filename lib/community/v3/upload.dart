@@ -146,11 +146,11 @@ class V3Upload {
     // campaign은 journal 검증 revision을 그대로 싣는다 (head+1이 아님).
     Map<String, int>? revisionOverrides,
     // 이미 조회된 receipt의 재조회를 건너뛴다 (P2-D campaign slice 모드).
-    // true면 각 receipt를 최초 1회만 조회하고, due 따라잡기(_pollDueReceipts)
+    // false면 각 receipt를 최초 1회만 조회하고, due 따라잡기(_pollDueReceipts)
     // 도 생략한다. 재조회는 일반 lane 실행·due 스케줄에 맡기고 slice 예산을
     // 독점하지 않는다. 미확인 ACK(ack만 있고 receipt 없음)은 계속 조회한다.
     // 파싱 결과를 완료로 바꾸거나 canonical 요청을 버리지 않는다.
-    // 일반 lane 기본값은 false(기존 동작 유지)다.
+    // 일반 lane 기본값은 true(기존 동작 유지)다.
     bool pollStoredReceipts = true,
   }) async {
     try {
@@ -414,6 +414,13 @@ class V3Upload {
           ...row.cast<String, Object?>(),
           '_source_report_id': q.event['source_report_id'],
           '_next_poll_ms': nextMs,
+          // 인계 정보 (P2-A handoff): 이 receipt가 속한 lane·세대 head
+          // namespace. 일반 due worker가 campaign event의 정확한 head를
+          // 찾을 때 쓴다. 없으면 normal lane 것으로 본다.
+          // 재조회가 덮어쓰지 않게 기존 값을 유지한다.
+          '_head_namespace': (await state.read('receipt:${q.id}'))?[
+                  '_head_namespace'] ??
+              headNamespace,
         });
         if (published) {
           await state.remove('receipt_due:${q.id}');
@@ -449,8 +456,14 @@ class V3Upload {
       }
       final sourceId = row['_source_report_id'] as String?;
       if (sourceId == null) continue;
-      final head =
-          await state.read('head:$headNamespace$sourceId');
+      // 인계된 namespace로 정확한 lane·세대 head를 찾는다 (P2-A handoff).
+      // campaign receipt_due도 일반 due worker가 소비할 수 있다.
+      // owner/dataset/local은 공유 scope로, event identity는 event_id로,
+      // generation 경계는 namespace로 유지된다. 기록이 없는 옛 행은
+      // normal lane 것으로 본다.
+      final storedNs = row['_head_namespace'];
+      final ns = storedNs is String ? storedNs : headNamespace;
+      final head = await state.read('head:$ns$sourceId');
       final event = (head?['event'] as Map?)?.cast<String, Object?>();
       if (event == null || event['event_id'] != id) continue;
       await fence();

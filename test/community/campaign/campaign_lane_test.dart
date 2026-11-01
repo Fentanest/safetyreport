@@ -1579,4 +1579,146 @@ void main() {
     expect(last!.decision, CampaignSendDecision.sent);
     expect(last.committed, isTrue);
   });
+
+  test('일반 due worker가 campaign receipt due를 인계받아 소비한다 (P2-A handoff)',
+      () async {
+    // campaign lane으로 1건 전송한다. receipt는 미완료로 둔다.
+    var receiptCalls = 0;
+    final events = <String, Map<String, Object?>>{};
+    Map<String, Object?> contentOf(Map e) => {
+          'source_report_key': v3SourceKey(e['source_report_id'] as String),
+          'raw_sha256': (e['raw'] as Map)['sha256'],
+          'supplement_sha256': e['supplement_sha256'],
+          'content_revision': e['source_revision'],
+        };
+    final lane = await openLane(intercept: (req) async {
+      final body = decodeBody(req);
+      if (req.url.path.endsWith('/community-ingest-v3') &&
+          !req.url.path.endsWith('/receipts')) {
+        final e = (body['events'] as List).single as Map;
+        events[e['event_id'] as String] = e.cast<String, Object?>();
+        return null;
+      }
+      if (req.url.path.endsWith('/receipts')) {
+        receiptCalls++;
+        final ids = (body['event_ids'] as List).cast<String>();
+        // 최초 조회는 미완료, 이후 재조회는 완료로 답한다.
+        final state = receiptCalls == 1 ? 'waiting' : 'published';
+        return http.Response(
+            jsonEncode({
+              'protocol': 3,
+              'results': [
+                for (final id in ids)
+                  {
+                    'event_id': id,
+                    'attested': true,
+                    'state': state,
+                    'receipt_id': 'receipt-x',
+                    'content': contentOf(events[id]!),
+                    'not_public_reason': null,
+                  },
+              ],
+            }),
+            200);
+      }
+      return null;
+    });
+    final snapshot = lane.snapshot;
+    var seq = 9200;
+    final sent = await runCampaignLane(
+      key: lane.key,
+      status: CampaignStatusInput(
+          generation: 1,
+          state: 'pending',
+          operation: 'collect',
+          uploadAllowed: 'allowed'),
+      liveAdvertisement: const {'ingest': {'contracts': [3]}},
+      isStaging: false,
+      listItems: () => [
+        CampaignItem(
+          sourceReportKey: v3SourceKey('r-camp-1'),
+          rawSha256:
+              sha256.convert(utf8.encode(lane.rawBody)).toString(),
+          supplementSha256:
+              snapshot['supplement_sha256'] as String?,
+          contentRevision: 1,
+          state: 'candidate',
+          exclusionReason: null,
+        ),
+      ],
+      now: DateTime.now().toUtc(),
+      sessionFactory: () async => testSession(),
+      sign: (_) async => fakeDer(),
+      sequenceAllocator: () async => ++seq,
+      loadRaw: (_) async =>
+          RawSnapshotLoad(RawSnapshotState.ready, snapshot),
+      store: lane.store,
+      api: lane.api,
+      sessionOwner: () async => _account,
+      sessionLoginEpoch: () async => 'e1',
+      current: () async => true,
+    );
+    expect(sent.decision, CampaignSendDecision.sent);
+    expect(sent.committed, isTrue);
+    final scope = v3StateScope(
+        owner: _account, dataset: 'a' * 64, local: 'local-1');
+    final campState = SqlV3State(lane.store.db, scope);
+    final campIngest = decodeBody(lane.requests.firstWhere(
+        (r) => r.url.path.endsWith('community-ingest-v3')));
+    final campEventId =
+        ((campIngest['events'] as List).single as Map)['event_id'] as String;
+    // 미완료 receipt 행과 due 행이 남는다.
+    expect((await campState.read('receipt:$campEventId'))!['state'],
+        'waiting');
+    expect(await campState.read('receipt_due:$campEventId'), isNotNull);
+    // 재시작을 모사한다: DB를 닫고 다시 연다.
+    final path = lane.store.path;
+    await CommunityStore.closeForTest(path);
+    final reopened = await CommunityStore.open(
+        path: path, factory: databaseFactoryFfi);
+    addTearDown(() => CommunityStore.closeForTest(reopened.path));
+    // 시간 경과를 모사한다: due 시각을 과거로 당긴다.
+    final reopenedState = SqlV3State(reopened.db, scope);
+    await reopenedState.initialize();
+    await reopenedState.write('receipt_due:$campEventId', {'ms': 1});
+    // 일반 lane이 새 입력을 보내면서 due를 소비한다.
+    final normalResult = await V3Upload(
+      api: lane.api,
+      state: reopenedState,
+      session: () async => testSession(),
+      sequence: (_) async => ++seq,
+      sign: (_) async => fakeDer(),
+      current: () async => true,
+      runId: () async => 'normal-run',
+    ).run(
+      inputs: [
+        {
+          ...v3ReadyInput('r-new', snapshot, DateTime.now().toUtc()),
+        },
+      ],
+      version: '2.7.0',
+      trigger: 'manual',
+      datasetKey: 'a' * 64,
+    );
+    expect(normalResult['sent'], 1);
+    // campaign event가 실제로 재조회되고 로컬 상태가 갱신·정리됐다.
+    final repolls = lane.requests
+        .where((r) => r.url.path.endsWith('/receipts'))
+        .map(decodeBody)
+        .toList();
+    expect(
+        repolls.any((b) =>
+            (b['event_ids'] as List).contains(campEventId)),
+        isTrue);
+    expect((await reopenedState.read('receipt:$campEventId'))!['state'],
+        'published');
+    expect(await reopenedState.read('receipt_due:$campEventId'), isNull);
+    // generation 경계: campaign G1 head는 그대로, normal head는 따로 있다.
+    final campHead = await reopenedState.read('head:campaign:1:r-camp-1');
+    expect(campHead!['revision'], 1);
+    final normalHead = await reopenedState.read('head:r-new');
+    expect(normalHead, isNotNull);
+    expect((normalHead!['event'] as Map)['event_id'],
+        isNot((campHead['event'] as Map)['event_id']));
+  });
 }
