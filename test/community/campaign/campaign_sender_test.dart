@@ -2,6 +2,8 @@
 // reconcile·certificate(M1d)와 challenge 결합(M1e)은 하지 않는다.
 import 'dart:io';
 
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -12,6 +14,10 @@ import 'package:safetyreport/community/campaign/campaign_store.dart';
 import 'package:safetyreport/community/campaign/manifest.dart';
 import 'package:safetyreport/community/campaign/run_key.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/v3/canonical.dart';
+import 'package:safetyreport/community/v3/client.dart' show V3Failure;
+import 'package:safetyreport/community/v3/run_identity.dart'
+    show UploadRunSnapshot;
 
 CampaignRunKey testKey({int generation = 1, String local = 'local-1'}) =>
     CampaignRunKey(
@@ -78,13 +84,17 @@ List<CampaignItem> testItems() => [
       ),
     ];
 
+String canonicalOf(Map<String, Object?> body) => canonicalV3(body);
+
 class FakeCampaignTransport implements CampaignTransport {
   FakeCampaignTransport({this.onManifest, this.onCommit});
 
   final List<Map<String, Object?>> manifestCalls = [];
   final List<Map<String, Object?>> commitCalls = [];
-  Map<String, Object?> Function(Map<String, Object?> body)? onManifest;
-  Map<String, Object?> Function(Map<String, Object?> body)? onCommit;
+  FutureOr<Map<String, Object?>> Function(Map<String, Object?> body)?
+      onManifest;
+  FutureOr<Map<String, Object?>> Function(Map<String, Object?> body)?
+      onCommit;
 
   @override
   Future<Map<String, Object?>> postManifestPage(
@@ -109,7 +119,7 @@ class FakeCampaignTransport implements CampaignTransport {
     if (onCommit != null) return onCommit!(body);
     return {
       'protocol': 3,
-      'request_id': 'dddddddd-dddd-4ddd-dddd-dddddddddddd',
+      'request_id': body['request_id'],
       'campaign_generation': body['campaign_generation'],
       'manifest_version': body['manifest_version'],
       'run_id': body['run_id'],
@@ -123,7 +133,7 @@ void main() {
   late CampaignStore store;
   late W4CampaignRunIdAdapter adapter;
   late FakeCampaignTransport transport;
-  final now = DateTime.utc(2026, 11, 1, 12);
+  late DateTime now;
 
   CampaignSender sender({CampaignSliceBudget? budget, int pageSize = 2}) =>
       CampaignSender(
@@ -131,12 +141,31 @@ void main() {
         resolver: adapter,
         transport: transport,
         sign: (bytes) async => List<int>.filled(64, 7),
+        envelopeSender: ({
+          required List<Map<String, Object?>> inputs,
+          required CampaignManifestFix fix,
+          required UploadRunSnapshot snapshot,
+          required Future<bool> Function() current,
+        }) async {
+          expect(await current(), isTrue);
+          expect(snapshot.runId, isNotEmpty);
+          return const {
+            'sent': 0,
+            'acked': 0,
+            'waiting': 0,
+            'published': 0,
+            'not_public': 0,
+            'blocked': 0,
+          };
+        },
+        sessionOwner: () async => 'owner-1',
         budget: budget ?? const CampaignSliceBudget(),
         pageSize: pageSize,
       );
 
   setUp(() async {
     sqfliteFfiInit();
+    now = DateTime.now().toUtc();
     dir = await Directory.systemTemp.createTemp('campaign-sender-');
     cstore = await CommunityStore.open(
         path: '${dir.path}/community.db', factory: databaseFactoryFfi);
@@ -166,6 +195,8 @@ void main() {
     bool staging = false,
     CampaignStatusInput? status,
     Future<void> Function()? onFixed,
+    DateTime? at,
+    Map<String, Object?>? session,
   }) =>
       sender(budget: budget, pageSize: pageSize).send(
         key: testKey(),
@@ -173,9 +204,9 @@ void main() {
         status: status ?? allowedStatus(1),
         liveAdvertisement: ad,
         isStaging: staging,
-        sessionScope: testSession(),
+        sessionScope: session ?? testSession(),
         listItems: items ?? testItems,
-        now: now,
+        now: at ?? now,
         onSnapshotFixedForTest: onFixed,
       );
 
@@ -296,8 +327,8 @@ void main() {
     expect(transport.manifestCalls, hasLength(1));
     final page0RequestId =
         transport.manifestCalls.single['request_id'] as String;
-    // 2차: 전 예산으로 이어 가기. 페이지 0은 다시 보내지 않는다.
-    final second = await runSend();
+    // 2차: next_retry 뒤에 이어 가기. 페이지 0은 다시 보내지 않는다.
+    final second = await runSend(at: now.add(const Duration(minutes: 16)));
     expect(second.decision, CampaignSendDecision.sent);
     expect(second.pagesSent, 1);
     expect(second.committed, isTrue);
@@ -344,9 +375,201 @@ void main() {
     expect(first.decision, CampaignSendDecision.budgetExhausted);
     final changed = [...testItems()];
     changed.removeAt(0);
-    final second = await runSend(items: () => changed);
+    final second = await runSend(
+        items: () => changed, at: now.add(const Duration(minutes: 16)));
     expect(second.decision, CampaignSendDecision.rejected);
     expect(second.fault, startsWith('board_changed'));
     expect(transport.commitCalls, isEmpty);
+  });
+
+  test('응답 유실 뒤 재전송은 같은 canonical 요청이다 (write-ahead)', () async {
+    // 첫 페이지 전송에서 응답이 유실됐다고 가정한다.
+    var calls = 0;
+    transport.onManifest = (body) {
+      calls++;
+      if (calls == 1) {
+        throw const V3Failure('timeout', retryable: true);
+      }
+      return {
+        'protocol': 3,
+        'request_id': body['request_id'],
+        'campaign_generation': body['campaign_generation'],
+        'manifest_version': body['manifest_version'],
+        'page': body['page'],
+        'page_sha256': body['page_sha256'],
+        'stored': true,
+        'committed': false,
+      };
+    };
+    final first = await runSend();
+    expect(first.decision, CampaignSendDecision.notReady);
+    expect(first.pagesSent, 0);
+    final lostBody = transport.manifestCalls.single;
+    // 재시도: 같은 판·같은 request_id·같은 canonical 바이트를 다시 보낸다.
+    final second = await runSend();
+    expect(second.decision, CampaignSendDecision.sent);
+    final resent =
+        transport.manifestCalls.where((b) => b['page'] == 0).toList();
+    expect(resent, hasLength(2));
+    expect(resent[1]['request_id'], lostBody['request_id']);
+    expect(canonicalOf(resent[1]), canonicalOf(lostBody));
+  });
+
+  test('세션 갱신 땐 남은 요청을 새 session/request_id/sequence로 만든다',
+      () async {
+    final first = await runSend(
+        budget: const CampaignSliceBudget(
+            timeBudget: Duration(seconds: 30), maxRequests: 1));
+    expect(first.decision, CampaignSendDecision.budgetExhausted);
+    final sessionB = {...testSession(), 'session_id': 'new-session-id'};
+    final second = await runSend(
+        session: sessionB, at: now.add(const Duration(minutes: 16)));
+    expect(second.decision, CampaignSendDecision.sent);
+    final page1 = transport.manifestCalls.singleWhere((b) => b['page'] == 1);
+    // 새 세션: sequence가 1부터 다시 시작하고 request_id도 새로 발급된다.
+    expect(page1['sequence'], 1);
+    expect(page1['session_id'], 'new-session-id');
+  });
+
+  test('session binding이 snapshot과 다르면 보내지 않는다', () async {
+    final result = await runSend(
+        session: {...testSession(), 'consent_grant_id': 'other-grant'});
+    expect(result.decision, CampaignSendDecision.rejected);
+    expect(result.fault, 'session_binding_mismatch');
+    expect(transport.manifestCalls, isEmpty);
+    expect(transport.commitCalls, isEmpty);
+  });
+
+  test('status 세대가 key와 다르면 시작하지 않는다', () async {
+    final result = await runSend(
+        status: CampaignStatusInput(
+            generation: 99,
+            state: 'pending',
+            operation: 'collect',
+            uploadAllowed: 'allowed'));
+    expect(result.decision, CampaignSendDecision.notReady);
+    expect(transport.manifestCalls, isEmpty);
+  });
+
+  test('동시 실행은 lease token으로 배제한다', () async {
+    final gate = Completer<Map<String, Object?>>();
+    var calls = 0;
+    transport.onManifest = (body) {
+      calls++;
+      if (calls == 1) return gate.future;
+      return {
+        'protocol': 3,
+        'request_id': body['request_id'],
+        'campaign_generation': body['campaign_generation'],
+        'manifest_version': body['manifest_version'],
+        'page': body['page'],
+        'page_sha256': body['page_sha256'],
+        'stored': true,
+        'committed': false,
+      };
+    };
+    final first = sender().send(
+      key: testKey(),
+      owner: 'owner-1',
+      status: allowedStatus(1),
+      liveAdvertisement: const {'ingest': {'contracts': [3]}},
+      isStaging: false,
+      sessionScope: testSession(),
+      listItems: testItems,
+      now: now,
+    );
+    while (calls == 0) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    final second = await runSend();
+    expect(second.decision, CampaignSendDecision.notReady);
+    gate.complete({
+      'protocol': 3,
+      'request_id': transport.manifestCalls.single['request_id'],
+      'campaign_generation': 1,
+      'manifest_version':
+          transport.manifestCalls.single['manifest_version'],
+      'page': 0,
+      'page_sha256': transport.manifestCalls.single['page_sha256'],
+      'stored': true,
+      'committed': false,
+    });
+    final r1 = await first;
+    expect(r1.decision, CampaignSendDecision.sent);
+  });
+
+  test('commit request_id 불일치는 거절한다', () async {
+    transport.onCommit = (body) => {
+          'protocol': 3,
+          'request_id': 'other-request-id',
+          'campaign_generation': body['campaign_generation'],
+          'manifest_version': body['manifest_version'],
+          'run_id': body['run_id'],
+        };
+    final result = await runSend();
+    expect(result.decision, CampaignSendDecision.rejected);
+    expect(result.fault, 'commit_request_mismatch');
+  });
+
+  test('응답 유실 뒤 재전송은 같은 canonical 요청이다 (P2-B write-ahead)', () async {
+    // 첫 페이지 전송에서 응답이 유실됐다고 가정한다 (서버는 받았을 수 있음).
+    var calls = 0;
+    transport.onManifest = (body) {
+      calls++;
+      if (calls == 1) {
+        throw const V3Failure('timeout', retryable: true);
+      }
+      return {
+        'protocol': 3,
+        'request_id': body['request_id'],
+        'campaign_generation': body['campaign_generation'],
+        'manifest_version': body['manifest_version'],
+        'page': body['page'],
+        'page_sha256': body['page_sha256'],
+        'stored': true,
+        'committed': false,
+      };
+    };
+    final first = await runSend();
+    expect(first.decision, CampaignSendDecision.notReady);
+    expect(first.pagesSent, 0);
+    final lostBody = transport.manifestCalls.single;
+    // 재시도: 같은 판·같은 request_id·같은 canonical 바이트를 다시 보낸다.
+    final second = await runSend();
+    expect(second.decision, CampaignSendDecision.sent);
+    final resent =
+        transport.manifestCalls.where((b) => b['page'] == 0).toList();
+    expect(resent, hasLength(2));
+    expect(resent[1]['request_id'], lostBody['request_id']);
+    expect(canonicalOf(resent[1]), canonicalOf(lostBody));
+  });
+
+  test('세션 갱신 땐 남은 요청을 새 session/request_id/sequence로 만든다', () async {
+    final first = await runSend(
+        budget: const CampaignSliceBudget(
+            timeBudget: Duration(seconds: 30), maxRequests: 1));
+    expect(first.decision, CampaignSendDecision.budgetExhausted);
+    final sessionB = {...testSession(), 'session_id': 'new-session-id'};
+    final second = await runSend(
+        session: sessionB, at: now.add(const Duration(minutes: 16)));
+    expect(second.decision, CampaignSendDecision.sent);
+    final page1 = transport.manifestCalls.singleWhere((b) => b['page'] == 1);
+    expect(page1['session_id'], 'new-session-id');
+    expect(page1['sequence'], 1);
+    expect(page1['request_id'],
+        isNot(transport.manifestCalls.singleWhere((b) => b['page'] == 0)['request_id']));
+  });
+
+  test('commit ACK 뒤 같은 send를 다시 호출해도 재전송하지 않는다', () async {
+    final first = await runSend();
+    expect(first.decision, CampaignSendDecision.sent);
+    final manifestCount = transport.manifestCalls.length;
+    final commitCount = transport.commitCalls.length;
+    expect(commitCount, 1);
+    final second = await runSend();
+    expect(second.decision, CampaignSendDecision.sent);
+    expect(second.committed, isTrue);
+    expect(transport.manifestCalls, hasLength(manifestCount));
+    expect(transport.commitCalls, hasLength(commitCount));
   });
 }

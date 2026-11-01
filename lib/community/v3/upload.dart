@@ -75,6 +75,11 @@ class V3Upload {
     required String trigger,
     required String datasetKey,
     Map<String, Object?>? binding,
+    // M1c: campaign 실행은 같은 lane에서 purpose=campaign + generation +
+    // manifest_version을 싣는다. 일반 업로드는 기본값 그대로다.
+    String purpose = 'upload',
+    Object? campaignGeneration,
+    String? manifestVersion,
   }) async {
     try {
       return await _run(
@@ -83,6 +88,9 @@ class V3Upload {
         trigger: trigger,
         datasetKey: datasetKey,
         binding: binding,
+        purpose: purpose,
+        campaignGeneration: campaignGeneration,
+        manifestVersion: manifestVersion,
       );
     } on V3Failure catch (error) {
       if (error.retryable && error.code != 'cooldown') {
@@ -100,6 +108,9 @@ class V3Upload {
     required String trigger,
     required String datasetKey,
     Map<String, Object?>? binding,
+    String purpose = 'upload',
+    Object? campaignGeneration,
+    String? manifestVersion,
   }) async {
     await fence();
     await _backfillDueKeys();
@@ -159,6 +170,9 @@ class V3Upload {
               runId: run,
               version: version,
               trigger: trigger,
+              purpose: purpose,
+              campaignGeneration: campaignGeneration,
+              manifestVersion: manifestVersion,
             );
             final signed = await signV3Batch(body, sign);
             body = signed.body;

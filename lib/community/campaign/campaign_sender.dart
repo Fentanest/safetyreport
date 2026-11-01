@@ -1,45 +1,93 @@
-// Campaign 전송 (M1c): manifest 고정·서명·재전송 + commit.
+// Campaign 전송 (M1c): manifest 고정·서명·재전송 + campaign ingest envelope.
 //
 // coordinator(스케줄)와 v3 runtime·HTTP를 잇는 전송기. reconcile·certificate
 // 판정(M1d)과 challenge 결합(M1e)은 하지 않고, 그 경계에서 멈춘다.
 //
+// 공유·분리 결정 (P2-A):
+// - upload session·native sequence allocator는 normal lane과 공유한다.
+//   campaign envelope도 같은 `prepareV3UploadSession` 세션과 세션 해시 키의
+//   native 단조 sequence를 쓴다. 세션이 같으면 순서가 엇갈리지 않는다.
+// - lease는 분리한다. sender는 실행별 token으로 CampaignStore run lease만
+//   잡고, 일반 uploader의 `upload` lease는 건드리지 않는다.
+// - v3 client state(SqlV3State)는 공유한다. run_identity 행은 generation별
+//   key로 분리돼 있고, batch/ack head는 content-derived event_id라서
+//   겹치지 않는다. envelope 재전송 멱등은 일반 lane과 같은 ACK 행을 쓴다.
+//
 // 전송 순서:
-// 1. 시작 gate: 서버 권한·상태 훅(`evaluateCampaignStatus` == allowed) +
-//    서버 광고에 campaign 계약(3)이 있을 때만. `[2]`/advertise_v3=false·
-//    미활성 scope·형식 오류 광고에서는 시작하지 않는다 (staging은 D24로 통과).
-// 2. run_id는 W4 adapter(`W4CampaignRunIdAdapter.resolveSnapshot`)에서만
-//    받는다. ID와 그 ID를 확정한 snapshot을 함께 보존한다.
-// 3. 목록판 고정: 버전·항목 수·페이지 수·전체 digest, source key ASCII 정렬
-//    (`buildCampaignManifest`). 재시작해도 같은 판을 쓴다.
-// 4. 페이지·commit 서명 후 전송. 같은 판의 재전송은 같은 request_id로
-//    멱등하게 보낸다 (checkpoint에 보관).
-// 5. 매 전송 직전 고정 snapshot을 재대조한다. snapshot 핀 뒤 live가 바뀌면
-//    (회전·grant/epoch 교체) 보내지 않고 중단한다. String run ID만 받아 새
-//    live scope를 기대값으로 재구성하지 않는다.
+// 1. 시작 gate: 서버 권한·상태 훅(`evaluateCampaignStatus` == allowed,
+//    key 세대에 결합) + 서버 광고에 campaign 계약(3) 포함(공통 형식 검증).
+//    `[2]`/null/오형식·미활성·불허는 시작하지 않는다 (staging D24 통과).
+// 2. run_id는 W4 adapter(`resolveSnapshot`)에서만 받는다. ID·snapshot·
+//    최초 owner/login epoch·검증된 session binding을 함께 보존한다.
+// 3. 목록판 고정 + write-ahead 확정: 버전·수·digest, key ASCII 정렬.
+//    버전·페이지별 request_id·sequence·서명 대상 canonical payload를
+//    ACK 전에 durable checkpoint에 먼저 쓴다.
+// 4. campaign ingest envelope 전송 (V3Upload, 같은 lane).
+// 5. 페이지·commit 서명·전송. 매 전송(서명 await 뒤 HTTP 직전 포함) 직전
+//    고정 snapshot·epoch·binding·lease·run state를 재대조한다.
+//    고정 뒤 바뀐 scope에서는 보내지 않고, 새 live를 기대값으로
+//    재구성하지 않는다.
 // 6. 예산(시간·요청)을 넘기면 checkpoint + next_retry 뒤 중단하고,
-//    재시작하면 다음 페이지부터 이어 간다.
-// 7. 완료 판정·certificate 검증은 M1d가 맡는다. 여기서 complete로 종결하지
-//    않는다.
+//    재시작하면 다음 페이지부터 이어 간다. 세션 갱신 땐 남은 요청을
+//    새 session/request_id/sequence로 만든다.
+// 7. 완료 판정·certificate 검증은 M1d가 맡는다. 여기서 complete 종결은 안 한다.
 library;
 
 import 'dart:convert';
+import 'dart:typed_data';
 
-import '../community_store.dart' show newUuidV4;
-import '../v3/run_identity.dart' show UploadRunSnapshot;
+import 'package:community_attestation/community_attestation.dart'
+    show AndroidAttestationProvider;
+import 'package:http/http.dart' as http;
+import 'package:sqflite/sqflite.dart' show DatabaseFactory;
+
+import '../../services/community_auth_config.dart';
+import '../../services/community_auth_service.dart';
+import '../attestation/session_contract.dart' show IssuedUploadSession;
+import '../community_store.dart' show CommunityStore, newUuidV4;
+import '../v3/canonical.dart';
+import '../v3/capability.dart' show requireV3Capability;
+import '../v3/client.dart' show V3Api, V3Failure, V3Http;
+import '../v3/persistence.dart' show SqlV3State, v3StateScope;
+import '../v3/run_identity.dart'
+    show UploadRunSnapshot, scopeSnapshotMatchesLive;
+import '../v3/upload.dart' show V3Upload;
+import '../v3/wire.dart' show v3Hash;
 import 'campaign_codec.dart';
-import 'campaign_coordinator.dart' show CampaignSliceBudget, CampaignStatusInput, CampaignCoordinator;
+import 'campaign_raw_inputs.dart';
+import 'campaign_coordinator.dart'
+    show
+        CampaignSliceBudget,
+        CampaignStatusInput,
+        CampaignCoordinator;
 import 'campaign_run_adapter.dart';
 import 'campaign_store.dart';
 import 'manifest.dart';
 import 'run_key.dart';
 
-/// Campaign HTTP 전송기 (mock 가능). 서명 전 본문을 받는다.
+/// Campaign HTTP 전송기. 서명 전 본문을 받는다.
 abstract class CampaignTransport {
   /// `POST /campaign/manifest` — manifest-ack 모양을 돌려준다.
   Future<Map<String, Object?>> postManifestPage(Map<String, Object?> body);
 
   /// `POST /campaign/manifest/commit` — reconcile 모양을 돌려준다 (M1d 해석).
   Future<Map<String, Object?>> postCommit(Map<String, Object?> body);
+}
+
+/// 실제 V3 HTTP 전송기 (P2-A): route·JWT·timeout·응답 검증은 [V3Api]가 맡는다.
+class V3HttpCampaignTransport implements CampaignTransport {
+  V3HttpCampaignTransport(this.api);
+
+  final V3Api api;
+
+  @override
+  Future<Map<String, Object?>> postManifestPage(
+          Map<String, Object?> body) =>
+      api.post('community-ingest-v3/campaign/manifest', body);
+
+  @override
+  Future<Map<String, Object?>> postCommit(Map<String, Object?> body) =>
+      api.post('community-ingest-v3/campaign/manifest/commit', body);
 }
 
 enum CampaignSendDecision {
@@ -86,16 +134,27 @@ const _sessionKeys = [
   'writer_epoch',
 ];
 
+/// Campaign ingest envelope 배치 전송 1회분.
+/// V3 lane(V3Upload)과 같은 공유 session·sequence·state를 쓴다.
+typedef CampaignEnvelopeSender = Future<Map<String, int>> Function({
+  required List<Map<String, Object?>> inputs,
+  required CampaignManifestFix fix,
+  required UploadRunSnapshot snapshot,
+  required Future<bool> Function() current,
+});
+
 class CampaignSender {
   CampaignSender({
     required this.store,
     required this.resolver,
     required this.transport,
     required this.sign,
+    required this.envelopeSender,
     this.budget = const CampaignSliceBudget(),
     this.pageSize = 100,
-    this.leaseDuration = const Duration(minutes: 5),
+    this.leaseDuration = const Duration(minutes: 2),
     this.retryDelay = const Duration(minutes: 15),
+    this.sessionOwner,
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now;
 
@@ -103,15 +162,25 @@ class CampaignSender {
   final W4CampaignRunIdAdapter resolver;
   final CampaignTransport transport;
 
-  /// Device-key 서명: canonical signing bytes -> raw 서명 바이트.
+  /// Device-key 서명: signing bytes -> 서명 바이트.
   final Future<List<int>> Function(List<int>) sign;
+
+  /// campaign ingest envelope 전송 (같은 lane 공유 session·sequence).
+  /// 제품 배선은 V3 lane 콜백을 넘긴다.
+  final CampaignEnvelopeSender envelopeSender;
   final CampaignSliceBudget budget;
   final int pageSize;
   final Duration leaseDuration;
   final Duration retryDelay;
+
+  /// 현재 세션 owner 조회. null이면 auth 서비스에서 읽는다.
+  /// 시험에서는 가짜를 주입한다.
+  final Future<String?> Function()? sessionOwner;
   final DateTime Function() _clock;
 
-  /// 한 번의 전송 실행. `listItems`는 이번 실행의 목록판 원천이다.
+  /// 한 번의 전송 실행. [leaseToken]은 coordinator가 claim한 실행 token을
+  /// 넘길 때 쓰고, 비우면 sender가 실행별로 발급한다. [sessionLoginEpoch]는
+  /// 고정 시점의 로그인 세대를 제공하고, 비우면 auth 서비스에서 읽는다.
   ///
   /// [onSnapshotFixedForTest]는 snapshot 고정 직후·첫 전송 전에 호출된다.
   /// 시험에서 live 회전·grant 교체를 끼워 넣어 결합 fence를 검증한다.
@@ -124,21 +193,27 @@ class CampaignSender {
     required Map<String, Object?> sessionScope,
     required List<CampaignItem> Function() listItems,
     required DateTime now,
+    String? leaseToken,
+    Future<String?> Function()? sessionLoginEpoch,
     Future<void> Function()? onSnapshotFixedForTest,
   }) async {
-    // 1. 서버 권한·상태 훅 (M1b 판정 그대로).
-    if (CampaignCoordinator.evaluateCampaignStatus(status) != 'allowed') {
+    // 1. 서버 권한·상태 훅 (현재 key 세대에 결합) + 광고 gate (공통 형식 검증).
+    if (CampaignCoordinator.evaluateCampaignStatus(status) != 'allowed' ||
+        status.generation != key.generation) {
       return const CampaignSendResult(
           decision: CampaignSendDecision.notReady,
           pagesSent: 0,
           committed: false);
     }
-    // 2. 광고 gate: campaign 계약(3) 활성일 때만 시작한다.
-    if (!isStaging && !_advertisesCampaign(liveAdvertisement)) {
-      return const CampaignSendResult(
-          decision: CampaignSendDecision.notReady,
-          pagesSent: 0,
-          committed: false);
+    if (!isStaging) {
+      try {
+        requireV3Capability(liveAdvertisement);
+      } on V3Failure {
+        return const CampaignSendResult(
+            decision: CampaignSendDecision.notReady,
+            pagesSent: 0,
+            committed: false);
+      }
     }
     for (final k in _sessionKeys) {
       if (!sessionScope.containsKey(k)) {
@@ -149,7 +224,7 @@ class CampaignSender {
             fault: 'session_missing:$k');
       }
     }
-    // 3. ID + snapshot 고정 (W4 adapter에서만).
+    // 2. ID + snapshot 고정 (W4 adapter에서만) + 최초 epoch/binding 보존.
     final snapshot = await resolver.resolveSnapshot(key);
     if (snapshot == null) {
       return const CampaignSendResult(
@@ -157,11 +232,37 @@ class CampaignSender {
           pagesSent: 0,
           committed: false);
     }
+    final loginEpoch = await _readLoginEpoch(sessionLoginEpoch);
+    if (!_bindingMatches(sessionScope, key, snapshot)) {
+      return const CampaignSendResult(
+          decision: CampaignSendDecision.rejected,
+          pagesSent: 0,
+          committed: false,
+          fault: 'session_binding_mismatch');
+    }
+    final fixed = _FixedScope(
+      snapshot: snapshot,
+      loginEpoch: loginEpoch,
+      sessionScope: Map<String, Object?>.from(sessionScope),
+    );
     await onSnapshotFixedForTest?.call();
-    // run 행 보장 (checkpoint·lease·retry 쓰기의 대상). 멱등이다.
+    // 3. run 행 보장 + 실행별 lease token 선점 (중복 진입 배제).
     await store.observeSignal(key, now: now);
-    // 4. lease 선점 (같은 run 동시 실행 직렬화).
-    if (!await store.acquireLease(key, owner, leaseDuration, now: now)) {
+    final record = await store.loadRun(key);
+    if (record == null || record.state != 'scheduled' && record.state != 'active') {
+      return const CampaignSendResult(
+          decision: CampaignSendDecision.notReady,
+          pagesSent: 0,
+          committed: false);
+    }
+    if (record.nextRetryAt != null && record.nextRetryAt!.isAfter(now.toUtc())) {
+      return const CampaignSendResult(
+          decision: CampaignSendDecision.notReady,
+          pagesSent: 0,
+          committed: false);
+    }
+    final token = leaseToken ?? 'campaign-run:${newUuidV4()}';
+    if (!await store.acquireLease(key, token, leaseDuration, now: now)) {
       return const CampaignSendResult(
           decision: CampaignSendDecision.notReady,
           pagesSent: 0,
@@ -171,36 +272,41 @@ class CampaignSender {
       return await _sendLocked(
         key: key,
         owner: owner,
+        token: token,
         sessionScope: sessionScope,
         listItems: listItems,
         now: now,
-        snapshot: snapshot,
+        fixed: fixed,
+        sessionLoginEpoch: sessionLoginEpoch,
       );
     } finally {
-      await store.releaseLease(key, owner, now: _clock().toUtc());
+      await store.releaseLease(key, token, now: _clock().toUtc());
     }
   }
 
   Future<CampaignSendResult> _sendLocked({
     required CampaignRunKey key,
     required String owner,
+    required String token,
     required Map<String, Object?> sessionScope,
     required List<CampaignItem> Function() listItems,
     required DateTime now,
-    required UploadRunSnapshot snapshot,
+    required _FixedScope fixed,
+    required Future<String?> Function()? sessionLoginEpoch,
   }) async {
-    // 5. 목록판 고정 (버전·수·digest, key ASCII 정렬).
+    final snapshot = fixed.snapshot;
+    // 4. 목록판 고정 (버전·수·digest, key ASCII 정렬).
     final List<CampaignItem> sorted;
     try {
       sorted = sortCampaignItemsAscii(listItems());
-    } catch (e) {
-      return CampaignSendResult(
+    } catch (_) {
+      return const CampaignSendResult(
           decision: CampaignSendDecision.rejected,
           pagesSent: 0,
           committed: false,
-          fault: 'board_invalid:$e');
+          fault: 'board_invalid');
     }
-    final loaded = await _loadBoard(key, snapshot, sorted);
+    final loaded = await _loadBoard(key, snapshot, sorted, sessionScope);
     if (loaded == null) {
       return const CampaignSendResult(
           decision: CampaignSendDecision.rejected,
@@ -208,15 +314,13 @@ class CampaignSender {
           committed: false,
           fault: 'checkpoint_unreadable');
     }
-    if (loaded.boardChanged) {
-      final reason = loaded.boardChangedReason ?? 'board_changed';
-      final fault =
-          reason == 'board_invalid' ? 'board_invalid' : 'board_changed:$reason';
+    if (loaded.boardChangedReason != null) {
+      final reason = loaded.boardChangedReason!;
       return CampaignSendResult(
           decision: CampaignSendDecision.rejected,
           pagesSent: 0,
           committed: false,
-          fault: fault);
+          fault: reason == 'board_invalid' ? 'board_invalid' : 'board_changed:$reason');
     }
     if (loaded.runChanged) {
       return const CampaignSendResult(
@@ -224,13 +328,36 @@ class CampaignSender {
           pagesSent: 0,
           committed: false);
     }
+    if (loaded.commitAcked) {
+      // commit ACK까지 확인된 실행: 재전송하지 않는다 (P2-B).
+      return const CampaignSendResult(
+          decision: CampaignSendDecision.sent,
+          pagesSent: 0,
+          committed: true);
+    }
     final fix = loaded.fix;
     final pages = loaded.pages;
+    // write-ahead 확정: 버전·request_id·sequence·canonical payload를
+    // 첫 전송 전에 durable checkpoint에 먼저 쓴다.
     var nextPage = loaded.nextPage;
     var sequence = loaded.nextSequence;
     final pageRequestIds = Map<int, String>.from(loaded.pageRequestIds);
     var commitRequestId = loaded.commitRequestId;
-
+    var pendingKind = loaded.pendingKind;
+    var pendingPage = loaded.pendingPage;
+    String? pendingBody = loaded.pendingBody;
+    for (var i = nextPage; i < fix.totalPages; i++) {
+      pageRequestIds.putIfAbsent(i, () => newUuidV4());
+    }
+    commitRequestId ??= newUuidV4();
+    if (!await _saveFenced(key, owner, token, snapshot, fix, nextPage,
+        sequence, pageRequestIds, commitRequestId, pendingKind, pendingPage,
+        pendingBody, sessionScope['session_id'])) {
+      return const CampaignSendResult(
+          decision: CampaignSendDecision.stoppedStaleScope,
+          pagesSent: 0,
+          committed: false);
+    }
     var sent = 0;
     var requests = 0;
     final startedAt = _clock();
@@ -238,42 +365,134 @@ class CampaignSender {
         _clock().difference(startedAt) > budget.timeBudget ||
         requests >= budget.maxRequests;
 
-    // 6. 페이지 전송 (매 전송 직전 snapshot 재대조).
-    while (nextPage < fix.totalPages) {
+    // 5. campaign ingest envelope 전송 (같은 lane 공유 session·sequence).
+    {
       if (await overBudget()) {
-        await _saveCheckpoint(
-            key, owner, snapshot, fix, pages, nextPage, sequence,
-            pageRequestIds, commitRequestId);
-        await store.setNextRetry(key,
-            now.toUtc().add(retryDelay), owner: owner, now: now);
+        await _saveCheckpoint(key, owner, token, snapshot, fix, nextPage,
+            sequence, pageRequestIds, commitRequestId, pendingKind,
+            pendingPage, pendingBody, sessionScope['session_id']);
+        if (!await store.setNextRetry(key,
+            now.toUtc().add(retryDelay), owner: token, now: now)) {
+          return const CampaignSendResult(
+              decision: CampaignSendDecision.stoppedStaleScope,
+              pagesSent: 0,
+              committed: false);
+        }
         return CampaignSendResult(
             decision: CampaignSendDecision.budgetExhausted,
             pagesSent: sent,
             committed: false);
       }
-      if (!await _stillCurrent(key, snapshot)) {
+      if (!await _stillCurrent(key, fixed, sessionLoginEpoch)) {
+        return CampaignSendResult(
+            decision: CampaignSendDecision.stoppedStaleScope,
+            pagesSent: sent,
+            committed: false);
+      }
+      try {
+        final inputs = campaignRawInputs(sorted);
+        for (var i = 0; i < inputs.length; i += 20) {
+          await envelopeSender(
+            inputs: inputs.sublist(i, (i + 20).clamp(0, inputs.length)),
+            fix: fix,
+            snapshot: snapshot,
+            current: () => _stillCurrent(key, fixed, sessionLoginEpoch),
+          );
+        }
+      } on V3Failure catch (e) {
+        return CampaignSendResult(
+            decision: e.retryable
+                ? CampaignSendDecision.notReady
+                : CampaignSendDecision.rejected,
+            pagesSent: sent,
+            committed: false,
+            fault: 'envelope:${e.code}');
+      } catch (e) {
+        return CampaignSendResult(
+            decision: CampaignSendDecision.rejected,
+            pagesSent: sent,
+            committed: false,
+            fault: 'envelope:$e');
+      }
+    }
+    // 6. 페이지 전송 (매 전송·ACK checkpoint 직전 재대조).
+    while (nextPage < fix.totalPages) {
+      if (await overBudget()) {
+        await _saveCheckpoint(key, owner, token, snapshot, fix, nextPage,
+            sequence, pageRequestIds, commitRequestId, pendingKind,
+            pendingPage, pendingBody, sessionScope['session_id']);
+        if (!await store.setNextRetry(key,
+            now.toUtc().add(retryDelay), owner: token, now: now)) {
+          return CampaignSendResult(
+              decision: CampaignSendDecision.stoppedStaleScope,
+              pagesSent: sent,
+              committed: false);
+        }
+        return CampaignSendResult(
+            decision: CampaignSendDecision.budgetExhausted,
+            pagesSent: sent,
+            committed: false);
+      }
+      if (!await _stillCurrent(key, fixed, sessionLoginEpoch)) {
         return CampaignSendResult(
             decision: CampaignSendDecision.stoppedStaleScope,
             pagesSent: sent,
             committed: false);
       }
       final page = pages[nextPage];
-      final requestId =
-          pageRequestIds[nextPage] ??= newUuidV4();
-      final body = _manifestPageBody(
-        sessionScope: sessionScope,
-        key: key,
-        snapshot: snapshot,
-        fix: fix,
-        page: page,
-        sequence: sequence,
-        requestId: requestId,
-      );
-      final ack = await transport.postManifestPage(
-          await _signBody(campaignManifestRoute, body));
+      final requestId = pageRequestIds[nextPage]!;
+      // 미확인 pending payload가 있으면 같은 canonical 요청으로 재전송한다.
+      final Map<String, Object?> body;
+      if (pendingKind == 'manifest' &&
+          pendingPage == nextPage &&
+          pendingBody != null &&
+          _pendingRequestId(pendingBody) == requestId) {
+        body = (jsonDecode(pendingBody) as Map).cast<String, Object?>();
+      } else {
+        body = _manifestPageBody(
+          sessionScope: sessionScope,
+          key: key,
+          snapshot: snapshot,
+          fix: fix,
+          page: page,
+          sequence: sequence,
+          requestId: requestId,
+        );
+      }
+      pendingKind = 'manifest';
+      pendingPage = nextPage;
+      pendingBody = canonicalV3(body);
+      if (!await _saveFenced(key, owner, token, snapshot, fix, nextPage,
+          sequence, pageRequestIds, commitRequestId, pendingKind, pendingPage,
+          pendingBody, sessionScope['session_id'])) {
+        return CampaignSendResult(
+            decision: CampaignSendDecision.stoppedStaleScope,
+            pagesSent: sent,
+            committed: false);
+      }
+      final Map<String, Object?> ack;
+      try {
+        ack = await transport.postManifestPage(
+            await _signBody(campaignManifestRoute, body));
+      } on V3Failure catch (e) {
+        return CampaignSendResult(
+            decision: e.retryable
+                ? CampaignSendDecision.notReady
+                : CampaignSendDecision.rejected,
+            pagesSent: sent,
+            committed: false,
+            fault: 'transport:${e.code}');
+      } catch (e) {
+        return CampaignSendResult(
+            decision: CampaignSendDecision.rejected,
+            pagesSent: sent,
+            committed: false,
+            fault: 'transport:$e');
+      }
       requests++;
       sequence++;
-      final fault = _checkPageAck(ack, fix, page);
+      final fault = _checkPageAck(fix, page, ack,
+          requestId: requestId, generation: key.generation);
       if (fault != null) {
         return CampaignSendResult(
             decision: CampaignSendDecision.rejected,
@@ -283,39 +502,89 @@ class CampaignSender {
       }
       sent++;
       nextPage++;
-      await _saveCheckpoint(key, owner, snapshot, fix, pages, nextPage,
-          sequence, pageRequestIds, commitRequestId);
+      pendingKind = null;
+      pendingPage = -1;
+      pendingBody = null;
+      if (!await _saveFenced(key, owner, token, snapshot, fix, nextPage,
+          sequence, pageRequestIds, commitRequestId, pendingKind, pendingPage,
+          pendingBody, sessionScope['session_id'])) {
+        return CampaignSendResult(
+            decision: CampaignSendDecision.stoppedStaleScope,
+            pagesSent: sent,
+            committed: false);
+      }
     }
-    // 7. commit (매 전송 직전 재대조).
+    // 7. commit (매 전송·ACK checkpoint 직전 재대조).
     if (await overBudget()) {
-      await _saveCheckpoint(key, owner, snapshot, fix, pages, nextPage,
-          sequence, pageRequestIds, commitRequestId);
-      await store.setNextRetry(key,
-          now.toUtc().add(retryDelay), owner: owner, now: now);
+      await _saveCheckpoint(key, owner, token, snapshot, fix, nextPage,
+          sequence, pageRequestIds, commitRequestId, pendingKind, pendingPage,
+          pendingBody, sessionScope['session_id']);
+      if (!await store.setNextRetry(key,
+          now.toUtc().add(retryDelay), owner: token, now: now)) {
+        return CampaignSendResult(
+            decision: CampaignSendDecision.stoppedStaleScope,
+            pagesSent: sent,
+            committed: false);
+      }
       return CampaignSendResult(
           decision: CampaignSendDecision.budgetExhausted,
           pagesSent: sent,
           committed: false);
     }
-    if (!await _stillCurrent(key, snapshot)) {
+    if (!await _stillCurrent(key, fixed, sessionLoginEpoch)) {
       return CampaignSendResult(
           decision: CampaignSendDecision.stoppedStaleScope,
           pagesSent: sent,
           committed: false);
     }
-    commitRequestId ??= newUuidV4();
-    final commitBody = _commitBody(
-      sessionScope: sessionScope,
-      key: key,
-      snapshot: snapshot,
-      fix: fix,
-      sequence: sequence,
-      requestId: commitRequestId,
-    );
-    final commitAck = await transport.postCommit(
-        await _signBody(campaignCommitRoute, commitBody));
+    Map<String, Object?> commitBody;
+    if (pendingKind == 'commit' &&
+        pendingBody != null &&
+        _pendingRequestId(pendingBody) == commitRequestId) {
+      commitBody = (jsonDecode(pendingBody) as Map).cast<String, Object?>();
+    } else {
+      commitBody = _commitBody(
+        sessionScope: sessionScope,
+        key: key,
+        snapshot: snapshot,
+        fix: fix,
+        sequence: sequence,
+        requestId: commitRequestId,
+      );
+    }
+    pendingKind = 'commit';
+    pendingPage = nextPage;
+    pendingBody = canonicalV3(commitBody);
+    if (!await _saveFenced(key, owner, token, snapshot, fix, nextPage,
+        sequence, pageRequestIds, commitRequestId, pendingKind, pendingPage,
+        pendingBody, sessionScope['session_id'])) {
+      return CampaignSendResult(
+          decision: CampaignSendDecision.stoppedStaleScope,
+          pagesSent: sent,
+          committed: false);
+    }
+    Map<String, Object?> commitAck;
+    try {
+      commitAck = await transport.postCommit(
+          await _signBody(campaignCommitRoute, commitBody));
+    } on V3Failure catch (e) {
+      return CampaignSendResult(
+          decision: e.retryable
+              ? CampaignSendDecision.notReady
+              : CampaignSendDecision.rejected,
+          pagesSent: sent,
+          committed: false,
+          fault: 'transport:${e.code}');
+    } catch (e) {
+      return CampaignSendResult(
+          decision: CampaignSendDecision.rejected,
+          pagesSent: sent,
+          committed: false,
+          fault: 'transport:$e');
+    }
     requests++;
-    final commitFault = _checkCommitAck(commitAck, key, snapshot, fix);
+    final commitFault = _checkCommitAck(commitAck, key, snapshot, fix,
+        requestId: commitRequestId);
     if (commitFault != null) {
       return CampaignSendResult(
           decision: CampaignSendDecision.rejected,
@@ -323,28 +592,113 @@ class CampaignSender {
           committed: false,
           fault: commitFault);
     }
-    await _saveCheckpoint(key, owner, snapshot, fix, pages, nextPage,
-        sequence + 1, pageRequestIds, commitRequestId);
-    await store.setNextRetry(key, null, owner: owner, now: now);
+    pendingKind = null;
+    pendingPage = -1;
+    pendingBody = null;
+    // commit ACK를 받은 뒤이므로 최종 저장은 best-effort다. 실패해도 서버는
+    // 같은 request_id 재전송을 멱등 처리한다.
+    await _saveCheckpoint(key, owner, token, snapshot, fix, nextPage,
+        sequence + 1, pageRequestIds, commitRequestId, pendingKind,
+        pendingPage, pendingBody, sessionScope['session_id'],
+        commitAcked: true);
+    await store.setNextRetry(key, null, owner: token, now: now);
     return CampaignSendResult(
         decision: CampaignSendDecision.sent, pagesSent: sent, committed: true);
   }
 
-  /// 전송 직전 재대조: 고정 snapshot과 현재 live가 같은 scope인지.
-  /// 고정 뒤 바뀐 scope에서는 보내지 않는다 (새 live를 기대값으로
-  /// 재구성하지 않는다).
-  Future<bool> _stillCurrent(
-      CampaignRunKey key, UploadRunSnapshot fixed) async {
+  /// 전송 직전 재대조: 고정 snapshot·epoch·binding과 현재 live가 같은지.
+  /// 고정 뒤 바뀐 scope에서는 보내지 않고, 새 live를 기대값으로
+  /// 재구성하지 않는다.
+  Future<bool> _stillCurrent(CampaignRunKey key, _FixedScope fixed,
+      Future<String?> Function()? sessionLoginEpoch) async {
+    final loginEpoch = await _readLoginEpoch(sessionLoginEpoch);
+    if (loginEpoch != fixed.loginEpoch) return false;
     final fresh = await resolver.resolveSnapshot(key);
-    if (fresh == null || fresh.runId != fixed.runId) return false;
-    return fresh.owner == fixed.owner &&
-        fresh.datasetKey == fixed.datasetKey &&
-        fresh.localDatasetId == fixed.localDatasetId &&
-        fresh.campaignGeneration == fixed.campaignGeneration &&
-        fresh.connectionId == fixed.connectionId &&
-        fresh.consentGrantId == fixed.consentGrantId &&
-        fresh.writerEpoch == fixed.writerEpoch &&
-        fresh.contributorFingerprint == fixed.contributorFingerprint;
+    if (fresh == null || fresh.runId != fixed.snapshot.runId) return false;
+    final s = fixed.snapshot;
+    return fresh.owner == s.owner &&
+        fresh.datasetKey == s.datasetKey &&
+        fresh.localDatasetId == s.localDatasetId &&
+        fresh.campaignGeneration == s.campaignGeneration &&
+        fresh.connectionId == s.connectionId &&
+        fresh.consentGrantId == s.consentGrantId &&
+        fresh.writerEpoch == s.writerEpoch &&
+        fresh.contributorFingerprint == s.contributorFingerprint;
+  }
+
+  /// 전송·ACK checkpoint fence: lease 소유·만료 + run 비종결·세대 일치 +
+  /// 고정 snapshot live 동등. 0-row 쓰기는 즉시 중단 신호(false)다.
+  /// 서명·HTTP 대기 뒤 호출한다.
+  Future<bool> _checkpointFenced(CampaignRunKey key, String token,
+      UploadRunSnapshot snapshot) async {
+    CampaignRunRecord record;
+    try {
+      final loaded = await store.loadRun(key);
+      if (loaded == null) return false;
+      record = loaded;
+    } catch (_) {
+      return false;
+    }
+    if (record.state != CampaignStates.scheduled &&
+        record.state != CampaignStates.active) {
+      return false;
+    }
+    if (record.key.generation != key.generation) return false;
+    if (record.leaseOwner != token) return false;
+    if (record.leaseUntil == null ||
+        !record.leaseUntil!.isAfter(_clock().toUtc())) {
+      return false;
+    }
+    final liveOwner = await _readSessionOwner();
+    Map<String, Object?>? live;
+    String local;
+    try {
+      live = await resolver.store.activeContext();
+      local = await resolver.store.localDatasetId();
+    } catch (_) {
+      return false;
+    }
+    // live 컨텍스트에는 campaign_generation이 없으므로 key 세대로 보정한다.
+    final liveScope = {...?live, 'campaign_generation': key.generation};
+    return scopeSnapshotMatchesLive(
+      expected: snapshot,
+      liveOwner: liveOwner,
+      liveContext: liveScope,
+      liveLocal: local,
+    );
+  }
+
+  Future<String?> _readSessionOwner() async {
+    if (sessionOwner != null) {
+      try {
+        return await sessionOwner!();
+      } catch (_) {
+        return null;
+      }
+    }
+    try {
+      return await CommunityAuthService.instance.sessionUserId();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<String?> _readLoginEpoch(
+      Future<String?> Function()? sessionLoginEpoch) async {
+    if (sessionLoginEpoch != null) {
+      try {
+        return await sessionLoginEpoch();
+      } catch (_) {
+        return null;
+      }
+    }
+    try {
+      final id =
+          await CommunityAuthService.instance.workLogIdentity();
+      return id?.loginEpoch;
+    } catch (_) {
+      return null;
+    }
   }
 
   // -- 보드 고정 · checkpoint ------------------------------------------
@@ -352,13 +706,13 @@ class CampaignSender {
   /// 저장된 checkpoint와 이번 판을 합쳐 전송 기준을 고정한다.
   /// 첫 실행은 새 manifest_version을 발급하고, 재시작은 저장값을 재사용한다.
   /// 저장 판과 이번 판의 digest가 다르면 boardChanged, 저장 run_id와 이번
-  /// snapshot run_id가 다르면 runChanged다.
-  /// TODO(M1d): reconcile이 내려준 board와 합칠 때 여기서 merge한다.
-  /// 지금은 listItems()가 곧 board다.
+  /// snapshot run_id가 다르면 runChanged다. 세션이 바뀌면 남은 요청의
+  /// request_id·sequence를 새로 만든다 (README: 새 session/request/sequence).
   Future<_LoadedBoard?> _loadBoard(
       CampaignRunKey key,
       UploadRunSnapshot snapshot,
-      List<CampaignItem> sorted) async {
+      List<CampaignItem> sorted,
+      Map<String, Object?> sessionScope) async {
     CampaignRunRecord? record;
     try {
       record = await store.loadRun(key);
@@ -387,7 +741,6 @@ class CampaignSender {
     if (record == null) {
       return _LoadedBoard.fresh(fix: fix, pages: pages);
     }
-    // 저장 판과 이번 판 대조 (서로 다른 판 혼용 금지).
     final storedSha = cp['manifest_sha256'];
     if (storedSha is String) {
       if (storedSha != fix.manifestSha256) {
@@ -402,11 +755,15 @@ class CampaignSender {
         return _LoadedBoard.runChanged();
       }
     }
+    // 세션 갱신: 남은 요청을 새 session/request_id/sequence로 만든다.
+    final sessionChanged = cp['session_id'] is String &&
+        sessionScope['session_id'] is String &&
+        cp['session_id'] != sessionScope['session_id'];
     int asInt(Object? v, int fallback) =>
         v is num ? v.toInt() : fallback;
     final rawIds = cp['page_request_ids'];
     final pageRequestIds = <int, String>{
-      if (rawIds is Map)
+      if (rawIds is Map && !sessionChanged)
         for (final e in rawIds.entries)
           asInt(int.tryParse('${e.key}'), -1): '${e.value}',
     }..remove(-1);
@@ -414,41 +771,101 @@ class CampaignSender {
       fix: fix,
       pages: pages,
       nextPage: asInt(cp['next_page'], 0),
-      nextSequence: asInt(cp['next_sequence'], 1),
+      nextSequence: sessionChanged ? 1 : asInt(cp['next_sequence'], 1),
       pageRequestIds: pageRequestIds,
-      commitRequestId: cp['commit_request_id'] as String?,
+      commitRequestId:
+          sessionChanged ? null : cp['commit_request_id'] as String?,
+      pendingKind: sessionChanged ? null : cp['pending_kind'] as String?,
+      pendingPage: asInt(cp['pending_page'], -1),
+      pendingBody:
+          sessionChanged ? null : cp['pending_body'] as String?,
+      commitAcked: cp['commit_acked'] == true,
     );
   }
 
-  Future<void> _saveCheckpoint(
+  /// 0-row 쓰기는 false를 돌려준다 (즉시 중단 신호).
+  Future<bool> _saveCheckpoint(
     CampaignRunKey key,
     String owner,
+    String token,
     UploadRunSnapshot snapshot,
     CampaignManifestFix fix,
-    List<CampaignPage> pages,
     int nextPage,
     int nextSequence,
     Map<int, String> pageRequestIds,
     String? commitRequestId,
-  ) async {
-    await store.writeCheckpoint(
+    String? pendingKind,
+    int pendingPage,
+    String? pendingBody,
+    Object? sessionId, {
+    bool commitAcked = false,
+  }) async {
+    try {
+      return await store.writeCheckpoint(
+        key,
+        {
+          'manifest_version': fix.manifestVersion,
+          'manifest_sha256': fix.manifestSha256,
+          'total_pages': fix.totalPages,
+          'total_items': fix.totalItems,
+          'page_shas': fix.pageShas,
+          'next_page': nextPage,
+          'next_sequence': nextSequence,
+          'page_request_ids':
+              {for (final e in pageRequestIds.entries) '${e.key}': e.value},
+          'commit_request_id': ?commitRequestId,
+          'pending_kind': ?pendingKind,
+          'pending_page': pendingPage,
+          'pending_body': ?pendingBody,
+          'run_id': snapshot.runId,
+          'session_id': ?sessionId,
+          if (commitAcked) 'commit_acked': true,
+        },
+        owner: token,
+        now: _clock().toUtc(),
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// checkpoint 저장 + fence. 저장 0-row이거나 fence가 깨지면 false다.
+  /// 서명·HTTP 대기 뒤에 호출한다.
+  Future<bool> _saveFenced(
+    CampaignRunKey key,
+    String owner,
+    String token,
+    UploadRunSnapshot snapshot,
+    CampaignManifestFix fix,
+    int nextPage,
+    int nextSequence,
+    Map<int, String> pageRequestIds,
+    String? commitRequestId,
+    String? pendingKind,
+    int pendingPage,
+    String? pendingBody,
+    Object? sessionId, {
+    bool commitAcked = false,
+  }) async {
+    if (!await _saveCheckpoint(
       key,
-      {
-        'manifest_version': fix.manifestVersion,
-        'manifest_sha256': fix.manifestSha256,
-        'total_pages': fix.totalPages,
-        'total_items': fix.totalItems,
-        'page_shas': fix.pageShas,
-        'next_page': nextPage,
-        'next_sequence': nextSequence,
-        'page_request_ids':
-            {for (final e in pageRequestIds.entries) '${e.key}': e.value},
-        'commit_request_id': ?commitRequestId,
-        'run_id': snapshot.runId,
-      },
-      owner: owner,
-      now: _clock().toUtc(),
-    );
+      owner,
+      token,
+      snapshot,
+      fix,
+      nextPage,
+      nextSequence,
+      pageRequestIds,
+      commitRequestId,
+      pendingKind,
+      pendingPage,
+      pendingBody,
+      sessionId,
+      commitAcked: commitAcked,
+    )) {
+      return false;
+    }
+    return _checkpointFenced(key, token, snapshot);
   }
 
   // -- 본문 · 서명 · ACK 검증 -------------------------------------------
@@ -531,18 +948,22 @@ class CampaignSender {
   Future<Map<String, Object?>> _signBody(
       String route, Map<String, Object?> body) async {
     final sig = await sign(campaignSigningBytes(route, body));
-    final encoded =
-        base64Url.encode(sig).replaceAll('=', '');
+    final encoded = base64Url.encode(sig).replaceAll('=', '');
     return {...body, 'signature': encoded};
   }
 
-  /// manifest-ack 검증: 페이지 에코·digest·stored.
+  /// manifest-ack 검증: request·generation·version·page·digest·stored 상관.
   /// 누락·중복·다른 판·digest 불일치는 거절한다.
-  String? _checkPageAck(
-      Map<String, Object?> ack, CampaignManifestFix fix, CampaignPage page) {
+  String? _checkPageAck(CampaignManifestFix fix, CampaignPage page,
+      Map<String, Object?> ack,
+      {required String requestId,
+      required int generation}) {
     if (ack['protocol'] != 3) return 'ack_protocol';
-    if (ack['campaign_generation'] == null ||
-        ack['manifest_version'] != fix.manifestVersion) {
+    if (ack['request_id'] != requestId) return 'ack_request_mismatch';
+    if (ack['campaign_generation'] != generation) {
+      return 'ack_generation_mismatch';
+    }
+    if (ack['manifest_version'] != fix.manifestVersion) {
       return 'ack_board_mismatch';
     }
     if (ack['page'] != page.index) return 'ack_page_mismatch';
@@ -554,29 +975,49 @@ class CampaignSender {
     return null;
   }
 
-  /// commit 응답 검증 (M1d가 reconcile 내용을 해석한다).
-  /// 여기서는 echo·일치만 보고, 판정(complete 등)은 내리지 않는다.
+  /// commit 응답 검증: echo·필수 형식 상관 (certificate 판정은 M1d).
   String? _checkCommitAck(Map<String, Object?> ack, CampaignRunKey key,
-      UploadRunSnapshot snapshot, CampaignManifestFix fix) {
+      UploadRunSnapshot snapshot, CampaignManifestFix fix,
+      {required String requestId}) {
     if (ack['protocol'] != 3) return 'commit_protocol';
-    if (ack['campaign_generation'] != key.generation) {
+    if (ack['request_id'] != requestId) return 'commit_request_mismatch';
+    if (ack['campaign_generation'] is! int ||
+        ack['campaign_generation'] != key.generation) {
       return 'commit_generation_mismatch';
     }
     if (ack['manifest_version'] != fix.manifestVersion) {
       return 'commit_board_mismatch';
     }
-    if (ack['run_id'] != null && ack['run_id'] != snapshot.runId) {
+    final runId = ack['run_id'];
+    if (runId != null && runId != snapshot.runId) {
       return 'commit_run_mismatch';
     }
     return null;
   }
+}
 
-  bool _advertisesCampaign(Map<String, Object?>? live) {
-    final ingest = live?['ingest'];
-    final contracts = ingest is Map ? ingest['contracts'] : null;
-    return contracts is List &&
-        contracts.any((e) => e is int && e == 3);
-  }
+/// 고정 시점 값 묶음: ID·snapshot·로그인 epoch·검증된 session binding.
+class _FixedScope {
+  const _FixedScope({
+    required this.snapshot,
+    required this.loginEpoch,
+    required this.sessionScope,
+  });
+
+  final UploadRunSnapshot snapshot;
+  final String? loginEpoch;
+  final Map<String, Object?> sessionScope;
+}
+
+/// session binding이 snapshot과 같은 scope인지 (P2-C).
+/// body에 fixed ID와 다른 binding을 섞지 않는다.
+bool _bindingMatches(Map<String, Object?> sessionScope, CampaignRunKey key,
+    UploadRunSnapshot snapshot) {
+  return sessionScope['account_id'] == key.accountId &&
+      sessionScope['dataset_key'] == key.datasetKey &&
+      sessionScope['connection_id'] == snapshot.connectionId &&
+      sessionScope['consent_grant_id'] == snapshot.consentGrantId &&
+      sessionScope['writer_epoch'] == snapshot.writerEpoch;
 }
 
 class _LoadedBoard {
@@ -587,8 +1028,12 @@ class _LoadedBoard {
     required this.nextSequence,
     required this.pageRequestIds,
     required this.commitRequestId,
+    required this.pendingKind,
+    required this.pendingPage,
+    required this.pendingBody,
     required this.boardChangedReason,
     required this.runChanged,
+    required this.commitAcked,
   });
 
   factory _LoadedBoard.fresh({
@@ -602,8 +1047,12 @@ class _LoadedBoard {
         nextSequence: 1,
         pageRequestIds: const {},
         commitRequestId: null,
+        pendingKind: null,
+        pendingPage: -1,
+        pendingBody: null,
         boardChangedReason: null,
         runChanged: false,
+        commitAcked: false,
       );
 
   factory _LoadedBoard.resume({
@@ -613,6 +1062,10 @@ class _LoadedBoard {
     required int nextSequence,
     required Map<int, String> pageRequestIds,
     required String? commitRequestId,
+    required String? pendingKind,
+    required int pendingPage,
+    required String? pendingBody,
+    required bool commitAcked,
   }) =>
       _LoadedBoard._(
         fix: fix,
@@ -621,8 +1074,12 @@ class _LoadedBoard {
         nextSequence: nextSequence,
         pageRequestIds: pageRequestIds,
         commitRequestId: commitRequestId,
+        pendingKind: pendingKind,
+        pendingPage: pendingPage,
+        pendingBody: pendingBody,
         boardChangedReason: null,
         runChanged: false,
+        commitAcked: commitAcked,
       );
 
   factory _LoadedBoard.invalid() => _LoadedBoard._(
@@ -638,8 +1095,12 @@ class _LoadedBoard {
         nextSequence: 1,
         pageRequestIds: const {},
         commitRequestId: null,
+        pendingKind: null,
+        pendingPage: -1,
+        pendingBody: null,
         boardChangedReason: 'board_invalid',
         runChanged: false,
+        commitAcked: false,
       );
 
   factory _LoadedBoard.changed(String reason) => _LoadedBoard._(
@@ -655,8 +1116,12 @@ class _LoadedBoard {
         nextSequence: 1,
         pageRequestIds: const {},
         commitRequestId: null,
+        pendingKind: null,
+        pendingPage: -1,
+        pendingBody: null,
         boardChangedReason: reason,
         runChanged: false,
+        commitAcked: false,
       );
 
   factory _LoadedBoard.runChanged() => _LoadedBoard._(
@@ -672,8 +1137,12 @@ class _LoadedBoard {
         nextSequence: 1,
         pageRequestIds: const {},
         commitRequestId: null,
+        pendingKind: null,
+        pendingPage: -1,
+        pendingBody: null,
         boardChangedReason: null,
         runChanged: true,
+        commitAcked: false,
       );
 
   final CampaignManifestFix fix;
@@ -682,8 +1151,142 @@ class _LoadedBoard {
   final int nextSequence;
   final Map<int, String> pageRequestIds;
   final String? commitRequestId;
+  final String? pendingKind;
+  final int pendingPage;
+  final String? pendingBody;
   final String? boardChangedReason;
   final bool runChanged;
+  final bool commitAcked;
 
   bool get boardChanged => boardChangedReason != null;
+}
+
+/// 저장된 pending canonical payload의 request_id (미확인 재전송 동등 비교용).
+String? _pendingRequestId(String pendingBody) {
+  try {
+    final decoded = jsonDecode(pendingBody);
+    if (decoded is Map) {
+      final id = decoded['request_id'];
+      return id is String ? id : null;
+    }
+    return null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// 실제 app/runtime campaign 실행 진입점 (P2-A).
+///
+/// coordinator 스케줄 뒤에 실제 session·서명·HTTP를 엮어 sender를 돌린다.
+/// [sessionFactory]/[sign]은 제품 배선에서 V3 runtime 증명·기기 키를 넘기고,
+/// 시험에서는 가짜를 주입한다. [api]를 비우면 환경 설정으로 실제 [V3Http]를
+/// 만든다. reconcile·certificate(M1d)와 challenge 결합(M1e)은 하지 않는다.
+Future<CampaignSendResult> runCampaignLane({
+  required CampaignRunKey key,
+  required CampaignStatusInput status,
+  required Map<String, Object?>? liveAdvertisement,
+  required bool isStaging,
+  required List<CampaignItem> Function() listItems,
+  required DateTime now,
+  required Future<IssuedUploadSession> Function() sessionFactory,
+  required Future<Uint8List> Function(Uint8List) sign,
+  CommunityStore? store,
+  DatabaseFactory? dbFactory,
+  V3Api? api,
+  http.Client? httpClient,
+  Future<String?> Function()? sessionOwner,
+  Future<String?> Function()? sessionLoginEpoch,
+  Future<int> Function(String)? sequence,
+  String? leaseToken,
+  CampaignSliceBudget? budget,
+  int pageSize = 100,
+  String clientVersion = '2.7.0',
+}) async {
+  final owned = store ?? await CommunityStore.open(factory: dbFactory);
+  final adapter = W4CampaignRunIdAdapter(
+    store: owned,
+    owner: key.accountId,
+    sessionOwner: sessionOwner,
+    sessionLoginEpoch: sessionLoginEpoch,
+  );
+  final campaignStore = CampaignStore(owned.db);
+  await campaignStore.init();
+  final v3api = api ?? _defaultCampaignApi(httpClient);
+  final transport = V3HttpCampaignTransport(v3api);
+  final session = await sessionFactory();
+  final sessionScope = Map<String, Object?>.from(session.signingScope);
+  final sender = CampaignSender(
+    store: campaignStore,
+    resolver: adapter,
+    transport: transport,
+    sign: (bytes) async => (await sign(Uint8List.fromList(bytes))).toList(),
+    envelopeSender: ({
+      required List<Map<String, Object?>> inputs,
+      required CampaignManifestFix fix,
+      required UploadRunSnapshot snapshot,
+      required Future<bool> Function() current,
+    }) async {
+      final scope = v3StateScope(
+        owner: key.accountId,
+        dataset: key.datasetKey,
+        local: snapshot.localDatasetId,
+      );
+      final state = SqlV3State(owned.db, scope);
+      await state.initialize();
+      return V3Upload(
+        api: v3api,
+        state: state,
+        session: () async => session,
+        sequence: sequence ??
+            (id) =>
+                const AndroidAttestationProvider().nextSequence(v3Hash(id)),
+        sign: (bytes) => sign(Uint8List.fromList(bytes)),
+        current: current,
+        runId: () async => snapshot.runId,
+      ).run(
+        inputs: inputs,
+        version: clientVersion,
+        trigger: 'manual',
+        datasetKey: key.datasetKey,
+        binding: {
+          'connection_id': snapshot.connectionId,
+          'consent_grant_id': snapshot.consentGrantId,
+          'writer_epoch': snapshot.writerEpoch,
+        },
+        purpose: 'campaign',
+        campaignGeneration: key.generation,
+        manifestVersion: fix.manifestVersion,
+      );
+    },
+    sessionOwner: sessionOwner,
+    budget: budget ?? const CampaignSliceBudget(),
+    pageSize: pageSize,
+  );
+  return sender.send(
+    key: key,
+    owner: key.accountId,
+    status: status,
+    liveAdvertisement: liveAdvertisement,
+    isStaging: isStaging,
+    sessionScope: sessionScope,
+    listItems: listItems,
+    now: now,
+    leaseToken: leaseToken,
+    sessionLoginEpoch: sessionLoginEpoch,
+  );
+}
+
+/// 제품 배선용 실제 V3 HTTP 경계. JWT·30초 timeout·응답 검증은 [V3Http]가 맡고,
+/// scope 안전은 sender fence가 매 전송마다 보증한다.
+V3Api _defaultCampaignApi(http.Client? httpClient) {
+  final config = CommunityAuthConfig.fromEnvironment;
+  final auth = CommunityAuthService.instance;
+  return V3Http(
+    origin: config.supabaseUrl,
+    publicKey: config.publishableKey,
+    client: httpClient ?? http.Client(),
+    token: ({String? rejected}) async =>
+        (await auth.getAccessTokenResult(rejected: rejected)).accessToken,
+    current: () async => true,
+  );
 }
