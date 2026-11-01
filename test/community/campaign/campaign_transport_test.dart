@@ -247,6 +247,163 @@ void main() {
     );
   });
 
+  test('normal head가 있어도 campaign은 자기 head로 purpose를 지킨다 (P2-A)',
+      () async {
+    sqfliteFfiInit();
+    final requests = <http.Request>[];
+    final eventsById = <String, Map<String, Object?>>{};
+    final api = V3Http(
+      origin: 'https://x.test',
+      publicKey: 'pk-test',
+      client: mockLaneClient(requests, eventsById),
+      token: ({rejected}) async => 'tok-test',
+      current: () async => true,
+    );
+    final db = await databaseFactoryFfi.openDatabase(inMemoryDatabasePath);
+    addTearDown(db.close);
+    final state = SqlV3State(db, 'owner/dataset/local');
+    await state.initialize();
+    final session = testSession();
+    const rawBody = '{"result": {"clean": true}}';
+    final snapshot = rawSnapshot(rawBody, '2026-10-20T00:00:00Z', 'official', const {});
+
+    Future<Map<String, int>> runNormal() => V3Upload(
+          api: api,
+          state: state,
+          session: () async => session,
+          sequence: (_) async => 1,
+          sign: (_) async => fakeDer(),
+          current: () async => true,
+          runId: () async => 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+        ).run(
+          inputs: [
+            {
+              ...v3ReadyInput('r-x', snapshot, DateTime.now().toUtc()),
+            },
+          ],
+          version: '2.7.0',
+          trigger: 'manual',
+          datasetKey: 'a' * 64,
+        );
+    // 먼저 normal lane이 같은 원문을 보낸다 (head:<id> 생성).
+    final normalResult = await runNormal();
+    expect(normalResult['sent'], 1);
+    final normalHead =
+        await state.read('head:r-x');
+    expect(normalHead, isNotNull);
+
+    // campaign은 normal head를 재사용하지 않고 자기 head를 만든다.
+    final campResult = await V3Upload(
+      api: api,
+      state: state,
+      session: () async => session,
+      sequence: (_) async => 2,
+      sign: (_) async => fakeDer(),
+      current: () async => true,
+      runId: () async => 'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',
+      headNamespace: 'campaign:1:',
+    ).run(
+      inputs: [
+        {
+          ...v3ReadyInput('r-x', snapshot, DateTime.now().toUtc()),
+        },
+      ],
+      version: '2.7.0',
+      trigger: 'manual',
+      datasetKey: 'a' * 64,
+      purpose: 'campaign',
+      campaignGeneration: 1,
+      manifestVersion: 'cccccccc-cccc-4ccc-cccc-cccccccccccc',
+      revisionOverrides: const {'r-x': 1},
+    );
+    expect(campResult['sent'], 1);
+    expect(campResult['acked'], 1);
+    // normal head는 그대로, campaign head는 따로 생겼다.
+    final keptNormal = await state.read('head:r-x');
+    expect(jsonEncode(keptNormal), jsonEncode(normalHead));
+    final campHead = await state.read('head:campaign:1:r-x');
+    expect(campHead, isNotNull);
+    expect(jsonEncode(campHead!['event']),
+        isNot(jsonEncode(normalHead!['event'])));
+    // campaign envelope의 event metadata는 campaign이다.
+    final campIngest = requests
+        .where((r) => r.url.path.endsWith('community-ingest-v3'))
+        .last;
+    final sentBody = decodeBody(campIngest);
+    expect(sentBody['purpose'], 'campaign');
+    expect(
+        ((sentBody['events'] as List).single
+            as Map)['collection_purpose'],
+        isNot('stored_backfill'));
+
+    // 역방향도 분리된다: campaign 뒤 normal lane은 자기 head를 쓴다.
+    // 이미 ACK된 동일 내용은 재전송하지 않는다 (멱등).
+    final ingestCount = requests
+        .where((r) => r.url.path.endsWith('community-ingest-v3'))
+        .length;
+    final normalAgain = await runNormal();
+    expect(normalResult['sent'], 1);
+    expect(normalAgain['sent'], 0);
+    expect(
+        requests.where((r) => r.url.path.endsWith('community-ingest-v3')),
+        hasLength(ingestCount),
+        reason: '이미 ACK된 내용은 ingest를 다시 보내지 않는다');
+    final keptCampHead = await state.read('head:campaign:1:r-x');
+    expect(keptCampHead, isNotNull);
+    expect(jsonEncode(keptCampHead), jsonEncode(campHead),
+        reason: 'campaign head는 normal 재실행에 흔들리지 않는다');
+  });
+
+  test('revision 3인 manifest target은 event revision 3으로 나간다 (P2-A)',
+      () async {
+    sqfliteFfiInit();
+    final requests = <http.Request>[];
+    final eventsById = <String, Map<String, Object?>>{};
+    final api = V3Http(
+      origin: 'https://x.test',
+      publicKey: 'pk-test',
+      client: mockLaneClient(requests, eventsById),
+      token: ({rejected}) async => 'tok-test',
+      current: () async => true,
+    );
+    final db = await databaseFactoryFfi.openDatabase(inMemoryDatabasePath);
+    addTearDown(db.close);
+    final state = SqlV3State(db, 'owner/dataset/local');
+    await state.initialize();
+    final session = testSession();
+    final snap = rawSnapshot('{"result": {"clean": true}}',
+        '2026-10-20T00:00:00Z', 'official', const {});
+    final result = await V3Upload(
+      api: api,
+      state: state,
+      session: () async => session,
+      sequence: (_) async => 1,
+      sign: (_) async => fakeDer(),
+      current: () async => true,
+      runId: () async => 'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',
+      headNamespace: 'campaign:1:',
+    ).run(
+      inputs: [
+        {
+          ...v3ReadyInput('r-rev', snap, DateTime.now().toUtc()),
+        },
+      ],
+      version: '2.7.0',
+      trigger: 'manual',
+      datasetKey: 'a' * 64,
+      purpose: 'campaign',
+      campaignGeneration: 1,
+      manifestVersion: 'cccccccc-cccc-4ccc-cccc-cccccccccccc',
+      revisionOverrides: const {'r-rev': 3},
+    );
+    expect(result['sent'], 1);
+    final ingest = requests.singleWhere(
+        (r) => r.url.path.endsWith('community-ingest-v3'));
+    final sentBody = decodeBody(ingest);
+    final event = (sentBody['events'] as List).single as Map;
+    expect(event['source_revision'], 3);
+  });
+
   test('normal lane과 campaign lane은 공유 state에서 충돌하지 않는다 (P2-D)',
       () async {
     sqfliteFfiInit();

@@ -15,6 +15,8 @@ import 'package:safetyreport/community/capture/raw_capture_source.dart'
 import 'package:safetyreport/community/capture/raw_ingest.dart'
     show rawSnapshot;
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/v3/persistence.dart'
+    show v3StateScope;
 import 'package:safetyreport/community/v3/run_identity.dart'
     show UploadRunSnapshot;
 import 'package:safetyreport/community/v3/wire.dart' show v3SourceKey;
@@ -108,6 +110,7 @@ void main() {
       snapshot: testSnapshot(),
       sorted: items,
       now: DateTime.now().toUtc,
+      headNamespace: campaignHeadNamespace(1),
     );
   }
 
@@ -186,5 +189,37 @@ void main() {
     final bound = await resolve([other]);
     expect(bound.inputs, isEmpty);
     expect(bound.unresolved, hasLength(1));
+  });
+
+  test('같은 lane·세대 head가 다르면 덮지 않고 unresolved로 둔다', () async {
+    final item = itemFor('r-1', snapshot);
+    // G1 lane에 다른 revision head가 미리 있으면 G1 board는 보내지 않는다.
+    await store.db.execute(
+      'CREATE TABLE IF NOT EXISTS v3_client_state(scope TEXT NOT NULL, `key` TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(scope, `key`))',
+    );
+    await store.db.insert('v3_client_state', {
+      'scope': v3StateScope(
+          owner: 'owner-1', dataset: 'a' * 64, local: 'local-1'),
+      'key': 'head:${campaignHeadNamespace(1)}r-1',
+      'value': jsonEncode({
+        'revision': 99,
+        'content': 'other',
+        'binding': null,
+        'event': {'event_id': 'old-id'},
+      }),
+    });
+    final stale = await resolve([item]);
+    expect(stale.inputs, isEmpty);
+    expect(stale.unresolved, hasLength(1));
+  });
+
+  test('세대가 다르면 head를 공유하지 않는다 (G1/G2 격리)', () async {
+    await store.db.execute(
+      'CREATE TABLE IF NOT EXISTS v3_client_state(scope TEXT NOT NULL, `key` TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(scope, `key`))',
+    );
+    final item = itemFor('r-1', snapshot);
+    // G2 resolve는 G1 head와 무관하게 저장 원문으로 이어진다.
+    final g2 = await resolve([item]);
+    expect(g2.inputs, hasLength(1));
   });
 }

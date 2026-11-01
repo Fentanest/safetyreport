@@ -58,8 +58,8 @@ import '../v3/upload.dart' show V3Upload;
 import '../v3/upload_gate.dart' show prepareV3UploadSession;
 import '../v3/wire.dart' show p1363FromDer, v3Hash;
 import 'campaign_codec.dart';
-import 'campaign_raw_inputs.dart' show resolveCampaignRawInputs;
-import 'campaign_raw_inputs.dart';
+import 'campaign_raw_inputs.dart'
+    show campaignHeadNamespace, resolveCampaignRawInputs;
 import 'campaign_coordinator.dart'
     show
         CampaignSliceBudget,
@@ -147,6 +147,7 @@ typedef CampaignEnvelopeSender = Future<Map<String, int>> Function({
   required List<Map<String, Object?>> inputs,
   required CampaignManifestFix fix,
   required UploadRunSnapshot snapshot,
+  required Map<String, int> revisionOverrides,
   required Future<bool> Function() current,
 });
 
@@ -408,7 +409,9 @@ class CampaignSender {
     if (!await _saveFenced(
         key, owner, token, snapshot, fix, nextPage, sequences,
         pageRequestIds, commitRequestId, pendingKind, pendingPage, pendingBody,
-        sessionScope['session_id'])) {
+        sessionScope['session_id'],
+        expectedLoginEpoch: fixed.loginEpoch,
+        sessionLoginEpoch: sessionLoginEpoch)) {
       return const CampaignSendResult(
           decision: CampaignSendDecision.stoppedStaleScope,
           pagesSent: 0,
@@ -419,13 +422,15 @@ class CampaignSender {
     var requests = 0;
     final startedAt = _clock();
     Future<bool> overBudget() async =>
-        _clock().difference(startedAt) > budget.timeBudget ||
+        _clock().difference(startedAt) >= budget.timeBudget ||
         requests >= budget.maxRequests;
     Future<CampaignSendResult?> stopOnBudget() async {
       if (!await _saveFenced(
           key, owner, token, snapshot, fix, nextPage, sequences,
           pageRequestIds, commitRequestId, pendingKind, pendingPage,
-          pendingBody, sessionScope['session_id'])) {
+          pendingBody, sessionScope['session_id'],
+        expectedLoginEpoch: fixed.loginEpoch,
+        sessionLoginEpoch: sessionLoginEpoch)) {
         return const CampaignSendResult(
             decision: CampaignSendDecision.stoppedStaleScope,
             pagesSent: 0,
@@ -469,12 +474,28 @@ class CampaignSender {
           snapshot: snapshot,
           sorted: sorted,
           now: _clock,
+          headNamespace: campaignHeadNamespace(key.generation),
         );
         for (var i = 0; i < resolved.inputs.length; i += 20) {
+          // chunk마다 예산을 다시 검사한다 (P2-D: 내부 재시작도 budget 대상).
+          if (await overBudget()) {
+            final stopped = await stopOnBudget();
+            if (stopped != null) return stopped;
+            return CampaignSendResult(
+                decision: CampaignSendDecision.budgetExhausted,
+                pagesSent: sent,
+                committed: false);
+          }
           final result = await envelopeSender(
             inputs: resolved.inputs.sublist(i, (i + 20).clamp(0, resolved.inputs.length)),
             fix: fix,
             snapshot: snapshot,
+            revisionOverrides: {
+              for (final input in resolved.inputs.sublist(
+                  i, (i + 20).clamp(0, resolved.inputs.length)))
+                input['source_report_id'] as String:
+                    resolved.revisions[input['source_report_id']] ?? 1,
+            },
             current: () => _stillCurrent(key, fixed, sessionLoginEpoch),
           );
           requests += result['requests'] ?? 0;
@@ -536,7 +557,9 @@ class CampaignSender {
       pendingBody = canonicalV3(body);
       if (!await _saveFenced(key, owner, token, snapshot, fix, nextPage,
           sequences, pageRequestIds, commitRequestId, pendingKind, pendingPage,
-          pendingBody, sessionScope['session_id'])) {
+          pendingBody, sessionScope['session_id'],
+        expectedLoginEpoch: fixed.loginEpoch,
+        sessionLoginEpoch: sessionLoginEpoch)) {
         return CampaignSendResult(
             decision: CampaignSendDecision.stoppedStaleScope,
             pagesSent: sent,
@@ -593,7 +616,9 @@ class CampaignSender {
       pendingBody = null;
       if (!await _saveFenced(key, owner, token, snapshot, fix, nextPage,
           sequences, pageRequestIds, commitRequestId, pendingKind, pendingPage,
-          pendingBody, sessionScope['session_id'])) {
+          pendingBody, sessionScope['session_id'],
+        expectedLoginEpoch: fixed.loginEpoch,
+        sessionLoginEpoch: sessionLoginEpoch)) {
         return CampaignSendResult(
             decision: CampaignSendDecision.stoppedStaleScope,
             pagesSent: sent,
@@ -636,7 +661,9 @@ class CampaignSender {
     pendingBody = canonicalV3(commitBody);
     if (!await _saveFenced(key, owner, token, snapshot, fix, nextPage,
         sequences, pageRequestIds, commitRequestId, pendingKind, pendingPage,
-        pendingBody, sessionScope['session_id'])) {
+        pendingBody, sessionScope['session_id'],
+        expectedLoginEpoch: fixed.loginEpoch,
+        sessionLoginEpoch: sessionLoginEpoch)) {
       return CampaignSendResult(
           decision: CampaignSendDecision.stoppedStaleScope,
           pagesSent: sent,
@@ -694,7 +721,9 @@ class CampaignSender {
     if (!await _saveFenced(key, owner, token, snapshot, fix, nextPage,
         sequences, pageRequestIds, commitRequestId, pendingKind, pendingPage,
         pendingBody, sessionScope['session_id'],
-        commitAcked: true)) {
+        commitAcked: true,
+        expectedLoginEpoch: fixed.loginEpoch,
+        sessionLoginEpoch: sessionLoginEpoch)) {
       return CampaignSendResult(
           decision: CampaignSendDecision.stoppedStaleScope,
           pagesSent: sent,
@@ -904,9 +933,10 @@ class CampaignSender {
   }
 
   /// 원자 checkpoint 저장 (P2-C): 같은 transaction 안에서 live scope
-  /// 동등 + run lease 소유·만료·비종결·세대 + upload lease 보유를 확인하고
-  /// 조건부로 1행만 쓴다. 검증 전 쓰기 금지: stale ACK 뒤에도 checkpoint가
-  /// 전진하지 않는다. 0-row면 false (즉시 중단).
+  /// 동등 + run lease 소유·만료·비종결·세대 + upload lease 보유 +
+  /// 고정 login epoch 유효성을 확인하고 조건부로 1행만 쓴다.
+  /// 검증 전 쓰기 금지: stale ACK 뒤에도 checkpoint가 전진하지 않는다.
+  /// 0-row면 false (즉시 중단).
   Future<bool> _saveCheckpoint(
     CampaignRunKey key,
     String owner,
@@ -922,9 +952,13 @@ class CampaignSender {
     String? pendingBody,
     Object? sessionId, {
     bool commitAcked = false,
+    String? expectedLoginEpoch,
+    Future<String?> Function()? sessionLoginEpoch,
   }) async {
     try {
       final liveOwner = await _readSessionOwner();
+      // epoch는 tx 직전에 읽고 tx 안에서 fixed 값과 대조한다.
+      final loginEpoch = await _readLoginEpoch(sessionLoginEpoch);
       final now = _clock().toUtc();
       final values = {
         'manifest_version': fix.manifestVersion,
@@ -945,6 +979,10 @@ class CampaignSender {
         if (commitAcked) 'commit_acked': true,
       };
       final changed = await store.db.transaction((tx) async {
+        // 0. 고정 login epoch 유효성 (auth epoch 변경과 저장 사이 경쟁 처리).
+        if (expectedLoginEpoch != null && loginEpoch != expectedLoginEpoch) {
+          return 0;
+        }
         // 1. live scope가 고정 snapshot과 같은지 (같은 tx 안에서 읽기).
         final ctxRows = await tx.query('context', where: 'id=1');
         if (ctxRows.isEmpty || ctxRows.single['state'] != 'active') {
@@ -1024,7 +1062,8 @@ class CampaignSender {
   }
 
   /// checkpoint 저장 + fence. 저장 0-row이거나 fence가 깨지면 false다.
-  /// 서명·HTTP 대기 뒤에 호출한다.
+  /// 서명·HTTP 대기 뒤에 호출한다. [expectedLoginEpoch]가 있으면 tx 안에서
+  /// fixed epoch 유효성까지 확인한다.
   Future<bool> _saveFenced(
     CampaignRunKey key,
     String owner,
@@ -1040,6 +1079,8 @@ class CampaignSender {
     String? pendingBody,
     Object? sessionId, {
     bool commitAcked = false,
+    String? expectedLoginEpoch,
+    Future<String?> Function()? sessionLoginEpoch,
   }) async {
     if (!await _saveCheckpoint(
       key,
@@ -1056,6 +1097,8 @@ class CampaignSender {
       pendingBody,
       sessionId,
       commitAcked: commitAcked,
+      expectedLoginEpoch: expectedLoginEpoch,
+      sessionLoginEpoch: sessionLoginEpoch,
     )) {
       return false;
     }
@@ -1377,20 +1420,20 @@ String? _pendingRequestId(String pendingBody) {
 /// [sessionFactory]/[sign]은 제품 배선에서 V3 runtime 증명·기기 키를 넘기고,
 /// 시험에서는 가짜를 주입한다. [api]를 비우면 환경 설정으로 실제 [V3Http]를
 /// 만든다. reconcile·certificate(M1d)와 challenge 결합(M1e)은 하지 않는다.
-/// 요청 카운팅 V3Api 장식자 (P2-D): envelope 단계의 실제 HTTP 호출 수를
-/// 예산에 합산한다. 세션 발급·nonce·ingest·receipts를 모두 센다.
-class CountingV3Api implements V3Api {
-  CountingV3Api(this.inner, this.onRequest);
+class CountingHttpClient extends http.BaseClient {
+  CountingHttpClient(this.inner, this.onSend);
 
-  final V3Api inner;
-  final void Function(String route) onRequest;
+  final http.Client inner;
+  final void Function() onSend;
 
   @override
-  Future<Map<String, Object?>> post(String route, Map<String, Object?> body,
-      {bool compressed = false}) {
-    onRequest(route);
-    return inner.post(route, body, compressed: compressed);
+  Future<http.StreamedResponse> send(http.BaseRequest request) {
+    onSend();
+    return inner.send(request);
   }
+
+  @override
+  void close() => inner.close();
 }
 
 /// 제품 배선용 session 공급자: 실제 [prepareV3UploadSession]을 잇는다.
@@ -1433,6 +1476,7 @@ Future<CampaignSendResult> runCampaignLane({
   Future<int> Function()? sequenceAllocator,
   Future<RawSnapshotLoad> Function(String)? loadRaw,
   Future<bool> Function()? current,
+  Future<String?> Function({String? rejected})? token,
   String? leaseToken,
   CampaignSliceBudget? budget,
   int pageSize = 100,
@@ -1447,13 +1491,16 @@ Future<CampaignSendResult> runCampaignLane({
   );
   final campaignStore = CampaignStore(owned.db);
   await campaignStore.init();
-  final v3api = api ?? _defaultCampaignApi(httpClient, current);
+  // 실제 와이어 전송을 센다 (401 재시도 같은 내부 재전송 포함, P2-D).
+  var httpSends = 0;
+  final countingHttp =
+      CountingHttpClient(httpClient ?? http.Client(), () => httpSends++);
+  final v3api = api ??
+      _defaultCampaignApi(countingHttp, current, token: token);
   final transport = V3HttpCampaignTransport(v3api);
   final session = await sessionFactory();
   final sessionScope = Map<String, Object?>.from(session.signingScope);
   // envelope·manifest·commit이 같은 session allocator를 공유한다 (P2-B).
-  var envelopeRequests = 0;
-  final countingApi = CountingV3Api(v3api, (_) => envelopeRequests++);
   var alloc = sequenceAllocator;
   alloc ??= () => const AndroidAttestationProvider()
       .nextSequence(v3Hash(session.sessionId));
@@ -1467,6 +1514,7 @@ Future<CampaignSendResult> runCampaignLane({
       required List<Map<String, Object?>> inputs,
       required CampaignManifestFix fix,
       required UploadRunSnapshot snapshot,
+      required Map<String, int> revisionOverrides,
       required Future<bool> Function() current,
     }) async {
       final scope = v3StateScope(
@@ -1476,14 +1524,16 @@ Future<CampaignSendResult> runCampaignLane({
       );
       final state = SqlV3State(owned.db, scope);
       await state.initialize();
+      final before = httpSends;
       final result = await V3Upload(
-        api: countingApi,
+        api: v3api,
         state: state,
         session: () async => session,
         sequence: (_) => alloc!(),
         sign: (bytes) => sign(Uint8List.fromList(bytes)),
         current: current,
         runId: () async => snapshot.runId,
+        headNamespace: campaignHeadNamespace(key.generation),
       ).run(
         inputs: inputs,
         version: clientVersion,
@@ -1497,8 +1547,10 @@ Future<CampaignSendResult> runCampaignLane({
         purpose: 'campaign',
         campaignGeneration: key.generation,
         manifestVersion: fix.manifestVersion,
+        revisionOverrides: revisionOverrides,
       );
-      return {...result, 'requests': envelopeRequests};
+      // delta만 합산한다 (P2-D: 누적값 재합산 금지).
+      return {...result, 'requests': httpSends - before};
     },
     sessionOwner: sessionOwner,
     loadRaw: loadRaw,
@@ -1522,16 +1574,18 @@ Future<CampaignSendResult> runCampaignLane({
 /// 제품 배선용 실제 V3 HTTP 경계. JWT·30초 timeout·응답 검증은 [V3Http]가 맡고,
 /// scope 안전은 sender fence가 매 전송마다 보증한다. [current]는 토큰 갱신
 /// 전후에 호출되는 같은 실행 fence다 (P2-C: JWT 대기 중 scope 변경 차단).
-V3Api _defaultCampaignApi(
-    http.Client? httpClient, Future<bool> Function()? current) {
+V3Api _defaultCampaignApi(http.Client? httpClient,
+    Future<bool> Function()? current,
+    {Future<String?> Function({String? rejected})? token}) {
   final config = CommunityAuthConfig.fromEnvironment;
   final auth = CommunityAuthService.instance;
   return V3Http(
     origin: config.supabaseUrl,
     publicKey: config.publishableKey,
     client: httpClient ?? http.Client(),
-    token: ({String? rejected}) async =>
-        (await auth.getAccessTokenResult(rejected: rejected)).accessToken,
+    token: token ??
+        ({String? rejected}) async =>
+            (await auth.getAccessTokenResult(rejected: rejected)).accessToken,
     current: current ?? (() async => true),
   );
 }

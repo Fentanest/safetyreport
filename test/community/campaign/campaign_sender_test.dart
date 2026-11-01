@@ -23,8 +23,8 @@ import 'package:safetyreport/community/v3/canonical.dart';
 import 'package:safetyreport/community/v3/client.dart' show V3Failure;
 import 'package:safetyreport/community/v3/run_identity.dart'
     show UploadRunSnapshot;
-import 'package:safetyreport/community/v3/wire.dart' show p1363FromDer;
-import 'package:safetyreport/community/v3/wire.dart' show v3SourceKey;
+import 'package:safetyreport/community/v3/wire.dart'
+    show p1363FromDer, v3SourceKey;
 
 CampaignRunKey testKey({int generation = 1, String local = 'local-1'}) =>
     CampaignRunKey(
@@ -160,7 +160,9 @@ void main() {
           int pageSize = 2,
           int envelopeRequests = 0,
           Future<List<int>> Function(List<int>)? sign,
-          Future<RawSnapshotLoad> Function(String)? loadRaw}) =>
+          Future<RawSnapshotLoad> Function(String)? loadRaw,
+          DateTime Function()? clock,
+          void Function(List<Map<String, Object?>>)? onEnvelopeChunk}) =>
       CampaignSender(
         store: store,
         resolver: adapter,
@@ -170,10 +172,12 @@ void main() {
           required List<Map<String, Object?>> inputs,
           required CampaignManifestFix fix,
           required UploadRunSnapshot snapshot,
+          required Map<String, int> revisionOverrides,
           required Future<bool> Function() current,
         }) async {
           expect(await current(), isTrue);
           expect(snapshot.runId, isNotEmpty);
+          onEnvelopeChunk?.call(inputs);
           return {
             'sent': inputs.length,
             'acked': inputs.length,
@@ -189,6 +193,7 @@ void main() {
         loadRaw: loadRaw,
         budget: budget ?? const CampaignSliceBudget(),
         pageSize: pageSize,
+        clock: clock,
       );
 
   setUp(() async {
@@ -229,13 +234,18 @@ void main() {
     int envelopeRequests = 0,
     Future<List<int>> Function(List<int>)? sign,
     Future<RawSnapshotLoad> Function(String)? loadRaw,
+    Future<String?> Function()? loginEpoch,
+    DateTime Function()? clock,
+    void Function(List<Map<String, Object?>>)? onEnvelopeChunk,
   }) =>
       sender(
               budget: budget,
               pageSize: pageSize,
               envelopeRequests: envelopeRequests,
               sign: sign,
-              loadRaw: loadRaw)
+              loadRaw: loadRaw,
+              clock: clock,
+              onEnvelopeChunk: onEnvelopeChunk)
           .send(
         key: testKey(),
         owner: 'owner-1',
@@ -246,6 +256,7 @@ void main() {
         listItems: items ?? testItems,
         now: at ?? now,
         onSnapshotFixedForTest: onFixed,
+        sessionLoginEpoch: loginEpoch,
       );
 
   test('전체 전송: 고정·서명·2페이지+commit, envelope 필드 전파', () async {
@@ -592,6 +603,26 @@ void main() {
     expect(transport.commitCalls, isEmpty);
   });
 
+  test('서명 대기 중 lease 상실은 보내지 않고 중단한다 (P2-C/D)', () async {
+    var signed = 0;
+    final result = await runSend(sign: (bytes) async {
+      signed++;
+      if (signed == 1) {
+        // 다른 실행이 lease를 가져갔다고 가정한다.
+        final record = await store.loadRun(testKey());
+        await store.db.update(
+          'campaign_runs',
+          {'lease_owner': 'campaign-run:other'},
+          where: 'run_key=?',
+          whereArgs: [record!.key.stableId],
+        );
+      }
+      return fakeDerSign();
+    });
+    expect(result.decision, CampaignSendDecision.stoppedStaleScope);
+    expect(transport.manifestCalls, isEmpty);
+  });
+
   test('envelope 요청을 예산에 합산한다 (P2-D)', () async {
     // 저장 원문 1건을 resolve해 envelope 단계에서 실제 요청이 나가게 한다.
     const body = '{"result": {"clean": true}}';
@@ -748,6 +779,64 @@ void main() {
     await cstore.releaseLease('upload', 'normal-probe');
   });
 
+  test('ACK 대기 중 login epoch 변경은 진행을 저장하지 않는다 (P2-C epoch fence)',
+      () async {
+    var epoch = 'e1';
+    transport.onManifest = (body) {
+      // 응답이 오기 전에 로그인 세대가 바뀌었다고 가정한다.
+      epoch = 'e2';
+      return {
+        'protocol': 3,
+        'request_id': body['request_id'],
+        'campaign_generation': body['campaign_generation'],
+        'manifest_version': body['manifest_version'],
+        'page': body['page'],
+        'page_sha256': body['page_sha256'],
+        'stored': true,
+        'committed': false,
+      };
+    };
+    final result = await runSend(loginEpoch: () async => epoch);
+    // epoch가 바뀌면 전송은 중단되고 checkpoint는 전진하지 않는다.
+    // (서버가 받은 page 0은 같은 request_id로 멱등 재전송된다.)
+    expect(result.decision, CampaignSendDecision.stoppedStaleScope);
+    expect(result.pagesSent, 1);
+    expect(transport.manifestCalls, hasLength(1));
+    final record = await store.loadRun(testKey());
+    expect(record!.checkpoint['next_page'], 0);
+    expect(record.checkpoint.containsKey('commit_acked'), isFalse);
+  });
+
+  test('전송 중 superseded되면 진행을 저장하지 않는다 (P2-C/D run fence)', () async {
+    transport.onManifest = (body) async {
+      // page 0 ACK 전에 새 generation이 들어와 이 run이 superseded됐다고 가정.
+      await store.observeSignal(
+        CampaignRunKey(
+          accountId: 'owner-1',
+          datasetKey: 'a' * 64,
+          localDatasetId: 'local-1',
+          generation: 2,
+        ),
+        now: now,
+      );
+      return {
+        'protocol': 3,
+        'request_id': body['request_id'],
+        'campaign_generation': body['campaign_generation'],
+        'manifest_version': body['manifest_version'],
+        'page': body['page'],
+        'page_sha256': body['page_sha256'],
+        'stored': true,
+        'committed': false,
+      };
+    };
+    final result = await runSend();
+    expect(result.decision, CampaignSendDecision.stoppedStaleScope);
+    final record = await store.loadRun(testKey());
+    expect(record!.checkpoint['next_page'], 0);
+    expect(record.state, CampaignStates.superseded);
+  });
+
   test('commit ACK와 저장 사이 scope 변경은 중단하고 재전송은 같은 요청이다',
       () async {
     // commit 응답 직전에 grant를 교체한다. ACK는 유효하지만 진행 저장이
@@ -778,5 +867,73 @@ void main() {
     expect(commits, hasLength(2));
     expect(commits[0]['request_id'], commits[1]['request_id']);
     expect(second.pagesSent, 0, reason: '페이지는 다시 보내지 않는다');
+  });
+
+  test('여러 chunk의 요청을 합산하고 chunk마다 예산을 검사한다 (P2-D)', () async {
+    const body = '{"result": {"clean": true}}';
+    final snap = rawSnapshot(body, '2026-10-20T00:00:00Z', 'official',
+        const {});
+    final rawSha = sha256.convert(utf8.encode(body)).toString();
+    for (var i = 0; i < 21; i++) {
+      await cstore.db.insert('source_journal', {
+        'event_id': 'evt-mc-$i',
+        'project_namespace': 'ns-test',
+        'local_dataset_id': 'local-1',
+        'dataset_key': 'a' * 64,
+        'source_report_id': 'r-mc-$i',
+        'source_revision': i + 1,
+        'event_type': 'completed_observation',
+        'captured_at': '2026-10-20T00:00:00Z',
+        'capture_trigger': 'manual',
+        'schema_version': 1,
+        'parser_version': 'v1',
+        'payload_json': '{}',
+        'payload_sha256': '0' * 64,
+        'eligible': 1,
+        'contributor_fingerprint': 'fp1',
+        'connection_id': 'c1',
+        'writer_epoch': 7,
+        'consent_grant_id': 'g1',
+      });
+    }
+    final items = [
+      for (var i = 0; i < 21; i++)
+        CampaignItem(
+          sourceReportKey: v3SourceKey('r-mc-$i'),
+          rawSha256: rawSha,
+          supplementSha256: snap['supplement_sha256'] as String?,
+          contentRevision: i + 1,
+          state: 'candidate',
+          exclusionReason: null,
+        ),
+    ];
+    final chunkSizes = <int>[];
+    final result = await runSend(
+      items: () => items,
+      pageSize: 100,
+      loadRaw: (_) async => RawSnapshotLoad(RawSnapshotState.ready, snap),
+      onEnvelopeChunk: (inputs) => chunkSizes.add(inputs.length),
+    );
+    expect(result.decision, CampaignSendDecision.sent);
+    // 20개씩 두 번 호출되고, 합산 요청 수가 예산에 들어간다.
+    expect(chunkSizes, [20, 1]);
+    expect(transport.manifestCalls, hasLength(1));
+    expect(transport.commitCalls, hasLength(1));
+  });
+
+  test('시간 만료 시 manifest 전에 중단한다 (P2-D deadline)', () async {
+    var fakeNow = now;
+    final result = await runSend(
+      clock: () => fakeNow,
+      budget: const CampaignSliceBudget(
+          timeBudget: Duration.zero, maxRequests: 1000),
+    );
+    expect(result.decision, CampaignSendDecision.budgetExhausted);
+    expect(result.pagesSent, 0);
+    expect(transport.manifestCalls, isEmpty);
+    final record = await store.loadRun(testKey());
+    expect(record!.checkpoint['next_page'], 0);
+    expect(record.nextRetryAt, isNotNull);
+    expect(fakeNow, now);
   });
 }

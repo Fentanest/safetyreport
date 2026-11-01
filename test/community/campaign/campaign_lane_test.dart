@@ -13,9 +13,13 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'package:safetyreport/community/attestation/session_contract.dart';
 import 'package:safetyreport/community/campaign/campaign_coordinator.dart'
-    show CampaignStatusInput;
+    show CampaignSliceBudget, CampaignStatusInput;
 import 'package:safetyreport/community/campaign/campaign_sender.dart'
-    show runCampaignLane, CampaignSendDecision;
+    show
+        CountingHttpClient,
+        runCampaignLane,
+        CampaignSendDecision,
+        CampaignSendResult;
 import 'package:safetyreport/community/campaign/manifest.dart';
 import 'package:safetyreport/community/campaign/run_key.dart';
 import 'package:safetyreport/community/capture/raw_capture_source.dart'
@@ -89,12 +93,18 @@ Map<String, Object?> decodeBody(http.Request request) {
 Future<({
       CommunityStore store,
       V3Http api,
+      MockClient mockClient,
+      CountingHttpClient counting,
+      int Function() httpSends,
       List<http.Request> requests,
       CampaignRunKey key,
       Map<String, Object?> snapshot,
       String rawBody,
-    })> openLane({Future<bool> Function()? current}) async {
+    })> openLane(
+        {Future<bool> Function()? current,
+        Future<http.Response?> Function(http.Request)? intercept}) async {
   sqfliteFfiInit();
+  var sends = 0;
   final dir = await Directory.systemTemp.createTemp('campaign-lane-');
   addTearDown(() => dir.delete(recursive: true));
   final store = await CommunityStore.open(
@@ -131,12 +141,11 @@ Future<({
   });
   final requests = <http.Request>[];
   final eventsById = <String, Map<String, Object?>>{};
-  final api = V3Http(
-    origin: 'https://x.test',
-    publicKey: 'pk-test',
-    client: MockClient((request) async {
-      final req = request;
-      requests.add(req);
+  final mockClient = MockClient((request) async {
+    final req = request;
+    requests.add(req);
+    final intercepted = await intercept?.call(req);
+    if (intercepted != null) return intercepted;
       final path = req.url.path;
       if (path.endsWith('/community-ingest-v3/receipts')) {
         final body = decodeBody(req);
@@ -229,10 +238,15 @@ Future<({
             200);
       }
       return http.Response('{"error": {"code": "request_failed"}}', 400);
-    }),
-    token: ({rejected}) async => 'tok-test',
-    current: current ?? (() async => true),
-  );
+    });
+    final counting = CountingHttpClient(mockClient, () => sends++);
+    final api = V3Http(
+      origin: 'https://x.test',
+      publicKey: 'pk-test',
+      client: mockClient,
+      token: ({rejected}) async => 'tok-test',
+      current: current ?? (() async => true),
+    );
   final key = CampaignRunKey(
     accountId: _account,
     datasetKey: 'a' * 64,
@@ -242,6 +256,9 @@ Future<({
   return (
     store: store,
     api: api,
+    mockClient: mockClient,
+    counting: counting,
+    httpSends: () => sends,
     requests: requests,
     key: key,
     snapshot: snapshot,
@@ -397,5 +414,120 @@ void main() {
         requests.where((r) => r.url.path.endsWith('/campaign/manifest')),
         isEmpty);
     expect(calls, greaterThan(0));
+  });
+
+  test('예산은 실제 전송 횟수로 집계된다 (P2-D, httpClient 경로)', () async {
+    final lane = await openLane();
+    final store = lane.store;
+    final snapshot = lane.snapshot;
+    final key = lane.key;
+    final requests = lane.requests;
+    var seq = 5000;
+    Future<CampaignSendResult> runWithBudget(int max, {DateTime? at}) =>
+        runCampaignLane(
+          key: key,
+          status: CampaignStatusInput(
+              generation: 1,
+              state: 'pending',
+              operation: 'collect',
+              uploadAllowed: 'allowed'),
+          liveAdvertisement: const {'ingest': {'contracts': [3]}},
+          isStaging: false,
+          listItems: () => [
+            CampaignItem(
+              sourceReportKey: v3SourceKey('r-camp-1'),
+              rawSha256:
+                  sha256.convert(utf8.encode(lane.rawBody)).toString(),
+              supplementSha256:
+                  snapshot['supplement_sha256'] as String?,
+              contentRevision: 1,
+              state: 'candidate',
+              exclusionReason: null,
+            ),
+          ],
+          now: at ?? DateTime.now().toUtc(),
+          sessionFactory: () async => testSession(),
+          sign: (_) async => fakeDer(),
+          sequenceAllocator: () async => ++seq,
+          loadRaw: (_) async =>
+              RawSnapshotLoad(RawSnapshotState.ready, snapshot),
+          store: store,
+          httpClient: lane.counting,
+          token: ({rejected}) async => 'tok-test',
+          sessionOwner: () async => _account,
+          sessionLoginEpoch: () async => 'e1',
+          budget: CampaignSliceBudget(
+              timeBudget: const Duration(seconds: 30), maxRequests: max),
+        );
+    // 1개 항목 = ingest 1 + receipts 1 = 실제 2건. maxRequests 2면
+    // manifest 전에 중단하고, 넉넉+시간 경과면 끝까지 간다.
+    final stopped = await runWithBudget(2);
+    expect(stopped.decision, CampaignSendDecision.budgetExhausted);
+    expect(stopped.pagesSent, 0);
+    expect(
+        requests.where((r) => r.url.path.endsWith('/campaign/manifest')),
+        isEmpty);
+    expect(lane.httpSends(), 2);
+    final ok = await runWithBudget(100,
+        at: DateTime.now().toUtc().add(const Duration(minutes: 16)));
+    expect(ok.decision, CampaignSendDecision.sent);
+    expect(ok.committed, isTrue);
+  });
+
+  test('401 재시도는 실제 전송으로 센다 (P2-D)', () async {
+    var ingestAttempts = 0;
+    final lane = await openLane(intercept: (req) async {
+      if (req.url.path.endsWith('/community-ingest-v3') &&
+          !req.url.path.endsWith('/receipts')) {
+        ingestAttempts++;
+        if (ingestAttempts == 1) {
+          return http.Response('{"protocol": 3}', 401);
+        }
+      }
+      return null;
+    });
+    final store = lane.store;
+    final snapshot = lane.snapshot;
+    final key = lane.key;
+    var seq = 7000;
+    final result = await runCampaignLane(
+      key: key,
+      status: CampaignStatusInput(
+          generation: 1,
+          state: 'pending',
+          operation: 'collect',
+          uploadAllowed: 'allowed'),
+      liveAdvertisement: const {'ingest': {'contracts': [3]}},
+      isStaging: false,
+      listItems: () => [
+        CampaignItem(
+          sourceReportKey: v3SourceKey('r-camp-1'),
+          rawSha256: sha256.convert(utf8.encode(lane.rawBody)).toString(),
+          supplementSha256: snapshot['supplement_sha256'] as String?,
+          contentRevision: 1,
+          state: 'candidate',
+          exclusionReason: null,
+        ),
+      ],
+      now: DateTime.now().toUtc(),
+      sessionFactory: () async => testSession(),
+      sign: (_) async => fakeDer(),
+      sequenceAllocator: () async => ++seq,
+      loadRaw: (_) async =>
+          RawSnapshotLoad(RawSnapshotState.ready, snapshot),
+      store: store,
+      httpClient: lane.counting,
+      token: ({rejected}) async => 'tok-test',
+      sessionOwner: () async => _account,
+      sessionLoginEpoch: () async => 'e1',
+      budget: const CampaignSliceBudget(
+          timeBudget: Duration(seconds: 30), maxRequests: 100),
+    );
+    expect(result.decision, CampaignSendDecision.sent);
+    // 논리 ingest 1건에 실제 전송 2건(401 재시도) + receipts 1건.
+    final ingests = lane.requests
+        .where((r) => r.url.path.endsWith('community-ingest-v3'))
+        .toList();
+    expect(ingests, hasLength(2));
   });
 }

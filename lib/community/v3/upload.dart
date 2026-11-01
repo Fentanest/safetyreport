@@ -16,6 +16,7 @@ class V3Upload {
     required this.sign,
     required this.current,
     required this.runId,
+    this.headNamespace = '',
     DateTime Function()? now,
   }) : now = now ?? DateTime.now;
   final V3Api api;
@@ -24,6 +25,12 @@ class V3Upload {
   final Future<int> Function(String sessionId) sequence;
   final Future<Uint8List> Function(Uint8List) sign;
   final Future<bool> Function() current;
+  /// head 행 namespace. normal lane은 '' 그대로, campaign lane은
+  /// `'campaign:'` 등 목적별 접두로 분리한다. 같은 report라도 lane이
+  /// 다르면 head/event_id를 공유하지 않으므로, normal head를 campaign이
+  /// 재사용해 purpose가 섞이는 일이 없고, 기존 signed event를 변조하지도
+  /// 않는다 (P2-A).
+  final String headNamespace;
   /// Durable v3 lane run id for this (account, dataset, local, generation).
   /// Callers resolve it through [CampaignRunIdResolver] so envelopes,
   /// receipts and diagnostics join on the same id.
@@ -38,13 +45,17 @@ class V3Upload {
   Future<Map<String, Object?>> event(
     Map<String, Object?> rawEvent, {
     Map<String, Object?>? binding,
+    // Campaign lane은 journal에서 검증한 revision을 그대로 싣는다.
+    // head가 있으면 revision·content가 같은 때만 재사용하고,
+    // 다르면 덮어쓰지 않고 실패한다 (호출자는 unresolved로 둔다).
+    int? revisionOverride,
   }) async {
     final content = v3Hash({
       'source_report_id': rawEvent['source_report_id'],
       'raw_sha256': (rawEvent['raw'] as Map)['sha256'],
       'supplement_sha256': rawEvent['supplement_sha256'],
     });
-    final headKey = 'head:${rawEvent['source_report_id']}';
+    final headKey = 'head:$headNamespace${rawEvent['source_report_id']}';
     final head = await state.read(headKey);
     final bindingHash = binding == null ? null : v3Hash(binding);
     // Only the current observation can be reused: A -> B -> A is revision 3.
@@ -52,9 +63,18 @@ class V3Upload {
     if (head?['content'] == content &&
         head?['binding'] == bindingHash &&
         head?['event'] is Map) {
+      if (revisionOverride != null &&
+          head!['revision'] != revisionOverride) {
+        throw StateError('campaign_head_revision_mismatch');
+      }
       return (head!['event'] as Map).cast<String, Object?>();
     }
-    final revision = (head?['revision'] as int? ?? 0) + 1;
+    if (head != null && revisionOverride != null) {
+      // 기존 head와 다른 revision·content: 덮어쓰지 않는다.
+      throw StateError('campaign_head_conflict');
+    }
+    final revision =
+        revisionOverride ?? (head?['revision'] as int? ?? 0) + 1;
     final row = {
       ...rawEvent,
       'event_id': newUuidV4(),
@@ -80,6 +100,9 @@ class V3Upload {
     String purpose = 'upload',
     Object? campaignGeneration,
     String? manifestVersion,
+    // manifest revision 확정값 (source_report_id -> revision).
+    // campaign은 journal 검증 revision을 그대로 싣는다 (head+1이 아님).
+    Map<String, int>? revisionOverrides,
   }) async {
     try {
       return await _run(
@@ -91,6 +114,7 @@ class V3Upload {
         purpose: purpose,
         campaignGeneration: campaignGeneration,
         manifestVersion: manifestVersion,
+        revisionOverrides: revisionOverrides,
       );
     } on V3Failure catch (error) {
       if (error.retryable && error.code != 'cooldown') {
@@ -111,6 +135,7 @@ class V3Upload {
     String purpose = 'upload',
     Object? campaignGeneration,
     String? manifestVersion,
+    Map<String, int>? revisionOverrides,
   }) async {
     await fence();
     await _backfillDueKeys();
@@ -145,7 +170,12 @@ class V3Upload {
     }
     for (final input in inputs.take(20)) {
       await fence();
-      final e = await event(input, binding: binding);
+      final e = await event(
+        input,
+        binding: binding,
+        revisionOverride:
+            revisionOverrides?[input['source_report_id'] as String],
+      );
       events[e['event_id'] as String] = e;
     }
     for (final e in events.values) {
@@ -351,7 +381,8 @@ class V3Upload {
       }
       final sourceId = row['_source_report_id'] as String?;
       if (sourceId == null) continue;
-      final head = await state.read('head:$sourceId');
+      final head =
+          await state.read('head:$headNamespace$sourceId');
       final event = (head?['event'] as Map?)?.cast<String, Object?>();
       if (event == null || event['event_id'] != id) continue;
       await fence();
