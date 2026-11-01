@@ -1,33 +1,109 @@
 // Campaign ingest envelope 입력 (V3 lane raw event 모양).
 //
-// 같은 board에서는 항상 같은 바이트가 나와 event_id가 안정적이다.
-// rawSha256이 없는 항목(미해결)은 envelope에 싣지 않는다. manifest가
-// 전체 board를 coverage로 주장하고, reconcile(M1d)이 미해결을 판정한다.
+// manifest target을 실제 저장 source에 연결한다: board 항목의
+// (sourceReportKey, rawSha256, supplementSha256, contentRevision)을
+// journal 행 + 저장 raw snapshot과 대조해 원래 ID·raw bytes·supplement·
+// binding/revision을 읽어 기존 정상 v3 input 형태로 만든다.
+// raw 부재·불일치 항목은 제외하고 unresolved로 돌려준다 (manifest에는
+// 그대로 남아 reconcile이 판정한다). metadata JSON을 원문 대용으로 쓰지 않는다.
 library;
 
-import 'dart:convert';
+import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
 
-import 'package:crypto/crypto.dart';
-
-import '../v3/canonical.dart';
+import '../capture/raw_capture_source.dart'
+    show RawSnapshotLoad, RawSnapshotState;
+import '../v3/wire.dart' show v3SourceKey;
+import '../v3/run_identity.dart' show UploadRunSnapshot;
+import '../v3/source_queue.dart' show v3ReadyInput;
 import 'manifest.dart';
 
-List<Map<String, Object?>> campaignRawInputs(List<CampaignItem> sorted) {
-  final out = <Map<String, Object?>>[];
-  for (final item in sorted) {
-    if (item.rawSha256 == null) continue;
-    final body = canonicalV3(item.toJson());
-    final bytes = utf8.encode(body);
-    out.add({
-      'source_report_id': 'campaign:${item.sourceReportKey}',
-      'raw': {
-        'body': body,
-        'size': bytes.length,
-        'sha256': sha256.convert(bytes).toString(),
-      },
-      'supplement_sha256': item.supplementSha256 ??
-          sha256.convert(utf8.encode('')).toString(),
-    });
+/// board 항목과 저장 원문 대조 결과.
+class ResolvedCampaignInputs {
+  const ResolvedCampaignInputs({
+    required this.inputs,
+    required this.unresolved,
+  });
+
+  /// 전송 가능한 v3 raw event 입력 (결정적·멱등).
+  final List<Map<String, Object?>> inputs;
+
+  /// 저장 원문과 이어지지 않은 board 항목 (manifest에는 남는다).
+  final List<CampaignItem> unresolved;
+}
+
+/// 저장 journal + 저장 raw에서 campaign envelope 입력을 만든다.
+///
+/// 대조 키: `v3SourceKey(source_report_id) == item.sourceReportKey`인
+/// journal 행 중 local/dataset/binding이 snapshot scope와 같은 행의
+/// `source_revision == item.contentRevision`인 것을 고르고, 저장 raw의
+/// sha256/supplement sha256이 항목과 일치할 때만 input으로 만든다.
+/// input 모양은 정상 lane과 같은 `v3ReadyInput`이며 collection_purpose만
+/// `campaign`으로 둔다.
+Future<ResolvedCampaignInputs> resolveCampaignRawInputs({
+  required DatabaseExecutor journalDb,
+  required Future<RawSnapshotLoad> Function(String) loadRaw,
+  required UploadRunSnapshot snapshot,
+  required List<CampaignItem> sorted,
+  required DateTime Function() now,
+}) async {
+  final byKey = <String, CampaignItem>{
+    for (final item in sorted) item.sourceReportKey: item,
+  };
+  final inputs = <Map<String, Object?>>[];
+  final matched = <String>{};
+  final rows = await journalDb.query(
+    'source_journal',
+    columns: [
+      'source_report_id',
+      'source_revision',
+      'dataset_key',
+      'contributor_fingerprint',
+      'connection_id',
+      'writer_epoch',
+      'consent_grant_id',
+    ],
+    where: 'local_dataset_id=? AND dataset_key=?',
+    whereArgs: [snapshot.localDatasetId, snapshot.datasetKey],
+  );
+  for (final row in rows) {
+    if (row['contributor_fingerprint'] != snapshot.contributorFingerprint ||
+        row['connection_id'] != snapshot.connectionId ||
+        row['writer_epoch'] != snapshot.writerEpoch ||
+        row['consent_grant_id'] != snapshot.consentGrantId) {
+      continue;
+    }
+    final reportId = row['source_report_id'];
+    if (reportId is! String) continue;
+    final item = byKey[v3SourceKey(reportId)];
+    if (item == null || matched.contains(item.sourceReportKey)) continue;
+    if (row['source_revision'] != item.contentRevision) continue;
+    RawSnapshotLoad loaded;
+    try {
+      loaded = await loadRaw(reportId);
+    } catch (_) {
+      continue;
+    }
+    final rawSnapshot = loaded.snapshot;
+    if (loaded.state != RawSnapshotState.ready || rawSnapshot == null) {
+      continue;
+    }
+    final raw = rawSnapshot['raw'];
+    if (raw is! Map) continue;
+    if (raw['sha256'] != item.rawSha256) continue;
+    if (rawSnapshot['supplement_sha256'] != item.supplementSha256) continue;
+    matched.add(item.sourceReportKey);
+    final input = v3ReadyInput(reportId, rawSnapshot, now());
+    input['metadata'] = {
+      ...(input['metadata'] as Map).cast<String, Object?>(),
+      'collection_purpose': 'campaign',
+    };
+    inputs.add(input);
   }
-  return out;
+  return ResolvedCampaignInputs(
+    inputs: inputs,
+    unresolved: [
+      for (final item in sorted)
+        if (!matched.contains(item.sourceReportKey)) item,
+    ],
+  );
 }

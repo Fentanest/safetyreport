@@ -1,9 +1,10 @@
 // M1c campaign 전송 (mock HTTP): 고정·서명·재전송·예산·fence.
 // reconcile·certificate(M1d)와 challenge 결합(M1e)은 하지 않는다.
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
-import 'dart:async';
-
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -13,11 +14,16 @@ import 'package:safetyreport/community/campaign/campaign_sender.dart';
 import 'package:safetyreport/community/campaign/campaign_store.dart';
 import 'package:safetyreport/community/campaign/manifest.dart';
 import 'package:safetyreport/community/campaign/run_key.dart';
+import 'package:safetyreport/community/capture/raw_capture_source.dart'
+    show RawSnapshotLoad, RawSnapshotState;
+import 'package:safetyreport/community/capture/raw_ingest.dart'
+    show rawSnapshot;
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/v3/canonical.dart';
 import 'package:safetyreport/community/v3/client.dart' show V3Failure;
 import 'package:safetyreport/community/v3/run_identity.dart'
     show UploadRunSnapshot;
+import 'package:safetyreport/community/v3/wire.dart' show v3SourceKey;
 
 CampaignRunKey testKey({int generation = 1, String local = 'local-1'}) =>
     CampaignRunKey(
@@ -86,6 +92,18 @@ List<CampaignItem> testItems() => [
 
 String canonicalOf(Map<String, Object?> body) => canonicalV3(body);
 
+// device 서명 DER 고정 바이트 (단일 서명 계약: DER→P1363).
+List<int> fakeDerSign() => [
+      0x30,
+      68,
+      0x02,
+      32,
+      ...List<int>.generate(32, (i) => i + 1),
+      0x02,
+      32,
+      ...List<int>.generate(32, (i) => 32 - i),
+    ];
+
 class FakeCampaignTransport implements CampaignTransport {
   FakeCampaignTransport({this.onManifest, this.onCommit});
 
@@ -134,13 +152,19 @@ void main() {
   late W4CampaignRunIdAdapter adapter;
   late FakeCampaignTransport transport;
   late DateTime now;
+  late int seq;
 
-  CampaignSender sender({CampaignSliceBudget? budget, int pageSize = 2}) =>
+  CampaignSender sender(
+          {CampaignSliceBudget? budget,
+          int pageSize = 2,
+          int envelopeRequests = 0,
+          Future<List<int>> Function(List<int>)? sign,
+          Future<RawSnapshotLoad> Function(String)? loadRaw}) =>
       CampaignSender(
         store: store,
         resolver: adapter,
         transport: transport,
-        sign: (bytes) async => List<int>.filled(64, 7),
+        sign: sign ?? (bytes) async => fakeDerSign(),
         envelopeSender: ({
           required List<Map<String, Object?>> inputs,
           required CampaignManifestFix fix,
@@ -149,16 +173,19 @@ void main() {
         }) async {
           expect(await current(), isTrue);
           expect(snapshot.runId, isNotEmpty);
-          return const {
-            'sent': 0,
-            'acked': 0,
+          return {
+            'sent': inputs.length,
+            'acked': inputs.length,
             'waiting': 0,
             'published': 0,
             'not_public': 0,
             'blocked': 0,
+            'requests': envelopeRequests,
           };
         },
         sessionOwner: () async => 'owner-1',
+        sequenceAllocator: () async => ++seq,
+        loadRaw: loadRaw,
         budget: budget ?? const CampaignSliceBudget(),
         pageSize: pageSize,
       );
@@ -166,6 +193,7 @@ void main() {
   setUp(() async {
     sqfliteFfiInit();
     now = DateTime.now().toUtc();
+    seq = 100;
     dir = await Directory.systemTemp.createTemp('campaign-sender-');
     cstore = await CommunityStore.open(
         path: '${dir.path}/community.db', factory: databaseFactoryFfi);
@@ -197,8 +225,17 @@ void main() {
     Future<void> Function()? onFixed,
     DateTime? at,
     Map<String, Object?>? session,
+    int envelopeRequests = 0,
+    Future<List<int>> Function(List<int>)? sign,
+    Future<RawSnapshotLoad> Function(String)? loadRaw,
   }) =>
-      sender(budget: budget, pageSize: pageSize).send(
+      sender(
+              budget: budget,
+              pageSize: pageSize,
+              envelopeRequests: envelopeRequests,
+              sign: sign,
+              loadRaw: loadRaw)
+          .send(
         key: testKey(),
         owner: 'owner-1',
         status: status ?? allowedStatus(1),
@@ -350,7 +387,7 @@ void main() {
     expect(result.committed, isFalse);
     final record = await store.loadRun(testKey());
     expect(record!.checkpoint['next_page'], 1);
-    expect(record.checkpoint['next_sequence'], 2);
+    expect(record.checkpoint['reserved_sequences'], hasLength(3));
     expect(record.nextRetryAt, isNotNull);
   });
 
@@ -380,55 +417,6 @@ void main() {
     expect(second.decision, CampaignSendDecision.rejected);
     expect(second.fault, startsWith('board_changed'));
     expect(transport.commitCalls, isEmpty);
-  });
-
-  test('응답 유실 뒤 재전송은 같은 canonical 요청이다 (write-ahead)', () async {
-    // 첫 페이지 전송에서 응답이 유실됐다고 가정한다.
-    var calls = 0;
-    transport.onManifest = (body) {
-      calls++;
-      if (calls == 1) {
-        throw const V3Failure('timeout', retryable: true);
-      }
-      return {
-        'protocol': 3,
-        'request_id': body['request_id'],
-        'campaign_generation': body['campaign_generation'],
-        'manifest_version': body['manifest_version'],
-        'page': body['page'],
-        'page_sha256': body['page_sha256'],
-        'stored': true,
-        'committed': false,
-      };
-    };
-    final first = await runSend();
-    expect(first.decision, CampaignSendDecision.notReady);
-    expect(first.pagesSent, 0);
-    final lostBody = transport.manifestCalls.single;
-    // 재시도: 같은 판·같은 request_id·같은 canonical 바이트를 다시 보낸다.
-    final second = await runSend();
-    expect(second.decision, CampaignSendDecision.sent);
-    final resent =
-        transport.manifestCalls.where((b) => b['page'] == 0).toList();
-    expect(resent, hasLength(2));
-    expect(resent[1]['request_id'], lostBody['request_id']);
-    expect(canonicalOf(resent[1]), canonicalOf(lostBody));
-  });
-
-  test('세션 갱신 땐 남은 요청을 새 session/request_id/sequence로 만든다',
-      () async {
-    final first = await runSend(
-        budget: const CampaignSliceBudget(
-            timeBudget: Duration(seconds: 30), maxRequests: 1));
-    expect(first.decision, CampaignSendDecision.budgetExhausted);
-    final sessionB = {...testSession(), 'session_id': 'new-session-id'};
-    final second = await runSend(
-        session: sessionB, at: now.add(const Duration(minutes: 16)));
-    expect(second.decision, CampaignSendDecision.sent);
-    final page1 = transport.manifestCalls.singleWhere((b) => b['page'] == 1);
-    // 새 세션: sequence가 1부터 다시 시작하고 request_id도 새로 발급된다.
-    expect(page1['sequence'], 1);
-    expect(page1['session_id'], 'new-session-id');
   });
 
   test('session binding이 snapshot과 다르면 보내지 않는다', () async {
@@ -549,15 +537,27 @@ void main() {
         budget: const CampaignSliceBudget(
             timeBudget: Duration(seconds: 30), maxRequests: 1));
     expect(first.decision, CampaignSendDecision.budgetExhausted);
+    final before = await store.loadRun(testKey());
+    final oldSequences =
+        (before!.checkpoint['reserved_sequences'] as List).cast<int>();
+    final oldIds =
+        (before.checkpoint['page_request_ids'] as Map).values.toSet();
     final sessionB = {...testSession(), 'session_id': 'new-session-id'};
     final second = await runSend(
         session: sessionB, at: now.add(const Duration(minutes: 16)));
     expect(second.decision, CampaignSendDecision.sent);
     final page1 = transport.manifestCalls.singleWhere((b) => b['page'] == 1);
+    // 새 세션: 남은 페이지는 새 session·request_id·sequence로 나간다.
+    // 같은 공유 allocator의 단조 수이므로 이전 예약값과 겹치지 않는다.
     expect(page1['session_id'], 'new-session-id');
-    expect(page1['sequence'], 1);
-    expect(page1['request_id'],
-        isNot(transport.manifestCalls.singleWhere((b) => b['page'] == 0)['request_id']));
+    expect(oldIds, isNot(contains(page1['request_id'])));
+    expect(oldSequences, isNot(contains(page1['sequence'])));
+    final after = await store.loadRun(testKey());
+    expect(
+        (after!.checkpoint['reserved_sequences'] as List)
+            .toSet()
+            .intersection(oldSequences.toSet()),
+        isEmpty);
   });
 
   test('commit ACK 뒤 같은 send를 다시 호출해도 재전송하지 않는다', () async {
@@ -571,5 +571,163 @@ void main() {
     expect(second.committed, isTrue);
     expect(transport.manifestCalls, hasLength(manifestCount));
     expect(transport.commitCalls, hasLength(commitCount));
+  });
+
+  test('서명 await 뒤 scope 변경은 보내지 않는다 (P2-C 직접 재현)', () async {
+    // 서명 대기 중에 grant를 교체한다. 서명 직후 재검증에서 걸려
+    // HTTP를 한 건도 보내지 않는다.
+    final result = await runSend(sign: (bytes) async {
+      await cstore.setContext({...liveCtx(), 'consent_grant_id': 'g2'});
+      return fakeDerSign();
+    });
+    expect(result.decision, CampaignSendDecision.stoppedStaleScope);
+    expect(result.pagesSent, 0);
+    expect(transport.manifestCalls, isEmpty);
+    expect(transport.commitCalls, isEmpty);
+  });
+
+  test('envelope 요청을 예산에 합산한다 (P2-D)', () async {
+    // 저장 원문 1건을 resolve해 envelope 단계에서 실제 요청이 나가게 한다.
+    const body = '{"result": {"clean": true}}';
+    final snap =
+        rawSnapshot(body, '2026-10-20T00:00:00Z', 'official', const {});
+    await cstore.db.insert('source_journal', {
+      'event_id': 'evt-env-1',
+      'project_namespace': 'ns-test',
+      'local_dataset_id': 'local-1',
+      'dataset_key': 'a' * 64,
+      'source_report_id': 'r-env-1',
+      'source_revision': 1,
+      'event_type': 'completed_observation',
+      'captured_at': '2026-10-20T00:00:00Z',
+      'capture_trigger': 'manual',
+      'schema_version': 1,
+      'parser_version': 'v1',
+      'payload_json': '{}',
+      'payload_sha256': '0' * 64,
+      'eligible': 1,
+      'contributor_fingerprint': 'fp1',
+      'connection_id': 'c1',
+      'writer_epoch': 7,
+      'consent_grant_id': 'g1',
+    });
+    final items = [
+      CampaignItem(
+        sourceReportKey: v3SourceKey('r-env-1'),
+        rawSha256: sha256.convert(utf8.encode(body)).toString(),
+        supplementSha256: snap['supplement_sha256'] as String?,
+        contentRevision: 1,
+        state: 'candidate',
+        exclusionReason: null,
+      ),
+    ];
+    // envelope 단계에서 요청 4건을 썼다고 보고하면 manifest 전에 중단한다.
+    final result = await runSend(
+        items: () => items,
+        budget: const CampaignSliceBudget(
+            timeBudget: Duration(seconds: 30), maxRequests: 4),
+        envelopeRequests: 4,
+        loadRaw: (_) async =>
+            RawSnapshotLoad(RawSnapshotState.ready, snap));
+    expect(result.decision, CampaignSendDecision.budgetExhausted);
+    expect(result.pagesSent, 0);
+    expect(transport.manifestCalls, isEmpty);
+    final record = await store.loadRun(testKey());
+    expect(record!.checkpoint['next_page'], 0);
+    expect(record.nextRetryAt, isNotNull);
+  });
+
+  test('upload lease를 가진 실행과 겹치지 않는다 (P2-D 공유 state 보호)',
+      () async {
+    await cstore.acquireLease(
+        'upload', 'other-owner', const Duration(hours: 1));
+    final blocked = await runSend();
+    expect(blocked.decision, CampaignSendDecision.notReady);
+    expect(transport.manifestCalls, isEmpty);
+    expect(transport.commitCalls, isEmpty);
+    await cstore.releaseLease('upload', 'other-owner');
+    final ok = await runSend();
+    expect(ok.decision, CampaignSendDecision.sent);
+  });
+
+  test('동시 실행 중 일반 lane lease 획득은 실패한다 (상호 배제)', () async {
+    final gate = Completer<Map<String, Object?>>();
+    transport.onManifest = (body) {
+      if (body['page'] == 0) return gate.future;
+      return {
+        'protocol': 3,
+        'request_id': body['request_id'],
+        'campaign_generation': body['campaign_generation'],
+        'manifest_version': body['manifest_version'],
+        'page': body['page'],
+        'page_sha256': body['page_sha256'],
+        'stored': true,
+        'committed': false,
+      };
+    };
+    final first = sender().send(
+      key: testKey(),
+      owner: 'owner-1',
+      status: allowedStatus(1),
+      liveAdvertisement: const {'ingest': {'contracts': [3]}},
+      isStaging: false,
+      sessionScope: testSession(),
+      listItems: testItems,
+      now: now,
+    );
+    while (transport.manifestCalls.isEmpty) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    // campaign이 upload lease를 잡고 있는 동안 일반 lane은 잡지 못한다.
+    expect(await cstore.acquireLease('upload', 'normal-probe',
+        const Duration(minutes: 1)), isFalse);
+    gate.complete({
+      'protocol': 3,
+      'request_id': transport.manifestCalls.single['request_id'],
+      'campaign_generation': 1,
+      'manifest_version': transport.manifestCalls.single['manifest_version'],
+      'page': 0,
+      'page_sha256': transport.manifestCalls.single['page_sha256'],
+      'stored': true,
+      'committed': false,
+    });
+    final r1 = await first;
+    expect(r1.decision, CampaignSendDecision.sent);
+    // 끝나면 lease가 풀려 다시 잡힌다.
+    expect(await cstore.acquireLease('upload', 'normal-probe',
+        const Duration(minutes: 1)), isTrue);
+    await cstore.releaseLease('upload', 'normal-probe');
+  });
+
+  test('commit ACK와 저장 사이 scope 변경은 중단하고 재전송은 같은 요청이다',
+      () async {
+    // commit 응답 직전에 grant를 교체한다. ACK는 유효하지만 진행 저장이
+    // 원자 fence에 걸려 중단 상태가 되고, checkpoint는 전진하지 않는다.
+    transport.onCommit = (body) {
+      unawaited(cstore.setContext({...liveCtx(), 'consent_grant_id': 'g2'}));
+      return {
+        'protocol': 3,
+        'request_id': body['request_id'],
+        'campaign_generation': body['campaign_generation'],
+        'manifest_version': body['manifest_version'],
+        'run_id': body['run_id'],
+      };
+    };
+    final first = await runSend();
+    expect(first.decision, CampaignSendDecision.stoppedStaleScope);
+    expect(first.committed, isTrue);
+    expect(first.fault, 'commit_checkpoint_fence');
+    final mid = await store.loadRun(testKey());
+    expect(mid!.checkpoint['next_page'], 2);
+    expect(mid.checkpoint.containsKey('commit_acked'), isFalse);
+    // 새 grant scope로 재시도하면 저장된 commit을 같은 request_id로 보낸다.
+    final sessionB = {...testSession(), 'consent_grant_id': 'g2'};
+    final second = await runSend(
+        session: sessionB, at: now.add(const Duration(minutes: 16)));
+    expect(second.decision, CampaignSendDecision.sent);
+    final commits = transport.commitCalls;
+    expect(commits, hasLength(2));
+    expect(commits[0]['request_id'], commits[1]['request_id']);
+    expect(second.pagesSent, 0, reason: '페이지는 다시 보내지 않는다');
   });
 }

@@ -1,4 +1,5 @@
-// P2-A: 실제 V3 HTTP 경계 + campaign ingest envelope의 runtime 연결.
+// P2-A/D: 실제 V3 HTTP 경계 + campaign ingest의 V3Upload runtime 연결 +
+// normal/campaign 공유 state·sequence 분리.
 // Mock은 http.Client 경계에서만 하고, 그 안쪽(V3Http route·JWT·timeout·응답
 // 검증, V3Upload 세션·서명·ACK)은 전부 실제 코드를 탄다.
 import 'dart:convert';
@@ -11,12 +12,14 @@ import 'package:http/testing.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'package:safetyreport/community/attestation/session_contract.dart';
-import 'package:safetyreport/community/campaign/campaign_raw_inputs.dart';
 import 'package:safetyreport/community/campaign/campaign_sender.dart'
     show V3HttpCampaignTransport;
-import 'package:safetyreport/community/campaign/manifest.dart';
+import 'package:safetyreport/community/capture/raw_ingest.dart'
+    show rawSnapshot;
 import 'package:safetyreport/community/v3/client.dart' show V3Http;
 import 'package:safetyreport/community/v3/persistence.dart' show SqlV3State;
+import 'package:safetyreport/community/v3/source_queue.dart'
+    show v3ReadyInput;
 import 'package:safetyreport/community/v3/upload.dart' show V3Upload;
 import 'package:safetyreport/community/v3/wire.dart'
     show v3HashForRequest, v3SourceKey;
@@ -62,6 +65,80 @@ Map<String, Object?> decodeBody(http.Request request) {
   return jsonDecode(utf8.decode(bytes)) as Map<String, Object?>;
 }
 
+/// ingest·receipts MockClient. V3Upload 실제 경로 검증용으로,
+/// ingest에서 본 event를 receipts 검증에 재사용한다.
+MockClient mockLaneClient(
+  List<http.Request> seen,
+  Map<String, Map<String, Object?>> eventsById,
+) =>
+    MockClient((request) async {
+      final req = request;
+      seen.add(req);
+      if (req.url.path.endsWith('/community-ingest-v3/receipts')) {
+        final body = decodeBody(req);
+        final ids = (body['event_ids'] as List).cast<String>();
+        return http.Response(
+            jsonEncode({
+              'protocol': 3,
+              'results': [
+                for (final id in ids)
+                  {
+                    'event_id': id,
+                    'attested': true,
+                    'state': 'published',
+                    'receipt_id': 'receipt-x',
+                    'content': {
+                      'source_report_key': v3SourceKey(eventsById[id]![
+                          'source_report_id'] as String),
+                      'raw_sha256': (eventsById[id]!['raw'] as Map)['sha256'],
+                      'supplement_sha256': eventsById[id]![
+                          'supplement_sha256'],
+                      'content_revision': 1,
+                    },
+                  },
+              ],
+            }),
+            200);
+      }
+      if (req.url.path.endsWith('/community-ingest-v3')) {
+        final body = decodeBody(req);
+        final events = (body['events'] as List).cast<Map>();
+        final event = events.single;
+        eventsById[event['event_id'] as String] =
+            event.cast<String, Object?>();
+        return http.Response(
+            jsonEncode({
+              'protocol': 3,
+              'request_id': body['request_id'],
+              'request_digest': v3HashForRequest(body),
+              'dataset_revision': '1',
+              'eligibility_revision': '1',
+              'challenge': null,
+              'results': [
+                {
+                  'event_id': event['event_id'],
+                  'status': 'stored',
+                  'durable': true,
+                  'attested': true,
+                  'receipt_id': 'receipt-x',
+                  'content': {
+                    'source_report_key': v3SourceKey(
+                        event['source_report_id'] as String),
+                    'raw_sha256': (event['raw'] as Map)['sha256'],
+                    'supplement_sha256': event['supplement_sha256'],
+                    'content_revision': 1,
+                  },
+                  'parse_status': 'parsed',
+                  'publication_status': 'published',
+                  'not_public_reason': null,
+                },
+              ],
+            }),
+            200);
+      }
+      return http.Response('{"error": {"code": "request_failed"}}', 400);
+    });
+
 void main() {
   test('V3HttpCampaignTransport는 실제 route·JWT·header로 보낸다', () async {
     final seen = <http.Request>[];
@@ -69,8 +146,9 @@ void main() {
       origin: 'https://x.test',
       publicKey: 'pk-test',
       client: MockClient((request) async {
-        seen.add(request);
-        final body = decodeBody(request);
+        final req = request;
+        seen.add(req);
+        final body = decodeBody(req);
         return http.Response(
             jsonEncode({
               'protocol': 3,
@@ -96,8 +174,7 @@ void main() {
     expect(seen, hasLength(1));
     final req = seen.single;
     expect(req.method, 'POST');
-    expect(
-        req.url.path, '/functions/v1/community-ingest-v3/campaign/manifest');
+    expect(req.url.path, '/functions/v1/community-ingest-v3/campaign/manifest');
     expect(req.headers['Authorization'], 'Bearer tok-test');
     expect(req.headers['apikey'], 'pk-test');
     expect(req.headers['Content-Type'], 'application/json');
@@ -108,101 +185,25 @@ void main() {
       () async {
     sqfliteFfiInit();
     final requests = <http.Request>[];
-    // ingest에서 본 event를 receipts 검증에 재사용한다.
     final eventsById = <String, Map<String, Object?>>{};
-
     final api = V3Http(
       origin: 'https://x.test',
       publicKey: 'pk-test',
-      client: MockClient((request) async {
-        final req = request;
-        requests.add(req);
-        if (req.url.path.endsWith('/community-ingest-v3/receipts')) {
-          final body = decodeBody(req);
-          final ids = (body['event_ids'] as List).cast<String>();
-          return http.Response(
-              jsonEncode({
-                'protocol': 3,
-                'results': [
-                  for (final id in ids)
-                    {
-                      'event_id': id,
-                      'attested': true,
-                      'state': 'published',
-                      'receipt_id': 'receipt-1',
-                      'content': {
-                        'source_report_key': v3SourceKey(eventsById[id]![
-                            'source_report_id'] as String),
-                        'raw_sha256':
-                            (eventsById[id]!['raw'] as Map)['sha256'],
-                        'supplement_sha256': eventsById[id]![
-                            'supplement_sha256'],
-                        'content_revision': 1,
-                      },
-                    },
-                ],
-              }),
-              200);
-        }
-        if (req.url.path.endsWith('/community-ingest-v3')) {
-          final body = decodeBody(req);
-          final events = (body['events'] as List).cast<Map>();
-          final event = events.single;
-          eventsById[event['event_id'] as String] =
-              event.cast<String, Object?>();
-          final canonical =
-              v3HashForRequest(body.cast<String, Object?>());
-          return http.Response(
-              jsonEncode({
-                'protocol': 3,
-                'request_id': body['request_id'],
-                'request_digest': canonical,
-                'dataset_revision': '1',
-                'eligibility_revision': '1',
-                'challenge': null,
-                'results': [
-                  {
-                    'event_id': event['event_id'],
-                    'status': 'stored',
-                    'durable': true,
-                    'attested': true,
-                    'receipt_id': 'receipt-1',
-                    'content': {
-                      'source_report_key': v3SourceKey(
-                          event['source_report_id'] as String),
-                      'raw_sha256': (event['raw'] as Map)['sha256'],
-                      'supplement_sha256': event['supplement_sha256'],
-                      'content_revision': 1,
-                    },
-                    'parse_status': 'parsed',
-                    'publication_status': 'published',
-                    'not_public_reason': null,
-                  },
-                ],
-              }),
-              200);
-        }
-        return http.Response('{"error": {"code": "request_failed"}}', 400);
-      }),
+      client: mockLaneClient(requests, eventsById),
       token: ({rejected}) async => 'tok-test',
       current: () async => true,
     );
-
     final db = await databaseFactoryFfi.openDatabase(inMemoryDatabasePath);
     addTearDown(db.close);
     final state = SqlV3State(db, 'owner/dataset/local');
     await state.initialize();
     final session = testSession();
-    final item = CampaignItem(
-      sourceReportKey: 'a' * 64,
-      rawSha256: 'd' * 64,
-      supplementSha256: 'e' * 64,
-      contentRevision: 1,
-      state: 'candidate',
-      exclusionReason: null,
-    );
-    final inputs = campaignRawInputs([item]);
-    expect(inputs, hasLength(1));
+    const rawBody = '{"result": {"clean": true}}';
+    final snapshot =
+        rawSnapshot(rawBody, '2026-10-20T00:00:00Z', 'official', const {});
+    final inputs = [
+      v3ReadyInput('r-camp-9', snapshot, DateTime.now().toUtc()),
+    ];
     final upload = V3Upload(
       api: api,
       state: state,
@@ -222,6 +223,7 @@ void main() {
       manifestVersion: 'cccccccc-cccc-4ccc-cccc-cccccccccccc',
     );
     expect(result['sent'], 1);
+    expect(result['acked'], 1);
     final ingest = requests
         .singleWhere((r) => r.url.path.endsWith('community-ingest-v3'));
     expect(ingest.method, 'POST');
@@ -231,5 +233,94 @@ void main() {
     expect(sent['campaign_generation'], 1);
     expect(sent['manifest_version'], 'cccccccc-cccc-4ccc-cccc-cccccccccccc');
     expect(sent['run_id'], 'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb');
+    // 원문 바이트가 그대로 실린다 (item JSON 대용이 아님).
+    final event = (sent['events'] as List).single as Map;
+    expect((event['raw'] as Map)['body'], rawBody);
+    // 일반 업로드 기본값은 그대로다 (purpose=upload·둘 다 null).
+    final normalInput =
+        v3ReadyInput('r-x', snapshot, DateTime.now().toUtc());
+    expect(
+      (normalInput['metadata'] as Map)['collection_purpose'],
+      'stored_backfill',
+    );
+  });
+
+  test('normal lane과 campaign lane은 공유 state에서 충돌하지 않는다 (P2-D)',
+      () async {
+    sqfliteFfiInit();
+    final requests = <http.Request>[];
+    final eventsById = <String, Map<String, Object?>>{};
+    final api = V3Http(
+      origin: 'https://x.test',
+      publicKey: 'pk-test',
+      client: mockLaneClient(requests, eventsById),
+      token: ({rejected}) async => 'tok-test',
+      current: () async => true,
+    );
+    final db = await databaseFactoryFfi.openDatabase(inMemoryDatabasePath);
+    addTearDown(db.close);
+    final state = SqlV3State(db, 'owner/dataset/local');
+    await state.initialize();
+    final session = testSession();
+    final seenSequences = <int>[];
+    var seq = 100;
+    Future<int> alloc() async => ++seq;
+    const rawBody = '{"result": {"clean": true}}';
+    final snapshot =
+        rawSnapshot(rawBody, '2026-10-20T00:00:00Z', 'official', const {});
+    Future<Map<String, int>> runLane(
+      List<Map<String, Object?>> inputs, {
+      String purpose = 'upload',
+      Object? generation,
+      String? manifestVersion,
+      required String runId,
+    }) =>
+        V3Upload(
+          api: api,
+          state: state,
+          session: () async => session,
+          sequence: (_) async {
+            final s = await alloc();
+            seenSequences.add(s);
+            return s;
+          },
+          sign: (_) async => fakeDer(),
+          current: () async => true,
+          runId: () async => runId,
+        ).run(
+          inputs: inputs,
+          version: '2.7.0',
+          trigger: 'manual',
+          datasetKey: 'a' * 64,
+          purpose: purpose,
+          campaignGeneration: generation,
+          manifestVersion: manifestVersion,
+        );
+    final normalResult = await runLane(
+      [
+        {
+          ...v3ReadyInput('r-normal-1', snapshot, DateTime.now().toUtc()),
+        },
+      ],
+      runId: 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+    );
+    expect(normalResult['sent'], 1);
+    final campResult = await runLane(
+      [
+        {
+          ...v3ReadyInput('r-camp-1', snapshot, DateTime.now().toUtc()),
+        },
+      ],
+      purpose: 'campaign',
+      generation: 2,
+      manifestVersion: 'cccccccc-cccc-4ccc-cccc-cccccccccccc',
+      runId: 'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',
+    );
+    expect(campResult['sent'], 1);
+    // 같은 allocator를 쓰므로 sequence가 겹치지 않는다 (P2-B).
+    expect(seenSequences.toSet(), hasLength(seenSequences.length));
+    // batch/ack 행은 event_id별로 분리돼 서로 덮지 않는다.
+    final acks = await state.entries('ack:');
+    expect(acks.length, 2);
   });
 }

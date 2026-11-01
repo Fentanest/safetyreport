@@ -17,6 +17,10 @@ import 'package:safetyreport/community/campaign/campaign_sender.dart'
     show runCampaignLane, CampaignSendDecision;
 import 'package:safetyreport/community/campaign/manifest.dart';
 import 'package:safetyreport/community/campaign/run_key.dart';
+import 'package:safetyreport/community/capture/raw_capture_source.dart'
+    show RawSnapshotLoad, RawSnapshotState;
+import 'package:safetyreport/community/capture/raw_ingest.dart'
+    show rawSnapshot;
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/v3/client.dart' show V3Http;
 import 'package:safetyreport/community/v3/wire.dart'
@@ -88,6 +92,34 @@ void main() {
     addTearDown(() => CommunityStore.closeForTest(store.path));
     await store.setContext(liveCtx());
     await store.setMeta('local_dataset_id', 'local-1');
+    // 실제 저장 원문: journal 행 + raw 스냅샷 (item 해시의 역상).
+    const rawBody = '{"result": {"clean": true}}';
+    final snapshot = rawSnapshot(
+      rawBody,
+      '2026-10-20T00:00:00Z',
+      'official',
+      const {},
+    );
+    await store.db.insert('source_journal', {
+      'event_id': 'evt-1',
+      'project_namespace': 'ns-test',
+      'local_dataset_id': 'local-1',
+      'dataset_key': 'a' * 64,
+      'source_report_id': 'r-camp-1',
+      'source_revision': 1,
+      'event_type': 'completed_observation',
+      'captured_at': '2026-10-20T00:00:00Z',
+      'capture_trigger': 'manual',
+      'schema_version': 1,
+      'parser_version': 'v1',
+      'payload_json': '{}',
+      'payload_sha256': '0' * 64,
+      'eligible': 1,
+      'contributor_fingerprint': 'fp1',
+      'connection_id': _connection,
+      'writer_epoch': 7,
+      'consent_grant_id': _grant,
+    });
 
     final requests = <http.Request>[];
     final eventsById = <String, Map<String, Object?>>{};
@@ -212,9 +244,10 @@ void main() {
       isStaging: false,
       listItems: () => [
         CampaignItem(
-          sourceReportKey: 'b' * 64,
-          rawSha256: 'd' * 64,
-          supplementSha256: 'e' * 64,
+          sourceReportKey: v3SourceKey('r-camp-1'),
+          rawSha256:
+              ((snapshot['raw'] as Map)['sha256'] as String),
+          supplementSha256: snapshot['supplement_sha256'] as String?,
           contentRevision: 1,
           state: 'candidate',
           exclusionReason: null,
@@ -223,11 +256,17 @@ void main() {
       now: DateTime.now().toUtc(),
       sessionFactory: () async => testSession(),
       sign: (_) async => fakeDer(),
-      sequence: (_) async => 1,
+      sequenceAllocator: (() {
+        var n = 1000;
+        return () async => ++n;
+      })(),
+      loadRaw: (_) async =>
+          RawSnapshotLoad(RawSnapshotState.ready, snapshot),
       store: store,
       api: api,
       sessionOwner: () async => _account,
       sessionLoginEpoch: () async => 'e1',
+      current: () async => true,
     );
     expect(result.decision, CampaignSendDecision.sent,
         reason: 'fault=${result.fault}');
@@ -255,5 +294,27 @@ void main() {
     expect(manifestBody['purpose'], 'campaign');
     expect(manifestBody['campaign_generation'], 1);
     expect(manifestBody['manifest_version'], isA<String>());
+    // ingest envelope은 저장 원문 바이트를 싣는다 (item JSON 대용 금지).
+    final ingest = requests.singleWhere(
+        (r) => r.url.path.endsWith('community-ingest-v3'));
+    final ingestBody = decodeBody(ingest);
+    expect(ingestBody['purpose'], 'campaign');
+    expect(ingestBody['campaign_generation'], 1);
+    expect(ingestBody['manifest_version'], manifestBody['manifest_version']);
+    expect(ingestBody['run_id'], manifestBody['run_id']);
+    final ingestEvent = (ingestBody['events'] as List).single as Map;
+    expect((ingestEvent['raw'] as Map)['body'],
+        '{"result": {"clean": true}}');
+    // 같은 session allocator를 공유하므로 ingest·manifest·commit의
+    // sequence는 모두 다르다 (P2-B). freeze 때 예약한 manifest·commit
+    // 번호를 그대로 쓰고, envelope은 그 뒤를 잇는다.
+    final sequences = [
+      for (final r in requests) decodeBody(r)['sequence'],
+    ].whereType<int>().toList();
+    expect(sequences.toSet(), hasLength(sequences.length));
+    expect(manifestBody['sequence'], 1001);
+    final commitBody = decodeBody(requests.singleWhere(
+        (r) => r.url.path.endsWith('/campaign/manifest/commit')));
+    expect(commitBody['sequence'], 1002);
   });
 }
