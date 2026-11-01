@@ -319,6 +319,13 @@ Future<int> blockSupersededCorrections(
 /// (fingerprint, dataset) was sealed, or its dataset carries a legacy seal.
 /// [datasetCol]/[fpCol] are the column references (with or without alias).
 /// Appended args go to [args]. Empty when nothing is sealed.
+///
+/// NULL safety (P2-A): the match is always true/false, never NULL. A NULL
+/// dataset cannot be attributed to any sealed scope, so the row stays a
+/// legacy candidate instead of vanishing from every legacy query
+/// (`NOT (NULL)` would filter it out of nextDueAt/selection/cleanup and
+/// park it forever). Same NULL policy for journal-direct and outbox-subquery
+/// conditions.
 String _sealedCondition(SealedScopes sealed, List<Object?> args,
     {required String datasetCol, required String fpCol}) {
   final parts = <String>[];
@@ -333,7 +340,8 @@ String _sealedCondition(SealedScopes sealed, List<Object?> args,
     args.add(fp);
     args.addAll(datasets);
   });
-  return parts.join(' OR ');
+  if (parts.isEmpty) return '';
+  return '($datasetCol IS NOT NULL AND (${parts.join(' OR ')}))';
 }
 
 class CommunityUploader {

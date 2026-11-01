@@ -382,16 +382,116 @@ void main() {
     expect(result.result, 'no_pending');
   });
 
-  test('활성화 전 []이면 v3가 아니라 legacy 경로를 탄다(활성화 없음)', () async {
+  test('dataset NULL 행은 fp 봉인이 있어도 legacy 대상이다(P2-A NULL)',
+      () async {
     await seedLegacy(1);
+    // dataset 귀속을 알 수 없는 행: namespace만 실제 값, 나머지는 현 귀속과 일치.
+    final ns = projectNamespace('https://example.supabase.co');
+    await store.db.insert('source_journal', {
+      'event_id': 'legacy-null',
+      'project_namespace': ns,
+      'local_dataset_id': 'local-1',
+      'dataset_key': null,
+      'source_report_id': 'r-null',
+      'source_revision': 99,
+      'event_type': 'completed_observation',
+      'captured_at': '2026-10-20T00:00:00Z',
+      'capture_trigger': 'manual',
+      'schema_version': 1,
+      'parser_version': 'v1',
+      'payload_json': '{}',
+      'payload_sha256': 'x',
+      'eligible': 1,
+      'contributor_fingerprint': 'fp1',
+      'connection_id': 'c1',
+      'writer_epoch': 7,
+      'consent_grant_id': 'g1',
+    });
+    await store.db.insert('outbox', {
+      'event_id': 'legacy-null',
+      'state': 'pending',
+      'next_retry_at': '2026-01-01T00:00:00Z',
+      'enqueued_trigger': 'manual',
+      'enqueued_at': '2026-10-20T00:00:00Z',
+    });
     fetchScript.addAll([
-      {'ingest': {'contracts': []}},
+      {'ingest': {'contracts': [3]}},
     ]);
-    final r = await uploader().requestCommunityUpload('manual');
-    // v3 lane은 attestation 설정이 없어 cooldown에서 멈춘다. legacy 경로는
-    // 그 코드가 나올 수 없으므로, cooldown 아님 = legacy lane을 탄 것이다.
-    // (적재 1건은 legacy lane의 조회 조건을 다 갖추지 못해 no_pending이다.)
-    expect(r.result, 'no_pending');
-    expect(await store.meta('v3_activation:owner-1/d1'), isNull);
+    expect((await uploader().requestCommunityUpload('manual')).result,
+        'cooldown');
+    // d2로 전환(미활성). d1(fp1) 봉인은 남는다.
+    await store.rotateDataset('official_account_change');
+    await store.setContext({
+      'contributor_fingerprint': 'fp1',
+      'connection_id': 'c1',
+      'writer_epoch': 7,
+      'dataset_key': 'd2',
+      'consent_grant_id': 'g1',
+      'policy_version': 'p1',
+      'consent_text_sha256': 's1',
+      'source_app': 'safetyreport-mobile',
+      'source_mode': 'standalone',
+    });
+    // NULL 행은 봉인 판정 불가 → due·선택에 보여야 한다(영구 대기 금지).
+    expect(await uploader().nextDueAt(), isNotNull);
+    fetchScript.addAll([null]);
+    await uploader().requestCommunityUpload('manual');
+    expect(legacyCalls, greaterThan(0),
+        reason: 'NULL-dataset row must stay selectable');
+    // d1 봉인 행은 그대로다.
+    final d1 = await store.db
+        .query('outbox', where: 'event_id=?', whereArgs: ['legacy-0']);
+    expect(d1.single['state'], 'pending');
+  });
+
+  test('dataset NULL 행은 구형 dataset-wide 봉인에서도 legacy 대상이다(P2-A NULL)',
+      () async {
+    final ns = projectNamespace('https://example.supabase.co');
+    await store.db.insert('source_journal', {
+      'event_id': 'legacy-null',
+      'project_namespace': ns,
+      'local_dataset_id': 'local-1',
+      'dataset_key': null,
+      'source_report_id': 'r-null',
+      'source_revision': 99,
+      'event_type': 'completed_observation',
+      'captured_at': '2026-10-20T00:00:00Z',
+      'capture_trigger': 'manual',
+      'schema_version': 1,
+      'parser_version': 'v1',
+      'payload_json': '{}',
+      'payload_sha256': 'x',
+      'eligible': 1,
+      'contributor_fingerprint': 'fp1',
+      'connection_id': 'c1',
+      'writer_epoch': 7,
+      'consent_grant_id': 'g1',
+    });
+    await store.db.insert('outbox', {
+      'event_id': 'legacy-null',
+      'state': 'pending',
+      'next_retry_at': '2026-01-01T00:00:00Z',
+      'enqueued_trigger': 'manual',
+      'enqueued_at': '2026-10-20T00:00:00Z',
+    });
+    // 지문 없는 구형 봉인값(d1 dataset-wide).
+    await store.setMeta('v3_activation:owner-1/d1',
+        jsonEncode({'since': '2026-11-01T00:00:00Z'}));
+    await store.setContext({
+      'contributor_fingerprint': 'fp1',
+      'connection_id': 'c1',
+      'writer_epoch': 7,
+      'dataset_key': 'd2',
+      'consent_grant_id': 'g1',
+      'policy_version': 'p1',
+      'consent_text_sha256': 's1',
+      'source_app': 'safetyreport-mobile',
+      'source_mode': 'standalone',
+    });
+    expect(await uploader().nextDueAt(), isNotNull);
+    fetchScript.addAll([null]);
+    await uploader().requestCommunityUpload('manual');
+    expect(legacyCalls, greaterThan(0),
+        reason: 'NULL-dataset row must stay selectable under legacy seal');
   });
 }

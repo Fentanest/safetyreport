@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-11-02 — W4 R2⁗ 대응 (P2-A NULL 봉인 조건)
+
+- P2-A: 봉인 일치 조건이 dataset_key NULL에 대해 NULL이 되어, 미봉인 legacy 행이 `NOT (...)`에서 빠져 nextDueAt·선택·정리에서 영구 대기하던 문제를 고쳤다. 조건을 `IS NOT NULL` 가드 뒤에 두어 항상 true/false가 되게 하고, journal 직접 조건과 outbox 서브쿼리에 같은 NULL 정책을 적용한다. 시험: fp 봉인·구형 dataset-wide 봉인 각각에서 dataset NULL 행이 due·선택에 남음(가드 제거 시 2건 실패로 역검증).
+
 ## 2026-11-02 — W4 R2‴ 대응 (P2-A 행 귀속 봉인 · P2-B gate 확정 뒤 id)
 
 - P2-A: 봉인을 현재 세션 기준이 아니라 각 행의 원래 (fingerprint, dataset) 귀속으로 판정한다. `_markV3Active`가 봉인 당시 계정 지문을 activation 값에 함께 적고, legacy SQL은 모든 `v3_activation:` 값을 모아 (지문, dataset) 봉인 집합을 만든다. owner 전환 뒤에도 이전 owner 봉인 행은 제외되고, 새 owner/dataset 미활성 정책은 유지된다. 시험: owner-1/d1 봉인 → owner-2/d2 전환 → legacy HTTP 0·행 무변화·`no_pending`·d2 미봉인. (수정 중 발견: meta 접두사가 `v3_activation:`(콜론)이므로 LIKE/substr 조건을 그에 맞춤.)
