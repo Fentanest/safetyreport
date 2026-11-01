@@ -145,6 +145,13 @@ class V3Upload {
     // manifest revision 확정값 (source_report_id -> revision).
     // campaign은 journal 검증 revision을 그대로 싣는다 (head+1이 아님).
     Map<String, int>? revisionOverrides,
+    // 이미 조회된 receipt의 재조회를 건너뛴다 (P2-D campaign slice 모드).
+    // true면 각 receipt를 최초 1회만 조회하고, due 따라잡기(_pollDueReceipts)
+    // 도 생략한다. 재조회는 일반 lane 실행·due 스케줄에 맡기고 slice 예산을
+    // 독점하지 않는다. 미확인 ACK(ack만 있고 receipt 없음)은 계속 조회한다.
+    // 파싱 결과를 완료로 바꾸거나 canonical 요청을 버리지 않는다.
+    // 일반 lane 기본값은 false(기존 동작 유지)다.
+    bool pollStoredReceipts = true,
   }) async {
     try {
       return await _run(
@@ -157,6 +164,7 @@ class V3Upload {
         campaignGeneration: campaignGeneration,
         manifestVersion: manifestVersion,
         revisionOverrides: revisionOverrides,
+        pollStoredReceipts: pollStoredReceipts,
       );
     } on V3Failure catch (error) {
       if (error.retryable && error.code != 'cooldown') {
@@ -178,6 +186,7 @@ class V3Upload {
     Object? campaignGeneration,
     String? manifestVersion,
     Map<String, int>? revisionOverrides,
+    bool pollStoredReceipts = true,
   }) async {
     await fence();
     await _backfillDueKeys();
@@ -297,6 +306,11 @@ class V3Upload {
       if (receiptState == 'published' || receiptState == 'not_public') {
         continue;
       }
+      if (!pollStoredReceipts && receiptRow != null) {
+        // campaign slice 모드: 이미 한 번 조회한 receipt는 다시 묻지 않는다.
+        // 최초 조회는 위를 통과했으므로 계속 조회된다.
+        continue;
+      }
       fresh.add(_ReceiptQuery(
         id: id,
         event: e,
@@ -308,7 +322,11 @@ class V3Upload {
     await _pollReceipts(result, datasetKey, fresh, repolled: false);
     // Waiting receipts whose poll time is due are re-polled here (bounded),
     // so an unchanged source does not stall them while the queue stays quiet.
-    await _pollDueReceipts(result, datasetKey);
+    // campaign slice 모드에서는 생략한다: due 따라잡기가 slice 예산을
+    // 독점하지 않게 하고, 재조회는 일반 lane 실행에 맡긴다.
+    if (pollStoredReceipts) {
+      await _pollDueReceipts(result, datasetKey);
+    }
     return result;
   }
 

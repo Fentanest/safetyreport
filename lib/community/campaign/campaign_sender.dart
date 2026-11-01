@@ -1716,6 +1716,10 @@ Future<CampaignSendResult> runCampaignLane({
         campaignGeneration: key.generation,
         manifestVersion: fix.manifestVersion,
         revisionOverrides: revisionOverrides,
+        // campaign slice는 receipt를 최초 1회만 조회한다 (P2-D):
+        // 미완료 재조회가 slice 예산을 독점해 manifest로 전진하지 못하는
+        // 정체를 막는다. outcome 학습은 일반 lane·due 스케줄에 맡긴다.
+        pollStoredReceipts: false,
       );
       // delta만 합산한다 (P2-D: 누적값 재합산 금지).
       return {...result, 'requests': httpSends - before};

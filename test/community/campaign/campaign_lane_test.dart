@@ -1356,8 +1356,7 @@ void main() {
         hasLength(1));
   });
 
-  test('100건 처리 뒤 maxRequests=4 slice가 끝까지 재개한다 (P2-D)', () async {
-    var rejectManifest = true;
+  test('100건 처리 뒤 maxRequests=4 slice가 끝까지 재개한다 (P2-D)', () async {    var rejectManifest = true;
     final lane = await openLane(intercept: (req) async {
       if (rejectManifest && req.url.path.endsWith('/campaign/manifest')) {
         return http.Response(
@@ -1437,6 +1436,146 @@ void main() {
     expect(
         retries.where((r) => r.url.path.endsWith('/campaign/manifest/commit')),
         hasLength(1));
+    expect(last!.decision, CampaignSendDecision.sent);
+    expect(last.committed, isTrue);
+  });
+
+  test('published·pending·failed·unknown 혼합 100건도 slice가 전진한다 (P2-D)', () async {
+    // Astra pending_progress probe 이관: 미완료 receipt가 앞 chunk 예산을
+    // 독점하지 않고 pending manifest·뒤쪽이 전진해야 한다. 파싱 결과를
+    // 완료로 바꾸거나 미확인 canonical 요청을 버리지 않는다.
+    var rejectManifest = true;
+    final events = <String, Map<String, Object?>>{};
+    Map<String, Object?> contentOf(Map e) => {
+          'source_report_key': v3SourceKey(e['source_report_id'] as String),
+          'raw_sha256': (e['raw'] as Map)['sha256'],
+          'supplement_sha256': e['supplement_sha256'],
+          'content_revision': e['source_revision'],
+        };
+    // 인덱스별 혼합: 1→published, 2→parse_pending, 3→parse_failed,
+    // 0→unknown (25건씩).
+    String mixedState(String eventId) {
+      final n = int.parse(eventId.split('-').last);
+      switch (n % 4) {
+        case 1:
+          return 'published';
+        case 2:
+          return 'parse_pending';
+        case 3:
+          return 'parse_failed';
+        default:
+          return 'unknown';
+      }
+    }
+
+    final lane = await openLane(intercept: (req) async {
+      if (rejectManifest && req.url.path.endsWith('/campaign/manifest')) {
+        return http.Response(
+            '{"error": {"code": "temporary", "retryable": true}}', 503);
+      }
+      final body = decodeBody(req);
+      if (req.url.path.endsWith('/community-ingest-v3') &&
+          !req.url.path.endsWith('/receipts')) {
+        final e = (body['events'] as List).single as Map;
+        events[e['event_id'] as String] = e.cast<String, Object?>();
+        return null;
+      }
+      if (req.url.path.endsWith('/receipts')) {
+        return http.Response(
+            jsonEncode({
+              'protocol': 3,
+              'results': [
+                for (final id in (body['event_ids'] as List).cast<String>())
+                  {
+                    'event_id': id,
+                    'attested': true,
+                    'state': mixedState(events[id]!['source_report_id'] as String),
+                    'receipt_id': 'receipt-x',
+                    'content': contentOf(events[id]!),
+                    'not_public_reason': null,
+                  },
+              ],
+            }),
+            200);
+      }
+      return null;
+    });
+    final original = (await lane.store.db.query('source_journal')).single;
+    final ids = ['r-camp-1'];
+    for (var i = 2; i <= 100; i++) {
+      final id = 'r-camp-$i';
+      ids.add(id);
+      await lane.store.db.insert('source_journal', {
+        ...original,
+        'event_id': 'evt-$i',
+        'source_report_id': id,
+        'source_revision': i,
+      });
+    }
+    var seq = 9100;
+    Future<CampaignSendResult> send(int max, int attempt) => runCampaignLane(
+          key: lane.key,
+          status: CampaignStatusInput(
+              generation: 1,
+              state: 'pending',
+              operation: 'collect',
+              uploadAllowed: 'allowed'),
+          liveAdvertisement: const {'ingest': {'contracts': [3]}},
+          isStaging: false,
+          listItems: () => [
+            for (final id in ids)
+              CampaignItem(
+                sourceReportKey: v3SourceKey(id),
+                rawSha256:
+                    sha256.convert(utf8.encode(lane.rawBody)).toString(),
+                supplementSha256:
+                    lane.snapshot['supplement_sha256'] as String?,
+                contentRevision: int.parse(id.split('-').last),
+                state: 'candidate',
+                exclusionReason: null,
+              ),
+          ],
+          now: DateTime.now().toUtc().add(Duration(minutes: 16 * attempt)),
+          sessionFactory: () async => testSession(),
+          sign: (_) async => fakeDer(),
+          sequenceAllocator: () async => ++seq,
+          loadRaw: (_) async =>
+              RawSnapshotLoad(RawSnapshotState.ready, lane.snapshot),
+          store: lane.store,
+          httpClient: lane.counting,
+          token: ({rejected}) async => 'tok-test',
+          sessionOwner: () async => _account,
+          sessionLoginEpoch: () async => 'e1',
+          current: () async => true,
+          budget: CampaignSliceBudget(
+              maxRequests: max, timeBudget: const Duration(minutes: 2)),
+        );
+    final first = await send(1000, 0);
+    expect(first.decision, CampaignSendDecision.notReady);
+    expect(
+        lane.requests
+            .where((r) => r.url.path.endsWith('community-ingest-v3')),
+        hasLength(100));
+    rejectManifest = false;
+    final start = lane.requests.length;
+    CampaignSendResult? last;
+    for (var i = 1; i <= 3; i++) {
+      last = await send(4, i);
+    }
+    final retries = lane.requests.skip(start).toList();
+    // 미완료 receipt 재조회가 예산을 독점하지 않는다: 재개분은 제어 요청이다.
+    expect(retries.where((r) => r.url.path.endsWith('/receipts')), isEmpty);
+    expect(
+        retries.where((r) => r.url.path.endsWith('/campaign/manifest')),
+        hasLength(1));
+    expect(
+        retries.where((r) => r.url.path.endsWith('/campaign/manifest/commit')),
+        hasLength(1));
+    // ingest는 최초 100건 그대로, 미확인 canonical 요청을 버리지 않았다.
+    expect(
+        lane.requests
+            .where((r) => r.url.path.endsWith('community-ingest-v3')),
+        hasLength(100));
     expect(last!.decision, CampaignSendDecision.sent);
     expect(last.committed, isTrue);
   });
