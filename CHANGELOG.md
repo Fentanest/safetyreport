@@ -3,7 +3,7 @@
 ## 2026-11-02 — W4 R2‴ 대응 (P2-A 행 귀속 봉인 · P2-B gate 확정 뒤 id)
 
 - P2-A: 봉인을 현재 세션 기준이 아니라 각 행의 원래 (fingerprint, dataset) 귀속으로 판정한다. `_markV3Active`가 봉인 당시 계정 지문을 activation 값에 함께 적고, legacy SQL은 모든 `v3_activation:` 값을 모아 (지문, dataset) 봉인 집합을 만든다. owner 전환 뒤에도 이전 owner 봉인 행은 제외되고, 새 owner/dataset 미활성 정책은 유지된다. 시험: owner-1/d1 봉인 → owner-2/d2 전환 → legacy HTTP 0·행 무변화·`no_pending`·d2 미봉인. (수정 중 발견: meta 접두사가 `v3_activation:`(콜론)이므로 LIKE/substr 조건을 그에 맞춤.)
-- P2-B: keyed run id를 gate·context·owner 검증이 끝난 scope에서 한 번만 계산한다(`_runUpload`의 epoch 검사 뒤). gate 전 snapshot과 후 snapshot을 혼용하지 않고, 이 id를 uploader 결과·envelope(`fixedRunId`)가 공유한다. dataset·owner가 없어 keyed를 만들 수 없으면 임의 UUID를 쓰되 결과 코드에 `run_id_unkeyed`를 덧붙여 표시한다(기존 outcome 코드 유지). 시험: gate가 d1→d2로 갱신해도 결과 id는 d2 keyed와 같고 d1과 다름.
+- P2-B: keyed run id를 gate·context·owner 검증이 끝난 scope에서 한 번만 계산한다(`_runUpload`의 epoch 검사 뒤). gate 전 snapshot과 후 snapshot을 혼용하지 않고, 이 id를 uploader 결과·envelope(`fixedRunId`)가 공유한다. dataset·owner가 없어 keyed를 만들 수 없으면 임의 UUID를 쓰되 `UploadRunResult.runIdKeyed=false`로 표시한다(errorCode는 그대로 두어 스케줄·패널의 기존 코드 매칭을 깨지 않는다). 시험: gate가 d1→d2로 갱신해도 결과 id는 d2 keyed와 같고 d1과 다르며 keyed 표시; dataset 없는 context 실행은 미표시.
 
 ## 2026-11-02 — W4 R2″ 대응 (D26수정 P2-B · P2-C · P2-A · P3-A)
 

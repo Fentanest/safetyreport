@@ -126,6 +126,10 @@ class UploadRunResult {
     this.errorCode,
     this.requestIds = const [],
     this.nextAttemptAt,
+    // P2-B: runId가 gate 확정 뒤 scope에서 계산된 keyed id인지. 아니면
+    // (로그아웃·dataset 없음·resolver 실패) 임의 UUID이며 envelope join에
+    // 쓸 수 없다. errorCode를 바꾸지 않고 이 사실만 표시한다.
+    this.runIdKeyed = true,
   });
 
   final String runId;
@@ -136,6 +140,9 @@ class UploadRunResult {
 
   /// cooldown 이면 다음 시도 가능 시각(UTC ISO).
   final String? nextAttemptAt;
+
+  /// gate 확정 뒤 scope에서 계산된 keyed id인지. false면 임의 UUID다.
+  final bool runIdKeyed;
 }
 
 /// 지도 탭 패널용 상태(현재 context 계정 것만, UC-1 §1-7). 원문·토큰 없음. 시각은 UTC ISO.
@@ -701,6 +708,7 @@ class CommunityUploader {
         result = UploadRunResult(
           runId: runId,
           result: 'busy_other_run',
+          runIdKeyed: false,
         );
       } else {
         leasedStore = earlyStore;
@@ -735,9 +743,8 @@ class CommunityUploader {
           result = UploadRunResult(
             runId: resolvedRunId,
             result: 'failed',
-            errorCode: resolvedKeyed == false
-                ? _withUnkeyedMarker(e.runtimeType.toString())
-                : e.runtimeType.toString(),
+            errorCode: e.runtimeType.toString(),
+            runIdKeyed: resolvedKeyed ?? false,
           );
           try {
             await _recordRun(
@@ -750,6 +757,7 @@ class CommunityUploader {
         runId: runId,
         result: 'failed',
         errorCode: 'internal',
+        runIdKeyed: false,
       );
     } finally {
       if (leasedStore != null) {
@@ -993,6 +1001,7 @@ class CommunityUploader {
         runId: newUuidV4(_random),
         result: 'blocked_gate',
         errorCode: 'client_mode',
+        runIdKeyed: false,
       );
     }
     if (!await gate.requireFresh()) {
@@ -1000,6 +1009,7 @@ class CommunityUploader {
         runId: newUuidV4(_random),
         result: _gateResult(gate.blockedState),
         errorCode: gate.blockedState ?? 'gate_not_fresh',
+        runIdKeyed: false,
       );
     }
     final latest = await store.db.rawQuery('''
@@ -1017,6 +1027,7 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
         runId: newUuidV4(_random),
         result: 'no_pending',
         counts: {'reshare_issued': 0},
+        runIdKeyed: false,
       );
     }
     return requestCommunityUpload('reshare');
@@ -1037,15 +1048,6 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
       return 'needs_auth';
     }
     return 'blocked_gate';
-  }
-
-  /// keyed run_id 보장이 없을 때(로그아웃·dataset 없음·resolver 실패) 결과에
-  /// 남기는 표시. 기존 outcome 코드는 유지하고 뒤에 덧붙인다. 조용한 임의
-  /// UUID 고정을 막는다.
-  static String _withUnkeyedMarker(String? code) {
-    if (code == null) return 'run_id_unkeyed';
-    if (code.contains('run_id_unkeyed')) return code;
-    return '$code+run_id_unkeyed';
   }
 
   Future<UploadRunResult> _runUpload(
@@ -1076,9 +1078,8 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
         runId: runId,
         result: result,
         counts: Map.of(counts),
-        errorCode: resolvedKeyed == false
-            ? _withUnkeyedMarker(state.errorCode)
-            : state.errorCode,
+        errorCode: state.errorCode,
+        runIdKeyed: resolvedKeyed ?? false,
         requestIds: List.of(requestIds),
         nextAttemptAt: state.nextAttemptAt,
       );
@@ -1096,6 +1097,7 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
         runId: runId,
         result: 'blocked_gate',
         errorCode: state.errorCode,
+        runIdKeyed: false,
       );
     }
     // 삭제 뒤 로컬 차단이 끝나기 전에는 아무것도 보내지 않는다(Sol H-03, PC 와 같음).

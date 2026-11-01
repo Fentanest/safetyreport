@@ -316,6 +316,24 @@ void main() {
         store: store, context: afterCtx, owner: 'owner-1');
     expect(result.runId, expected);
     expect(result.runId, isNot(before));
+    expect(result.runIdKeyed, isTrue);
+  });
+
+  test('dataset 없는 context는 keyed 아님을 표시한다(P2-B)', () async {
+    await store.setContext({
+      'contributor_fingerprint': 'fp1',
+      'connection_id': 'c1',
+      'writer_epoch': 7,
+      'consent_grant_id': 'g1',
+      'policy_version': 'p1',
+      'consent_text_sha256': 's1',
+      'source_app': 'safetyreport-mobile',
+      'source_mode': 'standalone',
+    });
+    fetchScript.addAll([null]);
+    final result = await uploader().requestCommunityUpload('manual');
+    // keyed를 만들 수 없어 임의 UUID를 고정한다 — 조용히 넘기지 않고 표시한다.
+    expect(result.runIdKeyed, isFalse);
   });
 
   test('활성화 전 []이면 v3가 아니라 legacy 경로를 탄다(활성화 없음)', () async {
