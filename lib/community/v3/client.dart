@@ -7,6 +7,10 @@ import '../attestation/session_contract.dart';
 import '../attestation/attestation_issue.dart';
 import 'canonical.dart';
 
+/// Send-time budget gate: 실제 HTTP send 직전에 호출된다.
+/// true를 돌려줄 때만 한 건을 소비한 것으로 치고 전송한다.
+typedef V3SendGate = Future<bool> Function();
+
 class V3Failure extends AttestationExchangeFailure {
   const V3Failure(
     super.code, {
@@ -33,11 +37,16 @@ class V3Http implements V3Api, AttestationTransport {
     required this.client,
     required this.token,
     required this.current,
+    this.sendGate,
   });
   final String origin, publicKey;
   final http.Client client;
   final Future<String?> Function({String? rejected}) token;
   final Future<bool> Function() current;
+  /// Send-time budget gate (P2-D): 실제 HTTP send 직전에 소비·검사한다.
+  /// 첫 시도·401 재시도마다 호출되며, false면 보내지 않고
+  /// `budget_exhausted`(retryable)를 던진다. null이면 제한 없다.
+  final V3SendGate? sendGate;
   @override
   Future<Map<String, Object?>> nonce(Map<String, Object?> body) =>
       post('community-ingest-v3/attestation/nonce', body);
@@ -77,9 +86,14 @@ class V3Http implements V3Api, AttestationTransport {
           if (compressed) 'Content-Encoding': 'gzip',
         })
         ..bodyBytes = bytes;
-      final response = await client
-          .send(req)
-          .timeout(const Duration(seconds: 30));
+      final response = await (() async {
+        // 남은 요청 수·deadline을 실제 send 직전에 소비/검사한다 (P2-D).
+        // 401 재시도의 두 번째 전송도 같은 게이트를 탄다.
+        if (sendGate != null && !await sendGate!()) {
+          throw const V3Failure('budget_exhausted', retryable: true);
+        }
+        return client.send(req).timeout(const Duration(seconds: 30));
+      })();
       final responseBytes = <int>[];
       await (() async {
         await for (final chunk in response.stream) {

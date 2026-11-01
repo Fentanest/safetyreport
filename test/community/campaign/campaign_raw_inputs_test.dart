@@ -222,4 +222,48 @@ void main() {
     final g2 = await resolve([item]);
     expect(g2.inputs, hasLength(1));
   });
+
+  test('다른 lane이 더 높은 revision을 보내면 stale target은 unresolved로 둔다',
+      () async {
+    await store.db.execute(
+      'CREATE TABLE IF NOT EXISTS v3_client_state(scope TEXT NOT NULL, `key` TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(scope, `key`))',
+    );
+    await store.db.insert('source_journal', {
+      'event_id': 'evt-9',
+      'project_namespace': 'ns-test',
+      'local_dataset_id': 'local-1',
+      'dataset_key': 'a' * 64,
+      'source_report_id': 'r-9',
+      'source_revision': 4,
+      'event_type': 'completed_observation',
+      'captured_at': '2026-10-20T00:00:00Z',
+      'capture_trigger': 'manual',
+      'schema_version': 1,
+      'parser_version': 'v1',
+      'payload_json': '{}',
+      'payload_sha256': '0' * 64,
+      'eligible': 1,
+      'contributor_fingerprint': 'fp1',
+      'connection_id': 'c1',
+      'writer_epoch': 7,
+      'consent_grant_id': 'g1',
+    });
+    // normal lane이 같은 source를 revision 7까지 보낸 상태.
+    await store.db.insert('v3_client_state', {
+      'scope': v3StateScope(
+          owner: 'owner-1', dataset: 'a' * 64, local: 'local-1'),
+      'key': 'head:r-9',
+      'value': jsonEncode({
+        'revision': 7,
+        'content': 'other-content',
+        'binding': null,
+        'event': {'event_id': 'normal-evt-7'},
+      }),
+    });
+    // manifest target revision 4는 서버 공간에서 뒤로 가므로 stale이다.
+    final item = itemFor('r-9', snapshot, revision: 4);
+    final stale = await resolve([item]);
+    expect(stale.inputs, isEmpty);
+    expect(stale.unresolved, hasLength(1));
+  });
 }

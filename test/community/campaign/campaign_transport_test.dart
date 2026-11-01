@@ -617,4 +617,45 @@ void main() {
     final normal = await lane('').event(rawInput('r-h', body));
     expect(normal['event_id'], isNot(firstId));
   });
+
+  test('campaign override가 서버 공간보다 뒤로 가면 만들지 않는다 (P2-A stale)',
+      () async {
+    sqfliteFfiInit();
+    final db = await databaseFactoryFfi.openDatabase(inMemoryDatabasePath);
+    addTearDown(db.close);
+    final state = SqlV3State(db, 'owner/dataset/local');
+    await state.initialize();
+    Map<String, Object?> rawInput(String reportId, String body) => {
+          'source_report_id': reportId,
+          'raw': {
+            'body': body,
+            'size': utf8.encode(body).length,
+            'sha256':
+                sha256.convert(utf8.encode(body)).toString(),
+          },
+          'supplement_sha256': 'e' * 64,
+        };
+    V3Upload lane(String namespace) => V3Upload(
+          api: _NoApi(),
+          state: state,
+          session: () async => testSession(),
+          sequence: (_) async => 1,
+          sign: (_) async => fakeDer(),
+          current: () async => true,
+          runId: () async => 'run-id',
+          headNamespace: namespace,
+        );
+    // normal lane이 같은 source를 revision 2까지 보낸다.
+    await lane('').event(rawInput('r-s', '{"a": 1}'));
+    await lane('').event(rawInput('r-s', '{"a": 2}'));
+    // manifest target revision 1은 stale이므로 만들지 않는다.
+    await expectLater(
+        lane('campaign:1:')
+            .event(rawInput('r-s', '{"a": 0}'), revisionOverride: 1),
+        throwsStateError);
+    // 같은 revision이면 자기 namespace에 만든다 (뒤로 가지 않음).
+    final same = await lane('campaign:1:')
+        .event(rawInput('r-s', '{"a": 3}'), revisionOverride: 2);
+    expect(same['source_revision'], 2);
+  });
 }

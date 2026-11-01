@@ -603,6 +603,24 @@ void main() {
     expect(transport.commitCalls, isEmpty);
   });
 
+  test('gate budget_exhausted는 중단하고 pending·예약을 보존한다 (P2-D)', () async {
+    // send-time gate가 manifest HTTP 직전에 예산을 소진했다고 가정한다.
+    transport.onManifest = (body) {
+      throw const V3Failure('budget_exhausted', retryable: true);
+    };
+    final result = await runSend();
+    expect(result.decision, CampaignSendDecision.budgetExhausted);
+    expect(result.pagesSent, 0);
+    final record = await store.loadRun(testKey());
+    expect(record!.nextRetryAt, isNotNull);
+    // write-ahead로 확정한 canonical pending·예약값은 그대로 남는다.
+    expect(record.checkpoint['pending_kind'], 'manifest');
+    expect(record.checkpoint['next_page'], 0);
+    expect((record.checkpoint['reserved_sequences'] as List), isNotEmpty);
+    expect((record.checkpoint['page_request_ids'] as Map), isNotEmpty);
+    expect(record.checkpoint['commit_request_id'], isNotNull);
+  });
+
   test('서명 대기 중 lease 상실은 보내지 않고 중단한다 (P2-C/D)', () async {
     var signed = 0;
     final result = await runSend(sign: (bytes) async {

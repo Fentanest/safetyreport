@@ -113,27 +113,58 @@ Future<ResolvedCampaignInputs> resolveCampaignRawInputs({
     // 다르면 덮어쓰지 않고 unresolved로 둔다 (재대조 대상).
     // v3_client_state가 아직 없으면 head가 없는 것과 같다.
     Map<String, Object?>? head;
+    int sharedMax = 0;
+    int normalRev = 0;
     try {
+      final scope = v3StateScope(
+        owner: snapshot.owner,
+        dataset: snapshot.datasetKey,
+        local: snapshot.localDatasetId,
+      );
       final headRows = await journalDb.query(
         'v3_client_state',
         columns: ['value'],
         where: 'scope=? AND key=?',
-        whereArgs: [
-          v3StateScope(
-            owner: snapshot.owner,
-            dataset: snapshot.datasetKey,
-            local: snapshot.localDatasetId,
-          ),
-          'head:$headNamespace$reportId',
-        ],
+        whereArgs: [scope, 'head:$headNamespace$reportId'],
       );
       if (headRows.isNotEmpty) {
         head = (jsonDecode(headRows.single['value'] as String) as Map)
             .cast<String, Object?>();
       }
+      // 서버 identity 공간 단조성 floor (P2-A): 다른 lane이 이미 보낸
+      // revision보다 낮은 manifest target은 stale이므로 unresolved로 둔다.
+      // rev 행(단조 카운터)과 normal head를 함께 본다.
+      final revRows = await journalDb.query(
+        'v3_client_state',
+        columns: ['value'],
+        where: 'scope=? AND key=?',
+        whereArgs: [scope, 'rev:$reportId'],
+      );
+      if (revRows.isNotEmpty) {
+        final rev = (jsonDecode(revRows.single['value'] as String) as Map)
+            .cast<String, Object?>();
+        sharedMax = (rev['max'] as int?) ?? 0;
+      }
+      if (headNamespace.isEmpty) {
+        normalRev = (head?['revision'] as int?) ?? 0;
+      } else {
+        final normalRows = await journalDb.query(
+          'v3_client_state',
+          columns: ['value'],
+          where: 'scope=? AND key=?',
+          whereArgs: [scope, 'head:$reportId'],
+        );
+        if (normalRows.isNotEmpty) {
+          final normalHead =
+              (jsonDecode(normalRows.single['value'] as String) as Map)
+                  .cast<String, Object?>();
+          normalRev = (normalHead['revision'] as int?) ?? 0;
+        }
+      }
     } catch (_) {
       head = null;
     }
+    var headMatched = false;
     if (head != null) {
       if (head['revision'] != item.contentRevision) continue;
       final headEvent = head['event'];
@@ -144,6 +175,13 @@ Future<ResolvedCampaignInputs> resolveCampaignRawInputs({
           headEvent['supplement_sha256'] != item.supplementSha256) {
         continue;
       }
+      headMatched = true;
+    }
+    if (!headMatched) {
+      // 같은 lane·세대 head 일치가 아니면 서버 공간 단조성을 본다:
+      // 다른 lane이 이미 더 높은 revision을 보냈으면 이 target은 stale이다.
+      final floor = sharedMax > normalRev ? sharedMax : normalRev;
+      if (floor > item.contentRevision) continue;
     }
     matched.add(item.sourceReportKey);
     revisions[reportId] = item.contentRevision;

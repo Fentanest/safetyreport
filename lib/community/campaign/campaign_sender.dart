@@ -50,7 +50,7 @@ import '../community_store.dart'
     show CommunityStore, isoUtc, newUuidV4;
 import '../v3/canonical.dart';
 import '../v3/capability.dart' show requireV3Capability;
-import '../v3/client.dart' show V3Api, V3Failure, V3Http;
+import '../v3/client.dart' show V3Api, V3Failure, V3Http, V3SendGate;
 import '../v3/persistence.dart' show SqlV3State, v3StateScope;
 import '../v3/run_identity.dart'
     show UploadRunSnapshot, scopeSnapshotMatchesLive;
@@ -151,6 +151,22 @@ typedef CampaignEnvelopeSender = Future<Map<String, int>> Function({
   required Future<bool> Function() current,
 });
 
+/// 제품 HTTP 경계와 sender 실행 fence를 잇는 셀 (P2-C).
+///
+/// V3Http의 current는 이 셀을 보고, sender는 snapshot·epoch·실행 token을
+/// 확정하고 두 lease를 획득한 뒤 같은 규칙의 fence로 갈아끼운다. 고정
+/// 전에는 호출자 fence + run 상태 fence이며, 고정 뒤에는 sender 실행 fence가
+/// JWT 발급·갱신을 포함한 모든 HTTP를 같은 규칙으로 검사한다.
+class CampaignTransportFence {
+  CampaignTransportFence(Future<bool> Function() initial) : _check = initial;
+
+  Future<bool> Function() _check;
+
+  Future<bool> check() => _check();
+
+  void update(Future<bool> Function() next) => _check = next;
+}
+
 class CampaignSender {
   CampaignSender({
     required this.store,
@@ -165,6 +181,7 @@ class CampaignSender {
     this.sessionOwner,
     this.sequenceAllocator,
     this.loadRaw,
+    this.transportFence,
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now;
 
@@ -197,6 +214,14 @@ class CampaignSender {
   /// 저장 원문 조회. null이면 실제 저장소에서 읽는다.
   /// 시험에서는 가짜를 주입한다.
   final Future<RawSnapshotLoad> Function(String)? loadRaw;
+
+  /// 제품 HTTP 경계(V3Http current)와 실행 fence를 잇는 셀 (P2-C).
+  /// runCampaignLane이 기본 HTTP 경로를 쓸 때 넘긴다. sender는 snapshot·
+  /// epoch·실행 token을 확정하고 두 lease를 획득한 뒤 같은 규칙의 fence로
+  /// 갈아끼우므로, JWT 발급·갱신을 포함한 모든 HTTP가 고정 뒤에는 sender
+  /// 실행 fence로 검사된다. 외부 callback에 lease 책임을 맡기지 않는다.
+  /// 주입 V3Api 경로·단위 시험에서는 null이다.
+  final CampaignTransportFence? transportFence;
   final DateTime Function() _clock;
 
   /// 한 번의 전송 실행. [leaseToken]은 coordinator가 claim한 실행 token을
@@ -312,6 +337,11 @@ class CampaignSender {
             pagesSent: 0,
             committed: false);
       }
+      // 고정 snapshot·epoch·실행 token + 두 lease 확보: 같은 실행 fence를
+      // 제품 HTTP 경계(V3Http current)에도 연결한다 (P2-C). 이후 JWT
+      // 발급·갱신을 포함한 모든 HTTP는 이 fence로 검사된다.
+      transportFence?.update(
+          () => _envelopeCurrent(key, token, fixed, sessionLoginEpoch));
       return await _sendLocked(
         key: key,
         owner: owner,
@@ -501,6 +531,13 @@ class CampaignSender {
           requests += result['requests'] ?? 0;
         }
       } on V3Failure catch (e) {
+        if (e.code == 'budget_exhausted') {
+          return (await stopOnBudget()) ??
+              CampaignSendResult(
+                  decision: CampaignSendDecision.budgetExhausted,
+                  pagesSent: sent,
+                  committed: false);
+        }
         return CampaignSendResult(
             decision: e.retryable
                 ? CampaignSendDecision.notReady
@@ -566,15 +603,10 @@ class CampaignSender {
             committed: false,
             fault: 'checkpoint_fence');
       }
-      // 서명 await 뒤 HTTP 직전 재검증 (P2-C).
+      // 서명 await 뒤 HTTP 직전 재검증 (P2-C): 고정 snapshot·epoch·실행
+      // token·두 lease를 같은 실행 fence 하나로 확인한다.
       final signed = await _signBody(campaignManifestRoute, body);
-      if (!await _stillCurrent(key, fixed, sessionLoginEpoch)) {
-        return CampaignSendResult(
-            decision: CampaignSendDecision.stoppedStaleScope,
-            pagesSent: sent,
-            committed: false);
-      }
-      if (!await _checkpointFenced(key, token, snapshot)) {
+      if (!await _envelopeCurrent(key, token, fixed, sessionLoginEpoch)) {
         return CampaignSendResult(
             decision: CampaignSendDecision.stoppedStaleScope,
             pagesSent: sent,
@@ -585,6 +617,13 @@ class CampaignSender {
       try {
         ack = await transport.postManifestPage(signed);
       } on V3Failure catch (e) {
+        if (e.code == 'budget_exhausted') {
+          return (await stopOnBudget()) ??
+              CampaignSendResult(
+                  decision: CampaignSendDecision.budgetExhausted,
+                  pagesSent: sent,
+                  committed: false);
+        }
         return CampaignSendResult(
             decision: e.retryable
                 ? CampaignSendDecision.notReady
@@ -670,15 +709,10 @@ class CampaignSender {
           committed: false,
           fault: 'checkpoint_fence');
     }
-    // 서명 await 뒤 HTTP 직전 재검증 (P2-C).
+    // 서명 await 뒤 HTTP 직전 재검증 (P2-C): 고정 snapshot·epoch·실행
+    // token·두 lease를 같은 실행 fence 하나로 확인한다.
     final signedCommit = await _signBody(campaignCommitRoute, commitBody);
-    if (!await _stillCurrent(key, fixed, sessionLoginEpoch)) {
-      return CampaignSendResult(
-          decision: CampaignSendDecision.stoppedStaleScope,
-          pagesSent: sent,
-          committed: false);
-    }
-    if (!await _checkpointFenced(key, token, snapshot)) {
+    if (!await _envelopeCurrent(key, token, fixed, sessionLoginEpoch)) {
       return CampaignSendResult(
           decision: CampaignSendDecision.stoppedStaleScope,
           pagesSent: sent,
@@ -689,6 +723,13 @@ class CampaignSender {
     try {
       commitAck = await transport.postCommit(signedCommit);
     } on V3Failure catch (e) {
+      if (e.code == 'budget_exhausted') {
+        return (await stopOnBudget()) ??
+            CampaignSendResult(
+                decision: CampaignSendDecision.budgetExhausted,
+                pagesSent: sent,
+                committed: false);
+      }
       return CampaignSendResult(
           decision: e.retryable
               ? CampaignSendDecision.notReady
@@ -764,6 +805,8 @@ class CampaignSender {
   /// snapshot + campaign run lease/state + upload lease를 함께 확인한다
   /// (P2-C). lease 상실·superseded·epoch 변경 중 하나라도 걸리면 ingest
   /// HTTP를 더 보내지 않고 중단한다.
+  /// manifest/commit HTTP 직전 재검증과 ACK 쓰기 fence도 이 하나로 통일한다:
+  /// HTTP 직전·401 재시도·ACK 쓰기 모두 같은 실행 유효성 규칙을 쓴다.
   Future<bool> _envelopeCurrent(CampaignRunKey key, String token,
       _FixedScope fixed, Future<String?> Function()? sessionLoginEpoch) async {
     if (!await _stillCurrent(key, fixed, sessionLoginEpoch)) return false;
@@ -1468,6 +1511,17 @@ Future<IssuedUploadSession> Function() campaignSessionFactory({
 Future<Uint8List> Function(Uint8List) campaignDeviceSign() =>
     const AndroidAttestationProvider().sign;
 
+/// 실제 campaign lane 실행 진입점 (P2-B/D30: 호출자 대역 시험 대상).
+///
+/// coordinator 산출물(key/status/listItems)을 받아 session·서명·HTTP를 이어
+/// sender로 돌린다. 앱 실행 주기→coordinator→lane 제품 배선은 M1f로
+/// 분리됐으므로(D30), 이 함수는 lane 진입점까지가 범위다.
+///
+/// 예산 모델 (P2-D): [budget]의 남은 요청 수·deadline을 기본 HTTP 경로의
+/// 실제 send 직전에 소비·검사한다(chunk 내부·401 재시도·receipt·manifest/
+/// commit 공통 카운터). [api]를 직접 주입한 경로에는 send-time 게이트를
+/// 걸지 않는다(시험용; 단계 게이트만 적용). 세션 발급·nonce는 호출자 영역
+/// 이라 합산하지 않는다.
 Future<CampaignSendResult> runCampaignLane({
   required CampaignRunKey key,
   required CampaignStatusInput status,
@@ -1550,10 +1604,24 @@ Future<CampaignSendResult> runCampaignLane({
   var httpSends = 0;
   final countingHttp =
       CountingHttpClient(httpClient ?? http.Client(), () => httpSends++);
-  // P2-C: V3Http(JWT 발급·갱신 포함)의 current도 같은 실행 fence에 연결한다.
-  // 고정 snapshot 이전에 만들므로 run 상태·지연 기준으로 검사하고,
-  // 고정 이후의 scope·lease 검사는 sender fence가 각 전송 직전에 맡는다.
-  // 호출자 current는 필수이며, 생략 시 true로 열리는 fallback은 없다.
+  final laneBudget = budget ?? const CampaignSliceBudget();
+  // P2-D: 남은 요청 수·deadline을 실제 HTTP send 직전에 소비/검사한다.
+  // chunk 내부·401 재시도·receipt·manifest/commit 모두 같은 카운터를 쓴다.
+  // 주입 V3Api 경로(api != null)에는 걸지 않는다: send-time 예산은 기본
+  // HTTP 경로의 계약이며, 주입 경로는 시험용으로 단계 게이트만 적용한다.
+  var laneRemaining = laneBudget.maxRequests;
+  final gateDeadline = now.toUtc().add(laneBudget.timeBudget);
+  Future<bool> laneSendGate() async {
+    if (DateTime.now().toUtc().isAfter(gateDeadline)) return false;
+    if (laneRemaining <= 0) return false;
+    laneRemaining--;
+    return true;
+  }
+  // P2-C: V3Http(JWT 발급·갱신 포함)의 current를 sender 실행 fence와 같은
+  // 셀에 연결한다. 고정 snapshot 이전에는 run 상태·지연 기준으로 검사하고,
+  // sender가 snapshot·epoch·실행 token을 확정하고 두 lease를 획득하면 같은
+  // 규칙의 실행 fence로 갈아끼운다. 호출자 current는 필수이며, 생략 시
+  // true로 열리는 fallback은 없다.
   Future<bool> laneCurrent() async {
     if (!await current()) return false;
     CampaignRunRecord? rec;
@@ -1573,8 +1641,10 @@ Future<CampaignSendResult> runCampaignLane({
     }
     return true;
   }
+  final fence = CampaignTransportFence(laneCurrent);
   final v3api = api ??
-      _defaultCampaignApi(countingHttp, laneCurrent, token: token);
+      _defaultCampaignApi(countingHttp, () => fence.check(),
+          token: token, sendGate: laneSendGate);
   final transport = V3HttpCampaignTransport(v3api);
   final session = await sessionFactory();
   final sessionScope = Map<String, Object?>.from(session.signingScope);
@@ -1632,7 +1702,8 @@ Future<CampaignSendResult> runCampaignLane({
     },
     sessionOwner: sessionOwner,
     loadRaw: loadRaw,
-    budget: budget ?? const CampaignSliceBudget(),
+    transportFence: api == null ? fence : null,
+    budget: laneBudget,
     pageSize: pageSize,
   );
   return sender.send(
@@ -1655,7 +1726,8 @@ Future<CampaignSendResult> runCampaignLane({
 /// 의도적 필수 인자다: 생략 시 true로 열리는 fallback을 두지 않는다 (P2-C).
 V3Api _defaultCampaignApi(http.Client? httpClient,
     Future<bool> Function() current,
-    {Future<String?> Function({String? rejected})? token}) {
+    {Future<String?> Function({String? rejected})? token,
+    V3SendGate? sendGate}) {
   final config = CommunityAuthConfig.fromEnvironment;
   final auth = CommunityAuthService.instance;
   return V3Http(
@@ -1666,5 +1738,6 @@ V3Api _defaultCampaignApi(http.Client? httpClient,
         ({String? rejected}) async =>
             (await auth.getAccessTokenResult(rejected: rejected)).accessToken,
     current: current,
+    sendGate: sendGate,
   );
 }

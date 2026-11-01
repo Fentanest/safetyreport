@@ -57,9 +57,25 @@ class V3Upload {
     });
     final headKey = 'head:$headNamespace${rawEvent['source_report_id']}';
     final head = await state.read(headKey);
+    // 서버 identity 공간((owner,dataset,source_report_key,writer_epoch))
+    // 단조성 floor (P2-A): 목적/세대별 immutable event 저장(head)과
+    // source 전체의 단조 revision 관리(rev 행)를 분리한다. 다른 lane이 이미
+    // 보낸 revision보다 뒤로 가는 event는 만들지 않는다. 서버는 낮은
+    // revision을 stale_ignored로 버리므로, 뒤로 가면 후속 변경이 무시된다.
+    final revRow = await state.read('rev:${rawEvent['source_report_id']}');
+    final sharedMax = (revRow?['max'] as int?) ?? 0;
+    // normal head는 namespace가 ''이므로 campaign lane에서는 별도로 읽는다.
+    final normalHead =
+        headNamespace.isEmpty ? head : await state.read('head:${rawEvent['source_report_id']}');
+    final normalRev = (normalHead?['revision'] as int?) ?? 0;
+    final floor = sharedMax > normalRev ? sharedMax : normalRev;
+    final headRev = (head?['revision'] as int?) ?? 0;
     final bindingHash = binding == null ? null : v3Hash(binding);
     // Only the current observation can be reused: A -> B -> A is revision 3.
     // Ownership is immutable too; a rebind gets a new event, never a rewritten one.
+    // 같은 바이트의 멱등 재전송은 floor와 무관하게 같은 event를 돌려준다:
+    // 이미 서버가 아는 revision을 다시 만드는 것이 아니라 재사용이므로
+    // 뒤로 가지 않는다.
     if (head?['content'] == content &&
         head?['binding'] == bindingHash &&
         head?['event'] is Map) {
@@ -73,8 +89,17 @@ class V3Upload {
       // 기존 head와 다른 revision·content: 덮어쓰지 않는다.
       throw StateError('campaign_head_conflict');
     }
-    final revision =
-        revisionOverride ?? (head?['revision'] as int? ?? 0) + 1;
+    int revision;
+    if (revisionOverride != null) {
+      if (revisionOverride < floor) {
+        // manifest target이 다른 lane이 이미 보낸 revision보다 낮다:
+        // 보내면 서버 stale_ignored 대상이 되므로 만들지 않는다.
+        throw StateError('campaign_revision_stale');
+      }
+      revision = revisionOverride;
+    } else {
+      revision = (floor > headRev ? floor : headRev) + 1;
+    }
     final row = {
       ...rawEvent,
       'event_id': newUuidV4(),
@@ -86,6 +111,12 @@ class V3Upload {
       'binding': bindingHash,
       'event': row,
     });
+    final nextMax = revision > sharedMax ? revision : sharedMax;
+    if (nextMax != sharedMax) {
+      await state.write('rev:${rawEvent['source_report_id']}', {
+        'max': nextMax,
+      });
+    }
     return row;
   }
 
