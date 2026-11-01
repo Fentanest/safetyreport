@@ -240,4 +240,49 @@ void main() {
         healthAttemptIdFromCorr(
             jsonEncode({'attempt_id': seen.single})), seen.single);
   });
+
+  test('concurrent first resolves agree on one id (P2-C)', () async {
+    final cdir = await Directory.systemTemp.createTemp('v3-resolve-race-');
+    final cstore = await CommunityStore.open(
+        path: '${cdir.path}/c.db', factory: databaseFactoryFfi);
+    addTearDown(() async {
+      await CommunityStore.closeForTest(cstore.path);
+      await cdir.delete(recursive: true);
+    });
+    const ctx = {'dataset_key': 'ds'};
+    final ids = await Future.wait([
+      resolveUploadRunId(store: cstore, context: ctx, owner: 'owner'),
+      resolveUploadRunId(store: cstore, context: ctx, owner: 'owner'),
+    ]);
+    // 원자적 insert-if-absent: 동시 최초 두 실행이 같은 id를 받는다.
+    expect(ids[0], ids[1]);
+    expect(await resolveUploadRunId(store: cstore, context: ctx, owner: 'owner'),
+        ids[0]);
+  });
+
+  test('sustained rejections keep attempt rows at the cap (P3-A)', () async {
+    final cdir = await Directory.systemTemp.createTemp('v3-reject-cap-');
+    final cstore = await CommunityStore.open(
+        path: '${cdir.path}/c.db', factory: databaseFactoryFfi);
+    addTearDown(() async {
+      await CommunityStore.closeForTest(cstore.path);
+      await cdir.delete(recursive: true);
+    });
+    await cstore.setMeta('local_dataset_id', 'local-1');
+    // 발급·연결 없이 105회 연속 거절에 해당하는 pre-send 기록만 반복한다.
+    for (var i = 0; i < 105; i++) {
+      expect(
+          await recordUploadSessionAttempt(
+            store: cstore,
+            identity: (owner: 'owner', loginEpoch: 'e1'),
+            context: const {'dataset_key': 'ds'},
+            request: {'attempt_id': 'attempt-$i'},
+          ),
+          'attempt-$i');
+    }
+    final state = SqlV3State(
+        cstore.db, v3StateScope(owner: 'owner', dataset: 'ds', local: 'local-1'));
+    await state.initialize();
+    expect((await state.entries('attempt_session:')).length, 100);
+  });
 }

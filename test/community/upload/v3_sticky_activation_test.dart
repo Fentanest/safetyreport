@@ -213,4 +213,37 @@ void main() {
     expect(r.result, 'no_pending');
     expect(await store.meta('v3_activation:owner-1/d1'), isNull);
   });
+
+  test('dataset 변경 뒤 legacy 실행이 봉인 outbox를 건드리지 않는다(P2-A)',
+      () async {
+    await seedLegacy(2);
+    fetchScript.addAll([
+      {'ingest': {'contracts': [3]}},
+    ]);
+    expect((await uploader().requestCommunityUpload('manual')).result,
+        'cooldown');
+    expect(await store.meta('v3_activation:owner-1/d1'), isNotNull);
+    // 공식 계정·연결 전환: local 회전 + 새 dataset context. d1 봉인은 남는다.
+    await store.rotateDataset('official_account_change');
+    await store.setContext({
+      'contributor_fingerprint': 'fp1',
+      'connection_id': 'c2',
+      'writer_epoch': 7,
+      'dataset_key': 'd2',
+      'consent_grant_id': 'g2',
+      'policy_version': 'p1',
+      'consent_text_sha256': 's1',
+      'source_app': 'safetyreport-mobile',
+      'source_mode': 'standalone',
+    });
+    final before = await outboxSnapshot();
+    // d2는 미활성이므로 legacy 경로를 탄다. 봉인된 d1 행은 복구·정리·선택
+    // 어디에서도 바뀌지 않아야 한다.
+    fetchScript.addAll([null]);
+    final result = await uploader().requestCommunityUpload('manual');
+    expect(legacyCalls, 0, reason: 'no legacy HTTP to sealed rows');
+    expect(jsonEncode(await outboxSnapshot()), jsonEncode(before),
+        reason: 'sealed legacy outbox untouched after dataset change');
+    expect(result.result, 'no_pending');
+  });
 }

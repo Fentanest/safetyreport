@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite/sqflite.dart';
 
 import '../community_store.dart';
 import 'persistence.dart';
@@ -9,8 +10,9 @@ import 'persistence.dart';
 /// (account, dataset_key, local dataset identity, campaign_generation).
 ///
 /// Same key → same run_id across restarts; any key change → new run_id.
-/// This is the B2 run_id source: `work_log.run_id = envelope.run_id =
-/// community_v3_receipts.run_id`. No time-window approximation.
+/// This is the B2 run_id source for envelope and uploader run records.
+/// (D26수정: work_log.run_id는 실행 고유 id를 쓰므로 W3 join에서 work_log는
+/// unknown이다. No time-window approximation.
 class V3RunRecord {
   const V3RunRecord({
     required this.runId,
@@ -174,9 +176,13 @@ Future<void> _pruneSessionAttempts(V3State state) async {
 const int v3MaxSessionAttemptsKept = 100;
 
 /// Resolve the v3 lane run id for an upload execution. Single shared helper
-/// so the uploader (work_log row, uploader run record) and the v3 lane
-/// (envelope) compute the identical value. Never throws for a missing
-/// dataset key — callers fall back to a fresh uuid and keep uploading.
+/// so the uploader (uploader run record) and the v3 lane (envelope) compute
+/// the identical value. Never throws for a missing dataset key — callers
+/// fall back to a fresh uuid and keep uploading.
+///
+/// P2-C: the read-check-write is one exclusive SQLite transaction
+/// (insert-if-absent), so two concurrent first runs on the same scope mint a
+/// single id instead of racing past each other.
 Future<String> resolveUploadRunId({
   required CommunityStore store,
   required Map<String, Object?> context,
@@ -185,15 +191,45 @@ Future<String> resolveUploadRunId({
   final dataset = context['dataset_key'];
   if (dataset is! String) return newUuidV4();
   final local = await store.localDatasetId();
-  final state = SqlV3State(
-      store.db, v3StateScope(owner: owner, dataset: dataset, local: local));
-  await state.initialize();
-  return SqlV3RunIdResolver(state).resolveRunId(
-    account: owner,
-    datasetKey: dataset,
-    localDatasetId: local,
-    campaignGeneration: context['campaign_generation'],
-  );
+  final scope =
+      v3StateScope(owner: owner, dataset: dataset, local: local);
+  await SqlV3State(store.db, scope).initialize();
+  // Exclusive: concurrent first runs serialize here, so the second sees the
+  // first run's committed row and returns the same id.
+  return store.db.transaction((tx) async {    final rows = await tx.query(
+      'v3_client_state',
+      columns: ['value'],
+      where: 'scope=? AND key=?',
+      whereArgs: [scope, 'run_identity'],
+    );
+    final current = rows.isEmpty
+        ? null
+        : V3RunRecord.tryDecode(
+            (jsonDecode(rows.single['value'] as String) as Map)
+                .cast<String, Object?>());
+    if (current != null &&
+        current.matches(
+          account: owner,
+          datasetKey: dataset,
+          localDatasetId: local,
+          campaignGeneration: context['campaign_generation'],
+        )) {
+      return current.runId;
+    }
+    final record = V3RunRecord(
+      runId: newUuidV4(),
+      account: owner,
+      datasetKey: dataset,
+      localDatasetId: local,
+      campaignGeneration: context['campaign_generation'],
+    );
+    await tx.insert(
+      'v3_client_state',
+      {'scope': scope, 'key': 'run_identity', 'value': jsonEncode(record.toJson())},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    return record.runId;
+  }, exclusive: true);
 }
 
 /// Pre-send session attempt bookkeeping (P1-1): call this with the handshake
@@ -208,24 +244,19 @@ Future<String?> recordUploadSessionAttempt({
   required Map<String, Object?> request,
 }) async {
   try {
-    final attemptId = request['attempt_id'];
-    if (attemptId is! String || attemptId.isEmpty) return null;
     final dataset = context['dataset_key'];
     if (dataset is! String) return null;
     final local = await store.localDatasetId();
     final state = SqlV3State(
         store.db, v3StateScope(owner: identity.owner, dataset: dataset, local: local));
     await state.initialize();
-    await state.write('attempt_session:$attemptId', {
-      'session_id': null,
-      'at_ms': DateTime.now().millisecondsSinceEpoch,
-    });
-    final runId = await SqlV3RunIdResolver(state).resolveRunId(
-      account: identity.owner,
-      datasetKey: dataset,
-      localDatasetId: local,
-      campaignGeneration: context['campaign_generation'],
-    );
+    // P3-A: shared write path with linkSessionAttempt — records AND prunes
+    // to 100 rows, so sustained rejections cannot accumulate unboundedly.
+    final attemptId = await recordSessionAttemptRequest(state, request);
+    if (attemptId == null) return null;
+    // P2-C: same atomic helper as the uploader/envelope path.
+    final runId = await resolveUploadRunId(
+        store: store, context: context, owner: identity.owner);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
         v3CorrelationPrefsKey(identity.owner),

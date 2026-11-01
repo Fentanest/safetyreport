@@ -243,23 +243,48 @@ class _Sent {
 /// 대상: outbox 대기(pending/retry_wait/auth_required) 중 journal event_type='status_correction' 인 행 +
 /// outbox 에 없고 미ACK 인 같은 event_type journal 행(journal blocked_reason 표시로 enqueue 제외).
 /// 이미 전송돼 ACK 를 받은 행(역사 기록)은 건드리지 않는다. 반환=새로 차단한 outbox 행 수.
-Future<int> blockSupersededCorrections({CommunityStore? store}) async {
+/// `IN (?, ?, ...)` 자리표시자 묶음. 비어 있으면 ''를 돌려줘 호출 SQL이
+/// 봉인 없음 때와 바이트 단위로 같게 한다.
+String _inPlaceholders(Iterable<Object?> values) =>
+    values.isEmpty ? '' : '(${values.map((_) => '?').join(',')})';
+
+/// 대상: outbox 대기(pending/retry_wait/auth_required) 중 journal event_type='status_correction' 인 행 +
+/// outbox 에 없고 미ACK 인 같은 event_type journal 행(journal blocked_reason 표시로 enqueue 제외).
+/// 이미 전송돼 ACK 를 받은 행(역사 기록)은 건드리지 않는다. 반환=새로 차단한 outbox 행 수.
+///
+/// [excludeDatasets]: sticky v3에 봉인된 scope의 dataset_key. 봉인된 outbox는
+/// legacy가 건드리지 않는다(P2-A) — journal·outbox 양쪽 UPDATE에서 제외한다.
+Future<int> blockSupersededCorrections(
+    {CommunityStore? store, Set<String> excludeDatasets = const {}}) async {
   final s = store ?? await CommunityStore.open();
+  // dataset_key NULL 행은 봉인 판정 불가 → legacy가 그대로 다룬다.
+  final sealedJournal = excludeDatasets.isEmpty
+      ? ''
+      : ' AND (dataset_key IS NULL OR dataset_key NOT IN ${_inPlaceholders(excludeDatasets)})';
+  final sealedOutbox = excludeDatasets.isEmpty
+      ? ''
+      : ' AND event_id NOT IN (SELECT event_id FROM source_journal'
+        ' WHERE dataset_key IN ${_inPlaceholders(excludeDatasets)})';
+  final sealedList = excludeDatasets.toList();
   return s.transaction((tx) async {
     final hit = await tx.rawQuery(
       "SELECT 1 FROM source_journal WHERE event_type='status_correction' AND ack_status IS NULL"
-      " AND (blocked_reason IS NULL OR blocked_reason='') LIMIT 1",
+      " AND (blocked_reason IS NULL OR blocked_reason='')$sealedJournal LIMIT 1",
+      sealedList,
     );
     if (hit.isEmpty) return 0;
     await tx.rawUpdate(
       "UPDATE source_journal SET blocked_reason='blocked:deprecated_status_correction'"
       " WHERE event_type='status_correction' AND ack_status IS NULL"
-      " AND (blocked_reason IS NULL OR blocked_reason='')",
+      " AND (blocked_reason IS NULL OR blocked_reason='')$sealedJournal",
+      sealedList,
     );
     return await tx.rawUpdate(
       "UPDATE outbox SET state='blocked', last_error_code='deprecated_status_correction',"
       " lease_owner=NULL, lease_until=NULL WHERE state IN ('pending','retry_wait','auth_required')"
-      " AND event_id IN (SELECT event_id FROM source_journal WHERE event_type='status_correction')",
+      " AND event_id IN (SELECT event_id FROM source_journal WHERE event_type='status_correction')"
+      '$sealedOutbox',
+      sealedList,
     );
   });
 }
@@ -320,6 +345,49 @@ class CommunityUploader {
         await store.setMeta(scopeKey, jsonEncode({'since': isoUtc(_now())}));
       }
     } catch (_) {}
+  }
+
+  /// 현재 세션 owner가 sticky v3로 봉인한 dataset 집합(P2-A).
+  /// dataset이 바뀌면 새 dataset은 미활성으로 시작하지만, 이전 봉인 scope의
+  /// legacy outbox는 legacy 복구·정리·선택 SQL에서 제외해야 한다. journal에
+  /// dataset_key가 찍힌 행만 귀속을 알 수 있고, NULL 행은 제외하지 않는다.
+  Future<Set<String>> _sealedDatasets(CommunityStore store) async {
+    try {
+      final owner = await CommunityAuthService.instance.sessionUserId();
+      if (owner == null) return const {};
+      final rows = await store.db.rawQuery(
+        'SELECT DISTINCT dataset_key FROM source_journal WHERE dataset_key IS NOT NULL',
+      );
+      final sealed = <String>{};
+      for (final row in rows) {
+        final ds = row['dataset_key'] as String?;
+        if (ds == null) continue;
+        if (await store.meta('v3_activation:$owner/$ds') != null) {
+          sealed.add(ds);
+        }
+      }
+      return sealed;
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  /// journal 조인 SELECT용 봉인 제외 조각(별칭 [alias]). 비어 있으면 ''라서
+  /// 봉인 없음 때 SQL이 바이트 단위로 같다. 인자는 [args]에 덧붙인다.
+  String _sealedExclusion(
+      Set<String> sealed, List<Object?> args, String alias) {
+    if (sealed.isEmpty) return '';
+    args.addAll(sealed);
+    return ' AND ($alias.dataset_key IS NULL OR $alias.dataset_key'
+        ' NOT IN ${_inPlaceholders(sealed)})';
+  }
+
+  /// outbox 단독 UPDATE용 봉인 제외 조각. 인자는 [args]에 덧붙인다.
+  String _sealedOutboxExclusion(Set<String> sealed, List<Object?> args) {
+    if (sealed.isEmpty) return '';
+    args.addAll(sealed);
+    return ' AND event_id NOT IN (SELECT event_id FROM source_journal'
+        ' WHERE dataset_key IN ${_inPlaceholders(sealed)})';
   }
 
   /// A1-2 v3 lane routing with sticky activation (D23) and staging default
@@ -542,23 +610,16 @@ class CommunityUploader {
     _active = done.future;
     _activeSeq = ++_runSeq;
     _activeTrigger = trigger;
-    // D26: the keyed id is the B2 join key (work_log.run_id = envelope
-    // run_id). Mutual exclusion uses the separate per-execution `leaseOwner`
-    // acquired below, *before* any work_log row, so concurrent executions
-    // never reach begin together; a busy execution leaves no orphaned row.
-    // If native still refuses the keyed begin (duplicate active key), the
-    // work_log row falls back to an execution-unique id and the result
-    // errorCode carries `work_log_run_id_fallback` (never silent).
+    // D26수정: work_log run_id는 실행마다 고유 id다. keyed 재사용은 native
+    // recover가 과거 terminal로 active를 지워 interrupted를 소실시키므로 N1에서
+    // 쓰지 않는다(native 변경 없음). W3 join은 work_log에 대해 unknown을
+    // 받아들이고, uploader run 기록·envelope의 keyed id로 join한다.
+    // Mutual exclusion은 실행별 고유 `leaseOwner`를 work_log 행보다 먼저
+    // 획득해 보장한다. busy 실행은 work_log 행 없이 끝난다.
+    // P2-C: keyed run id는 lease 안에서 확정한다. lease 전에 resolve하면
+    // 동시 최초 두 실행이 서로 다른 id를 만들고, 뒤에 envelope 조회가 다른
+    // 값을 읽어 B2 join이 깨진다.
     var runId = newUuidV4(_random);
-    try {
-      final earlyStore = await _openStore();
-      final earlyCtx = await earlyStore.activeContext();
-      final earlyOwner = await CommunityAuthService.instance.sessionUserId();
-      if (earlyCtx != null && earlyOwner != null) {
-        runId = await resolveUploadRunId(
-            store: earlyStore, context: earlyCtx, owner: earlyOwner);
-      }
-    } catch (_) {}
     final leaseOwner = 'run:${newUuidV4(_random)}:$trigger';
     UploadRunResult result;
     // The early lease is released here as well as inside _runUpload: whichever
@@ -578,18 +639,23 @@ class CommunityUploader {
         );
       } else {
         leasedStore = earlyStore;
-        // Set by onBegin before the action runs; read by _runUpload when it
-        // stamps its result, so the single upload_runs record carries the
-        // fallback marker without a second write.
-        var workLogFellBack = false;
+        // P2-C: keyed id를 lease 안에서 확정한다. 같은 lease를 쥔 실행만
+        // 여기까지 오므로, 동시 최초 실행의 resolver 경쟁은 원자적
+        // insert-if-absent가 막고, envelope는 아래 같은 값을 공유한다.
+        try {
+          final leaseCtx = await earlyStore.activeContext();
+          final leaseOwnerId =
+              await CommunityAuthService.instance.sessionUserId();
+          if (leaseCtx != null && leaseOwnerId != null) {
+            runId = await resolveUploadRunId(
+                store: earlyStore, context: leaseCtx, owner: leaseOwnerId);
+          }
+        } catch (_) {}
         try {
           result = await WorkLog.track<UploadRunResult>(
             WorkCategory.upload,
             WorkStage.upload,
-            () => _runUpload(
-                runId, trigger, leaseOwner, () => workLogFellBack),
-            runId: runId,
-            onBegin: (r) => workLogFellBack = r.fellBack,
+            () => _runUpload(runId, trigger, leaseOwner),
             result: (r) => r.result == 'failed'
                 ? WorkResult.failed
                 : ['sent', 'no_pending'].contains(r.result)
@@ -608,8 +674,7 @@ class CommunityUploader {
           result = UploadRunResult(
             runId: runId,
             result: 'failed',
-            errorCode: _withWorkLogFallback(
-                e.runtimeType.toString(), workLogFellBack),
+            errorCode: e.runtimeType.toString(),
           );
           try {
             await _recordRun(
@@ -661,14 +726,18 @@ class CommunityUploader {
     }
     final (control, waitUntil, _) = await _controlGate(store, _scopes(ctx));
     if (control == 'cooldown') return waitUntil;
+    // P2-A: 봉인 행은 legacy 다음 기상 계산에서도 제외한다.
+    final sealed = await _sealedDatasets(store);
+    final sealedOuter = <Object?>[];
+    final sealedInner = <Object?>[];
     final rows = await store.db.rawQuery(
       "SELECT MIN(COALESCE(o.next_retry_at, '')) AS due FROM source_journal j JOIN outbox o ON o.event_id=j.event_id"
       ' JOIN (SELECT j2.source_report_id AS rid, MIN(j2.source_revision) AS rev FROM source_journal j2'
       " JOIN outbox o2 ON o2.event_id=j2.event_id WHERE o2.state IN ('pending','retry_wait','in_flight','auth_required')"
-      '${_ctxFilter.replaceAll('j.', 'j2.')} GROUP BY j2.source_report_id) f'
+      '${_ctxFilter.replaceAll('j.', 'j2.')}${_sealedExclusion(sealed, sealedInner, 'j2')} GROUP BY j2.source_report_id) f'
       ' ON f.rid=j.source_report_id AND f.rev=j.source_revision'
-      " WHERE o.state IN ('pending','retry_wait','auth_required')$_ctxFilter",
-      [..._ctxArgs(ctx), ..._ctxArgs(ctx)],
+      " WHERE o.state IN ('pending','retry_wait','auth_required')$_ctxFilter${_sealedExclusion(sealed, sealedOuter, 'j')}",
+      [..._ctxArgs(ctx), ...sealedInner, ..._ctxArgs(ctx), ...sealedOuter],
     );
     final value = rows.isEmpty ? null : rows.first['due'] as String?;
     if (value == null) return null;
@@ -907,19 +976,8 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
     return 'blocked_gate';
   }
 
-  /// D26 fallback marker: the work_log row could not use the keyed run id,
-  /// so its join to the envelope is unknown. Appended, never replacing the
-  /// upload outcome code, and recorded in upload_runs.error_code via the
-  /// single _recordRun write (no silent omission).
-  static String? _withWorkLogFallback(String? code, bool fellBack) {
-    if (!fellBack) return code;
-    if (code == null) return 'work_log_run_id_fallback';
-    if (code.contains('work_log_run_id_fallback')) return code;
-    return '$code+work_log_run_id_fallback';
-  }
-
-  Future<UploadRunResult> _runUpload(String runId, String trigger,
-      String leaseOwner, bool Function() workLogFellBack) async {
+  Future<UploadRunResult> _runUpload(
+      String runId, String trigger, String leaseOwner) async {
     final store = await _openStore();
     final started = isoUtc(_now());
     final counts = {
@@ -939,7 +997,7 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
         runId: runId,
         result: result,
         counts: Map.of(counts),
-        errorCode: _withWorkLogFallback(state.errorCode, workLogFellBack()),
+        errorCode: state.errorCode,
         requestIds: List.of(requestIds),
         nextAttemptAt: state.nextAttemptAt,
       );
@@ -956,7 +1014,7 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
       return UploadRunResult(
         runId: runId,
         result: 'blocked_gate',
-        errorCode: _withWorkLogFallback(state.errorCode, workLogFellBack()),
+        errorCode: state.errorCode,
       );
     }
     // 삭제 뒤 로컬 차단이 끝나기 전에는 아무것도 보내지 않는다(Sol H-03, PC 와 같음).
@@ -1057,6 +1115,7 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
           ownsLease: () =>
               store.renewLease('upload', owner, const Duration(minutes: 5)),
           leaseOwner: owner,
+          fixedRunId: runId,
         );
         counts['sent'] = outcome['sent']!;
         counts['acked'] = outcome['acked']!;
@@ -1110,23 +1169,31 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
       clientVersion: clientVersion,
     );
     try {
+      // P2-A: 이전 봉인 scope의 legacy outbox는 이 실행의 legacy 복구·정리·
+      // 선택에서 제외한다. 새 dataset은 미활성으로 시작해도 봉인 행은 그대로다.
+      final sealed = await _sealedDatasets(store);
+
+      final sealedArgs = <Object?>[];
+      final sealedOutbox = _sealedOutboxExclusion(sealed, sealedArgs);
       final now = isoUtc(_now());
       // 죽은 실행이 남긴 in_flight(만료·빈 lease)만 되돌린다 — attempt 는 그대로
       await store.db.rawUpdate(
         "UPDATE outbox SET state='retry_wait', next_retry_at=?, lease_owner=NULL, lease_until=NULL"
-        " WHERE state='in_flight' AND (lease_until IS NULL OR lease_until < ?)",
-        [now, now],
+        " WHERE state='in_flight' AND (lease_until IS NULL OR lease_until < ?)"
+        '$sealedOutbox',
+        [now, now, ...sealedArgs],
       );
       // 잔여 status_correction 은 보내지 않는다(PC 와 같음).
       try {
-        counts['blocked'] =
-            counts['blocked']! + await blockSupersededCorrections(store: store);
+        counts['blocked'] = counts['blocked']! +
+            await blockSupersededCorrections(
+                store: store, excludeDatasets: sealed);
       } catch (_) {}
       if (trigger == 'manual' ||
           trigger == 'midnight' ||
           trigger == 'recovery') {
         try {
-          await _enqueueUnacked(store, trigger);
+          await _enqueueUnacked(store, trigger, sealed);
         } catch (_) {}
       }
       final probing = control == 'probe';
@@ -1143,6 +1210,7 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
         requestIds,
         state,
         finish,
+        sealed,
       );
     } finally {
       client.close();
@@ -1164,6 +1232,8 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
     List<String> requestIds,
     _RunState state,
     Future<UploadRunResult> Function(String) finish,
+    // P2-A: 봉인 scope의 legacy outbox 제외 집합(호출자가 lease 안에서 확정).
+    Set<String> sealed,
   ) async {
     final started = _monotonicFn();
     final run = _Drain(owner);
@@ -1192,6 +1262,7 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
           isoUtc(_now()),
           pageRows,
           tried,
+          sealed,
         );
         if (rows.isEmpty) break;
         final single = probing || run.singleNext;
@@ -1347,10 +1418,10 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
     }
     if (counts['requests'] == 0 && counts['dead'] == 0) {
       return finish(
-        await _sendableCount(store, ctx) > 0 ? 'not_due' : 'no_pending',
+        await _sendableCount(store, ctx, sealed) > 0 ? 'not_due' : 'no_pending',
       );
     }
-    final remaining = await _sendableCount(store, ctx);
+    final remaining = await _sendableCount(store, ctx, sealed);
     if (remaining > 0 &&
         (budgetHit ||
             (await _frontRows(
@@ -1359,6 +1430,7 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
               isoUtc(_now()),
               1,
               const {},
+              sealed,
             )).isNotEmpty)) {
       return finish('more_pending'); // 자정 key 를 끝났다고 적지 않는다
     }
@@ -1757,11 +1829,24 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
   // ── enqueue ────────────────────────────────────────────────────────────────
 
   /// manual/midnight/recovery: 현재 context 의 미ACK journal → outbox.
-  Future<void> _enqueueUnacked(CommunityStore store, String trigger) async {
+  /// P2-A: [sealed] dataset의 봉인 행은 legacy 정리·복구에서 제외한다.
+  Future<void> _enqueueUnacked(CommunityStore store, String trigger,
+      [Set<String> sealed = const {}]) async {
     final context = await store.activeContext();
     if (context == null) return;
     final namespace = projectNamespace(supabaseUrl);
     final at = isoUtc(_now());
+    final sealedJArgs = <Object?>[];
+    // journal 직접 조건과 서브쿼리 안 journal 조건에 같은 조각을 쓴다.
+    final sealedJ = _sealedExclusion(sealed, sealedJArgs, 'j');
+    final sealedPlainArgs = <Object?>[];
+    final sealedPlain = sealed.isEmpty
+        ? ''
+        : ' AND (dataset_key IS NULL OR dataset_key'
+            ' NOT IN ${_inPlaceholders(sealed)})';
+    sealedPlainArgs.addAll(sealed);
+    final sealedOutboxArgs = <Object?>[];
+    final sealedOutbox = _sealedOutboxExclusion(sealed, sealedOutboxArgs);
     await store.transaction((tx) async {
       // 예전 코드가 durable 확인 없이 완료로 적은 행(영수증 없음·형식 틀림)은 같은 event_id 로 다시 확인받는다(UC-1 — 중앙은
       // duplicate 로 영수증을 돌려준다). 현재 연결·동의의 것만(PC 와 같음).
@@ -1770,33 +1855,38 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
         'UPDATE source_journal SET ack_status=NULL, receipt_id=NULL, acked_at=NULL, projection_status=NULL'
         " WHERE ack_status IN ('accepted','duplicate','no_change','stale_ignored','quarantined')"
         ' AND (receipt_id IS NULL OR receipt_id NOT GLOB ?)'
-        ' AND contributor_fingerprint IS ? AND connection_id IS ? AND consent_grant_id IS ?',
+        ' AND contributor_fingerprint IS ? AND connection_id IS ? AND consent_grant_id IS ?'
+        '$sealedPlain',
         [
           receiptGlob,
           context['contributor_fingerprint'],
           context['connection_id'],
           context['consent_grant_id'],
+          ...sealedPlainArgs,
         ],
       );
       // durable ACK 를 받은 journal 은 다시 보내지 않는다(PC 와 같은 조건 — 2026-09-26 감사 SOL-01).
       // 예전 버전이 ACK 뒤에 다시 만든 대기 행은 정리한다.
-      await tx.rawDelete('''
-DELETE FROM outbox WHERE state IN ('pending','retry_wait') AND event_id IN (
-SELECT event_id FROM source_journal WHERE ack_status IS NOT NULL)
-''');
+      await tx.rawDelete(
+        'DELETE FROM outbox WHERE state IN (\'pending\',\'retry_wait\') AND event_id IN ('
+        'SELECT event_id FROM source_journal WHERE ack_status IS NOT NULL)'
+        '$sealedOutbox',
+        sealedOutboxArgs,
+      );
       final rows = await tx.rawQuery(
         '''
 SELECT j.event_id AS event_id FROM source_journal j
 LEFT JOIN outbox o ON o.event_id = j.event_id
 WHERE o.event_id IS NULL AND j.ack_status IS NULL AND j.blocked_reason IS NULL
 AND j.project_namespace = ? AND j.contributor_fingerprint = ?
-AND j.connection_id = ? AND j.consent_grant_id = ?
+AND j.connection_id = ? AND j.consent_grant_id = ?$sealedJ
 ''',
         [
           namespace,
           context['contributor_fingerprint'],
           context['connection_id'],
           context['consent_grant_id'],
+          ...sealedJArgs,
         ],
       );
       for (final row in rows) {
@@ -1809,19 +1899,23 @@ AND j.connection_id = ? AND j.consent_grant_id = ?
         }, conflictAlgorithm: ConflictAlgorithm.ignore);
       }
       // 현재 context 와 다른 귀속의 대기 행은 보존·표시한다.
+      // 단, sticky v3 봉인 scope의 행은 legacy가 건드리지 않는다(P2-A).
+      // (불일치 OR 묶음을 괄호로 묶는다 — AND인 봉인 조건이 마지막 항에만
+      // 걸리면 앞의 OR 항이 봉인을 뚫는다.)
       await tx.rawUpdate(
         '''
 UPDATE outbox SET state='blocked', last_error_code='context_mismatch'
 WHERE state IN ('pending','retry_wait') AND event_id IN (
 SELECT j.event_id FROM source_journal j WHERE
-j.project_namespace != ? OR j.contributor_fingerprint IS NOT ?
-OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)
+(j.project_namespace != ? OR j.contributor_fingerprint IS NOT ?
+OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)$sealedJ)
 ''',
         [
           namespace,
           context['contributor_fingerprint'],
           context['connection_id'],
           context['consent_grant_id'],
+          ...sealedJArgs,
         ],
       );
     });
@@ -1837,13 +1931,15 @@ OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)
   ];
 
   /// 신고마다 보낼 수 있는 가장 앞 revision 하나(그 행이 due 일 때만). 앞 revision 이 대기 중이면 그 신고는 건너뛴다.
+  /// P2-A: [sealed] dataset의 봉인 행은 legacy 선택에서 제외한다.
   Future<List<_Row>> _frontRows(
     CommunityStore store,
     Map<String, Object?> ctx,
     String now,
     int limit,
-    Set<String> exclude,
-  ) async {
+    Set<String> exclude, [
+    Set<String> sealed = const {},
+  ]) async {
     // While the server does not accept v2, a v2 row parked for it must not hold back the newer v1 row of the
     // same report (the v2 -> v1 fallback issues that v1 event); once v2 is back the parked row is the front again.
     final statusText = await store.meta('ingest_status');
@@ -1853,16 +1949,27 @@ OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)
     final skipParked = v2Ready
         ? ''
         : " AND COALESCE(o2.last_error_code,'')<>'v2_unavailable'";
+    final sealedOuter = <Object?>[];
+    final sealedInner = <Object?>[];
+    final sealedOuterSql = _sealedExclusion(sealed, sealedOuter, 'j');
+    final sealedInnerSql = _sealedExclusion(sealed, sealedInner, 'j2');
     final rows = await store.db.rawQuery(
       'SELECT o.event_id, o.attempt_count, o.state, o.enqueued_trigger, j.source_report_id, j.source_revision, j.event_type, j.captured_at,'
       ' j.payload_sha256, j.eligible, j.writer_epoch, j.report_number FROM source_journal j JOIN outbox o ON o.event_id=j.event_id'
       ' JOIN (SELECT j2.source_report_id AS rid, MIN(j2.source_revision) AS rev FROM source_journal j2'
       " JOIN outbox o2 ON o2.event_id=j2.event_id WHERE o2.state IN ('pending','retry_wait','in_flight','auth_required')$skipParked"
-      '${_ctxFilter.replaceAll('j.', 'j2.')} GROUP BY j2.source_report_id) f'
+      '${_ctxFilter.replaceAll('j.', 'j2.')}$sealedInnerSql GROUP BY j2.source_report_id) f'
       ' ON f.rid=j.source_report_id AND f.rev=j.source_revision'
       " WHERE o.state IN ('pending','retry_wait','auth_required') AND (o.next_retry_at IS NULL OR o.next_retry_at <= ?)"
-      '$_ctxFilter ORDER BY j.source_revision ASC LIMIT ?',
-      [..._ctxArgs(ctx), now, ..._ctxArgs(ctx), limit + exclude.length],
+      '$_ctxFilter$sealedOuterSql ORDER BY j.source_revision ASC LIMIT ?',
+      [
+        ..._ctxArgs(ctx),
+        ...sealedInner,
+        now,
+        ..._ctxArgs(ctx),
+        ...sealedOuter,
+        limit + exclude.length
+      ],
     );
     return [
       for (final r in rows)
@@ -1871,14 +1978,18 @@ OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)
     ].take(limit).toList();
   }
 
+  /// P2-A: [sealed] dataset의 봉인 행은 legacy 선택 수에서 제외한다.
   Future<int> _sendableCount(
     CommunityStore store,
-    Map<String, Object?> ctx,
-  ) async {
+    Map<String, Object?> ctx, [
+    Set<String> sealed = const {},
+  ]) async {
+    final sealedArgs = <Object?>[];
+    final sealedSql = _sealedExclusion(sealed, sealedArgs, 'j');
     final rows = await store.db.rawQuery(
       'SELECT COUNT(*) AS n FROM outbox o JOIN source_journal j ON j.event_id=o.event_id'
-      " WHERE o.state IN ('pending','retry_wait','in_flight','auth_required')$_ctxFilter",
-      _ctxArgs(ctx),
+      " WHERE o.state IN ('pending','retry_wait','in_flight','auth_required')$_ctxFilter$sealedSql",
+      [..._ctxArgs(ctx), ...sealedArgs],
     );
     return (rows.first['n'] as int?) ?? 0;
   }

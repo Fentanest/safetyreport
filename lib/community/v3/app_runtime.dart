@@ -310,6 +310,9 @@ class V3AppRuntime {
     String trigger, {
     required Future<bool> Function() ownsLease,
     String? leaseOwner,
+    // P2-C: uploader가 lease 안에서 확정한 keyed run id. 있으면 envelope·
+    // health bridge가 같은 값을 공유하고, 없으면 기존처럼 resolve한다.
+    String? fixedRunId,
   }) async {
     final local = await store.localDatasetId();
     final scope = v3StateScope(
@@ -370,8 +373,12 @@ class V3AppRuntime {
     );
     // B2 run_id source: one durable id per
     // (account, dataset_key, local dataset identity, campaign_generation).
-    Future<String> runId() => resolveUploadRunId(
-        store: store, context: context, owner: identity.owner);
+    // P2-C: the caller (uploader) fixes this inside the upload lease and
+    // shares it, so concurrent first runs cannot diverge.
+    Future<String> runId() async =>
+        fixedRunId ??
+        await resolveUploadRunId(
+            store: store, context: context, owner: identity.owner);
     final result = await V3Upload(
       api: api,
       state: state,

@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-11-02 — W4 R2″ 대응 (D26수정 P2-B · P2-C · P2-A · P3-A)
+
+- P2-B (D26수정): work_log run_id를 다시 실행 고유 id로 되돌렸다. keyed 재사용은 native `recover`(`NativeWorkLogStore.kt:61–80`)가 보관된 과거 terminal 행의 run_id로 현재 active를 지우므로, 프로세스 종료 뒤 재시작에서 interrupted 행이 소실된다(Astra 원본 Kotlin probe 재현). keyed begin + 거부 시 대체 마커(`work_log_run_id_fallback`)를 제거했다. W3 join은 work_log에 대해 unknown을 수용한다(N2에서 native가 active/terminal을 seq·별도 실행 키로 구분한 뒤 복원). envelope·receipts의 keyed run id와 health attempt_id 연결은 그대로 둔다.
+- P2-C: `resolveUploadRunId`를 exclusive 트랜잭션 안 원자적 insert-if-absent로 바꿨다(동시 최초 두 실행이 서로 다른 id를 만들던 경쟁 제거). uploader는 lease 안에서 keyed id를 한 번 확정하고 `V3AppRuntime.upload(fixedRunId:)`로 envelope·health bridge가 같은 값을 공유한다(resolve 재조회 없음). 시험: 빈 scope에 동시 resolve 2건이 같은 id + 사후 재조회 일치.
+- P2-A: 봉인 scope(`v3_activation:<owner>/<dataset>`)의 legacy outbox를 legacy 복구(in_flight 회수)·정리(ACK 정리·context_mismatch·status_correction)·선택(`_frontRows`内外·`_sendableCount`·`nextDueAt`) SQL에서 제외한다. dataset이 바뀌면 새 dataset은 미활성이지만 이전 봉인 행은 그대로 둔다. 시험: d1 활성 → `rotateDataset('official_account_change')` → d2 context → null fetch → legacy HTTP 0·기존 행 상태·error_code 무변화·`no_pending`.
+- P3-A: `recordUploadSessionAttempt`가 `recordSessionAttemptRequest`를 재사용해 100행 상한 정리를 복원했다(거절 연속 경로의 무한 누적 제거). 시험: 발급 없이 105회 pre-send 기록 후 `attempt_session:` 100행.
+- P2-A 수정 중 발견: 봉인 제외 조건을 불일치 OR 묶음 뒤에 붙이면 AND 우선순위 때문에 마지막 항에만 걸린다. OR 묶음을 괄호로 묶어 봉인이 뚫리지 않게 했다.
+
 ## 2026-11-02 — W4 D26 (B2 work_log.run_id = envelope keyed id)
 
 - D26: 업로드 lease를 얻은 뒤에 work_log를 keyed run id로 begin한다(lease 직렬화). keyed begin이 native에 거부되면(중복 active 키) 실행 고유 id로 1회 대체하고, 그 사실을 결과 errorCode에 `work_log_run_id_fallback`으로 남긴다(기존 코드에 추가, 조용한 누락 금지). 근거: `NativeWorkLogStore.begin`은 `require(!active.has(run))`으로 동시 중복만 거부하고(`NativeWorkLogStore.kt:117-119`), `finish`가 active에서 지우며(`:125-129`), 프로세스 재시작 시 `recover`가 잔류 active를 interrupted 행으로 정리하므로(`:75-80`) 순차 재사용은 거부되지 않는다 — D26 두 번째 경우(순차 거부)가 아니라 첫 경우(lease 직렬화 + 충돌 시 대체)에 해당한다.

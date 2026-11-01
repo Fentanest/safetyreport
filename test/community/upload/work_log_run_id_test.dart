@@ -1,12 +1,11 @@
-// D26: work_log begin은 lease 뒤에 keyed run id로 한다(B2 join).
-// keyed begin이 거부되면 실행 고유 id로 대체하고 결과 코드에 남긴다.
-// lease가 선점되어 있으면 실행 자체가 시작되지 않으므로 work_log 행이
-// 조용히 사라지지 않는다.
+// D26수정: work_log run_id는 실행마다 고유 id다(native recover가 keyed 재사용의
+// interrupted를 소실시키므로). uploader run·envelope는 keyed run id를 유지한다.
+// lease가 선점되어 있으면 실행 자체가 시작되지 않으므로 work_log 행이 조용히
+// 사라지지 않는다.
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -38,8 +37,6 @@ void main() {
   late Directory dir;
   late CommunityStore store;
   final begins = <Map<String, dynamic>>[];
-  // D26 fallback 시험용: 이 run_id의 다음 begin 1회를 거부한다.
-  String? rejectOnceRunId;
 
   Map<String, Object?> ctx() => {
         'contributor_fingerprint': 'fp1',
@@ -71,18 +68,11 @@ void main() {
       }),
     });
     begins.clear();
-    rejectOnceRunId = null;
     WorkLog.enabledForTest = true;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(WorkLog.channel, (call) async {
       if (call.method == 'workLogBegin') {
-        final args = Map<String, dynamic>.from(call.arguments as Map);
-        if (rejectOnceRunId != null && args['run_id'] == rejectOnceRunId) {
-          // native 활성 키 충돌 재현: keyed begin 1회 거부(행 없음).
-          rejectOnceRunId = null;
-          throw PlatformException(code: 'work_log_begin_rejected');
-        }
-        begins.add(args);
+        begins.add(Map<String, dynamic>.from(call.arguments as Map));
       }
       return null;
     });
@@ -121,35 +111,20 @@ void main() {
         random: Random(1),
       );
 
-  test('D26: work_log begin uses the keyed run id (B2 join key)', () async {
+  test('uploader run uses the keyed run id; work_log begins stay unique',
+      () async {
     final keyed = await resolveUploadRunId(
         store: store, context: ctx(), owner: 'owner-1');
     final first = await uploader().requestCommunityUpload('manual');
     expect(first.result, 'cooldown');
     expect(first.runId, keyed);
-    expect(first.errorCode, isNot(contains('work_log_run_id_fallback')));
     final second = await uploader().requestCommunityUpload('manual');
     expect(second.runId, keyed);
-    // work_log 행도 같은 keyed id로 시작한다(lease 직렬화 뒤 순차 실행이라
-    // native 활성 충돌이 나지 않는다).
+    // D26수정: work_log run_id는 실행마다 고유 id라서 서로 겹치지 않는다.
+    // (keyed 재사용은 native recover가 interrupted를 소실시킨다.)
     expect(begins, hasLength(2));
-    expect(begins[0]['run_id'], keyed);
-    expect(begins[1]['run_id'], keyed);
-  });
-
-  test('D26 fallback: keyed begin refused -> unique id + marker code',
-      () async {
-    final keyed = await resolveUploadRunId(
-        store: store, context: ctx(), owner: 'owner-1');
-    rejectOnceRunId = keyed;
-    final result = await uploader().requestCommunityUpload('manual');
-    expect(result.result, 'cooldown');
-    expect(result.runId, keyed);
-    // 대체 사실을 결과 코드에 남긴다(조용한 누락 금지). 기존 코드는 유지한다.
-    expect(result.errorCode, contains('work_log_run_id_fallback'));
-    // keyed 행은 시작되지 않았고, 실행 고유 id 행 1건만 있다.
-    expect(begins, hasLength(1));
-    expect(begins.single['run_id'], isNot(keyed));
+    expect(begins[0]['run_id'], isNot(equals(begins[1]['run_id'])));
+    expect(begins[0]['run_id'], isNot(keyed));
   });
 
   test('pre-acquired lease blocks the run before any work_log row', () async {
