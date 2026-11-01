@@ -196,6 +196,46 @@ Future<String> resolveUploadRunId({
   );
 }
 
+/// Pre-send session attempt bookkeeping (P1-1): call this with the handshake
+/// session request *before* it is sent. Records `attempt_session:<id>` and
+/// publishes the prefs bridge `{run_id, session_id: null, attempt_id}` so a
+/// rejected session still joins its health report to the server verdict.
+/// Never throws: bookkeeping must not break the exchange.
+Future<String?> recordUploadSessionAttempt({
+  required CommunityStore store,
+  required ({String owner, String loginEpoch}) identity,
+  required Map<String, Object?> context,
+  required Map<String, Object?> request,
+}) async {
+  try {
+    final attemptId = request['attempt_id'];
+    if (attemptId is! String || attemptId.isEmpty) return null;
+    final dataset = context['dataset_key'];
+    if (dataset is! String) return null;
+    final local = await store.localDatasetId();
+    final state = SqlV3State(
+        store.db, v3StateScope(owner: identity.owner, dataset: dataset, local: local));
+    await state.initialize();
+    await state.write('attempt_session:$attemptId', {
+      'session_id': null,
+      'at_ms': DateTime.now().millisecondsSinceEpoch,
+    });
+    final runId = await SqlV3RunIdResolver(state).resolveRunId(
+      account: identity.owner,
+      datasetKey: dataset,
+      localDatasetId: local,
+      campaignGeneration: context['campaign_generation'],
+    );
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+        v3CorrelationPrefsKey(identity.owner),
+        jsonEncode(v3CorrelationEntry(runId: runId, attemptId: attemptId)));
+    return attemptId;
+  } catch (_) {
+    return null;
+  }
+}
+
 /// Best-effort cross-lane bridge: the v3 lane publishes the current
 /// (run_id, session_id, attempt_id) for health payloads to join on.
 /// Authoritative records stay in the v3 lane; prefs is only the bridge.

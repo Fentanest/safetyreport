@@ -1,8 +1,9 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/v3/persistence.dart';
 import 'package:safetyreport/community/v3/run_identity.dart';
 
@@ -19,6 +20,7 @@ void main() {
 
   setUp(() async {
     sqfliteFfiInit();
+    SharedPreferences.setMockInitialValues({});
     dir = await Directory.systemTemp.createTemp('v3-run-id-');
     db = await databaseFactoryFfi.openDatabase('${dir.path}/v3.db');
     state = SqlV3State(db, 'owner/dataset/local');
@@ -129,12 +131,33 @@ void main() {
 
   test('health reads the pinned attempt id of a rejected session', () async {
     const attempt = 'bbbbbbbb-2222-4222-8222-222222222222';
+    final cdir = await Directory.systemTemp.createTemp('v3-corr-');
+    final cstore = await CommunityStore.open(
+        path: '${cdir.path}/c.db', factory: databaseFactoryFfi);
+    addTearDown(() async {
+      await CommunityStore.closeForTest(cstore.path);
+      await cdir.delete(recursive: true);
+    });
+    await cstore.setMeta('local_dataset_id', 'local-1');
     // 발급 연결 없이 요청 시점 기록만 남는다(거절 케이스).
-    expect(await recordSessionAttemptRequest(state, {'attempt_id': attempt}),
-        attempt);
+    // handshake onRequest → recordUploadSessionAttempt → prefs bridge →
+    // healthAttemptIdFromCorr 한 줄 흐름과 같은 호출이다.
     expect(
-        healthAttemptIdFromCorr(jsonEncode(
-            v3CorrelationEntry(runId: 'run-9', attemptId: attempt))),
+        await recordUploadSessionAttempt(
+          store: cstore,
+          identity: (owner: 'owner', loginEpoch: 'e1'),
+          context: const {'dataset_key': 'ds'},
+          request: const {'attempt_id': attempt},
+        ),
         attempt);
+    final stored =
+        (await SharedPreferences.getInstance()).getString('v3_corr:owner');
+    expect(healthAttemptIdFromCorr(stored), attempt);
+    final row = await cstore.db.query('v3_client_state',
+        where: 'key=?', whereArgs: ['attempt_session:$attempt']);
+    expect(row, hasLength(1));
+    expect(
+        (row.single['value'] as String?)?.contains('"session_id":null'),
+        isTrue);
   });
 }

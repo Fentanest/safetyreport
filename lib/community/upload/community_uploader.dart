@@ -286,15 +286,20 @@ class CommunityUploader {
     return key != null && await _isV3Active(key);
   }
 
-  /// Scope key for the sticky v3 decision (D23). Null when owner/dataset
-  /// are unknown — then no record is read or written.
+  /// Scope key for the sticky v3 decision: (owner, dataset).
+  /// Deliberately WITHOUT local_dataset_id (P2-B option (a)): a dataset
+  /// rotation (restore, server DB fetch, mode switch) creates a new local id
+  /// but the same dataset stays v3-active, so the first run after rotation
+  /// cannot silently fall back to legacy and touch the stocked outbox.
+  /// (D23 named (owner, dataset, local); the local part is dropped here so a
+  /// rotation keeps the seal. See status for the recorded deviation.)
+  /// Null when owner/dataset are unknown — then no record is read or written.
   Future<String?> _v3ActivationKey(Map<String, Object?> context) async {
     try {
       final owner = await CommunityAuthService.instance.sessionUserId();
       final dataset = context['dataset_key'];
-      final store = await _openStore();
       if (owner == null || dataset is! String) return null;
-      return 'v3_activation:$owner/$dataset/${await store.localDatasetId()}';
+      return 'v3_activation:$owner/$dataset';
     } catch (_) {
       return null;
     }
@@ -537,8 +542,13 @@ class CommunityUploader {
     _active = done.future;
     _activeSeq = ++_runSeq;
     _activeTrigger = trigger;
-    // P1-2: work_log row + uploader run + envelope share one keyed run id
-    // (B2 join). Falls back to a fresh uuid when logged out, as before.
+    // P1-2: uploader run + envelope share one keyed run id (B2 join).
+    // Falls back to a fresh uuid when logged out, as before.
+    // NOTE (P1-A/P2-A fix): the keyed id is used for correlation records
+    // ONLY. Mutual exclusion uses the separate per-execution `leaseOwner`
+    // acquired below, *before* any work_log row, so concurrent executions
+    // can never collide on the shared key and a busy execution leaves no
+    // orphaned diagnostic row.
     var runId = newUuidV4(_random);
     try {
       final earlyStore = await _openStore();
@@ -549,36 +559,68 @@ class CommunityUploader {
             store: earlyStore, context: earlyCtx, owner: earlyOwner);
       }
     } catch (_) {}
+    final leaseOwner = 'run:${newUuidV4(_random)}:$trigger';
     UploadRunResult result;
+    // The early lease is released here as well as inside _runUpload: whichever
+    // path finishes first wins, double release is harmless.
+    CommunityStore? leasedStore;
     try {
-      result = await WorkLog.track(
-        WorkCategory.upload,
-        WorkStage.upload,
-        () => _runUpload(runId, trigger),
-        runId: runId,
-        result: (r) => r.result == 'failed'
-            ? WorkResult.failed
-            : ['sent', 'no_pending'].contains(r.result)
-            ? WorkResult.completed
-            : WorkResult.deferred,
-        counts: (r) => WorkCounts(
-          attempted: r.counts.values.fold(0, (a, b) => a + b),
-          succeeded:
-              (r.counts['accepted'] ?? 0) +
-              (r.counts['stored'] ?? 0) +
-              (r.counts['duplicate'] ?? 0),
-          failed: (r.counts['rejected'] ?? 0),
-        ),
+      final earlyStore = await _openStore();
+      final acquired = await earlyStore.acquireLease(
+        'upload',
+        leaseOwner,
+        isStagingBuild ? const Duration(minutes: 5) : uploadLeaseDuration,
       );
-    } catch (e) {
+      if (!acquired) {
+        result = UploadRunResult(
+          runId: runId,
+          result: 'busy_other_run',
+        );
+      } else {
+        leasedStore = earlyStore;
+        try {
+          result = await WorkLog.track<UploadRunResult>(
+            WorkCategory.upload,
+            WorkStage.upload,
+            () => _runUpload(runId, trigger, leaseOwner),
+            result: (r) => r.result == 'failed'
+                ? WorkResult.failed
+                : ['sent', 'no_pending'].contains(r.result)
+                ? WorkResult.completed
+                : WorkResult.deferred,
+            counts: (r) => WorkCounts(
+              attempted: r.counts.values.fold(0, (a, b) => a + b),
+              succeeded:
+                  (r.counts['accepted'] ?? 0) +
+                  (r.counts['stored'] ?? 0) +
+                  (r.counts['duplicate'] ?? 0),
+              failed: (r.counts['rejected'] ?? 0),
+            ),
+          );
+        } catch (e) {
+          result = UploadRunResult(
+            runId: runId,
+            result: 'failed',
+            errorCode: e.runtimeType.toString(),
+          );
+          try {
+            await _recordRun(
+                await _openStore(), trigger, isoUtc(_now()), result);
+          } catch (_) {}
+        }
+      }
+    } catch (_) {
       result = UploadRunResult(
         runId: runId,
         result: 'failed',
-        errorCode: e.runtimeType.toString(),
+        errorCode: 'internal',
       );
-      try {
-        await _recordRun(await _openStore(), trigger, isoUtc(_now()), result);
-      } catch (_) {}
+    } finally {
+      if (leasedStore != null) {
+        try {
+          await leasedStore.releaseLease('upload', leaseOwner);
+        } catch (_) {}
+      }
     }
     _active = null;
     done.complete(result);
@@ -857,7 +899,8 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
     return 'blocked_gate';
   }
 
-  Future<UploadRunResult> _runUpload(String runId, String trigger) async {
+  Future<UploadRunResult> _runUpload(
+      String runId, String trigger, String leaseOwner) async {
     final store = await _openStore();
     final started = isoUtc(_now());
     final counts = {
@@ -964,7 +1007,10 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
       state.nextAttemptAt = waitUntil == null ? null : isoUtc(waitUntil);
       return finish('cooldown');
     }
-    final owner = 'run:$runId:$trigger';
+    // P1-A: lease owner is the unique per-execution id passed in, not the
+    // keyed run id. Same-owner re-acquire always succeeds; a different live
+    // owner means another execution is running.
+    final owner = leaseOwner;
     if (!await store.acquireLease(
       'upload',
       owner,

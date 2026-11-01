@@ -1,14 +1,18 @@
-// P1-2: 한 업로드 실행의 work_log 행·uploader run이 같은 keyed run_id를 갖는다.
-// (envelope 쪽은 V3Upload이 받은 runId를 그대로 싣는다 — upload_test 참조.)
+// P1-A + P2-A: work_log begin은 실행마다 고유 id를 쓰고,
+// uploader run + envelope은 keyed run id를 쓴다. lease가 선점되어 있으면
+// 실행 자체가 시작되지 않으므로 work_log 행이 조용히 사라지지 않는다.
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/upload/community_uploader.dart';
+import 'package:safetyreport/community/v3/run_identity.dart';
 import 'package:safetyreport/models/app_mode.dart';
 import 'package:safetyreport/services/work_log.dart';
 
@@ -33,9 +37,35 @@ void main() {
   late CommunityStore store;
   final begins = <Map<String, dynamic>>[];
 
+  Map<String, Object?> ctx() => {
+        'contributor_fingerprint': 'fp1',
+        'connection_id': 'c1',
+        'writer_epoch': 7,
+        'dataset_key': 'd1',
+        'consent_grant_id': 'g1',
+        'policy_version': 'p1',
+        'consent_text_sha256': 's1',
+        'source_app': 'safetyreport-mobile',
+        'source_mode': 'standalone',
+      };
+
   setUp(() async {
     sqfliteFfiInit();
     SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({
+      'community_session_v1': jsonEncode({
+        'v': 1,
+        'access_token': 't',
+        'refresh_token': 'r',
+        'expires_at':
+            (DateTime.now().millisecondsSinceEpoch ~/ 1000) + 3600,
+        'user_id': 'owner-1',
+        'display_name': 't',
+        'has_email': false,
+        'connected_at': null,
+        'state': 'active',
+      }),
+    });
     begins.clear();
     WorkLog.enabledForTest = true;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -47,22 +77,14 @@ void main() {
     });
     dir = await Directory.systemTemp.createTemp('v3-runid-');
     store = await CommunityStore.open(
-        path: '${dir.path}/community.db',
-        factory: databaseFactoryFfi);
-    await store.setContext({
-      'contributor_fingerprint': 'fp1',
-      'connection_id': 'c1',
-      'writer_epoch': 7,
-      'dataset_key': 'd1',
-      'consent_grant_id': 'g1',
-      'policy_version': 'p1',
-      'consent_text_sha256': 's1',
-      'source_app': 'safetyreport-mobile',
-      'source_mode': 'standalone',
-    });
+        path: '${dir.path}/community.db', factory: databaseFactoryFfi);
+    await store.setContext(ctx());
+    await store.setMeta('local_dataset_id', 'local-1');
     CommunityUploader.stagingBranchForTest = true;
     addTearDown(() {
       CommunityUploader.stagingBranchForTest = null;
+    });
+    addTearDown(() {
       WorkLog.enabledForTest = null;
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(WorkLog.channel, null);
@@ -76,33 +98,44 @@ void main() {
     await dir.delete(recursive: true);
   });
 
-  test('work_log row and uploader run share one run id', () async {
-    final uploader = CommunityUploader(
-      gate: _Gate(),
-      tokens: _Tokens(),
-      appMode: () async => AppMode.standalone,
-      supabaseUrl: 'https://example.supabase.co',
-      publishableKey: 'k',
-      clientVersion: '2.7.0',
-      httpClient: null,
-      openStore: () async => store,
-      random: Random(1),
-    );
-    // v3 lane은 테스트 환경에서 attestation 설정 없이 실패한다.
-    // 그래도 work_log 시작과 run 기록은 같은 run_id를 써야 한다.
-    final result = await uploader.requestCommunityUpload('manual');
-    expect(result.result, 'cooldown');
-    expect(begins, hasLength(1));
-    final loggedId = begins.single['run_id'] as String?;
-    expect(loggedId, isNotNull);
-    // uploader run id와 work_log 행이 같은 keyed run_id다.
-    expect(result.runId, loggedId);
+  CommunityUploader uploader() => CommunityUploader(
+        gate: _Gate(),
+        tokens: _Tokens(),
+        appMode: () async => AppMode.standalone,
+        supabaseUrl: 'https://example.supabase.co',
+        publishableKey: 'k',
+        clientVersion: '2.7.0',
+        httpClient: null,
+        openStore: () async => store,
+        random: Random(1),
+      );
+
+  test('uploader run uses the keyed run id; work_log begins stay unique',
+      () async {
+    final keyed = await resolveUploadRunId(
+        store: store, context: ctx(), owner: 'owner-1');
+    final first = await uploader().requestCommunityUpload('manual');
+    expect(first.result, 'cooldown');
+    expect(first.runId, keyed);
+    final second = await uploader().requestCommunityUpload('manual');
+    expect(second.runId, keyed);
+    // work_log begin은 실행마다 고유 id라서 서로 겹치지 않는다.
+    expect(begins, hasLength(2));
+    expect(begins[0]['run_id'], isNot(equals(begins[1]['run_id'])));
+  });
+
+  test('pre-acquired lease blocks the run before any work_log row', () async {
+    // 다른 isolate가 같은 keyed id의 lease를 쥐고 있는 상황 재현.
+    final keyed = await resolveUploadRunId(
+        store: store, context: ctx(), owner: 'owner-1');
     expect(
-      RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')
-          .hasMatch(result.runId),
-      isTrue,
-    );
-    // work_log category는 업로드 실행이다.
-    expect(begins.single['category'], 'upload');
+        await store.acquireLease(
+            'upload', 'run:$keyed:recovery', const Duration(minutes: 5)),
+        isTrue);
+    final result = await uploader().requestCommunityUpload('recovery');
+    expect(result.result, 'busy_other_run');
+    // 진단 행이 조용히 사라지지 않는다: work_log begin 자체가 일어나지 않았다.
+    expect(begins, isEmpty);
+    expect(await store.db.query('upload_runs'), isEmpty);
   });
 }

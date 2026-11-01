@@ -246,10 +246,13 @@ class V3AppRuntime {
             ).run(
               onRequest: (request) async {
                 if (purpose != 'upload') return;
-                final attemptId = request['attempt_id'];
-                if (attemptId is! String || attemptId.isEmpty) return;
-                onAttemptId?.call(attemptId);
-                await _recordSessionAttempt(context ?? const {}, attemptId);
+                final attemptId = await recordUploadSessionAttempt(
+                  store: store,
+                  identity: identity,
+                  context: context ?? const {},
+                  request: request,
+                );
+                if (attemptId != null) onAttemptId?.call(attemptId);
               },
               nonceScope: {
                 'purpose': purpose,
@@ -299,37 +302,6 @@ class V3AppRuntime {
     } finally {
       runtime.client.close();
     }
-  }
-
-  /// Pre-send session attempt bookkeeping (P1-1): runs inside the handshake,
-  /// before `transport.session` goes out, so a rejected session still joins
-  /// its health report to the server verdict. Never throws into the exchange.
-  Future<void> _recordSessionAttempt(
-      Map<String, Object?> context, String attemptId) async {
-    try {
-      final rid = await resolveUploadRunId(
-          store: store, context: context, owner: identity.owner);
-      final st = await _v3ScopeState(context);
-      if (st == null) return;
-      await recordSessionAttemptRequest(st, {'attempt_id': attemptId});
-      await publishV3Correlation(
-          owner: identity.owner, runId: rid, attemptId: attemptId);
-    } catch (_) {}
-  }
-
-  /// Scope state for the current identity + context, or null when the context
-  /// does not carry a dataset key yet.
-  Future<SqlV3State?> _v3ScopeState(Map<String, Object?> context) async {
-    final dataset = context['dataset_key'];
-    if (dataset is! String) return null;
-    final st = SqlV3State(
-        store.db,
-        v3StateScope(
-            owner: identity.owner,
-            dataset: dataset,
-            local: await store.localDatasetId()));
-    await st.initialize();
-    return st;
   }
 
   Future<Map<String, int>> upload(

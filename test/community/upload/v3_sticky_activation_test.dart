@@ -154,18 +154,51 @@ void main() {
       {'ingest': {'contracts': [1]}},
       {'ingest': {'contracts': []}},
     ]);
+    // P3-C: 회차마다 errorCode로 단언한다(1회차 v3 lane 진입, 2·3회차
+    // capability_unavailable, 4회차 v3 lane — 모두 legacy 진입 없음).
+    final codes = <String?>[];
     for (var i = 0; i < 4; i++) {
       final result = await uploader().requestCommunityUpload('manual');
       // v3 lane 진입 시도(attestation 설정이 없어 cooldown에서 멈춘다).
       expect(result.result, 'cooldown');
+      codes.add(result.errorCode);
     }
+    expect(codes, [
+      'attestation_configuration_error',
+      'capability_unavailable',
+      'capability_unavailable',
+      'attestation_configuration_error',
+    ]);
     expect(fetchCalls, 4);
     expect(legacyCalls, 0, reason: 'legacy HTTP must never fire');
     final after = await outboxSnapshot();
     expect(jsonEncode(after), jsonEncode(before),
         reason: 'stocked legacy outbox untouched');
-    final activation = await store.meta('v3_activation:owner-1/d1/local-1');
+    final activation = await store.meta('v3_activation:owner-1/d1');
     expect(activation, isNotNull, reason: '[3] activated the scope');
+  });
+
+  test('회전 뒤 첫 실행(null fetch)도 legacy에 가지 않고 outbox를 건드리지 않는다',
+      () async {
+    await seedLegacy(2);
+    fetchScript.addAll([
+      {'ingest': {'contracts': [3]}},
+    ]);
+    expect((await uploader().requestCommunityUpload('manual')).result,
+        'cooldown');
+    expect(await store.meta('v3_activation:owner-1/d1'), isNotNull);
+    // local 회전(복원): journal/outbox는 남고 local_dataset_id만 바뀐다.
+    await store.rotateDataset('restore');
+    expect(await store.localDatasetId(), isNot('local-1'));
+    final before = await outboxSnapshot();
+    fetchScript.addAll([null]);
+    final result = await uploader().requestCommunityUpload('manual');
+    // 소진 scope가 아니라 (owner, dataset) 기준이라 봉인이 풀리지 않는다.
+    expect(result.result, 'cooldown');
+    expect(result.errorCode, 'capability_unavailable');
+    expect(legacyCalls, 0, reason: 'no legacy HTTP after rotation');
+    expect(jsonEncode(await outboxSnapshot()), jsonEncode(before),
+        reason: 'stocked legacy outbox untouched after rotation');
   });
 
   test('활성화 전 []이면 v3가 아니라 legacy 경로를 탄다(활성화 없음)', () async {
@@ -175,9 +208,9 @@ void main() {
     ]);
     final r = await uploader().requestCommunityUpload('manual');
     // v3 lane은 attestation 설정이 없어 cooldown에서 멈춘다. legacy 경로는
-    // 그 코드가 나오지 않는다.
-    expect(r.result, isNot('cooldown'),
-        reason: 'never-activated scope with [] takes the v2 lane');
-    expect(await store.meta('v3_activation:owner-1/d1/local-1'), isNull);
+    // 그 코드가 나올 수 없으므로, cooldown 아님 = legacy lane을 탄 것이다.
+    // (적재 1건은 legacy lane의 조회 조건을 다 갖추지 못해 no_pending이다.)
+    expect(r.result, 'no_pending');
+    expect(await store.meta('v3_activation:owner-1/d1'), isNull);
   });
 }

@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-11-02 — W4 재수정 (P1-A 분리·P2-A·D23 봉인 범위·P3)
+
+- P1-A: lease owner를 실행마다 고유하게(`run:<uuid>:<trigger>`) 만들고, 업로드 실행 전에 먼저 획득한다. keyed run id는 work_log·envelope·run 기록 같은 상관 기록에만 쓴다. busy_other_run은 work_log 행 없이 끝난다(실행 안 함). 시험: keyed owner로 선점된 lease에서 실행하면 busy + workLogBegin 0회.
+- P2-A: work_log `run_id`는 실행마다 고유(기존 동작으로 복원). lease 선행 획득으로 동시 begin이 일어날 수 없어 native active 충돌이 나지 않는다. busy 실행은 work_log 행을 만들지 않는다(실행 안 함). uploader run 기록은 keyed run id를 유지하므로 envelope와 join된다. B2 문구(work_log.run_id = envelope.run_id) 그대로는 native 키 제약상 안전하지 않아 work_log 측은 실행 고유 id를 유지 — 오케스트레이터 확인 요청.
+- D23 봉인 범위 (a): activation 키를 `(owner, dataset)`로 넓혀 local 회전 뒤에도 봉인이 풀리지 않는다. D23 문구의 `(owner, dataset, local)`에서 local을 뺀 것으로, 오케스트레이터 재확인 필요. 회전 뒤 첫 실행(조회 실패)도 capability_unavailable 재시도이며 legacy 무접촉·outbox 무변화(시험).
+- P3-C: sticky 시험이 회차별 errorCode를 단언한다([3]→attestation_configuration_error, 실패/[1]→capability_unavailable, []→attestation_configuration_error).
+- P3-2 (`setIdentity` null 분기)는 `is String`으로 정리돼 있다(이전 커밋).
+
 ## 2026-11-02 — 날짜 flake 수정 (stats identity 시험 2건, W4 판정 분리)
 
 - 고정 픽스처 날짜(2026-10-01)가 11월이 되자 '이번 달' 요소가 사라져 레이아웃이 바뀌고 `ensureVisible` 직후 탭이 빗나갔다. 픽스처를 이번 달 기준으로 만들고, 탭 전에 `pump()`를 넣어 좌표를 확정한다. 제품 코드 변경 없음. 10-01(실패 재현)·10-31·11-01 고정 날짜와 동적 날짜에서 모두 통과 확인.
