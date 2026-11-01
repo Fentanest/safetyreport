@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-11-02 — W4 1단계 수정 (P1-1·P1-2·P3)
+
+- P1-1: 세션 요청 본문의 `attempt_id`를 원천으로 삼는다. handshake가 전송 직전에 `onRequest`로 알리고, v3 lane이 `attempt_session:<id>`에 먼저 기록한 뒤 prefs 브리지에 싣는다. 발급 성공 뒤 `session_attempt:<session>`과 양방향으로 연결한다. 거절돼도 health는 같은 attempt_id를 싣는다.
+- P1-2: 업로드 실행의 work_log `run_id`와 uploader `runId`를 keyed run_id와 같은 값으로 만든다(`WorkLog.track/begin`에 선택 인자, 기본 동작 유지). envelope·receipts join 키와 같은 값이다.
+- P3-1: `session_attempt`·`attempt_session` 행은 100개까지만 유지한다(오래된 것부터 정리). 서버가 verdict를 가지므로 로컬은 진단용만 둔다.
+
 ## 2026-11-01 — W4 2단계: A1-2 정식 v3 capability 연결
 
 - 업로드 lane 라우팅을 컴파일 flavor에서 서버 광고 기반으로 바꿨다(`resolveV3Activation`). `[3]`·`[2,3]`이면 v3, `[]`·3 없는 목록·형식 오류·조회 실패·`advertise_v3:false`·`[2]`면 v2 유지. 조회 실패 시 staging은 기존처럼 v3, 정식은 v2(번들 기본 거부). 번들 기본값은 `compat.json`과 동기화 시험으로 묶었다.

@@ -73,14 +73,17 @@ class WorkLog {
   static bool get enabled => enabledForTest ?? Platform.isAndroid;
   static Future<WorkLogRun> begin(
     WorkCategory category,
-    WorkStage stage,
-  ) async {
+    WorkStage stage, {
+    /// Explicit run id (e.g. the v3 lane keyed run id). Defaults to a fresh
+    /// uuid, preserving the old behavior for callers that pass nothing.
+    String? runId,
+  }) async {
     if (!enabled) return WorkLogRun._(null);
     try {
       final identity = await SecureStorageMigration.isDone()
           ? await CommunityAuthService.instance.workLogIdentity()
           : null;
-      final id = newUuidV4();
+      final id = runId ?? newUuidV4();
       await channel.invokeMethod<Object?>('workLogBegin', {
         'owner_user_id': identity?.owner,
         'login_epoch': identity?.loginEpoch ?? 'unbound',
@@ -141,8 +144,9 @@ class WorkLog {
     Future<T> Function() action, {
     WorkResult Function(T)? result,
     WorkCounts Function(T)? counts,
+    String? runId,
   }) async {
-    final run = await begin(category, stage);
+    final run = await begin(category, stage, runId: runId);
     var outcome = WorkResult.failed;
     var tally = const WorkCounts(failed: 1);
     try {

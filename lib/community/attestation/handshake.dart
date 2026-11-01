@@ -51,6 +51,10 @@ class AttestationHandshake {
     required int cloudProjectNumber,
     required Map<String, Object?> device,
     int maxAttempts = 3,
+    /// Called with the session request body right before it is sent
+    /// (new, resumed and retried attempts alike). Receivers must not throw;
+    /// the handshake awaits it so pre-send bookkeeping lands first.
+    Future<void> Function(Map<String, Object?> request)? onRequest,
   }) async {
     if (maxAttempts < 1) throw ArgumentError.value(maxAttempts, 'maxAttempts');
     // Snapshot caller inputs before the first await; a status refresh must not
@@ -142,6 +146,7 @@ class AttestationHandshake {
         );
       }
       try {
+        await onRequest?.call(request);
         final response = await transport.session(
           Map<String, Object?>.unmodifiable(request),
         );

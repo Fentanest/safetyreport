@@ -1,6 +1,8 @@
 import 'dart:convert';
 
-import '../community_store.dart' show newUuidV4;
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../community_store.dart';
 import 'persistence.dart';
 
 /// Durable v3 lane run identity, keyed by
@@ -115,20 +117,83 @@ class SqlV3RunIdResolver implements CampaignRunIdResolver {
 
 /// Stable attempt id per upload session, persisted in the v3 lane.
 ///
-/// `health.attempt_id = upload session attempt_id`: the same session always
-/// maps to the same attempt id, across restarts. Health payloads read it
-/// back through the prefs bridge ([v3CorrelationPrefsKey]).
-Future<String> noteUploadSessionAttempt(V3State state, String sessionId) async {
-  final key = 'session_attempt:$sessionId';
-  final existing = await state.read(key);
-  final id = existing?['attempt_id'];
-  if (id is String && id.isNotEmpty) return id;
-  final attemptId = newUuidV4();
-  await state.write(key, {
-    'attempt_id': attemptId,
+/// `health.attempt_id = upload session attempt_id`: the handshake request
+/// attempt id is pinned *before* sending ([recordSessionAttemptRequest]) and
+/// linked to the issued session id afterwards ([linkSessionAttempt]), so a
+/// rejected session still joins its health report to the server verdict.
+Future<String?> recordSessionAttemptRequest(
+  V3State state,
+  Map<String, Object?> requestBody,
+) async {
+  final attemptId = requestBody['attempt_id'];
+  if (attemptId is! String || attemptId.isEmpty) return null;
+  await state.write('attempt_session:$attemptId', {
+    'session_id': null,
     'at_ms': DateTime.now().millisecondsSinceEpoch,
   });
+  await _pruneSessionAttempts(state);
   return attemptId;
+}
+
+/// Link an issued session to its request attempt id (known only after the
+/// server answers).
+Future<void> linkSessionAttempt(
+  V3State state, {
+  required String sessionId,
+  required String attemptId,
+}) async {
+  final nowMs = DateTime.now().millisecondsSinceEpoch;
+  await state.write('session_attempt:$sessionId', {
+    'attempt_id': attemptId,
+    'at_ms': nowMs,
+  });
+  await state.write('attempt_session:$attemptId', {
+    'session_id': sessionId,
+    'at_ms': nowMs,
+  });
+  await _pruneSessionAttempts(state);
+}
+
+/// Session attempt rows accumulate per session; keep the newest slice.
+/// Diagnostic hygiene only — the server holds the verdicts.
+Future<void> _pruneSessionAttempts(V3State state) async {
+  const prefixes = ['session_attempt:', 'attempt_session:'];
+  for (final prefix in prefixes) {
+    final rows = (await state.entries(prefix)).entries.toList()
+      ..sort((a, b) => ((a.value['at_ms'] as int?) ?? 0)
+          .compareTo((b.value['at_ms'] as int?) ?? 0));
+    if (rows.length <= v3MaxSessionAttemptsKept) continue;
+    for (final row in rows.take(rows.length - v3MaxSessionAttemptsKept)) {
+      await state.remove(row.key);
+    }
+  }
+}
+
+/// Session attempt ids older than this are dropped on write (diagnostic
+/// hygiene; the server holds the verdicts).
+const int v3MaxSessionAttemptsKept = 100;
+
+/// Resolve the v3 lane run id for an upload execution. Single shared helper
+/// so the uploader (work_log row, uploader run record) and the v3 lane
+/// (envelope) compute the identical value. Never throws for a missing
+/// dataset key — callers fall back to a fresh uuid and keep uploading.
+Future<String> resolveUploadRunId({
+  required CommunityStore store,
+  required Map<String, Object?> context,
+  required String owner,
+}) async {
+  final dataset = context['dataset_key'];
+  if (dataset is! String) return newUuidV4();
+  final local = await store.localDatasetId();
+  final state = SqlV3State(
+      store.db, v3StateScope(owner: owner, dataset: dataset, local: local));
+  await state.initialize();
+  return SqlV3RunIdResolver(state).resolveRunId(
+    account: owner,
+    datasetKey: dataset,
+    localDatasetId: local,
+    campaignGeneration: context['campaign_generation'],
+  );
 }
 
 /// Best-effort cross-lane bridge: the v3 lane publishes the current
@@ -138,13 +203,29 @@ String v3CorrelationPrefsKey(String owner) => 'v3_corr:$owner';
 
 Map<String, Object?> v3CorrelationEntry({
   required String runId,
-  required String sessionId,
   required String attemptId,
+  String? sessionId,
 }) => {
       'run_id': runId,
       'session_id': sessionId,
       'attempt_id': attemptId,
     };
+
+/// Publish the current correlation triple. Best effort: never throws.
+Future<void> publishV3Correlation({
+  required String owner,
+  required String runId,
+  required String attemptId,
+  String? sessionId,
+}) async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+        v3CorrelationPrefsKey(owner),
+        jsonEncode(v3CorrelationEntry(
+            runId: runId, attemptId: attemptId, sessionId: sessionId)));
+  } catch (_) {}
+}
 
 /// Read back the attempt id for a health payload. Null when absent or
 /// malformed — health keeps `attempt_id: null` exactly as before.

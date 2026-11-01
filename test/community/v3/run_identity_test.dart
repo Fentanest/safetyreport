@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -71,22 +72,46 @@ void main() {
     expect(await resolve(generation: 3), before);
   });
 
-  test('attempt id is stable per session and persists restarts', () async {
+  test('attempt id is pinned before send and linked after issuance', () async {
     const session = '11111111-1111-4111-8111-111111111111';
-    final first = await noteUploadSessionAttempt(state, session);
-    expect(await noteUploadSessionAttempt(state, session), first);
-    expect(
-        await noteUploadSessionAttempt(
-            state, '22222222-2222-4222-8222-222222222222'),
-        isNot(first));
+    const attempt = 'aaaaaaaa-1111-4111-8111-111111111111';
+    // 요청 전: 세션 없이 attempt만 기록된다.
+    expect(await recordSessionAttemptRequest(state, {'attempt_id': attempt}),
+        attempt);
+    var row =
+        (await state.read('attempt_session:$attempt'))!;
+    expect(row['session_id'], isNull);
+    // 발급 후: 양방향으로 연결된다.
+    await linkSessionAttempt(state, sessionId: session, attemptId: attempt);
+    row = (await state.read('session_attempt:$session'))!;
+    expect(row['attempt_id'], attempt);
+    row = (await state.read('attempt_session:$attempt'))!;
+    expect(row['session_id'], session);
     await reopen();
-    expect(await noteUploadSessionAttempt(state, session), first);
+    row = (await state.read('session_attempt:$session'))!;
+    expect(row['attempt_id'], attempt);
+  });
+
+  test('malformed request bodies record nothing', () async {
+    expect(await recordSessionAttemptRequest(state, {}), isNull);
+    expect(await recordSessionAttemptRequest(state, {'attempt_id': ''}), isNull);
+    expect(await state.entries('attempt_session:'), isEmpty);
+  });
+
+  test('session attempt rows are pruned to the newest slice', () async {
+    for (var i = 0; i < v3MaxSessionAttemptsKept + 5; i++) {
+      await linkSessionAttempt(state,
+          sessionId: 'session-$i', attemptId: 'attempt-$i');
+    }
+    final kept = await state.entries('session_attempt:');
+    expect(kept.length, v3MaxSessionAttemptsKept);
   });
 
   test('health reads the same attempt id the session recorded', () async {
     const session = '11111111-1111-4111-8111-111111111111';
     const run = 'run-1';
-    final attempt = await noteUploadSessionAttempt(state, session);
+    const attempt = 'aaaaaaaa-1111-4111-8111-111111111111';
+    await linkSessionAttempt(state, sessionId: session, attemptId: attempt);
     final stored = v3CorrelationEntry(
         runId: run, sessionId: session, attemptId: attempt).toString();
     // prefs bridge round-trip shape (jsonEncode in prod, decode in health).
@@ -100,5 +125,16 @@ void main() {
         attempt);
     expect(stored, contains(attempt));
     expect(v3CorrelationPrefsKey('owner'), 'v3_corr:owner');
+  });
+
+  test('health reads the pinned attempt id of a rejected session', () async {
+    const attempt = 'bbbbbbbb-2222-4222-8222-222222222222';
+    // 발급 연결 없이 요청 시점 기록만 남는다(거절 케이스).
+    expect(await recordSessionAttemptRequest(state, {'attempt_id': attempt}),
+        attempt);
+    expect(
+        healthAttemptIdFromCorr(jsonEncode(
+            v3CorrelationEntry(runId: 'run-9', attemptId: attempt))),
+        attempt);
   });
 }

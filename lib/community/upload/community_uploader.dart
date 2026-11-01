@@ -4,6 +4,7 @@ import '../../services/app_storage_scope.dart';
 import '../v3/app_runtime.dart';
 import '../v3/capability.dart';
 import '../v3/client.dart';
+import '../v3/run_identity.dart';
 import '../../services/community_auth_config.dart';
 import '../../services/work_log.dart';
 import '../cloud_availability.dart';
@@ -454,13 +455,25 @@ class CommunityUploader {
     _active = done.future;
     _activeSeq = ++_runSeq;
     _activeTrigger = trigger;
-    final runId = newUuidV4(_random);
+    // P1-2: work_log row + uploader run + envelope share one keyed run id
+    // (B2 join). Falls back to a fresh uuid when logged out, as before.
+    var runId = newUuidV4(_random);
+    try {
+      final earlyStore = await _openStore();
+      final earlyCtx = await earlyStore.activeContext();
+      final earlyOwner = await CommunityAuthService.instance.sessionUserId();
+      if (earlyCtx != null && earlyOwner != null) {
+        runId = await resolveUploadRunId(
+            store: earlyStore, context: earlyCtx, owner: earlyOwner);
+      }
+    } catch (_) {}
     UploadRunResult result;
     try {
       result = await WorkLog.track(
         WorkCategory.upload,
         WorkStage.upload,
         () => _runUpload(runId, trigger),
+        runId: runId,
         result: (r) => r.result == 'failed'
             ? WorkResult.failed
             : ['sent', 'no_pending'].contains(r.result)

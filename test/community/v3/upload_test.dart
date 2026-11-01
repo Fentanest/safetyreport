@@ -369,6 +369,17 @@ void main() {
     expect(api.sent, hasLength(1));
     expect(second['sent'], 0);
   });
+  test('envelopes carry the provided keyed run id (B2 join key)', () async {
+    final state = Memory(), api = Api();
+    await uploader(state, api).run(
+      inputs: [input()],
+      version: '2.7.0',
+      trigger: 'manual',
+      datasetKey: 'a' * 64,
+    );
+    expect(api.sent, hasLength(1));
+    expect(api.sent.single['run_id'], '11111111-1111-4111-8111-111111111111');
+  });
   test('waiting receipts are re-polled when due and honor the poll interval',
       () async {
     final state = Memory(), api = Api();

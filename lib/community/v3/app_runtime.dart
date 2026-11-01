@@ -1,8 +1,5 @@
-import 'dart:convert';
-
 import 'package:community_attestation/community_attestation.dart';
 import 'package:http/http.dart' as http;
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 import '../../services/community_auth_config.dart';
 import '../../services/community_auth_service.dart';
@@ -217,6 +214,7 @@ class V3AppRuntime {
     String purpose, {
     CommunityPolicy? policy,
     Map<String, Object?>? context,
+    void Function(String attemptId)? onAttemptId,
   }) async {
     final lease = newUuidV4();
     if (!await store.acquireLease(
@@ -246,6 +244,13 @@ class V3AppRuntime {
                   ),
               delay: (d) => Future<void>.delayed(d),
             ).run(
+              onRequest: (request) async {
+                if (purpose != 'upload') return;
+                final attemptId = request['attempt_id'];
+                if (attemptId is! String || attemptId.isEmpty) return;
+                onAttemptId?.call(attemptId);
+                await _recordSessionAttempt(context ?? const {}, attemptId);
+              },
               nonceScope: {
                 'purpose': purpose,
                 'account_id': identity.owner,
@@ -294,6 +299,37 @@ class V3AppRuntime {
     } finally {
       runtime.client.close();
     }
+  }
+
+  /// Pre-send session attempt bookkeeping (P1-1): runs inside the handshake,
+  /// before `transport.session` goes out, so a rejected session still joins
+  /// its health report to the server verdict. Never throws into the exchange.
+  Future<void> _recordSessionAttempt(
+      Map<String, Object?> context, String attemptId) async {
+    try {
+      final rid = await resolveUploadRunId(
+          store: store, context: context, owner: identity.owner);
+      final st = await _v3ScopeState(context);
+      if (st == null) return;
+      await recordSessionAttemptRequest(st, {'attempt_id': attemptId});
+      await publishV3Correlation(
+          owner: identity.owner, runId: rid, attemptId: attemptId);
+    } catch (_) {}
+  }
+
+  /// Scope state for the current identity + context, or null when the context
+  /// does not carry a dataset key yet.
+  Future<SqlV3State?> _v3ScopeState(Map<String, Object?> context) async {
+    final dataset = context['dataset_key'];
+    if (dataset is! String) return null;
+    final st = SqlV3State(
+        store.db,
+        v3StateScope(
+            owner: identity.owner,
+            dataset: dataset,
+            local: await store.localDatasetId()));
+    await st.initialize();
+    return st;
   }
 
   Future<Map<String, int>> upload(
@@ -362,41 +398,42 @@ class V3AppRuntime {
     );
     // B2 run_id source: one durable id per
     // (account, dataset_key, local dataset identity, campaign_generation).
-    final runs = SqlV3RunIdResolver(state);
-    Future<String> runId() => runs.resolveRunId(
-          account: identity.owner,
-          datasetKey: context['dataset_key'] as String,
-          localDatasetId: local,
-          campaignGeneration: context['campaign_generation'],
-        );
+    Future<String> runId() => resolveUploadRunId(
+        store: store, context: context, owner: identity.owner);
     final result = await V3Upload(
       api: api,
       state: state,
       current: current,
       runId: runId,
       session: () async {
+        String? attemptId;
         final issued = await prepareV3UploadSession(
           api: api,
           context: context,
           owner: identity.owner,
-          prove: () => prove('upload', context: context),
+          prove: () => prove('upload',
+              context: context,
+              onAttemptId: (id) {
+                attemptId = id;
+              }),
           current: current,
         );
-        // health.attempt_id = upload session attempt_id: stable per session,
-        // persisted in the v3 lane; health payloads join through the prefs
-        // bridge. Best effort — bookkeeping never breaks the upload.
-        try {
-          final attempt =
-              await noteUploadSessionAttempt(state, issued.sessionId);
-          final rid = await runId();
-          final prefs = await SharedPreferences.getInstance();
-          await prefs.setString(
-              v3CorrelationPrefsKey(identity.owner),
-              jsonEncode(v3CorrelationEntry(
-                  runId: rid,
-                  sessionId: issued.sessionId,
-                  attemptId: attempt)));
-        } catch (_) {}
+        // health.attempt_id = upload session attempt_id: link the issued
+        // session to the pre-send recorded attempt. Best effort —
+        // bookkeeping never breaks the upload.
+        final aid = attemptId;
+        if (aid != null) {
+          try {
+            await linkSessionAttempt(state,
+                sessionId: issued.sessionId, attemptId: aid);
+            final rid = await runId();
+            await publishV3Correlation(
+                owner: identity.owner,
+                runId: rid,
+                sessionId: issued.sessionId,
+                attemptId: aid);
+          } catch (_) {}
+        }
         return issued;
       },
       sequence: (id) => provider.nextSequence(v3Hash(id)),
