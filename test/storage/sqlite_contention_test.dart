@@ -71,6 +71,7 @@ void main() {
       () async {
         await _race(dir, holderWrites: roles.$1, workerWrites: roles.$2);
       },
+      tags: ['perf'],
     );
   }
 
@@ -79,6 +80,7 @@ void main() {
     () async {
       await _race(dir, holderWrites: true, workerWrites: true, exhaust: true);
     },
+    tags: ['perf'],
   );
 
   test(
@@ -183,6 +185,7 @@ void main() {
       );
     },
     timeout: const Timeout(Duration(minutes: 1)),
+    tags: ['perf'],
   );
 }
 

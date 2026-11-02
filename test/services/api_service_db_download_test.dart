@@ -237,5 +237,6 @@ void main() {
       await clientClosed.future.timeout(const Duration(seconds: 5));
       expect(files(), isEmpty);
     },
+    tags: ['perf'],
   );
 }
