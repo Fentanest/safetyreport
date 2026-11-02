@@ -257,6 +257,9 @@ class V3Upload {
       'campaign_generation': int.tryParse(
         headNamespace.split(':').elementAtOrNull(1) ?? '',
       ),
+      if (headNamespace.isNotEmpty) 'head_namespace': headNamespace,
+      if (campaignAttemptOfNamespace(headNamespace) > 1)
+        'attempt_seq': campaignAttemptOfNamespace(headNamespace),
     });
     await state.write(headKey, {
       'revision': revision,
@@ -469,6 +472,7 @@ class V3Upload {
       generation: campaignGeneration,
       manifest: manifestVersion,
       revisions: revisionOverrides,
+      attemptSeq: campaignAttemptOfNamespace(headNamespace),
     );
     final campaign = purpose == 'campaign' ? campaignAudit : null;
     await campaignAudit.prepare(campaign == null ? const [] : inputs);
@@ -1373,7 +1377,9 @@ class V3Upload {
         'request_id': body['request_id'],
         'request_digest': v3HashForRequest(body),
         'ack': compactV3Ack(ack),
-        'head_namespace': _batchHeadNamespace(body),
+        'head_namespace': observation?['head_namespace'] is String
+            ? observation!['head_namespace']
+            : _batchHeadNamespace(body),
         'purpose': body['purpose'],
         'campaign_generation': body['campaign_generation'],
         'manifest_version': body['manifest_version'],

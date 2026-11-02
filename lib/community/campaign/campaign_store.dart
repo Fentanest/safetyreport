@@ -41,6 +41,37 @@ enum CampaignSignalOutcome {
   supersededPrevious,
 }
 
+class CampaignAttemptReasons {
+  static const first = 'first';
+  static const rollover = 'rollover';
+  static const contentChange = 'content_change';
+  static const staleTarget = 'stale_target';
+  static const rollReasons = [rollover, contentChange, staleTarget];
+}
+
+enum CampaignRollOutcome { rolled, staleAttempt, runTerminal, notFound }
+
+enum FreezeOutcome { frozen, replayed, changedRejected, notOpenRejected }
+
+class CampaignAttemptRecord {
+  CampaignAttemptRecord({
+    required this.runKey,
+    required this.seq,
+    required this.binding,
+    required this.reason,
+    required this.open,
+    required this.closedReason,
+    required this.archivedCheckpoint,
+  });
+  final String runKey;
+  final int seq;
+  final Map<String, Object?> binding;
+  final String reason;
+  final bool open;
+  final String? closedReason;
+  final Map<String, Object?>? archivedCheckpoint;
+}
+
 class CampaignRunRecord {
   CampaignRunRecord({
     required this.key,
@@ -53,9 +84,11 @@ class CampaignRunRecord {
     required this.nextRetryAt,
     required this.unmet,
     required this.manifestVersion,
+    this.attemptSeq = 1,
   });
 
   final CampaignRunKey key;
+  final int attemptSeq;
   final String state;
   final DateTime createdAt;
   final DateTime updatedAt;
@@ -99,6 +132,41 @@ CREATE TABLE IF NOT EXISTS campaign_runs(
 );
 ''';
 
+const _attemptSchemas = [
+  '''
+CREATE TABLE IF NOT EXISTS campaign_attempts(
+  run_key TEXT NOT NULL,
+  attempt_seq INTEGER NOT NULL,
+  binding_json TEXT NOT NULL DEFAULT '{}',
+  reason TEXT NOT NULL,
+  state TEXT NOT NULL,
+  closed_reason TEXT,
+  archived_checkpoint_json TEXT,
+  created_at_ms INTEGER NOT NULL,
+  closed_at_ms INTEGER,
+  PRIMARY KEY(run_key, attempt_seq)
+)''',
+  '''
+CREATE TABLE IF NOT EXISTS campaign_attempt_items(
+  run_key TEXT NOT NULL,
+  attempt_seq INTEGER NOT NULL,
+  page_idx INTEGER NOT NULL,
+  items_json TEXT NOT NULL,
+  PRIMARY KEY(run_key, attempt_seq, page_idx)
+)''',
+  '''
+CREATE TABLE IF NOT EXISTS campaign_attempt_source(
+  run_key TEXT NOT NULL,
+  attempt_seq INTEGER NOT NULL,
+  source_key TEXT NOT NULL,
+  content_revision INTEGER NOT NULL,
+  raw_sha TEXT,
+  supp_sha TEXT,
+  state TEXT NOT NULL,
+  PRIMARY KEY(run_key, attempt_seq, source_key)
+)''',
+];
+
 const _scopeIndex = '''
 CREATE INDEX IF NOT EXISTS campaign_runs_scope
 ON campaign_runs(account_id, dataset_key, local_dataset_id, generation)
@@ -122,6 +190,30 @@ class CampaignStore {
     final target = ex ?? db;
     await target.execute(_schema);
     await target.execute(_scopeIndex);
+    final cols = await target.rawQuery('PRAGMA table_info(campaign_runs)');
+    if (!cols.any((c) => c['name'] == 'attempt_seq')) {
+      await target.execute(
+          'ALTER TABLE campaign_runs ADD COLUMN attempt_seq INTEGER NOT NULL DEFAULT 1');
+    }
+    for (final ddl in _attemptSchemas) {
+      await target.execute(ddl);
+    }
+    // 항상 open attempt 1개: attempt 행이 없는 기존 run은 attempt 1을 보충한다.
+    final orphans = await target.rawQuery(
+        'SELECT run_key, created_at_ms FROM campaign_runs WHERE run_key NOT IN '
+        '(SELECT run_key FROM campaign_attempts)');
+    for (final row in orphans) {
+      await target.insert('campaign_attempts', {
+        'run_key': row['run_key'],
+        'attempt_seq': 1,
+        'binding_json': '{}',
+        'reason': CampaignAttemptReasons.first,
+        'state': 'open',
+        'created_at_ms': row['created_at_ms'],
+      });
+      await target.update('campaign_runs', {'attempt_seq': 1},
+          where: 'run_key=?', whereArgs: [row['run_key']]);
+    }
   }
 
   Future<T> transaction<T>(Future<T> Function(Transaction tx) action) =>
@@ -181,9 +273,11 @@ class CampaignStore {
         ? <String>[]
         : (jsonDecode(row['unmet_json'] as String) as List).map((e) => '$e').toList()),
     manifestVersion: row['manifest_version'] as String?,
+    attemptSeq: (row['attempt_seq'] as num?)?.toInt() ?? 1,
   );
 
-  Future<CampaignSignalOutcome> _observe(CampaignRunKey key, DateTime now, DatabaseExecutor ex) async {
+  Future<CampaignSignalOutcome> _observe(CampaignRunKey key, DateTime now, DatabaseExecutor ex,
+      Map<String, Object?> binding) async {
     final existing = await ex.query(
       'campaign_runs',
       where: 'run_key=?',
@@ -230,6 +324,14 @@ class CampaignStore {
       }
     }
     await ex.insert('campaign_runs', _rowOf(key, state: CampaignStates.scheduled, now: now, unmet: carried.toList()));
+    await ex.insert('campaign_attempts', {
+      'run_key': key.stableId,
+      'attempt_seq': 1,
+      'binding_json': jsonEncode(binding),
+      'reason': CampaignAttemptReasons.first,
+      'state': 'open',
+      'created_at_ms': now.toUtc().millisecondsSinceEpoch,
+    });
     return supersededAny
         ? CampaignSignalOutcome.supersededPrevious
         : CampaignSignalOutcome.acceptedNew;
@@ -242,6 +344,20 @@ class CampaignStore {
   }
 
   Future<void> _terminate(String runKey, DateTime now, DatabaseExecutor ex) async {
+    final cp = await ex.query('campaign_runs',
+        columns: ['checkpoint_json'], where: 'run_key=?', whereArgs: [runKey]);
+    await ex.update(
+      'campaign_attempts',
+      {
+        'state': 'closed',
+        'closed_reason': 'run_terminal',
+        'archived_checkpoint_json':
+            cp.isEmpty ? '{}' : (cp.first['checkpoint_json'] as String? ?? '{}'),
+        'closed_at_ms': now.toUtc().millisecondsSinceEpoch,
+      },
+      where: 'run_key=? AND state=?',
+      whereArgs: [runKey, 'open'],
+    );
     await ex.update(
       'campaign_runs',
       {
@@ -259,10 +375,174 @@ class CampaignStore {
   Future<CampaignSignalOutcome> observeSignal(
     CampaignRunKey key, {
     required DateTime now,
+    Map<String, Object?> binding = const {},
     DatabaseExecutor? executor,
   }) async {
-    if (executor != null) return _observe(key, now, executor);
-    return transaction((tx) => _observe(key, now, tx));
+    if (executor != null) return _observe(key, now, executor, binding);
+    return transaction((tx) => _observe(key, now, tx, binding));
+  }
+
+  /// 현재 open attempt를 닫고 새 attempt를 연다(한 tx). 옛 attempt의
+  /// checkpoint는 archived에 보존되고 아무것도 삭제하지 않는다. 기대 seq가
+  /// 다르면 [CampaignRollOutcome.staleAttempt], 종결 run이면 runTerminal.
+  Future<CampaignRollOutcome> rollAttempt(
+    CampaignRunKey key, {
+    required String reason,
+    required int expectedSeq,
+    required DateTime now,
+    Map<String, Object?> binding = const {},
+    DatabaseExecutor? executor,
+  }) async {
+    if (!CampaignAttemptReasons.rollReasons.contains(reason)) {
+      throw ArgumentError('unknown attempt reason $reason');
+    }
+    Future<CampaignRollOutcome> apply(DatabaseExecutor ex) async {
+      final rows = await ex.query('campaign_runs',
+          where: 'run_key=?', whereArgs: [key.stableId]);
+      if (rows.isEmpty) return CampaignRollOutcome.notFound;
+      final row = rows.single;
+      final state = row['state'];
+      if (state != CampaignStates.scheduled && state != CampaignStates.active) {
+        return CampaignRollOutcome.runTerminal;
+      }
+      final current = (row['attempt_seq'] as num).toInt();
+      if (current != expectedSeq) return CampaignRollOutcome.staleAttempt;
+      final ms = now.toUtc().millisecondsSinceEpoch;
+      final closed = await ex.update(
+        'campaign_attempts',
+        {
+          'state': 'closed',
+          'closed_reason': reason,
+          'archived_checkpoint_json': (row['checkpoint_json'] as String?) ?? '{}',
+          'closed_at_ms': ms,
+        },
+        where: 'run_key=? AND attempt_seq=? AND state=?',
+        whereArgs: [key.stableId, current, 'open'],
+      );
+      if (closed != 1) return CampaignRollOutcome.staleAttempt;
+      await ex.insert('campaign_attempts', {
+        'run_key': key.stableId,
+        'attempt_seq': current + 1,
+        'binding_json': jsonEncode(binding),
+        'reason': reason,
+        'state': 'open',
+        'created_at_ms': ms,
+      });
+      await ex.update(
+        'campaign_runs',
+        {
+          'checkpoint_json': '{}',
+          'attempt_seq': current + 1,
+          'updated_at_ms': ms,
+        },
+        where: 'run_key=? AND attempt_seq=?',
+        whereArgs: [key.stableId, current],
+      );
+      return CampaignRollOutcome.rolled;
+    }
+
+    if (executor != null) return apply(executor);
+    return transaction(apply);
+  }
+
+  CampaignAttemptRecord _attemptOf(Map<String, Object?> r) =>
+      CampaignAttemptRecord(
+        runKey: r['run_key'] as String,
+        seq: (r['attempt_seq'] as num).toInt(),
+        binding: (jsonDecode(r['binding_json'] as String) as Map)
+            .cast<String, Object?>(),
+        reason: r['reason'] as String,
+        open: r['state'] == 'open',
+        closedReason: r['closed_reason'] as String?,
+        archivedCheckpoint: r['archived_checkpoint_json'] == null
+            ? null
+            : (jsonDecode(r['archived_checkpoint_json'] as String) as Map)
+                .cast<String, Object?>(),
+      );
+
+  Future<List<CampaignAttemptRecord>> listAttempts(CampaignRunKey key,
+      [DatabaseExecutor? ex]) async {
+    final rows = await (ex ?? db).query('campaign_attempts',
+        where: 'run_key=?', whereArgs: [key.stableId], orderBy: 'attempt_seq ASC');
+    return rows.map(_attemptOf).toList();
+  }
+
+  Future<CampaignAttemptRecord?> openAttempt(CampaignRunKey key,
+      [DatabaseExecutor? ex]) async {
+    final rows = await (ex ?? db).query('campaign_attempts',
+        where: 'run_key=? AND state=?', whereArgs: [key.stableId, 'open']);
+    return rows.isEmpty ? null : _attemptOf(rows.single);
+  }
+
+  /// 동결 판(items + 항목별 색인)을 저장한다. 호출자는 checkpoint 쓰기와
+  /// 같은 tx executor를 넘긴다.
+  ///
+  /// 불변식: ① 그 attempt가 run의 현재 open attempt일 때만 ② 최초 1회만
+  /// 저장하고 이후는 **전체 내용이 같은 멱등 재생**만 허용(달라진 집합은
+  /// [FreezeOutcome.changedRejected], 변경 0) ③ source 색인은 실제로 저장하는
+  /// 같은 pages에서만 도출 ④ 닫힌 attempt는 새 동결 행을 얻지 못한다.
+  Future<FreezeOutcome> freezeAttemptBoard(
+    CampaignRunKey key,
+    int attemptSeq, {
+    required List<List<Map<String, Object?>>> pages,
+    required DatabaseExecutor executor,
+  }) async {
+    final run = await executor.query('campaign_runs',
+        columns: ['attempt_seq'],
+        where: 'run_key=?',
+        whereArgs: [key.stableId]);
+    final attempt = await executor.query('campaign_attempts',
+        columns: ['state'],
+        where: 'run_key=? AND attempt_seq=?',
+        whereArgs: [key.stableId, attemptSeq]);
+    if (run.isEmpty ||
+        (run.single['attempt_seq'] as num).toInt() != attemptSeq ||
+        attempt.isEmpty ||
+        attempt.single['state'] != 'open') {
+      return FreezeOutcome.notOpenRejected;
+    }
+    final existing = await loadFrozenPages(key, attemptSeq, executor);
+    if (existing.isNotEmpty) {
+      return jsonEncode(existing) == jsonEncode(pages)
+          ? FreezeOutcome.replayed
+          : FreezeOutcome.changedRejected;
+    }
+    for (var i = 0; i < pages.length; i++) {
+      await executor.insert('campaign_attempt_items', {
+        'run_key': key.stableId,
+        'attempt_seq': attemptSeq,
+        'page_idx': i,
+        'items_json': jsonEncode(pages[i]),
+      });
+      for (final item in pages[i]) {
+        await executor.insert('campaign_attempt_source', {
+          'run_key': key.stableId,
+          'attempt_seq': attemptSeq,
+          'source_key': item['source_report_key'],
+          'content_revision': item['content_revision'],
+          'raw_sha': item['raw_sha256'],
+          'supp_sha': item['supplement_sha256'],
+          'state': item['state'],
+        });
+      }
+    }
+    return FreezeOutcome.frozen;
+  }
+
+  Future<List<List<Map<String, Object?>>>> loadFrozenPages(
+      CampaignRunKey key, int attemptSeq,
+      [DatabaseExecutor? ex]) async {
+    final rows = await (ex ?? db).query('campaign_attempt_items',
+        where: 'run_key=? AND attempt_seq=?',
+        whereArgs: [key.stableId, attemptSeq],
+        orderBy: 'page_idx ASC');
+    return [
+      for (final r in rows)
+        [
+          for (final e in jsonDecode(r['items_json'] as String) as List)
+            (e as Map).cast<String, Object?>()
+        ]
+    ];
   }
 
   Future<CampaignRunRecord?> loadRun(CampaignRunKey key, [DatabaseExecutor? ex]) async {
@@ -303,12 +583,19 @@ class CampaignStore {
     Map<String, Object?> values,
     DatabaseExecutor ex, {
     String states = "IN ('${CampaignStates.scheduled}','${CampaignStates.active}')",
+    int? expectedAttemptSeq,
   }) async {
     return ex.update(
       'campaign_runs',
       values,
-      where: _writeFence(states),
-      whereArgs: [key.stableId, key.generation, owner],
+      where: _writeFence(states) +
+          (expectedAttemptSeq == null ? '' : ' AND attempt_seq=?'),
+      whereArgs: [
+        key.stableId,
+        key.generation,
+        owner,
+        ?expectedAttemptSeq,
+      ],
     );
   }
 
@@ -319,16 +606,21 @@ class CampaignStore {
     DateTime now,
     DatabaseExecutor? executor, {
     String states = "IN ('${CampaignStates.scheduled}','${CampaignStates.active}')",
+    int? expectedAttemptSeq,
   }) async {
     final stamped = {
       ...values,
       'updated_at_ms': now.toUtc().millisecondsSinceEpoch,
     };
     if (executor != null) {
-      return (await _guardedUpdate(key, owner, stamped, executor, states: states)) > 0;
+      return (await _guardedUpdate(key, owner, stamped, executor,
+              states: states, expectedAttemptSeq: expectedAttemptSeq)) >
+          0;
     }
     return transaction(
-      (tx) async => (await _guardedUpdate(key, owner, stamped, tx, states: states)) > 0,
+      (tx) async => (await _guardedUpdate(key, owner, stamped, tx,
+              states: states, expectedAttemptSeq: expectedAttemptSeq)) >
+          0,
     );
   }
 
@@ -377,6 +669,7 @@ class CampaignStore {
     Map<String, Object?> checkpoint, {
     required String owner,
     required DateTime now,
+    int? expectedAttemptSeq,
     DatabaseExecutor? executor,
   }) async {
     if (checkpoint.containsKey('state')) {
@@ -388,6 +681,7 @@ class CampaignStore {
       {'checkpoint_json': jsonEncode(checkpoint)},
       now,
       executor,
+      expectedAttemptSeq: expectedAttemptSeq,
     );
   }
 
@@ -397,6 +691,7 @@ class CampaignStore {
     DateTime? at, {
     required String owner,
     required DateTime now,
+    int? expectedAttemptSeq,
     DatabaseExecutor? executor,
   }) =>
       _guarded(
@@ -405,6 +700,7 @@ class CampaignStore {
         {'next_retry_ms': at?.toUtc().millisecondsSinceEpoch},
         now,
         executor,
+        expectedAttemptSeq: expectedAttemptSeq,
       );
 
   /// Time passing never completes a run (7-day rule): returns false always.
@@ -423,6 +719,7 @@ class CampaignStore {
     required bool certificateVerified,
     required String owner,
     required DateTime now,
+    int? expectedAttemptSeq,
     DatabaseExecutor? executor,
   }) async {
     if (certificateId.isEmpty || !certificateVerified) {
@@ -434,6 +731,7 @@ class CampaignStore {
       {'state': CampaignStates.complete},
       now,
       executor,
+      expectedAttemptSeq: expectedAttemptSeq,
     );
   }
 

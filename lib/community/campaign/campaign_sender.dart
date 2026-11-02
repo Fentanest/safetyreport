@@ -312,7 +312,12 @@ class CampaignSender {
     // 공유 V3State를 쓰는 동안 일반 lane과 겹치지 않도록 `upload` lease에도
     // 같은 token으로 참여한다 (해제는 역순). 어느 한쪽이라도 잡지 못하면
     // 시작하지 않는다.
-    await store.observeSignal(key, now: now);
+    await store.observeSignal(key, now: now, binding: {
+      'connection_id': snapshot.connectionId,
+      'consent_grant_id': snapshot.consentGrantId,
+      'writer_epoch': snapshot.writerEpoch,
+      'contributor_fingerprint': snapshot.contributorFingerprint,
+    });
     final record = await store.loadRun(key);
     if (record == null ||
         (record.state != CampaignStates.scheduled &&
@@ -368,8 +373,10 @@ class CampaignSender {
         now: now,
         fixed: fixed,
         sessionLoginEpoch: sessionLoginEpoch,
+        attemptSeq: record.attemptSeq,
       );
     } finally {
+      _attemptCtx.remove(token);
       await store.releaseLease(key, token, now: _clock().toUtc());
       if (uploadLeaseHeld) {
         try {
@@ -378,6 +385,41 @@ class CampaignSender {
       }
     }
   }
+
+  Future<bool> _settleFrozen(CampaignRunKey key, String token, int attemptSeq,
+      List<CampaignPage> pages) async {
+    try {
+      return await store.db.transaction((tx) async {
+        final rows = await tx.query('campaign_runs',
+            where: 'run_key=?', whereArgs: [key.stableId]);
+        if (rows.isEmpty) return false;
+        final r = rows.single;
+        final until = r['lease_until_ms'];
+        if (r['lease_owner'] != token ||
+            until is! num ||
+            until <= _clock().toUtc().millisecondsSinceEpoch ||
+            (r['attempt_seq'] as num?)?.toInt() != attemptSeq) {
+          return false;
+        }
+        final out = await store.freezeAttemptBoard(
+          key,
+          attemptSeq,
+          pages: [
+            for (final page in pages)
+              [for (final item in page.items) item.toJson()],
+          ],
+          executor: tx,
+        );
+        return out == FreezeOutcome.frozen || out == FreezeOutcome.replayed;
+      });
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 실행 token별 현재 attempt와 동결 후보 판 (lease가 token을 독점한다).
+  final Map<String, ({int attemptSeq, List<CampaignPage> pages})> _attemptCtx =
+      {};
 
   Future<CampaignSendResult> _sendLocked({
     required CampaignRunKey key,
@@ -389,6 +431,7 @@ class CampaignSender {
     required DateTime now,
     required _FixedScope fixed,
     required Future<String?> Function()? sessionLoginEpoch,
+    required int attemptSeq,
   }) async {
     final snapshot = fixed.snapshot;
     // 4. 목록판 고정 (버전·수·digest, key ASCII 정렬).
@@ -403,6 +446,9 @@ class CampaignSender {
           fault: 'board_invalid');
     }
     final loaded = await _loadBoard(key, snapshot, sorted, sessionScope);
+    if (loaded != null) {
+      _attemptCtx[token] = (attemptSeq: attemptSeq, pages: loaded.pages);
+    }
     if (loaded == null) {
       return const CampaignSendResult(
           decision: CampaignSendDecision.rejected,
@@ -425,6 +471,16 @@ class CampaignSender {
           committed: false);
     }
     if (loaded.commitAcked) {
+      // M1c-A 업그레이드: 이전 버전이 끝낸 committed 판은 동결 행이 없다.
+      // 저장 digest와 이번 board digest가 같음은 _loadBoard가 이미 확인했으므로
+      // 같은 pages를 원 manifest_version 그대로 동결 저장소에 정착한다(새 요청 0).
+      if (!await _settleFrozen(key, token, attemptSeq, loaded.pages)) {
+        return const CampaignSendResult(
+            decision: CampaignSendDecision.stoppedStaleScope,
+            pagesSent: 0,
+            committed: false,
+            fault: 'freeze_fence');
+      }
       // commit ACK까지 확인된 실행: 재전송하지 않는다 (P2-B).
       return const CampaignSendResult(
           decision: CampaignSendDecision.sent,
@@ -484,7 +540,7 @@ class CampaignSender {
             fault: 'checkpoint_fence');
       }
       if (!await store.setNextRetry(key, now.toUtc().add(retryDelay),
-          owner: token, now: now)) {
+          owner: token, now: now, expectedAttemptSeq: attemptSeq)) {
         return CampaignSendResult(
             decision: CampaignSendDecision.stoppedStaleScope,
             pagesSent: sent,
@@ -520,7 +576,7 @@ class CampaignSender {
           snapshot: snapshot,
           sorted: sorted,
           now: _clock,
-          headNamespace: campaignHeadNamespace(key.generation),
+          headNamespace: campaignHeadNamespace(key.generation, attemptSeq),
         );
         for (var i = 0; i < resolved.inputs.length; i += 20) {
           // chunk마다 예산을 다시 검사한다 (P2-D: 내부 재시작도 budget 대상).
@@ -787,7 +843,8 @@ class CampaignSender {
           committed: true,
           fault: 'commit_checkpoint_fence');
     }
-    await store.setNextRetry(key, null, owner: token, now: now);
+    await store.setNextRetry(key, null,
+        owner: token, now: now, expectedAttemptSeq: attemptSeq);
     return CampaignSendResult(
         decision: CampaignSendDecision.sent, pagesSent: sent, committed: true);
   }
@@ -848,6 +905,9 @@ class CampaignSender {
     }
     if (record.key.generation != key.generation) return false;
     if (record.leaseOwner != token) return false;
+    // M1c-A: 서명·HTTP 대기 중 roll이 확정됐으면 옛 attempt는 더 보내지 않는다.
+    final pinned = _attemptCtx[token];
+    if (pinned != null && pinned.attemptSeq != record.attemptSeq) return false;
     if (record.leaseUntil == null ||
         !record.leaseUntil!.isAfter(_clock().toUtc())) {
       return false;
@@ -1094,16 +1154,39 @@ class CampaignSender {
         if ((l['until'] as String?)?.compareTo(isoUtc(now)) != 1) {
           return 0;
         }
-        // 4. 조건부 쓰기 (같은 tx).
-        return tx.update(
+        // 4. 조건부 쓰기 (같은 tx). attempt_seq CAS: 옛 attempt의 늦은
+        // 쓰기는 0행이다 (M1c-A). 동결 판(items+색인)은 같은 tx에서 먼저
+        // 확인·저장하고, 달라진 집합·닫힌 attempt는 거절해 checkpoint도 쓰지 않는다.
+        final ctxAttempt = _attemptCtx[token];
+        if (ctxAttempt != null) {
+          final frozen = await store.freezeAttemptBoard(
+            key,
+            ctxAttempt.attemptSeq,
+            pages: [
+              for (final page in ctxAttempt.pages)
+                [for (final item in page.items) item.toJson()],
+            ],
+            executor: tx,
+          );
+          if (frozen == FreezeOutcome.changedRejected ||
+              frozen == FreezeOutcome.notOpenRejected) {
+            return 0;
+          }
+        }
+        final updated = await tx.update(
           'campaign_runs',
           {
             'checkpoint_json': jsonEncode(values),
             'updated_at_ms': now.millisecondsSinceEpoch,
           },
-          where: 'run_key=? AND lease_owner=?',
-          whereArgs: [key.stableId, token],
+          where: ctxAttempt != null
+              ? 'run_key=? AND lease_owner=? AND attempt_seq=?'
+              : 'run_key=? AND lease_owner=?',
+          whereArgs: [key.stableId, token, ?ctxAttempt?.attemptSeq],
         );
+        // 동결 행만 남는 부분 상태를 만들지 않는다: 0행이면 tx 전체를 되돌린다.
+        if (updated != 1) throw StateError('checkpoint_cas_rollback');
+        return updated;
       });
       return changed == 1;
     } catch (_) {
@@ -1692,6 +1775,12 @@ Future<CampaignSendResult> runCampaignLane({
       );
       final pinnedLease = await owned.leaseRow('upload');
       final pinnedRun = await campaignStore.loadRun(key);
+      final pinnedAttempt = pinnedRun?.attemptSeq ?? 1; // null은 아래에서 거절
+      if (pinnedRun == null ||
+          pinnedRun.checkpoint['manifest_version'] != fix.manifestVersion) {
+        // 동결된 판이 현재 open attempt의 것이 아니다(roll 뒤 늦은 호출).
+        throw StateError('stale_attempt');
+      }
       final state = SqlV3State(
         owned.db,
         scope,
@@ -1722,8 +1811,9 @@ Future<CampaignSendResult> runCampaignLane({
             whereArgs: [key.stableId],
           );
           return run.length == 1 &&
+              (run.single['attempt_seq'] as num?)?.toInt() == pinnedAttempt &&
               run.single['lease_owner'] != null &&
-              run.single['lease_owner'] == pinnedRun?.leaseOwner &&
+              run.single['lease_owner'] == pinnedRun.leaseOwner &&
               (run.single['lease_until_ms'] as int? ?? 0) >
                   DateTime.now().millisecondsSinceEpoch;
         },
@@ -1750,7 +1840,7 @@ Future<CampaignSendResult> runCampaignLane({
         sign: (bytes) => sign(Uint8List.fromList(bytes)),
         current: current,
         runId: () async => snapshot.runId,
-        headNamespace: campaignHeadNamespace(key.generation),
+        headNamespace: campaignHeadNamespace(key.generation, pinnedAttempt),
       ).run(
         inputs: inputs,
         accountId: key.accountId,

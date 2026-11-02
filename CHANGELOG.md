@@ -5,6 +5,19 @@
 - 통계 지도 기준을 바꾸는 조회가 지연되거나 실패해도, 표시 중인 핀의 기준에 맞는 신고 목록을 유지합니다.
 - 통계 지도에서 위도·경도 핀의 신고만 볼 수 있도록 수정하고, 설정 > 표시에 지도 주소 라벨 켜기·끄기를 추가했습니다.
 
+## 2026-11-02 — M1c-A 검수 지적 반영 (동결 불변·전송 fence·committed 업그레이드)
+
+- 동결 API(`freezeAttemptBoard`)는 현재 open attempt에서 최초 1회만 저장하고, 이후는 전체 내용이 같은 재생만 허용한다. 달라진 집합과 닫힌/비현재 attempt는 거절(변경 0)하며 source 색인은 저장하는 같은 pages에서만 도출한다. sender의 checkpoint tx는 동결 확인을 먼저 하고 CAS가 0행이면 tx 전체를 되돌린다.
+- attempt 확인을 저장뿐 아니라 서명 뒤·HTTP 직전·인증 재시도 fence(`_checkpointFenced`)와 재시도 시각 저장(`setNextRetry`)에도 적용했다. 서명 await 중 roll이 확정되면 옛 attempt의 manifest/commit HTTP는 나가지 않는다.
+- 이전 버전이 끝낸 committed run은 재개 때 저장 digest와 board digest가 같음을 확인한 뒤 원 manifest_version 그대로 동결 items/색인을 정착한다(새 요청 0). board가 달라졌으면 추측해 동결하지 않는다.
+
+## 2026-11-02 — M1c-A campaign attempt 계약 (D53)
+
+- `campaign_attempts` 표와 `campaign_runs.attempt_seq` CAS를 추가했다. 모든 run은 항상 open attempt 1개를 가지며(신규 run은 같은 tx에서 attempt 1, 기존 DB는 `init`에서 보충), `rollAttempt(reason=rollover|content_change|stale_target, expectedSeq)`는 한 tx에서 옛 attempt의 checkpoint를 archived로 보존하고 새 미동결 attempt를 연다. 기대 seq 불일치·종결 run은 변경 0이다.
+- sender의 checkpoint 쓰기와 envelope 쓰기는 현재 attempt_seq를 CAS로 확인한다. 옛 attempt의 늦은 ACK·commit 저장은 0행이며 새 attempt checkpoint를 바꾸지 못한다. 동결 판(`campaign_attempt_items`)과 source별 색인(`campaign_attempt_source`)은 checkpoint와 같은 tx에서 저장되고 이후 불변이다.
+- head namespace는 attempt 1이 기존 `campaign:<gen>:`, 2 이상이 `campaign:<gen>:a<n>:`이다. observation·tracking에 namespace/attempt를 저장해 복구 worker가 정확히 이어 간다. I10 target slot에는 attempt 2 이상에서만 `attempt_seq`가 들어가 attempt 1의 key·descriptor는 기존과 동일하다. M1c I1~I10과 서명 body·wire 계약은 바꾸지 않았다.
+- 시험: 저장 계약 단위 시험, 연산 수열 조합(curated 12 + seed `0x4d314341` 40), sender 3건, a2 namespace/target 1건.
+
 ## 2026-11-02 — completed 기록과 새 계정 설정의 수명 정합화
 
 - 설정 초기화·재인증·DB 가져오기 뒤 이전 username을 알 수 없어도, 디스크의 completed target이 새 후보와 다르면 확인·백업·새 계정 변경 절차를 실행한다. 성공한 C 설정이 이전 B target 때문에 gate/sync에서 계속 거부되는 문제와 같은 C 재로그인으로 복구되지 않는 문제를 고쳤다.
