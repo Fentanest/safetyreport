@@ -65,6 +65,9 @@ void main() {
     expect(sc.failCount, 0);
     final rid = h.transport.bodies.single['request_id'] as String;
     expect((await RecStore(h.db).readRequest(keyOf().stableId, 1, rid))!.phase, KPhase.sent);
+    // 보류: 즉시 재호출해도 같은 요청을 되풀이하지 않는다 (HTTP 0)
+    expect(await h.step(), isA<StepWait>());
+    expect(h.transport.calls, 1);
   });
 
   test('전송 실패 → wait:any → 다음 Step은 같은 rid·같은 바이트로 ResendExact', () async {
@@ -100,6 +103,7 @@ void main() {
     await h.step();
     final rid = h.transport.bodies.single['request_id'];
     await h.reopen();
+    h.clock = h.clock.add(const Duration(minutes: 6));
     final r = await h.step();
     expect(r, isA<StepSettled>());
     expect(h.transport.bodies.last['request_id'], rid);

@@ -11,7 +11,6 @@ import 'package:safetyreport/community/campaign/reconcile_rec_store.dart';
 import 'package:safetyreport/community/campaign/reconcile_sender.dart';
 import 'package:safetyreport/community/campaign/reconcile_transport.dart';
 import 'package:safetyreport/community/campaign/run_key.dart';
-import 'package:safetyreport/community/v3/client.dart' show V3Failure;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 const owner = 'lease-token-1';
@@ -248,7 +247,7 @@ class Harness {
         'next_cursor': null,
         'missing': <Object?>[],
         'certificate': certOverride ?? cert(fix, 'account', target: target),
-        if (device != null) 'device': device,
+        'device': ?device,
       };
 
   String key64(int n) => n.toRadixString(16).padLeft(64, '0');
@@ -279,7 +278,7 @@ class Harness {
         'next_cursor': next,
         'missing': [for (final n in missing) missingEntry(n)],
         'certificate': null,
-        if (device != null) 'device': device,
+        'device': ?device,
       };
 
   Map<String, Object?> devicePending(int total, {int unresolved = 1}) => {

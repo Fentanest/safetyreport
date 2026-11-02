@@ -116,20 +116,23 @@ class CampaignReconcileSender {
     final ds = pre.due!;
     final a = snap.attemptSeq;
 
-    if (ds.corrupt) return const StepStopScopes('corrupt');
-    if (ds.runnable.isEmpty) return const StepStopScopes('reconcile_stopped');
-    // G7 (addendum v3): Step의 Wait도 owner due와 같은 함수의 하한을 쓴다.
+    // addendum v4: Step 입구도 owner due와 같은 planNext + eligibleAt 한 쌍만 쓴다.
+    // now < eligibleAt 이면 새 K·서명·sequence·쓰기·HTTP 0 으로 Wait.
     final now1 = _clock().toUtc();
-    final due = computeDue(ds, now1, uploadPause: false);
-    if (due is RunnableAt && due.at.isAfter(now1)) {
-      return StepWait(due.at, 'floor');
+    final plan = planNext(ds, uploadPause: false);
+    if (!plan.isRequest) {
+      final d = plan.fixed!;
+      if (d is BlockedDue) return StepStopScopes(d.reason);
+      return const StepNotReady('none');
     }
+    final at = eligibleAt(ds, plan, now1);
+    if (at.isAfter(now1)) return StepWait(at, 'eligible_at');
 
-    // G8: ResendExact 또는 새 K.
+    // G8: plan.kind == resend → 기존 K 바이트 재전송, 아니면 새 K.
     KRecord k;
     final curRid = await store.transaction((tx) => RecStore(tx).currentRequestId(run, a));
     KRecord? existing;
-    if (curRid != null) {
+    if (plan.kind == RequestKind.resend && curRid != null) {
       existing = await store.transaction((tx) => RecStore(tx).readRequest(run, a, curRid));
     }
     if (existing != null && existing.phase.isOpen && existing.attemptSeq == a) {
@@ -200,6 +203,13 @@ class CampaignReconcileSender {
         });
         return const StepStopScopes('not_participant');
       case TransportKind.ingestPaused:
+        // 서버가 pause를 처음 알렸다: 거부 자체는 Anomaly/완료가 아니다. K는 열린 채 두고
+        // 짧은 보류(wait:any)를 남겨 owner가 즉시 재호출해도 같은 요청을 되풀이하지 않는다.
+        final holdUntil = _clock().toUtc().add(reconcileTransportWait);
+        await _guardedPut(key, leaseToken, a, guard, (rec, now) async {
+          await rec.put(run, a, 'wait:any',
+              {'until_ms': holdUntil.millisecondsSinceEpoch, 'reason': 'ingest_paused'}, now);
+        });
         return const StepWaitExternal('upload_resume');
       case TransportKind.lostScope:
         return const StepLostScope();

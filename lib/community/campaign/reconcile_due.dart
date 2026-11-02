@@ -52,34 +52,56 @@ DateTime _max(DateTime a, int? ms) {
   return b.isAfter(a) ? b : a;
 }
 
-/// 요청 모양에 적용되는 하한 (V3-1): chain은 `wait_account` 포함, device-only는 제외.
-DateTime runnableFloor(DueState s, DateTime now, {required bool deviceOnly}) {
+/// 다음에 보낼 요청의 종류 (addendum v4 V4-1.1).
+enum RequestKind { resend, nextPage, newRequest }
+
+/// `planNext`의 결과: 요청 계획이거나 그 자리에서 정해지는 due.
+class NextPlan {
+  const NextPlan.request(this.kind, this.deviceOnly) : fixed = null;
+  const NextPlan.fixed(Due this.fixed)
+      : kind = null,
+        deviceOnly = false;
+  final RequestKind? kind;
+  final bool deviceOnly;
+  final Due? fixed;
+  bool get isRequest => kind != null;
+}
+
+/// P1~P8 (addendum v4 V4-1.1). due와 Step 입구가 **같은** 함수를 쓴다.
+NextPlan planNext(DueState s, {required bool uploadPause}) {
+  if (s.terminal) return const NextPlan.fixed(NoDue()); // P1
+  if (uploadPause) return const NextPlan.fixed(WaitExternalDue('upload_resume')); // P2
+  if (s.corrupt) return const NextPlan.fixed(BlockedDue('corrupt')); // P3
+  if (!s.committedOpen) return const NextPlan.fixed(NoDue()); // P4
+  if (s.runnable.isEmpty) return const NextPlan.fixed(BlockedDue('reconcile_stopped')); // P5
+  final openShape = s.openRequestDeviceOnly;
+  if (openShape != null) {
+    return NextPlan.request(RequestKind.resend, openShape); // P6
+  }
+  if (s.midTraversal && s.runnable.contains(ReconcileScope.account)) {
+    return const NextPlan.request(RequestKind.nextPage, false); // P7
+  }
+  final deviceOnly = requestShapeFor(s.runnable) == RequestShape.deviceOnly;
+  return NextPlan.request(RequestKind.newRequest, deviceOnly); // P8
+}
+
+/// 요청이 실제로 나갈 수 있는 최초 시각 (addendum v4 V4-1.2).
+/// B=server_backoff, A=wait_any 는 모든 요청, WA=wait_account 는 accountChain만,
+/// P=poll 은 **newRequest에만**.
+DateTime eligibleAt(DueState s, NextPlan plan, DateTime now) {
+  assert(plan.isRequest);
   var t = now.toUtc();
   t = _max(t, s.serverBackoffMs);
   t = _max(t, s.waitAnyMs);
-  if (!deviceOnly) t = _max(t, s.waitAccountMs);
+  if (!plan.deviceOnly) t = _max(t, s.waitAccountMs);
+  if (plan.kind == RequestKind.newRequest) t = _max(t, s.pollNextMs);
   return t;
 }
 
 Due computeDue(DueState s, DateTime now, {required bool uploadPause}) {
-  if (s.terminal) return const NoDue();
-  if (uploadPause) return const WaitExternalDue('upload_resume');
-  if (s.corrupt) return const BlockedDue('corrupt');
-  if (!s.committedOpen) return const NoDue();
-  if (s.runnable.isEmpty) return const BlockedDue('reconcile_stopped');
-  // 5. 열린 K
-  final openShape = s.openRequestDeviceOnly;
-  if (openShape != null) {
-    return RunnableAt(runnableFloor(s, now, deviceOnly: openShape));
-  }
-  // 6. 순회 중
-  if (s.midTraversal && s.runnable.contains(ReconcileScope.account)) {
-    return RunnableAt(runnableFloor(s, now, deviceOnly: false));
-  }
-  // 7. 새 순회/새 요청: 모양의 하한 + poll
-  final deviceOnly = requestShapeFor(s.runnable) == RequestShape.deviceOnly;
-  final floor = runnableFloor(s, now, deviceOnly: deviceOnly);
-  return RunnableAt(_max(floor, s.pollNextMs));
+  final plan = planNext(s, uploadPause: uploadPause);
+  if (!plan.isRequest) return plan.fixed!;
+  return RunnableAt(eligibleAt(s, plan, now));
 }
 
 /// 영속 행에서 [DueState]를 읽는다 (한 tx executor 위, 읽기 전용).
