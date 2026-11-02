@@ -861,4 +861,304 @@ void main() {
     expect((await legacy.disposition(row))!['decision'], 'closed_stored');
     expect((await store.db.query('legacy_outbox_scan')).single['complete'], 0);
   });
+  V3Upload fixedProducer(fixture.Api api) => V3Upload(
+    state: state,
+    api: api,
+    legacyCurrent: (_) async => current,
+    current: () async => true,
+    runId: () async => '11111111-1111-4111-8111-111111111111',
+    session: () async => fixture.issued(
+      overrides: {'account_id': owner, 'dataset_key': dataset, ...binding},
+    ),
+    sequence: (_) async => 1,
+    sign: (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
+    journalEvidence: (input) async {
+      final rows = await store.db.query(
+        'source_journal',
+        where: 'source_report_id=?',
+        whereArgs: [input['source_report_id']],
+        orderBy: 'source_revision DESC',
+        limit: 1,
+      );
+      return rows.isEmpty
+          ? null
+          : {
+              'journal_event_id': rows.single['event_id'],
+              'journal_revision': rows.single['source_revision'],
+              'raw_sha256': (input['raw'] as Map)['sha256'],
+              'supplement_sha256': input['supplement_sha256'],
+            };
+    },
+  );
+  Future<List<V3QueueObservation>> queuedObservations() async => [
+    for (final q in await store.db.query('v3_source_queue'))
+      V3QueueObservation(
+        scope: scope.queueScope,
+        itemId: q['item_id'] as String,
+        identity: q['identity'] as String,
+        sourceId: q['source_id'] as String,
+        state: 'ready',
+      ),
+  ];
+  Future<void> normalQueue(String source, String item) => store.db
+      .insert('v3_source_queue', {
+        'scope': scope.queueScope,
+        'item_id': item,
+        'source_id': source,
+        'source_state': 'ready',
+        'identity': v3SourceIdentity(
+          sourceId: source,
+          state: 'ready',
+          rawSha256: (snapshots[source]!['raw'] as Map)['sha256'],
+          supplementSha256: snapshots[source]!['supplement_sha256'],
+        ),
+      })
+      .then((_) {});
+
+  test('review_p2_sealed_reservation_does_not_stop_healthy_source', () async {
+    witness = true;
+    await reopen();
+    final row = await seed(1);
+    expect(await legacy.reserve(row), 'transferred');
+    final journal = (await store.db.query(
+      'source_journal',
+      where: 'event_id=?',
+      whereArgs: ['journal1'],
+    )).single;
+    await store.db.update(
+      'source_journal',
+      {'raw_event_json': '${journal['raw_event_json']} '},
+      where: 'event_id=?',
+      whereArgs: ['journal1'],
+    );
+    expect(await legacy.process(row), 'sealed');
+    final sealed = (await legacy.disposition(row))!;
+    expect(
+      (await legacy.handoff(store.db, sealed['origin'] as String))!['stage'],
+      'reserved',
+    );
+    await seed(2);
+    await normalQueue('source2', 'normal-healthy');
+    final observations = await queuedObservations();
+    final api = fixture.Api();
+    final result = await fixedProducer(api).run(
+      inputs: [snapshots['source1']!, snapshots['source2']!],
+      observations: observations,
+      binding: binding,
+      version: 'test',
+      trigger: 'test',
+      datasetKey: dataset,
+      accountId: owner,
+    );
+    expect(api.sent.length, 2);
+    expect(
+      api.sent.map(
+        (body) => ((body['events'] as List).single as Map)['source_report_id'],
+      ),
+      unorderedEquals(['source1', 'source2']),
+    );
+    expect(await state.read('head:source2'), isNotNull);
+    expect(await legacy.disposition(row), sealed);
+    expect(
+      (await legacy.handoff(store.db, sealed['origin'] as String))!['stage'],
+      'event_bound',
+    );
+    expect(result.settlements.length, 2);
+    await reopen();
+    await fixedProducer(api).run(
+      inputs: [snapshots['source1']!, snapshots['source2']!],
+      observations: observations,
+      binding: binding,
+      version: 'test',
+      trigger: 'test',
+      datasetKey: dataset,
+      accountId: owner,
+    );
+    expect(api.sent.length, 2);
+    expect(await legacy.process(row), 'sealed');
+    expect(await legacy.disposition(row), sealed);
+  });
+
+  test('review_p3_same_event_resolution_is_rejected', () async {
+    final row = await seed(1);
+    await target(1, 'E1', inactive: true);
+    expect(await legacy.process(row), 'sealed');
+    final sealed = (await legacy.disposition(row))!;
+    final h = (await legacy.handoff(store.db, sealed['origin'] as String))!;
+    await state.remove('quarantined:E1');
+    await state.write('batch:E1', (await state.read('qbatch:E1'))!);
+    await state.remove('qbatch:E1');
+    await state.write('repair:E1', {'requested': true});
+    final resolution = <String, Object?>{
+      'id': 'same-event',
+      'seq': 1,
+      'policy_version': 1,
+      'origin': sealed['origin'],
+      'legacy_id': sealed['id'],
+      'base_version': sealed['version'],
+      'handoff_version': h['version'],
+      'generation': h['generation'],
+      'old_event': 'E1',
+      'new_event': 'E1',
+      'repair_ref': 'repair:E1',
+    };
+    expect(await legacy.consumeResolution(row, resolution), false);
+    expect(await legacy.handoff(store.db, sealed['origin'] as String), h);
+    expect(await legacy.disposition(row), sealed);
+    expect(await count('legacy_outbox_resolution'), 0);
+  });
+  for (final decision in [
+    'sealed',
+    'waiting',
+    'closed_stored',
+    'closed_unsent',
+    'unknown_future',
+  ]) {
+    test('review_same_type_reserved_H_with_legacy_$decision', () async {
+      witness = true;
+      await reopen();
+      final row = await seed(1);
+      await legacy.reserve(row);
+      final before = (await legacy.disposition(row))!;
+      final changed = {...before, 'decision': decision};
+      await store.db.update(
+        'legacy_outbox_disposition',
+        {'decision': decision, 'value': jsonEncode(changed)},
+        where: 'physical_id=?',
+        whereArgs: [row],
+      );
+      await seed(2);
+      await normalQueue('source2', 'healthy');
+      final api = fixture.Api();
+      await fixedProducer(api).run(
+        inputs: [snapshots['source1']!, snapshots['source2']!],
+        observations: await queuedObservations(),
+        binding: binding,
+        version: 'test',
+        trigger: 'test',
+        datasetKey: dataset,
+        accountId: owner,
+      );
+      expect(api.sent.length, 2);
+      expect(await legacy.disposition(row), changed);
+      expect(
+        (await legacy.handoff(store.db, before['origin'] as String))!['stage'],
+        'event_bound',
+      );
+    });
+  }
+
+  for (final wasSealed in [false, true]) {
+    test(
+      'review_same_type_changed_proof_releases_v3_Q_sealed=$wasSealed',
+      () async {
+        witness = true;
+        await reopen();
+        final row = await seed(1);
+        await legacy.reserve(row);
+        final different = fixture.input('source1', 21);
+        await store.db.update(
+          'source_journal',
+          {'raw_event_json': jsonEncode(different)},
+          where: 'event_id=?',
+          whereArgs: ['journal1'],
+        );
+        if (wasSealed) expect(await legacy.process(row), 'sealed');
+        final before = (await legacy.disposition(row))!;
+        await seed(2);
+        await normalQueue('source2', 'healthy');
+        final api = fixture.Api();
+        final original = fixedProducer(api);
+        final strict = V3Upload(
+          state: state,
+          api: api,
+          legacyCurrent: original.legacyCurrent,
+          current: original.current,
+          runId: original.runId,
+          session: original.session,
+          sequence: original.sequence,
+          sign: original.sign,
+          journalEvidence: (input) => v3JournalEvidence(
+            store.db,
+            local: scope.local,
+            dataset: dataset,
+            binding: binding,
+            contributor: 'fp',
+            input: input,
+          ),
+        );
+        await strict.run(
+          inputs: [snapshots['source1']!, snapshots['source2']!],
+          observations: await queuedObservations(),
+          binding: binding,
+          version: 'test',
+          trigger: 'test',
+          datasetKey: dataset,
+          accountId: owner,
+        );
+        expect(api.sent.length, 2);
+        final after = (await legacy.disposition(row))!;
+        expect(after['decision'], 'sealed');
+        if (wasSealed) expect(after, before);
+        final h = (await legacy.handoff(store.db, before['origin'] as String))!;
+        expect(h['stage'], 'sealed_history');
+        expect(h['event_id'], isNull);
+      },
+    );
+  }
+
+  test('review_same_type_orphan_reservation_does_not_block_normal_Q', () async {
+    witness = true;
+    await reopen();
+    final row = await seed(1);
+    await legacy.reserve(row);
+    await store.db.delete('legacy_outbox_disposition');
+    final api = fixture.Api();
+    await fixedProducer(api).run(
+      inputs: [snapshots['source1']!],
+      observations: await queuedObservations(),
+      binding: binding,
+      version: 'test',
+      trigger: 'test',
+      datasetKey: dataset,
+      accountId: owner,
+    );
+    expect(api.sent.length, 1);
+    expect(await count('legacy_outbox_disposition'), 0);
+  });
+
+  test('review_storage_failure_still_rolls_back_H_index_and_event', () async {
+    witness = true;
+    await reopen();
+    final row = await seed(1);
+    await legacy.reserve(row);
+    final before = (await legacy.disposition(row))!;
+    await store.db.execute(
+      "CREATE TRIGGER fail_index BEFORE INSERT ON legacy_outbox_handoff_items BEGIN SELECT RAISE(ABORT,'synthetic I/O'); END",
+    );
+    final api = fixture.Api();
+    await expectLater(
+      fixedProducer(api).run(
+        inputs: [snapshots['source1']!],
+        observations: await queuedObservations(),
+        binding: binding,
+        version: 'test',
+        trigger: 'test',
+        datasetKey: dataset,
+        accountId: owner,
+      ),
+      throwsA(isA<V3StorageWait>()),
+    );
+    await reopen();
+    expect(api.sent, isEmpty);
+    expect(await state.read('head:source1'), isNull);
+    expect(
+      (await legacy.handoff(store.db, before['origin'] as String))!['stage'],
+      'reserved',
+    );
+    expect(
+      (await store.db.query('legacy_outbox_handoff_items')).single['stage'],
+      'reserved',
+    );
+  });
 }
