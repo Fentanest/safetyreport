@@ -22,7 +22,11 @@ import '../community/upload/community_schedule.dart';
 import '../community/upload/community_uploader.dart' show UploadRunResult;
 import '../community/upload/upload_background.dart';
 import '../community/backfill_progress.dart';
+import '../community/campaign/control/ownership.dart';
+import '../community/campaign/slice/auth_product_adapters.dart'
+    show registerM1fAuthProduct;
 import '../community/campaign/slice/slice_wiring.dart';
+import '../community/campaign/slice/slice_runner.dart' show SliceStatus;
 import '../community/update_requirement.dart';
 import '../community/upload_pause.dart';
 import '../models/app_mode.dart';
@@ -45,63 +49,178 @@ void backgroundTaskDispatcher() {
 
 const communityCampaignWakeTaskName = 'community-campaign-wake';
 
+/// Worker 완료의 **유일한** 직렬화 지점. `resourcesEnded:true` 리터럴은 여기에만 있다.
+/// [OwnedTerminal]이 가진 broker 발급 proof가 이 session의 것이고 아직 finish를 보내지 않았을 때만
+/// 보낸다. Observed/OwnedPending/NotAdmitted에는 finish를 보내지 않는다(r3는 false 보고를 받지 않는다).
+Future<void> sendWorkerFinish(
+  MethodChannel channel,
+  WorkerSession session,
+  DispatchResult result,
+) async {
+  if (result is! OwnedTerminal) return;
+  final broker = OwnershipBroker.engine;
+  if (!broker.beginFinish(session, result.proof, result.outcome)) return;
+  // 계약 r3: bootstrap 전용은 ready → handshake → finish. native가 Ready가 아니면 StorageWait로
+  // 거절하는 것은 예외로 온다 — 삼키고 두 번째 ready·업무 body 우회 없이 native의 retry에 맡긴다.
+  try {
+    await channel.invokeMethod<void>('finish', {
+      'outcome': result.outcome,
+      'resourcesEnded': true,
+    });
+    broker.acknowledgeFinish(session);
+  } on PlatformException catch (e) {
+    if (session.mode == WorkerMode.bootstrap && e.code == 'StorageWait') {
+      broker.acknowledgeFinish(session);
+    } else {
+      broker.deferFinish(session);
+    }
+  } catch (_) {
+    broker.deferFinish(session);
+  }
+}
+
 Future<void> runFixedCommunityBackground() async {
   WidgetsFlutterBinding.ensureInitialized();
   DartPluginRegistrant.ensureInitialized();
+  // Worker entry에서도 공통 인증 세대 서비스의 제품 binding을 등록한다(기본 off면 no-op).
+  registerM1fAuthProduct(openStore: openCommunityStoreForBackground);
   const channel = MethodChannel('com.fentanest.mysafetyreport/community_work');
-  var outcome = 'bootstrap_failed';
-  // 캠페인 control 자원(자식 유닛·permit·HTTP)을 모두 join한 뒤에만 true. native는 이때만 engine을 정리한다.
-  const resourcesEnded = true;
+  final broker = OwnershipBroker.engine;
+  final pending = broker.pendingWorkerFinish;
+  if (pending != null) {
+    await sendWorkerFinish(channel, pending,
+        OwnedTerminal(pending.finishOutcome!, pending.finishProof!));
+    return;
+  }
+  Map<String, Object?>? input;
   try {
-    final input = await channel.invokeMapMethod<String, Object?>('ready');
-    final task = input?['task']?.toString() ?? 'unknown';
+    input = await channel.invokeMapMethod<String, Object?>('ready');
+  } catch (_) {
+    input = null;
+  }
+  // ready 실패: engine 정체성·mode를 알 수 없다. 종료 증거가 없으므로 finish를 보내지 않는다.
+  if (input == null) return;
+  final task = input['task']?.toString() ?? 'unknown';
+  final control = input['campaignControl'];
+  final handle = control is Map ? control['handle']?.toString() : null;
+  final isBootstrap =
+      task == communityCampaignWakeTaskName &&
+      input['campaignBootstrap'] == true;
+  final isClaimed =
+      task == communityCampaignWakeTaskName &&
+      !isBootstrap &&
+      handle != null &&
+      handle.isNotEmpty;
+  final session = broker.bindWorkerSession(
+    isBootstrap
+        ? WorkerMode.bootstrap
+        : (isClaimed ? WorkerMode.claimed : WorkerMode.legacy),
+    claimedHandle: isClaimed ? handle : null,
+  );
+  // 같은 engine의 두 번째 호출은 관찰자다: 별도 finish를 보내지 않는다.
+  if (session == null) return;
+  DispatchResult result;
+  try {
     if (task == communityCampaignWakeTaskName) {
-      outcome = await dispatchCampaignWake(input!);
+      result = await dispatchCampaignWake(input, session: session);
     } else {
-      outcome = await dispatchFixedBackgroundTask(task);
+      // legacy 고정 작업: 기존 legacy 완료 경로(별도 typed branch). campaign handle/permit과 무관.
+      final outcome = await dispatchFixedBackgroundTask(task);
+      final proof = broker.completionProof(session);
+      result = proof == null
+          ? const OwnedPending('legacy_no_proof')
+          : OwnedTerminal(outcome, proof);
     }
   } catch (_) {
-    // Native minimal diagnostic survives even if community.db could not open.
+    final proof = broker.completionProof(session);
+    result = proof == null
+        ? const OwnedPending('dispatch_exception')
+        : OwnedTerminal('bootstrap_failed', proof);
   }
-  await channel.invokeMethod<void>('finish', {
-    'outcome': outcome,
-    'resourcesEnded': resourcesEnded,
-  });
+  await sendWorkerFinish(channel, session, result);
 }
 
 /// campaign wake / bootstrap 진입 (sol-m1c r1: `ready` 응답의 campaignBootstrap·campaignControl).
 /// - `campaignBootstrap:true`: body 권한 없는 전용 bootstrap engine. DB를 열어 검증하고 끝낸다.
 /// - `campaignControl.handle`: native가 engine 생성 전에 claim한 Reserved driver → slice를 그 handle로 실행.
 /// - 그 밖(옛 token·legacy 예약): engine body 없이 재평가만 요청한다.
-Future<String> dispatchCampaignWake(
+///
+/// 결과는 문자열이 아니라 [DispatchResult]다. 완료 proof는 소유 종료가 확인된 경우에만 붙는다.
+Future<DispatchResult> dispatchCampaignWake(
   Map<String, Object?> input, {
   Future<CommunityStore?> Function()? openStore,
+  WorkerSession? session,
 }) async {
-  if (!CampaignSliceWiring.enabled) return 'deferred';
-  // 업무 DB는 native 입력을 분류하고 권한(bootstrap capability 또는 driver 입장)을 얻은 **뒤**에만
-  // 열린다 (R2-P2-A). 여기서는 열지 않는다.
-  Future<CommunityStore?> opener() async {
-    await BundledSqlite.initialize();
-    return (openStore ?? openCommunityStoreForBackground)();
-  }
-
-  if (input['campaignBootstrap'] == true) {
-    final r = await CampaignSliceWiring.runBootstrapOnly(opener);
-    if (r == null) return 'deferred';
-    return r.reason == 'bootstrap_failed' ? 'bootstrap_failed' : 'executed';
-  }
+  if (!CampaignSliceWiring.enabled) return const NotAdmitted('disabled');
+  final broker = OwnershipBroker.engine;
   final control = input['campaignControl'];
   final handle = control is Map ? control['handle']?.toString() : null;
-  if (handle == null || handle.isEmpty) {
-    await CampaignSliceWiring.requestEvaluationOnly();
-    return 'deferred';
+  final isBootstrap = input['campaignBootstrap'] == true;
+  final mode = isBootstrap
+      ? WorkerMode.bootstrap
+      : ((handle == null || handle.isEmpty)
+            ? WorkerMode.legacy
+            : WorkerMode.claimed);
+  // 직접 호출(시험·진입점 밖)이면 이 호출이 session의 유일한 dispatcher다.
+  final own = session == null;
+  final s = session ?? broker.bindWorkerSession(mode, claimedHandle: handle);
+  if (s == null) return const Observed('worker_session_active');
+  try {
+    // 업무 DB는 native 입력을 분류하고 권한(bootstrap capability 또는 driver 입장)을 얻은 **뒤**에만
+    // 열린다 (R2-P2-A). 여기서는 열지 않는다.
+    Future<CommunityStore?> opener() async {
+      await BundledSqlite.initialize();
+      return (openStore ?? openCommunityStoreForBackground)();
+    }
+
+    if (isBootstrap) {
+      final r = await CampaignSliceWiring.runBootstrapOnly(opener, session: s);
+      if (r == null) return const NotAdmitted('disabled');
+      final proof = r.completion;
+      if (proof == null) {
+        return r.reason == 'bootstrap_observed'
+            ? const Observed('bootstrap_observed')
+            : OwnedPending(r.reason);
+      }
+      if (r.reason == 'bootstrap_failed') {
+        return OwnedTerminal('bootstrap_failed', proof);
+      }
+      return OwnedTerminal(
+        r.status == SliceStatus.ran ? 'executed' : 'deferred',
+        proof,
+      );
+    }
+    if (handle == null || handle.isEmpty) {
+      // 옛 token/legacy 예약: 재평가 요청 RPC 하나뿐이고 소유한 자원이 없다.
+      await CampaignSliceWiring.requestEvaluationOnly();
+      final proof = broker.completionProof(s);
+      return proof == null
+          ? const OwnedPending('legacy_no_proof')
+          : OwnedTerminal('deferred', proof);
+    }
+    final r = await CampaignSliceWiring.runSliceLazy(
+      opener,
+      'wake',
+      claimedHandle: handle,
+      session: s,
+    );
+    if (r == null) return const NotAdmitted('disabled');
+    final proof = r.completion;
+    if (proof != null) {
+      return OwnedTerminal(
+        r.status == SliceStatus.ran ? 'executed' : 'deferred',
+        proof,
+      );
+    }
+    if (r.reason == 'cleanup_pending' || r.reason == 'slice_failed') {
+      return OwnedPending(r.reason);
+    }
+    return Observed(r.reason);
+  } finally {
+    if (own && s.finishPhase == WorkerFinishPhase.active && s.ownedOps.isEmpty) {
+      broker.releaseWorkerSession(s);
+    }
   }
-  final r = await CampaignSliceWiring.runSliceLazy(
-    opener,
-    'wake',
-    claimedHandle: handle,
-  );
-  return r == null ? 'deferred' : 'executed';
 }
 
 Future<String> dispatchFixedBackgroundTask(String task) =>
@@ -249,15 +368,17 @@ Future<bool> runCommunityUploadTask(
         store,
         'periodic',
         verify: () async {
-          final g = await (verifyGate?.call(store, prefs) ??
-              refreshGateHeadless(store, prefs: prefs));
+          final g =
+              await (verifyGate?.call(store, prefs) ??
+                  refreshGateHeadless(store, prefs: prefs));
           if (g != HeadlessGate.ok) return false;
           if ((await UpdateRequirement.load(prefs)).locked) return false;
           return await UploadPause.read(store) == null;
         },
         networkAllowed: () async {
-          final g = await (verifyGate?.call(store, prefs) ??
-              refreshGateHeadless(store, prefs: prefs));
+          final g =
+              await (verifyGate?.call(store, prefs) ??
+                  refreshGateHeadless(store, prefs: prefs));
           if (g != HeadlessGate.ok) return false;
           if ((await UpdateRequirement.load(prefs)).locked) return false;
           return await UploadPause.read(store) == null;

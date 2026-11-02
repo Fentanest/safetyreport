@@ -2,6 +2,7 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/campaign/control/control_channel.dart';
 import 'package:safetyreport/community/campaign/control/control_executor.dart';
 import 'package:safetyreport/community/campaign/control/control_types.dart';
@@ -20,7 +21,10 @@ void main() {
   late FakeNative native;
   late CampaignControlClient c;
   late ControlExecutor ex;
+  String? driverParent;
   setUp(() async {
+    OwnershipBroker.resetEngineForTest();
+    driverParent = null;
     h = await CH.create(); // 가짜 native 바운드 DB = 'dbA'
     mh = await m2.Harness.create();
     await mh.store.setMeta('db_incarnation', 'dbA'); // 같은 업무 DB의 정본 UUID
@@ -37,9 +41,12 @@ void main() {
   Future<AuthTicket> ticket() => mh.fence.captureTicket(mh.reader);
 
   Future<String> unitHandle() async {
-    final r = await c.reserveUnit(requestId: h.req(), unit: 'U-M2', dbUuid: 'dbA');
+    final parent = driverParent ??= await startDriver(c, h.req);
+    final r = await c.reserveUnit(requestId: h.req(), unit: 'U-M2', dbUuid: 'dbA', parentHandle: parent);
     final handle = r.data['handle'] as String;
     await c.enterUnit(handle, h.req());
+    // 직접 입장한 시험 fixture의 Running unit을 owner로 선언한다 (withWrite의 부모 owner 요건).
+    OwnershipBroker.engine.debugAdoptRunning(handle, 'dbA');
     return handle;
   }
 

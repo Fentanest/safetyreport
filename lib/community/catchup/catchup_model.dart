@@ -352,3 +352,10 @@ class WriteDenied implements Exception {
   @override
   String toString() => 'WriteDenied($reason)';
 }
+
+/// 실행 identity(native bound DB)와 실제 DB incarnation이 다르다: [observed]가 null이면 UUID 소실.
+/// slice가 DbResetObserved로 native에 알려야 하는 사건이다(단순 write_denied와 구분).
+class DbIdentityDenied extends WriteDenied {
+  const DbIdentityDenied(this.observed) : super('db_mismatch');
+  final String? observed;
+}

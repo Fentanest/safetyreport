@@ -43,13 +43,15 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
         logIo.execute { runCatching { NativeWorkLogStore.detached(engineId) } }
     }
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
-        if (call.method !in setOf("key", "sign", "token", "nextSequence", "deviceInfo", "scheduleSpike", "verify", "spikeStatus", "persistSpikeToken", "loadSpikeState", "saveSpikeState", "scheduleWork", "cancelWork", "workStatus", "authLockAcquire", "authLockRelease") && call.method !in logMethods) {
+        if (call.method !in setOf("key", "sign", "token", "nextSequence", "deviceInfo", "scheduleSpike", "verify", "spikeStatus", "persistSpikeToken", "loadSpikeState", "saveSpikeState", "scheduleWork", "cancelWork", "workStatus", "authLockAcquire", "authLockRelease", "authLockSessionAcquire", "authLockSessionRelease") && call.method !in logMethods) {
             result.notImplemented(); return
         }
         (if(call.method.startsWith("authLock"))lockIo else if(call.method in logMethods) logIo else io).execute {
             try {
                 val runtime = AttestationRuntime.get(app)
                 val value: Any? = when (call.method) {
+                    "authLockSessionAcquire" -> SessionOperationFence.acquire(app.noBackupFilesDir,call.argument<String>("lease_id") ?: "")
+                    "authLockSessionRelease" -> { SessionOperationFence.release(app.noBackupFilesDir,call.argument<String>("lease_id") ?: "");true }
                     "authLockAcquire" -> NativeOperationLocks.acquire(app,call.argument<String>("lease_id") ?: "")
                     "authLockRelease" -> {NativeOperationLocks.release(app,call.argument<String>("lease_id") ?: "");true}
                     "workLogBegin" -> NativeWorkLogStore.get(app).begin(call.argument<String>("owner_user_id"), call.argument<String>("login_epoch") ?: "unbound", call.argument<String>("run_id") ?: "", call.argument<String>("category") ?: "", call.argument<String>("stage") ?: "", app.packageManager.getPackageInfo(app.packageName,0).versionName ?: error("version_unavailable"),engineId)

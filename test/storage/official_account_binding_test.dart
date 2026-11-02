@@ -1,3 +1,4 @@
+import '../support/auth_protocol_adapter.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -13,16 +14,20 @@ import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'package:safetyreport/services/pending_db_import_action.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
+  setUp(installAuthProtocolAdapter);
+  tearDown(clearAuthProtocolAdapter);
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory dir;
   late CommunityStore store;
   final realKakao = LocalDbService.currentKakaoId;
+  final realIdentity = LocalDbService.accountChangeIdentity;
   final realBackupDirectory = LocalDbService.accountBackupDirectory;
 
   setUp(() async {
@@ -37,8 +42,17 @@ void main() {
     });
     FlutterSecureStorage.setMockInitialValues({});
     LocalDbService.currentKakaoId = () async => '910001';
+    LocalDbService.accountChangeIdentity = () async {
+      final id = await LocalDbService.currentKakaoId();
+      return id == null
+          ? null
+          : (kakaoId: id, fingerprint: 'fixture', connectedAt: 'fixture');
+    };
     store = await CommunityStore.open();
-    await LocalDbService.prepareOfficialAccountChange(resetRequired: false);
+    await LocalDbService.prepareOfficialAccountChange(
+      resetRequired: false,
+      targetUsername: 'account-a',
+    );
     await (await LocalDbService.db).insert('reports', {
       'ID': 'a-1',
       '신고번호': 'SPP-A1',
@@ -53,6 +67,7 @@ void main() {
     LocalDbService.accountBackupDirectory = realBackupDirectory;
     StandaloneAuthService.stopKeepAlive();
     LocalDbService.currentKakaoId = realKakao;
+    LocalDbService.accountChangeIdentity = realIdentity;
     await LocalDbService.closeDb();
     await CommunityStore.closeForTest(store.path);
     await dir.delete(recursive: true);
@@ -153,14 +168,20 @@ void main() {
     'local reports without official metadata remain usable; legacy mismatch is ignored',
     () async {
       final dataset = await store.localDatasetId();
-      await LocalDbService.prepareOfficialAccountChange(resetRequired: false);
+      await LocalDbService.prepareOfficialAccountChange(
+        resetRequired: false,
+        targetUsername: 'account-a',
+      );
       await LocalDbService.requireAccountChangeComplete();
       expect(await ids(), ['a-1']);
       await LocalDbService.setMeta(
         'official_account_key',
         datasetKeyForOfficialId('account-b'),
       );
-      await LocalDbService.prepareOfficialAccountChange(resetRequired: false);
+      await LocalDbService.prepareOfficialAccountChange(
+        resetRequired: false,
+        targetUsername: 'account-a',
+      );
       await LocalDbService.requireAccountChangeComplete();
       expect(await ids(), ['a-1']);
       expect(await store.localDatasetId(), dataset);
@@ -170,7 +191,8 @@ void main() {
   test(
     'provider account change requires confirmation; rotates, deactivates and clears reports/watchlist',
     () async {
-      final provider = ReportProvider()..releaseOfficialAccount = () async {};
+      final provider = ReportProvider()
+        ..releaseOfficialAccount = ({guard}) async {};
       await provider.init();
       addTearDown(provider.dispose);
       final dataset = await store.localDatasetId();
@@ -211,7 +233,7 @@ void main() {
       final file = await backup(key: datasetKeyForOfficialId('account-a'));
       var releases = 0;
       final provider = ReportProvider()
-        ..releaseOfficialAccount = () async {
+        ..releaseOfficialAccount = ({guard}) async {
           releases++;
         };
       await provider.init();
@@ -326,9 +348,10 @@ void main() {
     await LocalDbService.setWatchlistNumbers({'SPP-A1'});
     var released = false;
     await LocalDbService.prepareOfficialAccountChange(
+      targetUsername: 'account-b',
       resetRequired: true,
       confirmReset: () async => true,
-      releaseBinding: () async {
+      releaseBinding: ({guard}) async {
         final backups = dir
             .listSync()
             .whereType<File>()
@@ -376,9 +399,10 @@ void main() {
       var released = false;
       await expectLater(
         LocalDbService.prepareOfficialAccountChange(
+          targetUsername: 'account-b',
           resetRequired: true,
           confirmReset: () async => true,
-          releaseBinding: () async {
+          releaseBinding: ({guard}) async {
             released = true;
           },
         ),
@@ -398,9 +422,10 @@ void main() {
     () async {
       await expectLater(
         LocalDbService.prepareOfficialAccountChange(
+          targetUsername: 'account-b',
           resetRequired: true,
           confirmReset: () async => true,
-          releaseBinding: () async =>
+          releaseBinding: ({guard}) async =>
               throw StateError('synthetic lost response'),
         ),
         throwsStateError,
@@ -416,9 +441,10 @@ void main() {
         'true',
       );
       await LocalDbService.prepareOfficialAccountChange(
+        targetUsername: 'account-b',
         resetRequired: true,
         confirmReset: () async => true,
-        releaseBinding: () async {},
+        releaseBinding: ({guard}) async {},
       );
       expect(await ids(), isEmpty);
       expect(
@@ -432,9 +458,10 @@ void main() {
     'remote mismatch resets even when candidate matches current settings',
     () async {
       await LocalDbService.prepareOfficialAccountChange(
+        targetUsername: 'account-b',
         resetRequired: true,
         confirmReset: () async => true,
-        releaseBinding: () async {},
+        releaseBinding: ({guard}) async {},
       );
       expect(await ids(), isEmpty);
       expect(await store.activeContext(), isNull);
@@ -452,9 +479,10 @@ void main() {
         'category': 'traffic',
       });
       await LocalDbService.prepareOfficialAccountChange(
+        targetUsername: 'account-b',
         resetRequired: true,
         confirmReset: () async => true,
-        releaseBinding: () async {},
+        releaseBinding: ({guard}) async {},
       );
       expect(await ids(), ['demo-1']);
       await LocalDbService.closeDb();
@@ -466,13 +494,14 @@ void main() {
   test('account cannot change while confirmation is open', () async {
     await expectLater(
       LocalDbService.prepareOfficialAccountChange(
+        targetUsername: 'account-b',
         resetRequired: true,
         confirmReset: () async {
           LocalDbService.currentKakaoId = () async => '910002';
           return true;
         },
       ),
-      throwsA(isA<ForeignDatabaseException>()),
+      throwsA(isA<AccountChangeFailure>()),
     );
     expect(await ids(), ['a-1']);
   });
@@ -481,7 +510,8 @@ void main() {
     'pending import after reset requires Kakao reauth, then succeeds before official config activation',
     () async {
       final file = await backup();
-      final provider = ReportProvider()..releaseOfficialAccount = () async {};
+      final provider = ReportProvider()
+        ..releaseOfficialAccount = ({guard}) async {};
       await provider.init();
       addTearDown(provider.dispose);
       await PendingDbImportAction.save(CopyMobileBackupAction(file));

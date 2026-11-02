@@ -1,6 +1,7 @@
 // native 계약 대조: Dart 클라이언트 + 실행기를 가짜 native(계약 모양)로 검증한다.
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/campaign/control/control_channel.dart';
 import 'package:safetyreport/community/campaign/control/control_executor.dart';
 import 'package:safetyreport/community/campaign/control/control_types.dart';
@@ -13,6 +14,7 @@ void main() {
   late FakeNative native;
   late CampaignControlClient c;
   setUp(() async {
+    OwnershipBroker.resetEngineForTest();
     h = await CH.create();
     native = FakeNative(h);
     c = CampaignControlClient(native.invoke, newRequestId: h.req);
@@ -29,7 +31,8 @@ void main() {
   });
 
   test('requestId 계약: 재호출은 replayed:true,grant:false, 다른 인자로 재사용은 Invalid', () async {
-    final first = await c.reserveUnit(requestId: '00000000-0000-4000-8000-0000000000a1', unit: 'U-R', dbUuid: 'dbA');
+    final parent = await startDriver(c, h.req);
+    final first = await c.reserveUnit(requestId: '00000000-0000-4000-8000-0000000000a1', unit: 'U-R', dbUuid: 'dbA', parentHandle: parent);
     final handle = first.data['handle'] as String;
     final enter = await c.enterUnit(handle, '00000000-0000-4000-8000-0000000000a2');
     expect(enter.status, 'Running');
@@ -37,7 +40,7 @@ void main() {
     final again = await c.enterUnit(handle, '00000000-0000-4000-8000-0000000000a2');
     expect(again.data['grant'], false);
     expect(again.data['replayed'], true);
-    await expectLater(c.reserveUnit(requestId: '00000000-0000-4000-8000-0000000000a1', unit: 'U-N', dbUuid: 'dbA'),
+    await expectLater(c.reserveUnit(requestId: '00000000-0000-4000-8000-0000000000a1', unit: 'U-N', dbUuid: 'dbA', parentHandle: parent),
         throwsA(isA<ControlError>().having((e) => e.code, 'code', 'Invalid')));
   });
 
@@ -53,9 +56,10 @@ void main() {
 
   test('실행기: 채널 계약으로 T01 정상 흐름(Reserve→Enter→Write→End→Stop→Drain)', () async {
     final ex = ControlExecutor(control: c, newRequestId: h.req);
+    final parent = await startDriver(c, h.req);
     var commits = 0;
     final out = await ex.withUnit<int>(
-      unit: 'U-R', dbUuid: 'dbA', scope: null,
+      unit: 'U-R', dbUuid: 'dbA', scope: null, parent: parent,
       body: (fence, children) async {
         final w = await ex.withWrite<int>(fence, () async => ++commits);
         return w.value!;
@@ -63,6 +67,7 @@ void main() {
     );
     expect(out.didRun, isTrue);
     expect(commits, 1);
+    expect((await c.end(parent, h.req())).status, 'Ended'); // driver도 실제 종료 뒤 End
     final stop = await c.acquireStop(ownerId: 'o1', ttlMs: 5000);
     expect(stop.code, 'Held');
     final d = await c.drain(
@@ -72,11 +77,12 @@ void main() {
   });
 
   test('실행기: stop 뒤 입장은 body 0 (code Stopped), ttlMs 범위 밖은 Invalid', () async {
+    final parent = await startDriver(c, h.req);
     await c.acquireStop(ownerId: 'o1', ttlMs: 5000);
     final ex = ControlExecutor(control: c, newRequestId: h.req);
     var ran = false;
     final out = await ex.withUnit<void>(
-        unit: 'U-R', dbUuid: 'dbA', scope: null, body: (f, ch) async => ran = true);
+        unit: 'U-R', dbUuid: 'dbA', scope: null, parent: parent, body: (f, ch) async => ran = true);
     expect(out.didRun, isFalse);
     expect(out.grant, 'Stopped');
     expect(ran, isFalse);
@@ -90,10 +96,13 @@ void main() {
     final handle = d.data['handle'] as String;
     expect((await c.enterUnit(handle, h.req())).data['grant'], true);
     final p = await c.acquirePlanner(handle);
+    // driver 업무 phase가 끝났다는 broker proof (시험 fixture가 이 driver를 owner로 선언).
+    final dop = OwnershipBroker.engine.debugAdoptRunning(handle, 'dbA', kind: OpKind.driver);
     final fin = await c.finishDriverWithPlan(
         handle: handle, dbUuid: 'dbA', semantic: IntentSemantic.at,
         absDueMs: h.wall + 5000, sampleNowMs: h.wall,
-        sampleRevision: p.data['sampleRevision'] as int);
+        sampleRevision: p.data['sampleRevision'] as int,
+        proof: OwnershipBroker.engine.quiescentDriverProof(dop)!);
     expect(fin.code, 'Published');
     final applied = await c.repairPendingDeliveries(limit: 5);
     expect(applied.data['applied'], 1);
@@ -114,7 +123,8 @@ void main() {
   });
 
   test('Fault는 ControlError(Fault)로 올라오고 같은 process에서 복권되지 않는다', () async {
-    final handle = (await c.reserveUnit(requestId: h.req(), unit: 'U', dbUuid: 'dbA')).data['handle'] as String;
+    final parent = await startDriver(c, h.req);
+    final handle = (await c.reserveUnit(requestId: h.req(), unit: 'U', dbUuid: 'dbA', parentHandle: parent)).data['handle'] as String;
     await c.enterUnit(handle, h.req());
     await h.l.database.execute(
         "CREATE TRIGGER f BEFORE INSERT ON permit BEGIN SELECT RAISE(ABORT,'x'); END");

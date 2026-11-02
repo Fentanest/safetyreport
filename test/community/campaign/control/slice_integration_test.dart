@@ -2,6 +2,7 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/campaign/control/control_channel.dart';
 import 'package:safetyreport/community/campaign/control/control_types.dart';
 import 'package:safetyreport/community/campaign/slice/slice_runner.dart';
@@ -17,6 +18,7 @@ void main() {
   late FakeNative native;
   late CampaignControlClient c;
   setUp(() async {
+    OwnershipBroker.resetEngineForTest();
     h = await CH.create();
     native = FakeNative(h);
     c = CampaignControlClient(native.invoke, newRequestId: h.req);

@@ -1,0 +1,539 @@
+import 'dart:async';
+import 'dart:convert';
+import 'package:sqflite/sqflite.dart';
+import '../community_store.dart';
+import '../../services/sync_operation_admission.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart'
+    show kIsWeb, defaultTargetPlatform, TargetPlatform;
+
+part 'auth_transition.dart';
+part 'auth_session_latch.dart';
+part 'auth_session_transitions.dart';
+part 'auth_product_lifecycle.dart';
+
+const authGenerationMax = 0x7fffffffffffffff;
+
+class AuthFenceWait implements Exception {
+  const AuthFenceWait(this.code);
+  final String code;
+  @override
+  String toString() => 'AuthFenceWait($code)';
+}
+
+class AuthCapacityWait extends AuthFenceWait {
+  const AuthCapacityWait() : super('CapacityWait');
+}
+
+class AuthStorageWait extends AuthFenceWait {
+  const AuthStorageWait() : super('StorageWait');
+}
+
+class AuthTransitionRequired extends AuthFenceWait {
+  const AuthTransitionRequired(this.session) : super('AuthTransitionRequired');
+  final ExternalAuthSession session;
+}
+
+enum AuthPhase { stable, transitioning, loggedOut, reauthRequired }
+
+String authPhaseName(AuthPhase p) => switch (p) {
+  AuthPhase.stable => 'stable',
+  AuthPhase.transitioning => 'transitioning',
+  AuthPhase.loggedOut => 'logged_out',
+  AuthPhase.reauthRequired => 'reauth_required',
+};
+AuthPhase _phase(Object? p) => switch (p) {
+  'stable' => AuthPhase.stable,
+  'transitioning' => AuthPhase.transitioning,
+  'logged_out' => AuthPhase.loggedOut,
+  'reauth_required' => AuthPhase.reauthRequired,
+  _ => throw const AuthFenceWait('auth_row_invalid'),
+};
+bool _text(Object? v) => v is String && v.isNotEmpty;
+void _require(bool ok, String code) {
+  if (!ok) throw AuthFenceWait(code);
+}
+
+/// One external read, outside SQL. A credential reference, not write authority.
+class ExternalAuthSession {
+  const ExternalAuthSession({
+    this.ownerId,
+    this.loginInstance,
+    required this.usable,
+  });
+  final String? ownerId, loginInstance;
+  final bool usable;
+  bool matches(String? owner, String? login) =>
+      ownerId == owner && loginInstance == login;
+}
+
+/// Immutable exact local/binding snapshot. Null context is a real no-context
+/// state; it does not waive a consumer's consent/lease/business preconditions.
+class AuthScopeSnapshot {
+  AuthScopeSnapshot._(this.localDataset, this.context);
+  final String localDataset;
+  final Map<String, Object?>? context;
+  static const fields = [
+    'state',
+    'dataset_key',
+    'contributor_fingerprint',
+    'connection_id',
+    'consent_grant_id',
+    'writer_epoch',
+  ];
+  static Future<AuthScopeSnapshot> read(DatabaseExecutor ex) async {
+    final local = await ex.query(
+      'meta',
+      columns: ['value'],
+      where: 'key=?',
+      whereArgs: ['local_dataset_id'],
+    );
+    _require(
+      local.length == 1 && _text(local.single['value']),
+      'scope_unavailable',
+    );
+    final rows = await ex.query('context', where: 'id=1');
+    return AuthScopeSnapshot._(
+      local.single['value'] as String,
+      rows.isEmpty
+          ? null
+          : Map.unmodifiable({for (final k in fields) k: rows.single[k]}),
+    );
+  }
+
+  Future<bool> matches(DatabaseExecutor ex) async {
+    final live = await read(ex);
+    return localDataset == live.localDataset &&
+        jsonEncode(context) == jsonEncode(live.context);
+  }
+}
+
+/// Native execution identity only. auth_generation is deliberately absent.
+class AuthExecutionIdentity {
+  const AuthExecutionIdentity({
+    required this.ledgerEpoch,
+    required this.processEpoch,
+    required this.engineId,
+    required this.handle,
+    required this.dbUuid,
+  });
+  final String ledgerEpoch, processEpoch, engineId, handle, dbUuid;
+  bool get valid =>
+      [ledgerEpoch, processEpoch, engineId, handle, dbUuid].every(_text);
+  bool same(AuthExecutionIdentity x) =>
+      ledgerEpoch == x.ledgerEpoch &&
+      processEpoch == x.processEpoch &&
+      engineId == x.engineId &&
+      handle == x.handle &&
+      dbUuid == x.dbUuid;
+}
+
+enum AuthNativeGrant { firstExecution, observed, denied }
+
+class AuthPermitReservation {
+  const AuthPermitReservation({
+    required this.permitId,
+    required this.execution,
+    required this.granted,
+    this.replayed = false,
+  });
+  final String permitId;
+  final AuthExecutionIdentity execution;
+  final bool granted, replayed;
+}
+
+class AuthPermitEntry {
+  const AuthPermitEntry({
+    required this.permitId,
+    required this.execution,
+    required this.grant,
+    this.replayed = false,
+  });
+  final String permitId;
+  final AuthExecutionIdentity execution;
+  final AuthNativeGrant grant;
+  final bool replayed;
+}
+
+/// M1f adapter maps r1 beginWrite/enterWrite/actualTxnEnd without copying auth
+/// state into native. Null provider and observation/replay never execute SQL.
+abstract interface class AuthNativeWritePort {
+  AuthExecutionIdentity get identity;
+  Future<AuthPermitReservation> beginWrite(String requestId);
+  Future<AuthPermitEntry> enterWrite(String permitId, String requestId);
+  Future<void> actualTxnEnd(String permitId, String requestId);
+}
+
+class AuthExecutionContext {
+  AuthExecutionContext._(this.port, this.identity);
+  final AuthNativeWritePort port;
+  final AuthExecutionIdentity identity;
+  bool _active = true;
+  static final _zone = Object();
+  static AuthExecutionContext? get current =>
+      Zone.current[_zone] as AuthExecutionContext?;
+
+  /// Wrap the actual unit/resource Future, including joined children. An outer
+  /// timeout must not replace this Future or native unit termination.
+  static Future<T> run<T>(
+    AuthNativeWritePort? port,
+    Future<T> Function(AuthExecutionContext execution) body,
+  ) async {
+    _require(
+      port != null && port.identity.valid,
+      'native_execution_unavailable',
+    );
+    final context = AuthExecutionContext._(port!, port.identity);
+    try {
+      return await runZoned(() => body(context), zoneValues: {_zone: context});
+    } finally {
+      context._active = false;
+    }
+  }
+}
+
+class AuthTicket {
+  AuthTicket._(
+    this._database,
+    this.execution,
+    this.dbUuid,
+    this.authGeneration,
+    this.ownerId,
+    this.loginInstance,
+    this.scope,
+  );
+  final Database _database;
+  final AuthExecutionContext execution;
+  final String dbUuid, ownerId, loginInstance;
+  final int authGeneration;
+  final AuthScopeSnapshot scope;
+}
+
+/// Minted only after a native first grant and actual writer transaction entry.
+/// It cannot be constructed from a naked executor or kept after actual settle.
+class AuthWriteContext {
+  AuthWriteContext._(this._fence, this.executor, this.execution, this.permitId);
+  final AuthCommitFence _fence;
+  final Transaction executor;
+  final AuthExecutionContext execution;
+  final String permitId;
+  bool _open = true;
+  static final _zone = Object();
+  static AuthWriteContext? get current =>
+      Zone.current[_zone] as AuthWriteContext?;
+
+  /// SQL helper lifetime check. This does not replace canonical auth/scope
+  /// checks in the surrounding common writer transaction.
+  void requireBoundExecutor(DatabaseExecutor tx, AuthTicket ticket) {
+    _require(
+      _open &&
+          identical(current, this) &&
+          identical(executor, tx) &&
+          identical(ticket._database, _fence.store.db) &&
+          identical(ticket.execution, execution) &&
+          execution._active &&
+          identical(AuthExecutionContext.current, execution) &&
+          execution.identity.same(execution.port.identity),
+      'write_context_required',
+    );
+  }
+}
+
+class AuthWriteRules {
+  const AuthWriteRules({this.before, this.after});
+  final Future<void> Function(Transaction, AuthWriteContext)? before, after;
+}
+
+/// Snapshot for request CAS/diagnostics, never a business ticket.
+class AuthAuthoritySnapshot {
+  AuthAuthoritySnapshot._(this.row);
+  final Map<String, Object?> row;
+  String get dbUuid => row['db_incarnation'] as String;
+  int get generation => row['auth_generation'] as int;
+  AuthPhase get phase => _phase(row['phase']);
+  String? get ownerId => row['owner_id'] as String?;
+  String? get loginInstance => row['login_instance'] as String?;
+  String? get pendingOpId => row['pending_op_id'] as String?;
+  String get stamp => jsonEncode(row);
+}
+
+/// The sole authentication authority lives in this database, not in a meta
+/// counter, work_generation, secure-storage mirror, or native permit ledger.
+class AuthCommitFence {
+  AuthCommitFence({
+    required this.store,
+    required this.dbUuid,
+    String Function()? newId,
+  }) : newId = newId ?? newUuidV4 {
+    _require(_text(dbUuid), 'db_incarnation_unavailable');
+  }
+  final CommunityStore store;
+  final String dbUuid;
+  final String Function() newId;
+  static final _sqlZone = Object();
+  static bool get sqlActive => Zone.current[_sqlZone] == true;
+  static void requireOutsideSql() =>
+      _require(!sqlActive, 'external_io_inside_auth_sql');
+  static const schema = '''CREATE TABLE IF NOT EXISTS auth_authority(
+    id INTEGER PRIMARY KEY CHECK(id=1),format_version INTEGER NOT NULL,
+    db_incarnation TEXT NOT NULL,auth_generation INTEGER NOT NULL,
+    phase TEXT NOT NULL,owner_id TEXT,login_instance TEXT,
+    pending_op_id TEXT,transition_kind TEXT,target_descriptor TEXT,
+    last_completed_op_id TEXT,last_completed_descriptor TEXT,
+    last_completed_generation INTEGER,last_completed_phase TEXT)''';
+
+  Future<String> readDbUuid(DatabaseExecutor ex) async {
+    try {
+      final rows = await ex.query(
+        'meta',
+        columns: ['value'],
+        where: 'key=?',
+        whereArgs: ['db_incarnation'],
+      );
+      _require(
+        rows.length == 1 && _text(rows.single['value']),
+        'db_incarnation_unavailable',
+      );
+      return rows.single['value'] as String;
+    } on AuthFenceWait {
+      rethrow;
+    } catch (_) {
+      throw const AuthStorageWait();
+    }
+  }
+
+  Future<AuthAuthoritySnapshot?> readAuthority([
+    DatabaseExecutor? executor,
+  ]) async {
+    final ex = executor ?? store.db;
+    try {
+      if ((await ex.rawQuery(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='auth_authority'",
+      )).isEmpty) {
+        return null;
+      }
+      final rows = await ex.query('auth_authority', where: 'id=1');
+      if (rows.isEmpty) return null;
+      _require(rows.length == 1, 'auth_row_invalid');
+      final r = rows.single;
+      final g = r['auth_generation'];
+      _require(
+        r['format_version'] == 1 &&
+            _text(r['db_incarnation']) &&
+            g is int &&
+            g > 0 &&
+            g <= authGenerationMax,
+        'auth_row_invalid',
+      );
+      final phase = _phase(r['phase']);
+      final owner = r['owner_id'], login = r['login_instance'];
+      _require(
+        (owner == null && login == null) || (_text(owner) && _text(login)),
+        'auth_row_invalid',
+      );
+      final receipt = r['last_completed_op_id'];
+      _require(
+        receipt == null
+            ? [
+                r['last_completed_descriptor'],
+                r['last_completed_generation'],
+                r['last_completed_phase'],
+              ].every((v) => v == null)
+            : _text(receipt) &&
+                  _text(r['last_completed_descriptor']) &&
+                  r['last_completed_generation'] is int &&
+                  (r['last_completed_generation'] as int) > 0 &&
+                  (r['last_completed_generation'] as int) <= (g as int) &&
+                  [
+                    'stable',
+                    'logged_out',
+                    'reauth_required',
+                  ].contains(r['last_completed_phase']),
+        'auth_row_invalid',
+      );
+      if (phase == AuthPhase.stable) {
+        _require(_text(owner) && _text(login), 'auth_row_invalid');
+      }
+      if (phase == AuthPhase.loggedOut) {
+        _require(owner == null && login == null, 'auth_row_invalid');
+      }
+      if (phase == AuthPhase.transitioning) {
+        _require(
+          _text(r['pending_op_id']) &&
+              _text(r['transition_kind']) &&
+              _text(r['target_descriptor']),
+          'auth_row_invalid',
+        );
+      } else {
+        _require(
+          r['pending_op_id'] == null &&
+              r['transition_kind'] == null &&
+              r['target_descriptor'] == null,
+          'auth_row_invalid',
+        );
+      }
+      return AuthAuthoritySnapshot._(Map.unmodifiable(r));
+    } on AuthFenceWait {
+      rethrow;
+    } catch (_) {
+      throw const AuthStorageWait();
+    }
+  }
+
+  Future<AuthTicket> captureTicket({
+    required Future<ExternalAuthSession?> Function() readSession,
+    required AuthExecutionContext execution,
+  }) async {
+    _require(!sqlActive, 'external_read_inside_write');
+    _require(
+      execution._active &&
+          identical(AuthExecutionContext.current, execution) &&
+          execution.identity.dbUuid == dbUuid,
+      'execution_unavailable',
+    );
+    final session = await readSession(); // single external snapshot; no tx open
+    _require(
+      session != null &&
+          session.usable &&
+          _text(session.ownerId) &&
+          _text(session.loginInstance),
+      'auth_session_unavailable',
+    );
+    try {
+      return await store.db.transaction((tx) async {
+        _require(await readDbUuid(tx) == dbUuid, 'db_replaced');
+        final row = await readAuthority(tx);
+        _require(
+          row != null && row.phase == AuthPhase.stable && row.dbUuid == dbUuid,
+          'auth_unavailable',
+        );
+        _require(
+          session!.matches(row!.ownerId, row.loginInstance),
+          'auth_session_mismatch',
+        );
+        return AuthTicket._(
+          store.db,
+          execution,
+          dbUuid,
+          row.generation,
+          row.ownerId!,
+          row.loginInstance!,
+          await AuthScopeSnapshot.read(tx),
+        );
+      }, exclusive: true);
+    } on AuthFenceWait {
+      rethrow;
+    } catch (_) {
+      throw const AuthStorageWait();
+    }
+  }
+
+  Future<void> requireAuthInTx(
+    DatabaseExecutor tx,
+    AuthTicket? ticket,
+    AuthWriteContext? context,
+  ) async {
+    _require(
+      context != null &&
+          context._open &&
+          identical(context._fence, this) &&
+          identical(context.executor, tx) &&
+          identical(AuthWriteContext.current, context),
+      'write_context_required',
+    );
+    _require(
+      ticket != null &&
+          identical(ticket._database, store.db) &&
+          identical(ticket.execution, context!.execution) &&
+          ticket.execution._active &&
+          identical(AuthExecutionContext.current, ticket.execution) &&
+          ticket.execution.identity.same(ticket.execution.port.identity),
+      'stale_execution',
+    );
+    _require(
+      await readDbUuid(tx) == ticket!.dbUuid && ticket.dbUuid == dbUuid,
+      'db_replaced',
+    );
+    final row = await readAuthority(tx);
+    _require(
+      row != null &&
+          row.phase == AuthPhase.stable &&
+          row.pendingOpId == null &&
+          row.dbUuid == dbUuid &&
+          row.generation == ticket.authGeneration &&
+          row.ownerId == ticket.ownerId &&
+          row.loginInstance == ticket.loginInstance,
+      'stale_auth',
+    );
+    _require(await ticket.scope.matches(tx), 'scope_changed');
+  }
+
+  Future<T> withAuthWrite<T>({
+    required AuthTicket? ticket,
+    AuthWriteRules rules = const AuthWriteRules(),
+    required Future<T> Function(Transaction, AuthWriteContext) action,
+  }) async {
+    _require(AuthWriteContext.current == null, 'nested_auth_write');
+    _require(
+      ticket != null &&
+          ticket.execution._active &&
+          identical(AuthExecutionContext.current, ticket.execution) &&
+          identical(ticket._database, store.db),
+      'auth_ticket_required',
+    );
+    final execution = ticket!.execution;
+    final port = execution.port;
+    _require(execution.identity.same(port.identity), 'stale_execution');
+    final reserved = await port.beginWrite(
+      newId(),
+    ); // never pass auth generation
+    _require(
+      reserved.granted &&
+          !reserved.replayed &&
+          _text(reserved.permitId) &&
+          reserved.execution.same(execution.identity),
+      'write_not_granted',
+    );
+    final entered = await port.enterWrite(reserved.permitId, newId());
+    _require(
+      entered.grant == AuthNativeGrant.firstExecution &&
+          !entered.replayed &&
+          entered.permitId == reserved.permitId &&
+          entered.execution.same(execution.identity),
+      'write_observation_only',
+    );
+    // Actual Future includes synchronous transaction-open failure. No timeout or
+    // unrelated observation may close the permit before this Future settles.
+    final actual = Future<T>.sync(
+      () => store.db.transaction((tx) async {
+        final context = AuthWriteContext._(
+          this,
+          tx,
+          execution,
+          reserved.permitId,
+        );
+        try {
+          return await runZoned(() async {
+            await requireAuthInTx(tx, ticket, context);
+            await rules.before?.call(tx, context);
+            final value = await action(tx, context);
+            _require(value != false, 'write_declined');
+            await rules.after?.call(tx, context);
+            await requireAuthInTx(tx, ticket, context);
+            return value;
+          }, zoneValues: {AuthWriteContext._zone: context, _sqlZone: true});
+        } finally {
+          context._open = false;
+        }
+      }, exclusive: true),
+    );
+    try {
+      return await actual;
+    } on DatabaseException {
+      throw const AuthStorageWait();
+    } finally {
+      await actual.then<void>((_) {}, onError: (_) {});
+      await port.actualTxnEnd(reserved.permitId, newId());
+    }
+  }
+}

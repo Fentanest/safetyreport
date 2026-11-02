@@ -1,0 +1,704 @@
+// M1f 소유·관찰 판정 (Astra reports/m1f-ownership-rule-astra.md 구현).
+//
+// 핵심: "응답을 받은 호출 ≠ resource의 실행 소유자 ≠ Worker engine의 최종 완료 담당자".
+// code×grant×replayed만으로 소유자를 정하지 않는다. 그 응답이 어느 로컬 논리 연산의 어느 요청에 대한
+// 것인지를 engine 단위 [OwnershipBroker] 하나가 기록하고, End/Close/abandon/Worker finish는 broker만
+// 만들 수 있는 sealed 증거(capability/proof)가 있어야 발행한다. 관찰 응답은 소유권을 새로 만들지도
+// 없애지도 않는다.
+library;
+
+import 'dart:async';
+import 'dart:convert';
+
+import 'control_types.dart';
+
+enum OpKind { unit, driver, write, protected, bootstrap }
+
+enum OpOrigin { createdHere, importedClaim, childOf }
+
+/// 규칙 §2.2의 실제 수명 상태.
+enum OpPhase {
+  awaitAllocation,
+  reservedOwned,
+  awaitEnter,
+  grantedNoBody,
+  actualRunning,
+  workQuiescent,
+  cleanupPending,
+  closedOwned,
+  observer,
+  unknown,
+}
+
+/// 시작 래치: 한 resource에는 한 startLatch만 있고 start/suppress는 상호 배타적 CAS다.
+enum StartLatch { neverStarted, started, suppressed }
+
+/// 규칙 §3.2/§8.1 분류 결과.
+enum EnterKind {
+  /// N2: 자기 요청의 최초 grant. startLatch CAS를 이긴 호출만 1회 실행.
+  fresh,
+
+  /// N4: 자기 미확정 enter 요청의 최초 grant 재생 + 원 startLatch NeverStarted → 봉인 완료.
+  ownedLostGrantNoBody,
+
+  /// 관찰/거절(재생 포함). 어떤 종료 권한도 만들지 않는다.
+  observed,
+
+  /// 이미 시작된 원 실행의 재생 관찰.
+  joinOriginal,
+
+  /// 형식 오류·모순·증거 없음. 무변경 보존.
+  unknown,
+}
+
+// ---------------------------------------------------------------------------
+// sealed 증거: 생성자가 library-private이라 이 파일 밖에서 위조할 수 없다.
+// ---------------------------------------------------------------------------
+
+/// 이 논리 연산의 고유 reserve/begin 요청이 만든 예약 소유 증거. raw handle·claim으로는 만들 수 없다.
+class ReservationCapability {
+  ReservationCapability._(this.opId);
+  final String opId;
+}
+
+/// 원 action/DB open/SQL/HTTP/child가 한 번도 시작되지 않았고 start가 영구 봉인됐다는 증거.
+class NeverStartedOwnedProof {
+  NeverStartedOwnedProof._(this.broker, this.operation);
+  final OwnershipBroker broker;
+  final OperationRecord operation;
+  String get opId => operation.opId;
+}
+
+/// 자기 actual Future와 등록 child/resource가 모두 settled됐다는 증거.
+class WorkQuiescentProof {
+  WorkQuiescentProof._(this.broker, this.operation, this.version);
+  final OwnershipBroker broker;
+  final OperationRecord operation;
+  final int version;
+  String get opId => operation.opId;
+}
+
+/// Worker finish(resourcesEnded:true)를 보낼 수 있는 유일한 증거. broker만 만든다.
+class WorkerCompletionProof {
+  WorkerCompletionProof._(this.sessionKey, this.mode, this.claimedHandle);
+  final String sessionKey;
+  final WorkerMode mode;
+  final String? claimedHandle;
+}
+
+enum WorkerMode { claimed, bootstrap, legacy }
+
+/// 한 논리 연산. broker 밖에서는 읽기 전용으로만 쓴다.
+class OperationRecord {
+  OperationRecord._({
+    required this.opId,
+    required this.kind,
+    required this.origin,
+    required this.resourceId,
+    required this.dbUuid,
+    this.parent,
+    this.nativeIdentity = const {},
+  });
+
+  final String opId;
+  final OpKind kind;
+  final OpOrigin origin;
+  final String? resourceId;
+  final String dbUuid;
+  final OperationRecord? parent;
+  final Map<String, String?> nativeIdentity;
+
+  OpPhase phase = OpPhase.awaitAllocation;
+  StartLatch startLatch = StartLatch.neverStarted;
+
+  /// 이 연산이 직접 만든 예약이면 non-null (broker만 설정).
+  ReservationCapability? reservation;
+
+  /// 앞선 enter 시도가 있었고 그 응답이 불명이었다(예외/무응답).
+  bool uncertainEnter = false;
+  String? enterRequestId;
+
+  /// 실제 action Future(등록 후 설정). 있으면 [phase]는 actualRunning.
+  Future<Object?>? actual;
+  int pendingWork = 0;
+  int workVersion = 0;
+  final List<Future<Object?>> children = [];
+
+  /// 이 연산 아래에 등록된 자식 연산(unit/write/protected). driver 종료 proof의 조건이다.
+  final List<OperationRecord> childOps = [];
+
+  /// driver가 최종 계획(Published/ScheduleWait ended)으로 이미 종료됐다.
+  bool terminalByPlan = false;
+
+  /// 이 연산의 종료가 확인됐다(Ended/Closed).
+  bool get closed => phase == OpPhase.closedOwned;
+
+  Object? pendingReason;
+
+  /// 종료를 확인하지 못했을 때 같은 소유자가 다시 시도하는 정리(exact method 확인 포함).
+  Future<bool> Function()? cleanup;
+
+  /// 네이티브 resource 하나에 owner 하나: owner 완료 알림.
+  final Completer<void> ownerDone = Completer<void>();
+
+  bool get isOwner => phase != OpPhase.observer && phase != OpPhase.unknown;
+}
+
+enum WorkerFinishPhase {
+  active,
+  completionReady,
+  finishInFlight,
+  finishPending,
+  finished,
+}
+
+/// Immutable wire request identity. Re-observation never changes its original owner.
+class RequestRecord {
+  RequestRecord(this.method, this.requestId, this.args, this.owner);
+  final String method, requestId, args;
+  final OperationRecord? owner;
+  bool unresolved = true;
+}
+
+class WorkerSession {
+  WorkerSession._(this.key, this.mode, this.claimedHandle);
+  final String key;
+  final WorkerMode mode;
+  final String? claimedHandle;
+  WorkerFinishPhase finishPhase = WorkerFinishPhase.active;
+  bool get finishSent => finishPhase == WorkerFinishPhase.finished;
+  String? finishOutcome;
+  WorkerCompletionProof? finishProof;
+
+  /// 이 session이 소유한 연산 (모두 ClosedOwned여야 proof가 만들어진다).
+  final List<OperationRecord> ownedOps = [];
+
+  /// 소유 증거 없이 받은 claim/handle 수 (남아 있으면 proof 불가).
+  int unownedClaimRefs = 0;
+
+  /// bootstrap: 자기 capability I/O가 시작된 적이 있는가 / 끝났는가.
+  bool bootstrapIoStarted = false;
+  bool bootstrapIoEnded = false;
+  bool bootstrapEmptyScope = false;
+}
+
+// ---------------------------------------------------------------------------
+// Worker dispatch 결과 (문자열이 아닌 typed 값)
+// ---------------------------------------------------------------------------
+
+sealed class DispatchResult {
+  const DispatchResult();
+}
+
+/// 소유 종료 증거가 있는 완료. 유일한 finish sender가 이것으로만 resourcesEnded:true를 직렬화한다.
+class OwnedTerminal extends DispatchResult {
+  const OwnedTerminal(this.outcome, this.proof);
+  final String outcome;
+  final WorkerCompletionProof proof;
+}
+
+/// 소유한 의무가 아직 남았다(원 owner가 계속 추적). finish 전송 0.
+class OwnedPending extends DispatchResult {
+  const OwnedPending(this.reason);
+  final String reason;
+}
+
+/// 다른 실행에 대한 관찰만 했다. finish 전송 0.
+class Observed extends DispatchResult {
+  const Observed(this.reason);
+  final String reason;
+}
+
+class NotAdmitted extends DispatchResult {
+  const NotAdmitted(this.reason);
+  final String reason;
+}
+
+// ---------------------------------------------------------------------------
+// broker
+// ---------------------------------------------------------------------------
+
+class OwnershipBroker {
+  /// engine(isolate) 단위 하나. 시험은 [resetEngineForTest]로 비운다.
+  static OwnershipBroker engine = OwnershipBroker();
+  static void resetEngineForTest() => engine = OwnershipBroker();
+
+  int _seq = 0;
+  final Map<String, OperationRecord> _byResource = {};
+  final List<OperationRecord> _pending = [];
+  WorkerSession? _worker;
+  bool get admissionsSealed => _worker != null &&
+      _worker!.finishPhase != WorkerFinishPhase.active;
+  WorkerSession? get pendingWorkerFinish =>
+      _worker?.finishPhase == WorkerFinishPhase.finishPending ? _worker : null;
+  Map<String, String?> nativeIdentity = const {};
+  final Set<OperationRecord> _bootstraps = {};
+  final Map<String, RequestRecord> _requests = {};
+
+  /// Method, immutable arguments (including native identity), and original owner are fixed
+  /// before the transport await. A replay can observe this record, never reassign it.
+  void recordRequest(
+    String method,
+    String requestId,
+    Map<String, Object?> args,
+  ) {
+    Object? canonical(Object? value) {
+      if (value is Map) {
+        final keys = value.keys.cast<String>().toList()..sort();
+        return {for (final k in keys) k: canonical(value[k])};
+      }
+      if (value is List) return value.map(canonical).toList();
+      return value;
+    }
+
+    final encoded = jsonEncode(canonical(args));
+    final prior = _requests[requestId];
+    if (prior != null) {
+      if (prior.method != method || prior.args != encoded) {
+        throw StateError('request_identity_changed');
+      }
+      return;
+    }
+    final target = (args['permitId'] ?? args['handle']) as String?;
+    _requests[requestId] = RequestRecord(
+      method,
+      requestId,
+      encoded,
+      active(target),
+    );
+  }
+
+  void confirmRequest(String requestId) {
+    _requests[requestId]?.unresolved = false;
+  }
+
+  bool get _unresolvedAdmission => _requests.values.any(
+    (r) =>
+        r.unresolved &&
+        const {
+          'beginBootstrap',
+          'enterOrCoalesceDriver',
+          'reserveUnit',
+          'beginWrite',
+          'beginProtected',
+          'enterUnit',
+          'enterWrite',
+          'enterProtected',
+        }.contains(r.method),
+  );
+
+  /// Engine-local bootstrap scope is registered before status/begin/open can yield.
+  OperationRecord? beginBootstrapScope() {
+    if (_bootstraps.isNotEmpty ||
+        (_worker != null && _worker!.finishPhase != WorkerFinishPhase.active)) {
+      return null;
+    }
+    final op = OperationRecord._(
+      nativeIdentity: Map.unmodifiable(nativeIdentity),
+      opId: _opId(),
+      kind: OpKind.bootstrap,
+      origin: OpOrigin.createdHere,
+      resourceId: null,
+      dbUuid: '',
+    );
+    _bootstraps.add(op);
+    return op;
+  }
+
+  void endBootstrapScope(OperationRecord op) {
+    _bootstraps.remove(op);
+    markClosed(op);
+  }
+
+  /// Business phases exclude the outer orchestration Future. Register before action
+  /// invocation, including synchronous re-entry, and invalidate every earlier proof.
+  Future<T> runWork<T>(OperationRecord op, Future<T> Function() action) async {
+    if (op.closed || op.terminalByPlan) throw StateError('work_after_terminal');
+    op.pendingWork++;
+    op.workVersion++;
+    op.phase = OpPhase.actualRunning;
+    try {
+      return await Future<T>.sync(action);
+    } finally {
+      op.pendingWork--;
+      if (op.pendingWork == 0) op.phase = OpPhase.workQuiescent;
+    }
+  }
+
+  bool validatesDriverProof(
+    Object proof,
+    String handle, {
+    String? dbUuid,
+    Map<String, String?>? identity,
+  }) {
+    final op = active(handle);
+    if (op == null ||
+        op.kind != OpKind.driver ||
+        (dbUuid != null && op.dbUuid != dbUuid)) {
+      return false;
+    }
+    if (identity != null &&
+        op.nativeIdentity.entries.any((e) => identity[e.key] != e.value)) {
+      return false;
+    }
+    if (proof is NeverStartedOwnedProof) {
+      return identical(proof.broker, this) &&
+          identical(proof.operation, op) &&
+          proof.opId == op.opId &&
+          op.startLatch == StartLatch.suppressed;
+    }
+    return proof is WorkQuiescentProof &&
+        identical(proof.broker, this) &&
+        identical(proof.operation, op) &&
+        proof.version == op.workVersion &&
+        op.pendingWork == 0 &&
+        op.startLatch == StartLatch.started &&
+        op.childOps.every((c) => c.closed || c.phase == OpPhase.observer);
+  }
+
+  String _opId() => 'op-${++_seq}';
+
+  OperationRecord? active(String? resourceId) =>
+      resourceId == null ? null : _byResource[resourceId];
+
+  List<OperationRecord> get pendingCleanups => List.unmodifiable(_pending);
+
+  // -- 등록 ----------------------------------------------------------------
+
+  /// 받은(claimed) handle. 같은 resource에 활성 owner가 있으면 null(= 관찰자).
+  /// 이 값은 [ReservationCapability]가 아니다.
+  OperationRecord? adoptClaim(String handle, String dbUuid, OpKind kind) {
+    if (_byResource[handle] != null) return null;
+    final op = OperationRecord._(
+      nativeIdentity: Map.unmodifiable(nativeIdentity),
+      opId: _opId(),
+      kind: kind,
+      origin: OpOrigin.importedClaim,
+      resourceId: handle,
+      dbUuid: dbUuid,
+    )..phase = OpPhase.awaitEnter;
+    _byResource[handle] = op;
+    return op;
+  }
+
+  /// 이 논리 연산의 고유 reserve/begin 요청이 만든 예약. 응답이 자기 allocation 결과(Reserved/Granted,
+  /// grant:false)일 때만 호출한다.
+  /// 같은 resource에 이미 활성 owner가 있으면 null: 이 응답은 다른 연산의 allocation 관찰이다.
+  OperationRecord? adoptReservation(
+    String resourceId,
+    String dbUuid,
+    OpKind kind, {
+    OperationRecord? parent,
+  }) {
+    if (_byResource[resourceId] != null) return null;
+    final op = OperationRecord._(
+      nativeIdentity: Map.unmodifiable(nativeIdentity),
+      opId: _opId(),
+      kind: kind,
+      origin: parent == null ? OpOrigin.createdHere : OpOrigin.childOf,
+      resourceId: resourceId,
+      dbUuid: dbUuid,
+      parent: parent,
+    );
+    op.reservation = ReservationCapability._(op.opId);
+    op.phase = OpPhase.reservedOwned;
+    _byResource[resourceId] = op;
+    parent?.childOps.add(op);
+    return op;
+  }
+
+  // -- allocation 요청 기록 (§3.2 N8) ------------------------------------------
+  final Set<String> _allocationRequests = {};
+
+  /// 이 논리 연산이 보낸 reserve/begin/enterOrCoalesce 요청을 첫 await 전에 기록한다.
+  String registerAllocationRequest(String requestId) {
+    _allocationRequests.add(requestId);
+    return requestId;
+  }
+
+  /// allocation 응답이 **자기 요청**의 것인가. replay면 broker가 이미 보유한 그 원 요청이어야 한다.
+  /// 새 논리 호출이 옛 requestId/receipt를 받아 capability를 만들지 않는다.
+  bool ownsAllocation(String requestId, {required bool replayed}) =>
+      _allocationRequests.contains(requestId);
+
+  // -- enter 분류 (규칙 §3.2 N0~N7) ------------------------------------------
+
+  static const _firstGrantCode = {
+    OpKind.unit: 'Running',
+    OpKind.driver: 'Running',
+    OpKind.write: 'InUse',
+    OpKind.protected: 'InUse',
+  };
+
+  /// 알려진 정상 code 집합 (r3). 이 밖은 N0.
+  static const knownCodes = {
+    'Ready',
+    'Recovering',
+    'Reserved',
+    'Running',
+    'Granted',
+    'InUse',
+    'Closed',
+    'Ended',
+    'Fenced',
+    'Revoking',
+    'Held',
+    'Released',
+    'InProgress',
+    'Stopped',
+    'Busy',
+    'AlreadyEntered',
+    'Coalesced',
+    'Drained',
+    'DrainedFenced',
+    'Timeout',
+    'NotHeld',
+    'Lost',
+    'RetryPlan',
+    'Published',
+    'Applied',
+    'ScheduleWait',
+    'Suspended',
+    'RejectedObsolete',
+    'AlreadyClaimed',
+    'AlreadyFinished',
+  };
+
+  /// 엄격 r3 디코드: grant/replayed는 bool이어야 하고 둘 다 true면 계약 위반.
+  static ({bool ok, bool grant, bool replayed}) _decode(Res r) {
+    final g = r.data['grant'];
+    final rp = r.data['replayed'] ?? false;
+    if (g is! bool || rp is! bool) {
+      return (ok: false, grant: false, replayed: false);
+    }
+    if (g && rp) return (ok: false, grant: g, replayed: rp);
+    return (ok: true, grant: g, replayed: rp);
+  }
+
+  /// enter 계열 응답 분류. N4(봉인)와 N2(최초 grant) 모두 여기서 startLatch를 다룬다.
+  EnterKind classifyEnter(OperationRecord op, Res reply) {
+    final d = _decode(reply);
+    if (!d.ok || !knownCodes.contains(reply.status)) return EnterKind.unknown;
+    final first = _firstGrantCode[op.kind];
+    if (first == null) return EnterKind.unknown;
+    if (reply.status != first) {
+      if (d.grant) return EnterKind.unknown; // 최초 code가 아닌 grant:true는 N3
+      return EnterKind.observed;
+    }
+    if (d.grant && !d.replayed) {
+      // N2: 자기 요청 + 그 resource의 유일한 pending owner.
+      return op.phase == OpPhase.awaitEnter &&
+              op.startLatch == StartLatch.neverStarted &&
+              op.isOwner
+          ? EnterKind.fresh
+          : EnterKind.unknown;
+    }
+    if (!d.grant && d.replayed) {
+      // N5a: 자기 원 request 기록이 없으면 Observer. 남의 receipt에서 소유권을 복원하지 않는다.
+      if (op.enterRequestId == null) return EnterKind.observed;
+      if (op.startLatch == StartLatch.started) {
+        return EnterKind.joinOriginal; // N5
+      }
+      if (!op.uncertainEnter) return EnterKind.unknown; // 자기 미확정 시도 기록이 없다
+      // N4: 봉인 CAS. 이긴 쪽만 미실행 정리 권한을 얻는다.
+      return trySuppress(op)
+          ? EnterKind.ownedLostGrantNoBody
+          : EnterKind.joinOriginal;
+    }
+    return EnterKind.unknown; // 최초 code 이름만으로 승인하지 않는다 (N7)
+  }
+
+  /// start ↔ suppress 상호 배타 CAS.
+  bool tryStart(OperationRecord op) {
+    if (op.startLatch != StartLatch.neverStarted) return false;
+    op.startLatch = StartLatch.started;
+    op.phase = OpPhase.actualRunning;
+    return true;
+  }
+
+  bool trySuppress(OperationRecord op) {
+    if (op.startLatch != StartLatch.neverStarted) return false;
+    op.startLatch = StartLatch.suppressed;
+    return true;
+  }
+
+  /// N4 또는 독점 예약 + 영구 봉인 + 시작 0. 만들 수 없으면 null.
+  NeverStartedOwnedProof? neverStartedProof(OperationRecord op) {
+    if (op.startLatch != StartLatch.suppressed) return null;
+    return NeverStartedOwnedProof._(this, op);
+  }
+
+  /// 독점 예약(직접 만든) + enter 결과 불명: 봉인 후 미실행 정리 증거.
+  NeverStartedOwnedProof? sealUnusedReservation(OperationRecord op) {
+    if (op.reservation == null) return null; // raw claimed handle은 불가
+    if (!trySuppress(op) && op.startLatch != StartLatch.suppressed) return null;
+    return NeverStartedOwnedProof._(this, op);
+  }
+
+  /// driver 종료 proof: 자기 업무 phase(유닛·child)가 모두 끝나 닫혔을 때만. 열린/Pending child가
+  /// 있으면 null — 바깥 함수가 아직 반환하지 않았다는 이유로 교착시키지도, 반환/timeout을 완료로 보지도 않는다.
+  WorkQuiescentProof? quiescentDriverProof(OperationRecord op) {
+    if (op.kind != OpKind.driver ||
+        !op.isOwner ||
+        op.startLatch != StartLatch.started) {
+      return null;
+    }
+    if (op.pendingWork != 0 ||
+        !op.childOps.every((c) => c.closed || c.phase == OpPhase.observer)) {
+      return null;
+    }
+    return WorkQuiescentProof._(this, op, op.workVersion);
+  }
+
+  /// 실제 action/child가 모두 settled됐을 때.
+  WorkQuiescentProof quiescent(OperationRecord op) {
+    if (op.pendingWork != 0) throw StateError('actual_work_pending');
+    op.phase = OpPhase.workQuiescent;
+    return WorkQuiescentProof._(this, op, op.workVersion);
+  }
+
+  // -- 종료 상태 -------------------------------------------------------------
+
+  void markClosed(OperationRecord op) {
+    op.phase = OpPhase.closedOwned;
+    if (op.resourceId != null && identical(_byResource[op.resourceId], op)) {
+      _byResource.remove(op.resourceId);
+    }
+    _pending.remove(op);
+    if (!op.ownerDone.isCompleted) op.ownerDone.complete();
+  }
+
+  /// 종료를 확인하지 못했다: 의무와 원 identity를 보존한다(TTL/LRU로 버리지 않음).
+  void markCleanupPending(OperationRecord op, Object reason) {
+    op.phase = OpPhase.cleanupPending;
+    op.pendingReason = reason;
+    if (!_pending.contains(op)) _pending.add(op);
+  }
+
+  /// 소유 증거 없이 받은 handle의 입장 결과 불명/관찰: 소유를 만들지 않고 등록만 푼다.
+  void releaseObserver(OperationRecord op) {
+    // An observer cannot erase a started owner's actual/cleanup obligation.
+    if (op.startLatch == StartLatch.started || op.pendingWork != 0) return;
+    op.phase = OpPhase.observer;
+    if (op.resourceId != null && identical(_byResource[op.resourceId], op)) {
+      _byResource.remove(op.resourceId);
+    }
+  }
+
+  /// 최종 계획이 driver를 종료했다(Published 또는 ScheduleWait ended+capacityWait).
+  void markPlanTerminal(String? handle) {
+    final op = active(handle);
+    if (op != null && op.kind == OpKind.driver && op.isOwner) {
+      op.terminalByPlan = true;
+    }
+  }
+
+  // -- Worker session --------------------------------------------------------
+
+  /// 한 engine의 유일한 dispatcher만 session을 얻는다. 이미 활성이면 null(관찰자).
+  WorkerSession? bindWorkerSession(WorkerMode mode, {String? claimedHandle}) {
+    final cur = _worker;
+    if (cur != null && !cur.finishSent) return null;
+    final s = WorkerSession._('ws-${++_seq}', mode, claimedHandle);
+    _worker = s;
+    return s;
+  }
+
+  void releaseWorkerSession(WorkerSession s) {
+    if (identical(_worker, s)) _worker = null;
+  }
+
+  /// claimed: 자기 소유 연산이 모두 ClosedOwned이고 소유 증거 없는 claim이 0일 때만 proof.
+  WorkerCompletionProof? completionProof(WorkerSession s) {
+    if (!identical(_worker, s) || s.finishSent) return null;
+    if (s.finishProof != null) return s.finishProof;
+    if (s.mode != WorkerMode.legacy &&
+        (_unresolvedAdmission ||
+            _bootstraps.isNotEmpty ||
+            _byResource.values.any((o) => o.isOwner))) {
+      return null;
+    }
+    switch (s.mode) {
+      case WorkerMode.claimed:
+        if (s.unownedClaimRefs > 0 || s.ownedOps.isEmpty) return null;
+        if (!s.ownedOps.every((o) => o.closed)) return null;
+        if (_pending.isNotEmpty) return null;
+      case WorkerMode.bootstrap:
+        if (_bootstraps.isNotEmpty || _pending.isNotEmpty) return null;
+        // 자기 I/O가 끝났거나, 시작한 적이 없음이 입증된 빈 scope일 때만.
+        if (s.bootstrapIoStarted && !s.bootstrapIoEnded) return null;
+        if (!s.bootstrapIoStarted && !s.bootstrapEmptyScope) return null;
+      case WorkerMode.legacy:
+        break;
+    }
+    s.finishPhase = WorkerFinishPhase.completionReady;
+    return WorkerCompletionProof._(s.key, s.mode, s.claimedHandle);
+  }
+
+  bool consumeFinish(WorkerSession s, WorkerCompletionProof proof) {
+    if (!beginFinish(s, proof, 'test')) return false;
+    acknowledgeFinish(s);
+    return true;
+  }
+
+  bool beginFinish(
+    WorkerSession s,
+    WorkerCompletionProof proof,
+    String outcome,
+  ) {
+    if (!identical(_worker, s) ||
+        s.finishSent ||
+        s.finishPhase == WorkerFinishPhase.finishInFlight ||
+        proof.sessionKey != s.key) {
+      return false;
+    }
+    if (s.finishProof != null &&
+        (!identical(s.finishProof, proof) || s.finishOutcome != outcome)) {
+      return false;
+    }
+    s.finishProof = proof;
+    s.finishOutcome = outcome;
+    s.finishPhase = WorkerFinishPhase.finishInFlight;
+    return true;
+  }
+
+  void acknowledgeFinish(WorkerSession s) =>
+      s.finishPhase = WorkerFinishPhase.finished;
+  void deferFinish(WorkerSession s) =>
+      s.finishPhase = WorkerFinishPhase.finishPending;
+
+  void trackOwned(WorkerSession? s, OperationRecord op) => s?.ownedOps.add(op);
+
+  /// 시험 전용: 이 broker 밖(직접 native 호출)에서 입장한 Running unit을 owner로 등록한다.
+  /// 제품 코드는 쓰지 않는다 — 소유 증거를 만들지 않는 raw claim이 아니라 시험 fixture의 선언이다.
+  OperationRecord debugAdoptRunning(
+    String handle,
+    String dbUuid, {
+    OpKind kind = OpKind.unit,
+  }) {
+    final op = OperationRecord._(
+      nativeIdentity: Map.unmodifiable(nativeIdentity),
+      opId: _opId(),
+      kind: kind,
+      origin: OpOrigin.createdHere,
+      resourceId: handle,
+      dbUuid: dbUuid,
+    );
+    op.reservation = ReservationCapability._(op.opId);
+    op.startLatch = StartLatch.started;
+    op.phase = OpPhase.actualRunning;
+    _byResource[handle] = op;
+    return op;
+  }
+
+  /// 소유자가 남긴 정리 의무를 다시 시도한다(관찰자 호출은 하지 않는다). 확인된 것만 닫는다.
+  Future<void> retryPendingCleanups() async {
+    for (final op in List.of(_pending)) {
+      final c = op.cleanup;
+      if (c == null) continue;
+      try {
+        if (await c()) markClosed(op);
+      } catch (_) {}
+    }
+  }
+}

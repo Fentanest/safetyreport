@@ -7,12 +7,14 @@ library;
 import 'dart:async';
 
 import '../control/control_channel.dart';
+import '../control/ownership.dart';
+import '../control/control_executor.dart' show UnitCleanupPending, confirmClosed, retryConfirmed;
 
 enum ProtectedKind { communityPrepare, personalDestructive, dbReset }
 
 class LifecycleResult<T> {
   LifecycleResult(this.status, [this.value, this.detail]);
-  final String status; // Done | Busy | Timeout | NotAllowed | Denied | Lost
+  final String status; // Done | Busy | Timeout | NotAllowed | Denied | Lost | CleanupPending
   final T? value;
   final String? detail;
 }
@@ -22,8 +24,12 @@ class LifecycleResult<T> {
 typedef ExistingAdmissionScope = Future<R?> Function<R>(Future<R> Function() inner);
 
 class CampaignLifecycle {
-  CampaignLifecycle(this.client, {this.ttlMs = 60000});
+  CampaignLifecycle(this.client, {this.ttlMs = 60000, OwnershipBroker? broker, String Function()? newId})
+      : broker = broker ?? OwnershipBroker.engine,
+        newRequestId = newId ?? client.newRequestId;
   final CampaignControlClient client;
+  final OwnershipBroker broker;
+  final String Function() newRequestId;
   final int ttlMs;
 
   String _kind(ProtectedKind k) => switch (k) {
@@ -52,6 +58,7 @@ class CampaignLifecycle {
     if (kind == ProtectedKind.personalDestructive && withExistingAdmission == null) {
       return LifecycleResult('NotAllowed', null, 'existing_admission_required');
     }
+    var protectedPending = false;
     final stop = await client.acquireStop(ownerId: ownerId, ttlMs: ttlMs);
     if (stop.code != 'Held') return LifecycleResult('Busy', null, stop.code);
     final barrier = stop.data['barrierId'] as String;
@@ -77,11 +84,60 @@ class CampaignLifecycle {
         );
         if (p.code != 'Granted') return LifecycleResult('Denied', null, p.code);
         final permit = p.data['permitId'] as String;
-        final e = await client.enterProtected(permit);
-        if (!e.grant) {
-          await client.closeProtected(permit);
-          return LifecycleResult('Denied', null, e.code);
+        // 이 controller의 고유 begin 요청이 만든 보호 permit만 예약 소유다. 그 밖은 관찰이다.
+        final op = broker.adoptReservation(permit, dbUuid, OpKind.protected);
+        if (op == null) return LifecycleResult('Denied', null, 'Observer');
+        Future<Object?> closePermit() => retryConfirmed(
+            () async => (await client.closeProtected(permit)).toRes(), confirmClosed);
+        // 입장은 고정 requestId로 재시도한다. 처리 전 실패면 최초 grant, 처리 후 응답 유실이면 재생(N4).
+        final enterReq = newRequestId();
+        op.enterRequestId = enterReq;
+        op.phase = OpPhase.awaitEnter;
+        ControlReply? e;
+        Object? enterErr;
+        for (var i = 0; i < 3; i++) {
+          try {
+            e = await client.enterProtected(permit, requestId: enterReq);
+            break;
+          } catch (err) {
+            enterErr = err;
+            op.uncertainEnter = true;
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+          }
         }
+        if (e == null) {
+          // 입장 결과 불명. 공개 abandonProtected API가 없고 InUse일 수 있으므로 closeProtected로 닫지
+          // 않는다: 의무를 보존하고(native가 미진입 grant를 만료시킨다) 알린다.
+          op.pendingReason = enterErr;
+          broker.markCleanupPending(op, enterErr!);
+          protectedPending = true;
+          return LifecycleResult('CleanupPending', null, permit);
+        }
+        switch (broker.classifyEnter(op, e.toRes())) {
+          case EnterKind.fresh:
+            if (!broker.tryStart(op)) {
+              broker.releaseObserver(op);
+              return LifecycleResult('Denied', null, 'Observer');
+            }
+          case EnterKind.ownedLostGrantNoBody:
+            // 자기 최초 grant의 재생 + 봉인: 실행한 적 없는 자기 protected permit만 닫는다.
+            final err = await closePermit();
+            if (err != null) {
+              broker.markCleanupPending(op, err);
+              protectedPending = true;
+              return LifecycleResult('CleanupPending', null, permit);
+            }
+            broker.markClosed(op);
+            return LifecycleResult('Denied', null, 'EnterLost');
+          case EnterKind.joinOriginal:
+          case EnterKind.observed:
+          case EnterKind.unknown:
+            // 관찰(AlreadyEntered·Closed 등)은 다른 실행의 상태다: 닫지 않는다.
+            broker.releaseObserver(op);
+            return LifecycleResult('Denied', null, e.code);
+        }
+        final slot = Completer<void>();
+        op.actual = slot.future;
         final actual = Future<T>.sync(body);
         try {
           return LifecycleResult('Done', await actual);
@@ -89,18 +145,38 @@ class CampaignLifecycle {
           try {
             await actual.then<void>((_) {}, onError: (_) {});
           } catch (_) {}
-          await client.closeProtected(permit);
+          slot.complete();
+          broker.quiescent(op);
+          final err = await closePermit();
+          if (err != null) {
+            broker.markCleanupPending(op, err);
+            protectedPending = true;
+            // ignore: control_flow_in_finally
+            throw UnitCleanupPending(permit, err);
+          }
+          broker.markClosed(op);
         }
       }
 
-      if (withExistingAdmission == null) return await protectedPart();
-      final scoped = await withExistingAdmission<LifecycleResult<T>>(protectedPart);
+      Future<LifecycleResult<T>> guarded() async {
+        try {
+          return await protectedPart();
+        } on UnitCleanupPending catch (e) {
+          // 보호 permit을 닫지 못했다: 동작 결과를 완료로 위장하지 않고 의무를 알린다.
+          return LifecycleResult('CleanupPending', null, e.handle);
+        }
+      }
+
+      if (withExistingAdmission == null) return await guarded();
+      final scoped = await withExistingAdmission<LifecycleResult<T>>(guarded);
       return scoped ?? LifecycleResult('NotAllowed', null, 'existing_gate');
     } finally {
-      // 열린 보호 permit이 있으면 native가 release를 거절한다 (다음 관찰/복구 대상).
-      try {
-        await client.releaseStop(barrierId: barrier, ownerId: ownerId, generation: gen);
-      } catch (_) {}
+      // 열린 보호 의무가 남았으면 반납하지 않는다(native도 거절한다). 소유한 barrier만 반납한다.
+      if (!protectedPending) {
+        try {
+          await client.releaseStop(barrierId: barrier, ownerId: ownerId, generation: gen);
+        } catch (_) {}
+      }
     }
   }
 }

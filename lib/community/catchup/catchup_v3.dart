@@ -111,7 +111,7 @@ class CatchupEngine {
       final exp = _expectedDb;
       if (exp != null) {
         final actual = await store.meta('db_incarnation', tx);
-        if (actual != exp) throw const WriteDenied('db_mismatch');
+        if (actual != exp) throw DbIdentityDenied(actual == null || actual.isEmpty ? null : actual);
       }
       return body(tx);
     }
@@ -262,7 +262,7 @@ class CatchupEngine {
       return r;
     } on WriteDenied catch (e) {
       return CatchupResult(CatchupOutcome.wait, 'write_denied', const ['write_denied'],
-          detail: e.reason);
+          detail: e is DbIdentityDenied ? 'db_mismatch|${e.observed ?? ''}' : e.reason);
     } on DatabaseException catch (e) {
       return CatchupResult(CatchupOutcome.wait, 'storage', const ['storage'],
           detail: e.toString());
@@ -331,7 +331,7 @@ class CatchupEngine {
     if (pinned != null) {
       // slice가 고정한 ticket을 그대로 쓴다: 실행 도중 새 세대를 다시 잡아 끼우지 않는다.
       if (_expectedDb != null && pinned.dbUuid != _expectedDb) {
-        return res(CatchupOutcome.wait, 'write_denied');
+        throw DbIdentityDenied(pinned.dbUuid);
       }
       ticket = pinned;
     } else {
