@@ -11,46 +11,17 @@
 /// transaction.
 library;
 
+import '../update_requirement.dart' show compareAppVersions;
 import '../v3/persistence.dart';
 import '../v3/wire.dart' show v3HashForRequest, validateV3Ack;
 import 'challenge_disposition.dart';
 import 'challenge_gate.dart';
 import 'challenge_join.dart';
+import 'challenge_sweep_state.dart';
+
+export 'challenge_sweep_state.dart';
 
 const sweepBatch = 50;
-const chsweepKey = 'chsweep:state';
-
-enum SweepPhase { scanning, waiting, done }
-
-class SweepState {
-  const SweepState({required this.gen, required this.phase, required this.cursor});
-  final int gen;
-  final SweepPhase phase;
-  final String cursor;
-  Map<String, Object?> toJson() => {'gen': gen, 'phase': phase.name, 'cursor': cursor};
-  static SweepState read(Map<String, Object?>? v) {
-    if (v == null) {
-      return const SweepState(gen: 0, phase: SweepPhase.scanning, cursor: '');
-    }
-    final gen = v['gen'];
-    final phase = SweepPhase.values.where((p) => p.name == v['phase']);
-    return SweepState(
-      gen: gen is int ? gen : 0,
-      phase: phase.isEmpty ? SweepPhase.scanning : phase.first,
-      cursor: v['cursor'] is String ? v['cursor'] as String : '',
-    );
-  }
-}
-
-/// Call in the **same transaction** that stores an ACK copy outside the normal
-/// settle path (import, legacy migration): the old `done` must not survive.
-Future<void> chsweepInvalidate(V3State tx) async {
-  final cur = SweepState.read(await tx.read(chsweepKey));
-  await tx.write(
-    chsweepKey,
-    SweepState(gen: cur.gen + 1, phase: SweepPhase.scanning, cursor: '').toJson(),
-  );
-}
 
 class SweepResult {
   const SweepResult({
@@ -105,21 +76,29 @@ class ChallengeRecovery {
         case SweepPhase.scanning:
           return now;
         case SweepPhase.waiting:
+          final nowMs = now.toUtc().millisecondsSinceEpoch;
           int? min;
           for (final e in (await state.entries('chhold:')).values) {
             final h = Chhold.fromJson(e);
-            if (h != null && (min == null || h.nextRetryMs < min)) {
-              min = h.nextRetryMs;
-            }
+            if (h == null) continue;
+            final due = _holdPulled(h) ? nowMs : h.nextRetryMs;
+            if (min == null || due < min) min = due;
           }
           return min == null
               ? now
               : DateTime.fromMillisecondsSinceEpoch(min, isUtc: true);
       }
     } catch (_) {
-      return gate.recordFailure(now);
+      // The failure is handled now, not when the read began (a slow failed read
+      // must still return a time strictly in the future).
+      return gate.recordFailure(_clock());
     }
   }
+
+  /// A hold is due at its `next_retry`, or at once when the app is newer than
+  /// the version that parked it (an update may understand what it did not).
+  bool _holdPulled(Chhold h) =>
+      h.appVersion.isNotEmpty && compareAppVersions(appVersion, h.appVersion) == 1;
 
   Future<SweepResult> sweep({Future<bool> Function()? fence}) async {
     final now = _clock();
@@ -152,7 +131,7 @@ class ChallengeRecovery {
       for (final k in keys) {
         if (disposed.contains(k)) continue;
         final h = holds[k];
-        if (h != null && h.nextRetryMs > nowMs) continue;
+        if (h != null && h.nextRetryMs > nowMs && !_holdPulled(h)) continue;
         if (st0.phase == SweepPhase.scanning && k.compareTo(st0.cursor) <= 0 &&
             h == null) {
           continue;
@@ -164,16 +143,19 @@ class ChallengeRecovery {
       var last = st0.cursor;
       for (final key in candidates) {
         if (fence != null && !await fence()) break;
-        await _handleCopy(key, holds[key]);
+        if (await _handleCopy(key, holds[key])) gate.recordWriteSuccess();
         processed++;
         if (holds[key] == null && key.compareTo(last) > 0) last = key;
       }
-      gate.recordWriteSuccess();
       // End-of-call state, CAS on the gen that was read.
       final more = candidates.length >= sweepBatch;
       final stillHolding = holds.isNotEmpty ||
           (await state.entries('chhold:')).isNotEmpty;
       final superseded = !await _advance(st0, last, more, stillHolding);
+      // Only a write that really committed lifts the gate: an empty scan or a
+      // superseded CAS wrote nothing, so a disk that cannot write keeps its
+      // backoff growing.
+      if (!superseded) gate.recordWriteSuccess();
       return SweepResult(
         processed: processed,
         hasMore: more,
@@ -249,25 +231,42 @@ class ChallengeRecovery {
         await tx.read('tracking:$id') == null;
   }
 
-  Future<void> _handleCopy(String key, Chhold? hold) async {
+  /// Returns true when the transaction wrote a decision.
+  Future<bool> _handleCopy(String key, Chhold? hold) async {
     if (key.startsWith('qack:')) {
-      await v3Atomic(state, (tx) async {
-        await writeChdisp(
-          tx,
-          key,
-          const Chdisp(ChdispKind.untrusted, reason: 'had_challenge'),
-        );
+      return v3Atomic(state, (tx) async {
+        final q = await tx.read(key);
+        if (q == null) return false;
+        // A stored copy that cannot be decoded is kept forever (never GC-able),
+        // before anything is concluded about its content.
+        if (q['_v3_decode_error'] is String) {
+          await writeChdisp(tx, key, const Chdisp(ChdispKind.undecodable));
+        } else {
+          await writeChdisp(
+            tx,
+            key,
+            Chdisp(
+              ChdispKind.untrusted,
+              reason: q['challenge'] != null ? 'had_challenge' : 'no_challenge',
+            ),
+          );
+        }
         await tx.remove(chholdKey(key));
+        return true;
       });
-      return;
     }
-    await v3Atomic(state, (tx) async {
+    return v3Atomic(state, (tx) async {
       final ackMap = await tx.read(key);
-      if (ackMap == null) return;
+      if (ackMap == null) return false;
       final id = key.startsWith('ack:')
           ? key.substring('ack:'.length)
           : key.split(':')[1];
-      if (key.startsWith('ack:') && await _pendingSettle(tx, key)) return;
+      if (key.startsWith('ack:') && await _pendingSettle(tx, key)) return false;
+      if (ackMap['_v3_decode_error'] is String) {
+        await writeChdisp(tx, key, const Chdisp(ChdispKind.undecodable));
+        await tx.remove(chholdKey(key));
+        return true;
+      }
       final expected = await _expected(tx, id);
       final verdict = expected == null
           ? _Verdict.noExpected
@@ -297,6 +296,7 @@ class ChallengeRecovery {
         case _Verdict.unknown:
           await _hold(tx, key, hold);
       }
+      return true;
     });
   }
 
@@ -341,7 +341,9 @@ class ChallengeRecovery {
   /// request digest are rebuilt. Without either there is nothing to trust.
   Future<_Expected?> _expected(V3State tx, String id) async {
     final b = await tx.read('batch:$id');
-    if (b != null && b['_v3_inactive'] != true) {
+    if (b != null &&
+        b['_v3_inactive'] != true &&
+        b['_v3_decode_error'] == null) {
       return _Expected(b, v3HashForRequest(b));
     }
     final t = await tx.read('tracking:$id');

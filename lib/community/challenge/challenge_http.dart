@@ -151,7 +151,8 @@ class ChallengeHttpTransport implements ChallengeTransport {
         body['challenge_id'] != challengeId ||
         body['received_at'] is! String ||
         !_utcStamp.hasMatch(body['received_at'] as String) ||
-        body['finalized'] is! bool) {
+        body['finalized'] is! bool ||
+        !body.containsKey('outcome')) {
       return const ReceivedRetry('ack_invalid');
     }
     final outcome = body['outcome'];

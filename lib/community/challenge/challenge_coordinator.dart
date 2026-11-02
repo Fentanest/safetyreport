@@ -86,10 +86,10 @@ class ChallengeCoordinator {
     try {
       received = await store.nextReceivedDue(now);
     } catch (_) {
-      return gate.recordFailure(now);
+      return gate.recordFailure(_clock());
     }
     local = await recovery.recoveryDue();
-    final fresh = gate.activeNotBefore(now);
+    final fresh = gate.activeNotBefore(_clock());
     if (fresh != null) return fresh; // recoveryDue hit a storage failure
     DateTime? x;
     for (final t in [received, local]) {

@@ -7,6 +7,7 @@ import 'package:community_attestation/community_attestation.dart';
 import 'package:http/http.dart' as http;
 import 'package:sqflite/sqflite.dart';
 import '../../services/community_auth_config.dart';
+import '../../services/app_version.dart';
 import '../../services/community_auth_service.dart';
 import '../../services/local_db_service.dart';
 import '../../services/work_log.dart';
@@ -352,7 +353,7 @@ class V3AppRuntime {
             liveContext: (ex) => store.activeContext(ex),
           ),
           currentAccount: () async => (await auth.workLogIdentity())?.owner,
-          appVersion: '',
+          appVersion: AppVersion.value ?? '',
         );
         await coordinator.runDue();
       } catch (_) {

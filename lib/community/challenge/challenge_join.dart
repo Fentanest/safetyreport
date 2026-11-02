@@ -17,6 +17,7 @@ import 'challenge_disposition.dart';
 import 'challenge_entry_fence.dart';
 import 'challenge_models.dart';
 import 'challenge_store.dart';
+import 'challenge_sweep_state.dart';
 
 class V3ChallengeJoin {
   V3ChallengeJoin({
@@ -157,6 +158,8 @@ class V3ChallengeJoin {
           ).toJson(),
         );
       }
+      // A finished sweep must look at the hold (same transaction).
+      await chsweepReopenForHold(tx);
       return const Chdisp(ChdispKind.untrusted, reason: 'ack_unknown');
     }
     return _put(
