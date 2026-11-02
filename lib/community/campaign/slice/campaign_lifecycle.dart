@@ -7,12 +7,13 @@ library;
 import 'dart:async';
 
 import '../control/control_channel.dart';
+import '../control/control_executor.dart' show UnitCleanupPending, permitClosedConfirmed, retryConfirmed;
 
 enum ProtectedKind { communityPrepare, personalDestructive, dbReset }
 
 class LifecycleResult<T> {
   LifecycleResult(this.status, [this.value, this.detail]);
-  final String status; // Done | Busy | Timeout | NotAllowed | Denied | Lost
+  final String status; // Done | Busy | Timeout | NotAllowed | Denied | Lost | CleanupPending
   final T? value;
   final String? detail;
 }
@@ -77,9 +78,13 @@ class CampaignLifecycle {
         );
         if (p.code != 'Granted') return LifecycleResult('Denied', null, p.code);
         final permit = p.data['permitId'] as String;
+        // Closed가 확인될 때까지 재시도한다(Busy·예외는 성공 아님). 못 닫으면 숨기지 않는다.
+        Future<Object?> closePermit() => retryConfirmed(
+            () async => (await client.closeProtected(permit)).toRes(), permitClosedConfirmed);
         final e = await client.enterProtected(permit);
         if (!e.grant) {
-          await client.closeProtected(permit);
+          final err = await closePermit();
+          if (err != null) return LifecycleResult('CleanupPending', null, permit);
           return LifecycleResult('Denied', null, e.code);
         }
         final actual = Future<T>.sync(body);
@@ -89,12 +94,22 @@ class CampaignLifecycle {
           try {
             await actual.then<void>((_) {}, onError: (_) {});
           } catch (_) {}
-          await client.closeProtected(permit);
+          final err = await closePermit();
+          if (err != null) throw UnitCleanupPending(permit, err);
         }
       }
 
-      if (withExistingAdmission == null) return await protectedPart();
-      final scoped = await withExistingAdmission<LifecycleResult<T>>(protectedPart);
+      Future<LifecycleResult<T>> guarded() async {
+        try {
+          return await protectedPart();
+        } on UnitCleanupPending catch (e) {
+          // 보호 permit을 닫지 못했다: 동작 결과를 완료로 위장하지 않고 의무를 알린다.
+          return LifecycleResult('CleanupPending', null, e.handle);
+        }
+      }
+
+      if (withExistingAdmission == null) return await guarded();
+      final scoped = await withExistingAdmission<LifecycleResult<T>>(guarded);
       return scoped ?? LifecycleResult('NotAllowed', null, 'existing_gate');
     } finally {
       // 열린 보호 permit이 있으면 native가 release를 거절한다 (다음 관찰/복구 대상).

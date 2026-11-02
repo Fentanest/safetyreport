@@ -23,6 +23,35 @@ class UnitFence {
   final Object? scope;
 }
 
+/// native 종료 계열 응답 판정 (계약: `Busy`·`Stopped` 등 grant:false는 정상 **대기** 응답이지 성공이
+/// 아니다). 종료가 **확인된** 코드만 성공이다. 참조 원장의 `Ok`는 `Ended`와 같다.
+const _endedCodes = {'Ended', 'Ok', 'AlreadyFinished', 'Published'};
+const _permitClosedCodes = {'Closed', 'Ok'};
+
+bool endConfirmed(Res r) => _endedCodes.contains(r.status);
+bool permitClosedConfirmed(Res r) => _permitClosedCodes.contains(r.status);
+
+/// 종료 계열 호출 하나를 확인될 때까지 제한 재시도한다. 예외·미확인 응답(Busy 등)은 실패다.
+/// 성공이면 null, 아니면 마지막 사유를 돌려준다(숨기지 않는다).
+Future<Object?> retryConfirmed(
+  Future<Res> Function() call,
+  bool Function(Res) confirmed, {
+  int attempts = 3,
+}) async {
+  Object? last = 'unconfirmed';
+  for (var i = 0; i < attempts; i++) {
+    try {
+      final r = await call();
+      if (confirmed(r)) return null;
+      last = 'unconfirmed:${r.status}';
+    } catch (e) {
+      last = e;
+    }
+    if (i + 1 < attempts) await Future<void>.delayed(const Duration(milliseconds: 20));
+  }
+  return last;
+}
+
 /// 입장 전 예외 뒤 handle을 끝내지 못했다: 소유자는 이 handle의 종료 의무를 아직 지고 있다.
 /// 삼키지 않고 호출자에게 알린다(예약이 단일 driver 슬롯을 점유한 채 남을 수 있다).
 class UnitCleanupPending implements Exception {
@@ -126,38 +155,23 @@ class ControlExecutor {
         } catch (_) {}
       }
       // 종료 호출이 예외로 끝나면 같은 handle로 재시도한다. 끝내 실패하면 숨기지 않는다.
-      Object? closeError;
-      for (var i = 0; i < 3; i++) {
-        try {
-          if (isDriver) {
-            await control.finishDriverWithoutPlanIfStillLive(
-                handle, outcome, newRequestId(), dbUuid);
-          } else {
-            await control.end(handle, newRequestId()); // 실패/응답 유실이면 행 유지/조회
-          }
-          closeError = null;
-          break;
-        } catch (e) {
-          closeError = e;
-          await Future<void>.delayed(const Duration(milliseconds: 20));
-        }
-      }
+      final closeError = await retryConfirmed(
+        () => isDriver
+            ? control.finishDriverWithoutPlanIfStillLive(
+                handle, outcome, newRequestId(), dbUuid)
+            : control.end(handle, newRequestId()),
+        endConfirmed,
+      );
       if (closeError != null) throw UnitCleanupPending(handle, closeError);
     }
   }
 
   /// body를 시작하지 않은 handle을 끝낸다. 같은 handle에 새 requestId로 몇 번 재시도하고, 성공
-  /// (Ended/Ok/Foreign)했는지를 돌려준다. Busy·예외는 성공이 아니다.
-  Future<bool> endNeverRun(String handle, {int attempts = 3}) async {
-    for (var i = 0; i < attempts; i++) {
-      try {
-        final r = await control.end(handle, newRequestId());
-        if (const {'Ended', 'Ok', 'Foreign'}.contains(r.status)) return true;
-      } catch (_) {}
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-    }
-    return false;
-  }
+  /// (Ended/Ok)했는지를 돌려준다. Busy·예외는 성공이 아니다.
+  Future<bool> endNeverRun(String handle, {int attempts = 3}) async =>
+      await retryConfirmed(() => control.end(handle, newRequestId()), endConfirmed,
+          attempts: attempts) ==
+      null;
 
   /// 업무 쓰기. [action]은 실제 DB transaction을 시작해 그 Future를 돌려준다.
   /// Close는 그 Future의 실제 settled 뒤에만 한다.
@@ -168,8 +182,22 @@ class ControlExecutor {
     final begin = await control.beginWrite(fence.handle, newRequestId());
     if (begin.status != 'Granted') return UnitOutcome.skipped(begin.status);
     final permit = (begin.data['permit'] ?? begin.data['permitId']) as String;
-    final enter = await control.enterWrite(permit, newRequestId());
+    final Res enter;
+    try {
+      enter = await control.enterWrite(permit, newRequestId());
+    } catch (e) {
+      // 입장 호출이 예외로 끝났다: tx를 시작한 적이 없으므로 permit을 닫는다.
+      final err = await _closeUnusedPermit(permit);
+      if (err == null) rethrow;
+      throw UnitCleanupPending(permit, err);
+    }
     if (!_first(enter)) {
+      // grant가 아닌 응답: Closed(native가 닫음)가 아니라 AlreadyEntered/InUse 등이면 우리가 tx를
+      // 시작하지 않은 채 permit이 열려 있을 수 있다 → 닫는다.
+      if (enter.status != 'Closed') {
+        final err = await _closeUnusedPermit(permit);
+        if (err != null) throw UnitCleanupPending(permit, err);
+      }
       return UnitOutcome.skipped(enter.status);
     }
     // 동기 예외도 actual Future의 종료로 포착한다.
@@ -180,8 +208,22 @@ class ControlExecutor {
       try {
         await actual.then<void>((_) {}, onError: (_) {});
       } catch (_) {}
-      await control.actualTxnEnd(permit, newRequestId());
+      // 실제 tx Future가 끝났다: 종료 통지 의무는 확인될 때까지 재시도한다(Busy·예외는 성공 아님).
+      final err = await retryConfirmed(
+          () => control.actualTxnEnd(permit, newRequestId()), permitClosedConfirmed);
+      if (err != null) throw UnitCleanupPending(permit, err);
     }
+  }
+
+  /// 실행한 적 없는 permit을 닫는다: abandon(Granted) → 안 되면 actualTxnEnd(이미 InUse). null이면 성공.
+  Future<Object?> _closeUnusedPermit(String permit) async {
+    final a = await retryConfirmed(
+        () => control.abandonWrite(permit, newRequestId()), permitClosedConfirmed,
+        attempts: 2);
+    if (a == null) return null;
+    return retryConfirmed(
+        () => control.actualTxnEnd(permit, newRequestId()), permitClosedConfirmed,
+        attempts: 2);
   }
 
   /// 공통 인증 세대 계약 §4 `withAuthWrite`: native permit(실행권)이 **바깥**, community writer tx 안의

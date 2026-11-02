@@ -160,8 +160,9 @@ class CampaignControlClient implements CampaignControlPort {
   Future<Res> enterWrite(String permitId, String requestId) async =>
       (await _call('enterWrite', {'permitId': permitId}, requestId: requestId)).toRes();
 
-  Future<ControlReply> abandonWrite(String permitId) =>
-      _call('abandonWrite', {'permitId': permitId});
+  @override
+  Future<Res> abandonWrite(String permitId, String requestId) async =>
+      (await _call('abandonWrite', {'permitId': permitId}, requestId: requestId)).toRes();
 
   @override
   Future<Res> actualTxnEnd(String permitId, String requestId) async =>

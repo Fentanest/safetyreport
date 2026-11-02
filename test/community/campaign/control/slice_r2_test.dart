@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/campaign/control/control_channel.dart';
 import 'package:safetyreport/community/campaign/control/control_executor.dart';
 import 'package:safetyreport/community/campaign/control/control_types.dart';
+import 'package:safetyreport/community/campaign/slice/campaign_lifecycle.dart';
 import 'package:safetyreport/community/campaign/slice/slice_runner.dart';
 import 'package:safetyreport/community/campaign/slice/slice_units.dart';
 import 'package:safetyreport/community/campaign/slice/slice_wiring.dart';
@@ -365,6 +366,7 @@ void main() {
     });
   });
   r3Tests(() => h, () => native, () => mh, validAuth);
+  r4Tests(() => h, () => native, () => mh, validAuth);
 }
 
 
@@ -530,6 +532,146 @@ void r3Tests(
       expect(await resetState(), isNot(before));
       expect(
           await mm().rows("SELECT 1 FROM source_journal WHERE consent_grant_id='g1'"), isEmpty);
+    });
+  });
+}
+
+
+/// 호출별 대본: 'throw' → PlatformException(Unavailable), 'busy' → code Busy(정상 대기 응답), null → 통과.
+ControlInvoker _scripted(FakeNative native, Map<String, List<String?>> script,
+    {Map<String, int>? calls}) =>
+    (String method, Map<String, Object?> args) async {
+      calls?[method] = (calls[method] ?? 0) + 1;
+      final q = script[method];
+      final step = (q == null || q.isEmpty) ? null : q.removeAt(0);
+      if (step == 'throw') throw PlatformException(code: 'Unavailable', message: 'injected');
+      if (step == 'busy') {
+        return {'protocol': 1, 'code': 'Busy', 'grant': false, 'replayed': false};
+      }
+      return native.invoke(method, args);
+    };
+
+void r4Tests(CH Function() hh, FakeNative Function() nn, m2.Harness Function() mm,
+    void Function() validAuth) {
+  group('R4-P2-A 종료 응답 code별 처리 (Busy는 성공이 아니다)', () {
+    ({CampaignControlClient c, ControlExecutor ex}) rig(Map<String, List<String?>> script,
+        Map<String, int> calls) {
+      final c = CampaignControlClient(_scripted(nn(), script, calls: calls),
+          newRequestId: hh().req);
+      return (c: c, ex: ControlExecutor(control: c, newRequestId: hh().req));
+    }
+
+    test('child end가 Busy를 한 번 돌려주면 재시도해 Ended를 확인한다', () async {
+      final calls = <String, int>{};
+      final r = rig({'end': ['busy']}, calls);
+      await r.c.status();
+      final out = await r.ex.withUnit<int>(
+          unit: 'U-M2', dbUuid: 'dbA', scope: null, body: (f, ch) async => 7);
+      expect(out.value, 7);
+      expect(calls['end'], 2);
+      expect(await hh().count('participant', where: "state!='ended'"), 0);
+    });
+
+    test('Busy가 계속되면 UnitCleanupPending (participant는 running으로 보존)', () async {
+      final r = rig({'end': ['busy', 'busy', 'busy']}, {});
+      await r.c.status();
+      await expectLater(
+        r.ex.withUnit<int>(unit: 'U-M2', dbUuid: 'dbA', scope: null, body: (f, ch) async => 1),
+        throwsA(isA<UnitCleanupPending>()),
+      );
+      expect(await hh().count('participant', where: "state='running'"), 1,
+          reason: '거짓 Ended를 꾸미지 않는다');
+    });
+
+    test('driver finish가 Busy: 재시도해 확인한다', () async {
+      final calls = <String, int>{};
+      final r = rig({'finishDriverWithoutPlan': ['busy']}, calls);
+      await r.c.status();
+      final e = await r.c.enterOrCoalesceDriver('dbA');
+      final handle = e.data['handle'] as String;
+      final out = await r.ex.withReservedUnit<int>(
+          handle: handle, dbUuid: 'dbA', scope: null, isDriver: true,
+          body: (f, ch) async => 3);
+      expect(out.value, 3);
+      expect(calls['finishDriverWithoutPlan'], 2);
+      expect(await hh().pstate(handle), 'ended');
+    });
+
+    test('actualTxnEnd가 한 번 실패해도 permit 종료 통지를 재시도해 Closed', () async {
+      final r = rig({'actualTxnEnd': ['throw']}, {});
+      await r.c.status();
+      await r.ex.withUnit<void>(
+        unit: 'U-M2', dbUuid: 'dbA', scope: null,
+        body: (f, ch) async {
+          final w = await r.ex.withWrite<int>(f, () async => 5);
+          expect(w.value, 5);
+        },
+      );
+      expect(await hh().count('permit', where: "state!='closed'"), 0);
+    });
+
+    test('실제 write Future는 끝났는데 actualTxnEnd가 계속 실패: 열린 permit 의무를 UnitCleanupPending으로', () async {
+      final r = rig({'actualTxnEnd': ['throw', 'throw', 'throw']}, {});
+      await r.c.status();
+      Object? caught;
+      try {
+        await r.ex.withUnit<void>(
+          unit: 'U-M2', dbUuid: 'dbA', scope: null,
+          body: (f, ch) async {
+            await r.ex.withWrite<int>(f, () async => 5);
+          },
+        );
+      } catch (e) {
+        caught = e;
+      }
+      expect(caught, isA<UnitCleanupPending>());
+      expect(await hh().count('permit', where: "state='inUse'"), 1);
+    });
+
+    test('enterWrite 예외: tx 없이 permit을 abandon해 닫는다', () async {
+      final r = rig({'enterWrite': ['throw']}, {});
+      await r.c.status();
+      await r.ex.withUnit<void>(
+        unit: 'U-M2', dbUuid: 'dbA', scope: null,
+        body: (f, ch) async {
+          await expectLater(r.ex.withWrite<int>(f, () async => 1), throwsA(isA<ControlError>()));
+        },
+      );
+      expect(await hh().count('permit', where: "state!='closed'"), 0);
+    });
+
+    test('unitRetry 조회 실패는 하한 없음이 아니다: 유닛을 실행하지 않고, 계획도 확정하지 않는다', () async {
+      final calls = <String, int>{};
+      final c = CampaignControlClient(
+          _scripted(nn(), {'unitRetry': List<String?>.filled(20, 'throw', growable: true)}, calls: calls),
+          newRequestId: hh().req);
+      await c.status();
+      final cnt = _Count();
+      final r = await CampaignSliceRunner(
+        client: c,
+        units: [_CountingUnit('U-M2', cnt)],
+        dbUuid: () async => 'dbA',
+        wallMs: () => hh().wall,
+        newId: hh().req,
+      ).runSlice('foreground');
+      expect(cnt.runs, 0, reason: '$r');
+      expect(r.trace, contains('gate:U-M2:bound_unknown'), reason: '$r');
+      expect(r.reason, 'due_unknown');
+      expect(await hh().count('participant', where: "state!='ended'"), 0);
+    });
+
+    test('#23 closeProtected가 계속 실패하면 CleanupPending (완료로 위장하지 않음)', () async {
+      final c = CampaignControlClient(
+          _scripted(nn(), {'closeProtected': ['throw', 'throw', 'throw']}),
+          newRequestId: hh().req);
+      await c.status();
+      var ran = 0;
+      final res = await CampaignLifecycle(c).stopAndPrepare<int>(
+        ownerId: 'acct', kind: ProtectedKind.communityPrepare, dbUuid: 'dbA',
+        body: () async => ++ran,
+      );
+      expect(ran, 1);
+      expect(res.status, 'CleanupPending');
     });
   });
 }

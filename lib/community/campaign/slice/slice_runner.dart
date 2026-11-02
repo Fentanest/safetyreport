@@ -341,7 +341,13 @@ class CampaignSliceRunner {
       }
       // 입구 하한(유닛 입구와 최종 due 합성에 같은 값)
       final identity = unit.workIdentity(ctx);
-      final bound = await _lowerBound(db, name, identity);
+      int? bound;
+      try {
+        bound = await _lowerBound(db, name, identity);
+      } on ControlError {
+        trace.add('gate:$name:bound_unknown');
+        continue;
+      }
       if (bound != null && bound > sampleNow) {
         trace.add('gate:$name:backoff');
         continue;
@@ -427,13 +433,11 @@ class CampaignSliceRunner {
     } on ControlError catch (_) {}
   }
 
+  /// native가 고정한 retry 하한. **조회 실패는 하한 없음이 아니다**(Unknown): 예외를 그대로 던져
+  /// 호출자가 해당 유닛을 이번 slice에서 실행하지 않거나 계획을 확정하지 않게 한다.
   Future<int?> _lowerBound(String db, String unit, String identity) async {
-    try {
-      final r = await client.unitRetry(dbUuid: db, unit: unit, workIdentity: identity);
-      return r.data['retryAtMs'] as int?;
-    } on ControlError {
-      return null;
-    }
+    final r = await client.unitRetry(dbUuid: db, unit: unit, workIdentity: identity);
+    return r.data['retryAtMs'] as int?;
   }
 
   Future<SliceResult> _finishWithPlan(

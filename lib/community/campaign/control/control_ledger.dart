@@ -77,6 +77,9 @@ abstract class CampaignControlPort {
   Future<Res> enterWrite(String permitId, String requestId);
   Future<Res> actualTxnEnd(String permitId, String requestId);
 
+  /// enter 전 permit 취소(Granted → Closed).
+  Future<Res> abandonWrite(String permitId, String requestId);
+
   /// driver 종료(계획 없이). outcome: completed | failure | stopped | incomplete.
   Future<Res> finishDriverWithoutPlanIfStillLive(
     String handle,
@@ -788,6 +791,7 @@ class CampaignControlLedger implements CampaignControlPort {
         return const Res('FirstExecutionGrant');
       });
 
+  @override
   Future<Res> abandonWrite(String permitId, String requestId) =>
       _op(requestId, 'abandonWrite', (tx, ctl) async {
         final r = await tx.query('permit', where: 'id=?', whereArgs: [permitId]);
