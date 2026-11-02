@@ -1,3 +1,9 @@
+## M1f × M2 최종 통합 scope 수정
+
+- 합격 M2 3ca844e2를 병합하고 M2 G4의 여섯 키 scope·원 ticket lease 정리 의미 유지.
+- slice가 유닛별 요청 scope ticket을 gate/body 전에 고정하고 실행·due·RetryPlan에서 같은 객체를 사용.
+- scope/세대 변경 거절, decorator 전달, 최종 M2 lease 정리와 native permit 결합 시험 추가.
+
 ## M1f R8 실제 채널 결합 시험
 
 - 제품 typed proof·Worker finish sender로 결합 fixture를 갱신.

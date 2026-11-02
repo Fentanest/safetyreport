@@ -60,7 +60,7 @@ class SliceContext {
   /// 업로드용 gate·필수 버전 잠금·UploadPause를 지연 평가한다. 네트워크 유닛만 부른다.
   final Future<bool> Function()? networkAllowed;
 
-  /// slice 입구에서 tx 밖으로 한 번 고정한 공통 인증 ticket (유닛 scope snapshot에 결합).
+  /// 이 유닛의 요청 scope로 slice 입구에서 고정한 ticket. 실행·최종 due에서 같은 객체를 쓴다.
   final AuthTicket? auth;
 
   /// 유닛이 업무 쓰기를 `executor.withWrite(fence, …)`로 감싸는 데 쓴다.
@@ -77,6 +77,10 @@ abstract class SliceUnit {
 
   /// 이전 게이트(v2 §V2-4.2 C0~C11 등) 평가. false면 이번 slice에서 실행하지 않는다.
   Future<bool> gateAllows(SliceContext c);
+
+  /// Native Running driver 아래에서 요청 scope를 읽고, 어떤 gate/body보다 먼저 pin한다.
+  /// 업무 scope가 있는 유닛은 override한다. DB identity는 별도로 native bound와 비교한다.
+  Future<Map<String, Object?>> authScope(SliceContext c) async => const {};
 
   Future<UnitRunResult> run(
     SliceContext c,
@@ -112,9 +116,9 @@ class SliceResult {
 }
 
 class _PreparedSlice extends SliceResult {
-  _PreparedSlice(this.ticket, this.active, List<String> trace)
+  _PreparedSlice(this.tickets, this.active, List<String> trace)
     : super(SliceStatus.ran, 'prepared', trace);
-  final AuthTicket? ticket;
+  final Map<SliceUnit, AuthTicket> tickets;
   final List<SliceUnit> active;
 }
 
@@ -325,7 +329,7 @@ class CampaignSliceRunner {
             driverHandle,
             db,
             trace,
-            prepared.ticket,
+            prepared.tickets,
             prepared.active,
           );
         },
@@ -391,39 +395,54 @@ class CampaignSliceRunner {
       }
       if (local != db) return _dbMismatch(driverHandle, local, trace);
     }
-    AuthTicket? ticket;
-    if (authFence != null && sessionReader != null) {
-      try {
-        ticket = await authFence!.captureTicket(
-          sessionReader!,
-          scope: {'db': db},
-        );
-      } on AuthUnavailable catch (e) {
-        // 전환 중·세션 불일치·권한 공급 없음: 업무 쓰기 0. 이미 입장했으므로 driver를 끝낸다.
-        await _endWithoutPlan(driverHandle, 'failed');
-        return SliceResult(SliceStatus.waiting, e.reason, trace);
-      }
-      // 실행 identity: native bound DB == 실제 DB == ticket DB. 어긋나면 입장은 했으나 body는 0.
-      if (ticket.dbUuid != db) {
-        return _dbMismatch(driverHandle, ticket.dbUuid, trace);
-      }
-    }
-    // 입구 복구: 기존 outbox 관찰/동일 절대 의도 repair. 현재 ticket은 이미 Claimed.
-    try {
-      await client.repairPendingDeliveries(limit: 5);
-    } catch (_) {}
     final sampleNow = wallMs();
-    final ctx = SliceContext(
+    final List<SliceUnit> active = unitsBuilder != null
+        ? await unitsBuilder!()
+        : units;
+    final tickets = <SliceUnit, AuthTicket>{};
+    SliceContext contextFor(SliceUnit? unit) => SliceContext(
       dbUuid: db,
       sampleNowMs: sampleNow,
       scope: scope,
       executor: executor,
-      auth: ticket,
+      auth: tickets[unit],
       networkAllowed: networkAllowed,
     );
-    final List<SliceUnit> active = unitsBuilder != null
-        ? await unitsBuilder!()
-        : units;
+    if (authFence != null && sessionReader != null) {
+      AuthTicket? anchor;
+      // Capture all unit scopes before the first gate/body. Never refresh a ticket
+      // after a login/scope transition during this slice, including RetryPlan.
+      for (final unit in active.isEmpty ? <SliceUnit?>[null] : active) {
+        final AuthTicket ticket;
+        try {
+          final requested = unit == null
+              ? const <String, Object?>{}
+              : await unit.authScope(contextFor(unit));
+          ticket = await authFence!.captureTicket(
+            sessionReader!,
+            scope: requested,
+          );
+        } on AuthUnavailable catch (e) {
+          await _endWithoutPlan(driverHandle, 'failed');
+          return SliceResult(SliceStatus.waiting, e.reason, trace);
+        }
+        if (ticket.dbUuid != db) {
+          return _dbMismatch(driverHandle, ticket.dbUuid, trace);
+        }
+        if (anchor != null &&
+            (anchor.authGeneration != ticket.authGeneration ||
+                anchor.ownerId != ticket.ownerId ||
+                anchor.loginInstance != ticket.loginInstance)) {
+          return SliceResult(SliceStatus.waiting, 'stale_auth', trace);
+        }
+        anchor ??= ticket;
+        if (unit != null) tickets[unit] = ticket;
+      }
+    }
+    // Native-only repair; every business read above is inside the Running driver.
+    try {
+      await client.repairPendingDeliveries(limit: 5);
+    } catch (_) {}
     final byName = {for (final u in active) u.name: u};
     var stopped = false;
     StopOrLostScope? dbLost; // 유닛이 tx 안에서 발견한 DB identity 불일치/소실
@@ -431,6 +450,7 @@ class CampaignSliceRunner {
       final unit = byName[name];
       if (unit == null) continue;
       if (stopped) break;
+      final ctx = contextFor(unit);
       bool allowed;
       try {
         allowed = await unit.gateAllows(ctx);
@@ -511,7 +531,7 @@ class CampaignSliceRunner {
       // 진행 중이던 tx는 이미 끝났다(withUnit이 settled 뒤 반환). 이제 Running handle로 통지한다.
       return _dbMismatch(driverHandle, lost.observedDb, trace);
     }
-    return _PreparedSlice(ticket, active, trace);
+    return _PreparedSlice(Map.unmodifiable(tickets), active, trace);
   }
 
   /// 입장한 driver의 실제 DB가 bound와 다르다: 후속 업무 접근을 멈추고 이 Running handle로
@@ -557,7 +577,7 @@ class CampaignSliceRunner {
     String driverHandle,
     String db,
     List<String> trace,
-    AuthTicket? ticket,
+    Map<SliceUnit, AuthTicket> tickets,
     List<SliceUnit> active,
   ) async {
     ControlReply plan;
@@ -575,17 +595,17 @@ class CampaignSliceRunner {
         final sample = plan.data['sampleRevision'] as int;
         final now0 = wallMs();
         // 최종 계획도 실행과 같은 gate·고정 ticket으로 평가한다 (R2-P2-C): gate가 없는 새 context 금지.
-        final ctx = SliceContext(
-          dbUuid: db,
-          sampleNowMs: now0,
-          scope: scope,
-          auth: ticket,
-          networkAllowed: networkAllowed,
-        );
         final dop = executor.broker.active(driverHandle)!;
         final dues = await executor.broker.runWork(dop, () async {
           final dues = <OwnerDue>[];
           for (final u in active) {
+            final ctx = SliceContext(
+              dbUuid: db,
+              sampleNowMs: now0,
+              scope: scope,
+              auth: tickets[u],
+              networkAllowed: networkAllowed,
+            );
             try {
               var d = await u.due(ctx);
               // owner 하한(unit_retry)을 입구와 같은 값으로 합성한다.

@@ -72,6 +72,30 @@ class TestAuthFence implements AuthFencePort {
     }
   }
 
+  // ---------------------------------------------------------------- scope (정확 일치)
+
+  /// 현재 DB의 M2 scope (SQL만). context가 active가 아니면 null.
+  Future<Map<String, Object?>?> currentScope(DatabaseExecutor ex) async {
+    final c = await store.activeContext(ex);
+    if (c == null) return null;
+    return {
+      'fingerprint': c['contributor_fingerprint'],
+      'dataset': c['dataset_key'],
+      'local': await store.localDatasetId(ex),
+      'connection': c['connection_id'],
+      'epoch': (c['writer_epoch'] as num?)?.toInt(),
+      'grant': c['consent_grant_id'],
+    };
+  }
+
+  static bool sameScope(Map<String, Object?> want, Map<String, Object?>? cur) {
+    if (cur == null) return false;
+    for (final e in want.entries) {
+      if ('${cur[e.key]}' != '${e.value}') return false;
+    }
+    return true;
+  }
+
   // ---------------------------------------------------------------- ticket
 
   /// tx 밖: 외부 세션을 한 번 읽고(단일 snapshot) 별도 짧은 DB 읽기와 대조한다.
@@ -103,6 +127,9 @@ class TestAuthFence implements AuthFencePort {
     if (owner != session.owner || login != session.loginInstance) {
       throw const AuthUnavailable('auth_session_mismatch');
     }
+    if (scope.isNotEmpty && !sameScope(scope, await currentScope(store.db))) {
+      throw const AuthUnavailable('stale_auth'); // 요청 scope != 현재 DB snapshot
+    }
     return AuthTicket(
       dbUuid: snap.dbUuid,
       authGeneration: snap.generation,
@@ -124,6 +151,9 @@ class TestAuthFence implements AuthFencePort {
     if (snap.generation != t.authGeneration) throw const AuthStale('generation');
     if (snap.ownerId != t.ownerId || snap.loginInstance != t.loginInstance) {
       throw const AuthStale('identity');
+    }
+    if (t.scope.isNotEmpty && !sameScope(t.scope, await currentScope(tx))) {
+      throw const AuthStale('scope');
     }
   }
 

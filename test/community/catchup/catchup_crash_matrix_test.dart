@@ -136,6 +136,9 @@ void main() {
           }
         });
     await h.run(eng: eng);
+    // 가정: grant 교체로 옛 ticket의 scope를 잃으면 lease 해제(ticket 검증)는 생략되고 만료가 정리한다
+    // (auth-fence §5.1). 그래서 새 grant의 진행은 lease TTL이 지난 뒤부터다.
+    h.now = h.now.add(h.engine().tuning.leaseTtl + const Duration(seconds: 1));
     final g1Rows = (await h.rows("SELECT 1 FROM source_journal WHERE consent_grant_id='g1'")).length;
     expect(g1Rows, lessThanOrEqualTo(1));
     await settle(h);
@@ -274,6 +277,9 @@ void main() {
           }
         });
     await h.run(eng: eng);
+    // 가정: grant 교체로 옛 ticket의 scope를 잃으면 lease 해제(ticket 검증)는 생략되고 만료가 정리한다
+    // (auth-fence §5.1). 그래서 새 grant의 진행은 lease TTL이 지난 뒤부터다.
+    h.now = h.now.add(h.engine().tuning.leaseTtl + const Duration(seconds: 1));
     final eng2 = h.engine(
         tuning: const CatchupTuning(batchSize: 1, maxBatches: 2),
         hook: (s) async {
@@ -283,6 +289,9 @@ void main() {
           }
         });
     await h.run(eng: eng2);
+    // 가정: grant 교체로 옛 ticket의 scope를 잃으면 lease 해제(ticket 검증)는 생략되고 만료가 정리한다
+    // (auth-fence §5.1). 그래서 새 grant의 진행은 lease TTL이 지난 뒤부터다.
+    h.now = h.now.add(h.engine().tuning.leaseTtl + const Duration(seconds: 1));
     await settle(h);
     expect((await h.passOf(grant: 'g3'))!['phase'], 'handed');
     for (final g in ['g1', 'g2']) {
