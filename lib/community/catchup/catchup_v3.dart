@@ -214,7 +214,6 @@ class CatchupEngine {
     final jobKey = ConsentCatchup.jobKey(ctx);
     final rawJob = await store.meta(jobKey);
     if (rawJob == null) return res(CatchupOutcome.ignore, 'no_job');
-    await campaign.init();
     // G0 (Job)
     trace.add('G0');
     final job = JobView.parse(rawJob);
@@ -237,23 +236,23 @@ class CatchupEngine {
     if (await store.meta(overlayKey(jobKey)) != null) {
       return res(CatchupOutcome.skip, 'superseded_by_grant');
     }
-    // G4: owner+login_instance를 한 번에 고정한 ticket (tx 밖 단일 snapshot).
+    // G4: owner+login_instance+scope를 한 번에 고정한 ticket (tx 밖 단일 snapshot).
+    // binding은 **ticket.scope에서만** 만든다 (capture 전 ctx/local을 섞지 않는다).
     trace.add('G4');
+    final requested = _scopeOf(ctx, local);
     final AuthTicket ticket;
     try {
-      ticket = await fence.captureTicket(sessionReader);
+      ticket = await fence.captureTicket(sessionReader, scope: requested);
     } on AuthUnavailable catch (e) {
       return res(CatchupOutcome.wait, e.reason);
     }
-    final binding = CatchupBinding(
-      ownerId: ticket.ownerId,
-      fingerprint: ctx['contributor_fingerprint'] as String,
-      dataset: ctx['dataset_key'] as String,
-      local: local,
-      connection: ctx['connection_id'] as String,
-      epoch: (ctx['writer_epoch'] as num).toInt(),
-      grant: ctx['consent_grant_id'] as String,
-    );
+    final binding = _bindingOf(ticket);
+    if (binding == null || !_sameScope(ticket.scope, requested)) {
+      // capture 중 scope가 바뀌었거나 공급자가 다른 scope를 돌려줬다: 이번 호출은 아무것도 쓰지 않는다.
+      return res(CatchupOutcome.wait, 'stale_auth');
+    }
+    // 스키마 준비도 쓰기다: ticket 검증 tx 안에서만.
+    if (!await _initCampaign(ticket)) return res(CatchupOutcome.wait, 'stale_auth');
     final quarantine = <String>[];
     var pass = await _currentPass(binding, store.db, quarantine);
     if (quarantine.isNotEmpty) {
@@ -346,9 +345,9 @@ class CatchupEngine {
     // G15 lease
     trace.add('G15');
     final token = newUuidV4();
-    if (!await _acquireLease(token)) {
-      return res(CatchupOutcome.wait, 'lease');
-    }
+    final leased = await _acquireLease(token, ticket);
+    if (leased == 'stale_auth') return res(CatchupOutcome.wait, 'stale_auth');
+    if (leased != null) return res(CatchupOutcome.wait, 'lease');
     final run = _Run(
       ctx: ctx,
       binding: binding,
@@ -359,12 +358,80 @@ class CatchupEngine {
     try {
       return await _stages(run, directive, trace);
     } finally {
-      await store.releaseLease('consent-catchup', token);
+      await _releaseLease(token, ticket);
     }
   }
 
+  // -- ticket scope -------------------------------------------------------------
+  /// ticket에 고정하는 M2 scope. fence 공급자가 현재 DB와 대조하고 tx마다 다시 검증한다.
+  static Map<String, Object?> _scopeOf(Map<String, Object?> ctx, String local) => {
+    'fingerprint': ctx['contributor_fingerprint'] as String,
+    'dataset': ctx['dataset_key'] as String,
+    'local': local,
+    'connection': ctx['connection_id'] as String,
+    'epoch': (ctx['writer_epoch'] as num).toInt(),
+    'grant': ctx['consent_grant_id'] as String,
+  };
+
+  static const _scopeKeys = ['fingerprint', 'dataset', 'local', 'connection', 'epoch', 'grant'];
+
+  static bool _sameScope(Map<String, Object?> a, Map<String, Object?> b) =>
+      _scopeKeys.every((k) => a[k] != null && '${a[k]}' == '${b[k]}');
+
+  CatchupBinding? _bindingOf(AuthTicket t) {
+    final sc = t.scope;
+    if (_scopeKeys.any((k) => sc[k] == null)) return null;
+    return CatchupBinding(
+      ownerId: t.ownerId,
+      fingerprint: sc['fingerprint'] as String,
+      dataset: sc['dataset'] as String,
+      local: sc['local'] as String,
+      connection: sc['connection'] as String,
+      epoch: (sc['epoch'] as num).toInt(),
+      grant: sc['grant'] as String,
+    );
+  }
+
+  /// 캠페인 스키마 준비(DDL·orphan 보충)도 ticket 검증 tx 안에서만 쓴다.
+  Future<bool> _initCampaign(AuthTicket ticket) => store.transaction<bool>((tx) async {
+    if (await fence.checkInTx(tx, ticket) != null) {
+      _authStale = true;
+      return false;
+    }
+    await campaign.init(tx);
+    return true;
+  });
+
+  /// 인증 권한(generation·owner·login)을 잃은 뒤에는 raw release를 하지 않는다 (lease는 만료로 정리된다).
+  /// 자기 token의 lease만 지우는 정리이므로 업무 scope(grant 교체 등)는 요구하지 않는다 —
+  /// scope가 바뀐 정상 교체에서 옛 lease가 TTL 동안 새 grant를 막지 않게 한다.
+  Future<void> _releaseLease(String token, AuthTicket ticket) async {
+    final authOnly = AuthTicket(
+      dbUuid: ticket.dbUuid,
+      authGeneration: ticket.authGeneration,
+      ownerId: ticket.ownerId,
+      loginInstance: ticket.loginInstance,
+    );
+    try {
+      await store.transaction((tx) async {
+        if (await fence.checkInTx(tx, authOnly) != null) {
+          _authStale = true;
+          return;
+        }
+        await tx.delete('leases',
+            where: 'name=? AND owner=?', whereArgs: ['consent-catchup', token]);
+      });
+    } catch (_) {}
+  }
+
   /// store.acquireLease 와 같은 규칙이지만 주입 시계를 쓴다 (시험의 시계 이동과 일치).
-  Future<bool> _acquireLease(String token) => store.transaction((tx) async {
+  /// null = 획득, 'lease' = 다른 소유, 'stale_auth' = ticket 검증 실패(쓰기 0).
+  Future<String?> _acquireLease(String token, AuthTicket ticket) =>
+      store.transaction<String?>((tx) async {
+    if (await fence.checkInTx(tx, ticket) != null) {
+      _authStale = true;
+      return 'stale_auth';
+    }
     final now = clock();
     final rows = await tx.rawQuery(
       'SELECT owner, until FROM leases WHERE name=?',
@@ -373,14 +440,14 @@ class CatchupEngine {
     if (rows.isNotEmpty &&
         rows.first['owner'] != token &&
         (rows.first['until'] as String).compareTo(isoUtc(now)) > 0) {
-      return false;
+      return 'lease';
     }
     await tx.insert('leases', {
       'name': 'consent-catchup',
       'owner': token,
       'until': isoUtc(now.add(tuning.leaseTtl)),
     }, conflictAlgorithm: ConflictAlgorithm.replace);
-    return true;
+    return null;
   });
 
   // -- G5 ----------------------------------------------------------------------
@@ -582,7 +649,6 @@ class CatchupEngine {
     CatchupResult res(CatchupOutcome o, String reason, [DateTime? due]) =>
         CatchupResult(o, reason, trace, nextEligibleAt: due);
     final started = clock();
-    await campaign.init();
     final dk = directive.key;
     final quarantine = <String>[];
     var pass = await _currentPass(r.binding, store.db, quarantine);
