@@ -44,3 +44,55 @@ read-only JSON lookup으로 요청 item의 H만 확인하며, metadata 본문 �
 원본 단언으로 공통 제품 수정의 provider 없는 초기화를 검증한다.
 공통 반입·startup 복구/실제 native 공급 게이트는 `authfence-release-gate.md`를 따른다.
 M2 실제 stage 및 M1f T04/T10/T33/T37/T38/T42와 실기기 검증은 이 SQL/Mock 시험으로 대체하지 않는다.
+
+
+## M6 운영 참고: Q2 미등록·downgrade의 예약 대기
+
+`reviews/mobile-m3b-auth-3148797b.md` P3-3의 현재 동작이다. 이미 생성된 H가
+reserved이면 처분이 sealed여도 Q2가 없는 환경에서는 그 항목이 대기한다.
+H/event 연결 쓰기에 fence가 필요하기 때문이다. 무관한 정상 source는 계속 진행한다.
+Q2가 계속 미등록이면 자동으로 풀리지 않는다. D66 묶음의 등록/실제 unit 공급을
+확인한 뒤 기존 검증 절차로 재시도한다. H/Q 삭제나 봉인 처분 변경으로 우회하지 않는다.
+
+아래 조회는 M6 합성 DB 또는 읽기 전용 검수 사본에서 사용할 수동 진단이다.
+앱에 새 카운터/API를 추가한 것이 아니다. 먼저 표 존재를 확인하고, 없는 표는
+미생성으로 기록하며 만들거나 이관하지 않는다. H가 없으면 후속 조회를 생략하고,
+H만 있으면 두 번째 조회까지만 수행한다.
+
+```sql
+SELECT name FROM sqlite_master
+WHERE type='table'
+  AND name IN ('legacy_outbox_handoff', 'legacy_outbox_disposition');
+```
+
+```sql
+SELECT COUNT(*) AS reserved_h
+FROM legacy_outbox_handoff
+WHERE CASE WHEN json_valid(value)
+  THEN json_extract(value, '$.stage')='reserved' ELSE 0 END;
+```
+
+```sql
+SELECT COUNT(*) AS sealed_with_reserved_h
+FROM legacy_outbox_handoff h
+WHERE CASE WHEN json_valid(h.value)
+  THEN json_extract(h.value, '$.stage')='reserved' ELSE 0 END
+  AND EXISTS (
+    SELECT 1 FROM legacy_outbox_disposition d
+    WHERE d.origin=h.origin AND d.decision='sealed'
+  );
+```
+
+수치는 H 행 수이며 source 수·전송 수·기간 증가량이 아니다. owner/scope를 합산한
+검수 관찰값이므로 인증 가능 여부나 역사 owner 증거로 사용하지 않는다.
+잘못된 JSON/다른 stage는 reserved에 포함되지 않아, 0건만으로 저장소 정상이나
+전송 완료를 판단할 수 없다. 출력에는 집계값만 남기고 H/value·원문·식별자는 남기지 않는다.
+
+후속 의미 결정이 필요한 항목:
+
+- P3-1: isUnavailable을 인증/admission 명시 목록으로 한정하고 데이터/계약 이상을
+  진단으로 올리면 오류 분류·계속 진행/중단 정책이 달라진다.
+- P3-2: sweep 완료 시 두 번의 scan을 생략하면 실행·재발견 시점이 달라진다.
+  늦은 ACK/처분 변화/repair·resolution 재발견까지 고려한 검증이 필요하다.
+- P3-3: 런타임 진단 카운터는 집계 scope·갱신 시점·노출 위치를 정한 뒤 별도로 추가한다.
+  이번 변경은 운영 설명과 수동 읽기 전용 조회까지만이다.

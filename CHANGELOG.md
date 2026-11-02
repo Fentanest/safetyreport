@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-11-03 — M3b P3 예약 대기 운영 문서
+
+- Q2 미등록·downgrade 환경에서 봉인 처분의 예약도 대기하는 조건과 M6용 읽기 전용 집계 SQL을 문서화했다.
+- 오류 분류·scan 생략·런타임 카운터는 의미 결정이 필요한 후속 후보로 남겼고 제품 코드·공개 API는 바꾸지 않았다.
+
 ## 2026-11-03 — M3b Q2 authority 프로토타입 checkpoint
 
 - 계정 admission·고정 identity/login epoch·영속 인증 generation/pending을 결합한 처분 authority와 명시적 제품 진입 어댑터를 작성했다. transaction 안에서는 executor/메모리만 확인하고 외부 저장소를 기다리지 않는다.
