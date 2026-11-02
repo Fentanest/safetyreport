@@ -52,7 +52,7 @@ void main() {
 
   setUp(() async {
     sqfliteFfiInit();
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({'secureStorageV11Initialized': true});
     FlutterSecureStorage.setMockInitialValues({
       'community_session_v1': jsonEncode({
         'v': 1,
@@ -119,7 +119,7 @@ void main() {
         random: Random(1),
       );
 
-  test('uploader run stays keyed; logger correlation waits for M4c wiring',
+  test('uploader run stays keyed; M4c begins a keyed work_log after preflight',
       () async {
     final keyed = await resolveUploadRunId(
         store: store, context: ctx(), owner: 'owner-1');
@@ -128,10 +128,11 @@ void main() {
     expect(first.runId, keyed);
     final second = await uploader().requestCommunityUpload('manual');
     expect(second.runId, keyed);
-    // M4b changes the logger API; uploader correlation is M4c-owned.
-    expect(begins, hasLength(2));
+    // 실행마다 preflight(상관 없음) + keyed(K) 두 handle. 둘 다 v2 API.
+    expect(begins, hasLength(4));
     expect(begins.every((b) => b['local_api_version'] == 2), isTrue);
-    expect(begins.every((b) => b['correlation_run_id'] == null), isTrue);
+    expect([for (final b in begins) b['correlation_run_id']],
+        [null, keyed, null, keyed]);
     expect(begins.any((b) => b.containsKey('run_id')), isFalse);
   });
 
