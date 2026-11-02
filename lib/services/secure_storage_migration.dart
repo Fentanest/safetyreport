@@ -1,4 +1,5 @@
 import 'app_storage_scope.dart';
+import '../community/auth/auth_commit_fence.dart';
 // v11 cannot migrate v9 ciphertext. Check the v10 marker before opening storage;
 // never reinterpret a read failure as an empty account or erase it to proceed.
 import 'package:flutter/foundation.dart'
@@ -75,27 +76,47 @@ class SecureStorageMigration {
     @visibleForTesting Future<bool> Function()? clearAndroidStorage,
     @visibleForTesting bool? isAndroid,
   }) async {
+    final transitions = AuthCommitFenceBindings.sessionTransitions;
+    if (transitions == null) {
+      throw const AuthFenceWait('transition_provider_unavailable');
+    }
     final secure = storage ?? _storage;
-    if (isAndroid ??
-        (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)) {
-      final cleared =
-          await (clearAndroidStorage ??
-              () async =>
-                  await _channel.invokeMethod<bool>(
-                    'resetSecureStorageForReauthentication',
-                  ) ==
-                  true)();
-      if (!cleared) throw StateError('secure_storage_reset_failed');
-    } else {
-      await secure.deleteAll();
-    }
-    if ((await secure.readAll()).isNotEmpty) {
-      throw StateError('secure_storage_reset_incomplete');
-    }
-    final prefs = await SharedPreferences.getInstance();
-    if (!await prefs.setBool(AppPrefsKeys.secureStorageV11Initialized, true)) {
-      throw StateError('secure_storage_marker_failed');
-    }
+    await transitions.apply(
+      AuthSessionChange(AuthTransitionTarget.logout()),
+      effect: () async {
+        if (isAndroid ??
+            (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)) {
+          final cleared =
+              await (clearAndroidStorage ??
+                  () async =>
+                      await _channel.invokeMethod<bool>(
+                        'resetSecureStorageForReauthentication',
+                      ) ==
+                      true)();
+          if (!cleared) throw StateError('secure_storage_reset_failed');
+        } else {
+          await secure.deleteAll();
+        }
+        if ((await secure.readAll()).isNotEmpty) {
+          throw StateError('secure_storage_reset_incomplete');
+        }
+        final prefs = await SharedPreferences.getInstance();
+        if (!await prefs.setBool(
+          AppPrefsKeys.secureStorageV11Initialized,
+          true,
+        )) {
+          throw StateError('secure_storage_marker_failed');
+        }
+      },
+      readSession: () async {
+        AuthCommitFence.requireOutsideSql();
+        final raw = await secure.read(key: AppPrefsKeys.communitySession);
+        if (raw != null) {
+          throw const AuthFenceWait('secure_reset_session_remaining');
+        }
+        return null;
+      },
+    );
   }
 
   static Future<int> _storedEntries() async =>

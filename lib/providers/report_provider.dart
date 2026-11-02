@@ -1504,6 +1504,9 @@ class ReportProvider with ChangeNotifier {
   }
 
   Future<void> resetConfig() async {
+    // Close canonical authority before any mode/settings identity effects.
+    // Missing transition protection is a Wait, never a successful reset.
+    await CommunityAuthService.instance.clearForModeChange();
     SyncEngine.stop();
     DbOptimize.cancelScheduledRetry();
     StandaloneAuthService.invalidateOperations();
@@ -1553,9 +1556,6 @@ class ReportProvider with ChangeNotifier {
     // 실제 모드 변경: Standalone 커뮤니티 세션·대기 로그인을 지운다(M05). 서버의 커뮤니티 계정은 건드리지 않는다.
     _forgetServerCapabilities();
     _forgetServerTaxonomySupport();
-    try {
-      await CommunityAuthService.instance.clearForModeChange();
-    } catch (_) {}
     await LocalDbService.closeDb();
 
     _preparedOfficialId = null;
