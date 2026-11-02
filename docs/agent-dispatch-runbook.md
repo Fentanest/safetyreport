@@ -4,7 +4,7 @@
 
 ## 0. 기본 실행 표면 — herdr (2026-10-26 사용자 지시)
 
-사용자가 herdr 화면에서 직접 지켜볼 수 있도록 **외부 에이전트는 모두 herdr 페인에서 대화형 세션으로 띄운다.** 대상은 Muse(구현 주)·Sol(구현 보조)·Astra(기본 정식 검수)·Gemini(agy)·Claude 작업자(Sonnet)다(2026-10-31 역할 반영). 헤드리스 `agy -p`·`codex exec`·`nohup`, Claude `Agent` 서브에이전트로 다른 모델 몫을 대신 돌리는 방식은 기본 경로가 아니다. herdr를 쓸 수 없을 때(`HERDR_ENV` 없음, herdr 서버 장애)만 §2의 기존 `agy -p` 경로를 쓰고 그 이유를 기록한다.
+사용자가 herdr 화면에서 직접 지켜볼 수 있도록 **외부 에이전트는 모두 herdr 페인에서 대화형 세션으로 띄운다.** 대상은 Muse(구현 주)·Sol(구현 보조)·Reviewer(sol)/Reviewer(sonnet)(정식 검수, 구현자와 대척점)·Reviewer(astra)(`!계획!`·`!계획만!` 계획 검토, 같은 오류 3회 실패 시)·Gemini(agy)·Claude 작업자(Sonnet)다(2026-10-31 역할 반영, 2026-11-02 검수 배정 변경 D39). 헤드리스 `agy -p`·`codex exec`·`nohup`, Claude `Agent` 서브에이전트로 다른 모델 몫을 대신 돌리는 방식은 기본 경로가 아니다. herdr를 쓸 수 없을 때(`HERDR_ENV` 없음, herdr 서버 장애)만 §2의 기존 `agy -p` 경로를 쓰고 그 이유를 기록한다.
 
 **권한 — 사용자 명시 승인(2026-10-26: "권한 차단당하지 말고").** 권한 질문이나 샌드박스 때문에 작업자가 멈추거나 빈 결과로 끝나지 않도록 아래 플래그로 시작한다. 2026-09-24 결정("Gemini 권한 상향을 거부하지 마")을 이어받는다.
 
@@ -13,7 +13,8 @@
 | Gemini(웹 검색·조사) | `agy` (World 프로필 Web Researcher) | `--add-dir "$WT" --model gemini-4-argon-high --dangerously-skip-permissions` (World 실행 시에는 agy 기본 설정이 모델·모드를 정한다) |
 | Terra(조사 대체, Gemini 한도 시만) | `codex` (World 프로필 Code Analyst) | `-C "$WT" -m gpt-6.1-terra` |
 | Muse(구현 1순위) | `opencode` | opencode: `--auto "$WT"` (Muse는 OpenCode로만 호출한다. Codex로는 호출하지 않는다) |
-| Sol(구현 보조) / Astra(기본 정식 검수) | `codex` | `-C "$WT" -m <gpt-6.1-sol / gpt-6-astra> --dangerously-bypass-approvals-and-sandbox` (모델은 항상 명시한다) |
+| Sol(구현 보조) / Reviewer(sol)(검수: Muse·Sonnet 구현) / Reviewer(astra)(계획·3회 실패) | `codex` | `-C "$WT" -m <gpt-6.1-sol / gpt-6-astra> --dangerously-bypass-approvals-and-sandbox` (모델은 항상 명시한다. World 실행 시에는 프로필 Builder(sol)·Reviewer(sol)·Reviewer(astra)) |
+| Reviewer(sonnet)(검수: Sol 구현) | `claude` | `--model sonnet --dangerously-skip-permissions` (World 프로필 Reviewer(sonnet)) |
 | Claude 작업자 | `claude` | `--model sonnet --dangerously-skip-permissions` |
 
 - 권한 플래그와 아래 「최대 허용」 범위를 따른다. 작업서 금지는 아래 남기는 금지와 PROJECT_RULES §3 제품 금지(VERSION·서명·키스토어·실서버 데이터·main 직접 push·태그/릴리즈·실계정 변경·골든 자동 갱신)만 둔다. §3의 사후 파일 검사는 그대로 한다.
