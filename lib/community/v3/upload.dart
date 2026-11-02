@@ -340,10 +340,10 @@ class V3Upload {
             return null;
           }
         }
-        final legacyReserved = await LegacyOutbox.hasReservation(
-          tx,
-          items.map((item) => item.itemId),
+        final legacyReservations = await LegacyOutbox.reservationsFor(
+          tx, items.map((item) => item.itemId),
         );
+        final legacyReserved=legacyReservations.isNotEmpty;
         if (legacyReserved && (tx is! SqlV3State || legacyCurrent == null ||
             !await legacyCurrent!(tx.db))) {
           throw const V3Failure('legacy_auth_fence_unavailable', retryable: true);
@@ -396,6 +396,7 @@ class V3Upload {
           }
           await LegacyOutbox.bindSelected(
             tx, e, items.map((item) => item.itemId),
+            reservations:legacyReservations,
           );
           if (legacyReserved && (tx is! SqlV3State || !await legacyCurrent!(tx.db))) {
             throw const V3Failure('context_mismatch', retryable: false);

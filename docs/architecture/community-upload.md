@@ -306,3 +306,25 @@ authority 미공급 중에도 읽기 전용 패널은 봉인 membership에 있�
 legacy 행을 '이 기기의 이전 기록 보관(귀속 미확인)'으로 알린다. 분류된
 이관/저장 확인/봉인/대기와 v3 전송 대기·중앙 저장·지도 반영의 분모는
 분리한다. stored>0인데 시각이 없으면 '시각 미기록'이며 '기록 없음'이 아니다.
+
+
+### M3b 재검수: 예약은 정상 Q의 전송 금지가 아니다
+
+legacy 처분과 normal v3 Q는 다른 소유권이다. `bindSelected`는 정확한
+예약 H만 event_bound로 연결하며 legacy 처분이 transferred가 아니면 그
+처분/버전/역사를 바꾸지 않는다. 예약의 journal/content/binding 증거가
+현재 관측과 다르면 H를 event 없는 sealed_history로 정리하고 아직
+transferred인 처분만 봉인한다. 정상 Q는 기존 M1c 경계를 따라 계속
+진행한다. 이렇게 정리한 event 없는 H는 resolution의 old event로 쓰지
+않는다. 실제 저장 실패나 CAS 충돌의 typed wait·원자 rollback은 유지한다.
+
+resolution은 old와 다른 event만 새로 소비하며, 이미 소비한 정상 id/digest
+재확인은 그 검사보다 먼저 처리해 멱등 계약을 보존한다.
+
+`legacy_outbox_handoff_items`는 origin별 item_id/storage_scope/stage
+파생 색인이다. 초기화는 기존 H를 바꾸지 않고 같은 SQLite transaction에서
+색인을 생성·backfill한다. 모든 H 변경과 같은 tx에서 유지하며,
+`reservationsFor`는 한 번의 indexed IN 조회 결과를 생산자에 넘긴다.
+`bindSelected`는 그 snapshot으로 H/value를 CAS하고 색인을 갱신한다.
+선택 중 H 전체 json_extract scan과 동일 항목의 중복 조회는 하지 않는다.
+이 색인은 origin/ACK/certificate 증거를 대신하지 않는다.

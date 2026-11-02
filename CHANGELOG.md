@@ -52,6 +52,13 @@
 - head namespace는 attempt 1이 기존 `campaign:<gen>:`, 2 이상이 `campaign:<gen>:a<n>:`이다. observation·tracking에 namespace/attempt를 저장해 복구 worker가 정확히 이어 간다. I10 target slot에는 attempt 2 이상에서만 `attempt_seq`가 들어가 attempt 1의 key·descriptor는 기존과 동일하다. M1c I1~I10과 서명 body·wire 계약은 바꾸지 않았다.
 - 시험: 저장 계약 단위 시험, 연산 수열 조합(curated 12 + seed `0x4d314341` 40), sender 3건, a2 namespace/target 1건.
 
+## 2026-11-02 — M3b 봉인 예약의 정상 전송 정지 해소
+
+- 봉인·대기·종결된 legacy 처분이 예약 H와 함께 남아도 정상 v3 Q와 다른 source의 전송을 막지 않는다. 정확한 예약은 H에만 event를 연결하고 legacy 처분/버전/역사는 보존한다. 예약 증거가 현재 관측과 달라지면 예약을 비활성 역사로 정리하고, 아직 이관 중이던 legacy 처분만 봉인한다.
+- 같은 event를 old/new로 지정한 새 resolution은 거절하고 기존 정상 소비의 멱등 재확인은 유지한다.
+- H의 item/scope/stage 파생 색인을 원자 이관·갱신하고 선택 transaction의 한 번의 IN 조회 결과를 인계해 전체 JSON 재탐색을 없앴다.
+- 원래 보고 수열 두 건을 수정 전 역검증하고 같은 단언으로 재실행했다. 비이관 처분 전수, 증거 변경·orphan·진짜 저장 실패, 2만 H 색인·이관 중단을 추가 시험한다.
+
 ## 2026-11-02 — M3b legacy outbox 처분 원장
 
 - 원래 owner·dataset·local·binding·journal revision·raw/supplement 대응 증거로만 기존 v3 작업을 연결한다. 원본 outbox/journal을 수정·삭제하지 않고 이관·종결·보관된 봉인·확인 대기를 별도 SQLite 원장에 저장한다.
