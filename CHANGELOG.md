@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-11-03 — M1c I10f campaign 후보 전체 판정·기본 거절
+
+- 현재 20건 입력 묶음과 분리해 scoped 저장 batch/renewal/tracking/canonical·target 연결 전체의 완전한 origin과 유일성을 판정한다. 판정된 campaign event의 허용 목록을 pending/renewal/fresh·공통 ingest·receipt에 공통 적용한다. 일반 uploader가 campaign 저장 행을 재개할 때도 같은 정책을 쓰며 미판정 후보는 기본 거절한다.
+- next chunk/reopen에서도 모호한 원본을 보존하고 healthy만 진행한다. 검증된 유일 canonical은 정확한 원 요청으로 복구하고 정상 renewal은 원 event/origin의 새 envelope만 허용한다. nullable legacy metadata는 원 event/request와 scoped 행의 증거로 확인하며 알려진 다른 identity를 바꾸지 않는다.
+- 조합·묶음·재시작, 일반 uploader·receipt 진입점, 정상 원본 재개 대조 및 audit 재구성 시험을 추가했다. D59에 따라 fix2 seeded 48수열 시험에만 근거 주석과 3분 Timeout을 명시했고 수열·단언은 유지했다.
+
 ## 2026-11-02 — M1c I10 renewal의 모호한 target 전송 차단
 
 - blocked target 판정을 renewal 실행 집합 편입 전에 적용하고, batch/renewal/fresh가 합류하는 공통 경계에서도 session/request/sequence/sign/POST 전에 재확인한다. 갱신 허가가 target 모호성의 해제 근거로 쓰이지 않는다.

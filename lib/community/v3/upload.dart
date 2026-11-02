@@ -460,19 +460,23 @@ class V3Upload {
   }) async {
     await fence();
     final result = V3UploadResult();
-    final campaign = purpose == 'campaign'
-        ? V3CampaignTargets(
-            state: state,
-            run: await runId(),
-            dataset: datasetKey,
-            account: accountId,
-            binding: binding,
-            generation: campaignGeneration,
-            manifest: manifestVersion,
-            revisions: revisionOverrides,
-          )
-        : null;
-    await campaign?.prepare(inputs);
+    final campaignAudit = V3CampaignTargets(
+      state: state,
+      run: purpose == 'campaign' ? await runId() : '',
+      dataset: datasetKey,
+      account: accountId,
+      binding: binding,
+      generation: campaignGeneration,
+      manifest: manifestVersion,
+      revisions: revisionOverrides,
+    );
+    final campaign = purpose == 'campaign' ? campaignAudit : null;
+    await campaignAudit.prepare(campaign == null ? const [] : inputs);
+    final selectedNormalEvents = <String>{};
+    bool eventAllowed(String id) => campaign != null
+        ? campaignAudit.allowsEvent(id)
+        : campaignAudit.allowsOutsideCampaign(id) ||
+              selectedNormalEvents.contains(id);
     final settled = <String>{};
     Future<bool> networkAllowed() async =>
         ((await state.read('retry'))?['after_ms'] as int? ?? 0) <=
@@ -674,7 +678,7 @@ class V3Upload {
         }
         continue;
       }
-      if (campaign?.blockedEvents.contains(id) == true) {
+      if (!eventAllowed(id)) {
         result['waiting'] = result['waiting']! + 1;
         if (ev?['source_report_id'] is String) {
           waitingSources.add(ev!['source_report_id'] as String);
@@ -702,7 +706,7 @@ class V3Upload {
       }
       final body = saved.cast<String, Object?>();
       // I10e: session renewal is not evidence that disambiguates a target.
-      if (campaign?.blockedEvents.contains(id) == true) {
+      if (!eventAllowed(id)) {
         result['waiting'] = result['waiting']! + 1;
         final source = _singleEvent(body)?['source_report_id'];
         if (source is String) waitingSources.add(source);
@@ -867,7 +871,10 @@ class V3Upload {
         }
         final id = e['event_id'] as String;
         if (await v3IsInactive(state, id)) continue;
-        if (campaign?.blockedEvents.contains(id) == true) {
+        if (campaign == null && !campaignAudit.isCampaignEvent(id)) {
+          selectedNormalEvents.add(id);
+        }
+        if (!eventAllowed(id)) {
           result['waiting'] = result['waiting']! + 1;
           continue;
         }
@@ -931,7 +938,7 @@ class V3Upload {
       final id = e['event_id'] as String;
       // I10e common boundary: every producer (batch, renewal, fresh) reaches
       // this check before session supply, request/sequence allocation or sign.
-      if (campaign?.blockedEvents.contains(id) == true) {
+      if (!eventAllowed(id)) {
         result['waiting'] = result['waiting']! + 1;
         continue;
       }
@@ -1108,7 +1115,7 @@ class V3Upload {
         datasetKey,
         pollStoredReceipts: pollStoredReceipts,
         freshIds: events.keys.toSet(),
-        blockedIds: campaign?.blockedEvents ?? const {},
+        eventAllowed: eventAllowed,
       );
     }
     for (final item in observations) {
@@ -1590,7 +1597,7 @@ class V3Upload {
     String datasetKey, {
     bool pollStoredReceipts = true,
     Set<String> freshIds = const {},
-    Set<String> blockedIds = const {},
+    bool Function(String id)? eventAllowed,
   }) async {
     final nowMs = now().millisecondsSinceEpoch;
     final due = (await state.entries('receipt_due:')).entries.toList()
@@ -1604,7 +1611,7 @@ class V3Upload {
       final id = entry.key.substring('receipt_due:'.length);
       // I10e: do not allocate a receipt request for an unresolved target either.
       // Keep its due/tracking evidence for a later unambiguous run.
-      if (blockedIds.contains(id)) continue;
+      if (eventAllowed != null && !eventAllowed(id)) continue;
       if ((entry.value['ms'] as int? ?? 0) > nowMs && !freshIds.contains(id)) {
         continue;
       }

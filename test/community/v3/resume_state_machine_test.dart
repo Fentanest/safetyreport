@@ -262,6 +262,9 @@ void main() {
     expect(await state.read('quarantined:${newer['event_id']}'), isNotNull);
     expect((await state.entries('qguard:')).values.single['intent_count'], 2);
   });
+  // D59: M6 timing-risk measured 48s at VM load 67–79 (about 17s is a CI
+  // estimate, not a CI measurement). These 48 SQLite transition sequences
+  // verify invariants; preserve every sequence/assertion with 3min headroom.
   test('fix2_seeded_guard_sequences_check_every_transition', () async {
     const seed = 0x4d314332;
     final random = Random(seed);
@@ -517,7 +520,7 @@ void main() {
         );
       }
     }
-  });
+  }, timeout: const Timeout(Duration(minutes: 3)));
 
   test(
     'fix2_lifecycle_sequences_check_selection_repair_and_completion',

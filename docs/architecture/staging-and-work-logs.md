@@ -65,6 +65,12 @@ legacy pending/ACK/tracking의 전체 origin과 고정 target이 일치하는 �
 
 I10e: `prepare`의 blocked event 집합은 pending batch뿐 아니라 renewal과 fresh 선택에도 같은 실행 전체의 금지 집합이다. renewal의 `_decide=resend`는 session 갱신 가능 여부이며 target 유일성의 증거가 아니다. 모든 producer가 모이는 전송 loop에서 session 공급·request/sequence 할당·서명보다 먼저 blocked를 검사한다. receipt polling도 blocked event를 request 구성 전에 제외한다. blocked event의 원 batch/renewal/canonical 및 receipt due/tracking 증거는 보존하고 healthy target만 실행한다.
 
+I10f: 판정 모집단은 현재 입력 묶음이 아니라 같은 물리 state scope의 전송 후보 전체다. `V3CampaignTargets.prepare`는 active batch·renewal·tracking·불변 canonical 참조·target 연결을 수집하고 full origin/source/revision/content 및 고유 event를 검증한다. 계정·binding·run·manifest는 저장 origin으로 고정하며 현재 input 부재로 새 의도를 추정하지 않는다. full request/target에 상관된 legacy nullable 필드는 확인할 수 있지만 알려진 다른 scope/계정/binding을 바꾸지는 않는다.
+
+전송 정책은 허용 목록이다. 일반 uploader도 저장 campaign 후보에 같은 audit을 사용한다. 판정하지 않은 stored event는 기본 거절하며, 새 normal 입력의 선택과 새 campaign target의 원자 선택만 각자의 신규 실행 후보를 명시적으로 허용한다. audit 재준비 시 이전 허가는 비운다. ingest producer 3곳과 공통 session/request/sequence/sign 경계 및 receipt request 구성은 같은 정책을 소비한다. 모호한 원본과 due/tracking 증거는 보존한다. 정상 단일 canonical은 원 bytes를 복구하고, 확정 renewal만 원 event/origin의 새 envelope를 허용한다.
+
+고정 전이 수열은 속도 시험이 아니다. D59의 seeded guard 48수열은 M6 조사에서 부하 중 48초로 관측되어 해당 test 한 건에 3분 Timeout을 명시한다. seed·48회 반복·모든 전이 단언과 별도 lifecycle 수열은 그대로다. 17초는 CI 추정치이며 CI 실측으로 해석하지 않는다.
+
 100건 slice 기능 시험의 실제 SQL/동기화 비용과 실행 설정은 [campaign slice 시험](../testing/campaign-slice-tests.md)에 기록한다.
 
 ## CI 실행안 (D14 및 내부 트랙 추가 승인, 실행 대기)
