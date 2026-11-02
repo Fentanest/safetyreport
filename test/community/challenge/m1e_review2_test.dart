@@ -404,4 +404,64 @@ void main() {
       expect(gate.activeNotBefore(t0), isNotNull);
     });
   });
+
+  test('R3-P2-A control: at its retry time a sweep spends exactly one try',
+      () async {
+    final api = ChallengeApi(challenge: challengeJson(), unknownStatus: true);
+    await h.send(api, withJoin: false);
+    final id = (await h.state.entries('ack:')).keys.single.substring(4);
+    final ack = (await h.state.read('ack:$id'))!;
+    await v3Atomic(h.state, (tx) async {
+      await tx.write('late_ack:$id:zz', ack);
+      await h.join.applyUnverified(tx,
+          ackKey: 'late_ack:$id:zz', unknownProtocol: true);
+    });
+    await coord().sweep();
+    h.now = t0.add(const Duration(minutes: 30));
+    await coord().sweep();
+    final hold = Chhold.fromJson((await h.state.entries('chhold:')).values.single)!;
+    expect(hold.tries, 2);
+    await coord().sweep(); // same instant again: not due any more
+    expect(
+      Chhold.fromJson((await h.state.entries('chhold:')).values.single)!.tries,
+      2,
+    );
+  });
+
+  test('R3-P2-A overlapping sweeps cannot spend tries through a later retry time',
+      () async {
+    final api = ChallengeApi(challenge: challengeJson(), unknownStatus: true);
+    await h.send(api, withJoin: false);
+    final id = (await h.state.entries('ack:')).keys.single.substring(4);
+    final ack = (await h.state.read('ack:$id'))!;
+    await v3Atomic(h.state, (tx) async {
+      await tx.write('late_ack:$id:zz', ack);
+      await h.join.applyUnverified(tx,
+          ackKey: 'late_ack:$id:zz', unknownProtocol: true);
+    });
+    await coord().sweep(); // tries=1, retry at +30 minutes
+    h.now = t0.add(const Duration(minutes: 30));
+    final parked = Completer<void>();
+    final overlapped = [
+      for (var i = 0; i < 3; i++)
+        coord().sweep(fence: () async {
+          await parked.future; // candidates were chosen, nothing written yet
+          return true;
+        }),
+    ];
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await coord().sweep(); // B: the one legitimate retry
+    final afterB = Chhold.fromJson(
+      (await h.state.entries('chhold:')).values.single,
+    )!;
+    expect(afterB.tries, 2);
+    expect(afterB.nextRetryMs,
+        h.now.add(const Duration(minutes: 60)).millisecondsSinceEpoch);
+    parked.complete();
+    await Future.wait(overlapped);
+    final end = Chhold.fromJson((await h.state.entries('chhold:')).values.single)!;
+    expect(end.tries, 2, reason: 'the later retry time is not breakable');
+    expect(end.nextRetryMs, afterB.nextRetryMs);
+    expect(await readChdisp(h.state, 'late_ack:$id:zz'), isNull);
+  });
 }
