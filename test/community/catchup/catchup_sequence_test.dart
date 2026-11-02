@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite/sqflite.dart' show ConflictAlgorithm;
 import 'package:safetyreport/community/campaign/campaign_store.dart';
 import 'package:safetyreport/community/catchup/catchup_model.dart';
 import 'package:safetyreport/community/consent_catchup.dart';
@@ -18,6 +19,7 @@ class Sim {
   final int seed;
   final trace = <String>[];
   int grantNo = 1;
+  int epoch = 7;
   int gen = 1;
   int nextSrc = 0;
   int clockStep = 0;
@@ -26,7 +28,7 @@ class Sim {
   late final Map<String, Object?> baseCtx;
   final jobBytes = <String, String>{};
 
-  Map<String, Object?> get ctx => ctxOf(grant: 'g$grantNo');
+  Map<String, Object?> get ctx => ctxOf(grant: 'g$grantNo', epoch: epoch);
 
   Future<void> setup() async {
     await scheduleJob();
@@ -139,6 +141,46 @@ class Sim {
               reason: 'A6 $trace');
           await h.campaign.releaseLease(run.key, 'late', now: h.now);
         }
+      case 'epochChange':
+        epoch++;
+        await h.store.setContext(ctx);
+      case 'noDirective':
+        final photo = await Witness.take(h);
+        await h.run(useDirective: false);
+        expect((await Witness.take(h)).journal.length, photo.journal.length,
+            reason: 'directive 없음은 쓰기 0 $trace');
+      case 'journalDeleted':
+        final id = 's${nextSrc++}';
+        srcIds.add(id);
+        final top = (await h.rows('SELECT MAX(source_revision) m FROM source_journal')).first['m'] as int? ?? 0;
+        await h.journal(id, top + 1, grant: 'g0', blocked: 'deleted_by_user');
+      case 'rawDelete':
+        h.raws.remove(srcIds[rnd.nextInt(srcIds.length)]);
+      case 'concurrentRun':
+        await Future.wait([
+          h.run(d: directive(generation: gen)),
+          h.run(d: directive(generation: gen)),
+        ]);
+      case 'leaseSteal':
+        await h.store.db.insert(
+            'leases',
+            {'name': 'consent-catchup', 'owner': 'other', 'until': '2999-01-01T00:00:00.000Z'},
+            conflictAlgorithm: ConflictAlgorithm.replace);
+        final photo = await Witness.take(h);
+        final r = await h.run(d: directive(generation: gen));
+        // lease 이전에 끝나는 게이트(G6 재발견 등)는 lease 없이 진행하는 설계다
+        if (r.trace.contains('G15')) expect(r.reason, 'lease', reason: '$trace');
+        expect((await Witness.take(h)).journal.length, photo.journal.length);
+        await h.store.db.delete('leases', where: "name='consent-catchup'");
+      case 'accountSwitch':
+        final photo = await Witness.take(h);
+        h.sessionOwner = 'owner-2';
+        final r = await h.run(d: directive(generation: gen));
+        h.sessionOwner = owner;
+        expect(r.outcome, CatchupOutcome.wait, reason: '$trace');
+        expect(photo.violations(await Witness.take(h)), isEmpty);
+        expect((await Witness.take(h)).journal.length, photo.journal.length,
+            reason: '다른 계정에서는 쓰기 0 $trace');
       case 'protocolFlip':
         final p = [CatchupProtocol.v2, CatchupProtocol.undetermined][rnd.nextInt(2)];
         final photo = await Witness.take(h);
@@ -186,19 +228,28 @@ class Sim {
   }
 }
 
+const opsExt = [
+  'run', 'run', 'runSmall', 'reopen', 'journalAdd', 'rawReady', 'rawReplace',
+  'floorAdvance', 'takeover', 'clockAdvance', 'certify', 'generationUp',
+  'freezeCommit', 'crash', 'lateWrite', 'protocolFlip', 'epochChange',
+  'noDirective', 'journalDeleted', 'rawDelete', 'concurrentRun', 'leaseSteal',
+  'accountSwitch',
+];
+
 const ops = [
   'run', 'run', 'run', 'runSmall', 'reopen', 'journalAdd', 'rawReady', 'rawReplace',
   'floorAdvance', 'takeover', 'clockAdvance', 'certify', 'generationUp', 'freezeCommit',
   'crash', 'lateWrite', 'protocolFlip',
 ];
 
-Future<void> runSeq(int seed, {List<String>? fixed}) async {
+Future<void> runSeq(int seed,
+    {List<String>? fixed, List<String> alphabet = ops, int length = 12}) async {
   final h = await Harness.create();
   try {
     final rnd = Random(seed);
     final sim = Sim(h, seed);
     await sim.setup();
-    final list = fixed ?? [for (var i = 0; i < 12; i++) ops[rnd.nextInt(ops.length)]];
+    final list = fixed ?? [for (var i = 0; i < length; i++) alphabet[rnd.nextInt(alphabet.length)]];
     for (final op in list) {
       await sim.apply(op, rnd);
     }
