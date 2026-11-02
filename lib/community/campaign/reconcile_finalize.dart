@@ -101,10 +101,27 @@ class ReconcileSettler {
   Future<SettleOutcome> settle(
       ResponseCtx ctx, Map<String, Object?> response) async {
     try {
-      return await store.transaction((tx) => _settleTx(tx, ctx, response));
+      return await store.transaction((tx) async {
+        final out = await _settleTx(tx, ctx, response);
+        // 해결안 §4 withAuthWrite: **쓰기가 있었던 모든 경로**(정착·late/stale 기록·corrupt
+        // 조기 반환)는 action 뒤 commit 직전에 UnitFence/ScopeFence를 같은 executor로 다시
+        // 확인하고, 하나라도 닫혔으면 이 tx의 모든 쓰기를 롤백한다.
+        final wrote = out.kind == SettleKind.settled ||
+            out.kind == SettleKind.stale ||
+            out.kind == SettleKind.corrupt;
+        if (wrote) {
+          if (!await guard.valid(tx)) throw const _Rollback('post_fence_unit');
+          if (!await scopeFence(tx)) throw const _Rollback('post_fence');
+          testBeforeCommit?.call();
+        }
+        return out;
+      });
     } on _Rollback catch (e) {
       if (e.kind == 'post_fence') {
         return const SettleOutcome(SettleKind.lostScope, reason: 'post_fence');
+      }
+      if (e.kind == 'post_fence_unit') {
+        return const SettleOutcome(SettleKind.fenced, reason: 'post_fence_unit');
       }
       return SettleOutcome(SettleKind.staleAttempt, reason: e.kind);
     }
@@ -181,14 +198,7 @@ class ReconcileSettler {
       await _corrupt(rec, 'fix_mismatch', k, cur, now);
       return const SettleOutcome(SettleKind.corrupt, reason: 'fix_mismatch');
     }
-    final out = await _proceed(tx, rec, snap, kr, r, now);
-    // 해결안 §4 withAuthWrite: action 뒤 commit 직전에 ScopeFence/UnitFence를 **다시** 확인한다.
-    // 하나라도 닫혔으면 이 tx의 모든 쓰기를 롤백한다(부분 정착 0).
-    if (!await guard.valid(tx) || !await scopeFence(tx)) {
-      throw const _Rollback('post_fence');
-    }
-    testBeforeCommit?.call();
-    return out;
+    return _proceed(tx, rec, snap, kr, r, now);
   }
 
   Future<SettleOutcome> _proceed(

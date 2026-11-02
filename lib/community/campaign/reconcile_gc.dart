@@ -73,6 +73,10 @@ abstract interface class GcNormalEvidence {
 typedef ChdispGate = Future<bool> Function(
     DatabaseExecutor tx, String scope, String eventId);
 
+class _GcFenceClosed implements Exception {
+  const _GcFenceClosed();
+}
+
 class GcResult {
   const GcResult({
     required this.deleted,
@@ -210,7 +214,8 @@ class ReconcileGc {
         final rec = RecStore(tx);
         final c = (await rec.get(recGlobalRun, 0, 'reopen'))?['n'] as int? ?? 0;
         await rec.put(recGlobalRun, 0, 'reopen', {'n': c + 1}, _clock().toUtc());
-      });
+        if (!await guard.valid(tx)) throw const _GcFenceClosed();
+      }).onError<_GcFenceClosed>((_, _) {});
 
   // ---- 해결 증거 판정 ----------------------------------------------------------------
 
@@ -446,8 +451,11 @@ class ReconcileGc {
     final g0 = await store.transaction((tx) async => (await RecStore(tx).readGc()).reqGen);
     await store.transaction((tx) async {
       // UnitFence: 철회된 참가자는 경보 상태·GC 신호도 쓰지 않는다.
-      if (await guard.valid(tx)) await evaluateQuota(tx);
-    });
+      if (await guard.valid(tx)) {
+        await evaluateQuota(tx);
+        if (!await guard.valid(tx)) throw const _GcFenceClosed();
+      }
+    }).onError<_GcFenceClosed>((_, _) {});
 
     // 영속 순회 위치(P2-C): 해결 근거 없는 영구 보존 후보가 앞에 20건 이상 있어도
     // 뒤 후보에 도달하도록, 방문한 마지막 (scope,key) 뒤에서 이어 간다. 신호 세대가
@@ -481,9 +489,13 @@ class ReconcileGc {
         r = await store.transaction((tx) async {
           final rec = await _recordResolution(tx, scope, k, guard);
           final b = await _deleteOne(tx, scope, k, guard);
+          // UnitFence 사후 재검사: 철회됐으면 이 사건의 쓰기 전부 롤백.
+          if ((rec || b > 0) && !await guard.valid(tx)) throw const _GcFenceClosed();
           testBeforeCommit?.call();
           return (rec, b);
         });
+      } on _GcFenceClosed {
+        continue; // 철회: 롤백됨. 다음 호출이 UnitFence 사전 검사로 처리한다.
       } on DatabaseException {
         // 저장소 실패: 그 사건은 전부 롤백됐다. 이번 실행을 접고 due는 미루지 않는다.
         final at = _clock().toUtc().add(const Duration(minutes: 1));
@@ -519,8 +531,10 @@ class ReconcileGc {
             : {'gen': g0, 'scope': null, 'key': null},
         now,
       );
-      return rec.casGcDue(g0, nextMs, now);
-    });
+      final ok = await rec.casGcDue(g0, nextMs, now);
+      if (!await guard.valid(tx)) throw const _GcFenceClosed();
+      return ok;
+    }).onError<_GcFenceClosed>((_, _) => false);
     final due = await nextGcDue(store, now: now);
     return GcResult(
       deleted: deleted,

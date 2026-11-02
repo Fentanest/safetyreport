@@ -133,6 +133,17 @@ class Harness {
         clock: () => clock,
       );
 
+  CampaignReconcileSender senderWith(Future<bool> Function(DatabaseExecutor tx) fence) =>
+      CampaignReconcileSender(
+        store: store,
+        transport: transport,
+        sign: (b) async => fakeDer(b),
+        sequenceAllocator: () async => ++seq,
+        scopeFence: fence,
+        scopeCurrent: () async => scopeOk,
+        clock: () => clock,
+      );
+
   /// run 생성 + lease + 활성화 + 판 동결 + commit_acked checkpoint.
   Future<CampaignManifestFix> start({
     List<CampaignItem>? items,

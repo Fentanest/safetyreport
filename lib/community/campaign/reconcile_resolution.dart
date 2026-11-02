@@ -108,6 +108,10 @@ class ResolutionRefused extends ResolutionOutcome {
   final String reason;
 }
 
+class _ResolutionFenceClosed implements Exception {
+  const _ResolutionFenceClosed();
+}
+
 class ReconcileResolutionProducer {
   ReconcileResolutionProducer({
     required this.store,
@@ -207,6 +211,7 @@ class ReconcileResolutionProducer {
           await _put(tx, scope, 'm1dres_sup:$origin:$s',
               {'superseded_by_seq': seq, 'reason': 'base_changed'});
         }
+        if (!await guard.valid(tx)) throw const _ResolutionFenceClosed();
         return ResolutionProduced(record);
-      });
+      }).onError<_ResolutionFenceClosed>((_, _) => const ResolutionRefused('fenced'));
 }

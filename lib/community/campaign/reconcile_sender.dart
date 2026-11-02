@@ -20,6 +20,7 @@ import 'reconcile_model.dart';
 import 'reconcile_rec_store.dart';
 import 'reconcile_request.dart';
 import 'reconcile_transport.dart';
+import 'reconcile_write.dart';
 import 'run_key.dart';
 
 class CampaignReconcileSender {
@@ -153,28 +154,19 @@ class CampaignReconcileSender {
 
     // G9: HTTP 직전 재대조 + prepared→sent.
     if (!await scopeCurrent()) return const StepLostScope();
-    final marked = await store.transaction((tx) async {
-      final now = _clock().toUtc();
-      final fv = await reconcileTxFence(
-        tx,
-        store: store,
-        key: key,
-        leaseToken: leaseToken,
-        guard: guard,
-        scopeFence: scopeFence,
-        now: now,
-      );
-      if (fv != FenceVerdict.ok) return fv;
-      final run0 = await store.loadRun(key, tx);
-      if (run0 == null || run0.attemptSeq != a) return FenceVerdict.terminal;
-      final rec = RecStore(tx);
-      if (k.phase == KPhase.prepared) {
-        await rec.transition(run, a, k.requestId, KPhase.sent, now,
-            onlyFrom: {KPhase.prepared});
-      }
-      if (!await guard.valid(tx) || !await scopeFence(tx)) throw const _PostFence();
-      return FenceVerdict.ok;
-    }).onError<_PostFence>((_, _) => FenceVerdict.lostScope);
+    final FenceVerdict marked = await _write<FenceVerdict>(key, leaseToken, guard,
+            (tx, now) async {
+          final run0 = await store.loadRun(key, tx);
+          if (run0 == null || run0.attemptSeq != a) return FenceVerdict.terminal;
+          if (k.phase == KPhase.prepared) {
+            await RecStore(tx).transition(run, a, k.requestId, KPhase.sent, now,
+                onlyFrom: {KPhase.prepared});
+          }
+          return FenceVerdict.ok;
+        }).then((v) => v, onError: (Object e) {
+      if (e is WriteFenceClosed) return e.verdict;
+      throw e;
+    });
     if (marked != FenceVerdict.ok) return _fenceResult(marked, expectedAttemptSeq);
 
     final outcome = await sendClassified(transport, k.canonicalBody);
@@ -250,28 +242,42 @@ class CampaignReconcileSender {
     ReconcileUnitGuard guard,
     Duration hint,
   ) async {
-    final now = _clock().toUtc();
-    var until = now.add(hint < const Duration(seconds: 1) ? const Duration(seconds: 1) : hint);
-    await store.transaction((tx) async {
-      final n = _clock().toUtc();
-      final fv = await reconcileTxFence(tx,
-          store: store,
-          key: key,
-          leaseToken: leaseToken,
-          guard: guard,
-          scopeFence: scopeFence,
-          now: n);
-      final rec = RecStore(tx);
-      final run = key.stableId;
-      final cur = (await rec.get(run, 0, 'backoff'))?['until_ms'] as int?;
-      if (cur != null && cur > until.millisecondsSinceEpoch) {
-        until = DateTime.fromMillisecondsSinceEpoch(cur, isUtc: true);
-      }
-      if (fv != FenceVerdict.ok) return; // fence가 닫혔으면 쓰지 않는다
-      await rec.put(run, 0, 'backoff', {'until_ms': until.millisecondsSinceEpoch}, n);
-    });
+    var until = _clock().toUtc().add(
+        hint < const Duration(seconds: 1) ? const Duration(seconds: 1) : hint);
+    try {
+      until = await _write<DateTime>(key, leaseToken, guard, (tx, n) async {
+        final rec = RecStore(tx);
+        final run = key.stableId;
+        var u = until;
+        final cur = (await rec.get(run, 0, 'backoff'))?['until_ms'] as int?;
+        if (cur != null && cur > u.millisecondsSinceEpoch) {
+          u = DateTime.fromMillisecondsSinceEpoch(cur, isUtc: true);
+        }
+        await rec.put(run, 0, 'backoff', {'until_ms': u.millisecondsSinceEpoch}, n);
+        return u;
+      });
+    } on WriteFenceClosed {
+      // fence가 닫혔으면(사전·사후) 전부 rollback되어 아무것도 남지 않는다.
+    }
     return until;
   }
+
+  /// 모든 reconcile 쓰기의 단일 진입점 ([reconcileWriteTx]: pre·post fence + 전체 rollback).
+  Future<T> _write<T>(
+    CampaignRunKey key,
+    String leaseToken,
+    ReconcileUnitGuard guard,
+    Future<T> Function(DatabaseExecutor tx, DateTime now) action,
+  ) =>
+      reconcileWriteTx<T>(
+        store: store,
+        key: key,
+        leaseToken: leaseToken,
+        guard: guard,
+        scopeFence: scopeFence,
+        clock: _clock,
+        action: action,
+      );
 
   StepResult _fenceResult(FenceVerdict v, int expected) {
     switch (v) {
@@ -321,27 +327,25 @@ class CampaignReconcileSender {
     }
   }
 
+  /// attempt가 같을 때만 쓰는 단일 쓰기(wait·corrupt·정지 clear). pre/post fence와 전체
+  /// rollback은 [_write]가 한다. fence가 닫혔거나 attempt가 바뀌었으면 아무것도 쓰지 않는다.
   Future<void> _guardedPut(
     CampaignRunKey key,
     String leaseToken,
     int attempt,
     ReconcileUnitGuard guard,
     Future<void> Function(RecStore rec, DateTime now) body,
-  ) =>
-      store.transaction((tx) async {
-        final now = _clock().toUtc();
-        final fv = await reconcileTxFence(tx,
-            store: store,
-            key: key,
-            leaseToken: leaseToken,
-            guard: guard,
-            scopeFence: scopeFence,
-            now: now);
-        if (fv != FenceVerdict.ok) return;
+  ) async {
+    try {
+      await _write<void>(key, leaseToken, guard, (tx, now) async {
         final run0 = await store.loadRun(key, tx);
         if (run0 == null || run0.attemptSeq != attempt) return;
         await body(RecStore(tx), now);
       });
+    } on WriteFenceClosed {
+      // 전부 rollback됨.
+    }
+  }
 
   Future<_Created> _createRequest({
     required CampaignRunKey key,
@@ -391,44 +395,36 @@ class CampaignReconcileSender {
       phaseMs: _clock().toUtc().millisecondsSinceEpoch,
       deviceOnly: deviceOnly,
     );
-    final res = await store.transaction<StepResult?>((tx) async {
-      final now = _clock().toUtc();
-      final fv = await reconcileTxFence(tx,
-          store: store,
-          key: key,
-          leaseToken: leaseToken,
-          guard: guard,
-          scopeFence: scopeFence,
-          now: now);
-      if (fv != FenceVerdict.ok) return _fenceResult(fv, a);
-      final run0 = await store.loadRun(key, tx);
-      if (run0 == null || run0.attemptSeq != a) return const StepStaleAttempt();
-      final rec = RecStore(tx);
-      await rec.abandonOpenRequests(run, a, now);
-      // trav 준비: account 순회 요청이면 열린 trav가 없을 때 새 trav_id.
-      var travId = trav?['trav_id'] as String?;
-      if (!deviceOnly && !travOpen) {
-        travId = newUuidV4();
-        await rec.put(run, a, 'cursor', {
-          ...?trav,
-          'trav_id': travId,
-          'open': true,
-          'next_cursor': null,
-          'consumed': <String>[],
-          'page_no': 0,
-          'restarts': (trav?['restarts'] as num?)?.toInt() ?? 0,
-          'churn_total': (trav?['churn_total'] as num?)?.toInt() ?? 0,
-        }, now);
-      }
-      final withTrav = KRecord.fromJson({...k.toJson(), 'trav_id': travId});
-      await rec.insertRequest(withTrav, now);
-      await rec.setCurrentRequest(run, a, rid, now);
-      // 해결안 §4: action 뒤 commit 직전에 UnitFence/ScopeFence를 다시 확인한다.
-      if (!await guard.valid(tx) || !await scopeFence(tx)) {
-        throw const _PostFence();
-      }
-      return null;
-    }).onError<_PostFence>((_, _) => const StepLostScope());
+    StepResult? res;
+    try {
+      res = await _write<StepResult?>(key, leaseToken, guard, (tx, now) async {
+        final run0 = await store.loadRun(key, tx);
+        if (run0 == null || run0.attemptSeq != a) return const StepStaleAttempt();
+        final rec = RecStore(tx);
+        await rec.abandonOpenRequests(run, a, now);
+        // trav 준비: account 순회 요청이면 열린 trav가 없을 때 새 trav_id.
+        var travId = trav?['trav_id'] as String?;
+        if (!deviceOnly && !travOpen) {
+          travId = newUuidV4();
+          await rec.put(run, a, 'cursor', {
+            ...?trav,
+            'trav_id': travId,
+            'open': true,
+            'next_cursor': null,
+            'consumed': <String>[],
+            'page_no': 0,
+            'restarts': (trav?['restarts'] as num?)?.toInt() ?? 0,
+            'churn_total': (trav?['churn_total'] as num?)?.toInt() ?? 0,
+          }, now);
+        }
+        final withTrav = KRecord.fromJson({...k.toJson(), 'trav_id': travId});
+        await rec.insertRequest(withTrav, now);
+        await rec.setCurrentRequest(run, a, rid, now);
+        return null;
+      });
+    } on WriteFenceClosed catch (e) {
+      res = _fenceResult(e.verdict, a);
+    }
     if (res != null) return _Created.result(res);
     return _Created.ok(k);
   }
@@ -454,10 +450,6 @@ class CampaignReconcileSender {
     });
     return done;
   }
-}
-
-class _PostFence implements Exception {
-  const _PostFence();
 }
 
 class _Pre {
