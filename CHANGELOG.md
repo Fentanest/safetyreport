@@ -12,6 +12,13 @@
 - head namespace는 attempt 1이 기존 `campaign:<gen>:`, 2 이상이 `campaign:<gen>:a<n>:`이다. observation·tracking에 namespace/attempt를 저장해 복구 worker가 정확히 이어 간다. I10 target slot에는 attempt 2 이상에서만 `attempt_seq`가 들어가 attempt 1의 key·descriptor는 기존과 동일하다. M1c I1~I10과 서명 body·wire 계약은 바꾸지 않았다.
 - 시험: 저장 계약 단위 시험, 연산 수열 조합(curated 12 + seed `0x4d314341` 40), sender 3건, a2 namespace/target 1건.
 
+## 2026-11-02 — M3b legacy outbox 처분 원장
+
+- 원래 owner·dataset·local·binding·journal revision·raw/supplement 대응 증거로만 기존 v3 작업을 연결한다. 원본 outbox/journal을 수정·삭제하지 않고 이관·종결·보관된 봉인·확인 대기를 별도 SQLite 원장에 저장한다.
+- event 전 예약과 기존 event의 최초 연결을 구분하며, 최초 quarantine에는 비활성 역사 연결을 남긴다. 명시 resolution은 현재 처분/target 버전을 확인하고 소비하며 옛 응답이 새 target을 되돌리지 못한다.
+- metadata 16KiB 초과 항목은 작은 deferred-scan 참조로 보존해 정상 페이지 진행을 허용한다. 최소 기록도 저장할 수 없으면 전역 storage wait다.
+- 지도 업로드 패널에 이전 기록의 상태를 별도 표시한다. 원래 owner 검증·인증 전환 authority·M1d resolution 생산자 계약이 없는 경로는 봉인/대기이며, 현재 로그인이나 queue fence만으로 자동 이관을 열지 않는다.
+
 ## 2026-11-02 — completed 기록과 새 계정 설정의 수명 정합화
 
 - 설정 초기화·재인증·DB 가져오기 뒤 이전 username을 알 수 없어도, 디스크의 completed target이 새 후보와 다르면 확인·백업·새 계정 변경 절차를 실행한다. 성공한 C 설정이 이전 B target 때문에 gate/sync에서 계속 거부되는 문제와 같은 C 재로그인으로 복구되지 않는 문제를 고쳤다.

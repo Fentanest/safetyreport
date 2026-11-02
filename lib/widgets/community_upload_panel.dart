@@ -1,3 +1,4 @@
+import '../community/v3/legacy_outbox.dart';
 import 'dart:async';
 import '../community/raw_backfill_runtime.dart';
 // 지도 탭 공유 업로드 패널 (plan-final §8.4).
@@ -52,6 +53,7 @@ class CommunityPanelData {
     this.lastCentralAckAt,
     this.lastCentralAckUnknown = false,
     this.unreadSources = 0,
+    this.legacy = const LegacySummary(),
     this.controlState = 'ready',
     this.controlUntil,
     this.controlReason,
@@ -85,6 +87,7 @@ class CommunityPanelData {
 
   /// 읽지 못한 원문(source) 수(v3 소진 진단).
   final int unreadSources;
+  final LegacySummary legacy;
   final String controlState;
   final String? controlUntil;
   final String? controlReason;
@@ -132,6 +135,7 @@ Future<CommunityPanelData> loadCommunityPanelData({
       lastCentralAckAt: status.lastCentralAckAt,
       lastCentralAckUnknown: status.lastCentralAckUnknown,
       unreadSources: status.unreadSources,
+      legacy: status.legacy,
       controlState: status.controlState,
       controlUntil: status.controlUntil,
       controlReason: status.controlReason,
@@ -525,8 +529,8 @@ class CommunityUploadPanel extends StatelessWidget {
     }
     final lines = <String>[
       '전송 대기 ${data.pending}건',
-      if (data.unreadSources > 0)
-        '읽지 못한 원문 ${data.unreadSources}건(다시 시도 중)',
+      ...data.legacy.lines,
+      if (data.unreadSources > 0) '읽지 못한 원문 ${data.unreadSources}건(다시 시도 중)',
       if (data.authRequired > 0)
         '인증 필요 ${data.authRequired}건 — 다시 연결하면 대기 중인 자료를 그대로 보냅니다',
       if (data.controlState == 'cooling_down')
@@ -537,7 +541,7 @@ class CommunityUploadPanel extends StatelessWidget {
       if (data.nextRetryAt != null) '다음 재시도: ${kstLabel(data.nextRetryAt)}',
       data.lastCentralAckAt != null
           ? '마지막 중앙 저장 확인: ${kstLabel(data.lastCentralAckAt)}'
-          : data.lastCentralAckUnknown
+          : data.lastCentralAckUnknown || data.stored > 0
           ? '중앙 저장 확인 시각 미기록(이전 버전 기록)'
           : '중앙 저장 확인 기록 없음',
       if (data.stored > 0) '중앙 저장 ${data.stored}건 중 지도 반영 ${data.published}건',
