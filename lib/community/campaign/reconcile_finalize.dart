@@ -6,6 +6,8 @@
 // 어떤 단계든 CAS가 실패하면 tx 전체를 롤백한다.
 library;
 
+import 'dart:convert';
+
 import 'package:sqflite/sqflite.dart';
 
 import 'campaign_codec.dart' show campaignCanonicalDigest;
@@ -80,6 +82,7 @@ class ReconcileSettler {
     required this.guard,
     required this.scopeFence,
     required this.clock,
+    this.testBeforeCommit,
   });
 
   final CampaignStore store;
@@ -88,6 +91,10 @@ class ReconcileSettler {
   final ReconcileUnitGuard guard;
   final Future<bool> Function(DatabaseExecutor tx) scopeFence;
   final DateTime Function() clock;
+
+  /// 시험 전용 seam: 정착 tx의 모든 쓰기를 마친 직후, commit 직전에 호출된다
+  /// (프로세스 강제 종료 probe가 여기서 SIGKILL한다). 제품 배선은 null.
+  final void Function()? testBeforeCommit;
 
   String get _run => key.stableId;
 
@@ -171,7 +178,9 @@ class ReconcileSettler {
       await _corrupt(rec, 'fix_mismatch', k, cur, now);
       return const SettleOutcome(SettleKind.corrupt, reason: 'fix_mismatch');
     }
-    return _proceed(tx, rec, snap, kr, r, now);
+    final out = await _proceed(tx, rec, snap, kr, r, now);
+    testBeforeCommit?.call();
+    return out;
   }
 
   Future<SettleOutcome> _proceed(
@@ -517,7 +526,8 @@ class ReconcileSettler {
     // ---- K 정착, cov, poll ------------------------------------------------------
     await rec.transition(_run, a, rid, KPhase.settled, now, digest: digest);
     await rec.setCurrentRequest(_run, a, null, now);
-    if (r['target_count'] is int) {
+    // 응답 모양이 검증된(CommonOk) 경우에만 요약을 저장한다(비정상 값의 복사 금지).
+    if (common is CommonOk && r['target_count'] is int) {
       await rec.put(_run, a, 'cov', {
         'target': r['target_count'],
         'covered': r['covered_count'],
@@ -594,21 +604,42 @@ class ReconcileSettler {
 
   String _digest(Map<String, Object?> r) => campaignCanonicalDigest(r);
 
+  /// late 요약은 **검증된 짧은 scalar만** 채택한다(원문·임의 문자열 복사 금지).
+  /// 최종 UTF-8 크기가 [reconcileLateMaxBytes]를 넘으면 bounded 진단으로 바꾼다.
   Map<String, Object?> _lateSummary(Map<String, Object?> r, DateTime now) {
+    int? count(Object? v) =>
+        (v is int && v >= 0 && v <= 9007199254740991) ? v : null;
+    String? token(Object? v, {int max = 80}) => (v is String &&
+            v.isNotEmpty &&
+            v.length <= max &&
+            RegExp(r'^[A-Za-z0-9._:-]+$').hasMatch(v))
+        ? v
+        : null;
+    const states = ['manifest_incomplete', 'pending', 'superseded_waiting', 'complete'];
     final cert = r['certificate'];
     final dev = r['device'];
-    return {
+    final out = <String, Object?>{
       'at_ms': now.millisecondsSinceEpoch,
       'digest': _digest(r),
-      'state': r['state'],
-      'target': r['target_count'],
-      'covered': r['covered_count'],
-      'approved': r['approved_exclusion_count'],
-      'unresolved': r['unresolved_count'],
-      'device_state': dev is Map ? dev['state'] : null,
-      'certificate_id': cert is Map ? cert['certificate_id'] : null,
-      'cert_manifest_version': cert is Map ? cert['manifest_version'] : null,
+      'state': states.contains(r['state']) ? r['state'] : null,
+      'target': count(r['target_count']),
+      'covered': count(r['covered_count']),
+      'approved': count(r['approved_exclusion_count']),
+      'unresolved': count(r['unresolved_count']),
+      'device_state': (dev is Map && (dev['state'] == 'pending' || dev['state'] == 'complete'))
+          ? dev['state']
+          : null,
+      'certificate_id': cert is Map ? token(cert['certificate_id'], max: 36) : null,
+      'cert_manifest_version': cert is Map ? token(cert['manifest_version']) : null,
     };
+    if (utf8.encode(jsonEncode(out)).length > reconcileLateMaxBytes) {
+      return {
+        'at_ms': now.millisecondsSinceEpoch,
+        'digest': out['digest'],
+        'oversize': true,
+      };
+    }
+    return out;
   }
 
   Future<void> _corrupt(

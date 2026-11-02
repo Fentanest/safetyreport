@@ -22,6 +22,13 @@
 - `CampaignBoardBuilder`: 저장 상태에서 board를 산출하고, 동결된 attempt는 `campaign_attempt_items` 동결 판을 재생한다.
 - 완료 판단은 M1d 소관이다. M2는 `campaign_runs.state==complete`를 읽어 Pass를 `done`으로 기록할 뿐이며, lineage 변경 뒤 완료된 run은 보류(`lineage_complete_conflict`)한다.
 
+## 2026-11-02 — M1d 열린 한계 보완
+
+- 제품 ScopeFence(`campaignProductScopeFence`): context·local·snapshot 전 필드·`upload` lease(`campaign:<token>`)·로그인 epoch를 tx executor로 확인. `runReconcileStep`은 `scopeFence` 또는 `snapshot+liveOwner`가 없으면 시작하지 않는다.
+- GR-N 어댑터(`V3ReceiptGcEvidence`): 같은 content 튜플·같은 binding의 활성 E2, ACK accepted(stored/duplicate/attestation_promoted), receipt published+attested+id/content 상관일 때만 해결 증거.
+- D32 하드 상한 집행: `quarantineEntry`에 기본 꺼진 `v3QuarantineAdmission` 훅을 가산하고 `installQuarantineQuotaAdmission`으로 켠다. 새 격리만 typed storage wait로 거절(원본·기존 행 무변화, 자동 삭제 0).
+- 실제 프로세스 강제 종료 probe 3종(정착 tx commit 직전/직후, GC 삭제 tx commit 직전)과 시험 seam(`testBeforeCommit`).
+
 ## 2026-11-02 — M1d reconcile·certificate (D53, addendum v2/v3/v4, D54)
 
 - 서명된 `POST /campaign/reconcile`을 보내고 응답을 한 tx(`ReconcileSettler`)로 정착한다. 요청 행(K)은 append-only이며 `prepared→sent→settled|settled_stale|abandoned` 단조 phase만 허용한다(write-ahead 바이트로 ResendExact). 모든 상태 행은 `(run, attempt_seq)` 키이고 attempt가 바뀐 뒤 도착한 늦은 응답은 late 요약만 남기고 현재 attempt를 바꾸지 않는다(AT 결정표 30조합·11행).

@@ -79,6 +79,7 @@ CertVerdict verifyCertificate(
   required CertContext ctx,
   Map<String, Object?>? accountBlockForDevice,
 }) {
+  // completion.schema.json required 전체의 존재(누락은 우회가 아니라 검증 실패).
   const required = [
     'protocol',
     'certificate_id',
@@ -97,9 +98,37 @@ CertVerdict verifyCertificate(
     'covered_count',
     'approved_exclusion_count',
     'unresolved_count',
+    'not_public_count',
+    'issued_at',
+    'recovery_epoch',
+    'dataset_revision',
+    'eligibility_revision',
   ];
   for (final f in required) {
     if (!cert.containsKey(f)) return CertVerdict.fail('missing:$f');
+  }
+  // 스키마 형식: 의미 검증 전에 타입·범위를 먼저 확인한다.
+  final we = cert['writer_epoch'];
+  if (we is! int || we < 1 || we > 9007199254740991) {
+    return const CertVerdict.fail('writer_epoch_type');
+  }
+  final npc = cert['not_public_count'];
+  if (npc is! int || npc < 0 || npc > 9007199254740991) {
+    return const CertVerdict.fail('not_public_type');
+  }
+  final ia = cert['issued_at'];
+  if (ia is! String || !_utc.hasMatch(ia) || DateTime.tryParse(ia) == null) {
+    return const CertVerdict.fail('issued_at');
+  }
+  final re = cert['recovery_epoch'];
+  if (re != null && (re is! String || !_utc.hasMatch(re))) {
+    return const CertVerdict.fail('recovery_epoch');
+  }
+  for (final f in ['dataset_revision', 'eligibility_revision']) {
+    final v = cert[f];
+    if (v is! String || v.isEmpty || v.length > 80) {
+      return CertVerdict.fail(f);
+    }
   }
   // 신원·결합 (v1 §2.1)
   if (cert['protocol'] != 3) return const CertVerdict.fail('protocol');
@@ -147,10 +176,7 @@ CertVerdict verifyCertificate(
   if ((status == 'completed_with_gaps') != (a > 0)) {
     return const CertVerdict.fail('gaps_status');
   }
-  final np = cert['not_public_count'];
-  if (np != null && (np is! int || np < 0 || np > c)) {
-    return const CertVerdict.fail('not_public');
-  }
+  if (npc > c) return const CertVerdict.fail('not_public');
   for (final f in ['target_count', 'covered_count', 'approved_exclusion_count', 'unresolved_count']) {
     if (cert[f] != block[f]) return CertVerdict.fail('block_$f');
   }
@@ -171,17 +197,10 @@ CertVerdict verifyCertificate(
       if (at is int && t > at) return const CertVerdict.fail('device_gt_account');
     }
   }
-  // 시각 (v1 §2.5): UTC 형식, 미래 ±5분 초과 금지.
-  final issued = cert['issued_at'];
-  if (issued != null) {
-    if (issued is! String || !_utc.hasMatch(issued)) {
-      return const CertVerdict.fail('issued_at');
-    }
-    final at = DateTime.tryParse(issued);
-    if (at == null) return const CertVerdict.fail('issued_at');
-    if (at.isAfter(ctx.now.toUtc().add(const Duration(minutes: 5)))) {
-      return const CertVerdict.fail('issued_at_future');
-    }
+  // 시각 (v1 §2.5): 미래 ±5분 초과 금지(issued_at은 필수이므로 우회 불가).
+  final at = DateTime.parse(ia);
+  if (at.isAfter(ctx.now.toUtc().add(const Duration(minutes: 5)))) {
+    return const CertVerdict.fail('issued_at_future');
   }
   return const CertVerdict.ok();
 }

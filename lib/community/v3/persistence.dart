@@ -494,6 +494,12 @@ Future<bool> v3IsInactive(V3State state, String eventId) async {
 /// - 격리 raw를 work_log·진단·보고 로그에 복사하지 않는다: 여기서는
 ///   해시·ID만 marker/guard에 남긴다.
 /// - 해당 로컬 scope에만 보관한다 (scope 분리는 호출자가 보장).
+/// D32 하드 상한 집행점 (M1d 배선). 기본은 null(동작 변화 없음). 새 격리(기존
+/// `quarantined:` marker가 없는 event)를 저장하기 직전에 tx 안에서 호출되며 false면
+/// typed [V3StorageWait]로 거절한다. 원본은 지우지 않고(자동 삭제 0) 기존 위치에 둔다.
+typedef V3QuarantineAdmission = Future<bool> Function(V3State tx);
+V3QuarantineAdmission? v3QuarantineAdmission;
+
 Future<void> quarantineEntry(
   V3State state, {
   required String keyId,
@@ -511,6 +517,12 @@ Future<void> quarantineEntry(
 }) async {
   try {
     await v3Atomic(state, (state) async {
+      final admit = v3QuarantineAdmission;
+      if (admit != null &&
+          await state.read('quarantined:$keyId') == null &&
+          !await admit(state)) {
+        throw const V3StorageWait();
+      }
       final atMs =
           quarantinedAtMs ?? DateTime.now().toUtc().millisecondsSinceEpoch;
       // marker에는 원문·raw를 넣지 않는다. 해시·ID·사유만 둔다.
