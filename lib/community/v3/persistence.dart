@@ -279,6 +279,141 @@ Future<Map<String, Object?>?> v3JournalEvidence(
   }
 }
 
+/// I2/I3: a G has a set of independent unresolved barriers, not one owner.
+String v3IntentPrefix(String guardKey) =>
+    'qintent:${guardKey.substring('qguard:'.length)}:';
+
+Map<String, Object?> _barrier(String id, Map<String, Object?> marker) {
+  final known = compactV3QuarantineMarker(marker);
+  return {
+    'source_report_id': known['source_report_id'],
+    'raw_sha256': known['raw_sha256'],
+    'supplement_sha256': known['supplement_sha256'],
+    'connection_id': known['connection_id'],
+    'consent_grant_id': known['consent_grant_id'],
+    'writer_epoch': known['writer_epoch'],
+    ...compactV3Observation(marker),
+    if (known['observation'] is Map)
+      ...compactV3Observation(known['observation'] as Map),
+    'quarantined_event_id': id,
+    'quarantined_at_ms': known['quarantined_at_ms'],
+    'floor_revision': marker['floor_revision'] is int
+        ? marker['floor_revision']
+        : null,
+  };
+}
+
+/// Legacy markers are folded in once. A repair tombstone always wins, including
+/// after reopen or when the summary was removed by an older implementation.
+Future<Map<String, Map<String, Object?>>> v3UnresolvedIntents(
+  V3State state,
+  String guardKey,
+) async {
+  final guard = await state.read(guardKey);
+  final out = <String, Map<String, Object?>>{};
+  for (final row in (await state.entries(v3IntentPrefix(guardKey))).values) {
+    final id = row['quarantined_event_id'];
+    if (id is String && await state.read('repair:$id') == null) {
+      out[id] = _barrier(id, row);
+    }
+  }
+  if (out.isEmpty &&
+      guard != null &&
+      guard['quarantined_event_id'] is String &&
+      await state.read('repair:${guard['quarantined_event_id']}') == null) {
+    out[guard['quarantined_event_id'] as String] = _barrier(
+      guard['quarantined_event_id'] as String,
+      guard,
+    );
+  }
+  if (guard?['guard_version'] != 2) {
+    final id = guard?['quarantined_event_id'];
+    if (id is String && await state.read('repair:$id') == null) {
+      out.putIfAbsent(id, () => _barrier(id, guard!));
+    }
+    for (final entry in (await state.entries('quarantined:')).entries) {
+      final marker = entry.value,
+          id = entry.key.substring('quarantined:'.length);
+      if (marker['source_report_id'] is! String ||
+          marker['raw_sha256'] is! String ||
+          marker['supplement_sha256'] is! String) {
+        continue;
+      }
+      final key = quarantineGuardKey(
+        sourceReportId: marker['source_report_id'] as String,
+        rawSha256: marker['raw_sha256'],
+        supplementSha256: marker['supplement_sha256'],
+        connectionId: marker['connection_id'],
+        consentGrantId: marker['consent_grant_id'],
+        writerEpoch: marker['writer_epoch'],
+      );
+      if (key == guardKey && await state.read('repair:$id') == null) {
+        out[id] = {...?out[id], ..._barrier(id, marker)};
+      }
+    }
+  }
+  return out;
+}
+
+Future<void> _storeIntentSet(
+  V3State state,
+  String key,
+  Map<String, Map<String, Object?>> intents, {
+  Map<String, Object?>? markerBudget,
+}) async {
+  if (intents.isEmpty) {
+    await state.remove(key);
+    return;
+  }
+  // The representative is for display/backward compatibility only. Permission
+  // is checked against EACH barrier. The axes below are never interchanged.
+  final rows = intents.values.toList()
+    ..sort((a, b) {
+      final rev = (b['source_revision'] as int? ?? -1).compareTo(
+        a['source_revision'] as int? ?? -1,
+      );
+      return rev != 0
+          ? rev
+          : '${a['quarantined_event_id']}'.compareTo(
+              '${b['quarantined_event_id']}',
+            );
+    });
+  final representative = rows.first;
+  final summary = <String, Object?>{
+    ...representative,
+    'guard_version': 2,
+    'intent_count': rows.length,
+    'intent_prefix': v3IntentPrefix(key),
+  };
+  for (final axis in [
+    'quarantined_at_ms',
+    'source_revision',
+    'journal_revision',
+    'campaign_generation',
+    'floor_revision',
+  ]) {
+    final values = rows.map((row) => row[axis]).whereType<int>();
+    summary[axis] = values.isEmpty
+        ? null
+        : values.reduce((a, b) => a > b ? a : b);
+  }
+  if (markerBudget != null &&
+      utf8.encode(jsonEncode(markerBudget)).length +
+              utf8.encode(jsonEncode(summary)).length +
+              utf8.encode(jsonEncode(representative)).length >
+          v3MetadataMaxBytes) {
+    throw const V3StorageWait();
+  }
+  for (final entry in intents.entries) {
+    await writeV3Metadata(
+      state,
+      '${v3IntentPrefix(key)}${entry.key}',
+      entry.value,
+    );
+  }
+  await writeV3Metadata(state, key, summary);
+}
+
 /// 격리 명시 해제 (repair 경로).
 ///
 /// 명시적 repair 요청과 queue 재깨움 참조를 기록하고 intent guard만 해제한다.
@@ -302,9 +437,12 @@ Future<bool> repairQuarantined(V3State state, String eventId) async {
       consentGrantId: marker['consent_grant_id'],
       writerEpoch: marker['writer_epoch'],
     );
-    if ((await tx.read(key))?['quarantined_event_id'] == eventId) {
-      await tx.remove(key);
-    }
+    // I3: release exactly this barrier; R prevents legacy normalization from
+    // recreating it. Other unresolved intents are rebuilt/preserved atomically.
+    await tx.remove('${v3IntentPrefix(key)}$eventId');
+    final unresolved = await v3UnresolvedIntents(tx, key);
+    unresolved.remove(eventId);
+    await _storeIntentSet(tx, key, unresolved);
 
     return true;
   });
@@ -423,42 +561,25 @@ Future<void> quarantineEntry(
           consentGrantId: consentGrantId,
           writerEpoch: writerEpoch,
         );
-        final previous = await state.read(guardKey);
-        // Historical q evidence is immutable; the live intent barrier advances
-        // once for each new exact marker. Replaying an old marker never rewinds it.
-        final markedAt = existingMarker?['quarantined_at_ms'];
-        final previousAt = previous?['quarantined_at_ms'];
-        final revision = observation?['source_revision'];
-        final previousRevision = previous?['source_revision'];
-        final laterMarker =
-            (markedAt is int && previousAt is int && markedAt > previousAt) ||
-            (revision is int &&
-                previousRevision is int &&
-                revision > previousRevision);
-        final candidateAt = markedAt is int ? markedAt : atMs;
-        if (previous == null || existingMarker == null || laterMarker) {
+        // I1/I2/I3: q evidence is immutable; unresolved intent membership is
+        // additive. A first marker for an OLD observation cannot replace E2.
+        final unresolved = await v3UnresolvedIntents(state, guardKey);
+        if (await state.read('repair:$keyId') == null &&
+            await state.read('${v3IntentPrefix(guardKey)}$keyId') == null) {
+          final exact = existingMarker ?? marker;
           final floor = (await state.read('rev:$src'))?['max'];
-          final guard = <String, Object?>{
-            'source_report_id': src,
-            'raw_sha256': rawSha256,
-            'supplement_sha256': supplementSha256,
-            'connection_id': connectionId ?? '',
-            'consent_grant_id': consentGrantId ?? '',
-            'writer_epoch': writerEpoch ?? '',
-            'quarantined_event_id': keyId,
-            'quarantined_at_ms': previousAt is int && previousAt > candidateAt
-                ? previousAt
-                : candidateAt,
+          unresolved[keyId] = {
+            ...?unresolved[keyId],
+            ..._barrier(keyId, exact),
             'floor_revision': floor is int ? floor : null,
-            if (observation != null) ...compactV3Observation(observation),
           };
-          if (utf8.encode(jsonEncode(guard)).length +
-                  utf8.encode(jsonEncode(marker)).length >
-              16 * 1024) {
-            throw const V3StorageWait();
-          }
-          await state.write(guardKey, guard);
         }
+        await _storeIntentSet(
+          state,
+          guardKey,
+          unresolved,
+          markerBudget: marker,
+        );
       }
       await state.remove('receipt_due:$keyId');
     });

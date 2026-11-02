@@ -47,6 +47,14 @@ content hash 일치는 queue input을 찾는 조건이며 전송 완료의 증�
 
 handoff의 ACK/content/observation/binding/receipt는 allow-list 필드만 투영한다. full ACK와 late/q 응답은 별도 증거 행이고 compact tracking과 구분한다. tracking·receipt·observation·item 연결/settlement/handoff는 UTF-8 16KiB 검사를 통과해야 저장한다. tracking 한도 검사는 ACK/due/batch 삭제 이전의 동일 transaction 안에서 수행한다. 기존 full-ACK tracking도 cached finalize에서 필요한 필드만 다시 저장한다. dataset 필수 문자열과 현재 dataset의 정확한 일치를 먼저 검사하고, account/binding/origin의 잘못된 타입도 HTTP 허가로 해석하지 않는다. binding 판단 자료 부재는 보수적으로 대기한다.
 
+#### M1c fix2 상태기계 정정
+
+I1/I2/I8: 단일 guard owner만으로 순서를 비교하지 않는다. `qintent:<G hash>:<event ID>`는 각 미해결 intent의 compact 기준이며 `qguard:G`는 발견용 요약이다. wire revision, journal revision, generation, 격리 시각은 별개 축이고 새 관측 허가는 각 barrier 모두를 통과해야 한다. 요약의 대표 ID는 호환/표시용이며 허가 근거가 아니다. legacy marker/guard는 repair를 제외해 보수적으로 합친다.
+
+I3: `repair:`는 단순한 요청 flag가 아니라 해당 exact event barrier의 영속 해제 기록이다. repair는 자기 barrier만 제거하고 나머지 집합으로 요약을 다시 쓴다. 이후 marker replay/비전송 정상화는 해제된 barrier를 재생성하지 않는다. exact marker와 q payload의 역사·inactive 상태는 유지한다.
+
+I4/I6/I7: fresh 입력에 queue 관측이 있으면, 외부 journal 증거를 먼저 읽고 로컬 scope/lease transaction 안에서 기존 intent 연결의 허가를 판정한다. 거절 시 head/observation/wire floor는 쓰지 않는다. 허가된 checkpoint와 link 저장 중단은 구분한다: link savepoint 실패는 link 전체를 되돌리고 허가된 checkpoint를 같은 event 재시작에 남기며 HTTP는 보내지 않는다. I5: cached finalize/quarantine commit 뒤 settlement를 fresh 제외 집합에 먼저 반영하되, 완료 item만 제외하며 같은 content의 미정착 item을 함께 생략하지 않는다. 예전 drain에서 finalize됐지만 현재 item의 결과가 없는 경우에도, immutable intent 연결과 알려진 tracking 결과가 있으면 head를 새로 만들지 않고 완료를 복구한다.
+
 ## CI 실행안 (D14 및 내부 트랙 추가 승인, 실행 대기)
 
 기존 `build-apk.yml`의 기본 `alpha`는 기존 서버·무-flavor를 유지한다. 새 수동 입력 `profile=staging-internal`만 staging entry/flavor와 고정 HTTPS를 사용해 Play `internal` 트랙으로 보낸다. `play-track.yml`은 이미 올라간 빌드 이동용이라 이번 신규 빌드에 사용하지 않는다. staging 빌드를 production으로 승격하지 않는다.

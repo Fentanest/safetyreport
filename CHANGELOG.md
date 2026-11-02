@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-11-02 — M1c guard·repair·intent 선택 상태기계
+
+- 같은 G의 미해결 intent를 `qintent:`에 각각 보존한다. guard 요약의 wire/journal/generation 축은 독립적으로 유지하고, 새 intent 허가는 모든 미해결 barrier에 대해 확인한다. 늦게 격리된 옛 event가 최신 기준을 덮지 않는다.
+- repair 해제를 영속 tombstone으로 처리하여 marker/active batch 정상화와 reopen이 barrier를 되살리지 않는다. 옛 exact marker/q 증거는 그대로 inactive로 보존한다.
+- intent 연결 허가를 event 저장 전 로컬 transaction 안에서 검사한다. 거절은 head/observation/floor를 남기지 않으며, 허가 후 link 저장 실패는 SQLite savepoint로 link만 롤백하고 복구 checkpoint를 유지한다.
+- cached finalize의 durable 결과를 fresh 선택 전에 반영하고, head 없는 같은 item 복구는 연결된 tracking으로 완료한다. 실제 SQLite 순서 조합 62개를 고정 seed로 검증한다.
+
 ## 2026-11-02 — M1c R2 반복 격리·관측 연결·인계 metadata·scope 보완
 
 - 같은 content/binding의 새 intent가 다시 격리되면 현재 guard 기준을 원자적으로 갱신한다. 원래 q 증거는 보존하고, 옛 marker의 반복 처리나 repair는 새 guard를 되돌리거나 지우지 않는다.

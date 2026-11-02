@@ -120,38 +120,47 @@ class V3Upload {
         // input과 raw가 같거나 나중에 ACK를 읽었다는 사실을 증거로 삼지
         // 않는다. journal revision 증거는 선택 행과 content 결합까지 확인
         // 하는 쪽에서 다룬다 (v3 §3a).
-        final atMs = guard['quarantined_at_ms'];
-        var verified = false;
-        if (atMs is int) {
-          final receipts = await state.entries('receipt:');
-          verified = hasVerifiedNewerObservation(
-            receiptRows: receipts.values,
-            sourceReportId: sourceId,
-            rawSha256: rawSha,
-            supplementSha256: suppSha,
-            quarantinedAtMs: atMs,
-            binding: binding,
-            trackingRows: await state.entries('tracking:'),
-          );
-        }
-        final oldJournal = guard['journal_revision'];
-        final newJournal = evidence?['journal_revision'];
-        final oldGeneration = guard['campaign_generation'];
-        final generation = int.tryParse(
-          headNamespace.split(':').elementAtOrNull(1) ?? '',
-        );
-        if (oldJournal is int &&
-            newJournal is int &&
-            newJournal > oldJournal &&
-            revisionOverride == newJournal &&
-            generation != null &&
-            (oldGeneration is! int || generation > oldGeneration) &&
-            evidence?['raw_sha256'] == rawSha &&
-            evidence?['supplement_sha256'] == suppSha) {
-          verified = true;
-        }
-        if (!verified) {
+        final unresolved = await v3UnresolvedIntents(state, guardKey);
+        if (unresolved.isEmpty) {
+          // I8: an inconsistent summary is not proof of release.
           throw StateError('quarantined');
+        }
+        final receipts = await state.entries('receipt:');
+        final tracking = await state.entries('tracking:');
+        // I2: EVERY unresolved intent must admit the proposed new intent.
+        for (final barrier in unresolved.values) {
+          final atMs = barrier['quarantined_at_ms'];
+          var verified = false;
+          if (atMs is int) {
+            verified = hasVerifiedNewerObservation(
+              receiptRows: receipts.values,
+              sourceReportId: sourceId,
+              rawSha256: rawSha,
+              supplementSha256: suppSha,
+              quarantinedAtMs: atMs,
+              binding: binding,
+              trackingRows: tracking,
+            );
+          }
+          final oldJournal = barrier['journal_revision'];
+          final newJournal = evidence?['journal_revision'];
+          final oldGeneration = barrier['campaign_generation'];
+          final generation = int.tryParse(
+            headNamespace.split(':').elementAtOrNull(1) ?? '',
+          );
+          if (oldJournal is int &&
+              newJournal is int &&
+              newJournal > oldJournal &&
+              revisionOverride == newJournal &&
+              generation != null &&
+              (oldGeneration is! int || generation > oldGeneration) &&
+              evidence?['raw_sha256'] == rawSha &&
+              evidence?['supplement_sha256'] == suppSha) {
+            verified = true;
+          }
+          if (!verified) {
+            throw StateError('quarantined');
+          }
         }
       }
     }
@@ -261,6 +270,124 @@ class V3Upload {
       });
     }
     return row;
+  }
+
+  /// I4/I6/I7: validate the old link while holding the local transaction,
+  /// before event() can write H/O/F. Link I/O failure is a different outcome:
+  /// keep the permitted write-ahead checkpoint, roll back all link writes.
+  Future<Map<String, Object?>?> _selectAndLink(
+    Map<String, Object?> input,
+    List<V3QueueObservation> observations,
+    Map<String, Object?>? binding,
+    int? revisionOverride,
+  ) async {
+    final items = observations.where((item) => item.matches(input)).toList();
+    if (items.isEmpty) {
+      return event(input, binding: binding, revisionOverride: revisionOverride);
+    }
+    final evidence = await journalEvidence?.call(
+      input,
+    ); // no external DB calls inside tx
+    await fence();
+    Object? linkFailure;
+    Map<String, Object?>? selected;
+    try {
+      selected = await v3Atomic<Map<String, Object?>?>(state, (tx) async {
+        final head = await tx.read(
+          'head:$headNamespace${input['source_report_id']}',
+        );
+        final headEvent = head?['event'];
+        final content = v3Hash({
+          'source_report_id': input['source_report_id'],
+          'raw_sha256': (input['raw'] as Map?)?['sha256'],
+          'supplement_sha256': input['supplement_sha256'],
+        });
+        for (final item in items) {
+          final previous = await tx.read(
+            'intent_item:${v3Hash(item.scope)}:${item.itemId}',
+          );
+          if (previous == null) continue;
+          if (previous['identity'] != item.identity ||
+              previous['source_id'] != item.sourceId ||
+              previous['event_id'] is! String) {
+            return null;
+          }
+          final oldId = previous['event_id'];
+          final replacement =
+              await tx.read('superseded:$oldId') != null ||
+              await tx.read('repair:$oldId') != null;
+          if (!replacement &&
+              (headEvent is! Map ||
+                  headEvent['event_id'] != oldId ||
+                  head?['content'] != content ||
+                  head?['binding'] !=
+                      (binding == null ? null : v3Hash(binding)) ||
+                  (revisionOverride != null &&
+                      head?['revision'] != revisionOverride))) {
+            return null;
+          }
+        }
+        final selector = V3Upload(
+          api: api,
+          state: tx,
+          session: session,
+          sequence: sequence,
+          sign: sign,
+          current: () async => true,
+          runId: runId,
+          headNamespace: headNamespace,
+          now: now,
+          journalEvidence: (_) async => evidence,
+        );
+        Map<String, Object?> e;
+        try {
+          e = await selector.event(
+            input,
+            binding: binding,
+            revisionOverride: revisionOverride,
+          );
+        } on StateError catch (error) {
+          if ([
+            'quarantined',
+            'unresolved',
+            'campaign_head_conflict',
+            'campaign_head_revision_mismatch',
+            'campaign_revision_stale',
+          ].contains(error.message)) {
+            throw _SelectionDeferred(error);
+          }
+          rethrow;
+        }
+        final id = e['event_id'] as String;
+        if (tx is SqlV3State) await tx.db.execute('SAVEPOINT v3_intent_links');
+        try {
+          for (final item in items) {
+            await writeV3Metadata(
+              tx,
+              'intent_item:${v3Hash(item.scope)}:${item.itemId}',
+              {
+                ...item.toJson(),
+                'event_id': id,
+                'source_revision': e['source_revision'],
+              },
+            );
+          }
+          if (tx is SqlV3State) {
+            await tx.db.execute('RELEASE SAVEPOINT v3_intent_links');
+          }
+        } catch (error) {
+          if (tx is! SqlV3State) rethrow;
+          await tx.db.execute('ROLLBACK TO SAVEPOINT v3_intent_links');
+          await tx.db.execute('RELEASE SAVEPOINT v3_intent_links');
+          linkFailure = error;
+        }
+        return e;
+      });
+    } on _SelectionDeferred catch (deferred) {
+      throw deferred.original;
+    }
+    if (linkFailure != null) throw const V3StorageWait();
+    return selected;
   }
 
   Future<V3UploadResult> run({
@@ -446,12 +573,24 @@ class V3Upload {
       await v3Atomic(state, (tx) async {
         final marker = await tx.read(entry.key);
         if (marker == null) return;
-        if (await tx.read('qbatch:$id') == null &&
-            !batches.containsKey('batch:$id')) {
-          await writeV3Metadata(tx, entry.key, {
-            ...compactV3QuarantineMarker(marker),
-            'evidence': 'missing',
-          });
+        if (!batches.containsKey('batch:$id')) {
+          // I3/I8: orphan legacy markers still supply unresolved membership.
+          // The repair tombstone is authoritative even without an active batch.
+          await quarantineEntry(
+            tx,
+            keyId: id,
+            reason: 'legacy_marker',
+            sourceReportId: marker['source_report_id'] is String
+                ? marker['source_report_id'] as String
+                : null,
+            rawSha256: marker['raw_sha256'],
+            supplementSha256: marker['supplement_sha256'],
+            connectionId: marker['connection_id'],
+            consentGrantId: marker['consent_grant_id'],
+            writerEpoch: marker['writer_epoch'],
+            observation: (marker['observation'] as Map?)
+                ?.cast<String, Object?>(),
+          );
         }
         await tx.remove('receipt_due:$id');
       });
@@ -593,55 +732,80 @@ class V3Upload {
         result['waiting'] = result['waiting']! + 1;
       }
     }
+    // I5/I8: durable completion precedes fresh selection, including head loss.
+    for (final item in observations) {
+      if (settled.contains(item.itemId)) continue;
+      var saved = await loadSettlement(item);
+      if (saved == null && item.state == 'ready') {
+        final link = await state.read(
+          'intent_item:${v3Hash(item.scope)}:${item.itemId}',
+        );
+        final id = link?['event_id'];
+        if (id is String && !await v3IsInactive(state, id)) {
+          final tracking = await state.read('tracking:$id');
+          final e = tracking?['event'];
+          final ackRows = (tracking?['ack'] as Map?)?['results'];
+          if (e is Map &&
+              item.matches(e.cast<String, Object?>()) &&
+              ackRows is List &&
+              ackRows.length == 1 &&
+              ackRows.single is Map &&
+              [
+                'stored',
+                'duplicate',
+                'attestation_promoted',
+                'stale_ignored',
+                'superseded',
+                'quarantined',
+                'rejected',
+              ].contains((ackRows.single as Map)['status'])) {
+            await fence();
+            await v3Atomic(state, (tx) async {
+              if (jsonEncode(await tx.read('tracking:$id')) !=
+                      jsonEncode(tracking) ||
+                  await v3IsInactive(tx, id)) {
+                return;
+              }
+              await settleEvent(
+                tx,
+                e.cast<String, Object?>(),
+                id,
+                'delivered',
+                'tracking:$id',
+              );
+            });
+            saved = await loadSettlement(item);
+          }
+        }
+      }
+      if (saved != null && settled.add(item.itemId)) {
+        result.settlements.add(V3Settlement.fromJson(saved));
+      }
+    }
     for (final input in inputs.take(20)) {
       await fence();
-      if (observations.any(
-        (o) => o.matches(input) && settled.contains(o.itemId),
-      )) {
+      // I5/I6: completion excludes ITEMS, not all aliases of their content.
+      final remaining = observations
+          .where((o) => !settled.contains(o.itemId))
+          .toList();
+      if (observations.any((o) => o.matches(input)) &&
+          !remaining.any((o) => o.matches(input))) {
         continue;
       }
       if (waitingSources.contains(input['source_report_id'])) continue;
       try {
-        final e = await event(
+        final e = await _selectAndLink(
           input,
-          binding: binding,
-          revisionOverride:
-              revisionOverrides?[input['source_report_id'] as String],
+          remaining,
+          binding,
+          revisionOverrides?[input['source_report_id'] as String],
         );
-        final id = e['event_id'] as String;
-        // A stored key/body mismatch cannot be interpreted as a cache miss.
-        if (await v3IsInactive(state, id)) continue;
-        final linked = await v3Atomic(state, (tx) async {
-          for (final item in observations.where(
-            (item) => item.matches(input),
-          )) {
-            final key = 'intent_item:${v3Hash(item.scope)}:${item.itemId}';
-            final previous = await tx.read(key);
-            if (previous != null &&
-                (previous['identity'] != item.identity ||
-                    previous['source_id'] != item.sourceId)) {
-              return false;
-            }
-            if (previous != null && previous['event_id'] != id) {
-              final oldId = previous['event_id'];
-              if (await tx.read('superseded:$oldId') == null &&
-                  await tx.read('repair:$oldId') == null) {
-                return false;
-              }
-            }
-            final link = {
-              ...item.toJson(),
-              'event_id': id,
-              'source_revision': e['source_revision'],
-            };
-            await writeV3Metadata(tx, key, link);
-          }
-          return true;
-        });
-        if (!linked) {
+        if (e == null) {
           result['waiting'] = result['waiting']! + 1;
           continue;
         }
+        final id = e['event_id'] as String;
+        if (await v3IsInactive(state, id)) continue;
         events[id] = e;
       } on StateError catch (error) {
         if (!['quarantined', 'unresolved'].contains(error.message)) rethrow;
@@ -1432,4 +1596,12 @@ String _failureTransition(V3Failure error) {
     return 'quarantine';
   }
   return 'wait';
+}
+
+/// Domain waits must roll back selection but remain per-item waits, not a
+/// storage failure that aborts unrelated healthy work (I4/I9).
+class _SelectionDeferred extends V3Failure {
+  _SelectionDeferred(this.original)
+    : super('selection_deferred', retryable: false);
+  final StateError original;
 }
