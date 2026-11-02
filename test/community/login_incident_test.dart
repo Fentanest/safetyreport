@@ -1,3 +1,4 @@
+import 'package:safetyreport/services/community_identity_transition.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -140,7 +141,7 @@ void main() {
           }
           fail('unexpected endpoint');
         });
-        final svc = CommunityAuthService(
+        final svc = CommunityAuthService(identityTransitions: CommunityIdentityTransition.uncoordinatedForTesting(),
           config: CommunityAuthConfig.validate(
             url: url,
             key: 'sb_publishable_fixture',
@@ -290,7 +291,7 @@ void main() {
         if (r.url.path.endsWith('/user')) return stalled.future;
         return http.Response('', 204);
       });
-      final svc = CommunityAuthService(
+      final svc = CommunityAuthService(identityTransitions: CommunityIdentityTransition.uncoordinatedForTesting(),
         config: CommunityAuthConfig.validate(
           url: url,
           key: 'sb_publishable_fixture',

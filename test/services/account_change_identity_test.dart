@@ -1,3 +1,4 @@
+import 'package:safetyreport/services/community_identity_transition.dart';
 import 'dart:convert';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -28,7 +29,7 @@ void main() {
         });
         var requests = 0;
         final storage = AccountChangeStorageProbe();
-        final auth = CommunityAuthService(
+        final auth = CommunityAuthService(identityTransitions: CommunityIdentityTransition.uncoordinatedForTesting(),
           config: testAuthConfig(),
           storage: storage,
           client: MockClient((_) async {
@@ -52,7 +53,7 @@ void main() {
     'local identity revision changes before async mode-clear storage work',
     () async {
       FlutterSecureStorage.setMockInitialValues({});
-      final auth = CommunityAuthService();
+      final auth = CommunityAuthService(identityTransitions: CommunityIdentityTransition.uncoordinatedForTesting(), );
       final revision = auth.accountIdentityRevision;
       final pending = auth.clearForModeChange();
       expect(auth.accountIdentityRevision, greaterThan(revision));

@@ -1,3 +1,4 @@
+import 'package:safetyreport/services/community_identity_transition.dart';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -44,7 +45,7 @@ final _fakeSupabase = MockClient((req) async {
   return http.Response('', 404);
 });
 
-CommunityAuthService _service({bool configured = true}) => CommunityAuthService(
+CommunityAuthService _service({bool configured = true}) => CommunityAuthService(identityTransitions: CommunityIdentityTransition.uncoordinatedForTesting(),
   config: configured
       ? CommunityAuthConfig.validate(url: _supabase, key: 'sb_publishable_t')
       : CommunityAuthConfig.validate(url: '', key: ''),

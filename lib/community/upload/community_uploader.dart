@@ -1258,7 +1258,7 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
       V3AppRuntime? runtime;
       try {
         runtime = await V3AppRuntime.open();
-        final outcome = await runtime.upload(
+        final outcome = await runtime.uploadWithProductAuthority(
           ctx,
           clientVersion,
           trigger,

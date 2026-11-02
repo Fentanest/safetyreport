@@ -1,3 +1,4 @@
+import 'package:safetyreport/services/community_identity_transition.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/widgets.dart';
@@ -60,7 +61,7 @@ void main() {
         ),
       );
       var authRequests = 0;
-      final auth = CommunityAuthService(
+      final auth = CommunityAuthService(identityTransitions: CommunityIdentityTransition.uncoordinatedForTesting(),
         config: cfg,
         client: MockClient((_) async {
           authRequests++;
@@ -153,7 +154,7 @@ void main() {
           calls++;
           return http.Response('{}', 500);
         });
-        final auth = CommunityAuthService(
+        final auth = CommunityAuthService(identityTransitions: CommunityIdentityTransition.uncoordinatedForTesting(),
           config: cfg,
           client: raw,
           launcher: (_) async => true,

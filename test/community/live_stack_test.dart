@@ -1,3 +1,4 @@
+import 'package:safetyreport/services/community_identity_transition.dart';
 // 모바일(Standalone) 커뮤니티 경로 — 실제 로컬 통합 스택(합성 Supabase ci0926-int) 수직 테스트. 기본은 건너뛴다.
 //
 // 실행(map integration worktree 에서 스택·가짜 카카오·함수 서빙이 떠 있어야 한다):
@@ -211,7 +212,7 @@ void main() {
       'connected_at': DateTime.now().toUtc().toIso8601String(),
       'state': 'active',
     });
-    final svc = CommunityAuthService(
+    final svc = CommunityAuthService(identityTransitions: CommunityIdentityTransition.uncoordinatedForTesting(),
       config: CommunityAuthConfig.validate(url: api, key: key, allowLoopbackHttp: true),
       storage: const FlutterSecureStorage(),
     );

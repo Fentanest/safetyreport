@@ -1,3 +1,4 @@
+import 'package:safetyreport/services/community_identity_transition.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -215,7 +216,7 @@ void main() {
     () async {
       var time = DateTime.utc(2026, 10, 7);
       var launches = 0;
-      final auth = CommunityAuthService(
+      final auth = CommunityAuthService(identityTransitions: CommunityIdentityTransition.uncoordinatedForTesting(),
         config: testAuthConfig(),
         launcher: (_) async {
           launches++;

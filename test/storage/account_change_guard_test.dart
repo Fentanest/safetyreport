@@ -53,6 +53,7 @@ void main() {
   final realBackup = LocalDbService.accountBackupDirectory;
 
   setUp(() async {
+    installAccountSessionFence();
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
     dir = await Directory.systemTemp.createTemp('sr-account-guard-');
@@ -125,6 +126,7 @@ void main() {
     before = await digest(db);
   });
   tearDown(() async {
+    clearAccountSessionFence();
     AccountChangeGuard.afterFenceForTest = null;
     CommunityUploadHooks.beginDeletion = null;
     CommunityUploadHooks.confirmDeletion = null;

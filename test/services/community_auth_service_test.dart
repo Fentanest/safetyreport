@@ -1,3 +1,4 @@
+import 'package:safetyreport/services/community_identity_transition.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -146,7 +147,7 @@ void main() {
   );
 
   CommunityAuthService build({CommunityAuthConfig? cfg, CommunityRefreshLock? lock}) =>
-      CommunityAuthService(
+      CommunityAuthService(identityTransitions: CommunityIdentityTransition.uncoordinatedForTesting(),
         config: cfg ?? config,
         refreshLock: lock,
         client: fake.client,
@@ -233,7 +234,7 @@ void main() {
     });
 
     test('브라우저를 못 열면 대기 로그인을 지운다', () async {
-      svc = CommunityAuthService(
+      svc = CommunityAuthService(identityTransitions: CommunityIdentityTransition.uncoordinatedForTesting(),
         config: config,
         client: fake.client,
         storage: const FlutterSecureStorage(),
@@ -349,7 +350,7 @@ void main() {
 
     test('D2-05: 새 세션 저장이 실패하면 후보와 확인 화면을 유지하고 다시 누르면 연결된다', () async {
       final failing = _FailFirstSessionWrite();
-      svc = CommunityAuthService(
+      svc = CommunityAuthService(identityTransitions: CommunityIdentityTransition.uncoordinatedForTesting(),
         config: config,
         client: fake.client,
         storage: failing,
@@ -699,7 +700,7 @@ void main() {
 
     test('서버 로그아웃 실패여도 로컬은 지우고 미확인으로 알린다', () async {
       seedSession(expiresAt: now.add(const Duration(hours: 1)));
-      final offline = CommunityAuthService(
+      final offline = CommunityAuthService(identityTransitions: CommunityIdentityTransition.uncoordinatedForTesting(),
         config: config,
         client: MockClient((_) async => throw http.ClientException('off')),
         storage: const FlutterSecureStorage(),

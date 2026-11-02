@@ -1,3 +1,5 @@
+import 'product_authority.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:community_attestation/community_attestation.dart';
 import 'package:http/http.dart' as http;
 import 'package:sqflite/sqflite.dart';
@@ -194,6 +196,14 @@ Future<V3OutboxDrain> collectV3OutboxInputs({
 
 class V3AppRuntime {
   V3AppRuntime._(this.auth, this.identity, this.client, this.api, this.store);
+  @visibleForTesting
+  factory V3AppRuntime.forTesting({
+    required CommunityAuthService auth,
+    required ({String owner, String loginEpoch}) identity,
+    required http.Client client,
+    required V3Http api,
+    required CommunityStore store,
+  }) => V3AppRuntime._(auth, identity, client, api, store);
   final CommunityAuthService auth;
   final ({String owner, String loginEpoch}) identity;
   final http.Client client;
@@ -321,6 +331,19 @@ class V3AppRuntime {
     }
   }
 
+  /// Product entry: acquire account admission and immutable local auth scope
+  /// before allowing the legacy disposition consumer to write.
+  Future<Map<String,int>> uploadWithProductAuthority(
+    Map<String,Object?> context,String version,String trigger,{
+    required Future<bool> Function() ownsLease,String? leaseOwner,
+    String? fixedRunId,UploadRunSnapshot? fixedRunScope,
+    LegacyOriginVerifier? legacyOriginVerifier,
+  }) => LegacyProductAuthority.run(store:store,auth:auth,
+    snapshot:fixedRunScope,identity:identity,
+    body:(authority)=>upload(context,version,trigger,ownsLease:ownsLease,
+      leaseOwner:leaseOwner,fixedRunId:fixedRunId,fixedRunScope:fixedRunScope,
+      legacyAuthority:authority.current,legacyOriginVerifier:legacyOriginVerifier));
+
   Future<Map<String, int>> upload(
     Map<String, Object?> context,
     String version,
@@ -334,11 +357,16 @@ class V3AppRuntime {
     // fence에서 현재 상태와 대조하고, 다르면 고정 id와 새 scope를 섞지 않고
     // 중단한다(다음 실행이 새 scope로 다시 시작).
     UploadRunSnapshot? fixedRunScope,
-    // M3 Q2: auth-transition authority; ordinary queue scope is insufficient.
-    // Missing authority deliberately leaves legacy rows untouched.
+    // Default calls acquire product admission/authority. Explicit callbacks are
+    // retained for lower-level adapters/tests; queue scope alone is insufficient.
     Future<bool> Function(DatabaseExecutor)? legacyAuthority,
     LegacyOriginVerifier? legacyOriginVerifier,
   }) async {
+    if (legacyAuthority == null) {
+      return uploadWithProductAuthority(context,version,trigger,ownsLease:ownsLease,
+        leaseOwner:leaseOwner,fixedRunId:fixedRunId,fixedRunScope:fixedRunScope,
+        legacyOriginVerifier:legacyOriginVerifier);
+    }
     final local = await store.localDatasetId();
     final scope = v3StateScope(
       owner: identity.owner,
@@ -412,19 +440,35 @@ class V3AppRuntime {
     if (!await current()) {
       throw const V3Failure('context_mismatch', retryable: false);
     }
-    LegacyOutbox? legacy;
-    if (legacyAuthority != null) {
-      final localFence = v3QueueFence(store: store, local: local,
-          context: context, leaseOwner: leaseOwner);
-      legacy = LegacyOutbox(db: store.db, scope: LegacyScope(
-          owner: identity.owner, dataset: context['dataset_key'] as String,
-          local: local, fingerprint: context['contributor_fingerprint'] as String,
-          binding: {for (final k in ['connection_id', 'consent_grant_id', 'writer_epoch']) k: context[k]}),
-          verifyOrigin: legacyOriginVerifier, load: loadStoredRawSnapshot,
-          current: (tx) async => await localFence(tx) && await legacyAuthority(tx));
-      await legacy.initialize();
-      await legacy.scan();
-    }
+    final localFence = v3QueueFence(
+      store: store,
+      local: local,
+      context: context,
+      leaseOwner: leaseOwner,
+    );
+    final legacy = LegacyOutbox(
+      db: store.db,
+      scope: LegacyScope(
+        owner: identity.owner,
+        dataset: context['dataset_key'] as String,
+        local: local,
+        fingerprint: context['contributor_fingerprint'] as String,
+        binding: {
+          for (final k in [
+            'connection_id',
+            'consent_grant_id',
+            'writer_epoch',
+          ])
+            k: context[k],
+        },
+      ),
+      verifyOrigin: legacyOriginVerifier,
+      load: loadStoredRawSnapshot,
+      current: (tx) async =>
+          await localFence(tx) && await legacyAuthority(tx),
+    );
+    await legacy.initialize();
+    await legacy.scan();
     final drain = await collectV3OutboxInputs(
       source: source,
       queue: queue,
@@ -493,7 +537,7 @@ class V3AppRuntime {
       },
     );
     await queue.acknowledgeSettlements(result.settlements, state: state);
-    if (legacy != null) await legacy.scan();
+    await legacy.scan();
     // Diagnostic signal (§16) for rows that kept failing transiently:
     // observable in the v3 lane, retried daily, never stalling the queue.
     for (final row in drain.exhausted) {

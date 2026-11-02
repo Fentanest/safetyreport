@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-11-03 — M3b Q2 authority 프로토타입 checkpoint
+
+- 계정 admission·고정 identity/login epoch·영속 인증 generation/pending을 결합한 처분 authority와 명시적 제품 진입 어댑터를 작성했다. transaction 안에서는 executor/메모리만 확인하고 외부 저장소를 기다리지 않는다.
+- 인증 저장 변경은 admission과 비만료 native 세션 fence를 사용한다. 미완료 전환은 reopen으로 자동 확정하지 않고, 같은 identity의 토큰 회전과 실제 identity 전환을 구분한다.
+- 이 변경은 공통 fence 계약 수렴 전 checkpoint다. Astra의 M2/M3b/M1f 공통 해결안에 맞춘 재정렬·최종 전체 검증·검수는 아직 완료하지 않았다. 운영 반영/승인 의미가 없다.
+
 ## 2026-11-02 — M3b 봉인 예약의 정상 전송 정지 해소
 
 - 봉인·대기·종결된 legacy 처분이 예약 H와 함께 남아도 정상 v3 Q와 다른 source의 전송을 막지 않는다. 정확한 예약은 H에만 event를 연결하고 legacy 처분/버전/역사는 보존한다. 예약 증거가 현재 관측과 달라지면 예약을 비활성 역사로 정리하고, 아직 이관 중이던 legacy 처분만 봉인한다.

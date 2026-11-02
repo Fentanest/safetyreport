@@ -1,3 +1,4 @@
+import '../support/account_change_storage.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -28,6 +29,7 @@ void main() {
   final realBackupDirectory = LocalDbService.accountBackupDirectory;
 
   setUp(() async {
+    installAccountSessionFence();
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
     dir = await Directory.systemTemp.createTemp('official_binding_');
@@ -61,6 +63,7 @@ void main() {
   });
 
   tearDown(() async {
+    clearAccountSessionFence();
     LocalDbService.accountBackupDirectory = realBackupDirectory;
     StandaloneAuthService.stopKeepAlive();
     LocalDbService.currentKakaoId = realKakao;

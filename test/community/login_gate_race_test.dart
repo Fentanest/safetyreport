@@ -1,3 +1,4 @@
+import 'package:safetyreport/services/community_identity_transition.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -83,7 +84,7 @@ void main() {
               }
               return http.Response('', 204);
             });
-            final auth = CommunityAuthService(
+            final auth = CommunityAuthService(identityTransitions: CommunityIdentityTransition.uncoordinatedForTesting(),
               config: config,
               client: client,
               launcher: (_) async => true,

@@ -10,11 +10,43 @@ class _SyncOwner {
   final leaseId = newUuidV4();
   bool lost = false;
   String generation = '0';
+  String authGeneration = '0';
   Map<String, Object?>? context;
   CommunityStore? store;
   bool Function()? stopRequested;
   Future<void> Function()? validateScope;
   void Function()? onProgress;
+}
+
+/// Exact admission token/work-generation check on the caller's executor.
+/// No secure storage, lease renewal, or network I/O inside the transaction.
+class AccountOpFence {
+  AccountOpFence._(this._owner);
+  final _SyncOwner _owner;
+  String get token => _owner.leaseId;
+  String get generation => _owner.generation;
+  String get authGeneration => _owner.authGeneration;
+  Future<bool> current(DatabaseExecutor executor) async {
+    final store = _owner.store;
+    if (store == null ||
+        _owner.lost ||
+        _owner.stopRequested?.call() == true ||
+        !identical(SyncOperationAdmission._owner, _owner)) {
+      return false;
+    }
+    if (executor is Transaction && !identical(executor.database, store.db)) {
+      return false;
+    }
+    if ((await store.meta('work_generation', executor) ?? '0') != generation) {
+      return false;
+    }
+    final leases = await executor.query(
+      'leases',
+      where: 'name=? AND owner=? AND until>?',
+      whereArgs: ['personal_sync', token, isoUtc(DateTime.now())],
+    );
+    return leases.length == 1 && !_owner.lost;
+  }
 }
 
 /// Manual sync and inbox drain share an owner. A drain may call its fallback
@@ -99,6 +131,20 @@ class SyncOperationAdmission {
       owner.lost = true;
       throw StateError('sync_generation_changed');
     }
+    if ((await owner.store!.meta('community_auth_generation', executor) ??
+            '0') !=
+        owner.authGeneration) {
+      owner.lost = true;
+      throw StateError('sync_auth_generation_changed');
+    }
+    if (await owner.store!.meta(
+          'community_auth_transition_pending',
+          executor,
+        ) !=
+        null) {
+      owner.lost = true;
+      throw StateError('sync_auth_transition_pending');
+    }
     final rows = await (executor ?? owner.store!.db).query(
       'leases',
       where: 'name=? AND owner=? AND until>?',
@@ -132,6 +178,32 @@ class SyncOperationAdmission {
   }
 
   /// Separate admission: even a caller inside an existing sync must yield.
+  static AccountOpFence? operationFence(CommunityStore store) {
+    final local =
+        Zone.current[_ownerKey] as _SyncOwner? ??
+        AccountChangeGuard.current?._owner;
+    if (local == null ||
+        !identical(local, _owner) ||
+        !identical(local.store, store)) {
+      return null;
+    }
+    return AccountOpFence._(local);
+  }
+
+  /// Only authentication may reuse an account-change zone. Ordinary sync run()
+  /// and runAccountChange() retain their original admission policy.
+  static Future<T> runIdentity<T>(
+    Future<T> Function() body,
+    T busy, {
+    Future<CommunityStore> Function()? openStore,
+  }) async {
+    final guard = AccountChangeGuard.current;
+    if (guard != null && identical(guard._owner, _owner) && !guard._ended) {
+      return runZoned(body, zoneValues: {_ownerKey: _owner});
+    }
+    return run(body, busy, openStore: openStore);
+  }
+
   static Future<T> runAccountChange<T>(
     Future<T> Function(AccountChangeGuard guard) body,
     T busy, {
@@ -174,6 +246,8 @@ class SyncOperationAdmission {
           'until': isoUtc(now.add(leaseDuration)),
         }, conflictAlgorithm: ConflictAlgorithm.replace);
         owner.generation = await store!.meta('work_generation', tx) ?? '0';
+        owner.authGeneration =
+            await store!.meta('community_auth_generation', tx) ?? '0';
         final rows = await tx.query('context', where: 'id=1');
         guard!._context = rows.isEmpty ? null : Map.of(rows.single);
         guard._dataset = await store!.meta('local_dataset_id', tx) ?? '';
@@ -246,6 +320,8 @@ class SyncOperationAdmission {
       store = await (openStore?.call() ?? CommunityStore.open());
       owner.store = store;
       owner.generation = await store.meta('work_generation') ?? '0';
+      owner.authGeneration =
+          await store.meta('community_auth_generation') ?? '0';
       owner.context = await store.activeContext();
       if (!await store.acquireLease(
         'personal_sync',
