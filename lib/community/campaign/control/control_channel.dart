@@ -24,6 +24,16 @@ ControlInvoker methodChannelInvoker([MethodChannel? channel]) {
   return (method, args) => ch.invokeMapMethod<Object?, Object?>(method, args);
 }
 
+/// 정상 응답 code (Astra 사전 대조 반영: Held·Released·InProgress 포함).
+/// `grant:false`인 제어 호출의 정상 성공을 실패로 해석하지 않는다.
+const controlNormalCodes = {
+  'Ready', 'Recovering', 'Reserved', 'Running', 'Granted', 'InUse', 'Closed', 'Ended',
+  'Fenced', 'Revoking', 'Stopped', 'Busy', 'AlreadyEntered', 'Coalesced', 'Drained',
+  'DrainedFenced', 'Timeout', 'NotHeld', 'Lost', 'RetryPlan', 'Published', 'Applied',
+  'ScheduleWait', 'Suspended', 'RejectedObsolete', 'AlreadyClaimed', 'AlreadyFinished',
+  'Held', 'Released', 'InProgress',
+};
+
 /// PlatformException 코드: Invalid, Unsupported, UnsupportedProcess, Unavailable,
 /// Fault, StorageWait, Stale, Foreign, InvalidTransition, CapacityWait.
 class ControlError implements Exception {
@@ -221,7 +231,8 @@ class CampaignControlClient implements CampaignControlPort {
   Future<ControlReply> dbResetComplete(String permitId, String newDbUuid) =>
       _call('dbResetComplete', {'permitId': permitId, 'newDbUuid': newDbUuid});
 
-  Future<ControlReply> dbResetObserved(String handle, String observedDbUuid) =>
+  /// observedDbUuid null = 파일 유실/UUID 불명 (r1).
+  Future<ControlReply> dbResetObserved(String handle, String? observedDbUuid) =>
       _call('dbResetObserved', {'handle': handle, 'observedDbUuid': observedDbUuid});
 
   Future<ControlReply> requestEvaluation({
@@ -315,6 +326,31 @@ class CampaignControlClient implements CampaignControlPort {
     }, requestId: eventId))
         .toRes();
   }
+
+  /// [handle]은 원 자식 유닛의 handle(실제 End 완료 뒤).
+  /// outcome: Progress | Yield | NoProgress | WaitExternal | Blocked.
+  Future<ControlReply> recordUnitOutcome({
+    required String handle,
+    required String workIdentity,
+    required String outcomeId,
+    required String outcome,
+    required int nowMs,
+  }) => _call('recordUnitOutcome', {
+    'handle': handle,
+    'workIdentity': workIdentity,
+    'outcomeId': outcomeId,
+    'outcome': outcome,
+    'nowMs': nowMs,
+  });
+
+  /// r1 `unitRetry(dbUuid, unit, workIdentity)`: 고정 noProgressCount/retryAtMs 조회.
+  /// 조회·재시작은 시각을 이동하지 않는다.
+  Future<ControlReply> unitRetry({
+    required String dbUuid,
+    required String unit,
+    required String workIdentity,
+  }) => _call('unitRetry', {'dbUuid': dbUuid, 'unit': unit, 'workIdentity': workIdentity},
+      mutating: false);
 
   Future<ControlReply> repairPendingDeliveries({int limit = 20}) =>
       _call('repairPendingDeliveries', {'limit': limit.clamp(1, 20)});

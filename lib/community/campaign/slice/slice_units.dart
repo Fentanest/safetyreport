@@ -1,0 +1,135 @@
+// 유닛 어댑터. M2는 이 저장소에 있어 직접 연결하고, M1c lane·M1d·M1e·GC는 소유 단위가
+// 구현하므로 ClosureUnit으로 연결 지점만 둔다.
+library;
+
+import '../../catchup/catchup_model.dart';
+import '../../catchup/catchup_v3.dart';
+import '../control/control_executor.dart';
+import '../control/control_types.dart';
+import 'slice_runner.dart';
+
+class ClosureUnit extends SliceUnit {
+  ClosureUnit({
+    required this.name,
+    required this.runFn,
+    required this.dueFn,
+    this.gateFn,
+    this.identityFn,
+  });
+  @override
+  final String name;
+  final Future<UnitRunResult> Function(
+    SliceContext c,
+    UnitFence fence,
+    List<Future<Object?>> children,
+  ) runFn;
+  final Future<OwnerDue> Function(SliceContext c) dueFn;
+  final Future<bool> Function(SliceContext c)? gateFn;
+  final String Function(SliceContext c)? identityFn;
+
+  @override
+  Future<bool> gateAllows(SliceContext c) async => gateFn == null ? true : gateFn!(c);
+
+  @override
+  Future<UnitRunResult> run(SliceContext c, UnitFence f, List<Future<Object?>> ch) =>
+      runFn(c, f, ch);
+
+  @override
+  Future<OwnerDue> due(SliceContext c) => dueFn(c);
+
+  @override
+  String workIdentity(SliceContext c) => identityFn == null ? 'w0' : identityFn!(c);
+}
+
+/// D54: UploadPause·알려진 서버 ingest pause 중에는 U-R caller를 호출하지 않는다
+/// (WaitExternal(upload_resume)). campaign paused/completed/신호 null은 U-R을 막지 않는다.
+class UploadPauseGate extends SliceUnit {
+  UploadPauseGate(this.inner, this.isPaused);
+  final SliceUnit inner;
+  final Future<bool> Function() isPaused;
+
+  @override
+  String get name => inner.name;
+
+  @override
+  Future<bool> gateAllows(SliceContext c) async {
+    if (await isPaused()) return false;
+    return inner.gateAllows(c);
+  }
+
+  @override
+  Future<UnitRunResult> run(SliceContext c, UnitFence f, List<Future<Object?>> ch) =>
+      inner.run(c, f, ch);
+
+  @override
+  Future<OwnerDue> due(SliceContext c) async {
+    if (await isPaused()) return const OwnerDue.noWake(); // 재개 원인은 upload-resume이 유지
+    return inner.due(c);
+  }
+
+  @override
+  String workIdentity(SliceContext c) => inner.workIdentity(c);
+}
+
+/// U-M2: M2 v4 `CatchupEngine.run`을 한 slice 호출로 감싼다.
+class M2Unit extends SliceUnit {
+  M2Unit({
+    required this.engine,
+    required this.protocol,
+    required this.directive,
+    required this.verify,
+  });
+  final CatchupEngine engine;
+  final Future<CatchupProtocol> Function() protocol;
+  final Future<CatchupDirective?> Function() directive;
+  final Future<bool> Function() verify;
+  CatchupResult? last;
+
+  @override
+  String get name => 'U-M2';
+
+  @override
+  Future<bool> gateAllows(SliceContext c) async =>
+      await protocol() == CatchupProtocol.v3;
+
+  @override
+  Future<UnitRunResult> run(SliceContext c, UnitFence f, List<Future<Object?>> ch) async {
+    final r = await engine.run(
+      protocol: CatchupProtocol.v3,
+      directive: await directive(),
+      verify: verify,
+    );
+    last = r;
+    // X3(Link)는 이미 연결된 Pass에서도 지나가므로(L-d) 일을 했다는 표지가 아니다.
+    final worked = r.trace.any((t) => const ['X1', 'X2', 'X4', 'X5'].contains(t));
+    switch (r.outcome) {
+      case CatchupOutcome.progressed:
+      case CatchupOutcome.done:
+        return const UnitRunResult(UnitResultKind.progress);
+      case CatchupOutcome.yielded:
+        if (r.reason == 'budget') return const UnitRunResult(UnitResultKind.yieldProgress);
+        return worked
+            ? const UnitRunResult(UnitResultKind.progress)
+            : const UnitRunResult(UnitResultKind.waitExternal);
+      case CatchupOutcome.wait:
+        if (r.reason == 'stale_owner') throw const StopOrLostScope('owner');
+        return const UnitRunResult(UnitResultKind.waitExternal);
+      default:
+        return const UnitRunResult(UnitResultKind.blocked);
+    }
+  }
+
+  @override
+  Future<OwnerDue> due(SliceContext c) async {
+    final r = last;
+    if (r == null) return const OwnerDue.noWake();
+    if (r.outcome == CatchupOutcome.progressed ||
+        (r.outcome == CatchupOutcome.yielded && r.reason == 'budget')) {
+      return OwnerDue.runnableAt(c.sampleNowMs);
+    }
+    if (r.nextEligibleAt != null) {
+      return OwnerDue.runnableAt(r.nextEligibleAt!.millisecondsSinceEpoch);
+    }
+    return const OwnerDue.noWake();
+  }
+}

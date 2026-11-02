@@ -27,12 +27,12 @@ class FakeNative {
       'releaseStop', 'drain', 'beginProtected', 'enterProtected', 'closeProtected',
       'dbResetBegin', 'dbResetComplete', 'dbResetObserved', 'requestEvaluation',
       'acquirePlanner', 'releasePlanner', 'publishPlan', 'finishDriverWithPlan',
-      'finishDriverWithoutPlan', 'repairPendingDeliveries',
+      'finishDriverWithoutPlan', 'repairPendingDeliveries', 'recordUnitOutcome', 'unitRetry',
     };
     if (!known.contains(method)) throw PlatformException(code: 'Unsupported', message: method);
     if (args['protocol'] != 1) throw PlatformException(code: 'Invalid', message: 'protocol');
     const open = {'processIncarnation', 'status', 'beginBootstrap'};
-    final mutating = !const {'processIncarnation', 'status'}.contains(method);
+    final mutating = !const {'processIncarnation', 'status', 'unitRetry'}.contains(method);
     final rid = args['requestId'] as String?;
     if (mutating) {
       if (rid == null || rid.isEmpty) throw PlatformException(code: 'Invalid', message: 'requestId');
@@ -169,7 +169,7 @@ class FakeNative {
         final ttl = a['ttlMs'] as int?;
         if (ttl == null || ttl < 1000 || ttl > 300000) _err('Invalid', 'ttlMs');
         final r = await l.acquireStop(a['ownerId'] as String, rid, ttlMs: ttl);
-        return _fromRes(r, {'Acquired': 'Stopped', 'Busy': 'Busy'}, extra: {
+        return _fromRes(r, {'Acquired': 'Held', 'Busy': 'Busy'}, extra: {
           'barrierId': r.data['id'],
           'generation': r.data['gen'],
           'deadlineElapsedMs': r.data['deadline'],
@@ -177,10 +177,10 @@ class FakeNative {
       case 'renewStop':
         final r = await l.renewStop(a['ownerId'] as String, a['barrierId'] as String, rid,
             ttlMs: a['ttlMs'] as int?);
-        return _fromRes(r, {'Ok': 'Stopped', 'Lost': 'Lost'});
+        return _fromRes(r, {'Ok': 'Held', 'Lost': 'Lost'});
       case 'releaseStop':
         final r = await l.releaseStop(a['ownerId'] as String, a['barrierId'] as String, rid);
-        return _fromRes(r, {'Ok': 'Ready', 'Busy': 'Busy', 'Lost': 'Lost'});
+        return _fromRes(r, {'Ok': 'Released', 'Busy': 'Busy', 'Lost': 'Lost'});
       case 'drain':
         final r = await l.drain(a['ownerId'] as String, a['barrierId'] as String);
         if (r.status == 'Unknown') _err('StorageWait');
@@ -219,7 +219,7 @@ class FakeNative {
         final r = await l.completeDbReset(rid, a['newDbUuid'] as String);
         return _fromRes(r, {'Ok': 'Ready'});
       case 'dbResetObserved':
-        final r = await l.observeDbUuid(rid, a['observedDbUuid'] as String);
+        final r = await l.dbResetObservedBy(rid, a['handle'] as String, a['observedDbUuid'] as String?);
         return _fromRes(r, {'Ok': 'Ready', 'Mismatch': 'Stopped', 'ResetInProgress': 'Suspended'});
       case 'requestEvaluation':
         final r = await l.requestEvaluation(a['eventId'] as String, dbUuid: a['dbUuid'] as String);
@@ -231,7 +231,7 @@ class FakeNative {
         return _fromRes(r, {'Ok': 'Ready', 'Busy': 'Busy', 'Revoked': 'Revoking'},
             extra: {'plannerHandle': a['handle'], 'sampleRevision': r.data['req_seq']});
       case 'releasePlanner':
-        return _fromRes(await l.releasePlanner(a['handle'] as String, rid), {'Ok': 'Ready'});
+        return _fromRes(await l.releasePlanner(a['handle'] as String, rid), {'Ok': 'Released'});
       case 'publishPlan':
         final r = await l.publishPlan(
             handle: a['handle'] as String, goal: _goal(a), sampleNowMs: a['sampleNowMs'] as int,
@@ -261,6 +261,25 @@ class FakeNative {
         final r = await l.finishDriverWithoutPlanIfStillLive(handle, mapped, rid, dbUuid,
             resourcesDone: a['resourcesEnded'] == true);
         return _fromRes(r, {'Ok': 'Ended', 'Finished': 'Ended', 'Busy': 'Busy'});
+      case 'unitRetry':
+        final at = await l.unitLowerBound(
+            a['dbUuid'] as String, a['unit'] as String, a['workIdentity'] as String);
+        return _ok('Ready', extra: {'retryAtMs': at});
+      case 'recordUnitOutcome':
+        final kind = switch (a['outcome']) {
+          'Progress' => 'progress',
+          'Yield' => 'yield',
+          'NoProgress' => 'noProgress',
+          'WaitExternal' => 'waitExternal',
+          'Blocked' => 'blocked',
+          _ => _err('Invalid', 'outcome'),
+        };
+        final r = await l.recordUnitOutcomeForHandle(
+            handle: a['handle'] as String, workIdentity: a['workIdentity'] as String,
+            outcomeId: a['outcomeId'] as String, kind: kind, requestId: rid);
+        if (r.status == 'Stale') _err('Stale');
+        return _fromRes(r, {'Ok': 'Ready'},
+            extra: {'retryAtMs': r.data['retry_at']});
       case 'repairPendingDeliveries':
         final limit = (a['limit'] as int).clamp(1, 20);
         var applied = 0;

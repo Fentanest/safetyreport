@@ -1,0 +1,57 @@
+// 앱 배선 진입점 (v7 §A-3). 호출처(포그라운드 훅·headless·주기 작업)는 `runSliceFromTrigger`를 부른다.
+//
+// 기본값은 **비활성**이다: native 채널(campaign_control_v1)과 유닛 등록이 갖춰진 릴리스에서만
+// `CampaignSliceWiring.enabled = true`로 켠다 (M2와 같은 릴리스, D30). 꺼져 있으면 아무 일도 하지
+// 않고 기존 동작을 바꾸지 않는다.
+library;
+
+import 'package:flutter/services.dart';
+
+import '../../community_store.dart';
+import '../control/control_channel.dart';
+import 'slice_runner.dart';
+
+class CampaignSliceWiring {
+  static bool enabled = false;
+
+  /// 소유 단위가 등록하는 유닛(M2 `M2Unit`, M1c lane, M1d, M1e, GC). 순서는 runner가 정한다.
+  static final List<SliceUnit> units = [];
+
+  /// 시험·교체용. null이면 실제 MethodChannel.
+  static ControlInvoker? invoker;
+
+  /// `meta.db_incarnation`: DB 생성/도입 transaction에서 한 번 만든다 (정본 §1.3).
+  /// 이미 있으면 그대로 읽는다. 참가자는 새 DB를 따라 자동으로 바꾸지 않는다.
+  static Future<String> ensureDbIncarnation(CommunityStore store) =>
+      store.transaction((tx) async {
+        final cur = await store.meta('db_incarnation', tx);
+        if (cur != null && cur.isNotEmpty) return cur;
+        final id = newUuidV4();
+        await store.setMeta('db_incarnation', id, tx);
+        return id;
+      });
+
+  /// trigger: foreground | resume | periodic | wake. 켜져 있지 않거나 native가 없으면 no-op.
+  static Future<SliceResult?> runSliceFromTrigger(
+    CommunityStore store,
+    String trigger, {
+    String? claimedHandle,
+  }) async {
+    if (!enabled) return null;
+    final client = CampaignControlClient(
+      invoker ?? methodChannelInvoker(),
+      newRequestId: newUuidV4,
+    );
+    try {
+      return await CampaignSliceRunner(
+        client: client,
+        units: List.of(units),
+        dbUuid: () => ensureDbIncarnation(store),
+        wallMs: () => DateTime.now().millisecondsSinceEpoch,
+        newId: newUuidV4,
+      ).runSlice(trigger, claimedHandle: claimedHandle);
+    } on MissingPluginException {
+      return null; // native 채널 없음: 기존 동작 유지
+    }
+  }
+}

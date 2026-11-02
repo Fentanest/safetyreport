@@ -1355,6 +1355,17 @@ class CampaignControlLedger implements CampaignControlPort {
     required String kind, // progress | yield | noProgress
     required String requestId,
   }) => _op(requestId, 'unitOutcome', (tx, ctl) async {
+    return _recordOutcomeIn(tx, dbUuid, unit, workIdentity, outcomeId, kind);
+  });
+
+  Future<Res> _recordOutcomeIn(
+    DatabaseExecutor tx,
+    String dbUuid,
+    String unit,
+    String workIdentity,
+    String outcomeId,
+    String kind,
+  ) async {
     final r = await tx.query('unit_retry',
         where: 'db_uuid=? AND unit=? AND work_identity=?',
         whereArgs: [dbUuid, unit, workIdentity]);
@@ -1384,7 +1395,66 @@ class CampaignControlLedger implements CampaignControlPort {
       'last_outcome_id': outcomeId,
     }, conflictAlgorithm: ConflictAlgorithm.replace);
     return Res('Ok', {'retry_at': retryAt});
+  }
+
+  /// 계약 r1 `recordUnitOutcome(handle, …)`. [handle]은 **원 자식 유닛의 handle**이며
+  /// 실제 End 완료(Ended, end_reason=ended) 뒤에만 받는다. Reserved/Running/Revoking/Fenced,
+  /// driver handle 대체, 옛 process/DB/부모 결과는 거절한다. 새 body/쓰기 권한은 발급하지
+  /// 않는다. 키의 unit은 원 자식의 값으로 고정되고 실제 결과 ID별 1회만 갱신한다.
+  /// kind: progress | yield | noProgress | waitExternal | blocked
+  /// (WaitExternal/Blocked는 새 retry를 만들지 않고 이미 고정된 하한을 줄이지 않는다).
+  Future<Res> recordUnitOutcomeForHandle({
+    required String handle,
+    required String workIdentity,
+    required String outcomeId,
+    required String kind,
+    required String requestId,
+  }) => _op(requestId, 'unitOutcomeH', (tx, ctl) async {
+    final r = await tx.query('participant', where: 'handle=?', whereArgs: [handle]);
+    if (r.isEmpty) return const Res('Foreign');
+    final p = r.single;
+    if (p['is_driver'] == 1) return const Res('Invalid', {'why': 'driver_handle'});
+    if (p['process_epoch'] != ctl['process_epoch']) return const Res('Stale');
+    if (p['db_uuid'] != ctl['bound_db_uuid']) return const Res('Stale', {'why': 'db'});
+    if (p['state'] != 'ended' || p['end_reason'] != 'ended') {
+      return const Res('InvalidTransition', {'why': 'child_not_actually_ended'});
+    }
+    final parent = p['parent_handle'];
+    if (parent == null) return const Res('InvalidTransition', {'why': 'no_parent'});
+    final pr = await tx.query('participant', where: 'handle=?', whereArgs: [parent]);
+    if (pr.isEmpty || pr.single['state'] != 'running') {
+      return const Res('InvalidTransition', {'why': 'parent_not_running'});
+    }
+    final db = p['db_uuid'] as String;
+    final unit = p['unit'] as String;
+    if (kind == 'waitExternal' || kind == 'blocked') {
+      final cur = await tx.query('unit_retry',
+          where: 'db_uuid=? AND unit=? AND work_identity=?',
+          whereArgs: [db, unit, workIdentity]);
+      return Res('Ok', {'retry_at': cur.isEmpty ? null : cur.single['retry_at_ms']});
+    }
+    return _recordOutcomeIn(tx, db, unit, workIdentity, outcomeId, kind);
   });
+
+  /// 계약 r1 `dbResetObserved(handle, observedDbUuid|null)`: 현재 Running handle의 원 binding만
+  /// 자동 내부 stop/revoke/reset 대기로 보낸다. terminal/old handle은 현재 상태를 바꾸지 않는다.
+  Future<Res> dbResetObservedBy(String requestId, String handle, String? observedUuid) =>
+      _op(requestId, 'dbResetObserved', (tx, ctl) async {
+        final r = await tx.query('participant', where: 'handle=?', whereArgs: [handle]);
+        if (r.isEmpty) return const Res('Foreign');
+        final p = r.single;
+        if (p['state'] != 'running' || p['db_uuid'] != ctl['bound_db_uuid']) {
+          return const Res('Ok', {'noop': true});
+        }
+        if (observedUuid != null && observedUuid == ctl['bound_db_uuid']) {
+          return const Res('Ok');
+        }
+        if (ctl['reset_state'] == 'InProgress') return const Res('ResetInProgress');
+        await _internalStop(tx, requestId);
+        await _obsoleteCurrent(tx, ctl, 'db_changed');
+        await _setCtl(tx, {'reset_state': 'InProgress'});
+        return const Res('Mismatch');
+      });
 
   Future<int?> unitLowerBound(String dbUuid, String unit, String workIdentity) async {
     final r = await _db!.query('unit_retry',

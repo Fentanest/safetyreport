@@ -20,10 +20,13 @@ class UnitFence {
 }
 
 class UnitOutcome<T> {
-  UnitOutcome.ran(this.value) : grant = 'FirstExecutionGrant';
-  UnitOutcome.skipped(this.grant) : value = null;
+  UnitOutcome.ran(this.value, {this.handle}) : grant = 'FirstExecutionGrant';
+  UnitOutcome.skipped(this.grant, {this.handle}) : value = null;
   final T? value;
   final String grant;
+
+  /// 이 실행의 유닛 handle (Ended여도 결과 기록(recordUnitOutcome)에 쓴다).
+  final String? handle;
   bool get didRun => grant == 'FirstExecutionGrant';
 }
 
@@ -77,18 +80,19 @@ class ControlExecutor {
     required String dbUuid,
     required Object? scope,
     bool isDriver = false,
+    Object? classifyFailureOverride,
     required Future<T> Function(UnitFence fence, List<Future<Object?>> children) body,
   }) async {
     final enter = await control.enterUnit(handle, newRequestId());
     if (!_first(enter)) {
-      return UnitOutcome.skipped(enter.status); // 관찰만, body 0
+      return UnitOutcome.skipped(enter.status, handle: handle); // 관찰만, body 0
     }
     final children = <Future<Object?>>[];
     var outcome = 'incomplete';
     try {
       final v = await body(UnitFence(handle: handle, dbUuid: dbUuid, scope: scope), children);
       outcome = 'completed';
-      return UnitOutcome.ran(v);
+      return UnitOutcome.ran(v, handle: handle);
     } catch (e) {
       outcome = classifyFailure != null ? classifyFailure!(e) : 'failure';
       rethrow;

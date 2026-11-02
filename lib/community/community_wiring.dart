@@ -1,3 +1,4 @@
+import 'campaign/slice/slice_wiring.dart';
 import 'manifest_result.dart';
 import 'consent_catchup.dart';
 import 'raw_backfill_runtime.dart';
@@ -160,6 +161,8 @@ class CommunityWiring {
         store: store,
         verify: () async => (await communityGate.requireFresh()).canEnter,
       );
+      // M1f: native 채널과 유닛이 갖춰진 릴리스에서만 켜진다(기본 off, 기존 동작 불변).
+      await CampaignSliceWiring.runSliceFromTrigger(store, 'foreground');
       CommunityUploadController.instance.wake('recovery');
     };
     CommunityUploadHooks.resendFineEstimate = () =>

@@ -64,7 +64,7 @@ void main() {
     expect(out.didRun, isTrue);
     expect(commits, 1);
     final stop = await c.acquireStop(ownerId: 'o1', ttlMs: 5000);
-    expect(stop.code, 'Stopped');
+    expect(stop.code, 'Held');
     final d = await c.drain(
         barrierId: stop.data['barrierId'] as String, ownerId: 'o1',
         generation: stop.data['generation'] as int);
