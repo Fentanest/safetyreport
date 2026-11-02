@@ -1,3 +1,4 @@
+import '../v3/legacy_outbox.dart';
 import '../v3/persistence.dart';
 import 'staging_status_view.dart';
 import '../../services/app_storage_scope.dart';
@@ -168,6 +169,7 @@ class UploadStatus {
     this.lastCentralAckAt,
     this.lastCentralAckUnknown = false,
     this.unreadSources = 0,
+    this.legacy = const LegacySummary(),
     this.controlState = 'ready',
     this.controlUntil,
     this.controlReason,
@@ -203,6 +205,7 @@ class UploadStatus {
   /// 읽지 못한 원문(source) 수: 전송 시점 재조회가 반복 실패해 소진된 것.
   /// v3 lane 진단으로 패널에 보인다.
   final int unreadSources;
+  final LegacySummary legacy;
 
   /// ready | cooling_down | probing.
   final String controlState;
@@ -994,7 +997,14 @@ class CommunityUploader {
         unreadSources = 0;
       }
     }
+    final owner = await CommunityAuthService.instance.sessionUserId();
+    final legacy = owner != null && ctx != null
+        ? await LegacyOutbox.summary(store.db, v3StateScope(
+            owner: owner, dataset: ctx['dataset_key'],
+            local: await store.localDatasetId()))
+        : const LegacySummary();
     return UploadStatus(
+      legacy: legacy,
       pending:
           states['pending']! + states['retry_wait']! + states['in_flight']!,
       blocked: states['blocked']!,

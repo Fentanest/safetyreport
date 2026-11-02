@@ -1,3 +1,4 @@
+import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
 import 'dart:convert';
 import 'dart:typed_data';
 import '../attestation/session_contract.dart';
@@ -8,6 +9,7 @@ import 'wire.dart';
 import 'settlement.dart';
 import 'metadata.dart';
 import 'campaign_target.dart';
+import 'legacy_outbox.dart';
 import 'source_queue.dart' show v3FinalSourceStates;
 export 'settlement.dart';
 
@@ -39,10 +41,12 @@ class V3Upload {
     required this.runId,
     this.headNamespace = '',
     this.journalEvidence,
+    this.legacyCurrent,
     DateTime Function()? now,
   }) : now = now ?? DateTime.now;
   final Future<Map<String, Object?>?> Function(Map<String, Object?> input)?
   journalEvidence;
+  final Future<bool> Function(DatabaseExecutor)? legacyCurrent;
   final V3Api api;
   final V3State state;
   final Future<IssuedUploadSession> Function() session;
@@ -331,6 +335,14 @@ class V3Upload {
             return null;
           }
         }
+        final legacyReservations = await LegacyOutbox.reservationsFor(
+          tx, items.map((item) => item.itemId),
+        );
+        final legacyReserved=legacyReservations.isNotEmpty;
+        if (legacyReserved && (tx is! SqlV3State || legacyCurrent == null ||
+            !await legacyCurrent!(tx.db))) {
+          throw const V3Failure('legacy_auth_fence_unavailable', retryable: true);
+        }
         final selector = V3Upload(
           api: api,
           state: tx,
@@ -342,6 +354,7 @@ class V3Upload {
           headNamespace: headNamespace,
           now: now,
           journalEvidence: (_) async => evidence,
+          legacyCurrent: legacyCurrent,
         );
         Map<String, Object?> e;
         try {
@@ -376,6 +389,13 @@ class V3Upload {
               },
             );
           }
+          await LegacyOutbox.bindSelected(
+            tx, e, items.map((item) => item.itemId),
+            reservations:legacyReservations,
+          );
+          if (legacyReserved && (tx is! SqlV3State || !await legacyCurrent!(tx.db))) {
+            throw const V3Failure('context_mismatch', retryable: false);
+          }
           if (tx is SqlV3State) {
             await tx.db.execute('RELEASE SAVEPOINT v3_intent_links');
           }
@@ -383,6 +403,9 @@ class V3Upload {
           if (tx is! SqlV3State) rethrow;
           await tx.db.execute('ROLLBACK TO SAVEPOINT v3_intent_links');
           await tx.db.execute('RELEASE SAVEPOINT v3_intent_links');
+          if (legacyReserved) {
+            rethrow; // M3 reserved event/H/links roll back together.
+          }
           linkFailure = error;
         }
         return e;

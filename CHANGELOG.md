@@ -5,6 +5,20 @@
 - 통계 지도 기준을 바꾸는 조회가 지연되거나 실패해도, 표시 중인 핀의 기준에 맞는 신고 목록을 유지합니다.
 - 통계 지도에서 위도·경도 핀의 신고만 볼 수 있도록 수정하고, 설정 > 표시에 지도 주소 라벨 켜기·끄기를 추가했습니다.
 
+## 2026-11-02 — M3b 봉인 예약의 정상 전송 정지 해소
+
+- 봉인·대기·종결된 legacy 처분이 예약 H와 함께 남아도 정상 v3 Q와 다른 source의 전송을 막지 않는다. 정확한 예약은 H에만 event를 연결하고 legacy 처분/버전/역사는 보존한다. 예약 증거가 현재 관측과 달라지면 예약을 비활성 역사로 정리하고, 아직 이관 중이던 legacy 처분만 봉인한다.
+- 같은 event를 old/new로 지정한 새 resolution은 거절하고 기존 정상 소비의 멱등 재확인은 유지한다.
+- H의 item/scope/stage 파생 색인을 원자 이관·갱신하고 선택 transaction의 한 번의 IN 조회 결과를 인계해 전체 JSON 재탐색을 없앴다.
+- 원래 보고 수열 두 건을 수정 전 역검증하고 같은 단언으로 재실행했다. 비이관 처분 전수, 증거 변경·orphan·진짜 저장 실패, 2만 H 색인·이관 중단을 추가 시험한다.
+
+## 2026-11-02 — M3b legacy outbox 처분 원장
+
+- 원래 owner·dataset·local·binding·journal revision·raw/supplement 대응 증거로만 기존 v3 작업을 연결한다. 원본 outbox/journal을 수정·삭제하지 않고 이관·종결·보관된 봉인·확인 대기를 별도 SQLite 원장에 저장한다.
+- event 전 예약과 기존 event의 최초 연결을 구분하며, 최초 quarantine에는 비활성 역사 연결을 남긴다. 명시 resolution은 현재 처분/target 버전을 확인하고 소비하며 옛 응답이 새 target을 되돌리지 못한다.
+- metadata 16KiB 초과 항목은 작은 deferred-scan 참조로 보존해 정상 페이지 진행을 허용한다. 최소 기록도 저장할 수 없으면 전역 storage wait다.
+- 지도 업로드 패널에 이전 기록의 상태를 별도 표시한다. 원래 owner 검증·인증 전환 authority·M1d resolution 생산자 계약이 없는 경로는 봉인/대기이며, 현재 로그인이나 queue fence만으로 자동 이관을 열지 않는다.
+
 ## 2026-11-02 — M1c-A 검수 지적 반영 (동결 불변·전송 fence·committed 업그레이드)
 
 - 동결 API(`freezeAttemptBoard`)는 현재 open attempt에서 최초 1회만 저장하고, 이후는 전체 내용이 같은 재생만 허용한다. 달라진 집합과 닫힌/비현재 attempt는 거절(변경 0)하며 source 색인은 저장하는 같은 pages에서만 도출한다. sender의 checkpoint tx는 동결 확인을 먼저 하고 CAS가 0행이면 tx 전체를 되돌린다.

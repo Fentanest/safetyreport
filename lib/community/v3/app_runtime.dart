@@ -15,6 +15,7 @@ import 'client.dart';
 import 'persistence.dart';
 import 'run_identity.dart';
 import 'source_queue.dart';
+import 'legacy_outbox.dart';
 import 'upload.dart';
 import 'upload_gate.dart';
 import 'wire.dart';
@@ -382,6 +383,10 @@ class V3AppRuntime {
     // fence에서 현재 상태와 대조하고, 다르면 고정 id와 새 scope를 섞지 않고
     // 중단한다(다음 실행이 새 scope로 다시 시작).
     UploadRunSnapshot? fixedRunScope,
+    // M3 Q2: auth-transition authority; ordinary queue scope is insufficient.
+    // Missing authority deliberately leaves legacy rows untouched.
+    Future<bool> Function(DatabaseExecutor)? legacyAuthority,
+    LegacyOriginVerifier? legacyOriginVerifier,
   }) async {
     final local = await store.localDatasetId();
     final scope = v3StateScope(
@@ -456,6 +461,19 @@ class V3AppRuntime {
     if (!await current()) {
       throw const V3Failure('context_mismatch', retryable: false);
     }
+    LegacyOutbox? legacy;
+    if (legacyAuthority != null) {
+      final localFence = v3QueueFence(store: store, local: local,
+          context: context, leaseOwner: leaseOwner);
+      legacy = LegacyOutbox(db: store.db, scope: LegacyScope(
+          owner: identity.owner, dataset: context['dataset_key'] as String,
+          local: local, fingerprint: context['contributor_fingerprint'] as String,
+          binding: {for (final k in ['connection_id', 'consent_grant_id', 'writer_epoch']) k: context[k]}),
+          verifyOrigin: legacyOriginVerifier, load: loadStoredRawSnapshot,
+          current: (tx) async => await localFence(tx) && await legacyAuthority(tx));
+      await legacy.initialize();
+      await legacy.scan();
+    }
     final drain = await collectV3OutboxInputs(
       source: source,
       queue: queue,
@@ -471,6 +489,7 @@ class V3AppRuntime {
     final result = await V3Upload(
       api: api,
       state: state,
+      legacyCurrent: legacyAuthority,
       journalEvidence: (input) => v3JournalEvidence(store.db, local: local,
           dataset: context['dataset_key'] as String,
           contributor: context['contributor_fingerprint'] as String,
@@ -502,6 +521,7 @@ class V3AppRuntime {
       },
     );
     await queue.acknowledgeSettlements(result.settlements, state: state);
+    if (legacy != null) await legacy.scan();
     // Diagnostic signal (§16) for rows that kept failing transiently:
     // observable in the v3 lane, retried daily, never stalling the queue.
     for (final row in drain.exhausted) {

@@ -1,6 +1,7 @@
 // 지도 탭 패널 위젯 테스트 (가짜 데이터 — 네트워크 없음).
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/v3/legacy_outbox.dart';
 import 'package:safetyreport/widgets/community_upload_panel.dart';
 
 CommunityPanelData data({
@@ -34,6 +35,19 @@ Future<void> pumpPanel(WidgetTester tester, CommunityPanelData d) async {
 }
 
 void main() {
+  testWidgets('legacy_ui_separates_seal_wait_storage_and_completion', (tester) async {
+    await pumpPanel(tester,const CommunityPanelData(clientMode:false,pending:2,stored:10,
+      legacy:LegacySummary(sealed:3,waiting:4,transferred:5,closedUnsent:1)));
+    expect(find.text('전송 대기 2건'),findsWidgets);
+    expect(find.text('이전 전송 기록: 보관된 봉인 3건(이관 불가)'),findsOneWidget);
+    expect(find.text('이전 전송 기록 확인 대기 4건'),findsOneWidget);
+    expect(find.text('이전 기록 5건을 새 전송 작업에 연결했습니다'),findsOneWidget);
+    expect(find.text('이전 전송 기록: 비전송 확정 1건'),findsOneWidget);
+    expect(find.text('중앙 저장 확인 기록 없음'),findsNothing);
+    expect(find.textContaining('확인 시각 미기록'),findsOneWidget);
+    expect(find.textContaining('전송 대기 9건'),findsNothing);
+  });
+
   group('CommunityUploadPanel', () {
     testWidgets('전송 대기 건수와 투영 문구', (tester) async {
       await pumpPanel(
