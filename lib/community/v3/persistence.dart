@@ -91,10 +91,18 @@ class SqlV3State implements AtomicV3State {
   final V3WriteExecutor? writeExecutor;
   final AuthTicket? authTicket;
   final AuthWriteContext? authContext;
+  void _requireBinding() {
+    if (authTicket == null) return;
+    final context = authContext;
+    if (context == null) throw const AuthFenceWait('write_context_required');
+    context.requireBoundExecutor(db, authTicket!);
+  }
+
   final Future<bool> Function(DatabaseExecutor)? transactionCurrent;
   @override
   Future<T> atomic<T>(Future<T> Function(V3State tx) action) async {
     Future<T> apply(DatabaseExecutor ex) async {
+      if (db is! Database) _requireBinding();
       if (transactionCurrent != null && !await transactionCurrent!(ex)) {
         throw const V3Failure('context_mismatch', retryable: false);
       }
@@ -126,8 +134,9 @@ class SqlV3State implements AtomicV3State {
       'CREATE TABLE IF NOT EXISTS v3_client_state(scope TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(scope,key))',
     );
     if (db is Database && writeExecutor != null) {
-      return writeExecutor!<void>(create);
+      return atomic<void>((tx) => (tx as SqlV3State).initialize());
     }
+    _requireBinding();
     return create(db);
   }
 
@@ -173,6 +182,7 @@ class SqlV3State implements AtomicV3State {
     if (db is Database && writeExecutor != null) {
       return atomic((tx) => tx.write(key, value));
     }
+    _requireBinding();
     await db.insert('v3_client_state', {
       'scope': scope,
       'key': key,
@@ -185,6 +195,7 @@ class SqlV3State implements AtomicV3State {
     if (db is Database && writeExecutor != null) {
       return atomic((tx) => tx.remove(key));
     }
+    _requireBinding();
     await db.delete(
       'v3_client_state',
       where: 'scope=? AND key=?',

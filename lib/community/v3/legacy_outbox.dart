@@ -1,5 +1,4 @@
 import 'dart:convert';
-import '../auth/auth_commit_fence.dart';
 import 'package:crypto/crypto.dart';
 import 'package:sqflite/sqflite.dart';
 import '../community_store.dart';
@@ -1570,12 +1569,10 @@ class LegacyOutbox {
     if (state is! SqlV3State) return;
     if (state.authTicket != null) {
       final context = state.authContext;
-      if (context == null ||
-          !identical(context, AuthWriteContext.current) ||
-          !identical(context.executor, state.db) ||
-          !identical(context.execution, state.authTicket!.execution)) {
+      if (context == null) {
         throw const V3Failure('legacy_write_context_required', retryable: true);
       }
+      context.requireBoundExecutor(state.db, state.authTicket!);
     }
     final rows = reservations ?? await reservationsFor(state, itemIds);
     for (final row in rows.values) {

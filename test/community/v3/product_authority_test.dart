@@ -286,6 +286,30 @@ void main() {
     },
   );
   test(
+    'retained guarded SQL child cannot write after actual transaction settles',
+    () async {
+      await run((a) async {
+        await a.atomic((tx) => SqlV3State(tx, scope.stateScope).initialize());
+        final child = await a.atomic(
+          (tx) async => SqlV3State(
+            tx,
+            scope.stateScope,
+            authTicket: a.ticket,
+            authContext: AuthWriteContext.current,
+          ),
+        );
+        await expectLater(
+          child.write('late', {'invalid': true}),
+          throwsA(waitCode('write_context_required')),
+        );
+        expect(
+          await SqlV3State(f.store.db, scope.stateScope).read('late'),
+          isNull,
+        );
+      });
+    },
+  );
+  test(
     'A18 disposition writer first commits all before transition; callback expires',
     () async {
       final rid = await seed(1);
@@ -502,10 +526,13 @@ void main() {
           runId: () async => '11111111-1111-4111-8111-111111111111',
           sign: (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
           current: () async => true,
-          legacyCurrent:a.current,
-          journalEvidence:(_)async=>{'journal_event_id':'legacy1','journal_revision':1,
-            'raw_sha256':(snapshots['source1']!['raw'] as Map)['sha256'],
-            'supplement_sha256':snapshots['source1']!['supplement_sha256']},
+          legacyCurrent: a.current,
+          journalEvidence: (_) async => {
+            'journal_event_id': 'legacy1',
+            'journal_revision': 1,
+            'raw_sha256': (snapshots['source1']!['raw'] as Map)['sha256'],
+            'supplement_sha256': snapshots['source1']!['supplement_sha256'],
+          },
         );
         final result = await uploader.run(
           inputs: [raw('source1')],
