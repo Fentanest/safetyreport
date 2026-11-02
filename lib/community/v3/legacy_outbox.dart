@@ -132,6 +132,7 @@ class LegacyOutbox {
       ]) {
         await tx.execute(sql);
       }
+      await _ensureHandoffIndex(tx);
       if ((await tx.query(
         'meta',
         where: 'key=?',
@@ -723,6 +724,7 @@ class LegacyOutbox {
         whereArgs: [next['origin']],
       );
     }
+    await _indexH(tx, next);
   }
 
   Future<String> process(int physicalId, {bool checkpoint = false}) async {
@@ -1133,7 +1135,8 @@ class LegacyOutbox {
           resolution['id'],
         );
         if (consumed != null) return consumed['digest'] == v3Hash(resolution);
-        if (before['decision'] != 'sealed' ||
+        if (h['event_id'] is! String ||
+            before['decision'] != 'sealed' ||
             resolution['policy_version'] != 1 ||
             resolution['origin'] != origin ||
             resolution['legacy_id'] != before['id'] ||
@@ -1142,7 +1145,8 @@ class LegacyOutbox {
             resolution['generation'] != h['generation'] ||
             resolution['old_event'] != h['event_id'] ||
             sequence <= (before['resolution_seq'] as int? ?? 0) ||
-            resolution['new_event'] is! String) {
+            resolution['new_event'] is! String ||
+            resolution['new_event'] == h['event_id']) {
           return false;
         }
         final row = await _row(tx, physicalId);
@@ -1469,24 +1473,65 @@ class LegacyOutbox {
 
   /// Called only inside M1c's selection transaction, after exact queue linking.
   /// No H means no M3 writes: the original I1–I10 path stays unchanged.
-  static Future<bool> hasReservation(
+  /// Index migration is one atomic initialization step. Legacy H metadata and
+  /// evidence remain untouched. Future writes keep the derived index in tx.
+  static Future<void> _ensureHandoffIndex(DatabaseExecutor ex) async {
+    if ((await ex.rawQuery(
+      "SELECT 1 FROM sqlite_master WHERE name='legacy_outbox_handoff_items'",
+    )).isNotEmpty) {
+      return;
+    }
+    await ex.execute(
+      'CREATE TABLE legacy_outbox_handoff_items(origin TEXT PRIMARY KEY,item_id TEXT NOT NULL,storage_scope TEXT,stage TEXT)',
+    );
+    await ex.execute(
+      'CREATE INDEX legacy_handoff_item_lookup ON legacy_outbox_handoff_items(item_id,storage_scope,stage)',
+    );
+    await ex.execute(
+      "INSERT INTO legacy_outbox_handoff_items(origin,item_id,storage_scope,stage) SELECT origin,json_extract(value,'\$.item_id'),json_extract(value,'\$.storage_scope'),json_extract(value,'\$.stage') FROM legacy_outbox_handoff WHERE CASE WHEN json_valid(value) THEN json_type(value,'\$.item_id')='text' ELSE 0 END",
+    );
+  }
+
+  static Future<void> _indexH(DatabaseExecutor ex, Map h) async {
+    await ex.insert('legacy_outbox_handoff_items', {
+      'origin': h['origin'],
+      'item_id': h['item_id'],
+      'storage_scope': h['storage_scope'],
+      'stage': h['stage'],
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  /// One indexed IN lookup per selection. Returned rows are immutable snapshots
+  /// for bindSelected's compare-and-swap, never a new grant of origin evidence.
+  static Future<Map<String, Map<String, Object?>>> reservationsFor(
     V3State state,
     Iterable<String> itemIds,
   ) async {
-    if (state is! SqlV3State) return false;
-    final tables = await state.db.rawQuery(
+    if (state is! SqlV3State) return {};
+    if (state.db is Database) {
+      return v3Atomic(state, (tx) => reservationsFor(tx, itemIds));
+    }
+    final ids = itemIds.toSet().toList();
+    if (ids.isEmpty) return {};
+    if ((await state.db.rawQuery(
       "SELECT 1 FROM sqlite_master WHERE name='legacy_outbox_handoff'",
-    );
-    if (tables.isEmpty) return false;
-    var reserved = false;
-    for (final item in itemIds) {
+    )).isEmpty) {
+      return {};
+    }
+    await _ensureHandoffIndex(state.db);
+    final found = <String, Map<String, Object?>>{};
+    for (var offset = 0; offset < ids.length; offset += 100) {
+      final chunk = ids.sublist(offset, (offset + 100).clamp(0, ids.length));
+      final placeholders = List.filled(chunk.length, '?').join(',');
       final rows = await state.db.rawQuery(
-        "SELECT value FROM legacy_outbox_handoff WHERE json_extract(value,'\$.item_id')=? AND json_extract(value,'\$.storage_scope')=?",
-        [item, state.scope],
+        'SELECT h.origin,h.value FROM legacy_outbox_handoff_items i JOIN legacy_outbox_handoff h ON h.origin=i.origin WHERE i.item_id IN ($placeholders) AND (i.storage_scope=? OR i.storage_scope IS NULL)',
+        [...chunk, state.scope],
       );
       for (final row in rows) {
         final value = (jsonDecode(row['value'] as String) as Map);
         if (value['format_version'] != 1 ||
+            value['storage_scope'] != state.scope ||
+            !chunk.contains(value['item_id']) ||
             ![
               'reserved',
               'event_bound',
@@ -1494,47 +1539,51 @@ class LegacyOutbox {
             ].contains(value['stage'])) {
           throw const V3Failure('legacy_format_unavailable', retryable: true);
         }
-        if (value['stage'] == 'reserved') reserved = true;
+        if (value['stage'] == 'reserved') found[row['origin'] as String] = row;
       }
     }
-    if (reserved) return true;
-    return false;
+    return found;
   }
+
+  static Future<bool> hasReservation(
+    V3State state,
+    Iterable<String> itemIds,
+  ) async => (await reservationsFor(state, itemIds)).isNotEmpty;
 
   static Future<void> bindSelected(
     V3State state,
     Map<String, Object?> event,
-    Iterable<String> itemIds,
-  ) async {
-    if (state is! SqlV3State || !await hasReservation(state, itemIds)) return;
-    final rows = await state.db.rawQuery(
-      "SELECT origin,value FROM legacy_outbox_handoff WHERE json_extract(value,'\$.stage')='reserved' AND json_extract(value,'\$.storage_scope')=?",
-      [state.scope],
-    );
-    for (final row in rows) {
+    Iterable<String> itemIds, {
+    Map<String, Map<String, Object?>>? reservations,
+  }) async {
+    if (state is! SqlV3State) return;
+    final rows = reservations ?? await reservationsFor(state, itemIds);
+    for (final row in rows.values) {
       final h = (jsonDecode(row['value'] as String) as Map)
           .cast<String, Object?>();
       if (!itemIds.contains(h['item_id'])) continue;
+      if(h['storage_scope']!=state.scope || h['stage']!='reserved' || h['format_version']!=1) {
+        throw const V3Failure('legacy_reservation_changed',retryable:true);
+      }
       final proof = h['proof'] as Map;
       final observation = await state.read('observation:${event['event_id']}');
-      if (observation == null ||
-          observation['journal_event_id'] != proof['journal_event_id'] ||
-          observation['journal_revision'] != proof['journal_revision'] ||
-          event['source_report_id'] != proof['source_report_id'] ||
-          (event['raw'] as Map?)?['sha256'] != proof['raw_sha256'] ||
-          event['supplement_sha256'] != proof['supplement_sha256'] ||
-          observation['binding'] is! Map ||
-          ![
-            'connection_id',
-            'consent_grant_id',
-            'writer_epoch',
-          ].every((k) => (observation['binding'] as Map)[k] == proof[k])) {
-        throw const V3StorageWait();
-      }
+      final proofMatches =
+          !(observation == null ||
+              observation['journal_event_id'] != proof['journal_event_id'] ||
+              observation['journal_revision'] != proof['journal_revision'] ||
+              event['source_report_id'] != proof['source_report_id'] ||
+              (event['raw'] as Map?)?['sha256'] != proof['raw_sha256'] ||
+              event['supplement_sha256'] != proof['supplement_sha256'] ||
+              observation['binding'] is! Map ||
+              ![
+                'connection_id',
+                'consent_grant_id',
+                'writer_epoch',
+              ].every((k) => (observation['binding'] as Map)[k] == proof[k]));
       final updated = {
         ...h,
-        'stage': 'event_bound',
-        'event_id': event['event_id'],
+        'stage': proofMatches ? 'event_bound' : 'sealed_history',
+        'event_id': proofMatches ? event['event_id'] : h['event_id'],
         'version': (h['version'] as int) + 1,
       };
       checkV3Metadata(updated);
@@ -1547,6 +1596,7 @@ class LegacyOutbox {
           1) {
         throw const V3StorageWait();
       }
+      await _indexH(state.db, updated);
       final dispositions = await state.db.query(
         'legacy_outbox_disposition',
         where: 'origin=?',
@@ -1555,12 +1605,15 @@ class LegacyOutbox {
       for (final old in dispositions) {
         final value = (jsonDecode(old['value'] as String) as Map)
             .cast<String, Object?>();
-        if (value['decision'] != 'transferred') throw const V3StorageWait();
+        // A terminal/waiting legacy disposition does not own normal v3 Q.
+        // Preserve its decision, version and history; bind only the H/event.
+        if (value['decision'] != 'transferred') continue;
         final next = {
           ...value,
-          'event_id': event['event_id'],
+          'event_id': proofMatches ? event['event_id'] : value['event_id'],
+          if (!proofMatches) 'decision': 'sealed',
           'version': (value['version'] as int) + 1,
-          'reason': 'event_bound',
+          'reason': proofMatches ? 'event_bound' : 'reservation_proof_changed',
         };
         checkV3Metadata(next);
         await state.db.insert('legacy_outbox_history', {
