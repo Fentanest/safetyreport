@@ -129,6 +129,11 @@ class M2Unit extends SliceUnit {
           'stale_owner', 'stale_auth', 'write_denied', 'auth_fence_unavailable',
           'auth_session_mismatch', 'owner_unknown',
         }.contains(r.reason)) {
+          final d = r.detail;
+          if (r.reason == 'write_denied' && d != null && d.startsWith('db_mismatch|')) {
+            final seen = d.substring('db_mismatch|'.length);
+            throw StopOrLostScope.dbIdentity(observedDb: seen.isEmpty ? null : seen);
+          }
           throw StopOrLostScope(r.reason);
         }
         return const UnitRunResult(UnitResultKind.waitExternal);

@@ -23,6 +23,16 @@ class UnitFence {
   final Object? scope;
 }
 
+/// 입장 전 예외 뒤 handle을 끝내지 못했다: 소유자는 이 handle의 종료 의무를 아직 지고 있다.
+/// 삼키지 않고 호출자에게 알린다(예약이 단일 driver 슬롯을 점유한 채 남을 수 있다).
+class UnitCleanupPending implements Exception {
+  const UnitCleanupPending(this.handle, this.cause);
+  final String handle;
+  final Object cause;
+  @override
+  String toString() => 'UnitCleanupPending($handle, $cause)';
+}
+
 class UnitOutcome<T> {
   UnitOutcome.ran(this.value, {this.handle}) : grant = 'FirstExecutionGrant';
   UnitOutcome.skipped(this.grant, {this.handle}) : value = null;
@@ -87,7 +97,15 @@ class ControlExecutor {
     Object? classifyFailureOverride,
     required Future<T> Function(UnitFence fence, List<Future<Object?>> children) body,
   }) async {
-    final enter = await control.enterUnit(handle, newRequestId());
+    final Res enter;
+    try {
+      enter = await control.enterUnit(handle, newRequestId());
+    } catch (e) {
+      // 예약은 받았는데 입장 호출이 예외로 끝났다. body는 시작한 적이 없으므로 이 handle을 끝낸다
+      // (never_entered / 입장 응답 유실). 끝내지 못하면 숨기지 않는다.
+      if (await endNeverRun(handle)) rethrow;
+      throw UnitCleanupPending(handle, e);
+    }
     if (!_first(enter)) {
       return UnitOutcome.skipped(enter.status, handle: handle); // 관찰만, body 0
     }
@@ -107,13 +125,38 @@ class ControlExecutor {
           await c;
         } catch (_) {}
       }
-      if (isDriver) {
-        await control.finishDriverWithoutPlanIfStillLive(
-            handle, outcome, newRequestId(), dbUuid);
-      } else {
-        await control.end(handle, newRequestId()); // 실패/응답 유실이면 행 유지/조회
+      // 종료 호출이 예외로 끝나면 같은 handle로 재시도한다. 끝내 실패하면 숨기지 않는다.
+      Object? closeError;
+      for (var i = 0; i < 3; i++) {
+        try {
+          if (isDriver) {
+            await control.finishDriverWithoutPlanIfStillLive(
+                handle, outcome, newRequestId(), dbUuid);
+          } else {
+            await control.end(handle, newRequestId()); // 실패/응답 유실이면 행 유지/조회
+          }
+          closeError = null;
+          break;
+        } catch (e) {
+          closeError = e;
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
       }
+      if (closeError != null) throw UnitCleanupPending(handle, closeError);
     }
+  }
+
+  /// body를 시작하지 않은 handle을 끝낸다. 같은 handle에 새 requestId로 몇 번 재시도하고, 성공
+  /// (Ended/Ok/Foreign)했는지를 돌려준다. Busy·예외는 성공이 아니다.
+  Future<bool> endNeverRun(String handle, {int attempts = 3}) async {
+    for (var i = 0; i < attempts; i++) {
+      try {
+        final r = await control.end(handle, newRequestId());
+        if (const {'Ended', 'Ok', 'Foreign'}.contains(r.status)) return true;
+      } catch (_) {}
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    return false;
   }
 
   /// 업무 쓰기. [action]은 실제 DB transaction을 시작해 그 Future를 돌려준다.

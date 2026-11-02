@@ -26,8 +26,18 @@ class UnitRunResult {
 
 /// 공통 stop·scope 상실: 남은 유닛을 더 실행하지 않는다.
 class StopOrLostScope implements Exception {
-  const StopOrLostScope([this.reason = 'stop']);
+  const StopOrLostScope([this.reason = 'stop'])
+      : dbIdentity = false,
+        observedDb = null;
+  const StopOrLostScope.dbIdentity({this.observedDb})
+      : reason = 'db_mismatch',
+        dbIdentity = true;
   final String reason;
+
+  /// true면 업무 DB identity 불일치/소실이다: slice가 Running driver로 DbResetObserved를 통지한다.
+  /// [observedDb]가 null이면 UUID 소실(파일 유실)이다.
+  final bool dbIdentity;
+  final String? observedDb;
 }
 
 class SliceContext {
@@ -174,26 +184,38 @@ class CampaignSliceRunner {
   /// 어떤 반환/예외에서도 소유 수명 안에서 입장 또는 종료(End)된다.
   Future<SliceResult> runSlice(String trigger, {String? claimedHandle}) async {
     final trace = <String>[];
-    Future<void> releaseClaimed() async {
+    // claim된 Reserved handle을 입장 없이 끝낸다 (never_entered). 끝내지 못하면 trace에 남기고
+    // false를 돌려준다 — 처리가 끝난 것처럼 반환하지 않는다.
+    Future<bool> releaseClaimed() async {
       final h = claimedHandle;
-      if (h == null) return;
-      try {
-        await client.end(h, newId()); // Reserved → Ended(never_entered). 입장한 적 없다.
-      } catch (_) {}
+      if (h == null) return true;
+      final ok = await executor.endNeverRun(h);
+      if (!ok) trace.add('cleanup_pending:$h');
+      return ok;
     }
 
-    ControlReply st;
-    try {
-      st = await client.status();
-    } on ControlError catch (e) {
-      await releaseClaimed();
-      return SliceResult(SliceStatus.unavailable, e.code, trace);
+    // epoch는 status가 확보한다. claimed handle의 종료는 유효 epoch가 필요하므로 status를 재시도한다.
+    ControlReply? st;
+    ControlError? statusError;
+    for (var i = 0; i < (claimedHandle == null ? 1 : 3); i++) {
+      try {
+        st = await client.status();
+        break;
+      } on ControlError catch (e) {
+        statusError = e;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+    }
+    if (st == null) {
+      if (claimedHandle != null) trace.add('cleanup_pending:$claimedHandle');
+      return SliceResult(SliceStatus.unavailable,
+          claimedHandle != null ? 'cleanup_pending' : statusError!.code, trace);
     }
     final db = st.data['boundDbUuid'] as String?;
     if (db == null) {
       // Recovering: bootstrap은 runBootstrap()의 몫이다. 이 경로는 DB도 driver도 건드리지 않는다.
-      await releaseClaimed();
-      return SliceResult(SliceStatus.waiting, 'Recovering', trace);
+      final ok = await releaseClaimed();
+      return SliceResult(SliceStatus.waiting, ok ? 'Recovering' : 'cleanup_pending', trace);
     }
     String driverHandle;
     if (claimedHandle != null) {
@@ -227,13 +249,20 @@ class CampaignSliceRunner {
           return result!;
         },
       );
+    } on UnitCleanupPending catch (e) {
+      // 입장 전 예외나 종료 호출 실패 뒤에도 handle을 끝내지 못했다: 종료 의무가 남았음을 알린다.
+      trace.add('cleanup_pending:${e.handle}');
+      return SliceResult(SliceStatus.unavailable, 'cleanup_pending', trace);
     } catch (_) {
-      // withReservedUnit의 finally가 종료를 시도했다. 결과는 위장하지 않는다.
+      // withReservedUnit이 입장 전 예외는 handle을 끝낸 뒤, body 예외는 finally에서 종료를 마친 뒤
+      // 여기로 온다. 결과는 위장하지 않는다.
       return SliceResult(SliceStatus.unavailable, 'slice_failed', trace);
     }
     if (!out.didRun) {
       // 입장 거절: native가 Reserved를 never_entered로 종료한다. 입장 못한 handle은 여기서 끝낸다.
-      if (claimedHandle != null) await releaseClaimed();
+      if (claimedHandle != null && !await releaseClaimed()) {
+        return SliceResult(SliceStatus.unavailable, 'cleanup_pending', trace);
+      }
       return SliceResult(SliceStatus.waiting, out.grant, trace);
     }
     // 종료 뒤: control outbox 적용만 (업무 DB 접근 없음).
@@ -256,11 +285,15 @@ class CampaignSliceRunner {
       try {
         local = await localFn();
       } catch (_) {
-        local = null;
-      }
-      if (local == null) {
+        // 읽기 실패는 UUID 소실의 증거가 아니다(Unknown): Ready로 취급하지도, reset으로 단정하지도
+        // 않는다. 업무 접근 없이 driver를 끝내고 다음 평가에 맡긴다.
         await _endWithoutPlan(driverHandle, 'failed');
-        return SliceResult(SliceStatus.waiting, 'db_unidentified', trace);
+        return SliceResult(SliceStatus.waiting, 'db_unreadable', trace);
+      }
+      // 정상 입장 시점에 bound된 DB의 UUID가 **없다**: 파일 소실/UUID 불명이다 (native r1:
+      // observedDbUuid=null). 새 UUID를 만들거나 옛 handle을 옮기지 않고 reset 복구에 맡긴다.
+      if (local == null) {
+        return _dbMismatch(driverHandle, null, trace, reason: 'db_unidentified');
       }
       if (local != db) return _dbMismatch(driverHandle, local, trace);
     }
@@ -291,6 +324,7 @@ class CampaignSliceRunner {
     final List<SliceUnit> active = unitsBuilder != null ? await unitsBuilder!() : units;
     final byName = {for (final u in active) u.name: u};
     var stopped = false;
+    StopOrLostScope? dbLost; // 유닛이 tx 안에서 발견한 DB identity 불일치/소실
     for (final name in order) {
       final unit = byName[name];
       if (unit == null) continue;
@@ -321,8 +355,9 @@ class CampaignSliceRunner {
           trace.add('run:$name');
           try {
             return await unit.run(ctx, fence, children);
-          } on StopOrLostScope {
+          } on StopOrLostScope catch (e) {
             stopped = true;
+            if (e.dbIdentity) dbLost = e;
             trace.add('stop:$name');
             return const UnitRunResult(UnitResultKind.waitExternal);
           } catch (_) {
@@ -360,6 +395,11 @@ class CampaignSliceRunner {
         }
       }
     }
+    final lost = dbLost;
+    if (lost != null) {
+      // 진행 중이던 tx는 이미 끝났다(withUnit이 settled 뒤 반환). 이제 Running handle로 통지한다.
+      return _dbMismatch(driverHandle, lost.observedDb, trace);
+    }
     return _finishWithPlan(driverHandle, db, trace, ticket, active);
   }
 
@@ -367,14 +407,18 @@ class CampaignSliceRunner {
   /// DbResetObserved를 통지한다 (native가 revoke로 취급, bound UUID는 바꾸지 않는다).
   Future<SliceResult> _dbMismatch(
     String driverHandle,
-    String observed,
-    List<String> trace,
-  ) async {
-    trace.add('db_mismatch');
+    String? observed,
+    List<String> trace, {
+    String reason = 'DbMismatch',
+  }) async {
+    trace.add(observed == null ? 'db_lost' : 'db_mismatch');
     try {
       await client.dbResetObserved(driverHandle, observed);
-    } on ControlError catch (_) {}
-    return SliceResult(SliceStatus.waiting, 'DbMismatch', trace);
+    } on ControlError catch (_) {
+      // 통지 실패는 숨기지 않는다: 호출자는 이 slice가 reset 통지를 못 했음을 trace로 안다.
+      trace.add('db_reset_notify_failed');
+    }
+    return SliceResult(SliceStatus.waiting, reason, trace);
   }
 
   Future<void> _endWithoutPlan(String driverHandle, String outcome) async {
