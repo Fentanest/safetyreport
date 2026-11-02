@@ -15,6 +15,7 @@ import '../community/fake_account.dart';
 import '../support/account_change_storage.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -726,6 +727,277 @@ void main() {
       );
       expect(await digest(await LocalDbService.db), before);
       expect(central, 0);
+    },
+  );
+
+  // Regression derived from Astra's actual Provider/resetConfig probe. Both
+  // first setup and repeated re-login must finish with a usable admission.
+  for (final resetSettings in [true, false]) {
+    test(
+      'completed target is replaced through confirmed Provider setup, reset=$resetSettings',
+      () async {
+        expect(await prepare(), isTrue); // A -> B, using both real databases.
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(AppPrefsKeys.appMode, 'standalone');
+        await prefs.setString(AppPrefsKeys.standaloneUsername, 'account-b');
+        await LocalDbService.requireAccountChangeComplete();
+        await (await LocalDbService.db).insert('reports', {
+          'ID': 'active-b',
+          'category': 'traffic',
+          '신고내용': '보존할 B 자료',
+        });
+        final bDigest = await digest(await LocalDbService.db);
+        final previous = (await phase())!;
+        if (!resetSettings) {
+          // The broken release can already have saved C while retaining B phase.
+          await prefs.setString(AppPrefsKeys.standaloneUsername, 'account-c');
+        }
+        final provider = ReportProvider();
+        await provider.init();
+        addTearDown(provider.dispose);
+        if (resetSettings) {
+          await provider.resetConfig();
+          expect(prefs.getString(AppPrefsKeys.standaloneUsername), isNull);
+        }
+        LocalDbService.accountChangeIdentity = () async => (
+          kakaoId: kakao,
+          fingerprint: 'synthetic-fingerprint',
+          connectedAt: 'new-session',
+        );
+        provider.officialAccountNeedsReset = (_) async => false;
+        var releases = 0;
+        var confirmations = 0;
+        provider.releaseOfficialAccount = ({guard}) async {
+          releases++;
+          final p = (await phase())!;
+          expect(p['stage'], 'prepared');
+          expect(
+            p['target'],
+            sha256.convert(utf8.encode('account-c')).toString(),
+          );
+          final saved = await openDatabase(
+            p['backup'] as String,
+            readOnly: true,
+            singleInstance: false,
+          );
+          try {
+            expect(await digest(saved), bDigest);
+          } finally {
+            await saved.close();
+          }
+          expect(await digest(await LocalDbService.db), bDigest);
+        };
+        Future<void> login() => provider.setStandaloneConfig(
+          'account-c',
+          phoneNumber: '01000000000',
+          confirmAccountReset: () async {
+            confirmations++;
+            return true;
+          },
+        );
+        await login();
+        expect(provider.standaloneUsername, 'account-c');
+        expect(prefs.getString(AppPrefsKeys.standaloneUsername), 'account-c');
+        Object? admissionError;
+        try {
+          await LocalDbService.requireAccountChangeComplete();
+        } catch (error) {
+          admissionError = error;
+        }
+        await (await LocalDbService.db).insert('reports', {
+          'ID': 'fresh-c',
+          'category': 'other',
+        });
+        await login(); // Exercise the offered recovery path before assertions.
+        try {
+          await LocalDbService.requireAccountChangeComplete();
+        } catch (error) {
+          admissionError = error;
+        }
+        expect(
+          admissionError,
+          isNull,
+          reason:
+              'successful C setup and repeat login must not retain the B fence',
+        );
+        expect(confirmations, 1);
+        expect(releases, 1);
+        expect(
+          central,
+          1,
+          reason: 'the initial A -> B call is separate from Provider C release',
+        );
+        final current = (await phase())!;
+        expect(current['stage'], 'completed');
+        expect(
+          current['target'],
+          sha256.convert(utf8.encode('account-c')).toString(),
+        );
+        expect(current['operation_id'], isNot(previous['operation_id']));
+        expect(current['backup'], isNot(previous['backup']));
+        expect(await File(previous['backup'] as String).exists(), isTrue);
+        final saved = await openDatabase(
+          current['backup'] as String,
+          readOnly: true,
+          singleInstance: false,
+        );
+        try {
+          expect(await digest(saved), bDigest);
+        } finally {
+          await saved.close();
+        }
+        expect(
+          (await (await LocalDbService.db).query(
+            'reports',
+          )).map((r) => r['ID']),
+          ['fresh-c'],
+        );
+        expect(
+          await LocalDbService.getMeta(LocalDbService.officialChangePendingKey),
+          isNull,
+        );
+        expect(
+          await LocalDbService.getMeta(LocalDbService.officialRestartKey),
+          'true',
+        );
+        expect(
+          await store.db.query(
+            'leases',
+            where: 'name=?',
+            whereArgs: ['personal_sync'],
+          ),
+          isEmpty,
+        );
+      },
+    );
+  }
+
+  test(
+    'completed target conflict keeps old fence and data when new setup is declined',
+    () async {
+      expect(await prepare(), isTrue);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(AppPrefsKeys.appMode, 'standalone');
+      await prefs.setString(AppPrefsKeys.standaloneUsername, 'account-b');
+      await (await LocalDbService.db).insert('reports', {
+        'ID': 'active-b',
+        'category': 'traffic',
+      });
+      final previous = await LocalDbService.getMeta(
+        LocalDbService.officialChangePhaseKey,
+      );
+      final bDigest = await digest(await LocalDbService.db);
+      final provider = ReportProvider();
+      await provider.init();
+      addTearDown(provider.dispose);
+      await provider.resetConfig();
+      LocalDbService.accountChangeIdentity = () async => (
+        kakaoId: kakao,
+        fingerprint: 'synthetic-fingerprint',
+        connectedAt: 'new-session',
+      );
+      provider.officialAccountNeedsReset = (_) async => false;
+      var releases = 0;
+      provider.releaseOfficialAccount = ({guard}) async {
+        releases++;
+      };
+      await expectLater(
+        provider.setStandaloneConfig(
+          'account-c',
+          phoneNumber: '01000000000',
+          confirmAccountReset: () async => false,
+        ),
+        throwsA(isA<ForeignDatabaseException>()),
+      );
+      expect(releases, 0);
+      expect(await digest(await LocalDbService.db), bDigest);
+      expect(
+        await LocalDbService.getMeta(LocalDbService.officialChangePhaseKey),
+        previous,
+      );
+      expect(prefs.getString(AppPrefsKeys.standaloneUsername), isNull);
+      expect(
+        dir.listSync().whereType<File>().where(
+          (f) => f.path.contains('standalone_backup_'),
+        ),
+        hasLength(1),
+      );
+      await expectLater(
+        LocalDbService.requireAccountChangeComplete(),
+        throwsA(isA<ForeignDatabaseException>()),
+      );
+    },
+  );
+
+  test(
+    'imported completed target requires a confirmed new change before C activates',
+    () async {
+      expect(await prepare(), isTrue);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(AppPrefsKeys.appMode, 'standalone');
+      await prefs.setString(AppPrefsKeys.standaloneUsername, 'account-c');
+      await (await LocalDbService.db).insert('reports', {
+        'ID': 'imported-b',
+        'category': 'traffic',
+      });
+      final backup = '${dir.path}/import-completed-b.db';
+      await LocalDbService.exportBackup(backup);
+      await LocalDbService.replaceFromBackup(backup);
+      final importedDigest = await digest(await LocalDbService.db);
+      final previous = (await phase())!;
+      final provider = ReportProvider();
+      await provider.init();
+      addTearDown(provider.dispose);
+      provider.officialAccountNeedsReset = (_) async => false;
+      var confirmations = 0;
+      var releases = 0;
+      provider.releaseOfficialAccount = ({guard}) async {
+        releases++;
+        final p = (await phase())!;
+        final saved = await openDatabase(
+          p['backup'] as String,
+          readOnly: true,
+          singleInstance: false,
+        );
+        try {
+          expect(await digest(saved), importedDigest);
+        } finally {
+          await saved.close();
+        }
+      };
+      await provider.setStandaloneConfig(
+        'account-c',
+        phoneNumber: '01000000000',
+        confirmAccountReset: () async {
+          confirmations++;
+          return true;
+        },
+      );
+      await provider.setStandaloneConfig(
+        'account-c',
+        phoneNumber: '01000000000',
+        confirmAccountReset: () async {
+          confirmations++;
+          return true;
+        },
+      );
+      await LocalDbService.requireAccountChangeComplete();
+      expect(confirmations, 1);
+      expect(releases, 1);
+      expect(
+        (await phase())!['target'],
+        sha256.convert(utf8.encode('account-c')).toString(),
+      );
+      expect((await phase())!['operation_id'], isNot(previous['operation_id']));
+      expect(await (await LocalDbService.db).query('reports'), isEmpty);
+      expect(
+        await store.db.query(
+          'leases',
+          where: 'name=?',
+          whereArgs: ['personal_sync'],
+        ),
+        isEmpty,
+      );
     },
   );
 

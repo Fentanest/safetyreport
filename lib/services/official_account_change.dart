@@ -76,6 +76,11 @@ class _OfficialAccountChange {
               ((phase['stage'] == 'completed') == (pending != null))) {
             throw const AccountChangeFailure('inconsistent_phase');
           }
+          // Settings reset or an imported DB can erase the previous username
+          // while retaining a completed target fence. A different candidate is
+          // a NEW confirmed change, never a no-op or an unconditional retirement.
+          final completedTargetChanged =
+              phase?['stage'] == 'completed' && phase?['target'] != target;
           final recovering =
               pending != null ||
               (allowCompletedRecovery &&
@@ -103,7 +108,10 @@ class _OfficialAccountChange {
           } else if (!recovering) {
             phase = null;
           }
-          if (!(resetRequired || remote || pending != null)) {
+          if (!(resetRequired ||
+              remote ||
+              pending != null ||
+              completedTargetChanged)) {
             await _personal(guard, d, 'owner', (tx) async {
               await _meta(tx, LocalDbService.kakaoMemberMetaKey, kakao);
               if (requestRestart) {

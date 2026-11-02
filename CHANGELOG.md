@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-11-02 — completed 기록과 새 계정 설정의 수명 정합화
+
+- 설정 초기화·재인증·DB 가져오기 뒤 이전 username을 알 수 없어도, 디스크의 completed target이 새 후보와 다르면 확인·백업·새 계정 변경 절차를 실행한다. 성공한 C 설정이 이전 B target 때문에 gate/sync에서 계속 거부되는 문제와 같은 C 재로그인으로 복구되지 않는 문제를 고쳤다.
+- completed 기록을 무조건 지우거나 target 비교를 없애지 않는다. 거절/실패 시 이전 기록과 자료를 보존하고, 새 변경의 P/C/R/W/F가 성공해야 새 target으로 바뀐다. F→설정 활성화 사이 이전 worker 차단은 유지한다.
+- 실제 Provider의 resetConfig→동일 카카오 재인증→새 설정→반복 재로그인, 이미 잘못 저장된 C 설정의 복구, 확인 거절, completed 기록을 가진 DB 가져오기를 회귀 시험으로 추가했다.
+
+
 ## 2026-11-02 — 계정 변경 admission·두 DB 복구 단계
 
 - 계정 준비도 기존 personal_sync lease에 참여한다. stop 요청 뒤 다른 소유자가 남으면 거절하며, 현재 token/expiry/generation·인증/session·Provider/file/dataset/context를 긴 await 뒤와 보호된 쓰기 전후에 검사한다. 기존 sync admission을 계정 변경에 재사용하지 않는다.

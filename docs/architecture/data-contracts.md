@@ -1270,4 +1270,5 @@ community.db 스키마 4는 source_journal.raw_event_json을 추가한다. 개�
 
 - W→F 재개 시 개인 자료/수정값/판단 표와 추가 sync_meta가 비어 있는지 검사한다(보존하는 geocode cache와 FTS shadow metadata 제외). 새 자료가 생겼으면 지우거나 완료로 승격하지 않고 pending을 유지한다. completed 이후 새 자료는 재시도에서 보존한다.
 - F와 Provider 설정 활성화는 서로 다른 저장소 작업이다. completed phase의 대상 hash가 현재 저장된 공식 계정 설정과 맞기 전에는 `requireAccountChangeComplete`가 이전 설정 worker를 차단한다. restart 결과 조회/가져오기 후 재적용은 real DB admission 안에서 끝내며 Provider는 밖에서 DB를 재열어 읽거나 쓰지 않는다.
+- **completed 기록의 설정 수명:** `resetConfig`·재인증·가져오기는 completed target을 무조건 폐기하지 않는다. `prepareOfficialAccountChange`는 Provider의 이전 username/localReset 및 중앙 binding 유무와 독립적으로 디스크의 completed target과 후보를 비교한다. 다르면 같은 완료 작업의 재개가 아니라 새 변경으로 처리해 확인→백업→P/C/R/W/F를 거친다. 거절/백업 실패 전에는 이전 phase를 덮어쓰지 않는다. 같은 C로 반복 재로그인하는 경우도 이전 B target이 남아 있으면 이 경로로 복구하며, 성공한 C의 completed target은 C와 일치해야 한다. 미완료 pending/phase의 scope 검증과 F→설정 활성화 사이 target 비교는 그대로 유지한다.
 - 여러 SQLite 파일과 secure storage의 원자 commit을 주장하지 않는다. 백업/개인 phase/community 영수증은 부분 commit과 응답 유실을 구별하는 재시작 증거다. 불명확한 marker/receipt/session scope는 자동 성공으로 처리하지 않는다. 모든 DB 접근을 새 전역 파일 mutex로 막거나 사용자 기기의 원래 code 5 경로를 종단 확정한 변경도 아니다.
