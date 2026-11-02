@@ -16,6 +16,8 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:sqflite/sqflite.dart';
 
+import '../v3/persistence.dart'
+    show SqlV3State, V3State, v3QuarantineAdmission;
 import '../v3/wire.dart' show v3SourceKey;
 import 'campaign_store.dart';
 import 'manifest.dart';
@@ -109,6 +111,7 @@ class ReconcileGc {
     this.chdispGate,
     DateTime Function()? clock,
     this.minAge = gcMinAge,
+    this.testBeforeCommit,
   })  : tupleOf = tupleOf ?? defaultTupleOf,
         _clock = clock ?? DateTime.now;
 
@@ -118,6 +121,9 @@ class ReconcileGc {
   final ChdispGate? chdispGate;
   final DateTime Function() _clock;
   final Duration minAge;
+
+  /// 시험 전용 seam: 사건 tx의 쓰기를 마친 직후 commit 직전에 호출(프로세스 kill probe).
+  final void Function()? testBeforeCommit;
 
   // ---- 총량 측정 (raw 복사 0: SQLite length() 합) ---------------------------------
 
@@ -174,6 +180,26 @@ class ReconcileGc {
     }
     return QuarantineQuota(
         bytes: total, events: events, softExceeded: warn, hardExceeded: hard, worstScope: worst);
+  }
+
+  /// 하드 상한 판정(읽기 전용): 그 scope가 128MiB/800건 이상이거나 앱 전체가 256MiB 이상.
+  Future<bool> hardLimitReached(DatabaseExecutor ex, {String? scope}) async {
+    final m = await measure(ex);
+    var total = 0;
+    for (final v in m.values) {
+      total += v.bytes;
+    }
+    if (total >= quarantineAppHardBytes) return true;
+    final mine = scope == null ? null : m[scope];
+    if (mine != null &&
+        (mine.bytes >= quarantineHardBytes || mine.events >= quarantineHardCount)) {
+      return true;
+    }
+    if (scope == null) {
+      return m.values.any((v) =>
+          v.bytes >= quarantineHardBytes || v.events >= quarantineHardCount);
+    }
+    return false;
   }
 
   // ---- reopen 카운터 (GC 14일 조건의 "한 번 이상의 reopen") ------------------------
@@ -378,6 +404,7 @@ class ReconcileGc {
         r = await store.transaction((tx) async {
           final rec = await _recordResolution(tx, scope, k, guard);
           final b = await _deleteOne(tx, scope, k, guard);
+          testBeforeCommit?.call();
           return (rec, b);
         });
       } on DatabaseException {
@@ -426,6 +453,18 @@ Future<Due> nextGcDue(CampaignStore store, {required DateTime now, DatabaseExecu
   final t = DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true);
   return RunnableAt(t.isBefore(now.toUtc()) ? now.toUtc() : t);
 }
+
+/// M1c `quarantineEntry` 앞에 하드 상한 집행을 건다 (앱 시작 시 한 번, M1f 배선).
+/// SQL 기반 상태(`SqlV3State`)의 같은 tx executor로 그 scope의 총량을 읽는다.
+/// 해제는 [uninstallQuarantineQuotaAdmission] (시험·종료용).
+void installQuarantineQuotaAdmission(ReconcileGc gc) {
+  v3QuarantineAdmission = (V3State tx) async {
+    if (tx is! SqlV3State) return true; // 메모리 상태 등은 총량 개념이 없다
+    return !await gc.hardLimitReached(tx.db, scope: tx.scope);
+  };
+}
+
+void uninstallQuarantineQuotaAdmission() => v3QuarantineAdmission = null;
 
 /// 새 격리 저장 전 호출: 하드 상한이면 typed storage wait로 처리하고 자동 삭제로
 /// 용량을 만들지 않는다 (D32). M1c/M1f가 `quarantineEntry` 앞에서 부른다.

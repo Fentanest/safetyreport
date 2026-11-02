@@ -80,6 +80,7 @@ class ReconcileSettler {
     required this.guard,
     required this.scopeFence,
     required this.clock,
+    this.testBeforeCommit,
   });
 
   final CampaignStore store;
@@ -88,6 +89,10 @@ class ReconcileSettler {
   final ReconcileUnitGuard guard;
   final Future<bool> Function(DatabaseExecutor tx) scopeFence;
   final DateTime Function() clock;
+
+  /// 시험 전용 seam: 정착 tx의 모든 쓰기를 마친 직후, commit 직전에 호출된다
+  /// (프로세스 강제 종료 probe가 여기서 SIGKILL한다). 제품 배선은 null.
+  final void Function()? testBeforeCommit;
 
   String get _run => key.stableId;
 
@@ -171,7 +176,9 @@ class ReconcileSettler {
       await _corrupt(rec, 'fix_mismatch', k, cur, now);
       return const SettleOutcome(SettleKind.corrupt, reason: 'fix_mismatch');
     }
-    return _proceed(tx, rec, snap, kr, r, now);
+    final out = await _proceed(tx, rec, snap, kr, r, now);
+    testBeforeCommit?.call();
+    return out;
   }
 
   Future<SettleOutcome> _proceed(

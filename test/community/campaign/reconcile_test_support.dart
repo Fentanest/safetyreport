@@ -83,6 +83,17 @@ class Harness {
   DateTime clock = t0;
   bool scopeOk = true;
 
+  /// 이미 열린 DB(예: CommunityStore의 실제 스키마)를 쓰는 하니스.
+  Harness.fromDb(this.dir, Database existing) : path = '${dir.path}/c.db' {
+    db = existing;
+    store = CampaignStore(db);
+  }
+
+  Future<void> initTables() async {
+    await store.init();
+    await RecStore.init(db);
+  }
+
   static Future<Harness> create() async {
     sqfliteFfiInit();
     final dir = await Directory.systemTemp.createTemp('m1d_');
@@ -311,5 +322,7 @@ class Harness {
     return RecStore(db).get(keyOf().stableId, attempt ?? run!.attemptSeq, key);
   }
 }
+
+Future<Directory> newTempDir() => Directory.systemTemp.createTemp('m1d_');
 
 Uint8List utf(String s) => Uint8List.fromList(utf8.encode(s));

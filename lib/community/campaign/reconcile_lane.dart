@@ -17,10 +17,12 @@ import '../../services/community_auth_service.dart';
 import '../attestation/session_contract.dart' show IssuedUploadSession;
 import '../community_store.dart' show CommunityStore;
 import '../v3/client.dart' show V3Api, V3Http;
+import '../v3/run_identity.dart' show UploadRunSnapshot;
 import '../v3/wire.dart' show v3Hash;
 import 'campaign_store.dart';
 import 'reconcile_model.dart';
 import 'reconcile_rec_store.dart';
+import 'reconcile_scope_fence.dart';
 import 'reconcile_sender.dart';
 import 'reconcile_transport.dart';
 import 'run_key.dart';
@@ -34,8 +36,14 @@ Future<StepResult> runReconcileStep({
   required Future<IssuedUploadSession> Function() sessionFactory,
   required Future<Uint8List> Function(Uint8List) sign,
 
-  /// tx 안 ScopeFence (M1f ScopeSnapshot 일치·work_generation 등). 생략 불가.
-  required Future<bool> Function(DatabaseExecutor tx) scopeFence,
+  /// tx 안 ScopeFence. 직접 주입하거나(M1f ScopeSnapshot 등), [snapshot]+[liveOwner]를
+  /// 주면 제품 기본 구현([campaignProductScopeFence])을 쓴다. 둘 다 없으면 시작하지
+  /// 않는다(true로 열리는 fallback 없음).
+  Future<bool> Function(DatabaseExecutor tx)? scopeFence,
+  UploadRunSnapshot? snapshot,
+  Future<String?> Function()? liveOwner,
+  String? expectedLoginEpoch,
+  Future<String?> Function()? liveLoginEpoch,
 
   /// 호출자 current (로그인/epoch/snapshot live 동등). 생략 불가: true로 열리는
   /// fallback을 두지 않는다.
@@ -50,6 +58,9 @@ Future<StepResult> runReconcileStep({
 }) async {
   // D54: 앱 UploadPause 중에는 어떤 I/O도 하지 않는다.
   if (uploadPause) return const StepWaitExternal('upload_resume');
+  if (scopeFence == null && (snapshot == null || liveOwner == null)) {
+    throw ArgumentError('scopeFence 또는 snapshot+liveOwner가 필요하다');
+  }
   final owned = store ?? await CommunityStore.open(factory: dbFactory);
   final campaignStore = CampaignStore(owned.db);
   await campaignStore.init();
@@ -77,7 +88,15 @@ Future<StepResult> runReconcileStep({
     transport: V3HttpReconcileTransport(v3api),
     sign: (bytes) async => (await sign(Uint8List.fromList(bytes))).toList(),
     sequenceAllocator: alloc,
-    scopeFence: scopeFence,
+    scopeFence: scopeFence ??
+        campaignProductScopeFence(
+          key: key,
+          snapshot: snapshot!,
+          leaseToken: leaseToken,
+          liveOwner: liveOwner!,
+          expectedLoginEpoch: expectedLoginEpoch,
+          liveLoginEpoch: liveLoginEpoch,
+        ),
     scopeCurrent: current,
   );
   return sender.step(
