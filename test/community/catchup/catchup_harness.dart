@@ -11,7 +11,9 @@ import 'package:safetyreport/community/capture/raw_capture_source.dart'
     show RawSnapshotLoad, RawSnapshotState;
 import 'package:safetyreport/community/capture/raw_ingest.dart'
     show rawSnapshot;
+import 'package:safetyreport/community/catchup/auth_fence_port.dart';
 import 'package:safetyreport/community/catchup/catchup_model.dart';
+import 'test_auth_fence.dart';
 import 'package:safetyreport/community/catchup/catchup_v3.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/consent_catchup.dart';
@@ -68,6 +70,8 @@ class Harness {
   final raws = <String, Map<String, Object?>>{};
   var verifyOk = true;
   String? sessionOwner = owner;
+  String loginInstance = 'li-1';
+  int _opn = 0;
   int verifyCalls = 0;
   int events = 0;
 
@@ -77,7 +81,9 @@ class Harness {
     await h.open();
     await h.store.setContext(ctxOf());
     await h.store.setMeta('local_dataset_id', 'local-1');
+    await h.store.setMeta('db_incarnation', 'dbX');
     await CampaignStore(h.store.db).init();
+    await h.fence.initializeStable(owner: owner, loginInstance: 'li-1');
     return h;
   }
 
@@ -106,12 +112,30 @@ class Harness {
     raws[id] = rawSnapshot(text, '2026-10-20T00:00:00Z', 'official', const {});
   }
 
+  /// 공통 fence 시험 대역 (store가 reopen으로 바뀔 수 있어 매번 새로 만든다).
+  TestAuthFence get fence => TestAuthFence(store);
+
+  AuthSessionReader get reader => HarnessReader(this);
+
+  /// 실제 인증 전환(T_begin→T_finish): 세대가 오르고 외부 세션/DB 권한 행이 새 identity로 바뀐다.
+  Future<void> switchAuth(String newOwner, {String? login}) async {
+    final op = 'op-${_opn++}';
+    await fence.beginTransition(opId: op, kind: 'switch', descriptor: newOwner);
+    final li = login ?? 'li-${_opn++}';
+    await fence.finishTransition(
+        opId: op, descriptor: newOwner, owner: newOwner, loginInstance: li);
+    sessionOwner = newOwner;
+    loginInstance = li;
+  }
+
   CatchupEngine engine({
     CatchupTuning tuning = const CatchupTuning(),
     Future<void> Function(String)? hook,
+    AuthFencePort? fenceOverride,
   }) => CatchupEngine(
     store: store,
-    sessionOwner: () async => sessionOwner,
+    fence: fenceOverride ?? fence,
+    sessionReader: reader,
     tuning: tuning,
     clock: () => now,
     loadRaw: loadRaw,
@@ -394,4 +418,35 @@ class Witness {
     }
     return out;
   }
+}
+
+class HarnessReader implements AuthSessionReader {
+  HarnessReader(this.h);
+  final Harness h;
+  @override
+  Future<AuthSessionIdentity?> readIdentity() async {
+    final o = h.sessionOwner;
+    if (o == null) return null;
+    return AuthSessionIdentity(owner: o, loginInstance: h.loginInstance);
+  }
+}
+
+/// 캡처 직후 hook을 실행하는 fence 래퍼(오래된 ticket 시나리오 주입).
+class HookFence implements AuthFencePort {
+  HookFence(this.inner, {this.afterCapture});
+  final AuthFencePort inner;
+  Future<void> Function()? afterCapture;
+  @override
+  Future<AuthTicket> captureTicket(AuthSessionReader reader,
+      {Map<String, Object?> scope = const {}}) async {
+    final t = await inner.captureTicket(reader, scope: scope);
+    final h = afterCapture;
+    afterCapture = null;
+    if (h != null) await h();
+    return t;
+  }
+
+  @override
+  Future<String?> checkInTx(DatabaseExecutor tx, AuthTicket ticket) =>
+      inner.checkInTx(tx, ticket);
 }

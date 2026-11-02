@@ -9,6 +9,9 @@ import 'package:safetyreport/community/capture/raw_capture_source.dart';
 import 'package:safetyreport/community/catchup/catchup_model.dart';
 import 'package:safetyreport/community/catchup/catchup_v3.dart';
 import 'package:safetyreport/community/consent_catchup.dart';
+import 'package:safetyreport/community/campaign/campaign_store.dart';
+import 'package:safetyreport/community/catchup/auth_fence_port.dart';
+import 'test_auth_fence.dart';
 import 'package:safetyreport/community/attestation/session_contract.dart' show IssuedUploadSession;
 import 'package:safetyreport/community/v3/persistence.dart';
 
@@ -49,9 +52,13 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 3));
     }
 
+    await store.setMeta('db_incarnation', 'dbX');
+    await CampaignStore(store.db).init();
+    await TestAuthFence(store).initializeStable(owner: owner, loginInstance: 'li-1');
     CatchupEngine engine() => CatchupEngine(
       store: store,
-      sessionOwner: () async => owner,
+      fence: TestAuthFence(store),
+      sessionReader: _FixedReader(owner),
       loadRaw: (_) async => RawSnapshotLoad(RawSnapshotState.ready, lane.snapshot),
     );
     final directive = CatchupDirective(
@@ -163,3 +170,11 @@ class CampaignStoreFacade {
 
 // ignore: unused_element
 Uint8List _unused() => Uint8List(0);
+
+class _FixedReader implements AuthSessionReader {
+  _FixedReader(this.owner);
+  final String owner;
+  @override
+  Future<AuthSessionIdentity?> readIdentity() async =>
+      AuthSessionIdentity(owner: owner, loginInstance: 'li-1');
+}
