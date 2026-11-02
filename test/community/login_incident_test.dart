@@ -1,3 +1,4 @@
+import '../support/auth_protocol_adapter.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -16,6 +17,8 @@ import 'fixed_random.dart';
 
 const url = 'https://fixture.supabase.test';
 void main() {
+  setUp(installAuthProtocolAdapter);
+  tearDown(clearAuthProtocolAdapter);
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
   for (final existing in [false, true]) {
@@ -55,6 +58,7 @@ void main() {
                 now.add(const Duration(hours: 1)).millisecondsSinceEpoch ~/
                 1000,
             'user_id': 'fixture-user',
+      'login_instance':'protocol-fixture-login',
             'display_name': 'fixture',
             'has_email': false,
             'state': 'active',

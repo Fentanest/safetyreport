@@ -1,4 +1,5 @@
 import 'app_storage_scope.dart';
+import '../community/auth/auth_commit_fence.dart';
 import '../models/report_sort.dart';
 import 'report_sort_store.dart';
 import 'law_values.dart';

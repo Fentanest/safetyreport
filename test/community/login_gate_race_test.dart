@@ -1,3 +1,4 @@
+import '../support/auth_protocol_adapter.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -15,6 +16,8 @@ import 'package:safetyreport/services/community_auth_config.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 
 void main() {
+  setUp(installAuthProtocolAdapter);
+  tearDown(clearAuthProtocolAdapter);
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
   for (final mode in ['standalone', 'server']) {
@@ -40,6 +43,7 @@ void main() {
                 'refresh_token': '',
                 'expires_at': 0,
                 'user_id': 'fixture-old',
+      'login_instance':'protocol-fixture-login',
                 'display_name': 'fixture',
                 'state': 'reauth_required',
                 'kakao_id': '12345',
