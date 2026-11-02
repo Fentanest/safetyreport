@@ -7,6 +7,8 @@ class _BoundedDuplicateRebuild {
   static const meta = 'sr_duplicate_revision_v1';
   static const pageSize = 128;
   static final _pending = Expando<Future<Map<String, dynamic>>>();
+  // Retain ownership after a failed cleanup so the next run can recover it.
+  static final _staging = Expando<Directory>();
 
   static Future<Map<String, dynamic>> run(
     Database db, {
@@ -183,26 +185,19 @@ class _BoundedDuplicateRebuild {
       await db.execute(
         'CREATE INDEX IF NOT EXISTS sr_duplicate_hash_v1 ON $input(payload_hash)',
       );
-      // Stage on an independent connection without holding the main write
-      // lock. Publish using the shared connection's queue in one short atomic
-      // transaction: sqflite's "exclusive:false" still uses BEGIN IMMEDIATE.
-      final publisher = await openAppDatabase(db.path, singleInstance: false);
-      Map<String, dynamic>? result;
-      try {
-        final revision = Sqflite.firstIntValue(
-          await publisher.rawQuery('SELECT revision FROM $meta WHERE id=1'),
-        )!;
-        final missing = Sqflite.firstIntValue(
-          await publisher.rawQuery(
-            'SELECT COUNT(*) FROM reports r WHERE NOT EXISTS(SELECT 1 FROM $input c WHERE c.ID=r.ID)',
-          ),
-        )!;
-        if (missing == 0) {
-          result = await _publish(publisher, db, trackChanges, revision);
-        }
-      } finally {
-        await publisher.close(); // closes/drops connection-local TEMP staging
-      }
+      // Use one FFI handle for this source file. Individual staging statements
+      // share its queue; only publication holds a short write transaction.
+      final revision = Sqflite.firstIntValue(
+        await db.rawQuery('SELECT revision FROM $meta WHERE id=1'),
+      )!;
+      final missing = Sqflite.firstIntValue(
+        await db.rawQuery(
+          'SELECT COUNT(*) FROM reports r WHERE NOT EXISTS(SELECT 1 FROM $input c WHERE c.ID=r.ID)',
+        ),
+      )!;
+      final result = missing == 0
+          ? await _publish(db, trackChanges, revision)
+          : null;
       if (result != null) {
         PerformanceTrace.record(
           'duplicate.rebuild',
@@ -285,6 +280,7 @@ class _BoundedDuplicateRebuild {
       await t.execute(
         'CREATE TEMP TABLE sr_dup_field_order AS SELECT * FROM sr_dup_fields ORDER BY payload_hash,first_ordinal',
       );
+      Object? failure;
       try {
         while (true) {
           final rows = await PerformanceTrace.sql(
@@ -305,8 +301,15 @@ class _BoundedDuplicateRebuild {
         }
         sender.send(null);
         await accept();
+      } catch (e) {
+        failure = e;
+        rethrow;
       } finally {
-        await t.execute('DROP TABLE IF EXISTS temp.sr_dup_field_order');
+        try {
+          await t.execute('DROP TABLE IF EXISTS temp.sr_dup_field_order');
+        } catch (_) {
+          if (failure == null) rethrow;
+        }
       }
     } finally {
       await iterator.cancel();
@@ -315,11 +318,94 @@ class _BoundedDuplicateRebuild {
     }
   }
 
+  static const _tempTables = [
+    'sr_dup_new_members',
+    'sr_dup_new_groups',
+    'sr_dup_field_order',
+    'sr_dup_groups',
+    'sr_dup_fields',
+    'sr_dup_rank',
+  ];
+
+  static Future<void> _clearStaging(Database db, Directory staging) async {
+    Object? firstError;
+    StackTrace? firstStack;
+    Future<void> attempt(Future<void> Function() body) async {
+      try {
+        await body();
+      } catch (e, st) {
+        firstError ??= e;
+        firstStack ??= st;
+      }
+    }
+
+    // Never drop a persistent table, an unrelated TEMP table or someone else's
+    // attachment. Check the exact file, including when ATTACH completed but its
+    // awaiting caller failed before it could record a success flag.
+    for (final table in _tempTables) {
+      await attempt(() => db.execute('DROP TABLE IF EXISTS temp.$table'));
+    }
+    var detached = false;
+    await attempt(() async {
+      final attachments = await db.rawQuery('PRAGMA database_list');
+      final owned = attachments.any(
+        (r) =>
+            r['name'] == 'sr_dup_output' &&
+            r['file'] == '${staging.path}/projection.db',
+      );
+      if (owned) await db.execute('DETACH DATABASE sr_dup_output');
+      detached = true;
+    });
+    // An attached file must remain on disk if DETACH/inspection failed.
+    if (detached) {
+      await attempt(() async {
+        if (await staging.exists()) await staging.delete(recursive: true);
+      });
+    }
+    if (firstError != null) {
+      Error.throwWithStackTrace(firstError!, firstStack!);
+    }
+    _staging[db] = null;
+  }
+
   static Future<Map<String, dynamic>?> _publish(
-    Database t,
-    Database shared,
+    Database db,
     bool trackChanges,
     int expectedRevision,
+  ) async {
+    final previous = _staging[db];
+    if (previous != null) await _clearStaging(db, previous);
+    final staging = await Directory.systemTemp.createTemp(
+      'sr_duplicate_stage_',
+    );
+    _staging[db] = staging;
+    Object? failure;
+    try {
+      return await _publishStaged(
+        db,
+        trackChanges,
+        expectedRevision,
+        '${staging.path}/projection.db',
+      );
+    } catch (e) {
+      failure = e;
+      rethrow;
+    } finally {
+      try {
+        await _clearStaging(db, staging);
+      } catch (_) {
+        // Keep the first operation's error/stack. Cleanup failure on an otherwise
+        // successful operation is still reported, and retained for next retry.
+        if (failure == null) rethrow;
+      }
+    }
+  }
+
+  static Future<Map<String, dynamic>?> _publishStaged(
+    Database t,
+    bool trackChanges,
+    int expectedRevision,
+    String path,
   ) async {
     final now = DuplicateProjectionService._nowMs();
     // SQLite does the full grouping/sorting. No window functions (Android 23
@@ -471,45 +557,31 @@ class _BoundedDuplicateRebuild {
     final groupCount = Sqflite.firstIntValue(
       await t.rawQuery('SELECT COUNT(*) FROM sr_dup_new_groups'),
     )!;
-    final staging = await Directory.systemTemp.createTemp(
-      'sr_duplicate_stage_',
+    await t.execute('ATTACH DATABASE ? AS sr_dup_output', [path]);
+    await t.execute(
+      'CREATE TABLE sr_dup_output.groups AS SELECT * FROM temp.sr_dup_new_groups',
     );
-    final path = '${staging.path}/projection.db';
-    var attached = false;
-    try {
-      await t.execute('ATTACH DATABASE ? AS sr_dup_output', [path]);
-      await t.execute(
-        'CREATE TABLE sr_dup_output.groups AS SELECT * FROM temp.sr_dup_new_groups',
+    await t.execute(
+      'CREATE TABLE sr_dup_output.members AS SELECT * FROM temp.sr_dup_new_members',
+    );
+    final committed = await t.transaction((txn) async {
+      final revision = Sqflite.firstIntValue(
+        await txn.rawQuery('SELECT revision FROM $meta WHERE id=1'),
+      )!;
+      if (revision != expectedRevision) return false;
+      await txn.delete('duplicate_member');
+      await txn.delete('duplicate_group');
+      await txn.execute(
+        'INSERT INTO duplicate_group SELECT * FROM sr_dup_output.groups',
       );
-      await t.execute(
-        'CREATE TABLE sr_dup_output.members AS SELECT * FROM temp.sr_dup_new_members',
+      await txn.execute(
+        'INSERT INTO duplicate_member SELECT * FROM sr_dup_output.members',
       );
-      await t.execute('DETACH DATABASE sr_dup_output');
-      await shared.execute('ATTACH DATABASE ? AS sr_dup_output', [path]);
-      attached = true;
-      final committed = await shared.transaction((txn) async {
-        final revision = Sqflite.firstIntValue(
-          await txn.rawQuery('SELECT revision FROM $meta WHERE id=1'),
-        )!;
-        if (revision != expectedRevision) return false;
-        await txn.delete('duplicate_member');
-        await txn.delete('duplicate_group');
-        await txn.execute(
-          'INSERT INTO duplicate_group SELECT * FROM sr_dup_output.groups',
-        );
-        await txn.execute(
-          'INSERT INTO duplicate_member SELECT * FROM sr_dup_output.members',
-        );
-        await txn.execute(
-          'UPDATE $meta SET built_revision=revision WHERE id=1',
-        );
-        return true;
-      });
-      if (!committed) return null;
-    } finally {
-      if (attached) await shared.execute('DETACH DATABASE sr_dup_output');
-      await staging.delete(recursive: true);
-    }
+      await txn.execute('UPDATE $meta SET built_revision=revision WHERE id=1');
+      return true;
+    });
+    if (!committed) return null;
+    await t.execute('DETACH DATABASE sr_dup_output');
     return {
       'group_count': groupCount,
       'member_count': count,

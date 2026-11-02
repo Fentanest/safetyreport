@@ -273,11 +273,12 @@ class CommunityStore {
   Future<String> rotateDataset(
     String reason, {
     String? newDatasetId,
+    Transaction? executor,
     Future<void> Function(Transaction tx, String? oldId, String newId)?
     onRotate,
   }) async {
     final newId = newDatasetId ?? newUuidV4();
-    await transaction((tx) async {
+    Future<void> apply(Transaction tx) async {
       final old = await meta('local_dataset_id', tx);
       final history =
           (jsonDecode(await meta('dataset_history', tx) ?? '[]') as List)
@@ -291,7 +292,16 @@ class CommunityStore {
       await setMeta('local_dataset_id', newId, tx);
       // 회전에 딸린 로컬 기준선도 함께 확정한다. 실패하면 회전까지 롤백한다.
       await onRotate?.call(tx, old, newId);
-    });
+    }
+
+    if (executor != null) {
+      if (!identical(executor.database, db)) {
+        throw ArgumentError('wrong dataset executor');
+      }
+      await apply(executor);
+    } else {
+      await transaction(apply);
+    }
     return newId;
   }
 

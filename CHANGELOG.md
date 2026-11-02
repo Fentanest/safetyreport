@@ -1,5 +1,28 @@
 # Changelog
 
+## 2026-11-02 — completed 기록과 새 계정 설정의 수명 정합화
+
+- 설정 초기화·재인증·DB 가져오기 뒤 이전 username을 알 수 없어도, 디스크의 completed target이 새 후보와 다르면 확인·백업·새 계정 변경 절차를 실행한다. 성공한 C 설정이 이전 B target 때문에 gate/sync에서 계속 거부되는 문제와 같은 C 재로그인으로 복구되지 않는 문제를 고쳤다.
+- completed 기록을 무조건 지우거나 target 비교를 없애지 않는다. 거절/실패 시 이전 기록과 자료를 보존하고, 새 변경의 P/C/R/W/F가 성공해야 새 target으로 바뀐다. F→설정 활성화 사이 이전 worker 차단은 유지한다.
+- 실제 Provider의 resetConfig→동일 카카오 재인증→새 설정→반복 재로그인, 이미 잘못 저장된 C 설정의 복구, 확인 거절, completed 기록을 가진 DB 가져오기를 회귀 시험으로 추가했다.
+
+
+## 2026-11-02 — 계정 변경 admission·두 DB 복구 단계
+
+- 계정 준비도 기존 personal_sync lease에 참여한다. stop 요청 뒤 다른 소유자가 남으면 거절하며, 현재 token/expiry/generation·인증/session·Provider/file/dataset/context를 긴 await 뒤와 보호된 쓰기 전후에 검사한다. 기존 sync admission을 계정 변경에 재사용하지 않는다.
+- community transaction 안에서는 미리 열린 개인 DB transaction만 쓰고 회전과 개인 표 초기화를 분리한다. HTTP·백업·확인 UI·secure storage 작업은 community transaction 밖에서 수행한다. 카카오 ID 보충 조회는 admission 전, guard의 인증 검사는 부작용 없는 로컬 identity 읽기와 메모리 revision으로 한다.
+- 준비(P), 중앙 성공 확인(C), 회전(R), 개인 초기화(W), 완료(F)를 pending/phase와 자기 context 전이 영수증으로 복구한다. R→W 유실과 W/F 개인 commit 뒤 fence 종료 오류에서도 백업과 재개 증거를 보존한다. completed를 확인한 재시도는 중앙 해제/초기화를 반복하지 않으며 불명확한 phase·session·context·영수증은 차단한다.
+- restart 결과를 real DB 보호 구간에서 반환하고 가져오기 후 재적용도 admission 안에서 한다. 완료 표시 뒤 설정 활성화 전에는 이전 설정의 worker를 차단한다. 두 DB와 secure storage 전체의 원자 commit을 보장하는 변경은 아니다.
+
+
+## 2026-11-02 — 로그인 DB 경합 후보 완화 및 초기 열기 대기
+
+- 중복군 재계산은 같은 원본 DB의 두 번째 FFI 연결을 열지 않고 공유 연결에서 staging과 최종 원자 게시를 수행한다. TEMP/ATTACH/임시 파일은 실패·revision 재시도에서도 정리하며, 최초 오류를 보존하고 정리 실패는 다음 재시도에서 회수한다.
+- 시작 DB 열기의 30초 timeout을 제거하고 같은 open이 끝날 때까지 기다린다. 30초를 넘으면 지연 안내와 앱 종료 후 재실행 안내를 보이며 미완료 open을 병렬로 다시 시작하지 않는다.
+- 로그인·재로그인 DB 오류는 안전한 안내로 표시한다. 기기 진단은 허용된 단계/오류 코드/SQL 문장 종류/DB 이름과 별도 스택만 남긴다.
+- 사용자 기기의 오류 발생 함수를 확정한 수정은 아니다. 로그인 계정 준비의 작업 admission 변경은 별도 B v2 계획 검토 대기이며 이번 변경에 포함하지 않았다.
+
+
 ## 2026-11-02 — M1c I10 observation 없는 campaign target 복구
 
 - 고정 manifest/generation·run·물리 scope·binding·source/revision/content와 원 event의 연결을 queue item과 독립적으로 영속화한다. head가 없어도 원 canonical 요청을 재전송하고, 결합 ACK/tracking이 있으면 새 ingest를 만들지 않는다.
