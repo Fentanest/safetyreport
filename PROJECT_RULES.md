@@ -65,7 +65,7 @@
 ## GitHub Actions artifact 용량 (2026-10-30 사용자 지시)
 
 - 계정 artifact 용량 한도에 걸려 alpha 업로드가 "Artifact storage quota has been hit" 으로 실패한 일이 있다. 용량은 계정의 모든 레포가 함께 쓴다.
-- 새 브랜치를 파서 PR 하거나 워크플로를 새로 만들거나 고칠 때 모든 `actions/upload-artifact` 는 `retention-days: 1` 로 둔다.
+- 새 브랜치를 파서 PR 하거나, **별도 브랜치에서 개별 빌드(수동 실행·alpha·dev·internal 포함)를 돌리거나**, 워크플로를 새로 만들거나 고칠 때 모든 `actions/upload-artifact` 는 `retention-days: 1` 로 둔다(2026-11-02 사용자 지시로 범위 명시).
 - 같은 워크플로 안에서 받아 쓰는 artifact(AAB·mapping 등)는 다 쓴 뒤 그 실행의 artifact 를 지우는 `cleanup-artifacts` job 으로 삭제한다. 사용 단계가 실패하면 원인 확인·재실행을 위해 남기고 1일 뒤 만료되게 둔다.
 - 사람이 내려받는 artifact(dev APK 등)는 1일 보존으로 두고, 받은 뒤 필요 없으면 지운다.
 - 같은 파일을 두 artifact 에 넣지 않는다. 특히 `dist/` 에는 빌드 스크립트가 복사한 AAB·APK 가 있으므로 mapping 등 메타 artifact 는 `!dist/**/*.aab`·`!dist/**/*.apk` 로 뺀다.
