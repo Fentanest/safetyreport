@@ -211,6 +211,8 @@ class CommunityAuthService {
   Future<CommunityLinkOutcome>? _linkInFlight;
   Future<CommunityTokenResult>? _tokenInFlight;
   int _noticeSerial = 0;
+  int _accountIdentityRevision = 0;
+  int get accountIdentityRevision => _accountIdentityRevision;
 
   // ── 상태 ──────────────────────────────────────────────────
 
@@ -457,6 +459,7 @@ class CommunityAuthService {
   }
 
   Future<bool> _confirmCandidateOnce() async {
+    _accountIdentityRevision++;
     final c = _candidate;
     if (c == null) return false;
     final _StoredSession? old;
@@ -530,6 +533,28 @@ class CommunityAuthService {
 
   Future<String?> sessionKakaoId() async => (await _readSession())?.kakaoId;
 
+  /// One read, no token refresh, HTTP, retirement, or secure-storage writes.
+  /// This identifies a local session; it is not a replacement for server auth.
+  Future<({String kakaoId, String fingerprint, String connectedAt})?>
+  readAccountChangeIdentity() async {
+    final session = await _readSession();
+    if (session == null ||
+        !session.isActive ||
+        _hasForeignIssuer(session) ||
+        session.kakaoId == null ||
+        session.connectedAt == null) {
+      return null;
+    }
+    return (
+      kakaoId: session.kakaoId!,
+      fingerprint: sha256
+          .convert(utf8.encode('sr-community-account|v1|${session.userId}'))
+          .toString()
+          .substring(0, 32),
+      connectedAt: session.connectedAt!.toUtc().toIso8601String(),
+    );
+  }
+
   /// 지금 로그인한 카카오 회원번호. 이 기능 전에 연결한 세션은 /auth/v1/user 를 한 번 받아 채워 둔다.
   /// 연결 안 됨·재로그인 필요면 null. 네트워크 실패는 [CommunityKakaoIdUnavailable](호출자는 판단을 미룬다 — fail-closed).
   Future<String?> currentKakaoId() async {
@@ -596,7 +621,9 @@ class CommunityAuthService {
     }
     if (_hasForeignIssuer(s)) {
       // 잠금 획득 실패로 아직 폐기하지 못한 이전 토큰도 전송하지 않는다.
-      return const CommunityTokenResult(CommunityTokenStatus.temporarilyUnavailable);
+      return const CommunityTokenResult(
+        CommunityTokenStatus.temporarilyUnavailable,
+      );
     }
     if (_freshEnough(s, rejected)) {
       return CommunityTokenResult(CommunityTokenStatus.ok, s.accessToken);
@@ -669,6 +696,7 @@ class CommunityAuthService {
       if (current == null || current.refreshToken != s.refreshToken) {
         return _fromCurrent(current);
       }
+      _accountIdentityRevision++;
       await _storage.write(
         key: sessionKey,
         value: s.markReauthRequired().encode(),
@@ -713,6 +741,7 @@ class CommunityAuthService {
 
   /// `logout?scope=local`(best effort) 후 로컬 세션 삭제. scope 를 빼면 global(모든 기기) 이므로 항상 local.
   Future<CommunityDisconnectResult> disconnect() async {
+    _accountIdentityRevision++;
     final inflight = _tokenInFlight;
     if (inflight != null) {
       try {
@@ -749,6 +778,7 @@ class CommunityAuthService {
   /// 실행 모드 변경(`ReportProvider.resetConfig`) — Standalone 커뮤니티 세션·대기 로그인을 지운다.
   /// 서버 로그아웃은 기다리지 않는다(best effort). 토큰을 다른 곳으로 옮기지 않는다.
   Future<void> clearForModeChange() async {
+    _accountIdentityRevision++;
     final candidate = _candidate;
     _candidate = null;
     final s = await _readSession();
@@ -827,6 +857,7 @@ class CommunityAuthService {
     final current = await _readSession();
     if (!_hasForeignIssuer(current)) return _fromCurrent(current);
     final retired = current!.markReauthRequired();
+    _accountIdentityRevision++;
     await _storage.write(key: sessionKey, value: retired.encode());
     _emit(
       CommunityAccountPhase.reauthRequired,

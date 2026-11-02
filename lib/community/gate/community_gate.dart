@@ -26,6 +26,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../services/community_auth_config.dart';
 import '../../services/community_auth_service.dart';
 import '../../services/local_db_service.dart';
+import '../../services/sync_operation_admission.dart';
 import '../capture/server_completed.dart' show deletionState;
 import '../community_store.dart';
 import '../upload_hooks.dart';
@@ -827,9 +828,13 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// 경고·백업·영속 차단 표시를 기록한 뒤에만 호출한다.
-  Future<void> releaseOfficialAccount() async {
+  Future<void> releaseOfficialAccount({AccountChangeGuard? guard}) async {
     try {
-      await _releaseOfficialAccount();
+      if (guard == null) {
+        await _releaseOfficialAccount();
+      } else {
+        await _releaseOfficialAccountGuarded(guard);
+      }
     } on CommunityAccountError catch (e) {
       _notice = e.message;
       _apply(
@@ -841,6 +846,82 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       _notifyIfChanged();
       rethrow;
     }
+  }
+
+  Future<void> _releaseOfficialAccountGuarded(AccountChangeGuard guard) async {
+    if (!identical(guard.store, _store)) {
+      throw const AccountChangeFailure('gate_store');
+    }
+    await guard.check();
+    _changingOfficialAccount = true;
+    _authGen++;
+    final generation = _authGen;
+    final mode = appMode;
+    guard.addMemoryCheck(() => _assertCurrent(generation, mode));
+    _invalidated = true;
+    _localAllowed = false;
+    _passedMode = null;
+    _apply(
+      const GateState(
+        state: 'official_account_change_required',
+        canEnter: false,
+      ),
+    );
+    await guard.write('gate_deactivate', guard.deactivate);
+    _checked = true;
+    _notifyIfChanged();
+    final token = await _auth.getAccessToken(); // May refresh; no community tx.
+    await guard.check();
+    if (token == null) {
+      throw const CommunityAccountError(
+        code: 'auth_required',
+        message: '카카오 인증을 먼저 완료해 주세요.',
+      );
+    }
+    final outcome = await CommunityUploadHooks.requestDeletion(() async {
+      final result = await _client().deleteContributions(accessToken: token);
+      await guard.check();
+      if (!result.officialAccountReleased) {
+        throw const CommunityAccountError(
+          code: 'release_unconfirmed',
+          message: '계정 연결 해제를 확인하지 못했습니다. 다시 시도해 주세요.',
+        );
+      }
+    }, guard: guard);
+    await guard.check();
+    if (outcome != 'done' && outcome != 'local_pending') {
+      throw CommunityAccountError(
+        code: 'release_unconfirmed',
+        message: deletionOutcomeMessage(outcome),
+      );
+    }
+    final cleaned = await CommunityUploadHooks.contributionsDeletedNow();
+    await guard.check();
+    if (!cleaned) {
+      throw const CommunityAccountError(
+        code: 'release_local_pending',
+        message: '공유자료 정리를 마치지 못했습니다. 다시 시도해 주세요.',
+      );
+    }
+    // Serial secure-storage mutation, guarded on both sides but outside SQLite.
+    await _connectionOperation(() async {
+      await guard.check();
+      _assertCurrent(generation, mode);
+      await _secureStorage.delete(key: connectionStorageKey);
+      await guard.check();
+      _assertCurrent(generation, mode);
+    });
+    await guard.write('gate_connection', guard.connectionCleared);
+    // Do not call invalidate(): its unawaited _deactivate would be an
+    // undeclared context mutation after the receipt was checked.
+    _apply(
+      const GateState(
+        state: 'official_account_change_required',
+        canEnter: false,
+      ),
+    );
+    _notifyIfChanged();
+    await guard.check();
   }
 
   Future<void> _releaseOfficialAccount() async {

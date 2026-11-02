@@ -1248,4 +1248,26 @@ community.db 스키마 4는 source_journal.raw_event_json을 추가한다. 개�
 - TEMP 표는 고정 이름의 `temp.sr_dup_*` 6개만 정리한다. `sr_dup_output` ATTACH는 작업이 소유한 정확한 staging 파일일 때만 해제한다. 첫 ATTACH 직후 실패, 복사/게시/DETACH 실패도 finally에서 정리한다. 정리 오류는 최초 작업 예외를 가리지 않는다. 회수하지 못한 자원은 연결별 소유권을 남겨 다음 실행에서 다시 정리하며 공유 DB를 닫지 않는다. unrelated TEMP/영속 표/ATTACH는 건드리지 않는다.
 - `ReportProvider.init()`은 하나의 future를 공유한다. 30초가 지나도 실제 DB open이 완료되지 않으면 `isInitialized=false`를 유지한다. splash는 지연 안내를 보이며 안전한 복구 정책은 대기 또는 앱을 완전히 종료한 뒤 재실행이다. 미완료 open을 취소/방치하고 병렬 open·마이그레이션·파일 삭제/초기화를 시작하지 않는다. 실제 성공/실패로 끝난 뒤에만 기존 화면/복구 흐름에 진입한다.
 - 로그인 DB 오류 안내는 `describeDbFailure(includeDetails:false)`를 쓴다. 진단은 allowlist의 단계·분류·primary code(5/6/13/other)·transaction 문장 종류·DB 파일 이름만 출력하고 StackTrace를 별도 인자로 전달한다. 원 예외는 `developer.log(error:)`에도 넘기지 않는다. 경로 획득은 DB를 열지 않으며, 경로/로그 실패는 원 실패를 바꾸지 않는다. 상세 진단용 기존 `describeDbFailure` 기본값은 안전한 로그로 취급하지 않는다.
-- 적용 한계: 이 구조 개선은 보고된 사용자 로그인 오류의 종단 원인을 확정하지 않는다. 계정 준비의 background stop/admission/보호 안 restart 반환(B)은 아직 구현하지 않았다. 기존 `_withFileExclusive`의 isolate 간 배타성을 새로 보장하지 않는다.
+- 적용 한계: 이 구조 개선은 보고된 사용자 로그인 오류의 종단 원인을 확정하지 않는다. 계정 준비의 후속 admission/복구 계약은 아래 절을 따른다. `_withFileExclusive` 자체는 여전히 isolate 안의 파일 작업 보호이며 전역 파일 mutex가 아니다.
+
+
+## 공식 계정 변경의 personal_sync 참여와 재시작 (2026-11-02)
+
+- `prepareStandaloneAccount`는 SyncEngine·DbOptimize·RawBackfill에 중단을 요청한다. stop을 종료 완료로 취급하지 않는다. 남은 admission owner는 busy로 거절하고, 획득 뒤 `_withFileExclusive`로 진행 중 개인 DB 작업을 drain한다. 순서는 admission → file gate → community transaction → personal transaction이다.
+- `runAccountChange`는 lease 획득과 최초 generation/context/dataset snapshot을 같은 community transaction에 고정한다. 기존 `run`을 상속하지 않고, account zone도 일반 sync owner zone을 제공하지 않는다. heartbeat 실패/lost는 되돌리지 않는다. 해제 SQL은 자기 owner token만 대상으로 한다.
+- `AccountChangeGuard.check()`의 인증·경로 갱신은 transaction 밖에서만 한다. `currentKakaoId()`의 HTTP/legacy ID 저장은 admission 전 한 번이고, 이후에는 `readAccountChangeIdentity`의 단일 secure-storage read(HTTP/갱신/저장 없음)를 쓴다. transaction 안 검사는 메모리 identity revision/Provider/Gate 세대와 community executor만 사용한다. session 교체/해제 시작은 비동기 저장 전 메모리 revision을 바꾼다. 정상 토큰 회전은 session identity 교체로 취급하지 않는다.
+- guard.write는 scope를 갱신한 뒤 community transaction의 명시 executor로 lease/generation/context를 검사하고, 이미 열린 personal DB의 transaction을 실행한다. 개인 commit 직전에도 **community executor**로 검사한다. 잘못된 DB executor와 중첩/동시 write는 큐 진입 전에 거절한다. 개인 DB open/migration, HTTP, 확인 UI, 백업, secure storage I/O는 이 transaction body에 넣지 않는다.
+- Gate의 deactivation과 dataset 회전은 선언된 자기 효과만 영수증으로 기록한다. operation ID, owner token, generation, before/after context 및 dataset을 같은 transaction에 저장한다. 외부 inactive/null context, 새 계정/connection, 외부 generation 변화는 자기 전이로 승인하지 않는다. secure storage 연결 삭제는 전후 guard 검사 사이 **transaction 밖**에서 끝낸 뒤 `connection_cleared` 효과를 기록한다. 일반 삭제/로그아웃 경로는 이 권한을 얻지 않는다.
+- `sync_meta.official_account_change_phase_v1`은 v1 JSON이다. 대상 공식 계정은 원문 대신 hash, 인증 session fingerprint/connectedAt, 백업 경로, 원래/예정 dataset ID, operation/receipt 증거를 저장한다. 스키마 버전/교환 컬럼은 바꾸지 않는다.
+
+| 단계 | durable 의미와 재개 |
+|---|---|
+| P / prepared | 백업 성공 후 개인 pending=true와 준비 정보. 중앙 결과 불명이면 그대로 보존하고 새 guard에서 해제 확인을 재시도 |
+| C / central_released | guarded callback이 중앙 성공·로컬 공유 정리·연결 해제를 끝냈음. 이후 재개는 중앙 호출을 반복하지 않음 |
+| R / community receipt | 새 dataset과 자기 전이 영수증을 한 community commit으로 기록. 개인 phase가 여전히 C여도 예정 dataset/영수증을 대조해 R 완료를 판별 |
+| W / personal_reset | 개인 표/수정값/중복 판단/감시목록 초기화와 owner/phase/pending을 개인 한 transaction에 기록. native 실패면 rollback, outer fence 오류면 실제 남은 W phase로 재개 |
+| F / completed | restart=true, completed phase, pending 제거를 개인 한 transaction에 기록. fence 종료 오류를 성공 반환으로 바꾸지 않음. 재시작은 session/dataset/영수증/backup/restart를 대조해 이미 끝난 reset을 반복하지 않음 |
+
+- W→F 재개 시 개인 자료/수정값/판단 표와 추가 sync_meta가 비어 있는지 검사한다(보존하는 geocode cache와 FTS shadow metadata 제외). 새 자료가 생겼으면 지우거나 완료로 승격하지 않고 pending을 유지한다. completed 이후 새 자료는 재시도에서 보존한다.
+- F와 Provider 설정 활성화는 서로 다른 저장소 작업이다. completed phase의 대상 hash가 현재 저장된 공식 계정 설정과 맞기 전에는 `requireAccountChangeComplete`가 이전 설정 worker를 차단한다. restart 결과 조회/가져오기 후 재적용은 real DB admission 안에서 끝내며 Provider는 밖에서 DB를 재열어 읽거나 쓰지 않는다.
+- 여러 SQLite 파일과 secure storage의 원자 commit을 주장하지 않는다. 백업/개인 phase/community 영수증은 부분 commit과 응답 유실을 구별하는 재시작 증거다. 불명확한 marker/receipt/session scope는 자동 성공으로 처리하지 않는다. 모든 DB 접근을 새 전역 파일 mutex로 막거나 사용자 기기의 원래 code 5 경로를 종단 확정한 변경도 아니다.

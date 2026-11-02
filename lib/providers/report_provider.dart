@@ -21,6 +21,8 @@ import '../services/app_prefs_keys.dart';
 import '../services/community_auth_service.dart';
 import '../services/db_optimize.dart';
 import '../services/db_failure.dart';
+import '../services/sync_operation_admission.dart';
+import '../community/raw_backfill_runtime.dart';
 import '../services/local_db_service.dart';
 import '../services/maintenance_service.dart';
 import '../services/permission_service.dart';
@@ -1366,15 +1368,24 @@ class ReportProvider with ChangeNotifier {
   bool _accountRestartPending = false;
   String? _preparedOfficialId;
   Future<bool> Function(String username)? officialAccountNeedsReset;
-  Future<void> Function()? releaseOfficialAccount;
+  Future<void> Function({AccountChangeGuard? guard})? releaseOfficialAccount;
 
   Future<void> prepareStandaloneAccount(
     String username, {
     Future<bool> Function()? confirmAccountReset,
   }) async {
     SyncEngine.stop();
+    DbOptimize.requestStop();
+    RawBackfillRuntime.stop();
     StandaloneAuthService.invalidateOperations();
     StandaloneAuthService.stopKeepAlive();
+    final epoch = accountConfigEpoch;
+    void checkScope() {
+      if (epoch != accountConfigEpoch) {
+        throw const AccountChangeFailure('provider_changed');
+      }
+    }
+
     try {
       final candidate = username.trim().toLowerCase();
       if (candidate.isEmpty) {
@@ -1384,21 +1395,23 @@ class ReportProvider with ChangeNotifier {
           _preparedOfficialId ?? _standaloneUsername.trim().toLowerCase();
       final localReset =
           previous.isNotEmpty && previous != candidate && !_isStandaloneDemo;
-      final remoteReset =
-          await officialAccountNeedsReset?.call(username) ?? false;
-      await LocalDbService.prepareOfficialAccountChange(
-        resetRequired: localReset || remoteReset,
+      final restart = await LocalDbService.prepareOfficialAccountChange(
+        resetRequired: localReset,
+        targetUsername: candidate,
+        allowCompletedRecovery: localReset,
+        requestRestart: _accountRestartPending,
+        remoteResetRequired: () async =>
+            await officialAccountNeedsReset?.call(username) ?? false,
+        checkMemoryScope: checkScope,
         releaseBinding: releaseOfficialAccount,
         confirmReset: confirmAccountReset,
       );
       if (localReset) {
         await StandaloneAuthService.clearOtherAccountSession(username);
       }
+      checkScope();
       _preparedOfficialId = candidate;
-      _accountRestartPending =
-          _accountRestartPending ||
-          await LocalDbService.getMeta(LocalDbService.officialRestartKey) ==
-              'true';
+      _accountRestartPending = _accountRestartPending || restart;
     } catch (_) {
       // 로그인은 성공했지만 설정을 적용하지 못했다. 새 비밀번호/토큰을 옛 ID와 함께 쓰지 않는다.
       await StandaloneAuthService.clearToken();
@@ -1473,7 +1486,8 @@ class ReportProvider with ChangeNotifier {
     }
 
     if (!isDemoMode && _accountRestartPending) {
-      await LocalDbService.setMeta(LocalDbService.officialRestartKey, 'true');
+      // Reapplied under admission by prepareStandaloneAccount, including after
+      // an intervening import. No unguarded DB reopen is needed here.
       _accountRestartPending = false;
     }
     _preparedOfficialId = null;

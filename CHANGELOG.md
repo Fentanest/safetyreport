@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-11-02 — 계정 변경 admission·두 DB 복구 단계
+
+- 계정 준비도 기존 personal_sync lease에 참여한다. stop 요청 뒤 다른 소유자가 남으면 거절하며, 현재 token/expiry/generation·인증/session·Provider/file/dataset/context를 긴 await 뒤와 보호된 쓰기 전후에 검사한다. 기존 sync admission을 계정 변경에 재사용하지 않는다.
+- community transaction 안에서는 미리 열린 개인 DB transaction만 쓰고 회전과 개인 표 초기화를 분리한다. HTTP·백업·확인 UI·secure storage 작업은 community transaction 밖에서 수행한다. 카카오 ID 보충 조회는 admission 전, guard의 인증 검사는 부작용 없는 로컬 identity 읽기와 메모리 revision으로 한다.
+- 준비(P), 중앙 성공 확인(C), 회전(R), 개인 초기화(W), 완료(F)를 pending/phase와 자기 context 전이 영수증으로 복구한다. R→W 유실과 W/F 개인 commit 뒤 fence 종료 오류에서도 백업과 재개 증거를 보존한다. completed를 확인한 재시도는 중앙 해제/초기화를 반복하지 않으며 불명확한 phase·session·context·영수증은 차단한다.
+- restart 결과를 real DB 보호 구간에서 반환하고 가져오기 후 재적용도 admission 안에서 한다. 완료 표시 뒤 설정 활성화 전에는 이전 설정의 worker를 차단한다. 두 DB와 secure storage 전체의 원자 commit을 보장하는 변경은 아니다.
+
+
 ## 2026-11-02 — 로그인 DB 경합 후보 완화 및 초기 열기 대기
 
 - 중복군 재계산은 같은 원본 DB의 두 번째 FFI 연결을 열지 않고 공유 연결에서 staging과 최종 원자 게시를 수행한다. TEMP/ATTACH/임시 파일은 실패·revision 재시도에서도 정리하며, 최초 오류를 보존하고 정리 실패는 다음 재시도에서 회수한다.

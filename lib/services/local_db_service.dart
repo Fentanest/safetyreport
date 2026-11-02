@@ -10,6 +10,8 @@ import 'performance_trace.dart';
 import 'app_prefs_keys.dart';
 import 'database_snapshot.dart';
 import 'community_auth_service.dart';
+import 'sync_operation_admission.dart';
+import 'package:crypto/crypto.dart' as crypto;
 import '../models/editor_schema.dart';
 import '../models/rating_lookup.dart';
 import '../storage/schema_utils.dart';
@@ -17,7 +19,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show visibleForTesting, listEquals;
+import 'package:flutter/foundation.dart' show visibleForTesting, listEquals, mapEquals;
 import 'package:path/path.dart';
 import 'package:safetyreport/services/fine_estimate.dart' as fine_estimate;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -43,6 +45,7 @@ import 'report_category.dart' as report_category;
 import 'report_policy.dart';
 
 part 'local_statistics.dart';
+part 'official_account_change.dart';
 
 /// registry 현행 기관 표시(확인된 1:1 승계만). 스냅샷 미로드·미확정이면
 /// 원문으로 폴백한다 — PC `_apply_registry_agency_display` 와 같은 규칙.
@@ -436,65 +439,39 @@ class LocalDbService {
 
   /// 정상 로그인 뒤 설정/서버 대조 결과로 변경을 준비한다. 개인 DB에는 공식 계정을 저장하지 않는다.
   /// 확인 UI를 포함한 전체 구간을 파일 잠금으로 보호한다. 데모에서 나올 때도 실제 DB를 검사한다.
-  static Future<void> prepareOfficialAccountChange({
+  @visibleForTesting
+  static Duration accountChangeHeartbeatInterval = const Duration(minutes: 1);
+
+  static const officialChangePhaseKey = 'official_account_change_phase_v1';
+
+  /// Reads only local session identity. Tests may supply a synthetic identity.
+  @visibleForTesting
+  static Future<({String kakaoId, String fingerprint, String connectedAt})?>
+  Function()
+  accountChangeIdentity = () =>
+      CommunityAuthService.instance.readAccountChangeIdentity();
+
+  static Future<bool> prepareOfficialAccountChange({
     Future<bool> Function()? confirmReset,
     required bool resetRequired,
-    Future<void> Function()? releaseBinding,
-  }) => _withFileExclusive(
-    () => runZoned(() async {
-      try {
-        final kakao = await currentKakaoId();
-        final owner = await dbOwner();
-        final prefs = await SharedPreferences.getInstance();
-        final quarantined =
-            owner == null &&
-            prefs.getBool(AppPrefsKeys.communityOwnerQuarantined) == true;
-        if (kakao == null || quarantined || (owner != null && owner != kakao)) {
-          throw ForeignDatabaseException(
-            '카카오 계정의 자료 소유권을 확인할 수 없습니다. 카카오 인증을 먼저 완료해 주세요.',
-          );
-        }
-        final pending = await getMeta(officialChangePendingKey);
-        if (resetRequired || pending != null) {
-          if (confirmReset == null || !await confirmReset()) {
-            throw ForeignDatabaseException(officialResetMessage);
-          }
-          // 확인 창을 기다리는 동안 카카오 계정이 바뀌면 자료를 건드리지 않는다.
-          if (await currentKakaoId() != kakao) {
-            throw ForeignDatabaseException('확인 중 카카오 계정이 변경되었습니다. 다시 시도해 주세요.');
-          }
-          if (releaseBinding == null) {
-            throw ForeignDatabaseException(
-              '클라우드 계정 변경을 준비하지 못했습니다. 다시 시도해 주세요.',
-            );
-          }
-          // 한 SQLite snapshot으로 WAL 포함 백업. 실패하면 중앙 삭제·로컬 초기화를 시작하지 않는다.
-          final backup = join(
-            accountBackupDirectory().path,
-            'standalone_backup_${DateTime.now().microsecondsSinceEpoch}.db',
-          );
-          await copyReadOnlyDatabaseSnapshot(await getDbPath(), backup);
-          // 중앙 응답 유실/앱 종료 때 이전 계정으로 자동 재등록하지 않도록 영속 차단.
-          await setMeta(officialChangePendingKey, 'true');
-          await releaseBinding();
-          if (await currentKakaoId() != kakao) {
-            throw ForeignDatabaseException(
-              '처리 중 카카오 계정이 변경되었습니다. 다시 로그인해 주세요.',
-            );
-          }
-          await _wipeReportDataLocked('official_account_change', kakao);
-          await setMeta(officialRestartKey, 'true');
-          await (await db).delete(
-            'sync_meta',
-            where: 'key = ?',
-            whereArgs: ['watchlist'],
-          );
-        }
-        await setMeta(kakaoMemberMetaKey, kakao);
-      } finally {
-        await closeDb();
-      }
-    }, zoneValues: {_realDatabaseKey: true}),
+    required String targetUsername,
+    bool allowCompletedRecovery = true,
+    bool requestRestart = false,
+    Future<bool> Function()? remoteResetRequired,
+    void Function()? checkMemoryScope,
+    Future<void> Function({AccountChangeGuard? guard})? releaseBinding,
+  }) => runZoned(
+    () => _OfficialAccountChange.run(
+      resetRequired: resetRequired,
+      confirmReset: confirmReset,
+      targetUsername: targetUsername,
+      allowCompletedRecovery: allowCompletedRecovery,
+      requestRestart: requestRestart,
+      remoteResetRequired: remoteResetRequired,
+      checkMemoryScope: checkMemoryScope,
+      releaseBinding: releaseBinding,
+    ),
+    zoneValues: {_realDatabaseKey: true},
   );
 
   /// 계정 변경 중단 상태만 검사한다. 계정 식별자/백업 소유권과 무관하다.
@@ -502,6 +479,15 @@ class LocalDbService {
     if (await getMeta(officialChangePendingKey) != null) {
       throw ForeignDatabaseException(officialResetMessage);
     }
+    final phase = await _OfficialAccountChange._phase();
+    if (phase == null) { return; }
+    if (phase['stage'] != 'completed') { throw ForeignDatabaseException(officialResetMessage); }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    final username = prefs.getString(AppPrefsKeys.standaloneUsername) ?? '';
+    final selected = crypto.sha256.convert(utf8.encode(username.trim().toLowerCase())).toString();
+    // F and settings activation are separate. Old-settings workers stay blocked.
+    if (selected != phase['target']) { throw ForeignDatabaseException(officialResetMessage); }
   }
 
   /// 지금 로그인한 카카오 회원번호(가져오기 검사용). 시험은 바꿔 끼운다. 확인할 수 없으면 null(→ 거절).
@@ -598,49 +584,60 @@ class LocalDbService {
   ) async {
     await _rotateCommunityDataset(reason);
     final d = await db;
-    final cleared = <String>[];
-    await d.transaction((txn) async {
-      final virtualTables = [
-        for (final r in await txn.rawQuery(
-          "SELECT name FROM sqlite_master WHERE type='table' AND sql LIKE 'CREATE VIRTUAL TABLE%'",
-        ))
-          r['name'] as String,
-      ];
-      final tables = [
-        for (final r in await txn.rawQuery(
-          "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
-        ))
-          r['name'] as String,
-      ];
-      for (final name in tables) {
-        if (name == 'geocode_cache' ||
-            name == 'android_metadata' ||
-            name == 'sync_meta') {
-          continue;
-        }
-        // 가상 표(FTS)의 보조 표는 가상 표를 비우면 함께 비워진다 — 직접 건드리지 않는다
-        if (virtualTables.any((v) => name != v && name.startsWith('${v}_'))) {
-          continue;
-        }
-        await txn.delete(name);
-        cleared.add(name);
-      }
-      await txn.delete(
-        'sync_meta',
-        where: 'key != ?',
-        whereArgs: ['watchlist'],
-      );
-      if (thenOwner != null && thenOwner.isNotEmpty) {
-        await txn.insert('sync_meta', {
-          'key': kakaoMemberMetaKey,
-          'value': thenOwner,
-        }, conflictAlgorithm: ConflictAlgorithm.replace);
-      }
-    });
+    final cleared = await d.transaction(
+      (txn) => _clearPersonalReportTables(txn, thenOwner),
+    );
     _invalidateProjectRowsCache();
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(AppPrefsKeys.communityOwnerQuarantined);
     return {'cleared': cleared, 'kept': legacyKept};
+  }
+
+  static Future<List<String>> _clearPersonalReportTables(
+    Transaction txn,
+    String? thenOwner, {
+    bool keepAccountPhase = false,
+  }) async {
+    final cleared = <String>[];
+    final virtualTables = [
+      for (final r in await txn.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type='table' AND sql LIKE 'CREATE VIRTUAL TABLE%'",
+      ))
+        r['name'] as String,
+    ];
+    final tables = [
+      for (final r in await txn.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+      ))
+        r['name'] as String,
+    ];
+    for (final name in tables) {
+      if (name == 'geocode_cache' ||
+          name == 'android_metadata' ||
+          name == 'sync_meta') {
+        continue;
+      }
+      // 가상 표(FTS)의 보조 표는 가상 표를 비우면 함께 비워진다 — 직접 건드리지 않는다
+      if (virtualTables.any((v) => name != v && name.startsWith('${v}_'))) {
+        continue;
+      }
+      await txn.delete(name);
+      cleared.add(name);
+    }
+    await txn.delete(
+      'sync_meta',
+      where: keepAccountPhase ? 'key NOT IN (?, ?, ?)' : 'key != ?',
+      whereArgs: keepAccountPhase
+          ? ['watchlist', officialChangePendingKey, officialChangePhaseKey]
+          : ['watchlist'],
+    );
+    if (thenOwner != null && thenOwner.isNotEmpty) {
+      await txn.insert('sync_meta', {
+        'key': kakaoMemberMetaKey,
+        'value': thenOwner,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+    return cleared;
   }
 
   /// 이전 버전 DB 를 비울 때 옮기는 코드 없이 남기는 자료: 감시목록(sync_meta 의 watchlist 값)과 지오코딩 캐시(구조가 같을 때만).
