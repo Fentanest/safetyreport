@@ -73,6 +73,14 @@ void main() {
         .setMockMethodCallHandler(WorkLog.channel, (call) async {
       if (call.method == 'workLogBegin') {
         begins.add(Map<String, dynamic>.from(call.arguments as Map));
+        final n = begins.length;
+        return {
+          'execution_id': '11111111-1111-4111-8111-111111111111:$n',
+          'wire_run_id': '00000000-0000-4000-8000-${n.toString().padLeft(12, '0')}',
+          'correlation_run_id': null,
+          'stream_epoch': '22222222-2222-4222-8222-222222222222',
+          'start_seq': n,
+        };
       }
       return null;
     });
@@ -111,7 +119,7 @@ void main() {
         random: Random(1),
       );
 
-  test('uploader run uses the keyed run id; work_log begins stay unique',
+  test('uploader run stays keyed; logger correlation waits for M4c wiring',
       () async {
     final keyed = await resolveUploadRunId(
         store: store, context: ctx(), owner: 'owner-1');
@@ -120,11 +128,11 @@ void main() {
     expect(first.runId, keyed);
     final second = await uploader().requestCommunityUpload('manual');
     expect(second.runId, keyed);
-    // D26수정: work_log run_id는 실행마다 고유 id라서 서로 겹치지 않는다.
-    // (keyed 재사용은 native recover가 interrupted를 소실시킨다.)
+    // M4b changes the logger API; uploader correlation is M4c-owned.
     expect(begins, hasLength(2));
-    expect(begins[0]['run_id'], isNot(equals(begins[1]['run_id'])));
-    expect(begins[0]['run_id'], isNot(keyed));
+    expect(begins.every((b) => b['local_api_version'] == 2), isTrue);
+    expect(begins.every((b) => b['correlation_run_id'] == null), isTrue);
+    expect(begins.any((b) => b.containsKey('run_id')), isFalse);
   });
 
   test('pre-acquired lease blocks the run before any work_log row', () async {
