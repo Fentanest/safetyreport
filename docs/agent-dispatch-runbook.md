@@ -43,6 +43,41 @@ herdr agent read "$NAME" --source recent-unwrapped --lines 200
 - `timeout`·`agent_prompt_stalled`면 같은 프롬프트를 다시 보내기 전에 `agent get`/`agent read`로 상태를 본다. `blocked`는 화면을 읽고, 작업서 범위 안이면 `agent send-keys`로 답하고 밖이면 사용자에게 묻는다.
 - 같은 작업의 후속은 같은 이름으로 `agent prompt`한다. 결과를 회수해 보고한 뒤 자기가 만든 페인만 `herdr pane close`로 닫는다(사용자가 보는 중이면 남긴다).
 
+### 완료 감시·알람 — 필수 (2026-11-02 사용자 지시)
+
+하위 에이전트를 **발주·재발주·재개(멈춘 작업자에 다시 지시)할 때마다 그 자리에서 완료 감시를 건다.** 발주만 하고 감시 없이 넘어가지 않는다. 감시는 Bash `run_in_background`로 돌려 종료 알림(알람)을 받는다. `sleep` 뒤 한 번 보는 방식은 감시가 아니다.
+
+감시는 아래 다섯 가지 중 하나라도 생기면 즉시 끝나서 총괄에게 알린다.
+
+| 사건 | 확인 방법 |
+|---|---|
+| 보고 파일 생성·갱신 | `find <status·reviews 경로> -newer "$MARK" -type f` |
+| 질문·승인 대기 | `herdr agent get <이름>`의 `agent_status`가 `blocked` |
+| 작동 중이던 작업자가 멈춤 | 감시 시작 때 `working`이던 작업자가 `idle`/`done`으로 바뀜 |
+| 한도·용량 오류 | `herdr agent read <이름> --source visible` 끝 부분에 `usage limit`·`limit reached`·`hit your`·`at capacity`. 단 같은 화면에 `Working (`·`esc to interrupt`가 있으면 옛 문구로 보고 넘긴다 |
+| 장시간 무변화 | 작업서에 적은 예상 시간을 넘김. 감시 반복 상한으로 강제 종료해 화면을 본다 |
+
+```sh
+MARK=<마지막으로 처리한 보고 파일과 같은 시각의 표시 파일>; A="<감시할 에이전트 이름들>"
+W=""; for p in $A; do herdr agent get $p | grep -q '"agent_status":"working"' && W="$W $p"; done
+for i in $(seq 1 2880); do
+  n=$(find status reviews -newer "$MARK" -type f); [ -n "$n" ] && { sleep 30; echo "changed:"; echo "$n"; exit 0; }
+  for p in $A; do
+    herdr agent get $p | grep -q '"agent_status":"blocked"' && { echo "BLOCKED $p"; exit 0; }
+    v=$(herdr agent read $p --source visible | tail -12)
+    echo "$v" | grep -q 'Working (\|esc to interrupt' && continue
+    echo "$v" | grep -qi 'usage limit\|limit reached\|hit your\|at capacity' && { echo "LIMIT $p"; exit 0; }
+  done
+  for p in $W; do herdr agent get $p | grep -q '"agent_status":"working"' || { echo "STOPPED $p"; exit 0; }; done
+  sleep 20
+done
+```
+
+- **알림을 받으면 처리하고 곧바로 감시를 다시 건다.** 감시가 없는 시간을 만들지 않는다. 처리 중인 작업자가 아닌 다른 작업자도 계속 감시 대상에 넣는다.
+- **`MARK`는 실제로 처리를 마친 보고 파일 가운데 가장 새것의 시각으로 둔다.** 알림에 나온 파일을 하나라도 처리하지 않았으면 MARK를 올리지 않는다. 더 새 파일 시각으로 올리면 그 앞에 들어온 미처리 보고를 건너뛴다. 2026-11-02에 이렇게 놓친 보고 2건 때문에 약 2시간이 멈췄다.
+- `working` 표시만 믿지 않는다. 모델 오류로 멈춘 Codex도 `working`으로 보일 수 있으므로 화면 문구를 같이 본다(위 한도·용량 행).
+- 처리할 때마다 `.team/ledger.md`에 받은 사건, 판정, 다음 발주를 바로 적는다.
+
 ### agy가 시작 직후 꺼지거나 빈 결과로 끝날 때
 - `-p`를 쓰지 않는다. 인쇄 모드는 한 턴 뒤 끝나고 권한 질문을 자동 거부해 빈 출력이 된다(§2 표 참고).
 - `--dangerously-skip-permissions`와 `--add-dir "$WT"`를 반드시 준다. `--sandbox`(셸 전부 실패, §3)와 `--mode plan`(막지도 못함)은 쓰지 않는다.
