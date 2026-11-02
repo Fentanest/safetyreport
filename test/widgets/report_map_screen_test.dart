@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -14,6 +15,7 @@ import 'package:safetyreport/models/app_mode.dart';
 import 'package:safetyreport/models/report_map.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/report_map_screen.dart';
+import 'package:safetyreport/screens/report_list_screen.dart';
 import 'package:safetyreport/theme/app_theme.dart';
 import 'package:safetyreport/theme/sr_colors.dart';
 import 'package:safetyreport/widgets/report_map_overlays.dart';
@@ -83,9 +85,10 @@ class _FakeLocation extends ReportMapLocationGateway {
 }
 
 class _ScopeProvider extends ReportProvider {
-  _ScopeProvider(this.mode);
+  _ScopeProvider(this.mode, [this.reports = const []]);
 
   final AppMode mode;
+  final List<Report> reports;
 
   @override
   AppMode get appMode => mode;
@@ -109,7 +112,17 @@ class _ScopeProvider extends ReportProvider {
     int offset = 0,
     int limit = 200,
     bool Function()? isCancelled,
-  }) async => (reports: <Report>[], total: 0);
+  }) async {
+    final rows = reports.where((r) => r.category == category).toList();
+    return (
+      reports: rows.skip(offset).take(limit).toList(),
+      total: rows.length,
+    );
+  }
+
+  @override
+  Future<bool> supportsServerSearch({bool Function()? isCancelled}) async =>
+      false;
 
   @override
   Future<void> fetchDuplicateReports() async {}
@@ -175,12 +188,21 @@ class _Harness {
   _Harness({
     _FakeLocation? location,
     this.serverKnowsPinBasis = true,
+    this.initialPinBasis = 'coords',
+    this.mapPayload,
+    this.failBasis,
+    this.payloadLoader,
+    List<Report> reports = const [],
     AppMode mode = AppMode.server,
   }) : location = location ?? _FakeLocation(),
-       provider = _ScopeProvider(mode);
+       provider = _ScopeProvider(mode, reports);
 
   /// false 면 구 서버처럼 pin_basis 를 무시하고 위도·경도 기준으로 답한다.
   final bool serverKnowsPinBasis;
+  final String initialPinBasis;
+  final ReportMapPayload? mapPayload;
+  final String? failBasis;
+  final ReportMapPayloadLoader? payloadLoader;
 
   final _FakeLocation location;
   final _ScopeProvider provider;
@@ -234,6 +256,7 @@ class _Harness {
               child: RepaintBoundary(key: boundaryKey, child: child!),
             ),
             home: ReportMapScreen(
+              initialPinBasis: initialPinBasis,
               locationGateway: location,
               tileProvider: _BlankTileProvider(),
               communityPanelLoader: ({serverClient}) async =>
@@ -258,10 +281,23 @@ class _Harness {
                     loads++;
                     lastPinBasis = pinBasis;
                     lastBounds = bounds;
-                    if (fail) throw StateError('지도 조회 테스트 오류');
-                    final payload = _payload(
-                      pinBasis: serverKnowsPinBasis ? pinBasis : 'coords',
-                    );
+                    if (fail || pinBasis == failBasis) {
+                      throw StateError('지도 조회 테스트 오류');
+                    }
+                    if (payloadLoader case final loader?) {
+                      return loader(
+                        bounds: bounds,
+                        zoom: zoom,
+                        year: year,
+                        category: category,
+                        pinBasis: pinBasis,
+                      );
+                    }
+                    final payload =
+                        mapPayload ??
+                        _payload(
+                          pinBasis: serverKnowsPinBasis ? pinBasis : 'coords',
+                        );
                     return empty
                         ? ReportMapPayload(points: const [], meta: payload.meta)
                         : payload;
@@ -309,6 +345,127 @@ List<Marker> _clusterMarkers(WidgetTester tester) => tester
     .widget<MarkerClusterLayerWidget>(find.byType(MarkerClusterLayerWidget))
     .options
     .markers;
+
+const _switchAddress = '제주특별자치도 제주시 문연로 6';
+
+List<Report> _modeSwitchReports() => [
+  for (final row in [
+    ('same', 33.5, 126.53),
+    ('near', 33.5000001, 126.53),
+    ('missing', null, null),
+  ])
+    Report.fromJson({
+      'ID': row.$1,
+      '신고번호': row.$1,
+      '신고명': '합성 신고 ${row.$1}',
+      'category': 'traffic',
+      '위반장소': _switchAddress,
+      '위도': row.$2,
+      '경도': row.$3,
+    }),
+];
+
+ReportMapPayload _modeSwitchPayload(String basis) => ReportMapPayload(
+  points: [
+    _point(
+      33.5,
+      126.53,
+      _switchAddress,
+      total: basis == 'address' ? 3 : 1,
+      fines: 1,
+    ),
+  ],
+  meta: ReportMapMeta(
+    availableYears: const ['2026'],
+    currentYear: 'all',
+    selectedCategory: 'all',
+    dedupeMode: 'raw',
+    pinBasis: basis,
+    totalReports: 3,
+    geocodedReports: basis == 'address' ? 3 : 2,
+    missingReports: basis == 'address' ? 0 : 1,
+    addressGroups: basis == 'address' ? 1 : 2,
+    agencyCount: 0,
+  ),
+);
+
+Future<void> _openModeSwitchSheet(
+  WidgetTester tester,
+  _Harness h,
+  String basis,
+) async {
+  await tester.pump(const Duration(seconds: 2));
+  expect(
+    find.descendant(
+      of: find.byType(MarkerClusterLayerWidget),
+      matching: find.text(basis == 'address' ? '3' : '1'),
+    ),
+    findsOneWidget,
+  );
+  final markerTap = tester
+      .widgetList<GestureDetector>(
+        find.ancestor(
+          of: find.text('제주시'),
+          matching: find.byType(GestureDetector),
+        ),
+      )
+      .firstWhere((g) => g.onTap != null);
+  markerTap.onTap!();
+  await h.settle(tester);
+  await tester.pump(const Duration(milliseconds: 400));
+  expect(
+    find.descendant(
+      of: find.byType(BottomSheet),
+      matching: find.text(basis == 'address' ? '3건' : '1건'),
+    ),
+    findsOneWidget,
+  );
+}
+
+Future<void> _checkModeSwitchList(
+  WidgetTester tester,
+  _Harness h,
+  String basis,
+) async {
+  expect(
+    find.descendant(
+      of: find.byType(BottomSheet),
+      matching: find.text(basis == 'address' ? '3건' : '1건'),
+    ),
+    findsOneWidget,
+  );
+  await tester.ensureVisible(find.text('리스트 보기'));
+  await tester.tap(find.text('리스트 보기'));
+  await h.settle(tester);
+  await tester.pump(const Duration(milliseconds: 400));
+  final filter = tester
+      .widget<ReportListScreen>(find.byType(ReportListScreen))
+      .filter!;
+  final count = basis == 'address' ? 3 : 1;
+  if (basis == 'address') {
+    expect(filter.location, _switchAddress);
+    expect(filter.coordinates, isNull);
+  } else {
+    expect(filter.location, isEmpty);
+    expect(filter.coordinates, (latitude: 33.5, longitude: 126.53));
+  }
+  expect(
+    h.provider.reports
+        .where((r) => h.provider.matchesFilter(r, filter: filter))
+        .map((r) => r.id)
+        .toSet(),
+    basis == 'address' ? {'same', 'near', 'missing'} : {'same'},
+  );
+  final totalLabel = find.textContaining(RegExp('^전체 $count건 · '));
+  for (var i = 0; i < 30 && totalLabel.evaluate().isEmpty; i++) {
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+  expect(totalLabel, findsOneWidget);
+  expect(h.provider.filter, const ReportFilter());
+  await tester.pageBack();
+  await h.settle(tester);
+  await tester.pump(const Duration(milliseconds: 400));
+}
 
 void main() {
   setUpAll(() async {
@@ -841,8 +998,8 @@ void main() {
     semantics.dispose();
   });
 
-  testWidgets('SQ-U02 지도 "리스트 보기" 드릴다운은 공용 필터를 바꾸지 않는다', (tester) async {
-    final h = _Harness();
+  testWidgets('SQ-U02 주소 모드 지도 "리스트 보기" 드릴다운은 공용 필터를 바꾸지 않는다', (tester) async {
+    final h = _Harness(initialPinBasis: 'address');
     await h.pump(tester);
     expect(h.provider.filter, const ReportFilter());
 
@@ -875,4 +1032,204 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(h.provider.filter, const ReportFilter());
   });
+  testWidgets('여러 좌표 셀 탭은 목록을 열지 않고 확대한다', (tester) async {
+    final h = _Harness();
+    await h.pump(tester);
+    await tester.pump(const Duration(seconds: 2));
+    final map = tester.widget<FlutterMap>(find.byType(FlutterMap));
+    final before = map.mapController!.camera.zoom;
+    final markerTap = tester
+        .widgetList<GestureDetector>(
+          find.ancestor(
+            of: find.text('강남구 외'),
+            matching: find.byType(GestureDetector),
+          ),
+        )
+        .firstWhere((g) => g.onTap != null);
+    markerTap.onTap!();
+    await h.settle(tester);
+    expect(map.mapController!.camera.zoom, greaterThan(before));
+    expect(find.byType(ReportListScreen), findsNothing);
+    expect(find.text('리스트 보기'), findsNothing);
+  });
+
+  testWidgets('좌표 핀의 리스트 보기는 주소 대신 원좌표 조건을 전달한다', (tester) async {
+    final h = _Harness();
+    await h.pump(tester);
+    await tester.pump(const Duration(seconds: 2));
+    final markerTap = tester
+        .widgetList<GestureDetector>(
+          find.ancestor(
+            of: find.text('제주시'),
+            matching: find.byType(GestureDetector),
+          ),
+        )
+        .firstWhere((g) => g.onTap != null);
+    markerTap.onTap!();
+    await h.settle(tester);
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.ensureVisible(find.text('리스트 보기'));
+    await tester.tap(find.text('리스트 보기'));
+    await h.settle(tester);
+    await tester.pump(const Duration(milliseconds: 400));
+    final filter = tester
+        .widget<ReportListScreen>(find.byType(ReportListScreen))
+        .filter!;
+    expect(filter.coordinates, (latitude: 33.5, longitude: 126.53));
+    expect(filter.location, isEmpty);
+    expect(find.text('위도·경도: 33.5, 126.53'), findsOneWidget);
+    expect(h.provider.filter, const ReportFilter());
+  });
+
+  testWidgets('라벨 off/on은 즉시 렌더와 터치 영역에 반영되고 원의 위치를 유지한다', (tester) async {
+    final h = _Harness();
+    await h.pump(tester);
+    await tester.pump(const Duration(seconds: 2));
+    final before = _clusterMarkers(tester);
+    final circleCenter = tester.getCenter(find.text('3'));
+    expect(find.byType(MapMarkerRegionPill), findsWidgets);
+    final loads = h.loads;
+    double top(Marker marker) => (marker.alignment!.y - 1) * marker.height / 2;
+    await h.provider.setShowMapAddressLabels(false);
+    await h.settle(tester);
+    final after = _clusterMarkers(tester);
+    expect(find.byType(MapMarkerRegionPill), findsNothing);
+    expect(tester.getCenter(find.text('3')), circleCenter);
+    expect(after.length, before.length);
+    for (var i = 0; i < before.length; i++) {
+      expect(after[i].point, before[i].point);
+      expect(after[i].width, lessThan(before[i].width));
+      expect(after[i].height, lessThan(before[i].height));
+      expect(top(after[i]), closeTo(top(before[i]), 1e-10));
+    }
+    expect(h.loads, loads, reason: '표시 설정만으로 DB를 다시 읽지 않는다');
+    final semantics = tester.ensureSemantics();
+    expect(find.bySemanticsLabel('제주시, 3건, 과태료율 50% 미만'), findsOneWidget);
+    semantics.dispose();
+    await h.provider.setShowMapAddressLabels(true);
+    await h.settle(tester);
+    expect(find.byType(MapMarkerRegionPill), findsWidgets);
+    expect(_clusterMarkers(tester).first.width, before.first.width);
+  });
+  testWidgets('가까운 핀을 묶은 클러스터 라벨도 설정에 따라 숨긴다', (tester) async {
+    final semantics = tester.ensureSemantics();
+    final h = _Harness(
+      mapPayload: ReportMapPayload(
+        points: [
+          _point(-0.001, 0, '예시시 첫 주소', total: 1, fines: 0),
+          _point(0.001, 0, '예시시 둘째 주소', total: 1, fines: 0),
+        ],
+        meta: _payload().meta,
+      ),
+    );
+    await h.pump(tester);
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.byType(MapMarkerRegionPill), findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp(r'2건 묶음$')), findsOneWidget);
+    final center = tester.getCenter(find.text('2'));
+    await h.provider.setShowMapAddressLabels(false);
+    await h.settle(tester);
+    expect(find.byType(MapMarkerRegionPill), findsNothing);
+    expect(find.bySemanticsLabel(RegExp(r'2건 묶음$')), findsOneWidget);
+    expect(tester.getCenter(find.text('2')), center);
+    final options = tester
+        .widget<MarkerClusterLayerWidget>(find.byType(MarkerClusterLayerWidget))
+        .options;
+    expect(options.size, const Size(62, 62));
+    await h.provider.setShowMapAddressLabels(true);
+    await h.settle(tester);
+    expect(find.byType(MapMarkerRegionPill), findsOneWidget);
+    semantics.dispose();
+  });
+
+  testWidgets(
+    'review failed mode switch must not reinterpret visible address pin',
+    (tester) async {
+      final h = _Harness(initialPinBasis: 'address', failBasis: 'coords');
+      await h.pump(tester);
+      await tester.pump(const Duration(seconds: 2));
+      await tester.tap(find.widgetWithText(ChoiceChip, '위도·경도'));
+      await h.settle(tester);
+      // Failed replacement query retains the address payload/markers.
+      expect(h.lastPinBasis, 'coords');
+      await tester.pump(const Duration(seconds: 2));
+      final markerTap = tester
+          .widgetList<GestureDetector>(
+            find.ancestor(
+              of: find.text('제주시'),
+              matching: find.byType(GestureDetector),
+            ),
+          )
+          .firstWhere((g) => g.onTap != null);
+      markerTap.onTap!();
+      await h.settle(tester);
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.ensureVisible(find.text('리스트 보기'));
+      await tester.tap(find.text('리스트 보기'));
+      await h.settle(tester);
+      await tester.pump(const Duration(milliseconds: 400));
+      final filter = tester
+          .widget<ReportListScreen>(find.byType(ReportListScreen))
+          .filter!;
+      expect(
+        filter.location,
+        '제주특별자치도 제주시 문연로 6',
+        reason:
+            'The still-visible address pin must keep its address semantics, or be disabled until replacement succeeds.',
+      );
+      expect(filter.toSearchJson().containsKey('coordinates'), isFalse);
+    },
+  );
+  for (final initial in ['address', 'coords']) {
+    final target = initial == 'address' ? 'coords' : 'address';
+    final targetLabel = target == 'coords' ? '위도·경도' : '주소';
+    for (final outcome in ['success', 'delayed', 'failed']) {
+      testWidgets('모드 전환 $initial → $target $outcome: 핀 건수와 목록 조건 일치', (
+        tester,
+      ) async {
+        final replacement = Completer<ReportMapPayload>();
+        final h = _Harness(
+          initialPinBasis: initial,
+          reports: _modeSwitchReports(),
+          payloadLoader:
+              ({
+                bounds,
+                required zoom,
+                year,
+                required category,
+                required pinBasis,
+              }) async {
+                if (pinBasis == initial) return _modeSwitchPayload(initial);
+                if (outcome == 'failed') throw StateError('replacement failed');
+                if (outcome == 'delayed') return replacement.future;
+                return _modeSwitchPayload(target);
+              },
+        );
+        await h.pump(tester);
+        await tester.pump(const Duration(seconds: 2));
+        await tester.tap(find.widgetWithText(ChoiceChip, targetLabel));
+        await h.settle(tester);
+        expect(h.lastPinBasis, target);
+        if (outcome == 'success') {
+          await _openModeSwitchSheet(tester, h, target);
+          await _checkModeSwitchList(tester, h, target);
+        } else {
+          // 지연·실패 뒤 남은 이전 payload의 건수·목록 조건을 확인한다.
+          await _openModeSwitchSheet(tester, h, initial);
+          await _checkModeSwitchList(tester, h, initial);
+          if (outcome == 'delayed') {
+            // 새 결과가 시트 뒤에서 도착해도 이미 열린 시트의 기준은 유지한다.
+            await _openModeSwitchSheet(tester, h, initial);
+            replacement.complete(_modeSwitchPayload(target));
+            await h.settle(tester);
+            await _checkModeSwitchList(tester, h, initial);
+            // 교체된 새 핀만 새 payload의 기준·건수로 연다.
+            await _openModeSwitchSheet(tester, h, target);
+            await _checkModeSwitchList(tester, h, target);
+          }
+        }
+        expect(tester.takeException(), isNull);
+      });
+    }
+  }
 }
