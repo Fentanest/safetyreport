@@ -6,6 +6,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/services/db_failure.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+class _SyntheticDbFailure extends DatabaseException {
+  _SyntheticDbFailure(super.message, this.code);
+  final int code;
+  @override
+  int? getResultCode() => code;
+  @override
+  Object? get result => null;
+}
+
 void main() {
   sqfliteFfiInit();
   final factory = databaseFactoryFfiNoIsolate;
@@ -85,5 +94,76 @@ void main() {
     expect(text, contains('<app>/databases/a.db'));
     expect(text, isNot(contains('com.fentanest')));
     expect(describeDbFailure(Exception('x' * 1000), maxLength: 50).length, 51);
+  });
+
+  test(
+    'login diagnostics allowlist labels and keep stack separate from secrets',
+    () async {
+      final messages = <String>[];
+      final stacks = <StackTrace>[];
+      final stack = StackTrace.current;
+      DbFailureDiagnostics.sinkForTest = (m, st) {
+        messages.add(m);
+        stacks.add(st);
+      };
+      addTearDown(() => DbFailureDiagnostics.sinkForTest = null);
+      final error = _SyntheticDbFailure(
+        'database is locked BEGIN IMMEDIATE parameters: [synthetic-user, '
+        'secret-token, report-original] /home/synthetic-user/private.db',
+        5,
+      );
+      await DbFailureDiagnostics.record(
+        error,
+        stack,
+        stage: DbFailureStage.relogin,
+        dbPath: () async =>
+            '/data/user/0/synthetic-user/databases/standalone_reports.db',
+      );
+      expect(
+        messages.single,
+        'stage=relogin kind=locked code=5 statement=BEGIN IMMEDIATE database=<app>/databases/standalone_reports.db',
+      );
+      expect(stacks.single, same(stack));
+      final ui = describeLoginFailure(error);
+      for (final secret in [
+        'synthetic-user',
+        'secret-token',
+        'report-original',
+        'parameters',
+      ]) {
+        expect(messages.single, isNot(contains(secret)));
+        expect(ui, isNot(contains(secret)));
+      }
+      expect(ui, contains('DB가 다른 작업'));
+      expect(
+        describeLoginFailure(Exception('비밀번호를 확인해 주세요.')),
+        '비밀번호를 확인해 주세요.',
+      );
+    },
+  );
+
+  test('unknown code/path/statement and logging failures never escape', () async {
+    final messages = <String>[];
+    DbFailureDiagnostics.sinkForTest = (m, _) => messages.add(m);
+    addTearDown(() => DbFailureDiagnostics.sinkForTest = null);
+    final error = _SyntheticDbFailure('INSERT secret-user secret-token', 999);
+    await DbFailureDiagnostics.record(
+      error,
+      StackTrace.current,
+      stage: DbFailureStage.startupOpen,
+      dbPath: () async => '/secret-user/private.db',
+    );
+    expect(
+      messages.single,
+      'stage=startupOpen kind=other code=other statement=other database=unknown',
+    );
+    DbFailureDiagnostics.sinkForTest = (_, _) =>
+        throw StateError('logger failed');
+    await DbFailureDiagnostics.record(
+      error,
+      StackTrace.current,
+      stage: DbFailureStage.standaloneLogin,
+      dbPath: () async => throw StateError('path failed'),
+    );
   });
 }

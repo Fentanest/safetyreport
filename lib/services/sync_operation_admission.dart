@@ -1,6 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
+import 'package:flutter/foundation.dart' show mapEquals, visibleForTesting;
 import '../community/community_store.dart';
 import 'package:sqflite/sqflite.dart';
+
+part 'account_change_guard.dart';
 
 class _SyncOwner {
   final leaseId = newUuidV4();
@@ -56,6 +60,7 @@ class SyncOperationAdmission {
 
   static final _ownerKey = Object();
   static _SyncOwner? _owner;
+  static bool get hasOwner => _owner != null;
   static bool get cancelled {
     final owner = Zone.current[_ownerKey] as _SyncOwner?;
     return owner != null && (owner.lost || owner.stopRequested?.call() == true);
@@ -124,6 +129,98 @@ class SyncOperationAdmission {
           int.tryParse(await store.meta('work_generation', tx) ?? '0') ?? 0;
       await store.setMeta('work_generation', '${gen + 1}', tx);
     });
+  }
+
+  /// Separate admission: even a caller inside an existing sync must yield.
+  static Future<T> runAccountChange<T>(
+    Future<T> Function(AccountChangeGuard guard) body,
+    T busy, {
+    required Future<void> Function() refreshScope,
+    required void Function() checkMemory,
+    Future<CommunityStore> Function()? openStore,
+    Duration heartbeatInterval = const Duration(minutes: 1),
+  }) async {
+    if (_owner != null) return busy;
+    final owner = _SyncOwner();
+    _owner = owner;
+    CommunityStore? store;
+    Timer? heartbeat;
+    AccountChangeGuard? guard;
+    Object? failure;
+    try {
+      await refreshScope();
+      checkMemory();
+      store = await (openStore?.call() ?? CommunityStore.open());
+      owner.store = store;
+      guard = AccountChangeGuard._(owner, refreshScope, checkMemory);
+      // Acquire the token and pin its generation/context in one transaction.
+      // Otherwise a cancellation between acquire and snapshot could be adopted.
+      final acquired = await store.transaction((tx) async {
+        checkMemory();
+        final now = DateTime.now();
+        final leases = await tx.query(
+          'leases',
+          where: 'name=?',
+          whereArgs: ['personal_sync'],
+        );
+        if (leases.isNotEmpty &&
+            leases.single['owner'] != owner.leaseId &&
+            (leases.single['until'] as String).compareTo(isoUtc(now)) > 0) {
+          return false;
+        }
+        await tx.insert('leases', {
+          'name': 'personal_sync',
+          'owner': owner.leaseId,
+          'until': isoUtc(now.add(leaseDuration)),
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+        owner.generation = await store!.meta('work_generation', tx) ?? '0';
+        final rows = await tx.query('context', where: 'id=1');
+        guard!._context = rows.isEmpty ? null : Map.of(rows.single);
+        guard._dataset = await store!.meta('local_dataset_id', tx) ?? '';
+        checkMemory();
+        return true;
+      });
+      if (!acquired) return busy;
+      var renewing = false;
+      final ownedStore = store;
+      heartbeat = Timer.periodic(heartbeatInterval, (_) async {
+        if (renewing || owner.lost) return;
+        renewing = true;
+        try {
+          if (!await ownedStore.renewLease(
+            'personal_sync',
+            owner.leaseId,
+            leaseDuration,
+          )) {
+            owner.lost = true;
+          }
+        } catch (_) {
+          owner.lost = true;
+        } finally {
+          renewing = false;
+        }
+      });
+      final ownedGuard = guard;
+      return await runZoned(() async {
+        await ownedGuard.check();
+        return body(ownedGuard);
+      }, zoneValues: {AccountChangeGuard._zoneKey: ownedGuard});
+    } catch (e) {
+      failure = e;
+      rethrow;
+    } finally {
+      heartbeat?.cancel();
+      if (guard != null) guard._ended = true;
+      try {
+        if (store != null) {
+          await store.releaseLease('personal_sync', owner.leaseId);
+        }
+      } catch (_) {
+        if (failure == null) rethrow;
+      } finally {
+        if (identical(_owner, owner)) _owner = null;
+      }
+    }
   }
 
   static Future<T> run<T>(

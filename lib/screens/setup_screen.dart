@@ -9,6 +9,7 @@ import '../providers/report_provider.dart';
 import '../models/app_mode.dart';
 import '../services/app_prefs_keys.dart';
 import '../services/local_db_service.dart';
+import '../services/db_failure.dart';
 import '../widgets/app_splash.dart';
 import '../widgets/official_account_reset_dialog.dart';
 import '../services/pending_db_import_action.dart';
@@ -333,11 +334,17 @@ class _SetupScreenState extends State<SetupScreen> {
       }
       // 설정 저장 후 루트가 다음 화면을 선택한다.
       _finishSetup();
-    } catch (e) {
+    } catch (e, st) {
+      if (isDbFailure(e)) {
+        await DbFailureDiagnostics.record(
+          e,
+          st,
+          stage: DbFailureStage.standaloneLogin,
+          dbPath: LocalDbService.getDbPath,
+        );
+      }
       if (!mounted) return;
-      setState(
-        () => _errorMessage = e.toString().replaceFirst('Exception: ', ''),
-      );
+      setState(() => _errorMessage = describeLoginFailure(e));
     } finally {
       if (mounted) {
         setState(() {
