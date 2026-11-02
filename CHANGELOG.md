@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-11-02 — M1f native 제어 원장·permit·ticket wake
+
+- application-process singleton과 noBackup native 원장/수명 잠금을 추가하고, engine별 채널에서 one-shot 참가·쓰기/보호 permit·stop/drain·DB reset을 제어한다.
+- 원 intent·seq·고정 WorkRequest UUID·Pending 기록을 단일 native tx로 저장하고 campaign 전용 ticket unique name/KEEP 어댑터 및 claim-before-engine Worker를 추가한다. stop/timeout은 실행 중 engine을 파괴하거나 실제 종료로 간주하지 않는다.
+- Astra 사전 계약 대조 r1을 반영해 실제 Ended child의 결과를 현재 parent driver 아래에서 기록하고 원 unit/work identity의 고정 backoff로 조회한다. 응답 code와 정상 제어 성공/실행 grant 해석을 문서에 고정했다.
+- SQLite rollback·permit·epoch/seq·WorkManager KEEP·실제 별도 JVM lock 소유/사망 수열 시험을 추가했다. Dart 소비/배선은 별도 M1f 작업이다.
+
 ## 2026-11-02 — M2 재동의(ConsentCatchup) v3 branch: Job/Pass·rebind·board·attempt 호출 (D53)
 
 - `ConsentCatchup.dispatch`가 호출처 3곳(포그라운드 훅·headless)의 진입점이 됐다. 프로토콜이 v3면 campaign branch만 실행하고(`rawV2Ready`·`collectAll`·`reshare`·`outbox`·`report_latest`·HTTP 0), v2(기본)면 동결된 기존 `run`으로 간다. 프로토콜·directive 공급자는 `ConsentCatchup.protocolResolver`/`directiveProvider` 주입점이며 기본값은 기존 동작이다(M1b/M1f가 채운다).

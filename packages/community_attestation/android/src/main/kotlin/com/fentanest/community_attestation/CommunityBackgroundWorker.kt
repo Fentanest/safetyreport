@@ -37,6 +37,7 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
             return mapOf("last_at_ms" to latest?.optLong("at_ms"),"last_outcome" to latest?.optString("outcome"),"next_at_ms" to next)
         }
         fun schedule(context: Context, unique: String, task: String, frequency: Long?, delay: Long, policy: String, batteryNotLow: Boolean): Map<String, Any> {
+            require(task != "community-campaign-wake" && !unique.startsWith("ccw:")) { "campaign_control_required" }
             require(Regex("^[a-zA-Z0-9_.:-]{1,100}$").matches(unique) && Regex("^[a-zA-Z0-9_.:-]{1,100}$").matches(task))
             require(delay >= 0 && (frequency == null || frequency >= TimeUnit.MINUTES.toMillis(15)))
             val manager = WorkManager.getInstance(context)
@@ -66,6 +67,10 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
     }
     override fun startWork(): ListenableFuture<Result> = CallbackToFutureAdapter.getFuture { completion ->
         val task = inputData.getString("task") ?: "unknown"
+        if(task=="community-campaign-wake") {
+            CampaignControl.io.execute { completion.set(if(CampaignControl.legacyWake(applicationContext))Result.success() else Result.retry()) }
+            return@getFuture "legacy-campaign-rejected"
+        }
         fun finish(outcome: String) {
             if(!finished.compareAndSet(false,true))return
             record(applicationContext,task,id.toString(),outcome)
