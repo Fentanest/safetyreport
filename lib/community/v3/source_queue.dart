@@ -3,6 +3,8 @@ import 'package:sqflite/sqflite.dart';
 import '../capture/raw_capture_source.dart';
 import '../community_store.dart' show newUuidV4;
 import 'wire.dart';
+import 'persistence.dart';
+import 'settlement.dart';
 
 String v3SourceIdentity({
   required String sourceId,
@@ -368,6 +370,91 @@ class V3SourceQueue {
     return marked;
   }
 
+  /// Compare the exact identity and durable producer result, inside the same
+  /// database transaction as the scope/lease check. Zero-row outcomes are explicit.
+  Future<Map<String, String>> acknowledgeSettlements(
+    Iterable<V3Settlement> settlements, {
+    required SqlV3State state,
+  }) => db.transaction((tx) async {
+    if (!await current(tx)) throw StateError('v3_source_scope_changed');
+    final durable = SqlV3State(tx, state.scope);
+    final outcomes = <String, String>{};
+    for (final item in settlements) {
+      if (item.scope != scope || !item.durable) {
+        outcomes[item.itemId] = 'not_durable';
+        continue;
+      }
+      final saved = await durable.read(
+        'settlement:${v3Hash(scope)}:${item.itemId}',
+      );
+      if (saved == null || jsonEncode(saved) != jsonEncode(item.toJson())) {
+        outcomes[item.itemId] = 'not_durable';
+        continue;
+      }
+      final rows = await tx.query(
+        'v3_source_queue',
+        where: 'scope=? AND item_id=?',
+        whereArgs: [scope, item.itemId],
+      );
+      if (rows.isEmpty) {
+        outcomes[item.itemId] = 'missing';
+        continue;
+      }
+      final row = rows.single;
+      if (row['identity'] != item.identity ||
+          row['source_id'] != item.observation.sourceId) {
+        outcomes[item.itemId] = 'observation_changed';
+        continue;
+      }
+      if (row['delivery'] != 'pending') {
+        outcomes[item.itemId] = row['delivery'] == 'delivered'
+            ? 'already_settled'
+            : 'superseded';
+        continue;
+      }
+      final changed = await tx.update(
+        'v3_source_queue',
+        {'delivery': 'delivered'},
+        where: "scope=? AND item_id=? AND identity=? AND delivery='pending'",
+        whereArgs: [scope, item.itemId, item.identity],
+      );
+      outcomes[item.itemId] = changed == 1
+          ? 'acknowledged'
+          : 'observation_changed';
+    }
+    await _pruneTerminal(tx);
+    return outcomes;
+  });
+
+  /// M1d consumes the durable handoff explicitly, even after queue pruning.
+  /// The old event remains quarantined. A new item is reloaded before sending.
+  Future<int> reawakenRepair(SqlV3State state, String eventId) =>
+      db.transaction((tx) async {
+        if (!await current(tx)) throw StateError('v3_source_scope_changed');
+        final durable = SqlV3State(tx, state.scope);
+        if (await durable.read('repair:$eventId') == null) return 0;
+        var inserted = 0;
+        for (final handoff in (await durable.entries(
+          'handoff:$eventId:',
+        )).values) {
+          if (handoff['scope'] != scope) continue;
+          final key = 'repair_handoff:$eventId:${handoff['item_id']}';
+          if (await durable.read(key) != null) continue;
+          final id = newUuidV4();
+          await tx.insert('v3_source_queue', {
+            'scope': scope,
+            'item_id': id,
+            'source_id': handoff['source_id'],
+            'identity': handoff['identity'],
+            'source_state': handoff['state'],
+            'supersedes_id': handoff['item_id'],
+          });
+          await durable.write(key, {'item_id': id});
+          inserted++;
+        }
+        return inserted;
+      });
+
   /// Mark stale observations superseded (terminal like delivered): the next
   /// pass rediscovers the current state instead of retrying bytes that no
   /// longer match. Used when the send-time reload or identity differs.
@@ -389,7 +476,7 @@ class V3SourceQueue {
     return marked;
   }
 
-  Future<void> _pruneTerminal() => db.execute(
+  Future<void> _pruneTerminal([DatabaseExecutor? executor]) => (executor ?? db).execute(
         '''
       DELETE FROM v3_source_queue
       WHERE scope = ? AND delivery IN ('delivered','superseded') AND position < (
@@ -405,7 +492,9 @@ class V3OutboxDrain {
   const V3OutboxDrain(
       {required this.inputs,
       required this.deliveredIds,
-      this.exhausted = const []});
+      this.exhausted = const [],
+      this.observations = const []});
+  final List<V3QueueObservation> observations;
   final List<Map<String, Object?>> inputs;
 
   /// Verified ready rows plus observations whose non-delivery is final.

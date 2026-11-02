@@ -33,10 +33,11 @@ import 'package:safetyreport/community/capture/raw_ingest.dart'
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/v3/client.dart' show V3Http;
 import 'package:safetyreport/community/v3/persistence.dart'
-    show SqlV3State, V3State, v3StateScope;
+    show SqlV3State, V3State, v3StateScope, quarantineEntry, v3JournalEvidence;
 import 'package:safetyreport/community/v3/source_queue.dart'
     show v3ReadyInput;
 import 'package:safetyreport/community/v3/upload.dart' show V3Upload;
+import '../v3/upload_test.dart' as fixture;
 import 'package:safetyreport/community/v3/wire.dart'
     show v3HashForRequest, v3SourceKey;
 
@@ -1894,5 +1895,128 @@ void main() {
             owner: _account, dataset: 'a' * 64, local: 'other-local'));
     expect(await foreign.read('receipt:$id'), isNull);
     expect(await foreign.read('head:campaign:1:r-camp-1'), isNull);
+  });
+  test('resume_guard_allows_verified_new_intent', () async {
+    sqfliteFfiInit();
+    final db = await databaseFactoryFfi.openDatabase(inMemoryDatabasePath);
+    addTearDown(db.close);
+    final state = SqlV3State(db, 'scope');
+    await state.initialize();
+    await db.execute(
+      'CREATE TABLE source_journal(event_id TEXT, local_dataset_id TEXT, dataset_key TEXT, source_report_id TEXT, contributor_fingerprint TEXT, connection_id TEXT, writer_epoch INTEGER, consent_grant_id TEXT, source_revision INTEGER, raw_event_json TEXT)',
+    );
+    var tick = DateTime.utc(2026, 10, 28);
+    final api = fixture.Api()..receiptState = 'published';
+    const binding = {
+      'connection_id': _connection,
+      'consent_grant_id': _grant,
+      'writer_epoch': 7,
+    };
+    V3Upload worker(String ns, {Map<String, Object?>? bind}) => V3Upload(
+      api: api,
+      state: state,
+      session: () async => fixture.issued(),
+      sequence: (_) async => 1,
+      sign: (_) async => fakeDer(),
+      current: () async => true,
+      runId: () async => 'run',
+      headNamespace: ns,
+      now: () => tick,
+      journalEvidence: (input) => v3JournalEvidence(
+        db,
+        local: 'local',
+        dataset: 'a' * 64,
+        contributor: 'contributor',
+        binding: bind ?? binding,
+        input: input,
+      ),
+    );
+    Map<String, Object?> ready(int size) => fixture.input('r-guard', size);
+    Future<void> journal(int revision, Map<String, Object?> input) => db
+        .insert('source_journal', {
+          'event_id': 'j$revision',
+          'local_dataset_id': 'local',
+          'dataset_key': 'a' * 64,
+          'source_report_id': 'r-guard',
+          'contributor_fingerprint': 'contributor',
+          ...binding,
+          'source_revision': revision,
+          'raw_event_json': jsonEncode(input),
+        })
+        .then((_) {});
+    await journal(10, ready(20));
+    final a = await worker('').event(ready(20), binding: binding);
+    final firstId = a['event_id'] as String;
+    final oldB = await worker('').event(ready(30), binding: binding);
+    await quarantineEntry(
+      state,
+      keyId: firstId,
+      reason: 'test',
+      sourceReportId: 'r-guard',
+      rawSha256: (a['raw'] as Map)['sha256'],
+      supplementSha256: a['supplement_sha256'],
+      connectionId: _connection,
+      consentGrantId: _grant,
+      writerEpoch: 7,
+      quarantinedAtMs: tick.millisecondsSinceEpoch,
+      observation: await state.read('observation:$firstId'),
+    );
+    Future<void> blocked(String ns) => expectLater(
+      worker(ns).event(ready(20), binding: binding),
+      throwsA(predicate((e) => e is StateError && e.message == 'quarantined')),
+    );
+    await blocked('');
+    await blocked('campaign:1:');
+    // B observed before quarantine, ACK/receipt received later: still blocked.
+    tick = tick.add(const Duration(hours: 1));
+    await worker('').run(
+      inputs: [ready(30)],
+      version: '2.7.0',
+      trigger: 'manual',
+      datasetKey: 'a' * 64,
+      binding: binding,
+    );
+    expect(
+      (await state.read('receipt:${oldB['event_id']}'))!['attested'],
+      true,
+    );
+    await blocked('');
+    // Only B actually created after quarantine permits A->B->A.
+    tick = tick.add(const Duration(hours: 1));
+    await worker('').run(
+      inputs: [ready(40)],
+      version: '2.7.0',
+      trigger: 'manual',
+      datasetKey: 'a' * 64,
+      binding: binding,
+    );
+    final second = await worker('').event(ready(20), binding: binding);
+    expect(second['event_id'], isNot(firstId));
+    expect(second['source_revision'], 4);
+    expect(await state.read('quarantined:$firstId'), isNotNull);
+    // Remove intermediate proof to isolate the journal/manifest exception.
+    for (final key in (await state.entries('receipt:')).keys) {
+      await state.remove(key);
+    }
+    await state.remove('head:r-guard');
+    await journal(20, ready(40)); // new number, wrong selected-row content
+    await blocked('campaign:2:');
+    await journal(21, ready(20)); // correct selected row and target content
+    final campaign = await worker(
+      'campaign:2:',
+    ).event(ready(20), binding: binding, revisionOverride: 21);
+    expect(campaign['source_revision'], 21);
+    expect(campaign['event_id'], isNot(firstId));
+    const newBinding = {
+      'connection_id': 'new',
+      'consent_grant_id': 'new',
+      'writer_epoch': 8,
+    };
+    final rebound = await worker(
+      '',
+      bind: newBinding,
+    ).event(ready(20), binding: newBinding);
+    expect(rebound['event_id'], isNot(firstId));
+    expect(await state.read('quarantined:$firstId'), isNotNull);
   });
 }

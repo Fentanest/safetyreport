@@ -27,6 +27,18 @@ staging 동의 화면은 표시한 policy/hash로 consent 전용 nonce·실제 G
 
 봉투는 ACK까지 SQLite에 보존해 응답 유실 시 같은 ID·sequence·서명·본문을 재전송한다. 확인된 세션 만료 때만 새 세션/봉투를 준비한다. 원문 1MiB·JSON3MiB·gzip2MiB 한도를 넘으면 그 행을 blocked로 격리하고 다음 행을 진행한다. 이 최소 경로는 한 봉투에 한 이벤트를 사용한다. ACK의 request ID/digest/event/content를 확인한 뒤 영속 저장하고, receipt는 같은 event/receipt/content 결합을 다시 확인한다. 수신·파싱 대기·공개·비공개를 분리하고 알 수 없는 receipt enum은 대기로 남긴다. 파싱 대기는 15분 뒤 재조회한다. 캠페인 완료·챌린지 처리·운영 v3 일괄 전환은 별도 단계다.
 
+### v3 재개·격리와 queue 반환 계약 (M1c)
+
+`V3Upload._decide`는 marker → bounded decode/shape/storage version → 물리 키 K와 본문 event ID → scope/binding → ACK 결합/판정 순서로 pending을 분류한다. 다른 scope는 열거하지 않는다. 손상 JSON도 키가 보이는 sentinel로 열거해 inactive로 보존한다. 3MiB 초과 저장 행은 본문을 decode하지 않고 in-place로 보존한다. `retryable=false`만으로 격리하지 않으며 HTTP status/code/retry mode가 모순되면 원본을 보존해 대기한다.
+
+실제 `SqlV3State.atomic`은 같은 SQLite transaction에 executor를 전달한다. 고정 scope·lease를 tx executor로 대조하고 판정했던 batch/ACK snapshot을 다시 비교한다. finalize는 ACK, raw 없는 event/origin tracking, 첫 receipt due, settlement/repair handoff를 저장한 뒤 active batch를 제거한다. 새 응답이 늦게 도착하면 현재 marker·교체된 entry를 덮지 않고 history로 보존한다. HTTP는 transaction 밖에서 수행한다. 저장 실패는 `V3StorageWait`이고 격리/성공으로 세지 않는다. 비영속 시험 adapter는 별도의 `AtomicV3State` 구현으로 transaction을 제공할 수 있다.
+
+확정적인 세션 갱신은 `renewal:`에 원 event/origin을 보존한다. head·fresh input 없이 발견하여 같은 event와 원 purpose/generation/run/manifest를 새 session/request/sequence 봉투로 이어 간다. receipt 작업은 immutable tracking과 due만으로 발견할 수 있다. 최신 head가 없어도 원래 purpose/generation/namespace를 사용하며 head를 되감지 않는다. ID/content 결합을 확인한 attested published만 due를 제거한다. attested not_public은 fresh 즉시 조회를 생략하고 저장된 24시간 due를 유지/복구한다. terminal 문자열만 있고 attested가 false이면 관찰을 계속한다.
+
+`V3UploadResult`의 count map과 별도로 `settlements`/`unsettled`를 반환한다. settlement는 queue scope, item ID, expected identity, event ID, durable result reference를 포함한다. runtime은 `acknowledgeSettlements`로 해당 행과 producer의 저장 결과를 같은 DB transaction에서 대조한다. 0행 결과는 already_settled/observation_changed/missing/superseded 등으로 구분한다. `quarantinedDurable`은 로컬 인계이며 server ACK/manifest 완료가 아니다. producer의 `handoff:`가 queue prune 이후에도 남고, M1d의 명시적 `repairQuarantined` → `reawakenRepair` 호출이 같은 identity를 재깨운다. 옛 event marker는 계속 inactive다.
+
+`qguard:` 키는 물리 scope 안에서 source ID, raw/supplement hash, connection/grant/writer binding으로 정규화하며 UUID/revision/lane을 넣지 않는다. UUID/revision 할당 전 조회한다. 격리 이후 생성된 같은 scope/source/binding의 B와 결합된 ACK/attested receipt를 확인하거나, 선택 journal 행의 content가 일치하고 더 높은 검증 target revision/새 campaign generation인 경우에만 신규 intent를 허용한다. journal revision은 wire revision과 다르다. marker/guard metadata 합계는 UTF8 16KiB 이내이며 raw는 q payload/in-place 증거에만 보존한다. q 충돌은 no-replace, 자동 삭제는 없다. 격리 총량·경보·GC/reconcile은 M1d, 앱 lifecycle 호출 배선은 M1f다.
+
 ## CI 실행안 (D14 및 내부 트랙 추가 승인, 실행 대기)
 
 기존 `build-apk.yml`의 기본 `alpha`는 기존 서버·무-flavor를 유지한다. 새 수동 입력 `profile=staging-internal`만 staging entry/flavor와 고정 HTTPS를 사용해 Play `internal` 트랙으로 보낸다. `play-track.yml`은 이미 올라간 빌드 이동용이라 이번 신규 빌드에 사용하지 않는다. staging 빌드를 production으로 승격하지 않는다.

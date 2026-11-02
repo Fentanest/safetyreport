@@ -3,6 +3,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:sqflite/sqflite.dart';
 import '../../services/app_storage_scope.dart';
 import '../attestation/handshake.dart';
+import 'client.dart';
 import 'wire.dart';
 
 const v3PendingStorageKey = 'community_v3_attestation_pending';
@@ -22,12 +23,73 @@ abstract class V3State {
   Future<void> remove(String key);
 }
 
-class SqlV3State implements V3State {
+/// Production stores implement this boundary; adapters used by tests can opt in.
+abstract interface class AtomicV3State implements V3State {
+  Future<T> atomic<T>(Future<T> Function(V3State tx) action);
+}
+
+Future<T> v3Atomic<T>(
+  V3State state,
+  Future<T> Function(V3State tx) action,
+) async {
+  try {
+    return await (state is AtomicV3State
+        ? state.atomic(action)
+        : action(state));
+  } on V3Failure {
+    rethrow;
+  } catch (_) {
+    throw const V3StorageWait();
+  }
+}
+
+class V3StorageWait extends V3Failure {
+  const V3StorageWait() : super('storage_wait', retryable: true);
+}
+
+/// A decode failure remains addressable, without loading unbounded payloads.
+Map<String, Object?> _decodeState(Object? value, int bytes, int rowId) {
+  if (value == null) {
+    return {
+      '_v3_decode_error': 'stored_row_too_large',
+      'bytes': bytes,
+      'row_id': rowId,
+    };
+  }
+  try {
+    final decoded = jsonDecode(value as String);
+    if (decoded is Map) return decoded.cast<String, Object?>();
+  } catch (_) {
+    /* Preserve the physical row for repair. */
+  }
+  return {
+    '_v3_decode_error': 'decode_failure_json',
+    'bytes': bytes,
+    'row_id': rowId,
+    'hash': v3Hash(value),
+  };
+}
+
+class SqlV3State implements AtomicV3State {
   // M1b item6: Database가 아니라 DatabaseExecutor를 받는다. 호출자가 sqflite
   // transaction 콜백의 tx를 넘기면 v3 state 쓰기가 그 트랜잭션에 참여한다
   // (challenge store·campaign store와 같은 joint transaction).
   // Database는 DatabaseExecutor이므로 기존 호출(store.db)은 그대로 된다.
-  SqlV3State(this.db, this.scope);
+  SqlV3State(this.db, this.scope, {this.transactionCurrent});
+  final Future<bool> Function(DatabaseExecutor)? transactionCurrent;
+  @override
+  Future<T> atomic<T>(Future<T> Function(V3State tx) action) async {
+    Future<T> apply(DatabaseExecutor ex) async {
+      if (transactionCurrent != null && !await transactionCurrent!(ex)) {
+        throw const V3Failure('context_mismatch', retryable: false);
+      }
+      return action(SqlV3State(ex, scope));
+    }
+
+    if (db is Database) return (db as Database).transaction(apply);
+    return apply(db);
+  }
+
   final DatabaseExecutor db;
   final String scope;
   Future<void> initialize() => db.execute(
@@ -35,29 +97,38 @@ class SqlV3State implements V3State {
   );
   @override
   Future<Map<String, Object?>?> read(String key) async {
-    final rows = await db.query(
-      'v3_client_state',
-      columns: ['value'],
-      where: 'scope=? AND key=?',
-      whereArgs: [scope, key],
+    final rows = await db.rawQuery(
+      'SELECT rowid row_id, CASE WHEN length(CAST(value AS BLOB))<=? THEN value END value, '
+      'length(CAST(value AS BLOB)) bytes FROM v3_client_state WHERE scope=? AND key=?',
+      [3 * 1024 * 1024, scope, key],
     );
     return rows.isEmpty
         ? null
-        : (jsonDecode(rows.single['value'] as String) as Map)
-              .cast<String, Object?>();
+        : _decodeState(
+            rows.single['value'],
+            rows.single['bytes'] as int,
+            rows.single['row_id'] as int,
+          );
   }
 
   @override
   Future<Map<String, Map<String, Object?>>> entries(String prefix) async {
-    final rows = await db.query(
-      'v3_client_state',
-      where: 'scope=? AND substr(key,1,?)=?',
-      whereArgs: [scope, prefix.length, prefix],
+    // Marker visibility precedes decoding a batch. Inactive legacy evidence
+    // stays in-place; neither body nor ACK is needed to skip it.
+    final rows = await db.rawQuery(
+      "SELECT r.key, r.rowid row_id, "
+      "EXISTS(SELECT 1 FROM v3_client_state m WHERE m.scope=r.scope AND "
+      "(m.key='quarantined:'||substr(r.key,7) OR m.key='superseded:'||substr(r.key,7))) inactive, "
+      'CASE WHEN length(CAST(r.value AS BLOB))<=? THEN r.value END value, '
+      'length(CAST(r.value AS BLOB)) bytes FROM v3_client_state r '
+      'WHERE r.scope=? AND substr(r.key,1,?)=? ORDER BY r.key',
+      [3 * 1024 * 1024, scope, prefix.length, prefix],
     );
     return {
       for (final r in rows)
-        r['key'] as String: (jsonDecode(r['value'] as String) as Map)
-            .cast<String, Object?>(),
+        r['key'] as String: prefix == 'batch:' && r['inactive'] == 1
+            ? {'_v3_inactive': true, 'bytes': r['bytes'], 'row_id': r['row_id']}
+            : _decodeState(r['value'], r['bytes'] as int, r['row_id'] as int),
     };
   }
 
@@ -86,6 +157,293 @@ String v3StateScope({
   required Object? dataset,
 }) => v3Hash({'owner': owner, 'dataset': dataset, 'local': local});
 
+/// 동일 의도 격리 조회 키 (P2-D guard).
+///
+/// 값은 scope·source·raw/supplement·binding으로만 만든다. revision과
+/// event_id를 넣지 않으므로, 새 UUID·revision 할당 전에 조회해도 같은
+/// 미해결 관측을 가리킨다. null은 ''로 정규화한다: 양쪽 호출자가 같은 값을
+/// 넣으면 같은 키가 나온다.
+String quarantineGuardKey({
+  required String sourceReportId,
+  required Object? rawSha256,
+  required Object? supplementSha256,
+  Object? connectionId,
+  Object? consentGrantId,
+  Object? writerEpoch,
+}) {
+  String s(Object? v) => v == null ? '' : '$v';
+  return "qguard:${v3Hash(<String, Object?>{'source_report_id': sourceReportId, 'raw_sha256': s(rawSha256), 'supplement_sha256': s(supplementSha256), 'connection_id': s(connectionId), 'consent_grant_id': s(consentGrantId), 'writer_epoch': s(writerEpoch)})}";
+}
+
+/// 검증된 새 관측 여부 (P2-D guard 예외, 순수 함수).
+///
+/// 같은 source의 다른 content가 quarantine 이후 attested로 확인됐으면
+/// true를 돌려준다. 같은 바이트의 반복은 새 관측이 아니다.
+bool hasVerifiedNewerObservation({
+  required Iterable<Map<String, Object?>> receiptRows,
+  required String sourceReportId,
+  required Object? rawSha256,
+  required Object? supplementSha256,
+  required int quarantinedAtMs,
+  Map<String, Object?>? binding,
+  Map<String, Map<String, Object?>> trackingRows = const {},
+}) {
+  for (final row in receiptRows) {
+    if (row['_source_report_id'] != sourceReportId ||
+        row['_validated'] != true ||
+        row['attested'] != true ||
+        row['_ack_bound'] != true) {
+      continue;
+    }
+    if (binding != null && row['_binding'] != v3Hash(binding)) continue;
+    final id = row['event_id'];
+    final tracking = trackingRows['tracking:$id'];
+    if (tracking == null ||
+        tracking['binding'] is! Map ||
+        (binding != null && v3Hash(tracking['binding']) != v3Hash(binding))) {
+      continue;
+    }
+    final ack = tracking['ack'];
+    if (ack is! Map || ack['results'] is! List) continue;
+    final ackRows = ack['results'] as List;
+    if (ackRows.length != 1 || ackRows.single is! Map) continue;
+    final ackRow = ackRows.single as Map;
+    if (ackRow['event_id'] != id ||
+        ackRow['receipt_id'] != row['receipt_id'] ||
+        v3Hash(ackRow['content']) != v3Hash(row['content'])) {
+      continue;
+    }
+    final observation = tracking['observation'];
+    final observed = observation is Map ? observation['created_at_ms'] : null;
+    if (observed is! int || observed <= quarantinedAtMs) continue;
+    final content = row['content'];
+    if (content is! Map) continue;
+    if (content['raw_sha256'] != rawSha256 ||
+        content['supplement_sha256'] != supplementSha256) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Select the latest scoped journal row, then bind THAT row to input content.
+/// A newer numeric revision or a new queue UUID alone is never evidence.
+Future<Map<String, Object?>?> v3JournalEvidence(
+  DatabaseExecutor db, {
+  required String local,
+  required String dataset,
+  required Map<String, Object?> binding,
+  required String contributor,
+  required Map<String, Object?> input,
+}) async {
+  final rows = await db.query(
+    'source_journal',
+    where:
+        'local_dataset_id=? AND dataset_key=? AND source_report_id=? '
+        'AND contributor_fingerprint=? AND connection_id=? AND writer_epoch=? AND consent_grant_id=?',
+    whereArgs: [
+      local,
+      dataset,
+      input['source_report_id'],
+      contributor,
+      binding['connection_id'],
+      binding['writer_epoch'],
+      binding['consent_grant_id'],
+    ],
+    orderBy: 'source_revision DESC',
+    limit: 1,
+  );
+  if (rows.isEmpty) return null;
+  final row = rows.single, rawJson = row['raw_event_json'];
+  if (rawJson is! String || utf8.encode(rawJson).length > 3 * 1024 * 1024) {
+    return null;
+  }
+  try {
+    final raw = jsonDecode(rawJson) as Map;
+    final sha = (input['raw'] as Map)['sha256'];
+    if ((raw['raw'] as Map?)?['sha256'] != sha ||
+        raw['supplement_sha256'] != input['supplement_sha256']) {
+      return null;
+    }
+    return {
+      'journal_revision': row['source_revision'],
+      'journal_event_id': row['event_id'],
+      'raw_sha256': sha,
+      'supplement_sha256': input['supplement_sha256'],
+    };
+  } on FormatException {
+    return null;
+  } on TypeError {
+    return null;
+  }
+}
+
+/// 격리 명시 해제 (repair 경로).
+///
+/// 명시적 repair 요청과 queue 재깨움 참조를 기록하고 intent guard만 해제한다.
+/// exact marker와 q 증거는 보존한다. 존재하지 않으면 false.
+Future<bool> repairQuarantined(V3State state, String eventId) async {
+  return v3Atomic(state, (tx) async {
+    final marker = await tx.read('quarantined:$eventId');
+    if (marker == null) return false;
+    await tx.write('repair:$eventId', {
+      ...marker,
+      'event_id': eventId,
+      'requested': true,
+    });
+    // Exact event remains inactive. M1d resolves it; repair explicitly wakes
+    // the observation through the queue handoff, never by resurrecting a batch.
+    await tx.remove(
+      quarantineGuardKey(
+        sourceReportId: '${marker['source_report_id'] ?? ''}',
+        rawSha256: marker['raw_sha256'],
+        supplementSha256: marker['supplement_sha256'],
+        connectionId: marker['connection_id'],
+        consentGrantId: marker['consent_grant_id'],
+        writerEpoch: marker['writer_epoch'],
+      ),
+    );
+    return true;
+  });
+}
+
+/// 같은 scope의 비활성 표시 여부 (marker 우선).
+///
+/// `quarantined:<id>` 또는 `superseded:<id>`가 있으면 active 열거·fresh·
+/// due·nextDue·event() 재사용-전송 전부에서 제외한다. ACK 유무·일치와
+/// 무관하게 marker가 우선한다 (v3 §2 Skip).
+Future<bool> v3IsInactive(V3State state, String eventId) async {
+  if (await state.read('quarantined:$eventId') != null) return true;
+  if (await state.read('superseded:$eventId') != null) return true;
+  return false;
+}
+
+/// 격리 증거 복사 + marker + guard의 최소 저장 규칙 (D32 M1c).
+///
+/// - marker/인계 metadata에 raw 원문을 넣지 않는다 (q payload 증거 자체를
+///   버리라는 뜻이 아님). event별 16KiB 이내.
+/// - 반복 실행 증거 중복 복사 금지: 같은 K에 기존 q 증거가 다르면
+///   no-replace (새 증거를 삭제하지 않는 비파괴 경로). 같은 내용이면
+///   덮어쓰지 않고 그대로 둔다.
+/// - 자동 삭제 금지 (나이 포함). 저장 실패는 typed storage wait.
+/// - 격리 raw를 work_log·진단·보고 로그에 복사하지 않는다: 여기서는
+///   해시·ID만 marker/guard에 남긴다.
+/// - 해당 로컬 scope에만 보관한다 (scope 분리는 호출자가 보장).
+Future<void> quarantineEntry(
+  V3State state, {
+  required String keyId,
+  Map<String, Object?>? body,
+  Map<String, Object?>? cachedAck,
+  required String reason,
+  String? sourceReportId,
+  Object? rawSha256,
+  Object? supplementSha256,
+  Object? connectionId,
+  Object? consentGrantId,
+  Object? writerEpoch,
+  int? quarantinedAtMs,
+  Map<String, Object?>? observation,
+}) async {
+  try {
+    await v3Atomic(state, (state) async {
+      final atMs =
+          quarantinedAtMs ?? DateTime.now().toUtc().millisecondsSinceEpoch;
+      // marker에는 원문·raw를 넣지 않는다. 해시·ID·사유만 둔다.
+      final marker = <String, Object?>{
+        'reason': reason,
+        'request_id': body?['request_id'],
+        'ack_request_id': cachedAck?['request_id'],
+        'source_report_id': sourceReportId ?? '',
+        'raw_sha256': rawSha256 ?? '',
+        'supplement_sha256': supplementSha256 ?? '',
+        'connection_id': connectionId ?? '',
+        'consent_grant_id': consentGrantId ?? '',
+        'writer_epoch': writerEpoch ?? '',
+        'quarantined_at_ms': atMs,
+        'observation': ?observation,
+        if (body?['_v3_decode_error'] != null) ...{
+          'evidence': 'in_place',
+          'payload_ref': 'batch:$keyId',
+          'stored_bytes': body?['bytes'],
+          'stored_hash': body?['hash'],
+          'stored_row_id': body?['row_id'],
+        },
+      };
+      // D32 metadata는 UTF8 바이트로 제한한다. marker와 guard 합계도
+      // 아래에서 확인하고, 초과하면 transaction 전체를 되돌린다.
+      if (utf8.encode(jsonEncode(marker)).length > 16 * 1024) {
+        throw const V3StorageWait();
+      }
+      // 기존 q 증거가 있으면 no-replace: 다른 증거를 덮어쓰지 않고,
+      // 같은 증거의 반복 정상화도 중복 복사하지 않는다.
+      final existingQ = await state.read('qbatch:$keyId');
+      if (existingQ == null &&
+          body != null &&
+          body['_v3_decode_error'] == null) {
+        // q payload는 원본 보존용이다. marker에는 raw를 넣지 않지만 q에는
+        // 검증·M1d 인계에 필요한 원본을 둔다. 16KiB는 metadata 한도다.
+        // decode 상한 초과/손상 원문은 물리 batch 행에 그대로 보존한다.
+        await state.write('qbatch:$keyId', body);
+      }
+      if (cachedAck != null && await state.read('qack:$keyId') == null) {
+        await state.write('qack:$keyId', cachedAck);
+      }
+      final existingMarker = await state.read('quarantined:$keyId');
+      if (existingMarker != null &&
+          existingQ == null &&
+          (body == null || body['_v3_decode_error'] != null)) {
+        await state.write('quarantined:$keyId', {
+          ...existingMarker,
+          'evidence': body == null ? 'missing' : 'in_place',
+          if (body != null) 'payload_ref': 'batch:$keyId',
+        });
+      }
+      if (existingMarker == null) {
+        await state.write('quarantined:$keyId', marker);
+      }
+      // 같은 intent의 재발급 차단 guard (head·UUID와 무관, revision 제외).
+      // source·hash·binding이 모두 있을 때만 쓴다. 없으면 guard 없이
+      // marker만으로 inactive를 유지한다 (fail-closed).
+      final src = sourceReportId ?? '';
+      if (src.isNotEmpty && rawSha256 != null && supplementSha256 != null) {
+        final guardKey = quarantineGuardKey(
+          sourceReportId: src,
+          rawSha256: rawSha256,
+          supplementSha256: supplementSha256,
+          connectionId: connectionId,
+          consentGrantId: consentGrantId,
+          writerEpoch: writerEpoch,
+        );
+        if (await state.read(guardKey) == null) {
+          final guard = <String, Object?>{
+            'source_report_id': src,
+            'raw_sha256': '$rawSha256',
+            'supplement_sha256': '$supplementSha256',
+            'connection_id': connectionId ?? '',
+            'consent_grant_id': consentGrantId ?? '',
+            'writer_epoch': writerEpoch ?? '',
+            'quarantined_event_id': keyId,
+            'quarantined_at_ms': atMs,
+            'floor_revision': (await state.read('rev:$src'))?['max'],
+            ...?observation,
+          };
+          if (utf8.encode(jsonEncode(guard)).length +
+                  utf8.encode(jsonEncode(marker)).length >
+              16 * 1024) {
+            throw const V3StorageWait();
+          }
+          await state.write(guardKey, guard);
+        }
+      }
+      await state.remove('receipt_due:$keyId');
+    });
+  } on V3Failure {
+    rethrow;
+  } catch (_) {
+    throw const V3StorageWait();
+  }
+}
+
 /// Durable work, including a failure before the first successful run summary.
 Future<DateTime?> v3NextDue(V3State state, {required DateTime now}) async {
   DateTime? due;
@@ -93,10 +451,31 @@ Future<DateTime?> v3NextDue(V3State state, {required DateTime now}) async {
     if (due == null || value.isBefore(due!)) due = value;
   }
 
-  if ((await state.entries('batch:')).isNotEmpty) consider(now);
+  for (final entry in (await state.entries('batch:')).entries) {
+    // 격리·대체된 entry는 due 대상에서 제외한다 (in-place 유지).
+    // marker + budget=0이어도 Skip: 네트워크 소진으로 active를 되살리거나
+    // 즉시 due를 반복하지 않는다.
+    final key = entry.key;
+    if (key.startsWith('batch:')) {
+      final kid = key.substring('batch:'.length);
+      if (await state.read('quarantined:$kid') != null) continue;
+      if (await state.read('superseded:$kid') != null) continue;
+    }
+    consider(now);
+  }
+  for (final entry in (await state.entries('renewal:')).entries) {
+    final id = entry.key.substring('renewal:'.length);
+    if (!await v3IsInactive(state, id) && await state.read('ack:$id') == null) {
+      consider(now);
+    }
+  }
   for (final head in (await state.entries('head:')).values) {
     if (head['event'] is! Map) continue;
     final id = (head['event'] as Map)['event_id'];
+    if (id is String) {
+      if (await state.read('quarantined:$id') != null) continue;
+      if (await state.read('superseded:$id') != null) continue;
+    }
     if (await state.read('blocked:$id') != null) continue;
     final ack = await state.read('ack:$id');
     if (ack == null) {
@@ -110,13 +489,33 @@ Future<DateTime?> v3NextDue(V3State state, {required DateTime now}) async {
       continue;
     }
     final receipt = await state.read('receipt:$id');
-    if (receipt?['attested'] == true &&
-        ['published', 'not_public'].contains(receipt?['state'])) {
+    // validated published만 무조건 due 제거. attested not_public은 저장된
+    // 다음 시각으로 due 유지/복구하고 fresh 즉시 재조회만 생략한다.
+    // attested=false는 terminal 문자열만으로 종결하지 않는다.
+    if (receipt?['_validated'] == true &&
+        receipt?['attested'] == true &&
+        receipt?['state'] == 'published') {
       continue;
     }
     consider(
       DateTime.fromMillisecondsSinceEpoch(
         receipt?['_next_poll_ms'] as int? ?? now.millisecondsSinceEpoch,
+        isUtc: true,
+      ),
+    );
+  }
+  for (final entry in (await state.entries('receipt_due:')).entries) {
+    final id = entry.key.substring('receipt_due:'.length);
+    if (await v3IsInactive(state, id)) continue;
+    final receipt = await state.read('receipt:$id');
+    if (receipt?['_validated'] == true &&
+        receipt?['attested'] == true &&
+        receipt?['state'] == 'published') {
+      continue;
+    }
+    consider(
+      DateTime.fromMillisecondsSinceEpoch(
+        entry.value['ms'] as int? ?? now.millisecondsSinceEpoch,
         isUtc: true,
       ),
     );

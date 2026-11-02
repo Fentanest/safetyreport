@@ -18,8 +18,10 @@ class V3Failure extends AttestationExchangeFailure {
     super.mode,
     super.retryAfter,
     this.reason,
+    this.httpStatus,
   });
   final String? reason;
+  final int? httpStatus;
 }
 
 abstract class V3Api {
@@ -43,6 +45,7 @@ class V3Http implements V3Api, AttestationTransport {
   final http.Client client;
   final Future<String?> Function({String? rejected}) token;
   final Future<bool> Function() current;
+
   /// Send-time budget gate (P2-D): 실제 HTTP send 직전에 소비·검사한다.
   /// 첫 시도·401 재시도마다 호출되며, false면 보내지 않고
   /// `budget_exhausted`(retryable)를 던진다. null이면 제한 없다.
@@ -107,7 +110,12 @@ class V3Http implements V3Api, AttestationTransport {
         rejected = access;
         continue;
       }
-      final value = jsonDecode(utf8.decode(responseBytes));
+      Object? value;
+      try {
+        value = jsonDecode(utf8.decode(responseBytes));
+      } on FormatException {
+        throw const FormatException('response_invalid');
+      }
       if (value is! Map) throw const FormatException('response_invalid');
       if (!await current()) {
         throw const V3Failure('context_mismatch', retryable: false);
@@ -124,6 +132,7 @@ class V3Http implements V3Api, AttestationTransport {
           code is String && RegExp(r'^[a-z0-9_]{1,80}$').hasMatch(code)
               ? code
               : 'request_failed',
+          httpStatus: response.statusCode,
           retryable:
               e['retryable'] == true ||
               response.statusCode == 429 ||

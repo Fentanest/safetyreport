@@ -1,9 +1,12 @@
+import 'dart:convert';
 import 'dart:typed_data';
 import '../attestation/session_contract.dart';
 import '../community_store.dart' show newUuidV4;
 import 'client.dart';
 import 'persistence.dart';
 import 'wire.dart';
+import 'settlement.dart';
+export 'settlement.dart';
 
 /// 복구 batch의 소유 lane·generation namespace (P2-A handoff).
 ///
@@ -32,20 +35,25 @@ class V3Upload {
     required this.current,
     required this.runId,
     this.headNamespace = '',
+    this.journalEvidence,
     DateTime Function()? now,
   }) : now = now ?? DateTime.now;
+  final Future<Map<String, Object?>?> Function(Map<String, Object?> input)?
+  journalEvidence;
   final V3Api api;
   final V3State state;
   final Future<IssuedUploadSession> Function() session;
   final Future<int> Function(String sessionId) sequence;
   final Future<Uint8List> Function(Uint8List) sign;
   final Future<bool> Function() current;
+
   /// head 행 namespace. normal lane은 '' 그대로, campaign lane은
   /// `'campaign:'` 등 목적별 접두로 분리한다. 같은 report라도 lane이
   /// 다르면 head/event_id를 공유하지 않으므로, normal head를 campaign이
   /// 재사용해 purpose가 섞이는 일이 없고, 기존 signed event를 변조하지도
   /// 않는다 (P2-A).
   final String headNamespace;
+
   /// Durable v3 lane run id for this (account, dataset, local, generation).
   /// Callers resolve it through [CampaignRunIdResolver] so envelopes,
   /// receipts and diagnostics join on the same id.
@@ -65,6 +73,81 @@ class V3Upload {
     // 다르면 덮어쓰지 않고 실패한다 (호출자는 unresolved로 둔다).
     int? revisionOverride,
   }) async {
+    final rawMap = rawEvent['raw'];
+    final rawSha = rawMap is Map ? rawMap['sha256'] : null;
+    final suppSha = rawEvent['supplement_sha256'];
+    final sourceId = rawEvent['source_report_id'];
+    if (sourceId is! String ||
+        sourceId.isEmpty ||
+        rawSha is! String ||
+        suppSha is! String ||
+        (binding != null && binding.values.any((v) => v == null))) {
+      throw StateError('unresolved');
+    }
+    final evidence = await journalEvidence?.call(rawEvent);
+    // guard 조회는 새 UUID/revision 할당 전에 수행한다 (v3 §3.1).
+    // candidate revision을 올린 사실은 새 관측의 근거가 아니다.
+    {
+      final guardKey = quarantineGuardKey(
+        sourceReportId: sourceId,
+        rawSha256: rawSha,
+        supplementSha256: suppSha,
+        connectionId: binding?['connection_id'],
+        consentGrantId: binding?['consent_grant_id'],
+        writerEpoch: binding?['writer_epoch'],
+      );
+      if (binding == null) {
+        for (final candidate in (await state.entries('qguard:')).values) {
+          if (candidate['source_report_id'] == sourceId &&
+              candidate['raw_sha256'] == rawSha &&
+              candidate['supplement_sha256'] == suppSha &&
+              await state.read(guardKey) == null) {
+            throw StateError('unresolved');
+          }
+        }
+      }
+      final guard = await state.read(guardKey);
+      if (guard != null) {
+        // 검증된 새 관측 예외: 같은 source의 다른 content가 격리 이후
+        // attested로 확인됐을 때만 신규 intent를 허용한다. 단순히 현재
+        // input과 raw가 같거나 나중에 ACK를 읽었다는 사실을 증거로 삼지
+        // 않는다. journal revision 증거는 선택 행과 content 결합까지 확인
+        // 하는 쪽에서 다룬다 (v3 §3a).
+        final atMs = guard['quarantined_at_ms'];
+        var verified = false;
+        if (atMs is int) {
+          final receipts = await state.entries('receipt:');
+          verified = hasVerifiedNewerObservation(
+            receiptRows: receipts.values,
+            sourceReportId: sourceId,
+            rawSha256: rawSha,
+            supplementSha256: suppSha,
+            quarantinedAtMs: atMs,
+            binding: binding,
+            trackingRows: await state.entries('tracking:'),
+          );
+        }
+        final oldJournal = guard['journal_revision'];
+        final newJournal = evidence?['journal_revision'];
+        final oldGeneration = guard['campaign_generation'];
+        final generation = int.tryParse(
+          headNamespace.split(':').elementAtOrNull(1) ?? '',
+        );
+        if (oldJournal is int &&
+            newJournal is int &&
+            newJournal > oldJournal &&
+            revisionOverride == newJournal &&
+            generation != null &&
+            (oldGeneration is! int || generation > oldGeneration) &&
+            evidence?['raw_sha256'] == rawSha &&
+            evidence?['supplement_sha256'] == suppSha) {
+          verified = true;
+        }
+        if (!verified) {
+          throw StateError('quarantined');
+        }
+      }
+    }
     final content = v3Hash({
       'source_report_id': rawEvent['source_report_id'],
       'raw_sha256': (rawEvent['raw'] as Map)['sha256'],
@@ -80,8 +163,9 @@ class V3Upload {
     final revRow = await state.read('rev:${rawEvent['source_report_id']}');
     final sharedMax = (revRow?['max'] as int?) ?? 0;
     // normal head는 namespace가 ''이므로 campaign lane에서는 별도로 읽는다.
-    final normalHead =
-        headNamespace.isEmpty ? head : await state.read('head:${rawEvent['source_report_id']}');
+    final normalHead = headNamespace.isEmpty
+        ? head
+        : await state.read('head:${rawEvent['source_report_id']}');
     final normalRev = (normalHead?['revision'] as int?) ?? 0;
     final floor = sharedMax > normalRev ? sharedMax : normalRev;
     final headRev = (head?['revision'] as int?) ?? 0;
@@ -92,13 +176,26 @@ class V3Upload {
     // 이미 서버가 아는 revision을 다시 만드는 것이 아니라 재사용이므로
     // 뒤로 가지 않는다.
     final h = head;
-    if (h != null &&
+    final oldId = (h?['event'] as Map?)?['event_id'];
+    final repaired =
+        oldId is String && await state.read('repair:$oldId') != null;
+    if (!repaired &&
+        h != null &&
         h['content'] == content &&
         h['binding'] == bindingHash &&
         h['event'] is Map) {
-      if (revisionOverride != null &&
-          h['revision'] != revisionOverride) {
+      if (revisionOverride != null && h['revision'] != revisionOverride) {
         throw StateError('campaign_head_revision_mismatch');
+      }
+      // 격리 marker가 있는 head 적중 시 전송용 재사용을 거부한다.
+      // 동일 content 신규 input은 head가 격리 head가 아닐 때만 정상 규칙으로
+      // 새 id·floor+1을 받는다. 같은 event의 부활은 없고, 옛 event는 계속
+      // inactive이며 marker 해제는 명시적 repair 또는 M1d 검증 resolution만으로
+      // 한다 (v3 §3.5, §2 Skip).
+      final headEvent = (h['event'] as Map);
+      final headId = headEvent['event_id'];
+      if (headId is String && await v3IsInactive(state, headId)) {
+        throw StateError('quarantined');
       }
       // head 재사용 때 floor 복구 (P2-A): head durable 저장 뒤 floor write가
       // 중간에 실패한 상태(DB reopen 등)에서도 단조성을 복구한다.
@@ -131,6 +228,19 @@ class V3Upload {
       'event_id': newUuidV4(),
       'source_revision': revision,
     };
+    await fence();
+    await state.write('observation:${row['event_id']}', {
+      'created_at_ms': now().millisecondsSinceEpoch,
+      'source_report_id': sourceId,
+      'raw_sha256': rawSha,
+      'supplement_sha256': suppSha,
+      'source_revision': revision,
+      'binding': binding,
+      ...?evidence,
+      'campaign_generation': int.tryParse(
+        headNamespace.split(':').elementAtOrNull(1) ?? '',
+      ),
+    });
     await state.write(headKey, {
       'revision': revision,
       'content': content,
@@ -146,7 +256,7 @@ class V3Upload {
     return row;
   }
 
-  Future<Map<String, int>> run({
+  Future<V3UploadResult> run({
     required List<Map<String, Object?>> inputs,
     required String version,
     required String trigger,
@@ -167,6 +277,8 @@ class V3Upload {
     // 파싱 결과를 완료로 바꾸거나 canonical 요청을 버리지 않는다.
     // 일반 lane 기본값은 true(기존 동작 유지)다.
     bool pollStoredReceipts = true,
+    List<V3QueueObservation> observations = const [],
+    String? accountId,
   }) async {
     try {
       return await _run(
@@ -180,6 +292,8 @@ class V3Upload {
         manifestVersion: manifestVersion,
         revisionOverrides: revisionOverrides,
         pollStoredReceipts: pollStoredReceipts,
+        observations: observations,
+        accountId: accountId,
       );
     } on V3Failure catch (error) {
       if (error.retryable && error.code != 'cooldown') {
@@ -191,7 +305,7 @@ class V3Upload {
     }
   }
 
-  Future<Map<String, int>> _run({
+  Future<V3UploadResult> _run({
     required List<Map<String, Object?>> inputs,
     required String version,
     required String trigger,
@@ -202,77 +316,296 @@ class V3Upload {
     String? manifestVersion,
     Map<String, int>? revisionOverrides,
     bool pollStoredReceipts = true,
+    List<V3QueueObservation> observations = const [],
+    String? accountId,
   }) async {
     await fence();
-    await _backfillDueKeys();
-    final result = {
-      'sent': 0,
-      'acked': 0,
-      'waiting': 0,
-      'published': 0,
-      'not_public': 0,
-      'blocked': 0,
-    };
-    final clock = await state.read('retry');
-    if ((clock?['after_ms'] as int? ?? 0) > now().millisecondsSinceEpoch) {
-      throw const V3Failure('cooldown', retryable: true);
+    final result = V3UploadResult();
+    final settled = <String>{};
+    Future<bool> networkAllowed() async =>
+        ((await state.read('retry'))?['after_ms'] as int? ?? 0) <=
+        now().millisecondsSinceEpoch;
+    Future<void> settle(
+      V3QueueObservation item,
+      String id,
+      String kind,
+      String reference,
+    ) async {
+      final row = V3Settlement(
+        observation: item,
+        eventId: id,
+        kind: kind,
+        reference: reference,
+      );
+      await v3Atomic(
+        state,
+        (tx) => tx.write(
+          'settlement:${v3Hash(item.scope)}:${item.itemId}',
+          row.toJson(),
+        ),
+      );
+      if (settled.add(item.itemId)) result.settlements.add(row);
     }
-    final run = await runId();
-    IssuedUploadSession? issued;
+
+    Future<void> settleEvent(
+      V3State tx,
+      Map<String, Object?> e,
+      String id,
+      String kind,
+      String reference,
+    ) async {
+      for (final item in observations.where((item) => item.matches(e))) {
+        final handoff = 'handoff:$id:${v3Hash(item.scope)}:${item.itemId}';
+        await tx.write(handoff, {
+          ...item.toJson(),
+          'event_id': id,
+          'kind': kind,
+          'reference': reference,
+        });
+        await tx.write(
+          'settlement:${v3Hash(item.scope)}:${item.itemId}',
+          V3Settlement(
+            observation: item,
+            eventId: id,
+            kind: kind,
+            reference: reference,
+          ).toJson(),
+        );
+      }
+    }
+
+    // Durable settlements are rediscovered before any HTTP after a caller crash.
+    for (final item in observations) {
+      final saved = await state.read(
+        'settlement:${v3Hash(item.scope)}:${item.itemId}',
+      );
+      if (saved != null && saved['identity'] == item.identity) {
+        result.settlements.add(V3Settlement.fromJson(saved));
+        settled.add(item.itemId);
+      } else if (item.state != 'ready') {
+        // Final non-delivery rows are supplied only by the verified drain.
+        await fence();
+        await settle(item, '', 'finalNonDelivery', 'source:${item.identity}');
+      }
+    }
     final events = <String, Map<String, Object?>>{};
-    // event_id별 소유 lane·generation namespace (P2-A handoff).
-    // 재개 batch는 원본 batch에서 복원하고, 새로 만든 event는 이 worker의
-    // namespace를 쓴다. receipt 저장·due 조회까지 전달된다.
-    final eventNamespaces = <String, String>{};
-    final fresh = <_ReceiptQuery>[];
-    // Resume uncertain outcomes before observing new content. Superseded scopes
-    // retain their exact signed bytes for audit but are never sent under a new binding.
-    for (final entry in (await state.entries('batch:')).entries) {
-      final body = entry.value;
-      final e = (body['events'] as List).single as Map;
-      final id = e['event_id'] as String;
-      if (binding != null && binding.keys.any((k) => body[k] != binding[k])) {
-        await state.write('superseded:$id', body);
-        await state.remove(entry.key);
-      } else {
-        // 캐시 ACK와 pending batch의 결합 검증 (P2-A): ACK이 이미 있으면
-        // 이 batch가 그 ACK의 원본인지 request_id·canonical digest·
-        // event identity로 확인한다. digest가 다르면 이 body의
-        // purpose/generation으로 namespace를 계산하지 않고, receipt 쓰기
-        // 없이 명시적으로 중단·격리한다 (원본 재서명·덮어쓰기 금지).
-        final cachedAck = await state.read('ack:$id');
-        if (cachedAck != null) {
-          try {
-            validateV3Ack(cachedAck, body, v3HashForRequest(body));
-          } on FormatException {
-            await state.write('quarantined:$id', {
-              'reason': 'ack_batch_mismatch',
-              'request_id': body['request_id'],
-              'ack_request_id': cachedAck['request_id'],
-            });
-            rethrow;
-          }
+    final renewalOrigins = <String, Map<String, Object?>>{};
+    final waitingSources = <String>{};
+    final countedInactive = <String>{};
+    final batches = await state.entries('batch:');
+    for (final entry in (await state.entries('quarantined:')).entries) {
+      final id = entry.key.substring('quarantined:'.length);
+      await fence();
+      await v3Atomic(state, (tx) async {
+        final marker = await tx.read(entry.key);
+        if (marker == null) return;
+        if (await tx.read('qbatch:$id') == null &&
+            !batches.containsKey('batch:$id')) {
+          await tx.write(entry.key, {...marker, 'evidence': 'missing'});
         }
-        events[id] = e.cast<String, Object?>();
-        eventNamespaces[id] = _batchHeadNamespace(body);
+        await tx.remove('receipt_due:$id');
+      });
+      countedInactive.add(id);
+      result['quarantined'] = result['quarantined']! + 1;
+    }
+    for (final entry in batches.entries) {
+      await fence();
+      final id = entry.key.substring('batch:'.length), body = entry.value;
+      final inactive = await v3IsInactive(state, id);
+      final cached = inactive ? null : await state.read('ack:$id');
+      final decision = await _decide(
+        id,
+        body,
+        cached,
+        datasetKey,
+        binding,
+        accountId,
+      );
+      final ev = _singleEvent(body);
+      if (decision.kind == 'skip_superseded') {
+        await state.remove('receipt_due:$id');
+        continue;
+      }
+      if (decision.kind == 'skip') {
+        if (countedInactive.add(id)) {
+          result['quarantined'] = result['quarantined']! + 1;
+        }
+        // Skip was decided before decoding. Bounded legacy evidence repair is
+        // local only, and cannot authorize sending or re-signing.
+        final original = await state.read('batch:$id') ?? body;
+        final originalAck = await state.read('ack:$id');
+        await _quarantine(
+          id,
+          original,
+          originalAck,
+          'legacy_marker',
+          settleEvent,
+        );
+        continue;
+      }
+      if (decision.kind == 'quarantine') {
+        final moved = await _quarantine(
+          id,
+          body,
+          cached,
+          decision.reason!,
+          settleEvent,
+        );
+        if (moved && countedInactive.add(id)) {
+          result['quarantined'] = result['quarantined']! + 1;
+        }
+        continue;
+      }
+      if (decision.kind == 'supersede') {
+        await _transition(id, body, cached, (tx) async {
+          await tx.write('superseded:$id', body);
+          await tx.remove('receipt_due:$id');
+          await tx.remove('batch:$id');
+        });
+        continue;
+      }
+      if (decision.kind == 'wait') {
+        result['waiting'] = result['waiting']! + 1;
+        if (ev?['source_report_id'] is String) {
+          waitingSources.add(ev!['source_report_id'] as String);
+        }
+        continue;
+      }
+      if (decision.kind == 'finalize') {
+        if (!await _finalize(id, body, cached!, settleEvent)) continue;
+      }
+      events[id] = ev!;
+    }
+    // Definitive session renewal is durable work too. It must not depend on
+    // fresh inputs or a mutable head to recover the original event/origin.
+    for (final entry in (await state.entries('renewal:')).entries) {
+      final id = entry.key.substring('renewal:'.length);
+      if (batches.containsKey('batch:$id') ||
+          await v3IsInactive(state, id) ||
+          await state.read('ack:$id') != null) {
+        continue;
+      }
+      final saved = entry.value['body'];
+      if (saved is! Map) {
+        result['waiting'] = result['waiting']! + 1;
+        continue;
+      }
+      final body = saved.cast<String, Object?>();
+      final decision = await _decide(
+        id,
+        body,
+        null,
+        datasetKey,
+        binding,
+        accountId,
+      );
+      if (decision.kind == 'resend') {
+        events[id] = _singleEvent(body)!;
+        renewalOrigins[id] = body;
+      } else if (decision.kind == 'supersede' ||
+          decision.kind == 'quarantine') {
+        await fence();
+        await v3Atomic(state, (tx) async {
+          if (jsonEncode(await tx.read(entry.key)) != jsonEncode(entry.value)) {
+            return;
+          }
+          if (decision.kind == 'supersede') {
+            await tx.write('superseded:$id', body);
+          } else {
+            final observation = await tx.read('observation:$id');
+            final e = _singleEvent(body);
+            await quarantineEntry(
+              tx,
+              keyId: id,
+              body: body,
+              reason: decision.reason!,
+              sourceReportId: observation?['source_report_id'] as String?,
+              rawSha256: observation?['raw_sha256'],
+              supplementSha256: observation?['supplement_sha256'],
+              connectionId: body['connection_id'],
+              consentGrantId: body['consent_grant_id'],
+              writerEpoch: body['writer_epoch'],
+              observation: observation,
+              quarantinedAtMs: now().millisecondsSinceEpoch,
+            );
+            if (e != null && e['event_id'] == id) {
+              await settleEvent(
+                tx,
+                e,
+                id,
+                'quarantinedDurable',
+                'quarantined:$id',
+              );
+            }
+          }
+        });
+      } else {
+        result['waiting'] = result['waiting']! + 1;
       }
     }
     for (final input in inputs.take(20)) {
       await fence();
-      final e = await event(
-        input,
-        binding: binding,
-        revisionOverride:
-            revisionOverrides?[input['source_report_id'] as String],
-      );
-      events[e['event_id'] as String] = e;
-      eventNamespaces[e['event_id'] as String] = headNamespace;
+      if (observations.any(
+        (o) => o.matches(input) && settled.contains(o.itemId),
+      )) {
+        continue;
+      }
+      if (waitingSources.contains(input['source_report_id'])) continue;
+      try {
+        final e = await event(
+          input,
+          binding: binding,
+          revisionOverride:
+              revisionOverrides?[input['source_report_id'] as String],
+        );
+        final id = e['event_id'] as String;
+        // A stored key/body mismatch cannot be interpreted as a cache miss.
+        if (await v3IsInactive(state, id)) continue;
+        events[id] = e;
+      } on StateError catch (error) {
+        if (!['quarantined', 'unresolved'].contains(error.message)) rethrow;
+        result['waiting'] = result['waiting']! + 1;
+        // An intent guard is unresolved, not an ACK. Rediscover its durable
+        // quarantine reference only when this exact observation was handed off.
+        final key = quarantineGuardKey(
+          sourceReportId: input['source_report_id'] as String,
+          rawSha256: (input['raw'] as Map?)?['sha256'],
+          supplementSha256: input['supplement_sha256'],
+          connectionId: binding?['connection_id'],
+          consentGrantId: binding?['consent_grant_id'],
+          writerEpoch: binding?['writer_epoch'],
+        );
+        final guard = await state.read(key);
+        final id = guard?['quarantined_event_id'];
+        if (id is String) {
+          await fence();
+          await v3Atomic(state, (tx) async {
+            if (await tx.read('quarantined:$id') == null ||
+                await tx.read(key) == null) {
+              return;
+            }
+            await settleEvent(
+              tx,
+              input,
+              id,
+              'quarantinedDurable',
+              'quarantined:$id',
+            );
+          });
+        }
+      }
     }
+    IssuedUploadSession? issued;
     for (final e in events.values) {
       await fence();
       final id = e['event_id'] as String;
+      if (await v3IsInactive(state, id)) continue;
       var ack = await state.read('ack:$id');
       if (ack == null) {
+        if (!await networkAllowed()) {
+          result['waiting'] = result['waiting']! + 1;
+          continue;
+        }
         var body = await state.read('batch:$id');
         try {
           if (body == null) {
@@ -283,111 +616,462 @@ class V3Upload {
                 )) {
               throw const V3Failure('context_mismatch', retryable: false);
             }
-            body = v3Envelope(
-              session: issued,
-              events: [e],
-              sequence: await sequence(issued.sessionId),
-              runId: run,
-              version: version,
-              trigger: trigger,
-              purpose: purpose,
-              campaignGeneration: campaignGeneration,
-              manifestVersion: manifestVersion,
+            final origin = renewalOrigins[id];
+            final signed = await signV3Batch(
+              v3Envelope(
+                session: issued,
+                events: [e],
+                sequence: await sequence(issued.sessionId),
+                runId: origin?['run_id'] as String? ?? await runId(),
+                version: version,
+                trigger: trigger,
+                purpose: origin?['purpose'] as String? ?? purpose,
+                campaignGeneration: origin == null
+                    ? campaignGeneration
+                    : origin['campaign_generation'],
+                manifestVersion: origin == null
+                    ? manifestVersion
+                    : origin['manifest_version'] as String?,
+              ),
+              sign,
             );
-            final signed = await signV3Batch(body, sign);
             body = signed.body;
             await fence();
             await state.write('batch:$id', body);
           }
-          final digest = v3HashForRequest(body);
+          // Reclassify immediately before HTTP; never send an unvalidated cache.
+          final decision = await _decide(
+            id,
+            body,
+            null,
+            datasetKey,
+            binding,
+            accountId,
+          );
+          if (decision.kind != 'resend') continue;
           await fence();
           ack = await api.post('community-ingest-v3', body, compressed: true);
-          validateV3Ack(ack, body, digest);
-          await fence();
-          await state.write('ack:$id', {
-            ...ack,
-            if (binding != null) '_binding': v3Hash(binding),
-          });
-          await state.remove('batch:$id');
+          try {
+            validateV3Ack(ack, body, v3HashForRequest(body));
+          } on FormatException catch (error) {
+            if (error.message == 'ack_unknown') {
+              final saved = await _transition(
+                id,
+                body,
+                null,
+                (tx) => tx.write('ack:$id', ack!),
+              );
+              if (!saved) await _rememberLateAck(id, ack);
+              result['waiting'] = result['waiting']! + 1;
+            } else {
+              final moved = await _quarantine(
+                id,
+                body,
+                ack,
+                'ack_batch_mismatch',
+                settleEvent,
+                expectedAck: null,
+                freshAck: true,
+              );
+              if (moved) {
+                result['quarantined'] = result['quarantined']! + 1;
+              } else {
+                await _rememberLateAck(id, ack);
+              }
+            }
+            continue;
+          }
+          if (!await _finalize(id, body, ack, settleEvent, freshAck: true)) {
+            continue;
+          }
           result['sent'] = result['sent']! + 1;
         } on FormatException catch (error) {
           if (['raw_too_large', 'envelope_too_large'].contains(error.message)) {
+            await fence();
             await state.write('blocked:$id', {'code': error.message});
             result['blocked'] = result['blocked']! + 1;
             continue;
           }
+          if ([
+            'response_invalid',
+            'response_too_large',
+          ].contains(error.message)) {
+            await fence();
+            await state.write('protocol_wait:$id', {
+              'code': error.message,
+              'request_id': body?['request_id'],
+            });
+            result['waiting'] = result['waiting']! + 1;
+            continue;
+          }
           rethrow;
         } on V3Failure catch (error) {
-          if ([
-                'upload_session_expired',
-                'session_expired',
-                'session_invalid',
-                'attestation_required',
-              ].contains(error.code) ||
-              error.mode == AttestationRetryMode.reattest) {
-            // Only a definitive expired/rejected session allows replacing the envelope.
-            await state.remove('batch:$id');
+          final transition = _failureTransition(error);
+          if (transition == 'renew' && body != null) {
+            // Preserve event/origin and exact rejected request for audit. Only
+            // definitive session errors permit a new envelope next time.
+            await _transition(id, body, null, (tx) async {
+              await tx.write('renewal:$id', {'body': body, 'code': error.code});
+              await tx.remove('batch:$id');
+            });
+          } else if (transition == 'quarantine' && body != null) {
+            final moved = await _quarantine(
+              id,
+              body,
+              null,
+              'definitive_reject_${error.code}',
+              settleEvent,
+            );
+            if (moved) {
+              result['quarantined'] = result['quarantined']! + 1;
+            } else {
+              result['waiting'] = result['waiting']! + 1;
+            }
+            continue;
           }
           rethrow;
         }
       }
-      final ackRow = (ack['results'] as List).single as Map;
-      if (ackRow['status'] == 'rejected') {
+      if (await state.read('tracking:$id') == null) {
+        result['waiting'] = result['waiting']! + 1;
+        continue;
+      }
+      final row = (ack['results'] as List).single as Map;
+      if (row['status'] == 'rejected') {
         result['blocked'] = result['blocked']! + 1;
         continue;
       }
       result['acked'] = result['acked']! + 1;
-      // 이미 종결된 receipt는 재조회하지 않는다 (P2-D): 완료 chunk 반복이
-      // slice 예산을 독점해 manifest로 전진하지 못하는 정체를 막는다.
-      // ACK만 있고 receipt가 없는 미확인은 계속 조회한다.
-      final receiptRow = await state.read('receipt:$id');
-      final receiptState = receiptRow?['state'];
-      if (receiptState == 'published' || receiptState == 'not_public') {
-        continue;
+      // The same identity can enter a new queue UUID after a caller restart.
+      final tracking = await state.read('tracking:$id');
+      if (tracking != null) {
+        await fence();
+        await v3Atomic(
+          state,
+          (tx) => settleEvent(tx, e, id, 'delivered', 'tracking:$id'),
+        );
       }
-      if (!pollStoredReceipts && receiptRow != null) {
-        // campaign slice 모드: 이미 한 번 조회한 receipt는 다시 묻지 않는다.
-        // 최초 조회는 위를 통과했으므로 계속 조회된다.
-        continue;
-      }
-      fresh.add(_ReceiptQuery(
-        id: id,
-        event: e,
-        receiptId: ackRow['receipt_id'] as String,
-        headNamespace: eventNamespaces[id] ?? headNamespace,
-      ));
     }
-    // Receipts go out batched (contract event_ids maxItems 20): one batch per
-    // 20 ids, so a run stays within the uid 60/min server budget.
-    await _pollReceipts(result, datasetKey, fresh, repolled: false);
-    // Waiting receipts whose poll time is due are re-polled here (bounded),
-    // so an unchanged source does not stall them while the queue stays quiet.
-    // campaign slice 모드에서는 생략한다: due 따라잡기가 slice 예산을
-    // 독점하지 않게 하고, 재조회는 일반 lane 실행에 맡긴다.
-    if (pollStoredReceipts) {
-      await _pollDueReceipts(result, datasetKey);
+    await fence();
+    // Snapshot enumeration avoids N per-row DB reads on each campaign slice.
+    // Tracking + due are sufficient with inputs=[], no mutable head required.
+    await _repairReceiptWork();
+    if (await networkAllowed()) {
+      await _pollDueReceipts(
+        result,
+        datasetKey,
+        pollStoredReceipts: pollStoredReceipts,
+        freshIds: events.keys.toSet(),
+      );
+    }
+    for (final item in observations) {
+      if (settled.contains(item.itemId)) continue;
+      final row = await state.read(
+        'settlement:${v3Hash(item.scope)}:${item.itemId}',
+      );
+      if (row != null && row['identity'] == item.identity) {
+        settled.add(item.itemId);
+        result.settlements.add(V3Settlement.fromJson(row));
+      } else {
+        result.unsettled[item.itemId] = 'waiting';
+      }
+    }
+    if (!await networkAllowed() &&
+        (await state.entries('receipt_due:')).isNotEmpty) {
+      result['waiting'] = result['waiting']! + 1;
     }
     return result;
   }
 
-  /// One-time migration (P3-3): receipt rows written before the due index
-  /// existed get a `receipt_due` key once, so the first pass polls them and
-  /// later passes use the index. `v3NextDue` readings of their old
-  /// `_next_poll_ms` stop after the first pass covers them.
-  Future<void> _backfillDueKeys() async {
-    if (await state.read('receipt_due_backfilled') != null) return;
-    final have =
-        (await state.entries('receipt_due:')).keys.toSet();
-    final nowMs = now().millisecondsSinceEpoch;
-    for (final entry in (await state.entries('receipt:')).entries) {
-      final id = entry.key.substring('receipt:'.length);
-      if (entry.value['state'] == 'published') continue;
-      if (have.contains('receipt_due:$id')) continue;
-      final due = entry.value['_next_poll_ms'] as int?;
-      await state.write('receipt_due:$id',
-          {'ms': due == null || due < nowMs ? nowMs : due});
+  Map<String, Object?>? _singleEvent(Map<String, Object?> body) {
+    final rows = body['events'];
+    if (rows is! List || rows.length != 1 || rows.single is! Map) return null;
+    return (rows.single as Map).cast<String, Object?>();
+  }
+
+  /// First-match classification, shared by all pending and send-time paths.
+  Future<_ResumeDecision> _decide(
+    String id,
+    Map<String, Object?> body,
+    Map<String, Object?>? ack,
+    String dataset,
+    Map<String, Object?>? binding,
+    String? owner,
+  ) async {
+    if (await state.read('quarantined:$id') != null) {
+      return const _ResumeDecision('skip');
     }
-    await state.write('receipt_due_backfilled', {'v': 1});
+    if (await state.read('superseded:$id') != null) {
+      return const _ResumeDecision('skip_superseded');
+    }
+    if (body['_v3_decode_error'] is String) {
+      return _ResumeDecision('quarantine', body['_v3_decode_error'] as String);
+    }
+    if (body['storage_version'] != null && body['storage_version'] != 3) {
+      return const _ResumeDecision('quarantine', 'unsupported_version');
+    }
+    final e = _singleEvent(body);
+    if (e == null || e['event_id'] is! String) {
+      return const _ResumeDecision('quarantine', 'decode_failure_shape');
+    }
+    if (e['event_id'] != id) {
+      return const _ResumeDecision('quarantine', 'key_mismatch');
+    }
+    if ((body['dataset_key'] is String && body['dataset_key'] != dataset) ||
+        (owner != null && body['account_id'] != owner)) {
+      return const _ResumeDecision('quarantine', 'scope_mismatch');
+    }
+    if (e['source_report_id'] is! String ||
+        e['raw'] is! Map ||
+        (e['raw'] as Map)['sha256'] is! String ||
+        e['supplement_sha256'] is! String ||
+        e['source_revision'] is! int) {
+      return const _ResumeDecision('quarantine', 'decode_failure_shape');
+    }
+    if (binding != null) {
+      if (binding.values.any((v) => v == null) ||
+          binding.keys.any((k) => body[k] == null)) {
+        return const _ResumeDecision('wait', 'binding_unresolved');
+      }
+      if (binding.keys.any((k) => body[k] != binding[k])) {
+        return const _ResumeDecision('supersede');
+      }
+    }
+    if (ack != null) {
+      try {
+        validateV3Ack(ack, body, v3HashForRequest(body));
+      } on FormatException catch (error) {
+        return error.message == 'ack_unknown'
+            ? const _ResumeDecision('wait', 'protocol')
+            : const _ResumeDecision('quarantine', 'ack_batch_mismatch');
+      }
+      return const _ResumeDecision('finalize');
+    }
+    return const _ResumeDecision('resend');
+  }
+
+  Future<bool> _transition(
+    String id,
+    Map<String, Object?> body,
+    Map<String, Object?>? expectedAck,
+    Future<void> Function(V3State tx) action, {
+    bool allowInactive = false,
+  }) async {
+    await fence();
+    try {
+      return await v3Atomic(state, (tx) async {
+        if (!allowInactive && await v3IsInactive(tx, id)) return false;
+        if (jsonEncode(await tx.read('batch:$id')) != jsonEncode(body) ||
+            jsonEncode(await tx.read('ack:$id')) != jsonEncode(expectedAck)) {
+          return false;
+        }
+        await action(tx);
+        return true;
+      });
+    } on V3Failure {
+      rethrow;
+    } catch (_) {
+      throw const V3StorageWait();
+    }
+  }
+
+  Future<bool> _quarantine(
+    String id,
+    Map<String, Object?> body,
+    Map<String, Object?>? ack,
+    String reason,
+    Future<void> Function(V3State, Map<String, Object?>, String, String, String)
+    settle, {
+    Map<String, Object?>? expectedAck,
+    bool freshAck = false,
+  }) async {
+    final e = _singleEvent(body);
+    return _transition(id, body, freshAck ? expectedAck : ack, (tx) async {
+      final observation = await tx.read('observation:$id');
+      await quarantineEntry(
+        tx,
+        keyId: id,
+        body: body,
+        cachedAck: ack,
+        reason: reason,
+        sourceReportId: observation?['source_report_id'] is String
+            ? (observation!['source_report_id'] as String)
+            : ((e?['event_id'] == id && e?['source_report_id'] is String)
+                  ? (e!['source_report_id'] as String)
+                  : null),
+        rawSha256:
+            observation?['raw_sha256'] ??
+            ((e?['raw'] is Map) ? (e!['raw'] as Map)['sha256'] : null),
+        supplementSha256:
+            observation?['supplement_sha256'] ?? e?['supplement_sha256'],
+        connectionId: body['connection_id'],
+        consentGrantId: body['consent_grant_id'],
+        writerEpoch: body['writer_epoch'],
+        quarantinedAtMs: now().millisecondsSinceEpoch,
+        observation: observation,
+      );
+      final source = observation?['source_report_id'];
+      if (source is String) {
+        await settle(
+          tx,
+          {
+            'source_report_id': source,
+            'raw': {'sha256': observation?['raw_sha256']},
+            'supplement_sha256': observation?['supplement_sha256'],
+          },
+          id,
+          'quarantinedDurable',
+          'quarantined:$id',
+        );
+      } else if (e != null && e['event_id'] == id) {
+        await settle(tx, e, id, 'quarantinedDurable', 'quarantined:$id');
+      }
+    }, allowInactive: true);
+  }
+
+  Future<bool> _finalize(
+    String id,
+    Map<String, Object?> body,
+    Map<String, Object?> ack,
+    Future<void> Function(V3State, Map<String, Object?>, String, String, String)
+    settle, {
+    bool freshAck = false,
+  }) async {
+    validateV3Ack(ack, body, v3HashForRequest(body));
+    final e = _singleEvent(body)!;
+    final row = (ack['results'] as List).single as Map;
+    final changed = await _transition(id, body, freshAck ? null : ack, (
+      tx,
+    ) async {
+      final observation = await tx.read('observation:$id');
+      final tracking = <String, Object?>{
+        'event_id': id,
+        'event': {
+          'event_id': id,
+          'source_report_id': e['source_report_id'],
+          'source_revision': e['source_revision'],
+          'raw': {'sha256': (e['raw'] as Map)['sha256']},
+          'supplement_sha256': e['supplement_sha256'],
+        },
+        'request_id': body['request_id'],
+        'request_digest': v3HashForRequest(body),
+        'ack': ack,
+        'head_namespace': _batchHeadNamespace(body),
+        'purpose': body['purpose'],
+        'campaign_generation': body['campaign_generation'],
+        'manifest_version': body['manifest_version'],
+        'run_id': body['run_id'],
+        'dataset_key': body['dataset_key'],
+        'account_id': body['account_id'],
+        'binding': {
+          for (final k in ['connection_id', 'consent_grant_id', 'writer_epoch'])
+            k: body[k],
+        },
+        'observation': observation,
+        'finalized_at_ms': now().millisecondsSinceEpoch,
+      };
+      final existing = await tx.read('tracking:$id');
+      if (existing?['event'] is Map &&
+          (existing?['request_digest'] != tracking['request_digest'] ||
+              jsonEncode(existing?['ack']) != jsonEncode(ack))) {
+        throw const V3StorageWait();
+      }
+      await tx.write('ack:$id', ack);
+      if (existing?['event'] is! Map) await tx.write('tracking:$id', tracking);
+      final receipt = await tx.read('receipt:$id');
+      if (row['status'] != 'rejected' && !_terminalPublished(receipt)) {
+        await tx.write('receipt_due:$id', {
+          'ms':
+              receipt?['_next_poll_ms'] as int? ?? now().millisecondsSinceEpoch,
+        });
+      } else {
+        await tx.remove('receipt_due:$id');
+      }
+      await settle(tx, e, id, 'delivered', 'tracking:$id');
+      await tx.remove('batch:$id');
+    });
+    if (!changed && freshAck) await _rememberLateAck(id, ack);
+    return changed;
+  }
+
+  Future<void> _rememberLateAck(String id, Map<String, Object?> ack) async {
+    await fence();
+    await v3Atomic(state, (tx) async {
+      final key = 'late_ack:$id:${v3Hash(ack)}';
+      if (await tx.read(key) == null) await tx.write(key, ack);
+    });
+  }
+
+  bool _terminalPublished(Map<String, Object?>? row) =>
+      row?['_validated'] == true &&
+      row?['attested'] == true &&
+      row?['state'] == 'published';
+
+  /// Repair legacy receipt/due splits and new tracking work in one scan.
+  /// Only rows requiring a change enter a transaction and recheck live state.
+  Future<void> _repairReceiptWork() async {
+    final receipts = await state.entries('receipt:');
+    final tracking = await state.entries('tracking:');
+    final due = await state.entries('receipt_due:');
+    final inactive = {
+      for (final key in (await state.entries('quarantined:')).keys)
+        key.substring('quarantined:'.length),
+      for (final key in (await state.entries('superseded:')).keys)
+        key.substring('superseded:'.length),
+    };
+    final ids = {
+      for (final key in receipts.keys) key.substring('receipt:'.length),
+      for (final key in tracking.keys) key.substring('tracking:'.length),
+    };
+    for (final id in ids) {
+      final receipt = receipts['receipt:$id'];
+      final record = tracking['tracking:$id'];
+      final results = (record?['ack'] as Map?)?['results'];
+      final rejected =
+          results is List &&
+          results.length == 1 &&
+          results.single is Map &&
+          (results.single as Map)['status'] == 'rejected';
+      final terminal =
+          inactive.contains(id) || rejected || _terminalPublished(receipt);
+      if (terminal
+          ? !due.containsKey('receipt_due:$id')
+          : due.containsKey('receipt_due:$id')) {
+        continue;
+      }
+      // A malformed receipt without usable origin remains unresolved.
+      if (!terminal &&
+          record?['event'] is! Map &&
+          receipt?['_source_report_id'] is! String) {
+        continue;
+      }
+      await fence();
+      await v3Atomic(state, (tx) async {
+        final liveReceipt = await tx.read('receipt:$id');
+        final liveTracking = await tx.read('tracking:$id');
+        final rows = (liveTracking?['ack'] as Map?)?['results'];
+        final liveRejected =
+            rows is List &&
+            rows.length == 1 &&
+            rows.single is Map &&
+            (rows.single as Map)['status'] == 'rejected';
+        if (await v3IsInactive(tx, id) ||
+            _terminalPublished(liveReceipt) ||
+            liveRejected) {
+          await tx.remove('receipt_due:$id');
+        } else if (await tx.read('receipt_due:$id') == null) {
+          await tx.write('receipt_due:$id', {
+            'ms':
+                liveReceipt?['_next_poll_ms'] as int? ??
+                now().millisecondsSinceEpoch,
+          });
+        }
+      });
+    }
+    if (await state.read('receipt_due_backfilled') == null) {
+      await fence();
+      await state.write('receipt_due_backfilled', {'v': 1});
+    }
   }
 
   /// One receipts query batch (≤20 ids). Returns per-id buckets.
@@ -400,8 +1084,7 @@ class V3Upload {
     required bool repolled,
   }) async {
     for (var i = 0; i < queries.length; i += 20) {
-      final chunk = queries.sublist(
-          i, (i + 20).clamp(0, queries.length));
+      final chunk = queries.sublist(i, (i + 20).clamp(0, queries.length));
       final response = await api.post('community-ingest-v3/receipts', {
         'protocol': 3,
         'request_id': newUuidV4(),
@@ -433,38 +1116,51 @@ class V3Upload {
             (content is! Map ||
                 content['source_report_key'] !=
                     v3SourceKey(q.event['source_report_id'] as String) ||
-                content['raw_sha256'] !=
-                    (q.event['raw'] as Map)['sha256'] ||
+                content['raw_sha256'] != (q.event['raw'] as Map)['sha256'] ||
                 content['supplement_sha256'] != q.event['supplement_sha256'])) {
           throw const FormatException('receipt_content_mismatch');
         }
         await fence();
-        final published =
-            status == 'published' && row['attested'] == true;
-        final notPublic =
-            status == 'not_public' && row['attested'] == true;
-        final nextMs = now()
-            .add(Duration(
-                hours: notPublic
-                    ? 24
-                    : 0,
-                minutes: notPublic ? 0 : 15))
-            .millisecondsSinceEpoch;
-        await state.write('receipt:${q.id}', {
-          ...row.cast<String, Object?>(),
-          '_source_report_id': q.event['source_report_id'],
-          '_next_poll_ms': nextMs,
-          // 인계 정보 (P2-A handoff): 소유 lane·generation namespace를
-          // _ReceiptQuery가 들고 오므로 처리 worker와 무관하게 정확하다.
-          // 복구 batch는 원본 batch에서, 신규 event는 생성 worker에서,
-          // due 재조회는 저장된 값에서 가져온다.
-          '_head_namespace': q.headNamespace,
-        });
-        if (published) {
-          await state.remove('receipt_due:${q.id}');
-        } else {
-          await state.write('receipt_due:${q.id}', {'ms': nextMs});
+        if (await v3IsInactive(state, q.id)) {
+          await state.write(
+            'late_receipt:${q.id}:${v3Hash(row)}',
+            row.cast<String, Object?>(),
+          );
+          continue;
         }
+        final published = status == 'published' && row['attested'] == true;
+        final notPublic = status == 'not_public' && row['attested'] == true;
+        final nextMs = now()
+            .add(
+              Duration(hours: notPublic ? 24 : 0, minutes: notPublic ? 0 : 15),
+            )
+            .millisecondsSinceEpoch;
+        final observation = (await state.read(
+          'tracking:${q.id}',
+        ))?['observation'];
+        await v3Atomic(state, (tx) async {
+          if (await v3IsInactive(tx, q.id)) return;
+          await tx.write('receipt:${q.id}', {
+            ...row.cast<String, Object?>(),
+            '_source_report_id': q.event['source_report_id'],
+            '_validated': true, '_ack_bound': true,
+            '_observation_created_ms': observation is Map
+                ? observation['created_at_ms']
+                : null,
+            '_binding': v3Hash((await tx.read('tracking:${q.id}'))?['binding']),
+            '_next_poll_ms': nextMs,
+            // 인계 정보 (P2-A handoff): 소유 lane·generation namespace를
+            // _ReceiptQuery가 들고 오므로 처리 worker와 무관하게 정확하다.
+            // 복구 batch는 원본 batch에서, 신규 event는 생성 worker에서,
+            // due 재조회는 저장된 값에서 가져온다.
+            '_head_namespace': q.headNamespace,
+          });
+          if (published) {
+            await tx.remove('receipt_due:${q.id}');
+          } else {
+            await tx.write('receipt_due:${q.id}', {'ms': nextMs});
+          }
+        });
         final bucket = published
             ? 'published'
             : (notPublic ? 'not_public' : 'waiting');
@@ -476,57 +1172,81 @@ class V3Upload {
 
   Future<void> _pollDueReceipts(
     Map<String, int> result,
-    String datasetKey,
-  ) async {
+    String datasetKey, {
+    bool pollStoredReceipts = true,
+    Set<String> freshIds = const {},
+  }) async {
     final nowMs = now().millisecondsSinceEpoch;
     final due = (await state.entries('receipt_due:')).entries.toList()
-      ..sort((a, b) => ((a.value['ms'] as int? ?? 0))
-          .compareTo(b.value['ms'] as int? ?? 0));
-    final queries = <_ReceiptQuery>[];
+      ..sort(
+        (a, b) =>
+            (a.value['ms'] as int? ?? 0).compareTo(b.value['ms'] as int? ?? 0),
+      );
+    final fresh = <_ReceiptQuery>[], repolled = <_ReceiptQuery>[];
     for (final entry in due) {
-      if (queries.length >= 20) break;
-      if ((entry.value['ms'] as int? ?? 0) > nowMs) break;
+      if (fresh.length + repolled.length >= 20) break;
       final id = entry.key.substring('receipt_due:'.length);
-      final row = await state.read('receipt:$id');
-      if (row == null || row['state'] == 'published') {
-        if (row != null) await state.remove(entry.key);
+      if ((entry.value['ms'] as int? ?? 0) > nowMs && !freshIds.contains(id)) {
         continue;
       }
-      final sourceId = row['_source_report_id'] as String?;
-      if (sourceId == null) continue;
-      // 인계된 namespace로 정확한 lane·세대 head를 찾는다 (P2-A handoff).
-      // campaign receipt_due도 일반 due worker가 소비할 수 있다.
-      // owner/dataset/local은 공유 scope로, event identity는 event_id로,
-      // generation 경계는 namespace로 유지된다. 기록이 없는 옛 행은
-      // normal lane 것으로 본다.
-      final storedNs = row['_head_namespace'];
-      final ns = storedNs is String ? storedNs : headNamespace;
-      final head = await state.read('head:$ns$sourceId');
-      final event = (head?['event'] as Map?)?.cast<String, Object?>();
-      if (event == null || event['event_id'] != id) continue;
       await fence();
+      if (await v3IsInactive(state, id)) {
+        await state.remove(entry.key);
+        continue;
+      }
+      final row = await state.read('receipt:$id');
+      final isFresh =
+          freshIds.contains(id) &&
+          !(row?['_validated'] == true &&
+              row?['attested'] == true &&
+              ['published', 'not_public'].contains(row?['state']));
+      if ((entry.value['ms'] as int? ?? 0) > nowMs && !isFresh) continue;
+      if (_terminalPublished(row)) {
+        await state.remove(entry.key);
+        continue;
+      }
+      if (!pollStoredReceipts && row != null) continue;
+      final tracking = await state.read('tracking:$id');
+      Map<String, Object?>? event;
+      String? ns;
+      if (tracking?['event'] is Map) {
+        event = (tracking!['event'] as Map).cast<String, Object?>();
+        ns = tracking['head_namespace'] as String?;
+      } else if (row?['_source_report_id'] is String &&
+          row?['_head_namespace'] is String) {
+        // Backward-compatible receipt handoff with explicit origin only.
+        ns = row!['_head_namespace'] as String;
+        final head = await state.read('head:$ns${row['_source_report_id']}');
+        event = (head?['event'] as Map?)?.cast<String, Object?>();
+      }
+      if (event == null || event['event_id'] != id || ns == null) continue;
       final ack = await state.read('ack:$id');
-      final ackRow = ack == null
-          ? null
-          : ((ack['results'] as List).single as Map);
-      if (ackRow == null || ackRow['status'] == 'rejected') continue;
-      queries.add(_ReceiptQuery(
+      final rows = ack?['results'];
+      if (rows is! List || rows.length != 1 || rows.single is! Map) continue;
+      final ackRow = rows.single as Map;
+      if (ackRow['status'] == 'rejected' || ackRow['receipt_id'] is! String) {
+        continue;
+      }
+      final q = _ReceiptQuery(
         id: id,
         event: event,
         receiptId: ackRow['receipt_id'] as String,
         headNamespace: ns,
-      ));
+      );
+      (row == null || isFresh ? fresh : repolled).add(q);
     }
-    await _pollReceipts(result, datasetKey, queries, repolled: true);
+    await _pollReceipts(result, datasetKey, fresh, repolled: false);
+    await _pollReceipts(result, datasetKey, repolled, repolled: true);
   }
 }
 
 class _ReceiptQuery {
-  const _ReceiptQuery(
-      {required this.id,
-      required this.event,
-      required this.receiptId,
-      required this.headNamespace});
+  const _ReceiptQuery({
+    required this.id,
+    required this.event,
+    required this.receiptId,
+    required this.headNamespace,
+  });
   final String id;
   final Map<String, Object?> event;
   final String receiptId;
@@ -535,4 +1255,33 @@ class _ReceiptQuery {
   /// fresh 조회는 소유 batch·worker에서, due 조회는 저장된 인계 정보에서
   /// 가져온다.
   final String headNamespace;
+}
+
+class _ResumeDecision {
+  const _ResumeDecision(this.kind, [this.reason]);
+  final String kind;
+  final String? reason;
+}
+
+String _failureTransition(V3Failure error) {
+  final status = error.httpStatus;
+  if (status == 429 || (status != null && status >= 500)) return 'wait';
+  if ([
+        'upload_session_expired',
+        'session_expired',
+        'session_invalid',
+        'attestation_required',
+      ].contains(error.code) &&
+      (status == null || [401, 403].contains(status)) &&
+      (error.mode == null || error.mode == AttestationRetryMode.reattest)) {
+    return 'renew';
+  }
+  if (['signature_invalid', 'request_conflict'].contains(error.code) &&
+      !error.retryable &&
+      error.mode == null &&
+      (status == null ||
+          status == (error.code == 'request_conflict' ? 409 : 403))) {
+    return 'quarantine';
+  }
+  return 'wait';
 }

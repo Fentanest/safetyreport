@@ -19,12 +19,12 @@ import 'package:safetyreport/community/capture/raw_ingest.dart'
     show rawSnapshot;
 import 'package:safetyreport/community/v3/client.dart' show V3Api, V3Http;
 import 'package:safetyreport/community/v3/persistence.dart'
-    show SqlV3State, V3State;
+    show SqlV3State, V3State, V3StorageWait;
 import 'package:safetyreport/community/v3/source_queue.dart'
     show v3ReadyInput;
 import 'package:safetyreport/community/v3/upload.dart' show V3Upload;
 import 'package:safetyreport/community/v3/wire.dart'
-    show v3HashForRequest, v3SourceKey;
+    show v3HashForRequest, v3SourceKey, v3Envelope, signV3Batch;
 
 IssuedUploadSession testSession() => IssuedUploadSession.fromJson({
       'protocol': 3,
@@ -660,8 +660,7 @@ void main() {
     expect(same['source_revision'], 2);
   });
 
-  test('ACK 저장·batch 제거 사이 중단 뒤 일치 쌍은 원본 namespace로 진행한다 (P2-A)',
-      () async {
+  test('ACK 저장·batch 제거 사이 중단 뒤 일치 쌍은 원본 namespace로 진행한다 (P2-A)', () async {
     sqfliteFfiInit();
     final requests = <http.Request>[];
     final eventsById = <String, Map<String, Object?>>{};
@@ -682,42 +681,45 @@ void main() {
       'consent_grant_id': '66666666-6666-4666-8666-666666666666',
       'writer_epoch': 7,
     };
-    final snapshot =
-        rawSnapshot('{"result": {"clean": true}}', '2026-10-20T00:00:00Z',
-            'official', const {});
+    final snapshot = rawSnapshot(
+      '{"result": {"clean": true}}',
+      '2026-10-20T00:00:00Z',
+      'official',
+      const {},
+    );
     V3Upload worker(V3State s, String ns) => V3Upload(
-          api: api,
-          state: s,
-          session: () async => session,
-          sequence: (_) async => 1,
-          sign: (_) async => fakeDer(),
-          current: () async => true,
-          runId: () async => 'run-id',
-          headNamespace: ns,
-        );
+      api: api,
+      state: s,
+      session: () async => session,
+      sequence: (_) async => 1,
+      sign: (_) async => fakeDer(),
+      current: () async => true,
+      runId: () async => 'run-id',
+      headNamespace: ns,
+    );
     // campaign batch를 만들고 ACK 저장 뒤 batch 제거 직전에 실패시킨다.
     // ACK와 원본 batch가 함께 남는다.
     await expectLater(
-        worker(_FailBatchRemove(state), 'campaign:1:').run(
-          inputs: [
-            {
-              ...v3ReadyInput('r-x', snapshot, DateTime.now().toUtc()),
-            },
-          ],
-          version: '2.7.0',
-          trigger: 'manual',
-          datasetKey: 'a' * 64,
-          binding: binding,
-          purpose: 'campaign',
-          campaignGeneration: 1,
-          manifestVersion: 'cccccccc-cccc-4ccc-cccc-cccccccccccc',
-          revisionOverrides: const {'r-x': 1},
-        ),
-        throwsStateError);
+      worker(_FailBatchRemove(state), 'campaign:1:').run(
+        inputs: [
+          {...v3ReadyInput('r-x', snapshot, DateTime.now().toUtc())},
+        ],
+        version: '2.7.0',
+        trigger: 'manual',
+        datasetKey: 'a' * 64,
+        binding: binding,
+        purpose: 'campaign',
+        campaignGeneration: 1,
+        manifestVersion: 'cccccccc-cccc-4ccc-cccc-cccccccccccc',
+        revisionOverrides: const {'r-x': 1},
+      ),
+      throwsA(isA<V3StorageWait>()),
+    );
     final ingests = requests
         .where((r) => r.url.path.endsWith('community-ingest-v3'))
         .toList();
     expect(ingests, hasLength(1));
+    await state.remove('retry');
     // 일반 worker가 재개해도 재전송 없이 원본 namespace로 receipt를 받는다.
     final resumed = await worker(state, '').run(
       inputs: const [],
@@ -727,16 +729,30 @@ void main() {
       binding: binding,
     );
     expect(
-        requests
-            .where((r) => r.url.path.endsWith('community-ingest-v3')),
-        hasLength(1),
-        reason: '캐시 ACK가 있으면 재전송하지 않는다');
+      requests.where((r) => r.url.path.endsWith('community-ingest-v3')),
+      hasLength(1),
+      reason: '캐시 ACK가 있으면 재전송하지 않는다',
+    );
     expect(resumed['acked'], 1);
-    final id = ((decodeBody(ingests.single)['events'] as List).single
-        as Map)['event_id'] as String;
+    final id =
+        ((decodeBody(ingests.single)['events'] as List).single
+                as Map)['event_id']
+            as String;
     final receipt = await state.read('receipt:$id');
     expect(receipt, isNotNull);
     expect(receipt!['_head_namespace'], 'campaign:1:');
+    // P2-C 확장: 검증된 캐시 쌍은 active batch를 정리하고 즉시 재실행을 남기지 않는다.
+    expect(
+      await state.read('batch:$id'),
+      isNull,
+      reason: '검증된 캐시 ACK로 이미 수신 완료인 원본은 active 정리',
+    );
+    expect(
+      await state.read('tracking:$id'),
+      isNotNull,
+      reason: 'Finalize 원자 단위: 불변 tracking 저장',
+    );
+    expect(await state.read('ack:$id'), isNotNull, reason: 'ACK 보존');
   });
 
   test('캐시 ACK와 다른 digest의 batch는 receipt 없이 격리된다 (P2-A)', () async {
@@ -760,68 +776,468 @@ void main() {
       'consent_grant_id': '66666666-6666-4666-8666-666666666666',
       'writer_epoch': 7,
     };
-    final snapshot =
-        rawSnapshot('{"result": {"clean": true}}', '2026-10-20T00:00:00Z',
-            'official', const {});
+    final snapshot = rawSnapshot(
+      '{"result": {"clean": true}}',
+      '2026-10-20T00:00:00Z',
+      'official',
+      const {},
+    );
     V3Upload worker(V3State s, String ns) => V3Upload(
-          api: api,
-          state: s,
-          session: () async => session,
-          sequence: (_) async => 1,
-          sign: (_) async => fakeDer(),
-          current: () async => true,
-          runId: () async => 'run-id',
-          headNamespace: ns,
-        );
+      api: api,
+      state: s,
+      session: () async => session,
+      sequence: (_) async => 1,
+      sign: (_) async => fakeDer(),
+      current: () async => true,
+      runId: () async => 'run-id',
+      headNamespace: ns,
+    );
     await expectLater(
-        worker(_FailBatchRemove(state), 'campaign:1:').run(
-          inputs: [
-            {
-              ...v3ReadyInput('r-x', snapshot, DateTime.now().toUtc()),
-            },
-          ],
-          version: '2.7.0',
-          trigger: 'manual',
-          datasetKey: 'a' * 64,
-          binding: binding,
-          purpose: 'campaign',
-          campaignGeneration: 1,
-          manifestVersion: 'cccccccc-cccc-4ccc-cccc-cccccccccccc',
-          revisionOverrides: const {'r-x': 1},
-        ),
-        throwsStateError);
-    final id = ((decodeBody(requests.singleWhere(
-                (r) => r.url.path.endsWith('community-ingest-v3')))['events']
-            as List)
-        .single as Map)['event_id'] as String;
+      worker(_FailBatchRemove(state), 'campaign:1:').run(
+        inputs: [
+          {...v3ReadyInput('r-x', snapshot, DateTime.now().toUtc())},
+        ],
+        version: '2.7.0',
+        trigger: 'manual',
+        datasetKey: 'a' * 64,
+        binding: binding,
+        purpose: 'campaign',
+        campaignGeneration: 1,
+        manifestVersion: 'cccccccc-cccc-4ccc-cccc-cccccccccccc',
+        revisionOverrides: const {'r-x': 1},
+      ),
+      throwsA(isA<V3StorageWait>()),
+    );
+    final id =
+        ((decodeBody(
+                          requests.singleWhere(
+                            (r) => r.url.path.endsWith('community-ingest-v3'),
+                          ),
+                        )['events']
+                        as List)
+                    .single
+                as Map)['event_id']
+            as String;
     final ack = await state.read('ack:$id');
     // batch의 generation만 1→2로 바꾼다 (서명·ACK은 그대로).
-    final tampered =
-        Map<String, Object?>.from((await state.read('batch:$id'))!);
+    final tampered = Map<String, Object?>.from(
+      (await state.read('batch:$id'))!,
+    );
     tampered['campaign_generation'] = 2;
-    expect(v3HashForRequest(tampered), isNot(ack!['request_digest']),
-        reason: '전제: 변조 body와 캐시 ACK의 digest가 다르다');
+    expect(
+      v3HashForRequest(tampered),
+      isNot(ack!['request_digest']),
+      reason: '전제: 변조 body와 캐시 ACK의 digest가 다르다',
+    );
     await state.write('batch:$id', tampered);
     final httpBefore = requests.length;
-    // 일반 worker 재개: 명시적으로 중단하고 receipt를 쓰지 않는다.
-    await expectLater(
-        worker(state, '').run(
-          inputs: const [],
-          version: '2.7.0',
-          trigger: 'manual',
-          datasetKey: 'a' * 64,
-          binding: binding,
-        ),
-        throwsA(isA<FormatException>()));
+    // 일반 worker 재개: v3 결정표에 따라 marker+skip으로 격리하고
+    // 전체 scope를 멈추지 않는다 (행위 변경: 예전 throw 대신 quarantined 반환).
+    // 이유: P2-B — 한 건 손상이 같은 scope의 정상 batch까지 멈추지 않아야 하며,
+    // 반복 재시도로 끝나지 않아야 한다. 기존 단언 중 throw 기대만 바꾼다.
+    final resumed = await worker(state, '').run(
+      inputs: const [],
+      version: '2.7.0',
+      trigger: 'manual',
+      datasetKey: 'a' * 64,
+      binding: binding,
+    );
+    expect(resumed['quarantined'], 1);
+    expect(resumed['sent'], 0);
     expect(requests, hasLength(httpBefore), reason: '추가 HTTP 0');
-    expect(await state.read('receipt:$id'), isNull,
-        reason: '불일치 batch로 receipt를 쓰지 않는다');
+    expect(
+      await state.read('receipt:$id'),
+      isNull,
+      reason: '불일치 batch로 receipt를 쓰지 않는다',
+    );
     // 격리 표시만 남고 원본은 재서명·덮어쓰기하지 않는다.
     final quarantined = await state.read('quarantined:$id');
     expect(quarantined, isNotNull);
     expect(quarantined!['reason'], 'ack_batch_mismatch');
     expect((await state.read('batch:$id'))!['campaign_generation'], 2);
     expect(await state.read('ack:$id'), ack);
+  });
+
+  test('resume_key_mismatch_preserves_other_event', () async {
+    // K≠E, E가 정상 batch ID → K만 격리, E의 ACK/head/marker 무변화.
+    // 새 서명·새 envelope 경로 없음 (v3 §2 QuarantineIntegrity, P2-A).
+    sqfliteFfiInit();
+    final requests = <http.Request>[];
+    final eventsById = <String, Map<String, Object?>>{};
+    final api = V3Http(
+      origin: 'https://x.test',
+      publicKey: 'pk-test',
+      client: mockLaneClient(requests, eventsById),
+      token: ({rejected}) async => 'tok-test',
+      current: () async => true,
+    );
+    final db = await databaseFactoryFfi.openDatabase(inMemoryDatabasePath);
+    addTearDown(db.close);
+    final state = SqlV3State(db, 'owner/dataset/local');
+    await state.initialize();
+    final session = testSession();
+    const binding = {
+      'connection_id': '55555555-5555-4555-8555-555555555555',
+      'consent_grant_id': '66666666-6666-4666-8666-666666666666',
+      'writer_epoch': 7,
+    };
+    V3Upload worker(V3State s, String ns) => V3Upload(
+      api: api,
+      state: s,
+      session: () async => session,
+      sequence: (_) async => 1,
+      sign: (_) async => fakeDer(),
+      current: () async => true,
+      runId: () async => 'run-id',
+      headNamespace: ns,
+    );
+    Future<String> setupOne(String src) async {
+      final snapshot = rawSnapshot(
+        '{"result":{"id":"$src"}}',
+        '2026-10-20T00:00:00Z',
+        'official',
+        const {},
+      );
+      final e = await worker(state, 'campaign:1:').event(
+        v3ReadyInput(src, snapshot, DateTime.utc(2026)),
+        binding: binding,
+      );
+      final signed = await signV3Batch(
+        v3Envelope(
+          session: session,
+          events: [e],
+          sequence: 1,
+          runId: 'run-id',
+          version: '2.7.0',
+          trigger: 'manual',
+          purpose: 'campaign',
+          campaignGeneration: 1,
+          manifestVersion: 'cccccccc-cccc-4ccc-cccc-cccccccccccc',
+        ),
+        (_) async => fakeDer(),
+      );
+      final id = e['event_id'] as String;
+      await state.write('batch:$id', signed.body);
+      await state.write(
+        'ack:$id',
+        await api.post('community-ingest-v3', signed.body, compressed: true),
+      );
+      return id;
+    }
+
+    final healthyId = await setupOne('r-healthy');
+    final healthyBody = await state.read('batch:$healthyId');
+    final badK = await setupOne('r-bad');
+    await state.write('batch:$healthyId', healthyBody!);
+    // bad batch의 본문 event_id를 정상 batch ID로 바꾼다 (K≠E).
+    // E가 다른 정상 batch여도 정상 ACK/head/marker는 비이동해야 한다.
+    final tampered = Map<String, Object?>.from(
+      (await state.read('batch:$badK'))!,
+    );
+    final events = (tampered['events'] as List)
+        .map((e) => Map<String, Object?>.from(e as Map))
+        .toList();
+    events.single['event_id'] = healthyId;
+    tampered['events'] = events;
+    await state.write('batch:$badK', tampered);
+    final ackEBefore = await state.read('ack:$healthyId');
+    final headEBefore = await state.read('head:campaign:1:r-healthy');
+    final markerEBefore = await state.read('quarantined:$healthyId');
+    expect(ackEBefore, isNotNull, reason: '전제: E의 ACK 존재');
+    expect(headEBefore, isNotNull, reason: '전제: E의 head 존재');
+    expect(markerEBefore, isNull);
+    final ingestBefore = requests
+        .where((r) => r.url.path.endsWith('community-ingest-v3'))
+        .length;
+    final resumed = await worker(state, '').run(
+      inputs: const [],
+      version: '2.7.0',
+      trigger: 'manual',
+      datasetKey: 'a' * 64,
+      binding: binding,
+    );
+
+    expect(resumed['quarantined'], 1, reason: 'K만 격리');
+    expect(resumed['acked'], 1, reason: '정상 E는 계속 진행');
+    expect(
+      requests.where((r) => r.url.path.endsWith('community-ingest-v3')),
+      hasLength(ingestBefore),
+      reason: '새 서명·새 envelope 경로 없음',
+    );
+    // K만 격리하고 E는 건드리지 않는다.
+    final qMarker = await state.read('quarantined:$badK');
+    expect(qMarker, isNotNull);
+    expect(qMarker!['reason'], 'key_mismatch');
+    expect(
+      await state.read('ack:$healthyId'),
+      ackEBefore,
+      reason: 'E의 ACK 비이동',
+    );
+    expect(
+      await state.read('head:campaign:1:r-healthy'),
+      headEBefore,
+      reason: 'E의 head 비이동',
+    );
+    expect(
+      await state.read('quarantined:$healthyId'),
+      isNull,
+      reason: 'E의 marker 무변화',
+    );
+  });
+
+  test('resume_finalize_tracking_survives_reopen', () async {
+    // head 없음 + finalize + reopen + input=[] → batch 제거 뒤 최초 receipt 발견,
+    // 원본 ns, head 되감기 없음 (v3 §2 FinalizeDelivery·§6).
+    sqfliteFfiInit();
+    final dir = await Directory.systemTemp.createTemp('v3-finalize-reopen-');
+    addTearDown(() => dir.delete(recursive: true));
+    final path = '${dir.path}/v3.db';
+    final requests = <http.Request>[];
+    final eventsById = <String, Map<String, Object?>>{};
+    final api = V3Http(
+      origin: 'https://x.test',
+      publicKey: 'pk-test',
+      client: mockLaneClient(requests, eventsById),
+      token: ({rejected}) async => 'tok-test',
+      current: () async => true,
+    );
+    final session = testSession();
+    const binding = {
+      'connection_id': '55555555-5555-4555-8555-555555555555',
+      'consent_grant_id': '66666666-6666-4666-8666-666666666666',
+      'writer_epoch': 7,
+    };
+    var db = await databaseFactoryFfi.openDatabase(path);
+    var state = SqlV3State(db, 'owner/dataset/local');
+    await state.initialize();
+    V3Upload worker(V3State s, String ns) => V3Upload(
+      api: api,
+      state: s,
+      session: () async => session,
+      sequence: (_) async => 1,
+      sign: (_) async => fakeDer(),
+      current: () async => true,
+      runId: () async => 'run-id',
+      headNamespace: ns,
+    );
+    final snapshot = rawSnapshot(
+      '{"result": {"clean": true}}',
+      '2026-10-20T00:00:00Z',
+      'official',
+      const {},
+    );
+    await expectLater(
+      worker(_FailBatchRemove(state), 'campaign:1:').run(
+        inputs: [
+          {...v3ReadyInput('r-x', snapshot, DateTime.now().toUtc())},
+        ],
+        version: '2.7.0',
+        trigger: 'manual',
+        datasetKey: 'a' * 64,
+        binding: binding,
+        purpose: 'campaign',
+        campaignGeneration: 1,
+        manifestVersion: 'cccccccc-cccc-4ccc-cccc-cccccccccccc',
+        revisionOverrides: const {'r-x': 1},
+      ),
+      throwsA(isA<V3StorageWait>()),
+    );
+    final id =
+        ((decodeBody(
+                          requests.singleWhere(
+                            (r) => r.url.path.endsWith('community-ingest-v3'),
+                          ),
+                        )['events']
+                        as List)
+                    .single
+                as Map)['event_id']
+            as String;
+    // head가 없어진 상태에서 재개해도 원본 namespace로 진행하고 되감지 않는다.
+    await state.remove('head:campaign:1:r-x');
+    final local = await worker(state, '').run(
+      inputs: const [],
+      version: '2.7.0',
+      trigger: 'manual',
+      datasetKey: 'a' * 64,
+      binding: binding,
+    );
+    expect(local['acked'], 1);
+    expect(await state.read('batch:$id'), isNull);
+    expect(
+      await state.read('receipt:$id'),
+      isNull,
+      reason: 'network cooldown after simulated old crash',
+    );
+    await db.close();
+    db = await databaseFactoryFfi.openDatabase(path);
+    addTearDown(db.close);
+    state = SqlV3State(db, 'owner/dataset/local');
+    await state.initialize();
+    expect(
+      await state.read('batch:$id'),
+      isNull,
+      reason: 'finalize committed before restart',
+    );
+    await state.remove('retry');
+    expect(await state.read('ack:$id'), isNotNull, reason: '전제: ACK 잔류');
+    final resumed = await worker(state, '').run(
+      inputs: const [],
+      version: '2.7.0',
+      trigger: 'manual',
+      datasetKey: 'a' * 64,
+      binding: binding,
+    );
+    expect(resumed['published'], 1);
+    expect(resumed['sent'], 0);
+    expect(
+      await state.read('batch:$id'),
+      isNull,
+      reason: 'batch 제거 뒤 최초 receipt 발견',
+    );
+    final receipt = await state.read('receipt:$id');
+    expect(receipt, isNotNull);
+    expect(receipt!['_head_namespace'], 'campaign:1:', reason: '원본 ns 유지');
+    expect(await state.read('tracking:$id'), isNotNull);
+    expect(
+      await state.read('head:campaign:1:r-x'),
+      isNull,
+      reason: 'head 되감기 없음',
+    );
+  });
+
+  test('resume_atomic_transition_crash_matrix', () async {
+    sqfliteFfiInit();
+    final dir = await Directory.systemTemp.createTemp('v3-atomic-');
+    addTearDown(() => dir.delete(recursive: true));
+    for (final mode in ['finalize', 'quarantine', 'supersede']) {
+      final keys = mode == 'finalize'
+          ? ['ack:', 'tracking:', 'receipt_due:', 'batch:']
+          : mode == 'quarantine'
+          ? ['qbatch:', 'qack:', 'quarantined:', 'qguard:', 'receipt_due:']
+          : ['superseded:', 'receipt_due:', 'batch:'];
+      for (final key in keys) {
+        final path = '${dir.path}/$mode-${key.replaceAll(':', '')}.db';
+        var db = await databaseFactoryFfi.openDatabase(path);
+        var state = SqlV3State(db, 'scope');
+        await state.initialize();
+        final requests = <http.Request>[];
+        final events = <String, Map<String, Object?>>{};
+        final api = V3Http(
+          origin: 'https://x.test',
+          publicKey: 'test',
+          client: mockLaneClient(requests, events),
+          token: ({rejected}) async => 'test',
+          current: () async => true,
+        );
+        V3Upload worker() => V3Upload(
+          api: api,
+          state: state,
+          session: () async => testSession(),
+          sequence: (_) async => 1,
+          sign: (_) async => fakeDer(),
+          current: () async => true,
+          runId: () async => 'run',
+        );
+        final input = v3ReadyInput(
+          'source',
+          rawSnapshot(
+            '{"result":{"a":1}}',
+            '2026-10-20T00:00:00Z',
+            'official',
+            const {},
+          ),
+          DateTime.utc(2026),
+        );
+        final e = await worker().event(input);
+        final id = e['event_id'] as String;
+        final signed = await signV3Batch(
+          v3Envelope(
+            session: testSession(),
+            events: [e],
+            sequence: 1,
+            runId: 'run',
+            version: '2.7.0',
+            trigger: 'manual',
+          ),
+          (_) async => fakeDer(),
+        );
+        final ack = await api.post(
+          'community-ingest-v3',
+          signed.body,
+          compressed: true,
+        );
+        await state.write('batch:$id', {
+          ...signed.body,
+          if (mode == 'quarantine') 'campaign_generation': 99,
+        });
+        await state.write('ack:$id', ack);
+        await state.write('receipt_due:$id', {'ms': 0});
+        final before = await state.entries('');
+        final operation =
+            key == 'batch:' || (key == 'receipt_due:' && mode != 'finalize')
+            ? 'DELETE'
+            : 'INSERT';
+        final variable = operation == 'DELETE' ? 'OLD' : 'NEW';
+        await db.execute(
+          "CREATE TRIGGER injected BEFORE $operation ON v3_client_state WHEN substr($variable.key,1,${key.length})='$key' BEGIN SELECT RAISE(FAIL,'synthetic'); END",
+        );
+        await expectLater(
+          worker().run(
+            inputs: const [],
+            version: '2.7.0',
+            trigger: 'manual',
+            datasetKey: 'a' * 64,
+            binding: mode == 'supersede'
+                ? {
+                    'connection_id': 'new',
+                    'consent_grant_id': 'new',
+                    'writer_epoch': 8,
+                  }
+                : null,
+          ),
+          throwsA(isA<V3StorageWait>()),
+          reason: '$mode $key',
+        );
+        await db.close();
+        db = await databaseFactoryFfi.openDatabase(path);
+        state = SqlV3State(db, 'scope');
+        final after = await state.entries('');
+        after.remove('retry');
+        expect(
+          after,
+          before,
+          reason: 'real SQLite rollback after reopen: $mode $key',
+        );
+        await db.execute('DROP TRIGGER injected');
+        await state.remove('retry');
+        await worker().run(
+          inputs: const [],
+          version: '2.7.0',
+          trigger: 'manual',
+          datasetKey: 'a' * 64,
+          binding: mode == 'supersede'
+              ? {
+                  'connection_id': 'new',
+                  'consent_grant_id': 'new',
+                  'writer_epoch': 8,
+                }
+              : null,
+        );
+        if (mode == 'finalize') {
+          expect(await state.read('batch:$id'), isNull);
+          expect(await state.read('tracking:$id'), isNotNull);
+        }
+        if (mode == 'quarantine') {
+          expect(await state.read('quarantined:$id'), isNotNull);
+          expect(await state.read('qbatch:$id'), isNotNull);
+        }
+        if (mode == 'supersede') {
+          expect(await state.read('superseded:$id'), isNotNull);
+          expect(await state.read('batch:$id'), isNull);
+        }
+        await db.close();
+      }
+    }
   });
 }
 

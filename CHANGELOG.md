@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-11-02 — M1c 재개 결정표 v3·항목별 settlement
+
+- pending 저장 키/본문·scope·binding·ACK 검증과 marker 우선 처리를 하나의 분류 경로로 통일했다. 손상 행은 scope 전체를 중단하지 않고 원본과 compact guard를 보존한다.
+- ACK·불변 tracking·receipt due·active batch 정리를 SQLite transaction으로 묶고, head 소실·교체 및 재시작 뒤에도 원래 lane에서 receipt 조회를 재개한다. HTTP 예산/인증 대기는 로컬 finalize를 막지 않는다.
+- 확정적인 세션 갱신은 head·새 input 없이 원 event/purpose/generation/run/manifest를 이어받는다.
+- source queue는 durable settlement의 item ID·관측 identity를 조건부 대조해 승인한다. 대기 항목을 일괄 승인하지 않으며, prune 후에도 명시적인 repair 인계가 남는다.
+- 격리 후 생성되고 ACK/attested receipt가 결합된 중간 관측과, 선택 journal 행의 content가 검증된 새 campaign target만 재발급 예외로 쓴다. D23 봉인과 M1d/M1f 범위는 유지한다.
+
 ## 2026-11-02 — W4 R2⁗ 대응 (P2-A NULL 봉인 조건)
 
 - P2-A: 봉인 일치 조건이 dataset_key NULL에 대해 NULL이 되어, 미봉인 legacy 행이 `NOT (...)`에서 빠져 nextDueAt·선택·정리에서 영구 대기하던 문제를 고쳤다. 조건을 `IS NOT NULL` 가드 뒤에 두어 항상 true/false가 되게 하고, journal 직접 조건과 outbox 서브쿼리에 같은 NULL 정책을 적용한다. 시험: fp 봉인·구형 dataset-wide 봉인 각각에서 dataset NULL 행이 due·선택에 남음(가드 제거 시 2건 실패로 역검증).

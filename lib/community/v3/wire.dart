@@ -160,7 +160,7 @@ void validateV3Ack(
       throw const FormatException('ack_conflict');
     }
     final status = value['status'];
-    if (![
+    final known = [
       'stored',
       'attestation_promoted',
       'duplicate',
@@ -168,10 +168,8 @@ void validateV3Ack(
       'superseded',
       'quarantined',
       'rejected',
-    ].contains(status)) {
-      throw const FormatException('ack_unknown');
-    }
-    if (status != 'rejected') {
+    ].contains(status);
+    if (status != 'rejected' && (known || value['content'] != null)) {
       final e = events[value['event_id']] as Map, c = value['content'];
       if (value['durable'] != true ||
           value['receipt_id'] is! String ||
@@ -184,5 +182,6 @@ void validateV3Ack(
         throw const FormatException('ack_conflict');
       }
     }
+    if (!known) throw const FormatException('ack_unknown');
   }
 }

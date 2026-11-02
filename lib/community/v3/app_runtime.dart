@@ -81,6 +81,19 @@ Future<V3OutboxDrain> collectV3OutboxInputs({
     final inputs = <Map<String, Object?>>[];
     final deliveredIds = <String>[];
     final exhausted = <ExhaustedRow>[];
+    final observations = <V3QueueObservation>[];
+    void remember(Map<String, Object?> row, String state, String identity) {
+      observations.add(
+        V3QueueObservation(
+          scope: queue.scope,
+          itemId: row['item_id'] as String,
+          identity: identity,
+          sourceId: row['source_id'] as String,
+          state: state,
+        ),
+      );
+    }
+
     Future<void> deferOrExhaust(Map<String, Object?> row, String itemId,
         {required String sourceId, int maxRetries = v3MaxDeferRetries}) async {
       final retry = (row['retry_count'] as int? ?? 0) + 1;
@@ -116,6 +129,7 @@ Future<V3OutboxDrain> collectV3OutboxInputs({
             state != 'unavailable_exhausted') {
           if (v3FinalSourceStates.contains(state)) {
             deliveredIds.add(itemId);
+            remember(row, state!, row['identity'] as String);
           }
           continue;
         }
@@ -150,12 +164,14 @@ Future<V3OutboxDrain> collectV3OutboxInputs({
           await queue.markSuperseded([itemId]);
           continue;
         }
+        remember(row, 'ready', identity);
         inputs.add(v3ReadyInput(id, snapshot, clock()));
         deliveredIds.add(itemId);
       }
     }
     return V3OutboxDrain(
-        inputs: inputs, deliveredIds: deliveredIds, exhausted: exhausted);
+        inputs: inputs, deliveredIds: deliveredIds, exhausted: exhausted,
+        observations: observations);
   }
 
   final nowMs = clock().millisecondsSinceEpoch;
@@ -324,7 +340,8 @@ class V3AppRuntime {
       dataset: context['dataset_key'],
       local: local,
     );
-    final state = SqlV3State(store.db, scope);
+    final state = SqlV3State(store.db, scope, transactionCurrent: v3QueueFence(
+        store: store, local: local, context: context, leaseOwner: leaseOwner));
     await state.initialize();
     // 진입 fence: 광고 대기 중 회전한 옛 snapshot이면 새 baseline으로
     // 진행하지 않고 즉시 중단한다.
@@ -405,6 +422,10 @@ class V3AppRuntime {
     final result = await V3Upload(
       api: api,
       state: state,
+      journalEvidence: (input) => v3JournalEvidence(store.db, local: local,
+          dataset: context['dataset_key'] as String,
+          contributor: context['contributor_fingerprint'] as String,
+          binding: context, input: input),
       current: current,
       runId: runId,
       session: () async {
@@ -442,6 +463,8 @@ class V3AppRuntime {
       sign: provider.sign,
     ).run(
       inputs: drain.inputs,
+      observations: drain.observations,
+      accountId: identity.owner,
       version: version,
       trigger: trigger,
       datasetKey: context['dataset_key'] as String,
@@ -450,7 +473,7 @@ class V3AppRuntime {
           k: context[k],
       },
     );
-    await queue.acknowledge(drain.deliveredIds);
+    await queue.acknowledgeSettlements(result.settlements, state: state);
     // Diagnostic signal (§16) for rows that kept failing transiently:
     // observable in the v3 lane, retried daily, never stalling the queue.
     for (final row in drain.exhausted) {

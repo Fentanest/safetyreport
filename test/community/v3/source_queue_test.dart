@@ -1,5 +1,9 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
+import 'package:safetyreport/community/v3/upload.dart';
+import 'package:safetyreport/community/v3/client.dart';
+import 'package:safetyreport/community/v3/persistence.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/community/capture/raw_capture_source.dart';
@@ -615,4 +619,178 @@ void main() {
     expect(await queue.pendingActionableCount(
         tick.millisecondsSinceEpoch), 0);
   });
+  test('resume_settles_only_durable_queue_observations', () async {
+    await rows(3);
+    final state = SqlV3State(queueDb, 'v3scope');
+    await state.initialize();
+    final api = _MixedApi();
+    V3Upload worker() => V3Upload(
+      api: api,
+      state: state,
+      session: () async => fixture.issued(),
+      sequence: (_) async => 1,
+      sign: (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
+      current: () async => current,
+      runId: () async => 'run',
+    );
+    final drain = await collectV3OutboxInputs(source: source(), queue: queue);
+    final result = await worker().run(
+      inputs: drain.inputs,
+      observations: drain.observations,
+      version: '2.7.0',
+      trigger: 'manual',
+      datasetKey: 'a' * 64,
+    );
+    expect(
+      result.settlements.map((s) => s.kind),
+      unorderedEquals(['quarantinedDurable', 'delivered']),
+    );
+    expect(result.unsettled.keys, [drain.observations[1].itemId]);
+    final outcomes = await queue.acknowledgeSettlements(
+      result.settlements,
+      state: state,
+    );
+    expect(outcomes.values, everyElement('acknowledged'));
+    expect((await queue.pending()).single['source_id'], '0002');
+    final again = await queue.acknowledgeSettlements(
+      result.settlements,
+      state: state,
+    );
+    expect(again.values, everyElement('already_settled'));
+    // The exact item ID may remain while its identity changes. Never acknowledge
+    // a newer observation using the old settlement, even for the same source.
+    final saved = result.settlements.last;
+    await queueDb.update(
+      'v3_source_queue',
+      {'delivery': 'pending', 'identity': 'new-identity'},
+      where: 'item_id=?',
+      whereArgs: [saved.itemId],
+    );
+    expect(
+      (await queue.acknowledgeSettlements([saved], state: state))[saved.itemId],
+      'observation_changed',
+    );
+    current = false;
+    await expectLater(
+      queue.acknowledgeSettlements(result.settlements, state: state),
+      throwsStateError,
+    );
+  });
+
+  test('resume_settlement_replay_and_repair_handoff', () async {
+    await rows(3);
+    var state = SqlV3State(queueDb, 'v3scope');
+    await state.initialize();
+    final api = _MixedApi();
+    V3Upload worker() => V3Upload(
+      api: api,
+      state: state,
+      session: () async => fixture.issued(),
+      sequence: (_) async => 1,
+      sign: (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
+      current: () async => current,
+      runId: () async => 'run',
+    );
+    final drain = await collectV3OutboxInputs(source: source(), queue: queue);
+    final committed = await worker().run(
+      inputs: drain.inputs,
+      observations: drain.observations,
+      version: '2.7.0',
+      trigger: 'manual',
+      datasetKey: 'a' * 64,
+    );
+    final sends = api.sent.length;
+    await queueDb.close();
+    await openQueue();
+    state = SqlV3State(queueDb, 'v3scope');
+    final replay = await worker().run(
+      inputs: drain.inputs,
+      observations: drain.observations,
+      version: '2.7.0',
+      trigger: 'manual',
+      datasetKey: 'a' * 64,
+    );
+    expect(
+      replay.settlements.map((s) => s.toJson()),
+      committed.settlements.map((s) => s.toJson()),
+    );
+    expect(
+      api.sent.length,
+      sends,
+      reason: 'settlement commit before return/ack: no HTTP replay',
+    );
+    await queue.acknowledgeSettlements(replay.settlements, state: state);
+    final quarantined = replay.settlements.firstWhere(
+      (s) => s.kind == 'quarantinedDurable',
+    );
+    // Queue pruning removes the old item; producer handoff must survive it.
+    await queue.beginNextPass();
+    await queue.captureNext(
+      source(
+        load: (id) async => RawSnapshotLoad(
+          RawSnapshotState.ready,
+          fixture.input(id, id == '0001' ? 30 : 20),
+        ),
+      ),
+    );
+    final replacement = (await queue.pending()).firstWhere(
+      (r) => r['source_id'] == '0001',
+    );
+    await queue.acknowledge([replacement['item_id'] as String]);
+    expect(
+      await queueDb.query(
+        'v3_source_queue',
+        where: 'item_id=?',
+        whereArgs: [quarantined.itemId],
+      ),
+      isEmpty,
+    );
+    expect(
+      (await state.entries('handoff:${quarantined.eventId}:')).values,
+      isNotEmpty,
+    );
+    expect(await repairQuarantined(state, quarantined.eventId), true);
+    expect(await queue.reawakenRepair(state, quarantined.eventId), 1);
+    expect(
+      await queue.reawakenRepair(state, quarantined.eventId),
+      0,
+      reason: 'repair handoff is idempotent',
+    );
+    expect(
+      (await queue.pending()).any((r) => r['identity'] == quarantined.identity),
+      true,
+    );
+    expect(
+      await state.read('quarantined:${quarantined.eventId}'),
+      isNotNull,
+      reason: 'old event never reactivates',
+    );
+  });
+}
+
+class _MixedApi extends fixture.Api {
+  @override
+  Future<Map<String, Object?>> post(
+    String route,
+    Map<String, Object?> body, {
+    bool compressed = false,
+  }) async {
+    if (route.endsWith('/receipts')) {
+      return super.post(route, body, compressed: compressed);
+    }
+    final e = (body['events'] as List).single as Map;
+    if (e['source_report_id'] == '0001') {
+      sent.add(body);
+      throw const V3Failure(
+        'signature_invalid',
+        retryable: false,
+        httpStatus: 403,
+      );
+    }
+    final ack = await super.post(route, body, compressed: compressed);
+    if (e['source_report_id'] == '0002') {
+      ((ack['results'] as List).single as Map)['status'] = 'future_status';
+    }
+    return ack;
+  }
 }

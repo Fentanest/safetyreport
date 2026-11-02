@@ -51,7 +51,7 @@ import '../community_store.dart'
 import '../v3/canonical.dart';
 import '../v3/capability.dart' show requireV3Capability;
 import '../v3/client.dart' show V3Api, V3Failure, V3Http, V3SendGate;
-import '../v3/persistence.dart' show SqlV3State, v3StateScope;
+import '../v3/persistence.dart' show SqlV3State, v3StateScope, v3JournalEvidence;
 import '../v3/run_identity.dart'
     show UploadRunSnapshot, scopeSnapshotMatchesLive;
 import '../v3/upload.dart' show V3Upload;
@@ -1690,12 +1690,61 @@ Future<CampaignSendResult> runCampaignLane({
         dataset: key.datasetKey,
         local: snapshot.localDatasetId,
       );
-      final state = SqlV3State(owned.db, scope);
+      final pinnedLease = await owned.leaseRow('upload');
+      final pinnedRun = await campaignStore.loadRun(key);
+      final state = SqlV3State(
+        owned.db,
+        scope,
+        transactionCurrent: (tx) async {
+          final ctx = await owned.activeContext(tx);
+          if (ctx == null ||
+              await owned.localDatasetId(tx) != snapshot.localDatasetId ||
+              ctx['dataset_key'] != snapshot.datasetKey ||
+              ctx['connection_id'] != snapshot.connectionId ||
+              ctx['consent_grant_id'] != snapshot.consentGrantId ||
+              ctx['writer_epoch'] != snapshot.writerEpoch ||
+              ctx['contributor_fingerprint'] !=
+                  snapshot.contributorFingerprint) {
+            return false;
+          }
+          final lease = await owned.leaseRow('upload', tx);
+          if (lease == null ||
+              lease['owner'] != pinnedLease?['owner'] ||
+              (lease['until'] as String).compareTo(
+                    isoUtc(DateTime.now().toUtc()),
+                  ) <=
+                  0) {
+            return false;
+          }
+          final run = await tx.query(
+            'campaign_runs',
+            where: 'run_key=?',
+            whereArgs: [key.stableId],
+          );
+          return run.length == 1 &&
+              run.single['lease_owner'] != null &&
+              run.single['lease_owner'] == pinnedRun?.leaseOwner &&
+              (run.single['lease_until_ms'] as int? ?? 0) >
+                  DateTime.now().millisecondsSinceEpoch;
+        },
+      );
       await state.initialize();
       final before = httpSends;
       final result = await V3Upload(
         api: v3api,
         state: state,
+        journalEvidence: (input) => v3JournalEvidence(
+          owned.db,
+          local: snapshot.localDatasetId,
+          dataset: snapshot.datasetKey,
+          contributor: snapshot.contributorFingerprint as String,
+          binding: {
+            'connection_id': snapshot.connectionId,
+            'consent_grant_id': snapshot.consentGrantId,
+            'writer_epoch': snapshot.writerEpoch,
+          },
+          input: input,
+        ),
         session: () async => session,
         sequence: (_) => alloc!(),
         sign: (bytes) => sign(Uint8List.fromList(bytes)),
@@ -1704,6 +1753,7 @@ Future<CampaignSendResult> runCampaignLane({
         headNamespace: campaignHeadNamespace(key.generation),
       ).run(
         inputs: inputs,
+        accountId: key.accountId,
         version: clientVersion,
         trigger: 'manual',
         datasetKey: key.datasetKey,
