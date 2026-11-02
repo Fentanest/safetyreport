@@ -14,6 +14,7 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
     private lateinit var app: Context
     private val engineId=java.util.UUID.randomUUID().toString()
     private var channel: MethodChannel? = null
+    private var campaignChannel: CampaignControlChannel? = null
     private val main = Handler(Looper.getMainLooper())
     companion object {
         const val CHANNEL = "com.fentanest.mysafetyreport/attestation"
@@ -33,9 +34,11 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
     }
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         app = binding.applicationContext
+        campaignChannel = CampaignControlChannel(app, binding.binaryMessenger)
         channel = MethodChannel(binding.binaryMessenger, CHANNEL).also { it.setMethodCallHandler(this) }
     }
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        campaignChannel?.detach(); campaignChannel = null
         channel?.setMethodCallHandler(null); channel = null
         logIo.execute { runCatching { NativeWorkLogStore.detached(engineId) } }
     }
@@ -69,7 +72,7 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
                         call.argument<String>("unique") ?: "", call.argument<String>("task") ?: "",
                         call.argument<Number>("frequency_ms")?.toLong(), call.argument<Number>("delay_ms")?.toLong() ?: 0,
                         call.argument<String>("policy") ?: "keep", call.argument<Boolean>("battery_not_low") ?: false)
-                    "cancelWork" -> { androidx.work.WorkManager.getInstance(app).cancelUniqueWork(call.argument<String>("unique") ?: "").result.get(); null }
+                    "cancelWork" -> { require(!(call.argument<String>("unique") ?: "").startsWith("ccw:")) { "campaign_control_required" }; androidx.work.WorkManager.getInstance(app).cancelUniqueWork(call.argument<String>("unique") ?: "").result.get(); null }
                     "key" -> runtime.key()
                     "sign" -> runtime.sign(call.argument<ByteArray>("bytes") ?: error("bytes_required"))
                     "token" -> runtime.token(
