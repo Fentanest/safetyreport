@@ -3,6 +3,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../community/gate/community_account_client.dart';
 // 공유한 자료 전체 삭제(아직 구현하지 않는 기능)에서만 쓰던 import — 되살릴 때 함께 해제한다.
@@ -477,6 +478,22 @@ class _CommunityShareSectionState extends State<_CommunityShareSection> {
     if (mounted) setState(() {});
   }
 
+  static const deleteRequestUrl =
+      'https://safeauth.worklazy.net/delete-account.html';
+
+  Future<void> _openDeleteRequest() async {
+    var ok = false;
+    try {
+      ok = await launchUrl(
+        Uri.parse(deleteRequestUrl),
+        mode: LaunchMode.externalApplication,
+      );
+    } catch (_) {}
+    if (!ok && mounted) {
+      showSrSnack(context, '브라우저를 열지 못했습니다.', kind: SrSnackKind.error);
+    }
+  }
+
   Future<void> _revoke() async {
     final grantId = _gate.lastStatus?.consentGrantId;
     if (grantId == null || grantId.isEmpty) {
@@ -661,6 +678,11 @@ class _CommunityShareSectionState extends State<_CommunityShareSection> {
                 OutlinedButton(
                   onPressed: widget.busy ? null : _revoke,
                   child: const Text('동의 철회'),
+                ),
+                // 계정·서버 자료 삭제 요청은 앱 안에서 처리하지 않고 웹 안내 페이지로 연결한다(Play 계정 삭제 요건의 앱 안 경로).
+                OutlinedButton(
+                  onPressed: widget.busy ? null : _openDeleteRequest,
+                  child: const Text('계정·자료 삭제 요청'),
                 ),
                 // 공유한 자료 전체 삭제(contributions-delete)는 아직 구현하지 않는 기능이다(2026-09-27 결정). 되살릴 때 이 주석을 해제한다.
                 // OutlinedButton(
