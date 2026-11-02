@@ -284,12 +284,17 @@ String joinState(Map<String, Object?> o) {
   final wl = (o['client_logs'] as List).where((r) => r['run_id'] == run).toList();
   final rc = (o['receipts'] as List).where((r) => r['run_id'] == run).toList();
   final he = (o['health'] as List).where((r) => r['attempt_id'] == attempt).toList();
+  // Same joins as the SQL: receipt→request on (user_id, request_id) and
+  // request→session on (user_id, session_id), then the session's attempt.
   final linked = [
     for (final r in rc)
       for (final q in (o['requests'] as List))
-        if (q['request_id'] == r['request_id'])
+        if (q['user_id'] == r['user_id'] && q['request_id'] == r['request_id'])
           for (final s in (o['sessions'] as List))
-            if (s['session_id'] == q['session_id'] && s['attempt_id'] == attempt) s,
+            if (s['user_id'] == q['user_id'] &&
+                s['session_id'] == q['session_id'] &&
+                s['attempt_id'] == attempt)
+              s,
   ];
   final users = <Object?>{
     ...wl.map((r) => r['user_id']),
@@ -656,6 +661,15 @@ void main() {
     expect(joinState(o), 'mismatch');
     o = clone();
     o['query_run_id'] = '00000000-0000-4000-8000-000000000001'; // preflight wire id
+    expect(joinState(o), isNot('matched'));
+    // Differential (P3-A): only the request row's user differs — the fixed SQL
+    // joins on (user_id, request_id) / (user_id, session_id), so this is not linked.
+    o = clone();
+    (o['requests'] as List).first['user_id'] = '99999999-9999-4999-8999-999999999999';
+    expect(joinState(o), isNot('matched'));
+    // and only the session row's user differs
+    o = clone();
+    (o['sessions'] as List).first['user_id'] = '99999999-9999-4999-8999-999999999999';
     expect(joinState(o), isNot('matched'));
   });
 }
