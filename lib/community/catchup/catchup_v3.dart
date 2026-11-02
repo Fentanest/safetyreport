@@ -402,27 +402,18 @@ class CatchupEngine {
     return true;
   });
 
-  /// 인증 권한(generation·owner·login)을 잃은 뒤에는 raw release를 하지 않는다 (lease는 만료로 정리된다).
-  /// 자기 token의 lease만 지우는 정리이므로 업무 scope(grant 교체 등)는 요구하지 않는다 —
-  /// scope가 바뀐 정상 교체에서 옛 lease가 TTL 동안 새 grant를 막지 않게 한다.
-  Future<void> _releaseLease(String token, AuthTicket ticket) async {
-    final authOnly = AuthTicket(
-      dbUuid: ticket.dbUuid,
-      authGeneration: ticket.authGeneration,
-      ownerId: ticket.ownerId,
-      loginInstance: ticket.loginInstance,
-    );
-    try {
-      await store.transaction((tx) async {
-        if (await fence.checkInTx(tx, authOnly) != null) {
+  /// 해제도 쓰기다: **G4의 원 ticket(scope 포함) 그대로** checkInTx 안에서 검증한다 (새 ticket 모양 금지).
+  /// 인증·scope를 잃었으면 raw release를 하지 않는다 — lease는 만료로 정리된다(정본 §5.1).
+  /// 저장 오류(DatabaseException)는 삼키지 않고 전파한다 (run()이 typed `wait(storage)`로 분류).
+  Future<void> _releaseLease(String token, AuthTicket ticket) =>
+      store.transaction<void>((tx) async {
+        if (await fence.checkInTx(tx, ticket) != null) {
           _authStale = true;
           return;
         }
         await tx.delete('leases',
             where: 'name=? AND owner=?', whereArgs: ['consent-catchup', token]);
       });
-    } catch (_) {}
-  }
 
   /// store.acquireLease 와 같은 규칙이지만 주입 시계를 쓴다 (시험의 시계 이동과 일치).
   /// null = 획득, 'lease' = 다른 소유, 'stale_auth' = ticket 검증 실패(쓰기 0).
@@ -984,8 +975,9 @@ WHERE j.local_dataset_id=? '''
         if (id == null || value == null) continue;
         if (value > (out[id] ?? 0)) out[id] = value;
       }
-    } catch (_) {
-      // v3_client_state가 없으면 floor 0과 같다.
+    } on DatabaseException catch (e) {
+      // v3_client_state 표가 없으면 floor 0과 같다. 그 밖의 저장 오류는 숨기지 않는다.
+      if (!e.toString().contains('no such table')) rethrow;
     }
     return out;
   }
@@ -1283,7 +1275,9 @@ WHERE j.local_dataset_id=? AND j.eligible=1 AND j.personal_save_state='saved'
       for (final row in rows) {
         out.add((row['key'] as String).substring(prefix.length));
       }
-    } catch (_) {}
+    } on DatabaseException catch (e) {
+      if (!e.toString().contains('no such table')) rethrow;
+    }
     return out;
   }
 

@@ -339,6 +339,36 @@ void main() {
     }
   });
 
+  test('A30 R5-P2-A 엔진이 검증하는 모든 ticket은 G4 원 ticket 그대로 (변형·빈 scope 0)', () async {
+    await h.schedule();
+    await h.journal('r-1', 1, grant: 'g0');
+    final seen = <AuthTicket>[];
+    AuthTicket? captured;
+    final f = _RecordingFence(h.fence, onCapture: (t) => captured = t, onCheck: seen.add);
+    final r = await h.run(eng: h.engine(fenceOverride: f));
+    expect(r.outcome, isNot(CatchupOutcome.wait));
+    expect(seen.length, greaterThan(3), reason: 'init·lease 획득·배치·해제가 모두 검증');
+    for (final t in seen) {
+      expect(identical(t, captured), isTrue, reason: '새 ticket을 만들지 않는다');
+    }
+    expect(captured!.scope.keys.toSet(),
+        {'fingerprint', 'dataset', 'local', 'connection', 'epoch', 'grant'});
+    expect(await h.rows("SELECT 1 FROM leases WHERE name='consent-catchup'"), isEmpty,
+        reason: '정상 권한이면 해제가 즉시 이뤄진다');
+  });
+
+  test('A31 R5-P3-A lease 정리 저장 오류는 삼키지 않고 wait(storage)', () async {
+    await h.schedule();
+    await h.journal('r-1', 1, grant: 'g0');
+    await h.store.db.execute(
+        "CREATE TRIGGER lease_del_fail BEFORE DELETE ON leases BEGIN "
+        "SELECT RAISE(ABORT,'injected_cleanup_storage'); END");
+    final r = await h.run();
+    expect(r.outcome, CatchupOutcome.wait);
+    expect(r.reason, 'storage');
+    expect(r.detail, contains('injected_cleanup_storage'));
+  });
+
 }
 
 class _SlowReader implements AuthSessionReader {
@@ -392,4 +422,25 @@ class _CurrentScopeFence implements AuthFencePort {
   @override
   Future<String?> checkInTx(DatabaseExecutor tx, AuthTicket ticket) =>
       inner.checkInTx(tx, ticket);
+}
+
+/// 시험 전용: 엔진이 fence에 넘기는 ticket을 기록한다 (동일 객체 검사).
+class _RecordingFence implements AuthFencePort {
+  _RecordingFence(this.inner, {required this.onCapture, required this.onCheck});
+  final AuthFencePort inner;
+  final void Function(AuthTicket) onCapture;
+  final void Function(AuthTicket) onCheck;
+  @override
+  Future<AuthTicket> captureTicket(AuthSessionReader reader,
+      {Map<String, Object?> scope = const {}}) async {
+    final t = await inner.captureTicket(reader, scope: scope);
+    onCapture(t);
+    return t;
+  }
+
+  @override
+  Future<String?> checkInTx(DatabaseExecutor tx, AuthTicket ticket) {
+    onCheck(ticket);
+    return inner.checkInTx(tx, ticket);
+  }
 }
