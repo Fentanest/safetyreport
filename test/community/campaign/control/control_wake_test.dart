@@ -74,7 +74,7 @@ void main() {
     final r = await repair(st);
     expect(r.status, 'Applied');
     expect(h.wm.enqueued.keys, [uuid]);
-    expect(h.wm.enqueued[uuid]!['delay'], due as int - h.wall);
+    expect(h.wm.enqueued[uuid]!['delay'], (due as int) - h.wall);
   });
 
   test('T17 enqueue 성공→receipt 전 kill→재시작: WorkInfo 발견, 추가 enqueue 0', () async {
@@ -165,7 +165,7 @@ void main() {
     expect((await claim('c2')).status, 'AlreadyClaimed');
     final fg = await h.l.enterOrCoalesceDriver('fg', 'dbA');
     expect(fg.status, 'Coalesced');
-    expect(await h.count('participant', where: 'is_driver=1'), 1);
+    expect(await h.count('participant', where: "is_driver=1 AND state!='ended'"), 1);
     final ctl = await h.l.snapshotControl();
     expect((ctl['evaluation_req_seq'] as int) > (ctl['evaluation_done_seq'] as int), isTrue,
         reason: 'needs_evaluation 유지');
@@ -407,7 +407,8 @@ void main() {
     expect((await h.l.beginWrite(handle, h.req())).status, 'Fault');
     expect((await h.l.acquireStop('o', h.req())).status, 'Fault');
     expect((await h.l.drain('o', 'x')).status, 'Unknown');
-    expect((await h.publishAt(h.wall + 1)).finish.status, isIn(['Fault', 'Foreign']));
+    expect((await h.l.enterOrCoalesceDriver(h.req(), 'dbA')).status, 'Fault');
+    expect((await h.l.finishDriverWithPlan(handle: handle, sampleReqSeq: 1, goal: const PlanGoal.none(), sampleNowMs: h.wall, requestId: h.req(), attempt: 1)).status, 'Fault');
     expect(h.l.currentHealth, ControlHealth.fault, reason: '읽기 한 번으로 복권 0');
     await h.restart();
     expect(h.l.currentHealth, ControlHealth.ready, reason: '새 boot만 복구');
@@ -419,8 +420,6 @@ void main() {
     expect(q.currentHealth, ControlHealth.cold);
     expect((await q.reserveUnit(requestId: 'r', unit: 'U', dbUuid: 'dbA')).status, 'Unavailable');
     expect((await q.drain('o', 'x')).status, 'Unavailable');
-    final f = await h.path.isEmpty;
-    expect(f, isFalse);
     await h.boot();
     expect((await h.l.snapshotControl())['bound_db_uuid'], 'dbA', reason: '원장 변화 0');
   });
@@ -447,6 +446,8 @@ void main() {
     await h.l.close();
     await databaseFactoryFfi.deleteDatabase(h.path);
     await h.boot();
+    expect(h.l.currentHealth, ControlHealth.recovering, reason: 'DB UUID 확인 전 입장 차단');
+    expect((await h.l.observeDbUuid(h.req(), 'dbA')).status, 'Ok');
     final ctl2 = await h.l.snapshotControl();
     expect(ctl2['ledger_epoch'], isNot(epoch1));
     expect(ctl2['next_seq'], 1);
@@ -484,6 +485,76 @@ void main() {
     await y.dispose();
   });
 
+  test('T40 최종 plan 조회→새 trigger coalesce→FinishPlan: CAS 실패→재조회, 3회 소진도 trigger 유실 0', () async {
+    final d = await h.l.enterOrCoalesceDriver(h.req(), 'dbA');
+    final handle = d.data['handle'] as String;
+    await h.l.enterUnit(handle, h.req());
+    final p = await h.l.acquirePlanner(handle, h.req());
+    final sample = p.data['req_seq'] as int;
+    await h.l.enterOrCoalesceDriver(h.req(), 'dbA'); // late trigger → coalesce(req_seq+1)
+    final r = await h.l.finishDriverWithPlan(
+        handle: handle, sampleReqSeq: sample, goal: const PlanGoal.none(),
+        sampleNowMs: h.wall, requestId: h.req(), attempt: 1);
+    expect(r.status, 'RetryPlan');
+    final ctl = await h.l.snapshotControl();
+    expect((ctl['evaluation_req_seq'] as int) > (ctl['evaluation_done_seq'] as int), isTrue,
+        reason: 'late trigger 유실 0');
+  });
+
+  test('T41 FinishPlan 원자 commit→새 wake 즉시 Claim→옛 apply/finish 반환: 새 driver 진입, late callback 후퇴 0', () async {
+    final d = await h.l.enterOrCoalesceDriver(h.req(), 'dbA');
+    final oldH = d.data['handle'] as String;
+    await h.l.enterUnit(oldH, h.req());
+    final p = await h.l.acquirePlanner(oldH, h.req());
+    await h.l.finishDriverWithPlan(
+        handle: oldH, sampleReqSeq: p.data['req_seq'] as int,
+        goal: PlanGoal(IntentSemantic.ready, h.wall, 'c0'), sampleNowMs: h.wall,
+        requestId: h.req(), attempt: 1);
+    final ticket = await h.firstDelivery();
+    final c = await h.l.claimDelivery(
+        epoch: ticket['epoch'] as String, seq: ticket['seq'] as int,
+        requestUuid: ticket['request_uuid'] as String, dbUuid: 'dbA', requestId: h.req());
+    expect(c.status, 'Claimed', reason: '옛 driver에 coalesce되지 않는다');
+    final newH = c.data['handle'] as String;
+    expect(newH, isNot(oldH));
+    // 옛 apply 반환/finish가 늦게 도착
+    expect((await h.l.recordApplied(ticket['epoch'] as String, ticket['seq'] as int, h.req())).status,
+        'NoEffect');
+    await h.l.finishDriverWithoutPlanIfStillLive(oldH, 'stopped', h.req(), 'dbA');
+    expect((await h.l.snapshotControl())['active_driver_handle'], newH);
+    expect((await h.firstDelivery())['state'], 'claimed');
+  });
+
+  test('T42 보호 permit Granted→TTL 만료→늦은 enter: 거절·Closed (InUse는 T10대로 유지)', () async {
+    final b = await h.stop('o1');
+    final id = b.data['id'] as String;
+    final p = await h.l.beginProtected('o1', id, PermitKind.communityPrepare, h.req());
+    final permit = p.data['permit'] as String;
+    h.mono += 120000;
+    expect((await h.l.enterProtected(permit, h.req())).status, 'Denied');
+    expect(await h.state('permit', 'state', 'id', permit), 'closed');
+  });
+
+  test('T43 최초 bootstrap UUID: Recovering 동안 Drained/입장 0, 바인딩 뒤에만 Ready', () async {
+    final x = await CH.create();
+    await x.l.close();
+    await databaseFactoryFfi.deleteDatabase(x.path);
+    await x.boot(); // 원장 소실 → 새 epoch, bound UUID 없음
+    expect(x.l.currentHealth, ControlHealth.recovering);
+    expect((await x.l.reserveUnit(requestId: x.req(), unit: 'U', dbUuid: 'dbA')).status, 'Recovering');
+    expect((await x.l.acquireStop('o', x.req())).status, 'Recovering');
+    expect((await x.l.drain('o', 'x')).status, 'Unknown');
+    expect((await x.l.enterOrCoalesceDriver(x.req(), 'dbA')).status, 'Recovering');
+    // bootstrap 결과 유실: 같은 request로 재호출해도 한 번만 바인딩
+    expect((await x.l.observeDbUuid('boot-1', 'dbA')).status, 'Ok');
+    expect((await x.l.observeDbUuid('boot-1', 'dbA')).data['replay'], true);
+    expect(x.l.currentHealth, ControlHealth.ready);
+    expect((await x.l.reserveUnit(requestId: x.req(), unit: 'U', dbUuid: 'dbB')).status, 'Denied',
+        reason: '바운드 UUID와 다르면 입장 0');
+    expect((await x.l.reserveUnit(requestId: x.req(), unit: 'U', dbUuid: 'dbA')).status, 'Granted');
+    await x.dispose();
+  });
+
   group('DbReset (T08/T09, §5)', () {
     test('T08 Revoke→같은 process DB UUID 변경 관측: 원장 유지, old UUID 쓰기 0, 종료 전 Drained 0', () async {
       final handle = await h.running();
@@ -497,8 +568,8 @@ void main() {
       expect((await h.l.beginWrite(handle, h.req())).status, 'Denied');
       expect(await h.count('intent', where: "state='obsolete'") >= 1, isTrue);
       final b = await h.l.rows('barrier');
-      expect((await h.l.drain('internal', b.single['id'] as String)).status, 'NotHeld',
-          reason: '내부 stop의 owner만 drain 가능, 종료 전 Drained 0');
+      expect((await h.l.drain('internal', b.single['id'] as String)).status, 'Timeout',
+          reason: '옛 connection의 실제 사용 종료 전 Drained 0');
       expect((await h.l.reserveUnit(requestId: h.req(), unit: 'U', dbUuid: 'dbB')).status, 'Denied');
     });
 

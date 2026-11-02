@@ -31,10 +31,14 @@ class ControlExecutor {
   ControlExecutor({
     required this.control,
     required this.newRequestId,
+    this.classifyFailure,
   });
 
   final CampaignControlPort control;
   final String Function() newRequestId;
+
+  /// 예외 → 'stopped' | 'failure'. 기본은 failure.
+  final String Function(Object error)? classifyFailure;
 
   /// 같은 requestId는 isolate 안에서 single-flight (body 한 번).
   final Map<String, Future<Object?>> _flights = {};
@@ -54,15 +58,35 @@ class ControlExecutor {
       parentHandle: parent,
     );
     if (reserve.status != 'Granted') return UnitOutcome.skipped(reserve.status);
-    final handle = reserve.data['handle'] as String;
+    return withReservedUnit(
+      handle: reserve.data['handle'] as String,
+      dbUuid: dbUuid,
+      scope: scope,
+      body: body,
+    );
+  }
+
+  /// 이미 Reserved인 handle(예: claim이 만든 driver)의 one-shot 입장 + 실행.
+  Future<UnitOutcome<T>> withReservedUnit<T>({
+    required String handle,
+    required String dbUuid,
+    required Object? scope,
+    bool isDriver = false,
+    required Future<T> Function(UnitFence fence, List<Future<Object?>> children) body,
+  }) async {
     final enter = await control.enterUnit(handle, newRequestId());
     if (enter.status != 'FirstExecutionGrant') {
       return UnitOutcome.skipped(enter.status); // 관찰만, body 0
     }
     final children = <Future<Object?>>[];
+    var outcome = 'incomplete';
     try {
       final v = await body(UnitFence(handle: handle, dbUuid: dbUuid, scope: scope), children);
+      outcome = 'completed';
       return UnitOutcome.ran(v);
+    } catch (e) {
+      outcome = classifyFailure != null ? classifyFailure!(e) : 'failure';
+      rethrow;
     } finally {
       // timeout을 종료로 바꾸지 않는다: 시작한 child를 실제로 기다린다.
       for (final c in children) {
@@ -70,7 +94,12 @@ class ControlExecutor {
           await c;
         } catch (_) {}
       }
-      await control.end(handle, newRequestId()); // 실패/응답 유실이면 행 유지
+      if (isDriver && control is CampaignControlLedger) {
+        await (control as CampaignControlLedger).finishDriverWithoutPlanIfStillLive(
+            handle, outcome, newRequestId(), dbUuid);
+      } else {
+        await control.end(handle, newRequestId()); // 실패/응답 유실이면 행 유지/조회
+      }
     }
   }
 
@@ -87,7 +116,8 @@ class ControlExecutor {
     if (enter.status != 'FirstExecutionGrant') {
       return UnitOutcome.skipped(enter.status);
     }
-    final actual = action();
+    // 동기 예외도 actual Future의 종료로 포착한다.
+    final actual = Future<T>.sync(action);
     try {
       return UnitOutcome.ran(await actual);
     } finally {

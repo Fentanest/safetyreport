@@ -138,7 +138,10 @@ class CampaignControlLedger implements CampaignControlPort {
     }
     final ledger = CampaignControlLedger._(db, env, config, ControlHealth.recovering);
     await ledger._recover(fresh: fresh);
-    ledger.health = ControlHealth.ready;
+    // 최초 DB UUID 생성/조회는 Recovering의 독점 bootstrap이다: 바인딩 전에는
+    // 입장·Drained·업무 진입이 없다 (정본 §2.1, T43).
+    final bound = (await ledger._db!.query('control')).single['bound_db_uuid'];
+    ledger.health = bound == null ? ControlHealth.recovering : ControlHealth.ready;
     return ledger;
   }
 
@@ -198,7 +201,9 @@ class CampaignControlLedger implements CampaignControlPort {
     if (_db == null) return const Res('Unavailable');
     if (requestId.isEmpty) return const Res('Invalid', {'why': 'request_id'});
     if (needReady && currentHealth != ControlHealth.ready) {
-      return const Res('Fault');
+      return currentHealth == ControlHealth.recovering
+          ? const Res('Recovering')
+          : const Res('Fault');
     }
     try {
       return await _db!.transaction((tx) async {
@@ -307,8 +312,21 @@ class CampaignControlLedger implements CampaignControlPort {
 
   /// community DB UUID 관찰. 처음이면 바인딩, 같으면 OK, 다르면(예기치 않은 변경)
   /// 자동 stop을 걸어 covered 참가자를 revoke하고 옛 DB의 의도를 Obsolete로 만든다.
-  Future<Res> observeDbUuid(String requestId, String uuid) =>
-      _op(requestId, 'observeDbUuid', (tx, ctl) async {
+  Future<Res> observeDbUuid(String requestId, String uuid) async {
+    if (currentHealth == ControlHealth.fault || currentHealth == ControlHealth.cold) {
+      return currentHealth == ControlHealth.cold
+          ? const Res('Unavailable')
+          : const Res('Fault');
+    }
+    final r = await _observeDbUuid(requestId, uuid);
+    if (r.status == 'Ok' && !_faulted && health == ControlHealth.recovering) {
+      health = ControlHealth.ready; // bootstrap 완료: 이 시점부터 입장 가능
+    }
+    return r;
+  }
+
+  Future<Res> _observeDbUuid(String requestId, String uuid) =>
+      _op(requestId, 'observeDbUuid', needReady: false, (tx, ctl) async {
         final bound = ctl['bound_db_uuid'];
         if (bound == null) {
           await _setCtl(tx, {'bound_db_uuid': uuid});
@@ -1107,6 +1125,26 @@ class CampaignControlLedger implements CampaignControlPort {
         }
         return Res('Finished', {'retry_count': k});
       });
+
+  /// withReservedUnit finally의 driver 종료 (§4.4): 계획으로 이미 끝났으면 no-op,
+  /// 아니면 outcome에 따라 §6.8 해당 행. outcome: completed | failure | stopped | incomplete.
+  Future<Res> finishDriverWithoutPlanIfStillLive(
+    String handle,
+    String outcome,
+    String eventId,
+    String dbUuid, {
+    bool resourcesDone = true,
+  }) async {
+    if (_db == null) return const Res('Unavailable');
+    final r = await _db!.query('participant', where: 'handle=?', whereArgs: [handle]);
+    if (r.isEmpty) return const Res('Foreign');
+    if (r.single['state'] == 'ended') return const Res('Ok', {'noop': true});
+    if (outcome == 'failure') {
+      return finishDriverFailure(handle, eventId, dbUuid, resourcesDone: resourcesDone);
+    }
+    if (!resourcesDone) return const Res('Busy');
+    return finishDriverStopped(handle, eventId);
+  }
 
   /// Stop/LostScope로 종료: 재평가 의무 보존, Held/Stale/reset 동안 새 Apply 0.
   Future<Res> finishDriverStopped(String handle, String eventId) =>

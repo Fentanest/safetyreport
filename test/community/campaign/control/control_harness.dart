@@ -1,7 +1,6 @@
 import 'dart:io';
 
 import 'package:safetyreport/community/campaign/control/control_ledger.dart';
-import 'package:safetyreport/community/campaign/control/control_plan.dart';
 import 'package:safetyreport/community/campaign/control/control_ports.dart';
 import 'package:safetyreport/community/campaign/control/control_types.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
