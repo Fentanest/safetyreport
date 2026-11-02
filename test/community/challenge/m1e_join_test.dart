@@ -211,6 +211,8 @@ void main() {
   });
 
   test('quarantined copy records chdisp:qack and queues nothing', () async {
+    // A copy-level GC gate needs an actual stored copy before its disposition.
+    await h.state.write('qack:e1', {'challenge': challengeJson()});
     await h.db.transaction((txn) async {
       await h.join.recordQuarantined(
         SqlV3State(txn, 'scope-1'),
