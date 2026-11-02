@@ -34,8 +34,8 @@ CampaignRunKey keyOf({int generation = 1}) => CampaignRunKey(
 const sessionScope = <String, Object?>{
   'session_id': '33333333-3333-4333-8333-333333333333',
   'key_id': '44444444-4444-4444-8444-444444444444',
-  'connection_id': '55555555-5555-4555-8555-555555555555',
-  'consent_grant_id': '66666666-6666-4666-8666-666666666666',
+  'connection_id': bindConn,
+  'consent_grant_id': bindGrant,
   'consent_epoch': 1,
   'writer_epoch': 1,
 };

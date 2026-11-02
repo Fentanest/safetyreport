@@ -13,31 +13,36 @@ void main() {
   late Harness h;
   var now = t0;
   const item = '99999999-9999-4999-8999-999999999991';
-  final q = '$accountId/${'d' * 64}/local-1';
+  final q = '$accountId/${'d' * 64}/$gcLocalId';
   final suffix = '${v3Hash(q)}:$item';
 
   Map<String, Object?> link() => {
-        'scope': q,
-        'item_id': item,
-        'identity': gcIdentity(),
-        'source_id': 'rep-1',
-        'state': 'ready',
-        'event_id': gcK1,
-        'source_revision': 1,
-      };
+    'scope': q,
+    'item_id': item,
+    'identity': gcIdentity(),
+    'source_id': 'rep-1',
+    'state': 'ready',
+    'event_id': gcK1,
+    'source_revision': 1,
+  };
   Map<String, Object?> settlement() => {
-        'scope': q,
-        'item_id': item,
-        'identity': gcIdentity(),
-        'source_id': 'rep-1',
-        'state': 'ready',
-        'event_id': gcK1,
-        'kind': 'quarantinedDurable',
-        'reference': 'quarantined:$gcK1',
-      };
+    'scope': q,
+    'item_id': item,
+    'identity': gcIdentity(),
+    'source_id': 'rep-1',
+    'state': 'ready',
+    'event_id': gcK1,
+    'kind': 'quarantinedDurable',
+    'reference': 'quarantined:$gcK1',
+  };
 
   Future<int> deleted() async {
-    final g = ReconcileGc(store: h.store, clock: () => now);
+    final g = ReconcileGc(
+      executionGuard: const GcTestGuard(),
+      challengePolicy: GcChallengePolicy.disabled,
+      store: h.store,
+      clock: () => now,
+    );
     await g.recordReopen();
     await g.gcStep();
     await g.recordReopen();
@@ -45,12 +50,14 @@ void main() {
     return (await g.gcStep()).deleted;
   }
 
-  Future<bool> hasBatch() async => (await h.db.query('v3_client_state',
-          where: 'scope=? AND key=?', whereArgs: [gcScope, 'qbatch:$gcK1']))
-      .isNotEmpty;
+  Future<bool> hasBatch() async => (await h.db.query(
+    'v3_client_state',
+    where: 'scope=? AND key=?',
+    whereArgs: [gcScope, 'qbatch:$gcK1'],
+  )).isNotEmpty;
 
   setUp(() async {
-    h = await Harness.create();
+    h = await gcHarness();
     now = t0;
     await SqlV3State(h.db, gcScope).initialize();
     final items = [gcItem()];
@@ -63,7 +70,12 @@ void main() {
   for (final field in ['identity', 'source_id']) {
     test('$field가 link·settlement 양쪽 모두 누락 → 삭제 0 (null==null 금지)', () async {
       await gcPut(h.db, gcScope, 'intent_item:$suffix', link()..remove(field));
-      await gcPut(h.db, gcScope, 'settlement:$suffix', settlement()..remove(field));
+      await gcPut(
+        h.db,
+        gcScope,
+        'settlement:$suffix',
+        settlement()..remove(field),
+      );
       expect(await deleted(), 0);
       expect(await hasBatch(), isTrue);
     });

@@ -1,3 +1,4 @@
+import 'reconcile_gc_fixture.dart';
 // M1d D32 GC·총량 경보·gc_state CAS 시험 (실제 SQLite).
 import 'dart:convert';
 
@@ -17,7 +18,11 @@ import 'package:safetyreport/community/v3/wire.dart' show v3Hash, v3SourceKey;
 import 'reconcile_test_support.dart';
 
 // K의 scope는 run의 (account, dataset, local)에서 파생되는 값이어야 GR-C가 소유를 인정한다.
-final scope = v3StateScope(owner: accountId, dataset: 'd' * 64, local: 'local-1');
+final scope = v3StateScope(
+  owner: accountId,
+  dataset: 'd' * 64,
+  local: gcLocalId,
+);
 
 void main() {
   late Harness h;
@@ -26,30 +31,25 @@ void main() {
 
   /// 원본 body에서 sha/size를 실제로 계산한다(재계산 검증을 통과하는 정상 fixture).
   String sha(String s) => sha256.convert(utf8.encode(s)).toString();
-  const rawBody = 'raw-body-1';
-  Map<String, Object?> suppObj = {'k': 'v'};
+  const rawBody = gcRawBody;
+  Map<String, Object?> suppObj = gcSuppObj;
 
-  Map<String, Object?> qbatch(String sourceId, int rev,
-          {String body = rawBody, String? eventId, String conn = bindConn, String grant = bindGrant}) =>
-      {
-        'request_id': 'r',
-        'account_id': accountId,
-        'dataset_key': 'd' * 64,
-        'connection_id': conn,
-        'consent_grant_id': grant,
-        'writer_epoch': 1,
-        'events': [
-          {
-            'event_id': eventId ?? k1,
-            'source_report_id': sourceId,
-            'source_revision': rev,
-            'writer_epoch': 1,
-            'raw': {'body': body, 'sha256': sha(body), 'size': utf8.encode(body).length},
-            'supplement': suppObj,
-            'supplement_sha256': v3Hash(suppObj),
-          }
-        ],
-      };
+  Map<String, Object?> qbatch(
+    String sourceId,
+    int rev, {
+    String body = rawBody,
+    String? eventId,
+    String conn = bindConn,
+    String grant = bindGrant,
+  }) => {
+    'request_id': 'r',
+    'account_id': accountId,
+    'dataset_key': 'd' * 64,
+    'connection_id': conn,
+    'consent_grant_id': grant,
+    'writer_epoch': 1,
+    'events': [gcEvent(k: eventId ?? k1, sid: sourceId, rev: rev, body: body)],
+  };
 
   Map<String, Object?> markerOf(Map<String, Object?> qb) {
     final e = (qb['events'] as List).single as Map;
@@ -64,22 +64,31 @@ void main() {
     };
   }
 
-  Map<String, Object?> repairOf(String k, Map<String, Object?> qb) =>
-      {...markerOf(qb), 'event_id': k, 'requested': true};
+  Map<String, Object?> repairOf(String k, Map<String, Object?> qb) => {
+    ...markerOf(qb),
+    'event_id': k,
+    'requested': true,
+  };
 
   Future<void> put(String key, Map<String, Object?> v, {String? sc}) =>
-      h.db.insert('v3_client_state', {'scope': sc ?? scope, 'key': key, 'value': jsonEncode(v)});
-  Future<bool> has(String key, {String? sc}) async =>
-      (await h.db.query('v3_client_state', where: 'scope=? AND key=?', whereArgs: [sc ?? scope, key])).isNotEmpty;
+      h.db.insert('v3_client_state', {
+        'scope': sc ?? scope,
+        'key': key,
+        'value': jsonEncode(v),
+      });
+  Future<bool> has(String key, {String? sc}) async => (await h.db.query(
+    'v3_client_state',
+    where: 'scope=? AND key=?',
+    whereArgs: [sc ?? scope, key],
+  )).isNotEmpty;
 
   /// 정상 격리: marker·qbatch·qack·qguard·qintent. repair=true면 repair 요청도 둔다.
-  Future<void> quarantine(String k, Map<String, Object?> body, {bool repair = true}) async {
-    await put('quarantined:$k', markerOf(body));
-    await put('qbatch:$k', body);
-    await put('qack:$k', {'protocol': 3});
-    await put('qguard:g', {'quarantined_event_id': k});
-    await put('qintent:g:$k', {'quarantined_event_id': k});
-    if (repair) await put('repair:$k', repairOf(k, body));
+  Future<void> quarantine(
+    String k,
+    Map<String, Object?> body, {
+    bool repair = true,
+  }) async {
+    await gcQuarantine(h.db, scope: scope, k: k, body: body, repair: repair);
   }
 
   /// 실제 정착 경로(step)로 device certificate를 저장한다 → cert:device + cert_gc_v2 + done.
@@ -87,42 +96,61 @@ void main() {
     final fix = (await h.store.loadRun(keyOf()))!;
     final cp = jsonDecode(jsonEncode(fix.checkpoint)) as Map<String, Object?>;
     final cfix = CampaignManifestFix(
-        manifestVersion: cp['manifest_version'] as String,
-        totalPages: cp['total_pages'] as int,
-        totalItems: cp['total_items'] as int,
-        manifestSha256: cp['manifest_sha256'] as String,
-        pageShas: [for (final e in cp['page_shas'] as List) '$e']);
-    h.transport.handler = (b) async => h.accountComplete(cfix, device: h.deviceComplete(cfix, its));
+      manifestVersion: cp['manifest_version'] as String,
+      totalPages: cp['total_pages'] as int,
+      totalItems: cp['total_items'] as int,
+      manifestSha256: cp['manifest_sha256'] as String,
+      pageShas: [for (final e in cp['page_shas'] as List) '$e'],
+    );
+    h.transport.handler = (b) async =>
+        h.accountComplete(cfix, device: h.deviceComplete(cfix, its));
     await h.step();
   }
 
-  ReconcileGc gc({Duration minAge = const Duration(days: 14), ChdispGate? gate, GcNormalEvidence? normal}) =>
-      ReconcileGc(store: h.store, clock: () => now, minAge: minAge, chdispGate: gate, normalEvidence: normal);
+  ReconcileGc gc({
+    Duration minAge = const Duration(days: 14),
+    ChdispGate? gate,
+    GcNormalEvidence? normal,
+  }) => ReconcileGc(
+    executionGuard: const GcTestGuard(),
+    challengePolicy: gate == null
+        ? GcChallengePolicy.disabled
+        : GcChallengePolicy.requireDisposition,
+    store: h.store,
+    clock: () => now,
+    minAge: minAge,
+    chdispGate: gate,
+    normalEvidence: normal,
+  );
 
   Future<void> bulk(int n) async {
     final b = h.db.batch();
     for (var i = 0; i < n; i++) {
-      b.insert('v3_client_state',
-          {'scope': scope, 'key': 'qbatch:e$i', 'value': jsonEncode({'x': i})});
+      b.insert('v3_client_state', {
+        'scope': scope,
+        'key': 'qbatch:e$i',
+        'value': jsonEncode({'x': i}),
+      });
     }
     await b.commit(noResult: true);
   }
 
   late List<CampaignItem> items;
   setUp(() async {
-    h = await Harness.create();
+    h = await gcHarness();
     now = t0;
     await SqlV3State(h.db, scope).initialize();
     // 내용: sourceId 'rep-1' → key v3SourceKey, rev 1
     final key1 = v3SourceKey('rep-1');
     items = [
       CampaignItem(
-          sourceReportKey: key1,
-          rawSha256: sha(rawBody),
-          supplementSha256: v3Hash(suppObj),
-          contentRevision: 1,
-          state: 'candidate',
-          exclusionReason: null),
+        sourceReportKey: key1,
+        rawSha256: sha(rawBody),
+        supplementSha256: v3Hash(suppObj),
+        contentRevision: 1,
+        state: 'candidate',
+        exclusionReason: null,
+      ),
     ];
     await h.start(items: items);
   });
@@ -139,34 +167,41 @@ void main() {
     expect(await has('gcres:$k1'), isFalse);
   });
 
-  test('GR-C 정상: gcres 기록 → 14일·reopen 전에는 삭제 0 → 조건 충족 시 qevidence 선삽입 후 삭제', () async {
-    await quarantine(k1, qbatch('rep-1', 1));
-    await deviceEvidence(items);
-    final g = gc();
-    await g.recordReopen();
-    var r = await g.gcStep();
-    expect(r.recorded, 1);
-    expect(r.deleted, 0);
-    expect(await has('gcres:$k1'), isTrue);
-    // 14일 지났으나 reopen 증가 없음 → 삭제 0
-    now = now.add(const Duration(days: 15));
-    r = await g.gcStep();
-    expect(r.deleted, 0);
-    await g.recordReopen();
-    r = await g.gcStep();
-    expect(r.deleted, 1);
-    expect(await has('qbatch:$k1'), isFalse);
-    expect(await has('qack:$k1'), isFalse);
-    // 보존 대상
-    expect(await has('quarantined:$k1'), isTrue);
-    expect(await has('qguard:g'), isTrue);
-    expect(await has('gcres:$k1'), isTrue);
-    final ev = (await h.db.query('v3_client_state', where: 'scope=? AND key=?', whereArgs: [scope, 'qevidence:$k1'])).single;
-    expect(jsonDecode(ev['value'] as String)['raw_sha256'], sha(rawBody));
-    // 멱등: 다시 돌려도 추가 삭제 0, qevidence 1행
-    r = await g.gcStep();
-    expect(r.deleted, 0);
-  });
+  test(
+    'GR-C 정상: gcres 기록 → 14일·reopen 전에는 삭제 0 → 조건 충족 시 qevidence 선삽입 후 삭제',
+    () async {
+      await quarantine(k1, qbatch('rep-1', 1));
+      await deviceEvidence(items);
+      final g = gc();
+      await g.recordReopen();
+      var r = await g.gcStep();
+      expect(r.recorded, 1);
+      expect(r.deleted, 0);
+      expect(await has('gcres:$k1'), isTrue);
+      // 14일 지났으나 reopen 증가 없음 → 삭제 0
+      now = now.add(const Duration(days: 15));
+      r = await g.gcStep();
+      expect(r.deleted, 0);
+      await g.recordReopen();
+      r = await g.gcStep();
+      expect(r.deleted, 1);
+      expect(await has('qbatch:$k1'), isFalse);
+      expect(await has('qack:$k1'), isFalse);
+      // 보존 대상
+      expect(await has('quarantined:$k1'), isTrue);
+      expect(await has(gcGuardKey(qbatch('rep-1', 1))), isTrue);
+      expect(await has('gcres:$k1'), isTrue);
+      final ev = (await h.db.query(
+        'v3_client_state',
+        where: 'scope=? AND key=?',
+        whereArgs: [scope, 'qevidence:$k1'],
+      )).single;
+      expect(jsonDecode(ev['value'] as String)['raw_sha256'], sha(rawBody));
+      // 멱등: 다시 돌려도 추가 삭제 0, qevidence 1행
+      r = await g.gcStep();
+      expect(r.deleted, 0);
+    },
+  );
 
   test('GR-C 대조: 같은 key 다른 revision/hash, completed_with_gaps는 불인정', () async {
     await quarantine(k1, qbatch('rep-1', 2)); // revision 불일치
@@ -252,7 +287,8 @@ void main() {
     await g.recordReopen();
     now = now.add(const Duration(days: 15));
     await h.db.execute(
-        "CREATE TRIGGER fail_del BEFORE DELETE ON v3_client_state WHEN OLD.key LIKE 'qbatch:%' BEGIN SELECT RAISE(ABORT,'boom'); END");
+      "CREATE TRIGGER fail_del BEFORE DELETE ON v3_client_state WHEN OLD.key LIKE 'qbatch:%' BEGIN SELECT RAISE(ABORT,'boom'); END",
+    );
     final failed = await g.gcStep();
     expect(failed.deleted, 0);
     expect(failed.remaining, isTrue);
@@ -261,7 +297,10 @@ void main() {
     expect(await has('qevidence:$k1'), isFalse); // qevidence도 롤백
     await h.db.execute('DROP TRIGGER fail_del');
     expect((await g.gcStep()).deleted, 1);
-    final ev = await h.db.query('v3_client_state', where: "key LIKE 'qevidence:%'");
+    final ev = await h.db.query(
+      'v3_client_state',
+      where: "key LIKE 'qevidence:%'",
+    );
     expect(ev.length, 1);
   });
 
@@ -284,12 +323,18 @@ void main() {
     final gcState = await RecStore(h.db).readGc();
     expect(gcState.reqGen, 1); // on 전환은 GC 신호
     // 170건(85%)으로 줄여도 on 유지
-    await h.db.delete('v3_client_state', where: "key IN (${List.filled(30, '?').join(',')})",
-        whereArgs: [for (var i = 0; i < 30; i++) 'qbatch:e$i']);
+    await h.db.delete(
+      'v3_client_state',
+      where: "key IN (${List.filled(30, '?').join(',')})",
+      whereArgs: [for (var i = 0; i < 30; i++) 'qbatch:e$i'],
+    );
     q = await g.evaluateQuota(h.db);
     expect(q.softExceeded, isTrue);
-    await h.db.delete('v3_client_state', where: "key IN (${List.filled(20, '?').join(',')})",
-        whereArgs: [for (var i = 30; i < 50; i++) 'qbatch:e$i']);
+    await h.db.delete(
+      'v3_client_state',
+      where: "key IN (${List.filled(20, '?').join(',')})",
+      whereArgs: [for (var i = 30; i < 50; i++) 'qbatch:e$i'],
+    );
     q = await g.evaluateQuota(h.db);
     expect(q.softExceeded, isFalse);
   });
@@ -301,34 +346,60 @@ void main() {
     now = now.add(const Duration(days: 100));
     await g.recordReopen();
     await g.gcStep();
-    expect((await h.db.query('v3_client_state', where: "key LIKE 'qbatch:%'")).length, 800);
+    expect(
+      (await h.db.query(
+        'v3_client_state',
+        where: "key LIKE 'qbatch:%'",
+      )).length,
+      800,
+    );
   });
 
-  test('gc_state CAS: GC 관측 후 terminal 신호가 commit되면 옛 due 저장은 거절, 신호 보존', () async {
-    final rec = RecStore(h.db);
-    final g0 = (await rec.readGc()).reqGen;
-    await rec.signalGc(now); // terminal 신호
-    final saved = await rec.casGcDue(g0, now.add(const Duration(hours: 24)).millisecondsSinceEpoch, now);
-    expect(saved, isFalse);
-    final s = await rec.readGc();
-    expect(s.reqGen, 1);
-    expect(s.nextMs, lessThanOrEqualTo(now.millisecondsSinceEpoch));
-    final due = await nextGcDue(h.store, now: now);
-    expect((due as RunnableAt).at, now);
-    // reopen 뒤에도 동일
-    await h.reopen();
-    expect(((await nextGcDue(h.store, now: now)) as RunnableAt).at, now);
-    // 신호 이후의 새 평가는 정상적으로 미래 due를 저장
-    final g1 = (await RecStore(h.db).readGc()).reqGen;
-    expect(await RecStore(h.db).casGcDue(g1, now.add(const Duration(hours: 24)).millisecondsSinceEpoch, now), isTrue);
-    expect(((await nextGcDue(h.store, now: now)) as RunnableAt).at, now.add(const Duration(hours: 24)));
-  });
+  test(
+    'gc_state CAS: GC 관측 후 terminal 신호가 commit되면 옛 due 저장은 거절, 신호 보존',
+    () async {
+      final rec = RecStore(h.db);
+      final g0 = (await rec.readGc()).reqGen;
+      await rec.signalGc(now); // terminal 신호
+      final saved = await rec.casGcDue(
+        g0,
+        now.add(const Duration(hours: 24)).millisecondsSinceEpoch,
+        now,
+      );
+      expect(saved, isFalse);
+      final s = await rec.readGc();
+      expect(s.reqGen, 1);
+      expect(s.nextMs, lessThanOrEqualTo(now.millisecondsSinceEpoch));
+      final due = await nextGcDue(h.store, now: now);
+      expect((due as RunnableAt).at, now);
+      // reopen 뒤에도 동일
+      await h.reopen();
+      expect(((await nextGcDue(h.store, now: now)) as RunnableAt).at, now);
+      // 신호 이후의 새 평가는 정상적으로 미래 due를 저장
+      final g1 = (await RecStore(h.db).readGc()).reqGen;
+      expect(
+        await RecStore(h.db).casGcDue(
+          g1,
+          now.add(const Duration(hours: 24)).millisecondsSinceEpoch,
+          now,
+        ),
+        isTrue,
+      );
+      expect(
+        ((await nextGcDue(h.store, now: now)) as RunnableAt).at,
+        now.add(const Duration(hours: 24)),
+      );
+    },
+  );
 
   test('gcStep: 예산 소진은 1초 뒤, 후보 없으면 24시간 뒤 due (eval 세대 소비)', () async {
     final g = gc();
     final r = await g.gcStep();
     expect(r.remaining, isFalse);
-    expect(((await nextGcDue(h.store, now: now)) as RunnableAt).at, now.add(const Duration(hours: 24)));
+    expect(
+      ((await nextGcDue(h.store, now: now)) as RunnableAt).at,
+      now.add(const Duration(hours: 24)),
+    );
   });
 
   group('GR-N 어댑터 (M1c receipt)', () {
@@ -357,6 +428,9 @@ void main() {
         'content_revision': rev,
       };
       await put('tracking:$e2', {
+        'event_id': e2,
+        'purpose': 'upload',
+        'head_namespace': '',
         'event': {
           'event_id': e2,
           'source_report_id': sid,
@@ -365,15 +439,36 @@ void main() {
           'supplement_sha256': v3Hash(suppObj),
         },
         'ack': {
+          'protocol': 3,
+          'dataset_revision': '1',
+          'eligibility_revision': '1',
+          'request_id': '88888888-8888-4888-8888-888888888881',
+          'request_digest': 'e' * 64,
           'results': [
-            {'event_id': e2, 'status': status, 'receipt_id': rid, 'content': content}
-          ]
+            {
+              'event_id': e2,
+              'status': status,
+              'parse_status': 'pending',
+              'publication_status': 'pending',
+              'not_public_reason': null,
+              'durable': true,
+              'attested': true,
+              'receipt_id': rid,
+              'content': content,
+            },
+          ],
         },
         'request_id': '88888888-8888-4888-8888-888888888881',
         'request_digest': 'e' * 64,
         'account_id': accountId,
         'dataset_key': 'd' * 64,
-        'binding': binding ?? {'connection_id': bindConn, 'consent_grant_id': bindGrant, 'writer_epoch': 1},
+        'binding':
+            binding ??
+            {
+              'connection_id': bindConn,
+              'consent_grant_id': bindGrant,
+              'writer_epoch': 1,
+            },
       });
       await put('receipt:$e2', {
         'event_id': e2,
@@ -382,7 +477,22 @@ void main() {
         'attested': attested,
         '_validated': validated,
         '_ack_bound': true,
+        '_binding': v3Hash(
+          binding ??
+              {
+                'connection_id': bindConn,
+                'consent_grant_id': bindGrant,
+                'writer_epoch': 1,
+              },
+        ),
+        '_head_namespace': '',
         'content': content,
+        'not_public_reason': null,
+      });
+      final tracking = (await SqlV3State(h.db, scope).read('tracking:$e2'))!;
+      await put('ack:$e2', {
+        ...(tracking['ack'] as Map).cast<String, Object?>(),
+        'challenge': null,
       });
       if (quarantinedE2) await put('quarantined:$e2', {'reason': 'x'});
     }
@@ -401,7 +511,11 @@ void main() {
       await kRows();
       await e2Rows();
       expect(await gcAll(grn()), 1);
-      final res = (await h.db.query('v3_client_state', where: 'scope=? AND key=?', whereArgs: [scope, 'gcres:$k1'])).single;
+      final res = (await h.db.query(
+        'v3_client_state',
+        where: 'scope=? AND key=?',
+        whereArgs: [scope, 'gcres:$k1'],
+      )).single;
       expect(jsonDecode(res['value'] as String)['type'], 'GR-N');
     });
 
@@ -414,7 +528,13 @@ void main() {
       'receipt_id 불일치': () => e2Rows(receiptRid: rc2),
       '다른 revision': () => e2Rows(rev: 2),
       '다른 content(raw)': () => e2Rows(contentRaw: 'f' * 64),
-      '다른 binding': () => e2Rows(binding: {'connection_id': bindConn.replaceFirst('4', '5'), 'consent_grant_id': bindGrant, 'writer_epoch': 1}),
+      '다른 binding': () => e2Rows(
+        binding: {
+          'connection_id': bindConn.replaceFirst('4', '5'),
+          'consent_grant_id': bindGrant,
+          'writer_epoch': 1,
+        },
+      ),
       'E2 자신이 격리됨': () => e2Rows(quarantinedE2: true),
     }.entries) {
       test('불인정: ${c.key} → gcres 0, 삭제 0', () async {
@@ -430,7 +550,9 @@ void main() {
 
     test('E2가 없거나 K 자신뿐이면 불인정 (settlement·qack는 근거 아님)', () async {
       await kRows();
-      await put('tracking:$k1', {'event': {'source_report_id': 'rep-1', 'source_revision': 1}});
+      await put('tracking:$k1', {
+        'event': {'source_report_id': 'rep-1', 'source_revision': 1},
+      });
       expect(await gcAll(grn()), 0);
     });
 
@@ -452,14 +574,14 @@ void main() {
     tearDown(uninstallQuarantineQuotaAdmission);
 
     Future<void> quarantineNew(String id) => quarantineEntry(
-          SqlV3State(h.db, scope),
-          keyId: id,
-          body: {'request_id': 'r$id', 'events': const []},
-          reason: 'test',
-          sourceReportId: 'rep-$id',
-          rawSha256: sha(rawBody),
-          supplementSha256: v3Hash(suppObj),
-        );
+      SqlV3State(h.db, scope),
+      keyId: id,
+      body: {'request_id': 'r$id', 'events': const []},
+      reason: 'test',
+      sourceReportId: 'rep-$id',
+      rawSha256: sha(rawBody),
+      supplementSha256: v3Hash(suppObj),
+    );
 
     test('훅 미설치(기본): 상한과 무관하게 기존 동작', () async {
       await bulk(800);
@@ -487,8 +609,11 @@ void main() {
 
     test('다른 scope의 상한은 이 scope를 막지 않는다 (앱 전체 256MiB 미만)', () async {
       for (var i = 0; i < 800; i++) {
-        await h.db.insert('v3_client_state',
-            {'scope': 'other', 'key': 'qbatch:o$i', 'value': '{}'});
+        await h.db.insert('v3_client_state', {
+          'scope': 'other',
+          'key': 'qbatch:o$i',
+          'value': '{}',
+        });
       }
       installQuarantineQuotaAdmission(gc());
       await quarantineNew('n5');

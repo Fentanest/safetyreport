@@ -21,6 +21,7 @@ import 'reconcile_constants.dart';
 import 'reconcile_decide.dart';
 import 'reconcile_fence.dart';
 import 'reconcile_gc_proof.dart' show gcCertCopy, gcCertCopyPrefix;
+import 'reconcile_gc_rules.dart' show readGcRecord, GcDecodeKind;
 import 'reconcile_model.dart';
 import 'reconcile_rec_store.dart';
 import 'reconcile_request.dart';
@@ -102,14 +103,17 @@ class ReconcileSettler {
   String get _run => key.stableId;
 
   Future<SettleOutcome> settle(
-      ResponseCtx ctx, Map<String, Object?> response) async {
+    ResponseCtx ctx,
+    Map<String, Object?> response,
+  ) async {
     try {
       return await store.transaction((tx) async {
         final out = await _settleTx(tx, ctx, response);
         // 해결안 §4 withAuthWrite: **쓰기가 있었던 모든 경로**(정착·late/stale 기록·corrupt
         // 조기 반환)는 action 뒤 commit 직전에 UnitFence/ScopeFence를 같은 executor로 다시
         // 확인하고, 하나라도 닫혔으면 이 tx의 모든 쓰기를 롤백한다.
-        final wrote = out.kind == SettleKind.settled ||
+        final wrote =
+            out.kind == SettleKind.settled ||
             out.kind == SettleKind.stale ||
             out.kind == SettleKind.corrupt;
         if (wrote) {
@@ -124,7 +128,10 @@ class ReconcileSettler {
         return const SettleOutcome(SettleKind.lostScope, reason: 'post_fence');
       }
       if (e.kind == 'post_fence_unit') {
-        return const SettleOutcome(SettleKind.fenced, reason: 'post_fence_unit');
+        return const SettleOutcome(
+          SettleKind.fenced,
+          reason: 'post_fence_unit',
+        );
       }
       return SettleOutcome(SettleKind.staleAttempt, reason: e.kind);
     }
@@ -137,7 +144,9 @@ class ReconcileSettler {
   ) async {
     final now = clock().toUtc();
     final snap = await readAttemptSnapshot(store, key, tx);
-    if (snap == null) return const SettleOutcome(SettleKind.ignored, reason: 'no_run');
+    if (snap == null) {
+      return const SettleOutcome(SettleKind.ignored, reason: 'no_run');
+    }
     // AT1: terminal은 fence보다 먼저(terminal run이 StopStale로 오분류되지 않게).
     if (snap.terminal) {
       return const SettleOutcome(SettleKind.ignored, reason: 'terminal');
@@ -183,7 +192,11 @@ class ReconcileSettler {
       case AtAction.staleSettle:
         await rec.addLate(_run, k, ctx.requestId, _lateSummary(r, now), now);
         await rec.transition(
-          _run, k, ctx.requestId, KPhase.settledStale, now,
+          _run,
+          k,
+          ctx.requestId,
+          KPhase.settledStale,
+          now,
           digest: _digest(r),
         );
         return const SettleOutcome(SettleKind.stale);
@@ -293,12 +306,14 @@ class ReconcileSettler {
             generation: key.generation,
             manifestVersion: kr.manifestVersion,
             runId: kr.runId,
-            manifestSha256: (kr.canonicalBody['manifest_sha256'] as String?) ??
+            manifestSha256:
+                (kr.canonicalBody['manifest_sha256'] as String?) ??
                 fix.manifestSha256,
             totalItems: fix.totalItems,
             writerEpoch: (kr.canonicalBody['writer_epoch'] as num).toInt(),
-            deviceTargetSha256:
-                scope == 'device' ? deviceTargetSha256(items) : null,
+            deviceTargetSha256: scope == 'device'
+                ? deviceTargetSha256(items)
+                : null,
             now: now,
           ),
           accountBlockForDevice: scope == 'device' ? r : null,
@@ -312,11 +327,7 @@ class ReconcileSettler {
           restartTrav = true;
           acctDec = const ScEmptyTail();
         } else {
-          final viol = cursorViolation(
-            r,
-            requestCursor: kr.cursor,
-            trav: trav,
-          );
+          final viol = cursorViolation(r, requestCursor: kr.cursor, trav: trav);
           if (viol != null) {
             acctDec = const ScAnomaly('cursor');
             closeTrav = true;
@@ -342,9 +353,15 @@ class ReconcileSettler {
         }
         devDec = decideDevice(block, okc: okc);
         if (devDec is ScAbsent) {
-          final ab = applyAbsent(dev, rid, accountDoneAtStart: accountDoneAtStart);
+          final ab = applyAbsent(
+            dev,
+            rid,
+            accountDoneAtStart: accountDoneAtStart,
+          );
           dev = ab.dev;
-          if (ab.droppedAnomaly) devDec = const ScAnomaly('device_block_dropped');
+          if (ab.droppedAnomaly) {
+            devDec = const ScAnomaly('device_block_dropped');
+          }
         }
       }
       certForAccount = r;
@@ -379,7 +396,57 @@ class ReconcileSettler {
     ) async {
       final id = cert['certificate_id'] as String;
       final cd = certificateContentDigest(cert);
-      final existing = await rec.get(_run, a, 'cert:${scope.name}');
+      final copy = scope == ReconcileScope.device
+          ? gcCertCopy(
+              cert: cert,
+              stateScope: v3StateScope(
+                owner: key.accountId,
+                dataset: key.datasetKey,
+                local: key.localDatasetId,
+              ),
+              runKey: key,
+              attemptSeq: a,
+              requestId: rid,
+              fixDigest: kr.fixDigest,
+              verifiedMs: now.millisecondsSinceEpoch,
+              binding: {
+                for (final f in [
+                  'connection_id',
+                  'consent_grant_id',
+                  'writer_epoch',
+                ])
+                  f: kr.canonicalBody[f],
+              },
+              requestBodyDigest: kr.bodyDigest,
+              settlementDigest: digest,
+              deviceCounts: deviceBlock(r)!,
+            )
+          : null;
+      final existing = (await readGcRecord(
+        tx,
+        _run,
+        a,
+        'cert:${scope.name}',
+      )).value;
+      if (scope == ReconcileScope.device && copy != null) {
+        final previous = await readGcRecord(
+          tx,
+          _run,
+          a,
+          '$gcCertCopyPrefix$id',
+        );
+        if (previous.kind != GcDecodeKind.missing &&
+            (previous.value == null ||
+                existing == null ||
+                previous.value!['cert_digest'] != copy['cert_digest'])) {
+          await rec.putIfAbsent(_run, a, 'cert_gc_conflict:$id', {
+            'schema_version': 2,
+            'reason': 'immutable_projection_conflict',
+            'new_digest': copy['cert_digest'],
+          }, now);
+          return false;
+        }
+      }
       if (existing != null) {
         if (existing['certificate_id'] == id &&
             existing['content_digest'] != cd) {
@@ -396,22 +463,9 @@ class ReconcileSettler {
         'request_id': rid,
         'manifest_version': cert['manifest_version'],
       }, now);
-      // GC GR-C 보조 사본(Astra §6.3): device 정상 정착 tx에서 22필드 전체를 append-only로
-      // 남긴다. 같은 tx라 compact 행과 전부/없음이다. 필드가 빠졌으면 만들지 않는다(legacy).
-      if (scope == ReconcileScope.device) {
-        final copy = gcCertCopy(
-          cert: cert,
-          stateScope: v3StateScope(
-              owner: key.accountId, dataset: key.datasetKey, local: key.localDatasetId),
-          runKey: key,
-          attemptSeq: a,
-          requestId: rid,
-          fixDigest: kr.fixDigest,
-          verifiedMs: now.millisecondsSinceEpoch,
-        );
-        if (copy != null) {
-          await rec.putIfAbsent(_run, a, '$gcCertCopyPrefix$id', copy, now);
-        }
+      // Same settlement tx: no backfill from compact-only legacy records.
+      if (copy != null) {
+        await rec.putIfAbsent(_run, a, '$gcCertCopyPrefix$id', copy, now);
       }
       return true;
     }
@@ -421,10 +475,15 @@ class ReconcileSettler {
     if (ad != null) {
       switch (ad) {
         case ScComplete():
-          final cert =
-              (certForAccount['certificate'] as Map).cast<String, Object?>();
+          final cert = (certForAccount['certificate'] as Map)
+              .cast<String, Object?>();
           if (!await storeCert(ReconcileScope.account, cert)) {
-            acct = await anomaly(ReconcileScope.account, acct, 'cert', force: true);
+            acct = await anomaly(
+              ReconcileScope.account,
+              acct,
+              'cert',
+              force: true,
+            );
             closeTrav = true;
           } else {
             acct = acct.copy(done: true);
@@ -434,7 +493,12 @@ class ReconcileSettler {
             normalEnd = true;
             // U 해제: 검증된 current account cert + status complete(갭 없음)일 때만.
             if (cert['status'] == 'complete') {
-              await _releaseUnmet(rec, accountCertId, cert['target_sha256'], now);
+              await _releaseUnmet(
+                rec,
+                accountCertId,
+                cert['target_sha256'],
+                now,
+              );
               uReleased = true;
             }
           }
@@ -456,7 +520,9 @@ class ReconcileSettler {
                 ? expectedPagesFor(r['unresolved_count'] as int)
                 : t.expectedPages,
             'first_target': first ? r['target_count'] : t.firstTarget,
-            'first_unresolved': first ? r['unresolved_count'] : t.firstUnresolved,
+            'first_unresolved': first
+                ? r['unresolved_count']
+                : t.firstUnresolved,
           };
           if (nc == null) {
             normalEnd = true; // 비어 있지 않은 missing으로 끝나는 마지막 페이지
@@ -488,8 +554,15 @@ class ReconcileSettler {
           final block = deviceBlock(r)!;
           final cert = (block['certificate'] as Map).cast<String, Object?>();
           if (!await storeCert(ReconcileScope.device, cert)) {
-            devS = await anomaly(ReconcileScope.device, devS, 'cert', force: true);
-            dev = dev.copy(state: dev.state == 'never_seen' ? 'anomaly_seen' : dev.state);
+            devS = await anomaly(
+              ReconcileScope.device,
+              devS,
+              'cert',
+              force: true,
+            );
+            dev = dev.copy(
+              state: dev.state == 'never_seen' ? 'anomaly_seen' : dev.state,
+            );
           } else {
             devS = devS.copy(done: true);
             dev = dev.copy(state: 'done');
@@ -535,8 +608,10 @@ class ReconcileSettler {
 
     // wait_account: restarts>=3 이면 설정, 정상 종료/완료면 해제 (V3-1).
     if (waitAccountUntil != null) {
-      await rec.put(_run, a, 'wait:account',
-          {'until_ms': waitAccountUntil.millisecondsSinceEpoch, 'reason': 'churn'}, now);
+      await rec.put(_run, a, 'wait:account', {
+        'until_ms': waitAccountUntil.millisecondsSinceEpoch,
+        'reason': 'churn',
+      }, now);
     } else if (normalEnd) {
       await rec.put(_run, a, 'wait:account', {'until_ms': null}, now);
     }
@@ -552,12 +627,14 @@ class ReconcileSettler {
 
     // ---- 면제 평가 (done:account 이후, 이번 tx 상태 기준) -----------------------
     if (exemptionReady(dev, accountDone: acct.done) && !devS.done) {
-      dev = dev.copy(exempt: {
-        'at_ms': now.millisecondsSinceEpoch,
-        'absent_count': dev.absentCount,
-        'rid_digest': campaignCanonicalDigest(dev.absentRids),
-        'attempt_seq': a,
-      });
+      dev = dev.copy(
+        exempt: {
+          'at_ms': now.millisecondsSinceEpoch,
+          'absent_count': dev.absentCount,
+          'rid_digest': campaignCanonicalDigest(dev.absentRids),
+          'attempt_seq': a,
+        },
+      );
       await rec.put(_run, a, 'dev', dev.toJson(), now);
     }
 
@@ -647,13 +724,19 @@ class ReconcileSettler {
   Map<String, Object?> _lateSummary(Map<String, Object?> r, DateTime now) {
     int? count(Object? v) =>
         (v is int && v >= 0 && v <= 9007199254740991) ? v : null;
-    String? token(Object? v, {int max = 80}) => (v is String &&
+    String? token(Object? v, {int max = 80}) =>
+        (v is String &&
             v.isNotEmpty &&
             v.length <= max &&
             RegExp(r'^[A-Za-z0-9._:-]+$').hasMatch(v))
         ? v
         : null;
-    const states = ['manifest_incomplete', 'pending', 'superseded_waiting', 'complete'];
+    const states = [
+      'manifest_incomplete',
+      'pending',
+      'superseded_waiting',
+      'complete',
+    ];
     final cert = r['certificate'];
     final dev = r['device'];
     final out = <String, Object?>{
@@ -664,11 +747,17 @@ class ReconcileSettler {
       'covered': count(r['covered_count']),
       'approved': count(r['approved_exclusion_count']),
       'unresolved': count(r['unresolved_count']),
-      'device_state': (dev is Map && (dev['state'] == 'pending' || dev['state'] == 'complete'))
+      'device_state':
+          (dev is Map &&
+              (dev['state'] == 'pending' || dev['state'] == 'complete'))
           ? dev['state']
           : null,
-      'certificate_id': cert is Map ? token(cert['certificate_id'], max: 36) : null,
-      'cert_manifest_version': cert is Map ? token(cert['manifest_version']) : null,
+      'certificate_id': cert is Map
+          ? token(cert['certificate_id'], max: 36)
+          : null,
+      'cert_manifest_version': cert is Map
+          ? token(cert['manifest_version'])
+          : null,
     };
     if (utf8.encode(jsonEncode(out)).length > reconcileLateMaxBytes) {
       return {
@@ -686,42 +775,40 @@ class ReconcileSettler {
     int k,
     int cur,
     DateTime now,
-  ) =>
-      rec.put(_run, 0, 'corrupt', {
-        'reason': reason,
-        'k_attempt': k,
-        'current_attempt': cur,
-        'at_ms': now.millisecondsSinceEpoch,
-      }, now);
+  ) => rec.put(_run, 0, 'corrupt', {
+    'reason': reason,
+    'k_attempt': k,
+    'current_attempt': cur,
+    'at_ms': now.millisecondsSinceEpoch,
+  }, now);
 
   TravState _travOf(Map<String, Object?> m) => TravState(
-        travId: (m['trav_id'] as String?) ?? '',
-        consumedCursors: {
-          for (final e in (m['consumed'] as List? ?? const [])) '$e'
-        },
-        pageNo: (m['page_no'] as num?)?.toInt() ?? 0,
-        u0: (m['u0'] as num?)?.toInt() ?? 0,
-        expectedPages: (m['e_pages'] as num?)?.toInt() ?? 1,
-        firstTarget: (m['first_target'] as num?)?.toInt(),
-        firstUnresolved: (m['first_unresolved'] as num?)?.toInt(),
-      );
+    travId: (m['trav_id'] as String?) ?? '',
+    consumedCursors: {
+      for (final e in (m['consumed'] as List? ?? const [])) '$e',
+    },
+    pageNo: (m['page_no'] as num?)?.toInt() ?? 0,
+    u0: (m['u0'] as num?)?.toInt() ?? 0,
+    expectedPages: (m['e_pages'] as num?)?.toInt() ?? 1,
+    firstTarget: (m['first_target'] as num?)?.toInt(),
+    firstUnresolved: (m['first_unresolved'] as num?)?.toInt(),
+  );
 
   Map<String, Object?> _closedTrav(
     Map<String, Object?> m,
     int restarts,
     int churn,
     String reason,
-  ) =>
-      {
-        'trav_id': m['trav_id'],
-        'open': false,
-        'next_cursor': null,
-        'consumed': <String>[],
-        'page_no': 0,
-        'restarts': restarts,
-        'churn_total': churn,
-        'closed_reason': reason,
-      };
+  ) => {
+    'trav_id': m['trav_id'],
+    'open': false,
+    'next_cursor': null,
+    'consumed': <String>[],
+    'page_no': 0,
+    'restarts': restarts,
+    'churn_total': churn,
+    'closed_reason': reason,
+  };
 
   // ---- U: board edge 소비 (addendum v2 V2-3) ------------------------------------
 
@@ -732,7 +819,10 @@ class ReconcileSettler {
     DateTime now,
   ) async {
     final all = await frozenAttempts(tx, key);
-    final frozen = [for (final s in all) if (s <= a) s];
+    final frozen = [
+      for (final s in all)
+        if (s <= a) s,
+    ];
     if (frozen.isEmpty) return;
     final anchorRow = await rec.get(_run, 0, 'u_anchor');
     var c = (anchorRow?['consumed_board_attempt'] as num?)?.toInt();
@@ -757,11 +847,13 @@ class ReconcileSettler {
           'supplement_sha256': e['supp_sha'],
           'from_attempt': prev,
         };
-        final dup = tuples.any((x) =>
-            x['source_report_key'] == t['source_report_key'] &&
-            x['content_revision'] == t['content_revision'] &&
-            x['raw_sha256'] == t['raw_sha256'] &&
-            x['supplement_sha256'] == t['supplement_sha256']);
+        final dup = tuples.any(
+          (x) =>
+              x['source_report_key'] == t['source_report_key'] &&
+              x['content_revision'] == t['content_revision'] &&
+              x['raw_sha256'] == t['raw_sha256'] &&
+              x['supplement_sha256'] == t['supplement_sha256'],
+        );
         if (!dup) {
           tuples.add(t);
           changed = true;
@@ -782,12 +874,13 @@ class ReconcileSettler {
   }
 
   Future<List<Map<String, Object?>>> _sourceRows(
-          DatabaseExecutor tx, int attempt) =>
-      tx.query(
-        'campaign_attempt_source',
-        where: 'run_key=? AND attempt_seq=?',
-        whereArgs: [key.stableId, attempt],
-      );
+    DatabaseExecutor tx,
+    int attempt,
+  ) => tx.query(
+    'campaign_attempt_source',
+    where: 'run_key=? AND attempt_seq=?',
+    whereArgs: [key.stableId, attempt],
+  );
 
   Future<void> _releaseUnmet(
     RecStore rec,
@@ -807,7 +900,7 @@ class ReconcileSettler {
           'target_sha256': targetSha,
           'count': tuples.length,
           'at_ms': now.millisecondsSinceEpoch,
-        }
+        },
       ],
     }, now);
   }

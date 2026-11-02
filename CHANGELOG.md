@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-11-03 — M1d GC 적격 규칙 완전 검증
+
+- quarantine target/gcres와 참조를 중복 key·필수 타입·물리 주소까지 검증한다. repair source, 실제 queue, 자기 event tracking의 내구 정착을 확인한 뒤 참조를 해제한다.
+- GR-C는 정착 요청 canonical body/digest와 동결 attempt의 전체 사슬, GR-N은 정상 upload lane·원 ACK·receipt binding provenance 및 고정 proof ref를 재검증한다. 손상 증거는 국소 보존하고 SQL 오류는 rollback한다.
+- 권한 공급 부재와 불명 challenge 정책을 기본 허용하지 않는다. 기록과 삭제를 분리하고 누락 reopen counter를 보충하지 않으며, 결정표별 보존/대기 결과와 정확한 audit/삭제 rollback을 검증한다. 실제 공통 auth/native 공급은 별도 통합 게이트로 유지한다.
+- 검수 반례 회귀와 같은 유형 조합 시험을 추가했다. 구조·규칙 행 대조는 `docs/architecture/m1d-gc-rule-mapping.md`.
+
 ## 2026-11-02 — M1d 열린 한계 보완
 
 - 제품 ScopeFence(`campaignProductScopeFence`): context·local·snapshot 전 필드·`upload` lease(`campaign:<token>`)·로그인 epoch를 tx executor로 확인. `runReconcileStep`은 `scopeFence` 또는 `snapshot+liveOwner`가 없으면 시작하지 않는다.
