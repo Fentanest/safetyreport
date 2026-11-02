@@ -267,6 +267,7 @@ class _SearchFilterSheetState extends State<SearchFilterSheet> {
         law: _selectedLaw,
         lawExact: _initialLawExact && _selectedLaw == _initialLaw,
         location: _locationCtrl.text.trim(),
+        coordinates: _initialFilter.coordinates,
         fine: _fineCtrl.text.trim(),
         supplementCount: _supplementCountCtrl.text.trim(),
         reportContent: _reportContentCtrl.text.trim(),

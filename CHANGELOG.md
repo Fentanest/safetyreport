@@ -1,5 +1,10 @@
 # Changelog
 
+## 미출시
+
+- 통계 지도 기준을 바꾸는 조회가 지연되거나 실패해도, 표시 중인 핀의 기준에 맞는 신고 목록을 유지합니다.
+- 통계 지도에서 위도·경도 핀의 신고만 볼 수 있도록 수정하고, 설정 > 표시에 지도 주소 라벨 켜기·끄기를 추가했습니다.
+
 ## 2026-11-03 — M1c I10f campaign 후보 전체 판정·기본 거절
 
 - 현재 20건 입력 묶음과 분리해 scoped 저장 batch/renewal/tracking/canonical·target 연결 전체의 완전한 origin과 유일성을 판정한다. 판정된 campaign event의 허용 목록을 pending/renewal/fresh·공통 ingest·receipt에 공통 적용한다. 일반 uploader가 campaign 저장 행을 재개할 때도 같은 정책을 쓰며 미판정 후보는 기본 거절한다.

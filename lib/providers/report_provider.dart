@@ -1,6 +1,7 @@
 import '../services/law_values.dart';
 export '../models/report_filter.dart';
 import '../models/report_filter.dart';
+import '../models/report_coordinates.dart';
 import '../services/client_compatibility.dart';
 import '../services/performance_trace.dart';
 
@@ -62,6 +63,7 @@ class _PageRead {
 class ReportProvider with ChangeNotifier {
   AppMode _appMode = AppMode.server;
   AppThemeMode _themeMode = AppThemeMode.system;
+  bool _showMapAddressLabels = true;
   String _standaloneUsername = '';
   String _standalonePhoneNumber = '';
   bool _isStandaloneDemo = false;
@@ -351,6 +353,7 @@ class ReportProvider with ChangeNotifier {
 
   AppMode get appMode => _appMode;
   AppThemeMode get themeMode => _themeMode;
+  bool get showMapAddressLabels => _showMapAddressLabels;
   String get standaloneUsername => _standaloneUsername;
   String get standalonePhoneNumber => _standalonePhoneNumber;
   bool get isStandaloneDemo => _isStandaloneDemo;
@@ -808,6 +811,10 @@ class ReportProvider with ChangeNotifier {
         return false;
       }
       if (!_contains(r.location, f.location)) return false;
+      if (f.coordinates != null &&
+          reportCoordinates(r.latitude, r.longitude) != f.coordinates) {
+        return false;
+      }
       if (!_contains(r.fineInfo, f.fine)) return false;
       if (!_contains(r.supplementCount.toString(), f.supplementCount)) {
         return false;
@@ -994,6 +1001,8 @@ class ReportProvider with ChangeNotifier {
       _themeMode = AppThemeModeX.fromString(
         prefs.getString(AppPrefsKeys.themeMode),
       );
+      _showMapAddressLabels =
+          prefs.getBool(AppPrefsKeys.showMapAddressLabels) ?? true;
       _standaloneUsername =
           prefs.getString(AppPrefsKeys.standaloneUsername) ?? '';
       _standalonePhoneNumber =
@@ -1448,6 +1457,14 @@ class ReportProvider with ChangeNotifier {
     }
     _preparedOfficialId = null;
     accountConfigEpoch++;
+    notifyListeners();
+  }
+
+  Future<void> setShowMapAddressLabels(bool value) async {
+    if (_showMapAddressLabels == value) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(AppPrefsKeys.showMapAddressLabels, value);
+    _showMapAddressLabels = value;
     notifyListeners();
   }
 

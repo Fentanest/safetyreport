@@ -360,7 +360,10 @@ class _MapCellAccumulator {
     maxLat = maxLat == null || rowMaxLat > maxLat! ? rowMaxLat : maxLat;
     minLng = minLng == null || rowMinLng < minLng! ? rowMinLng : minLng;
     maxLng = maxLng == null || rowMaxLng > maxLng! ? rowMaxLng : maxLng;
-    if (minLat != maxLat || minLng != maxLng) multipleAddresses = true;
+    if (reportCoordinates(minLat, minLng) !=
+        reportCoordinates(maxLat, maxLng)) {
+      multipleAddresses = true;
+    }
     total += n;
     latSum += (r['lat'] as num).toDouble() * n;
     lngSum += (r['lng'] as num).toDouble() * n;
@@ -436,8 +439,9 @@ class _MapCellAccumulator {
             : keyTexts[key] ?? '',
     });
     return {
-      'lat': latSum / total,
-      'lng': lngSum / total,
+      // 단일좌표 키는 AVG 합산의 끝자리 오차 없이 저장값을 보존한다.
+      'lat': multipleAddresses ? latSum / total : minLat,
+      'lng': multipleAddresses ? lngSum / total : minLng,
       'total': total,
       'cluster': multipleAddresses,
       'address': label.address,

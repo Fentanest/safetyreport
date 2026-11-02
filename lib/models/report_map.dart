@@ -1,4 +1,5 @@
 import 'report.dart';
+import 'report_coordinates.dart';
 
 int? _toIntOrNull(dynamic value) {
   if (value == null) return null;
@@ -23,15 +24,6 @@ double? _toDoubleOrNull(dynamic value) {
     return parsed;
   }
   return null;
-}
-
-bool _isValidMapCoordinate(double lat, double lng) {
-  return lat.isFinite &&
-      lng.isFinite &&
-      lat >= -90 &&
-      lat <= 90 &&
-      lng >= -180 &&
-      lng <= 180;
 }
 
 class ReportMapBreakdownItem {
@@ -102,7 +94,7 @@ class ReportMapPoint {
     required this.categoryBreakdown,
   });
 
-  bool get hasValidCoordinates => _isValidMapCoordinate(lat, lng);
+  bool get hasValidCoordinates => reportCoordinates(lat, lng) != null;
 
   double get fineRate {
     for (final item in dispositionBreakdown) {

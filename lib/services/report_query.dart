@@ -1,4 +1,5 @@
 import 'law_values.dart';
+import '../models/report_coordinates.dart';
 import '../models/report_filter.dart';
 import 'report_filter_spec.dart';
 import 'report_policy.dart';
@@ -37,6 +38,11 @@ class ReportQuery {
       ('처리내용', f.processContent),
     ]) {
       text(pair.$1, pair.$2);
+    }
+    if (f.coordinates case final point?) {
+      clauses.add(validReportCoordinatesSql('위도', '경도'));
+      clauses.add('위도 = ? AND 경도 = ?');
+      args.addAll([point.latitude, point.longitude]);
     }
     if (f.agencyKey.isNotEmpty) {
       clauses.add(

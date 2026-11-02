@@ -4,6 +4,7 @@ import 'report_sort_store.dart';
 import 'law_values.dart';
 import 'sqlite_connection.dart';
 import '../models/report_filter.dart';
+import '../models/report_coordinates.dart';
 import 'report_query.dart';
 import 'report_display_search.dart';
 import 'report_filter_spec.dart';
@@ -3841,9 +3842,7 @@ class LocalDbService {
     }
 
     final ws = _mapStripSql;
-    const valid =
-        "typeof(r.위도) IN ('integer','real') AND typeof(r.경도) IN ('integer','real') "
-        'AND CAST(r.위도 AS REAL) BETWEEN -90 AND 90 AND CAST(r.경도 AS REAL) BETWEEN -180 AND 180';
+    final valid = validReportCoordinatesSql('r.위도', 'r.경도');
     final pairs = 'sr_map_pairs_${++_statsQuerySerial}';
     try {
       await d.execute('DROP TABLE IF EXISTS temp.$table');
@@ -4216,14 +4215,7 @@ class LocalDbService {
   });
 
   static bool _validMapCoordinate(Object? lat, Object? lng) =>
-      lat is num &&
-      lng is num &&
-      lat.isFinite &&
-      lng.isFinite &&
-      lat >= -90 &&
-      lat <= 90 &&
-      lng >= -180 &&
-      lng <= 180;
+      reportCoordinates(lat, lng) != null;
 
   static String? _missingLookupKey;
   static Future<void> _ensureMissingLookup(

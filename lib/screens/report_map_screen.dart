@@ -15,6 +15,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../models/app_mode.dart';
 import '../models/report.dart';
+import '../models/report_coordinates.dart';
 import '../models/report_map.dart';
 import '../providers/report_provider.dart';
 import '../server_palette.dart';
@@ -483,7 +484,10 @@ class _ReportMapScreenState extends State<ReportMapScreen>
     _watchDatasetScope(context);
     final cs = Theme.of(context).colorScheme;
     final payload = _payload;
-    final markerCache = _markersFor(payload);
+    final showLabels = context.select<ReportProvider, bool>(
+      (p) => p.showMapAddressLabels,
+    );
+    final markerCache = _markersFor(payload, showLabels);
 
     return Scaffold(
       appBar: AppBar(
@@ -1029,9 +1033,13 @@ class _ReportMapScreenState extends State<ReportMapScreen>
   }
 
   /// 조회 결과가 같으면(동일 객체) 이전 마커 리스트를 그대로 돌려준다.
-  _MapMarkerCache _markersFor(ReportMapPayload? payload) {
+  _MapMarkerCache _markersFor(ReportMapPayload? payload, bool showLabels) {
     final cached = _markerCache;
-    if (cached != null && identical(cached.payload, payload)) return cached;
+    if (cached != null &&
+        identical(cached.payload, payload) &&
+        cached.showLabels == showLabels) {
+      return cached;
+    }
     final next = PerformanceTrace.sync('map.marker_creation', () {
       final validPoints = (payload?.points ?? const <ReportMapPoint>[])
           .where((point) => point.hasValidCoordinates)
@@ -1042,9 +1050,20 @@ class _ReportMapScreenState extends State<ReportMapScreen>
           .map((point) {
             final marker = Marker(
               point: LatLng(point.lat, point.lng),
-              width: _kMapMarkerWidth,
-              height: _kMapMarkerHeight,
-              child: _MapPointMarker(point: point),
+              width: showLabels
+                  ? _kMapMarkerWidth
+                  : _mapPointCircleSize(point.total),
+              height: showLabels
+                  ? _kMapMarkerHeight
+                  : _mapPointCircleSize(point.total),
+              // 라벨을 숨겨도 숫자 원의 화면 위치는 유지하고 터치 영역만 줄인다.
+              alignment: showLabels
+                  ? Alignment.center
+                  : Alignment(
+                      0,
+                      1 - _kMapMarkerHeight / _mapPointCircleSize(point.total),
+                    ),
+              child: _MapPointMarker(point: point, showLabel: showLabels),
             );
             lookup[marker] = point;
             return marker;
@@ -1052,6 +1071,7 @@ class _ReportMapScreenState extends State<ReportMapScreen>
           .toList(growable: false);
       return _MapMarkerCache(
         payload: payload,
+        showLabels: showLabels,
         validPoints: validPoints,
         markers: markers,
         lookup: lookup,
@@ -1072,6 +1092,9 @@ class _ReportMapScreenState extends State<ReportMapScreen>
     final zoom = currentLocation != null ? 15.0 : cache.zoom;
     final markerLookup = cache.lookup;
     final markers = cache.markers;
+    final showLabels = cache.showLabels;
+    // 선택 칩은 조회보다 먼저 바뀐다. 표시된 핀의 기준은 이 payload에 고정한다.
+    final pinBasis = cache.payload?.meta.pinBasis ?? 'coords';
 
     return ClipRRect(
       borderRadius: BorderRadius.circular(SrRadius.xl),
@@ -1121,8 +1144,12 @@ class _ReportMapScreenState extends State<ReportMapScreen>
                   options: MarkerClusterLayerOptions(
                     markers: markers,
                     maxClusterRadius: 54,
-                    size: const Size(_kMapMarkerWidth, _kMapMarkerHeight),
-                    alignment: Alignment.center,
+                    size: showLabels
+                        ? const Size(_kMapMarkerWidth, _kMapMarkerHeight)
+                        : const Size(62, 62),
+                    alignment: showLabels
+                        ? Alignment.center
+                        : const Alignment(0, 1 - _kMapMarkerHeight / 62),
                     padding: const EdgeInsets.all(48),
                     maxZoom: 17,
                     disableClusteringAtZoom: 16,
@@ -1131,6 +1158,7 @@ class _ReportMapScreenState extends State<ReportMapScreen>
                     showPolygon: false,
                     spiderfyCluster: true,
                     builder: (context, clusterMarkers) => _ClusterMarkerWidget(
+                      showLabel: showLabels,
                       totalCount: clusterMarkers.fold<int>(
                         0,
                         (sum, marker) =>
@@ -1145,7 +1173,7 @@ class _ReportMapScreenState extends State<ReportMapScreen>
                     onMarkerTap: (marker) {
                       final point = markerLookup[marker];
                       if (point != null) {
-                        _showPointBottomSheet(point);
+                        _showPointBottomSheet(point, pinBasis: pinBasis);
                       }
                     },
                     onClusterTap: (cluster) {
@@ -1291,7 +1319,7 @@ class _ReportMapScreenState extends State<ReportMapScreen>
     return 12.5;
   }
 
-  void _showPointBottomSheet(ReportMapPoint point) {
+  void _showPointBottomSheet(ReportMapPoint point, {required String pinBasis}) {
     if (point.isCluster) {
       _mapController.move(
         LatLng(point.lat, point.lng),
@@ -1322,7 +1350,12 @@ class _ReportMapScreenState extends State<ReportMapScreen>
         Navigator.of(context).pop();
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
-          _openAddressReportList(address, preferredCategory: preferredCategory);
+          _openPointReportList(
+            point,
+            address,
+            pinBasis: pinBasis,
+            preferredCategory: preferredCategory,
+          );
         });
       },
     );
@@ -1458,9 +1491,18 @@ class _ReportMapScreenState extends State<ReportMapScreen>
     return sorted.first.value > 0 ? sorted.first.key : null;
   }
 
-  void _openAddressReportList(String address, {String? preferredCategory}) {
+  void _openPointReportList(
+    ReportMapPoint point,
+    String address, {
+    required String pinBasis,
+    String? preferredCategory,
+  }) {
     final normalizedAddress = address.trim();
-    if (normalizedAddress.isEmpty) {
+    final coordinates = pinBasis == 'coords'
+        ? reportCoordinates(point.lat, point.lng)
+        : null;
+    if (pinBasis == 'coords' && coordinates == null) return;
+    if (coordinates == null && normalizedAddress.isEmpty) {
       showSrSnack(context, '주소 정보가 없어 리스트를 열 수 없습니다.', kind: SrSnackKind.error);
       return;
     }
@@ -1470,8 +1512,10 @@ class _ReportMapScreenState extends State<ReportMapScreen>
     // SQ-U02: 공용 필터(하단 신고내역 탭)를 바꾸지 않고 이 화면만의 조건으로 연다.
     pushReportDrillDown(
       Navigator.of(context),
-      filter: ReportFilter(location: normalizedAddress),
-      title: '$normalizedAddress · 신고',
+      filter: coordinates == null
+          ? ReportFilter(location: normalizedAddress)
+          : ReportFilter(coordinates: coordinates),
+      title: '${normalizedAddress.isEmpty ? '선택한 좌표' : normalizedAddress} · 신고',
       initialTabIndex: tabIndex,
     );
   }
@@ -1648,21 +1692,25 @@ class _ReportMapScreenState extends State<ReportMapScreen>
   }
 }
 
+double _mapPointCircleSize(int total) => total >= 100
+    ? 56
+    : total >= 30
+    ? 50
+    : total >= 10
+    ? 44
+    : 38;
+
 class _MapPointMarker extends StatelessWidget {
   final ReportMapPoint point;
 
-  const _MapPointMarker({required this.point});
+  final bool showLabel;
+
+  const _MapPointMarker({required this.point, required this.showLabel});
 
   @override
   Widget build(BuildContext context) {
     final total = point.total;
-    final circleSize = total >= 100
-        ? 56.0
-        : total >= 30
-        ? 50.0
-        : total >= 10
-        ? 44.0
-        : 38.0;
+    final circleSize = _mapPointCircleSize(total);
     final label = mapMarkerRegionLabel(point);
     final band = MapFineRateBand.of(point.fineRate);
     final markerColor = band.color;
@@ -1699,8 +1747,13 @@ class _MapPointMarker extends StatelessWidget {
               ),
             ),
           ),
-          const SizedBox(height: 6),
-          MapMarkerRegionPill(label: label, maxWidth: _kMapMarkerLabelMaxWidth),
+          if (showLabel) ...[
+            const SizedBox(height: 6),
+            MapMarkerRegionPill(
+              label: label,
+              maxWidth: _kMapMarkerLabelMaxWidth,
+            ),
+          ],
         ],
       ),
     );
@@ -1742,8 +1795,10 @@ class _CurrentLocationMarker extends StatelessWidget {
 class _ClusterMarkerWidget extends StatelessWidget {
   final int totalCount;
   final String regionLabel;
+  final bool showLabel;
 
   const _ClusterMarkerWidget({
+    required this.showLabel,
     required this.totalCount,
     required this.regionLabel,
   });
@@ -1757,41 +1812,48 @@ class _ClusterMarkerWidget extends StatelessWidget {
         : totalCount >= 20
         ? 48.0
         : 42.0;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: circleSize,
-          height: circleSize,
-          decoration: BoxDecoration(
-            color: kMapClusterColor,
-            shape: BoxShape.circle,
-            border: Border.all(color: Colors.white, width: 2),
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x33000000), // sr-allow: 지도 위 클러스터 그림자(테마 무관)
-                blurRadius: 8,
-                offset: Offset(0, 4),
+    return Semantics(
+      container: true,
+      excludeSemantics: true,
+      label: '$regionLabel, $totalCount건 묶음',
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: circleSize,
+            height: circleSize,
+            decoration: BoxDecoration(
+              color: kMapClusterColor,
+              shape: BoxShape.circle,
+              border: Border.all(color: Colors.white, width: 2),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0x33000000), // sr-allow: 지도 위 클러스터 그림자(테마 무관)
+                  blurRadius: 8,
+                  offset: Offset(0, 4),
+                ),
+              ],
+            ),
+            alignment: Alignment.center,
+            child: Text(
+              '$totalCount',
+              style: const TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.bold,
               ),
-            ],
-          ),
-          alignment: Alignment.center,
-          child: Text(
-            '$totalCount',
-            style: const TextStyle(
-              color: Colors.white,
-              fontWeight: FontWeight.bold,
             ),
           ),
-        ),
-        const SizedBox(height: 6),
-        MapMarkerRegionPill(
-          label: regionLabel.trim().isNotEmpty
-              ? regionLabel
-              : '$totalCount건 묶음',
-          maxWidth: _kMapMarkerLabelMaxWidth,
-        ),
-      ],
+          if (showLabel) ...[
+            const SizedBox(height: 6),
+            MapMarkerRegionPill(
+              label: regionLabel.trim().isNotEmpty
+                  ? regionLabel
+                  : '$totalCount건 묶음',
+              maxWidth: _kMapMarkerLabelMaxWidth,
+            ),
+          ],
+        ],
+      ),
     );
   }
 }
@@ -1799,6 +1861,7 @@ class _ClusterMarkerWidget extends StatelessWidget {
 class _MapMarkerCache {
   const _MapMarkerCache({
     required this.payload,
+    required this.showLabels,
     required this.validPoints,
     required this.markers,
     required this.lookup,
@@ -1807,6 +1870,7 @@ class _MapMarkerCache {
   });
 
   final ReportMapPayload? payload;
+  final bool showLabels;
   final List<ReportMapPoint> validPoints;
   final List<Marker> markers;
   final Map<Marker, ReportMapPoint> lookup;
