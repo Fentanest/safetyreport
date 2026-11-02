@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-11-03 — M1f 실제 native/Dart 채널 결합 시험
+
+- 고정 Dart/native를 merge commit으로 결합하고, 별도 시험 APK에서 실제 MethodChannel·Android SQLite·WorkManager를 사용하는 host 통합 시험을 추가했다. Native 결과 주입과 외부 계정/HTTP 없이 bootstrap·permit 반납·warm/cold ticket·실제 PID 종료/재시작을 대조한다.
+- 제품 DB reset 뒤 같은 Dart client가 이전 cached UUID를 beginWrite로 보내 Stale를 받는 불일치를 재현·보고했다. 제품은 수정하지 않고 Dart 담당자 인계로 남겼다. 나머지 실제 재시작 경로와 고정 WorkSpec의 retry/SUCCEEDED를 독립 확인했다.
+
 ## 2026-11-03 — M1f native 재검수 r3: bootstrap 종료·보존 수명
 
 - bootstrap-only의 단일 ready→UUID 검증→finish를 수용한다. 응답 뒤 engine 정리와 동일 ticket retry를 수행하며, 미종료 I/O는 시간만으로 해제하지 않는다. WM Future가 먼저 retry된 뒤 늦게 실제 종료돼도 engine 정리는 독립적으로 한 번 실행한다. Worker 보존 키는 WorkRequest UUID 대신 engine ID로 구분한다.
