@@ -104,3 +104,9 @@ preference 초기화/`deleteAll`도 공통 logout producer 안에서만 수행�
 `AuthWriteContext.requireBoundExecutor(tx,ticket)`는 같은 executor/실제 수명에 속한
 SQL helper인지를 동기 확인한다. 실제 Future 종료 뒤 남은 child zone에서도 거절하며,
 canonical auth/scope의 전후 검사를 대신하는 bool 권한 API가 아니다.
+
+검수 보완: 설치·시작 복구·release gate의 정본은 `authfence-release-gate.md`다.
+공통 scope는 local/dataset/fingerprint/connection/grant/writer/state로 한정한다.
+verified_at/inactive_reason/policy/source 표시는 식별 scope가 아니며 각 stage가 필요한
+정책 전제는 해당 SQL rules가 별도로 검사한다. `withAuthWrite`/`writeSql`은 SQLite
+DatabaseException만 StorageWait로 분류하고 다른 소비자 예외는 원형으로 보존한다.

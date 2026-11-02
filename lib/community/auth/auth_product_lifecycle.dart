@@ -1,0 +1,79 @@
+part of 'auth_commit_fence.dart';
+
+/// M1f supplies these only after the SAME community DB incarnation has been
+/// bootstrapped/verified and actual native unit/protected adapters are ready.
+/// This is installation configuration, never another auth authority or grant.
+class AuthProductResources {
+  const AuthProductResources({
+    required this.store,
+    required this.dbUuid,
+    required this.protection,
+    required this.businessUnits,
+  });
+  final CommunityStore store;
+  final String dbUuid;
+  final AuthTransitionProtectionPort protection;
+  final AuthBusinessUnitProvider businessUnits;
+}
+
+enum AuthStartupRecovery { none, unavailable, pending, completed }
+
+/// The real service load/reset entry points call this lifecycle. A release must
+/// include the M1f bootstrap registration; absence is an explicit integration
+/// gate, not permission to mutate an active credential without protection.
+class AuthProductLifecycle {
+  static Future<void>? _installing;
+  static Future<void> ensureInstalled() async {
+    AuthCommitFence.requireOutsideSql();
+    if (AuthCommitFenceBindings.sessionTransitions != null) return;
+    final bootstrap = AuthCommitFenceBindings.productBootstrap;
+    if (bootstrap == null) return;
+    final running = _installing;
+    if (running != null) return running;
+    final actual = () async {
+      final resources = await bootstrap();
+      final fence = AuthCommitFence(
+        store: resources.store,
+        dbUuid: resources.dbUuid,
+      );
+      _require(
+        await fence.readDbUuid(resources.store.db) == resources.dbUuid,
+        'db_replaced',
+      );
+      final producer = ControllerSessionTransitions(
+        AuthTransitionController(
+          fence: fence,
+          protection: resources.protection,
+        ),
+      );
+      AuthCommitFenceBindings.businessUnits = resources.businessUnits;
+      AuthCommitFenceBindings.sessionTransitions = producer;
+    }();
+    _installing = actual;
+    try {
+      await actual;
+    } finally {
+      if (identical(_installing, actual)) _installing = null;
+    }
+  }
+
+  static Future<AuthStartupRecovery> start({
+    required Future<ExternalAuthSession?> Function() readSession,
+    AuthSessionTransitions? transitions,
+  }) async {
+    await ensureInstalled();
+    final producer = transitions ?? AuthCommitFenceBindings.sessionTransitions;
+    if (producer is ControllerSessionTransitions) {
+      return producer.recoverAtStartup(readSession: readSession);
+    }
+    return producer == null
+        ? AuthStartupRecovery.unavailable
+        : AuthStartupRecovery.none;
+  }
+}
+
+const _preparationSchema =
+    '''CREATE TABLE IF NOT EXISTS auth_transition_preparation(
+  id INTEGER PRIMARY KEY CHECK(id=1),producer_version INTEGER NOT NULL,
+  db_incarnation TEXT NOT NULL,auth_generation INTEGER NOT NULL,
+  operation_id TEXT NOT NULL,descriptor TEXT NOT NULL)''';

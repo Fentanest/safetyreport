@@ -11,6 +11,10 @@ final class AuthSessionWriterLatch {
   static final _zone = Object();
   Future<T> run<T>(Future<T> Function() body) async {
     AuthCommitFence.requireOutsideSql();
+    _require(
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android,
+      'session_latch_unsupported_platform',
+    );
     final existing = Zone.current[_zone];
     if (existing is _LatchOwner && existing.open) return body();
     final id = newUuidV4();
