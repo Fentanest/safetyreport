@@ -14,6 +14,15 @@
 - `CampaignBoardBuilder`: 저장 상태에서 board를 산출하고, 동결된 attempt는 `campaign_attempt_items` 동결 판을 재생한다.
 - 완료 판단은 M1d 소관이다. M2는 `campaign_runs.state==complete`를 읽어 Pass를 `done`으로 기록할 뿐이며, lineage 변경 뒤 완료된 run은 보류(`lineage_complete_conflict`)한다.
 
+## 2026-11-02 — M1d reconcile·certificate (D53, addendum v2/v3/v4, D54)
+
+- 서명된 `POST /campaign/reconcile`을 보내고 응답을 한 tx(`ReconcileSettler`)로 정착한다. 요청 행(K)은 append-only이며 `prepared→sent→settled|settled_stale|abandoned` 단조 phase만 허용한다(write-ahead 바이트로 ResendExact). 모든 상태 행은 `(run, attempt_seq)` 키이고 attempt가 바뀐 뒤 도착한 늦은 응답은 late 요약만 남기고 현재 attempt를 바꾸지 않는다(AT 결정표 30조합·11행).
+- 완료는 서버 certificate가 로컬 고정값과 일치할 때만 정착한다(manifest_version·manifest_sha256 로컬 재계산·device target_sha256 재계산, 다른 attempt의 certificate 불인정). terminal 전이는 정착 tx의 마지막에 `markCompleteCertified(expectedAttemptSeq)` CAS로 하고 GC 신호를 같은 tx에 쓴다.
+- scope별 독립: Anomaly 3회는 그 scope만 정지, device Absent 면제는 `done:account` 이후 서로 다른 request_id 3개, EmptyTail/합집합 변화는 Anomaly가 아닌 순회 재시작과 capped Wait.
+- due는 `planNext`+`eligibleAt` 한 쌍으로만 계산한다(poll은 새 요청에만, `wait_account`는 account 순회에만). Step 입구와 `nextReconcileDue`가 같은 함수를 쓴다. D54: UploadPause·서버 ingest pause 중 호출 0.
+- 동결 판 사이 board edge를 anchor로 소비해 dropped 목표를 run 단위 U에 보존한다. D32 격리 총량 경보(히스테리시스 20%)와 사건당 1 tx GC(`gcres`·`qevidence` 선삽입, M1e `chdisp` 주입점), M3a `m1dres` 생산자, `runReconcileStep` 진입점을 추가했다.
+- 시험: 결정표 직접 열거, 통합(실제 SQLite·reopen·실패 주입), D32 GC, resolution, due 전수 조합, seed 80 조합(독립 오라클).
+
 ## 2026-11-02 — M1c-A 검수 지적 반영 (동결 불변·전송 fence·committed 업그레이드)
 
 - 동결 API(`freezeAttemptBoard`)는 현재 open attempt에서 최초 1회만 저장하고, 이후는 전체 내용이 같은 재생만 허용한다. 달라진 집합과 닫힌/비현재 attempt는 거절(변경 0)하며 source 색인은 저장하는 같은 pages에서만 도출한다. sender의 checkpoint tx는 동결 확인을 먼저 하고 CAS가 0행이면 tx 전체를 되돌린다.

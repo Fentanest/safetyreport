@@ -1,0 +1,433 @@
+// M1d D32 격리 총량 경보와 GC (설계 v1 §5, v2 §E·§F, addendum v2 V2-4).
+//
+// 원칙
+// - 삭제 근거는 전용 해결 기록 `gcres:<K>`뿐이다. settlement·qack·repair는 근거가 아니다.
+// - 삭제 단위는 격리 event K 하나 = tx 하나. `qevidence:<K>`를 **먼저** insert하고
+//   `qack:<K>`·`qbatch:<K>`를 지운다. marker·qguard·qintent·repair·gcres·qevidence는
+//   지우지 않는다(I1/I3).
+// - 자동 나이·용량 기반 삭제 0. 해결 증거 + 14일 + reopen 1회 이상이 모두 필요하다.
+// - due는 `gc_state{req_gen, eval_gen, next_ms}`; 미래 due 저장은 `req_gen==g0` CAS
+//   (신호가 앞당긴 값을 옛 관측이 덮지 못한다).
+// - M1e `chdisp` 요구(I-E11)는 [ChdispGate] 주입점. 기본은 비활성(M1e가 켠다).
+library;
+
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+import 'package:sqflite/sqflite.dart';
+
+import '../v3/wire.dart' show v3SourceKey;
+import 'campaign_store.dart';
+import 'manifest.dart';
+import 'reconcile_cert.dart';
+import 'reconcile_constants.dart';
+import 'reconcile_model.dart';
+import 'reconcile_rec_store.dart';
+
+const _state = 'v3_client_state';
+
+/// 정확한 content 튜플 (owner/scope 밖의 4개 필드 + 키).
+class GcTuple {
+  const GcTuple(this.sourceReportKey, this.contentRevision, this.raw, this.supp);
+  final String sourceReportKey;
+  final int contentRevision;
+  final String? raw;
+  final String? supp;
+  String get digest => sha256
+      .convert(utf8.encode(jsonEncode([sourceReportKey, contentRevision, raw, supp])))
+      .toString();
+  @override
+  bool operator ==(Object other) => other is GcTuple && other.digest == digest;
+  @override
+  int get hashCode => digest.hashCode;
+}
+
+/// 저장된 qbatch 본문에서 K의 정확한 튜플을 재계산한다(요약을 믿지 않음).
+GcTuple? defaultTupleOf(Map<String, Object?> qbatch) {
+  final events = qbatch['events'];
+  if (events is! List || events.length != 1 || events.single is! Map) return null;
+  final e = (events.single as Map).cast<String, Object?>();
+  final id = e['source_report_id'];
+  final rev = e['source_revision'];
+  final raw = (e['raw'] as Map?)?['sha256'];
+  if (id is! String || rev is! int) return null;
+  return GcTuple(v3SourceKey(id), rev, raw as String?, e['supplement_sha256'] as String?);
+}
+
+/// 해결 증거 (GR-C | GR-N). 재검증 가능한 압축 참조만 담는다.
+class GcEvidence {
+  const GcEvidence(this.type, this.ref);
+  final String type; // 'GR-C' | 'GR-N'
+  final Map<String, Object?> ref;
+}
+
+/// GR-N 같은 외부 증거(M1c receipt 등)를 주입한다. tx 안에서 다시 호출된다.
+abstract interface class GcNormalEvidence {
+  Future<GcEvidence?> verify(
+      DatabaseExecutor tx, String scope, String eventId, GcTuple tuple);
+}
+
+/// M1e `chdisp:qack:<K>` 추가 필요 조건 (I-E11). 기본 비활성.
+typedef ChdispGate = Future<bool> Function(
+    DatabaseExecutor tx, String scope, String eventId);
+
+class GcResult {
+  const GcResult({
+    required this.deleted,
+    required this.bytes,
+    required this.remaining,
+    required this.next,
+    this.recorded = 0,
+  });
+  final int deleted;
+  final int bytes;
+  final bool remaining;
+  final Due next;
+  final int recorded;
+}
+
+class QuarantineQuota {
+  const QuarantineQuota({
+    required this.bytes,
+    required this.events,
+    required this.softExceeded,
+    required this.hardExceeded,
+    required this.worstScope,
+  });
+  final int bytes;
+  final int events;
+  final bool softExceeded;
+  final bool hardExceeded;
+  final String? worstScope;
+}
+
+class ReconcileGc {
+  ReconcileGc({
+    required this.store,
+    this.normalEvidence,
+    GcTuple? Function(Map<String, Object?> qbatch)? tupleOf,
+    this.chdispGate,
+    DateTime Function()? clock,
+    this.minAge = gcMinAge,
+  })  : tupleOf = tupleOf ?? defaultTupleOf,
+        _clock = clock ?? DateTime.now;
+
+  final CampaignStore store;
+  final GcNormalEvidence? normalEvidence;
+  final GcTuple? Function(Map<String, Object?>) tupleOf;
+  final ChdispGate? chdispGate;
+  final DateTime Function() _clock;
+  final Duration minAge;
+
+  // ---- 총량 측정 (raw 복사 0: SQLite length() 합) ---------------------------------
+
+  Future<Map<String, ({int bytes, int events})>> measure(DatabaseExecutor ex) async {
+    final rows = await ex.rawQuery(
+      "SELECT scope, "
+      "SUM(CASE WHEN substr(key,1,7)='qbatch:' OR substr(key,1,5)='qack:' THEN length(CAST(value AS BLOB)) ELSE 0 END) b, "
+      "SUM(CASE WHEN substr(key,1,7)='qbatch:' THEN 1 ELSE 0 END) n "
+      "FROM $_state GROUP BY scope",
+    );
+    return {
+      for (final r in rows)
+        r['scope'] as String: (
+          bytes: (r['b'] as num?)?.toInt() ?? 0,
+          events: (r['n'] as num?)?.toInt() ?? 0
+        ),
+    };
+  }
+
+  /// 경보 평가. 소프트 on/off에 히스테리시스 20%를 둔다. on 전환은 GC 신호.
+  Future<QuarantineQuota> evaluateQuota(DatabaseExecutor ex, {bool signal = true}) async {
+    final m = await measure(ex);
+    var total = 0, events = 0;
+    String? worst;
+    var worstBytes = -1;
+    var soft = false, hard = false;
+    for (final e in m.entries) {
+      total += e.value.bytes;
+      events += e.value.events;
+      if (e.value.bytes > worstBytes) {
+        worstBytes = e.value.bytes;
+        worst = e.key;
+      }
+      if (e.value.bytes >= quarantineSoftBytes || e.value.events >= quarantineSoftCount) soft = true;
+      if (e.value.bytes >= quarantineHardBytes || e.value.events >= quarantineHardCount) hard = true;
+    }
+    if (total >= quarantineAppHardBytes) hard = true;
+    final rec = RecStore(ex);
+    final prev = await rec.get(recGlobalRun, 0, 'quota');
+    final wasOn = prev?['warn'] == true;
+    var warn = wasOn;
+    if (soft) {
+      warn = true;
+    } else if (wasOn) {
+      // 히스테리시스: 소프트 값의 80% 아래로 내려가야 해제
+      final okBytes = m.values.every((v) => v.bytes < quarantineSoftBytes * (1 - quarantineHysteresis));
+      final okEvents = m.values.every((v) => v.events < quarantineSoftCount * (1 - quarantineHysteresis));
+      if (okBytes && okEvents) warn = false;
+    }
+    if (warn != wasOn) {
+      final now = _clock().toUtc();
+      await rec.put(recGlobalRun, 0, 'quota', {'warn': warn, 'at_ms': now.millisecondsSinceEpoch}, now);
+      if (warn && signal) await rec.signalGc(now);
+    }
+    return QuarantineQuota(
+        bytes: total, events: events, softExceeded: warn, hardExceeded: hard, worstScope: worst);
+  }
+
+  // ---- reopen 카운터 (GC 14일 조건의 "한 번 이상의 reopen") ------------------------
+
+  Future<void> recordReopen({ReconcileUnitGuard guard = const AlwaysValidGuard()}) =>
+      store.transaction((tx) async {
+        if (!await guard.valid(tx)) return;
+        final rec = RecStore(tx);
+        final c = (await rec.get(recGlobalRun, 0, 'reopen'))?['n'] as int? ?? 0;
+        await rec.put(recGlobalRun, 0, 'reopen', {'n': c + 1}, _clock().toUtc());
+      });
+
+  // ---- 해결 증거 판정 ----------------------------------------------------------------
+
+  /// GR-C: device certificate가 완료(status complete, 제외 0)이고 target_sha256을 동결
+  /// manifest 항목으로 재계산해 일치하며, 그 항목 집합에 정확한 튜플이 포함된다.
+  Future<GcEvidence?> _grC(DatabaseExecutor tx, GcTuple t) async {
+    final runs = await tx.query('campaign_runs', columns: ['run_key']);
+    for (final r in runs) {
+      final runKey = r['run_key'] as String;
+      final attempts = await tx.rawQuery(
+          'SELECT DISTINCT attempt_seq FROM campaign_attempt_items WHERE run_key=?', [runKey]);
+      for (final a in attempts) {
+        final seq = (a['attempt_seq'] as num).toInt();
+        final rec = RecStore(tx);
+        final cert = await rec.get(runKey, seq, 'cert:device');
+        if (cert == null || cert['status'] != 'complete') continue;
+        final pages = await tx.query('campaign_attempt_items',
+            where: 'run_key=? AND attempt_seq=?', whereArgs: [runKey, seq], orderBy: 'page_idx');
+        final items = <CampaignItem>[
+          for (final p in pages)
+            for (final e in jsonDecode(p['items_json'] as String) as List)
+              CampaignItem.fromJson((e as Map).cast<String, Object?>())
+        ];
+        if (deviceTargetSha256(items) != cert['target_sha256']) continue;
+        final contains = items.any((i) =>
+            GcTuple(i.sourceReportKey, i.contentRevision, i.rawSha256, i.supplementSha256) == t);
+        if (!contains) continue;
+        return GcEvidence('GR-C', {
+          'certificate_id': cert['certificate_id'],
+          'target_sha256': cert['target_sha256'],
+          'manifest_version': cert['manifest_version'],
+          'run_key': runKey,
+          'attempt_seq': seq,
+        });
+      }
+    }
+    return null;
+  }
+
+  Future<GcEvidence?> _evidence(
+      DatabaseExecutor tx, String scope, String k, GcTuple t) async {
+    final c = await _grC(tx, t);
+    if (c != null) return c;
+    return normalEvidence?.verify(tx, scope, k, t);
+  }
+
+  Future<Map<String, Object?>?> _row(DatabaseExecutor tx, String scope, String key) async {
+    final rows = await tx.query(_state,
+        columns: ['value'], where: 'scope=? AND key=?', whereArgs: [scope, key]);
+    if (rows.isEmpty) return null;
+    final decoded = jsonDecode(rows.single['value'] as String);
+    return decoded is Map ? decoded.cast<String, Object?>() : null;
+  }
+
+  Future<int> _rowBytes(DatabaseExecutor tx, String scope, String key) async {
+    final rows = await tx.rawQuery(
+        'SELECT length(CAST(value AS BLOB)) n FROM $_state WHERE scope=? AND key=?',
+        [scope, key]);
+    return rows.isEmpty ? 0 : (rows.single['n'] as num).toInt();
+  }
+
+  Future<void> _putRow(DatabaseExecutor tx, String scope, String key,
+          Map<String, Object?> v, {bool replace = false}) =>
+      tx.insert(
+        _state,
+        {'scope': scope, 'key': key, 'value': jsonEncode(v)},
+        conflictAlgorithm:
+            replace ? ConflictAlgorithm.replace : ConflictAlgorithm.ignore,
+      );
+
+  // ---- 한 event: gcres 기록 단계와 삭제 단계 ------------------------------------------
+
+  /// 해결 증거가 확인되면 `gcres:<K>`를 쓴다(no-replace, 영구). 기록 여부 반환.
+  Future<bool> _recordResolution(
+    DatabaseExecutor tx,
+    String scope,
+    String k,
+    ReconcileUnitGuard guard,
+  ) async {
+    if (!await guard.valid(tx)) return false;
+    if (await _row(tx, scope, 'gcres:$k') != null) return false;
+    final qb = await _row(tx, scope, 'qbatch:$k');
+    if (qb == null) return false;
+    final t = tupleOf(qb);
+    if (t == null) return false;
+    final ev = await _evidence(tx, scope, k, t);
+    if (ev == null) return false;
+    final reopen = (await RecStore(tx).get(recGlobalRun, 0, 'reopen'))?['n'] as int? ?? 0;
+    await _putRow(tx, scope, 'gcres:$k', {
+      'k': k,
+      'tuple_digest': t.digest,
+      'type': ev.type,
+      'ref': ev.ref,
+      'created_ms': _clock().toUtc().millisecondsSinceEpoch,
+      'reopen_at_create': reopen,
+      'verifier': 1,
+    });
+    return true;
+  }
+
+  /// 삭제 tx 하나 (설계 v2 §F). 재검증 후 `qevidence` 선삽입 → qack/qbatch 삭제.
+  /// 삭제한 바이트 수를 돌려준다(0 = 삭제 없음).
+  Future<int> _deleteOne(
+    DatabaseExecutor tx,
+    String scope,
+    String k,
+    ReconcileUnitGuard guard,
+  ) async {
+    if (!await guard.valid(tx)) return 0;
+    final res = await _row(tx, scope, 'gcres:$k');
+    if (res == null) return 0;
+    final qb = await _row(tx, scope, 'qbatch:$k');
+    final hasAck = await _row(tx, scope, 'qack:$k') != null;
+    if (qb == null && !hasAck) return 0; // 이미 삭제됨(멱등)
+    final t = qb == null ? null : tupleOf(qb);
+    if (qb != null && (t == null || t.digest != res['tuple_digest'])) return 0;
+    // (a)(b) 증거 재검증
+    if (t != null) {
+      final ev = await _evidence(tx, scope, k, t);
+      if (ev == null || ev.type != res['type']) return 0;
+    }
+    // (c) K를 가리키는 미해결 intent 없음 (repair 없이 남은 qintent)
+    final intents = await tx.query(_state,
+        columns: ['key', 'value'],
+        where: "scope=? AND substr(key,1,8)='qintent:'",
+        whereArgs: [scope]);
+    for (final row in intents) {
+      final v = jsonDecode(row['value'] as String);
+      if (v is Map && v['quarantined_event_id'] == k) {
+        if (await _row(tx, scope, 'repair:$k') == null) return 0;
+      }
+    }
+    // (d) 14일 + 그 사이 reopen 1회 이상
+    final created = (res['created_ms'] as num).toInt();
+    if (_clock().toUtc().millisecondsSinceEpoch - created < minAge.inMilliseconds) return 0;
+    final reopen = (await RecStore(tx).get(recGlobalRun, 0, 'reopen'))?['n'] as int? ?? 0;
+    if (reopen <= ((res['reopen_at_create'] as num?)?.toInt() ?? 0)) return 0;
+    // M1e 추가 조건: chdisp 존재 (기본 비활성)
+    if (chdispGate != null && !await chdispGate!(tx, scope, k)) return 0;
+
+    final size = await _rowBytes(tx, scope, 'qbatch:$k');
+    final ackSize = await _rowBytes(tx, scope, 'qack:$k');
+    // qevidence를 먼저 insert (no-replace)
+    await _putRow(tx, scope, 'qevidence:$k', {
+      'k': k,
+      'raw_sha256': t?.raw,
+      'size': size,
+      'source_report_key': t?.sourceReportKey,
+      'content_revision': t?.contentRevision,
+      'gcres_ref': res['type'],
+      'deleted_ms': _clock().toUtc().millisecondsSinceEpoch,
+    });
+    await tx.delete(_state, where: 'scope=? AND key=?', whereArgs: [scope, 'qack:$k']);
+    await tx.delete(_state, where: 'scope=? AND key=?', whereArgs: [scope, 'qbatch:$k']);
+    return size + ackSize;
+  }
+
+  /// 한 번의 GC 실행. 후보는 `quarantined:` marker를 가진 K 중 qbatch/qack가 남은 것.
+  /// 사건마다 독립 tx. 남으면 `remaining=true`.
+  Future<GcResult> gcStep({
+    ReconcileUnitGuard guard = const AlwaysValidGuard(),
+    int budgetEvents = gcBudgetEvents,
+    Duration budgetTime = gcBudgetTime,
+  }) async {
+    final started = DateTime.now();
+    // g0는 평가 시작 전에 읽는다: 이후 신호는 CAS로 보존된다.
+    final g0 = await store.transaction((tx) async => (await RecStore(tx).readGc()).reqGen);
+    await store.transaction((tx) async {
+      // UnitFence: 철회된 참가자는 경보 상태·GC 신호도 쓰지 않는다.
+      if (await guard.valid(tx)) await evaluateQuota(tx);
+    });
+
+    final cands = await store.db.rawQuery(
+      "SELECT scope, substr(key,13) k FROM $_state WHERE substr(key,1,12)='quarantined:' "
+      "AND (EXISTS(SELECT 1 FROM $_state b WHERE b.scope=$_state.scope AND b.key='qbatch:'||substr($_state.key,13)) "
+      "OR EXISTS(SELECT 1 FROM $_state a WHERE a.scope=$_state.scope AND a.key='qack:'||substr($_state.key,13))) "
+      "ORDER BY scope, key",
+    );
+    var deleted = 0, bytes = 0, recorded = 0, visited = 0;
+    var budgetHit = false;
+    for (final c in cands) {
+      if (visited >= budgetEvents || DateTime.now().difference(started) > budgetTime) {
+        budgetHit = true;
+        break;
+      }
+      visited++;
+      final scope = c['scope'] as String;
+      final k = c['k'] as String;
+      final (bool, int) r;
+      try {
+        r = await store.transaction((tx) async {
+          final rec = await _recordResolution(tx, scope, k, guard);
+          final b = await _deleteOne(tx, scope, k, guard);
+          return (rec, b);
+        });
+      } on DatabaseException {
+        // 저장소 실패: 그 사건은 전부 롤백됐다. 이번 실행을 접고 due는 미루지 않는다.
+        final at = _clock().toUtc().add(const Duration(minutes: 1));
+        return GcResult(
+            deleted: deleted,
+            bytes: bytes,
+            remaining: true,
+            next: RunnableAt(at),
+            recorded: recorded);
+      }
+      if (r.$1) recorded++;
+      if (r.$2 > 0) {
+        deleted++;
+        bytes += r.$2;
+      }
+    }
+    // 아직 삭제 가능성이 있는 후보(증거 있음 + 14일 미경과 등)가 남았는지
+    final remainingCands = budgetHit;
+    final now = _clock().toUtc();
+    final nextMs = remainingCands
+        ? now.add(gcExhaustedRetry).millisecondsSinceEpoch
+        : now.add(gcIdleInterval).millisecondsSinceEpoch;
+    final saved = await store.transaction((tx) async {
+      if (!await guard.valid(tx)) return false;
+      return RecStore(tx).casGcDue(g0, nextMs, now);
+    });
+    final due = await nextGcDue(store, now: now);
+    return GcResult(
+      deleted: deleted,
+      bytes: bytes,
+      remaining: remainingCands || !saved,
+      next: due,
+      recorded: recorded,
+    );
+  }
+}
+
+/// 읽기 전용: GC의 다음 실행 시각 (과거 값은 now로 정규화, V2-4.3).
+Future<Due> nextGcDue(CampaignStore store, {required DateTime now, DatabaseExecutor? executor}) async {
+  final s = await RecStore(executor ?? store.db).readGc();
+  if (s.evalGen < s.reqGen) return RunnableAt(now.toUtc());
+  final ms = s.nextMs;
+  if (ms == null) return RunnableAt(now.toUtc());
+  final t = DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true);
+  return RunnableAt(t.isBefore(now.toUtc()) ? now.toUtc() : t);
+}
+
+/// 새 격리 저장 전 호출: 하드 상한이면 typed storage wait로 처리하고 자동 삭제로
+/// 용량을 만들지 않는다 (D32). M1c/M1f가 `quarantineEntry` 앞에서 부른다.
+Future<bool> quarantineWriteAllowed(ReconcileGc gc, DatabaseExecutor ex) async =>
+    !(await gc.evaluateQuota(ex, signal: false)).hardExceeded;
