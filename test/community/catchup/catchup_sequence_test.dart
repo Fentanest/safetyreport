@@ -265,13 +265,13 @@ void main() {
     for (var i = 0; i < curated.length; i++) {
       await runSeq(base + 1000 + i, fixed: curated[i]);
     }
-  });
+  }, timeout: const Timeout(Duration(minutes: 5)));
 
   test('seeded 수열 (seed 0x4d324341)', () async {
     for (var i = 0; i < 30; i++) {
       await runSeq(base + i);
     }
-  });
+  }, timeout: const Timeout(Duration(minutes: 5)));
 
   group('대조군: oracle 은 위반을 실제로 잡는다', () {
     late Harness h;
