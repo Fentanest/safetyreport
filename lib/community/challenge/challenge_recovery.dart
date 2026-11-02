@@ -144,7 +144,7 @@ class ChallengeRecovery {
       for (final key in candidates) {
         if (fence != null && !await fence()) break;
         final token = gate.writeToken();
-        if (await _handleCopy(key, holds[key])) gate.recordWriteSuccess(token);
+        if (await _handleCopy(key)) gate.recordWriteSuccess(token);
         processed++;
         if (holds[key] == null && key.compareTo(last) > 0) last = key;
       }
@@ -234,7 +234,7 @@ class ChallengeRecovery {
   }
 
   /// Returns true when the transaction wrote a decision.
-  Future<bool> _handleCopy(String key, Chhold? hold) async {
+  Future<bool> _handleCopy(String key) async {
     if (key.startsWith('qack:')) {
       return v3Atomic(state, (tx) async {
         final q = await tx.read(key);
@@ -299,18 +299,26 @@ class ChallengeRecovery {
           await writeChdisp(tx, key, const Chdisp(ChdispKind.undecodable));
           await tx.remove(chholdKey(key));
         case _Verdict.unknown:
-          await _hold(tx, key, hold);
+          return _hold(tx, key);
       }
       return true;
     });
   }
 
-  Future<void> _hold(V3State tx, String key, Chhold? prior) async {
-    // The hold is re-read inside the transaction: a snapshot taken before the
-    // transaction may be older than a concurrent writer's.
+  /// Returns true when the transaction wrote (a new hold or a closing record).
+  Future<bool> _hold(V3State tx, String key) async {
+    // The hold is re-read inside the transaction: the candidate list is only a
+    // hint and may be older than a concurrent writer's. Every guard that made
+    // the copy a candidate is applied again to what was just read.
     final current = Chhold.fromJson(await tx.read(chholdKey(key)));
-    final tries = (current?.tries ?? 0) + 1;
     final now = _clock();
+    if (current != null &&
+        current.nextRetryMs > now.toUtc().millisecondsSinceEpoch &&
+        !_holdPulled(current)) {
+      // Another sweep already spent this try and set a later retry time.
+      return false;
+    }
+    final tries = (current?.tries ?? 0) + 1;
     // The ACK's own deadline: a copy whose challenge window has passed is
     // closed instead of held forever.
     final ack = await tx.read(key);
@@ -320,7 +328,7 @@ class ChallengeRecovery {
     if (expires != null && !expires.isAfter(now.toUtc())) {
       await writeChdisp(tx, key, const Chdisp(ChdispKind.expiredHold));
       await tx.remove(chholdKey(key));
-      return;
+      return true;
     }
     if (tries >= chholdMaxTries) {
       await writeChdisp(
@@ -329,7 +337,7 @@ class ChallengeRecovery {
         const Chdisp(ChdispKind.untrusted, reason: 'unverifiable'),
       );
       await tx.remove(chholdKey(key));
-      return;
+      return true;
     }
     await tx.write(
       chholdKey(key),
@@ -341,6 +349,7 @@ class ChallengeRecovery {
         appVersion: appVersion,
       ).toJson(),
     );
+    return true;
   }
 
   /// The expectation a copy is verified against: the request body persisted
