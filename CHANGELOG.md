@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-11-02 — M2 재동의(ConsentCatchup) v3 branch: Job/Pass·rebind·board·attempt 호출 (D53)
+
+- `ConsentCatchup.dispatch`가 호출처 3곳(포그라운드 훅·headless)의 진입점이 됐다. 프로토콜이 v3면 campaign branch만 실행하고(`rawV2Ready`·`collectAll`·`reshare`·`outbox`·`report_latest`·HTTP 0), v2(기본)면 동결된 기존 `run`으로 간다. 프로토콜·directive 공급자는 `ConsentCatchup.protocolResolver`/`directiveProvider` 주입점이며 기본값은 기존 동작이다(M1b/M1f가 채운다).
+- Job 값은 다시 쓰지 않는다(legacy 바이트 보존). 변경 상태는 Pass(`ccpass:`, binding별, `ver` CAS)와 Job overlay(`ccjobx:`)에만 있다. 더 새 grant의 Job이 있으면 overlay로 supersede하고, legacy `completed`도 예약으로 취급한다.
+- rebind: 재동의 뒤 현재 binding으로 옮기는 일을 journal 행 추가만으로 한다(outbox·report_latest 0, 표식 `ccm:`로 멱등, revision은 wire floor·journal 최댓값·전역 최댓값보다 큼). 이미 끝난 Pass에도 늦게 생긴 옛 binding 행은 미동결 attempt에서 회수한다.
+- X3 Link: 최초 생성 / 같은 binding 접수 / binding rollover(`rollAttempt`, commit·demand·rate limit과 무관) / 이미 연결. X4 후속 판은 commit 뒤 digest 변화(D1)나 stale target(D2)이 있을 때 rate limit(기본 10분·24시간 16회, 매번 재계산)을 지나 `Roll→ReRev→동결`로 연다.
+- `CampaignBoardBuilder`: 저장 상태에서 board를 산출하고, 동결된 attempt는 `campaign_attempt_items` 동결 판을 재생한다.
+- 완료 판단은 M1d 소관이다. M2는 `campaign_runs.state==complete`를 읽어 Pass를 `done`으로 기록할 뿐이며, lineage 변경 뒤 완료된 run은 보류(`lineage_complete_conflict`)한다.
+
 ## 2026-11-02 — M1c-A campaign attempt 계약 (D53)
 
 - `campaign_attempts` 표와 `campaign_runs.attempt_seq` CAS를 추가했다. 모든 run은 항상 open attempt 1개를 가지며(신규 run은 같은 tx에서 attempt 1, 기존 DB는 `init`에서 보충), `rollAttempt(reason=rollover|content_change|stale_target, expectedSeq)`는 한 tx에서 옛 attempt의 checkpoint를 archived로 보존하고 새 미동결 attempt를 연다. 기대 seq 불일치·종결 run은 변경 0이다.

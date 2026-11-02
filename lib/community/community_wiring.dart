@@ -142,7 +142,7 @@ class CommunityWiring {
         store: store,
         runUpload: uploader.requestCommunityUpload,
       );
-      await ConsentCatchup(store).run(
+      await ConsentCatchup(store).dispatch(
         verify: () async => (await communityGate.requireFresh()).canEnter,
         manifest: () async => (await refreshManifest(store)).isOk,
         collectAll: () async {
