@@ -1127,4 +1127,15 @@ void main() {
     expect(result.fault, startsWith('board_changed'));
     expect(await store.db.query('campaign_attempt_items'), isEmpty);
   });
+
+  test('M1c-A 업그레이드: commit 전 중단된 이전 버전 run도 재개 write-ahead에서 동결 행이 정착된다', () async {
+    await runSend(budget: const CampaignSliceBudget(maxRequests: 1));
+    final version = (await store.loadRun(testKey()))!.checkpoint['manifest_version'];
+    await store.db.delete('campaign_attempt_items');
+    await store.db.delete('campaign_attempt_source');
+    final again = await runSend(at: now.add(const Duration(hours: 1)));
+    expect(again.committed, isTrue, reason: '${again.fault}');
+    expect((await store.loadRun(testKey()))!.checkpoint['manifest_version'], version);
+    expect(await store.db.query('campaign_attempt_source'), hasLength(3));
+  });
 }
