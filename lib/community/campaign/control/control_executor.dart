@@ -1,0 +1,149 @@
+// Dart 실행기: withUnit / withWrite / repairDelivery (정본 §4.4, §7).
+//
+// 종료는 항상 "실제 Future의 settled"에 연결한다. 외부 timeout wrapper의 반환은
+// 종료 증거가 아니다. 응답 유실 시 같은 requestId 재호출은 저장 결과만 돌려주고
+// body/transaction을 두 번 실행하지 않는다.
+library;
+
+import 'dart:async';
+
+import 'control_ledger.dart';
+import 'control_ports.dart';
+import 'control_types.dart';
+
+/// body에 전달되는 fence. DB incarnation은 immutable이다.
+class UnitFence {
+  UnitFence({required this.handle, required this.dbUuid, required this.scope});
+  final String handle;
+  final String dbUuid;
+  final Object? scope;
+}
+
+class UnitOutcome<T> {
+  UnitOutcome.ran(this.value) : grant = 'FirstExecutionGrant';
+  UnitOutcome.skipped(this.grant) : value = null;
+  final T? value;
+  final String grant;
+  bool get didRun => grant == 'FirstExecutionGrant';
+}
+
+class ControlExecutor {
+  ControlExecutor({
+    required this.control,
+    required this.newRequestId,
+  });
+
+  final CampaignControlPort control;
+  final String Function() newRequestId;
+
+  /// 같은 requestId는 isolate 안에서 single-flight (body 한 번).
+  final Map<String, Future<Object?>> _flights = {};
+
+  /// 유닛 실행. [children]은 body가 시작한 모든 child Future이며 finally에서 join한다.
+  Future<UnitOutcome<T>> withUnit<T>({
+    required String unit,
+    required String dbUuid,
+    required Object? scope,
+    String? parent,
+    required Future<T> Function(UnitFence fence, List<Future<Object?>> children) body,
+  }) async {
+    final reserve = await control.reserveUnit(
+      requestId: newRequestId(),
+      unit: unit,
+      dbUuid: dbUuid,
+      parentHandle: parent,
+    );
+    if (reserve.status != 'Granted') return UnitOutcome.skipped(reserve.status);
+    final handle = reserve.data['handle'] as String;
+    final enter = await control.enterUnit(handle, newRequestId());
+    if (enter.status != 'FirstExecutionGrant') {
+      return UnitOutcome.skipped(enter.status); // 관찰만, body 0
+    }
+    final children = <Future<Object?>>[];
+    try {
+      final v = await body(UnitFence(handle: handle, dbUuid: dbUuid, scope: scope), children);
+      return UnitOutcome.ran(v);
+    } finally {
+      // timeout을 종료로 바꾸지 않는다: 시작한 child를 실제로 기다린다.
+      for (final c in children) {
+        try {
+          await c;
+        } catch (_) {}
+      }
+      await control.end(handle, newRequestId()); // 실패/응답 유실이면 행 유지
+    }
+  }
+
+  /// 업무 쓰기. [action]은 실제 DB transaction을 시작해 그 Future를 돌려준다.
+  /// Close는 그 Future의 실제 settled 뒤에만 한다.
+  Future<UnitOutcome<T>> withWrite<T>(
+    UnitFence fence,
+    Future<T> Function() action,
+  ) async {
+    final begin = await control.beginWrite(fence.handle, newRequestId());
+    if (begin.status != 'Granted') return UnitOutcome.skipped(begin.status);
+    final permit = begin.data['permit'] as String;
+    final enter = await control.enterWrite(permit, newRequestId());
+    if (enter.status != 'FirstExecutionGrant') {
+      return UnitOutcome.skipped(enter.status);
+    }
+    final actual = action();
+    try {
+      return UnitOutcome.ran(await actual);
+    } finally {
+      try {
+        await actual.then<void>((_) {}, onError: (_) {});
+      } catch (_) {}
+      await control.actualTxnEnd(permit, newRequestId());
+    }
+  }
+
+  /// 같은 requestId의 body 전체 single-flight.
+  Future<T> singleFlight<T>(String requestId, Future<T> Function() body) {
+    final existing = _flights[requestId];
+    if (existing != null) return existing as Future<T>;
+    final f = body();
+    _flights[requestId] = f;
+    return f;
+  }
+}
+
+/// §7 repairOne: 동일 intent의 동일 UUID/unique/abs_due로만 적용한다.
+Future<Res> repairDelivery({
+  required CampaignControlLedger ledger,
+  required CampaignWorkPort wm,
+  required String epoch,
+  required int seq,
+  required String Function() newRequestId,
+  required int Function() wallMs,
+}) async {
+  final begin = await ledger.beginApply(epoch, seq, newRequestId());
+  if (begin.status != 'ApplyGrant') return begin;
+  final uuid = begin.data['request_uuid'] as String;
+  final unique = begin.data['unique_name'] as String;
+  final absDue = begin.data['abs_due_ms'] as int?;
+  WorkObs obs;
+  try {
+    obs = await wm.getWorkInfo(uuid);
+  } catch (_) {
+    obs = WorkObs.queryFailed; // 조회 실패는 "없음"이 아니다
+  }
+  if (obs == WorkObs.absent) {
+    try {
+      await wm.enqueueKeep(
+        requestUuid: uuid,
+        uniqueName: unique,
+        delayMs: absDue == null ? 0 : (absDue - wallMs()).clamp(0, 1 << 40),
+        input: {'epoch': epoch, 'seq': seq, 'intent': begin.data['intent_id'], 'uuid': uuid},
+      );
+    } catch (_) {
+      return ledger.recordApplyFailure(epoch, seq, newRequestId());
+    }
+    return ledger.recordApplied(epoch, seq, newRequestId());
+  }
+  final r = await ledger.reconcileObserved(epoch, seq, obs, newRequestId());
+  if (r.status == 'EnqueueNeeded') {
+    return ledger.recordApplyFailure(epoch, seq, newRequestId());
+  }
+  return r;
+}
