@@ -145,9 +145,11 @@ void main() {
           );
         }
         if (r.url.path.endsWith('/logout')) {
+          expect(f.protection.open, 0);
+          expect(f.latch, isNull);
           expect(
             (await f.fence.readAuthority())!.phase,
-            anyOf(AuthPhase.transitioning, AuthPhase.stable),
+            anyOf(AuthPhase.loggedOut, AuthPhase.stable),
           );
           return http.Response('', 204);
         }

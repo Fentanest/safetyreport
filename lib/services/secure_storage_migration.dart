@@ -76,13 +76,32 @@ class SecureStorageMigration {
     @visibleForTesting Future<bool> Function()? clearAndroidStorage,
     @visibleForTesting bool? isAndroid,
   }) async {
+    final secure = storage ?? _storage;
+    if (AuthCommitFenceBindings.sessionTransitions == null) {
+      final bool empty;
+      try {
+        empty = (await secure.readAll()).isEmpty;
+      } catch (_) {
+        throw const AuthStorageWait();
+      }
+      if (empty) {
+        final prefs = await SharedPreferences.getInstance();
+        if (!await prefs.setBool(
+          AppPrefsKeys.secureStorageV11Initialized,
+          true,
+        )) {
+          throw StateError('secure_storage_marker_failed');
+        }
+        return; // No credential reset, native clear, or authority grant.
+      }
+    }
+    await AuthProductLifecycle.ensureInstalled();
     final transitions = AuthCommitFenceBindings.sessionTransitions;
     if (transitions == null) {
       throw const AuthFenceWait('transition_provider_unavailable');
     }
-    final secure = storage ?? _storage;
     await transitions.apply(
-      AuthSessionChange(AuthTransitionTarget.logout()),
+      AuthSessionChange(AuthTransitionTarget.logout(), explicitRecovery: true),
       effect: () async {
         if (isAndroid ??
             (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)) {

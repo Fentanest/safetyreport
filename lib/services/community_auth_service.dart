@@ -227,8 +227,23 @@ class CommunityAuthService {
 
   Future<void> _changeSession(
     AuthSessionChange change,
-    Future<void> Function() effect,
-  ) async {
+    Future<void> Function() effect, {
+    Future<void> Function()? whenNoSession,
+  }) async {
+    if (sessionTransitions == null &&
+        change.target.phase == AuthPhase.loggedOut) {
+      final String? raw;
+      try {
+        raw = await _storage.read(key: sessionKey);
+      } catch (_) {
+        throw const AuthStorageWait();
+      }
+      if (raw == null) {
+        await whenNoSession?.call();
+        return;
+      }
+    }
+    await AuthProductLifecycle.ensureInstalled();
     final transitions = sessionTransitions;
     if (transitions == null) {
       throw const AuthFenceWait('transition_provider_unavailable');
@@ -294,6 +309,19 @@ class CommunityAuthService {
 
   /// 저장소에서 상태를 다시 읽는다(앱 시작·설정 화면 진입).
   Future<void> load() async {
+    final recovery = await AuthProductLifecycle.start(
+      readSession: externalAuthSession,
+      transitions: _sessionTransitions,
+    );
+    if (recovery == AuthStartupRecovery.pending) {
+      final session = await _readSession();
+      _emit(
+        CommunityAccountPhase.reauthRequired,
+        account: session?.info,
+        notice: '이전 계정 변경을 확인하지 못했습니다. 다시 로그인하거나 연결을 해제해 주세요.',
+      );
+      return;
+    }
     await _retireForeignSession();
     if (_candidate != null) return; // 확인 대기 중이면 그대로 둔다.
     if (state.value.phase == CommunityAccountPhase.exchanging) return;
@@ -905,17 +933,21 @@ class CommunityAuthService {
     if (candidate != null) unawaited(_logoutLocal(candidate.tokens.access));
     final s = await _readSession();
     var confirmed = false;
+    String? retiredAccess;
     await _changeSession(
-      AuthSessionChange(AuthTransitionTarget.logout()),
+      AuthSessionChange(AuthTransitionTarget.logout(), explicitRecovery: true),
       () async {
         final current = await _readSession();
-        if (current != null && current.accessToken.isNotEmpty) {
-          confirmed = await _logoutLocal(current.accessToken);
-        }
+        retiredAccess = current?.accessToken;
         await _storage.delete(key: 'community_v3_attestation_pending');
         await _storage.delete(key: sessionKey);
       },
+      whenNoSession: () =>
+          _storage.delete(key: 'community_v3_attestation_pending'),
     );
+    if (retiredAccess != null && retiredAccess!.isNotEmpty) {
+      confirmed = await _logoutLocal(retiredAccess!);
+    }
     await _emitBase(
       notice: s == null
           ? null
@@ -937,10 +969,18 @@ class CommunityAuthService {
     _candidate = null;
     final s = await _readSession();
     await _changeSession(
-      AuthSessionChange(AuthTransitionTarget.logout(modeClear: true)),
+      AuthSessionChange(
+        AuthTransitionTarget.logout(modeClear: true),
+        explicitRecovery: true,
+      ),
       () async {
         await _storage.delete(key: 'community_v3_attestation_pending');
         await _storage.delete(key: sessionKey);
+        await _storage.delete(key: pendingLoginKey);
+        await _storage.delete(key: consumedCallbackKey);
+      },
+      whenNoSession: () async {
+        await _storage.delete(key: 'community_v3_attestation_pending');
         await _storage.delete(key: pendingLoginKey);
         await _storage.delete(key: consumedCallbackKey);
       },
@@ -1232,6 +1272,7 @@ class _CandidateSession {
   _CandidateSession(this.tokens, this.user) : loginInstance = newUuidV4() {
     change = AuthSessionChange(
       AuthTransitionTarget.login(user.id, loginInstance),
+      explicitRecovery: true,
     );
   }
   final String loginInstance;
@@ -1350,9 +1391,8 @@ typedef CommunityRefreshLock =
       Future<CommunityTokenResult> Function() body,
     );
 
-/// 기본 잠금: community.db 의 lease `auth_refresh`(앱·백그라운드 isolate 가 같은 파일을 쓴다). 파일 잠금은 같은 프로세스의
-/// isolate 끼리 막지 못해 SQLite 로 잡는다. 20초 안에 못 잡으면 일시 장애로 본다(세션은 그대로).
-/// community.db 를 열 수 없으면(테스트·손상) 잠금 없이 실행한다.
+/// Compatibility name for the shared actual-lifetime Android session latch.
+/// No expiring lease or uncoordinated fallback is used on unsupported platforms.
 Future<CommunityTokenResult> communityDbRefreshLock(
   Future<CommunityTokenResult> Function() body,
 ) => AuthSessionWriterLatch().run(body);

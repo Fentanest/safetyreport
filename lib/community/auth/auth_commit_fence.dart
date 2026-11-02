@@ -4,10 +4,13 @@ import 'package:sqflite/sqflite.dart';
 import '../community_store.dart';
 import '../../services/sync_operation_admission.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart'
+    show kIsWeb, defaultTargetPlatform, TargetPlatform;
 
 part 'auth_transition.dart';
 part 'auth_session_latch.dart';
 part 'auth_session_transitions.dart';
+part 'auth_product_lifecycle.dart';
 
 const authGenerationMax = 0x7fffffffffffffff;
 
@@ -77,12 +80,6 @@ class AuthScopeSnapshot {
     'connection_id',
     'consent_grant_id',
     'writer_epoch',
-    'policy_version',
-    'consent_text_sha256',
-    'source_app',
-    'source_mode',
-    'verified_at',
-    'inactive_reason',
   ];
   static Future<AuthScopeSnapshot> read(DatabaseExecutor ex) async {
     final local = await ex.query(
@@ -521,8 +518,8 @@ class AuthCommitFence {
             await rules.before?.call(tx, context);
             final value = await action(tx, context);
             _require(value != false, 'write_declined');
-            await requireAuthInTx(tx, ticket, context);
             await rules.after?.call(tx, context);
+            await requireAuthInTx(tx, ticket, context);
             return value;
           }, zoneValues: {AuthWriteContext._zone: context, _sqlZone: true});
         } finally {
@@ -532,9 +529,7 @@ class AuthCommitFence {
     );
     try {
       return await actual;
-    } on AuthFenceWait {
-      rethrow;
-    } catch (_) {
+    } on DatabaseException {
       throw const AuthStorageWait();
     } finally {
       await actual.then<void>((_) {}, onError: (_) {});

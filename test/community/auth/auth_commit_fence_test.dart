@@ -312,7 +312,11 @@ void main() {
               ticket: t,
               action: (tx, w) async {
                 for (var i = 0; i < 4; i++) {
-                  if (i == n) throw StateError('sql-n');
+                  if (i == n) {
+                    await tx.execute(
+                      'INSERT INTO missing_sql_fault(value) VALUES(1)',
+                    );
+                  }
                   await f.put(tx, '$i');
                 }
               },
@@ -452,7 +456,7 @@ void main() {
                   await account.requireInTx(tx, w);
                 },
               ),
-              throwsA(isA<AuthStorageWait>()),
+              throwsStateError,
             );
           });
         },

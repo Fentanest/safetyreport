@@ -219,9 +219,7 @@ class AuthTransitionCapability {
           return value;
         }, zoneValues: {AuthCommitFence._sqlZone: true});
       }, exclusive: true);
-    } on AuthFenceWait {
-      rethrow;
-    } catch (_) {
+    } on DatabaseException {
       throw const AuthStorageWait();
     }
   }
@@ -241,6 +239,7 @@ abstract interface class AuthBusinessUnitProvider {
 class AuthCommitFenceBindings {
   static AuthSessionTransitions? sessionTransitions;
   static AuthBusinessUnitProvider? businessUnits;
+  static Future<AuthProductResources> Function()? productBootstrap;
 }
 
 class AuthTransitionController {
@@ -252,6 +251,51 @@ class AuthTransitionController {
   final AuthCommitFence fence;
   final AuthTransitionProtectionPort? protection;
   final AuthSessionWriterLatch sessionLatch;
+
+  AuthTransitionRequest observedPending(AuthAuthoritySnapshot row) {
+    _require(
+      row.phase == AuthPhase.transitioning && row.dbUuid == fence.dbUuid,
+      'stale_transition',
+    );
+    try {
+      final d = jsonDecode(row.row['target_descriptor'] as String) as Map;
+      final AuthTransitionTarget target = switch (d['kind']) {
+        'login' => AuthTransitionTarget.login(
+          d['owner'] as String,
+          d['login'] as String,
+        ),
+        'reauth' => AuthTransitionTarget.reauth(
+          d['owner'] as String,
+          d['login'] as String,
+        ),
+        'logout' => AuthTransitionTarget.logout(),
+        'modeClear' => AuthTransitionTarget.logout(modeClear: true),
+        'bootstrapLogout' => AuthTransitionTarget.logout(bootstrap: true),
+        'officialScope' => AuthTransitionTarget.officialScope(
+          d['owner'] as String,
+          d['login'] as String,
+          d['scope'] as String,
+        ),
+        _ => throw const AuthFenceWait('pending_descriptor_unknown'),
+      };
+      _require(
+        target.descriptor == row.row['target_descriptor'],
+        'pending_descriptor_unknown',
+      );
+      return AuthTransitionRequest._(
+        row.pendingOpId!,
+        row.dbUuid,
+        target,
+        row,
+        false,
+        false,
+      );
+    } on AuthFenceWait {
+      rethrow;
+    } catch (_) {
+      throw const AuthFenceWait('pending_descriptor_unknown');
+    }
+  }
 
   Future<AuthTransitionRequest> prepare(
     AuthTransitionTarget target, {

@@ -2,10 +2,14 @@ part of 'auth_commit_fence.dart';
 
 /// Retain this intent for retries. A reply loss must not become a fresh op/tag.
 class AuthSessionChange {
-  AuthSessionChange(this.target, {String? operationId})
-    : operationId = operationId ?? newUuidV4();
+  AuthSessionChange(
+    this.target, {
+    String? operationId,
+    this.explicitRecovery = false,
+  }) : operationId = operationId ?? newUuidV4();
   final AuthTransitionTarget target;
   final String operationId;
+  final bool explicitRecovery;
   AuthTransitionRequest? _prepared;
 }
 
@@ -46,6 +50,10 @@ class ControllerSessionTransitions implements AuthSessionTransitions {
       actualTarget,
       operationId: change.operationId,
       bootstrap: before == null,
+      recoverPending:
+          before?.phase == AuthPhase.transitioning && change.explicitRecovery
+          ? before
+          : null,
     );
     final result = await controller.run(
       request,
@@ -59,6 +67,21 @@ class ControllerSessionTransitions implements AuthSessionTransitions {
           ),
         );
         await effect();
+        _require(
+          controller._sessionMatches(actualTarget, await readSession()),
+          'auth_session_mismatch',
+        );
+        await cap.writeSql((tx) async {
+          await tx.execute(_preparationSchema);
+          await tx.insert('auth_transition_preparation', {
+            'id': 1,
+            'producer_version': 1,
+            'db_incarnation': request.dbUuid,
+            'auth_generation': cap.generation,
+            'operation_id': request.operationId,
+            'descriptor': request.target.descriptor,
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
+        });
       },
       readSession: readSession,
     );
@@ -66,6 +89,69 @@ class ControllerSessionTransitions implements AuthSessionTransitions {
       throw AuthFenceWait('auth_transition_${result.status.name}');
     }
   }
+
+  /// Startup is an observer unless the common producer durably certified all
+  /// external preparation. A session merely existing never reopens pending.
+  Future<AuthStartupRecovery> recoverAtStartup({
+    required Future<ExternalAuthSession?> Function() readSession,
+  }) async {
+    final row = await controller.fence.readAuthority();
+    if (row?.phase != AuthPhase.transitioning) return AuthStartupRecovery.none;
+    final request = controller.observedPending(row!);
+    if (request.target.kind == AuthTransitionKind.officialScope) {
+      return AuthStartupRecovery.pending;
+    }
+    final db = controller.fence.store.db;
+    if ((await db.rawQuery(
+      "SELECT 1 FROM sqlite_master WHERE type='table' AND name='auth_transition_preparation'",
+    )).isEmpty) {
+      return AuthStartupRecovery.pending;
+    }
+    final proofs = await db.query('auth_transition_preparation', where: 'id=1');
+    if (proofs.length != 1 ||
+        !_preparationMatches(proofs.single, request, row.generation)) {
+      return AuthStartupRecovery.pending;
+    }
+    try {
+      final result = await controller.finishObservedPending(
+        request,
+        readSession: readSession,
+        verifyPreparation: (cap) => cap.writeSql((tx) async {
+          final proof = await tx.query(
+            'auth_transition_preparation',
+            where: 'id=1',
+          );
+          _require(
+            proof.length == 1 &&
+                _preparationMatches(proof.single, request, cap.generation),
+            'preparation_unverified',
+          );
+          final context = await tx.query('context', where: 'id=1');
+          _require(
+            context.isEmpty || context.single['state'] == 'inactive',
+            'preparation_unverified',
+          );
+        }),
+      );
+      return result.complete
+          ? AuthStartupRecovery.completed
+          : AuthStartupRecovery.pending;
+    } on AuthFenceWait catch (e) {
+      if (e is AuthStorageWait) rethrow;
+      return AuthStartupRecovery.pending;
+    }
+  }
+
+  bool _preparationMatches(
+    Map<String, Object?> proof,
+    AuthTransitionRequest r,
+    int generation,
+  ) =>
+      proof['producer_version'] == 1 &&
+      proof['db_incarnation'] == r.dbUuid &&
+      proof['auth_generation'] == generation &&
+      proof['operation_id'] == r.operationId &&
+      proof['descriptor'] == r.target.descriptor;
 
   @override
   Future<T> officialScope<T>(
