@@ -3,7 +3,6 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import '../community/community_store.dart' show newUuidV4;
 import 'community_auth_service.dart';
 import 'native_work_scheduler.dart';
 import 'secure_storage_migration.dart';
@@ -38,6 +37,7 @@ enum WorkStage {
 
 enum WorkResult {
   completed('completed'),
+  checkpoint('checkpoint'),
   interrupted('interrupted'),
   deferred('deferred'),
   notEligible('not_eligible'),
@@ -64,6 +64,16 @@ class WorkCounts {
   };
 }
 
+/// Pinned upload correlation. It is never the native execution/finish handle.
+class WorkLogCorrelation {
+  const WorkLogCorrelation({
+    required this.runId,
+    required this.owner,
+    required this.loginEpoch,
+  });
+  final String runId, owner, loginEpoch;
+}
+
 class WorkLog {
   static const channel = MethodChannel(
     'com.fentanest.mysafetyreport/attestation',
@@ -73,27 +83,65 @@ class WorkLog {
   static bool get enabled => enabledForTest ?? Platform.isAndroid;
   static Future<WorkLogRun> begin(
     WorkCategory category,
-    WorkStage stage,
-  ) async {
-    if (!enabled) return WorkLogRun._(null);
+    WorkStage stage, {
+    WorkLogCorrelation? correlation,
+  }) async {
+    if (!enabled) return WorkLogRun._();
     try {
       final identity = await SecureStorageMigration.isDone()
           ? await CommunityAuthService.instance.workLogIdentity()
           : null;
-      final id = newUuidV4();
-      await channel.invokeMethod<Object?>('workLogBegin', {
-        'owner_user_id': identity?.owner,
-        'login_epoch': identity?.loginEpoch ?? 'unbound',
-        'run_id': id,
-        'category': category.name,
-        'stage': stage.code,
-      });
-      return WorkLogRun._(id);
+      if (correlation != null &&
+          (identity?.owner != correlation.owner ||
+              identity?.loginEpoch != correlation.loginEpoch ||
+              !_uuid.hasMatch(correlation.runId))) {
+        throw const FormatException('work_log_scope_mismatch');
+      }
+      final accepted = await channel
+          .invokeMapMethod<String, Object?>('workLogBegin', {
+            'local_api_version': 2,
+            'owner_user_id': identity?.owner,
+            'login_epoch': identity?.loginEpoch ?? 'unbound',
+            'correlation_run_id': correlation?.runId,
+            'category': category.name,
+            'stage': stage.code,
+          });
+      final execution = accepted?['execution_id'];
+      final wire = accepted?['wire_run_id'];
+      final corr = accepted?['correlation_run_id'];
+      final stream = accepted?['stream_epoch'];
+      final seq = accepted?['start_seq'];
+      if (execution is! String ||
+          !_execution.hasMatch(execution) ||
+          int.parse(execution.split(':').last) > 9007199254740991 ||
+          wire is! String ||
+          !_uuid.hasMatch(wire) ||
+          corr != correlation?.runId ||
+          (corr != null && corr != wire) ||
+          stream is! String ||
+          !_uuid.hasMatch(stream) ||
+          seq is! int ||
+          seq < 1 ||
+          seq > 9007199254740991) {
+        throw const FormatException('work_log_api_mismatch');
+      }
+      return WorkLogRun._(
+        executionId: execution,
+        wireRunId: wire,
+        correlationRunId: corr as String?,
+      );
     } catch (_) {
       await recordFailure();
-      return WorkLogRun._(null);
+      return WorkLogRun._();
     }
   }
+
+  static final _uuid = RegExp(
+    r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+  );
+  static final _execution = RegExp(
+    r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[1-9][0-9]{0,15}$',
+  );
 
   static Future<void> recordFailure() async {
     try {
@@ -139,10 +187,11 @@ class WorkLog {
     WorkCategory category,
     WorkStage stage,
     Future<T> Function() action, {
+    WorkLogCorrelation? correlation,
     WorkResult Function(T)? result,
     WorkCounts Function(T)? counts,
   }) async {
-    final run = await begin(category, stage);
+    final run = await begin(category, stage, correlation: correlation);
     var outcome = WorkResult.failed;
     var tally = const WorkCounts(failed: 1);
     try {
@@ -158,8 +207,10 @@ class WorkLog {
 }
 
 class WorkLogRun {
-  WorkLogRun._(this.id);
-  final String? id;
+  WorkLogRun._({this.executionId, this.wireRunId, this.correlationRunId});
+  final String? executionId, wireRunId, correlationRunId;
+  @Deprecated('Use executionId for the local handle')
+  String? get id => executionId;
   bool _closed = false;
   Future<void> finish(
     WorkResult result, [
@@ -167,10 +218,11 @@ class WorkLogRun {
   ]) async {
     if (_closed) return;
     _closed = true;
-    if (id != null) {
+    if (executionId != null) {
       try {
         await WorkLog.channel.invokeMethod<Object?>('workLogFinish', {
-          'run_id': id,
+          'local_api_version': 2,
+          'execution_id': executionId,
           'result_code': result.code,
           'counts': counts.toJson(),
         });
