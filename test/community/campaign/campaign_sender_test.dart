@@ -976,4 +976,85 @@ void main() {
     expect(record.nextRetryAt, isNotNull);
     expect(fakeNow, now);
   });
+
+  test('M1c-A: 전송 때 attempt 1 동결 판(items+색인)이 checkpoint와 함께 저장된다', () async {
+    final result = await runSend();
+    expect(result.committed, isTrue);
+    final record = (await store.loadRun(testKey()))!;
+    expect(record.attemptSeq, 1);
+    final frozen = await store.loadFrozenPages(testKey(), 1);
+    expect(frozen.expand((e) => e).map((e) => e['source_report_key']),
+        ['a' * 64, 'b' * 64, 'c' * 64]);
+    final src = await store.db.query('campaign_attempt_source',
+        where: 'attempt_seq=1', orderBy: 'source_key');
+    expect(src, hasLength(3));
+    final attempts = await store.listAttempts(testKey());
+    expect(attempts.single.open, isTrue);
+    expect(attempts.single.binding['connection_id'], isNotNull);
+  });
+
+  test('M1c-A: roll 뒤 재전송은 새 manifest_version·a2 동결 판, 옛 판은 바이트 불변', () async {
+    await runSend();
+    final firstVersion = transport.manifestCalls.first['manifest_version'];
+    final frozenBefore = await store.db.query('campaign_attempt_items');
+    final srcBefore = await store.db.query('campaign_attempt_source');
+    expect(
+        await store.rollAttempt(testKey(),
+            reason: 'content_change', expectedSeq: 1, now: now),
+        CampaignRollOutcome.rolled);
+    transport.manifestCalls.clear();
+    transport.commitCalls.clear();
+    final again = await runSend();
+    expect(again.committed, isTrue);
+    expect(transport.manifestCalls.first['manifest_version'],
+        isNot(firstVersion));
+    expect(transport.commitCalls, hasLength(1));
+    final record = (await store.loadRun(testKey()))!;
+    expect(record.attemptSeq, 2);
+    expect(record.checkpoint['commit_acked'], isTrue);
+    expect(record.checkpoint['manifest_version'],
+        transport.manifestCalls.first['manifest_version']);
+    final attempts = await store.listAttempts(testKey());
+    expect(attempts.map((a) => a.open), [false, true]);
+    expect(attempts.first.archivedCheckpoint!['manifest_version'], firstVersion);
+    expect(attempts.first.archivedCheckpoint!['commit_acked'], isTrue);
+    // attempt 1 동결 행은 그대로이고 attempt 2 행이 추가됐다.
+    final after = await store.db.query('campaign_attempt_items');
+    expect(after.where((r) => r['attempt_seq'] == 1).toList(),
+        frozenBefore.where((r) => r['attempt_seq'] == 1).toList());
+    expect(after.any((r) => r['attempt_seq'] == 2), isTrue);
+    expect(
+        (await store.db.query('campaign_attempt_source'))
+            .where((r) => r['attempt_seq'] == 1)
+            .toList(),
+        srcBefore);
+  });
+
+  test('M1c-A: 실행 중 roll되면 옛 attempt의 checkpoint 쓰기는 거절(stoppedStaleScope)', () async {
+    var rolled = false;
+    transport.onManifest = (body) async {
+      if (!rolled) {
+        rolled = true;
+        await store.rollAttempt(testKey(),
+            reason: 'rollover', expectedSeq: 1, now: now);
+      }
+      return {
+        'protocol': 3,
+        'request_id': body['request_id'],
+        'campaign_generation': body['campaign_generation'],
+        'manifest_version': body['manifest_version'],
+        'page': body['page'],
+        'page_sha256': body['page_sha256'],
+        'stored': true,
+        'committed': false,
+      };
+    };
+    final result = await runSend();
+    expect(result.decision, CampaignSendDecision.stoppedStaleScope);
+    expect(result.committed, isFalse);
+    final record = (await store.loadRun(testKey()))!;
+    expect(record.attemptSeq, 2);
+    expect(record.checkpoint, isEmpty,
+        reason: '옛 attempt의 늦은 ACK 저장이 새 attempt checkpoint를 바꾸지 못한다');
+  });
 }

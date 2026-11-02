@@ -23,7 +23,7 @@ import 'manifest.dart';
 /// campaign lane head namespace. v3 층의 공유 계약을 재노출한다.
 /// 새 코드는 `package:safetyreport/community/v3/persistence.dart`에서
 /// 직접 가져온다.
-export '../v3/persistence.dart' show campaignHeadNamespace;
+export '../v3/persistence.dart' show campaignHeadNamespace, campaignAttemptOfNamespace;
 
 /// board 항목과 저장 원문 대조 결과.
 class ResolvedCampaignInputs {

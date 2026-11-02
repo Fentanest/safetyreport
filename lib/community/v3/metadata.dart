@@ -27,6 +27,8 @@ Map<String, Object?> compactV3Observation(Map source) => {
     'journal_revision',
     'journal_event_id',
     'campaign_generation',
+    'head_namespace',
+    'attempt_seq',
   ]),
   if (source['binding'] is Map)
     'binding': compactV3Binding(source['binding'] as Map),

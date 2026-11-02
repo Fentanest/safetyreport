@@ -365,6 +365,70 @@ void main() {
         reason: 'campaign head는 normal 재실행에 흔들리지 않는다');
   });
 
+  test('M1c-A: attempt 2는 a2 namespace head를 만들고 attempt 1 head·target은 그대로다',
+      () async {
+    sqfliteFfiInit();
+    final requests = <http.Request>[];
+    final eventsById = <String, Map<String, Object?>>{};
+    final api = V3Http(
+      origin: 'https://x.test',
+      publicKey: 'pk-test',
+      client: mockLaneClient(requests, eventsById),
+      token: ({rejected}) async => 'tok-test',
+      current: () async => true,
+    );
+    final db = await databaseFactoryFfi.openDatabase(inMemoryDatabasePath);
+    addTearDown(db.close);
+    final state = SqlV3State(db, 'owner/dataset/local');
+    await state.initialize();
+    final session = testSession();
+    final snapshot = rawSnapshot(
+        '{"result": {"clean": true}}', '2026-10-20T00:00:00Z', 'official', const {});
+    Future<Map<String, int>> campaign(String ns, String manifest, int rev) => V3Upload(
+          api: api,
+          state: state,
+          session: () async => session,
+          sequence: (_) async => 1,
+          sign: (_) async => fakeDer(),
+          current: () async => true,
+          runId: () async => 'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',
+          headNamespace: ns,
+        ).run(
+          inputs: [v3ReadyInput('r-x', snapshot, DateTime.now().toUtc())],
+          version: '2.7.0',
+          trigger: 'manual',
+          datasetKey: 'a' * 64,
+          purpose: 'campaign',
+          campaignGeneration: 1,
+          manifestVersion: manifest,
+          revisionOverrides: {'r-x': rev},
+        );
+    final first = await campaign('campaign:1:', 'cccccccc-cccc-4ccc-cccc-cccccccccccc', 1);
+    expect(first['acked'], 1);
+    final head1 = await state.read('head:campaign:1:r-x');
+    expect(head1, isNotNull);
+    await state.remove('retry'); // 첫 실행의 receipt 대기 backoff 제거
+    final second = await campaign('campaign:1:a2:', 'dddddddd-dddd-4ddd-dddd-dddddddddddd', 2);
+    expect(second['sent'], 1, reason: '새 attempt는 새 manifest의 새 event로 나간다');
+    expect(jsonEncode(await state.read('head:campaign:1:r-x')), jsonEncode(head1),
+        reason: 'attempt 1 head 불변');
+    final head2 = await state.read('head:campaign:1:a2:r-x');
+    expect(head2, isNotNull);
+    final id2 = (head2!['event'] as Map)['event_id'];
+    final obs2 = await state.read('observation:$id2');
+    expect(obs2!['head_namespace'], 'campaign:1:a2:');
+    expect(obs2['attempt_seq'], 2);
+    final tracking2 = await state.read('tracking:$id2');
+    if (tracking2 != null) {
+      expect(tracking2['head_namespace'], 'campaign:1:a2:');
+    }
+    final targets = (await state.entries('campaign_target:')).values.toList();
+    expect(targets.length, 2);
+    expect(
+        targets.map((t) => (t['target'] as Map)['attempt_seq']).toSet(),
+        {null, 2});
+  });
+
   test(
       'revision 3인 manifest target은 event revision 3으로 나간다 (P2-A)',
       () async {
