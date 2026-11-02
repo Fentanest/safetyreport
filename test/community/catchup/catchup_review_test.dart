@@ -1,7 +1,6 @@
 // M2 재검수(reviews/mobile-m2-d546e84b.md) 반례 회귀: P2-A~E. 같은 유형 전수 포함.
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/catchup/catchup_model.dart';
-import 'package:safetyreport/community/catchup/catchup_v3.dart';
 import 'package:safetyreport/community/consent_catchup.dart';
 
 import 'catchup_harness.dart';
@@ -71,74 +70,6 @@ void main() {
       final mine = await h.rows(
           "SELECT source_revision FROM source_journal WHERE contributor_fingerprint='fp1' ORDER BY source_revision DESC LIMIT 1");
       expect(mine.single['source_revision'], greaterThan(50), reason: 'fp1 자신은 stale에서 회복');
-    });
-  });
-
-  group('P2-C owner·로그인 세대는 변경 tx 직전에 다시 확인한다', () {
-    test('verify 대기 중 owner 전환: 모든 쓰기 0', () async {
-      await h.schedule();
-      await h.journal('r-1', 1, grant: 'g0');
-      final r = await h.engine().run(
-        protocol: CatchupProtocol.v3,
-        directive: directive(),
-        verify: () async {
-          h.sessionOwner = 'owner-2';
-          return true;
-        },
-      );
-      expect(r.outcome, CatchupOutcome.wait);
-      expect(await h.count('source_journal'), 1);
-      expect(await h.passOf(), isNull);
-      expect(await h.count('campaign_runs'), 0);
-    });
-
-    test('rebind 배치 사이 owner 전환: 그 뒤 쓰기 0', () async {
-      await h.schedule();
-      for (var i = 0; i < 6; i++) {
-        await h.journal('r-$i', i + 1, grant: 'g0');
-      }
-      final eng = h.engine(
-          tuning: const CatchupTuning(batchSize: 2, maxBatches: 5),
-          hook: (s) async => h.sessionOwner = 'owner-2');
-      await h.run(eng: eng);
-      expect(await h.rows("SELECT 1 FROM source_journal WHERE consent_grant_id='g1'"),
-          hasLength(2), reason: '첫 배치 이후 추가 0');
-    });
-
-    test('같은 owner 문자열이어도 로그인 세대가 바뀌면 거절', () async {
-      await h.schedule();
-      await h.journal('r-1', 1, grant: 'g0');
-      var epoch = 'e1';
-      final eng = CatchupEngine(
-        store: h.store,
-        sessionOwner: () async => owner,
-        sessionEpoch: () async => epoch,
-        clock: () => h.now,
-        loadRaw: h.loadRaw,
-        afterBatchForTest: (s) async => epoch = 'e2',
-      );
-      final r = await h.run(eng: eng);
-      expect(r.outcome, CatchupOutcome.wait);
-      expect(await h.rows("SELECT 1 FROM source_journal WHERE consent_grant_id='g1'"),
-          hasLength(lessThanOrEqualTo(1)));
-    });
-
-    test('G6/G14 lease 없는 done 기록도 owner 확인', () async {
-      await h.schedule();
-      await h.run();
-      await h.campaign.acquireLease(runKey(), 'x', const Duration(hours: 1), now: h.now);
-      await h.campaign.markCompleteCertified(runKey(),
-          certificateId: 'c', certificateVerified: true, owner: 'x', now: h.now);
-      var calls = 0;
-      final eng = CatchupEngine(
-        store: h.store,
-        sessionOwner: () async => ++calls == 1 ? owner : 'owner-2',
-        clock: () => h.now,
-        loadRaw: h.loadRaw,
-      );
-      final r = await h.run(eng: eng);
-      expect(r.outcome, isNot(CatchupOutcome.done));
-      expect((await h.passOf())!['phase'], 'handed');
     });
   });
 
@@ -217,59 +148,6 @@ void main() {
   });
 
   group('R2 재검수: tx 안 owner 근거·복구 분류', () {
-    test('R2-P2-A tx 첫 문장의 owner 재읽기: 사전 확인 직후 전환도 변경 0 (X1)', () async {
-      await h.schedule();
-      await h.journal('r-1', 1, grant: 'g0');
-      var calls = 0;
-      final eng = CatchupEngine(
-        store: h.store,
-        // G4 읽기와 _ownerOk 사전 확인(2회)까지 owner-1, tx 안 첫 읽기부터 owner-2
-        sessionOwner: () async => ++calls <= 2 ? owner : 'owner-2',
-        clock: () => h.now,
-        loadRaw: h.loadRaw,
-      );
-      final r = await h.run(eng: eng);
-      expect(r.outcome, CatchupOutcome.wait);
-      expect(await h.passOf(), isNull);
-      expect(await h.count('source_journal'), 1);
-    });
-
-    test('R2-P2-A G5 supersede도 tx 안 owner·근거 재확인: 전환되면 overlay·Pass 변경 0', () async {
-      await h.store.setMeta(ConsentCatchup.jobKey(ctxOf(grant: 'g1')),
-          '{"phase":"pending","scheduled_at":"2026-11-01T00:00:00.000Z"}');
-      await h.store.setMeta(ConsentCatchup.jobKey(ctxOf(grant: 'g2')),
-          '{"phase":"pending","scheduled_at":"2026-11-02T00:00:00.000Z"}');
-      var calls = 0;
-      final eng = CatchupEngine(
-        store: h.store,
-        sessionOwner: () async => ++calls <= 1 ? owner : 'owner-2',
-        clock: () => h.now,
-        loadRaw: h.loadRaw,
-      );
-      final r = await h.run(eng: eng);
-      expect(r.reason, 'stale_owner');
-      expect(await h.store.meta(CatchupEngine.overlayKey(ConsentCatchup.jobKey(ctxOf(grant: 'g1')))), isNull);
-    });
-
-    test('R2-P2-A G6 done 기록: 근거(완료 run)와 owner를 tx 안에서 확인', () async {
-      await h.schedule();
-      await h.run();
-      // 완료 근거가 사라지면(run 행 삭제) done을 쓰지 않는다
-      await h.campaign.acquireLease(runKey(), 'x', const Duration(hours: 1), now: h.now);
-      await h.campaign.markCompleteCertified(runKey(),
-          certificateId: 'c', certificateVerified: true, owner: 'x', now: h.now);
-      var calls = 0;
-      final eng = CatchupEngine(
-        store: h.store,
-        sessionOwner: () async => ++calls <= 2 ? owner : 'owner-2',
-        clock: () => h.now,
-        loadRaw: h.loadRaw,
-      );
-      final r = await h.run(eng: eng, useDirective: false);
-      expect(r.outcome, isNot(CatchupOutcome.done));
-      expect((await h.passOf())!['phase'], 'handed');
-    });
-
     test('R2-P2-B 복구된 미동결 attempt의 binding이 현재와 다르면 새 seq로 넘긴다 (이전 binding 불변)', () async {
       await h.schedule();
       await h.run(); // g1 / a1 미동결

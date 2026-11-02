@@ -9,7 +9,7 @@ import 'capture/community_capture.dart' show sourceReportKeyPrefix;
 import 'catchup/campaign_board_builder.dart';
 import 'catchup/catchup_model.dart';
 import 'catchup/catchup_v3.dart';
-import '../services/community_auth_service.dart' show CommunityAuthService;
+import 'catchup/auth_fence_port.dart';
 
 export 'catchup/catchup_model.dart'
     show CatchupProtocol, CatchupOutcome, CatchupResult, CatchupDirective;
@@ -26,18 +26,16 @@ class ConsentCatchup {
   protocolResolver;
   static Future<CatchupDirective?> Function(CommunityStore store)?
   directiveProvider;
-  static Future<String?> Function()? sessionOwnerReader;
+  /// 공통 인증 세대 fence(sol-m3a `feat/2.7.0-authfence`)와 세션 reader 주입점.
+  /// 미주입이면 v3 branch는 쓰기 전에 `auth_fence_unavailable`로 대기한다.
+  static AuthFencePort? authFence;
+  static AuthSessionReader? authSessionReader;
   static CatchupTuning tuning = const CatchupTuning();
 
-  CatchupEngine engine({
-    DateTime Function()? clock,
-    Future<String?> Function()? sessionOwner,
-  }) => CatchupEngine(
+  CatchupEngine engine({DateTime Function()? clock}) => CatchupEngine(
     store: store,
-    sessionOwner:
-        sessionOwner ??
-        sessionOwnerReader ??
-        (() => CommunityAuthService.instance.sessionUserId()),
+    fence: authFence ?? const UnavailableAuthFence(),
+    sessionReader: authSessionReader ?? const UnavailableAuthSessionReader(),
     tuning: tuning,
     clock: clock,
   );
