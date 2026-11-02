@@ -44,11 +44,16 @@ enum TransportKind {
 }
 
 class TransportOutcome {
-  const TransportOutcome(this.kind, {this.response, this.retryAfter, this.code});
+  const TransportOutcome(this.kind,
+      {this.response, this.retryAfter, this.code, this.httpStatus});
   final TransportKind kind;
   final Map<String, Object?>? response;
   final Duration? retryAfter;
   final String? code;
+
+  /// 서버가 HTTP로 응답한 실패면 상태 코드. 이 경우 [retryAfter]는 **서버 지시**(run 단위
+  /// 하한 `backoff`)이고, 없으면(연결 실패·예외) attempt 단위 전송 대기다.
+  final int? httpStatus;
 }
 
 Future<TransportOutcome> sendClassified(
@@ -74,7 +79,7 @@ Future<TransportOutcome> sendClassified(
             code: e.code, retryAfter: e.retryAfter);
       default:
         return TransportOutcome(TransportKind.transportWait,
-            code: e.code, retryAfter: e.retryAfter);
+            code: e.code, retryAfter: e.retryAfter, httpStatus: e.httpStatus);
     }
   } catch (_) {
     return const TransportOutcome(TransportKind.transportWait, code: 'transport');

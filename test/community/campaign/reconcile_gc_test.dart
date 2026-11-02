@@ -14,7 +14,8 @@ import 'package:safetyreport/community/v3/wire.dart' show v3SourceKey;
 
 import 'reconcile_test_support.dart';
 
-const scope = 'scope-1';
+// K의 scope는 run의 (account, dataset, local)에서 파생되는 값이어야 GR-C가 소유를 인정한다.
+final scope = v3StateScope(owner: accountId, dataset: 'd' * 64, local: 'local-1');
 
 void main() {
   late Harness h;
@@ -23,6 +24,11 @@ void main() {
 
   Map<String, Object?> qbatch(String sourceId, int rev, {String raw = 'a', String supp = 'b'}) => {
         'request_id': 'r',
+        'account_id': accountId,
+        'dataset_key': 'd' * 64,
+        'connection_id': 'conn',
+        'consent_grant_id': 'grant',
+        'writer_epoch': 1,
         'events': [
           {
             'source_report_id': sourceId,
@@ -33,10 +39,10 @@ void main() {
         ],
       };
 
-  Future<void> put(String key, Map<String, Object?> v, {String sc = scope}) =>
-      h.db.insert('v3_client_state', {'scope': sc, 'key': key, 'value': jsonEncode(v)});
-  Future<bool> has(String key, {String sc = scope}) async =>
-      (await h.db.query('v3_client_state', where: 'scope=? AND key=?', whereArgs: [sc, key])).isNotEmpty;
+  Future<void> put(String key, Map<String, Object?> v, {String? sc}) =>
+      h.db.insert('v3_client_state', {'scope': sc ?? scope, 'key': key, 'value': jsonEncode(v)});
+  Future<bool> has(String key, {String? sc}) async =>
+      (await h.db.query('v3_client_state', where: 'scope=? AND key=?', whereArgs: [sc ?? scope, key])).isNotEmpty;
 
   Future<void> quarantine(String k, Map<String, Object?> body) async {
     await put('quarantined:$k', {'reason': 'x'});

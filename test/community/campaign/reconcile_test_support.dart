@@ -136,7 +136,7 @@ class Harness {
     bool commit = true,
   }) async {
     final k = keyOf();
-    await store.observeSignal(k, now: clock, binding: {'connection_id': 'c'});
+    await store.observeSignal(k, now: clock, binding: {'connection_id': 'conn', 'consent_grant_id': 'grant', 'writer_epoch': 1});
     await store.acquireLease(k, owner, const Duration(days: 30), now: clock);
     await store.activateRun(k, owner: owner, now: clock);
     return freezeAndCommit(items ?? [item(1), item(2)], version: version, commit: commit);
@@ -228,9 +228,9 @@ class Harness {
       'unresolved_count': 0,
       'not_public_count': 0,
       'issued_at': '2026-11-02T12:00:00Z',
-      'recovery_epoch': 1,
-      'dataset_revision': 1,
-      'eligibility_revision': 1,
+      'recovery_epoch': null,
+      'dataset_revision': 'dr-1',
+      'eligibility_revision': 'er-1',
     };
   }
 

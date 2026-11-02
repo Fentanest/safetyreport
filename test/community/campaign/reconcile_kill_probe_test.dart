@@ -114,7 +114,8 @@ void main() {
   test('GC 삭제 tx commit 직전 SIGKILL: qevidence·삭제 전부 미반영(raw 보존) → 재실행 시 정상 삭제', () async {
     // 준비(부모): 격리 K + 해결 증거(GR-C) + gcres 기록 + reopen 카운터 + 14일 경과 시각.
     await h.open();
-    await SqlV3State(h.db, 's').initialize();
+    final sc = v3StateScope(owner: accountId, dataset: 'd' * 64, local: 'local-1');
+    await SqlV3State(h.db, sc).initialize();
     final key1 = v3SourceKey('rep-1');
     final gitems = [
       CampaignItem(sourceReportKey: key1, rawSha256: 'a' * 64, supplementSha256: 'b' * 64,
@@ -136,13 +137,18 @@ void main() {
     for (final e in {
       'quarantined:K1': {'r': 1},
       'qbatch:K1': {
+        'account_id': accountId,
+        'dataset_key': 'd' * 64,
+        'connection_id': 'conn',
+        'consent_grant_id': 'grant',
+        'writer_epoch': 1,
         'events': [
           {'source_report_id': 'rep-1', 'source_revision': 1, 'raw': {'sha256': 'a' * 64}, 'supplement_sha256': 'b' * 64}
         ]
       },
       'qack:K1': {'x': 1},
     }.entries) {
-      await h.db.insert('v3_client_state', {'scope': 's', 'key': e.key, 'value': jsonEncode(e.value)});
+      await h.db.insert('v3_client_state', {'scope': sc, 'key': e.key, 'value': jsonEncode(e.value)});
     }
     final gcP = ReconcileGc(store: h.store, clock: () => h.clock);
     await gcP.recordReopen();
@@ -168,7 +174,7 @@ void main() {
 
     await h.open();
     Future<bool> has(String k) async =>
-        (await h.db.query('v3_client_state', where: 'scope=? AND key=?', whereArgs: ['s', k])).isNotEmpty;
+        (await h.db.query('v3_client_state', where: 'scope=? AND key=?', whereArgs: [sc, k])).isNotEmpty;
     expect(await has('qbatch:K1'), isTrue);
     expect(await has('qack:K1'), isTrue);
     expect(await has('qevidence:K1'), isFalse); // 선삽입도 함께 롤백

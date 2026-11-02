@@ -6,6 +6,8 @@
 // 어떤 단계든 CAS가 실패하면 tx 전체를 롤백한다.
 library;
 
+import 'dart:convert';
+
 import 'package:sqflite/sqflite.dart';
 
 import 'campaign_codec.dart' show campaignCanonicalDigest;
@@ -601,21 +603,42 @@ class ReconcileSettler {
 
   String _digest(Map<String, Object?> r) => campaignCanonicalDigest(r);
 
+  /// late 요약은 **검증된 짧은 scalar만** 채택한다(원문·임의 문자열 복사 금지).
+  /// 최종 UTF-8 크기가 [reconcileLateMaxBytes]를 넘으면 bounded 진단으로 바꾼다.
   Map<String, Object?> _lateSummary(Map<String, Object?> r, DateTime now) {
+    int? count(Object? v) =>
+        (v is int && v >= 0 && v <= 9007199254740991) ? v : null;
+    String? token(Object? v, {int max = 80}) => (v is String &&
+            v.isNotEmpty &&
+            v.length <= max &&
+            RegExp(r'^[A-Za-z0-9._:-]+$').hasMatch(v))
+        ? v
+        : null;
+    const states = ['manifest_incomplete', 'pending', 'superseded_waiting', 'complete'];
     final cert = r['certificate'];
     final dev = r['device'];
-    return {
+    final out = <String, Object?>{
       'at_ms': now.millisecondsSinceEpoch,
       'digest': _digest(r),
-      'state': r['state'],
-      'target': r['target_count'],
-      'covered': r['covered_count'],
-      'approved': r['approved_exclusion_count'],
-      'unresolved': r['unresolved_count'],
-      'device_state': dev is Map ? dev['state'] : null,
-      'certificate_id': cert is Map ? cert['certificate_id'] : null,
-      'cert_manifest_version': cert is Map ? cert['manifest_version'] : null,
+      'state': states.contains(r['state']) ? r['state'] : null,
+      'target': count(r['target_count']),
+      'covered': count(r['covered_count']),
+      'approved': count(r['approved_exclusion_count']),
+      'unresolved': count(r['unresolved_count']),
+      'device_state': (dev is Map && (dev['state'] == 'pending' || dev['state'] == 'complete'))
+          ? dev['state']
+          : null,
+      'certificate_id': cert is Map ? token(cert['certificate_id'], max: 36) : null,
+      'cert_manifest_version': cert is Map ? token(cert['manifest_version']) : null,
     };
+    if (utf8.encode(jsonEncode(out)).length > reconcileLateMaxBytes) {
+      return {
+        'at_ms': now.millisecondsSinceEpoch,
+        'digest': out['digest'],
+        'oversize': true,
+      };
+    }
+    return out;
   }
 
   Future<void> _corrupt(

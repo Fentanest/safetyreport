@@ -215,13 +215,28 @@ class CampaignReconcileSender {
         return const StepLostScope();
       case TransportKind.authWait:
       case TransportKind.transportWait:
-        final until = _clock().toUtc().add(
-            (outcome.retryAfter != null && outcome.retryAfter! > reconcileTransportWait)
-                ? outcome.retryAfter!
-                : reconcileTransportWait);
-        await _guardedPut(key, leaseToken, a, guard, (rec, now) async {
+        final now = _clock().toUtc();
+        final serverHint = outcome.httpStatus != null && outcome.retryAfter != null;
+        if (serverHint) {
+          // 서버가 준 Retry-After는 **run 단위** 하한(`backoff`)이다. attempt가 바뀌어도
+          // 사라지지 않고 Step과 owner due가 같은 B를 본다(addendum v4 V4-1.2).
+          final hint = outcome.retryAfter! < const Duration(seconds: 1)
+              ? const Duration(seconds: 1)
+              : outcome.retryAfter!;
+          var until = now.add(hint);
+          await _guardedPut(key, leaseToken, a, guard, (rec, n) async {
+            final cur = (await rec.get(run, 0, 'backoff'))?['until_ms'] as int?;
+            final ms = until.millisecondsSinceEpoch;
+            if (cur != null && cur > ms) until = DateTime.fromMillisecondsSinceEpoch(cur, isUtc: true);
+            await rec.put(run, 0, 'backoff', {'until_ms': until.millisecondsSinceEpoch}, n);
+          });
+          return StepWait(until, 'server_retry_after');
+        }
+        // 연결 실패·예외·인증 대기: attempt 단위 전송 대기.
+        final until = now.add(reconcileTransportWait);
+        await _guardedPut(key, leaseToken, a, guard, (rec, n) async {
           await rec.put(run, a, 'wait:any',
-              {'until_ms': until.millisecondsSinceEpoch, 'reason': outcome.kind.name}, now);
+              {'until_ms': until.millisecondsSinceEpoch, 'reason': outcome.kind.name}, n);
         });
         return StepWait(until, outcome.kind.name);
     }
