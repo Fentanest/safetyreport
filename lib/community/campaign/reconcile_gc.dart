@@ -18,10 +18,10 @@ import 'package:sqflite/sqflite.dart';
 
 import '../v3/persistence.dart'
     show SqlV3State, V3State, v3QuarantineAdmission, v3StateScope;
-import '../v3/wire.dart' show v3Hash, v3SourceKey;
+import '../v3/wire.dart' show v3SourceKey;
 import 'campaign_store.dart';
-import 'manifest.dart';
-import 'reconcile_cert.dart';
+import 'reconcile_gc_proof.dart';
+import 'reconcile_gc_rules.dart';
 import 'reconcile_constants.dart';
 import 'reconcile_model.dart';
 import 'reconcile_rec_store.dart';
@@ -217,94 +217,64 @@ class ReconcileGc {
         if (!await guard.valid(tx)) throw const _GcFenceClosed();
       }).onError<_GcFenceClosed>((_, _) {});
 
-  // ---- 해결 증거 판정 ----------------------------------------------------------------
+  // ---- 해결 증거 판정 (Astra §6~§9) ---------------------------------------------------
 
-  /// GR-C: device certificate가 완료(status complete, 제외 0)이고 target_sha256을 동결
-  /// manifest 항목으로 재계산해 일치하며, 그 항목 집합에 정확한 튜플이 포함된다.
-  ///
-  /// **소유 확인(P2-A):** T(K)에는 content 4필드뿐 아니라 owner/dataset/local scope와 원본
-  /// binding이 들어간다. 후보 run은 ① `v3StateScope(account, dataset, local)`이 K의 scope와
-  /// 같고 ② K 본문의 account_id·dataset_key가 run과 같고 ③ 그 attempt의 binding
-  /// (connection·grant·writer_epoch)이 K 본문의 값과 **정확히 같을 때만** 인정한다.
-  /// 다른 계정·dataset·binding의 증명서는 근거가 아니다.
-  Future<GcEvidence?> _grC(
-    DatabaseExecutor tx,
-    String scope,
-    Map<String, Object?> qb,
-    GcTuple t,
-  ) async {
+  /// 소유 local: S에 해당하는 run들의 local이 정확히 하나일 때만(§2.1). 아니면 null.
+  Future<String?> _resolveLocal(
+      DatabaseExecutor tx, QuarantineTarget t) async {
     final runs = await tx.query('campaign_runs',
-        columns: ['run_key', 'account_id', 'dataset_key', 'local_dataset_id']);
+        columns: ['account_id', 'dataset_key', 'local_dataset_id']);
+    final locals = <String>{};
     for (final r in runs) {
-      final runKey = r['run_key'] as String;
-      final account = r['account_id'] as String;
-      final dataset = r['dataset_key'] as String;
-      final local = r['local_dataset_id'] as String;
-      if (v3StateScope(owner: account, dataset: dataset, local: local) != scope) continue;
-      if (qb['account_id'] != account || qb['dataset_key'] != dataset) continue;
-      final attempts = await tx.rawQuery(
-          'SELECT DISTINCT attempt_seq FROM campaign_attempt_items WHERE run_key=?', [runKey]);
-      for (final a in attempts) {
-        final seq = (a['attempt_seq'] as num).toInt();
-        // attempt binding == K binding (exact)
-        final ar = await tx.query('campaign_attempts',
-            columns: ['binding_json'],
-            where: 'run_key=? AND attempt_seq=?',
-            whereArgs: [runKey, seq]);
-        if (ar.isEmpty) continue;
-        final binding = jsonDecode(ar.single['binding_json'] as String);
-        if (binding is! Map) continue;
-        var same = true;
-        for (final f in ['connection_id', 'consent_grant_id', 'writer_epoch']) {
-          if (binding[f] == null || binding[f] != qb[f]) same = false;
-        }
-        if (!same) continue;
-        final rec = RecStore(tx);
-        final cert = await rec.get(runKey, seq, 'cert:device');
-        if (cert == null || cert['status'] != 'complete') continue;
-        final pages = await tx.query('campaign_attempt_items',
-            where: 'run_key=? AND attempt_seq=?', whereArgs: [runKey, seq], orderBy: 'page_idx');
-        final items = <CampaignItem>[
-          for (final p in pages)
-            for (final e in jsonDecode(p['items_json'] as String) as List)
-              CampaignItem.fromJson((e as Map).cast<String, Object?>())
-        ];
-        if (deviceTargetSha256(items) != cert['target_sha256']) continue;
-        final contains = items.any((i) =>
-            GcTuple(i.sourceReportKey, i.contentRevision, i.rawSha256, i.supplementSha256) == t);
-        if (!contains) continue;
-        return GcEvidence('GR-C', {
-          'certificate_id': cert['certificate_id'],
-          'target_sha256': cert['target_sha256'],
-          'manifest_version': cert['manifest_version'],
-          'run_key': runKey,
-          'attempt_seq': seq,
-        });
-      }
+      final a = r['account_id'], d = r['dataset_key'], l = r['local_dataset_id'];
+      if (a is! String || d is! String || l is! String) continue;
+      if (a != t.account || d != t.dataset) continue;
+      if (v3StateScope(owner: a, dataset: d, local: l) != t.stateScope) continue;
+      locals.add(l);
     }
-    return null;
+    return locals.length == 1 ? locals.single : null;
   }
 
-  Future<GcEvidence?> _evidence(DatabaseExecutor tx, String scope, String k,
-      GcTuple t, Map<String, Object?> qb) async {
-    final c = await _grC(tx, scope, qb, t);
-    if (c != null) return c;
-    return normalEvidence?.verify(tx, scope, k, t);
+  GcTuple _contentTuple(QuarantineTarget t) =>
+      GcTuple(t.sourceKey, t.sourceRevision, t.rawSha256, t.supplementSha256);
+
+  Future<GcEvidence?> _evidence(
+      DatabaseExecutor tx, QuarantineTarget t, {Map<String, Object?>? pinned, String? pinnedType}) async {
+    if (pinned == null || pinnedType == 'GR-C') {
+      final c = await verifyGrC(tx, t, _clock().toUtc(), pinned: pinned);
+      if (c != null) return GcEvidence('GR-C', c);
+      if (pinned != null) return null;
+    }
+    final n = normalEvidence;
+    if (n == null) return null;
+    final ev = await n.verify(tx, t.stateScope, t.eventId, _contentTuple(t));
+    if (ev == null) return null;
+    if (ev.ref['e2_event_id'] == t.eventId) return null; // E2 != K
+    if (pinned != null) {
+      // 고정된 정확한 E2/ACK/receipt만 인정(같은 type의 다른 E2로 교체 금지)
+      if (pinnedType != 'GR-N') return null;
+      for (final f in ['e2_event_id', 'ack_digest', 'receipt_id', 'request_id', 'request_digest']) {
+        if (pinned[f] != ev.ref[f]) return null;
+      }
+    }
+    return ev;
+  }
+
+  Future<String?> _rawValue(DatabaseExecutor tx, String scope, String key) async {
+    final rows = await tx.query(_state,
+        columns: ['value'], where: 'scope=? AND key=?', whereArgs: [scope, key]);
+    return rows.isEmpty ? null : rows.single['value'] as String;
   }
 
   Future<Map<String, Object?>?> _row(DatabaseExecutor tx, String scope, String key) async {
-    final rows = await tx.query(_state,
-        columns: ['value'], where: 'scope=? AND key=?', whereArgs: [scope, key]);
-    if (rows.isEmpty) return null;
-    final decoded = jsonDecode(rows.single['value'] as String);
-    return decoded is Map ? decoded.cast<String, Object?>() : null;
-  }
-
-  Future<int> _rowBytes(DatabaseExecutor tx, String scope, String key) async {
-    final rows = await tx.rawQuery(
-        'SELECT length(CAST(value AS BLOB)) n FROM $_state WHERE scope=? AND key=?',
-        [scope, key]);
-    return rows.isEmpty ? 0 : (rows.single['n'] as num).toInt();
+    final raw = await _rawValue(tx, scope, key);
+    if (raw == null) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      return decoded is Map ? decoded.cast<String, Object?>() : null;
+    } on FormatException {
+      return null;
+    }
   }
 
   Future<void> _putRow(DatabaseExecutor tx, String scope, String key,
@@ -316,43 +286,26 @@ class ReconcileGc {
             replace ? ConflictAlgorithm.replace : ConflictAlgorithm.ignore,
       );
 
-  /// K를 event로 가리키는 `intent_item:<scopehash>:<item>` 링크마다, **그 링크와 완전히
-  /// 상관된 내구 settlement**가 있어야만 해제된 것으로 본다(M1c I6·source queue 수락 경계와
-  /// 같은 조건). settlement의 *존재*는 해결 증거가 아니다:
-  ///  - settlement.event_id == K (다른 event의 옛 settlement로는 해제 안 됨)
-  ///  - identity·source_id가 링크와 같고, `v3Hash(settlement.scope):item_id`가 키 접미사와 같음
-  ///  - kind가 내구 종류(delivered|quarantinedDurable|finalNonDelivery)
-  /// 하나라도 어긋나면 미해결 참조(true)다. repair/재선택으로 링크가 새 event로 바뀌고 옛
-  /// settlement가 남아 있어도 새 finalize 전까지는 K를 지우지 않는다.
-  Future<bool> _unresolvedItemRefs(DatabaseExecutor tx, String scope, String k) async {
-    const durableKinds = {'delivered', 'quarantinedDurable', 'finalNonDelivery'};
-    final rows = await tx.query(_state,
-        columns: ['key', 'value'],
-        where: "scope=? AND substr(key,1,12)='intent_item:' AND instr(value, ?)>0",
-        whereArgs: [scope, k]);
-    for (final r in rows) {
-      final link = jsonDecode(r['value'] as String);
-      if (link is! Map || link['event_id'] != k) continue;
-      final suffix = (r['key'] as String).substring('intent_item:'.length);
-      final st = await _row(tx, scope, 'settlement:$suffix');
-      if (st == null) return true;
-      final stScope = st['scope'];
-      final stItem = st['item_id'];
-      final correlated = st['event_id'] == k &&
-          st['identity'] == link['identity'] &&
-          st['source_id'] == link['source_id'] &&
-          stScope is String &&
-          stItem is String &&
-          '${v3Hash(stScope)}:$stItem' == suffix &&
-          durableKinds.contains(st['kind']);
-      if (!correlated) return true;
-    }
-    return false;
+  /// 격리 원본 K를 완전 검증해 읽는다. 어긋나면 null(보존).
+  Future<QuarantineTarget?> _target(DatabaseExecutor tx, String scope, String k) async {
+    final qb = await _rawValue(tx, scope, 'qbatch:$k');
+    if (qb == null) return null;
+    return decodeQuarantineTarget(
+        stateScope: scope,
+        eventId: k,
+        qbatchRaw: qb,
+        markerRaw: await _rawValue(tx, scope, 'quarantined:$k'));
   }
 
-  // ---- 한 event: gcres 기록 단계와 삭제 단계 ------------------------------------------
+  /// reopen 카운터: 행이 없으면 0, 있으면 NatInt여야 한다. 불량이면 null(보존).
+  Future<int?> _reopenCount(DatabaseExecutor tx) async {
+    final row = await RecStore(tx).get(recGlobalRun, 0, 'reopen');
+    if (row == null) return 0;
+    final n = row['n'];
+    return isNatInt(n) ? n as int : null;
+  }
 
-  /// 해결 증거가 확인되면 `gcres:<K>`를 쓴다(no-replace, 영구). 기록 여부 반환.
+  /// 해결 증거가 확인되면 `gcres:<K>`(v2)를 쓴다(no-replace, 영구). 기록 여부 반환.
   Future<bool> _recordResolution(
     DatabaseExecutor tx,
     String scope,
@@ -360,83 +313,110 @@ class ReconcileGc {
     ReconcileUnitGuard guard,
   ) async {
     if (!await guard.valid(tx)) return false;
-    if (await _row(tx, scope, 'gcres:$k') != null) return false;
-    final qb = await _row(tx, scope, 'qbatch:$k');
-    if (qb == null) return false;
-    final t = tupleOf(qb);
+    if (await _rawValue(tx, scope, 'gcres:$k') != null) return false;
+    final t = await _target(tx, scope, k);
     if (t == null) return false;
-    final ev = await _evidence(tx, scope, k, t, qb);
+    final local = await _resolveLocal(tx, t);
+    if (local == null) return false;
+    final ev = await _evidence(tx, t);
     if (ev == null) return false;
-    final reopen = (await RecStore(tx).get(recGlobalRun, 0, 'reopen'))?['n'] as int? ?? 0;
+    final reopen = await _reopenCount(tx);
+    if (reopen == null) return false;
     await _putRow(tx, scope, 'gcres:$k', {
-      'k': k,
-      'tuple_digest': t.digest,
+      'schema_version': 2,
+      'verifier_version': 2,
+      'state_scope': scope,
+      'event_id': k,
+      'tuple': t.tupleJson(local),
+      'tuple_digest_v2': t.tupleDigestV2(local),
+      'qbatch_payload_digest': t.payloadDigest,
       'type': ev.type,
-      'ref': ev.ref,
+      'proof_ref': ev.ref,
       'created_ms': _clock().toUtc().millisecondsSinceEpoch,
       'reopen_at_create': reopen,
-      'verifier': 1,
     });
     return true;
   }
 
-  /// 삭제 tx 하나 (설계 v2 §F). 재검증 후 `qevidence` 선삽입 → qack/qbatch 삭제.
-  /// 삭제한 바이트 수를 돌려준다(0 = 삭제 없음).
+  /// 삭제 tx 하나 (Astra §9.2 D0..D11). 삭제한 바이트 수(0 = 삭제 없음).
+  /// 검증 실패는 **삭제 전** 정상 보존(0)이고, 쓰기 직후 실패는 throw로 전체 rollback이다.
   Future<int> _deleteOne(
     DatabaseExecutor tx,
     String scope,
     String k,
     ReconcileUnitGuard guard,
   ) async {
-    if (!await guard.valid(tx)) return 0;
+    if (!await guard.valid(tx)) return 0; // D0
+    final qbRaw = await _rawValue(tx, scope, 'qbatch:$k');
+    final ackRaw = await _rawValue(tx, scope, 'qack:$k');
+    if (qbRaw == null) return 0; // D1(AlreadyCollected)/D2(SourceMissing): 남은 자료 보존
+    final resRaw = await _rawValue(tx, scope, 'gcres:$k');
+    if (resRaw == null) return 0;
+    final t = await _target(tx, scope, k);
     final res = await _row(tx, scope, 'gcres:$k');
-    if (res == null) return 0;
-    final qb = await _row(tx, scope, 'qbatch:$k');
-    final hasAck = await _row(tx, scope, 'qack:$k') != null;
-    if (qb == null && !hasAck) return 0; // 이미 삭제됨(멱등)
-    final t = qb == null ? null : tupleOf(qb);
-    if (qb != null && (t == null || t.digest != res['tuple_digest'])) return 0;
-    // (a)(b) 증거 재검증
-    if (t != null) {
-      final ev = await _evidence(tx, scope, k, t, qb!);
-      if (ev == null || ev.type != res['type']) return 0;
+    if (t == null || res == null) return 0; // D3
+    final local = await _resolveLocal(tx, t);
+    final type = res['type'];
+    final proof = res['proof_ref'];
+    final created = res['created_ms'], rac = res['reopen_at_create'];
+    if (local == null ||
+        res['schema_version'] != 2 ||
+        res['verifier_version'] != 2 ||
+        res['state_scope'] != scope ||
+        res['event_id'] != k ||
+        res['tuple_digest_v2'] != t.tupleDigestV2(local) ||
+        res['qbatch_payload_digest'] != t.payloadDigest ||
+        (type != 'GR-C' && type != 'GR-N') ||
+        proof is! Map ||
+        !isNatInt(created) ||
+        !isNatInt(rac)) {
+      return 0;
     }
-    // (c) K를 가리키는 미해결 참조 없음: 미해결 qintent(repair tombstone이 있으면 해제)와
-    // **settlement가 아직 없는 intent_item**. repair 요청은 intent_item의 해결이 아니다.
-    final intents = await tx.query(_state,
-        columns: ['key', 'value'],
-        where: "scope=? AND substr(key,1,8)='qintent:'",
-        whereArgs: [scope]);
-    for (final row in intents) {
-      final v = jsonDecode(row['value'] as String);
-      if (v is Map && v['quarantined_event_id'] == k) {
-        if (await _row(tx, scope, 'repair:$k') == null) return 0;
-      }
-    }
-    if (await _unresolvedItemRefs(tx, scope, k)) return 0;
-    // (d) 14일 + 그 사이 reopen 1회 이상
-    final created = (res['created_ms'] as num).toInt();
-    if (_clock().toUtc().millisecondsSinceEpoch - created < minAge.inMilliseconds) return 0;
-    final reopen = (await RecStore(tx).get(recGlobalRun, 0, 'reopen'))?['n'] as int? ?? 0;
-    if (reopen <= ((res['reopen_at_create'] as num?)?.toInt() ?? 0)) return 0;
-    // M1e 추가 조건: chdisp 존재 (기본 비활성)
+    // D4: 고정된 정확한 증거를 다시 검증(다른 증거로 교체 금지)
+    final ev = await _evidence(tx, t,
+        pinned: proof.cast<String, Object?>(), pinnedType: type as String);
+    if (ev == null || ev.type != type) return 0;
+    // D5: 모든 K 참조의 완전 감사
+    final audit = await auditReferences(tx, t, local);
+    if (!audit.clear) return 0;
+    // D6: 14일 + 실제 reopen
+    final nowMs = _clock().toUtc().millisecondsSinceEpoch;
+    if (nowMs < (created as int) || nowMs - created < minAge.inMilliseconds) return 0;
+    final reopen = await _reopenCount(tx);
+    if (reopen == null || reopen <= (rac as int)) return 0;
+    // D7: M1e chdisp
     if (chdispGate != null && !await chdispGate!(tx, scope, k)) return 0;
-
-    final size = await _rowBytes(tx, scope, 'qbatch:$k');
-    final ackSize = await _rowBytes(tx, scope, 'qack:$k');
-    // qevidence를 먼저 insert (no-replace)
-    await _putRow(tx, scope, 'qevidence:$k', {
+    // D8: 기존 qevidence의 불변 내용과 충돌하면 보존
+    final audRow = {
+      'schema_version': 2,
       'k': k,
-      'raw_sha256': t?.raw,
-      'size': size,
-      'source_report_key': t?.sourceReportKey,
-      'content_revision': t?.contentRevision,
-      'gcres_ref': res['type'],
-      'deleted_ms': _clock().toUtc().millisecondsSinceEpoch,
-    });
+      'state_scope': scope,
+      'tuple_digest_v2': t.tupleDigestV2(local),
+      'gcres_digest': sha256.convert(utf8.encode(resRaw)).toString(),
+      'qbatch_digest': t.payloadDigest,
+      'qbatch_bytes': t.qbatchBytes,
+      'qack_digest': ackRaw == null ? null : sha256.convert(utf8.encode(ackRaw)).toString(),
+      'qack_bytes': ackRaw == null ? 0 : utf8.encode(ackRaw).length,
+      'raw_sha256': t.rawSha256,
+      'source_report_key': t.sourceKey,
+      'content_revision': t.sourceRevision,
+    };
+    final existing = await _row(tx, scope, 'qevidence:$k');
+    if (existing != null) {
+      for (final e in audRow.entries) {
+        if (jsonEncode(existing[e.key]) != jsonEncode(e.value)) return 0;
+      }
+    } else if (await _rawValue(tx, scope, 'qevidence:$k') != null) {
+      return 0; // 손상된 기존 audit
+    }
+    // D9: qevidence 선삽입 → qack·qbatch 삭제
+    if (existing == null) {
+      await _putRow(tx, scope, 'qevidence:$k', {...audRow, 'deleted_ms': nowMs});
+    }
     await tx.delete(_state, where: 'scope=? AND key=?', whereArgs: [scope, 'qack:$k']);
-    await tx.delete(_state, where: 'scope=? AND key=?', whereArgs: [scope, 'qbatch:$k']);
-    return size + ackSize;
+    final n = await tx.delete(_state, where: 'scope=? AND key=?', whereArgs: [scope, 'qbatch:$k']);
+    if (n != 1) throw const _GcFenceClosed(); // D10: 전체 rollback
+    return t.qbatchBytes + (ackRaw == null ? 0 : utf8.encode(ackRaw).length);
   }
 
   /// 한 번의 GC 실행. 후보는 `quarantined:` marker를 가진 K 중 qbatch/qack가 남은 것.

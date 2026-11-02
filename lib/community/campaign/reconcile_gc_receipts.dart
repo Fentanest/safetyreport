@@ -12,6 +12,7 @@ import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
 
 import '../v3/wire.dart' show v3Hash, v3SourceKey;
+import 'reconcile_gc_rules.dart' show isHex64, isUuid, isUuid4;
 import 'reconcile_gc.dart';
 
 const _state = 'v3_client_state';
@@ -52,11 +53,22 @@ class V3ReceiptGcEvidence implements GcNormalEvidence {
         whereArgs: [scope]);
     for (final t in tracks) {
       final id = (t['key'] as String).substring(9);
-      if (id == eventId) continue;
-      final tracking = jsonDecode(t['value'] as String);
+      if (id == eventId || !isUuid4(id)) continue; // E2 != K, UUID4
+      final Object? tracking;
+      try {
+        tracking = jsonDecode(t['value'] as String);
+      } on FormatException {
+        continue;
+      }
       if (tracking is! Map) continue;
       final e = tracking['event'];
-      if (e is! Map) continue;
+      if (e is! Map || e['event_id'] != id) continue;
+      // 요청 결합 필드가 유효 타입이어야 한다(양쪽 null 일치로 승인하지 않는다).
+      if (!isUuid(tracking['request_id']) || !isHex64(tracking['request_digest'])) continue;
+      if (tracking['account_id'] != qb['account_id'] ||
+          tracking['dataset_key'] != qb['dataset_key']) {
+        continue;
+      }
       final srcId = e['source_report_id'];
       final rev = e['source_revision'];
       final raw = (e['raw'] as Map?)?['sha256'];
@@ -84,7 +96,11 @@ class V3ReceiptGcEvidence implements GcNormalEvidence {
           receipt['state'] != 'published') {
         continue;
       }
-      if (receipt['event_id'] != id || receipt['receipt_id'] != ackRow['receipt_id']) continue;
+      if (receipt['event_id'] != id ||
+          !isUuid(receipt['receipt_id']) ||
+          receipt['receipt_id'] != ackRow['receipt_id']) {
+        continue;
+      }
       final content = receipt['content'];
       if (content is! Map ||
           v3Hash(content) != v3Hash(ackRow['content']) ||
@@ -97,6 +113,8 @@ class V3ReceiptGcEvidence implements GcNormalEvidence {
         'e2_event_id': id,
         'ack_digest': v3Hash(ackRow),
         'receipt_id': receipt['receipt_id'],
+        'request_id': tracking['request_id'],
+        'request_digest': tracking['request_digest'],
       });
     }
     return null;

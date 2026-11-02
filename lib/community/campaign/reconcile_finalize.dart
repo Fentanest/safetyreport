@@ -10,6 +10,8 @@ import 'dart:convert';
 
 import 'package:sqflite/sqflite.dart';
 
+import '../v3/persistence.dart' show v3StateScope;
+
 import 'campaign_codec.dart' show campaignCanonicalDigest;
 import 'campaign_store.dart';
 import 'manifest.dart';
@@ -18,6 +20,7 @@ import 'reconcile_cert.dart';
 import 'reconcile_constants.dart';
 import 'reconcile_decide.dart';
 import 'reconcile_fence.dart';
+import 'reconcile_gc_proof.dart' show gcCertCopy, gcCertCopyPrefix;
 import 'reconcile_model.dart';
 import 'reconcile_rec_store.dart';
 import 'reconcile_request.dart';
@@ -393,6 +396,23 @@ class ReconcileSettler {
         'request_id': rid,
         'manifest_version': cert['manifest_version'],
       }, now);
+      // GC GR-C 보조 사본(Astra §6.3): device 정상 정착 tx에서 22필드 전체를 append-only로
+      // 남긴다. 같은 tx라 compact 행과 전부/없음이다. 필드가 빠졌으면 만들지 않는다(legacy).
+      if (scope == ReconcileScope.device) {
+        final copy = gcCertCopy(
+          cert: cert,
+          stateScope: v3StateScope(
+              owner: key.accountId, dataset: key.datasetKey, local: key.localDatasetId),
+          runKey: key,
+          attemptSeq: a,
+          requestId: rid,
+          fixDigest: kr.fixDigest,
+          verifiedMs: now.millisecondsSinceEpoch,
+        );
+        if (copy != null) {
+          await rec.putIfAbsent(_run, a, '$gcCertCopyPrefix$id', copy, now);
+        }
+      }
       return true;
     }
 

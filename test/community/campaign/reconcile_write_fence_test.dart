@@ -1,11 +1,8 @@
-import 'dart:convert';
 
 // R3-P2-B: reconcile의 **모든** 쓰기 tx는 pre·post fence와 전체 rollback (Astra §4).
 // 결정적 주입: "이 tx가 방금 쓴 행이 보이면 UnitFence가 닫힌다" (= pre는 통과, post에서 철회).
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/campaign/manifest.dart';
-import 'package:safetyreport/community/campaign/reconcile_cert.dart';
-import 'package:safetyreport/community/v3/wire.dart' show v3SourceKey;
 import 'package:safetyreport/community/campaign/reconcile_decide.dart';
 import 'package:safetyreport/community/campaign/reconcile_finalize.dart';
 import 'package:safetyreport/community/campaign/reconcile_gc.dart';
@@ -16,6 +13,7 @@ import 'package:safetyreport/community/v3/client.dart' show V3Failure;
 import 'package:safetyreport/community/v3/persistence.dart';
 import 'package:sqflite/sqflite.dart';
 
+import 'reconcile_gc_fixture.dart';
 import 'reconcile_test_support.dart';
 
 /// pre에서는 열려 있고, 같은 tx 안에서 [sql]에 해당하는 행이 생기면 post에서 닫힌다.
@@ -184,46 +182,11 @@ void main() {
   group('GC·resolution 쓰기도 UnitFence 사후 재검사', () {
     test('GC 사건 tx: gcres 기록 뒤 사후 철회 → gcres 롤백 (대조군은 기록)', () async {
       final h2 = await Harness.create();
-      final key1 = v3SourceKey('rep-1');
-      final gi = [
-        CampaignItem(
-            sourceReportKey: key1,
-            rawSha256: 'a' * 64,
-            supplementSha256: 'b' * 64,
-            contentRevision: 1,
-            state: 'candidate',
-            exclusionReason: null)
-      ];
+      final gi = [gcItem()];
       await h2.start(items: gi);
-      final scope = v3StateScope(owner: accountId, dataset: 'd' * 64, local: 'local-1');
-      await SqlV3State(h2.db, scope).initialize();
-      await RecStore(h2.db).put(keyOf().stableId, 1, 'cert:device', {
-        'certificate_id': '99999999-9999-4999-8999-999999999999',
-        'status': 'complete',
-        'target_sha256': deviceTargetSha256(gi),
-      }, t0);
-      for (final e in {
-        'quarantined:K': <String, Object?>{'r': 1},
-        'qbatch:K': {
-          'account_id': accountId,
-          'dataset_key': 'd' * 64,
-          'connection_id': 'conn',
-          'consent_grant_id': 'grant',
-          'writer_epoch': 1,
-          'events': [
-            {
-              'source_report_id': 'rep-1',
-              'source_revision': 1,
-              'raw': {'sha256': 'a' * 64},
-              'supplement_sha256': 'b' * 64
-            }
-          ]
-        },
-        'qack:K': {'x': 1},
-      }.entries) {
-        await h2.db.insert('v3_client_state',
-            {'scope': scope, 'key': e.key, 'value': jsonEncode(e.value)});
-      }
+      await SqlV3State(h2.db, gcScope).initialize();
+      await gcEvidence(h2, gi);
+      await gcQuarantine(h2.db);
       final g = PostRevokeGuard('v3_client_state', "key LIKE 'gcres:%'");
       final gcRevoked = ReconcileGc(store: h2.store, clock: () => t0);
       final r = await gcRevoked.gcStep(guard: g);

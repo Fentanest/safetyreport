@@ -1,6 +1,8 @@
 // M1d D32 GC·총량 경보·gc_state CAS 시험 (실제 SQLite).
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/campaign/manifest.dart';
 import 'package:safetyreport/community/campaign/reconcile_cert.dart';
@@ -10,7 +12,7 @@ import 'package:safetyreport/community/campaign/reconcile_model.dart';
 import 'package:safetyreport/community/campaign/reconcile_rec_store.dart';
 import 'package:safetyreport/community/v3/persistence.dart';
 import 'package:safetyreport/community/v3/client.dart' show V3Failure;
-import 'package:safetyreport/community/v3/wire.dart' show v3SourceKey;
+import 'package:safetyreport/community/v3/wire.dart' show v3Hash, v3SourceKey;
 
 import 'reconcile_test_support.dart';
 
@@ -20,47 +22,78 @@ final scope = v3StateScope(owner: accountId, dataset: 'd' * 64, local: 'local-1'
 void main() {
   late Harness h;
   late DateTime now;
-  const k1 = 'evt-1';
+  const k1 = '33333333-3333-4333-8333-333333333331';
 
-  Map<String, Object?> qbatch(String sourceId, int rev, {String raw = 'a', String supp = 'b'}) => {
+  /// 원본 body에서 sha/size를 실제로 계산한다(재계산 검증을 통과하는 정상 fixture).
+  String sha(String s) => sha256.convert(utf8.encode(s)).toString();
+  const rawBody = 'raw-body-1';
+  Map<String, Object?> suppObj = {'k': 'v'};
+
+  Map<String, Object?> qbatch(String sourceId, int rev,
+          {String body = rawBody, String? eventId, String conn = bindConn, String grant = bindGrant}) =>
+      {
         'request_id': 'r',
         'account_id': accountId,
         'dataset_key': 'd' * 64,
-        'connection_id': 'conn',
-        'consent_grant_id': 'grant',
+        'connection_id': conn,
+        'consent_grant_id': grant,
         'writer_epoch': 1,
         'events': [
           {
+            'event_id': eventId ?? k1,
             'source_report_id': sourceId,
             'source_revision': rev,
-            'raw': {'sha256': raw * 64},
-            'supplement_sha256': supp * 64,
+            'writer_epoch': 1,
+            'raw': {'body': body, 'sha256': sha(body), 'size': utf8.encode(body).length},
+            'supplement': suppObj,
+            'supplement_sha256': v3Hash(suppObj),
           }
         ],
       };
+
+  Map<String, Object?> markerOf(Map<String, Object?> qb) {
+    final e = (qb['events'] as List).single as Map;
+    return {
+      'reason': 'x',
+      'source_report_id': e['source_report_id'],
+      'raw_sha256': (e['raw'] as Map)['sha256'],
+      'supplement_sha256': e['supplement_sha256'],
+      'connection_id': qb['connection_id'],
+      'consent_grant_id': qb['consent_grant_id'],
+      'writer_epoch': qb['writer_epoch'],
+    };
+  }
+
+  Map<String, Object?> repairOf(String k, Map<String, Object?> qb) =>
+      {...markerOf(qb), 'event_id': k, 'requested': true};
 
   Future<void> put(String key, Map<String, Object?> v, {String? sc}) =>
       h.db.insert('v3_client_state', {'scope': sc ?? scope, 'key': key, 'value': jsonEncode(v)});
   Future<bool> has(String key, {String? sc}) async =>
       (await h.db.query('v3_client_state', where: 'scope=? AND key=?', whereArgs: [sc ?? scope, key])).isNotEmpty;
 
-  Future<void> quarantine(String k, Map<String, Object?> body) async {
-    await put('quarantined:$k', {'reason': 'x'});
+  /// 정상 격리: marker·qbatch·qack·qguard·qintent. repair=true면 repair 요청도 둔다.
+  Future<void> quarantine(String k, Map<String, Object?> body, {bool repair = true}) async {
+    await put('quarantined:$k', markerOf(body));
     await put('qbatch:$k', body);
     await put('qack:$k', {'protocol': 3});
     await put('qguard:g', {'quarantined_event_id': k});
+    await put('qintent:g:$k', {'quarantined_event_id': k});
+    if (repair) await put('repair:$k', repairOf(k, body));
   }
 
-  /// device certificate 완료 + 동결 판 → GR-C 근거를 만든다.
-  Future<void> deviceEvidence(List<CampaignItem> items) async {
-    final run = keyOf().stableId;
-    final cert = {
-      'certificate_id': '99999999-9999-4999-8999-999999999999',
-      'status': 'complete',
-      'target_sha256': deviceTargetSha256(items),
-      'manifest_version': 'v1',
-    };
-    await RecStore(h.db).put(run, 1, 'cert:device', cert, now);
+  /// 실제 정착 경로(step)로 device certificate를 저장한다 → cert:device + cert_gc_v2 + done.
+  Future<void> deviceEvidence(List<CampaignItem> its) async {
+    final fix = (await h.store.loadRun(keyOf()))!;
+    final cp = jsonDecode(jsonEncode(fix.checkpoint)) as Map<String, Object?>;
+    final cfix = CampaignManifestFix(
+        manifestVersion: cp['manifest_version'] as String,
+        totalPages: cp['total_pages'] as int,
+        totalItems: cp['total_items'] as int,
+        manifestSha256: cp['manifest_sha256'] as String,
+        pageShas: [for (final e in cp['page_shas'] as List) '$e']);
+    h.transport.handler = (b) async => h.accountComplete(cfix, device: h.deviceComplete(cfix, its));
+    await h.step();
   }
 
   ReconcileGc gc({Duration minAge = const Duration(days: 14), ChdispGate? gate, GcNormalEvidence? normal}) =>
@@ -85,8 +118,8 @@ void main() {
     items = [
       CampaignItem(
           sourceReportKey: key1,
-          rawSha256: 'a' * 64,
-          supplementSha256: 'b' * 64,
+          rawSha256: sha(rawBody),
+          supplementSha256: v3Hash(suppObj),
           contentRevision: 1,
           state: 'candidate',
           exclusionReason: null),
@@ -129,7 +162,7 @@ void main() {
     expect(await has('qguard:g'), isTrue);
     expect(await has('gcres:$k1'), isTrue);
     final ev = (await h.db.query('v3_client_state', where: 'scope=? AND key=?', whereArgs: [scope, 'qevidence:$k1'])).single;
-    expect(jsonDecode(ev['value'] as String)['raw_sha256'], 'a' * 64);
+    expect(jsonDecode(ev['value'] as String)['raw_sha256'], sha(rawBody));
     // 멱등: 다시 돌려도 추가 삭제 0, qevidence 1행
     r = await g.gcStep();
     expect(r.deleted, 0);
@@ -175,9 +208,9 @@ void main() {
     await g.gcStep();
     await g.recordReopen();
     now = now.add(const Duration(days: 15));
-    await put('qintent:x:1', {'quarantined_event_id': k1});
+    await h.db.delete('v3_client_state', where: "key='repair:$k1'");
     expect((await g.gcStep()).deleted, 0);
-    await put('repair:$k1', {'requested': true});
+    await put('repair:$k1', repairOf(k1, qbatch('rep-1', 1)));
     expect((await g.gcStep()).deleted, 1);
   });
 
@@ -299,20 +332,18 @@ void main() {
   });
 
   group('GR-N 어댑터 (M1c receipt)', () {
-    const e2 = 'evt-2';
-    Map<String, Object?> body(String sid, int rev, {Map<String, Object?>? extra}) => {
-          ...qbatch(sid, rev),
-          'connection_id': 'c',
-          'consent_grant_id': 'g',
-          'writer_epoch': 1,
-        };
+    const e2 = '66666666-6666-4666-8666-666666666666';
+    const rc1 = '77777777-7777-4777-8777-777777777771';
+    const rc2 = '77777777-7777-4777-8777-777777777772';
+    Map<String, Object?> body(String sid, int rev) => qbatch(sid, rev);
+    Future<void> kRows() => quarantine(k1, body('rep-1', 1));
     Future<void> e2Rows({
       String status = 'stored',
       bool validated = true,
       bool attested = true,
       String state = 'published',
-      String rid = 'rc1',
-      String receiptRid = 'rc1',
+      String rid = rc1,
+      String receiptRid = rc1,
       String sid = 'rep-1',
       int rev = 1,
       Map<String, Object?>? binding,
@@ -321,8 +352,8 @@ void main() {
     }) async {
       final content = {
         'source_report_key': v3SourceKey(sid),
-        'raw_sha256': contentRaw ?? ('a' * 64),
-        'supplement_sha256': 'b' * 64,
+        'raw_sha256': contentRaw ?? sha(rawBody),
+        'supplement_sha256': v3Hash(suppObj),
         'content_revision': rev,
       };
       await put('tracking:$e2', {
@@ -330,15 +361,19 @@ void main() {
           'event_id': e2,
           'source_report_id': sid,
           'source_revision': rev,
-          'raw': {'sha256': 'a' * 64},
-          'supplement_sha256': 'b' * 64,
+          'raw': {'sha256': sha(rawBody)},
+          'supplement_sha256': v3Hash(suppObj),
         },
         'ack': {
           'results': [
             {'event_id': e2, 'status': status, 'receipt_id': rid, 'content': content}
           ]
         },
-        'binding': binding ?? {'connection_id': 'c', 'consent_grant_id': 'g', 'writer_epoch': 1},
+        'request_id': '88888888-8888-4888-8888-888888888881',
+        'request_digest': 'e' * 64,
+        'account_id': accountId,
+        'dataset_key': 'd' * 64,
+        'binding': binding ?? {'connection_id': bindConn, 'consent_grant_id': bindGrant, 'writer_epoch': 1},
       });
       await put('receipt:$e2', {
         'event_id': e2,
@@ -363,9 +398,7 @@ void main() {
     ReconcileGc grn() => gc(normal: const V3ReceiptGcEvidence());
 
     test('정상 E2(published+attested+상관+같은 binding): GR-N 인정 → 삭제', () async {
-      await put('quarantined:$k1', {'r': 1});
-      await put('qbatch:$k1', body('rep-1', 1));
-      await put('qack:$k1', {'x': 1});
+      await kRows();
       await e2Rows();
       expect(await gcAll(grn()), 1);
       final res = (await h.db.query('v3_client_state', where: 'scope=? AND key=?', whereArgs: [scope, 'gcres:$k1'])).single;
@@ -378,10 +411,10 @@ void main() {
       '_validated 아님': () => e2Rows(validated: false),
       'ACK rejected': () => e2Rows(status: 'rejected'),
       'ACK quarantined': () => e2Rows(status: 'quarantined'),
-      'receipt_id 불일치': () => e2Rows(receiptRid: 'other'),
+      'receipt_id 불일치': () => e2Rows(receiptRid: rc2),
       '다른 revision': () => e2Rows(rev: 2),
       '다른 content(raw)': () => e2Rows(contentRaw: 'f' * 64),
-      '다른 binding': () => e2Rows(binding: {'connection_id': 'x', 'consent_grant_id': 'g', 'writer_epoch': 1}),
+      '다른 binding': () => e2Rows(binding: {'connection_id': bindConn.replaceFirst('4', '5'), 'consent_grant_id': bindGrant, 'writer_epoch': 1}),
       'E2 자신이 격리됨': () => e2Rows(quarantinedE2: true),
     }.entries) {
       test('불인정: ${c.key} → gcres 0, 삭제 0', () async {
@@ -396,17 +429,13 @@ void main() {
     }
 
     test('E2가 없거나 K 자신뿐이면 불인정 (settlement·qack는 근거 아님)', () async {
-      await put('quarantined:$k1', {'r': 1});
-      await put('qbatch:$k1', body('rep-1', 1));
-      await put('qack:$k1', {'x': 1});
+      await kRows();
       await put('tracking:$k1', {'event': {'source_report_id': 'rep-1', 'source_revision': 1}});
       expect(await gcAll(grn()), 0);
     });
 
     test('삭제 직전 재검증: E2 receipt가 사라지면 삭제 0', () async {
-      await put('quarantined:$k1', {'r': 1});
-      await put('qbatch:$k1', body('rep-1', 1));
-      await put('qack:$k1', {'x': 1});
+      await kRows();
       await e2Rows();
       final g = grn();
       await g.recordReopen();
@@ -428,8 +457,8 @@ void main() {
           body: {'request_id': 'r$id', 'events': const []},
           reason: 'test',
           sourceReportId: 'rep-$id',
-          rawSha256: 'a' * 64,
-          supplementSha256: 'b' * 64,
+          rawSha256: sha(rawBody),
+          supplementSha256: v3Hash(suppObj),
         );
 
     test('훅 미설치(기본): 상한과 무관하게 기존 동작', () async {
@@ -467,9 +496,7 @@ void main() {
     });
 
     test('GC로 건수가 내려가면 다시 허용 (자동 삭제 없이 해결 증거 경로로만)', () async {
-      await put('quarantined:$k1', {'r': 1});
-      await put('qbatch:$k1', qbatch('rep-1', 1));
-      await put('qack:$k1', {'x': 1});
+      await quarantine(k1, qbatch('rep-1', 1));
       await deviceEvidence(items);
       await bulk(799); // 800건 = 상한
       installQuarantineQuotaAdmission(gc());

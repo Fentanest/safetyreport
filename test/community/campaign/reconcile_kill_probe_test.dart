@@ -8,13 +8,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/campaign/campaign_store.dart';
 import 'package:safetyreport/community/campaign/manifest.dart';
 import 'package:safetyreport/community/campaign/reconcile_model.dart';
-import 'package:safetyreport/community/campaign/reconcile_cert.dart';
 import 'package:safetyreport/community/campaign/reconcile_gc.dart';
 import 'package:safetyreport/community/campaign/reconcile_rec_store.dart';
 import 'package:safetyreport/community/v3/persistence.dart';
-import 'package:safetyreport/community/v3/wire.dart' show v3SourceKey;
 import 'package:safetyreport/community/v3/client.dart' show V3Failure;
 
+import 'reconcile_gc_fixture.dart';
 import 'reconcile_test_support.dart';
 
 String? _flutterBin() {
@@ -113,46 +112,18 @@ void main() {
 
   test('GC 삭제 tx commit 직전 SIGKILL: qevidence·삭제 전부 미반영(raw 보존) → 재실행 시 정상 삭제', () async {
     // 준비(부모): 격리 K + 해결 증거(GR-C) + gcres 기록 + reopen 카운터 + 14일 경과 시각.
-    await h.open();
+    await h.dispose();
+    h = await Harness.create();
     final sc = v3StateScope(owner: accountId, dataset: 'd' * 64, local: 'local-1');
     await SqlV3State(h.db, sc).initialize();
-    final key1 = v3SourceKey('rep-1');
-    final gitems = [
-      CampaignItem(sourceReportKey: key1, rawSha256: 'a' * 64, supplementSha256: 'b' * 64,
-          contentRevision: 1, state: 'candidate', exclusionReason: null)
-    ];
-    // 현재 attempt의 동결 판을 GR-C용 항목으로 교체해 둔다.
-    await h.db.delete('campaign_attempt_items');
-    await h.db.insert('campaign_attempt_items', {
-      'run_key': keyOf().stableId,
-      'attempt_seq': 1,
-      'page_idx': 0,
-      'items_json': jsonEncode([for (final i in gitems) i.toJson()]),
-    });
-    await RecStore(h.db).put(keyOf().stableId, 1, 'cert:device', {
-      'certificate_id': '99999999-9999-4999-8999-999999999999',
-      'status': 'complete',
-      'target_sha256': deviceTargetSha256(gitems),
-    }, h.clock);
-    for (final e in {
-      'quarantined:K1': {'r': 1},
-      'qbatch:K1': {
-        'account_id': accountId,
-        'dataset_key': 'd' * 64,
-        'connection_id': 'conn',
-        'consent_grant_id': 'grant',
-        'writer_epoch': 1,
-        'events': [
-          {'source_report_id': 'rep-1', 'source_revision': 1, 'raw': {'sha256': 'a' * 64}, 'supplement_sha256': 'b' * 64}
-        ]
-      },
-      'qack:K1': {'x': 1},
-    }.entries) {
-      await h.db.insert('v3_client_state', {'scope': sc, 'key': e.key, 'value': jsonEncode(e.value)});
-    }
+    final gitems = [gcItem()];
+    await h.start(items: gitems);
+    await gcEvidence(h, gitems);
+    await gcQuarantine(h.db, scope: sc);
     final gcP = ReconcileGc(store: h.store, clock: () => h.clock);
     await gcP.recordReopen();
-    await gcP.gcStep(); // gcres 기록
+    final rr0 = await gcP.gcStep(); // gcres 기록
+    expect(rr0.recorded, 1);
     await gcP.recordReopen();
     final later = h.clock.add(const Duration(days: 15));
     await h.db.close();
@@ -175,16 +146,16 @@ void main() {
     await h.open();
     Future<bool> has(String k) async =>
         (await h.db.query('v3_client_state', where: 'scope=? AND key=?', whereArgs: [sc, k])).isNotEmpty;
-    expect(await has('qbatch:K1'), isTrue);
-    expect(await has('qack:K1'), isTrue);
-    expect(await has('qevidence:K1'), isFalse); // 선삽입도 함께 롤백
-    expect(await has('gcres:K1'), isTrue);
+    expect(await has('qbatch:$gcK1'), isTrue);
+    expect(await has('qack:$gcK1'), isTrue);
+    expect(await has('qevidence:$gcK1'), isFalse); // 선삽입도 함께 롤백
+    expect(await has('gcres:$gcK1'), isTrue);
     // 재실행(시간 경과)하면 정상 삭제
     final gcAfter = ReconcileGc(store: h.store, clock: () => later);
     final r = await gcAfter.gcStep();
     expect(r.deleted, 1);
-    expect(await has('qbatch:K1'), isFalse);
-    expect(await has('qevidence:K1'), isTrue);
-    expect(await has('quarantined:K1'), isTrue);
+    expect(await has('qbatch:$gcK1'), isFalse);
+    expect(await has('qevidence:$gcK1'), isTrue);
+    expect(await has('quarantined:$gcK1'), isTrue);
   }, skip: flutter == null ? 'flutter 바이너리를 찾지 못했다(판정불가)' : false, timeout: const Timeout(Duration(minutes: 4)));
 }

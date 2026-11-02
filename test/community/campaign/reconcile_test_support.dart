@@ -17,6 +17,8 @@ const owner = 'lease-token-1';
 const accountId = '11111111-1111-4111-8111-111111111111';
 const runId = '22222222-2222-4222-8222-222222222222';
 final t0 = DateTime.utc(2026, 11, 2, 12);
+const bindConn = '44444444-4444-4444-8444-444444444444';
+const bindGrant = '55555555-5555-4555-8555-555555555555';
 
 /// 시험이 다른 물리 범위(local)의 run을 만들 때 바꾼다(끝나면 되돌린다).
 String testLocalId = 'local-1';
@@ -151,7 +153,7 @@ class Harness {
     bool commit = true,
   }) async {
     final k = keyOf();
-    await store.observeSignal(k, now: clock, binding: {'connection_id': 'conn', 'consent_grant_id': 'grant', 'writer_epoch': 1});
+    await store.observeSignal(k, now: clock, binding: {'connection_id': bindConn, 'consent_grant_id': bindGrant, 'writer_epoch': 1});
     await store.acquireLease(k, owner, const Duration(days: 30), now: clock);
     await store.activateRun(k, owner: owner, now: clock);
     return freezeAndCommit(items ?? [item(1), item(2)], version: version, commit: commit);

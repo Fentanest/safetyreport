@@ -17,8 +17,10 @@ import 'package:safetyreport/community/v3/client.dart' show V3Failure;
 import 'package:safetyreport/community/v3/persistence.dart';
 import 'package:safetyreport/community/v3/wire.dart' show v3Hash, v3SourceKey;
 
+import 'reconcile_gc_fixture.dart';
 import 'reconcile_test_support.dart';
 
+const gcZ = '33333333-3333-4333-8333-ffffffffffff';
 final myScope = v3StateScope(owner: accountId, dataset: 'd' * 64, local: 'local-1');
 
 void main() {
@@ -27,33 +29,6 @@ void main() {
   late List<CampaignItem> gitems;
   late CampaignManifestFix fix;
 
-  Map<String, Object?> body({
-    String account = accountId,
-    String dataset = 'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd',
-    String conn = 'conn',
-    String grant = 'grant',
-    int epoch = 1,
-    String sid = 'rep-1',
-    int rev = 1,
-  }) =>
-      {
-        'account_id': account,
-        'dataset_key': dataset,
-        'connection_id': conn,
-        'consent_grant_id': grant,
-        'writer_epoch': epoch,
-        'events': [
-          {
-            'source_report_id': sid,
-            'source_revision': rev,
-            'raw': {'sha256': 'a' * 64},
-            'supplement_sha256': 'b' * 64,
-          }
-        ],
-      };
-
-  Future<void> put(String scope, String key, Map<String, Object?> v) => h.db.insert(
-      'v3_client_state', {'scope': scope, 'key': key, 'value': jsonEncode(v)});
   Future<bool> has(String scope, String key) async => (await h.db.query('v3_client_state',
           where: 'scope=? AND key=?', whereArgs: [scope, key]))
       .isNotEmpty;
@@ -77,8 +52,8 @@ void main() {
     gitems = [
       CampaignItem(
           sourceReportKey: v3SourceKey('rep-1'),
-          rawSha256: 'a' * 64,
-          supplementSha256: 'b' * 64,
+          rawSha256: gcSha(gcRawBody),
+          supplementSha256: v3Hash(gcSuppObj),
           contentRevision: 1,
           state: 'candidate',
           exclusionReason: null),
@@ -93,141 +68,39 @@ void main() {
 
   group('P2-A: 소유(scope·binding) 확인', () {
     test('대조: 같은 scope·binding이면 삭제된다', () async {
-      await put(myScope, 'quarantined:K', {'r': 1});
-      await put(myScope, 'qbatch:K', body());
-      await put(myScope, 'qack:K', {'x': 1});
+      await gcQuarantine(h.db);
       expect(await gcFully(gc()), 1);
     });
     for (final c in <String, (String scope, Map<String, Object?> b)>{
       '다른 계정(scope·account_id)': (
-        v3StateScope(owner: 'other-account', dataset: 'd' * 64, local: 'local-1'),
-        body(account: 'other-account')
+        v3StateScope(owner: '11111111-1111-4111-8111-1111111111aa', dataset: 'd' * 64, local: 'local-1'),
+        gcQbatch(account: '11111111-1111-4111-8111-1111111111aa')
       ),
       '다른 dataset': (
         v3StateScope(owner: accountId, dataset: 'e' * 64, local: 'local-1'),
-        body(dataset: 'e' * 64)
+        gcQbatch(dataset: 'e' * 64)
       ),
       '다른 local': (
         v3StateScope(owner: accountId, dataset: 'd' * 64, local: 'local-2'),
-        body()
+        gcQbatch()
       ),
-      '같은 scope 다른 connection': (myScope, body(conn: 'other-conn')),
-      '같은 scope 다른 grant': (myScope, body(grant: 'other-grant')),
-      '같은 scope 다른 writer_epoch': (myScope, body(epoch: 2)),
-      '같은 scope·scope 문자열은 맞지만 본문 account가 다름': (myScope, body(account: 'x')),
+      '같은 scope 다른 connection': (myScope, gcQbatch(conn: '44444444-4444-4444-8444-444444444445')),
+      '같은 scope 다른 grant': (myScope, gcQbatch(grant: '55555555-5555-4555-8555-555555555556')),
+      '같은 scope 다른 writer_epoch': (myScope, gcQbatch(epoch: 2)),
+      '같은 scope인데 본문 account가 다름': (myScope, gcQbatch(account: '11111111-1111-4111-8111-1111111111bb')),
     }.entries) {
       test('불인정: ${c.key}', () async {
         await SqlV3State(h.db, c.value.$1).initialize();
-        await put(c.value.$1, 'quarantined:K', {'r': 1});
-        await put(c.value.$1, 'qbatch:K', c.value.$2);
-        await put(c.value.$1, 'qack:K', {'x': 1});
+        await gcQuarantine(h.db, scope: c.value.$1, body: c.value.$2);
         expect(await gcFully(gc()), 0);
-        expect(await has(c.value.$1, 'qbatch:K'), isTrue);
-        expect(await has(c.value.$1, 'gcres:K'), isFalse);
+        expect(await has(c.value.$1, 'qbatch:$gcK1'), isTrue);
+        expect(await has(c.value.$1, 'gcres:$gcK1'), isFalse);
       });
     }
   });
 
-  group('P2-B: 미해결 intent_item 참조', () {
-    test('settlement 없는 ready intent_item이 K를 가리키면 repair가 있어도 삭제 0', () async {
-      await put(myScope, 'quarantined:K', {'r': 1});
-      await put(myScope, 'qbatch:K', body());
-      await put(myScope, 'qack:K', {'x': 1});
-      await put(myScope, 'repair:K', {'requested': true});
-      await put(myScope, 'intent_item:scopehash:item1',
-          {'event_id': 'K', 'identity': 'i', 'source_id': 'rep-1'});
-      expect(await gcFully(gc()), 0);
-      expect(await has(myScope, 'qbatch:K'), isTrue);
-    });
-    test('접미사 상관이 틀린 settlement는 해제 아님 (R2-P2-A 선행)', () async {
-      await put(myScope, 'quarantined:K', {'r': 1});
-      await put(myScope, 'qbatch:K', body());
-      await put(myScope, 'qack:K', {'x': 1});
-      await put(myScope, 'repair:K', {'requested': true});
-      await put(myScope, 'intent_item:scopehash:item1',
-          {'event_id': 'K', 'identity': 'i', 'source_id': 'rep-1'});
-      await put(myScope, 'settlement:scopehash:item1', {'event_id': 'K', 'kind': 'quarantinedDurable'});
-      // 접미사가 v3Hash(scope):item 과 맞지 않는 settlement는 상관되지 않았다 → 삭제 0 (R2-P2-A)
-      expect(await gcFully(gc()), 0);
-    });
-    test('다른 event를 가리키는 intent_item은 막지 않는다', () async {
-      await put(myScope, 'quarantined:K', {'r': 1});
-      await put(myScope, 'qbatch:K', body());
-      await put(myScope, 'qack:K', {'x': 1});
-      await put(myScope, 'intent_item:scopehash:item2',
-          {'event_id': 'OTHER', 'identity': 'i', 'source_id': 'rep-1'});
-      expect(await gcFully(gc()), 1);
-    });
-  });
-
-
-  group('R2-P2-A: settlement는 링크와 완전 상관된 내구 정착일 때만 해제', () {
-    const q = 'qscope';
-    final suffix = '${v3Hash(q)}:item1';
-    Future<void> seed({
-      Map<String, Object?>? settlement,
-      String linkEvent = 'K',
-    }) async {
-      await put(myScope, 'quarantined:K', {'r': 1});
-      await put(myScope, 'qbatch:K', body());
-      await put(myScope, 'qack:K', {'x': 1});
-      await put(myScope, 'repair:K', {'requested': true});
-      await put(myScope, 'intent_item:$suffix',
-          {'event_id': linkEvent, 'identity': 'idn', 'source_id': 'rep-1'});
-      if (settlement != null) await put(myScope, 'settlement:$suffix', settlement);
-    }
-
-    Map<String, Object?> st({
-      String event = 'K',
-      String identity = 'idn',
-      String source = 'rep-1',
-      String scope = q,
-      String item = 'item1',
-      String kind = 'quarantinedDurable',
-    }) =>
-        {
-          'scope': scope,
-          'item_id': item,
-          'identity': identity,
-          'source_id': source,
-          'state': 'ready',
-          'event_id': event,
-          'kind': kind,
-          'reference': 'ref',
-        };
-
-    test('settlement 없음 → 삭제 0', () async {
-      await seed();
-      expect(await gcFully(gc()), 0);
-    });
-    for (final c in <String, Map<String, Object?>>{
-      '다른(이전) event를 가리키는 settlement': st(event: 'OLD'),
-      '같은 event지만 identity 다름': st(identity: 'other'),
-      '같은 event지만 source 다름': st(source: 'other'),
-      'scope 접미사 불일치': st(scope: 'other-scope'),
-      'item 접미사 불일치': st(item: 'item2'),
-      '내구 종류가 아님(pending)': st(kind: 'pending'),
-      '내구 종류가 아님(빈 값)': st(kind: ''),
-    }.entries) {
-      test('불해제: ${c.key}', () async {
-        await seed(settlement: c.value);
-        expect(await gcFully(gc()), 0);
-        expect(await has(myScope, 'qbatch:K'), isTrue);
-      });
-    }
-    for (final kind in ['delivered', 'quarantinedDurable', 'finalNonDelivery']) {
-      test('대조: 완전 상관된 내구 settlement($kind) → 삭제', () async {
-        await seed(settlement: st(kind: kind));
-        expect(await gcFully(gc()), 1);
-      });
-    }
-    test('여러 링크 중 하나만 미해결이어도 삭제 0', () async {
-      await seed(settlement: st());
-      await put(myScope, 'intent_item:${v3Hash(q)}:item2',
-          {'event_id': 'K', 'identity': 'idn2', 'source_id': 'rep-1'});
-      expect(await gcFully(gc()), 0);
-    });
-  });
+  // P2-B / R2-P2-A(참조 해제 상관)는 reconcile_gc_rules_test.dart의 고정 반례 표(양쪽 누락·
+  // 타입·주소·codec·kind/reference·다중 link 포함)로 옮겼다. 거기가 Astra 결정표 R0~R9 정본이다.
 
   group('R2-P2-B: Retry-After run 하한은 roll 경합·인증 오류에서도 보존', () {
     Future<(Harness, Duration)> setup() async {
@@ -327,14 +200,10 @@ void main() {
     test('근거 없는 선두 20건 + 21번째 유효 후보: 기본 예산 20으로도 gcres 기록·삭제에 도달', () async {
       // 정렬 선두: 근거 없는 20건 (다른 content)
       for (var i = 0; i < 20; i++) {
-        final k = 'A${i.toString().padLeft(2, '0')}';
-        await put(myScope, 'quarantined:$k', {'r': 1});
-        await put(myScope, 'qbatch:$k', body(sid: 'no-evidence-$i'));
-        await put(myScope, 'qack:$k', {'x': 1});
+        final k = '33333333-3333-4333-8333-0000000000${i.toString().padLeft(2, '0')}';
+        await gcQuarantine(h.db, k: k, body: gcQbatch(k: k, sid: 'no-evidence-$i'));
       }
-      await put(myScope, 'quarantined:Z', {'r': 1});
-      await put(myScope, 'qbatch:Z', body());
-      await put(myScope, 'qack:Z', {'x': 1});
+      await gcQuarantine(h.db, k: gcZ, body: gcQbatch(k: gcZ));
       final g = gc();
       await g.recordReopen();
       var recorded = 0;
@@ -357,7 +226,7 @@ void main() {
       }
       expect(calls, lessThan(40));
       expect(recorded, 1, reason: '유한 호출 안에 21번째 후보의 gcres가 기록돼야 한다');
-      expect(await has(myScope, 'gcres:Z'), isTrue);
+      expect(await has(myScope, 'gcres:$gcZ'), isTrue);
       await g.recordReopen();
       now = now.add(const Duration(days: 15));
       var deleted = 0;
@@ -365,15 +234,14 @@ void main() {
         deleted += (await g.gcStep()).deleted;
       }
       expect(deleted, 1);
-      expect(await has(myScope, 'qbatch:Z'), isFalse);
+      expect(await has(myScope, 'qbatch:$gcZ'), isFalse);
       // 선두 20건은 그대로 보존
       for (var i = 0; i < 20; i++) {
-        expect(await has(myScope, 'qbatch:A${i.toString().padLeft(2, '0')}'), isTrue);
+        expect(await has(myScope, 'qbatch:33333333-3333-4333-8333-0000000000${i.toString().padLeft(2, '0')}'), isTrue);
       }
     });
     test('순회를 끝내면 위치를 비우고 다음 due는 24h, 새 신호가 오면 처음부터', () async {
-      await put(myScope, 'quarantined:K', {'r': 1});
-      await put(myScope, 'qbatch:K', body(sid: 'none'));
+      await gcQuarantine(h.db, body: gcQbatch(sid: 'none'));
       final g = gc();
       final r = await g.gcStep();
       expect(r.remaining, isFalse);
