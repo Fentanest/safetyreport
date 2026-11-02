@@ -121,7 +121,11 @@ class M2Unit extends SliceUnit {
             ? const UnitRunResult(UnitResultKind.progress)
             : const UnitRunResult(UnitResultKind.waitExternal);
       case CatchupOutcome.wait:
-        if (r.reason == 'stale_owner' || r.reason == 'write_denied') {
+        // 인증 세대/권한 상실은 모든 유닛에 공통이다: 남은 유닛을 더 실행하지 않는다.
+        if (const {
+          'stale_owner', 'stale_auth', 'write_denied', 'auth_fence_unavailable',
+          'auth_session_mismatch', 'owner_unknown',
+        }.contains(r.reason)) {
           throw StopOrLostScope(r.reason);
         }
         return const UnitRunResult(UnitResultKind.waitExternal);

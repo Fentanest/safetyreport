@@ -21,6 +21,7 @@ import '../community_store.dart';
 import '../consent_catchup.dart' show ConsentCatchup;
 import '../v3/persistence.dart' show campaignHeadNamespace, v3StateScope;
 import '../v3/wire.dart' show v3SourceKey;
+import 'auth_fence_port.dart';
 import 'campaign_board_builder.dart';
 import 'catchup_model.dart';
 
@@ -58,9 +59,11 @@ class _Run {
     required this.binding,
     required this.token,
     required this.jobKey,
-    this.epoch,
+    required this.auth,
   });
-  final String? epoch;
+
+  /// G4에서 한 번 고정한 공통 인증 ticket (owner+login_instance+generation). 모든 tx가 소비한다.
+  final AuthTicket auth;
   final Map<String, Object?> ctx;
   final CatchupBinding binding;
   final String token;
@@ -70,8 +73,8 @@ class _Run {
 class CatchupEngine {
   CatchupEngine({
     required this.store,
-    required this.sessionOwner,
-    this.sessionEpoch,
+    required this.fence,
+    required this.sessionReader,
     this.tuning = const CatchupTuning(),
     DateTime Function()? clock,
     Future<RawSnapshotLoad> Function(String)? loadRaw,
@@ -81,14 +84,15 @@ class CatchupEngine {
        campaign = CampaignStore(store.db);
 
   final CommunityStore store;
-  final Future<String?> Function() sessionOwner;
+  /// 공통 인증 세대 fence (auth-fence-astra.md). 외부 세션은 tx 밖에서 [sessionReader]로 한 번 읽는다.
+  final AuthFencePort fence;
+  final AuthSessionReader sessionReader;
 
-  /// 로그인 세대 근거(선택). 값이 바뀌면 같은 owner 문자열이어도 다른 로그인으로 본다.
-  final Future<String?> Function()? sessionEpoch;
   final CatchupTuning tuning;
   final DateTime Function() clock;
   final Future<RawSnapshotLoad> Function(String) loadRaw;
   final CampaignStore campaign;
+  bool _authStale = false; // 이번 run에서 tx 안 인증 세대 검증이 실패했는가
 
   /// M1f: 설정되면 모든 업무 DB 쓰기 tx가 이 실행기(withWrite)를 지난다.
   /// 거절([WriteDenied])이면 쓰기를 시작하지 않는다 (T37).
@@ -174,12 +178,20 @@ class CatchupEngine {
     WriteRunner? write,
   }) async {
     _write = write;
+    _authStale = false;
     try {
-      return await _run(
+      final r = await _run(
         protocol: protocol,
         directive: directive,
         verify: verify,
       );
+      // tx 안 인증 세대 검증 실패는 어느 단계에서 나왔든 같은 typed 대기다.
+      if (_authStale &&
+          r.outcome == CatchupOutcome.wait &&
+          (r.reason == 'stale_version' || r.reason == 'stale_owner')) {
+        return CatchupResult(r.outcome, 'stale_auth', r.trace, detail: r.detail);
+      }
+      return r;
     } on WriteDenied catch (e) {
       return CatchupResult(CatchupOutcome.wait, 'write_denied', const ['write_denied'],
           detail: e.reason);
@@ -242,14 +254,16 @@ class CatchupEngine {
     if (await store.meta(overlayKey(jobKey)) != null) {
       return res(CatchupOutcome.skip, 'superseded_by_grant');
     }
-    // G4
+    // G4: owner+login_instance를 한 번에 고정한 ticket (tx 밖 단일 snapshot).
     trace.add('G4');
-    final owner = await sessionOwner();
-    if (owner == null || owner.isEmpty) {
-      return res(CatchupOutcome.wait, 'owner_unknown');
+    final AuthTicket ticket;
+    try {
+      ticket = await fence.captureTicket(sessionReader);
+    } on AuthUnavailable catch (e) {
+      return res(CatchupOutcome.wait, e.reason);
     }
     final binding = CatchupBinding(
-      ownerId: owner,
+      ownerId: ticket.ownerId,
       fingerprint: ctx['contributor_fingerprint'] as String,
       dataset: ctx['dataset_key'] as String,
       local: local,
@@ -267,8 +281,8 @@ class CatchupEngine {
     final newer = await _newerGrantJob(ctx, jobKey, job);
     if (newer == 'unknown') return res(CatchupOutcome.wait, 'grant_order_unknown');
     if (newer == 'newer') {
-      if (!await _supersedeJob(ctx, jobKey, job, binding.ownerId)) {
-        return res(CatchupOutcome.wait, 'stale_owner');
+      if (!await _supersedeJob(ctx, jobKey, job, ticket)) {
+        return res(CatchupOutcome.wait, 'stale_auth');
       }
       return res(CatchupOutcome.superseded, 'newer_grant');
     }
@@ -284,7 +298,7 @@ class CatchupEngine {
           run.key.datasetKey == binding.dataset &&
           run.key.localDatasetId == binding.local) {
         if (await _markPassDone(binding, pass.ver, 'campaign_certified',
-            evidenceRun: pass.run)) {
+            evidenceRun: pass.run, ticket: ticket)) {
           return res(CatchupOutcome.done, 'campaign_certified');
         }
         return res(CatchupOutcome.wait, 'stale_version');
@@ -337,7 +351,7 @@ class CatchupEngine {
       final ok = pass == null
           ? true
           : await _markPassDone(binding, pass.ver, 'campaign_already_complete',
-              evidenceRun: dk);
+              evidenceRun: dk, ticket: ticket);
       if (pass == null) {
         // Pass가 아직 없으면 만들지 않는다(전송·rebind 0). 다음 호출에서도 같다.
         return res(CatchupOutcome.skip, 'campaign_already_complete');
@@ -357,7 +371,7 @@ class CatchupEngine {
       binding: binding,
       token: token,
       jobKey: jobKey,
-      epoch: sessionEpoch == null ? null : await sessionEpoch!(),
+      auth: ticket,
     );
     try {
       return await _stages(run, directive, trace);
@@ -372,40 +386,6 @@ class CatchupEngine {
         // 만료/소유자 복구에 맡긴다.
       }
     }
-  }
-
-  /// 장기 await(verify·raw 읽기 등) 뒤, 변경 tx **직전**에 owner/로그인 세대를 다시 읽는다.
-  /// 외부 인증 await를 tx 안에 넣지 않는다. tx 안에서는 ctx(fp·grant·binding)·local을 확인한다.
-  Future<bool> _ownerOk(_Run r) async {
-    String? now;
-    try {
-      now = await sessionOwner();
-    } catch (_) {
-      return false;
-    }
-    if (now != r.binding.ownerId) return false;
-    if (sessionEpoch != null) {
-      try {
-        if (await sessionEpoch!() != r.epoch) return false;
-      } catch (_) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  /// **tx 안의 첫 문장**으로 owner/로그인 세대를 읽어 대조한다 (R2-P2-A).
-  /// 읽기 이후의 전환은 "commit 뒤 전환"과 구별되지 않으므로(독점 tx) 선형화된다.
-  /// 이 읽기는 secure storage 로컬 읽기이며 community DB를 다시 부르지 않는다
-  /// (교착 없음). 사전 `_ownerOk`는 불필요한 tx를 피하는 조기 탈출일 뿐이다.
-  Future<bool> _ownerInTx(String ownerId, String? epoch) async {
-    try {
-      if (await sessionOwner() != ownerId) return false;
-      if (sessionEpoch != null && await sessionEpoch!() != epoch) return false;
-    } catch (_) {
-      return false;
-    }
-    return true;
   }
 
   /// store.acquireLease 와 같은 규칙이지만 주입 시계를 쓴다 (시험의 시계 이동과 일치).
@@ -470,10 +450,13 @@ class CatchupEngine {
     Map<String, Object?> ctx,
     String jobKey,
     JobView job,
-    String ownerId,
+    AuthTicket ticket,
   ) async {
     return _wtx<bool>((tx) async {
-      if (!await _ownerInTx(ownerId, null)) return false;
+      if (await fence.checkInTx(tx, ticket) != null) {
+        _authStale = true;
+        return false;
+      }
       final cur = await tx.query('context', where: "id=1 AND state='active'");
       if (cur.isEmpty ||
           cur.first['contributor_fingerprint'] != ctx['contributor_fingerprint'] ||
@@ -530,7 +513,11 @@ class CatchupEngine {
     int? expectedVer,
     String? passId,
   }) async {
-    if (!await _ownerInTx(r.binding.ownerId, r.epoch)) return 'stale_owner';
+    // 공통 인증 세대: SQL만으로 ticket 검증 (외부 await 0). 실패는 tx 전체 rollback 사유.
+    if (await fence.checkInTx(tx, r.auth) != null) {
+      _authStale = true;
+      return 'stale_owner';
+    }
     final rows = await tx.query('context', where: "id=1 AND state='active'");
     if (rows.isEmpty) return 'ctx';
     final c = rows.first;
@@ -583,10 +570,13 @@ class CatchupEngine {
     int expectedVer,
     String handoff, {
     CampaignRunKey? evidenceRun,
+    required AuthTicket ticket,
   }) async {
-    if (await sessionOwner() != b.ownerId) return false;
     return _wtx((tx) async {
-      if (!await _ownerInTx(b.ownerId, null)) return false;
+      if (await fence.checkInTx(tx, ticket) != null) {
+        _authStale = true;
+        return false;
+      }
       final pointer = await store.meta(_pointerKey(b.base), tx);
       if (pointer == null) return false;
       final p = await _readPass('${b.base}#$pointer', tx);
@@ -708,7 +698,6 @@ class CatchupEngine {
 
   // X1
   Future<String?> _ensurePass(_Run r, CatchupPass? old) async {
-    if (!await _ownerOk(r)) return null;
     final job = JobView.parse((await store.meta(r.jobKey)) ?? '{}');
     if (job.kind == JobKind.corrupt || job.kind == JobKind.unsupported) {
       return 'closed';
@@ -774,7 +763,6 @@ class CatchupEngine {
     String? from,
   }) async {
     final b = r.binding;
-    if (!await _ownerOk(r)) return null;
     final after = sweep ? (from ?? '') : pass.cursor;
     return _wtx<({CatchupPass pass, int made, String cursor, bool empty})?>((tx) async {
       if (await _fence(tx, r, expectedVer: pass.ver, passId: pass.id) != null) {
@@ -969,9 +957,6 @@ WHERE j.local_dataset_id=? '''
   ) async {
     final dk = d.key;
     final bmap = r.binding.campaignBinding;
-    if (!await _ownerOk(r)) {
-      return (reason: 'stale_owner', changedAttempt: false);
-    }
     return _wtx<({String? reason, bool changedAttempt})>((tx) async {
       final f = await _fence(tx, r, expectedVer: pass.ver, passId: pass.id);
       if (f != null) return (reason: f, changedAttempt: false);
@@ -1155,7 +1140,6 @@ WHERE j.local_dataset_id=? AND j.eligible=1 AND j.personal_save_state='saved'
       }
     }
     if (targets.isEmpty) return 0;
-    if (!await _ownerOk(r)) return null;
     final headNs = campaignHeadNamespace(dk.generation, attemptSeq);
     return _wtx<int?>((tx) async {
       if (await _fence(tx, r, expectedVer: pass.ver, passId: pass.id) != null) {
@@ -1321,9 +1305,6 @@ WHERE j.local_dataset_id=? AND j.eligible=1 AND j.personal_save_state='saved'
       }
     }
     if (reason == null) return null;
-    if (!await _ownerOk(r)) {
-      return CatchupResult(CatchupOutcome.wait, 'stale_owner', trace);
-    }
     trace.add('X4');
     // rate limit (§R): 저장 기록 + 시계로 매번 재계산
     return _wtx<CatchupResult?>((tx) async {

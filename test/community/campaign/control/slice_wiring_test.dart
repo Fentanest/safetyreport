@@ -4,6 +4,7 @@ import 'package:safetyreport/community/campaign/control/control_types.dart';
 import 'package:safetyreport/community/campaign/slice/slice_runner.dart';
 import 'package:safetyreport/community/campaign/slice/slice_units.dart';
 import 'package:safetyreport/community/campaign/slice/slice_wiring.dart';
+import 'package:safetyreport/community/consent_catchup.dart';
 import 'package:safetyreport/community/catchup/catchup_model.dart';
 
 import '../../catchup/catchup_harness.dart' as m2;
@@ -15,6 +16,8 @@ void main() {
     CampaignSliceWiring.enabled = false;
     CampaignSliceWiring.units.clear();
     CampaignSliceWiring.invoker = null;
+    ConsentCatchup.authFence = null;
+    ConsentCatchup.authSessionReader = null;
   });
 
   test('기본 비활성: 호출해도 아무 일도 하지 않는다 (기존 동작 불변)', () async {
@@ -51,8 +54,14 @@ void main() {
     var r = await CampaignSliceWiring.runSliceFromTrigger(store.store, 'foreground');
     expect(r, isNotNull);
     expect(ran, 0);
-    // 같은 incarnation이면 실행
+    // 같은 incarnation이어도 공통 인증 세대 서비스가 없으면 쓰기 전에 대기한다
     await store.store.setMeta('db_incarnation', 'dbA');
+    r = await CampaignSliceWiring.runSliceFromTrigger(store.store, 'foreground');
+    expect(r!.reason, 'auth_fence_unavailable');
+    expect(ran, 0);
+    // 서비스가 공급되면 실행
+    ConsentCatchup.authFence = store.fence;
+    ConsentCatchup.authSessionReader = store.reader;
     r = await CampaignSliceWiring.runSliceFromTrigger(store.store, 'foreground');
     expect(r!.status, SliceStatus.ran);
     expect(ran, 1);

@@ -460,6 +460,18 @@ class CampaignStore {
     return false;
   }
 
+  /// 그 seq가 동결 이력으로 점유됐는가: items **또는** source 색인 중 하나라도 있으면 점유다
+  /// (한쪽이 소실돼도 남은 쪽은 그 판의 역사이며 미동결로 오인해 재사용하지 않는다).
+  Future<bool> _hasFrozen(CampaignRunKey key, int seq, DatabaseExecutor ex) async {
+    for (final t in const ['campaign_attempt_items', 'campaign_attempt_source']) {
+      final r = await ex.rawQuery(
+          'SELECT 1 FROM $t WHERE run_key=? AND attempt_seq=? LIMIT 1',
+          [key.stableId, seq]);
+      if (r.isNotEmpty) return true;
+    }
+    return false;
+  }
+
   static bool _sameBinding(Map<String, Object?> a, Map<String, Object?> b) {
     const keys = [
       'connection_id',
@@ -519,7 +531,7 @@ class CampaignStore {
       var reuse = false;
       if (open != null) {
         final openSeq = (open['attempt_seq'] as num).toInt();
-        final frozen = (await loadFrozenPages(key, openSeq, executor)).isNotEmpty;
+        final frozen = await _hasFrozen(key, openSeq, executor);
         final openBinding = (jsonDecode(open['binding_json'] as String) as Map)
             .cast<String, Object?>();
         reuse = !frozen && _sameBinding(openBinding, binding) && openSeq == maxSeq;

@@ -8,6 +8,7 @@ library;
 
 import 'dart:async';
 
+import '../../catchup/auth_fence_port.dart';
 import '../control/control_channel.dart';
 import '../control/control_executor.dart';
 import '../control/control_plan.dart';
@@ -35,7 +36,11 @@ class SliceContext {
     required this.sampleNowMs,
     required this.scope,
     this.executor,
+    this.auth,
   });
+
+  /// slice 입구에서 tx 밖으로 한 번 고정한 공통 인증 ticket (유닛 scope snapshot에 결합).
+  final AuthTicket? auth;
 
   /// 유닛이 업무 쓰기를 `executor.withWrite(fence, …)`로 감싸는 데 쓴다.
   final ControlExecutor? executor;
@@ -92,6 +97,8 @@ class CampaignSliceRunner {
     this.scope,
     this.constraintsDigest = 'c0',
     this.maxPlanTries = 3,
+    this.authFence,
+    this.sessionReader,
   }) : executor = ControlExecutor(control: client, newRequestId: newId);
 
   final CampaignControlClient client;
@@ -103,6 +110,10 @@ class CampaignSliceRunner {
   final String constraintsDigest;
   final int maxPlanTries;
   final ControlExecutor executor;
+
+  /// 공통 인증 세대(sol-m3a 서비스). 둘 다 주어지면 slice 입구에서 ticket을 고정한다.
+  final AuthFencePort? authFence;
+  final AuthSessionReader? sessionReader;
 
   static const order = ['U-M2', 'U-N', 'U-R', 'U-C.recv', 'U-C.local', 'U-G'];
 
@@ -131,6 +142,15 @@ class CampaignSliceRunner {
       return SliceResult(SliceStatus.waiting, 'Recovering', trace);
     }
     final db = await dbUuid();
+    AuthTicket? ticket;
+    if (authFence != null && sessionReader != null) {
+      try {
+        ticket = await authFence!.captureTicket(sessionReader!, scope: {'db': db});
+      } on AuthUnavailable catch (e) {
+        // 전환 중·세션 불일치·권한 공급 없음: 입장하지 않는다 (업무 쓰기 0).
+        return SliceResult(SliceStatus.waiting, e.reason, trace);
+      }
+    }
     String driverHandle;
     if (claimedHandle != null) {
       driverHandle = claimedHandle;
@@ -157,7 +177,7 @@ class CampaignSliceRunner {
       isDriver: true,
       classifyFailureOverride: null,
       body: (fence, children) async {
-        result = await _body(trigger, driverHandle, db, trace);
+        result = await _body(trigger, driverHandle, db, trace, ticket);
         return result!;
       },
     );
@@ -176,6 +196,7 @@ class CampaignSliceRunner {
     String driverHandle,
     String db,
     List<String> trace,
+    AuthTicket? ticket,
   ) async {
     // 입구 복구: 기존 outbox 관찰/동일 절대 의도 repair. 현재 ticket은 이미 Claimed.
     try {
@@ -183,7 +204,11 @@ class CampaignSliceRunner {
     } catch (_) {}
     final sampleNow = wallMs();
     final ctx = SliceContext(
-        dbUuid: db, sampleNowMs: sampleNow, scope: scope, executor: executor);
+        dbUuid: db,
+        sampleNowMs: sampleNow,
+        scope: scope,
+        executor: executor,
+        auth: ticket);
     final byName = {for (final u in units) u.name: u};
     var stopped = false;
     for (final name in order) {

@@ -10,7 +10,8 @@ void main() {
   tearDown(() async {
     ConsentCatchup.protocolResolver = null;
     ConsentCatchup.directiveProvider = null;
-    ConsentCatchup.sessionOwnerReader = null;
+    ConsentCatchup.authFence = null;
+    ConsentCatchup.authSessionReader = null;
     await h.dispose();
   });
 
@@ -45,7 +46,8 @@ void main() {
     await h.journal('r-1', 1, grant: 'g0');
     ConsentCatchup.protocolResolver = (_) async => CatchupProtocol.v3;
     ConsentCatchup.directiveProvider = (_) async => directive();
-    ConsentCatchup.sessionOwnerReader = () async => owner;
+    ConsentCatchup.authFence = h.fence;
+    ConsentCatchup.authSessionReader = h.reader;
     final calls = await call(ConsentCatchup(h.store));
     expect(calls, ['verify'], reason: 'collectAll·manifest 호출 0');
     expect(await h.count('outbox'), 0);
@@ -56,7 +58,8 @@ void main() {
   test('protocol v3 + directive 없음: collectAll·reshare 0, wait(campaign)', () async {
     await h.schedule();
     ConsentCatchup.protocolResolver = (_) async => CatchupProtocol.v3;
-    ConsentCatchup.sessionOwnerReader = () async => owner;
+    ConsentCatchup.authFence = h.fence;
+    ConsentCatchup.authSessionReader = h.reader;
     final calls = await call(ConsentCatchup(h.store));
     expect(calls, ['verify']);
     expect(await h.passOf(), isNull);

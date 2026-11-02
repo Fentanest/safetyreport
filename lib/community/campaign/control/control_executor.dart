@@ -7,6 +7,10 @@ library;
 
 import 'dart:async';
 
+import 'package:sqflite/sqflite.dart' show Transaction;
+
+import '../../catchup/auth_fence_port.dart';
+import '../../community_store.dart';
 import 'control_ledger.dart';
 import 'control_ports.dart';
 import 'control_types.dart';
@@ -136,6 +140,23 @@ class ControlExecutor {
       await control.actualTxnEnd(permit, newRequestId());
     }
   }
+
+  /// 공통 인증 세대 계약 §4 `withAuthWrite`: native permit(실행권)이 **바깥**, community writer tx 안의
+  /// SQL 검증(`checkInTx`)이 **안쪽**이다. permit은 인증 승인이 아니며 인증 세대를 native에 복제하지
+  /// 않는다. 인증 불일치는 tx 전체 rollback이고, 그래도 `actualTxnEnd`는 실제 settled 뒤 수행한다
+  /// (종료 제어는 옛 ticket이 무효여도 원 permit identity로 수행되며 쓰기 권한을 되살리지 않는다).
+  /// [body]는 같은 executor의 SQL만 사용한다 (외부 세션·HTTP·MethodChannel·중첩 tx 금지).
+  Future<UnitOutcome<T>> withAuthWrite<T>({
+    required UnitFence fence,
+    required CommunityStore store,
+    required AuthFencePort authFence,
+    required AuthTicket ticket,
+    required Future<T> Function(Transaction tx) body,
+  }) => withWrite<T>(fence, () => store.transaction<T>((tx) async {
+    final stale = await authFence.checkInTx(tx, ticket);
+    if (stale != null) throw AuthStale(stale); // 전체 rollback
+    return body(tx);
+  }));
 
   /// 같은 requestId의 body 전체 single-flight.
   Future<T> singleFlight<T>(String requestId, Future<T> Function() body) {

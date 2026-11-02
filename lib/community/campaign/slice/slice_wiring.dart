@@ -8,6 +8,7 @@ library;
 import 'package:flutter/services.dart';
 
 import '../../community_store.dart';
+import '../../catchup/auth_fence_port.dart';
 import '../../consent_catchup.dart';
 import '../control/control_channel.dart';
 import 'slice_units.dart';
@@ -73,6 +74,10 @@ class CampaignSliceWiring {
         dbUuid: () => ensureDbIncarnation(store),
         wallMs: () => DateTime.now().millisecondsSinceEpoch,
         newId: newUuidV4,
+        // 공통 인증 세대(sol-m3a) 미공급이면 slice는 쓰기 전에 auth_fence_unavailable로 대기한다.
+        authFence: ConsentCatchup.authFence ?? const UnavailableAuthFence(),
+        sessionReader:
+            ConsentCatchup.authSessionReader ?? const UnavailableAuthSessionReader(),
       ).runSlice(trigger, claimedHandle: claimedHandle);
     } on MissingPluginException {
       return null; // native 채널 없음: 기존 동작 유지
