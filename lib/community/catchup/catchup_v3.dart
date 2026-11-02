@@ -250,7 +250,9 @@ class CatchupEngine {
     final newer = await _newerGrantJob(ctx, jobKey, job);
     if (newer == 'unknown') return res(CatchupOutcome.wait, 'grant_order_unknown');
     if (newer == 'newer') {
-      await _supersedeJob(jobKey);
+      if (!await _supersedeJob(ctx, jobKey, job, binding.ownerId)) {
+        return res(CatchupOutcome.wait, 'stale_owner');
+      }
       return res(CatchupOutcome.superseded, 'newer_grant');
     }
     // G6 재발견 (D·lease·HTTP 불필요)
@@ -264,7 +266,8 @@ class CatchupEngine {
           run.key.accountId == binding.ownerId &&
           run.key.datasetKey == binding.dataset &&
           run.key.localDatasetId == binding.local) {
-        if (await _markPassDone(binding, pass.ver, 'campaign_certified')) {
+        if (await _markPassDone(binding, pass.ver, 'campaign_certified',
+            evidenceRun: pass.run)) {
           return res(CatchupOutcome.done, 'campaign_certified');
         }
         return res(CatchupOutcome.wait, 'stale_version');
@@ -316,7 +319,8 @@ class CatchupEngine {
       }
       final ok = pass == null
           ? true
-          : await _markPassDone(binding, pass.ver, 'campaign_already_complete');
+          : await _markPassDone(binding, pass.ver, 'campaign_already_complete',
+              evidenceRun: dk);
       if (pass == null) {
         // Pass가 아직 없으면 만들지 않는다(전송·rebind 0). 다음 호출에서도 같다.
         return res(CatchupOutcome.skip, 'campaign_already_complete');
@@ -365,6 +369,20 @@ class CatchupEngine {
     return true;
   }
 
+  /// **tx 안의 첫 문장**으로 owner/로그인 세대를 읽어 대조한다 (R2-P2-A).
+  /// 읽기 이후의 전환은 "commit 뒤 전환"과 구별되지 않으므로(독점 tx) 선형화된다.
+  /// 이 읽기는 secure storage 로컬 읽기이며 community DB를 다시 부르지 않는다
+  /// (교착 없음). 사전 `_ownerOk`는 불필요한 tx를 피하는 조기 탈출일 뿐이다.
+  Future<bool> _ownerInTx(String ownerId, String? epoch) async {
+    try {
+      if (await sessionOwner() != ownerId) return false;
+      if (sessionEpoch != null && await sessionEpoch!() != epoch) return false;
+    } catch (_) {
+      return false;
+    }
+    return true;
+  }
+
   /// store.acquireLease 와 같은 규칙이지만 주입 시계를 쓴다 (시험의 시계 이동과 일치).
   Future<bool> _acquireLease(String token) => store.transaction((tx) async {
     final now = clock();
@@ -391,11 +409,12 @@ class CatchupEngine {
   Future<String> _newerGrantJob(
     Map<String, Object?> ctx,
     String jobKey,
-    JobView mine,
-  ) async {
+    JobView mine, [
+    DatabaseExecutor? ex,
+  ]) async {
     final fp = ctx['contributor_fingerprint'];
     final dataset = ctx['dataset_key'];
-    final rows = await store.db.rawQuery(
+    final rows = await (ex ?? store.db).rawQuery(
       "SELECT key, value FROM meta WHERE key LIKE 'consent_catchup:%'",
     );
     final mineAt = mine.at;
@@ -406,7 +425,7 @@ class CatchupEngine {
       if (parts.length != 4 || parts[1] != '$fp' || parts[3] != '$dataset') {
         continue;
       }
-      if (await store.meta(overlayKey(key)) != null) continue;
+      if (await store.meta(overlayKey(key), ex) != null) continue;
       final other = JobView.parse(row['value'] as String);
       if (other.kind == JobKind.corrupt || other.kind == JobKind.unsupported) {
         continue;
@@ -421,8 +440,23 @@ class CatchupEngine {
     return 'none';
   }
 
-  Future<void> _supersedeJob(String jobKey) async {
-    await store.transaction((tx) async {
+  /// G5 변경. 근거(더 새 grant 예약의 존재)와 owner를 **tx 안에서** 다시 확인한다.
+  Future<bool> _supersedeJob(
+    Map<String, Object?> ctx,
+    String jobKey,
+    JobView job,
+    String ownerId,
+  ) async {
+    return store.transaction<bool>((tx) async {
+      if (!await _ownerInTx(ownerId, null)) return false;
+      final cur = await tx.query('context', where: "id=1 AND state='active'");
+      if (cur.isEmpty ||
+          cur.first['contributor_fingerprint'] != ctx['contributor_fingerprint'] ||
+          cur.first['consent_grant_id'] != ctx['consent_grant_id'] ||
+          cur.first['dataset_key'] != ctx['dataset_key']) {
+        return false;
+      }
+      if (await _newerGrantJob(ctx, jobKey, job, tx) != 'newer') return false;
       final key = overlayKey(jobKey);
       if (await store.meta(key, tx) == null) {
         await store.setMeta(
@@ -448,6 +482,7 @@ class CatchupEngine {
           );
         }
       }
+      return true;
     });
   }
 
@@ -470,6 +505,7 @@ class CatchupEngine {
     int? expectedVer,
     String? passId,
   }) async {
+    if (!await _ownerInTx(r.binding.ownerId, r.epoch)) return 'stale_owner';
     final rows = await tx.query('context', where: "id=1 AND state='active'");
     if (rows.isEmpty) return 'ctx';
     final c = rows.first;
@@ -520,14 +556,21 @@ class CatchupEngine {
   Future<bool> _markPassDone(
     CatchupBinding b,
     int expectedVer,
-    String handoff,
-  ) async {
+    String handoff, {
+    CampaignRunKey? evidenceRun,
+  }) async {
     if (await sessionOwner() != b.ownerId) return false;
     return store.transaction((tx) async {
+      if (!await _ownerInTx(b.ownerId, null)) return false;
       final pointer = await store.meta(_pointerKey(b.base), tx);
       if (pointer == null) return false;
       final p = await _readPass('${b.base}#$pointer', tx);
       if (p == null || p.ver != expectedVer || p.terminal) return false;
+      // 근거(완료 run)를 tx 안에서 다시 읽는다.
+      if (evidenceRun != null) {
+        final run = await campaign.loadRun(evidenceRun, tx);
+        if (run == null || run.state != CampaignStates.complete) return false;
+      }
       await _writePass(
         p.copyWith(
           ver: p.ver + 1,
@@ -910,7 +953,7 @@ WHERE j.local_dataset_id=? '''
       final run = await campaign.loadRun(dk, tx);
       int seq;
       var changed = false;
-      if (run == null && (await campaign.listAttempts(dk, tx)).isNotEmpty) {
+      if (run == null && await campaign.hasRunHistory(dk, tx)) {
         // G11: run 행만 소실. orphan attempt/동결 이력은 지우지도 PK 충돌로 다시 넣지도
         // 않고 같은 run key로 run 행을 복구한다 (안정 run_id는 v3_client_state에 있다).
         final rec = await campaign.recoverMissingRun(
@@ -1292,6 +1335,16 @@ WHERE j.local_dataset_id=? AND j.eligible=1 AND j.personal_save_state='saved'
           trace,
           nextEligibleAt: earliest,
         );
+      }
+      // 사전 판정의 근거(동결 판과 commit)를 tx 안에서 다시 확인한다.
+      final cur = await campaign.loadRun(dk, tx);
+      if (cur == null ||
+          cur.attemptSeq != run.attemptSeq ||
+          cur.state == CampaignStates.complete ||
+          cur.state == CampaignStates.superseded ||
+          cur.checkpoint['commit_acked'] != true ||
+          cur.checkpoint['manifest_sha256'] != frozenSha) {
+        return CatchupResult(CatchupOutcome.wait, 'stale_attempt', trace);
       }
       final out = await campaign.rollAttempt(
         dk,

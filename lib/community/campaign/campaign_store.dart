@@ -445,10 +445,37 @@ class CampaignStore {
     return transaction(apply);
   }
 
-  /// run 행만 소실된 경우의 복구 (M2 G11). orphan attempt 이력은 삭제하지 않는다.
-  /// 같은 key로 run 행을 다시 만들고, 남은 open attempt에 동결 행이 있으면(체크포인트를
-  /// 잃었으므로 같은 manifest를 이을 수 없다) 그 attempt를 `run_lost`로 닫고 다음 seq를
-  /// 연다. 동결 행이 없으면 그대로 쓴다. open이 없으면 다음 seq를 연다.
+  /// run 행이 없는 key에 남은 **이력**(attempt 행 또는 동결 items/색인)이 있는가.
+  /// 있으면 최초 생성(attempt 1)이 아니라 복구로 다뤄야 한다.
+  Future<bool> hasRunHistory(CampaignRunKey key, DatabaseExecutor ex) async {
+    for (final t in const [
+      'campaign_attempts',
+      'campaign_attempt_items',
+      'campaign_attempt_source',
+    ]) {
+      final r = await ex.rawQuery(
+          'SELECT 1 FROM $t WHERE run_key=? LIMIT 1', [key.stableId]);
+      if (r.isNotEmpty) return true;
+    }
+    return false;
+  }
+
+  static bool _sameBinding(Map<String, Object?> a, Map<String, Object?> b) {
+    const keys = [
+      'connection_id',
+      'consent_grant_id',
+      'writer_epoch',
+      'contributor_fingerprint',
+    ];
+    if (a.isEmpty || b.isEmpty) return false;
+    return keys.every((k) => a[k] != null && '${a[k]}' == '${b[k]}');
+  }
+
+  /// run 행만 소실된 경우의 복구 (M2 G11). 이력은 삭제하지 않고 seq는 **남은 모든
+  /// 근거(attempt 행·동결 items/색인)의 최댓값보다 크게** 시작하며 점유된 namespace를
+  /// 재사용하지 않는다. 남은 open attempt는 ① 현재 binding과 같고 ② 동결이 없을 때만
+  /// 그대로 쓴다(체크포인트를 잃었으므로 동결이 있으면 같은 manifest를 이을 수 없고,
+  /// binding이 다르면 이전 binding의 attempt를 덮어쓰지 않고 새 seq로 넘긴다).
   /// 더 높은 세대 sibling이 있으면 null(stale). 반환: 현재 open attempt seq.
   Future<int?> recoverMissingRun(
     CampaignRunKey key, {
@@ -464,14 +491,22 @@ class CampaignStore {
     }
     final attempts = await executor.query('campaign_attempts',
         where: 'run_key=?', whereArgs: [key.stableId], orderBy: 'attempt_seq ASC');
+    var maxSeq = attempts.isEmpty ? 0 : (attempts.last['attempt_seq'] as num).toInt();
+    for (final t in const ['campaign_attempt_items', 'campaign_attempt_source']) {
+      final r = await executor.rawQuery(
+          'SELECT MAX(attempt_seq) m FROM $t WHERE run_key=?', [key.stableId]);
+      final m = (r.first['m'] as num?)?.toInt() ?? 0;
+      if (m > maxSeq) maxSeq = m;
+    }
     final ms = now.toUtc().millisecondsSinceEpoch;
-    var seq = attempts.isEmpty ? 1 : (attempts.last['attempt_seq'] as num).toInt();
     Map<String, Object?>? open;
     for (final a in attempts) {
       if (a['state'] == 'open') open = a;
     }
     await executor.insert('campaign_runs', _rowOf(key, state: CampaignStates.scheduled, now: now));
-    if (attempts.isEmpty) {
+    int seq;
+    if (maxSeq == 0) {
+      seq = 1;
       await executor.insert('campaign_attempts', {
         'run_key': key.stableId,
         'attempt_seq': 1,
@@ -481,25 +516,31 @@ class CampaignStore {
         'created_at_ms': ms,
       });
     } else {
-      final frozen = open == null
-          ? false
-          : (await loadFrozenPages(key, (open['attempt_seq'] as num).toInt(), executor))
-              .isNotEmpty;
-      if (open == null || frozen) {
-        if (open != null) {
+      var reuse = false;
+      if (open != null) {
+        final openSeq = (open['attempt_seq'] as num).toInt();
+        final frozen = (await loadFrozenPages(key, openSeq, executor)).isNotEmpty;
+        final openBinding = (jsonDecode(open['binding_json'] as String) as Map)
+            .cast<String, Object?>();
+        reuse = !frozen && _sameBinding(openBinding, binding) && openSeq == maxSeq;
+        if (!reuse) {
           await executor.update(
             'campaign_attempts',
             {
               'state': 'closed',
-              'closed_reason': 'run_lost',
+              'closed_reason': frozen ? 'run_lost' : 'rolled_over',
               'archived_checkpoint_json': '{}',
               'closed_at_ms': ms,
             },
             where: 'run_key=? AND attempt_seq=?',
-            whereArgs: [key.stableId, open['attempt_seq']],
+            whereArgs: [key.stableId, openSeq],
           );
         }
-        seq += 1;
+      }
+      if (reuse) {
+        seq = (open!['attempt_seq'] as num).toInt();
+      } else {
+        seq = maxSeq + 1;
         await executor.insert('campaign_attempts', {
           'run_key': key.stableId,
           'attempt_seq': seq,
@@ -508,8 +549,6 @@ class CampaignStore {
           'state': 'open',
           'created_at_ms': ms,
         });
-      } else {
-        seq = (open['attempt_seq'] as num).toInt();
       }
     }
     await executor.update('campaign_runs', {'attempt_seq': seq},
