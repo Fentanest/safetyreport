@@ -14,6 +14,7 @@ import '../providers/report_provider.dart';
 import '../services/api_service.dart';
 import '../services/app_storage_paths.dart';
 import '../services/local_db_service.dart';
+import '../services/db_failure.dart';
 import '../widgets/official_account_reset_dialog.dart';
 import '../services/pending_db_import_action.dart';
 import '../services/permission_service.dart';
@@ -588,10 +589,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               kind: SrSnackKind.success,
                             );
                           }
-                        } catch (e) {
+                        } catch (e, st) {
+                          if (isDbFailure(e)) {
+                            await DbFailureDiagnostics.record(
+                              e,
+                              st,
+                              stage: DbFailureStage.relogin,
+                              dbPath: LocalDbService.getDbPath,
+                            );
+                          }
                           if (!ctx.mounted) return;
                           setDlg(() {
-                            err = e.toString().replaceFirst('Exception: ', '');
+                            err = describeLoginFailure(e);
                             loggingIn = false;
                           });
                         }
@@ -857,7 +866,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
           if (!mounted) return;
           showSrSnack(
             context,
-            kind == 'server' ? 'PC 버전 DB 변환 복원이 완료되었습니다.' : '모바일 백업 복원이 완료되었습니다.',
+            kind == 'server'
+                ? 'PC 버전 DB 변환 복원이 완료되었습니다.'
+                : '모바일 백업 복원이 완료되었습니다.',
             kind: SrSnackKind.success,
           );
         }
