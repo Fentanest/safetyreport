@@ -5,6 +5,12 @@
 - 통계 지도 기준을 바꾸는 조회가 지연되거나 실패해도, 표시 중인 핀의 기준에 맞는 신고 목록을 유지합니다.
 - 통계 지도에서 위도·경도 핀의 신고만 볼 수 있도록 수정하고, 설정 > 표시에 지도 주소 라벨 켜기·끄기를 추가했습니다.
 
+## 2026-11-03 — M1d·M1e qack copy 처분 어댑터
+
+- 실제 S3 처분과 recovery sweep이 같은 writer tx에서 현재 qack 원문 bytes의 S/key/SHA-256/크기를 chdisp와 함께 write-once 저장한다. 과거 미결합 처분은 backfill하지 않는다.
+- GC D7 어댑터가 같은 삭제 executor에서 typed disposition과 현재 copy를 다시 결합한다. 손상 metadata는 후보별 보존이고 SQL 오류는 rollback 경계로 전달한다.
+- 승인 M1d 정착 fixture·명시적 실행권한·실제 재오픈을 쓰는 결합/검수 회귀 시험과 SQL 실패·동시 실행 대조를 추가했다. 설계는 `docs/architecture/m1d-m1e-gc-adapter.md`.
+
 ## 2026-11-03 — M3b P3 예약 대기 운영 문서
 
 - Q2 미등록·downgrade 환경에서 봉인 처분의 예약도 대기하는 조건과 M6용 읽기 전용 집계 SQL을 문서화했다.

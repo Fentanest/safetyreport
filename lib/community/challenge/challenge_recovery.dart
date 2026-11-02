@@ -98,7 +98,8 @@ class ChallengeRecovery {
   /// A hold is due at its `next_retry`, or at once when the app is newer than
   /// the version that parked it (an update may understand what it did not).
   bool _holdPulled(Chhold h) =>
-      h.appVersion.isNotEmpty && compareAppVersions(appVersion, h.appVersion) == 1;
+      h.appVersion.isNotEmpty &&
+      compareAppVersions(appVersion, h.appVersion) == 1;
 
   Future<SweepResult> sweep({Future<bool> Function()? fence}) async {
     final now = _clock();
@@ -132,7 +133,8 @@ class ChallengeRecovery {
         if (disposed.contains(k)) continue;
         final h = holds[k];
         if (h != null && h.nextRetryMs > nowMs && !_holdPulled(h)) continue;
-        if (st0.phase == SweepPhase.scanning && k.compareTo(st0.cursor) <= 0 &&
+        if (st0.phase == SweepPhase.scanning &&
+            k.compareTo(st0.cursor) <= 0 &&
             h == null) {
           continue;
         }
@@ -150,8 +152,8 @@ class ChallengeRecovery {
       }
       // End-of-call state, CAS on the gen that was read.
       final more = candidates.length >= sweepBatch;
-      final stillHolding = holds.isNotEmpty ||
-          (await state.entries('chhold:')).isNotEmpty;
+      final stillHolding =
+          holds.isNotEmpty || (await state.entries('chhold:')).isNotEmpty;
       final advanceToken = gate.writeToken();
       final superseded = !await _advance(st0, last, more, stillHolding);
       // Only a write that really committed lifts the gate: an empty scan or a
@@ -192,8 +194,11 @@ class ChallengeRecovery {
       if (more) {
         await tx.write(
           chsweepKey,
-          SweepState(gen: cur.gen, phase: SweepPhase.scanning, cursor: lastCursor)
-              .toJson(),
+          SweepState(
+            gen: cur.gen,
+            phase: SweepPhase.scanning,
+            cursor: lastCursor,
+          ).toJson(),
         );
         return true;
       }
@@ -203,8 +208,16 @@ class ChallengeRecovery {
       final next = undisposed
           ? SweepState(gen: cur.gen, phase: SweepPhase.scanning, cursor: '')
           : anyHold
-          ? SweepState(gen: cur.gen, phase: SweepPhase.waiting, cursor: lastCursor)
-          : SweepState(gen: cur.gen, phase: SweepPhase.done, cursor: lastCursor);
+          ? SweepState(
+              gen: cur.gen,
+              phase: SweepPhase.waiting,
+              cursor: lastCursor,
+            )
+          : SweepState(
+              gen: cur.gen,
+              phase: SweepPhase.done,
+              cursor: lastCursor,
+            );
       await tx.write(chsweepKey, next.toJson());
       return true;
     });
@@ -239,20 +252,9 @@ class ChallengeRecovery {
       return v3Atomic(state, (tx) async {
         final q = await tx.read(key);
         if (q == null) return false;
-        // A stored copy that cannot be decoded is kept forever (never GC-able),
-        // before anything is concluded about its content.
-        if (q['_v3_decode_error'] is String) {
-          await writeChdisp(tx, key, const Chdisp(ChdispKind.undecodable));
-        } else {
-          await writeChdisp(
-            tx,
-            key,
-            Chdisp(
-              ChdispKind.untrusted,
-              reason: q['challenge'] != null ? 'had_challenge' : 'no_challenge',
-            ),
-          );
-        }
+        // Reuse S3's actual-copy producer: disposition and provenance are
+        // captured from these stored bytes in this same writer transaction.
+        await join.recordQuarantined(tx, key.substring('qack:'.length), q);
         await tx.remove(chholdKey(key));
         return true;
       });
@@ -343,8 +345,10 @@ class ChallengeRecovery {
       chholdKey(key),
       Chhold(
         tries: tries,
-        nextRetryMs:
-            now.toUtc().add(chholdBackoff(tries)).millisecondsSinceEpoch,
+        nextRetryMs: now
+            .toUtc()
+            .add(chholdBackoff(tries))
+            .millisecondsSinceEpoch,
         reason: 'ack_unknown',
         appVersion: appVersion,
       ).toJson(),

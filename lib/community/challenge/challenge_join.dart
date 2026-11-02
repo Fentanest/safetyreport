@@ -30,8 +30,7 @@ class V3ChallengeJoin {
   final String? owner;
 
   /// The live community context read through the **transaction's** executor.
-  final Future<Map<String, Object?>?> Function(DatabaseExecutor ex)
-  liveContext;
+  final Future<Map<String, Object?>?> Function(DatabaseExecutor ex) liveContext;
   final DateTime Function() _now;
   bool _wake = false;
 
@@ -70,11 +69,7 @@ class V3ChallengeJoin {
               jsonEncode(existing.challenge.toJson()) ==
               jsonEncode(challenge.toJson());
           if (same) {
-            return _put(
-              tx,
-              ackKey,
-              Chdisp(ChdispKind.same, id: challenge.id),
-            );
+            return _put(tx, ackKey, Chdisp(ChdispKind.same, id: challenge.id));
           }
           // Existing row is kept untouched; only a digest of the newcomer.
           if (await tx.read(chfaultKey(challenge.id)) == null) {
@@ -122,11 +117,7 @@ class V3ChallengeJoin {
             reason: 'expired_at_ack',
             now: now,
           );
-          return _put(
-            tx,
-            ackKey,
-            Chdisp(ChdispKind.expired, id: challenge.id),
-          );
+          return _put(tx, ackKey, Chdisp(ChdispKind.expired, id: challenge.id));
         }
         await store.enqueueFromAck(
           uploadRequestId: requestId,
@@ -176,15 +167,7 @@ class V3ChallengeJoin {
     String id,
     Map<String, Object?>? ack,
   ) async {
-    final had = ack != null && ack['challenge'] != null;
-    await writeChdisp(
-      tx,
-      'qack:$id',
-      Chdisp(
-        ChdispKind.untrusted,
-        reason: had ? 'had_challenge' : 'no_challenge',
-      ),
-    );
+    await recordQuarantinedDisposition(tx, id, ack);
   }
 
   Future<Chdisp> _put(V3State tx, String ackKey, Chdisp d) async {
