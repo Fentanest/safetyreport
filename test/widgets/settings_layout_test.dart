@@ -129,6 +129,22 @@ void main() {
   http.Response ok(Object data) =>
       http.Response(jsonEncode({'data': data}), 200);
 
+  testWidgets('표시 설정의 지도 주소 라벨 스위치는 기본 on이며 토글을 저장한다', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final provider = _DemoProvider();
+    addTearDown(provider.dispose);
+    await pumpSettings(tester, provider);
+    final toggle = find.byKey(const ValueKey('settings-map-address-labels'));
+    expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+    expectInSection(tester, toggle, 'display');
+    await tester.ensureVisible(toggle);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getBool(AppPrefsKeys.showMapAddressLabels), isFalse);
+  });
+
   testWidgets('Client: sections in order, mode-only cards kept in place', (
     tester,
   ) async {

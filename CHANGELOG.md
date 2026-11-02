@@ -1,5 +1,10 @@
 # Changelog
 
+## 미출시
+
+- 통계 지도 기준을 바꾸는 조회가 지연되거나 실패해도, 표시 중인 핀의 기준에 맞는 신고 목록을 유지합니다.
+- 통계 지도에서 위도·경도 핀의 신고만 볼 수 있도록 수정하고, 설정 > 표시에 지도 주소 라벨 켜기·끄기를 추가했습니다.
+
 ## 2026-11-02 — M1c I10 observation 없는 campaign target 복구
 
 - 고정 manifest/generation·run·물리 scope·binding·source/revision/content와 원 event의 연결을 queue item과 독립적으로 영속화한다. head가 없어도 원 canonical 요청을 재전송하고, 결합 ACK/tracking이 있으면 새 ingest를 만들지 않는다.

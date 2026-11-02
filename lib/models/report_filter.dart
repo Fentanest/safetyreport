@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart' show listEquals;
 
+import 'report_coordinates.dart';
+
 const kEmptyLawFilterValue = '__없음__';
 
 class ReportFilter {
@@ -20,6 +22,7 @@ class ReportFilter {
   /// false 면 검색 의미(`matchesLaws`). Client 모드는 서버가 `law_search_v2` 를 알릴 때만 보낸다.
   final bool lawExact;
   final String location;
+  final ReportCoordinates? coordinates;
   final String fine;
   final String supplementCount;
   final String reportContent;
@@ -51,6 +54,7 @@ class ReportFilter {
     this.law = '',
     this.lawExact = false,
     this.location = '',
+    this.coordinates,
     this.fine = '',
     this.supplementCount = '',
     this.reportContent = '',
@@ -85,6 +89,8 @@ class ReportFilter {
     // 2026-10-16 하위호환 추가: false 일 때는 보내지 않아 예전 v1 요청과 바이트가 같다.
     if (lawExact && law.isNotEmpty) 'lawExact': true,
     'location': location,
+    if (coordinates case final point?)
+      'coordinates': {'latitude': point.latitude, 'longitude': point.longitude},
     'fine': fine,
     'supplementCount': supplementCount,
     'reportContent': reportContent,
@@ -103,7 +109,7 @@ class ReportFilter {
     'pollStatus': pollStatus,
   };
 
-  List<Object> get _values => [
+  List<Object?> get _values => [
     name,
     reportNumber,
     id,
@@ -115,6 +121,7 @@ class ReportFilter {
     carNumber,
     law,
     location,
+    coordinates,
     fine,
     supplementCount,
     reportContent,
@@ -159,6 +166,8 @@ class ReportFilter {
     String? law,
     bool? lawExact,
     String? location,
+    ReportCoordinates? coordinates,
+    bool clearCoordinates = false,
     String? fine,
     String? supplementCount,
     String? reportContent,
@@ -190,6 +199,7 @@ class ReportFilter {
       law: law ?? this.law,
       lawExact: lawExact ?? this.lawExact,
       location: location ?? this.location,
+      coordinates: clearCoordinates ? null : coordinates ?? this.coordinates,
       fine: fine ?? this.fine,
       supplementCount: supplementCount ?? this.supplementCount,
       reportContent: reportContent ?? this.reportContent,
@@ -226,6 +236,7 @@ class ReportFilter {
       carNumber.isEmpty &&
       law.isEmpty &&
       location.isEmpty &&
+      coordinates == null &&
       fine.isEmpty &&
       supplementCount.isEmpty &&
       reportContent.isEmpty &&
@@ -279,6 +290,12 @@ class ReportFilter {
     if (location.isNotEmpty) {
       add(ReportFilterField.location, '위반장소: $location');
     }
+    if (coordinates case final point?) {
+      add(
+        ReportFilterField.coordinates,
+        '위도·경도: ${point.latitude}, ${point.longitude}',
+      );
+    }
     if (fine.isNotEmpty) add(ReportFilterField.fine, '범칙금/과태료: $fine');
     if (supplementCount.isNotEmpty) {
       add(ReportFilterField.supplementCount, '보완횟수: $supplementCount');
@@ -327,6 +344,7 @@ class ReportFilter {
     ReportFilterField.carNumber => copyWith(carNumber: ''),
     ReportFilterField.law => copyWith(law: '', lawExact: false),
     ReportFilterField.location => copyWith(location: ''),
+    ReportFilterField.coordinates => copyWith(clearCoordinates: true),
     ReportFilterField.fine => copyWith(fine: ''),
     ReportFilterField.supplementCount => copyWith(supplementCount: ''),
     ReportFilterField.reportContent => copyWith(reportContent: ''),
@@ -369,6 +387,7 @@ enum ReportFilterField {
   carNumber,
   law,
   location,
+  coordinates,
   fine,
   supplementCount,
   reportContent,
