@@ -18,7 +18,7 @@ import 'package:sqflite/sqflite.dart';
 
 import '../v3/persistence.dart'
     show SqlV3State, V3State, v3QuarantineAdmission, v3StateScope;
-import '../v3/wire.dart' show v3SourceKey;
+import '../v3/wire.dart' show v3Hash, v3SourceKey;
 import 'campaign_store.dart';
 import 'manifest.dart';
 import 'reconcile_cert.dart';
@@ -311,19 +311,36 @@ class ReconcileGc {
             replace ? ConflictAlgorithm.replace : ConflictAlgorithm.ignore,
       );
 
-  /// K를 event로 가리키는 `intent_item:<scope>:<item>` 중 같은 접미사의 `settlement:`가
-  /// 아직 없는 것이 있으면 true(미해결 참조). 접두 필터로 후보만 파싱한다.
+  /// K를 event로 가리키는 `intent_item:<scopehash>:<item>` 링크마다, **그 링크와 완전히
+  /// 상관된 내구 settlement**가 있어야만 해제된 것으로 본다(M1c I6·source queue 수락 경계와
+  /// 같은 조건). settlement의 *존재*는 해결 증거가 아니다:
+  ///  - settlement.event_id == K (다른 event의 옛 settlement로는 해제 안 됨)
+  ///  - identity·source_id가 링크와 같고, `v3Hash(settlement.scope):item_id`가 키 접미사와 같음
+  ///  - kind가 내구 종류(delivered|quarantinedDurable|finalNonDelivery)
+  /// 하나라도 어긋나면 미해결 참조(true)다. repair/재선택으로 링크가 새 event로 바뀌고 옛
+  /// settlement가 남아 있어도 새 finalize 전까지는 K를 지우지 않는다.
   Future<bool> _unresolvedItemRefs(DatabaseExecutor tx, String scope, String k) async {
+    const durableKinds = {'delivered', 'quarantinedDurable', 'finalNonDelivery'};
     final rows = await tx.query(_state,
         columns: ['key', 'value'],
         where: "scope=? AND substr(key,1,12)='intent_item:' AND instr(value, ?)>0",
         whereArgs: [scope, k]);
     for (final r in rows) {
-      final v = jsonDecode(r['value'] as String);
-      if (v is! Map || v['event_id'] != k) continue;
+      final link = jsonDecode(r['value'] as String);
+      if (link is! Map || link['event_id'] != k) continue;
       final suffix = (r['key'] as String).substring('intent_item:'.length);
-      final settled = await _row(tx, scope, 'settlement:$suffix');
-      if (settled == null) return true;
+      final st = await _row(tx, scope, 'settlement:$suffix');
+      if (st == null) return true;
+      final stScope = st['scope'];
+      final stItem = st['item_id'];
+      final correlated = st['event_id'] == k &&
+          st['identity'] == link['identity'] &&
+          st['source_id'] == link['source_id'] &&
+          stScope is String &&
+          stItem is String &&
+          '${v3Hash(stScope)}:$stItem' == suffix &&
+          durableKinds.contains(st['kind']);
+      if (!correlated) return true;
     }
     return false;
   }

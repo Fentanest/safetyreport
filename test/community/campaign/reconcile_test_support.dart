@@ -18,10 +18,14 @@ const accountId = '11111111-1111-4111-8111-111111111111';
 const runId = '22222222-2222-4222-8222-222222222222';
 final t0 = DateTime.utc(2026, 11, 2, 12);
 
+/// 시험이 다른 물리 범위(local)의 run을 만들 때 바꾼다(끝나면 되돌린다).
+String testLocalId = 'local-1';
+String testDatasetKey = 'd' * 64;
+
 CampaignRunKey keyOf({int generation = 1}) => CampaignRunKey(
       accountId: accountId,
-      datasetKey: 'd' * 64,
-      localDatasetId: 'local-1',
+      datasetKey: testDatasetKey,
+      localDatasetId: testLocalId,
       generation: generation,
     );
 

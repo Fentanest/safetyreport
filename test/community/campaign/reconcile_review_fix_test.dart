@@ -15,7 +15,7 @@ import 'package:safetyreport/community/campaign/reconcile_model.dart';
 import 'package:safetyreport/community/campaign/reconcile_rec_store.dart';
 import 'package:safetyreport/community/v3/client.dart' show V3Failure;
 import 'package:safetyreport/community/v3/persistence.dart';
-import 'package:safetyreport/community/v3/wire.dart' show v3SourceKey;
+import 'package:safetyreport/community/v3/wire.dart' show v3Hash, v3SourceKey;
 
 import 'reconcile_test_support.dart';
 
@@ -139,7 +139,7 @@ void main() {
       expect(await gcFully(gc()), 0);
       expect(await has(myScope, 'qbatch:K'), isTrue);
     });
-    test('대조: intent_item이 없으면 삭제, settlement가 있으면 해제', () async {
+    test('접미사 상관이 틀린 settlement는 해제 아님 (R2-P2-A 선행)', () async {
       await put(myScope, 'quarantined:K', {'r': 1});
       await put(myScope, 'qbatch:K', body());
       await put(myScope, 'qack:K', {'x': 1});
@@ -147,7 +147,8 @@ void main() {
       await put(myScope, 'intent_item:scopehash:item1',
           {'event_id': 'K', 'identity': 'i', 'source_id': 'rep-1'});
       await put(myScope, 'settlement:scopehash:item1', {'event_id': 'K', 'kind': 'quarantinedDurable'});
-      expect(await gcFully(gc()), 1);
+      // 접미사가 v3Hash(scope):item 과 맞지 않는 settlement는 상관되지 않았다 → 삭제 0 (R2-P2-A)
+      expect(await gcFully(gc()), 0);
     });
     test('다른 event를 가리키는 intent_item은 막지 않는다', () async {
       await put(myScope, 'quarantined:K', {'r': 1});
@@ -156,6 +157,169 @@ void main() {
       await put(myScope, 'intent_item:scopehash:item2',
           {'event_id': 'OTHER', 'identity': 'i', 'source_id': 'rep-1'});
       expect(await gcFully(gc()), 1);
+    });
+  });
+
+
+  group('R2-P2-A: settlement는 링크와 완전 상관된 내구 정착일 때만 해제', () {
+    const q = 'qscope';
+    final suffix = '${v3Hash(q)}:item1';
+    Future<void> seed({
+      Map<String, Object?>? settlement,
+      String linkEvent = 'K',
+    }) async {
+      await put(myScope, 'quarantined:K', {'r': 1});
+      await put(myScope, 'qbatch:K', body());
+      await put(myScope, 'qack:K', {'x': 1});
+      await put(myScope, 'repair:K', {'requested': true});
+      await put(myScope, 'intent_item:$suffix',
+          {'event_id': linkEvent, 'identity': 'idn', 'source_id': 'rep-1'});
+      if (settlement != null) await put(myScope, 'settlement:$suffix', settlement);
+    }
+
+    Map<String, Object?> st({
+      String event = 'K',
+      String identity = 'idn',
+      String source = 'rep-1',
+      String scope = q,
+      String item = 'item1',
+      String kind = 'quarantinedDurable',
+    }) =>
+        {
+          'scope': scope,
+          'item_id': item,
+          'identity': identity,
+          'source_id': source,
+          'state': 'ready',
+          'event_id': event,
+          'kind': kind,
+          'reference': 'ref',
+        };
+
+    test('settlement 없음 → 삭제 0', () async {
+      await seed();
+      expect(await gcFully(gc()), 0);
+    });
+    for (final c in <String, Map<String, Object?>>{
+      '다른(이전) event를 가리키는 settlement': st(event: 'OLD'),
+      '같은 event지만 identity 다름': st(identity: 'other'),
+      '같은 event지만 source 다름': st(source: 'other'),
+      'scope 접미사 불일치': st(scope: 'other-scope'),
+      'item 접미사 불일치': st(item: 'item2'),
+      '내구 종류가 아님(pending)': st(kind: 'pending'),
+      '내구 종류가 아님(빈 값)': st(kind: ''),
+    }.entries) {
+      test('불해제: ${c.key}', () async {
+        await seed(settlement: c.value);
+        expect(await gcFully(gc()), 0);
+        expect(await has(myScope, 'qbatch:K'), isTrue);
+      });
+    }
+    for (final kind in ['delivered', 'quarantinedDurable', 'finalNonDelivery']) {
+      test('대조: 완전 상관된 내구 settlement($kind) → 삭제', () async {
+        await seed(settlement: st(kind: kind));
+        expect(await gcFully(gc()), 1);
+      });
+    }
+    test('여러 링크 중 하나만 미해결이어도 삭제 0', () async {
+      await seed(settlement: st());
+      await put(myScope, 'intent_item:${v3Hash(q)}:item2',
+          {'event_id': 'K', 'identity': 'idn2', 'source_id': 'rep-1'});
+      expect(await gcFully(gc()), 0);
+    });
+  });
+
+  group('R2-P2-B: Retry-After run 하한은 roll 경합·인증 오류에서도 보존', () {
+    Future<(Harness, Duration)> setup() async {
+      final h2 = await Harness.create();
+      await h2.start(items: gitems);
+      return (h2, const Duration(hours: 1));
+    }
+
+    Future<void> rollA2(Harness h2) async {
+      await h2.store.rollAttempt(keyOf(), reason: 'content_change', expectedSeq: 1, now: h2.clock);
+      await h2.freezeAndCommit(gitems, version: '77777777-7777-4777-8777-77777777bbbb');
+    }
+
+    test('응답 대기 중 content_change roll → 뒤늦게 503+Retry-After 1h 도착: a2도 정확히 1h', () async {
+      final (h2, hint) = await setup();
+      final t = h2.clock;
+      h2.transport.handler = (b) async {
+        await rollA2(h2); // 응답 전에 a2가 commit된다
+        throw const V3Failure('service_unavailable',
+            retryable: true, retryAfter: Duration(hours: 1), httpStatus: 503);
+      };
+      final r1 = await h2.step(expected: 1);
+      expect(r1, isA<StepWait>());
+      expect((r1 as StepWait).until, t.add(hint));
+      expect((await RecStore(h2.db).get(keyOf().stableId, 0, 'backoff'))!['until_ms'],
+          t.add(hint).millisecondsSinceEpoch);
+      h2.clock = t.add(const Duration(seconds: 1));
+      final calls = h2.transport.calls;
+      final r2 = await h2.step();
+      expect(r2, isA<StepWait>());
+      expect((r2 as StepWait).until, t.add(hint));
+      expect(h2.transport.calls, calls);
+      final owner0 = await nextReconcileDue(h2.store, keyOf(), now: h2.clock, uploadPause: false);
+      expect((owner0 as RunnableAt).at, t.add(hint));
+      await h2.dispose();
+    });
+
+    for (final c in <(String code, int status)>[
+      ('session_expired', 401),
+      ('needs_auth', 401),
+      ('reattest_required', 403),
+      ('service_unavailable', 503), // 대조군
+    ]) {
+      test('${c.$1}(${c.$2}) + Retry-After 1h → roll 뒤 a2도 1h', () async {
+        final (h2, hint) = await setup();
+        final t = h2.clock;
+        h2.transport.handler = (b) async => throw V3Failure(c.$1,
+            retryable: true, retryAfter: const Duration(hours: 1), httpStatus: c.$2);
+        final r1 = await h2.step();
+        expect((r1 as StepWait).until, t.add(hint));
+        await rollA2(h2);
+        h2.clock = t.add(const Duration(seconds: 1));
+        final calls = h2.transport.calls;
+        final r2 = await h2.step();
+        expect(r2, isA<StepWait>());
+        expect((r2 as StepWait).until, t.add(hint));
+        expect(h2.transport.calls, calls);
+        await h2.dispose();
+      });
+    }
+
+    test('ingest_paused 503 + Retry-After: run 하한도 보존(WaitExternal 유지)', () async {
+      final (h2, hint) = await setup();
+      final t = h2.clock;
+      h2.transport.handler = (b) async => throw const V3Failure('ingest_paused',
+          retryable: true, retryAfter: Duration(hours: 1), httpStatus: 503);
+      expect(await h2.step(), isA<StepWaitExternal>());
+      await rollA2(h2);
+      h2.clock = t.add(const Duration(seconds: 1));
+      final r2 = await h2.step();
+      expect((r2 as StepWait).until, t.add(hint));
+      await h2.dispose();
+    });
+
+    test('HTTP 응답 없는 실패(연결 오류)는 run 하한 0, 인증 오류라도 HTTP 상태가 없으면 attempt 대기', () async {
+      final (h2, _) = await setup();
+      h2.transport.handler = (b) async => throw const V3Failure('needs_auth', retryable: false);
+      await h2.step();
+      expect(await RecStore(h2.db).get(keyOf().stableId, 0, 'backoff'), isNull);
+      await h2.dispose();
+    });
+
+    test('fence가 닫혀 있으면(scope 변경) run 하한도 쓰지 않는다', () async {
+      final (h2, _) = await setup();
+      h2.transport.handler = (b) async {
+        h2.scopeOk = false;
+        throw const V3Failure('service_unavailable',
+            retryable: true, retryAfter: Duration(hours: 1), httpStatus: 503);
+      };
+      await h2.step();
+      expect(await RecStore(h2.db).get(keyOf().stableId, 0, 'backoff'), isNull);
+      await h2.dispose();
     });
   });
 

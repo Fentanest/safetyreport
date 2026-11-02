@@ -103,6 +103,9 @@ class ReconcileSettler {
     try {
       return await store.transaction((tx) => _settleTx(tx, ctx, response));
     } on _Rollback catch (e) {
+      if (e.kind == 'post_fence') {
+        return const SettleOutcome(SettleKind.lostScope, reason: 'post_fence');
+      }
       return SettleOutcome(SettleKind.staleAttempt, reason: e.kind);
     }
   }
@@ -179,6 +182,11 @@ class ReconcileSettler {
       return const SettleOutcome(SettleKind.corrupt, reason: 'fix_mismatch');
     }
     final out = await _proceed(tx, rec, snap, kr, r, now);
+    // 해결안 §4 withAuthWrite: action 뒤 commit 직전에 ScopeFence/UnitFence를 **다시** 확인한다.
+    // 하나라도 닫혔으면 이 tx의 모든 쓰기를 롤백한다(부분 정착 0).
+    if (!await guard.valid(tx) || !await scopeFence(tx)) {
+      throw const _Rollback('post_fence');
+    }
     testBeforeCommit?.call();
     return out;
   }
