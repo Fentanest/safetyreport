@@ -168,8 +168,14 @@ class CampaignControlClient implements CampaignControlPort {
     bool mutating = true,
     String? requestId,
   }) async {
-    if (broker.admissionsSealed && (executionCodes.containsKey(method) ||
-        const {'reserveUnit', 'enterOrCoalesceDriver', 'beginWrite', 'beginProtected'}.contains(method))) {
+    if (broker.admissionsSealed &&
+        (executionCodes.containsKey(method) ||
+            const {
+              'reserveUnit',
+              'enterOrCoalesceDriver',
+              'beginWrite',
+              'beginProtected',
+            }.contains(method))) {
       throw ControlError('Unavailable', 'completion_sealed');
     }
     final full = <String, Object?>{
@@ -184,7 +190,7 @@ class CampaignControlClient implements CampaignControlPort {
         try {
           broker.recordRequest(method, full['requestId'] as String, {
             ...full,
-            '_engineId': engineId,
+            if (method != 'beginBootstrap') '_engineId': engineId,
           });
         } on StateError {
           throw ControlError('Invalid', 'request_identity_changed');
@@ -216,6 +222,7 @@ class CampaignControlClient implements CampaignControlPort {
   /// status/processIncarnation으로 epoch를 확보한다. Unknown은 empty가 아니다.
   Future<ControlReply> status() async {
     final r = await _call('status', const {}, identity: false, mutating: false);
+    if (r.code != 'Ready' && r.code != 'Recovering') return r;
     ledgerEpoch = r.data['ledgerEpoch'] as String? ?? ledgerEpoch;
     processEpoch = r.data['processEpoch'] as String? ?? processEpoch;
     engineId = r.data['engineId'] as String? ?? engineId;
@@ -230,8 +237,8 @@ class CampaignControlClient implements CampaignControlPort {
   Future<ControlReply> processIncarnation() =>
       _call('processIncarnation', const {}, identity: false, mutating: false);
 
-  Future<ControlReply> beginBootstrap() =>
-      _call('beginBootstrap', const {}, identity: false);
+  Future<ControlReply> beginBootstrap({String? requestId}) =>
+      _call('beginBootstrap', const {}, identity: false, requestId: requestId);
 
   Future<ControlReply> bootstrapDbVerified({
     required String capability,

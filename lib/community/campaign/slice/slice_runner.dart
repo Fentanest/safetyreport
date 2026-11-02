@@ -177,6 +177,7 @@ class CampaignSliceRunner {
     if (bootstrapOp == null) {
       return SliceResult(SliceStatus.waiting, 'bootstrap_observed', trace);
     }
+    final beginRequest = broker.prepareBootstrapRequest(bootstrapOp, newId());
     SliceResult done(SliceStatus st, String reason) {
       broker.endBootstrapScope(bootstrapOp);
       final r = SliceResult(st, reason, trace);
@@ -187,10 +188,13 @@ class CampaignSliceRunner {
     try {
       final status = await client.status(); // native-only; no business I/O.
       if (status.code == 'Ready' && status.data['boundDbUuid'] != null) {
+        broker.confirmRequest(
+          beginRequest,
+        ); // unsent request; no native allocation
         session?.bootstrapEmptyScope = true;
         return done(SliceStatus.waiting, 'bootstrap_no_grant');
       }
-      final b = await client.beginBootstrap();
+      final b = await client.beginBootstrap(requestId: beginRequest);
       final cap = b.data['capability'] as String?;
       final hasCap = cap != null && cap.isNotEmpty;
       if (!b.grant && hasCap) {

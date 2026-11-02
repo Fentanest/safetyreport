@@ -9,7 +9,7 @@
 
 | 정본 행 | 코드 | 독립 반례 / 양성 대조 |
 |---|---|---|
-| §2.1, O28/O31: 첫 await 전 bootstrap engine scope | `OwnershipBroker.beginBootstrapScope`, runner `runBootstrap`; session 없는 bootstrap도 같은 broker에 등록 | `r8_boundaries_test` A; 실제 채널 bootstrap 경쟁 |
+| §2.1, O28/O31: 첫 await 전 bootstrap engine scope | `OwnershipBroker.beginBootstrapScope`·`prepareBootstrapRequest`, runner `runBootstrap`; 원 요청과 actual slot도 첫 status await 전에 같은 owner에 고정 | `r8_boundaries_test` A; 실제 채널 bootstrap 경쟁 |
 | §2.1/§7.1: 미확정 요청·다른 owner가 있으면 빈 scope 불가 | `RequestRecord`(method/requestId/immutable canonical args/native identity/original owner), `recordRequest`, `confirmRequest`, `completionProof` | `r8_proof_transport_test` unknown allocation; A |
 | §2.2/§8.2, O20/O38: 실제 업무 phase와 outer orchestration 분리 | executor `runWork`로 body+동적 children join; `finalizeDriver`는 그 뒤 실행. runner는 계획 due 조회마다 별도 `runWork` | B/B2; 모든 finish encoder의 foreign/stale phase 거절; 기존 정상 slice·RetryPlan |
 | §5/§8.4: 정확한 driver와 native identity의 proof | `WorkQuiescentProof`는 broker/op 참조+workVersion, `NeverStartedOwnedProof`도 broker/op 참조. client `_requireDriverProof`는 handle/DB/epoch/engine/phase 검사 | `r8_proof_transport_test` 3개 encoder·새 phase 종료 후 옛 proof·외부 engine 거절 |
