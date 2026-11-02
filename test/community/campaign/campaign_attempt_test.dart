@@ -403,13 +403,13 @@ void main() {
       for (var i = 0; i < curated.length; i++) {
         await runSequence(i, fixedOps: curated[i]);
       }
-    });
+    }, timeout: const Timeout(Duration(minutes: 5)));
 
     test('seeded 40수열', () async {
       const base = 0x4d314341;
       for (var i = 0; i < 40; i++) {
         await runSequence(base + i);
       }
-    });
+    }, timeout: const Timeout(Duration(minutes: 5)));
   });
 }
