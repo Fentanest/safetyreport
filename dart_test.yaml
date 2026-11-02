@@ -4,3 +4,6 @@ tags:
   golden:
   # Independent Node/Python contract checks run in the staging CI profile.
   v3-external:
+  # 벽시계 시간 단언(예: 5초 이내)이 있는 시험. 부하가 있는 병렬 실행에서는 흔들리므로
+  # verify에서는 기본 단계에서 제외하고 별도 단계에서 --concurrency=1 로 실행한다. 단언 한도값은 바꾸지 않는다.
+  perf:

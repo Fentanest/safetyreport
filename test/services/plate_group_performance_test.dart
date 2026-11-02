@@ -1,6 +1,9 @@
 // 중복차량 그룹핑(normalize_plate SQL 함수) 성능 — 합성 5만 건에서 목록 첫 쪽·전체 그룹 수
 // 계산이 인덱스 없이도 허용 범위(1초 안팎)인지 측정한다. 수치는 호스트 전용 참고치이며
 // 기기 SLA 를 정하지 않는다(sqlite_contention_test.dart 와 같은 규칙).
+@Tags(['perf'])
+library;
+
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';

@@ -457,7 +457,7 @@ void main() {
       // 모두 1건이면 위도가 가장 작은 쌍이 대표다.
       expect(rows.single['lat'], 37.5);
       expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
-    });
+    }, tags: ['perf']);
 
     test('3차 중간4 빈 장소와 장소가 같은 좌표에 섞이면 묶음이다', () async {
       await insert('E1', '', '', 37.5, 127.0);
