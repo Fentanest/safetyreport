@@ -300,7 +300,9 @@ void main() {
       final c = CampaignControlClient(native.invoke, newRequestId: h.req);
       await c.status();
       final ex = ControlExecutor(control: c, newRequestId: h.req);
-      final res = await c.reserveUnit(requestId: h.req(), unit: 'U-M2', dbUuid: 'dbA');
+      final parent = await startDriver(c, h.req);
+      final res = await c.reserveUnit(
+          requestId: h.req(), unit: 'U-M2', dbUuid: 'dbA', parentHandle: parent);
       final handle = res.data['handle'] as String;
       await c.enterUnit(handle, h.req());
       final fence = UnitFence(handle: handle, dbUuid: 'dbA', scope: null);
@@ -371,6 +373,7 @@ void main() {
   r3Tests(() => h, () => native, () => mh, validAuth);
   r4Tests(() => h, () => native, () => mh, validAuth);
   r5Tests(() => h, () => native, () => mh.store);
+  r3ContractTests(() => h, () => native, () => mh);
 }
 
 
@@ -569,21 +572,24 @@ void r4Tests(CH Function() hh, FakeNative Function() nn, m2.Harness Function() m
       final calls = <String, int>{};
       final r = rig({'end': ['busy']}, calls);
       await r.c.status();
+      final parent = await startDriver(r.c, hh().req);
       final out = await r.ex.withUnit<int>(
-          unit: 'U-M2', dbUuid: 'dbA', scope: null, body: (f, ch) async => 7);
+          unit: 'U-M2', dbUuid: 'dbA', scope: null, parent: parent, body: (f, ch) async => 7);
       expect(out.value, 7);
       expect(calls['end'], 2);
-      expect(await hh().count('participant', where: "state!='ended'"), 0);
+      expect(await hh().count('participant', where: "state!='ended' AND handle!='$parent'"), 0);
     });
 
     test('Busy가 계속되면 UnitCleanupPending (participant는 running으로 보존)', () async {
       final r = rig({'end': ['busy', 'busy', 'busy']}, {});
       await r.c.status();
+      final parent = await startDriver(r.c, hh().req);
       await expectLater(
-        r.ex.withUnit<int>(unit: 'U-M2', dbUuid: 'dbA', scope: null, body: (f, ch) async => 1),
+        r.ex.withUnit<int>(
+            unit: 'U-M2', dbUuid: 'dbA', scope: null, parent: parent, body: (f, ch) async => 1),
         throwsA(isA<UnitCleanupPending>()),
       );
-      expect(await hh().count('participant', where: "state='running'"), 1,
+      expect(await hh().count('participant', where: "state='running' AND handle!='$parent'"), 1,
           reason: '거짓 Ended를 꾸미지 않는다');
     });
 
@@ -604,8 +610,9 @@ void r4Tests(CH Function() hh, FakeNative Function() nn, m2.Harness Function() m
     test('actualTxnEnd가 한 번 실패해도 permit 종료 통지를 재시도해 Closed', () async {
       final r = rig({'actualTxnEnd': ['throw']}, {});
       await r.c.status();
+      final parent = await startDriver(r.c, hh().req);
       await r.ex.withUnit<void>(
-        unit: 'U-M2', dbUuid: 'dbA', scope: null,
+        unit: 'U-M2', dbUuid: 'dbA', scope: null, parent: parent,
         body: (f, ch) async {
           final w = await r.ex.withWrite<int>(f, () async => 5);
           expect(w.value, 5);
@@ -617,10 +624,11 @@ void r4Tests(CH Function() hh, FakeNative Function() nn, m2.Harness Function() m
     test('실제 write Future는 끝났는데 actualTxnEnd가 계속 실패: 열린 permit 의무를 UnitCleanupPending으로', () async {
       final r = rig({'actualTxnEnd': ['throw', 'throw', 'throw']}, {});
       await r.c.status();
+      final parent = await startDriver(r.c, hh().req);
       Object? caught;
       try {
         await r.ex.withUnit<void>(
-          unit: 'U-M2', dbUuid: 'dbA', scope: null,
+          unit: 'U-M2', dbUuid: 'dbA', scope: null, parent: parent,
           body: (f, ch) async {
             await r.ex.withWrite<int>(f, () async => 5);
           },
@@ -635,8 +643,9 @@ void r4Tests(CH Function() hh, FakeNative Function() nn, m2.Harness Function() m
     test('enterWrite 예외: tx 없이 permit을 abandon해 닫는다', () async {
       final r = rig({'enterWrite': ['throw']}, {});
       await r.c.status();
+      final parent = await startDriver(r.c, hh().req);
       await r.ex.withUnit<void>(
-        unit: 'U-M2', dbUuid: 'dbA', scope: null,
+        unit: 'U-M2', dbUuid: 'dbA', scope: null, parent: parent,
         body: (f, ch) async {
           await expectLater(r.ex.withWrite<int>(f, () async => 1), throwsA(isA<ControlError>()));
         },
@@ -699,8 +708,9 @@ void r5Tests(CH Function() hh, FakeNative Function() nn, CommunityStore Function
       final ex = ControlExecutor(control: c, newRequestId: hh().req);
       final gate = Completer<void>();
       var secondBody = 0;
+      final parent = await startDriver(c, hh().req);
       await ex.withUnit<void>(
-        unit: 'U-M2', dbUuid: 'dbA', scope: null,
+        unit: 'U-M2', dbUuid: 'dbA', scope: null, parent: parent,
         body: (f, ch) async {
           final first = ex.withWrite<int>(f, () async {
             await gate.future;
@@ -768,6 +778,53 @@ void r5Tests(CH Function() hh, FakeNative Function() nn, CommunityStore Function
       expect(res.detail, 'AlreadyEntered');
       expect(ran, 0);
       expect(closeCalls, 0, reason: '관찰을 미사용 증거로 승격하지 않는다');
+    });
+  });
+}
+
+
+void r3ContractTests(CH Function() hh, FakeNative Function() nn, m2.Harness Function() mm) {
+  group('native 계약 r3', () {
+    test('reserveUnit parentHandle은 필수: null/빈 값은 Invalid, 참가자 생성 0', () async {
+      final c = CampaignControlClient(nn().invoke, newRequestId: hh().req);
+      await c.status();
+      for (final parent in <String?>[null, '']) {
+        await expectLater(
+          c.reserveUnit(requestId: hh().req(), unit: 'U-M2', dbUuid: 'dbA', parentHandle: parent),
+          throwsA(isA<ControlError>().having((e) => e.code, 'code', 'Invalid')),
+        );
+      }
+      // native를 직접 불러도 같은 거절(참가자 0)
+      await expectLater(
+        nn().invoke('reserveUnit', {
+          'protocol': 1, 'requestId': hh().req(), 'dbUuid': 'dbA', 'unit': 'U-M2',
+          'ledgerEpoch': (await c.status()).data['ledgerEpoch'],
+          'processEpoch': (await c.status()).data['processEpoch'],
+        }),
+        throwsA(isA<PlatformException>().having((e) => e.code, 'code', 'Invalid')),
+      );
+      expect(await hh().count('participant'), 0);
+    });
+
+    test('bootstrap 전용 wake: Ready로 끝나면 executed, 같은 요청 재생(grant 없음)은 deferred', () async {
+      final h2 = await CH.createUnbound();
+      final n2 = FakeNative(h2);
+      CampaignSliceWiring.invoker = n2.invoke;
+      var opens = 0;
+      Future<CommunityStore?> open() async {
+        opens++;
+        return mm().store;
+      }
+
+      await mm().store.db.rawDelete("DELETE FROM meta WHERE key='db_incarnation'");
+      expect(await dispatchCampaignWake({'campaignBootstrap': true}, openStore: open),
+          'executed');
+      expect(opens, 1);
+      // 이제 Ready: 같은 bootstrap wake가 다시 와도 DB를 열지 않고 deferred
+      expect(await dispatchCampaignWake({'campaignBootstrap': true}, openStore: open),
+          'deferred');
+      expect(opens, 1);
+      await h2.dispose();
     });
   });
 }

@@ -20,7 +20,9 @@ void main() {
   late FakeNative native;
   late CampaignControlClient c;
   late ControlExecutor ex;
+  String? driverParent;
   setUp(() async {
+    driverParent = null;
     h = await CH.create(); // 가짜 native 바운드 DB = 'dbA'
     mh = await m2.Harness.create();
     await mh.store.setMeta('db_incarnation', 'dbA'); // 같은 업무 DB의 정본 UUID
@@ -37,7 +39,8 @@ void main() {
   Future<AuthTicket> ticket() => mh.fence.captureTicket(mh.reader);
 
   Future<String> unitHandle() async {
-    final r = await c.reserveUnit(requestId: h.req(), unit: 'U-M2', dbUuid: 'dbA');
+    final parent = driverParent ??= await startDriver(c, h.req);
+    final r = await c.reserveUnit(requestId: h.req(), unit: 'U-M2', dbUuid: 'dbA', parentHandle: parent);
     final handle = r.data['handle'] as String;
     await c.enterUnit(handle, h.req());
     return handle;

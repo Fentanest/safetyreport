@@ -135,6 +135,7 @@ class FakeNative {
         return _fromRes(r, {'Granted': 'Reserved', 'Coalesced': 'Coalesced'},
             extra: {'handle': r.data['handle']});
       case 'reserveUnit':
+        if (a['parentHandle'] == null) _err('Invalid', 'parent_required'); // 계약 r3
         final r = await l.reserveUnit(
             requestId: rid, unit: a['unit'] as String, dbUuid: a['dbUuid'] as String,
             parentHandle: a['parentHandle'] as String?, covered: a['covered'] != false);

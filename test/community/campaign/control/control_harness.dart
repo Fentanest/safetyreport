@@ -1,3 +1,4 @@
+import 'package:safetyreport/community/campaign/control/control_channel.dart' show CampaignControlClient;
 import 'dart:io';
 
 import 'package:safetyreport/community/campaign/control/control_ledger.dart';
@@ -155,4 +156,13 @@ class CH {
         where: state == null ? null : 'state=?', args: state == null ? null : [state]);
     return r.first;
   }
+}
+
+/// native 계약 r3: unit의 parentHandle은 Running driver가 필수다. 입장한 driver handle을 돌려준다.
+Future<String> startDriver(CampaignControlClient c, String Function() req,
+    {String db = 'dbA'}) async {
+  final e = await c.enterOrCoalesceDriver(db);
+  final handle = e.data['handle'] as String;
+  await c.enterUnit(handle, req());
+  return handle;
 }

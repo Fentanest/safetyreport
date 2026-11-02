@@ -120,12 +120,19 @@ class CampaignControlClient implements CampaignControlPort {
     required String dbUuid,
     String? parentHandle,
     bool covered = true,
-  }) async => (await _call('reserveUnit', {
-    'dbUuid': dbUuid,
-    'parentHandle': parentHandle,
-    'unit': unit,
-    'covered': covered,
-  }, requestId: requestId)).toRes();
+  }) async {
+    // native 계약 r3: parentHandle은 같은 engine/process/DB의 Running driver UUID **필수**이고
+    // null은 Invalid(참가자 생성 0)다. native를 부르기 전에 같은 결과로 거절한다.
+    if (parentHandle == null || parentHandle.isEmpty) {
+      throw ControlError('Invalid', 'parent_required');
+    }
+    return (await _call('reserveUnit', {
+      'dbUuid': dbUuid,
+      'parentHandle': parentHandle,
+      'unit': unit,
+      'covered': covered,
+    }, requestId: requestId)).toRes();
+  }
 
   @override
   Future<Res> enterUnit(String handle, String requestId) async =>

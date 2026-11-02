@@ -23,6 +23,7 @@ import '../community/upload/community_uploader.dart' show UploadRunResult;
 import '../community/upload/upload_background.dart';
 import '../community/backfill_progress.dart';
 import '../community/campaign/slice/slice_wiring.dart';
+import '../community/campaign/slice/slice_runner.dart' show SliceStatus;
 import '../community/update_requirement.dart';
 import '../community/upload_pause.dart';
 import '../models/app_mode.dart';
@@ -63,10 +64,16 @@ Future<void> runFixedCommunityBackground() async {
   } catch (_) {
     // Native minimal diagnostic survives even if community.db could not open.
   }
-  await channel.invokeMethod<void>('finish', {
-    'outcome': outcome,
-    'resourcesEnded': resourcesEnded,
-  });
+  // 계약 r3: ready → (bootstrap-only handshake) → finish(resourcesEnded:true)가 정식 순서다. native는
+  // Ready면 finish에 응답한 뒤 bootstrap engine을 파괴하고, Ready가 아니면 StorageWait로 거절한다
+  // (실제 bootstrap I/O 종료가 확인된 경우에만 정리). 거절은 예외로 오므로 삼킨다 — 같은 engine에서
+  // 두 번째 ready를 부르거나 업무 body를 돌리지 않고 native의 retry에 맡긴다.
+  try {
+    await channel.invokeMethod<void>('finish', {
+      'outcome': outcome,
+      'resourcesEnded': resourcesEnded,
+    });
+  } on PlatformException catch (_) {}
 }
 
 /// campaign wake / bootstrap 진입 (sol-m1c r1: `ready` 응답의 campaignBootstrap·campaignControl).
@@ -88,7 +95,10 @@ Future<String> dispatchCampaignWake(
   if (input['campaignBootstrap'] == true) {
     final r = await CampaignSliceWiring.runBootstrapOnly(opener);
     if (r == null) return 'deferred';
-    return r.reason == 'bootstrap_failed' ? 'bootstrap_failed' : 'executed';
+    // Ready로 끝난 경우만 executed. grant 없음(replay)·Ready 아님은 deferred(native retry),
+    // DB 열기/검증 실패는 bootstrap_failed.
+    if (r.reason == 'bootstrap_failed') return 'bootstrap_failed';
+    return r.status == SliceStatus.ran ? 'executed' : 'deferred';
   }
   final control = input['campaignControl'];
   final handle = control is Map ? control['handle']?.toString() : null;
