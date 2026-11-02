@@ -103,8 +103,9 @@ class ControlExecutor {
     WorkerSession? session,
     required Future<T> Function(UnitFence fence, List<Future<Object?>> children) body,
   }) async {
+    final reserveReq = broker.registerAllocationRequest(newRequestId());
     final reserve = await control.reserveUnit(
-      requestId: newRequestId(),
+      requestId: reserveReq,
       unit: unit,
       dbUuid: dbUuid,
       parentHandle: parent,
@@ -114,8 +115,11 @@ class ControlExecutor {
       return UnitOutcome.skipped(reserve.status);
     }
     final handle = reserve.data['handle'] as String;
-    final op = broker.adoptReservation(handle, dbUuid, OpKind.unit,
-        parent: parent == null ? null : broker.active(parent));
+    // 자기 요청의 allocation 결과만 예약 소유다(남의 receipt replay로 capability를 만들지 않는다).
+    final op = broker.ownsAllocation(reserveReq, replayed: reserve.data['replayed'] == true)
+        ? broker.adoptReservation(handle, dbUuid, OpKind.unit,
+            parent: parent == null ? null : broker.active(parent))
+        : null;
     if (op == null) return UnitOutcome.skipped('Observer', handle: handle);
     return withReservedUnit(
       handle: handle,
@@ -212,10 +216,14 @@ class ControlExecutor {
     broker.quiescent(op);
     Future<bool> cleanup() async {
       if (isDriver && op.terminalByPlan) return true; // 최종 계획이 이미 driver를 종료했다
+      // driver는 업무 phase가 모두 닫혔다는 proof가 있어야 종료 RPC를 보낸다.
+      final proof = isDriver ? broker.quiescentDriverProof(op) : null;
+      if (isDriver && proof == null) return false;
       return await retryConfirmed(
             () => isDriver
                 ? control.finishDriverWithoutPlanIfStillLive(
-                    handle, outcome, newRequestId(), dbUuid)
+                    handle, outcome, newRequestId(), dbUuid,
+                    proof: proof)
                 : control.end(handle, newRequestId()),
             confirmEnded,
           ) ==
@@ -255,7 +263,8 @@ class ControlExecutor {
         await retryConfirmed(
           () => isDriver
               ? control.finishDriverWithoutPlanIfStillLive(
-                  handle, 'incomplete', newRequestId(), op.dbUuid)
+                  handle, 'incomplete', newRequestId(), op.dbUuid,
+                  proof: proof)
               : control.end(handle, newRequestId()),
           confirmEnded,
         ) ==
@@ -279,12 +288,15 @@ class ControlExecutor {
     if (parent == null || !parent.isOwner || parent.startLatch != StartLatch.started) {
       return UnitOutcome.skipped('NoOwner'); // 소유 증거 없는 호출은 permit을 만들지 않는다
     }
-    final begin = await control.beginWrite(fence.handle, newRequestId());
+    final beginReq = broker.registerAllocationRequest(newRequestId());
+    final begin = await control.beginWrite(fence.handle, beginReq);
     if (begin.status != 'Granted' || begin.data['grant'] == true) {
       return UnitOutcome.skipped(begin.status);
     }
     final permit = (begin.data['permit'] ?? begin.data['permitId']) as String;
-    final op = broker.adoptReservation(permit, fence.dbUuid, OpKind.write, parent: parent);
+    final op = broker.ownsAllocation(beginReq, replayed: begin.data['replayed'] == true)
+        ? broker.adoptReservation(permit, fence.dbUuid, OpKind.write, parent: parent)
+        : null;
     if (op == null) {
       // 같은 permit의 활성 owner가 이미 있다(begin 재생 관찰): 두 번째 owner를 만들지 않는다.
       return UnitOutcome.skipped('Observer');

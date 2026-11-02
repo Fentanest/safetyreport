@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 
 import 'control_ledger.dart' show CampaignControlPort;
 import 'control_types.dart';
+import 'ownership.dart' show NeverStartedOwnedProof, WorkQuiescentProof;
 
 const campaignControlChannelName = 'com.fentanest.mysafetyreport/campaign_control_v1';
 
@@ -110,8 +111,8 @@ class CampaignControlClient implements CampaignControlPort {
     required String dbUuid,
   }) => _call('bootstrapDbVerified', {'capability': capability, 'dbUuid': dbUuid});
 
-  Future<ControlReply> enterOrCoalesceDriver(String dbUuid) =>
-      _call('enterOrCoalesceDriver', {'dbUuid': dbUuid});
+  Future<ControlReply> enterOrCoalesceDriver(String dbUuid, {String? requestId}) =>
+      _call('enterOrCoalesceDriver', {'dbUuid': dbUuid}, requestId: requestId);
 
   @override
   Future<Res> reserveUnit({
@@ -293,6 +294,7 @@ class CampaignControlClient implements CampaignControlPort {
     int? absDueMs,
     required int sampleNowMs,
     required int sampleRevision,
+    required WorkQuiescentProof proof,
     bool batteryNotLow = false,
   }) => _call('finishDriverWithPlan', {
     ..._planArgs(
@@ -304,12 +306,20 @@ class CampaignControlClient implements CampaignControlPort {
   });
 
   /// 계약 outcome: stopped | failed | yield.
-  Future<ControlReply> finishDriverWithoutPlan(String handle, String outcome) =>
-      _call('finishDriverWithoutPlan', {
-        'handle': handle,
-        'resourcesEnded': true,
-        'outcome': outcome,
-      });
+  ///
+  /// [proof]는 driver의 업무 phase가 끝났음([WorkQuiescentProof]) 또는 자기 예약의 미실행 봉인
+  /// ([NeverStartedOwnedProof])이다. `resourcesEnded:true`는 이 전용 encoder에서만 만든다.
+  Future<ControlReply> finishDriverWithoutPlan(String handle, String outcome,
+      {required Object proof}) {
+    if (proof is! WorkQuiescentProof && proof is! NeverStartedOwnedProof) {
+      throw ControlError('Invalid', 'finish_proof_required');
+    }
+    return _call('finishDriverWithoutPlan', {
+      'handle': handle,
+      'resourcesEnded': true,
+      'outcome': outcome,
+    });
+  }
 
   @override
   Future<Res> finishDriverWithoutPlanIfStillLive(
@@ -318,8 +328,12 @@ class CampaignControlClient implements CampaignControlPort {
     String eventId,
     String dbUuid, {
     bool resourcesDone = true,
+    Object? proof,
   }) async {
-    if (!resourcesDone) return const Res('Busy');
+    // 전용 encoder: 정당한 driver proof 없이는 resourcesEnded:true를 만들지 않는다(public bool 우회 없음).
+    if (proof is! WorkQuiescentProof && proof is! NeverStartedOwnedProof) {
+      return const Res('Busy');
+    }
     // Dart outcome → 계약 outcome. completed(계획 없는 정상 종료)에 대응하는 계약 값이
     // 없어 yield로 보낸다 (status 보고의 계약 차이 항목).
     final mapped = switch (outcome) {

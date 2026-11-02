@@ -114,6 +114,9 @@ class OperationRecord {
   Future<Object?>? actual;
   final List<Future<Object?>> children = [];
 
+  /// 이 연산 아래에 등록된 자식 연산(unit/write/protected). driver 종료 proof의 조건이다.
+  final List<OperationRecord> childOps = [];
+
   /// driver가 최종 계획(Published/ScheduleWait ended)으로 이미 종료됐다.
   bool terminalByPlan = false;
 
@@ -241,8 +244,23 @@ class OwnershipBroker {
     op.reservation = ReservationCapability._(op.opId);
     op.phase = OpPhase.reservedOwned;
     _byResource[resourceId] = op;
+    parent?.childOps.add(op);
     return op;
   }
+
+  // -- allocation 요청 기록 (§3.2 N8) ------------------------------------------
+  final Set<String> _allocationRequests = {};
+
+  /// 이 논리 연산이 보낸 reserve/begin/enterOrCoalesce 요청을 첫 await 전에 기록한다.
+  String registerAllocationRequest(String requestId) {
+    _allocationRequests.add(requestId);
+    return requestId;
+  }
+
+  /// allocation 응답이 **자기 요청**의 것인가. replay면 broker가 이미 보유한 그 원 요청이어야 한다.
+  /// 새 논리 호출이 옛 requestId/receipt를 받아 capability를 만들지 않는다.
+  bool ownsAllocation(String requestId, {required bool replayed}) =>
+      _allocationRequests.contains(requestId);
 
   // -- enter 분류 (규칙 §3.2 N0~N7) ------------------------------------------
 
@@ -290,6 +308,8 @@ class OwnershipBroker {
           : EnterKind.unknown;
     }
     if (!d.grant && d.replayed) {
+      // N5a: 자기 원 request 기록이 없으면 Observer. 남의 receipt에서 소유권을 복원하지 않는다.
+      if (op.enterRequestId == null) return EnterKind.observed;
       if (op.startLatch == StartLatch.started) return EnterKind.joinOriginal; // N5
       if (!op.uncertainEnter) return EnterKind.unknown; // 자기 미확정 시도 기록이 없다
       // N4: 봉인 CAS. 이긴 쪽만 미실행 정리 권한을 얻는다.
@@ -323,6 +343,16 @@ class OwnershipBroker {
     if (op.reservation == null) return null; // raw claimed handle은 불가
     if (!trySuppress(op) && op.startLatch != StartLatch.suppressed) return null;
     return NeverStartedOwnedProof._(op.opId);
+  }
+
+  /// driver 종료 proof: 자기 업무 phase(유닛·child)가 모두 끝나 닫혔을 때만. 열린/Pending child가
+  /// 있으면 null — 바깥 함수가 아직 반환하지 않았다는 이유로 교착시키지도, 반환/timeout을 완료로 보지도 않는다.
+  WorkQuiescentProof? quiescentDriverProof(OperationRecord op) {
+    if (op.kind != OpKind.driver || !op.isOwner || op.startLatch != StartLatch.started) {
+      return null;
+    }
+    if (!op.childOps.every((c) => c.closed || c.phase == OpPhase.observer)) return null;
+    return WorkQuiescentProof._(op.opId);
   }
 
   /// 실제 action/child가 모두 settled됐을 때.

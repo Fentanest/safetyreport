@@ -1,3 +1,5 @@
+import 'community/campaign/slice/auth_product_adapters.dart' show registerM1fAuthProduct;
+import 'community/upload/upload_background.dart' show openCommunityStoreForBackground;
 import 'package:safetyreport/community/manifest_result.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'services/app_prefs_keys.dart';
@@ -98,6 +100,9 @@ Future<void> communityBackgroundMain() => runFixedCommunityBackground();
 WorkResult _bootstrapLogResult = WorkResult.completed;
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // 공통 인증 세대 서비스의 제품 binding(M1f 어댑터)을 등록한다. CampaignSliceWiring.enabled가 꺼져 있으면
+  // no-op이다(기본 off). 인증 load/초기화 입구(ensureInstalled)보다 먼저 등록해야 한다.
+  registerM1fAuthProduct(openStore: openCommunityStoreForBackground);
   _bootstrapLogResult = WorkResult.completed;
   await WorkLog.track<void>(
     WorkCategory.bootstrap,

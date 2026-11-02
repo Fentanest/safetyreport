@@ -87,6 +87,7 @@ abstract class CampaignControlPort {
     String eventId,
     String dbUuid, {
     bool resourcesDone = true,
+    Object? proof,
   });
 }
 
@@ -1228,6 +1229,7 @@ class CampaignControlLedger implements CampaignControlPort {
     String eventId,
     String dbUuid, {
     bool resourcesDone = true,
+    Object? proof,
   }) async {
     if (_db == null) return const Res('Unavailable');
     final r = await _db!.query('participant', where: 'handle=?', whereArgs: [handle]);

@@ -23,6 +23,7 @@ import '../community/upload/community_uploader.dart' show UploadRunResult;
 import '../community/upload/upload_background.dart';
 import '../community/backfill_progress.dart';
 import '../community/campaign/control/ownership.dart';
+import '../community/campaign/slice/auth_product_adapters.dart' show registerM1fAuthProduct;
 import '../community/campaign/slice/slice_wiring.dart';
 import '../community/campaign/slice/slice_runner.dart' show SliceStatus;
 import '../community/update_requirement.dart';
@@ -70,6 +71,8 @@ Future<void> sendWorkerFinish(
 Future<void> runFixedCommunityBackground() async {
   WidgetsFlutterBinding.ensureInitialized();
   DartPluginRegistrant.ensureInitialized();
+  // Worker entry에서도 공통 인증 세대 서비스의 제품 binding을 등록한다(기본 off면 no-op).
+  registerM1fAuthProduct(openStore: openCommunityStoreForBackground);
   const channel = MethodChannel('com.fentanest.mysafetyreport/community_work');
   final broker = OwnershipBroker.engine;
   Map<String, Object?>? input;

@@ -96,10 +96,13 @@ void main() {
     final handle = d.data['handle'] as String;
     expect((await c.enterUnit(handle, h.req())).data['grant'], true);
     final p = await c.acquirePlanner(handle);
+    // driver 업무 phase가 끝났다는 broker proof (시험 fixture가 이 driver를 owner로 선언).
+    final dop = OwnershipBroker.engine.debugAdoptRunning(handle, 'dbA', kind: OpKind.driver);
     final fin = await c.finishDriverWithPlan(
         handle: handle, dbUuid: 'dbA', semantic: IntentSemantic.at,
         absDueMs: h.wall + 5000, sampleNowMs: h.wall,
-        sampleRevision: p.data['sampleRevision'] as int);
+        sampleRevision: p.data['sampleRevision'] as int,
+        proof: OwnershipBroker.engine.quiescentDriverProof(dop)!);
     expect(fin.code, 'Published');
     final applied = await c.repairPendingDeliveries(limit: 5);
     expect(applied.data['applied'], 1);

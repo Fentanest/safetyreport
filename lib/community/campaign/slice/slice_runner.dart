@@ -249,8 +249,10 @@ class CampaignSliceRunner {
       // 받은 handle: 소유 증거 없음. 입장 시도만 하고, 관찰되면 unownedClaimRefs로 센다.
     } else {
       ControlReply entry;
+      String driverReq;
       try {
-        entry = await client.enterOrCoalesceDriver(db);
+        driverReq = executor.broker.registerAllocationRequest(newId());
+        entry = await client.enterOrCoalesceDriver(db, requestId: driverReq);
       } on ControlError catch (e) {
         return SliceResult(SliceStatus.unavailable, e.code, trace);
       }
@@ -262,7 +264,9 @@ class CampaignSliceRunner {
       }
       driverHandle = entry.data['handle'] as String;
       // 이 호출의 고유 allocation 요청이 만든 예약만 capability를 가진다.
-      reservedOp = executor.broker.adoptReservation(driverHandle, db, OpKind.driver);
+      reservedOp = executor.broker.ownsAllocation(driverReq, replayed: entry.replayed)
+          ? executor.broker.adoptReservation(driverHandle, db, OpKind.driver)
+          : null;
       if (reservedOp == null) {
         return SliceResult(SliceStatus.waiting, 'Observer', trace);
       }
@@ -466,9 +470,13 @@ class CampaignSliceRunner {
     return SliceResult(SliceStatus.waiting, reason, trace);
   }
 
+  /// 입구에서 driver를 계획 없이 끝낸다. 자기 업무 phase가 모두 닫혔다는 proof가 있을 때만 보낸다.
   Future<void> _endWithoutPlan(String driverHandle, String outcome) async {
+    final op = executor.broker.active(driverHandle);
+    final proof = op == null ? null : executor.broker.quiescentDriverProof(op);
+    if (proof == null) return; // proof 없이는 종료를 선언하지 않는다(finally가 다시 시도)
     try {
-      await client.finishDriverWithoutPlan(driverHandle, outcome);
+      await client.finishDriverWithoutPlan(driverHandle, outcome, proof: proof);
     } on ControlError catch (_) {}
   }
 
@@ -520,11 +528,17 @@ class CampaignSliceRunner {
             dues.add(d);
           } catch (_) {
             // 조회 실패는 empty가 아니다: 이 유닛 값 없이 확정하지 않고 재평가를 남긴다.
-            await client.finishDriverWithoutPlan(driverHandle, 'failed');
+            await _endWithoutPlan(driverHandle, 'failed');
             return SliceResult(SliceStatus.waiting, 'due_unknown', trace);
           }
         }
         final goal = aggregateOwnerDue(dues, now0, constraintsDigest: constraintsDigest);
+        // 종료 RPC 전에 driver 업무 phase(유닛·child)가 모두 닫혔다는 proof를 받는다. 없으면 보내지 않는다.
+        final dop = executor.broker.active(driverHandle);
+        final proof = dop == null ? null : executor.broker.quiescentDriverProof(dop);
+        if (proof == null) {
+          return SliceResult(SliceStatus.waiting, 'child_pending', trace);
+        }
         final fin = await client.finishDriverWithPlan(
           handle: driverHandle,
           dbUuid: db,
@@ -532,6 +546,7 @@ class CampaignSliceRunner {
           absDueMs: goal.absDueMs,
           sampleNowMs: now0,
           sampleRevision: sample,
+          proof: proof,
         );
         // driver 종료 확인: Published, 또는 r3 ScheduleWait(ended:true, capacityWait:true). 그 밖의
         // ScheduleWait·Busy·RetryPlan은 종료 확인이 아니다.
@@ -546,7 +561,7 @@ class CampaignSliceRunner {
         return SliceResult(SliceStatus.waiting, 'finish:${fin.code}', trace);
       }
       // 3회 소진: 실제 업무 오류로 세지 않고 고정 재평가 경로로 넘긴다.
-      await client.finishDriverWithoutPlan(driverHandle, 'yield');
+      await _endWithoutPlan(driverHandle, 'yield');
       return SliceResult(SliceStatus.ran, 'plan_exhausted', trace);
     } finally {
       try {
