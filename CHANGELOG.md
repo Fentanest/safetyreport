@@ -10,6 +10,7 @@
 - driver 업무 phase와 최종 계획 orchestration을 분리하고 proof의 대상·버전·정체성을 검증.
 - Auth 재관찰의 원 owner 보존, Worker finish의 같은 발행 재시도, wire 응답 엄격 판정.
 - R8 반례·proof/transport 시험 및 규칙 대응 문서 추가.
+- AuthFence JVM 시험의 파일 I/O를 Java 8 API로 맞추고 Gradle child-process classpath를 명시(기존 단언 유지).
 
 # Changelog
 
