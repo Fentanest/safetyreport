@@ -68,6 +68,7 @@ class CommunityWiring {
     required CommunityStore store,
   }) {
     gate = communityGate;
+    _wiredStore = store;
     unawaited(
       CommunityReset.pending(store).then((pending) {
         if (pending != null) {
@@ -100,6 +101,8 @@ class CommunityWiring {
       );
       // 진행 보고(4-1) ① 앱 시작·게이트 통과 뒤 1회 + 사용자 조치 알림 판단(8절).
       unawaited(BackfillProgress.report(store, start: true));
+      // M1f: 앱 시작·게이트 통과 trigger (기본 off).
+      unawaited(CampaignSliceWiring.runSliceFromTrigger(store, 'foreground'));
       // 업로더의 배치별 진행 문구는 동기화 로그에 싣지 않는다 — 동기화가 10건 단위로 'N/M건 전송'을 따로 적는다.
       CommunityUploadController.instance.start(
         () => buildDefaultUploader(gate: gateCheck()),
@@ -162,7 +165,11 @@ class CommunityWiring {
         verify: () async => (await communityGate.requireFresh()).canEnter,
       );
       // M1f: native 채널과 유닛이 갖춰진 릴리스에서만 켜진다(기본 off, 기존 동작 불변).
-      await CampaignSliceWiring.runSliceFromTrigger(store, 'foreground');
+      await CampaignSliceWiring.runSliceFromTrigger(
+        store,
+        'foreground',
+        verify: () async => (await communityGate.requireFresh()).canEnter,
+      );
       CommunityUploadController.instance.wake('recovery');
     };
     CommunityUploadHooks.resendFineEstimate = () =>
@@ -179,6 +186,7 @@ class CommunityWiring {
 
   static VoidCallback? _pauseListener;
   static VoidCallback? _lockListener;
+  static CommunityStore? _wiredStore;
   static bool _wasPaused = false;
   static bool _wasLocked = false;
 
@@ -187,6 +195,11 @@ class CommunityWiring {
     if (g == null || !g.isWriter) return;
     CommunityUploadController.instance.wake('recovery');
     RawBackfillRuntime.wake();
+    // M1f: 앱 복귀/재개 trigger (기본 off).
+    final s = _wiredStore;
+    if (s != null) {
+      unawaited(CampaignSliceWiring.runSliceFromTrigger(s, 'resume'));
+    }
   }
 
   /// manifest 전 페이지 → server_completed 교체. 받는 동안 upload lease 를 잡아 자기 업로드로 세대가 바뀌지 않게 한다.

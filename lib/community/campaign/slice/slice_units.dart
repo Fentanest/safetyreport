@@ -94,10 +94,19 @@ class M2Unit extends SliceUnit {
 
   @override
   Future<UnitRunResult> run(SliceContext c, UnitFence f, List<Future<Object?>> ch) async {
+    final ex = c.executor;
     final r = await engine.run(
       protocol: CatchupProtocol.v3,
       directive: await directive(),
       verify: verify,
+      // 모든 업무 DB 쓰기는 permit(withWrite)을 지난다 (T37). executor가 없으면(시험) 직접.
+      write: ex == null
+          ? null
+          : <T>(Future<T> Function() action) async {
+              final o = await ex.withWrite<T>(f, action);
+              if (!o.didRun) throw WriteDenied(o.grant);
+              return o.value as T;
+            },
     );
     last = r;
     // X3(Link)는 이미 연결된 Pass에서도 지나가므로(L-d) 일을 했다는 표지가 아니다.
@@ -112,7 +121,9 @@ class M2Unit extends SliceUnit {
             ? const UnitRunResult(UnitResultKind.progress)
             : const UnitRunResult(UnitResultKind.waitExternal);
       case CatchupOutcome.wait:
-        if (r.reason == 'stale_owner') throw const StopOrLostScope('owner');
+        if (r.reason == 'stale_owner' || r.reason == 'write_denied') {
+          throw StopOrLostScope(r.reason);
+        }
         return const UnitRunResult(UnitResultKind.waitExternal);
       default:
         return const UnitRunResult(UnitResultKind.blocked);

@@ -90,6 +90,16 @@ class CatchupEngine {
   final Future<RawSnapshotLoad> Function(String) loadRaw;
   final CampaignStore campaign;
 
+  /// M1f: 설정되면 모든 업무 DB 쓰기 tx가 이 실행기(withWrite)를 지난다.
+  /// 거절([WriteDenied])이면 쓰기를 시작하지 않는다 (T37).
+  WriteRunner? _write;
+
+  Future<T> _wtx<T>(Future<T> Function(Transaction tx) body) {
+    final w = _write;
+    if (w == null) return store.transaction<T>(body);
+    return w<T>(() => store.transaction<T>(body));
+  }
+
   /// 시험용: 각 변경 tx 직후 호출(kill/reopen 삽입점).
   final Future<void> Function(String stage)? afterBatchForTest;
 
@@ -161,16 +171,23 @@ class CatchupEngine {
     required CatchupProtocol protocol,
     required CatchupDirective? directive,
     required Future<bool> Function() verify,
+    WriteRunner? write,
   }) async {
+    _write = write;
     try {
       return await _run(
         protocol: protocol,
         directive: directive,
         verify: verify,
       );
+    } on WriteDenied catch (e) {
+      return CatchupResult(CatchupOutcome.wait, 'write_denied', const ['write_denied'],
+          detail: e.reason);
     } on DatabaseException catch (e) {
       return CatchupResult(CatchupOutcome.wait, 'storage', const ['storage'],
           detail: e.toString());
+    } finally {
+      _write = null;
     }
   }
 
@@ -345,7 +362,15 @@ class CatchupEngine {
     try {
       return await _stages(run, directive, trace);
     } finally {
-      await store.releaseLease('consent-catchup', token);
+      // lease 해제도 업무 DB 쓰기다: 권한을 잃었으면 생략하고 만료에 맡긴다 (정본 §4.3).
+      try {
+        await _wtx<void>((tx) async {
+          await tx.delete('leases',
+              where: 'name=? AND owner=?', whereArgs: ['consent-catchup', token]);
+        });
+      } on WriteDenied {
+        // 만료/소유자 복구에 맡긴다.
+      }
     }
   }
 
@@ -384,7 +409,7 @@ class CatchupEngine {
   }
 
   /// store.acquireLease 와 같은 규칙이지만 주입 시계를 쓴다 (시험의 시계 이동과 일치).
-  Future<bool> _acquireLease(String token) => store.transaction((tx) async {
+  Future<bool> _acquireLease(String token) => _wtx((tx) async {
     final now = clock();
     final rows = await tx.rawQuery(
       'SELECT owner, until FROM leases WHERE name=?',
@@ -447,7 +472,7 @@ class CatchupEngine {
     JobView job,
     String ownerId,
   ) async {
-    return store.transaction<bool>((tx) async {
+    return _wtx<bool>((tx) async {
       if (!await _ownerInTx(ownerId, null)) return false;
       final cur = await tx.query('context', where: "id=1 AND state='active'");
       if (cur.isEmpty ||
@@ -560,7 +585,7 @@ class CatchupEngine {
     CampaignRunKey? evidenceRun,
   }) async {
     if (await sessionOwner() != b.ownerId) return false;
-    return store.transaction((tx) async {
+    return _wtx((tx) async {
       if (!await _ownerInTx(b.ownerId, null)) return false;
       final pointer = await store.meta(_pointerKey(b.base), tx);
       if (pointer == null) return false;
@@ -688,7 +713,7 @@ class CatchupEngine {
     if (job.kind == JobKind.corrupt || job.kind == JobKind.unsupported) {
       return 'closed';
     }
-    return store.transaction<String?>((tx) async {
+    return _wtx<String?>((tx) async {
       final f = await _fence(tx, r);
       if (f == 'job_closed') return 'closed';
       if (f != null) return null;
@@ -751,7 +776,7 @@ class CatchupEngine {
     final b = r.binding;
     if (!await _ownerOk(r)) return null;
     final after = sweep ? (from ?? '') : pass.cursor;
-    return store.transaction<({CatchupPass pass, int made, String cursor, bool empty})?>((tx) async {
+    return _wtx<({CatchupPass pass, int made, String cursor, bool empty})?>((tx) async {
       if (await _fence(tx, r, expectedVer: pass.ver, passId: pass.id) != null) {
         return null;
       }
@@ -947,7 +972,7 @@ WHERE j.local_dataset_id=? '''
     if (!await _ownerOk(r)) {
       return (reason: 'stale_owner', changedAttempt: false);
     }
-    return store.transaction<({String? reason, bool changedAttempt})>((tx) async {
+    return _wtx<({String? reason, bool changedAttempt})>((tx) async {
       final f = await _fence(tx, r, expectedVer: pass.ver, passId: pass.id);
       if (f != null) return (reason: f, changedAttempt: false);
       final run = await campaign.loadRun(dk, tx);
@@ -1132,7 +1157,7 @@ WHERE j.local_dataset_id=? AND j.eligible=1 AND j.personal_save_state='saved'
     if (targets.isEmpty) return 0;
     if (!await _ownerOk(r)) return null;
     final headNs = campaignHeadNamespace(dk.generation, attemptSeq);
-    return store.transaction<int?>((tx) async {
+    return _wtx<int?>((tx) async {
       if (await _fence(tx, r, expectedVer: pass.ver, passId: pass.id) != null) {
         return null;
       }
@@ -1301,7 +1326,7 @@ WHERE j.local_dataset_id=? AND j.eligible=1 AND j.personal_save_state='saved'
     }
     trace.add('X4');
     // rate limit (§R): 저장 기록 + 시계로 매번 재계산
-    return store.transaction<CatchupResult?>((tx) async {
+    return _wtx<CatchupResult?>((tx) async {
       if (await _fence(tx, r, expectedVer: pass.ver, passId: pass.id) != null) {
         return CatchupResult(CatchupOutcome.wait, 'stale_version', trace);
       }

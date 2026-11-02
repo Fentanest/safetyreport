@@ -22,6 +22,7 @@ import '../community/upload/community_schedule.dart';
 import '../community/upload/community_uploader.dart' show UploadRunResult;
 import '../community/upload/upload_background.dart';
 import '../community/backfill_progress.dart';
+import '../community/campaign/slice/slice_wiring.dart';
 import '../community/update_requirement.dart';
 import '../community/upload_pause.dart';
 import '../models/app_mode.dart';
@@ -255,6 +256,13 @@ Future<bool> runCommunityUploadTask(
         );
         return !result.failed && !result.busy && !result.cancelled;
       },
+    );
+    // M1f: 기존 주기 작업이 깨운 headless 실행도 같은 입장 규칙으로 slice (기본 off).
+    await CampaignSliceWiring.runSliceFromTrigger(
+      store,
+      'periodic',
+      verify: () async =>
+          await refreshGateHeadless(store, prefs: prefs) == HeadlessGate.ok,
     );
     // 복구는 자정 결과와 별개다(자정 key 가 다른 실행에 잡혀 deferred 여도 재시도 시각이 된 행은 보낸다)
     if ((task == communityPeriodicTaskName ||

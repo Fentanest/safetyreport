@@ -342,3 +342,13 @@ class JobView {
 
 String shortHash(String text) =>
     sha256.convert(utf8.encode(text)).toString().substring(0, 32);
+
+/// M1f permit 경로: 모든 업무 DB 쓰기를 `withWrite`로 감싸는 실행기. 거절되면 [WriteDenied].
+typedef WriteRunner = Future<T> Function<T>(Future<T> Function() action);
+
+class WriteDenied implements Exception {
+  const WriteDenied(this.reason);
+  final String reason;
+  @override
+  String toString() => 'WriteDenied($reason)';
+}

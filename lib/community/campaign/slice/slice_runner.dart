@@ -34,7 +34,11 @@ class SliceContext {
     required this.dbUuid,
     required this.sampleNowMs,
     required this.scope,
+    this.executor,
   });
+
+  /// 유닛이 업무 쓰기를 `executor.withWrite(fence, …)`로 감싸는 데 쓴다.
+  final ControlExecutor? executor;
   final String dbUuid;
   final int sampleNowMs;
   final Object? scope;
@@ -178,7 +182,8 @@ class CampaignSliceRunner {
       await client.repairPendingDeliveries(limit: 5);
     } catch (_) {}
     final sampleNow = wallMs();
-    final ctx = SliceContext(dbUuid: db, sampleNowMs: sampleNow, scope: scope);
+    final ctx = SliceContext(
+        dbUuid: db, sampleNowMs: sampleNow, scope: scope, executor: executor);
     final byName = {for (final u in units) u.name: u};
     var stopped = false;
     for (final name in order) {

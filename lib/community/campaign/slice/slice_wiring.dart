@@ -8,7 +8,9 @@ library;
 import 'package:flutter/services.dart';
 
 import '../../community_store.dart';
+import '../../consent_catchup.dart';
 import '../control/control_channel.dart';
+import 'slice_units.dart';
 import 'slice_runner.dart';
 
 class CampaignSliceWiring {
@@ -31,11 +33,33 @@ class CampaignSliceWiring {
         return id;
       });
 
+  /// 이 저장소가 직접 연결하는 유닛: U-M2. 나머지 다섯은 소유 단위(M1c·M1d·M1e)가
+  /// [units]에 등록한다(등록이 없으면 그 유닛은 이번 slice에서 실행되지 않는다).
+  static List<SliceUnit> defaultUnits(
+    CommunityStore store, {
+    Future<bool> Function()? verify,
+  }) {
+    final catchup = ConsentCatchup(store);
+    return [
+      M2Unit(
+        engine: catchup.engine(),
+        protocol: () async => ConsentCatchup.protocolResolver == null
+            ? CatchupProtocol.v2
+            : await ConsentCatchup.protocolResolver!(store),
+        directive: () async => ConsentCatchup.directiveProvider == null
+            ? null
+            : await ConsentCatchup.directiveProvider!(store),
+        verify: verify ?? () async => true,
+      ),
+    ];
+  }
+
   /// trigger: foreground | resume | periodic | wake. 켜져 있지 않거나 native가 없으면 no-op.
   static Future<SliceResult?> runSliceFromTrigger(
     CommunityStore store,
     String trigger, {
     String? claimedHandle,
+    Future<bool> Function()? verify,
   }) async {
     if (!enabled) return null;
     final client = CampaignControlClient(
@@ -45,7 +69,7 @@ class CampaignSliceWiring {
     try {
       return await CampaignSliceRunner(
         client: client,
-        units: List.of(units),
+        units: units.isNotEmpty ? List.of(units) : defaultUnits(store, verify: verify),
         dbUuid: () => ensureDbIncarnation(store),
         wallMs: () => DateTime.now().millisecondsSinceEpoch,
         newId: newUuidV4,
