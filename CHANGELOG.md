@@ -1,3 +1,9 @@
+## M1f × M2 최종 통합 scope 수정
+
+- 합격 M2 3ca844e2를 병합하고 M2 G4의 여섯 키 scope·원 ticket lease 정리 의미 유지.
+- slice가 유닛별 요청 scope ticket을 gate/body 전에 고정하고 실행·due·RetryPlan에서 같은 객체를 사용.
+- scope/세대 변경 거절, decorator 전달, 최종 M2 lease 정리와 native permit 결합 시험 추가.
+
 ## M1f R8 소유·관찰 경계 보완
 
 - bootstrap/제품 설치 I/O를 engine broker와 native 입장 수명에 등록.

@@ -66,3 +66,20 @@ cleanup supervisor는 다음 slice 입구에서 원 owner의 closure를 재시�
 엄격 method/code 판정 뒤 이 원본은 SQL 반례 이전의 bootstrap에서 멈춘다.
 저장소의 FakeNative를 r3에 맞추고 동일 단언을 보존한 별도 R8 시험을 둔다.
 원본의 실패를 이 별도 시험의 통과로 바꾸어 보고하지 않는다.
+
+## M2 최종 scope 계약과 slice pin
+
+M2 `3ca844e2`가 정본이다. `CatchupEngine.requestedAuthScope()`는 G4와 같은 `_scopeOf`로
+fingerprint/dataset/local/connection/epoch/grant 여섯 키를 만든다. M2Unit 및 모든 decorator의
+`authScope`가 이를 slice에 전달하고, Running driver 아래에서 각 유닛의
+`captureTicket(scope: requested)`를 gate/body 이전에 한 번만 수행한다.
+유효한 M2 scope를 읽을 수 없으면 typed Wait이며 DB-only scope로 실행하지 않는다.
+유닛 사이 capture 중 인증 owner/login/generation이 바뀌어도 body 전에 전체 slice를 대기시킨다.
+
+실행 context와 최종 due/RetryPlan context는 유닛별 같은 ticket 객체를 쓴다. G4의
+`_sameScope(ticket.scope, requested)`·ticket에서만 만드는 binding은 그대로다.
+M2의 schema init·lease acquire/release는 원 ticket의 SQL 검증을 유지하면서 M1f `_wtx`로
+native permit/DB identity를 합성한다. release 저장 오류는 typed storage wait로 전파하며,
+native 입장 자체가 거절된 WriteDenied만 lease 만료에 맡긴다. scope를 제거한 새 ticket이나
+raw lease DELETE 우회는 없다. 다른 유닛의 scope 없는 기본 ticket에는 native DB UUID를
+별도 비교하며, 업무 scope가 있는 후속 유닛은 `authScope`를 공급해야 한다.

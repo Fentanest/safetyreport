@@ -301,7 +301,6 @@ class CatchupEngine {
     final jobKey = ConsentCatchup.jobKey(ctx);
     final rawJob = await store.meta(jobKey);
     if (rawJob == null) return res(CatchupOutcome.ignore, 'no_job');
-    await campaign.init();
     // G0 (Job)
     trace.add('G0');
     final job = JobView.parse(rawJob);
@@ -324,8 +323,10 @@ class CatchupEngine {
     if (await store.meta(overlayKey(jobKey)) != null) {
       return res(CatchupOutcome.skip, 'superseded_by_grant');
     }
-    // G4: owner+login_instance를 한 번에 고정한 ticket (tx 밖 단일 snapshot).
+    // G4: owner+login_instance+scope를 한 번에 고정한 ticket (tx 밖 단일 snapshot).
+    // binding은 **ticket.scope에서만** 만든다 (capture 전 ctx/local을 섞지 않는다).
     trace.add('G4');
+    final requested = _scopeOf(ctx, local);
     final AuthTicket ticket;
     final pinned = _pinned;
     if (pinned != null) {
@@ -336,20 +337,18 @@ class CatchupEngine {
       ticket = pinned;
     } else {
       try {
-        ticket = await fence.captureTicket(sessionReader);
+        ticket = await fence.captureTicket(sessionReader, scope: requested);
       } on AuthUnavailable catch (e) {
         return res(CatchupOutcome.wait, e.reason);
       }
     }
-    final binding = CatchupBinding(
-      ownerId: ticket.ownerId,
-      fingerprint: ctx['contributor_fingerprint'] as String,
-      dataset: ctx['dataset_key'] as String,
-      local: local,
-      connection: ctx['connection_id'] as String,
-      epoch: (ctx['writer_epoch'] as num).toInt(),
-      grant: ctx['consent_grant_id'] as String,
-    );
+    final binding = _bindingOf(ticket);
+    if (binding == null || !_sameScope(ticket.scope, requested)) {
+      // capture 중 scope가 바뀌었거나 공급자가 다른 scope를 돌려줬다: 이번 호출은 아무것도 쓰지 않는다.
+      return res(CatchupOutcome.wait, 'stale_auth');
+    }
+    // 스키마 준비도 쓰기다: ticket 검증 tx 안에서만.
+    if (!await _initCampaign(ticket)) return res(CatchupOutcome.wait, 'stale_auth');
     final quarantine = <String>[];
     var pass = await _currentPass(binding, store.db, quarantine);
     if (quarantine.isNotEmpty) {
@@ -442,9 +441,9 @@ class CatchupEngine {
     // G15 lease
     trace.add('G15');
     final token = newUuidV4();
-    if (!await _acquireLease(token)) {
-      return res(CatchupOutcome.wait, 'lease');
-    }
+    final leased = await _acquireLease(token, ticket);
+    if (leased == 'stale_auth') return res(CatchupOutcome.wait, 'stale_auth');
+    if (leased != null) return res(CatchupOutcome.wait, 'lease');
     final run = _Run(
       ctx: ctx,
       binding: binding,
@@ -455,20 +454,88 @@ class CatchupEngine {
     try {
       return await _stages(run, directive, trace);
     } finally {
-      // lease 해제도 업무 DB 쓰기다: 권한을 잃었으면 생략하고 만료에 맡긴다 (정본 §4.3).
+      // Preserve M2's original-ticket validation. A lost native admission may
+      // prevent cleanup; then leave this lease to expiry, never raw-release it.
       try {
-        await _wtx<void>((tx) async {
-          await tx.delete('leases',
-              where: 'name=? AND owner=?', whereArgs: ['consent-catchup', token]);
-        });
+        await _releaseLease(token, ticket);
       } on WriteDenied {
-        // 만료/소유자 복구에 맡긴다.
+        // Native execution authority was revoked; no business transaction.
       }
     }
   }
 
+  // -- ticket scope -------------------------------------------------------------
+  /// ticket에 고정하는 M2 scope. fence 공급자가 현재 DB와 대조하고 tx마다 다시 검증한다.
+  Future<Map<String, Object?>> requestedAuthScope() async {
+    final ctx = await store.activeContext();
+    final local = await store.localDatasetId();
+    const need = ['contributor_fingerprint', 'dataset_key', 'connection_id',
+      'writer_epoch', 'consent_grant_id'];
+    if (ctx == null || local.isEmpty || need.any((k) => ctx[k] == null)) {
+      throw const AuthUnavailable('owner_unknown');
+    }
+    return Map.unmodifiable(_scopeOf(ctx, local));
+  }
+
+  static Map<String, Object?> _scopeOf(Map<String, Object?> ctx, String local) => {
+    'fingerprint': ctx['contributor_fingerprint'] as String,
+    'dataset': ctx['dataset_key'] as String,
+    'local': local,
+    'connection': ctx['connection_id'] as String,
+    'epoch': (ctx['writer_epoch'] as num).toInt(),
+    'grant': ctx['consent_grant_id'] as String,
+  };
+
+  static const _scopeKeys = ['fingerprint', 'dataset', 'local', 'connection', 'epoch', 'grant'];
+
+  static bool _sameScope(Map<String, Object?> a, Map<String, Object?> b) =>
+      _scopeKeys.every((k) => a[k] != null && '${a[k]}' == '${b[k]}');
+
+  CatchupBinding? _bindingOf(AuthTicket t) {
+    final sc = t.scope;
+    if (_scopeKeys.any((k) => sc[k] == null)) return null;
+    return CatchupBinding(
+      ownerId: t.ownerId,
+      fingerprint: sc['fingerprint'] as String,
+      dataset: sc['dataset'] as String,
+      local: sc['local'] as String,
+      connection: sc['connection'] as String,
+      epoch: (sc['epoch'] as num).toInt(),
+      grant: sc['grant'] as String,
+    );
+  }
+
+  /// 캠페인 스키마 준비(DDL·orphan 보충)도 ticket 검증 tx 안에서만 쓴다.
+  Future<bool> _initCampaign(AuthTicket ticket) => _wtx<bool>((tx) async {
+    if (await fence.checkInTx(tx, ticket) != null) {
+      _authStale = true;
+      return false;
+    }
+    await campaign.init(tx);
+    return true;
+  });
+
+  /// 해제도 쓰기다: **G4의 원 ticket(scope 포함) 그대로** checkInTx 안에서 검증한다 (새 ticket 모양 금지).
+  /// 인증·scope를 잃었으면 raw release를 하지 않는다 — lease는 만료로 정리된다(정본 §5.1).
+  /// 저장 오류(DatabaseException)는 삼키지 않고 전파한다 (run()이 typed `wait(storage)`로 분류).
+  Future<void> _releaseLease(String token, AuthTicket ticket) =>
+      _wtx<void>((tx) async {
+        if (await fence.checkInTx(tx, ticket) != null) {
+          _authStale = true;
+          return;
+        }
+        await tx.delete('leases',
+            where: 'name=? AND owner=?', whereArgs: ['consent-catchup', token]);
+      });
+
   /// store.acquireLease 와 같은 규칙이지만 주입 시계를 쓴다 (시험의 시계 이동과 일치).
-  Future<bool> _acquireLease(String token) => _wtx((tx) async {
+  /// null = 획득, 'lease' = 다른 소유, 'stale_auth' = ticket 검증 실패(쓰기 0).
+  Future<String?> _acquireLease(String token, AuthTicket ticket) =>
+      _wtx<String?>((tx) async {
+    if (await fence.checkInTx(tx, ticket) != null) {
+      _authStale = true;
+      return 'stale_auth';
+    }
     final now = clock();
     final rows = await tx.rawQuery(
       'SELECT owner, until FROM leases WHERE name=?',
@@ -477,14 +544,14 @@ class CatchupEngine {
     if (rows.isNotEmpty &&
         rows.first['owner'] != token &&
         (rows.first['until'] as String).compareTo(isoUtc(now)) > 0) {
-      return false;
+      return 'lease';
     }
     await tx.insert('leases', {
       'name': 'consent-catchup',
       'owner': token,
       'until': isoUtc(now.add(tuning.leaseTtl)),
     }, conflictAlgorithm: ConflictAlgorithm.replace);
-    return true;
+    return null;
   });
 
   // -- G5 ----------------------------------------------------------------------
@@ -686,7 +753,6 @@ class CatchupEngine {
     CatchupResult res(CatchupOutcome o, String reason, [DateTime? due]) =>
         CatchupResult(o, reason, trace, nextEligibleAt: due);
     final started = clock();
-    await campaign.init();
     final dk = directive.key;
     final quarantine = <String>[];
     var pass = await _currentPass(r.binding, store.db, quarantine);
@@ -1022,8 +1088,9 @@ WHERE j.local_dataset_id=? '''
         if (id == null || value == null) continue;
         if (value > (out[id] ?? 0)) out[id] = value;
       }
-    } catch (_) {
-      // v3_client_state가 없으면 floor 0과 같다.
+    } on DatabaseException catch (e) {
+      // v3_client_state 표가 없으면 floor 0과 같다. 그 밖의 저장 오류는 숨기지 않는다.
+      if (!e.toString().contains('no such table')) rethrow;
     }
     return out;
   }
@@ -1321,7 +1388,9 @@ WHERE j.local_dataset_id=? AND j.eligible=1 AND j.personal_save_state='saved'
       for (final row in rows) {
         out.add((row['key'] as String).substring(prefix.length));
       }
-    } catch (_) {}
+    } on DatabaseException catch (e) {
+      if (!e.toString().contains('no such table')) rethrow;
+    }
     return out;
   }
 

@@ -7,6 +7,7 @@ import 'package:safetyreport/community/catchup/auth_fence_port.dart';
 import 'package:safetyreport/community/catchup/catchup_model.dart';
 import 'package:safetyreport/community/catchup/catchup_v3.dart';
 import 'package:safetyreport/community/consent_catchup.dart';
+import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
 
 import 'catchup_harness.dart';
 import 'test_auth_fence.dart';
@@ -109,8 +110,22 @@ void main() {
     await h3.campaign.acquireLease(runKey(), 'c', const Duration(hours: 1), now: h3.now);
     await h3.campaign.markCompleteCertified(runKey(),
         certificateId: 'c', certificateVerified: true, owner: 'c', now: h3.now);
-    await h3.store.db.delete('meta', where: "key LIKE 'ccpass%' AND key NOT LIKE 'ccpassk%' AND 0");
-    expect((await h3.run()).outcome, CatchupOutcome.done, reason: 'G14 경로(directive 있음)');
+    // 진짜 G14: Pass가 handed가 아니어야 G6이 먼저 반환하지 않는다 (rebound로 되돌림).
+    final rows = await h3.store.db.rawQuery(
+        "SELECT key, value FROM meta WHERE key LIKE 'ccpass:%'");
+    expect(rows, isNotEmpty);
+    for (final r in rows) {
+      final v = r['value'] as String;
+      expect(v, contains('"phase":"handed"'));
+      await h3.store.db.update(
+          'meta', {'value': v.replaceFirst('"phase":"handed"', '"phase":"rebound"')},
+          where: 'key=?', whereArgs: [r['key']]);
+    }
+    final g14 = await h3.run();
+    expect(g14.outcome, CatchupOutcome.done, reason: 'G14 경로(directive 있음)');
+    expect(g14.reason, 'campaign_already_complete');
+    expect(g14.trace.last, 'G14');
+    expect(g14.trace, isNot(contains('G6:certified')));
     await h3.dispose();
   });
 
@@ -245,6 +260,115 @@ void main() {
     expect(await h.fence.readSnapshot(h.store.db), isNull, reason: '비정상 행은 읽히지 않는다');
     expect((await h.run()).reason, 'auth_fence_unavailable');
   });
+
+  Future<void> auditLeases() async {
+    await h.store.db.execute('CREATE TABLE IF NOT EXISTS lease_audit(op TEXT)');
+    for (final op in ['INSERT', 'UPDATE', 'DELETE']) {
+      await h.store.db.execute(
+          "CREATE TRIGGER IF NOT EXISTS la_$op AFTER $op ON leases BEGIN "
+          "INSERT INTO lease_audit(op) VALUES('$op'); END");
+    }
+  }
+
+  Future<List<String>> leaseOps() async =>
+      [for (final r in await h.rows('SELECT op FROM lease_audit')) r['op'] as String];
+
+  test('A27 R4-P2-A lease 획득 직전 폐쇄: lease 쓰기(INSERT·DELETE) 0, stale_auth', () async {
+    await h.schedule();
+    await h.journal('r-1', 1, grant: 'g0');
+    await auditLeases();
+    // 1번째 check = 캠페인 스키마 준비, 2번째 = lease 획득. 2번째 직전에 T_begin이 같은 tx에서 보인다.
+    final f = HookFence(h.fence, onCheck: (n, tx) async {
+      if (n == 2) {
+        await tx.update('auth_authority', {
+          'auth_generation': 2,
+          'phase': AuthPhase.transitioning,
+          'pending_op_id': 'opx',
+        }, where: 'id=1');
+      }
+    });
+    final r = await h.run(eng: h.engine(fenceOverride: f));
+    expect(r.outcome, CatchupOutcome.wait);
+    expect(r.reason, 'stale_auth');
+    expect(r.trace, contains('G15'));
+    expect(r.trace, isNot(contains('X1')));
+    expect(await leaseOps(), isEmpty, reason: '권한 닫힘 뒤 lease 쓰기·정리 0');
+    expect(await h.rows("SELECT 1 FROM leases WHERE name='consent-catchup'"), isEmpty);
+  });
+
+  test('A28 R4-P2-A 합법 배치 뒤 폐쇄: finally의 raw release 0 (lease는 만료에 맡김)', () async {
+    await h.schedule();
+    for (var i = 0; i < 3; i++) {
+      await h.journal('r-$i', i + 1, grant: 'g0');
+    }
+    await auditLeases();
+    var hit = false;
+    final eng = h.engine(
+      tuning: const CatchupTuning(batchSize: 1),
+      hook: (stage) async {
+        if (stage == 'X2' && !hit) {
+          hit = true;
+          await h.fence.beginTransition(opId: 'opy', kind: 'logout', descriptor: 'x');
+        }
+      },
+    );
+    final r = await h.run(eng: eng);
+    expect(hit, isTrue);
+    expect(r.reason, 'stale_auth');
+    final ops = await leaseOps();
+    expect(ops, isNot(contains('DELETE')), reason: '전환 뒤 raw release 금지');
+    expect(await h.rows("SELECT 1 FROM leases WHERE name='consent-catchup'"), isNotEmpty);
+  });
+
+  test('A29 R4-P2-B capture 중 local이 바뀌면 옛 binding으로 stage를 만지지 않는다', () async {
+    await h.schedule();
+    await h.run(); // local-1: Pass 생성·handed
+    await h.campaign.acquireLease(runKey(), 'c', const Duration(hours: 1), now: h.now);
+    await h.campaign.markCompleteCertified(runKey(),
+        certificateId: 'c', certificateVerified: true, owner: 'c', now: h.now);
+    // 공급자가 요청 scope를 무시하고 capture 완료 시점의 현재 scope로 ticket을 내는 경우(검수 오라클)
+    final lax = _CurrentScopeFence(h.fence, h, () async {
+      await h.store.setMeta('local_dataset_id', 'local-2');
+    });
+    final r = await h.run(eng: h.engine(fenceOverride: lax), useDirective: false);
+    expect(r.outcome, CatchupOutcome.wait);
+    expect(r.reason, 'stale_auth');
+    final pass = await h.rows("SELECT value FROM meta WHERE key LIKE 'ccpass:%'");
+    for (final p in pass) {
+      expect(p['value'], contains('"phase":"handed"'), reason: 'local-1 Pass는 done이 되지 않는다');
+    }
+  });
+
+  test('A30 R5-P2-A 엔진이 검증하는 모든 ticket은 G4 원 ticket 그대로 (변형·빈 scope 0)', () async {
+    await h.schedule();
+    await h.journal('r-1', 1, grant: 'g0');
+    final seen = <AuthTicket>[];
+    AuthTicket? captured;
+    final f = _RecordingFence(h.fence, onCapture: (t) => captured = t, onCheck: seen.add);
+    final r = await h.run(eng: h.engine(fenceOverride: f));
+    expect(r.outcome, isNot(CatchupOutcome.wait));
+    expect(seen.length, greaterThan(3), reason: 'init·lease 획득·배치·해제가 모두 검증');
+    for (final t in seen) {
+      expect(identical(t, captured), isTrue, reason: '새 ticket을 만들지 않는다');
+    }
+    expect(captured!.scope.keys.toSet(),
+        {'fingerprint', 'dataset', 'local', 'connection', 'epoch', 'grant'});
+    expect(await h.rows("SELECT 1 FROM leases WHERE name='consent-catchup'"), isEmpty,
+        reason: '정상 권한이면 해제가 즉시 이뤄진다');
+  });
+
+  test('A31 R5-P3-A lease 정리 저장 오류는 삼키지 않고 wait(storage)', () async {
+    await h.schedule();
+    await h.journal('r-1', 1, grant: 'g0');
+    await h.store.db.execute(
+        "CREATE TRIGGER lease_del_fail BEFORE DELETE ON leases BEGIN "
+        "SELECT RAISE(ABORT,'injected_cleanup_storage'); END");
+    final r = await h.run();
+    expect(r.outcome, CatchupOutcome.wait);
+    expect(r.reason, 'storage');
+    expect(r.detail, contains('injected_cleanup_storage'));
+  });
+
 }
 
 class _SlowReader implements AuthSessionReader {
@@ -259,6 +383,7 @@ class _SlowReader implements AuthSessionReader {
     await release.future;
     return AuthSessionIdentity(owner: h.sessionOwner!, loginInstance: h.loginInstance);
   }
+
 }
 
 class _DbTouchingReader implements AuthSessionReader {
@@ -270,5 +395,52 @@ class _DbTouchingReader implements AuthSessionReader {
     reads++;
     await h.store.meta('local_dataset_id'); // tx 안이었다면 exclusive tx와 교착
     return AuthSessionIdentity(owner: h.sessionOwner!, loginInstance: h.loginInstance);
+  }
+}
+
+/// 시험 전용: capture 중 [change]를 실행한 뒤 **현재 scope**로 ticket을 발급(요청 scope 무시).
+class _CurrentScopeFence implements AuthFencePort {
+  _CurrentScopeFence(this.inner, this.h, this.change);
+  final TestAuthFence inner;
+  final Harness h;
+  final Future<void> Function() change;
+  @override
+  Future<AuthTicket> captureTicket(AuthSessionReader reader,
+      {Map<String, Object?> scope = const {}}) async {
+    final t = await inner.captureTicket(reader);
+    await change();
+    final cur = (await inner.currentScope(h.store.db))!;
+    return AuthTicket(
+      dbUuid: t.dbUuid,
+      authGeneration: t.authGeneration,
+      ownerId: t.ownerId,
+      loginInstance: t.loginInstance,
+      scope: cur,
+    );
+  }
+
+  @override
+  Future<String?> checkInTx(DatabaseExecutor tx, AuthTicket ticket) =>
+      inner.checkInTx(tx, ticket);
+}
+
+/// 시험 전용: 엔진이 fence에 넘기는 ticket을 기록한다 (동일 객체 검사).
+class _RecordingFence implements AuthFencePort {
+  _RecordingFence(this.inner, {required this.onCapture, required this.onCheck});
+  final AuthFencePort inner;
+  final void Function(AuthTicket) onCapture;
+  final void Function(AuthTicket) onCheck;
+  @override
+  Future<AuthTicket> captureTicket(AuthSessionReader reader,
+      {Map<String, Object?> scope = const {}}) async {
+    final t = await inner.captureTicket(reader, scope: scope);
+    onCapture(t);
+    return t;
+  }
+
+  @override
+  Future<String?> checkInTx(DatabaseExecutor tx, AuthTicket ticket) {
+    onCheck(ticket);
+    return inner.checkInTx(tx, ticket);
   }
 }

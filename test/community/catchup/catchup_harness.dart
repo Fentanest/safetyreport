@@ -433,9 +433,13 @@ class HarnessReader implements AuthSessionReader {
 
 /// 캡처 직후 hook을 실행하는 fence 래퍼(오래된 ticket 시나리오 주입).
 class HookFence implements AuthFencePort {
-  HookFence(this.inner, {this.afterCapture});
+  HookFence(this.inner, {this.afterCapture, this.onCheck});
   final AuthFencePort inner;
   Future<void> Function()? afterCapture;
+
+  /// n번째(1부터) checkInTx 직전에 같은 tx executor로 실행한다 (tx 안 SQL만).
+  Future<void> Function(int n, DatabaseExecutor tx)? onCheck;
+  int checks = 0;
   @override
   Future<AuthTicket> captureTicket(AuthSessionReader reader,
       {Map<String, Object?> scope = const {}}) async {
@@ -447,6 +451,10 @@ class HookFence implements AuthFencePort {
   }
 
   @override
-  Future<String?> checkInTx(DatabaseExecutor tx, AuthTicket ticket) =>
-      inner.checkInTx(tx, ticket);
+  Future<String?> checkInTx(DatabaseExecutor tx, AuthTicket ticket) async {
+    checks++;
+    final h = onCheck;
+    if (h != null) await h(checks, tx);
+    return inner.checkInTx(tx, ticket);
+  }
 }

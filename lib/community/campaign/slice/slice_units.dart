@@ -22,23 +22,29 @@ class ClosureUnit extends SliceUnit {
     SliceContext c,
     UnitFence fence,
     List<Future<Object?>> children,
-  ) runFn;
+  )
+  runFn;
   final Future<OwnerDue> Function(SliceContext c) dueFn;
   final Future<bool> Function(SliceContext c)? gateFn;
   final String Function(SliceContext c)? identityFn;
 
   @override
-  Future<bool> gateAllows(SliceContext c) async => gateFn == null ? true : gateFn!(c);
+  Future<bool> gateAllows(SliceContext c) async =>
+      gateFn == null ? true : gateFn!(c);
 
   @override
-  Future<UnitRunResult> run(SliceContext c, UnitFence f, List<Future<Object?>> ch) =>
-      runFn(c, f, ch);
+  Future<UnitRunResult> run(
+    SliceContext c,
+    UnitFence f,
+    List<Future<Object?>> ch,
+  ) => runFn(c, f, ch);
 
   @override
   Future<OwnerDue> due(SliceContext c) => dueFn(c);
 
   @override
-  String workIdentity(SliceContext c) => identityFn == null ? 'w0' : identityFn!(c);
+  String workIdentity(SliceContext c) =>
+      identityFn == null ? 'w0' : identityFn!(c);
 }
 
 /// D54: UploadPause·알려진 서버 ingest pause 중에는 U-R caller를 호출하지 않는다
@@ -52,18 +58,26 @@ class UploadPauseGate extends SliceUnit {
   String get name => inner.name;
 
   @override
+  Future<Map<String, Object?>> authScope(SliceContext c) => inner.authScope(c);
+
+  @override
   Future<bool> gateAllows(SliceContext c) async {
     if (await isPaused()) return false;
     return inner.gateAllows(c);
   }
 
   @override
-  Future<UnitRunResult> run(SliceContext c, UnitFence f, List<Future<Object?>> ch) =>
-      inner.run(c, f, ch);
+  Future<UnitRunResult> run(
+    SliceContext c,
+    UnitFence f,
+    List<Future<Object?>> ch,
+  ) => inner.run(c, f, ch);
 
   @override
   Future<OwnerDue> due(SliceContext c) async {
-    if (await isPaused()) return const OwnerDue.noWake(); // 재개 원인은 upload-resume이 유지
+    if (await isPaused()) {
+      return const OwnerDue.noWake(); // 재개 원인은 upload-resume이 유지
+    }
     return inner.due(c);
   }
 
@@ -89,11 +103,19 @@ class M2Unit extends SliceUnit {
   String get name => 'U-M2';
 
   @override
+  Future<Map<String, Object?>> authScope(SliceContext c) =>
+      engine.requestedAuthScope();
+
+  @override
   Future<bool> gateAllows(SliceContext c) async =>
       await protocol() == CatchupProtocol.v3;
 
   @override
-  Future<UnitRunResult> run(SliceContext c, UnitFence f, List<Future<Object?>> ch) async {
+  Future<UnitRunResult> run(
+    SliceContext c,
+    UnitFence f,
+    List<Future<Object?>> ch,
+  ) async {
     final ex = c.executor;
     final r = await engine.run(
       protocol: CatchupProtocol.v3,
@@ -113,26 +135,38 @@ class M2Unit extends SliceUnit {
     );
     last = r;
     // X3(Link)는 이미 연결된 Pass에서도 지나가므로(L-d) 일을 했다는 표지가 아니다.
-    final worked = r.trace.any((t) => const ['X1', 'X2', 'X4', 'X5'].contains(t));
+    final worked = r.trace.any(
+      (t) => const ['X1', 'X2', 'X4', 'X5'].contains(t),
+    );
     switch (r.outcome) {
       case CatchupOutcome.progressed:
       case CatchupOutcome.done:
         return const UnitRunResult(UnitResultKind.progress);
       case CatchupOutcome.yielded:
-        if (r.reason == 'budget') return const UnitRunResult(UnitResultKind.yieldProgress);
+        if (r.reason == 'budget') {
+          return const UnitRunResult(UnitResultKind.yieldProgress);
+        }
         return worked
             ? const UnitRunResult(UnitResultKind.progress)
             : const UnitRunResult(UnitResultKind.waitExternal);
       case CatchupOutcome.wait:
         // 인증 세대/권한 상실은 모든 유닛에 공통이다: 남은 유닛을 더 실행하지 않는다.
         if (const {
-          'stale_owner', 'stale_auth', 'write_denied', 'auth_fence_unavailable',
-          'auth_session_mismatch', 'owner_unknown',
+          'stale_owner',
+          'stale_auth',
+          'write_denied',
+          'auth_fence_unavailable',
+          'auth_session_mismatch',
+          'owner_unknown',
         }.contains(r.reason)) {
           final d = r.detail;
-          if (r.reason == 'write_denied' && d != null && d.startsWith('db_mismatch|')) {
+          if (r.reason == 'write_denied' &&
+              d != null &&
+              d.startsWith('db_mismatch|')) {
             final seen = d.substring('db_mismatch|'.length);
-            throw StopOrLostScope.dbIdentity(observedDb: seen.isEmpty ? null : seen);
+            throw StopOrLostScope.dbIdentity(
+              observedDb: seen.isEmpty ? null : seen,
+            );
           }
           throw StopOrLostScope(r.reason);
         }
@@ -161,6 +195,9 @@ class NetworkGatedUnit extends SliceUnit {
   @override
   String get name => inner.name;
 
+  @override
+  Future<Map<String, Object?>> authScope(SliceContext c) => inner.authScope(c);
+
   Future<bool> _ok(SliceContext c) async =>
       c.networkAllowed == null ? true : await c.networkAllowed!();
 
@@ -171,8 +208,11 @@ class NetworkGatedUnit extends SliceUnit {
   }
 
   @override
-  Future<UnitRunResult> run(SliceContext c, UnitFence f, List<Future<Object?>> ch) =>
-      inner.run(c, f, ch);
+  Future<UnitRunResult> run(
+    SliceContext c,
+    UnitFence f,
+    List<Future<Object?>> ch,
+  ) => inner.run(c, f, ch);
 
   @override
   Future<OwnerDue> due(SliceContext c) async =>
