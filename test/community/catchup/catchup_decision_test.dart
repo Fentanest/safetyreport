@@ -205,13 +205,23 @@ void main() {
     expect(ok.trace, contains('X1'));
   });
 
-  test('G5: 시각 비교 불가는 supersede 하지 않고, 동률은 wait', () async {
-    await h.store.setMeta(ConsentCatchup.jobKey(ctxOf(grant: 'g1')),
-        jsonEncode({'phase': 'pending', 'scheduled_at': '2026-11-01T00:00:00.000Z'}));
+  test('G5: 순서를 비교할 근거가 없으면(시각 없음/동률) 쓰기 전에 wait(grant_order_unknown)', () async {
+    // 시각 없는 legacy completed
+    await h.schedule();
     await h.store.setMeta(
         ConsentCatchup.jobKey(ctxOf(grant: 'g2')), jsonEncode({'phase': 'completed'}));
+    final before = await h.immutableProjection();
     var r = await h.run();
+    expect([r.outcome, r.reason], [CatchupOutcome.wait, 'grant_order_unknown']);
+    expect(await h.passOf(), isNull);
+    expect(await h.count('campaign_runs'), 0);
+    expect(await h.immutableProjection(), before);
+    // completed_at이 있으면 비교 가능: 더 오래된 legacy completed는 진행을 막지 않는다
+    await h.store.setMeta(ConsentCatchup.jobKey(ctxOf(grant: 'g2')),
+        jsonEncode({'phase': 'completed', 'completed_at': '2020-01-01T00:00:00.000Z'}));
+    r = await h.run();
     expect(r.trace, contains('X1'));
+    // 시각 동률
     final h2 = await Harness.create();
     for (final g in ['g1', 'g2']) {
       await h2.store.setMeta(ConsentCatchup.jobKey(ctxOf(grant: g)),

@@ -161,7 +161,7 @@ void main() {
       // 재동의: grant g2
       await h.store.setContext(ctxOf(grant: 'g2'));
       await h.schedule(ctx: ctxOf(grant: 'g2'));
-      final r = await h.run(tuning: const CatchupTuning(maxPerWindow: 0));
+      final r = await h.run(tuning: const CatchupTuning(maxRollsPerRun: 0));
       expect(r.trace, containsAllInOrder(['X1', 'X2', 'X3']));
       expect(r.trace, isNot(contains('X4')), reason: 'L-c 직후 같은 호출 X4 0');
       final attempts = await h.campaign.listAttempts(runKey());
@@ -333,21 +333,37 @@ void main() {
       expect(r.outcome, CatchupOutcome.progressed, reason: r.reason);
     });
 
-    test('rate limit 4사례 (순수 계산)', () {
+    test('rate limit (D53): 최소 간격만 시간 하한, run당 16회 상한은 시간이 지나도 풀리지 않는다', () {
       final t0 = DateTime.utc(2026, 11, 2, 12);
-      const t = CatchupTuning(maxPerWindow: 3);
-      // 창 여유·간격 통과
+      const t = CatchupTuning();
+      expect(catchupEarliestRoll(t0, const [], t), isNull);
       expect(catchupEarliestRoll(t0.add(const Duration(minutes: 11)), [t0], t), isNull);
-      // 창 여유·간격 대기
       expect(catchupEarliestRoll(t0.add(const Duration(minutes: 1)), [t0], t),
           t0.add(const Duration(minutes: 10)));
-      final full = [t0, t0.add(const Duration(minutes: 20)), t0.add(const Duration(minutes: 40))];
-      // 창 가득·간격 통과
-      expect(catchupEarliestRoll(t0.add(const Duration(hours: 2)), full, t),
-          t0.add(const Duration(hours: 24)));
-      // 창 가득·간격 대기
-      expect(catchupEarliestRoll(t0.add(const Duration(minutes: 45)), full, t),
-          t0.add(const Duration(hours: 24)));
+      final sixteen = [for (var i = 0; i < 16; i++) t0.add(Duration(minutes: 10 * i))];
+      expect(catchupRollsExhausted(sixteen.sublist(0, 15), t), isFalse);
+      expect(catchupRollsExhausted(sixteen, t), isTrue);
+      expect(catchupRollsExhausted(sixteen, const CatchupTuning(maxRollsPerRun: 17)), isFalse);
+    });
+
+    test('D53 실제 수열: 같은 run에서 16회 roll 뒤 25시간이 지나도 17번째는 열리지 않는다', () async {
+      await committedBoard();
+      const t = CatchupTuning();
+      for (var i = 0; i < 16; i++) {
+        h.putRaw('r-1', '{"result": {"v": $i}}');
+        final r = await h.run(tuning: t);
+        expect(r.outcome, CatchupOutcome.progressed, reason: 'roll ${i + 1}: ${r.reason}');
+        await h.freezeBoard(commit: true, version: 'mv-c$i');
+        h.now = h.now.add(const Duration(minutes: 11));
+      }
+      expect((await h.campaign.loadRun(runKey()))!.attemptSeq, 17);
+      h.now = h.now.add(const Duration(hours: 25));
+      h.putRaw('r-1', '{"result": {"v": 99}}');
+      final r = await h.run(tuning: t);
+      expect([r.outcome, r.reason], [CatchupOutcome.wait, 'attempt_budget']);
+      expect((await h.campaign.loadRun(runKey()))!.attemptSeq, 17, reason: '더 열지 않는다');
+      await h.reopen();
+      expect((await h.run(tuning: t)).reason, 'attempt_budget', reason: 'reopen 뒤에도 같다');
     });
 
     test('완료 run은 어떤 변화로도 새 attempt를 열지 않는다', () async {
