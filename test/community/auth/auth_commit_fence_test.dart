@@ -462,6 +462,31 @@ void main() {
       expect(await f.keys, ['valid']);
     },
   );
+  test(
+    'A24 helper binding expires with actual Future, including retained child zones',
+    () async {
+      final release = Completer<void>();
+      late Future<void> child;
+      await AuthExecutionContext.run(f.native, (e) async {
+        final ticket = await f.ticket(e);
+        await f.fence.withAuthWrite(
+          ticket: ticket,
+          action: (tx, w) async {
+            w.requireBoundExecutor(tx, ticket);
+            child = () async {
+              await release.future;
+              expect(
+                () => w.requireBoundExecutor(tx, ticket),
+                throwsA(waitCode('write_context_required')),
+              );
+            }();
+          },
+        );
+        release.complete();
+        await child;
+      });
+    },
+  );
 }
 
 Future<void> _otherWriter((String, SendPort) args) async {

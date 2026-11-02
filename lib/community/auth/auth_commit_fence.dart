@@ -224,6 +224,22 @@ class AuthWriteContext {
   static final _zone = Object();
   static AuthWriteContext? get current =>
       Zone.current[_zone] as AuthWriteContext?;
+
+  /// SQL helper lifetime check. This does not replace canonical auth/scope
+  /// checks in the surrounding common writer transaction.
+  void requireBoundExecutor(DatabaseExecutor tx, AuthTicket ticket) {
+    _require(
+      _open &&
+          identical(current, this) &&
+          identical(executor, tx) &&
+          identical(ticket._database, _fence.store.db) &&
+          identical(ticket.execution, execution) &&
+          execution._active &&
+          identical(AuthExecutionContext.current, execution) &&
+          execution.identity.same(execution.port.identity),
+      'write_context_required',
+    );
+  }
 }
 
 class AuthWriteRules {

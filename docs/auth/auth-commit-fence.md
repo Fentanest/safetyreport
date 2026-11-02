@@ -100,3 +100,7 @@ unit을 잡은 뒤 새로운 admission을 기다리는 경로는 거절한다.
 preference 초기화/`deleteAll`도 공통 logout producer 안에서만 수행한다.
 `ReportProvider.resetConfig`는 mode/settings effect 전에 canonical logout을 완료하고,
 전환 Wait를 삼켜서 초기화 성공으로 보고하지 않는다.
+
+`AuthWriteContext.requireBoundExecutor(tx,ticket)`는 같은 executor/실제 수명에 속한
+SQL helper인지를 동기 확인한다. 실제 Future 종료 뒤 남은 child zone에서도 거절하며,
+canonical auth/scope의 전후 검사를 대신하는 bool 권한 API가 아니다.
