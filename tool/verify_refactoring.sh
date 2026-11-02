@@ -35,13 +35,16 @@ if actual - allowed or ('issues found.' not in text and 'No issues found!' not i
 if int(sys.argv[2]) not in (0, 1):
     raise SystemExit('Analyzer process failed')
 PY
+# perf 태그: 벽시계 시간 단언(5초 이내 등)이 있는 시험. 병렬 실행의 CPU 경합에서 흔들리므로 기본 단계에서는 빼고
+# 아래 별도 단계에서 --concurrency=1 로 실행한다(한도값은 시험 안에서 바꾸지 않았다).
 test_args=()
 if [[ "${VERIFY_STAGING_CONTRACTS:-false}" == true ]]; then
-  test_args+=(--concurrency=4)
+  test_args+=(--concurrency=4 --exclude-tags=perf)
 else
-  test_args+=(--exclude-tags=v3-external)
+  test_args+=("--exclude-tags=v3-external || perf")
 fi
 "$flutter_cli" test --no-pub "${test_args[@]}"
+"$flutter_cli" test --no-pub --concurrency=1 --tags=perf
 # Gradle's settings read flutter.sdk from an ignored local file. Temporarily
 # point it at the same pinned SDK used above, and restore the original bytes.
 flutter_sdk=$(dirname "$(dirname "$(readlink -f "$flutter_cli")")")
