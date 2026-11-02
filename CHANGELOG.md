@@ -5,6 +5,29 @@
 - 통계 지도 기준을 바꾸는 조회가 지연되거나 실패해도, 표시 중인 핀의 기준에 맞는 신고 목록을 유지합니다.
 - 통계 지도에서 위도·경도 핀의 신고만 볼 수 있도록 수정하고, 설정 > 표시에 지도 주소 라벨 켜기·끄기를 추가했습니다.
 
+## 2026-11-03 — M1d GC 적격 규칙 완전 검증
+
+- quarantine target/gcres와 참조를 중복 key·필수 타입·물리 주소까지 검증한다. repair source, 실제 queue, 자기 event tracking의 내구 정착을 확인한 뒤 참조를 해제한다.
+- GR-C는 정착 요청 canonical body/digest와 동결 attempt의 전체 사슬, GR-N은 정상 upload lane·원 ACK·receipt binding provenance 및 고정 proof ref를 재검증한다. 손상 증거는 국소 보존하고 SQL 오류는 rollback한다.
+- 권한 공급 부재와 불명 challenge 정책을 기본 허용하지 않는다. 기록과 삭제를 분리하고 누락 reopen counter를 보충하지 않으며, 결정표별 보존/대기 결과와 정확한 audit/삭제 rollback을 검증한다. 실제 공통 auth/native 공급은 별도 통합 게이트로 유지한다.
+- 검수 반례 회귀와 같은 유형 조합 시험을 추가했다. 구조·규칙 행 대조는 `docs/architecture/m1d-gc-rule-mapping.md`.
+
+## 2026-11-02 — M1d 열린 한계 보완
+
+- 제품 ScopeFence(`campaignProductScopeFence`): context·local·snapshot 전 필드·`upload` lease(`campaign:<token>`)·로그인 epoch를 tx executor로 확인. `runReconcileStep`은 `scopeFence` 또는 `snapshot+liveOwner`가 없으면 시작하지 않는다.
+- GR-N 어댑터(`V3ReceiptGcEvidence`): 같은 content 튜플·같은 binding의 활성 E2, ACK accepted(stored/duplicate/attestation_promoted), receipt published+attested+id/content 상관일 때만 해결 증거.
+- D32 하드 상한 집행: `quarantineEntry`에 기본 꺼진 `v3QuarantineAdmission` 훅을 가산하고 `installQuarantineQuotaAdmission`으로 켠다. 새 격리만 typed storage wait로 거절(원본·기존 행 무변화, 자동 삭제 0).
+- 실제 프로세스 강제 종료 probe 3종(정착 tx commit 직전/직후, GC 삭제 tx commit 직전)과 시험 seam(`testBeforeCommit`).
+
+## 2026-11-02 — M1d reconcile·certificate (D53, addendum v2/v3/v4, D54)
+
+- 서명된 `POST /campaign/reconcile`을 보내고 응답을 한 tx(`ReconcileSettler`)로 정착한다. 요청 행(K)은 append-only이며 `prepared→sent→settled|settled_stale|abandoned` 단조 phase만 허용한다(write-ahead 바이트로 ResendExact). 모든 상태 행은 `(run, attempt_seq)` 키이고 attempt가 바뀐 뒤 도착한 늦은 응답은 late 요약만 남기고 현재 attempt를 바꾸지 않는다(AT 결정표 30조합·11행).
+- 완료는 서버 certificate가 로컬 고정값과 일치할 때만 정착한다(manifest_version·manifest_sha256 로컬 재계산·device target_sha256 재계산, 다른 attempt의 certificate 불인정). terminal 전이는 정착 tx의 마지막에 `markCompleteCertified(expectedAttemptSeq)` CAS로 하고 GC 신호를 같은 tx에 쓴다.
+- scope별 독립: Anomaly 3회는 그 scope만 정지, device Absent 면제는 `done:account` 이후 서로 다른 request_id 3개, EmptyTail/합집합 변화는 Anomaly가 아닌 순회 재시작과 capped Wait.
+- due는 `planNext`+`eligibleAt` 한 쌍으로만 계산한다(poll은 새 요청에만, `wait_account`는 account 순회에만). Step 입구와 `nextReconcileDue`가 같은 함수를 쓴다. D54: UploadPause·서버 ingest pause 중 호출 0.
+- 동결 판 사이 board edge를 anchor로 소비해 dropped 목표를 run 단위 U에 보존한다. D32 격리 총량 경보(히스테리시스 20%)와 사건당 1 tx GC(`gcres`·`qevidence` 선삽입, M1e `chdisp` 주입점), M3a `m1dres` 생산자, `runReconcileStep` 진입점을 추가했다.
+- 시험: 결정표 직접 열거, 통합(실제 SQLite·reopen·실패 주입), D32 GC, resolution, due 전수 조합, seed 80 조합(독립 오라클).
+
 ## 2026-11-02 — M2 재동의(ConsentCatchup) v3 branch: Job/Pass·rebind·board·attempt 호출 (D53)
 
 - `ConsentCatchup.dispatch`가 호출처 3곳(포그라운드 훅·headless)의 진입점이 됐다. 프로토콜이 v3면 campaign branch만 실행하고(`rawV2Ready`·`collectAll`·`reshare`·`outbox`·`report_latest`·HTTP 0), v2(기본)면 동결된 기존 `run`으로 간다. 프로토콜·directive 공급자는 `ConsentCatchup.protocolResolver`/`directiveProvider` 주입점이며 기본값은 기존 동작이다(M1b/M1f가 채운다).
