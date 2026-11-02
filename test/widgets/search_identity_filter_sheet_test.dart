@@ -9,7 +9,8 @@ void main() {
       final provider = ReportProvider();
       addTearDown(provider.dispose);
       const original = ReportFilter(agency: '(구)옛기관', agencyKey: 'src:9999993:옛기관',
-          manager: '김민수', managerExact: true);
+          manager: '김민수', managerExact: true,
+          coordinates: (latitude: 37.123456789, longitude: 127.987654321));
       ReportFilter? applied;
       await tester.pumpWidget(MaterialApp(home: Scaffold(body: Builder(
         builder: (context) => TextButton(onPressed: () => showModalBottomSheet<void>(
@@ -34,6 +35,7 @@ void main() {
       expect(applied, isNotNull);
       expect(applied!.agencyKey, changeNames ? '' : original.agencyKey);
       expect(applied!.managerExact, !changeNames);
+      expect(applied!.coordinates, original.coordinates);
       expect(provider.filter, const ReportFilter());
     });
   }

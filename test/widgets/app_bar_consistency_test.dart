@@ -351,6 +351,7 @@ void main() {
       carNumber: 'g',
       law: 'h',
       location: 'i',
+      coordinates: (latitude: 37.123456789, longitude: 127.987654321),
       fine: 'j',
       supplementCount: '1',
       reportContent: 'k',
