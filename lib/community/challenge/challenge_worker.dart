@@ -167,9 +167,10 @@ class ChallengeQueueWorker {
         }
         if (job == null) break;
         handled++;
+        final token = g?.writeToken();
         try {
           await _handle(job);
-          g?.recordWriteSuccess();
+          if (g != null && token != null) g.recordWriteSuccess(token);
         } catch (_) {
           final until = g?.recordFailure(_clock());
           return DueResult(
