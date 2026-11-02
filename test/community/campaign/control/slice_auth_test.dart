@@ -2,6 +2,7 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/campaign/control/control_channel.dart';
 import 'package:safetyreport/community/campaign/control/control_executor.dart';
 import 'package:safetyreport/community/campaign/control/control_types.dart';
@@ -22,6 +23,7 @@ void main() {
   late ControlExecutor ex;
   String? driverParent;
   setUp(() async {
+    OwnershipBroker.resetEngineForTest();
     driverParent = null;
     h = await CH.create(); // 가짜 native 바운드 DB = 'dbA'
     mh = await m2.Harness.create();
@@ -43,6 +45,8 @@ void main() {
     final r = await c.reserveUnit(requestId: h.req(), unit: 'U-M2', dbUuid: 'dbA', parentHandle: parent);
     final handle = r.data['handle'] as String;
     await c.enterUnit(handle, h.req());
+    // 직접 입장한 시험 fixture의 Running unit을 owner로 선언한다 (withWrite의 부모 owner 요건).
+    OwnershipBroker.engine.debugAdoptRunning(handle, 'dbA');
     return handle;
   }
 

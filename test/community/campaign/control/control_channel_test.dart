@@ -1,6 +1,7 @@
 // native 계약 대조: Dart 클라이언트 + 실행기를 가짜 native(계약 모양)로 검증한다.
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/campaign/control/control_channel.dart';
 import 'package:safetyreport/community/campaign/control/control_executor.dart';
 import 'package:safetyreport/community/campaign/control/control_types.dart';
@@ -13,6 +14,7 @@ void main() {
   late FakeNative native;
   late CampaignControlClient c;
   setUp(() async {
+    OwnershipBroker.resetEngineForTest();
     h = await CH.create();
     native = FakeNative(h);
     c = CampaignControlClient(native.invoke, newRequestId: h.req);

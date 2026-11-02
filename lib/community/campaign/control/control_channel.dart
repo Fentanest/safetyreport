@@ -227,8 +227,8 @@ class CampaignControlClient implements CampaignControlPort {
     'kind': kind,
   });
 
-  Future<ControlReply> enterProtected(String permitId) =>
-      _call('enterProtected', {'permitId': permitId});
+  Future<ControlReply> enterProtected(String permitId, {String? requestId}) =>
+      _call('enterProtected', {'permitId': permitId}, requestId: requestId);
 
   Future<ControlReply> closeProtected(String permitId) =>
       _call('closeProtected', {'permitId': permitId});

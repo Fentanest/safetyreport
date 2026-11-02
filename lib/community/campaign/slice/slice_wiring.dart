@@ -11,6 +11,7 @@ import '../../community_store.dart';
 import '../../catchup/auth_fence_port.dart';
 import '../../consent_catchup.dart';
 import '../control/control_channel.dart';
+import '../control/ownership.dart';
 import 'slice_units.dart';
 import 'slice_runner.dart';
 
@@ -84,6 +85,7 @@ class CampaignSliceWiring {
     Future<CommunityStore?> Function() openStore,
     String trigger, {
     String? claimedHandle,
+    WorkerSession? session,
     Future<bool> Function()? verify,
     Future<bool> Function()? networkAllowed,
   }) async {
@@ -116,7 +118,7 @@ class CampaignSliceWiring {
         authFence: ConsentCatchup.authFence ?? const UnavailableAuthFence(),
         sessionReader:
             ConsentCatchup.authSessionReader ?? const UnavailableAuthSessionReader(),
-      ).runSlice(trigger, claimedHandle: claimedHandle);
+      ).runSlice(trigger, claimedHandle: claimedHandle, session: session);
     } on MissingPluginException {
       return null; // native 채널 없음: 기존 동작 유지
     }
@@ -124,8 +126,9 @@ class CampaignSliceWiring {
 
   /// 최초 부팅 bootstrap 전용 (body 권한 없음). capability를 받은 경우에만 [openStore]를 부른다.
   static Future<SliceResult?> runBootstrapOnly(
-    Future<CommunityStore?> Function() openStore,
-  ) async {
+    Future<CommunityStore?> Function() openStore, {
+    WorkerSession? session,
+  }) async {
     if (!enabled) return null;
     final client = CampaignControlClient(
       invoker ?? methodChannelInvoker(),
@@ -143,7 +146,7 @@ class CampaignSliceWiring {
         },
         wallMs: () => DateTime.now().millisecondsSinceEpoch,
         newId: newUuidV4,
-      ).runBootstrap();
+      ).runBootstrap(session: session);
     } on MissingPluginException {
       return null;
     }

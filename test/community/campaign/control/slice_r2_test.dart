@@ -4,6 +4,7 @@ import 'dart:async';
 
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/campaign/control/control_channel.dart';
 import 'package:safetyreport/community/campaign/control/control_executor.dart';
 import 'package:safetyreport/community/campaign/control/control_types.dart';
@@ -77,6 +78,7 @@ void main() {
   late FakeNative native;
   late m2.Harness mh;
   setUp(() async {
+    OwnershipBroker.resetEngineForTest();
     h = await CH.create(); // native bound 'dbA'
     native = FakeNative(h);
     mh = await m2.Harness.create();
@@ -114,7 +116,8 @@ void main() {
         opens++;
         return mh.store;
       });
-      expect(r, 'executed');
+      expect(r, isA<OwnedTerminal>());
+      expect((r as OwnedTerminal).outcome, 'executed');
       expect(opens, 1);
       expect(cnt.runs, 0);
       expect(await h.count('participant'), 0, reason: 'bootstrap은 driver를 입장시키지 않는다');
@@ -129,7 +132,8 @@ void main() {
         opens++;
         return mh.store;
       });
-      expect(r, 'deferred');
+      expect(r, isA<OwnedTerminal>());
+      expect((r as OwnedTerminal).outcome, 'deferred');
       expect(opens, 0);
       expect((await h.l.snapshotControl())['evaluation_req_seq'] as int, greaterThan(before));
     });
@@ -161,7 +165,9 @@ void main() {
         opens++;
         return mh.store;
       });
-      expect(r!.reason, 'bootstrap_no_grant');
+      expect(r!.reason, 'bootstrap_observed',
+          reason: 'capability는 있으나 최초 grant가 아닌 응답 = 다른 실행의 관찰(완료 proof 없음)');
+      expect(r.completion, isNull);
       expect(opens, 0);
     });
   });
@@ -305,6 +311,7 @@ void main() {
           requestId: h.req(), unit: 'U-M2', dbUuid: 'dbA', parentHandle: parent);
       final handle = res.data['handle'] as String;
       await c.enterUnit(handle, h.req());
+      OwnershipBroker.engine.debugAdoptRunning(handle, 'dbA');
       final fence = UnitFence(handle: handle, dbUuid: 'dbA', scope: null);
       final good = await mh.fence.captureTicket(mh.reader);
       final foreignTicket = AuthTicket(
@@ -664,7 +671,7 @@ void r4Tests(CH Function() hh, FakeNative Function() nn, m2.Harness Function() m
     });
 
     test('enterWrite 예외: tx 없이 permit을 abandon해 닫는다', () async {
-      final r = rig({'enterWrite': ['throw']}, {});
+      final r = rig({'enterWrite': ['throw', 'throw', 'throw']}, {});
       await r.c.status();
       final parent = await startDriver(r.c, hh().req);
       await r.ex.withUnit<void>(
@@ -751,7 +758,18 @@ void r5Tests(CH Function() hh, FakeNative Function() nn, CommunityStore Function
             return 2;
           });
           expect(second.didRun, isFalse);
-          expect(second.grant, 'AlreadyEntered');
+          expect(second.grant, 'Observer', reason: '같은 permit의 활성 owner가 있으면 관찰자');
+          expect(secondBody, 0);
+          // 같은 engine이 아닌 호출(독립 broker): native가 AlreadyEntered를 돌려주는 경로
+          final other = OwnershipBroker();
+          other.debugAdoptRunning(f.handle, 'dbA');
+          final third = await ControlExecutor(
+                  control: c, newRequestId: hh().req, broker: other)
+              .withWrite<int>(f, () async {
+            secondBody++;
+            return 3;
+          });
+          expect(third.grant, 'AlreadyEntered');
           expect(secondBody, 0);
           // 원 Future가 아직 끝나지 않았다: InUse가 유지되어야 하고 drain도 닫힌 것으로 보면 안 된다.
           expect(await hh().count('permit', where: "state='inUse'"), 1);
@@ -840,12 +858,12 @@ void r3ContractTests(CH Function() hh, FakeNative Function() nn, m2.Harness Func
       }
 
       await mm().store.db.rawDelete("DELETE FROM meta WHERE key='db_incarnation'");
-      expect(await dispatchCampaignWake({'campaignBootstrap': true}, openStore: open),
-          'executed');
+      final first = await dispatchCampaignWake({'campaignBootstrap': true}, openStore: open);
+      expect((first as OwnedTerminal).outcome, 'executed');
       expect(opens, 1);
-      // 이제 Ready: 같은 bootstrap wake가 다시 와도 DB를 열지 않고 deferred
-      expect(await dispatchCampaignWake({'campaignBootstrap': true}, openStore: open),
-          'deferred');
+      // 이제 Ready: 같은 bootstrap wake가 다시 와도 DB를 열지 않고, 자기 빈 scope의 deferred 완료
+      final second = await dispatchCampaignWake({'campaignBootstrap': true}, openStore: open);
+      expect((second as OwnedTerminal).outcome, 'deferred');
       expect(opens, 1);
       await h2.dispose();
     });

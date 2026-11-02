@@ -13,6 +13,7 @@ import '../control/control_channel.dart';
 import '../control/control_executor.dart';
 import '../control/control_plan.dart';
 import '../control/control_types.dart';
+import '../control/ownership.dart';
 
 /// 유닛 실행 결과(실제 slice 결과). 같은 outcomeId 재생은 카운터·시각을 올리지 않는다.
 enum UnitResultKind { progress, yieldProgress, noProgress, waitExternal, blocked }
@@ -97,6 +98,9 @@ class SliceResult {
   final String reason;
   final List<String> trace; // 진입한 유닛 이름과 단계
   final PlanGoal? plan;
+
+  /// Worker 완료 증거: broker가 소유 종료를 확인한 경우에만 설정된다 (resourcesEnded:true의 유일한 근거).
+  WorkerCompletionProof? completion;
   @override
   String toString() => 'Slice($status,$reason,$trace)';
 }
@@ -149,30 +153,55 @@ class CampaignSliceRunner {
   /// - capability가 없으면(이미 Ready·replay·grant:false) DB를 열지 않는다.
   /// - capability가 있을 때만 [openAndVerifyDb]로 DB를 열어 UUID를 확인/생성하고, 그 Future가
   ///   실제로 끝난 뒤 BootstrapDbVerified를 보낸다. driver 입장·유닛·계획은 이 경로에 없다.
-  Future<SliceResult> runBootstrap() async {
+  Future<SliceResult> runBootstrap({WorkerSession? session}) async {
     final open = bootstrapDb;
     if (open == null) return SliceResult(SliceStatus.waiting, 'bootstrap_unavailable', []);
     final trace = <String>[];
+    final broker = executor.broker;
+    SliceResult done(SliceStatus st, String reason) {
+      final r = SliceResult(st, reason, trace);
+      if (session != null) r.completion = broker.completionProof(session);
+      return r;
+    }
+
     try {
       await client.status(); // epoch 확보(native-only). 업무 DB는 아직 열지 않는다.
       final b = await client.beginBootstrap();
       final cap = b.data['capability'] as String?;
-      if (!b.grant || cap == null || cap.isEmpty) {
-        trace.add('bootstrap:no_grant');
-        return SliceResult(SliceStatus.waiting, 'bootstrap_no_grant', trace);
+      final hasCap = cap != null && cap.isNotEmpty;
+      if (!b.grant && hasCap) {
+        // capability는 있는데 최초 grant가 아니다: 같은 engine의 다른 bootstrap 실행을 관찰했다.
+        // 우리 I/O가 아니므로 완료 proof 없음(Observed).
+        trace.add('bootstrap:observed');
+        return SliceResult(SliceStatus.waiting, 'bootstrap_observed', trace);
       }
-      final uuid = await open(); // 실제 DB Future가 끝난 뒤에만 아래를 호출
+      if (!b.grant || !hasCap) {
+        // 이미 Ready·다른 engine이 bootstrap 중(Busy): 이 dispatcher의 bootstrap scope는 비어 있다.
+        trace.add('bootstrap:no_grant');
+        session?.bootstrapEmptyScope = true;
+        return done(SliceStatus.waiting, 'bootstrap_no_grant');
+      }
+      // 최초 capability: 자기 I/O를 시작한다. 이 Future가 실제로 끝날 때까지 완료 증거는 없다.
+      session?.bootstrapIoStarted = true;
+      String uuid;
+      try {
+        uuid = await open();
+      } catch (_) {
+        session?.bootstrapIoEnded = true; // 예외로 끝났다 = I/O가 끝났다
+        return done(SliceStatus.unavailable, 'bootstrap_failed');
+      }
+      session?.bootstrapIoEnded = true;
       final v = await client.bootstrapDbVerified(capability: cap, dbUuid: uuid);
       trace.add('bootstrap:${v.code == 'Ready' ? 'ready' : 'not_ready'}');
-      return SliceResult(
+      return done(
         v.code == 'Ready' ? SliceStatus.ran : SliceStatus.waiting,
         v.code == 'Ready' ? 'BootstrapReady' : 'Recovering',
-        trace,
       );
     } on ControlError catch (e) {
-      return SliceResult(SliceStatus.unavailable, e.code, trace);
+      // 자기 I/O가 시작됐고 아직 끝나지 않았을 수는 없다(await 완료 후에만 여기 온다).
+      return done(SliceStatus.unavailable, e.code);
     } catch (_) {
-      return SliceResult(SliceStatus.unavailable, 'bootstrap_failed', trace);
+      return done(SliceStatus.unavailable, 'bootstrap_failed');
     }
   }
 
@@ -182,8 +211,13 @@ class CampaignSliceRunner {
   /// 순서(R2-P2-A/B): native-only 상태(status) → 입장(native가 정한 bound DB 기준, 업무 DB 접근 0)
   /// → 입장 권한 아래에서만 업무 DB 확인·인증 ticket 고정 → 유닛. claim된 Reserved handle은
   /// 어떤 반환/예외에서도 소유 수명 안에서 입장 또는 종료(End)된다.
-  Future<SliceResult> runSlice(String trigger, {String? claimedHandle}) async {
+  Future<SliceResult> runSlice(
+    String trigger, {
+    String? claimedHandle,
+    WorkerSession? session,
+  }) async {
     final trace = <String>[];
+    await executor.broker.retryPendingCleanups(); // 소유자가 남긴 종료 의무 재시도(관찰자 호출 아님)
     // epoch는 status가 확보한다. claimed handle의 종료는 유효 epoch가 필요하므로 status를 재시도한다.
     ControlReply? st;
     ControlError? statusError;
@@ -209,8 +243,10 @@ class CampaignSliceRunner {
       return SliceResult(SliceStatus.waiting, 'Recovering', trace);
     }
     String driverHandle;
+    OperationRecord? reservedOp;
     if (claimedHandle != null) {
       driverHandle = claimedHandle;
+      // 받은 handle: 소유 증거 없음. 입장 시도만 하고, 관찰되면 unownedClaimRefs로 센다.
     } else {
       ControlReply entry;
       try {
@@ -225,6 +261,11 @@ class CampaignSliceRunner {
         return SliceResult(SliceStatus.waiting, entry.code, trace);
       }
       driverHandle = entry.data['handle'] as String;
+      // 이 호출의 고유 allocation 요청이 만든 예약만 capability를 가진다.
+      reservedOp = executor.broker.adoptReservation(driverHandle, db, OpKind.driver);
+      if (reservedOp == null) {
+        return SliceResult(SliceStatus.waiting, 'Observer', trace);
+      }
     }
     SliceResult? result;
     final UnitOutcome<SliceResult> out;
@@ -234,8 +275,8 @@ class CampaignSliceRunner {
         dbUuid: db,
         scope: scope,
         isDriver: true,
-        ownsReservation: claimedHandle == null,
-        classifyFailureOverride: null,
+        reserved: reservedOp,
+        session: session,
         body: (fence, children) async {
           result = await _body(trigger, driverHandle, db, trace);
           return result!;
@@ -254,14 +295,20 @@ class CampaignSliceRunner {
       // 입장 못한 모든 경우(AlreadyEntered·Stopped·Fenced·Ended 등)는 **관찰**이다. 같은 handle의 원
       // 실행(Running/Fenced이지만 Future가 아직 도는 경우 포함)이 없다는 증거가 아니므로 End하지 않는다.
       // 정말 미입장 Reserved였다면 native가 stop/거절 시 스스로 never_entered로 종료한다.
-      if (claimedHandle != null) trace.add('observation_only:$driverHandle');
+      if (claimedHandle != null) {
+        trace.add('observation_only:$driverHandle');
+        session?.unownedClaimRefs++;
+      }
       return SliceResult(SliceStatus.waiting, out.grant, trace);
     }
     // 종료 뒤: control outbox 적용만 (업무 DB 접근 없음).
     try {
       await client.repairPendingDeliveries(limit: 5);
     } catch (_) {}
-    return out.value!;
+    final r = out.value!;
+    // 소유한 모든 연산이 확인되어 닫혔을 때만 Worker 완료 증거를 붙인다.
+    if (session != null) r.completion = executor.broker.completionProof(session);
+    return r;
   }
 
   Future<SliceResult> _body(
@@ -486,8 +533,10 @@ class CampaignSliceRunner {
           sampleNowMs: now0,
           sampleRevision: sample,
         );
-        // native: 계획 저장 + driver 종료 성공은 `Published`(참조 대역의 옛 Ended도 허용).
-        if (fin.code == 'Published' || fin.code == 'Ended') {
+        // driver 종료 확인: Published, 또는 r3 ScheduleWait(ended:true, capacityWait:true). 그 밖의
+        // ScheduleWait·Busy·RetryPlan은 종료 확인이 아니다.
+        if (confirmPlanFinish(fin.toRes())) {
+          executor.broker.markPlanTerminal(driverHandle);
           return SliceResult(SliceStatus.ran, 'Ended', trace, plan: goal);
         }
         if (fin.code == 'RetryPlan') {

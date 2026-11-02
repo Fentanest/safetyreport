@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/campaign/control/control_executor.dart';
 import 'package:safetyreport/community/campaign/control/control_types.dart';
 import 'package:safetyreport/community/campaign/slice/slice_runner.dart';
@@ -15,6 +16,7 @@ import 'control_harness.dart';
 import 'fake_native.dart';
 
 void main() {
+  setUp(OwnershipBroker.resetEngineForTest);
   tearDown(() {
     CampaignSliceWiring.enabled = false;
     CampaignSliceWiring.units.clear();
@@ -197,7 +199,8 @@ void main() {
     test('wake 입력: campaignBootstrap은 bootstrap, campaignControl.handle은 claim된 driver로 실행', () async {
       final (h, _, store) = await unbound();
       Future<CommunityStore?> open() async => store.store;
-      expect(await dispatchCampaignWake({'campaignBootstrap': true}, openStore: open),
+      String outcomeOf(DispatchResult r) => (r as OwnedTerminal).outcome;
+      expect(outcomeOf(await dispatchCampaignWake({'campaignBootstrap': true}, openStore: open)),
           'executed');
       final inc = await CampaignSliceWiring.readDbIncarnation(store.store);
       expect(inc, isNotNull);
@@ -216,14 +219,14 @@ void main() {
       final entry = await h.l.enterOrCoalesceDriver(h.req(), inc!);
       final handle = entry.data['handle'] as String;
       expect(
-          await dispatchCampaignWake({
+          outcomeOf(await dispatchCampaignWake({
             'task': 'community-campaign-wake',
             'campaignControl': {'handle': handle}
-          }, openStore: open),
+          }, openStore: open)),
           'executed');
       expect(ran, 1);
       // 옛 token(handle 없음): 업무 유닛 0, 재평가만
-      expect(await dispatchCampaignWake({'task': 'community-campaign-wake'}, openStore: open),
+      expect(outcomeOf(await dispatchCampaignWake({'task': 'community-campaign-wake'}, openStore: open)),
           'deferred');
       expect(ran, 1);
       await store.dispose();
