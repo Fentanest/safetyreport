@@ -1057,4 +1057,85 @@ void main() {
     expect(record.checkpoint, isEmpty,
         reason: '옛 attempt의 늦은 ACK 저장이 새 attempt checkpoint를 바꾸지 못한다');
   });
+
+  test('M1c-A: 서명 await 중 roll이 확정되면 옛 attempt의 manifest HTTP는 0', () async {
+    var rolled = false;
+    final result = await runSend(sign: (bytes) async {
+      if (!rolled) {
+        rolled = true;
+        expect(
+            await store.rollAttempt(testKey(),
+                reason: 'rollover', expectedSeq: 1, now: now),
+            CampaignRollOutcome.rolled);
+      }
+      return fakeDerSign();
+    });
+    expect(result.decision, CampaignSendDecision.stoppedStaleScope);
+    expect(transport.manifestCalls, isEmpty);
+    expect(transport.commitCalls, isEmpty);
+    expect((await store.loadRun(testKey()))!.checkpoint, isEmpty);
+  });
+
+  test('M1c-A: commit 서명 await 중 roll도 commit HTTP 0', () async {
+    var signs = 0;
+    var rolled = false;
+    final result = await runSend(sign: (bytes) async {
+      signs++;
+      // 마지막(commit) 서명에서 roll: page 2개 + commit = 3번째
+      if (signs == 3 && !rolled) {
+        rolled = true;
+        await store.rollAttempt(testKey(),
+            reason: 'content_change', expectedSeq: 1, now: now);
+      }
+      return fakeDerSign();
+    });
+    expect(result.committed, isFalse);
+    expect(transport.commitCalls, isEmpty);
+  });
+
+  test('M1c-A 업그레이드: 이전 버전이 끝낸 committed run은 재개 때 원 판 그대로 동결 행이 정착된다', () async {
+    await runSend();
+    final run = (await store.loadRun(testKey()))!;
+    final version = run.checkpoint['manifest_version'];
+    final expectedKeys = (await store.loadFrozenPages(testKey(), 1))
+        .expand((e) => e)
+        .map((e) => e['source_report_key'])
+        .toList();
+    // 업그레이드 전 상태 흉내: 동결 행 없음
+    await store.db.delete('campaign_attempt_items');
+    await store.db.delete('campaign_attempt_source');
+    transport.manifestCalls.clear();
+    transport.commitCalls.clear();
+    final again = await runSend();
+    expect(again.committed, isTrue);
+    expect(transport.manifestCalls, isEmpty, reason: '새 요청 0');
+    expect(transport.commitCalls, isEmpty);
+    expect((await store.loadRun(testKey()))!.checkpoint['manifest_version'], version);
+    final restored = (await store.loadFrozenPages(testKey(), 1))
+        .expand((e) => e)
+        .map((e) => e['source_report_key'])
+        .toList();
+    expect(restored, expectedKeys);
+    expect(await store.db.query('campaign_attempt_source'), hasLength(3));
+  });
+
+  test('M1c-A 업그레이드: 판이 달라졌으면(board_changed) 추측해 동결하지 않는다', () async {
+    await runSend();
+    await store.db.delete('campaign_attempt_items');
+    await store.db.delete('campaign_attempt_source');
+    final result = await runSend(items: () => testItems().sublist(0, 2));
+    expect(result.fault, startsWith('board_changed'));
+    expect(await store.db.query('campaign_attempt_items'), isEmpty);
+  });
+
+  test('M1c-A 업그레이드: commit 전 중단된 이전 버전 run도 재개 write-ahead에서 동결 행이 정착된다', () async {
+    await runSend(budget: const CampaignSliceBudget(maxRequests: 1));
+    final version = (await store.loadRun(testKey()))!.checkpoint['manifest_version'];
+    await store.db.delete('campaign_attempt_items');
+    await store.db.delete('campaign_attempt_source');
+    final again = await runSend(at: now.add(const Duration(hours: 1)));
+    expect(again.committed, isTrue, reason: '${again.fault}');
+    expect((await store.loadRun(testKey()))!.checkpoint['manifest_version'], version);
+    expect(await store.db.query('campaign_attempt_source'), hasLength(3));
+  });
 }
