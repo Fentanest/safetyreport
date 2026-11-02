@@ -7,6 +7,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/consent_catchup.dart';
+import 'package:safetyreport/community/campaign/run_key.dart';
+import 'package:safetyreport/community/campaign/campaign_coordinator.dart'
+    show CampaignStatusInput;
+import 'package:safetyreport/community/campaign/slice/slice_units.dart';
+import 'package:safetyreport/community/catchup/auth_fence_port.dart'
+    as scope_port;
+import 'package:safetyreport/community/catchup/catchup_model.dart' as catchup;
+import 'package:safetyreport/community/catchup/catchup_v3.dart' as m2;
+import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
+import '../test/community/catchup/test_auth_fence.dart' as scoped_sql;
 import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/campaign/slice/auth_product_adapters.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
@@ -175,6 +186,72 @@ class _FailOnceFinish extends MethodChannel {
       );
     }
     return super.invokeMethod<T>(method, arguments);
+  }
+}
+
+// SQL fixture for the approved M2 consumer-port contract. Native is the real
+// MethodChannel implementation; this is not a production AuthFencePort adapter.
+class _ScopeReader implements scope_port.AuthSessionReader {
+  @override
+  Future<scope_port.AuthSessionIdentity?> readIdentity() async =>
+      const scope_port.AuthSessionIdentity(
+        owner: 'fixture-owner',
+        loginInstance: 'fixture-login',
+      );
+}
+
+class _ScopeSqlFence extends scoped_sql.TestAuthFence {
+  _ScopeSqlFence(super.store);
+  final captured = <scope_port.AuthTicket>[];
+  final checked = <scope_port.AuthTicket>[];
+  @override
+  Future<scope_port.AuthTicket> captureTicket(
+    scope_port.AuthSessionReader reader, {
+    Map<String, Object?> scope = const {},
+  }) async {
+    final ticket = await super.captureTicket(reader, scope: scope);
+    captured.add(ticket);
+    return ticket;
+  }
+
+  @override
+  Future<String?> checkInTx(DatabaseExecutor tx, scope_port.AuthTicket ticket) {
+    checked.add(ticket);
+    return super.checkInTx(tx, ticket);
+  }
+}
+
+class _ScopeFixtureUnit extends M2Unit {
+  _ScopeFixtureUnit({
+    required super.engine,
+    required super.protocol,
+    required super.directive,
+    required super.verify,
+    this.beforeGate,
+  });
+  final Future<void> Function()? beforeGate;
+  scope_port.AuthTicket? bodyTicket, dueTicket;
+  @override
+  Future<bool> gateAllows(SliceContext c) async {
+    await beforeGate?.call();
+    return super.gateAllows(c);
+  }
+
+  @override
+  Future<UnitRunResult> run(
+    SliceContext c,
+    UnitFence f,
+    List<Future<Object?>> children,
+  ) {
+    bodyTicket = c.auth;
+    return super.run(c, f, children);
+  }
+
+  @override
+  Future<OwnerDue> due(SliceContext c) async {
+    dueTicket = c.auth;
+    // Isolate this scope/SQL probe. Actual ticket wake is tested separately below.
+    return const OwnerDue.noWake();
   }
 }
 
@@ -620,6 +697,158 @@ Future<void> main() async {
           );
           CampaignSliceWiring.invoker = null;
           await _none(db!);
+        },
+      );
+      await test(
+        'M2 final six-key ticket runs actual slice/SQL/permit and keeps its original object through release',
+        () async {
+          final store = await _store();
+          final dataset = 'a' * 64;
+          final context = <String, Object?>{
+            'contributor_fingerprint': 'join-fp',
+            'dataset_key': dataset,
+            'connection_id': 'join-connection',
+            'writer_epoch': 7,
+            'consent_grant_id': 'join-g1',
+            'policy_version': 'p1',
+            'consent_text_sha256': 's1',
+            'source_app': 'safetyreport-mobile',
+            'source_mode': 'standalone',
+          };
+          await store.setContext(context);
+          await store.setMeta('local_dataset_id', 'join-local');
+          await ConsentCatchup(store).schedule(context);
+          final fence = _ScopeSqlFence(store), reader = _ScopeReader();
+          final directive = catchup.CatchupDirective(
+            key: CampaignRunKey(
+              accountId: 'fixture-owner',
+              datasetKey: dataset,
+              localDatasetId: 'join-local',
+              generation: 1,
+            ),
+            status: const CampaignStatusInput(
+              generation: 1,
+              state: 'pending',
+              operation: 'collect',
+              uploadAllowed: 'allowed',
+            ),
+          );
+          final unit = _ScopeFixtureUnit(
+            engine: m2.CatchupEngine(
+              store: store,
+              fence: fence,
+              sessionReader: reader,
+            ),
+            protocol: () async => catchup.CatchupProtocol.v3,
+            directive: () async => directive,
+            verify: () async => true,
+          );
+          final first = calls.length;
+          final result = await CampaignSliceRunner(
+            client: c,
+            units: [NetworkGatedUnit(UploadPauseGate(unit, () async => false))],
+            dbUuid: () async => db!,
+            localDbUuid: () => CampaignSliceWiring.readDbIncarnation(store),
+            authFence: fence,
+            sessionReader: reader,
+            wallMs: () => DateTime.now().millisecondsSinceEpoch,
+            newId: newUuidV4,
+          ).runSlice('foreground');
+          _check(result.status == SliceStatus.ran, 'M2 final slice $result');
+          _check(
+            unit.last != null && unit.last!.trace.contains('G15'),
+            'real M2 stage and lease reached',
+          );
+          _check(fence.captured.length == 1, 'no G4 or planning recapture');
+          final pin = fence.captured.single;
+          _check(
+            jsonEncode(pin.scope) ==
+                jsonEncode({
+                  'fingerprint': 'join-fp',
+                  'dataset': dataset,
+                  'local': 'join-local',
+                  'connection': 'join-connection',
+                  'epoch': 7,
+                  'grant': 'join-g1',
+                }),
+            'six canonical scope keys',
+          );
+          _check(
+            identical(pin, unit.bodyTicket) && identical(pin, unit.dueTicket),
+            'same unit pin in body and due',
+          );
+          _check(
+            fence.checked.isNotEmpty &&
+                fence.checked.every((t) => identical(t, pin)),
+            'init/lease/release keep original full ticket',
+          );
+          _check(
+            (await store.db.query('leases')).isEmpty,
+            'healthy current lease released',
+          );
+          _check(
+            calls.skip(first).any((x) => x['method'] == 'beginWrite'),
+            'real native SQL permit',
+          );
+          await _trace({
+            'event': 'm2-six-key-ticket',
+            'scope': pin.scope,
+            'captures': fence.captured.length,
+            'checks': fence.checked.length,
+            'result': result.status.name,
+          });
+        },
+      );
+      await test(
+        'M2 final rejects changed scope after slice pin with zero native write or fresh ticket',
+        () async {
+          final store = await _store();
+          final fence = _ScopeSqlFence(store), reader = _ScopeReader();
+          final unit = _ScopeFixtureUnit(
+            engine: m2.CatchupEngine(
+              store: store,
+              fence: fence,
+              sessionReader: reader,
+            ),
+            protocol: () async => catchup.CatchupProtocol.v3,
+            directive: () async => null,
+            verify: () async => true,
+            beforeGate: () =>
+                store.setMeta('local_dataset_id', 'changed-after-pin'),
+          );
+          final first = calls.length;
+          final result = await CampaignSliceRunner(
+            client: c,
+            units: [unit],
+            dbUuid: () async => db!,
+            localDbUuid: () => CampaignSliceWiring.readDbIncarnation(store),
+            authFence: fence,
+            sessionReader: reader,
+            wallMs: () => DateTime.now().millisecondsSinceEpoch,
+            newId: newUuidV4,
+          ).runSlice('foreground');
+          _check(
+            result.trace.contains('stop:U-M2') &&
+                unit.last?.reason == 'stale_auth',
+            'G4 rejects stale pinned scope',
+          );
+          _check(
+            fence.captured.length == 1 &&
+                fence.captured.single.scope['local'] == 'join-local',
+            'original scope retained',
+          );
+          _check(
+            fence.checked.isEmpty &&
+                !calls.skip(first).any((x) => x['method'] == 'beginWrite'),
+            'rejected before guarded SQL/permit',
+          );
+          await store.setMeta('local_dataset_id', 'join-local');
+          await _trace({
+            'event': 'm2-rejected-scope',
+            'reason': unit.last!.reason,
+            'captures': fence.captured.length,
+            'writes': 0,
+          });
         },
       );
       await test(

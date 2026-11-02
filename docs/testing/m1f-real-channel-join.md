@@ -86,3 +86,29 @@ Java 8 API/child classpath 수정은 제품 코드·native ABI·기존 단언을
 미통과다. 원본을 수정하거나 제품에 호환 우회를 넣지 않았다. 같은 SQL/owner/Close
 단언을 r3 fixture로 실행한 시험과 실제 채널 제품 Auth 수열은 통과했다.
 이 차이는 `docs/architecture/m1f-ownership-implementation.md`에도 기록했다.
+
+## M1f × 승인 M2 최종 scope 결합
+
+M2 `3ca844e2`를 M1f에 병합하고, Running driver 아래에서 유닛의 요청 scope로
+capture한 ticket을 gate/body 이전에 고정한다. M2는 fingerprint/dataset/local/
+connection/epoch/grant 여섯 키이며, 실행과 최종 due는 같은 ticket 객체를 쓴다.
+M2 G4의 정확한 scope 비교와 원 ticket으로 하는 schema/lease 검증을 유지한다.
+
+실제 채널 fixture에 두 수열을 더했다.
+
+- 승인 M2 엔진·실제 SQLite·실제 native permit으로 slice가 ran에 도달한다.
+  여섯 키 capture 1회, body/due의 같은 객체, schema/lease의 모든 checker에 원 ticket,
+  건강한 lease 즉시 해제, 실제 beginWrite 호출을 단언한다.
+- pin 뒤 local scope를 바꾸면 G4가 stale_auth로 거절한다. 원 scope/capture 1회를
+  유지하고 checker·쓰기 permit은 0이다.
+
+M2 소비 포트에는 승인 M2의 SQL 시험 fixture(`TestAuthFence`)를 쓴다. native는 실제
+MethodChannel이고, 공통 AuthCommitFence 제품 어댑터 경로는 기존 별도 수열도 함께 실행한다.
+이 M2 수열은 후속 wake를 NoWake로 격리하고, 실제 ticket warm/cold wake는 기존 수열로 확인한다.
+공통 서비스의 M2 제품 포트가 새로 구현됐다는 보고는 아니다.
+
+2026-11-03 통합 수정 실행: 기존 실패 11건을 재현한 뒤 원래 세 slice 파일 **55/55**,
+새 scope 수열 포함 결합 slice **58/58**, auth/campaign/catchup(control 포함) 집중
+**537/537**, M2 원본 cleanup·SQL 오류 반례 **3/3**, 실제 채널 **12/12** 통과.
+Dart와 join analyze 문제 없음, debug APK 빌드 성공. 증거는
+`/tmp/sol-m1f-m2-join-real`, 담당 status는 `Astra M1f 구현 재대조 요청(통합 수정)` 절이다.

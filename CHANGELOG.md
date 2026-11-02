@@ -1,3 +1,8 @@
+## M1f × M2 실제 채널 scope 결합 시험
+
+- 실제 채널에서 승인 M2 엔진의 여섯 키 원 ticket·schema/lease/permit과 scope 변경 거절을 검증.
+- 기존 실제 PID 종료·cold wake 수열을 포함해 12건 통과.
+
 ## M1f × M2 최종 통합 scope 수정
 
 - 합격 M2 3ca844e2를 병합하고 M2 G4의 여섯 키 scope·원 ticket lease 정리 의미 유지.
