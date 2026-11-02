@@ -65,8 +65,24 @@ proof로 최종 계획을 보낸다. Worker도 제품 typed dispatch와 `sendWor
 - cold wake의 최초 bootstrap I/O를 한 번 실패시킨다. r3의 StorageWait 정리 이후 같은 UUID로
   bootstrap 성공, 다시 같은 UUID의 business engine으로 진행한다. 실제 WorkSpec 성공과
   최소 3회 시도, 세 engine의 다른 ID/같은 새 processEpoch를 독립 확인한다.
+  business engine 관찰 전에는 foreground를 다시 열지 않는다. 추가된 실패 bootstrap의
+  30초/60초 WM backoff와 세 engine 시작을 포함해 host 대기 상한은 240초다.
+  업무 timeout·native backoff·기존 시험 단언은 바꾸지 않는다.
 
 `tool/m1f_r8_evidence.py --evidence <결과 디렉터리>`는 저장된 trace와 read-only WorkManager
 DB를 별도로 대조한다. host 실행도 이 판정기를 호출한다. 임의 sleep으로 완료를 간주하지 않는다.
 R8 이전 첫 결합 결과와 이번 실행의 수치는 구분하며, 세부 고정 SHA·로그·실행 결과는 담당자
 `status/sol-m1c.md`의 최신 절에 보고한다.
+
+2026-11-03 R8 실행 결과: 실제 채널 **10/10**, JVM **94/94**(기존 3,100 slice 장기 수열 포함),
+Dart 집중·catchup/v3 회귀 **546/546**, Dart와 join 전체 analyze 문제 없음.
+최종 cold 실행 증거는 `/tmp/sol-m1f-r8-join-cold-final`이며 foreground 재개 전
+bootstrap 실패→bootstrap 성공→business의 서로 다른 세 engine을 관찰했다.
+WorkSpec은 동일 UUID, state=2, run_attempt_count=3이다. JVM AuthFence fixture의
+Java 8 API/child classpath 수정은 제품 코드·native ABI·기존 단언을 바꾸지 않는다.
+
+검수자 원본 R8 boundary는 8/8 통과했다. 원본 Auth probe는 고정 FakeNative의
+`beginBootstrap → Recovering/grant:true` 때문에 엄격 r3 판정에서 설치가 거절되어
+미통과다. 원본을 수정하거나 제품에 호환 우회를 넣지 않았다. 같은 SQL/owner/Close
+단언을 r3 fixture로 실행한 시험과 실제 채널 제품 Auth 수열은 통과했다.
+이 차이는 `docs/architecture/m1f-ownership-implementation.md`에도 기록했다.

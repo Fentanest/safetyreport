@@ -50,7 +50,9 @@ try:
     # Real process death without Android force-stop (which would suppress OS jobs).
     adb('shell','run-as',PKG,'kill','-9',str(pids[0]))
     (OUT/'process-death.json').write_text(json.dumps({'package':PKG,'serial':a.serial,'killedPids':pids,'signal':9}))
-    uuid=state['ticket']['requestUuid'];end=time.monotonic()+150
+    # R8 adds a failed bootstrap: At delay + 30s/60s WM backoffs + three engine starts.
+    # This is a bounded host-test deadline, not a product timeout or relaxed assertion.
+    uuid=state['ticket']['requestUuid'];end=time.monotonic()+240
     bootstrap=business=False
     while time.monotonic()<end:
         rows=traces()
@@ -59,6 +61,7 @@ try:
         if bootstrap and business:break
         time.sleep(.5)
     (OUT/'restart-observation.json').write_text(json.dumps({'bootstrap':bootstrap,'business':business,'ticket':state['ticket']},indent=2))
+    if not (bootstrap and business):raise TimeoutError('cold bootstrap/retry must reach business BEFORE foreground launch')
     adb('shell','am','start','-W','-n',f'{PKG}/com.fentanest.mysafetyreport.MainActivity',stdout=(OUT/'launch-after.log').open('w'))
     after=wait_report('after',270);(OUT/'after.json').write_text(json.dumps(after,ensure_ascii=False,indent=2))
     (OUT/'trace.jsonl').write_text(private('files/m1f-join-trace.jsonl'))
