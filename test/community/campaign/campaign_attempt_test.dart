@@ -410,6 +410,10 @@ void main() {
       for (var i = 0; i < 40; i++) {
         await runSequence(base + i);
       }
-    }, timeout: const Timeout(Duration(minutes: 5)));
+      // 명시 Timeout(2분) 근거(reports/m6-ci-timing-risk.md §1, D59): 40수열 × 12연산,
+      // 연산마다 reopen·freeze 등 실제 파일 SQLite tx를 쓴다. 기본 30초 한도에 대해
+      // 부하 환경 실측 25~30초(집중 실행에서 30초 timeout 실패 1회), 부하 없는 환경 약 9초.
+      // 수열 수(40)와 단언은 줄이지 않는다.
+    }, timeout: const Timeout(Duration(minutes: 2)));
   });
 }
