@@ -1,48 +1,46 @@
-# M3b Q2 공통 authority 소비
+# M3b Q2 공통 authority 소비 범위
 
-공통 서비스는 `feat/2.7.0-authfence` f1a38c18(앞선 ea6aab08/4bc266f3 포함),
-계약은 Astra `auth-fence-astra.md` SHA256
-`2d1fc60cf4828f2e58aa2d5071a47ab73364fd625059f74fc4fc6500927064a6`다.
-별도 `community_auth_generation`/pending meta prototype과 해당 session fence
-서비스를 제거했다. native 실제 수명 latch는 공통 서비스에만 있다.
+검수 `mobile-m3b-auth-48c5da07.md` 26–45행과 Astra 공통 계약 §5.2/§7.4:
+Q2는 **legacy 처분/예약/해당 H 연결 commit**의 조건이다. 일반 v3 업로드의
+state/queue/HTTP 전체를 personal_sync/native auth 입장 조건으로 묶지 않는다.
 
-기본 uploader는 `uploadWithProductAuthority`에서 #23 sync admission을 먼저 얻는다.
-`AuthCommitFenceBindings.businessUnits`가 설치되어 있으면 그 M1f actual-unit
-adapter 안에서 단일 external session snapshot → common AuthTicket을 발급한다.
-이미 unit 안이면 같은 live sync admission zone일 때만 재사용한다. unit을 잡고
-다른 admission을 기다리지 않는다. workLogIdentity의 connectedAt hash는 기존
-run 표시용으로 유지하며 인증 정본으로 사용하지 않는다.
+기본 uploader는 기존 `V3AppRuntime.upload`로 들어간다.
+`uploadWithProductAuthority`는 호환 alias이며 같은 정상 upload 경로다.
+제품 API의 임의 `legacyAuthority` bool 콜백은 제거했다.
+일반 `SqlV3State`/`V3SourceQueue`는 기존 upload scope/lease fence만 사용하며
+common writer를 주입하지 않는다. Q2 provider가 없거나 다른 동기화가 admission을
+점유해도 정상 보고서는 전송된다. 인증 성공으로 Q1/Q4/M1d 역사를 추정하지 않는다.
 
-| 전제/순서 | 결과 |
+legacy 행이 있을 때만 별도 bounded 소비를 시도한다.
+`LegacyProductAuthority.run`의 #23 admission → actual native unit → common ticket,
+`atomic`의 actual writer 한 개에서 init/index/scan/reserve/처분/H/Q/checkpoint를 처리한다.
+소비가 끝나면 unit/admission을 끝내고 정상 upload로 돌아온다.
+Q2가 공급되지 않은 경우 이 소비만 대기한다. 실제 DB 저장 실패를 권한 부재로 바꾸지 않는다.
+
+M1c selection은 ordinary tx 안에서 indexed H 조회를 먼저 한다.
+예약 H가 없으면 원래 event/head/link 경로를 사용한다.
+예약 H가 있으면 변경 전 ordinary tx를 끝내고 `LegacySelectionExecutor`로 재시도한다.
+이때만 native/common writer 하나에 H/event/intent와 기존 queue scope/lease 검사를 합성한다.
+SQL helper는 같은 ticket/context의 `requireBoundExecutor`를 검증한다.
+Q2가 없으면 그 legacy item만 대기하고 같은 run의 무관한 source는 계속 전송한다.
+
+index가 아직 없는 구형 H 저장소에서도 ordinary selection은 migration DDL을 하지 않는다.
+read-only JSON lookup으로 요청 item의 H만 확인하며, metadata 본문 반환은 16KiB로 제한한다.
+해당 item의 초과 metadata는 StorageWait다. 무관한 item은 진행한다.
+실제 index 생성/backfill은 guarded legacy initialization/selection에서만 한다.
+이미 indexed인 정상 저장소는 기존 indexed IN 조회를 그대로 쓴다.
+
+| 고정 수열 | 오라클 |
 |---|---|
-| 정본/DB UUID/unit provider/초기 실행권 없음 | typed Wait, 새 legacy H/Q/처분/checkpoint/credential effect 0 |
-| snapshot 이후 T_begin이 writer를 먼저 획득 | 새 generation/transitioning을 읽고 처분 전체 rollback |
-| 처분이 writer를 먼저 획득 | H/Q/처분 등 합법 commit을 끝낸 뒤 전환. 전환 이후 old ticket 추가 write 0 |
-| 같은 sync zone | 기존 #23 lease/work_generation + common ticket을 합성; 별도 auth 원장 없음 |
-| 다른 account zone/상실한 lease/바뀐 work_generation | admission/공통 guarded write에서 거절 |
-| metadata 초과/SQL 실패/최종 fence 실패 | 기존 M3b 원자성/고정 크기 scan hole 규칙 유지 |
-| auth 성공, Q1 역사 owner/Q4/M1d 증거 없음 | 기존 봉인/대기. 현재 로그인으로 역사를 추정하지 않음 |
+| provider 없음 + 정상 stored-raw/pending report | mock attestation/HTTP ACK 성공, legacy 처분 0 |
+| 다른 SyncOperationAdmission owner가 실행 중 | 정상 upload 성공, Q2 입장 대기로 전체 lane 정지 0 |
+| legacy 예약 + 무관한 정상 Q, provider 없음 | 예약 H/Q 보존, 정상 source ACK, Q2 native write 0 |
+| 위 상태에서 provider 공급 | ordinary read tx 종료 뒤 guarded selection 1회, H event_bound |
+| 구형 index 없음 | 무권한 migration 0, 정상 source 진행; 공급 후 guarded index 생성 |
+| 처분 writer 먼저 / T_begin 먼저 | 합법 commit 후 전환 / H/Q/처분 전체 변경 0 |
+| 최종 fence/SQL 실패 | 기존 H/Q/history/checkpoint 원자성 유지, 부분 성공 0 |
 
-`LegacyProductAuthority.atomic`는 common `withAuthWrite`의 유일 actual transaction에
-SQL action을 전달한다. 바깥 permit + 안쪽 옛 `_atomic` transaction 구조는 없다.
-`LegacyOutbox.initialize`의 lazy schema/index/backfill과 legacy instance 초기화도
-같은 executor를 쓴다. deferred scan/repair/resolution/checkpoint는 기존 `_atomic`
-호출을 통해 모두 포함한다. domain false(해당 resolution 없음)는 변경 없는 결과로
-반환하고, guard denial은 exception으로 rollback한다. metadata overflow 같은
-기존 domain exception은 rollback 후 보존하여 hole 처리가 계속 작동한다.
-
-`SqlV3State`/`V3SourceQueue`는 optional 공통 executor를 받아 기본 제품 경로의
-DDL/selection/state/queue cursor·mutation을 해당 actual writer에 합류시킨다.
-M1c selection의 state는 ticket/context를 전달하고 H binding helper는 common
-`requireBoundExecutor`로 같은 actual tx인지 검사한다. retained child zone/state는
-actual Future 종료 뒤 SQL 쓰기를 할 수 없다. naked `current(executor)` callback은
-제품 authority를 생성하지 못하며 실제 shared context 안에서만 true다.
-
-기존 낮은 수준 protocol fixture의 명시적 local callback은 그대로 둔다. 이것은
-제품 grant fallback이 아니다. M1c I1–I10 및 M3b 2bcbab91 회귀 단언은 변경하지 않았다.
-새 조합은 실제 SQLite H/Q/처분/index/history/cursor, native permit 수명,
-secure/HTTP tx 경계, explicit recovery/reopen을 독립 관찰한다.
-
-M1f의 canonical incarnation bootstrap 및 실제 native unit/protected adapter 등록은
-M1f 소유자의 통합 경계다. 설치되지 않은 제품 경로는 계속 Wait다. 이 문서와 test
-adapter를 실제 native scheduler/실기기 승인으로 해석하지 않는다.
+`entry_order_test.dart`의 protocol adapter 우회 3줄을 제거했다.
+원본 단언으로 공통 제품 수정의 provider 없는 초기화를 검증한다.
+공통 반입·startup 복구/실제 native 공급 게이트는 `authfence-release-gate.md`를 따른다.
+M2 실제 stage 및 M1f T04/T10/T33/T37/T38/T42와 실기기 검증은 이 SQL/Mock 시험으로 대체하지 않는다.

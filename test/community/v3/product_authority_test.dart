@@ -483,7 +483,7 @@ void main() {
             await tx.update('auth_authority', {'auth_generation': 2});
             throw const AuthFenceWait('rollback');
           }),
-          throwsA(isA<AuthFenceWait>()),
+          throwsA(waitCode('rollback')),
         );
         final legacy = consumer(a);
         await legacy.initialize();
@@ -566,6 +566,144 @@ void main() {
       });
     },
   );
+  for (final missingIndex in [false, true]) {
+    test(
+      'legacy-only selection retries after ordinary read tx; unrelated source proceeds, missingIndex=$missingIndex',
+      () async {
+        final rid = await seed(1);
+        await run((a) async {
+          final legacy = consumer(a, historical: true);
+          await legacy.initialize();
+          expect(await legacy.reserve(rid), 'transferred');
+        });
+        final before = (await f.store.db.query('legacy_outbox_handoff')).single;
+        final legacyItem = (await f.store.db.query('v3_source_queue')).single;
+        if (missingIndex) {
+          await f.store.db.execute('DROP TABLE legacy_outbox_handoff_items');
+        }
+        final normal = raw('source2');
+        await f.store.db.insert('v3_source_queue', {
+          'scope': scope.queueScope,
+          'item_id': 'normal-item',
+          'source_id': 'source2',
+          'identity': v3SourceIdentity(
+            sourceId: 'source2',
+            state: 'ready',
+            rawSha256: (normal['raw'] as Map)['sha256'],
+            supplementSha256: normal['supplement_sha256'],
+          ),
+          'source_state': 'ready',
+        });
+        final queue = V3SourceQueue(
+          f.store.db,
+          scope.queueScope,
+          current: (_) async => true,
+        );
+        final items = (await queue.pending())
+            .map(
+              (q) => V3QueueObservation(
+                scope: scope.queueScope,
+                itemId: q['item_id'] as String,
+                sourceId: q['source_id'] as String,
+                state: 'ready',
+                identity: q['identity'] as String,
+              ),
+            )
+            .toList();
+        final api = fixture.Api();
+        final selection = LegacySelectionExecutor(
+          store: f.store,
+          auth: auth,
+          snapshot: snapshot,
+          identity: identity,
+          scope: scope.stateScope,
+          queueFence: (_) async => true,
+        );
+        V3Upload uploader() => V3Upload(
+          api: api,
+          state: SqlV3State(f.store.db, scope.stateScope),
+          legacySelection: selection,
+          current: () async => true,
+          runId: () async => '11111111-1111-4111-8111-111111111111',
+          session: () async =>
+              fixture.issued(overrides: {'account_id': owner, ...binding}),
+          sequence: (_) async => 1,
+          sign: (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
+          journalEvidence: (input) async =>
+              input['source_report_id'] == 'source1'
+              ? {
+                  'journal_event_id': 'legacy1',
+                  'journal_revision': 1,
+                  'raw_sha256': (raw('source1')['raw'] as Map)['sha256'],
+                  'supplement_sha256': raw('source1')['supplement_sha256'],
+                }
+              : null,
+        );
+        AuthCommitFenceBindings.businessUnits = null;
+        final begins = f.native.begin, enters = units.entered;
+        final partial = await uploader().run(
+          inputs: [raw('source1'), normal],
+          version: 'test',
+          trigger: 'test',
+          datasetKey: dataset,
+          binding: binding,
+          observations: items,
+        );
+        expect(partial['acked'], 1);
+        expect(
+          partial['waiting'],
+          2,
+        ); // Legacy Q2 wait plus the ordinary parse_pending receipt.
+        expect(partial.settlements.map((s) => s.itemId), ['normal-item']);
+        expect(api.sent, hasLength(1));
+        expect(
+          (api.sent.single['events'] as List).single['source_report_id'],
+          'source2',
+        );
+        expect(
+          (await f.store.db.query('legacy_outbox_handoff')).single,
+          before,
+        );
+        expect(f.native.begin, begins);
+        expect(units.entered, enters);
+        if (missingIndex) {
+          expect(
+            await f.store.db.rawQuery(
+              "SELECT 1 FROM sqlite_master WHERE name='legacy_outbox_handoff_items'",
+            ),
+            isEmpty,
+          );
+        }
+        AuthCommitFenceBindings.businessUnits = units;
+        final selected = await uploader().run(
+          inputs: [raw('source1')],
+          version: 'test',
+          trigger: 'test',
+          datasetKey: dataset,
+          binding: binding,
+          observations: items
+              .where((i) => i.itemId == legacyItem['item_id'])
+              .toList(),
+        );
+        expect(selected['acked'], 1);
+        expect(f.native.begin, begins + 1);
+        expect(units.entered, enters + 1);
+        final h =
+            jsonDecode(
+                  (await f.store.db.query(
+                        'legacy_outbox_handoff',
+                      )).single['value']
+                      as String,
+                )
+                as Map;
+        expect(h['stage'], 'event_bound');
+        expect(
+          await f.store.db.query('legacy_outbox_handoff_items'),
+          hasLength(1),
+        );
+      },
+    );
+  }
   test(
     'default runtime supplies shared authority and keeps Q1 unknown sealed, HTTP zero',
     () async {
@@ -612,7 +750,10 @@ void main() {
         'sealed',
       );
       expect(await f.store.db.query('outbox'), original);
-      expect(units.entered, 1);
+      expect(
+        units.entered,
+        2,
+      ); // Two bounded legacy scans; ordinary lane owns no Q2 unit.
       client.close();
     },
   );

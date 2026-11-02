@@ -7,6 +7,7 @@ import '../auth/auth_commit_fence.dart';
 import '../community_store.dart';
 import 'client.dart';
 import 'run_identity.dart';
+import 'persistence.dart';
 
 /// Q2 local commit authority. Historical Q1/Q4/resolution evidence is separate.
 /// This adapter owns no auth generation, session mirror, or physical auth fence.
@@ -24,6 +25,18 @@ class LegacyProductAuthority {
   final UploadRunSnapshot snapshot;
   final AccountOpFence admission;
   bool _ended = false;
+  static bool get canAttempt =>
+      (AuthCommitFenceBindings.businessUnits != null ||
+          AuthExecutionContext.current != null) &&
+      (!SyncOperationAdmission.hasOwner ||
+          SyncOperationAdmission.ownsCurrentSync);
+  static bool isUnavailable(V3Failure failure) =>
+      failure.code.startsWith('legacy_') &&
+      !{
+        'legacy_StorageWait',
+        'legacy_CapacityWait',
+        'legacy_action_rollback',
+      }.contains(failure.code);
 
   static Future<T> run<T>({
     required CommunityStore store,
@@ -129,14 +142,13 @@ class LegacyProductAuthority {
   }
 
   /// Legacy owns the SQL action; the common executor owns the ONLY actual tx.
-  /// Box a domain false (no resolution) separately from a guard denial. Preserve
-  /// domain rollback exceptions such as metadata overflow for deferred scans.
+  /// Box a domain false (no resolution) separately from a guard denial.
+  /// Common SQL preserves domain exceptions; no exception masking workaround.
   Future<T> atomic<T>(Future<T> Function(Transaction) action) async {
     if (_ended) {
       throw const V3Failure('legacy_authority_ended', retryable: true);
     }
-    Object? original;
-    StackTrace? originalStack;
+    AuthFenceWait? actionWait;
     try {
       final result = await fence.withAuthWrite<_Result<T>>(
         ticket: ticket,
@@ -157,18 +169,15 @@ class LegacyProductAuthority {
         action: (tx, w) async {
           try {
             return _Result(await action(tx));
-          } catch (e, s) {
-            original = e;
-            originalStack = s;
-            throw const AuthFenceWait('legacy_action_rollback');
+          } on AuthFenceWait catch (e) {
+            actionWait = e;
+            rethrow;
           }
         },
       );
       return result.value;
     } on AuthFenceWait catch (e) {
-      if (original != null) {
-        Error.throwWithStackTrace(original!, originalStack!);
-      }
+      if (identical(e, actionWait)) rethrow;
       throw V3Failure('legacy_${e.code}', retryable: true);
     }
   }
@@ -177,4 +186,58 @@ class LegacyProductAuthority {
 class _Result<T> {
   _Result(this.value);
   final T value;
+}
+
+/// A reservation found INSIDE the ordinary selection transaction is retried
+/// only after that read transaction settles. Its H/Q/event/intent writes then
+/// share this one guarded writer; unrelated observations use the normal lane.
+class LegacySelectionExecutor {
+  LegacySelectionExecutor({
+    required this.store,
+    required this.auth,
+    required this.snapshot,
+    required this.identity,
+    required this.scope,
+    required this.queueFence,
+  });
+  final CommunityStore store;
+  final CommunityAuthService auth;
+  final UploadRunSnapshot? snapshot;
+  final ({String owner, String loginEpoch}) identity;
+  final String scope;
+  final Future<bool> Function(DatabaseExecutor) queueFence;
+  Future<Map<String, Object?>?> select(
+    Future<Map<String, Object?>?> Function(SqlV3State, LegacyProductAuthority)
+    action,
+  ) async {
+    if (!LegacyProductAuthority.canAttempt) return null;
+    try {
+      return await LegacyProductAuthority.run(
+        store: store,
+        auth: auth,
+        snapshot: snapshot,
+        identity: identity,
+        body: (authority) => authority.atomic((tx) async {
+          if (!await queueFence(tx)) {
+            throw const V3Failure('context_mismatch', retryable: false);
+          }
+          final state = SqlV3State(
+            tx,
+            scope,
+            authTicket: authority.ticket,
+            authContext: AuthWriteContext.current,
+            transactionCurrent: authority.current,
+          );
+          final result = await action(state, authority);
+          if (!await queueFence(tx)) {
+            throw const V3Failure('context_mismatch', retryable: false);
+          }
+          return result;
+        }),
+      );
+    } on V3Failure catch (e) {
+      if (LegacyProductAuthority.isUnavailable(e)) return null;
+      rethrow;
+    }
+  }
 }

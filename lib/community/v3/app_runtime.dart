@@ -331,18 +331,27 @@ class V3AppRuntime {
     }
   }
 
-  /// Product entry: acquire account admission and immutable local auth scope
-  /// before allowing the legacy disposition consumer to write.
-  Future<Map<String,int>> uploadWithProductAuthority(
-    Map<String,Object?> context,String version,String trigger,{
-    required Future<bool> Function() ownsLease,String? leaseOwner,
-    String? fixedRunId,UploadRunSnapshot? fixedRunScope,
+  /// Compatibility entry: Q2 is attempted only for legacy consumption. The
+  /// ordinary upload lane retains its existing independent admission/fences.
+  Future<Map<String, int>> uploadWithProductAuthority(
+    Map<String, Object?> context,
+    String version,
+    String trigger, {
+    required Future<bool> Function() ownsLease,
+    String? leaseOwner,
+    String? fixedRunId,
+    UploadRunSnapshot? fixedRunScope,
     LegacyOriginVerifier? legacyOriginVerifier,
-  }) => LegacyProductAuthority.run(store:store,auth:auth,
-    snapshot:fixedRunScope,identity:identity,
-    body:(authority)=>upload(context,version,trigger,ownsLease:ownsLease,
-      leaseOwner:leaseOwner,fixedRunId:fixedRunId,fixedRunScope:fixedRunScope,
-      productAuthority:authority,legacyOriginVerifier:legacyOriginVerifier));
+  }) => upload(
+    context,
+    version,
+    trigger,
+    ownsLease: ownsLease,
+    leaseOwner: leaseOwner,
+    fixedRunId: fixedRunId,
+    fixedRunScope: fixedRunScope,
+    legacyOriginVerifier: legacyOriginVerifier,
+  );
 
   Future<Map<String, int>> upload(
     Map<String, Object?> context,
@@ -357,34 +366,34 @@ class V3AppRuntime {
     // fence에서 현재 상태와 대조하고, 다르면 고정 id와 새 scope를 섞지 않고
     // 중단한다(다음 실행이 새 scope로 다시 시작).
     UploadRunSnapshot? fixedRunScope,
-    // Default calls acquire product admission/authority. Explicit callbacks are
-    // retained for lower-level adapters/tests; queue scope alone is insufficient.
-    LegacyProductAuthority? productAuthority,
-    Future<bool> Function(DatabaseExecutor)? legacyAuthority,
     LegacyOriginVerifier? legacyOriginVerifier,
   }) async {
-    if (productAuthority == null && legacyAuthority == null) {
-      return uploadWithProductAuthority(context,version,trigger,ownsLease:ownsLease,
-        leaseOwner:leaseOwner,fixedRunId:fixedRunId,fixedRunScope:fixedRunScope,
-        legacyOriginVerifier:legacyOriginVerifier);
-    }
-    final legacyCurrent=productAuthority?.current ?? legacyAuthority!;
-    final writeExecutor=productAuthority?.atomic;
     final local = await store.localDatasetId();
     final scope = v3StateScope(
       owner: identity.owner,
       dataset: context['dataset_key'],
       local: local,
     );
-    final state = SqlV3State(store.db, scope, writeExecutor:writeExecutor,authTicket:productAuthority?.ticket,transactionCurrent: v3QueueFence(
-        store: store, local: local, context: context, leaseOwner: leaseOwner));
+    final state = SqlV3State(
+      store.db,
+      scope,
+      transactionCurrent: v3QueueFence(
+        store: store,
+        local: local,
+        context: context,
+        leaseOwner: leaseOwner,
+      ),
+    );
     await state.initialize();
     // 진입 fence: 광고 대기 중 회전한 옛 snapshot이면 새 baseline으로
     // 진행하지 않고 즉시 중단한다.
     if (fixedRunScope != null) {
       final liveCtx = await store.activeContext();
       if (!fixedRunScope.matches(
-          owner: identity.owner, context: liveCtx, local: local)) {
+        owner: identity.owner,
+        context: liveCtx,
+        local: local,
+      )) {
         throw const V3Failure('context_mismatch', retryable: false);
       }
     }
@@ -398,7 +407,8 @@ class V3AppRuntime {
         return false;
       }
       final now = await store.activeContext();
-      final ok = now != null &&
+      final ok =
+          now != null &&
           [
             'dataset_key',
             'connection_id',
@@ -409,7 +419,10 @@ class V3AppRuntime {
       if (!ok) return false;
       if (fixedRunScope != null &&
           !fixedRunScope.matches(
-              owner: identity.owner, context: now, local: liveLocal)) {
+            owner: identity.owner,
+            context: now,
+            local: liveLocal,
+          )) {
         return false;
       }
       return true;
@@ -433,12 +446,12 @@ class V3AppRuntime {
     final queue = V3SourceQueue(
       store.db,
       '${identity.owner}/${context['dataset_key']}/$local',
-      writeExecutor:writeExecutor,
       current: v3QueueFence(
-          store: store,
-          local: local,
-          context: context,
-          leaseOwner: leaseOwner),
+        store: store,
+        local: local,
+        context: context,
+        leaseOwner: leaseOwner,
+      ),
     );
     await queue.initialize();
     if (!await current()) {
@@ -450,34 +463,63 @@ class V3AppRuntime {
       context: context,
       leaseOwner: leaseOwner,
     );
-    final legacy = LegacyOutbox(
-      db: store.db,
-      writeExecutor:writeExecutor,
-      scope: LegacyScope(
-        owner: identity.owner,
-        dataset: context['dataset_key'] as String,
-        local: local,
-        fingerprint: context['contributor_fingerprint'] as String,
-        binding: {
-          for (final k in [
-            'connection_id',
-            'consent_grant_id',
-            'writer_epoch',
-          ])
-            k: context[k],
-        },
-      ),
-      verifyOrigin: legacyOriginVerifier,
-      load: loadStoredRawSnapshot,
-      current: (tx) async =>
-          await localFence(tx) && await legacyCurrent(tx),
+    Future<void> consumeLegacy() async {
+      if (!LegacyProductAuthority.canAttempt) return;
+      if ((await store.db.query(
+        'outbox',
+        columns: ['event_id'],
+        limit: 1,
+      )).isEmpty) {
+        return;
+      }
+      try {
+        await LegacyProductAuthority.run(
+          store: store,
+          auth: auth,
+          snapshot: fixedRunScope,
+          identity: identity,
+          body: (authority) async {
+            final legacy = LegacyOutbox(
+              db: store.db,
+              writeExecutor: authority.atomic,
+              scope: LegacyScope(
+                owner: identity.owner,
+                dataset: context['dataset_key'] as String,
+                local: local,
+                fingerprint: context['contributor_fingerprint'] as String,
+                binding: {
+                  for (final k in [
+                    'connection_id',
+                    'consent_grant_id',
+                    'writer_epoch',
+                  ])
+                    k: context[k],
+                },
+              ),
+              verifyOrigin: legacyOriginVerifier,
+              load: loadStoredRawSnapshot,
+              current: (tx) async =>
+                  await localFence(tx) && await authority.current(tx),
+            );
+            await legacy.initialize();
+            await legacy.scan();
+          },
+        );
+      } on V3Failure catch (e) {
+        if (!LegacyProductAuthority.isUnavailable(e)) rethrow;
+      }
+    }
+
+    await consumeLegacy();
+    final legacySelection = LegacySelectionExecutor(
+      store: store,
+      auth: auth,
+      snapshot: fixedRunScope,
+      identity: identity,
+      scope: scope,
+      queueFence: localFence,
     );
-    await legacy.initialize();
-    await legacy.scan();
-    final drain = await collectV3OutboxInputs(
-      source: source,
-      queue: queue,
-    );
+    final drain = await collectV3OutboxInputs(source: source, queue: queue);
     // B2 run_id source: one durable id per
     // (account, dataset_key, local dataset identity, campaign_generation).
     // P2-C: the caller (uploader) fixes this inside the upload lease and
@@ -485,64 +527,82 @@ class V3AppRuntime {
     Future<String> runId() async =>
         fixedRunId ??
         await resolveUploadRunId(
-            store: store, context: context, owner: identity.owner);
-    final result = await V3Upload(
-      api: api,
-      state: state,
-      legacyCurrent: legacyCurrent,
-      journalEvidence: (input) => v3JournalEvidence(store.db, local: local,
-          dataset: context['dataset_key'] as String,
-          contributor: context['contributor_fingerprint'] as String,
-          binding: context, input: input),
-      current: current,
-      runId: runId,
-      session: () async {
-        String? attemptId;
-        final issued = await prepareV3UploadSession(
-          api: api,
+          store: store,
           context: context,
           owner: identity.owner,
-          prove: () => prove('upload',
-              context: context,
-              onAttemptId: (id) {
-                attemptId = id;
-              }),
-          current: current,
         );
-        // health.attempt_id = upload session attempt_id: link the issued
-        // session to the pre-send recorded attempt. Best effort —
-        // bookkeeping never breaks the upload.
-        final aid = attemptId;
-        if (aid != null) {
-          try {
-            await linkSessionAttempt(state,
-                sessionId: issued.sessionId, attemptId: aid);
-            final rid = await runId();
-            await publishV3Correlation(
-                owner: identity.owner,
-                runId: rid,
-                sessionId: issued.sessionId,
-                attemptId: aid);
-          } catch (_) {}
-        }
-        return issued;
-      },
-      sequence: (id) => provider.nextSequence(v3Hash(id)),
-      sign: provider.sign,
-    ).run(
-      inputs: drain.inputs,
-      observations: drain.observations,
-      accountId: identity.owner,
-      version: version,
-      trigger: trigger,
-      datasetKey: context['dataset_key'] as String,
-      binding: {
-        for (final k in ['connection_id', 'consent_grant_id', 'writer_epoch'])
-          k: context[k],
-      },
-    );
+    final result =
+        await V3Upload(
+          api: api,
+          state: state,
+          legacySelection: legacySelection,
+          journalEvidence: (input) => v3JournalEvidence(
+            store.db,
+            local: local,
+            dataset: context['dataset_key'] as String,
+            contributor: context['contributor_fingerprint'] as String,
+            binding: context,
+            input: input,
+          ),
+          current: current,
+          runId: runId,
+          session: () async {
+            String? attemptId;
+            final issued = await prepareV3UploadSession(
+              api: api,
+              context: context,
+              owner: identity.owner,
+              prove: () => prove(
+                'upload',
+                context: context,
+                onAttemptId: (id) {
+                  attemptId = id;
+                },
+              ),
+              current: current,
+            );
+            // health.attempt_id = upload session attempt_id: link the issued
+            // session to the pre-send recorded attempt. Best effort —
+            // bookkeeping never breaks the upload.
+            final aid = attemptId;
+            if (aid != null) {
+              try {
+                await linkSessionAttempt(
+                  state,
+                  sessionId: issued.sessionId,
+                  attemptId: aid,
+                );
+                final rid = await runId();
+                await publishV3Correlation(
+                  owner: identity.owner,
+                  runId: rid,
+                  sessionId: issued.sessionId,
+                  attemptId: aid,
+                );
+              } catch (_) {}
+            }
+            return issued;
+          },
+          sequence: (id) => provider.nextSequence(v3Hash(id)),
+          sign: provider.sign,
+        ).run(
+          inputs: drain.inputs,
+          observations: drain.observations,
+          accountId: identity.owner,
+          version: version,
+          trigger: trigger,
+          datasetKey: context['dataset_key'] as String,
+          binding: {
+            for (final k in [
+              'connection_id',
+              'consent_grant_id',
+              'writer_epoch',
+            ])
+              k: context[k],
+          },
+        );
     await queue.acknowledgeSettlements(result.settlements, state: state);
-    await legacy.scan();
+    await consumeLegacy();
     // Diagnostic signal (§16) for rows that kept failing transiently:
     // observable in the v3 lane, retried daily, never stalling the queue.
     for (final row in drain.exhausted) {

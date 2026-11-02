@@ -1,4 +1,3 @@
-import '../support/auth_protocol_adapter.dart';
 // 진입 순서·게이트 가드 — F01·F05·F06·F12·F18, S-21 순서.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -80,8 +79,6 @@ Widget _app(
 );
 
 void main() {
-  setUp(installAuthProtocolAdapter);
-  tearDown(clearAuthProtocolAdapter);
   late List<String> permCalls;
 
   setUp(() {
