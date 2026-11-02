@@ -43,20 +43,60 @@ void backgroundTaskDispatcher() {
   });
 }
 
+const communityCampaignWakeTaskName = 'community-campaign-wake';
+
 Future<void> runFixedCommunityBackground() async {
   WidgetsFlutterBinding.ensureInitialized();
   DartPluginRegistrant.ensureInitialized();
   const channel = MethodChannel('com.fentanest.mysafetyreport/community_work');
   var outcome = 'bootstrap_failed';
+  // 캠페인 control 자원(자식 유닛·permit·HTTP)을 모두 join한 뒤에만 true. native는 이때만 engine을 정리한다.
+  const resourcesEnded = true;
   try {
     final input = await channel.invokeMapMethod<String, Object?>('ready');
-    outcome = await dispatchFixedBackgroundTask(
-      input?['task']?.toString() ?? 'unknown',
-    );
+    final task = input?['task']?.toString() ?? 'unknown';
+    if (task == communityCampaignWakeTaskName) {
+      outcome = await dispatchCampaignWake(input!);
+    } else {
+      outcome = await dispatchFixedBackgroundTask(task);
+    }
   } catch (_) {
     // Native minimal diagnostic survives even if community.db could not open.
   }
-  await channel.invokeMethod<void>('finish', {'outcome': outcome});
+  await channel.invokeMethod<void>('finish', {
+    'outcome': outcome,
+    'resourcesEnded': resourcesEnded,
+  });
+}
+
+/// campaign wake / bootstrap 진입 (sol-m1c r1: `ready` 응답의 campaignBootstrap·campaignControl).
+/// - `campaignBootstrap:true`: body 권한 없는 전용 bootstrap engine. DB를 열어 검증하고 끝낸다.
+/// - `campaignControl.handle`: native가 engine 생성 전에 claim한 Reserved driver → slice를 그 handle로 실행.
+/// - 그 밖(옛 token·legacy 예약): engine body 없이 재평가만 요청한다.
+Future<String> dispatchCampaignWake(
+  Map<String, Object?> input, {
+  Future<CommunityStore?> Function()? openStore,
+}) async {
+  if (!CampaignSliceWiring.enabled) return 'deferred';
+  await BundledSqlite.initialize();
+  final store = await (openStore ?? openCommunityStoreForBackground)();
+  if (store == null) return 'bootstrap_failed';
+  if (input['campaignBootstrap'] == true) {
+    final r = await CampaignSliceWiring.runSliceFromTrigger(store, 'bootstrap');
+    return r == null ? 'deferred' : 'executed';
+  }
+  final control = input['campaignControl'];
+  final handle = control is Map ? control['handle']?.toString() : null;
+  if (handle == null || handle.isEmpty) {
+    await CampaignSliceWiring.requestEvaluationOnly(store);
+    return 'deferred';
+  }
+  final r = await CampaignSliceWiring.runSliceFromTrigger(
+    store,
+    'wake',
+    claimedHandle: handle,
+  );
+  return r == null ? 'deferred' : 'executed';
 }
 
 Future<String> dispatchFixedBackgroundTask(String task) =>
@@ -195,6 +235,30 @@ Future<bool> runCommunityUploadTask(
     final store = await (openStore ?? openCommunityStoreForBackground)();
     if (store == null) return false; // community.db 를 열지 못함 — 저장 전 실패
     if (task == communityMidnightTaskName) await registerMidnightTask(now: now);
+    // M1f: 업로드용 gate·잠금·pause의 조기 반환과 **분리**해 먼저 한 번 slice를 시도한다.
+    // 로컬 유닛(U-C.local·U-G: C0/C1/C5)은 이 입장만으로 실행되고, 네트워크 유닛(U-N·U-R·U-C.recv·
+    // U-M2)은 아래 지연 평가 gate를 통과해야만 실행된다 — 이미 있던 금지를 완화하지 않는다.
+    // 기본 off.
+    if (CampaignSliceWiring.enabled) {
+      await CampaignSliceWiring.runSliceFromTrigger(
+        store,
+        'periodic',
+        verify: () async {
+          final g = await (verifyGate?.call(store, prefs) ??
+              refreshGateHeadless(store, prefs: prefs));
+          if (g != HeadlessGate.ok) return false;
+          if ((await UpdateRequirement.load(prefs)).locked) return false;
+          return await UploadPause.read(store) == null;
+        },
+        networkAllowed: () async {
+          final g = await (verifyGate?.call(store, prefs) ??
+              refreshGateHeadless(store, prefs: prefs));
+          if (g != HeadlessGate.ok) return false;
+          if ((await UpdateRequirement.load(prefs)).locked) return false;
+          return await UploadPause.read(store) == null;
+        },
+      );
+    }
     // Inactive context must still get a bounded opportunity to recover.
     final gate =
         await (verifyGate?.call(store, prefs) ??
@@ -256,13 +320,6 @@ Future<bool> runCommunityUploadTask(
         );
         return !result.failed && !result.busy && !result.cancelled;
       },
-    );
-    // M1f: 기존 주기 작업이 깨운 headless 실행도 같은 입장 규칙으로 slice (기본 off).
-    await CampaignSliceWiring.runSliceFromTrigger(
-      store,
-      'periodic',
-      verify: () async =>
-          await refreshGateHeadless(store, prefs: prefs) == HeadlessGate.ok,
     );
     // 복구는 자정 결과와 별개다(자정 key 가 다른 실행에 잡혀 deferred 여도 재시도 시각이 된 행은 보낸다)
     if ((task == communityPeriodicTaskName ||

@@ -263,10 +263,18 @@ class CampaignControlLedger implements CampaignControlPort {
       tx.update('control', v);
 
   Future<void> _expireBarrier(DatabaseExecutor tx) async {
-    await tx.rawUpdate(
+    final n = await tx.rawUpdate(
       "UPDATE barrier SET state='stale' WHERE state='held' AND deadline_mono_ms<=?",
       [env.monoMs()],
     );
+    if (n > 0) {
+      // 실행권을 한 번도 받지 않은(Granted) 보호 permit은 만료와 함께 취소한다 (정본 §3.2).
+      // InUse는 실제 종료까지 그대로 두어 Stale가 입장을 계속 막는다.
+      await tx.rawUpdate(
+        "UPDATE permit SET state='closed', result='expired' WHERE state='granted' "
+        "AND barrier_id IN (SELECT id FROM barrier WHERE state='stale')",
+      );
+    }
   }
 
   Future<Map<String, Object?>?> _liveBarrier(DatabaseExecutor tx) async {
@@ -401,6 +409,12 @@ class CampaignControlLedger implements CampaignControlPort {
     if (state == 'reserved') {
       await _endRow(tx, handle, 'never_entered');
     } else if (state == 'running' && p['covered'] == 1) {
+      // 아직 enter되지 않은 business Granted는 실행권이 없으므로 stop과 함께 취소한다.
+      await tx.rawUpdate(
+        "UPDATE permit SET state='closed', result='revoked' "
+        "WHERE holder_handle=? AND kind='businessWrite' AND state='granted'",
+        [handle],
+      );
       final open = await _openPermits(tx, holder: handle, business: true);
       await tx.update(
         'participant',

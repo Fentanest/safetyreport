@@ -8,6 +8,9 @@ import 'package:safetyreport/community/consent_catchup.dart';
 import 'package:safetyreport/community/catchup/catchup_model.dart';
 
 import '../../catchup/catchup_harness.dart' as m2;
+import 'package:safetyreport/services/background_login_check.dart'
+    show dispatchCampaignWake;
+import 'package:safetyreport/community/community_store.dart';
 import 'control_harness.dart';
 import 'fake_native.dart';
 
@@ -83,12 +86,137 @@ void main() {
     expect(await unit.gateAllows(ctx), isFalse);
     proto = CatchupProtocol.v3;
     expect(await unit.gateAllows(ctx), isTrue);
-    expect((await unit.due(ctx)).kind, 'none');
+    expect((await unit.due(ctx)).kind, 'runnable', reason: '영속 상태: Pass를 만들 일이 남음');
     final r = await unit.run(ctx, UnitFenceFake.f, []);
     expect(r.kind, UnitResultKind.progress, reason: 'X1~X3로 실제 일을 했다');
     final again = await unit.run(ctx, UnitFenceFake.f, []);
     expect(again.kind, UnitResultKind.waitExternal, reason: '할 일 없는 handed');
+    expect((await unit.due(ctx)).kind, 'none', reason: 'handed·남은 일 없음');
     await h.dispose();
+  });
+
+  test('P2-D 새 어댑터도 영속 상태로 due를 재발견한다 (budget yield 뒤 resume, last=null)', () async {
+    final h = await m2.Harness.create();
+    await h.schedule();
+    for (var i = 0; i < 4; i++) {
+      await h.journal('r-$i', i + 1, grant: 'g0');
+    }
+    M2Unit make() => M2Unit(
+      engine: h.engine(tuning: const CatchupTuning(batchSize: 1, maxBatches: 1)),
+      protocol: () async => CatchupProtocol.v3,
+      directive: () async => m2.directive(),
+      verify: () async => true,
+    );
+    final ctx = SliceContext(dbUuid: 'x', sampleNowMs: h.now.millisecondsSinceEpoch, scope: null);
+    final first = make();
+    final r = await first.run(ctx, UnitFenceFake.f, []);
+    expect(r.kind, UnitResultKind.yieldProgress);
+    final fresh = make(); // 어댑터 재생성: last == null
+    expect(fresh.last, isNull);
+    final due = await fresh.due(ctx);
+    expect(due.kind, 'runnable', reason: '남은 rebind를 영속 상태에서 재발견');
+    await h.dispose();
+  });
+
+  group('P2-B bootstrap·wake 제품 진입', () {
+    Future<void> noIncarnation(m2.Harness st) =>
+        st.store.db.rawDelete("DELETE FROM meta WHERE key='db_incarnation'");
+
+    Future<(CH, FakeNative, m2.Harness)> unbound() async {
+      final h = await CH.createUnbound();
+      final native = FakeNative(h);
+      final store = await m2.Harness.create();
+      await noIncarnation(store);
+      CampaignSliceWiring.enabled = true;
+      CampaignSliceWiring.invoker = native.invoke;
+      return (h, native, store);
+    }
+
+    test('Recovering이면 bootstrap 흐름이 DB UUID를 만들고 BootstrapDbVerified, 업무 유닛은 이번엔 안 돈다', () async {
+      final (h, _, store) = await unbound();
+      var ran = 0;
+      CampaignSliceWiring.units.add(ClosureUnit(
+        name: 'U-M2',
+        runFn: (c, f, ch) async {
+          ran++;
+          return const UnitRunResult(UnitResultKind.progress);
+        },
+        dueFn: (_) async => const OwnerDue.noWake(),
+      ));
+      expect(await CampaignSliceWiring.readDbIncarnation(store.store), isNull);
+      final r = await CampaignSliceWiring.runSliceFromTrigger(store.store, 'bootstrap');
+      final inc = await CampaignSliceWiring.readDbIncarnation(store.store);
+      expect(inc, isNotNull, reason: 'bootstrap 안에서만 생성');
+      expect((await h.l.snapshotControl())['bound_db_uuid'], inc);
+      expect(r!.trace, contains('bootstrap:ready'));
+      expect(ran, 0, reason: 'bootstrap 자체는 업무 body를 열지 않는다');
+      await store.dispose();
+      await h.dispose();
+    });
+
+    test('정상 경로는 db_incarnation을 만들지 않는다 (없으면 대기)', () async {
+      final h = await CH.create();
+      final native = FakeNative(h);
+      final store = await m2.Harness.create();
+      await noIncarnation(store);
+      CampaignSliceWiring.enabled = true;
+      CampaignSliceWiring.invoker = native.invoke;
+      final r = await CampaignSliceWiring.runSliceFromTrigger(store.store, 'foreground');
+      expect(r!.reason, 'db_unidentified');
+      expect(await CampaignSliceWiring.readDbIncarnation(store.store), isNull);
+      await store.dispose();
+      await h.dispose();
+    });
+
+    test('로컬 UUID가 바인딩과 다르면 입장하지 않고 DbMismatch', () async {
+      final h = await CH.create();
+      final native = FakeNative(h);
+      final store = await m2.Harness.create();
+      await store.store.setMeta('db_incarnation', 'other');
+      CampaignSliceWiring.enabled = true;
+      CampaignSliceWiring.invoker = native.invoke;
+      final r = await CampaignSliceWiring.runSliceFromTrigger(store.store, 'foreground');
+      expect(r!.reason, 'DbMismatch');
+      expect(await h.count('participant'), 0);
+      await store.dispose();
+      await h.dispose();
+    });
+
+    test('wake 입력: campaignBootstrap은 bootstrap, campaignControl.handle은 claim된 driver로 실행', () async {
+      final (h, _, store) = await unbound();
+      Future<CommunityStore?> open() async => store.store;
+      expect(await dispatchCampaignWake({'campaignBootstrap': true}, openStore: open),
+          'executed');
+      final inc = await CampaignSliceWiring.readDbIncarnation(store.store);
+      expect(inc, isNotNull);
+      // 이제 Ready: claim된 Reserved driver handle로 wake
+      var ran = 0;
+      CampaignSliceWiring.units.add(ClosureUnit(
+        name: 'U-M2',
+        runFn: (c, f, ch) async {
+          ran++;
+          return const UnitRunResult(UnitResultKind.progress);
+        },
+        dueFn: (_) async => const OwnerDue.noWake(),
+      ));
+      ConsentCatchup.authFence = store.fence;
+      ConsentCatchup.authSessionReader = store.reader;
+      final entry = await h.l.enterOrCoalesceDriver(h.req(), inc!);
+      final handle = entry.data['handle'] as String;
+      expect(
+          await dispatchCampaignWake({
+            'task': 'community-campaign-wake',
+            'campaignControl': {'handle': handle}
+          }, openStore: open),
+          'executed');
+      expect(ran, 1);
+      // 옛 token(handle 없음): 업무 유닛 0, 재평가만
+      expect(await dispatchCampaignWake({'task': 'community-campaign-wake'}, openStore: open),
+          'deferred');
+      expect(ran, 1);
+      await store.dispose();
+      await h.dispose();
+    });
   });
 }
 

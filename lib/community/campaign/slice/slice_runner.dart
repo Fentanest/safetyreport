@@ -37,7 +37,11 @@ class SliceContext {
     required this.scope,
     this.executor,
     this.auth,
+    this.networkAllowed,
   });
+
+  /// 업로드용 gate·필수 버전 잠금·UploadPause를 지연 평가한다. 네트워크 유닛만 부른다.
+  final Future<bool> Function()? networkAllowed;
 
   /// slice 입구에서 tx 밖으로 한 번 고정한 공통 인증 ticket (유닛 scope snapshot에 결합).
   final AuthTicket? auth;
@@ -99,6 +103,9 @@ class CampaignSliceRunner {
     this.maxPlanTries = 3,
     this.authFence,
     this.sessionReader,
+    this.networkAllowed,
+    this.bootstrapDb,
+    this.localDbUuid,
   }) : executor = ControlExecutor(control: client, newRequestId: newId);
 
   final CampaignControlClient client;
@@ -114,6 +121,13 @@ class CampaignSliceRunner {
   /// 공통 인증 세대(sol-m3a 서비스). 둘 다 주어지면 slice 입구에서 ticket을 고정한다.
   final AuthFencePort? authFence;
   final AuthSessionReader? sessionReader;
+  final Future<bool> Function()? networkAllowed;
+
+  /// bootstrap 전용: DB를 열어 검증하고 incarnation을 (없으면) 만든다. 정상 입장 경로에서는 부르지 않는다.
+  final Future<String> Function()? bootstrapDb;
+
+  /// 정상 경로의 읽기 전용 DB UUID. null이면 아직 식별되지 않음(생성하지 않는다).
+  final Future<String?> Function()? localDbUuid;
 
   static const order = ['U-M2', 'U-N', 'U-R', 'U-C.recv', 'U-C.local', 'U-G'];
 
@@ -139,9 +153,45 @@ class CampaignSliceRunner {
       return SliceResult(SliceStatus.unavailable, e.code, trace);
     }
     if (st.data['boundDbUuid'] == null) {
-      return SliceResult(SliceStatus.waiting, 'Recovering', trace);
+      // Recovering: bootstrap capability 흐름만 허용 (body 권한 없음). 끝난 뒤 별도로 입장한다.
+      if (bootstrapDb == null) {
+        return SliceResult(SliceStatus.waiting, 'Recovering', trace);
+      }
+      bool ready;
+      try {
+        ready = await bootstrapIfNeeded(bootstrapDb!);
+      } on ControlError catch (e) {
+        return SliceResult(SliceStatus.unavailable, e.code, trace);
+      }
+      trace.add('bootstrap:${ready ? 'ready' : 'not_ready'}');
+      if (!ready) return SliceResult(SliceStatus.waiting, 'Recovering', trace);
+      try {
+        st = await client.status();
+      } on ControlError catch (e) {
+        return SliceResult(SliceStatus.unavailable, e.code, trace);
+      }
+      if (st.data['boundDbUuid'] == null) {
+        return SliceResult(SliceStatus.waiting, 'Recovering', trace);
+      }
     }
-    final db = await dbUuid();
+    String db;
+    if (localDbUuid != null) {
+      final local = await localDbUuid!();
+      if (local == null) return SliceResult(SliceStatus.waiting, 'db_unidentified', trace);
+      db = local;
+      final bound = st.data['boundDbUuid'] as String?;
+      if (bound != db) {
+        // 로컬 DB와 바인딩이 다르다: 입장하지 않고, claim된 handle이 있으면 관찰만 보고한다.
+        if (claimedHandle != null) {
+          try {
+            await client.dbResetObserved(claimedHandle, db);
+          } on ControlError catch (_) {}
+        }
+        return SliceResult(SliceStatus.waiting, 'DbMismatch', trace);
+      }
+    } else {
+      db = await dbUuid();
+    }
     AuthTicket? ticket;
     if (authFence != null && sessionReader != null) {
       try {
@@ -208,7 +258,8 @@ class CampaignSliceRunner {
         sampleNowMs: sampleNow,
         scope: scope,
         executor: executor,
-        auth: ticket);
+        auth: ticket,
+        networkAllowed: networkAllowed);
     final byName = {for (final u in units) u.name: u};
     var stopped = false;
     for (final name in order) {
@@ -249,7 +300,7 @@ class CampaignSliceRunner {
             // 유닛 실패는 다른 허용 유닛을 생략하지 않는다. 이 유닛의 NoProgress로 기록.
             trace.add('fail:$name');
             return UnitRunResult(UnitResultKind.noProgress,
-                workIdentity: identity, outcomeId: 'fail-${newId()}');
+                workIdentity: identity, outcomeId: newId()); // 순수 UUID (실패 종류는 UnitResultKind로만 구분)
           }
         },
       );
@@ -274,8 +325,9 @@ class CampaignSliceRunner {
             outcome: kind,
             nowMs: wallMs(),
           );
-        } on ControlError {
-          // 결과 기록 실패가 유닛 결과·종료 증거를 위장하지 않는다.
+        } on ControlError catch (e) {
+          // 결과 기록 실패가 유닛 결과·종료 증거를 위장하지 않는다. 숨기지 않고 trace에 남긴다.
+          trace.add('outcome_error:$name:${e.code}');
         }
       }
     }
@@ -302,7 +354,8 @@ class CampaignSliceRunner {
     } on ControlError catch (e) {
       return SliceResult(SliceStatus.waiting, 'planner:${e.code}', trace);
     }
-    if (plan.code != 'Ready') {
+    // native r1: acquirePlanner는 Granted(grant:false, plannerHandle, sampleRevision). grant:false는 실패가 아니다.
+    if (plan.code != 'Granted' && plan.code != 'Ready') {
       return SliceResult(SliceStatus.waiting, 'planner:${plan.code}', trace);
     }
     try {
@@ -335,7 +388,8 @@ class CampaignSliceRunner {
           sampleNowMs: now0,
           sampleRevision: sample,
         );
-        if (fin.code == 'Ended') {
+        // native: 계획 저장 + driver 종료 성공은 `Published`(참조 대역의 옛 Ended도 허용).
+        if (fin.code == 'Published' || fin.code == 'Ended') {
           return SliceResult(SliceStatus.ran, 'Ended', trace, plan: goal);
         }
         if (fin.code == 'RetryPlan') {

@@ -29,15 +29,15 @@ void main() {
   });
 
   test('requestId 계약: 재호출은 replayed:true,grant:false, 다른 인자로 재사용은 Invalid', () async {
-    final first = await c.reserveUnit(requestId: 'q1', unit: 'U-R', dbUuid: 'dbA');
+    final first = await c.reserveUnit(requestId: '00000000-0000-4000-8000-0000000000a1', unit: 'U-R', dbUuid: 'dbA');
     final handle = first.data['handle'] as String;
-    final enter = await c.enterUnit(handle, 'q2');
+    final enter = await c.enterUnit(handle, '00000000-0000-4000-8000-0000000000a2');
     expect(enter.status, 'Running');
     expect(enter.data['grant'], true);
-    final again = await c.enterUnit(handle, 'q2');
+    final again = await c.enterUnit(handle, '00000000-0000-4000-8000-0000000000a2');
     expect(again.data['grant'], false);
     expect(again.data['replayed'], true);
-    await expectLater(c.reserveUnit(requestId: 'q1', unit: 'U-N', dbUuid: 'dbA'),
+    await expectLater(c.reserveUnit(requestId: '00000000-0000-4000-8000-0000000000a1', unit: 'U-N', dbUuid: 'dbA'),
         throwsA(isA<ControlError>().having((e) => e.code, 'code', 'Invalid')));
   });
 
@@ -94,7 +94,7 @@ void main() {
         handle: handle, dbUuid: 'dbA', semantic: IntentSemantic.at,
         absDueMs: h.wall + 5000, sampleNowMs: h.wall,
         sampleRevision: p.data['sampleRevision'] as int);
-    expect(fin.code, 'Ended');
+    expect(fin.code, 'Published');
     final applied = await c.repairPendingDeliveries(limit: 5);
     expect(applied.data['applied'], 1);
     expect(h.wm.enqueueCount, 1);

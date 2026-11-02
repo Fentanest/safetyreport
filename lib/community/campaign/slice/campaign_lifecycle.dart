@@ -17,6 +17,10 @@ class LifecycleResult<T> {
   final String? detail;
 }
 
+/// #23의 기존 admission/file gate + 소유권 검증 범위. gate를 잡은 채 [inner]를 실행하고
+/// 그 결과를 돌려준다. 거절이면 [inner]를 실행하지 않고 null. 반환 뒤 gate를 놓는다.
+typedef ExistingAdmissionScope = Future<R?> Function<R>(Future<R> Function() inner);
+
 class CampaignLifecycle {
   CampaignLifecycle(this.client, {this.ttlMs = 60000});
   final CampaignControlClient client;
@@ -29,13 +33,14 @@ class CampaignLifecycle {
   };
 
   /// [body]는 실제 외부 로컬 동작이며 그 Future가 settled 된 뒤에만 Close한다.
-  /// [existingGate]는 #23의 기존 admission/file gate + 소유권 검증(주입).
+  /// [withExistingAdmission]은 #23의 기존 admission/file gate + 소유권 검증 범위(주입).
+  /// beginProtected~body~closeProtected 전체가 그 범위 안에서 실행된다(body 동안 gate 보유).
   Future<LifecycleResult<T>> stopAndPrepare<T>({
     required String ownerId,
     required ProtectedKind kind,
     required String dbUuid,
     required Future<T> Function() body,
-    Future<bool> Function()? existingGate,
+    ExistingAdmissionScope? withExistingAdmission,
     Duration drainTimeout = const Duration(seconds: 5),
     Duration pollEvery = const Duration(milliseconds: 20),
     DateTime Function()? now,
@@ -59,29 +64,32 @@ class CampaignLifecycle {
           ? (code == 'Drained' || code == 'DrainedFenced')
           : code == 'Drained';
       if (!okDrain) return LifecycleResult(code == 'NotHeld' ? 'Lost' : 'Timeout', null, code);
-      if (existingGate != null && !await existingGate()) {
-        return LifecycleResult('NotAllowed', null, 'existing_gate');
-      }
-      final p = await client.beginProtected(
-        barrierId: barrier, ownerId: ownerId, generation: gen,
-        dbUuid: dbUuid, kind: _kind(kind),
-      );
-      if (p.code != 'Granted') return LifecycleResult('Denied', null, p.code);
-      final permit = p.data['permitId'] as String;
-      final e = await client.enterProtected(permit);
-      if (!e.grant) {
-        await client.closeProtected(permit);
-        return LifecycleResult('Denied', null, e.code);
-      }
-      final actual = Future<T>.sync(body);
-      try {
-        return LifecycleResult('Done', await actual);
-      } finally {
+      Future<LifecycleResult<T>> protectedPart() async {
+        final p = await client.beginProtected(
+          barrierId: barrier, ownerId: ownerId, generation: gen,
+          dbUuid: dbUuid, kind: _kind(kind),
+        );
+        if (p.code != 'Granted') return LifecycleResult('Denied', null, p.code);
+        final permit = p.data['permitId'] as String;
+        final e = await client.enterProtected(permit);
+        if (!e.grant) {
+          await client.closeProtected(permit);
+          return LifecycleResult('Denied', null, e.code);
+        }
+        final actual = Future<T>.sync(body);
         try {
-          await actual.then<void>((_) {}, onError: (_) {});
-        } catch (_) {}
-        await client.closeProtected(permit);
+          return LifecycleResult('Done', await actual);
+        } finally {
+          try {
+            await actual.then<void>((_) {}, onError: (_) {});
+          } catch (_) {}
+          await client.closeProtected(permit);
+        }
       }
+
+      if (withExistingAdmission == null) return await protectedPart();
+      final scoped = await withExistingAdmission<LifecycleResult<T>>(protectedPart);
+      return scoped ?? LifecycleResult('NotAllowed', null, 'existing_gate');
     } finally {
       // 열린 보호 permit이 있으면 native가 release를 거절한다 (다음 관찰/복구 대상).
       try {

@@ -12,6 +12,12 @@ import 'package:safetyreport/community/campaign/slice/slice_units.dart';
 import 'control_harness.dart';
 import 'fake_native.dart';
 
+/// 사람이 읽는 라벨 → 결정적 UUID (native는 outcomeId를 UUID로 검증한다).
+String uuidOf(String label) {
+  final h = label.codeUnits.fold<int>(7, (a, b) => (a * 131 + b) & 0xffffffffffff);
+  return '20000000-0000-4000-8000-${h.toRadixString(16).padLeft(12, '0')}';
+}
+
 class Rec {
   final order = <String>[];
   final sampleNows = <int>[];
@@ -47,7 +53,7 @@ void main() {
       rec.order.add(name);
       rec.sampleNows.add(ctx.sampleNowMs);
       if (throwing != null) throw throwing;
-      return UnitRunResult(kind, outcomeId: outcomeId);
+      return UnitRunResult(kind, outcomeId: outcomeId == null ? null : uuidOf(outcomeId));
     },
     dueFn: (ctx) async => due ?? const OwnerDue.noWake(),
   );
@@ -274,10 +280,37 @@ void main() {
       final life = CampaignLifecycle(c);
       final res = await life.stopAndPrepare<int>(
         ownerId: 'acct', kind: ProtectedKind.personalDestructive, dbUuid: 'dbA',
-        existingGate: () async => false, body: () async => 1,
+        withExistingAdmission: <R>(inner) async => null, body: () async => 1,
       );
       expect(res.status, 'NotAllowed');
       expect(await h.count('permit'), 0);
+    });
+
+    test('기존 admission은 beginProtected부터 body·close까지 보유된다', () async {
+      final life = CampaignLifecycle(c);
+      var held = false;
+      var heldInBody = false;
+      var heldAtClose = false;
+      final res = await life.stopAndPrepare<int>(
+        ownerId: 'acct', kind: ProtectedKind.personalDestructive, dbUuid: 'dbA',
+        withExistingAdmission: <R>(inner) async {
+          held = true;
+          try {
+            return await inner();
+          } finally {
+            heldAtClose = (await h.count('permit', where: "state!='closed'")) == 0;
+            held = false;
+          }
+        },
+        body: () async {
+          heldInBody = held && (await h.count('permit', where: "state='inUse'")) == 1;
+          return 1;
+        },
+      );
+      expect(res.status, 'Done');
+      expect(heldInBody, isTrue);
+      expect(heldAtClose, isTrue, reason: 'closeProtected까지 scope 안에서 끝난다');
+      expect(held, isFalse);
     });
 
     test('동작이 실패해도 permit은 실제 끝난 뒤 Close, 실패는 호출자에게 전달', () async {
@@ -307,7 +340,7 @@ void main() {
     final ch = child.data['handle'] as String;
     await c.enterUnit(ch, h.req());
     Future<ControlReply> rec1(String handle, [String id = 'o1']) => c.recordUnitOutcome(
-        handle: handle, workIdentity: 'w', outcomeId: id, outcome: 'NoProgress', nowMs: h.wall);
+        handle: handle, workIdentity: 'w', outcomeId: uuidOf(id), outcome: 'NoProgress', nowMs: h.wall);
     await expectLater(rec1(ch), throwsA(isA<ControlError>().having((e) => e.code, 'code', 'InvalidTransition')),
         reason: 'Running child');
     await expectLater(rec1(dh), throwsA(isA<ControlError>().having((e) => e.code, 'code', 'Invalid')),

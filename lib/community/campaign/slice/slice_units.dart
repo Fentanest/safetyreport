@@ -136,15 +136,40 @@ class M2Unit extends SliceUnit {
 
   @override
   Future<OwnerDue> due(SliceContext c) async {
-    final r = last;
-    if (r == null) return const OwnerDue.noWake();
-    if (r.outcome == CatchupOutcome.progressed ||
-        (r.outcome == CatchupOutcome.yielded && r.reason == 'budget')) {
-      return OwnerDue.runnableAt(c.sampleNowMs);
-    }
-    if (r.nextEligibleAt != null) {
-      return OwnerDue.runnableAt(r.nextEligibleAt!.millisecondsSinceEpoch);
-    }
-    return const OwnerDue.noWake();
+    // last(어댑터 메모리)는 로그/최적화용이다. 예약 정당성은 영속 상태에서 도출한다.
+    return engine.ownerDue(
+      directive: await directive(),
+      sampleNowMs: c.sampleNowMs,
+    );
   }
+}
+
+/// 네트워크를 쓰는 유닛(U-N·U-R·U-C.recv)의 gate: 업로드용 gate·잠금·pause를 통과해야 한다.
+/// 로컬 유닛(U-C.local·U-G)에는 씌우지 않는다 (C0/C1/C5만).
+class NetworkGatedUnit extends SliceUnit {
+  NetworkGatedUnit(this.inner);
+  final SliceUnit inner;
+
+  @override
+  String get name => inner.name;
+
+  Future<bool> _ok(SliceContext c) async =>
+      c.networkAllowed == null ? true : await c.networkAllowed!();
+
+  @override
+  Future<bool> gateAllows(SliceContext c) async {
+    if (!await _ok(c)) return false;
+    return inner.gateAllows(c);
+  }
+
+  @override
+  Future<UnitRunResult> run(SliceContext c, UnitFence f, List<Future<Object?>> ch) =>
+      inner.run(c, f, ch);
+
+  @override
+  Future<OwnerDue> due(SliceContext c) async =>
+      await _ok(c) ? inner.due(c) : const OwnerDue.noWake();
+
+  @override
+  String workIdentity(SliceContext c) => inner.workIdentity(c);
 }

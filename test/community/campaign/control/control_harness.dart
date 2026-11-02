@@ -51,12 +51,15 @@ class CH {
   final wm = FakeWm();
   int reqn = 0;
 
-  String req([String p = 'r']) => '$p${reqn++}';
+  /// native 입력 검증과 같은 UUID 형식 (접두사 인자는 호환용으로 무시).
+  String req([String p = 'r']) =>
+      '00000000-0000-4000-8000-${(reqn++).toRadixString(16).padLeft(12, '0')}';
 
   ControlEnv get env => ControlEnv(
     monoMs: () => mono,
     wallMs: () => wall,
-    newId: () => 'id${idn++}',
+    newId: () =>
+        '10000000-0000-4000-8000-${(idn++).toRadixString(16).padLeft(12, '0')}',
   );
 
   static Future<CH> create({ControlConfig config = const ControlConfig()}) async {
@@ -64,6 +67,14 @@ class CH {
     final h = CH(await Directory.systemTemp.createTemp('m1f_'));
     await h.boot(config: config);
     await h.l.observeDbUuid(h.req(), 'dbA');
+    return h;
+  }
+
+  /// 최초 부팅: 아직 DB에 바인딩되지 않은(Recovering) native.
+  static Future<CH> createUnbound() async {
+    sqfliteFfiInit();
+    final h = CH(await Directory.systemTemp.createTemp('m1f_'));
+    await h.boot();
     return h;
   }
 

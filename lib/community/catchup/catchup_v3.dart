@@ -21,6 +21,7 @@ import '../community_store.dart';
 import '../consent_catchup.dart' show ConsentCatchup;
 import '../v3/persistence.dart' show campaignHeadNamespace, v3StateScope;
 import '../v3/wire.dart' show v3SourceKey;
+import '../campaign/control/control_types.dart' show OwnerDue;
 import 'auth_fence_port.dart';
 import 'campaign_board_builder.dart';
 import 'catchup_model.dart';
@@ -167,6 +168,53 @@ class CatchupEngine {
 
   Future<void> _writePass(CatchupPass pass, DatabaseExecutor tx) =>
       store.setMeta(_passKey(pass.id), pass.encode(), tx);
+
+  // -- 소유 due (영속 상태에서만 도출, 읽기 전용) -----------------------------------
+  /// M1f 계획 합성용 소유 due. 어댑터 메모리(last)가 아니라 현재 Job/Pass/run과 영속 rate
+  /// 기록에서 매번 도출한다 (재생성된 어댑터·reopen·backoff로 이번 body를 건너뛰어도 같은 값).
+  /// - 할 일 없음/대기: noWake. 남은 일(Pass 미완료, directive 있음): `RunnableAt(sampleNow)`.
+  /// - 후속 판 rate 대기가 영속돼 있으면 그 시각.
+  Future<OwnerDue> ownerDue({
+    required CatchupDirective? directive,
+    required int sampleNowMs,
+  }) async {
+    try {
+      final ctx = await store.activeContext();
+      final local = await store.localDatasetId();
+      if (ctx == null || local.isEmpty) return const OwnerDue.noWake();
+      final jobKey = ConsentCatchup.jobKey(ctx);
+      final rawJob = await store.meta(jobKey);
+      if (rawJob == null) return const OwnerDue.noWake();
+      final job = JobView.parse(rawJob);
+      if (job.kind == JobKind.corrupt || job.kind == JobKind.unsupported) {
+        return const OwnerDue.noWake();
+      }
+      if (await store.meta(overlayKey(jobKey)) != null) return const OwnerDue.noWake();
+      if (directive == null ||
+          CampaignCoordinator.evaluateCampaignStatus(directive.status) != 'allowed') {
+        return const OwnerDue.noWake(); // WaitStatus: 재개 원인은 별도로 유지
+      }
+      final ids = await _jobPassIds(jobKey, store.db);
+      CatchupPass? pass;
+      if (ids.isNotEmpty) pass = await _readPass(ids.last, store.db);
+      if (pass == null || pass.phase == PassPhases.superseded) {
+        return OwnerDue.runnableAt(sampleNowMs); // Pass를 새로 만들 일
+      }
+      if (pass.phase == PassPhases.done) return const OwnerDue.noWake();
+      if (pass.phase == PassPhases.rebinding || pass.phase == PassPhases.rebound) {
+        return OwnerDue.runnableAt(sampleNowMs); // rebind/Link 남음
+      }
+      // handed: 후속 판 요구가 rate로 대기 중이면 그 시각(저장된 값은 힌트, 재계산은 run이 한다)
+      final rateText = pass.run == null ? null : await store.meta(rateKey(pass.run!));
+      if (rateText != null) {
+        final due = (jsonDecode(rateText) as Map)['due'];
+        if (due is int) return OwnerDue.runnableAt(due);
+      }
+      return const OwnerDue.noWake();
+    } catch (_) {
+      rethrow; // 조회 실패는 empty가 아니다: 호출 쪽이 재평가를 남긴다
+    }
+  }
 
   // -- 진입점 ------------------------------------------------------------------
   /// 저장 실패(DatabaseException)는 typed wait다: 성공 계수 0, 부분 전이 0

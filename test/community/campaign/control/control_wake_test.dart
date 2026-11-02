@@ -531,7 +531,8 @@ void main() {
     final p = await h.l.beginProtected('o1', id, PermitKind.communityPrepare, h.req());
     final permit = p.data['permit'] as String;
     h.mono += 120000;
-    expect((await h.l.enterProtected(permit, h.req())).status, 'Denied');
+    expect((await h.l.enterProtected(permit, h.req())).status, 'Closed',
+        reason: '만료와 함께 미사용 Granted는 이미 취소');
     expect(await h.state('permit', 'state', 'id', permit), 'closed');
   });
 

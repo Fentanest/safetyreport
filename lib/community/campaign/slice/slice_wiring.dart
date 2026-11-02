@@ -34,6 +34,13 @@ class CampaignSliceWiring {
         return id;
       });
 
+  /// 정상 경로의 읽기 전용 조회: 없으면 null (생성하지 않는다).
+  static Future<String?> readDbIncarnation(CommunityStore store) =>
+      store.transaction((tx) async {
+        final cur = await store.meta('db_incarnation', tx);
+        return cur == null || cur.isEmpty ? null : cur;
+      });
+
   /// 이 저장소가 직접 연결하는 유닛: U-M2. 나머지 다섯은 소유 단위(M1c·M1d·M1e)가
   /// [units]에 등록한다(등록이 없으면 그 유닛은 이번 slice에서 실행되지 않는다).
   static List<SliceUnit> defaultUnits(
@@ -42,7 +49,7 @@ class CampaignSliceWiring {
   }) {
     final catchup = ConsentCatchup(store);
     return [
-      M2Unit(
+      NetworkGatedUnit(M2Unit(
         engine: catchup.engine(),
         protocol: () async => ConsentCatchup.protocolResolver == null
             ? CatchupProtocol.v2
@@ -51,7 +58,7 @@ class CampaignSliceWiring {
             ? null
             : await ConsentCatchup.directiveProvider!(store),
         verify: verify ?? () async => true,
-      ),
+      )),
     ];
   }
 
@@ -61,6 +68,7 @@ class CampaignSliceWiring {
     String trigger, {
     String? claimedHandle,
     Future<bool> Function()? verify,
+    Future<bool> Function()? networkAllowed,
   }) async {
     if (!enabled) return null;
     final client = CampaignControlClient(
@@ -72,15 +80,36 @@ class CampaignSliceWiring {
         client: client,
         units: units.isNotEmpty ? List.of(units) : defaultUnits(store, verify: verify),
         dbUuid: () => ensureDbIncarnation(store),
+        bootstrapDb: () => ensureDbIncarnation(store),
+        localDbUuid: () => readDbIncarnation(store),
         wallMs: () => DateTime.now().millisecondsSinceEpoch,
         newId: newUuidV4,
         // 공통 인증 세대(sol-m3a) 미공급이면 slice는 쓰기 전에 auth_fence_unavailable로 대기한다.
+        networkAllowed: networkAllowed,
         authFence: ConsentCatchup.authFence ?? const UnavailableAuthFence(),
         sessionReader:
             ConsentCatchup.authSessionReader ?? const UnavailableAuthSessionReader(),
       ).runSlice(trigger, claimedHandle: claimedHandle);
     } on MissingPluginException {
       return null; // native 채널 없음: 기존 동작 유지
+    }
+  }
+
+  /// 옛 token·legacy 예약: engine body 없이 재평가만 요청한다 (업무 DB 접근 없음).
+  static Future<void> requestEvaluationOnly(CommunityStore store) async {
+    if (!enabled) return;
+    final client = CampaignControlClient(
+      invoker ?? methodChannelInvoker(),
+      newRequestId: newUuidV4,
+    );
+    try {
+      final db = await readDbIncarnation(store);
+      if (db == null) return;
+      await client.requestEvaluation(dbUuid: db, eventId: newUuidV4());
+    } on MissingPluginException {
+      return;
+    } on ControlError {
+      return;
     }
   }
 }

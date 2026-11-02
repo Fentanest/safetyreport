@@ -51,8 +51,10 @@ void main() {
     final handle = await h.running();
     final w = await h.l.beginWrite(handle, h.req());
     await h.stop();
+    // stop은 아직 enter되지 않은 Granted를 실행권 없이 취소한다 (정본 §3.2): 늦은 enter는 Closed.
+    expect(await h.state('permit', 'state', 'id', w.data['permit'] as String), 'closed');
     final e = await h.l.enterWrite(w.data['permit'] as String, h.req());
-    expect(e.status, 'Denied');
+    expect(e.status, 'Closed');
     expect(await h.count('permit', where: "state='inUse'"), 0);
   });
 
@@ -195,6 +197,23 @@ void main() {
     expect(await h.count('permit', where: "state='inUse'"), 1);
   });
 
+  test('R7 Running→beginWrite(Granted)→Stop: 미사용 Granted Closed, 참가자는 Fenced', () async {
+    final handle = await h.running();
+    final w = await h.l.beginWrite(handle, h.req());
+    await h.stop();
+    expect(await h.state('permit', 'state', 'id', w.data['permit'] as String), 'closed');
+    expect(await h.pstate(handle), 'fenced');
+  });
+
+  test('R8 보호 permit Granted→TTL 만료(enter 없음)→다른 owner acquire: 취소되어 획득 가능', () async {
+    final b = await h.stop('o1');
+    final p = await h.l.beginProtected(
+        'o1', b.data['id'] as String, PermitKind.communityPrepare, h.req());
+    h.mono += 120000;
+    expect((await h.l.acquireStop('o2', h.req())).status, 'Acquired');
+    expect(await h.state('permit', 'state', 'id', p.data['permit'] as String), 'closed');
+  });
+
   group('상태표 열거', () {
     test('참가자 6상태 × (Reserve/Enter/BeginWrite/Revoke/End/ProcessGone) → 정확히 한 결과, 후퇴 0', () async {
       const states = ['none', 'reserved', 'running', 'revoking', 'fenced', 'ended'];
@@ -316,8 +335,9 @@ void main() {
           if (s == 'inUse' && ev == 'abandon') expect(res.status, 'InvalidTransition');
           if (s == 'closed' && ev == 'enter') expect(res.status, 'Closed');
           if (s == 'granted' && ev == 'stop') {
-            expect(await x.state('permit', 'state', 'id', permit), 'granted');
-            expect((await x.l.enterWrite(permit, x.req())).status, 'Denied');
+            expect(await x.state('permit', 'state', 'id', permit), 'closed',
+                reason: '미사용 Granted는 stop과 함께 취소');
+            expect((await x.l.enterWrite(permit, x.req())).status, 'Closed');
           }
           if (s == 'inUse' && ev == 'stop') {
             expect(await x.state('permit', 'state', 'id', permit), 'inUse', reason: '강제 중단 0');

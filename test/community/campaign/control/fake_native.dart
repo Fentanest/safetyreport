@@ -30,6 +30,15 @@ class FakeNative {
       'finishDriverWithoutPlan', 'repairPendingDeliveries', 'recordUnitOutcome', 'unitRetry',
     };
     if (!known.contains(method)) throw PlatformException(code: 'Unsupported', message: method);
+    // 실제 native 입력 검증: 식별자 필드는 UUID여야 한다 (그렇지 않으면 Invalid).
+    const uuidFields = ['requestId', 'outcomeId', 'eventId', 'handle', 'permitId', 'barrierId', 'parentHandle', 'capability'];
+    final uuid = RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$');
+    for (final k in uuidFields) {
+      final v = args[k];
+      if (v != null && (v is! String || !uuid.hasMatch(v))) {
+        throw PlatformException(code: 'Invalid', message: '$k is not a UUID');
+      }
+    }
     if (args['protocol'] != 1) throw PlatformException(code: 'Invalid', message: 'protocol');
     const open = {'processIncarnation', 'status', 'beginBootstrap'};
     final mutating = !const {'processIncarnation', 'status', 'unitRetry'}.contains(method);
@@ -116,7 +125,7 @@ class FakeNative {
         if (l.currentHealth != ControlHealth.recovering) {
           return _ok('Ready', extra: {'capability': null});
         }
-        return _ok('Recovering', grant: true, extra: {'capability': 'cap-$rid'});
+        return _ok('Recovering', grant: true, extra: {'capability': rid});
       case 'bootstrapDbVerified':
         final r = await l.bootstrapDbVerified(rid, a['dbUuid'] as String);
         return _fromRes(r, {'Ok': 'Ready'});
@@ -228,7 +237,9 @@ class FakeNative {
             extra: {'evaluationReqSeq': c['evaluation_req_seq'], 'evaluationDueMs': c['evaluation_due_ms']});
       case 'acquirePlanner':
         final r = await l.acquirePlanner(a['handle'] as String, rid);
-        return _fromRes(r, {'Ok': 'Ready', 'Busy': 'Busy', 'Revoked': 'Revoking'},
+        // 실제 native r1: Granted(grant:false) + plannerHandle/sampleRevision, Busy, Stopped
+        if (r.status == 'Revoked') return _ok('Stopped');
+        return _fromRes(r, {'Ok': 'Granted', 'Busy': 'Busy'},
             extra: {'plannerHandle': a['handle'], 'sampleRevision': r.data['req_seq']});
       case 'releasePlanner':
         return _fromRes(await l.releasePlanner(a['handle'] as String, rid), {'Ok': 'Released'});
@@ -247,7 +258,7 @@ class FakeNative {
             handle: a['handle'] as String, sampleReqSeq: a['sampleRevision'] as int,
             goal: _goal(a), sampleNowMs: a['sampleNowMs'] as int, requestId: rid, attempt: 1,
             resourcesDone: a['resourcesEnded'] == true);
-        return _fromRes(r, {'Finished': 'Ended', 'RetryPlan': 'RetryPlan', 'Revoked': 'Revoking', 'Busy': 'Busy'});
+        return _fromRes(r, {'Finished': 'Published', 'RetryPlan': 'RetryPlan', 'Revoked': 'Stopped', 'Busy': 'Busy'});
       case 'finishDriverWithoutPlan':
         final outcome = a['outcome'];
         final mapped = switch (outcome) {
