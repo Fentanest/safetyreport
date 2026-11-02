@@ -51,6 +51,8 @@ class CampaignAttemptReasons {
 
 enum CampaignRollOutcome { rolled, staleAttempt, runTerminal, notFound }
 
+enum FreezeOutcome { frozen, replayed, changedRejected, notOpenRejected }
+
 class CampaignAttemptRecord {
   CampaignAttemptRecord({
     required this.runKey,
@@ -473,40 +475,58 @@ class CampaignStore {
   }
 
   /// 동결 판(items + 항목별 색인)을 저장한다. 호출자는 checkpoint 쓰기와
-  /// 같은 tx executor를 넘긴다. 이미 있는 행은 덮어쓰지 않는다(불변).
-  Future<void> freezeAttemptBoard(
+  /// 같은 tx executor를 넘긴다.
+  ///
+  /// 불변식: ① 그 attempt가 run의 현재 open attempt일 때만 ② 최초 1회만
+  /// 저장하고 이후는 **전체 내용이 같은 멱등 재생**만 허용(달라진 집합은
+  /// [FreezeOutcome.changedRejected], 변경 0) ③ source 색인은 실제로 저장하는
+  /// 같은 pages에서만 도출 ④ 닫힌 attempt는 새 동결 행을 얻지 못한다.
+  Future<FreezeOutcome> freezeAttemptBoard(
     CampaignRunKey key,
     int attemptSeq, {
     required List<List<Map<String, Object?>>> pages,
     required DatabaseExecutor executor,
   }) async {
+    final run = await executor.query('campaign_runs',
+        columns: ['attempt_seq'],
+        where: 'run_key=?',
+        whereArgs: [key.stableId]);
+    final attempt = await executor.query('campaign_attempts',
+        columns: ['state'],
+        where: 'run_key=? AND attempt_seq=?',
+        whereArgs: [key.stableId, attemptSeq]);
+    if (run.isEmpty ||
+        (run.single['attempt_seq'] as num).toInt() != attemptSeq ||
+        attempt.isEmpty ||
+        attempt.single['state'] != 'open') {
+      return FreezeOutcome.notOpenRejected;
+    }
+    final existing = await loadFrozenPages(key, attemptSeq, executor);
+    if (existing.isNotEmpty) {
+      return jsonEncode(existing) == jsonEncode(pages)
+          ? FreezeOutcome.replayed
+          : FreezeOutcome.changedRejected;
+    }
     for (var i = 0; i < pages.length; i++) {
-      await executor.insert(
-        'campaign_attempt_items',
-        {
+      await executor.insert('campaign_attempt_items', {
+        'run_key': key.stableId,
+        'attempt_seq': attemptSeq,
+        'page_idx': i,
+        'items_json': jsonEncode(pages[i]),
+      });
+      for (final item in pages[i]) {
+        await executor.insert('campaign_attempt_source', {
           'run_key': key.stableId,
           'attempt_seq': attemptSeq,
-          'page_idx': i,
-          'items_json': jsonEncode(pages[i]),
-        },
-        conflictAlgorithm: ConflictAlgorithm.ignore,
-      );
-      for (final item in pages[i]) {
-        await executor.insert(
-          'campaign_attempt_source',
-          {
-            'run_key': key.stableId,
-            'attempt_seq': attemptSeq,
-            'source_key': item['source_report_key'],
-            'content_revision': item['content_revision'],
-            'raw_sha': item['raw_sha256'],
-            'supp_sha': item['supplement_sha256'],
-            'state': item['state'],
-          },
-          conflictAlgorithm: ConflictAlgorithm.ignore,
-        );
+          'source_key': item['source_report_key'],
+          'content_revision': item['content_revision'],
+          'raw_sha': item['raw_sha256'],
+          'supp_sha': item['supplement_sha256'],
+          'state': item['state'],
+        });
       }
     }
+    return FreezeOutcome.frozen;
   }
 
   Future<List<List<Map<String, Object?>>>> loadFrozenPages(
@@ -671,6 +691,7 @@ class CampaignStore {
     DateTime? at, {
     required String owner,
     required DateTime now,
+    int? expectedAttemptSeq,
     DatabaseExecutor? executor,
   }) =>
       _guarded(
@@ -679,6 +700,7 @@ class CampaignStore {
         {'next_retry_ms': at?.toUtc().millisecondsSinceEpoch},
         now,
         executor,
+        expectedAttemptSeq: expectedAttemptSeq,
       );
 
   /// Time passing never completes a run (7-day rule): returns false always.

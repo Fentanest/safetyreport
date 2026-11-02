@@ -176,6 +176,51 @@ void main() {
       expect(await store.db.query('campaign_attempt_source', orderBy: 'source_key'), before);
     });
 
+    test('동결 API: 달라진 집합은 거절(색인=페이지), 동일 재생은 멱등, 닫힌/비현재 attempt는 거절', () async {
+      final store = await started();
+      final k = keyOf();
+      Future<FreezeOutcome> freeze(int seq, List<List<Map<String, Object?>>> pages) =>
+          store.transaction((tx) =>
+              store.freezeAttemptBoard(k, seq, pages: pages, executor: tx));
+      expect(await freeze(1, [[itemJson(1)]]), FreezeOutcome.frozen);
+      expect(await freeze(1, [[itemJson(1)]]), FreezeOutcome.replayed);
+      expect(await freeze(1, [[itemJson(1), itemJson(2)]]),
+          FreezeOutcome.changedRejected);
+      expect(await freeze(1, [[itemJson(1)], [itemJson(9)]]),
+          FreezeOutcome.changedRejected);
+      expect(await freeze(2, [[itemJson(1)]]), FreezeOutcome.notOpenRejected,
+          reason: '현재 attempt가 아님');
+      var idx = await store.db.query('campaign_attempt_source', orderBy: 'source_key');
+      expect(idx.map((e) => e['source_key']),
+          (await store.loadFrozenPages(k, 1)).expand((e) => e).map((e) => e['source_report_key']));
+      await store.rollAttempt(k, reason: 'rollover', expectedSeq: 1, now: t0);
+      final before = await store.db.query('campaign_attempt_items');
+      expect(await freeze(1, [[itemJson(1)], [itemJson(9)]]),
+          FreezeOutcome.notOpenRejected);
+      expect(await store.db.query('campaign_attempt_items'), before);
+      // reopen 뒤에도 같다
+      await store.db.close();
+      final again = await open();
+      idx = await again.db.query('campaign_attempt_source');
+      expect(idx, hasLength(1));
+      expect(await again.db.query('campaign_attempt_items'), before);
+    });
+
+    test('setNextRetry도 attempt CAS: 옛 attempt의 늦은 재시도 시각은 거절', () async {
+      final store = await started();
+      final k = keyOf();
+      await store.rollAttempt(k, reason: 'rollover', expectedSeq: 1, now: t0);
+      expect(
+          await store.setNextRetry(k, t0.add(const Duration(hours: 1)),
+              owner: owner, now: t0, expectedAttemptSeq: 1),
+          isFalse);
+      expect((await store.loadRun(k))!.nextRetryAt, isNull);
+      expect(
+          await store.setNextRetry(k, t0.add(const Duration(hours: 1)),
+              owner: owner, now: t0, expectedAttemptSeq: 2),
+          isTrue);
+    });
+
     test('roll tx 중 crash는 옛 attempt/checkpoint를 그대로 둔다', () async {
       final store = await started();
       final k = keyOf();
@@ -219,7 +264,7 @@ void main() {
             'dataset_key': 'd',
             'purpose': 'campaign',
             'campaign_generation': 3,
-            if (attempt != null) 'attempt_seq': attempt,
+            'attempt_seq': ?attempt,
             'manifest_version': 'mv',
             'run_id': 'r',
             'source_report_id': 's',

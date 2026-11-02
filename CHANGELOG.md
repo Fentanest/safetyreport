@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-11-02 — M1c-A 검수 지적 반영 (동결 불변·전송 fence·committed 업그레이드)
+
+- 동결 API(`freezeAttemptBoard`)는 현재 open attempt에서 최초 1회만 저장하고, 이후는 전체 내용이 같은 재생만 허용한다. 달라진 집합과 닫힌/비현재 attempt는 거절(변경 0)하며 source 색인은 저장하는 같은 pages에서만 도출한다. sender의 checkpoint tx는 동결 확인을 먼저 하고 CAS가 0행이면 tx 전체를 되돌린다.
+- attempt 확인을 저장뿐 아니라 서명 뒤·HTTP 직전·인증 재시도 fence(`_checkpointFenced`)와 재시도 시각 저장(`setNextRetry`)에도 적용했다. 서명 await 중 roll이 확정되면 옛 attempt의 manifest/commit HTTP는 나가지 않는다.
+- 이전 버전이 끝낸 committed run은 재개 때 저장 digest와 board digest가 같음을 확인한 뒤 원 manifest_version 그대로 동결 items/색인을 정착한다(새 요청 0). board가 달라졌으면 추측해 동결하지 않는다.
+
 ## 2026-11-02 — M1c-A campaign attempt 계약 (D53)
 
 - `campaign_attempts` 표와 `campaign_runs.attempt_seq` CAS를 추가했다. 모든 run은 항상 open attempt 1개를 가지며(신규 run은 같은 tx에서 attempt 1, 기존 DB는 `init`에서 보충), `rollAttempt(reason=rollover|content_change|stale_target, expectedSeq)`는 한 tx에서 옛 attempt의 checkpoint를 archived로 보존하고 새 미동결 attempt를 연다. 기대 seq 불일치·종결 run은 변경 0이다.
