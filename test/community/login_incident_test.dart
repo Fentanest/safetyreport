@@ -1,4 +1,4 @@
-import 'package:safetyreport/services/community_identity_transition.dart';
+import '../support/auth_protocol_adapter.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -17,6 +17,8 @@ import 'fixed_random.dart';
 
 const url = 'https://fixture.supabase.test';
 void main() {
+  setUp(installAuthProtocolAdapter);
+  tearDown(clearAuthProtocolAdapter);
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
   for (final existing in [false, true]) {
@@ -56,6 +58,7 @@ void main() {
                 now.add(const Duration(hours: 1)).millisecondsSinceEpoch ~/
                 1000,
             'user_id': 'fixture-user',
+      'login_instance':'protocol-fixture-login',
             'display_name': 'fixture',
             'has_email': false,
             'state': 'active',
@@ -141,7 +144,7 @@ void main() {
           }
           fail('unexpected endpoint');
         });
-        final svc = CommunityAuthService(identityTransitions: CommunityIdentityTransition.uncoordinatedForTesting(),
+        final svc = CommunityAuthService(
           config: CommunityAuthConfig.validate(
             url: url,
             key: 'sb_publishable_fixture',
@@ -291,7 +294,7 @@ void main() {
         if (r.url.path.endsWith('/user')) return stalled.future;
         return http.Response('', 204);
       });
-      final svc = CommunityAuthService(identityTransitions: CommunityIdentityTransition.uncoordinatedForTesting(),
+      final svc = CommunityAuthService(
         config: CommunityAuthConfig.validate(
           url: url,
           key: 'sb_publishable_fixture',

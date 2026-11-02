@@ -1,12 +1,10 @@
-import 'community_session_fence.dart';
-import 'community_identity_transition.dart';
 import 'app_storage_scope.dart';
+import '../community/auth/auth_commit_fence.dart';
+import 'sync_operation_admission.dart';
 import '../community/cloud_availability.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
-import 'dart:io' show Platform;
-import 'package:flutter/services.dart';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show ValueNotifier, visibleForTesting;
@@ -200,15 +198,10 @@ class CommunityAuthService {
     Random? random,
     Duration timeout = const Duration(seconds: 15),
     CommunityRefreshLock? refreshLock,
-    CommunityIdentityTransition? identityTransitions,
+    AuthSessionTransitions? sessionTransitions,
   }) : config = config ?? CommunityAuthConfig.fromEnvironment,
-       _refreshLock =
-           refreshLock ??
-           (identityTransitions?.coordinated == false
-               ? _uncoordinatedAuthLock
-               : defaultCommunityRefreshLock),
-       identityTransitions =
-           identityTransitions ?? CommunityIdentityTransition(),
+       _refreshLock = refreshLock ?? defaultCommunityRefreshLock,
+       _sessionTransitions = sessionTransitions,
        _client = client,
        _storage = storage ?? _defaultStorage,
        _launcher = launcher ?? _launchExternal,
@@ -227,94 +220,75 @@ class CommunityAuthService {
       launchUrl(uri, mode: LaunchMode.externalApplication);
 
   final CommunityRefreshLock _refreshLock;
-  final CommunityIdentityTransition identityTransitions;
-  static final _sessionLockZone = Object();
-  static final _identityRevisionZone = Object();
+  final AuthSessionTransitions? _sessionTransitions;
+  AuthSessionTransitions? get sessionTransitions =>
+      _sessionTransitions ?? AuthCommitFenceBindings.sessionTransitions;
+  final _sessionLatch = AuthSessionWriterLatch();
+
+  Future<void> _changeSession(
+    AuthSessionChange change,
+    Future<void> Function() effect,
+  ) async {
+    final transitions = sessionTransitions;
+    if (transitions == null) {
+      throw const AuthFenceWait('transition_provider_unavailable');
+    }
+    await transitions.apply(
+      change,
+      effect: effect,
+      readSession: externalAuthSession,
+    );
+  }
+
+  /// Single strict external snapshot. connectedAt hash is diagnostics only.
+  Future<ExternalAuthSession?> externalAuthSession() async {
+    AuthCommitFence.requireOutsideSql();
+    try {
+      final raw = await _storage.read(key: sessionKey);
+      if (raw == null) return null;
+      final session = _StoredSession.decode(raw);
+      if (session == null) throw const AuthFenceWait('auth_session_invalid');
+      return ExternalAuthSession(
+        ownerId: session.userId,
+        loginInstance: session.loginInstance,
+        usable: session.isActive && !_hasForeignIssuer(session),
+      );
+    } on AuthFenceWait {
+      rethrow;
+    } catch (_) {
+      throw const AuthStorageWait();
+    }
+  }
+
+  Future<void> _retireExpected(ExternalAuthSession expected) async {
+    final owner = expected.ownerId, tag = expected.loginInstance;
+    if (owner == null || owner.isEmpty || tag == null || tag.isEmpty) {
+      throw const AuthFenceWait('legacy_session_requires_explicit_binding');
+    }
+    await _changeSession(
+      AuthSessionChange(AuthTransitionTarget.reauth(owner, tag)),
+      () async {
+        final current = await _readSession();
+        if (current == null ||
+            current.userId != owner ||
+            current.loginInstance != tag) {
+          throw const AuthFenceWait('auth_session_changed');
+        }
+        await _storage.write(
+          key: sessionKey,
+          value: current.markReauthRequired().encode(),
+        );
+      },
+    );
+    _accountIdentityRevision++;
+  }
+
   _CandidateSession? _candidate;
   Future<CommunityLinkOutcome>? _linkInFlight;
   Future<CommunityTokenResult>? _tokenInFlight;
   int _noticeSerial = 0;
   int _accountIdentityRevision = 0;
   int get accountIdentityRevision => _accountIdentityRevision;
-
-  Future<T> _sessionLocked<T>(Future<T> Function() body) async {
-    if (identityTransitions.coordinated) {
-      return CommunitySessionFence().run(body);
-    }
-    // Protocol-only fixtures/compatibility callers cannot publish authority.
-    if (Zone.current[_sessionLockZone] == true) return body();
-    T? value;
-    var ran = false;
-    await _refreshLock(
-      () => runZoned(() async {
-        value = await body();
-        ran = true;
-        return const CommunityTokenResult(CommunityTokenStatus.ok);
-      }, zoneValues: {_sessionLockZone: true}),
-    );
-    if (!ran) throw const IdentityTransitionFailure('session_lock_unavailable');
-    return value as T;
-  }
-
-  Future<T> withAuthoritySession<T>(Future<T> Function() body) async {
-    if (!identityTransitions.coordinated) {
-      throw const IdentityTransitionFailure('uncoordinated_auth');
-    }
-    return _sessionLocked(body);
-  }
-
-  Future<T> _identityChange<T>(int revision, Future<T> Function() body) async {
-    final nested = Zone.current[_identityRevisionZone];
-    if (nested is _IdentityRevision &&
-        identical(nested.owner, this) &&
-        nested.active) {
-      if (_accountIdentityRevision != revision) {
-        throw const IdentityTransitionFailure('identity_changed');
-      }
-      nested.revision = revision;
-      return body();
-    }
-    final pin = _IdentityRevision(this, revision);
-    void memory() {
-      if (_accountIdentityRevision != pin.revision) {
-        throw const IdentityTransitionFailure('identity_changed');
-      }
-    }
-
-    try {
-      return await identityTransitions.change(
-        () => _sessionLocked(() async {
-          memory();
-          return runZoned(body, zoneValues: {_identityRevisionZone: pin});
-        }),
-        checkMemory: memory,
-      );
-    } finally {
-      pin.active = false;
-    }
-  }
-
-  /// Local active identity only. No refresh, HTTP, or storage writes.
-  Future<({String owner, String loginEpoch})?> readAuthorityIdentity() async {
-    final s = await _readSession();
-    if (!config.isConfigured ||
-        s == null ||
-        !s.isActive ||
-        s.connectedAt == null ||
-        _hasForeignIssuer(s)) {
-      return null;
-    }
-    return (
-      owner: s.userId,
-      loginEpoch: sha256
-          .convert(
-            utf8.encode(
-              '${s.userId}|${s.connectedAt!.toUtc().toIso8601String()}',
-            ),
-          )
-          .toString(),
-    );
-  }
 
   // ── 상태 ──────────────────────────────────────────────────
 
@@ -591,16 +565,17 @@ class CommunityAuthService {
   }
 
   Future<bool> _confirmCandidateOnce() async {
-    final revision = ++_accountIdentityRevision;
+    _accountIdentityRevision++;
     final c = _candidate;
     if (c == null) return false;
     final _StoredSession? old;
     try {
       old = await _readSession();
-      await _identityChange(
-        revision,
-        () => _storage.write(key: sessionKey, value: _sessionFor(c).encode()),
-      );
+      await _changeSession(c.change, () async {
+        await _storage.write(key: sessionKey, value: _sessionFor(c).encode());
+      });
+    } on AuthFenceWait {
+      rethrow;
     } catch (_) {
       if (identical(_candidate, c)) {
         final cur = state.value;
@@ -627,6 +602,7 @@ class CommunityAuthService {
     refreshToken: c.tokens.refresh,
     expiresAt: c.tokens.expiresAt,
     userId: c.user.id,
+    loginInstance: c.loginInstance,
     displayName: c.user.displayName,
     hasEmail: c.user.hasEmail,
     connectedAt: _now(),
@@ -731,12 +707,13 @@ class CommunityAuthService {
     if (kakaoId == null) {
       throw const CommunityKakaoIdUnavailable('kakao_id_missing');
     }
-    await _sessionLocked(() async {
+    await _sessionLatch.run(() async {
       final current = await _readSession();
       if (current == null ||
           current.userId != s.userId ||
-          current.connectedAt != s.connectedAt) {
-        throw const CommunityKakaoIdUnavailable('scope_changed');
+          current.loginInstance != s.loginInstance ||
+          current.refreshToken != s.refreshToken) {
+        throw const CommunityKakaoIdUnavailable('session_changed');
       }
       await _storage.write(
         key: sessionKey,
@@ -788,11 +765,18 @@ class CommunityAuthService {
     // (refresh_token_already_used → 재로그인 표시로 덮어씀). community.db lease 로 갱신 구간을 isolate 간 직렬화하고,
     // 잠금을 잡은 뒤 저장소를 다시 읽어 이미 갱신됐으면 그 값을 쓴다.
     try {
-      return await _sessionLocked(() => _refreshLocked(rejected));
-    } on IdentityTransitionFailure {
-      return const CommunityTokenResult(
-        CommunityTokenStatus.temporarilyUnavailable,
+      return await _sessionLatch.run(
+        () => _refreshLock(() => _refreshLocked(rejected)),
       );
+    } on AuthTransitionRequired catch (required) {
+      // Never reverse admission order or drain our own entered native unit.
+      if (AuthExecutionContext.current != null ||
+          SyncOperationAdmission.hasOwner) {
+        rethrow;
+      }
+      await _retireExpected(required.session);
+      if (_candidate == null) await _emitBase(notice: '커뮤니티 계정에 다시 로그인해야 합니다.');
+      return const CommunityTokenResult(CommunityTokenStatus.reauthRequired);
     }
   }
 
@@ -837,7 +821,11 @@ class CommunityAuthService {
       }
       // 갱신하는 동안 세션이 바뀌었으면(연결 해제·교체) 덮어쓰지 않는다.
       final current = await _readSession();
-      if (current == null || current.refreshToken != s.refreshToken) {
+      if (current == null ||
+          current.refreshToken != s.refreshToken ||
+          current.userId != s.userId ||
+          current.loginInstance != s.loginInstance ||
+          current.accessToken != s.accessToken) {
         return _fromCurrent(current);
       }
       // 회전된 access+refresh 를 한 번에 저장.
@@ -855,30 +843,20 @@ class CommunityAuthService {
     }
     if (_isInvalidGrant(res)) {
       final current = await _readSession();
-      if (current == null || current.refreshToken != s.refreshToken) {
+      if (current == null ||
+          current.refreshToken != s.refreshToken ||
+          current.userId != s.userId ||
+          current.loginInstance != s.loginInstance ||
+          current.accessToken != s.accessToken) {
         return _fromCurrent(current);
       }
-      final revision = ++_accountIdentityRevision;
-      try {
-        await _identityChange(revision, () async {
-          final latest = await _readSession();
-          if (latest?.refreshToken != s.refreshToken) {
-            throw const IdentityTransitionFailure('identity_changed');
-          }
-          await _storage.write(
-            key: sessionKey,
-            value: s.markReauthRequired().encode(),
-          );
-        });
-      } on IdentityTransitionFailure {
-        return const CommunityTokenResult(
-          CommunityTokenStatus.temporarilyUnavailable,
-        );
-      }
-      if (_candidate == null) {
-        await _emitBase(notice: '커뮤니티 계정에 다시 로그인해야 합니다.');
-      }
-      return const CommunityTokenResult(CommunityTokenStatus.reauthRequired);
+      throw AuthTransitionRequired(
+        ExternalAuthSession(
+          ownerId: s.userId,
+          loginInstance: s.loginInstance,
+          usable: s.isActive,
+        ),
+      );
     }
     // 5xx·429·그 밖의 응답 — 세션은 유지.
     return stillValid
@@ -915,61 +893,63 @@ class CommunityAuthService {
 
   /// `logout?scope=local`(best effort) 후 로컬 세션 삭제. scope 를 빼면 global(모든 기기) 이므로 항상 local.
   Future<CommunityDisconnectResult> disconnect() async {
-    final revision = ++_accountIdentityRevision;
+    _accountIdentityRevision++;
     final inflight = _tokenInFlight;
     if (inflight != null) {
       try {
         await inflight;
       } catch (_) {}
     }
-    return _identityChange(revision, () async {
-      final candidate = _candidate;
-      _candidate = null;
-      if (candidate != null) unawaited(_logoutLocal(candidate.tokens.access));
-      final s = await _readSession();
-      var confirmed = false;
-      if (s != null && !s.reauthRequired && s.accessToken.isNotEmpty) {
-        var access = s.accessToken;
-        if (!s.expiresAt.isAfter(_now())) {
-          final t = await getAccessTokenResult();
-          access = t.accessToken ?? '';
+    final candidate = _candidate;
+    _candidate = null;
+    if (candidate != null) unawaited(_logoutLocal(candidate.tokens.access));
+    final s = await _readSession();
+    var confirmed = false;
+    await _changeSession(
+      AuthSessionChange(AuthTransitionTarget.logout()),
+      () async {
+        final current = await _readSession();
+        if (current != null && current.accessToken.isNotEmpty) {
+          confirmed = await _logoutLocal(current.accessToken);
         }
-        if (access.isNotEmpty) confirmed = await _logoutLocal(access);
-      }
-      await _storage.delete(key: 'community_v3_attestation_pending');
-      await _storage.delete(key: sessionKey);
-      await _emitBase(
-        notice: s == null
-            ? null
-            : confirmed
-            ? '커뮤니티 계정 연결을 해제했습니다.'
-            : '이 기기의 연결은 해제했습니다. 서버 로그아웃은 확인하지 못했습니다.',
-      );
-      return CommunityDisconnectResult(
-        hadSession: s != null,
-        serverLogoutConfirmed: confirmed,
-      );
-    });
+        await _storage.delete(key: 'community_v3_attestation_pending');
+        await _storage.delete(key: sessionKey);
+      },
+    );
+    await _emitBase(
+      notice: s == null
+          ? null
+          : confirmed
+          ? '커뮤니티 계정 연결을 해제했습니다.'
+          : '이 기기의 연결은 해제했습니다. 서버 로그아웃은 확인하지 못했습니다.',
+    );
+    return CommunityDisconnectResult(
+      hadSession: s != null,
+      serverLogoutConfirmed: confirmed,
+    );
   }
 
   /// 실행 모드 변경(`ReportProvider.resetConfig`) — Standalone 커뮤니티 세션·대기 로그인을 지운다.
   /// 서버 로그아웃은 기다리지 않는다(best effort). 토큰을 다른 곳으로 옮기지 않는다.
   Future<void> clearForModeChange() async {
-    final revision = ++_accountIdentityRevision;
-    return _identityChange(revision, () async {
-      final candidate = _candidate;
-      _candidate = null;
-      final s = await _readSession();
-      await _storage.delete(key: 'community_v3_attestation_pending');
-      await _storage.delete(key: sessionKey);
-      await _storage.delete(key: pendingLoginKey);
-      await _storage.delete(key: consumedCallbackKey);
-      if (candidate != null) unawaited(_logoutLocal(candidate.tokens.access));
-      if (s != null && s.accessToken.isNotEmpty) {
-        unawaited(_logoutLocal(s.accessToken));
-      }
-      await _emitBase();
-    });
+    _accountIdentityRevision++;
+    final candidate = _candidate;
+    _candidate = null;
+    final s = await _readSession();
+    await _changeSession(
+      AuthSessionChange(AuthTransitionTarget.logout(modeClear: true)),
+      () async {
+        await _storage.delete(key: 'community_v3_attestation_pending');
+        await _storage.delete(key: sessionKey);
+        await _storage.delete(key: pendingLoginKey);
+        await _storage.delete(key: consumedCallbackKey);
+      },
+    );
+    if (candidate != null) unawaited(_logoutLocal(candidate.tokens.access));
+    if (s != null && s.accessToken.isNotEmpty) {
+      unawaited(_logoutLocal(s.accessToken));
+    }
+    await _emitBase();
   }
 
   Future<bool> _logoutLocal(String accessToken) async {
@@ -1032,33 +1012,32 @@ class CommunityAuthService {
   }
 
   Future<void> _retireForeignSession() async {
-    if (!_hasForeignIssuer(await _readSession())) return;
-    try {
-      await _sessionLocked(_retireForeignSessionLocked);
-    } on IdentityTransitionFailure {
-      /* no unsafe retirement fallback */
-    }
+    final current = await _readSession();
+    if (!_hasForeignIssuer(current)) return;
+    await _retireExpected(
+      ExternalAuthSession(
+        ownerId: current!.userId,
+        loginInstance: current.loginInstance,
+        usable: false,
+      ),
+    );
+    _emit(
+      CommunityAccountPhase.reauthRequired,
+      account: current.info,
+      notice: '커뮤니티 계정으로 다시 로그인해 주세요.',
+    );
   }
 
   Future<CommunityTokenResult> _retireForeignSessionLocked() async {
-    // 다른 isolate 가 새 로그인을 저장했을 수 있으므로 잠금 뒤 다시 읽는다.
     final current = await _readSession();
     if (!_hasForeignIssuer(current)) return _fromCurrent(current);
-    final retired = current!.markReauthRequired();
-    final revision = ++_accountIdentityRevision;
-    await _identityChange(revision, () async {
-      final latest = await _readSession();
-      if (latest?.refreshToken != current.refreshToken) {
-        throw const IdentityTransitionFailure('identity_changed');
-      }
-      await _storage.write(key: sessionKey, value: retired.encode());
-    });
-    _emit(
-      CommunityAccountPhase.reauthRequired,
-      account: retired.info,
-      notice: '커뮤니티 계정으로 다시 로그인해 주세요.',
+    throw AuthTransitionRequired(
+      ExternalAuthSession(
+        ownerId: current!.userId,
+        loginInstance: current.loginInstance,
+        usable: false,
+      ),
     );
-    return const CommunityTokenResult(CommunityTokenStatus.reauthRequired);
   }
 
   Future<String?> _safeRead(String key) async {
@@ -1250,10 +1229,17 @@ class _User {
 class _CandidateSession {
   final _Tokens tokens;
   final _User user;
-  const _CandidateSession(this.tokens, this.user);
+  _CandidateSession(this.tokens, this.user) : loginInstance = newUuidV4() {
+    change = AuthSessionChange(
+      AuthTransitionTarget.login(user.id, loginInstance),
+    );
+  }
+  final String loginInstance;
+  late final AuthSessionChange change;
 }
 
 class _StoredSession {
+  final String? loginInstance;
   final String accessToken;
   final String refreshToken;
   final DateTime expiresAt;
@@ -1267,6 +1253,7 @@ class _StoredSession {
   final String? kakaoId;
 
   const _StoredSession({
+    this.loginInstance,
     required this.accessToken,
     required this.refreshToken,
     required this.expiresAt,
@@ -1293,6 +1280,7 @@ class _StoredSession {
     refreshToken: refreshToken ?? this.refreshToken,
     expiresAt: expiresAt ?? this.expiresAt,
     userId: userId,
+    loginInstance: loginInstance,
     displayName: displayName,
     hasEmail: hasEmail,
     connectedAt: connectedAt,
@@ -1306,6 +1294,7 @@ class _StoredSession {
     refreshToken: '',
     expiresAt: DateTime.fromMillisecondsSinceEpoch(0),
     userId: userId,
+    loginInstance: loginInstance,
     displayName: displayName,
     hasEmail: hasEmail,
     connectedAt: connectedAt,
@@ -1319,6 +1308,7 @@ class _StoredSession {
     'refresh_token': refreshToken,
     'expires_at': expiresAt.millisecondsSinceEpoch ~/ 1000,
     'user_id': userId,
+    if (loginInstance != null) 'login_instance': loginInstance,
     'display_name': displayName,
     'has_email': hasEmail,
     'connected_at': connectedAt?.toUtc().toIso8601String(),
@@ -1337,6 +1327,7 @@ class _StoredSession {
           ((j['expires_at'] as num?) ?? 0).toInt() * 1000,
         ),
         userId: j['user_id'] as String? ?? '',
+        loginInstance: j['login_instance'] as String?,
         displayName: j['display_name'] as String? ?? '카카오 사용자',
         hasEmail: j['has_email'] as bool? ?? false,
         connectedAt: connected == null
@@ -1364,72 +1355,8 @@ typedef CommunityRefreshLock =
 /// community.db 를 열 수 없으면(테스트·손상) 잠금 없이 실행한다.
 Future<CommunityTokenResult> communityDbRefreshLock(
   Future<CommunityTokenResult> Function() body,
-) async {
-  CommunityStore store;
-  try {
-    store = await CommunityStore.open();
-  } catch (_) {
-    return body();
-  }
-  final owner = 'auth:${newUuidV4()}';
-  final deadline = DateTime.now().add(const Duration(seconds: 20));
-  while (!await store.acquireLease(
-    'auth_refresh',
-    owner,
-    const Duration(seconds: 30),
-  )) {
-    if (DateTime.now().isAfter(deadline)) {
-      return const CommunityTokenResult(
-        CommunityTokenStatus.temporarilyUnavailable,
-      );
-    }
-    await Future<void>.delayed(const Duration(milliseconds: 200));
-  }
-  try {
-    return await body();
-  } finally {
-    await store.releaseLease('auth_refresh', owner);
-  }
-}
+) => AuthSessionWriterLatch().run(body);
 
-/// Diagnostics can refresh a JWT even if community.db is unavailable. Android's
-/// native file lock coordinates engines without using the broken database.
 Future<CommunityTokenResult> defaultCommunityRefreshLock(
   Future<CommunityTokenResult> Function() body,
-) async {
-  if (!Platform.isAndroid) return communityDbRefreshLock(body);
-  const channel = MethodChannel('com.fentanest.mysafetyreport/attestation');
-  final owner = newUuidV4();
-  final wait = Stopwatch()..start();
-  while (wait.elapsed < const Duration(seconds: 30)) {
-    final acquired =
-        await channel.invokeMethod<bool>('authLockAcquire', {
-          'lease_id': owner,
-        }) ==
-        true;
-    if (acquired) {
-      try {
-        return await body();
-      } finally {
-        await channel.invokeMethod<void>('authLockRelease', {
-          'lease_id': owner,
-        });
-      }
-    }
-    await Future<void>.delayed(const Duration(milliseconds: 200));
-  }
-  return const CommunityTokenResult(
-    CommunityTokenStatus.temporarilyUnavailable,
-  );
-}
-
-class _IdentityRevision {
-  _IdentityRevision(this.owner, this.revision);
-  final Object owner;
-  int revision;
-  bool active = true;
-}
-
-Future<CommunityTokenResult> _uncoordinatedAuthLock(
-  Future<CommunityTokenResult> Function() body,
-) => body();
+) => AuthSessionWriterLatch().run(body);

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../auth/auth_commit_fence.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:sqflite/sqflite.dart';
 import '../../services/app_storage_scope.dart';
@@ -71,12 +72,25 @@ Map<String, Object?> _decodeState(Object? value, int bytes, int rowId) {
   };
 }
 
+typedef V3WriteExecutor =
+    Future<T> Function<T>(Future<T> Function(Transaction) action);
+
 class SqlV3State implements AtomicV3State {
   // M1b item6: Database가 아니라 DatabaseExecutor를 받는다. 호출자가 sqflite
   // transaction 콜백의 tx를 넘기면 v3 state 쓰기가 그 트랜잭션에 참여한다
   // (challenge store·campaign store와 같은 joint transaction).
   // Database는 DatabaseExecutor이므로 기존 호출(store.db)은 그대로 된다.
-  SqlV3State(this.db, this.scope, {this.transactionCurrent});
+  SqlV3State(
+    this.db,
+    this.scope, {
+    this.transactionCurrent,
+    this.writeExecutor,
+    this.authTicket,
+    this.authContext,
+  });
+  final V3WriteExecutor? writeExecutor;
+  final AuthTicket? authTicket;
+  final AuthWriteContext? authContext;
   final Future<bool> Function(DatabaseExecutor)? transactionCurrent;
   @override
   Future<T> atomic<T>(Future<T> Function(V3State tx) action) async {
@@ -84,18 +98,39 @@ class SqlV3State implements AtomicV3State {
       if (transactionCurrent != null && !await transactionCurrent!(ex)) {
         throw const V3Failure('context_mismatch', retryable: false);
       }
-      return action(SqlV3State(ex, scope));
+      final result = await action(
+        SqlV3State(
+          ex,
+          scope,
+          authTicket: authTicket,
+          authContext: AuthWriteContext.current,
+        ),
+      );
+      if (transactionCurrent != null && !await transactionCurrent!(ex)) {
+        throw const V3Failure('context_mismatch', retryable: false);
+      }
+      return result;
     }
 
-    if (db is Database) return (db as Database).transaction(apply);
+    if (db is Database) {
+      if (writeExecutor != null) return writeExecutor!<T>((tx) => apply(tx));
+      return (db as Database).transaction(apply);
+    }
     return apply(db);
   }
 
   final DatabaseExecutor db;
   final String scope;
-  Future<void> initialize() => db.execute(
-    'CREATE TABLE IF NOT EXISTS v3_client_state(scope TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(scope,key))',
-  );
+  Future<void> initialize() async {
+    Future<void> create(DatabaseExecutor ex) => ex.execute(
+      'CREATE TABLE IF NOT EXISTS v3_client_state(scope TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(scope,key))',
+    );
+    if (db is Database && writeExecutor != null) {
+      return writeExecutor!<void>(create);
+    }
+    return create(db);
+  }
+
   @override
   Future<Map<String, Object?>?> read(String key) async {
     final rows = await db.rawQuery(
@@ -135,6 +170,9 @@ class SqlV3State implements AtomicV3State {
 
   @override
   Future<void> write(String key, Map<String, Object?> value) async {
+    if (db is Database && writeExecutor != null) {
+      return atomic((tx) => tx.write(key, value));
+    }
     await db.insert('v3_client_state', {
       'scope': scope,
       'key': key,
@@ -144,6 +182,9 @@ class SqlV3State implements AtomicV3State {
 
   @override
   Future<void> remove(String key) async {
+    if (db is Database && writeExecutor != null) {
+      return atomic((tx) => tx.remove(key));
+    }
     await db.delete(
       'v3_client_state',
       where: 'scope=? AND key=?',

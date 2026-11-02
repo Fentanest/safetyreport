@@ -1,4 +1,4 @@
-import 'package:safetyreport/services/community_identity_transition.dart';
+import '../support/auth_protocol_adapter.dart';
 // 모바일(Standalone) 커뮤니티 경로 — 실제 로컬 통합 스택(합성 Supabase ci0926-int) 수직 테스트. 기본은 건너뛴다.
 //
 // 실행(map integration worktree 에서 스택·가짜 카카오·함수 서빙이 떠 있어야 한다):
@@ -83,6 +83,8 @@ class _Tokens implements CommunityTokenSource {
 }
 
 void main() {
+  setUp(installAuthProtocolAdapter);
+  tearDown(clearAuthProtocolAdapter);
   sqfliteFfiInit();
   // 앱 prefs(삭제 뒤 차단 표시 등)는 메모리 목 — 플러그인 없이 prefs 가 실패하면 업로더는 fail-closed 로 보류한다.
   SharedPreferences.setMockInitialValues({});
@@ -207,12 +209,13 @@ void main() {
       'refresh_token': session['refresh_token'],
       'expires_at': session['expires_at'] ?? DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600,
       'user_id': (session['user'] as Map)['id'],
+      'login_instance':'protocol-fixture-login',
       'display_name': 'live',
       'has_email': false,
       'connected_at': DateTime.now().toUtc().toIso8601String(),
       'state': 'active',
     });
-    final svc = CommunityAuthService(identityTransitions: CommunityIdentityTransition.uncoordinatedForTesting(),
+    final svc = CommunityAuthService(
       config: CommunityAuthConfig.validate(url: api, key: key, allowLoopbackHttp: true),
       storage: const FlutterSecureStorage(),
     );

@@ -1,4 +1,4 @@
-import 'package:safetyreport/services/community_identity_transition.dart';
+import '../support/auth_protocol_adapter.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/widgets.dart';
@@ -15,6 +15,8 @@ import 'package:safetyreport/services/community_auth_service.dart';
 import 'fake_account.dart';
 
 void main() {
+  setUp(installAuthProtocolAdapter);
+  tearDown(clearAuthProtocolAdapter);
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
   for (final scenario in [
@@ -44,6 +46,7 @@ void main() {
                   .millisecondsSinceEpoch ~/
               1000,
           'user_id': 'fixture-old-user',
+      'login_instance':'protocol-fixture-login',
           'display_name': 'fixture',
           'state': 'active',
           'kakao_id': '12345',
@@ -61,7 +64,7 @@ void main() {
         ),
       );
       var authRequests = 0;
-      final auth = CommunityAuthService(identityTransitions: CommunityIdentityTransition.uncoordinatedForTesting(),
+      final auth = CommunityAuthService(
         config: cfg,
         client: MockClient((_) async {
           authRequests++;
@@ -154,7 +157,7 @@ void main() {
           calls++;
           return http.Response('{}', 500);
         });
-        final auth = CommunityAuthService(identityTransitions: CommunityIdentityTransition.uncoordinatedForTesting(),
+        final auth = CommunityAuthService(
           config: cfg,
           client: raw,
           launcher: (_) async => true,

@@ -1,4 +1,4 @@
-import 'package:safetyreport/services/community_identity_transition.dart';
+import '../support/auth_protocol_adapter.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -134,6 +134,8 @@ class _FailFirstSessionWrite extends FlutterSecureStorage {
 }
 
 void main() {
+  setUp(installAuthProtocolAdapter);
+  tearDown(clearAuthProtocolAdapter);
   TestWidgetsFlutterBinding.ensureInitialized();
 
   late Map<String, String> secure;
@@ -147,7 +149,7 @@ void main() {
   );
 
   CommunityAuthService build({CommunityAuthConfig? cfg, CommunityRefreshLock? lock}) =>
-      CommunityAuthService(identityTransitions: CommunityIdentityTransition.uncoordinatedForTesting(),
+      CommunityAuthService(
         config: cfg ?? config,
         refreshLock: lock,
         client: fake.client,
@@ -177,6 +179,7 @@ void main() {
       'refresh_token': refresh,
       'expires_at': expiresAt.millisecondsSinceEpoch ~/ 1000,
       'user_id': userId,
+      'login_instance':'protocol-fixture-login',
       'display_name': name,
       'has_email': false,
       'connected_at': '2026-09-20T01:00:00Z',
@@ -234,7 +237,7 @@ void main() {
     });
 
     test('브라우저를 못 열면 대기 로그인을 지운다', () async {
-      svc = CommunityAuthService(identityTransitions: CommunityIdentityTransition.uncoordinatedForTesting(),
+      svc = CommunityAuthService(
         config: config,
         client: fake.client,
         storage: const FlutterSecureStorage(),
@@ -350,7 +353,7 @@ void main() {
 
     test('D2-05: 새 세션 저장이 실패하면 후보와 확인 화면을 유지하고 다시 누르면 연결된다', () async {
       final failing = _FailFirstSessionWrite();
-      svc = CommunityAuthService(identityTransitions: CommunityIdentityTransition.uncoordinatedForTesting(),
+      svc = CommunityAuthService(
         config: config,
         client: fake.client,
         storage: failing,
@@ -700,7 +703,7 @@ void main() {
 
     test('서버 로그아웃 실패여도 로컬은 지우고 미확인으로 알린다', () async {
       seedSession(expiresAt: now.add(const Duration(hours: 1)));
-      final offline = CommunityAuthService(identityTransitions: CommunityIdentityTransition.uncoordinatedForTesting(),
+      final offline = CommunityAuthService(
         config: config,
         client: MockClient((_) async => throw http.ClientException('off')),
         storage: const FlutterSecureStorage(),

@@ -1,3 +1,4 @@
+import '../support/auth_protocol_adapter.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -41,6 +42,8 @@ Future<void> _takeLease((String, SendPort) args) async {
 }
 
 void main() {
+  setUp(installAuthProtocolAdapter);
+  tearDown(clearAuthProtocolAdapter);
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory dir;
   late CommunityStore store;
@@ -53,7 +56,6 @@ void main() {
   final realBackup = LocalDbService.accountBackupDirectory;
 
   setUp(() async {
-    installAccountSessionFence();
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
     dir = await Directory.systemTemp.createTemp('sr-account-guard-');
@@ -126,7 +128,6 @@ void main() {
     before = await digest(db);
   });
   tearDown(() async {
-    clearAccountSessionFence();
     AccountChangeGuard.afterFenceForTest = null;
     CommunityUploadHooks.beginDeletion = null;
     CommunityUploadHooks.confirmDeletion = null;

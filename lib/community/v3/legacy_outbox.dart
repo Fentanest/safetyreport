@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../auth/auth_commit_fence.dart';
 import 'package:crypto/crypto.dart';
 import 'package:sqflite/sqflite.dart';
 import '../community_store.dart';
@@ -87,11 +88,13 @@ class LegacyOutbox {
     required this.db,
     required this.scope,
     required this.current,
+    this.writeExecutor,
     this.verifyOrigin,
     this.load,
     DateTime Function()? now,
   }) : now = now ?? DateTime.now;
   final Database db;
+  final V3WriteExecutor? writeExecutor;
   final LegacyScope scope;
   final Future<bool> Function(DatabaseExecutor) current;
   final LegacyOriginVerifier? verifyOrigin;
@@ -117,9 +120,13 @@ class LegacyOutbox {
   ];
 
   Future<void> initialize() async {
-    await SqlV3State(db, scope.stateScope).initialize();
-    await V3SourceQueue(db, scope.queueScope, current: current).initialize();
-    await db.transaction((tx) async {
+    await _atomic((tx) async {
+      await SqlV3State(tx, scope.stateScope).initialize();
+      await V3SourceQueue(
+        db,
+        scope.queueScope,
+        current: current,
+      ).initialize(executor: tx);
       for (final sql in [
         'CREATE TABLE IF NOT EXISTS legacy_outbox_disposition(id TEXT PRIMARY KEY, physical_id INTEGER NOT NULL, fingerprint TEXT NOT NULL, scan_scope TEXT NOT NULL, audience TEXT, origin TEXT, decision TEXT NOT NULL, version INTEGER NOT NULL, retry_ms INTEGER, value TEXT NOT NULL)',
         'CREATE INDEX IF NOT EXISTS legacy_disposition_due ON legacy_outbox_disposition(scan_scope,retry_ms)',
@@ -148,7 +155,7 @@ class LegacyOutbox {
 
   Future<T> _atomic<T>(Future<T> Function(Transaction) body) async {
     try {
-      return await db.transaction((tx) async {
+      Future<T> apply(Transaction tx) async {
         if (!await current(tx)) {
           throw const V3Failure('context_mismatch', retryable: false);
         }
@@ -157,7 +164,11 @@ class LegacyOutbox {
           throw const V3Failure('context_mismatch', retryable: false);
         }
         return result;
-      }, exclusive: true);
+      }
+
+      return writeExecutor == null
+          ? await db.transaction(apply, exclusive: true)
+          : await writeExecutor!<T>(apply);
     } on _MetadataOverflow {
       rethrow;
     } on _Stale {
@@ -1557,13 +1568,24 @@ class LegacyOutbox {
     Map<String, Map<String, Object?>>? reservations,
   }) async {
     if (state is! SqlV3State) return;
+    if (state.authTicket != null) {
+      final context = state.authContext;
+      if (context == null ||
+          !identical(context, AuthWriteContext.current) ||
+          !identical(context.executor, state.db) ||
+          !identical(context.execution, state.authTicket!.execution)) {
+        throw const V3Failure('legacy_write_context_required', retryable: true);
+      }
+    }
     final rows = reservations ?? await reservationsFor(state, itemIds);
     for (final row in rows.values) {
       final h = (jsonDecode(row['value'] as String) as Map)
           .cast<String, Object?>();
       if (!itemIds.contains(h['item_id'])) continue;
-      if(h['storage_scope']!=state.scope || h['stage']!='reserved' || h['format_version']!=1) {
-        throw const V3Failure('legacy_reservation_changed',retryable:true);
+      if (h['storage_scope'] != state.scope ||
+          h['stage'] != 'reserved' ||
+          h['format_version'] != 1) {
+        throw const V3Failure('legacy_reservation_changed', retryable: true);
       }
       final proof = h['proof'] as Map;
       final observation = await state.read('observation:${event['event_id']}');

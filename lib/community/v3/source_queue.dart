@@ -54,11 +54,11 @@ class V3SourceItem {
   final String sourceId, state;
   final Map<String, Object?>? input;
   String get identity => v3SourceIdentity(
-        sourceId: sourceId,
-        state: state,
-        rawSha256: (input?['raw'] as Map?)?['sha256'],
-        supplementSha256: input?['supplement_sha256'],
-      );
+    sourceId: sourceId,
+    state: state,
+    rawSha256: (input?['raw'] as Map?)?['sha256'],
+    supplementSha256: input?['supplement_sha256'],
+  );
 }
 
 class V3SourcePage {
@@ -157,31 +157,52 @@ class V3StoredSource {
 /// send time (report_detail_raw already holds the zlib bytes), so a stalled
 /// upload never duplicates multi-MiB payloads in community.db.
 class V3SourceQueue {
-  V3SourceQueue(this.db, this.scope, {required this.current});
+  V3SourceQueue(
+    this.db,
+    this.scope, {
+    required this.current,
+    this.writeExecutor,
+  });
+  final V3WriteExecutor? writeExecutor;
+  Future<T> _atomic<T>(Future<T> Function(Transaction) action) {
+    Future<T> apply(Transaction tx) async {
+      if (!await current(tx)) throw StateError('v3_source_scope_changed');
+      final result = await action(tx);
+      if (!await current(tx)) throw StateError('v3_source_scope_changed');
+      return result;
+    }
+
+    return writeExecutor == null
+        ? db.transaction(apply)
+        : writeExecutor!<T>(apply);
+  }
+
   final Database db;
   final String scope;
   final Future<bool> Function(DatabaseExecutor) current;
-  Future<void> initialize() async {
-    await db.execute(
+  Future<void> initialize({DatabaseExecutor? executor}) async {
+    if (executor == null && writeExecutor != null) {
+      return _atomic((tx) => initialize(executor: tx));
+    }
+    final ex = executor ?? db;
+    await ex.execute(
       'CREATE TABLE IF NOT EXISTS v3_source_cursor(scope TEXT PRIMARY KEY, after_id TEXT NOT NULL, upper_id TEXT NOT NULL, complete INTEGER NOT NULL)',
     );
-    await db.execute(
+    await ex.execute(
       'CREATE TABLE IF NOT EXISTS v3_source_queue(position INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, item_id TEXT NOT NULL UNIQUE, source_id TEXT NOT NULL, identity TEXT NOT NULL, source_state TEXT NOT NULL, input_json TEXT, supersedes_id TEXT, delivery TEXT NOT NULL DEFAULT \'pending\', retry_count INTEGER NOT NULL DEFAULT 0, next_retry_ms INTEGER)',
     );
     for (final column in ['retry_count', 'next_retry_ms']) {
-      final info = await db.rawQuery(
-        'PRAGMA table_info(v3_source_queue)',
-      );
+      final info = await ex.rawQuery('PRAGMA table_info(v3_source_queue)');
       if (!info.any((c) => c['name'] == column)) {
-        await db.execute(
+        await ex.execute(
           'ALTER TABLE v3_source_queue ADD COLUMN $column ${column == 'retry_count' ? 'INTEGER NOT NULL DEFAULT 0' : 'INTEGER'}',
         );
       }
     }
-    await db.execute(
+    await ex.execute(
       'CREATE INDEX IF NOT EXISTS v3_source_queue_head ON v3_source_queue(scope,source_id,position DESC)',
     );
-    await db.execute(
+    await ex.execute(
       'CREATE INDEX IF NOT EXISTS v3_source_queue_pending ON v3_source_queue(scope,delivery,position)',
     );
   }
@@ -203,7 +224,7 @@ class V3SourceQueue {
       upper: before?['upper_id'] as String?,
       limit: limit,
     );
-    return db.transaction((tx) async {
+    return _atomic((tx) async {
       if (!await current(tx)) throw StateError('v3_source_scope_changed');
       if (jsonEncode(await _cursor(tx)) != jsonEncode(before)) {
         throw StateError('v3_source_cursor_changed');
@@ -258,7 +279,7 @@ class V3SourceQueue {
     });
   }
 
-  Future<void> beginNextPass() => db.transaction((tx) async {
+  Future<void> beginNextPass() => _atomic((tx) async {
     if (!await current(tx)) throw StateError('v3_source_scope_changed');
     await tx.delete('v3_source_cursor', where: 'scope=?', whereArgs: [scope]);
   });
@@ -306,45 +327,51 @@ class V3SourceQueue {
 
   /// Push a transient failure back with a retry time. The row stays pending
   /// (so the next passes retry it) but no longer stalls passes or capture.
-  Future<void> defer(String itemId,
-      {required int retryCount, required int nextRetryMs}) =>
-      db.update(
-        'v3_source_queue',
-        {'retry_count': retryCount, 'next_retry_ms': nextRetryMs},
-        where: 'scope=? AND item_id=?',
-        whereArgs: [scope, itemId],
-      );
+  Future<void> defer(
+    String itemId, {
+    required int retryCount,
+    required int nextRetryMs,
+  }) => _atomic(
+    (tx) => tx.update(
+      'v3_source_queue',
+      {'retry_count': retryCount, 'next_retry_ms': nextRetryMs},
+      where: 'scope=? AND item_id=?',
+      whereArgs: [scope, itemId],
+    ),
+  );
 
   /// Close a row that kept failing transiently: it stays pending (so future
   /// content changes still rediscover it) but is excluded from pass, cap and
   /// drain decisions. The caller writes a diagnostic row to the v3 lane.
-  Future<void> markExhausted(String itemId,
-          {required int retryCount, required int nextRetryMs}) =>
-      db.update(
-        'v3_source_queue',
-        {
-          'source_state': 'unavailable_exhausted',
-          'retry_count': retryCount,
-          'next_retry_ms': nextRetryMs,
-        },
-        where: 'scope=? AND item_id=?',
-        whereArgs: [scope, itemId],
-      );
+  Future<void> markExhausted(
+    String itemId, {
+    required int retryCount,
+    required int nextRetryMs,
+  }) => _atomic(
+    (tx) => tx.update(
+      'v3_source_queue',
+      {
+        'source_state': 'unavailable_exhausted',
+        'retry_count': retryCount,
+        'next_retry_ms': nextRetryMs,
+      },
+      where: 'scope=? AND item_id=?',
+      whereArgs: [scope, itemId],
+    ),
+  );
 
   /// Refresh a queued row's identity (and optionally state): used when the
   /// send-time reload recovers (unavailable → ready, no requeue next pass)
   /// or when a missing row is finalized (P3-1: delivered with the missing
   /// identity, so capture rediscovers if the content returns).
-  Future<void> setIdentity(String itemId, String identity,
-          [String? state]) =>
-      db.update(
-        'v3_source_queue',
-        {
-          'identity': identity,
-          if (state is String) 'source_state': state,
-        },
-        where: 'scope=? AND item_id=?',
-        whereArgs: [scope, itemId],
+  Future<void> setIdentity(String itemId, String identity, [String? state]) =>
+      _atomic(
+        (tx) => tx.update(
+          'v3_source_queue',
+          {'identity': identity, if (state is String) 'source_state': state},
+          where: 'scope=? AND item_id=?',
+          whereArgs: [scope, itemId],
+        ),
       );
 
   /// Mark rows delivered (never delete): the head identity stays so an
@@ -352,13 +379,13 @@ class V3SourceQueue {
   /// behind the newest row of the same source are pruned.
   /// Transient states (`unavailable`) are NOT delivered here — the caller
   /// defers them with `defer` so the next passes retry them.
-  Future<int> acknowledge(Iterable<String> itemIds) async {
+  Future<int> acknowledge(Iterable<String> itemIds) => _atomic((tx) async {
     final ids = itemIds.toList();
     if (ids.isEmpty) return 0;
     var marked = 0;
     for (var i = 0; i < ids.length; i += 100) {
       final chunk = ids.sublist(i, (i + 100).clamp(0, ids.length));
-      marked += await db.update(
+      marked += await tx.update(
         'v3_source_queue',
         {'delivery': 'delivered'},
         where:
@@ -366,16 +393,16 @@ class V3SourceQueue {
         whereArgs: [scope, ...chunk],
       );
     }
-    await _pruneTerminal();
+    await _pruneTerminal(tx);
     return marked;
-  }
+  });
 
   /// Compare the exact identity and durable producer result, inside the same
   /// database transaction as the scope/lease check. Zero-row outcomes are explicit.
   Future<Map<String, String>> acknowledgeSettlements(
     Iterable<V3Settlement> settlements, {
     required SqlV3State state,
-  }) => db.transaction((tx) async {
+  }) => _atomic((tx) async {
     if (!await current(tx)) throw StateError('v3_source_scope_changed');
     final durable = SqlV3State(tx, state.scope);
     final outcomes = <String, String>{};
@@ -438,43 +465,42 @@ class V3SourceQueue {
 
   /// M1d consumes the durable handoff explicitly, even after queue pruning.
   /// The old event remains quarantined. A new item is reloaded before sending.
-  Future<int> reawakenRepair(SqlV3State state, String eventId) =>
-      db.transaction((tx) async {
-        if (!await current(tx)) throw StateError('v3_source_scope_changed');
-        final durable = SqlV3State(tx, state.scope);
-        if (await durable.read('repair:$eventId') == null) return 0;
-        var inserted = 0;
-        for (final handoff in (await durable.entries(
-          'handoff:$eventId:',
-        )).values) {
-          if (handoff['scope'] != scope) continue;
-          final key = 'repair_handoff:$eventId:${handoff['item_id']}';
-          if (await durable.read(key) != null) continue;
-          final id = newUuidV4();
-          await tx.insert('v3_source_queue', {
-            'scope': scope,
-            'item_id': id,
-            'source_id': handoff['source_id'],
-            'identity': handoff['identity'],
-            'source_state': handoff['state'],
-            'supersedes_id': handoff['item_id'],
-          });
-          await durable.write(key, {'item_id': id});
-          inserted++;
-        }
-        return inserted;
+  Future<int> reawakenRepair(SqlV3State state, String eventId) => _atomic((
+    tx,
+  ) async {
+    if (!await current(tx)) throw StateError('v3_source_scope_changed');
+    final durable = SqlV3State(tx, state.scope);
+    if (await durable.read('repair:$eventId') == null) return 0;
+    var inserted = 0;
+    for (final handoff in (await durable.entries('handoff:$eventId:')).values) {
+      if (handoff['scope'] != scope) continue;
+      final key = 'repair_handoff:$eventId:${handoff['item_id']}';
+      if (await durable.read(key) != null) continue;
+      final id = newUuidV4();
+      await tx.insert('v3_source_queue', {
+        'scope': scope,
+        'item_id': id,
+        'source_id': handoff['source_id'],
+        'identity': handoff['identity'],
+        'source_state': handoff['state'],
+        'supersedes_id': handoff['item_id'],
       });
+      await durable.write(key, {'item_id': id});
+      inserted++;
+    }
+    return inserted;
+  });
 
   /// Mark stale observations superseded (terminal like delivered): the next
   /// pass rediscovers the current state instead of retrying bytes that no
   /// longer match. Used when the send-time reload or identity differs.
-  Future<int> markSuperseded(Iterable<String> itemIds) async {
+  Future<int> markSuperseded(Iterable<String> itemIds) => _atomic((tx) async {
     final ids = itemIds.toList();
     if (ids.isEmpty) return 0;
     var marked = 0;
     for (var i = 0; i < ids.length; i += 100) {
       final chunk = ids.sublist(i, (i + 100).clamp(0, ids.length));
-      marked += await db.update(
+      marked += await tx.update(
         'v3_source_queue',
         {'delivery': 'superseded'},
         where:
@@ -482,11 +508,12 @@ class V3SourceQueue {
         whereArgs: [scope, ...chunk],
       );
     }
-    await _pruneTerminal();
+    await _pruneTerminal(tx);
     return marked;
-  }
+  });
 
-  Future<void> _pruneTerminal([DatabaseExecutor? executor]) => (executor ?? db).execute(
+  Future<void> _pruneTerminal([DatabaseExecutor? executor]) =>
+      (executor ?? db).execute(
         '''
       DELETE FROM v3_source_queue
       WHERE scope = ? AND delivery IN ('delivered','superseded') AND position < (
@@ -499,11 +526,12 @@ class V3SourceQueue {
 
 /// Drain result for the reload-at-send protocol (queue rows carry no payload).
 class V3OutboxDrain {
-  const V3OutboxDrain(
-      {required this.inputs,
-      required this.deliveredIds,
-      this.exhausted = const [],
-      this.observations = const []});
+  const V3OutboxDrain({
+    required this.inputs,
+    required this.deliveredIds,
+    this.exhausted = const [],
+    this.observations = const [],
+  });
   final List<V3QueueObservation> observations;
   final List<Map<String, Object?>> inputs;
 
@@ -517,8 +545,11 @@ class V3OutboxDrain {
 }
 
 class ExhaustedRow {
-  const ExhaustedRow(
-      {required this.itemId, required this.sourceId, required this.retries});
+  const ExhaustedRow({
+    required this.itemId,
+    required this.sourceId,
+    required this.retries,
+  });
   final String itemId;
   final String sourceId;
   final int retries;

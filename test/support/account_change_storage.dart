@@ -1,6 +1,3 @@
-import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter/services.dart';
-import 'package:safetyreport/services/community_session_fence.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
 
@@ -61,29 +58,4 @@ class AccountChangeStorageProbe extends FlutterSecureStorage {
     }
     return super.delete(key: key);
   }
-}
-
-/// Host substitute for the new native primitive only. The real admission,
-/// generation, storage I/O probe and every account-change assertion stay live.
-void installAccountSessionFence() {
-  String? owner;
-  TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-      .setMockMethodCallHandler(CommunitySessionFence.channel, (call) async {
-        final id = (call.arguments as Map)['lease_id'] as String;
-        if (call.method == 'authLockSessionAcquire') {
-          if (owner != null && owner != id) return false;
-          owner = id;
-          return true;
-        }
-        if (call.method == 'authLockSessionRelease') {
-          if (owner == id) owner = null;
-          return null;
-        }
-        throw MissingPluginException();
-      });
-}
-
-void clearAccountSessionFence() {
-  TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-      .setMockMethodCallHandler(CommunitySessionFence.channel, null);
 }

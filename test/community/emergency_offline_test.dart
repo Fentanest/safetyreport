@@ -1,4 +1,4 @@
-import 'package:safetyreport/services/community_identity_transition.dart';
+import '../support/auth_protocol_adapter.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -21,6 +21,8 @@ import 'fixed_random.dart';
 import 'upload_control_test.dart' as u;
 
 void main() {
+  setUp(installAuthProtocolAdapter);
+  tearDown(clearAuthProtocolAdapter);
   TestWidgetsFlutterBinding.ensureInitialized();
   late u.Harness h;
   setUp(() async {
@@ -216,7 +218,7 @@ void main() {
     () async {
       var time = DateTime.utc(2026, 10, 7);
       var launches = 0;
-      final auth = CommunityAuthService(identityTransitions: CommunityIdentityTransition.uncoordinatedForTesting(),
+      final auth = CommunityAuthService(
         config: testAuthConfig(),
         launcher: (_) async {
           launches++;

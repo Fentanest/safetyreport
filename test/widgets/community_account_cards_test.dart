@@ -1,4 +1,4 @@
-import 'package:safetyreport/services/community_identity_transition.dart';
+import '../support/auth_protocol_adapter.dart';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -45,7 +45,7 @@ final _fakeSupabase = MockClient((req) async {
   return http.Response('', 404);
 });
 
-CommunityAuthService _service({bool configured = true}) => CommunityAuthService(identityTransitions: CommunityIdentityTransition.uncoordinatedForTesting(),
+CommunityAuthService _service({bool configured = true}) => CommunityAuthService(
   config: configured
       ? CommunityAuthConfig.validate(url: _supabase, key: 'sb_publishable_t')
       : CommunityAuthConfig.validate(url: '', key: ''),
@@ -62,6 +62,7 @@ String _session({String state = 'active', String name = '기존연결계정'}) =
       'refresh_token': state == 'active' ? 'ref-old' : '',
       'expires_at': _now.millisecondsSinceEpoch ~/ 1000 + 3600,
       'user_id': 'user-old',
+      'login_instance':'protocol-fixture-login',
       'display_name': name,
       'has_email': false,
       'connected_at': '2026-09-20T01:00:00Z',
@@ -100,6 +101,8 @@ Map<String, dynamic> _status(String state, {bool canManage = true}) => {
 };
 
 void main() {
+  setUp(installAuthProtocolAdapter);
+  tearDown(clearAuthProtocolAdapter);
   late Map<String, String> secure;
 
   setUp(() {

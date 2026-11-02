@@ -87,14 +87,6 @@ class AccountChangeGuard {
         _owner.generation) {
       _fail('generation_changed');
     }
-    if ((await store.meta('community_auth_generation', executor) ?? '0') !=
-        _owner.authGeneration) {
-      _fail('auth_generation_changed');
-    }
-    if (await store.meta('community_auth_transition_pending', executor) !=
-        null) {
-      _fail('auth_transition_pending');
-    }
     final rows = await executor.query('context', where: 'id=1');
     final context = rows.isEmpty ? null : rows.single;
     final expected = _writing ? _nextContext : _context;
@@ -131,8 +123,10 @@ class AccountChangeGuard {
     try {
       final result = await store.transaction((tx) async {
         await check(communityTx: tx);
+        await AuthTransitionCapability.current?.requireInTx(tx);
         final value = await body(tx);
         await check(communityTx: tx);
+        await AuthTransitionCapability.current?.requireInTx(tx);
         return value;
       });
       _context = _nextContext;

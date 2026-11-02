@@ -1,4 +1,4 @@
-import 'package:safetyreport/services/community_identity_transition.dart';
+import '../support/auth_protocol_adapter.dart';
 import 'dart:convert';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,6 +8,8 @@ import '../community/fake_account.dart' show testAuthConfig;
 import '../support/account_change_storage.dart';
 
 void main() {
+  setUp(installAuthProtocolAdapter);
+  tearDown(clearAuthProtocolAdapter);
   TestWidgetsFlutterBinding.ensureInitialized();
   Map<String, Object?> session({String? kakao}) => {
     'v': 1,
@@ -15,6 +17,7 @@ void main() {
     'refresh_token': 'synthetic-refresh',
     'expires_at': 0,
     'user_id': 'synthetic-user',
+      'login_instance':'protocol-fixture-login',
     'connected_at': '2026-10-01T00:00:00Z',
     'kakao_id': ?kakao,
   };
@@ -29,7 +32,7 @@ void main() {
         });
         var requests = 0;
         final storage = AccountChangeStorageProbe();
-        final auth = CommunityAuthService(identityTransitions: CommunityIdentityTransition.uncoordinatedForTesting(),
+        final auth = CommunityAuthService(
           config: testAuthConfig(),
           storage: storage,
           client: MockClient((_) async {
@@ -53,7 +56,7 @@ void main() {
     'local identity revision changes before async mode-clear storage work',
     () async {
       FlutterSecureStorage.setMockInitialValues({});
-      final auth = CommunityAuthService(identityTransitions: CommunityIdentityTransition.uncoordinatedForTesting(), );
+      final auth = CommunityAuthService();
       final revision = auth.accountIdentityRevision;
       final pending = auth.clearForModeChange();
       expect(auth.accountIdentityRevision, greaterThan(revision));

@@ -342,7 +342,7 @@ class V3AppRuntime {
     snapshot:fixedRunScope,identity:identity,
     body:(authority)=>upload(context,version,trigger,ownsLease:ownsLease,
       leaseOwner:leaseOwner,fixedRunId:fixedRunId,fixedRunScope:fixedRunScope,
-      legacyAuthority:authority.current,legacyOriginVerifier:legacyOriginVerifier));
+      productAuthority:authority,legacyOriginVerifier:legacyOriginVerifier));
 
   Future<Map<String, int>> upload(
     Map<String, Object?> context,
@@ -359,21 +359,24 @@ class V3AppRuntime {
     UploadRunSnapshot? fixedRunScope,
     // Default calls acquire product admission/authority. Explicit callbacks are
     // retained for lower-level adapters/tests; queue scope alone is insufficient.
+    LegacyProductAuthority? productAuthority,
     Future<bool> Function(DatabaseExecutor)? legacyAuthority,
     LegacyOriginVerifier? legacyOriginVerifier,
   }) async {
-    if (legacyAuthority == null) {
+    if (productAuthority == null && legacyAuthority == null) {
       return uploadWithProductAuthority(context,version,trigger,ownsLease:ownsLease,
         leaseOwner:leaseOwner,fixedRunId:fixedRunId,fixedRunScope:fixedRunScope,
         legacyOriginVerifier:legacyOriginVerifier);
     }
+    final legacyCurrent=productAuthority?.current ?? legacyAuthority!;
+    final writeExecutor=productAuthority?.atomic;
     final local = await store.localDatasetId();
     final scope = v3StateScope(
       owner: identity.owner,
       dataset: context['dataset_key'],
       local: local,
     );
-    final state = SqlV3State(store.db, scope, transactionCurrent: v3QueueFence(
+    final state = SqlV3State(store.db, scope, writeExecutor:writeExecutor,authTicket:productAuthority?.ticket,transactionCurrent: v3QueueFence(
         store: store, local: local, context: context, leaseOwner: leaseOwner));
     await state.initialize();
     // 진입 fence: 광고 대기 중 회전한 옛 snapshot이면 새 baseline으로
@@ -430,6 +433,7 @@ class V3AppRuntime {
     final queue = V3SourceQueue(
       store.db,
       '${identity.owner}/${context['dataset_key']}/$local',
+      writeExecutor:writeExecutor,
       current: v3QueueFence(
           store: store,
           local: local,
@@ -448,6 +452,7 @@ class V3AppRuntime {
     );
     final legacy = LegacyOutbox(
       db: store.db,
+      writeExecutor:writeExecutor,
       scope: LegacyScope(
         owner: identity.owner,
         dataset: context['dataset_key'] as String,
@@ -465,7 +470,7 @@ class V3AppRuntime {
       verifyOrigin: legacyOriginVerifier,
       load: loadStoredRawSnapshot,
       current: (tx) async =>
-          await localFence(tx) && await legacyAuthority(tx),
+          await localFence(tx) && await legacyCurrent(tx),
     );
     await legacy.initialize();
     await legacy.scan();
@@ -484,7 +489,7 @@ class V3AppRuntime {
     final result = await V3Upload(
       api: api,
       state: state,
-      legacyCurrent: legacyAuthority,
+      legacyCurrent: legacyCurrent,
       journalEvidence: (input) => v3JournalEvidence(store.db, local: local,
           dataset: context['dataset_key'] as String,
           contributor: context['contributor_fingerprint'] as String,
