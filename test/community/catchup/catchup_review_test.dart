@@ -303,4 +303,31 @@ void main() {
       expect((await h.campaign.loadFrozenPages(runKey(), 2)).expand((e) => e), isNotEmpty);
     });
   });
+
+  group('R3-P2-C 색인/items 중 한쪽만 남아도 그 seq는 동결 이력으로 점유', () {
+    for (final lose in ['campaign_attempt_items', 'campaign_attempt_source']) {
+      test('$lose 소실 + open attempt 보존: 같은 seq 재사용 0, 새 판 동결 가능, 남은 이력 불변', () async {
+        await h.schedule();
+        await h.journal('r-1', 1);
+        h.putRaw('r-1');
+        await h.run();
+        await h.freezeBoard(commit: true);
+        final remainTable = lose == 'campaign_attempt_items'
+            ? 'campaign_attempt_source'
+            : 'campaign_attempt_items';
+        await h.store.db.delete('campaign_runs');
+        await h.store.db.delete(lose);
+        final remain = await h.rows('SELECT * FROM $remainTable');
+        expect(remain, isNotEmpty);
+        h.putRaw('r-1', '{"result": {"changed": true}}');
+        await h.run();
+        final run = (await h.campaign.loadRun(runKey()))!;
+        expect(run.attemptSeq, 2, reason: 'a1은 남은 동결 이력이 점유');
+        expect(await h.rows('SELECT * FROM $remainTable WHERE attempt_seq=1'), remain,
+            reason: '남은 이력 지우지 않음');
+        await h.freezeBoard(commit: true, version: 'mv-b'); // PK 충돌 없이 a2 동결
+        expect((await h.campaign.listAttempts(runKey())).first.open, isFalse);
+      });
+    }
+  });
 }

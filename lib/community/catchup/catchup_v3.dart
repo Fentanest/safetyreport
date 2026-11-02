@@ -231,6 +231,7 @@ class CatchupEngine {
     if (owner == null || owner.isEmpty) {
       return res(CatchupOutcome.wait, 'owner_unknown');
     }
+    final epoch0 = sessionEpoch == null ? null : await sessionEpoch!();
     final binding = CatchupBinding(
       ownerId: owner,
       fingerprint: ctx['contributor_fingerprint'] as String,
@@ -250,7 +251,7 @@ class CatchupEngine {
     final newer = await _newerGrantJob(ctx, jobKey, job);
     if (newer == 'unknown') return res(CatchupOutcome.wait, 'grant_order_unknown');
     if (newer == 'newer') {
-      if (!await _supersedeJob(ctx, jobKey, job, binding.ownerId)) {
+      if (!await _supersedeJob(ctx, jobKey, job, binding.ownerId, epoch0)) {
         return res(CatchupOutcome.wait, 'stale_owner');
       }
       return res(CatchupOutcome.superseded, 'newer_grant');
@@ -267,7 +268,7 @@ class CatchupEngine {
           run.key.datasetKey == binding.dataset &&
           run.key.localDatasetId == binding.local) {
         if (await _markPassDone(binding, pass.ver, 'campaign_certified',
-            evidenceRun: pass.run)) {
+            evidenceRun: pass.run, epoch: epoch0)) {
           return res(CatchupOutcome.done, 'campaign_certified');
         }
         return res(CatchupOutcome.wait, 'stale_version');
@@ -320,7 +321,7 @@ class CatchupEngine {
       final ok = pass == null
           ? true
           : await _markPassDone(binding, pass.ver, 'campaign_already_complete',
-              evidenceRun: dk);
+              evidenceRun: dk, epoch: epoch0);
       if (pass == null) {
         // Pass가 아직 없으면 만들지 않는다(전송·rebind 0). 다음 호출에서도 같다.
         return res(CatchupOutcome.skip, 'campaign_already_complete');
@@ -446,9 +447,10 @@ class CatchupEngine {
     String jobKey,
     JobView job,
     String ownerId,
+    String? epoch,
   ) async {
     return store.transaction<bool>((tx) async {
-      if (!await _ownerInTx(ownerId, null)) return false;
+      if (!await _ownerInTx(ownerId, epoch)) return false;
       final cur = await tx.query('context', where: "id=1 AND state='active'");
       if (cur.isEmpty ||
           cur.first['contributor_fingerprint'] != ctx['contributor_fingerprint'] ||
@@ -558,10 +560,11 @@ class CatchupEngine {
     int expectedVer,
     String handoff, {
     CampaignRunKey? evidenceRun,
+    String? epoch,
   }) async {
     if (await sessionOwner() != b.ownerId) return false;
     return store.transaction((tx) async {
-      if (!await _ownerInTx(b.ownerId, null)) return false;
+      if (!await _ownerInTx(b.ownerId, epoch)) return false;
       final pointer = await store.meta(_pointerKey(b.base), tx);
       if (pointer == null) return false;
       final p = await _readPass('${b.base}#$pointer', tx);
