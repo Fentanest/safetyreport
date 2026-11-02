@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-11-02 — M1c I10 renewal의 모호한 target 전송 차단
+
+- blocked target 판정을 renewal 실행 집합 편입 전에 적용하고, batch/renewal/fresh가 합류하는 공통 경계에서도 session/request/sequence/sign/POST 전에 재확인한다. 갱신 허가가 target 모호성의 해제 근거로 쓰이지 않는다.
+- receipt polling도 blocked event를 제외해 원 due/tracking 증거를 보존한다.
+- batch+batch·batch+renewal·renewal+batch·renewal+renewal에서 원본 보존·모호한 event의 추가 서명/전송 0·healthy만 진행·reopen 멱등을 검사한다. 단일 정상 renewal의 event/origin 보존은 유지한다.
+
+- 100건 campaign slice 기능 시험 2개는 실제 파일 DB/WAL/FULL과 전체 단언을 유지하고 FFI isolate 왕복을 제거한다. SQL/transaction/fsync 계측 근거와 개별 2분 Timeout을 명시했다.
+
 ## 2026-11-02 — M1c I10 observation 없는 campaign target 복구
 
 - 고정 manifest/generation·run·물리 scope·binding·source/revision/content와 원 event의 연결을 queue item과 독립적으로 영속화한다. head가 없어도 원 canonical 요청을 재전송하고, 결합 ACK/tracking이 있으면 새 ingest를 만들지 않는다.

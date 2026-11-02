@@ -63,6 +63,10 @@ production `runCampaignLane`은 queue item을 만들지 않으며, V3Upload에 �
 
 legacy pending/ACK/tracking의 전체 origin과 고정 target이 일치하는 단일 event만 이관한다. 같은 target의 여러 event, 다른 content, 필요한 불변 원본 유실은 unresolved다. prepared(아직 canonical/HTTP 없음)와 signed 상태를 구분하며 signed 원본을 추측해 재서명하지 않는다. known tracking은 head 없는 첫 receipt/완료 복구에도 사용한다. full ACK의 challenge를 compact tracking으로 위조 복원하지 않는다. I1~I9 queue alias/repair와 기존 62개 수열은 별도로 유지한다.
 
+I10e: `prepare`의 blocked event 집합은 pending batch뿐 아니라 renewal과 fresh 선택에도 같은 실행 전체의 금지 집합이다. renewal의 `_decide=resend`는 session 갱신 가능 여부이며 target 유일성의 증거가 아니다. 모든 producer가 모이는 전송 loop에서 session 공급·request/sequence 할당·서명보다 먼저 blocked를 검사한다. receipt polling도 blocked event를 request 구성 전에 제외한다. blocked event의 원 batch/renewal/canonical 및 receipt due/tracking 증거는 보존하고 healthy target만 실행한다.
+
+100건 slice 기능 시험의 실제 SQL/동기화 비용과 실행 설정은 [campaign slice 시험](../testing/campaign-slice-tests.md)에 기록한다.
+
 ## CI 실행안 (D14 및 내부 트랙 추가 승인, 실행 대기)
 
 기존 `build-apk.yml`의 기본 `alpha`는 기존 서버·무-flavor를 유지한다. 새 수동 입력 `profile=staging-internal`만 staging entry/flavor와 고정 HTTPS를 사용해 Play `internal` 트랙으로 보낸다. `play-track.yml`은 이미 올라간 빌드 이동용이라 이번 신규 빌드에 사용하지 않는다. staging 빌드를 production으로 승격하지 않는다.

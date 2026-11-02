@@ -140,13 +140,14 @@ Future<({
       String rawBody,
     })> openLane(
         {Future<bool> Function()? current,
+        DatabaseFactory? factory,
         Future<http.Response?> Function(http.Request)? intercept}) async {
   sqfliteFfiInit();
   var sends = 0;
   final dir = await Directory.systemTemp.createTemp('campaign-lane-');
   addTearDown(() => dir.delete(recursive: true));
   final store = await CommunityStore.open(
-      path: '${dir.path}/community.db', factory: databaseFactoryFfi);
+      path: '${dir.path}/community.db', factory: factory ?? databaseFactoryFfi);
   addTearDown(() => CommunityStore.closeForTest(store.path));
   await store.setContext(liveCtx());
   await store.setMeta('local_dataset_id', 'local-1');
@@ -1358,7 +1359,11 @@ void main() {
   });
 
   test('100건 처리 뒤 maxRequests=4 slice가 끝까지 재개한다 (P2-D)', () async {    var rejectManifest = true;
-    final lane = await openLane(intercept: (req) async {
+    final lane = await openLane(
+        // Slice correctness, not FFI message scheduling: retain the real file
+        // DB, WAL/FULL sync and transactions; avoid per-SQL isolate round trips.
+        factory: databaseFactoryFfiNoIsolate,
+        intercept: (req) async {
       if (rejectManifest && req.url.path.endsWith('/campaign/manifest')) {
         return http.Response(
             '{"error": {"code": "temporary", "retryable": true}}', 503);
@@ -1439,7 +1444,9 @@ void main() {
         hasLength(1));
     expect(last!.decision, CampaignSendDecision.sent);
     expect(last.committed, isTrue);
-  });
+  // 100 real SQLite items + three resumptions are functional coverage.
+  // Keep every fence/transaction; see docs/testing/campaign-slice-tests.md.
+  }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('published·pending·failed·unknown 혼합 100건도 slice가 전진한다 (P2-D)', () async {
     // Astra pending_progress probe 이관: 미완료 receipt가 앞 chunk 예산을
@@ -1469,7 +1476,11 @@ void main() {
       }
     }
 
-    final lane = await openLane(intercept: (req) async {
+    final lane = await openLane(
+        // Slice correctness, not FFI message scheduling: retain the real file
+        // DB, WAL/FULL sync and transactions; avoid per-SQL isolate round trips.
+        factory: databaseFactoryFfiNoIsolate,
+        intercept: (req) async {
       if (rejectManifest && req.url.path.endsWith('/campaign/manifest')) {
         return http.Response(
             '{"error": {"code": "temporary", "retryable": true}}', 503);
@@ -1579,7 +1590,9 @@ void main() {
         hasLength(100));
     expect(last!.decision, CampaignSendDecision.sent);
     expect(last.committed, isTrue);
-  });
+  // 100 real SQLite items + three resumptions are functional coverage.
+  // Keep every fence/transaction; see docs/testing/campaign-slice-tests.md.
+  }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('일반 due worker가 campaign receipt due를 인계받아 소비한다 (P2-A handoff)',
       () async {

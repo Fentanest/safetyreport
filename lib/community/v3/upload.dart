@@ -701,6 +701,13 @@ class V3Upload {
         continue;
       }
       final body = saved.cast<String, Object?>();
+      // I10e: session renewal is not evidence that disambiguates a target.
+      if (campaign?.blockedEvents.contains(id) == true) {
+        result['waiting'] = result['waiting']! + 1;
+        final source = _singleEvent(body)?['source_report_id'];
+        if (source is String) waitingSources.add(source);
+        continue;
+      }
       final decision = await _decide(
         id,
         body,
@@ -860,6 +867,10 @@ class V3Upload {
         }
         final id = e['event_id'] as String;
         if (await v3IsInactive(state, id)) continue;
+        if (campaign?.blockedEvents.contains(id) == true) {
+          result['waiting'] = result['waiting']! + 1;
+          continue;
+        }
         if (campaign != null) {
           final body = await state.read('batch:$id');
           if (body != null) {
@@ -918,6 +929,12 @@ class V3Upload {
     for (final e in events.values) {
       await fence();
       final id = e['event_id'] as String;
+      // I10e common boundary: every producer (batch, renewal, fresh) reaches
+      // this check before session supply, request/sequence allocation or sign.
+      if (campaign?.blockedEvents.contains(id) == true) {
+        result['waiting'] = result['waiting']! + 1;
+        continue;
+      }
       if (await v3IsInactive(state, id)) continue;
       var ack =
           await state.read('ack:$id') ??
@@ -1091,6 +1108,7 @@ class V3Upload {
         datasetKey,
         pollStoredReceipts: pollStoredReceipts,
         freshIds: events.keys.toSet(),
+        blockedIds: campaign?.blockedEvents ?? const {},
       );
     }
     for (final item in observations) {
@@ -1572,6 +1590,7 @@ class V3Upload {
     String datasetKey, {
     bool pollStoredReceipts = true,
     Set<String> freshIds = const {},
+    Set<String> blockedIds = const {},
   }) async {
     final nowMs = now().millisecondsSinceEpoch;
     final due = (await state.entries('receipt_due:')).entries.toList()
@@ -1583,6 +1602,9 @@ class V3Upload {
     for (final entry in due) {
       if (fresh.length + repolled.length >= 20) break;
       final id = entry.key.substring('receipt_due:'.length);
+      // I10e: do not allocate a receipt request for an unresolved target either.
+      // Keep its due/tracking evidence for a later unambiguous run.
+      if (blockedIds.contains(id)) continue;
       if ((entry.value['ms'] as int? ?? 0) > nowMs && !freshIds.contains(id)) {
         continue;
       }
