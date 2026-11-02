@@ -106,10 +106,14 @@ class CampaignSliceRunner {
     this.networkAllowed,
     this.bootstrapDb,
     this.localDbUuid,
+    this.unitsBuilder,
   }) : executor = ControlExecutor(control: client, newRequestId: newId);
 
   final CampaignControlClient client;
   final List<SliceUnit> units;
+
+  /// 지정되면 입장·DB 확인 **뒤에** 유닛 목록을 만든다(업무 store를 입장 전에 열지 않기 위함).
+  final Future<List<SliceUnit>> Function()? unitsBuilder;
   final Future<String> Function() dbUuid;
   final int Function() wallMs;
   final String Function() newId;
@@ -123,83 +127,73 @@ class CampaignSliceRunner {
   final AuthSessionReader? sessionReader;
   final Future<bool> Function()? networkAllowed;
 
-  /// bootstrap 전용: DB를 열어 검증하고 incarnation을 (없으면) 만든다. 정상 입장 경로에서는 부르지 않는다.
+  /// bootstrap 전용([runBootstrap]): DB를 열어 검증하고 incarnation을 (없으면) 만든다. 정상 입장 경로에서는 부르지 않는다.
   final Future<String> Function()? bootstrapDb;
 
-  /// 정상 경로의 읽기 전용 DB UUID. null이면 아직 식별되지 않음(생성하지 않는다).
+  /// 정상 경로의 읽기 전용 DB UUID. **입장(Running) 뒤에만** 부른다. null이면 아직 식별되지 않음(생성하지 않는다).
   final Future<String?> Function()? localDbUuid;
 
   static const order = ['U-M2', 'U-N', 'U-R', 'U-C.recv', 'U-C.local', 'U-G'];
 
-  /// 최초 부팅 bootstrap: capability로 DB UUID를 확인/생성하고 BootstrapDbVerified.
-  /// body 권한이 없다. 이미 Ready면 아무것도 하지 않는다.
-  Future<bool> bootstrapIfNeeded(Future<String> Function() openAndVerifyDb) async {
-    final b = await client.beginBootstrap();
-    final cap = b.data['capability'] as String?;
-    if (cap == null) return true;
-    final uuid = await openAndVerifyDb(); // 실제 DB Future/자원 종료 뒤에만 아래 호출
-    final v = await client.bootstrapDbVerified(capability: cap, dbUuid: uuid);
-    return v.code == 'Ready';
+  /// 최초 부팅 bootstrap 전용 경로 (R2-P2-A). body 권한이 없다: handshake가 끝나면 바로 돌아온다.
+  /// - capability가 없으면(이미 Ready·replay·grant:false) DB를 열지 않는다.
+  /// - capability가 있을 때만 [openAndVerifyDb]로 DB를 열어 UUID를 확인/생성하고, 그 Future가
+  ///   실제로 끝난 뒤 BootstrapDbVerified를 보낸다. driver 입장·유닛·계획은 이 경로에 없다.
+  Future<SliceResult> runBootstrap() async {
+    final open = bootstrapDb;
+    if (open == null) return SliceResult(SliceStatus.waiting, 'bootstrap_unavailable', []);
+    final trace = <String>[];
+    try {
+      await client.status(); // epoch 확보(native-only). 업무 DB는 아직 열지 않는다.
+      final b = await client.beginBootstrap();
+      final cap = b.data['capability'] as String?;
+      if (!b.grant || cap == null || cap.isEmpty) {
+        trace.add('bootstrap:no_grant');
+        return SliceResult(SliceStatus.waiting, 'bootstrap_no_grant', trace);
+      }
+      final uuid = await open(); // 실제 DB Future가 끝난 뒤에만 아래를 호출
+      final v = await client.bootstrapDbVerified(capability: cap, dbUuid: uuid);
+      trace.add('bootstrap:${v.code == 'Ready' ? 'ready' : 'not_ready'}');
+      return SliceResult(
+        v.code == 'Ready' ? SliceStatus.ran : SliceStatus.waiting,
+        v.code == 'Ready' ? 'BootstrapReady' : 'Recovering',
+        trace,
+      );
+    } on ControlError catch (e) {
+      return SliceResult(SliceStatus.unavailable, e.code, trace);
+    } catch (_) {
+      return SliceResult(SliceStatus.unavailable, 'bootstrap_failed', trace);
+    }
   }
 
   /// [claimedHandle]: WM ticket을 native가 engine 생성 전에 claim해 이미 Reserved인 driver.
   /// 없으면 foreground/주기 trigger로 입장한다.
+  ///
+  /// 순서(R2-P2-A/B): native-only 상태(status) → 입장(native가 정한 bound DB 기준, 업무 DB 접근 0)
+  /// → 입장 권한 아래에서만 업무 DB 확인·인증 ticket 고정 → 유닛. claim된 Reserved handle은
+  /// 어떤 반환/예외에서도 소유 수명 안에서 입장 또는 종료(End)된다.
   Future<SliceResult> runSlice(String trigger, {String? claimedHandle}) async {
     final trace = <String>[];
+    Future<void> releaseClaimed() async {
+      final h = claimedHandle;
+      if (h == null) return;
+      try {
+        await client.end(h, newId()); // Reserved → Ended(never_entered). 입장한 적 없다.
+      } catch (_) {}
+    }
+
     ControlReply st;
     try {
       st = await client.status();
     } on ControlError catch (e) {
+      await releaseClaimed();
       return SliceResult(SliceStatus.unavailable, e.code, trace);
     }
-    if (st.data['boundDbUuid'] == null) {
-      // Recovering: bootstrap capability 흐름만 허용 (body 권한 없음). 끝난 뒤 별도로 입장한다.
-      if (bootstrapDb == null) {
-        return SliceResult(SliceStatus.waiting, 'Recovering', trace);
-      }
-      bool ready;
-      try {
-        ready = await bootstrapIfNeeded(bootstrapDb!);
-      } on ControlError catch (e) {
-        return SliceResult(SliceStatus.unavailable, e.code, trace);
-      }
-      trace.add('bootstrap:${ready ? 'ready' : 'not_ready'}');
-      if (!ready) return SliceResult(SliceStatus.waiting, 'Recovering', trace);
-      try {
-        st = await client.status();
-      } on ControlError catch (e) {
-        return SliceResult(SliceStatus.unavailable, e.code, trace);
-      }
-      if (st.data['boundDbUuid'] == null) {
-        return SliceResult(SliceStatus.waiting, 'Recovering', trace);
-      }
-    }
-    String db;
-    if (localDbUuid != null) {
-      final local = await localDbUuid!();
-      if (local == null) return SliceResult(SliceStatus.waiting, 'db_unidentified', trace);
-      db = local;
-      final bound = st.data['boundDbUuid'] as String?;
-      if (bound != db) {
-        // 로컬 DB와 바인딩이 다르다: 입장하지 않고, claim된 handle이 있으면 관찰만 보고한다.
-        if (claimedHandle != null) {
-          try {
-            await client.dbResetObserved(claimedHandle, db);
-          } on ControlError catch (_) {}
-        }
-        return SliceResult(SliceStatus.waiting, 'DbMismatch', trace);
-      }
-    } else {
-      db = await dbUuid();
-    }
-    AuthTicket? ticket;
-    if (authFence != null && sessionReader != null) {
-      try {
-        ticket = await authFence!.captureTicket(sessionReader!, scope: {'db': db});
-      } on AuthUnavailable catch (e) {
-        // 전환 중·세션 불일치·권한 공급 없음: 입장하지 않는다 (업무 쓰기 0).
-        return SliceResult(SliceStatus.waiting, e.reason, trace);
-      }
+    final db = st.data['boundDbUuid'] as String?;
+    if (db == null) {
+      // Recovering: bootstrap은 runBootstrap()의 몫이다. 이 경로는 DB도 driver도 건드리지 않는다.
+      await releaseClaimed();
+      return SliceResult(SliceStatus.waiting, 'Recovering', trace);
     }
     String driverHandle;
     if (claimedHandle != null) {
@@ -220,18 +214,26 @@ class CampaignSliceRunner {
       driverHandle = entry.data['handle'] as String;
     }
     SliceResult? result;
-    final out = await executor.withReservedUnit<SliceResult>(
-      handle: driverHandle,
-      dbUuid: db,
-      scope: scope,
-      isDriver: true,
-      classifyFailureOverride: null,
-      body: (fence, children) async {
-        result = await _body(trigger, driverHandle, db, trace, ticket);
-        return result!;
-      },
-    );
+    final UnitOutcome<SliceResult> out;
+    try {
+      out = await executor.withReservedUnit<SliceResult>(
+        handle: driverHandle,
+        dbUuid: db,
+        scope: scope,
+        isDriver: true,
+        classifyFailureOverride: null,
+        body: (fence, children) async {
+          result = await _body(trigger, driverHandle, db, trace);
+          return result!;
+        },
+      );
+    } catch (_) {
+      // withReservedUnit의 finally가 종료를 시도했다. 결과는 위장하지 않는다.
+      return SliceResult(SliceStatus.unavailable, 'slice_failed', trace);
+    }
     if (!out.didRun) {
+      // 입장 거절: native가 Reserved를 never_entered로 종료한다. 입장 못한 handle은 여기서 끝낸다.
+      if (claimedHandle != null) await releaseClaimed();
       return SliceResult(SliceStatus.waiting, out.grant, trace);
     }
     // 종료 뒤: control outbox 적용만 (업무 DB 접근 없음).
@@ -246,8 +248,34 @@ class CampaignSliceRunner {
     String driverHandle,
     String db,
     List<String> trace,
-    AuthTicket? ticket,
   ) async {
+    // 입장 권한(Running) 아래에서만 업무 DB와 인증 ticket을 확인한다 (R2-P2-A/E).
+    final localFn = localDbUuid;
+    if (localFn != null) {
+      String? local;
+      try {
+        local = await localFn();
+      } catch (_) {
+        local = null;
+      }
+      if (local == null) {
+        await _endWithoutPlan(driverHandle, 'failed');
+        return SliceResult(SliceStatus.waiting, 'db_unidentified', trace);
+      }
+      if (local != db) return _dbMismatch(driverHandle, local, trace);
+    }
+    AuthTicket? ticket;
+    if (authFence != null && sessionReader != null) {
+      try {
+        ticket = await authFence!.captureTicket(sessionReader!, scope: {'db': db});
+      } on AuthUnavailable catch (e) {
+        // 전환 중·세션 불일치·권한 공급 없음: 업무 쓰기 0. 이미 입장했으므로 driver를 끝낸다.
+        await _endWithoutPlan(driverHandle, 'failed');
+        return SliceResult(SliceStatus.waiting, e.reason, trace);
+      }
+      // 실행 identity: native bound DB == 실제 DB == ticket DB. 어긋나면 입장은 했으나 body는 0.
+      if (ticket.dbUuid != db) return _dbMismatch(driverHandle, ticket.dbUuid, trace);
+    }
     // 입구 복구: 기존 outbox 관찰/동일 절대 의도 repair. 현재 ticket은 이미 Claimed.
     try {
       await client.repairPendingDeliveries(limit: 5);
@@ -260,7 +288,8 @@ class CampaignSliceRunner {
         executor: executor,
         auth: ticket,
         networkAllowed: networkAllowed);
-    final byName = {for (final u in units) u.name: u};
+    final List<SliceUnit> active = unitsBuilder != null ? await unitsBuilder!() : units;
+    final byName = {for (final u in active) u.name: u};
     var stopped = false;
     for (final name in order) {
       final unit = byName[name];
@@ -331,7 +360,27 @@ class CampaignSliceRunner {
         }
       }
     }
-    return _finishWithPlan(driverHandle, db, trace);
+    return _finishWithPlan(driverHandle, db, trace, ticket, active);
+  }
+
+  /// 입장한 driver의 실제 DB가 bound와 다르다: 후속 업무 접근을 멈추고 이 Running handle로
+  /// DbResetObserved를 통지한다 (native가 revoke로 취급, bound UUID는 바꾸지 않는다).
+  Future<SliceResult> _dbMismatch(
+    String driverHandle,
+    String observed,
+    List<String> trace,
+  ) async {
+    trace.add('db_mismatch');
+    try {
+      await client.dbResetObserved(driverHandle, observed);
+    } on ControlError catch (_) {}
+    return SliceResult(SliceStatus.waiting, 'DbMismatch', trace);
+  }
+
+  Future<void> _endWithoutPlan(String driverHandle, String outcome) async {
+    try {
+      await client.finishDriverWithoutPlan(driverHandle, outcome);
+    } on ControlError catch (_) {}
   }
 
   Future<int?> _lowerBound(String db, String unit, String identity) async {
@@ -347,6 +396,8 @@ class CampaignSliceRunner {
     String driverHandle,
     String db,
     List<String> trace,
+    AuthTicket? ticket,
+    List<SliceUnit> active,
   ) async {
     ControlReply plan;
     try {
@@ -362,9 +413,16 @@ class CampaignSliceRunner {
       for (var attempt = 1; attempt <= maxPlanTries; attempt++) {
         final sample = plan.data['sampleRevision'] as int;
         final now0 = wallMs();
-        final ctx = SliceContext(dbUuid: db, sampleNowMs: now0, scope: scope);
+        // 최종 계획도 실행과 같은 gate·고정 ticket으로 평가한다 (R2-P2-C): gate가 없는 새 context 금지.
+        final ctx = SliceContext(
+          dbUuid: db,
+          sampleNowMs: now0,
+          scope: scope,
+          auth: ticket,
+          networkAllowed: networkAllowed,
+        );
         final dues = <OwnerDue>[];
-        for (final u in units) {
+        for (final u in active) {
           try {
             var d = await u.due(ctx);
             // owner 하한(unit_retry)을 입구와 같은 값으로 합성한다.

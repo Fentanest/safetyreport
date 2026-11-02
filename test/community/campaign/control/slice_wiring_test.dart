@@ -38,7 +38,7 @@ void main() {
     await h.dispose();
   });
 
-  test('활성화 + 가짜 native: 등록된 유닛이 실제 slice로 실행된다, bound UUID 불일치면 입장 0', () async {
+  test('활성화 + 가짜 native: 등록된 유닛이 실제 slice로 실행된다, 인증 서비스가 없으면 대기', () async {
     final h = await CH.create(); // 가짜 native의 바운드 DB = 'dbA'
     final native = FakeNative(h);
     final store = await m2.Harness.create();
@@ -53,15 +53,13 @@ void main() {
       },
       dueFn: (_) async => const OwnerDue.noWake(),
     ));
-    // incarnation이 native 바운드 값과 다르면 입장하지 않는다 (참가자는 새 DB를 따라 바꾸지 않는다)
-    var r = await CampaignSliceWiring.runSliceFromTrigger(store.store, 'foreground');
-    expect(r, isNotNull);
-    expect(ran, 0);
-    // 같은 incarnation이어도 공통 인증 세대 서비스가 없으면 쓰기 전에 대기한다
     await store.store.setMeta('db_incarnation', 'dbA');
-    r = await CampaignSliceWiring.runSliceFromTrigger(store.store, 'foreground');
+    // 같은 incarnation이어도 공통 인증 세대 서비스가 없으면 쓰기 전에 대기한다
+    var r = await CampaignSliceWiring.runSliceFromTrigger(store.store, 'foreground');
     expect(r!.reason, 'auth_fence_unavailable');
     expect(ran, 0);
+    expect(await h.count('participant', where: "state!='ended'"), 0,
+        reason: '입장했던 driver도 대기 뒤 종료된다');
     // 서비스가 공급되면 실행
     ConsentCatchup.authFence = store.fence;
     ConsentCatchup.authSessionReader = store.reader;
@@ -74,6 +72,7 @@ void main() {
 
   test('M2Unit: 게이트(protocol), 결과 매핑, due(rate 대기 시각)', () async {
     final h = await m2.Harness.create();
+    await h.store.setMeta('db_incarnation', 'x');
     await h.schedule();
     var proto = CatchupProtocol.v2;
     final unit = M2Unit(
@@ -97,6 +96,7 @@ void main() {
 
   test('P2-D 새 어댑터도 영속 상태로 due를 재발견한다 (budget yield 뒤 resume, last=null)', () async {
     final h = await m2.Harness.create();
+    await h.store.setMeta('db_incarnation', 'x');
     await h.schedule();
     for (var i = 0; i < 4; i++) {
       await h.journal('r-$i', i + 1, grant: 'g0');
@@ -144,11 +144,12 @@ void main() {
         dueFn: (_) async => const OwnerDue.noWake(),
       ));
       expect(await CampaignSliceWiring.readDbIncarnation(store.store), isNull);
-      final r = await CampaignSliceWiring.runSliceFromTrigger(store.store, 'bootstrap');
+      final r = await CampaignSliceWiring.runBootstrapOnly(() async => store.store);
       final inc = await CampaignSliceWiring.readDbIncarnation(store.store);
       expect(inc, isNotNull, reason: 'bootstrap 안에서만 생성');
       expect((await h.l.snapshotControl())['bound_db_uuid'], inc);
       expect(r!.trace, contains('bootstrap:ready'));
+      expect(await h.count('participant'), 0, reason: 'bootstrap은 driver를 입장시키지 않는다');
       expect(ran, 0, reason: 'bootstrap 자체는 업무 body를 열지 않는다');
       await store.dispose();
       await h.dispose();
@@ -168,16 +169,27 @@ void main() {
       await h.dispose();
     });
 
-    test('로컬 UUID가 바인딩과 다르면 입장하지 않고 DbMismatch', () async {
+    test('로컬 UUID가 바인딩과 다르면 업무 body 0, 입장한 driver로 DbResetObserved 통지 (DbMismatch)', () async {
       final h = await CH.create();
       final native = FakeNative(h);
       final store = await m2.Harness.create();
       await store.store.setMeta('db_incarnation', 'other');
       CampaignSliceWiring.enabled = true;
       CampaignSliceWiring.invoker = native.invoke;
+      var ranUnits = 0;
+      CampaignSliceWiring.units.add(ClosureUnit(
+        name: 'U-M2',
+        runFn: (c, f, ch) async {
+          ranUnits++;
+          return const UnitRunResult(UnitResultKind.progress);
+        },
+        dueFn: (_) async => const OwnerDue.noWake(),
+      ));
       final r = await CampaignSliceWiring.runSliceFromTrigger(store.store, 'foreground');
       expect(r!.reason, 'DbMismatch');
-      expect(await h.count('participant'), 0);
+      expect(await h.count('participant', where: "state='running'"), 0,
+          reason: '입장했더라도 업무 body는 0이고 DbResetObserved로 멈춘다');
+      expect(ranUnits, 0);
       await store.dispose();
       await h.dispose();
     });

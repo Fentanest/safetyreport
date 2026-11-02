@@ -78,21 +78,26 @@ Future<String> dispatchCampaignWake(
   Future<CommunityStore?> Function()? openStore,
 }) async {
   if (!CampaignSliceWiring.enabled) return 'deferred';
-  await BundledSqlite.initialize();
-  final store = await (openStore ?? openCommunityStoreForBackground)();
-  if (store == null) return 'bootstrap_failed';
+  // 업무 DB는 native 입력을 분류하고 권한(bootstrap capability 또는 driver 입장)을 얻은 **뒤**에만
+  // 열린다 (R2-P2-A). 여기서는 열지 않는다.
+  Future<CommunityStore?> opener() async {
+    await BundledSqlite.initialize();
+    return (openStore ?? openCommunityStoreForBackground)();
+  }
+
   if (input['campaignBootstrap'] == true) {
-    final r = await CampaignSliceWiring.runSliceFromTrigger(store, 'bootstrap');
-    return r == null ? 'deferred' : 'executed';
+    final r = await CampaignSliceWiring.runBootstrapOnly(opener);
+    if (r == null) return 'deferred';
+    return r.reason == 'bootstrap_failed' ? 'bootstrap_failed' : 'executed';
   }
   final control = input['campaignControl'];
   final handle = control is Map ? control['handle']?.toString() : null;
   if (handle == null || handle.isEmpty) {
-    await CampaignSliceWiring.requestEvaluationOnly(store);
+    await CampaignSliceWiring.requestEvaluationOnly();
     return 'deferred';
   }
-  final r = await CampaignSliceWiring.runSliceFromTrigger(
-    store,
+  final r = await CampaignSliceWiring.runSliceLazy(
+    opener,
     'wake',
     claimedHandle: handle,
   );

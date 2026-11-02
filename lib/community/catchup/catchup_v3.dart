@@ -99,10 +99,26 @@ class CatchupEngine {
   /// 거절([WriteDenied])이면 쓰기를 시작하지 않는다 (T37).
   WriteRunner? _write;
 
+  /// M1f 실행 identity: native bound DB. 설정되면 모든 업무 tx 안에서 실제 DB incarnation을
+  /// 다시 읽어 같지 않으면 쓰기 전에 거절한다 (R2-P2-E).
+  String? _expectedDb;
+
+  /// M1f가 slice 입구에서 한 번 고정해 넘긴 ticket. 있으면 G4에서 새로 잡지 않는다.
+  AuthTicket? _pinned;
+
   Future<T> _wtx<T>(Future<T> Function(Transaction tx) body) {
+    Future<T> guarded(Transaction tx) async {
+      final exp = _expectedDb;
+      if (exp != null) {
+        final actual = await store.meta('db_incarnation', tx);
+        if (actual != exp) throw const WriteDenied('db_mismatch');
+      }
+      return body(tx);
+    }
+
     final w = _write;
-    if (w == null) return store.transaction<T>(body);
-    return w<T>(() => store.transaction<T>(body));
+    if (w == null) return store.transaction<T>(guarded);
+    return w<T>(() => store.transaction<T>(guarded));
   }
 
   /// 시험용: 각 변경 tx 직후 호출(kill/reopen 삽입점).
@@ -224,8 +240,12 @@ class CatchupEngine {
     required CatchupDirective? directive,
     required Future<bool> Function() verify,
     WriteRunner? write,
+    AuthTicket? ticket,
+    String? expectedDbUuid,
   }) async {
     _write = write;
+    _pinned = ticket;
+    _expectedDb = expectedDbUuid;
     _authStale = false;
     try {
       final r = await _run(
@@ -248,6 +268,8 @@ class CatchupEngine {
           detail: e.toString());
     } finally {
       _write = null;
+      _pinned = null;
+      _expectedDb = null;
     }
   }
 
@@ -305,10 +327,19 @@ class CatchupEngine {
     // G4: owner+login_instance를 한 번에 고정한 ticket (tx 밖 단일 snapshot).
     trace.add('G4');
     final AuthTicket ticket;
-    try {
-      ticket = await fence.captureTicket(sessionReader);
-    } on AuthUnavailable catch (e) {
-      return res(CatchupOutcome.wait, e.reason);
+    final pinned = _pinned;
+    if (pinned != null) {
+      // slice가 고정한 ticket을 그대로 쓴다: 실행 도중 새 세대를 다시 잡아 끼우지 않는다.
+      if (_expectedDb != null && pinned.dbUuid != _expectedDb) {
+        return res(CatchupOutcome.wait, 'write_denied');
+      }
+      ticket = pinned;
+    } else {
+      try {
+        ticket = await fence.captureTicket(sessionReader);
+      } on AuthUnavailable catch (e) {
+        return res(CatchupOutcome.wait, e.reason);
+      }
     }
     final binding = CatchupBinding(
       ownerId: ticket.ownerId,

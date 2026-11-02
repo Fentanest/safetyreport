@@ -227,19 +227,29 @@ void main() {
     await fresh.boot();
     final n2 = FakeNative(fresh);
     final c2 = CampaignControlClient(n2.invoke, newRequestId: fresh.req);
-    final r = CampaignSliceRunner(
-        client: c2, units: const [], dbUuid: () async => 'dbA', wallMs: () => fresh.wall, newId: fresh.req);
     var opened = 0;
+    final r = CampaignSliceRunner(
+        client: c2,
+        units: const [],
+        dbUuid: () async => 'dbA',
+        bootstrapDb: () async {
+          opened++;
+          return 'dbA';
+        },
+        wallMs: () => fresh.wall,
+        newId: fresh.req);
     expect((await r.runSlice('x')).reason, 'Recovering');
-    expect(await r.bootstrapIfNeeded(() async {
-      opened++;
-      return 'dbA';
-    }), isTrue);
+    expect(opened, 0, reason: 'runSlice는 DB를 열지 않는다');
+    expect((await r.runBootstrap()).reason, 'BootstrapReady');
     expect(opened, 1);
-    expect(await r.bootstrapIfNeeded(() async => 'dbA'), isTrue);
+    expect((await r.runBootstrap()).reason, 'bootstrap_no_grant');
     expect(opened, 1, reason: 'Ready 뒤에는 다시 열지 않는다');
     await fresh.dispose();
   });
+
+  /// #23의 기존 admission/file gate를 보유한 것으로 치는 시험용 통과 범위.
+  Future<R?> Function<R>(Future<R> Function() inner) admitted() =>
+      <R>(Future<R> Function() inner) async => inner();
 
   group('#23 stopAndPrepare (CampaignLifecycle)', () {
     test('Drained 뒤 personal_destructive 동작이 끝난 뒤에만 permit Close·release', () async {
@@ -249,6 +259,7 @@ void main() {
         ownerId: 'acct',
         kind: ProtectedKind.personalDestructive,
         dbUuid: 'dbA',
+        withExistingAdmission: admitted(),
         body: () async => ++ran,
       );
       expect(res.status, 'Done');
@@ -263,6 +274,7 @@ void main() {
       var ran = 0;
       final a = await life.stopAndPrepare<int>(
         ownerId: 'acct', kind: ProtectedKind.personalDestructive, dbUuid: 'dbA',
+        withExistingAdmission: admitted(),
         drainTimeout: const Duration(milliseconds: 100),
         body: () async => ++ran,
       );
@@ -274,6 +286,20 @@ void main() {
       );
       expect(b.status, 'Done');
       expect(ran, 1);
+    });
+
+    test('E1 기존 admission wrapper 없이는 personal_destructive를 거절하고 native도 건드리지 않는다', () async {
+      final life = CampaignLifecycle(c);
+      var ran = 0;
+      final res = await life.stopAndPrepare<int>(
+        ownerId: 'acct', kind: ProtectedKind.personalDestructive, dbUuid: 'dbA',
+        body: () async => ++ran,
+      );
+      expect(res.status, 'NotAllowed');
+      expect(res.detail, 'existing_admission_required');
+      expect(ran, 0);
+      expect(await h.count('barrier'), 0, reason: 'stop barrier도 만들지 않는다');
+      expect(await h.count('permit'), 0);
     });
 
     test('기존 gate가 거절하면 보호 permit을 열지 않는다', () async {
@@ -318,6 +344,7 @@ void main() {
       await expectLater(
           life.stopAndPrepare<int>(
               ownerId: 'acct', kind: ProtectedKind.personalDestructive, dbUuid: 'dbA',
+              withExistingAdmission: admitted(),
               body: () async => throw StateError('io')),
           throwsStateError);
       expect(await h.count('permit', where: "state!='closed'"), 0);

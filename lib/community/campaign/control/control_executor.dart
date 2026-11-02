@@ -153,6 +153,10 @@ class ControlExecutor {
     required AuthTicket ticket,
     required Future<T> Function(Transaction tx) body,
   }) => withWrite<T>(fence, () => store.transaction<T>((tx) async {
+    // native 실행 identity(UnitFence)·slice ticket·실제 DB incarnation은 같은 DB여야 한다 (R2-P2-E).
+    if (ticket.dbUuid != fence.dbUuid) throw const AuthStale('db_mismatch');
+    final actual = await store.meta('db_incarnation', tx);
+    if (actual != fence.dbUuid) throw const AuthStale('db_mismatch');
     final stale = await authFence.checkInTx(tx, ticket);
     if (stale != null) throw AuthStale(stale); // 전체 rollback
     return body(tx);

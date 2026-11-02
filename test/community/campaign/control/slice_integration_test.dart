@@ -111,7 +111,10 @@ void main() {
 
   group('T37 M2 쓰기 경로는 모두 withWrite를 지난다', () {
     late m2.Harness mh;
-    setUp(() async => mh = await m2.Harness.create());
+    setUp(() async {
+      mh = await m2.Harness.create();
+      await mh.store.setMeta('db_incarnation', 'dbA'); // native bound와 같은 실제 DB
+    });
     tearDown(() async => mh.dispose());
 
     M2Unit m2Unit(m2.Harness x, {Future<void> Function(String)? hook}) => M2Unit(
@@ -158,17 +161,12 @@ void main() {
       expect(await h.count('permit', where: "kind='businessWrite' AND state!='closed'"), 0);
     });
 
-    test('옛 DB(incarnation 불일치) 입장 거절: 쓰기 0', () async {
+    test('실제 DB incarnation이 native bound와 다르면 M2 쓰기 tx 안에서 거절: 쓰기 0', () async {
+      await mh.store.setMeta('db_incarnation', 'dbOLD'); // native bound 'dbA'와 다르다
       await mh.schedule();
       await mh.journal('r-1', 1, grant: 'g0');
-      final r = await CampaignSliceRunner(
-        client: c,
-        units: [m2Unit(mh)],
-        dbUuid: () async => 'dbOLD', // native bound 'dbA'와 다르다
-        wallMs: () => h.wall,
-        newId: h.req,
-      ).runSlice('foreground');
-      expect(r.status, SliceStatus.unavailable, reason: 'Stale');
+      final r = await runner([m2Unit(mh)]).runSlice('foreground');
+      expect(r.trace, contains('stop:U-M2'), reason: 'write_denied → 남은 유닛 중단');
       expect(await mh.rows("SELECT 1 FROM source_journal WHERE consent_grant_id='g1'"), isEmpty);
     });
   });

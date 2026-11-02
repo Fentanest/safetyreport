@@ -99,6 +99,9 @@ class M2Unit extends SliceUnit {
       protocol: CatchupProtocol.v3,
       directive: await directive(),
       verify: verify,
+      // 실행 identity: slice가 고정한 ticket과 native bound DB를 엔진의 모든 업무 tx에 결합한다.
+      ticket: c.auth,
+      expectedDbUuid: f.dbUuid,
       // 모든 업무 DB 쓰기는 permit(withWrite)을 지난다 (T37). executor가 없으면(시험) 직접.
       write: ex == null
           ? null

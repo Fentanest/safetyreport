@@ -34,6 +34,7 @@ class CampaignLifecycle {
 
   /// [body]는 실제 외부 로컬 동작이며 그 Future가 settled 된 뒤에만 Close한다.
   /// [withExistingAdmission]은 #23의 기존 admission/file gate + 소유권 검증 범위(주입).
+  /// personalDestructive에서는 필수다(없으면 NotAllowed/existing_admission_required).
   /// beginProtected~body~closeProtected 전체가 그 범위 안에서 실행된다(body 동안 gate 보유).
   Future<LifecycleResult<T>> stopAndPrepare<T>({
     required String ownerId,
@@ -46,6 +47,11 @@ class CampaignLifecycle {
     DateTime Function()? now,
   }) async {
     final clock = now ?? DateTime.now;
+    // 개인 자료 파괴는 #23의 기존 admission/file gate 소유권 증거가 있어야 한다. 누락(null)은
+    // 증거가 아니다: native를 건드리기 전에 거절하고 body를 실행하지 않는다.
+    if (kind == ProtectedKind.personalDestructive && withExistingAdmission == null) {
+      return LifecycleResult('NotAllowed', null, 'existing_admission_required');
+    }
     final stop = await client.acquireStop(ownerId: ownerId, ttlMs: ttlMs);
     if (stop.code != 'Held') return LifecycleResult('Busy', null, stop.code);
     final barrier = stop.data['barrierId'] as String;

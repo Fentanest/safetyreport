@@ -63,8 +63,25 @@ class CampaignSliceWiring {
   }
 
   /// trigger: foreground | resume | periodic | wake. 켜져 있지 않거나 native가 없으면 no-op.
+  /// 이미 열린 [store]를 쓰는 호출(포그라운드·시험)용이다.
   static Future<SliceResult?> runSliceFromTrigger(
     CommunityStore store,
+    String trigger, {
+    String? claimedHandle,
+    Future<bool> Function()? verify,
+    Future<bool> Function()? networkAllowed,
+  }) => runSliceLazy(
+    () async => store,
+    trigger,
+    claimedHandle: claimedHandle,
+    verify: verify,
+    networkAllowed: networkAllowed,
+  );
+
+  /// 업무 store를 **입장(Running) 뒤에** 열어야 하는 호출(headless wake)용이다 (R2-P2-A).
+  /// [openStore]는 native status·driver 입장이 끝난 뒤에만 불린다.
+  static Future<SliceResult?> runSliceLazy(
+    Future<CommunityStore?> Function() openStore,
     String trigger, {
     String? claimedHandle,
     Future<bool> Function()? verify,
@@ -75,13 +92,23 @@ class CampaignSliceWiring {
       invoker ?? methodChannelInvoker(),
       newRequestId: newUuidV4,
     );
+    CommunityStore? opened;
+    Future<CommunityStore?> store() async => opened ??= await openStore();
     try {
       return await CampaignSliceRunner(
         client: client,
-        units: units.isNotEmpty ? List.of(units) : defaultUnits(store, verify: verify),
-        dbUuid: () => ensureDbIncarnation(store),
-        bootstrapDb: () => ensureDbIncarnation(store),
-        localDbUuid: () => readDbIncarnation(store),
+        units: const [],
+        unitsBuilder: () async {
+          if (units.isNotEmpty) return List.of(units);
+          final s = await store();
+          if (s == null) throw StateError('store_unavailable');
+          return defaultUnits(s, verify: verify);
+        },
+        dbUuid: () async => throw StateError('unused'),
+        localDbUuid: () async {
+          final s = await store();
+          return s == null ? null : readDbIncarnation(s);
+        },
         wallMs: () => DateTime.now().millisecondsSinceEpoch,
         newId: newUuidV4,
         // 공통 인증 세대(sol-m3a) 미공급이면 slice는 쓰기 전에 auth_fence_unavailable로 대기한다.
@@ -95,15 +122,44 @@ class CampaignSliceWiring {
     }
   }
 
-  /// 옛 token·legacy 예약: engine body 없이 재평가만 요청한다 (업무 DB 접근 없음).
-  static Future<void> requestEvaluationOnly(CommunityStore store) async {
+  /// 최초 부팅 bootstrap 전용 (body 권한 없음). capability를 받은 경우에만 [openStore]를 부른다.
+  static Future<SliceResult?> runBootstrapOnly(
+    Future<CommunityStore?> Function() openStore,
+  ) async {
+    if (!enabled) return null;
+    final client = CampaignControlClient(
+      invoker ?? methodChannelInvoker(),
+      newRequestId: newUuidV4,
+    );
+    try {
+      return await CampaignSliceRunner(
+        client: client,
+        units: const [],
+        dbUuid: () async => throw StateError('unused'),
+        bootstrapDb: () async {
+          final s = await openStore();
+          if (s == null) throw StateError('store_unavailable');
+          return ensureDbIncarnation(s);
+        },
+        wallMs: () => DateTime.now().millisecondsSinceEpoch,
+        newId: newUuidV4,
+      ).runBootstrap();
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  /// 옛 token·legacy 예약: engine body 없이 재평가만 요청한다. **업무 DB를 열지 않는다** —
+  /// native 정본(status)의 bound DB identity로만 요청한다.
+  static Future<void> requestEvaluationOnly() async {
     if (!enabled) return;
     final client = CampaignControlClient(
       invoker ?? methodChannelInvoker(),
       newRequestId: newUuidV4,
     );
     try {
-      final db = await readDbIncarnation(store);
+      final st = await client.status();
+      final db = st.data['boundDbUuid'] as String?;
       if (db == null) return;
       await client.requestEvaluation(dbUuid: db, eventId: newUuidV4());
     } on MissingPluginException {
