@@ -179,6 +179,10 @@ void main() {
     expect(await h.store.all(), isEmpty);
   });
 
+  // Explicit Timeout (D59, reports/m6-ci-timing-risk.md §1/§3): 60 seeds, each
+  // with a fresh database and 8 operations on real SQLite. Measured 12.5s on a
+  // loaded host (load 80+) and one 30s failure against the default limit; the
+  // 2 minutes cover that load. Seed count and assertions are unchanged.
   test('seeded sequences keep the invariants', () async {
     for (var seed = 1; seed <= 60; seed++) {
       final rnd = Random(seed);
@@ -236,5 +240,5 @@ void main() {
         await hh.close();
       }
     }
-  });
+  }, timeout: const Timeout(Duration(minutes: 2)));
 }
