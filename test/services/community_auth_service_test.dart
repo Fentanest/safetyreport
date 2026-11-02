@@ -1,3 +1,4 @@
+import '../support/auth_protocol_adapter.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -133,6 +134,8 @@ class _FailFirstSessionWrite extends FlutterSecureStorage {
 }
 
 void main() {
+  setUp(installAuthProtocolAdapter);
+  tearDown(clearAuthProtocolAdapter);
   TestWidgetsFlutterBinding.ensureInitialized();
 
   late Map<String, String> secure;
@@ -176,6 +179,7 @@ void main() {
       'refresh_token': refresh,
       'expires_at': expiresAt.millisecondsSinceEpoch ~/ 1000,
       'user_id': userId,
+      'login_instance':'protocol-fixture-login',
       'display_name': name,
       'has_email': false,
       'connected_at': '2026-09-20T01:00:00Z',

@@ -1,3 +1,4 @@
+import '../../services/sync_operation_admission.dart';
 // 중앙 manifest → server_completed 교체 + 삭제 처리 (S-04).
 import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
@@ -17,13 +18,13 @@ class ManifestPage {
 
   /// 검증된 응답 JSON(`validManifestPage`)에서 만든다.
   factory ManifestPage.fromJson(Map<String, Object?> j) => ManifestPage(
-        keys: (j['key_prefixes'] as List).cast<String>(),
-        manifestToken: j['manifest_token'] as String,
-        after: j['next_after'] as String?,
-        total: j['total'] as int,
-        datasetKey: j['dataset_key'] as String,
-        writerEpoch: j['writer_epoch'] as int,
-      );
+    keys: (j['key_prefixes'] as List).cast<String>(),
+    manifestToken: j['manifest_token'] as String,
+    after: j['next_after'] as String?,
+    total: j['total'] as int,
+    datasetKey: j['dataset_key'] as String,
+    writerEpoch: j['writer_epoch'] as int,
+  );
 
   final List<String> keys;
   final String manifestToken;
@@ -57,9 +58,13 @@ Future<bool> refreshServerCompleted({
   final suffix = newUuidV4().replaceAll('-', '');
   final stage = 'sr_manifest_$suffix';
   final cursors = '${stage}_cursors';
-  await s.db.execute('CREATE TEMP TABLE $stage (key_prefix TEXT PRIMARY KEY NOT NULL)');
+  await s.db.execute(
+    'CREATE TEMP TABLE $stage (key_prefix TEXT PRIMARY KEY NOT NULL)',
+  );
   try {
-    await s.db.execute('CREATE TEMP TABLE $cursors (cursor TEXT PRIMARY KEY NOT NULL)');
+    await s.db.execute(
+      'CREATE TEMP TABLE $cursors (cursor TEXT PRIMARY KEY NOT NULL)',
+    );
     for (var attempt = 0; attempt < 3; attempt++) {
       await s.db.delete(stage);
       await s.db.delete(cursors);
@@ -70,7 +75,11 @@ Future<bool> refreshServerCompleted({
       var retry = false;
       while (true) {
         final page = await fetchPage(after, limit);
-        if (page == null || page.keys.length > limit || page.keys.any((k) => k.isEmpty)) return false;
+        if (page == null ||
+            page.keys.length > limit ||
+            page.keys.any((k) => k.isEmpty)) {
+          return false;
+        }
         if ((page.datasetKey != null && page.datasetKey != datasetKey) ||
             (page.writerEpoch != null && page.writerEpoch != writerEpoch)) {
           return false;
@@ -86,15 +95,27 @@ Future<bool> refreshServerCompleted({
         try {
           await s.transaction((tx) async {
             final batch = tx.batch();
-            for (final key in page.keys) { batch.insert(stage, {'key_prefix': key}, conflictAlgorithm: ConflictAlgorithm.abort); }
-            if (page.after != null) batch.insert(cursors, {'cursor': page.after}, conflictAlgorithm: ConflictAlgorithm.abort);
+            for (final key in page.keys) {
+              batch.insert(stage, {
+                'key_prefix': key,
+              }, conflictAlgorithm: ConflictAlgorithm.abort);
+            }
+            if (page.after != null) {
+              batch.insert(cursors, {
+                'cursor': page.after,
+              }, conflictAlgorithm: ConflictAlgorithm.abort);
+            }
             await batch.commit(noResult: true);
           });
-        } on DatabaseException { return false; }
+        } on DatabaseException {
+          return false;
+        }
         count += page.keys.length;
         if (total != null && count > total) return false;
         if (page.after == null) break;
-        if (page.keys.isEmpty || (total != null && count >= total)) return false;
+        if (page.keys.isEmpty || (total != null && count >= total)) {
+          return false;
+        }
         after = page.after;
       }
       if (retry) continue;
@@ -102,8 +123,13 @@ Future<bool> refreshServerCompleted({
       final at = isoUtc(now ?? DateTime.now());
       return await s.transaction((tx) async {
         if (commitAllowed != null && !await commitAllowed(tx)) return false;
-        await tx.rawDelete('DELETE FROM server_completed WHERE dataset_key=?', [datasetKey]);
-        await tx.rawInsert('INSERT INTO server_completed(dataset_key,key_prefix,fetched_at) SELECT ?,key_prefix,? FROM $stage', [datasetKey, at]);
+        await tx.rawDelete('DELETE FROM server_completed WHERE dataset_key=?', [
+          datasetKey,
+        ]);
+        await tx.rawInsert(
+          'INSERT INTO server_completed(dataset_key,key_prefix,fetched_at) SELECT ?,key_prefix,? FROM $stage',
+          [datasetKey, at],
+        );
         await s.setMeta('manifest_scope', '$datasetKey:$writerEpoch', tx);
         return true;
       });
@@ -127,12 +153,28 @@ String? _stateOf(Object? raw) {
   }
 }
 
+Future<T> _deletionWrite<T>(
+  CommunityStore store,
+  Future<T> Function(Transaction tx) body,
+) {
+  final guard = AccountChangeGuard.current;
+  if (guard == null) return store.transaction(body);
+  if (!identical(store, guard.store)) {
+    throw const AccountChangeFailure('deletion_store');
+  }
+  return guard.write('deletion', body);
+}
+
 /// 중앙 삭제를 요청하기 **전에** prepared 표시를 남긴다. 못 쓰면 예외 → 중앙 삭제를 요청하지 않는다.
 Future<String> beginDeletion({CommunityStore? store}) async {
   final s = store ?? await CommunityStore.open();
   final id = newUuidV4();
-  await s.transaction((tx) async {
-    await s.setMeta('$deletionKeyPrefix$id', jsonEncode({'state': 'prepared', 'at': isoUtc(DateTime.now())}), tx);
+  await _deletionWrite(s, (tx) async {
+    await s.setMeta(
+      '$deletionKeyPrefix$id',
+      jsonEncode({'state': 'prepared', 'at': isoUtc(DateTime.now())}),
+      tx,
+    );
   });
   return id;
 }
@@ -140,10 +182,14 @@ Future<String> beginDeletion({CommunityStore? store}) async {
 /// 중앙이 **확실히 거절**했을 때만(4xx) 그 prepared 표시 하나를 지운다. 응답 불명이면 부르지 않는다.
 Future<void> cancelDeletion(String id, {CommunityStore? store}) async {
   final s = store ?? await CommunityStore.open();
-  await s.transaction((tx) async {
-    final rows = await tx.rawQuery('SELECT value FROM meta WHERE key=?', ['$deletionKeyPrefix$id']);
+  await _deletionWrite(s, (tx) async {
+    final rows = await tx.rawQuery('SELECT value FROM meta WHERE key=?', [
+      '$deletionKeyPrefix$id',
+    ]);
     if (rows.isNotEmpty && _stateOf(rows.first['value']) == 'prepared') {
-      await tx.rawDelete('DELETE FROM meta WHERE key=?', ['$deletionKeyPrefix$id']);
+      await tx.rawDelete('DELETE FROM meta WHERE key=?', [
+        '$deletionKeyPrefix$id',
+      ]);
     }
   });
 }
@@ -152,10 +198,16 @@ Future<void> cancelDeletion(String id, {CommunityStore? store}) async {
 /// 적용이 실패해도 confirmed 표시가 남아 업로드·reshare 를 막는다.
 Future<void> confirmDeletion({CommunityStore? store}) async {
   final s = store ?? await CommunityStore.open();
-  await s.transaction((tx) async {
-    final rows = await tx.rawQuery('SELECT key FROM meta WHERE key LIKE ?', ['$deletionKeyPrefix%']);
+  await _deletionWrite(s, (tx) async {
+    final rows = await tx.rawQuery('SELECT key FROM meta WHERE key LIKE ?', [
+      '$deletionKeyPrefix%',
+    ]);
     for (final r in rows) {
-      await s.setMeta(r['key'] as String, jsonEncode({'state': 'confirmed', 'at': isoUtc(DateTime.now())}), tx);
+      await s.setMeta(
+        r['key'] as String,
+        jsonEncode({'state': 'confirmed', 'at': isoUtc(DateTime.now())}),
+        tx,
+      );
     }
   });
   await applyPendingDeletion(store: s);
@@ -166,9 +218,15 @@ Future<void> confirmDeletion({CommunityStore? store}) async {
 /// 남은 표시가 없으면 true, prepared 가 남으면 false. 실패는 예외.
 Future<bool> applyPendingDeletion({CommunityStore? store}) async {
   final s = store ?? await CommunityStore.open();
-  return s.transaction((tx) async {
-    final rows = await tx.rawQuery('SELECT key, value FROM meta WHERE key LIKE ?', ['$deletionKeyPrefix%']);
-    final confirmed = [for (final r in rows) if (_stateOf(r['value']) == 'confirmed') r['key'] as String];
+  return _deletionWrite(s, (tx) async {
+    final rows = await tx.rawQuery(
+      'SELECT key, value FROM meta WHERE key LIKE ?',
+      ['$deletionKeyPrefix%'],
+    );
+    final confirmed = [
+      for (final r in rows)
+        if (_stateOf(r['value']) == 'confirmed') r['key'] as String,
+    ];
     if (confirmed.isNotEmpty) {
       final m = await tx.rawQuery('SELECT max(rowid) AS m FROM source_journal');
       final boundary = (m.first['m'] as int?) ?? 0;
@@ -195,9 +253,14 @@ Future<bool> applyPendingDeletion({CommunityStore? store}) async {
 Future<String?> deletionState({CommunityStore? store}) async {
   try {
     final s = store ?? await CommunityStore.open();
-    final rows = await s.db.rawQuery('SELECT value FROM meta WHERE key LIKE ?', ['$deletionKeyPrefix%']);
+    final rows = await s.db.rawQuery(
+      'SELECT value FROM meta WHERE key LIKE ?',
+      ['$deletionKeyPrefix%'],
+    );
     if (rows.isEmpty) return null;
-    return rows.any((r) => _stateOf(r['value']) != 'confirmed') ? 'unconfirmed' : 'cleanup_pending';
+    return rows.any((r) => _stateOf(r['value']) != 'confirmed')
+        ? 'unconfirmed'
+        : 'cleanup_pending';
   } catch (_) {
     return 'cleanup_pending';
   }

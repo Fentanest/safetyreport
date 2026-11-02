@@ -1,6 +1,11 @@
 import 'dart:async';
+import '../community/auth/auth_commit_fence.dart';
+import 'dart:convert';
+import 'package:flutter/foundation.dart' show mapEquals, visibleForTesting;
 import '../community/community_store.dart';
 import 'package:sqflite/sqflite.dart';
+
+part 'account_change_guard.dart';
 
 class _SyncOwner {
   final leaseId = newUuidV4();
@@ -56,6 +61,35 @@ class SyncOperationAdmission {
 
   static final _ownerKey = Object();
   static _SyncOwner? _owner;
+  static bool get hasOwner => _owner != null;
+  static bool get ownsCurrentSync =>
+      _owner != null && identical(Zone.current[_ownerKey], _owner);
+  static AccountTransitionAdmission? transitionAdmission(CommunityStore store) {
+    final guard = AccountChangeGuard.current;
+    if (guard == null ||
+        guard._ended ||
+        !identical(guard._owner, _owner) ||
+        !identical(guard.store, store)) {
+      return null;
+    }
+    return AccountTransitionAdmission._(guard);
+  }
+
+  static AccountOpFence? accountFence(
+    CommunityStore store,
+    AuthCommitFence auth,
+    AuthTicket ticket,
+  ) {
+    final owner = Zone.current[_ownerKey] as _SyncOwner?;
+    if (owner == null ||
+        !identical(owner, _owner) ||
+        !identical(owner.store, store) ||
+        !identical(auth.store, store)) {
+      return null;
+    }
+    return AccountOpFence._(owner, auth, ticket);
+  }
+
   static bool get cancelled {
     final owner = Zone.current[_ownerKey] as _SyncOwner?;
     return owner != null && (owner.lost || owner.stopRequested?.call() == true);
@@ -126,6 +160,98 @@ class SyncOperationAdmission {
     });
   }
 
+  /// Separate admission: even a caller inside an existing sync must yield.
+  static Future<T> runAccountChange<T>(
+    Future<T> Function(AccountChangeGuard guard) body,
+    T busy, {
+    required Future<void> Function() refreshScope,
+    required void Function() checkMemory,
+    Future<CommunityStore> Function()? openStore,
+    Duration heartbeatInterval = const Duration(minutes: 1),
+  }) async {
+    if (_owner != null) return busy;
+    final owner = _SyncOwner();
+    _owner = owner;
+    CommunityStore? store;
+    Timer? heartbeat;
+    AccountChangeGuard? guard;
+    Object? failure;
+    try {
+      await refreshScope();
+      checkMemory();
+      store = await (openStore?.call() ?? CommunityStore.open());
+      owner.store = store;
+      guard = AccountChangeGuard._(owner, refreshScope, checkMemory);
+      // Acquire the token and pin its generation/context in one transaction.
+      // Otherwise a cancellation between acquire and snapshot could be adopted.
+      final acquired = await store.transaction((tx) async {
+        checkMemory();
+        final now = DateTime.now();
+        final leases = await tx.query(
+          'leases',
+          where: 'name=?',
+          whereArgs: ['personal_sync'],
+        );
+        if (leases.isNotEmpty &&
+            leases.single['owner'] != owner.leaseId &&
+            (leases.single['until'] as String).compareTo(isoUtc(now)) > 0) {
+          return false;
+        }
+        await tx.insert('leases', {
+          'name': 'personal_sync',
+          'owner': owner.leaseId,
+          'until': isoUtc(now.add(leaseDuration)),
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+        owner.generation = await store!.meta('work_generation', tx) ?? '0';
+        final rows = await tx.query('context', where: 'id=1');
+        guard!._context = rows.isEmpty ? null : Map.of(rows.single);
+        guard._dataset = await store!.meta('local_dataset_id', tx) ?? '';
+        checkMemory();
+        return true;
+      });
+      if (!acquired) return busy;
+      var renewing = false;
+      final ownedStore = store;
+      heartbeat = Timer.periodic(heartbeatInterval, (_) async {
+        if (renewing || owner.lost) return;
+        renewing = true;
+        try {
+          if (!await ownedStore.renewLease(
+            'personal_sync',
+            owner.leaseId,
+            leaseDuration,
+          )) {
+            owner.lost = true;
+          }
+        } catch (_) {
+          owner.lost = true;
+        } finally {
+          renewing = false;
+        }
+      });
+      final ownedGuard = guard;
+      return await runZoned(() async {
+        await ownedGuard.check();
+        return body(ownedGuard);
+      }, zoneValues: {AccountChangeGuard._zoneKey: ownedGuard});
+    } catch (e) {
+      failure = e;
+      rethrow;
+    } finally {
+      heartbeat?.cancel();
+      if (guard != null) guard._ended = true;
+      try {
+        if (store != null) {
+          await store.releaseLease('personal_sync', owner.leaseId);
+        }
+      } catch (_) {
+        if (failure == null) rethrow;
+      } finally {
+        if (identical(_owner, owner)) _owner = null;
+      }
+    }
+  }
+
   static Future<T> run<T>(
     Future<T> Function() body,
     T busy, {
@@ -182,5 +308,50 @@ class SyncOperationAdmission {
         if (identical(_owner, owner)) _owner = null;
       }
     }
+  }
+}
+
+/// #23 admission ownership only. No second authentication generation exists.
+class AccountTransitionAdmission {
+  AccountTransitionAdmission._(this._guard);
+  final AccountChangeGuard _guard;
+  Future<bool> current(Transaction tx) async {
+    final o = _guard._owner;
+    if (_guard._ended ||
+        o.lost ||
+        !identical(SyncOperationAdmission._owner, o) ||
+        !identical(AccountChangeGuard.current, _guard) ||
+        !identical(tx.database, _guard.store.db)) {
+      return false;
+    }
+    if ((await _guard.store.meta('work_generation', tx) ?? '0') !=
+        o.generation) {
+      return false;
+    }
+    return (await tx.query(
+          'leases',
+          where: 'name=? AND owner=? AND until>?',
+          whereArgs: ['personal_sync', o.leaseId, isoUtc(DateTime.now())],
+        )).length ==
+        1;
+  }
+}
+
+/// SQL-only composition of existing lease/work generation and the canonical
+/// AuthTicket. Reusable only in the same live sync zone; no cached auth counter.
+class AccountOpFence {
+  AccountOpFence._(this._owner, this.auth, this.ticket);
+  final _SyncOwner _owner;
+  final AuthCommitFence auth;
+  final AuthTicket ticket;
+  Future<void> requireInTx(Transaction tx, AuthWriteContext context) async {
+    if (!identical(Zone.current[SyncOperationAdmission._ownerKey], _owner) ||
+        !identical(SyncOperationAdmission._owner, _owner) ||
+        _owner.lost ||
+        !identical(tx.database, auth.store.db)) {
+      throw const AuthFenceWait('account_ownership_lost');
+    }
+    await SyncOperationAdmission.checkOwnership(executor: tx);
+    await auth.requireAuthInTx(tx, ticket, context);
   }
 }
