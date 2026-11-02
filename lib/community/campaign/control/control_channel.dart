@@ -155,12 +155,12 @@ class CampaignControlClient implements CampaignControlPort {
               requestId: requestId))
           .toRes();
 
-  String? _boundDb;
+  /// 현재 bound DB는 **매번 native 응답(status)에서** 읽는다. 캐시하지 않는다: DB reset
+  /// (dbResetComplete)·새 driver 뒤에도 같은 client가 쓰이므로 옛 dbUuid를 보내면 native가 Stale로
+  /// 거절한다(계약: 새 업무 허가는 요청 dbUuid와 현재 bound를 비교).
   Future<String?> _bound() async {
-    if (_boundDb != null) return _boundDb;
     final r = await status();
-    _boundDb = r.data['boundDbUuid'] as String?;
-    return _boundDb;
+    return r.data['boundDbUuid'] as String?;
   }
 
   @override

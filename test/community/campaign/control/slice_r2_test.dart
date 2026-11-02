@@ -375,6 +375,7 @@ void main() {
   r5Tests(() => h, () => native, () => mh.store);
   r3ContractTests(() => h, () => native, () => mh);
   r6Tests(() => h, () => native);
+  boundCacheTest();
 }
 
 
@@ -971,6 +972,35 @@ void r6Tests(CH Function() hh, FakeNative Function() nn) {
       expect(out.grant, 'EnterLost');
       expect(await hh().pstate(handle), 'ended');
     });
+  });
+}
+
+
+void boundCacheTest() {
+  test('beginWrite는 캐시가 아니라 native 현재 bound dbUuid를 보낸다 (DB reset 뒤 같은 client)', () async {
+    var bound = 'dbA';
+    final sent = <String?>[];
+    final c = CampaignControlClient(
+      (String m, Map<String, Object?> a) async {
+        switch (m) {
+          case 'status':
+            return {
+              'protocol': 1, 'code': 'Ready', 'grant': false,
+              'ledgerEpoch': 'l1', 'processEpoch': 'p1', 'boundDbUuid': bound,
+            };
+          case 'beginWrite':
+            sent.add(a['dbUuid'] as String?);
+            return {'protocol': 1, 'code': 'Granted', 'grant': false, 'permitId': 'pm-${sent.length}'};
+        }
+        return {'protocol': 1, 'code': 'Ready', 'grant': false};
+      },
+      newRequestId: () => 'r-${DateTime.now().microsecondsSinceEpoch}',
+    );
+    await c.status();
+    await c.beginWrite('h1', 'q1');
+    bound = 'dbB'; // dbResetComplete 뒤 native가 새 UUID로 bound
+    await c.beginWrite('h2', 'q2');
+    expect(sent, ['dbA', 'dbB']);
   });
 }
 
