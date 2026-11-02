@@ -63,6 +63,10 @@ void main() {
   final events = <String>[]; // 'begin:<n>', 'finish:<n>:<code>', 'runtime'
   final begins = <Map<String, dynamic>>[];
   final finishes = <Map<String, dynamic>>[];
+  // Runs inside the native channel call (the real await boundary of the
+  // uploader); lets a test change state exactly while a call is in flight.
+  Future<void> Function(String method, Map<String, dynamic> args)? channelHook;
+  Object? Function(String method, Map<String, dynamic> args)? channelFault;
 
   Map<String, Object?> ctx() => {
         'contributor_fingerprint': 'fp1',
@@ -103,12 +107,26 @@ void main() {
     begins.clear();
     finishes.clear();
     events.clear();
+    channelHook = null;
+    channelFault = null;
     WorkLog.enabledForTest = true;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(WorkLog.channel, (call) async {
+      if (call.method == 'workLogBegin' || call.method == 'workLogFinish') {
+        final a = Map<String, dynamic>.from(call.arguments as Map);
+        final fault = channelFault?.call(call.method, a);
+        if (fault is Exception) throw fault;
+        if (fault == 'lost') {
+          // response lost after the native side accepted the call
+          if (call.method == 'workLogBegin') begins.add(a);
+          await channelHook?.call(call.method, a);
+          return null;
+        }
+      }
       if (call.method == 'workLogBegin') {
         final args = Map<String, dynamic>.from(call.arguments as Map);
         begins.add(args);
+        await channelHook?.call(call.method, args);
         final n = begins.length;
         events.add('begin:$n');
         final corr = args['correlation_run_id'] as String?;
@@ -124,6 +142,7 @@ void main() {
       if (call.method == 'workLogFinish') {
         final args = Map<String, dynamic>.from(call.arguments as Map);
         finishes.add(args);
+        await channelHook?.call(call.method, args);
         final n = (args['execution_id'] as String).split(':').last;
         events.add('finish:$n:${args['result_code']}');
       }
@@ -366,6 +385,105 @@ void main() {
       expect(r.result, 'busy_other_run');
       expect(begins, isEmpty);
       expect(finishes, isEmpty);
+    });
+  });
+
+  group('checkpoint/begin await boundaries (P2-A)', () {
+    var runtime = 0;
+    setUp(() {
+      runtime = 0;
+      CommunityUploader.v3RuntimeUploadForTest =
+          (c, t, l, i, s) async { runtime++; return sentOutcome(); };
+    });
+
+    bool isCheckpoint(String m, Map<String, dynamic> a) =>
+        m == 'workLogFinish' && a['result_code'] == 'checkpoint';
+
+    test('same owner re-login while the checkpoint is being finished → no K, no runtime',
+        () async {
+      channelHook = (m, a) async {
+        if (isCheckpoint(m, a)) {
+          setSession(connectedAt: '2026-11-03T00:00:00.000Z'); // A/e2
+        }
+      };
+      final r = await uploader().requestCommunityUpload('manual');
+      expect(r.result, 'blocked_gate');
+      expect(r.errorCode, 'context_mismatch');
+      expect(runtime, 0);
+      expect(begins, hasLength(1)); // preflight only; keyed native begin never called
+      expect(begins.single['correlation_run_id'], isNull);
+      expect(finishes, hasLength(1)); // the already-closed checkpoint, untouched
+      expect(finishes.single['result_code'], 'checkpoint');
+    });
+
+    test('local_dataset_id rotates while the checkpoint is being finished → old K never starts',
+        () async {
+      channelHook = (m, a) async {
+        if (isCheckpoint(m, a)) {
+          await store.setMeta('local_dataset_id', 'local-ROTATED');
+        }
+      };
+      final r = await uploader().requestCommunityUpload('manual');
+      expect(r.result, 'blocked_gate');
+      expect(r.errorCode, 'context_mismatch');
+      expect(runtime, 0);
+      expect(begins.where((b) => b['correlation_run_id'] != null), isEmpty);
+    });
+
+    test('upload lease lost while the checkpoint is being finished → no K',
+        () async {
+      channelHook = (m, a) async {
+        if (isCheckpoint(m, a)) {
+          await store.db.update('leases', {
+            'owner': 'someone-else',
+            'until': DateTime.now()
+                .toUtc()
+                .add(const Duration(hours: 1))
+                .toIso8601String(),
+          }, where: "name='upload'");
+        }
+      };
+      final r = await uploader().requestCommunityUpload('manual');
+      expect(r.errorCode, 'context_mismatch');
+      expect(runtime, 0);
+      expect(begins.where((b) => b['correlation_run_id'] != null), isEmpty);
+    });
+
+    test('re-login while the keyed native begin is in flight → accepted K closed once as deferred, no runtime',
+        () async {
+      channelHook = (m, a) async {
+        if (m == 'workLogBegin' && a['correlation_run_id'] != null) {
+          setSession(connectedAt: '2026-11-03T00:00:00.000Z');
+        }
+      };
+      final r = await uploader().requestCommunityUpload('manual');
+      expect(r.errorCode, 'context_mismatch');
+      expect(runtime, 0);
+      final keyedFinish = finishes.where((f) => f['result_code'] == 'deferred');
+      expect(keyedFinish, hasLength(1));
+      expect(finishes, hasLength(2)); // checkpoint + that deferred
+    });
+
+    test('control: a general native writer failure (identity/scope intact) does not stop the upload',
+        () async {
+      channelFault = (m, a) => (m == 'workLogBegin' && a['correlation_run_id'] != null)
+          ? Exception('native writer down')
+          : null;
+      final r = await uploader().requestCommunityUpload('manual');
+      expect(r.result, 'sent');
+      expect(runtime, 1);
+      expect(begins.where((b) => b['correlation_run_id'] != null), isEmpty);
+    });
+
+    test('control: a lost keyed begin response (identity/scope intact) does not stop the upload',
+        () async {
+      channelFault = (m, a) =>
+          (m == 'workLogBegin' && a['correlation_run_id'] != null) ? 'lost' : null;
+      final r = await uploader().requestCommunityUpload('manual');
+      expect(r.result, 'sent');
+      expect(runtime, 1);
+      // the native side did get the keyed begin once; it is never retried
+      expect(begins.where((b) => b['correlation_run_id'] != null), hasLength(1));
     });
   });
 

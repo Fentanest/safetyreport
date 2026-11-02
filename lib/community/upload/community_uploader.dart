@@ -1283,6 +1283,28 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
           runId: runId,
           snapshotOwner: snapshotForLog.owner,
           pinned: pinned,
+          // 비동기 경계마다: 고정 snapshot 범위(owner·context·local)와 lease.
+          stillValid: () async {
+            try {
+              final liveOwner =
+                  await CommunityAuthService.instance.sessionUserId();
+              final liveCtx = await store.activeContext();
+              final liveLocal = await store.localDatasetId();
+              if (!snapshotForLog.matches(
+                  owner: liveOwner, context: liveCtx, local: liveLocal)) {
+                return false;
+              }
+              return await store.renewLease(
+                'upload',
+                owner,
+                isStagingBuild
+                    ? const Duration(minutes: 5)
+                    : uploadLeaseDuration,
+              );
+            } catch (_) {
+              return false;
+            }
+          },
         );
         if (!entered) {
           state.errorCode = 'context_mismatch';
@@ -1298,6 +1320,13 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
               ctx, trigger, owner, runId, runSnapshot);
         } else {
           runtime = await V3AppRuntime.open();
+          // open()은 호출 시점의 새 identity를 잡는다. keyed work_log를 시작한
+          // 실행이라면 그 identity가 고정한 것과 같아야 한다(다르면 중단).
+          if (pinned != null &&
+              (runtime.identity.owner != pinned.owner ||
+                  runtime.identity.loginEpoch != pinned.loginEpoch)) {
+            throw const V3Failure('context_mismatch', retryable: false);
+          }
           outcome = await runtime.upload(
             ctx,
             clientVersion,

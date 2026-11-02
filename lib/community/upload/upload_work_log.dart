@@ -48,28 +48,40 @@ class UploadWorkLog {
 
   /// v3 진입 fence를 통과한 직후, 세션 발급·ingest 전에 호출한다.
   ///
-  /// 고정된 [pinned] 로그인 identity가 지금도 같을 때만 P를 `checkpoint`로
-  /// 닫고 keyed handle을 시작한다. 달라졌으면 아무것도 바꾸지 않고 false를
-  /// 돌려준다(호출자는 `context_mismatch`로 중단하며 같은 실행을 새 K로
-  /// 갈아 끼우지 않는다).
+  /// 고정된 [pinned] 로그인 identity와 [stillValid](snapshot 범위·lease)가
+  /// 지금도 같을 때만 P를 `checkpoint`로 닫고 keyed handle을 시작한다. 비동기
+  /// 경계(checkpoint finish, native begin)를 지날 때마다 다시 확인하며, 하나라도
+  /// 달라졌으면 **일반 logger 장애와 구분해** false를 돌려준다(호출자는
+  /// `context_mismatch`로 중단하고 같은 실행을 새 K로 갈아 끼우지 않는다).
+  /// 닫힌 preflight는 고치지 않고 자동으로 다시 begin하지도 않는다.
+  ///
+  /// native begin 자체가 실패/응답 소실이면(identity·scope는 그대로) inert
+  /// handle로 계속한다 — logger 실패는 업로드 결과를 바꾸지 않는다(MW5/R9).
   Future<bool> enterKeyed({
     required String runId,
     required String snapshotOwner,
     required ({String owner, String loginEpoch}) pinned,
+    required Future<bool> Function() stillValid,
   }) async {
     if (_keyed || _preflight == null) return false;
     if (pinned.owner != snapshotOwner) return false;
-    final live = await SecureStorageMigration.isDone()
-        ? await CommunityAuthService.instance.workLogIdentity()
-        : null;
-    if (live == null ||
-        live.owner != pinned.owner ||
-        live.loginEpoch != pinned.loginEpoch) {
-      return false;
+    Future<bool> holds() async {
+      final live = await SecureStorageMigration.isDone()
+          ? await CommunityAuthService.instance.workLogIdentity()
+          : null;
+      if (live == null ||
+          live.owner != pinned.owner ||
+          live.loginEpoch != pinned.loginEpoch) {
+        return false;
+      }
+      return stillValid();
     }
+
+    if (!await holds()) return false; // 1: checkpoint 전
     await _preflight!.finish(WorkResult.checkpoint, const WorkCounts());
-    _keyed = true;
-    _current = await WorkLog.begin(
+    // 2: checkpoint finish(native)와 진단 wake를 기다리는 동안 바뀌었을 수 있다.
+    if (!await holds()) return false;
+    final keyed = await WorkLog.begin(
       WorkCategory.upload,
       WorkStage.upload,
       correlation: WorkLogCorrelation(
@@ -78,6 +90,15 @@ class UploadWorkLog {
         loginEpoch: pinned.loginEpoch,
       ),
     );
+    // 3: native begin을 기다리는 동안 바뀌었으면, 이미 받아들여진 keyed
+    // handle은 deferred로 한 번 닫고 중단한다. begin이 identity 불일치로
+    // inert가 된 경우도 장애가 아니라 불일치로 본다.
+    if (!await holds()) {
+      await keyed.finish(WorkResult.deferred, const WorkCounts());
+      return false;
+    }
+    _keyed = true;
+    _current = keyed;
     return true;
   }
 }

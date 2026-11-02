@@ -1,3 +1,4 @@
+import '../attestation/session_contract.dart' show IssuedUploadSession;
 import 'package:community_attestation/community_attestation.dart';
 import 'package:http/http.dart' as http;
 import 'package:sqflite/sqflite.dart';
@@ -189,6 +190,54 @@ Future<V3OutboxDrain> collectV3OutboxInputs({
     drain = await once();
   }
   return drain;
+}
+
+/// Issue the upload session and link its attempt to the health bridge.
+///
+/// `health.attempt_id = upload session attempt_id`: the attempt pinned before
+/// the exchange is tied to the issued session and published for the health
+/// report. Extracted from [V3AppRuntime.upload] so the exact production path
+/// can be exercised by tests. Bookkeeping never breaks the upload.
+Future<IssuedUploadSession> issueV3UploadSession({
+  required V3Api api,
+  required V3State state,
+  required Map<String, Object?> context,
+  required String owner,
+  required Future<Map<String, Object?>> Function(
+    void Function(String attemptId) onAttemptId,
+  )
+  prove,
+  required Future<bool> Function() current,
+  required Future<String> Function() runId,
+}) async {
+  String? attemptId;
+  final issued = await prepareV3UploadSession(
+    api: api,
+    context: context,
+    owner: owner,
+    prove: () => prove((id) {
+      attemptId = id;
+    }),
+    current: current,
+  );
+  final aid = attemptId;
+  if (aid != null) {
+    try {
+      await linkSessionAttempt(
+        state,
+        sessionId: issued.sessionId,
+        attemptId: aid,
+      );
+      final rid = await runId();
+      await publishV3Correlation(
+        owner: owner,
+        runId: rid,
+        sessionId: issued.sessionId,
+        attemptId: aid,
+      );
+    } catch (_) {}
+  }
+  return issued;
 }
 
 class V3AppRuntime {
@@ -428,37 +477,16 @@ class V3AppRuntime {
           binding: context, input: input),
       current: current,
       runId: runId,
-      session: () async {
-        String? attemptId;
-        final issued = await prepareV3UploadSession(
-          api: api,
-          context: context,
-          owner: identity.owner,
-          prove: () => prove('upload',
-              context: context,
-              onAttemptId: (id) {
-                attemptId = id;
-              }),
-          current: current,
-        );
-        // health.attempt_id = upload session attempt_id: link the issued
-        // session to the pre-send recorded attempt. Best effort —
-        // bookkeeping never breaks the upload.
-        final aid = attemptId;
-        if (aid != null) {
-          try {
-            await linkSessionAttempt(state,
-                sessionId: issued.sessionId, attemptId: aid);
-            final rid = await runId();
-            await publishV3Correlation(
-                owner: identity.owner,
-                runId: rid,
-                sessionId: issued.sessionId,
-                attemptId: aid);
-          } catch (_) {}
-        }
-        return issued;
-      },
+      session: () => issueV3UploadSession(
+        api: api,
+        state: state,
+        context: context,
+        owner: identity.owner,
+        prove: (onAttemptId) => prove('upload',
+            context: context, onAttemptId: onAttemptId),
+        current: current,
+        runId: runId,
+      ),
       sequence: (id) => provider.nextSequence(v3Hash(id)),
       sign: provider.sign,
     ).run(
