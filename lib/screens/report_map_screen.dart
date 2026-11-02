@@ -1093,6 +1093,8 @@ class _ReportMapScreenState extends State<ReportMapScreen>
     final markerLookup = cache.lookup;
     final markers = cache.markers;
     final showLabels = cache.showLabels;
+    // 선택 칩은 조회보다 먼저 바뀐다. 표시된 핀의 기준은 이 payload에 고정한다.
+    final pinBasis = cache.payload?.meta.pinBasis ?? 'coords';
 
     return ClipRRect(
       borderRadius: BorderRadius.circular(SrRadius.xl),
@@ -1171,7 +1173,7 @@ class _ReportMapScreenState extends State<ReportMapScreen>
                     onMarkerTap: (marker) {
                       final point = markerLookup[marker];
                       if (point != null) {
-                        _showPointBottomSheet(point);
+                        _showPointBottomSheet(point, pinBasis: pinBasis);
                       }
                     },
                     onClusterTap: (cluster) {
@@ -1317,7 +1319,7 @@ class _ReportMapScreenState extends State<ReportMapScreen>
     return 12.5;
   }
 
-  void _showPointBottomSheet(ReportMapPoint point) {
+  void _showPointBottomSheet(ReportMapPoint point, {required String pinBasis}) {
     if (point.isCluster) {
       _mapController.move(
         LatLng(point.lat, point.lng),
@@ -1351,6 +1353,7 @@ class _ReportMapScreenState extends State<ReportMapScreen>
           _openPointReportList(
             point,
             address,
+            pinBasis: pinBasis,
             preferredCategory: preferredCategory,
           );
         });
@@ -1491,13 +1494,14 @@ class _ReportMapScreenState extends State<ReportMapScreen>
   void _openPointReportList(
     ReportMapPoint point,
     String address, {
+    required String pinBasis,
     String? preferredCategory,
   }) {
     final normalizedAddress = address.trim();
-    final coordinates = _selectedPinBasis == 'coords'
+    final coordinates = pinBasis == 'coords'
         ? reportCoordinates(point.lat, point.lng)
         : null;
-    if (_selectedPinBasis == 'coords' && coordinates == null) return;
+    if (pinBasis == 'coords' && coordinates == null) return;
     if (coordinates == null && normalizedAddress.isEmpty) {
       showSrSnack(context, '주소 정보가 없어 리스트를 열 수 없습니다.', kind: SrSnackKind.error);
       return;
