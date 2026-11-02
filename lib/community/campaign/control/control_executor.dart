@@ -113,6 +113,7 @@ class ControlExecutor {
       handle: reserve.data['handle'] as String,
       dbUuid: dbUuid,
       scope: scope,
+      ownsReservation: true, // 이 호출이 만든 예약: 다른 실행이 같은 handle을 가질 수 없다
       body: body,
     );
   }
@@ -123,20 +124,43 @@ class ControlExecutor {
     required String dbUuid,
     required Object? scope,
     bool isDriver = false,
+    bool ownsReservation = false,
     Object? classifyFailureOverride,
     required Future<T> Function(UnitFence fence, List<Future<Object?>> children) body,
   }) async {
-    final Res enter;
-    try {
-      enter = await control.enterUnit(handle, newRequestId());
-    } catch (e) {
-      // 예약은 받았는데 입장 호출이 예외로 끝났다. body는 시작한 적이 없으므로 이 handle을 끝낸다
-      // (never_entered / 입장 응답 유실). 끝내지 못하면 숨기지 않는다.
-      if (await endNeverRun(handle)) rethrow;
-      throw UnitCleanupPending(handle, e);
+    // 입장은 **같은 requestId**로 재시도한다(멱등): native가 처리하지 않았다면 이 호출이 최초 grant를
+    // 받고, 처리했다면 저장 결과를 replayed로 돌려준다 — 이것이 "이 handle의 첫 입장 시도는 우리 것"이라는
+    // 증거다. 입장 실패 code나 "이 호출이 body를 안 돌렸다"는 사실은 같은 handle의 원 실행이 없다는
+    // 증거가 아니다(다른 호출이 Running/Fenced로 실행 중일 수 있다).
+    final enterReq = newRequestId();
+    Res? enter;
+    Object? enterErr;
+    var retried = false;
+    for (var i = 0; i < 3; i++) {
+      try {
+        enter = await control.enterUnit(handle, enterReq);
+        break;
+      } catch (e) {
+        enterErr = e;
+        retried = true;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+    }
+    if (enter == null) {
+      // 입장 결과 불명. 이 호출이 **직접 만든** 예약만 End한다(우리 외에 그 handle을 아는 실행이 없다).
+      // 받은(claimed) handle은 원 실행이 있을 수 있으므로 End하지 않고 의무를 보존한다.
+      if (ownsReservation && await endNeverRun(handle)) throw enterErr!;
+      throw UnitCleanupPending(handle, enterErr!);
     }
     if (!_first(enter)) {
-      return UnitOutcome.skipped(enter.status, handle: handle); // 관찰만, body 0
+      final replayed = enter.data['replayed'] == true || enter.data['replay'] == true;
+      if (retried && replayed) {
+        // 같은 requestId의 저장 결과: 앞선 시도가 native에서 처리됐고 grant는 우리에게 전달되지 않았다.
+        // 이 handle에는 우리 body가 없다 → 소유가 입증된 미실행 입장이므로 끝낸다.
+        if (await endNeverRun(handle)) return UnitOutcome.skipped('EnterLost', handle: handle);
+        throw UnitCleanupPending(handle, 'enter_lost');
+      }
+      return UnitOutcome.skipped(enter.status, handle: handle); // 관찰만, body 0, End 없음
     }
     final children = <Future<Object?>>[];
     var outcome = 'incomplete';

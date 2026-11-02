@@ -374,6 +374,7 @@ void main() {
   r4Tests(() => h, () => native, () => mh, validAuth);
   r5Tests(() => h, () => native, () => mh.store);
   r3ContractTests(() => h, () => native, () => mh);
+  r6Tests(() => h, () => native);
 }
 
 
@@ -416,7 +417,8 @@ void r3Tests(
       });
       validAuth();
       final r = await CampaignSliceWiring.runSliceFromTrigger(mm().store, 'foreground');
-      expect(r!.status, SliceStatus.unavailable);
+      expect(r!.status, SliceStatus.ran,
+          reason: '같은 requestId로 재시도한 입장이 최초 grant를 받아 정상 진행한다');
       expect(await hh().count('participant', where: "state!='ended'"), 0);
       CampaignSliceWiring.invoker = nn().invoke;
       expect(await nextEnter(), 'Reserved', reason: 'Coalesced로 합쳐지지 않는다');
@@ -435,10 +437,30 @@ void r3Tests(
       validAuth();
       final r = await CampaignSliceWiring.runSliceFromTrigger(mm().store, 'wake',
           claimedHandle: handle);
-      expect(r!.status, SliceStatus.unavailable);
+      expect(r!.status, SliceStatus.ran, reason: '같은 requestId 재시도로 입장해 진행');
       expect(await hh().pstate(handle), 'ended');
       CampaignSliceWiring.invoker = nn().invoke;
       expect(await nextEnter(), 'Reserved');
+    });
+
+    test('foreground 신규 예약: enterUnit이 계속 실패하면 이 호출이 만든 예약을 End한다', () async {
+      CampaignSliceWiring.invoker = _flaky(nn(), (m) => m == 'enterUnit');
+      validAuth();
+      final r = await CampaignSliceWiring.runSliceFromTrigger(mm().store, 'foreground');
+      expect(r!.status, SliceStatus.unavailable);
+      expect(await hh().count('participant', where: "state!='ended'"), 0);
+      CampaignSliceWiring.invoker = nn().invoke;
+      expect(await nextEnter(), 'Reserved');
+    });
+
+    test('claimed handle: enterUnit이 계속 실패하면 End하지 않고 의무를 보존(cleanup_pending)', () async {
+      final handle = await claimedHandle();
+      CampaignSliceWiring.invoker = _flaky(nn(), (m) => m == 'enterUnit');
+      validAuth();
+      final r = await CampaignSliceWiring.runSliceFromTrigger(mm().store, 'wake',
+          claimedHandle: handle);
+      expect(r!.reason, 'cleanup_pending');
+      expect(await hh().pstate(handle), 'reserved', reason: '받은 handle의 원 실행 여부를 모른다');
     });
 
     test('claimed 예약을 받은 새 client의 첫 status 실패: status를 재시도해 epoch를 얻은 뒤 정리', () async {
@@ -825,6 +847,129 @@ void r3ContractTests(CH Function() hh, FakeNative Function() nn, m2.Harness Func
           'deferred');
       expect(opens, 1);
       await h2.dispose();
+    });
+  });
+}
+
+
+void r6Tests(CH Function() hh, FakeNative Function() nn) {
+  group('R6-P2-A 다른 실행의 Running/Fenced driver를 End하지 않는다', () {
+    // 첫 runSlice가 claimed handle로 입장해 DB 접근(localDbUuid)에서 멈춘 상태를 만든다.
+    Future<
+        ({
+          CampaignControlClient c,
+          String handle,
+          Completer<String?> gate,
+          Future<SliceResult> first,
+          void Function(bool) failEnter,
+        })> startFirst() async {
+      var failEnterOnce = false;
+      final c = CampaignControlClient(
+        (String m, Map<String, Object?> a) async {
+          if (m == 'enterUnit' && failEnterOnce) {
+            failEnterOnce = false;
+            throw PlatformException(code: 'Unavailable', message: 'injected');
+          }
+          return nn().invoke(m, a);
+        },
+        newRequestId: hh().req,
+      );
+      await c.status();
+      final handle = (await c.enterOrCoalesceDriver('dbA')).data['handle'] as String;
+      final gate = Completer<String?>();
+      CampaignSliceRunner runner() => CampaignSliceRunner(
+        client: c,
+        units: const [],
+        dbUuid: () async => 'dbA',
+        localDbUuid: () => gate.future,
+        wallMs: () => hh().wall,
+        newId: hh().req,
+      );
+      final first = runner().runSlice('wake', claimedHandle: handle);
+      for (var i = 0; i < 200 && await hh().pstate(handle) != 'running'; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(await hh().pstate(handle), 'running');
+      return (
+        c: c,
+        handle: handle,
+        gate: gate,
+        first: first,
+        failEnter: (v) => failEnterOnce = v,
+      );
+    }
+
+    CampaignSliceRunner second(CampaignControlClient c, Completer<String?> gate) =>
+        CampaignSliceRunner(
+          client: c,
+          units: const [],
+          dbUuid: () async => 'dbA',
+          localDbUuid: () async => throw StateError('second must not touch the DB'),
+          wallMs: () => hh().wall,
+          newId: hh().req,
+        );
+
+    test('stop으로 Fenced된 원 driver: 두 번째 입장이 Stopped여도 End·Drained 만들기 없음', () async {
+      final f = await startFirst();
+      final stop = await f.c.acquireStop(ownerId: 'acct', ttlMs: 5000);
+      expect(stop.code, 'Held');
+      final r = await second(f.c, f.gate).runSlice('wake', claimedHandle: f.handle);
+      expect(r.status, SliceStatus.waiting);
+      expect(r.trace, contains('observation_only:${f.handle}'));
+      // 원 Future(DB 조회)는 아직 끝나지 않았다.
+      expect(f.gate.isCompleted, isFalse);
+      expect(await hh().pstate(f.handle), isNot('ended'));
+      final d = await f.c.drain(
+          barrierId: stop.data['barrierId'] as String,
+          ownerId: 'acct',
+          generation: stop.data['generation'] as int);
+      expect(d.code, isNot('Drained'), reason: '원 실행이 살아 있는데 quiescence를 관찰하면 안 된다');
+      f.gate.complete('dbA');
+      await f.first;
+      expect(await hh().pstate(f.handle), 'ended');
+    });
+
+    test('두 번째 enterUnit 호출의 일회성 채널 예외: 원 Running driver를 End하지 않는다', () async {
+      final f = await startFirst();
+      f.failEnter(true);
+      final r = await second(f.c, f.gate).runSlice('wake', claimedHandle: f.handle);
+      expect(r.status, SliceStatus.waiting, reason: '같은 requestId 재시도 결과(AlreadyEntered)는 관찰');
+      expect(f.gate.isCompleted, isFalse);
+      expect(await hh().pstate(f.handle), 'running');
+      final stop = await f.c.acquireStop(ownerId: 'acct', ttlMs: 5000);
+      final d = await f.c.drain(
+          barrierId: stop.data['barrierId'] as String,
+          ownerId: 'acct',
+          generation: stop.data['generation'] as int);
+      expect(d.code, isNot('Drained'));
+      f.gate.complete('dbA');
+      await f.first;
+    });
+
+    test('입장 응답 유실(첫 시도는 native에서 처리됨): 같은 requestId 재생이 소유를 입증해 End', () async {
+      // enterUnit을 native에서 처리한 뒤 응답을 잃는 호출을 한 번 흉내 낸다.
+      var lose = true;
+      final c = CampaignControlClient(
+        (String m, Map<String, Object?> a) async {
+          final r = await nn().invoke(m, a);
+          if (m == 'enterUnit' && lose) {
+            lose = false;
+            throw PlatformException(code: 'Unavailable', message: 'reply lost');
+          }
+          return r;
+        },
+        newRequestId: hh().req,
+      );
+      await c.status();
+      final ex = ControlExecutor(control: c, newRequestId: hh().req);
+      final handle = (await c.enterOrCoalesceDriver('dbA')).data['handle'] as String;
+      var ran = 0;
+      final out = await ex.withReservedUnit<int>(
+          handle: handle, dbUuid: 'dbA', scope: null, isDriver: true,
+          body: (f, ch) async => ++ran);
+      expect(ran, 0, reason: '우리 body는 시작되지 않았다');
+      expect(out.grant, 'EnterLost');
+      expect(await hh().pstate(handle), 'ended');
     });
   });
 }

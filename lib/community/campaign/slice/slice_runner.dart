@@ -184,16 +184,6 @@ class CampaignSliceRunner {
   /// 어떤 반환/예외에서도 소유 수명 안에서 입장 또는 종료(End)된다.
   Future<SliceResult> runSlice(String trigger, {String? claimedHandle}) async {
     final trace = <String>[];
-    // claim된 Reserved handle을 입장 없이 끝낸다 (never_entered). 끝내지 못하면 trace에 남기고
-    // false를 돌려준다 — 처리가 끝난 것처럼 반환하지 않는다.
-    Future<bool> releaseClaimed() async {
-      final h = claimedHandle;
-      if (h == null) return true;
-      final ok = await executor.endNeverRun(h);
-      if (!ok) trace.add('cleanup_pending:$h');
-      return ok;
-    }
-
     // epoch는 status가 확보한다. claimed handle의 종료는 유효 epoch가 필요하므로 status를 재시도한다.
     ControlReply? st;
     ControlError? statusError;
@@ -214,8 +204,9 @@ class CampaignSliceRunner {
     final db = st.data['boundDbUuid'] as String?;
     if (db == null) {
       // Recovering: bootstrap은 runBootstrap()의 몫이다. 이 경로는 DB도 driver도 건드리지 않는다.
-      final ok = await releaseClaimed();
-      return SliceResult(SliceStatus.waiting, ok ? 'Recovering' : 'cleanup_pending', trace);
+      // 받은 handle은 우리가 입장한 적이 없고 원 실행 여부도 알 수 없으므로 End하지 않는다.
+      if (claimedHandle != null) trace.add('observation_only:$claimedHandle');
+      return SliceResult(SliceStatus.waiting, 'Recovering', trace);
     }
     String driverHandle;
     if (claimedHandle != null) {
@@ -243,6 +234,7 @@ class CampaignSliceRunner {
         dbUuid: db,
         scope: scope,
         isDriver: true,
+        ownsReservation: claimedHandle == null,
         classifyFailureOverride: null,
         body: (fence, children) async {
           result = await _body(trigger, driverHandle, db, trace);
@@ -259,16 +251,10 @@ class CampaignSliceRunner {
       return SliceResult(SliceStatus.unavailable, 'slice_failed', trace);
     }
     if (!out.didRun) {
-      // AlreadyEntered는 기존 입장의 관찰이다: 그 실행이 끝났는지 확인할 수 없으므로 End하지 않고
-      // 관찰만 보고한다(다른 호출의 살아 있는 실행을 끝내지 않는다).
-      if (out.grant == 'AlreadyEntered') {
-        trace.add('observation_only:$driverHandle');
-        return SliceResult(SliceStatus.waiting, 'AlreadyEntered', trace);
-      }
-      // 입장 거절: native가 Reserved를 never_entered로 종료한다. 입장 못한 handle은 여기서 끝낸다.
-      if (claimedHandle != null && !await releaseClaimed()) {
-        return SliceResult(SliceStatus.unavailable, 'cleanup_pending', trace);
-      }
+      // 입장 못한 모든 경우(AlreadyEntered·Stopped·Fenced·Ended 등)는 **관찰**이다. 같은 handle의 원
+      // 실행(Running/Fenced이지만 Future가 아직 도는 경우 포함)이 없다는 증거가 아니므로 End하지 않는다.
+      // 정말 미입장 Reserved였다면 native가 stop/거절 시 스스로 never_entered로 종료한다.
+      if (claimedHandle != null) trace.add('observation_only:$driverHandle');
       return SliceResult(SliceStatus.waiting, out.grant, trace);
     }
     // 종료 뒤: control outbox 적용만 (업무 DB 접근 없음).

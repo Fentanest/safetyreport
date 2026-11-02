@@ -81,7 +81,14 @@ class CampaignLifecycle {
         // Closed가 확인될 때까지 재시도한다(Busy·예외는 성공 아님). 못 닫으면 숨기지 않는다.
         Future<Object?> closePermit() => retryConfirmed(
             () async => (await client.closeProtected(permit)).toRes(), permitClosedConfirmed);
-        final e = await client.enterProtected(permit);
+        final ControlReply e;
+        try {
+          e = await client.enterProtected(permit);
+        } catch (_) {
+          // 입장 결과 불명: 미진입 grant는 native가 만료/release에서 닫는다. InUse일 수 있으므로
+          // closeProtected로 닫지 않고 의무를 보존해 알린다.
+          return LifecycleResult('CleanupPending', null, permit);
+        }
         if (!e.grant) {
           // 최초 실행권이 아니다: native가 거절하며 Closed로 처리했거나(Denied), 다른 실행이 이미
           // 들어와 있다(AlreadyEntered/InUse). 후자는 **관찰**일 뿐 미사용 permit이 아니므로 우리가
