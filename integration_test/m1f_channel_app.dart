@@ -7,6 +7,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/campaign/control/ownership.dart';
+import 'package:safetyreport/community/campaign/slice/auth_product_adapters.dart';
+import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/campaign/control/control_channel.dart';
 import 'package:safetyreport/community/campaign/control/control_executor.dart';
 import 'package:safetyreport/community/campaign/control/control_types.dart';
@@ -67,22 +70,69 @@ Future<void> communityBackgroundMain() async {
     input = await work.invokeMapMethod<String, Object?>('ready');
     final st = await _client().status();
     await _trace({'event': 'wake-ready', 'input': input, 'control': st.data});
-    final outcome = await background.dispatchCampaignWake(
-      input!,
-      openStore: _store,
+    final broker = OwnershipBroker.engine;
+    final ctrl = input!['campaignControl'];
+    final bootstrap = input['campaignBootstrap'] == true;
+    final session = broker.bindWorkerSession(
+      bootstrap ? WorkerMode.bootstrap : WorkerMode.claimed,
+      claimedHandle: ctrl is Map ? ctrl['handle'] as String? : null,
+    )!;
+    Future<CommunityStore> open() async {
+      if (bootstrap) {
+        final marker = File('${(await _dir()).path}/r8-bootstrap-failed-once');
+        if (!await marker.exists()) {
+          await marker.writeAsString(
+            'one real capability IO failure',
+            flush: true,
+          );
+          throw StateError('R8 injected bootstrap IO failure');
+        }
+      }
+      return _store();
+    }
+
+    final result = await background.dispatchCampaignWake(
+      input,
+      openStore: open,
+      session: session,
     );
+    final outcome = result is OwnedTerminal
+        ? result.outcome
+        : result.runtimeType.toString();
     await _trace({
       'event': 'wake-dispatched',
       'input': input,
       'outcome': outcome,
     });
-    await work.invokeMethod<void>('finish', {
+    _check(
+      result is OwnedTerminal,
+      'worker must have owned completion: $outcome',
+    );
+    final fault = _FailOnceFinish();
+    await background.sendWorkerFinish(fault, session, result);
+    _check(
+      session.finishPhase == WorkerFinishPhase.finishPending,
+      'pre-native transport failure is pending',
+    );
+    _check(
+      broker.bindWorkerSession(WorkerMode.bootstrap) == null,
+      'pending finish blocks replacement',
+    );
+    await _trace({
+      'event': 'r8-finish-pending',
+      'input': input,
       'outcome': outcome,
-      'resourcesEnded': true,
+      'attempts': fault.attempts,
     });
+    await background.sendWorkerFinish(fault, session, result);
     // Native replies before destroying the engine. The preceding dispatched
     // record and WorkManager/ledger evidence also survive if teardown wins here.
-    await _trace({'event': 'wake-finish-ok', 'input': input});
+    await _trace({
+      'event': 'wake-finish-ok',
+      'input': input,
+      'phase': session.finishPhase.name,
+      'attempts': fault.attempts,
+    });
   } catch (e) {
     await _trace({
       'event': 'wake-error',
@@ -113,16 +163,70 @@ Future<void> _waitTrace(
   throw TimeoutException('real WorkManager trace did not arrive');
 }
 
+class _FailOnceFinish extends MethodChannel {
+  _FailOnceFinish() : super('com.fentanest.mysafetyreport/community_work');
+  int attempts = 0;
+  @override
+  Future<T?> invokeMethod<T>(String method, [dynamic arguments]) async {
+    if (method == 'finish' && ++attempts == 1) {
+      throw PlatformException(
+        code: 'Unavailable',
+        message: 'R8 before actual transport',
+      );
+    }
+    return super.invokeMethod<T>(method, arguments);
+  }
+}
+
+class _DriverLease {
+  final workDone = Completer<void>();
+  final finalize = Completer<Future<void> Function()>();
+  late Future<UnitOutcome<void>> actual;
+}
+
+final _drivers = <String, _DriverLease>{};
+
 Future<String> _driver(CampaignControlClient c, String db) async {
   await c.status();
   final d = await c.enterOrCoalesceDriver(db);
   _check(d.code == 'Reserved', 'driver ${d.code}');
   final h = d.data['handle'] as String;
-  _check(
-    (await c.enterUnit(h, newUuidV4())).data['grant'] == true,
-    'driver first enter',
+  final broker = OwnershipBroker.engine;
+  final op = broker.adoptReservation(h, db, OpKind.driver)!;
+  final lease = _DriverLease(), started = Completer<void>();
+  _drivers[h] = lease;
+  lease.actual = ControlExecutor(control: c, newRequestId: newUuidV4)
+      .withReservedUnit<void>(
+        handle: h,
+        dbUuid: db,
+        scope: null,
+        isDriver: true,
+        reserved: op,
+        body: (_, _) async {
+          started.complete();
+          await lease.workDone.future;
+        },
+        finalizeDriver: (_) async {
+          await (await lease.finalize.future)();
+        },
+      );
+  unawaited(
+    lease.actual.then<void>(
+      (_) {},
+      onError: (Object e, StackTrace st) {
+        if (!started.isCompleted) started.completeError(e, st);
+      },
+    ),
   );
+  await started.future;
   return h;
+}
+
+Future<void> _endDriver(String handle) async {
+  final lease = _drivers.remove(handle)!;
+  lease.finalize.complete(() async {});
+  lease.workDone.complete();
+  await lease.actual;
 }
 
 Future<ControlReply> _finishPlan(
@@ -132,16 +236,30 @@ Future<ControlReply> _finishPlan(
   IntentSemantic semantic, {
   int? due,
 }) async {
-  final p = await c.acquirePlanner(h);
-  _check(p.code == 'Granted', 'planner ${p.code}');
-  return c.finishDriverWithPlan(
-    handle: h,
-    dbUuid: db,
-    semantic: semantic,
-    absDueMs: due,
-    sampleNowMs: DateTime.now().millisecondsSinceEpoch,
-    sampleRevision: p.data['sampleRevision'] as int,
-  );
+  final lease = _drivers.remove(h)!;
+  late ControlReply reply;
+  lease.finalize.complete(() async {
+    final p = await c.acquirePlanner(h);
+    _check(p.code == 'Granted', 'planner ${p.code}');
+    final proof = OwnershipBroker.engine.quiescentDriverProof(
+      OwnershipBroker.engine.active(h)!,
+    )!;
+    reply = await c.finishDriverWithPlan(
+      handle: h,
+      dbUuid: db,
+      semantic: semantic,
+      absDueMs: due,
+      sampleNowMs: DateTime.now().millisecondsSinceEpoch,
+      sampleRevision: p.data['sampleRevision'] as int,
+      proof: proof,
+    );
+    if (confirmPlanFinish(reply.toRes())) {
+      OwnershipBroker.engine.markPlanTerminal(h);
+    }
+  });
+  lease.workDone.complete();
+  await lease.actual;
+  return reply;
 }
 
 Future<void> _none(String db) async {
@@ -213,15 +331,41 @@ Future<void> main() async {
       () async {
         final initial = await c.status();
         _check(initial.code == 'Recovering', 'fresh state ${initial.code}');
-        final result = await CampaignSliceRunner(
+        final started = Completer<void>(), release = Completer<void>();
+        final running = CampaignSliceRunner(
           client: c,
           units: const [],
           dbUuid: () async => throw StateError('no body'),
-          bootstrapDb: () async =>
-              CampaignSliceWiring.ensureDbIncarnation(await _store()),
+          bootstrapDb: () async {
+            started.complete();
+            await release.future;
+            return CampaignSliceWiring.ensureDbIncarnation(await _store());
+          },
           wallMs: () => DateTime.now().millisecondsSinceEpoch,
           newId: newUuidV4,
         ).runBootstrap();
+        await started.future;
+        final b = OwnershipBroker.engine;
+        final observer = b.bindWorkerSession(WorkerMode.bootstrap)!;
+        final second = await CampaignSliceRunner(
+          client: c,
+          units: const [],
+          dbUuid: () async => '',
+          bootstrapDb: () async => throw StateError('observer IO'),
+          wallMs: () => DateTime.now().millisecondsSinceEpoch,
+          newId: newUuidV4,
+        ).runBootstrap(session: observer);
+        _check(
+          second.completion == null && second.reason == 'bootstrap_observed',
+          'same engine has live bootstrap',
+        );
+        _check(
+          (await c.status()).code == 'Recovering',
+          'pending IO not verified',
+        );
+        b.releaseWorkerSession(observer);
+        release.complete();
+        final result = await running;
         _check(result.reason == 'BootstrapReady', 'bootstrap $result');
         final st = await c.status();
         db = st.data['boundDbUuid'] as String;
@@ -237,6 +381,247 @@ Future<void> main() async {
       },
     );
     if (db != null) {
+      await test(
+        'R8 B all actual channel encoders reject another driver proof while work is pending',
+        () async {
+          final broker = OwnershipBroker.engine;
+          final a = await _driver(c, db!);
+          final aop = broker.active(a)!;
+          await _finishPlan(c, db!, a, IntentSemantic.none);
+          final proofA = broker.quiescentDriverProof(aop)!;
+          final b = await _driver(c, db!);
+          final bop = broker.active(b)!;
+          _check(
+            broker.quiescentDriverProof(bop) == null,
+            'own pending work has no proof',
+          );
+          final before = calls.length;
+          for (final request in <Future<void> Function()>[
+            () async {
+              await c.finishDriverWithoutPlan(b, 'failed', proof: proofA);
+            },
+            () async {
+              await c.finishDriverWithoutPlanIfStillLive(
+                b,
+                'failed',
+                newUuidV4(),
+                db!,
+                proof: proofA,
+              );
+            },
+            () async {
+              await c.finishDriverWithPlan(
+                handle: b,
+                dbUuid: db!,
+                semantic: IntentSemantic.none,
+                sampleNowMs: 0,
+                sampleRevision: 0,
+                proof: proofA,
+              );
+            },
+          ]) {
+            try {
+              await request();
+              throw StateError('foreign proof accepted');
+            } on ControlError catch (e) {
+              _check(e.code == 'Invalid', 'proof rejection');
+            }
+          }
+          _check(
+            calls.length == before,
+            'invalid proofs send zero channel RPCs',
+          );
+          final stop = await c.acquireStop(ownerId: 'r8-proof', ttlMs: 300000);
+          final barrier = stop.data['barrierId'] as String,
+              gen = stop.data['generation'] as int;
+          _check(
+            (await c.drain(
+                  barrierId: barrier,
+                  ownerId: 'r8-proof',
+                  generation: gen,
+                )).code !=
+                'Drained',
+            'live B remains registered',
+          );
+          await _endDriver(b);
+          _check(
+            (await c.drain(
+                  barrierId: barrier,
+                  ownerId: 'r8-proof',
+                  generation: gen,
+                )).code ==
+                'Drained',
+            'B own actual end drains',
+          );
+          await c.releaseStop(
+            barrierId: barrier,
+            ownerId: 'r8-proof',
+            generation: gen,
+          );
+          await _none(db!);
+        },
+      );
+      await test(
+        'R8 A2 D66 product open is tracked before actual store Future and installation is registered by default',
+        () async {
+          CampaignSliceWiring.enabled = false;
+          CampaignSliceWiring.invoker = null;
+          final started = Completer<void>(), release = Completer<void>();
+          registerM1fAuthProduct(
+            openStore: () async {
+              started.complete();
+              await release.future;
+              return _store();
+            },
+          );
+          _check(
+            AuthCommitFenceBindings.productBootstrap != null,
+            'default registration',
+          );
+          final installing = AuthCommitFenceBindings.productBootstrap!();
+          await started.future;
+          final stop = await c.acquireStop(
+            ownerId: 'r8-product-open',
+            ttlMs: 300000,
+          );
+          final barrier = stop.data['barrierId'] as String,
+              gen = stop.data['generation'] as int;
+          _check(
+            (await c.drain(
+                  barrierId: barrier,
+                  ownerId: 'r8-product-open',
+                  generation: gen,
+                )).code !=
+                'Drained',
+            'product open owns Running scope',
+          );
+          release.complete();
+          await installing;
+          _check(
+            (await c.drain(
+                  barrierId: barrier,
+                  ownerId: 'r8-product-open',
+                  generation: gen,
+                )).code ==
+                'Drained',
+            'product actual end drains',
+          );
+          await c.releaseStop(
+            barrierId: barrier,
+            ownerId: 'r8-product-open',
+            generation: gen,
+          );
+          CampaignSliceWiring.enabled = true;
+          await _none(db!);
+        },
+      );
+      await test(
+        'R8 C Auth original enter replay retains actual SQL owner and closes exactly once through native channel',
+        () async {
+          final store = await _store();
+          // Synthetic local authority; no external account/service or credential effects.
+          await store.db.execute(AuthCommitFence.schema);
+          await store.db.rawInsert(
+            'INSERT OR REPLACE INTO auth_authority(id,format_version,db_incarnation,auth_generation,phase,owner_id,login_instance) VALUES(1,1,?,1,?,?,?)',
+            [db!, 'stable', 'fixture-owner', 'fixture-login'],
+          );
+          await store.db.execute(
+            'CREATE TABLE IF NOT EXISTS join_auth_rows(k TEXT PRIMARY KEY)',
+          );
+          String? permit, requestId;
+          var closes = 0;
+          final real = methodChannelInvoker();
+          CampaignSliceWiring.invoker = (m, a) async {
+            if (m == 'enterWrite') {
+              permit ??= a['permitId'] as String;
+              requestId ??= a['requestId'] as String;
+            }
+            if (m == 'actualTxnEnd') closes++;
+            return real(m, a);
+          };
+          registerM1fAuthProduct(openStore: () async => store);
+          await AuthProductLifecycle.ensureInstalled();
+          final started = Completer<void>(), release = Completer<void>();
+          late AuthNativeWritePort port;
+          final fence = AuthCommitFence(store: store, dbUuid: db!);
+          final flow = AuthCommitFenceBindings.businessUnits!.withUnit<void>(
+            db!,
+            (context) async {
+              port = context.port;
+              final ticket = await fence.captureTicket(
+                readSession: () async => const ExternalAuthSession(
+                  ownerId: 'fixture-owner',
+                  loginInstance: 'fixture-login',
+                  usable: true,
+                ),
+                execution: context,
+              );
+              await fence.withAuthWrite(
+                ticket: ticket,
+                action: (tx, _) async {
+                  started.complete();
+                  await release.future;
+                  await tx.insert('join_auth_rows', {'k': 'one'});
+                },
+              );
+            },
+          );
+          unawaited(
+            flow.then<void>(
+              (_) {},
+              onError: (Object e, StackTrace st) {
+                if (!started.isCompleted) started.completeError(e, st);
+              },
+            ),
+          );
+          await started.future;
+          final owner = OwnershipBroker.engine.active(permit!);
+          final observed = await port.enterWrite(permit!, requestId!);
+          _check(
+            observed.grant == AuthNativeGrant.observed,
+            'replay is observation',
+          );
+          _check(
+            identical(owner, OwnershipBroker.engine.active(permit!)),
+            'original owner retained',
+          );
+          final stop = await c.acquireStop(ownerId: 'r8-auth', ttlMs: 300000);
+          final barrier = stop.data['barrierId'] as String,
+              gen = stop.data['generation'] as int;
+          _check(
+            (await c.drain(
+                  barrierId: barrier,
+                  ownerId: 'r8-auth',
+                  generation: gen,
+                )).code ==
+                'Timeout',
+            'SQL actual still InUse',
+          );
+          release.complete();
+          await flow;
+          _check(closes == 1, 'one original owner close');
+          _check(
+            OwnershipBroker.engine.active(permit!) == null,
+            'closed after actual SQL',
+          );
+          _check(
+            (await c.drain(
+                  barrierId: barrier,
+                  ownerId: 'r8-auth',
+                  generation: gen,
+                )).code ==
+                'Drained',
+            'closed SQL drains',
+          );
+          await c.releaseStop(
+            barrierId: barrier,
+            ownerId: 'r8-auth',
+            generation: gen,
+          );
+          CampaignSliceWiring.invoker = null;
+          await _none(db!);
+        },
+      );
       await test(
         'real permit remains open until actual Future settles',
         () async {
@@ -289,7 +674,7 @@ Future<void> main() async {
           );
           released.complete();
           _check((await actual).didRun, 'unit actually ran');
-          await c.finishDriverWithoutPlan(h, 'stopped');
+          await _endDriver(h);
           _check(
             (await c.drain(
                   barrierId: b0['barrierId'],
@@ -379,7 +764,7 @@ Future<void> main() async {
               grant.status == 'Granted',
               'new binding write ${grant.status}',
             );
-            await c.abandonWrite(grant.data['permitId'] as String);
+            await c.abandonWrite(grant.data['permitId'] as String, newUuidV4());
           } on ControlError catch (e) {
             final arg = calls.lastWhere(
               (x) => x['method'] == 'beginWrite',
@@ -394,7 +779,7 @@ Future<void> main() async {
             });
             rethrow;
           } finally {
-            await c.finishDriverWithoutPlan(h, 'stopped');
+            await _endDriver(h);
             await _none(after);
           }
         },
@@ -418,6 +803,40 @@ Future<void> main() async {
             (await leak.enterWrite(id, newUuidV4())).data['grant'] == true,
             'staged InUse',
           );
+          var malformedBodies = 0;
+          final real = methodChannelInvoker();
+          final malformed = CampaignControlClient((m, a) async {
+            final response = await real(m, a);
+            if (m == 'enterUnit' && response?['grant'] == true) {
+              return {...response!, 'replayed': 'not-a-bool'};
+            }
+            return response;
+          }, newRequestId: newUuidV4);
+          await malformed.status();
+          final denied =
+              await ControlExecutor(
+                control: malformed,
+                newRequestId: newUuidV4,
+              ).withUnit<void>(
+                unit: 'U-N',
+                dbUuid: current,
+                scope: null,
+                parent: h,
+                body: (_, _) async {
+                  malformedBodies++;
+                },
+              );
+          _check(
+            !denied.didRun &&
+                malformedBodies == 0 &&
+                denied.grant == 'ProtocolUnknown',
+            'R8 malformed actual-channel reply executes zero body',
+          );
+          await _trace({
+            'event': 'r8-wire-malformed',
+            'bodyCount': malformedBodies,
+            'result': denied.grant,
+          });
           state.addAll({
             'stage': 'restart-ready',
             'ticket': ticket,

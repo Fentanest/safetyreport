@@ -1,3 +1,9 @@
+## M1f R8 실제 채널 결합 시험
+
+- 제품 typed proof·Worker finish sender로 결합 fixture를 갱신.
+- bootstrap 경쟁·제품 설치·Auth 관찰·driver proof 오용·malformed reply·finish 전송 실패 수열 추가.
+- 실제 PID 종료 뒤 실패 bootstrap→성공 bootstrap→같은 ticket 업무 실행을 WorkManager DB와 독립 대조.
+
 ## M1f R8 소유·관찰 경계 보완
 
 - bootstrap/제품 설치 I/O를 engine broker와 native 입장 수명에 등록.

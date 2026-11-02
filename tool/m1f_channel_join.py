@@ -92,6 +92,7 @@ try:
     if boot['control']['engineId']==business_ready['control']['engineId']:raise RuntimeError('bootstrap and business reused an engine')
     if boot['control']['processEpoch']!=business_ready['control']['processEpoch']:raise RuntimeError('unexpected process change between same-ticket retry')
     cases=before.get('cases',[])+after.get('cases',[])
+    run(['python3',ROOT/'tool/m1f_r8_evidence.py','--evidence',OUT])
     summary={'serial':a.serial,'package':PKG,'passed':sum(c['passed'] for c in cases),'failed':sum(not c['passed'] for c in cases),
              'cases':cases,'native':independent,'workManager':work_observation,'restart':{'bootstrap':bootstrap,'business':bool(business)}}
     (OUT/'summary.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2))
