@@ -39,6 +39,14 @@ staging 동의 화면은 표시한 policy/hash로 consent 전용 nonce·실제 G
 
 `qguard:` 키는 물리 scope 안에서 source ID, raw/supplement hash, connection/grant/writer binding으로 정규화하며 UUID/revision/lane을 넣지 않는다. UUID/revision 할당 전 조회한다. 격리 이후 생성된 같은 scope/source/binding의 B와 결합된 ACK/attested receipt를 확인하거나, 선택 journal 행의 content가 일치하고 더 높은 검증 target revision/새 campaign generation인 경우에만 신규 intent를 허용한다. journal revision은 wire revision과 다르다. marker/guard metadata 합계는 UTF8 16KiB 이내이며 raw는 q payload/in-place 증거에만 보존한다. q 충돌은 no-replace, 자동 삭제는 없다. 격리 총량·경보·GC/reconcile은 M1d, 앱 lifecycle 호출 배선은 M1f다.
 
+#### M1c R2 코드 대조 정정
+
+`qbatch:`/exact marker는 과거 증거이며 no-replace다. `qguard:G`는 같은 관측 공간의 **현재 미해결 intent**를 가리키므로, 새 exact event의 격리에서 event ID·시각·revision/journal/generation 기준을 같은 transaction으로 갱신한다. 옛 marker의 재열거나 repair가 더 새 guard를 되돌리거나 지우지 않는다. A1 격리를 해제했던 B는 이후 A2 격리의 해제 근거로 다시 쓰지 못한다.
+
+content hash 일치는 queue input을 찾는 조건이며 전송 완료의 증거가 아니다. fresh 입력이 실제 event를 선택한 뒤 `intent_item:<queue-scope hash>:<item ID>`에 expected identity와 event/revision을 영속화한다. finalize·quarantine·재시작 settlement 재발견과 queue consumer는 이 연결을 확인한다. 새 queue UUID나 A→B→A의 hash 동등만으로 옛 event의 ACK를 현재 관측에 붙이지 않는다. 이전 버전의 연결 없는 settlement는 자동 승인하지 않으며, unknown ACK·transient source state는 unsettled다.
+
+handoff의 ACK/content/observation/binding/receipt는 allow-list 필드만 투영한다. full ACK와 late/q 응답은 별도 증거 행이고 compact tracking과 구분한다. tracking·receipt·observation·item 연결/settlement/handoff는 UTF-8 16KiB 검사를 통과해야 저장한다. tracking 한도 검사는 ACK/due/batch 삭제 이전의 동일 transaction 안에서 수행한다. 기존 full-ACK tracking도 cached finalize에서 필요한 필드만 다시 저장한다. dataset 필수 문자열과 현재 dataset의 정확한 일치를 먼저 검사하고, account/binding/origin의 잘못된 타입도 HTTP 허가로 해석하지 않는다. binding 판단 자료 부재는 보수적으로 대기한다.
+
 ## CI 실행안 (D14 및 내부 트랙 추가 승인, 실행 대기)
 
 기존 `build-apk.yml`의 기본 `alpha`는 기존 서버·무-flavor를 유지한다. 새 수동 입력 `profile=staging-internal`만 staging entry/flavor와 고정 HTTPS를 사용해 Play `internal` 트랙으로 보낸다. `play-track.yml`은 이미 올라간 빌드 이동용이라 이번 신규 빌드에 사용하지 않는다. staging 빌드를 production으로 승격하지 않는다.

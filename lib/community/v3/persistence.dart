@@ -5,6 +5,7 @@ import '../../services/app_storage_scope.dart';
 import '../attestation/handshake.dart';
 import 'client.dart';
 import 'wire.dart';
+import 'metadata.dart';
 
 const v3PendingStorageKey = 'community_v3_attestation_pending';
 
@@ -286,23 +287,25 @@ Future<bool> repairQuarantined(V3State state, String eventId) async {
   return v3Atomic(state, (tx) async {
     final marker = await tx.read('quarantined:$eventId');
     if (marker == null) return false;
-    await tx.write('repair:$eventId', {
-      ...marker,
+    await writeV3Metadata(tx, 'repair:$eventId', {
+      ...compactV3QuarantineMarker(marker),
       'event_id': eventId,
       'requested': true,
     });
     // Exact event remains inactive. M1d resolves it; repair explicitly wakes
     // the observation through the queue handoff, never by resurrecting a batch.
-    await tx.remove(
-      quarantineGuardKey(
-        sourceReportId: '${marker['source_report_id'] ?? ''}',
-        rawSha256: marker['raw_sha256'],
-        supplementSha256: marker['supplement_sha256'],
-        connectionId: marker['connection_id'],
-        consentGrantId: marker['consent_grant_id'],
-        writerEpoch: marker['writer_epoch'],
-      ),
+    final key = quarantineGuardKey(
+      sourceReportId: '${marker['source_report_id'] ?? ''}',
+      rawSha256: marker['raw_sha256'],
+      supplementSha256: marker['supplement_sha256'],
+      connectionId: marker['connection_id'],
+      consentGrantId: marker['consent_grant_id'],
+      writerEpoch: marker['writer_epoch'],
     );
+    if ((await tx.read(key))?['quarantined_event_id'] == eventId) {
+      await tx.remove(key);
+    }
+
     return true;
   });
 }
@@ -349,7 +352,7 @@ Future<void> quarantineEntry(
       final atMs =
           quarantinedAtMs ?? DateTime.now().toUtc().millisecondsSinceEpoch;
       // marker에는 원문·raw를 넣지 않는다. 해시·ID·사유만 둔다.
-      final marker = <String, Object?>{
+      final marker = compactV3QuarantineMarker(<String, Object?>{
         'reason': reason,
         'request_id': body?['request_id'],
         'ack_request_id': cachedAck?['request_id'],
@@ -360,7 +363,8 @@ Future<void> quarantineEntry(
         'consent_grant_id': consentGrantId ?? '',
         'writer_epoch': writerEpoch ?? '',
         'quarantined_at_ms': atMs,
-        'observation': ?observation,
+        if (observation != null)
+          'observation': compactV3Observation(observation),
         if (body?['_v3_decode_error'] != null) ...{
           'evidence': 'in_place',
           'payload_ref': 'batch:$keyId',
@@ -368,7 +372,7 @@ Future<void> quarantineEntry(
           'stored_hash': body?['hash'],
           'stored_row_id': body?['row_id'],
         },
-      };
+      });
       // D32 metadata는 UTF8 바이트로 제한한다. marker와 guard 합계도
       // 아래에서 확인하고, 초과하면 transaction 전체를 되돌린다.
       if (utf8.encode(jsonEncode(marker)).length > 16 * 1024) {
@@ -392,8 +396,8 @@ Future<void> quarantineEntry(
       if (existingMarker != null &&
           existingQ == null &&
           (body == null || body['_v3_decode_error'] != null)) {
-        await state.write('quarantined:$keyId', {
-          ...existingMarker,
+        await writeV3Metadata(state, 'quarantined:$keyId', {
+          ...compactV3QuarantineMarker(existingMarker),
           'evidence': body == null ? 'missing' : 'in_place',
           if (body != null) 'payload_ref': 'batch:$keyId',
         });
@@ -405,7 +409,12 @@ Future<void> quarantineEntry(
       // source·hash·binding이 모두 있을 때만 쓴다. 없으면 guard 없이
       // marker만으로 inactive를 유지한다 (fail-closed).
       final src = sourceReportId ?? '';
-      if (src.isNotEmpty && rawSha256 != null && supplementSha256 != null) {
+      if (src.isNotEmpty &&
+          rawSha256 is String &&
+          supplementSha256 is String &&
+          (connectionId == null || connectionId is String) &&
+          (consentGrantId == null || consentGrantId is String) &&
+          (writerEpoch == null || writerEpoch is int)) {
         final guardKey = quarantineGuardKey(
           sourceReportId: src,
           rawSha256: rawSha256,
@@ -414,18 +423,34 @@ Future<void> quarantineEntry(
           consentGrantId: consentGrantId,
           writerEpoch: writerEpoch,
         );
-        if (await state.read(guardKey) == null) {
+        final previous = await state.read(guardKey);
+        // Historical q evidence is immutable; the live intent barrier advances
+        // once for each new exact marker. Replaying an old marker never rewinds it.
+        final markedAt = existingMarker?['quarantined_at_ms'];
+        final previousAt = previous?['quarantined_at_ms'];
+        final revision = observation?['source_revision'];
+        final previousRevision = previous?['source_revision'];
+        final laterMarker =
+            (markedAt is int && previousAt is int && markedAt > previousAt) ||
+            (revision is int &&
+                previousRevision is int &&
+                revision > previousRevision);
+        final candidateAt = markedAt is int ? markedAt : atMs;
+        if (previous == null || existingMarker == null || laterMarker) {
+          final floor = (await state.read('rev:$src'))?['max'];
           final guard = <String, Object?>{
             'source_report_id': src,
-            'raw_sha256': '$rawSha256',
-            'supplement_sha256': '$supplementSha256',
+            'raw_sha256': rawSha256,
+            'supplement_sha256': supplementSha256,
             'connection_id': connectionId ?? '',
             'consent_grant_id': consentGrantId ?? '',
             'writer_epoch': writerEpoch ?? '',
             'quarantined_event_id': keyId,
-            'quarantined_at_ms': atMs,
-            'floor_revision': (await state.read('rev:$src'))?['max'],
-            ...?observation,
+            'quarantined_at_ms': previousAt is int && previousAt > candidateAt
+                ? previousAt
+                : candidateAt,
+            'floor_revision': floor is int ? floor : null,
+            if (observation != null) ...compactV3Observation(observation),
           };
           if (utf8.encode(jsonEncode(guard)).length +
                   utf8.encode(jsonEncode(marker)).length >

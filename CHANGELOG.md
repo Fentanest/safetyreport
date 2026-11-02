@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-11-02 — M1c R2 반복 격리·관측 연결·인계 metadata·scope 보완
+
+- 같은 content/binding의 새 intent가 다시 격리되면 현재 guard 기준을 원자적으로 갱신한다. 원래 q 증거는 보존하고, 옛 marker의 반복 처리나 repair는 새 guard를 되돌리거나 지우지 않는다.
+- queue item과 실제 선택 event의 연결을 전송 전에 저장한다. 같은 content로 돌아온 새 관측을 옛 ACK로 승인하지 않으며, 재시작의 settlement 재발견과 consumer 승인도 같은 연결을 확인한다.
+- tracking·receipt·observation metadata는 필요한 필드만 투영하고 UTF-8 16KiB 상한을 검사한다. 필요한 metadata가 상한을 넘으면 원자 저장을 되돌리고 storage wait로 남긴다.
+- pending dataset/account/binding 및 origin 필수 타입을 HTTP 전에 검사한다. 손상 scope는 원본 K를 보존하며 정상 batch 처리는 계속한다.
+
 ## 2026-11-02 — M1c 재개 결정표 v3·항목별 settlement
 
 - pending 저장 키/본문·scope·binding·ACK 검증과 marker 우선 처리를 하나의 분류 경로로 통일했다. 손상 행은 scope 전체를 중단하지 않고 원본과 compact guard를 보존한다.

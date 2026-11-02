@@ -515,7 +515,7 @@ void main() {
     final rawSha = sha256.convert(utf8.encode(rawBody)).toString();
     // campaign이 서명까지 마쳤으나 ACK 전에 중단된 pending batch.
     // lane이 바뀌어도 원래 서명 바이트 그대로 재개하고, 재작성하지 않는다.
-    final pendingBody = {
+    final pendingFixture = {
       'protocol': 3,
       'request_id': 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
       'purpose': 'campaign',
@@ -536,6 +536,22 @@ void main() {
         },
       ],
     };
+    final pendingBody = (await signV3Batch(
+      { ...v3Envelope(
+        session: session,
+        events: [
+          (pendingFixture['events'] as List).single as Map<String, Object?>,
+        ],
+        sequence: 2,
+        runId: pendingFixture['run_id'] as String,
+        version: '2.7.0',
+        trigger: 'manual',
+        purpose: 'campaign',
+        campaignGeneration: 1,
+        manifestVersion: pendingFixture['manifest_version'] as String,
+      ), 'request_id': pendingFixture['request_id'] },
+      (_) async => fakeDer(),
+    )).body;
     await state.write('batch:pending-evt-1', pendingBody);
     final snapshot = rawSnapshot(
         rawBody, '2026-10-20T00:00:00Z', 'official', const {});
@@ -563,6 +579,7 @@ void main() {
         .toList();
     expect(ingests, hasLength(2));
     final first = decodeBody(ingests[0]);
+    expect(first, pendingBody, reason: 'full signed envelope is replayed unchanged');
     expect(first['purpose'], 'campaign',
         reason: 'pending은 원래 campaign 바이트 그대로 재개한다');
     expect(first['request_id'], 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa');

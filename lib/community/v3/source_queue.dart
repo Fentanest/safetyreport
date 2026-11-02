@@ -391,6 +391,16 @@ class V3SourceQueue {
         outcomes[item.itemId] = 'not_durable';
         continue;
       }
+      if (item.observation.state == 'ready') {
+        final link = await durable.read(
+          'intent_item:${v3Hash(scope)}:${item.itemId}',
+        );
+        if (link?['event_id'] != item.eventId ||
+            link?['identity'] != item.identity) {
+          outcomes[item.itemId] = 'not_durable';
+          continue;
+        }
+      }
       final rows = await tx.query(
         'v3_source_queue',
         where: 'scope=? AND item_id=?',

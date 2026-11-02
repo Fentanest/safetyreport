@@ -6,6 +6,8 @@ import 'client.dart';
 import 'persistence.dart';
 import 'wire.dart';
 import 'settlement.dart';
+import 'metadata.dart';
+import 'source_queue.dart' show v3FinalSourceStates;
 export 'settlement.dart';
 
 /// 복구 batch의 소유 lane·generation namespace (P2-A handoff).
@@ -84,7 +86,12 @@ class V3Upload {
         (binding != null && binding.values.any((v) => v == null))) {
       throw StateError('unresolved');
     }
-    final evidence = await journalEvidence?.call(rawEvent);
+    final candidate = await journalEvidence?.call(rawEvent);
+    final evidence =
+        candidate?['raw_sha256'] == rawSha &&
+            candidate?['supplement_sha256'] == suppSha
+        ? compactV3JournalEvidence(candidate!)
+        : null;
     // guard 조회는 새 UUID/revision 할당 전에 수행한다 (v3 §3.1).
     // candidate revision을 올린 사실은 새 관측의 근거가 아니다.
     {
@@ -229,13 +236,13 @@ class V3Upload {
       'source_revision': revision,
     };
     await fence();
-    await state.write('observation:${row['event_id']}', {
+    await writeV3Metadata(state, 'observation:${row['event_id']}', {
       'created_at_ms': now().millisecondsSinceEpoch,
       'source_report_id': sourceId,
       'raw_sha256': rawSha,
       'supplement_sha256': suppSha,
       'source_revision': revision,
-      'binding': binding,
+      if (binding != null) 'binding': compactV3Binding(binding),
       ...?evidence,
       'campaign_generation': int.tryParse(
         headNamespace.split(':').elementAtOrNull(1) ?? '',
@@ -297,9 +304,13 @@ class V3Upload {
       );
     } on V3Failure catch (error) {
       if (error.retryable && error.code != 'cooldown') {
-        await state.write('retry', {
-          'after_ms': now().add(error.retryAfter).millisecondsSinceEpoch,
-        });
+        try {
+          await state.write('retry', {
+            'after_ms': now().add(error.retryAfter).millisecondsSinceEpoch,
+          });
+        } catch (_) {
+          throw const V3StorageWait();
+        }
       }
       rethrow;
     }
@@ -339,7 +350,8 @@ class V3Upload {
       );
       await v3Atomic(
         state,
-        (tx) => tx.write(
+        (tx) => writeV3Metadata(
+          tx,
           'settlement:${v3Hash(item.scope)}:${item.itemId}',
           row.toJson(),
         ),
@@ -355,14 +367,23 @@ class V3Upload {
       String reference,
     ) async {
       for (final item in observations.where((item) => item.matches(e))) {
+        final link = await tx.read(
+          'intent_item:${v3Hash(item.scope)}:${item.itemId}',
+        );
+        if (link?['event_id'] != id ||
+            link?['identity'] != item.identity ||
+            link?['source_id'] != item.sourceId) {
+          continue;
+        }
         final handoff = 'handoff:$id:${v3Hash(item.scope)}:${item.itemId}';
-        await tx.write(handoff, {
+        await writeV3Metadata(tx, handoff, {
           ...item.toJson(),
           'event_id': id,
           'kind': kind,
           'reference': reference,
         });
-        await tx.write(
+        await writeV3Metadata(
+          tx,
           'settlement:${v3Hash(item.scope)}:${item.itemId}',
           V3Settlement(
             observation: item,
@@ -374,15 +395,41 @@ class V3Upload {
       }
     }
 
-    // Durable settlements are rediscovered before any HTTP after a caller crash.
-    for (final item in observations) {
+    Future<Map<String, Object?>?> loadSettlement(
+      V3QueueObservation item,
+    ) async {
       final saved = await state.read(
         'settlement:${v3Hash(item.scope)}:${item.itemId}',
       );
-      if (saved != null && saved['identity'] == item.identity) {
+      if (saved == null ||
+          saved['identity'] != item.identity ||
+          saved['scope'] != item.scope ||
+          saved['item_id'] != item.itemId ||
+          saved['source_id'] != item.sourceId) {
+        return null;
+      }
+      if (item.state == 'ready') {
+        final link = await state.read(
+          'intent_item:${v3Hash(item.scope)}:${item.itemId}',
+        );
+        if (link?['event_id'] != saved['event_id'] ||
+            link?['identity'] != item.identity) {
+          return null;
+        }
+      } else if (!v3FinalSourceStates.contains(item.state) ||
+          saved['kind'] != 'finalNonDelivery') {
+        return null;
+      }
+      return saved;
+    }
+
+    // Durable settlements are rediscovered before any HTTP after a caller crash.
+    for (final item in observations) {
+      final saved = await loadSettlement(item);
+      if (saved != null) {
         result.settlements.add(V3Settlement.fromJson(saved));
         settled.add(item.itemId);
-      } else if (item.state != 'ready') {
+      } else if (v3FinalSourceStates.contains(item.state)) {
         // Final non-delivery rows are supplied only by the verified drain.
         await fence();
         await settle(item, '', 'finalNonDelivery', 'source:${item.identity}');
@@ -401,7 +448,10 @@ class V3Upload {
         if (marker == null) return;
         if (await tx.read('qbatch:$id') == null &&
             !batches.containsKey('batch:$id')) {
-          await tx.write(entry.key, {...marker, 'evidence': 'missing'});
+          await writeV3Metadata(tx, entry.key, {
+            ...compactV3QuarantineMarker(marker),
+            'evidence': 'missing',
+          });
         }
         await tx.remove('receipt_due:$id');
       });
@@ -561,6 +611,37 @@ class V3Upload {
         final id = e['event_id'] as String;
         // A stored key/body mismatch cannot be interpreted as a cache miss.
         if (await v3IsInactive(state, id)) continue;
+        final linked = await v3Atomic(state, (tx) async {
+          for (final item in observations.where(
+            (item) => item.matches(input),
+          )) {
+            final key = 'intent_item:${v3Hash(item.scope)}:${item.itemId}';
+            final previous = await tx.read(key);
+            if (previous != null &&
+                (previous['identity'] != item.identity ||
+                    previous['source_id'] != item.sourceId)) {
+              return false;
+            }
+            if (previous != null && previous['event_id'] != id) {
+              final oldId = previous['event_id'];
+              if (await tx.read('superseded:$oldId') == null &&
+                  await tx.read('repair:$oldId') == null) {
+                return false;
+              }
+            }
+            final link = {
+              ...item.toJson(),
+              'event_id': id,
+              'source_revision': e['source_revision'],
+            };
+            await writeV3Metadata(tx, key, link);
+          }
+          return true;
+        });
+        if (!linked) {
+          result['waiting'] = result['waiting']! + 1;
+          continue;
+        }
         events[id] = e;
       } on StateError catch (error) {
         if (!['quarantined', 'unresolved'].contains(error.message)) rethrow;
@@ -766,10 +847,8 @@ class V3Upload {
     }
     for (final item in observations) {
       if (settled.contains(item.itemId)) continue;
-      final row = await state.read(
-        'settlement:${v3Hash(item.scope)}:${item.itemId}',
-      );
-      if (row != null && row['identity'] == item.identity) {
+      final row = await loadSettlement(item);
+      if (row != null) {
         settled.add(item.itemId);
         result.settlements.add(V3Settlement.fromJson(row));
       } else {
@@ -811,13 +890,20 @@ class V3Upload {
       return const _ResumeDecision('quarantine', 'unsupported_version');
     }
     final e = _singleEvent(body);
-    if (e == null || e['event_id'] is! String) {
+    if (e == null ||
+        e['event_id'] is! String ||
+        (e['event_id'] as String).isEmpty) {
       return const _ResumeDecision('quarantine', 'decode_failure_shape');
     }
     if (e['event_id'] != id) {
       return const _ResumeDecision('quarantine', 'key_mismatch');
     }
-    if ((body['dataset_key'] is String && body['dataset_key'] != dataset) ||
+    if (body['dataset_key'] is! String ||
+        body['account_id'] is! String ||
+        (body['account_id'] as String).isEmpty) {
+      return const _ResumeDecision('quarantine', 'scope_shape');
+    }
+    if (body['dataset_key'] != dataset ||
         (owner != null && body['account_id'] != owner)) {
       return const _ResumeDecision('quarantine', 'scope_mismatch');
     }
@@ -826,6 +912,57 @@ class V3Upload {
         (e['raw'] as Map)['sha256'] is! String ||
         e['supplement_sha256'] is! String ||
         e['source_revision'] is! int) {
+      return const _ResumeDecision('quarantine', 'decode_failure_shape');
+    }
+    for (final key in ['connection_id', 'consent_grant_id']) {
+      if (body[key] != null &&
+          (body[key] is! String || (body[key] as String).isEmpty)) {
+        return const _ResumeDecision('quarantine', 'scope_shape');
+      }
+    }
+    if (body['writer_epoch'] != null &&
+        (body['writer_epoch'] is! int || (body['writer_epoch'] as int) < 1)) {
+      return const _ResumeDecision('quarantine', 'scope_shape');
+    }
+    if ([
+      'connection_id',
+      'consent_grant_id',
+      'writer_epoch',
+    ].any((k) => body[k] == null)) {
+      return const _ResumeDecision('wait', 'binding_unresolved');
+    }
+    if (body['protocol'] != 3 ||
+        body['protocol'] is! int ||
+        body['contract'] != 'community-ingest-v3' ||
+        [
+          'session_id',
+          'key_id',
+          'policy_version',
+          'signature',
+        ].any((k) => body[k] is! String || (body[k] as String).isEmpty) ||
+        body['consent_epoch'] is! int ||
+        (body['consent_epoch'] as int) < 1 ||
+        (e['source_revision'] as int) < 1 ||
+        (e['source_report_id'] as String).isEmpty ||
+        !RegExp(
+          r'^[0-9a-f]{64}$',
+        ).hasMatch((e['raw'] as Map)['sha256'] as String) ||
+        !RegExp(r'^[0-9a-f]{64}$').hasMatch(e['supplement_sha256'] as String)) {
+      return const _ResumeDecision('quarantine', 'decode_failure_shape');
+    }
+    if (body['purpose'] is! String ||
+        !['upload', 'campaign'].contains(body['purpose']) ||
+        body['request_id'] is! String ||
+        (body['request_id'] as String).isEmpty ||
+        body['run_id'] is! String ||
+        (body['run_id'] as String).isEmpty ||
+        body['sequence'] is! int ||
+        (body['sequence'] as int) < 1 ||
+        (body['purpose'] == 'campaign' &&
+            (body['campaign_generation'] is! int ||
+                (body['campaign_generation'] as int) < 1 ||
+                body['manifest_version'] is! String ||
+                (body['manifest_version'] as String).isEmpty))) {
       return const _ResumeDecision('quarantine', 'decode_failure_shape');
     }
     if (binding != null) {
@@ -904,9 +1041,15 @@ class V3Upload {
             ((e?['raw'] is Map) ? (e!['raw'] as Map)['sha256'] : null),
         supplementSha256:
             observation?['supplement_sha256'] ?? e?['supplement_sha256'],
-        connectionId: body['connection_id'],
-        consentGrantId: body['consent_grant_id'],
-        writerEpoch: body['writer_epoch'],
+        connectionId:
+            (observation?['binding'] as Map?)?['connection_id'] ??
+            body['connection_id'],
+        consentGrantId:
+            (observation?['binding'] as Map?)?['consent_grant_id'] ??
+            body['consent_grant_id'],
+        writerEpoch:
+            (observation?['binding'] as Map?)?['writer_epoch'] ??
+            body['writer_epoch'],
         quarantinedAtMs: now().millisecondsSinceEpoch,
         observation: observation,
       );
@@ -944,6 +1087,7 @@ class V3Upload {
       tx,
     ) async {
       final observation = await tx.read('observation:$id');
+      final existing = await tx.read('tracking:$id');
       final tracking = <String, Object?>{
         'event_id': id,
         'event': {
@@ -955,7 +1099,7 @@ class V3Upload {
         },
         'request_id': body['request_id'],
         'request_digest': v3HashForRequest(body),
-        'ack': ack,
+        'ack': compactV3Ack(ack),
         'head_namespace': _batchHeadNamespace(body),
         'purpose': body['purpose'],
         'campaign_generation': body['campaign_generation'],
@@ -967,17 +1111,21 @@ class V3Upload {
           for (final k in ['connection_id', 'consent_grant_id', 'writer_epoch'])
             k: body[k],
         },
-        'observation': observation,
-        'finalized_at_ms': now().millisecondsSinceEpoch,
+        if (observation != null)
+          'observation': compactV3Observation(observation),
+        'finalized_at_ms': existing?['finalized_at_ms'] is int
+            ? existing!['finalized_at_ms']
+            : now().millisecondsSinceEpoch,
       };
-      final existing = await tx.read('tracking:$id');
+      checkV3Metadata(tracking);
       if (existing?['event'] is Map &&
           (existing?['request_digest'] != tracking['request_digest'] ||
-              jsonEncode(existing?['ack']) != jsonEncode(ack))) {
+              jsonEncode(compactV3Ack(existing!['ack'] as Map)) !=
+                  jsonEncode(compactV3Ack(ack)))) {
         throw const V3StorageWait();
       }
       await tx.write('ack:$id', ack);
-      if (existing?['event'] is! Map) await tx.write('tracking:$id', tracking);
+      await writeV3Metadata(tx, 'tracking:$id', tracking);
       final receipt = await tx.read('receipt:$id');
       if (row['status'] != 'rejected' && !_terminalPublished(receipt)) {
         await tx.write('receipt_due:$id', {
@@ -1140,8 +1288,8 @@ class V3Upload {
         ))?['observation'];
         await v3Atomic(state, (tx) async {
           if (await v3IsInactive(tx, q.id)) return;
-          await tx.write('receipt:${q.id}', {
-            ...row.cast<String, Object?>(),
+          await writeV3Metadata(tx, 'receipt:${q.id}', {
+            ...compactV3Receipt(row),
             '_source_report_id': q.event['source_report_id'],
             '_validated': true, '_ack_bound': true,
             '_observation_created_ms': observation is Map

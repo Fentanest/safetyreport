@@ -156,7 +156,9 @@ void validateV3Ack(
     }
     if (value['parse_status'] is! String ||
         value['publication_status'] is! String ||
-        !value.containsKey('not_public_reason')) {
+        !value.containsKey('not_public_reason') ||
+        (value['not_public_reason'] != null &&
+            value['not_public_reason'] is! String)) {
       throw const FormatException('ack_conflict');
     }
     final status = value['status'];
