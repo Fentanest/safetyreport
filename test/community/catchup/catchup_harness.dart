@@ -1,0 +1,397 @@
+// M2 시험 하니스: 파일 SQLite(닫고 다시 열기), 불변 투영 W_imm, 호출 카운터.
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:safetyreport/community/campaign/campaign_coordinator.dart';
+import 'package:safetyreport/community/campaign/campaign_store.dart';
+import 'package:safetyreport/community/campaign/manifest.dart' show campaignManifestSha;
+import 'package:safetyreport/community/campaign/run_key.dart';
+import 'package:safetyreport/community/capture/raw_capture_source.dart'
+    show RawSnapshotLoad, RawSnapshotState;
+import 'package:safetyreport/community/capture/raw_ingest.dart'
+    show rawSnapshot;
+import 'package:safetyreport/community/catchup/catchup_model.dart';
+import 'package:safetyreport/community/catchup/catchup_v3.dart';
+import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/consent_catchup.dart';
+import 'package:safetyreport/community/v3/persistence.dart' show v3StateScope;
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+final dataset = 'a' * 64;
+const owner = 'owner-1';
+
+Map<String, Object?> ctxOf({
+  String grant = 'g1',
+  String connection = 'c1',
+  int epoch = 7,
+  String fp = 'fp1',
+}) => {
+  'contributor_fingerprint': fp,
+  'connection_id': connection,
+  'writer_epoch': epoch,
+  'dataset_key': dataset,
+  'consent_grant_id': grant,
+  'policy_version': 'p1',
+  'consent_text_sha256': 's1',
+  'source_app': 'safetyreport-mobile',
+  'source_mode': 'standalone',
+};
+
+CampaignRunKey runKey({int generation = 1, String local = 'local-1'}) =>
+    CampaignRunKey(
+      accountId: owner,
+      datasetKey: dataset,
+      localDatasetId: local,
+      generation: generation,
+    );
+
+CatchupDirective directive({int generation = 1, String local = 'local-1'}) =>
+    CatchupDirective(
+      key: runKey(generation: generation, local: local),
+      status: CampaignStatusInput(
+        generation: generation,
+        state: 'pending',
+        operation: 'collect',
+        uploadAllowed: 'allowed',
+      ),
+    );
+
+const body = '{"result": {"clean": true}}';
+
+class Harness {
+  Harness(this.dir) : path = '${dir.path}/community.db';
+  final Directory dir;
+  final String path;
+  late CommunityStore store;
+  DateTime now = DateTime.utc(2026, 11, 2, 12);
+  final raws = <String, Map<String, Object?>>{};
+  var verifyOk = true;
+  String? sessionOwner = owner;
+  int verifyCalls = 0;
+  int events = 0;
+
+  static Future<Harness> create() async {
+    sqfliteFfiInit();
+    final h = Harness(await Directory.systemTemp.createTemp('m2_'));
+    await h.open();
+    await h.store.setContext(ctxOf());
+    await h.store.setMeta('local_dataset_id', 'local-1');
+    await CampaignStore(h.store.db).init();
+    return h;
+  }
+
+  Future<void> open() async {
+    store = await CommunityStore.open(path: path, factory: databaseFactoryFfi);
+  }
+
+  Future<void> reopen() async {
+    await CommunityStore.closeForTest(path);
+    await open();
+  }
+
+  Future<void> dispose() async {
+    await CommunityStore.closeForTest(path);
+    await dir.delete(recursive: true);
+  }
+
+  Future<RawSnapshotLoad> loadRaw(String id) async {
+    final s = raws[id];
+    return s == null
+        ? const RawSnapshotLoad(RawSnapshotState.missing)
+        : RawSnapshotLoad(RawSnapshotState.ready, s);
+  }
+
+  void putRaw(String id, [String text = body]) {
+    raws[id] = rawSnapshot(text, '2026-10-20T00:00:00Z', 'official', const {});
+  }
+
+  CatchupEngine engine({
+    CatchupTuning tuning = const CatchupTuning(),
+    Future<void> Function(String)? hook,
+  }) => CatchupEngine(
+    store: store,
+    sessionOwner: () async => sessionOwner,
+    tuning: tuning,
+    clock: () => now,
+    loadRaw: loadRaw,
+    afterBatchForTest: hook,
+  );
+
+  Future<CatchupResult> run({
+    CatchupProtocol protocol = CatchupProtocol.v3,
+    CatchupDirective? d,
+    bool useDirective = true,
+    CatchupEngine? eng,
+    CatchupTuning tuning = const CatchupTuning(),
+  }) => (eng ?? engine(tuning: tuning)).run(
+    protocol: protocol,
+    directive: useDirective ? (d ?? directive()) : null,
+    verify: () async {
+      verifyCalls++;
+      return verifyOk;
+    },
+  );
+
+  Future<void> schedule({Map<String, Object?>? ctx, bool lineage = false}) =>
+      ConsentCatchup(store).schedule(ctx ?? ctxOf(), lineageChanged: lineage);
+
+  Future<void> journal(
+    String id,
+    int rev, {
+    String grant = 'g1',
+    String connection = 'c1',
+    int epoch = 7,
+    String fp = 'fp1',
+    String? blocked,
+    int eligible = 1,
+    String local = 'local-1',
+    String? payloadSha,
+    String save = 'saved',
+  }) async {
+    await store.db.insert('source_journal', {
+      'event_id': 'evt-$id-$rev-${events++}',
+      'project_namespace': 'ns-test',
+      'local_dataset_id': local,
+      'dataset_key': dataset,
+      'source_report_id': id,
+      'source_revision': rev,
+      'event_type': 'completed_observation',
+      'captured_at': '2026-10-20T00:00:00Z',
+      'capture_trigger': 'manual',
+      'schema_version': 1,
+      'parser_version': 'v1',
+      'payload_json': '{}',
+      'payload_sha256': payloadSha ?? sha256.convert(utf8.encode('$id$rev')).toString(),
+      'eligible': eligible,
+      'contributor_fingerprint': fp,
+      'connection_id': connection,
+      'writer_epoch': epoch,
+      'consent_grant_id': grant,
+      'personal_save_state': save,
+      'blocked_reason': blocked,
+    });
+  }
+
+  Future<void> floor(String id, int max, {String? head}) async {
+    await store.db.execute(
+      'CREATE TABLE IF NOT EXISTS v3_client_state(scope TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(scope,key))',
+    );
+    final scope = _scope();
+    await store.db.insert('v3_client_state', {
+      'scope': scope,
+      'key': head ?? 'rev:$id',
+      'value': jsonEncode(head == null ? {'max': max} : {'revision': max}),
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  String _scope() => v3Scope();
+
+  Future<List<Map<String, Object?>>> rows(String sql,
+          [List<Object?> args = const []]) =>
+      store.db.rawQuery(sql, args);
+
+  Future<int> count(String table) async =>
+      (await rows('SELECT COUNT(*) c FROM $table')).first['c'] as int;
+
+  /// 불변 투영: journal 행 전체 + ccm 표식 + 닫힌 attempt + 동결 행 + legacy Job.
+  Future<String> immutableProjection() async {
+    final j = await rows('SELECT * FROM source_journal ORDER BY event_id');
+    final marks = await rows("SELECT * FROM meta WHERE key LIKE 'ccm:%' ORDER BY key");
+    final closed = await _tryRows(
+        "SELECT * FROM campaign_attempts WHERE state='closed' ORDER BY run_key, attempt_seq");
+    final items = await _tryRows(
+        'SELECT * FROM campaign_attempt_items ORDER BY run_key, attempt_seq, page_idx');
+    final src = await _tryRows(
+        'SELECT * FROM campaign_attempt_source ORDER BY run_key, attempt_seq, source_key');
+    return sha256.convert(utf8.encode(jsonEncode([j, marks, closed, items, src]))).toString();
+  }
+
+  Future<List<Map<String, Object?>>> _tryRows(String sql) async {
+    try {
+      return await rows(sql);
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<String> jobBytes(Map<String, Object?> ctx) async =>
+      (await store.meta(ConsentCatchup.jobKey(ctx))) ?? '';
+
+  Future<Map<String, Object?>?> passOf({
+    String grant = 'g1',
+    String connection = 'c1',
+    int epoch = 7,
+    String ownerId = owner,
+    String local = 'local-1',
+  }) async {
+    final b = CatchupBinding(
+      ownerId: ownerId,
+      fingerprint: 'fp1',
+      dataset: dataset,
+      local: local,
+      connection: connection,
+      epoch: epoch,
+      grant: grant,
+    );
+    final k = await store.meta('ccpassk:${b.base}');
+    if (k == null) return null;
+    final text = await store.meta('ccpass:${b.base}#$k');
+    return text == null ? null : (jsonDecode(text) as Map).cast<String, Object?>();
+  }
+
+  CampaignStore get campaign => CampaignStore(store.db);
+}
+
+String v3Scope() => v3StateScope(owner: owner, local: 'local-1', dataset: dataset);
+
+extension HarnessFreeze on Harness {
+  /// sender가 하는 동결 tx를 흉내낸다: 현재 live board를 checkpoint+items+색인으로 고정.
+  Future<void> freezeBoard({
+    bool commit = false,
+    String version = 'mv-1',
+    int generation = 1,
+  }) async {
+    final c = (await store.activeContext())!;
+    final b = CatchupBinding(
+      ownerId: owner,
+      fingerprint: c['contributor_fingerprint'] as String,
+      dataset: dataset,
+      local: 'local-1',
+      connection: c['connection_id'] as String,
+      epoch: c['writer_epoch'] as int,
+      grant: c['consent_grant_id'] as String,
+    );
+    final builder = engine().board;
+    final items = await builder.live(b);
+    final run = (await campaign.loadRun(runKey(generation: generation)))!;
+    final pages = [
+      [for (final i in items) i.toJson()],
+    ];
+    await campaign.acquireLease(runKey(generation: generation), 'sender', const Duration(hours: 1), now: now);
+    await campaign.transaction((tx) async {
+      await campaign.writeCheckpoint(
+        runKey(generation: generation),
+        {
+          'manifest_version': version,
+          'manifest_sha256': campaignManifestSha(items),
+          if (commit) 'commit_acked': true,
+        },
+        owner: 'sender',
+        now: now,
+        expectedAttemptSeq: run.attemptSeq,
+        executor: tx,
+      );
+      await campaign.freezeAttemptBoard(runKey(generation: generation), run.attemptSeq,
+          pages: pages, executor: tx);
+    });
+    await campaign.releaseLease(runKey(generation: generation), 'sender', now: now);
+  }
+}
+
+/// 이력 witness: 연산 전후로 "이전 집합이 바뀌거나 사라지지 않았다"를 대조한다.
+class Witness {
+  Witness(this.journal, this.markers, this.closed, this.items, this.sources,
+      this.passes, this.runSeq, this.attempts);
+  final Map<String, String> journal, markers, closed, items, sources;
+  final Map<String, Map<String, Object?>> passes;
+  final Map<String, int> runSeq;
+  final Map<String, Set<int>> attempts; // run -> seqs
+
+  static Future<Witness> take(Harness h) async {
+    String enc(Object? o) => jsonEncode(o);
+    Future<List<Map<String, Object?>>> q(String sql) async {
+      try {
+        return await h.rows(sql);
+      } catch (_) {
+        return [];
+      }
+    }
+
+    final journal = {
+      for (final r in await q('SELECT * FROM source_journal'))
+        r['event_id'] as String: enc(r),
+    };
+    final markers = {
+      for (final r in await q("SELECT * FROM meta WHERE key LIKE 'ccm:%'"))
+        r['key'] as String: enc(r),
+    };
+    final closed = {
+      for (final r in await q("SELECT * FROM campaign_attempts WHERE state='closed'"))
+        '${r['run_key']}|${r['attempt_seq']}': enc(r),
+    };
+    final items = {
+      for (final r in await q('SELECT * FROM campaign_attempt_items'))
+        '${r['run_key']}|${r['attempt_seq']}|${r['page_idx']}': enc(r),
+    };
+    final sources = {
+      for (final r in await q('SELECT * FROM campaign_attempt_source'))
+        '${r['run_key']}|${r['attempt_seq']}|${r['source_key']}': enc(r),
+    };
+    final passes = <String, Map<String, Object?>>{};
+    for (final r in await q("SELECT key, value FROM meta WHERE key LIKE 'ccpass:%'")) {
+      passes[r['key'] as String] =
+          (jsonDecode(r['value'] as String) as Map).cast<String, Object?>();
+    }
+    final runSeq = {
+      for (final r in await q('SELECT run_key, attempt_seq FROM campaign_runs'))
+        r['run_key'] as String: r['attempt_seq'] as int,
+    };
+    final attempts = <String, Set<int>>{};
+    for (final r in await q('SELECT run_key, attempt_seq FROM campaign_attempts')) {
+      (attempts[r['run_key'] as String] ??= {}).add(r['attempt_seq'] as int);
+    }
+    return Witness(journal, markers, closed, items, sources, passes, runSeq, attempts);
+  }
+
+  static const _rank = {
+    'rebinding': 0,
+    'rebound': 1,
+    'handed': 2,
+    'done': 3,
+  };
+
+  /// 불변 투영(W_imm)과 전이 오라클 위반 목록. 비어 있어야 한다.
+  List<String> violations(Witness after) {
+    final out = <String>[];
+    void keep(String name, Map<String, String> a, Map<String, String> b) {
+      for (final e in a.entries) {
+        if (b[e.key] != e.value) out.add('$name changed/lost: ${e.key}');
+      }
+    }
+
+    keep('journal', journal, after.journal);
+    keep('marker', markers, after.markers);
+    keep('closed attempt', closed, after.closed);
+    keep('frozen items', items, after.items);
+    keep('frozen index', sources, after.sources);
+    for (final e in passes.entries) {
+      final b = after.passes[e.key];
+      if (b == null) {
+        out.add('pass lost ${e.key}');
+        continue;
+      }
+      if ((b['ver'] as int) < (e.value['ver'] as int)) out.add('pass ver regress ${e.key}');
+      final from = e.value['phase'] as String, to = b['phase'] as String;
+      if (from == 'done' && to != 'done') out.add('pass left done ${e.key}');
+      if (from == 'superseded' && to != 'superseded') out.add('pass revived ${e.key}');
+      if (to != 'superseded' && from != 'superseded' && _rank[to]! < _rank[from]!) {
+        out.add('pass phase regress ${e.key} $from->$to');
+      }
+    }
+    for (final e in runSeq.entries) {
+      final b = after.runSeq[e.key];
+      if (b == null) {
+        out.add('run lost ${e.key}');
+      } else if (b < e.value || b > e.value + 2) {
+        out.add('attempt_seq jump ${e.value}->$b');
+      }
+    }
+    for (final e in attempts.entries) {
+      if (!(after.attempts[e.key] ?? {}).containsAll(e.value)) {
+        out.add('attempt row lost');
+      }
+    }
+    return out;
+  }
+}

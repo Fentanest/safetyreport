@@ -5,6 +5,21 @@
 - 통계 지도 기준을 바꾸는 조회가 지연되거나 실패해도, 표시 중인 핀의 기준에 맞는 신고 목록을 유지합니다.
 - 통계 지도에서 위도·경도 핀의 신고만 볼 수 있도록 수정하고, 설정 > 표시에 지도 주소 라벨 켜기·끄기를 추가했습니다.
 
+## 2026-11-02 — M2 재동의(ConsentCatchup) v3 branch: Job/Pass·rebind·board·attempt 호출 (D53)
+
+- `ConsentCatchup.dispatch`가 호출처 3곳(포그라운드 훅·headless)의 진입점이 됐다. 프로토콜이 v3면 campaign branch만 실행하고(`rawV2Ready`·`collectAll`·`reshare`·`outbox`·`report_latest`·HTTP 0), v2(기본)면 동결된 기존 `run`으로 간다. 프로토콜·directive 공급자는 `ConsentCatchup.protocolResolver`/`directiveProvider` 주입점이며 기본값은 기존 동작이다(M1b/M1f가 채운다).
+- Job 값은 다시 쓰지 않는다(legacy 바이트 보존). 변경 상태는 Pass(`ccpass:`, binding별, `ver` CAS)와 Job overlay(`ccjobx:`)에만 있다. 더 새 grant의 Job이 있으면 overlay로 supersede하고, legacy `completed`도 예약으로 취급한다.
+- rebind: 재동의 뒤 현재 binding으로 옮기는 일을 journal 행 추가만으로 한다(outbox·report_latest 0, 표식 `ccm:`로 멱등, revision은 wire floor·journal 최댓값·전역 최댓값보다 큼). 이미 끝난 Pass에도 늦게 생긴 옛 binding 행은 미동결 attempt에서 회수한다.
+- X3 Link: 최초 생성 / 같은 binding 접수 / binding rollover(`rollAttempt`, commit·demand·rate limit과 무관) / 이미 연결. X4 후속 판은 commit 뒤 digest 변화(D1)나 stale target(D2)이 있을 때 rate limit(기본 10분·24시간 16회, 매번 재계산)을 지나 `Roll→ReRev→동결`로 연다.
+- `CampaignBoardBuilder`: 저장 상태에서 board를 산출하고, 동결된 attempt는 `campaign_attempt_items` 동결 판을 재생한다.
+- 완료 판단은 M1d 소관이다. M2는 `campaign_runs.state==complete`를 읽어 Pass를 `done`으로 기록할 뿐이며, lineage 변경 뒤 완료된 run은 보류(`lineage_complete_conflict`)한다.
+
+## 2026-11-02 — M1c-A 검수 지적 반영 (동결 불변·전송 fence·committed 업그레이드)
+
+- 동결 API(`freezeAttemptBoard`)는 현재 open attempt에서 최초 1회만 저장하고, 이후는 전체 내용이 같은 재생만 허용한다. 달라진 집합과 닫힌/비현재 attempt는 거절(변경 0)하며 source 색인은 저장하는 같은 pages에서만 도출한다. sender의 checkpoint tx는 동결 확인을 먼저 하고 CAS가 0행이면 tx 전체를 되돌린다.
+- attempt 확인을 저장뿐 아니라 서명 뒤·HTTP 직전·인증 재시도 fence(`_checkpointFenced`)와 재시도 시각 저장(`setNextRetry`)에도 적용했다. 서명 await 중 roll이 확정되면 옛 attempt의 manifest/commit HTTP는 나가지 않는다.
+- 이전 버전이 끝낸 committed run은 재개 때 저장 digest와 board digest가 같음을 확인한 뒤 원 manifest_version 그대로 동결 items/색인을 정착한다(새 요청 0). board가 달라졌으면 추측해 동결하지 않는다.
+
 ## 2026-11-02 — M1c I10 renewal의 모호한 target 전송 차단
 
 - blocked target 판정을 renewal 실행 집합 편입 전에 적용하고, batch/renewal/fresh가 합류하는 공통 경계에서도 session/request/sequence/sign/POST 전에 재확인한다. 갱신 허가가 target 모호성의 해제 근거로 쓰이지 않는다.

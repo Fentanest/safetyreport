@@ -6,12 +6,82 @@ import 'package:sqflite/sqflite.dart';
 import 'community_store.dart';
 import 'raw_backfill_runtime.dart' show RawBackfillRuntime;
 import 'capture/community_capture.dart' show sourceReportKeyPrefix;
+import 'catchup/campaign_board_builder.dart';
+import 'catchup/catchup_model.dart';
+import 'catchup/catchup_v3.dart';
+import '../services/community_auth_service.dart' show CommunityAuthService;
+
+export 'catchup/catchup_model.dart'
+    show CatchupProtocol, CatchupOutcome, CatchupResult, CatchupDirective;
 
 /// One durable full-collection job per confirmed account/grant/dataset. Retries
 /// use the same key and dataset: cancellation/crash never marks it completed.
 class ConsentCatchup {
   ConsentCatchup(this.store);
   final CommunityStore store;
+
+  /// M1b/M1f가 채우는 주입점. 기본값은 **기존 동작 보존**이다: protocol은 v2
+  /// (Legacy, 동결된 [run]), directive는 없음. M2는 이 값을 정하지 않는다.
+  static Future<CatchupProtocol> Function(CommunityStore store)?
+  protocolResolver;
+  static Future<CatchupDirective?> Function(CommunityStore store)?
+  directiveProvider;
+  static Future<String?> Function()? sessionOwnerReader;
+  static CatchupTuning tuning = const CatchupTuning();
+
+  CatchupEngine engine({
+    DateTime Function()? clock,
+    Future<String?> Function()? sessionOwner,
+  }) => CatchupEngine(
+    store: store,
+    sessionOwner:
+        sessionOwner ??
+        sessionOwnerReader ??
+        (() => CommunityAuthService.instance.sessionUserId()),
+    tuning: tuning,
+    clock: clock,
+  );
+
+  /// lane 호출 직전 board 공급자 (M1f가 사용). 동결된 attempt는 동결 판을 돌려준다.
+  CampaignBoardBuilder boardBuilder() => engine().board;
+
+  /// 호출처 진입점. protocol이 v3면 campaign branch만 실행하고(v2 호출 0),
+  /// v2(기본)면 동결된 기존 [run]으로 간다. 반환값은 [run]과 같은 의미(완료 여부).
+  Future<bool> dispatch({
+    required Future<bool> Function() verify,
+    required Future<bool> Function() manifest,
+    required Future<bool> Function() collectAll,
+  }) async {
+    final protocol = protocolResolver == null
+        ? CatchupProtocol.v2
+        : await protocolResolver!(store);
+    if (protocol == CatchupProtocol.v2) {
+      return run(verify: verify, manifest: manifest, collectAll: collectAll);
+    }
+    final result = await runCampaign(protocol: protocol, verify: verify);
+    return result.outcome == CatchupOutcome.done;
+  }
+
+  /// v3 campaign branch. v2 handoff·collectAll·reshare·outbox를 호출하지 않는다.
+  Future<CatchupResult> runCampaign({
+    required CatchupProtocol protocol,
+    required Future<bool> Function() verify,
+    CatchupDirective? directive,
+  }) async {
+    final d =
+        directive ??
+        (directiveProvider == null ? null : await directiveProvider!(store));
+    final result = await engine().run(
+      protocol: protocol,
+      directive: d,
+      verify: verify,
+    );
+    if (result.outcome == CatchupOutcome.legacy) {
+      // protocol==v2는 dispatch가 이미 처리한다. 여기 오면 호출자 오류.
+      return CatchupResult(CatchupOutcome.wait, 'legacy_not_here', result.trace);
+    }
+    return result;
+  }
   static String jobKey(Map<String, Object?> ctx) =>
       'consent_catchup:${ctx['contributor_fingerprint']}:${ctx['consent_grant_id']}:${ctx['dataset_key']}';
 

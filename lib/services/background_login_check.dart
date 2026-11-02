@@ -239,7 +239,7 @@ Future<bool> runCommunityUploadTask(
       verify: () async => true,
       background: true,
     );
-    await ConsentCatchup(store).run(
+    await ConsentCatchup(store).dispatch(
       verify: () async =>
           await refreshGateHeadless(store, prefs: prefs) == HeadlessGate.ok,
       manifest: () async => (await CommunityWiring.refreshManifest(store)).isOk,
