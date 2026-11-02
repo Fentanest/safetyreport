@@ -160,10 +160,11 @@ void main() {
 
     test('O06 AlreadyEntered를 **처리한 뒤** 응답 유실 → 같은 요청 replayed: ReplayedObservation, End 0', () async {
       // 첫 호출자(다른 broker = 다른 engine)가 claimed driver를 실제 실행 중이다.
-      final c0 = client();
+      final b0 = OwnershipBroker();
+      final c0 = CampaignControlClient(native.invoke, newRequestId: h.req, broker: b0);
       await c0.status();
       final handle = (await c0.enterOrCoalesceDriver('dbA')).data['handle'] as String;
-      final ex0 = ControlExecutor(control: c0, newRequestId: h.req, broker: OwnershipBroker());
+      final ex0 = ControlExecutor(control: c0, newRequestId: h.req, broker: b0);
       final gate = Completer<void>();
       final started = Completer<void>();
       final first = ex0.withReservedUnit<int>(

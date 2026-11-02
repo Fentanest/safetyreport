@@ -26,8 +26,10 @@ class UnitFence {
 }
 
 /// method별 종료 확인 (규칙 §6). 전역 성공 집합을 쓰지 않는다.
-bool confirmEnded(Res r) => r.status == 'Ended'; // end · finishDriverWithoutPlan
-bool confirmClosed(Res r) => r.status == 'Closed'; // actualTxnEnd · closeProtected · abandonWrite
+bool confirmEnded(Res r) =>
+    r.status == 'Ended'; // end · finishDriverWithoutPlan
+bool confirmClosed(Res r) =>
+    r.status == 'Closed'; // actualTxnEnd · closeProtected · abandonWrite
 
 /// finishDriverWithPlan의 종료 확인: Published, 또는 r3 ScheduleWait(ended:true, capacityWait:true).
 bool confirmPlanFinish(Res r) =>
@@ -52,7 +54,9 @@ Future<Object?> retryConfirmed(
     } catch (e) {
       last = e;
     }
-    if (i + 1 < attempts) await Future<void>.delayed(const Duration(milliseconds: 20));
+    if (i + 1 < attempts) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
   }
   return last;
 }
@@ -101,7 +105,8 @@ class ControlExecutor {
     required Object? scope,
     String? parent,
     WorkerSession? session,
-    required Future<T> Function(UnitFence fence, List<Future<Object?>> children) body,
+    required Future<T> Function(UnitFence fence, List<Future<Object?>> children)
+    body,
   }) async {
     final reserveReq = broker.registerAllocationRequest(newRequestId());
     final reserve = await control.reserveUnit(
@@ -116,9 +121,17 @@ class ControlExecutor {
     }
     final handle = reserve.data['handle'] as String;
     // 자기 요청의 allocation 결과만 예약 소유다(남의 receipt replay로 capability를 만들지 않는다).
-    final op = broker.ownsAllocation(reserveReq, replayed: reserve.data['replayed'] == true)
-        ? broker.adoptReservation(handle, dbUuid, OpKind.unit,
-            parent: parent == null ? null : broker.active(parent))
+    final op =
+        broker.ownsAllocation(
+          reserveReq,
+          replayed: reserve.data['replayed'] == true,
+        )
+        ? broker.adoptReservation(
+            handle,
+            dbUuid,
+            OpKind.unit,
+            parent: parent == null ? null : broker.active(parent),
+          )
         : null;
     if (op == null) return UnitOutcome.skipped('Observer', handle: handle);
     return withReservedUnit(
@@ -141,13 +154,23 @@ class ControlExecutor {
     bool isDriver = false,
     OperationRecord? reserved,
     WorkerSession? session,
-    required Future<T> Function(UnitFence fence, List<Future<Object?>> children) body,
+    required Future<T> Function(UnitFence fence, List<Future<Object?>> children)
+    body,
+    Future<T> Function(T value)? finalizeDriver,
   }) async {
-    final op = reserved ??
-        broker.adoptClaim(handle, dbUuid, isDriver ? OpKind.driver : OpKind.unit);
+    final op =
+        reserved ??
+        broker.adoptClaim(
+          handle,
+          dbUuid,
+          isDriver ? OpKind.driver : OpKind.unit,
+        );
     if (op == null) {
       // 같은 handle에 활성 owner가 있다: 이 호출은 관찰자다. 입장도 End도 하지 않는다.
       session?.unownedClaimRefs += 0;
+      return UnitOutcome.skipped('Observer', handle: handle);
+    }
+    if (op.enterRequestId != null || op.startLatch != StartLatch.neverStarted) {
       return UnitOutcome.skipped('Observer', handle: handle);
     }
     broker.trackOwned(session, op);
@@ -189,30 +212,44 @@ class ControlExecutor {
         return UnitOutcome.skipped(enter.status, handle: handle);
     }
     // ---- 최초 grant를 받은 소유자: body를 추적 실행하고, 실제로 끝난 뒤에만 정리한다 ----
-    final children = <Future<Object?>>[];
-    op.children.addAll(children);
+    final children = op.children;
     var outcome = 'incomplete';
     Object? bodyError;
     StackTrace? bodyStack;
     T? value;
     final slot = Completer<void>();
     op.actual = slot.future; // action 호출 전에 등록 (등록 전 틈 없음)
-    try {
-      value = await Future<T>.sync(
-          () => body(UnitFence(handle: handle, dbUuid: dbUuid, scope: scope), children));
-      outcome = 'completed';
-    } catch (e, st) {
-      outcome = classifyFailure != null ? classifyFailure!(e) : 'failure';
-      bodyError = e;
-      bodyStack = st;
-    }
-    // timeout을 종료로 바꾸지 않는다: 시작한 child를 실제로 기다린다.
-    for (final c in children) {
+    await broker.runWork<void>(op, () async {
       try {
-        await c;
-      } catch (_) {}
+        value = await Future<T>.sync(
+          () => body(
+            UnitFence(handle: handle, dbUuid: dbUuid, scope: scope),
+            children,
+          ),
+        );
+        outcome = 'completed';
+      } catch (e, st) {
+        outcome = classifyFailure != null ? classifyFailure!(e) : 'failure';
+        bodyError = e;
+        bodyStack = st;
+      }
+      // timeout을 종료로 바꾸지 않는다: 시작한 child를 실제로 기다린다.
+      for (final c in children) {
+        try {
+          await c;
+        } catch (_) {}
+      }
+      slot.complete();
+    });
+    if (bodyError == null && finalizeDriver != null) {
+      try {
+        value = await finalizeDriver(value as T);
+      } catch (e, st) {
+        bodyError = e;
+        bodyStack = st;
+        outcome = 'failure';
+      }
     }
-    slot.complete();
     broker.quiescent(op);
     Future<bool> cleanup() async {
       if (isDriver && op.terminalByPlan) return true; // 최종 계획이 이미 driver를 종료했다
@@ -222,8 +259,12 @@ class ControlExecutor {
       return await retryConfirmed(
             () => isDriver
                 ? control.finishDriverWithoutPlanIfStillLive(
-                    handle, outcome, newRequestId(), dbUuid,
-                    proof: proof)
+                    handle,
+                    outcome,
+                    newRequestId(),
+                    dbUuid,
+                    proof: proof,
+                  )
                 : control.end(handle, newRequestId()),
             confirmEnded,
           ) ==
@@ -236,14 +277,17 @@ class ControlExecutor {
       throw UnitCleanupPending(handle, 'end_unconfirmed');
     }
     broker.markClosed(op);
-    if (bodyError != null) Error.throwWithStackTrace(bodyError, bodyStack!);
+    if (bodyError != null) Error.throwWithStackTrace(bodyError!, bodyStack!);
     return UnitOutcome.ran(value as T, handle: handle);
   }
 
   /// 입장 결과 불명(모든 재시도 예외). 직접 만든 예약이면 독점 봉인 뒤 자기 미실행 정리만 한다.
   /// 받은(claimed) handle은 End하지 않고 의무를 보존한다(소유 증거 없음).
   Future<UnitOutcome<T>> _unknownEnter<T>(
-      OperationRecord op, bool isDriver, Object err) async {
+    OperationRecord op,
+    bool isDriver,
+    Object err,
+  ) async {
     final handle = op.resourceId!;
     final proof = broker.sealUnusedReservation(op);
     if (proof == null) {
@@ -257,14 +301,21 @@ class ControlExecutor {
 
   /// 자기 미사용 예약/미실행 입장의 정리. child는 End, driver는 finishWithoutPlan. null이면 확인된 성공.
   Future<Object?> _abortUnusedUnit(
-      OperationRecord op, NeverStartedOwnedProof proof, bool isDriver) async {
+    OperationRecord op,
+    NeverStartedOwnedProof proof,
+    bool isDriver,
+  ) async {
     final handle = op.resourceId!;
     Future<bool> cleanup() async =>
         await retryConfirmed(
           () => isDriver
               ? control.finishDriverWithoutPlanIfStillLive(
-                  handle, 'incomplete', newRequestId(), op.dbUuid,
-                  proof: proof)
+                  handle,
+                  'incomplete',
+                  newRequestId(),
+                  op.dbUuid,
+                  proof: proof,
+                )
               : control.end(handle, newRequestId()),
           confirmEnded,
         ) ==
@@ -285,7 +336,9 @@ class ControlExecutor {
     Future<T> Function() action,
   ) async {
     final parent = broker.active(fence.handle);
-    if (parent == null || !parent.isOwner || parent.startLatch != StartLatch.started) {
+    if (parent == null ||
+        !parent.isOwner ||
+        parent.startLatch != StartLatch.started) {
       return UnitOutcome.skipped('NoOwner'); // 소유 증거 없는 호출은 permit을 만들지 않는다
     }
     final beginReq = broker.registerAllocationRequest(newRequestId());
@@ -294,8 +347,17 @@ class ControlExecutor {
       return UnitOutcome.skipped(begin.status);
     }
     final permit = (begin.data['permit'] ?? begin.data['permitId']) as String;
-    final op = broker.ownsAllocation(beginReq, replayed: begin.data['replayed'] == true)
-        ? broker.adoptReservation(permit, fence.dbUuid, OpKind.write, parent: parent)
+    final op =
+        broker.ownsAllocation(
+          beginReq,
+          replayed: begin.data['replayed'] == true,
+        )
+        ? broker.adoptReservation(
+            permit,
+            fence.dbUuid,
+            OpKind.write,
+            parent: parent,
+          )
         : null;
     if (op == null) {
       // 같은 permit의 활성 owner가 이미 있다(begin 재생 관찰): 두 번째 owner를 만들지 않는다.
@@ -406,15 +468,18 @@ class ControlExecutor {
     required AuthFencePort authFence,
     required AuthTicket ticket,
     required Future<T> Function(Transaction tx) body,
-  }) => withWrite<T>(fence, () => store.transaction<T>((tx) async {
-    // native 실행 identity(UnitFence)·slice ticket·실제 DB incarnation은 같은 DB여야 한다 (R2-P2-E).
-    if (ticket.dbUuid != fence.dbUuid) throw const AuthStale('db_mismatch');
-    final actual = await store.meta('db_incarnation', tx);
-    if (actual != fence.dbUuid) throw const AuthStale('db_mismatch');
-    final stale = await authFence.checkInTx(tx, ticket);
-    if (stale != null) throw AuthStale(stale); // 전체 rollback
-    return body(tx);
-  }));
+  }) => withWrite<T>(
+    fence,
+    () => store.transaction<T>((tx) async {
+      // native 실행 identity(UnitFence)·slice ticket·실제 DB incarnation은 같은 DB여야 한다 (R2-P2-E).
+      if (ticket.dbUuid != fence.dbUuid) throw const AuthStale('db_mismatch');
+      final actual = await store.meta('db_incarnation', tx);
+      if (actual != fence.dbUuid) throw const AuthStale('db_mismatch');
+      final stale = await authFence.checkInTx(tx, ticket);
+      if (stale != null) throw AuthStale(stale); // 전체 rollback
+      return body(tx);
+    }),
+  );
 }
 
 /// §7 repairOne: 동일 intent의 동일 UUID/unique/abs_due로만 적용한다.
@@ -443,7 +508,12 @@ Future<Res> repairDelivery({
         requestUuid: uuid,
         uniqueName: unique,
         delayMs: absDue == null ? 0 : (absDue - wallMs()).clamp(0, 1 << 40),
-        input: {'epoch': epoch, 'seq': seq, 'intent': begin.data['intent_id'], 'uuid': uuid},
+        input: {
+          'epoch': epoch,
+          'seq': seq,
+          'intent': begin.data['intent_id'],
+          'uuid': uuid,
+        },
       );
     } catch (_) {
       return ledger.recordApplyFailure(epoch, seq, newRequestId());

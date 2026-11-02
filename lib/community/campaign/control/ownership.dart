@@ -8,6 +8,7 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 
 import 'control_types.dart';
 
@@ -62,14 +63,19 @@ class ReservationCapability {
 
 /// 원 action/DB open/SQL/HTTP/child가 한 번도 시작되지 않았고 start가 영구 봉인됐다는 증거.
 class NeverStartedOwnedProof {
-  NeverStartedOwnedProof._(this.opId);
-  final String opId;
+  NeverStartedOwnedProof._(this.broker, this.operation);
+  final OwnershipBroker broker;
+  final OperationRecord operation;
+  String get opId => operation.opId;
 }
 
 /// 자기 actual Future와 등록 child/resource가 모두 settled됐다는 증거.
 class WorkQuiescentProof {
-  WorkQuiescentProof._(this.opId);
-  final String opId;
+  WorkQuiescentProof._(this.broker, this.operation, this.version);
+  final OwnershipBroker broker;
+  final OperationRecord operation;
+  final int version;
+  String get opId => operation.opId;
 }
 
 /// Worker finish(resourcesEnded:true)를 보낼 수 있는 유일한 증거. broker만 만든다.
@@ -91,6 +97,7 @@ class OperationRecord {
     required this.resourceId,
     required this.dbUuid,
     this.parent,
+    this.nativeIdentity = const {},
   });
 
   final String opId;
@@ -99,6 +106,7 @@ class OperationRecord {
   final String? resourceId;
   final String dbUuid;
   final OperationRecord? parent;
+  final Map<String, String?> nativeIdentity;
 
   OpPhase phase = OpPhase.awaitAllocation;
   StartLatch startLatch = StartLatch.neverStarted;
@@ -112,6 +120,8 @@ class OperationRecord {
 
   /// 실제 action Future(등록 후 설정). 있으면 [phase]는 actualRunning.
   Future<Object?>? actual;
+  int pendingWork = 0;
+  int workVersion = 0;
   final List<Future<Object?>> children = [];
 
   /// 이 연산 아래에 등록된 자식 연산(unit/write/protected). driver 종료 proof의 조건이다.
@@ -134,12 +144,31 @@ class OperationRecord {
   bool get isOwner => phase != OpPhase.observer && phase != OpPhase.unknown;
 }
 
+enum WorkerFinishPhase {
+  active,
+  completionReady,
+  finishInFlight,
+  finishPending,
+  finished,
+}
+
+/// Immutable wire request identity. Re-observation never changes its original owner.
+class RequestRecord {
+  RequestRecord(this.method, this.requestId, this.args, this.owner);
+  final String method, requestId, args;
+  final OperationRecord? owner;
+  bool unresolved = true;
+}
+
 class WorkerSession {
   WorkerSession._(this.key, this.mode, this.claimedHandle);
   final String key;
   final WorkerMode mode;
   final String? claimedHandle;
-  bool finishSent = false;
+  WorkerFinishPhase finishPhase = WorkerFinishPhase.active;
+  bool get finishSent => finishPhase == WorkerFinishPhase.finished;
+  String? finishOutcome;
+  WorkerCompletionProof? finishProof;
 
   /// 이 session이 소유한 연산 (모두 ClosedOwned여야 proof가 만들어진다).
   final List<OperationRecord> ownedOps = [];
@@ -198,6 +227,134 @@ class OwnershipBroker {
   final Map<String, OperationRecord> _byResource = {};
   final List<OperationRecord> _pending = [];
   WorkerSession? _worker;
+  bool get admissionsSealed => _worker != null &&
+      _worker!.finishPhase != WorkerFinishPhase.active;
+  WorkerSession? get pendingWorkerFinish =>
+      _worker?.finishPhase == WorkerFinishPhase.finishPending ? _worker : null;
+  Map<String, String?> nativeIdentity = const {};
+  final Set<OperationRecord> _bootstraps = {};
+  final Map<String, RequestRecord> _requests = {};
+
+  /// Method, immutable arguments (including native identity), and original owner are fixed
+  /// before the transport await. A replay can observe this record, never reassign it.
+  void recordRequest(
+    String method,
+    String requestId,
+    Map<String, Object?> args,
+  ) {
+    Object? canonical(Object? value) {
+      if (value is Map) {
+        final keys = value.keys.cast<String>().toList()..sort();
+        return {for (final k in keys) k: canonical(value[k])};
+      }
+      if (value is List) return value.map(canonical).toList();
+      return value;
+    }
+
+    final encoded = jsonEncode(canonical(args));
+    final prior = _requests[requestId];
+    if (prior != null) {
+      if (prior.method != method || prior.args != encoded) {
+        throw StateError('request_identity_changed');
+      }
+      return;
+    }
+    final target = (args['permitId'] ?? args['handle']) as String?;
+    _requests[requestId] = RequestRecord(
+      method,
+      requestId,
+      encoded,
+      active(target),
+    );
+  }
+
+  void confirmRequest(String requestId) {
+    _requests[requestId]?.unresolved = false;
+  }
+
+  bool get _unresolvedAdmission => _requests.values.any(
+    (r) =>
+        r.unresolved &&
+        const {
+          'beginBootstrap',
+          'enterOrCoalesceDriver',
+          'reserveUnit',
+          'beginWrite',
+          'beginProtected',
+          'enterUnit',
+          'enterWrite',
+          'enterProtected',
+        }.contains(r.method),
+  );
+
+  /// Engine-local bootstrap scope is registered before status/begin/open can yield.
+  OperationRecord? beginBootstrapScope() {
+    if (_bootstraps.isNotEmpty ||
+        (_worker != null && _worker!.finishPhase != WorkerFinishPhase.active)) {
+      return null;
+    }
+    final op = OperationRecord._(
+      nativeIdentity: Map.unmodifiable(nativeIdentity),
+      opId: _opId(),
+      kind: OpKind.bootstrap,
+      origin: OpOrigin.createdHere,
+      resourceId: null,
+      dbUuid: '',
+    );
+    _bootstraps.add(op);
+    return op;
+  }
+
+  void endBootstrapScope(OperationRecord op) {
+    _bootstraps.remove(op);
+    markClosed(op);
+  }
+
+  /// Business phases exclude the outer orchestration Future. Register before action
+  /// invocation, including synchronous re-entry, and invalidate every earlier proof.
+  Future<T> runWork<T>(OperationRecord op, Future<T> Function() action) async {
+    if (op.closed || op.terminalByPlan) throw StateError('work_after_terminal');
+    op.pendingWork++;
+    op.workVersion++;
+    op.phase = OpPhase.actualRunning;
+    try {
+      return await Future<T>.sync(action);
+    } finally {
+      op.pendingWork--;
+      if (op.pendingWork == 0) op.phase = OpPhase.workQuiescent;
+    }
+  }
+
+  bool validatesDriverProof(
+    Object proof,
+    String handle, {
+    String? dbUuid,
+    Map<String, String?>? identity,
+  }) {
+    final op = active(handle);
+    if (op == null ||
+        op.kind != OpKind.driver ||
+        (dbUuid != null && op.dbUuid != dbUuid)) {
+      return false;
+    }
+    if (identity != null &&
+        op.nativeIdentity.entries.any((e) => identity[e.key] != e.value)) {
+      return false;
+    }
+    if (proof is NeverStartedOwnedProof) {
+      return identical(proof.broker, this) &&
+          identical(proof.operation, op) &&
+          proof.opId == op.opId &&
+          op.startLatch == StartLatch.suppressed;
+    }
+    return proof is WorkQuiescentProof &&
+        identical(proof.broker, this) &&
+        identical(proof.operation, op) &&
+        proof.version == op.workVersion &&
+        op.pendingWork == 0 &&
+        op.startLatch == StartLatch.started &&
+        op.childOps.every((c) => c.closed || c.phase == OpPhase.observer);
+  }
 
   String _opId() => 'op-${++_seq}';
 
@@ -213,6 +370,7 @@ class OwnershipBroker {
   OperationRecord? adoptClaim(String handle, String dbUuid, OpKind kind) {
     if (_byResource[handle] != null) return null;
     final op = OperationRecord._(
+      nativeIdentity: Map.unmodifiable(nativeIdentity),
       opId: _opId(),
       kind: kind,
       origin: OpOrigin.importedClaim,
@@ -234,6 +392,7 @@ class OwnershipBroker {
   }) {
     if (_byResource[resourceId] != null) return null;
     final op = OperationRecord._(
+      nativeIdentity: Map.unmodifiable(nativeIdentity),
       opId: _opId(),
       kind: kind,
       origin: parent == null ? OpOrigin.createdHere : OpOrigin.childOf,
@@ -273,18 +432,45 @@ class OwnershipBroker {
 
   /// 알려진 정상 code 집합 (r3). 이 밖은 N0.
   static const knownCodes = {
-    'Ready', 'Recovering', 'Reserved', 'Running', 'Granted', 'InUse', 'Closed', 'Ended',
-    'Fenced', 'Revoking', 'Held', 'Released', 'InProgress', 'Stopped', 'Busy',
-    'AlreadyEntered', 'Coalesced', 'Drained', 'DrainedFenced', 'Timeout', 'NotHeld',
-    'Lost', 'RetryPlan', 'Published', 'Applied', 'ScheduleWait', 'Suspended',
-    'RejectedObsolete', 'AlreadyClaimed', 'AlreadyFinished',
+    'Ready',
+    'Recovering',
+    'Reserved',
+    'Running',
+    'Granted',
+    'InUse',
+    'Closed',
+    'Ended',
+    'Fenced',
+    'Revoking',
+    'Held',
+    'Released',
+    'InProgress',
+    'Stopped',
+    'Busy',
+    'AlreadyEntered',
+    'Coalesced',
+    'Drained',
+    'DrainedFenced',
+    'Timeout',
+    'NotHeld',
+    'Lost',
+    'RetryPlan',
+    'Published',
+    'Applied',
+    'ScheduleWait',
+    'Suspended',
+    'RejectedObsolete',
+    'AlreadyClaimed',
+    'AlreadyFinished',
   };
 
   /// 엄격 r3 디코드: grant/replayed는 bool이어야 하고 둘 다 true면 계약 위반.
   static ({bool ok, bool grant, bool replayed}) _decode(Res r) {
     final g = r.data['grant'];
     final rp = r.data['replayed'] ?? false;
-    if (g is! bool || rp is! bool) return (ok: false, grant: false, replayed: false);
+    if (g is! bool || rp is! bool) {
+      return (ok: false, grant: false, replayed: false);
+    }
     if (g && rp) return (ok: false, grant: g, replayed: rp);
     return (ok: true, grant: g, replayed: rp);
   }
@@ -310,10 +496,14 @@ class OwnershipBroker {
     if (!d.grant && d.replayed) {
       // N5a: 자기 원 request 기록이 없으면 Observer. 남의 receipt에서 소유권을 복원하지 않는다.
       if (op.enterRequestId == null) return EnterKind.observed;
-      if (op.startLatch == StartLatch.started) return EnterKind.joinOriginal; // N5
+      if (op.startLatch == StartLatch.started) {
+        return EnterKind.joinOriginal; // N5
+      }
       if (!op.uncertainEnter) return EnterKind.unknown; // 자기 미확정 시도 기록이 없다
       // N4: 봉인 CAS. 이긴 쪽만 미실행 정리 권한을 얻는다.
-      return trySuppress(op) ? EnterKind.ownedLostGrantNoBody : EnterKind.joinOriginal;
+      return trySuppress(op)
+          ? EnterKind.ownedLostGrantNoBody
+          : EnterKind.joinOriginal;
     }
     return EnterKind.unknown; // 최초 code 이름만으로 승인하지 않는다 (N7)
   }
@@ -335,30 +525,36 @@ class OwnershipBroker {
   /// N4 또는 독점 예약 + 영구 봉인 + 시작 0. 만들 수 없으면 null.
   NeverStartedOwnedProof? neverStartedProof(OperationRecord op) {
     if (op.startLatch != StartLatch.suppressed) return null;
-    return NeverStartedOwnedProof._(op.opId);
+    return NeverStartedOwnedProof._(this, op);
   }
 
   /// 독점 예약(직접 만든) + enter 결과 불명: 봉인 후 미실행 정리 증거.
   NeverStartedOwnedProof? sealUnusedReservation(OperationRecord op) {
     if (op.reservation == null) return null; // raw claimed handle은 불가
     if (!trySuppress(op) && op.startLatch != StartLatch.suppressed) return null;
-    return NeverStartedOwnedProof._(op.opId);
+    return NeverStartedOwnedProof._(this, op);
   }
 
   /// driver 종료 proof: 자기 업무 phase(유닛·child)가 모두 끝나 닫혔을 때만. 열린/Pending child가
   /// 있으면 null — 바깥 함수가 아직 반환하지 않았다는 이유로 교착시키지도, 반환/timeout을 완료로 보지도 않는다.
   WorkQuiescentProof? quiescentDriverProof(OperationRecord op) {
-    if (op.kind != OpKind.driver || !op.isOwner || op.startLatch != StartLatch.started) {
+    if (op.kind != OpKind.driver ||
+        !op.isOwner ||
+        op.startLatch != StartLatch.started) {
       return null;
     }
-    if (!op.childOps.every((c) => c.closed || c.phase == OpPhase.observer)) return null;
-    return WorkQuiescentProof._(op.opId);
+    if (op.pendingWork != 0 ||
+        !op.childOps.every((c) => c.closed || c.phase == OpPhase.observer)) {
+      return null;
+    }
+    return WorkQuiescentProof._(this, op, op.workVersion);
   }
 
   /// 실제 action/child가 모두 settled됐을 때.
   WorkQuiescentProof quiescent(OperationRecord op) {
+    if (op.pendingWork != 0) throw StateError('actual_work_pending');
     op.phase = OpPhase.workQuiescent;
-    return WorkQuiescentProof._(op.opId);
+    return WorkQuiescentProof._(this, op, op.workVersion);
   }
 
   // -- 종료 상태 -------------------------------------------------------------
@@ -381,6 +577,8 @@ class OwnershipBroker {
 
   /// 소유 증거 없이 받은 handle의 입장 결과 불명/관찰: 소유를 만들지 않고 등록만 푼다.
   void releaseObserver(OperationRecord op) {
+    // An observer cannot erase a started owner's actual/cleanup obligation.
+    if (op.startLatch == StartLatch.started || op.pendingWork != 0) return;
     op.phase = OpPhase.observer;
     if (op.resourceId != null && identical(_byResource[op.resourceId], op)) {
       _byResource.remove(op.resourceId);
@@ -390,7 +588,9 @@ class OwnershipBroker {
   /// 최종 계획이 driver를 종료했다(Published 또는 ScheduleWait ended+capacityWait).
   void markPlanTerminal(String? handle) {
     final op = active(handle);
-    if (op != null && op.kind == OpKind.driver && op.isOwner) op.terminalByPlan = true;
+    if (op != null && op.kind == OpKind.driver && op.isOwner) {
+      op.terminalByPlan = true;
+    }
   }
 
   // -- Worker session --------------------------------------------------------
@@ -399,11 +599,7 @@ class OwnershipBroker {
   WorkerSession? bindWorkerSession(WorkerMode mode, {String? claimedHandle}) {
     final cur = _worker;
     if (cur != null && !cur.finishSent) return null;
-    final s = WorkerSession._(
-      'ws-${++_seq}',
-      mode,
-      claimedHandle,
-    );
+    final s = WorkerSession._('ws-${++_seq}', mode, claimedHandle);
     _worker = s;
     return s;
   }
@@ -414,34 +610,74 @@ class OwnershipBroker {
 
   /// claimed: 자기 소유 연산이 모두 ClosedOwned이고 소유 증거 없는 claim이 0일 때만 proof.
   WorkerCompletionProof? completionProof(WorkerSession s) {
-    if (s.finishSent) return null;
+    if (!identical(_worker, s) || s.finishSent) return null;
+    if (s.finishProof != null) return s.finishProof;
+    if (s.mode != WorkerMode.legacy &&
+        (_unresolvedAdmission ||
+            _bootstraps.isNotEmpty ||
+            _byResource.values.any((o) => o.isOwner))) {
+      return null;
+    }
     switch (s.mode) {
       case WorkerMode.claimed:
         if (s.unownedClaimRefs > 0 || s.ownedOps.isEmpty) return null;
         if (!s.ownedOps.every((o) => o.closed)) return null;
         if (_pending.isNotEmpty) return null;
       case WorkerMode.bootstrap:
+        if (_bootstraps.isNotEmpty || _pending.isNotEmpty) return null;
         // 자기 I/O가 끝났거나, 시작한 적이 없음이 입증된 빈 scope일 때만.
         if (s.bootstrapIoStarted && !s.bootstrapIoEnded) return null;
         if (!s.bootstrapIoStarted && !s.bootstrapEmptyScope) return null;
       case WorkerMode.legacy:
         break;
     }
+    s.finishPhase = WorkerFinishPhase.completionReady;
     return WorkerCompletionProof._(s.key, s.mode, s.claimedHandle);
   }
 
   bool consumeFinish(WorkerSession s, WorkerCompletionProof proof) {
-    if (s.finishSent || proof.sessionKey != s.key) return false;
-    s.finishSent = true;
+    if (!beginFinish(s, proof, 'test')) return false;
+    acknowledgeFinish(s);
     return true;
   }
+
+  bool beginFinish(
+    WorkerSession s,
+    WorkerCompletionProof proof,
+    String outcome,
+  ) {
+    if (!identical(_worker, s) ||
+        s.finishSent ||
+        s.finishPhase == WorkerFinishPhase.finishInFlight ||
+        proof.sessionKey != s.key) {
+      return false;
+    }
+    if (s.finishProof != null &&
+        (!identical(s.finishProof, proof) || s.finishOutcome != outcome)) {
+      return false;
+    }
+    s.finishProof = proof;
+    s.finishOutcome = outcome;
+    s.finishPhase = WorkerFinishPhase.finishInFlight;
+    return true;
+  }
+
+  void acknowledgeFinish(WorkerSession s) =>
+      s.finishPhase = WorkerFinishPhase.finished;
+  void deferFinish(WorkerSession s) =>
+      s.finishPhase = WorkerFinishPhase.finishPending;
 
   void trackOwned(WorkerSession? s, OperationRecord op) => s?.ownedOps.add(op);
 
   /// 시험 전용: 이 broker 밖(직접 native 호출)에서 입장한 Running unit을 owner로 등록한다.
   /// 제품 코드는 쓰지 않는다 — 소유 증거를 만들지 않는 raw claim이 아니라 시험 fixture의 선언이다.
-  OperationRecord debugAdoptRunning(String handle, String dbUuid, {OpKind kind = OpKind.unit}) {
+  OperationRecord debugAdoptRunning(
+    String handle,
+    String dbUuid, {
+    OpKind kind = OpKind.unit,
+  }) {
     final op = OperationRecord._(
+      nativeIdentity: Map.unmodifiable(nativeIdentity),
       opId: _opId(),
       kind: kind,
       origin: OpOrigin.createdHere,

@@ -123,9 +123,9 @@ class FakeNative {
         });
       case 'beginBootstrap':
         if (l.currentHealth != ControlHealth.recovering) {
-          return _ok('Ready', extra: {'capability': null});
+          throw PlatformException(code: 'InvalidTransition');
         }
-        return _ok('Recovering', grant: true, extra: {'capability': rid});
+        return _ok('Granted', grant: true, extra: {'capability': rid});
       case 'bootstrapDbVerified':
         final r = await l.bootstrapDbVerified(rid, a['dbUuid'] as String);
         return _fromRes(r, {'Ok': 'Ready'});

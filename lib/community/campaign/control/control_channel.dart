@@ -10,29 +10,63 @@ import 'package:flutter/services.dart';
 
 import 'control_ledger.dart' show CampaignControlPort;
 import 'control_types.dart';
-import 'ownership.dart' show NeverStartedOwnedProof, WorkQuiescentProof;
+import 'ownership.dart';
 
-const campaignControlChannelName = 'com.fentanest.mysafetyreport/campaign_control_v1';
+const campaignControlChannelName =
+    'com.fentanest.mysafetyreport/campaign_control_v1';
 
 /// 호출 경계: 실제는 MethodChannel.invokeMethod, 시험은 fake native.
-typedef ControlInvoker = Future<Map<Object?, Object?>?> Function(
-  String method,
-  Map<String, Object?> args,
-);
+typedef ControlInvoker =
+    Future<Map<Object?, Object?>?> Function(
+      String method,
+      Map<String, Object?> args,
+    );
 
 ControlInvoker methodChannelInvoker([MethodChannel? channel]) {
   final ch = channel ?? const MethodChannel(campaignControlChannelName);
-  return (method, args) => ch.invokeMapMethod<Object?, Object?>(method, args);
+  return (method, args) {
+    // A background isolate cannot create an independent owner registry for this engine.
+    // Until a root-broker proxy is attached it must wait without native mutations.
+    if (RootIsolateToken.instance == null) {
+      throw ControlError('Unavailable', 'root_broker_unavailable');
+    }
+    return ch.invokeMapMethod<Object?, Object?>(method, args);
+  };
 }
 
 /// 정상 응답 code (Astra 사전 대조 반영: Held·Released·InProgress 포함).
 /// `grant:false`인 제어 호출의 정상 성공을 실패로 해석하지 않는다.
 const controlNormalCodes = {
-  'Ready', 'Recovering', 'Reserved', 'Running', 'Granted', 'InUse', 'Closed', 'Ended',
-  'Fenced', 'Revoking', 'Stopped', 'Busy', 'AlreadyEntered', 'Coalesced', 'Drained',
-  'DrainedFenced', 'Timeout', 'NotHeld', 'Lost', 'RetryPlan', 'Published', 'Applied',
-  'ScheduleWait', 'Suspended', 'RejectedObsolete', 'AlreadyClaimed', 'AlreadyFinished',
-  'Held', 'Released', 'InProgress',
+  'Ready',
+  'Recovering',
+  'Reserved',
+  'Running',
+  'Granted',
+  'InUse',
+  'Closed',
+  'Ended',
+  'Fenced',
+  'Revoking',
+  'Stopped',
+  'Busy',
+  'AlreadyEntered',
+  'Coalesced',
+  'Drained',
+  'DrainedFenced',
+  'Timeout',
+  'NotHeld',
+  'Lost',
+  'RetryPlan',
+  'Published',
+  'Applied',
+  'ScheduleWait',
+  'Suspended',
+  'RejectedObsolete',
+  'AlreadyClaimed',
+  'AlreadyFinished',
+  'Held',
+  'Released',
+  'InProgress',
 };
 
 /// PlatformException 코드: Invalid, Unsupported, UnsupportedProcess, Unavailable,
@@ -42,7 +76,8 @@ class ControlError implements Exception {
   final String code;
   final String? message;
   @override
-  String toString() => 'ControlError($code${message == null ? '' : ': $message'})';
+  String toString() =>
+      'ControlError($code${message == null ? '' : ': $message'})';
 }
 
 class ControlReply {
@@ -52,17 +87,79 @@ class ControlReply {
   final bool replayed;
   final Map<String, Object?> data;
 
-  Res toRes() => Res(code, {...data, 'grant': grant, 'replayed': replayed});
+  Res toRes() => Res(code, Map<String, Object?>.from(data));
 }
 
 class CampaignControlClient implements CampaignControlPort {
-  CampaignControlClient(this._invoke, {required this.newRequestId});
+  CampaignControlClient(
+    this._invoke, {
+    required this.newRequestId,
+    OwnershipBroker? broker,
+  }) : broker = broker ?? OwnershipBroker.engine;
+  final OwnershipBroker broker;
+
+  static const executionCodes = {
+    'beginBootstrap': 'Granted',
+    'enterUnit': 'Running',
+    'enterWrite': 'InUse',
+    'enterProtected': 'InUse',
+  };
+  static const allowedCodes = <String, Set<String>>{
+    'status': {'Ready', 'Recovering'},
+    'processIncarnation': {'Ready', 'Recovering'},
+    'beginBootstrap': {'Granted', 'Busy'},
+    'bootstrapDbVerified': {'Ready'},
+    'enterOrCoalesceDriver': {'Reserved', 'Coalesced', 'Stopped'},
+    'reserveUnit': {'Reserved', 'Stopped'},
+    'enterUnit': {
+      'Running',
+      'AlreadyEntered',
+      'Stopped',
+      'Revoking',
+      'Fenced',
+      'Ended',
+    },
+    'heartbeat': {'Reserved', 'Running', 'Revoking', 'Fenced', 'Ended'},
+    'revoke': {'Reserved', 'Running', 'Revoking', 'Fenced', 'Ended'},
+    'end': {'Ended', 'Busy'},
+    'beginWrite': {'Granted', 'Stopped'},
+    'enterWrite': {'InUse', 'AlreadyEntered', 'Closed'},
+    'abandonWrite': {'Closed'},
+    'actualTxnEnd': {'Closed'},
+    'acquireStop': {'Held', 'Busy'},
+    'renewStop': {'Held', 'Lost'},
+    'releaseStop': {'Released', 'Busy'},
+    'drain': {'Drained', 'DrainedFenced', 'Timeout', 'NotHeld'},
+    'beginProtected': {'Granted', 'Busy'},
+    'enterProtected': {'InUse', 'AlreadyEntered', 'Closed'},
+    'closeProtected': {'Closed'},
+    'dbResetBegin': {'InProgress', 'Ready'},
+    'dbResetComplete': {'Ready'},
+    'dbResetObserved': {
+      'Reserved',
+      'Running',
+      'Revoking',
+      'Fenced',
+      'Ended',
+      'Stopped',
+    },
+    'requestEvaluation': {'Ready', 'Suspended'},
+    'acquirePlanner': {'Granted', 'Busy', 'Stopped'},
+    'releasePlanner': {'Released'},
+    'publishPlan': {'Published', 'RetryPlan', 'ScheduleWait'},
+    'finishDriverWithPlan': {'Published', 'RetryPlan', 'ScheduleWait', 'Busy'},
+    'finishDriverWithoutPlan': {'Ended', 'Busy'},
+    'recordUnitOutcome': {'Ready'},
+    'unitRetry': {'Ready'},
+    'repairPendingDeliveries': {'Applied', 'Ready', 'ScheduleWait'},
+  };
 
   final ControlInvoker _invoke;
   final String Function() newRequestId;
 
   String? ledgerEpoch;
   String? processEpoch;
+  String? engineId;
 
   Future<ControlReply> _call(
     String method,
@@ -71,6 +168,10 @@ class CampaignControlClient implements CampaignControlPort {
     bool mutating = true,
     String? requestId,
   }) async {
+    if (broker.admissionsSealed && (executionCodes.containsKey(method) ||
+        const {'reserveUnit', 'enterOrCoalesceDriver', 'beginWrite', 'beginProtected'}.contains(method))) {
+      throw ControlError('Unavailable', 'completion_sealed');
+    }
     final full = <String, Object?>{
       'protocol': 1,
       if (mutating) 'requestId': requestId ?? newRequestId(),
@@ -79,14 +180,34 @@ class CampaignControlClient implements CampaignControlPort {
       ...args,
     };
     try {
+      if (mutating) {
+        try {
+          broker.recordRequest(method, full['requestId'] as String, {
+            ...full,
+            '_engineId': engineId,
+          });
+        } on StateError {
+          throw ControlError('Invalid', 'request_identity_changed');
+        }
+      }
       final raw = await _invoke(method, full);
-      final m = (raw ?? const {}).cast<String, Object?>();
-      return ControlReply(
-        (m['code'] as String?) ?? 'Invalid',
-        m['grant'] == true,
-        m['replayed'] == true,
-        m,
-      );
+      if (raw == null || raw.keys.any((k) => k is! String)) {
+        return ControlReply('ProtocolUnknown', false, false, const {});
+      }
+      final m = raw.cast<String, Object?>();
+      final code = m['code'], grant = m['grant'];
+      final replay = m.containsKey('replayed') ? m['replayed'] : false;
+      if (code is! String ||
+          grant is! bool ||
+          replay is! bool ||
+          (grant && replay) ||
+          !(allowedCodes[method]?.contains(code) ?? false) ||
+          (grant && executionCodes[method] != code)) {
+        // Keep malformed wire fields intact for diagnostics; never normalize them into a grant.
+        return ControlReply('ProtocolUnknown', false, false, m);
+      }
+      if (mutating) broker.confirmRequest(full['requestId'] as String);
+      return ControlReply(code, grant, replay, m);
     } on PlatformException catch (e) {
       throw ControlError(e.code, e.message);
     }
@@ -97,6 +218,12 @@ class CampaignControlClient implements CampaignControlPort {
     final r = await _call('status', const {}, identity: false, mutating: false);
     ledgerEpoch = r.data['ledgerEpoch'] as String? ?? ledgerEpoch;
     processEpoch = r.data['processEpoch'] as String? ?? processEpoch;
+    engineId = r.data['engineId'] as String? ?? engineId;
+    broker.nativeIdentity = Map.unmodifiable({
+      'ledgerEpoch': ledgerEpoch,
+      'processEpoch': processEpoch,
+      'engineId': engineId,
+    });
     return r;
   }
 
@@ -109,9 +236,15 @@ class CampaignControlClient implements CampaignControlPort {
   Future<ControlReply> bootstrapDbVerified({
     required String capability,
     required String dbUuid,
-  }) => _call('bootstrapDbVerified', {'capability': capability, 'dbUuid': dbUuid});
+  }) => _call('bootstrapDbVerified', {
+    'capability': capability,
+    'dbUuid': dbUuid,
+  });
 
-  Future<ControlReply> enterOrCoalesceDriver(String dbUuid, {String? requestId}) =>
+  Future<ControlReply> enterOrCoalesceDriver(
+    String dbUuid, {
+    String? requestId,
+  }) =>
       _call('enterOrCoalesceDriver', {'dbUuid': dbUuid}, requestId: requestId);
 
   @override
@@ -136,25 +269,36 @@ class CampaignControlClient implements CampaignControlPort {
   }
 
   @override
-  Future<Res> enterUnit(String handle, String requestId) async =>
-      (await _call('enterUnit', {'handle': handle}, requestId: requestId)).toRes();
+  Future<Res> enterUnit(String handle, String requestId) async => (await _call(
+    'enterUnit',
+    {'handle': handle},
+    requestId: requestId,
+  )).toRes();
 
   Future<ControlReply> heartbeat(String handle) =>
       _call('heartbeat', {'handle': handle});
 
-  Future<ControlReply> revoke(String handle) => _call('revoke', {'handle': handle});
+  Future<ControlReply> revoke(String handle) =>
+      _call('revoke', {'handle': handle});
 
   @override
-  Future<Res> end(String handle, String requestId, {bool resourcesDone = true}) async {
+  Future<Res> end(
+    String handle,
+    String requestId, {
+    bool resourcesDone = true,
+  }) async {
     if (!resourcesDone) return const Res('Busy'); // End는 자원 종료 뒤에만 호출한다
-    return (await _call('end', {'handle': handle}, requestId: requestId)).toRes();
+    return (await _call('end', {
+      'handle': handle,
+    }, requestId: requestId)).toRes();
   }
 
   @override
-  Future<Res> beginWrite(String handle, String requestId) async =>
-      (await _call('beginWrite', {'handle': handle, 'dbUuid': await _bound()},
-              requestId: requestId))
-          .toRes();
+  Future<Res> beginWrite(String handle, String requestId) async => (await _call(
+    'beginWrite',
+    {'handle': handle, 'dbUuid': await _bound()},
+    requestId: requestId,
+  )).toRes();
 
   /// 현재 bound DB는 **매번 native 응답(status)에서** 읽는다. 캐시하지 않는다: DB reset
   /// (dbResetComplete)·새 driver 뒤에도 같은 client가 쓰이므로 옛 dbUuid를 보내면 native가 Stale로
@@ -166,15 +310,21 @@ class CampaignControlClient implements CampaignControlPort {
 
   @override
   Future<Res> enterWrite(String permitId, String requestId) async =>
-      (await _call('enterWrite', {'permitId': permitId}, requestId: requestId)).toRes();
+      (await _call('enterWrite', {
+        'permitId': permitId,
+      }, requestId: requestId)).toRes();
 
   @override
   Future<Res> abandonWrite(String permitId, String requestId) async =>
-      (await _call('abandonWrite', {'permitId': permitId}, requestId: requestId)).toRes();
+      (await _call('abandonWrite', {
+        'permitId': permitId,
+      }, requestId: requestId)).toRes();
 
   @override
   Future<Res> actualTxnEnd(String permitId, String requestId) async =>
-      (await _call('actualTxnEnd', {'permitId': permitId}, requestId: requestId)).toRes();
+      (await _call('actualTxnEnd', {
+        'permitId': permitId,
+      }, requestId: requestId)).toRes();
 
   Future<ControlReply> acquireStop({
     required String ownerId,
@@ -242,7 +392,10 @@ class CampaignControlClient implements CampaignControlPort {
 
   /// observedDbUuid null = 파일 유실/UUID 불명 (r1).
   Future<ControlReply> dbResetObserved(String handle, String? observedDbUuid) =>
-      _call('dbResetObserved', {'handle': handle, 'observedDbUuid': observedDbUuid});
+      _call('dbResetObserved', {
+        'handle': handle,
+        'observedDbUuid': observedDbUuid,
+      });
 
   Future<ControlReply> requestEvaluation({
     required String dbUuid,
@@ -282,10 +435,17 @@ class CampaignControlClient implements CampaignControlPort {
     int? absDueMs,
     required int sampleNowMs,
     bool batteryNotLow = false,
-  }) => _call('publishPlan', _planArgs(
-    handle: handle, dbUuid: dbUuid, semantic: semantic, absDueMs: absDueMs,
-    sampleNowMs: sampleNowMs, batteryNotLow: batteryNotLow,
-  ));
+  }) => _call(
+    'publishPlan',
+    _planArgs(
+      handle: handle,
+      dbUuid: dbUuid,
+      semantic: semantic,
+      absDueMs: absDueMs,
+      sampleNowMs: sampleNowMs,
+      batteryNotLow: batteryNotLow,
+    ),
+  );
 
   Future<ControlReply> finishDriverWithPlan({
     required String handle,
@@ -296,24 +456,50 @@ class CampaignControlClient implements CampaignControlPort {
     required int sampleRevision,
     required WorkQuiescentProof proof,
     bool batteryNotLow = false,
-  }) => _call('finishDriverWithPlan', {
-    ..._planArgs(
-      handle: handle, dbUuid: dbUuid, semantic: semantic, absDueMs: absDueMs,
-      sampleNowMs: sampleNowMs, batteryNotLow: batteryNotLow,
-    ),
-    'sampleRevision': sampleRevision,
-    'resourcesEnded': true,
-  });
+  }) {
+    _requireDriverProof(proof, handle, dbUuid: dbUuid);
+    return _call('finishDriverWithPlan', {
+      ..._planArgs(
+        handle: handle,
+        dbUuid: dbUuid,
+        semantic: semantic,
+        absDueMs: absDueMs,
+        sampleNowMs: sampleNowMs,
+        batteryNotLow: batteryNotLow,
+      ),
+      'sampleRevision': sampleRevision,
+      'resourcesEnded': true,
+    });
+  }
+
+  void _requireDriverProof(Object proof, String handle, {String? dbUuid}) {
+    if (!broker.validatesDriverProof(
+      proof,
+      handle,
+      dbUuid: dbUuid,
+      identity: {
+        'ledgerEpoch': ledgerEpoch,
+        'processEpoch': processEpoch,
+        'engineId': engineId,
+      },
+    )) {
+      throw ControlError('Invalid', 'finish_proof_target_or_phase');
+    }
+  }
 
   /// 계약 outcome: stopped | failed | yield.
   ///
   /// [proof]는 driver의 업무 phase가 끝났음([WorkQuiescentProof]) 또는 자기 예약의 미실행 봉인
   /// ([NeverStartedOwnedProof])이다. `resourcesEnded:true`는 이 전용 encoder에서만 만든다.
-  Future<ControlReply> finishDriverWithoutPlan(String handle, String outcome,
-      {required Object proof}) {
+  Future<ControlReply> finishDriverWithoutPlan(
+    String handle,
+    String outcome, {
+    required Object proof,
+  }) {
     if (proof is! WorkQuiescentProof && proof is! NeverStartedOwnedProof) {
       throw ControlError('Invalid', 'finish_proof_required');
     }
+    _requireDriverProof(proof, handle);
     return _call('finishDriverWithoutPlan', {
       'handle': handle,
       'resourcesEnded': true,
@@ -334,6 +520,7 @@ class CampaignControlClient implements CampaignControlPort {
     if (proof is! WorkQuiescentProof && proof is! NeverStartedOwnedProof) {
       return const Res('Busy');
     }
+    _requireDriverProof(proof!, handle, dbUuid: dbUuid);
     // Dart outcome → 계약 outcome. completed(계획 없는 정상 종료)에 대응하는 계약 값이
     // 없어 yield로 보낸다 (status 보고의 계약 차이 항목).
     final mapped = switch (outcome) {
@@ -345,8 +532,7 @@ class CampaignControlClient implements CampaignControlPort {
       'handle': handle,
       'resourcesEnded': true,
       'outcome': mapped,
-    }, requestId: eventId))
-        .toRes();
+    }, requestId: eventId)).toRes();
   }
 
   /// [handle]은 원 자식 유닛의 handle(실제 End 완료 뒤).
@@ -371,8 +557,11 @@ class CampaignControlClient implements CampaignControlPort {
     required String dbUuid,
     required String unit,
     required String workIdentity,
-  }) => _call('unitRetry', {'dbUuid': dbUuid, 'unit': unit, 'workIdentity': workIdentity},
-      mutating: false);
+  }) => _call('unitRetry', {
+    'dbUuid': dbUuid,
+    'unit': unit,
+    'workIdentity': workIdentity,
+  }, mutating: false);
 
   Future<ControlReply> repairPendingDeliveries({int limit = 20}) =>
       _call('repairPendingDeliveries', {'limit': limit.clamp(1, 20)});

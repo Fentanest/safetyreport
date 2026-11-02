@@ -199,8 +199,19 @@ void main() {
     test('wake 입력: campaignBootstrap은 bootstrap, campaignControl.handle은 claim된 driver로 실행', () async {
       final (h, _, store) = await unbound();
       Future<CommunityStore?> open() async => store.store;
+      Future<DispatchResult> dispatch(Map<String, dynamic> input) async {
+        final b = OwnershipBroker.engine;
+        final ctrl = input['campaignControl'];
+        final s = b.bindWorkerSession(input['campaignBootstrap'] == true
+            ? WorkerMode.bootstrap : (ctrl == null ? WorkerMode.legacy : WorkerMode.claimed),
+            claimedHandle: ctrl == null ? null : (ctrl as Map)['handle'] as String?)!;
+        final result = await dispatchCampaignWake(input, openStore: open, session: s);
+        expect(result, isA<OwnedTerminal>());
+        expect(b.consumeFinish(s, (result as OwnedTerminal).proof), isTrue);
+        return result;
+      }
       String outcomeOf(DispatchResult r) => (r as OwnedTerminal).outcome;
-      expect(outcomeOf(await dispatchCampaignWake({'campaignBootstrap': true}, openStore: open)),
+      expect(outcomeOf(await dispatch({'campaignBootstrap': true})),
           'executed');
       final inc = await CampaignSliceWiring.readDbIncarnation(store.store);
       expect(inc, isNotNull);
@@ -219,14 +230,14 @@ void main() {
       final entry = await h.l.enterOrCoalesceDriver(h.req(), inc!);
       final handle = entry.data['handle'] as String;
       expect(
-          outcomeOf(await dispatchCampaignWake({
+          outcomeOf(await dispatch({
             'task': 'community-campaign-wake',
             'campaignControl': {'handle': handle}
-          }, openStore: open)),
+          })),
           'executed');
       expect(ran, 1);
       // 옛 token(handle 없음): 업무 유닛 0, 재평가만
-      expect(outcomeOf(await dispatchCampaignWake({'task': 'community-campaign-wake'}, openStore: open)),
+      expect(outcomeOf(await dispatch({'task': 'community-campaign-wake'})),
           'deferred');
       expect(ran, 1);
       await store.dispose();

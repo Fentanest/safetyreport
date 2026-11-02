@@ -160,7 +160,9 @@ void main() {
 
     test('B6 bootstrap replay(capability는 있으나 grant:false): DB callback 0', () async {
       var opens = 0;
-      CampaignSliceWiring.invoker = _replayBootstrap(native);
+      final recovering = await CH.createUnbound();
+      addTearDown(recovering.dispose);
+      CampaignSliceWiring.invoker = _replayBootstrap(FakeNative(recovering));
       final r = await CampaignSliceWiring.runBootstrapOnly(() async {
         opens++;
         return mh.store;
@@ -858,11 +860,15 @@ void r3ContractTests(CH Function() hh, FakeNative Function() nn, m2.Harness Func
       }
 
       await mm().store.db.rawDelete("DELETE FROM meta WHERE key='db_incarnation'");
-      final first = await dispatchCampaignWake({'campaignBootstrap': true}, openStore: open);
+      final b = OwnershipBroker.engine;
+      final firstSession = b.bindWorkerSession(WorkerMode.bootstrap)!;
+      final first = await dispatchCampaignWake({'campaignBootstrap': true}, openStore: open, session: firstSession);
       expect((first as OwnedTerminal).outcome, 'executed');
+      expect(b.consumeFinish(firstSession, first.proof), isTrue);
       expect(opens, 1);
       // 이제 Ready: 같은 bootstrap wake가 다시 와도 DB를 열지 않고, 자기 빈 scope의 deferred 완료
-      final second = await dispatchCampaignWake({'campaignBootstrap': true}, openStore: open);
+      final secondSession = b.bindWorkerSession(WorkerMode.bootstrap)!;
+      final second = await dispatchCampaignWake({'campaignBootstrap': true}, openStore: open, session: secondSession);
       expect((second as OwnedTerminal).outcome, 'deferred');
       expect(opens, 1);
       await h2.dispose();

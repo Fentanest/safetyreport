@@ -1,3 +1,10 @@
+## M1f R8 소유·관찰 경계 보완
+
+- bootstrap/제품 설치 I/O를 engine broker와 native 입장 수명에 등록.
+- driver 업무 phase와 최종 계획 orchestration을 분리하고 proof의 대상·버전·정체성을 검증.
+- Auth 재관찰의 원 owner 보존, Worker finish의 같은 발행 재시도, wire 응답 엄격 판정.
+- R8 반례·proof/transport 시험 및 규칙 대응 문서 추가.
+
 # Changelog
 
 ## 2026-11-02 — M2 재동의(ConsentCatchup) v3 branch: Job/Pass·rebind·board·attempt 호출 (D53)

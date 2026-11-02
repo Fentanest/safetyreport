@@ -45,7 +45,12 @@ class M1fAuthWritePort implements AuthNativeWritePort {
         replayed: r.data['replayed'] == true,
       );
     }
-    final op = broker.adoptReservation(permit, identity.dbUuid, OpKind.write, parent: parent);
+    final op = broker.adoptReservation(
+      permit,
+      identity.dbUuid,
+      OpKind.write,
+      parent: parent,
+    );
     // 같은 permit의 활성 owner가 있으면 관찰 응답이다: 예약 소유가 아니다.
     return AuthPermitReservation(
       permitId: permit,
@@ -58,12 +63,22 @@ class M1fAuthWritePort implements AuthNativeWritePort {
   @override
   Future<AuthPermitEntry> enterWrite(String permitId, String requestId) async {
     final op = broker.active(permitId);
-    if (op == null || op.kind != OpKind.write || !identical(op.parent, parent)) {
+    if (op == null ||
+        op.kind != OpKind.write ||
+        !identical(op.parent, parent)) {
       // 이 연산이 만든 permit이 아니다: 입장 시도 자체를 하지 않는다(관찰자).
       return AuthPermitEntry(
         permitId: permitId,
         execution: identity,
         grant: AuthNativeGrant.observed,
+      );
+    }
+    if (op.enterRequestId != null || op.startLatch != StartLatch.neverStarted) {
+      return AuthPermitEntry(
+        permitId: permitId,
+        execution: identity,
+        grant: AuthNativeGrant.observed,
+        replayed: true,
       );
     }
     op.enterRequestId = requestId;
@@ -152,14 +167,17 @@ class M1fAuthWritePort implements AuthNativeWritePort {
   Future<void> actualTxnEnd(String permitId, String requestId) async {
     final op = broker.active(permitId);
     // 이 연산이 최초 grant로 시작한 permit만 닫는다. 관찰자/불명 permit은 닫지 않는다.
-    if (op == null || op.kind != OpKind.write || op.startLatch != StartLatch.started) {
+    if (op == null ||
+        op.kind != OpKind.write ||
+        op.startLatch != StartLatch.started) {
       throw const AuthFenceWait('permit_not_owned');
     }
     broker.quiescent(op); // AuthCommitFence가 actual Future settled 뒤에만 호출한다.
     Future<Res> close() => client.actualTxnEnd(permitId, requestId);
     final err = await retryConfirmed(close, confirmClosed);
     if (err != null) {
-      op.cleanup = () async => await retryConfirmed(close, confirmClosed) == null;
+      op.cleanup = () async =>
+          await retryConfirmed(close, confirmClosed) == null;
       broker.markCleanupPending(op, err);
       throw const AuthFenceWait('permit_close_unconfirmed');
     }
@@ -182,9 +200,15 @@ class M1fAuthBusinessUnits implements AuthBusinessUnitProvider {
     String dbUuid,
     Future<T> Function(AuthExecutionContext) body,
   ) async {
-    final executor = ControlExecutor(control: client, newRequestId: newId, broker: broker);
+    final executor = ControlExecutor(
+      control: client,
+      newRequestId: newId,
+      broker: broker,
+    );
     final st = await client.status();
-    if (st.data['boundDbUuid'] != dbUuid) throw const AuthFenceWait('db_replaced');
+    if (st.data['boundDbUuid'] != dbUuid) {
+      throw const AuthFenceWait('db_replaced');
+    }
     final entry = await client.enterOrCoalesceDriver(dbUuid);
     if (entry.code != 'Reserved') {
       // 다른 driver가 실행 중이거나 stop 중이다: 그 driver 아래로 끼어들지 않는다(typed Wait).
@@ -252,7 +276,11 @@ class M1fAuthProtection implements AuthTransitionProtectionPort {
 
   Future<void> _releaseOwn(String barrier, String owner, int gen) async {
     try {
-      await client.releaseStop(barrierId: barrier, ownerId: owner, generation: gen);
+      await client.releaseStop(
+        barrierId: barrier,
+        ownerId: owner,
+        generation: gen,
+      );
     } catch (_) {}
   }
 
@@ -264,7 +292,9 @@ class M1fAuthProtection implements AuthTransitionProtectionPort {
   ) async {
     await client.status();
     final st = await client.status();
-    if (st.data['boundDbUuid'] != dbUuid) throw const AuthFenceWait('db_replaced');
+    if (st.data['boundDbUuid'] != dbUuid) {
+      throw const AuthFenceWait('db_replaced');
+    }
     final engineId = (st.data['engineId'] as String?) ?? '';
     // 한 논리 account operation에 결합한 고유 controller ownerId.
     final owner = 'auth-$requestId';
@@ -283,9 +313,15 @@ class M1fAuthProtection implements AuthTransitionProtectionPort {
       final deadline = DateTime.now().add(drainTimeout);
       String code = 'Timeout';
       while (true) {
-        final d = await client.drain(barrierId: barrier, ownerId: owner, generation: gen);
+        final d = await client.drain(
+          barrierId: barrier,
+          ownerId: owner,
+          generation: gen,
+        );
         code = d.code;
-        if (code == 'Drained' || code == 'DrainedFenced' || code == 'NotHeld') break;
+        if (code == 'Drained' || code == 'DrainedFenced' || code == 'NotHeld') {
+          break;
+        }
         if (!DateTime.now().isBefore(deadline)) break;
         await Future<void>.delayed(pollEvery);
       }
@@ -294,8 +330,11 @@ class M1fAuthProtection implements AuthTransitionProtectionPort {
           : code == 'Drained';
       if (!ok) throw AuthFenceWait('drain_$code');
       final p = await client.beginProtected(
-        barrierId: barrier, ownerId: owner, generation: gen,
-        dbUuid: dbUuid, kind: _kind(kind),
+        barrierId: barrier,
+        ownerId: owner,
+        generation: gen,
+        dbUuid: dbUuid,
+        kind: _kind(kind),
       );
       if (p.code != 'Granted') throw AuthFenceWait('protection_${p.code}');
       final permit = p.data['permitId'] as String;
@@ -335,7 +374,9 @@ class M1fAuthProtection implements AuthTransitionProtectionPort {
             ownerId: owner,
             barrierGeneration: gen,
             kind: kind,
-            drain: code == 'Drained' ? AuthDrainEvidence.drained : AuthDrainEvidence.drainedFenced,
+            drain: code == 'Drained'
+                ? AuthDrainEvidence.drained
+                : AuthDrainEvidence.drainedFenced,
             grant: AuthNativeGrant.firstExecution,
           );
         case EnterKind.ownedLostGrantNoBody:
@@ -363,16 +404,23 @@ class M1fAuthProtection implements AuthTransitionProtectionPort {
   }
 
   @override
-  Future<void> actualProtectedEnd(AuthProtectedGrant grant, String requestId) async {
+  Future<void> actualProtectedEnd(
+    AuthProtectedGrant grant,
+    String requestId,
+  ) async {
     final op = broker.active(grant.permitId);
-    if (op == null || op.kind != OpKind.protected || op.startLatch != StartLatch.started) {
+    if (op == null ||
+        op.kind != OpKind.protected ||
+        op.startLatch != StartLatch.started) {
       throw const AuthFenceWait('protected_not_owned');
     }
     broker.quiescent(op); // 호출자가 실제 보호 동작 Future가 settled된 뒤에만 부른다.
-    Future<Res> close() async => (await client.closeProtected(grant.permitId)).toRes();
+    Future<Res> close() async =>
+        (await client.closeProtected(grant.permitId)).toRes();
     final err = await retryConfirmed(close, confirmClosed);
     if (err != null) {
-      op.cleanup = () async => await retryConfirmed(close, confirmClosed) == null;
+      op.cleanup = () async =>
+          await retryConfirmed(close, confirmClosed) == null;
       broker.markCleanupPending(op, err);
       throw const AuthFenceWait('protected_close_unconfirmed');
     }
@@ -380,7 +428,10 @@ class M1fAuthProtection implements AuthTransitionProtectionPort {
   }
 
   @override
-  Future<void> releaseBarrier(AuthProtectedGrant grant, String requestId) async {
+  Future<void> releaseBarrier(
+    AuthProtectedGrant grant,
+    String requestId,
+  ) async {
     // 자기 permit이 아직 열려 있으면 반납하지 않는다(native도 거절한다).
     if (broker.active(grant.permitId) != null) {
       throw const AuthFenceWait('protected_open');
@@ -394,17 +445,19 @@ class M1fAuthProtection implements AuthTransitionProtectionPort {
   }
 }
 
-/// 앱/Worker entry에서 한 번 호출한다. `CampaignSliceWiring.enabled`가 꺼져 있으면 아무것도 등록하지
-/// 않는다(기본 off — 활성화는 native 채널과 유닛이 갖춰진 릴리스에서만).
+/// 앱/Worker entry에서 항상 등록한다. campaign scheduling의 feature flag와 인증 보호 설치는 별개다.
+/// 등록 자체는 DB를 열거나 권한을 발급하지 않는다.
 ///
 /// 등록되는 [AuthProductResources]는 **같은** canonical `meta.db_incarnation`을 bootstrap/검증한 뒤에만
 /// 만들어진다. Recovering이면 startup bootstrap(handshake)에서만 UUID를 만들고, 이미 bound면 로컬 UUID가
 /// native bound와 같을 때만 통과한다. 어긋나면 typed Wait이며 새 UUID를 만들지 않는다.
-void registerM1fAuthProduct({required Future<CommunityStore?> Function() openStore}) {
-  if (!CampaignSliceWiring.enabled) return;
+void registerM1fAuthProduct({
+  required Future<CommunityStore?> Function() openStore,
+}) {
   AuthCommitFenceBindings.productBootstrap = () async {
-    final store = await openStore();
-    if (store == null) throw const AuthFenceWait('store_unavailable');
+    CommunityStore? store;
+    Future<CommunityStore> open() async => store ??=
+        await openStore() ?? (throw const AuthFenceWait('store_unavailable'));
     final client = CampaignControlClient(
       CampaignSliceWiring.invoker ?? methodChannelInvoker(),
       newRequestId: newUuidV4,
@@ -416,23 +469,32 @@ void registerM1fAuthProduct({required Future<CommunityStore?> Function() openSto
         client: client,
         units: const [],
         dbUuid: () async => throw StateError('unused'),
-        bootstrapDb: () => CampaignSliceWiring.ensureDbIncarnation(store),
+        bootstrapDb: () async =>
+            CampaignSliceWiring.ensureDbIncarnation(await open()),
         wallMs: () => DateTime.now().millisecondsSinceEpoch,
         newId: newUuidV4,
       ).runBootstrap();
-      if (r.reason != 'BootstrapReady') throw AuthFenceWait('bootstrap_${r.reason}');
+      if (r.reason != 'BootstrapReady') {
+        throw AuthFenceWait('bootstrap_${r.reason}');
+      }
       st = await client.status();
     }
     final bound = st.data['boundDbUuid'] as String?;
-    final local = await CampaignSliceWiring.readDbIncarnation(store);
-    if (bound == null || local == null || local != bound) {
-      throw const AuthFenceWait('db_unverified');
-    }
+    if (bound == null) throw const AuthFenceWait('db_unverified');
+    // Even opening/reading an already bound store is business I/O: acquire a real
+    // driver + child Running admission before touching it, and join before End.
+    final business = M1fAuthBusinessUnits(client: client, newId: newUuidV4);
+    await business.withUnit<void>(bound, (_) async {
+      final local = await CampaignSliceWiring.readDbIncarnation(await open());
+      if (local == null || local != bound) {
+        throw const AuthFenceWait('db_unverified');
+      }
+    });
     return AuthProductResources(
-      store: store,
+      store: store!,
       dbUuid: bound,
       protection: M1fAuthProtection(client: client),
-      businessUnits: M1fAuthBusinessUnits(client: client, newId: newUuidV4),
+      businessUnits: business,
     );
   };
 }

@@ -23,7 +23,8 @@ import '../community/upload/community_uploader.dart' show UploadRunResult;
 import '../community/upload/upload_background.dart';
 import '../community/backfill_progress.dart';
 import '../community/campaign/control/ownership.dart';
-import '../community/campaign/slice/auth_product_adapters.dart' show registerM1fAuthProduct;
+import '../community/campaign/slice/auth_product_adapters.dart'
+    show registerM1fAuthProduct;
 import '../community/campaign/slice/slice_wiring.dart';
 import '../community/campaign/slice/slice_runner.dart' show SliceStatus;
 import '../community/update_requirement.dart';
@@ -57,7 +58,8 @@ Future<void> sendWorkerFinish(
   DispatchResult result,
 ) async {
   if (result is! OwnedTerminal) return;
-  if (!OwnershipBroker.engine.consumeFinish(session, result.proof)) return;
+  final broker = OwnershipBroker.engine;
+  if (!broker.beginFinish(session, result.proof, result.outcome)) return;
   // 계약 r3: bootstrap 전용은 ready → handshake → finish. native가 Ready가 아니면 StorageWait로
   // 거절하는 것은 예외로 온다 — 삼키고 두 번째 ready·업무 body 우회 없이 native의 retry에 맡긴다.
   try {
@@ -65,7 +67,16 @@ Future<void> sendWorkerFinish(
       'outcome': result.outcome,
       'resourcesEnded': true,
     });
-  } on PlatformException catch (_) {}
+    broker.acknowledgeFinish(session);
+  } on PlatformException catch (e) {
+    if (session.mode == WorkerMode.bootstrap && e.code == 'StorageWait') {
+      broker.acknowledgeFinish(session);
+    } else {
+      broker.deferFinish(session);
+    }
+  } catch (_) {
+    broker.deferFinish(session);
+  }
 }
 
 Future<void> runFixedCommunityBackground() async {
@@ -75,6 +86,12 @@ Future<void> runFixedCommunityBackground() async {
   registerM1fAuthProduct(openStore: openCommunityStoreForBackground);
   const channel = MethodChannel('com.fentanest.mysafetyreport/community_work');
   final broker = OwnershipBroker.engine;
+  final pending = broker.pendingWorkerFinish;
+  if (pending != null) {
+    await sendWorkerFinish(channel, pending,
+        OwnedTerminal(pending.finishOutcome!, pending.finishProof!));
+    return;
+  }
   Map<String, Object?>? input;
   try {
     input = await channel.invokeMapMethod<String, Object?>('ready');
@@ -86,9 +103,14 @@ Future<void> runFixedCommunityBackground() async {
   final task = input['task']?.toString() ?? 'unknown';
   final control = input['campaignControl'];
   final handle = control is Map ? control['handle']?.toString() : null;
-  final isBootstrap = task == communityCampaignWakeTaskName && input['campaignBootstrap'] == true;
+  final isBootstrap =
+      task == communityCampaignWakeTaskName &&
+      input['campaignBootstrap'] == true;
   final isClaimed =
-      task == communityCampaignWakeTaskName && !isBootstrap && handle != null && handle.isNotEmpty;
+      task == communityCampaignWakeTaskName &&
+      !isBootstrap &&
+      handle != null &&
+      handle.isNotEmpty;
   final session = broker.bindWorkerSession(
     isBootstrap
         ? WorkerMode.bootstrap
@@ -105,7 +127,9 @@ Future<void> runFixedCommunityBackground() async {
       // legacy 고정 작업: 기존 legacy 완료 경로(별도 typed branch). campaign handle/permit과 무관.
       final outcome = await dispatchFixedBackgroundTask(task);
       final proof = broker.completionProof(session);
-      result = proof == null ? const OwnedPending('legacy_no_proof') : OwnedTerminal(outcome, proof);
+      result = proof == null
+          ? const OwnedPending('legacy_no_proof')
+          : OwnedTerminal(outcome, proof);
     }
   } catch (_) {
     final proof = broker.completionProof(session);
@@ -134,7 +158,9 @@ Future<DispatchResult> dispatchCampaignWake(
   final isBootstrap = input['campaignBootstrap'] == true;
   final mode = isBootstrap
       ? WorkerMode.bootstrap
-      : ((handle == null || handle.isEmpty) ? WorkerMode.legacy : WorkerMode.claimed);
+      : ((handle == null || handle.isEmpty)
+            ? WorkerMode.legacy
+            : WorkerMode.claimed);
   // 직접 호출(시험·진입점 밖)이면 이 호출이 session의 유일한 dispatcher다.
   final own = session == null;
   final s = session ?? broker.bindWorkerSession(mode, claimedHandle: handle);
@@ -152,16 +178,25 @@ Future<DispatchResult> dispatchCampaignWake(
       if (r == null) return const NotAdmitted('disabled');
       final proof = r.completion;
       if (proof == null) {
-        return r.reason == 'bootstrap_observed' ? const Observed('bootstrap_observed') : OwnedPending(r.reason);
+        return r.reason == 'bootstrap_observed'
+            ? const Observed('bootstrap_observed')
+            : OwnedPending(r.reason);
       }
-      if (r.reason == 'bootstrap_failed') return OwnedTerminal('bootstrap_failed', proof);
-      return OwnedTerminal(r.status == SliceStatus.ran ? 'executed' : 'deferred', proof);
+      if (r.reason == 'bootstrap_failed') {
+        return OwnedTerminal('bootstrap_failed', proof);
+      }
+      return OwnedTerminal(
+        r.status == SliceStatus.ran ? 'executed' : 'deferred',
+        proof,
+      );
     }
     if (handle == null || handle.isEmpty) {
       // 옛 token/legacy 예약: 재평가 요청 RPC 하나뿐이고 소유한 자원이 없다.
       await CampaignSliceWiring.requestEvaluationOnly();
       final proof = broker.completionProof(s);
-      return proof == null ? const OwnedPending('legacy_no_proof') : OwnedTerminal('deferred', proof);
+      return proof == null
+          ? const OwnedPending('legacy_no_proof')
+          : OwnedTerminal('deferred', proof);
     }
     final r = await CampaignSliceWiring.runSliceLazy(
       opener,
@@ -172,12 +207,19 @@ Future<DispatchResult> dispatchCampaignWake(
     if (r == null) return const NotAdmitted('disabled');
     final proof = r.completion;
     if (proof != null) {
-      return OwnedTerminal(r.status == SliceStatus.ran ? 'executed' : 'deferred', proof);
+      return OwnedTerminal(
+        r.status == SliceStatus.ran ? 'executed' : 'deferred',
+        proof,
+      );
     }
-    if (r.reason == 'cleanup_pending' || r.reason == 'slice_failed') return OwnedPending(r.reason);
+    if (r.reason == 'cleanup_pending' || r.reason == 'slice_failed') {
+      return OwnedPending(r.reason);
+    }
     return Observed(r.reason);
   } finally {
-    if (own) broker.releaseWorkerSession(s);
+    if (own && s.finishPhase == WorkerFinishPhase.active && s.ownedOps.isEmpty) {
+      broker.releaseWorkerSession(s);
+    }
   }
 }
 
@@ -326,15 +368,17 @@ Future<bool> runCommunityUploadTask(
         store,
         'periodic',
         verify: () async {
-          final g = await (verifyGate?.call(store, prefs) ??
-              refreshGateHeadless(store, prefs: prefs));
+          final g =
+              await (verifyGate?.call(store, prefs) ??
+                  refreshGateHeadless(store, prefs: prefs));
           if (g != HeadlessGate.ok) return false;
           if ((await UpdateRequirement.load(prefs)).locked) return false;
           return await UploadPause.read(store) == null;
         },
         networkAllowed: () async {
-          final g = await (verifyGate?.call(store, prefs) ??
-              refreshGateHeadless(store, prefs: prefs));
+          final g =
+              await (verifyGate?.call(store, prefs) ??
+                  refreshGateHeadless(store, prefs: prefs));
           if (g != HeadlessGate.ok) return false;
           if ((await UpdateRequirement.load(prefs)).locked) return false;
           return await UploadPause.read(store) == null;
