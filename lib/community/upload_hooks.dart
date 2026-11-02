@@ -1,4 +1,5 @@
 import 'manifest_result.dart';
+import '../services/sync_operation_admission.dart';
 import 'dart:async';
 
 import 'gate/community_account_client.dart';
@@ -22,7 +23,8 @@ class CommunityUploadHooks {
   static Future<ManifestResult> Function()? rebuildGateCheck;
 
   static Future<ManifestResult> checkManifest() async =>
-      await refreshManifestResult?.call() ?? const ManifestResult(ManifestStatus.noContext);
+      await refreshManifestResult?.call() ??
+      const ManifestResult(ManifestStatus.noContext);
 
   /// T6 `registerBackgroundJobs()` — 자정·주기 업로드 작업 등록.
   static Future<void> Function()? registerBackgroundJobs;
@@ -34,7 +36,8 @@ class CommunityUploadHooks {
   static void Function(String trigger)? wakeUpload;
 
   /// 새 동기화 전에 이전 공유 자료를 실제로 전송하고 남은 건수를 확인한다.
-  static Future<({UploadRunResult run, int remaining})> Function()? uploadBeforeSync;
+  static Future<({UploadRunResult run, int remaining})> Function()?
+  uploadBeforeSync;
 
   /// T6 `catchUp(reason)` — resume·시작 시 보충 실행.
   static Future<void> Function(String reason)? catchUp;
@@ -61,21 +64,33 @@ class CommunityUploadHooks {
   /// 'unconfirmed'(응답 불명 — 표시 유지·업로드 차단, 다시 요청 필요. 삭제는 여러 번 요청해도 안전 — Sol 3차 H-03d).
   /// 중앙이 확실히 거절(4xx)하면 이 표시만 지우고 예외를 올린다.
   // 공식 계정 변경에서도 같은 영속 삭제 fence를 사용한다.
-  static Future<String> requestDeletion(Future<void> Function() central,
-      {bool Function(Object error)? isDefinitiveRefusal}) async {
+  static Future<String> requestDeletion(
+    Future<void> Function() central, {
+    bool Function(Object error)? isDefinitiveRefusal,
+    AccountChangeGuard? guard,
+  }) async {
     final begin = beginDeletion;
     String id;
     try {
       if (begin == null) return 'not_started';
+      await guard?.check();
       id = await begin();
+      await guard?.check();
+    } on AccountChangeFailure {
+      rethrow;
     } catch (_) {
       return 'not_started';
     }
     try {
+      await guard?.check();
       await central();
+      await guard?.check();
+    } on AccountChangeFailure {
+      rethrow;
     } catch (e) {
       if ((isDefinitiveRefusal ?? _definitiveRefusal)(e)) {
         try {
+          await guard?.check();
           await cancelDeletion?.call(id);
         } catch (_) {} // 지우지 못하면 업로드가 막힌 채 남는다(fail-closed)
         rethrow;
@@ -85,8 +100,12 @@ class CommunityUploadHooks {
     try {
       final confirm = confirmDeletion;
       if (confirm == null) return 'local_pending';
+      await guard?.check();
       await confirm();
+      await guard?.check();
       return 'done';
+    } on AccountChangeFailure {
+      rethrow;
     } catch (_) {
       return 'local_pending';
     }

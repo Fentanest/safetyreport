@@ -75,7 +75,12 @@ void main() {
     setUpSecureStorage();
     final auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);
     LocalDbService.currentKakaoId = () async => '910001';
-    await LocalDbService.prepareOfficialAccountChange(resetRequired: false);
+    LocalDbService.accountChangeIdentity = () async =>
+        (kakaoId: '910001', fingerprint: 'fixture', connectedAt: 'fixture');
+    await LocalDbService.prepareOfficialAccountChange(
+      resetRequired: false,
+      targetUsername: 'account-a',
+    );
     final store = await CommunityStore.open();
     final provider = _Provider();
     await provider.init();
@@ -88,6 +93,7 @@ void main() {
     final gate = CommunityGate(
       config: testAuthConfig(),
       auth: auth,
+      store: store,
       accountClient: server.accountClient(),
       configStatus: () => 'ok',
       appMode: () => 'standalone',
@@ -192,7 +198,7 @@ void main() {
       status['official_account'] = {'dataset_key': null};
     };
     // Check real exported SQLite snapshot before allowing central deletion.
-    provider.releaseOfficialAccount = () async {
+    provider.releaseOfficialAccount = ({guard}) async {
       final backups =
           LocalDbService.accountBackupDirectory()
               .listSync()
@@ -228,7 +234,7 @@ void main() {
         'SR_ASSERT:backup-before-release ${backups.last.path} integrity=ok rows=1 official-key=absent',
       );
       verifiedBackup = true;
-      await gate.releaseOfficialAccount();
+      await gate.releaseOfficialAccount(guard: guard);
     };
     SetupScreen.standaloneLoginOverride = (_, _) async {};
     await tester.enterText(find.byType(TextField).at(0), 'account-c');

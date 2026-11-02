@@ -743,8 +743,42 @@ class _StartupBootstrapState extends State<StartupBootstrap> {
 /// 단계 로그(백업·표 생성·버전)를 보여 앱이 멈춘 것처럼 보이지 않게 한다(명세 3-4).
 /// 실제 DB 열기(`ReportProvider.init` 의 warmup = 17→18 변환이 실제로 일어나는 지점)와
 /// 연결돼 있고, 상태 변경(`DbOptimizeState.revision`) 때마다 다시 그린다.
-class StartupLoadingScreen extends StatelessWidget {
+class StartupLoadingScreen extends StatefulWidget {
   const StartupLoadingScreen({super.key});
+
+  @override
+  State<StartupLoadingScreen> createState() => _StartupLoadingScreenState();
+}
+
+class _StartupLoadingScreenState extends State<StartupLoadingScreen> {
+  Timer? _noticeTimer;
+  bool _delayed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    ReportProvider.startupDatabasePending.addListener(_watchOpen);
+    _watchOpen();
+  }
+
+  void _watchOpen() {
+    if (!ReportProvider.startupDatabasePending.value) {
+      _noticeTimer?.cancel();
+      _noticeTimer = null;
+      if (_delayed) setState(() => _delayed = false);
+      return;
+    }
+    _noticeTimer ??= Timer(const Duration(seconds: 30), () {
+      if (mounted) setState(() => _delayed = true);
+    });
+  }
+
+  @override
+  void dispose() {
+    ReportProvider.startupDatabasePending.removeListener(_watchOpen);
+    _noticeTimer?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -762,8 +796,15 @@ class StartupLoadingScreen extends StatelessWidget {
                     optimize['state'] == 'paused'));
         // 스타팅 화면(A안). DB 최적화 중이면 상태 문구 자리에 단계 기록을 보인다.
         return AppSplash(
-          status: showOptimize ? 'DB 최적화 중입니다…' : null,
-          details: showOptimize ? logs.take(3).toList() : const [],
+          status: _delayed
+              ? 'DB 준비가 지연되고 있습니다…'
+              : showOptimize
+              ? 'DB 최적화 중입니다…'
+              : null,
+          details: [
+            if (showOptimize) ...logs.take(3),
+            if (_delayed) '기다리거나 앱을 완전히 종료한 뒤 다시 실행해 주세요.',
+          ],
         );
       },
     );

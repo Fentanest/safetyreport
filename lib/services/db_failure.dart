@@ -1,5 +1,7 @@
 import 'dart:io';
+import 'dart:developer' as developer;
 
+import 'package:flutter/foundation.dart';
 import 'package:sqflite/sqflite.dart';
 
 /// 시작 판정·DB 열기 실패의 종류. 사용자 안내와 복구 방법이 다르다(2026-10-17 사용자 제보: 캐시 삭제 뒤 정상).
@@ -51,7 +53,18 @@ DbFailureKind classifyDbFailure(Object? error) {
 }
 
 /// 화면·복사용 한 줄 요약(종류 + 메시지, 최대 [maxLength] 자). 개인정보가 섞일 수 있는 경로는 파일 이름까지만 남긴다.
-String describeDbFailure(Object? error, {int maxLength = 400}) {
+String describeDbFailure(
+  Object? error, {
+  int maxLength = 400,
+  bool includeDetails = true,
+}) {
+  if (!includeDetails) {
+    return switch (classifyDbFailure(error)) {
+      DbFailureKind.locked => 'DB가 다른 작업에서 사용 중입니다. 잠시 뒤 다시 시도해 주세요.',
+      DbFailureKind.storageFull => '저장공간이 부족해 DB를 준비하지 못했습니다. 여유 공간을 확보해 주세요.',
+      DbFailureKind.other => 'DB를 준비하지 못했습니다. 앱을 다시 실행한 뒤 시도해 주세요.',
+    };
+  }
   var text = '${error.runtimeType}: $error';
   text = text.replaceAllMapped(
     RegExp(r'/data/(?:user/\d+|data)/[^\s/]+/'),
@@ -60,3 +73,65 @@ String describeDbFailure(Object? error, {int maxLength = 400}) {
   if (text.length > maxLength) text = '${text.substring(0, maxLength)}…';
   return text;
 }
+
+enum DbFailureStage { startupOpen, standaloneLogin, relogin }
+
+/// Only fixed labels reach the message. The exception (including SQL parameters)
+/// never goes into developer.log's message or error argument.
+class DbFailureDiagnostics {
+  @visibleForTesting
+  static void Function(String message, StackTrace stack)? sinkForTest;
+
+  static Future<void> record(
+    Object error,
+    StackTrace stack, {
+    required DbFailureStage stage,
+    required Future<String> Function() dbPath,
+  }) async {
+    try {
+      var database = 'unknown';
+      try {
+        final name = (await dbPath()).split(RegExp(r'[/\\]')).last;
+        if (const {
+          'standalone_reports.db',
+          'standalone_reports_demo.db',
+          'community.db',
+        }.contains(name)) {
+          database = '<app>/databases/$name';
+        }
+      } catch (_) {
+        // Path resolution must never reopen the failed database.
+      }
+      final rawCode = error is DatabaseException ? error.getResultCode() : null;
+      final primary = rawCode == null ? null : rawCode & 0xff;
+      final code = const {5, 6, 13}.contains(primary) ? '$primary' : 'other';
+      final text = '$error';
+      final statement = const [
+        'BEGIN IMMEDIATE',
+        'BEGIN EXCLUSIVE',
+        'COMMIT',
+        'ROLLBACK',
+      ].firstWhere((sql) => text.contains(sql), orElse: () => 'other');
+      final message =
+          'stage=${stage.name} kind=${classifyDbFailure(error).name} '
+          'code=$code statement=$statement database=$database';
+      final sink = sinkForTest;
+      if (sink != null) {
+        sink(message, stack);
+      } else {
+        developer.log(message, name: 'safetyreport.db', stackTrace: stack);
+      }
+    } catch (_) {
+      // Diagnostics must not replace the caller's original failure.
+    }
+  }
+}
+
+bool isDbFailure(Object error) =>
+    error is DatabaseException ||
+    error is FileSystemException ||
+    classifyDbFailure(error) != DbFailureKind.other;
+
+String describeLoginFailure(Object error) => isDbFailure(error)
+    ? describeDbFailure(error, includeDetails: false)
+    : error.toString().replaceFirst('Exception: ', '');
