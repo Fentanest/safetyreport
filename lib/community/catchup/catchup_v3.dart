@@ -21,6 +21,7 @@ import '../community_store.dart';
 import '../consent_catchup.dart' show ConsentCatchup;
 import '../v3/persistence.dart' show campaignHeadNamespace, v3StateScope;
 import '../v3/wire.dart' show v3SourceKey;
+import '../campaign/control/control_types.dart' show OwnerDue;
 import 'auth_fence_port.dart';
 import 'campaign_board_builder.dart';
 import 'catchup_model.dart';
@@ -94,6 +95,32 @@ class CatchupEngine {
   final CampaignStore campaign;
   bool _authStale = false; // 이번 run에서 tx 안 인증 세대 검증이 실패했는가
 
+  /// M1f: 설정되면 모든 업무 DB 쓰기 tx가 이 실행기(withWrite)를 지난다.
+  /// 거절([WriteDenied])이면 쓰기를 시작하지 않는다 (T37).
+  WriteRunner? _write;
+
+  /// M1f 실행 identity: native bound DB. 설정되면 모든 업무 tx 안에서 실제 DB incarnation을
+  /// 다시 읽어 같지 않으면 쓰기 전에 거절한다 (R2-P2-E).
+  String? _expectedDb;
+
+  /// M1f가 slice 입구에서 한 번 고정해 넘긴 ticket. 있으면 G4에서 새로 잡지 않는다.
+  AuthTicket? _pinned;
+
+  Future<T> _wtx<T>(Future<T> Function(Transaction tx) body) {
+    Future<T> guarded(Transaction tx) async {
+      final exp = _expectedDb;
+      if (exp != null) {
+        final actual = await store.meta('db_incarnation', tx);
+        if (actual != exp) throw DbIdentityDenied(actual == null || actual.isEmpty ? null : actual);
+      }
+      return body(tx);
+    }
+
+    final w = _write;
+    if (w == null) return store.transaction<T>(guarded);
+    return w<T>(() => store.transaction<T>(guarded));
+  }
+
   /// 시험용: 각 변경 tx 직후 호출(kill/reopen 삽입점).
   final Future<void> Function(String stage)? afterBatchForTest;
 
@@ -158,6 +185,53 @@ class CatchupEngine {
   Future<void> _writePass(CatchupPass pass, DatabaseExecutor tx) =>
       store.setMeta(_passKey(pass.id), pass.encode(), tx);
 
+  // -- 소유 due (영속 상태에서만 도출, 읽기 전용) -----------------------------------
+  /// M1f 계획 합성용 소유 due. 어댑터 메모리(last)가 아니라 현재 Job/Pass/run과 영속 rate
+  /// 기록에서 매번 도출한다 (재생성된 어댑터·reopen·backoff로 이번 body를 건너뛰어도 같은 값).
+  /// - 할 일 없음/대기: noWake. 남은 일(Pass 미완료, directive 있음): `RunnableAt(sampleNow)`.
+  /// - 후속 판 rate 대기가 영속돼 있으면 그 시각.
+  Future<OwnerDue> ownerDue({
+    required CatchupDirective? directive,
+    required int sampleNowMs,
+  }) async {
+    try {
+      final ctx = await store.activeContext();
+      final local = await store.localDatasetId();
+      if (ctx == null || local.isEmpty) return const OwnerDue.noWake();
+      final jobKey = ConsentCatchup.jobKey(ctx);
+      final rawJob = await store.meta(jobKey);
+      if (rawJob == null) return const OwnerDue.noWake();
+      final job = JobView.parse(rawJob);
+      if (job.kind == JobKind.corrupt || job.kind == JobKind.unsupported) {
+        return const OwnerDue.noWake();
+      }
+      if (await store.meta(overlayKey(jobKey)) != null) return const OwnerDue.noWake();
+      if (directive == null ||
+          CampaignCoordinator.evaluateCampaignStatus(directive.status) != 'allowed') {
+        return const OwnerDue.noWake(); // WaitStatus: 재개 원인은 별도로 유지
+      }
+      final ids = await _jobPassIds(jobKey, store.db);
+      CatchupPass? pass;
+      if (ids.isNotEmpty) pass = await _readPass(ids.last, store.db);
+      if (pass == null || pass.phase == PassPhases.superseded) {
+        return OwnerDue.runnableAt(sampleNowMs); // Pass를 새로 만들 일
+      }
+      if (pass.phase == PassPhases.done) return const OwnerDue.noWake();
+      if (pass.phase == PassPhases.rebinding || pass.phase == PassPhases.rebound) {
+        return OwnerDue.runnableAt(sampleNowMs); // rebind/Link 남음
+      }
+      // handed: 후속 판 요구가 rate로 대기 중이면 그 시각(저장된 값은 힌트, 재계산은 run이 한다)
+      final rateText = pass.run == null ? null : await store.meta(rateKey(pass.run!));
+      if (rateText != null) {
+        final due = (jsonDecode(rateText) as Map)['due'];
+        if (due is int) return OwnerDue.runnableAt(due);
+      }
+      return const OwnerDue.noWake();
+    } catch (_) {
+      rethrow; // 조회 실패는 empty가 아니다: 호출 쪽이 재평가를 남긴다
+    }
+  }
+
   // -- 진입점 ------------------------------------------------------------------
   /// 저장 실패(DatabaseException)는 typed wait다: 성공 계수 0, 부분 전이 0
   /// (각 변경은 단일 tx이므로 실패한 tx는 통째로 롤백된다).
@@ -165,7 +239,13 @@ class CatchupEngine {
     required CatchupProtocol protocol,
     required CatchupDirective? directive,
     required Future<bool> Function() verify,
+    WriteRunner? write,
+    AuthTicket? ticket,
+    String? expectedDbUuid,
   }) async {
+    _write = write;
+    _pinned = ticket;
+    _expectedDb = expectedDbUuid;
     _authStale = false;
     try {
       final r = await _run(
@@ -180,9 +260,16 @@ class CatchupEngine {
         return CatchupResult(r.outcome, 'stale_auth', r.trace, detail: r.detail);
       }
       return r;
+    } on WriteDenied catch (e) {
+      return CatchupResult(CatchupOutcome.wait, 'write_denied', const ['write_denied'],
+          detail: e is DbIdentityDenied ? 'db_mismatch|${e.observed ?? ''}' : e.reason);
     } on DatabaseException catch (e) {
       return CatchupResult(CatchupOutcome.wait, 'storage', const ['storage'],
           detail: e.toString());
+    } finally {
+      _write = null;
+      _pinned = null;
+      _expectedDb = null;
     }
   }
 
@@ -241,10 +328,19 @@ class CatchupEngine {
     trace.add('G4');
     final requested = _scopeOf(ctx, local);
     final AuthTicket ticket;
-    try {
-      ticket = await fence.captureTicket(sessionReader, scope: requested);
-    } on AuthUnavailable catch (e) {
-      return res(CatchupOutcome.wait, e.reason);
+    final pinned = _pinned;
+    if (pinned != null) {
+      // slice가 고정한 ticket을 그대로 쓴다: 실행 도중 새 세대를 다시 잡아 끼우지 않는다.
+      if (_expectedDb != null && pinned.dbUuid != _expectedDb) {
+        throw DbIdentityDenied(pinned.dbUuid);
+      }
+      ticket = pinned;
+    } else {
+      try {
+        ticket = await fence.captureTicket(sessionReader, scope: requested);
+      } on AuthUnavailable catch (e) {
+        return res(CatchupOutcome.wait, e.reason);
+      }
     }
     final binding = _bindingOf(ticket);
     if (binding == null || !_sameScope(ticket.scope, requested)) {
@@ -358,12 +454,29 @@ class CatchupEngine {
     try {
       return await _stages(run, directive, trace);
     } finally {
-      await _releaseLease(token, ticket);
+      // Preserve M2's original-ticket validation. A lost native admission may
+      // prevent cleanup; then leave this lease to expiry, never raw-release it.
+      try {
+        await _releaseLease(token, ticket);
+      } on WriteDenied {
+        // Native execution authority was revoked; no business transaction.
+      }
     }
   }
 
   // -- ticket scope -------------------------------------------------------------
   /// ticket에 고정하는 M2 scope. fence 공급자가 현재 DB와 대조하고 tx마다 다시 검증한다.
+  Future<Map<String, Object?>> requestedAuthScope() async {
+    final ctx = await store.activeContext();
+    final local = await store.localDatasetId();
+    const need = ['contributor_fingerprint', 'dataset_key', 'connection_id',
+      'writer_epoch', 'consent_grant_id'];
+    if (ctx == null || local.isEmpty || need.any((k) => ctx[k] == null)) {
+      throw const AuthUnavailable('owner_unknown');
+    }
+    return Map.unmodifiable(_scopeOf(ctx, local));
+  }
+
   static Map<String, Object?> _scopeOf(Map<String, Object?> ctx, String local) => {
     'fingerprint': ctx['contributor_fingerprint'] as String,
     'dataset': ctx['dataset_key'] as String,
@@ -393,7 +506,7 @@ class CatchupEngine {
   }
 
   /// 캠페인 스키마 준비(DDL·orphan 보충)도 ticket 검증 tx 안에서만 쓴다.
-  Future<bool> _initCampaign(AuthTicket ticket) => store.transaction<bool>((tx) async {
+  Future<bool> _initCampaign(AuthTicket ticket) => _wtx<bool>((tx) async {
     if (await fence.checkInTx(tx, ticket) != null) {
       _authStale = true;
       return false;
@@ -406,7 +519,7 @@ class CatchupEngine {
   /// 인증·scope를 잃었으면 raw release를 하지 않는다 — lease는 만료로 정리된다(정본 §5.1).
   /// 저장 오류(DatabaseException)는 삼키지 않고 전파한다 (run()이 typed `wait(storage)`로 분류).
   Future<void> _releaseLease(String token, AuthTicket ticket) =>
-      store.transaction<void>((tx) async {
+      _wtx<void>((tx) async {
         if (await fence.checkInTx(tx, ticket) != null) {
           _authStale = true;
           return;
@@ -418,7 +531,7 @@ class CatchupEngine {
   /// store.acquireLease 와 같은 규칙이지만 주입 시계를 쓴다 (시험의 시계 이동과 일치).
   /// null = 획득, 'lease' = 다른 소유, 'stale_auth' = ticket 검증 실패(쓰기 0).
   Future<String?> _acquireLease(String token, AuthTicket ticket) =>
-      store.transaction<String?>((tx) async {
+      _wtx<String?>((tx) async {
     if (await fence.checkInTx(tx, ticket) != null) {
       _authStale = true;
       return 'stale_auth';
@@ -485,7 +598,7 @@ class CatchupEngine {
     JobView job,
     AuthTicket ticket,
   ) async {
-    return store.transaction<bool>((tx) async {
+    return _wtx<bool>((tx) async {
       if (await fence.checkInTx(tx, ticket) != null) {
         _authStale = true;
         return false;
@@ -605,7 +718,7 @@ class CatchupEngine {
     CampaignRunKey? evidenceRun,
     required AuthTicket ticket,
   }) async {
-    return store.transaction((tx) async {
+    return _wtx((tx) async {
       if (await fence.checkInTx(tx, ticket) != null) {
         _authStale = true;
         return false;
@@ -734,7 +847,7 @@ class CatchupEngine {
     if (job.kind == JobKind.corrupt || job.kind == JobKind.unsupported) {
       return 'closed';
     }
-    return store.transaction<String?>((tx) async {
+    return _wtx<String?>((tx) async {
       final f = await _fence(tx, r);
       if (f == 'job_closed') return 'closed';
       if (f != null) return null;
@@ -796,7 +909,7 @@ class CatchupEngine {
   }) async {
     final b = r.binding;
     final after = sweep ? (from ?? '') : pass.cursor;
-    return store.transaction<({CatchupPass pass, int made, String cursor, bool empty})?>((tx) async {
+    return _wtx<({CatchupPass pass, int made, String cursor, bool empty})?>((tx) async {
       if (await _fence(tx, r, expectedVer: pass.ver, passId: pass.id) != null) {
         return null;
       }
@@ -990,7 +1103,7 @@ WHERE j.local_dataset_id=? '''
   ) async {
     final dk = d.key;
     final bmap = r.binding.campaignBinding;
-    return store.transaction<({String? reason, bool changedAttempt})>((tx) async {
+    return _wtx<({String? reason, bool changedAttempt})>((tx) async {
       final f = await _fence(tx, r, expectedVer: pass.ver, passId: pass.id);
       if (f != null) return (reason: f, changedAttempt: false);
       final run = await campaign.loadRun(dk, tx);
@@ -1174,7 +1287,7 @@ WHERE j.local_dataset_id=? AND j.eligible=1 AND j.personal_save_state='saved'
     }
     if (targets.isEmpty) return 0;
     final headNs = campaignHeadNamespace(dk.generation, attemptSeq);
-    return store.transaction<int?>((tx) async {
+    return _wtx<int?>((tx) async {
       if (await _fence(tx, r, expectedVer: pass.ver, passId: pass.id) != null) {
         return null;
       }
@@ -1342,7 +1455,7 @@ WHERE j.local_dataset_id=? AND j.eligible=1 AND j.personal_save_state='saved'
     if (reason == null) return null;
     trace.add('X4');
     // rate limit (§R): 저장 기록 + 시계로 매번 재계산
-    return store.transaction<CatchupResult?>((tx) async {
+    return _wtx<CatchupResult?>((tx) async {
       if (await _fence(tx, r, expectedVer: pass.ver, passId: pass.id) != null) {
         return CatchupResult(CatchupOutcome.wait, 'stale_version', trace);
       }

@@ -24,6 +24,8 @@ repositories { google(); mavenCentral() }
 dependencies {
     implementation "com.google.android.play:integrity:1.6.0"
     implementation "androidx.work:work-runtime:2.11.2"
+    // WorkInfo omits inputData; validate the persisted ticket identity in WorkSpec.
+    implementation "androidx.room:room-runtime:2.7.0"
     implementation "androidx.concurrent:concurrent-futures:1.1.0"
     testImplementation "junit:junit:4.13.2"
     testImplementation "androidx.work:work-testing:2.11.2"

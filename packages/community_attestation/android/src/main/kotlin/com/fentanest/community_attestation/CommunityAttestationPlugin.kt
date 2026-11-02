@@ -14,6 +14,7 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
     private lateinit var app: Context
     private val engineId=java.util.UUID.randomUUID().toString()
     private var channel: MethodChannel? = null
+    private var campaignChannel: CampaignControlChannel? = null
     private val main = Handler(Looper.getMainLooper())
     companion object {
         const val CHANNEL = "com.fentanest.mysafetyreport/attestation"
@@ -49,20 +50,24 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
     }
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         app = binding.applicationContext
+        campaignChannel = CampaignControlChannel(app, binding.binaryMessenger)
         channel = MethodChannel(binding.binaryMessenger, CHANNEL).also { it.setMethodCallHandler(this) }
     }
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        campaignChannel?.detach(); campaignChannel = null
         channel?.setMethodCallHandler(null); channel = null
         logIo.execute { runCatching { NativeWorkLogStore.detached(engineId) } }
     }
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
-        if (call.method !in setOf("key", "sign", "token", "nextSequence", "deviceInfo", "scheduleSpike", "verify", "spikeStatus", "persistSpikeToken", "loadSpikeState", "saveSpikeState", "scheduleWork", "cancelWork", "workStatus", "authLockAcquire", "authLockRelease") && call.method !in logMethods) {
+        if (call.method !in setOf("key", "sign", "token", "nextSequence", "deviceInfo", "scheduleSpike", "verify", "spikeStatus", "persistSpikeToken", "loadSpikeState", "saveSpikeState", "scheduleWork", "cancelWork", "workStatus", "authLockAcquire", "authLockRelease", "authLockSessionAcquire", "authLockSessionRelease") && call.method !in logMethods) {
             result.notImplemented(); return
         }
         (if(call.method.startsWith("authLock"))lockIo else if(call.method in logMethods) logIo else io).execute {
             try {
                 val runtime by lazy { AttestationRuntime.get(app) }
                 val value: Any? = when (call.method) {
+                    "authLockSessionAcquire" -> SessionOperationFence.acquire(app.noBackupFilesDir,call.argument<String>("lease_id") ?: "")
+                    "authLockSessionRelease" -> { SessionOperationFence.release(app.noBackupFilesDir,call.argument<String>("lease_id") ?: "");true }
                     "authLockAcquire" -> NativeOperationLocks.acquire(app,call.argument<String>("lease_id") ?: "")
                     "authLockRelease" -> {NativeOperationLocks.release(app,call.argument<String>("lease_id") ?: "");true}
                     "workLogBegin", "workLogFinish" -> dispatchWorkLog(call, NativeWorkLogStore.get(app), app.packageManager.getPackageInfo(app.packageName,0).versionName ?: error("version_unavailable"),engineId)
@@ -84,7 +89,7 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
                         call.argument<String>("unique") ?: "", call.argument<String>("task") ?: "",
                         call.argument<Number>("frequency_ms")?.toLong(), call.argument<Number>("delay_ms")?.toLong() ?: 0,
                         call.argument<String>("policy") ?: "keep", call.argument<Boolean>("battery_not_low") ?: false)
-                    "cancelWork" -> { androidx.work.WorkManager.getInstance(app).cancelUniqueWork(call.argument<String>("unique") ?: "").result.get(); null }
+                    "cancelWork" -> { require(!(call.argument<String>("unique") ?: "").startsWith("ccw:")) { "campaign_control_required" }; androidx.work.WorkManager.getInstance(app).cancelUniqueWork(call.argument<String>("unique") ?: "").result.get(); null }
                     "key" -> runtime.key()
                     "sign" -> runtime.sign(call.argument<ByteArray>("bytes") ?: error("bytes_required"))
                     "token" -> runtime.token(

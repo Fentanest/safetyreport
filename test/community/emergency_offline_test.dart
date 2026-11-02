@@ -1,3 +1,4 @@
+import '../support/auth_protocol_adapter.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -20,6 +21,8 @@ import 'fixed_random.dart';
 import 'upload_control_test.dart' as u;
 
 void main() {
+  setUp(installAuthProtocolAdapter);
+  tearDown(clearAuthProtocolAdapter);
   TestWidgetsFlutterBinding.ensureInitialized();
   late u.Harness h;
   setUp(() async {

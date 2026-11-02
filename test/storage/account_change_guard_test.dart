@@ -1,3 +1,4 @@
+import '../support/auth_protocol_adapter.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -41,6 +42,8 @@ Future<void> _takeLease((String, SendPort) args) async {
 }
 
 void main() {
+  setUp(installAuthProtocolAdapter);
+  tearDown(clearAuthProtocolAdapter);
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory dir;
   late CommunityStore store;

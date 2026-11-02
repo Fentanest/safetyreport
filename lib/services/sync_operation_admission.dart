@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../community/auth/auth_commit_fence.dart';
 import 'dart:convert';
 import 'package:flutter/foundation.dart' show mapEquals, visibleForTesting;
 import '../community/community_store.dart';
@@ -61,6 +62,34 @@ class SyncOperationAdmission {
   static final _ownerKey = Object();
   static _SyncOwner? _owner;
   static bool get hasOwner => _owner != null;
+  static bool get ownsCurrentSync =>
+      _owner != null && identical(Zone.current[_ownerKey], _owner);
+  static AccountTransitionAdmission? transitionAdmission(CommunityStore store) {
+    final guard = AccountChangeGuard.current;
+    if (guard == null ||
+        guard._ended ||
+        !identical(guard._owner, _owner) ||
+        !identical(guard.store, store)) {
+      return null;
+    }
+    return AccountTransitionAdmission._(guard);
+  }
+
+  static AccountOpFence? accountFence(
+    CommunityStore store,
+    AuthCommitFence auth,
+    AuthTicket ticket,
+  ) {
+    final owner = Zone.current[_ownerKey] as _SyncOwner?;
+    if (owner == null ||
+        !identical(owner, _owner) ||
+        !identical(owner.store, store) ||
+        !identical(auth.store, store)) {
+      return null;
+    }
+    return AccountOpFence._(owner, auth, ticket);
+  }
+
   static bool get cancelled {
     final owner = Zone.current[_ownerKey] as _SyncOwner?;
     return owner != null && (owner.lost || owner.stopRequested?.call() == true);
@@ -279,5 +308,50 @@ class SyncOperationAdmission {
         if (identical(_owner, owner)) _owner = null;
       }
     }
+  }
+}
+
+/// #23 admission ownership only. No second authentication generation exists.
+class AccountTransitionAdmission {
+  AccountTransitionAdmission._(this._guard);
+  final AccountChangeGuard _guard;
+  Future<bool> current(Transaction tx) async {
+    final o = _guard._owner;
+    if (_guard._ended ||
+        o.lost ||
+        !identical(SyncOperationAdmission._owner, o) ||
+        !identical(AccountChangeGuard.current, _guard) ||
+        !identical(tx.database, _guard.store.db)) {
+      return false;
+    }
+    if ((await _guard.store.meta('work_generation', tx) ?? '0') !=
+        o.generation) {
+      return false;
+    }
+    return (await tx.query(
+          'leases',
+          where: 'name=? AND owner=? AND until>?',
+          whereArgs: ['personal_sync', o.leaseId, isoUtc(DateTime.now())],
+        )).length ==
+        1;
+  }
+}
+
+/// SQL-only composition of existing lease/work generation and the canonical
+/// AuthTicket. Reusable only in the same live sync zone; no cached auth counter.
+class AccountOpFence {
+  AccountOpFence._(this._owner, this.auth, this.ticket);
+  final _SyncOwner _owner;
+  final AuthCommitFence auth;
+  final AuthTicket ticket;
+  Future<void> requireInTx(Transaction tx, AuthWriteContext context) async {
+    if (!identical(Zone.current[SyncOperationAdmission._ownerKey], _owner) ||
+        !identical(SyncOperationAdmission._owner, _owner) ||
+        _owner.lost ||
+        !identical(tx.database, auth.store.db)) {
+      throw const AuthFenceWait('account_ownership_lost');
+    }
+    await SyncOperationAdmission.checkOwnership(executor: tx);
+    await auth.requireAuthInTx(tx, ticket, context);
   }
 }

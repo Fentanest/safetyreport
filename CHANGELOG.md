@@ -5,6 +5,49 @@
 - 통계 지도 기준을 바꾸는 조회가 지연되거나 실패해도, 표시 중인 핀의 기준에 맞는 신고 목록을 유지합니다.
 - 통계 지도에서 위도·경도 핀의 신고만 볼 수 있도록 수정하고, 설정 > 표시에 지도 주소 라벨 켜기·끄기를 추가했습니다.
 
+## M1f × M2 실제 채널 scope 결합 시험
+
+- 실제 채널에서 승인 M2 엔진의 여섯 키 원 ticket·schema/lease/permit과 scope 변경 거절을 검증.
+- 기존 실제 PID 종료·cold wake 수열을 포함해 12건 통과.
+
+## M1f × M2 최종 통합 scope 수정
+
+- 합격 M2 3ca844e2를 병합하고 M2 G4의 여섯 키 scope·원 ticket lease 정리 의미 유지.
+- slice가 유닛별 요청 scope ticket을 gate/body 전에 고정하고 실행·due·RetryPlan에서 같은 객체를 사용.
+- scope/세대 변경 거절, decorator 전달, 최종 M2 lease 정리와 native permit 결합 시험 추가.
+
+## M1f R8 실제 채널 결합 시험
+
+- 제품 typed proof·Worker finish sender로 결합 fixture를 갱신.
+- bootstrap 경쟁·제품 설치·Auth 관찰·driver proof 오용·malformed reply·finish 전송 실패 수열 추가.
+- 실제 PID 종료 뒤 실패 bootstrap→성공 bootstrap→같은 ticket 업무 실행을 WorkManager DB와 독립 대조.
+
+## M1f R8 소유·관찰 경계 보완
+
+- bootstrap/제품 설치 I/O를 engine broker와 native 입장 수명에 등록.
+- driver 업무 phase와 최종 계획 orchestration을 분리하고 proof의 대상·버전·정체성을 검증.
+- Auth 재관찰의 원 owner 보존, Worker finish의 같은 발행 재시도, wire 응답 엄격 판정.
+- R8 반례·proof/transport 시험 및 규칙 대응 문서 추가.
+- AuthFence JVM 시험의 파일 I/O를 Java 8 API로 맞추고 Gradle child-process classpath를 명시(기존 단언 유지).
+
+## 2026-11-03 — M1f 실제 native/Dart 채널 결합 시험
+
+- 고정 Dart/native를 merge commit으로 결합하고, 별도 시험 APK에서 실제 MethodChannel·Android SQLite·WorkManager를 사용하는 host 통합 시험을 추가했다. Native 결과 주입과 외부 계정/HTTP 없이 bootstrap·permit 반납·warm/cold ticket·실제 PID 종료/재시작을 대조한다.
+- 제품 DB reset 뒤 같은 Dart client가 이전 cached UUID를 beginWrite로 보내 Stale를 받는 불일치를 재현·보고했다. 제품은 수정하지 않고 Dart 담당자 인계로 남겼다. 나머지 실제 재시작 경로와 고정 WorkSpec의 retry/SUCCEEDED를 독립 확인했다.
+
+## 2026-11-03 — M1f native 재검수 r3: bootstrap 종료·보존 수명
+
+- bootstrap-only의 단일 ready→UUID 검증→finish를 수용한다. 응답 뒤 engine 정리와 동일 ticket retry를 수행하며, 미종료 I/O는 시간만으로 해제하지 않는다. WM Future가 먼저 retry된 뒤 늦게 실제 종료돼도 engine 정리는 독립적으로 한 번 실행한다. Worker 보존 키는 WorkRequest UUID 대신 engine ID로 구분한다.
+- 실제 새 process의 수명 lock 증거 아래 이전 참가·permit·barrier·receipt·평가 이벤트를 정리한다. current intent/live delivery/고정 retry는 보존하고 terminal delivery·비current obsolete intent·0/NoRetry 상태만 안전하게 정리한다. replay 한도에서 새 실행은 대기하되 기존 종료·revoke·반납은 계속 처리해 재시작 회복을 허용한다.
+- 계약 r3에 native parent 필수, 한 barrier의 보호 permit 단일 발급, 정확한 현재-process replay 상한과 종료 제어를 명시했다. bootstrap 왕복·장기 3,100 slice·20,000행 재시작·살아 있는 원장/절대 due 보존 시험을 추가했다.
+
+## 2026-11-02 — M1f native 제어 원장·permit·ticket wake
+
+- application-process singleton과 noBackup native 원장/수명 잠금을 추가하고, engine별 채널에서 one-shot 참가·쓰기/보호 permit·stop/drain·DB reset을 제어한다.
+- 원 intent·seq·고정 WorkRequest UUID·Pending 기록을 단일 native tx로 저장하고 campaign 전용 ticket unique name/KEEP 어댑터 및 claim-before-engine Worker를 추가한다. stop/timeout은 실행 중 engine을 파괴하거나 실제 종료로 간주하지 않는다.
+- Astra 사전 계약 대조 r1을 반영해 실제 Ended child의 결과를 현재 parent driver 아래에서 기록하고 원 unit/work identity의 고정 backoff로 조회한다. 응답 code와 정상 제어 성공/실행 grant 해석을 문서에 고정했다.
+- SQLite rollback·permit·epoch/seq·WorkManager KEEP·실제 별도 JVM lock 소유/사망 수열 시험을 추가했다. Dart 소비/배선은 별도 M1f 작업이다.
+
 ## 2026-11-03 — M1d GC 적격 규칙 완전 검증
 
 - quarantine target/gcres와 참조를 중복 key·필수 타입·물리 주소까지 검증한다. repair source, 실제 queue, 자기 event tracking의 내구 정착을 확인한 뒤 참조를 해제한다.

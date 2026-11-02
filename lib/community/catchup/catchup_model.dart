@@ -342,3 +342,20 @@ class JobView {
 
 String shortHash(String text) =>
     sha256.convert(utf8.encode(text)).toString().substring(0, 32);
+
+/// M1f permit 경로: 모든 업무 DB 쓰기를 `withWrite`로 감싸는 실행기. 거절되면 [WriteDenied].
+typedef WriteRunner = Future<T> Function<T>(Future<T> Function() action);
+
+class WriteDenied implements Exception {
+  const WriteDenied(this.reason);
+  final String reason;
+  @override
+  String toString() => 'WriteDenied($reason)';
+}
+
+/// 실행 identity(native bound DB)와 실제 DB incarnation이 다르다: [observed]가 null이면 UUID 소실.
+/// slice가 DbResetObserved로 native에 알려야 하는 사건이다(단순 write_denied와 구분).
+class DbIdentityDenied extends WriteDenied {
+  const DbIdentityDenied(this.observed) : super('db_mismatch');
+  final String? observed;
+}

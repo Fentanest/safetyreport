@@ -123,8 +123,10 @@ class AccountChangeGuard {
     try {
       final result = await store.transaction((tx) async {
         await check(communityTx: tx);
+        await AuthTransitionCapability.current?.requireInTx(tx);
         final value = await body(tx);
         await check(communityTx: tx);
+        await AuthTransitionCapability.current?.requireInTx(tx);
         return value;
       });
       _context = _nextContext;

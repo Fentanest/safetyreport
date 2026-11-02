@@ -1,3 +1,4 @@
+import '../support/auth_protocol_adapter.dart';
 import 'dart:convert';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -7,6 +8,8 @@ import '../community/fake_account.dart' show testAuthConfig;
 import '../support/account_change_storage.dart';
 
 void main() {
+  setUp(installAuthProtocolAdapter);
+  tearDown(clearAuthProtocolAdapter);
   TestWidgetsFlutterBinding.ensureInitialized();
   Map<String, Object?> session({String? kakao}) => {
     'v': 1,
@@ -14,6 +17,7 @@ void main() {
     'refresh_token': 'synthetic-refresh',
     'expires_at': 0,
     'user_id': 'synthetic-user',
+      'login_instance':'protocol-fixture-login',
     'connected_at': '2026-10-01T00:00:00Z',
     'kakao_id': ?kakao,
   };
