@@ -17,7 +17,6 @@ import '../../services/community_auth_service.dart';
 import '../attestation/session_contract.dart' show IssuedUploadSession;
 import '../community_store.dart' show CommunityStore;
 import '../v3/client.dart' show V3Api, V3Http;
-import '../v3/run_identity.dart' show UploadRunSnapshot;
 import '../v3/wire.dart' show v3Hash;
 import 'campaign_store.dart';
 import 'reconcile_model.dart';
@@ -36,14 +35,12 @@ Future<StepResult> runReconcileStep({
   required Future<IssuedUploadSession> Function() sessionFactory,
   required Future<Uint8List> Function(Uint8List) sign,
 
-  /// tx 안 ScopeFence. 직접 주입하거나(M1f ScopeSnapshot 등), [snapshot]+[liveOwner]를
-  /// 주면 제품 기본 구현([campaignProductScopeFence])을 쓴다. 둘 다 없으면 시작하지
-  /// 않는다(true로 열리는 fallback 없음).
+  /// tx 안 ScopeFence. 직접 주입하거나(M1f 등), 공통 AuthCommitFence의 [ticket]+[authVerifier]를
+  /// 주면 제품 기본 구현([campaignProductScopeFence], 소비 쪽만)을 쓴다. 둘 다 없으면
+  /// 시작하지 않는다(true로 열리는 fallback 없음 — 공통 서비스 공급이 없으면 대기).
   Future<bool> Function(DatabaseExecutor tx)? scopeFence,
-  UploadRunSnapshot? snapshot,
-  Future<String?> Function()? liveOwner,
-  String? expectedLoginEpoch,
-  Future<String?> Function()? liveLoginEpoch,
+  AuthTicketView? ticket,
+  AuthTxVerifier? authVerifier,
 
   /// 호출자 current (로그인/epoch/snapshot live 동등). 생략 불가: true로 열리는
   /// fallback을 두지 않는다.
@@ -58,8 +55,8 @@ Future<StepResult> runReconcileStep({
 }) async {
   // D54: 앱 UploadPause 중에는 어떤 I/O도 하지 않는다.
   if (uploadPause) return const StepWaitExternal('upload_resume');
-  if (scopeFence == null && (snapshot == null || liveOwner == null)) {
-    throw ArgumentError('scopeFence 또는 snapshot+liveOwner가 필요하다');
+  if (scopeFence == null && (ticket == null || authVerifier == null)) {
+    throw ArgumentError('scopeFence 또는 AuthTicket+AuthTxVerifier가 필요하다');
   }
   final owned = store ?? await CommunityStore.open(factory: dbFactory);
   final campaignStore = CampaignStore(owned.db);
@@ -91,11 +88,9 @@ Future<StepResult> runReconcileStep({
     scopeFence: scopeFence ??
         campaignProductScopeFence(
           key: key,
-          snapshot: snapshot!,
+          ticket: ticket!,
+          auth: authVerifier!,
           leaseToken: leaseToken,
-          liveOwner: liveOwner!,
-          expectedLoginEpoch: expectedLoginEpoch,
-          liveLoginEpoch: liveLoginEpoch,
         ),
     scopeCurrent: current,
   );

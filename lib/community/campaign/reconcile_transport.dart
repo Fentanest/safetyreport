@@ -66,17 +66,19 @@ Future<TransportOutcome> sendClassified(
   } on V3Failure catch (e) {
     switch (e.code) {
       case 'campaign_not_participant':
-        return TransportOutcome(TransportKind.notParticipant, code: e.code);
+        return TransportOutcome(TransportKind.notParticipant,
+            code: e.code, retryAfter: e.retryAfter, httpStatus: e.httpStatus);
       case 'ingest_paused':
       case 'ingest_stopped':
-        return TransportOutcome(TransportKind.ingestPaused, code: e.code);
+        return TransportOutcome(TransportKind.ingestPaused,
+            code: e.code, retryAfter: e.retryAfter, httpStatus: e.httpStatus);
       case 'context_mismatch':
         return TransportOutcome(TransportKind.lostScope, code: e.code);
       case 'needs_auth':
       case 'session_expired':
       case 'reattest_required':
         return TransportOutcome(TransportKind.authWait,
-            code: e.code, retryAfter: e.retryAfter);
+            code: e.code, retryAfter: e.retryAfter, httpStatus: e.httpStatus);
       default:
         return TransportOutcome(TransportKind.transportWait,
             code: e.code, retryAfter: e.retryAfter, httpStatus: e.httpStatus);
