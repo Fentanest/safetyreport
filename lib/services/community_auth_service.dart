@@ -309,32 +309,61 @@ class CommunityAuthService {
 
   /// 저장소에서 상태를 다시 읽는다(앱 시작·설정 화면 진입).
   Future<void> load() async {
-    final recovery = await AuthProductLifecycle.start(
-      readSession: externalAuthSession,
-      transitions: _sessionTransitions,
-    );
-    if (recovery == AuthStartupRecovery.pending) {
-      final session = await _readSession();
-      _emit(
-        CommunityAccountPhase.reauthRequired,
-        account: session?.info,
-        notice: '이전 계정 변경을 확인하지 못했습니다. 다시 로그인하거나 연결을 해제해 주세요.',
+    try {
+      final recovery = await AuthProductLifecycle.start(
+        readSession: externalAuthSession,
+        transitions: _sessionTransitions,
       );
+      if (recovery == AuthStartupRecovery.unavailable) {
+        await _emitStartupWait();
+        return;
+      }
+      if (recovery == AuthStartupRecovery.pending) {
+        final session = await _readSession();
+        _emit(
+          CommunityAccountPhase.reauthRequired,
+          account: session?.info,
+          notice: '이전 계정 변경을 확인하지 못했습니다. 다시 로그인하거나 연결을 해제해 주세요.',
+        );
+        return;
+      }
+      await _retireForeignSession();
+      if (_candidate != null) return; // 확인 대기 중이면 그대로 둔다.
+      if (state.value.phase == CommunityAccountPhase.exchanging) return;
+      final pending = await _readPending();
+      final session = await _readSession();
+      if (config.isConfigured &&
+          pending != null &&
+          !_isPendingExpired(pending) &&
+          session?.isActive != true) {
+        _emit(CommunityAccountPhase.awaitingBrowser, account: session?.info);
+        return;
+      }
+      await _emitBase();
+    } on AuthFenceWait {
+      // Startup observes unavailable/pending protection; it must not abort the
+      // app's Future.wait or mutate credentials to make installation succeed.
+      // Identity-changing entrances still call ensureInstalled and propagate
+      // their typed Wait, so a later explicit operation can retry safely.
+      await _emitStartupWait();
+    }
+  }
+
+  Future<void> _emitStartupWait() async {
+    // Preserve an explicit login/candidate already in progress, as load does on
+    // the normal path. Its eventual credential commit still retries installation.
+    if (_candidate != null ||
+        state.value.phase == CommunityAccountPhase.exchanging) {
       return;
     }
-    await _retireForeignSession();
-    if (_candidate != null) return; // 확인 대기 중이면 그대로 둔다.
-    if (state.value.phase == CommunityAccountPhase.exchanging) return;
-    final pending = await _readPending();
-    final session = await _readSession();
-    if (config.isConfigured &&
-        pending != null &&
-        !_isPendingExpired(pending) &&
-        session?.isActive != true) {
-      _emit(CommunityAccountPhase.awaitingBrowser, account: session?.info);
-      return;
-    }
-    await _emitBase();
+    final session = await _readSession(); // presentation only; no cleanup/write
+    _emit(
+      config.isConfigured
+          ? CommunityAccountPhase.reauthRequired
+          : CommunityAccountPhase.unconfigured,
+      account: config.isConfigured ? session?.info : null,
+      notice: '계정 연결 준비가 지연되고 있습니다. 잠시 후 다시 시도해 주세요.',
+    );
   }
 
   void _emit(

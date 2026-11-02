@@ -311,7 +311,16 @@ void main() {
       protection: f.protection,
       businessUnits: _Units(f.native),
     );
-    await expectLater(service().load(), throwsA(waitCode('db_replaced')));
+    final auth = service();
+    await auth.load();
+    expect(auth.state.value.phase, CommunityAccountPhase.reauthRequired);
+    // Startup waits for the UI; the installation boundary still rejects the
+    // wrong canonical DB and can be retried without weakening that check.
+    await expectLater(
+      AuthProductLifecycle.ensureInstalled(),
+      throwsA(waitCode('db_replaced')),
+    );
+    auth.state.dispose();
     expect(AuthCommitFenceBindings.sessionTransitions, isNull);
     expect(AuthCommitFenceBindings.businessUnits, isNull);
   });

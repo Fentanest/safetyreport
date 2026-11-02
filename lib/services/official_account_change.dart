@@ -20,6 +20,9 @@ class _OfficialAccountChange {
     if (SyncOperationAdmission.hasOwner) {
       throw DbBusyException(SyncOperationAdmission.busyMessage(null));
     }
+    // Retry a failed startup installation before admission/native protection.
+    // Installation must not wait for its own account-change unit to drain.
+    await AuthProductLifecycle.ensureInstalled();
     // This compatibility/backfill lookup may do HTTP and persist a missing ID.
     // It is deliberately BEFORE admission and every community transaction.
     final kakao = await LocalDbService.currentKakaoId();
