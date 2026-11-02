@@ -83,7 +83,15 @@ Map<String, Object?> _decodeState(Object? value, int bytes, int rowId) {
   };
 }
 
-class SqlV3State implements AtomicV3State {
+/// A V3 state that lives in a SQL executor and can therefore join a queue
+/// write into the same transaction (M1e). A state without a SQL executor
+/// cannot store a challenge with its ACK atomically and must refuse to.
+abstract interface class SqlBacked {
+  DatabaseExecutor get executor;
+  String get stateScope;
+}
+
+class SqlV3State implements AtomicV3State, SqlBacked {
   // M1b item6: Database가 아니라 DatabaseExecutor를 받는다. 호출자가 sqflite
   // transaction 콜백의 tx를 넘기면 v3 state 쓰기가 그 트랜잭션에 참여한다
   // (challenge store·campaign store와 같은 joint transaction).
@@ -103,6 +111,10 @@ class SqlV3State implements AtomicV3State {
     return apply(db);
   }
 
+  @override
+  DatabaseExecutor get executor => db;
+  @override
+  String get stateScope => scope;
   final DatabaseExecutor db;
   final String scope;
   Future<void> initialize() => db.execute(

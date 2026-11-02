@@ -241,6 +241,75 @@ class ChallengeStore {
         : DateTime.fromMillisecondsSinceEpoch(m, isUtc: true);
   }
 
+  /// Earliest time a `receivedPending` row can be worked (M1e design v2 §4).
+  /// Per row: `max(next_due_ms, lease_until_ms)`; an already expired row counts
+  /// as "now" (one `runDue` call marks it). `responsePending`, `finalized`,
+  /// `expired` and `abandoned` rows are **not** included: this worker cannot
+  /// process them, so counting them would re-schedule forever (I-E21). Use this
+  /// instead of [nextDue] in product wiring.
+  Future<DateTime?> nextReceivedDue(DateTime now) async {
+    final nowMs = now.toUtc().millisecondsSinceEpoch;
+    final rows = await ex.rawQuery(
+      'SELECT MIN(CASE WHEN expires_ms<=? THEN ? '
+      'WHEN next_due_ms>lease_until_ms THEN next_due_ms ELSE lease_until_ms END) m '
+      'FROM $_table WHERE scope=? AND state=?',
+      [nowMs, nowMs, scope, ChallengeQueueState.receivedPending.name],
+    );
+    final m = rows.single['m'] as int?;
+    return m == null
+        ? null
+        : DateTime.fromMillisecondsSinceEpoch(m, isUtc: true);
+  }
+
+  /// Give a claimed row back without counting a failure: the lease is released
+  /// and the row comes due at [after]. `received_failures`, `request_resets`
+  /// and the stored request id stay as they were (an account switch or a lost
+  /// deadline is not the server's fault).
+  Future<bool> yieldRow(
+    ChallengeJob job, {
+    required DateTime now,
+    required DateTime after,
+    String? reason,
+  }) => _fenced(job, now, {
+    'next_due_ms': after.toUtc().millisecondsSinceEpoch,
+    'last_error': reason,
+    'owner': null,
+    'lease_until_ms': 0,
+  });
+
+  /// Insert a row that is already terminal (`abandoned`/`expired`), used by the
+  /// ACK-time join when the challenge cannot or need not be worked. Keeps the
+  /// ACK so a later replay finds the id (`AlreadyEnqueued`). Ignored when the
+  /// id exists.
+  Future<EnqueueResult> enqueueDisposed({
+    required String uploadRequestId,
+    required Map<String, Object?> ack,
+    required IssuedChallenge challenge,
+    required ChallengeQueueState state,
+    required String reason,
+    required DateTime now,
+  }) async {
+    assert(
+      state == ChallengeQueueState.abandoned ||
+          state == ChallengeQueueState.expired,
+    );
+    final ms = now.toUtc().millisecondsSinceEpoch;
+    await ex.insert(_table, {
+      'scope': scope,
+      'challenge_id': challenge.id,
+      'upload_request_id': uploadRequestId,
+      'challenge': jsonEncode(challenge.toJson()),
+      'ack': jsonEncode(ack),
+      'state': state.name,
+      'next_due_ms': ms,
+      'expires_ms': challenge.expiresAt.millisecondsSinceEpoch,
+      'last_error': reason,
+      'created_ms': ms,
+      'updated_ms': ms,
+    }, conflictAlgorithm: ConflictAlgorithm.ignore);
+    return Enqueued((await get(challenge.id))!);
+  }
+
   /// Rows past their deadline move to `expired` (nothing is sent for them).
   Future<int> expireOverdue(DateTime now) => ex.update(
     _table,
