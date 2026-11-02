@@ -27,6 +27,9 @@ class UnitOutcome<T> {
   bool get didRun => grant == 'FirstExecutionGrant';
 }
 
+/// 최초 실행권: 참조 원장은 FirstExecutionGrant, native 계약은 `grant:true`.
+bool _first(Res r) => r.status == 'FirstExecutionGrant' || r.data['grant'] == true;
+
 class ControlExecutor {
   ControlExecutor({
     required this.control,
@@ -57,7 +60,9 @@ class ControlExecutor {
       dbUuid: dbUuid,
       parentHandle: parent,
     );
-    if (reserve.status != 'Granted') return UnitOutcome.skipped(reserve.status);
+    if (reserve.status != 'Granted' && reserve.status != 'Reserved') {
+      return UnitOutcome.skipped(reserve.status);
+    }
     return withReservedUnit(
       handle: reserve.data['handle'] as String,
       dbUuid: dbUuid,
@@ -75,7 +80,7 @@ class ControlExecutor {
     required Future<T> Function(UnitFence fence, List<Future<Object?>> children) body,
   }) async {
     final enter = await control.enterUnit(handle, newRequestId());
-    if (enter.status != 'FirstExecutionGrant') {
+    if (!_first(enter)) {
       return UnitOutcome.skipped(enter.status); // 관찰만, body 0
     }
     final children = <Future<Object?>>[];
@@ -94,8 +99,8 @@ class ControlExecutor {
           await c;
         } catch (_) {}
       }
-      if (isDriver && control is CampaignControlLedger) {
-        await (control as CampaignControlLedger).finishDriverWithoutPlanIfStillLive(
+      if (isDriver) {
+        await control.finishDriverWithoutPlanIfStillLive(
             handle, outcome, newRequestId(), dbUuid);
       } else {
         await control.end(handle, newRequestId()); // 실패/응답 유실이면 행 유지/조회
@@ -111,9 +116,9 @@ class ControlExecutor {
   ) async {
     final begin = await control.beginWrite(fence.handle, newRequestId());
     if (begin.status != 'Granted') return UnitOutcome.skipped(begin.status);
-    final permit = begin.data['permit'] as String;
+    final permit = (begin.data['permit'] ?? begin.data['permitId']) as String;
     final enter = await control.enterWrite(permit, newRequestId());
-    if (enter.status != 'FirstExecutionGrant') {
+    if (!_first(enter)) {
       return UnitOutcome.skipped(enter.status);
     }
     // 동기 예외도 actual Future의 종료로 포착한다.

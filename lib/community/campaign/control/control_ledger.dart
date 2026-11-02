@@ -28,7 +28,7 @@ const _ddl = [
  reset_state TEXT NOT NULL, active_driver_handle TEXT, planner_handle TEXT,
  current_intent_id TEXT, evaluation_req_seq INTEGER NOT NULL, evaluation_done_seq INTEGER NOT NULL,
  evaluation_due_ms INTEGER, control_retry_count INTEGER NOT NULL, next_barrier_gen INTEGER NOT NULL,
- next_row INTEGER NOT NULL)''',
+ next_row INTEGER NOT NULL, reset_target_uuid TEXT)''',
   '''CREATE TABLE barrier(id TEXT PRIMARY KEY, request_id TEXT UNIQUE NOT NULL, owner_id TEXT NOT NULL,
  process_epoch TEXT NOT NULL, generation INTEGER NOT NULL, state TEXT NOT NULL, deadline_mono_ms INTEGER NOT NULL)''',
   '''CREATE TABLE participant(handle TEXT PRIMARY KEY, start_request_id TEXT UNIQUE NOT NULL,
@@ -76,6 +76,15 @@ abstract class CampaignControlPort {
   Future<Res> beginWrite(String handle, String requestId);
   Future<Res> enterWrite(String permitId, String requestId);
   Future<Res> actualTxnEnd(String permitId, String requestId);
+
+  /// driver 종료(계획 없이). outcome: completed | failure | stopped | incomplete.
+  Future<Res> finishDriverWithoutPlanIfStillLive(
+    String handle,
+    String outcome,
+    String eventId,
+    String dbUuid, {
+    bool resourcesDone = true,
+  });
 }
 
 class CampaignControlLedger implements CampaignControlPort {
@@ -344,6 +353,21 @@ class CampaignControlLedger implements CampaignControlPort {
         return const Res('Mismatch');
       });
 
+  /// contract `bootstrapDbVerified`: reset 중이면 저장된 target UUID만 수용한다.
+  Future<Res> bootstrapDbVerified(String requestId, String uuid) async {
+    final ctl = _db == null ? null : await _ctl(_db!);
+    if (ctl != null && ctl['reset_state'] == 'InProgress') {
+      final target = ctl['reset_target_uuid'];
+      if (target != null && target != uuid) return const Res('Invalid', {'why': 'reset_target'});
+      final r = await completeDbReset(requestId, uuid);
+      if (r.status == 'Ok' && !_faulted && health == ControlHealth.recovering) {
+        health = ControlHealth.ready;
+      }
+      return r;
+    }
+    return observeDbUuid(requestId, uuid);
+  }
+
   Future<void> _internalStop(DatabaseExecutor tx, String owner) async {
     if (await _liveBarrier(tx) == null) {
       final c = await _ctl(tx);
@@ -407,7 +431,7 @@ class CampaignControlLedger implements CampaignControlPort {
   }
 
   /// 정상 DbReset 시작 (보호 permit 안에서 호출): reset_state=InProgress, 현 의도 Obsolete.
-  Future<Res> beginDbReset(String requestId, String permitId) =>
+  Future<Res> beginDbReset(String requestId, String permitId, {String? newUuid}) =>
       _op(requestId, 'beginDbReset', (tx, ctl) async {
         final p = await tx.query('permit', where: 'id=?', whereArgs: [permitId]);
         if (p.isEmpty ||
@@ -415,7 +439,7 @@ class CampaignControlLedger implements CampaignControlPort {
             p.single['state'] != 'inUse') {
           return const Res('InvalidTransition');
         }
-        await _setCtl(tx, {'reset_state': 'InProgress'});
+        await _setCtl(tx, {'reset_state': 'InProgress', 'reset_target_uuid': newUuid});
         await _obsoleteCurrent(tx, ctl, 'db_reset');
         return const Res('Ok');
       });
@@ -424,14 +448,20 @@ class CampaignControlLedger implements CampaignControlPort {
   Future<Res> completeDbReset(String requestId, String newUuid) =>
       _op(requestId, 'completeDbReset', (tx, ctl) async {
         if (ctl['reset_state'] != 'InProgress') return const Res('InvalidTransition');
-        await _setCtl(tx, {'bound_db_uuid': newUuid, 'reset_state': 'Ready'});
+        final target = ctl['reset_target_uuid'];
+        if (target != null && target != newUuid) return const Res('Invalid', {'why': 'reset_target'});
+        await _setCtl(tx, {
+          'bound_db_uuid': newUuid,
+          'reset_state': 'Ready',
+          'reset_target_uuid': null,
+        });
         await _requestEval(tx, await _ctl(tx));
         return const Res('Ok');
       });
 
   // ---------------------------------------------------------------- barrier (§3)
 
-  Future<Res> acquireStop(String owner, String requestId) =>
+  Future<Res> acquireStop(String owner, String requestId, {int? ttlMs}) =>
       _op(requestId, 'acquireStop', (tx, ctl) async {
         final b = await _liveBarrier(tx);
         if (b != null) {
@@ -458,20 +488,24 @@ class CampaignControlLedger implements CampaignControlPort {
           'process_epoch': c['process_epoch'],
           'generation': gen,
           'state': 'held',
-          'deadline_mono_ms': env.monoMs() + config.barrierTtlMs,
+          'deadline_mono_ms': env.monoMs() + (ttlMs ?? config.barrierTtlMs),
         });
         await _revokeAll(tx);
-        return Res('Acquired', {'id': id, 'gen': gen});
+        return Res('Acquired', {
+          'id': id,
+          'gen': gen,
+          'deadline': env.monoMs() + (ttlMs ?? config.barrierTtlMs),
+        });
       });
 
-  Future<Res> renewStop(String owner, String barrierId, String requestId) =>
+  Future<Res> renewStop(String owner, String barrierId, String requestId, {int? ttlMs}) =>
       _op(requestId, 'renewStop', (tx, ctl) async {
         final b = await tx.query('barrier', where: 'id=?', whereArgs: [barrierId]);
         if (b.isEmpty || b.single['owner_id'] != owner) return const Res('Lost');
         if (b.single['state'] != 'held') return const Res('Lost');
         await tx.update(
           'barrier',
-          {'deadline_mono_ms': env.monoMs() + config.barrierTtlMs},
+          {'deadline_mono_ms': env.monoMs() + (ttlMs ?? config.barrierTtlMs)},
           where: 'id=?',
           whereArgs: [barrierId],
         );
@@ -1032,6 +1066,47 @@ class CampaignControlLedger implements CampaignControlPort {
         return const Res('Ok');
       });
 
+  /// 단독 게시(driver 종료 없이). 같은 handle의 planner만.
+  Future<Res> publishPlan({
+    required String handle,
+    required PlanGoal goal,
+    required int sampleNowMs,
+    required String requestId,
+  }) => _op(requestId, 'publishPlan', (tx, ctl) async {
+    final r = await tx.query('participant', where: 'handle=?', whereArgs: [handle]);
+    if (r.isEmpty) return const Res('Foreign');
+    if (r.single['state'] != 'running' || ctl['planner_handle'] != handle) {
+      return const Res('Revoked');
+    }
+    final before = ctl['next_seq'] as int;
+    await _publish(tx, ctl, goal, sampleNowMs, r.single['db_uuid'] as String);
+    final c = await _ctl(tx);
+    final intent = c['current_intent_id'];
+    Map<String, Object?>? d;
+    if ((c['next_seq'] as int) > before) {
+      d = (await tx.query('delivery',
+              where: 'epoch=? AND seq=?', whereArgs: [c['ledger_epoch'], before]))
+          .single;
+    }
+    return Res('Published', {
+      'intent': intent,
+      if (d != null) ...{
+        'seq': d['seq'],
+        'epoch': d['epoch'],
+        'request_uuid': d['request_uuid'],
+        'unique_name': d['unique_name'],
+      },
+    });
+  });
+
+  Future<Res> releasePlanner(String handle, String requestId) =>
+      _op(requestId, 'releasePlanner', (tx, ctl) async {
+        if (ctl['planner_handle'] == handle) {
+          await _setCtl(tx, {'planner_handle': null});
+        }
+        return const Res('Ok');
+      });
+
   Future<Res> acquirePlanner(String handle, String requestId) =>
       _op(requestId, 'acquirePlanner', (tx, ctl) async {
         final r = await tx.query('participant', where: 'handle=?', whereArgs: [handle]);
@@ -1128,6 +1203,7 @@ class CampaignControlLedger implements CampaignControlPort {
 
   /// withReservedUnit finally의 driver 종료 (§4.4): 계획으로 이미 끝났으면 no-op,
   /// 아니면 outcome에 따라 §6.8 해당 행. outcome: completed | failure | stopped | incomplete.
+  @override
   Future<Res> finishDriverWithoutPlanIfStillLive(
     String handle,
     String outcome,
