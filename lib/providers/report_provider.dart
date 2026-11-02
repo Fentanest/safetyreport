@@ -20,6 +20,9 @@ import '../services/api_service.dart';
 import '../services/app_prefs_keys.dart';
 import '../services/community_auth_service.dart';
 import '../services/db_optimize.dart';
+import '../services/db_failure.dart';
+import '../services/sync_operation_admission.dart';
+import '../community/raw_backfill_runtime.dart';
 import '../services/local_db_service.dart';
 import '../services/maintenance_service.dart';
 import '../services/permission_service.dart';
@@ -985,7 +988,20 @@ class ReportProvider with ChangeNotifier {
     await refreshAll();
   }
 
-  Future<void> init() async {
+  Future<void>? _initialization;
+
+  /// Splash timing applies only while the startup database open is pending.
+  static final startupDatabasePending = ValueNotifier<bool>(false);
+
+  /// Test only: control the lifetime of the startup open without real I/O.
+  @visibleForTesting
+  static Future<void> Function()? openDatabaseForInit;
+
+  // Repeated startup callers observe the same open; an unfinished migration is
+  // never abandoned/reopened when an interface deadline passes.
+  Future<void> init() => _initialization ??= _init();
+
+  Future<void> _init() async {
     try {
       final prefs = await SharedPreferences.getInstance().timeout(
         const Duration(seconds: 5),
@@ -1018,12 +1034,28 @@ class ReportProvider with ChangeNotifier {
       // 단계 로그가 남는다. 실패해도 시작을 막지 않는다(뒤 흐름이 표면화한다).
       // 게이트 전에는 설정 로드·DB 열기만 한다. BackgroundLoginCheck 예약·drain·자동 동기화·
       // WsService 시작은 게이트 통과 뒤 onGatePassed() 에서 1회 실행한다.
+      startupDatabasePending.value = true;
       try {
-        await LocalDbService.db.timeout(const Duration(seconds: 30));
+        final open = openDatabaseForInit;
+        if (open != null) {
+          await open();
+        } else {
+          await LocalDbService.db;
+        }
         // 새 프로세스에서도 마지막 최적화 오류를 표시줄에 보인다 — 영속분을 복원한다.
         await DbOptimize.restorePersistedError();
-      } catch (_) {
-        // 열기 실패(예전 DB·잠금 등)는 뒤 흐름(초기화 안내·오류 화면)이 다룬다.
+      } catch (e, st) {
+        _errorMessage = describeDbFailure(e, includeDetails: false);
+        await DbFailureDiagnostics.record(
+          e,
+          st,
+          stage: DbFailureStage.startupOpen,
+          dbPath: LocalDbService.getDbPath,
+        );
+        // Only a settled failure reaches recovery. Pending opens keep startup
+        // unready, including beyond the splash's delayed-start notice.
+      } finally {
+        startupDatabasePending.value = false;
       }
     } catch (e) {
       _errorMessage = '초기화 실패: $e';
@@ -1336,15 +1368,24 @@ class ReportProvider with ChangeNotifier {
   bool _accountRestartPending = false;
   String? _preparedOfficialId;
   Future<bool> Function(String username)? officialAccountNeedsReset;
-  Future<void> Function()? releaseOfficialAccount;
+  Future<void> Function({AccountChangeGuard? guard})? releaseOfficialAccount;
 
   Future<void> prepareStandaloneAccount(
     String username, {
     Future<bool> Function()? confirmAccountReset,
   }) async {
     SyncEngine.stop();
+    DbOptimize.requestStop();
+    RawBackfillRuntime.stop();
     StandaloneAuthService.invalidateOperations();
     StandaloneAuthService.stopKeepAlive();
+    final epoch = accountConfigEpoch;
+    void checkScope() {
+      if (epoch != accountConfigEpoch) {
+        throw const AccountChangeFailure('provider_changed');
+      }
+    }
+
     try {
       final candidate = username.trim().toLowerCase();
       if (candidate.isEmpty) {
@@ -1354,21 +1395,23 @@ class ReportProvider with ChangeNotifier {
           _preparedOfficialId ?? _standaloneUsername.trim().toLowerCase();
       final localReset =
           previous.isNotEmpty && previous != candidate && !_isStandaloneDemo;
-      final remoteReset =
-          await officialAccountNeedsReset?.call(username) ?? false;
-      await LocalDbService.prepareOfficialAccountChange(
-        resetRequired: localReset || remoteReset,
+      final restart = await LocalDbService.prepareOfficialAccountChange(
+        resetRequired: localReset,
+        targetUsername: candidate,
+        allowCompletedRecovery: localReset,
+        requestRestart: _accountRestartPending,
+        remoteResetRequired: () async =>
+            await officialAccountNeedsReset?.call(username) ?? false,
+        checkMemoryScope: checkScope,
         releaseBinding: releaseOfficialAccount,
         confirmReset: confirmAccountReset,
       );
       if (localReset) {
         await StandaloneAuthService.clearOtherAccountSession(username);
       }
+      checkScope();
       _preparedOfficialId = candidate;
-      _accountRestartPending =
-          _accountRestartPending ||
-          await LocalDbService.getMeta(LocalDbService.officialRestartKey) ==
-              'true';
+      _accountRestartPending = _accountRestartPending || restart;
     } catch (_) {
       // 로그인은 성공했지만 설정을 적용하지 못했다. 새 비밀번호/토큰을 옛 ID와 함께 쓰지 않는다.
       await StandaloneAuthService.clearToken();
@@ -1443,7 +1486,8 @@ class ReportProvider with ChangeNotifier {
     }
 
     if (!isDemoMode && _accountRestartPending) {
-      await LocalDbService.setMeta(LocalDbService.officialRestartKey, 'true');
+      // Reapplied under admission by prepareStandaloneAccount, including after
+      // an intervening import. No unguarded DB reopen is needed here.
       _accountRestartPending = false;
     }
     _preparedOfficialId = null;
