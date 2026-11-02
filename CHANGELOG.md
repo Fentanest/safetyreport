@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-11-03 — M1f native 재검수 r3: bootstrap 종료·보존 수명
+
+- bootstrap-only의 단일 ready→UUID 검증→finish를 수용한다. 응답 뒤 engine 정리와 동일 ticket retry를 수행하며, 미종료 I/O는 시간만으로 해제하지 않는다. WM Future가 먼저 retry된 뒤 늦게 실제 종료돼도 engine 정리는 독립적으로 한 번 실행한다. Worker 보존 키는 WorkRequest UUID 대신 engine ID로 구분한다.
+- 실제 새 process의 수명 lock 증거 아래 이전 참가·permit·barrier·receipt·평가 이벤트를 정리한다. current intent/live delivery/고정 retry는 보존하고 terminal delivery·비current obsolete intent·0/NoRetry 상태만 안전하게 정리한다. replay 한도에서 새 실행은 대기하되 기존 종료·revoke·반납은 계속 처리해 재시작 회복을 허용한다.
+- 계약 r3에 native parent 필수, 한 barrier의 보호 permit 단일 발급, 정확한 현재-process replay 상한과 종료 제어를 명시했다. bootstrap 왕복·장기 3,100 slice·20,000행 재시작·살아 있는 원장/절대 due 보존 시험을 추가했다.
+
 ## 2026-11-02 — M1f native 제어 원장·permit·ticket wake
 
 - application-process singleton과 noBackup native 원장/수명 잠금을 추가하고, engine별 채널에서 one-shot 참가·쓰기/보호 permit·stop/drain·DB reset을 제어한다.
