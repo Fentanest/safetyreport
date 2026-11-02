@@ -249,3 +249,60 @@ ACK의 client_notice는 영속 저장하고 어느 화면에서나 표시한다.
 - 점검 중(업로드 일시 중지)에는 run 이 `paused`/`maintenance` 로 아무 일도 하지 않는다. 업로더는 요청 0회, 503 maintenance 를 받은 행은
   `retry_wait`(다음 시도 = 재개 시각+지터, 시도 횟수 되돌림).
 - 진행 보고·사용자 조치 알림 호출 시점은 `lib/community/backfill_progress.dart`(전송은 `report/progress_reporter.dart`).
+
+
+## M3b legacy outbox 처분 (M3a v3)
+
+`v3/legacy_outbox.dart`는 community.db의 `legacy_outbox_disposition`,
+`legacy_outbox_handoff`, `legacy_outbox_history`, `legacy_outbox_resolution`,
+`legacy_outbox_scan`, `legacy_outbox_deferred_scan`을 소유한다. 초기화는
+기존 community schema v4를 파괴하지 않는 독립 transaction이다. 개인 DB와
+원래 journal/outbox·full ACK·marker는 고치거나 지우지 않는다.
+
+원래 journal raw를 검산하고 source/journal revision/hash/binding이 맞는
+observation과 기존 producer request/tracking의 account/dataset를 결합한다.
+activation이나 현재 로그인은 원래 owner 증거가 아니다. 원래 귀속을
+입증하지 못하면 익명 로컬 봉인으로 보존한다. verifier 확장점은 역사
+귀속 검증을 마친 생산자가 제공하는 계약이며 bool 승인이나 현재 owner
+대입을 위한 API가 아니다. finalNonDelivery·quarantine settlement·legacy
+accepted 문자열만으로 저장·certificate를 만들지 않는다. 최종 비전송
+허용 목록(Q4)이 공급되기 전에는 그 판정 경로를 열지 않는다.
+
+이미 있는 E/Q는 R10c에서 H와 원장/checkpoint에 원자 연결하며 재개는
+R10b다. R12는 검증된 역사 귀속과 현재 raw가 일치할 때만 event 없는
+H/Q를 예약한다. 정상 discovery가 만든 같은 Q를 재사용한다. M1c의
+_selectAndLink 경계는 예약 항목에 한해 H/event/원장을 같은 transaction에
+연결한다. 이 연결 실패에서는 전체 event/H/links를 rollback하며, 예약이
+없는 기존 M1c I1~I10의 savepoint/write-ahead 동작은 그대로다. campaign
+manifest/target을 추가·변경하지 않는다.
+
+최초 R8의 exact target은 `sealed_history` H에 남고 활성 target은 0개다.
+M1d는 repair 요청과 구별되는 명시 resolution의 L/origin·old/new event·
+base version/H generation·정책 판본·단조 seq를 제공해야 한다. 소비자는
+모든 결합과 E2의 현 marker를 재검증하고 같은 tx에서 H·처분·소비 기록을
+변경한다. 옛 marker/ACK/repair replay로 현재 target을 되돌리지 않는다.
+현재 구현은 이 소비 계약만 제공하며 resolution 생산자·해제 UI는 없다.
+
+metadata는 UTF-8 16,384 bytes 이하이고 raw를 복사하지 않는다. 초과
+처분 tx는 성공/전진 0으로 rollback한다. 별도 tx의 1,024 bytes 이하
+물리 참조/fingerprint hole과 scan cursor가 함께 commit되면 뒤 행을
+처리한다. 정상 행은 최대 20행 tx에 항목별 savepoint로 묶고, 초과 항목의
+앞 정상 checkpoint만 commit한 뒤 별도 hole tx로 넘긴다. hole은 unresolved 대기이며 scan_complete/시간 경과를
+저장·봉인 완료로 바꾸지 않는다. 정상 page 우선, due hole 최대 1행을
+별도 처리한다. rowid 재사용은 fingerprint로 구분하며 자동 GC는 없다.
+
+### 경로별 제품 gate (아직 자동 이관 허가가 아님)
+
+`V3AppRuntime.upload(legacyAuthority: ...)`의 authority는 인증 전환과
+commit을 직렬화하고 제공받은 executor로 generation을 검사해야 한다.
+일반 `v3QueueFence`와 tx 전 secure-storage 조회만으로 대체할 수 없다.
+현재 기본 uploader는 이 authority를 공급하지 않는다. 따라서 자동 처분
+소비는 기본 대기이며 원래 행을 유지한다. 구현된 원자 저장소/API의 검증과
+제품 auth-transition authority 연결 완료는 별도다. authority가 주어질 때
+일반 scope/lease fence와 AND하여 실행한다. 역사 verifier/현재 raw 검증이
+없는 신규 예약 역시 봉인/대기이며, 권한을 얻으려고 fallback하지 않는다.
+
+authority 미공급 중에도 읽기 전용 패널은 봉인 membership에 있는 미분류
+legacy 행을 '이 기기의 이전 기록 보관(귀속 미확인)'으로 알린다. 분류된
+이관/저장 확인/봉인/대기와 v3 전송 대기·중앙 저장·지도 반영의 분모는
+분리한다. stored>0인데 시각이 없으면 '시각 미기록'이며 '기록 없음'이 아니다.

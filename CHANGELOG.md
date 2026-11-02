@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-11-02 — M3b legacy outbox 처분 원장
+
+- 원래 owner·dataset·local·binding·journal revision·raw/supplement 대응 증거로만 기존 v3 작업을 연결한다. 원본 outbox/journal을 수정·삭제하지 않고 이관·종결·보관된 봉인·확인 대기를 별도 SQLite 원장에 저장한다.
+- event 전 예약과 기존 event의 최초 연결을 구분하며, 최초 quarantine에는 비활성 역사 연결을 남긴다. 명시 resolution은 현재 처분/target 버전을 확인하고 소비하며 옛 응답이 새 target을 되돌리지 못한다.
+- metadata 16KiB 초과 항목은 작은 deferred-scan 참조로 보존해 정상 페이지 진행을 허용한다. 최소 기록도 저장할 수 없으면 전역 storage wait다.
+- 지도 업로드 패널에 이전 기록의 상태를 별도 표시한다. 원래 owner 검증·인증 전환 authority·M1d resolution 생산자 계약이 없는 경로는 봉인/대기이며, 현재 로그인이나 queue fence만으로 자동 이관을 열지 않는다.
+
 ## 2026-11-02 — M1c I10 observation 없는 campaign target 복구
 
 - 고정 manifest/generation·run·물리 scope·binding·source/revision/content와 원 event의 연결을 queue item과 독립적으로 영속화한다. head가 없어도 원 canonical 요청을 재전송하고, 결합 ACK/tracking이 있으면 새 ingest를 만들지 않는다.
