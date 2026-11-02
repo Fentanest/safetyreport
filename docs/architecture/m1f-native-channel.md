@@ -1,4 +1,4 @@
-# M1f native 계약 (2026-11-02, 구현 전 고정)
+# M1f native 계약 r3 (2026-11-03)
 
 **계약 변경 r1 — Astra 사전 대조 `reviews/m1f-native-contract-check.md` P2-A/P3-B 반영(2026-11-02).** `recordUnitOutcome`은 원 자식의 **실제 End 완료 뒤** driver가 호출하는 좁은 종료 결과 기록 경로다. 원 child handle이 Ended(actual_end)이고 원 engine/process/DB/unit 및 현재 Running parent driver와 일치해야 한다. driver handle로 대신 기록할 수 없다. 새 body/업무 쓰기 grant는 없다. 정상 code에 Held·Released·InProgress를 추가했다. §5의 파일 유실 통지는 observedDbUuid=null로 명시하며 원 handle의 종료 상태·현재 binding을 검사한다.
 
@@ -44,7 +44,7 @@ r1 소비 순서: `withUnit 반환/실제 자원 종료→native.end(child)→re
 
 `publishPlan`은 종료를 뜻하지 않는 primitive다. **실제 slice 최종 종료는 finishDriverWithPlan 한 호출**이며 publish→repair→나중 end로 분리하지 않는다. RetryPlan 뒤 새 관찰은 새 requestId의 acquirePlanner로 sampleRevision을 갱신한다. 최대 3회 소진은 finishDriverWithoutPlan(yield)로 고정 재평가 의무를 남긴다. drain polling의 새 관찰도 매번 새 requestId이며, 같은 ID는 과거 관찰의 재생일 뿐 현재 Drained 증명이 아니다. beginProtected는 항상 현재 상태를 다시 검사한다.
 
-campaign wake 전용 Worker는 ticket별 `ccw:<epoch32>:<seqHex>`, task=`community-campaign-wake`, 고정 WorkRequest UUID, KEEP만 쓴다. inputData: `task,ledgerEpoch,seq,intentId,requestUuid`. native claim은 engine 생성 **전**에 한다. `community_work.ready` 응답은 기존 task/run_id에 `campaignControl:{ledgerEpoch,processEpoch,processIncarnation,engineId,handle,dbUuid,ticket}`를 추가한다. ready 수신은 Reserved 관찰이며 Dart가 위 채널 `enterUnit`의 최초 grant를 받아야 업무 DB를 연다. bootstrap 필요 시 `campaignBootstrap:true`만 주는 전용 bootstrap engine을 허용하며 body 권한은 없다. bootstrap 끝난 뒤 claim/Reserved/enterUnit을 별도로 거친다.
+campaign wake 전용 Worker는 ticket별 `ccw:<epoch32>:<seqHex>`, task=`community-campaign-wake`, 고정 WorkRequest UUID, KEEP만 쓴다. inputData: `task,ledgerEpoch,seq,intentId,requestUuid`. native claim은 engine 생성 **전**에 한다. `community_work.ready` 응답은 기존 task/run_id에 `campaignControl:{ledgerEpoch,processEpoch,processIncarnation,engineId,handle,dbUuid,ticket}`를 추가한다. ready 수신은 Reserved 관찰이며 Dart가 위 채널 `enterUnit`의 최초 grant를 받아야 업무 DB를 연다. bootstrap 필요 시 `campaignBootstrap:true`만 주는 전용 bootstrap engine을 허용하며 body 권한은 없다. bootstrap-only는 Ready 확인 뒤 finish로 종료한다. 같은 engine의 두 번째 ready는 필요하지 않다. Worker retry는 동일 ticket/UUID/절대 due를 유지하고, 다음 업무 engine은 새 claim/Reserved/enterUnit을 거친다.
 
 Worker의 onStopped/외부 timeout은 revoke만 하며 실행 중 engine 파괴·permit 회수·Ended 추정 없음. `community_work.finish`는 resourcesEnded=true일 때만 native 종료를 확인하고 engine을 정리한다. Dart는 먼저 child/permit/읽기/HTTP를 실제로 join하고 finishDriverWithPlan 또는 finishDriverWithoutPlan을 수행한다. 옛 token/legacy campaign 예약은 engine body 없이 재평가만 요청한다. 다른 legacy/status/upload의 WM policy는 바꾸지 않는다.
 
@@ -60,3 +60,15 @@ Worker의 onStopped/외부 timeout은 revoke만 하며 실행 중 engine 파괴�
 - `CampaignBodyLifetime`을 실제 Worker와 JVM 시험이 함께 쓴다. onStopped/8분 budget은 revoke만 하고, InUse/child/engine을 회수하지 않는다. Worker를 singleton에 유지해 실제 종료 전 engine을 잃지 않는다. 실제 resource 종료 후 native End 확인과 channel 응답을 거쳐 engine을 한 번만 정리한다.
 
 본 native 변경만으로 Dart의 business transaction·ScopeFence/lease/attempt CAS 배선이 끝난 것은 아니다. sonnet-m2가 driver/withUnit/withWrite/bootstrap/owner due 및 #23 소비를 연결한다. native JVM 시험과 Android 빌드는 실제 기기·OS process 재시작·Flutter JNI end-to-end 검수의 대체가 아니다.
+
+
+## 계약 r3 수정 근거
+
+`reviews/mobile-m1f-native-c70178f1.md` P2-1은 native 오류다. core의 bootstrap-only 순서와 Dart의 단일 ready/finish를 유지한다. Ready에서 종료 응답 뒤 engine 정리/Worker retry, Ready 전에는 StorageWait다. 실제 종료 미확인 bootstrap I/O는 timer만으로 해제하지 않는다.
+
+P3-1: 여섯 유닛은 Running driver의 child이며 parentHandle은 non-null UUID 필수다. null parent를 허용하는 Dart 소비 타입을 정렬한다. root driver는 전용 입장 API만 쓴다. P3-2: 한 barrier의 보호 permit(Granted/InUse)은 최대 한 개다. 다른 request/kind는 Busy이며 Close/미진입 만료 뒤 다음 보호 단위를 허용한다.
+
+P2-2: 이전 process의 실제 종료 증거로 participant/permit/barrier/operation_receipt/evaluation_event를 정리한다. 현재 intent와 live delivery/미종료 참가·permit, 고정 nonzero retry는 삭제하지 않는다. terminal delivery/obsolete intent 및 Progress의 0/NoRetry 행만 안전 조건 아래 정리한다. 같은 process의 정확한 임의 UUID replay history는 함부로 지우지 않으며 명시 용량에서 새 입장은 CapacityWait다. 기존 종료 제어는 계속 가능하고, 새 프로세스 정리 후에는 입장이 회복된다. 무제한 같은-process history 보존을 보장하지 않는다. auth authority/generation의 정본은 여전히 공통 서비스이며 native mirror가 아니다.
+
+
+r3 용량 경계: 같은 process의 정확한 UUID replay history가 20,000행에 이르면 새 입장/permit/게시를 CapacityWait로 거절한다. 기록을 잊고 같은 UUID에 새 실행권을 주지 않는다. 기존 actualTxnEnd/End/revoke/Close/Release와 이미 시작한 reset/bootstrap의 완료는 자원 상태로 idempotent 정착하며 새 cache row를 요구하지 않는다. final plan을 새로 기록할 공간이 없으면 driver를 종료하고 재평가 의무를 남긴 ScheduleWait(capacityWait=true,ended=true)이며 Published가 아니다. capacityWait 상태는 무제한 같은-process 진행을 뜻하지 않는다. 실제 process 재시작은 old replay/종료 의무를 안전하게 정리해 입장을 회복한다. 현재 intent·live ticket/미종료 의무·고정 nonzero retry는 용량 때문에 삭제하지 않는다.

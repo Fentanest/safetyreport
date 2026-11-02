@@ -11,21 +11,21 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.dart.DartExecutor
 import io.flutter.plugin.common.MethodChannel
 import org.json.JSONObject
-import java.util.concurrent.atomic.AtomicBoolean
 
 /** Dedicated ticket worker. No REPLACE, cancellation, timeout-as-End or stopped-engine destruction. */
 class CampaignWakeWorker(context:Context,params:WorkerParameters):ListenableWorker(context,params) {
     private val main=Handler(Looper.getMainLooper())
     private val engineId=uuid()
-    private val done=AtomicBoolean(false)
+    private val completionState=CampaignWorkerCompletion {main.post {destroyEngine()}}
     private var engine:FlutterEngine?=null
     private var entry:JSONObject?=null
     private var bootstrap=false
+    private var bootstrapChannel:CampaignBootstrapChannel?=null
     private var lifetime:CampaignBodyLifetime?=null
     private var timeoutHook:Runnable?=null
     private fun destroyEngine() {
         timeoutHook?.let {main.removeCallbacks(it)};timeoutHook=null
-        engine?.destroy();engine=null;CampaignControl.runningWorkers.remove(id.toString())
+        engine?.destroy();engine=null;CampaignControl.runningWorkers.remove(engineId)
     }
     private lateinit var ledger:CampaignLedger
     private fun args(vararg fields:Pair<String,Any?>):JSONObject {
@@ -45,10 +45,7 @@ class CampaignWakeWorker(context:Context,params:WorkerParameters):ListenableWork
         "intentId" to inputData.getString("intentId"),"requestUuid" to inputData.getString("requestUuid"))
     override fun startWork():ListenableFuture<Result> = CallbackToFutureAdapter.getFuture { completion ->
         fun finish(result:Result,destroy:Boolean) {
-            if(done.compareAndSet(false,true)) {
-                if(destroy)main.post {destroyEngine()}
-                completion.set(result)
-            }
+            completionState.finish(destroy) {completion.set(result)}
         }
         CampaignControl.io.execute {
             try {
@@ -64,7 +61,8 @@ class CampaignWakeWorker(context:Context,params:WorkerParameters):ListenableWork
                     if(entry!!.text("code")!="Reserved") {finish(Result.success(Data.Builder().putString("campaign_control_code",entry!!.text("code")).build()),false);return@execute}
                     bindLifetime()
                 }
-                CampaignControl.runningWorkers[id.toString()]=this
+                if(bootstrap)bootstrapChannel=CampaignBootstrapChannel(ledger,engineId,id.toString()) {finish(Result.retry(),true)}
+                CampaignControl.runningWorkers[engineId]=this
                 main.post {
                     try {
                         if(isStopped) {revoke();finish(Result.retry(),true);return@post}
@@ -76,15 +74,17 @@ class CampaignWakeWorker(context:Context,params:WorkerParameters):ListenableWork
                         MethodChannel(flutter.dartExecutor.binaryMessenger,CommunityBackgroundWorker.CONTROL).setMethodCallHandler { call,reply ->
                             CampaignControl.io.execute {
                                 try {
+                                    if(bootstrap) {
+                                        bootstrapChannel!!.onMethodCall(call,object:MethodChannel.Result {
+                                            override fun success(value:Any?){main.post {reply.success(value)}}
+                                            override fun error(code:String,message:String?,details:Any?){main.post {reply.error(code,message,details)}}
+                                            override fun notImplemented(){main.post {reply.notImplemented()}}
+                                        })
+                                        return@execute
+                                    }
                                     when(call.method) {
                                         "ready" -> {
-                                            // A bootstrap-only engine cannot run a business body. After UUID
-                                            // verification a second ready claims before any business access.
-                                            if(bootstrap && ledger.observe(engineId).text("health")=="Ready") {
-                                                entry=ledger.claim(ticket(),engineId);bootstrap=false;bindLifetime()
-                                            }
-                                            val payload=if(bootstrap) mapOf("task" to "community-campaign-wake","run_id" to id.toString(),"campaignBootstrap" to true)
-                                                else mapOf("task" to "community-campaign-wake","run_id" to id.toString(),"campaignControl" to codec(entry))
+                                            val payload=mapOf("task" to "community-campaign-wake","run_id" to id.toString(),"campaignControl" to codec(entry))
                                             main.post {reply.success(payload)}
                                         }
                                         "finish" -> {
@@ -92,7 +92,7 @@ class CampaignWakeWorker(context:Context,params:WorkerParameters):ListenableWork
                                             val h=entry?.optString("handle")
                                             if(!h.isNullOrEmpty()) {
                                                 if(lifetime?.resourcesEnded { main.post {reply.success(null)} }!=true)throw ControlError("InvalidTransition")
-                                            } else if(bootstrap)throw ControlError("StorageWait")
+                                            }
                                             main.post {
                                                 if(h.isNullOrEmpty()) {
                                                     reply.success(null)
@@ -108,7 +108,12 @@ class CampaignWakeWorker(context:Context,params:WorkerParameters):ListenableWork
                             }
                         }
                         flutter.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint(loader.findAppBundlePath(),"communityBackgroundMain"))
-                        timeoutHook=Runnable {revoke();finish(Result.retry(),false)}
+                        timeoutHook=Runnable {
+                            CampaignControl.io.execute {
+                                val verified=runCatching {bootstrap && bootstrapChannel!!.timeoutAfterVerifiedBootstrap()}.getOrDefault(false)
+                                if(!verified){revoke();finish(Result.retry(),false)}
+                            }
+                        }
                         main.postDelayed(timeoutHook!!,8*60*1000L)
                     } catch(e:Exception) {
                         // Only Reserved (no execution grant ever) can be ended here.

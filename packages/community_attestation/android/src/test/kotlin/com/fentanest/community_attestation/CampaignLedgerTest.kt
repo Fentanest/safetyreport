@@ -168,7 +168,9 @@ class CampaignLedgerTest {
         call("enterWrite","permitId" to p);l.deliveryForApply(t.number("seq").toString())
         val epoch=l.observe(engine).text("ledgerEpoch");val oldProcess=l.processEpoch
         db.close();db=SQLiteDatabase.openOrCreateDatabase(file,null);l=CampaignLedger(db,uuid(),{clock},{clock})
-        assertEquals("Closed",row("permit",p)!!.text("state"));assertEquals("Ended",row("participant",h)!!.text("state"))
+        assertNull(row("permit",p));assertNull(row("participant",h))
+        assertTrue(row("control","1")!!.getJSONObject("lastRecovery").number("permits")>0)
+        assertTrue(row("control","1")!!.getJSONObject("lastRecovery").number("participants")>0)
         assertEquals(epoch,l.observe(engine).text("ledgerEpoch"));assertNotEquals(oldProcess,l.processEpoch)
         error("StorageWait"){call("enterOrCoalesceDriver","dbUuid" to database)}
         bind();assertEquals(t.number("absDueMs"),l.deliveryForApply(t.number("seq").toString())!!.number("absDueMs"))
@@ -301,8 +303,8 @@ class CampaignLedgerTest {
         val h=driver();val t=plan(h,finish=true).getJSONObject("ticket");val r=l.claim(t,other)
         assertEquals("Reserved",r.text("code"));db.close();db=SQLiteDatabase.openOrCreateDatabase(file,null)
         l=CampaignLedger(db,uuid(),{clock},{clock});bind()
-        assertEquals("Finished",row("delivery",t.number("seq").toString())!!.text("state"))
-        assertEquals("AlreadyFinished",l.claim(t,engine).text("code"));assertNull(l.deliveryForApply(t.number("seq").toString()))
+        assertNull(row("delivery",t.number("seq").toString()))
+        assertEquals("RejectedObsolete",l.claim(t,engine).text("code"));assertNull(l.deliveryForApply(t.number("seq").toString()))
     }
     @Test fun applyingBeforeEnqueueRestartsWithSameUuidAndOverdueTarget() {
         val h=driver();val t=plan(h,finish=true).getJSONObject("ticket");val id=t.number("seq").toString()
@@ -341,7 +343,7 @@ class CampaignLedgerTest {
         error("StorageWait"){call("bootstrapDbVerified","capability" to capability,"dbUuid" to database)}
         error("StorageWait"){call("enterOrCoalesceDriver","dbUuid" to target)}
         call("bootstrapDbVerified","capability" to capability,"dbUuid" to target)
-        assertEquals(target,l.observe(engine).text("boundDbUuid"));assertEquals("Closed",row("permit",p)!!.text("state"))
+        assertEquals(target,l.observe(engine).text("boundDbUuid"));assertNull(row("permit",p))
     }
     @Test fun bootstrapReturnLostIsObservationAndCannotGrantAnotherEngine() {
         db.close();assertTrue(file.delete());db=SQLiteDatabase.openOrCreateDatabase(file,null);l=CampaignLedger(db,uuid(),{clock},{clock})
@@ -492,7 +494,7 @@ class CampaignLedgerTest {
         assertEquals("Eligible",l.ticketStatus(t));assertEquals("Reserved",l.claim(t,other).text("code"));assertEquals("AlreadyClaimed",l.ticketStatus(t))
         val foreign=JSONObject(t.toString()).put("ledgerEpoch",uuid());assertEquals("RejectedObsolete",l.ticketStatus(foreign))
         db.close();db=SQLiteDatabase.openOrCreateDatabase(file,null);l=CampaignLedger(db,uuid(),{clock},{clock})
-        assertEquals("Recovering",l.observe(engine).text("health"));assertEquals("AlreadyFinished",l.ticketStatus(t))
+        assertEquals("Recovering",l.observe(engine).text("health"));assertEquals("RejectedObsolete",l.ticketStatus(t))
     }
     @Test fun revokedDriverPersistsEvaluationBeforeItsActualEnd() {
         val h=driver();val p=call("beginWrite","handle" to h,"dbUuid" to database).text("permitId");call("enterWrite","permitId" to p)
@@ -531,12 +533,119 @@ class CampaignLedgerTest {
     @Test fun unusedProtectedGrantCannotEnterAfterDbBindingChanged() {
         val b=stop()
         val old=call("beginProtected",*bargs(b),"dbUuid" to database,"kind" to "community_prepare").text("permitId")
-        val reset=call("beginProtected",*bargs(b),"dbUuid" to database,"kind" to "db_reset").text("permitId")
-        call("enterProtected","permitId" to reset);val target=uuid()
-        call("dbResetBegin","permitId" to reset,"newDbUuid" to target)
-        call("dbResetComplete","permitId" to reset,"newDbUuid" to target)
+        assertEquals("Busy",call("beginProtected",*bargs(b),"dbUuid" to database,"kind" to "db_reset").text("code"))
+        // Fault-injection fixture: even an externally changed binding cannot
+        // turn the old grant into permission. Legal reset cannot overlap it.
+        val c=row("control","1")!!.put("boundDbUuid",uuid())
+        db.execSQL("UPDATE control SET body=? WHERE id='1'",arrayOf(c.toString()))
         assertFalse(call("enterProtected","permitId" to old).flag("grant"));assertEquals("Closed",row("permit",old)!!.text("state"))
-        call("closeProtected","permitId" to reset)
+    }
+
+    private fun fillReceipts() {
+        db.beginTransaction()
+        try {
+            val insert=db.compileStatement("INSERT INTO operation_receipt(id,body) VALUES(?,?)")
+            try { repeat(20000-count("operation_receipt")) {
+                val id=uuid();insert.bindString(1,id);insert.bindString(2,obj("id" to id,"digest" to "retained",
+                    "processEpoch" to l.processEpoch,"engineId" to engine,"result" to obj("code" to "Ended","grant" to false)).toString())
+                insert.executeInsert();insert.clearBindings()
+            } } finally {insert.close()}
+            db.setTransactionSuccessful()
+        } finally {db.endTransaction()}
+    }
+    @Test fun fullReplayHistoryStillAllowsActualCloseRevokeAndEndThenColdRecovery() {
+        val h=driver();val u=unit(h)
+        val p=call("beginWrite","handle" to u,"dbUuid" to database).text("permitId");call("enterWrite","permitId" to p)
+        val oldProcess=l.processEpoch
+        fillReceipts()
+        error("CapacityWait"){call("enterOrCoalesceDriver","dbUuid" to database)}
+        call("revoke","handle" to h);assertEquals("Revoking",row("participant",u)!!.text("state"))
+        call("actualTxnEnd","permitId" to p);assertEquals("Fenced",row("participant",u)!!.text("state"))
+        assertEquals("Ended",call("end","handle" to u).text("code"));assertEquals("Ended",call("end","handle" to h).text("code"))
+        assertEquals(20000,count("operation_receipt"));assertTrue(l.observe(engine).flag("capacityWait"))
+        db.close();db=SQLiteDatabase.openOrCreateDatabase(file,null);l=CampaignLedger(db,uuid(),{clock},{clock});bind()
+        assertNotEquals(oldProcess,l.processEpoch);assertEquals(0,count("participant"));assertEquals(0,count("permit"))
+        assertFalse(l.observe(engine).flag("capacityWait"));driver()
+    }
+    @Test fun fullReplayHistoryDoesNotBlockProtectedCloseOrBarrierRelease() {
+        val b=stop();val p=call("beginProtected",*bargs(b),"dbUuid" to database,"kind" to "community_prepare").text("permitId")
+        call("enterProtected","permitId" to p);fillReceipts()
+        assertEquals("Closed",call("closeProtected","permitId" to p).text("code"))
+        assertEquals("Released",call("releaseStop",*bargs(b)).text("code"))
+        assertEquals(20000,count("operation_receipt"))
+    }
+    @Test fun protectedPermitIsSingleFlightAcrossKindsAndRequests() {
+        val b=stop();val p=call("beginProtected",*bargs(b),"dbUuid" to database,"kind" to "community_prepare").text("permitId")
+        for(k in listOf("community_prepare","personal_destructive","db_reset"))assertEquals("Busy",call("beginProtected",*bargs(b),"dbUuid" to database,"kind" to k).text("code"))
+        call("enterProtected","permitId" to p)
+        assertEquals("Busy",call("beginProtected",*bargs(b),"dbUuid" to database,"kind" to "personal_destructive").text("code"))
+        call("closeProtected","permitId" to p)
+        assertEquals("Granted",call("beginProtected",*bargs(b),"dbUuid" to database,"kind" to "db_reset").text("code"))
+    }
+    @Test fun nullParentCannotCreateAnUntrackedRootUnit() {
+        error("Invalid"){call("reserveUnit","dbUuid" to database,"parentHandle" to null,"unit" to "U-R","covered" to true)}
+        assertEquals(0,count("participant"))
+    }
+    @Test fun positiveRetryAndLiveDeliverySurviveHistoryCollectionAndReboot() {
+        val h=driver();val u=endedUnit(h);val fixed=outcome(u,"NoProgress").number("retryAtMs")
+        val ticket=plan(h,finish=true).getJSONObject("ticket");val id=ticket.number("seq").toString()
+        l.deliveryForApply(id);val epoch=l.observe(engine).text("ledgerEpoch")
+        db.close();db=SQLiteDatabase.openOrCreateDatabase(file,null);l=CampaignLedger(db,uuid(),{clock},{clock});bind()
+        assertEquals(epoch,l.observe(engine).text("ledgerEpoch"));assertEquals(fixed,retry().number("retryAtMs"))
+        val next=l.deliveryForApply(id)!!;assertEquals(ticket.text("requestUuid"),next.text("requestUuid"));assertEquals(ticket.number("absDueMs"),next.number("absDueMs"))
+    }
+    @Test(timeout=300000) fun longLifecycleHasNoPermanentHistoryCapacityAcrossProcesses() {
+        var maxParticipants=0;var maxEvents=0
+        val epoch=l.observe(engine).text("ledgerEpoch")
+        for(i in 0 until 3100) {
+            if(i>0 && i%32==0) {
+                db.close();db=SQLiteDatabase.openOrCreateDatabase(file,null);l=CampaignLedger(db,uuid(),{clock},{clock});bind()
+                assertEquals(0,count("participant"));assertEquals(0,count("permit"));assertEquals(0,count("evaluation_event"))
+                assertEquals(epoch,l.observe(engine).text("ledgerEpoch"))
+            }
+            call("requestEvaluation","dbUuid" to database,"eventId" to uuid())
+            val h=driver()
+            for(name in listOf("U-M2","U-N","U-R","U-C.recv","U-C.local","U-G")) {
+                val u=call("reserveUnit","dbUuid" to database,"parentHandle" to h,"unit" to name,"covered" to true).text("handle")
+                assertTrue(call("enterUnit","handle" to u).flag("grant"));call("end","handle" to u)
+            }
+            plan(h,"None",finish=true)
+            maxParticipants=maxOf(maxParticipants,count("participant"));maxEvents=maxOf(maxEvents,count("evaluation_event"))
+            assertFalse(l.observe(engine).flag("capacityWait"))
+        }
+        assertTrue(maxParticipants<=32*7);assertTrue(maxEvents<=32)
+        assertTrue(count("intent")<100);assertTrue(count("delivery")<100)
+        assertTrue(row("control","1")!!.number("nextSeq")>3100)
+    }
+
+    @Test fun capacityFinishesAnActualDriverAndPreservesReevaluationWithoutPublishing() {
+        val h=driver();val planner=call("acquirePlanner","handle" to h);fillReceipts()
+        val result=call("finishDriverWithPlan","handle" to h,"dbUuid" to database,"semantic" to "None",
+            "sampleNowMs" to clock,"constraints" to obj("batteryNotLow" to false),
+            "sampleRevision" to planner.number("sampleRevision"),"resourcesEnded" to true)
+        assertEquals("ScheduleWait",result.text("code"));assertTrue(result.flag("ended"))
+        assertEquals("Ended",row("participant",h)!!.text("state"));assertFalse(row("control","1")!!.has("activeDriver"))
+        assertTrue(l.observe(engine).flag("needsEvaluation"));assertEquals(0,count("delivery"))
+    }
+
+    @Test fun twentyThousandPreviousParticipantsCannotPermanentlyBlockColdAdmission() {
+        val old=driver();val pending=plan(old,finish=true).getJSONObject("ticket");val epoch=l.observe(engine).text("ledgerEpoch")
+        db.beginTransaction()
+        try {
+            val insert=db.compileStatement("INSERT INTO participant(id,body) VALUES(?,?)")
+            try {repeat(20000-count("participant")) {
+                val id=uuid();insert.bindString(1,id);insert.bindString(2,obj("id" to id,"engineId" to engine,
+                    "processEpoch" to l.processEpoch,"dbUuid" to database,"unit" to "driver","parentHandle" to null,
+                    "covered" to true,"state" to "Ended","endReason" to "actual_end").toString())
+                insert.executeInsert();insert.clearBindings()
+            }} finally {insert.close()};db.setTransactionSuccessful()
+        } finally {db.endTransaction()}
+        assertEquals(20000,count("participant"));db.close();db=SQLiteDatabase.openOrCreateDatabase(file,null)
+        l=CampaignLedger(db,uuid(),{clock},{clock});assertEquals(0,count("participant"));bind()
+        assertEquals(epoch,l.observe(engine).text("ledgerEpoch"));assertEquals(20000L,row("control","1")!!.getJSONObject("lastRecovery").number("participants"))
+        val kept=l.deliveryForApply(pending.number("seq").toString())!!
+        assertEquals(pending.text("requestUuid"),kept.text("requestUuid"));assertEquals(pending.number("absDueMs"),kept.number("absDueMs"))
+        driver()
     }
 
 }
