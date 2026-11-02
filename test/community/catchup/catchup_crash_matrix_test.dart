@@ -200,26 +200,37 @@ void main() {
       'campaign_attempts',
       'leases',
     ]) {
-      test('$table n=1..6', () async {
+      test('$table n=1..6 (주입 도달을 실제로 확인)', () async {
         const tune = CatchupTuning(batchSize: 2);
         final ref = await scenario();
         await settle(ref, tuning: tune);
         final want = await signature(ref);
         await ref.dispose();
+        var reached = 0;
         for (var n = 1; n <= 6; n++) {
           final x = await scenario();
           await x.store.db.execute('CREATE TABLE ctr(n INTEGER)');
           await x.store.db.execute('INSERT INTO ctr VALUES(0)');
+          // key 컬럼은 meta에만 있다: 조건은 meta에만 붙인다.
+          final when = table == 'meta'
+              ? "WHEN NEW.key LIKE 'cc%' OR NEW.key LIKE 'consent_catchup%' "
+              : '';
           await x.store.db.execute(
-              'CREATE TRIGGER inj_n BEFORE INSERT ON $table WHEN '
-              "'$table' != 'meta' OR (NEW.key LIKE 'cc%' OR NEW.key LIKE 'consent_catchup%') "
+              'CREATE TRIGGER inj_n BEFORE INSERT ON $table $when'
               'BEGIN UPDATE ctr SET n=n+1; '
-              "SELECT CASE WHEN (SELECT n FROM ctr)>=$n THEN RAISE(ABORT,'injected') END; END");
+              "SELECT CASE WHEN (SELECT n FROM ctr)>=$n THEN RAISE(ABORT,'injected_n$n') END; END");
           final before = await Witness.take(x);
+          var injected = false;
           for (var i = 0; i < 3; i++) {
             final r = await x.run(tuning: tune);
-            expect(r.outcome == CatchupOutcome.wait || r.outcome == CatchupOutcome.yielded || r.outcome == CatchupOutcome.progressed, isTrue, reason: '$table n=$n ${r.outcome}');
+            if (r.reason == 'storage') {
+              // 주입된 오류만 인정한다 (SQL 오류·컬럼 없음은 실패)
+              expect(r.detail, contains('injected_n$n'), reason: '$table n=$n ${r.detail}');
+              expect(r.detail, isNot(contains('no such column')));
+              injected = true;
+            }
           }
+          if (injected) reached++;
           final mid = await Witness.take(x);
           expect(before.violations(mid), isEmpty, reason: '$table n=$n');
           await x.store.db.execute('DROP TRIGGER inj_n');
@@ -229,8 +240,21 @@ void main() {
           expect(await x.count('outbox'), 0);
           await x.dispose();
         }
+        expect(reached, greaterThan(0), reason: '$table: n번째 쓰기 주입이 한 번도 도달하지 않음');
       }, timeout: const Timeout(Duration(minutes: 6)));
     }
+
+    test('정상 첫 insert는 n번째 주입 전까지 성공한다 (검수자 반례)', () async {
+      final x = await scenario();
+      await x.store.db.execute('CREATE TABLE ctr(n INTEGER)');
+      await x.store.db.execute('INSERT INTO ctr VALUES(0)');
+      await x.store.db.execute(
+          'CREATE TRIGGER inj_n BEFORE INSERT ON source_journal BEGIN '
+          "UPDATE ctr SET n=n+1; SELECT CASE WHEN (SELECT n FROM ctr)>=6 THEN RAISE(ABORT,'injected') END; END");
+      await x.journal('r-extra', 99); // 첫 insert는 성공해야 한다
+      expect((await x.rows('SELECT n FROM ctr')).single['n'], 1);
+      await x.dispose();
+    });
   });
 
   test('C14 재동의가 rebind 중 두 번 더(g1→g2→g3): 옛 binding으로 board 안 만들고 옛 Job은 supersede', () async {

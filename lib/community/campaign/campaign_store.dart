@@ -445,6 +445,78 @@ class CampaignStore {
     return transaction(apply);
   }
 
+  /// run 행만 소실된 경우의 복구 (M2 G11). orphan attempt 이력은 삭제하지 않는다.
+  /// 같은 key로 run 행을 다시 만들고, 남은 open attempt에 동결 행이 있으면(체크포인트를
+  /// 잃었으므로 같은 manifest를 이을 수 없다) 그 attempt를 `run_lost`로 닫고 다음 seq를
+  /// 연다. 동결 행이 없으면 그대로 쓴다. open이 없으면 다음 seq를 연다.
+  /// 더 높은 세대 sibling이 있으면 null(stale). 반환: 현재 open attempt seq.
+  Future<int?> recoverMissingRun(
+    CampaignRunKey key, {
+    required DateTime now,
+    required Map<String, Object?> binding,
+    required DatabaseExecutor executor,
+  }) async {
+    final siblings = await executor.query('campaign_runs',
+        where: 'account_id=? AND dataset_key=? AND local_dataset_id=?',
+        whereArgs: [key.accountId, key.datasetKey, key.localDatasetId]);
+    if (siblings.any((r) => (r['generation'] as num).toInt() > key.generation)) {
+      return null;
+    }
+    final attempts = await executor.query('campaign_attempts',
+        where: 'run_key=?', whereArgs: [key.stableId], orderBy: 'attempt_seq ASC');
+    final ms = now.toUtc().millisecondsSinceEpoch;
+    var seq = attempts.isEmpty ? 1 : (attempts.last['attempt_seq'] as num).toInt();
+    Map<String, Object?>? open;
+    for (final a in attempts) {
+      if (a['state'] == 'open') open = a;
+    }
+    await executor.insert('campaign_runs', _rowOf(key, state: CampaignStates.scheduled, now: now));
+    if (attempts.isEmpty) {
+      await executor.insert('campaign_attempts', {
+        'run_key': key.stableId,
+        'attempt_seq': 1,
+        'binding_json': jsonEncode(binding),
+        'reason': CampaignAttemptReasons.first,
+        'state': 'open',
+        'created_at_ms': ms,
+      });
+    } else {
+      final frozen = open == null
+          ? false
+          : (await loadFrozenPages(key, (open['attempt_seq'] as num).toInt(), executor))
+              .isNotEmpty;
+      if (open == null || frozen) {
+        if (open != null) {
+          await executor.update(
+            'campaign_attempts',
+            {
+              'state': 'closed',
+              'closed_reason': 'run_lost',
+              'archived_checkpoint_json': '{}',
+              'closed_at_ms': ms,
+            },
+            where: 'run_key=? AND attempt_seq=?',
+            whereArgs: [key.stableId, open['attempt_seq']],
+          );
+        }
+        seq += 1;
+        await executor.insert('campaign_attempts', {
+          'run_key': key.stableId,
+          'attempt_seq': seq,
+          'binding_json': jsonEncode(binding),
+          'reason': CampaignAttemptReasons.rollover,
+          'state': 'open',
+          'created_at_ms': ms,
+        });
+      } else {
+        seq = (open['attempt_seq'] as num).toInt();
+      }
+    }
+    await executor.update('campaign_runs', {'attempt_seq': seq},
+        where: 'run_key=?', whereArgs: [key.stableId]);
+    return seq;
+  }
+
   CampaignAttemptRecord _attemptOf(Map<String, Object?> r) =>
       CampaignAttemptRecord(
         runKey: r['run_key'] as String,
