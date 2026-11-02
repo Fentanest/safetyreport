@@ -339,6 +339,8 @@ void main() {
     });
   });
 
+  group('같은 유형 전수', sameTypeAudit);
+
   group('P3-A: late 요약은 2KiB 이하', () {
     test('늦은 응답의 비정상 필드(4096자 문자열)를 복사하지 않는다', () async {
       final h2 = await Harness.create();
@@ -375,3 +377,69 @@ CampaignManifestFix fixFromCp(Map<String, Object?> cp) => CampaignManifestFix(
       manifestSha256: cp['manifest_sha256'] as String,
       pageShas: [for (final e in cp['page_shas'] as List) '$e'],
     );
+
+// 같은 유형 전수: 응답 유래 값을 저장하는 다른 경로와 삭제 경로.
+void sameTypeAudit() {
+  late Harness h;
+  late List<CampaignItem> gitems;
+  setUp(() async {
+    h = await Harness.create();
+    gitems = [item(1)];
+    await h.start(items: gitems);
+    await SqlV3State(h.db, myScope).initialize();
+  });
+  tearDown(() => h.dispose());
+
+  test('shape 오류 응답의 비정상 값은 cov/ev 어디에도 복사되지 않는다', () async {
+    final big = 'x' * 8192;
+    h.transport.handler = (b) async => {
+          'protocol': 3,
+          'campaign_generation': 1,
+          'manifest_version': b['manifest_version'],
+          'run_id': runId,
+          'state': big,
+          'scope': big,
+          'target_count': 5,
+          'covered_count': big,
+          'approved_exclusion_count': 0,
+          'unresolved_count': 0,
+          'next_cursor': null,
+          'missing': <Object?>[],
+          'certificate': null,
+        };
+    await h.step();
+    final rows = await h.db.query('campaign_reconcile_rec', where: 'run_key=?', whereArgs: [keyOf().stableId]);
+    for (final r in rows) {
+      expect((r['value_json'] as String).contains(big), isFalse, reason: r['rec_key'] as String);
+    }
+    expect(await RecStore(h.db).get(keyOf().stableId, 1, 'cov'), isNull);
+  });
+
+  test('qack만 남은(qbatch 없음) 격리는 gcres가 없어 영구 보존', () async {
+    await h.db.insert('v3_client_state', {'scope': myScope, 'key': 'quarantined:Q', 'value': '{}'});
+    await h.db.insert('v3_client_state', {'scope': myScope, 'key': 'qack:Q', 'value': '{"x":1}'});
+    final g = ReconcileGc(store: h.store, clock: () => DateTime.now().toUtc().add(const Duration(days: 40)));
+    await g.recordReopen();
+    await g.gcStep();
+    await g.recordReopen();
+    expect((await g.gcStep()).deleted, 0);
+    expect((await h.db.query('v3_client_state', where: "key='qack:Q'")).length, 1);
+  });
+
+  test('U 해제는 현재 attempt의 검증된 account certificate(status complete)로만, 부분 해제 없음', () async {
+    // 이미 별도 시험(reconcile_step_test)에서 해제 조건을 확인한다. 여기서는 gaps 상태 유지.
+    final fx = fixFromCp((await h.store.loadRun(keyOf()))!.checkpoint);
+    await RecStore(h.db).put(keyOf().stableId, 0, 'unmet', {
+      'tuples': [
+        {'source_report_key': h.key64(9), 'content_revision': 1, 'raw_sha256': null, 'supplement_sha256': null}
+      ],
+      'released': const []
+    }, DateTime.now());
+    h.transport.handler = (b) async => h.accountComplete(fx, target: 2,
+        certOverride: h.cert(fx, 'account', target: 2, approved: 1), device: h.deviceComplete(fx, gitems));
+    await h.step();
+    final u = await RecStore(h.db).get(keyOf().stableId, 0, 'unmet');
+    expect((u!['tuples'] as List).length, 1); // completed_with_gaps → U 유지
+  });
+}
+

@@ -526,7 +526,8 @@ class ReconcileSettler {
     // ---- K 정착, cov, poll ------------------------------------------------------
     await rec.transition(_run, a, rid, KPhase.settled, now, digest: digest);
     await rec.setCurrentRequest(_run, a, null, now);
-    if (r['target_count'] is int) {
+    // 응답 모양이 검증된(CommonOk) 경우에만 요약을 저장한다(비정상 값의 복사 금지).
+    if (common is CommonOk && r['target_count'] is int) {
       await rec.put(_run, a, 'cov', {
         'target': r['target_count'],
         'covered': r['covered_count'],
