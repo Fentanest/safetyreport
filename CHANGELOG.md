@@ -5,6 +5,17 @@
 - 통계 지도 기준을 바꾸는 조회가 지연되거나 실패해도, 표시 중인 핀의 기준에 맞는 신고 목록을 유지합니다.
 - 통계 지도에서 위도·경도 핀의 신고만 볼 수 있도록 수정하고, 설정 > 표시에 지도 주소 라벨 켜기·끄기를 추가했습니다.
 
+## 2026-11-03 — M3b P3 예약 대기 운영 문서
+
+- Q2 미등록·downgrade 환경에서 봉인 처분의 예약도 대기하는 조건과 M6용 읽기 전용 집계 SQL을 문서화했다.
+- 오류 분류·scan 생략·런타임 카운터는 의미 결정이 필요한 후속 후보로 남겼고 제품 코드·공개 API는 바꾸지 않았다.
+
+## 2026-11-03 — M3b Q2 authority 프로토타입 checkpoint
+
+- 계정 admission·고정 identity/login epoch·영속 인증 generation/pending을 결합한 처분 authority와 명시적 제품 진입 어댑터를 작성했다. transaction 안에서는 executor/메모리만 확인하고 외부 저장소를 기다리지 않는다.
+- 인증 저장 변경은 admission과 비만료 native 세션 fence를 사용한다. 미완료 전환은 reopen으로 자동 확정하지 않고, 같은 identity의 토큰 회전과 실제 identity 전환을 구분한다.
+- 이 변경은 공통 fence 계약 수렴 전 checkpoint다. Astra의 M2/M3b/M1f 공통 해결안에 맞춘 재정렬·최종 전체 검증·검수는 아직 완료하지 않았다. 운영 반영/승인 의미가 없다.
+
 ## M1f × M2 실제 채널 scope 결합 시험
 
 - 실제 채널에서 승인 M2 엔진의 여섯 키 원 ticket·schema/lease/permit과 scope 변경 거절을 검증.
@@ -136,6 +147,13 @@
 - 시작 DB 열기의 30초 timeout을 제거하고 같은 open이 끝날 때까지 기다린다. 30초를 넘으면 지연 안내와 앱 종료 후 재실행 안내를 보이며 미완료 open을 병렬로 다시 시작하지 않는다.
 - 로그인·재로그인 DB 오류는 안전한 안내로 표시한다. 기기 진단은 허용된 단계/오류 코드/SQL 문장 종류/DB 이름과 별도 스택만 남긴다.
 - 사용자 기기의 오류 발생 함수를 확정한 수정은 아니다. 로그인 계정 준비의 작업 admission 변경은 별도 B v2 계획 검토 대기이며 이번 변경에 포함하지 않았다.
+
+## 2026-11-02 — M3b legacy outbox 처분 원장
+
+- 원래 owner·dataset·local·binding·journal revision·raw/supplement 대응 증거로만 기존 v3 작업을 연결한다. 원본 outbox/journal을 수정·삭제하지 않고 이관·종결·보관된 봉인·확인 대기를 별도 SQLite 원장에 저장한다.
+- event 전 예약과 기존 event의 최초 연결을 구분하며, 최초 quarantine에는 비활성 역사 연결을 남긴다. 명시 resolution은 현재 처분/target 버전을 확인하고 소비하며 옛 응답이 새 target을 되돌리지 못한다.
+- metadata 16KiB 초과 항목은 작은 deferred-scan 참조로 보존해 정상 페이지 진행을 허용한다. 최소 기록도 저장할 수 없으면 전역 storage wait다.
+- 지도 업로드 패널에 이전 기록의 상태를 별도 표시한다. 원래 owner 검증·인증 전환 authority·M1d resolution 생산자 계약이 없는 경로는 봉인/대기이며, 현재 로그인이나 queue fence만으로 자동 이관을 열지 않는다.
 
 ## 2026-11-03 — M1c I10f campaign 후보 전체 판정·기본 거절
 

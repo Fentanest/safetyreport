@@ -87,11 +87,13 @@ class LegacyOutbox {
     required this.db,
     required this.scope,
     required this.current,
+    this.writeExecutor,
     this.verifyOrigin,
     this.load,
     DateTime Function()? now,
   }) : now = now ?? DateTime.now;
   final Database db;
+  final V3WriteExecutor? writeExecutor;
   final LegacyScope scope;
   final Future<bool> Function(DatabaseExecutor) current;
   final LegacyOriginVerifier? verifyOrigin;
@@ -117,9 +119,13 @@ class LegacyOutbox {
   ];
 
   Future<void> initialize() async {
-    await SqlV3State(db, scope.stateScope).initialize();
-    await V3SourceQueue(db, scope.queueScope, current: current).initialize();
-    await db.transaction((tx) async {
+    await _atomic((tx) async {
+      await SqlV3State(tx, scope.stateScope).initialize();
+      await V3SourceQueue(
+        db,
+        scope.queueScope,
+        current: current,
+      ).initialize(executor: tx);
       for (final sql in [
         'CREATE TABLE IF NOT EXISTS legacy_outbox_disposition(id TEXT PRIMARY KEY, physical_id INTEGER NOT NULL, fingerprint TEXT NOT NULL, scan_scope TEXT NOT NULL, audience TEXT, origin TEXT, decision TEXT NOT NULL, version INTEGER NOT NULL, retry_ms INTEGER, value TEXT NOT NULL)',
         'CREATE INDEX IF NOT EXISTS legacy_disposition_due ON legacy_outbox_disposition(scan_scope,retry_ms)',
@@ -148,7 +154,7 @@ class LegacyOutbox {
 
   Future<T> _atomic<T>(Future<T> Function(Transaction) body) async {
     try {
-      return await db.transaction((tx) async {
+      Future<T> apply(Transaction tx) async {
         if (!await current(tx)) {
           throw const V3Failure('context_mismatch', retryable: false);
         }
@@ -157,7 +163,11 @@ class LegacyOutbox {
           throw const V3Failure('context_mismatch', retryable: false);
         }
         return result;
-      }, exclusive: true);
+      }
+
+      return writeExecutor == null
+          ? await db.transaction(apply, exclusive: true)
+          : await writeExecutor!<T>(apply);
     } on _MetadataOverflow {
       rethrow;
     } on _Stale {
@@ -1505,11 +1515,15 @@ class LegacyOutbox {
   /// for bindSelected's compare-and-swap, never a new grant of origin evidence.
   static Future<Map<String, Map<String, Object?>>> reservationsFor(
     V3State state,
-    Iterable<String> itemIds,
-  ) async {
+    Iterable<String> itemIds, {
+    bool allowMigration = true,
+  }) async {
     if (state is! SqlV3State) return {};
     if (state.db is Database) {
-      return v3Atomic(state, (tx) => reservationsFor(tx, itemIds));
+      return v3Atomic(
+        state,
+        (tx) => reservationsFor(tx, itemIds, allowMigration: allowMigration),
+      );
     }
     final ids = itemIds.toSet().toList();
     if (ids.isEmpty) return {};
@@ -1518,16 +1532,23 @@ class LegacyOutbox {
     )).isEmpty) {
       return {};
     }
-    await _ensureHandoffIndex(state.db);
+    final indexed = (await state.db.rawQuery(
+      "SELECT 1 FROM sqlite_master WHERE name='legacy_outbox_handoff_items'",
+    )).isNotEmpty;
+    if (!indexed && allowMigration) await _ensureHandoffIndex(state.db);
+    final useIndex = indexed || allowMigration;
     final found = <String, Map<String, Object?>>{};
     for (var offset = 0; offset < ids.length; offset += 100) {
       final chunk = ids.sublist(offset, (offset + 100).clamp(0, ids.length));
       final placeholders = List.filled(chunk.length, '?').join(',');
       final rows = await state.db.rawQuery(
-        'SELECT h.origin,h.value FROM legacy_outbox_handoff_items i JOIN legacy_outbox_handoff h ON h.origin=i.origin WHERE i.item_id IN ($placeholders) AND (i.storage_scope=? OR i.storage_scope IS NULL)',
+        useIndex
+            ? 'SELECT h.origin,h.value FROM legacy_outbox_handoff_items i JOIN legacy_outbox_handoff h ON h.origin=i.origin WHERE i.item_id IN ($placeholders) AND (i.storage_scope=? OR i.storage_scope IS NULL)'
+            : "SELECT origin,CASE WHEN length(CAST(value AS BLOB))<=16384 THEN value END value FROM legacy_outbox_handoff WHERE CASE WHEN json_valid(value) THEN json_extract(value,'\$.item_id') IN ($placeholders) AND (json_extract(value,'\$.storage_scope')=? OR json_extract(value,'\$.storage_scope') IS NULL) ELSE 0 END",
         [...chunk, state.scope],
       );
       for (final row in rows) {
+        if (row['value'] is! String) throw const V3StorageWait();
         final value = (jsonDecode(row['value'] as String) as Map);
         if (value['format_version'] != 1 ||
             value['storage_scope'] != state.scope ||
@@ -1557,13 +1578,22 @@ class LegacyOutbox {
     Map<String, Map<String, Object?>>? reservations,
   }) async {
     if (state is! SqlV3State) return;
+    if (state.authTicket != null) {
+      final context = state.authContext;
+      if (context == null) {
+        throw const V3Failure('legacy_write_context_required', retryable: true);
+      }
+      context.requireBoundExecutor(state.db, state.authTicket!);
+    }
     final rows = reservations ?? await reservationsFor(state, itemIds);
     for (final row in rows.values) {
       final h = (jsonDecode(row['value'] as String) as Map)
           .cast<String, Object?>();
       if (!itemIds.contains(h['item_id'])) continue;
-      if(h['storage_scope']!=state.scope || h['stage']!='reserved' || h['format_version']!=1) {
-        throw const V3Failure('legacy_reservation_changed',retryable:true);
+      if (h['storage_scope'] != state.scope ||
+          h['stage'] != 'reserved' ||
+          h['format_version'] != 1) {
+        throw const V3Failure('legacy_reservation_changed', retryable: true);
       }
       final proof = h['proof'] as Map;
       final observation = await state.read('observation:${event['event_id']}');

@@ -11,6 +11,7 @@ import 'settlement.dart';
 import 'metadata.dart';
 import 'campaign_target.dart';
 import 'legacy_outbox.dart';
+import 'product_authority.dart';
 import 'source_queue.dart' show v3FinalSourceStates;
 export 'settlement.dart';
 
@@ -44,6 +45,7 @@ class V3Upload {
     this.journalEvidence,
     this.legacyCurrent,
     this.challenge,
+    this.legacySelection,
     DateTime Function()? now,
   }) : now = now ?? DateTime.now;
   final Future<Map<String, Object?>?> Function(Map<String, Object?> input)?
@@ -52,6 +54,7 @@ class V3Upload {
   /// M1e: stores an ACK's challenge in the same transaction as the ACK.
   /// Null keeps the lane exactly as before (tests, tools).
   final V3ChallengeJoin? challenge;
+  final LegacySelectionExecutor? legacySelection;
   final V3Api api;
   final V3State state;
   final Future<IssuedUploadSession> Function() session;
@@ -341,12 +344,22 @@ class V3Upload {
           }
         }
         final legacyReservations = await LegacyOutbox.reservationsFor(
-          tx, items.map((item) => item.itemId),
+          tx,
+          items.map((item) => item.itemId),
+          allowMigration: legacySelection == null && legacyCurrent != null,
         );
-        final legacyReserved=legacyReservations.isNotEmpty;
-        if (legacyReserved && (tx is! SqlV3State || legacyCurrent == null ||
-            !await legacyCurrent!(tx.db))) {
-          throw const V3Failure('legacy_auth_fence_unavailable', retryable: true);
+        final legacyReserved = legacyReservations.isNotEmpty;
+        if (legacyReserved && legacySelection != null) {
+          throw const _LegacySelectionRequired();
+        }
+        if (legacyReserved &&
+            (tx is! SqlV3State ||
+                legacyCurrent == null ||
+                !await legacyCurrent!(tx.db))) {
+          throw const V3Failure(
+            'legacy_auth_fence_unavailable',
+            retryable: true,
+          );
         }
         final selector = V3Upload(
           api: api,
@@ -395,10 +408,13 @@ class V3Upload {
             );
           }
           await LegacyOutbox.bindSelected(
-            tx, e, items.map((item) => item.itemId),
-            reservations:legacyReservations,
+            tx,
+            e,
+            items.map((item) => item.itemId),
+            reservations: legacyReservations,
           );
-          if (legacyReserved && (tx is! SqlV3State || !await legacyCurrent!(tx.db))) {
+          if (legacyReserved &&
+              (tx is! SqlV3State || !await legacyCurrent!(tx.db))) {
             throw const V3Failure('context_mismatch', retryable: false);
           }
           if (tx is SqlV3State) {
@@ -414,6 +430,28 @@ class V3Upload {
           linkFailure = error;
         }
         return e;
+      });
+    } on _LegacySelectionRequired {
+      return legacySelection!.select((guarded, authority) {
+        final selector = V3Upload(
+          api: api,
+          state: guarded,
+          session: session,
+          sequence: sequence,
+          sign: sign,
+          current: () async => true,
+          runId: runId,
+          headNamespace: headNamespace,
+          now: now,
+          journalEvidence: (_) async => evidence,
+          legacyCurrent: authority.current,
+        );
+        return selector._selectAndLink(
+          input,
+          observations,
+          binding,
+          revisionOverride,
+        );
       });
     } on _SelectionDeferred catch (deferred) {
       throw deferred.original;
@@ -1798,4 +1836,9 @@ class _SelectionDeferred extends V3Failure {
   _SelectionDeferred(this.original)
     : super('selection_deferred', retryable: false);
   final StateError original;
+}
+
+class _LegacySelectionRequired extends V3Failure {
+  const _LegacySelectionRequired()
+    : super('legacy_selection_required', retryable: true);
 }

@@ -328,3 +328,31 @@ resolution은 old와 다른 event만 새로 소비하며, 이미 소비한 정�
 `bindSelected`는 그 snapshot으로 H/value를 CAS하고 색인을 갱신한다.
 선택 중 H 전체 json_extract scan과 동일 항목의 중복 조회는 하지 않는다.
 이 색인은 origin/ACK/certificate 증거를 대신하지 않는다.
+
+
+### Q2 prototype checkpoint — 공통 fence 계약 수렴 대기
+
+이 절은 M2/M3b/M1f 공통 해결안에 맞추기 전 작업 보존 기록이며 최종
+제품 authority 계약이 아니다. `product_authority.dart`는 같은 personal_sync
+admission과 고정 UploadRunSnapshot/active identity/login epoch를 사용한다.
+community.db의 인증 generation/pending을 executor로 검사하고 transaction
+안에서 secure storage·HTTP를 호출하지 않는다. 미지원 native·불일치·미완료
+pending은 대기다. Q1 역사 귀속과 Q4 비전송, M1d resolution은 추정하지 않는다.
+
+현재 프로토타입은 `CommunityIdentityTransition`과 non-expiring
+`CommunitySessionFence`를 둔다. 실제 인증 저장 변경은 pending을 먼저
+기록하고 물리 fence 획득 후 그 transition을 다시 확인한다. 정상 actor
+release 또는 프로세스 사망만 FD를 회수하며, 살아 있는 engine을 detach한
+상태에서는 안전한 프로세스 재시작까지 대기할 수 있다. 로컬 generation은
+Supabase 서버 세션 유효성 검증을 대신하지 않는다.
+
+순수 HTTP/화면 auth fixture는 명시적 uncoordinated test adapter를 쓰고
+제품 authority는 그 adapter를 거절한다. 계정 변경 fixture는 native primitive만
+mock하며 실제 admission/SQLite/보존 단언은 유지한다. 별도 authority 시험은
+기본 제품 진입·로그인 확인·auth 경합·pending reopen·실제 H/색인/처분 rollback을
+실행한다. native FD 코어는 별도 JVM 프로세스의 상호 배제·프로세스 사망 회수를
+시험한다. 이 증거를 실기기/전체 통합 검증으로 확대하지 않는다.
+
+공통 정본은 `.team/reports/auth-fence-astra.md`의 해결안이 도착하면 그
+계약을 적용해 다시 작성한다. 지금의 별도 인증 세대/물리 permit 설계를
+M2/M1f의 정본으로 선점하거나, 미러 동기화를 추가하지 않는다.
