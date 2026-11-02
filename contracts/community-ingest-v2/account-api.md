@@ -127,8 +127,11 @@ map ingest는 연결 dataset과 사용자 바인딩 불일치를 방어적으로
 
 ## v2 수신 가능 여부와 업데이트 안내 (2026-10-21 추가)
 
-status의 최상위 `ingest`는 `{contracts:[1],raw_policy_version:"2026-10-21.1",last_contract,last_client_version,last_parser_version,last_seen_at}`이다.
-설정이 켜진 서버만 contracts에 2를 포함한다. last_*는 해당 계정의 가장 최근 실제 ingest 연결에서 얻는다.
+status의 최상위 `ingest`는 `{contracts:[2],raw_policy_version:"2026-10-21.1",last_contract,last_client_version,last_parser_version,last_seen_at}`이다.
+`contracts` 는 서버가 **지금 받는** 업로드 계약 번호 목록이다. 2026-10-26부터 서버는 v1 업로드를 설정과 상관없이 426 `client_upgrade_required` 로
+거절하므로 1은 알리지 않는다: 수신 설정이 켜져 있으면 `[2]`, 꺼져 있거나 설정이 없으면 빈 목록 `[]`(= 지금 받는 업로드 계약 없음, 앱은 v2 로
+전환하지 않고 업로드를 미룬다). 빈 목록은 정상 응답이며 같은 블록의 점검 스위치·공지·필수 버전은 그대로 실린다.
+last_*는 해당 계정의 가장 최근 실제 ingest 연결에서 얻는다.
 미전송 계정은 last_*가 없을 수 있다. client_version과 parser_version은 v1·v2 모두 연결 표에 기록한다.
 
 새 클라이언트는 동의 active, 동의 policy_version=ingest.raw_policy_version, contracts에 정수 2를 모두 만족할 때만 v2로 전환한다.
@@ -145,9 +148,10 @@ URL은 HTTPS만 연다. v2 ACK도 같은 client_notice를 포함한다. HTTP 426
 설정의 단일 정본은 private.community_ingest_config이며 두 Edge가 같은 내부 RPC를 읽는다.
 
 실패 허용: `internal_community_ingest_capabilities`·`internal_account_ingest_state` RPC가 실패하거나 아직 없으면
-(지도 migration 보다 auth 를 먼저 배포한 경우 등) status 는 500 이 아니라 200 으로 `ingest:{contracts:[1],raw_policy_version:null}`·`client_notice:null`
-(v1 전용)을 돌려주고 경고 로그(`level:"warn"`, `outcome: ingest_capabilities_unavailable | ingest_state_unavailable`)만 남긴다.
-한쪽만 실패하면 성공한 쪽 값은 그대로 싣는다. capabilities 의 `contracts` 가 양의 정수 배열이 아니면 실패로 본다.
+(지도 migration 보다 auth 를 먼저 배포한 경우 등) status 는 500 이 아니라 200 으로 `ingest:{contracts:[],raw_policy_version:null}`·`client_notice:null`
+(받는 계약을 확인하지 못함 — 2026-10-26 전에는 `[1]`)을 돌려주고 경고 로그(`level:"warn"`, `outcome: ingest_capabilities_unavailable | ingest_state_unavailable`)만 남긴다.
+한쪽만 실패하면 성공한 쪽 값은 그대로 싣는다. capabilities 의 `contracts` 가 배열이 아니거나 양의 정수가 아닌 원소가 있으면 실패로 본다.
+빈 배열은 실패가 아니다(2026-10-26: 예전에는 빈 배열도 실패로 보아 점검 스위치·공지·필수 버전까지 버렸다).
 
 브라우저 경계: community-account 는 어떤 action 에도 CORS 허용 헤더를 내지 않는다(이전과 같음). 지도 웹은 이 API 를
 부르지 않는다(지도 레포 PROJECT_RULES 7 — 지도 로그인과 동의·writer·업로드 정책을 섞지 않음). 지도 웹의 업데이트 안내는
@@ -187,7 +191,7 @@ URL은 HTTPS만 연다. v2 ACK도 같은 client_notice를 포함한다. HTTP 426
 
 ### status 의 업로드 일시 중지·필수 버전
 ```json
-{"ingest":{"contracts":[1,2],"raw_policy_version":"2026-10-21.1","paused":true,"pause_message":"서버 저장 공간을 늘리는 중입니다.",
+{"ingest":{"contracts":[2],"raw_policy_version":"2026-10-21.1","paused":true,"pause_message":"서버 저장 공간을 늘리는 중입니다.",
            "resume_at":"2026-10-22T06:30:00.000Z","last_contract":"community-ingest-v2"},
  "client_requirement":{"min_version":{"pc":"3.6.2","mobile":"2.5.1"},
    "url":{"pc":"https://github.com/Fentanest/safetyreport/releases/latest","mobile":"https://play.google.com/store/apps/details?id=com.fentanest.mysafetyreport"},
