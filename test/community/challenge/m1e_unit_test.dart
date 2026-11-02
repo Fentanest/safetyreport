@@ -34,7 +34,7 @@ void main() {
     test('only a write success lifts it', () {
       final g = ChallengeStorageGate()..recordFailure(t0);
       expect(g.activeNotBefore(t0), isNotNull);
-      g.recordWriteSuccess();
+      g.recordWriteSuccess(g.writeToken());
       expect(g.activeNotBefore(t0), isNull);
       expect(g.failures, 0);
     });

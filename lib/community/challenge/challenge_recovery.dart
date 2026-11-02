@@ -143,7 +143,8 @@ class ChallengeRecovery {
       var last = st0.cursor;
       for (final key in candidates) {
         if (fence != null && !await fence()) break;
-        if (await _handleCopy(key, holds[key])) gate.recordWriteSuccess();
+        final token = gate.writeToken();
+        if (await _handleCopy(key, holds[key])) gate.recordWriteSuccess(token);
         processed++;
         if (holds[key] == null && key.compareTo(last) > 0) last = key;
       }
@@ -151,11 +152,12 @@ class ChallengeRecovery {
       final more = candidates.length >= sweepBatch;
       final stillHolding = holds.isNotEmpty ||
           (await state.entries('chhold:')).isNotEmpty;
+      final advanceToken = gate.writeToken();
       final superseded = !await _advance(st0, last, more, stillHolding);
       // Only a write that really committed lifts the gate: an empty scan or a
       // superseded CAS wrote nothing, so a disk that cannot write keeps its
       // backoff growing.
-      if (!superseded) gate.recordWriteSuccess();
+      if (!superseded) gate.recordWriteSuccess(advanceToken);
       return SweepResult(
         processed: processed,
         hasMore: more,
@@ -258,6 +260,9 @@ class ChallengeRecovery {
     return v3Atomic(state, (tx) async {
       final ackMap = await tx.read(key);
       if (ackMap == null) return false;
+      // A concurrent sweep may have decided this copy since the candidate list
+      // was read: the stored decision is newer than our snapshot.
+      if (await readChdisp(tx, key) != null) return false;
       final id = key.startsWith('ack:')
           ? key.substring('ack:'.length)
           : key.split(':')[1];
@@ -301,7 +306,10 @@ class ChallengeRecovery {
   }
 
   Future<void> _hold(V3State tx, String key, Chhold? prior) async {
-    final tries = (prior?.tries ?? 0) + 1;
+    // The hold is re-read inside the transaction: a snapshot taken before the
+    // transaction may be older than a concurrent writer's.
+    final current = Chhold.fromJson(await tx.read(chholdKey(key)));
+    final tries = (current?.tries ?? 0) + 1;
     final now = _clock();
     // The ACK's own deadline: a copy whose challenge window has passed is
     // closed instead of held forever.

@@ -1,5 +1,6 @@
 // Reviewer(sol) dce5d9f3 P2-A..F: one counter-example test each, plus the
 // same-kind sweep of neighbouring paths.
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -74,6 +75,37 @@ class _SlowFailState implements AtomicV3State {
 Future<String> _legacy(Harness h) async {
   await h.send(ChallengeApi(challenge: challengeJson()), withJoin: false);
   return (await h.state.entries('ack:')).keys.single.substring(4);
+}
+
+/// Real SQLite, but the **return** of the first transaction is held back after
+/// it committed (the commit-then-notify gap of a slow event loop).
+class _HoldReturnState implements AtomicV3State {
+  _HoldReturnState(this.inner);
+  final SqlV3State inner;
+  final committed = Completer<void>();
+  final release = Completer<void>();
+  bool _first = true;
+  @override
+  Future<T> atomic<T>(Future<T> Function(V3State tx) action) async {
+    final r = await inner.atomic(action);
+    if (_first) {
+      _first = false;
+      committed.complete();
+      await release.future;
+    }
+    return r;
+  }
+
+  @override
+  Future<Map<String, Object?>?> read(String key) => inner.read(key);
+  @override
+  Future<Map<String, Map<String, Object?>>> entries(String prefix) =>
+      inner.entries(prefix);
+  @override
+  Future<void> write(String key, Map<String, Object?> value) =>
+      inner.write(key, value);
+  @override
+  Future<void> remove(String key) => inner.remove(key);
 }
 
 void main() {
@@ -320,5 +352,56 @@ void main() {
         expect((out as ReceivedRetry).reason, 'ack_invalid');
       });
     }
+  });
+
+  group('R2-P2-A a late old success never erases a newer failure', () {
+    test('gate: success carrying an older token is ignored', () {
+      final g = ChallengeStorageGate();
+      final token = g.writeToken();
+      final until = g.recordFailure(t0);
+      g.recordWriteSuccess(token);
+      expect(g.activeNotBefore(t0), until);
+      expect(g.failures, 1);
+      // Control: a write started after the failure lifts it.
+      g.recordWriteSuccess(g.writeToken());
+      expect(g.activeNotBefore(t0), isNull);
+      expect(g.failures, 0);
+    });
+
+    test('sweep A commits, B fails, A reports success late → bound stays', () async {
+      await h.state.write('qack:z', {'results': []});
+      final gate = ChallengeStorageGate();
+      final slow = _HoldReturnState(h.state);
+      final a = coord(state: slow, gate: gate);
+      final sweepA = a.sweep();
+      await slow.committed.future;
+      // External writer: new copy + invalidate in one transaction (gen 1).
+      await v3Atomic(h.state, (tx) async {
+        await tx.write('qack:a', {'results': []});
+        await chsweepInvalidate(tx);
+      });
+      // Coordinator B shares the gate; its storage read fails now.
+      final b = coord(
+        state: _SlowFailState(() {}),
+        gate: gate,
+      );
+      final bound = await b.recovery.recoveryDue();
+      expect(bound, t0.add(const Duration(minutes: 1)));
+      slow.release.complete();
+      final r = await sweepA;
+      expect(r.superseded, isTrue, reason: 'no business write after the failure');
+      expect(gate.activeNotBefore(t0), bound,
+          reason: 'old success must not lift the newer bound');
+      expect(gate.failures, 1);
+      expect(await a.challengeNextRun(), bound);
+    });
+
+    test('worker: a slow older job success cannot lift a newer failure', () async {
+      final gate = ChallengeStorageGate();
+      final token = gate.writeToken(); // what the worker takes before _handle
+      gate.recordFailure(t0); // a storage failure elsewhere, meanwhile
+      gate.recordWriteSuccess(token);
+      expect(gate.activeNotBefore(t0), isNotNull);
+    });
   });
 }
