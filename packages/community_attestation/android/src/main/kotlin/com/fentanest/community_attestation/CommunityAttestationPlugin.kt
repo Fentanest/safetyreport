@@ -21,6 +21,22 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
         private val logIo = Executors.newSingleThreadExecutor()
         private val lockIo = Executors.newSingleThreadExecutor()
         private val logMethods = setOf("workLogBegin","workLogFinish","workLogDates","workLogRead","workLogExport","workLogNextBatch","workLogAck","workLogProbe","workLogResolveProbe","workLogMetadata","workLogClaim","workLogRelease","workLogOwns","workLogRequestProbe","workLogReject")
+        internal fun dispatchWorkLog(call:MethodCall,store:NativeWorkLogStore,version:String,engine:String):Any? {
+            require(call.argument<Any>("local_api_version")==2)
+            // Reject old run_id rather than accidentally treating a keyed UUID as E.
+            require(!call.hasArgument("run_id")&&!call.hasArgument("wire_run_id"))
+            return when(call.method) {
+                "workLogBegin" -> {
+                    require(!call.hasArgument("execution_id"))
+                    store.begin(call.argument<String>("owner_user_id"),call.argument<String>("login_epoch") ?: "unbound",
+                        call.argument<String>("correlation_run_id"),call.argument<String>("category") ?: "",
+                        call.argument<String>("stage") ?: "",version,engine)
+                }
+                "workLogFinish" -> store.finish(call.argument<String>("execution_id") ?: "",
+                    call.argument<String>("result_code") ?: "",org.json.JSONObject(call.argument<Map<String,Any?>>("counts") ?: emptyMap<String,Any?>())).let {true}
+                else -> error("work_log_method_invalid")
+            }
+        }
         fun errorCode(error: Throwable): String {
             val cause = generateSequence(error) { it.cause }.last()
             return when (cause) {
@@ -45,12 +61,11 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
         }
         (if(call.method.startsWith("authLock"))lockIo else if(call.method in logMethods) logIo else io).execute {
             try {
-                val runtime = AttestationRuntime.get(app)
+                val runtime by lazy { AttestationRuntime.get(app) }
                 val value: Any? = when (call.method) {
                     "authLockAcquire" -> NativeOperationLocks.acquire(app,call.argument<String>("lease_id") ?: "")
                     "authLockRelease" -> {NativeOperationLocks.release(app,call.argument<String>("lease_id") ?: "");true}
-                    "workLogBegin" -> NativeWorkLogStore.get(app).begin(call.argument<String>("owner_user_id"), call.argument<String>("login_epoch") ?: "unbound", call.argument<String>("run_id") ?: "", call.argument<String>("category") ?: "", call.argument<String>("stage") ?: "", app.packageManager.getPackageInfo(app.packageName,0).versionName ?: error("version_unavailable"),engineId)
-                    "workLogFinish" -> { NativeWorkLogStore.get(app).finish(call.argument<String>("run_id") ?: "",call.argument<String>("result_code") ?: "",org.json.JSONObject(call.argument<Map<String,Any?>>("counts") ?: emptyMap<String,Any?>()));true }
+                    "workLogBegin", "workLogFinish" -> dispatchWorkLog(call, NativeWorkLogStore.get(app), app.packageManager.getPackageInfo(app.packageName,0).versionName ?: error("version_unavailable"),engineId)
                     "workLogDates" -> NativeWorkLogStore.get(app).dates(call.argument<String>("owner_user_id") ?: "")
                     "workLogRead" -> NativeWorkLogStore.get(app).read(call.argument<String>("owner_user_id") ?: "",call.argument<String>("date") ?: "",call.argument<String>("category"),call.argument<Number>("offset")?.toInt() ?: 0)
                     "workLogExport" -> NativeWorkLogStore.get(app).export(call.argument<String>("owner_user_id") ?: "",call.argument<String>("date") ?: "",call.argument<String>("category"),java.io.File(app.cacheDir,"work_log_exports"))

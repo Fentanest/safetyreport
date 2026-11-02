@@ -45,6 +45,8 @@ import '../update_requirement.dart';
 import '../upload_pause.dart';
 import 'community_ingest_client.dart';
 import 'upload_policy.dart' as policy;
+import 'upload_work_log.dart';
+import '../../services/secure_storage_migration.dart';
 
 export '../../services/community_auth_service.dart'
     show CommunityTokenResult, CommunityTokenStatus;
@@ -349,6 +351,18 @@ class CommunityUploader {
   /// DB fixture로 v3 분기를 실제 호출하기 위해서만 쓴다.
   @visibleForTesting
   static bool? stagingBranchForTest;
+
+  /// M4c 시험 전용: v3 runtime(open+upload)을 대체해 keyed work_log begin과
+  /// envelope run id의 순서·동일성을 관측한다. 제품에서는 항상 null이다.
+  @visibleForTesting
+  static Future<Map<String, int>> Function(
+    Map<String, Object?> context,
+    String trigger,
+    String leaseOwner,
+    String fixedRunId,
+    UploadRunSnapshot? fixedRunScope,
+  )?
+  v3RuntimeUploadForTest;
 
   /// Test seam: replaces the network fetch (decision logic stays real).
   /// The P1-3 regression test drives [3] → fail/[1]/[] through the real
@@ -733,10 +747,10 @@ class CommunityUploader {
         var resolvedRunId = runId;
         bool? resolvedKeyed;
         try {
-          result = await WorkLog.track<UploadRunResult>(
-            WorkCategory.upload,
-            WorkStage.upload,
+          final workLog = UploadWorkLog();
+          result = await workLog.run<UploadRunResult>(
             () => _runUpload(runId, trigger, leaseOwner,
+                workLog: workLog,
                 onResolved: (id, keyed) {
                   resolvedRunId = id;
                   resolvedKeyed = keyed;
@@ -1071,6 +1085,7 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
     String trigger,
     String leaseOwner, {
     void Function(String runId, bool keyed)? onResolved,
+    UploadWorkLog? workLog,
   }) async {
     final store = await _openStore();
     final started = isoUtc(_now());
@@ -1185,6 +1200,9 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
     // fence에서 대조해 중단한다.
     var keyed = false;
     UploadRunSnapshot? runSnapshot;
+    // M4c: work_log 상관에 쓸 로그인 identity를 snapshot과 같은 시점에 고정한다.
+    // owner가 snapshot owner와 다르면 keyed work_log를 시작하지 않는다.
+    ({String owner, String loginEpoch})? pinnedIdentity;
     try {
       final resolveOwner =
           await CommunityAuthService.instance.sessionUserId();
@@ -1193,6 +1211,13 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
             store: store, context: ctx, owner: resolveOwner);
         runId = runSnapshot.runId;
         keyed = true;
+        // WorkLog.begin과 같은 규칙: 보안 저장소 준비 전에는 identity가 없다.
+        final identity = await SecureStorageMigration.isDone()
+            ? await CommunityAuthService.instance.workLogIdentity()
+            : null;
+        if (identity != null && identity.owner == resolveOwner) {
+          pinnedIdentity = identity;
+        }
       }
     } catch (_) {
       runSnapshot = null;
@@ -1245,19 +1270,74 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
           }
         } catch (_) {}
       }
+      // M4c: keyed work_log는 진입 fence를 통과한 직후, 세션 발급·ingest 전에
+      // 시작한다. K는 위에서 고정한 snapshot.runId 하나다. 로그인 identity가
+      // 바뀌었으면 시작하지 않고 중단한다(같은 실행을 새 K로 갈아 끼우지 않음).
+      final pinned = pinnedIdentity;
+      final snapshotForLog = runSnapshot;
+      if (workLog != null &&
+          keyed &&
+          snapshotForLog != null &&
+          pinned != null) {
+        final entered = await workLog.enterKeyed(
+          runId: runId,
+          snapshotOwner: snapshotForLog.owner,
+          pinned: pinned,
+          // 비동기 경계마다: 고정 snapshot 범위(owner·context·local)와 lease.
+          stillValid: () async {
+            try {
+              final liveOwner =
+                  await CommunityAuthService.instance.sessionUserId();
+              final liveCtx = await store.activeContext();
+              final liveLocal = await store.localDatasetId();
+              if (!snapshotForLog.matches(
+                  owner: liveOwner, context: liveCtx, local: liveLocal)) {
+                return false;
+              }
+              return await store.renewLease(
+                'upload',
+                owner,
+                isStagingBuild
+                    ? const Duration(minutes: 5)
+                    : uploadLeaseDuration,
+              );
+            } catch (_) {
+              return false;
+            }
+          },
+        );
+        if (!entered) {
+          state.errorCode = 'context_mismatch';
+          return await finish('blocked_gate');
+        }
+      }
       V3AppRuntime? runtime;
       try {
-        runtime = await V3AppRuntime.open();
-        final outcome = await runtime.upload(
-          ctx,
-          clientVersion,
-          trigger,
-          ownsLease: () =>
-              store.renewLease('upload', owner, const Duration(minutes: 5)),
-          leaseOwner: owner,
-          fixedRunId: runId,
-          fixedRunScope: runSnapshot,
-        );
+        final Map<String, int> outcome;
+        final runtimeHook = v3RuntimeUploadForTest;
+        if (runtimeHook != null) {
+          outcome = await runtimeHook(
+              ctx, trigger, owner, runId, runSnapshot);
+        } else {
+          runtime = await V3AppRuntime.open();
+          // open()은 호출 시점의 새 identity를 잡는다. keyed work_log를 시작한
+          // 실행이라면 그 identity가 고정한 것과 같아야 한다(다르면 중단).
+          if (pinned != null &&
+              (runtime.identity.owner != pinned.owner ||
+                  runtime.identity.loginEpoch != pinned.loginEpoch)) {
+            throw const V3Failure('context_mismatch', retryable: false);
+          }
+          outcome = await runtime.upload(
+            ctx,
+            clientVersion,
+            trigger,
+            ownsLease: () =>
+                store.renewLease('upload', owner, const Duration(minutes: 5)),
+            leaseOwner: owner,
+            fixedRunId: runId,
+            fixedRunScope: runSnapshot,
+          );
+        }
         counts['sent'] = outcome['sent']!;
         counts['acked'] = outcome['acked']!;
         counts['blocked'] = outcome['blocked']!;

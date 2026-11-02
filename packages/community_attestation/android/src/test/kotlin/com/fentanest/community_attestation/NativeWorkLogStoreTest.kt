@@ -31,7 +31,7 @@ class NativeWorkLogStoreTest {
     @After fun cleanup(){root.deleteRecursively()}
     private fun store(max:Long=20L*1024*1024)=NativeWorkLogStore(root,codes,{time},max)
     private fun complete(s:NativeWorkLogStore,account:String=owner):String {
-        val run=UUID.randomUUID().toString();s.begin(account,epoch,run,"sync","prepare_raw","2.7.0");s.finish(run,"completed",JSONObject().put("succeeded",2));return run
+        val run=UUID.randomUUID().toString();val handle=s.begin(account,epoch,run,"sync","prepare_raw","2.7.0");s.finish(handle["execution_id"] as String,"completed",JSONObject().put("succeeded",2));return run
     }
     private fun ack(batch:JSONObject)=JSONObject().put("contract_version",1).put("kind","work_log").put("batch_id",batch.getString("batch_id"))
         .put("ack_seq",batch.getJSONArray("rows").getJSONObject(batch.getJSONArray("rows").length()-1).getLong("seq"))
@@ -85,7 +85,9 @@ class NativeWorkLogStoreTest {
         assertNull(s.nextBatch(owner));assertNull(s.pendingProbe(owner))
     }
     @Test fun sizeCapAndMissingServerStreamRotateEpochWithoutLeakingOldOwner() {
-        val s=store(10);complete(s);assertTrue(s.dates(owner).isEmpty())
+        val s=store(10);complete(s)
+        assertTrue(root.listFiles()!!.filter {it.extension=="jsonl"}.sumOf {it.length()}<=10)
+        assertTrue(s.dates(owner).isEmpty())
         val gap=JSONObject(s.nextBatch(owner)!!)
         assertEquals(0,gap.getJSONArray("rows").length())
         assertEquals(owner,gap.getString("owner_user_id"))

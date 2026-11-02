@@ -21,6 +21,7 @@ class NativeWorkLogStore(
     private val now: () -> Long = System::currentTimeMillis,
     private val maxBytes: Long = 20L*1024*1024,
     private val installId:String?=null,
+    private val fault:(String)->Unit={}, // deterministic IO crash points for file-backed tests
 ) {
     private val mutex=Any()
     private var recovered=false
@@ -41,44 +42,191 @@ class NativeWorkLogStore(
         root.mkdirs()
         RandomAccessFile(File(root,"writer.lock"),"rw").use { lock -> lock.channel.lock().use {
             val file=AtomicFile(File(root,"state.json"))
-            val state=if(file.baseFile.exists()||File(root,"state.json.bak").exists()) JSONObject(file.openRead().bufferedReader().use { it.readText() })
-                else JSONObject().put("format_version",1).put("install_id",installId?:UUID.randomUUID().toString()).put("streams",JSONObject()).put("current",JSONObject()).put("active",JSONObject())
-            check(state.optInt("format_version",1)==1) {"work_log_schema_unsupported"}
-            if(!recovered) { recover(state);recovered=true }
+            val backup=File(root,"state.json.bak").exists()
+            val state=if(file.baseFile.exists()||backup) JSONObject(file.openRead().bufferedReader().use { it.readText() })
+                else JSONObject().put("format_version",2).put("install_id",installId?:UUID.randomUUID().toString())
+                    .put("store_generation",UUID.randomUUID().toString()).put("execution_high_water",0)
+                    .put("streams",JSONObject()).put("current",JSONObject()).put("active",JSONObject())
+            check(state.optInt("format_version",1) in 1..2) {"work_log_schema_unsupported"}
+            if(state.optInt("format_version",1)==1) migrate(state)
+            // Repair is also necessary after an IO error in this live process. It must
+            // not interrupt the other engines' surviving executions (Astra R1).
+            if(!recovered||backup||state.has("pending_append")) {
+                scan(state)
+                repairAppend(state)
+                save(state)
+            }
+            if(!recovered) {
+                for(id in state.getJSONObject("active").keys().asSequence().toList())
+                    terminal(state,id,"interrupted",JSONObject().put("failed",1))
+                recovered=true
+            }
             cleanup(state)
             block(state)
         }}
     }
     private fun save(state:JSONObject) {
+        fault("save_before")
         val file=AtomicFile(File(root,"state.json"));val output=file.startWrite()
         try {output.write(state.toString().toByteArray(Charsets.UTF_8));file.finishWrite(output)}
         catch(e:Exception){file.failWrite(output);throw e}
+        fault("save_after")
     }
     private fun days()=root.listFiles { f->Regex("^\\d{4}-\\d{2}-\\d{2}\\.jsonl$").matches(f.name) }?.sortedBy { it.name } ?: emptyList()
     private fun day(time:Long)=SimpleDateFormat("yyyy-MM-dd",Locale.US).format(Date(time))
     private fun utc(time:Long)=SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",Locale.US).apply {timeZone=TimeZone.getTimeZone("UTC")}.format(Date(time))
     private fun rows(file:File):List<JSONObject> = file.useLines { lines->lines.filter { it.isNotEmpty() }.map { JSONObject(it) }.toList() }
-    private fun recover(state:JSONObject) {
-        // Only a trailing partial line is uncommitted. Invalid complete records fail closed.
+    private val rowFields=setOf("seq","occurred_at_client","run_id","category","stage","result_code","counts","duration_ms","app_version")
+    private val batchFields=setOf("contract_version","kind","owner_user_id","install_id","stream_epoch","batch_id","expected_ack_seq","rows","gaps")
+    private val safeMax=9007199254740991L
+    private fun integer(value:Any,min:Long=0):Long {
+        require(value is Int||value is Long)
+        return (value as Number).toLong().also {require(it in min..safeMax)}
+    }
+    private fun executionNumber(state:JSONObject,id:String):Long {
+        val prefix=state.getString("store_generation")+":"
+        require(id.startsWith(prefix))
+        val tail=id.removePrefix(prefix)
+        require(Regex("^[1-9][0-9]*$").matches(tail))
+        return tail.toLong().also {require(it in 1..safeMax)}
+    }
+    private fun same(a:Any?,b:Any?):Boolean = when {
+        a is JSONObject && b is JSONObject -> a.keys().asSequence().toSet()==b.keys().asSequence().toSet() && a.keys().asSequence().all {same(a.get(it),b.get(it))}
+        a is JSONArray && b is JSONArray -> a.length()==b.length() && (0 until a.length()).all {same(a.get(it),b.get(it))}
+        a is Number && b is Number -> a.toString()==b.toString()
+        else -> a==b
+    }
+    /** Validated projection: local wrapper fields never escape through read/export/batch. */
+    private fun wire(row:JSONObject):JSONObject {
+        require(row.keys().asSequence().toSet()==rowFields)
+        integer(row.get("seq"),1)
+        require(Regex("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?Z$").matches(row.getString("occurred_at_client")))
+        validate("unbound","unbound",row.getString("run_id"),row.getString("category"),row.getString("stage"),row.getString("result_code"),row.getJSONObject("counts"),integer(row.get("duration_ms")),row.getString("app_version"))
+        require(row.toString().toByteArray(Charsets.UTF_8).size<=1024)
+        return JSONObject().also {out->rowFields.forEach {out.put(it,row.get(it))}}
+    }
+    private fun validateRecord(state:JSONObject,record:JSONObject) {
+        val row=wire(record.getJSONObject("row"))
+        val owner=record.getString("owner")
+        validate(owner,record.getString("login_epoch"),row.getString("run_id"),row.getString("category"),row.getString("stage"),row.getString("result_code"),row.getJSONObject("counts"),row.getLong("duration_ms"),row.getString("app_version"))
+        require(record.get("terminal") is Boolean)
+        require(record.getString("install_id")==state.getString("install_id"))
+        val stream=state.getJSONObject("streams").getJSONObject(record.getString("stream_epoch"))
+        require(stream.getString("owner")==owner)
+        when(record.optInt("record_version",1)) {
+            1 -> require(!record.has("execution_id"))
+            2 -> {
+                executionNumber(state,record.getString("execution_id"))
+                val corr=record.opt("correlation_run_id")
+                when(record.getString("correlation_kind")) {
+                    "keyed" -> require(corr is String&&uuid.matches(corr)&&corr==row.getString("run_id")&&owner!="unbound"&&record.getString("login_epoch")!="unbound")
+                    "unbound","legacy_unknown" -> require(corr==JSONObject.NULL)
+                    else -> error("work_log_correlation_invalid")
+                }
+                if(record.isNull("start_seq")||record.isNull("start_stream_epoch")) {
+                    require(record.getString("correlation_kind")=="legacy_unknown"&&record.isNull("start_seq")&&record.isNull("start_stream_epoch"))
+                } else {
+                    require(uuid.matches(record.getString("start_stream_epoch")))
+                    integer(record.get("start_seq"),1)
+                }
+            }
+            else -> error("work_log_record_unsupported")
+        }
+    }
+    private fun matching(scope:JSONObject,record:JSONObject):Boolean {
+        require(scope.getString("owner")==record.getString("owner")&&scope.getString("login_epoch")==record.getString("login_epoch")&&scope.getString("wire_run_id")==record.getJSONObject("row").getString("run_id"))
+        require(same(scope.get("start_seq"),record.get("start_seq"))&&same(scope.get("start_stream_epoch"),record.get("start_stream_epoch")))
+        return true
+    }
+    private fun scan(state:JSONObject) {
+        val seen=mutableSetOf<String>()
         for(file in days()) {
             RandomAccessFile(file,"rw").use { f->
                 var size=f.length()
                 if(size>0) {f.seek(size-1);if(f.read()!=10){while(size>0){size--;f.seek(size);if(f.read()==10){size++;break}};f.setLength(size);f.fd.sync()}}
             }
-            for(row in rows(file)) {
-                val stream=state.getJSONObject("streams").optJSONObject(row.getString("stream_epoch")) ?: error("work_log_stream_missing")
-                stream.put("last_seq",maxOf(stream.optLong("last_seq"),row.getJSONObject("row").getLong("seq")))
-                if(row.optBoolean("terminal"))state.getJSONObject("active").remove(row.getJSONObject("row").getString("run_id"))
+            for(record in rows(file)) {
+                validateRecord(state,record)
+                val row=record.getJSONObject("row");val epoch=record.getString("stream_epoch");val seq=row.getLong("seq")
+                check(seen.add("$epoch:$seq")) {"work_log_sequence_duplicate"}
+                val stream=state.getJSONObject("streams").getJSONObject(epoch)
+                stream.put("last_seq",maxOf(integer(stream.get("last_seq")),seq))
+                if(record.optInt("record_version",1)==2) {
+                    val id=record.getString("execution_id")
+                    state.put("execution_high_water",maxOf(integer(state.get("execution_high_water")),executionNumber(state,id)))
+                    val scope=state.getJSONObject("active").optJSONObject(id)
+                    if(record.getBoolean("terminal")&&scope!=null&&matching(scope,record))state.getJSONObject("active").remove(id)
+                }
             }
         }
-        // A new process has no surviving Dart runs. This runs once, not per engine.
-        val active=state.getJSONObject("active")
-        for(id in active.keys().asSequence().toList()) {
-            val run=active.getJSONObject(id)
-            append(state,run.getString("owner"),run.getString("login_epoch"),id,run.getString("category"),run.getString("stage"),"interrupted",JSONObject().put("failed",1),maxOf(0,now()-run.getLong("started_ms")),run.getString("app_version"),true)
-            active.remove(id)
+        // Every unACKed reserved seq must be backed by a row, gap or the
+        // single write-ahead record. Do not invent gaps on corruption.
+        for(epoch in state.getJSONObject("streams").keys()) {
+            val stream=state.getJSONObject("streams").getJSONObject(epoch)
+            val ack=integer(stream.get("ack_seq"));val last=integer(stream.get("last_seq"))
+            require(ack<=last)
+            val ranges=seen.filter {it.startsWith("$epoch:")}.map {it.substringAfter(':').toLong().let {n->n to n}}.toMutableList()
+            val gaps=stream.getJSONArray("gaps")
+            for(i in 0 until gaps.length()) {
+                val gap=gaps.getJSONObject(i);val from=integer(gap.get("from_seq"),1);val to=integer(gap.get("to_seq"),1)
+                require(from<=to&&to<=last);ranges.add(from to to)
+            }
+            state.optJSONObject("pending_append")?.getJSONObject("record")?.let {record->
+                if(record.getString("stream_epoch")==epoch)record.getJSONObject("row").getLong("seq").let {ranges.add(it to it)}
+            }
+            var covered=ack
+            for((from,to) in ranges.sortedBy {it.first}) {
+                if(to<=covered)continue
+                check(from<=covered+1) {"work_log_sequence_gap"}
+                covered=maxOf(covered,to)
+            }
+            check(covered==last) {"work_log_sequence_gap"}
         }
+    }
+    private fun migrate(state:JSONObject) {
+        scan(state) // Never run v1's terminal-by-run_id active deletion.
+        val old=state.getJSONObject("active");val active=JSONObject()
+        val generation=UUID.randomUUID().toString();var high=0L
+        for(id in old.keys().asSequence().toList().sorted()) {
+            require(uuid.matches(id))
+            val scope=JSONObject(old.getJSONObject(id).toString())
+            validate(scope.getString("owner"),scope.getString("login_epoch"),id,scope.getString("category"),scope.getString("stage"),"interrupted",JSONObject().put("failed",1),0,scope.getString("app_version"))
+            scope.put("wire_run_id",id).put("correlation_run_id",JSONObject.NULL).put("correlation_kind","legacy_unknown")
+                .put("start_seq",JSONObject.NULL).put("start_stream_epoch",JSONObject.NULL)
+            active.put("$generation:${++high}",scope)
+        }
+        state.put("format_version",2).put("store_generation",generation).put("execution_high_water",high).put("active",active)
         save(state)
+        fault("migrated")
+    }
+    private fun repairAppend(state:JSONObject,fresh:Boolean=false) {
+        val pending=state.optJSONObject("pending_append") ?: return
+        val record=pending.getJSONObject("record");validateRecord(state,record)
+        val preparedId=record.getString("execution_id")
+        state.put("execution_high_water",maxOf(integer(state.get("execution_high_water")),executionNumber(state,preparedId)))
+        val date=pending.getString("date");require(Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(date))
+        val file=File(root,"$date.jsonl")
+        // The live writer has just reserved a new seq. Only repair/replay needs
+        // the history search; ordinary appends must not reread 20 MiB each time.
+        val existing=if(fresh)emptyList() else days().flatMap {rows(it)}.filter {it.getString("stream_epoch")==record.getString("stream_epoch")&&it.getJSONObject("row").getLong("seq")==record.getJSONObject("row").getLong("seq")}
+        check(existing.size<=1)
+        if(existing.isNotEmpty()) {
+            check(same(existing.single(),record)) {"work_log_append_conflict"}
+            check(file.exists()&&rows(file).any {same(it,record)})
+            // The previous call may have failed after write but before fsync.
+            RandomAccessFile(file,"rw").use {it.fd.sync()}
+        }
+        else {
+            val bytes=(record.toString()+"\n").toByteArray(Charsets.UTF_8)
+            FileOutputStream(file,true).use {out->
+                val half=bytes.size/2;out.write(bytes,0,half);fault("append_half")
+                out.write(bytes,half,bytes.size-half);fault("appended");out.fd.sync();fault("synced")
+            }
+        }
+        val id=record.getString("execution_id")
+        if(record.getBoolean("terminal"))state.getJSONObject("active").remove(id)
+        else state.getJSONObject("active").put(id,pending.getJSONObject("scope"))
+        state.remove("pending_append");save(state);fault("committed")
     }
     private fun stream(state:JSONObject,owner:String):Pair<String,JSONObject> {
         val current=state.getJSONObject("current")
@@ -86,7 +234,7 @@ class NativeWorkLogStore(
             val epoch=UUID.randomUUID().toString()
             current.put(owner,epoch)
             state.getJSONObject("streams").put(epoch,JSONObject().put("owner",owner).put("last_seq",0).put("ack_seq",0).put("gaps",JSONArray()))
-            save(state) // identity exists durably before the first append
+            save(state)
         }
         val epoch=current.getString(owner)
         return epoch to state.getJSONObject("streams").getJSONObject(epoch)
@@ -95,48 +243,56 @@ class NativeWorkLogStore(
         require(owner=="unbound"||uuid.matches(owner))
         require(loginEpoch=="unbound"||Regex("^[0-9a-f]{64}$").matches(loginEpoch))
         require(uuid.matches(run)&&codes.getJSONObject("categories").has(category)&&codes.getJSONObject("stages").has(stage)&&codes.getJSONObject("result_codes").has(result))
-        require(duration in 0..9007199254740991L&&Regex("^[0-9]+\\.[0-9]+\\.[0-9]+(?:\\+[0-9]+)?$").matches(version))
+        require(duration in 0..safeMax&&Regex("^[0-9]+\\.[0-9]+\\.[0-9]+(?:\\+[0-9]+)?$").matches(version)&&version.length<=32)
         require(counts.length() in 1..4)
         for(key in counts.keys()) {
-            val v=counts.get(key)
-            require(key in setOf("attempted","succeeded","waiting","failed") && (v is Int||v is Long) && (v as Number).toLong() in 0..9007199254740991L)
+            require(key in setOf("attempted","succeeded","waiting","failed"));integer(counts.get(key))
         }
     }
-    private fun append(state:JSONObject,owner:String,loginEpoch:String,run:String,category:String,stage:String,result:String,counts:JSONObject,duration:Long,version:String,terminal:Boolean=false):JSONObject {
-        validate(owner,loginEpoch,run,category,stage,result,counts,duration,version)
-        val (epoch,stream)=stream(state,owner)
-        val sequence=stream.getLong("last_seq")+1
-        check(sequence in 1..9007199254740991L)
-        val wire=JSONObject().put("seq",sequence).put("occurred_at_client",utc(now())).put("run_id",run).put("category",category).put("stage",stage).put("result_code",result).put("counts",counts).put("duration_ms",duration).put("app_version",version)
-        require(wire.toString().toByteArray().size<=1024)
-        val record=JSONObject().put("owner",owner).put("login_epoch",loginEpoch).put("install_id",state.getString("install_id")).put("stream_epoch",epoch).put("row",wire).put("terminal",terminal)
-        FileOutputStream(File(root,"${day(now())}.jsonl"),true).use {it.write((record.toString()+"\n").toByteArray(Charsets.UTF_8));it.fd.sync()}
-        stream.put("last_seq",sequence);if(terminal)state.getJSONObject("active").remove(run);save(state);cleanup(state)
+    private fun append(state:JSONObject,id:String,scope:JSONObject,result:String,counts:JSONObject,duration:Long,terminal:Boolean):JSONObject {
+        validate(scope.getString("owner"),scope.getString("login_epoch"),scope.getString("wire_run_id"),scope.getString("category"),scope.getString("stage"),result,counts,duration,scope.getString("app_version"))
+        val (epoch,stream)=stream(state,scope.getString("owner"));val seq=integer(stream.get("last_seq"))+1
+        check(seq in 1..safeMax)
+        val row=JSONObject().put("seq",seq).put("occurred_at_client",utc(now())).put("run_id",scope.getString("wire_run_id"))
+            .put("category",scope.getString("category")).put("stage",scope.getString("stage")).put("result_code",result)
+            .put("counts",counts).put("duration_ms",duration).put("app_version",scope.getString("app_version"))
+        wire(row)
+        val record=JSONObject().put("owner",scope.getString("owner")).put("login_epoch",scope.getString("login_epoch"))
+            .put("install_id",state.getString("install_id")).put("stream_epoch",epoch).put("row",row).put("terminal",terminal)
+            .put("record_version",2).put("execution_id",id).put("start_stream_epoch",scope.get("start_stream_epoch")).put("start_seq",scope.get("start_seq"))
+            .put("correlation_run_id",scope.get("correlation_run_id")).put("correlation_kind",scope.get("correlation_kind"))
+        stream.put("last_seq",seq)
+        state.put("pending_append",JSONObject().put("record",record).put("date",day(now())).put("scope",scope))
+        save(state);fault("prepared");repairAppend(state,fresh=true)
+        cleanup(state) // enforce the cap before returning, not on the next call
         return record
     }
-    fun begin(owner:String?,loginEpoch:String,run:String,category:String,stage:String,version:String,engine:String="native"):Map<String,Any> = locked { state->
-        val bound=owner ?: "unbound"
-        require(!state.getJSONObject("active").has(run))
-        validate(bound,loginEpoch,run,category,stage,"started",JSONObject().put("attempted",0),0,version)
-        state.getJSONObject("active").put(run,JSONObject().put("owner",bound).put("login_epoch",loginEpoch).put("category",category).put("stage",stage).put("started_ms",now()).put("app_version",version).put("engine",engine));save(state)
-        val record=append(state,bound,loginEpoch,run,category,stage,"started",JSONObject().put("attempted",0),0,version)
-        mapOf("run_id" to run,"stream_epoch" to record.getString("stream_epoch"))
+    fun begin(owner:String?,loginEpoch:String,correlationRunId:String?,category:String,stage:String,version:String,engine:String="native"):Map<String,Any?> = locked {state->
+        val bound=owner ?: "unbound";val wireId=correlationRunId ?: UUID.randomUUID().toString()
+        validate(bound,loginEpoch,wireId,category,stage,"started",JSONObject().put("attempted",0),0,version)
+        if(correlationRunId!=null)require(bound!="unbound"&&loginEpoch!="unbound")
+        val (epoch,stream)=stream(state,bound)
+        val no=integer(state.get("execution_high_water"))+1;check(no in 1..safeMax)
+        val id="${state.getString("store_generation")}:$no"
+        check(!state.getJSONObject("active").has(id))
+        val scope=JSONObject().put("owner",bound).put("login_epoch",loginEpoch).put("category",category).put("stage",stage)
+            .put("started_ms",now()).put("app_version",version).put("engine",engine).put("wire_run_id",wireId)
+            .put("correlation_run_id",correlationRunId ?: JSONObject.NULL).put("correlation_kind",if(correlationRunId==null)"unbound" else "keyed")
+            .put("start_stream_epoch",epoch).put("start_seq",stream.getLong("last_seq")+1)
+        state.put("execution_high_water",no);state.getJSONObject("active").put(id,scope)
+        val record=append(state,id,scope,"started",JSONObject().put("attempted",0),0,false)
+        mapOf("execution_id" to id,"wire_run_id" to wireId,"correlation_run_id" to correlationRunId,"stream_epoch" to record.getString("stream_epoch"),"start_seq" to record.getJSONObject("row").getLong("seq"))
     }
-    fun finish(run:String,result:String,counts:JSONObject):Unit = locked {state->
-        val active=state.getJSONObject("active")
-        val scope=active.optJSONObject(run) ?: error("work_log_run_missing")
-        append(state,scope.getString("owner"),scope.getString("login_epoch"),run,scope.getString("category"),scope.getString("stage"),result,counts,maxOf(0,now()-scope.getLong("started_ms")),scope.getString("app_version"),true)
-        active.remove(run);save(state);cleanup(state)
+    private fun terminal(state:JSONObject,id:String,result:String,counts:JSONObject) {
+        executionNumber(state,id)
+        val scope=state.getJSONObject("active").optJSONObject(id) ?: error("work_log_run_missing")
+        append(state,id,scope,result,counts,maxOf(0,now()-scope.getLong("started_ms")),true)
     }
+    fun finish(executionId:String,result:String,counts:JSONObject):Unit = locked {state->terminal(state,executionId,result,counts)}
     fun interruptEngine(engine:String):Unit = locked {state->
-        val active=state.getJSONObject("active")
-        for(id in active.keys().asSequence().toList()) {
-            val run=active.getJSONObject(id)
-            if(run.optString("engine")!=engine)continue
-            append(state,run.getString("owner"),run.getString("login_epoch"),id,run.getString("category"),run.getString("stage"),"interrupted",JSONObject().put("failed",1),maxOf(0,now()-run.getLong("started_ms")),run.getString("app_version"),true)
-            active.remove(id)
-        }
-        save(state)
+        for(id in state.getJSONObject("active").keys().asSequence().toList())
+            if(state.getJSONObject("active").getJSONObject(id).optString("engine")==engine)
+                terminal(state,id,"interrupted",JSONObject().put("failed",1))
     }
     private fun addGap(stream:JSONObject,seq:Long,reason:String="retention") {
         if(seq<=stream.getLong("ack_seq"))return
@@ -189,7 +345,7 @@ class NativeWorkLogStore(
         require(category==null||codes.getJSONObject("categories").has(category))
         val file=File(root,"$date.jsonl")
         require(offset>=0&&limit in 1..500)
-        if(!file.exists())emptyList() else file.useLines {lines->lines.map {JSONObject(it)}.filter {it.getString("owner")==owner&&(category==null||it.getJSONObject("row").getString("category")==category)}.drop(offset).take(limit).map {it.getJSONObject("row").toString()}.toList()}
+        if(!file.exists())emptyList() else file.useLines {lines->lines.map {JSONObject(it)}.filter {it.getString("owner")==owner&&(category==null||it.getJSONObject("row").getString("category")==category)}.drop(offset).take(limit).map {wire(it.getJSONObject("row")).toString()}.toList()}
     }
     /** One immutable in-flight batch per stream. Owner is checked again at send/ACK. */
     fun nextBatch(owner:String):String? = locked {state->
@@ -197,14 +353,20 @@ class NativeWorkLogStore(
         for(epoch in state.getJSONObject("streams").keys()) {
             val stream=state.getJSONObject("streams").getJSONObject(epoch)
             if(stream.getString("owner")!=owner||stream.optBoolean("blocked")||stream.has("probe"))continue
-            if(stream.has("pending"))return@locked stream.getJSONObject("pending").toString()
+            if(stream.has("pending")) {
+                val pending=stream.getJSONObject("pending")
+                require(pending.keys().asSequence().toSet()==batchFields)
+                for(i in 0 until pending.getJSONArray("rows").length())wire(pending.getJSONArray("rows").getJSONObject(i))
+                require(pending.toString().toByteArray(Charsets.UTF_8).size<=16384)
+                return@locked pending.toString()
+            }
             val ack=stream.getLong("ack_seq")
             if(ack>=stream.getLong("last_seq"))continue
             val earliest=java.util.PriorityQueue<JSONObject>(compareByDescending {it.getLong("seq")})
             for(file in days())file.forEachLine {line->
                 val record=JSONObject(line)
                 if(record.getString("owner")==owner&&record.getString("stream_epoch")==epoch) {
-                    val row=record.getJSONObject("row")
+                    val row=wire(record.getJSONObject("row"))
                     val skipped=stream.getJSONArray("gaps")
                     if(row.getLong("seq")>ack&&(0 until skipped.length()).none {val gap=skipped.getJSONObject(it);row.getLong("seq") in gap.getLong("from_seq")..gap.getLong("to_seq")}) {earliest.add(row);if(earliest.size>32)earliest.poll()}
                 }
@@ -309,7 +471,7 @@ class NativeWorkLogStore(
         directory.mkdirs();val copy=File(directory,"work-log-$date-${UUID.randomUUID()}.jsonl")
         FileOutputStream(copy).use {out->
             val file=File(root,"$date.jsonl")
-            if(file.exists())file.forEachLine {line->val record=JSONObject(line);val row=record.getJSONObject("row");if(record.getString("owner")==owner&&(category==null||row.getString("category")==category))out.write((row.toString()+"\n").toByteArray())}
+            if(file.exists())file.forEachLine {line->val record=JSONObject(line);val row=wire(record.getJSONObject("row"));if(record.getString("owner")==owner&&(category==null||row.getString("category")==category))out.write((row.toString()+"\n").toByteArray())}
             out.fd.sync()
         }
         copy.path
