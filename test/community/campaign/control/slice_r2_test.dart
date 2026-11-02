@@ -1,5 +1,7 @@
 // Astra M1f Dart 670b6b74 재대조 R2-P2-A~E: 고정 반례 B1~B6·C1·E1·A1~A3의 기대 동작.
 
+import 'dart:async';
+
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/campaign/control/control_channel.dart';
@@ -11,6 +13,7 @@ import 'package:safetyreport/community/campaign/slice/slice_units.dart';
 import 'package:safetyreport/community/campaign/slice/slice_wiring.dart';
 import 'package:safetyreport/community/catchup/auth_fence_port.dart';
 import 'package:safetyreport/community/catchup/catchup_model.dart';
+import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/consent_catchup.dart';
 import 'package:safetyreport/services/background_login_check.dart'
     show dispatchCampaignWake;
@@ -367,6 +370,7 @@ void main() {
   });
   r3Tests(() => h, () => native, () => mh, validAuth);
   r4Tests(() => h, () => native, () => mh, validAuth);
+  r5Tests(() => h, () => native, () => mh.store);
 }
 
 
@@ -672,6 +676,98 @@ void r4Tests(CH Function() hh, FakeNative Function() nn, m2.Harness Function() m
       );
       expect(ran, 1);
       expect(res.status, 'CleanupPending');
+    });
+  });
+}
+
+
+void r5Tests(CH Function() hh, FakeNative Function() nn, CommunityStore Function() mm0) {
+  group('R5-P2-A AlreadyEntered 관찰은 미사용 증거가 아니다', () {
+    test('같은 permit을 보는 두 번째 withWrite는 body 0이고 원 Future 종료 전에 permit을 닫지 않는다', () async {
+      String? replayPermit;
+      final c = CampaignControlClient(
+        (String m, Map<String, Object?> a) async {
+          if (m == 'beginWrite' && replayPermit != null) {
+            // 같은 beginWrite requestId 재생: 기존 permit을 그대로 돌려준다(grant:false).
+            return {'protocol': 1, 'code': 'Granted', 'grant': false, 'permitId': replayPermit};
+          }
+          return nn().invoke(m, a);
+        },
+        newRequestId: hh().req,
+      );
+      await c.status();
+      final ex = ControlExecutor(control: c, newRequestId: hh().req);
+      final gate = Completer<void>();
+      var secondBody = 0;
+      await ex.withUnit<void>(
+        unit: 'U-M2', dbUuid: 'dbA', scope: null,
+        body: (f, ch) async {
+          final first = ex.withWrite<int>(f, () async {
+            await gate.future;
+            return 1;
+          });
+          // 원 실행이 permit을 InUse로 만들 때까지 기다린다.
+          for (var i = 0; i < 200 && await hh().count('permit', where: "state='inUse'") == 0; i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 5));
+          }
+          expect(await hh().count('permit', where: "state='inUse'"), 1);
+          replayPermit =
+              (await hh().l.rows('permit', where: "state='inUse'")).single['id'] as String;
+          final second = await ex.withWrite<int>(f, () async {
+            secondBody++;
+            return 2;
+          });
+          expect(second.didRun, isFalse);
+          expect(second.grant, 'AlreadyEntered');
+          expect(secondBody, 0);
+          // 원 Future가 아직 끝나지 않았다: InUse가 유지되어야 하고 drain도 닫힌 것으로 보면 안 된다.
+          expect(await hh().count('permit', where: "state='inUse'"), 1);
+          replayPermit = null;
+          gate.complete();
+          expect((await first).value, 1);
+          expect(await hh().count('permit', where: "state!='closed'"), 0,
+              reason: '원 Future가 끝난 뒤 그 호출의 actualTxnEnd로만 닫힌다');
+        },
+      );
+    });
+
+    test('claimed handle의 enterUnit이 AlreadyEntered: End하지 않고 관찰만 보고', () async {
+      final c0 = CampaignControlClient(nn().invoke, newRequestId: hh().req);
+      await c0.status();
+      final handle = (await c0.enterOrCoalesceDriver('dbA')).data['handle'] as String;
+      expect((await c0.enterUnit(handle, hh().req())).data['grant'], isTrue); // 다른 실행이 이미 들어왔다
+      final cnt = _Count();
+      CampaignSliceWiring.units.add(_CountingUnit('U-M2', cnt));
+      final r = await CampaignSliceWiring.runSliceFromTrigger(mm0(), 'wake',
+          claimedHandle: handle);
+      expect(r!.reason, 'AlreadyEntered');
+      expect(r.trace, contains('observation_only:$handle'));
+      expect(cnt.runs, 0);
+      expect(await hh().pstate(handle), 'running', reason: '남의 실행을 끝내지 않는다');
+    });
+
+    test('#23 enterProtected 비grant(AlreadyEntered): 다른 실행의 보호 permit을 닫지 않는다', () async {
+      var closeCalls = 0;
+      final spy = CampaignControlClient(
+        (String m, Map<String, Object?> a) async {
+          if (m == 'closeProtected') closeCalls++;
+          if (m == 'enterProtected') {
+            return {'protocol': 1, 'code': 'AlreadyEntered', 'grant': false, 'replayed': false};
+          }
+          return nn().invoke(m, a);
+        },
+        newRequestId: hh().req,
+      );
+      await spy.status();
+      var ran = 0;
+      final res = await CampaignLifecycle(spy).stopAndPrepare<int>(
+        ownerId: 'acct', kind: ProtectedKind.communityPrepare, dbUuid: 'dbA',
+        body: () async => ++ran,
+      );
+      expect(res.status, 'Denied');
+      expect(res.detail, 'AlreadyEntered');
+      expect(ran, 0);
+      expect(closeCalls, 0, reason: '관찰을 미사용 증거로 승격하지 않는다');
     });
   });
 }

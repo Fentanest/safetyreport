@@ -259,6 +259,12 @@ class CampaignSliceRunner {
       return SliceResult(SliceStatus.unavailable, 'slice_failed', trace);
     }
     if (!out.didRun) {
+      // AlreadyEntered는 기존 입장의 관찰이다: 그 실행이 끝났는지 확인할 수 없으므로 End하지 않고
+      // 관찰만 보고한다(다른 호출의 살아 있는 실행을 끝내지 않는다).
+      if (out.grant == 'AlreadyEntered') {
+        trace.add('observation_only:$driverHandle');
+        return SliceResult(SliceStatus.waiting, 'AlreadyEntered', trace);
+      }
       // 입장 거절: native가 Reserved를 never_entered로 종료한다. 입장 못한 handle은 여기서 끝낸다.
       if (claimedHandle != null && !await releaseClaimed()) {
         return SliceResult(SliceStatus.unavailable, 'cleanup_pending', trace);

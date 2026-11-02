@@ -83,8 +83,9 @@ class CampaignLifecycle {
             () async => (await client.closeProtected(permit)).toRes(), permitClosedConfirmed);
         final e = await client.enterProtected(permit);
         if (!e.grant) {
-          final err = await closePermit();
-          if (err != null) return LifecycleResult('CleanupPending', null, permit);
+          // 최초 실행권이 아니다: native가 거절하며 Closed로 처리했거나(Denied), 다른 실행이 이미
+          // 들어와 있다(AlreadyEntered/InUse). 후자는 **관찰**일 뿐 미사용 permit이 아니므로 우리가
+          // 닫지 않는다 — 그 실행의 실제 종료 뒤 그 호출이 Close한다.
           return LifecycleResult('Denied', null, e.code);
         }
         final actual = Future<T>.sync(body);

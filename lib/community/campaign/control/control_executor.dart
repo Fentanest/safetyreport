@@ -186,18 +186,17 @@ class ControlExecutor {
     try {
       enter = await control.enterWrite(permit, newRequestId());
     } catch (e) {
-      // 입장 호출이 예외로 끝났다: tx를 시작한 적이 없으므로 permit을 닫는다.
-      final err = await _closeUnusedPermit(permit);
+      // 입장 호출이 예외로 끝났다: tx를 시작한 적이 없다. 아직 Granted라면 abandon으로 닫는다.
+      // abandon이 확인되지 않으면(이미 InUse일 수 있음) InUse를 actualTxnEnd로 닫지 않는다 —
+      // 그 permit의 실행이 없다/끝났다는 확인이 없으므로 의무를 보존하고 알린다.
+      final err = await _abandonUnusedPermit(permit);
       if (err == null) rethrow;
       throw UnitCleanupPending(permit, err);
     }
     if (!_first(enter)) {
-      // grant가 아닌 응답: Closed(native가 닫음)가 아니라 AlreadyEntered/InUse 등이면 우리가 tx를
-      // 시작하지 않은 채 permit이 열려 있을 수 있다 → 닫는다.
-      if (enter.status != 'Closed') {
-        final err = await _closeUnusedPermit(permit);
-        if (err != null) throw UnitCleanupPending(permit, err);
-      }
+      // grant가 아닌 응답(AlreadyEntered/InUse/Closed 등)은 **기존 실행의 상태 관찰**이다. 실행권이
+      // 없으므로 body는 0이고, permit은 닫지 않는다: InUse의 종료는 원 실행의 실제 Future가 끝난
+      // 뒤 그 호출의 actualTxnEnd만 한다 (core §4.3).
       return UnitOutcome.skipped(enter.status);
     }
     // 동기 예외도 actual Future의 종료로 포착한다.
@@ -215,16 +214,11 @@ class ControlExecutor {
     }
   }
 
-  /// 실행한 적 없는 permit을 닫는다: abandon(Granted) → 안 되면 actualTxnEnd(이미 InUse). null이면 성공.
-  Future<Object?> _closeUnusedPermit(String permit) async {
-    final a = await retryConfirmed(
-        () => control.abandonWrite(permit, newRequestId()), permitClosedConfirmed,
-        attempts: 2);
-    if (a == null) return null;
-    return retryConfirmed(
-        () => control.actualTxnEnd(permit, newRequestId()), permitClosedConfirmed,
-        attempts: 2);
-  }
+  /// 실행한 적 없는 Granted permit을 abandon으로만 닫는다. null이면 확인된 성공이다.
+  /// abandon이 거절(InvalidTransition 등)이면 InUse일 수 있으므로 다른 방법으로 닫지 않는다.
+  Future<Object?> _abandonUnusedPermit(String permit) => retryConfirmed(
+      () => control.abandonWrite(permit, newRequestId()), permitClosedConfirmed,
+      attempts: 2);
 
   /// 공통 인증 세대 계약 §4 `withAuthWrite`: native permit(실행권)이 **바깥**, community writer tx 안의
   /// SQL 검증(`checkInTx`)이 **안쪽**이다. permit은 인증 승인이 아니며 인증 세대를 native에 복제하지
