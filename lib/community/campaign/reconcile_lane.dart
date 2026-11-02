@@ -21,6 +21,7 @@ import '../v3/wire.dart' show v3Hash;
 import 'campaign_store.dart';
 import 'reconcile_model.dart';
 import 'reconcile_rec_store.dart';
+import 'reconcile_scope_fence.dart';
 import 'reconcile_sender.dart';
 import 'reconcile_transport.dart';
 import 'run_key.dart';
@@ -34,8 +35,12 @@ Future<StepResult> runReconcileStep({
   required Future<IssuedUploadSession> Function() sessionFactory,
   required Future<Uint8List> Function(Uint8List) sign,
 
-  /// tx 안 ScopeFence (M1f ScopeSnapshot 일치·work_generation 등). 생략 불가.
-  required Future<bool> Function(DatabaseExecutor tx) scopeFence,
+  /// tx 안 ScopeFence. 직접 주입하거나(M1f 등), 공통 AuthCommitFence의 [ticket]+[authVerifier]를
+  /// 주면 제품 기본 구현([campaignProductScopeFence], 소비 쪽만)을 쓴다. 둘 다 없으면
+  /// 시작하지 않는다(true로 열리는 fallback 없음 — 공통 서비스 공급이 없으면 대기).
+  Future<bool> Function(DatabaseExecutor tx)? scopeFence,
+  AuthTicketView? ticket,
+  AuthTxVerifier? authVerifier,
 
   /// 호출자 current (로그인/epoch/snapshot live 동등). 생략 불가: true로 열리는
   /// fallback을 두지 않는다.
@@ -50,6 +55,9 @@ Future<StepResult> runReconcileStep({
 }) async {
   // D54: 앱 UploadPause 중에는 어떤 I/O도 하지 않는다.
   if (uploadPause) return const StepWaitExternal('upload_resume');
+  if (scopeFence == null && (ticket == null || authVerifier == null)) {
+    throw ArgumentError('scopeFence 또는 AuthTicket+AuthTxVerifier가 필요하다');
+  }
   final owned = store ?? await CommunityStore.open(factory: dbFactory);
   final campaignStore = CampaignStore(owned.db);
   await campaignStore.init();
@@ -77,7 +85,13 @@ Future<StepResult> runReconcileStep({
     transport: V3HttpReconcileTransport(v3api),
     sign: (bytes) async => (await sign(Uint8List.fromList(bytes))).toList(),
     sequenceAllocator: alloc,
-    scopeFence: scopeFence,
+    scopeFence: scopeFence ??
+        campaignProductScopeFence(
+          key: key,
+          ticket: ticket!,
+          auth: authVerifier!,
+          leaseToken: leaseToken,
+        ),
     scopeCurrent: current,
   );
   return sender.step(

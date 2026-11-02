@@ -172,8 +172,9 @@ class CampaignReconcileSender {
         await rec.transition(run, a, k.requestId, KPhase.sent, now,
             onlyFrom: {KPhase.prepared});
       }
+      if (!await guard.valid(tx) || !await scopeFence(tx)) throw const _PostFence();
       return FenceVerdict.ok;
-    });
+    }).onError<_PostFence>((_, _) => FenceVerdict.lostScope);
     if (marked != FenceVerdict.ok) return _fenceResult(marked, expectedAttemptSeq);
 
     final outcome = await sendClassified(transport, k.canonicalBody);
@@ -185,6 +186,13 @@ class CampaignReconcileSender {
       scopeFence: scopeFence,
       clock: _clock,
     );
+    // HTTP 응답이 있는 실패의 Retry-After는 분류(401·503·pause…)와 무관하게 먼저 run 하한에
+    // 보존한다. 이후 분류별 효과는 그 위에 얹는다.
+    final httpHint = outcome.kind != TransportKind.ok &&
+            outcome.httpStatus != null &&
+            outcome.retryAfter != null
+        ? await _putRunBackoff(key, leaseToken, guard, outcome.retryAfter!)
+        : null;
     switch (outcome.kind) {
       case TransportKind.ok:
         final res = await settler.settle(
@@ -215,16 +223,54 @@ class CampaignReconcileSender {
         return const StepLostScope();
       case TransportKind.authWait:
       case TransportKind.transportWait:
-        final until = _clock().toUtc().add(
-            (outcome.retryAfter != null && outcome.retryAfter! > reconcileTransportWait)
-                ? outcome.retryAfter!
-                : reconcileTransportWait);
-        await _guardedPut(key, leaseToken, a, guard, (rec, now) async {
+        if (httpHint != null) {
+          // 서버 지시는 run 하한 B다(옛/새 attempt 공통). 반환 시각은 owner due와 같은
+          // 함수(planNext+eligibleAt)의 값으로 맞춘다.
+          final due = await nextReconcileDue(store, key,
+              now: _clock().toUtc(), uploadPause: false);
+          final at = (due is RunnableAt && due.at.isAfter(httpHint)) ? due.at : httpHint;
+          return StepWait(at, 'server_retry_after');
+        }
+        // 연결 실패·예외·인증 대기(HTTP 지시 없음): attempt 단위 전송 대기.
+        final until = _clock().toUtc().add(reconcileTransportWait);
+        await _guardedPut(key, leaseToken, a, guard, (rec, n) async {
           await rec.put(run, a, 'wait:any',
-              {'until_ms': until.millisecondsSinceEpoch, 'reason': outcome.kind.name}, now);
+              {'until_ms': until.millisecondsSinceEpoch, 'reason': outcome.kind.name}, n);
         });
         return StepWait(until, outcome.kind.name);
     }
+  }
+
+  /// 서버가 HTTP로 준 Retry-After는 **run 단위** 하한이다 (addendum v4 B). 옛 attempt가
+  /// 응답 도중 roll로 바뀌어도 사라지지 않게 attempt 일치를 요구하지 않는다. 같은 run·
+  /// scope·owner·UnitFence(= [reconcileTxFence])는 유지하고 terminal이면 쓰지 않는다.
+  Future<DateTime> _putRunBackoff(
+    CampaignRunKey key,
+    String leaseToken,
+    ReconcileUnitGuard guard,
+    Duration hint,
+  ) async {
+    final now = _clock().toUtc();
+    var until = now.add(hint < const Duration(seconds: 1) ? const Duration(seconds: 1) : hint);
+    await store.transaction((tx) async {
+      final n = _clock().toUtc();
+      final fv = await reconcileTxFence(tx,
+          store: store,
+          key: key,
+          leaseToken: leaseToken,
+          guard: guard,
+          scopeFence: scopeFence,
+          now: n);
+      final rec = RecStore(tx);
+      final run = key.stableId;
+      final cur = (await rec.get(run, 0, 'backoff'))?['until_ms'] as int?;
+      if (cur != null && cur > until.millisecondsSinceEpoch) {
+        until = DateTime.fromMillisecondsSinceEpoch(cur, isUtc: true);
+      }
+      if (fv != FenceVerdict.ok) return; // fence가 닫혔으면 쓰지 않는다
+      await rec.put(run, 0, 'backoff', {'until_ms': until.millisecondsSinceEpoch}, n);
+    });
+    return until;
   }
 
   StepResult _fenceResult(FenceVerdict v, int expected) {
@@ -377,8 +423,12 @@ class CampaignReconcileSender {
       final withTrav = KRecord.fromJson({...k.toJson(), 'trav_id': travId});
       await rec.insertRequest(withTrav, now);
       await rec.setCurrentRequest(run, a, rid, now);
+      // 해결안 §4: action 뒤 commit 직전에 UnitFence/ScopeFence를 다시 확인한다.
+      if (!await guard.valid(tx) || !await scopeFence(tx)) {
+        throw const _PostFence();
+      }
       return null;
-    });
+    }).onError<_PostFence>((_, _) => const StepLostScope());
     if (res != null) return _Created.result(res);
     return _Created.ok(k);
   }
@@ -404,6 +454,10 @@ class CampaignReconcileSender {
     });
     return done;
   }
+}
+
+class _PostFence implements Exception {
+  const _PostFence();
 }
 
 class _Pre {

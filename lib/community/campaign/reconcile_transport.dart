@@ -44,11 +44,16 @@ enum TransportKind {
 }
 
 class TransportOutcome {
-  const TransportOutcome(this.kind, {this.response, this.retryAfter, this.code});
+  const TransportOutcome(this.kind,
+      {this.response, this.retryAfter, this.code, this.httpStatus});
   final TransportKind kind;
   final Map<String, Object?>? response;
   final Duration? retryAfter;
   final String? code;
+
+  /// 서버가 HTTP로 응답한 실패면 상태 코드. 이 경우 [retryAfter]는 **서버 지시**(run 단위
+  /// 하한 `backoff`)이고, 없으면(연결 실패·예외) attempt 단위 전송 대기다.
+  final int? httpStatus;
 }
 
 Future<TransportOutcome> sendClassified(
@@ -61,20 +66,22 @@ Future<TransportOutcome> sendClassified(
   } on V3Failure catch (e) {
     switch (e.code) {
       case 'campaign_not_participant':
-        return TransportOutcome(TransportKind.notParticipant, code: e.code);
+        return TransportOutcome(TransportKind.notParticipant,
+            code: e.code, retryAfter: e.retryAfter, httpStatus: e.httpStatus);
       case 'ingest_paused':
       case 'ingest_stopped':
-        return TransportOutcome(TransportKind.ingestPaused, code: e.code);
+        return TransportOutcome(TransportKind.ingestPaused,
+            code: e.code, retryAfter: e.retryAfter, httpStatus: e.httpStatus);
       case 'context_mismatch':
         return TransportOutcome(TransportKind.lostScope, code: e.code);
       case 'needs_auth':
       case 'session_expired':
       case 'reattest_required':
         return TransportOutcome(TransportKind.authWait,
-            code: e.code, retryAfter: e.retryAfter);
+            code: e.code, retryAfter: e.retryAfter, httpStatus: e.httpStatus);
       default:
         return TransportOutcome(TransportKind.transportWait,
-            code: e.code, retryAfter: e.retryAfter);
+            code: e.code, retryAfter: e.retryAfter, httpStatus: e.httpStatus);
     }
   } catch (_) {
     return const TransportOutcome(TransportKind.transportWait, code: 'transport');

@@ -18,10 +18,14 @@ const accountId = '11111111-1111-4111-8111-111111111111';
 const runId = '22222222-2222-4222-8222-222222222222';
 final t0 = DateTime.utc(2026, 11, 2, 12);
 
+/// 시험이 다른 물리 범위(local)의 run을 만들 때 바꾼다(끝나면 되돌린다).
+String testLocalId = 'local-1';
+String testDatasetKey = 'd' * 64;
+
 CampaignRunKey keyOf({int generation = 1}) => CampaignRunKey(
       accountId: accountId,
-      datasetKey: 'd' * 64,
-      localDatasetId: 'local-1',
+      datasetKey: testDatasetKey,
+      localDatasetId: testLocalId,
       generation: generation,
     );
 
@@ -83,6 +87,17 @@ class Harness {
   DateTime clock = t0;
   bool scopeOk = true;
 
+  /// 이미 열린 DB(예: CommunityStore의 실제 스키마)를 쓰는 하니스.
+  Harness.fromDb(this.dir, Database existing) : path = '${dir.path}/c.db' {
+    db = existing;
+    store = CampaignStore(db);
+  }
+
+  Future<void> initTables() async {
+    await store.init();
+    await RecStore.init(db);
+  }
+
   static Future<Harness> create() async {
     sqfliteFfiInit();
     final dir = await Directory.systemTemp.createTemp('m1d_');
@@ -125,7 +140,7 @@ class Harness {
     bool commit = true,
   }) async {
     final k = keyOf();
-    await store.observeSignal(k, now: clock, binding: {'connection_id': 'c'});
+    await store.observeSignal(k, now: clock, binding: {'connection_id': 'conn', 'consent_grant_id': 'grant', 'writer_epoch': 1});
     await store.acquireLease(k, owner, const Duration(days: 30), now: clock);
     await store.activateRun(k, owner: owner, now: clock);
     return freezeAndCommit(items ?? [item(1), item(2)], version: version, commit: commit);
@@ -217,9 +232,9 @@ class Harness {
       'unresolved_count': 0,
       'not_public_count': 0,
       'issued_at': '2026-11-02T12:00:00Z',
-      'recovery_epoch': 1,
-      'dataset_revision': 1,
-      'eligibility_revision': 1,
+      'recovery_epoch': null,
+      'dataset_revision': 'dr-1',
+      'eligibility_revision': 'er-1',
     };
   }
 
@@ -311,5 +326,7 @@ class Harness {
     return RecStore(db).get(keyOf().stableId, attempt ?? run!.attemptSeq, key);
   }
 }
+
+Future<Directory> newTempDir() => Directory.systemTemp.createTemp('m1d_');
 
 Uint8List utf(String s) => Uint8List.fromList(utf8.encode(s));

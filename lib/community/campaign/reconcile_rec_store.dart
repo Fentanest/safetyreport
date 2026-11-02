@@ -12,6 +12,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:sqflite/sqflite.dart';
 
+import 'reconcile_constants.dart';
 import 'reconcile_model.dart';
 
 const _table = 'campaign_reconcile_rec';
@@ -166,8 +167,14 @@ class RecStore {
 
   /// late 요약은 first-wins (같은 rid의 두 번째는 no-op).
   Future<bool> addLate(String run, int attempt, String rid,
-          Map<String, Object?> summary, DateTime now) =>
-      putIfAbsent(run, attempt, lateKey(rid), summary, now);
+      Map<String, Object?> summary, DateTime now) {
+    // 상한(2KiB)을 넘는 요약은 저장하지 않고 bounded 진단으로 대체한다.
+    var value = summary;
+    if (utf8.encode(jsonEncode(summary)).length > reconcileLateMaxBytes) {
+      value = {'oversize': true, 'digest': summary['digest']};
+    }
+    return putIfAbsent(run, attempt, lateKey(rid), value, now);
+  }
 
   // ---- 불변 투영 witness ------------------------------------------------------
 

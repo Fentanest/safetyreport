@@ -16,7 +16,9 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:sqflite/sqflite.dart';
 
-import '../v3/wire.dart' show v3SourceKey;
+import '../v3/persistence.dart'
+    show SqlV3State, V3State, v3QuarantineAdmission, v3StateScope;
+import '../v3/wire.dart' show v3Hash, v3SourceKey;
 import 'campaign_store.dart';
 import 'manifest.dart';
 import 'reconcile_cert.dart';
@@ -109,6 +111,7 @@ class ReconcileGc {
     this.chdispGate,
     DateTime Function()? clock,
     this.minAge = gcMinAge,
+    this.testBeforeCommit,
   })  : tupleOf = tupleOf ?? defaultTupleOf,
         _clock = clock ?? DateTime.now;
 
@@ -118,6 +121,9 @@ class ReconcileGc {
   final ChdispGate? chdispGate;
   final DateTime Function() _clock;
   final Duration minAge;
+
+  /// 시험 전용 seam: 사건 tx의 쓰기를 마친 직후 commit 직전에 호출(프로세스 kill probe).
+  final void Function()? testBeforeCommit;
 
   // ---- 총량 측정 (raw 복사 0: SQLite length() 합) ---------------------------------
 
@@ -176,6 +182,26 @@ class ReconcileGc {
         bytes: total, events: events, softExceeded: warn, hardExceeded: hard, worstScope: worst);
   }
 
+  /// 하드 상한 판정(읽기 전용): 그 scope가 128MiB/800건 이상이거나 앱 전체가 256MiB 이상.
+  Future<bool> hardLimitReached(DatabaseExecutor ex, {String? scope}) async {
+    final m = await measure(ex);
+    var total = 0;
+    for (final v in m.values) {
+      total += v.bytes;
+    }
+    if (total >= quarantineAppHardBytes) return true;
+    final mine = scope == null ? null : m[scope];
+    if (mine != null &&
+        (mine.bytes >= quarantineHardBytes || mine.events >= quarantineHardCount)) {
+      return true;
+    }
+    if (scope == null) {
+      return m.values.any((v) =>
+          v.bytes >= quarantineHardBytes || v.events >= quarantineHardCount);
+    }
+    return false;
+  }
+
   // ---- reopen 카운터 (GC 14일 조건의 "한 번 이상의 reopen") ------------------------
 
   Future<void> recordReopen({ReconcileUnitGuard guard = const AlwaysValidGuard()}) =>
@@ -190,14 +216,44 @@ class ReconcileGc {
 
   /// GR-C: device certificate가 완료(status complete, 제외 0)이고 target_sha256을 동결
   /// manifest 항목으로 재계산해 일치하며, 그 항목 집합에 정확한 튜플이 포함된다.
-  Future<GcEvidence?> _grC(DatabaseExecutor tx, GcTuple t) async {
-    final runs = await tx.query('campaign_runs', columns: ['run_key']);
+  ///
+  /// **소유 확인(P2-A):** T(K)에는 content 4필드뿐 아니라 owner/dataset/local scope와 원본
+  /// binding이 들어간다. 후보 run은 ① `v3StateScope(account, dataset, local)`이 K의 scope와
+  /// 같고 ② K 본문의 account_id·dataset_key가 run과 같고 ③ 그 attempt의 binding
+  /// (connection·grant·writer_epoch)이 K 본문의 값과 **정확히 같을 때만** 인정한다.
+  /// 다른 계정·dataset·binding의 증명서는 근거가 아니다.
+  Future<GcEvidence?> _grC(
+    DatabaseExecutor tx,
+    String scope,
+    Map<String, Object?> qb,
+    GcTuple t,
+  ) async {
+    final runs = await tx.query('campaign_runs',
+        columns: ['run_key', 'account_id', 'dataset_key', 'local_dataset_id']);
     for (final r in runs) {
       final runKey = r['run_key'] as String;
+      final account = r['account_id'] as String;
+      final dataset = r['dataset_key'] as String;
+      final local = r['local_dataset_id'] as String;
+      if (v3StateScope(owner: account, dataset: dataset, local: local) != scope) continue;
+      if (qb['account_id'] != account || qb['dataset_key'] != dataset) continue;
       final attempts = await tx.rawQuery(
           'SELECT DISTINCT attempt_seq FROM campaign_attempt_items WHERE run_key=?', [runKey]);
       for (final a in attempts) {
         final seq = (a['attempt_seq'] as num).toInt();
+        // attempt binding == K binding (exact)
+        final ar = await tx.query('campaign_attempts',
+            columns: ['binding_json'],
+            where: 'run_key=? AND attempt_seq=?',
+            whereArgs: [runKey, seq]);
+        if (ar.isEmpty) continue;
+        final binding = jsonDecode(ar.single['binding_json'] as String);
+        if (binding is! Map) continue;
+        var same = true;
+        for (final f in ['connection_id', 'consent_grant_id', 'writer_epoch']) {
+          if (binding[f] == null || binding[f] != qb[f]) same = false;
+        }
+        if (!same) continue;
         final rec = RecStore(tx);
         final cert = await rec.get(runKey, seq, 'cert:device');
         if (cert == null || cert['status'] != 'complete') continue;
@@ -224,9 +280,9 @@ class ReconcileGc {
     return null;
   }
 
-  Future<GcEvidence?> _evidence(
-      DatabaseExecutor tx, String scope, String k, GcTuple t) async {
-    final c = await _grC(tx, t);
+  Future<GcEvidence?> _evidence(DatabaseExecutor tx, String scope, String k,
+      GcTuple t, Map<String, Object?> qb) async {
+    final c = await _grC(tx, scope, qb, t);
     if (c != null) return c;
     return normalEvidence?.verify(tx, scope, k, t);
   }
@@ -255,6 +311,40 @@ class ReconcileGc {
             replace ? ConflictAlgorithm.replace : ConflictAlgorithm.ignore,
       );
 
+  /// K를 event로 가리키는 `intent_item:<scopehash>:<item>` 링크마다, **그 링크와 완전히
+  /// 상관된 내구 settlement**가 있어야만 해제된 것으로 본다(M1c I6·source queue 수락 경계와
+  /// 같은 조건). settlement의 *존재*는 해결 증거가 아니다:
+  ///  - settlement.event_id == K (다른 event의 옛 settlement로는 해제 안 됨)
+  ///  - identity·source_id가 링크와 같고, `v3Hash(settlement.scope):item_id`가 키 접미사와 같음
+  ///  - kind가 내구 종류(delivered|quarantinedDurable|finalNonDelivery)
+  /// 하나라도 어긋나면 미해결 참조(true)다. repair/재선택으로 링크가 새 event로 바뀌고 옛
+  /// settlement가 남아 있어도 새 finalize 전까지는 K를 지우지 않는다.
+  Future<bool> _unresolvedItemRefs(DatabaseExecutor tx, String scope, String k) async {
+    const durableKinds = {'delivered', 'quarantinedDurable', 'finalNonDelivery'};
+    final rows = await tx.query(_state,
+        columns: ['key', 'value'],
+        where: "scope=? AND substr(key,1,12)='intent_item:' AND instr(value, ?)>0",
+        whereArgs: [scope, k]);
+    for (final r in rows) {
+      final link = jsonDecode(r['value'] as String);
+      if (link is! Map || link['event_id'] != k) continue;
+      final suffix = (r['key'] as String).substring('intent_item:'.length);
+      final st = await _row(tx, scope, 'settlement:$suffix');
+      if (st == null) return true;
+      final stScope = st['scope'];
+      final stItem = st['item_id'];
+      final correlated = st['event_id'] == k &&
+          st['identity'] == link['identity'] &&
+          st['source_id'] == link['source_id'] &&
+          stScope is String &&
+          stItem is String &&
+          '${v3Hash(stScope)}:$stItem' == suffix &&
+          durableKinds.contains(st['kind']);
+      if (!correlated) return true;
+    }
+    return false;
+  }
+
   // ---- 한 event: gcres 기록 단계와 삭제 단계 ------------------------------------------
 
   /// 해결 증거가 확인되면 `gcres:<K>`를 쓴다(no-replace, 영구). 기록 여부 반환.
@@ -270,7 +360,7 @@ class ReconcileGc {
     if (qb == null) return false;
     final t = tupleOf(qb);
     if (t == null) return false;
-    final ev = await _evidence(tx, scope, k, t);
+    final ev = await _evidence(tx, scope, k, t, qb);
     if (ev == null) return false;
     final reopen = (await RecStore(tx).get(recGlobalRun, 0, 'reopen'))?['n'] as int? ?? 0;
     await _putRow(tx, scope, 'gcres:$k', {
@@ -303,10 +393,11 @@ class ReconcileGc {
     if (qb != null && (t == null || t.digest != res['tuple_digest'])) return 0;
     // (a)(b) 증거 재검증
     if (t != null) {
-      final ev = await _evidence(tx, scope, k, t);
+      final ev = await _evidence(tx, scope, k, t, qb!);
       if (ev == null || ev.type != res['type']) return 0;
     }
-    // (c) K를 가리키는 미해결 intent 없음 (repair 없이 남은 qintent)
+    // (c) K를 가리키는 미해결 참조 없음: 미해결 qintent(repair tombstone이 있으면 해제)와
+    // **settlement가 아직 없는 intent_item**. repair 요청은 intent_item의 해결이 아니다.
     final intents = await tx.query(_state,
         columns: ['key', 'value'],
         where: "scope=? AND substr(key,1,8)='qintent:'",
@@ -317,6 +408,7 @@ class ReconcileGc {
         if (await _row(tx, scope, 'repair:$k') == null) return 0;
       }
     }
+    if (await _unresolvedItemRefs(tx, scope, k)) return 0;
     // (d) 14일 + 그 사이 reopen 1회 이상
     final created = (res['created_ms'] as num).toInt();
     if (_clock().toUtc().millisecondsSinceEpoch - created < minAge.inMilliseconds) return 0;
@@ -357,14 +449,23 @@ class ReconcileGc {
       if (await guard.valid(tx)) await evaluateQuota(tx);
     });
 
+    // 영속 순회 위치(P2-C): 해결 근거 없는 영구 보존 후보가 앞에 20건 이상 있어도
+    // 뒤 후보에 도달하도록, 방문한 마지막 (scope,key) 뒤에서 이어 간다. 신호 세대가
+    // 바뀌면(새 격리·terminal 등) 처음부터 새 순회를 시작한다. 순회를 끝까지 마치면
+    // 위치를 비우고 다음 순회는 다음 due(24h)에 시작한다.
+    final cur = await store.transaction((tx) => RecStore(tx).get(recGlobalRun, 0, 'cursor'));
+    final resume = cur != null && cur['gen'] == g0 && cur['scope'] is String && cur['key'] is String;
     final cands = await store.db.rawQuery(
       "SELECT scope, substr(key,13) k FROM $_state WHERE substr(key,1,12)='quarantined:' "
       "AND (EXISTS(SELECT 1 FROM $_state b WHERE b.scope=$_state.scope AND b.key='qbatch:'||substr($_state.key,13)) "
       "OR EXISTS(SELECT 1 FROM $_state a WHERE a.scope=$_state.scope AND a.key='qack:'||substr($_state.key,13))) "
+      "${resume ? "AND (scope > ? OR (scope = ? AND substr(key,13) > ?)) " : ""}"
       "ORDER BY scope, key",
+      resume ? [cur['scope'], cur['scope'], cur['key']] : const [],
     );
     var deleted = 0, bytes = 0, recorded = 0, visited = 0;
     var budgetHit = false;
+    String? lastScope, lastKey;
     for (final c in cands) {
       if (visited >= budgetEvents || DateTime.now().difference(started) > budgetTime) {
         budgetHit = true;
@@ -373,11 +474,14 @@ class ReconcileGc {
       visited++;
       final scope = c['scope'] as String;
       final k = c['k'] as String;
+      lastScope = scope;
+      lastKey = k;
       final (bool, int) r;
       try {
         r = await store.transaction((tx) async {
           final rec = await _recordResolution(tx, scope, k, guard);
           final b = await _deleteOne(tx, scope, k, guard);
+          testBeforeCommit?.call();
           return (rec, b);
         });
       } on DatabaseException {
@@ -404,7 +508,18 @@ class ReconcileGc {
         : now.add(gcIdleInterval).millisecondsSinceEpoch;
     final saved = await store.transaction((tx) async {
       if (!await guard.valid(tx)) return false;
-      return RecStore(tx).casGcDue(g0, nextMs, now);
+      final rec = RecStore(tx);
+      // 순회 위치: 예산으로 멈췄으면 마지막 방문 뒤를, 끝까지 봤으면 비운다.
+      await rec.put(
+        recGlobalRun,
+        0,
+        'cursor',
+        remainingCands && lastScope != null
+            ? {'gen': g0, 'scope': lastScope, 'key': lastKey}
+            : {'gen': g0, 'scope': null, 'key': null},
+        now,
+      );
+      return rec.casGcDue(g0, nextMs, now);
     });
     final due = await nextGcDue(store, now: now);
     return GcResult(
@@ -426,6 +541,18 @@ Future<Due> nextGcDue(CampaignStore store, {required DateTime now, DatabaseExecu
   final t = DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true);
   return RunnableAt(t.isBefore(now.toUtc()) ? now.toUtc() : t);
 }
+
+/// M1c `quarantineEntry` 앞에 하드 상한 집행을 건다 (앱 시작 시 한 번, M1f 배선).
+/// SQL 기반 상태(`SqlV3State`)의 같은 tx executor로 그 scope의 총량을 읽는다.
+/// 해제는 [uninstallQuarantineQuotaAdmission] (시험·종료용).
+void installQuarantineQuotaAdmission(ReconcileGc gc) {
+  v3QuarantineAdmission = (V3State tx) async {
+    if (tx is! SqlV3State) return true; // 메모리 상태 등은 총량 개념이 없다
+    return !await gc.hardLimitReached(tx.db, scope: tx.scope);
+  };
+}
+
+void uninstallQuarantineQuotaAdmission() => v3QuarantineAdmission = null;
 
 /// 새 격리 저장 전 호출: 하드 상한이면 typed storage wait로 처리하고 자동 삭제로
 /// 용량을 만들지 않는다 (D32). M1c/M1f가 `quarantineEntry` 앞에서 부른다.
