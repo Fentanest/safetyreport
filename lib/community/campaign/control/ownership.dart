@@ -116,6 +116,7 @@ class OperationRecord {
 
   /// 앞선 enter 시도가 있었고 그 응답이 불명이었다(예외/무응답).
   bool uncertainEnter = false;
+  RequestRecord? allocationRequest;
   String? enterRequestId;
 
   /// 실제 action Future(등록 후 설정). 있으면 [phase]는 actualRunning.
@@ -227,8 +228,8 @@ class OwnershipBroker {
   final Map<String, OperationRecord> _byResource = {};
   final List<OperationRecord> _pending = [];
   WorkerSession? _worker;
-  bool get admissionsSealed => _worker != null &&
-      _worker!.finishPhase != WorkerFinishPhase.active;
+  bool get admissionsSealed =>
+      _worker != null && _worker!.finishPhase != WorkerFinishPhase.active;
   WorkerSession? get pendingWorkerFinish =>
       _worker?.finishPhase == WorkerFinishPhase.finishPending ? _worker : null;
   Map<String, String?> nativeIdentity = const {};
@@ -240,8 +241,9 @@ class OwnershipBroker {
   void recordRequest(
     String method,
     String requestId,
-    Map<String, Object?> args,
-  ) {
+    Map<String, Object?> args, {
+    OperationRecord? owner,
+  }) {
     Object? canonical(Object? value) {
       if (value is Map) {
         final keys = value.keys.cast<String>().toList()..sort();
@@ -264,9 +266,24 @@ class OwnershipBroker {
       method,
       requestId,
       encoded,
-      active(target),
+      owner ?? active(target),
     );
   }
+
+  String prepareBootstrapRequest(OperationRecord op, String requestId) {
+    if (!_bootstraps.contains(op) || op.allocationRequest != null) {
+      throw StateError('bootstrap_request_already_bound');
+    }
+    recordRequest('beginBootstrap', requestId, {
+      'protocol': 1,
+      'requestId': requestId,
+    }, owner: op);
+    op.allocationRequest = _requests[requestId];
+    op.actual = op.ownerDone.future;
+    return requestId;
+  }
+
+  RequestRecord? requestRecord(String requestId) => _requests[requestId];
 
   void confirmRequest(String requestId) {
     _requests[requestId]?.unresolved = false;

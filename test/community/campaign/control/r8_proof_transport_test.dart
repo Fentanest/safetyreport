@@ -6,6 +6,7 @@ import 'package:safetyreport/community/campaign/control/control_executor.dart';
 import 'package:safetyreport/community/campaign/control/control_types.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/services/background_login_check.dart';
+import 'package:safetyreport/community/campaign/slice/slice_runner.dart';
 import 'control_harness.dart';
 import 'fake_native.dart';
 
@@ -22,6 +23,67 @@ void main() {
     await c.status();
   });
   tearDown(() async => h.dispose());
+
+  test(
+    'bootstrap original request and actual slot exist while first native status is pending',
+    () async {
+      await h.dispose();
+      h = await CH.createUnbound();
+      final native = FakeNative(h);
+      final started = Completer<void>(), release = Completer<void>();
+      final request = h.req();
+      final client = CampaignControlClient((m, a) async {
+        if (m == 'status' && !started.isCompleted) {
+          started.complete();
+          await release.future;
+        }
+        return native.invoke(m, a);
+      }, newRequestId: h.req);
+      final running = CampaignSliceRunner(
+        client: client,
+        units: const [],
+        dbUuid: () async => 'dbA',
+        bootstrapDb: () async => 'dbA',
+        wallMs: () => h.wall,
+        newId: () => request,
+      ).runBootstrap();
+      await started.future;
+      final record = broker.requestRecord(request)!;
+      expect(record.method, 'beginBootstrap');
+      expect(record.owner!.kind, OpKind.bootstrap);
+      expect(record.owner!.actual, isNotNull);
+      final session = broker.bindWorkerSession(WorkerMode.bootstrap)!
+        ..bootstrapEmptyScope = true;
+      expect(broker.completionProof(session), isNull);
+      release.complete();
+      expect((await running).reason, 'BootstrapReady');
+      expect(identical(record, broker.requestRecord(request)), isTrue);
+      expect(record.owner!.closed, isTrue);
+    },
+  );
+
+  test('malformed status preserves already acquired native identity', () async {
+    final native = FakeNative(h);
+    var malformed = false;
+    final client = CampaignControlClient((m, a) async {
+      if (malformed && m == 'status') {
+        return {
+          'code': 'Ready',
+          'grant': 'false',
+          'ledgerEpoch': 'foreign',
+          'processEpoch': 'foreign',
+          'engineId': 'foreign',
+        };
+      }
+      return native.invoke(m, a);
+    }, newRequestId: h.req);
+    await client.status();
+    final epoch = client.ledgerEpoch, engine = client.engineId;
+    malformed = true;
+    expect((await client.status()).code, 'ProtocolUnknown');
+    expect(client.ledgerEpoch, epoch);
+    expect(client.engineId, engine);
+  });
 
   test(
     'all finish encoders reject foreign and stale phase proofs before transport',
