@@ -33,6 +33,8 @@
 // 7. 완료 판정·certificate 검증은 M1d가 맡는다. 여기서 complete 종결은 안 한다.
 library;
 
+import '../challenge/challenge_join.dart';
+import '../challenge/challenge_store.dart';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -1768,6 +1770,7 @@ Future<CampaignSendResult> runCampaignLane({
         },
       );
       await state.initialize();
+      await ChallengeStore.initialize(owned.db);
       final before = httpSends;
       final result = await V3Upload(
         api: v3api,
@@ -1789,6 +1792,10 @@ Future<CampaignSendResult> runCampaignLane({
         sign: (bytes) => sign(Uint8List.fromList(bytes)),
         current: current,
         runId: () async => snapshot.runId,
+        challenge: V3ChallengeJoin(
+          owner: key.accountId,
+          liveContext: (ex) => owned.activeContext(ex),
+        ),
         headNamespace: campaignHeadNamespace(key.generation, pinnedAttempt),
       ).run(
         inputs: inputs,
