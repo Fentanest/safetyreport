@@ -79,16 +79,12 @@ Future<void> _checkIdentityCards(WidgetTester tester, String category) async {
     final one = find.byWidgetPredicate((w) => w is RichText && w.text.toPlainText() == '총 1건');
     final scroll = find.descendant(of: find.byKey(const PageStorageKey('stats-list')),
         matching: find.byType(Scrollable)).first;
-    for (var i = 0; i < 40 && one.evaluate().isEmpty; i++) {
+    for (var i = 0; i < 40 && one.hitTestable().evaluate().isEmpty; i++) {
       await tester.drag(scroll, const Offset(0, -250));
       await tester.pump();
     }
     await _waitFor(tester, one);
-    await tester.ensureVisible(one);
-    // ensureVisible 뒤에는 pump하고 눌러야 한다. 이전 위치 좌표로 탭하면
-    // 목록이 열리지 않아 '전체 1건 ·'을 찾지 못한다(부하·레이아웃 의존 flake).
-    await tester.pump();
-    await tester.tap(one);
+    await tester.tap(one.hitTestable());
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     final body = find.textContaining(RegExp(r'^전체 1건 · '));
