@@ -445,6 +445,129 @@ class CampaignStore {
     return transaction(apply);
   }
 
+  /// run 행이 없는 key에 남은 **이력**(attempt 행 또는 동결 items/색인)이 있는가.
+  /// 있으면 최초 생성(attempt 1)이 아니라 복구로 다뤄야 한다.
+  Future<bool> hasRunHistory(CampaignRunKey key, DatabaseExecutor ex) async {
+    for (final t in const [
+      'campaign_attempts',
+      'campaign_attempt_items',
+      'campaign_attempt_source',
+    ]) {
+      final r = await ex.rawQuery(
+          'SELECT 1 FROM $t WHERE run_key=? LIMIT 1', [key.stableId]);
+      if (r.isNotEmpty) return true;
+    }
+    return false;
+  }
+
+  /// 그 seq가 동결 이력으로 점유됐는가: items **또는** source 색인 중 하나라도 있으면 점유다
+  /// (한쪽이 소실돼도 남은 쪽은 그 판의 역사이며 미동결로 오인해 재사용하지 않는다).
+  Future<bool> _hasFrozen(CampaignRunKey key, int seq, DatabaseExecutor ex) async {
+    for (final t in const ['campaign_attempt_items', 'campaign_attempt_source']) {
+      final r = await ex.rawQuery(
+          'SELECT 1 FROM $t WHERE run_key=? AND attempt_seq=? LIMIT 1',
+          [key.stableId, seq]);
+      if (r.isNotEmpty) return true;
+    }
+    return false;
+  }
+
+  static bool _sameBinding(Map<String, Object?> a, Map<String, Object?> b) {
+    const keys = [
+      'connection_id',
+      'consent_grant_id',
+      'writer_epoch',
+      'contributor_fingerprint',
+    ];
+    if (a.isEmpty || b.isEmpty) return false;
+    return keys.every((k) => a[k] != null && '${a[k]}' == '${b[k]}');
+  }
+
+  /// run 행만 소실된 경우의 복구 (M2 G11). 이력은 삭제하지 않고 seq는 **남은 모든
+  /// 근거(attempt 행·동결 items/색인)의 최댓값보다 크게** 시작하며 점유된 namespace를
+  /// 재사용하지 않는다. 남은 open attempt는 ① 현재 binding과 같고 ② 동결이 없을 때만
+  /// 그대로 쓴다(체크포인트를 잃었으므로 동결이 있으면 같은 manifest를 이을 수 없고,
+  /// binding이 다르면 이전 binding의 attempt를 덮어쓰지 않고 새 seq로 넘긴다).
+  /// 더 높은 세대 sibling이 있으면 null(stale). 반환: 현재 open attempt seq.
+  Future<int?> recoverMissingRun(
+    CampaignRunKey key, {
+    required DateTime now,
+    required Map<String, Object?> binding,
+    required DatabaseExecutor executor,
+  }) async {
+    final siblings = await executor.query('campaign_runs',
+        where: 'account_id=? AND dataset_key=? AND local_dataset_id=?',
+        whereArgs: [key.accountId, key.datasetKey, key.localDatasetId]);
+    if (siblings.any((r) => (r['generation'] as num).toInt() > key.generation)) {
+      return null;
+    }
+    final attempts = await executor.query('campaign_attempts',
+        where: 'run_key=?', whereArgs: [key.stableId], orderBy: 'attempt_seq ASC');
+    var maxSeq = attempts.isEmpty ? 0 : (attempts.last['attempt_seq'] as num).toInt();
+    for (final t in const ['campaign_attempt_items', 'campaign_attempt_source']) {
+      final r = await executor.rawQuery(
+          'SELECT MAX(attempt_seq) m FROM $t WHERE run_key=?', [key.stableId]);
+      final m = (r.first['m'] as num?)?.toInt() ?? 0;
+      if (m > maxSeq) maxSeq = m;
+    }
+    final ms = now.toUtc().millisecondsSinceEpoch;
+    Map<String, Object?>? open;
+    for (final a in attempts) {
+      if (a['state'] == 'open') open = a;
+    }
+    await executor.insert('campaign_runs', _rowOf(key, state: CampaignStates.scheduled, now: now));
+    int seq;
+    if (maxSeq == 0) {
+      seq = 1;
+      await executor.insert('campaign_attempts', {
+        'run_key': key.stableId,
+        'attempt_seq': 1,
+        'binding_json': jsonEncode(binding),
+        'reason': CampaignAttemptReasons.first,
+        'state': 'open',
+        'created_at_ms': ms,
+      });
+    } else {
+      var reuse = false;
+      if (open != null) {
+        final openSeq = (open['attempt_seq'] as num).toInt();
+        final frozen = await _hasFrozen(key, openSeq, executor);
+        final openBinding = (jsonDecode(open['binding_json'] as String) as Map)
+            .cast<String, Object?>();
+        reuse = !frozen && _sameBinding(openBinding, binding) && openSeq == maxSeq;
+        if (!reuse) {
+          await executor.update(
+            'campaign_attempts',
+            {
+              'state': 'closed',
+              'closed_reason': frozen ? 'run_lost' : 'rolled_over',
+              'archived_checkpoint_json': '{}',
+              'closed_at_ms': ms,
+            },
+            where: 'run_key=? AND attempt_seq=?',
+            whereArgs: [key.stableId, openSeq],
+          );
+        }
+      }
+      if (reuse) {
+        seq = (open!['attempt_seq'] as num).toInt();
+      } else {
+        seq = maxSeq + 1;
+        await executor.insert('campaign_attempts', {
+          'run_key': key.stableId,
+          'attempt_seq': seq,
+          'binding_json': jsonEncode(binding),
+          'reason': CampaignAttemptReasons.rollover,
+          'state': 'open',
+          'created_at_ms': ms,
+        });
+      }
+    }
+    await executor.update('campaign_runs', {'attempt_seq': seq},
+        where: 'run_key=?', whereArgs: [key.stableId]);
+    return seq;
+  }
+
   CampaignAttemptRecord _attemptOf(Map<String, Object?> r) =>
       CampaignAttemptRecord(
         runKey: r['run_key'] as String,

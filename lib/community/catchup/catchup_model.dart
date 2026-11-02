@@ -30,7 +30,11 @@ enum CatchupOutcome {
 
 /// 한 번의 `runCampaign` 호출 결과. [trace]는 진입한 게이트·스테이지 이름이다.
 class CatchupResult {
-  CatchupResult(this.outcome, this.reason, this.trace, {this.nextEligibleAt});
+  CatchupResult(this.outcome, this.reason, this.trace,
+      {this.nextEligibleAt, this.detail});
+
+  /// 저장 실패 진단(원문·토큰 없음). 시험이 주입 지점 도달 여부를 구분하는 데 쓴다.
+  final String? detail;
   final CatchupOutcome outcome;
   final String reason;
   final List<String> trace;
@@ -53,20 +57,18 @@ class CatchupDirective {
   final bool isStaging;
 }
 
-/// 운영 설정(주입 가능). 기본값은 D53 Q-A3: 10분 간격, 24시간 창 16회.
+/// 운영 설정(주입 가능). 기본값은 D53 Q-A3: 최소 간격 10분, run당 16회.
 class CatchupTuning {
   const CatchupTuning({
     this.minGap = const Duration(minutes: 10),
-    this.maxPerWindow = 16,
-    this.window = const Duration(hours: 24),
+    this.maxRollsPerRun = 16,
     this.maxBatches = 5,
     this.budget = const Duration(seconds: 20),
     this.batchSize = 200,
     this.leaseTtl = const Duration(minutes: 2),
   });
   final Duration minGap;
-  final int maxPerWindow;
-  final Duration window;
+  final int maxRollsPerRun;
   final int maxBatches;
   final Duration budget;
   final int batchSize;

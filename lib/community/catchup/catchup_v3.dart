@@ -34,27 +34,23 @@ const _rebindableBlocked = [
   'no_active_context',
 ];
 
-/// rate limit 판정(§R). 순수 함수 — 저장 기록과 주입 시계로 매번 재계산한다.
+/// rate limit 판정 (D53): 최소 간격(minGap)만 시간 하한이다. run당 상한은
+/// [catchupRollsExhausted]가 따로 판정한다(총괄 결정 — 24시간 창 아님).
+/// 순수 함수 — 저장 기록과 주입 시계로 매번 재계산한다. null = 즉시 허용.
 DateTime? catchupEarliestRoll(
   DateTime now,
   List<DateTime> rolls,
   CatchupTuning t,
 ) {
-  final inWindow = rolls
-      .where((r) => now.isBefore(r.add(t.window)))
-      .toList()
-    ..sort();
-  DateTime? earliest;
-  if (inWindow.isNotEmpty) {
-    final last = inWindow.last;
-    if (now.isBefore(last.add(t.minGap))) earliest = last.add(t.minGap);
-  }
-  if (inWindow.length >= t.maxPerWindow) {
-    final leaving = inWindow[inWindow.length - t.maxPerWindow].add(t.window);
-    if (earliest == null || leaving.isAfter(earliest)) earliest = leaving;
-  }
-  return earliest; // null = 즉시 허용
+  if (rolls.isEmpty) return null;
+  final last = rolls.reduce((a, b) => a.isAfter(b) ? a : b);
+  final at = last.add(t.minGap);
+  return now.isBefore(at) ? at : null;
 }
+
+/// run당 content_change/stale_target roll 상한 (D53 Q-A3: run당 16회).
+bool catchupRollsExhausted(List<DateTime> rolls, CatchupTuning t) =>
+    rolls.length >= t.maxRollsPerRun;
 
 class _Run {
   _Run({
@@ -62,7 +58,9 @@ class _Run {
     required this.binding,
     required this.token,
     required this.jobKey,
+    this.epoch,
   });
+  final String? epoch;
   final Map<String, Object?> ctx;
   final CatchupBinding binding;
   final String token;
@@ -73,6 +71,7 @@ class CatchupEngine {
   CatchupEngine({
     required this.store,
     required this.sessionOwner,
+    this.sessionEpoch,
     this.tuning = const CatchupTuning(),
     DateTime Function()? clock,
     Future<RawSnapshotLoad> Function(String)? loadRaw,
@@ -83,6 +82,9 @@ class CatchupEngine {
 
   final CommunityStore store;
   final Future<String?> Function() sessionOwner;
+
+  /// 로그인 세대 근거(선택). 값이 바뀌면 같은 owner 문자열이어도 다른 로그인으로 본다.
+  final Future<String?> Function()? sessionEpoch;
   final CatchupTuning tuning;
   final DateTime Function() clock;
   final Future<RawSnapshotLoad> Function(String) loadRaw;
@@ -166,8 +168,9 @@ class CatchupEngine {
         directive: directive,
         verify: verify,
       );
-    } on DatabaseException {
-      return CatchupResult(CatchupOutcome.wait, 'storage', const ['storage']);
+    } on DatabaseException catch (e) {
+      return CatchupResult(CatchupOutcome.wait, 'storage', const ['storage'],
+          detail: e.toString());
     }
   }
 
@@ -228,6 +231,7 @@ class CatchupEngine {
     if (owner == null || owner.isEmpty) {
       return res(CatchupOutcome.wait, 'owner_unknown');
     }
+    final epoch0 = sessionEpoch == null ? null : await sessionEpoch!();
     final binding = CatchupBinding(
       ownerId: owner,
       fingerprint: ctx['contributor_fingerprint'] as String,
@@ -247,7 +251,9 @@ class CatchupEngine {
     final newer = await _newerGrantJob(ctx, jobKey, job);
     if (newer == 'unknown') return res(CatchupOutcome.wait, 'grant_order_unknown');
     if (newer == 'newer') {
-      await _supersedeJob(jobKey);
+      if (!await _supersedeJob(ctx, jobKey, job, binding.ownerId, epoch0)) {
+        return res(CatchupOutcome.wait, 'stale_owner');
+      }
       return res(CatchupOutcome.superseded, 'newer_grant');
     }
     // G6 재발견 (D·lease·HTTP 불필요)
@@ -261,7 +267,8 @@ class CatchupEngine {
           run.key.accountId == binding.ownerId &&
           run.key.datasetKey == binding.dataset &&
           run.key.localDatasetId == binding.local) {
-        if (await _markPassDone(binding, pass.ver, 'campaign_certified')) {
+        if (await _markPassDone(binding, pass.ver, 'campaign_certified',
+            evidenceRun: pass.run, epoch: epoch0)) {
           return res(CatchupOutcome.done, 'campaign_certified');
         }
         return res(CatchupOutcome.wait, 'stale_version');
@@ -313,7 +320,8 @@ class CatchupEngine {
       }
       final ok = pass == null
           ? true
-          : await _markPassDone(binding, pass.ver, 'campaign_already_complete');
+          : await _markPassDone(binding, pass.ver, 'campaign_already_complete',
+              evidenceRun: dk, epoch: epoch0);
       if (pass == null) {
         // Pass가 아직 없으면 만들지 않는다(전송·rebind 0). 다음 호출에서도 같다.
         return res(CatchupOutcome.skip, 'campaign_already_complete');
@@ -328,12 +336,52 @@ class CatchupEngine {
     if (!await _acquireLease(token)) {
       return res(CatchupOutcome.wait, 'lease');
     }
-    final run = _Run(ctx: ctx, binding: binding, token: token, jobKey: jobKey);
+    final run = _Run(
+      ctx: ctx,
+      binding: binding,
+      token: token,
+      jobKey: jobKey,
+      epoch: sessionEpoch == null ? null : await sessionEpoch!(),
+    );
     try {
       return await _stages(run, directive, trace);
     } finally {
       await store.releaseLease('consent-catchup', token);
     }
+  }
+
+  /// 장기 await(verify·raw 읽기 등) 뒤, 변경 tx **직전**에 owner/로그인 세대를 다시 읽는다.
+  /// 외부 인증 await를 tx 안에 넣지 않는다. tx 안에서는 ctx(fp·grant·binding)·local을 확인한다.
+  Future<bool> _ownerOk(_Run r) async {
+    String? now;
+    try {
+      now = await sessionOwner();
+    } catch (_) {
+      return false;
+    }
+    if (now != r.binding.ownerId) return false;
+    if (sessionEpoch != null) {
+      try {
+        if (await sessionEpoch!() != r.epoch) return false;
+      } catch (_) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// **tx 안의 첫 문장**으로 owner/로그인 세대를 읽어 대조한다 (R2-P2-A).
+  /// 읽기 이후의 전환은 "commit 뒤 전환"과 구별되지 않으므로(독점 tx) 선형화된다.
+  /// 이 읽기는 secure storage 로컬 읽기이며 community DB를 다시 부르지 않는다
+  /// (교착 없음). 사전 `_ownerOk`는 불필요한 tx를 피하는 조기 탈출일 뿐이다.
+  Future<bool> _ownerInTx(String ownerId, String? epoch) async {
+    try {
+      if (await sessionOwner() != ownerId) return false;
+      if (sessionEpoch != null && await sessionEpoch!() != epoch) return false;
+    } catch (_) {
+      return false;
+    }
+    return true;
   }
 
   /// store.acquireLease 와 같은 규칙이지만 주입 시계를 쓴다 (시험의 시계 이동과 일치).
@@ -362,11 +410,12 @@ class CatchupEngine {
   Future<String> _newerGrantJob(
     Map<String, Object?> ctx,
     String jobKey,
-    JobView mine,
-  ) async {
+    JobView mine, [
+    DatabaseExecutor? ex,
+  ]) async {
     final fp = ctx['contributor_fingerprint'];
     final dataset = ctx['dataset_key'];
-    final rows = await store.db.rawQuery(
+    final rows = await (ex ?? store.db).rawQuery(
       "SELECT key, value FROM meta WHERE key LIKE 'consent_catchup:%'",
     );
     final mineAt = mine.at;
@@ -377,21 +426,39 @@ class CatchupEngine {
       if (parts.length != 4 || parts[1] != '$fp' || parts[3] != '$dataset') {
         continue;
       }
-      if (await store.meta(overlayKey(key)) != null) continue;
+      if (await store.meta(overlayKey(key), ex) != null) continue;
       final other = JobView.parse(row['value'] as String);
       if (other.kind == JobKind.corrupt || other.kind == JobKind.unsupported) {
         continue;
       }
       final otherAt = other.at;
-      if (otherAt == null || mineAt == null) continue; // 비교 불가: 추측 금지
+      // 순서를 비교할 근거가 없으면 추측 supersede도, 추측 진행도 하지 않는다:
+      // 쓰기 전에 Wait(grant_order_unknown) (설계 v3 §J).
+      if (otherAt == null || mineAt == null) return 'unknown';
       if (otherAt.isAfter(mineAt)) return 'newer';
       if (otherAt.isAtSameMomentAs(mineAt)) return 'unknown';
     }
     return 'none';
   }
 
-  Future<void> _supersedeJob(String jobKey) async {
-    await store.transaction((tx) async {
+  /// G5 변경. 근거(더 새 grant 예약의 존재)와 owner를 **tx 안에서** 다시 확인한다.
+  Future<bool> _supersedeJob(
+    Map<String, Object?> ctx,
+    String jobKey,
+    JobView job,
+    String ownerId,
+    String? epoch,
+  ) async {
+    return store.transaction<bool>((tx) async {
+      if (!await _ownerInTx(ownerId, epoch)) return false;
+      final cur = await tx.query('context', where: "id=1 AND state='active'");
+      if (cur.isEmpty ||
+          cur.first['contributor_fingerprint'] != ctx['contributor_fingerprint'] ||
+          cur.first['consent_grant_id'] != ctx['consent_grant_id'] ||
+          cur.first['dataset_key'] != ctx['dataset_key']) {
+        return false;
+      }
+      if (await _newerGrantJob(ctx, jobKey, job, tx) != 'newer') return false;
       final key = overlayKey(jobKey);
       if (await store.meta(key, tx) == null) {
         await store.setMeta(
@@ -417,6 +484,7 @@ class CatchupEngine {
           );
         }
       }
+      return true;
     });
   }
 
@@ -439,6 +507,7 @@ class CatchupEngine {
     int? expectedVer,
     String? passId,
   }) async {
+    if (!await _ownerInTx(r.binding.ownerId, r.epoch)) return 'stale_owner';
     final rows = await tx.query('context', where: "id=1 AND state='active'");
     if (rows.isEmpty) return 'ctx';
     final c = rows.first;
@@ -489,13 +558,22 @@ class CatchupEngine {
   Future<bool> _markPassDone(
     CatchupBinding b,
     int expectedVer,
-    String handoff,
-  ) async {
+    String handoff, {
+    CampaignRunKey? evidenceRun,
+    String? epoch,
+  }) async {
+    if (await sessionOwner() != b.ownerId) return false;
     return store.transaction((tx) async {
+      if (!await _ownerInTx(b.ownerId, epoch)) return false;
       final pointer = await store.meta(_pointerKey(b.base), tx);
       if (pointer == null) return false;
       final p = await _readPass('${b.base}#$pointer', tx);
       if (p == null || p.ver != expectedVer || p.terminal) return false;
+      // 근거(완료 run)를 tx 안에서 다시 읽는다.
+      if (evidenceRun != null) {
+        final run = await campaign.loadRun(evidenceRun, tx);
+        if (run == null || run.state != CampaignStates.complete) return false;
+      }
       await _writePass(
         p.copyWith(
           ver: p.ver + 1,
@@ -568,10 +646,16 @@ class CatchupEngine {
       // L-d: 이미 연결됐는지 현재 open attempt와 대조
       trace.add('X3');
       final a = await campaign.openAttempt(dk);
-      if (a == null) {
+      final runRow = await campaign.loadRun(dk);
+      if (runRow == null) {
+        // G11 Repair(resignal): run 부재를 Link 분류보다 먼저 처리한다.
+        final link = await _link(r, pass, directive);
+        if (link.reason != null) return res(CatchupOutcome.wait, link.reason!);
+        linkedThisCall = link.changedAttempt;
+        pass = (await _currentPass(r.binding, store.db, quarantine))!;
+      } else if (a == null) {
         return res(CatchupOutcome.wait, 'no_open_attempt');
-      }
-      if (pass.attemptSeq != a.seq ||
+      } else if (pass.attemptSeq != a.seq ||
           !sameCampaignBinding(a.binding, r.binding.campaignBinding)) {
         final link = await _link(r, pass, directive);
         if (link.reason != null) return res(CatchupOutcome.wait, link.reason!);
@@ -602,6 +686,7 @@ class CatchupEngine {
 
   // X1
   Future<String?> _ensurePass(_Run r, CatchupPass? old) async {
+    if (!await _ownerOk(r)) return null;
     final job = JobView.parse((await store.meta(r.jobKey)) ?? '{}');
     if (job.kind == JobKind.corrupt || job.kind == JobKind.unsupported) {
       return 'closed';
@@ -667,6 +752,7 @@ class CatchupEngine {
     String? from,
   }) async {
     final b = r.binding;
+    if (!await _ownerOk(r)) return null;
     final after = sweep ? (from ?? '') : pass.cursor;
     return store.transaction<({CatchupPass pass, int made, String cursor, bool empty})?>((tx) async {
       if (await _fence(tx, r, expectedVer: pass.ver, passId: pass.id) != null) {
@@ -861,13 +947,28 @@ WHERE j.local_dataset_id=? '''
   ) async {
     final dk = d.key;
     final bmap = r.binding.campaignBinding;
+    if (!await _ownerOk(r)) {
+      return (reason: 'stale_owner', changedAttempt: false);
+    }
     return store.transaction<({String? reason, bool changedAttempt})>((tx) async {
       final f = await _fence(tx, r, expectedVer: pass.ver, passId: pass.id);
       if (f != null) return (reason: f, changedAttempt: false);
       final run = await campaign.loadRun(dk, tx);
       int seq;
       var changed = false;
-      if (run == null) {
+      if (run == null && await campaign.hasRunHistory(dk, tx)) {
+        // G11: run 행만 소실. orphan attempt/동결 이력은 지우지도 PK 충돌로 다시 넣지도
+        // 않고 같은 run key로 run 행을 복구한다 (안정 run_id는 v3_client_state에 있다).
+        final rec = await campaign.recoverMissingRun(
+          dk,
+          now: clock(),
+          binding: bmap,
+          executor: tx,
+        );
+        if (rec == null) return (reason: 'stale_directive', changedAttempt: false);
+        seq = rec;
+        changed = true;
+      } else if (run == null) {
         // L-a
         final outcome = await campaign.observeSignal(
           dk,
@@ -977,7 +1078,8 @@ SELECT j.source_report_id, j.source_revision FROM source_journal j JOIN (
  AND connection_id=? AND writer_epoch=? AND consent_grant_id=?
  GROUP BY source_report_id
 ) r ON j.source_report_id=r.source_report_id AND j.source_revision=r.rev
-WHERE j.local_dataset_id=?
+WHERE j.local_dataset_id=? AND j.eligible=1 AND j.personal_save_state='saved'
+ AND (j.blocked_reason IS NULL OR j.blocked_reason IN ('','consent_unknown','consent_denied','no_active_context'))
 ''',
       [
         b.local,
@@ -1031,6 +1133,7 @@ WHERE j.local_dataset_id=?
       }
     }
     if (targets.isEmpty) return 0;
+    if (!await _ownerOk(r)) return null;
     final headNs = campaignHeadNamespace(dk.generation, attemptSeq);
     return store.transaction<int?>((tx) async {
       if (await _fence(tx, r, expectedVer: pass.ver, passId: pass.id) != null) {
@@ -1048,16 +1151,33 @@ WHERE j.local_dataset_id=?
       for (final entry in targets.entries) {
         final id = entry.key;
         if (fixedHeads.contains(id)) continue;
-        final latest = await tx.rawQuery(
+        // 복제 원행은 **현재 binding(fp·dataset·connection·epoch·grant)의 최신 행**이다.
+        // 다른 fingerprint/binding 행은 복제하지 않고 floor 계산에만 쓴다 (K3).
+        final mineRows = await tx.rawQuery(
           'SELECT * FROM source_journal WHERE local_dataset_id=? AND source_report_id=? '
-          'ORDER BY source_revision DESC LIMIT 1',
-          [b.local, id],
+          'AND contributor_fingerprint=? AND dataset_key=? AND connection_id=? '
+          'AND writer_epoch=? AND consent_grant_id=? ORDER BY source_revision DESC LIMIT 1',
+          [b.local, id, b.fingerprint, b.dataset, b.connection, b.epoch, b.grant],
         );
-        if (latest.isEmpty) continue;
-        final row = latest.first;
+        if (mineRows.isEmpty) continue;
+        // 삭제·적격성은 그 계정/데이터셋의 **전체 최신 행**으로 tx 안에서 다시 확인한다:
+        // 명시 삭제 표시나 불가 사유를 새 행으로 지우지 않는다.
+        final overall = await tx.rawQuery(
+          'SELECT eligible, personal_save_state, blocked_reason FROM source_journal '
+          'WHERE local_dataset_id=? AND source_report_id=? AND contributor_fingerprint=? '
+          'AND dataset_key=? ORDER BY source_revision DESC LIMIT 1',
+          [b.local, id, b.fingerprint, b.dataset],
+        );
+        if (!_resendable(overall.first) || !_resendable(mineRows.first)) continue;
+        final row = mineRows.first;
+        final anyMax = (await tx.rawQuery(
+              'SELECT MAX(source_revision) m FROM source_journal '
+              'WHERE local_dataset_id=? AND source_report_id=?',
+              [b.local, id],
+            )).first['m'] as int? ??
+            0;
         final maxFrozen = await _maxFrozenRevision(tx, dk, v3SourceKey(id));
-        final journalMax = (row['source_revision'] as num).toInt();
-        final base = maxFrozen > journalMax ? maxFrozen : journalMax;
+        final base = maxFrozen > anyMax ? maxFrozen : anyMax;
         final rev = await _allocRevision(
           tx,
           entry.value > base ? entry.value : base,
@@ -1087,6 +1207,12 @@ WHERE j.local_dataset_id=?
       return made;
     });
   }
+
+  /// 재전송 후보가 될 수 있는 행인가 (rebind와 같은 적격성).
+  static bool _resendable(Map<String, Object?> row) =>
+      row['eligible'] == 1 &&
+      row['personal_save_state'] == 'saved' &&
+      _rebindableBlocked.contains(row['blocked_reason']);
 
   Future<Set<String>> _currentHeads(
     DatabaseExecutor tx,
@@ -1173,6 +1299,9 @@ WHERE j.local_dataset_id=?
       }
     }
     if (reason == null) return null;
+    if (!await _ownerOk(r)) {
+      return CatchupResult(CatchupOutcome.wait, 'stale_owner', trace);
+    }
     trace.add('X4');
     // rate limit (§R): 저장 기록 + 시계로 매번 재계산
     return store.transaction<CatchupResult?>((tx) async {
@@ -1188,6 +1317,10 @@ WHERE j.local_dataset_id=?
             rolls.add(DateTime.fromMillisecondsSinceEpoch(ms as int, isUtc: true));
           }
         } catch (_) {}
+      }
+      if (catchupRollsExhausted(rolls, tuning)) {
+        // run당 상한(D53): 새 판을 더 열지 않는다. 현재 판의 전송·reconcile은 계속된다.
+        return CatchupResult(CatchupOutcome.wait, 'attempt_budget', trace);
       }
       final earliest = catchupEarliestRoll(now, rolls, tuning);
       if (earliest != null) {
@@ -1206,6 +1339,16 @@ WHERE j.local_dataset_id=?
           nextEligibleAt: earliest,
         );
       }
+      // 사전 판정의 근거(동결 판과 commit)를 tx 안에서 다시 확인한다.
+      final cur = await campaign.loadRun(dk, tx);
+      if (cur == null ||
+          cur.attemptSeq != run.attemptSeq ||
+          cur.state == CampaignStates.complete ||
+          cur.state == CampaignStates.superseded ||
+          cur.checkpoint['commit_acked'] != true ||
+          cur.checkpoint['manifest_sha256'] != frozenSha) {
+        return CatchupResult(CatchupOutcome.wait, 'stale_attempt', trace);
+      }
       final out = await campaign.rollAttempt(
         dk,
         reason: reason!,
@@ -1217,11 +1360,7 @@ WHERE j.local_dataset_id=?
       if (out != CampaignRollOutcome.rolled) {
         return CatchupResult(CatchupOutcome.wait, 'stale_attempt', trace);
       }
-      final kept = [
-        for (final t in rolls)
-          if (now.isBefore(t.add(tuning.window))) t,
-        now,
-      ];
+      final kept = [...rolls, now];
       await store.setMeta(
         rateKey(dk),
         jsonEncode({'rolls': [for (final t in kept) t.millisecondsSinceEpoch]}),
