@@ -95,3 +95,8 @@ protocol adapter는 ticket이나 canonical authority를 발급할 수 없다.
 #23 sync admission을 먼저 얻고 `withUnit(dbUuid, body)`를 호출한다.
 이미 unit 안이면 `SyncOperationAdmission.ownsCurrentSync`인 경우만 재사용한다.
 unit을 잡은 뒤 새로운 admission을 기다리는 경로는 거절한다.
+
+추가 writer 전수: `SecureStorageMigration.resetForReauthentication`의 native private
+preference 초기화/`deleteAll`도 공통 logout producer 안에서만 수행한다.
+`ReportProvider.resetConfig`는 mode/settings effect 전에 canonical logout을 완료하고,
+전환 Wait를 삼켜서 초기화 성공으로 보고하지 않는다.
