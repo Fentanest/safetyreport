@@ -5,6 +5,14 @@
 - 통계 지도 기준을 바꾸는 조회가 지연되거나 실패해도, 표시 중인 핀의 기준에 맞는 신고 목록을 유지합니다.
 - 통계 지도에서 위도·경도 핀의 신고만 볼 수 있도록 수정하고, 설정 > 표시에 지도 주소 라벨 켜기·끄기를 추가했습니다.
 
+## 2026-11-02 — M1c I10 renewal의 모호한 target 전송 차단
+
+- blocked target 판정을 renewal 실행 집합 편입 전에 적용하고, batch/renewal/fresh가 합류하는 공통 경계에서도 session/request/sequence/sign/POST 전에 재확인한다. 갱신 허가가 target 모호성의 해제 근거로 쓰이지 않는다.
+- receipt polling도 blocked event를 제외해 원 due/tracking 증거를 보존한다.
+- batch+batch·batch+renewal·renewal+batch·renewal+renewal에서 원본 보존·모호한 event의 추가 서명/전송 0·healthy만 진행·reopen 멱등을 검사한다. 단일 정상 renewal의 event/origin 보존은 유지한다.
+
+- 100건 campaign slice 기능 시험 2개는 실제 파일 DB/WAL/FULL과 전체 단언을 유지하고 FFI isolate 왕복을 제거한다. SQL/transaction/fsync 계측 근거와 개별 2분 Timeout을 명시했다.
+
 ## 2026-11-02 — M1c-A campaign attempt 계약 (D53)
 
 - `campaign_attempts` 표와 `campaign_runs.attempt_seq` CAS를 추가했다. 모든 run은 항상 open attempt 1개를 가지며(신규 run은 같은 tx에서 attempt 1, 기존 DB는 `init`에서 보충), `rollAttempt(reason=rollover|content_change|stale_target, expectedSeq)`는 한 tx에서 옛 attempt의 checkpoint를 archived로 보존하고 새 미동결 attempt를 연다. 기대 seq 불일치·종결 run은 변경 0이다.
