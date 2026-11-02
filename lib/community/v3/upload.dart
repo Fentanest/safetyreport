@@ -7,6 +7,7 @@ import 'persistence.dart';
 import 'wire.dart';
 import 'settlement.dart';
 import 'metadata.dart';
+import 'campaign_target.dart';
 import 'source_queue.dart' show v3FinalSourceStates;
 export 'settlement.dart';
 
@@ -459,6 +460,19 @@ class V3Upload {
   }) async {
     await fence();
     final result = V3UploadResult();
+    final campaign = purpose == 'campaign'
+        ? V3CampaignTargets(
+            state: state,
+            run: await runId(),
+            dataset: datasetKey,
+            account: accountId,
+            binding: binding,
+            generation: campaignGeneration,
+            manifest: manifestVersion,
+            revisions: revisionOverrides,
+          )
+        : null;
+    await campaign?.prepare(inputs);
     final settled = <String>{};
     Future<bool> networkAllowed() async =>
         ((await state.read('retry'))?['after_ms'] as int? ?? 0) <=
@@ -660,6 +674,13 @@ class V3Upload {
         }
         continue;
       }
+      if (campaign?.blockedEvents.contains(id) == true) {
+        result['waiting'] = result['waiting']! + 1;
+        if (ev?['source_report_id'] is String) {
+          waitingSources.add(ev!['source_report_id'] as String);
+        }
+        continue;
+      }
       if (decision.kind == 'finalize') {
         if (!await _finalize(id, body, cached!, settleEvent)) continue;
       }
@@ -794,18 +815,71 @@ class V3Upload {
       }
       if (waitingSources.contains(input['source_report_id'])) continue;
       try {
-        final e = await _selectAndLink(
-          input,
-          remaining,
-          binding,
-          revisionOverrides?[input['source_report_id'] as String],
-        );
+        Map<String, Object?>? e;
+        if (campaign != null) {
+          final evidence = await journalEvidence?.call(input);
+          await fence();
+          try {
+            e = await campaign.select(input, (tx, target) async {
+              final selector = V3Upload(
+                api: api,
+                state: tx,
+                session: session,
+                sequence: sequence,
+                sign: sign,
+                current: () async => true,
+                runId: runId,
+                headNamespace: target.headNamespace,
+                now: now,
+                journalEvidence: (_) async => evidence,
+              );
+              try {
+                return await selector.event(
+                  input,
+                  binding: binding,
+                  revisionOverride: target.revision,
+                );
+              } on StateError catch (error) {
+                throw _SelectionDeferred(error);
+              }
+            });
+          } on _SelectionDeferred catch (deferred) {
+            throw deferred.original;
+          }
+        } else {
+          e = await _selectAndLink(
+            input,
+            remaining,
+            binding,
+            revisionOverrides?[input['source_report_id'] as String],
+          );
+        }
         if (e == null) {
           result['waiting'] = result['waiting']! + 1;
           continue;
         }
         final id = e['event_id'] as String;
         if (await v3IsInactive(state, id)) continue;
+        if (campaign != null) {
+          final body = await state.read('batch:$id');
+          if (body != null) {
+            final cached = await state.read('ack:$id');
+            final decision = await _decide(
+              id,
+              body,
+              cached,
+              datasetKey,
+              binding,
+              accountId,
+            );
+            if (decision.kind == 'finalize') {
+              if (!await _finalize(id, body, cached!, settleEvent)) continue;
+            } else if (decision.kind != 'resend') {
+              result['waiting'] = result['waiting']! + 1;
+              continue;
+            }
+          }
+        }
         events[id] = e;
       } on StateError catch (error) {
         if (!['quarantined', 'unresolved'].contains(error.message)) rethrow;
@@ -845,7 +919,9 @@ class V3Upload {
       await fence();
       final id = e['event_id'] as String;
       if (await v3IsInactive(state, id)) continue;
-      var ack = await state.read('ack:$id');
+      var ack =
+          await state.read('ack:$id') ??
+          (await state.read('tracking:$id'))?['ack'] as Map<String, Object?>?;
       if (ack == null) {
         if (!await networkAllowed()) {
           result['waiting'] = result['waiting']! + 1;
@@ -867,7 +943,10 @@ class V3Upload {
                 session: issued,
                 events: [e],
                 sequence: await sequence(issued.sessionId),
-                runId: origin?['run_id'] as String? ?? await runId(),
+                runId:
+                    origin?['run_id'] as String? ??
+                    campaign?.run ??
+                    await runId(),
                 version: version,
                 trigger: trigger,
                 purpose: origin?['purpose'] as String? ?? purpose,
@@ -882,7 +961,11 @@ class V3Upload {
             );
             body = signed.body;
             await fence();
-            await state.write('batch:$id', body);
+            final canonical = body;
+            await v3Atomic(state, (tx) async {
+              await recordCampaignRequest(tx, canonical);
+              await tx.write('batch:$id', canonical);
+            });
           }
           // Reclassify immediately before HTTP; never send an unvalidated cache.
           final decision = await _decide(
@@ -895,6 +978,7 @@ class V3Upload {
           );
           if (decision.kind != 'resend') continue;
           await fence();
+          await v3Atomic(state, (tx) => recordCampaignRequest(tx, body!));
           ack = await api.post('community-ingest-v3', body, compressed: true);
           try {
             validateV3Ack(ack, body, v3HashForRequest(body));
@@ -1300,6 +1384,7 @@ class V3Upload {
         await tx.remove('receipt_due:$id');
       }
       await settle(tx, e, id, 'delivered', 'tracking:$id');
+      await recordCampaignDelivery(tx, id);
       await tx.remove('batch:$id');
     });
     if (!changed && freshAck) await _rememberLateAck(id, ack);
@@ -1532,7 +1617,9 @@ class V3Upload {
         event = (head?['event'] as Map?)?.cast<String, Object?>();
       }
       if (event == null || event['event_id'] != id || ns == null) continue;
-      final ack = await state.read('ack:$id');
+      final ack =
+          await state.read('ack:$id') ??
+          tracking?['ack'] as Map<String, Object?>?;
       final rows = ack?['results'];
       if (rows is! List || rows.length != 1 || rows.single is! Map) continue;
       final ackRow = rows.single as Map;

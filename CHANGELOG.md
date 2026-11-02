@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-11-02 — M1c I10 observation 없는 campaign target 복구
+
+- 고정 manifest/generation·run·물리 scope·binding·source/revision/content와 원 event의 연결을 queue item과 독립적으로 영속화한다. head가 없어도 원 canonical 요청을 재전송하고, 결합 ACK/tracking이 있으면 새 ingest를 만들지 않는다.
+- legacy pending/tracking은 전체 origin과 일치하는 단일 event만 이관한다. 복수 후보·content 충돌·필요 증거 유실은 unresolved로 남겨 새 UUID/서명으로 대체하지 않는다.
+- compact target metadata와 immutable event/canonical payload를 구분하고, canonical 참조/단계를 active batch와 원자 저장한다. tracking의 수신 증거는 full ACK 행이 없더라도 receipt 복구에 사용한다.
+- observation 없는 campaign 인자 수열과 실제 runCampaignLane의 head 소실/ACK 복구 경계를 추가했다.
+
 ## 2026-11-02 — M1c guard·repair·intent 선택 상태기계
 
 - 같은 G의 미해결 intent를 `qintent:`에 각각 보존한다. guard 요약의 wire/journal/generation 축은 독립적으로 유지하고, 새 intent 허가는 모든 미해결 barrier에 대해 확인한다. 늦게 격리된 옛 event가 최신 기준을 덮지 않는다.

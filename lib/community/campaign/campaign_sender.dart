@@ -1762,6 +1762,8 @@ Future<CampaignSendResult> runCampaignLane({
           'consent_grant_id': snapshot.consentGrantId,
           'writer_epoch': snapshot.writerEpoch,
         },
+        // I10: no queue observations are fabricated here. V3Upload binds the
+        // fixed manifest/run/scope/binding/revision target independently.
         purpose: 'campaign',
         campaignGeneration: key.generation,
         manifestVersion: fix.manifestVersion,

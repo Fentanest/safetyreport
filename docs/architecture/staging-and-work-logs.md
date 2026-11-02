@@ -55,6 +55,14 @@ I3: `repair:`는 단순한 요청 flag가 아니라 해당 exact event barrier�
 
 I4/I6/I7: fresh 입력에 queue 관측이 있으면, 외부 journal 증거를 먼저 읽고 로컬 scope/lease transaction 안에서 기존 intent 연결의 허가를 판정한다. 거절 시 head/observation/wire floor는 쓰지 않는다. 허가된 checkpoint와 link 저장 중단은 구분한다: link savepoint 실패는 link 전체를 되돌리고 허가된 checkpoint를 같은 event 재시작에 남기며 HTTP는 보내지 않는다. I5: cached finalize/quarantine commit 뒤 settlement를 fresh 제외 집합에 먼저 반영하되, 완료 item만 제외하며 같은 content의 미정착 item을 함께 생략하지 않는다. 예전 drain에서 finalize됐지만 현재 item의 결과가 없는 경우에도, immutable intent 연결과 알려진 tracking 결과가 있으면 head를 새로 만들지 않고 완료를 복구한다.
 
+#### I10: queue observation 없는 campaign target
+
+production `runCampaignLane`은 queue item을 만들지 않으며, V3Upload에 전달하는 고정 snapshot/manifest/revision을 별도 intent 주소로 쓴다. `campaign_target:` slot은 물리 v3 scope(owner/dataset/local), account/dataset, binding(connection/grant/writer), generation, manifest version, run ID, source ID/key, manifest revision으로 정하고 raw/supplement hash를 불변 content로 결합한다. 같은 slot의 content/event를 조용히 바꾸지 않는다. head 존재/부재와 content hash만으로 새/같은 관측을 판단하지 않는다.
+
+첫 event와 target 연결은 전송 전에 같은 SQLite transaction으로 저장한다. compact metadata는 기존 UTF-8 16KiB 검사를 받으며 `campaign_event:`와 `campaign_request:`는 별도 원본 payload다. canonical payload와 request ID/digest 참조·signed 단계는 active batch와 원자 저장한다. 재실행은 같은 참조를 재사용하고 같은 자료를 새 행으로 복사하지 않는다. 확정적인 기존 R7 session renewal은 같은 event/origin을 유지하며 새 session/request/sequence를 허용한다.
+
+legacy pending/ACK/tracking의 전체 origin과 고정 target이 일치하는 단일 event만 이관한다. 같은 target의 여러 event, 다른 content, 필요한 불변 원본 유실은 unresolved다. prepared(아직 canonical/HTTP 없음)와 signed 상태를 구분하며 signed 원본을 추측해 재서명하지 않는다. known tracking은 head 없는 첫 receipt/완료 복구에도 사용한다. full ACK의 challenge를 compact tracking으로 위조 복원하지 않는다. I1~I9 queue alias/repair와 기존 62개 수열은 별도로 유지한다.
+
 ## CI 실행안 (D14 및 내부 트랙 추가 승인, 실행 대기)
 
 기존 `build-apk.yml`의 기본 `alpha`는 기존 서버·무-flavor를 유지한다. 새 수동 입력 `profile=staging-internal`만 staging entry/flavor와 고정 HTTPS를 사용해 Play `internal` 트랙으로 보낸다. `play-track.yml`은 이미 올라간 빌드 이동용이라 이번 신규 빌드에 사용하지 않는다. staging 빌드를 production으로 승격하지 않는다.

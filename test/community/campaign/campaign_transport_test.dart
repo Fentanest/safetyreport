@@ -230,6 +230,7 @@ void main() {
       datasetKey: 'a' * 64,
       purpose: 'campaign',
       campaignGeneration: 1,
+      revisionOverrides: const {'r-camp-9': 1},
       manifestVersion: 'cccccccc-cccc-4ccc-cccc-cccccccccccc',
     );
     expect(result['sent'], 1);
@@ -465,6 +466,7 @@ void main() {
           purpose: purpose,
           campaignGeneration: generation,
           manifestVersion: manifestVersion,
+          revisionOverrides: purpose == 'campaign' ? {for(final input in inputs) input['source_report_id'] as String:1} : null,
         );
     final normalResult = await runLane(
       [

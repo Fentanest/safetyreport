@@ -623,7 +623,9 @@ Future<DateTime?> v3NextDue(V3State state, {required DateTime now}) async {
       if (await state.read('superseded:$id') != null) continue;
     }
     if (await state.read('blocked:$id') != null) continue;
-    final ack = await state.read('ack:$id');
+    final ack =
+        await state.read('ack:$id') ??
+        (await state.read('tracking:$id'))?['ack'] as Map<String, Object?>?;
     if (ack == null) {
       consider(now);
       continue;

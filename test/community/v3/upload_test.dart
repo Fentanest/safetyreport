@@ -1842,7 +1842,7 @@ void main() {
       current: () async => true, runId: () async => ns.isEmpty ? 'current-worker-run' : 'campaign-original-run', headNamespace: ns);
     final lost = Api()..lose = true;
     await expectLater(worker(lost, 'campaign:7:').run(inputs: [input('renew-source')], version: '2.7.0', trigger: 'manual',
-      datasetKey: 'a' * 64, purpose: 'campaign', campaignGeneration: 7, manifestVersion: 'manifest-7'), throwsA(isA<TimeoutException>()));
+      datasetKey: 'a' * 64, purpose: 'campaign', campaignGeneration: 7, manifestVersion: 'manifest-7', revisionOverrides: const {'renew-source':1}), throwsA(isA<TimeoutException>()));
     final original = lost.sent.single;
     final event = (original['events'] as List).single as Map;
     final id = event['event_id'] as String;
