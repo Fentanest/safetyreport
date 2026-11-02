@@ -28,7 +28,12 @@ import 'package:safetyreport/community/v3/wire.dart' show v3SourceKey;
 import 'campaign/reconcile_test_support.dart' as m1d;
 import 'challenge/m1e_support.dart' as m1e;
 
-const scope = 'scope-1';
+// M1d's GR-C accepts evidence only for the run's own scope (owner check).
+final scope = v3StateScope(
+  owner: m1d.accountId,
+  dataset: 'd' * 64,
+  local: 'local-1',
+);
 const k1 = 'evt-1';
 
 class _NoNet implements ChallengeTransport {
@@ -49,6 +54,11 @@ void main() {
     await put('quarantined:$k', {'reason': 'x'});
     await put('qbatch:$k', {
       'request_id': 'r',
+      'account_id': m1d.accountId,
+      'dataset_key': 'd' * 64,
+      'connection_id': 'conn',
+      'consent_grant_id': 'grant',
+      'writer_epoch': 1,
       'events': [
         {
           'source_report_id': 'rep-1',
