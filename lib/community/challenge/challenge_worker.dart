@@ -9,6 +9,7 @@ library;
 import 'package:sqflite/sqflite.dart' show Transaction;
 
 import 'challenge_errors.dart';
+import 'challenge_gate.dart';
 import 'challenge_store.dart';
 
 sealed class ReceivedOutcome {
@@ -54,6 +55,21 @@ class ReceivedRefused extends ReceivedOutcome {
   final String reason;
 }
 
+/// The run cannot continue for this row right now for a reason that is neither
+/// the server's nor the row's fault (the signed-in account is not the row's
+/// account, or the credential changed while it was being obtained). The row is
+/// handed back without counting a failure.
+class ReceivedYield extends ReceivedOutcome {
+  const ReceivedYield(this.reason, {this.after});
+  final String reason;
+  final Duration? after;
+}
+
+/// The local deadline passed before the call could be made (no HTTP sent).
+class ReceivedExpired extends ReceivedOutcome {
+  const ReceivedExpired();
+}
+
 /// Map a failed `received` call to a queue outcome. Only the typed code
 /// decides; no input can yield a verdict.
 ReceivedOutcome receivedOutcomeForError(ChallengeError e) {
@@ -87,6 +103,9 @@ class ChallengeQueueWorker {
     required this.transport,
     required this.owner,
     DateTime Function()? clock,
+    this.gate,
+    this.currentAccount,
+    this.fence,
   }) : _clock = clock ?? DateTime.now {
     // The worker makes HTTP calls. Over a transaction it would hold the DB lock
     // across the network and lose the stored request id on rollback.
@@ -103,32 +122,94 @@ class ChallengeQueueWorker {
   final ChallengeTransport transport;
   final String owner;
   final DateTime Function() _clock;
+
+  /// Storage-wait gate (design v4/v5). Null keeps the pre-M1e behaviour.
+  final ChallengeStorageGate? gate;
+
+  /// The account that is signed in right now (null when nobody is). Rows of
+  /// another account are yielded, not sent (design v2 §3 / I-E6, B2).
+  final Future<String?> Function()? currentAccount;
+
+  /// Called before each claim; false stops the run (a unit fence from the
+  /// caller, so a revoked run does not keep claiming rows).
+  final Future<bool> Function()? fence;
   bool _running = false;
 
   /// Process every due row once. Re-entrant calls return 0 immediately.
-  Future<int> runDue() async {
-    if (_running) return 0;
+  Future<int> runDue() async => (await run()).handled;
+
+  /// Like [runDue] but reports a storage-wait gate and storage failures.
+  Future<DueResult> run() async {
+    if (_running) return const DueResult(handled: 0);
+    final g = gate;
+    final entry = g?.activeNotBefore(_clock());
+    if (entry != null) return DueResult(handled: 0, gatedUntil: entry);
     _running = true;
     var handled = 0;
     try {
       while (true) {
-        final job = await store.claim(
-          owner: owner,
-          now: _clock(),
-          // The signed response (responsePending) is stage 2.
-          states: const {ChallengeQueueState.receivedPending},
-        );
+        if (fence != null && !await fence!()) break;
+        final ChallengeJob? job;
+        try {
+          job = await store.claim(
+            owner: owner,
+            now: _clock(),
+            // The signed response (responsePending) is stage 2.
+            states: const {ChallengeQueueState.receivedPending},
+          );
+        } catch (_) {
+          final until = g?.recordFailure(_clock());
+          return DueResult(
+            handled: handled,
+            gatedUntil: until,
+            storageWait: true,
+          );
+        }
         if (job == null) break;
         handled++;
-        await _handle(job);
+        try {
+          await _handle(job);
+          g?.recordWriteSuccess();
+        } catch (_) {
+          final until = g?.recordFailure(_clock());
+          return DueResult(
+            handled: handled,
+            gatedUntil: until,
+            storageWait: true,
+          );
+        }
       }
     } finally {
       _running = false;
     }
-    return handled;
+    return DueResult(handled: handled);
   }
 
   Future<void> _handle(ChallengeJob job) async {
+    // B1: past the local deadline nothing is sent.
+    if (!job.challenge.expiresAt.isAfter(_clock().toUtc())) {
+      await store.close(
+        job,
+        state: ChallengeQueueState.expired,
+        now: _clock(),
+        reason: 'expired_before_send',
+      );
+      return;
+    }
+    // B2: another account's row is not sent with this account's credential.
+    final who = currentAccount;
+    if (who != null) {
+      final current = await who();
+      if (current != job.challenge.accountId) {
+        await store.yieldRow(
+          job,
+          now: _clock(),
+          after: _clock().add(const Duration(minutes: 1)),
+          reason: 'account_changed',
+        );
+        return;
+      }
+    }
     final requestId = await store.ensureReceivedRequestId(job);
     if (requestId == null) return; // fenced out
     ReceivedOutcome outcome;
@@ -139,6 +220,20 @@ class ChallengeQueueWorker {
     }
     final now = _clock();
     switch (outcome) {
+      case ReceivedYield(:final reason, :final after):
+        await store.yieldRow(
+          job,
+          now: now,
+          after: now.add(after ?? const Duration(minutes: 1)),
+          reason: reason,
+        );
+      case ReceivedExpired():
+        await store.close(
+          job,
+          state: ChallengeQueueState.expired,
+          now: now,
+          reason: 'expired_before_send',
+        );
       case ReceivedAck(:final finalized, outcome: final o):
         await store.markReceived(
           job,
@@ -192,4 +287,18 @@ class ChallengeQueueWorker {
         );
     }
   }
+}
+
+/// Result of one worker run. [gatedUntil] is set when the entry was blocked by
+/// the storage-wait gate (nothing read or written) or a storage failure raised
+/// it; [storageWait] is true for the latter.
+class DueResult {
+  const DueResult({
+    required this.handled,
+    this.gatedUntil,
+    this.storageWait = false,
+  });
+  final int handled;
+  final DateTime? gatedUntil;
+  final bool storageWait;
 }

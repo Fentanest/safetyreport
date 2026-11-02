@@ -34,3 +34,43 @@ bool challengeEnqueueAllowed({
   if (expectedEpoch != null && expectedEpoch != epoch) return false;
   return true;
 }
+
+/// M1e join fence (design v1 §B.3): every expected value comes from the
+/// **request body that was fixed before sending**, never from the live context
+/// (a live-derived expected value always matches and cannot detect a swap).
+/// Returns null when the challenge may be queued, otherwise the first failing
+/// field: `owner|account|dataset|connection|grant|epoch`. All inputs are
+/// required; a missing body field fails closed.
+String? challengeFenceFailure({
+  required IssuedChallenge challenge,
+  required Map<String, Object?> requestBody,
+  required Map<String, Object?>? liveContext,
+  required String? runOwner,
+}) {
+  if (runOwner == null || liveContext == null) return 'owner';
+  if (challenge.accountId != runOwner ||
+      challenge.accountId != requestBody['account_id']) {
+    return 'account';
+  }
+  final dataset = requestBody['dataset_key'];
+  if (dataset is! String ||
+      challenge.datasetKey != dataset ||
+      dataset != liveContext['dataset_key']) {
+    return 'dataset';
+  }
+  final connection = requestBody['connection_id'];
+  if (connection is! String ||
+      challenge.connectionId != connection ||
+      connection != liveContext['connection_id']) {
+    return 'connection';
+  }
+  final grant = requestBody['consent_grant_id'];
+  if (grant == null ||
+      (grant is String && grant.isEmpty) ||
+      grant != liveContext['consent_grant_id']) {
+    return 'grant';
+  }
+  final epoch = requestBody['writer_epoch'];
+  if (epoch == null || epoch != liveContext['writer_epoch']) return 'epoch';
+  return null;
+}
