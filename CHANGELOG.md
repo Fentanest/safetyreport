@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-11-02 — M1c-A campaign attempt 계약 (D53)
+
+- `campaign_attempts` 표와 `campaign_runs.attempt_seq` CAS를 추가했다. 모든 run은 항상 open attempt 1개를 가지며(신규 run은 같은 tx에서 attempt 1, 기존 DB는 `init`에서 보충), `rollAttempt(reason=rollover|content_change|stale_target, expectedSeq)`는 한 tx에서 옛 attempt의 checkpoint를 archived로 보존하고 새 미동결 attempt를 연다. 기대 seq 불일치·종결 run은 변경 0이다.
+- sender의 checkpoint 쓰기와 envelope 쓰기는 현재 attempt_seq를 CAS로 확인한다. 옛 attempt의 늦은 ACK·commit 저장은 0행이며 새 attempt checkpoint를 바꾸지 못한다. 동결 판(`campaign_attempt_items`)과 source별 색인(`campaign_attempt_source`)은 checkpoint와 같은 tx에서 저장되고 이후 불변이다.
+- head namespace는 attempt 1이 기존 `campaign:<gen>:`, 2 이상이 `campaign:<gen>:a<n>:`이다. observation·tracking에 namespace/attempt를 저장해 복구 worker가 정확히 이어 간다. I10 target slot에는 attempt 2 이상에서만 `attempt_seq`가 들어가 attempt 1의 key·descriptor는 기존과 동일하다. M1c I1~I10과 서명 body·wire 계약은 바꾸지 않았다.
+- 시험: 저장 계약 단위 시험, 연산 수열 조합(curated 12 + seed `0x4d314341` 40), sender 3건, a2 namespace/target 1건.
+
 ## 2026-11-02 — M1c I10 observation 없는 campaign target 복구
 
 - 고정 manifest/generation·run·물리 scope·binding·source/revision/content와 원 event의 연결을 queue item과 독립적으로 영속화한다. head가 없어도 원 canonical 요청을 재전송하고, 결합 ACK/tracking이 있으면 새 ingest를 만들지 않는다.

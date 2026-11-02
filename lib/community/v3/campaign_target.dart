@@ -20,6 +20,7 @@ Map<String, Object?> _descriptor(Map source) => {
     'dataset_key',
     'purpose',
     'campaign_generation',
+    'attempt_seq',
     'manifest_version',
     'run_id',
     'source_report_id',
@@ -53,8 +54,9 @@ class V3CampaignTarget {
   String get key => 'campaign_target:${v3Hash(slot)}';
   String get source => slot['source_report_id'] as String;
   int get revision => slot['source_revision'] as int;
+  int get attemptSeq => (slot['attempt_seq'] as int?) ?? 1;
   String get headNamespace =>
-      campaignHeadNamespace(slot['campaign_generation']);
+      campaignHeadNamespace(slot['campaign_generation'], attemptSeq);
 
   bool matchesEvent(Map event) =>
       event['source_report_id'] == source &&
@@ -148,7 +150,9 @@ class V3CampaignTargets {
     required this.generation,
     required this.manifest,
     required this.revisions,
+    this.attemptSeq = 1,
   });
+  final int attemptSeq;
   final V3State state;
   final String run, dataset;
   final String? account, manifest;
@@ -186,6 +190,7 @@ class V3CampaignTargets {
         'binding': binding == null ? null : compactV3Binding(binding!),
         'purpose': 'campaign',
         'campaign_generation': generation,
+        if (attemptSeq > 1) 'attempt_seq': attemptSeq,
         'manifest_version': manifest,
         'run_id': run,
         'source_report_id': source,

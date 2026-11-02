@@ -14,8 +14,20 @@ const v3PendingStorageKey = 'community_v3_attestation_pending';
 /// 공유하지 않는다. 같은 report라도 normal head를 campaign이 재사용해
 /// purpose가 섞이는 일이 없고, 기존 signed event를 변조하지도 않는다.
 /// v3 state key 배치의 공유 계약이라 v3 층에 둔다 (P2-A).
-String campaignHeadNamespace(Object? generation) =>
-    'campaign:${generation ?? 'x'}:';
+String campaignHeadNamespace(Object? generation, [int attemptSeq = 1]) =>
+    attemptSeq <= 1
+    ? 'campaign:${generation ?? 'x'}:'
+    : 'campaign:${generation ?? 'x'}:a$attemptSeq:';
+
+/// M1c-A: head namespace에서 attempt_seq를 복원한다(없으면 1).
+int campaignAttemptOfNamespace(String namespace) {
+  final parts = namespace.split(':');
+  if (parts.length >= 3 && parts[0] == 'campaign') {
+    final m = RegExp(r'^a(\d+)$').firstMatch(parts[2]);
+    if (m != null) return int.parse(m.group(1)!);
+  }
+  return 1;
+}
 
 abstract class V3State {
   Future<Map<String, Object?>?> read(String key);
