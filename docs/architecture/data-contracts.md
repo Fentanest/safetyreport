@@ -1239,3 +1239,13 @@ community.db 스키마 4는 source_journal.raw_event_json을 추가한다. 개�
 전송 거부를 먼저 기록하고 writer/context를 해제하며 outbox를 blocked로 만들고 raw_backfill 표시를 지운다.
 철회 요청 실패 시 토큰과 `revoke_pending`을 남겨 잠근 채 재시도한다. 원본 일괄 전송·캡처 전환 규칙은
 `community-upload.md`의 원본 일괄 전송·철회 후속 규칙을 따른다. 실제 앱·소켓 검수는 별도다.
+
+
+## 동일 isolate DB 연결과 초기 열기 수명 (2026-11-02)
+
+- `sqflite_common`의 writable transaction은 `exclusive:false`여도 `BEGIN IMMEDIATE`다. 같은 isolate의 두 FFI 연결이 한 파일에서 쓰기를 기다리면 단일 native worker의 busy 대기가 다른 연결의 COMMIT 처리를 늦출 수 있다. 전역 busy timeout 증가로 이 조건을 해결하지 않는다.
+- bounded duplicate rebuild는 원본의 공유 연결 하나를 사용한다. `_pending[db]`로 전체 rebuild를 직렬화하고, 긴 계산은 주 DB 쓰기 transaction 밖에서 진행하며 최종 revision 비교/게시는 짧은 transaction에서 수행한다. revision 불일치는 최대 3회 재시도한다.
+- TEMP 표는 고정 이름의 `temp.sr_dup_*` 6개만 정리한다. `sr_dup_output` ATTACH는 작업이 소유한 정확한 staging 파일일 때만 해제한다. 첫 ATTACH 직후 실패, 복사/게시/DETACH 실패도 finally에서 정리한다. 정리 오류는 최초 작업 예외를 가리지 않는다. 회수하지 못한 자원은 연결별 소유권을 남겨 다음 실행에서 다시 정리하며 공유 DB를 닫지 않는다. unrelated TEMP/영속 표/ATTACH는 건드리지 않는다.
+- `ReportProvider.init()`은 하나의 future를 공유한다. 30초가 지나도 실제 DB open이 완료되지 않으면 `isInitialized=false`를 유지한다. splash는 지연 안내를 보이며 안전한 복구 정책은 대기 또는 앱을 완전히 종료한 뒤 재실행이다. 미완료 open을 취소/방치하고 병렬 open·마이그레이션·파일 삭제/초기화를 시작하지 않는다. 실제 성공/실패로 끝난 뒤에만 기존 화면/복구 흐름에 진입한다.
+- 로그인 DB 오류 안내는 `describeDbFailure(includeDetails:false)`를 쓴다. 진단은 allowlist의 단계·분류·primary code(5/6/13/other)·transaction 문장 종류·DB 파일 이름만 출력하고 StackTrace를 별도 인자로 전달한다. 원 예외는 `developer.log(error:)`에도 넘기지 않는다. 경로 획득은 DB를 열지 않으며, 경로/로그 실패는 원 실패를 바꾸지 않는다. 상세 진단용 기존 `describeDbFailure` 기본값은 안전한 로그로 취급하지 않는다.
+- 적용 한계: 이 구조 개선은 보고된 사용자 로그인 오류의 종단 원인을 확정하지 않는다. 계정 준비의 background stop/admission/보호 안 restart 반환(B)은 아직 구현하지 않았다. 기존 `_withFileExclusive`의 isolate 간 배타성을 새로 보장하지 않는다.
