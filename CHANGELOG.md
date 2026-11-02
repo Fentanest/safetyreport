@@ -5,6 +5,14 @@
 - 통계 지도 기준을 바꾸는 조회가 지연되거나 실패해도, 표시 중인 핀의 기준에 맞는 신고 목록을 유지합니다.
 - 통계 지도에서 위도·경도 핀의 신고만 볼 수 있도록 수정하고, 설정 > 표시에 지도 주소 라벨 켜기·끄기를 추가했습니다.
 
+## 2026-11-02 — M1e challenge 결합 (ACK와 큐를 같은 transaction에 저장)
+
+- 검증된 ACK의 `challenge`를 ACK 정착과 **같은 SQLite transaction**에서 `v3_challenge_queue`에 넣는다(`V3ChallengeJoin`, 표 A: 없음/형식 오류/같은 재생/충돌/fence 불일치/만료/정상 큐). challenge 문제는 ACK 정착을 막지 않는다. SQL이 아닌 상태는 거절(`V3StorageWait`). 늦게 도착한 사본(`late_ack`)은 `verified`일 때만 큐에 넣고, 검증 못 한 사본은 `chhold`/`untrusted`, 격리 사본은 `chdisp:qack`만 기록한다.
+- `/challenge/{uuid}/received`는 전용 HTTP(`ChallengeHttpTransport`)로 보낸다(기존 `V3Http` route 정규식은 숫자를 허용하지 않는다). 매 물리적 send 직전에 로그인 계정이 행의 계정과 같은지·deadline이 남았는지 다시 확인하고, 401 갱신 재시도에도 같다. 계정이 바뀌면 `Yield`(실패 횟수 불변), deadline이 지나면 `Expired`(HTTP 0).
+- 복구 sweep(`ChallengeRecovery`): 저장된 ACK 사본 중 처분 기록이 없는 것을 `batch:`/`tracking:` 기대값으로 다시 검증해 표 A를 적용한다. 호출당 50건, `gen` CAS로 끝 표지가 새 수집을 덮지 못하고, 처분 없는 사본은 hold 한도 뒤 untrusted로 끝난다. HTTP 0이라 네트워크 차단 중에도 호출할 수 있다.
+- 저장소 대기 gate: 쓰기/읽기 실패는 하나의 함수로 `notBefore`를 올리고(1·2·4·8·15분), 해제는 challenge 쓰기 commit뿐이다. `challengeNextRun = max(min(nextReceivedDue, recoveryDue), gate)`; `responsePending`은 예약에 넣지 않는다.
+- 이 변경은 stage 2(서명 응답)·점수·infra_exempt를 하지 않는다.
+
 ## 2026-11-02 — M3b 봉인 예약의 정상 전송 정지 해소
 
 - 봉인·대기·종결된 legacy 처분이 예약 H와 함께 남아도 정상 v3 Q와 다른 source의 전송을 막지 않는다. 정확한 예약은 H에만 event를 연결하고 legacy 처분/버전/역사는 보존한다. 예약 증거가 현재 관측과 달라지면 예약을 비활성 역사로 정리하고, 아직 이관 중이던 legacy 처분만 봉인한다.

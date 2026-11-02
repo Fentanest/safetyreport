@@ -1,4 +1,5 @@
 import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
+import '../challenge/challenge_join.dart';
 import 'dart:convert';
 import 'dart:typed_data';
 import '../attestation/session_contract.dart';
@@ -42,11 +43,15 @@ class V3Upload {
     this.headNamespace = '',
     this.journalEvidence,
     this.legacyCurrent,
+    this.challenge,
     DateTime Function()? now,
   }) : now = now ?? DateTime.now;
   final Future<Map<String, Object?>?> Function(Map<String, Object?> input)?
   journalEvidence;
   final Future<bool> Function(DatabaseExecutor)? legacyCurrent;
+  /// M1e: stores an ACK's challenge in the same transaction as the ACK.
+  /// Null keeps the lane exactly as before (tests, tools).
+  final V3ChallengeJoin? challenge;
   final V3Api api;
   final V3State state;
   final Future<IssuedUploadSession> Function() session;
@@ -1041,7 +1046,15 @@ class V3Upload {
                 null,
                 (tx) => tx.write('ack:$id', ack!),
               );
-              if (!saved) await _rememberLateAck(id, ack);
+              if (!saved) {
+                await _rememberLateAck(
+                  id,
+                  ack,
+                  body: body,
+                  verified: false,
+                  unknownProtocol: true,
+                );
+              }
               result['waiting'] = result['waiting']! + 1;
             } else {
               final moved = await _quarantine(
@@ -1056,7 +1069,12 @@ class V3Upload {
               if (moved) {
                 result['quarantined'] = result['quarantined']! + 1;
               } else {
-                await _rememberLateAck(id, ack);
+                await _rememberLateAck(
+                  id,
+                  ack,
+                  body: body,
+                  verified: false,
+                );
               }
             }
             continue;
@@ -1353,6 +1371,7 @@ class V3Upload {
         quarantinedAtMs: now().millisecondsSinceEpoch,
         observation: observation,
       );
+      await challenge?.recordQuarantined(tx, id, ack);
       final source = observation?['source_report_id'];
       if (source is String) {
         await settle(
@@ -1427,6 +1446,12 @@ class V3Upload {
         throw const V3StorageWait();
       }
       await tx.write('ack:$id', ack);
+      await challenge?.applyAtAckTx(
+        tx,
+        ack: ack,
+        body: body,
+        ackKey: 'ack:$id',
+      );
       await writeV3Metadata(tx, 'tracking:$id', tracking);
       final receipt = await tx.read('receipt:$id');
       if (row['status'] != 'rejected' && !_terminalPublished(receipt)) {
@@ -1441,15 +1466,39 @@ class V3Upload {
       await recordCampaignDelivery(tx, id);
       await tx.remove('batch:$id');
     });
-    if (!changed && freshAck) await _rememberLateAck(id, ack);
+    if (!changed && freshAck) {
+      await _rememberLateAck(id, ack, body: body, verified: true);
+    }
     return changed;
   }
 
-  Future<void> _rememberLateAck(String id, Map<String, Object?> ack) async {
+  /// [verified] says whether [ack] passed `validateV3Ack` against [body]. Only a
+  /// verified copy may queue its challenge (M1e table A); an unverified copy is
+  /// held (`unknownProtocol`) or recorded as untrusted, never queued. The flag
+  /// has no default on purpose.
+  Future<void> _rememberLateAck(
+    String id,
+    Map<String, Object?> ack, {
+    required Map<String, Object?> body,
+    required bool verified,
+    bool unknownProtocol = false,
+  }) async {
     await fence();
     await v3Atomic(state, (tx) async {
       final key = 'late_ack:$id:${v3Hash(ack)}';
-      if (await tx.read(key) == null) await tx.write(key, ack);
+      if (await tx.read(key) != null) return;
+      await tx.write(key, ack);
+      final join = challenge;
+      if (join == null) return;
+      if (verified) {
+        await join.applyAtAckTx(tx, ack: ack, body: body, ackKey: key);
+      } else {
+        await join.applyUnverified(
+          tx,
+          ackKey: key,
+          unknownProtocol: unknownProtocol,
+        );
+      }
     });
   }
 

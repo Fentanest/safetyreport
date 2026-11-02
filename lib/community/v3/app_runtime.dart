@@ -1,8 +1,14 @@
+import 'dart:async';
+import '../challenge/challenge_coordinator.dart';
+import '../challenge/challenge_http.dart';
+import '../challenge/challenge_join.dart';
+import '../challenge/challenge_store.dart';
 import '../attestation/session_contract.dart' show IssuedUploadSession;
 import 'package:community_attestation/community_attestation.dart';
 import 'package:http/http.dart' as http;
 import 'package:sqflite/sqflite.dart';
 import '../../services/community_auth_config.dart';
+import '../../services/app_version.dart';
 import '../../services/community_auth_service.dart';
 import '../../services/local_db_service.dart';
 import '../../services/work_log.dart';
@@ -370,6 +376,43 @@ class V3AppRuntime {
     }
   }
 
+  /// Product handler for a freshly queued challenge: one `received` pass in the
+  /// background, outside this call stack. Failures are swallowed (the row stays
+  /// queued and a later pass or the scheduler picks it up).
+  void _wakeChallengeWorker(String scope) {
+    unawaited(() async {
+      final http.Client c = http.Client();
+      try {
+        final config = CommunityAuthConfig.fromEnvironment;
+        final coordinator = ChallengeCoordinator(
+          db: store.db,
+          scope: scope,
+          transport: ChallengeHttpTransport(
+            origin: config.supabaseUrl,
+            publicKey: config.publishableKey,
+            client: c,
+            identity: auth.workLogIdentity,
+            token: ({String? rejected}) async =>
+                (await auth.getAccessTokenResult(rejected: rejected))
+                    .accessToken,
+          ),
+          workerOwner: 'worker:${newUuidV4()}',
+          state: SqlV3State(store.db, scope),
+          join: V3ChallengeJoin(
+            owner: identity.owner,
+            liveContext: (ex) => store.activeContext(ex),
+          ),
+          currentAccount: () async => (await auth.workLogIdentity())?.owner,
+          appVersion: AppVersion.value ?? '',
+        );
+        await coordinator.runDue();
+      } catch (_) {
+      } finally {
+        c.close();
+      }
+    }());
+  }
+
   Future<Map<String, int>> upload(
     Map<String, Object?> context,
     String version,
@@ -397,6 +440,12 @@ class V3AppRuntime {
     final state = SqlV3State(store.db, scope, transactionCurrent: v3QueueFence(
         store: store, local: local, context: context, leaseOwner: leaseOwner));
     await state.initialize();
+    // M1e T0: 큐 표는 어떤 enqueue보다 먼저 있어야 ACK 정착 tx가 영구 롤백되지 않는다.
+    await ChallengeStore.initialize(store.db);
+    final challengeJoin = V3ChallengeJoin(
+      owner: identity.owner,
+      liveContext: (ex) => store.activeContext(ex),
+    );
     // 진입 fence: 광고 대기 중 회전한 옛 snapshot이면 새 baseline으로
     // 진행하지 않고 즉시 중단한다.
     if (fixedRunScope != null) {
@@ -496,6 +545,7 @@ class V3AppRuntime {
           binding: context, input: input),
       current: current,
       runId: runId,
+      challenge: challengeJoin,
       session: () => issueV3UploadSession(
         api: api,
         state: state,
@@ -522,6 +572,7 @@ class V3AppRuntime {
     );
     await queue.acknowledgeSettlements(result.settlements, state: state);
     if (legacy != null) await legacy.scan();
+    if (challengeJoin.takeWake()) _wakeChallengeWorker(scope);
     // Diagnostic signal (§16) for rows that kept failing transiently:
     // observable in the v3 lane, retried daily, never stalling the queue.
     for (final row in drain.exhausted) {
