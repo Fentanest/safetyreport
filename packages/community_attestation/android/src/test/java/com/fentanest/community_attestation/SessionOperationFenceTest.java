@@ -4,6 +4,7 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 import java.io.File;
 import java.nio.file.Files;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
 
 public class SessionOperationFenceTest {
@@ -25,13 +26,18 @@ public class SessionOperationFenceTest {
         public static void main(String[] args) throws Exception {
             File root = new File(args[0]);
             boolean ok = SessionOperationFence.acquire(root,A);
-            Files.writeString(new File(root,"ready").toPath(),Boolean.toString(ok));
+            Files.write(new File(root,"ready").toPath(),Boolean.toString(ok).getBytes(StandardCharsets.UTF_8));
             if (ok) System.in.read();
         }
     }
     private static Process child(File root) throws Exception {
+        // Gradle's worker java.class.path may only contain its launcher jar. Keep
+        // the real child process, and explicitly include the test + product code.
+        String childClasspath = System.getProperty("java.class.path") + File.pathSeparator +
+            new File(SessionOperationFenceTest.class.getProtectionDomain().getCodeSource().getLocation().toURI()).getPath() + File.pathSeparator +
+            new File(SessionOperationFence.class.getProtectionDomain().getCodeSource().getLocation().toURI()).getPath();
         return new ProcessBuilder(new File(System.getProperty("java.home"),"bin/java").getPath(),
-            "-cp",System.getProperty("java.class.path"),Child.class.getName(),root.getPath())
+            "-cp",childClasspath,Child.class.getName(),root.getPath())
             .redirectErrorStream(true).start();
     }
     private static void ready(File root, Process process) throws Exception {
@@ -44,7 +50,7 @@ public class SessionOperationFenceTest {
         Process process=child(root);
         try {
             ready(root,process);
-            assertEquals("true",Files.readString(new File(root,"ready").toPath()));
+            assertEquals("true",new String(Files.readAllBytes(new File(root,"ready").toPath()),StandardCharsets.UTF_8));
             assertFalse(SessionOperationFence.acquire(root,B));
             process.destroyForcibly();assertTrue(process.waitFor(10,TimeUnit.SECONDS));
             assertTrue(SessionOperationFence.acquire(root,B));
@@ -55,7 +61,7 @@ public class SessionOperationFenceTest {
         assertTrue(SessionOperationFence.acquire(root,B));
         Process process=child(root);
         try {
-            ready(root,process);assertEquals("false",Files.readString(new File(root,"ready").toPath()));
+            ready(root,process);assertEquals("false",new String(Files.readAllBytes(new File(root,"ready").toPath()),StandardCharsets.UTF_8));
         } finally { process.destroyForcibly(); SessionOperationFence.release(root,B); }
     }
     @Test public void invalidOwnerDoesNotAcquire() throws Exception {
