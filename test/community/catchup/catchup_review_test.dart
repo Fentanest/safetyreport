@@ -215,4 +215,92 @@ void main() {
       expect(await h.campaign.loadRun(runKey()), isNull);
     });
   });
+
+  group('R2 재검수: tx 안 owner 근거·복구 분류', () {
+    test('R2-P2-A tx 첫 문장의 owner 재읽기: 사전 확인 직후 전환도 변경 0 (X1)', () async {
+      await h.schedule();
+      await h.journal('r-1', 1, grant: 'g0');
+      var calls = 0;
+      final eng = CatchupEngine(
+        store: h.store,
+        // G4 읽기와 _ownerOk 사전 확인(2회)까지 owner-1, tx 안 첫 읽기부터 owner-2
+        sessionOwner: () async => ++calls <= 2 ? owner : 'owner-2',
+        clock: () => h.now,
+        loadRaw: h.loadRaw,
+      );
+      final r = await h.run(eng: eng);
+      expect(r.outcome, CatchupOutcome.wait);
+      expect(await h.passOf(), isNull);
+      expect(await h.count('source_journal'), 1);
+    });
+
+    test('R2-P2-A G5 supersede도 tx 안 owner·근거 재확인: 전환되면 overlay·Pass 변경 0', () async {
+      await h.store.setMeta(ConsentCatchup.jobKey(ctxOf(grant: 'g1')),
+          '{"phase":"pending","scheduled_at":"2026-11-01T00:00:00.000Z"}');
+      await h.store.setMeta(ConsentCatchup.jobKey(ctxOf(grant: 'g2')),
+          '{"phase":"pending","scheduled_at":"2026-11-02T00:00:00.000Z"}');
+      var calls = 0;
+      final eng = CatchupEngine(
+        store: h.store,
+        sessionOwner: () async => ++calls <= 1 ? owner : 'owner-2',
+        clock: () => h.now,
+        loadRaw: h.loadRaw,
+      );
+      final r = await h.run(eng: eng);
+      expect(r.reason, 'stale_owner');
+      expect(await h.store.meta(CatchupEngine.overlayKey(ConsentCatchup.jobKey(ctxOf(grant: 'g1')))), isNull);
+    });
+
+    test('R2-P2-A G6 done 기록: 근거(완료 run)와 owner를 tx 안에서 확인', () async {
+      await h.schedule();
+      await h.run();
+      // 완료 근거가 사라지면(run 행 삭제) done을 쓰지 않는다
+      await h.campaign.acquireLease(runKey(), 'x', const Duration(hours: 1), now: h.now);
+      await h.campaign.markCompleteCertified(runKey(),
+          certificateId: 'c', certificateVerified: true, owner: 'x', now: h.now);
+      var calls = 0;
+      final eng = CatchupEngine(
+        store: h.store,
+        sessionOwner: () async => ++calls <= 2 ? owner : 'owner-2',
+        clock: () => h.now,
+        loadRaw: h.loadRaw,
+      );
+      final r = await h.run(eng: eng, useDirective: false);
+      expect(r.outcome, isNot(CatchupOutcome.done));
+      expect((await h.passOf())!['phase'], 'handed');
+    });
+
+    test('R2-P2-B 복구된 미동결 attempt의 binding이 현재와 다르면 새 seq로 넘긴다 (이전 binding 불변)', () async {
+      await h.schedule();
+      await h.run(); // g1 / a1 미동결
+      await h.store.db.delete('campaign_runs');
+      await h.store.setContext(ctxOf(grant: 'g2'));
+      await h.schedule(ctx: ctxOf(grant: 'g2'));
+      await h.run();
+      final attempts = await h.campaign.listAttempts(runKey());
+      expect(attempts.map((a) => a.binding['consent_grant_id']), ['g1', 'g2']);
+      expect(attempts[0].open, isFalse);
+      expect(attempts[1].open, isTrue);
+      expect((await h.passOf(grant: 'g2'))!['attempt_seq'], 2);
+    });
+
+    test('R2-P2-C run·attempt 행만 소실되고 frozen 이력이 남으면 그 seq를 재사용하지 않는다', () async {
+      await h.schedule();
+      await h.journal('r-1', 1);
+      h.putRaw('r-1');
+      await h.run();
+      await h.freezeBoard(commit: true);
+      final frozen = await h.campaign.loadFrozenPages(runKey(), 1);
+      await h.store.db.delete('campaign_runs');
+      await h.store.db.delete('campaign_attempts');
+      h.putRaw('r-1', '{"result": {"changed": true}}');
+      await h.run();
+      final run = (await h.campaign.loadRun(runKey()))!;
+      expect(run.attemptSeq, 2, reason: 'a1 namespace는 frozen 이력이 점유');
+      expect(await h.campaign.loadFrozenPages(runKey(), 1), frozen, reason: '이력 불변');
+      // 새 판 B를 a2에 동결할 수 있다
+      await h.freezeBoard(commit: true, version: 'mv-b');
+      expect((await h.campaign.loadFrozenPages(runKey(), 2)).expand((e) => e), isNotEmpty);
+    });
+  });
 }
