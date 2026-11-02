@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-11-02 — M1e challenge 결합 (ACK와 큐를 같은 transaction에 저장)
+
+- 검증된 ACK의 `challenge`를 ACK 정착과 **같은 SQLite transaction**에서 `v3_challenge_queue`에 넣는다(`V3ChallengeJoin`, 표 A: 없음/형식 오류/같은 재생/충돌/fence 불일치/만료/정상 큐). challenge 문제는 ACK 정착을 막지 않는다. SQL이 아닌 상태는 거절(`V3StorageWait`). 늦게 도착한 사본(`late_ack`)은 `verified`일 때만 큐에 넣고, 검증 못 한 사본은 `chhold`/`untrusted`, 격리 사본은 `chdisp:qack`만 기록한다.
+- `/challenge/{uuid}/received`는 전용 HTTP(`ChallengeHttpTransport`)로 보낸다(기존 `V3Http` route 정규식은 숫자를 허용하지 않는다). 매 물리적 send 직전에 로그인 계정이 행의 계정과 같은지·deadline이 남았는지 다시 확인하고, 401 갱신 재시도에도 같다. 계정이 바뀌면 `Yield`(실패 횟수 불변), deadline이 지나면 `Expired`(HTTP 0).
+- 복구 sweep(`ChallengeRecovery`): 저장된 ACK 사본 중 처분 기록이 없는 것을 `batch:`/`tracking:` 기대값으로 다시 검증해 표 A를 적용한다. 호출당 50건, `gen` CAS로 끝 표지가 새 수집을 덮지 못하고, 처분 없는 사본은 hold 한도 뒤 untrusted로 끝난다. HTTP 0이라 네트워크 차단 중에도 호출할 수 있다.
+- 저장소 대기 gate: 쓰기/읽기 실패는 하나의 함수로 `notBefore`를 올리고(1·2·4·8·15분), 해제는 challenge 쓰기 commit뿐이다. `challengeNextRun = max(min(nextReceivedDue, recoveryDue), gate)`; `responsePending`은 예약에 넣지 않는다.
+- 이 변경은 stage 2(서명 응답)·점수·infra_exempt를 하지 않는다.
+
 ## 2026-11-02 — M1c-A 검수 지적 반영 (동결 불변·전송 fence·committed 업그레이드)
 
 - 동결 API(`freezeAttemptBoard`)는 현재 open attempt에서 최초 1회만 저장하고, 이후는 전체 내용이 같은 재생만 허용한다. 달라진 집합과 닫힌/비현재 attempt는 거절(변경 0)하며 source 색인은 저장하는 같은 pages에서만 도출한다. sender의 checkpoint tx는 동결 확인을 먼저 하고 CAS가 0행이면 tx 전체를 되돌린다.
