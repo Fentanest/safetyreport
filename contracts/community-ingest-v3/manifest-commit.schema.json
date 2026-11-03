@@ -97,6 +97,11 @@
     "manifest_sha256": {
       "type": "string",
       "pattern": "^[0-9a-f]{64}$"
+    },
+    "account_control_revision": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,18})$",
+      "description": "Current own account_upload.revision, applied from a complete own ownership-status snapshot. Compared for exact equality in the final write transaction. Signed as part of the body where the route is signed."
     }
   },
   "required": [
@@ -119,6 +124,7 @@
     "run_id",
     "total_pages",
     "total_items",
-    "manifest_sha256"
+    "manifest_sha256",
+    "account_control_revision"
   ]
 }

@@ -1,0 +1,287 @@
+{
+  "contract_version": 2,
+  "scope": "ownership-final-d88",
+  "supported_resolution_kinds": [
+    "hold",
+    "release_only",
+    "exclude_both",
+    "award_to_a",
+    "award_to_b",
+    "move_account",
+    "suspend_forged_account"
+  ],
+  "effect_feed": false,
+  "settlement": false,
+  "erasure_jobs": false,
+  "deployment_ready": false,
+  "rpcs": {
+    "ops.ownership_case_preview_v2": {
+      "arity": 7,
+      "args": [
+        {
+          "name": "p_actor",
+          "type": "uuid"
+        },
+        {
+          "name": "p_case_id",
+          "type": "uuid"
+        },
+        {
+          "name": "p_expected_revision",
+          "type": "bigint"
+        },
+        {
+          "name": "p_resolution_kind",
+          "type": "text"
+        },
+        {
+          "name": "p_scope",
+          "type": "jsonb"
+        },
+        {
+          "name": "p_reason",
+          "type": "text"
+        },
+        {
+          "name": "p_request_id",
+          "type": "uuid"
+        }
+      ]
+    },
+    "ops.ownership_case_resolve_v2": {
+      "arity": 9,
+      "args": [
+        {
+          "name": "p_actor",
+          "type": "uuid"
+        },
+        {
+          "name": "p_case_id",
+          "type": "uuid"
+        },
+        {
+          "name": "p_expected_revision",
+          "type": "bigint"
+        },
+        {
+          "name": "p_resolution_kind",
+          "type": "text"
+        },
+        {
+          "name": "p_scope",
+          "type": "jsonb"
+        },
+        {
+          "name": "p_reason",
+          "type": "text"
+        },
+        {
+          "name": "p_preview_id",
+          "type": "uuid"
+        },
+        {
+          "name": "p_confirmation",
+          "type": "jsonb"
+        },
+        {
+          "name": "p_request_id",
+          "type": "uuid"
+        }
+      ]
+    },
+    "ops.ownership_resolution_status_v2": {
+      "arity": 2,
+      "args": [
+        {
+          "name": "p_actor",
+          "type": "uuid"
+        },
+        {
+          "name": "p_operation_id",
+          "type": "uuid"
+        }
+      ]
+    },
+    "ops.ownership_case_open_list_v2": {
+      "arity": 3,
+      "args": [
+        {
+          "name": "p_actor",
+          "type": "uuid"
+        },
+        {
+          "name": "p_limit",
+          "type": "integer"
+        },
+        {
+          "name": "p_after",
+          "type": "text"
+        }
+      ]
+    },
+    "ops.ownership_case_lookup_v2": {
+      "arity": 2,
+      "args": [
+        {
+          "name": "p_actor",
+          "type": "uuid"
+        },
+        {
+          "name": "p_inquiry_id",
+          "type": "text"
+        }
+      ]
+    },
+    "public.internal_community_ownership_status_v2": {
+      "arity": 3,
+      "args": [
+        {
+          "name": "p_user",
+          "type": "uuid"
+        },
+        {
+          "name": "p_auth_session",
+          "type": "uuid"
+        },
+        {
+          "name": "p_request",
+          "type": "jsonb"
+        }
+      ]
+    },
+    "ops.official_account_binding_lookup": {
+      "arity": 2,
+      "args": [
+        {
+          "name": "p_actor",
+          "type": "uuid"
+        },
+        {
+          "name": "p_dataset_key",
+          "type": "text"
+        }
+      ]
+    },
+    "ops.release_official_account_preview": {
+      "arity": 5,
+      "args": [
+        {
+          "name": "p_actor",
+          "type": "uuid"
+        },
+        {
+          "name": "p_dataset_key",
+          "type": "text"
+        },
+        {
+          "name": "p_expected_user",
+          "type": "uuid"
+        },
+        {
+          "name": "p_reason",
+          "type": "text"
+        },
+        {
+          "name": "p_request_id",
+          "type": "uuid"
+        }
+      ]
+    },
+    "ops.release_official_account": {
+      "arity": 7,
+      "args": [
+        {
+          "name": "p_actor",
+          "type": "uuid"
+        },
+        {
+          "name": "p_dataset_key",
+          "type": "text"
+        },
+        {
+          "name": "p_expected_user",
+          "type": "uuid"
+        },
+        {
+          "name": "p_reason",
+          "type": "text"
+        },
+        {
+          "name": "p_preview_id",
+          "type": "uuid"
+        },
+        {
+          "name": "p_confirmation",
+          "type": "jsonb"
+        },
+        {
+          "name": "p_request_id",
+          "type": "uuid"
+        }
+      ]
+    },
+    "ops.ownership_case_note_add": {
+      "arity": 4,
+      "args": [
+        {
+          "name": "p_actor",
+          "type": "uuid"
+        },
+        {
+          "name": "p_case_id",
+          "type": "uuid"
+        },
+        {
+          "name": "p_note",
+          "type": "text"
+        },
+        {
+          "name": "p_request_id",
+          "type": "uuid"
+        }
+      ]
+    }
+  },
+  "authenticated_status_route": "POST /community-ingest-v3/ownership-status",
+  "source_gate": "Match this fixed contract plus installed RPC arities and successful live ready:true v2 DTOs. Prepared/WIP strings or enums alone never open the gate.",
+  "kind_scopes": {
+    "hold": "case",
+    "release_only": "reports",
+    "exclude_both": "reports",
+    "award_to_a": "reports",
+    "award_to_b": "reports",
+    "move_account": "dataset",
+    "suspend_forged_account": "dataset"
+  },
+  "typed_text_required": {
+    "move_account": "A의 해당 공유 신고를 삭제하고 연결을 이전합니다",
+    "suspend_forged_account": "A를 정지하고 공유 신고를 삭제합니다"
+  },
+  "typed_text_required_official_release": "A의 해당 공유 신고를 삭제하고 연결을 해제합니다",
+  "status_request_extension": "after_reupload_id/next_reupload_id; exclusions_revision is the common snapshot revision of both lists",
+  "note_semantics": "append-only audit note; allowed on open and resolved cases; does not change case/restriction revision or any data; idempotent by request_id (= operation_id)",
+  "mutation_control_field": "account_control_revision",
+  "account_control_binding": {
+    "decision": "D90 (ownership-acr-ruling-astra.md sha256 7da31b4c81e9c07d): withdrawal of account_control_revision signing is NOT approved; minimal restoration",
+    "field": "account_control_revision",
+    "type": "decimal string ^(0|[1-9][0-9]{0,18})$, 0..9223372036854775807; number/null/negative/leading-zero/missing are never completed from the current value",
+    "value_source": "the caller's own ownership-status account_upload.revision, used only after the same snapshot's exclusions and reupload lists were applied durably in the original owner/DB namespace; never taken from an error response, never incremented or substituted by the device (session/writer/auth generation)",
+    "server_truth": "private.community_account_upload_restrictions.revision (absent row = 0). It also increases in the same transaction when the account's exclusions list or reupload requirements change (insert/delete of an exclusion, new reupload requirement), even if the account stays allowed. Identical replays, notes, reads, ordinary receipts and satisfied reuploads do not increase it; it never resets or wraps",
+    "comparison": "exact equality (not >=) with the current revision in the final write transaction, after the account advisory lock, after the exact-committed-replay lookup and the current blocked check; stale, missing or future => HTTP 403 ownership_refresh_required with no raw/manifest/score/certificate/request receipt written",
+    "signed_routes": {
+      "POST /community-ingest-v3": "signed (device ECDSA covers the field); compared in internal_community_v3_commit",
+      "POST /community-ingest-v3/campaign/manifest": "signed; compared in internal_community_v3_manifest",
+      "POST /community-ingest-v3/campaign/manifest/commit": "signed; compared in internal_community_v3_manifest",
+      "POST /community-ingest-v3/campaign/reconcile": "signed; compared in internal_community_v3_reconcile",
+      "POST /community-ingest-v3/challenge/<id>/respond": "signed; compared in internal_community_v3_challenge_accept and again in internal_community_v3_challenge_response (an accepted-but-unfinished response whose revision went stale ends as request_authority_lost/cancelled without a score penalty)"
+    },
+    "authenticated_body_routes": {
+      "POST /community-ingest-v3/challenge/<id>/received": "NOT device-signed (unchanged JWT/TLS authenticated route); the field is part of the authenticated body and the idempotent request digest and is compared in internal_community_v3_challenge_received",
+      "POST /community-ingest (v2 raw upload)": "NOT device-signed; optional in the v2 schema so exact committed replays stay readable, REQUIRED by the server for any new write (internal_community_ingest_v2 compares it in the final transaction)"
+    },
+    "exempt_routes": "/receipts, /ownership-status, /ownership-support-summary, /ownership-case/confirm, attestation nonce/session, consent withdrawal/deletion/binding management",
+    "replay": "an exact stored success ACK / final challenge result is returned unchanged (no revision appended) even when the control changed; a legacy body without the field is only readable as such a replay, never executed as a new write",
+    "limit": "the signature prevents tampering of the revision value only; it does not replace current state, claim, exclusion, consent or ownership checks and does not prove the client applied the lists"
+  },
+  "reupload_content_revision": "reupload_required[].content_revision is the minimum source_revision of the NEW event for that report: send a fresh normally collected event with source_revision >= content_revision and a new event_id/sequence; the server stores it (same revision accepted), parses it normally, and removes the requirement only after that report is accepted. It is not an ACK, cursor or sequence value."
+}

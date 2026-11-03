@@ -1729,7 +1729,7 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
     final envelope = _envelope(ctx, trigger, [
       for (final row in batch) row.event!,
     ]);
-    final body = utf8.encode(jsonEncode(envelope));
+    var body = utf8.encode(jsonEncode(envelope));
     if (body.length > (envelope['protocol'] == 2 ? 1024 * 1024 : bodyLimit)) {
       return (
         const _Sent(notSent: true),
@@ -1784,6 +1784,14 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
         ),
       );
     }
+    if (envelope['protocol'] == 2) {
+      // D90: v2 raw upload (authenticated, not device-signed) carries the own
+      // account_upload.revision of the snapshot the status step just applied.
+      // The envelope is rebuilt on every send, so a stale value never replays.
+      envelope['account_control_revision'] =
+          await ownership?.signingRevision() ?? '0';
+      body = utf8.encode(jsonEncode(envelope));
+    }
     if (!await _sameScope(store, ctx) ||
         !await _markInFlight(store, batch, owner, ctx)) {
       return (
@@ -1803,6 +1811,10 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
         final value = jsonDecode(utf8.decode(transport.body!));
         if (value is Map) {
           await ownership?.accept(value, OwnershipControlSource.denial);
+          final err = value['error'];
+          if (err is Map && err['code'] == 'ownership_refresh_required') {
+            await ownership?.markRefreshNeeded();
+          }
         }
       } on FormatException {
         /* unknown 403 retains pending rows below */

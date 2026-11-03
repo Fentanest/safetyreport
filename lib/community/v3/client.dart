@@ -52,6 +52,9 @@ abstract interface class OwnershipRulesV3Api {
   OwnershipUploadGate? get ownershipUploadGate;
   Future<OwnershipLocalRules?> localOwnershipRules();
   Future<void> refreshOwnershipRulesIfDue();
+
+  /// D90 value for the next signed mutation ('0' when no gate is known).
+  Future<String> signingControlRevision();
 }
 
 class V3Http
@@ -92,6 +95,9 @@ class V3Http
   @override
   Future<OwnershipLocalRules?> localOwnershipRules() async =>
       _ownership()?.localRules();
+  @override
+  Future<String> signingControlRevision() async =>
+      await _ownership()?.signingRevision() ?? '0';
   @override
   Future<void> refreshOwnershipRulesIfDue() async =>
       _ownership()?.refreshSnapshotIfDue(_ownershipSnapshot);
@@ -357,6 +363,10 @@ class V3Http
           } on FormatException {
             /* malformed/unknown denial never proves no storage */
           }
+        }
+        if (response.statusCode == 403 &&
+            publicCode == 'ownership_refresh_required') {
+          await _ownership()?.markRefreshNeeded();
         }
         throw V3Failure(
           publicCode,

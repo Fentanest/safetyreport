@@ -181,6 +181,12 @@
     },
     "upload_allowed": {
       "$ref": "upload-allowed.schema.json"
+    },
+    "ownership_block_version": {
+      "const": 1
+    },
+    "account_upload": {
+      "$ref": "account-upload.schema.json"
     }
   },
   "required": [

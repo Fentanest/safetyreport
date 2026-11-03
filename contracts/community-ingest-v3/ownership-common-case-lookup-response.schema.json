@@ -1,0 +1,226 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://safemap.worklazy.net/contracts/community-ingest-v3/ownership-common-case-lookup-response.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "contract_version": {
+      "const": 2
+    },
+    "ready": {
+      "type": "boolean"
+    },
+    "found": {
+      "type": "boolean"
+    },
+    "case": {
+      "anyOf": [
+        {
+          "$ref": "ownership-common-case-summary.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "account_upload": {
+      "anyOf": [
+        {
+          "$ref": "account-upload.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "evidence_ref": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})$"
+          },
+          "claim_ref": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "source_party_ref": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "claim_revision": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})$"
+          },
+          "claim_state": {
+            "enum": [
+              "active",
+              "operator_excluded",
+              "released_by_deletion",
+              "corrected"
+            ]
+          },
+          "source_data_deleted": {
+            "type": "boolean"
+          },
+          "aliases": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "key",
+                    "number"
+                  ]
+                },
+                "value": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                }
+              },
+              "required": [
+                "kind",
+                "value"
+              ]
+            },
+            "maxItems": 200,
+            "minItems": 1
+          },
+          "content": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "raw_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "supplement_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "content_revision": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]{0,18})$"
+              },
+              "writer_epoch": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]{0,18})$"
+              },
+              "parser_version": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              }
+            },
+            "required": [
+              "raw_sha256",
+              "supplement_sha256",
+              "content_revision",
+              "writer_epoch",
+              "parser_version"
+            ]
+          },
+          "disposition": {
+            "anyOf": [
+              {
+                "enum": [
+                  "hold",
+                  "release_only",
+                  "exclude_both",
+                  "award_to_a",
+                  "award_to_b",
+                  "move_account",
+                  "suspend_forged_account"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "blocked_report_ref": {
+            "$ref": "ownership-common-report-ref.schema.json"
+          },
+          "received_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,6})?Z$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "app_verification": {
+            "enum": [
+              "verified",
+              "failed",
+              "unknown"
+            ]
+          },
+          "public_state": {
+            "enum": [
+              "public",
+              "not_public",
+              "excluded",
+              "none"
+            ]
+          }
+        },
+        "required": [
+          "evidence_ref",
+          "claim_ref",
+          "source_party_ref",
+          "claim_revision",
+          "claim_state",
+          "source_data_deleted",
+          "aliases",
+          "content",
+          "disposition",
+          "blocked_report_ref",
+          "received_at",
+          "app_verification",
+          "public_state"
+        ]
+      },
+      "maxItems": 100,
+      "minItems": 0
+    },
+    "parties": {
+      "type": "array",
+      "items": {
+        "$ref": "ownership-common-party.schema.json"
+      },
+      "minItems": 0,
+      "maxItems": 50
+    },
+    "history": {
+      "type": "array",
+      "items": {
+        "$ref": "ownership-common-history.schema.json"
+      },
+      "minItems": 0,
+      "maxItems": 100
+    }
+  },
+  "required": [
+    "contract_version",
+    "ready",
+    "found",
+    "case",
+    "account_upload",
+    "evidence",
+    "parties",
+    "history"
+  ]
+}

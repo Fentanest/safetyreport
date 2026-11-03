@@ -11,7 +11,92 @@
         "code": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 80
+          "maxLength": 80,
+          "enum": [
+            "authentication_required",
+            "capability_unavailable",
+            "ingest_paused",
+            "contract_unsupported",
+            "consent_required",
+            "consent_outdated",
+            "consent_revoked",
+            "upgrade_reconsent_required",
+            "recovery_required",
+            "connection_required",
+            "writer_superseded",
+            "session_binding_mismatch",
+            "official_binding_mismatch",
+            "upload_session_required",
+            "upload_session_expired",
+            "attestation_failed",
+            "attestation_unavailable",
+            "attestation_replayed",
+            "signature_invalid",
+            "request_conflict",
+            "schema_invalid",
+            "raw_hash_mismatch",
+            "manifest_incomplete",
+            "manifest_conflict",
+            "needs_source_device",
+            "payload_too_large",
+            "rate_limited",
+            "service_unavailable",
+            "ingest_stopped",
+            "attestation_configuration_error",
+            "attestation_clock_skew",
+            "raw_invalid",
+            "supplement_invalid",
+            "supplement_hash_mismatch",
+            "client_observation_hash_mismatch",
+            "raw_reporter_keys_present",
+            "route_unknown",
+            "method_not_allowed",
+            "unsupported_media_type",
+            "device_integrity_failed",
+            "app_unrecognized",
+            "play_services_unavailable",
+            "attestation_temporary",
+            "invalid_request",
+            "kakao_required",
+            "session_revoked",
+            "contributor_suspended",
+            "consent_missing",
+            "consent_grant_unknown",
+            "connection_unknown",
+            "connection_session_mismatch",
+            "connection_mode_mismatch",
+            "official_account_mismatch",
+            "policy_mismatch",
+            "client_upgrade_required",
+            "campaign_not_participant",
+            "challenge_finalized",
+            "challenge_not_open",
+            "challenge_not_received",
+            "challenge_scope_mismatch",
+            "challenge_unknown",
+            "context_receipt_expired",
+            "context_receipt_invalid",
+            "response_not_accepted",
+            "retry_too_early",
+            "ownership_blocked",
+            "ownership_excluded",
+            "ownership_case_unavailable",
+            "ownership_revision_conflict",
+            "ownership_confirmation_required",
+            "ownership_unresolved_evidence",
+            "ownership_public_correction_required",
+            "ownership_common_not_ready",
+            "ownership_kind_unavailable",
+            "ownership_preview_stale",
+            "ownership_preview_expired",
+            "ownership_snapshot_changed",
+            "ownership_refresh_required",
+            "ownership_operation_unavailable",
+            "ownership_scope_invalid",
+            "ownership_other_data_present",
+            "official_binding_unavailable",
+            "official_binding_changed"
+          ]
         },
         "message": {
           "type": "string",
@@ -53,9 +138,122 @@
         "request_id",
         "retryable"
       ]
+    },
+    "account_upload": {
+      "$ref": "account-upload.schema.json"
     }
   },
   "required": [
     "error"
+  ],
+  "anyOf": [
+    {
+      "properties": {
+        "error": {
+          "properties": {
+            "code": {
+              "enum": [
+                "authentication_required",
+                "capability_unavailable",
+                "ingest_paused",
+                "contract_unsupported",
+                "consent_required",
+                "consent_outdated",
+                "consent_revoked",
+                "upgrade_reconsent_required",
+                "recovery_required",
+                "connection_required",
+                "writer_superseded",
+                "session_binding_mismatch",
+                "official_binding_mismatch",
+                "upload_session_required",
+                "upload_session_expired",
+                "attestation_failed",
+                "attestation_unavailable",
+                "attestation_replayed",
+                "signature_invalid",
+                "request_conflict",
+                "schema_invalid",
+                "raw_hash_mismatch",
+                "manifest_incomplete",
+                "manifest_conflict",
+                "needs_source_device",
+                "payload_too_large",
+                "rate_limited",
+                "service_unavailable",
+                "ingest_stopped",
+                "attestation_configuration_error",
+                "attestation_clock_skew",
+                "raw_invalid",
+                "supplement_invalid",
+                "supplement_hash_mismatch",
+                "client_observation_hash_mismatch",
+                "raw_reporter_keys_present",
+                "route_unknown",
+                "method_not_allowed",
+                "unsupported_media_type",
+                "device_integrity_failed",
+                "app_unrecognized",
+                "play_services_unavailable",
+                "attestation_temporary",
+                "invalid_request",
+                "kakao_required",
+                "session_revoked",
+                "contributor_suspended",
+                "consent_missing",
+                "consent_grant_unknown",
+                "connection_unknown",
+                "connection_session_mismatch",
+                "connection_mode_mismatch",
+                "official_account_mismatch",
+                "policy_mismatch",
+                "client_upgrade_required",
+                "campaign_not_participant",
+                "challenge_finalized",
+                "challenge_not_open",
+                "challenge_not_received",
+                "challenge_scope_mismatch",
+                "challenge_unknown",
+                "context_receipt_expired",
+                "context_receipt_invalid",
+                "response_not_accepted",
+                "retry_too_early",
+                "ownership_excluded",
+                "ownership_case_unavailable",
+                "ownership_revision_conflict",
+                "ownership_confirmation_required",
+                "ownership_unresolved_evidence",
+                "ownership_public_correction_required",
+                "ownership_common_not_ready",
+                "ownership_kind_unavailable",
+                "ownership_preview_stale",
+                "ownership_preview_expired",
+                "ownership_snapshot_changed",
+                "ownership_refresh_required",
+                "ownership_operation_unavailable",
+                "ownership_scope_invalid",
+                "ownership_other_data_present",
+                "official_binding_unavailable",
+                "official_binding_changed"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "error": {
+          "properties": {
+            "code": {
+              "const": "ownership_blocked"
+            }
+          }
+        }
+      },
+      "required": [
+        "account_upload"
+      ]
+    }
   ]
 }

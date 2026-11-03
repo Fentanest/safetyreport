@@ -61,6 +61,8 @@ Map<String, Object?> v3Envelope({
   String purpose = 'upload',
   Object? campaignGeneration,
   String? manifestVersion,
+  // D90: own account_upload.revision (decimal string), signed with the body.
+  String accountControlRevision = '0',
 }) => {
   'protocol': 3,
   'contract': 'community-ingest-v3',
@@ -70,6 +72,7 @@ Map<String, Object?> v3Envelope({
   'campaign_generation': campaignGeneration,
   'manifest_version': manifestVersion,
   'sequence': sequence,
+  'account_control_revision': accountControlRevision,
   'source_app': 'safetyreport-mobile',
   'source_mode': 'standalone',
   'client_version': version,

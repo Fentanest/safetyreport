@@ -232,7 +232,14 @@ void main() {
       expect(out, isA<ReceivedAck>());
       expect(seen!.path,
           '/functions/v1/community-ingest-v3/challenge/$challengeId/received');
-      expect(body, {'protocol': 3, 'request_id': 'req-1', 'challenge_id': challengeId});
+      // D90 (server contract 7736318e): the authenticated received body also
+      // carries account_control_revision ('0' = no applied ownership state).
+      expect(body, {
+        'protocol': 3,
+        'request_id': 'req-1',
+        'challenge_id': challengeId,
+        'account_control_revision': '0',
+      });
       expect(auth, 'Bearer tok');
     });
 

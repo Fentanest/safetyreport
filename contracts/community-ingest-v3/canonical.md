@@ -17,6 +17,10 @@ route는 `/community-ingest-v3`로 시작하며 프록시 `/functions/v1` 접두
 
 요청 digest = 서명 입력 바이트 SHA-256 lowercase hex. 다른 내용의 raw.body에 같은 서명을 붙여도 raw 해시 재계산에서 거절한다. 서명 입력의 두 제외 경로는 임의 확장하지 않는다.
 
+## account_control_revision (D90)
+
+서명 대상 요청(envelope·manifest page·manifest commit·reconcile·challenge respond)은 최상위 필수 `account_control_revision`(정규 십진 문자열)을 가지며 위 서명 입력에 **그대로 포함**된다(제외 경로 없음). 값은 본인 ownership-status의 `account_upload.revision`을 같은 snapshot의 제외/reupload 목록을 적용한 뒤 쓴다. 서명 없는 `challenge/received`와 v2 raw 업로드는 인증된 body/요청 digest에 포함한다. 서버는 최종 쓰기 tx에서 정확히 같은 값인지 비교한다. 자세한 규칙은 ownership-common-v2.rpc.json `account_control_binding`.
+
 ## 키·재시도·nonce
 
 Android Keystore ECDSA P-256, SHA-256, SIGN. wire signature는 r||s 각 32바이트 IEEE-P1363 64바이트의 base64url(no padding). Java DER 출력은 앱에서 변환. 서버는 DER를 받지 않는다. 공개키는 public JWK kty/crv/x/y 네 필드만. 지문 = 네 필드 canonical SHA-256 hex. setUserAuthenticationRequired(false); setUnlockedDeviceRequired를 켜지 않는다. 재부팅 후 첫 잠금 해제 전 키 접근 불가는 재시도 대기다. 키 소실 후 새 키는 새 Integrity 증명으로만 등록하고 기존 receipt는 유지한다.

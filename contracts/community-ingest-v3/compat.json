@@ -19,5 +19,6 @@
   "max_events": 20,
   "review_state": "approved_d6",
   "edge_function": "community-ingest-v3",
-  "client_batch_plain_bytes": 3145728
+  "client_batch_plain_bytes": 3145728,
+  "ownership_block_version": 1
 }

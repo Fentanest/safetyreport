@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://safemap.worklazy.net/contracts/community-ingest-v3/ownership-common-case-lookup-request.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "inquiry_id": {
+      "type": "string",
+      "pattern": "^OB1-[A-Z2-7]{26}$"
+    }
+  },
+  "required": [
+    "inquiry_id"
+  ]
+}

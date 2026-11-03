@@ -539,6 +539,14 @@ class V3Upload {
     }
   }
 
+  /// D90: the revision signed into every NEW envelope. No ownership-aware
+  /// transport (tests/tools) signs the explicit fresh-account value '0'.
+  Future<String> _signingRevision() async {
+    final a = api as Object;
+    if (a is OwnershipRulesV3Api) return a.signingControlRevision();
+    return '0';
+  }
+
   Future<OwnershipLocalRules?> _resolveRules() async {
     if (ownershipRules != null) return ownershipRules!();
     final a = api as Object;
@@ -1136,6 +1144,7 @@ class V3Upload {
                 version: version,
                 trigger: trigger,
                 purpose: origin?['purpose'] as String? ?? purpose,
+                accountControlRevision: await _signingRevision(),
                 campaignGeneration: origin == null
                     ? campaignGeneration
                     : origin['campaign_generation'],
@@ -1231,6 +1240,17 @@ class V3Upload {
         } on V3Failure catch (error) {
           // A 403 is not a durable per-event decision. Keep the exact pending
           // body/event/content for rediscovery; no quarantine or new UUID.
+          if (error.code == 'ownership_refresh_required' && body != null) {
+            // The exact stored bytes were refused BEFORE any write (a committed
+            // replay would have returned its stored ACK). Never resend or patch
+            // them: keep them as the renewal origin and rebuild a NEW envelope
+            // for the same event after the next complete snapshot refresh.
+            await _transition(id, body, null, (tx) async {
+              await tx.write('renewal:$id', {'body': body, 'code': error.code});
+              await tx.remove('batch:$id');
+            });
+            rethrow;
+          }
           if (error.queueHold && !error.definitiveOwnershipRejection) rethrow;
           final transition = error.definitiveOwnershipRejection
               ? 'renew'

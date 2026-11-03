@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://safemap.worklazy.net/contracts/community-ingest-v3/ownership-common-case-list-response.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "contract_version": {
+      "const": 2
+    },
+    "ready": {
+      "type": "boolean"
+    },
+    "cases": {
+      "type": "array",
+      "items": {
+        "$ref": "ownership-common-case-summary.schema.json"
+      },
+      "maxItems": 100,
+      "minItems": 0
+    },
+    "next_cursor": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "has_more": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "contract_version",
+    "ready",
+    "cases",
+    "next_cursor",
+    "has_more"
+  ]
+}

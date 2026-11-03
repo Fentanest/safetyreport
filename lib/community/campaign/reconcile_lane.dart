@@ -16,7 +16,7 @@ import '../../services/community_auth_config.dart';
 import '../../services/community_auth_service.dart';
 import '../attestation/session_contract.dart' show IssuedUploadSession;
 import '../community_store.dart' show CommunityStore;
-import '../v3/client.dart' show V3Api, V3Http;
+import '../v3/client.dart' show OwnershipRulesV3Api, V3Api, V3Http;
 import '../v3/wire.dart' show v3Hash;
 import 'campaign_store.dart';
 import '../auth/authorized_sql.dart' as auth;
@@ -105,6 +105,9 @@ Future<StepResult> runReconcileStep({
           leaseToken: leaseToken,
         ),
     scopeCurrent: current,
+    accountControlRevision: v3api is OwnershipRulesV3Api
+        ? (v3api as OwnershipRulesV3Api).signingControlRevision
+        : null,
   );
   return sender.step(
     key: key,

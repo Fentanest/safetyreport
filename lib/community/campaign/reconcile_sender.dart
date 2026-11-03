@@ -35,8 +35,12 @@ class CampaignReconcileSender {
     required this.sequenceAllocator,
     required this.scopeFence,
     required this.scopeCurrent,
+    this.accountControlRevision,
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now;
+
+  /// D90 signed revision for NEW reconcile requests (null = fresh-account '0').
+  final Future<String> Function()? accountControlRevision;
 
   final CampaignStore store;
   final auth.UnitSqlRunner writeRunner;
@@ -267,6 +271,23 @@ class CampaignReconcileSender {
         return const StepLostScope();
       case TransportKind.authWait:
       case TransportKind.transportWait:
+        if (outcome.code == 'ownership_refresh_required') {
+          // D90: refused before any write (an exact committed replay would have
+          // returned its stored result). The stale-revision bytes are closed as
+          // abandoned; the next step builds a NEW request with the refreshed
+          // value. Hold, never an immediate resend loop.
+          await _guardedPut(key, leaseToken, a, guard, (rec, now) async {
+            await rec.abandonOpenRequests(run, a, now);
+          });
+          final until = _clock().toUtc().add(reconcileTransportWait);
+          await _guardedPut(key, leaseToken, a, guard, (rec, n) async {
+            await rec.put(run, a, 'wait:any', {
+              'until_ms': until.millisecondsSinceEpoch,
+              'reason': 'ownership_refresh_required',
+            }, n);
+          });
+          return StepWait(until, 'ownership_refresh_required');
+        }
         if (httpHint != null) {
           // 서버 지시는 run 하한 B다(옛/새 attempt 공통). 반환 시각은 owner due와 같은
           // 함수(planNext+eligibleAt)의 값으로 맞춘다.
@@ -446,6 +467,7 @@ class CampaignReconcileSender {
       cursor: cursor,
       sequence: seq,
       requestId: rid,
+      accountControlRevision: await accountControlRevision?.call() ?? '0',
     );
     final signed = await signReconcileBody(body, sign);
     if (!await scopeCurrent()) return const _Created.result(StepLostScope());

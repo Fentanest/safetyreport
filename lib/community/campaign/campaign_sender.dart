@@ -55,7 +55,8 @@ import '../community_store.dart'
     show CommunityStore, isoUtc, newUuidV4;
 import '../v3/canonical.dart';
 import '../v3/capability.dart' show requireV3Capability;
-import '../v3/client.dart' show V3Api, V3Failure, V3Http, V3SendGate;
+import '../v3/client.dart'
+    show OwnershipRulesV3Api, V3Api, V3Failure, V3Http, V3SendGate;
 import '../v3/persistence.dart' show v3StateScope, v3JournalEvidence;
 import '../v3/run_identity.dart'
     show UploadRunSnapshot, scopeSnapshotMatchesLive;
@@ -199,8 +200,14 @@ class CampaignSender {
     this.loadRaw,
     this.transportFence,
     this.callerCurrent,
+    this.accountControlRevision,
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now;
+
+  /// D90: the own account_upload.revision signed into every NEW manifest page
+  /// and commit body (null provider = the explicit fresh-account value '0').
+  final Future<String> Function()? accountControlRevision;
+  Future<String> _acr() async => await accountControlRevision?.call() ?? '0';
 
   final CampaignStore store;
   final auth.UnitSqlRunner writeRunner;
@@ -695,6 +702,7 @@ class CampaignSender {
           page: page,
           sequence: sequences[nextPage],
           requestId: requestId,
+          acr: await _acr(),
         );
       }
       pendingKind = 'manifest';
@@ -731,6 +739,18 @@ class CampaignSender {
                   decision: CampaignSendDecision.budgetExhausted,
                   pagesSent: sent,
                   committed: false);
+        }
+        if (e.code == 'ownership_refresh_required') {
+          // Refused before any write: drop the stale pending bytes so the next
+          // slice builds a NEW body (same frozen ids) with the refreshed value.
+          pendingKind = null;
+          pendingPage = -1;
+          pendingBody = null;
+          await _saveFenced(key, owner, token, snapshot, fix, nextPage,
+              sequences, pageRequestIds, commitRequestId, pendingKind,
+              pendingPage, pendingBody, sessionScope['session_id'],
+              expectedLoginEpoch: fixed.loginEpoch,
+              sessionLoginEpoch: sessionLoginEpoch);
         }
         return CampaignSendResult(
             decision: (e.retryable || e.queueHold)
@@ -802,6 +822,7 @@ class CampaignSender {
         fix: fix,
         sequence: sequences[fix.totalPages],
         requestId: commitRequestId,
+        acr: await _acr(),
       );
     }
     pendingKind = 'commit';
@@ -838,6 +859,18 @@ class CampaignSender {
                 decision: CampaignSendDecision.budgetExhausted,
                 pagesSent: sent,
                 committed: false);
+      }
+      if (e.code == 'ownership_refresh_required') {
+        // Refused before any write: drop the stale pending bytes so the next
+        // slice builds a NEW body (same frozen ids) with the refreshed value.
+        pendingKind = null;
+        pendingPage = -1;
+        pendingBody = null;
+        await _saveFenced(key, owner, token, snapshot, fix, nextPage,
+            sequences, pageRequestIds, commitRequestId, pendingKind,
+            pendingPage, pendingBody, sessionScope['session_id'],
+            expectedLoginEpoch: fixed.loginEpoch,
+            sessionLoginEpoch: sessionLoginEpoch);
       }
       return CampaignSendResult(
           decision: (e.retryable || e.queueHold)
@@ -1318,11 +1351,13 @@ class CampaignSender {
     required CampaignManifestFix fix,
     required int sequence,
     required String requestId,
+    required String acr,
   }) =>
       {
         'protocol': 3,
         'contract': 'community-ingest-v3',
         'request_id': requestId,
+        'account_control_revision': acr,
         'purpose': 'campaign',
         'session_id': sessionScope['session_id'],
         'key_id': sessionScope['key_id'],
@@ -1346,6 +1381,7 @@ class CampaignSender {
     required CampaignPage page,
     required int sequence,
     required String requestId,
+    required String acr,
   }) =>
       {
         ..._baseBody(
@@ -1355,6 +1391,7 @@ class CampaignSender {
           fix: fix,
           sequence: sequence,
           requestId: requestId,
+          acr: acr,
         ),
         'total_pages': fix.totalPages,
         'total_items': fix.totalItems,
@@ -1371,6 +1408,7 @@ class CampaignSender {
     required CampaignManifestFix fix,
     required int sequence,
     required String requestId,
+    required String acr,
   }) =>
       {
         ..._baseBody(
@@ -1380,6 +1418,7 @@ class CampaignSender {
           fix: fix,
           sequence: sequence,
           requestId: requestId,
+          acr: acr,
         ),
         'total_pages': fix.totalPages,
         'total_items': fix.totalItems,
@@ -1815,6 +1854,9 @@ Future<CampaignSendResult> runCampaignLane({
     transport: transport,
     sign: (bytes) async => (await sign(Uint8List.fromList(bytes))).toList(),
     sequenceAllocator: alloc,
+    accountControlRevision: v3api is OwnershipRulesV3Api
+        ? (v3api as OwnershipRulesV3Api).signingControlRevision
+        : null,
     envelopeSender: ({
       required List<Map<String, Object?>> inputs,
       required CampaignManifestFix fix,

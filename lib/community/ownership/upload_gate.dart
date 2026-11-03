@@ -301,7 +301,7 @@ class OwnershipUploadGate {
   ) async {
     final current = await read();
     final probe = current ?? AccountUploadControl.parse(allowedZero);
-    if (!await _snapshotDue(probe, ignoreRevision: true)) return;
+    if (!await _snapshotDue(probe)) return;
     OwnershipSnapshot? snapshot;
     try {
       snapshot = await fetchSnapshot();
@@ -319,6 +319,50 @@ class OwnershipUploadGate {
     'blocked_at': null,
   };
 
+  String get _refreshKey => '$key:needs_refresh';
+
+  /// D90 `account_control_revision` for a NEW signed mutation: the own
+  /// `account_upload.revision` of the APPLIED complete snapshot (its lists are
+  /// already durable here). If the control moved since that snapshot, or none
+  /// is applied, fall back to the last authenticated control revision (the
+  /// server compares for exact equality, so a wrong value is a safe 403
+  /// ownership_refresh_required, never a write); '0' only when nothing at all
+  /// is known (a fresh account). Never taken from an error body, never
+  /// incremented here.
+  Future<String> signingRevision() async {
+    if (!await _outside()) return '0';
+    return sql<String>((tx) async {
+      if (!await _inside(tx)) return '0';
+      final meta = await tx.query(
+        'meta',
+        columns: ['value'],
+        where: 'key=?',
+        whereArgs: [_metaKey],
+      );
+      if (meta.isNotEmpty && await _snapshotIn(tx) != null) {
+        try {
+          return (jsonDecode(meta.single['value'] as String) as Map)['control']
+              as String;
+        } catch (_) {}
+      }
+      final control = await _read(tx);
+      return control == null ? '0' : '${control.revision}';
+    });
+  }
+
+  /// A server `ownership_refresh_required` says our revision/lists are stale:
+  /// the next run re-reads the complete snapshot before building anything.
+  Future<void> markRefreshNeeded() async {
+    if (!await _outside()) return;
+    await sql<void>((tx) async {
+      if (!await _inside(tx)) return;
+      await tx.insert('meta', {
+        'key': _refreshKey,
+        'value': '1',
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    });
+  }
+
   String get _metaKey => '$key:snapshot_meta';
 
   Future<bool> _snapshotDue(
@@ -329,6 +373,14 @@ class OwnershipUploadGate {
     return sql<bool>((tx) async {
       if (!await _inside(tx)) return false;
       if (await _snapshotIn(tx) == null) return true;
+      if ((await tx.query(
+        'meta',
+        columns: ['value'],
+        where: 'key=?',
+        whereArgs: [_refreshKey],
+      )).isNotEmpty) {
+        return true;
+      }
       final rows = await tx.query(
         'meta',
         columns: ['value'],
@@ -388,6 +440,7 @@ class OwnershipUploadGate {
         'key': _snapKey,
         'value': snapshot.compact,
       }, conflictAlgorithm: ConflictAlgorithm.replace);
+      await tx.delete('meta', where: 'key=?', whereArgs: [_refreshKey]);
       await tx.insert('meta', {
         'key': _metaKey,
         'value': jsonEncode({

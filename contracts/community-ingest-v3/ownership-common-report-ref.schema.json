@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://safemap.worklazy.net/contracts/community-ingest-v3/ownership-common-report-ref.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "source_system": {
+      "const": "safetyreport"
+    },
+    "source_report_key": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "report_number": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^SPP-[0-9]{4,6}-[0-9]{6,8}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "source_system",
+    "source_report_key",
+    "report_number"
+  ]
+}

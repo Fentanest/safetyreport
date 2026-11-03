@@ -121,6 +121,9 @@ class ChallengeHttpTransport implements ChallengeTransport {
                 'protocol': 3,
                 'request_id': requestId,
                 'challenge_id': challengeId,
+                // D90: authenticated (unsigned route) body + request digest.
+                'account_control_revision':
+                    await ownership?.signingRevision() ?? '0',
               }),
             )
             .timeout(timeout);
@@ -142,6 +145,11 @@ class ChallengeHttpTransport implements ChallengeTransport {
         } on FormatException {
           return const ReceivedRetry('ownership_control_unavailable');
         }
+      }
+      if (decoded is Map &&
+          decoded['error'] is Map &&
+          (decoded['error'] as Map)['code'] == 'ownership_refresh_required') {
+        await ownership?.markRefreshNeeded();
       }
       if (response.statusCode == 401 && attempt == 0) {
         access = await token(rejected: access);
