@@ -105,8 +105,11 @@ Future<StepResult> runReconcileStep({
           leaseToken: leaseToken,
         ),
     scopeCurrent: current,
-    accountControlRevision: v3api is OwnershipRulesV3Api
-        ? (v3api as OwnershipRulesV3Api).signingControlRevision
+    accountControlPin: v3api is OwnershipRulesV3Api
+        ? (v3api as OwnershipRulesV3Api).signingPin
+        : null,
+    notePreparation: v3api is OwnershipRulesV3Api
+        ? (v3api as OwnershipRulesV3Api).notePreparation
         : null,
   );
   return sender.step(

@@ -21,7 +21,9 @@ Future<http.StreamedResponse> sendStreamedViaEgress({
   String? accessToken,
   OwnershipUploadGate? gate,
   Future<bool> Function()? current,
+  Future<bool> Function()? windowCurrent,
   SendBudget? budget,
+  DateTime Function()? clock,
 }) async {
   final base = origin.replaceFirst(RegExp(r'/+$'), '');
   final cloud = CloudAvailability.shared;
@@ -34,16 +36,33 @@ Future<http.StreamedResponse> sendStreamedViaEgress({
     publicKey: publicKey,
     readiness: gate?.readiness,
     fenceKey: gate?.dbNamespace,
-    budget: budget,
+    budget: budget ?? _zoneBudget(),
+    clock: clock,
   );
-  final prepared = await egress.prepareAttempt(
-    packet,
-    current: current ?? () async => true,
-    token: ({rejected}) async => accessToken,
-  );
-  final submission = await egress.submit(packet, prepared);
+  final Submission submission;
+  try {
+    final prepared = await egress.prepareAttempt(
+      packet,
+      current: current ?? () async => true,
+      windowCurrent: windowCurrent,
+      token: ({rejected}) async => accessToken,
+    );
+    submission = await egress.submit(packet, prepared);
+  } catch (_) {
+    // Refused before the raw submission: return the admission (EM-P2-J).
+    if (cloud != null && pass != null) await cloud.abandon(pass);
+    rethrow;
+  }
   if (cloud == null || pass == null) return submission.response;
   return cloud.complete(pass, probe, () => submission.response);
+}
+
+/// The slice budget of the enclosing `prepareAttempt` (EM-P2-H): token/auth
+/// HTTP that a token provider performs while a request is being prepared runs
+/// in a zone that carries it, so it counts against the same wire total.
+SendBudget? _zoneBudget() {
+  final z = Zone.current[OwnershipEgress.budgetZoneKey];
+  return z is SendBudget ? z : null;
 }
 
 Future<http.Response> sendViaEgress({
@@ -54,6 +73,9 @@ Future<http.Response> sendViaEgress({
   String? accessToken,
   OwnershipUploadGate? gate,
   Duration timeout = const Duration(seconds: 30),
+  Future<bool> Function()? current,
+  Future<bool> Function()? windowCurrent,
+  DateTime Function()? clock,
 }) => (() async => http.Response.fromStream(
   await sendStreamedViaEgress(
     sink: sink,
@@ -62,5 +84,8 @@ Future<http.Response> sendViaEgress({
     packet: packet,
     accessToken: accessToken,
     gate: gate,
+    current: current,
+    windowCurrent: windowCurrent,
+    clock: clock,
   ),
 ))().timeout(timeout);

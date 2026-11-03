@@ -329,7 +329,12 @@ class FrozenPacket {
     this.method = 'POST',
     this.extraHeaders = const {},
     this.anonymous = false,
+    this.notAfter,
   }) : body = _freeze(body) as Map<String, Object?>;
+
+  /// Absolute deadline of the request's subject (e.g. a challenge's
+  /// `expires_at`): re-checked synchronously in the final window.
+  final DateTime? notAfter;
 
   /// GET/POST. A GET carries no body bytes.
   final String method;
@@ -418,7 +423,8 @@ EgressVerdict evaluateRoute(
       if (!now.toUtc().isBefore(view.validityDeadline)) {
         return const HoldSend('ownership_snapshot_expired');
       }
-      if (p.kind == EgressKind.v3Envelope) {
+      // The ONE exclusion test for every raw envelope: v3 and v2/v1 events.
+      if (p.kind == EgressKind.v3Envelope || p.kind == EgressKind.v2Raw) {
         if (view.holdsAnyEvent(p.body['events'])) {
           return const HoldSend('ownership_excluded');
         }
@@ -449,10 +455,20 @@ class CommitPermit {
 }
 
 class PreparedAttempt {
-  PreparedAttempt._(this.access, this.reservation, this.attempt);
+  PreparedAttempt._(
+    this.access,
+    this.reservation,
+    this.attempt,
+    this.current,
+  );
   final String? access;
   final BudgetReservation reservation;
   final int attempt;
+
+  /// The execution/credential context check of THIS attempt, re-run inside the
+  /// publication window (after every fence/budget wait), before the
+  /// synchronous commit (EM-P2-C).
+  final Future<bool> Function() current;
 }
 
 /// The raw submission: the original response Future lives OUTSIDE the fence.
@@ -485,6 +501,8 @@ class OwnershipEgress {
   PublicationFence? get _fence =>
       fenceKey == null ? null : PublicationFence.forDb(fenceKey!);
 
+  static final Object budgetZoneKey = Object();
+
   /// Test hook: set while the raw sink is being entered. A spy underlying
   /// client asserts it is non-null (an entry without a permit fails the test).
   @visibleForTesting
@@ -492,19 +510,31 @@ class OwnershipEgress {
   @visibleForTesting
   static final debugSubmitted = <CommitPermit>[];
 
+  /// Off in production: the submission log is a test aid only (EM-P3-A).
+  @visibleForTesting
+  static bool debugRecordSubmissions = false;
+
   /// ALL asynchronous preparation of one attempt.
   Future<PreparedAttempt> prepareAttempt(
     FrozenPacket packet, {
     required Future<bool> Function() current,
     required Future<String?> Function({String? rejected}) token,
     String? rejected,
+    Future<bool> Function()? windowCurrent,
   }) async {
     if (!await current()) {
       throw const V3Failure('context_mismatch', retryable: false);
     }
     String? access;
     if (!packet.anonymous) {
-      access = await token(rejected: rejected);
+      // Token HTTP (a refresh) is a real wire attempt of the SAME budget.
+      final b0 = budget;
+      access = await (b0 == null
+          ? token(rejected: rejected)
+          : runZoned(
+              () => token(rejected: rejected),
+              zoneValues: {budgetZoneKey: b0},
+            ));
       if (access == null || !await current()) {
         throw const V3Failure('needs_auth', retryable: false);
       }
@@ -522,7 +552,12 @@ class OwnershipEgress {
         throw const V3Failure('budget_exhausted', retryable: true);
       }
     }
-    return PreparedAttempt._(access, reservation, ++_attempts);
+    return PreparedAttempt._(
+      access,
+      reservation,
+      ++_attempts,
+      windowCurrent ?? current,
+    );
   }
 
   /// Fence → current view → [commitNow]. Any refusal returns the reservation.
@@ -533,6 +568,11 @@ class OwnershipEgress {
     try {
       final fence = _fence;
       Future<Submission> body() async {
+        // Short, finished metadata reads INSIDE the window (no network, no
+        // token, no signing): the execution context, then the applied view.
+        if (!await prepared.current()) {
+          throw const V3Failure('context_mismatch', retryable: false);
+        }
         final r = readiness == null ? null : await readiness!();
         return commitNow(r, packet, prepared); // synchronous from here on
       }
@@ -550,7 +590,11 @@ class OwnershipEgress {
     FrozenPacket packet,
     PreparedAttempt prepared,
   ) {
-    final verdict = evaluateRoute(r, packet, now: _clock());
+    final at = _clock();
+    if (packet.notAfter != null && !at.toUtc().isBefore(packet.notAfter!)) {
+      throw const V3Failure('request_expired', retryable: false);
+    }
+    final verdict = evaluateRoute(r, packet, now: at);
     switch (verdict) {
       case HoldSend(:final code):
         throw V3Failure(
@@ -622,7 +666,7 @@ class OwnershipEgress {
     assert(!permit._used);
     permit._used = true;
     debugActivePermit = permit;
-    debugSubmitted.add(permit);
+    if (debugRecordSubmissions) debugSubmitted.add(permit);
     try {
       return _sink.send(request).timeout(const Duration(seconds: 30));
     } finally {

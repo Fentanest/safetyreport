@@ -6,6 +6,7 @@ import java.io.RandomAccessFile;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Map;
 
@@ -32,6 +33,11 @@ public final class OwnershipPublicationFence {
         }
     }
     private static final Map<String, Held> held = new HashMap<>();
+    /** Engines whose lifecycle ended. Guarded by the SAME monitor as [held], so
+     * an acquire that was queued on the lock executor BEFORE the detach cannot
+     * register a lease for a dead engine AFTER it (EM-P2-I). Engine ids are
+     * never reused (one random id per plugin instance). */
+    private static final java.util.Set<String> detached = new HashSet<>();
     private OwnershipPublicationFence() {}
     private static String path(File root) throws IOException {
         return new File(root, "community_ownership_publication.lock").getCanonicalPath();
@@ -39,6 +45,8 @@ public final class OwnershipPublicationFence {
     /** Non-blocking: true when [id] holds (or already held) the lock. */
     public static synchronized boolean acquire(File root, String id, String engine) throws IOException {
         if (!id.matches("[0-9a-f-]{36}")) throw new IllegalArgumentException("publication_owner_invalid");
+        // A detached engine can never run its Dart `finally`/release: refuse.
+        if (detached.contains(engine)) throw new IllegalStateException("publication_engine_detached");
         String path = path(root);
         Held current = held.get(path);
         if (current != null) return current.id.equals(id);
@@ -60,6 +68,7 @@ public final class OwnershipPublicationFence {
     }
     /** Engine detach: releases only leases that this engine still holds. */
     public static synchronized void releaseEngine(String engine) {
+        detached.add(engine);
         Iterator<Map.Entry<String, Held>> it = held.entrySet().iterator();
         while (it.hasNext()) {
             Held h = it.next().getValue();

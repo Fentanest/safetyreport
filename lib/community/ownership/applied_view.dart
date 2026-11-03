@@ -23,6 +23,14 @@ class OwnershipOwedReupload {
   final String token;
 }
 
+/// The value a preparer gets for ONE issued [AppliedView]: the revision to sign
+/// and the pin (`publicationStamp`) that must travel with the very packet that
+/// is built from it (EM-P2-F). It is not a server value.
+class AppliedPin {
+  const AppliedPin(this.acr, this.stamp);
+  final String acr, stamp;
+}
+
 /// Immutable, owner/DB bound view of ONE published complete snapshot.
 class AppliedView {
   AppliedView._({

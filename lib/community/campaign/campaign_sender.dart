@@ -55,6 +55,7 @@ import '../community_store.dart'
     show CommunityStore, isoUtc, newUuidV4;
 import '../v3/canonical.dart';
 import '../v3/capability.dart' show requireV3Capability;
+import '../ownership/applied_view.dart' show AppliedPin;
 import '../ownership/send_coordinator.dart' show SendBudget, SliceSendBudget;
 import '../v3/client.dart'
     show OwnershipRulesV3Api, V3Api, V3Failure, V3Http;
@@ -201,17 +202,21 @@ class CampaignSender {
     this.loadRaw,
     this.transportFence,
     this.callerCurrent,
-    this.accountControlRevision,
+    this.accountControlPin,
+    this.notePreparation,
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now;
 
   /// D90: the own account_upload.revision signed into every NEW manifest page
   /// and commit body (null provider = the explicit fresh-account value '0').
   /// A provider returning null = hold (no applied complete snapshot).
-  final Future<String?> Function()? accountControlRevision;
-  Future<String?> _acr() async => accountControlRevision == null
-      ? '0'
-      : await accountControlRevision!();
+  final Future<AppliedPin?> Function()? accountControlPin;
+
+  /// Binds the pin of the view a body came from to its request id (EM-P2-F).
+  final void Function(String requestId, String stamp)? notePreparation;
+  Future<AppliedPin?> _pin() async => accountControlPin == null
+      ? const AppliedPin('0', '')
+      : await accountControlPin!();
 
   final CampaignStore store;
   final auth.UnitSqlRunner writeRunner;
@@ -698,8 +703,9 @@ class CampaignSender {
           _pendingRequestId(pendingBody) == requestId) {
         body = (jsonDecode(pendingBody) as Map).cast<String, Object?>();
       } else {
-        final acr = await _acr();
-        if (acr == null) {
+        final pin = await _pin();
+        final acr = pin?.acr;
+        if (pin == null || acr == null) {
           return CampaignSendResult(
               decision: CampaignSendDecision.notReady,
               pagesSent: sent,
@@ -716,6 +722,7 @@ class CampaignSender {
           requestId: requestId,
           acr: acr,
         );
+        notePreparation?.call(requestId, pin.stamp);
       }
       pendingKind = 'manifest';
       pendingPage = nextPage;
@@ -752,7 +759,8 @@ class CampaignSender {
                   pagesSent: sent,
                   committed: false);
         }
-        if (e.code == 'ownership_refresh_required') {
+        if (e.code == 'ownership_refresh_required' ||
+            e.code == 'ownership_rebuild_required') {
           // Refused before any write: the changed ACR makes a NEW transport —
           // new request ID, new reserved sequences (this unit onward keeps the
           // order), so the next slice builds/digests/signs a fresh body. A
@@ -833,8 +841,9 @@ class CampaignSender {
         _pendingRequestId(pendingBody) == commitRequestId) {
       commitBody = (jsonDecode(pendingBody) as Map).cast<String, Object?>();
     } else {
-      final acr = await _acr();
-      if (acr == null) {
+      final pin = await _pin();
+      final acr = pin?.acr;
+      if (pin == null || acr == null) {
         return CampaignSendResult(
             decision: CampaignSendDecision.notReady,
             pagesSent: sent,
@@ -850,6 +859,7 @@ class CampaignSender {
         requestId: commitRequestId,
         acr: acr,
       );
+      notePreparation?.call(commitRequestId, pin.stamp);
     }
     pendingKind = 'commit';
     pendingPage = nextPage;
@@ -886,7 +896,8 @@ class CampaignSender {
                 pagesSent: sent,
                 committed: false);
       }
-      if (e.code == 'ownership_refresh_required') {
+      if (e.code == 'ownership_refresh_required' ||
+            e.code == 'ownership_rebuild_required') {
         // Refused before any write: new commit request ID + sequence for the
         // changed ACR (see the manifest page branch).
         pendingKind = null;
@@ -1884,8 +1895,11 @@ Future<CampaignSendResult> runCampaignLane({
     transport: transport,
     sign: (bytes) async => (await sign(Uint8List.fromList(bytes))).toList(),
     sequenceAllocator: alloc,
-    accountControlRevision: v3api is OwnershipRulesV3Api
-        ? (v3api as OwnershipRulesV3Api).signingControlRevision
+    accountControlPin: v3api is OwnershipRulesV3Api
+        ? (v3api as OwnershipRulesV3Api).signingPin
+        : null,
+    notePreparation: v3api is OwnershipRulesV3Api
+        ? (v3api as OwnershipRulesV3Api).notePreparation
         : null,
     envelopeSender: ({
       required List<Map<String, Object?>> inputs,

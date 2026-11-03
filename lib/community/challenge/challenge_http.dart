@@ -48,16 +48,19 @@ class ChallengeHttpTransport implements ChallengeTransport {
   ChallengeHttpTransport({
     required this.origin,
     required this.publicKey,
-    required this.client,
+    required http.Client client,
     required this.identity,
     required this.token,
     DateTime Function()? clock,
     this.timeout = const Duration(seconds: 30),
     this.maxResponseBytes = 1024 * 1024,
-  }) : _clock = clock ?? DateTime.now;
+  }) : _client = client,
+       _clock = clock ?? DateTime.now;
 
   final String origin, publicKey;
-  final http.Client client;
+
+  /// Private: only handed to the egress (EM-P3-B).
+  final http.Client _client;
 
   /// Signed-in identity (owner + login epoch), or null.
   final Future<ChallengeIdentity?> Function() identity;
@@ -100,13 +103,8 @@ class ChallengeHttpTransport implements ChallengeTransport {
         return const ReceivedRetry('ownership_blocked');
       }
 
-      // Synchronous-looking recheck right before the physical send.
-      final live = await identity();
-      if (live == null ||
-          live.owner != first.owner ||
-          live.loginEpoch != first.loginEpoch) {
-        return const ReceivedYield('account_changed');
-      }
+      // The signed-in identity is re-read INSIDE the final publication window
+      // (windowCurrent below), after every fence/budget wait.
       if (!job.challenge.expiresAt.isAfter(_clock().toUtc())) {
         return const ReceivedExpired();
       }
@@ -121,10 +119,13 @@ class ChallengeHttpTransport implements ChallengeTransport {
         var pin = await ownership.receivedPin(requestId);
         recovery ??= pin != null || job.receivedRequestId != null;
         if (pin == null && job.receivedRequestId != null) {
-          pin = await ownership.pinReceived(
-            requestId,
-            const OwnershipReceivedPin.legacy(),
-          );
+          // EM-P2-E: a durable ID WITHOUT a pin proves no wire version (pre-D90
+          // builds sent 3 fields, an unreleased build sent the 4-field ACR body
+          // and stored only the ID). No body is invented for it: hold until
+          // the challenge expires or a proven pin exists. A pinned legacy
+          // shape replays its 3 fields; a NEW ID is only ever built from a
+          // Ready view.
+          return const ReceivedRetry('received_wire_unproven');
         } else if (pin == null) {
           var acr = await ownership.signingRevision();
           if (acr == null) {
@@ -133,7 +134,7 @@ class ChallengeHttpTransport implements ChallengeTransport {
                 () => CommunityAccountClient(
                   supabaseUrl: origin,
                   publishableKey: publicKey,
-                  client: client,
+                  client: _client,
                 ).ownershipSnapshot(accessToken: access!),
               );
             } catch (_) {}
@@ -167,21 +168,35 @@ class ChallengeHttpTransport implements ChallengeTransport {
       final http.Response response;
       try {
         response = await sendViaEgress(
-          sink: client,
+          sink: _client,
           origin: origin,
           publicKey: publicKey,
           accessToken: access,
           gate: ownership,
           timeout: timeout,
+          clock: _clock,
+          // Re-run inside the final publication window (EM-P2-C): the same
+          // signed-in identity as before the call.
+          windowCurrent: () async {
+            final l = await identity();
+            return l != null &&
+                l.owner == first.owner &&
+                l.loginEpoch == first.loginEpoch;
+          },
           packet: FrozenPacket(
             kind: EgressKind.received,
             route: 'community-ingest-v3/challenge/$challengeId/received',
             body: payload,
             jsonEncoding: true,
             recovery: recovery ?? false,
+            notAfter: job.challenge.expiresAt,
           ),
         );
       } on V3Failure catch (e) {
+        if (e.code == 'request_expired') return const ReceivedExpired();
+        if (e.code == 'context_mismatch') {
+          return const ReceivedYield('account_changed');
+        }
         // Held / rebuild at the final boundary: nothing left the device. A
         // never-submitted body that no longer matches the applied view is
         // retired: a NEW request ID + NEW body after the view is current.

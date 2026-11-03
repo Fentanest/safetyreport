@@ -280,6 +280,7 @@ class OwnershipUploadGate {
         (releasing || (refreshWhileAllowed && await _snapshotDue(control)));
     if (!due) return accept(response, OwnershipControlSource.status);
     OwnershipSnapshot? snapshot;
+    final epoch = await refreshEpoch(); // the fetch STARTS here (EM-P2-B)
     try {
       snapshot = await fetchSnapshot();
     } catch (_) {
@@ -287,7 +288,8 @@ class OwnershipUploadGate {
     }
     if (snapshot != null) {
       final live = AccountUploadControl.parse(snapshot.accountUpload);
-      if (live.revision >= control.revision && await acceptSnapshot(snapshot)) {
+      if (live.revision >= control.revision &&
+          await acceptSnapshot(snapshot, fetchEpoch: epoch)) {
         return true;
       }
     }
@@ -306,12 +308,13 @@ class OwnershipUploadGate {
     final probe = current ?? AccountUploadControl.parse(allowedZero);
     if (!await _snapshotDue(probe)) return;
     OwnershipSnapshot? snapshot;
+    final epoch = await refreshEpoch(); // the fetch STARTS here (EM-P2-B)
     try {
       snapshot = await fetchSnapshot();
     } catch (_) {
       return;
     }
-    if (snapshot != null) await acceptSnapshot(snapshot);
+    if (snapshot != null) await acceptSnapshot(snapshot, fetchEpoch: epoch);
   }
 
   static const allowedZero = {
@@ -359,6 +362,13 @@ class OwnershipUploadGate {
         final m = jsonDecode(meta.single['value'] as String) as Map;
         final seen = BigInt.parse(m['control'] as String);
         final at = m['at_ms'] as int;
+        final deadline = DateTime.fromMillisecondsSinceEpoch(
+          at,
+          isUtc: true,
+        ).add(viewValidity);
+        if (!clock().toUtc().isBefore(deadline)) {
+          return const OwnershipRefreshRequired('expired');
+        }
         if (control != null && control.revision > seen) {
           return const OwnershipRefreshRequired('control_moved');
         }
@@ -499,11 +509,37 @@ class OwnershipUploadGate {
     if (!await _outside()) return;
     await sql<void>((tx) async {
       if (!await _inside(tx)) return;
+      final next = await _epochIn(tx) + 1;
+      await tx.insert('meta', {
+        'key': _epochKey,
+        'value': '$next',
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
       await tx.insert('meta', {
         'key': _refreshKey,
-        'value': '1',
+        'value': '$next',
       }, conflictAlgorithm: ConflictAlgorithm.replace);
     });
+  }
+
+  String get _epochKey => '$key:refresh_epoch';
+
+  Future<int> _epochIn(DatabaseExecutor tx) async {
+    final rows = await tx.query(
+      'meta',
+      columns: ['value'],
+      where: 'key=?',
+      whereArgs: [_epochKey],
+    );
+    return rows.isEmpty ? 0 : int.tryParse(rows.single['value'] as String) ?? 0;
+  }
+
+  /// Local invalidation counter (EM-P2-B). A snapshot fetch records the value
+  /// when it STARTS; only a fetch that started at or after the latest
+  /// `ownership_refresh_required` may lift the hold. An older, slower response
+  /// is still applied as data but never restores Ready.
+  Future<int> refreshEpoch() async {
+    if (!await _outside()) return 0;
+    return sql<int>((tx) async => await _inside(tx) ? await _epochIn(tx) : 0);
   }
 
   String get _metaKey => '$key:snapshot_meta';
@@ -552,10 +588,13 @@ class OwnershipUploadGate {
   /// allowed control releases only through here, so lists are never missing at
   /// release. Older snapshot or control revisions are ignored (no regression).
   /// ACK/receipt/queue bytes are not touched.
-  Future<bool> acceptSnapshot(OwnershipSnapshot snapshot) =>
-      _published(() => _acceptSnapshot(snapshot));
+  Future<bool> acceptSnapshot(OwnershipSnapshot snapshot, {int? fetchEpoch}) =>
+      _published(() => _acceptSnapshot(snapshot, fetchEpoch));
 
-  Future<bool> _acceptSnapshot(OwnershipSnapshot snapshot) async {
+  Future<bool> _acceptSnapshot(
+    OwnershipSnapshot snapshot,
+    int? fetchEpoch,
+  ) async {
     final control = AccountUploadControl.parse(snapshot.accountUpload);
     if (!await _outside()) return false;
     final applied = await sql<bool>((tx) async {
@@ -586,7 +625,10 @@ class OwnershipUploadGate {
         'key': _snapKey,
         'value': snapshot.compact,
       }, conflictAlgorithm: ConflictAlgorithm.replace);
-      await tx.delete('meta', where: 'key=?', whereArgs: [_refreshKey]);
+      // Only a fetch begun AFTER the latest invalidation lifts the hold.
+      if (fetchEpoch == null || fetchEpoch >= await _epochIn(tx)) {
+        await tx.delete('meta', where: 'key=?', whereArgs: [_refreshKey]);
+      }
       await tx.insert('meta', {
         'key': _metaKey,
         'value': jsonEncode({

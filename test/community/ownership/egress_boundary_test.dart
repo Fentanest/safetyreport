@@ -37,6 +37,7 @@ class SpySink extends http.BaseClient {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  OwnershipEgress.debugRecordSubmissions = true;
   // D95 §7 + D100-3 structure scan (source scan; see the header note).
   Iterable<File> productionFiles() => [
     for (final e in Directory('lib/community').listSync(recursive: true))
@@ -128,6 +129,124 @@ void main() {
           r'http\.Client\??\s+get\s+[a-z]',
         ).hasMatch(code(File('lib/community/ownership/egress_http.dart'))),
         isFalse,
+      );
+    },
+  );
+
+  test(
+    'EM-P3-B: public raw http client holders are pinned; V3Http/challenge hold none',
+    () {
+      final pat = RegExp(
+        r'final\s+(?:http\.)?\b(?:Client|BaseClient)\??\s+(?!_)\w+|\b(?:http\.)?(?:Client|BaseClient)\??\s+get\s+(?!_)\w+',
+      );
+      final found = <String, int>{};
+      for (final f in productionFiles()) {
+        final n = pat.allMatches(code(f)).length;
+        if (n > 0) found[f.path] = n;
+      }
+      // Classes: TEST (cloud wrapper / counting wrapper kept for tests),
+      // OUT (diagnostics, attestation spike), FACTORY (runtime that owns the
+      // client it hands to V3Http). A new public raw-client field/getter anywhere
+      // else (e.g. on V3Http or ChallengeHttpTransport) fails this scan.
+      expect(
+        found.keys.toSet().intersection({
+          'lib/community/v3/client.dart',
+          'lib/community/challenge/challenge_http.dart',
+          'lib/community/ownership/send_coordinator.dart',
+          'lib/community/ownership/egress_http.dart',
+          'lib/community/gate/community_account_client.dart',
+          'lib/community/upload/community_ingest_client.dart',
+          'lib/services/community_auth_service.dart',
+        }),
+        isEmpty,
+      );
+      expect(found, {
+        'lib/community/cloud_availability.dart': 1,
+        'lib/community/campaign/campaign_sender.dart': 1,
+        'lib/community/diagnostics/diagnostics_delivery.dart': 1,
+        'lib/community/attestation/local_spike_harness.dart': 1,
+        'lib/community/v3/app_runtime.dart': 1,
+      });
+    },
+  );
+
+  test(
+    'EM-P3-B: authority constructors are reachable only from their owners',
+    () {
+      // (pattern) -> files allowed to contain it in production code
+      final allowed = <RegExp, Set<String>>{
+        RegExp(r'AppliedView\.issue\('): {
+          'lib/community/ownership/applied_view.dart',
+          'lib/community/ownership/upload_gate.dart',
+        },
+        RegExp(r'\bOwnershipReady\('): {
+        'lib/community/ownership/send_coordinator.dart', // a `case` pattern, no construction
+          'lib/community/ownership/applied_view.dart',
+          'lib/community/ownership/upload_gate.dart',
+        },
+        RegExp(r'\brecovery:\s'): {
+          'lib/community/ownership/send_coordinator.dart',
+          'lib/community/challenge/challenge_http.dart',
+        },
+        RegExp(r'\bOwnershipEgress\('): {
+          'lib/community/ownership/send_coordinator.dart',
+          'lib/community/ownership/egress_http.dart',
+          'lib/community/v3/client.dart',
+        },
+        RegExp(r'\bFrozenPacket\('): {
+          'lib/community/ownership/send_coordinator.dart',
+          'lib/community/v3/client.dart',
+          'lib/community/challenge/challenge_http.dart',
+          'lib/community/gate/community_account_client.dart',
+          'lib/community/upload/community_ingest_client.dart',
+          'lib/services/community_auth_service.dart',
+        },
+      };
+      final offenders = <String>[];
+      for (final f in productionFiles()) {
+        final src = code(f);
+        for (final e in allowed.entries) {
+          if (e.key.hasMatch(src) && !e.value.contains(f.path)) {
+            offenders.add('${f.path}: ${e.key.pattern}');
+          }
+        }
+      }
+      expect(offenders, isEmpty);
+    },
+  );
+
+  test(
+    'EM-P3-A: the submission log records nothing unless a test enables it',
+    () async {
+      OwnershipEgress.debugRecordSubmissions = false;
+      addTearDown(() => OwnershipEgress.debugRecordSubmissions = true);
+      final before = OwnershipEgress.debugSubmitted.length;
+      final seen = <CommitPermit?>[];
+      final egress = OwnershipEgress(
+        sink: SpySink(seen),
+        origin: 'https://x.invalid',
+        publicKey: 'p',
+      );
+      for (var i = 0; i < 5; i++) {
+        final p = FrozenPacket(
+          kind: EgressKind.readControl,
+          route: 'community-account/status',
+          body: const {'protocol': 1},
+        );
+        await (await egress.submit(
+          p,
+          await egress.prepareAttempt(
+            p,
+            current: () async => true,
+            token: ({rejected}) async => 't',
+          ),
+        )).response;
+      }
+      expect(seen, hasLength(5), reason: 'the sink still saw every permit');
+      expect(
+        OwnershipEgress.debugSubmitted.length,
+        before,
+        reason: 'no unbounded production log',
       );
     },
   );

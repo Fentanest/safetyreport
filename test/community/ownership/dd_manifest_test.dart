@@ -1,4 +1,4 @@
-// ignore_for_file: avoid_print, empty_catches, unused_import, unused_shown_name
+// ignore_for_file: avoid_print, empty_catches, unused_import, unused_shown_name, curly_braces_in_flow_control_structures
 import '../../support/algorithm_sql_runner.dart';
 // M1c campaign 전송 (mock HTTP): 고정·서명·재전송·예산·fence.
 // reconcile·certificate(M1d)와 challenge 결합(M1e)은 하지 않는다.
@@ -14,6 +14,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/community/campaign/campaign_coordinator.dart';
 import 'package:safetyreport/community/campaign/campaign_run_adapter.dart';
 import 'package:safetyreport/community/campaign/campaign_sender.dart';
+import 'package:safetyreport/community/ownership/applied_view.dart' show AppliedPin;
 import 'package:safetyreport/community/campaign/campaign_store.dart';
 import 'package:safetyreport/community/campaign/manifest.dart';
 import 'package:safetyreport/community/campaign/run_key.dart';
@@ -173,7 +174,7 @@ void main() {
         store: store,
         resolver: adapter,
         transport: transport,
-        accountControlRevision: () async => revision,
+        accountControlPin: () async => AppliedPin(revision, 'stamp-$revision'),
         sign: sign ?? (bytes) async => fakeDerSign(),
         callerCurrent: caller,
         envelopeSender: ({
@@ -270,12 +271,15 @@ void main() {
         sessionLoginEpoch: loginEpoch,
       );
 
+  // EM-P2-D: the SERVER refusal and the LOCAL final-boundary rebuild refusal
+  // (nothing was sent) both end in a new transport for the changed body.
+  for(final code in ['ownership_refresh_required','ownership_rebuild_required'])
   for(final route in ['manifest','commit']) {
-    test('ACR $route refresh must allocate a new request id and sequence', ()async{
+    test('ACR $route $code must allocate a new request id and sequence', ()async{
       var calls=0;
       Map<String,Object?> ack(Map<String,Object?> b)=> route=='manifest'?{'protocol':3,'request_id':b['request_id'],'campaign_generation':b['campaign_generation'],'manifest_version':b['manifest_version'],'page':b['page'],'page_sha256':b['page_sha256'],'stored':true,'committed':false}:{'protocol':3,'request_id':b['request_id'],'campaign_generation':b['campaign_generation'],'manifest_version':b['manifest_version'],'run_id':b['run_id']};
       Future<Map<String,Object?>> send(Map<String,Object?> b)async{
-        calls++;if(calls==1)throw const V3Failure('ownership_refresh_required',retryable:false,queueHold:true,httpStatus:403);
+        calls++;if(calls==1)throw V3Failure(code,retryable:code=='ownership_rebuild_required',queueHold:code=='ownership_refresh_required',httpStatus:code=='ownership_refresh_required'?403:null);
         return ack(b);
       }
       if(route=='manifest'){transport.onManifest=send;}else{transport.onCommit=send;}

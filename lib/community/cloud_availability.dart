@@ -140,6 +140,14 @@ class CloudAvailability extends ChangeNotifier {
     return CloudPass._(null, at, probe, owner);
   }
 
+  /// The request was refused BEFORE submission (ownership hold, budget,
+  /// identity...): hands the probe lease back. Nothing was sent, so this is
+  /// NOT a network failure and no cooldown/failure count is recorded.
+  Future<void> abandon(CloudPass pass) async {
+    if (pass.external || pass.refusal != null || !pass.probe) return;
+    await store.releaseLease('$key:probe', pass.owner);
+  }
+
   /// The POST-send part: observes the response of an already submitted
   /// request ([sending] starts it, or is the egress' original response).
   Future<http.StreamedResponse> complete(

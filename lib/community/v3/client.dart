@@ -55,6 +55,13 @@ abstract interface class OwnershipRulesV3Api {
   /// D90 value for the next signed mutation: the applied complete snapshot's
   /// control revision, or null = hold (nothing applied / refresh pending).
   Future<String?> signingControlRevision();
+
+  /// The pin of the applied view a NEW packet is prepared from (null = hold).
+  Future<AppliedPin?> signingPin();
+
+  /// Binds [stamp] to the packet with [requestId] so the final boundary
+  /// compares exactly the view that packet came from.
+  void notePreparation(String requestId, String stamp);
 }
 
 class V3Http
@@ -66,21 +73,22 @@ class V3Http
   V3Http({
     required this.origin,
     required this.publicKey,
-    required this.client,
+    required http.Client client,
     required this.token,
     required this.current,
     this.sendGate,
     this.sendBudget,
     this.ownershipGate,
-  });
+  }) : _client = client;
 
   /// Reservation/consumption budget (D95 §4). Every real HTTP attempt of this
   /// transport — business requests AND the own-snapshot/status reads — reserves
   /// here and is consumed only when it reaches the raw sink.
   final SendBudget? sendBudget;
-  final _stampByAcr = <String, String>{};
+  final _stampByRequest = <String, String>{};
   final String origin, publicKey;
-  final http.Client client;
+  /// Private: only handed to the egress (never exposed, EM-P3-B).
+  final http.Client _client;
   final Future<String?> Function({String? rejected}) token;
   final Future<bool> Function() current;
 
@@ -103,11 +111,27 @@ class V3Http
     // applied complete snapshot supplies a value; otherwise null = hold.
     final gate = _ownership();
     if (gate == null) return '0';
+    return (await gate.appliedView())?.accountControlRevision;
+  }
+
+  @override
+  Future<AppliedPin?> signingPin() async {
+    final gate = _ownership();
+    if (gate == null) return const AppliedPin('0', '');
     final view = await gate.appliedView();
-    if (view == null) return null;
-    // The pin of the view this value comes from travels to the final boundary.
-    _stampByAcr[view.accountControlRevision] = view.publicationStamp;
-    return view.accountControlRevision;
+    return view == null
+        ? null
+        : AppliedPin(view.accountControlRevision, view.publicationStamp);
+  }
+
+  @override
+  void notePreparation(String requestId, String stamp) {
+    if (stamp.isEmpty) return;
+    _stampByRequest.remove(requestId);
+    _stampByRequest[requestId] = stamp;
+    while (_stampByRequest.length > 512) {
+      _stampByRequest.remove(_stampByRequest.keys.first);
+    }
   }
 
   @override
@@ -204,7 +228,7 @@ class V3Http
     }
     final gate = _ownership();
     final egress = OwnershipEgress(
-      sink: client,
+      sink: _client,
       origin: origin,
       publicKey: publicKey,
       readiness: gate?.readiness,
@@ -215,13 +239,14 @@ class V3Http
     );
     String? rejected;
     for (var attempt = 0; attempt < 2; attempt++) {
-      final acr = body['account_control_revision'];
       final packet = FrozenPacket(
         kind: kind,
         route: route,
         body: body,
         compressed: compressed,
-        preparationStamp: acr is String ? _stampByAcr[acr] : null,
+        preparationStamp: body['request_id'] is String
+            ? _stampByRequest[body['request_id']]
+            : null,
       );
       // 1) every asynchronous preparation (current/token/401 token/budget
       //    reservation), 2) the ownership write check, 3) ONE fenced,
