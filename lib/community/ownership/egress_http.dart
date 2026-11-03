@@ -76,16 +76,25 @@ Future<http.Response> sendViaEgress({
   Future<bool> Function()? current,
   Future<bool> Function()? windowCurrent,
   DateTime Function()? clock,
-}) => (() async => http.Response.fromStream(
-  await sendStreamedViaEgress(
-    sink: sink,
-    origin: origin,
-    publicKey: publicKey,
-    packet: packet,
-    accessToken: accessToken,
-    gate: gate,
-    current: current,
-    windowCurrent: windowCurrent,
-    clock: clock,
-  ),
-))().timeout(timeout);
+
+  /// Receives the ACTUAL in-flight request Future (no [timeout] applied): a
+  /// logical timeout must not make the caller forget the real wire read (D77
+  /// actual-completion tracking). The returned Future is the timed view of it.
+  void Function(Future<http.Response> actual)? onActual,
+}) {
+  final actual = (() async => http.Response.fromStream(
+    await sendStreamedViaEgress(
+      sink: sink,
+      origin: origin,
+      publicKey: publicKey,
+      packet: packet,
+      accessToken: accessToken,
+      gate: gate,
+      current: current,
+      windowCurrent: windowCurrent,
+      clock: clock,
+    ),
+  ))();
+  onActual?.call(actual);
+  return actual.timeout(timeout);
+}

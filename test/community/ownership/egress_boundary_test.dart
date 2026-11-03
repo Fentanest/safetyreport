@@ -76,6 +76,8 @@ void main() {
         'lib/community/campaign/reconcile_lane.dart': (1, 'FACTORY'),
         'lib/community/campaign/slice/product_slice_units.dart': (1, 'FACTORY'),
         'lib/community/v3/app_runtime.dart': (1, 'FACTORY'),
+        // status source: `?? http.Client()` handed only to CommunityAccountClient -> egress
+        'lib/community/campaign/slice/campaign_activation.dart': (1, 'FACTORY'),
         'lib/community/upload/community_uploader.dart': (2, 'FACTORY'),
         'lib/community/upload/community_ingest_client.dart': (1, 'FACTORY'),
         'lib/community/gate/community_account_client.dart': (1, 'FACTORY'),
@@ -166,6 +168,8 @@ void main() {
         'lib/community/diagnostics/diagnostics_delivery.dart': 1,
         'lib/community/attestation/local_spike_harness.dart': 1,
         'lib/community/v3/app_runtime.dart': 1,
+        // private `http.Client Function()? _openClient` seam (the regex sees the type name)
+        'lib/community/campaign/slice/campaign_activation.dart': 1,
       });
     },
   );

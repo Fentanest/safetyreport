@@ -270,7 +270,7 @@ class CommunityAccountClient {
     try {
       // Ownership egress is the only sink; HEAD's actual-request hook keeps
       // observing the real in-flight Future (completion tracking, D77/M6).
-      final actual = sendViaEgress(
+      final res = await sendViaEgress(
         sink: owned,
         origin: supabaseUrl,
         publicKey: publishableKey,
@@ -283,9 +283,8 @@ class CommunityAccountClient {
           extraHeaders: version,
         ),
         timeout: timeout,
+        onActual: onActualRequest,
       );
-      onActualRequest?.call(actual);
-      final res = await actual;
       if (maxResponseBytes != null && res.bodyBytes.length > maxResponseBytes) {
         throw const CommunityAccountError(
           code: 'summary_too_large',

@@ -184,7 +184,7 @@ void main() {
         'state': 'allowed',
         'reason': null,
         'inquiry_id': null,
-        'revision': '1',
+        'revision': '0', // fixture: equals the mock own-snapshot control (D95: a snapshot below the known control is not Ready)
         'blocked_at': null,
       }),
     );
