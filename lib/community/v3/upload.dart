@@ -581,15 +581,18 @@ class V3Upload {
     // D88: rules are read AFTER the ownership check so a release/refresh done
     // by it (new exclusions, owed re-reads) governs this very run, then
     // exclusions leave the inputs before any event/head/ACK exists (all lanes).
+    // The ONE entrance for the own snapshot of an allowed account on the lane:
+    // none applied / stale => one ownership-status read (cold Worker/wake units
+    // have no foreground status before them). Failure keeps the old state.
+    if (ownershipRules == null && api is OwnershipRulesV3Api) {
+      await (api as OwnershipRulesV3Api).refreshOwnershipRulesIfDue();
+    }
     var rules = await _resolveRules();
     _reuploadOwed = rules?.owed ?? const {};
     if (rules != null && rules.excluded.isNotEmpty) {
       inputs = [
         for (final input in inputs)
-          if (!rules.excluded.contains(
-            v3SourceKey('${input['source_report_id']}'),
-          ))
-            input,
+          if (!rules.holds(input['source_report_id'])) input,
       ];
     }
     final result = V3UploadResult();
@@ -1085,7 +1088,7 @@ class V3Upload {
     IssuedUploadSession? issued;
     // Stored batch/renewal events (not only fresh inputs) are judged by the
     // same rules; the HTTP boundary re-checks after any refresh.
-    final excludedNow = rules?.excluded ?? const <String>{};
+    final heldRules = rules;
     for (final e in events.values) {
       await fence();
       final id = e['event_id'] as String;
@@ -1100,7 +1103,7 @@ class V3Upload {
           await state.read('ack:$id') ??
           (await state.read('tracking:$id'))?['ack'] as Map<String, Object?>?;
       if (ack == null) {
-        if (excludedNow.contains(v3SourceKey('${e['source_report_id']}'))) {
+        if (heldRules != null && heldRules.holds(e['source_report_id'])) {
           // Held, never sent: the stored batch/renewal and any ACK stay as is.
           result['ownership_excluded_local'] =
               (result['ownership_excluded_local'] ?? 0) + 1;

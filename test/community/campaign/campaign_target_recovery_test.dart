@@ -146,13 +146,15 @@ void main() {
             evidence,
           );
           final requests = lane.requests.skip(next).toList();
-          expect(requests, hasLength(1));
+          // D88 R2-P2-A: + the lane's single ownership-status read.
+          expect(requests, hasLength(2));
+          expect(requests.first.url.path, endsWith('/ownership-status'));
           expect(
-            requests.single.url.path,
+            requests.last.url.path,
             endsWith('/campaign/manifest/commit'),
           );
           expect(
-            fixture.decodeBody(requests.single)['request_id'],
+            fixture.decodeBody(requests.last)['request_id'],
             fixed['commit_request_id'],
           );
         }

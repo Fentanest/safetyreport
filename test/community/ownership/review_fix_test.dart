@@ -660,4 +660,168 @@ void main() {
     );
     expect(RegExp(r'\.acceptStatus\(').allMatches(source).length, 2);
   });
+
+  test(
+    'R2-P2-A cold unit (no foreground status before it) acquires the own snapshot before sending',
+    () async {
+      final peer = f.Api();
+      final routes = <String>[];
+      final transport = V3Http(
+        origin: 'https://own.invalid',
+        publicKey: 'public',
+        client: MockClient((req) async {
+          routes.add(req.url.path);
+          final route = req.url.path.split('/functions/v1/').last;
+          Map<String, Object?> body = jsonDecode(
+            utf8.decode(
+              req.headers['content-encoding'] == 'gzip'
+                  ? gzip.decode(req.bodyBytes)
+                  : req.bodyBytes,
+            ),
+          );
+          final value = route == 'community-account/status'
+              ? {'account_upload': c.allowedCtl('9')}
+              : route.endsWith('ownership-status')
+              ? c.page(
+                  account: c.allowedCtl('9'),
+                  ex: [c.exJson(c.e1, v3SourceKey('r'))],
+                )
+              : await peer.post(
+                  route,
+                  body,
+                  compressed: route == 'community-ingest-v3',
+                );
+          return http.Response(jsonEncode(value), 200);
+        }),
+        token: ({rejected}) async => 'synthetic',
+        current: () async => true,
+      )..ownershipGate = gate;
+      expect(await gate.readSnapshot(), isNull); // cold: nothing applied
+      final cold = V3Upload(
+        runId: () async => '11111111-1111-4111-8111-111111111111',
+        state: f.Memory(),
+        api: transport,
+        session: () async => f.issued(),
+        sequence: (_) async => 1,
+        sign: (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
+        current: () async => true,
+      );
+      await cold.run(
+        inputs: [f.input('r')],
+        version: '2.7.0',
+        trigger: 'manual',
+        datasetKey: 'a' * 64,
+      );
+      expect(routes.where((p) => p.endsWith('ownership-status')), hasLength(1));
+      expect(peer.sent, isEmpty);
+      // a second run inside the refresh window reads nothing more
+      await cold.run(
+        inputs: [f.input('r')],
+        version: '2.7.0',
+        trigger: 'manual',
+        datasetKey: 'a' * 64,
+      );
+      expect(routes.where((p) => p.endsWith('ownership-status')), hasLength(1));
+    },
+  );
+
+  group(
+    'R2-P2-B the exclusion is checked again right before every send attempt',
+    () {
+      Future<(V3Http, List<String>, Completer<String>)> slowTransport({
+        required bool first401,
+      }) async {
+        final tokenGate = Completer<String>();
+        final seen = <String>[];
+        var ingest = 0;
+        final api = V3Http(
+          origin: 'https://own.invalid',
+          publicKey: 'public',
+          client: MockClient((req) async {
+            seen.add(req.url.path);
+            if (req.url.path.endsWith('community-account/status')) {
+              return http.Response(
+                jsonEncode({'account_upload': c.allowedCtl('9')}),
+                200,
+              );
+            }
+            ingest++;
+            return first401 && ingest == 1
+                ? http.Response(
+                    jsonEncode({
+                      'error': {'code': 'auth_required'},
+                    }),
+                    401,
+                  )
+                : http.Response(jsonEncode({'ok': true}), 200);
+          }),
+          token: ({rejected}) async => rejected == null && !first401
+              ? await tokenGate.future
+              : (rejected == null ? 'a' : await tokenGate.future),
+          current: () async => true,
+        )..ownershipGate = gate;
+        return (api, seen, tokenGate);
+      }
+
+      final body = {
+        'events': [
+          {'source_report_id': 'r'},
+        ],
+      };
+      OwnershipSnapshot withExclusion() => OwnershipSnapshot(
+        '2',
+        c.allowedCtl('9'),
+        [OwnershipExclusion.parse(c.exJson(c.e1, v3SourceKey('r')))],
+        const [],
+      );
+
+      test('exclusion committed while the token is awaited', () async {
+        await gate.acceptSnapshot(
+          OwnershipSnapshot('1', c.allowedCtl('9'), const [], const []),
+        );
+        final (api, seen, token) = await slowTransport(first401: false);
+        final send = api.post('community-ingest-v3', body, compressed: true);
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(await gate.acceptSnapshot(withExclusion()), isTrue);
+        token.complete('fresh');
+        await expectLater(
+          send,
+          throwsA(
+            isA<V3Failure>().having((e) => e.code, 'code', 'ownership_blocked'),
+          ),
+        );
+        expect(seen.where((p) => p.endsWith('/community-ingest-v3')), isEmpty);
+      });
+
+      test(
+        'exclusion committed while the 401 token refresh is awaited',
+        () async {
+          await gate.acceptSnapshot(
+            OwnershipSnapshot('1', c.allowedCtl('9'), const [], const []),
+          );
+          final (api, seen, token) = await slowTransport(first401: true);
+          final send = api.post('community-ingest-v3', body, compressed: true);
+          while (!seen.any((p) => p.endsWith('/community-ingest-v3'))) {
+            await Future<void>.delayed(const Duration(milliseconds: 5));
+          }
+          expect(await gate.acceptSnapshot(withExclusion()), isTrue);
+          token.complete('fresh');
+          await expectLater(
+            send,
+            throwsA(
+              isA<V3Failure>().having(
+                (e) => e.code,
+                'code',
+                'ownership_blocked',
+              ),
+            ),
+          );
+          expect(
+            seen.where((p) => p.endsWith('/community-ingest-v3')),
+            hasLength(1),
+          ); // only the pre-exclusion attempt
+        },
+      );
+    },
+  );
 }

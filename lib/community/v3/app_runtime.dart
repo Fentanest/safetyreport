@@ -153,6 +153,7 @@ Future<V3OutboxDrain> collectV3OutboxInputs({
         final id = row['source_id'] as String;
         final state = row['source_state'] as String?;
         if (excludedSourceKeys.contains(v3SourceKey(id))) {
+          // same key rule as OwnershipLocalRules.holds
           // Local queue bookkeeping only: no event, no ACK, no receipt.
           await queue.acknowledge([itemId]);
           continue;

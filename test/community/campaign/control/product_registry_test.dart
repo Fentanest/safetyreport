@@ -183,7 +183,8 @@ void main() {
       hasLength(1),
     );
     final firstHttp = io.requests.sublist(requestStart);
-    expect(firstHttp.length, lessThanOrEqualTo(4));
+    // D88 R2-P2-A: 4 budgeted + 1 uncounted ownership-status read.
+    expect(firstHttp.length, lessThanOrEqualTo(5));
     expect(
       firstHttp.where((r) => r.url.path.endsWith('/community-ingest-v3')),
       hasLength(1),
@@ -239,7 +240,7 @@ void main() {
       evidence,
     );
     final secondHttp = io.requests.sublist(secondStart);
-    expect(secondHttp.length, lessThanOrEqualTo(4));
+    expect(secondHttp.length, lessThanOrEqualTo(5));
     expect(
       secondHttp.where((r) => r.url.path.endsWith('/community-ingest-v3')),
       isEmpty,

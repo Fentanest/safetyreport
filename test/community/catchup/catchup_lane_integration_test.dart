@@ -160,7 +160,8 @@ void main() {
       final start = lane.requests.length;
       final partial = await sendSlice(grant, items, attempt * 2);
       expect(partial.decision, CampaignSendDecision.budgetExhausted);
-      expect(lane.requests.length - start, 4); // unchanged default maxRequests
+      // D88 R2-P2-A: 4 budgeted requests + 1 uncounted ownership-status read.
+      expect(lane.requests.length - start, 5); // default maxRequests unchanged
       final fixed = (await CampaignStore(
         store.db,
       ).loadRun(lane.key))!.checkpoint;
@@ -193,10 +194,12 @@ void main() {
         evidence,
       );
       final requests = lane.requests.skip(next).toList();
-      expect(requests, hasLength(1));
-      expect(requests.single.url.path, endsWith('/campaign/manifest/commit'));
+      // D88 R2-P2-A: + the lane's single ownership-status read.
+      expect(requests, hasLength(2));
+      expect(requests.first.url.path, endsWith('/ownership-status'));
+      expect(requests.last.url.path, endsWith('/campaign/manifest/commit'));
       expect(
-        fixture.decodeBody(requests.single)['request_id'],
+        fixture.decodeBody(requests.last)['request_id'],
         fixed['commit_request_id'],
       );
       return complete;

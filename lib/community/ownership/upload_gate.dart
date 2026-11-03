@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'admission.dart';
 import 'common_status.dart';
+import '../v3/wire.dart' show v3SourceKey;
 export 'admission.dart'
     show
         AccountUploadControl,
@@ -30,6 +31,17 @@ class OwnershipOwedReupload {
 class OwnershipLocalRules {
   const OwnershipLocalRules(this.excluded, this.owed);
   final Set<String> excluded;
+
+  /// THE single exclusion test (drain, lane inputs/events, HTTP send). Callers
+  /// never re-implement the key derivation.
+  bool holds(Object? sourceReportId) =>
+      excluded.isNotEmpty && excluded.contains(v3SourceKey('$sourceReportId'));
+
+  /// True when any event of a request body is excluded.
+  bool holdsAny(Object? events) =>
+      excluded.isNotEmpty &&
+      events is List &&
+      events.any((e) => e is Map && holds(e['source_report_id']));
 
   /// source_report_key -> owed re-read (award_to_b without server-held raw).
   final Map<String, OwnershipOwedReupload> owed;
@@ -280,9 +292,39 @@ class OwnershipUploadGate {
     return accept(response, OwnershipControlSource.status);
   }
 
+  /// Cold entrances (a Worker/wake-started campaign unit has no foreground
+  /// status before it): fetch + apply the own snapshot when none is applied or
+  /// it is stale. Same guarded path as every other entrance ([acceptSnapshot]);
+  /// failure keeps the previous state.
+  Future<void> refreshSnapshotIfDue(
+    Future<OwnershipSnapshot?> Function() fetchSnapshot,
+  ) async {
+    final current = await read();
+    final probe = current ?? AccountUploadControl.parse(allowedZero);
+    if (!await _snapshotDue(probe, ignoreRevision: true)) return;
+    OwnershipSnapshot? snapshot;
+    try {
+      snapshot = await fetchSnapshot();
+    } catch (_) {
+      return;
+    }
+    if (snapshot != null) await acceptSnapshot(snapshot);
+  }
+
+  static const allowedZero = {
+    'state': 'allowed',
+    'reason': null,
+    'inquiry_id': null,
+    'revision': '0',
+    'blocked_at': null,
+  };
+
   String get _metaKey => '$key:snapshot_meta';
 
-  Future<bool> _snapshotDue(AccountUploadControl control) async {
+  Future<bool> _snapshotDue(
+    AccountUploadControl control, {
+    bool ignoreRevision = false,
+  }) async {
     if (!await _outside()) return false;
     return sql<bool>((tx) async {
       if (!await _inside(tx)) return false;
@@ -298,7 +340,7 @@ class OwnershipUploadGate {
         final m = jsonDecode(rows.single['value'] as String) as Map;
         final at = m['at_ms'] as int;
         final seen = BigInt.parse(m['control'] as String);
-        return control.revision > seen ||
+        return (!ignoreRevision && control.revision > seen) ||
             clock().millisecondsSinceEpoch - at >=
                 snapshotRefresh.inMilliseconds;
       } catch (_) {

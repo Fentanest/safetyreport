@@ -632,7 +632,8 @@ void main() {
     expect(
         requests.where((r) => r.url.path.endsWith('/campaign/manifest')),
         isEmpty);
-    expect(lane.httpSends(), 2);
+    // D88 R2-P2-A: + one uncounted ownership-status read (budget unchanged).
+    expect(lane.httpSends(), 3);
     final ok = await runWithBudget(100,
         at: DateTime.now().toUtc().add(const Duration(minutes: 16)));
     expect(ok.decision, CampaignSendDecision.sent);
@@ -1056,7 +1057,8 @@ void main() {
       budget: const CampaignSliceBudget(maxRequests: 1),
     );
     expect(result.decision, CampaignSendDecision.budgetExhausted);
-    expect(lane.requests.length, lessThanOrEqualTo(1));
+    // D88 R2-P2-A: 1 budgeted + 1 uncounted ownership-status read.
+    expect(lane.requests.length, lessThanOrEqualTo(2));
   });
 
   test('기본 HTTP 경로: manifest JWT 대기 중 grant 교체는 stale 전송을 막는다 (P2-C)',

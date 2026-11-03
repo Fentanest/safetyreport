@@ -6,7 +6,6 @@ import '../attestation/handshake.dart';
 import '../attestation/session_contract.dart';
 import '../attestation/attestation_issue.dart';
 import 'canonical.dart';
-import 'wire.dart' show v3SourceKey;
 import '../ownership/upload_gate.dart';
 import '../ownership/common_status.dart';
 import '../community_store.dart' show newUuidV4;
@@ -52,6 +51,7 @@ abstract interface class OwnershipAwareV3Api {
 abstract interface class OwnershipRulesV3Api {
   OwnershipUploadGate? get ownershipUploadGate;
   Future<OwnershipLocalRules?> localOwnershipRules();
+  Future<void> refreshOwnershipRulesIfDue();
 }
 
 class V3Http
@@ -68,7 +68,13 @@ class V3Http
     required this.current,
     this.sendGate,
     this.ownershipGate,
+    this.ownershipReadClient,
   });
+
+  /// The SAME underlying client without the slice's request counter, used only
+  /// for the own-snapshot read (it must neither spend nor change the slice's
+  /// HTTP budget composition). Null = the normal client.
+  final http.Client? ownershipReadClient;
   final String origin, publicKey;
   final http.Client client;
   final Future<String?> Function({String? rejected}) token;
@@ -86,6 +92,9 @@ class V3Http
   @override
   Future<OwnershipLocalRules?> localOwnershipRules() async =>
       _ownership()?.localRules();
+  @override
+  Future<void> refreshOwnershipRulesIfDue() async =>
+      _ownership()?.refreshSnapshotIfDue(_ownershipSnapshot);
 
   @override
   Future<void> checkOwnership(
@@ -133,14 +142,14 @@ class V3Http
       }) async {
         try {
           return OwnershipStatusPage.parse(
-            await post('community-ingest-v3/ownership-status', {
+            await _post('community-ingest-v3/ownership-status', {
               'protocol': 3,
               'request_id': newUuidV4(),
               'snapshot_revision': snapshotRevision,
               'after_exclusion_id': afterExclusionId,
               'limit': 100,
               'after_reupload_id': afterReuploadId,
-            }),
+            }, budgeted: false),
           );
         } on V3Failure catch (e) {
           if (e.code == 'ownership_snapshot_changed') {
@@ -169,6 +178,16 @@ class V3Http
     String route,
     Map<String, Object?> body, {
     bool compressed = false,
+  }) => _post(route, body, compressed: compressed, budgeted: true);
+
+  /// [budgeted] false is ONLY for the own-snapshot read (bounded by its own
+  /// freshness window): it must not eat the slice's request budget. The
+  /// budget constants are unchanged.
+  Future<Map<String, Object?>> _post(
+    String route,
+    Map<String, Object?> body, {
+    bool compressed = false,
+    required bool budgeted,
   }) async {
     if (!RegExp(
       r'^community-(ingest-v3|account)(/[a-z/-]+)?$',
@@ -177,24 +196,6 @@ class V3Http
     }
     if (route == 'community-ingest-v3') {
       await checkOwnership(body);
-      // Last local line before the raw POST: the snapshot may have just been
-      // refreshed above, and a stored batch/renewal may predate an exclusion.
-      final rules = await _ownership()?.localRules();
-      if (rules != null && rules.excluded.isNotEmpty) {
-        for (final event in (body['events'] as List?) ?? const []) {
-          if (event is Map &&
-              rules.excluded.contains(
-                v3SourceKey('${event['source_report_id']}'),
-              )) {
-            throw const V3Failure(
-              'ownership_blocked',
-              retryable: false,
-              queueHold: true,
-              retryAfter: Duration(seconds: 60),
-            );
-          }
-        }
-      }
     }
     final plain = utf8.encode(canonicalV3(body));
     if (plain.length > 3 * 1024 * 1024) {
@@ -231,12 +232,27 @@ class V3Http
             );
           }
         }
+        // THE exclusion check at the send boundary: after token / current /
+        // 401-refresh waits, on every attempt, right before the request goes
+        // out. A held event keeps its signed batch/ACK untouched.
+        if (route == 'community-ingest-v3' &&
+            (await _ownership()?.localRules())?.holdsAny(body['events']) ==
+                true) {
+          throw const V3Failure(
+            'ownership_blocked',
+            retryable: false,
+            queueHold: true,
+            retryAfter: Duration(seconds: 60),
+          );
+        }
         // 남은 요청 수·deadline을 실제 send 직전에 소비/검사한다 (P2-D).
         // 401 재시도의 두 번째 전송도 같은 게이트를 탄다.
-        if (sendGate != null && !await sendGate!()) {
+        if (budgeted && sendGate != null && !await sendGate!()) {
           throw const V3Failure('budget_exhausted', retryable: true);
         }
-        return client.send(req).timeout(const Duration(seconds: 30));
+        return (budgeted ? client : (ownershipReadClient ?? client))
+            .send(req)
+            .timeout(const Duration(seconds: 30));
       })();
       final responseBytes = <int>[];
       await (() async {

@@ -1757,8 +1757,8 @@ Future<CampaignSendResult> runCampaignLane({
   }
   // 실제 와이어 전송을 센다 (401 재시도 같은 내부 재전송 포함, P2-D).
   var httpSends = 0;
-  final countingHttp =
-      CountingHttpClient(httpClient ?? http.Client(), () => httpSends++);
+  final baseHttp = httpClient ?? http.Client();
+  final countingHttp = CountingHttpClient(baseHttp, () => httpSends++);
   final laneBudget = budget ?? const CampaignSliceBudget();
   // P2-D: 남은 요청 수·deadline을 실제 HTTP send 직전에 소비/검사한다.
   // chunk 내부·401 재시도·receipt·manifest/commit 모두 같은 카운터를 쓴다.
@@ -1800,7 +1800,7 @@ Future<CampaignSendResult> runCampaignLane({
   final fence = CampaignTransportFence(laneCurrent);
   final v3api = api ??
       _defaultCampaignApi(countingHttp, () => fence.check(),
-          token: token, sendGate: laneSendGate);
+          token: token, sendGate: laneSendGate, readClient: baseHttp);
   final transport = V3HttpCampaignTransport(v3api);
   final session = await sessionFactory();
   final sessionScope = Map<String, Object?>.from(session.signingScope);
@@ -1965,7 +1965,8 @@ Future<CampaignSendResult> runCampaignLane({
 V3Api _defaultCampaignApi(http.Client? httpClient,
     Future<bool> Function() current,
     {Future<String?> Function({String? rejected})? token,
-    V3SendGate? sendGate}) {
+    V3SendGate? sendGate,
+    http.Client? readClient}) {
   final config = CommunityAuthConfig.fromEnvironment;
   final auth = CommunityAuthService.instance;
   return V3Http(
@@ -1977,6 +1978,7 @@ V3Api _defaultCampaignApi(http.Client? httpClient,
             (await auth.getAccessTokenResult(rejected: rejected)).accessToken,
     current: current,
     sendGate: sendGate,
+    ownershipReadClient: readClient,
   );
 
 
