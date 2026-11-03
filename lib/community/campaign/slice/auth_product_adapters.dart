@@ -10,12 +10,15 @@
 library;
 
 import 'dart:async';
+
 import 'package:flutter/services.dart' show MissingPluginException;
 
 import '../../auth/auth_commit_fence.dart';
 import '../../auth/authorized_sql.dart' as sql;
 import '../../auth/product_auth_fence.dart';
 import '../../consent_catchup.dart';
+import 'campaign_activation.dart';
+import 'product_slice_units.dart' show SliceProductIo;
 import '../../community_store.dart';
 import '../control/control_channel.dart';
 import '../control/control_executor.dart';
@@ -527,9 +530,23 @@ class _AuthInstallationWait extends AuthFenceWait {
 
 /// Lazy ordinary consumer registration, alongside credential bootstrap at each
 /// app/Worker entry. No DB open/capture/native permission occurs during setup.
-void registerAuthProductConsumers() {
-  ConsentCatchup.authFenceFactory = ProductAuthFence.new;
-  ConsentCatchup.authSessionReader = ProductAuthSessionReader();
+void registerAuthProductConsumers({
+  sql.AuthSessionReader? sessionReader,
+  CampaignStatusSource? campaignStatusSource,
+  SliceProductIo? campaignIo,
+}) {
+  final reader = sessionReader ?? ProductAuthSessionReader();
+  final activation = CampaignActivationPolicy(
+    reader: reader,
+    source: campaignStatusSource,
+  );
+  CampaignSliceWiring.activationPolicy = activation;
+  CampaignSliceWiring.productIo = campaignIo;
+  ConsentCatchup.protocolResolver = activation.protocol;
+  ConsentCatchup.directiveProvider = activation.directive;
+  ConsentCatchup.authFenceFactory = (store, uuid) =>
+      activation.bind(store, ProductAuthFence(store, uuid));
+  ConsentCatchup.authSessionReader = reader;
   ConsentCatchup.standaloneAuthEntry = <T>(store, body) async {
     if (AuthExecutionContext.current != null) {
       throw const sql.AuthUnavailable('nested_auth_unit');

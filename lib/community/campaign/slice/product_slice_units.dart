@@ -21,6 +21,7 @@ import '../../challenge/challenge_join.dart';
 import '../../challenge/challenge_store.dart';
 import '../../challenge/challenge_worker.dart';
 import '../../community_store.dart';
+import '../../ownership/admission.dart';
 import '../../consent_catchup.dart';
 import '../../upload_pause.dart';
 import '../../v3/client.dart';
@@ -127,6 +128,15 @@ class ProductSliceUnit extends SliceUnit {
   final Future<bool> Function() verify;
   DateTime now(SliceContext c) =>
       DateTime.fromMillisecondsSinceEpoch(c.sampleNowMs, isUtc: true);
+
+  /// D77 additional read-only admission, before native reserve/enter. Local
+  /// M2/recovery/GC are deliberately not upload/evidence server mutations.
+  Future<OwnershipAdmissionDecision?> canRun({
+    auth.AuthSessionReader? sessions,
+  }) async {
+    if (!const ['U-N', 'U-R', 'U-C.recv'].contains(name)) return null;
+    return ownershipUploadAdmission(store: store, sessions: sessions);
+  }
 
   @override
   Future<Map<String, Object?>> authScope(SliceContext c) async {

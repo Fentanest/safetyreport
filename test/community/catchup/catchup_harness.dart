@@ -1,5 +1,6 @@
 // M2 시험 하니스: 파일 SQLite(닫고 다시 열기), 불변 투영 W_imm, 호출 카운터.
 import 'dart:convert';
+import 'package:safetyreport/community/ownership/admission.dart' show ownershipUploadKey;
 import 'dart:io';
 import 'package:safetyreport/community/campaign/slice/auth_product_adapters.dart';
 import 'package:safetyreport/community/campaign/slice/slice_wiring.dart';
@@ -102,6 +103,10 @@ class Harness {
     await h.store.setMeta('local_dataset_id', 'local-1');
     await h.store.setMeta('db_incarnation', 'dbX');
     await h.authState.initializeStable(owner: owner, loginInstance: 'li-1');
+    // Explicit authenticated-status fixture, not a product allow fallback.
+    await h.store.setMeta(ownershipUploadKey('dbX', owner), jsonEncode({
+      'state': 'allowed', 'reason': null, 'inquiry_id': null,
+      'revision': '1', 'blocked_at': null}));
     final seed = NamedWritePort('campaign-schema-seed')..uuid = 'dbX';
     await core.AuthExecutionContext.run(seed, (execution) async {
       final ticket = await h.fence.captureTicket(h.reader,
@@ -148,7 +153,7 @@ class Harness {
     core.AuthCommitFenceBindings.sessionTransitions = null;
     core.AuthCommitFenceBindings.businessUnits = null;
     registerM1fAuthProduct(openStore: () async => store);
-    registerAuthProductConsumers();
+    registerAuthProductConsumers(sessionReader: reader);
     await core.AuthProductLifecycle.ensureInstalled();
     ConsentCatchup.authFenceFactory = (_, _) => fence;
     ConsentCatchup.authSessionReader = reader;
@@ -168,6 +173,12 @@ class Harness {
   /// Explicit fixture provisioning before any native/authority consumer capture.
   Future<void> bindDbUuid(String uuid) async {
     await store.setMeta('db_incarnation', uuid);
+    // bindDbUuid provisions a new synthetic canonical namespace before use.
+    if (sessionOwner != null) {
+      await store.setMeta(ownershipUploadKey(uuid, sessionOwner!), jsonEncode({
+        'state': 'allowed', 'reason': null, 'inquiry_id': null,
+        'revision': '1', 'blocked_at': null}));
+    }
     await store.db.update('auth_authority', {
       'db_incarnation': uuid,
     }, where: 'id=1');
