@@ -1,3 +1,11 @@
+## Ownership common-core receipt privacy
+
+- Keep report receipt reasons generic and retain the separate account hold card.
+- Preserve original ACKs and pending work; distinguish definitive operator
+  exclusion ACKs from old receipt notes with unknown provenance.
+- Add real SQLite repeated-login/dataset hold and higher-revision queue/cursor/
+  pause preservation regression coverage. D85 keeps masked summary URL input.
+
 ## D77/D80/D83 ownership mobile
 
 - Preserve pending evidence on ownership and unknown 403 responses; consume live

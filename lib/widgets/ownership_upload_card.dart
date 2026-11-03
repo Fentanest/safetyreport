@@ -151,7 +151,7 @@ class _OwnershipUploadCardHostState extends State<OwnershipUploadCardHost> {
           );
           final saved = await state.read('ownership_receipt_note');
           if (saved != null && await gate.isCurrent()) {
-            note = ownershipReceiptText({'not_public_reason': saved['code']});
+            note = ownershipSavedReceiptText(saved);
           }
         }
       }

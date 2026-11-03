@@ -195,12 +195,9 @@ void main() {
         expect(jsonEncode(await state.entries('ack:')), acks);
         expect(
           (await state.entries('receipt:')).values.single['not_public_reason'],
-          'ownership_review',
+          'policy_or_quality',
         );
-        expect(
-          (await state.read('ownership_receipt_note'))?['code'],
-          pending ? isNull : 'ownership_review',
-        );
+        expect((await state.read('ownership_receipt_note'))?['code'], isNull);
       },
     );
   }
@@ -228,6 +225,7 @@ void main() {
         (await state.read('ownership_receipt_note'))!['code'],
         'ownership_excluded',
       );
+      expect((await state.read('ownership_receipt_note'))!['source'], 'ack');
       expect(api.held, isFalse);
       await run();
       expect(api.sent.length, 1);

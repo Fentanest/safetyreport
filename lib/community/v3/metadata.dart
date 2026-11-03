@@ -81,6 +81,16 @@ Map<String, Object?> compactV3Ack(Map source) => {
   ],
 };
 
+/// Report receipts disclose only the ordinary policy/quality reason. The
+/// account-wide ownership control is the separate, authenticated hold signal.
+/// Compatibility sanitisation does not rewrite immutable ACK evidence.
+String? publicV3ReceiptReason(String? reason) => switch (reason) {
+  'ownership_review' ||
+  'ownership_excluded' ||
+  'operator_excluded' => 'policy_or_quality',
+  _ => reason,
+};
+
 Map<String, Object?> compactV3Receipt(Map source) => {
   ..._scalars(source, [
     'event_id',
@@ -89,6 +99,10 @@ Map<String, Object?> compactV3Receipt(Map source) => {
     'attested',
     'not_public_reason',
   ]),
+  if (source['not_public_reason'] is String)
+    'not_public_reason': publicV3ReceiptReason(
+      source['not_public_reason'] as String,
+    ),
   if (source['content'] is Map)
     'content': compactV3Content(source['content'] as Map),
 };
@@ -137,10 +151,22 @@ Future<void> writeV3Metadata(
 }
 
 String? ownershipReceiptText(Map row) => switch (row['not_public_reason']) {
-  'ownership_review' => '공유 업로드가 보류되었습니다. 운영자에게 문의해 주세요.',
-  'ownership_excluded' => '운영자 확인으로 공유 제외',
+  'ownership_review' ||
+  'ownership_excluded' ||
+  'operator_excluded' ||
+  'policy_or_quality' => '공유 정책 또는 데이터 품질 기준으로 비공개',
   _ =>
     row['error'] is Map && (row['error'] as Map)['code'] == 'ownership_excluded'
         ? '운영자 확인으로 공유 제외'
         : null,
 };
+
+/// Old note rows did not record provenance. They cannot establish an operator
+/// exclusion. Only a note written with a definitive ACK may use that label.
+String? ownershipSavedReceiptText(Map note) => ownershipReceiptText(
+  note['source'] == 'ack'
+      ? {
+          'error': {'code': note['code']},
+        }
+      : {'not_public_reason': note['code']},
+);

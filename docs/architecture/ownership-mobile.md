@@ -32,9 +32,14 @@ queue hold. It preserves the exact canonical pending request, event/origin and
 head. Only a validated, current, request-bound ownership rejection proving no
 storage permits transport-envelope renewal: the same event/content/origin and
 rejected request archive survive. `ownership_excluded` is a definitive per-event
-rejection, not a whole-request transient failure; it is shown separately from
-attested `not_public/ownership_review`. An interim parse-pending receipt must not
-be displayed as a completed ownership review.
+rejection, not a whole-request transient failure. Only that explicit ACK/error
+can establish the operator-exclusion label. Report receipts use the ordinary
+`policy_or_quality` reason: legacy `ownership_review`, `ownership_excluded` and
+`operator_excluded` receipt reasons are compacted to that general value without
+rewriting raw ACK evidence. A receipt creates no ownership-specific UI note.
+Old provenance-free notes receive generic copy; new operator-exclusion notes
+carry explicit ACK provenance. Account control, not a report receipt, supplies
+the blocked card and inquiry ID.
 
 `ownershipUploadAdmission` is the read-only handoff for sol-m1c's canRun wiring;
 see `ownership-admission.md`. This branch does not edit product_slice_units,
@@ -81,22 +86,38 @@ HTTP is still joined; no separate abort mechanism is added. Reads of data alread
 on the phone remain available. Denial/release does not delete or reset personal
 data, original pending queue, last_sync/cursor, ACK or receipt.
 
-## D84 resolution extension
+## D84 common core priority and D85
 
-`allowed` represents only current upload admission, not a resolution operation.
-This mobile code calls no release RPC and does not infer transfer, purge or
-keep_both from allowed. In particular it performs no automatic data migration,
-account deletion, queue/cursor reset or forced re-sync on release. Resolution-kind
-business actions require the fixed server v2 contract before implementation.
-Canonical D84 `.team/reports/ownership-resolution-astra.md` is now complete
-(SHA-256 `7e4b8783704476609c3e663c04cec3b12c87df64151fe2842d284c9fb85fd214`)
-and was read in full. Its §7 requires guarded effect/cursor application before
-upload/official-sync admission, and purge requires a distinct full-rescan plan.
-Its §9 explicitly requires sol-i21 to freeze the migration/DTO first. Commit
-`1f701a69` has none of the v2 effect schemas/envelope revision fields. This v1
-implementation is therefore **not D84 complete** and must not be deployed as a
-plain-unblock substitute for v2; v2 fixed schema/examples remain a dependency. Do not repurpose the current closed support-summary DTO as a
-resolution response or silently accept unknown fields.
+The current user-directed priority is blocking + keep_both + false_positive.
+Transfer, purge, effects feed, settlement and erasure jobs are **on hold pending
+user scope decisions**. The complete D84 design was read with SHA-256
+`839a603b7e03b5bd58d07a03c3e028e5ae696c064a29759fe967e792a83ca81a`;
+the subsequent common-core instruction takes precedence over that larger scope.
+Advisor opinion SHA-256
+`eaf6c0728048034ee843900b503a394e3a819dee9be234e31ec4ecb8c021fc02`
+was read in full. Its recommendations are not all accepted product decisions.
+**D85 keeps D80 masked-summary automatic URL input** and its existing strict
+allowlist/encoding/length and optional file fallback.
+
+The mobile common-core exclusion-list DTO and keep_both/false_positive wiring
+must consume the fixed server commit reported as
+`D84 공통 핵심 계약 고정 <SHA>·<경로>` by sol-i21. The current fixed server
+`1f701a69` contains only the earlier support-summary contract. Do not consume WIP
+fields, add effect-feed DTOs, infer a resolution kind from plain allowed, or open
+an implementation gate from enum names. This mobile branch calls no resolve RPC,
+performs no automatic deletion/migration/cursor reset and fabricates no ACK.
+
+Advisor §1 adds two mandatory **server** review checks, not claims established
+by mobile tests: (1) contributions deletion / consent revocation / binding
+release cannot let blocked B rebind the same official dataset through another
+Kakao account; preserve a server-side disputed restriction or refuse release;
+(2) deleting an auth user cannot erase the effective restriction and permit the
+same provider principal to re-register around it. Server-only principal refs
+must never appear in mobile DTOs/support summaries. Claim aliases must come from
+the validated **server-parsed** report number; legacy foreign_hold alone must
+produce no automatic block. E && C block/case/audit atomicity and these two
+bypass sequences require fixed server SQL evidence from sol-i21. No server SQL,
+auth deletion or external API is executed by this mobile change.
 
 ## Regression evidence and remaining device gate
 

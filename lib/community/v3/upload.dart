@@ -1525,6 +1525,7 @@ class V3Upload {
           (row['error'] as Map)['code'] == 'ownership_excluded') {
         await tx.write('ownership_receipt_note', {
           'code': 'ownership_excluded',
+          'source': 'ack',
         });
       }
       await tx.write('ack:$id', ack);
@@ -1742,24 +1743,12 @@ class V3Upload {
             // due 재조회는 저장된 값에서 가져온다.
             '_head_namespace': q.headNamespace,
           });
-          if (notPublic &&
-              (row['not_public_reason'] == 'ownership_review' ||
-                  row['not_public_reason'] == 'ownership_excluded')) {
-            await tx.write('ownership_receipt_note', {
-              'code': row['not_public_reason'],
-            });
-          }
           if (published) {
             await tx.remove('receipt_due:${q.id}');
           } else {
             await tx.write('receipt_due:${q.id}', {'ms': nextMs});
           }
         });
-        if (notPublic &&
-            (row['not_public_reason'] == 'ownership_review' ||
-                row['not_public_reason'] == 'ownership_excluded')) {
-          OwnershipUploadGate.notifyChanged();
-        }
         final bucket = published
             ? 'published'
             : (notPublic ? 'not_public' : 'waiting');

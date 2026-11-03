@@ -190,7 +190,8 @@ String uploadErrorText(String? code) {
   if (code == null || code.isEmpty) return '';
   const known = {
     'ownership_blocked': '공유 업로드가 보류되었습니다. 운영자에게 문의해 주세요.',
-    'ownership_review': '공유 업로드가 보류되었습니다. 운영자에게 문의해 주세요.',
+    'ownership_review': '공유 정책 또는 데이터 품질 기준으로 비공개',
+    'policy_or_quality': '공유 정책 또는 데이터 품질 기준으로 비공개',
     'ownership_excluded': '운영자 확인으로 공유 제외',
     'rate_limited': '요청이 많아 서버가 잠시 대기를 요청함(429)',
     'busy': '서버 혼잡(503)',

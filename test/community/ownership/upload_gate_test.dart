@@ -10,6 +10,7 @@ import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/auth/authorized_sql.dart' as auth;
 import 'package:safetyreport/community/ownership/upload_gate.dart';
 import 'package:safetyreport/community/v3/client.dart';
+import 'package:safetyreport/community/v3/persistence.dart';
 import 'package:safetyreport/community/upload_pause.dart';
 import 'support_summary_test.dart' show blocked, inquiry;
 
@@ -125,6 +126,88 @@ void main() {
         'status',
         'community-ingest-v3',
       ]);
+    },
+  );
+  test(
+    'higher allowed revision leaves exact SQL pending/ACK/receipt evidence, cursor and pause untouched',
+    () async {
+      final state = SqlV3State(store.db, 'ownership-common-fixture');
+      await state.initialize();
+      final body = <String, Object?>{
+        'request_id': 'original-pending-request',
+        'events': [
+          {
+            'event_id': 'original-event',
+            'source_report_id': 'synthetic-report',
+          },
+        ],
+        'signature': 'original-signature',
+      };
+      await state.write('batch:original-event', body);
+      await state.write('head:synthetic-report', {
+        'event_id': 'original-event',
+        'revision': 4,
+      });
+      await state.write('ack:previous-event', {
+        'request_id': 'previous-request',
+        'results': [],
+      });
+      await state.write('receipt:previous-event', {
+        'state': 'parse_pending',
+        'receipt_id': 'previous-receipt',
+      });
+      await store.setMeta('sync-cursor-fixture', 'original-cursor');
+      await store.setMeta(UploadPause.metaKey, jsonEncode({'paused': true}));
+      await gate.accept({
+        'account_upload': blocked(),
+      }, OwnershipControlSource.status);
+      final evidence = await store.db.rawQuery(
+        'SELECT scope,key,value FROM v3_client_state ORDER BY scope,key',
+      );
+      // New login and dataset selection do not evade the account-wide hold.
+      for (var i = 2; i <= 4; i++) {
+        await changeAuth('owner-b', 'login-$i', generation: i);
+        await store.rotateDataset('repeated-attempt-$i');
+        gate = await capture();
+        expect((await gate.read())!.blocked, isTrue);
+        await expectLater(
+          gate.requireAllowed(),
+          throwsA(isA<OwnershipUploadHold>()),
+        );
+        expect(
+          await store.db.rawQuery(
+            'SELECT scope,key,value FROM v3_client_state ORDER BY scope,key',
+          ),
+          evidence,
+        );
+      }
+      expect(
+        await gate.accept({
+          'account_upload': allowed('8'),
+        }, OwnershipControlSource.status),
+        isTrue,
+      );
+      expect((await gate.read())!.blocked, isFalse);
+      expect(
+        await store.db.rawQuery(
+          'SELECT scope,key,value FROM v3_client_state ORDER BY scope,key',
+        ),
+        evidence,
+      );
+      expect(await state.read('batch:original-event'), body);
+      expect(await store.meta('sync-cursor-fixture'), 'original-cursor');
+      expect(
+        jsonDecode((await store.meta(UploadPause.metaKey))!)['paused'],
+        isTrue,
+      );
+      // A late replay of the earlier blocked status cannot undo the higher result.
+      expect(
+        await gate.accept({
+          'account_upload': blocked(),
+        }, OwnershipControlSource.status),
+        isFalse,
+      );
+      expect((await gate.read())!.revision, BigInt.from(8));
     },
   );
   for (final source in OwnershipControlSource.values) {
