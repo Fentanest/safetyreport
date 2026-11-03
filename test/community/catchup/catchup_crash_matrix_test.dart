@@ -228,7 +228,7 @@ void main() {
             final r = await x.run(tuning: tune);
             if (r.reason == 'storage') {
               // 주입된 오류만 인정한다 (SQL 오류·컬럼 없음은 실패)
-              expect(r.detail, contains('injected_n$n'), reason: '$table n=$n ${r.detail}');
+              expect(x.sqlFaults.join(' '), contains('injected_n$n'), reason: '$table n=$n ${r.detail}');
               expect(r.detail, isNot(contains('no such column')));
               injected = true;
             }

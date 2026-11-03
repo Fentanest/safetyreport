@@ -1,11 +1,24 @@
 // M2 시험 하니스: 파일 SQLite(닫고 다시 열기), 불변 투영 W_imm, 호출 카운터.
 import 'dart:convert';
 import 'dart:io';
+import 'package:safetyreport/community/campaign/slice/auth_product_adapters.dart';
+import 'package:safetyreport/community/campaign/slice/slice_wiring.dart';
+import 'package:safetyreport/community/campaign/control/ownership.dart';
+import '../campaign/control/control_harness.dart' show CH;
+import '../campaign/control/fake_native.dart';
+import 'package:safetyreport/community/campaign/slice/slice_runner.dart';
+import 'package:safetyreport/community/campaign/slice/slice_units.dart';
+import 'package:safetyreport/community/campaign/control/control_executor.dart'
+    show UnitFence;
+import 'package:safetyreport/community/auth/auth_commit_fence.dart' as core;
+import 'package:safetyreport/community/auth/product_auth_fence.dart';
+import '../../support/authorized_sql_fixture.dart' show NamedWritePort;
 
 import 'package:crypto/crypto.dart';
 import 'package:safetyreport/community/campaign/campaign_coordinator.dart';
 import 'package:safetyreport/community/campaign/campaign_store.dart';
-import 'package:safetyreport/community/campaign/manifest.dart' show campaignManifestSha;
+import 'package:safetyreport/community/campaign/manifest.dart'
+    show campaignManifestSha;
 import 'package:safetyreport/community/campaign/run_key.dart';
 import 'package:safetyreport/community/capture/raw_capture_source.dart'
     show RawSnapshotLoad, RawSnapshotState;
@@ -66,6 +79,11 @@ class Harness {
   final Directory dir;
   final String path;
   late CommunityStore store;
+  late ProductAuthFence _fence;
+  ProductAuthFence get fence => _fence;
+  FixtureAuthState get authState => FixtureAuthState(store);
+  int _executionSerial = 0;
+  CH? _standaloneNative;
   DateTime now = DateTime.utc(2026, 11, 2, 12);
   final raws = <String, Map<String, Object?>>{};
   var verifyOk = true;
@@ -73,6 +91,7 @@ class Harness {
   String loginInstance = 'li-1';
   int _opn = 0;
   int verifyCalls = 0;
+  final sqlFaults = <String>[];
   int events = 0;
 
   static Future<Harness> create() async {
@@ -83,12 +102,16 @@ class Harness {
     await h.store.setMeta('local_dataset_id', 'local-1');
     await h.store.setMeta('db_incarnation', 'dbX');
     await CampaignStore(h.store.db).init();
-    await h.fence.initializeStable(owner: owner, loginInstance: 'li-1');
+    await h.authState.initializeStable(owner: owner, loginInstance: 'li-1');
     return h;
   }
 
   Future<void> open() async {
     store = await CommunityStore.open(path: path, factory: databaseFactoryFfi);
+    _fence = ProductAuthFence(
+      store,
+      await store.meta('db_incarnation') ?? 'dbX',
+    );
   }
 
   Future<void> reopen() async {
@@ -97,8 +120,32 @@ class Harness {
   }
 
   Future<void> dispose() async {
+    if (_standaloneNative != null) {
+      core.AuthCommitFenceBindings.productBootstrap = null;
+      core.AuthCommitFenceBindings.sessionTransitions = null;
+      core.AuthCommitFenceBindings.businessUnits = null;
+      ConsentCatchup.authFenceFactory = null;
+      ConsentCatchup.authSessionReader = null;
+      ConsentCatchup.standaloneAuthEntry = null;
+      CampaignSliceWiring.invoker = null;
+      await _standaloneNative!.dispose();
+    }
     await CommunityStore.closeForTest(path);
     await dir.delete(recursive: true);
+  }
+
+  Future<void> installStandaloneAuth() async {
+    OwnershipBroker.resetEngineForTest();
+    final nativeStore = await CH.createUnbound();
+    _standaloneNative = nativeStore;
+    CampaignSliceWiring.invoker = FakeNative(nativeStore).invoke;
+    core.AuthCommitFenceBindings.sessionTransitions = null;
+    core.AuthCommitFenceBindings.businessUnits = null;
+    registerM1fAuthProduct(openStore: () async => store);
+    registerAuthProductConsumers();
+    await core.AuthProductLifecycle.ensureInstalled();
+    ConsentCatchup.authFenceFactory = (_, _) => fence;
+    ConsentCatchup.authSessionReader = reader;
   }
 
   Future<RawSnapshotLoad> loadRaw(String id) async {
@@ -112,18 +159,32 @@ class Harness {
     raws[id] = rawSnapshot(text, '2026-10-20T00:00:00Z', 'official', const {});
   }
 
-  /// 공통 fence 시험 대역 (store가 reopen으로 바뀔 수 있어 매번 새로 만든다).
-  TestAuthFence get fence => TestAuthFence(store);
+  /// Explicit fixture provisioning before any native/authority consumer capture.
+  Future<void> bindDbUuid(String uuid) async {
+    await store.setMeta('db_incarnation', uuid);
+    await store.db.update('auth_authority', {
+      'db_incarnation': uuid,
+    }, where: 'id=1');
+    _fence = ProductAuthFence(store, uuid);
+  }
 
   AuthSessionReader get reader => HarnessReader(this);
 
   /// 실제 인증 전환(T_begin→T_finish): 세대가 오르고 외부 세션/DB 권한 행이 새 identity로 바뀐다.
   Future<void> switchAuth(String newOwner, {String? login}) async {
     final op = 'op-${_opn++}';
-    await fence.beginTransition(opId: op, kind: 'switch', descriptor: newOwner);
+    await authState.beginTransition(
+      opId: op,
+      kind: 'switch',
+      descriptor: newOwner,
+    );
     final li = login ?? 'li-${_opn++}';
-    await fence.finishTransition(
-        opId: op, descriptor: newOwner, owner: newOwner, loginInstance: li);
+    await authState.finishTransition(
+      opId: op,
+      descriptor: newOwner,
+      owner: newOwner,
+      loginInstance: li,
+    );
     sessionOwner = newOwner;
     loginInstance = li;
   }
@@ -148,14 +209,85 @@ class Harness {
     bool useDirective = true,
     CatchupEngine? eng,
     CatchupTuning tuning = const CatchupTuning(),
-  }) => (eng ?? engine(tuning: tuning)).run(
-    protocol: protocol,
-    directive: useDirective ? (d ?? directive()) : null,
-    verify: () async {
-      verifyCalls++;
-      return verifyOk;
-    },
+  }) async {
+    sqlFaults.clear();
+    final selected = eng ?? engine(tuning: tuning);
+    final native = NamedWritePort('m2-fixture-${_executionSerial++}')
+      ..uuid = fence.fence.dbUuid;
+    return core.AuthExecutionContext.run(native, (execution) async {
+      try {
+        return await selected.run(
+          protocol: protocol,
+          directive: useDirective ? (d ?? directive()) : null,
+          verify: () async {
+            verifyCalls++;
+            return verifyOk;
+          },
+          execution: execution,
+          expectedDbUuid: native.uuid,
+          write: <T>(ticket, action) =>
+              coreWrite<T>(selected.fence, ticket, execution, action),
+        );
+      } finally {
+        if (native.open != 0) throw StateError('unclosed native writer');
+      }
+    });
+  }
+
+  Future<T> coreWrite<T>(
+    AuthFencePort port,
+    AuthTicket ticket,
+    core.AuthExecutionContext execution,
+    AuthSqlAction<T> action,
+  ) => UnitAuthSession.run(
+    authority: port,
+    ticket: ticket,
+    execution: execution,
+    children: <Future<Object?>>[],
+    body: (session) => session.write<T>((tx, wc) async {
+      try {
+        return await action(tx, wc);
+      } on DatabaseException catch (e) {
+        sqlFaults.add(e.toString());
+        rethrow;
+      }
+    }),
   );
+
+  Future<UnitRunResult> runUnit(M2Unit unit, SliceContext view) =>
+      core.AuthExecutionContext.run(
+        NamedWritePort('m2-unit-fixture-${_executionSerial++}')
+          ..uuid = view.dbUuid,
+        (execution) async {
+          final ticket = await unit.engine.fence.captureTicket(
+            reader,
+            execution: execution,
+            scope: await unit.authScope(view),
+          );
+          return UnitAuthSession.run(
+            authority: unit.engine.fence,
+            ticket: ticket,
+            execution: execution,
+            children: <Future<Object?>>[],
+            body: (session) => unit.run(
+              SliceContext(
+                dbUuid: view.dbUuid,
+                sampleNowMs: view.sampleNowMs,
+                scope: view.scope,
+                auth: ticket,
+                authSession: session,
+                networkAllowed: view.networkAllowed,
+              ),
+              UnitFence(
+                handle: execution.identity.handle,
+                dbUuid: view.dbUuid,
+                scope: view.scope,
+              ),
+              session.children,
+            ),
+          );
+        },
+      );
 
   Future<void> schedule({Map<String, Object?>? ctx, bool lineage = false}) =>
       ConsentCatchup(store).schedule(ctx ?? ctxOf(), lineageChanged: lineage);
@@ -186,7 +318,8 @@ class Harness {
       'schema_version': 1,
       'parser_version': 'v1',
       'payload_json': '{}',
-      'payload_sha256': payloadSha ?? sha256.convert(utf8.encode('$id$rev')).toString(),
+      'payload_sha256':
+          payloadSha ?? sha256.convert(utf8.encode('$id$rev')).toString(),
       'eligible': eligible,
       'contributor_fingerprint': fp,
       'connection_id': connection,
@@ -211,9 +344,10 @@ class Harness {
 
   String _scope() => v3Scope();
 
-  Future<List<Map<String, Object?>>> rows(String sql,
-          [List<Object?> args = const []]) =>
-      store.db.rawQuery(sql, args);
+  Future<List<Map<String, Object?>>> rows(
+    String sql, [
+    List<Object?> args = const [],
+  ]) => store.db.rawQuery(sql, args);
 
   Future<int> count(String table) async =>
       (await rows('SELECT COUNT(*) c FROM $table')).first['c'] as int;
@@ -221,14 +355,21 @@ class Harness {
   /// 불변 투영: journal 행 전체 + ccm 표식 + 닫힌 attempt + 동결 행 + legacy Job.
   Future<String> immutableProjection() async {
     final j = await rows('SELECT * FROM source_journal ORDER BY event_id');
-    final marks = await rows("SELECT * FROM meta WHERE key LIKE 'ccm:%' ORDER BY key");
+    final marks = await rows(
+      "SELECT * FROM meta WHERE key LIKE 'ccm:%' ORDER BY key",
+    );
     final closed = await _tryRows(
-        "SELECT * FROM campaign_attempts WHERE state='closed' ORDER BY run_key, attempt_seq");
+      "SELECT * FROM campaign_attempts WHERE state='closed' ORDER BY run_key, attempt_seq",
+    );
     final items = await _tryRows(
-        'SELECT * FROM campaign_attempt_items ORDER BY run_key, attempt_seq, page_idx');
+      'SELECT * FROM campaign_attempt_items ORDER BY run_key, attempt_seq, page_idx',
+    );
     final src = await _tryRows(
-        'SELECT * FROM campaign_attempt_source ORDER BY run_key, attempt_seq, source_key');
-    return sha256.convert(utf8.encode(jsonEncode([j, marks, closed, items, src]))).toString();
+      'SELECT * FROM campaign_attempt_source ORDER BY run_key, attempt_seq, source_key',
+    );
+    return sha256
+        .convert(utf8.encode(jsonEncode([j, marks, closed, items, src])))
+        .toString();
   }
 
   Future<List<Map<String, Object?>>> _tryRows(String sql) async {
@@ -261,13 +402,16 @@ class Harness {
     final k = await store.meta('ccpassk:${b.base}');
     if (k == null) return null;
     final text = await store.meta('ccpass:${b.base}#$k');
-    return text == null ? null : (jsonDecode(text) as Map).cast<String, Object?>();
+    return text == null
+        ? null
+        : (jsonDecode(text) as Map).cast<String, Object?>();
   }
 
   CampaignStore get campaign => CampaignStore(store.db);
 }
 
-String v3Scope() => v3StateScope(owner: owner, local: 'local-1', dataset: dataset);
+String v3Scope() =>
+    v3StateScope(owner: owner, local: 'local-1', dataset: dataset);
 
 extension HarnessFreeze on Harness {
   /// sender가 하는 동결 tx를 흉내낸다: 현재 live board를 checkpoint+items+색인으로 고정.
@@ -292,7 +436,12 @@ extension HarnessFreeze on Harness {
     final pages = [
       [for (final i in items) i.toJson()],
     ];
-    await campaign.acquireLease(runKey(generation: generation), 'sender', const Duration(hours: 1), now: now);
+    await campaign.acquireLease(
+      runKey(generation: generation),
+      'sender',
+      const Duration(hours: 1),
+      now: now,
+    );
     await campaign.transaction((tx) async {
       await campaign.writeCheckpoint(
         runKey(generation: generation),
@@ -306,17 +455,33 @@ extension HarnessFreeze on Harness {
         expectedAttemptSeq: run.attemptSeq,
         executor: tx,
       );
-      await campaign.freezeAttemptBoard(runKey(generation: generation), run.attemptSeq,
-          pages: pages, executor: tx);
+      await campaign.freezeAttemptBoard(
+        runKey(generation: generation),
+        run.attemptSeq,
+        pages: pages,
+        executor: tx,
+      );
     });
-    await campaign.releaseLease(runKey(generation: generation), 'sender', now: now);
+    await campaign.releaseLease(
+      runKey(generation: generation),
+      'sender',
+      now: now,
+    );
   }
 }
 
 /// 이력 witness: 연산 전후로 "이전 집합이 바뀌거나 사라지지 않았다"를 대조한다.
 class Witness {
-  Witness(this.journal, this.markers, this.closed, this.items, this.sources,
-      this.passes, this.runSeq, this.attempts);
+  Witness(
+    this.journal,
+    this.markers,
+    this.closed,
+    this.items,
+    this.sources,
+    this.passes,
+    this.runSeq,
+    this.attempts,
+  );
   final Map<String, String> journal, markers, closed, items, sources;
   final Map<String, Map<String, Object?>> passes;
   final Map<String, int> runSeq;
@@ -341,7 +506,9 @@ class Witness {
         r['key'] as String: enc(r),
     };
     final closed = {
-      for (final r in await q("SELECT * FROM campaign_attempts WHERE state='closed'"))
+      for (final r in await q(
+        "SELECT * FROM campaign_attempts WHERE state='closed'",
+      ))
         '${r['run_key']}|${r['attempt_seq']}': enc(r),
     };
     final items = {
@@ -353,27 +520,35 @@ class Witness {
         '${r['run_key']}|${r['attempt_seq']}|${r['source_key']}': enc(r),
     };
     final passes = <String, Map<String, Object?>>{};
-    for (final r in await q("SELECT key, value FROM meta WHERE key LIKE 'ccpass:%'")) {
-      passes[r['key'] as String] =
-          (jsonDecode(r['value'] as String) as Map).cast<String, Object?>();
+    for (final r in await q(
+      "SELECT key, value FROM meta WHERE key LIKE 'ccpass:%'",
+    )) {
+      passes[r['key'] as String] = (jsonDecode(r['value'] as String) as Map)
+          .cast<String, Object?>();
     }
     final runSeq = {
       for (final r in await q('SELECT run_key, attempt_seq FROM campaign_runs'))
         r['run_key'] as String: r['attempt_seq'] as int,
     };
     final attempts = <String, Set<int>>{};
-    for (final r in await q('SELECT run_key, attempt_seq FROM campaign_attempts')) {
+    for (final r in await q(
+      'SELECT run_key, attempt_seq FROM campaign_attempts',
+    )) {
       (attempts[r['run_key'] as String] ??= {}).add(r['attempt_seq'] as int);
     }
-    return Witness(journal, markers, closed, items, sources, passes, runSeq, attempts);
+    return Witness(
+      journal,
+      markers,
+      closed,
+      items,
+      sources,
+      passes,
+      runSeq,
+      attempts,
+    );
   }
 
-  static const _rank = {
-    'rebinding': 0,
-    'rebound': 1,
-    'handed': 2,
-    'done': 3,
-  };
+  static const _rank = {'rebinding': 0, 'rebound': 1, 'handed': 2, 'done': 3};
 
   /// 불변 투영(W_imm)과 전이 오라클 위반 목록. 비어 있어야 한다.
   List<String> violations(Witness after) {
@@ -395,11 +570,17 @@ class Witness {
         out.add('pass lost ${e.key}');
         continue;
       }
-      if ((b['ver'] as int) < (e.value['ver'] as int)) out.add('pass ver regress ${e.key}');
+      if ((b['ver'] as int) < (e.value['ver'] as int)) {
+        out.add('pass ver regress ${e.key}');
+      }
       final from = e.value['phase'] as String, to = b['phase'] as String;
       if (from == 'done' && to != 'done') out.add('pass left done ${e.key}');
-      if (from == 'superseded' && to != 'superseded') out.add('pass revived ${e.key}');
-      if (to != 'superseded' && from != 'superseded' && _rank[to]! < _rank[from]!) {
+      if (from == 'superseded' && to != 'superseded') {
+        out.add('pass revived ${e.key}');
+      }
+      if (to != 'superseded' &&
+          from != 'superseded' &&
+          _rank[to]! < _rank[from]!) {
         out.add('pass phase regress ${e.key} $from->$to');
       }
     }
@@ -433,17 +614,25 @@ class HarnessReader implements AuthSessionReader {
 
 /// 캡처 직후 hook을 실행하는 fence 래퍼(오래된 ticket 시나리오 주입).
 class HookFence implements AuthFencePort {
-  HookFence(this.inner, {this.afterCapture, this.onCheck});
+  HookFence(this.inner, {this.afterCapture, this.onCheck, this.beforeWrite});
   final AuthFencePort inner;
   Future<void> Function()? afterCapture;
 
   /// n번째(1부터) checkInTx 직전에 같은 tx executor로 실행한다 (tx 안 SQL만).
   Future<void> Function(int n, DatabaseExecutor tx)? onCheck;
-  int checks = 0;
+  int checks = 0, writes = 0;
+  Future<void> Function(int n)? beforeWrite;
   @override
-  Future<AuthTicket> captureTicket(AuthSessionReader reader,
-      {Map<String, Object?> scope = const {}}) async {
-    final t = await inner.captureTicket(reader, scope: scope);
+  Future<AuthTicket> captureTicket(
+    AuthSessionReader reader, {
+    required AuthExecutionContext execution,
+    required Map<String, Object?> scope,
+  }) async {
+    final t = await inner.captureTicket(
+      reader,
+      execution: execution,
+      scope: scope,
+    );
     final h = afterCapture;
     afterCapture = null;
     if (h != null) await h();
@@ -451,10 +640,38 @@ class HookFence implements AuthFencePort {
   }
 
   @override
-  Future<String?> checkInTx(DatabaseExecutor tx, AuthTicket ticket) async {
+  Future<void> checkInTx(
+    DatabaseExecutor tx,
+    AuthTicket ticket,
+    AuthWriteContext wc,
+  ) async {
     checks++;
     final h = onCheck;
     if (h != null) await h(checks, tx);
-    return inner.checkInTx(tx, ticket);
+    return inner.checkInTx(tx, ticket, wc);
+  }
+
+  @override
+  Future<T> withAuthWrite<T>({
+    required AuthTicket ticket,
+    required AuthExecutionContext execution,
+    required AuthSqlAction<T> action,
+  }) {
+    final n = ++writes;
+    final before = beforeWrite;
+    if (before == null) {
+      return inner.withAuthWrite(
+        ticket: ticket,
+        execution: execution,
+        action: action,
+      );
+    }
+    return Future<void>.sync(() => before(n)).then(
+      (_) => inner.withAuthWrite(
+        ticket: ticket,
+        execution: execution,
+        action: action,
+      ),
+    );
   }
 }

@@ -10,8 +10,7 @@ import 'dart:convert';
 import 'package:sqflite/sqflite.dart'
     show ConflictAlgorithm, DatabaseException, DatabaseExecutor, Transaction;
 
-import '../campaign/campaign_coordinator.dart'
-    show CampaignCoordinator;
+import '../campaign/campaign_coordinator.dart' show CampaignCoordinator;
 import '../campaign/campaign_store.dart';
 import '../campaign/manifest.dart';
 import '../campaign/run_key.dart';
@@ -23,6 +22,7 @@ import '../v3/persistence.dart' show campaignHeadNamespace, v3StateScope;
 import '../v3/wire.dart' show v3SourceKey;
 import '../campaign/control/control_types.dart' show OwnerDue;
 import 'auth_fence_port.dart';
+import '../auth/auth_commit_fence.dart' as core;
 import 'campaign_board_builder.dart';
 import 'catchup_model.dart';
 
@@ -85,6 +85,7 @@ class CatchupEngine {
        campaign = CampaignStore(store.db);
 
   final CommunityStore store;
+
   /// 공통 인증 세대 fence (auth-fence-astra.md). 외부 세션은 tx 밖에서 [sessionReader]로 한 번 읽는다.
   final AuthFencePort fence;
   final AuthSessionReader sessionReader;
@@ -93,11 +94,11 @@ class CatchupEngine {
   final DateTime Function() clock;
   final Future<RawSnapshotLoad> Function(String) loadRaw;
   final CampaignStore campaign;
-  bool _authStale = false; // 이번 run에서 tx 안 인증 세대 검증이 실패했는가
 
   /// M1f: 설정되면 모든 업무 DB 쓰기 tx가 이 실행기(withWrite)를 지난다.
   /// 거절([WriteDenied])이면 쓰기를 시작하지 않는다 (T37).
   WriteRunner? _write;
+  List<String> _trace = [];
 
   /// M1f 실행 identity: native bound DB. 설정되면 모든 업무 tx 안에서 실제 DB incarnation을
   /// 다시 읽어 같지 않으면 쓰기 전에 거절한다 (R2-P2-E).
@@ -105,30 +106,43 @@ class CatchupEngine {
 
   /// M1f가 slice 입구에서 한 번 고정해 넘긴 ticket. 있으면 G4에서 새로 잡지 않는다.
   AuthTicket? _pinned;
+  core.AuthExecutionContext? _execution;
 
-  Future<T> _wtx<T>(Future<T> Function(Transaction tx) body) {
-    Future<T> guarded(Transaction tx) async {
-      final exp = _expectedDb;
-      if (exp != null) {
-        final actual = await store.meta('db_incarnation', tx);
-        if (actual != exp) throw DbIdentityDenied(actual == null || actual.isEmpty ? null : actual);
-      }
-      return body(tx);
+  Future<T> _wtx<T>(
+    AuthTicket ticket,
+    Future<T> Function(Transaction tx) body,
+  ) {
+    final writer = _write;
+    if (writer == null || _execution == null || _expectedDb == null) {
+      throw const AuthUnavailable('auth_fence_unavailable');
     }
+    if (ticket.dbUuid != _expectedDb) throw DbIdentityDenied(ticket.dbUuid);
+    return writer<T>(ticket, (tx, wc) async {
+      await fence.checkInTx(tx, ticket, wc);
+      final actual = await store.meta('db_incarnation', tx);
+      if (actual != _expectedDb) throw DbIdentityDenied(actual);
+      final value = await body(tx);
+      await fence.checkInTx(tx, ticket, wc);
+      return value;
+    });
+  }
 
-    final w = _write;
-    if (w == null) return store.transaction<T>(guarded);
-    return w<T>(() => store.transaction<T>(guarded));
+  Future<bool> _boolWtx(
+    AuthTicket ticket,
+    Future<bool> Function(Transaction) body,
+  ) async {
+    try {
+      return await _wtx<bool>(ticket, body);
+    } on AuthBusinessWriteDeclined {
+      return false;
+    } // rollback and Close already settled
   }
 
   /// 시험용: 각 변경 tx 직후 호출(kill/reopen 삽입점).
   final Future<void> Function(String stage)? afterBatchForTest;
 
-  CampaignBoardBuilder get board => CampaignBoardBuilder(
-    db: store.db,
-    campaign: campaign,
-    loadRaw: loadRaw,
-  );
+  CampaignBoardBuilder get board =>
+      CampaignBoardBuilder(db: store.db, campaign: campaign, loadRaw: loadRaw);
 
   // -- 저장 키 --------------------------------------------------------------
   static String overlayKey(String jobKey) => 'ccjobx:${shortHash(jobKey)}';
@@ -138,15 +152,23 @@ class CatchupEngine {
   static String rateKey(CampaignRunKey k) => 'ccrate:${k.stableId}';
 
   // -- Pass 저장 ---------------------------------------------------------------
-  Future<CatchupPass?> _readPass(String id, DatabaseExecutor ex,
-      {void Function()? onUnsupported, void Function()? onCorrupt}) async {
+  Future<CatchupPass?> _readPass(
+    String id,
+    DatabaseExecutor ex, {
+    void Function()? onUnsupported,
+    void Function()? onCorrupt,
+  }) async {
     final text = await store.meta(_passKey(id), ex);
     if (text == null) return null;
     var unsupported = false;
-    final pass = CatchupPass.decode(id, text, onUnsupported: () {
-      unsupported = true;
-      onUnsupported?.call();
-    });
+    final pass = CatchupPass.decode(
+      id,
+      text,
+      onUnsupported: () {
+        unsupported = true;
+        onUnsupported?.call();
+      },
+    );
     if (pass == null && !unsupported) onCorrupt?.call();
     return pass;
   }
@@ -205,9 +227,12 @@ class CatchupEngine {
       if (job.kind == JobKind.corrupt || job.kind == JobKind.unsupported) {
         return const OwnerDue.noWake();
       }
-      if (await store.meta(overlayKey(jobKey)) != null) return const OwnerDue.noWake();
+      if (await store.meta(overlayKey(jobKey)) != null) {
+        return const OwnerDue.noWake();
+      }
       if (directive == null ||
-          CampaignCoordinator.evaluateCampaignStatus(directive.status) != 'allowed') {
+          CampaignCoordinator.evaluateCampaignStatus(directive.status) !=
+              'allowed') {
         return const OwnerDue.noWake(); // WaitStatus: 재개 원인은 별도로 유지
       }
       final ids = await _jobPassIds(jobKey, store.db);
@@ -217,11 +242,14 @@ class CatchupEngine {
         return OwnerDue.runnableAt(sampleNowMs); // Pass를 새로 만들 일
       }
       if (pass.phase == PassPhases.done) return const OwnerDue.noWake();
-      if (pass.phase == PassPhases.rebinding || pass.phase == PassPhases.rebound) {
+      if (pass.phase == PassPhases.rebinding ||
+          pass.phase == PassPhases.rebound) {
         return OwnerDue.runnableAt(sampleNowMs); // rebind/Link 남음
       }
       // handed: 후속 판 요구가 rate로 대기 중이면 그 시각(저장된 값은 힌트, 재계산은 run이 한다)
-      final rateText = pass.run == null ? null : await store.meta(rateKey(pass.run!));
+      final rateText = pass.run == null
+          ? null
+          : await store.meta(rateKey(pass.run!));
       if (rateText != null) {
         final due = (jsonDecode(rateText) as Map)['due'];
         if (due is int) return OwnerDue.runnableAt(due);
@@ -239,35 +267,80 @@ class CatchupEngine {
     required CatchupProtocol protocol,
     required CatchupDirective? directive,
     required Future<bool> Function() verify,
-    WriteRunner? write,
+    required core.AuthExecutionContext execution,
+    required WriteRunner write,
     AuthTicket? ticket,
-    String? expectedDbUuid,
+    required String expectedDbUuid,
   }) async {
     _write = write;
+    _trace = [];
     _pinned = ticket;
     _expectedDb = expectedDbUuid;
-    _authStale = false;
+    _execution = execution;
     try {
       final r = await _run(
         protocol: protocol,
         directive: directive,
         verify: verify,
       );
-      // tx 안 인증 세대 검증 실패는 어느 단계에서 나왔든 같은 typed 대기다.
-      if (_authStale &&
-          r.outcome == CatchupOutcome.wait &&
-          (r.reason == 'stale_version' || r.reason == 'stale_owner')) {
-        return CatchupResult(r.outcome, 'stale_auth', r.trace, detail: r.detail);
-      }
       return r;
     } on WriteDenied catch (e) {
-      return CatchupResult(CatchupOutcome.wait, 'write_denied', const ['write_denied'],
-          detail: e is DbIdentityDenied ? 'db_mismatch|${e.observed ?? ''}' : e.reason);
+      return CatchupResult(
+        CatchupOutcome.wait,
+        'write_denied',
+        List.of(_trace),
+        detail: e is DbIdentityDenied
+            ? 'db_mismatch|${e.observed ?? ''}'
+            : e.reason,
+      );
+    } on AuthStale catch (e) {
+      if (e.reason == 'db_replaced' || e.reason == 'db_mismatch') {
+        final observed = await store.meta(
+          'db_incarnation',
+        ); // post-rollback read, never a write fallback
+        return CatchupResult(
+          CatchupOutcome.wait,
+          'write_denied',
+          List.of(_trace),
+          detail: 'db_mismatch|${observed ?? ''}',
+        );
+      }
+      return CatchupResult(CatchupOutcome.wait, 'stale_auth', List.of(_trace));
+    } on AuthUnavailable catch (e) {
+      return CatchupResult(CatchupOutcome.wait, e.reason, List.of(_trace));
+    } on core.AuthStorageWait catch (e) {
+      return CatchupResult(
+        CatchupOutcome.wait,
+        'storage',
+        List.of(_trace),
+        detail: e.toString(),
+      );
+    } on core.AuthFenceWait catch (e) {
+      if (const {
+        'write_not_granted',
+        'write_observation_only',
+        'execution_unavailable',
+        'stale_execution',
+        'native_execution_unavailable',
+      }.contains(e.code)) {
+        return CatchupResult(
+          CatchupOutcome.wait,
+          'write_denied',
+          List.of(_trace),
+          detail: e.code,
+        );
+      }
+      rethrow; // unknown cleanup/ownership failure cannot become a successful unit end
     } on DatabaseException catch (e) {
-      return CatchupResult(CatchupOutcome.wait, 'storage', const ['storage'],
-          detail: e.toString());
+      return CatchupResult(
+        CatchupOutcome.wait,
+        'storage',
+        List.of(_trace),
+        detail: e.toString(),
+      );
     } finally {
       _write = null;
+      _execution = null;
       _pinned = null;
       _expectedDb = null;
     }
@@ -279,6 +352,7 @@ class CatchupEngine {
     required Future<bool> Function() verify,
   }) async {
     final trace = <String>[];
+    _trace = trace;
     CatchupResult res(CatchupOutcome o, String reason, [DateTime? due]) =>
         CatchupResult(o, reason, trace, nextEligibleAt: due);
 
@@ -337,7 +411,11 @@ class CatchupEngine {
       ticket = pinned;
     } else {
       try {
-        ticket = await fence.captureTicket(sessionReader, scope: requested);
+        ticket = await fence.captureTicket(
+          sessionReader,
+          execution: _execution!,
+          scope: requested,
+        );
       } on AuthUnavailable catch (e) {
         return res(CatchupOutcome.wait, e.reason);
       }
@@ -348,7 +426,9 @@ class CatchupEngine {
       return res(CatchupOutcome.wait, 'stale_auth');
     }
     // 스키마 준비도 쓰기다: ticket 검증 tx 안에서만.
-    if (!await _initCampaign(ticket)) return res(CatchupOutcome.wait, 'stale_auth');
+    if (!await _initCampaign(ticket)) {
+      return res(CatchupOutcome.wait, 'stale_auth');
+    }
     final quarantine = <String>[];
     var pass = await _currentPass(binding, store.db, quarantine);
     if (quarantine.isNotEmpty) {
@@ -357,7 +437,9 @@ class CatchupEngine {
     // G5
     trace.add('G5');
     final newer = await _newerGrantJob(ctx, jobKey, job);
-    if (newer == 'unknown') return res(CatchupOutcome.wait, 'grant_order_unknown');
+    if (newer == 'unknown') {
+      return res(CatchupOutcome.wait, 'grant_order_unknown');
+    }
     if (newer == 'newer') {
       if (!await _supersedeJob(ctx, jobKey, job, ticket)) {
         return res(CatchupOutcome.wait, 'stale_auth');
@@ -366,17 +448,20 @@ class CatchupEngine {
     }
     // G6 재발견 (D·lease·HTTP 불필요)
     trace.add('G6');
-    if (pass != null &&
-        pass.phase == PassPhases.handed &&
-        pass.run != null) {
+    if (pass != null && pass.phase == PassPhases.handed && pass.run != null) {
       final run = await campaign.loadRun(pass.run!);
       if (run != null &&
           run.state == CampaignStates.complete &&
           run.key.accountId == binding.ownerId &&
           run.key.datasetKey == binding.dataset &&
           run.key.localDatasetId == binding.local) {
-        if (await _markPassDone(binding, pass.ver, 'campaign_certified',
-            evidenceRun: pass.run, ticket: ticket)) {
+        if (await _markPassDone(
+          binding,
+          pass.ver,
+          'campaign_certified',
+          evidenceRun: pass.run,
+          ticket: ticket,
+        )) {
           return res(CatchupOutcome.done, 'campaign_certified');
         }
         return res(CatchupOutcome.wait, 'stale_version');
@@ -428,8 +513,13 @@ class CatchupEngine {
       }
       final ok = pass == null
           ? true
-          : await _markPassDone(binding, pass.ver, 'campaign_already_complete',
-              evidenceRun: dk, ticket: ticket);
+          : await _markPassDone(
+              binding,
+              pass.ver,
+              'campaign_already_complete',
+              evidenceRun: dk,
+              ticket: ticket,
+            );
       if (pass == null) {
         // Pass가 아직 없으면 만들지 않는다(전송·rebind 0). 다음 호출에서도 같다.
         return res(CatchupOutcome.skip, 'campaign_already_complete');
@@ -469,90 +559,113 @@ class CatchupEngine {
   Future<Map<String, Object?>> requestedAuthScope() async {
     final ctx = await store.activeContext();
     final local = await store.localDatasetId();
-    const need = ['contributor_fingerprint', 'dataset_key', 'connection_id',
-      'writer_epoch', 'consent_grant_id'];
+    const need = [
+      'contributor_fingerprint',
+      'dataset_key',
+      'connection_id',
+      'writer_epoch',
+      'consent_grant_id',
+    ];
     if (ctx == null || local.isEmpty || need.any((k) => ctx[k] == null)) {
       throw const AuthUnavailable('owner_unknown');
     }
     return Map.unmodifiable(_scopeOf(ctx, local));
   }
 
-  static Map<String, Object?> _scopeOf(Map<String, Object?> ctx, String local) => {
+  static Map<String, Object?> _scopeOf(
+    Map<String, Object?> ctx,
+    String local,
+  ) => {
     'fingerprint': ctx['contributor_fingerprint'] as String,
     'dataset': ctx['dataset_key'] as String,
     'local': local,
     'connection': ctx['connection_id'] as String,
-    'epoch': (ctx['writer_epoch'] as num).toInt(),
+    'epoch': ctx['writer_epoch'],
     'grant': ctx['consent_grant_id'] as String,
   };
 
-  static const _scopeKeys = ['fingerprint', 'dataset', 'local', 'connection', 'epoch', 'grant'];
+  static const _scopeKeys = [
+    'fingerprint',
+    'dataset',
+    'local',
+    'connection',
+    'epoch',
+    'grant',
+  ];
 
   static bool _sameScope(Map<String, Object?> a, Map<String, Object?> b) =>
-      _scopeKeys.every((k) => a[k] != null && '${a[k]}' == '${b[k]}');
+      a.length == 6 &&
+      b.length == 6 &&
+      _scopeKeys.every(
+        (k) => k == 'epoch'
+            ? a[k] is int && b[k] is int && a[k] == b[k]
+            : a[k] is String &&
+                  (a[k] as String).isNotEmpty &&
+                  b[k] is String &&
+                  a[k] == b[k],
+      );
 
   CatchupBinding? _bindingOf(AuthTicket t) {
     final sc = t.scope;
-    if (_scopeKeys.any((k) => sc[k] == null)) return null;
+    if (sc.length != 6 ||
+        _scopeKeys.any(
+          (k) => k == 'epoch'
+              ? sc[k] is! int || (sc[k] as int) < 1
+              : sc[k] is! String || (sc[k] as String).isEmpty,
+        )) {
+      return null;
+    }
     return CatchupBinding(
       ownerId: t.ownerId,
       fingerprint: sc['fingerprint'] as String,
       dataset: sc['dataset'] as String,
       local: sc['local'] as String,
       connection: sc['connection'] as String,
-      epoch: (sc['epoch'] as num).toInt(),
+      epoch: sc['epoch'] as int,
       grant: sc['grant'] as String,
     );
   }
 
   /// 캠페인 스키마 준비(DDL·orphan 보충)도 ticket 검증 tx 안에서만 쓴다.
-  Future<bool> _initCampaign(AuthTicket ticket) => _wtx<bool>((tx) async {
-    if (await fence.checkInTx(tx, ticket) != null) {
-      _authStale = true;
-      return false;
-    }
-    await campaign.init(tx);
-    return true;
-  });
+  Future<bool> _initCampaign(AuthTicket ticket) =>
+      _wtx<bool>(ticket, (tx) async {
+        await campaign.init(tx);
+        return true;
+      });
 
   /// 해제도 쓰기다: **G4의 원 ticket(scope 포함) 그대로** checkInTx 안에서 검증한다 (새 ticket 모양 금지).
   /// 인증·scope를 잃었으면 raw release를 하지 않는다 — lease는 만료로 정리된다(정본 §5.1).
   /// 저장 오류(DatabaseException)는 삼키지 않고 전파한다 (run()이 typed `wait(storage)`로 분류).
   Future<void> _releaseLease(String token, AuthTicket ticket) =>
-      _wtx<void>((tx) async {
-        if (await fence.checkInTx(tx, ticket) != null) {
-          _authStale = true;
-          return;
-        }
-        await tx.delete('leases',
-            where: 'name=? AND owner=?', whereArgs: ['consent-catchup', token]);
+      _wtx<void>(ticket, (tx) async {
+        await tx.delete(
+          'leases',
+          where: 'name=? AND owner=?',
+          whereArgs: ['consent-catchup', token],
+        );
       });
 
   /// store.acquireLease 와 같은 규칙이지만 주입 시계를 쓴다 (시험의 시계 이동과 일치).
   /// null = 획득, 'lease' = 다른 소유, 'stale_auth' = ticket 검증 실패(쓰기 0).
   Future<String?> _acquireLease(String token, AuthTicket ticket) =>
-      _wtx<String?>((tx) async {
-    if (await fence.checkInTx(tx, ticket) != null) {
-      _authStale = true;
-      return 'stale_auth';
-    }
-    final now = clock();
-    final rows = await tx.rawQuery(
-      'SELECT owner, until FROM leases WHERE name=?',
-      ['consent-catchup'],
-    );
-    if (rows.isNotEmpty &&
-        rows.first['owner'] != token &&
-        (rows.first['until'] as String).compareTo(isoUtc(now)) > 0) {
-      return 'lease';
-    }
-    await tx.insert('leases', {
-      'name': 'consent-catchup',
-      'owner': token,
-      'until': isoUtc(now.add(tuning.leaseTtl)),
-    }, conflictAlgorithm: ConflictAlgorithm.replace);
-    return null;
-  });
+      _wtx<String?>(ticket, (tx) async {
+        final now = clock();
+        final rows = await tx.rawQuery(
+          'SELECT owner, until FROM leases WHERE name=?',
+          ['consent-catchup'],
+        );
+        if (rows.isNotEmpty &&
+            rows.first['owner'] != token &&
+            (rows.first['until'] as String).compareTo(isoUtc(now)) > 0) {
+          return 'lease';
+        }
+        await tx.insert('leases', {
+          'name': 'consent-catchup',
+          'owner': token,
+          'until': isoUtc(now.add(tuning.leaseTtl)),
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+        return null;
+      });
 
   // -- G5 ----------------------------------------------------------------------
   /// 같은 (fp,dataset)의 다른 grant Job과 시각을 비교한다.
@@ -598,14 +711,11 @@ class CatchupEngine {
     JobView job,
     AuthTicket ticket,
   ) async {
-    return _wtx<bool>((tx) async {
-      if (await fence.checkInTx(tx, ticket) != null) {
-        _authStale = true;
-        return false;
-      }
+    return _boolWtx(ticket, (tx) async {
       final cur = await tx.query('context', where: "id=1 AND state='active'");
       if (cur.isEmpty ||
-          cur.first['contributor_fingerprint'] != ctx['contributor_fingerprint'] ||
+          cur.first['contributor_fingerprint'] !=
+              ctx['contributor_fingerprint'] ||
           cur.first['consent_grant_id'] != ctx['consent_grant_id'] ||
           cur.first['dataset_key'] != ctx['dataset_key']) {
         return false;
@@ -660,10 +770,11 @@ class CatchupEngine {
     String? passId,
   }) async {
     // 공통 인증 세대: SQL만으로 ticket 검증 (외부 await 0). 실패는 tx 전체 rollback 사유.
-    if (await fence.checkInTx(tx, r.auth) != null) {
-      _authStale = true;
-      return 'stale_owner';
+    final wc = core.AuthWriteContext.current;
+    if (wc == null) {
+      AuthSqlInvocation.deny(const AuthStale('write_context_required'));
     }
+    await fence.checkInTx(tx, r.auth, wc);
     final rows = await tx.query('context', where: "id=1 AND state='active'");
     if (rows.isEmpty) return 'ctx';
     final c = rows.first;
@@ -718,11 +829,7 @@ class CatchupEngine {
     CampaignRunKey? evidenceRun,
     required AuthTicket ticket,
   }) async {
-    return _wtx((tx) async {
-      if (await fence.checkInTx(tx, ticket) != null) {
-        _authStale = true;
-        return false;
-      }
+    return _boolWtx(ticket, (tx) async {
       final pointer = await store.meta(_pointerKey(b.base), tx);
       if (pointer == null) return false;
       final p = await _readPass('${b.base}#$pointer', tx);
@@ -733,11 +840,7 @@ class CatchupEngine {
         if (run == null || run.state != CampaignStates.complete) return false;
       }
       await _writePass(
-        p.copyWith(
-          ver: p.ver + 1,
-          phase: PassPhases.done,
-          handoff: handoff,
-        ),
+        p.copyWith(ver: p.ver + 1, phase: PassPhases.done, handoff: handoff),
         tx,
       );
       return true;
@@ -847,11 +950,12 @@ class CatchupEngine {
     if (job.kind == JobKind.corrupt || job.kind == JobKind.unsupported) {
       return 'closed';
     }
-    return _wtx<String?>((tx) async {
+    return _wtx<String?>(r.auth, (tx) async {
       final f = await _fence(tx, r);
       if (f == 'job_closed') return 'closed';
       if (f != null) return null;
-      final pointer = int.tryParse(
+      final pointer =
+          int.tryParse(
             await store.meta(_pointerKey(r.binding.base), tx) ?? '0',
           ) ??
           0;
@@ -909,7 +1013,9 @@ class CatchupEngine {
   }) async {
     final b = r.binding;
     final after = sweep ? (from ?? '') : pass.cursor;
-    return _wtx<({CatchupPass pass, int made, String cursor, bool empty})?>((tx) async {
+    return _wtx<
+      ({CatchupPass pass, int made, String cursor, bool empty})?
+    >(r.auth, (tx) async {
       if (await _fence(tx, r, expectedVer: pass.ver, passId: pass.id) != null) {
         return null;
       }
@@ -1036,9 +1142,11 @@ WHERE j.local_dataset_id=? '''
     final counter = await store.nextRevision(tx);
     var rev = counter;
     // (local, source_revision)은 전역 UNIQUE라 카운터가 뒤처진 저장소에서도 안전하게.
-    final globalMax = (await tx.rawQuery(
-          'SELECT MAX(source_revision) AS m FROM source_journal',
-        )).first['m'] as int? ??
+    final globalMax =
+        (await tx.rawQuery(
+              'SELECT MAX(source_revision) AS m FROM source_journal',
+            )).first['m']
+            as int? ??
         0;
     final floorMax = wireFloor > journalMax ? wireFloor : journalMax;
     final need = (floorMax > globalMax ? floorMax : globalMax) + 1;
@@ -1103,7 +1211,7 @@ WHERE j.local_dataset_id=? '''
   ) async {
     final dk = d.key;
     final bmap = r.binding.campaignBinding;
-    return _wtx<({String? reason, bool changedAttempt})>((tx) async {
+    return _wtx<({String? reason, bool changedAttempt})>(r.auth, (tx) async {
       final f = await _fence(tx, r, expectedVer: pass.ver, passId: pass.id);
       if (f != null) return (reason: f, changedAttempt: false);
       final run = await campaign.loadRun(dk, tx);
@@ -1118,7 +1226,9 @@ WHERE j.local_dataset_id=? '''
           binding: bmap,
           executor: tx,
         );
-        if (rec == null) return (reason: 'stale_directive', changedAttempt: false);
+        if (rec == null) {
+          return (reason: 'stale_directive', changedAttempt: false);
+        }
         seq = rec;
         changed = true;
       } else if (run == null) {
@@ -1287,7 +1397,7 @@ WHERE j.local_dataset_id=? AND j.eligible=1 AND j.personal_save_state='saved'
     }
     if (targets.isEmpty) return 0;
     final headNs = campaignHeadNamespace(dk.generation, attemptSeq);
-    return _wtx<int?>((tx) async {
+    return _wtx<int?>(r.auth, (tx) async {
       if (await _fence(tx, r, expectedVer: pass.ver, passId: pass.id) != null) {
         return null;
       }
@@ -1309,7 +1419,15 @@ WHERE j.local_dataset_id=? AND j.eligible=1 AND j.personal_save_state='saved'
           'SELECT * FROM source_journal WHERE local_dataset_id=? AND source_report_id=? '
           'AND contributor_fingerprint=? AND dataset_key=? AND connection_id=? '
           'AND writer_epoch=? AND consent_grant_id=? ORDER BY source_revision DESC LIMIT 1',
-          [b.local, id, b.fingerprint, b.dataset, b.connection, b.epoch, b.grant],
+          [
+            b.local,
+            id,
+            b.fingerprint,
+            b.dataset,
+            b.connection,
+            b.epoch,
+            b.grant,
+          ],
         );
         if (mineRows.isEmpty) continue;
         // 삭제·적격성은 그 계정/데이터셋의 **전체 최신 행**으로 tx 안에서 다시 확인한다:
@@ -1320,13 +1438,17 @@ WHERE j.local_dataset_id=? AND j.eligible=1 AND j.personal_save_state='saved'
           'AND dataset_key=? ORDER BY source_revision DESC LIMIT 1',
           [b.local, id, b.fingerprint, b.dataset],
         );
-        if (!_resendable(overall.first) || !_resendable(mineRows.first)) continue;
+        if (!_resendable(overall.first) || !_resendable(mineRows.first)) {
+          continue;
+        }
         final row = mineRows.first;
-        final anyMax = (await tx.rawQuery(
-              'SELECT MAX(source_revision) m FROM source_journal '
-              'WHERE local_dataset_id=? AND source_report_id=?',
-              [b.local, id],
-            )).first['m'] as int? ??
+        final anyMax =
+            (await tx.rawQuery(
+                  'SELECT MAX(source_revision) m FROM source_journal '
+                  'WHERE local_dataset_id=? AND source_report_id=?',
+                  [b.local, id],
+                )).first['m']
+                as int? ??
             0;
         final maxFrozen = await _maxFrozenRevision(tx, dk, v3SourceKey(id));
         final base = maxFrozen > anyMax ? maxFrozen : anyMax;
@@ -1455,7 +1577,7 @@ WHERE j.local_dataset_id=? AND j.eligible=1 AND j.personal_save_state='saved'
     if (reason == null) return null;
     trace.add('X4');
     // rate limit (§R): 저장 기록 + 시계로 매번 재계산
-    return _wtx<CatchupResult?>((tx) async {
+    return _wtx<CatchupResult?>(r.auth, (tx) async {
       if (await _fence(tx, r, expectedVer: pass.ver, passId: pass.id) != null) {
         return CatchupResult(CatchupOutcome.wait, 'stale_version', trace);
       }
@@ -1465,7 +1587,9 @@ WHERE j.local_dataset_id=? AND j.eligible=1 AND j.personal_save_state='saved'
       if (rateText != null) {
         try {
           for (final ms in (jsonDecode(rateText) as Map)['rolls'] as List) {
-            rolls.add(DateTime.fromMillisecondsSinceEpoch(ms as int, isUtc: true));
+            rolls.add(
+              DateTime.fromMillisecondsSinceEpoch(ms as int, isUtc: true),
+            );
           }
         } catch (_) {}
       }
@@ -1514,7 +1638,9 @@ WHERE j.local_dataset_id=? AND j.eligible=1 AND j.personal_save_state='saved'
       final kept = [...rolls, now];
       await store.setMeta(
         rateKey(dk),
-        jsonEncode({'rolls': [for (final t in kept) t.millisecondsSinceEpoch]}),
+        jsonEncode({
+          'rolls': [for (final t in kept) t.millisecondsSinceEpoch],
+        }),
         tx,
       );
       final p = await _readPass(pass.id, tx);

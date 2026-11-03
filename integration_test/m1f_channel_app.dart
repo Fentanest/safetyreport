@@ -17,7 +17,7 @@ import 'package:safetyreport/community/catchup/auth_fence_port.dart'
 import 'package:safetyreport/community/catchup/catchup_model.dart' as catchup;
 import 'package:safetyreport/community/catchup/catchup_v3.dart' as m2;
 import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
-import '../test/community/catchup/test_auth_fence.dart' as scoped_sql;
+import 'package:safetyreport/community/auth/product_auth_fence.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/campaign/slice/auth_product_adapters.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
@@ -189,8 +189,8 @@ class _FailOnceFinish extends MethodChannel {
   }
 }
 
-// SQL fixture for the approved M2 consumer-port contract. Native is the real
-// MethodChannel implementation; this is not a production AuthFencePort adapter.
+// Actual product AuthFencePort/core delegate with recording only. Native is the
+// real MethodChannel implementation; no test SQL authority validator is copied.
 class _ScopeReader implements scope_port.AuthSessionReader {
   @override
   Future<scope_port.AuthSessionIdentity?> readIdentity() async =>
@@ -200,24 +200,25 @@ class _ScopeReader implements scope_port.AuthSessionReader {
       );
 }
 
-class _ScopeSqlFence extends scoped_sql.TestAuthFence {
-  _ScopeSqlFence(super.store);
+class _ScopeSqlFence extends ProductAuthFence {
+  _ScopeSqlFence(super.store, super.dbUuid);
   final captured = <scope_port.AuthTicket>[];
   final checked = <scope_port.AuthTicket>[];
   @override
   Future<scope_port.AuthTicket> captureTicket(
     scope_port.AuthSessionReader reader, {
-    Map<String, Object?> scope = const {},
+    required AuthExecutionContext execution,
+    required Map<String, Object?> scope,
   }) async {
-    final ticket = await super.captureTicket(reader, scope: scope);
+    final ticket = await super.captureTicket(reader, execution: execution, scope: scope);
     captured.add(ticket);
     return ticket;
   }
 
   @override
-  Future<String?> checkInTx(DatabaseExecutor tx, scope_port.AuthTicket ticket) {
+  Future<void> checkInTx(DatabaseExecutor tx, scope_port.AuthTicket ticket, AuthWriteContext wc) {
     checked.add(ticket);
-    return super.checkInTx(tx, ticket);
+    return super.checkInTx(tx, ticket, wc);
   }
 }
 
@@ -718,7 +719,7 @@ Future<void> main() async {
           await store.setContext(context);
           await store.setMeta('local_dataset_id', 'join-local');
           await ConsentCatchup(store).schedule(context);
-          final fence = _ScopeSqlFence(store), reader = _ScopeReader();
+          final fence = _ScopeSqlFence(store, db!), reader = _ScopeReader();
           final directive = catchup.CatchupDirective(
             key: CampaignRunKey(
               accountId: 'fixture-owner',
@@ -803,7 +804,7 @@ Future<void> main() async {
         'M2 final rejects changed scope after slice pin with zero native write or fresh ticket',
         () async {
           final store = await _store();
-          final fence = _ScopeSqlFence(store), reader = _ScopeReader();
+          final fence = _ScopeSqlFence(store, db!), reader = _ScopeReader();
           final unit = _ScopeFixtureUnit(
             engine: m2.CatchupEngine(
               store: store,

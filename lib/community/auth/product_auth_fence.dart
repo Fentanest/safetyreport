@@ -86,11 +86,13 @@ class ProductAuthFence implements AuthFencePort {
         UnitAuthSession.current != null) {
       AuthSqlInvocation.deny(const AuthStale('capture_after_prepare'));
     }
+    AuthSessionIdentity? external;
     try {
       final original = await fence.captureTicket(
         execution: execution,
         readSession: () async {
           final s = await reader.readIdentity();
+          external = s;
           return s == null
               ? null
               : core.ExternalAuthSession(
@@ -128,6 +130,20 @@ class ProductAuthFence implements AuthFencePort {
     } on core.AuthStorageWait {
       rethrow;
     } on core.AuthFenceWait catch (e) {
+      if (e.code == 'auth_session_unavailable') {
+        final s = external;
+        throw AuthUnavailable(
+          s == null || s.owner.isEmpty || s.loginInstance.isEmpty
+              ? 'owner_unknown'
+              : 'auth_session_unusable',
+        );
+      }
+      if (e.code == 'db_incarnation_unavailable') {
+        throw const AuthUnavailable('db_replaced');
+      }
+      if (const {'auth_unavailable', 'auth_row_invalid'}.contains(e.code)) {
+        throw const AuthUnavailable('auth_fence_unavailable');
+      }
       throw AuthUnavailable(e.code);
     }
   }
@@ -174,6 +190,9 @@ class ProductAuthFence implements AuthFencePort {
         ),
       );
     } on core.AuthFenceWait catch (e) {
+      if (e.code == 'db_incarnation_unavailable') {
+        throw const AuthStale('db_replaced');
+      }
       if (e.code == 'write_declined' && returnedFalse) {
         throw const AuthBusinessWriteDeclined();
       }
@@ -255,4 +274,59 @@ SqlV3State authorizedV3StateRoot({
       return action(tx);
     }),
   );
+}
+
+/// Per-engine bound-store lazy resolver. Registration opens nothing, and a
+/// captured ticket always delegates to the SAME issuer rather than a new factory.
+class LazyProductAuthFence implements AuthFencePort {
+  LazyProductAuthFence(this.store, this.factory);
+  final CommunityStore store;
+  final AuthFenceFactory? Function() factory;
+  String? _dbUuid;
+  final _issued = Expando<AuthFencePort>('auth issuer');
+  @override
+  Future<AuthTicket> captureTicket(
+    AuthSessionReader reader, {
+    required core.AuthExecutionContext execution,
+    required Map<String, Object?> scope,
+  }) async {
+    final uuid = execution.identity.dbUuid;
+    if (_dbUuid != null && _dbUuid != uuid) {
+      throw const AuthUnavailable('db_replaced');
+    }
+    final make = factory();
+    if (make == null) throw const AuthUnavailable('auth_fence_unavailable');
+    final issuer = make(store, uuid);
+    final ticket = await issuer.captureTicket(
+      reader,
+      execution: execution,
+      scope: scope,
+    );
+    _dbUuid = uuid;
+    _issued[ticket] = issuer;
+    return ticket;
+  }
+
+  AuthFencePort _issuer(AuthTicket ticket) {
+    final issuer = _issued[ticket];
+    if (issuer == null) {
+      AuthSqlInvocation.deny(const AuthStale('foreign_auth_ticket'));
+    }
+    return issuer;
+  }
+
+  @override
+  Future<T> withAuthWrite<T>({
+    required AuthTicket ticket,
+    required core.AuthExecutionContext execution,
+    required AuthSqlAction<T> action,
+  }) => _issuer(
+    ticket,
+  ).withAuthWrite(ticket: ticket, execution: execution, action: action);
+  @override
+  Future<void> checkInTx(
+    DatabaseExecutor tx,
+    AuthTicket ticket,
+    core.AuthWriteContext wc,
+  ) => _issuer(ticket).checkInTx(tx, ticket, wc);
 }

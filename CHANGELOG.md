@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-11-03 — Authprod 제품 M2·slice 및 staging 설치 연결
+
+- M2가 원 opaque ticket/execution을 주입 writer에 넘기고 core가 연 tx/wc만 사용한다. 자체 transaction·raw fallback·null 성공 검사를 제거하고 업무 CAS false는 rollback/Close 뒤 처리한다.
+- slice가 실제 child context에서 모든 ticket을 준비한 뒤 같은 zone에서 순서대로 gate/body를 실행하고, 취소·timeout·Close/End 불명은 원 Future join/Pending으로 유지한다. 앱/Worker에는 lazy consumer factory/reader를, standalone에는 실제 U-M2 unit 진입을 등록했다.
+- staging 로그인 전에 같은 auth bootstrap/consumer를 등록한다. 프로토콜 fixture와 실제 설치 결합 시험을 분리했다. ownership O01의 고정 50ms 대기는 실제 body 진입 조건/timeout으로 바꿨다.
+- store API·defaultUnits 목록은 sol-m1c 소유 그대로이며 D71 후보 결합과 기기 게이트는 별도다.
+
 ## 2026-11-03 — Authprod 1단계 타입·준비 수명 고정
 
 - 공통 AuthSqlAction/UnitSqlRunner·opaque ticket·core delegate·제품 session reader와 per-unit Prepared/Start/Skip 기반을 추가했다. 원 writer Future를 등록·join하고 context/executor 결합 및 caught guard 실패 rollback을 유지한다.

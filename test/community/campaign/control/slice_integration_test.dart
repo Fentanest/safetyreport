@@ -26,7 +26,7 @@ void main() {
   });
   tearDown(() async => h.dispose());
 
-  CampaignSliceRunner runner(List<SliceUnit> units) => CampaignSliceRunner(
+  CampaignSliceRunner runner(List<SliceUnit> units) => nativeControlRunner(
     client: c,
     units: units,
     dbUuid: () async => 'dbA',
@@ -115,7 +115,7 @@ void main() {
     late m2.Harness mh;
     setUp(() async {
       mh = await m2.Harness.create();
-      await mh.store.setMeta('db_incarnation', 'dbA'); // native bound와 같은 실제 DB
+      await mh.bindDbUuid('dbA'); // native bound와 같은 실제 DB
     });
     tearDown(() async => mh.dispose());
 
@@ -168,7 +168,8 @@ void main() {
       await mh.schedule();
       await mh.journal('r-1', 1, grant: 'g0');
       final r = await runner([m2Unit(mh)]).runSlice('foreground');
-      expect(r.trace, contains('stop:U-M2'), reason: 'write_denied → 남은 유닛 중단');
+      expect(r.trace, contains('db_mismatch'), reason: 'bound store mismatch is rejected before preparation/body');
+      expect(r.trace, isNot(contains('run:U-M2')));
       expect(await mh.rows("SELECT 1 FROM source_journal WHERE consent_grant_id='g1'"), isEmpty);
     });
   });

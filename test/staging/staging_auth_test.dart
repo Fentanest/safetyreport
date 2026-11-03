@@ -1,3 +1,4 @@
+import '../support/auth_protocol_adapter.dart';
 import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -17,9 +18,12 @@ void main() {
     key: 'sb_publishable_test',
   );
   setUp(() {
+    // Direct protocol fixture; product entry installation is tested separately.
+    if (isStagingBuild) installAuthProtocolAdapter();
     SharedPreferences.setMockInitialValues({});
     FlutterSecureStorage.setMockInitialValues({});
   });
+  tearDown(() { if (isStagingBuild) clearAuthProtocolAdapter(); });
   if (!isStagingBuild) {
     test('production cannot instantiate the staging login provider', () {
       expect(() => StagingAuthService(config: config), throwsStateError);

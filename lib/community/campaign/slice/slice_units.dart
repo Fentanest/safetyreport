@@ -3,6 +3,7 @@
 library;
 
 import '../../catchup/catchup_model.dart';
+import '../../auth/authorized_sql.dart';
 import '../../catchup/catchup_v3.dart';
 import '../control/control_executor.dart';
 import '../control/control_types.dart';
@@ -116,22 +117,29 @@ class M2Unit extends SliceUnit {
     UnitFence f,
     List<Future<Object?>> ch,
   ) async {
-    final ex = c.executor;
+    final session = c.authSession;
+    final execution = c.execution;
+    if (session == null ||
+        execution == null ||
+        c.auth == null ||
+        !identical(session.ticket, c.auth) ||
+        execution.identity.handle != f.handle ||
+        execution.identity.dbUuid != f.dbUuid) {
+      throw const StopOrLostScope('auth_fence_unavailable');
+    }
     final r = await engine.run(
       protocol: CatchupProtocol.v3,
       directive: await directive(),
       verify: verify,
-      // 실행 identity: slice가 고정한 ticket과 native bound DB를 엔진의 모든 업무 tx에 결합한다.
       ticket: c.auth,
+      execution: execution,
       expectedDbUuid: f.dbUuid,
-      // 모든 업무 DB 쓰기는 permit(withWrite)을 지난다 (T37). executor가 없으면(시험) 직접.
-      write: ex == null
-          ? null
-          : <T>(Future<T> Function() action) async {
-              final o = await ex.withWrite<T>(f, action);
-              if (!o.didRun) throw WriteDenied(o.grant);
-              return o.value as T;
-            },
+      write: <T>(ticket, action) {
+        if (!identical(ticket, session.ticket)) {
+          AuthSqlInvocation.deny(const AuthStale('foreign_auth_ticket'));
+        }
+        return session.write<T>(action);
+      },
     );
     last = r;
     // X3(Link)는 이미 연결된 Pass에서도 지나가므로(L-d) 일을 했다는 표지가 아니다.

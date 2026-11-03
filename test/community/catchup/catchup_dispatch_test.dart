@@ -6,11 +6,14 @@ import 'catchup_harness.dart';
 
 void main() {
   late Harness h;
-  setUp(() async => h = await Harness.create());
+  setUp(() async {
+    h = await Harness.create();
+    await h.installStandaloneAuth();
+  });
   tearDown(() async {
     ConsentCatchup.protocolResolver = null;
     ConsentCatchup.directiveProvider = null;
-    ConsentCatchup.authFence = null;
+    ConsentCatchup.authFenceFactory = null;
     ConsentCatchup.authSessionReader = null;
     await h.dispose();
   });
@@ -46,7 +49,7 @@ void main() {
     await h.journal('r-1', 1, grant: 'g0');
     ConsentCatchup.protocolResolver = (_) async => CatchupProtocol.v3;
     ConsentCatchup.directiveProvider = (_) async => directive();
-    ConsentCatchup.authFence = h.fence;
+    ConsentCatchup.authFenceFactory = (_, _) => h.fence;
     ConsentCatchup.authSessionReader = h.reader;
     final calls = await call(ConsentCatchup(h.store));
     expect(calls, ['verify'], reason: 'collectAll·manifest 호출 0');
@@ -55,15 +58,18 @@ void main() {
     expect(await h.store.meta('raw_backfill'), isNull);
   });
 
-  test('protocol v3 + directive 없음: collectAll·reshare 0, wait(campaign)', () async {
-    await h.schedule();
-    ConsentCatchup.protocolResolver = (_) async => CatchupProtocol.v3;
-    ConsentCatchup.authFence = h.fence;
-    ConsentCatchup.authSessionReader = h.reader;
-    final calls = await call(ConsentCatchup(h.store));
-    expect(calls, ['verify']);
-    expect(await h.passOf(), isNull);
-  });
+  test(
+    'protocol v3 + directive 없음: collectAll·reshare 0, wait(campaign)',
+    () async {
+      await h.schedule();
+      ConsentCatchup.protocolResolver = (_) async => CatchupProtocol.v3;
+      ConsentCatchup.authFenceFactory = (_, _) => h.fence;
+      ConsentCatchup.authSessionReader = h.reader;
+      final calls = await call(ConsentCatchup(h.store));
+      expect(calls, ['verify']);
+      expect(await h.passOf(), isNull);
+    },
+  );
 
   test('protocol undetermined: 어떤 호출도 없다 (K10)', () async {
     await h.schedule();

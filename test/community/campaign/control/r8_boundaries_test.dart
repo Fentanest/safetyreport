@@ -8,7 +8,6 @@ import 'package:safetyreport/community/campaign/control/control_channel.dart';
 import 'package:safetyreport/community/campaign/control/control_executor.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/campaign/slice/auth_product_adapters.dart';
-import 'package:safetyreport/community/campaign/slice/slice_runner.dart';
 import 'package:safetyreport/community/campaign/slice/slice_wiring.dart';
 import 'package:safetyreport/services/background_login_check.dart';
 import 'control_harness.dart';
@@ -157,7 +156,7 @@ void main() {
 
       c = CampaignControlClient(inv, newRequestId: h.req);
       final started = Completer<void>(), release = Completer<void>();
-      final original = CampaignSliceRunner(
+      final original = nativeControlRunner(
         client: c,
         units: [],
         dbUuid: () async => 'dbA',

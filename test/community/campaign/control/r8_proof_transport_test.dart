@@ -6,7 +6,6 @@ import 'package:safetyreport/community/campaign/control/control_executor.dart';
 import 'package:safetyreport/community/campaign/control/control_types.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/services/background_login_check.dart';
-import 'package:safetyreport/community/campaign/slice/slice_runner.dart';
 import 'control_harness.dart';
 import 'fake_native.dart';
 
@@ -39,7 +38,7 @@ void main() {
         }
         return native.invoke(m, a);
       }, newRequestId: h.req);
-      final running = CampaignSliceRunner(
+      final running = nativeControlRunner(
         client: client,
         units: const [],
         dbUuid: () async => 'dbA',

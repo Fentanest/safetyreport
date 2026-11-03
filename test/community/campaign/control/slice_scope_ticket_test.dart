@@ -20,19 +20,25 @@ class _Tickets implements AuthFencePort {
   @override
   Future<AuthTicket> captureTicket(
     AuthSessionReader reader, {
-    Map<String, Object?> scope = const {},
+    required AuthExecutionContext execution,
+    required Map<String, Object?> scope,
   }) async {
-    final ticket = await inner.captureTicket(reader, scope: scope);
+    final ticket = await inner.captureTicket(reader, execution: execution, scope: scope);
     captured.add(ticket);
     await afterCapture?.call();
     return ticket;
   }
 
   @override
-  Future<String?> checkInTx(DatabaseExecutor tx, AuthTicket ticket) {
+  Future<void> checkInTx(DatabaseExecutor tx, AuthTicket ticket, AuthWriteContext wc) {
     checked.add(ticket);
-    return inner.checkInTx(tx, ticket);
+    return inner.checkInTx(tx, ticket, wc);
   }
+
+  @override
+  Future<T> withAuthWrite<T>({required AuthTicket ticket,
+    required AuthExecutionContext execution, required AuthSqlAction<T> action}) =>
+      inner.withAuthWrite(ticket: ticket, execution: execution, action: action);
 }
 
 class _BeforeGate extends M2Unit {
@@ -60,7 +66,7 @@ void main() {
     OwnershipBroker.resetEngineForTest();
     nativeStore = await CH.create();
     store = await m2.Harness.create();
-    await store.store.setMeta('db_incarnation', 'dbA');
+    await store.bindDbUuid('dbA');
     await store.schedule();
     await store.journal('old', 1, grant: 'g0');
     native = FakeNative(nativeStore);
