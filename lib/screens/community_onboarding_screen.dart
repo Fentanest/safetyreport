@@ -1,5 +1,6 @@
 import '../community/v3/app_runtime.dart';
 import '../community/v3/client.dart';
+
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -815,6 +816,20 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
                   ),
                 ],
               ],
+            ),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                key: const Key('onboardingKakaoSwitchAccount'),
+                onPressed: st.phase == CommunityAccountPhase.exchanging
+                    ? null
+                    : () => _auth.startLogin(switchAccount: true),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                child: const Text('다른 카카오 계정으로 로그인'),
+              ),
             ),
           ],
         ),

@@ -1,4 +1,5 @@
 import '../screens/community_onboarding_screen.dart';
+
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -176,6 +177,16 @@ class _CommunityAccountCardState extends State<CommunityAccountCard> {
               onPressed: _busy ? null : () => _run(_svc.startLogin),
             ),
           ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton(
+              key: const Key('communityKakaoSwitchAccount'),
+              onPressed: _busy
+                  ? null
+                  : () => _run(() => _svc.startLogin(switchAccount: true)),
+              child: const Text('다른 카카오 계정으로 로그인'),
+            ),
+          ),
           const SizedBox(height: 10),
           const CommunityNoticeBox(text: uploadNote),
         ];
@@ -330,6 +341,16 @@ class _CommunityAccountCardState extends State<CommunityAccountCard> {
                 onPressed: _busy ? null : () => _run(_svc.startLogin),
               ),
             ],
+          ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton(
+              key: const Key('communityKakaoSwitchAccountReauth'),
+              onPressed: _busy
+                  ? null
+                  : () => _run(() => _svc.startLogin(switchAccount: true)),
+              child: const Text('다른 카카오 계정으로 로그인'),
+            ),
           ),
         ];
     }
@@ -632,8 +653,7 @@ class _CommunityShareSectionState extends State<_CommunityShareSection> {
               const CommunityNoticeBox(
                 icon: Icons.sync_problem,
                 tone: CommunityTone.neutral,
-                text:
-                    '서버 연결 대기: 연결된 PC 서버의 동의 상태를 확인하지 못했습니다. 닿으면 자동으로 다시 확인합니다.',
+                text: '서버 연결 대기: 연결된 PC 서버의 동의 상태를 확인하지 못했습니다. 닿으면 자동으로 다시 확인합니다.',
               ),
             ],
             if (_message != null) ...[

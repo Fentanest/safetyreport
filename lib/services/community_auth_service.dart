@@ -2,6 +2,7 @@ import 'app_storage_scope.dart';
 import '../community/auth/auth_commit_fence.dart';
 import 'sync_operation_admission.dart';
 import '../community/cloud_availability.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
@@ -420,7 +421,10 @@ class CommunityAuthService {
   // ── 로그인 시작 ────────────────────────────────────────────
 
   /// PKCE 대기 로그인을 **먼저** 보안 저장소에 저장한 뒤 외부 브라우저로 authorize 주소를 연다.
-  Future<CommunityStartOutcome> startLogin() async {
+  ///
+  /// [switchAccount] 가 true 면 카카오에 `prompt=login` 을 보내 브라우저에 남은 카카오 세션을 무시하고
+  /// 계정 입력부터 다시 받는다(안전신문고 계정과 연결된 카카오 계정이 아닐 때 다른 계정으로 바꾸는 경로).
+  Future<CommunityStartOutcome> startLogin({bool switchAccount = false}) async {
     if (!config.isConfigured) {
       await _emitBase();
       return CommunityStartOutcome.unconfigured;
@@ -438,7 +442,10 @@ class CommunityAuthService {
       startedAt: _now(),
     );
     await _storage.write(key: pendingLoginKey, value: pending.encode());
-    final url = buildAuthorizeUri(CommunityPkce.challengeFor(verifier));
+    final url = buildAuthorizeUri(
+      CommunityPkce.challengeFor(verifier),
+      switchAccount: switchAccount,
+    );
     final session = await _readSession();
     _emit(CommunityAccountPhase.awaitingBrowser, account: session?.info);
     var launched = false;
@@ -455,12 +462,14 @@ class CommunityAuthService {
     return CommunityStartOutcome.launched;
   }
 
-  Uri buildAuthorizeUri(String challenge) => config.authUri('authorize', {
-    'provider': 'kakao',
-    'redirect_to': CommunityAuthConfig.redirectUri,
-    'code_challenge': challenge,
-    'code_challenge_method': 's256',
-  });
+  Uri buildAuthorizeUri(String challenge, {bool switchAccount = false}) =>
+      config.authUri('authorize', {
+        'provider': 'kakao',
+        'redirect_to': CommunityAuthConfig.redirectUri,
+        'code_challenge': challenge,
+        'code_challenge_method': 's256',
+        if (switchAccount) 'prompt': 'login',
+      });
 
   /// 브라우저에서 돌아오지 않은 로그인을 버린다.
   Future<void> cancelPendingLogin() async {
@@ -1415,10 +1424,9 @@ class _StoredSession {
 }
 
 /// isolate 간 토큰 갱신 잠금. body 를 잠금 안에서 실행한다.
-typedef CommunityRefreshLock =
-    Future<CommunityTokenResult> Function(
-      Future<CommunityTokenResult> Function() body,
-    );
+typedef CommunityRefreshLock = Future<CommunityTokenResult> Function(
+  Future<CommunityTokenResult> Function() body,
+);
 
 /// Compatibility name for the shared actual-lifetime Android session latch.
 /// No expiring lease or uncoordinated fallback is used on unsupported platforms.
