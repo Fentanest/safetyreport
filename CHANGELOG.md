@@ -1,3 +1,10 @@
+## D77 campaign ownership admission
+
+- Merge the fixed read-only ownership predicate and apply it before native entry
+  of U-N/U-R/U-C.recv, recording every denial reason without business mutation.
+- Keep U-M2/local recovery/GC and existing actual-future End/join independent;
+  missing or malformed control never becomes an allowed upload.
+
 ## M6 campaign activation wiring
 
 - Register scoped capability/status providers at app and every Worker entry,

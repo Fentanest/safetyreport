@@ -17,7 +17,8 @@ import 'slice_runner.dart';
 import 'slice_auth_services.dart';
 import 'slice_unit_registry.dart';
 import 'campaign_activation.dart';
-import 'product_slice_units.dart' show SliceProductIo;
+import 'product_slice_units.dart' show SliceProductIo, ProductSliceUnit;
+import '../../ownership/admission.dart';
 import '../../v3/client.dart' show V3Failure;
 
 class CampaignSliceWiring {
@@ -131,6 +132,7 @@ class CampaignSliceWiring {
     SliceAuthServices? resolved;
     String? activationFailure;
     CampaignSelection? activationSelection;
+    final admissionTrace = <String>[];
     Future<SliceAuthServices> services() async {
       if (resolved != null) return resolved!;
       final s = await store();
@@ -152,7 +154,6 @@ class CampaignSliceWiring {
         client: client,
         units: const [],
         unitsBuilder: () async {
-          if (units.isNotEmpty) return List.of(units);
           final s = await store();
           if (s == null) throw StateError('store_unavailable');
           if (!enabled && activationPolicy != null) {
@@ -168,11 +169,42 @@ class CampaignSliceWiring {
               rethrow;
             }
           }
-          return defaultUnits(
-            s,
-            verify: verify,
-            authServices: await services(),
-          );
+          final auth = await services();
+          final descriptors = units.isNotEmpty
+              ? List<SliceUnit>.of(units)
+              : defaultUnits(s, verify: verify, authServices: auth);
+          SliceUnit leaf(SliceUnit u) => u is NetworkGatedUnit
+              ? leaf(u.inner)
+              : u is UploadPauseGate
+              ? leaf(u.inner)
+              : u;
+          final admitted = <SliceUnit>[];
+          for (final descriptor in descriptors) {
+            final owner = leaf(descriptor);
+            final OwnershipAdmissionDecision? decision;
+            if (owner is ProductSliceUnit) {
+              decision = await owner.canRun(sessions: auth.sessionReader);
+            } else if (const [
+              'U-N',
+              'U-R',
+              'U-C.recv',
+            ].contains(descriptor.name)) {
+              decision = await ownershipUploadAdmission(
+                store: s,
+                sessions: auth.sessionReader,
+              );
+            } else {
+              decision = null; // not an upload/evidence server mutation
+            }
+            if (decision != null && !decision.mayEnter) {
+              admissionTrace.add(
+                'admission:${descriptor.name}:${decision.reason.name}',
+              );
+              continue;
+            }
+            admitted.add(descriptor);
+          }
+          return admitted;
         },
         dbUuid: () async => throw StateError('unused'),
         localDbUuid: () async {
@@ -189,6 +221,7 @@ class CampaignSliceWiring {
                   (networkAllowed == null || await networkAllowed()),
         authServicesBuilder: services,
       ).runSlice(trigger, claimedHandle: claimedHandle, session: session);
+      result.trace.insertAll(0, admissionTrace);
       if (activationFailure != null && result.reason != 'cleanup_pending') {
         return SliceResult(
           SliceStatus.waiting,

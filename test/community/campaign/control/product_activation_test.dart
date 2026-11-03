@@ -18,6 +18,7 @@ import 'package:safetyreport/community/campaign/slice/product_slice_units.dart';
 import 'package:safetyreport/community/campaign/slice/slice_runner.dart';
 import 'package:safetyreport/community/campaign/slice/slice_wiring.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
+import 'package:safetyreport/community/ownership/admission.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/capture/raw_capture_source.dart';
 import 'package:safetyreport/community/consent_catchup.dart';
@@ -162,12 +163,14 @@ void main() {
   late _ProductIo io;
   late _Status source;
   late CampaignRunKey key;
+  late List<http.Request> dataRequests;
   String getActivationKey() =>
       'v3_activation:${key.accountId}/${key.datasetKey}';
   setUp(() async {
     h = ProductUnitHarness();
     final lane = await data.openLane();
     key = lane.key;
+    dataRequests = lane.requests;
     await h.openBorrowed(
       lane.store.db,
       owner: key.accountId,
@@ -175,6 +178,16 @@ void main() {
       local: key.localDatasetId,
     );
     h.native.wall = DateTime.now().millisecondsSinceEpoch;
+    await h.store.setMeta(
+      ownershipUploadKey('dbA', key.accountId),
+      jsonEncode({
+        'state': 'allowed',
+        'reason': null,
+        'inquiry_id': null,
+        'revision': '1',
+        'blocked_at': null,
+      }),
+    );
     io = _ProductIo()
       ..client = lane.mockClient
       ..snapshot = lane.snapshot;
@@ -671,6 +684,98 @@ void main() {
       expect(await h.store.meta(getActivationKey()), isNotNull);
     },
     timeout: const Timeout(Duration(minutes: 2)),
+  );
+  for (final scenario in [
+    'ownershipBlocked',
+    'statusUnknown',
+    'controlInvalid',
+  ]) {
+    test(
+      'ownership $scenario prevents server-mutation entry and records reasons while local units run',
+      () async {
+        final controlKey = ownershipUploadKey('dbA', key.accountId);
+        if (scenario == 'ownershipBlocked') {
+          await h.store.setMeta(
+            controlKey,
+            jsonEncode({
+              'state': 'blocked',
+              'reason': 'ownership_conflict',
+              'inquiry_id': 'OB1-AAAAAAAAAAAAAAAAAAAAAAAAAA',
+              'revision': '2',
+              'blocked_at': '2026-11-03T00:00:00Z',
+            }),
+          );
+        } else if (scenario == 'statusUnknown') {
+          await h.store.db.delete(
+            'meta',
+            where: 'key=?',
+            whereArgs: [controlKey],
+          );
+        } else {
+          await h.store.setMeta(controlKey, '{broken');
+        }
+        final beforeControl = await h.store.meta(controlKey);
+        final beforeRuns = await h.store.db.query('campaign_runs');
+        final beforeJournal = await h.store.db.query('source_journal');
+        final beforeOutbox = await h.store.db.query('outbox');
+        final result = await CampaignSliceWiring.runSliceFromTrigger(
+          h.store,
+          'foreground',
+        );
+        expect(result!.status, SliceStatus.ran, reason: '$result');
+        for (final name in ['U-N', 'U-R', 'U-C.recv']) {
+          expect(result.trace, contains('admission:$name:$scenario'));
+          expect(result.trace, isNot(contains('run:$name')));
+        }
+        expect(result.trace, contains('run:U-M2'));
+        expect(result.trace, contains('run:U-C.local'));
+        expect(result.trace, contains('run:U-G'));
+        final participants = await h.native.l.rows('participant');
+        expect(participants.map((p) => p['unit']), isNot(contains('U-N')));
+        expect(participants.map((p) => p['unit']), isNot(contains('U-R')));
+        expect(participants.map((p) => p['unit']), isNot(contains('U-C.recv')));
+        expect(dataRequests, isEmpty);
+        expect(io.sessions, 0);
+        expect(io.signs, 0);
+        expect(
+          source.calls,
+          1,
+          reason: 'independent bounded status read remains admitted',
+        );
+        expect(await h.store.meta(controlKey), beforeControl);
+        expect(await h.store.db.query('campaign_runs'), beforeRuns);
+        expect(await h.store.db.query('source_journal'), beforeJournal);
+        expect(await h.store.db.query('outbox'), beforeOutbox);
+        expect(participants.every((p) => p['state'] == 'ended'), isTrue);
+      },
+    );
+  }
+  test(
+    'explicit scheduling enable cannot bypass a cached ownership block',
+    () async {
+      await h.store.setMeta(
+        ownershipUploadKey('dbA', key.accountId),
+        jsonEncode({
+          'state': 'blocked',
+          'reason': 'ownership_conflict',
+          'inquiry_id': 'OB1-AAAAAAAAAAAAAAAAAAAAAAAAAA',
+          'revision': '2',
+          'blocked_at': '2026-11-03T00:00:00Z',
+        }),
+      );
+      CampaignSliceWiring.enabled = true;
+      final out = await CampaignSliceWiring.runSliceFromTrigger(
+        h.store,
+        'foreground',
+      );
+      for (final unit in ['U-N', 'U-R', 'U-C.recv']) {
+        expect(out!.trace, contains('admission:$unit:ownershipBlocked'));
+        expect(out.trace, isNot(contains('run:$unit')));
+      }
+      expect(dataRequests, isEmpty);
+      expect(io.sessions, 0);
+      expect(io.signs, 0);
+    },
   );
   test(
     'standalone dispatch uses registered protocol and real tracked read/write entries, legacy caller zero',
