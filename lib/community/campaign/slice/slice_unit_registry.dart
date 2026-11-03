@@ -13,6 +13,7 @@ import 'slice_units.dart';
 import 'product_slice_units.dart';
 import '../../community_store.dart';
 import '../../upload_pause.dart';
+import '../../v3/app_runtime.dart' show issueCampaignSliceSession;
 
 /// Five owner implementations, registered without invoking their I/O or gates.
 /// U-M2 remains the existing first entry in CampaignSliceWiring.defaultUnits.
@@ -39,7 +40,12 @@ class SliceUnitRegistry {
     AuthSessionReader? sessionReader,
     Future<bool> Function()? verify,
   }) {
-    final external = io ?? SliceProductIo(sessionReader: sessionReader);
+    final external =
+        io ??
+        SliceProductIo(
+          sessionReader: sessionReader,
+          issueSession: issueCampaignSliceSession,
+        );
     ProductSliceUnit unit(String name) =>
         ProductSliceUnit(name, store, external, verify ?? () async => true);
     // Admission consumes the deletion tx supplied by the actual uploader;

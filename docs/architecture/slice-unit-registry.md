@@ -28,8 +28,11 @@ and GC remain reachable when network gates close. U-N uses the existing
 `ConsentCatchup` protocol/directive providers and approved `CampaignBoardBuilder`;
 no campaign authority or manifest algorithm is recreated in the registry.
 
-Session proof/sequence/signing/HTTP run outside SQL. The attached V3 runtime
-consumes the already opened store and unit runner; it does not install auth,
+Session proof/sequence/signing/HTTP run outside SQL. Registry injects
+`issueCampaignSliceSession` from the existing `v3/app_runtime.dart` entrypoint;
+the unit delegates through `SliceSessionIssuer` and never constructs a runtime.
+Missing issuance injection fails closed. The attached runtime consumes the
+already opened store and unit runner; it does not install auth,
 bootstrap, open another store or enter another driver. Attestation SQL lease and
 session-attempt fragments use that runner; preferences are published after SQL
 settles. Challenge HTTP retains the original account/deadline/401 checks and

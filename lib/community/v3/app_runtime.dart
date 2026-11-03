@@ -1,8 +1,11 @@
 import 'dart:async';
 import '../auth/authorized_sql.dart' as authsql;
-import '../auth/product_auth_fence.dart' show authorizedV3State;
+import '../auth/product_auth_fence.dart'
+    show authorizedV3State, authorizedV3StateRoot;
 import '../challenge/challenge_errors.dart' show rethrowSqlAuthorityFailure;
 import '../campaign/slice/slice_wiring.dart';
+import '../campaign/campaign_run_adapter.dart';
+import '../campaign/run_key.dart';
 import '../challenge/challenge_join.dart';
 import '../challenge/challenge_store.dart';
 import '../attestation/session_contract.dart' show IssuedUploadSession;
@@ -268,6 +271,72 @@ Future<IssuedUploadSession> issueV3UploadSession({
     }
   }
   return issued;
+}
+
+/// Session service injected into campaign descriptors after their existing
+/// capability/network gates. Uses the bound store and original unit writer;
+/// it performs no route selection, store open, bootstrap or new driver entry.
+Future<IssuedUploadSession> issueCampaignSliceSession({
+  required CommunityStore store,
+  required authsql.UnitAuthSession unit,
+  required CampaignRunKey key,
+  required Map<String, Object?> context,
+  required http.Client client,
+  required V3Http api,
+  required Future<bool> Function() current,
+  required Future<authsql.AuthSessionIdentity?> Function() readIdentity,
+}) async {
+  final service = CommunityAuthService.instance;
+  final identity = await service.workLogIdentity();
+  if (identity == null ||
+      identity.owner != unit.ticket.ownerId ||
+      !await current()) {
+    throw const authsql.AuthUnavailable('auth_session_mismatch');
+  }
+  final runtime = V3AppRuntime.attached(
+    auth: service,
+    identity: identity,
+    client: client,
+    api: api,
+    store: store,
+  )..scopeCurrent = current;
+  final scope = v3StateScope(
+    owner: key.accountId,
+    dataset: key.datasetKey,
+    local: key.localDatasetId,
+  );
+  final state = authorizedV3StateRoot(
+    database: store.db,
+    ticket: unit.ticket,
+    write: unit.write,
+    scope: scope,
+  );
+  return issueV3UploadSession(
+    api: api,
+    state: state,
+    context: context,
+    owner: key.accountId,
+    prove: (onAttemptId) => runtime.prove(
+      'upload',
+      context: context,
+      writeRunner: unit.write,
+      onAttemptId: onAttemptId,
+    ),
+    current: current,
+    runId: () async {
+      final snapshot = await W4CampaignRunIdAdapter(
+        store: store,
+        writeRunner: unit.write,
+        owner: key.accountId,
+        sessionOwner: () async => (await readIdentity())?.owner,
+        sessionLoginEpoch: () async => (await readIdentity())?.loginInstance,
+      ).resolveSnapshot(key);
+      if (snapshot == null) {
+        throw const V3Failure('context_mismatch', retryable: false);
+      }
+      return snapshot.runId;
+    },
+  );
 }
 
 class V3AppRuntime {

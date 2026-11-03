@@ -23,12 +23,10 @@ import '../../challenge/challenge_worker.dart';
 import '../../community_store.dart';
 import '../../consent_catchup.dart';
 import '../../upload_pause.dart';
-import '../../v3/app_runtime.dart';
 import '../../v3/client.dart';
 import '../../v3/persistence.dart';
 import '../../v3/run_identity.dart';
 import '../../v3/wire.dart';
-import '../campaign_run_adapter.dart';
 import '../campaign_coordinator.dart';
 import '../campaign_sender.dart';
 import '../campaign_store.dart';
@@ -46,12 +44,30 @@ import 'slice_runner.dart';
 import 'slice_unit_registry.dart';
 import 'unit_scope_fence.dart';
 
+/// Session issuance is supplied by the existing v3 entrypoint. Descriptors do
+/// not construct a runtime or choose a protocol/flavor route themselves.
+typedef SliceSessionIssuer =
+    Future<IssuedUploadSession> Function({
+      required CommunityStore store,
+      required auth.UnitAuthSession unit,
+      required CampaignRunKey key,
+      required Map<String, Object?> context,
+      required http.Client client,
+      required V3Http api,
+      required Future<bool> Function() current,
+      required Future<auth.AuthSessionIdentity?> Function() readIdentity,
+    });
+
 /// External boundaries only; tests replace transport/signing/session issuance,
 /// never the owner body, SQL authority, or business decisions.
 class SliceProductIo {
-  SliceProductIo({auth.AuthSessionReader? sessionReader})
-    : _sessionReader = sessionReader ?? ProductAuthSessionReader();
+  SliceProductIo({
+    auth.AuthSessionReader? sessionReader,
+    SliceSessionIssuer? issueSession,
+  }) : _sessionReader = sessionReader ?? ProductAuthSessionReader(),
+       _issueSession = issueSession;
   final auth.AuthSessionReader _sessionReader;
+  final SliceSessionIssuer? _issueSession;
   http.Client openClient() => http.Client();
   Future<RawSnapshotLoad> loadRaw(String id) => loadStoredRawSnapshot(id);
   Future<auth.AuthSessionIdentity?> identity() => _sessionReader.readIdentity();
@@ -83,56 +99,19 @@ class SliceProductIo {
     required V3Http api,
     required Future<bool> Function() current,
   }) async {
-    final service = CommunityAuthService.instance;
-    final identity = await service.workLogIdentity();
-    if (identity == null ||
-        identity.owner != unit.ticket.ownerId ||
-        !await current()) {
-      throw const auth.AuthUnavailable('auth_session_mismatch');
+    final issueSession = _issueSession;
+    if (issueSession == null) {
+      throw const auth.AuthUnavailable('slice_session_issuer_unavailable');
     }
-    final runtime = V3AppRuntime.attached(
-      auth: service,
-      identity: identity,
+    return issueSession(
+      store: store,
+      unit: unit,
+      key: key,
+      context: context,
       client: client,
       api: api,
-      store: store,
-    )..scopeCurrent = current;
-    final scope = v3StateScope(
-      owner: key.accountId,
-      dataset: key.datasetKey,
-      local: key.localDatasetId,
-    );
-    final state = authorizedV3StateRoot(
-      database: store.db,
-      ticket: unit.ticket,
-      write: unit.write,
-      scope: scope,
-    );
-    return issueV3UploadSession(
-      api: api,
-      state: state,
-      context: context,
-      owner: key.accountId,
-      prove: (onAttemptId) => runtime.prove(
-        'upload',
-        context: context,
-        writeRunner: unit.write,
-        onAttemptId: onAttemptId,
-      ),
       current: current,
-      runId: () async {
-        final snapshot = await W4CampaignRunIdAdapter(
-          store: store,
-          writeRunner: unit.write,
-          owner: key.accountId,
-          sessionOwner: () async => (await this.identity())?.owner,
-          sessionLoginEpoch: () async => (await this.identity())?.loginInstance,
-        ).resolveSnapshot(key);
-        if (snapshot == null) {
-          throw const V3Failure('context_mismatch', retryable: false);
-        }
-        return snapshot.runId;
-      },
+      readIdentity: identity,
     );
   }
 }

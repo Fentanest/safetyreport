@@ -1,3 +1,8 @@
+## D71 integration delta
+
+- Inject campaign slice session issuance from the existing v3 runtime entrypoint,
+  preserving the capability routing guard and original unit SQL ownership.
+
 ## D71 product slice unit wiring
 
 - Register the five campaign/reconcile/challenge/GC owner entries after U-M2,
