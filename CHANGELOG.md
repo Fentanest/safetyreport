@@ -27,6 +27,12 @@
 
 # Changelog
 
+## 2026-11-03 — U2 지점·복구 진단 로그
+
+- 인증 전환 commit/effect/receipt와 시작 설치·복구, native status의 복구 관측·bootstrap, runner 유닛 입장/본문/실제 종료 및 두 Worker/control 채널 순서를 `SR_U2` 구조 로그로 기록한다.
+- 민감 식별자는 고정 SHA-256 접두로 바꾸고 메시지·payload·계정·토큰·경로 원문은 출력하지 않는다. 릴리스에서도 켜지며 로그 실패/비활성 상태는 업무 결과와 원 자원 정리를 바꾸지 않는다.
+- 관측 필드·logcat 수집 예시·단계 의미와 한계는 `docs/architecture/u2-runtime-diagnostics.md`에 기록했다. 유닛 본문·활성화·서버·실기기는 변경하지 않았다.
+
 ## 2026-11-03 — Authprod P3 시작 실패·회귀 고정
 
 - startup 설치의 타입 없는 실패를 AuthStorageWait로 바꿔 load/Future.wait를 완료하고 재설치를 허용한다. 직접 설치 및 업무 오류의 의미는 유지한다.

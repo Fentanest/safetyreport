@@ -25,11 +25,36 @@ class AuthProductLifecycle {
   static Future<void>? _installing;
   static Future<void> ensureInstalled() async {
     AuthCommitFence.requireOutsideSql();
-    if (AuthCommitFenceBindings.sessionTransitions != null) return;
+    if (AuthCommitFenceBindings.sessionTransitions != null) {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.authInstall,
+        RuntimeDiagStage.result,
+        code: 'already_installed',
+      );
+      return;
+    }
     final bootstrap = AuthCommitFenceBindings.productBootstrap;
-    if (bootstrap == null) return;
+    if (bootstrap == null) {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.authInstall,
+        RuntimeDiagStage.result,
+        code: 'transition_provider_unavailable',
+      );
+      return;
+    }
     final running = _installing;
-    if (running != null) return running;
+    if (running != null) {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.authInstall,
+        RuntimeDiagStage.observed,
+        code: 'install_join',
+      );
+      return running;
+    }
+    RuntimeDiagnostics.emit(
+      RuntimeDiagEvent.authInstall,
+      RuntimeDiagStage.start,
+    );
     final actual = () async {
       final resources = await bootstrap();
       final fence = AuthCommitFence(
@@ -50,10 +75,24 @@ class AuthProductLifecycle {
       );
       AuthCommitFenceBindings.businessUnits = resources.businessUnits;
       AuthCommitFenceBindings.sessionTransitions = producer;
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.authInstall,
+        RuntimeDiagStage.result,
+        code: 'installed',
+        db: resources.dbUuid,
+      );
     }();
     _installing = actual;
     try {
       await actual;
+    } catch (e) {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.authInstall,
+        RuntimeDiagStage.error,
+        code: e is AuthFenceWait ? e.code : null,
+        error: e,
+      );
+      rethrow;
     } finally {
       if (identical(_installing, actual)) _installing = null;
     }
@@ -78,9 +117,15 @@ class AuthProductLifecycle {
     if (producer is ControllerSessionTransitions) {
       return producer.recoverAtStartup(readSession: readSession);
     }
-    return producer == null
+    final result = producer == null
         ? AuthStartupRecovery.unavailable
         : AuthStartupRecovery.none;
+    RuntimeDiagnostics.emit(
+      RuntimeDiagEvent.authRecovery,
+      RuntimeDiagStage.result,
+      code: result.name,
+    );
+    return result;
   }
 }
 

@@ -8,6 +8,8 @@ library;
 
 import 'package:flutter/services.dart';
 
+import '../../diagnostics/runtime_diagnostics.dart';
+
 import 'control_ledger.dart' show CampaignControlPort;
 import 'control_types.dart';
 import 'ownership.dart';
@@ -185,6 +187,7 @@ class CampaignControlClient implements CampaignControlPort {
       if (identity && processEpoch != null) 'processEpoch': processEpoch,
       ...args,
     };
+    final diagnosticCall = RuntimeDiagnostics.nextCall();
     try {
       if (mutating) {
         try {
@@ -196,8 +199,23 @@ class CampaignControlClient implements CampaignControlPort {
           throw ControlError('Invalid', 'request_identity_changed');
         }
       }
+      RuntimeDiagnostics.control(
+        RuntimeDiagStage.call,
+        diagnosticCall,
+        method,
+        full,
+      );
       final raw = await _invoke(method, full);
       if (raw == null || raw.keys.any((k) => k is! String)) {
+        RuntimeDiagnostics.control(
+          RuntimeDiagStage.reply,
+          diagnosticCall,
+          method,
+          full,
+          code: 'ProtocolUnknown',
+          grant: false,
+          replayed: false,
+        );
         return ControlReply('ProtocolUnknown', false, false, const {});
       }
       final m = raw.cast<String, Object?>();
@@ -210,12 +228,57 @@ class CampaignControlClient implements CampaignControlPort {
           !(allowedCodes[method]?.contains(code) ?? false) ||
           (grant && executionCodes[method] != code)) {
         // Keep malformed wire fields intact for diagnostics; never normalize them into a grant.
+        RuntimeDiagnostics.control(
+          RuntimeDiagStage.reply,
+          diagnosticCall,
+          method,
+          full,
+          code: 'ProtocolUnknown',
+          grant: false,
+          replayed: false,
+        );
         return ControlReply('ProtocolUnknown', false, false, m);
       }
       if (mutating) broker.confirmRequest(full['requestId'] as String);
+      RuntimeDiagnostics.control(
+        RuntimeDiagStage.reply,
+        diagnosticCall,
+        method,
+        full,
+        code: code,
+        grant: grant,
+        replayed: replay,
+      );
       return ControlReply(code, grant, replay, m);
     } on PlatformException catch (e) {
+      RuntimeDiagnostics.control(
+        RuntimeDiagStage.error,
+        diagnosticCall,
+        method,
+        full,
+        code: e.code,
+        error: e,
+      );
       throw ControlError(e.code, e.message);
+    } on ControlError catch (e) {
+      RuntimeDiagnostics.control(
+        RuntimeDiagStage.error,
+        diagnosticCall,
+        method,
+        full,
+        code: e.code,
+        error: e,
+      );
+      rethrow;
+    } catch (e) {
+      RuntimeDiagnostics.control(
+        RuntimeDiagStage.error,
+        diagnosticCall,
+        method,
+        full,
+        error: e,
+      );
+      rethrow;
     }
   }
 
@@ -231,6 +294,7 @@ class CampaignControlClient implements CampaignControlPort {
       'processEpoch': processEpoch,
       'engineId': engineId,
     });
+    RuntimeDiagnostics.nativeSnapshot(r.data);
     return r;
   }
 

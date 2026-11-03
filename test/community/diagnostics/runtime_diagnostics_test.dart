@@ -1,0 +1,228 @@
+import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
+
+class _Poison implements Exception {
+  @override
+  String toString() => throw StateError('must not inspect exception text');
+}
+
+class _PoisonMap extends MapBase<String, Object?> {
+  @override
+  Object? operator [](Object? key) => throw StateError('untrusted map access');
+  @override
+  void operator []=(String key, Object? value) => throw UnimplementedError();
+  @override
+  Iterable<String> get keys => throw UnimplementedError();
+  @override
+  void clear() => throw UnimplementedError();
+  @override
+  Object? remove(Object? key) => throw UnimplementedError();
+}
+
+void main() {
+  final lines = <String>[];
+  setUp(() {
+    lines.clear();
+    RuntimeDiagnostics.enabled = true;
+    RuntimeDiagnostics.sink = lines.add;
+  });
+  tearDown(() {
+    RuntimeDiagnostics.enabled = true;
+    RuntimeDiagnostics.sink = null;
+  });
+  Map<String, Object?> record(String line) =>
+      (jsonDecode(line.substring('SR_U2 '.length)) as Map)
+          .cast<String, Object?>();
+
+  test(
+    'closed vocabulary and hash-only refs reject sensitive raw text in every field',
+    () {
+      const secret = '123e4567-e89b-42d3-a456-426614174000';
+      const token = 'eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJzeW50aGV0aWMifQ.signature';
+      const path = '/data/user/0/fixture/databases/community.db';
+      for (final canary in [
+        secret,
+        token,
+        path,
+        'account-canary@example.invalid',
+      ]) {
+        RuntimeDiagnostics.emit(
+          RuntimeDiagEvent.authTransition,
+          RuntimeDiagStage.tBegin,
+          code: canary,
+          target: canary,
+          phase: canary,
+          unit: canary,
+          method: canary,
+          operation: canary,
+          db: canary,
+          handle: canary,
+          parent: canary,
+          request: canary,
+          ledger: canary,
+          process: canary,
+          engine: canary,
+          error: PlatformException(
+            code: canary,
+            message: '$canary $path $token',
+            details: canary,
+          ),
+        );
+        expect(lines.last, isNot(contains(canary)));
+        final row = record(lines.last);
+        expect(row['stage'], 'T_begin');
+        expect(row['code'], 'other');
+        expect(row['target'], 'other');
+        expect(row['error'], 'platform');
+        for (final entry in row.entries.where((e) => e.key.endsWith('_ref'))) {
+          expect(entry.value, matches(r'^h:[0-9a-f]{16}$'));
+        }
+      }
+      final output = lines.join('\n');
+      expect(
+        RegExp(
+          r'\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b',
+        ).hasMatch(output),
+        isFalse,
+      );
+      expect(RegExp(r'\beyJ[\w-]+\.[\w-]+\.[\w-]+').hasMatch(output), isFalse);
+      expect(
+        RegExp(r'/(?:data|home|storage|sdcard|tmp)/').hasMatch(output),
+        isFalse,
+      );
+      expect(RegExp(r'[\w.+-]+@[\w.-]+\.[a-z]+').hasMatch(output), isFalse);
+    },
+  );
+
+  test(
+    'fixed-size refs are stable; isolate sequence and channel IDs preserve ordering',
+    () {
+      for (final stage in [RuntimeDiagStage.call, RuntimeDiagStage.reply]) {
+        RuntimeDiagnostics.emit(
+          RuntimeDiagEvent.channel,
+          stage,
+          channel: RuntimeDiagChannel.campaignControl,
+          call: 42,
+          method: 'beginWrite',
+          code: 'Granted',
+          db: 'db-canary',
+          request: 'request-canary',
+          grant: stage == RuntimeDiagStage.reply,
+          replayed: false,
+        );
+      }
+      final a = record(lines[0]), b = record(lines[1]);
+      expect(b['seq'] as int, greaterThan(a['seq'] as int));
+      expect(b['source'], a['source']);
+      expect(b['pid'], a['pid']);
+      expect(b['call'], a['call']);
+      expect(b['db_ref'], a['db_ref']);
+      expect(b['request_ref'], a['request_ref']);
+      expect(b['grant'], isTrue);
+      expect(
+        RuntimeDiagnostics.nextCall(),
+        lessThan(RuntimeDiagnostics.nextCall()),
+      );
+    },
+  );
+
+  test(
+    'native snapshot emits only typed recovery counts and hashed identity',
+    () {
+      RuntimeDiagnostics.nativeSnapshot({
+        'health': 'Ready',
+        'boundDbUuid': 'db-secret',
+        'ledgerEpoch': 'ledger-secret',
+        'processEpoch': 'process-secret',
+        'engineId': 'engine-secret',
+        'lastRecovery': {
+          'participants': 3,
+          'permits': 2,
+          'barriers': 1,
+          'token': 'secret',
+        },
+        'path': '/home/secret',
+        'payload': {'token': 'secret'},
+      });
+      final row = record(lines.single);
+      expect(row['event'], 'nativeState');
+      expect(row['participants'], 3);
+      expect(row['permits'], 2);
+      expect(row['barriers'], 1);
+      expect(lines.single, isNot(contains('secret')));
+      lines.clear();
+      RuntimeDiagnostics.nativeSnapshot({
+        'lastRecovery': {
+          'participants': -1,
+          'permits': 'secret',
+          'barriers': true,
+        },
+      });
+      expect(record(lines.single).keys, isNot(contains('participants')));
+      expect(record(lines.single).keys, isNot(contains('permits')));
+      expect(record(lines.single).keys, isNot(contains('barriers')));
+    },
+  );
+
+  test(
+    'poison exception/map and failing sink never escape the observation boundary',
+    () {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.authInstall,
+        RuntimeDiagStage.error,
+        error: _Poison(),
+      );
+      expect(record(lines.single)['error'], 'other');
+      RuntimeDiagnostics.nativeSnapshot(_PoisonMap());
+      RuntimeDiagnostics.workerReady(1, _PoisonMap());
+      RuntimeDiagnostics.control(
+        RuntimeDiagStage.call,
+        2,
+        'status',
+        _PoisonMap(),
+      );
+      RuntimeDiagnostics.sink = (_) => throw _Poison();
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.authInstall,
+        RuntimeDiagStage.start,
+      );
+      RuntimeDiagnostics.enabled = false;
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.authInstall,
+        RuntimeDiagStage.error,
+        error: _Poison(),
+      );
+      expect(lines, hasLength(1));
+    },
+  );
+
+  test(
+    'default stdout path uses one release-visible payload tag; disabled means no output',
+    () {
+      RuntimeDiagnostics.sink = null;
+      runZoned(
+        () {
+          RuntimeDiagnostics.emit(
+            RuntimeDiagEvent.authInstall,
+            RuntimeDiagStage.start,
+          );
+          RuntimeDiagnostics.enabled = false;
+          RuntimeDiagnostics.emit(
+            RuntimeDiagEvent.authInstall,
+            RuntimeDiagStage.start,
+          );
+        },
+        zoneSpecification: ZoneSpecification(
+          print: (_, _, _, line) => lines.add(line),
+        ),
+      );
+      expect(lines, hasLength(1));
+      expect(lines.single, startsWith('SR_U2 {'));
+      expect(record(lines.single)['event'], 'authInstall');
+    },
+  );
+}

@@ -1,4 +1,5 @@
 import 'native_work_scheduler.dart';
+import '../community/diagnostics/runtime_diagnostics.dart';
 import 'work_log.dart';
 import '../community/diagnostics/diagnostics_delivery.dart';
 import 'bundled_sqlite.dart';
@@ -67,19 +68,60 @@ Future<void> sendWorkerFinish(
   if (!broker.beginFinish(session, result.proof, result.outcome)) return;
   // 계약 r3: bootstrap 전용은 ready → handshake → finish. native가 Ready가 아니면 StorageWait로
   // 거절하는 것은 예외로 온다 — 삼키고 두 번째 ready·업무 body 우회 없이 native의 retry에 맡긴다.
+  final diagnosticCall = RuntimeDiagnostics.nextCall();
+  RuntimeDiagnostics.emit(
+    RuntimeDiagEvent.channel,
+    RuntimeDiagStage.call,
+    channel: RuntimeDiagChannel.communityWork,
+    method: 'finish',
+    call: diagnosticCall,
+    handle: session.claimedHandle,
+    target: session.mode.name,
+  );
   try {
     await channel.invokeMethod<void>('finish', {
       'outcome': result.outcome,
       'resourcesEnded': true,
     });
+    RuntimeDiagnostics.emit(
+      RuntimeDiagEvent.channel,
+      RuntimeDiagStage.reply,
+      channel: RuntimeDiagChannel.communityWork,
+      method: 'finish',
+      call: diagnosticCall,
+      handle: session.claimedHandle,
+      target: session.mode.name,
+      code: result.outcome,
+    );
     broker.acknowledgeFinish(session);
   } on PlatformException catch (e) {
+    RuntimeDiagnostics.emit(
+      RuntimeDiagEvent.channel,
+      RuntimeDiagStage.error,
+      channel: RuntimeDiagChannel.communityWork,
+      method: 'finish',
+      call: diagnosticCall,
+      handle: session.claimedHandle,
+      target: session.mode.name,
+      code: e.code,
+      error: e,
+    );
     if (session.mode == WorkerMode.bootstrap && e.code == 'StorageWait') {
       broker.acknowledgeFinish(session);
     } else {
       broker.deferFinish(session);
     }
-  } catch (_) {
+  } catch (e) {
+    RuntimeDiagnostics.emit(
+      RuntimeDiagEvent.channel,
+      RuntimeDiagStage.error,
+      channel: RuntimeDiagChannel.communityWork,
+      method: 'finish',
+      call: diagnosticCall,
+      handle: session.claimedHandle,
+      target: session.mode.name,
+      error: e,
+    );
     broker.deferFinish(session);
   }
 }
@@ -102,9 +144,27 @@ Future<void> runFixedCommunityBackground() async {
     return;
   }
   Map<String, Object?>? input;
+  final diagnosticCall = RuntimeDiagnostics.nextCall();
+  RuntimeDiagnostics.emit(
+    RuntimeDiagEvent.channel,
+    RuntimeDiagStage.call,
+    channel: RuntimeDiagChannel.communityWork,
+    method: 'ready',
+    call: diagnosticCall,
+  );
   try {
     input = await channel.invokeMapMethod<String, Object?>('ready');
-  } catch (_) {
+    RuntimeDiagnostics.workerReady(diagnosticCall, input);
+  } catch (e) {
+    RuntimeDiagnostics.emit(
+      RuntimeDiagEvent.channel,
+      RuntimeDiagStage.error,
+      channel: RuntimeDiagChannel.communityWork,
+      method: 'ready',
+      call: diagnosticCall,
+      code: e is PlatformException ? e.code : null,
+      error: e,
+    );
     input = null;
   }
   // ready 실패: engine 정체성·mode를 알 수 없다. 종료 증거가 없으므로 finish를 보내지 않는다.
