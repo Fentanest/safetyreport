@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+
 import '../services/app_storage_scope.dart';
 import '../services/community_auth_service.dart';
 import '../widgets/community_account_card.dart' show communityAuthNavigatorKey;
@@ -23,7 +25,7 @@ class StagingAuthService extends CommunityAuthService {
   }
 
   @override
-  Future<CommunityStartOutcome> startLogin() async {
+  Future<CommunityStartOutcome> startLogin({bool switchAccount = false}) async {
     final navigator = communityAuthNavigatorKey.currentState;
     if (navigator == null) return CommunityStartOutcome.launchFailed;
     unawaited(

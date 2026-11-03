@@ -2,8 +2,10 @@ import 'community/campaign/slice/auth_product_adapters.dart'
     show registerM1fAuthProduct, registerAuthProductConsumers;
 import 'community/upload/upload_background.dart'
     show openCommunityStoreForBackground;
+
 import 'package:safetyreport/community/manifest_result.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
 import 'services/app_prefs_keys.dart';
 import 'services/native_work_scheduler.dart';
 import 'services/work_log.dart';
@@ -591,6 +593,7 @@ class _SafetyReportAppState extends State<SafetyReportApp>
         key: const ValueKey('official-account-recovery'),
         initialMode: AppMode.standalone,
         accountRecovery: true,
+        offerKakaoSwitch: gate.state.state == 'official_account_taken',
         initialNotice: gate.notice ?? LocalDbService.officialResetMessage,
       );
     }

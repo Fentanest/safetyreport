@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
+
 import '../services/permission_service.dart';
+
 import 'package:provider/provider.dart';
+
 import '../models/app_mode.dart';
 import '../providers/report_provider.dart';
 import '../main.dart';
@@ -93,7 +96,7 @@ class _PermissionScreenState extends State<PermissionScreen>
 
   bool get _isModePhase => widget.phase == PermissionPhase.mode;
 
-  /// 단계별 필수 판정. 위치(선택)는 제외. iOS 에서는 Android 전용 카드를 보지 않는다.
+  /// 단계별 필수 판정. 위치(선택)는 제외(일괄 허용은 위치도 요청한다). iOS 에서는 Android 전용 카드를 보지 않는다.
   bool get _allGranted {
     final isStandalone =
         context.read<ReportProvider>().appMode == AppMode.standalone;
@@ -122,8 +125,13 @@ class _PermissionScreenState extends State<PermissionScreen>
       await PermissionService.requestNotificationPermission();
       await _checkAll();
     }
-    // 위치(선택)는 일괄 허용에 넣지 않는다. 지도 진입/현재 위치 버튼에서
-    // 실제 사용 맥락에 맞춰 요청하므로 여기서 중복으로 묻지 않는다.
+    // 위치(선택)도 일괄 허용에 넣는다(2026-11-04 실기기: 버튼을 눌러도 위치만 남음).
+    // 앱은 전경 위치(ACCESS_FINE/COARSE)만 쓰므로 백그라운드 위치는 요청하지 않는다.
+    // 거부해도 필수 판정(_allGranted)에는 영향이 없다.
+    if (!_locationGranted) {
+      await PermissionService.requestLocationPermission();
+      await _checkAll();
+    }
     if (!_batteryIgnored) {
       await PermissionService.requestIgnoreBatteryOptimizations();
       await _checkAll();
@@ -163,9 +171,7 @@ class _PermissionScreenState extends State<PermissionScreen>
             decoration: BoxDecoration(
               color: context.tone(SrTone.primary).background,
               borderRadius: BorderRadius.circular(SrRadius.lg),
-              border: Border.all(
-                color: context.tone(SrTone.primary).border,
-              ),
+              border: Border.all(color: context.tone(SrTone.primary).border),
             ),
             child: Row(
               children: [
@@ -239,8 +245,7 @@ class _PermissionScreenState extends State<PermissionScreen>
             _PermCard(
               icon: Icons.my_location,
               title: '위치 권한 (선택)',
-              desc:
-                  '신고 지도에서 GPS로 현재 위치를 표시하는 선택 권한입니다.\n허용하지 않아도 나머지 기능은 정상 동작하며, 지도의 현재 위치 버튼을 누를 때 다시 요청합니다.',
+              desc: '신고 지도에서 GPS로 현재 위치를 표시하는 선택 권한입니다.\n허용하지 않아도 나머지 기능은 정상 동작하며, 지도의 현재 위치 버튼을 누를 때 다시 요청합니다.',
               granted: _locationGranted,
               grantedLabel: '허용됨',
               deniedLabel: '미허용',
@@ -266,8 +271,7 @@ class _PermissionScreenState extends State<PermissionScreen>
             _PermCard(
               icon: Icons.wifi_tethering,
               title: '백그라운드 서버 연결 (WebSocket)',
-              desc:
-                  '앱을 종료해도 서버의 크롤링 이벤트를 실시간으로 받으려면\n백그라운드 서비스를 시작해야 합니다.\n상단 상태바에 지속 알림이 표시됩니다.',
+              desc: '앱을 종료해도 서버의 크롤링 이벤트를 실시간으로 받으려면\n백그라운드 서비스를 시작해야 합니다.\n상단 상태바에 지속 알림이 표시됩니다.',
               granted: _wsRunning,
               grantedLabel: '실행 중',
               deniedLabel: '중지됨',

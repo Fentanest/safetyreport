@@ -8,6 +8,7 @@ import '../community/report/setup_progress_reporter.dart';
 import '../providers/report_provider.dart';
 import '../models/app_mode.dart';
 import '../services/app_prefs_keys.dart';
+import '../services/community_auth_service.dart';
 import '../services/local_db_service.dart';
 import '../services/db_failure.dart';
 import '../widgets/app_splash.dart';
@@ -29,6 +30,7 @@ class SetupScreen extends StatefulWidget {
     this.onModeSelected,
     this.initialNotice,
     this.accountRecovery = false,
+    this.offerKakaoSwitch = false,
     this.credentials,
   });
 
@@ -38,6 +40,9 @@ class SetupScreen extends StatefulWidget {
 
   final String? initialNotice;
   final bool accountRecovery;
+
+  /// official_account_taken: 다른 카카오 계정으로 다시 로그인하는 버튼을 보인다.
+  final bool offerKakaoSwitch;
   final AppMode? initialMode;
   final ValueChanged<AppMode>? onModeSelected;
 
@@ -811,7 +816,7 @@ class _SetupScreenState extends State<SetupScreen> {
 
   Widget _buildError() {
     if (_errorMessage == null) return const SizedBox.shrink();
-    return Padding(
+    final box = Padding(
       padding: const EdgeInsets.only(top: 16),
       child: Container(
         padding: const EdgeInsets.all(14),
@@ -842,6 +847,21 @@ class _SetupScreenState extends State<SetupScreen> {
           ],
         ),
       ),
+    );
+    if (!widget.offerKakaoSwitch) return box;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        box,
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          key: const Key('setupKakaoSwitchAccount'),
+          icon: const Icon(Icons.switch_account, size: 18),
+          label: const Text('다른 카카오 계정으로 로그인'),
+          onPressed: () =>
+              CommunityAuthService.instance.startLogin(switchAccount: true),
+        ),
+      ],
     );
   }
 }

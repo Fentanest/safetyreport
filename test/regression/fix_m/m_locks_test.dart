@@ -20,7 +20,7 @@ const otherFp = 'fedcba9876543210fedcba9876543210';
 class _LoginCounter extends StubAuthService {
   int starts = 0;
   @override
-  Future<CommunityStartOutcome> startLogin() async {
+  Future<CommunityStartOutcome> startLogin({bool switchAccount = false}) async {
     starts++;
     setPhase(CommunityAccountPhase.awaitingBrowser);
     return CommunityStartOutcome.launched;
@@ -59,8 +59,11 @@ void main() {
       expect(prefs.getString(UpdateRequirement.prefsKey), isNotNull);
     });
 
-    testWidgets('잠금 화면: 카카오 세션이 없으면 카카오 로그인 버튼이 있고 누르면 로그인을 연다', (tester) async {
-      final auth = _LoginCounter()..setPhase(CommunityAccountPhase.disconnected);
+    testWidgets('잠금 화면: 카카오 세션이 없으면 카카오 로그인 버튼이 있고 누르면 로그인을 연다', (
+      tester,
+    ) async {
+      final auth = _LoginCounter()
+        ..setPhase(CommunityAccountPhase.disconnected);
       await tester.pumpWidget(
         MaterialApp(
           home: UpdateRequiredScreen(

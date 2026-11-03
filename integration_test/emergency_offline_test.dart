@@ -28,13 +28,14 @@ import '../test/community/fake_account.dart';
 class _Auth extends StubAuthService {
   final launched = <Uri>[];
   @override
-  Future<CommunityStartOutcome> startLogin() => CommunityAuthService(
+  Future<CommunityStartOutcome> startLogin({bool switchAccount = false}) =>
+      CommunityAuthService(
     config: testAuthConfig(),
     launcher: (uri) async {
       launched.add(uri);
       return true;
     },
-  ).startLogin();
+  ).startLogin(switchAccount: switchAccount);
 }
 
 void main() {
