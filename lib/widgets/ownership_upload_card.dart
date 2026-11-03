@@ -1,0 +1,394 @@
+import 'dart:async';
+import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
+import '../community/ownership/upload_gate.dart';
+import '../community/ownership/support_summary.dart';
+import '../community/ownership/support_export.dart';
+import '../community/v3/persistence.dart';
+import '../community/v3/metadata.dart';
+import '../community/community_store.dart';
+import '../community/gate/community_account_client.dart';
+import '../services/community_auth_service.dart';
+import '../services/community_auth_config.dart';
+import '../services/app_version.dart';
+
+class OwnershipUploadCard extends StatelessWidget {
+  const OwnershipUploadCard({
+    super.key,
+    required this.control,
+    this.onInquiry,
+    this.onSummary,
+    this.onRefresh,
+    this.busy = false,
+    this.notice,
+  });
+  final AccountUploadControl control;
+  final VoidCallback? onInquiry, onSummary, onRefresh;
+  final bool busy;
+  final String? notice;
+  @override
+  Widget build(BuildContext context) => Card(
+    child: Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '공유 업로드가 보류되었습니다',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            '같은 신고 데이터가 다른 카카오 계정에서도 확인되어 공유 업로드를 보류했습니다. 운영자에게 문의해 주세요. 기기의 신고 자료는 삭제되지 않습니다.',
+          ),
+          SelectableText('문의 ID: ${control.inquiryId}'),
+          Text('보류 시각: ${control.blockedAt?.toIso8601String()}'),
+          TextButton.icon(
+            onPressed: () =>
+                Clipboard.setData(ClipboardData(text: control.inquiryId!)),
+            icon: const Icon(Icons.copy),
+            label: const Text('문의 ID 복사'),
+          ),
+          if (notice != null) Text(notice!),
+          Wrap(
+            spacing: 8,
+            children: [
+              FilledButton(
+                onPressed: busy ? null : onInquiry,
+                child: const Text('문의하기'),
+              ),
+              OutlinedButton(
+                onPressed: busy ? null : onSummary,
+                child: const Text('마스킹 요약 저장·공유'),
+              ),
+              TextButton(
+                onPressed: busy ? null : onRefresh,
+                child: const Text('상태 다시 확인'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+/// One presenter for the foreground upload panel. It never changes the full
+/// login/map gate or treats UploadPause resume as an unblock. D83 official
+/// sync uses the same cached control through SyncOperationAdmission.
+class OwnershipUploadCardHost extends StatefulWidget {
+  const OwnershipUploadCardHost({super.key});
+  @override
+  State<OwnershipUploadCardHost> createState() =>
+      _OwnershipUploadCardHostState();
+}
+
+class _OwnershipUploadCardHostState extends State<OwnershipUploadCardHost> {
+  AccountUploadControl? _control;
+  String? _receiptNote;
+  int _loadSerial = 0;
+  final _auth = CommunityAuthService.instance;
+  bool _busy = false;
+  String? _notice;
+  final _export = OwnershipSupportExport();
+  @override
+  void initState() {
+    super.initState();
+    OwnershipUploadGate.changed.addListener(_changed);
+    _auth.state.addListener(_authChanged);
+    unawaited(_export.cleanup().catchError((_) {}));
+    unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    OwnershipUploadGate.changed.removeListener(_changed);
+    _auth.state.removeListener(_authChanged);
+    super.dispose();
+  }
+
+  void _changed() => unawaited(_load());
+  void _authChanged() {
+    if (mounted) {
+      setState(() {
+        _control = null;
+        _receiptNote = null;
+        _loadSerial++;
+      });
+    }
+    unawaited(_load());
+  }
+
+  Future<OwnershipUploadGate?> _gate() =>
+      CommunityStore.open().then((s) => OwnershipUploadGate.forStore(s));
+  CommunityAccountClient _client() {
+    final config = CommunityAuthConfig.fromEnvironment;
+    return CommunityAccountClient(
+      supabaseUrl: config.supabaseUrl,
+      publishableKey: config.publishableKey,
+    );
+  }
+
+  Future<void> _load() async {
+    final serial = ++_loadSerial;
+    try {
+      final store = await CommunityStore.open();
+      final gate = await OwnershipUploadGate.forStore(store);
+      final control = await gate?.read();
+      String? note;
+      if (gate != null) {
+        final context = await store.activeContext();
+        if (context != null) {
+          final state = SqlV3State.readOnly(
+            store.db,
+            v3StateScope(
+              owner: gate.owner,
+              local: await store.localDatasetId(),
+              dataset: context['dataset_key'],
+            ),
+          );
+          final saved = await state.read('ownership_receipt_note');
+          if (saved != null && await gate.isCurrent()) {
+            note = ownershipReceiptText({'not_public_reason': saved['code']});
+          }
+        }
+      }
+      if (gate != null && !await gate.isCurrent()) {
+        if (mounted && serial == _loadSerial) {
+          setState(() {
+            _control = null;
+            _receiptNote = null;
+          });
+        }
+        return;
+      }
+      if (serial != _loadSerial) return;
+      if (mounted) setState(() => _receiptNote = note);
+      if (mounted) {
+        setState(() => _control = control?.blocked == true ? control : null);
+      }
+    } catch (_) {
+      if (mounted && serial == _loadSerial) {
+        setState(() {
+          _control = null;
+          _receiptNote = null;
+        });
+      }
+    }
+  }
+
+  Future<void> _refresh() async {
+    await _action(() async {
+      final gate = await _gate();
+      final token = await CommunityAuthService.instance.getAccessToken();
+      if (gate == null || token == null) throw StateError('not_verified');
+      final response = await _client().status(accessToken: token);
+      await gate.accept(response.raw, OwnershipControlSource.status);
+      await _load();
+    });
+  }
+
+  Future<void> _action(Future<void> Function() action) async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _notice = null;
+    });
+    try {
+      await action();
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _notice = '상태를 확인하지 못했습니다. 문의 ID를 복사하거나 잠시 뒤 다시 시도해 주세요.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<OwnershipSupportSummary?> _summary(bool evidence) async {
+    final gate = await _gate();
+    final control = await gate?.read();
+    final version = AppVersion.value;
+    if (gate == null || control?.blocked != true || version == null) {
+      return null;
+    }
+    if (!evidence) return OwnershipSupportSummary.minimum(control!, version);
+    final token = await CommunityAuthService.instance.getAccessToken();
+    if (token == null) return null;
+    final result = await _client().ownershipSupportSummary(
+      accessToken: token,
+      inquiryId: control!.inquiryId!,
+      appVersion: version,
+    );
+    // A support read is not an authenticated status unlock.
+    await gate.accept({
+      'account_upload': result.control.toJson(),
+    }, OwnershipControlSource.receipts);
+    if (result.summary == null) {
+      final status = await _client().status(accessToken: token);
+      await gate.accept(status.raw, OwnershipControlSource.status);
+      await _load();
+      return null;
+    }
+    final live = await gate.read();
+    return live?.inquiryId == result.summary?.inquiryId ? result.summary : null;
+  }
+
+  Future<void> _inquiry() => _action(() async {
+    OwnershipSupportSummary? summary;
+    try {
+      summary = await _summary(true);
+    } catch (_) {
+      summary = await _summary(false);
+    }
+    if (summary == null || !mounted) return;
+    final selected = await previewOwnershipSummary(context, summary);
+    if (selected == null || !mounted) return;
+    final current = await (await _gate())?.read();
+    if (current?.inquiryId != selected.inquiryId) return;
+    final link = OwnershipInquiryLink.fromSummary(selected);
+    final opened = await launchUrl(
+      link.uri,
+      mode: LaunchMode.externalApplication,
+    );
+    if (mounted && (!opened || link.fileFallback)) {
+      setState(
+        () => _notice =
+            '${opened ? '' : '브라우저를 열지 못했습니다. 문의 ID를 복사하고 다시 시도해 주세요. '}마스킹 요약을 저장·공유한 뒤 ${OwnershipInquiryLink.fallbackText}해 주세요.',
+      );
+    }
+  });
+  Future<void> _summaryActions() => _action(() async {
+    final summary = await _summary(true);
+    if (summary == null || !mounted) return;
+    final selected = await previewOwnershipSummary(context, summary);
+    if (selected == null || !mounted) return;
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      builder: (c) => SafeArea(
+        child: Wrap(
+          children: [
+            ListTile(
+              title: const Text('요약 파일 저장'),
+              onTap: () => Navigator.pop(c, 'save'),
+            ),
+            ListTile(
+              title: const Text('요약 파일 공유'),
+              onTap: () => Navigator.pop(c, 'share'),
+            ),
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: Text('첨부는 선택입니다. 양식의 요약 파일 첨부 칸에 첨부해 주세요.'),
+            ),
+          ],
+        ),
+      ),
+    );
+    final current = await (await _gate())?.read();
+    if (current?.inquiryId != selected.inquiryId) return;
+    if (choice == 'save') await _export.save(selected);
+    if (choice == 'share') await _export.share(selected);
+  });
+  @override
+  Widget build(BuildContext context) => _control == null
+      ? (_receiptNote == null
+            ? const SizedBox.shrink()
+            : Padding(
+                padding: const EdgeInsets.all(8),
+                child: Text(_receiptNote!),
+              ))
+      : OwnershipUploadCard(
+          control: _control!,
+          busy: _busy,
+          notice: _notice,
+          onInquiry: _inquiry,
+          onSummary: _summaryActions,
+          onRefresh: _refresh,
+        );
+}
+
+Future<OwnershipSupportSummary?> previewOwnershipSummary(
+  BuildContext context,
+  OwnershipSupportSummary summary,
+) => showDialog<OwnershipSupportSummary>(
+  context: context,
+  builder: (context) {
+    final excluded = <int>{};
+    final omitted = <int, Set<String>>{};
+    return StatefulBuilder(
+      builder: (context, setState) {
+        final selected = summary.selected(omitted, excluded: excluded);
+        return AlertDialog(
+          title: const Text('공개 마스킹 요약 미리보기'),
+          content: SizedBox(
+            width: 440,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text(
+                    'GitHub 문의와 첨부는 공개됩니다. 첨부 없이 문의 ID만으로도 문의할 수 있습니다.',
+                  ),
+                  for (var i = 0; i < summary.evidence.length; i++)
+                    Column(
+                      children: [
+                        CheckboxListTile(
+                          title: Text('마스킹 근거 ${i + 1}'),
+                          value: !excluded.contains(i),
+                          onChanged: (v) => setState(() {
+                            if (v == true) {
+                              excluded.remove(i);
+                            } else {
+                              excluded.add(i);
+                            }
+                          }),
+                        ),
+                        if (!excluded.contains(i))
+                          for (final field in summary.evidence[i].toJson().keys)
+                            CheckboxListTile(
+                              title: Text(switch (field) {
+                                'report_day' => '신고 날짜',
+                                'district' => '시/도·시/군/구',
+                                'report_number_hint' => '신고번호 끝 2자리',
+                                _ => '문의 범위 내용 지문',
+                              }),
+                              value: !(omitted[i]?.contains(field) ?? false),
+                              onChanged: (v) => setState(() {
+                                final fields = omitted.putIfAbsent(i, () => {});
+                                if (v == true) {
+                                  fields.remove(field);
+                                } else {
+                                  fields.add(field);
+                                }
+                              }),
+                            ),
+                      ],
+                    ),
+                  SelectableText(
+                    const JsonEncoder.withIndent(
+                      '  ',
+                    ).convert(selected.toJson()),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('취소'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, selected),
+              child: const Text('이 요약 사용'),
+            ),
+          ],
+        );
+      },
+    );
+  },
+);

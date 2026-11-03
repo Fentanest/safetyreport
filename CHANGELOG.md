@@ -1,3 +1,11 @@
+## D77/D80/D83 ownership mobile
+
+- Preserve pending evidence on ownership and unknown 403 responses; consume live
+  account restriction without rewriting stored ACKs or weakening auth/unit lifetime.
+- Show inquiry ID, optional masked summary preview/export and bounded D80 form URL.
+- Reject manual/automatic official sync while restricted; use existing safe-point
+  stop and resume the original queue/cursor after release. Local viewing remains.
+
 ## D71 integration delta
 
 - Inject campaign slice session issuance from the existing v3 runtime entrypoint,

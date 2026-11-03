@@ -1,5 +1,6 @@
 import '../../support/campaign_lane_sql_fixture.dart';
 import 'dart:async';
+import 'package:safetyreport/community/campaign/campaign_store.dart';
 import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -111,7 +112,50 @@ void main() {
             .where((r) => r.url.path.endsWith('/community-ingest-v3'))
             .length;
         final signs = ingestSigns;
-        final resumed = await send(1);
+        var resumed = await send(1);
+        if (!cached) {
+          expect(resumed.decision, CampaignSendDecision.budgetExhausted);
+          final fixed = (await CampaignStore(
+            store.db,
+          ).loadRun(lane.key))!.checkpoint;
+          expect(fixed['commit_acked'], isNot(true));
+          final evidence = await store.db.rawQuery(
+            "SELECT scope,key,value FROM v3_client_state WHERE key LIKE 'ack:%' OR key LIKE 'receipt:%' ORDER BY scope,key",
+          );
+          expect(evidence, hasLength(2));
+          final next = lane.requests.length;
+          resumed = await send(2);
+          final live = (await CampaignStore(
+            store.db,
+          ).loadRun(lane.key))!.checkpoint;
+          for (final k in [
+            'run_id',
+            'manifest_version',
+            'manifest_sha256',
+            'page_shas',
+            'page_request_ids',
+            'commit_request_id',
+            'reserved_sequences',
+          ]) {
+            expect(live[k], fixed[k], reason: 'same frozen commit $k');
+          }
+          expect(
+            await store.db.rawQuery(
+              "SELECT scope,key,value FROM v3_client_state WHERE key LIKE 'ack:%' OR key LIKE 'receipt:%' ORDER BY scope,key",
+            ),
+            evidence,
+          );
+          final requests = lane.requests.skip(next).toList();
+          expect(requests, hasLength(1));
+          expect(
+            requests.single.url.path,
+            endsWith('/campaign/manifest/commit'),
+          );
+          expect(
+            fixture.decodeBody(requests.single)['request_id'],
+            fixed['commit_request_id'],
+          );
+        }
         expect(resumed.committed, true, reason: 'fault=${resumed.fault}');
         final replay = lane.requests
             .where((r) => r.url.path.endsWith('/community-ingest-v3'))

@@ -30,6 +30,7 @@ import 'source_queue.dart';
 import 'legacy_outbox.dart';
 import 'upload.dart';
 import 'upload_gate.dart';
+import '../ownership/upload_gate.dart';
 import 'wire.dart';
 
 const v3CloudProject = int.fromEnvironment(
@@ -375,7 +376,10 @@ class V3AppRuntime {
     if (identity == null) throw const V3Failure('needs_auth', retryable: false);
     final client = http.Client();
     final config = CommunityAuthConfig.fromEnvironment;
+    final store = await CommunityStore.open();
+    final ownership = await OwnershipUploadGate.forStore(store);
     final api = V3Http(
+      ownershipGate: ownership,
       origin: config.supabaseUrl,
       publicKey: config.publishableKey,
       client: client,
@@ -383,13 +387,7 @@ class V3AppRuntime {
       token: ({String? rejected}) async =>
           (await auth.getAccessTokenResult(rejected: rejected)).accessToken,
     );
-    return V3AppRuntime._(
-      auth,
-      identity,
-      client,
-      api,
-      await CommunityStore.open(),
-    );
+    return V3AppRuntime._(auth, identity, client, api, store);
   }
 
   Future<Map<String, Object?>> prove(

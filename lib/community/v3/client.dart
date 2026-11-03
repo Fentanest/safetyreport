@@ -6,6 +6,7 @@ import '../attestation/handshake.dart';
 import '../attestation/session_contract.dart';
 import '../attestation/attestation_issue.dart';
 import 'canonical.dart';
+import '../ownership/upload_gate.dart';
 
 /// Send-time budget gate: 실제 HTTP send 직전에 호출된다.
 /// true를 돌려줄 때만 한 건을 소비한 것으로 치고 전송한다.
@@ -19,9 +20,13 @@ class V3Failure extends AttestationExchangeFailure {
     super.retryAfter,
     this.reason,
     this.httpStatus,
+    this.queueHold = false,
+    this.definitiveOwnershipRejection = false,
   });
   final String? reason;
   final int? httpStatus;
+  final bool queueHold;
+  final bool definitiveOwnershipRejection;
 }
 
 abstract class V3Api {
@@ -32,7 +37,14 @@ abstract class V3Api {
   });
 }
 
-class V3Http implements V3Api, AttestationTransport {
+abstract interface class OwnershipAwareV3Api {
+  Future<void> checkOwnership(
+    Map<String, Object?> context, {
+    bool refresh = true,
+  });
+}
+
+class V3Http implements V3Api, AttestationTransport, OwnershipAwareV3Api {
   V3Http({
     required this.origin,
     required this.publicKey,
@@ -40,6 +52,7 @@ class V3Http implements V3Api, AttestationTransport {
     required this.token,
     required this.current,
     this.sendGate,
+    this.ownershipGate,
   });
   final String origin, publicKey;
   final http.Client client;
@@ -50,6 +63,54 @@ class V3Http implements V3Api, AttestationTransport {
   /// 첫 시도·401 재시도마다 호출되며, false면 보내지 않고
   /// `budget_exhausted`(retryable)를 던진다. null이면 제한 없다.
   final V3SendGate? sendGate;
+  OwnershipUploadGate? ownershipGate;
+  OwnershipUploadGate? _ownership() =>
+      ownershipGate ??= OwnershipUploadGate.forCurrentUnit();
+
+  @override
+  Future<void> checkOwnership(
+    Map<String, Object?> context, {
+    bool refresh = true,
+  }) async {
+    final gate = _ownership();
+    if (gate == null) return;
+    // Receipt/manifest-only recovery must not spend a fresh batch status on
+    // every slice. Each actual raw batch below still requires live status.
+    if (!refresh && (await gate.read())?.blocked != true) return;
+    // A cached restriction never becomes an auth/DB-owner verdict.
+    if (!await gate.beginStatusProbe()) {
+      throw const V3Failure(
+        'ownership_blocked',
+        retryable: false,
+        queueHold: true,
+        retryAfter: Duration(seconds: 60),
+      );
+    }
+    await post('community-account/status', {
+      'protocol': 1,
+      if (context['connection_id'] != null)
+        'connection_id': context['connection_id'],
+    });
+    try {
+      await gate.requireAllowed();
+    } on OwnershipUploadHold {
+      throw const V3Failure(
+        'ownership_blocked',
+        retryable: false,
+        queueHold: true,
+        retryAfter: Duration(seconds: 60),
+      );
+    }
+  }
+
+  bool _ownershipWrite(String route, Map body) =>
+      route == 'community-ingest-v3' ||
+      route.startsWith('community-ingest-v3/manifest') ||
+      route.endsWith('/commit') ||
+      route.contains('/reconcile') ||
+      route.contains('/challenge/') ||
+      (route.startsWith('community-ingest-v3/attestation/') &&
+          body['purpose'] == 'upload');
   @override
   Future<Map<String, Object?>> nonce(Map<String, Object?> body) =>
       post('community-ingest-v3/attestation/nonce', body);
@@ -66,6 +127,9 @@ class V3Http implements V3Api, AttestationTransport {
       r'^community-(ingest-v3|account)(/[a-z/-]+)?$',
     ).hasMatch(route)) {
       throw ArgumentError('route');
+    }
+    if (route == 'community-ingest-v3') {
+      await checkOwnership(body);
     }
     final plain = utf8.encode(canonicalV3(body));
     if (plain.length > 3 * 1024 * 1024) {
@@ -90,6 +154,18 @@ class V3Http implements V3Api, AttestationTransport {
         })
         ..bodyBytes = bytes;
       final response = await (() async {
+        if (_ownershipWrite(route, body)) {
+          try {
+            await _ownership()?.requireAllowed();
+          } on OwnershipUploadHold {
+            throw const V3Failure(
+              'ownership_blocked',
+              retryable: false,
+              queueHold: true,
+              retryAfter: Duration(seconds: 60),
+            );
+          }
+        }
         // 남은 요청 수·deadline을 실제 send 직전에 소비/검사한다 (P2-D).
         // 401 재시도의 두 번째 전송도 같은 게이트를 탄다.
         if (sendGate != null && !await sendGate!()) {
@@ -114,11 +190,54 @@ class V3Http implements V3Api, AttestationTransport {
       try {
         value = jsonDecode(utf8.decode(responseBytes));
       } on FormatException {
+        if (response.statusCode == 403) {
+          throw const V3Failure(
+            'http_403',
+            retryable: true,
+            queueHold: true,
+            httpStatus: 403,
+            retryAfter: Duration(seconds: 60),
+          );
+        }
         throw const FormatException('response_invalid');
       }
-      if (value is! Map) throw const FormatException('response_invalid');
+      if (value is! Map) {
+        if (response.statusCode == 403) {
+          throw const V3Failure(
+            'http_403',
+            retryable: true,
+            queueHold: true,
+            httpStatus: 403,
+            retryAfter: Duration(seconds: 60),
+          );
+        }
+        throw const FormatException('response_invalid');
+      }
       if (!await current()) {
         throw const V3Failure('context_mismatch', retryable: false);
+      }
+      final controlSource = route == 'community-account/status'
+          ? OwnershipControlSource.status
+          : route.endsWith('/receipts')
+          ? OwnershipControlSource.receipts
+          : OwnershipControlSource.denial;
+      if ((route == 'community-account/status' ||
+              route.endsWith('/receipts') ||
+              response.statusCode == 403) &&
+          value.containsKey('account_upload')) {
+        try {
+          await _ownership()?.accept(value, controlSource);
+        } on FormatException {
+          if (response.statusCode != 403) {
+            throw const V3Failure(
+              'ownership_control_unavailable',
+              retryable: true,
+              queueHold: true,
+              retryAfter: Duration(seconds: 60),
+            );
+          }
+          // An unrecognised 403 still keeps its original pending evidence.
+        }
       }
       if (response.statusCode < 200 || response.statusCode >= 300) {
         final e = value['error'] is Map ? value['error'] as Map : const {};
@@ -128,18 +247,49 @@ class V3Http implements V3Api, AttestationTransport {
             (e['retry_after_seconds'] is int
                 ? e['retry_after_seconds'] as int
                 : 30);
+        final publicCode =
+            code is String && RegExp(r'^[a-z0-9_]{1,80}$').hasMatch(code)
+            ? code
+            : 'request_failed';
+        var definitiveOwnership = false;
+        if (response.statusCode == 403 &&
+            publicCode == 'ownership_blocked' &&
+            (!value.containsKey('ownership_block_version') ||
+                value['ownership_block_version'] == 1) &&
+            e['request_id'] == body['request_id'] &&
+            body['request_id'] is String) {
+          try {
+            definitiveOwnership =
+                AccountUploadControl.parse(value['account_upload']).blocked &&
+                await _ownership()?.isCurrent() == true;
+          } on FormatException {
+            /* malformed/unknown denial never proves no storage */
+          }
+        }
         throw V3Failure(
-          code is String && RegExp(r'^[a-z0-9_]{1,80}$').hasMatch(code)
-              ? code
-              : 'request_failed',
+          publicCode,
+          definitiveOwnershipRejection: definitiveOwnership,
           httpStatus: response.statusCode,
+          queueHold:
+              response.statusCode == 403 &&
+              !const {
+                'signature_invalid',
+                'upload_session_expired',
+                'session_expired',
+                'session_invalid',
+                'attestation_required',
+              }.contains(publicCode),
           retryable:
               e['retryable'] == true ||
               response.statusCode == 429 ||
               response.statusCode >= 500,
           mode: attestationRetryMode(e['retry_mode']),
           reason: publicAttestationReason(e['reason_code']),
-          retryAfter: Duration(seconds: seconds.clamp(1, 86400)),
+          retryAfter: Duration(
+            seconds: response.statusCode == 403
+                ? seconds.clamp(60, 86400)
+                : seconds.clamp(1, 86400),
+          ),
         );
       }
       return value.cast<String, Object?>();

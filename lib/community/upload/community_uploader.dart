@@ -1,3 +1,5 @@
+import '../gate/community_account_client.dart';
+import '../ownership/upload_gate.dart';
 import '../v3/legacy_outbox.dart';
 import '../v3/persistence.dart';
 import 'staging_status_view.dart';
@@ -1376,6 +1378,10 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
         _progress(
           'v3 수신 ${outcome['acked']}건 · 영수증 대기 ${outcome['waiting']}건 · 공개 ${outcome['published']}건 · 비공개 ${outcome['not_public']}건',
         );
+        if (outcome['ownership_blocked'] == 1) {
+          state.errorCode = 'ownership_blocked';
+          return await finish('ownership_blocked');
+        }
         return await finish(
           outcome['waiting']! > 0
               ? 'partial'
@@ -1391,6 +1397,11 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
         runtime?.client.close();
         await store.releaseLease('upload', owner);
       }
+    }
+    final ownership = await OwnershipUploadGate.forStore(store);
+    if ((await ownership?.read())?.blocked == true) {
+      state.errorCode = 'ownership_blocked';
+      return finish('ownership_blocked');
     }
     final client = CommunityIngestClient(
       supabaseUrl: supabaseUrl,
@@ -1725,6 +1736,50 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
         policy.errorOf('request_too_large', null, code: 'payload_too_large'),
       );
     }
+    final ownership = await OwnershipUploadGate.forStore(
+      store,
+      current: () => _sameScope(store, ctx),
+    );
+    try {
+      if (ownership != null) {
+        final status =
+            await CommunityAccountClient(
+              supabaseUrl: supabaseUrl,
+              publishableKey: publishableKey,
+              client: _httpClient,
+            ).status(
+              accessToken: token,
+              connectionId: ctx['connection_id'] as String?,
+            );
+        await ownership.accept(status.raw, OwnershipControlSource.status);
+        await ownership.requireAllowed();
+      }
+    } on OwnershipUploadHold {
+      return (
+        const _Sent(notSent: true),
+        policy.errorOf('server_busy', 403, code: 'ownership_blocked', hint: 60),
+      );
+    } on FormatException {
+      return (
+        const _Sent(notSent: true),
+        policy.errorOf(
+          'server_busy',
+          null,
+          code: 'ownership_control_unavailable',
+          hint: 60,
+        ),
+      );
+    } on CommunityAccountError catch (error) {
+      return (
+        const _Sent(notSent: true),
+        policy.errorOf(
+          error.isAuth ? 'auth_required' : 'server_busy',
+          error.httpStatus,
+          code: error.code,
+          hint: 60,
+        ),
+      );
+    }
     if (!await _sameScope(store, ctx) ||
         !await _markInFlight(store, batch, owner, ctx)) {
       return (
@@ -1739,7 +1794,17 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
       body,
       compressed: envelope['protocol'] == 2,
     );
-    final interp = policy.interpretResponse(
+    if (transport.status == 403 && transport.body != null) {
+      try {
+        final value = jsonDecode(utf8.decode(transport.body!));
+        if (value is Map) {
+          await ownership?.accept(value, OwnershipControlSource.denial);
+        }
+      } on FormatException {
+        /* unknown 403 retains pending rows below */
+      }
+    }
+    final decodedPolicy = policy.interpretResponse(
       [for (final row in batch) row.eventId],
       transport.status,
       transport.headers,
@@ -1747,6 +1812,16 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
       _now(),
       protocol: envelope['protocol'] as int,
     );
+    final interp =
+        transport.status == 403 && decodedPolicy.errorClass == 'server_busy'
+        ? policy.errorOf(
+            'server_busy',
+            403,
+            code: decodedPolicy.code,
+            hint: max(decodedPolicy.hint ?? 0, 60),
+            requestId: decodedPolicy.requestId,
+          )
+        : decodedPolicy;
     if (interp.code == 'maintenance' && transport.status == 503) {
       // 서버 점검(업로드 일시 중지): 중지 판정·재개 시각을 저장한다(백그라운드 isolate 도 같은 값을 본다).
       try {

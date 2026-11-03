@@ -72,6 +72,9 @@ Map<String, Object?> compactV3Ack(Map source) => {
             'publication_status',
             'not_public_reason',
           ]),
+          if (row['error'] is Map &&
+              (row['error'] as Map)['code'] == 'ownership_excluded')
+            'error': {'code': 'ownership_excluded'},
           if (row['content'] is Map)
             'content': compactV3Content(row['content'] as Map),
         },
@@ -132,3 +135,12 @@ Future<void> writeV3Metadata(
     throw const V3StorageWait();
   }
 }
+
+String? ownershipReceiptText(Map row) => switch (row['not_public_reason']) {
+  'ownership_review' => '공유 업로드가 보류되었습니다. 운영자에게 문의해 주세요.',
+  'ownership_excluded' => '운영자 확인으로 공유 제외',
+  _ =>
+    row['error'] is Map && (row['error'] as Map)['code'] == 'ownership_excluded'
+        ? '운영자 확인으로 공유 제외'
+        : null,
+};

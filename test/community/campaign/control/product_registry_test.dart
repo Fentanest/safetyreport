@@ -26,6 +26,7 @@ import '../campaign_lane_test.dart' as data;
 class _Io extends SliceProductIo {
   late http.Client client;
   late Map<String, Object?> snapshot;
+  late List<http.Request> requests;
   int sessions = 0, signs = 0;
   int next = 0;
   @override
@@ -118,7 +119,8 @@ void main() {
     );
     final io = _Io()
       ..client = lane.mockClient
-      ..snapshot = lane.snapshot;
+      ..snapshot = lane.snapshot
+      ..requests = lane.requests;
     ConsentCatchup.protocolResolver = (_) async => CatchupProtocol.v3;
     ConsentCatchup.directiveProvider = (_) async => CatchupDirective(
       key: lane.key,
@@ -153,6 +155,117 @@ void main() {
     networkAllowed: () async => network,
   ).runSlice('D71-real-registry');
 
+  // D77 adds one authenticated status read before the raw batch. Keep the
+  // product maxRequests=4: ACK+receipt+manifest consume this slice; commit is
+  // resumed in the next slice from the SAME frozen identity/evidence.
+  Future<SliceResult> commitAcrossBudgetedSlices(
+    ProductUnitHarness h,
+    _Io io,
+    CampaignRunKey key,
+    List<SliceUnit> units,
+  ) async {
+    final requestStart = io.requests.length;
+    final first = await slice(h, units);
+    expect(first.status, SliceStatus.ran);
+    final partial = (await CampaignStore(h.store.db).loadRun(key))!;
+    expect(partial.checkpoint['commit_acked'], isNot(true));
+    expect(partial.checkpoint['next_page'], partial.checkpoint['total_pages']);
+    final fixed = Map<String, Object?>.from(partial.checkpoint);
+    final evidence = await h.store.db.rawQuery(
+      "SELECT scope,key,value FROM v3_client_state WHERE key LIKE 'ack:%' OR key LIKE 'receipt:%' ORDER BY scope,key",
+    );
+    expect(
+      evidence.where((r) => (r['key'] as String).startsWith('ack:')),
+      hasLength(1),
+    );
+    expect(
+      evidence.where((r) => (r['key'] as String).startsWith('receipt:')),
+      hasLength(1),
+    );
+    final firstHttp = io.requests.sublist(requestStart);
+    expect(firstHttp.length, lessThanOrEqualTo(4));
+    expect(
+      firstHttp.where((r) => r.url.path.endsWith('/community-ingest-v3')),
+      hasLength(1),
+    );
+    expect(
+      firstHttp.where((r) => r.url.path.endsWith('/receipts')),
+      hasLength(1),
+    );
+    expect(
+      firstHttp.where((r) => r.url.path.endsWith('/campaign/manifest')),
+      hasLength(1),
+    );
+    expect(
+      firstHttp.where((r) => r.url.path.endsWith('/campaign/manifest/commit')),
+      isEmpty,
+    );
+    expect(
+      (await h.native.l.rows(
+        'participant',
+      )).every((p) => p['state'] == 'ended'),
+      isTrue,
+    );
+    expect(
+      (await h.native.l.rows('permit')).every((p) => p['state'] == 'closed'),
+      isTrue,
+    );
+    expect(partial.nextRetryAt, isNotNull);
+    h.native.wall = partial.nextRetryAt!.millisecondsSinceEpoch + 1;
+    final secondStart = io.requests.length;
+    final second = await slice(h, units);
+    expect(second.status, SliceStatus.ran);
+    final complete = (await CampaignStore(h.store.db).loadRun(key))!;
+    expect(complete.checkpoint['commit_acked'], isTrue);
+    for (final key in [
+      'run_id',
+      'manifest_version',
+      'manifest_sha256',
+      'page_shas',
+      'page_request_ids',
+      'commit_request_id',
+      'reserved_sequences',
+    ]) {
+      expect(
+        complete.checkpoint[key],
+        fixed[key],
+        reason: 'frozen $key survives the slice boundary',
+      );
+    }
+    expect(
+      await h.store.db.rawQuery(
+        "SELECT scope,key,value FROM v3_client_state WHERE key LIKE 'ack:%' OR key LIKE 'receipt:%' ORDER BY scope,key",
+      ),
+      evidence,
+    );
+    final secondHttp = io.requests.sublist(secondStart);
+    expect(secondHttp.length, lessThanOrEqualTo(4));
+    expect(
+      secondHttp.where((r) => r.url.path.endsWith('/community-ingest-v3')),
+      isEmpty,
+    );
+    expect(secondHttp.where((r) => r.url.path.endsWith('/receipts')), isEmpty);
+    expect(
+      secondHttp.where((r) => r.url.path.endsWith('/campaign/manifest')),
+      isEmpty,
+    );
+    final commits = secondHttp
+        .where((r) => r.url.path.endsWith('/campaign/manifest/commit'))
+        .toList();
+    expect(
+      commits,
+      hasLength(1),
+      reason: 'one commit effect, no raw/receipt/manifest replay',
+    );
+    final body = data.decodeBody(commits.single);
+    expect(body['request_id'], fixed['commit_request_id']);
+    expect(body['run_id'], fixed['run_id']);
+    expect(body['manifest_version'], fixed['manifest_version']);
+    expect(body['manifest_sha256'], fixed['manifest_sha256']);
+    expect(body['sequence'], (fixed['reserved_sequences'] as List).last);
+    return second;
+  }
+
   test(
     'defaultUnits registers all six without I/O; actual slice reaches every owner SQL writer in order',
     () async {
@@ -175,7 +288,7 @@ void main() {
         defaults.first,
         ...SliceUnitRegistry.product(h.store, io: x.io).units(),
       ];
-      final result = await slice(h, units);
+      final result = await commitAcrossBudgetedSlices(h, x.io, x.key, units);
       expect(result.status, SliceStatus.ran, reason: '$result');
       final participants = await h.native.l.rows('participant');
       final byHandle = {for (final p in participants) p['handle']: p['unit']};
@@ -187,7 +300,11 @@ void main() {
       final row = (await CampaignStore(h.store.db).loadRun(x.key))!;
       expect(row.checkpoint['commit_acked'], isTrue);
       expect(row.leaseOwner, isNull);
-      expect(x.io.sessions, 2, reason: 'one U-N and one U-R issuance');
+      expect(
+        x.io.sessions,
+        3,
+        reason: 'two budgeted U-N slices and U-R only after committed manifest',
+      );
       expect(await h.store.db.query('campaign_reconcile_rec'), isNotEmpty);
       final started = result.trace.where((v) => v.startsWith('run:')).toList();
       expect(started, [
@@ -203,7 +320,9 @@ void main() {
       final x = await setup();
       final h = x.h;
       final product = SliceUnitRegistry.product(h.store, io: x.io).units();
-      final sent = await slice(h, [product.first]);
+      final sent = await commitAcrossBudgetedSlices(h, x.io, x.key, [
+        product.first,
+      ]);
       expect(sent.status, SliceStatus.ran);
       expect(
         (await CampaignStore(

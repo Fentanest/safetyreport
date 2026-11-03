@@ -17,6 +17,7 @@ bool rawV2Ready(Map<String, Object?> status) {
 Map<String, Object?> cachedIngestStatus(Map<String, Object?> status) {
   final consent = status['consent'], ingest = status['ingest'];
   return {
+    if (status['ownership_block_version'] == 1) 'ownership_block_version': 1,
     'consent': {
       for (final k in ['state', 'grant_id', 'policy_version'])
         k: consent is Map ? consent[k] : null,

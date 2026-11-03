@@ -13,6 +13,7 @@ import 'campaign_target.dart';
 import 'legacy_outbox.dart';
 import 'product_authority.dart';
 import 'source_queue.dart' show v3FinalSourceStates;
+import '../ownership/upload_gate.dart';
 export 'settlement.dart';
 
 /// 복구 batch의 소유 lane·generation namespace (P2-A handoff).
@@ -51,6 +52,7 @@ class V3Upload {
   final Future<Map<String, Object?>?> Function(Map<String, Object?> input)?
   journalEvidence;
   final Future<bool> Function(DatabaseExecutor)? legacyCurrent;
+
   /// M1e: stores an ACK's challenge in the same transaction as the ACK.
   /// Null keeps the lane exactly as before (tests, tools).
   final V3ChallengeJoin? challenge;
@@ -500,7 +502,7 @@ class V3Upload {
         accountId: accountId,
       );
     } on V3Failure catch (error) {
-      if (error.retryable && error.code != 'cooldown') {
+      if ((error.retryable || error.queueHold) && error.code != 'cooldown') {
         try {
           await state.write('retry', {
             'after_ms': now().add(error.retryAfter).millisecondsSinceEpoch,
@@ -528,6 +530,21 @@ class V3Upload {
     String? accountId,
   }) async {
     await fence();
+    V3Failure? ownershipHold;
+    if (api is OwnershipAwareV3Api) {
+      try {
+        await (api as OwnershipAwareV3Api).checkOwnership({
+          'connection_id': binding?['connection_id'],
+        }, refresh: false);
+      } on V3Failure catch (error) {
+        if (error.code != 'ownership_blocked' ||
+            !error.queueHold ||
+            purpose == 'campaign') {
+          rethrow;
+        }
+        ownershipHold = error;
+      }
+    }
     final result = V3UploadResult();
     final campaignAudit = V3CampaignTargets(
       state: state,
@@ -547,6 +564,22 @@ class V3Upload {
         ? campaignAudit.allowsEvent(id)
         : campaignAudit.allowsOutsideCampaign(id) ||
               selectedNormalEvents.contains(id);
+    if (ownershipHold != null) {
+      // Upload restriction does not hide already stored ACK/receipt evidence.
+      // Read-only receipt queries remain bounded and no new event is selected.
+      await _repairReceiptWork();
+      if (((await state.read('retry'))?['after_ms'] as int? ?? 0) <=
+          now().millisecondsSinceEpoch) {
+        await _pollDueReceipts(
+          result,
+          datasetKey,
+          pollStoredReceipts: pollStoredReceipts,
+          eventAllowed: campaignAudit.allowsOutsideCampaign,
+        );
+      }
+      result['ownership_blocked'] = 1;
+      return result;
+    }
     final settled = <String>{};
     Future<bool> networkAllowed() async =>
         ((await state.read('retry'))?['after_ms'] as int? ?? 0) <=
@@ -1107,12 +1140,7 @@ class V3Upload {
               if (moved) {
                 result['quarantined'] = result['quarantined']! + 1;
               } else {
-                await _rememberLateAck(
-                  id,
-                  ack,
-                  body: body,
-                  verified: false,
-                );
+                await _rememberLateAck(id, ack, body: body, verified: false);
               }
             }
             continue;
@@ -1142,7 +1170,12 @@ class V3Upload {
           }
           rethrow;
         } on V3Failure catch (error) {
-          final transition = _failureTransition(error);
+          // A 403 is not a durable per-event decision. Keep the exact pending
+          // body/event/content for rediscovery; no quarantine or new UUID.
+          if (error.queueHold && !error.definitiveOwnershipRejection) rethrow;
+          final transition = error.definitiveOwnershipRejection
+              ? 'renew'
+              : _failureTransition(error);
           if (transition == 'renew' && body != null) {
             // Preserve event/origin and exact rejected request for audit. Only
             // definitive session errors permit a new envelope next time.
@@ -1174,6 +1207,11 @@ class V3Upload {
       }
       final row = (ack['results'] as List).single as Map;
       if (row['status'] == 'rejected') {
+        if (row['error'] is Map &&
+            (row['error'] as Map)['code'] == 'ownership_excluded') {
+          result['ownership_excluded'] =
+              (result['ownership_excluded'] ?? 0) + 1;
+        }
         result['blocked'] = result['blocked']! + 1;
         continue;
       }
@@ -1483,6 +1521,12 @@ class V3Upload {
                   jsonEncode(compactV3Ack(ack)))) {
         throw const V3StorageWait();
       }
+      if (row['error'] is Map &&
+          (row['error'] as Map)['code'] == 'ownership_excluded') {
+        await tx.write('ownership_receipt_note', {
+          'code': 'ownership_excluded',
+        });
+      }
       await tx.write('ack:$id', ack);
       await challenge?.applyAtAckTx(
         tx,
@@ -1504,6 +1548,11 @@ class V3Upload {
       await recordCampaignDelivery(tx, id);
       await tx.remove('batch:$id');
     });
+    if (changed &&
+        row['error'] is Map &&
+        (row['error'] as Map)['code'] == 'ownership_excluded') {
+      OwnershipUploadGate.notifyChanged();
+    }
     if (!changed && freshAck) {
       await _rememberLateAck(id, ack, body: body, verified: true);
     }
@@ -1693,12 +1742,24 @@ class V3Upload {
             // due 재조회는 저장된 값에서 가져온다.
             '_head_namespace': q.headNamespace,
           });
+          if (notPublic &&
+              (row['not_public_reason'] == 'ownership_review' ||
+                  row['not_public_reason'] == 'ownership_excluded')) {
+            await tx.write('ownership_receipt_note', {
+              'code': row['not_public_reason'],
+            });
+          }
           if (published) {
             await tx.remove('receipt_due:${q.id}');
           } else {
             await tx.write('receipt_due:${q.id}', {'ms': nextMs});
           }
         });
+        if (notPublic &&
+            (row['not_public_reason'] == 'ownership_review' ||
+                row['not_public_reason'] == 'ownership_excluded')) {
+          OwnershipUploadGate.notifyChanged();
+        }
         final bucket = published
             ? 'published'
             : (notPublic ? 'not_public' : 'waiting');

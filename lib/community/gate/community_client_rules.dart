@@ -122,6 +122,9 @@ AccountResponse classifyAccountResponse(
     }
   }
   final extra = <String, Object?>{};
+  if (json is Map && json['account_upload'] is Map) {
+    extra['account_upload'] = json['account_upload'];
+  }
   if (err['active_writer'] is Map) {
     extra['active_writer'] = (err['active_writer'] as Map)
         .cast<String, Object?>();

@@ -646,7 +646,7 @@ class CampaignSender {
                   committed: false);
         }
         return CampaignSendResult(
-            decision: e.retryable
+            decision: (e.retryable || e.queueHold)
                 ? CampaignSendDecision.notReady
                 : CampaignSendDecision.rejected,
             pagesSent: sent,
@@ -733,7 +733,7 @@ class CampaignSender {
                   committed: false);
         }
         return CampaignSendResult(
-            decision: e.retryable
+            decision: (e.retryable || e.queueHold)
                 ? CampaignSendDecision.notReady
                 : CampaignSendDecision.rejected,
             pagesSent: sent,
@@ -840,7 +840,7 @@ class CampaignSender {
                 committed: false);
       }
       return CampaignSendResult(
-          decision: e.retryable
+          decision: (e.retryable || e.queueHold)
               ? CampaignSendDecision.notReady
               : CampaignSendDecision.rejected,
           pagesSent: sent,

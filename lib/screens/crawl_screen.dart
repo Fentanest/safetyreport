@@ -288,7 +288,15 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
       SyncEngine.start(fullSync: fullSync).then((result) async {
         // 다른 작업(다시 불러오기·개별 동기화)이 작업 소유권을 갖고 있으면 이벤트 없이 busy 로 끝난다 —
         // 진행 표시를 풀고, 언제 다시 누르면 되는지 알린다(2026-10-25 사용자 결정).
-        if (!mounted || !result.busy || SyncEngine.isRunning) return;
+        if (!mounted) return;
+        if (result.admissionReason == SyncAdmissionReason.ownershipBlocked) {
+          _setRunning(false);
+          setState(
+            () => _logLines.add('[안내] ${SyncAdmissionDenied.ownershipMessage}'),
+          );
+          return;
+        }
+        if (!result.busy || SyncEngine.isRunning) return;
         final remaining = await SyncOperationAdmission.busyRemaining();
         if (!mounted) return;
         _setRunning(false);
@@ -576,9 +584,7 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
     return Scaffold(
       appBar: AppBar(
         title: const Text('데이터 동기화'),
-        actions: [
-          const SettingsActionButton(),
-        ],
+        actions: [const SettingsActionButton()],
       ),
       body: _withLogPanel(
         // 상태 카드는 내용 높이만 쓰고 남는 세로 공간은 로그 창이 받는다.
@@ -833,9 +839,7 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
     return Scaffold(
       appBar: AppBar(
         title: const Text('크롤링 제어'),
-        actions: [
-          const SettingsActionButton(),
-        ],
+        actions: [const SettingsActionButton()],
       ),
       body: _withLogPanel(
         // 크롤링 중에는 제어 영역을 줄이고(넘치면 스크롤) 로그 창을 넓힌다.

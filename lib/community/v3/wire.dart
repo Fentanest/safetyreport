@@ -171,6 +171,15 @@ void validateV3Ack(
       'quarantined',
       'rejected',
     ].contains(status);
+    final exclusion =
+        value['error'] is Map &&
+        (value['error'] as Map)['code'] == 'ownership_excluded';
+    if (exclusion &&
+        (status != 'rejected' ||
+            value['durable'] != false ||
+            value['receipt_id'] != null)) {
+      throw const FormatException('ack_conflict');
+    }
     if (status != 'rejected' && (known || value['content'] != null)) {
       final e = events[value['event_id']] as Map, c = value['content'];
       if (value['durable'] != true ||

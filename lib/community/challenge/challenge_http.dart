@@ -9,6 +9,8 @@
 /// verdict).
 library;
 
+import '../ownership/upload_gate.dart';
+
 import 'dart:async';
 import 'dart:convert';
 
@@ -23,9 +25,7 @@ typedef ChallengeIdentity = ({String owner, String loginEpoch});
 final _challengeUuid = RegExp(
   r'^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
 );
-final _utcStamp = RegExp(
-  r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$',
-);
+final _utcStamp = RegExp(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$');
 
 const challengeOutcomes = {
   'passed',
@@ -65,7 +65,10 @@ class ChallengeHttpTransport implements ChallengeTransport {
   final int maxResponseBytes;
 
   @override
-  Future<ReceivedOutcome> sendReceived(ChallengeJob job, String requestId) async {
+  Future<ReceivedOutcome> sendReceived(
+    ChallengeJob job,
+    String requestId,
+  ) async {
     final challengeId = job.challenge.id;
     if (!_challengeUuid.hasMatch(challengeId)) {
       return const ReceivedRetry('route_invalid');
@@ -84,7 +87,14 @@ class ChallengeHttpTransport implements ChallengeTransport {
     if (access == null || access.isEmpty) {
       return const ReceivedRetry('login_unavailable');
     }
+    final ownership = OwnershipUploadGate.forCurrentUnit();
     for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        await ownership?.requireAllowed();
+      } on OwnershipUploadHold {
+        return const ReceivedRetry('ownership_blocked');
+      }
+
       // Synchronous-looking recheck right before the physical send.
       final live = await identity();
       if (live == null ||
@@ -125,6 +135,13 @@ class ChallengeHttpTransport implements ChallengeTransport {
         decoded = jsonDecode(utf8.decode(response.bodyBytes));
       } catch (_) {
         decoded = null;
+      }
+      if (decoded is Map && decoded.containsKey('account_upload')) {
+        try {
+          await ownership?.accept(decoded, OwnershipControlSource.denial);
+        } on FormatException {
+          return const ReceivedRetry('ownership_control_unavailable');
+        }
       }
       if (response.statusCode == 401 && attempt == 0) {
         access = await token(rejected: access);

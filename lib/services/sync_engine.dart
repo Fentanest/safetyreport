@@ -84,6 +84,7 @@ class SyncRunResult {
     this.listComplete = false,
     this.cancelled = false,
     this.busy = false,
+    this.admissionReason,
   });
 
   final int done;
@@ -96,6 +97,7 @@ class SyncRunResult {
   final bool listComplete;
   final bool cancelled;
   final bool busy;
+  final SyncAdmissionReason? admissionReason;
   final String? errorMessage;
 }
 
@@ -363,6 +365,14 @@ class SyncEngine {
         ),
         openStore: openCommunityStoreForTest,
       );
+    } on SyncAdmissionDenied catch (e) {
+      return SyncRunResult(
+        done: 0,
+        errors: 0,
+        failed: true,
+        admissionReason: e.reason,
+        errorMessage: SyncAdmissionDenied.ownershipMessage,
+      );
     } catch (_) {
       result = SyncRunResult(
         done: 0,
@@ -401,7 +411,7 @@ class SyncEngine {
       backgroundWorker: params['backgroundWorker'] != false,
     );
     // 소유권 경쟁으로 시작하지 못했으면(sync_busy) 보류를 유지하고 다음 기회에 다시.
-    if (result.busy) return false;
+    if (result.busy || result.admissionReason != null) return false;
     // 중지·소유권 상실로 시작하지 못했으면 보류를 유지한다.
     if (result.cancelled) return false;
     // 게이트·초기화 대기·저장소 확인 실패로 실행하지 못했으면 보류를 유지한다.
@@ -583,6 +593,7 @@ class SyncEngine {
         cancelled: true,
       );
     }
+    await SyncOperationAdmission.checkOwnership();
     _log('총 $totalCount건 발견');
     final inventory = ListInventory(totalCount, retainIds: false);
     final isRebuild = rebuildRunId != null;

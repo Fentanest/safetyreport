@@ -1,4 +1,7 @@
 import '../cloud_availability.dart';
+import '../ownership/support_summary.dart';
+import '../ownership/upload_gate.dart';
+import '../community_store.dart' show newUuidV4;
 import 'dart:async';
 import 'dart:convert';
 
@@ -61,6 +64,35 @@ class CommunityAccountClient {
         'connection_id': connectionId,
     }, accessToken);
     return CommunityAccountStatus.parse(json);
+  }
+
+  Future<OwnershipSupportResponse> ownershipSupportSummary({
+    required String accessToken,
+    required String inquiryId,
+    required String appVersion,
+    bool includeEvidence = true,
+  }) async {
+    if (!AccountUploadControl.inquiryPattern.hasMatch(inquiryId) ||
+        !ownershipVersion(appVersion)) {
+      throw const FormatException('ownership_summary_invalid');
+    }
+    final value = await _postAbsolute(
+      'community-ingest-v3/ownership-support-summary',
+      {
+        'protocol': 3,
+        'request_id': newUuidV4(),
+        'inquiry_id': inquiryId,
+        'app_version': appVersion,
+        'include_evidence': includeEvidence,
+      },
+      accessToken,
+      maxResponseBytes: ownershipSummaryMaxBytes,
+    );
+    return OwnershipSupportResponse.parse(
+      value,
+      inquiryId: inquiryId,
+      appVersion: appVersion,
+    );
   }
 
   /// 지금 필수 동의 정책(버전·해시·본문, 계약 account-api.md `policy`, 2026-09-27).
@@ -173,9 +205,19 @@ class CommunityAccountClient {
     String action,
     Map<String, Object?> body,
     String accessToken,
-  ) async {
+  ) => _postAbsolute('community-account/$action', {
+    'protocol': 1,
+    ...body,
+  }, accessToken);
+
+  Future<Map<String, Object?>> _postAbsolute(
+    String route,
+    Map<String, Object?> body,
+    String accessToken, {
+    int? maxResponseBytes,
+  }) async {
     final uri = Uri.parse(
-      '${supabaseUrl.replaceFirst(RegExp(r'/+$'), '')}/functions/v1/community-account/$action',
+      '${supabaseUrl.replaceFirst(RegExp(r'/+$'), '')}/functions/v1/$route',
     );
     final owned = CloudHttpClient(_client ?? http.Client());
     final version = await versionHeaders();
@@ -189,9 +231,15 @@ class CommunityAccountClient {
               'Content-Type': 'application/json',
               ...version,
             },
-            body: jsonEncode({'protocol': 1, ...body}),
+            body: jsonEncode(body),
           )
           .timeout(timeout);
+      if (maxResponseBytes != null && res.bodyBytes.length > maxResponseBytes) {
+        throw const CommunityAccountError(
+          code: 'summary_too_large',
+          message: '요약 크기를 확인하지 못했습니다.',
+        );
+      }
       return _decode(
         res.statusCode,
         utf8.decode(res.bodyBytes, allowMalformed: true),
