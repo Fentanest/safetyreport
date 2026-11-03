@@ -201,7 +201,7 @@ void main() {
         if(retry && tokenCalls==3) expect(rejected,'synthetic-2');
         return 'synthetic-$tokenCalls';
       },current:()async=>true)..ownershipGate=gate;
-      final sending=transport.post('community-ingest-v3',seed.sent.single,compressed:true);
+      final sending=transport.post('community-ingest-v3',{...seed.sent.single,'account_control_revision':'9'},compressed:true);
       await tokenEntered.future.timeout(const Duration(seconds:10));
       excluded=true;
       expect(await gate.acceptSnapshot(OwnershipSnapshot('2',c.allowedCtl('9'),[OwnershipExclusion.parse(c.exJson(c.e1,v3SourceKey('r')))],[])),isTrue);

@@ -1,5 +1,7 @@
 import '../manifest_result.dart';
 import '../cloud_availability.dart';
+import '../ownership/send_coordinator.dart';
+import '../ownership/upload_gate.dart';
 // community-ingest REST 클라이언트.
 //
 // POST {url}/functions/v1/community-ingest — apikey + Bearer.
@@ -19,13 +21,18 @@ class CommunityIngestClient {
     required this.publishableKey,
     http.Client? httpClient,
     this.clientVersion = '',
-  }) : _http = CloudHttpClient(httpClient ?? http.Client()),
-       _ownsClient = httpClient == null;
+  }) : _raw = httpClient ?? http.Client(),
+       _ownsClient = httpClient == null {
+    _http = CloudHttpClient(_raw);
+  }
+
+  /// The raw sink of the egress: no cooldown/lease wrapper above it.
+  final http.Client _raw;
 
   final String supabaseUrl;
   final String publishableKey;
   final String clientVersion;
-  final http.Client _http;
+  late final http.Client _http;
   final bool _ownsClient;
 
   static const int maxResponseBytes = 1024 * 1024;
@@ -46,7 +53,9 @@ class CommunityIngestClient {
     List<int> body, {
     Duration timeout = const Duration(seconds: 30),
     bool compressed = false,
+    OwnershipUploadGate? ownership,
   }) async {
+    final plain = body;
     if (compressed) body = gzip.encode(body);
     if (body.length > (compressed ? 512 * 1024 : 256 * 1024)) {
       return const IngestTransport(
@@ -61,21 +70,34 @@ class CommunityIngestClient {
       if (!abort.isCompleted) abort.complete();
     });
     try {
-      final request =
-          http.AbortableRequest(
-              'POST',
-              _ingestUri(),
-              abortTrigger: abort.future,
-            )
-            ..followRedirects = false
-            ..headers.addAll({
-              ..._headers(accessToken),
-              if (compressed) 'Content-Encoding': 'gzip',
-            })
-            ..bodyBytes = body;
-      final response = await _http
-          .send(request)
-          .timeout(timeout + const Duration(seconds: 1));
+      final http.StreamedResponse response;
+      if (ownership == null) {
+        // No ownership gate (tools/tests): the plain wrapped client.
+        final request =
+            http.AbortableRequest(
+                'POST',
+                _ingestUri(),
+                abortTrigger: abort.future,
+              )
+              ..followRedirects = false
+              ..headers.addAll({
+                ..._headers(accessToken),
+                if (compressed) 'Content-Encoding': 'gzip',
+              })
+              ..bodyBytes = body;
+        response = await _http
+            .send(request)
+            .timeout(timeout + const Duration(seconds: 1));
+      } else {
+        response = await _viaEgress(
+          ownership,
+          accessToken,
+          plain,
+          compressed,
+          abort.future,
+          timeout,
+        );
+      }
       final bytes = <int>[];
       await for (final chunk in response.stream.timeout(timeout)) {
         final room = maxResponseBytes - bytes.length;
@@ -101,6 +123,51 @@ class CommunityIngestClient {
       timer.cancel();
       if (!abort.isCompleted) abort.complete(); // 읽기를 끝냈거나 실패했으면 남은 연결을 끊는다
     }
+  }
+
+  /// D95: prepare (cooldown/probe lease, token, budget) -> fenced synchronous
+  /// commit -> response observed OUTSIDE the fence. The request goes out only
+  /// through [OwnershipEgress]; the cloud wrapper is never the final sink.
+  Future<http.StreamedResponse> _viaEgress(
+    OwnershipUploadGate ownership,
+    String accessToken,
+    List<int> plain,
+    bool compressed,
+    Future<void> abort,
+    Duration timeout,
+  ) async {
+    final envelope = (jsonDecode(utf8.decode(plain)) as Map)
+        .cast<String, Object?>();
+    final packet = FrozenPacket(
+      kind: EgressKind.v2Raw,
+      route: 'community-ingest',
+      body: envelope,
+      compressed: compressed,
+      jsonEncoding: true,
+      abortTrigger: abort,
+      followRedirects: false,
+    );
+    final egress = OwnershipEgress(
+      sink: _raw,
+      origin: supabaseUrl,
+      publicKey: publishableKey,
+      readiness: ownership.readiness,
+      fenceKey: ownership.dbNamespace,
+    );
+    final probe = http.Request('POST', _ingestUri());
+    final cloud = CloudAvailability.shared;
+    final pass = await cloud?.admit(probe);
+    if (pass?.refusal != null) return pass!.refusal!;
+    final prepared = await egress.prepareAttempt(
+      packet,
+      current: () async => true,
+      token: ({rejected}) async => accessToken,
+    );
+    final submission = await egress.submit(packet, prepared);
+    if (cloud == null || pass == null) {
+      return submission.response.timeout(timeout + const Duration(seconds: 1));
+    }
+    return cloud.complete(pass, probe, () => submission.response);
   }
 
   /// 실행 끝에 닫는다(실행 단위로 client 하나 — 주입받은 client 는 호출자가 닫는다).

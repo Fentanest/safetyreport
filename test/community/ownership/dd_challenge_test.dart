@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart' as core;
 import 'package:safetyreport/community/ownership/upload_gate.dart';
+import 'package:safetyreport/community/ownership/send_coordinator.dart';
 import 'package:safetyreport/community/ownership/common_status.dart';
 import 'package:safetyreport/community/challenge/challenge_http.dart';
 import 'package:safetyreport/community/challenge/challenge_store.dart';
@@ -52,7 +53,9 @@ void main() {
       }),identity:()async=>(owner:data.account,loginEpoch:'A-1'),token:({rejected})async=>'synthetic',clock:()=>data.t0.add(const Duration(seconds:1)));
       expect(await t.sendReceived(job,rid),isA<ReceivedRetry>());
       await gate.acceptSnapshot(snap('12'));
+      final submittedBefore=OwnershipEgress.debugSubmitted.length;
       final second=await t.sendReceived(job,rid);
+      expect(OwnershipEgress.debugSubmitted.length-submittedBefore,1,reason:'the raw sink was entered once, through a CommitPermit');
       print('ACR RECEIVED replay: id=${bodies.map((b)=>b['request_id']).toList()} acr=${bodies.map((b)=>b['account_control_revision']).toList()} outcome=${second.runtimeType}');
       File('/dev/null').writeAsStringSync(jsonEncode(bodies));
       expect(second,isA<ReceivedAck>(),reason:'4fe8a877 checks stored received request digest before ACR: exact old bytes must replay');

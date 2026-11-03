@@ -764,6 +764,7 @@ void main() {
       }
 
       final body = {
+        'account_control_revision': '9', // D95: equals the applied control
         'events': [
           {'source_report_id': 'r'},
         ],

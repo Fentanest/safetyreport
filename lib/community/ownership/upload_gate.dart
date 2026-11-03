@@ -1,8 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
 import 'admission.dart';
+import 'applied_view.dart';
+import 'send_coordinator.dart' show PublicationFence;
 import 'common_status.dart';
 import '../v3/wire.dart' show v3SourceKey;
+export 'applied_view.dart';
 export 'admission.dart'
     show
         AccountUploadControl,
@@ -18,15 +21,6 @@ import '../auth/authorized_sql.dart' as auth;
 import '../auth/auth_commit_fence.dart'
     show AuthExecutionContext, AuthCommitFence, AuthPhase;
 import '../auth/product_auth_fence.dart' show ProductAuthSessionReader;
-
-/// One owed re-read: a FRESH event (new event_id) with source_revision >=
-/// [floor] (server contract 91207879). [token] names requirement id+revision
-/// so the fresh event is made once per requirement revision.
-class OwnershipOwedReupload {
-  const OwnershipOwedReupload(this.floor, this.token);
-  final BigInt floor;
-  final String token;
-}
 
 class OwnershipLocalRules {
   const OwnershipLocalRules(this.excluded, this.owed);
@@ -226,7 +220,16 @@ class OwnershipUploadGate {
 
   /// Absence/unknown/server error is never an unlock. Only higher authenticated
   /// status allowed can clear a cached block; receipt/403 allowed is ignored.
-  Future<bool> accept(Map response, OwnershipControlSource source) async {
+  Future<bool> accept(Map response, OwnershipControlSource source) =>
+      _published(() => _accept(response, source));
+
+  /// Snapshot/control PUBLICATION and the final submit share one fence (D95
+  /// §3.3): a view is never published between a sender's last check and its
+  /// raw submit.
+  Future<T> _published<T>(Future<T> Function() f) =>
+      PublicationFence.forDb(dbNamespace).exclusive(f);
+
+  Future<bool> _accept(Map response, OwnershipControlSource source) async {
     if (!response.containsKey('account_upload')) return false;
     if (response.containsKey('ownership_block_version') &&
         response['ownership_block_version'] != 1) {
@@ -321,24 +324,26 @@ class OwnershipUploadGate {
 
   String get _refreshKey => '$key:needs_refresh';
 
-  /// D90 `account_control_revision` for a NEW signed mutation: the own
-  /// `account_upload.revision` of the APPLIED complete snapshot (explicitly
-  /// applied 0 of a new account included). Returns null — "hold, do not sign"
-  /// — when no complete snapshot is applied, a refresh is pending
-  /// (`ownership_refresh_required`), or a later authenticated control already
-  /// moved past the snapshot. Never taken from an error body or a bare status
-  /// number, never incremented here, never defaulted to '0'.
-  Future<String?> signingRevision() async {
-    if (!await _outside()) return null;
-    return sql<String?>((tx) async {
-      if (!await _inside(tx)) return null;
+  /// How long one applied view may be used for NEW mutations without a newer
+  /// complete snapshot (D95 `validityDeadline`).
+  static const viewValidity = Duration(hours: 1);
+
+  /// D95 §2: the readiness of NEW mutations, read in one short guarded tx.
+  /// [OwnershipReady] exists only for a COMPLETE applied snapshot whose control
+  /// is not older than the last authenticated control, with no refresh pending.
+  Future<OwnershipReadiness> readiness() async {
+    if (!await _outside()) return const OwnershipUnknown('identity');
+    return sql<OwnershipReadiness>((tx) async {
+      if (!await _inside(tx)) return const OwnershipUnknown('scope');
+      final control = await _read(tx);
+      if (control?.blocked == true) return const OwnershipBlockedReadiness();
       if ((await tx.query(
         'meta',
         columns: ['value'],
         where: 'key=?',
         whereArgs: [_refreshKey],
       )).isNotEmpty) {
-        return null;
+        return const OwnershipRefreshRequired('refresh_required');
       }
       final meta = await tx.query(
         'meta',
@@ -346,21 +351,56 @@ class OwnershipUploadGate {
         where: 'key=?',
         whereArgs: [_metaKey],
       );
-      if (meta.isEmpty || await _snapshotIn(tx) == null) return null;
+      final snap = await _snapshotIn(tx);
+      if (meta.isEmpty || snap == null) {
+        return const OwnershipUnknown('no_snapshot');
+      }
       try {
-        final seen =
-            (jsonDecode(meta.single['value'] as String) as Map)['control']
-                as String;
-        final control = await _read(tx);
-        if (control != null && control.revision > BigInt.parse(seen)) {
-          return null;
+        final m = jsonDecode(meta.single['value'] as String) as Map;
+        final seen = BigInt.parse(m['control'] as String);
+        final at = m['at_ms'] as int;
+        if (control != null && control.revision > seen) {
+          return const OwnershipRefreshRequired('control_moved');
         }
-        return seen;
+        final owed = <String, OwnershipOwedReupload>{};
+        for (final r in snap.reuploads) {
+          final v = BigInt.parse(r.contentRevision);
+          final k = r.ref.sourceReportKey;
+          if (owed[k] == null || owed[k]!.floor < v) {
+            owed[k] = OwnershipOwedReupload(v, '${r.id}:${r.revision}');
+          }
+        }
+        return OwnershipReady(
+          AppliedView.issue(
+            owner: owner,
+            dbIncarnation: dbNamespace,
+            loginInstance: loginInstance,
+            accountControlRevision: '$seen',
+            snapshotRevision: snap.revision,
+            excluded: snap.excludedKeys,
+            owed: owed,
+            validityDeadline: DateTime.fromMillisecondsSinceEpoch(
+              at,
+              isUtc: true,
+            ).add(viewValidity),
+          ),
+        );
       } catch (_) {
-        return null;
+        return const OwnershipUnknown('corrupt');
       }
     });
   }
+
+  /// The applied view a NEW mutation may be prepared from, or null = hold.
+  Future<AppliedView?> appliedView() async {
+    final r = await readiness();
+    return r is OwnershipReady ? r.view : null;
+  }
+
+  /// D90 `account_control_revision` for a NEW signed mutation (null = hold):
+  /// only the applied complete snapshot's control; see [readiness].
+  Future<String?> signingRevision() async =>
+      (await appliedView())?.accountControlRevision;
 
   static OwnershipReceivedPin? _parsePin(String raw) {
     try {
@@ -453,7 +493,9 @@ class OwnershipUploadGate {
 
   /// A server `ownership_refresh_required` says our revision/lists are stale:
   /// the next run re-reads the complete snapshot before building anything.
-  Future<void> markRefreshNeeded() async {
+  Future<void> markRefreshNeeded() => _published(_markRefreshNeeded);
+
+  Future<void> _markRefreshNeeded() async {
     if (!await _outside()) return;
     await sql<void>((tx) async {
       if (!await _inside(tx)) return;
@@ -510,7 +552,10 @@ class OwnershipUploadGate {
   /// allowed control releases only through here, so lists are never missing at
   /// release. Older snapshot or control revisions are ignored (no regression).
   /// ACK/receipt/queue bytes are not touched.
-  Future<bool> acceptSnapshot(OwnershipSnapshot snapshot) async {
+  Future<bool> acceptSnapshot(OwnershipSnapshot snapshot) =>
+      _published(() => _acceptSnapshot(snapshot));
+
+  Future<bool> _acceptSnapshot(OwnershipSnapshot snapshot) async {
     final control = AccountUploadControl.parse(snapshot.accountUpload);
     if (!await _outside()) return false;
     final applied = await sql<bool>((tx) async {

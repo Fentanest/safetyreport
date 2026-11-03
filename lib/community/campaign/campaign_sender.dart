@@ -55,8 +55,9 @@ import '../community_store.dart'
     show CommunityStore, isoUtc, newUuidV4;
 import '../v3/canonical.dart';
 import '../v3/capability.dart' show requireV3Capability;
+import '../ownership/send_coordinator.dart' show SendBudget, SliceSendBudget;
 import '../v3/client.dart'
-    show OwnershipRulesV3Api, V3Api, V3Failure, V3Http, V3SendGate;
+    show OwnershipRulesV3Api, V3Api, V3Failure, V3Http;
 import '../v3/persistence.dart' show v3StateScope, v3JournalEvidence;
 import '../v3/run_identity.dart'
     show UploadRunSnapshot, scopeSnapshotMatchesLive;
@@ -1822,22 +1823,20 @@ Future<CampaignSendResult> runCampaignLane({
     }
   }
   // 실제 와이어 전송을 센다 (401 재시도 같은 내부 재전송 포함, P2-D).
-  var httpSends = 0;
   final baseHttp = httpClient ?? http.Client();
-  final countingHttp = CountingHttpClient(baseHttp, () => httpSends++);
   final laneBudget = budget ?? const CampaignSliceBudget();
   // P2-D: 남은 요청 수·deadline을 실제 HTTP send 직전에 소비/검사한다.
   // chunk 내부·401 재시도·receipt·manifest/commit 모두 같은 카운터를 쓴다.
   // 주입 V3Api 경로(api != null)에는 걸지 않는다: send-time 예산은 기본
   // HTTP 경로의 계약이며, 주입 경로는 시험용으로 단계 게이트만 적용한다.
-  var laneRemaining = laneBudget.maxRequests;
+  // D95 §4: reservation/consumption budget. Business requests AND the
+  // own-snapshot/status reads reserve here; only a request that reaches the raw
+  // sink consumes. The slice limits themselves are unchanged.
   final gateDeadline = now.toUtc().add(laneBudget.timeBudget);
-  Future<bool> laneSendGate() async {
-    if (DateTime.now().toUtc().isAfter(gateDeadline)) return false;
-    if (laneRemaining <= 0) return false;
-    laneRemaining--;
-    return true;
-  }
+  final laneSendBudget = SliceSendBudget(
+    maxRequests: laneBudget.maxRequests,
+    deadline: gateDeadline,
+  );
   // P2-C: V3Http(JWT 발급·갱신 포함)의 current를 sender 실행 fence와 같은
   // 셀에 연결한다. 고정 snapshot 이전에는 run 상태·지연 기준으로 검사하고,
   // sender가 snapshot·epoch·실행 token을 확정하고 두 lease를 획득하면 같은
@@ -1865,8 +1864,8 @@ Future<CampaignSendResult> runCampaignLane({
   }
   final fence = CampaignTransportFence(laneCurrent);
   final v3api = api ??
-      _defaultCampaignApi(countingHttp, () => fence.check(),
-          token: token, sendGate: laneSendGate, readClient: baseHttp);
+      _defaultCampaignApi(baseHttp, () => fence.check(),
+          token: token, sendBudget: laneSendBudget);
   final transport = V3HttpCampaignTransport(v3api);
   final session = await sessionFactory();
   final sessionScope = Map<String, Object?>.from(session.signingScope);
@@ -1949,7 +1948,7 @@ Future<CampaignSendResult> runCampaignLane({
       );
       await state.initialize();
       await writeRunner<void>((tx, wc) => ChallengeStore.initialize(tx));
-      final before = httpSends;
+      final before = laneSendBudget.committed;
       final result = await V3Upload(
         api: v3api,
         state: state,
@@ -1998,7 +1997,7 @@ Future<CampaignSendResult> runCampaignLane({
         pollStoredReceipts: false,
       );
       // delta만 합산한다 (P2-D: 누적값 재합산 금지).
-      return {...result, 'requests': httpSends - before};
+      return {...result, 'requests': laneSendBudget.committed - before};
     },
     sessionOwner: sessionOwner,
     loadRaw: loadRaw,
@@ -2034,8 +2033,7 @@ Future<CampaignSendResult> runCampaignLane({
 V3Api _defaultCampaignApi(http.Client? httpClient,
     Future<bool> Function() current,
     {Future<String?> Function({String? rejected})? token,
-    V3SendGate? sendGate,
-    http.Client? readClient}) {
+    SendBudget? sendBudget}) {
   final config = CommunityAuthConfig.fromEnvironment;
   final auth = CommunityAuthService.instance;
   return V3Http(
@@ -2046,8 +2044,7 @@ V3Api _defaultCampaignApi(http.Client? httpClient,
         ({String? rejected}) async =>
             (await auth.getAccessTokenResult(rejected: rejected)).accessToken,
     current: current,
-    sendGate: sendGate,
-    ownershipReadClient: readClient,
+    sendBudget: sendBudget,
   );
 
 

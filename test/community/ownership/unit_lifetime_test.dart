@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:safetyreport/community/ownership/common_status.dart';
 import 'package:safetyreport/community/ownership/upload_gate.dart';
 import 'package:safetyreport/community/v3/client.dart';
 import '../../support/authorized_sql_fixture.dart';
@@ -77,6 +78,10 @@ void main() {
         f.base.store,
         readIdentity: f.reader.readIdentity,
       ))!;
+      // D95 fixture seeding: an applied complete snapshot (control 6).
+      await root.acceptSnapshot(
+        OwnershipSnapshot('1', allowed('6'), const [], const []),
+      );
       final ack = {
         'protocol': 3,
         'request_id': 'immutable-replay',
@@ -101,7 +106,10 @@ void main() {
             return http.Response(jsonEncode(ack), 200);
           }),
         );
-        expect(await api.post('community-ingest-v3', {}), ack);
+        expect(
+          await api.post('community-ingest-v3', {'account_control_revision': '6'}),
+          ack,
+        );
         await expectLater(
           api.post('community-ingest-v3', {}),
           throwsA(isA<V3Failure>().having((e) => e.queueHold, 'hold', true)),

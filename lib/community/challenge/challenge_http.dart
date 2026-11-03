@@ -10,7 +10,9 @@
 library;
 
 import '../gate/community_account_client.dart';
+import '../ownership/send_coordinator.dart';
 import '../ownership/upload_gate.dart';
+import '../v3/client.dart' show V3Failure;
 
 import 'dart:async';
 import 'dart:convert';
@@ -89,6 +91,7 @@ class ChallengeHttpTransport implements ChallengeTransport {
       return const ReceivedRetry('login_unavailable');
     }
     final ownership = OwnershipUploadGate.forCurrentUnit();
+    bool? recovery;
     for (var attempt = 0; attempt < 2; attempt++) {
       try {
         await ownership?.requireAllowed();
@@ -115,6 +118,7 @@ class ChallengeHttpTransport implements ChallengeTransport {
         payload = _body(requestId, challengeId, '0');
       } else {
         var pin = await ownership.receivedPin(requestId);
+        recovery ??= pin != null || job.receivedRequestId != null;
         if (pin == null && job.receivedRequestId != null) {
           pin = await ownership.pinReceived(
             requestId,
@@ -161,19 +165,61 @@ class ChallengeHttpTransport implements ChallengeTransport {
       }
       final http.Response response;
       try {
-        response = await client
-            .post(
-              Uri.parse(
-                '$origin/functions/v1/community-ingest-v3/challenge/$challengeId/received',
-              ),
-              headers: {
-                'authorization': 'Bearer $access',
-                'apikey': publicKey,
-                'content-type': 'application/json',
-              },
-              body: jsonEncode(payload),
-            )
-            .timeout(timeout);
+        if (ownership == null) {
+          response = await client
+              .post(
+                Uri.parse(
+                  '$origin/functions/v1/community-ingest-v3/challenge/$challengeId/received',
+                ),
+                headers: {
+                  'authorization': 'Bearer $access',
+                  'apikey': publicKey,
+                  'content-type': 'application/json',
+                },
+                body: jsonEncode(payload),
+              )
+              .timeout(timeout);
+        } else {
+          // D95: prepare (token/identity) -> fenced synchronous commit through
+          // the ONE egress; the response is read outside the fence.
+          final route = 'community-ingest-v3/challenge/$challengeId/received';
+          final packet = FrozenPacket(
+            kind: EgressKind.received,
+            route: route,
+            body: payload,
+            jsonEncoding: true,
+            recovery: recovery ?? false,
+          );
+          final egress = OwnershipEgress(
+            sink: client,
+            origin: origin,
+            publicKey: publicKey,
+            readiness: ownership.readiness,
+            fenceKey: ownership.dbNamespace,
+          );
+          final accessNow = access!;
+          final prepared = await egress.prepareAttempt(
+            packet,
+            current: () async => true,
+            token: ({rejected}) async => accessNow,
+          );
+          final submission = await egress.submit(packet, prepared);
+          response = await http.Response.fromStream(
+            await submission.response,
+          ).timeout(timeout);
+        }
+      } on V3Failure catch (e) {
+        // Held / rebuild at the final boundary: nothing left the device. A
+        // never-submitted body that no longer matches the applied view is
+        // retired: a NEW request ID + NEW body after the view is current.
+        if (e.code == 'ownership_rebuild_required') {
+          await ownership?.retireReceivedPin(requestId);
+          return const ReceivedRetry(
+            'ownership_rebuild_required',
+            newRequest: true,
+          );
+        }
+        return ReceivedRetry(e.reason ?? e.code);
       } catch (_) {
         return const ReceivedRetry('network');
       }

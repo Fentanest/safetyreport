@@ -1,13 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'package:http/http.dart' as http;
 import '../attestation/handshake.dart';
 import '../attestation/session_contract.dart';
 import '../attestation/attestation_issue.dart';
-import 'canonical.dart';
 import '../ownership/upload_gate.dart';
 import '../ownership/common_status.dart';
+import '../ownership/send_coordinator.dart';
 import '../community_store.dart' show newUuidV4;
 
 /// Send-time budget gate: 실제 HTTP send 직전에 호출된다.
@@ -71,14 +70,15 @@ class V3Http
     required this.token,
     required this.current,
     this.sendGate,
+    this.sendBudget,
     this.ownershipGate,
-    this.ownershipReadClient,
   });
 
-  /// The SAME underlying client without the slice's request counter, used only
-  /// for the own-snapshot read (it must neither spend nor change the slice's
-  /// HTTP budget composition). Null = the normal client.
-  final http.Client? ownershipReadClient;
+  /// Reservation/consumption budget (D95 §4). Every real HTTP attempt of this
+  /// transport — business requests AND the own-snapshot/status reads — reserves
+  /// here and is consumed only when it reaches the raw sink.
+  final SendBudget? sendBudget;
+  final _stampByAcr = <String, String>{};
   final String origin, publicKey;
   final http.Client client;
   final Future<String?> Function({String? rejected}) token;
@@ -102,7 +102,12 @@ class V3Http
     // (tooling/tests): the explicit fresh-account value. With a gate, only an
     // applied complete snapshot supplies a value; otherwise null = hold.
     final gate = _ownership();
-    return gate == null ? '0' : gate.signingRevision();
+    if (gate == null) return '0';
+    final view = await gate.appliedView();
+    if (view == null) return null;
+    // The pin of the view this value comes from travels to the final boundary.
+    _stampByAcr[view.accountControlRevision] = view.publicationStamp;
+    return view.accountControlRevision;
   }
 
   @override
@@ -155,14 +160,14 @@ class V3Http
       }) async {
         try {
           return OwnershipStatusPage.parse(
-            await _post('community-ingest-v3/ownership-status', {
+            await post('community-ingest-v3/ownership-status', {
               'protocol': 3,
               'request_id': newUuidV4(),
               'snapshot_revision': snapshotRevision,
               'after_exclusion_id': afterExclusionId,
               'limit': 100,
               'after_reupload_id': afterReuploadId,
-            }, budgeted: false),
+            }),
           );
         } on V3Failure catch (e) {
           if (e.code == 'ownership_snapshot_changed') {
@@ -191,66 +196,48 @@ class V3Http
     String route,
     Map<String, Object?> body, {
     bool compressed = false,
-  }) => _post(route, body, compressed: compressed, budgeted: true);
-
-  /// [budgeted] false is ONLY for the own-snapshot read (bounded by its own
-  /// freshness window): it must not eat the slice's request budget. The
-  /// budget constants are unchanged.
-  Future<Map<String, Object?>> _post(
-    String route,
-    Map<String, Object?> body, {
-    bool compressed = false,
-    required bool budgeted,
   }) async {
-    if (!RegExp(
-      r'^community-(ingest-v3|account)(/[a-z/-]+)?$',
-    ).hasMatch(route)) {
-      throw ArgumentError('route');
-    }
+    final kind = RoutePolicy.classify(route);
+    if (kind == null) throw ArgumentError('route');
     if (route == 'community-ingest-v3') {
       await checkOwnership(body);
     }
-    final plain = utf8.encode(canonicalV3(body));
-    if (plain.length > 3 * 1024 * 1024) {
-      throw const V3Failure('envelope_too_large', retryable: false);
-    }
-    final bytes = compressed ? gzip.encode(plain) : plain;
+    final gate = _ownership();
+    final egress = OwnershipEgress(
+      sink: client,
+      origin: origin,
+      publicKey: publicKey,
+      readiness: gate?.readiness,
+      fenceKey: gate?.dbNamespace,
+      budget:
+          sendBudget ??
+          (sendGate == null ? null : LegacySendGateBudget(sendGate!)),
+    );
     String? rejected;
     for (var attempt = 0; attempt < 2; attempt++) {
-      if (!await current()) {
-        throw const V3Failure('context_mismatch', retryable: false);
-      }
-      final access = await token(rejected: rejected);
-      if (access == null || !await current()) {
-        throw const V3Failure('needs_auth', retryable: false);
-      }
-      final req = http.Request('POST', Uri.parse('$origin/functions/v1/$route'))
-        ..headers.addAll({
-          'Authorization': 'Bearer $access',
-          'apikey': publicKey,
-          'Content-Type': 'application/json',
-          if (compressed) 'Content-Encoding': 'gzip',
-        })
-        ..bodyBytes = bytes;
-      final response = await (() async {
-        if (_ownershipWrite(route, body)) {
-          try {
-            await _ownership()?.requireAllowed();
-          } on OwnershipUploadHold {
-            throw const V3Failure(
-              'ownership_blocked',
-              retryable: false,
-              queueHold: true,
-              retryAfter: Duration(seconds: 60),
-            );
-          }
-        }
-        // THE exclusion check at the send boundary: after token / current /
-        // 401-refresh waits, on every attempt, right before the request goes
-        // out. A held event keeps its signed batch/ACK untouched.
-        if (route == 'community-ingest-v3' &&
-            (await _ownership()?.localRules())?.holdsAny(body['events']) ==
-                true) {
+      final acr = body['account_control_revision'];
+      final packet = FrozenPacket(
+        kind: kind,
+        route: route,
+        body: body,
+        compressed: compressed,
+        preparationStamp: acr is String ? _stampByAcr[acr] : null,
+      );
+      // 1) every asynchronous preparation (current/token/401 token/budget
+      //    reservation), 2) the ownership write check, 3) ONE fenced,
+      //    synchronous commit: view check + bytes + budget consume + raw sink.
+      final prepared = await egress.prepareAttempt(
+        packet,
+        current: current,
+        token: token,
+        rejected: rejected,
+      );
+      final access = prepared.access;
+      if (_ownershipWrite(route, body)) {
+        try {
+          await _ownership()?.requireAllowed();
+        } on OwnershipUploadHold {
+          prepared.reservation.cancel();
           throw const V3Failure(
             'ownership_blocked',
             retryable: false,
@@ -258,15 +245,8 @@ class V3Http
             retryAfter: Duration(seconds: 60),
           );
         }
-        // 남은 요청 수·deadline을 실제 send 직전에 소비/검사한다 (P2-D).
-        // 401 재시도의 두 번째 전송도 같은 게이트를 탄다.
-        if (budgeted && sendGate != null && !await sendGate!()) {
-          throw const V3Failure('budget_exhausted', retryable: true);
-        }
-        return (budgeted ? client : (ownershipReadClient ?? client))
-            .send(req)
-            .timeout(const Duration(seconds: 30));
-      })();
+      }
+      final response = await (await egress.submit(packet, prepared)).response;
       final responseBytes = <int>[];
       await (() async {
         await for (final chunk in response.stream) {

@@ -8,6 +8,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/auth/authorized_sql.dart' as auth;
+import 'package:safetyreport/community/ownership/common_status.dart';
 import 'package:safetyreport/community/ownership/upload_gate.dart';
 import 'package:safetyreport/community/v3/client.dart';
 import 'package:safetyreport/community/v3/persistence.dart';
@@ -27,6 +28,11 @@ void main() {
   late CommunityStore store;
   late auth.AuthSessionIdentity? identity;
   late OwnershipUploadGate gate;
+  // D95: a body is sent only against an applied complete snapshot whose control
+  // equals the body's account_control_revision (fixture seeding, no assertion).
+  Future<void> applied(String rev) async => gate.acceptSnapshot(
+    OwnershipSnapshot('1', allowed(rev), const [], const []),
+  );
   Future<OwnershipUploadGate> capture() async =>
       (await OwnershipUploadGate.forStore(
         store,
@@ -97,6 +103,7 @@ void main() {
       await gate.accept({
         'account_upload': allowed('6'),
       }, OwnershipControlSource.status);
+      await applied('6');
       final routes = <String>[];
       final api = V3Http(
         origin: 'https://fixture.test',
@@ -118,8 +125,8 @@ void main() {
       );
       await api.checkOwnership({}, refresh: false);
       expect(routes, isEmpty);
-      await api.post('community-ingest-v3', {});
-      await api.post('community-ingest-v3', {});
+      await api.post('community-ingest-v3', {'account_control_revision': '6'});
+      await api.post('community-ingest-v3', {'account_control_revision': '6'});
       expect(routes, [
         'status',
         'community-ingest-v3',
@@ -356,6 +363,7 @@ void main() {
     test(
       'ownership no-storage proof requires a bound recognised rejection $mode',
       () async {
+        await applied('6');
         final api = V3Http(
           origin: 'https://fixture.test',
           publicKey: 'public',
@@ -388,6 +396,7 @@ void main() {
         await expectLater(
           api.post('community-ingest-v3', {
             'request_id': '11111111-1111-4111-8111-111111111111',
+            'account_control_revision': '6',
           }),
           throwsA(
             isA<V3Failure>()
@@ -405,6 +414,7 @@ void main() {
   test(
     'in-flight ACK settles after block, then new HTTP mutations stop',
     () async {
+      await applied('6');
       final entered = Completer<void>(), release = Completer<void>();
       var uploads = 0;
       final ack = {'protocol': 3, 'request_id': 'immutable-ack', 'results': []};
@@ -428,7 +438,9 @@ void main() {
         }),
       );
       var settled = false;
-      final active = api.post('community-ingest-v3', {}).then((v) {
+      final active = api
+          .post('community-ingest-v3', {'account_control_revision': '6'})
+          .then((v) {
         settled = true;
         return v;
       });

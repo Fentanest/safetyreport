@@ -1817,6 +1817,7 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
       token,
       body,
       compressed: envelope['protocol'] == 2,
+      ownership: ownership,
     );
     if (transport.status == 403 && transport.body != null) {
       try {

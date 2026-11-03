@@ -1250,7 +1250,9 @@ class V3Upload {
         } on V3Failure catch (error) {
           // A 403 is not a durable per-event decision. Keep the exact pending
           // body/event/content for rediscovery; no quarantine or new UUID.
-          if (error.code == 'ownership_refresh_required' && body != null) {
+          if ((error.code == 'ownership_refresh_required' ||
+                  error.code == 'ownership_rebuild_required') &&
+              body != null) {
             // The exact stored bytes were refused BEFORE any write (a committed
             // replay would have returned its stored ACK). Never resend or patch
             // them: keep them as the renewal origin and rebuild a NEW envelope
