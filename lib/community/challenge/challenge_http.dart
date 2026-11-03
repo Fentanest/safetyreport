@@ -80,6 +80,18 @@ class ChallengeHttpTransport implements ChallengeTransport {
     if (!_challengeUuid.hasMatch(challengeId)) {
       return const ReceivedRetry('route_invalid');
     }
+    final ownership = OwnershipUploadGate.forCurrentUnit();
+    // 455-P2-B: a NEW local request (no durable ID when this call began) is
+    // marked UNPREPARED before ANY preparation step can fail or return early
+    // (identity, token, ownership hold, snapshot, fence, budget, cloud). The ID
+    // exists durably (the worker stored it first) but no body was built or
+    // sent, so every later retry may prepare it from a Ready view.
+    if (ownership != null && job.receivedRequestId == null) {
+      await ownership.pinReceived(
+        requestId,
+        const OwnershipReceivedPin.unprepared(),
+      );
+    }
     final first = await identity();
     if (first == null || first.owner != job.challenge.accountId) {
       return const ReceivedYield('account_changed');
@@ -94,8 +106,8 @@ class ChallengeHttpTransport implements ChallengeTransport {
     if (access == null || access.isEmpty) {
       return const ReceivedRetry('login_unavailable');
     }
-    final ownership = OwnershipUploadGate.forCurrentUnit();
     bool? recovery;
+    var pinnedNow = false;
     for (var attempt = 0; attempt < 2; attempt++) {
       try {
         await ownership?.requireAllowed();
@@ -126,7 +138,7 @@ class ChallengeHttpTransport implements ChallengeTransport {
             : pin.unprepared;
         recovery ??= !isNew;
         if (isNew && pin == null) {
-          // Durable BEFORE any preparation can fail: this ID has no body yet.
+          // (the marker is normally written at the top of this call)
           pin = await ownership.pinReceived(
             requestId,
             const OwnershipReceivedPin.unprepared(),
@@ -161,6 +173,7 @@ class ChallengeHttpTransport implements ChallengeTransport {
             requestId,
             OwnershipReceivedPin(acr),
           );
+          pinnedNow = true;
         }
         if (pin == null) {
           return const ReceivedRetry('ownership_control_unavailable');
@@ -214,6 +227,12 @@ class ChallengeHttpTransport implements ChallengeTransport {
         // Held / rebuild at the final boundary: nothing left the device. A
         // never-submitted body that no longer matches the applied view is
         // retired: a NEW request ID + NEW body after the view is current.
+        // Refused before the raw submission with a body pin made in THIS call:
+        // nothing left the device, so the ID goes back to "unprepared" and the
+        // next attempt builds from the then-current view.
+        if (pinnedNow && e.code != 'ownership_rebuild_required') {
+          await ownership?.unprepareReceivedPin(requestId);
+        }
         if (e.code == 'ownership_rebuild_required') {
           await ownership?.retireReceivedPin(requestId);
           return const ReceivedRetry(

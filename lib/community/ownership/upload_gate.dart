@@ -504,6 +504,29 @@ class OwnershipUploadGate {
     });
   }
 
+  /// A body pin made in the current call whose request was refused BEFORE the
+  /// raw submission (nothing sent): back to the UNPREPARED marker.
+  Future<void> unprepareReceivedPin(String requestId) async {
+    if (!await _outside()) return;
+    await sql<void>((tx) async {
+      if (!await _inside(tx)) return;
+      final rows = await tx.query(
+        'meta',
+        columns: ['value'],
+        where: 'key=?',
+        whereArgs: [_receivedKey(requestId)],
+      );
+      final stored = rows.isEmpty
+          ? null
+          : _parsePin(rows.single['value'] as String);
+      if (stored == null || stored.retired || stored.legacyShape) return;
+      await tx.insert('meta', {
+        'key': _receivedKey(requestId),
+        'value': jsonEncode({'unprepared': true}),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    });
+  }
+
   /// The server acknowledged this request: its pin has done its job.
   Future<void> dropReceivedPin(String requestId) async {
     if (!await _outside()) return;
