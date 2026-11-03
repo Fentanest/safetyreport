@@ -138,3 +138,5 @@ ensureInstalled를 실행한다. background wrapper도 동일 등록을 한다. 
 ownership O01은 50ms가 지나기를 가정하지 않는다. 실제 body 진입 Completer를 timeout과
 함께 기다리고 child gate를 닫기 전 Running/End 금지, 닫은 뒤 actual join·정상 End를 검사한다.
 실패 시에도 원 Future를 join한 뒤 fixture를 정리한다.
+
+v2 legacy `schedule`·`reshareMissing`의 raw `store.transaction` 경로는 공통 auth fence 밖에 있으며, 이번 v3 authprod 계약에서 변경하지 않았다.
