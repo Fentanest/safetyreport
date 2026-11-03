@@ -299,13 +299,35 @@ void main() {
           1,
           reason: 'gates/due must not refetch or mint status',
         );
+        // D108-1 (int 7): the ownership per-batch status read is one of the
+        // slice's maxRequests=4 requests (status, ACK, receipt, manifest), so
+        // the commit is resumed by the NEXT slice from the SAME frozen run —
+        // the same two-slice flow as product_registry_test's
+        // commitAcrossBudgetedSlices. Everything else is asserted as before.
+        final first = (await CampaignStore(h.store.db).loadRun(key))!;
+        expect(first.checkpoint['commit_acked'], isNot(true));
+        expect(first.nextRetryAt, isNotNull);
+        expect(await h.store.meta(getActivationKey()), isNotNull);
+        expect(io.sessions, 1);
+        expect(await h.native.count('participant', where: "state!='ended'"), 0);
+        // the retry gate (15 min) elapses; nothing else is touched
+        await h.store.db.update('campaign_runs', {'next_retry_ms': null});
+        final second = await CampaignSliceWiring.runSliceFromTrigger(
+          h.store,
+          trigger,
+        );
+        expect(second!.status, SliceStatus.ran, reason: '$second');
+        expect(
+          source.calls,
+          2,
+          reason: 'one status read per slice; none inside a slice',
+        );
         expect(
           (await CampaignStore(
             h.store.db,
           ).loadRun(key))!.checkpoint['commit_acked'],
           isTrue,
         );
-        expect(await h.store.meta(getActivationKey()), isNotNull);
         expect(io.sessions, 2);
         expect(await h.native.count('participant', where: "state!='ended'"), 0);
       },
@@ -327,7 +349,9 @@ void main() {
         containsAll(CampaignSliceRunner.order.skip(1)),
       );
       expect(source.calls, 1);
-      expect(io.sessions, 2);
+      // D108-1: one slice issues the first session; the commit slice (second
+      // session) is asserted by the trigger tests above.
+      expect(io.sessions, 1);
       expect(participants.every((p) => p['state'] == 'ended'), isTrue);
     },
     timeout: const Timeout(Duration(minutes: 2)),
@@ -680,7 +704,8 @@ void main() {
         for (final unit in CampaignSliceRunner.order) 'run:$unit',
       ]);
       expect(statusCalls, 1);
-      expect(io.sessions, 2);
+      // D108-1: the commit (second session) belongs to the next slice.
+      expect(io.sessions, 1);
       expect(await h.store.meta(getActivationKey()), isNotNull);
     },
     timeout: const Timeout(Duration(minutes: 2)),
