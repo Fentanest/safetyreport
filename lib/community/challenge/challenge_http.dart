@@ -10,6 +10,7 @@
 library;
 
 import '../gate/community_account_client.dart';
+import '../ownership/egress_http.dart';
 import '../ownership/send_coordinator.dart';
 import '../ownership/upload_gate.dart';
 import '../v3/client.dart' show V3Failure;
@@ -165,49 +166,21 @@ class ChallengeHttpTransport implements ChallengeTransport {
       }
       final http.Response response;
       try {
-        if (ownership == null) {
-          response = await client
-              .post(
-                Uri.parse(
-                  '$origin/functions/v1/community-ingest-v3/challenge/$challengeId/received',
-                ),
-                headers: {
-                  'authorization': 'Bearer $access',
-                  'apikey': publicKey,
-                  'content-type': 'application/json',
-                },
-                body: jsonEncode(payload),
-              )
-              .timeout(timeout);
-        } else {
-          // D95: prepare (token/identity) -> fenced synchronous commit through
-          // the ONE egress; the response is read outside the fence.
-          final route = 'community-ingest-v3/challenge/$challengeId/received';
-          final packet = FrozenPacket(
+        response = await sendViaEgress(
+          sink: client,
+          origin: origin,
+          publicKey: publicKey,
+          accessToken: access,
+          gate: ownership,
+          timeout: timeout,
+          packet: FrozenPacket(
             kind: EgressKind.received,
-            route: route,
+            route: 'community-ingest-v3/challenge/$challengeId/received',
             body: payload,
             jsonEncoding: true,
             recovery: recovery ?? false,
-          );
-          final egress = OwnershipEgress(
-            sink: client,
-            origin: origin,
-            publicKey: publicKey,
-            readiness: ownership.readiness,
-            fenceKey: ownership.dbNamespace,
-          );
-          final accessNow = access!;
-          final prepared = await egress.prepareAttempt(
-            packet,
-            current: () async => true,
-            token: ({rejected}) async => accessNow,
-          );
-          final submission = await egress.submit(packet, prepared);
-          response = await http.Response.fromStream(
-            await submission.response,
-          ).timeout(timeout);
-        }
+          ),
+        );
       } on V3Failure catch (e) {
         // Held / rebuild at the final boundary: nothing left the device. A
         // never-submitted body that no longer matches the applied view is

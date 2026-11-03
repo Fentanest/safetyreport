@@ -24,39 +24,117 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show gzip;
+import 'dart:io' show Platform, gzip;
 
 import 'package:crypto/crypto.dart';
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb, visibleForTesting;
+import 'package:flutter/services.dart'
+    show MethodChannel, MissingPluginException, PlatformException;
+import '../community_store.dart' show newUuidV4;
 import 'package:http/http.dart' as http;
 
 import '../v3/canonical.dart';
 import '../v3/client.dart' show V3Failure;
 import 'applied_view.dart';
 
-/// FIFO, non-reentrant async mutex shared by every publisher and sender of one
-/// physical database (keyed by its incarnation) inside this isolate.
+/// Process-wide backend of the publication fence (D100-1): the native
+/// `community_ownership_publication` resource (JVM singleton + file lock in the
+/// attestation plugin), so the foreground engine, Worker engines and other
+/// processes exclude each other — not only callers inside one isolate.
+abstract interface class PublicationBackend {
+  /// Non-blocking; true = [id] now holds the lock.
+  Future<bool> tryAcquire(String id);
+  Future<void> release(String id);
+}
+
+class NativePublicationBackend implements PublicationBackend {
+  const NativePublicationBackend();
+  static const channel = MethodChannel(
+    'com.fentanest.mysafetyreport/attestation',
+  );
+  @override
+  Future<bool> tryAcquire(String id) async =>
+      await channel.invokeMethod<bool>('ownershipPublicationAcquire', {
+        'lease_id': id,
+      }) ??
+      false;
+  @override
+  Future<void> release(String id) => channel.invokeMethod<void>(
+    'ownershipPublicationRelease',
+    {'lease_id': id},
+  );
+}
+
+/// FIFO, non-reentrant async mutex for ONE physical database inside this
+/// isolate, plus the process-wide [backend] lock around every window.
 class PublicationFence {
   PublicationFence._();
   static final _byDb = <String, PublicationFence>{};
   factory PublicationFence.forDb(String dbKey) =>
       _byDb.putIfAbsent(dbKey, PublicationFence._);
 
+  /// Production uses the native lock; plain host tests (FLUTTER_TEST) default
+  /// to isolate-only and enable a backend explicitly. When a backend exists
+  /// and cannot be reached, the window FAILS CLOSED (no fresh send / no
+  /// publication) — it is never skipped.
+  static PublicationBackend? backend =
+      (!kIsWeb &&
+          defaultTargetPlatform == TargetPlatform.android &&
+          !Platform.environment.containsKey('FLUTTER_TEST'))
+      ? const NativePublicationBackend()
+      : null;
+  static Duration waitLimit = const Duration(seconds: 30);
+
   Future<void> _tail = Future<void>.value();
 
   /// Runs [body] alone. [body] must NOT wait on another fence user (no
   /// token/sign/network/other transitions inside) — callers prepare first.
+  /// Lock order: (session latch / admission) -> publication fence -> short
+  /// metadata transaction. Never acquire the fence inside a SQL transaction.
   Future<T> exclusive<T>(Future<T> Function() body) {
     final done = Completer<void>();
     final previous = _tail;
     _tail = done.future;
     return previous.then((_) async {
       try {
-        return await body();
+        return await _withBackend(body);
       } finally {
         done.complete();
       }
     });
+  }
+
+  Future<T> _withBackend<T>(Future<T> Function() body) async {
+    final b = backend;
+    if (b == null) return body();
+    final id = newUuidV4();
+    final waiting = Stopwatch()..start();
+    while (true) {
+      bool got;
+      try {
+        got = await b.tryAcquire(id);
+      } on MissingPluginException {
+        throw const V3Failure('ownership_fence_unavailable', retryable: true);
+      } on PlatformException {
+        throw const V3Failure('ownership_fence_unavailable', retryable: true);
+      }
+      if (got) break;
+      if (waiting.elapsed >= waitLimit) {
+        throw const V3Failure('ownership_fence_busy', retryable: true);
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    try {
+      return await body();
+    } finally {
+      try {
+        await b.release(id);
+      } catch (_) {
+        // The lease ends with its owner; an unreachable release is retried by
+        // engine detach / process death on the native side.
+      }
+    }
   }
 }
 
@@ -113,9 +191,15 @@ class SliceSendBudget implements SendBudget {
     required this.maxRequests,
     required this.deadline,
     this.maxControl = 8,
+    int? maxTotal,
     DateTime Function()? clock,
-  }) : _clock = clock ?? DateTime.now;
-  final int maxRequests, maxControl;
+  }) : maxTotal = maxTotal ?? maxRequests + maxControl,
+       _clock = clock ?? DateTime.now;
+
+  /// Business limit, control limit and their SUM. The sum is explicit: no mix
+  /// of business + control attempts may exceed [maxTotal]. [deadline] is ONE
+  /// whole-slice deadline that bounds business and control attempts alike.
+  final int maxRequests, maxControl, maxTotal;
   final DateTime deadline;
   final DateTime Function() _clock;
   int committed = 0;
@@ -128,6 +212,7 @@ class SliceSendBudget implements SendBudget {
   @override
   Future<BudgetReservation?> reserve({bool control = false}) async {
     if (_expired()) return null;
+    if (committed + controlCommitted + outstanding >= maxTotal) return null;
     if (control) {
       if (controlCommitted + _outstandingControl >= maxControl) return null;
       _outstandingControl++;
@@ -176,6 +261,7 @@ enum EgressKind {
   v2Raw,
   readControl,
   authPrep,
+  accountControl,
 }
 
 /// Closed route registry (exact strings, no prefix guessing). Unknown = error.
@@ -190,6 +276,19 @@ abstract final class RoutePolicy {
     'community-ingest-v3/ownership-support-summary': EgressKind.readControl,
     'community-account/status': EgressKind.readControl,
     'community-ingest': EgressKind.v2Raw,
+    'community-ingest/manifest': EgressKind.readControl,
+    'community-account/policy': EgressKind.accountControl,
+    'community-account/consent': EgressKind.accountControl,
+    'community-account/consent-revoke': EgressKind.accountControl,
+    'community-account/connections': EgressKind.accountControl,
+    'community-account/connections-rebind': EgressKind.accountControl,
+    'community-account/connections-revoke': EgressKind.accountControl,
+    'community-account/contributions-delete': EgressKind.accountControl,
+    // AuthPreparation (Supabase auth): exact path + query, anonymous allowed.
+    'auth/v1/token?grant_type=pkce': EgressKind.authPrep,
+    'auth/v1/token?grant_type=refresh_token': EgressKind.authPrep,
+    'auth/v1/user': EgressKind.authPrep,
+    'auth/v1/logout?scope=local': EgressKind.authPrep,
     'community-ingest-v3/attestation/nonce': EgressKind.authPrep,
     'community-ingest-v3/attestation/session': EgressKind.authPrep,
   };
@@ -208,7 +307,9 @@ abstract final class RoutePolicy {
   static Iterable<String> get registeredRoutes => _exact.keys;
 
   static bool requiresAppliedView(EgressKind k) => switch (k) {
-    EgressKind.readControl || EgressKind.authPrep => false,
+    EgressKind.readControl ||
+    EgressKind.authPrep ||
+    EgressKind.accountControl => false,
     _ => true,
   };
 }
@@ -225,7 +326,19 @@ class FrozenPacket {
     this.jsonEncoding = false,
     this.abortTrigger,
     this.followRedirects = true,
+    this.method = 'POST',
+    this.extraHeaders = const {},
+    this.anonymous = false,
   }) : body = _freeze(body) as Map<String, Object?>;
+
+  /// GET/POST. A GET carries no body bytes.
+  final String method;
+
+  /// Fixed data headers (version headers, Accept...). Never Authorization.
+  final Map<String, String> extraHeaders;
+
+  /// Pre-login auth preparation: no bearer token is requested or sent.
+  final bool anonymous;
 
   final EgressKind kind;
   final String route;
@@ -337,7 +450,7 @@ class CommitPermit {
 
 class PreparedAttempt {
   PreparedAttempt._(this.access, this.reservation, this.attempt);
-  final String access;
+  final String? access;
   final BudgetReservation reservation;
   final int attempt;
 }
@@ -389,8 +502,13 @@ class OwnershipEgress {
     if (!await current()) {
       throw const V3Failure('context_mismatch', retryable: false);
     }
-    final access = await token(rejected: rejected);
-    if (access == null || !await current()) {
+    String? access;
+    if (!packet.anonymous) {
+      access = await token(rejected: rejected);
+      if (access == null || !await current()) {
+        throw const V3Failure('needs_auth', retryable: false);
+      }
+    } else if (!await current()) {
       throw const V3Failure('needs_auth', retryable: false);
     }
     BudgetReservation? reservation = BudgetReservation.unlimited();
@@ -451,30 +569,40 @@ class OwnershipEgress {
       case MaySend():
         break;
     }
-    final plain = utf8.encode(
-      packet.jsonEncoding ? jsonEncode(packet.body) : canonicalV3(packet.body),
-    );
+    final isGet = packet.method == 'GET';
+    final String path = packet.route.startsWith('auth/')
+        ? '$origin/${packet.route}'
+        : '$origin/functions/v1/${packet.route}';
+    final uri = Uri.parse(path);
+    final List<int> plain = isGet
+        ? const <int>[]
+        : utf8.encode(
+            packet.jsonEncoding
+                ? jsonEncode(packet.body)
+                : canonicalV3(packet.body),
+          );
     if (plain.length > 3 * 1024 * 1024) {
       throw const V3Failure('envelope_too_large', retryable: false);
     }
     final bytes = packet.compressed ? gzip.encode(plain) : plain;
-    final uri = Uri.parse('$origin/functions/v1/${packet.route}');
     final http.Request request =
         (packet.abortTrigger == null
-              ? http.Request('POST', uri)
+              ? http.Request(packet.method, uri)
               : http.AbortableRequest(
-                  'POST',
+                  packet.method,
                   uri,
                   abortTrigger: packet.abortTrigger,
                 ))
           ..followRedirects = packet.followRedirects
           ..headers.addAll({
-            'Authorization': 'Bearer ${prepared.access}',
+            if (prepared.access != null)
+              'Authorization': 'Bearer ${prepared.access}',
             'apikey': publicKey,
-            'Content-Type': 'application/json',
+            if (!isGet) 'Content-Type': 'application/json',
+            ...packet.extraHeaders,
             if (packet.compressed) 'Content-Encoding': 'gzip',
-          })
-          ..bodyBytes = bytes;
+          });
+    if (!isGet) request.bodyBytes = bytes;
     if (!prepared.reservation.consume()) {
       throw const V3Failure('budget_exhausted', retryable: true);
     }

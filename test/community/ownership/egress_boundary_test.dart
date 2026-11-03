@@ -15,6 +15,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:flutter/services.dart';
 import 'package:safetyreport/community/ownership/applied_view.dart';
 import 'package:safetyreport/community/ownership/send_coordinator.dart';
 import 'package:safetyreport/community/v3/client.dart';
@@ -36,26 +37,36 @@ class SpySink extends http.BaseClient {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  // D95 §7 + D100-3 structure scan (source scan; see the header note).
+  Iterable<File> productionFiles() => [
+    for (final e in Directory('lib/community').listSync(recursive: true))
+      if (e is File && e.path.endsWith('.dart')) e,
+    File('lib/services/community_auth_service.dart'),
+  ];
+  String code(File f) =>
+      f.readAsStringSync().replaceAll(RegExp(r'//[^\n]*'), '');
+
   test(
     'structure: every direct send/post/client-construction site is classified',
     () {
       final counts = <String, int>{};
-      for (final e in Directory('lib/community').listSync(recursive: true)) {
-        if (e is! File || !e.path.endsWith('.dart')) continue;
-        final src = e.readAsStringSync().replaceAll(RegExp(r'//[^\n]*'), '');
+      for (final f in productionFiles()) {
+        final src = code(f);
         final n =
             RegExp(r'\.(?:send|post)\(').allMatches(src).length +
             RegExp(r'http\.Client\(\)').allMatches(src).length +
             RegExp(r'CloudHttpClient\(').allMatches(src).length;
-        if (n > 0) counts[e.path] = n;
+        if (n > 0) counts[f.path] = n;
       }
       // path -> (count, class). Classes:
-      //  SINK        the one raw sink (CommitPermit required)
-      //  DOMAIN      calls V3Api.post -> V3Http -> egress (no raw client)
-      //  FACTORY     constructs/injects the raw client given to V3Http/egress
-      //  FALLBACK    legacy path taken ONLY when no ownership gate exists
-      //  OPEN-READ   read-control/non-mutation sink NOT yet behind the egress
-      //  OUT         not an ownership target (not a community-ingest mutation)
+      //  SINK     the one raw sink (CommitPermit required)
+      //  DOMAIN   calls V3Api.post -> V3Http -> egress (no raw client)
+      //  FACTORY  `?? http.Client()` / construction of the raw client that is
+      //           handed ONLY to OwnershipEgress (sendViaEgress / V3Http sink)
+      //  TEST     test-only wrapper (@visibleForTesting), nothing in lib builds it
+      //  OUT      not a community-ingest/account/auth request (diagnostics,
+      //           progress reporters, local attestation spike)
       const expected = <String, (int, String)>{
         'lib/community/ownership/send_coordinator.dart': (1, 'SINK'),
         'lib/community/v3/upload.dart': (2, 'DOMAIN'),
@@ -66,19 +77,59 @@ void main() {
         'lib/community/campaign/slice/product_slice_units.dart': (1, 'FACTORY'),
         'lib/community/v3/app_runtime.dart': (1, 'FACTORY'),
         'lib/community/upload/community_uploader.dart': (2, 'FACTORY'),
-        'lib/community/challenge/challenge_http.dart': (1, 'FALLBACK'),
-        'lib/community/upload/community_ingest_client.dart': (
-          4,
-          'FALLBACK+OPEN-READ',
-        ),
-        'lib/community/cloud_availability.dart': (4, 'OPEN-READ wrapper'),
-        'lib/community/gate/community_account_client.dart': (3, 'OPEN-READ'),
+        'lib/community/upload/community_ingest_client.dart': (1, 'FACTORY'),
+        'lib/community/gate/community_account_client.dart': (1, 'FACTORY'),
+        'lib/services/community_auth_service.dart': (1, 'FACTORY'),
+        'lib/community/cloud_availability.dart': (4, 'TEST wrapper'),
         'lib/community/diagnostics/diagnostics_delivery.dart': (2, 'OUT'),
         'lib/community/report/progress_reporter.dart': (1, 'OUT'),
         'lib/community/report/setup_progress_reporter.dart': (1, 'OUT'),
         'lib/community/attestation/local_spike_harness.dart': (1, 'OUT'),
       };
       expect(counts, {for (final e in expected.entries) e.key: e.value.$1});
+    },
+  );
+
+  test('D100-3: no tear-off of send/post anywhere in production code', () {
+    // `x.send,` / `x.post;` / `x.send)` (a method reference) hides a call site
+    // from the call-site scan above.
+    final tearOffs = <String>[];
+    for (final f in productionFiles()) {
+      final src = code(f);
+      for (final m in RegExp(
+        r'\.(?:send|post|postUrl|postEnvelopeBytes)\b(?!\s*[(<])',
+      ).allMatches(src)) {
+        tearOffs.add(
+          '${f.path}: ...${src.substring(m.start, (m.end + 12).clamp(0, src.length))}',
+        );
+      }
+    }
+    expect(tearOffs, isEmpty);
+  });
+
+  test(
+    'D100-3: the raw client is private to the egress; CloudHttpClient is never built in lib',
+    () {
+      final sc = code(File('lib/community/ownership/send_coordinator.dart'));
+      expect(sc.contains('http.Client _sink'), isTrue);
+      expect(
+        RegExp(
+          r'(?:http\.)?(?:Client|BaseClient)\??\s+get\s+[a-z]',
+        ).hasMatch(sc),
+        isFalse,
+        reason:
+            'OwnershipEgress must not expose its raw client through a getter',
+      );
+      for (final f in productionFiles()) {
+        if (f.path.endsWith('cloud_availability.dart')) continue;
+        expect(code(f).contains('CloudHttpClient('), isFalse, reason: f.path);
+      }
+      expect(
+        RegExp(
+          r'http\.Client\??\s+get\s+[a-z]',
+        ).hasMatch(code(File('lib/community/ownership/egress_http.dart'))),
+        isFalse,
+      );
     },
   );
 
@@ -476,6 +527,132 @@ void main() {
       expect(seen.every((p) => p != null), isTrue);
     },
   );
+
+  group('D100-1 process-wide (native) publication fence', () {
+    tearDown(() {
+      PublicationFence.backend = null;
+      PublicationFence.waitLimit = const Duration(seconds: 30);
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(NativePublicationBackend.channel, null);
+    });
+
+    test(
+      'two engines (separate in-isolate mutexes) exclude each other through the native lease',
+      () async {
+        // Emulates the JVM singleton + file lock of OwnershipPublicationFence.java:
+        // one holder at a time, shared by every "engine".
+        String? holder;
+        final calls = <String>[];
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(NativePublicationBackend.channel, (
+              call,
+            ) async {
+              final id = (call.arguments as Map)['lease_id'] as String;
+              calls.add(call.method);
+              if (call.method == 'ownershipPublicationAcquire') {
+                if (holder != null && holder != id) return false;
+                holder = id;
+                return true;
+              }
+              if (call.method == 'ownershipPublicationRelease') {
+                if (holder == id) holder = null;
+                return null;
+              }
+              throw MissingPluginException();
+            });
+        PublicationFence.backend = const NativePublicationBackend();
+        final engineA = PublicationFence.forDb(
+          'engine-A-${DateTime.now().microsecondsSinceEpoch}',
+        );
+        final engineB = PublicationFence.forDb(
+          'engine-B-${DateTime.now().microsecondsSinceEpoch}',
+        );
+        final order = <String>[];
+        final entered = Completer<void>(), release = Completer<void>();
+        final sending = engineA.exclusive(() async {
+          order.add('A-open');
+          entered.complete();
+          await release.future;
+          order.add('A-closed');
+        });
+        await entered.future;
+        final publishing = engineB.exclusive(
+          () async => order.add('B-publish'),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        expect(order, [
+          'A-open',
+        ], reason: 'the other engine waits on the native lease');
+        release.complete();
+        await sending;
+        await publishing;
+        expect(order, ['A-open', 'A-closed', 'B-publish']);
+        expect(holder, isNull, reason: 'every window releases its lease');
+        expect(
+          calls.where((c) => c == 'ownershipPublicationRelease'),
+          hasLength(2),
+        );
+      },
+    );
+
+    test(
+      'an unreachable native backend FAILS CLOSED (no window, no send)',
+      () async {
+        PublicationFence.backend =
+            const NativePublicationBackend(); // no channel handler
+        final fence = PublicationFence.forDb(
+          'closed-${DateTime.now().microsecondsSinceEpoch}',
+        );
+        var ran = false;
+        await expectLater(
+          fence.exclusive(() async => ran = true),
+          throwsA(
+            isA<V3Failure>().having(
+              (e) => e.code,
+              'code',
+              'ownership_fence_unavailable',
+            ),
+          ),
+        );
+        expect(ran, isFalse);
+        // and a later window still works once the backend is reachable again
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+              NativePublicationBackend.channel,
+              (call) async => true,
+            );
+        await fence.exclusive(() async => ran = true);
+        expect(ran, isTrue);
+      },
+    );
+
+    test(
+      'a held native lock beyond the wait limit is busy, never taken over',
+      () async {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+              NativePublicationBackend.channel,
+              (call) async => false,
+            );
+        PublicationFence.backend = const NativePublicationBackend();
+        PublicationFence.waitLimit = const Duration(milliseconds: 50);
+        var ran = false;
+        await expectLater(
+          PublicationFence.forDb(
+            'busy-${DateTime.now().microsecondsSinceEpoch}',
+          ).exclusive(() async => ran = true),
+          throwsA(
+            isA<V3Failure>().having(
+              (e) => e.code,
+              'code',
+              'ownership_fence_busy',
+            ),
+          ),
+        );
+        expect(ran, isFalse);
+      },
+    );
+  });
 }
 
 Set<String> excludedFor(String id) => {_key(id)};

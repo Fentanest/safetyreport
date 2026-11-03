@@ -1833,6 +1833,10 @@ Future<CampaignSendResult> runCampaignLane({
   // own-snapshot/status reads reserve here; only a request that reaches the raw
   // sink consumes. The slice limits themselves are unchanged.
   final gateDeadline = now.toUtc().add(laneBudget.timeBudget);
+  // D100-2: maxRequests (business) is unchanged; own-snapshot reads have their
+  // own cap (default 8: a snapshot of more pages than that is NOT applied —
+  // never a partial); business + control never exceed their sum, and ONE
+  // deadline (timeBudget) bounds both.
   final laneSendBudget = SliceSendBudget(
     maxRequests: laneBudget.maxRequests,
     deadline: gateDeadline,

@@ -1,9 +1,10 @@
-import '../cloud_availability.dart';
 import '../ownership/common_status.dart';
 import '../ownership/support_summary.dart';
 import '../ownership/upload_gate.dart';
 import '../community_store.dart' show newUuidV4;
 import 'dart:async';
+import '../ownership/egress_http.dart';
+import '../ownership/send_coordinator.dart';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
@@ -259,24 +260,23 @@ class CommunityAccountClient {
     String accessToken, {
     int? maxResponseBytes,
   }) async {
-    final uri = Uri.parse(
-      '${supabaseUrl.replaceFirst(RegExp(r'/+$'), '')}/functions/v1/$route',
-    );
-    final owned = CloudHttpClient(_client ?? http.Client());
     final version = await versionHeaders();
+    final owned = _client ?? http.Client();
     try {
-      final res = await owned
-          .post(
-            uri,
-            headers: {
-              'apikey': publishableKey,
-              'Authorization': 'Bearer $accessToken',
-              'Content-Type': 'application/json',
-              ...version,
-            },
-            body: jsonEncode(body),
-          )
-          .timeout(timeout);
+      final res = await sendViaEgress(
+        sink: owned,
+        origin: supabaseUrl,
+        publicKey: publishableKey,
+        accessToken: accessToken,
+        packet: FrozenPacket(
+          kind: RoutePolicy.classify(route) ?? (throw ArgumentError('route')),
+          route: route,
+          body: body,
+          jsonEncoding: true,
+          extraHeaders: version,
+        ),
+        timeout: timeout,
+      );
       if (maxResponseBytes != null && res.bodyBytes.length > maxResponseBytes) {
         throw const CommunityAccountError(
           code: 'summary_too_large',

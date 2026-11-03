@@ -115,4 +115,42 @@ void main() {
     await window;
     expect(await publishing,isTrue);
   });
+
+  test('D100-2: control reads share the slice deadline and the business+control total', () async {
+    var now=DateTime.utc(2026,11,4,12);
+    final budget=SliceSendBudget(maxRequests:2,maxControl:2,maxTotal:3,deadline:now.add(const Duration(seconds:10)),clock:()=>now);
+    final b1=await budget.reserve(), b2=await budget.reserve();
+    final c1=await budget.reserve(control:true);
+    expect(b1,isNotNull);expect(b2,isNotNull);expect(c1,isNotNull);
+    expect(await budget.reserve(control:true),isNull,reason:'sum cap 3 reached although control cap is 2');
+    expect(await budget.reserve(),isNull,reason:'business cap 2 reached');
+    c1!.cancel();
+    expect(await budget.reserve(control:true),isNotNull,reason:'a returned reservation frees the sum');
+    now=now.add(const Duration(seconds:11));
+    expect(await budget.reserve(control:true),isNull,reason:'ONE deadline also stops control reads');
+  });
+
+  test('D100-2: a snapshot with more pages than the control cap is never applied (no partial)', () async {
+    // 3 pages needed (101 reuploads) but only 2 control attempts are allowed.
+    final re=[for(var i=1;i<=201;i++) {...c.reJson('66666666-6666-4666-8666-${i.toString().padLeft(12,'0')}'),'report_ref':c.refJson(v3SourceKey('report-$i'))}];
+    var pageCalls=0;
+    final budget=SliceSendBudget(maxRequests:4,maxControl:2,deadline:DateTime.now().toUtc().add(const Duration(minutes:5)));
+    final api=V3Http(origin:'https://r3.invalid',publicKey:'public',client:MockClient((req)async{
+      if(req.url.path.endsWith('/ownership-status')){
+        final body=jsonDecode(req.body) as Map;
+        final after=body['after_reupload_id'];
+        final start=after==null?0:re.indexWhere((r)=>r['reupload_id']==after)+1;
+        final chunk=re.skip(start).take(100).toList();
+        final more=start+chunk.length<re.length;
+        pageCalls++;
+        return http.Response(jsonEncode(c.page(re:chunk,nextEx:more?c.e1:null,nextRe:more?chunk.last['reupload_id'] as String:null)),200);
+      }
+      return http.Response('{}',200);
+    }),token:({rejected})async=>'synthetic',current:()async=>true,sendBudget:budget)..ownershipGate=gate;
+    await api.refreshOwnershipRulesIfDue();
+    expect(pageCalls,2,reason:'bounded by the control cap, not unbounded paging');
+    expect(budget.controlCommitted,2);
+    expect(await gate.readSnapshot(),isNull,reason:'incomplete is not Ready');
+    expect(await gate.signingRevision(),isNull);
+  });
 }

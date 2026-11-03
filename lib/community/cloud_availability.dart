@@ -236,6 +236,9 @@ class CloudPass {
   final String owner;
 }
 
+/// TEST-ONLY wrapper (D100): production code reaches the network through
+/// `OwnershipEgress` (see `egress_http.dart`); nothing in `lib/` constructs it.
+@visibleForTesting
 class CloudHttpClient extends http.BaseClient {
   CloudHttpClient(this.inner);
   final http.Client inner;

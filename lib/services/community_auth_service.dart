@@ -2,6 +2,8 @@ import 'app_storage_scope.dart';
 import '../community/auth/auth_commit_fence.dart';
 import 'sync_operation_admission.dart';
 import '../community/cloud_availability.dart';
+import '../community/ownership/egress_http.dart';
+import '../community/ownership/send_coordinator.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
@@ -1119,36 +1121,47 @@ class CommunityAuthService {
 
   // ── HTTP ─────────────────────────────────────────────────
 
-  Map<String, String> _headers({String? bearer, bool json = false}) => {
-    'apikey': config.publishableKey,
-    'Accept': 'application/json',
-    if (json) 'Content-Type': 'application/json',
-    if (bearer != null) 'Authorization': 'Bearer $bearer',
-  };
-
   Future<http.Response> _post(
     Uri uri,
     Map<String, Object?>? body, {
     String? bearer,
-  }) => _withClient(
-    (c) => c.post(
-      uri,
-      headers: _headers(bearer: bearer, json: true),
-      body: jsonEncode(body ?? const <String, Object?>{}),
-    ),
-  );
+  }) => _viaEgress('POST', uri, body ?? const <String, Object?>{}, bearer);
 
   Future<http.Response> _get(Uri uri, {String? bearer}) =>
-      _withClient((c) => c.get(uri, headers: _headers(bearer: bearer)));
+      _viaEgress('GET', uri, const <String, Object?>{}, bearer);
 
-  Future<http.Response> _withClient(
-    Future<http.Response> Function(http.Client c) send,
+  /// D100 AuthPreparation: every auth request reaches the network only through
+  /// the common egress (exact registered path+query, one permit).
+  Future<http.Response> _viaEgress(
+    String method,
+    Uri uri,
+    Map<String, Object?> body,
+    String? bearer,
   ) async {
-    final client = CloudHttpClient(_client ?? http.Client());
+    final route =
+        '${uri.path.replaceFirst(RegExp(r'^/'), '')}${uri.hasQuery ? '?${uri.query}' : ''}';
+    final kind = RoutePolicy.classify(route);
+    if (kind == null) throw ArgumentError('route');
+    final owned = _client ?? http.Client();
     try {
-      return await send(client).timeout(_timeout);
+      return await sendViaEgress(
+        sink: owned,
+        origin: config.supabaseUrl,
+        publicKey: config.publishableKey,
+        accessToken: bearer,
+        timeout: _timeout,
+        packet: FrozenPacket(
+          kind: kind,
+          route: route,
+          body: body,
+          method: method,
+          jsonEncoding: true,
+          anonymous: bearer == null,
+          extraHeaders: const {'Accept': 'application/json'},
+        ),
+      );
     } finally {
-      if (_client == null) client.close();
+      if (_client == null) owned.close();
     }
   }
 
