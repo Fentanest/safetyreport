@@ -117,7 +117,21 @@ class ChallengeHttpTransport implements ChallengeTransport {
         payload = _body(requestId, challengeId, '0');
       } else {
         var pin = await ownership.receivedPin(requestId);
-        recovery ??= pin != null || job.receivedRequestId != null;
+        // A NEW local request (no durable ID when this call began, or an
+        // UNPREPARED marker from an earlier preparation failure) was never
+        // built nor sent: it is prepared from a Ready view, never held as
+        // "wire unproven" (455-P2-B).
+        final isNew = pin == null
+            ? job.receivedRequestId == null
+            : pin.unprepared;
+        recovery ??= !isNew;
+        if (isNew && pin == null) {
+          // Durable BEFORE any preparation can fail: this ID has no body yet.
+          pin = await ownership.pinReceived(
+            requestId,
+            const OwnershipReceivedPin.unprepared(),
+          );
+        }
         if (pin == null && job.receivedRequestId != null) {
           // EM-P2-E: a durable ID WITHOUT a pin proves no wire version (pre-D90
           // builds sent 3 fields, an unreleased build sent the 4-field ACR body
@@ -126,7 +140,7 @@ class ChallengeHttpTransport implements ChallengeTransport {
           // shape replays its 3 fields; a NEW ID is only ever built from a
           // Ready view.
           return const ReceivedRetry('received_wire_unproven');
-        } else if (pin == null) {
+        } else if (pin == null || pin.unprepared) {
           var acr = await ownership.signingRevision();
           if (acr == null) {
             try {

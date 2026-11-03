@@ -423,6 +423,9 @@ class OwnershipUploadGate {
     try {
       final m = jsonDecode(raw) as Map;
       if (m['retired'] == true) return const OwnershipReceivedPin.retired();
+      if (m['unprepared'] == true) {
+        return const OwnershipReceivedPin.unprepared();
+      }
       if (m['legacy'] == true) return const OwnershipReceivedPin.legacy();
       return OwnershipReceivedPin(m['acr'] as String);
     } catch (_) {
@@ -469,12 +472,18 @@ class OwnershipUploadGate {
       );
       if (rows.isNotEmpty) {
         final stored = _parsePin(rows.single['value'] as String);
-        if (stored != null) return stored;
+        // Insert-only — except that an UNPREPARED marker (nothing built, nothing
+        // sent) is replaced by the body pin made from a Ready view.
+        if (stored != null && !stored.unprepared) return stored;
       }
       await tx.insert('meta', {
         'key': _receivedKey(requestId),
         'value': jsonEncode(
-          pin.legacyShape ? {'legacy': true} : {'acr': pin.acr},
+          pin.unprepared
+              ? {'unprepared': true}
+              : pin.legacyShape
+              ? {'legacy': true}
+              : {'acr': pin.acr},
         ),
       }, conflictAlgorithm: ConflictAlgorithm.replace);
       return pin;
@@ -606,6 +615,9 @@ class OwnershipUploadGate {
         final m = jsonDecode(rows.single['value'] as String) as Map;
         final at = m['at_ms'] as int;
         final seen = BigInt.parse(m['control'] as String);
+        // An observed higher control (any source) makes the refresh due NOW —
+        // the same condition that holds readiness (455-P2-A).
+        if (await _floorIn(tx) > seen) return true;
         return (!ignoreRevision && control.revision > seen) ||
             clock().millisecondsSinceEpoch - at >=
                 snapshotRefresh.inMilliseconds;
@@ -836,15 +848,26 @@ class OwnershipUploadGate {
 class OwnershipReceivedPin {
   const OwnershipReceivedPin(String this.acr)
     : legacyShape = false,
-      retired = false;
+      retired = false,
+      unprepared = false;
   const OwnershipReceivedPin.legacy()
     : acr = null,
       legacyShape = true,
-      retired = false;
+      retired = false,
+      unprepared = false;
   const OwnershipReceivedPin.retired()
     : acr = null,
       legacyShape = false,
-      retired = true;
+      retired = true,
+      unprepared = false;
+
+  /// A NEW local request ID whose body was never built nor sent (455-P2-B):
+  /// durable proof that it is safe to prepare it from any Ready view later.
+  const OwnershipReceivedPin.unprepared()
+    : acr = null,
+      legacyShape = false,
+      retired = false,
+      unprepared = true;
   final String? acr;
-  final bool legacyShape, retired;
+  final bool legacyShape, retired, unprepared;
 }
