@@ -88,7 +88,7 @@ class V3Upload {
   }
 
   /// D88 reupload floors for this run (source key -> minimum source revision).
-  Map<String, BigInt> _reuploadFloors = const {};
+  Map<String, OwnershipOwedReupload> _reuploadOwed = const {};
 
   Future<Map<String, Object?>> event(
     Map<String, Object?> rawEvent, {
@@ -218,15 +218,17 @@ class V3Upload {
     final oldId = (h?['event'] as Map?)?['event_id'];
     final repaired =
         oldId is String && await state.read('repair:$oldId') != null;
-    // An owed re-read (award_to_b) needs a NEW event at a revision no lower
-    // than the requirement; once sent at that revision, reuse is idempotent.
+    // An owed re-read (award_to_b) needs a FRESH event (new event_id) at a
+    // revision >= the requirement, once per requirement revision. A prior
+    // rejected event of equal content must not be replayed. After that, the
+    // normal head reuse keeps resends idempotent.
     final owed = revisionOverride == null
-        ? _reuploadFloors[v3SourceKey(sourceId)]
+        ? _reuploadOwed[v3SourceKey(sourceId)]
         : null;
-    final belowOwed =
-        owed != null && BigInt.from((h?['revision'] as int?) ?? 0) < owed;
+    final owedMarker = owed == null ? null : 'reupload_event:${owed.token}';
+    final needsFresh = owed != null && await state.read(owedMarker!) == null;
     if (!repaired &&
-        !belowOwed &&
+        !needsFresh &&
         h != null &&
         h['content'] == content &&
         h['binding'] == bindingHash &&
@@ -269,8 +271,8 @@ class V3Upload {
       revision = revisionOverride;
     } else {
       revision = (floor > headRev ? floor : headRev) + 1;
-      if (owed != null && BigInt.from(revision) < owed) {
-        revision = owed.toInt();
+      if (owed != null && BigInt.from(revision) < owed.floor) {
+        revision = owed.floor.toInt();
       }
     }
     final row = {
@@ -300,6 +302,9 @@ class V3Upload {
       'binding': bindingHash,
       'event': row,
     });
+    if (owedMarker != null) {
+      await state.write(owedMarker, {'event_id': row['event_id']});
+    }
     final nextMax = revision > sharedMax ? revision : sharedMax;
     if (nextMax != sharedMax) {
       await state.write('rev:${rawEvent['source_report_id']}', {
@@ -554,7 +559,7 @@ class V3Upload {
     final rules = ownershipRules != null
         ? await ownershipRules!()
         : await OwnershipUploadGate.forCurrentUnit()?.localRules();
-    _reuploadFloors = rules?.revisionFloors ?? const {};
+    _reuploadOwed = rules?.owed ?? const {};
     if (rules != null && rules.excluded.isNotEmpty) {
       inputs = [
         for (final input in inputs)

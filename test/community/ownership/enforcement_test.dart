@@ -248,7 +248,7 @@ void main() {
       'revision floor: new event at >= required revision, then idempotent',
       () async {
         final state = fixture.Memory(), api = fixture.Api();
-        Map<String, BigInt> floors = {};
+        Map<String, OwnershipOwedReupload> floors = {};
         V3Upload lane() => V3Upload(
           runId: () async => '11111111-1111-4111-8111-111111111111',
           state: state,
@@ -266,7 +266,9 @@ void main() {
           datasetKey: 'a' * 64,
         );
         await send();
-        floors = {v3SourceKey('r'): BigInt.from(5)};
+        floors = {
+          v3SourceKey('r'): OwnershipOwedReupload(BigInt.from(5), 'x:1'),
+        };
         await send();
         await send(); // same revision again: reuse, no third event
         final revs = [
@@ -274,6 +276,40 @@ void main() {
             for (final e in b['events'] as List) (e as Map)['source_revision'],
         ];
         expect(revs, [1, 5]);
+      },
+    );
+    test(
+      'an equal-content event already sent is NOT replayed: fresh event once per requirement revision',
+      () async {
+        final state = fixture.Memory(), api = fixture.Api();
+        Map<String, OwnershipOwedReupload> owed = {};
+        V3Upload lane() => V3Upload(
+          runId: () async => '11111111-1111-4111-8111-111111111111',
+          state: state,
+          api: api,
+          session: () async => fixture.issued(),
+          sequence: (_) async => 1,
+          sign: (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
+          current: () async => true,
+          ownershipRules: () async => OwnershipLocalRules(const {}, owed),
+        );
+        Future<void> send() => lane().run(
+          inputs: [fixture.input('r')],
+          version: '2.7.0',
+          trigger: 'manual',
+          datasetKey: 'a' * 64,
+        );
+        await send(); // earlier event (rejected on the server in real life), rev 1
+        owed = {v3SourceKey('r'): OwnershipOwedReupload(BigInt.one, 'req:1')};
+        await send(); // requirement revision 1 -> fresh event, rev >= 1
+        await send(); // same requirement revision -> no new event
+        owed = {v3SourceKey('r'): OwnershipOwedReupload(BigInt.one, 'req:2')};
+        await send(); // new requirement revision -> fresh event again
+        final events = [
+          for (final b in api.sent) ...(b['events'] as List).cast<Map>(),
+        ];
+        expect(events.map((e) => e['event_id']).toSet(), hasLength(3));
+        expect(events.every((e) => (e['source_revision'] as int) >= 1), isTrue);
       },
     );
   });

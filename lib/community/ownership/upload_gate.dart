@@ -18,12 +18,21 @@ import '../auth/auth_commit_fence.dart'
     show AuthExecutionContext, AuthCommitFence, AuthPhase;
 import '../auth/product_auth_fence.dart' show ProductAuthSessionReader;
 
+/// One owed re-read: a FRESH event (new event_id) with source_revision >=
+/// [floor] (server contract 91207879). [token] names requirement id+revision
+/// so the fresh event is made once per requirement revision.
+class OwnershipOwedReupload {
+  const OwnershipOwedReupload(this.floor, this.token);
+  final BigInt floor;
+  final String token;
+}
+
 class OwnershipLocalRules {
-  const OwnershipLocalRules(this.excluded, this.revisionFloors);
+  const OwnershipLocalRules(this.excluded, this.owed);
   final Set<String> excluded;
 
-  /// source_report_key -> minimum source revision owed (award_to_b re-read).
-  final Map<String, BigInt> revisionFloors;
+  /// source_report_key -> owed re-read (award_to_b without server-held raw).
+  final Map<String, OwnershipOwedReupload> owed;
 }
 
 enum OwnershipControlSource { status, receipts, denial }
@@ -328,13 +337,15 @@ class OwnershipUploadGate {
   Future<OwnershipLocalRules?> localRules() async {
     final snap = await readSnapshot();
     if (snap == null) return null;
-    final floors = <String, BigInt>{};
+    final owed = <String, OwnershipOwedReupload>{};
     for (final r in snap.reuploads) {
       final v = BigInt.parse(r.contentRevision);
       final key = r.ref.sourceReportKey;
-      if (floors[key] == null || floors[key]! < v) floors[key] = v;
+      if (owed[key] == null || owed[key]!.floor < v) {
+        owed[key] = OwnershipOwedReupload(v, '${r.id}:${r.revision}');
+      }
     }
-    return OwnershipLocalRules(snap.excludedKeys, floors);
+    return OwnershipLocalRules(snap.excludedKeys, owed);
   }
 
   String get _doneKey => '$key:reupload_done';
