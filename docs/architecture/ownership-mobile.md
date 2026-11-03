@@ -87,8 +87,15 @@ data, original pending queue, last_sync/cursor, ACK or receipt.
 This mobile code calls no release RPC and does not infer transfer, purge or
 keep_both from allowed. In particular it performs no automatic data migration,
 account deletion, queue/cursor reset or forced re-sync on release. Resolution-kind
-business actions require the forthcoming canonical resolution design and fixed
-server contract. Do not repurpose the current closed support-summary DTO as a
+business actions require the fixed server v2 contract before implementation.
+Canonical D84 `.team/reports/ownership-resolution-astra.md` is now complete
+(SHA-256 `7e4b8783704476609c3e663c04cec3b12c87df64151fe2842d284c9fb85fd214`)
+and was read in full. Its §7 requires guarded effect/cursor application before
+upload/official-sync admission, and purge requires a distinct full-rescan plan.
+Its §9 explicitly requires sol-i21 to freeze the migration/DTO first. Commit
+`1f701a69` has none of the v2 effect schemas/envelope revision fields. This v1
+implementation is therefore **not D84 complete** and must not be deployed as a
+plain-unblock substitute for v2; v2 fixed schema/examples remain a dependency. Do not repurpose the current closed support-summary DTO as a
 resolution response or silently accept unknown fields.
 
 ## Regression evidence and remaining device gate
