@@ -148,7 +148,7 @@ class Harness {
     core.AuthCommitFenceBindings.sessionTransitions = null;
     core.AuthCommitFenceBindings.businessUnits = null;
     registerM1fAuthProduct(openStore: () async => store);
-    registerAuthProductConsumers();
+    registerAuthProductConsumers(sessionReader: reader);
     await core.AuthProductLifecycle.ensureInstalled();
     ConsentCatchup.authFenceFactory = (_, _) => fence;
     ConsentCatchup.authSessionReader = reader;

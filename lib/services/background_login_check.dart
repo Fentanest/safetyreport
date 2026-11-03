@@ -2,14 +2,17 @@ import 'native_work_scheduler.dart';
 import 'work_log.dart';
 import '../community/diagnostics/diagnostics_delivery.dart';
 import 'bundled_sqlite.dart';
+
 import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
+
 import '../community/raw_backfill_runtime.dart';
 import '../community/soft_reset.dart';
 import '../community/cloud_availability.dart';
 import '../community/consent_catchup.dart';
 import '../community/community_wiring.dart';
 import 'sync_engine.dart';
+
 import 'dart:ui' show DartPluginRegistrant;
 
 import 'package:shared_preferences/shared_preferences.dart';
@@ -42,6 +45,8 @@ void backgroundTaskDispatcher() {
   // Compatibility dispatcher for already persisted old Worker names.
   Workmanager().executeTask((task, inputData) async {
     DartPluginRegistrant.ensureInitialized();
+    registerM1fAuthProduct(openStore: openCommunityStoreForBackground);
+    registerAuthProductConsumers();
     final result = await dispatchFixedBackgroundTask(task);
     return result != 'unknown_task' && result != 'bootstrap_failed';
   });
@@ -155,7 +160,7 @@ Future<DispatchResult> dispatchCampaignWake(
   Future<CommunityStore?> Function()? openStore,
   WorkerSession? session,
 }) async {
-  if (!CampaignSliceWiring.enabled) return const NotAdmitted('disabled');
+  if (!CampaignSliceWiring.available) return const NotAdmitted('disabled');
   final broker = OwnershipBroker.engine;
   final control = input['campaignControl'];
   final handle = control is Map ? control['handle']?.toString() : null;
@@ -368,8 +373,8 @@ Future<bool> runCommunityUploadTask(
     // M1f: 업로드용 gate·잠금·pause의 조기 반환과 **분리**해 먼저 한 번 slice를 시도한다.
     // 로컬 유닛(U-C.local·U-G: C0/C1/C5)은 이 입장만으로 실행되고, 네트워크 유닛(U-N·U-R·U-C.recv·
     // U-M2)은 아래 지연 평가 gate를 통과해야만 실행된다 — 이미 있던 금지를 완화하지 않는다.
-    // 기본 off.
-    if (CampaignSliceWiring.enabled) {
+    // 등록된 scope 활성 정책이 실제 상태를 판정한다.
+    if (CampaignSliceWiring.available) {
       await CampaignSliceWiring.runSliceFromTrigger(
         store,
         'periodic',

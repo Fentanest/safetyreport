@@ -1,3 +1,11 @@
+## M6 campaign activation wiring
+
+- Register scoped capability/status providers at app and every Worker entry,
+  enabling the six campaign units only after a bound server decision.
+- Preserve D23 sticky v3, inactive v2 compatibility, D24 staging and upload-pause
+  behavior; track status reads through actual completion and retain owned cleanup.
+- Add product-entry activation tests without direct protocol/directive injection.
+
 ## D71 integration delta
 
 - Inject campaign slice session issuance from the existing v3 runtime entrypoint,

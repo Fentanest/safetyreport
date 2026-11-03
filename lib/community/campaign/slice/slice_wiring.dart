@@ -1,8 +1,8 @@
 // 앱 배선 진입점 (v7 §A-3). 호출처(포그라운드 훅·headless·주기 작업)는 `runSliceFromTrigger`를 부른다.
 //
-// 기본값은 **비활성**이다: native 채널(campaign_control_v1)과 유닛 등록이 갖춰진 릴리스에서만
-// `CampaignSliceWiring.enabled = true`로 켠다 (M2와 같은 릴리스, D30). 꺼져 있으면 아무 일도 하지
-// 않고 기존 동작을 바꾸지 않는다.
+// 제품 등록은 scope별 activationPolicy를 연결한다. 실제 server status/binding은
+// native Running driver에서 판정하며 v2/미활성에는 업무 body를 실행하지 않는다.
+// enabled는 기존 명시적 override이고 제품 등록이 상수 true로 설정하지 않는다.
 library;
 
 import 'package:flutter/services.dart';
@@ -16,9 +16,27 @@ import 'slice_units.dart';
 import 'slice_runner.dart';
 import 'slice_auth_services.dart';
 import 'slice_unit_registry.dart';
+import 'campaign_activation.dart';
+import 'product_slice_units.dart' show SliceProductIo;
+import '../../v3/client.dart' show V3Failure;
 
 class CampaignSliceWiring {
-  static bool enabled = false;
+  static bool _enabled = false;
+
+  /// Explicit legacy/test override. Product registration installs a scoped
+  /// policy instead. Explicit false continues to disable scheduling.
+  static bool get enabled => _enabled;
+  static set enabled(bool value) {
+    _enabled = value;
+    if (!value) {
+      activationPolicy = null;
+      productIo = null;
+    }
+  }
+
+  static CampaignActivationPolicy? activationPolicy;
+  static SliceProductIo? productIo;
+  static bool get available => enabled || activationPolicy != null;
 
   /// 소유 단위가 등록하는 유닛(M2 `M2Unit`, M1c lane, M1d, M1e, GC). 순서는 runner가 정한다.
   static final List<SliceUnit> units = [];
@@ -56,18 +74,24 @@ class CampaignSliceWiring {
       reader: authServices?.sessionReader,
     );
     return [
-      NetworkGatedUnit(M2Unit(
-        engine: catchup.engine(),
-        protocol: () async => ConsentCatchup.protocolResolver == null
-            ? CatchupProtocol.v2
-            : await ConsentCatchup.protocolResolver!(store),
-        directive: () async => ConsentCatchup.directiveProvider == null
-            ? null
-            : await ConsentCatchup.directiveProvider!(store),
-        verify: verify ?? () async => true,
-      )),
-      ...SliceUnitRegistry.product(store, verify: verify,
-          sessionReader: authServices?.sessionReader).units(),
+      NetworkGatedUnit(
+        M2Unit(
+          engine: catchup.engine(),
+          protocol: () async => ConsentCatchup.protocolResolver == null
+              ? CatchupProtocol.v2
+              : await ConsentCatchup.protocolResolver!(store),
+          directive: () async => ConsentCatchup.directiveProvider == null
+              ? null
+              : await ConsentCatchup.directiveProvider!(store),
+          verify: verify ?? () async => true,
+        ),
+      ),
+      ...SliceUnitRegistry.product(
+        store,
+        io: enabled ? null : productIo,
+        verify: verify,
+        sessionReader: authServices?.sessionReader,
+      ).units(),
     ];
   }
 
@@ -97,7 +121,7 @@ class CampaignSliceWiring {
     Future<bool> Function()? verify,
     Future<bool> Function()? networkAllowed,
   }) async {
-    if (!enabled) return null;
+    if (!available) return null;
     final client = CampaignControlClient(
       invoker ?? methodChannelInvoker(),
       newRequestId: newUuidV4,
@@ -105,6 +129,8 @@ class CampaignSliceWiring {
     CommunityStore? opened;
     Future<CommunityStore?> store() async => opened ??= await openStore();
     SliceAuthServices? resolved;
+    String? activationFailure;
+    CampaignSelection? activationSelection;
     Future<SliceAuthServices> services() async {
       if (resolved != null) return resolved!;
       final s = await store();
@@ -122,13 +148,26 @@ class CampaignSliceWiring {
     }
 
     try {
-      return await CampaignSliceRunner(
+      final result = await CampaignSliceRunner(
         client: client,
         units: const [],
         unitsBuilder: () async {
           if (units.isNotEmpty) return List.of(units);
           final s = await store();
           if (s == null) throw StateError('store_unavailable');
+          if (!enabled && activationPolicy != null) {
+            try {
+              final selected = await activationPolicy!.select(s);
+              activationSelection = selected;
+              if (selected.protocol == CatchupProtocol.v2) return const [];
+            } on V3Failure catch (e) {
+              activationFailure = e.code;
+              rethrow;
+            } on AuthUnavailable catch (e) {
+              activationFailure = e.reason;
+              rethrow;
+            }
+          }
           return defaultUnits(
             s,
             verify: verify,
@@ -143,9 +182,22 @@ class CampaignSliceWiring {
         wallMs: () => DateTime.now().millisecondsSinceEpoch,
         newId: newUuidV4,
         // 공통 인증 세대(sol-m3a) 미공급이면 slice는 쓰기 전에 auth_fence_unavailable로 대기한다.
-        networkAllowed: networkAllowed,
+        networkAllowed: enabled
+            ? networkAllowed
+            : () async =>
+                  activationSelection?.networkAllowed == true &&
+                  (networkAllowed == null || await networkAllowed()),
         authServicesBuilder: services,
       ).runSlice(trigger, claimedHandle: claimedHandle, session: session);
+      if (activationFailure != null && result.reason != 'cleanup_pending') {
+        return SliceResult(
+          SliceStatus.waiting,
+          activationFailure!,
+          result.trace,
+          plan: result.plan,
+        )..completion = result.completion;
+      }
+      return result;
     } on MissingPluginException {
       return null; // native 채널 없음: 기존 동작 유지
     }
@@ -156,7 +208,7 @@ class CampaignSliceWiring {
     Future<CommunityStore?> Function() openStore, {
     WorkerSession? session,
   }) async {
-    if (!enabled) return null;
+    if (!available) return null;
     final client = CampaignControlClient(
       invoker ?? methodChannelInvoker(),
       newRequestId: newUuidV4,
@@ -182,7 +234,7 @@ class CampaignSliceWiring {
   /// 옛 token·legacy 예약: engine body 없이 재평가만 요청한다. **업무 DB를 열지 않는다** —
   /// native 정본(status)의 bound DB identity로만 요청한다.
   static Future<void> requestEvaluationOnly() async {
-    if (!enabled) return;
+    if (!available) return;
     final client = CampaignControlClient(
       invoker ?? methodChannelInvoker(),
       newRequestId: newUuidV4,

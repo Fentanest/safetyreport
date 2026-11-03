@@ -21,12 +21,17 @@ class CommunityAccountClient {
     required this.publishableKey,
     http.Client? client,
     this.timeout = const Duration(seconds: 30),
+    this.onActualRequest,
   }) : _client = client;
 
   final String supabaseUrl;
   final String publishableKey;
   final http.Client? _client;
   final Duration timeout;
+
+  /// Observe the original full HTTP/CloudHttpClient Future before a caller's
+  /// timeout wrapper. An admitted owner can join it after closing transport.
+  final void Function(Future<http.Response> actual)? onActualRequest;
 
   /// 버전 헤더 값 형식(account-api.md·CLIENT-RULES 6-3). 맞지 않으면 헤더를 붙이지 않는다.
   static final _versionHeaderPattern = RegExp(r'^[0-9][0-9A-Za-z.+_-]{0,39}$');
@@ -180,18 +185,18 @@ class CommunityAccountClient {
     final owned = CloudHttpClient(_client ?? http.Client());
     final version = await versionHeaders();
     try {
-      final res = await owned
-          .post(
-            uri,
-            headers: {
-              'apikey': publishableKey,
-              'Authorization': 'Bearer $accessToken',
-              'Content-Type': 'application/json',
-              ...version,
-            },
-            body: jsonEncode({'protocol': 1, ...body}),
-          )
-          .timeout(timeout);
+      final actual = owned.post(
+        uri,
+        headers: {
+          'apikey': publishableKey,
+          'Authorization': 'Bearer $accessToken',
+          'Content-Type': 'application/json',
+          ...version,
+        },
+        body: jsonEncode({'protocol': 1, ...body}),
+      );
+      onActualRequest?.call(actual);
+      final res = await actual.timeout(timeout);
       return _decode(
         res.statusCode,
         utf8.decode(res.bodyBytes, allowMalformed: true),
