@@ -237,6 +237,10 @@ class OwnershipUploadGate {
     }
     final control = AccountUploadControl.parse(response['account_upload']);
     if (!control.blocked && source != OwnershipControlSource.status) {
+      // An allowed control from a denial/receipt body is never a signing value
+      // nor an unlock, but it IS an observed lower bound (720-P2-B): no
+      // snapshot below it may restore Ready.
+      await _recordFloor(control.revision);
       return false;
     }
     if (!await _outside()) return false;
@@ -368,6 +372,9 @@ class OwnershipUploadGate {
         ).add(viewValidity);
         if (!clock().toUtc().isBefore(deadline)) {
           return const OwnershipRefreshRequired('expired');
+        }
+        if (await _floorIn(tx) > seen) {
+          return const OwnershipRefreshRequired('control_floor');
         }
         if (control != null && control.revision > seen) {
           return const OwnershipRefreshRequired('control_moved');
@@ -522,6 +529,34 @@ class OwnershipUploadGate {
   }
 
   String get _epochKey => '$key:refresh_epoch';
+  String get _floorKey => '$key:observed_floor';
+
+  Future<BigInt> _floorIn(DatabaseExecutor tx) async {
+    final rows = await tx.query(
+      'meta',
+      columns: ['value'],
+      where: 'key=?',
+      whereArgs: [_floorKey],
+    );
+    return rows.isEmpty
+        ? BigInt.zero
+        : BigInt.tryParse(rows.single['value'] as String) ?? BigInt.zero;
+  }
+
+  /// Highest control revision ever OBSERVED (any source). It only gates
+  /// readiness; it is never used as a revision to sign.
+  Future<void> _recordFloor(BigInt revision) async {
+    if (!await _outside()) return;
+    await sql<void>((tx) async {
+      if (!await _inside(tx)) return;
+      if (revision > await _floorIn(tx)) {
+        await tx.insert('meta', {
+          'key': _floorKey,
+          'value': '$revision',
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+      }
+    });
+  }
 
   Future<int> _epochIn(DatabaseExecutor tx) async {
     final rows = await tx.query(
@@ -626,7 +661,9 @@ class OwnershipUploadGate {
         'value': snapshot.compact,
       }, conflictAlgorithm: ConflictAlgorithm.replace);
       // Only a fetch begun AFTER the latest invalidation lifts the hold.
-      if (fetchEpoch == null || fetchEpoch >= await _epochIn(tx)) {
+      // ... and only a snapshot not below the highest observed control (720-P2-B).
+      if ((fetchEpoch == null || fetchEpoch >= await _epochIn(tx)) &&
+          control.revision >= await _floorIn(tx)) {
         await tx.delete('meta', where: 'key=?', whereArgs: [_refreshKey]);
       }
       await tx.insert('meta', {

@@ -86,6 +86,7 @@ class V3Http
   /// here and is consumed only when it reaches the raw sink.
   final SendBudget? sendBudget;
   final _stampByRequest = <String, String>{};
+  bool _pinsEvicted = false;
   final String origin, publicKey;
   /// Private: only handed to the egress (never exposed, EM-P3-B).
   final http.Client _client;
@@ -131,6 +132,9 @@ class V3Http
     _stampByRequest[requestId] = stamp;
     while (_stampByRequest.length > 512) {
       _stampByRequest.remove(_stampByRequest.keys.first);
+      // A pin was discarded: an unpinned packet can no longer be told apart
+      // from an evicted one, so unknown pins are rebuilt, never sent (720-P2-C).
+      _pinsEvicted = true;
     }
   }
 
@@ -245,7 +249,8 @@ class V3Http
         body: body,
         compressed: compressed,
         preparationStamp: body['request_id'] is String
-            ? _stampByRequest[body['request_id']]
+            ? (_stampByRequest[body['request_id']] ??
+                  (_pinsEvicted ? 'unknown-pin' : null))
             : null,
       );
       // 1) every asynchronous preparation (current/token/401 token/budget

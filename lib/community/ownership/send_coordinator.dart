@@ -546,7 +546,9 @@ class OwnershipEgress {
     if (b != null) {
       reservation = await b.reserve(
         // Only the own-snapshot read is a CONTROL attempt (see SliceSendBudget).
-        control: packet.route == 'community-ingest-v3/ownership-status',
+        control:
+            packet.route == 'community-ingest-v3/ownership-status' ||
+            packet.kind == EgressKind.authPrep,
       );
       if (reservation == null) {
         throw const V3Failure('budget_exhausted', retryable: true);
@@ -570,10 +572,12 @@ class OwnershipEgress {
       Future<Submission> body() async {
         // Short, finished metadata reads INSIDE the window (no network, no
         // token, no signing): the execution context, then the applied view.
+        final r = readiness == null ? null : await readiness!();
+        // The LAST awaited step: the execution/credential context is checked
+        // AFTER the final metadata read (720-P2-A), then commit synchronously.
         if (!await prepared.current()) {
           throw const V3Failure('context_mismatch', retryable: false);
         }
-        final r = readiness == null ? null : await readiness!();
         return commitNow(r, packet, prepared); // synchronous from here on
       }
 
