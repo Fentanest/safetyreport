@@ -287,7 +287,7 @@ class LegacyOutbox {
         )
         .join(',');
     final rows = await ex.rawQuery(
-      'SELECT o.rowid physical_id,o.state outbox_state,o.attempt_count,o.lease_until,o.last_request_id,$fields FROM outbox o LEFT JOIN source_journal j ON j.event_id=o.event_id WHERE o.rowid=?',
+      'SELECT o.rowid physical_id,o.state outbox_state,o.last_error_code,o.attempt_count,o.lease_until,o.last_request_id,$fields FROM outbox o LEFT JOIN source_journal j ON j.event_id=o.event_id WHERE o.rowid=?',
       [physicalId],
     );
     if (rows.isEmpty) return null;
@@ -297,6 +297,16 @@ class LegacyOutbox {
     );
     if (oversized.isNotEmpty) throw _MetadataOverflow();
     return rows.single;
+  }
+
+  /// 이관을 보류하는 행. 2.6.4 가 서버의 신고번호 형식 거절(422 schema_invalid)로 dead_letter 에 넣은 행은 보류하지 않는다:
+  /// 이관은 옛 v2 이벤트를 다시 보내지 않고 원문으로 v3 이벤트를 새로 만들므로, 서버 규칙이 넓어진 뒤에는 다시 올라갈 수 있다.
+  /// 다른 사유의 dead_letter·blocked 와 blocked_reason 이 있는 행은 그대로 보류한다.
+  bool _parked(Map row) {
+    if (row['blocked_reason'] != null) return true;
+    final state = row['outbox_state'];
+    if (state == 'blocked') return true;
+    return state == 'dead_letter' && row['last_error_code'] != 'schema_invalid';
   }
 
   Future<bool> _eligible(DatabaseExecutor tx, Map row) async {
@@ -844,7 +854,7 @@ class LegacyOutbox {
             decision = 'waiting';
             reason = 'legacy_receipt_unknown';
           } else if (row['blocked_reason'] != null ||
-              ['blocked', 'dead_letter'].contains(row['outbox_state'])) {
+              _parked(row)) {
             decision = 'waiting';
             reason = 'policy_wait';
           } else {
@@ -1015,8 +1025,7 @@ class LegacyOutbox {
         }
         if (row['eligible'] != 1 ||
             row['personal_save_state'] != 'saved' ||
-            row['blocked_reason'] != null ||
-            ['blocked', 'dead_letter'].contains(row['outbox_state']) ||
+            _parked(row) ||
             _decode(row['raw_event_json'])['compact'] == true) {
           return 'waiting';
         }
@@ -1198,8 +1207,7 @@ class LegacyOutbox {
           return false;
         }
         if (replacement['stored'] != true &&
-            (row['blocked_reason'] != null ||
-                ['blocked', 'dead_letter'].contains(row['outbox_state']))) {
+            _parked(row)) {
           return false;
         }
         final updated = {

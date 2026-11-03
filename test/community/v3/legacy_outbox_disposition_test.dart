@@ -802,6 +802,31 @@ void main() {
     },
   );
   test(
+    'legacy_dead_letter_schema_invalid_is_retried_but_other_dead_letters_wait',
+    () async {
+      // 2.6.4 가 신고번호 형식 거절(422 schema_invalid)로 영구 제외한 행은 이관 대상이다. 다른 사유는 보류를 유지한다.
+      final blocked = await seed(1);
+      await target(1, 'E1');
+      await store.db.update(
+        'outbox',
+        {'state': 'dead_letter', 'last_error_code': 'event_conflict'},
+        where: 'event_id=?',
+        whereArgs: ['journal1'],
+      );
+      expect(await legacy.process(blocked), 'waiting');
+      expect((await legacy.disposition(blocked))!['reason'], 'policy_wait');
+      expect(await count('v3_source_queue'), 1);
+      await store.db.update(
+        'outbox',
+        {'state': 'dead_letter', 'last_error_code': 'schema_invalid'},
+        where: 'event_id=?',
+        whereArgs: ['journal1'],
+      );
+      expect(await legacy.process(blocked), isNot('waiting'));
+      expect((await legacy.disposition(blocked))!['reason'], isNot('policy_wait'));
+    },
+  );
+  test(
     'legacy_new_observation_never_settles_old_row: same bytes at a later journal revision',
     () async {
       witness = true;
