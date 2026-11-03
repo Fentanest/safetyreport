@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'admission.dart' show AccountUploadControl;
 
 /// D88 final contract (server 8ac117f6): authenticated own status v2.
 /// Closed DTOs; anything unknown or inconsistent is NOT an admission basis.
@@ -296,6 +297,7 @@ class OwnershipSnapshotCollector {
   Future<OwnershipSnapshot?> _once() async {
     String? revision, afterEx, afterRe;
     Object? account;
+    AccountUploadControl? best;
     final ex = <OwnershipExclusion>[], re = <OwnershipReupload>[];
     final seenEx = <String>{}, seenRe = <String>{};
     for (var page = 0; page < maxPages; page++) {
@@ -309,7 +311,18 @@ class OwnershipSnapshotCollector {
         throw const OwnershipSnapshotChanged();
       }
       revision = p.exclusionsRevision;
-      account ??= p.accountUpload;
+      // The account control can move between pages independently of the lists.
+      // Keep the highest revision seen (a blocked control wins a tie), so a
+      // later blocked page is never replaced by the first allowed one.
+      final control = AccountUploadControl.parse(p.accountUpload);
+      if (best == null ||
+          control.revision > best.revision ||
+          (control.revision == best.revision &&
+              control.blocked &&
+              !best.blocked)) {
+        best = control;
+        account = p.accountUpload;
+      }
       for (final e in p.exclusions) {
         if (!seenEx.add(e.id)) return null;
         ex.add(e);
@@ -321,12 +334,14 @@ class OwnershipSnapshotCollector {
       if (!p.hasMore) {
         return OwnershipSnapshot(revision, account, ex, re);
       }
-      if ((p.nextExclusionId != null && p.nextExclusionId == afterEx) ||
-          (p.nextReuploadId != null && p.nextReuploadId == afterRe)) {
-        return null;
-      }
-      afterEx = p.nextExclusionId ?? afterEx;
-      afterRe = p.nextReuploadId ?? afterRe;
+      // The server keeps an exhausted list's cursor while the OTHER list has
+      // more, so one cursor may stay put. Only when NEITHER advances is the
+      // paging stuck.
+      final nextEx = p.nextExclusionId ?? afterEx;
+      final nextRe = p.nextReuploadId ?? afterRe;
+      if (nextEx == afterEx && nextRe == afterRe) return null;
+      afterEx = nextEx;
+      afterRe = nextRe;
     }
     return null;
   }

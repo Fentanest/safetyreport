@@ -57,7 +57,15 @@ class OwnershipUploadGate {
     required this.sql,
     required this.current,
     this.currentInTx,
-  });
+    DateTime Function()? clock,
+    this.snapshotRefresh = const Duration(minutes: 5),
+  }) : clock = clock ?? DateTime.now;
+
+  /// How long an applied snapshot is trusted while the account stays allowed
+  /// and its control revision does not move (OWN-P2-A). A changed control
+  /// revision refreshes at once.
+  final Duration snapshotRefresh;
+  final DateTime Function() clock;
   final String owner, loginInstance, dbNamespace;
   final Future<auth.AuthSessionIdentity?> Function() readIdentity;
   final OwnershipSql sql;
@@ -96,6 +104,7 @@ class OwnershipUploadGate {
     CommunityStore store, {
     Future<auth.AuthSessionIdentity?> Function()? readIdentity,
     Future<bool> Function()? current,
+    DateTime Function()? clock,
   }) async {
     final unit = auth.UnitAuthSession.current;
     if (unit != null) {
@@ -150,6 +159,7 @@ class OwnershipUploadGate {
       dbNamespace: incarnation,
       readIdentity: reader,
       current: current ?? () async => true,
+      clock: clock,
       sql: <T>(action) => store.transaction<T>((tx) => action(tx)),
       currentInTx: (tx) async {
         if ((await authority.readAuthority(tx))?.stamp != stamp.stamp ||
@@ -229,33 +239,72 @@ class OwnershipUploadGate {
     return applied;
   }
 
-  /// Single status entry for every caller that holds an authenticated status
-  /// body (uploader, background, gate, V3 client). A body that would RELEASE a
-  /// cached block (allowed over blocked) first needs the COMPLETE own
-  /// snapshot, applied atomically with the control; if it cannot be fetched,
-  /// is incomplete, or is not at least that revision, the block stays. Every
-  /// other body (blocked, no change, receipts/denial) goes through [accept].
+  /// Single status entry for EVERY caller that holds an authenticated status
+  /// body (uploader, background, gate, V3 client, both UI entrances).
+  ///  * RELEASE (allowed over a cached block) needs a higher allowed revision
+  ///    AND the COMPLETE own snapshot applied atomically with the control; no
+  ///    snapshot / failure / incomplete / older => the block stays. A blocked
+  ///    control seen on a later page wins (it carries the higher revision).
+  ///  * An allowed account refreshes its exclusion/reupload snapshot when none
+  ///    is applied, its control revision moved, or [snapshotRefresh] elapsed
+  ///    (exclusions apply to every account, not only previously blocked ones).
+  ///    A failed refresh there keeps the previous state (never unlocks).
+  ///  * Everything else goes through [accept].
   Future<bool> acceptStatus(
     Map response,
-    Future<OwnershipSnapshot?> Function() fetchSnapshot,
-  ) async {
+    Future<OwnershipSnapshot?> Function() fetchSnapshot, {
+    bool refreshWhileAllowed = true,
+  }) async {
     if (!response.containsKey('account_upload')) return false;
     final control = AccountUploadControl.parse(response['account_upload']);
     final before = await read();
-    if (control.blocked || before?.blocked != true) {
-      return accept(response, OwnershipControlSource.status);
-    }
-    if (control.revision <= before!.revision) return false;
+    final releasing = !control.blocked && before?.blocked == true;
+    if (releasing && control.revision <= before!.revision) return false;
+    final due =
+        !control.blocked &&
+        (releasing || (refreshWhileAllowed && await _snapshotDue(control)));
+    if (!due) return accept(response, OwnershipControlSource.status);
     OwnershipSnapshot? snapshot;
     try {
       snapshot = await fetchSnapshot();
     } catch (_) {
-      return false; // unknown is never an unlock
+      snapshot = null; // unknown is never an unlock
     }
-    if (snapshot == null) return false;
-    final live = AccountUploadControl.parse(snapshot.accountUpload);
-    if (live.revision < control.revision) return false;
-    return acceptSnapshot(snapshot);
+    if (snapshot != null) {
+      final live = AccountUploadControl.parse(snapshot.accountUpload);
+      if (live.revision >= control.revision && await acceptSnapshot(snapshot)) {
+        return true;
+      }
+    }
+    if (releasing) return false;
+    return accept(response, OwnershipControlSource.status);
+  }
+
+  String get _metaKey => '$key:snapshot_meta';
+
+  Future<bool> _snapshotDue(AccountUploadControl control) async {
+    if (!await _outside()) return false;
+    return sql<bool>((tx) async {
+      if (!await _inside(tx)) return false;
+      if (await _snapshotIn(tx) == null) return true;
+      final rows = await tx.query(
+        'meta',
+        columns: ['value'],
+        where: 'key=?',
+        whereArgs: [_metaKey],
+      );
+      if (rows.isEmpty) return true;
+      try {
+        final m = jsonDecode(rows.single['value'] as String) as Map;
+        final at = m['at_ms'] as int;
+        final seen = BigInt.parse(m['control'] as String);
+        return control.revision > seen ||
+            clock().millisecondsSinceEpoch - at >=
+                snapshotRefresh.inMilliseconds;
+      } catch (_) {
+        return true;
+      }
+    });
   }
 
   String get _snapKey => '$key:snapshot';
@@ -296,6 +345,13 @@ class OwnershipUploadGate {
       await tx.insert('meta', {
         'key': _snapKey,
         'value': snapshot.compact,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      await tx.insert('meta', {
+        'key': _metaKey,
+        'value': jsonEncode({
+          'at_ms': clock().millisecondsSinceEpoch,
+          'control': '${control.revision}',
+        }),
       }, conflictAlgorithm: ConflictAlgorithm.replace);
       return true;
     });

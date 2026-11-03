@@ -766,13 +766,17 @@ class V3AppRuntime {
       scope: scope,
       queueFence: localFence,
     );
-    final ownershipGate = OwnershipUploadGate.forCurrentUnit();
+    // The transport's own owner/DB/login gate (ordinary uploads are not a
+    // prepared unit); fall back to the current unit's gate.
+    final ownershipGate = api.ownershipUploadGate;
     final rules = await ownershipGate?.localRules();
     if (ownershipGate != null && rules != null) {
+      // reports live in the personal DB that V3StoredSource reads, not in
+      // community.db.
       await requeueOwnershipReuploads(
         gate: ownershipGate,
         queue: queue,
-        db: store.db,
+        db: source.db,
       );
     }
     final drain = await collectV3OutboxInputs(

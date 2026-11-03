@@ -242,15 +242,13 @@ class _OwnershipUploadCardHostState extends State<OwnershipUploadCardHost> {
       final gate = await _gate();
       final token = await CommunityAuthService.instance.getAccessToken();
       if (gate == null || token == null) throw StateError('not_verified');
-      // Complete snapshot first: release needs the higher allowed revision AND
-      // the full lists, applied in one guarded transaction.
-      final snapshot = await _client().ownershipSnapshot(accessToken: token);
-      if (snapshot != null) {
-        await gate.acceptSnapshot(snapshot);
-      } else {
-        final response = await _client().status(accessToken: token);
-        await gate.accept(response.raw, OwnershipControlSource.status);
-      }
+      // One entrance: release needs the complete own snapshot (acceptStatus).
+      final client = _client();
+      final response = await client.status(accessToken: token);
+      await gate.acceptStatus(
+        response.raw,
+        () => client.ownershipSnapshot(accessToken: token),
+      );
       await _load();
     });
   }
@@ -294,8 +292,12 @@ class _OwnershipUploadCardHostState extends State<OwnershipUploadCardHost> {
       'account_upload': result.control.toJson(),
     }, OwnershipControlSource.receipts);
     if (result.summary == null) {
-      final status = await _client().status(accessToken: token);
-      await gate.accept(status.raw, OwnershipControlSource.status);
+      final client = _client();
+      final status = await client.status(accessToken: token);
+      await gate.acceptStatus(
+        status.raw,
+        () => client.ownershipSnapshot(accessToken: token),
+      );
       await _load();
       return null;
     }

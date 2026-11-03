@@ -6,6 +6,7 @@ import '../attestation/handshake.dart';
 import '../attestation/session_contract.dart';
 import '../attestation/attestation_issue.dart';
 import 'canonical.dart';
+import 'wire.dart' show v3SourceKey;
 import '../ownership/upload_gate.dart';
 import '../ownership/common_status.dart';
 import '../community_store.dart' show newUuidV4;
@@ -46,7 +47,19 @@ abstract interface class OwnershipAwareV3Api {
   });
 }
 
-class V3Http implements V3Api, AttestationTransport, OwnershipAwareV3Api {
+/// Optional: the transport's own applied exclusion/reupload rules, from the
+/// SAME owner/DB/login gate that guards its HTTP (not only a prepared unit).
+abstract interface class OwnershipRulesV3Api {
+  OwnershipUploadGate? get ownershipUploadGate;
+  Future<OwnershipLocalRules?> localOwnershipRules();
+}
+
+class V3Http
+    implements
+        V3Api,
+        AttestationTransport,
+        OwnershipAwareV3Api,
+        OwnershipRulesV3Api {
   V3Http({
     required this.origin,
     required this.publicKey,
@@ -68,6 +81,11 @@ class V3Http implements V3Api, AttestationTransport, OwnershipAwareV3Api {
   OwnershipUploadGate? ownershipGate;
   OwnershipUploadGate? _ownership() =>
       ownershipGate ??= OwnershipUploadGate.forCurrentUnit();
+  @override
+  OwnershipUploadGate? get ownershipUploadGate => _ownership();
+  @override
+  Future<OwnershipLocalRules?> localOwnershipRules() async =>
+      _ownership()?.localRules();
 
   @override
   Future<void> checkOwnership(
@@ -159,6 +177,24 @@ class V3Http implements V3Api, AttestationTransport, OwnershipAwareV3Api {
     }
     if (route == 'community-ingest-v3') {
       await checkOwnership(body);
+      // Last local line before the raw POST: the snapshot may have just been
+      // refreshed above, and a stored batch/renewal may predate an exclusion.
+      final rules = await _ownership()?.localRules();
+      if (rules != null && rules.excluded.isNotEmpty) {
+        for (final event in (body['events'] as List?) ?? const []) {
+          if (event is Map &&
+              rules.excluded.contains(
+                v3SourceKey('${event['source_report_id']}'),
+              )) {
+            throw const V3Failure(
+              'ownership_blocked',
+              retryable: false,
+              queueHold: true,
+              retryAfter: Duration(seconds: 60),
+            );
+          }
+        }
+      }
     }
     final plain = utf8.encode(canonicalV3(body));
     if (plain.length > 3 * 1024 * 1024) {
@@ -256,7 +292,14 @@ class V3Http implements V3Api, AttestationTransport, OwnershipAwareV3Api {
           value.containsKey('account_upload')) {
         try {
           if (route == 'community-account/status') {
-            await _ownership()?.acceptStatus(value, _ownershipSnapshot);
+            // Per-batch status keeps its fixed request sequence: it only fetches the
+            // snapshot to RELEASE a block. Refreshing an allowed account's lists
+            // is done by the uploader/background/gate entrances (and the card).
+            await _ownership()?.acceptStatus(
+              value,
+              _ownershipSnapshot,
+              refreshWhileAllowed: false,
+            );
           } else {
             await _ownership()?.accept(value, controlSource);
           }
