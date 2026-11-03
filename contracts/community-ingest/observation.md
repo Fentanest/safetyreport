@@ -99,7 +99,7 @@ payload 키 중 `address, agency_name, amount{confirmed_won, kind, penalty_point
 `fine_estimate` 는 위 목록과 달리 **선택** 필드라 조건을 만족할 때만 있다(키 부재 = 명시적 null 아님, 그 신고가 추정 대상이 아니라는 뜻).
 v1(12키)·v2(13키)·v3(14키, `rating` 없음)·v4/v5(`fine_estimate` 없음) payload 도 서버가 받는다(구 앱 호환) — 키가 없는 관측의 해당 값은 null(명시적 null 과 구별은 journal 의 parser 버전으로 한다).
 공식 로그인 정보·쿠키·헤더·사진·첨부·신고 본문·처리내용 원문은 넣지 않는다. `source_report_id` 는 envelope 의 event 필드(private)로만 간다.
-`report_number` 역시 Observation 밖의 private event 필드다. 공백을 잘라 빈 값은 null로 보낸다. 중앙은 `^SPP-[0-9]{4,6}-[0-9]{6,8}$`만 받는다. 기존 이벤트의 필드 생략도 null로 해석한다. 번호만 뒤늦게 채워졌으면 payload_sha256이 같아도 새 이벤트를 발급한다. Observation 해시와 parser/contract 버전은 그대로이며 기존 전체 신고를 일괄 update하지 않는다.
+`report_number` 역시 Observation 밖의 private event 필드다. 공백을 잘라 빈 값은 null로 보낸다. 중앙은 `^SPP-(?:[0-9]{4,6}-[0-9]{6,8}|[0-9]{4}-[0-9]{2}[A-Z][0-9]{4})$`만 받는다. 기존 이벤트의 필드 생략도 null로 해석한다. 번호만 뒤늦게 채워졌으면 payload_sha256이 같아도 새 이벤트를 발급한다. Observation 해시와 parser/contract 버전은 그대로이며 기존 전체 신고를 일괄 update하지 않는다.
 
 ## 4. event 결정 (앱의 capture 함수)
 `prev` = 같은 로컬 데이터셋에서 같은 신고의 **가장 최근 journal 행**(rebuild 중이면 이번 run 의 staging 을 먼저 본다).
