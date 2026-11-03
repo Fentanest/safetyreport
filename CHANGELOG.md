@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-11-03 — Authprod P3 시작 실패·회귀 고정
+
+- startup 설치의 타입 없는 실패를 AuthStorageWait로 바꿔 load/Future.wait를 완료하고 재설치를 허용한다. 직접 설치 및 업무 오류의 의미는 유지한다.
+- M2 writer 직전 DB 교체와 트랜잭션 안 incarnation 재읽기, main/staging의 등록 선행 순서를 시험으로 고정했다.
+- v2 legacy 경로가 공통 fence 밖이라는 기존 범위를 auth 계약에 기록했다. 기존 시험 재포맷과 catchup harness 변경은 하지 않았다.
+
 ## 2026-11-03 — Authprod 제품 M2·slice 및 staging 설치 연결
 
 - M2가 원 opaque ticket/execution을 주입 writer에 넘기고 core가 연 tx/wc만 사용한다. 자체 transaction·raw fallback·null 성공 검사를 제거하고 업무 CAS false는 rollback/Close 뒤 처리한다.

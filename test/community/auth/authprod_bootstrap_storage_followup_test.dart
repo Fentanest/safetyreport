@@ -1,0 +1,125 @@
+import 'dart:convert';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:safetyreport/community/auth/auth_commit_fence.dart';
+import 'package:safetyreport/community/campaign/control/ownership.dart';
+import 'package:safetyreport/community/campaign/slice/auth_product_adapters.dart';
+import 'package:safetyreport/community/campaign/slice/slice_wiring.dart';
+import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/services/community_auth_config.dart';
+import 'package:safetyreport/services/community_auth_service.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import '../campaign/control/control_harness.dart';
+import '../campaign/control/fake_native.dart';
+import 'auth_fence_fixture.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late FenceFixture f;
+  late CH control;
+  late CommunityAuthService auth;
+  var requests = 0;
+  final credential = jsonEncode({
+    'user_id': 'A',
+    'login_instance': 'A-1',
+    'access_token': 'synthetic',
+    'refresh_token': 'synthetic-refresh',
+    'expires_at': 4102444800,
+    'state': 'active',
+    'display_name': 'synthetic',
+    'connected_at': '2026-10-01T00:00:00Z',
+  });
+  final storage = FlutterSecureStorage();
+
+  setUp(() async {
+    AuthCommitFenceBindings.productBootstrap = null;
+    AuthCommitFenceBindings.sessionTransitions = null;
+    AuthCommitFenceBindings.businessUnits = null;
+    OwnershipBroker.resetEngineForTest();
+    f = FenceFixture();
+    await f.open();
+    await f.store.setMeta('db_incarnation', 'dbA');
+    await f.store.db.update('auth_authority', {
+      'db_incarnation': 'dbA',
+    }, where: 'id=1');
+    f.fence = AuthCommitFence(store: f.store, dbUuid: 'dbA');
+    control = await CH.create();
+    CampaignSliceWiring.invoker = FakeNative(control).invoke;
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({
+      CommunityAuthService.sessionKey: credential,
+    });
+    requests = 0;
+    auth = CommunityAuthService(
+      storage: storage,
+      config: CommunityAuthConfig.validate(
+        url: 'https://proj.supabase.test',
+        key: 'sb_publishable_test',
+      ),
+      client: MockClient((_) async {
+        requests++;
+        return http.Response('', 204);
+      }),
+    );
+  });
+  tearDown(() async {
+    auth.state.dispose();
+    AuthCommitFenceBindings.productBootstrap = null;
+    AuthCommitFenceBindings.sessionTransitions = null;
+    AuthCommitFenceBindings.businessUnits = null;
+    CampaignSliceWiring.invoker = null;
+    await control.dispose();
+    await f.close();
+  });
+
+  test(
+    'P3-1 actual product bound-DB read failure waits without effects; reopen retries',
+    () async {
+      final authority = await f.store.db.query('auth_authority');
+      final before = await storage.readAll();
+      final path = f.store.db.path;
+      var opens = 0;
+      registerM1fAuthProduct(
+        openStore: () async {
+          opens++;
+          return f.store;
+        },
+      );
+      await CommunityStore.closeForTest(path);
+      // The product adapter acquires a unit through the reference transport, then
+      // attempts readDbIncarnation on the closed SQLite store, not a fake Wait.
+      await expectLater(
+        AuthProductLifecycle.start(readSession: auth.externalAuthSession),
+        throwsA(isA<AuthStorageWait>()),
+      );
+      await Future.wait<void>([Future<void>.value(), auth.load()]);
+      expect(auth.state.value.phase, CommunityAccountPhase.reauthRequired);
+      expect(AuthCommitFenceBindings.sessionTransitions, isNull);
+      expect(await storage.readAll(), before);
+      expect(requests, 0);
+      expect(opens, 2);
+      expect(OwnershipBroker.engine.pendingCleanups, isEmpty);
+
+      f.store = await CommunityStore.open(
+        path: path,
+        factory: databaseFactoryFfi,
+      );
+      f.fence = AuthCommitFence(store: f.store, dbUuid: 'dbA');
+      expect(await f.store.db.query('auth_authority'), authority);
+      await auth.load();
+      expect(opens, 3);
+      expect(OwnershipBroker.engine.pendingCleanups, isEmpty);
+      expect(auth.state.value.phase, CommunityAccountPhase.connected);
+      expect(
+        AuthCommitFenceBindings.sessionTransitions,
+        isA<ControllerSessionTransitions>(),
+      );
+      expect(await storage.readAll(), before);
+      expect(await f.store.db.query('auth_authority'), authority);
+      expect(requests, 0);
+    },
+  );
+}

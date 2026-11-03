@@ -165,6 +165,8 @@ void main() {
     const AuthFenceWait('store_unavailable'),
     const AuthStorageWait(),
     const AuthFenceWait('bootstrap_unavailable'),
+    StateError('untyped bootstrap failure'),
+    Exception('untyped bootstrap failure'),
   ]) {
     test(
       'main Future.wait completes after $failure; later session entrance retries install',
@@ -298,14 +300,56 @@ void main() {
   );
 
   test(
-    'unrelated bootstrap programming failure is not reclassified as a typed Wait',
+    'untyped install failure is startup StorageWait; direct install keeps original failure',
     () async {
       final failure = StateError('unexpected bootstrap defect');
       AuthCommitFenceBindings.productBootstrap = () async => throw failure;
-      await expectLater(auth.load(), throwsA(same(failure)));
-      expect(storage.mutations, isEmpty);
+      final stamp = (await f.fence.readAuthority())!.stamp;
+      await expectLater(
+        AuthProductLifecycle.start(readSession: f.readSession),
+        throwsA(isA<AuthStorageWait>()),
+      );
+      await auth.load();
+      expect(auth.state.value.phase, CommunityAccountPhase.reauthRequired);
+      await expectUntouched(session(), stamp);
+      await expectLater(
+        AuthProductLifecycle.ensureInstalled(), throwsA(same(failure)),
+      );
+      AuthCommitFenceBindings.productBootstrap = () async => resources();
+      await auth.load();
+      expect(auth.state.value.phase, CommunityAccountPhase.connected);
+      await expectUntouched(session(), stamp);
     },
   );
+
+  test('SQLite bootstrap read failure completes startup join and retries', () async {
+    final stamp = (await f.fence.readAuthority())!.stamp;
+    DatabaseException? failure;
+    AuthCommitFenceBindings.productBootstrap = () async {
+      bootstrapCalls++;
+      if (bootstrapCalls <= 2) {
+        try {
+          await f.store.db.rawQuery('SELECT * FROM missing_bootstrap_metadata');
+        } on DatabaseException catch (e) {
+          failure = e;
+          rethrow;
+        }
+      }
+      return resources();
+    };
+    await expectLater(
+      AuthProductLifecycle.start(readSession: f.readSession),
+      throwsA(isA<AuthStorageWait>()),
+    );
+    expect(failure, isA<DatabaseException>());
+    await Future.wait<void>([Future<void>.value(), auth.load()]);
+    expect(auth.state.value.phase, CommunityAccountPhase.reauthRequired);
+    await expectUntouched(session(), stamp);
+    await auth.load();
+    expect(bootstrapCalls, 3);
+    expect(auth.state.value.phase, CommunityAccountPhase.connected);
+    await expectUntouched(session(), stamp);
+  });
 
   test(
     'official-account entrance retries failed startup install before admission/effects',

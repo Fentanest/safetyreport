@@ -63,7 +63,17 @@ class AuthProductLifecycle {
     required Future<ExternalAuthSession?> Function() readSession,
     AuthSessionTransitions? transitions,
   }) async {
-    await ensureInstalled();
+    try {
+      await ensureInstalled();
+    } on AuthFenceWait {
+      rethrow;
+    } catch (_) {
+      // Installation can fail before a typed adapter exists (for example a
+      // SQLite read/open failure). Startup must remain retryable without
+      // interrupting the app's load join or changing credentials. Direct
+      // ensureInstalled/business calls retain their original failure semantics.
+      throw const AuthStorageWait();
+    }
     final producer = transitions ?? AuthCommitFenceBindings.sessionTransitions;
     if (producer is ControllerSessionTransitions) {
       return producer.recoverAtStartup(readSession: readSession);

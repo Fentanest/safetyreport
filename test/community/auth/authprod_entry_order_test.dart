@@ -1,0 +1,212 @@
+import 'dart:io';
+import 'package:flutter_test/flutter_test.dart';
+
+// Structural entry guards complement the runtime bootstrap/controller tests.
+// Ignore comments/literals so imports, helper declarations and prose cannot
+// stand in for a registration executed by the actual entry body.
+String _code(String source) {
+  final out = source.split('');
+  void blank(int start, int end) {
+    for (var n = start; n < end; n++) {
+      if (out[n] != '\n') out[n] = ' ';
+    }
+  }
+
+  var i = 0;
+  while (i < source.length) {
+    final start = i;
+    if (source.startsWith('//', i)) {
+      final end = source.indexOf('\n', i);
+      i = end < 0 ? source.length : end;
+      blank(start, i);
+    } else if (source.startsWith('/*', i)) {
+      i += 2;
+      var depth = 1;
+      while (i < source.length && depth > 0) {
+        if (source.startsWith('/*', i)) {
+          depth++;
+          i += 2;
+        } else if (source.startsWith('*/', i)) {
+          depth--;
+          i += 2;
+        } else {
+          i++;
+        }
+      }
+      blank(start, i);
+    } else if (source[i] == "'" || source[i] == '"') {
+      final quote = source[i];
+      final triple = source.startsWith(quote * 3, i);
+      final delimiter = triple ? quote * 3 : quote;
+      final raw = i > 0 && source[i - 1] == 'r';
+      i += delimiter.length;
+      while (i < source.length) {
+        if (source.startsWith(delimiter, i)) {
+          i += delimiter.length;
+          break;
+        }
+        if (!raw && source[i] == '\\' && i + 1 < source.length) {
+          i += 2;
+        } else {
+          i++;
+        }
+      }
+      blank(start, i);
+    } else {
+      i++;
+    }
+  }
+  return out.join();
+}
+
+String _body(String source, String name) {
+  final code = _code(source);
+  final declaration = RegExp(
+    r'\b(?:Future\s*<\s*void\s*>|void)\s+' + RegExp.escape(name) + r'\s*\(',
+  ).firstMatch(code);
+  if (declaration == null) throw StateError('missing entry $name');
+  var i = declaration.end, depth = 1;
+  while (i < code.length && depth != 0) {
+    if (code[i] == '(') depth++;
+    if (code[i] == ')') depth--;
+    i++;
+  }
+  final start = code.indexOf('{', i);
+  if (start < 0) throw StateError('missing body $name');
+  i = start + 1;
+  depth = 1;
+  while (i < code.length && depth != 0) {
+    if (code[i] == '{') depth++;
+    if (code[i] == '}') depth--;
+    i++;
+  }
+  if (depth != 0) throw StateError('unclosed body $name');
+  return code.substring(start + 1, i - 1).replaceAll(RegExp(r'\s+'), '');
+}
+
+void _before(String body, String registration, String entrance) {
+  final installed = body.indexOf(registration),
+      entered = body.indexOf(entrance);
+  expect(installed, greaterThanOrEqualTo(0), reason: 'missing $registration');
+  expect(entered, greaterThanOrEqualTo(0), reason: 'missing $entrance');
+  expect(
+    installed,
+    lessThan(entered),
+    reason: '$registration before $entrance',
+  );
+}
+
+void _productionOrder(String source) {
+  final main = _body(source, 'main');
+  for (final register in [
+    'registerM1fAuthProduct(',
+    'registerAuthProductConsumers();',
+  ]) {
+    _before(main, register, 'awaitWorkLog.track<void>(');
+  }
+  expect(main, contains('_mainWithoutWorkLog,'));
+  final startup = _body(source, '_mainWithoutWorkLog');
+  _before(startup, 'awaitFuture.wait<void>([', 'communityAuth.load()');
+}
+
+void _stagingOrder(String source) {
+  final installer = _body(source, 'registerStagingAuthProduct');
+  expect(installer, contains('registerM1fAuthProduct('));
+  expect(installer, contains('registerAuthProductConsumers();'));
+  final main = _body(source, 'main');
+  for (final entrance in [
+    'awaitauth.load();',
+    'awaitenter();',
+    'StagingLoginScreen(',
+  ]) {
+    _before(main, 'registerStagingAuthProduct();', entrance);
+  }
+  _before(main, '_configure();', 'registerStagingAuthProduct();');
+  for (final entry in [
+    'communityBackgroundMain',
+    'notificationBackgroundMain',
+  ]) {
+    _before(
+      _body(source, entry),
+      'registerStagingAuthProduct();',
+      'awaitproduction.$entry();',
+    );
+  }
+}
+
+void main() {
+  final production = File('lib/main.dart').readAsStringSync();
+  final staging = File('lib/staging_main.dart').readAsStringSync();
+
+  test(
+    'P3-3 app entry installs before startup handoff and awaited auth load',
+    () {
+      _productionOrder(production);
+    },
+  );
+  test(
+    'P3-3 staging entry installs before load/login; workers before delegation',
+    () {
+      _stagingOrder(staging);
+    },
+  );
+  test('P3-3 guards reject registration moved after startup/load', () {
+    for (final call in [
+      'registerM1fAuthProduct(openStore: openCommunityStoreForBackground);',
+      'registerAuthProductConsumers();',
+    ]) {
+      final moved = production
+          .replaceFirst(call, '')
+          .replaceFirst(
+            'result: (_) => _bootstrapLogResult,\n  );',
+            'result: (_) => _bootstrapLogResult,\n  );\n  $call',
+          );
+      // Valid Dart order regression: registration runs after the awaited startup.
+      expect(() => _productionOrder(moved), throwsA(isA<TestFailure>()));
+    }
+    final moved = staging
+        .replaceFirst(
+          '  registerStagingAuthProduct();\n  final readiness',
+          '  final readiness',
+        )
+        .replaceFirst(
+          '  await auth.load();',
+          '  await auth.load();\n  registerStagingAuthProduct();',
+        );
+    expect(() => _stagingOrder(moved), throwsA(isA<TestFailure>()));
+  });
+  test(
+    'P3-3 declarations/comments/literals cannot substitute for entry registration',
+    () {
+      final missing = production.replaceFirst(
+        '  registerAuthProductConsumers();',
+        "  // registerAuthProductConsumers();\n  final ignored = 'registerAuthProductConsumers();';",
+      );
+      expect(() => _productionOrder(missing), throwsA(isA<TestFailure>()));
+      final helperOnly = staging.replaceFirst(
+        '  registerStagingAuthProduct();\n  final readiness',
+        '  final readiness',
+      );
+      expect(() => _stagingOrder(helperOnly), throwsA(isA<TestFailure>()));
+      for (final entry in [
+        'communityBackgroundMain',
+        'notificationBackgroundMain',
+      ]) {
+        final removed = staging.replaceFirst(
+          '  registerStagingAuthProduct();\n  await production.$entry();',
+          '  await production.$entry();',
+        );
+        expect(() => _stagingOrder(removed), throwsA(isA<TestFailure>()));
+      }
+      for (final call in [
+        'registerM1fAuthProduct(\n    openStore: openStore ?? openCommunityStoreForBackground,\n  );',
+        'registerAuthProductConsumers();',
+      ]) {
+        expect(
+          () => _stagingOrder(staging.replaceFirst(call, '')),
+          throwsA(isA<TestFailure>()),
+        );
+      }
+    },
+  );
+}
