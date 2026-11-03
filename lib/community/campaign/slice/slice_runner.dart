@@ -9,6 +9,8 @@ library;
 import 'dart:async';
 
 import '../../catchup/auth_fence_port.dart';
+import '../../auth/authorized_sql.dart' as sql;
+import '../../auth/auth_commit_fence.dart' as core;
 import '../control/control_channel.dart';
 import '../control/control_executor.dart';
 import '../control/control_plan.dart';
@@ -54,6 +56,7 @@ class SliceContext {
     required this.scope,
     this.executor,
     this.auth,
+    this.authSession,
     this.networkAllowed,
   });
 
@@ -62,6 +65,12 @@ class SliceContext {
 
   /// 이 유닛의 요청 scope로 slice 입구에서 고정한 ticket. 실행·최종 due에서 같은 객체를 쓴다.
   final AuthTicket? auth;
+
+  /// Authprod prepared-unit body binding. Product paths populate it in stage 2;
+  /// registry consumers require it rather than falling back to a raw writer.
+  final sql.UnitAuthSession? authSession;
+  sql.UnitSqlRunner? get writeRunner => authSession?.write;
+  core.AuthExecutionContext? get execution => authSession?.execution;
 
   /// 유닛이 업무 쓰기를 `executor.withWrite(fence, …)`로 감싸는 데 쓴다.
   final ControlExecutor? executor;
