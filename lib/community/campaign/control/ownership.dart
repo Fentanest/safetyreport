@@ -10,6 +10,8 @@ library;
 import 'dart:async';
 import 'dart:convert';
 
+import '../../diagnostics/runtime_diagnostics.dart';
+
 import 'control_types.dart';
 
 enum OpKind { unit, driver, write, protected, bootstrap }
@@ -589,6 +591,14 @@ class OwnershipBroker {
     }
     _pending.remove(op);
     if (!op.ownerDone.isCompleted) op.ownerDone.complete();
+    RuntimeDiagnostics.emit(
+      RuntimeDiagEvent.owner,
+      RuntimeDiagStage.ended,
+      code: op.kind.name,
+      db: op.dbUuid,
+      handle: op.resourceId,
+      parent: op.parent?.resourceId,
+    );
   }
 
   /// 종료를 확인하지 못했다: 의무와 원 identity를 보존한다(TTL/LRU로 버리지 않음).
@@ -596,6 +606,15 @@ class OwnershipBroker {
     op.phase = OpPhase.cleanupPending;
     op.pendingReason = reason;
     if (!_pending.contains(op)) _pending.add(op);
+    RuntimeDiagnostics.emit(
+      RuntimeDiagEvent.owner,
+      RuntimeDiagStage.cleanupPending,
+      code: reason is String ? reason : null,
+      db: op.dbUuid,
+      handle: op.resourceId,
+      parent: op.parent?.resourceId,
+      error: reason,
+    );
   }
 
   /// 소유 증거 없이 받은 handle의 입장 결과 불명/관찰: 소유를 만들지 않고 등록만 푼다.

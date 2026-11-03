@@ -345,6 +345,27 @@ class AuthTransitionController {
     );
   }
 
+  void _diagnose(
+    AuthTransitionRequest request,
+    RuntimeDiagStage stage, {
+    int? generation,
+    String? code,
+    String? phase,
+    Object? error,
+  }) {
+    RuntimeDiagnostics.emit(
+      RuntimeDiagEvent.authTransition,
+      stage,
+      operation: request.operationId,
+      db: request.dbUuid,
+      target: request.target.kind.name,
+      generation: generation,
+      code: code,
+      phase: phase,
+      error: error,
+    );
+  }
+
   Future<AuthTransitionResult> run(
     AuthTransitionRequest request, {
     required Future<void> Function(AuthTransitionCapability) effect,
@@ -392,6 +413,7 @@ class AuthTransitionController {
     _require(admission != null, 'transition_admission_required');
     final native = protection;
     _require(native != null, 'transition_protection_unavailable');
+    _diagnose(request, RuntimeDiagStage.start);
     final kind = request.target.kind == AuthTransitionKind.officialScope
         ? AuthProtectionKind.personalDestructive
         : AuthProtectionKind.communityPrepare;
@@ -425,6 +447,12 @@ class AuthTransitionController {
       return await sessionLatch.run(() async {
         final begun = await _begin(request, admission!, grant);
         if (begun is AuthTransitionResult) {
+          _diagnose(
+            request,
+            RuntimeDiagStage.observed,
+            code: begun.status.name,
+            generation: begun.authority?.generation,
+          );
           if (begun.complete) {
             _require(
               _sessionMatches(request.target, await readSession()),
@@ -434,21 +462,53 @@ class AuthTransitionController {
           return begun;
         }
         final capability = begun as AuthTransitionCapability;
+        _diagnose(
+          request,
+          RuntimeDiagStage.tBegin,
+          generation: capability.generation,
+          phase: 'transitioning',
+        );
         try {
+          _diagnose(
+            request,
+            RuntimeDiagStage.effectStart,
+            generation: capability.generation,
+          );
           await runZoned(
             () => effect(capability),
             zoneValues: {AuthTransitionCapability._zone: capability},
           ); // outside tx
+          _diagnose(
+            request,
+            RuntimeDiagStage.effectDone,
+            generation: capability.generation,
+          );
           final session = await readSession();
           _require(
             _sessionMatches(request.target, session),
             'auth_session_mismatch',
           );
-          return await _finish(capability);
+          final result = await _finish(capability);
+          _diagnose(
+            request,
+            RuntimeDiagStage.finishCommitted,
+            code: result.status.name,
+            generation: capability.generation,
+            phase: authPhaseName(request.target.phase),
+          );
+          return result;
         } finally {
           capability._open = false;
         }
       });
+    } catch (e) {
+      _diagnose(
+        request,
+        RuntimeDiagStage.error,
+        code: e is AuthFenceWait ? e.code : null,
+        error: e,
+      );
+      rethrow;
     } finally {
       await native.actualProtectedEnd(grant, fence.newId());
       await native.releaseBarrier(grant, fence.newId());
@@ -709,7 +769,20 @@ class AuthTransitionController {
                     'auth_session_mismatch',
                   );
                   await verifyPreparation(c);
-                  return await _finish(c);
+                  _diagnose(
+                    r,
+                    RuntimeDiagStage.sessionVerified,
+                    generation: c.generation,
+                  );
+                  final result = await _finish(c);
+                  _diagnose(
+                    r,
+                    RuntimeDiagStage.finishCommitted,
+                    code: result.status.name,
+                    generation: c.generation,
+                    phase: authPhaseName(r.target.phase),
+                  );
+                  return result;
                 } finally {
                   c._open = false;
                 }

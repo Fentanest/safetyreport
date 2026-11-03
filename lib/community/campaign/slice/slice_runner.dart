@@ -8,6 +8,8 @@ library;
 
 import 'dart:async';
 
+import '../../diagnostics/runtime_diagnostics.dart';
+
 import '../../catchup/auth_fence_port.dart';
 import '../../auth/authorized_sql.dart' as sql;
 import '../../auth/auth_commit_fence.dart' as core;
@@ -187,17 +189,33 @@ class CampaignSliceRunner {
   Future<SliceResult> runBootstrap({WorkerSession? session}) async {
     final open = bootstrapDb;
     if (open == null) {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.bootstrap,
+        RuntimeDiagStage.result,
+        code: 'bootstrap_unavailable',
+      );
       return SliceResult(SliceStatus.waiting, 'bootstrap_unavailable', []);
     }
+    RuntimeDiagnostics.emit(RuntimeDiagEvent.bootstrap, RuntimeDiagStage.start);
     final trace = <String>[];
     final broker = executor.broker;
     final bootstrapOp = broker.beginBootstrapScope();
     if (bootstrapOp == null) {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.bootstrap,
+        RuntimeDiagStage.result,
+        code: 'bootstrap_observed',
+      );
       return SliceResult(SliceStatus.waiting, 'bootstrap_observed', trace);
     }
     final beginRequest = broker.prepareBootstrapRequest(bootstrapOp, newId());
     SliceResult done(SliceStatus st, String reason) {
       broker.endBootstrapScope(bootstrapOp);
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.bootstrap,
+        RuntimeDiagStage.result,
+        code: reason,
+      );
       final r = SliceResult(st, reason, trace);
       if (session != null) r.completion = broker.completionProof(session);
       return r;
@@ -218,6 +236,11 @@ class CampaignSliceRunner {
       if (!b.grant && hasCap) {
         // capability는 있는데 최초 grant가 아니다: 같은 engine의 다른 bootstrap 실행을 관찰했다.
         // 우리 I/O가 아니므로 완료 proof 없음(Observed).
+        RuntimeDiagnostics.emit(
+          RuntimeDiagEvent.bootstrap,
+          RuntimeDiagStage.observed,
+          code: 'bootstrap_observed',
+        );
         trace.add('bootstrap:observed');
         broker.endBootstrapScope(bootstrapOp);
         return SliceResult(SliceStatus.waiting, 'bootstrap_observed', trace);
@@ -233,21 +256,51 @@ class CampaignSliceRunner {
       String uuid;
       try {
         uuid = await broker.runWork(bootstrapOp, open);
-      } catch (_) {
+        RuntimeDiagnostics.emit(
+          RuntimeDiagEvent.bootstrap,
+          RuntimeDiagStage.observed,
+          code: 'db_local_verified',
+          db: uuid,
+        );
+      } catch (e) {
+        RuntimeDiagnostics.emit(
+          RuntimeDiagEvent.bootstrap,
+          RuntimeDiagStage.error,
+          code: 'bootstrap_failed',
+          error: e,
+        );
         session?.bootstrapIoEnded = true; // 예외로 끝났다 = I/O가 끝났다
         return done(SliceStatus.unavailable, 'bootstrap_failed');
       }
       session?.bootstrapIoEnded = true;
       final v = await client.bootstrapDbVerified(capability: cap, dbUuid: uuid);
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.bootstrap,
+        RuntimeDiagStage.observed,
+        code: v.code,
+        db: uuid,
+      );
       trace.add('bootstrap:${v.code == 'Ready' ? 'ready' : 'not_ready'}');
       return done(
         v.code == 'Ready' ? SliceStatus.ran : SliceStatus.waiting,
         v.code == 'Ready' ? 'BootstrapReady' : 'Recovering',
       );
     } on ControlError catch (e) {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.bootstrap,
+        RuntimeDiagStage.error,
+        code: e.code,
+        error: e,
+      );
       // 자기 I/O가 시작됐고 아직 끝나지 않았을 수는 없다(await 완료 후에만 여기 온다).
       return done(SliceStatus.unavailable, e.code);
-    } catch (_) {
+    } catch (e) {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.bootstrap,
+        RuntimeDiagStage.error,
+        code: 'bootstrap_failed',
+        error: e,
+      );
       return done(SliceStatus.unavailable, 'bootstrap_failed');
     }
   }
@@ -464,6 +517,14 @@ class CampaignSliceRunner {
                 body: (fence, children) async {
                   nativeFence = fence;
                   nativeHandles[unit] = fence.handle;
+                  RuntimeDiagnostics.emit(
+                    RuntimeDiagEvent.unit,
+                    RuntimeDiagStage.entered,
+                    unit: unit.name,
+                    db: db,
+                    handle: fence.handle,
+                    parent: driverHandle,
+                  );
                   final owner = executor.broker.active(fence.handle);
                   if (owner == null || !owner.isOwner) {
                     throw const AuthUnavailable('unit_not_owned');
@@ -486,7 +547,26 @@ class CampaignSliceRunner {
                   );
                 },
               );
-              if (!out.didRun) throw AuthUnavailable('native_${out.grant}');
+              if (!out.didRun) {
+                RuntimeDiagnostics.emit(
+                  RuntimeDiagEvent.unit,
+                  RuntimeDiagStage.observed,
+                  unit: unit.name,
+                  db: db,
+                  parent: driverHandle,
+                  code: out.grant,
+                );
+                throw AuthUnavailable('native_${out.grant}');
+              }
+              RuntimeDiagnostics.emit(
+                RuntimeDiagEvent.unit,
+                RuntimeDiagStage.ended,
+                unit: unit.name,
+                db: db,
+                parent: driverHandle,
+                handle: out.handle,
+                code: out.value?.kind.name ?? 'skipped',
+              );
               return out.value;
             },
             body: (session) async {
@@ -498,6 +578,15 @@ class CampaignSliceRunner {
                 allowed = false;
               }
               if (!allowed) {
+                RuntimeDiagnostics.emit(
+                  RuntimeDiagEvent.unit,
+                  RuntimeDiagStage.skipped,
+                  unit: unit.name,
+                  db: db,
+                  parent: driverHandle,
+                  handle: nativeHandles[unit],
+                  code: 'gate_closed',
+                );
                 trace.add('gate:${unit.name}:closed');
                 return const UnitRunResult(UnitResultKind.waitExternal);
               }
@@ -507,13 +596,39 @@ class CampaignSliceRunner {
               try {
                 bound = await _lowerBound(db, unit.name, identity);
               } on ControlError {
+                RuntimeDiagnostics.emit(
+                  RuntimeDiagEvent.unit,
+                  RuntimeDiagStage.skipped,
+                  unit: unit.name,
+                  db: db,
+                  parent: driverHandle,
+                  handle: nativeHandles[unit],
+                  code: 'bound_unknown',
+                );
                 trace.add('gate:${unit.name}:bound_unknown');
                 return const UnitRunResult(UnitResultKind.waitExternal);
               }
               if (bound != null && bound > sampleNow) {
+                RuntimeDiagnostics.emit(
+                  RuntimeDiagEvent.unit,
+                  RuntimeDiagStage.skipped,
+                  unit: unit.name,
+                  db: db,
+                  parent: driverHandle,
+                  handle: nativeHandles[unit],
+                  code: 'backoff',
+                );
                 trace.add('gate:${unit.name}:backoff');
                 return const UnitRunResult(UnitResultKind.waitExternal);
               }
+              RuntimeDiagnostics.emit(
+                RuntimeDiagEvent.unit,
+                RuntimeDiagStage.bodyStart,
+                unit: unit.name,
+                db: db,
+                handle: nativeHandles[unit],
+                parent: driverHandle,
+              );
               trace.add('run:${unit.name}');
               ranBodies.add(unit);
               UnitRunResult result;
@@ -528,11 +643,39 @@ class CampaignSliceRunner {
                 stopped = true;
                 trace.add('stop:${unit.name}');
                 result = const UnitRunResult(UnitResultKind.waitExternal);
-              } on core.AuthFenceWait {
+              } on core.AuthFenceWait catch (e) {
+                RuntimeDiagnostics.emit(
+                  RuntimeDiagEvent.unit,
+                  RuntimeDiagStage.error,
+                  unit: unit.name,
+                  db: db,
+                  handle: nativeHandles[unit],
+                  parent: driverHandle,
+                  code: e.code,
+                  error: e,
+                );
                 rethrow;
-              } on UnitCleanupPending {
+              } on UnitCleanupPending catch (e) {
+                RuntimeDiagnostics.emit(
+                  RuntimeDiagEvent.unit,
+                  RuntimeDiagStage.cleanupPending,
+                  unit: unit.name,
+                  db: db,
+                  handle: nativeHandles[unit],
+                  parent: driverHandle,
+                  error: e,
+                );
                 rethrow;
-              } catch (_) {
+              } catch (e) {
+                RuntimeDiagnostics.emit(
+                  RuntimeDiagEvent.unit,
+                  RuntimeDiagStage.error,
+                  unit: unit.name,
+                  db: db,
+                  handle: nativeHandles[unit],
+                  parent: driverHandle,
+                  error: e,
+                );
                 trace.add('fail:${unit.name}');
                 result = UnitRunResult(
                   UnitResultKind.noProgress,
@@ -540,6 +683,15 @@ class CampaignSliceRunner {
                   outcomeId: newId(),
                 );
               }
+              RuntimeDiagnostics.emit(
+                RuntimeDiagEvent.unit,
+                RuntimeDiagStage.bodyResult,
+                unit: unit.name,
+                db: db,
+                handle: nativeHandles[unit],
+                parent: driverHandle,
+                code: result.kind.name,
+              );
               return result;
             },
           ),

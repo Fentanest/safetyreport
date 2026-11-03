@@ -66,10 +66,34 @@ class ControllerSessionTransitions implements AuthSessionTransitions {
             executor: tx,
           ),
         );
+        RuntimeDiagnostics.emit(
+          RuntimeDiagEvent.authPreparation,
+          RuntimeDiagStage.effectStart,
+          operation: request.operationId,
+          db: request.dbUuid,
+          generation: cap.generation,
+          target: actualTarget.kind.name,
+        );
         await effect();
+        RuntimeDiagnostics.emit(
+          RuntimeDiagEvent.authPreparation,
+          RuntimeDiagStage.effectDone,
+          operation: request.operationId,
+          db: request.dbUuid,
+          generation: cap.generation,
+          target: actualTarget.kind.name,
+        );
         _require(
           controller._sessionMatches(actualTarget, await readSession()),
           'auth_session_mismatch',
+        );
+        RuntimeDiagnostics.emit(
+          RuntimeDiagEvent.authPreparation,
+          RuntimeDiagStage.sessionVerified,
+          operation: request.operationId,
+          db: request.dbUuid,
+          generation: cap.generation,
+          target: actualTarget.kind.name,
         );
         await cap.writeSql((tx) async {
           await tx.execute(_preparationSchema);
@@ -82,6 +106,14 @@ class ControllerSessionTransitions implements AuthSessionTransitions {
             'descriptor': request.target.descriptor,
           }, conflictAlgorithm: ConflictAlgorithm.replace);
         });
+        RuntimeDiagnostics.emit(
+          RuntimeDiagEvent.authPreparation,
+          RuntimeDiagStage.receiptCommitted,
+          operation: request.operationId,
+          db: request.dbUuid,
+          generation: cap.generation,
+          target: actualTarget.kind.name,
+        );
       },
       readSession: readSession,
     );
@@ -95,50 +127,88 @@ class ControllerSessionTransitions implements AuthSessionTransitions {
   Future<AuthStartupRecovery> recoverAtStartup({
     required Future<ExternalAuthSession?> Function() readSession,
   }) async {
-    final row = await controller.fence.readAuthority();
-    if (row?.phase != AuthPhase.transitioning) return AuthStartupRecovery.none;
-    final request = controller.observedPending(row!);
-    if (request.target.kind == AuthTransitionKind.officialScope) {
-      return AuthStartupRecovery.pending;
-    }
-    final db = controller.fence.store.db;
-    if ((await db.rawQuery(
-      "SELECT 1 FROM sqlite_master WHERE type='table' AND name='auth_transition_preparation'",
-    )).isEmpty) {
-      return AuthStartupRecovery.pending;
-    }
-    final proofs = await db.query('auth_transition_preparation', where: 'id=1');
-    if (proofs.length != 1 ||
-        !_preparationMatches(proofs.single, request, row.generation)) {
-      return AuthStartupRecovery.pending;
-    }
+    RuntimeDiagnostics.emit(
+      RuntimeDiagEvent.authRecovery,
+      RuntimeDiagStage.start,
+    );
     try {
-      final result = await controller.finishObservedPending(
-        request,
-        readSession: readSession,
-        verifyPreparation: (cap) => cap.writeSql((tx) async {
-          final proof = await tx.query(
-            'auth_transition_preparation',
-            where: 'id=1',
-          );
-          _require(
-            proof.length == 1 &&
-                _preparationMatches(proof.single, request, cap.generation),
-            'preparation_unverified',
-          );
-          final context = await tx.query('context', where: 'id=1');
-          _require(
-            context.isEmpty || context.single['state'] == 'inactive',
-            'preparation_unverified',
-          );
-        }),
+      final row = await controller.fence.readAuthority();
+      AuthStartupRecovery done(AuthStartupRecovery result, {AuthPhase? phase}) {
+        RuntimeDiagnostics.emit(
+          RuntimeDiagEvent.authRecovery,
+          RuntimeDiagStage.result,
+          code: result.name,
+          db: controller.fence.dbUuid,
+          operation: row?.pendingOpId,
+          generation: row?.generation,
+          phase: phase != null
+              ? authPhaseName(phase)
+              : (row == null ? null : authPhaseName(row.phase)),
+        );
+        return result;
+      }
+
+      if (row?.phase != AuthPhase.transitioning) {
+        return done(AuthStartupRecovery.none);
+      }
+      final request = controller.observedPending(row!);
+      if (request.target.kind == AuthTransitionKind.officialScope) {
+        return done(AuthStartupRecovery.pending);
+      }
+      final db = controller.fence.store.db;
+      if ((await db.rawQuery(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='auth_transition_preparation'",
+      )).isEmpty) {
+        return done(AuthStartupRecovery.pending);
+      }
+      final proofs = await db.query(
+        'auth_transition_preparation',
+        where: 'id=1',
       );
-      return result.complete
-          ? AuthStartupRecovery.completed
-          : AuthStartupRecovery.pending;
-    } on AuthFenceWait catch (e) {
-      if (e is AuthStorageWait) rethrow;
-      return AuthStartupRecovery.pending;
+      if (proofs.length != 1 ||
+          !_preparationMatches(proofs.single, request, row.generation)) {
+        return done(AuthStartupRecovery.pending);
+      }
+      try {
+        final result = await controller.finishObservedPending(
+          request,
+          readSession: readSession,
+          verifyPreparation: (cap) => cap.writeSql((tx) async {
+            final proof = await tx.query(
+              'auth_transition_preparation',
+              where: 'id=1',
+            );
+            _require(
+              proof.length == 1 &&
+                  _preparationMatches(proof.single, request, cap.generation),
+              'preparation_unverified',
+            );
+            final context = await tx.query('context', where: 'id=1');
+            _require(
+              context.isEmpty || context.single['state'] == 'inactive',
+              'preparation_unverified',
+            );
+          }),
+        );
+        return done(
+          result.complete
+              ? AuthStartupRecovery.completed
+              : AuthStartupRecovery.pending,
+          phase: result.authority?.phase,
+        );
+      } on AuthFenceWait catch (e) {
+        if (e is AuthStorageWait) rethrow;
+        return done(AuthStartupRecovery.pending);
+      }
+    } catch (e) {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.authRecovery,
+        RuntimeDiagStage.error,
+        db: controller.fence.dbUuid,
+        code: e is AuthFenceWait ? e.code : null,
+        error: e,
+      );
+      rethrow;
     }
   }
 
