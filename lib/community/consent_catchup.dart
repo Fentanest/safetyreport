@@ -10,6 +10,8 @@ import 'catchup/campaign_board_builder.dart';
 import 'catchup/catchup_model.dart';
 import 'catchup/catchup_v3.dart';
 import 'catchup/auth_fence_port.dart';
+import 'auth/auth_commit_fence.dart' as core;
+import 'auth/product_auth_fence.dart';
 
 export 'catchup/catchup_model.dart'
     show CatchupProtocol, CatchupOutcome, CatchupResult, CatchupDirective;
@@ -17,8 +19,15 @@ export 'catchup/catchup_model.dart'
 /// One durable full-collection job per confirmed account/grant/dataset. Retries
 /// use the same key and dataset: cancellation/crash never marks it completed.
 class ConsentCatchup {
-  ConsentCatchup(this.store);
+  ConsentCatchup(
+    this.store, {
+    AuthFencePort? authority,
+    AuthSessionReader? reader,
+  }) : _authority = authority,
+       _reader = reader;
   final CommunityStore store;
+  final AuthFencePort? _authority;
+  final AuthSessionReader? _reader;
 
   /// M1b/M1f가 채우는 주입점. 기본값은 **기존 동작 보존**이다: protocol은 v2
   /// (Legacy, 동결된 [run]), directive는 없음. M2는 이 값을 정하지 않는다.
@@ -26,16 +35,23 @@ class ConsentCatchup {
   protocolResolver;
   static Future<CatchupDirective?> Function(CommunityStore store)?
   directiveProvider;
+
   /// 공통 인증 세대 fence(sol-m3a `feat/2.7.0-authfence`)와 세션 reader 주입점.
   /// 미주입이면 v3 branch는 쓰기 전에 `auth_fence_unavailable`로 대기한다.
-  static AuthFencePort? authFence;
+  static AuthFenceFactory? authFenceFactory;
+  static Future<T> Function<T>(
+    CommunityStore store,
+    Future<T> Function(core.AuthExecutionContext) body,
+  )?
+  standaloneAuthEntry;
   static AuthSessionReader? authSessionReader;
   static CatchupTuning tuning = const CatchupTuning();
 
   CatchupEngine engine({DateTime Function()? clock}) => CatchupEngine(
     store: store,
-    fence: authFence ?? const UnavailableAuthFence(),
-    sessionReader: authSessionReader ?? const UnavailableAuthSessionReader(),
+    fence: _authority ?? LazyProductAuthFence(store, () => authFenceFactory),
+    sessionReader:
+        _reader ?? authSessionReader ?? const UnavailableAuthSessionReader(),
     tuning: tuning,
     clock: clock,
   );
@@ -69,17 +85,63 @@ class ConsentCatchup {
     final d =
         directive ??
         (directiveProvider == null ? null : await directiveProvider!(store));
-    final result = await engine().run(
-      protocol: protocol,
-      directive: d,
-      verify: verify,
-    );
+    if (protocol == CatchupProtocol.v2) {
+      return CatchupResult(CatchupOutcome.wait, 'legacy_not_here', const []);
+    }
+    final entry = standaloneAuthEntry;
+    if (entry == null || core.AuthExecutionContext.current != null) {
+      return CatchupResult(
+        CatchupOutcome.wait,
+        'auth_fence_unavailable',
+        const [],
+      );
+    }
+    final selected = engine();
+    final CatchupResult result;
+    try {
+      result = await entry<CatchupResult>(
+        store,
+        (execution) => selected.run(
+          protocol: protocol,
+          directive: d,
+          verify: verify,
+          execution: execution,
+          expectedDbUuid: execution.identity.dbUuid,
+          write: <T>(ticket, action) => UnitAuthSession.run(
+            authority: selected.fence,
+            ticket: ticket,
+            execution: execution,
+            children: <Future<Object?>>[],
+            body: (session) => session.write<T>(action),
+          ),
+        ),
+      );
+    } on AuthUnavailable catch (e) {
+      return CatchupResult(CatchupOutcome.wait, e.reason, const []);
+    } on core.AuthStorageWait {
+      return CatchupResult(CatchupOutcome.wait, 'storage', const []);
+    } on core.AuthFenceWait catch (e) {
+      if (e.code.startsWith('native_')) {
+        return CatchupResult(
+          CatchupOutcome.wait,
+          'write_denied',
+          const [],
+          detail: e.code,
+        );
+      }
+      rethrow;
+    }
     if (result.outcome == CatchupOutcome.legacy) {
       // protocol==v2는 dispatch가 이미 처리한다. 여기 오면 호출자 오류.
-      return CatchupResult(CatchupOutcome.wait, 'legacy_not_here', result.trace);
+      return CatchupResult(
+        CatchupOutcome.wait,
+        'legacy_not_here',
+        result.trace,
+      );
     }
     return result;
   }
+
   static String jobKey(Map<String, Object?> ctx) =>
       'consent_catchup:${ctx['contributor_fingerprint']}:${ctx['consent_grant_id']}:${ctx['dataset_key']}';
 

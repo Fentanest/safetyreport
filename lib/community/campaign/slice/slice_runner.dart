@@ -11,6 +11,9 @@ import 'dart:async';
 import '../../catchup/auth_fence_port.dart';
 import '../../auth/authorized_sql.dart' as sql;
 import '../../auth/auth_commit_fence.dart' as core;
+import '../../auth/prepared_auth_unit.dart';
+import 'auth_product_adapters.dart' show M1fAuthWritePort;
+import 'slice_auth_services.dart';
 import '../control/control_channel.dart';
 import '../control/control_executor.dart';
 import '../control/control_plan.dart';
@@ -147,6 +150,7 @@ class CampaignSliceRunner {
     this.bootstrapDb,
     this.localDbUuid,
     this.unitsBuilder,
+    this.authServicesBuilder,
   }) : executor = ControlExecutor(control: client, newRequestId: newId);
 
   final CampaignControlClient client;
@@ -165,6 +169,7 @@ class CampaignSliceRunner {
   /// 공통 인증 세대(sol-m3a 서비스). 둘 다 주어지면 slice 입구에서 ticket을 고정한다.
   final AuthFencePort? authFence;
   final AuthSessionReader? sessionReader;
+  final Future<SliceAuthServices> Function()? authServicesBuilder;
   final Future<bool> Function()? networkAllowed;
 
   /// bootstrap 전용([runBootstrap]): DB를 열어 검증하고 incarnation을 (없으면) 만든다. 정상 입장 경로에서는 부르지 않는다.
@@ -329,7 +334,7 @@ class CampaignSliceRunner {
         reserved: reservedOp,
         session: session,
         body: (fence, children) async {
-          result = await _body(trigger, driverHandle, db, trace);
+          result = await _body(trigger, driverHandle, db, trace, children);
           return result!;
         },
         finalizeDriver: (prepared) async {
@@ -379,6 +384,7 @@ class CampaignSliceRunner {
     String driverHandle,
     String db,
     List<String> trace,
+    List<Future<Object?>> driverChildren,
   ) async {
     // 입장 권한(Running) 아래에서만 업무 DB와 인증 ticket을 확인한다 (R2-P2-A/E).
     final localFn = localDbUuid;
@@ -408,132 +414,195 @@ class CampaignSliceRunner {
     final List<SliceUnit> active = unitsBuilder != null
         ? await unitsBuilder!()
         : units;
+    final services = await authServicesBuilder?.call();
+    final authority =
+        services?.authority ?? authFence ?? const UnavailableAuthFence();
+    final reader =
+        services?.sessionReader ??
+        sessionReader ??
+        const UnavailableAuthSessionReader();
     final tickets = <SliceUnit, AuthTicket>{};
-    SliceContext contextFor(SliceUnit? unit) => SliceContext(
-      dbUuid: db,
-      sampleNowMs: sampleNow,
-      scope: scope,
-      executor: executor,
-      auth: tickets[unit],
-      networkAllowed: networkAllowed,
-    );
-    if (authFence != null && sessionReader != null) {
-      AuthTicket? anchor;
-      // Capture all unit scopes before the first gate/body. Never refresh a ticket
-      // after a login/scope transition during this slice, including RetryPlan.
-      for (final unit in active.isEmpty ? <SliceUnit?>[null] : active) {
-        final AuthTicket ticket;
-        try {
-          final requested = unit == null
-              ? const <String, Object?>{}
-              : await unit.authScope(contextFor(unit));
-          ticket = await authFence!.captureTicket(
-            sessionReader!,
-            scope: requested,
-          );
-        } on AuthUnavailable catch (e) {
-          await _endWithoutPlan(driverHandle, 'failed');
-          return SliceResult(SliceStatus.waiting, e.reason, trace);
-        }
+    final group = PreparedAuthGroup<UnitRunResult>();
+    final nativeHandles = <SliceUnit, String>{};
+    final identities = <SliceUnit, String>{};
+    final ranBodies = <SliceUnit>{};
+    final byName = {for (final u in active) u.name: u};
+    final ordered = [
+      for (final name in order)
+        if (byName[name] != null) byName[name]!,
+    ];
+    var stopped = false;
+    StopOrLostScope? dbLost;
+    AuthUnavailable? preparationFailure;
+    SliceContext contextFor(SliceUnit u, {sql.UnitAuthSession? session}) =>
+        SliceContext(
+          dbUuid: db,
+          sampleNowMs: sampleNow,
+          scope: scope,
+          executor: executor,
+          auth: session?.ticket ?? tickets[u],
+          authSession: session,
+          networkAllowed: networkAllowed,
+        );
+    try {
+      // Enter all exact child owners, capture in their zones, and hold the
+      // ORIGINAL actual Futures open. No gate/body runs until every pin agrees.
+      for (final unit in ordered) {
+        UnitFence? nativeFence;
+        final ticket = await group.prepare(
+          () => PreparedAuthUnit.launch<UnitRunResult>(
+            authority: authority,
+            reader: reader,
+            scope: () => unit.authScope(contextFor(unit)),
+            track: driverChildren.add,
+            enter: (body) async {
+              final out = await executor.withUnit<UnitRunResult?>(
+                unit: unit.name,
+                dbUuid: db,
+                scope: scope,
+                parent: driverHandle,
+                body: (fence, children) async {
+                  nativeFence = fence;
+                  nativeHandles[unit] = fence.handle;
+                  final owner = executor.broker.active(fence.handle);
+                  if (owner == null || !owner.isOwner) {
+                    throw const AuthUnavailable('unit_not_owned');
+                  }
+                  final port = M1fAuthWritePort(
+                    client: client,
+                    broker: executor.broker,
+                    parent: owner,
+                    identity: core.AuthExecutionIdentity(
+                      ledgerEpoch: client.ledgerEpoch ?? '',
+                      processEpoch: client.processEpoch ?? '',
+                      engineId: client.engineId ?? '',
+                      handle: fence.handle,
+                      dbUuid: db,
+                    ),
+                  );
+                  return core.AuthExecutionContext.run(
+                    port,
+                    (execution) => body(execution, children),
+                  );
+                },
+              );
+              if (!out.didRun) throw AuthUnavailable('native_${out.grant}');
+              return out.value;
+            },
+            body: (session) async {
+              final ctx = contextFor(unit, session: session);
+              bool allowed;
+              try {
+                allowed = await unit.gateAllows(ctx);
+              } catch (_) {
+                allowed = false;
+              }
+              if (!allowed) {
+                trace.add('gate:${unit.name}:closed');
+                return const UnitRunResult(UnitResultKind.waitExternal);
+              }
+              final identity = unit.workIdentity(ctx);
+              identities[unit] = identity;
+              int? bound;
+              try {
+                bound = await _lowerBound(db, unit.name, identity);
+              } on ControlError {
+                trace.add('gate:${unit.name}:bound_unknown');
+                return const UnitRunResult(UnitResultKind.waitExternal);
+              }
+              if (bound != null && bound > sampleNow) {
+                trace.add('gate:${unit.name}:backoff');
+                return const UnitRunResult(UnitResultKind.waitExternal);
+              }
+              trace.add('run:${unit.name}');
+              ranBodies.add(unit);
+              UnitRunResult result;
+              try {
+                result = await unit.run(ctx, nativeFence!, session.children);
+              } on StopOrLostScope catch (e) {
+                stopped = true;
+                if (e.dbIdentity) dbLost = e;
+                trace.add('stop:${unit.name}');
+                result = const UnitRunResult(UnitResultKind.waitExternal);
+              } on AuthStale {
+                stopped = true;
+                trace.add('stop:${unit.name}');
+                result = const UnitRunResult(UnitResultKind.waitExternal);
+              } on core.AuthFenceWait {
+                rethrow;
+              } on UnitCleanupPending {
+                rethrow;
+              } catch (_) {
+                trace.add('fail:${unit.name}');
+                result = UnitRunResult(
+                  UnitResultKind.noProgress,
+                  workIdentity: identity,
+                  outcomeId: newId(),
+                );
+              }
+              return result;
+            },
+          ),
+        );
+        tickets[unit] = ticket;
         if (ticket.dbUuid != db) {
-          return _dbMismatch(driverHandle, ticket.dbUuid, trace);
+          dbLost = StopOrLostScope.dbIdentity(observedDb: ticket.dbUuid);
+          stopped = true;
+          break;
         }
-        if (anchor != null &&
-            (anchor.authGeneration != ticket.authGeneration ||
-                anchor.ownerId != ticket.ownerId ||
-                anchor.loginInstance != ticket.loginInstance)) {
-          return SliceResult(SliceStatus.waiting, 'stale_auth', trace);
+      }
+      if (!stopped) {
+        group.seal();
+        for (final unit in ordered) {
+          final result = await group.runNext(); // includes actual native End
+          if (result == null) continue;
+          if (!ranBodies.contains(unit)) continue;
+          final identity = identities[unit]!;
+          final kind = switch (result.kind) {
+            UnitResultKind.progress => 'Progress',
+            UnitResultKind.yieldProgress => 'Yield',
+            UnitResultKind.noProgress => 'NoProgress',
+            UnitResultKind.waitExternal => 'WaitExternal',
+            UnitResultKind.blocked => 'Blocked',
+          };
+          // Parent/native outcome receipt is control metadata, never an ordinary
+          // SQL write using the now-closed ticket/context.
+          final handle = nativeHandles[unit];
+          if (handle != null) {
+            try {
+              await client.recordUnitOutcome(
+                handle: handle,
+                workIdentity: identity,
+                outcomeId: result.outcomeId ?? newId(),
+                outcome: kind,
+                nowMs: wallMs(),
+              );
+            } on ControlError catch (e) {
+              trace.add('outcome_error:${unit.name}:${e.code}');
+            }
+          }
+          if (stopped) break;
         }
-        anchor ??= ticket;
-        if (unit != null) tickets[unit] = ticket;
+      }
+    } on AuthUnavailable catch (e) {
+      preparationFailure = e;
+    } on core.AuthStorageWait {
+      preparationFailure = const AuthUnavailable('storage');
+    } finally {
+      try {
+        await group.close();
+      } on AuthUnavailable catch (e) {
+        preparationFailure ??= e;
+      } on core.AuthStorageWait {
+        preparationFailure ??= const AuthUnavailable('storage');
       }
     }
-    // Native-only repair; every business read above is inside the Running driver.
-    try {
-      await client.repairPendingDeliveries(limit: 5);
-    } catch (_) {}
-    final byName = {for (final u in active) u.name: u};
-    var stopped = false;
-    StopOrLostScope? dbLost; // 유닛이 tx 안에서 발견한 DB identity 불일치/소실
-    for (final name in order) {
-      final unit = byName[name];
-      if (unit == null) continue;
-      if (stopped) break;
-      final ctx = contextFor(unit);
-      bool allowed;
-      try {
-        allowed = await unit.gateAllows(ctx);
-      } catch (_) {
-        allowed = false;
+    if (preparationFailure != null) {
+      if (preparationFailure.reason == 'db_replaced' && localDbUuid != null) {
+        final observed = await localDbUuid!();
+        if (observed != db) return _dbMismatch(driverHandle, observed, trace);
       }
-      if (!allowed) {
-        trace.add('gate:$name:closed');
-        continue;
-      }
-      // 입구 하한(유닛 입구와 최종 due 합성에 같은 값)
-      final identity = unit.workIdentity(ctx);
-      int? bound;
-      try {
-        bound = await _lowerBound(db, name, identity);
-      } on ControlError {
-        trace.add('gate:$name:bound_unknown');
-        continue;
-      }
-      if (bound != null && bound > sampleNow) {
-        trace.add('gate:$name:backoff');
-        continue;
-      }
-      final outcome = await executor.withUnit<UnitRunResult>(
-        unit: name,
-        dbUuid: db,
-        scope: scope,
-        parent: driverHandle,
-        body: (fence, children) async {
-          trace.add('run:$name');
-          try {
-            return await unit.run(ctx, fence, children);
-          } on StopOrLostScope catch (e) {
-            stopped = true;
-            if (e.dbIdentity) dbLost = e;
-            trace.add('stop:$name');
-            return const UnitRunResult(UnitResultKind.waitExternal);
-          } catch (_) {
-            // 유닛 실패는 다른 허용 유닛을 생략하지 않는다. 이 유닛의 NoProgress로 기록.
-            trace.add('fail:$name');
-            return UnitRunResult(
-              UnitResultKind.noProgress,
-              workIdentity: identity,
-              outcomeId: newId(),
-            ); // 순수 UUID (실패 종류는 UnitResultKind로만 구분)
-          }
-        },
-      );
-      if (!outcome.didRun) {
-        if (outcome.grant == 'Stopped') stopped = true;
-        continue;
-      }
-      final r = outcome.value!;
-      final kind = switch (r.kind) {
-        UnitResultKind.progress => 'Progress',
-        UnitResultKind.yieldProgress => 'Yield',
-        UnitResultKind.noProgress => 'NoProgress',
-        UnitResultKind.waitExternal => 'WaitExternal', // 새 retry 없음, 하한 불감소
-        UnitResultKind.blocked => 'Blocked',
-      };
-      if (outcome.handle != null) {
-        try {
-          await client.recordUnitOutcome(
-            handle: outcome.handle!,
-            workIdentity: identity, // 입구·최종 due와 같은 키
-            outcomeId: r.outcomeId ?? newId(),
-            outcome: kind,
-            nowMs: wallMs(),
-          );
-        } on ControlError catch (e) {
-          // 결과 기록 실패가 유닛 결과·종료 증거를 위장하지 않는다. 숨기지 않고 trace에 남긴다.
-          trace.add('outcome_error:$name:${e.code}');
-        }
-      }
+      return SliceResult(SliceStatus.waiting, preparationFailure.reason, trace);
     }
     final lost = dbLost;
     if (lost != null) {

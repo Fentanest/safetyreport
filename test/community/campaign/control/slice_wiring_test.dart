@@ -21,7 +21,7 @@ void main() {
     CampaignSliceWiring.enabled = false;
     CampaignSliceWiring.units.clear();
     CampaignSliceWiring.invoker = null;
-    ConsentCatchup.authFence = null;
+    ConsentCatchup.authFenceFactory = null;
     ConsentCatchup.authSessionReader = null;
   });
 
@@ -55,7 +55,7 @@ void main() {
       },
       dueFn: (_) async => const OwnerDue.noWake(),
     ));
-    await store.store.setMeta('db_incarnation', 'dbA');
+    await store.bindDbUuid('dbA');
     // 같은 incarnation이어도 공통 인증 세대 서비스가 없으면 쓰기 전에 대기한다
     var r = await CampaignSliceWiring.runSliceFromTrigger(store.store, 'foreground');
     expect(r!.reason, 'auth_fence_unavailable');
@@ -63,7 +63,7 @@ void main() {
     expect(await h.count('participant', where: "state!='ended'"), 0,
         reason: '입장했던 driver도 대기 뒤 종료된다');
     // 서비스가 공급되면 실행
-    ConsentCatchup.authFence = store.fence;
+    ConsentCatchup.authFenceFactory = (_, _) => store.fence;
     ConsentCatchup.authSessionReader = store.reader;
     r = await CampaignSliceWiring.runSliceFromTrigger(store.store, 'foreground');
     expect(r!.status, SliceStatus.ran);
@@ -74,7 +74,7 @@ void main() {
 
   test('M2Unit: 게이트(protocol), 결과 매핑, due(rate 대기 시각)', () async {
     final h = await m2.Harness.create();
-    await h.store.setMeta('db_incarnation', 'x');
+    await h.bindDbUuid('x');
     await h.schedule();
     var proto = CatchupProtocol.v2;
     final unit = M2Unit(
@@ -88,9 +88,9 @@ void main() {
     proto = CatchupProtocol.v3;
     expect(await unit.gateAllows(ctx), isTrue);
     expect((await unit.due(ctx)).kind, 'runnable', reason: '영속 상태: Pass를 만들 일이 남음');
-    final r = await unit.run(ctx, UnitFenceFake.f, []);
+    final r = await h.runUnit(unit, ctx);
     expect(r.kind, UnitResultKind.progress, reason: 'X1~X3로 실제 일을 했다');
-    final again = await unit.run(ctx, UnitFenceFake.f, []);
+    final again = await h.runUnit(unit, ctx);
     expect(again.kind, UnitResultKind.waitExternal, reason: '할 일 없는 handed');
     expect((await unit.due(ctx)).kind, 'none', reason: 'handed·남은 일 없음');
     await h.dispose();
@@ -98,7 +98,7 @@ void main() {
 
   test('P2-D 새 어댑터도 영속 상태로 due를 재발견한다 (budget yield 뒤 resume, last=null)', () async {
     final h = await m2.Harness.create();
-    await h.store.setMeta('db_incarnation', 'x');
+    await h.bindDbUuid('x');
     await h.schedule();
     for (var i = 0; i < 4; i++) {
       await h.journal('r-$i', i + 1, grant: 'g0');
@@ -111,7 +111,7 @@ void main() {
     );
     final ctx = SliceContext(dbUuid: 'x', sampleNowMs: h.now.millisecondsSinceEpoch, scope: null);
     final first = make();
-    final r = await first.run(ctx, UnitFenceFake.f, []);
+    final r = await h.runUnit(first, ctx);
     expect(r.kind, UnitResultKind.yieldProgress);
     final fresh = make(); // 어댑터 재생성: last == null
     expect(fresh.last, isNull);
@@ -215,6 +215,9 @@ void main() {
           'executed');
       final inc = await CampaignSliceWiring.readDbIncarnation(store.store);
       expect(inc, isNotNull);
+      // Explicit fresh fixture authority provisioning after bootstrap; no old
+      // ticket was issued and product code never ports authority across UUIDs.
+      await store.bindDbUuid(inc!);
       // 이제 Ready: claim된 Reserved driver handle로 wake
       var ran = 0;
       CampaignSliceWiring.units.add(ClosureUnit(
@@ -225,9 +228,9 @@ void main() {
         },
         dueFn: (_) async => const OwnerDue.noWake(),
       ));
-      ConsentCatchup.authFence = store.fence;
+      ConsentCatchup.authFenceFactory = (_, _) => store.fence;
       ConsentCatchup.authSessionReader = store.reader;
-      final entry = await h.l.enterOrCoalesceDriver(h.req(), inc!);
+      final entry = await h.l.enterOrCoalesceDriver(h.req(), inc);
       final handle = entry.data['handle'] as String;
       expect(
           outcomeOf(await dispatch({

@@ -5,6 +5,8 @@
 // overlay(`ccjobx:`)에만 있다.
 library;
 
+export '../auth/authorized_sql.dart' show WriteRunner;
+
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart' show sha256;
@@ -30,8 +32,13 @@ enum CatchupOutcome {
 
 /// 한 번의 `runCampaign` 호출 결과. [trace]는 진입한 게이트·스테이지 이름이다.
 class CatchupResult {
-  CatchupResult(this.outcome, this.reason, this.trace,
-      {this.nextEligibleAt, this.detail});
+  CatchupResult(
+    this.outcome,
+    this.reason,
+    this.trace, {
+    this.nextEligibleAt,
+    this.detail,
+  });
 
   /// 저장 실패 진단(원문·토큰 없음). 시험이 주입 지점 도달 여부를 구분하는 데 쓴다.
   final String? detail;
@@ -132,8 +139,15 @@ class CatchupBinding {
   String get base => sha256
       .convert(
         utf8.encode(
-          [ownerId, fingerprint, dataset, local, connection, '$epoch', grant]
-              .join('␟'),
+          [
+            ownerId,
+            fingerprint,
+            dataset,
+            local,
+            connection,
+            '$epoch',
+            grant,
+          ].join('␟'),
         ),
       )
       .toString()
@@ -252,7 +266,11 @@ class CatchupPass {
   }
 
   /// null = decode 실패 또는 미지원 버전([unsupported]로 구분).
-  static CatchupPass? decode(String id, String text, {void Function()? onUnsupported}) {
+  static CatchupPass? decode(
+    String id,
+    String text, {
+    void Function()? onUnsupported,
+  }) {
     try {
       final map = jsonDecode(text);
       if (map is! Map) return null;
@@ -344,7 +362,6 @@ String shortHash(String text) =>
     sha256.convert(utf8.encode(text)).toString().substring(0, 32);
 
 /// M1f permit 경로: 모든 업무 DB 쓰기를 `withWrite`로 감싸는 실행기. 거절되면 [WriteDenied].
-typedef WriteRunner = Future<T> Function<T>(Future<T> Function() action);
 
 class WriteDenied implements Exception {
   const WriteDenied(this.reason);

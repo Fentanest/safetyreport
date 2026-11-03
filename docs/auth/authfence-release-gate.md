@@ -38,6 +38,17 @@ Astra 정본 SHA256 `2d1fc60cf4828f2e58aa2d5071a47ab73364fd625059f74fc4fc6500927
 동일 intent 재시도는 같은 plan을 유지하여 effect를 반복하지 않는다.
 공식 계정 변경은 #23의 personal 준비/receipt 복구가 필요하며 공통 시작 복구가 추정하지 않는다.
 
+## ordinary 제품 포트 배선
+
+앱·Worker·staging entry는 bootstrap 등록과 같은 위치에서 lazy AuthFenceFactory/실제
+AuthSessionReader/standalone M2 unit entry를 등록한다. M2와 slice는 별도 SQL auth checker나
+공개 DTO 권한을 쓰지 않고 opaque 원 ticket·unit execution·core writer를 사용한다.
+준비/Start/Skip·writer 및 인계 API는 `authorized-sql-contract.md`가 설명한다.
+
+⑤의 M2는 실제 ProductAuthFence + AuthCommitFence 기반으로 G5/G6/G14·X1~X5·A09/A28을
+검증한다. 단, D71의 다섯 unit/store API는 별도 담당자 커밋과 합친 후보에서 AP13~AP24를
+검증해야 한다. 호스트 transport/참조 원장은 실제 native 기기 crash/reopen 검증을 대체하지 않는다.
+
 ## 시작의 typed Wait와 재설치
 
 `CommunityAuthService.load()`는 `AuthProductLifecycle.start()`의 공급 부재 및

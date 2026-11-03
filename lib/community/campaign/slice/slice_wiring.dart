@@ -14,6 +14,7 @@ import '../control/control_channel.dart';
 import '../control/ownership.dart';
 import 'slice_units.dart';
 import 'slice_runner.dart';
+import 'slice_auth_services.dart';
 
 class CampaignSliceWiring {
   static bool enabled = false;
@@ -47,8 +48,13 @@ class CampaignSliceWiring {
   static List<SliceUnit> defaultUnits(
     CommunityStore store, {
     Future<bool> Function()? verify,
+    SliceAuthServices? authServices,
   }) {
-    final catchup = ConsentCatchup(store);
+    final catchup = ConsentCatchup(
+      store,
+      authority: authServices?.authority,
+      reader: authServices?.sessionReader,
+    );
     return [
       NetworkGatedUnit(M2Unit(
         engine: catchup.engine(),
@@ -96,6 +102,23 @@ class CampaignSliceWiring {
     );
     CommunityStore? opened;
     Future<CommunityStore?> store() async => opened ??= await openStore();
+    SliceAuthServices? resolved;
+    Future<SliceAuthServices> services() async {
+      if (resolved != null) return resolved!;
+      final s = await store();
+      if (s == null) throw const AuthUnavailable('store_unavailable');
+      final uuid = await readDbIncarnation(s);
+      if (uuid == null) {
+        throw const AuthUnavailable('db_incarnation_unavailable');
+      }
+      return resolved = SliceAuthServices.resolve(
+        store: s,
+        dbUuid: uuid,
+        factory: ConsentCatchup.authFenceFactory,
+        reader: ConsentCatchup.authSessionReader,
+      );
+    }
+
     try {
       return await CampaignSliceRunner(
         client: client,
@@ -104,7 +127,11 @@ class CampaignSliceWiring {
           if (units.isNotEmpty) return List.of(units);
           final s = await store();
           if (s == null) throw StateError('store_unavailable');
-          return defaultUnits(s, verify: verify);
+          return defaultUnits(
+            s,
+            verify: verify,
+            authServices: await services(),
+          );
         },
         dbUuid: () async => throw StateError('unused'),
         localDbUuid: () async {
@@ -115,9 +142,7 @@ class CampaignSliceWiring {
         newId: newUuidV4,
         // 공통 인증 세대(sol-m3a) 미공급이면 slice는 쓰기 전에 auth_fence_unavailable로 대기한다.
         networkAllowed: networkAllowed,
-        authFence: ConsentCatchup.authFence ?? const UnavailableAuthFence(),
-        sessionReader:
-            ConsentCatchup.authSessionReader ?? const UnavailableAuthSessionReader(),
+        authServicesBuilder: services,
       ).runSlice(trigger, claimedHandle: claimedHandle, session: session);
     } on MissingPluginException {
       return null; // native 채널 없음: 기존 동작 유지

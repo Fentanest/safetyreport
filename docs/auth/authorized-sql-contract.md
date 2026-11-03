@@ -2,14 +2,15 @@
 
 Astra 확정 계약 `reports/authprod-contract-astra.md` SHA256
 `498f1ad4032003aff9681ef2568f10cf4261da147d8104707c56a6229aa954a5` §1~§6을 따른다.
-단계1은 타입·제품 delegate·준비 수명 기반을 고정한다. 기존 M2/registry의 제품 전환이나
-D69/D71 출고 합격을 뜻하지 않는다. consumer 이전은 단계2에서 수행한다.
+단계1은 `36615200`에서 타입·제품 delegate·준비 수명 기반을 고정했다. 단계2는 이 API로
+M2·slice 소비와 제품 등록을 이전한다. D71의 다섯 유닛/store API·registry는 sol-m1c의 별도
+소유이며 양쪽 고정 커밋을 합친 검수 전에는 D69/D71 전체 출고 합격으로 해석하지 않는다.
 
 ## 공통 import와 타입
 
 `community/auth/authorized_sql.dart`가 새 계약의 정본이다. 옛
-`catchup/auth_fence_port.dart`는 consumer 이전 전까지 남아 있으며, 옛 DTO/서명은 새 제품
-adapter에서 받지 않는다. 단계2에서 그 import를 새 정본의 export로 교체한다.
+`catchup/auth_fence_port.dart`는 새 정본의 export shim이다. 옛 DTO/서명은 제품 adapter에서
+받지 않는다. phase 문자열은 진단/fixture 상수일 뿐 별도 인증 SQL 검사기가 아니다.
 
 ```dart
 typedef AuthSqlAction<T> = Future<T> Function(
@@ -68,9 +69,10 @@ view이며 완료 후 due/RetryPlan의 읽기 자료일 뿐 write capability가 
 ## sol-m1c registry/store 연결 표면
 
 `SliceContext`에 additive `authSession`, `writeRunner`, `execution` 표면을 고정했다.
-단계2 제품 runner가 이를 채운다. 새 registry는 없으면 Wait하며 raw fallback을 만들지 않는다.
-원 opaque view는 `context.authSession!.ticket`, runner는 `context.writeRunner!`다. 기존
-`context.auth`의 옛 타입은 단계2에서 같은 새 interface로 이전한다(읽기 필드 이름 동일).
+제품 runner가 actual body에서 이를 채운다. 새 registry는 없으면 Wait하며 raw fallback을
+만들지 않는다. 원 opaque view는 `context.authSession!.ticket`, runner는
+`context.writeRunner!`다. `context.auth`도 같은 원 opaque 객체이며, due에서는 그 읽기 view만
+남고 authSession/execution/writeRunner가 없다.
 
 `slice_auth_services.dart`의 `SliceAuthServices`는 store/dbUuid/authority/sessionReader를
 고정한다. `resolve(store:, dbUuid:, factory:, reader:)`는 Dart 객체만 만들며 DB·설치·새 driver를
@@ -96,3 +98,43 @@ unit owner의 실행/정리는 단계2에서 실제 M1f adapter/원장과 결합
 기반 시험은 immutable scope·opaque/foreign/expired 거절·원 tx/wc·caught denial rollback·false와
 cleanup 구분·원 timeout Future·Start/Skip·취소/관찰/등록 실패·원 view 보존을 검사한다.
 M2 G5/G6/G14/X1~X5/A09/A28 및 다섯 unit 실제 API/registry AP13~AP24 전체는 이후 결합 게이트다.
+
+## 단계2 제품 경로
+
+앱·Worker entry는 기존 credential bootstrap 등록과 함께 `registerAuthProductConsumers()`를
+호출한다. 등록은 lazy factory/실제 external session reader/standalone entry 함수만 설정한다.
+`ConsentCatchup.engine`은 store별 lazy bridge 또는 driver가 준 같은 services authority를
+소비한다. ticket 발급 issuer는 그 원 객체에 고정하고 새 DB UUID에 재사용하지 않는다.
+
+standalone v3는 설치를 입구에서 확인하고 이미 검증한 같은 Controller의 store/DB UUID를
+실제 `M1fAuthBusinessUnits.withNamedUnit('U-M2', ...)`에 결합한다. slice 내부는 이 entry를
+재호출하지 않고 원 prepared execution/ticket을 전달한다. 미공급은 Wait이며 v2 frozen 경로와
+protocol 선택은 바꾸지 않는다.
+
+M2 `_wtx(ticket, sql)`는 주입 writer만 쓰고 같은 tx/wc에서 core check와 기존 업무 검사를
+합성한다. 직접 transaction fallback은 없다. SQL guard 실패는 throw/rollback이고,
+_supersedeJob/_markPassDone의 CAS false만 core rollback/Close 뒤 false로 매핑한다.
+lease cleanup도 원 ticket과 같은 writer를 쓰며 storage 실패는 wait(storage)다.
+
+slice는 원 child owner에서 capture→Prepared→Start/Skip을 실행한다. 모든 ticket의
+DB/generation/owner/login이 맞기 전에는 gate/body가 실행되지 않는다. gate false/backoff는
+body/outcome 저장 0이며 준비 owner만 정상 종료한다. 첫 body 순서와 retry 하한·원 ticket의
+final due/RetryPlan 의미는 유지한다. `ControlExecutor.withAuthWrite`도 동일 unit session의
+core writer에 위임하며 바깥 withWrite/중첩 transaction을 만들지 않는다.
+
+`OwnershipBroker.actualChildrenClosed`는 미확인 write Close/child End가 있는 상위 owner의
+End/driver finalize를 보류한다. 원 cleanup만 재시도하며 timeout/outer Future 완료를 실제
+종료로 승격하지 않는다. low-level native controller 시험의 metadata port는 명시적 test
+fixture로 분리했고 SQL authority를 항상 거절한다. 제품 경로에 이 fixture fallback은 없다.
+
+## 추가 F1/F2
+
+staging `_configure`의 auth service 인스턴스와 canonical session transition provider는
+서로 다르다. staging main은 로그인 전에 app과 같은 bootstrap/consumer 등록을 하고 load로
+ensureInstalled를 실행한다. background wrapper도 동일 등록을 한다. `registerStagingAuthProduct`
+자체는 I/O0이다. 직접 StagingAuthService를 만드는 프로토콜 시험은 명시 fixture provider를
+쓰며, 별도 flavor 결합 시험이 실제 product bootstrap/controller 로그인·확인·재시도를 검사한다.
+
+ownership O01은 50ms가 지나기를 가정하지 않는다. 실제 body 진입 Completer를 timeout과
+함께 기다리고 child gate를 닫기 전 Running/End 금지, 닫은 뒤 actual join·정상 End를 검사한다.
+실패 시에도 원 Future를 join한 뒤 fixture를 정리한다.

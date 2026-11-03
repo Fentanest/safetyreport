@@ -87,8 +87,8 @@ void main() {
             }
           });
       var r = await h.run(eng: eng);
-      expect(r.outcome, CatchupOutcome.yielded);
-      expect(r.reason, 'budget');
+      expect(r.outcome, CatchupOutcome.wait);
+      expect(r.reason, 'stale_auth', reason: 'scope loss also closes finally cleanup');
       final afterFirst = await h.count('source_journal');
       r = await h.run(eng: eng); // 이제 ctx 는 g2: Job 이 없다
       expect(r.outcome, CatchupOutcome.ignore);

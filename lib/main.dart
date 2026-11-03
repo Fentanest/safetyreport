@@ -1,5 +1,7 @@
-import 'community/campaign/slice/auth_product_adapters.dart' show registerM1fAuthProduct;
-import 'community/upload/upload_background.dart' show openCommunityStoreForBackground;
+import 'community/campaign/slice/auth_product_adapters.dart'
+    show registerM1fAuthProduct, registerAuthProductConsumers;
+import 'community/upload/upload_background.dart'
+    show openCommunityStoreForBackground;
 import 'package:safetyreport/community/manifest_result.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'services/app_prefs_keys.dart';
@@ -102,6 +104,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // 인증 보호 설치는 campaign scheduling flag와 별개다. load/초기화보다 먼저 등록한다.
   registerM1fAuthProduct(openStore: openCommunityStoreForBackground);
+  registerAuthProductConsumers();
   _bootstrapLogResult = WorkResult.completed;
   await WorkLog.track<void>(
     WorkCategory.bootstrap,

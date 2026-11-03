@@ -8,9 +8,9 @@ library;
 
 import 'dart:async';
 
-import 'package:sqflite/sqflite.dart' show Transaction;
 
 import '../../catchup/auth_fence_port.dart';
+import '../../auth/auth_commit_fence.dart' as core;
 import '../../community_store.dart';
 import 'control_ledger.dart';
 import 'control_ports.dart';
@@ -241,7 +241,9 @@ class ControlExecutor {
       }
       slot.complete();
     });
-    if (bodyError == null && finalizeDriver != null) {
+    if (bodyError == null &&
+        finalizeDriver != null &&
+        broker.actualChildrenClosed(op)) {
       try {
         value = await finalizeDriver(value as T);
       } catch (e, st) {
@@ -252,6 +254,7 @@ class ControlExecutor {
     }
     broker.quiescent(op);
     Future<bool> cleanup() async {
+      if (!broker.actualChildrenClosed(op)) return false;
       if (isDriver && op.terminalByPlan) return true; // 최종 계획이 이미 driver를 종료했다
       // driver는 업무 phase가 모두 닫혔다는 proof가 있어야 종료 RPC를 보낸다.
       final proof = isDriver ? broker.quiescentDriverProof(op) : null;
@@ -467,19 +470,34 @@ class ControlExecutor {
     required CommunityStore store,
     required AuthFencePort authFence,
     required AuthTicket ticket,
-    required Future<T> Function(Transaction tx) body,
-  }) => withWrite<T>(
-    fence,
-    () => store.transaction<T>((tx) async {
-      // native 실행 identity(UnitFence)·slice ticket·실제 DB incarnation은 같은 DB여야 한다 (R2-P2-E).
-      if (ticket.dbUuid != fence.dbUuid) throw const AuthStale('db_mismatch');
-      final actual = await store.meta('db_incarnation', tx);
-      if (actual != fence.dbUuid) throw const AuthStale('db_mismatch');
-      final stale = await authFence.checkInTx(tx, ticket);
-      if (stale != null) throw AuthStale(stale); // 전체 rollback
-      return body(tx);
-    }),
-  );
+    required core.AuthExecutionContext execution,
+    required AuthSqlAction<T> body,
+  }) async {
+    final session = UnitAuthSession.current;
+    final owner = broker.active(fence.handle);
+    if (session == null ||
+        !identical(session.ticket, ticket) ||
+        !identical(session.execution, execution) ||
+        !identical(core.AuthExecutionContext.current, execution) ||
+        execution.identity.handle != fence.handle ||
+        execution.identity.dbUuid != fence.dbUuid ||
+        ticket.dbUuid != fence.dbUuid ||
+        owner == null ||
+        !owner.isOwner ||
+        owner.startLatch != StartLatch.started) {
+      AuthSqlInvocation.deny(const AuthStale('unit_execution_required'));
+    }
+    // Core owns the only permit and writer transaction. No outer withWrite or
+    // nested store.transaction surrounds this callback.
+    final result = await session.write<T>((tx, wc) async {
+      await authFence.checkInTx(tx, ticket, wc);
+      if (await store.meta('db_incarnation', tx) != fence.dbUuid) {
+        AuthSqlInvocation.deny(const AuthStale('db_mismatch'));
+      }
+      return body(tx, wc);
+    });
+    return UnitOutcome.ran(result, handle: fence.handle);
+  }
 }
 
 /// §7 repairOne: 동일 intent의 동일 UUID/unique/abs_due로만 적용한다.

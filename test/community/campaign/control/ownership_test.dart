@@ -141,18 +141,25 @@ void main() {
       OwnershipBroker.engine.debugAdoptRunning(parent, 'dbA', kind: OpKind.driver);
       var bodyRuns = 0;
       final childGate = Completer<void>();
+      final bodyEntered = Completer<void>();
       final fut = ex.withUnit<int>(
         unit: 'U-M2', dbUuid: 'dbA', scope: null, parent: parent,
         body: (f, children) async {
           bodyRuns++;
+          bodyEntered.complete();
           children.add(childGate.future);
           return 1;
         },
       );
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      expect(await h.count('participant', where: "state='running' AND handle!='$parent'"), 1,
-          reason: 'child가 끝나기 전에는 End하지 않는다 (O20)');
-      childGate.complete();
+      try {
+        await bodyEntered.future.timeout(const Duration(seconds: 30),
+          onTimeout: () => throw StateError('O01 body entry was not observed'));
+        expect(await h.count('participant', where: "state='running' AND handle!='$parent'"), 1,
+            reason: 'child가 끝나기 전에는 End하지 않는다 (O20)');
+      } finally {
+        childGate.complete();
+        await fut; // actual owner cleanup is joined even on entry timeout
+      }
       expect((await fut).value, 1);
       expect(bodyRuns, 1);
       expect(await h.count('participant', where: "state!='ended' AND handle!='$parent'"), 0);

@@ -10,8 +10,12 @@
 library;
 
 import 'dart:async';
+import 'package:flutter/services.dart' show MissingPluginException;
 
 import '../../auth/auth_commit_fence.dart';
+import '../../auth/authorized_sql.dart' as sql;
+import '../../auth/product_auth_fence.dart';
+import '../../consent_catchup.dart';
 import '../../community_store.dart';
 import '../control/control_channel.dart';
 import '../control/control_executor.dart';
@@ -199,6 +203,12 @@ class M1fAuthBusinessUnits implements AuthBusinessUnitProvider {
   Future<T> withUnit<T>(
     String dbUuid,
     Future<T> Function(AuthExecutionContext) body,
+  ) => withNamedUnit('U-C.local', dbUuid, body);
+
+  Future<T> withNamedUnit<T>(
+    String unit,
+    String dbUuid,
+    Future<T> Function(AuthExecutionContext) body,
   ) async {
     final executor = ControlExecutor(
       control: client,
@@ -225,7 +235,7 @@ class M1fAuthBusinessUnits implements AuthBusinessUnitProvider {
       reserved: driverOp,
       body: (dfence, _) async {
         final child = await executor.withUnit<T>(
-          unit: 'U-C.local',
+          unit: unit,
           dbUuid: dbUuid,
           scope: null,
           parent: dfence.handle,
@@ -455,46 +465,92 @@ void registerM1fAuthProduct({
   required Future<CommunityStore?> Function() openStore,
 }) {
   AuthCommitFenceBindings.productBootstrap = () async {
-    CommunityStore? store;
-    Future<CommunityStore> open() async => store ??=
-        await openStore() ?? (throw const AuthFenceWait('store_unavailable'));
-    final client = CampaignControlClient(
-      CampaignSliceWiring.invoker ?? methodChannelInvoker(),
-      newRequestId: newUuidV4,
-    );
-    var st = await client.status();
-    if (st.data['boundDbUuid'] == null) {
-      // startup bootstrap: canonical UUID를 만들 수 있는 유일한 지점.
-      final r = await CampaignSliceRunner(
-        client: client,
-        units: const [],
-        dbUuid: () async => throw StateError('unused'),
-        bootstrapDb: () async =>
-            CampaignSliceWiring.ensureDbIncarnation(await open()),
-        wallMs: () => DateTime.now().millisecondsSinceEpoch,
-        newId: newUuidV4,
-      ).runBootstrap();
-      if (r.reason != 'BootstrapReady') {
-        throw AuthFenceWait('bootstrap_${r.reason}');
+    try {
+      await OwnershipBroker.engine.retryPendingCleanups();
+      CommunityStore? store;
+      Future<CommunityStore> open() async => store ??=
+          await openStore() ?? (throw const AuthFenceWait('store_unavailable'));
+      final client = CampaignControlClient(
+        CampaignSliceWiring.invoker ?? methodChannelInvoker(),
+        newRequestId: newUuidV4,
+      );
+      var st = await client.status();
+      if (st.data['boundDbUuid'] == null) {
+        // startup bootstrap: canonical UUID를 만들 수 있는 유일한 지점.
+        final r = await CampaignSliceRunner(
+          client: client,
+          units: const [],
+          dbUuid: () async => throw StateError('unused'),
+          bootstrapDb: () async =>
+              CampaignSliceWiring.ensureDbIncarnation(await open()),
+          wallMs: () => DateTime.now().millisecondsSinceEpoch,
+          newId: newUuidV4,
+        ).runBootstrap();
+        if (r.reason != 'BootstrapReady') {
+          throw AuthFenceWait('bootstrap_${r.reason}');
+        }
+        st = await client.status();
       }
-      st = await client.status();
+      final bound = st.data['boundDbUuid'] as String?;
+      if (bound == null) throw const AuthFenceWait('db_unverified');
+      // Even opening/reading an already bound store is business I/O: acquire a real
+      // driver + child Running admission before touching it, and join before End.
+      final business = M1fAuthBusinessUnits(client: client, newId: newUuidV4);
+      await business.withUnit<void>(bound, (_) async {
+        final local = await CampaignSliceWiring.readDbIncarnation(await open());
+        if (local == null || local != bound) {
+          throw const AuthFenceWait('db_unverified');
+        }
+      });
+      return AuthProductResources(
+        store: store!,
+        dbUuid: bound,
+        protection: M1fAuthProtection(client: client),
+        businessUnits: business,
+      );
+    } on UnitCleanupPending catch (e) {
+      throw _AuthInstallationWait('native_cleanup_pending', e);
+    } on ControlError catch (e) {
+      throw _AuthInstallationWait('native_${e.code}', e);
+    } on MissingPluginException catch (e) {
+      throw _AuthInstallationWait('native_Unavailable', e);
     }
-    final bound = st.data['boundDbUuid'] as String?;
-    if (bound == null) throw const AuthFenceWait('db_unverified');
-    // Even opening/reading an already bound store is business I/O: acquire a real
-    // driver + child Running admission before touching it, and join before End.
-    final business = M1fAuthBusinessUnits(client: client, newId: newUuidV4);
-    await business.withUnit<void>(bound, (_) async {
-      final local = await CampaignSliceWiring.readDbIncarnation(await open());
-      if (local == null || local != bound) {
-        throw const AuthFenceWait('db_unverified');
-      }
-    });
-    return AuthProductResources(
-      store: store!,
-      dbUuid: bound,
-      protection: M1fAuthProtection(client: client),
-      businessUnits: business,
-    );
+  };
+}
+
+/// Installation availability only. The original owned cleanup remains in the
+/// broker; UI startup completion is not native/business completion.
+class _AuthInstallationWait extends AuthFenceWait {
+  const _AuthInstallationWait(super.code, this.cause);
+  final Object cause;
+}
+
+/// Lazy ordinary consumer registration, alongside credential bootstrap at each
+/// app/Worker entry. No DB open/capture/native permission occurs during setup.
+void registerAuthProductConsumers() {
+  ConsentCatchup.authFenceFactory = ProductAuthFence.new;
+  ConsentCatchup.authSessionReader = ProductAuthSessionReader();
+  ConsentCatchup.standaloneAuthEntry = <T>(store, body) async {
+    if (AuthExecutionContext.current != null) {
+      throw const sql.AuthUnavailable('nested_auth_unit');
+    }
+    try {
+      await AuthProductLifecycle.ensureInstalled();
+    } on _AuthInstallationWait catch (e) {
+      // Ordinary standalone work retains the structured owned Pending outcome.
+      if (e.cause is UnitCleanupPending) throw e.cause;
+      rethrow;
+    }
+    final producer = AuthCommitFenceBindings.sessionTransitions;
+    final units = AuthCommitFenceBindings.businessUnits;
+    if (producer is! ControllerSessionTransitions ||
+        units is! M1fAuthBusinessUnits) {
+      throw const sql.AuthUnavailable('auth_fence_unavailable');
+    }
+    final bound = producer.controller.fence;
+    if (!identical(bound.store.db, store.db)) {
+      throw const sql.AuthUnavailable('db_replaced');
+    }
+    return units.withNamedUnit<T>('U-M2', bound.dbUuid, body);
   };
 }

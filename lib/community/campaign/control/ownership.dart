@@ -552,6 +552,12 @@ class OwnershipBroker {
     return NeverStartedOwnedProof._(this, op);
   }
 
+  /// Actual work is settled and every owned descendant is closed/observed.
+  /// A completed outer Future alone cannot authorize a parent's End.
+  bool actualChildrenClosed(OperationRecord op) =>
+      op.pendingWork == 0 &&
+      op.childOps.every((c) => c.closed || c.phase == OpPhase.observer);
+
   /// driver 종료 proof: 자기 업무 phase(유닛·child)가 모두 끝나 닫혔을 때만. 열린/Pending child가
   /// 있으면 null — 바깥 함수가 아직 반환하지 않았다는 이유로 교착시키지도, 반환/timeout을 완료로 보지도 않는다.
   WorkQuiescentProof? quiescentDriverProof(OperationRecord op) {

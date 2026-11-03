@@ -64,7 +64,7 @@ void main() {
     for (final n in CampaignSliceRunner.order) over?[n] ?? unit(n),
   ];
 
-  CampaignSliceRunner runner(List<SliceUnit> units) => CampaignSliceRunner(
+  CampaignSliceRunner runner(List<SliceUnit> units) => nativeControlRunner(
     client: c,
     units: units,
     dbUuid: () async => 'dbA',
@@ -230,7 +230,7 @@ void main() {
     final n2 = FakeNative(fresh);
     final c2 = CampaignControlClient(n2.invoke, newRequestId: fresh.req);
     var opened = 0;
-    final r = CampaignSliceRunner(
+    final r = nativeControlRunner(
         client: c2,
         units: const [],
         dbUuid: () async => 'dbA',
