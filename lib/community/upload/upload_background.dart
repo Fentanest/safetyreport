@@ -26,6 +26,7 @@ import '../../services/community_auth_service.dart';
 import '../ingest_status.dart';
 import '../update_requirement.dart';
 import '../upload_pause.dart';
+import '../ownership/upload_gate.dart';
 import '../community_store.dart';
 import '../gate/community_account_client.dart';
 import '../client_server_policy.dart';
@@ -124,6 +125,13 @@ Future<HeadlessGate> refreshGateHeadless(
   Future<void> Function(String cache)? persistVerifiedCache,
   Future<String?> Function()? sessionMember,
 }) async {
+  final ownership = await OwnershipUploadGate.forStore(
+    store,
+    current: () async {
+      await validateScope?.call();
+      return true;
+    },
+  );
   final workGeneration = await store.meta('work_generation') ?? '0';
   final localDataset = await store.localDatasetId();
   Future<void> guardTx(DatabaseExecutor tx) async {
@@ -214,15 +222,16 @@ Future<HeadlessGate> refreshGateHeadless(
   } catch (_) {
     return HeadlessGate.transient;
   }
+  final accounts =
+      client ??
+      CommunityAccountClient(
+        supabaseUrl: cfg.supabaseUrl,
+        publishableKey: cfg.publishableKey,
+      );
   final CommunityAccountStatus status;
   try {
     status =
-        await (client ??
-                CommunityAccountClient(
-                  supabaseUrl: cfg.supabaseUrl,
-                  publishableKey: cfg.publishableKey,
-                ))
-            .status(
+        await accounts.status(
               accessToken: token.accessToken!,
               connectionId: stored?['connection_id'] as String?,
             );
@@ -266,6 +275,14 @@ Future<HeadlessGate> refreshGateHeadless(
   await guard();
   await ClientNotice.save(store, status.raw['client_notice']);
   // 정상 status: 업로드 일시 중지(5절)와 필수 버전 판정(6절)을 반영한다(키가 없으면 저장값 유지).
+  try {
+    await ownership?.acceptStatus(
+      status.raw,
+      () => accounts.ownershipSnapshot(accessToken: token.accessToken!),
+    );
+  } on FormatException {
+    /* Upload transport waits separately; local/auth gates are unchanged. */
+  }
   await UploadPause.applyStatus(store, status.raw, now: clock());
   await UpdateRequirement.applyStatus(status.raw, prefs: p, now: clock());
   final previous = await ConsentHistory(store).latest(account);

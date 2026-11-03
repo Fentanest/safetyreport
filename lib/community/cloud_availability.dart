@@ -99,8 +99,17 @@ class CloudAvailability extends ChangeNotifier {
     http.BaseRequest request,
     http.Client client,
   ) async {
+    final pass = await admit(request);
+    if (pass.refusal != null) return pass.refusal!;
+    return complete(pass, request, () => client.send(request));
+  }
+
+  /// D95 §3.2: the asynchronous PRE-send part (cooldown + probe lease). The
+  /// egress calls this in `prepareAttempt`; nothing here runs after the final
+  /// raw submission.
+  Future<CloudPass> admit(http.BaseRequest request) async {
     if (request.url.origin != Uri.parse(url).origin) {
-      return client.send(request);
+      return CloudPass._(null, null, false, '', external: true);
     }
     final at = await deadline();
     final probe = at != null;
@@ -112,19 +121,46 @@ class CloudAvailability extends ChangeNotifier {
               owner,
               const Duration(seconds: 45),
             ))) {
-      return http.StreamedResponse(
-        Stream.value(
-          utf8.encode('{"error":{"code":"cloud_cooldown","retryable":true}}'),
+      return CloudPass._(
+        http.StreamedResponse(
+          Stream.value(
+            utf8.encode('{"error":{"code":"cloud_cooldown","retryable":true}}'),
+          ),
+          503,
+          headers: {
+            'retry-after': '${max(1, (at.difference(now()).inSeconds))}',
+          },
+          request: request,
         ),
-        503,
-        headers: {'retry-after': '${max(1, (at.difference(now()).inSeconds))}'},
-        request: request,
+        at,
+        probe,
+        owner,
       );
     }
+    return CloudPass._(null, at, probe, owner);
+  }
+
+  /// The request was refused BEFORE submission (ownership hold, budget,
+  /// identity...): hands the probe lease back. Nothing was sent, so this is
+  /// NOT a network failure and no cooldown/failure count is recorded.
+  Future<void> abandon(CloudPass pass) async {
+    if (pass.external || pass.refusal != null || !pass.probe) return;
+    await store.releaseLease('$key:probe', pass.owner);
+  }
+
+  /// The POST-send part: observes the response of an already submitted
+  /// request ([sending] starts it, or is the egress' original response).
+  Future<http.StreamedResponse> complete(
+    CloudPass pass,
+    http.BaseRequest request,
+    Future<http.StreamedResponse> Function() sending,
+  ) async {
+    if (pass.external) return sending();
+    final at = pass.at;
+    final probe = pass.probe;
+    final owner = pass.owner;
     try {
-      final response = await client
-          .send(request)
-          .timeout(const Duration(seconds: 32));
+      final response = await sending().timeout(const Duration(seconds: 32));
       // Read within the timeout too: headers arriving does not mean the body is healthy.
       final body = await response.stream.toBytes().timeout(
         const Duration(seconds: 32),
@@ -150,7 +186,7 @@ class CloudAvailability extends ChangeNotifier {
         // Do not clear a longer deadline recorded by another request.
         await store.transaction((tx) async {
           final current = await store.meta(key, tx);
-          if (current == isoUtc(at)) {
+          if (current == isoUtc(at!)) {
             await tx.delete('meta', where: 'key=?', whereArgs: [key]);
             // 성공하면 연속 실패 횟수도 0으로(같은 마감을 지울 때만 — 그 사이 다른 실패가
             // 새 마감을 썼으면 그 실패 횟수를 지우지 않는다).
@@ -191,6 +227,26 @@ double? retryAfter(String? value, DateTime now) {
   }
 }
 
+/// Result of [CloudAvailability.admit]: either a synthetic refusal (cooldown /
+/// probe lease taken) that must NOT be counted as a wire submission, or the
+/// ticket to [CloudAvailability.complete] after the raw submission.
+class CloudPass {
+  CloudPass._(
+    this.refusal,
+    this.at,
+    this.probe,
+    this.owner, {
+    this.external = false,
+  });
+  final http.StreamedResponse? refusal;
+  final DateTime? at;
+  final bool probe, external;
+  final String owner;
+}
+
+/// TEST-ONLY wrapper (D100): production code reaches the network through
+/// `OwnershipEgress` (see `egress_http.dart`); nothing in `lib/` constructs it.
+@visibleForTesting
 class CloudHttpClient extends http.BaseClient {
   CloudHttpClient(this.inner);
   final http.Client inner;

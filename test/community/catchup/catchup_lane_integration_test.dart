@@ -124,7 +124,7 @@ void main() {
         ),
       );
 
-      Future<CampaignSendResult> send(String grant, List items, int attempt) =>
+      Future<CampaignSendResult> sendSlice(String grant, List items, int attempt) =>
           laneBody(
             (session) => runCampaignLane(
               writeRunner: session.write,
@@ -152,7 +152,61 @@ void main() {
             ),
           );
 
-      // 재동의 1: 옛 grant 행(rev 1) → 새 grant 로 rebind
+    var snapshotRead = false;
+    Future<CampaignSendResult> send(
+      String grant,
+      List items,
+      int attempt,
+    ) async {
+      final start = lane.requests.length;
+      final partial = await sendSlice(grant, items, attempt * 2);
+      expect(partial.decision, CampaignSendDecision.budgetExhausted);
+      // D88/D90: 4 budgeted requests (default maxRequests unchanged) + the one
+      // uncounted own-snapshot read of the FIRST slice (applied afterwards).
+      expect(lane.requests.length - start, snapshotRead ? 4 : 5);
+      snapshotRead = true;
+      final fixed = (await CampaignStore(
+        store.db,
+      ).loadRun(lane.key))!.checkpoint;
+      expect(fixed['commit_acked'], isNot(true));
+      final evidence = await store.db.rawQuery(
+        "SELECT scope,key,value FROM v3_client_state WHERE key LIKE 'ack:%' OR key LIKE 'receipt:%' ORDER BY scope,key",
+      );
+      expect(evidence, isNotEmpty);
+      final next = lane.requests.length;
+      final complete = await sendSlice(grant, items, attempt * 2 + 1);
+      expect(complete.committed, isTrue);
+      final live = (await CampaignStore(
+        store.db,
+      ).loadRun(lane.key))!.checkpoint;
+      for (final k in [
+        'run_id',
+        'manifest_version',
+        'manifest_sha256',
+        'page_shas',
+        'page_request_ids',
+        'commit_request_id',
+        'reserved_sequences',
+      ]) {
+        expect(live[k], fixed[k], reason: 'same frozen commit $k');
+      }
+      expect(
+        await store.db.rawQuery(
+          "SELECT scope,key,value FROM v3_client_state WHERE key LIKE 'ack:%' OR key LIKE 'receipt:%' ORDER BY scope,key",
+        ),
+        evidence,
+      );
+      final requests = lane.requests.skip(next).toList();
+      expect(requests, hasLength(1));
+      expect(requests.single.url.path, endsWith('/campaign/manifest/commit'));
+      expect(
+        fixture.decodeBody(requests.single)['request_id'],
+        fixed['commit_request_id'],
+      );
+      return complete;
+    }
+
+    // 재동의 1: 옛 grant 행(rev 1) → 새 grant 로 rebind
       await reconsent('77777777-7777-4777-8777-777777777777');
       final r1 = await runEngine(directive);
       expect(r1.trace, containsAllInOrder(['X1', 'X2', 'X3']), reason: '$r1');

@@ -1,3 +1,4 @@
+import 'ownership_upload_card.dart';
 import '../community/v3/legacy_outbox.dart';
 import 'dart:async';
 import '../community/raw_backfill_runtime.dart';
@@ -188,6 +189,10 @@ String kstLabel(String? iso) {
 String uploadErrorText(String? code) {
   if (code == null || code.isEmpty) return '';
   const known = {
+    'ownership_blocked': '공유 업로드가 보류되었습니다. 운영자에게 문의해 주세요.',
+    'ownership_review': '공유 정책 또는 데이터 품질 기준으로 비공개',
+    'policy_or_quality': '공유 정책 또는 데이터 품질 기준으로 비공개',
+    'ownership_excluded': '운영자 확인으로 공유 제외',
     'rate_limited': '요청이 많아 서버가 잠시 대기를 요청함(429)',
     'busy': '서버 혼잡(503)',
     'service_unavailable': '서비스 일시 중단(503)',
@@ -337,16 +342,21 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost> {
   Widget build(BuildContext context) {
     final data = _data;
     if (data == null) return const SizedBox.shrink();
-    return CommunityUploadPanel(
-      data: data,
-      running: _running,
-      notice: _notice,
-      onUploadNow: _uploadNow,
-      onReshare: _reshare,
-      onRetryRaw: () async {
-        await RawBackfillRuntime.retry();
-        await _reload();
-      },
+    return Column(
+      children: [
+        if (!data.clientMode) const OwnershipUploadCardHost(),
+        CommunityUploadPanel(
+          data: data,
+          running: _running,
+          notice: _notice,
+          onUploadNow: _uploadNow,
+          onReshare: _reshare,
+          onRetryRaw: () async {
+            await RawBackfillRuntime.retry();
+            await _reload();
+          },
+        ),
+      ],
     );
   }
 }
@@ -372,6 +382,8 @@ String runMessage(String result) {
       return '다음 기회에 다시 시도합니다';
     case 'busy_other_run':
       return '다른 업로드가 진행 중입니다';
+    case 'ownership_blocked':
+      return '공유 업로드가 보류되었습니다. 운영자에게 문의해 주세요.';
     case 'blocked_gate':
       return '커뮤니티 연결 확인 뒤 보냅니다';
     case 'needs_auth':

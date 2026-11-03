@@ -1,0 +1,1192 @@
+{
+  "synthetic": true,
+  "deployment_ready": false,
+  "status_request": {
+    "protocol": 3,
+    "request_id": "11111111-1111-4111-8111-111111111111",
+    "snapshot_revision": null,
+    "after_exclusion_id": null,
+    "limit": 100,
+    "after_reupload_id": null
+  },
+  "status_response": {
+    "protocol": 3,
+    "ownership_resolution_version": 2,
+    "ready": true,
+    "account_upload": {
+      "state": "allowed",
+      "reason": null,
+      "inquiry_id": null,
+      "revision": "8",
+      "blocked_at": null
+    },
+    "exclusions_revision": "1",
+    "exclusions": [
+      {
+        "exclusion_id": "44444444-4444-4444-8444-444444444444",
+        "report_ref": {
+          "source_system": "safetyreport",
+          "source_report_key": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "report_number": "SPP-202611-00000001"
+        },
+        "reason": "operator_excluded",
+        "revision": "1",
+        "created_at": "2026-11-03T10:00:00Z"
+      }
+    ],
+    "next_exclusion_id": null,
+    "has_more": false,
+    "latest_resolution": {
+      "kind": "exclude_both",
+      "revision": "8",
+      "resolved_at": "2026-11-03T10:00:00Z"
+    },
+    "reupload_required": [
+      {
+        "reupload_id": "66666666-6666-4666-8666-666666666666",
+        "report_ref": {
+          "source_system": "safetyreport",
+          "source_report_key": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "report_number": "SPP-202611-00000001"
+        },
+        "content_revision": "1",
+        "identity_version": 1,
+        "reason": "operator_award_to_b",
+        "revision": "1",
+        "created_at": "2026-11-03T10:00:00Z"
+      }
+    ],
+    "next_reupload_id": null
+  },
+  "case_list_response": {
+    "contract_version": 2,
+    "ready": true,
+    "cases": [
+      {
+        "case_id": "22222222-2222-4222-8222-222222222222",
+        "inquiry_id": "OB1-ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+        "state": "open",
+        "revision": "2",
+        "blocked_party_ref": "11111111-1111-4111-8111-111111111111",
+        "blocked_account_present": true,
+        "confirmed_at": "2026-11-03T10:00:00Z",
+        "created_at": "2026-11-03T10:00:00Z",
+        "remaining_evidence": 1,
+        "resolution_kind": null
+      }
+    ],
+    "next_cursor": null,
+    "has_more": false
+  },
+  "case_lookup_response": {
+    "contract_version": 2,
+    "ready": true,
+    "found": true,
+    "case": {
+      "case_id": "22222222-2222-4222-8222-222222222222",
+      "inquiry_id": "OB1-ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+      "state": "open",
+      "revision": "2",
+      "blocked_party_ref": "11111111-1111-4111-8111-111111111111",
+      "blocked_account_present": true,
+      "confirmed_at": "2026-11-03T10:00:00Z",
+      "created_at": "2026-11-03T10:00:00Z",
+      "remaining_evidence": 1,
+      "resolution_kind": null
+    },
+    "account_upload": {
+      "state": "blocked",
+      "reason": "ownership_conflict",
+      "inquiry_id": "OB1-ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+      "revision": "7",
+      "blocked_at": "2026-11-03T10:00:00Z"
+    },
+    "evidence": [
+      {
+        "evidence_ref": "1",
+        "claim_ref": "33333333-3333-4333-8333-333333333333",
+        "source_party_ref": "44444444-4444-4444-8444-444444444444",
+        "claim_revision": "1",
+        "claim_state": "active",
+        "source_data_deleted": false,
+        "aliases": [
+          {
+            "kind": "key",
+            "value": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          },
+          {
+            "kind": "number",
+            "value": "SPP-202611-00000001"
+          }
+        ],
+        "content": {
+          "raw_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "supplement_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "content_revision": "1",
+          "writer_epoch": "1",
+          "parser_version": "pc-parser-13+map3"
+        },
+        "disposition": null,
+        "blocked_report_ref": {
+          "source_system": "safetyreport",
+          "source_report_key": "9999999999999999999999999999999999999999999999999999999999999999",
+          "report_number": "SPP-202611-00000001"
+        },
+        "received_at": "2026-11-03T10:00:00Z",
+        "app_verification": "verified",
+        "public_state": "public"
+      }
+    ],
+    "parties": [
+      {
+        "party_ref": "44444444-4444-4444-8444-444444444444",
+        "role": "a",
+        "dataset_key": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "account_present": true,
+        "account_status": "active",
+        "app_verification": "verified",
+        "received_at": "2026-11-03T09:00:00Z",
+        "parser_version": "community-v3-parser-1",
+        "public_state": "public",
+        "linked_report_count": 12,
+        "other_dataset_count": 0,
+        "binding_present": true
+      },
+      {
+        "party_ref": "11111111-1111-4111-8111-111111111111",
+        "role": "b",
+        "dataset_key": "8888888888888888888888888888888888888888888888888888888888888888",
+        "account_present": true,
+        "account_status": "active",
+        "app_verification": "verified",
+        "received_at": "2026-11-03T10:00:00Z",
+        "parser_version": "community-v3-parser-1",
+        "public_state": "not_public",
+        "linked_report_count": 3,
+        "other_dataset_count": 0,
+        "binding_present": true
+      }
+    ],
+    "history": [
+      {
+        "audit_id": "8",
+        "operation_id": "77777777-7777-4777-8777-777777777777",
+        "kind": "hold",
+        "scope_type": "case",
+        "reason": "합성 보류",
+        "actor": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "created_at": "2026-11-03T09:30:00Z",
+        "case_revision_before": "1",
+        "case_revision_after": "2",
+        "b_released": false,
+        "effects": {
+          "excluded_reports": 0,
+          "deleted_reports": 0,
+          "recheck_reports": 0,
+          "reupload_required": 0,
+          "grants_revoked": 0,
+          "sessions_deleted": 0
+        }
+      }
+    ]
+  },
+  "preview_request": {
+    "case_id": "22222222-2222-4222-8222-222222222222",
+    "expected_revision": "2",
+    "resolution_kind": "exclude_both",
+    "scope": {
+      "type": "reports",
+      "claim_refs": [
+        "33333333-3333-4333-8333-333333333333"
+      ],
+      "evidence_refs": [
+        "1"
+      ]
+    },
+    "reason": "합성 운영자 판단",
+    "request_id": "11111111-1111-4111-8111-111111111111"
+  },
+  "preview_response": {
+    "contract_version": 2,
+    "ready": true,
+    "preview_id": "55555555-5555-4555-8555-555555555555",
+    "case_id": "22222222-2222-4222-8222-222222222222",
+    "case_revision": "2",
+    "kind": "exclude_both",
+    "scope": {
+      "type": "reports",
+      "claim_refs": [
+        "33333333-3333-4333-8333-333333333333"
+      ],
+      "evidence_refs": [
+        "1"
+      ]
+    },
+    "scope_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "preview_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "expires_at": "2026-11-03T10:05:00Z",
+    "preview_token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "confirmation_nonce": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+    "typed_text_required": null,
+    "can_apply": true,
+    "truncated": false,
+    "remaining_evidence": 0,
+    "will_unblock_b": true,
+    "counts": {
+      "identities": 1,
+      "evidence": 1,
+      "accounts": 2,
+      "public_before": 1,
+      "public_after": 0,
+      "excluded_reports": 2,
+      "deleted_reports": 0,
+      "recheck_reports": 0,
+      "reupload_required": 0,
+      "grants_to_revoke": 0,
+      "sessions_to_delete": 0
+    }
+  },
+  "resolve_request": {
+    "case_id": "22222222-2222-4222-8222-222222222222",
+    "expected_revision": "2",
+    "resolution_kind": "exclude_both",
+    "scope": {
+      "type": "reports",
+      "claim_refs": [
+        "33333333-3333-4333-8333-333333333333"
+      ],
+      "evidence_refs": [
+        "1"
+      ]
+    },
+    "reason": "합성 운영자 판단",
+    "request_id": "11111111-1111-4111-8111-111111111111",
+    "preview_id": "55555555-5555-4555-8555-555555555555",
+    "confirmation": {
+      "preview_token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "confirmation_nonce": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "typed_text": null
+    }
+  },
+  "resolve_response": {
+    "contract_version": 2,
+    "ready": true,
+    "operation_id": "11111111-1111-4111-8111-111111111111",
+    "case_id": "22222222-2222-4222-8222-222222222222",
+    "kind": "exclude_both",
+    "phase": "completed",
+    "case_revision": "3",
+    "scope_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "audit_id": "9",
+    "b_released": true,
+    "account_upload": {
+      "state": "allowed",
+      "reason": null,
+      "inquiry_id": null,
+      "revision": "8",
+      "blocked_at": null
+    },
+    "exclusions_revision": "1",
+    "remaining_evidence": 0,
+    "exclusions_applied": 2,
+    "effects": {
+      "excluded_reports": 2,
+      "deleted_reports": 0,
+      "recheck_reports": 0,
+      "reupload_required": 0,
+      "grants_revoked": 0,
+      "sessions_deleted": 0
+    },
+    "completed_at": "2026-11-03T10:00:00Z"
+  },
+  "release_only_response": {
+    "contract_version": 2,
+    "ready": true,
+    "operation_id": "11111111-1111-4111-8111-111111111111",
+    "case_id": "22222222-2222-4222-8222-222222222222",
+    "kind": "release_only",
+    "phase": "completed",
+    "case_revision": "3",
+    "scope_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "audit_id": "9",
+    "b_released": true,
+    "account_upload": {
+      "state": "allowed",
+      "reason": null,
+      "inquiry_id": null,
+      "revision": "8",
+      "blocked_at": null
+    },
+    "exclusions_revision": "1",
+    "remaining_evidence": 0,
+    "exclusions_applied": 0,
+    "effects": {
+      "excluded_reports": 0,
+      "deleted_reports": 0,
+      "recheck_reports": 0,
+      "reupload_required": 0,
+      "grants_revoked": 0,
+      "sessions_deleted": 0
+    },
+    "completed_at": "2026-11-03T10:00:00Z"
+  },
+  "prepared_rpc_response": {
+    "contract_version": 2,
+    "ready": false,
+    "error": "ownership_common_not_ready"
+  },
+  "case_list_request": {
+    "limit": 50,
+    "after_cursor": null
+  },
+  "case_lookup_request": {
+    "inquiry_id": "OB1-ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+  },
+  "operation_status_request": {
+    "operation_id": "11111111-1111-4111-8111-111111111111"
+  },
+  "scenarios": {
+    "hold": {
+      "preview_request": {
+        "case_id": "22222222-2222-4222-8222-222222222222",
+        "expected_revision": "2",
+        "resolution_kind": "hold",
+        "scope": {
+          "type": "case"
+        },
+        "reason": "합성 운영자 판단",
+        "request_id": "11111111-1111-4111-8111-111111111111"
+      },
+      "preview_response": {
+        "contract_version": 2,
+        "ready": true,
+        "preview_id": "55555555-5555-4555-8555-555555555555",
+        "case_id": "22222222-2222-4222-8222-222222222222",
+        "case_revision": "2",
+        "kind": "hold",
+        "scope": {
+          "type": "case"
+        },
+        "scope_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "preview_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "expires_at": "2026-11-03T10:05:00Z",
+        "preview_token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "confirmation_nonce": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "typed_text_required": null,
+        "can_apply": true,
+        "truncated": false,
+        "remaining_evidence": 0,
+        "will_unblock_b": false,
+        "counts": {
+          "identities": 1,
+          "evidence": 1,
+          "accounts": 2,
+          "public_before": 1,
+          "public_after": 1,
+          "excluded_reports": 0,
+          "deleted_reports": 0,
+          "recheck_reports": 0,
+          "reupload_required": 0,
+          "grants_to_revoke": 0,
+          "sessions_to_delete": 0
+        }
+      },
+      "resolve_request": {
+        "case_id": "22222222-2222-4222-8222-222222222222",
+        "expected_revision": "2",
+        "resolution_kind": "hold",
+        "scope": {
+          "type": "case"
+        },
+        "reason": "합성 운영자 판단",
+        "request_id": "11111111-1111-4111-8111-111111111111",
+        "preview_id": "55555555-5555-4555-8555-555555555555",
+        "confirmation": {
+          "preview_token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "confirmation_nonce": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+          "typed_text": null
+        }
+      },
+      "resolve_response": {
+        "contract_version": 2,
+        "ready": true,
+        "operation_id": "11111111-1111-4111-8111-111111111111",
+        "case_id": "22222222-2222-4222-8222-222222222222",
+        "kind": "hold",
+        "phase": "completed",
+        "case_revision": "3",
+        "scope_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "audit_id": "9",
+        "b_released": false,
+        "account_upload": {
+          "state": "blocked",
+          "reason": "ownership_conflict",
+          "inquiry_id": "OB1-ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+          "revision": "7",
+          "blocked_at": "2026-11-03T10:00:00Z"
+        },
+        "exclusions_revision": "1",
+        "remaining_evidence": 1,
+        "exclusions_applied": 0,
+        "effects": {
+          "excluded_reports": 0,
+          "deleted_reports": 0,
+          "recheck_reports": 0,
+          "reupload_required": 0,
+          "grants_revoked": 0,
+          "sessions_deleted": 0
+        },
+        "completed_at": "2026-11-03T10:00:00Z"
+      }
+    },
+    "release_only": {
+      "preview_request": {
+        "case_id": "22222222-2222-4222-8222-222222222222",
+        "expected_revision": "2",
+        "resolution_kind": "release_only",
+        "scope": {
+          "type": "reports",
+          "claim_refs": [
+            "33333333-3333-4333-8333-333333333333"
+          ],
+          "evidence_refs": [
+            "1"
+          ]
+        },
+        "reason": "합성 운영자 판단",
+        "request_id": "11111111-1111-4111-8111-111111111111"
+      },
+      "preview_response": {
+        "contract_version": 2,
+        "ready": true,
+        "preview_id": "55555555-5555-4555-8555-555555555555",
+        "case_id": "22222222-2222-4222-8222-222222222222",
+        "case_revision": "2",
+        "kind": "release_only",
+        "scope": {
+          "type": "reports",
+          "claim_refs": [
+            "33333333-3333-4333-8333-333333333333"
+          ],
+          "evidence_refs": [
+            "1"
+          ]
+        },
+        "scope_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "preview_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "expires_at": "2026-11-03T10:05:00Z",
+        "preview_token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "confirmation_nonce": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "typed_text_required": null,
+        "can_apply": true,
+        "truncated": false,
+        "remaining_evidence": 0,
+        "will_unblock_b": true,
+        "counts": {
+          "identities": 1,
+          "evidence": 1,
+          "accounts": 2,
+          "public_before": 1,
+          "public_after": 1,
+          "excluded_reports": 0,
+          "deleted_reports": 0,
+          "recheck_reports": 0,
+          "reupload_required": 0,
+          "grants_to_revoke": 0,
+          "sessions_to_delete": 0
+        }
+      },
+      "resolve_request": {
+        "case_id": "22222222-2222-4222-8222-222222222222",
+        "expected_revision": "2",
+        "resolution_kind": "release_only",
+        "scope": {
+          "type": "reports",
+          "claim_refs": [
+            "33333333-3333-4333-8333-333333333333"
+          ],
+          "evidence_refs": [
+            "1"
+          ]
+        },
+        "reason": "합성 운영자 판단",
+        "request_id": "11111111-1111-4111-8111-111111111111",
+        "preview_id": "55555555-5555-4555-8555-555555555555",
+        "confirmation": {
+          "preview_token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "confirmation_nonce": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+          "typed_text": null
+        }
+      },
+      "resolve_response": {
+        "contract_version": 2,
+        "ready": true,
+        "operation_id": "11111111-1111-4111-8111-111111111111",
+        "case_id": "22222222-2222-4222-8222-222222222222",
+        "kind": "release_only",
+        "phase": "completed",
+        "case_revision": "3",
+        "scope_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "audit_id": "9",
+        "b_released": true,
+        "account_upload": {
+          "state": "allowed",
+          "reason": null,
+          "inquiry_id": null,
+          "revision": "8",
+          "blocked_at": null
+        },
+        "exclusions_revision": "1",
+        "remaining_evidence": 0,
+        "exclusions_applied": 0,
+        "effects": {
+          "excluded_reports": 0,
+          "deleted_reports": 0,
+          "recheck_reports": 0,
+          "reupload_required": 0,
+          "grants_revoked": 0,
+          "sessions_deleted": 0
+        },
+        "completed_at": "2026-11-03T10:00:00Z"
+      }
+    },
+    "exclude_both": {
+      "preview_request": {
+        "case_id": "22222222-2222-4222-8222-222222222222",
+        "expected_revision": "2",
+        "resolution_kind": "exclude_both",
+        "scope": {
+          "type": "reports",
+          "claim_refs": [
+            "33333333-3333-4333-8333-333333333333"
+          ],
+          "evidence_refs": [
+            "1"
+          ]
+        },
+        "reason": "합성 운영자 판단",
+        "request_id": "11111111-1111-4111-8111-111111111111"
+      },
+      "preview_response": {
+        "contract_version": 2,
+        "ready": true,
+        "preview_id": "55555555-5555-4555-8555-555555555555",
+        "case_id": "22222222-2222-4222-8222-222222222222",
+        "case_revision": "2",
+        "kind": "exclude_both",
+        "scope": {
+          "type": "reports",
+          "claim_refs": [
+            "33333333-3333-4333-8333-333333333333"
+          ],
+          "evidence_refs": [
+            "1"
+          ]
+        },
+        "scope_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "preview_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "expires_at": "2026-11-03T10:05:00Z",
+        "preview_token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "confirmation_nonce": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "typed_text_required": null,
+        "can_apply": true,
+        "truncated": false,
+        "remaining_evidence": 0,
+        "will_unblock_b": true,
+        "counts": {
+          "identities": 1,
+          "evidence": 1,
+          "accounts": 2,
+          "public_before": 1,
+          "public_after": 0,
+          "excluded_reports": 2,
+          "deleted_reports": 0,
+          "recheck_reports": 0,
+          "reupload_required": 0,
+          "grants_to_revoke": 0,
+          "sessions_to_delete": 0
+        }
+      },
+      "resolve_request": {
+        "case_id": "22222222-2222-4222-8222-222222222222",
+        "expected_revision": "2",
+        "resolution_kind": "exclude_both",
+        "scope": {
+          "type": "reports",
+          "claim_refs": [
+            "33333333-3333-4333-8333-333333333333"
+          ],
+          "evidence_refs": [
+            "1"
+          ]
+        },
+        "reason": "합성 운영자 판단",
+        "request_id": "11111111-1111-4111-8111-111111111111",
+        "preview_id": "55555555-5555-4555-8555-555555555555",
+        "confirmation": {
+          "preview_token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "confirmation_nonce": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+          "typed_text": null
+        }
+      },
+      "resolve_response": {
+        "contract_version": 2,
+        "ready": true,
+        "operation_id": "11111111-1111-4111-8111-111111111111",
+        "case_id": "22222222-2222-4222-8222-222222222222",
+        "kind": "exclude_both",
+        "phase": "completed",
+        "case_revision": "3",
+        "scope_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "audit_id": "9",
+        "b_released": true,
+        "account_upload": {
+          "state": "allowed",
+          "reason": null,
+          "inquiry_id": null,
+          "revision": "8",
+          "blocked_at": null
+        },
+        "exclusions_revision": "1",
+        "remaining_evidence": 0,
+        "exclusions_applied": 2,
+        "effects": {
+          "excluded_reports": 2,
+          "deleted_reports": 0,
+          "recheck_reports": 0,
+          "reupload_required": 0,
+          "grants_revoked": 0,
+          "sessions_deleted": 0
+        },
+        "completed_at": "2026-11-03T10:00:00Z"
+      }
+    },
+    "award_to_a": {
+      "preview_request": {
+        "case_id": "22222222-2222-4222-8222-222222222222",
+        "expected_revision": "2",
+        "resolution_kind": "award_to_a",
+        "scope": {
+          "type": "reports",
+          "claim_refs": [
+            "33333333-3333-4333-8333-333333333333"
+          ],
+          "evidence_refs": [
+            "1"
+          ]
+        },
+        "reason": "합성 운영자 판단",
+        "request_id": "11111111-1111-4111-8111-111111111111"
+      },
+      "preview_response": {
+        "contract_version": 2,
+        "ready": true,
+        "preview_id": "55555555-5555-4555-8555-555555555555",
+        "case_id": "22222222-2222-4222-8222-222222222222",
+        "case_revision": "2",
+        "kind": "award_to_a",
+        "scope": {
+          "type": "reports",
+          "claim_refs": [
+            "33333333-3333-4333-8333-333333333333"
+          ],
+          "evidence_refs": [
+            "1"
+          ]
+        },
+        "scope_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "preview_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "expires_at": "2026-11-03T10:05:00Z",
+        "preview_token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "confirmation_nonce": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "typed_text_required": null,
+        "can_apply": true,
+        "truncated": false,
+        "remaining_evidence": 0,
+        "will_unblock_b": true,
+        "counts": {
+          "identities": 1,
+          "evidence": 1,
+          "accounts": 2,
+          "public_before": 1,
+          "public_after": 1,
+          "excluded_reports": 1,
+          "deleted_reports": 0,
+          "recheck_reports": 0,
+          "reupload_required": 0,
+          "grants_to_revoke": 0,
+          "sessions_to_delete": 0
+        }
+      },
+      "resolve_request": {
+        "case_id": "22222222-2222-4222-8222-222222222222",
+        "expected_revision": "2",
+        "resolution_kind": "award_to_a",
+        "scope": {
+          "type": "reports",
+          "claim_refs": [
+            "33333333-3333-4333-8333-333333333333"
+          ],
+          "evidence_refs": [
+            "1"
+          ]
+        },
+        "reason": "합성 운영자 판단",
+        "request_id": "11111111-1111-4111-8111-111111111111",
+        "preview_id": "55555555-5555-4555-8555-555555555555",
+        "confirmation": {
+          "preview_token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "confirmation_nonce": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+          "typed_text": null
+        }
+      },
+      "resolve_response": {
+        "contract_version": 2,
+        "ready": true,
+        "operation_id": "11111111-1111-4111-8111-111111111111",
+        "case_id": "22222222-2222-4222-8222-222222222222",
+        "kind": "award_to_a",
+        "phase": "completed",
+        "case_revision": "3",
+        "scope_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "audit_id": "9",
+        "b_released": true,
+        "account_upload": {
+          "state": "allowed",
+          "reason": null,
+          "inquiry_id": null,
+          "revision": "8",
+          "blocked_at": null
+        },
+        "exclusions_revision": "1",
+        "remaining_evidence": 0,
+        "exclusions_applied": 1,
+        "effects": {
+          "excluded_reports": 1,
+          "deleted_reports": 0,
+          "recheck_reports": 0,
+          "reupload_required": 0,
+          "grants_revoked": 0,
+          "sessions_deleted": 0
+        },
+        "completed_at": "2026-11-03T10:00:00Z"
+      }
+    },
+    "award_to_b": {
+      "preview_request": {
+        "case_id": "22222222-2222-4222-8222-222222222222",
+        "expected_revision": "2",
+        "resolution_kind": "award_to_b",
+        "scope": {
+          "type": "reports",
+          "claim_refs": [
+            "33333333-3333-4333-8333-333333333333"
+          ],
+          "evidence_refs": [
+            "1"
+          ]
+        },
+        "reason": "합성 운영자 판단",
+        "request_id": "11111111-1111-4111-8111-111111111111"
+      },
+      "preview_response": {
+        "contract_version": 2,
+        "ready": true,
+        "preview_id": "55555555-5555-4555-8555-555555555555",
+        "case_id": "22222222-2222-4222-8222-222222222222",
+        "case_revision": "2",
+        "kind": "award_to_b",
+        "scope": {
+          "type": "reports",
+          "claim_refs": [
+            "33333333-3333-4333-8333-333333333333"
+          ],
+          "evidence_refs": [
+            "1"
+          ]
+        },
+        "scope_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "preview_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "expires_at": "2026-11-03T10:05:00Z",
+        "preview_token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "confirmation_nonce": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "typed_text_required": null,
+        "can_apply": true,
+        "truncated": false,
+        "remaining_evidence": 0,
+        "will_unblock_b": true,
+        "counts": {
+          "identities": 1,
+          "evidence": 1,
+          "accounts": 2,
+          "public_before": 1,
+          "public_after": 0,
+          "excluded_reports": 1,
+          "deleted_reports": 0,
+          "recheck_reports": 1,
+          "reupload_required": 0,
+          "grants_to_revoke": 0,
+          "sessions_to_delete": 0
+        }
+      },
+      "resolve_request": {
+        "case_id": "22222222-2222-4222-8222-222222222222",
+        "expected_revision": "2",
+        "resolution_kind": "award_to_b",
+        "scope": {
+          "type": "reports",
+          "claim_refs": [
+            "33333333-3333-4333-8333-333333333333"
+          ],
+          "evidence_refs": [
+            "1"
+          ]
+        },
+        "reason": "합성 운영자 판단",
+        "request_id": "11111111-1111-4111-8111-111111111111",
+        "preview_id": "55555555-5555-4555-8555-555555555555",
+        "confirmation": {
+          "preview_token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "confirmation_nonce": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+          "typed_text": null
+        }
+      },
+      "resolve_response": {
+        "contract_version": 2,
+        "ready": true,
+        "operation_id": "11111111-1111-4111-8111-111111111111",
+        "case_id": "22222222-2222-4222-8222-222222222222",
+        "kind": "award_to_b",
+        "phase": "completed",
+        "case_revision": "3",
+        "scope_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "audit_id": "9",
+        "b_released": true,
+        "account_upload": {
+          "state": "allowed",
+          "reason": null,
+          "inquiry_id": null,
+          "revision": "8",
+          "blocked_at": null
+        },
+        "exclusions_revision": "1",
+        "remaining_evidence": 0,
+        "exclusions_applied": 1,
+        "effects": {
+          "excluded_reports": 1,
+          "deleted_reports": 0,
+          "recheck_reports": 1,
+          "reupload_required": 0,
+          "grants_revoked": 0,
+          "sessions_deleted": 0
+        },
+        "completed_at": "2026-11-03T10:00:00Z"
+      }
+    },
+    "move_account": {
+      "preview_request": {
+        "case_id": "22222222-2222-4222-8222-222222222222",
+        "expected_revision": "2",
+        "resolution_kind": "move_account",
+        "scope": {
+          "type": "dataset",
+          "source_party_ref": "44444444-4444-4444-8444-444444444444",
+          "dataset_key": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        },
+        "reason": "합성 운영자 판단",
+        "request_id": "11111111-1111-4111-8111-111111111111"
+      },
+      "preview_response": {
+        "contract_version": 2,
+        "ready": true,
+        "preview_id": "55555555-5555-4555-8555-555555555555",
+        "case_id": "22222222-2222-4222-8222-222222222222",
+        "case_revision": "2",
+        "kind": "move_account",
+        "scope": {
+          "type": "dataset",
+          "source_party_ref": "44444444-4444-4444-8444-444444444444",
+          "dataset_key": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        },
+        "scope_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "preview_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "expires_at": "2026-11-03T10:05:00Z",
+        "preview_token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "confirmation_nonce": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "typed_text_required": "A의 해당 공유 신고를 삭제하고 연결을 이전합니다",
+        "can_apply": true,
+        "truncated": false,
+        "remaining_evidence": 0,
+        "will_unblock_b": true,
+        "counts": {
+          "identities": 1,
+          "evidence": 1,
+          "accounts": 2,
+          "public_before": 1,
+          "public_after": 0,
+          "excluded_reports": 0,
+          "deleted_reports": 12,
+          "recheck_reports": 0,
+          "reupload_required": 0,
+          "grants_to_revoke": 0,
+          "sessions_to_delete": 0
+        }
+      },
+      "resolve_request": {
+        "case_id": "22222222-2222-4222-8222-222222222222",
+        "expected_revision": "2",
+        "resolution_kind": "move_account",
+        "scope": {
+          "type": "dataset",
+          "source_party_ref": "44444444-4444-4444-8444-444444444444",
+          "dataset_key": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        },
+        "reason": "합성 운영자 판단",
+        "request_id": "11111111-1111-4111-8111-111111111111",
+        "preview_id": "55555555-5555-4555-8555-555555555555",
+        "confirmation": {
+          "preview_token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "confirmation_nonce": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+          "typed_text": "A의 해당 공유 신고를 삭제하고 연결을 이전합니다"
+        }
+      },
+      "resolve_response": {
+        "contract_version": 2,
+        "ready": true,
+        "operation_id": "11111111-1111-4111-8111-111111111111",
+        "case_id": "22222222-2222-4222-8222-222222222222",
+        "kind": "move_account",
+        "phase": "completed",
+        "case_revision": "3",
+        "scope_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "audit_id": "9",
+        "b_released": true,
+        "account_upload": {
+          "state": "allowed",
+          "reason": null,
+          "inquiry_id": null,
+          "revision": "8",
+          "blocked_at": null
+        },
+        "exclusions_revision": "1",
+        "remaining_evidence": 0,
+        "exclusions_applied": 0,
+        "effects": {
+          "excluded_reports": 0,
+          "deleted_reports": 12,
+          "recheck_reports": 0,
+          "reupload_required": 0,
+          "grants_revoked": 0,
+          "sessions_deleted": 0
+        },
+        "completed_at": "2026-11-03T10:00:00Z"
+      }
+    },
+    "suspend_forged_account": {
+      "preview_request": {
+        "case_id": "22222222-2222-4222-8222-222222222222",
+        "expected_revision": "2",
+        "resolution_kind": "suspend_forged_account",
+        "scope": {
+          "type": "dataset",
+          "source_party_ref": "44444444-4444-4444-8444-444444444444",
+          "dataset_key": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        },
+        "reason": "합성 운영자 판단",
+        "request_id": "11111111-1111-4111-8111-111111111111"
+      },
+      "preview_response": {
+        "contract_version": 2,
+        "ready": true,
+        "preview_id": "55555555-5555-4555-8555-555555555555",
+        "case_id": "22222222-2222-4222-8222-222222222222",
+        "case_revision": "2",
+        "kind": "suspend_forged_account",
+        "scope": {
+          "type": "dataset",
+          "source_party_ref": "44444444-4444-4444-8444-444444444444",
+          "dataset_key": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        },
+        "scope_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "preview_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "expires_at": "2026-11-03T10:05:00Z",
+        "preview_token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "confirmation_nonce": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "typed_text_required": "A를 정지하고 공유 신고를 삭제합니다",
+        "can_apply": true,
+        "truncated": false,
+        "remaining_evidence": 0,
+        "will_unblock_b": true,
+        "counts": {
+          "identities": 1,
+          "evidence": 1,
+          "accounts": 2,
+          "public_before": 1,
+          "public_after": 0,
+          "excluded_reports": 0,
+          "deleted_reports": 12,
+          "recheck_reports": 0,
+          "reupload_required": 0,
+          "grants_to_revoke": 1,
+          "sessions_to_delete": 2
+        }
+      },
+      "resolve_request": {
+        "case_id": "22222222-2222-4222-8222-222222222222",
+        "expected_revision": "2",
+        "resolution_kind": "suspend_forged_account",
+        "scope": {
+          "type": "dataset",
+          "source_party_ref": "44444444-4444-4444-8444-444444444444",
+          "dataset_key": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        },
+        "reason": "합성 운영자 판단",
+        "request_id": "11111111-1111-4111-8111-111111111111",
+        "preview_id": "55555555-5555-4555-8555-555555555555",
+        "confirmation": {
+          "preview_token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "confirmation_nonce": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+          "typed_text": "A를 정지하고 공유 신고를 삭제합니다"
+        }
+      },
+      "resolve_response": {
+        "contract_version": 2,
+        "ready": true,
+        "operation_id": "11111111-1111-4111-8111-111111111111",
+        "case_id": "22222222-2222-4222-8222-222222222222",
+        "kind": "suspend_forged_account",
+        "phase": "completed",
+        "case_revision": "3",
+        "scope_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "audit_id": "9",
+        "b_released": true,
+        "account_upload": {
+          "state": "allowed",
+          "reason": null,
+          "inquiry_id": null,
+          "revision": "8",
+          "blocked_at": null
+        },
+        "exclusions_revision": "1",
+        "remaining_evidence": 0,
+        "exclusions_applied": 0,
+        "effects": {
+          "excluded_reports": 0,
+          "deleted_reports": 12,
+          "recheck_reports": 0,
+          "reupload_required": 0,
+          "grants_revoked": 1,
+          "sessions_deleted": 2
+        },
+        "completed_at": "2026-11-03T10:00:00Z"
+      }
+    }
+  },
+  "official_lookup_request": {
+    "dataset_key": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+  },
+  "official_lookup_response": {
+    "contract_version": 2,
+    "ready": true,
+    "found": true,
+    "binding": {
+      "party_ref": "44444444-4444-4444-8444-444444444444",
+      "dataset_key": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "account_present": true,
+      "bound_at": "2026-11-03T09:00:00Z",
+      "linked_report_count": 12,
+      "active_connections": 1,
+      "other_dataset_count": 0,
+      "active_claims": 12
+    }
+  },
+  "official_preview_request": {
+    "dataset_key": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "expected_user": "44444444-4444-4444-8444-444444444444",
+    "reason": "합성 연결 해제",
+    "request_id": "11111111-1111-4111-8111-111111111111"
+  },
+  "official_preview_response": {
+    "contract_version": 2,
+    "ready": true,
+    "preview_id": "55555555-5555-4555-8555-555555555555",
+    "dataset_key": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "expected_user": "44444444-4444-4444-8444-444444444444",
+    "binding_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "preview_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "expires_at": "2026-11-03T10:05:00Z",
+    "preview_token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "confirmation_nonce": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+    "typed_text_required": "A의 해당 공유 신고를 삭제하고 연결을 해제합니다",
+    "can_apply": true,
+    "counts": {
+      "deleted_reports": 12,
+      "tombstoned_identities": 12,
+      "revoked_connections": 1,
+      "released_claims": 12
+    }
+  },
+  "official_resolve_request": {
+    "dataset_key": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "expected_user": "44444444-4444-4444-8444-444444444444",
+    "reason": "합성 연결 해제",
+    "request_id": "11111111-1111-4111-8111-111111111111",
+    "preview_id": "55555555-5555-4555-8555-555555555555",
+    "confirmation": {
+      "preview_token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "confirmation_nonce": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "typed_text": "A의 해당 공유 신고를 삭제하고 연결을 해제합니다"
+    }
+  },
+  "official_resolve_response": {
+    "contract_version": 2,
+    "ready": true,
+    "operation_id": "11111111-1111-4111-8111-111111111111",
+    "dataset_key": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "phase": "completed",
+    "audit_id": "10",
+    "effects": {
+      "deleted_reports": 12,
+      "tombstoned_identities": 12,
+      "revoked_connections": 1,
+      "released_claims": 12
+    },
+    "completed_at": "2026-11-03T10:00:00Z"
+  },
+  "note_request": {
+    "case_id": "22222222-2222-4222-8222-222222222222",
+    "note": "합성: A 인증 사용자를 Supabase 대시보드에서 수동 삭제함",
+    "request_id": "11111111-1111-4111-8111-111111111111"
+  },
+  "note_response": {
+    "contract_version": 2,
+    "ready": true,
+    "operation_id": "11111111-1111-4111-8111-111111111111",
+    "case_id": "22222222-2222-4222-8222-222222222222",
+    "audit_id": "11",
+    "case_revision": "3",
+    "created_at": "2026-11-03T10:00:00Z"
+  },
+  "account_control_revision": {
+    "source": "status_response.account_upload.revision, used after status_response exclusions/reupload were applied durably",
+    "signed_request_field": {
+      "account_control_revision": "8"
+    },
+    "stale_response": {
+      "error": {
+        "code": "ownership_refresh_required",
+        "message": "현재 공유 상태와 제외 목록을 다시 확인해 주세요.",
+        "request_id": "55555555-5555-4555-8555-555555555555",
+        "retryable": false
+      }
+    },
+    "invalid_values": [
+      8,
+      null,
+      "-1",
+      "08",
+      "",
+      1000.0
+    ]
+  }
+}

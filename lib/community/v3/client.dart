@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'package:http/http.dart' as http;
 import '../attestation/handshake.dart';
 import '../attestation/session_contract.dart';
 import '../attestation/attestation_issue.dart';
-import 'canonical.dart';
+import '../ownership/upload_gate.dart';
+import '../ownership/common_status.dart';
+import '../ownership/send_coordinator.dart';
+import '../community_store.dart' show newUuidV4;
 
 /// Send-time budget gate: 실제 HTTP send 직전에 호출된다.
 /// true를 돌려줄 때만 한 건을 소비한 것으로 치고 전송한다.
@@ -19,9 +21,13 @@ class V3Failure extends AttestationExchangeFailure {
     super.retryAfter,
     this.reason,
     this.httpStatus,
+    this.queueHold = false,
+    this.definitiveOwnershipRejection = false,
   });
   final String? reason;
   final int? httpStatus;
+  final bool queueHold;
+  final bool definitiveOwnershipRejection;
 }
 
 abstract class V3Api {
@@ -32,17 +38,58 @@ abstract class V3Api {
   });
 }
 
-class V3Http implements V3Api, AttestationTransport {
+abstract interface class OwnershipAwareV3Api {
+  Future<void> checkOwnership(
+    Map<String, Object?> context, {
+    bool refresh = true,
+  });
+}
+
+/// Optional: the transport's own applied exclusion/reupload rules, from the
+/// SAME owner/DB/login gate that guards its HTTP (not only a prepared unit).
+abstract interface class OwnershipRulesV3Api {
+  OwnershipUploadGate? get ownershipUploadGate;
+  Future<OwnershipLocalRules?> localOwnershipRules();
+  Future<void> refreshOwnershipRulesIfDue();
+
+  /// D90 value for the next signed mutation: the applied complete snapshot's
+  /// control revision, or null = hold (nothing applied / refresh pending).
+  Future<String?> signingControlRevision();
+
+  /// The pin of the applied view a NEW packet is prepared from (null = hold).
+  Future<AppliedPin?> signingPin();
+
+  /// Binds [stamp] to the packet with [requestId] so the final boundary
+  /// compares exactly the view that packet came from.
+  void notePreparation(String requestId, String stamp);
+}
+
+class V3Http
+    implements
+        V3Api,
+        AttestationTransport,
+        OwnershipAwareV3Api,
+        OwnershipRulesV3Api {
   V3Http({
     required this.origin,
     required this.publicKey,
-    required this.client,
+    required http.Client client,
     required this.token,
     required this.current,
     this.sendGate,
-  });
+    this.sendBudget,
+    this.ownershipGate,
+  }) : _client = client;
+
+  /// Reservation/consumption budget (D95 §4). Every real HTTP attempt of this
+  /// transport — business requests AND the own-snapshot/status reads — reserves
+  /// here and is consumed only when it reaches the raw sink.
+  final SendBudget? sendBudget;
+  final _stampByRequest = <String, String>{};
+  bool _pinsEvicted = false;
   final String origin, publicKey;
-  final http.Client client;
+  /// Private: only handed to the egress (never exposed, EM-P3-B).
+  final http.Client _client;
   final Future<String?> Function({String? rejected}) token;
   final Future<bool> Function() current;
 
@@ -50,6 +97,122 @@ class V3Http implements V3Api, AttestationTransport {
   /// 첫 시도·401 재시도마다 호출되며, false면 보내지 않고
   /// `budget_exhausted`(retryable)를 던진다. null이면 제한 없다.
   final V3SendGate? sendGate;
+  OwnershipUploadGate? ownershipGate;
+  OwnershipUploadGate? _ownership() =>
+      ownershipGate ??= OwnershipUploadGate.forCurrentUnit();
+  @override
+  OwnershipUploadGate? get ownershipUploadGate => _ownership();
+  @override
+  Future<OwnershipLocalRules?> localOwnershipRules() async =>
+      _ownership()?.localRules();
+  @override
+  Future<String?> signingControlRevision() async {
+    // No ownership gate at all = no ownership enforcement on this transport
+    // (tooling/tests): the explicit fresh-account value. With a gate, only an
+    // applied complete snapshot supplies a value; otherwise null = hold.
+    final gate = _ownership();
+    if (gate == null) return '0';
+    return (await gate.appliedView())?.accountControlRevision;
+  }
+
+  @override
+  Future<AppliedPin?> signingPin() async {
+    final gate = _ownership();
+    if (gate == null) return const AppliedPin('0', '');
+    final view = await gate.appliedView();
+    return view == null
+        ? null
+        : AppliedPin(view.accountControlRevision, view.publicationStamp);
+  }
+
+  @override
+  void notePreparation(String requestId, String stamp) {
+    if (stamp.isEmpty) return;
+    _stampByRequest.remove(requestId);
+    _stampByRequest[requestId] = stamp;
+    while (_stampByRequest.length > 512) {
+      _stampByRequest.remove(_stampByRequest.keys.first);
+      // A pin was discarded: an unpinned packet can no longer be told apart
+      // from an evicted one, so unknown pins are rebuilt, never sent (720-P2-C).
+      _pinsEvicted = true;
+    }
+  }
+
+  @override
+  Future<void> refreshOwnershipRulesIfDue() async =>
+      _ownership()?.refreshSnapshotIfDue(_ownershipSnapshot);
+
+  @override
+  Future<void> checkOwnership(
+    Map<String, Object?> context, {
+    bool refresh = true,
+  }) async {
+    final gate = _ownership();
+    if (gate == null) return;
+    // Receipt/manifest-only recovery must not spend a fresh batch status on
+    // every slice. Each actual raw batch below still requires live status.
+    if (!refresh && (await gate.read())?.blocked != true) return;
+    // A cached restriction never becomes an auth/DB-owner verdict.
+    if (!await gate.beginStatusProbe()) {
+      throw const V3Failure(
+        'ownership_blocked',
+        retryable: false,
+        queueHold: true,
+        retryAfter: Duration(seconds: 60),
+      );
+    }
+    await post('community-account/status', {
+      'protocol': 1,
+      if (context['connection_id'] != null)
+        'connection_id': context['connection_id'],
+    });
+    try {
+      await gate.requireAllowed();
+    } on OwnershipUploadHold {
+      throw const V3Failure(
+        'ownership_blocked',
+        retryable: false,
+        queueHold: true,
+        retryAfter: Duration(seconds: 60),
+      );
+    }
+  }
+
+  /// Complete own snapshot over this client's authenticated transport; any
+  /// failure is "unknown" (the caller keeps the block).
+  Future<OwnershipSnapshot?> _ownershipSnapshot() =>
+      OwnershipSnapshotCollector(({
+        required snapshotRevision,
+        required afterExclusionId,
+        required afterReuploadId,
+      }) async {
+        try {
+          return OwnershipStatusPage.parse(
+            await post('community-ingest-v3/ownership-status', {
+              'protocol': 3,
+              'request_id': newUuidV4(),
+              'snapshot_revision': snapshotRevision,
+              'after_exclusion_id': afterExclusionId,
+              'limit': 100,
+              'after_reupload_id': afterReuploadId,
+            }),
+          );
+        } on V3Failure catch (e) {
+          if (e.code == 'ownership_snapshot_changed') {
+            throw const OwnershipSnapshotChanged();
+          }
+          rethrow;
+        }
+      }).collect();
+
+  bool _ownershipWrite(String route, Map body) =>
+      route == 'community-ingest-v3' ||
+      route.startsWith('community-ingest-v3/manifest') ||
+      route.endsWith('/commit') ||
+      route.contains('/reconcile') ||
+      route.contains('/challenge/') ||
+      (route.startsWith('community-ingest-v3/attestation/') &&
+          body['purpose'] == 'upload');
   @override
   Future<Map<String, Object?>> nonce(Map<String, Object?> body) =>
       post('community-ingest-v3/attestation/nonce', body);
@@ -62,41 +225,58 @@ class V3Http implements V3Api, AttestationTransport {
     Map<String, Object?> body, {
     bool compressed = false,
   }) async {
-    if (!RegExp(
-      r'^community-(ingest-v3|account)(/[a-z/-]+)?$',
-    ).hasMatch(route)) {
-      throw ArgumentError('route');
+    final kind = RoutePolicy.classify(route);
+    if (kind == null) throw ArgumentError('route');
+    if (route == 'community-ingest-v3') {
+      await checkOwnership(body);
     }
-    final plain = utf8.encode(canonicalV3(body));
-    if (plain.length > 3 * 1024 * 1024) {
-      throw const V3Failure('envelope_too_large', retryable: false);
-    }
-    final bytes = compressed ? gzip.encode(plain) : plain;
+    final gate = _ownership();
+    final egress = OwnershipEgress(
+      sink: _client,
+      origin: origin,
+      publicKey: publicKey,
+      readiness: gate?.readiness,
+      fenceKey: gate?.dbNamespace,
+      budget:
+          sendBudget ??
+          (sendGate == null ? null : LegacySendGateBudget(sendGate!)),
+    );
     String? rejected;
     for (var attempt = 0; attempt < 2; attempt++) {
-      if (!await current()) {
-        throw const V3Failure('context_mismatch', retryable: false);
-      }
-      final access = await token(rejected: rejected);
-      if (access == null || !await current()) {
-        throw const V3Failure('needs_auth', retryable: false);
-      }
-      final req = http.Request('POST', Uri.parse('$origin/functions/v1/$route'))
-        ..headers.addAll({
-          'Authorization': 'Bearer $access',
-          'apikey': publicKey,
-          'Content-Type': 'application/json',
-          if (compressed) 'Content-Encoding': 'gzip',
-        })
-        ..bodyBytes = bytes;
-      final response = await (() async {
-        // 남은 요청 수·deadline을 실제 send 직전에 소비/검사한다 (P2-D).
-        // 401 재시도의 두 번째 전송도 같은 게이트를 탄다.
-        if (sendGate != null && !await sendGate!()) {
-          throw const V3Failure('budget_exhausted', retryable: true);
+      final packet = FrozenPacket(
+        kind: kind,
+        route: route,
+        body: body,
+        compressed: compressed,
+        preparationStamp: body['request_id'] is String
+            ? (_stampByRequest[body['request_id']] ??
+                  (_pinsEvicted ? 'unknown-pin' : null))
+            : null,
+      );
+      // 1) every asynchronous preparation (current/token/401 token/budget
+      //    reservation), 2) the ownership write check, 3) ONE fenced,
+      //    synchronous commit: view check + bytes + budget consume + raw sink.
+      final prepared = await egress.prepareAttempt(
+        packet,
+        current: current,
+        token: token,
+        rejected: rejected,
+      );
+      final access = prepared.access;
+      if (_ownershipWrite(route, body)) {
+        try {
+          await _ownership()?.requireAllowed();
+        } on OwnershipUploadHold {
+          prepared.reservation.cancel();
+          throw const V3Failure(
+            'ownership_blocked',
+            retryable: false,
+            queueHold: true,
+            retryAfter: Duration(seconds: 60),
+          );
         }
-        return client.send(req).timeout(const Duration(seconds: 30));
-      })();
+      }
+      final response = await (await egress.submit(packet, prepared)).response;
       final responseBytes = <int>[];
       await (() async {
         await for (final chunk in response.stream) {
@@ -114,11 +294,65 @@ class V3Http implements V3Api, AttestationTransport {
       try {
         value = jsonDecode(utf8.decode(responseBytes));
       } on FormatException {
+        if (response.statusCode == 403) {
+          throw const V3Failure(
+            'http_403',
+            retryable: true,
+            queueHold: true,
+            httpStatus: 403,
+            retryAfter: Duration(seconds: 60),
+          );
+        }
         throw const FormatException('response_invalid');
       }
-      if (value is! Map) throw const FormatException('response_invalid');
+      if (value is! Map) {
+        if (response.statusCode == 403) {
+          throw const V3Failure(
+            'http_403',
+            retryable: true,
+            queueHold: true,
+            httpStatus: 403,
+            retryAfter: Duration(seconds: 60),
+          );
+        }
+        throw const FormatException('response_invalid');
+      }
       if (!await current()) {
         throw const V3Failure('context_mismatch', retryable: false);
+      }
+      final controlSource = route == 'community-account/status'
+          ? OwnershipControlSource.status
+          : route.endsWith('/receipts')
+          ? OwnershipControlSource.receipts
+          : OwnershipControlSource.denial;
+      if ((route == 'community-account/status' ||
+              route.endsWith('/receipts') ||
+              response.statusCode == 403) &&
+          value.containsKey('account_upload')) {
+        try {
+          if (route == 'community-account/status') {
+            // Per-batch status keeps its fixed request sequence: it only fetches the
+            // snapshot to RELEASE a block. Refreshing an allowed account's lists
+            // is done by the uploader/background/gate entrances (and the card).
+            await _ownership()?.acceptStatus(
+              value,
+              _ownershipSnapshot,
+              refreshWhileAllowed: false,
+            );
+          } else {
+            await _ownership()?.accept(value, controlSource);
+          }
+        } on FormatException {
+          if (response.statusCode != 403) {
+            throw const V3Failure(
+              'ownership_control_unavailable',
+              retryable: true,
+              queueHold: true,
+              retryAfter: Duration(seconds: 60),
+            );
+          }
+          // An unrecognised 403 still keeps its original pending evidence.
+        }
       }
       if (response.statusCode < 200 || response.statusCode >= 300) {
         final e = value['error'] is Map ? value['error'] as Map : const {};
@@ -128,18 +362,53 @@ class V3Http implements V3Api, AttestationTransport {
             (e['retry_after_seconds'] is int
                 ? e['retry_after_seconds'] as int
                 : 30);
+        final publicCode =
+            code is String && RegExp(r'^[a-z0-9_]{1,80}$').hasMatch(code)
+            ? code
+            : 'request_failed';
+        var definitiveOwnership = false;
+        if (response.statusCode == 403 &&
+            publicCode == 'ownership_blocked' &&
+            (!value.containsKey('ownership_block_version') ||
+                value['ownership_block_version'] == 1) &&
+            e['request_id'] == body['request_id'] &&
+            body['request_id'] is String) {
+          try {
+            definitiveOwnership =
+                AccountUploadControl.parse(value['account_upload']).blocked &&
+                await _ownership()?.isCurrent() == true;
+          } on FormatException {
+            /* malformed/unknown denial never proves no storage */
+          }
+        }
+        if (response.statusCode == 403 &&
+            publicCode == 'ownership_refresh_required') {
+          await _ownership()?.markRefreshNeeded();
+        }
         throw V3Failure(
-          code is String && RegExp(r'^[a-z0-9_]{1,80}$').hasMatch(code)
-              ? code
-              : 'request_failed',
+          publicCode,
+          definitiveOwnershipRejection: definitiveOwnership,
           httpStatus: response.statusCode,
+          queueHold:
+              response.statusCode == 403 &&
+              !const {
+                'signature_invalid',
+                'upload_session_expired',
+                'session_expired',
+                'session_invalid',
+                'attestation_required',
+              }.contains(publicCode),
           retryable:
               e['retryable'] == true ||
               response.statusCode == 429 ||
               response.statusCode >= 500,
           mode: attestationRetryMode(e['retry_mode']),
           reason: publicAttestationReason(e['reason_code']),
-          retryAfter: Duration(seconds: seconds.clamp(1, 86400)),
+          retryAfter: Duration(
+            seconds: response.statusCode == 403
+                ? seconds.clamp(60, 86400)
+                : seconds.clamp(1, 86400),
+          ),
         );
       }
       return value.cast<String, Object?>();

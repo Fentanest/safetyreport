@@ -491,6 +491,43 @@ class V3SourceQueue {
     return inserted;
   });
 
+  /// Queue an owed re-read of [sourceId] through the NORMAL source path: the
+  /// row is `unavailable`, so the drain reloads the stored raw snapshot and
+  /// settles its identity before sending. [also] runs in the same transaction
+  /// (idempotency bookkeeping). Returns false when a live pending row of this
+  /// source already exists (it will be re-read anyway; nothing duplicated).
+  Future<bool> requeueForReupload(
+    String sourceId,
+    String marker,
+    Future<void> Function(DatabaseExecutor tx) also,
+  ) => _atomic((tx) async {
+    if (!await current(tx)) throw StateError('v3_source_scope_changed');
+    final head = await tx.query(
+      'v3_source_queue',
+      where: "scope=? AND source_id=? AND delivery='pending'",
+      whereArgs: [scope, sourceId],
+      limit: 1,
+    );
+    await also(tx);
+    if (head.isNotEmpty) return false;
+    final last = await tx.query(
+      'v3_source_queue',
+      where: "scope=? AND source_id=? AND delivery IN ('pending','delivered')",
+      whereArgs: [scope, sourceId],
+      orderBy: 'position DESC',
+      limit: 1,
+    );
+    await tx.insert('v3_source_queue', {
+      'scope': scope,
+      'item_id': newUuidV4(),
+      'source_id': sourceId,
+      'identity': marker,
+      'source_state': 'unavailable',
+      'supersedes_id': last.isEmpty ? null : last.single['item_id'],
+    });
+    return true;
+  });
+
   /// Mark stale observations superseded (terminal like delivered): the next
   /// pass rediscovers the current state instead of retrying bytes that no
   /// longer match. Used when the send-time reload or identity differs.

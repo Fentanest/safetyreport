@@ -55,7 +55,10 @@ import '../community_store.dart'
     show CommunityStore, isoUtc, newUuidV4;
 import '../v3/canonical.dart';
 import '../v3/capability.dart' show requireV3Capability;
-import '../v3/client.dart' show V3Api, V3Failure, V3Http, V3SendGate;
+import '../ownership/applied_view.dart' show AppliedPin;
+import '../ownership/send_coordinator.dart' show SendBudget, SliceSendBudget;
+import '../v3/client.dart'
+    show OwnershipRulesV3Api, V3Api, V3Failure, V3Http;
 import '../v3/persistence.dart' show v3StateScope, v3JournalEvidence;
 import '../v3/run_identity.dart'
     show UploadRunSnapshot, scopeSnapshotMatchesLive;
@@ -199,8 +202,21 @@ class CampaignSender {
     this.loadRaw,
     this.transportFence,
     this.callerCurrent,
+    this.accountControlPin,
+    this.notePreparation,
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now;
+
+  /// D90: the own account_upload.revision signed into every NEW manifest page
+  /// and commit body (null provider = the explicit fresh-account value '0').
+  /// A provider returning null = hold (no applied complete snapshot).
+  final Future<AppliedPin?> Function()? accountControlPin;
+
+  /// Binds the pin of the view a body came from to its request id (EM-P2-F).
+  final void Function(String requestId, String stamp)? notePreparation;
+  Future<AppliedPin?> _pin() async => accountControlPin == null
+      ? const AppliedPin('0', '')
+      : await accountControlPin!();
 
   final CampaignStore store;
   final auth.UnitSqlRunner writeRunner;
@@ -646,7 +662,7 @@ class CampaignSender {
                   committed: false);
         }
         return CampaignSendResult(
-            decision: e.retryable
+            decision: (e.retryable || e.queueHold)
                 ? CampaignSendDecision.notReady
                 : CampaignSendDecision.rejected,
             pagesSent: sent,
@@ -687,6 +703,15 @@ class CampaignSender {
           _pendingRequestId(pendingBody) == requestId) {
         body = (jsonDecode(pendingBody) as Map).cast<String, Object?>();
       } else {
+        final pin = await _pin();
+        final acr = pin?.acr;
+        if (pin == null || acr == null) {
+          return CampaignSendResult(
+              decision: CampaignSendDecision.notReady,
+              pagesSent: sent,
+              committed: false,
+              fault: 'ownership_snapshot_pending');
+        }
         body = _manifestPageBody(
           sessionScope: sessionScope,
           key: key,
@@ -695,7 +720,9 @@ class CampaignSender {
           page: page,
           sequence: sequences[nextPage],
           requestId: requestId,
+          acr: acr,
         );
+        notePreparation?.call(requestId, pin.stamp);
       }
       pendingKind = 'manifest';
       pendingPage = nextPage;
@@ -732,8 +759,27 @@ class CampaignSender {
                   pagesSent: sent,
                   committed: false);
         }
+        if (e.code == 'ownership_refresh_required' ||
+            e.code == 'ownership_rebuild_required') {
+          // Refused before any write: the changed ACR makes a NEW transport —
+          // new request ID, new reserved sequences (this unit onward keeps the
+          // order), so the next slice builds/digests/signs a fresh body. A
+          // stored exact replay (pending bytes) is never edited, only dropped.
+          pendingKind = null;
+          pendingPage = -1;
+          pendingBody = null;
+          pageRequestIds[nextPage] = newUuidV4();
+          for (var i = nextPage; i <= fix.totalPages; i++) {
+            sequences[i] = await alloc();
+          }
+          await _saveFenced(key, owner, token, snapshot, fix, nextPage,
+              sequences, pageRequestIds, commitRequestId, pendingKind,
+              pendingPage, pendingBody, sessionScope['session_id'],
+              expectedLoginEpoch: fixed.loginEpoch,
+              sessionLoginEpoch: sessionLoginEpoch);
+        }
         return CampaignSendResult(
-            decision: e.retryable
+            decision: (e.retryable || e.queueHold)
                 ? CampaignSendDecision.notReady
                 : CampaignSendDecision.rejected,
             pagesSent: sent,
@@ -795,6 +841,15 @@ class CampaignSender {
         _pendingRequestId(pendingBody) == commitRequestId) {
       commitBody = (jsonDecode(pendingBody) as Map).cast<String, Object?>();
     } else {
+      final pin = await _pin();
+      final acr = pin?.acr;
+      if (pin == null || acr == null) {
+        return CampaignSendResult(
+            decision: CampaignSendDecision.notReady,
+            pagesSent: sent,
+            committed: false,
+            fault: 'ownership_snapshot_pending');
+      }
       commitBody = _commitBody(
         sessionScope: sessionScope,
         key: key,
@@ -802,7 +857,9 @@ class CampaignSender {
         fix: fix,
         sequence: sequences[fix.totalPages],
         requestId: commitRequestId,
+        acr: acr,
       );
+      notePreparation?.call(commitRequestId, pin.stamp);
     }
     pendingKind = 'commit';
     pendingPage = nextPage;
@@ -839,8 +896,23 @@ class CampaignSender {
                 pagesSent: sent,
                 committed: false);
       }
+      if (e.code == 'ownership_refresh_required' ||
+            e.code == 'ownership_rebuild_required') {
+        // Refused before any write: new commit request ID + sequence for the
+        // changed ACR (see the manifest page branch).
+        pendingKind = null;
+        pendingPage = -1;
+        pendingBody = null;
+        commitRequestId = newUuidV4();
+        sequences[fix.totalPages] = await alloc();
+        await _saveFenced(key, owner, token, snapshot, fix, nextPage,
+            sequences, pageRequestIds, commitRequestId, pendingKind,
+            pendingPage, pendingBody, sessionScope['session_id'],
+            expectedLoginEpoch: fixed.loginEpoch,
+            sessionLoginEpoch: sessionLoginEpoch);
+      }
       return CampaignSendResult(
-          decision: e.retryable
+          decision: (e.retryable || e.queueHold)
               ? CampaignSendDecision.notReady
               : CampaignSendDecision.rejected,
           pagesSent: sent,
@@ -1318,11 +1390,13 @@ class CampaignSender {
     required CampaignManifestFix fix,
     required int sequence,
     required String requestId,
+    required String acr,
   }) =>
       {
         'protocol': 3,
         'contract': 'community-ingest-v3',
         'request_id': requestId,
+        'account_control_revision': acr,
         'purpose': 'campaign',
         'session_id': sessionScope['session_id'],
         'key_id': sessionScope['key_id'],
@@ -1346,6 +1420,7 @@ class CampaignSender {
     required CampaignPage page,
     required int sequence,
     required String requestId,
+    required String acr,
   }) =>
       {
         ..._baseBody(
@@ -1355,6 +1430,7 @@ class CampaignSender {
           fix: fix,
           sequence: sequence,
           requestId: requestId,
+          acr: acr,
         ),
         'total_pages': fix.totalPages,
         'total_items': fix.totalItems,
@@ -1371,6 +1447,7 @@ class CampaignSender {
     required CampaignManifestFix fix,
     required int sequence,
     required String requestId,
+    required String acr,
   }) =>
       {
         ..._baseBody(
@@ -1380,6 +1457,7 @@ class CampaignSender {
           fix: fix,
           sequence: sequence,
           requestId: requestId,
+          acr: acr,
         ),
         'total_pages': fix.totalPages,
         'total_items': fix.totalItems,
@@ -1756,22 +1834,24 @@ Future<CampaignSendResult> runCampaignLane({
     }
   }
   // 실제 와이어 전송을 센다 (401 재시도 같은 내부 재전송 포함, P2-D).
-  var httpSends = 0;
-  final countingHttp =
-      CountingHttpClient(httpClient ?? http.Client(), () => httpSends++);
+  final baseHttp = httpClient ?? http.Client();
   final laneBudget = budget ?? const CampaignSliceBudget();
   // P2-D: 남은 요청 수·deadline을 실제 HTTP send 직전에 소비/검사한다.
   // chunk 내부·401 재시도·receipt·manifest/commit 모두 같은 카운터를 쓴다.
   // 주입 V3Api 경로(api != null)에는 걸지 않는다: send-time 예산은 기본
   // HTTP 경로의 계약이며, 주입 경로는 시험용으로 단계 게이트만 적용한다.
-  var laneRemaining = laneBudget.maxRequests;
+  // D95 §4: reservation/consumption budget. Business requests AND the
+  // own-snapshot/status reads reserve here; only a request that reaches the raw
+  // sink consumes. The slice limits themselves are unchanged.
   final gateDeadline = now.toUtc().add(laneBudget.timeBudget);
-  Future<bool> laneSendGate() async {
-    if (DateTime.now().toUtc().isAfter(gateDeadline)) return false;
-    if (laneRemaining <= 0) return false;
-    laneRemaining--;
-    return true;
-  }
+  // D100-2: maxRequests (business) is unchanged; own-snapshot reads have their
+  // own cap (default 8: a snapshot of more pages than that is NOT applied —
+  // never a partial); business + control never exceed their sum, and ONE
+  // deadline (timeBudget) bounds both.
+  final laneSendBudget = SliceSendBudget(
+    maxRequests: laneBudget.maxRequests,
+    deadline: gateDeadline,
+  );
   // P2-C: V3Http(JWT 발급·갱신 포함)의 current를 sender 실행 fence와 같은
   // 셀에 연결한다. 고정 snapshot 이전에는 run 상태·지연 기준으로 검사하고,
   // sender가 snapshot·epoch·실행 token을 확정하고 두 lease를 획득하면 같은
@@ -1799,8 +1879,8 @@ Future<CampaignSendResult> runCampaignLane({
   }
   final fence = CampaignTransportFence(laneCurrent);
   final v3api = api ??
-      _defaultCampaignApi(countingHttp, () => fence.check(),
-          token: token, sendGate: laneSendGate);
+      _defaultCampaignApi(baseHttp, () => fence.check(),
+          token: token, sendBudget: laneSendBudget);
   final transport = V3HttpCampaignTransport(v3api);
   final session = await sessionFactory();
   final sessionScope = Map<String, Object?>.from(session.signingScope);
@@ -1815,6 +1895,12 @@ Future<CampaignSendResult> runCampaignLane({
     transport: transport,
     sign: (bytes) async => (await sign(Uint8List.fromList(bytes))).toList(),
     sequenceAllocator: alloc,
+    accountControlPin: v3api is OwnershipRulesV3Api
+        ? (v3api as OwnershipRulesV3Api).signingPin
+        : null,
+    notePreparation: v3api is OwnershipRulesV3Api
+        ? (v3api as OwnershipRulesV3Api).notePreparation
+        : null,
     envelopeSender: ({
       required List<Map<String, Object?>> inputs,
       required CampaignManifestFix fix,
@@ -1880,7 +1966,7 @@ Future<CampaignSendResult> runCampaignLane({
       );
       await state.initialize();
       await writeRunner<void>((tx, wc) => ChallengeStore.initialize(tx));
-      final before = httpSends;
+      final before = laneSendBudget.committed;
       final result = await V3Upload(
         api: v3api,
         state: state,
@@ -1929,7 +2015,7 @@ Future<CampaignSendResult> runCampaignLane({
         pollStoredReceipts: false,
       );
       // delta만 합산한다 (P2-D: 누적값 재합산 금지).
-      return {...result, 'requests': httpSends - before};
+      return {...result, 'requests': laneSendBudget.committed - before};
     },
     sessionOwner: sessionOwner,
     loadRaw: loadRaw,
@@ -1965,7 +2051,7 @@ Future<CampaignSendResult> runCampaignLane({
 V3Api _defaultCampaignApi(http.Client? httpClient,
     Future<bool> Function() current,
     {Future<String?> Function({String? rejected})? token,
-    V3SendGate? sendGate}) {
+    SendBudget? sendBudget}) {
   final config = CommunityAuthConfig.fromEnvironment;
   final auth = CommunityAuthService.instance;
   return V3Http(
@@ -1976,7 +2062,7 @@ V3Api _defaultCampaignApi(http.Client? httpClient,
         ({String? rejected}) async =>
             (await auth.getAccessTokenResult(rejected: rejected)).accessToken,
     current: current,
-    sendGate: sendGate,
+    sendBudget: sendBudget,
   );
 
 

@@ -388,5 +388,113 @@
     "message": "너무 빨리 다시 시도했습니다. 잠시 후 다시 시도합니다.",
     "retryable": true,
     "retry_condition": "예"
+  },
+  "ownership_blocked": {
+    "status": 403,
+    "message": "공유 업로드가 보류되었습니다. 운영자에게 문의해 주세요.",
+    "retryable": false,
+    "retry_condition": "운영자 확인 및 더 높은 allowed revision 뒤"
+  },
+  "ownership_excluded": {
+    "status": 422,
+    "message": "운영자 확인으로 이 신고의 공유가 제외되었습니다.",
+    "retryable": false,
+    "retry_condition": "자동 재전송 금지"
+  },
+  "ownership_case_unavailable": {
+    "status": 404,
+    "message": "문의 정보를 확인할 수 없습니다.",
+    "retryable": false,
+    "retry_condition": "본인 상태 재확인"
+  },
+  "ownership_revision_conflict": {
+    "status": 409,
+    "message": "문의 상태가 바뀌었습니다. 다시 확인해 주세요.",
+    "retryable": false,
+    "retry_condition": "다시 조회 뒤"
+  },
+  "ownership_confirmation_required": {
+    "status": 409,
+    "message": "앱에서 문의 본인 확인을 먼저 완료해 주세요.",
+    "retryable": false,
+    "retry_condition": "본인 확인 뒤"
+  },
+  "ownership_unresolved_evidence": {
+    "status": 409,
+    "message": "미해결 소유 근거를 먼저 확인해 주세요.",
+    "retryable": false,
+    "retry_condition": "운영자 검토 뒤"
+  },
+  "ownership_public_correction_required": {
+    "status": 409,
+    "message": "기존 공개 자료와 투영을 먼저 정정해 주세요.",
+    "retryable": false,
+    "retry_condition": "기존 자료 정정 뒤"
+  },
+  "ownership_common_not_ready": {
+    "status": 503,
+    "message": "운영자 처리 기능을 준비하고 있습니다.",
+    "retryable": true,
+    "retry_condition": "상태 재확인"
+  },
+  "ownership_kind_unavailable": {
+    "status": 409,
+    "message": "현재 지원하지 않는 운영자 처리 유형입니다.",
+    "retryable": false,
+    "retry_condition": "상태 재확인"
+  },
+  "ownership_preview_stale": {
+    "status": 409,
+    "message": "확인한 자료가 바뀌었습니다. 다시 확인해 주세요.",
+    "retryable": false,
+    "retry_condition": "상태 재확인"
+  },
+  "ownership_preview_expired": {
+    "status": 409,
+    "message": "운영자 확인 시간이 지났습니다. 다시 확인해 주세요.",
+    "retryable": false,
+    "retry_condition": "상태 재확인"
+  },
+  "ownership_snapshot_changed": {
+    "status": 409,
+    "message": "공유 제외 목록이 바뀌었습니다. 다시 확인해 주세요.",
+    "retryable": false,
+    "retry_condition": "상태 재확인"
+  },
+  "ownership_refresh_required": {
+    "status": 403,
+    "message": "현재 공유 상태와 제외 목록을 다시 확인해 주세요.",
+    "retryable": false,
+    "retry_condition": "상태 재확인"
+  },
+  "ownership_operation_unavailable": {
+    "status": 404,
+    "message": "운영자 처리 정보를 확인할 수 없습니다.",
+    "retryable": false,
+    "retry_condition": "상태 재확인"
+  },
+  "ownership_scope_invalid": {
+    "status": 422,
+    "message": "선택한 신고 범위를 확인할 수 없습니다. 처리 대상을 다시 선택해 주세요.",
+    "retryable": false,
+    "retry_condition": "범위 재선택"
+  },
+  "ownership_other_data_present": {
+    "status": 409,
+    "message": "이 계정에는 선택한 안전신문고 계정 외의 자료가 있어 처리할 수 없습니다. 범위를 다시 확인해 주세요.",
+    "retryable": false,
+    "retry_condition": "상태 재확인"
+  },
+  "official_binding_unavailable": {
+    "status": 404,
+    "message": "해당 안전신문고 계정 연결을 찾을 수 없습니다.",
+    "retryable": false,
+    "retry_condition": "상태 재확인"
+  },
+  "official_binding_changed": {
+    "status": 409,
+    "message": "안전신문고 계정 연결 상태가 바뀌었습니다. 다시 확인해 주세요.",
+    "retryable": false,
+    "retry_condition": "상태 재확인"
   }
 }

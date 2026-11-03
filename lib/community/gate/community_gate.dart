@@ -11,6 +11,8 @@ import '../ingest_status.dart';
 import '../report/setup_progress_reporter.dart';
 import '../update_requirement.dart';
 import '../upload_pause.dart';
+import '../ownership/upload_gate.dart';
+import '../ownership/support_export.dart';
 import 'gate_policy.dart';
 import '../../services/app_prefs_keys.dart';
 import '../../services/community_server_link_service.dart';
@@ -27,6 +29,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../services/community_auth_config.dart';
 import '../../services/community_auth_service.dart';
 import '../../services/local_db_service.dart';
+import '../auth/product_auth_fence.dart' show ProductAuthSessionReader;
 import '../../services/sync_operation_admission.dart';
 import '../capture/server_completed.dart' show deletionState;
 import '../community_store.dart';
@@ -97,6 +100,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
        _projectNamespaceOverride = projectNamespace,
        _checkDataOwnerOverride = checkDataOwner,
        _serverGateOverride = serverGate {
+    unawaited(OwnershipSupportExport().cleanup().catchError((_) {}));
     _observedDatasetGeneration = _datasetGeneration?.call();
     _observedAppMode = this.appMode;
     WidgetsBinding.instance.addObserver(this);
@@ -1075,6 +1079,14 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         return _state;
       }
       final storedConnection = await _readStoredConnection();
+      final ownership = _store == null
+          ? null
+          : await OwnershipUploadGate.forStore(
+              _store,
+              readIdentity: ProductAuthSessionReader(_auth).readIdentity,
+              current: () async =>
+                  !_disposed && authGen == _authGen && checkedMode == appMode,
+            );
       late final CommunityAccountStatus status;
       try {
         status = await _client().status(
@@ -1162,6 +1174,16 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       if (rawGate is! Map || rawGate['kakao'] is! bool) {
         await _cloudUnavailable(authGen, checkedMode);
         return _state;
+      }
+      if (ownership != null) {
+        try {
+          await ownership.acceptStatus(
+            status.raw,
+            () => _client().ownershipSnapshot(accessToken: token),
+          );
+        } on FormatException {
+          /* Preserve restriction; do not invent a full login/local-sync lock. */
+        }
       }
       _lastStatus = status;
       if (_store != null) {

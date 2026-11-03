@@ -33,7 +33,7 @@
 | rate_limited | 429 | 예 | 요청이 많아 잠시 기다린 뒤 다시 시도합니다. |
 | service_unavailable | 503 | 예 | 서버에 연결하지 못했습니다. 잠시 후 다시 시도합니다. |
 
-공유 업로드 gate는 upload-allowed.schema.json의 작업별 code를 사용한다. 재시도 가능 표시는 권한 변경 없이 즉시 재전송해도 된다는 뜻이 아니다. `report_owned_elsewhere`는 어떤 외부 응답에서도 사용하지 않는다. 타 계정 소유 여부에 따라 개인 상태/대조 응답의 존재·건수·사유를 달리하지 않는다.
+공유 업로드 gate는 upload-allowed.schema.json의 작업별 code를 사용한다. 재시도 가능 표시는 권한 변경 없이 즉시 재전송해도 된다는 뜻이 아니다. `report_owned_elsewhere`는 어떤 외부 응답에서도 사용하지 않는다. 비적격·미확인 원문은 타 계정 소유 여부에 따라 ACK/receipt의 존재·건수·사유를 달리하지 않는다. 서버가 현재 lease의 최종·적격 원문과 유효 claim 충돌을 확인한 경우에만 본인 account_upload 제한을 안내한다. 신고별 영수증의 소유 사유는 일반 policy/quality 값으로 유지한다. 저장 ACK와 기존 성공 ACK replay bytes는 변경하지 않는다.
 
 | code | HTTP | 재시도 | 한국어 message |
 |---|---:|---|---|
@@ -107,3 +107,37 @@ v2 원문 수신의 기존 권한 경계에서 올라올 수 있는 코드도 �
 | context_receipt_invalid | 422 | 새 요청 | 요청 확인 정보를 확인하지 못했습니다. 새로 요청해 주세요. |
 | response_not_accepted | 409 | 수락 뒤 | 응답하기 전에 챌린지 수락을 먼저 완료해 주세요. |
 | retry_too_early | 429 | 예 | 너무 빨리 다시 시도했습니다. 잠시 후 다시 시도합니다. |
+
+## Ownership support read
+
+`ownership_case_unavailable`: HTTP 404, retryable false. Missing and foreign inquiry IDs have the same authenticated response; no owner/existence information or support summary is returned.
+
+## Ownership upload restriction, version 1
+
+| code | HTTP | 재시도 | 한국어 message |
+|---|---:|---|---|
+| ownership_blocked | 403 | 운영자 확인 및 더 높은 allowed revision 뒤 | 공유 업로드가 보류되었습니다. 운영자에게 문의해 주세요. |
+| ownership_excluded | 422 | 자동 재전송 금지 | 운영자 확인으로 이 신고의 공유가 제외되었습니다. |
+| ownership_case_unavailable | 404 | 본인 상태 재확인 | 문의 정보를 확인할 수 없습니다. |
+| ownership_revision_conflict | 409 | 다시 조회 뒤 | 문의 상태가 바뀌었습니다. 다시 확인해 주세요. |
+| ownership_confirmation_required | 409 | 본인 확인 뒤 | 앱에서 문의 본인 확인을 먼저 완료해 주세요. |
+| ownership_unresolved_evidence | 409 | 운영자 검토 뒤 | 미해결 소유 근거를 먼저 확인해 주세요. |
+| ownership_public_correction_required | 409 | 기존 자료 정정 뒤 | 기존 공개 자료와 투영을 먼저 정정해 주세요. |
+
+403 ownership_blocked carries only the validated current account_upload at the top level, never an ACK or owner/dataset details. A later allowed revision is the only unblock signal. A new batch rejected at this account boundary performs no report mutation; frozen successful requests still return their original ACK. ownership_excluded is a per-event status:rejected, durable:false, receipt_id:null result after an operator exclusion, and does not create another account block. It is not a new transferred status. Successful storage and public acceptance remain separate.
+
+| code | HTTP | 재시도 | 한국어 message |
+|---|---:|---|---|
+| ownership_common_not_ready | 503 | 상태 재확인 | 운영자 처리 기능을 준비하고 있습니다. |
+| ownership_kind_unavailable | 409 | 상태 재확인 | 현재 지원하지 않는 운영자 처리 유형입니다. |
+| ownership_preview_stale | 409 | 상태 재확인 | 확인한 자료가 바뀌었습니다. 다시 확인해 주세요. |
+| ownership_preview_expired | 409 | 상태 재확인 | 운영자 확인 시간이 지났습니다. 다시 확인해 주세요. |
+| ownership_snapshot_changed | 409 | 상태 재확인 | 공유 제외 목록이 바뀌었습니다. 다시 확인해 주세요. |
+| ownership_refresh_required | 403 | 상태 재확인(ownership-status 전체 snapshot 적용 뒤 현재 account_upload.revision으로 새 요청 작성) | 현재 공유 상태와 제외 목록을 다시 확인해 주세요. |
+| ownership_operation_unavailable | 404 | 상태 재확인 | 운영자 처리 정보를 확인할 수 없습니다. |
+| ownership_scope_invalid | 422 | 범위 재선택 | 선택한 신고 범위를 확인할 수 없습니다. 처리 대상을 다시 선택해 주세요. |
+| ownership_other_data_present | 409 | 상태 재확인 | 이 계정에는 선택한 안전신문고 계정 외의 자료가 있어 처리할 수 없습니다. 범위를 다시 확인해 주세요. |
+| official_binding_unavailable | 404 | 상태 재확인 | 해당 안전신문고 계정 연결을 찾을 수 없습니다. |
+| official_binding_changed | 409 | 상태 재확인 | 안전신문고 계정 연결 상태가 바뀌었습니다. 다시 확인해 주세요. |
+
+ownership_refresh_required: `account_control_revision`이 없거나 형식이 틀리거나 현재 계정 revision과 같지 않을 때(미래 값 포함) 최종 쓰기 tx에서 돌려준다. 정확한 저장 ACK 재생은 예외이며, 이 오류는 queue 삭제나 성공 ACK가 아니고 새 raw/manifest/score/certificate/성공 request 영수증을 만들지 않는다. 앱은 자동 무한 재서명하지 않고 상태 재확인으로 보낸다.

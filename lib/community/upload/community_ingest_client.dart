@@ -1,5 +1,7 @@
 import '../manifest_result.dart';
-import '../cloud_availability.dart';
+import '../ownership/egress_http.dart';
+import '../ownership/send_coordinator.dart';
+import '../ownership/upload_gate.dart';
 // community-ingest REST 클라이언트.
 //
 // POST {url}/functions/v1/community-ingest — apikey + Bearer.
@@ -19,24 +21,18 @@ class CommunityIngestClient {
     required this.publishableKey,
     http.Client? httpClient,
     this.clientVersion = '',
-  }) : _http = CloudHttpClient(httpClient ?? http.Client()),
+  }) : _raw = httpClient ?? http.Client(),
        _ownsClient = httpClient == null;
+
+  /// The raw sink of the egress: no cooldown/lease wrapper above it.
+  final http.Client _raw;
 
   final String supabaseUrl;
   final String publishableKey;
   final String clientVersion;
-  final http.Client _http;
   final bool _ownsClient;
 
   static const int maxResponseBytes = 1024 * 1024;
-
-  Map<String, String> _headers(String accessToken) => {
-    'Content-Type': 'application/json',
-    'apikey': publishableKey,
-    'Authorization': 'Bearer $accessToken',
-  };
-
-  Uri _ingestUri() => Uri.parse('$supabaseUrl/functions/v1/community-ingest');
 
   /// envelope 전송 1회(재시도 없음 — 재시도는 outbox·전송 제어가 맡는다, UC-1).
   /// 전송 계층 결과(실제 HTTP 상태·헤더·본문 바이트)를 그대로 돌려준다. 판정은 `upload_policy.interpretResponse`.
@@ -46,7 +42,9 @@ class CommunityIngestClient {
     List<int> body, {
     Duration timeout = const Duration(seconds: 30),
     bool compressed = false,
+    OwnershipUploadGate? ownership,
   }) async {
+    final plain = body;
     if (compressed) body = gzip.encode(body);
     if (body.length > (compressed ? 512 * 1024 : 256 * 1024)) {
       return const IngestTransport(
@@ -61,21 +59,16 @@ class CommunityIngestClient {
       if (!abort.isCompleted) abort.complete();
     });
     try {
-      final request =
-          http.AbortableRequest(
-              'POST',
-              _ingestUri(),
-              abortTrigger: abort.future,
-            )
-            ..followRedirects = false
-            ..headers.addAll({
-              ..._headers(accessToken),
-              if (compressed) 'Content-Encoding': 'gzip',
-            })
-            ..bodyBytes = body;
-      final response = await _http
-          .send(request)
-          .timeout(timeout + const Duration(seconds: 1));
+      // D100: ALWAYS through the egress; no gate = no ownership enforcement
+      // (tools/tests) but the same permit/registry/cloud admission path.
+      final response = await _viaEgress(
+        ownership,
+        accessToken,
+        plain,
+        compressed,
+        abort.future,
+        timeout,
+      );
       final bytes = <int>[];
       await for (final chunk in response.stream.timeout(timeout)) {
         final room = maxResponseBytes - bytes.length;
@@ -103,9 +96,41 @@ class CommunityIngestClient {
     }
   }
 
+  /// D95: prepare (cooldown/probe lease, token, budget) -> fenced synchronous
+  /// commit -> response observed OUTSIDE the fence. The request goes out only
+  /// through [OwnershipEgress]; the cloud wrapper is never the final sink.
+  Future<http.StreamedResponse> _viaEgress(
+    OwnershipUploadGate? ownership,
+    String accessToken,
+    List<int> plain,
+    bool compressed,
+    Future<void> abort,
+    Duration timeout,
+  ) async {
+    final envelope = (jsonDecode(utf8.decode(plain)) as Map)
+        .cast<String, Object?>();
+    final response = await sendStreamedViaEgress(
+      sink: _raw,
+      origin: supabaseUrl,
+      publicKey: publishableKey,
+      accessToken: accessToken,
+      gate: ownership,
+      packet: FrozenPacket(
+        kind: EgressKind.v2Raw,
+        route: 'community-ingest',
+        body: envelope,
+        compressed: compressed,
+        jsonEncoding: true,
+        abortTrigger: abort,
+        followRedirects: false,
+      ),
+    );
+    return response;
+  }
+
   /// 실행 끝에 닫는다(실행 단위로 client 하나 — 주입받은 client 는 호출자가 닫는다).
   void close() {
-    if (_ownsClient) _http.close();
+    if (_ownsClient) _raw.close();
   }
 
   /// manifest 페이지 조회 — `POST {url}/functions/v1/community-ingest/manifest`
@@ -117,19 +142,25 @@ class CommunityIngestClient {
     int limit = 5000,
     Future<void> Function(Map<String, Object?> error)? onMaintenance,
   }) async {
-    final uri = Uri.parse(
-      '$supabaseUrl/functions/v1/community-ingest/manifest',
-    );
-    final body = jsonEncode({
+    final bodyMap = <String, Object?>{
       'protocol': 1,
       'connection_id': connectionId,
       'after': after,
       'limit': limit.clamp(1, 5000),
-    });
+    };
     try {
-      final res = await _http
-          .post(uri, headers: _headers(accessToken), body: body)
-          .timeout(const Duration(seconds: 30));
+      final res = await sendViaEgress(
+        sink: _raw,
+        origin: supabaseUrl,
+        publicKey: publishableKey,
+        accessToken: accessToken,
+        packet: FrozenPacket(
+          kind: EgressKind.readControl,
+          route: 'community-ingest/manifest',
+          body: bodyMap,
+          jsonEncoding: true,
+        ),
+      );
       Object? decoded;
       try {
         decoded = jsonDecode(utf8.decode(res.bodyBytes));

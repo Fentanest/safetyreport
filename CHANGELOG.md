@@ -13,6 +13,22 @@
   behavior; track status reads through actual completion and retain owned cleanup.
 - Add product-entry activation tests without direct protocol/directive injection.
 
+## Ownership common-core receipt privacy
+
+- Keep report receipt reasons generic and retain the separate account hold card.
+- Preserve original ACKs and pending work; distinguish definitive operator
+  exclusion ACKs from old receipt notes with unknown provenance.
+- Add real SQLite repeated-login/dataset hold and higher-revision queue/cursor/
+  pause preservation regression coverage. D85 keeps masked summary URL input.
+
+## D77/D80/D83 ownership mobile
+
+- Preserve pending evidence on ownership and unknown 403 responses; consume live
+  account restriction without rewriting stored ACKs or weakening auth/unit lifetime.
+- Show inquiry ID, optional masked summary preview/export and bounded D80 form URL.
+- Reject manual/automatic official sync while restricted; use existing safe-point
+  stop and resume the original queue/cursor after release. Local viewing remains.
+
 ## D71 integration delta
 
 - Inject campaign slice session issuance from the existing v3 runtime entrypoint,

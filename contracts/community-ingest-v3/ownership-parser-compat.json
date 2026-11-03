@@ -1,0 +1,12 @@
+{
+  "ownership_block_version": 1,
+  "parser_compatibility": "community-v3-parser-1",
+  "ownership_identity_version": 1,
+  "worker_version": "3",
+  "parse_key_suffix": "+map3",
+  "foreign_hold": "parse_raw_then_finish",
+  "identity_container": "parsed.ownership_identity",
+  "source_id_field": "result.C_NO",
+  "report_number_field": "result.STTEMNT_NO",
+  "missing_or_mismatched_identity": "not_eligible_no_claim_or_block"
+}

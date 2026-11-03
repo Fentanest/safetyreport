@@ -1,4 +1,6 @@
 import '../../support/campaign_lane_sql_fixture.dart';
+import '../../support/algorithm_sql_runner.dart';
+import 'package:safetyreport/community/auth/product_auth_fence.dart' show authorizedV3StateRoot;
 // P2-A: 실제 app/runtime campaign 실행 진입점(runCampaignLane) 통합.
 // temp CommunityStore + 가짜 세션/서명 + MockClient http 경계.
 // reconcile·certificate(M1d)와 challenge 결합(M1e)은 하지 않는다.
@@ -185,7 +187,55 @@ Future<({
     final intercepted = await intercept?.call(req);
     if (intercepted != null) return intercepted;
       final path = req.url.path;
-      if (path.endsWith('/community-ingest-v3/receipts')) {
+    // D77: live read-only status before each mutation. This is not an ACK,
+    // envelope send or permission to skip the existing unit/auth checks.
+    if (path.endsWith('/community-account/status')) {
+      return http.Response(
+        jsonEncode({
+          'protocol': 1,
+          'ownership_block_version': 1,
+          'account_upload': {
+            'state': 'allowed',
+            'reason': null,
+            'inquiry_id': null,
+            'revision': '0',
+            'blocked_at': null,
+          },
+          'account': {'consent_epoch': 3},
+          'upload_allowed': {
+            'can_issue_upload_session': {'allowed': true, 'code': 'allowed'},
+            'can_upload_batch': {'allowed': true, 'code': 'allowed'},
+          },
+        }),
+        200,
+      );
+    }
+    // D90: the cold entrance reads the own complete snapshot (empty lists).
+    if (path.endsWith('/community-ingest-v3/ownership-status')) {
+      return http.Response(
+        jsonEncode({
+          'protocol': 3,
+          'ownership_resolution_version': 2,
+          'ready': true,
+          'account_upload': {
+            'state': 'allowed',
+            'reason': null,
+            'inquiry_id': null,
+            'revision': '0',
+            'blocked_at': null,
+          },
+          'exclusions_revision': '1',
+          'exclusions': [],
+          'next_exclusion_id': null,
+          'has_more': false,
+          'latest_resolution': null,
+          'reupload_required': [],
+          'next_reupload_id': null,
+        }),
+        200,
+      );
+    }
+    if (path.endsWith('/community-ingest-v3/receipts')) {
         final body = decodeBody(req);
         final ids = (body['event_ids'] as List).cast<String>();
         return http.Response(
@@ -607,7 +657,8 @@ void main() {
     expect(
         requests.where((r) => r.url.path.endsWith('/campaign/manifest')),
         isEmpty);
-    expect(lane.httpSends(), 2);
+    // D88 R2-P2-A: + one uncounted ownership-status read (budget unchanged).
+    expect(lane.httpSends(), 3);
     final ok = await runWithBudget(100,
         at: DateTime.now().toUtc().add(const Duration(minutes: 16)));
     expect(ok.decision, CampaignSendDecision.sent);
@@ -1031,7 +1082,8 @@ void main() {
       budget: const CampaignSliceBudget(maxRequests: 1),
     );
     expect(result.decision, CampaignSendDecision.budgetExhausted);
-    expect(lane.requests.length, lessThanOrEqualTo(1));
+    // D88 R2-P2-A: 1 budgeted + 1 uncounted ownership-status read.
+    expect(lane.requests.length, lessThanOrEqualTo(2));
   });
 
   test('기본 HTTP 경로: manifest JWT 대기 중 grant 교체는 stale 전송을 막는다 (P2-C)',
@@ -1695,23 +1747,38 @@ void main() {
     await reopenedState.initialize();
     await reopenedState.write('receipt_due:$campEventId', {'ms': 1});
     // 일반 lane이 새 입력을 보내면서 due를 소비한다.
-    final normalResult = await V3Upload(
-      api: lane.api,
-      state: reopenedState,
-      session: () async => testSession(),
-      sequence: (_) async => ++seq,
-      sign: (_) async => fakeDer(),
-      current: () async => true,
-      runId: () async => 'normal-run',
-    ).run(
-      inputs: [
-        {
-          ...v3ReadyInput('r-new', snapshot, DateTime.now().toUtc()),
-        },
-      ],
-      version: '2.7.0',
-      trigger: 'manual',
-      datasetKey: 'a' * 64,
+    // A restarted worker owns a fresh HTTP adapter and original unit writer;
+    // never reuse the previous unit's captured ownership authority.
+    final normalResult = await algorithmUnitBody(
+      db: reopened.db,
+      owner: _account,
+      body: (unit) => V3Upload(
+        api: V3Http(
+          origin: 'https://x.test',
+          publicKey: 'pk-test',
+          client: lane.mockClient,
+          token: ({rejected}) async => 'tok-test',
+          current: () async => true,
+        ),
+        state: authorizedV3StateRoot(
+          database: reopened.db,
+          ticket: unit.ticket,
+          write: unit.write,
+          scope: scope,
+        ),
+        session: () async => testSession(),
+        sequence: (_) async => ++seq,
+        sign: (_) async => fakeDer(),
+        current: () async => true,
+        runId: () async => 'normal-run',
+      ).run(
+        inputs: [
+          {...v3ReadyInput('r-new', snapshot, DateTime.now().toUtc())},
+        ],
+        version: '2.7.0',
+        trigger: 'manual',
+        datasetKey: 'a' * 64,
+      ),
     );
     expect(normalResult['sent'], 1);
     // campaign event가 실제로 재조회되고 로컬 상태가 갱신·정리됐다.

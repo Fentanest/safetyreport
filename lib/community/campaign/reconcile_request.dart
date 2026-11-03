@@ -30,11 +30,14 @@ Map<String, Object?> buildReconcileBody({
   required String? cursor,
   required int sequence,
   required String requestId,
+  // D90: own account_upload.revision (decimal string) signed with the body.
+  String accountControlRevision = '0',
 }) =>
     {
       'protocol': 3,
       'contract': 'community-ingest-v3',
       'request_id': requestId,
+      'account_control_revision': accountControlRevision,
       'purpose': 'campaign',
       'session_id': sessionScope['session_id'],
       'key_id': sessionScope['key_id'],

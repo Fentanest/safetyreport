@@ -1,5 +1,10 @@
-import '../cloud_availability.dart';
+import '../ownership/common_status.dart';
+import '../ownership/support_summary.dart';
+import '../ownership/upload_gate.dart';
+import '../community_store.dart' show newUuidV4;
 import 'dart:async';
+import '../ownership/egress_http.dart';
+import '../ownership/send_coordinator.dart';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
@@ -66,6 +71,77 @@ class CommunityAccountClient {
         'connection_id': connectionId,
     }, accessToken);
     return CommunityAccountStatus.parse(json);
+  }
+
+  /// Authenticated own status v2 (server contract 1ab14247). One page; the
+  /// collector pages a complete snapshot. `ready:false` returns null.
+  Future<OwnershipStatusPage?> ownershipStatusPage({
+    required String accessToken,
+    required String? snapshotRevision,
+    required String? afterExclusionId,
+    required String? afterReuploadId,
+    int limit = 100,
+  }) async {
+    try {
+      final value =
+          await _postAbsolute('community-ingest-v3/ownership-status', {
+            'protocol': 3,
+            'request_id': newUuidV4(),
+            'snapshot_revision': snapshotRevision,
+            'after_exclusion_id': afterExclusionId,
+            'limit': limit,
+            'after_reupload_id': afterReuploadId,
+          }, accessToken);
+      return OwnershipStatusPage.parse(value);
+    } on CommunityAccountError catch (e) {
+      if (e.code == 'ownership_snapshot_changed') {
+        throw const OwnershipSnapshotChanged();
+      }
+      rethrow;
+    }
+  }
+
+  Future<OwnershipSnapshot?> ownershipSnapshot({required String accessToken}) =>
+      OwnershipSnapshotCollector(
+        ({
+          required snapshotRevision,
+          required afterExclusionId,
+          required afterReuploadId,
+        }) => ownershipStatusPage(
+          accessToken: accessToken,
+          snapshotRevision: snapshotRevision,
+          afterExclusionId: afterExclusionId,
+          afterReuploadId: afterReuploadId,
+        ),
+      ).collect();
+
+  Future<OwnershipSupportResponse> ownershipSupportSummary({
+    required String accessToken,
+    required String inquiryId,
+    required String appVersion,
+    bool includeEvidence = true,
+  }) async {
+    if (!AccountUploadControl.inquiryPattern.hasMatch(inquiryId) ||
+        !ownershipVersion(appVersion)) {
+      throw const FormatException('ownership_summary_invalid');
+    }
+    final value = await _postAbsolute(
+      'community-ingest-v3/ownership-support-summary',
+      {
+        'protocol': 3,
+        'request_id': newUuidV4(),
+        'inquiry_id': inquiryId,
+        'app_version': appVersion,
+        'include_evidence': includeEvidence,
+      },
+      accessToken,
+      maxResponseBytes: ownershipSummaryMaxBytes,
+    );
+    return OwnershipSupportResponse.parse(
+      value,
+      inquiryId: inquiryId,
+      appVersion: appVersion,
+    );
   }
 
   /// 지금 필수 동의 정책(버전·해시·본문, 계약 account-api.md `policy`, 2026-09-27).
@@ -178,25 +254,44 @@ class CommunityAccountClient {
     String action,
     Map<String, Object?> body,
     String accessToken,
-  ) async {
-    final uri = Uri.parse(
-      '${supabaseUrl.replaceFirst(RegExp(r'/+$'), '')}/functions/v1/community-account/$action',
-    );
-    final owned = CloudHttpClient(_client ?? http.Client());
+  ) => _postAbsolute('community-account/$action', {
+    'protocol': 1,
+    ...body,
+  }, accessToken);
+
+  Future<Map<String, Object?>> _postAbsolute(
+    String route,
+    Map<String, Object?> body,
+    String accessToken, {
+    int? maxResponseBytes,
+  }) async {
     final version = await versionHeaders();
+    final owned = _client ?? http.Client();
     try {
-      final actual = owned.post(
-        uri,
-        headers: {
-          'apikey': publishableKey,
-          'Authorization': 'Bearer $accessToken',
-          'Content-Type': 'application/json',
-          ...version,
-        },
-        body: jsonEncode({'protocol': 1, ...body}),
+      // Ownership egress is the only sink; HEAD's actual-request hook keeps
+      // observing the real in-flight Future (completion tracking, D77/M6).
+      final actual = sendViaEgress(
+        sink: owned,
+        origin: supabaseUrl,
+        publicKey: publishableKey,
+        accessToken: accessToken,
+        packet: FrozenPacket(
+          kind: RoutePolicy.classify(route) ?? (throw ArgumentError('route')),
+          route: route,
+          body: body,
+          jsonEncoding: true,
+          extraHeaders: version,
+        ),
+        timeout: timeout,
       );
       onActualRequest?.call(actual);
-      final res = await actual.timeout(timeout);
+      final res = await actual;
+      if (maxResponseBytes != null && res.bodyBytes.length > maxResponseBytes) {
+        throw const CommunityAccountError(
+          code: 'summary_too_large',
+          message: '요약 크기를 확인하지 못했습니다.',
+        );
+      }
       return _decode(
         res.statusCode,
         utf8.decode(res.bodyBytes, allowMalformed: true),

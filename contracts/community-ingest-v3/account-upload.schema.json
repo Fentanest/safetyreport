@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://safemap.worklazy.net/contracts/community-ingest-v3/account-upload.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "state": {
+      "enum": [
+        "allowed",
+        "blocked"
+      ]
+    },
+    "reason": {
+      "enum": [
+        null,
+        "ownership_conflict"
+      ]
+    },
+    "inquiry_id": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^OB1-[A-Z2-7]{26}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "revision": {
+      "type": "string",
+      "maxLength": 20,
+      "pattern": "^(0|[1-9][0-9]*)$"
+    },
+    "blocked_at": {
+      "anyOf": [
+        {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,6})?Z$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "state",
+    "reason",
+    "inquiry_id",
+    "revision",
+    "blocked_at"
+  ],
+  "oneOf": [
+    {
+      "properties": {
+        "state": {
+          "const": "allowed"
+        },
+        "reason": {
+          "type": "null"
+        },
+        "inquiry_id": {
+          "type": "null"
+        },
+        "blocked_at": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "properties": {
+        "state": {
+          "const": "blocked"
+        },
+        "reason": {
+          "const": "ownership_conflict"
+        },
+        "inquiry_id": {
+          "type": "string",
+          "pattern": "^OB1-[A-Z2-7]{26}$"
+        },
+        "blocked_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,6})?Z$"
+        }
+      }
+    }
+  ]
+}

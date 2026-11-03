@@ -29,7 +29,8 @@
             "session_binding_mismatch",
             "official_binding_mismatch",
             "upload_session_required",
-            "upload_session_expired"
+            "upload_session_expired",
+            "ownership_blocked"
           ]
         }
       },
@@ -63,7 +64,8 @@
             "session_binding_mismatch",
             "official_binding_mismatch",
             "upload_session_required",
-            "upload_session_expired"
+            "upload_session_expired",
+            "ownership_blocked"
           ]
         }
       },
@@ -97,7 +99,8 @@
             "session_binding_mismatch",
             "official_binding_mismatch",
             "upload_session_required",
-            "upload_session_expired"
+            "upload_session_expired",
+            "ownership_blocked"
           ]
         }
       },
@@ -131,7 +134,8 @@
             "session_binding_mismatch",
             "official_binding_mismatch",
             "upload_session_required",
-            "upload_session_expired"
+            "upload_session_expired",
+            "ownership_blocked"
           ]
         }
       },

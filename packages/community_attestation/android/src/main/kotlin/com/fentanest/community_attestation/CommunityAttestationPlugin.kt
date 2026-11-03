@@ -54,18 +54,21 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
         channel = MethodChannel(binding.binaryMessenger, CHANNEL).also { it.setMethodCallHandler(this) }
     }
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        runCatching { OwnershipPublicationFence.releaseEngine(engineId) }
         campaignChannel?.detach(); campaignChannel = null
         channel?.setMethodCallHandler(null); channel = null
         logIo.execute { runCatching { NativeWorkLogStore.detached(engineId) } }
     }
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
-        if (call.method !in setOf("key", "sign", "token", "nextSequence", "deviceInfo", "scheduleSpike", "verify", "spikeStatus", "persistSpikeToken", "loadSpikeState", "saveSpikeState", "scheduleWork", "cancelWork", "workStatus", "authLockAcquire", "authLockRelease", "authLockSessionAcquire", "authLockSessionRelease") && call.method !in logMethods) {
+        if (call.method !in setOf("key", "sign", "token", "nextSequence", "deviceInfo", "scheduleSpike", "verify", "spikeStatus", "persistSpikeToken", "loadSpikeState", "saveSpikeState", "scheduleWork", "cancelWork", "workStatus", "authLockAcquire", "authLockRelease", "authLockSessionAcquire", "authLockSessionRelease", "ownershipPublicationAcquire", "ownershipPublicationRelease") && call.method !in logMethods) {
             result.notImplemented(); return
         }
-        (if(call.method.startsWith("authLock"))lockIo else if(call.method in logMethods) logIo else io).execute {
+        (if(call.method.startsWith("authLock") || call.method.startsWith("ownershipPublication"))lockIo else if(call.method in logMethods) logIo else io).execute {
             try {
                 val runtime by lazy { AttestationRuntime.get(app) }
                 val value: Any? = when (call.method) {
+                    "ownershipPublicationAcquire" -> OwnershipPublicationFence.acquire(app.noBackupFilesDir,call.argument<String>("lease_id") ?: "",engineId)
+                    "ownershipPublicationRelease" -> { OwnershipPublicationFence.release(app.noBackupFilesDir,call.argument<String>("lease_id") ?: "");true }
                     "authLockSessionAcquire" -> SessionOperationFence.acquire(app.noBackupFilesDir,call.argument<String>("lease_id") ?: "")
                     "authLockSessionRelease" -> { SessionOperationFence.release(app.noBackupFilesDir,call.argument<String>("lease_id") ?: "");true }
                     "authLockAcquire" -> NativeOperationLocks.acquire(app,call.argument<String>("lease_id") ?: "")

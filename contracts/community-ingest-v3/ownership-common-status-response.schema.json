@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://safemap.worklazy.net/contracts/community-ingest-v3/ownership-common-status-response.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "protocol": {
+      "const": 3
+    },
+    "ownership_resolution_version": {
+      "const": 2
+    },
+    "ready": {
+      "type": "boolean"
+    },
+    "account_upload": {
+      "$ref": "account-upload.schema.json"
+    },
+    "exclusions_revision": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,18})$"
+    },
+    "exclusions": {
+      "type": "array",
+      "items": {
+        "$ref": "ownership-common-exclusion.schema.json"
+      },
+      "maxItems": 100,
+      "minItems": 0
+    },
+    "next_exclusion_id": {
+      "anyOf": [
+        {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "has_more": {
+      "type": "boolean"
+    },
+    "latest_resolution": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "hold",
+                "release_only",
+                "exclude_both",
+                "award_to_a",
+                "award_to_b",
+                "move_account",
+                "suspend_forged_account"
+              ]
+            },
+            "revision": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,18})$"
+            },
+            "resolved_at": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,6})?Z$"
+            }
+          },
+          "required": [
+            "kind",
+            "revision",
+            "resolved_at"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "reupload_required": {
+      "type": "array",
+      "items": {
+        "$ref": "ownership-common-reupload.schema.json"
+      },
+      "minItems": 0,
+      "maxItems": 100
+    },
+    "next_reupload_id": {
+      "anyOf": [
+        {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "protocol",
+    "ownership_resolution_version",
+    "ready",
+    "account_upload",
+    "exclusions_revision",
+    "exclusions",
+    "next_exclusion_id",
+    "has_more",
+    "latest_resolution",
+    "reupload_required",
+    "next_reupload_id"
+  ]
+}

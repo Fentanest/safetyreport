@@ -97,7 +97,8 @@ class OwnershipAdmissionDecision {
 }
 
 /// READ-ONLY additional admission for upload/evidence SERVER MUTATION units.
-/// Not for status/receipts reads or official sync/local-only cleanup units.
+/// D83 also consumes confirmed ownershipBlocked for official sync admission.
+/// Status/receipts reads and local-only viewing/cleanup remain independent.
 /// Opens no store, starts no HTTP/driver, mints no ticket, writes no SQL.
 /// A cached allowed decision is NOT upload authority: all existing auth, pause,
 /// proof and before-next-batch authenticated status checks still apply.

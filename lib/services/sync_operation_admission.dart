@@ -1,4 +1,6 @@
 import 'dart:async';
+import '../community/ownership/admission.dart';
+import '../community/auth/authorized_sql.dart' show AuthSessionReader;
 import '../community/auth/auth_commit_fence.dart';
 import 'dart:convert';
 import 'package:flutter/foundation.dart' show mapEquals, visibleForTesting;
@@ -7,9 +9,20 @@ import 'package:sqflite/sqflite.dart';
 
 part 'account_change_guard.dart';
 
+enum SyncAdmissionReason { ownershipBlocked }
+
+class SyncAdmissionDenied implements Exception {
+  const SyncAdmissionDenied(this.reason);
+  final SyncAdmissionReason reason;
+  static const ownershipMessage = '공유 업로드 보류 — 운영자 문의';
+  @override
+  String toString() => ownershipMessage;
+}
+
 class _SyncOwner {
   final leaseId = newUuidV4();
   bool lost = false;
+  bool ownershipStopRequested = false;
   String generation = '0';
   Map<String, Object?>? context;
   CommunityStore? store;
@@ -59,6 +72,24 @@ class SyncOperationAdmission {
     return '다른 동기화가 진행 중이거나 이전 동기화를 정리하고 있습니다. 약 $minutes분 뒤 다시 눌러 주세요.';
   }
 
+  @visibleForTesting
+  static AuthSessionReader? ownershipSessionsForTest;
+
+  // D83: only a confirmed restriction of this authenticated account blocks
+  // official sync. Unknown upload admission still follows existing local auth.
+  static Future<bool> _ownershipBlocked(CommunityStore store) async =>
+      (await ownershipUploadAdmission(
+        store: store,
+        sessions: ownershipSessionsForTest,
+      )).reason ==
+      OwnershipAdmissionReason.ownershipBlocked;
+
+  static Future<void> _refreshOwnershipStop(_SyncOwner owner) async {
+    if (await _ownershipBlocked(owner.store!)) {
+      owner.ownershipStopRequested = true;
+    }
+  }
+
   static final _ownerKey = Object();
   static _SyncOwner? _owner;
   static bool get hasOwner => _owner != null;
@@ -102,6 +133,7 @@ class SyncOperationAdmission {
   static Future<void> checkOwnership({DatabaseExecutor? executor}) async {
     final owner = Zone.current[_ownerKey] as _SyncOwner?;
     if (owner == null) return;
+    if (executor == null) await _refreshOwnershipStop(owner);
     if (cancelled) throw StateError('sync_cancelled');
     if (executor == null) await owner.validateScope?.call();
     if (owner.context != null) {
@@ -144,6 +176,7 @@ class SyncOperationAdmission {
   static Future<T> protectWrite<T>(Future<T> Function() body) async {
     final owner = Zone.current[_ownerKey] as _SyncOwner?;
     if (owner == null) return body();
+    await _refreshOwnershipStop(owner);
     await owner.validateScope?.call();
     return owner.store!.transaction((tx) async {
       await checkOwnership(executor: tx);
@@ -261,19 +294,26 @@ class SyncOperationAdmission {
     void Function()? onProgress,
   }) async {
     if (_owner != null) {
-      if (identical(Zone.current[_ownerKey], _owner)) return body();
+      if (identical(Zone.current[_ownerKey], _owner)) {
+        await checkOwnership();
+        return body();
+      }
       return busy;
     }
     final owner = _SyncOwner()
-      ..stopRequested = stopRequested
       ..validateScope = validateScope
       ..onProgress = onProgress;
+    owner.stopRequested = () =>
+        owner.ownershipStopRequested || stopRequested?.call() == true;
     _owner = owner;
     CommunityStore? store;
     Timer? heartbeat;
     try {
       store = await (openStore?.call() ?? CommunityStore.open());
       owner.store = store;
+      if (await _ownershipBlocked(store)) {
+        throw const SyncAdmissionDenied(SyncAdmissionReason.ownershipBlocked);
+      }
       owner.generation = await store.meta('work_generation') ?? '0';
       owner.context = await store.activeContext();
       if (!await store.acquireLease(

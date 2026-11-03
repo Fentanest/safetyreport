@@ -96,6 +96,22 @@
                 "type": "null"
               }
             ]
+          },
+          "error": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "const": "ownership_excluded"
+              },
+              "retryable": {
+                "const": false
+              }
+            },
+            "required": [
+              "code",
+              "retryable"
+            ]
           }
         },
         "required": [

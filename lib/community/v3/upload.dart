@@ -13,6 +13,7 @@ import 'campaign_target.dart';
 import 'legacy_outbox.dart';
 import 'product_authority.dart';
 import 'source_queue.dart' show v3FinalSourceStates;
+import '../ownership/upload_gate.dart';
 export 'settlement.dart';
 
 /// 복구 batch의 소유 lane·generation namespace (P2-A handoff).
@@ -46,11 +47,17 @@ class V3Upload {
     this.legacyCurrent,
     this.challenge,
     this.legacySelection,
+    this.ownershipRules,
     DateTime Function()? now,
   }) : now = now ?? DateTime.now;
+
+  /// D88 local rules (own exclusions, owed re-read revision floors). Null =
+  /// read them from the current auth unit's applied snapshot, if any.
+  final Future<OwnershipLocalRules?> Function()? ownershipRules;
   final Future<Map<String, Object?>?> Function(Map<String, Object?> input)?
   journalEvidence;
   final Future<bool> Function(DatabaseExecutor)? legacyCurrent;
+
   /// M1e: stores an ACK's challenge in the same transaction as the ACK.
   /// Null keeps the lane exactly as before (tests, tools).
   final V3ChallengeJoin? challenge;
@@ -79,6 +86,9 @@ class V3Upload {
       throw const V3Failure('context_mismatch', retryable: false);
     }
   }
+
+  /// D88 reupload floors for this run (source key -> minimum source revision).
+  Map<String, OwnershipOwedReupload> _reuploadOwed = const {};
 
   Future<Map<String, Object?>> event(
     Map<String, Object?> rawEvent, {
@@ -208,7 +218,17 @@ class V3Upload {
     final oldId = (h?['event'] as Map?)?['event_id'];
     final repaired =
         oldId is String && await state.read('repair:$oldId') != null;
+    // An owed re-read (award_to_b) needs a FRESH event (new event_id) at a
+    // revision >= the requirement, once per requirement revision. A prior
+    // rejected event of equal content must not be replayed. After that, the
+    // normal head reuse keeps resends idempotent.
+    final owed = revisionOverride == null
+        ? _reuploadOwed[v3SourceKey(sourceId)]
+        : null;
+    final owedMarker = owed == null ? null : 'reupload_event:${owed.token}';
+    final needsFresh = owed != null && await state.read(owedMarker!) == null;
     if (!repaired &&
+        !needsFresh &&
         h != null &&
         h['content'] == content &&
         h['binding'] == bindingHash &&
@@ -251,6 +271,9 @@ class V3Upload {
       revision = revisionOverride;
     } else {
       revision = (floor > headRev ? floor : headRev) + 1;
+      if (owed != null && BigInt.from(revision) < owed.floor) {
+        revision = owed.floor.toInt();
+      }
     }
     final row = {
       ...rawEvent,
@@ -279,6 +302,9 @@ class V3Upload {
       'binding': bindingHash,
       'event': row,
     });
+    if (owedMarker != null) {
+      await state.write(owedMarker, {'event_id': row['event_id']});
+    }
     final nextMax = revision > sharedMax ? revision : sharedMax;
     if (nextMax != sharedMax) {
       await state.write('rev:${rawEvent['source_report_id']}', {
@@ -373,7 +399,7 @@ class V3Upload {
           now: now,
           journalEvidence: (_) async => evidence,
           legacyCurrent: legacyCurrent,
-        );
+        ).._reuploadOwed = _reuploadOwed;
         Map<String, Object?> e;
         try {
           e = await selector.event(
@@ -445,7 +471,7 @@ class V3Upload {
           now: now,
           journalEvidence: (_) async => evidence,
           legacyCurrent: authority.current,
-        );
+        ).._reuploadOwed = _reuploadOwed;
         return selector._selectAndLink(
           input,
           observations,
@@ -500,7 +526,7 @@ class V3Upload {
         accountId: accountId,
       );
     } on V3Failure catch (error) {
-      if (error.retryable && error.code != 'cooldown') {
+      if ((error.retryable || error.queueHold) && error.code != 'cooldown') {
         try {
           await state.write('retry', {
             'after_ms': now().add(error.retryAfter).millisecondsSinceEpoch,
@@ -511,6 +537,24 @@ class V3Upload {
       }
       rethrow;
     }
+  }
+
+  /// D90: the revision signed into every NEW envelope. null = hold (no
+  /// applied complete snapshot / refresh pending): nothing is signed. A
+  /// transport that is not ownership-aware (tests/tools) has no gate to ask.
+  Future<AppliedPin?> _signingPin() async {
+    final a = api as Object;
+    if (a is OwnershipRulesV3Api) return a.signingPin();
+    return const AppliedPin('0', '');
+  }
+
+  Future<OwnershipLocalRules?> _resolveRules() async {
+    if (ownershipRules != null) return ownershipRules!();
+    final a = api as Object;
+    if (a is OwnershipRulesV3Api) {
+      return a.localOwnershipRules();
+    }
+    return OwnershipUploadGate.forCurrentUnit()?.localRules();
   }
 
   Future<V3UploadResult> _run({
@@ -528,6 +572,38 @@ class V3Upload {
     String? accountId,
   }) async {
     await fence();
+    V3Failure? ownershipHold;
+    if (api is OwnershipAwareV3Api) {
+      try {
+        await (api as OwnershipAwareV3Api).checkOwnership({
+          'connection_id': binding?['connection_id'],
+        }, refresh: false);
+      } on V3Failure catch (error) {
+        if (error.code != 'ownership_blocked' ||
+            !error.queueHold ||
+            purpose == 'campaign') {
+          rethrow;
+        }
+        ownershipHold = error;
+      }
+    }
+    // D88: rules are read AFTER the ownership check so a release/refresh done
+    // by it (new exclusions, owed re-reads) governs this very run, then
+    // exclusions leave the inputs before any event/head/ACK exists (all lanes).
+    // The ONE entrance for the own snapshot of an allowed account on the lane:
+    // none applied / stale => one ownership-status read (cold Worker/wake units
+    // have no foreground status before them). Failure keeps the old state.
+    if (ownershipRules == null && api is OwnershipRulesV3Api) {
+      await (api as OwnershipRulesV3Api).refreshOwnershipRulesIfDue();
+    }
+    var rules = await _resolveRules();
+    _reuploadOwed = rules?.owed ?? const {};
+    if (rules != null && rules.excluded.isNotEmpty) {
+      inputs = [
+        for (final input in inputs)
+          if (!rules.holds(input['source_report_id'])) input,
+      ];
+    }
     final result = V3UploadResult();
     final campaignAudit = V3CampaignTargets(
       state: state,
@@ -547,6 +623,22 @@ class V3Upload {
         ? campaignAudit.allowsEvent(id)
         : campaignAudit.allowsOutsideCampaign(id) ||
               selectedNormalEvents.contains(id);
+    if (ownershipHold != null) {
+      // Upload restriction does not hide already stored ACK/receipt evidence.
+      // Read-only receipt queries remain bounded and no new event is selected.
+      await _repairReceiptWork();
+      if (((await state.read('retry'))?['after_ms'] as int? ?? 0) <=
+          now().millisecondsSinceEpoch) {
+        await _pollDueReceipts(
+          result,
+          datasetKey,
+          pollStoredReceipts: pollStoredReceipts,
+          eventAllowed: campaignAudit.allowsOutsideCampaign,
+        );
+      }
+      result['ownership_blocked'] = 1;
+      return result;
+    }
     final settled = <String>{};
     Future<bool> networkAllowed() async =>
         ((await state.read('retry'))?['after_ms'] as int? ?? 0) <=
@@ -913,7 +1005,7 @@ class V3Upload {
                 headNamespace: target.headNamespace,
                 now: now,
                 journalEvidence: (_) async => evidence,
-              );
+              ).._reuploadOwed = _reuploadOwed;
               try {
                 return await selector.event(
                   input,
@@ -1003,6 +1095,9 @@ class V3Upload {
       }
     }
     IssuedUploadSession? issued;
+    // Stored batch/renewal events (not only fresh inputs) are judged by the
+    // same rules; the HTTP boundary re-checks after any refresh.
+    final heldRules = rules;
     for (final e in events.values) {
       await fence();
       final id = e['event_id'] as String;
@@ -1017,6 +1112,12 @@ class V3Upload {
           await state.read('ack:$id') ??
           (await state.read('tracking:$id'))?['ack'] as Map<String, Object?>?;
       if (ack == null) {
+        if (heldRules != null && heldRules.holds(e['source_report_id'])) {
+          // Held, never sent: the stored batch/renewal and any ACK stay as is.
+          result['ownership_excluded_local'] =
+              (result['ownership_excluded_local'] ?? 0) + 1;
+          continue;
+        }
         if (!await networkAllowed()) {
           result['waiting'] = result['waiting']! + 1;
           continue;
@@ -1024,6 +1125,16 @@ class V3Upload {
         var body = await state.read('batch:$id');
         try {
           if (body == null) {
+            // D90: no session/sequence/signature before an applied complete
+            // snapshot supplies the revision; the stored state stays as is.
+            final pin = await _signingPin();
+            final acr = pin?.acr;
+            if (pin == null || acr == null) {
+              result['waiting'] = result['waiting']! + 1;
+              result['ownership_snapshot_pending'] =
+                  (result['ownership_snapshot_pending'] ?? 0) + 1;
+              continue;
+            }
             issued ??= await session();
             if (binding != null &&
                 binding.keys.any(
@@ -1044,6 +1155,7 @@ class V3Upload {
                 version: version,
                 trigger: trigger,
                 purpose: origin?['purpose'] as String? ?? purpose,
+                accountControlRevision: acr,
                 campaignGeneration: origin == null
                     ? campaignGeneration
                     : origin['campaign_generation'],
@@ -1054,6 +1166,10 @@ class V3Upload {
               sign,
             );
             body = signed.body;
+            final a0 = api as Object;
+            if (a0 is OwnershipRulesV3Api && body['request_id'] is String) {
+              a0.notePreparation(body['request_id'] as String, pin.stamp);
+            }
             await fence();
             final canonical = body;
             await v3Atomic(state, (tx) async {
@@ -1107,12 +1223,7 @@ class V3Upload {
               if (moved) {
                 result['quarantined'] = result['quarantined']! + 1;
               } else {
-                await _rememberLateAck(
-                  id,
-                  ack,
-                  body: body,
-                  verified: false,
-                );
+                await _rememberLateAck(id, ack, body: body, verified: false);
               }
             }
             continue;
@@ -1142,7 +1253,25 @@ class V3Upload {
           }
           rethrow;
         } on V3Failure catch (error) {
-          final transition = _failureTransition(error);
+          // A 403 is not a durable per-event decision. Keep the exact pending
+          // body/event/content for rediscovery; no quarantine or new UUID.
+          if ((error.code == 'ownership_refresh_required' ||
+                  error.code == 'ownership_rebuild_required') &&
+              body != null) {
+            // The exact stored bytes were refused BEFORE any write (a committed
+            // replay would have returned its stored ACK). Never resend or patch
+            // them: keep them as the renewal origin and rebuild a NEW envelope
+            // for the same event after the next complete snapshot refresh.
+            await _transition(id, body, null, (tx) async {
+              await tx.write('renewal:$id', {'body': body, 'code': error.code});
+              await tx.remove('batch:$id');
+            });
+            rethrow;
+          }
+          if (error.queueHold && !error.definitiveOwnershipRejection) rethrow;
+          final transition = error.definitiveOwnershipRejection
+              ? 'renew'
+              : _failureTransition(error);
           if (transition == 'renew' && body != null) {
             // Preserve event/origin and exact rejected request for audit. Only
             // definitive session errors permit a new envelope next time.
@@ -1174,6 +1303,11 @@ class V3Upload {
       }
       final row = (ack['results'] as List).single as Map;
       if (row['status'] == 'rejected') {
+        if (row['error'] is Map &&
+            (row['error'] as Map)['code'] == 'ownership_excluded') {
+          result['ownership_excluded'] =
+              (result['ownership_excluded'] ?? 0) + 1;
+        }
         result['blocked'] = result['blocked']! + 1;
         continue;
       }
@@ -1483,6 +1617,13 @@ class V3Upload {
                   jsonEncode(compactV3Ack(ack)))) {
         throw const V3StorageWait();
       }
+      if (row['error'] is Map &&
+          (row['error'] as Map)['code'] == 'ownership_excluded') {
+        await tx.write('ownership_receipt_note', {
+          'code': 'ownership_excluded',
+          'source': 'ack',
+        });
+      }
       await tx.write('ack:$id', ack);
       await challenge?.applyAtAckTx(
         tx,
@@ -1504,6 +1645,11 @@ class V3Upload {
       await recordCampaignDelivery(tx, id);
       await tx.remove('batch:$id');
     });
+    if (changed &&
+        row['error'] is Map &&
+        (row['error'] as Map)['code'] == 'ownership_excluded') {
+      OwnershipUploadGate.notifyChanged();
+    }
     if (!changed && freshAck) {
       await _rememberLateAck(id, ack, body: body, verified: true);
     }

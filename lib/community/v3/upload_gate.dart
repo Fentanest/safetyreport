@@ -45,6 +45,7 @@ Future<Map<String, Object?>> requireV3UploadOperation(
     'official_binding_mismatch',
     'upload_session_expired',
     'upload_session_required',
+    'ownership_blocked',
   };
   final code = codes.contains(decision['code'])
       ? decision['code'] as String
@@ -53,6 +54,7 @@ Future<Map<String, Object?>> requireV3UploadOperation(
       code == 'upload_session_required' || code == 'upload_session_expired';
   throw V3Failure(
     code,
+    queueHold: code == 'ownership_blocked',
     retryable:
         reattest ||
         {

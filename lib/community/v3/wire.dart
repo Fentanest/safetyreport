@@ -61,6 +61,8 @@ Map<String, Object?> v3Envelope({
   String purpose = 'upload',
   Object? campaignGeneration,
   String? manifestVersion,
+  // D90: own account_upload.revision (decimal string), signed with the body.
+  String accountControlRevision = '0',
 }) => {
   'protocol': 3,
   'contract': 'community-ingest-v3',
@@ -70,6 +72,7 @@ Map<String, Object?> v3Envelope({
   'campaign_generation': campaignGeneration,
   'manifest_version': manifestVersion,
   'sequence': sequence,
+  'account_control_revision': accountControlRevision,
   'source_app': 'safetyreport-mobile',
   'source_mode': 'standalone',
   'client_version': version,
@@ -171,6 +174,15 @@ void validateV3Ack(
       'quarantined',
       'rejected',
     ].contains(status);
+    final exclusion =
+        value['error'] is Map &&
+        (value['error'] as Map)['code'] == 'ownership_excluded';
+    if (exclusion &&
+        (status != 'rejected' ||
+            value['durable'] != false ||
+            value['receipt_id'] != null)) {
+      throw const FormatException('ack_conflict');
+    }
     if (status != 'rejected' && (known || value['content'] != null)) {
       final e = events[value['event_id']] as Map, c = value['content'];
       if (value['durable'] != true ||

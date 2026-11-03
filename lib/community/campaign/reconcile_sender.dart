@@ -8,6 +8,7 @@ library;
 import 'package:sqflite/sqflite.dart';
 
 import '../community_store.dart' show newUuidV4;
+import '../ownership/applied_view.dart' show AppliedPin;
 import 'campaign_store.dart';
 import '../auth/authorized_sql.dart' as auth;
 import '../auth/auth_commit_fence.dart' as core;
@@ -35,8 +36,17 @@ class CampaignReconcileSender {
     required this.sequenceAllocator,
     required this.scopeFence,
     required this.scopeCurrent,
+    this.accountControlPin,
+    this.notePreparation,
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now;
+
+  /// D90 signed revision for NEW reconcile requests. No provider = no ownership
+  /// gate (tests/tools: '0'); a provider returning null = hold, build nothing.
+  final Future<AppliedPin?> Function()? accountControlPin;
+
+  /// Binds the view pin to this request id (EM-P2-F).
+  final void Function(String requestId, String stamp)? notePreparation;
 
   final CampaignStore store;
   final auth.UnitSqlRunner writeRunner;
@@ -267,6 +277,24 @@ class CampaignReconcileSender {
         return const StepLostScope();
       case TransportKind.authWait:
       case TransportKind.transportWait:
+        if (outcome.code == 'ownership_refresh_required' ||
+            outcome.code == 'ownership_rebuild_required') {
+          // D90: refused before any write (an exact committed replay would have
+          // returned its stored result). The stale-revision bytes are closed as
+          // abandoned; the next step builds a NEW request with the refreshed
+          // value. Hold, never an immediate resend loop.
+          await _guardedPut(key, leaseToken, a, guard, (rec, now) async {
+            await rec.abandonOpenRequests(run, a, now);
+          });
+          final until = _clock().toUtc().add(reconcileTransportWait);
+          await _guardedPut(key, leaseToken, a, guard, (rec, n) async {
+            await rec.put(run, a, 'wait:any', {
+              'until_ms': until.millisecondsSinceEpoch,
+              'reason': outcome.code,
+            }, n);
+          });
+          return StepWait(until, outcome.code!);
+        }
         if (httpHint != null) {
           // 서버 지시는 run 하한 B다(옛/새 attempt 공통). 반환 시각은 owner due와 같은
           // 함수(planNext+eligibleAt)의 값으로 맞춘다.
@@ -436,6 +464,20 @@ class CampaignReconcileSender {
     final cursor = (!deviceOnly && travOpen)
         ? trav['next_cursor'] as String?
         : null;
+    final pin = accountControlPin == null
+        ? const AppliedPin('0', '')
+        : await accountControlPin!();
+    final acr = pin?.acr;
+    if (pin == null || acr == null) {
+      // D90: no applied complete snapshot / refresh pending — no request ID,
+      // sequence or signature is spent.
+      return _Created.result(
+        StepWait(
+          _clock().toUtc().add(reconcileTransportWait),
+          'ownership_snapshot_pending',
+        ),
+      );
+    }
     final rid = newUuidV4();
     final seq = await sequenceAllocator();
     final body = buildReconcileBody(
@@ -446,7 +488,9 @@ class CampaignReconcileSender {
       cursor: cursor,
       sequence: seq,
       requestId: rid,
+      accountControlRevision: acr,
     );
+    notePreparation?.call(rid, pin.stamp);
     final signed = await signReconcileBody(body, sign);
     if (!await scopeCurrent()) return const _Created.result(StepLostScope());
     final k = KRecord(

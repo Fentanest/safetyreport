@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://safemap.worklazy.net/contracts/community-ingest-v3/ownership-common-resolve-request.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "case_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "expected_revision": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,18})$"
+    },
+    "resolution_kind": {
+      "enum": [
+        "hold",
+        "release_only",
+        "exclude_both",
+        "award_to_a",
+        "award_to_b",
+        "move_account",
+        "suspend_forged_account"
+      ]
+    },
+    "scope": {
+      "$ref": "ownership-common-scope.schema.json"
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500
+    },
+    "request_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "preview_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "confirmation": {
+      "$ref": "ownership-common-confirmation.schema.json"
+    }
+  },
+  "required": [
+    "case_id",
+    "expected_revision",
+    "resolution_kind",
+    "scope",
+    "reason",
+    "request_id",
+    "preview_id",
+    "confirmation"
+  ]
+}

@@ -89,6 +89,11 @@ class StandaloneAutoSyncService {
         openStore: SyncEngine.openCommunityStoreForTest,
         validateScope: validateScope,
       );
+    } on SyncAdmissionDenied catch (e) {
+      if (e.reason == SyncAdmissionReason.ownershipBlocked) {
+        SyncEngine.emitLog(SyncAdmissionDenied.ownershipMessage);
+      }
+      return false;
     } catch (_) {
       SyncEngine.emitLog('작업 소유권 저장소를 확인하지 못해 개별 동기화를 시작하지 않았습니다. 큐는 보존했습니다.');
       try {
@@ -291,6 +296,7 @@ class StandaloneAutoSyncService {
     try {
       SyncEngine.emitLog('상세 API 호출 (ID=${existing.id})');
       final fetched = await StandaloneApiService.fetchReportDetail(existing.id);
+      await SyncOperationAdmission.checkOwnership();
       // 증분·rebuild 와 같은 함수로 capture+저장한다. 재로그인 재시도 경로가
       // 같은 건을 두 번 불러도 두 번째는 동일 내용이라 이벤트가 생기지 않는다.
       // 알림 단건도 원본 표·파일에 저장한다(원본 출처 'notification', 명세 1-3).
