@@ -9,6 +9,7 @@
 /// verdict).
 library;
 
+import '../gate/community_account_client.dart';
 import '../ownership/upload_gate.dart';
 
 import 'dart:async';
@@ -105,6 +106,59 @@ class ChallengeHttpTransport implements ChallengeTransport {
       if (!job.challenge.expiresAt.isAfter(_clock().toUtc())) {
         return const ReceivedExpired();
       }
+      // D90: ONE exact body per durable request ID. A pinned ID replays its
+      // pinned bytes (unknown-outcome retries, 401 retry); an ID from before
+      // D90 keeps its three-field shape; only a NEW ID is built from the
+      // applied complete snapshot (read first when none/refresh pending).
+      final Map<String, Object?> payload;
+      if (ownership == null) {
+        payload = _body(requestId, challengeId, '0');
+      } else {
+        var pin = await ownership.receivedPin(requestId);
+        if (pin == null && job.receivedRequestId != null) {
+          pin = await ownership.pinReceived(
+            requestId,
+            const OwnershipReceivedPin.legacy(),
+          );
+        } else if (pin == null) {
+          var acr = await ownership.signingRevision();
+          if (acr == null) {
+            try {
+              await ownership.refreshSnapshotIfDue(
+                () => CommunityAccountClient(
+                  supabaseUrl: origin,
+                  publishableKey: publicKey,
+                  client: client,
+                ).ownershipSnapshot(accessToken: access!),
+              );
+            } catch (_) {}
+            acr = await ownership.signingRevision();
+          }
+          if (acr == null) {
+            return const ReceivedRetry('ownership_snapshot_pending');
+          }
+          pin = await ownership.pinReceived(
+            requestId,
+            OwnershipReceivedPin(acr),
+          );
+        }
+        if (pin == null) {
+          return const ReceivedRetry('ownership_control_unavailable');
+        }
+        if (pin.retired) {
+          return const ReceivedRetry(
+            'ownership_refresh_required',
+            newRequest: true,
+          );
+        }
+        payload = pin.legacyShape
+            ? {
+                'protocol': 3,
+                'request_id': requestId,
+                'challenge_id': challengeId,
+              }
+            : _body(requestId, challengeId, pin.acr!);
+      }
       final http.Response response;
       try {
         response = await client
@@ -117,14 +171,7 @@ class ChallengeHttpTransport implements ChallengeTransport {
                 'apikey': publicKey,
                 'content-type': 'application/json',
               },
-              body: jsonEncode({
-                'protocol': 3,
-                'request_id': requestId,
-                'challenge_id': challengeId,
-                // D90: authenticated (unsigned route) body + request digest.
-                'account_control_revision':
-                    await ownership?.signingRevision() ?? '0',
-              }),
+              body: jsonEncode(payload),
             )
             .timeout(timeout);
       } catch (_) {
@@ -149,7 +196,14 @@ class ChallengeHttpTransport implements ChallengeTransport {
       if (decoded is Map &&
           decoded['error'] is Map &&
           (decoded['error'] as Map)['code'] == 'ownership_refresh_required') {
+        // Refused before any write: the pinned stale body is retired; the next
+        // attempt reads a complete snapshot first and uses a NEW request ID.
         await ownership?.markRefreshNeeded();
+        await ownership?.retireReceivedPin(requestId);
+        return const ReceivedRetry(
+          'ownership_refresh_required',
+          newRequest: true,
+        );
       }
       if (response.statusCode == 401 && attempt == 0) {
         access = await token(rejected: access);
@@ -159,7 +213,9 @@ class ChallengeHttpTransport implements ChallengeTransport {
         continue;
       }
       if (response.statusCode == 200) {
-        return _ack(decoded, challengeId);
+        final acked = _ack(decoded, challengeId);
+        if (acked is ReceivedAck) await ownership?.dropReceivedPin(requestId);
+        return acked;
       }
       return receivedOutcomeForError(
         parseChallengeError(response.statusCode, decoded),
@@ -167,6 +223,18 @@ class ChallengeHttpTransport implements ChallengeTransport {
     }
     return const ReceivedRetry('login_unavailable');
   }
+
+  Map<String, Object?> _body(
+    String requestId,
+    String challengeId,
+    String acr,
+  ) => {
+    'protocol': 3,
+    'request_id': requestId,
+    'challenge_id': challengeId,
+    // D90: authenticated (unsigned route) body + request digest.
+    'account_control_revision': acr,
+  };
 
   /// B5: a 200 whose body is not the contract shape is a retry with the same
   /// request id, never a receipt.

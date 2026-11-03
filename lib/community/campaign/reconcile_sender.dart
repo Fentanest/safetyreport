@@ -39,8 +39,9 @@ class CampaignReconcileSender {
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now;
 
-  /// D90 signed revision for NEW reconcile requests (null = fresh-account '0').
-  final Future<String> Function()? accountControlRevision;
+  /// D90 signed revision for NEW reconcile requests. No provider = no ownership
+  /// gate (tests/tools: '0'); a provider returning null = hold, build nothing.
+  final Future<String?> Function()? accountControlRevision;
 
   final CampaignStore store;
   final auth.UnitSqlRunner writeRunner;
@@ -457,6 +458,19 @@ class CampaignReconcileSender {
     final cursor = (!deviceOnly && travOpen)
         ? trav['next_cursor'] as String?
         : null;
+    final acr = accountControlRevision == null
+        ? '0'
+        : await accountControlRevision!();
+    if (acr == null) {
+      // D90: no applied complete snapshot / refresh pending — no request ID,
+      // sequence or signature is spent.
+      return _Created.result(
+        StepWait(
+          _clock().toUtc().add(reconcileTransportWait),
+          'ownership_snapshot_pending',
+        ),
+      );
+    }
     final rid = newUuidV4();
     final seq = await sequenceAllocator();
     final body = buildReconcileBody(
@@ -467,7 +481,7 @@ class CampaignReconcileSender {
       cursor: cursor,
       sequence: seq,
       requestId: rid,
-      accountControlRevision: await accountControlRevision?.call() ?? '0',
+      accountControlRevision: acr,
     );
     final signed = await signReconcileBody(body, sign);
     if (!await scopeCurrent()) return const _Created.result(StepLostScope());

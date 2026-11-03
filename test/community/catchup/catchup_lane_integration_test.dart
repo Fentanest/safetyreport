@@ -152,6 +152,7 @@ void main() {
             ),
           );
 
+    var snapshotRead = false;
     Future<CampaignSendResult> send(
       String grant,
       List items,
@@ -160,8 +161,10 @@ void main() {
       final start = lane.requests.length;
       final partial = await sendSlice(grant, items, attempt * 2);
       expect(partial.decision, CampaignSendDecision.budgetExhausted);
-      // D88 R2-P2-A: 4 budgeted requests + 1 uncounted ownership-status read.
-      expect(lane.requests.length - start, 5); // default maxRequests unchanged
+      // D88/D90: 4 budgeted requests (default maxRequests unchanged) + the one
+      // uncounted own-snapshot read of the FIRST slice (applied afterwards).
+      expect(lane.requests.length - start, snapshotRead ? 4 : 5);
+      snapshotRead = true;
       final fixed = (await CampaignStore(
         store.db,
       ).loadRun(lane.key))!.checkpoint;
@@ -194,12 +197,10 @@ void main() {
         evidence,
       );
       final requests = lane.requests.skip(next).toList();
-      // D88 R2-P2-A: + the lane's single ownership-status read.
-      expect(requests, hasLength(2));
-      expect(requests.first.url.path, endsWith('/ownership-status'));
-      expect(requests.last.url.path, endsWith('/campaign/manifest/commit'));
+      expect(requests, hasLength(1));
+      expect(requests.single.url.path, endsWith('/campaign/manifest/commit'));
       expect(
-        fixture.decodeBody(requests.last)['request_id'],
+        fixture.decodeBody(requests.single)['request_id'],
         fixed['commit_request_id'],
       );
       return complete;

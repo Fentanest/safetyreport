@@ -539,9 +539,10 @@ class V3Upload {
     }
   }
 
-  /// D90: the revision signed into every NEW envelope. No ownership-aware
-  /// transport (tests/tools) signs the explicit fresh-account value '0'.
-  Future<String> _signingRevision() async {
+  /// D90: the revision signed into every NEW envelope. null = hold (no
+  /// applied complete snapshot / refresh pending): nothing is signed. A
+  /// transport that is not ownership-aware (tests/tools) has no gate to ask.
+  Future<String?> _signingRevision() async {
     final a = api as Object;
     if (a is OwnershipRulesV3Api) return a.signingControlRevision();
     return '0';
@@ -1124,6 +1125,15 @@ class V3Upload {
         var body = await state.read('batch:$id');
         try {
           if (body == null) {
+            // D90: no session/sequence/signature before an applied complete
+            // snapshot supplies the revision; the stored state stays as is.
+            final acr = await _signingRevision();
+            if (acr == null) {
+              result['waiting'] = result['waiting']! + 1;
+              result['ownership_snapshot_pending'] =
+                  (result['ownership_snapshot_pending'] ?? 0) + 1;
+              continue;
+            }
             issued ??= await session();
             if (binding != null &&
                 binding.keys.any(
@@ -1144,7 +1154,7 @@ class V3Upload {
                 version: version,
                 trigger: trigger,
                 purpose: origin?['purpose'] as String? ?? purpose,
-                accountControlRevision: await _signingRevision(),
+                accountControlRevision: acr,
                 campaignGeneration: origin == null
                     ? campaignGeneration
                     : origin['campaign_generation'],

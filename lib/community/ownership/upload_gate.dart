@@ -322,31 +322,132 @@ class OwnershipUploadGate {
   String get _refreshKey => '$key:needs_refresh';
 
   /// D90 `account_control_revision` for a NEW signed mutation: the own
-  /// `account_upload.revision` of the APPLIED complete snapshot (its lists are
-  /// already durable here). If the control moved since that snapshot, or none
-  /// is applied, fall back to the last authenticated control revision (the
-  /// server compares for exact equality, so a wrong value is a safe 403
-  /// ownership_refresh_required, never a write); '0' only when nothing at all
-  /// is known (a fresh account). Never taken from an error body, never
-  /// incremented here.
-  Future<String> signingRevision() async {
-    if (!await _outside()) return '0';
-    return sql<String>((tx) async {
-      if (!await _inside(tx)) return '0';
+  /// `account_upload.revision` of the APPLIED complete snapshot (explicitly
+  /// applied 0 of a new account included). Returns null — "hold, do not sign"
+  /// — when no complete snapshot is applied, a refresh is pending
+  /// (`ownership_refresh_required`), or a later authenticated control already
+  /// moved past the snapshot. Never taken from an error body or a bare status
+  /// number, never incremented here, never defaulted to '0'.
+  Future<String?> signingRevision() async {
+    if (!await _outside()) return null;
+    return sql<String?>((tx) async {
+      if (!await _inside(tx)) return null;
+      if ((await tx.query(
+        'meta',
+        columns: ['value'],
+        where: 'key=?',
+        whereArgs: [_refreshKey],
+      )).isNotEmpty) {
+        return null;
+      }
       final meta = await tx.query(
         'meta',
         columns: ['value'],
         where: 'key=?',
         whereArgs: [_metaKey],
       );
-      if (meta.isNotEmpty && await _snapshotIn(tx) != null) {
-        try {
-          return (jsonDecode(meta.single['value'] as String) as Map)['control']
-              as String;
-        } catch (_) {}
+      if (meta.isEmpty || await _snapshotIn(tx) == null) return null;
+      try {
+        final seen =
+            (jsonDecode(meta.single['value'] as String) as Map)['control']
+                as String;
+        final control = await _read(tx);
+        if (control != null && control.revision > BigInt.parse(seen)) {
+          return null;
+        }
+        return seen;
+      } catch (_) {
+        return null;
       }
-      final control = await _read(tx);
-      return control == null ? '0' : '${control.revision}';
+    });
+  }
+
+  static OwnershipReceivedPin? _parsePin(String raw) {
+    try {
+      final m = jsonDecode(raw) as Map;
+      if (m['retired'] == true) return const OwnershipReceivedPin.retired();
+      if (m['legacy'] == true) return const OwnershipReceivedPin.legacy();
+      return OwnershipReceivedPin(m['acr'] as String);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String _receivedKey(String requestId) => '$key:received:$requestId';
+
+  /// D90 challenge `received` body pin: a durable request ID keeps the exact
+  /// body (the ACR it was first built with) so every unknown-outcome retry
+  /// replays identical bytes. Returns null when nothing is pinned; a pin with
+  /// [OwnershipReceivedPin.legacy] is the pre-D90 three-field shape.
+  Future<OwnershipReceivedPin?> receivedPin(String requestId) async {
+    if (!await _outside()) return null;
+    return sql<OwnershipReceivedPin?>((tx) async {
+      if (!await _inside(tx)) return null;
+      final rows = await tx.query(
+        'meta',
+        columns: ['value'],
+        where: 'key=?',
+        whereArgs: [_receivedKey(requestId)],
+      );
+      if (rows.isEmpty) return null;
+      return _parsePin(rows.single['value'] as String);
+    });
+  }
+
+  /// Pins [pin] for [requestId] unless one exists; returns the effective pin
+  /// (null when the owner/DB/login guard rejects). Insert-only: a stored pin is
+  /// never overwritten, so a body is never re-derived for the same ID.
+  Future<OwnershipReceivedPin?> pinReceived(
+    String requestId,
+    OwnershipReceivedPin pin,
+  ) async {
+    if (!await _outside()) return null;
+    return sql<OwnershipReceivedPin?>((tx) async {
+      if (!await _inside(tx)) return null;
+      final rows = await tx.query(
+        'meta',
+        columns: ['value'],
+        where: 'key=?',
+        whereArgs: [_receivedKey(requestId)],
+      );
+      if (rows.isNotEmpty) {
+        final stored = _parsePin(rows.single['value'] as String);
+        if (stored != null) return stored;
+      }
+      await tx.insert('meta', {
+        'key': _receivedKey(requestId),
+        'value': jsonEncode(
+          pin.legacyShape ? {'legacy': true} : {'acr': pin.acr},
+        ),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      return pin;
+    });
+  }
+
+  /// The server refused this request before any write
+  /// (`ownership_refresh_required`): the ID is retired for good — never sent
+  /// again, never re-bodied; the caller continues with a NEW ID.
+  Future<void> retireReceivedPin(String requestId) async {
+    if (!await _outside()) return;
+    await sql<void>((tx) async {
+      if (!await _inside(tx)) return;
+      await tx.insert('meta', {
+        'key': _receivedKey(requestId),
+        'value': jsonEncode({'retired': true}),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    });
+  }
+
+  /// The server acknowledged this request: its pin has done its job.
+  Future<void> dropReceivedPin(String requestId) async {
+    if (!await _outside()) return;
+    await sql<void>((tx) async {
+      if (!await _inside(tx)) return;
+      await tx.delete(
+        'meta',
+        where: 'key=?',
+        whereArgs: [_receivedKey(requestId)],
+      );
     });
   }
 
@@ -605,4 +706,21 @@ class OwnershipUploadGate {
     }
     if ((await read())?.blocked == true) throw const OwnershipUploadHold();
   }
+}
+
+/// Exact body shape of one durable `received` request ID (D90).
+class OwnershipReceivedPin {
+  const OwnershipReceivedPin(String this.acr)
+    : legacyShape = false,
+      retired = false;
+  const OwnershipReceivedPin.legacy()
+    : acr = null,
+      legacyShape = true,
+      retired = false;
+  const OwnershipReceivedPin.retired()
+    : acr = null,
+      legacyShape = false,
+      retired = true;
+  final String? acr;
+  final bool legacyShape, retired;
 }

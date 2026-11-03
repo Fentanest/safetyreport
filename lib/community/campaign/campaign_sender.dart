@@ -206,8 +206,11 @@ class CampaignSender {
 
   /// D90: the own account_upload.revision signed into every NEW manifest page
   /// and commit body (null provider = the explicit fresh-account value '0').
-  final Future<String> Function()? accountControlRevision;
-  Future<String> _acr() async => await accountControlRevision?.call() ?? '0';
+  /// A provider returning null = hold (no applied complete snapshot).
+  final Future<String?> Function()? accountControlRevision;
+  Future<String?> _acr() async => accountControlRevision == null
+      ? '0'
+      : await accountControlRevision!();
 
   final CampaignStore store;
   final auth.UnitSqlRunner writeRunner;
@@ -694,6 +697,14 @@ class CampaignSender {
           _pendingRequestId(pendingBody) == requestId) {
         body = (jsonDecode(pendingBody) as Map).cast<String, Object?>();
       } else {
+        final acr = await _acr();
+        if (acr == null) {
+          return CampaignSendResult(
+              decision: CampaignSendDecision.notReady,
+              pagesSent: sent,
+              committed: false,
+              fault: 'ownership_snapshot_pending');
+        }
         body = _manifestPageBody(
           sessionScope: sessionScope,
           key: key,
@@ -702,7 +713,7 @@ class CampaignSender {
           page: page,
           sequence: sequences[nextPage],
           requestId: requestId,
-          acr: await _acr(),
+          acr: acr,
         );
       }
       pendingKind = 'manifest';
@@ -741,11 +752,17 @@ class CampaignSender {
                   committed: false);
         }
         if (e.code == 'ownership_refresh_required') {
-          // Refused before any write: drop the stale pending bytes so the next
-          // slice builds a NEW body (same frozen ids) with the refreshed value.
+          // Refused before any write: the changed ACR makes a NEW transport —
+          // new request ID, new reserved sequences (this unit onward keeps the
+          // order), so the next slice builds/digests/signs a fresh body. A
+          // stored exact replay (pending bytes) is never edited, only dropped.
           pendingKind = null;
           pendingPage = -1;
           pendingBody = null;
+          pageRequestIds[nextPage] = newUuidV4();
+          for (var i = nextPage; i <= fix.totalPages; i++) {
+            sequences[i] = await alloc();
+          }
           await _saveFenced(key, owner, token, snapshot, fix, nextPage,
               sequences, pageRequestIds, commitRequestId, pendingKind,
               pendingPage, pendingBody, sessionScope['session_id'],
@@ -815,6 +832,14 @@ class CampaignSender {
         _pendingRequestId(pendingBody) == commitRequestId) {
       commitBody = (jsonDecode(pendingBody) as Map).cast<String, Object?>();
     } else {
+      final acr = await _acr();
+      if (acr == null) {
+        return CampaignSendResult(
+            decision: CampaignSendDecision.notReady,
+            pagesSent: sent,
+            committed: false,
+            fault: 'ownership_snapshot_pending');
+      }
       commitBody = _commitBody(
         sessionScope: sessionScope,
         key: key,
@@ -822,7 +847,7 @@ class CampaignSender {
         fix: fix,
         sequence: sequences[fix.totalPages],
         requestId: commitRequestId,
-        acr: await _acr(),
+        acr: acr,
       );
     }
     pendingKind = 'commit';
@@ -861,11 +886,13 @@ class CampaignSender {
                 committed: false);
       }
       if (e.code == 'ownership_refresh_required') {
-        // Refused before any write: drop the stale pending bytes so the next
-        // slice builds a NEW body (same frozen ids) with the refreshed value.
+        // Refused before any write: new commit request ID + sequence for the
+        // changed ACR (see the manifest page branch).
         pendingKind = null;
         pendingPage = -1;
         pendingBody = null;
+        commitRequestId = newUuidV4();
+        sequences[fix.totalPages] = await alloc();
         await _saveFenced(key, owner, token, snapshot, fix, nextPage,
             sequences, pageRequestIds, commitRequestId, pendingKind,
             pendingPage, pendingBody, sessionScope['session_id'],

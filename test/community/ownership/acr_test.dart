@@ -80,18 +80,25 @@ void main() {
   OwnershipSnapshot snap(String control) =>
       OwnershipSnapshot('1', c.allowedCtl(control), const [], const []);
 
+  test('an explicitly applied complete snapshot of 0 is the only normal 0', () async {
+    expect(await gate.signingRevision(), isNull);
+    await gate.acceptSnapshot(snap('0'));
+    expect(await gate.signingRevision(), '0');
+  });
+
   test(
     'value = the applied snapshot control revision (decimal string); never incremented',
     () async {
-      expect(await gate.signingRevision(), '0'); // fresh account, nothing known
+      // D90: nothing applied = hold (null), never a default '0'.
+      expect(await gate.signingRevision(), isNull);
       await gate.acceptSnapshot(snap('9'));
       expect(await gate.signingRevision(), '9');
-      // a later status/403 body that raises the control does not change what we
-      // sign until its complete snapshot is applied
+      // a later status/403 body that raises the control holds new signing
+      // (null) until its complete snapshot is applied; the number is never used
       await gate.accept({
         'account_upload': c.allowedCtl('12'),
       }, OwnershipControlSource.status);
-      expect(await gate.signingRevision(), '9');
+      expect(await gate.signingRevision(), isNull);
       await gate.acceptSnapshot(snap('12'));
       expect(await gate.signingRevision(), '12');
     },

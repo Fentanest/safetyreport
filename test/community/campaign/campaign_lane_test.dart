@@ -210,6 +210,31 @@ Future<({
         200,
       );
     }
+    // D90: the cold entrance reads the own complete snapshot (empty lists).
+    if (path.endsWith('/community-ingest-v3/ownership-status')) {
+      return http.Response(
+        jsonEncode({
+          'protocol': 3,
+          'ownership_resolution_version': 2,
+          'ready': true,
+          'account_upload': {
+            'state': 'allowed',
+            'reason': null,
+            'inquiry_id': null,
+            'revision': '0',
+            'blocked_at': null,
+          },
+          'exclusions_revision': '1',
+          'exclusions': [],
+          'next_exclusion_id': null,
+          'has_more': false,
+          'latest_resolution': null,
+          'reupload_required': [],
+          'next_reupload_id': null,
+        }),
+        200,
+      );
+    }
     if (path.endsWith('/community-ingest-v3/receipts')) {
         final body = decodeBody(req);
         final ids = (body['event_ids'] as List).cast<String>();

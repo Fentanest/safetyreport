@@ -53,8 +53,9 @@ abstract interface class OwnershipRulesV3Api {
   Future<OwnershipLocalRules?> localOwnershipRules();
   Future<void> refreshOwnershipRulesIfDue();
 
-  /// D90 value for the next signed mutation ('0' when no gate is known).
-  Future<String> signingControlRevision();
+  /// D90 value for the next signed mutation: the applied complete snapshot's
+  /// control revision, or null = hold (nothing applied / refresh pending).
+  Future<String?> signingControlRevision();
 }
 
 class V3Http
@@ -96,8 +97,14 @@ class V3Http
   Future<OwnershipLocalRules?> localOwnershipRules() async =>
       _ownership()?.localRules();
   @override
-  Future<String> signingControlRevision() async =>
-      await _ownership()?.signingRevision() ?? '0';
+  Future<String?> signingControlRevision() async {
+    // No ownership gate at all = no ownership enforcement on this transport
+    // (tooling/tests): the explicit fresh-account value. With a gate, only an
+    // applied complete snapshot supplies a value; otherwise null = hold.
+    final gate = _ownership();
+    return gate == null ? '0' : gate.signingRevision();
+  }
+
   @override
   Future<void> refreshOwnershipRulesIfDue() async =>
       _ownership()?.refreshSnapshotIfDue(_ownershipSnapshot);

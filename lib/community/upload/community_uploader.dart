@@ -1788,8 +1788,20 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
       // D90: v2 raw upload (authenticated, not device-signed) carries the own
       // account_upload.revision of the snapshot the status step just applied.
       // The envelope is rebuilt on every send, so a stale value never replays.
-      envelope['account_control_revision'] =
-          await ownership?.signingRevision() ?? '0';
+      final acr = ownership == null ? '0' : await ownership.signingRevision();
+      if (acr == null) {
+        // D90: nothing is built or sent without an applied complete snapshot.
+        return (
+          const _Sent(notSent: true),
+          policy.errorOf(
+            'server_busy',
+            null,
+            code: 'ownership_snapshot_pending',
+            hint: 60,
+          ),
+        );
+      }
+      envelope['account_control_revision'] = acr;
       body = utf8.encode(jsonEncode(envelope));
     }
     if (!await _sameScope(store, ctx) ||
