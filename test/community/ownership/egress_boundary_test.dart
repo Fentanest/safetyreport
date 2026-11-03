@@ -9,7 +9,6 @@
 // dynamic-delegate paths. The runtime spy part does exercise the real adapters.
 // ignore_for_file: avoid_print
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
