@@ -7,6 +7,8 @@ import '../attestation/session_contract.dart';
 import '../attestation/attestation_issue.dart';
 import 'canonical.dart';
 import '../ownership/upload_gate.dart';
+import '../ownership/common_status.dart';
+import '../community_store.dart' show newUuidV4;
 
 /// Send-time budget gate: 실제 HTTP send 직전에 호출된다.
 /// true를 돌려줄 때만 한 건을 소비한 것으로 치고 전송한다.
@@ -102,6 +104,33 @@ class V3Http implements V3Api, AttestationTransport, OwnershipAwareV3Api {
       );
     }
   }
+
+  /// Complete own snapshot over this client's authenticated transport; any
+  /// failure is "unknown" (the caller keeps the block).
+  Future<OwnershipSnapshot?> _ownershipSnapshot() =>
+      OwnershipSnapshotCollector(({
+        required snapshotRevision,
+        required afterExclusionId,
+        required afterReuploadId,
+      }) async {
+        try {
+          return OwnershipStatusPage.parse(
+            await post('community-ingest-v3/ownership-status', {
+              'protocol': 3,
+              'request_id': newUuidV4(),
+              'snapshot_revision': snapshotRevision,
+              'after_exclusion_id': afterExclusionId,
+              'limit': 100,
+              'after_reupload_id': afterReuploadId,
+            }),
+          );
+        } on V3Failure catch (e) {
+          if (e.code == 'ownership_snapshot_changed') {
+            throw const OwnershipSnapshotChanged();
+          }
+          rethrow;
+        }
+      }).collect();
 
   bool _ownershipWrite(String route, Map body) =>
       route == 'community-ingest-v3' ||
@@ -226,7 +255,11 @@ class V3Http implements V3Api, AttestationTransport, OwnershipAwareV3Api {
               response.statusCode == 403) &&
           value.containsKey('account_upload')) {
         try {
-          await _ownership()?.accept(value, controlSource);
+          if (route == 'community-account/status') {
+            await _ownership()?.acceptStatus(value, _ownershipSnapshot);
+          } else {
+            await _ownership()?.accept(value, controlSource);
+          }
         } on FormatException {
           if (response.statusCode != 403) {
             throw const V3Failure(

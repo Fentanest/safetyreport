@@ -47,8 +47,13 @@ class V3Upload {
     this.legacyCurrent,
     this.challenge,
     this.legacySelection,
+    this.ownershipRules,
     DateTime Function()? now,
   }) : now = now ?? DateTime.now;
+
+  /// D88 local rules (own exclusions, owed re-read revision floors). Null =
+  /// read them from the current auth unit's applied snapshot, if any.
+  final Future<OwnershipLocalRules?> Function()? ownershipRules;
   final Future<Map<String, Object?>?> Function(Map<String, Object?> input)?
   journalEvidence;
   final Future<bool> Function(DatabaseExecutor)? legacyCurrent;
@@ -81,6 +86,9 @@ class V3Upload {
       throw const V3Failure('context_mismatch', retryable: false);
     }
   }
+
+  /// D88 reupload floors for this run (source key -> minimum source revision).
+  Map<String, BigInt> _reuploadFloors = const {};
 
   Future<Map<String, Object?>> event(
     Map<String, Object?> rawEvent, {
@@ -210,7 +218,15 @@ class V3Upload {
     final oldId = (h?['event'] as Map?)?['event_id'];
     final repaired =
         oldId is String && await state.read('repair:$oldId') != null;
+    // An owed re-read (award_to_b) needs a NEW event at a revision no lower
+    // than the requirement; once sent at that revision, reuse is idempotent.
+    final owed = revisionOverride == null
+        ? _reuploadFloors[v3SourceKey(sourceId)]
+        : null;
+    final belowOwed =
+        owed != null && BigInt.from((h?['revision'] as int?) ?? 0) < owed;
     if (!repaired &&
+        !belowOwed &&
         h != null &&
         h['content'] == content &&
         h['binding'] == bindingHash &&
@@ -253,6 +269,9 @@ class V3Upload {
       revision = revisionOverride;
     } else {
       revision = (floor > headRev ? floor : headRev) + 1;
+      if (owed != null && BigInt.from(revision) < owed) {
+        revision = owed.toInt();
+      }
     }
     final row = {
       ...rawEvent,
@@ -530,6 +549,21 @@ class V3Upload {
     String? accountId,
   }) async {
     await fence();
+    // D88: exclusions are removed before any event/head/ACK exists, in every
+    // lane (normal, campaign, selector). No unit => no local rules (tests).
+    final rules = ownershipRules != null
+        ? await ownershipRules!()
+        : await OwnershipUploadGate.forCurrentUnit()?.localRules();
+    _reuploadFloors = rules?.revisionFloors ?? const {};
+    if (rules != null && rules.excluded.isNotEmpty) {
+      inputs = [
+        for (final input in inputs)
+          if (!rules.excluded.contains(
+            v3SourceKey('${input['source_report_id']}'),
+          ))
+            input,
+      ];
+    }
     V3Failure? ownershipHold;
     if (api is OwnershipAwareV3Api) {
       try {

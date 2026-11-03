@@ -84,6 +84,9 @@ Future<V3OutboxDrain> collectV3OutboxInputs({
   required V3SourceQueue queue,
   int limit = 20,
   DateTime Function()? now,
+  // Source keys (D88 own exclusions) that must never be sent. Applied BEFORE
+  // the raw snapshot is loaded or any event exists, not by server refusal.
+  Set<String> excludedSourceKeys = const {},
 }) async {
   final clock = now ?? DateTime.now;
   Future<V3OutboxDrain> once() async {
@@ -149,6 +152,11 @@ Future<V3OutboxDrain> collectV3OutboxInputs({
         final itemId = row['item_id'] as String;
         final id = row['source_id'] as String;
         final state = row['source_state'] as String?;
+        if (excludedSourceKeys.contains(v3SourceKey(id))) {
+          // Local queue bookkeeping only: no event, no ACK, no receipt.
+          await queue.acknowledge([itemId]);
+          continue;
+        }
         if (state != 'ready' &&
             state != 'unavailable' &&
             state != 'unavailable_exhausted') {
@@ -758,7 +766,20 @@ class V3AppRuntime {
       scope: scope,
       queueFence: localFence,
     );
-    final drain = await collectV3OutboxInputs(source: source, queue: queue);
+    final ownershipGate = OwnershipUploadGate.forCurrentUnit();
+    final rules = await ownershipGate?.localRules();
+    if (ownershipGate != null && rules != null) {
+      await requeueOwnershipReuploads(
+        gate: ownershipGate,
+        queue: queue,
+        db: store.db,
+      );
+    }
+    final drain = await collectV3OutboxInputs(
+      source: source,
+      queue: queue,
+      excludedSourceKeys: rules?.excluded ?? const {},
+    );
     // B2 run_id source: one durable id per
     // (account, dataset_key, local dataset identity, campaign_generation).
     // P2-C: the caller (uploader) fixes this inside the upload lease and
@@ -828,4 +849,39 @@ class V3AppRuntime {
     }
     return result;
   }
+}
+
+/// Queue owed re-reads (`reupload_required`) through the normal source path.
+/// Idempotent per requirement id+revision (bookkeeping commits with the queue
+/// row); a requirement that is not found locally is left for the next pass.
+/// The raw is reloaded at send time like any other row; the revision floor is
+/// applied by [V3Upload]. Returns the number of rows queued.
+Future<int> requeueOwnershipReuploads({
+  required OwnershipUploadGate gate,
+  required V3SourceQueue queue,
+  required DatabaseExecutor db,
+}) async {
+  final owed = await gate.pendingReuploads();
+  if (owed.isEmpty) return 0;
+  final wanted = {for (final r in owed) r.ref.sourceReportKey: r};
+  final found = <String, String>{}; // key -> local report id
+  for (final row in await db.rawQuery(
+    'SELECT ID FROM reports ORDER BY ID COLLATE BINARY',
+  )) {
+    final id = row['ID'] as String;
+    final key = v3SourceKey(id);
+    if (wanted.containsKey(key)) found[key] = id;
+    if (found.length == wanted.length) break;
+  }
+  var queued = 0;
+  for (final entry in found.entries) {
+    final r = wanted[entry.key]!;
+    final inserted = await queue.requeueForReupload(
+      entry.value,
+      'reupload:${r.id}:${r.revision}',
+      (tx) => gate.markReuploadQueued(tx, r),
+    );
+    if (inserted) queued++;
+  }
+  return queued;
 }

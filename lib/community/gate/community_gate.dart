@@ -1177,7 +1177,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       }
       if (ownership != null) {
         try {
-          await ownership.accept(status.raw, OwnershipControlSource.status);
+          await ownership.acceptStatus(
+            status.raw,
+            () => _client().ownershipSnapshot(accessToken: token),
+          );
         } on FormatException {
           /* Preserve restriction; do not invent a full login/local-sync lock. */
         }

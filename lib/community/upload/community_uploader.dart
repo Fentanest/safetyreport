@@ -1742,16 +1742,20 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
     );
     try {
       if (ownership != null) {
-        final status =
-            await CommunityAccountClient(
-              supabaseUrl: supabaseUrl,
-              publishableKey: publishableKey,
-              client: _httpClient,
-            ).status(
-              accessToken: token,
-              connectionId: ctx['connection_id'] as String?,
-            );
-        await ownership.accept(status.raw, OwnershipControlSource.status);
+        final accounts = CommunityAccountClient(
+          supabaseUrl: supabaseUrl,
+          publishableKey: publishableKey,
+          client: _httpClient,
+        );
+        final access = token;
+        final status = await accounts.status(
+          accessToken: access,
+          connectionId: ctx['connection_id'] as String?,
+        );
+        await ownership.acceptStatus(
+          status.raw,
+          () => accounts.ownershipSnapshot(accessToken: access),
+        );
         await ownership.requireAllowed();
       }
     } on OwnershipUploadHold {

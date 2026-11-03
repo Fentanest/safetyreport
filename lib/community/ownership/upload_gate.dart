@@ -18,6 +18,14 @@ import '../auth/auth_commit_fence.dart'
     show AuthExecutionContext, AuthCommitFence, AuthPhase;
 import '../auth/product_auth_fence.dart' show ProductAuthSessionReader;
 
+class OwnershipLocalRules {
+  const OwnershipLocalRules(this.excluded, this.revisionFloors);
+  final Set<String> excluded;
+
+  /// source_report_key -> minimum source revision owed (award_to_b re-read).
+  final Map<String, BigInt> revisionFloors;
+}
+
 enum OwnershipControlSource { status, receipts, denial }
 
 class OwnershipUploadHold implements Exception {
@@ -212,6 +220,35 @@ class OwnershipUploadGate {
     return applied;
   }
 
+  /// Single status entry for every caller that holds an authenticated status
+  /// body (uploader, background, gate, V3 client). A body that would RELEASE a
+  /// cached block (allowed over blocked) first needs the COMPLETE own
+  /// snapshot, applied atomically with the control; if it cannot be fetched,
+  /// is incomplete, or is not at least that revision, the block stays. Every
+  /// other body (blocked, no change, receipts/denial) goes through [accept].
+  Future<bool> acceptStatus(
+    Map response,
+    Future<OwnershipSnapshot?> Function() fetchSnapshot,
+  ) async {
+    if (!response.containsKey('account_upload')) return false;
+    final control = AccountUploadControl.parse(response['account_upload']);
+    final before = await read();
+    if (control.blocked || before?.blocked != true) {
+      return accept(response, OwnershipControlSource.status);
+    }
+    if (control.revision <= before!.revision) return false;
+    OwnershipSnapshot? snapshot;
+    try {
+      snapshot = await fetchSnapshot();
+    } catch (_) {
+      return false; // unknown is never an unlock
+    }
+    if (snapshot == null) return false;
+    final live = AccountUploadControl.parse(snapshot.accountUpload);
+    if (live.revision < control.revision) return false;
+    return acceptSnapshot(snapshot);
+  }
+
   String get _snapKey => '$key:snapshot';
 
   /// Guarded atomic apply of a COMPLETE status snapshot (D88 §5): control and
@@ -284,6 +321,93 @@ class OwnershipUploadGate {
   /// NOT a safety statement; callers also keep the server's per-event refusal.
   Future<Set<String>> excludedSourceKeys() async =>
       (await readSnapshot())?.excludedKeys ?? const {};
+
+  /// What the sender must apply locally from the applied snapshot: source keys
+  /// never to send and the minimum source revision of owed re-reads. Null when
+  /// no snapshot is applied for this owner/DB (nothing to filter).
+  Future<OwnershipLocalRules?> localRules() async {
+    final snap = await readSnapshot();
+    if (snap == null) return null;
+    final floors = <String, BigInt>{};
+    for (final r in snap.reuploads) {
+      final v = BigInt.parse(r.contentRevision);
+      final key = r.ref.sourceReportKey;
+      if (floors[key] == null || floors[key]! < v) floors[key] = v;
+    }
+    return OwnershipLocalRules(snap.excludedKeys, floors);
+  }
+
+  String get _doneKey => '$key:reupload_done';
+
+  /// Owed re-reads not yet queued at their current requirement revision.
+  /// Also forgets bookkeeping for requirements the server no longer lists
+  /// (re-accepted), so a later NEW requirement is queued again.
+  Future<List<OwnershipReupload>> pendingReuploads() async {
+    if (!await _outside()) return const [];
+    return sql((tx) async {
+      if (!await _inside(tx)) return const <OwnershipReupload>[];
+      final snap = await _snapshotIn(tx);
+      if (snap == null) return const <OwnershipReupload>[];
+      final done = await _doneIn(tx);
+      final listed = {for (final r in snap.reuploads) r.id};
+      final pruned = {
+        for (final e in done.entries)
+          if (listed.contains(e.key)) e.key: e.value,
+      };
+      if (pruned.length != done.length) await _writeDone(tx, pruned);
+      return [
+        for (final r in snap.reuploads)
+          if (pruned[r.id] != r.revision) r,
+      ];
+    });
+  }
+
+  /// Record that [r] was queued at its revision, in the caller's transaction
+  /// (same one that inserts the queue row), so a retry never queues twice.
+  Future<void> markReuploadQueued(
+    DatabaseExecutor tx,
+    OwnershipReupload r,
+  ) async {
+    final done = await _doneIn(tx);
+    done[r.id] = r.revision;
+    await _writeDone(tx, done);
+  }
+
+  Future<OwnershipSnapshot?> _snapshotIn(DatabaseExecutor tx) async {
+    final rows = await tx.query(
+      'meta',
+      columns: ['value'],
+      where: 'key=?',
+      whereArgs: [_snapKey],
+    );
+    if (rows.isEmpty) return null;
+    try {
+      return OwnershipSnapshot.fromStored(
+        jsonDecode(rows.single['value'] as String),
+        null,
+      );
+    } on FormatException {
+      return null;
+    }
+  }
+
+  Future<Map<String, String>> _doneIn(DatabaseExecutor tx) async {
+    final rows = await tx.query(
+      'meta',
+      columns: ['value'],
+      where: 'key=?',
+      whereArgs: [_doneKey],
+    );
+    if (rows.isEmpty) return {};
+    return (jsonDecode(rows.single['value'] as String) as Map)
+        .cast<String, String>();
+  }
+
+  Future<void> _writeDone(DatabaseExecutor tx, Map<String, String> done) =>
+      tx.insert('meta', {
+        'key': _doneKey,
+        'value': jsonEncode(done),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
 
   /// Automatic blocked probes are bounded across foreground/Worker restarts.
   /// Allowed accounts still query authenticated status before every batch.

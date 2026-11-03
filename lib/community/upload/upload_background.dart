@@ -222,15 +222,16 @@ Future<HeadlessGate> refreshGateHeadless(
   } catch (_) {
     return HeadlessGate.transient;
   }
+  final accounts =
+      client ??
+      CommunityAccountClient(
+        supabaseUrl: cfg.supabaseUrl,
+        publishableKey: cfg.publishableKey,
+      );
   final CommunityAccountStatus status;
   try {
     status =
-        await (client ??
-                CommunityAccountClient(
-                  supabaseUrl: cfg.supabaseUrl,
-                  publishableKey: cfg.publishableKey,
-                ))
-            .status(
+        await accounts.status(
               accessToken: token.accessToken!,
               connectionId: stored?['connection_id'] as String?,
             );
@@ -275,7 +276,10 @@ Future<HeadlessGate> refreshGateHeadless(
   await ClientNotice.save(store, status.raw['client_notice']);
   // 정상 status: 업로드 일시 중지(5절)와 필수 버전 판정(6절)을 반영한다(키가 없으면 저장값 유지).
   try {
-    await ownership?.accept(status.raw, OwnershipControlSource.status);
+    await ownership?.acceptStatus(
+      status.raw,
+      () => accounts.ownershipSnapshot(accessToken: token.accessToken!),
+    );
   } on FormatException {
     /* Upload transport waits separately; local/auth gates are unchanged. */
   }
