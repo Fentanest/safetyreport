@@ -1,0 +1,441 @@
+// D66 P2-2/P3-1: real lifecycle/producer, local SQLite and mocked external I/O.
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:safetyreport/community/auth/auth_commit_fence.dart';
+import 'package:safetyreport/services/community_auth_service.dart';
+import 'package:safetyreport/services/community_auth_config.dart';
+import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/sync_operation_admission.dart';
+import 'auth_fence_fixture.dart';
+
+class _Units implements AuthBusinessUnitProvider {
+  _Units(this.f);
+  final FenceFixture f;
+  int calls = 0;
+  @override
+  Future<T> withUnit<T>(
+    String uuid,
+    Future<T> Function(AuthExecutionContext) body,
+  ) {
+    expect(
+      SyncOperationAdmission.hasOwner,
+      isFalse,
+      reason: 'installation precedes official-account admission',
+    );
+    expect(AccountChangeGuard.current, isNull);
+    calls++;
+    return AuthExecutionContext.run(f.native, body);
+  }
+}
+
+class _Storage extends FlutterSecureStorage {
+  final mutations = <String>[];
+  bool failReads = false;
+  @override
+  Future<String?> read({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) {
+    if (failReads) throw const AuthStorageWait();
+    return super.read(key: key);
+  }
+
+  @override
+  Future<void> write({
+    required String key,
+    required String? value,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) {
+    mutations.add('write:$key');
+    return super.write(key: key, value: value);
+  }
+
+  @override
+  Future<void> delete({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) {
+    mutations.add('delete:$key');
+    return super.delete(key: key);
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late FenceFixture f;
+  late _Storage storage;
+  late CommunityAuthService auth;
+  late _Units units;
+  int bootstrapCalls = 0, httpCalls = 0;
+  final oldIdentity = LocalDbService.accountChangeIdentity;
+  final oldKakao = LocalDbService.currentKakaoId;
+  String session({String? access}) => jsonEncode({
+    'user_id': 'A',
+    'login_instance': 'A-1',
+    'access_token': access ?? 'synthetic',
+    'refresh_token': 'synthetic-refresh',
+    'expires_at': 4102444800,
+    'state': 'active',
+    'display_name': 'synthetic',
+    'kakao_id': '910001',
+    'connected_at': '2026-10-01T00:00:00Z',
+  });
+  AuthProductResources resources({String uuid = 'db-1'}) =>
+      AuthProductResources(
+        store: f.store,
+        dbUuid: uuid,
+        protection: f.protection,
+        businessUnits: units,
+      );
+  setUp(() async {
+    AuthCommitFenceBindings.productBootstrap = null;
+    AuthCommitFenceBindings.sessionTransitions = null;
+    AuthCommitFenceBindings.businessUnits = null;
+    f = FenceFixture();
+    await f.open();
+    databaseFactory = databaseFactoryFfi;
+    await databaseFactory.setDatabasesPath(f.dir.path);
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({
+      CommunityAuthService.sessionKey: session(),
+    });
+    storage = _Storage();
+    units = _Units(f);
+    bootstrapCalls = 0;
+    httpCalls = 0;
+    auth = CommunityAuthService(
+      storage: storage,
+      config: CommunityAuthConfig.validate(
+        url: 'https://proj.supabase.test',
+        key: 'sb_publishable_test',
+      ),
+      client: MockClient((_) async {
+        httpCalls++;
+        return http.Response('', 204);
+      }),
+    );
+    LocalDbService.currentKakaoId = () async => '910001';
+    LocalDbService.accountChangeIdentity = () async => (
+      kakaoId: '910001',
+      fingerprint: 'synthetic',
+      connectedAt: 'synthetic-session',
+    );
+  });
+  tearDown(() async {
+    auth.state.dispose();
+    AuthCommitFenceBindings.productBootstrap = null;
+    AuthCommitFenceBindings.sessionTransitions = null;
+    AuthCommitFenceBindings.businessUnits = null;
+    LocalDbService.accountChangeIdentity = oldIdentity;
+    LocalDbService.currentKakaoId = oldKakao;
+    await LocalDbService.closeDb();
+    await f.close();
+  });
+  Future<void> expectUntouched(String before, String stamp) async {
+    expect(await storage.read(key: CommunityAuthService.sessionKey), before);
+    expect(storage.mutations, isEmpty);
+    expect((await f.fence.readAuthority())!.stamp, stamp);
+    expect(f.protection.enters, 0);
+    expect(httpCalls, 0);
+  }
+
+  for (final failure in [
+    const AuthFenceWait('store_unavailable'),
+    const AuthStorageWait(),
+    const AuthFenceWait('bootstrap_unavailable'),
+  ]) {
+    test(
+      'main Future.wait completes after $failure; later session entrance retries install',
+      () async {
+        final before = session(),
+            stamp = (await f.fence.readAuthority())!.stamp;
+        AuthCommitFenceBindings.productBootstrap = () async {
+          bootstrapCalls++;
+          if (bootstrapCalls == 1) throw failure;
+          return resources();
+        };
+        var sibling = false, afterJoin = false;
+        await Future.wait<void>([
+          Future<void>(() {
+            sibling = true;
+          }),
+          auth.load(),
+        ]).then((_) {
+          afterJoin = true;
+        });
+        expect(sibling, isTrue);
+        expect(afterJoin, isTrue);
+        expect(auth.state.value.phase, CommunityAccountPhase.reauthRequired);
+        expect(auth.state.value.notice, isNotEmpty);
+        expect(AuthCommitFenceBindings.sessionTransitions, isNull);
+        await expectUntouched(before, stamp);
+        // No second load: the actual identity-changing entrance retries installation.
+        await auth.disconnect();
+        expect(bootstrapCalls, 2);
+        expect(
+          AuthCommitFenceBindings.sessionTransitions,
+          isA<ControllerSessionTransitions>(),
+        );
+        expect((await f.fence.readAuthority())!.phase, AuthPhase.loggedOut);
+        expect(
+          await storage.read(key: CommunityAuthService.sessionKey),
+          isNull,
+        );
+        expect(f.protection.enters, 1);
+      },
+    );
+  }
+
+  test(
+    'concurrent failed loads join one install; next load retries and restores view only',
+    () async {
+      final entered = Completer<void>(), release = Completer<void>();
+      AuthCommitFenceBindings.productBootstrap = () async {
+        bootstrapCalls++;
+        if (bootstrapCalls == 1) {
+          entered.complete();
+          await release.future;
+          throw const AuthStorageWait();
+        }
+        return resources();
+      };
+      final stamp = (await f.fence.readAuthority())!.stamp;
+      final a = auth.load();
+      await entered.future;
+      final b = auth.load();
+      release.complete();
+      await Future.wait([a, b]);
+      expect(bootstrapCalls, 1);
+      expect(auth.state.value.phase, CommunityAccountPhase.reauthRequired);
+      await expectUntouched(session(), stamp);
+      await auth.load();
+      expect(bootstrapCalls, 2);
+      expect(auth.state.value.phase, CommunityAccountPhase.connected);
+      await expectUntouched(session(), stamp);
+    },
+  );
+
+  test(
+    'bootstrap DB mismatch is startup Wait; direct install remains strict and retryable',
+    () async {
+      final stamp = (await f.fence.readAuthority())!.stamp;
+      AuthCommitFenceBindings.productBootstrap = () async {
+        bootstrapCalls++;
+        return resources(uuid: 'other-db');
+      };
+      await auth.load();
+      expect(auth.state.value.phase, CommunityAccountPhase.reauthRequired);
+      await expectUntouched(session(), stamp);
+      await expectLater(
+        AuthProductLifecycle.ensureInstalled(),
+        throwsA(waitCode('db_replaced')),
+      );
+      expect(bootstrapCalls, 2);
+      expect(AuthCommitFenceBindings.sessionTransitions, isNull);
+      expect(await f.store.meta('db_incarnation'), 'db-1');
+      AuthCommitFenceBindings.productBootstrap = () async => resources();
+      await auth.load();
+      expect(auth.state.value.phase, CommunityAccountPhase.connected);
+    },
+  );
+
+  test(
+    'no provider or unreadable storage stays waiting without credential cleanup',
+    () async {
+      await auth.load();
+      expect(auth.state.value.phase, CommunityAccountPhase.reauthRequired);
+      expect(storage.mutations, isEmpty);
+      storage.failReads = true;
+      AuthCommitFenceBindings.productBootstrap = () async =>
+          throw const AuthStorageWait();
+      await auth.load();
+      expect(auth.state.value.phase, CommunityAccountPhase.reauthRequired);
+      expect(storage.mutations, isEmpty);
+    },
+  );
+
+  test(
+    'typed Wait after installation during foreign-session retirement also completes load',
+    () async {
+      final foreign =
+          'x.${base64Url.encode(utf8.encode('{"iss":"https://other.test/auth/v1"}'))}.x';
+      FlutterSecureStorage.setMockInitialValues({
+        CommunityAuthService.sessionKey: session(access: foreign),
+      });
+      AuthCommitFenceBindings.productBootstrap = () async => resources();
+      f.protection.deny = true;
+      final before = await storage.read(key: CommunityAuthService.sessionKey);
+      final stamp = (await f.fence.readAuthority())!.stamp;
+      await auth.load();
+      expect(auth.state.value.phase, CommunityAccountPhase.reauthRequired);
+      expect(await storage.read(key: CommunityAuthService.sessionKey), before);
+      expect(storage.mutations, isEmpty);
+      expect((await f.fence.readAuthority())!.stamp, stamp);
+      expect(httpCalls, 0);
+    },
+  );
+
+  test(
+    'unrelated bootstrap programming failure is not reclassified as a typed Wait',
+    () async {
+      final failure = StateError('unexpected bootstrap defect');
+      AuthCommitFenceBindings.productBootstrap = () async => throw failure;
+      await expectLater(auth.load(), throwsA(same(failure)));
+      expect(storage.mutations, isEmpty);
+    },
+  );
+
+  test(
+    'official-account entrance retries failed startup install before admission/effects',
+    () async {
+      AuthCommitFenceBindings.productBootstrap = () async {
+        bootstrapCalls++;
+        if (bootstrapCalls <= 2) throw const AuthFenceWait('store_unavailable');
+        return resources();
+      };
+      await auth.load();
+      final stamp = (await f.fence.readAuthority())!.stamp;
+      await expectLater(
+        LocalDbService.prepareOfficialAccountChange(
+          resetRequired: false,
+          targetUsername: 'synthetic-a',
+        ),
+        throwsA(waitCode('store_unavailable')),
+      );
+      expect(bootstrapCalls, 2);
+      expect(SyncOperationAdmission.hasOwner, isFalse);
+      expect(
+        await LocalDbService.getMeta(LocalDbService.officialChangePendingKey),
+        isNull,
+      );
+      expect((await f.fence.readAuthority())!.stamp, stamp);
+      expect(storage.mutations, isEmpty);
+      final restartRequired = await LocalDbService.prepareOfficialAccountChange(
+        resetRequired: false,
+        targetUsername: 'synthetic-a',
+      );
+      expect(
+        restartRequired,
+        isFalse,
+        reason: 'initial binding needs no reset/restart',
+      );
+      expect(
+        await LocalDbService.getMeta(LocalDbService.kakaoMemberMetaKey),
+        '910001',
+      );
+      expect(bootstrapCalls, 3);
+      expect(
+        AuthCommitFenceBindings.sessionTransitions,
+        isA<ControllerSessionTransitions>(),
+      );
+      expect((await f.fence.readAuthority())!.phase, AuthPhase.stable);
+      expect(f.protection.enters, 1);
+      expect(SyncOperationAdmission.hasOwner, isFalse);
+      expect(httpCalls, 0);
+    },
+  );
+
+  test(
+    'unconfigured installation remains unconfigured while startup waits',
+    () async {
+      final service = CommunityAuthService(
+        storage: storage,
+        config: CommunityAuthConfig.validate(url: '', key: ''),
+      );
+      addTearDown(service.state.dispose);
+      AuthCommitFenceBindings.productBootstrap = () async =>
+          throw const AuthStorageWait();
+      await service.load();
+      expect(service.state.value.phase, CommunityAccountPhase.unconfigured);
+      expect(service.state.value.account, isNull);
+      expect(storage.mutations, isEmpty);
+    },
+  );
+
+  test(
+    'startup Wait preserves an explicit candidate already awaiting confirmation',
+    () async {
+      final service = CommunityAuthService(
+        storage: storage,
+        config: CommunityAuthConfig.validate(
+          url: 'https://proj.supabase.test',
+          key: 'sb_publishable_test',
+        ),
+        launcher: (_) async => true,
+        client: MockClient(
+          (r) async => http.Response(
+            jsonEncode(
+              r.url.path.endsWith('/user')
+                  ? {
+                      'id': 'A',
+                      'identities': [
+                        {'provider': 'kakao', 'id': '910001'},
+                      ],
+                    }
+                  : {
+                      'access_token': 'synthetic-new',
+                      'refresh_token': 'synthetic-new-refresh',
+                      'expires_at': 4102444800,
+                      'user': {'id': 'A'},
+                    },
+            ),
+            200,
+          ),
+        ),
+      );
+      addTearDown(service.state.dispose);
+      await service.startLogin();
+      expect(
+        await service.handleCallbackLink(
+          'com.fentanest.mysafetyreport://auth/callback?code=synthetic',
+        ),
+        CommunityLinkOutcome.confirmRequired,
+      );
+      final candidate = service.state.value.candidate;
+      final writes = List.of(storage.mutations);
+      final stamp = (await f.fence.readAuthority())!.stamp;
+      AuthCommitFenceBindings.productBootstrap = () async =>
+          throw const AuthStorageWait();
+      await service.load();
+      expect(service.state.value.phase, CommunityAccountPhase.confirmRequired);
+      expect(service.state.value.candidate, same(candidate));
+      expect(storage.mutations, writes);
+      expect((await f.fence.readAuthority())!.stamp, stamp);
+    },
+  );
+
+  test(
+    'main production startup still joins the actual load future before continuing',
+    () {
+      final main = File('lib/main.dart').readAsStringSync();
+      final start = main.indexOf('await Future.wait<void>([');
+      final end = main.indexOf(']);', start);
+      expect(start, greaterThanOrEqualTo(0));
+      expect(end, greaterThan(start));
+      expect(main.substring(start, end), contains('communityAuth.load()'));
+      expect(main.indexOf('registerM1fAuthProduct('), lessThan(start));
+    },
+  );
+}

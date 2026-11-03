@@ -38,6 +38,23 @@ Astra 정본 SHA256 `2d1fc60cf4828f2e58aa2d5071a47ab73364fd625059f74fc4fc6500927
 동일 intent 재시도는 같은 plan을 유지하여 effect를 반복하지 않는다.
 공식 계정 변경은 #23의 personal 준비/receipt 복구가 필요하며 공통 시작 복구가 추정하지 않는다.
 
+## 시작의 typed Wait와 재설치
+
+`CommunityAuthService.load()`는 `AuthProductLifecycle.start()`의 공급 부재 및
+`AuthFenceWait`(`AuthStorageWait` 포함)를 UI의 reauth/대기로 처리한다. 앱·staging의
+`Future.wait` 시작 join을 이 typed Wait로 중단하지 않는다. 설정이 없으면 unconfigured를
+유지하며, 이미 진행 중인 로그인/candidate는 기존 load 규칙대로 보존한다.
+
+이 경로는 credential·pending login·canonical auth 행을 지우거나 고쳐 설치를 성공시키지
+않는다. 현재 자료는 표시용으로만 읽고, raw/credential이 불명이어도 connected로 추정하지
+않는다. 예상하지 않은 프로그래밍/비계약 예외까지 성공으로 바꾸지는 않는다.
+
+설치 실패는 기존 single-flight `finally`에서 비워지므로 다음 load/명시적 세션 변경 입구가
+`ensureInstalled()`를 재시도한다. 공식 계정 변경도 admission·native 보호·개인 DB 효과 전에
+이를 호출한다. 입구의 직접 설치/인증 변경은 계속 typed Wait를 전달하며, 시작 UI의 흡수를
+업무 권한이나 pending 해소로 사용하지 않는다. UUID 불일치 검사는 그대로이고 새 UUID를
+발급해 맞추지 않는다. M2 제품 포트의 capture/실행/writer 합성은 별도 계약 게이트다.
+
 ## provider 없는 초기화
 
 secure session key가 **실제로 없음(null)**이 확인되면 mode/config cleanup은 활성

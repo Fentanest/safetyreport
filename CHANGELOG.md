@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-11-03 — Authprod 1단계 타입·준비 수명 고정
+
+- 공통 AuthSqlAction/UnitSqlRunner·opaque ticket·core delegate·제품 session reader와 per-unit Prepared/Start/Skip 기반을 추가했다. 원 writer Future를 등록·join하고 context/executor 결합 및 caught guard 실패 rollback을 유지한다.
+- SliceContext의 authSession/writeRunner/execution과 lazy services 타입을 고정했다. 기존 M2 소비/유닛 목록은 아직 전환하지 않으며 store API는 수정하지 않았다.
+- 실제 product bridge/core/SQLite 공통 시험 helper와 준비·취소·foreign ticket·false/cleanup·timeout 기반 시험을 추가했다. 고정 API는 `docs/auth/authorized-sql-contract.md`.
+
+## 2026-11-03 — D66 시작 Wait 및 공식 계정 변경 재설치
+
+- 커뮤니티 인증 load가 보호 서비스의 typed Wait/공급 부재를 표시 대기로 처리해 앱 시작 Future.wait를 계속 진행한다. credential·canonical 인증 행을 변경하지 않고, 로그인/candidate 진행 상태는 유지한다.
+- 공식 계정 변경 입구가 admission·개인 DB 효과 전에 ensureInstalled를 재시도한다. UUID·전환 보호 검사는 유지하며 직접 인증 변경의 typed 실패를 숨기지 않는다.
+- 시작 실패→load/명시 세션 변경/공식 계정 변경 재시도, 단일 설치·원본 보존·시작 join 회귀를 추가했다. P2-1 제품 포트 합성은 Astra 계약 대기이며 유닛 목록은 수정하지 않았다.
+
 ## 미출시
 
 - 통계 지도 기준을 바꾸는 조회가 지연되거나 실패해도, 표시 중인 핀의 기준에 맞는 신고 목록을 유지합니다.
