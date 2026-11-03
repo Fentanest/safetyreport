@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../community/ownership/common_status.dart';
 import '../community/ownership/upload_gate.dart';
 import '../community/ownership/support_summary.dart';
 import '../community/ownership/support_export.dart';
@@ -13,6 +14,54 @@ import '../community/gate/community_account_client.dart';
 import '../services/community_auth_service.dart';
 import '../services/community_auth_config.dart';
 import '../services/app_version.dart';
+
+/// D86: identity material is attached to the public GitHub issue. Nothing is
+/// sent automatically, and nobody but the repository administrator deletes it.
+const ownershipPublicAttachmentGuide =
+    '본인 확인이 필요하면 마스킹 요약 파일과 안전신문고 공식 페이지 화면(스크린샷)을 공개 GitHub 이슈에 직접 첨부해 주세요. '
+    '이슈와 첨부는 누구나 볼 수 있습니다. 스크린샷은 앱이 자동으로 보내거나 요약에 넣지 않으며, '
+    '확인에 필요하지 않은 차량번호·사진·정확한 위치·비밀번호나 토큰은 가린 뒤 첨부해 주세요. '
+    '확인 후 저장소 관리자가 이슈를 삭제하지만, 알림 메일이나 외부에 남은 사본까지 지워진다고 보장하지는 않습니다.';
+
+/// Own exclusions / pending re-reads from the applied status snapshot (D88).
+/// Plain Korean only; no internal codes, no other account's data.
+class OwnershipExclusionNotice extends StatelessWidget {
+  const OwnershipExclusionNotice({super.key, required this.snapshot});
+  final OwnershipSnapshot snapshot;
+  static String label(OwnershipReportRef ref) => ref.reportNumber ?? '신고번호 없음';
+  @override
+  Widget build(BuildContext context) {
+    if (snapshot.exclusions.isEmpty && snapshot.reuploads.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (snapshot.exclusions.isNotEmpty) ...[
+              Text(
+                '운영자 확인으로 공유에서 제외된 신고 ${snapshot.exclusions.length}건',
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
+              const Text('이 신고는 다시 전송하지 않습니다. 기기에 있는 원본과 다른 신고는 그대로입니다.'),
+              for (final e in snapshot.exclusions) Text('· ${label(e.ref)}'),
+            ],
+            if (snapshot.reuploads.isNotEmpty) ...[
+              Text(
+                '다시 확인해 전송할 신고 ${snapshot.reuploads.length}건',
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
+              const Text('운영자 확인으로 이 계정의 신고로 인정되어 정상 절차로 다시 확인합니다.'),
+              for (final r in snapshot.reuploads) Text('· ${label(r.ref)}'),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
 
 class OwnershipUploadCard extends StatelessWidget {
   const OwnershipUploadCard({
@@ -43,6 +92,8 @@ class OwnershipUploadCard extends StatelessWidget {
           const Text(
             '같은 신고 데이터가 다른 카카오 계정에서도 확인되어 공유 업로드를 보류했습니다. 운영자에게 문의해 주세요. 기기의 신고 자료는 삭제되지 않습니다.',
           ),
+          const SizedBox(height: 8),
+          const Text(ownershipPublicAttachmentGuide),
           SelectableText('문의 ID: ${control.inquiryId}'),
           Text('보류 시각: ${control.blockedAt?.toIso8601String()}'),
           TextButton.icon(
@@ -88,6 +139,7 @@ class OwnershipUploadCardHost extends StatefulWidget {
 class _OwnershipUploadCardHostState extends State<OwnershipUploadCardHost> {
   AccountUploadControl? _control;
   String? _receiptNote;
+  OwnershipSnapshot? _snapshot;
   int _loadSerial = 0;
   final _auth = CommunityAuthService.instance;
   bool _busy = false;
@@ -137,6 +189,7 @@ class _OwnershipUploadCardHostState extends State<OwnershipUploadCardHost> {
       final store = await CommunityStore.open();
       final gate = await OwnershipUploadGate.forStore(store);
       final control = await gate?.read();
+      final snapshot = await gate?.readSnapshot();
       String? note;
       if (gate != null) {
         final context = await store.activeContext();
@@ -165,7 +218,12 @@ class _OwnershipUploadCardHostState extends State<OwnershipUploadCardHost> {
         return;
       }
       if (serial != _loadSerial) return;
-      if (mounted) setState(() => _receiptNote = note);
+      if (mounted) {
+        setState(() {
+          _receiptNote = note;
+          _snapshot = snapshot;
+        });
+      }
       if (mounted) {
         setState(() => _control = control?.blocked == true ? control : null);
       }
@@ -184,8 +242,15 @@ class _OwnershipUploadCardHostState extends State<OwnershipUploadCardHost> {
       final gate = await _gate();
       final token = await CommunityAuthService.instance.getAccessToken();
       if (gate == null || token == null) throw StateError('not_verified');
-      final response = await _client().status(accessToken: token);
-      await gate.accept(response.raw, OwnershipControlSource.status);
+      // Complete snapshot first: release needs the higher allowed revision AND
+      // the full lists, applied in one guarded transaction.
+      final snapshot = await _client().ownershipSnapshot(accessToken: token);
+      if (snapshot != null) {
+        await gate.acceptSnapshot(snapshot);
+      } else {
+        final response = await _client().status(accessToken: token);
+        await gate.accept(response.raw, OwnershipControlSource.status);
+      }
       await _load();
     });
   }
@@ -295,12 +360,18 @@ class _OwnershipUploadCardHostState extends State<OwnershipUploadCardHost> {
   });
   @override
   Widget build(BuildContext context) => _control == null
-      ? (_receiptNote == null
-            ? const SizedBox.shrink()
-            : Padding(
+      ? Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (_receiptNote != null)
+              Padding(
                 padding: const EdgeInsets.all(8),
                 child: Text(_receiptNote!),
-              ))
+              ),
+            if (_snapshot != null)
+              OwnershipExclusionNotice(snapshot: _snapshot!),
+          ],
+        )
       : OwnershipUploadCard(
           control: _control!,
           busy: _busy,
@@ -333,6 +404,7 @@ Future<OwnershipSupportSummary?> previewOwnershipSummary(
                   const Text(
                     'GitHub 문의와 첨부는 공개됩니다. 첨부 없이 문의 ID만으로도 문의할 수 있습니다.',
                   ),
+                  const Text(ownershipPublicAttachmentGuide),
                   for (var i = 0; i < summary.evidence.length; i++)
                     Column(
                       children: [

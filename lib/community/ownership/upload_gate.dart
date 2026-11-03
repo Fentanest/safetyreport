@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'admission.dart';
+import 'common_status.dart';
 export 'admission.dart'
     show
         AccountUploadControl,
@@ -210,6 +211,79 @@ class OwnershipUploadGate {
     if (applied && await _outside()) notifyChanged();
     return applied;
   }
+
+  String get _snapKey => '$key:snapshot';
+
+  /// Guarded atomic apply of a COMPLETE status snapshot (D88 §5): control and
+  /// the exclusion/reupload lists commit in ONE transaction under the same
+  /// owner/DB/login checks as [accept]. A blocked control is stored as-is; an
+  /// allowed control releases only through here, so lists are never missing at
+  /// release. Older snapshot or control revisions are ignored (no regression).
+  /// ACK/receipt/queue bytes are not touched.
+  Future<bool> acceptSnapshot(OwnershipSnapshot snapshot) async {
+    final control = AccountUploadControl.parse(snapshot.accountUpload);
+    if (!await _outside()) return false;
+    final applied = await sql<bool>((tx) async {
+      if (!await _inside(tx)) return false;
+      final before = await _read(tx);
+      if (before != null && control.revision < before.revision) return false;
+      final old = await tx.query(
+        'meta',
+        columns: ['value'],
+        where: 'key=?',
+        whereArgs: [_snapKey],
+      );
+      if (old.isNotEmpty) {
+        final prev = BigInt.tryParse(
+          (jsonDecode(old.single['value'] as String) as Map)['revision']
+                  as String? ??
+              '',
+        );
+        if (prev != null && prev > BigInt.parse(snapshot.revision)) {
+          return false;
+        }
+      }
+      await tx.insert('meta', {
+        'key': key,
+        'value': jsonEncode(control.toJson()),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      await tx.insert('meta', {
+        'key': _snapKey,
+        'value': snapshot.compact,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      return true;
+    });
+    if (applied && await _outside()) notifyChanged();
+    return applied;
+  }
+
+  /// Applied snapshot for THIS owner/DB only; null if none or corrupt.
+  Future<OwnershipSnapshot?> readSnapshot() async {
+    if (!await _outside()) return null;
+    return sql((tx) async {
+      if (!await _inside(tx)) return null;
+      final rows = await tx.query(
+        'meta',
+        columns: ['value'],
+        where: 'key=?',
+        whereArgs: [_snapKey],
+      );
+      if (rows.isEmpty) return null;
+      try {
+        return OwnershipSnapshot.fromStored(
+          jsonDecode(rows.single['value'] as String),
+          null,
+        );
+      } on FormatException {
+        return null;
+      }
+    });
+  }
+
+  /// Exact source keys the sender must not (re)send. Unknown => empty set is
+  /// NOT a safety statement; callers also keep the server's per-event refusal.
+  Future<Set<String>> excludedSourceKeys() async =>
+      (await readSnapshot())?.excludedKeys ?? const {};
 
   /// Automatic blocked probes are bounded across foreground/Worker restarts.
   /// Allowed accounts still query authenticated status before every batch.

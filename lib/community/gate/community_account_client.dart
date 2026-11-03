@@ -1,4 +1,5 @@
 import '../cloud_availability.dart';
+import '../ownership/common_status.dart';
 import '../ownership/support_summary.dart';
 import '../ownership/upload_gate.dart';
 import '../community_store.dart' show newUuidV4;
@@ -65,6 +66,48 @@ class CommunityAccountClient {
     }, accessToken);
     return CommunityAccountStatus.parse(json);
   }
+
+  /// Authenticated own status v2 (server contract 1ab14247). One page; the
+  /// collector pages a complete snapshot. `ready:false` returns null.
+  Future<OwnershipStatusPage?> ownershipStatusPage({
+    required String accessToken,
+    required String? snapshotRevision,
+    required String? afterExclusionId,
+    required String? afterReuploadId,
+    int limit = 100,
+  }) async {
+    try {
+      final value =
+          await _postAbsolute('community-ingest-v3/ownership-status', {
+            'protocol': 3,
+            'request_id': newUuidV4(),
+            'snapshot_revision': snapshotRevision,
+            'after_exclusion_id': afterExclusionId,
+            'limit': limit,
+            'after_reupload_id': afterReuploadId,
+          }, accessToken);
+      return OwnershipStatusPage.parse(value);
+    } on CommunityAccountError catch (e) {
+      if (e.code == 'ownership_snapshot_changed') {
+        throw const OwnershipSnapshotChanged();
+      }
+      rethrow;
+    }
+  }
+
+  Future<OwnershipSnapshot?> ownershipSnapshot({required String accessToken}) =>
+      OwnershipSnapshotCollector(
+        ({
+          required snapshotRevision,
+          required afterExclusionId,
+          required afterReuploadId,
+        }) => ownershipStatusPage(
+          accessToken: accessToken,
+          snapshotRevision: snapshotRevision,
+          afterExclusionId: afterExclusionId,
+          afterReuploadId: afterReuploadId,
+        ),
+      ).collect();
 
   Future<OwnershipSupportResponse> ownershipSupportSummary({
     required String accessToken,

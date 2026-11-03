@@ -26,6 +26,10 @@ void main() {
       expect(find.text('공유 업로드가 보류되었습니다'), findsOneWidget);
       expect(find.textContaining('기기의 신고 자료는 삭제되지 않습니다.'), findsOneWidget);
       expect(find.text('문의 ID: $inquiry'), findsOneWidget);
+      expect(find.text(ownershipPublicAttachmentGuide), findsOneWidget);
+      expect(ownershipPublicAttachmentGuide, contains('스크린샷'));
+      expect(ownershipPublicAttachmentGuide, contains('저장소 관리자'));
+      expect(ownershipPublicAttachmentGuide, isNot(contains('누구나 삭제')));
       expect(find.text('차단 해제'), findsNothing);
       await tester.tap(find.text('문의하기'));
       await tester.tap(find.text('마스킹 요약 저장·공유'));
@@ -55,6 +59,7 @@ void main() {
       );
       await tester.tap(find.text('preview'));
       await tester.pumpAndSettle();
+      expect(find.text(ownershipPublicAttachmentGuide), findsOneWidget);
       await tester.tap(find.text('신고 날짜'));
       await tester.pumpAndSettle();
       final text = tester
