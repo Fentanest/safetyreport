@@ -108,6 +108,10 @@ class ChallengeHttpTransport implements ChallengeTransport {
     }
     bool? recovery;
     var pinnedNow = false;
+    // True once ANY attempt of this call entered the raw sink (a 401 included):
+    // the body of such a request is no longer "never sent" (D95: a 401 is an
+    // attempt) and its pin must never be reset.
+    var submittedAny = false;
     for (var attempt = 0; attempt < 2; attempt++) {
       try {
         await ownership?.requireAllowed();
@@ -219,6 +223,7 @@ class ChallengeHttpTransport implements ChallengeTransport {
             notAfter: job.challenge.expiresAt,
           ),
         );
+        submittedAny = true; // the raw sink was entered (response received)
       } on V3Failure catch (e) {
         if (e.code == 'request_expired') return const ReceivedExpired();
         if (e.code == 'context_mismatch') {
@@ -230,7 +235,9 @@ class ChallengeHttpTransport implements ChallengeTransport {
         // Refused before the raw submission with a body pin made in THIS call:
         // nothing left the device, so the ID goes back to "unprepared" and the
         // next attempt builds from the then-current view.
-        if (pinnedNow && e.code != 'ownership_rebuild_required') {
+        if (pinnedNow &&
+            !submittedAny &&
+            e.code != 'ownership_rebuild_required') {
           await ownership?.unprepareReceivedPin(requestId);
         }
         if (e.code == 'ownership_rebuild_required') {
