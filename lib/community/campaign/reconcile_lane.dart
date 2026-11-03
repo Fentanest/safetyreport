@@ -10,7 +10,7 @@ import 'dart:typed_data';
 import 'package:community_attestation/community_attestation.dart'
     show AndroidAttestationProvider;
 import 'package:http/http.dart' as http;
-import 'package:sqflite/sqflite.dart' show DatabaseExecutor, DatabaseFactory;
+import 'package:sqflite/sqflite.dart' show DatabaseFactory;
 
 import '../../services/community_auth_config.dart';
 import '../../services/community_auth_service.dart';
@@ -19,6 +19,7 @@ import '../community_store.dart' show CommunityStore;
 import '../v3/client.dart' show V3Api, V3Http;
 import '../v3/wire.dart' show v3Hash;
 import 'campaign_store.dart';
+import '../auth/authorized_sql.dart' as auth;
 import 'reconcile_model.dart';
 import 'reconcile_rec_store.dart';
 import 'reconcile_scope_fence.dart';
@@ -28,6 +29,8 @@ import 'run_key.dart';
 
 Future<StepResult> runReconcileStep({
   required CampaignRunKey key,
+  required CommunityStore store,
+  required auth.UnitSqlRunner writeRunner,
   required int expectedAttemptSeq,
   required String leaseToken,
   required String runId,
@@ -38,7 +41,7 @@ Future<StepResult> runReconcileStep({
   /// tx 안 ScopeFence. 직접 주입하거나(M1f 등), 공통 AuthCommitFence의 [ticket]+[authVerifier]를
   /// 주면 제품 기본 구현([campaignProductScopeFence], 소비 쪽만)을 쓴다. 둘 다 없으면
   /// 시작하지 않는다(true로 열리는 fallback 없음 — 공통 서비스 공급이 없으면 대기).
-  Future<bool> Function(DatabaseExecutor tx)? scopeFence,
+  ReconcileScopeCheck? scopeFence,
   AuthTicketView? ticket,
   AuthTxVerifier? authVerifier,
 
@@ -46,7 +49,6 @@ Future<StepResult> runReconcileStep({
   /// fallback을 두지 않는다.
   required Future<bool> Function() current,
   ReconcileUnitGuard guard = const AlwaysValidGuard(),
-  CommunityStore? store,
   DatabaseFactory? dbFactory,
   V3Api? api,
   http.Client? httpClient,
@@ -58,15 +60,21 @@ Future<StepResult> runReconcileStep({
   if (scopeFence == null && (ticket == null || authVerifier == null)) {
     throw ArgumentError('scopeFence 또는 AuthTicket+AuthTxVerifier가 필요하다');
   }
-  final owned = store ?? await CommunityStore.open(factory: dbFactory);
-  final campaignStore = CampaignStore(owned.db);
-  await campaignStore.init();
-  await RecStore.init(owned.db);
+  final owned = store;
+  final campaignStore = CampaignStore(owned.db, writeRunner: writeRunner);
+  await writeRunner<void>((tx, wc) async {
+    await campaignStore.init(tx);
+    await RecStore.init(tx);
+  });
   final session = await sessionFactory();
   final sessionScope = Map<String, Object?>.from(session.signingScope);
-  final alloc = sequenceAllocator ??
-      () => const AndroidAttestationProvider().nextSequence(v3Hash(session.sessionId));
-  final V3Api v3api = api ??
+  final alloc =
+      sequenceAllocator ??
+      () => const AndroidAttestationProvider().nextSequence(
+        v3Hash(session.sessionId),
+      );
+  final V3Api v3api =
+      api ??
       () {
         final config = CommunityAuthConfig.fromEnvironment;
         final auth = CommunityAuthService.instance;
@@ -74,18 +82,22 @@ Future<StepResult> runReconcileStep({
           origin: config.supabaseUrl,
           publicKey: config.publishableKey,
           client: httpClient ?? http.Client(),
-          token: token ??
-              ({String? rejected}) async =>
-                  (await auth.getAccessTokenResult(rejected: rejected)).accessToken,
+          token:
+              token ??
+              ({String? rejected}) async => (await auth.getAccessTokenResult(
+                rejected: rejected,
+              )).accessToken,
           current: current,
         );
       }();
   final sender = CampaignReconcileSender(
     store: campaignStore,
+    writeRunner: writeRunner,
     transport: V3HttpReconcileTransport(v3api),
     sign: (bytes) async => (await sign(Uint8List.fromList(bytes))).toList(),
     sequenceAllocator: alloc,
-    scopeFence: scopeFence ??
+    scopeFence:
+        scopeFence ??
         campaignProductScopeFence(
           key: key,
           ticket: ticket!,

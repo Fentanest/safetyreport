@@ -1,5 +1,6 @@
 // R3-P2-B: reconcile의 **모든** 쓰기 tx는 pre·post fence와 전체 rollback (Astra §4).
 // 결정적 주입: "이 tx가 방금 쓴 행이 보이면 UnitFence가 닫힌다" (= pre는 통과, post에서 철회).
+import '../../support/algorithm_sql_runner.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/campaign/manifest.dart';
 import 'package:safetyreport/community/campaign/reconcile_decide.dart';
@@ -175,11 +176,12 @@ void main() {
         t0,
       );
       final settler = ReconcileSettler(
+        writeRunner: algorithmSqlRunner((h.store).db),
         store: h.store,
         key: keyOf(),
         leaseToken: owner,
         guard: recRow('corrupt'),
-        scopeFence: (tx) async => true,
+        scopeFence: (tx, wc) async => true,
         clock: () => t0,
       );
       final out = await settler.settle(
@@ -213,11 +215,12 @@ void main() {
         t0,
       );
       final settler = ReconcileSettler(
+        writeRunner: algorithmSqlRunner((h.store).db),
         store: h.store,
         key: keyOf(),
         leaseToken: owner,
         guard: recRow('corrupt'),
-        scopeFence: (tx) async => true,
+        scopeFence: (tx, wc) async => true,
         clock: () => t0,
       );
       final out = await settler.settle(
@@ -273,6 +276,7 @@ void main() {
       await gcQuarantine(h2.db);
       final g = PostRevokeGuard('v3_client_state', "key LIKE 'gcres:%'");
       final gcRevoked = ReconcileGc(
+      writeRunner: algorithmSqlRunner((h2.store).db),
         executionGuard: const GcTestGuard(),
         challengePolicy: GcChallengePolicy.disabled,
         store: h2.store,
@@ -291,6 +295,7 @@ void main() {
       );
       // 대조군: 철회가 없으면 기록된다
       final r2 = await ReconcileGc(
+      writeRunner: algorithmSqlRunner((h2.store).db),
         executionGuard: const GcTestGuard(),
         challengePolicy: GcChallengePolicy.disabled,
         store: h2.store,

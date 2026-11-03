@@ -11,6 +11,10 @@ import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
 
 import 'run_key.dart';
+import '../auth/auth_commit_fence.dart' as core;
+import '../auth/authorized_sql.dart' as auth;
+import '../auth/product_auth_fence.dart' show authorizedV3StateRoot;
+import '../v3/persistence.dart' show V3WriteExecutor;
 
 /// Durable campaign states. `complete` is only reachable through
 /// [CampaignStore.markCompleteCertified] with a verified server certificate;
@@ -182,12 +186,104 @@ ON campaign_runs(account_id, dataset_key, local_dataset_id, generation)
 /// `reviews/mobile-7f82a1b6.md`). Reads combined with writes in one
 /// transaction must use the same executor throughout.
 class CampaignStore {
-  CampaignStore(this.db);
+  CampaignStore(this.db, {this.writeRunner})
+    : _sql = null, _authTicket = null, _authContext = null, _fixtureSql = null;
+
+  /// Explicit standalone algorithm/seed fixture. It cannot be used from an
+  /// ordinary unit or common writer zone; product roots use writeRunner.
+  CampaignStore.sqlFixture(this.db, {required V3WriteExecutor transaction})
+    : writeRunner = null, _fixtureSql = transaction,
+      _sql = null, _authTicket = null, _authContext = null;
+
+  /// SQL-only view inside the common writer's original transaction. Creating
+  /// this view never opens another transaction or acquires another permit.
+  CampaignStore.inWrite(
+    this.db, {
+    required Transaction executor,
+    required auth.AuthTicket ticket,
+    required core.AuthWriteContext writeContext,
+  }) : writeRunner = null, _fixtureSql = null, _sql = executor,
+       _authTicket = ticket,
+       _authContext = writeContext {
+    final unit = _unit();
+    if (!identical(unit.ticket, ticket) ||
+        !identical(core.AuthWriteContext.current, writeContext) ||
+        !identical(writeContext.executor, executor)) {
+      auth.AuthSqlInvocation.deny(const auth.AuthStale('write_context_required'));
+    }
+  }
 
   final Database db;
+  final auth.UnitSqlRunner? writeRunner;
+  final V3WriteExecutor? _fixtureSql;
+
+  void _requireFixture() {
+    if (auth.UnitAuthSession.current != null || core.AuthWriteContext.current != null) {
+      auth.AuthSqlInvocation.deny(const auth.AuthStale('sql_fixture_in_product'));
+    }
+  }
+
+  auth.UnitAuthSession _unit() {
+    final session = auth.UnitAuthSession.current;
+    if (session == null) {
+      auth.AuthSqlInvocation.deny(const auth.AuthUnavailable('unit_writer_required'));
+    }
+    if (core.AuthWriteContext.current == null) {
+      // The issuing bridge checks the opaque ticket's actual Database without
+      // exposing/unwrapping it here. This creates no SQL or permission.
+      authorizedV3StateRoot(database: db, ticket: session.ticket,
+          write: session.write, scope: '__campaign_binding');
+    }
+    // Inside SQL, explicit helpers use ONLY the supplied tx. requireInTx below
+    // verifies that tx/WC against the original ticket; no root DB is opened.
+    return session;
+  }
+
+  Future<void> _requireWrite(DatabaseExecutor? executor) async {
+    if (_sql != null) {
+      final target = _executor(executor);
+      await _unit().requireInTx(target, _authContext!);
+      return;
+    }
+    if (_fixtureSql != null) {
+      final wc = core.AuthWriteContext.current;
+      if (executor is Transaction && wc != null && auth.UnitAuthSession.current != null) {
+        await _unit().requireInTx(executor, wc); return;
+      }
+      _requireFixture(); return;
+    }
+    if (executor != null) {
+      final wc = core.AuthWriteContext.current;
+      if (executor is! Transaction || wc == null) {
+        auth.AuthSqlInvocation.deny(const auth.AuthStale('write_context_required'));
+      }
+      await _unit().requireInTx(executor, wc);
+    } else if (writeRunner == null) {
+      auth.AuthSqlInvocation.deny(const auth.AuthUnavailable('write_runner_required'));
+    }
+  }
+  final Transaction? _sql;
+  final auth.AuthTicket? _authTicket;
+  final core.AuthWriteContext? _authContext;
+
+  DatabaseExecutor _executor([DatabaseExecutor? requested]) {
+    final target = requested ?? _sql ?? db;
+    final context = _authContext;
+    if (context != null &&
+        (!identical(core.AuthWriteContext.current, context) ||
+         !identical(context.executor, target) ||
+         !identical(_unit().ticket, _authTicket))) {
+      auth.AuthSqlInvocation.deny(const auth.AuthStale('write_context_required'));
+    }
+    return target;
+  }
 
   Future<void> init([DatabaseExecutor? ex]) async {
-    final target = ex ?? db;
+    if (ex == null && _sql == null) {
+      return transaction<void>((tx) => init(tx));
+    }
+    await _requireWrite(ex);
+    final target = _executor(ex);
     await target.execute(_schema);
     await target.execute(_scopeIndex);
     final cols = await target.rawQuery('PRAGMA table_info(campaign_runs)');
@@ -216,8 +312,29 @@ class CampaignStore {
     }
   }
 
-  Future<T> transaction<T>(Future<T> Function(Transaction tx) action) =>
-      db.transaction(action, exclusive: true);
+  Future<T> transaction<T>(Future<T> Function(Transaction tx) action) async {
+    final tx = _sql;
+    if (tx != null) {
+      await _requireWrite(tx);
+      return action(tx);
+    }
+    final fixture = _fixtureSql;
+    if (fixture != null) { _requireFixture(); return fixture<T>(action); }
+    final runner = writeRunner;
+    if (runner == null) {
+      auth.AuthSqlInvocation.deny(const auth.AuthUnavailable('write_runner_required'));
+    }
+    final unit = _unit();
+    return runner<T>((tx, wc) async {
+      await unit.requireInTx(tx, wc);
+      return action(tx);
+    });
+  }
+
+  Future<bool> _booleanTransaction(Future<bool> Function(Transaction) action) async {
+    try { return await transaction<bool>(action); }
+    on auth.AuthBusinessWriteDeclined { return false; }
+  }
 
   Map<String, Object?> _rowOf(CampaignRunKey key, {required String state, required DateTime now, List<String> unmet = const [], String? manifestVersion}) =>
       {
@@ -378,6 +495,7 @@ class CampaignStore {
     Map<String, Object?> binding = const {},
     DatabaseExecutor? executor,
   }) async {
+    await _requireWrite(executor);
     if (executor != null) return _observe(key, now, executor, binding);
     return transaction((tx) => _observe(key, now, tx, binding));
   }
@@ -393,6 +511,7 @@ class CampaignStore {
     Map<String, Object?> binding = const {},
     DatabaseExecutor? executor,
   }) async {
+    await _requireWrite(executor);
     if (!CampaignAttemptReasons.rollReasons.contains(reason)) {
       throw ArgumentError('unknown attempt reason $reason');
     }
@@ -495,6 +614,7 @@ class CampaignStore {
     required Map<String, Object?> binding,
     required DatabaseExecutor executor,
   }) async {
+    await _requireWrite(executor);
     final siblings = await executor.query('campaign_runs',
         where: 'account_id=? AND dataset_key=? AND local_dataset_id=?',
         whereArgs: [key.accountId, key.datasetKey, key.localDatasetId]);
@@ -585,14 +705,16 @@ class CampaignStore {
 
   Future<List<CampaignAttemptRecord>> listAttempts(CampaignRunKey key,
       [DatabaseExecutor? ex]) async {
-    final rows = await (ex ?? db).query('campaign_attempts',
+    if (_sql != null) await _requireWrite(ex);
+    final rows = await (_executor(ex)).query('campaign_attempts',
         where: 'run_key=?', whereArgs: [key.stableId], orderBy: 'attempt_seq ASC');
     return rows.map(_attemptOf).toList();
   }
 
   Future<CampaignAttemptRecord?> openAttempt(CampaignRunKey key,
       [DatabaseExecutor? ex]) async {
-    final rows = await (ex ?? db).query('campaign_attempts',
+    if (_sql != null) await _requireWrite(ex);
+    final rows = await (_executor(ex)).query('campaign_attempts',
         where: 'run_key=? AND state=?', whereArgs: [key.stableId, 'open']);
     return rows.isEmpty ? null : _attemptOf(rows.single);
   }
@@ -610,6 +732,7 @@ class CampaignStore {
     required List<List<Map<String, Object?>>> pages,
     required DatabaseExecutor executor,
   }) async {
+    await _requireWrite(executor);
     final run = await executor.query('campaign_runs',
         columns: ['attempt_seq'],
         where: 'run_key=?',
@@ -655,7 +778,8 @@ class CampaignStore {
   Future<List<List<Map<String, Object?>>>> loadFrozenPages(
       CampaignRunKey key, int attemptSeq,
       [DatabaseExecutor? ex]) async {
-    final rows = await (ex ?? db).query('campaign_attempt_items',
+    if (_sql != null) await _requireWrite(ex);
+    final rows = await (_executor(ex)).query('campaign_attempt_items',
         where: 'run_key=? AND attempt_seq=?',
         whereArgs: [key.stableId, attemptSeq],
         orderBy: 'page_idx ASC');
@@ -669,7 +793,8 @@ class CampaignStore {
   }
 
   Future<CampaignRunRecord?> loadRun(CampaignRunKey key, [DatabaseExecutor? ex]) async {
-    final rows = await (ex ?? db).query(
+    if (_sql != null) await _requireWrite(ex);
+    final rows = await (_executor(ex)).query(
       'campaign_runs',
       where: 'run_key=?',
       whereArgs: [key.stableId],
@@ -684,7 +809,8 @@ class CampaignStore {
     String localDatasetId, [
     DatabaseExecutor? ex,
   ]) async {
-    final rows = await (ex ?? db).query(
+    if (_sql != null) await _requireWrite(ex);
+    final rows = await (_executor(ex)).query(
       'campaign_runs',
       where: 'account_id=? AND dataset_key=? AND local_dataset_id=?',
       whereArgs: [accountId, datasetKey, localDatasetId],
@@ -731,6 +857,7 @@ class CampaignStore {
     String states = "IN ('${CampaignStates.scheduled}','${CampaignStates.active}')",
     int? expectedAttemptSeq,
   }) async {
+    await _requireWrite(executor);
     final stamped = {
       ...values,
       'updated_at_ms': now.toUtc().millisecondsSinceEpoch,
@@ -740,7 +867,7 @@ class CampaignStore {
               states: states, expectedAttemptSeq: expectedAttemptSeq)) >
           0;
     }
-    return transaction(
+    return _booleanTransaction(
       (tx) async => (await _guardedUpdate(key, owner, stamped, tx,
               states: states, expectedAttemptSeq: expectedAttemptSeq)) >
           0,
@@ -867,6 +994,7 @@ class CampaignStore {
     required DateTime now,
     DatabaseExecutor? executor,
   }) async {
+    await _requireWrite(executor);
     Future<bool> apply(DatabaseExecutor ex) async {
       final rows = await ex.query(
         'campaign_runs',
@@ -900,7 +1028,7 @@ class CampaignStore {
     }
 
     if (executor != null) return apply(executor);
-    return transaction(apply);
+    return _booleanTransaction(apply);
   }
 
   Future<void> releaseLease(
@@ -909,6 +1037,7 @@ class CampaignStore {
     required DateTime now,
     DatabaseExecutor? executor,
   }) async {
+    await _requireWrite(executor);
     Future<void> apply(DatabaseExecutor ex) async {
       await ex.update(
         'campaign_runs',

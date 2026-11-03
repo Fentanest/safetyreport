@@ -1,6 +1,7 @@
 // 공통 인증 세대 계약(auth-fence-astra.md §6)의 M2 소비 시험: A01·A03·A04·A05·A07~A11·A23·A26.
 // 외부 세션은 tx 밖에서 captureTicket으로 한 번 읽고, tx 안은 SQL만으로 ticket을 검증한다.
 import 'dart:async';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:safetyreport/community/auth/product_auth_fence.dart';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -459,12 +460,14 @@ void main() {
       await h.schedule();
       await h.journal('r-1', 1, grant: 'g0');
       await auditLeases();
-      // Common writer pre/post makes init checks 1/2; check 3 is the lease writer precheck.
+      // Init pre/helper/post are checks 1/2/3; check 4 is the actual G15 lease writer precheck.
       // The injected pending row and business mutation must roll back together.
+      final injections = <int>[];
       final f = HookFence(
         h.fence,
         onCheck: (n, tx) async {
-          if (n == 3) {
+          if (n == 4) {
+            injections.add(n);
             await tx.update('auth_authority', {
               'auth_generation': 2,
               'phase': AuthPhase.transitioning,
@@ -479,6 +482,10 @@ void main() {
       expect(r.outcome, CatchupOutcome.wait);
       expect(r.reason, 'stale_auth');
       expect(r.trace, contains('G15'));
+      expect(injections, [4]);
+      expect(r.trace.last, 'G15', reason: 'injection must reach the lease precheck, before X1');
+      // Actual returned engine stage, not just a label inferred from n.
+      debugPrint('A27 injected check=${injections.single}; actual last stage=${r.trace.last}; lease operations=${await leaseOps()}');
       expect(r.trace, isNot(contains('X1')));
       expect(await leaseOps(), isEmpty, reason: '권한 닫힘 뒤 lease 쓰기·정리 0');
       expect(

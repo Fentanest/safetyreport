@@ -20,6 +20,10 @@ import '../v3/persistence.dart'
     show SqlV3State, V3State, v3QuarantineAdmission, v3StateScope;
 import '../v3/wire.dart' show v3SourceKey;
 import 'campaign_store.dart';
+import '../auth/authorized_sql.dart' as auth;
+import '../auth/auth_commit_fence.dart' as core;
+import '../auth/product_auth_fence.dart'
+    show authorizedV3State, authorizedV3StateRoot;
 import 'reconcile_gc_proof.dart';
 import 'reconcile_gc_rules.dart';
 import 'reconcile_gc_receipts.dart';
@@ -144,6 +148,7 @@ class QuarantineQuota {
 class ReconcileGc {
   ReconcileGc({
     required this.store,
+    required this.writeRunner,
     this.normalEvidence,
     this.executionGuard,
     GcTuple? Function(Map<String, Object?> qbatch)? tupleOf,
@@ -161,7 +166,69 @@ class ReconcileGc {
        tupleOf = tupleOf ?? defaultTupleOf,
        _clock = clock ?? DateTime.now;
 
+  /// Read-only quota/due service. Mutable calls cannot infer a writer.
+  ReconcileGc.readOnly({required CampaignStore store})
+    : this(store: store, writeRunner: _noWriter);
+  static Future<T> _noWriter<T>(auth.AuthSqlAction<T> action) async =>
+      throw const auth.AuthUnavailable('gc_writer_required');
+
   final CampaignStore store;
+  final auth.UnitSqlRunner writeRunner;
+
+  void _checkRoot() {
+    final unit = auth.UnitAuthSession.current;
+    if (unit != null) {
+      authorizedV3StateRoot(
+        database: store.db,
+        ticket: unit.ticket,
+        write: unit.write,
+        scope: '__gc_binding',
+      ); // no SQL/grant
+    }
+  }
+
+  Future<T> _transaction<T>(Future<T> Function(Transaction) action) async {
+    _checkRoot();
+    try {
+      return await writeRunner<T>((tx, wc) async {
+        final unit = auth.UnitAuthSession.current;
+        if (unit == null) {
+          auth.AuthSqlInvocation.deny(
+            const auth.AuthStale('unit_execution_required'),
+          );
+        }
+        await unit.requireInTx(tx, wc);
+        return action(tx);
+      });
+    } on auth.AuthBusinessWriteDeclined {
+      if (T == bool && core.AuthWriteContext.current == null) return false as T;
+      rethrow;
+    }
+  }
+
+  /// Explicit body writer stage, never called by a constructor or due.
+  Future<void> initialize() {
+    _checkRoot();
+    return writeRunner<void>((tx, wc) async {
+      final unit = auth.UnitAuthSession.current;
+      if (unit == null) {
+        auth.AuthSqlInvocation.deny(
+          const auth.AuthStale('unit_execution_required'),
+        );
+      }
+      await unit.requireInTx(tx, wc);
+      await store.init(tx);
+      await RecStore.init(tx);
+      final state = await authorizedV3State(
+        tx: tx,
+        writeContext: wc,
+        ticket: unit.ticket,
+        scope: '__gc_schema',
+      );
+      await state.initialize();
+    });
+  }
+
   final GcNormalEvidence? normalEvidence;
   final ReconcileUnitGuard? executionGuard;
   final GcTuple? Function(Map<String, Object?>) tupleOf;
@@ -201,9 +268,8 @@ class ReconcileGc {
   }) async {
     final authority = guard ?? executionGuard;
     if (ex is Database && authority != null && authority is! AlwaysValidGuard) {
-      return ex.transaction(
+      return _transaction(
         (tx) => evaluateQuota(tx, signal: signal, guard: authority),
-        exclusive: true,
       );
     }
     final mayWrite =
@@ -298,25 +364,21 @@ class ReconcileGc {
   Future<void> recordReopen({ReconcileUnitGuard? guard}) async {
     final unitGuard = guard ?? executionGuard;
     if (unitGuard == null || unitGuard is AlwaysValidGuard) return;
-    await store
-        .transaction((tx) async {
-          if (!await unitGuard.valid(tx)) return;
-          final rec = RecStore(tx);
-          final value = await readGcRecord(tx, recGlobalRun, 0, 'reopen');
-          if (value.kind != GcDecodeKind.missing &&
-              (value.value == null || !isNatInt(value.value!['n']))) {
-            return;
-          }
-          final c = value.kind == GcDecodeKind.missing
-              ? 0
-              : value.value!['n'] as int;
-          if (c == 9007199254740991) return;
-          await rec.put(recGlobalRun, 0, 'reopen', {
-            'n': c + 1,
-          }, _clock().toUtc());
-          if (!await unitGuard.valid(tx)) throw const _GcFenceClosed();
-        })
-        .onError<_GcFenceClosed>((_, _) {});
+    await _transaction((tx) async {
+      if (!await unitGuard.valid(tx)) return;
+      final rec = RecStore(tx);
+      final value = await readGcRecord(tx, recGlobalRun, 0, 'reopen');
+      if (value.kind != GcDecodeKind.missing &&
+          (value.value == null || !isNatInt(value.value!['n']))) {
+        return;
+      }
+      final c = value.kind == GcDecodeKind.missing
+          ? 0
+          : value.value!['n'] as int;
+      if (c == 9007199254740991) return;
+      await rec.put(recGlobalRun, 0, 'reopen', {'n': c + 1}, _clock().toUtc());
+      if (!await unitGuard.valid(tx)) throw const _GcFenceClosed();
+    }).onError<_GcFenceClosed>((_, _) {});
   }
 
   // ---- 해결 증거 판정 (Astra §6~§9) ---------------------------------------------------
@@ -706,11 +768,10 @@ class ReconcileGc {
     );
     final unitGuard = guard ?? executionGuard;
     if (unitGuard == null || unitGuard is AlwaysValidGuard) return wait();
-    final allowed = await store.transaction((tx) => unitGuard.valid(tx));
+    final allowed = await _transaction((tx) => unitGuard.valid(tx));
     if (!allowed) return wait();
-    final started = DateTime.now();
     // Unknown control metadata is not a default generation or permission.
-    final state = await store.transaction((tx) async {
+    final state = await _transaction((tx) async {
       final decoded = await readGcRecord(tx, recGlobalRun, 0, 'gc_state');
       if (decoded.kind == GcDecodeKind.missing) return GcState.initial();
       final m = decoded.value;
@@ -738,21 +799,19 @@ class ReconcileGc {
       );
     }
     final g0 = state.reqGen;
-    await store
-        .transaction((tx) async {
-          // UnitFence: 철회된 참가자는 경보 상태·GC 신호도 쓰지 않는다.
-          if (await unitGuard.valid(tx)) {
-            await evaluateQuota(tx, guard: unitGuard);
-            if (!await unitGuard.valid(tx)) throw const _GcFenceClosed();
-          }
-        })
-        .onError<_GcFenceClosed>((_, _) {});
+    await _transaction((tx) async {
+      // UnitFence: 철회된 참가자는 경보 상태·GC 신호도 쓰지 않는다.
+      if (await unitGuard.valid(tx)) {
+        await evaluateQuota(tx, guard: unitGuard);
+        if (!await unitGuard.valid(tx)) throw const _GcFenceClosed();
+      }
+    }).onError<_GcFenceClosed>((_, _) {});
 
     // 영속 순회 위치(P2-C): 해결 근거 없는 영구 보존 후보가 앞에 20건 이상 있어도
     // 뒤 후보에 도달하도록, 방문한 마지막 (scope,key) 뒤에서 이어 간다. 신호 세대가
     // 바뀌면(새 격리·terminal 등) 처음부터 새 순회를 시작한다. 순회를 끝까지 마치면
     // 위치를 비우고 다음 순회는 다음 due(24h)에 시작한다.
-    final cur = await store.transaction(
+    final cur = await _transaction(
       (tx) async => (await readGcRecord(tx, recGlobalRun, 0, 'cursor')).value,
     );
     final resume =
@@ -766,6 +825,11 @@ class ReconcileGc {
       "ORDER BY scope, key",
       resume ? [cur['scope'], cur['scope'], cur['key']] : const [],
     );
+    // The bounded event pass starts after authorized control-metadata setup.
+    // Native writer admission/Close latency in that preflight cannot consume
+    // the entire pass and permanently starve the first candidate. Each event
+    // remains one actual transaction; the 100ms/20-event limits are unchanged.
+    final started = DateTime.now();
     var deleted = 0, bytes = 0, recorded = 0, visited = 0;
     var budgetHit = false;
     String? lastScope, lastKey;
@@ -783,7 +847,7 @@ class ReconcileGc {
       final (bool, int) r;
       final attemptedDecisions = <GcDecision>[];
       try {
-        r = await store.transaction((tx) async {
+        r = await _transaction((tx) async {
           final eventDecisions = attemptedDecisions;
           final bool rec;
           final int b;
@@ -816,7 +880,10 @@ class ReconcileGc {
           GcDecision(e.rule, 'fence_rollback', scope: scope, eventId: k),
         );
         continue; // 철회: 롤백됨. 다음 호출이 UnitFence 사전 검사로 처리한다.
-      } on DatabaseException {
+      } catch (error) {
+        if (error is! DatabaseException && error is! core.AuthStorageWait) {
+          rethrow;
+        }
         decisions.add(
           GcDecision(
             attemptedDecisions.any((d) => d.rule == 'D9') ? 'D10' : 'C1',
@@ -849,25 +916,23 @@ class ReconcileGc {
     final nextMs = remainingCands
         ? now.add(gcExhaustedRetry).millisecondsSinceEpoch
         : now.add(gcIdleInterval).millisecondsSinceEpoch;
-    final saved = await store
-        .transaction((tx) async {
-          if (!await unitGuard.valid(tx)) return false;
-          final rec = RecStore(tx);
-          // 순회 위치: 예산으로 멈췄으면 마지막 방문 뒤를, 끝까지 봤으면 비운다.
-          await rec.put(
-            recGlobalRun,
-            0,
-            'cursor',
-            remainingCands && lastScope != null
-                ? {'gen': g0, 'scope': lastScope, 'key': lastKey}
-                : {'gen': g0, 'scope': null, 'key': null},
-            now,
-          );
-          final ok = await rec.casGcDue(g0, nextMs, now);
-          if (!await unitGuard.valid(tx)) throw const _GcFenceClosed();
-          return ok;
-        })
-        .onError<_GcFenceClosed>((_, _) => false);
+    final saved = await _transaction((tx) async {
+      if (!await unitGuard.valid(tx)) return false;
+      final rec = RecStore(tx);
+      // 순회 위치: 예산으로 멈췄으면 마지막 방문 뒤를, 끝까지 봤으면 비운다.
+      await rec.put(
+        recGlobalRun,
+        0,
+        'cursor',
+        remainingCands && lastScope != null
+            ? {'gen': g0, 'scope': lastScope, 'key': lastKey}
+            : {'gen': g0, 'scope': null, 'key': null},
+        now,
+      );
+      final ok = await rec.casGcDue(g0, nextMs, now);
+      if (!await unitGuard.valid(tx)) throw const _GcFenceClosed();
+      return ok;
+    }).onError<_GcFenceClosed>((_, _) => false);
     final due = await nextGcDue(store, now: now);
     return GcResult(
       deleted: deleted,

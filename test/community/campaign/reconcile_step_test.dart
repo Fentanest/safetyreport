@@ -1,4 +1,5 @@
 // M1d 통합 시험: 실제 SQLite + CampaignReconcileSender + ReconcileSettler.
+import '../../support/algorithm_sql_runner.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/campaign/campaign_store.dart';
 import 'package:safetyreport/community/campaign/manifest.dart';
@@ -189,16 +190,18 @@ void main() {
     expect(await rec.keys(run, 2), isEmpty); // 현재 attempt 행 0
     // 같은 응답 재도착 → AT11 NoOp
     final settler = ReconcileSettler(
+        writeRunner: algorithmSqlRunner((h.store).db),
         store: h.store, key: keyOf(), leaseToken: owner,
-        guard: const AlwaysValidGuard(), scopeFence: (tx) async => true, clock: () => h.clock);
+        guard: const AlwaysValidGuard(), scopeFence: (tx, wc) async => true, clock: () => h.clock);
     final again = await settler.settle(ResponseCtx(attempt: 1, requestId: rid),
         h.accountComplete(fix, device: h.deviceComplete(fix, items)));
     expect(again.kind, SettleKind.ignored);
     expect(await rec.keys(run, 1, 'late:'), ['late:$rid']);
     await h.reopen();
     final settler2 = ReconcileSettler(
+        writeRunner: algorithmSqlRunner((h.store).db),
         store: h.store, key: keyOf(), leaseToken: owner,
-        guard: const AlwaysValidGuard(), scopeFence: (tx) async => true, clock: () => h.clock);
+        guard: const AlwaysValidGuard(), scopeFence: (tx, wc) async => true, clock: () => h.clock);
     final third = await settler2.settle(ResponseCtx(attempt: 1, requestId: rid), h.accountComplete(fix));
     expect(third.kind, SettleKind.ignored);
     expect(h.transport.calls, 1);

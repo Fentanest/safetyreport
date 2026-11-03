@@ -101,8 +101,14 @@ class Harness {
     await h.store.setContext(ctxOf());
     await h.store.setMeta('local_dataset_id', 'local-1');
     await h.store.setMeta('db_incarnation', 'dbX');
-    await CampaignStore(h.store.db).init();
     await h.authState.initializeStable(owner: owner, loginInstance: 'li-1');
+    final seed = NamedWritePort('campaign-schema-seed')..uuid = 'dbX';
+    await core.AuthExecutionContext.run(seed, (execution) async {
+      final ticket = await h.fence.captureTicket(h.reader,
+          execution: execution, scope: const {});
+      await h.coreWrite<void>(h.fence, ticket, execution,
+          (tx, wc) => CampaignStore(h.store.db).init(tx));
+    });
     return h;
   }
 
@@ -407,7 +413,21 @@ class Harness {
         : (jsonDecode(text) as Map).cast<String, Object?>();
   }
 
-  CampaignStore get campaign => CampaignStore(store.db);
+  // Fixture calls outside an engine body still use the existing real product
+  // writer. Inside a body they preserve that body's original runner/context.
+  CampaignStore get campaign {
+    final active = UnitAuthSession.current;
+    if (active != null) return CampaignStore(store.db, writeRunner: active.write);
+    return CampaignStore.sqlFixture(store.db, transaction: <T>(action) =>
+      core.AuthExecutionContext.run(
+        NamedWritePort('campaign-fixture-${_executionSerial++}')..uuid = fence.fence.dbUuid,
+        (execution) async {
+          final ticket = await fence.captureTicket(reader,
+              execution: execution, scope: const {});
+          return coreWrite<T>(fence, ticket, execution,
+              (tx, wc) => action(tx));
+        }));
+  }
 }
 
 String v3Scope() =>

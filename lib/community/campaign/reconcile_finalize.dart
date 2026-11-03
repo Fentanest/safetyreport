@@ -14,6 +14,9 @@ import '../v3/persistence.dart' show v3StateScope;
 
 import 'campaign_codec.dart' show campaignCanonicalDigest;
 import 'campaign_store.dart';
+import '../auth/authorized_sql.dart' as auth;
+import '../auth/auth_commit_fence.dart' as core;
+import 'reconcile_scope_fence.dart';
 import 'manifest.dart';
 import 'reconcile_attempt_view.dart';
 import 'reconcile_cert.dart';
@@ -81,6 +84,7 @@ class ResponseCtx {
 class ReconcileSettler {
   ReconcileSettler({
     required this.store,
+    required this.writeRunner,
     required this.key,
     required this.leaseToken,
     required this.guard,
@@ -90,10 +94,11 @@ class ReconcileSettler {
   });
 
   final CampaignStore store;
+  final auth.UnitSqlRunner writeRunner;
   final CampaignRunKey key;
   final String leaseToken;
   final ReconcileUnitGuard guard;
-  final Future<bool> Function(DatabaseExecutor tx) scopeFence;
+  final ReconcileScopeCheck scopeFence;
   final DateTime Function() clock;
 
   /// 시험 전용 seam: 정착 tx의 모든 쓰기를 마친 직후, commit 직전에 호출된다
@@ -107,8 +112,8 @@ class ReconcileSettler {
     Map<String, Object?> response,
   ) async {
     try {
-      return await store.transaction((tx) async {
-        final out = await _settleTx(tx, ctx, response);
+      return await writeRunner<SettleOutcome>((tx, wc) async {
+        final out = await _settleTx(tx, wc, ctx, response);
         // 해결안 §4 withAuthWrite: **쓰기가 있었던 모든 경로**(정착·late/stale 기록·corrupt
         // 조기 반환)는 action 뒤 commit 직전에 UnitFence/ScopeFence를 같은 executor로 다시
         // 확인하고, 하나라도 닫혔으면 이 tx의 모든 쓰기를 롤백한다.
@@ -117,8 +122,12 @@ class ReconcileSettler {
             out.kind == SettleKind.stale ||
             out.kind == SettleKind.corrupt;
         if (wrote) {
-          if (!await guard.valid(tx)) throw const _Rollback('post_fence_unit');
-          if (!await scopeFence(tx)) throw const _Rollback('post_fence');
+          if (!await guard.valid(tx)) {
+            auth.AuthSqlInvocation.deny(const _Rollback('post_fence_unit'));
+          }
+          if (!await scopeFence(tx, wc)) {
+            auth.AuthSqlInvocation.deny(const _Rollback('post_fence'));
+          }
           testBeforeCommit?.call();
         }
         return out;
@@ -139,6 +148,7 @@ class ReconcileSettler {
 
   Future<SettleOutcome> _settleTx(
     DatabaseExecutor tx,
+    core.AuthWriteContext wc,
     ResponseCtx ctx,
     Map<String, Object?> r,
   ) async {
@@ -154,6 +164,7 @@ class ReconcileSettler {
     final fv = await reconcileTxFence(
       tx,
       store: store,
+      writeContext: wc,
       key: key,
       leaseToken: leaseToken,
       guard: guard,

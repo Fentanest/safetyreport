@@ -1,4 +1,5 @@
 // A2-1 store/coordinator state machine tests (stage 1, offline only).
+import '../../support/campaign_sql_fixture.dart';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -33,7 +34,7 @@ void main() {
 
     Future<CampaignStore> open() async {
       final db = await databaseFactoryFfi.openDatabase(path);
-      final store = CampaignStore(db);
+      final store = campaignSqlFixture(db);
       await store.init();
       return store;
     }
@@ -271,7 +272,7 @@ void main() {
 
     Future<(CampaignStore, CampaignCoordinator, RecordingCampaignSideEffects, FakeCampaignRunIdResolver)> setup() async {
       final db = await databaseFactoryFfi.openDatabase(path);
-      final store = CampaignStore(db);
+      final store = campaignSqlFixture(db);
       await store.init();
       final effects = RecordingCampaignSideEffects();
       final resolver = FakeCampaignRunIdResolver();

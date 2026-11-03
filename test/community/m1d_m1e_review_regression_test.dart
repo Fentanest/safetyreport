@@ -1,4 +1,5 @@
 // Portable copy of the fixed external review probe; assertions preserved.
+import '../support/algorithm_sql_runner.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/campaign/reconcile_gc.dart';
 import 'package:safetyreport/community/challenge/challenge_gc_gate.dart';
@@ -43,6 +44,7 @@ void main() {
       addTearDown(x.close);
       var calls = 0;
       ReconcileGc gc() => ReconcileGc(
+      writeRunner: algorithmSqlRunner((x.h.store).db),
         store: x.h.store,
         clock: () => x.now,
         challengePolicy: GcChallengePolicy.requireDisposition,

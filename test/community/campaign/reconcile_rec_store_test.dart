@@ -1,4 +1,5 @@
 // M1d rec 저장소·K append-only·단조 전이·불변 투영 witness·정착 tx 원자성.
+import '../../support/algorithm_sql_runner.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/campaign/campaign_store.dart';
 import 'package:safetyreport/community/campaign/manifest.dart';
@@ -131,8 +132,9 @@ void main() {
     final rec = RecStore(h.db);
     final before = await rec.projection(keyOf().stableId, 1);
     final settler = ReconcileSettler(
+        writeRunner: algorithmSqlRunner((h.store).db),
         store: h.store, key: keyOf(), leaseToken: owner,
-        guard: const AlwaysValidGuard(), scopeFence: (tx) async => true, clock: () => t0);
+        guard: const AlwaysValidGuard(), scopeFence: (tx, wc) async => true, clock: () => t0);
     final rid = h.transport.bodies.single['request_id'] as String;
     final out = await settler.settle(ResponseCtx(attempt: 1, requestId: rid), h.accountComplete(fix));
     expect(out.kind, SettleKind.ignored);
@@ -144,8 +146,9 @@ void main() {
     final rec = RecStore(h.db);
     await rec.insertRequest(k('fake', attempt: 9, phase: KPhase.sent), t0);
     final settler = ReconcileSettler(
+        writeRunner: algorithmSqlRunner((h.store).db),
         store: h.store, key: keyOf(), leaseToken: owner,
-        guard: const AlwaysValidGuard(), scopeFence: (tx) async => true, clock: () => t0);
+        guard: const AlwaysValidGuard(), scopeFence: (tx, wc) async => true, clock: () => t0);
     final before = await rec.projection(run, 1);
     final out = await settler.settle(ResponseCtx(attempt: 9, requestId: 'fake'), h.accountComplete(fix));
     expect(out.kind, SettleKind.corrupt);

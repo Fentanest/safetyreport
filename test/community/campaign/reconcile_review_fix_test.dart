@@ -1,6 +1,7 @@
 // Reviewer(sol) mobile-m1d-e4241f5a 반례 재현(수정 없이 통과해야 하고 e4241f5a에서는 실패):
 // P2-A 다른 scope/binding 증명서로 삭제 / P2-B intent_item 참조 / P2-C 영구 보존 20건 starvation /
 // P2-D Retry-After의 run 단위 하한 / P2-E 필수 certificate 필드 / P3-A late 요약 2KiB.
+import '../../support/algorithm_sql_runner.dart';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -40,6 +41,7 @@ void main() {
   )).isNotEmpty;
 
   ReconcileGc gc() => ReconcileGc(
+      writeRunner: algorithmSqlRunner((h.store).db),
     executionGuard: const GcTestGuard(),
     challengePolicy: GcChallengePolicy.disabled,
     store: h.store,
@@ -629,6 +631,7 @@ void sameTypeAudit() {
       'value': '{"x":1}',
     });
     final g = ReconcileGc(
+      writeRunner: algorithmSqlRunner((h.store).db),
       executionGuard: const GcTestGuard(),
       challengePolicy: GcChallengePolicy.disabled,
       store: h.store,

@@ -1,5 +1,6 @@
 // Reviewer(sol) dce5d9f3 P2-A..F: one counter-example test each, plus the
 // same-kind sweep of neighbouring paths.
+import '../../support/algorithm_sql_runner.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -119,6 +120,7 @@ void main() {
     DateTime Function()? clock,
     ChallengeStorageGate? gate,
   }) => ChallengeCoordinator(
+    writeRunner: algorithmSqlRunner(h.db),
     db: h.db,
     scope: 'scope-1',
     transport: _NoTransport(),

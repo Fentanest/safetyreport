@@ -1,4 +1,5 @@
 // M1e recovery sweep, durable progress, and a seeded sequence test.
+import '../../support/algorithm_sql_runner.dart';
 import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -27,6 +28,7 @@ void main() {
   setUp(() async {
     h = await Harness.open();
     c = ChallengeCoordinator(
+      writeRunner: algorithmSqlRunner(h.db),
       db: h.db,
       scope: 'scope-1',
       transport: _T(),
@@ -188,6 +190,7 @@ void main() {
       final rnd = Random(seed);
       final hh = await Harness.open();
       final cc = ChallengeCoordinator(
+        writeRunner: algorithmSqlRunner(hh.db),
         db: hh.db,
         scope: 'scope-1',
         transport: _T(),

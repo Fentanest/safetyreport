@@ -404,7 +404,7 @@ class V3SourceQueue {
     required SqlV3State state,
   }) => _atomic((tx) async {
     if (!await current(tx)) throw StateError('v3_source_scope_changed');
-    final durable = SqlV3State(tx, state.scope);
+    final durable = state.inExecutor(tx);
     final outcomes = <String, String>{};
     for (final item in settlements) {
       if (item.scope != scope || !item.durable) {
@@ -469,7 +469,7 @@ class V3SourceQueue {
     tx,
   ) async {
     if (!await current(tx)) throw StateError('v3_source_scope_changed');
-    final durable = SqlV3State(tx, state.scope);
+    final durable = state.inExecutor(tx);
     if (await durable.read('repair:$eventId') == null) return 0;
     var inserted = 0;
     for (final handoff in (await durable.entries('handoff:$eventId:')).values) {

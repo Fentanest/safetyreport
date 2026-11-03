@@ -1,4 +1,5 @@
 // 합성 corpus 기준. 계약 errors.json(map 56f026e)의 코드를 그대로 쓴다.
+import '../../support/algorithm_sql_runner.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -169,6 +170,7 @@ void main() {
 
     Future<ChallengeJob> run(ChallengeError e) async {
       await ChallengeQueueWorker(
+        writeRunner: algorithmSqlRunner((store).ex),
         store: store,
         transport: _Fixed((j, id) => receivedOutcomeForError(e)),
         owner: 'w',

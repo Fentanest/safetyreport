@@ -1,6 +1,8 @@
 import 'dart:async';
-import '../challenge/challenge_coordinator.dart';
-import '../challenge/challenge_http.dart';
+import '../auth/authorized_sql.dart' as authsql;
+import '../auth/product_auth_fence.dart' show authorizedV3State;
+import '../challenge/challenge_errors.dart' show rethrowSqlAuthorityFailure;
+import '../campaign/slice/slice_wiring.dart';
 import '../challenge/challenge_join.dart';
 import '../challenge/challenge_store.dart';
 import '../attestation/session_contract.dart' show IssuedUploadSession;
@@ -10,7 +12,6 @@ import 'package:community_attestation/community_attestation.dart';
 import 'package:http/http.dart' as http;
 import 'package:sqflite/sqflite.dart';
 import '../../services/community_auth_config.dart';
-import '../../services/app_version.dart';
 import '../../services/community_auth_service.dart';
 import '../../services/local_db_service.dart';
 import '../../services/work_log.dart';
@@ -44,29 +45,27 @@ Future<bool> Function(DatabaseExecutor) v3QueueFence({
   required String local,
   required Map<String, Object?> context,
   String? leaseOwner,
-}) =>
-    (ex) async {
-      if (await store.localDatasetId(ex) != local) return false;
-      final now = await store.activeContext(ex);
-      if (now == null) return false;
-      if (![
-        'dataset_key',
-        'connection_id',
-        'consent_grant_id',
-        'writer_epoch',
-        'contributor_fingerprint',
-      ].every((k) => now[k] == context[k])) {
-        return false;
-      }
-      final lease = await store.leaseRow('upload', ex);
-      if (lease == null) return false;
-      if ((lease['until'] as String?)
-              ?.compareTo(isoUtc(DateTime.now().toUtc())) !=
-          1) {
-        return false;
-      }
-      return leaseOwner == null || lease['owner'] == leaseOwner;
-    };
+}) => (ex) async {
+  if (await store.localDatasetId(ex) != local) return false;
+  final now = await store.activeContext(ex);
+  if (now == null) return false;
+  if (![
+    'dataset_key',
+    'connection_id',
+    'consent_grant_id',
+    'writer_epoch',
+    'contributor_fingerprint',
+  ].every((k) => now[k] == context[k])) {
+    return false;
+  }
+  final lease = await store.leaseRow('upload', ex);
+  if (lease == null) return false;
+  if ((lease['until'] as String?)?.compareTo(isoUtc(DateTime.now().toUtc())) !=
+      1) {
+    return false;
+  }
+  return leaseOwner == null || lease['owner'] == leaseOwner;
+};
 
 /// Capture (when there is room) and drain the durable outbox: reload each
 /// ready snapshot at send time and compare the identity. A stale ready row
@@ -104,19 +103,28 @@ Future<V3OutboxDrain> collectV3OutboxInputs({
       );
     }
 
-    Future<void> deferOrExhaust(Map<String, Object?> row, String itemId,
-        {required String sourceId, int maxRetries = v3MaxDeferRetries}) async {
+    Future<void> deferOrExhaust(
+      Map<String, Object?> row,
+      String itemId, {
+      required String sourceId,
+      int maxRetries = v3MaxDeferRetries,
+    }) async {
       final retry = (row['retry_count'] as int? ?? 0) + 1;
       if (retry >= maxRetries) {
-        await queue.markExhausted(itemId,
-            retryCount: retry,
-            nextRetryMs: nowMs + const Duration(days: 1).inMilliseconds);
-        exhausted.add(ExhaustedRow(
-            itemId: itemId, sourceId: sourceId, retries: retry));
+        await queue.markExhausted(
+          itemId,
+          retryCount: retry,
+          nextRetryMs: nowMs + const Duration(days: 1).inMilliseconds,
+        );
+        exhausted.add(
+          ExhaustedRow(itemId: itemId, sourceId: sourceId, retries: retry),
+        );
       } else {
-        await queue.defer(itemId,
-            retryCount: retry,
-            nextRetryMs: nowMs + v3DeferDelay(retry).inMilliseconds);
+        await queue.defer(
+          itemId,
+          retryCount: retry,
+          nextRetryMs: nowMs + v3DeferDelay(retry).inMilliseconds,
+        );
       }
     }
 
@@ -126,7 +134,10 @@ Future<V3OutboxDrain> collectV3OutboxInputs({
     // again here (1-day retry, P2-C).
     for (var pages = 0; pages < 5 && inputs.length < limit; pages++) {
       final rows = await queue.pending(
-          limit: limit, offset: offset, actionableNowMs: nowMs);
+        limit: limit,
+        offset: offset,
+        actionableNowMs: nowMs,
+      );
       if (rows.isEmpty) break;
       offset += rows.length;
       for (final row in rows) {
@@ -149,11 +160,14 @@ Future<V3OutboxDrain> collectV3OutboxInputs({
           // Send-time failure: back off and retry, never supersede — the
           // content may come back (P2-B). Missing gets only a few retries
           // (P3-1); capture finalizes promptly when it observes deletion.
-          await deferOrExhaust(row, itemId,
-              sourceId: id,
-              maxRetries: loaded.state == RawSnapshotState.missing
-                  ? 3
-                  : v3MaxDeferRetries);
+          await deferOrExhaust(
+            row,
+            itemId,
+            sourceId: id,
+            maxRetries: loaded.state == RawSnapshotState.missing
+                ? 3
+                : v3MaxDeferRetries,
+          );
           continue;
         }
         final identity = v3SourceIdentity(
@@ -180,20 +194,25 @@ Future<V3OutboxDrain> collectV3OutboxInputs({
       }
     }
     return V3OutboxDrain(
-        inputs: inputs, deliveredIds: deliveredIds, exhausted: exhausted,
-        observations: observations);
+      inputs: inputs,
+      deliveredIds: deliveredIds,
+      exhausted: exhausted,
+      observations: observations,
+    );
   }
 
   final nowMs = clock().millisecondsSinceEpoch;
   var drain = await once();
   // A reverted or recovered source may need two extra passes (supersede the
   // stale row, rediscover, send). Bound the chain so one run stays small.
-  for (var i = 0;
-      i < 2 &&
-          drain.inputs.isEmpty &&
-          drain.deliveredIds.isEmpty &&
-          drain.exhausted.isEmpty;
-      i++) {
+  for (
+    var i = 0;
+    i < 2 &&
+        drain.inputs.isEmpty &&
+        drain.deliveredIds.isEmpty &&
+        drain.exhausted.isEmpty;
+    i++
+  ) {
     if (await queue.pendingActionableCount(nowMs) != 0) break;
     await queue.beginNextPass();
     drain = await once();
@@ -244,13 +263,25 @@ Future<IssuedUploadSession> issueV3UploadSession({
         sessionId: issued.sessionId,
         attemptId: aid,
       );
-    } catch (_) {}
+    } catch (error, stack) {
+      rethrowSqlAuthorityFailure(error, stack);
+    }
   }
   return issued;
 }
 
 class V3AppRuntime {
   V3AppRuntime._(this.auth, this.identity, this.client, this.api, this.store);
+
+  /// Slice already owns the opened bound store and tracked unit lifetime.
+  /// This factory performs no I/O and never re-enters bootstrap/another driver.
+  factory V3AppRuntime.attached({
+    required CommunityAuthService auth,
+    required ({String owner, String loginEpoch}) identity,
+    required http.Client client,
+    required V3Http api,
+    required CommunityStore store,
+  }) => V3AppRuntime._(auth, identity, client, api, store);
   @visibleForTesting
   factory V3AppRuntime.forTesting({
     required CommunityAuthService auth,
@@ -295,14 +326,35 @@ class V3AppRuntime {
   Future<Map<String, Object?>> prove(
     String purpose, {
     CommunityPolicy? policy,
+    authsql.UnitSqlRunner? writeRunner,
     Map<String, Object?>? context,
     void Function(String attemptId)? onAttemptId,
   }) async {
+    Future<T> sql<T>(Future<T> Function(Transaction) action) async {
+      try {
+        if (writeRunner == null) {
+          if (authsql.UnitAuthSession.current != null) {
+            authsql.AuthSqlInvocation.deny(
+              const authsql.AuthStale('unit_writer_required'),
+            );
+          }
+          return await store.transaction(action);
+        }
+        return await writeRunner<T>((tx, wc) => action(tx));
+      } on authsql.AuthBusinessWriteDeclined {
+        if (T == bool) return false as T;
+        rethrow;
+      }
+    }
+
     final lease = newUuidV4();
-    if (!await store.acquireLease(
-      'v3-attestation',
-      lease,
-      const Duration(minutes: 5),
+    if (!await sql(
+      (tx) => store.acquireLease(
+        'v3-attestation',
+        lease,
+        const Duration(minutes: 5),
+        executor: tx,
+      ),
     )) {
       throw const V3Failure('attestation_busy', retryable: true);
     }
@@ -319,21 +371,73 @@ class V3AppRuntime {
               current: () async =>
                   await auth.workLogIdentity() == identity &&
                   await scopeCurrent() &&
-                  await store.renewLease(
-                    'v3-attestation',
-                    lease,
-                    const Duration(minutes: 5),
+                  await sql(
+                    (tx) => store.renewLease(
+                      'v3-attestation',
+                      lease,
+                      const Duration(minutes: 5),
+                      tx,
+                    ),
                   ),
               delay: (d) => Future<void>.delayed(d),
             ).run(
               onRequest: (request) async {
                 if (purpose != 'upload') return;
-                final attemptId = await recordUploadSessionAttempt(
-                  store: store,
-                  identity: identity,
-                  context: context ?? const {},
-                  request: request,
-                );
+                String? attemptId;
+                if (writeRunner == null) {
+                  attemptId = await recordUploadSessionAttempt(
+                    store: store,
+                    identity: identity,
+                    context: context ?? const {},
+                    request: request,
+                  );
+                } else {
+                  // SQL-only bookkeeping. Preference/channel publication stays
+                  // outside the native permit and writer transaction.
+                  final fixed = context ?? const <String, Object?>{};
+                  final local = await store.localDatasetId();
+                  final scope = v3StateScope(
+                    owner: identity.owner,
+                    dataset: fixed['dataset_key'],
+                    local: local,
+                  );
+                  final recorded = await writeRunner((tx, wc) async {
+                    final unit = authsql.UnitAuthSession.current;
+                    if (unit == null) {
+                      authsql.AuthSqlInvocation.deny(
+                        const authsql.AuthStale('unit_execution_required'),
+                      );
+                    }
+                    final state = await authorizedV3State(
+                      tx: tx,
+                      writeContext: wc,
+                      ticket: unit.ticket,
+                      scope: scope,
+                    );
+                    await state.initialize();
+                    final aid = await recordSessionAttemptRequest(
+                      state,
+                      request,
+                    );
+                    final rid = await resolveUploadRunSnapshot(
+                      store: store,
+                      context: fixed,
+                      owner: identity.owner,
+                      localOverride: local,
+                      executor: tx,
+                      sqlState: state,
+                    );
+                    return (attempt: aid, run: rid.runId);
+                  });
+                  attemptId = recorded.attempt;
+                  if (attemptId != null) {
+                    await publishV3Correlation(
+                      owner: identity.owner,
+                      runId: recorded.run,
+                      attemptId: attemptId,
+                    );
+                  }
+                }
                 if (attemptId != null) onAttemptId?.call(attemptId);
               },
               nonceScope: {
@@ -372,7 +476,7 @@ class V3AppRuntime {
       );
       rethrow;
     } finally {
-      await store.releaseLease('v3-attestation', lease);
+      await sql<void>((tx) => store.releaseLease('v3-attestation', lease, tx));
     }
   }
 
@@ -386,41 +490,10 @@ class V3AppRuntime {
     }
   }
 
-  /// Product handler for a freshly queued challenge: one `received` pass in the
-  /// background, outside this call stack. Failures are swallowed (the row stays
-  /// queued and a later pass or the scheduler picks it up).
+  /// Notify the native scheduler after a queued challenge. Its separately
+  /// entered C.recv unit owns HTTP and SQL; no uploader unit is borrowed.
   void _wakeChallengeWorker(String scope) {
-    unawaited(() async {
-      final http.Client c = http.Client();
-      try {
-        final config = CommunityAuthConfig.fromEnvironment;
-        final coordinator = ChallengeCoordinator(
-          db: store.db,
-          scope: scope,
-          transport: ChallengeHttpTransport(
-            origin: config.supabaseUrl,
-            publicKey: config.publishableKey,
-            client: c,
-            identity: auth.workLogIdentity,
-            token: ({String? rejected}) async =>
-                (await auth.getAccessTokenResult(rejected: rejected))
-                    .accessToken,
-          ),
-          workerOwner: 'worker:${newUuidV4()}',
-          state: SqlV3State(store.db, scope),
-          join: V3ChallengeJoin(
-            owner: identity.owner,
-            liveContext: (ex) => store.activeContext(ex),
-          ),
-          currentAccount: () async => (await auth.workLogIdentity())?.owner,
-          appVersion: AppVersion.value ?? '',
-        );
-        await coordinator.runDue();
-      } catch (_) {
-      } finally {
-        c.close();
-      }
-    }());
+    unawaited(CampaignSliceWiring.requestEvaluationOnly());
   }
 
   /// Compatibility entry: Q2 is attempted only for legacy consumption. The
@@ -580,6 +653,7 @@ class V3AppRuntime {
             final legacy = LegacyOutbox(
               db: store.db,
               writeExecutor: authority.atomic,
+              sqlState: authority.sqlState,
               scope: LegacyScope(
                 owner: identity.owner,
                 dataset: context['dataset_key'] as String,

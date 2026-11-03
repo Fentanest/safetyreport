@@ -1,6 +1,7 @@
 // R3-P2-A 원 반례(reviews/mobile-m1d-f48a394b.md): link와 settlement의 identity/source_id가 양쪽
 // 모두 누락이면 null==null로 상관된 것으로 보고 raw를 지우던 결함. 공개 API만 사용하므로
 // 이전 SHA의 lib에서도 수정 없이 실행되어 실패/통과를 비교할 수 있다(역검증).
+import '../../support/algorithm_sql_runner.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/campaign/reconcile_gc.dart';
 import 'package:safetyreport/community/v3/persistence.dart';
@@ -38,6 +39,7 @@ void main() {
 
   Future<int> deleted() async {
     final g = ReconcileGc(
+      writeRunner: algorithmSqlRunner((h.store).db),
       executionGuard: const GcTestGuard(),
       challengePolicy: GcChallengePolicy.disabled,
       store: h.store,

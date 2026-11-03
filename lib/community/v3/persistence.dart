@@ -1,5 +1,7 @@
 import 'dart:convert';
 import '../auth/auth_commit_fence.dart';
+import '../auth/authorized_sql.dart' as auth;
+import '../campaign/control/control_channel.dart' show ControlError;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:sqflite/sqflite.dart';
 import '../../services/app_storage_scope.dart';
@@ -51,6 +53,18 @@ Future<T> v3Atomic<T>(
         ? state.atomic(action)
         : action(state));
   } on V3Failure {
+    rethrow;
+  } on auth.AuthBusinessWriteDeclined {
+    if (T == bool && AuthWriteContext.current == null) return false as T;
+    rethrow;
+  } on auth.AuthStale {
+    rethrow;
+  } on auth.AuthUnavailable {
+    rethrow;
+  } on ControlError {
+    rethrow;
+  } on AuthFenceWait catch (e) {
+    if (e is AuthStorageWait) throw const V3StorageWait();
     rethrow;
   } catch (_) {
     throw const V3StorageWait();
@@ -107,35 +121,102 @@ class SqlV3State implements AtomicV3State, SqlBacked {
     this.writeExecutor,
     this.authTicket,
     this.authContext,
-  });
+    bool readOnly = false,
+  }) : _readOnly = readOnly;
+
+  /// Strict bound view for an already open common writer. The bridge supplies
+  /// the original core ticket; consumer DTOs are not unwrapped here.
+  factory SqlV3State.inWrite(
+    Transaction executor,
+    String scope, {
+    required AuthTicket ticket,
+    required AuthWriteContext writeContext,
+    Future<bool> Function(DatabaseExecutor)? transactionCurrent,
+  }) {
+    try {
+      writeContext.requireBoundExecutor(executor, ticket);
+    } catch (error, stack) {
+      auth.AuthSqlInvocation.deny(error, stack);
+    }
+    return SqlV3State(
+      executor,
+      scope,
+      authTicket: ticket,
+      authContext: writeContext,
+      transactionCurrent: transactionCurrent,
+    );
+  }
+
+  /// Due/inspection view: mutations are denied even outside a unit zone.
+  factory SqlV3State.readOnly(DatabaseExecutor db, String scope) =>
+      SqlV3State(db, scope, readOnly: true);
+  final bool _readOnly;
+
+  void _mutation() {
+    if (_readOnly) {
+      auth.AuthSqlInvocation.deny(const auth.AuthStale('read_only_state'));
+    }
+    // Legacy consumers outside an entered auth unit retain their existing
+    // store contract. New unit/authprod code cannot opt out of binding.
+    if (authTicket == null &&
+        (auth.UnitAuthSession.current != null ||
+            AuthExecutionContext.current != null)) {
+      auth.AuthSqlInvocation.deny(const auth.AuthStale('auth_ticket_required'));
+    }
+  }
+
+  SqlV3State inExecutor(Transaction tx) {
+    if (_readOnly) return SqlV3State.readOnly(tx, scope);
+    _mutation();
+    final ticket = authTicket;
+    if (ticket == null) return SqlV3State(tx, scope);
+    final wc = AuthWriteContext.current;
+    if (wc == null) {
+      auth.AuthSqlInvocation.deny(
+        const auth.AuthStale('write_context_required'),
+      );
+    }
+    return SqlV3State.inWrite(tx, scope, ticket: ticket, writeContext: wc);
+  }
+
   final V3WriteExecutor? writeExecutor;
   final AuthTicket? authTicket;
   final AuthWriteContext? authContext;
   void _requireBinding() {
+    _mutation();
     if (authTicket == null) return;
     final context = authContext;
     if (context == null) throw const AuthFenceWait('write_context_required');
-    context.requireBoundExecutor(db, authTicket!);
+    try {
+      context.requireBoundExecutor(db, authTicket!);
+    } catch (e, st) {
+      auth.AuthSqlInvocation.deny(e, st);
+    }
   }
 
   final Future<bool> Function(DatabaseExecutor)? transactionCurrent;
   @override
   Future<T> atomic<T>(Future<T> Function(V3State tx) action) async {
+    _mutation();
     Future<T> apply(DatabaseExecutor ex) async {
       if (db is! Database) _requireBinding();
       if (transactionCurrent != null && !await transactionCurrent!(ex)) {
-        throw const V3Failure('context_mismatch', retryable: false);
+        auth.AuthSqlInvocation.deny(
+          const V3Failure('context_mismatch', retryable: false),
+        );
       }
-      final result = await action(
-        SqlV3State(
-          ex,
-          scope,
-          authTicket: authTicket,
-          authContext: AuthWriteContext.current,
-        ),
+      final bound = SqlV3State(
+        ex,
+        scope,
+        authTicket: authTicket,
+        authContext: AuthWriteContext.current,
       );
+      bound._requireBinding();
+      final result = await action(bound);
       if (transactionCurrent != null && !await transactionCurrent!(ex)) {
-        throw const V3Failure('context_mismatch', retryable: false);
+        auth.AuthSqlInvocation.deny(
+          const V3Failure('context_mismatch', retryable: false),
+        );
       }
       return result;
     }
@@ -154,10 +235,12 @@ class SqlV3State implements AtomicV3State, SqlBacked {
   final DatabaseExecutor db;
   final String scope;
   Future<void> initialize() async {
+    _mutation();
     Future<void> create(DatabaseExecutor ex) => ex.execute(
       'CREATE TABLE IF NOT EXISTS v3_client_state(scope TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(scope,key))',
     );
-    if (db is Database && writeExecutor != null) {
+    if ((db is Database && writeExecutor != null) ||
+        transactionCurrent != null) {
       return atomic<void>((tx) => (tx as SqlV3State).initialize());
     }
     _requireBinding();
@@ -203,7 +286,9 @@ class SqlV3State implements AtomicV3State, SqlBacked {
 
   @override
   Future<void> write(String key, Map<String, Object?> value) async {
-    if (db is Database && writeExecutor != null) {
+    _mutation();
+    if ((db is Database && writeExecutor != null) ||
+        transactionCurrent != null) {
       return atomic((tx) => tx.write(key, value));
     }
     _requireBinding();
@@ -216,7 +301,9 @@ class SqlV3State implements AtomicV3State, SqlBacked {
 
   @override
   Future<void> remove(String key) async {
-    if (db is Database && writeExecutor != null) {
+    _mutation();
+    if ((db is Database && writeExecutor != null) ||
+        transactionCurrent != null) {
       return atomic((tx) => tx.remove(key));
     }
     _requireBinding();

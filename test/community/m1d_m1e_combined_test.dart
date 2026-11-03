@@ -1,4 +1,5 @@
 // Actual approved M1d settlement/GC + M1e disposition/sweep on a file DB.
+import '../support/algorithm_sql_runner.dart';
 import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite/sqflite.dart' show DatabaseExecutor, DatabaseException;
@@ -103,6 +104,7 @@ void main() {
       await x.prepare();
       await x.reopen();
       final unknown = ReconcileGc(
+      writeRunner: algorithmSqlRunner((x.source.h.store).db),
         store: x.source.h.store,
         clock: () => x.source.now,
       );
@@ -110,6 +112,7 @@ void main() {
       expect(a.deleted, 0);
       expect(a.decisions.any((v) => v.rule == 'D7'), isTrue);
       final disabled = ReconcileGc(
+      writeRunner: algorithmSqlRunner((x.source.h.store).db),
         store: x.source.h.store,
         clock: () => x.source.now,
         challengePolicy: GcChallengePolicy.disabled,

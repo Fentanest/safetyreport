@@ -1,3 +1,4 @@
+import '../../support/algorithm_sql_runner.dart';
 import 'reconcile_gc_fixture.dart';
 // M1d GC 적격 판정 정본(Astra m1d-gc-rule-astra.md) 고정 반례 시험 (실제 SQLite).
 // R3-P2-A: link/settlement 상관 필드가 양쪽 모두 누락이면 null==null로 해제되던 결함.
@@ -134,6 +135,7 @@ void main() {
   }
 
   ReconcileGc gc() => ReconcileGc(
+      writeRunner: algorithmSqlRunner((h.store).db),
     executionGuard: const GcTestGuard(),
     challengePolicy: GcChallengePolicy.disabled,
     store: h.store,

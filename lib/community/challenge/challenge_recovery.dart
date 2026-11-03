@@ -11,6 +11,7 @@
 /// transaction.
 library;
 
+import 'challenge_errors.dart';
 import '../update_requirement.dart' show compareAppVersions;
 import '../v3/persistence.dart';
 import '../v3/wire.dart' show v3HashForRequest, validateV3Ack;
@@ -88,7 +89,8 @@ class ChallengeRecovery {
               ? now
               : DateTime.fromMillisecondsSinceEpoch(min, isUtc: true);
       }
-    } catch (_) {
+    } catch (error, stack) {
+      rethrowSqlAuthorityFailure(error, stack);
       // The failure is handled now, not when the read began (a slow failed read
       // must still return a time strictly in the future).
       return gate.recordFailure(_clock());
@@ -172,7 +174,8 @@ class ChallengeRecovery {
         gatedUntil: gate.recordFailure(_clock()),
         storageWait: true,
       );
-    } catch (_) {
+    } catch (error, stack) {
+      rethrowSqlAuthorityFailure(error, stack);
       return SweepResult(
         processed: 0,
         hasMore: true,
@@ -396,7 +399,8 @@ class ChallengeRecovery {
       return _Verdict.pass;
     } on FormatException catch (e) {
       return e.message == 'ack_unknown' ? _Verdict.unknown : _Verdict.conflict;
-    } catch (_) {
+    } catch (error, stack) {
+      rethrowSqlAuthorityFailure(error, stack);
       return _Verdict.undecodable;
     }
   }

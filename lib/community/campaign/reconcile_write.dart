@@ -12,6 +12,9 @@ library;
 import 'package:sqflite/sqflite.dart';
 
 import 'campaign_store.dart';
+import '../auth/authorized_sql.dart' as auth;
+import '../auth/auth_commit_fence.dart' as core;
+import 'reconcile_scope_fence.dart';
 import 'reconcile_fence.dart';
 import 'reconcile_model.dart';
 import 'run_key.dart';
@@ -24,29 +27,37 @@ class WriteFenceClosed implements Exception {
 /// 닫히면 [WriteFenceClosed] (이미 rollback됨). 성공하면 action 결과.
 Future<T> reconcileWriteTx<T>({
   required CampaignStore store,
+  required auth.UnitSqlRunner writeRunner,
   required CampaignRunKey key,
   required String leaseToken,
   required ReconcileUnitGuard guard,
-  required Future<bool> Function(DatabaseExecutor tx) scopeFence,
+  required ReconcileScopeCheck scopeFence,
   required DateTime Function() clock,
-  required Future<T> Function(DatabaseExecutor tx, DateTime now) action,
-}) =>
-    store.transaction((tx) async {
-      final now = clock().toUtc();
-      final fv = await reconcileTxFence(
-        tx,
-        store: store,
-        key: key,
-        leaseToken: leaseToken,
-        guard: guard,
-        scopeFence: scopeFence,
-        now: now,
-      );
-      if (fv != FenceVerdict.ok) throw WriteFenceClosed(fv);
-      final out = await action(tx, now);
-      if (!await guard.valid(tx)) throw const WriteFenceClosed(FenceVerdict.fenced);
-      if (!await scopeFence(tx)) {
-        throw const WriteFenceClosed(FenceVerdict.lostScope);
-      }
-      return out;
-    });
+  required Future<T> Function(
+    Transaction tx,
+    core.AuthWriteContext wc,
+    DateTime now,
+  )
+  action,
+}) => writeRunner<T>((tx, wc) async {
+  final now = clock().toUtc();
+  final fv = await reconcileTxFence(
+    tx,
+    store: store,
+    writeContext: wc,
+    key: key,
+    leaseToken: leaseToken,
+    guard: guard,
+    scopeFence: scopeFence,
+    now: now,
+  );
+  if (fv != FenceVerdict.ok) auth.AuthSqlInvocation.deny(WriteFenceClosed(fv));
+  final out = await action(tx, wc, now);
+  if (!await guard.valid(tx)) {
+    auth.AuthSqlInvocation.deny(const WriteFenceClosed(FenceVerdict.fenced));
+  }
+  if (!await scopeFence(tx, wc)) {
+    auth.AuthSqlInvocation.deny(const WriteFenceClosed(FenceVerdict.lostScope));
+  }
+  return out;
+});

@@ -1,3 +1,4 @@
+import '../../support/algorithm_sql_runner.dart';
 import 'reconcile_gc_fixture.dart';
 // M1d D32 GC·총량 경보·gc_state CAS 시험 (실제 SQLite).
 import 'dart:convert';
@@ -112,6 +113,7 @@ void main() {
     ChdispGate? gate,
     GcNormalEvidence? normal,
   }) => ReconcileGc(
+      writeRunner: algorithmSqlRunner((h.store).db),
     executionGuard: const GcTestGuard(),
     challengePolicy: gate == null
         ? GcChallengePolicy.disabled

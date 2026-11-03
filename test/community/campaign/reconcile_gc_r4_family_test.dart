@@ -1,3 +1,4 @@
+import '../../support/algorithm_sql_runner.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
@@ -23,6 +24,7 @@ void main() {
     f.now = f.now.add(const Duration(days: 15));
     await f.h.reopen();
     final reopened = ReconcileGc(
+      writeRunner: algorithmSqlRunner((f.h.store).db),
       store: f.h.store,
       normalEvidence: g.normalEvidence,
       chdispGate: g.chdispGate,
@@ -318,12 +320,14 @@ void main() {
       final unknown = f.gc(gate: false);
       expect(await eligible(f, gc: unknown), 0);
       final strict = ReconcileGc(
+      writeRunner: algorithmSqlRunner((f.h.store).db),
         store: f.h.store,
         clock: () => f.now,
         challengePolicy: GcChallengePolicy.requireDisposition,
       );
       expect(await eligible(f, gc: strict), 0);
       final disabled = ReconcileGc(
+      writeRunner: algorithmSqlRunner((f.h.store).db),
         store: f.h.store,
         clock: () => f.now,
         challengePolicy: GcChallengePolicy.disabled,
@@ -663,6 +667,7 @@ void main() {
         orderBy: 'run_key,attempt_seq,rec_key',
       );
       final observation = await ReconcileGc(
+      writeRunner: algorithmSqlRunner((f.h.store).db),
         store: f.h.store,
       ).evaluateQuota(f.h.db);
       expect(observation.softExceeded, isTrue);

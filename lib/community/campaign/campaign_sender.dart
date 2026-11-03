@@ -34,6 +34,9 @@
 library;
 
 import '../challenge/challenge_join.dart';
+import '../challenge/challenge_errors.dart' show rethrowSqlAuthorityFailure;
+import '../auth/authorized_sql.dart' as auth;
+import '../auth/product_auth_fence.dart' show authorizedV3StateRoot;
 import '../challenge/challenge_store.dart';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -41,7 +44,7 @@ import 'dart:typed_data';
 import 'package:community_attestation/community_attestation.dart'
     show AndroidAttestationProvider;
 import 'package:http/http.dart' as http;
-import 'package:sqflite/sqflite.dart' show DatabaseFactory;
+import 'package:sqflite/sqflite.dart' show DatabaseFactory, Transaction;
 
 import '../../services/community_auth_config.dart';
 import '../../services/community_auth_service.dart';
@@ -53,7 +56,7 @@ import '../community_store.dart'
 import '../v3/canonical.dart';
 import '../v3/capability.dart' show requireV3Capability;
 import '../v3/client.dart' show V3Api, V3Failure, V3Http, V3SendGate;
-import '../v3/persistence.dart' show SqlV3State, v3StateScope, v3JournalEvidence;
+import '../v3/persistence.dart' show v3StateScope, v3JournalEvidence;
 import '../v3/run_identity.dart'
     show UploadRunSnapshot, scopeSnapshotMatchesLive;
 import '../v3/upload.dart' show V3Upload;
@@ -182,6 +185,7 @@ class CampaignTransportFence {
 class CampaignSender {
   CampaignSender({
     required this.store,
+    required this.writeRunner,
     required this.resolver,
     required this.transport,
     required this.sign,
@@ -199,6 +203,23 @@ class CampaignSender {
   }) : _clock = clock ?? DateTime.now;
 
   final CampaignStore store;
+  final auth.UnitSqlRunner writeRunner;
+
+  Future<T> _sql<T>(Future<T> Function(Transaction) action) async {
+    try {
+      return await writeRunner<T>((tx, wc) async {
+        final unit = auth.UnitAuthSession.current;
+        if (unit == null) {
+          auth.AuthSqlInvocation.deny(const auth.AuthStale('unit_execution_required'));
+        }
+        await unit.requireInTx(tx, wc);
+        return action(tx);
+      });
+    } on auth.AuthBusinessWriteDeclined {
+      if (T == bool) return false as T;
+      rethrow;
+    }
+  }
   final W4CampaignRunIdAdapter resolver;
   final CampaignTransport transport;
 
@@ -261,6 +282,11 @@ class CampaignSender {
     Future<String?> Function()? sessionLoginEpoch,
     Future<void> Function()? onSnapshotFixedForTest,
   }) async {
+    final unit = auth.UnitAuthSession.current;
+    if (unit != null) {
+      authorizedV3StateRoot(database: store.db, ticket: unit.ticket,
+          write: writeRunner, scope: '__campaign_binding');
+    }
     // 1. 서버 권한·상태 훅 (현재 key 세대에 결합) + 광고 gate (공통 형식 검증).
     if (CampaignCoordinator.evaluateCampaignStatus(status) != 'allowed' ||
         status.generation != key.generation) {
@@ -352,8 +378,8 @@ class CampaignSender {
     }
     var uploadLeaseHeld = false;
     try {
-      uploadLeaseHeld = await resolver.store.acquireLease(
-          'upload', 'campaign:$token', leaseDuration);
+      uploadLeaseHeld = await _sql((tx) => resolver.store.acquireLease(
+          'upload', 'campaign:$token', leaseDuration, executor: tx));
       if (!uploadLeaseHeld) {
         return const CampaignSendResult(
             decision: CampaignSendDecision.notReady,
@@ -379,11 +405,16 @@ class CampaignSender {
       );
     } finally {
       _attemptCtx.remove(token);
-      await store.releaseLease(key, token, now: _clock().toUtc());
-      if (uploadLeaseHeld) {
-        try {
-          await resolver.store.releaseLease('upload', 'campaign:$token');
-        } catch (_) {}
+      try {
+        await store.releaseLease(key, token, now: _clock().toUtc());
+      } finally {
+        if (uploadLeaseHeld) {
+          try {
+            await _sql<void>((tx) => resolver.store.releaseLease('upload', 'campaign:$token', tx));
+          } catch (error, stack) {
+            rethrowSqlAuthorityFailure(error, stack);
+          }
+        }
       }
     }
   }
@@ -391,7 +422,7 @@ class CampaignSender {
   Future<bool> _settleFrozen(CampaignRunKey key, String token, int attemptSeq,
       List<CampaignPage> pages) async {
     try {
-      return await store.db.transaction((tx) async {
+      return await _sql((tx) async {
         final rows = await tx.query('campaign_runs',
             where: 'run_key=?', whereArgs: [key.stableId]);
         if (rows.isEmpty) return false;
@@ -414,7 +445,8 @@ class CampaignSender {
         );
         return out == FreezeOutcome.frozen || out == FreezeOutcome.replayed;
       });
-    } catch (_) {
+    } catch (error, stack) {
+      rethrowSqlAuthorityFailure(error, stack);
       return false;
     }
   }
@@ -440,7 +472,8 @@ class CampaignSender {
     final List<CampaignItem> sorted;
     try {
       sorted = sortCampaignItemsAscii(listItems());
-    } catch (_) {
+    } catch (error, stack) {
+      rethrowSqlAuthorityFailure(error, stack);
       return const CampaignSendResult(
           decision: CampaignSendDecision.rejected,
           pagesSent: 0,
@@ -619,7 +652,8 @@ class CampaignSender {
             pagesSent: sent,
             committed: false,
             fault: 'envelope:${e.code}');
-      } catch (e) {
+      } catch (e, stack) {
+        rethrowSqlAuthorityFailure(e, stack);
         return CampaignSendResult(
             decision: CampaignSendDecision.rejected,
             pagesSent: sent,
@@ -705,7 +739,8 @@ class CampaignSender {
             pagesSent: sent,
             committed: false,
             fault: 'transport:${e.code}');
-      } catch (e) {
+      } catch (e, stack) {
+        rethrowSqlAuthorityFailure(e, stack);
         return CampaignSendResult(
             decision: CampaignSendDecision.rejected,
             pagesSent: sent,
@@ -811,7 +846,8 @@ class CampaignSender {
           pagesSent: sent,
           committed: false,
           fault: 'transport:${e.code}');
-    } catch (e) {
+    } catch (e, stack) {
+        rethrowSqlAuthorityFailure(e, stack);
       return CampaignSendResult(
           decision: CampaignSendDecision.rejected,
           pagesSent: sent,
@@ -898,7 +934,8 @@ class CampaignSender {
       final loaded = await store.loadRun(key);
       if (loaded == null) return false;
       record = loaded;
-    } catch (_) {
+    } catch (error, stack) {
+      rethrowSqlAuthorityFailure(error, stack);
       return false;
     }
     if (record.state != CampaignStates.scheduled &&
@@ -917,7 +954,8 @@ class CampaignSender {
     Map<String, Object?>? lease;
     try {
       lease = await resolver.store.leaseRow('upload');
-    } catch (_) {
+    } catch (error, stack) {
+      rethrowSqlAuthorityFailure(error, stack);
       return false;
     }
     if (lease == null ||
@@ -932,7 +970,8 @@ class CampaignSender {
     try {
       live = await resolver.store.activeContext();
       local = await resolver.store.localDatasetId();
-    } catch (_) {
+    } catch (error, stack) {
+      rethrowSqlAuthorityFailure(error, stack);
       return false;
     }
     // live 컨텍스트에는 campaign_generation이 없으므로 key 세대로 보정한다.
@@ -949,13 +988,15 @@ class CampaignSender {
     if (sessionOwner != null) {
       try {
         return await sessionOwner!();
-      } catch (_) {
+      } catch (error, stack) {
+      rethrowSqlAuthorityFailure(error, stack);
         return null;
       }
     }
     try {
       return await CommunityAuthService.instance.sessionUserId();
-    } catch (_) {
+    } catch (error, stack) {
+      rethrowSqlAuthorityFailure(error, stack);
       return null;
     }
   }
@@ -965,7 +1006,8 @@ class CampaignSender {
     if (sessionLoginEpoch != null) {
       try {
         return await sessionLoginEpoch();
-      } catch (_) {
+      } catch (error, stack) {
+      rethrowSqlAuthorityFailure(error, stack);
         return null;
       }
     }
@@ -973,7 +1015,8 @@ class CampaignSender {
       final id =
           await CommunityAuthService.instance.workLogIdentity();
       return id?.loginEpoch;
-    } catch (_) {
+    } catch (error, stack) {
+      rethrowSqlAuthorityFailure(error, stack);
       return null;
     }
   }
@@ -993,7 +1036,8 @@ class CampaignSender {
     CampaignRunRecord? record;
     try {
       record = await store.loadRun(key);
-    } catch (_) {
+    } catch (error, stack) {
+      rethrowSqlAuthorityFailure(error, stack);
       return null;
     }
     final cp = record?.checkpoint ?? const <String, Object?>{};
@@ -1012,7 +1056,8 @@ class CampaignSender {
       );
       fix = built.fix;
       pages = built.pages;
-    } catch (_) {
+    } catch (error, stack) {
+      rethrowSqlAuthorityFailure(error, stack);
       return _LoadedBoard.invalid();
     }
     if (record == null) {
@@ -1113,7 +1158,7 @@ class CampaignSender {
         'session_id': ?sessionId,
         if (commitAcked) 'commit_acked': true,
       };
-      final changed = await store.db.transaction((tx) async {
+      final changed = await _sql((tx) async {
         // 0. 고정 login epoch 유효성 (auth epoch 변경과 저장 사이 경쟁 처리).
         if (expectedLoginEpoch != null && loginEpoch != expectedLoginEpoch) {
           return 0;
@@ -1191,7 +1236,8 @@ class CampaignSender {
         return updated;
       });
       return changed == 1;
-    } catch (_) {
+    } catch (error, stack) {
+      rethrowSqlAuthorityFailure(error, stack);
       return false;
     }
   }
@@ -1567,7 +1613,8 @@ String? _pendingRequestId(String pendingBody) {
       return id is String ? id : null;
     }
     return null;
-  } catch (_) {
+  } catch (error, stack) {
+      rethrowSqlAuthorityFailure(error, stack);
     return null;
   }
 }
@@ -1636,7 +1683,8 @@ Future<CampaignSendResult> runCampaignLane({
   required DateTime now,
   required Future<IssuedUploadSession> Function() sessionFactory,
   required Future<Uint8List> Function(Uint8List) sign,
-  CommunityStore? store,
+  required CommunityStore store,
+  required auth.UnitSqlRunner writeRunner,
   DatabaseFactory? dbFactory,
   V3Api? api,
   http.Client? httpClient,
@@ -1651,14 +1699,16 @@ Future<CampaignSendResult> runCampaignLane({
   int pageSize = 100,
   String clientVersion = '2.7.0',
 }) async {
-  final owned = store ?? await CommunityStore.open(factory: dbFactory);
+  try {
+  final owned = store;
   final adapter = W4CampaignRunIdAdapter(
     store: owned,
+    writeRunner: writeRunner,
     owner: key.accountId,
     sessionOwner: sessionOwner,
     sessionLoginEpoch: sessionLoginEpoch,
   );
-  final campaignStore = CampaignStore(owned.db);
+  final campaignStore = CampaignStore(owned.db, writeRunner: writeRunner);
   await campaignStore.init();
   // P2-B: 시작 거부·지연·완료·실행권 판정을 증명/발급보다 먼저 적용한다.
   // 최종 판정은 아래 sender.send가 고정 snapshot·lease 기준으로 다시
@@ -1732,7 +1782,8 @@ Future<CampaignSendResult> runCampaignLane({
     CampaignRunRecord? rec;
     try {
       rec = await campaignStore.loadRun(key);
-    } catch (_) {
+    } catch (error, stack) {
+      rethrowSqlAuthorityFailure(error, stack);
       return false;
     }
     if (rec == null) return true;
@@ -1759,6 +1810,7 @@ Future<CampaignSendResult> runCampaignLane({
       .nextSequence(v3Hash(session.sessionId));
   final sender = CampaignSender(
     store: campaignStore,
+    writeRunner: writeRunner,
     resolver: adapter,
     transport: transport,
     sign: (bytes) async => (await sign(Uint8List.fromList(bytes))).toList(),
@@ -1783,9 +1835,15 @@ Future<CampaignSendResult> runCampaignLane({
         // 동결된 판이 현재 open attempt의 것이 아니다(roll 뒤 늦은 호출).
         throw StateError('stale_attempt');
       }
-      final state = SqlV3State(
-        owned.db,
-        scope,
+      final sessionAuth = auth.UnitAuthSession.current;
+      if (sessionAuth == null) {
+        auth.AuthSqlInvocation.deny(const auth.AuthStale('unit_execution_required'));
+      }
+      final state = authorizedV3StateRoot(
+        database: owned.db,
+        ticket: sessionAuth.ticket,
+        write: writeRunner,
+        scope: scope,
         transactionCurrent: (tx) async {
           final ctx = await owned.activeContext(tx);
           if (ctx == null ||
@@ -1821,7 +1879,7 @@ Future<CampaignSendResult> runCampaignLane({
         },
       );
       await state.initialize();
-      await ChallengeStore.initialize(owned.db);
+      await writeRunner<void>((tx, wc) => ChallengeStore.initialize(tx));
       final before = httpSends;
       final result = await V3Upload(
         api: v3api,
@@ -1880,7 +1938,7 @@ Future<CampaignSendResult> runCampaignLane({
     budget: laneBudget,
     pageSize: pageSize,
   );
-  return sender.send(
+  return await sender.send(
     key: key,
     owner: key.accountId,
     status: status,
@@ -1892,6 +1950,12 @@ Future<CampaignSendResult> runCampaignLane({
     leaseToken: leaseToken,
     sessionLoginEpoch: sessionLoginEpoch,
   );
+  } on auth.AuthStale {
+    // Normalize only after every original SQL/Close and lease cleanup Future
+    // settled. Never compensate with an unguarded retry or lease mutation.
+    return const CampaignSendResult(decision: CampaignSendDecision.stoppedStaleScope,
+        pagesSent: 0, committed: false, fault: 'stale_auth');
+  }
 }
 
 /// 제품 배선용 실제 V3 HTTP 경계. JWT·30초 timeout·응답 검증은 [V3Http]가 맡고,
@@ -1914,4 +1978,6 @@ V3Api _defaultCampaignApi(http.Client? httpClient,
     current: current,
     sendGate: sendGate,
   );
+
+
 }

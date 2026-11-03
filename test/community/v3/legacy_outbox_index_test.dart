@@ -58,6 +58,7 @@ void main() {
       factory: databaseFactoryFfi,
     );
     legacy = LegacyOutbox(
+      sqlState: (tx, scope) => SqlV3State(tx, scope),
       db: store.db,
       scope: scope,
       current: (_) async => true,
@@ -176,6 +177,7 @@ void main() {
       3,
     );
     legacy = LegacyOutbox(
+      sqlState: (tx, scope) => SqlV3State(tx, scope),
       db: store.db,
       scope: scope,
       current: (_) async => true,

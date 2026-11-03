@@ -15,6 +15,7 @@ import '../control/ownership.dart';
 import 'slice_units.dart';
 import 'slice_runner.dart';
 import 'slice_auth_services.dart';
+import 'slice_unit_registry.dart';
 
 class CampaignSliceWiring {
   static bool enabled = false;
@@ -43,8 +44,7 @@ class CampaignSliceWiring {
         return cur == null || cur.isEmpty ? null : cur;
       });
 
-  /// 이 저장소가 직접 연결하는 유닛: U-M2. 나머지 다섯은 소유 단위(M1c·M1d·M1e)가
-  /// [units]에 등록한다(등록이 없으면 그 유닛은 이번 slice에서 실행되지 않는다).
+  /// 여섯 실제 owner 진입점. 등록 시 I/O 없이 준비할 descriptor만 만든다.
   static List<SliceUnit> defaultUnits(
     CommunityStore store, {
     Future<bool> Function()? verify,
@@ -66,6 +66,8 @@ class CampaignSliceWiring {
             : await ConsentCatchup.directiveProvider!(store),
         verify: verify ?? () async => true,
       )),
+      ...SliceUnitRegistry.product(store, verify: verify,
+          sessionReader: authServices?.sessionReader).units(),
     ];
   }
 

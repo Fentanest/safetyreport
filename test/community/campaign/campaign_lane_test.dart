@@ -1,6 +1,8 @@
+import '../../support/campaign_lane_sql_fixture.dart';
 // P2-A: 실제 app/runtime campaign 실행 진입점(runCampaignLane) 통합.
 // temp CommunityStore + 가짜 세션/서명 + MockClient http 경계.
 // reconcile·certificate(M1d)와 challenge 결합(M1e)은 하지 않는다.
+import '../../support/campaign_sql_fixture.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -17,11 +19,8 @@ import 'package:safetyreport/community/campaign/campaign_coordinator.dart'
 import 'package:safetyreport/community/campaign/campaign_sender.dart'
     show
         CountingHttpClient,
-        runCampaignLane,
         CampaignSendDecision,
         CampaignSendResult;
-import 'package:safetyreport/community/campaign/campaign_store.dart'
-    show CampaignStore;
 import 'package:safetyreport/community/campaign/campaign_raw_inputs.dart'
     show campaignHeadNamespace;
 import 'package:safetyreport/community/campaign/manifest.dart';
@@ -313,7 +312,7 @@ void main() {
     final requests = lane.requests;
     final snapshot = lane.snapshot;
     final key = lane.key;
-    final result = await runCampaignLane(
+    final result = await algorithmCampaignLane(
       key: key,
       status: CampaignStatusInput(
           generation: 1,
@@ -410,7 +409,7 @@ void main() {
     final snapshot = lane.snapshot;
     final rawBody = lane.rawBody;
     final key = lane.key;
-    final result = await runCampaignLane(
+    final result = await algorithmCampaignLane(
       key: key,
       status: CampaignStatusInput(
           generation: 1,
@@ -462,7 +461,7 @@ void main() {
     final key = lane.key;
     Future<CampaignSendResult> runDenied(String uploadAllowed) async {
       var factories = 0;
-      final r = await runCampaignLane(
+      final r = await algorithmCampaignLane(
         key: key,
         status: CampaignStatusInput(
             generation: 1,
@@ -496,7 +495,7 @@ void main() {
     expect(lane.requests, isEmpty);
 
     // 2. 완료된 run: sessionFactory 호출 없이 notReady.
-    final campaignStore = CampaignStore(store.db);
+    final campaignStore = campaignSqlFixture(store.db);
     await campaignStore.init();
     final now = DateTime.now().toUtc();
     await campaignStore.observeSignal(key, now: now);
@@ -517,7 +516,7 @@ void main() {
     );
     // 같은 key는 이미 complete이므로 지연은 별도 store에서 확인한다.
     final lane2 = await openLane();
-    final cs2 = CampaignStore(lane2.store.db);
+    final cs2 = campaignSqlFixture(lane2.store.db);
     await cs2.init();
     final now2 = DateTime.now().toUtc();
     await cs2.observeSignal(key2, now: now2);
@@ -527,7 +526,7 @@ void main() {
             owner: _account, now: now2),
         isTrue);
     var factories2 = 0;
-    final delayed = await runCampaignLane(
+    final delayed = await algorithmCampaignLane(
       key: key2,
       status: CampaignStatusInput(
           generation: 1,
@@ -564,7 +563,7 @@ void main() {
     final requests = lane.requests;
     var seq = 5000;
     Future<CampaignSendResult> runWithBudget(int max, {DateTime? at}) =>
-        runCampaignLane(
+        algorithmCampaignLane(
           key: key,
           status: CampaignStatusInput(
               generation: 1,
@@ -631,7 +630,7 @@ void main() {
     final snapshot = lane.snapshot;
     final key = lane.key;
     var seq = 7000;
-    final result = await runCampaignLane(
+    final result = await algorithmCampaignLane(
       key: key,
       status: CampaignStatusInput(
           generation: 1,
@@ -679,7 +678,7 @@ void main() {
     final snapshot = lane.snapshot;
     final key = lane.key;
     var broke = false;
-    final result = await runCampaignLane(
+    final result = await algorithmCampaignLane(
       key: key,
       status: CampaignStatusInput(
           generation: 1,
@@ -757,7 +756,7 @@ void main() {
     expect(first['source_revision'], 1);
     // campaign은 manifest target revision 3을 그대로 싣는다.
     var seq = 8000;
-    final sent = await runCampaignLane(
+    final sent = await algorithmCampaignLane(
       key: lane.key,
       status: CampaignStatusInput(
           generation: 1,
@@ -813,7 +812,7 @@ void main() {
     final snapshot = lane.snapshot;
     var seq = 8100;
     Future<CampaignSendResult> call(String uploadAllowed, {DateTime? at}) =>
-        runCampaignLane(
+        algorithmCampaignLane(
           key: lane.key,
           status: CampaignStatusInput(
               generation: 1,
@@ -848,7 +847,7 @@ void main() {
         );
     // 거부: sessionFactory 호출 없이 notReady.
     var factories = 0;
-    final denied = await runCampaignLane(
+    final denied = await algorithmCampaignLane(
       key: lane.key,
       status: CampaignStatusInput(
           generation: 1,
@@ -894,7 +893,7 @@ void main() {
     final snapshot = lane.snapshot;
     var seq = 8700;
     var calls = 0;
-    final result = await runCampaignLane(
+    final result = await algorithmCampaignLane(
       key: lane.key,
       status: CampaignStatusInput(
           generation: 1,
@@ -944,7 +943,7 @@ void main() {
     final snapshot = lane.snapshot;
     var seq = 8800;
     var calls = 0;
-    final result = await runCampaignLane(
+    final result = await algorithmCampaignLane(
       key: lane.key,
       status: CampaignStatusInput(
           generation: 1,
@@ -996,7 +995,7 @@ void main() {
     final lane = await openLane();
     final snapshot = lane.snapshot;
     var seq = 8200;
-    final result = await runCampaignLane(
+    final result = await algorithmCampaignLane(
       key: lane.key,
       status: CampaignStatusInput(
           generation: 1,
@@ -1041,7 +1040,7 @@ void main() {
     final snapshot = lane.snapshot;
     var seq = 8300;
     var tokens = 0;
-    final result = await runCampaignLane(
+    final result = await algorithmCampaignLane(
       key: lane.key,
       status: CampaignStatusInput(
           generation: 1,
@@ -1100,7 +1099,7 @@ void main() {
     final snapshot = lane.snapshot;
     var seq = 8400;
     var tokens = 0;
-    final result = await runCampaignLane(
+    final result = await algorithmCampaignLane(
       key: lane.key,
       status: CampaignStatusInput(
           generation: 1,
@@ -1156,7 +1155,7 @@ void main() {
     var seq = 8500;
     var epoch = 'e1';
     var tokens = 0;
-    final result = await runCampaignLane(
+    final result = await algorithmCampaignLane(
       key: lane.key,
       status: CampaignStatusInput(
           generation: 1,
@@ -1202,7 +1201,7 @@ void main() {
         lane.requests.where((r) => r.url.path.endsWith('/campaign/manifest')),
         isEmpty,
         reason: 'epoch 교체 뒤에는 stale manifest를 보내지 않는다');
-    final campaignStore = CampaignStore(lane.store.db);
+    final campaignStore = campaignSqlFixture(lane.store.db);
     await campaignStore.init();
     final record = await campaignStore.loadRun(lane.key);
     expect(record!.checkpoint['next_page'], 0,
@@ -1253,7 +1252,7 @@ void main() {
         path: path, factory: databaseFactoryFfi);
     addTearDown(() => CommunityStore.closeForTest(reopened.path));
     var seq = 8600;
-    final resumed = await runCampaignLane(
+    final resumed = await algorithmCampaignLane(
       key: lane.key,
       status: CampaignStatusInput(
           generation: 1,
@@ -1305,7 +1304,7 @@ void main() {
     final lane = await openLane();
     final snapshot = lane.snapshot;
     var seq = 8900;
-    Future<CampaignSendResult> send(int max, int step) => runCampaignLane(
+    Future<CampaignSendResult> send(int max, int step) => algorithmCampaignLane(
           key: lane.key,
           status: CampaignStatusInput(
               generation: 1,
@@ -1383,7 +1382,7 @@ void main() {
       });
     }
     var seq = 9000;
-    Future<CampaignSendResult> send(int max, int attempt) => runCampaignLane(
+    Future<CampaignSendResult> send(int max, int attempt) => algorithmCampaignLane(
           key: lane.key,
           status: CampaignStatusInput(
               generation: 1,
@@ -1525,7 +1524,7 @@ void main() {
       });
     }
     var seq = 9100;
-    Future<CampaignSendResult> send(int max, int attempt) => runCampaignLane(
+    Future<CampaignSendResult> send(int max, int attempt) => algorithmCampaignLane(
           key: lane.key,
           status: CampaignStatusInput(
               generation: 1,
@@ -1639,7 +1638,7 @@ void main() {
     });
     final snapshot = lane.snapshot;
     var seq = 9200;
-    final sent = await runCampaignLane(
+    final sent = await algorithmCampaignLane(
       key: lane.key,
       status: CampaignStatusInput(
           generation: 1,
@@ -1811,7 +1810,7 @@ void main() {
       return null;
     });
     var seq = 9300;
-    Future<CampaignSendResult> send() => runCampaignLane(
+    Future<CampaignSendResult> send() => algorithmCampaignLane(
           key: lane.key,
           status: CampaignStatusInput(
               generation: 1,

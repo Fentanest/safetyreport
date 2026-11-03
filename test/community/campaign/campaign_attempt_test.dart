@@ -1,5 +1,6 @@
 // M1c-A: campaign_attempts / attempt_seq CAS / 동결 색인 / namespace 시험.
 // 조합 시험 seed: 0x4d314341 (재현: 같은 seed → 같은 수열).
+import '../../support/campaign_sql_fixture.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -43,7 +44,7 @@ void main() {
   tearDown(() async => dir.delete(recursive: true));
 
   Future<CampaignStore> open() async {
-    final store = CampaignStore(await databaseFactoryFfi.openDatabase(path));
+    final store = campaignSqlFixture(await databaseFactoryFfi.openDatabase(path));
     await store.init();
     return store;
   }
@@ -83,7 +84,7 @@ void main() {
         'created_at_ms': 1, 'updated_at_ms': 1,
         'checkpoint_json': jsonEncode({'manifest_version': 'old-v'}),
       });
-      final store = CampaignStore(db);
+      final store = campaignSqlFixture(db);
       await store.init();
       await store.init();
       final a = await store.listAttempts(k);

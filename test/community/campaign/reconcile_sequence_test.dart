@@ -5,6 +5,7 @@
 //  due / O-W 옛 attempt 불변 투영 / 요청 로그(manifest_version·재전송 바이트) /
 //  terminal 증거(현재 attempt의 exact certificate).
 // 실패 시 seed와 op 열을 출력해 그대로 재생할 수 있다.
+import '../../support/algorithm_sql_runner.dart';
 import 'dart:convert';
 import 'dart:math';
 
@@ -211,8 +212,9 @@ Future<void> _run(Harness h, Random rnd, List<String> log) async {
           fix = await h.freezeAndCommit(items,
               version: '77777777-7777-4777-8777-77777777${(++attemptVersion).toString().padLeft(4, '0')}');
           final settler = ReconcileSettler(
+              writeRunner: algorithmSqlRunner((h.store).db),
               store: h.store, key: keyOf(), leaseToken: owner,
-              guard: const AlwaysValidGuard(), scopeFence: (tx) async => true, clock: () => h.clock);
+              guard: const AlwaysValidGuard(), scopeFence: (tx, wc) async => true, clock: () => h.clock);
           final res = await settler.settle(ResponseCtx(attempt: cur.attemptSeq, requestId: rid),
               h.accountComplete(fix, device: h.deviceComplete(fix, items)));
           expect(res.kind, SettleKind.stale);
@@ -234,8 +236,9 @@ Future<void> _run(Harness h, Random rnd, List<String> log) async {
         }
         if (ka == null) break;
         final settler = ReconcileSettler(
+            writeRunner: algorithmSqlRunner((h.store).db),
             store: h.store, key: keyOf(), leaseToken: owner,
-            guard: const AlwaysValidGuard(), scopeFence: (tx) async => true, clock: () => h.clock);
+            guard: const AlwaysValidGuard(), scopeFence: (tx, wc) async => true, clock: () => h.clock);
         await settler.settle(ResponseCtx(attempt: ka, requestId: rid), h.accountComplete(fix, device: h.deviceComplete(fix, items)));
         // 같은 rid의 재응답은 NoOp이어야 한다(상태 불변).
         final proj = await rec().projection(run, ka);

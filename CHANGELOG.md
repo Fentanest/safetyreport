@@ -1,3 +1,10 @@
+## D71 product slice unit wiring
+
+- Register the five campaign/reconcile/challenge/GC owner entries after U-M2,
+  using each prepared unit's original auth runner for every community SQL stage.
+- Preserve upload pause, network gates, attempt/lease/scope checks, D7 disposition
+  and actual reopen semantics; add real product/core/SQLite composition tests.
+
 # Changelog
 
 ## 2026-11-03 — Authprod P3 시작 실패·회귀 고정

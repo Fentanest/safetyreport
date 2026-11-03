@@ -1,5 +1,7 @@
+import '../../support/algorithm_sql_runner.dart';
 // M1c campaign 전송 (mock HTTP): 고정·서명·재전송·예산·fence.
 // reconcile·certificate(M1d)와 challenge 결합(M1e)은 하지 않는다.
+import '../../support/campaign_sql_fixture.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -165,6 +167,7 @@ void main() {
           void Function(List<Map<String, Object?>>)? onEnvelopeChunk,
           Future<bool> Function()? caller}) =>
       CampaignSender(
+        writeRunner: algorithmSqlRunner(cstore.db),
         store: store,
         resolver: adapter,
         transport: transport,
@@ -207,7 +210,7 @@ void main() {
         path: '${dir.path}/community.db', factory: databaseFactoryFfi);
     await cstore.setContext(liveCtx());
     await cstore.setMeta('local_dataset_id', 'local-1');
-    store = CampaignStore(cstore.db);
+    store = campaignSqlFixture(cstore.db);
     await store.init();
     adapter = W4CampaignRunIdAdapter(
       store: cstore,
@@ -740,7 +743,7 @@ void main() {
     await CommunityStore.closeForTest(path);
     cstore = await CommunityStore.open(
         path: path, factory: databaseFactoryFfi);
-    store = CampaignStore(cstore.db);
+    store = campaignSqlFixture(cstore.db);
     await store.init();
     adapter = W4CampaignRunIdAdapter(
       store: cstore,

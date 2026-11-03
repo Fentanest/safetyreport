@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:safetyreport/community/auth/authorized_sql.dart' as sql;
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
@@ -162,6 +163,7 @@ void main() {
     db: f.store.db,
     scope: scope,
     writeExecutor: authority.atomic,
+    sqlState: authority.sqlState,
     current: authority.current,
     verifyOrigin: historical ? verify : null,
     load: (id) async => RawSnapshotLoad(RawSnapshotState.ready, snapshots[id]),
@@ -286,10 +288,35 @@ void main() {
     },
   );
   test(
+    'ticketless SQL state is rejected inside the actual legacy core writer',
+    () async {
+      await run((a) async {
+        final before = await f.store.db.query('v3_client_state');
+        await expectLater(
+          a.atomic((tx) async {
+            await f.store.setMeta('ticketless_probe', 'must_rollback', tx);
+            await SqlV3State(tx, scope.stateScope).initialize();
+          }),
+          throwsA(
+            isA<sql.AuthStale>().having(
+              (e) => e.reason,
+              'reason',
+              'auth_ticket_required',
+            ),
+          ),
+        );
+        expect(await f.store.meta('ticketless_probe'), isNull);
+        expect(await f.store.db.query('v3_client_state'), before);
+      });
+      expect(f.native.open, 0);
+      expect(units.entered, units.ended);
+    },
+  );
+  test(
     'retained guarded SQL child cannot write after actual transaction settles',
     () async {
       await run((a) async {
-        await a.atomic((tx) => SqlV3State(tx, scope.stateScope).initialize());
+        await a.atomic((tx) => a.sqlState(tx, scope.stateScope).initialize());
         final child = await a.atomic(
           (tx) async => SqlV3State(
             tx,

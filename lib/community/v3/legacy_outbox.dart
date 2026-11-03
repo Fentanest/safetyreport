@@ -87,12 +87,14 @@ class LegacyOutbox {
     required this.db,
     required this.scope,
     required this.current,
+    required this.sqlState,
     this.writeExecutor,
     this.verifyOrigin,
     this.load,
     DateTime Function()? now,
   }) : now = now ?? DateTime.now;
   final Database db;
+  final SqlV3State Function(Transaction tx, String scope) sqlState;
   final V3WriteExecutor? writeExecutor;
   final LegacyScope scope;
   final Future<bool> Function(DatabaseExecutor) current;
@@ -120,7 +122,7 @@ class LegacyOutbox {
 
   Future<void> initialize() async {
     await _atomic((tx) async {
-      await SqlV3State(tx, scope.stateScope).initialize();
+      await sqlState(tx, scope.stateScope).initialize();
       await V3SourceQueue(
         db,
         scope.queueScope,
@@ -455,7 +457,7 @@ class LegacyOutbox {
     String id, {
     Map? proof,
   }) async {
-    final state = SqlV3State(
+    final state = SqlV3State.readOnly(
       tx,
       v3StateScope(
         owner: scope.owner,
@@ -1036,7 +1038,7 @@ class LegacyOutbox {
         if (h != null || (await _candidateIds(tx, row)).isNotEmpty) {
           return _process(tx, physicalId);
         }
-        final state = SqlV3State(tx, scope.stateScope);
+        final state = SqlV3State.readOnly(tx, scope.stateScope);
         if (await state.read(
               quarantineGuardKey(
                 sourceReportId: '${row['source_report_id']}',
@@ -1164,7 +1166,7 @@ class LegacyOutbox {
             before['fingerprint'] != await _fingerprint(tx, physicalId)) {
           return false;
         }
-        final state = SqlV3State(
+        final state = SqlV3State.readOnly(
           tx,
           v3StateScope(
             owner: scope.owner,

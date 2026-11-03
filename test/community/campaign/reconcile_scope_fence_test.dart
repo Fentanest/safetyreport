@@ -1,5 +1,8 @@
 // M1d 제품 ScopeFence (소비 쪽, Astra 공통 세대 fence 계약): run key↔ticket.scopeSnapshot 결합,
 // 공통 requireAuthInTx(SQL only), exact scope, upload lease, 사후 재검사.
+import 'package:safetyreport/community/auth/auth_commit_fence.dart' as core;
+import 'package:safetyreport/community/auth/authorized_sql.dart' as unit_sql;
+import '../../support/algorithm_sql_runner.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/campaign/campaign_store.dart';
 import 'package:safetyreport/community/campaign/reconcile_model.dart';
@@ -46,9 +49,9 @@ class FakeAuth implements AuthTxVerifier {
   bool stable = true;
   int calls = 0;
   @override
-  Future<bool> requireAuthInTx(DatabaseExecutor tx, AuthTicketView ticket) async {
+  Future<void> requireAuthInTx(DatabaseExecutor tx, AuthTicketView ticket, core.AuthWriteContext wc) async {
     calls++;
-    return stable;
+    if (!stable) throw const unit_sql.AuthStale('stale_auth');
   }
 }
 
@@ -84,13 +87,15 @@ void main() {
           {'name': 'upload', 'owner': 'campaign:$token', 'until': isoUtc(DateTime.now().add(ttl))},
           conflictAlgorithm: ConflictAlgorithm.replace);
 
-  Future<bool> fence({CampaignRunKey? key, FakeTicket? ticket}) => h.db.transaction((tx) =>
+  Future<bool> fence({CampaignRunKey? key, FakeTicket? ticket}) async {
+    try { return await algorithmSqlRunner(h.db)<bool>((tx, wc) async =>
       campaignProductScopeFence(
         key: key ?? keyOf(),
         ticket: ticket ?? FakeTicket(snap()),
         auth: auth,
         leaseToken: owner,
-      )(tx));
+      )(tx, wc)); } on unit_sql.AuthBusinessWriteDeclined { return false; }
+  }
 
   setUp(() async {
     sqfliteFfiInit();
@@ -126,7 +131,7 @@ void main() {
 
   test('공통 requireAuthInTx가 false(transitioning/세대 변경/행 없음)면 닫힌다, 호출은 tx 안 SQL뿐', () async {
     auth.stable = false;
-    expect(await fence(), isFalse);
+    await expectLater(fence(),throwsA(isA<unit_sql.AuthStale>()));
     expect(auth.calls, 1);
     auth.stable = true;
     expect(await fence(), isTrue);
@@ -167,6 +172,7 @@ void main() {
     final keyB = keyOf();
     expect(keyB.localDatasetId, 'local-B');
     final s = CampaignReconcileSender(
+      writeRunner: algorithmSqlRunner((h.store).db),
       store: h.store,
       transport: h.transport,
       sign: (b) async => fakeDer(b),
@@ -189,6 +195,7 @@ void main() {
   test('통합: 응답 도착 전에 auth 세대가 닫히면(전환) 정착 0, 복구하면 같은 요청이 정착', () async {
     final fix = await h.start(items: [item(1), item(2)]);
     final s = CampaignReconcileSender(
+      writeRunner: algorithmSqlRunner((h.store).db),
       store: h.store,
       transport: h.transport,
       sign: (b) async => fakeDer(b),
@@ -221,12 +228,13 @@ void main() {
     var inSettle = false;
     var calls = 0;
     final s = CampaignReconcileSender(
+      writeRunner: algorithmSqlRunner((h.store).db),
       store: h.store,
       transport: h.transport,
       sign: (b) async => fakeDer(b),
       sequenceAllocator: () async => ++h.seq,
       // 정착 tx 안에서 첫 호출(사전)은 통과, 두 번째(사후)는 닫는다.
-      scopeFence: (tx) async {
+      scopeFence: (tx, wc) async {
         if (!inSettle) return true;
         calls++;
         return calls < 2;
@@ -253,11 +261,12 @@ void main() {
     await h.start(items: [item(1), item(2)]);
     var n = 0;
     final s = CampaignReconcileSender(
+      writeRunner: algorithmSqlRunner((h.store).db),
       store: h.store,
       transport: h.transport,
       sign: (b) async => fakeDer(b),
       sequenceAllocator: () async => ++h.seq,
-      scopeFence: (tx) async {
+      scopeFence: (tx, wc) async {
         n++;
         return n < 2; // 사전(1)은 통과, 사후(2)에서 닫힘
       },

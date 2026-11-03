@@ -16,6 +16,7 @@
 library;
 
 import 'package:sqflite/sqflite.dart';
+import '../auth/auth_commit_fence.dart' as core;
 
 import '../community_store.dart' show isoUtc;
 import '../v3/run_identity.dart' show UploadRunSnapshot;
@@ -36,10 +37,20 @@ abstract interface class AuthTicketView {
 /// 공통 서비스가 구현한다: 권한 행이 stable이고 ticket과 모든 필수값이 같을 때만 true.
 /// 행 없음·잘못된 타입·transitioning·logged_out·reauth_required는 false(= 대기).
 abstract interface class AuthTxVerifier {
-  Future<bool> requireAuthInTx(DatabaseExecutor tx, AuthTicketView ticket);
+  Future<void> requireAuthInTx(
+    DatabaseExecutor tx,
+    AuthTicketView ticket,
+    core.AuthWriteContext writeContext,
+  );
 }
 
-Future<bool> Function(DatabaseExecutor tx) campaignProductScopeFence({
+typedef ReconcileScopeCheck =
+    Future<bool> Function(
+      DatabaseExecutor tx,
+      core.AuthWriteContext writeContext,
+    );
+
+ReconcileScopeCheck campaignProductScopeFence({
   required CampaignRunKey key,
   required AuthTicketView ticket,
   required AuthTxVerifier auth,
@@ -48,7 +59,7 @@ Future<bool> Function(DatabaseExecutor tx) campaignProductScopeFence({
 }) {
   final now = clock ?? DateTime.now;
   final snapshot = ticket.scopeSnapshot;
-  return (tx) async {
+  return (tx, wc) async {
     // 2·3. run key ↔ snapshot ↔ ticket 결합 (순수 비교 — 먼저 거절)
     if (key.accountId != snapshot.owner) return false;
     if (key.datasetKey != snapshot.datasetKey) return false;
@@ -56,13 +67,17 @@ Future<bool> Function(DatabaseExecutor tx) campaignProductScopeFence({
     if (key.generation != snapshot.campaignGeneration) return false;
     if (ticket.ownerId != key.accountId) return false;
     // 1. 공통 인증 세대 (SQL only)
-    if (!await auth.requireAuthInTx(tx, ticket)) return false;
+    await auth.requireAuthInTx(tx, ticket, wc);
     // 4. exact scope
     final ctxRows = await tx.query('context', where: 'id=1');
     if (ctxRows.isEmpty || ctxRows.single['state'] != 'active') return false;
     final ctx = ctxRows.single;
-    final localRows = await tx.query('meta',
-        columns: ['value'], where: 'key=?', whereArgs: ['local_dataset_id']);
+    final localRows = await tx.query(
+      'meta',
+      columns: ['value'],
+      where: 'key=?',
+      whereArgs: ['local_dataset_id'],
+    );
     final local = localRows.isEmpty ? '' : '${localRows.single['value']}';
     if (local != snapshot.localDatasetId) return false;
     if (ctx['dataset_key'] != snapshot.datasetKey) return false;
@@ -73,8 +88,12 @@ Future<bool> Function(DatabaseExecutor tx) campaignProductScopeFence({
       return false;
     }
     // 5. upload lease
-    final lease = await tx.query('leases',
-        columns: ['owner', 'until'], where: 'name=?', whereArgs: ['upload']);
+    final lease = await tx.query(
+      'leases',
+      columns: ['owner', 'until'],
+      where: 'name=?',
+      whereArgs: ['upload'],
+    );
     if (lease.isEmpty) return false;
     if (lease.single['owner'] != 'campaign:$leaseToken') return false;
     if ((lease.single['until'] as String?)?.compareTo(isoUtc(now().toUtc())) !=

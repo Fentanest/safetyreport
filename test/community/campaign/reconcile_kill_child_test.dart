@@ -1,3 +1,5 @@
+import '../../support/algorithm_sql_runner.dart';
+import '../../support/campaign_sql_fixture.dart';
 import 'reconcile_gc_fixture.dart';
 // M1d 프로세스 kill probe의 **자식(writer)** 쪽. 일반 실행에서는 skip된다.
 // 부모 시험(reconcile_kill_probe_test)이 환경 변수를 주고 `flutter test`로 띄운다.
@@ -9,7 +11,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:safetyreport/community/campaign/campaign_store.dart';
 import 'package:safetyreport/community/campaign/reconcile_finalize.dart';
 import 'package:safetyreport/community/campaign/reconcile_gc.dart';
 import 'package:safetyreport/community/campaign/reconcile_model.dart';
@@ -32,9 +33,10 @@ void main() {
               as Map<String, Object?>;
       final mark = File(Platform.environment['M1D_KILL_MARK']!);
       final gc = ReconcileGc(
+      writeRunner: algorithmSqlRunner((campaignSqlFixture(db)).db),
         executionGuard: const GcTestGuard(),
         challengePolicy: GcChallengePolicy.disabled,
-        store: CampaignStore(db),
+        store: campaignSqlFixture(db),
         clock: () => DateTime.fromMillisecondsSinceEpoch(
           args['now_ms'] as int,
           isUtc: true,
@@ -58,7 +60,7 @@ void main() {
       final db = await databaseFactoryFfi.openDatabase(
         Platform.environment['M1D_KILL_DB']!,
       );
-      final store = CampaignStore(db);
+      final store = campaignSqlFixture(db);
       final args =
           jsonDecode(Platform.environment['M1D_KILL_ARGS']!)
               as Map<String, Object?>;
@@ -69,11 +71,12 @@ void main() {
       }
 
       final settler = ReconcileSettler(
+        writeRunner: algorithmSqlRunner((store).db),
         store: store,
         key: keyOf(),
         leaseToken: owner,
         guard: const AlwaysValidGuard(),
-        scopeFence: (tx) async => true,
+        scopeFence: (tx, wc) async => true,
         clock: () => DateTime.fromMillisecondsSinceEpoch(
           args['now_ms'] as int,
           isUtc: true,

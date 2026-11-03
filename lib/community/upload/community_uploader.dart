@@ -817,7 +817,7 @@ class CommunityUploader {
           await auth.sessionFingerprint() != ctx['contributor_fingerprint']) {
         return null;
       }
-      final state = SqlV3State(
+      final state = SqlV3State.readOnly(
         store.db,
         v3StateScope(
           owner: owner,
@@ -825,7 +825,6 @@ class CommunityUploader {
           local: await store.localDatasetId(),
         ),
       );
-      await state.initialize();
       return v3NextDue(state, now: DateTime.now().toUtc());
     }
     final (control, waitUntil, _) = await _controlGate(store, _scopes(ctx));

@@ -1,6 +1,7 @@
 // M1b item6: 공통 transaction executor API — v3 state·campaign·challenge가
 // 같은 트랜잭션에 참여한다. 정상 close/reopen 뒤에도 원자성이 유지된다.
 // (ACK+challenge 결합 저장은 M1e에서 이 API 위에 얹는다.)
+import '../support/campaign_sql_fixture.dart';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -87,7 +88,7 @@ void main() {
       await v3.initialize();
       await v3.write('joint_probe', {'at_ms': 1});
 
-      final campaign = CampaignStore(store.db);
+      final campaign = campaignSqlFixture(store.db);
       await campaign.init(tx);
       final outcome =
           await campaign.observeSignal(key, now: t0, executor: tx);
@@ -112,7 +113,7 @@ void main() {
     // 세 기록이 모두 살아 있다 (부분 커밋 없음).
     final v3 = SqlV3State(store.db, scope);
     expect(await v3.read('joint_probe'), isNotNull);
-    final campaign = CampaignStore(store.db);
+    final campaign = campaignSqlFixture(store.db);
     expect(await campaign.loadRun(key, store.db), isNotNull);
     final challenges = ChallengeStore(store.db, scope);
     expect(
@@ -132,14 +133,14 @@ void main() {
     );
     // 스키마는 트랜잭션 밖에 미리 만든다 (DDL 롤백과 데이터 롤백을 분리).
     await SqlV3State(store.db, scope).initialize();
-    await CampaignStore(store.db).init();
+    await campaignSqlFixture(store.db).init();
     await ChallengeStore.initialize(store.db);
     await expectLater(
       store.db.transaction((tx) async {
         final v3 = SqlV3State(tx, scope);
         await v3.initialize();
         await v3.write('joint_probe', {'at_ms': 1});
-        final campaign = CampaignStore(store.db);
+        final campaign = campaignSqlFixture(store.db);
         await campaign.init(tx);
         await campaign.observeSignal(key, now: t0, executor: tx);
         final challenges = ChallengeStore(tx, scope);
@@ -155,7 +156,7 @@ void main() {
     );
     final v3 = SqlV3State(store.db, scope);
     expect(await v3.read('joint_probe'), isNull);
-    final campaign = CampaignStore(store.db);
+    final campaign = campaignSqlFixture(store.db);
     expect(await campaign.loadRun(key, store.db), isNull);
     final challenges = ChallengeStore(store.db, scope);
     expect(await challenges.get(challengeId), isNull);

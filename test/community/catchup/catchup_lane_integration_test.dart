@@ -59,11 +59,33 @@ void main() {
       }
 
       await store.setMeta('db_incarnation', 'dbX');
-      await CampaignStore(store.db).init();
       await FixtureAuthState(
         store,
       ).initializeStable(owner: owner, loginInstance: 'li-1');
       final authority = ProductAuthFence(store, 'dbX');
+      Future<T> laneBody<T>(Future<T> Function(UnitAuthSession) body) =>
+          core.AuthExecutionContext.run(
+            NamedWritePort('lane-n')..uuid = 'dbX',
+            (execution) async {
+              final ticket = await authority.captureTicket(
+                _FixedReader(owner),
+                execution: execution,
+                scope: const {},
+              );
+              return UnitAuthSession.run(
+                authority: authority,
+                ticket: ticket,
+                execution: execution,
+                children: <Future<Object?>>[],
+                body: body,
+              );
+            },
+          );
+      await laneBody(
+        (session) =>
+            session.write<void>((tx, wc) => CampaignStore(store.db).init(tx)),
+      );
+
       CatchupEngine engine() => CatchupEngine(
         store: store,
         fence: authority,
@@ -103,28 +125,31 @@ void main() {
       );
 
       Future<CampaignSendResult> send(String grant, List items, int attempt) =>
-          runCampaignLane(
-            key: lane.key,
-            status: directive.status,
-            liveAdvertisement: const {
-              'ingest': {
-                'contracts': [3],
+          laneBody(
+            (session) => runCampaignLane(
+              writeRunner: session.write,
+              key: lane.key,
+              status: directive.status,
+              liveAdvertisement: const {
+                'ingest': {
+                  'contracts': [3],
+                },
               },
-            },
-            isStaging: false,
-            listItems: () => items.cast(),
-            now: DateTime.now().toUtc().add(Duration(minutes: 16 * attempt)),
-            sessionFactory: () async => sessionFor(grant),
-            sign: (bytes) async => fixture.fakeDer(),
-            sequenceAllocator: () async => ++sequence,
-            loadRaw: (_) async =>
-                RawSnapshotLoad(RawSnapshotState.ready, lane.snapshot),
-            store: store,
-            httpClient: lane.counting,
-            token: ({rejected}) async => 'tok-test',
-            sessionOwner: () async => owner,
-            sessionLoginEpoch: () async => 'e1',
-            current: () async => true,
+              isStaging: false,
+              listItems: () => items.cast(),
+              now: DateTime.now().toUtc().add(Duration(minutes: 16 * attempt)),
+              sessionFactory: () async => sessionFor(grant),
+              sign: (bytes) async => fixture.fakeDer(),
+              sequenceAllocator: () async => ++sequence,
+              loadRaw: (_) async =>
+                  RawSnapshotLoad(RawSnapshotState.ready, lane.snapshot),
+              store: store,
+              httpClient: lane.counting,
+              token: ({rejected}) async => 'tok-test',
+              sessionOwner: () async => owner,
+              sessionLoginEpoch: () async => 'e1',
+              current: () async => true,
+            ),
           );
 
       // 재동의 1: 옛 grant 행(rev 1) → 새 grant 로 rebind

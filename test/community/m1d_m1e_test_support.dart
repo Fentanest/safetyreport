@@ -1,3 +1,4 @@
+import '../support/algorithm_sql_runner.dart';
 import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/campaign/reconcile_gc.dart';
@@ -55,6 +56,7 @@ class CombinedScene {
     now: () => source.now,
   );
   ChallengeCoordinator get coordinator => ChallengeCoordinator(
+    writeRunner: algorithmSqlRunner(source.h.db),
     db: source.h.db,
     scope: scope,
     state: state,
@@ -70,6 +72,7 @@ class CombinedScene {
     GcChallengePolicy policy = GcChallengePolicy.requireDisposition,
     ChdispGate? gate,
   }) => ReconcileGc(
+      writeRunner: algorithmSqlRunner((source.h.store).db),
     store: source.h.store,
     clock: () => source.now,
     challengePolicy: policy,

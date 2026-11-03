@@ -9,6 +9,10 @@
 library;
 
 import '../../services/community_auth_service.dart';
+import '../auth/authorized_sql.dart' as auth;
+import '../auth/product_auth_fence.dart' show authorizedV3State;
+import '../v3/persistence.dart' show v3StateScope;
+import '../challenge/challenge_errors.dart' show rethrowSqlAuthorityFailure;
 import '../community_store.dart';
 import '../v3/run_identity.dart' as v3;
 import 'run_key.dart';
@@ -83,12 +87,14 @@ class W4CampaignRunIdAdapter implements CampaignRunIdResolver {
   W4CampaignRunIdAdapter({
     required this.store,
     required this.owner,
+    this.writeRunner,
     this.sessionOwner,
     this.sessionLoginEpoch,
   });
 
   final CommunityStore store;
   final String owner;
+  final auth.UnitSqlRunner? writeRunner;
 
   /// 현재 인증 세션 owner 조회. null이면 CommunityAuthService에서 읽어
   /// 생성 당시 문자열을 재확인한다(P2-A). 시험에서는 가짜를 주입한다.
@@ -126,12 +132,34 @@ class W4CampaignRunIdAdapter implements CampaignRunIdResolver {
     }
     final merged = {...live!, 'campaign_generation': key.generation};
     // P2-C: 저장 실패는 null로 전파된다(비영속 UUID 성공 처리 금지).
-    final snapshot = await v3.tryResolveUploadRunSnapshot(
-      store: store,
-      context: merged,
-      owner: owner,
-      localOverride: local,
-    );
+    v3.UploadRunSnapshot? snapshot;
+    final write = writeRunner;
+    if (write == null) {
+      if (auth.UnitAuthSession.current != null) {
+        auth.AuthSqlInvocation.deny(const auth.AuthStale('run_identity_writer_required'));
+      }
+      snapshot = await v3.tryResolveUploadRunSnapshot(
+        store: store, context: merged, owner: owner, localOverride: local);
+    } else {
+      try {
+        snapshot = await write((tx, wc) async {
+          final session = auth.UnitAuthSession.current;
+          if (session == null) {
+            auth.AuthSqlInvocation.deny(const auth.AuthStale('unit_execution_required'));
+          }
+          final state = await authorizedV3State(
+            tx: tx, writeContext: wc, ticket: session.ticket,
+            scope: v3StateScope(owner: owner, dataset: key.datasetKey, local: local));
+          return v3.resolveUploadRunSnapshot(
+            store: store, context: merged, owner: owner,
+            executor: tx, sqlState: state, localOverride: local);
+        });
+      } catch (error, stack) {
+        rethrowSqlAuthorityFailure(error, stack);
+        // Storage failure is normalized only after writer rollback and Close.
+        return null;
+      }
+    }
     if (snapshot == null) return null;
     // 비동기 경계 뒤 재검증: 회전·grant/epoch 교체면 옛 실행을 거부한다.
     final live2 = await store.activeContext();

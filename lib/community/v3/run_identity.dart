@@ -262,6 +262,7 @@ Future<UploadRunSnapshot> resolveUploadRunSnapshot({
   // 트랜잭션을 새로 열지 않는다(호출자가 원자성을 소유). 안 주면 기존처럼
   // exclusive 트랜잭션으로 읽고 쓴다.
   DatabaseExecutor? executor,
+  SqlV3State? sqlState,
   // M1b P2-A: 호출자가 fence용으로 이미 읽은 local. 주면 재조회하지 않는다.
   String? localOverride,
 }) async {
@@ -270,7 +271,11 @@ Future<UploadRunSnapshot> resolveUploadRunSnapshot({
   final local = localOverride ?? await store.localDatasetId(executor);
   final scope = v3StateScope(owner: owner, dataset: dataset, local: local);
   final identityKey = runIdentityKey(context['campaign_generation']);
-  await SqlV3State(executor ?? store.db, scope).initialize();
+  if (sqlState != null &&
+      (!identical(sqlState.executor, executor) || sqlState.stateScope != scope)) {
+    throw StateError('foreign_run_identity_state');
+  }
+  await (sqlState ?? SqlV3State(executor ?? store.db, scope)).initialize();
   Future<String> readWrite(DatabaseExecutor ex) async {
     final rows = await ex.query(
       'v3_client_state',

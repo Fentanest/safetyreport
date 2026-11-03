@@ -7,6 +7,7 @@
 library;
 
 import 'package:sqflite/sqflite.dart' show Transaction;
+import '../auth/authorized_sql.dart' as auth;
 
 import 'challenge_errors.dart';
 import 'challenge_gate.dart';
@@ -100,6 +101,7 @@ abstract class ChallengeTransport {
 class ChallengeQueueWorker {
   ChallengeQueueWorker({
     required this.store,
+    required this.writeRunner,
     required this.transport,
     required this.owner,
     DateTime Function()? clock,
@@ -119,6 +121,28 @@ class ChallengeQueueWorker {
   }
 
   final ChallengeStore store;
+  final auth.UnitSqlRunner writeRunner;
+
+  Future<T> _mutate<T>(Future<T> Function(ChallengeStore) action) async {
+    try {
+      return await writeRunner<T>((tx, wc) async {
+        final session = auth.UnitAuthSession.current;
+        if (session == null) {
+          auth.AuthSqlInvocation.deny(
+            const auth.AuthStale('unit_execution_required'),
+          );
+        }
+        await session.requireInTx(tx, wc);
+        return action(ChallengeStore(tx, store.scope));
+      });
+    } on auth.AuthBusinessWriteDeclined {
+      if (T == bool) {
+        return false as T;
+      } // exact business CAS decline, AFTER rollback/Close
+      rethrow;
+    }
+  }
+
   final ChallengeTransport transport;
   final String owner;
   final DateTime Function() _clock;
@@ -140,24 +164,40 @@ class ChallengeQueueWorker {
 
   /// Like [runDue] but reports a storage-wait gate and storage failures.
   Future<DueResult> run() async {
-    if (_running) return const DueResult(handled: 0);
+    requireChallengeUnitBody(store.ex, store.scope);
+    if (_running) {
+      return const DueResult(handled: 0);
+    }
     final g = gate;
     final entry = g?.activeNotBefore(_clock());
     if (entry != null) return DueResult(handled: 0, gatedUntil: entry);
     _running = true;
     var handled = 0;
     try {
+      try {
+        await _mutate<void>((sql) => ChallengeStore.initialize(sql.ex));
+      } catch (e, st) {
+        rethrowSqlAuthorityFailure(e, st);
+        return DueResult(
+          handled: 0,
+          gatedUntil: g?.recordFailure(_clock()),
+          storageWait: true,
+        );
+      }
       while (true) {
         if (fence != null && !await fence!()) break;
         final ChallengeJob? job;
         try {
-          job = await store.claim(
-            owner: owner,
-            now: _clock(),
-            // The signed response (responsePending) is stage 2.
-            states: const {ChallengeQueueState.receivedPending},
+          job = await _mutate(
+            (sql) => sql.claim(
+              owner: owner,
+              now: _clock(),
+              // The signed response (responsePending) is stage 2.
+              states: const {ChallengeQueueState.receivedPending},
+            ),
           );
-        } catch (_) {
+        } catch (e, st) {
+          rethrowSqlAuthorityFailure(e, st);
           final until = g?.recordFailure(_clock());
           return DueResult(
             handled: handled,
@@ -171,7 +211,8 @@ class ChallengeQueueWorker {
         try {
           await _handle(job);
           if (g != null && token != null) g.recordWriteSuccess(token);
-        } catch (_) {
+        } catch (e, st) {
+          rethrowSqlAuthorityFailure(e, st);
           final until = g?.recordFailure(_clock());
           return DueResult(
             handled: handled,
@@ -189,11 +230,13 @@ class ChallengeQueueWorker {
   Future<void> _handle(ChallengeJob job) async {
     // B1: past the local deadline nothing is sent.
     if (!job.challenge.expiresAt.isAfter(_clock().toUtc())) {
-      await store.close(
-        job,
-        state: ChallengeQueueState.expired,
-        now: _clock(),
-        reason: 'expired_before_send',
+      await _mutate(
+        (sql) => sql.close(
+          job,
+          state: ChallengeQueueState.expired,
+          now: _clock(),
+          reason: 'expired_before_send',
+        ),
       );
       return;
     }
@@ -202,16 +245,18 @@ class ChallengeQueueWorker {
     if (who != null) {
       final current = await who();
       if (current != job.challenge.accountId) {
-        await store.yieldRow(
-          job,
-          now: _clock(),
-          after: _clock().add(const Duration(minutes: 1)),
-          reason: 'account_changed',
+        await _mutate(
+          (sql) => sql.yieldRow(
+            job,
+            now: _clock(),
+            after: _clock().add(const Duration(minutes: 1)),
+            reason: 'account_changed',
+          ),
         );
         return;
       }
     }
-    final requestId = await store.ensureReceivedRequestId(job);
+    final requestId = await _mutate((sql) => sql.ensureReceivedRequestId(job));
     if (requestId == null) return; // fenced out
     ReceivedOutcome outcome;
     try {
@@ -222,25 +267,27 @@ class ChallengeQueueWorker {
     final now = _clock();
     switch (outcome) {
       case ReceivedYield(:final reason, :final after):
-        await store.yieldRow(
-          job,
-          now: now,
-          after: now.add(after ?? const Duration(minutes: 1)),
-          reason: reason,
+        await _mutate(
+          (sql) => sql.yieldRow(
+            job,
+            now: now,
+            after: now.add(after ?? const Duration(minutes: 1)),
+            reason: reason,
+          ),
         );
       case ReceivedExpired():
-        await store.close(
-          job,
-          state: ChallengeQueueState.expired,
-          now: now,
-          reason: 'expired_before_send',
+        await _mutate(
+          (sql) => sql.close(
+            job,
+            state: ChallengeQueueState.expired,
+            now: now,
+            reason: 'expired_before_send',
+          ),
         );
       case ReceivedAck(:final finalized, outcome: final o):
-        await store.markReceived(
-          job,
-          finalized: finalized,
-          outcome: o,
-          now: now,
+        await _mutate(
+          (sql) =>
+              sql.markReceived(job, finalized: finalized, outcome: o, now: now),
         );
       case ReceivedRetry(
         :final reason,
@@ -249,11 +296,13 @@ class ChallengeQueueWorker {
         :final exactRetryAfter,
       ):
         if (newRequest && job.requestResets >= challengeMaxRequestResets) {
-          await store.close(
-            job,
-            state: ChallengeQueueState.abandoned,
-            now: now,
-            reason: 'request_reset_limit:$reason',
+          await _mutate(
+            (sql) => sql.close(
+              job,
+              state: ChallengeQueueState.abandoned,
+              now: now,
+              reason: 'request_reset_limit:$reason',
+            ),
           );
           return;
         }
@@ -265,26 +314,32 @@ class ChallengeQueueWorker {
         } else {
           at = floor != null && floor.isAfter(base) ? floor : base;
         }
-        await store.retryLater(
-          job,
-          now: now,
-          after: at,
-          reason: reason,
-          newRequest: newRequest,
+        await _mutate(
+          (sql) => sql.retryLater(
+            job,
+            now: now,
+            after: at,
+            reason: reason,
+            newRequest: newRequest,
+          ),
         );
       case ReceivedAlreadyFinal(:final reason):
-        await store.close(
-          job,
-          state: ChallengeQueueState.finalized,
-          now: now,
-          reason: reason,
+        await _mutate(
+          (sql) => sql.close(
+            job,
+            state: ChallengeQueueState.finalized,
+            now: now,
+            reason: reason,
+          ),
         );
       case ReceivedRefused(:final reason):
-        await store.close(
-          job,
-          state: ChallengeQueueState.abandoned,
-          now: now,
-          reason: reason,
+        await _mutate(
+          (sql) => sql.close(
+            job,
+            state: ChallengeQueueState.abandoned,
+            now: now,
+            reason: reason,
+          ),
         );
     }
   }

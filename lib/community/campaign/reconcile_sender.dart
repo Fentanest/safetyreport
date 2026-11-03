@@ -9,6 +9,9 @@ import 'package:sqflite/sqflite.dart';
 
 import '../community_store.dart' show newUuidV4;
 import 'campaign_store.dart';
+import '../auth/authorized_sql.dart' as auth;
+import '../auth/auth_commit_fence.dart' as core;
+import 'reconcile_scope_fence.dart';
 import 'manifest.dart';
 import 'reconcile_attempt_view.dart';
 import 'reconcile_constants.dart';
@@ -26,6 +29,7 @@ import 'run_key.dart';
 class CampaignReconcileSender {
   CampaignReconcileSender({
     required this.store,
+    required this.writeRunner,
     required this.transport,
     required this.sign,
     required this.sequenceAllocator,
@@ -35,6 +39,7 @@ class CampaignReconcileSender {
   }) : _clock = clock ?? DateTime.now;
 
   final CampaignStore store;
+  final auth.UnitSqlRunner writeRunner;
   final ReconcileTransport transport;
 
   /// device 서명 DER 바이트 (M1c와 같은 계약).
@@ -44,11 +49,23 @@ class CampaignReconcileSender {
   final Future<int> Function() sequenceAllocator;
 
   /// tx 안 ScopeFence: context·local·work_generation·upload lease·snapshot 일치.
-  final Future<bool> Function(DatabaseExecutor tx) scopeFence;
+  final ReconcileScopeCheck scopeFence;
 
   /// tx 밖 live 확인(로그인 epoch·snapshot 동등). HTTP 직전·세션 대기 뒤에 쓴다.
   final Future<bool> Function() scopeCurrent;
   final DateTime Function() _clock;
+
+  Future<T> _transaction<T>(Future<T> Function(Transaction tx) action) =>
+      writeRunner<T>((tx, wc) async {
+        final unit = auth.UnitAuthSession.current;
+        if (unit == null) {
+          auth.AuthSqlInvocation.deny(
+            const auth.AuthStale('unit_execution_required'),
+          );
+        }
+        await unit.requireInTx(tx, wc);
+        return action(tx);
+      });
 
   Future<StepResult> step({
     required CampaignRunKey key,
@@ -71,6 +88,20 @@ class CampaignReconcileSender {
         sessionScope: sessionScope,
         guard: guard,
       );
+    } on auth.AuthStale {
+      return const StepLostScope();
+    } on auth.AuthUnavailable {
+      return const StepLostScope();
+    } on core.AuthStorageWait {
+      return StepStorageWait(now0.add(const Duration(minutes: 1)));
+    } on core.AuthFenceWait catch (e) {
+      if (const {
+        'write_not_granted',
+        'write_observation_only',
+      }.contains(e.code)) {
+        return const StepFenced();
+      }
+      rethrow;
     } on DatabaseException {
       return StepStorageWait(now0.add(const Duration(minutes: 1)));
     }
@@ -90,7 +121,7 @@ class CampaignReconcileSender {
     if (!await scopeCurrent()) return const StepLostScope();
 
     // G3~G6: 한 읽기 tx.
-    final pre = await store.transaction((tx) async {
+    final pre = await _transaction((tx) async {
       final snap = await readAttemptSnapshot(store, key, tx);
       if (snap == null) return _Pre.result(const StepNotReady('no_run'));
       if (snap.terminal) return _Pre.result(const StepIdle());
@@ -131,10 +162,14 @@ class CampaignReconcileSender {
 
     // G8: plan.kind == resend → 기존 K 바이트 재전송, 아니면 새 K.
     KRecord k;
-    final curRid = await store.transaction((tx) => RecStore(tx).currentRequestId(run, a));
+    final curRid = await _transaction(
+      (tx) => RecStore(tx).currentRequestId(run, a),
+    );
     KRecord? existing;
     if (plan.kind == RequestKind.resend && curRid != null) {
-      existing = await store.transaction((tx) => RecStore(tx).readRequest(run, a, curRid));
+      existing = await _transaction(
+        (tx) => RecStore(tx).readRequest(run, a, curRid),
+      );
     }
     if (existing != null && existing.phase.isOpen && existing.attemptSeq == a) {
       k = existing;
@@ -154,24 +189,38 @@ class CampaignReconcileSender {
 
     // G9: HTTP 직전 재대조 + prepared→sent.
     if (!await scopeCurrent()) return const StepLostScope();
-    final FenceVerdict marked = await _write<FenceVerdict>(key, leaseToken, guard,
-            (tx, now) async {
+    final FenceVerdict marked =
+        await _write<FenceVerdict>(key, leaseToken, guard, (tx, now) async {
           final run0 = await store.loadRun(key, tx);
-          if (run0 == null || run0.attemptSeq != a) return FenceVerdict.terminal;
+          if (run0 == null || run0.attemptSeq != a) {
+            return FenceVerdict.terminal;
+          }
           if (k.phase == KPhase.prepared) {
-            await RecStore(tx).transition(run, a, k.requestId, KPhase.sent, now,
-                onlyFrom: {KPhase.prepared});
+            await RecStore(tx).transition(
+              run,
+              a,
+              k.requestId,
+              KPhase.sent,
+              now,
+              onlyFrom: {KPhase.prepared},
+            );
           }
           return FenceVerdict.ok;
-        }).then((v) => v, onError: (Object e) {
-      if (e is WriteFenceClosed) return e.verdict;
-      throw e;
-    });
-    if (marked != FenceVerdict.ok) return _fenceResult(marked, expectedAttemptSeq);
+        }).then(
+          (v) => v,
+          onError: (Object e) {
+            if (e is WriteFenceClosed) return e.verdict;
+            throw e;
+          },
+        );
+    if (marked != FenceVerdict.ok) {
+      return _fenceResult(marked, expectedAttemptSeq);
+    }
 
     final outcome = await sendClassified(transport, k.canonicalBody);
     final settler = ReconcileSettler(
       store: store,
+      writeRunner: writeRunner,
       key: key,
       leaseToken: leaseToken,
       guard: guard,
@@ -180,7 +229,8 @@ class CampaignReconcileSender {
     );
     // HTTP 응답이 있는 실패의 Retry-After는 분류(401·503·pause…)와 무관하게 먼저 run 하한에
     // 보존한다. 이후 분류별 효과는 그 위에 얹는다.
-    final httpHint = outcome.kind != TransportKind.ok &&
+    final httpHint =
+        outcome.kind != TransportKind.ok &&
             outcome.httpStatus != null &&
             outcome.retryAfter != null
         ? await _putRunBackoff(key, leaseToken, guard, outcome.retryAfter!)
@@ -207,8 +257,10 @@ class CampaignReconcileSender {
         // 짧은 보류(wait:any)를 남겨 owner가 즉시 재호출해도 같은 요청을 되풀이하지 않는다.
         final holdUntil = _clock().toUtc().add(reconcileTransportWait);
         await _guardedPut(key, leaseToken, a, guard, (rec, now) async {
-          await rec.put(run, a, 'wait:any',
-              {'until_ms': holdUntil.millisecondsSinceEpoch, 'reason': 'ingest_paused'}, now);
+          await rec.put(run, a, 'wait:any', {
+            'until_ms': holdUntil.millisecondsSinceEpoch,
+            'reason': 'ingest_paused',
+          }, now);
         });
         return const StepWaitExternal('upload_resume');
       case TransportKind.lostScope:
@@ -218,16 +270,24 @@ class CampaignReconcileSender {
         if (httpHint != null) {
           // 서버 지시는 run 하한 B다(옛/새 attempt 공통). 반환 시각은 owner due와 같은
           // 함수(planNext+eligibleAt)의 값으로 맞춘다.
-          final due = await nextReconcileDue(store, key,
-              now: _clock().toUtc(), uploadPause: false);
-          final at = (due is RunnableAt && due.at.isAfter(httpHint)) ? due.at : httpHint;
+          final due = await nextReconcileDue(
+            store,
+            key,
+            now: _clock().toUtc(),
+            uploadPause: false,
+          );
+          final at = (due is RunnableAt && due.at.isAfter(httpHint))
+              ? due.at
+              : httpHint;
           return StepWait(at, 'server_retry_after');
         }
         // 연결 실패·예외·인증 대기(HTTP 지시 없음): attempt 단위 전송 대기.
         final until = _clock().toUtc().add(reconcileTransportWait);
         await _guardedPut(key, leaseToken, a, guard, (rec, n) async {
-          await rec.put(run, a, 'wait:any',
-              {'until_ms': until.millisecondsSinceEpoch, 'reason': outcome.kind.name}, n);
+          await rec.put(run, a, 'wait:any', {
+            'until_ms': until.millisecondsSinceEpoch,
+            'reason': outcome.kind.name,
+          }, n);
         });
         return StepWait(until, outcome.kind.name);
     }
@@ -243,7 +303,8 @@ class CampaignReconcileSender {
     Duration hint,
   ) async {
     var until = _clock().toUtc().add(
-        hint < const Duration(seconds: 1) ? const Duration(seconds: 1) : hint);
+      hint < const Duration(seconds: 1) ? const Duration(seconds: 1) : hint,
+    );
     try {
       until = await _write<DateTime>(key, leaseToken, guard, (tx, n) async {
         final rec = RecStore(tx);
@@ -253,7 +314,9 @@ class CampaignReconcileSender {
         if (cur != null && cur > u.millisecondsSinceEpoch) {
           u = DateTime.fromMillisecondsSinceEpoch(cur, isUtc: true);
         }
-        await rec.put(run, 0, 'backoff', {'until_ms': u.millisecondsSinceEpoch}, n);
+        await rec.put(run, 0, 'backoff', {
+          'until_ms': u.millisecondsSinceEpoch,
+        }, n);
         return u;
       });
     } on WriteFenceClosed {
@@ -268,16 +331,16 @@ class CampaignReconcileSender {
     String leaseToken,
     ReconcileUnitGuard guard,
     Future<T> Function(DatabaseExecutor tx, DateTime now) action,
-  ) =>
-      reconcileWriteTx<T>(
-        store: store,
-        key: key,
-        leaseToken: leaseToken,
-        guard: guard,
-        scopeFence: scopeFence,
-        clock: _clock,
-        action: action,
-      );
+  ) => reconcileWriteTx<T>(
+    store: store,
+    writeRunner: writeRunner,
+    key: key,
+    leaseToken: leaseToken,
+    guard: guard,
+    scopeFence: scopeFence,
+    clock: _clock,
+    action: (tx, wc, now) => action(tx, now),
+  );
 
   StepResult _fenceResult(FenceVerdict v, int expected) {
     switch (v) {
@@ -299,7 +362,9 @@ class CampaignReconcileSender {
   Future<StepResult> _toStep(SettleOutcome res, CampaignRunKey key) async {
     switch (res.kind) {
       case SettleKind.ignored:
-        return res.reason == 'terminal' ? const StepIdle() : const StepStaleAttempt();
+        return res.reason == 'terminal'
+            ? const StepIdle()
+            : const StepStaleAttempt();
       case SettleKind.stale:
       case SettleKind.staleAttempt:
         return const StepStaleAttempt();
@@ -321,8 +386,12 @@ class CampaignReconcileSender {
           return StepSettled(done: res.done, terminal: false);
         }
         if (res.allStopped) return const StepStopScopes('reconcile_stopped');
-        final next = await nextReconcileDue(store, key,
-            now: _clock().toUtc(), uploadPause: false);
+        final next = await nextReconcileDue(
+          store,
+          key,
+          now: _clock().toUtc(),
+          uploadPause: false,
+        );
         return StepProgress(next, stopped: res.stopped);
     }
   }
@@ -362,9 +431,11 @@ class CampaignReconcileSender {
     final shape = requestShapeFor(runnable);
     final deviceOnly = shape == RequestShape.deviceOnly;
     // 서명 전: 현재 trav 상태에서 cursor를 정한다(읽기).
-    final trav = await store.transaction((tx) => RecStore(tx).get(run, a, 'cursor'));
+    final trav = await _transaction((tx) => RecStore(tx).get(run, a, 'cursor'));
     final travOpen = trav != null && trav['open'] == true;
-    final cursor = (!deviceOnly && travOpen) ? trav['next_cursor'] as String? : null;
+    final cursor = (!deviceOnly && travOpen)
+        ? trav['next_cursor'] as String?
+        : null;
     final rid = newUuidV4();
     final seq = await sequenceAllocator();
     final body = buildReconcileBody(
@@ -399,7 +470,9 @@ class CampaignReconcileSender {
     try {
       res = await _write<StepResult?>(key, leaseToken, guard, (tx, now) async {
         final run0 = await store.loadRun(key, tx);
-        if (run0 == null || run0.attemptSeq != a) return const StepStaleAttempt();
+        if (run0 == null || run0.attemptSeq != a) {
+          return const StepStaleAttempt();
+        }
         final rec = RecStore(tx);
         await rec.abandonOpenRequests(run, a, now);
         // trav 준비: account 순회 요청이면 열린 trav가 없을 때 새 trav_id.
@@ -439,13 +512,22 @@ class CampaignReconcileSender {
     ReconcileUnitGuard guard = const AlwaysValidGuard(),
   }) async {
     var done = false;
-    await _guardedPut(key, leaseToken, expectedAttemptSeq, guard, (rec, now) async {
+    await _guardedPut(key, leaseToken, expectedAttemptSeq, guard, (
+      rec,
+      now,
+    ) async {
       final run = key.stableId;
       final s = ScopeState.fromJson(
-          await rec.get(run, expectedAttemptSeq, 'scope:${scope.name}'));
+        await rec.get(run, expectedAttemptSeq, 'scope:${scope.name}'),
+      );
       if (!s.stopped) return;
-      await rec.put(run, expectedAttemptSeq, 'scope:${scope.name}',
-          s.copy(stopped: false, failCount: 0, failRids: const []).toJson(), now);
+      await rec.put(
+        run,
+        expectedAttemptSeq,
+        'scope:${scope.name}',
+        s.copy(stopped: false, failCount: 0, failRids: const []).toJson(),
+        now,
+      );
       done = true;
     });
     return done;
@@ -453,9 +535,7 @@ class CampaignReconcileSender {
 }
 
 class _Pre {
-  _Pre.result(StepResult this.early)
-      : snap = null,
-        due = null;
+  _Pre.result(StepResult this.early) : snap = null, due = null;
   _Pre.ok(AttemptSnapshot this.snap, DueState this.due) : early = null;
   final StepResult? early;
   final AttemptSnapshot? snap;
@@ -470,5 +550,6 @@ class _Created {
 }
 
 /// CampaignItem을 쓰는 외부 호출자 편의 (동결 판 목록 → 보드 키 집합).
-Set<String> boardKeys(List<CampaignItem> items) =>
-    {for (final i in items) i.sourceReportKey};
+Set<String> boardKeys(List<CampaignItem> items) => {
+  for (final i in items) i.sourceReportKey,
+};

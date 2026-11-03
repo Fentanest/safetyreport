@@ -150,6 +150,10 @@ String newUuidV4([Random? random]) {
 class CommunityStore {
   CommunityStore._(this.db, this.path);
 
+  /// Borrow an existing connection for SQL helpers. No open/migration, UUID,
+  /// session or permission is created; the caller retains connection ownership.
+  factory CommunityStore.attached(Database db) => CommunityStore._(db, db.path);
+
   final Database db;
   final String path;
   static final Map<String, Future<CommunityStore>> _open = {};
@@ -249,8 +253,12 @@ class CommunityStore {
     }
   }
 
-  Future<T> transaction<T>(Future<T> Function(Transaction tx) action) =>
-      db.transaction(action, exclusive: true);
+  /// SQL helper participation: an outer authorized writer supplies its tx.
+  /// This branch never starts another transaction or issues another permit.
+  Future<T> transaction<T>(Future<T> Function(Transaction tx) action,
+      {Transaction? executor}) => executor == null
+      ? db.transaction(action, exclusive: true)
+      : Future<T>.sync(() => action(executor));
 
   Future<String?> meta(String key, [DatabaseExecutor? ex]) async {
     final rows = await (ex ?? db).rawQuery(
@@ -383,8 +391,8 @@ class CommunityStore {
     }
   }
 
-  Future<bool> acquireLease(String name, String owner, Duration duration) =>
-      transaction((tx) async {
+  Future<bool> acquireLease(String name, String owner, Duration duration,
+      {Transaction? executor}) => transaction((tx) async {
         final now = DateTime.now();
         final rows = await tx.rawQuery(
           'SELECT owner, until FROM leases WHERE name=?',
@@ -401,7 +409,7 @@ class CommunityStore {
           'until': isoUtc(now.add(duration)),
         }, conflictAlgorithm: ConflictAlgorithm.replace);
         return true;
-      });
+      }, executor: executor);
 
   /// 소유자가 같을 때만 연장(heartbeat). 다른 실행이 가져갔으면 false — 그 뒤로는 새 배치를 보내지 않는다.
   /// 트랜잭션 안에서는 같은 executor로 호출한다(직접 db를 쓰면 sqflite 교착).
@@ -435,7 +443,7 @@ class CommunityStore {
     return rows.isEmpty ? null : Map<String, Object?>.from(rows.single);
   }
 
-  Future<void> releaseLease(String name, String owner) => db.delete(
+  Future<void> releaseLease(String name, String owner, [DatabaseExecutor? executor]) => (executor ?? db).delete(
     'leases',
     where: 'name=? AND owner=?',
     whereArgs: [name, owner],

@@ -6,6 +6,8 @@ library;
 import 'package:sqflite/sqflite.dart';
 
 import 'campaign_store.dart';
+import '../auth/auth_commit_fence.dart' as core;
+import 'reconcile_scope_fence.dart';
 import 'reconcile_model.dart';
 import 'run_key.dart';
 
@@ -16,10 +18,11 @@ enum FenceVerdict { ok, fenced, lostScope, lostOwner, terminal, noRun }
 Future<FenceVerdict> reconcileTxFence(
   DatabaseExecutor tx, {
   required CampaignStore store,
+  required core.AuthWriteContext writeContext,
   required CampaignRunKey key,
   required String leaseToken,
   required ReconcileUnitGuard guard,
-  required Future<bool> Function(DatabaseExecutor tx) scopeFence,
+  required ReconcileScopeCheck scopeFence,
   required DateTime now,
 }) async {
   final run = await store.loadRun(key, tx);
@@ -29,7 +32,7 @@ Future<FenceVerdict> reconcileTxFence(
     return FenceVerdict.terminal;
   }
   if (!await guard.valid(tx)) return FenceVerdict.fenced;
-  if (!await scopeFence(tx)) return FenceVerdict.lostScope;
+  if (!await scopeFence(tx, writeContext)) return FenceVerdict.lostScope;
   if (run.key.generation != key.generation) return FenceVerdict.lostOwner;
   if (run.leaseOwner != leaseToken ||
       run.leaseUntil == null ||

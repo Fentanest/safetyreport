@@ -1,4 +1,5 @@
 // 합성 corpus 기준. 실제 포털 golden corpus가 아니다.
+import '../../support/algorithm_sql_runner.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -295,6 +296,7 @@ void main() {
 
     ChallengeQueueWorker worker(ChallengeTransport t, [String owner = 'w']) =>
         ChallengeQueueWorker(
+          writeRunner: algorithmSqlRunner((store).ex),
           store: store,
           transport: t,
           owner: owner,
@@ -431,6 +433,7 @@ void main() {
         );
         for (var n = 0; n < challengeMaxRequestResets; n++) {
           await ChallengeQueueWorker(
+            writeRunner: algorithmSqlRunner((store).ex),
             store: store,
             transport: reset,
             owner: 'w',
@@ -440,6 +443,7 @@ void main() {
           expect((await store.get(cid))!.requestResets, n + 1);
         }
         await ChallengeQueueWorker(
+          writeRunner: algorithmSqlRunner((store).ex),
           store: store,
           transport: reset,
           owner: 'w',
@@ -468,6 +472,7 @@ void main() {
       await db.transaction((txn) async {
         expect(
           () => ChallengeQueueWorker(
+            writeRunner: algorithmSqlRunner((ChallengeStore(txn, 's')).ex),
             store: ChallengeStore(txn, 's'),
             transport: _Transport((j, i) => const ReceivedRetry('x')),
             owner: 'w',

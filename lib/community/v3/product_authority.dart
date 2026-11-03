@@ -9,6 +9,22 @@ import 'client.dart';
 import 'run_identity.dart';
 import 'persistence.dart';
 
+/// SQL-only bridge for the already admitted original legacy core writer.
+/// No nullable ticket, DTO reconstruction, new transaction or writer fallback.
+SqlV3State legacyAuthorizedSqlState({
+  required Transaction transaction,
+  required AuthTicket ticket,
+  required AuthWriteContext writeContext,
+  required String scope,
+  Future<bool> Function(DatabaseExecutor)? transactionCurrent,
+}) => SqlV3State.inWrite(
+  transaction,
+  scope,
+  ticket: ticket,
+  writeContext: writeContext,
+  transactionCurrent: transactionCurrent,
+);
+
 /// Q2 local commit authority. Historical Q1/Q4/resolution evidence is separate.
 /// This adapter owns no auth generation, session mirror, or physical auth fence.
 class LegacyProductAuthority {
@@ -141,6 +157,21 @@ class LegacyProductAuthority {
     }
   }
 
+  SqlV3State sqlState(Transaction tx, String scope) {
+    if (_ended) {
+      throw const V3Failure('legacy_authority_ended', retryable: true);
+    }
+    final context = AuthWriteContext.current;
+    if (context == null) throw const AuthFenceWait('write_context_required');
+    return legacyAuthorizedSqlState(
+      transaction: tx,
+      ticket: ticket,
+      writeContext: context,
+      scope: scope,
+      transactionCurrent: current,
+    );
+  }
+
   /// Legacy owns the SQL action; the common executor owns the ONLY actual tx.
   /// Box a domain false (no resolution) separately from a guard denial.
   /// Common SQL preserves domain exceptions; no exception masking workaround.
@@ -221,13 +252,7 @@ class LegacySelectionExecutor {
           if (!await queueFence(tx)) {
             throw const V3Failure('context_mismatch', retryable: false);
           }
-          final state = SqlV3State(
-            tx,
-            scope,
-            authTicket: authority.ticket,
-            authContext: AuthWriteContext.current,
-            transactionCurrent: authority.current,
-          );
+          final state = authority.sqlState(tx, scope);
           final result = await action(state, authority);
           if (!await queueFence(tx)) {
             throw const V3Failure('context_mismatch', retryable: false);

@@ -1,4 +1,6 @@
 // M1d 시험 하니스: 실제 SQLite(file DB, reopen) + 가짜 transport/서명.
+import '../../support/algorithm_sql_runner.dart';
+import '../../support/campaign_sql_fixture.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -92,7 +94,7 @@ class Harness {
   /// 이미 열린 DB(예: CommunityStore의 실제 스키마)를 쓰는 하니스.
   Harness.fromDb(this.dir, Database existing) : path = '${dir.path}/c.db' {
     db = existing;
-    store = CampaignStore(db);
+    store = campaignSqlFixture(db);
   }
 
   Future<void> initTables() async {
@@ -110,7 +112,7 @@ class Harness {
 
   Future<void> open() async {
     db = await databaseFactoryFfi.openDatabase(path);
-    store = CampaignStore(db);
+    store = campaignSqlFixture(db);
     await store.init();
     await RecStore.init(db);
   }
@@ -126,22 +128,24 @@ class Harness {
   }
 
   CampaignReconcileSender sender() => CampaignReconcileSender(
+        writeRunner: algorithmSqlRunner((store).db),
         store: store,
         transport: transport,
         sign: (b) async => fakeDer(b),
         sequenceAllocator: () async => ++seq,
-        scopeFence: (tx) async => scopeOk,
+        scopeFence: (tx, wc) async => scopeOk,
         scopeCurrent: () async => scopeOk,
         clock: () => clock,
       );
 
   CampaignReconcileSender senderWith(Future<bool> Function(DatabaseExecutor tx) fence) =>
       CampaignReconcileSender(
+        writeRunner: algorithmSqlRunner((store).db),
         store: store,
         transport: transport,
         sign: (b) async => fakeDer(b),
         sequenceAllocator: () async => ++seq,
-        scopeFence: fence,
+        scopeFence: (tx, wc) => fence(tx),
         scopeCurrent: () async => scopeOk,
         clock: () => clock,
       );

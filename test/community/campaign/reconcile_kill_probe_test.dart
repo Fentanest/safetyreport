@@ -1,6 +1,7 @@
 // M1d **실제 프로세스 강제 종료** probe: 별도 flutter_tester 프로세스가 정착 tx의
 // commit 직전/직후에 SIGKILL로 죽고, 부모가 같은 파일 DB를 다시 열어 상태를 확인한다.
 // (예외 rollback·정상 close/reopen 시험과 구분한다.)
+import '../../support/algorithm_sql_runner.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -154,6 +155,7 @@ void main() {
       await gcEvidence(h, gitems);
       await gcQuarantine(h.db, scope: sc);
       final gcP = ReconcileGc(
+      writeRunner: algorithmSqlRunner((h.store).db),
         executionGuard: const GcTestGuard(),
         challengePolicy: GcChallengePolicy.disabled,
         store: h.store,
@@ -201,6 +203,7 @@ void main() {
       expect(await has('gcres:$gcK1'), isTrue);
       // 재실행(시간 경과)하면 정상 삭제
       final gcAfter = ReconcileGc(
+      writeRunner: algorithmSqlRunner((h.store).db),
         executionGuard: const GcTestGuard(),
         challengePolicy: GcChallengePolicy.disabled,
         store: h.store,

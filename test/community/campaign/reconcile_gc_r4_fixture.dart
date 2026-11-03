@@ -1,3 +1,4 @@
+import '../../support/algorithm_sql_runner.dart';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
@@ -220,6 +221,7 @@ class Scene {
           )).single['value']
           as String;
   ReconcileGc gc({bool gate = true}) => ReconcileGc(
+      writeRunner: algorithmSqlRunner((h.store).db),
     store: h.store,
     clock: () => now,
     normalEvidence: normal ? const V3ReceiptGcEvidence() : null,

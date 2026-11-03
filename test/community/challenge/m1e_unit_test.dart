@@ -1,4 +1,5 @@
 // M1e gate, store additions, worker additions, HTTP transport, due.
+import '../../support/algorithm_sql_runner.dart';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -110,6 +111,7 @@ void main() {
       ChallengeStorageGate? gate,
       DateTime? at,
     }) => ChallengeQueueWorker(
+      writeRunner: algorithmSqlRunner((h.store).ex),
       store: h.store,
       transport: t,
       owner: 'w1',
@@ -325,6 +327,7 @@ void main() {
     tearDown(() => h.close());
 
     ChallengeCoordinator coordinator({DateTime? at}) => ChallengeCoordinator(
+      writeRunner: algorithmSqlRunner(h.db),
       db: h.db,
       scope: 'scope-1',
       transport: _Counting(),

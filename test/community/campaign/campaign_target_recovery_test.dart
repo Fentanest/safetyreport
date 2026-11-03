@@ -1,3 +1,4 @@
+import '../../support/campaign_lane_sql_fixture.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
@@ -32,7 +33,7 @@ void main() {
           },
         );
         var store = lane.store;
-        Future<CampaignSendResult> send(int attempt) => runCampaignLane(
+        Future<CampaignSendResult> send(int attempt) => algorithmCampaignLane(
           key: lane.key,
           status: CampaignStatusInput(
             generation: 1,
