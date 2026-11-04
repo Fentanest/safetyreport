@@ -1,5 +1,8 @@
 import 'package:safetyreport/services/raw_detail.dart';
+import 'package:safetyreport/community/capture/raw_capture_source.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/v3/legacy_outbox.dart';
+import 'package:safetyreport/community/v3/persistence.dart';
 import 'package:safetyreport/community/gate/gate_state.dart';
 import 'package:safetyreport/community/rebuild/community_rebuild.dart';
 import 'dart:convert';
@@ -268,6 +271,79 @@ void main() {
         expect(
           (await outboxOf(store, stagingB9RejectedEvent))['last_error_code'],
           'schema_invalid',
+        );
+      },
+    );
+
+    test(
+      'a row the real LegacyOutbox handled (disposition only) is not re-attributed by a later seed (INT-P2-B)',
+      () async {
+        await seedStagingFixture();
+        final store = await CommunityStore.open();
+        final dataset = datasetKeyForOfficialId('staging-fixture');
+        final local = await store.localDatasetId();
+        await store.setMeta('v3_activation:owner/$dataset', jsonEncode({}));
+        final legacy = LegacyOutbox(
+          sqlState: (tx, scope) => SqlV3State(tx, scope),
+          db: store.db,
+          scope: LegacyScope(
+            owner: '33333333-3333-4333-8333-333333333333',
+            dataset: dataset,
+            local: local,
+            fingerprint: 'fp',
+            binding: const {
+              'connection_id': '55555555-5555-4555-8555-555555555555',
+              'consent_grant_id': '66666666-6666-4666-8666-666666666666',
+              'writer_epoch': 1,
+            },
+          ),
+          current: (_) async => true,
+          load: (_) async => const RawSnapshotLoad(RawSnapshotState.missing),
+        );
+        await legacy.initialize();
+        final physical =
+            (await store.db.rawQuery(
+                  'SELECT rowid r FROM outbox WHERE event_id=?',
+                  [stagingB9RejectedEvent],
+                )).single['r']
+                as int;
+        await legacy.process(physical);
+        final dispositions = await store.db.query('legacy_outbox_disposition');
+        expect(
+          dispositions,
+          isNotEmpty,
+          reason: 'the transfer recorded its decision',
+        );
+        // journal/outbox are untouched and still unattributed: only the disposition says "handled"
+        expect(
+          (await outboxOf(
+            store,
+            stagingB9RejectedEvent,
+          ))['contributor_fingerprint'],
+          isNull,
+        );
+        await store.setContext({
+          'contributor_fingerprint': 'fpLate',
+          'connection_id': '11111111-1111-4111-8111-111111111111',
+          'writer_epoch': 3,
+          'dataset_key': 'dsLate',
+          'consent_grant_id': '22222222-2222-4222-8222-222222222222',
+          'policy_version': '2026-09-28.1',
+          'consent_text_sha256': 'abc',
+          'source_app': 'safetyreport-mobile',
+          'source_mode': 'standalone',
+        });
+        await seedStagingFixture();
+        final handled = await outboxOf(store, stagingB9RejectedEvent);
+        expect(handled['contributor_fingerprint'], isNull);
+        expect(handled['dataset_key'], dataset);
+        // rows the transfer has not touched are still bound
+        expect(
+          (await outboxOf(
+            store,
+            stagingB9PendingEvent,
+          ))['contributor_fingerprint'],
+          'fpLate',
         );
       },
     );
