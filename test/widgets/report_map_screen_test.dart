@@ -1014,6 +1014,26 @@ void main() {
     semantics.dispose();
   });
 
+  testWidgets('MAP-P3-A 단일 핀의 과태료율 구간 semantics (묶음 아님)', (tester) async {
+    final semantics = tester.ensureSemantics();
+    final base = _payload();
+    final h = _Harness(
+      mapPayload: ReportMapPayload(
+        points: [
+          _point(37.5, 127.03, '서울특별시 강남구 테헤란로 1', total: 5, fines: 4),
+          _point(33.5, 126.53, '제주특별자치도 제주시 문연로 6', total: 3, fines: 1),
+        ],
+        meta: base.meta,
+      ),
+    );
+    await h.pump(tester);
+    await tester.pump(const Duration(seconds: 1));
+    await h.settle(tester);
+    expect(find.bySemanticsLabel('강남구, 5건, 과태료율 60% 이상'), findsOneWidget);
+    expect(find.bySemanticsLabel('제주시, 3건, 과태료율 50% 미만'), findsOneWidget);
+    semantics.dispose();
+  });
+
   testWidgets('SQ-U02 주소 모드 지도 "리스트 보기" 드릴다운은 공용 필터를 바꾸지 않는다', (tester) async {
     final h = _Harness(initialPinBasis: 'address');
     await h.pump(tester);
