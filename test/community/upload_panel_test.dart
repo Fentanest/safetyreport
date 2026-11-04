@@ -39,7 +39,7 @@ void main() {
     await pumpPanel(tester,const CommunityPanelData(clientMode:false,pending:2,stored:10,
       legacy:LegacySummary(sealed:3,waiting:4,transferred:5,closedUnsent:1)));
     expect(find.text('전송 대기 2건'),findsWidgets);
-    expect(find.text('이전 전송 기록: 보관된 봉인 3건(이관 불가)'),findsOneWidget);
+    expect(find.text('옛 전송 기록 3건 보관 — 신고는 휴대폰의 원문으로 다시 확인해 올립니다'),findsOneWidget);
     expect(find.text('이전 전송 기록 확인 대기 4건'),findsOneWidget);
     expect(find.text('이전 기록 5건을 새 전송 작업에 연결했습니다'),findsOneWidget);
     expect(find.text('이전 전송 기록: 비전송 확정 1건'),findsOneWidget);
