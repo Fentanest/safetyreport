@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:typed_data';
+import '../community/capture/observation_rules.dart' show buildPayload;
 import '../community/capture/raw_ingest.dart'
     show rawCanonicalHash, rawSnapshot, rawWithObservation;
 import '../community/community_store.dart';
@@ -262,10 +263,9 @@ Future<void> _seedB9(
           'crawl',
           const <String, Object?>{},
         );
-        final observation = <String, Object?>{
-          'report_number': d['STTEMNT_NO'],
-          'synthetic': 'staging_b9',
-        };
+        // The 2.6.4 shape: the very client observation capture() builds with buildPayload from the adapter
+        // input (15 required keys, no extras). Synthetic values only.
+        final observation = buildPayload(_adapterInput(d));
         final event = rawWithObservation(snap, observation);
         await tx.insert('source_journal', {
           'event_id': eventId,
@@ -336,4 +336,25 @@ Future<void> _seedB9(
       ],
     );
   }
+}
+
+/// Adapter input of a synthetic fixture report, the same shape the crawler hands to capture().
+Map<String, Object?> _adapterInput(Map<String, dynamic> d) {
+  final answer = (d['answers'] as List).first as Map;
+  final parking = '${d['C_A_CONTENTS']}'.contains('불법주정차신고');
+  return {
+    'processing_status': answer['C_MANAGER_TYPE_NM'],
+    'penalty_amount': '과태료: 40,000원',
+    'report_date': '${d['C_DATE']}'.substring(0, 10),
+    'response_date': answer['C_DATE'],
+    'processing_agency': answer['C_MANAGE_ORG_NAME'],
+    'person_in_charge': answer['C_MANAGE_MAN'],
+    'car_number': '12가3456',
+    'violation_location': d['RN_ADRES'],
+    'entry_value': parking ? '불법주정차신고' : '자동차·교통위반',
+    'penalty_points': '',
+    'geocode': {'status': 'pending'},
+    'progress_status': '수용',
+    'report_number': d['STTEMNT_NO'],
+  };
 }

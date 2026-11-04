@@ -64,7 +64,7 @@ class LegacySummary {
   });
   final int sealed, waiting, transferred, closedStored, closedUnsent, unknown;
   List<String> get lines => [
-    if (sealed > 0) '이전 전송 기록: 보관된 봉인 $sealed건(이관 불가)',
+    if (sealed > 0) '옛 전송 기록 $sealed건 보관 — 신고는 휴대폰의 원문으로 다시 확인해 올립니다',
     if (waiting > 0) '이전 전송 기록 확인 대기 $waiting건',
     if (transferred > 0) '이전 기록 $transferred건을 새 전송 작업에 연결했습니다',
     if (closedStored > 0) '이전 기록 $closedStored건의 중앙 저장을 확인했습니다',
@@ -299,9 +299,12 @@ class LegacyOutbox {
     return rows.single;
   }
 
-  /// 이관을 보류하는 행. 2.6.4 가 서버의 신고번호 형식 거절(422 schema_invalid)로 dead_letter 에 넣은 행은 보류하지 않는다:
-  /// 이관은 옛 v2 이벤트를 다시 보내지 않고 원문으로 v3 이벤트를 새로 만들므로, 서버 규칙이 넓어진 뒤에는 다시 올라갈 수 있다.
-  /// 다른 사유의 dead_letter·blocked 와 blocked_reason 이 있는 행은 그대로 보류한다.
+  /// 이관을 보류하는 행(target 이 이미 있는 행의 policy_wait 판정에만 쓴다).
+  /// 2.6.4 의 schema_invalid dead_letter 는 보류하지 않는다. 다만 실제 2.5.0~2.6.4 raw 행은 모두
+  /// client_observation 을 가져 [_content] 가 null → 이 함수에 닿기 전에 sealed/raw_evidence_missing 으로 봉인된다
+  /// (D117). 그 신고의 회복은 이관기가 아니라 v3 저장 원문 탐색(V3StoredSource → V3SourceQueue.captureNext)이
+  /// 개인 DB 의 원 raw 로 새 event 를 만들어 올리는 경로가 맡는다. 이 예외가 닿는 것은 client_observation 이
+  /// 없는 합성 행뿐이다. 다른 사유의 dead_letter·blocked 와 blocked_reason 이 있는 행은 그대로 보류한다.
   bool _parked(Map row) {
     if (row['blocked_reason'] != null) return true;
     final state = row['outbox_state'];
