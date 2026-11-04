@@ -339,12 +339,16 @@ internal class CampaignLedger(
             return result("Granted",true,"capability" to b.text("id"))
         }
         if(m=="bootstrapActualEnd") {
-            // The foreground auth install ended ITS OWN bootstrap I/O without verifying a DB: release that
-            // engine's capability so the same process can ask again. Only the owning engine, only Recovering;
-            // nothing is bound, created or re-bound here (a Ready ledger is untouched).
+            // Foreground bootstrap owner ended ITS OWN bootstrap I/O without a verified DB. The request carries the
+            // original capability (and the original epochs, checked by identity() before execute). Reply "Ended"
+            // means: after this reply that capability no longer exists. Only the owning engine's CURRENT matching
+            // capability is removed (Recovering only); a different/foreign/absent capability changes nothing and
+            // still confirms ours is gone (only one capability exists at a time). Nothing is bound or created, a
+            // Ready ledger is untouched. Idempotent, so a re-sent request (receipt replay or capacity path) is safe.
+            val capability=a.text("capability");UUID.fromString(capability)
             val b=c.optJSONObject("bootstrap")
-            if(c.text("health")=="Recovering" && b?.optString("engineId")==e) {c.remove("bootstrap");save(c)}
-            return result(if(c.text("health")=="Ready")"Ready" else "Recovering")
+            if(c.text("health")=="Recovering" && b!=null && b.optString("engineId")==e && b.text("id")==capability) {c.remove("bootstrap");save(c)}
+            return result("Ended")
         }
         if(m=="bootstrapDbVerified") {
             if(c.text("health")!="Recovering") {

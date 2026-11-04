@@ -142,11 +142,18 @@ class FakeNative {
         }
         return _fromRes(r, {'Ok': 'Ready'});
       case 'bootstrapActualEnd':
-        if (l.currentHealth == ControlHealth.recovering && h.bootstrapEngine == engineId) {
+        // Kotlin contract: carries the ORIGINAL capability (+ original epochs, checked above like identity()).
+        // Reply 'Ended' = that capability no longer exists. Only the owning engine's CURRENT matching capability
+        // is removed (Recovering only); anything else changes nothing and still confirms ours is gone.
+        final cap = a['capability'];
+        if (cap is! String) throw PlatformException(code: 'Invalid', message: 'capability');
+        if (l.currentHealth == ControlHealth.recovering &&
+            h.bootstrapEngine == engineId &&
+            h.bootstrapCapability == cap) {
           h.bootstrapCapability = null;
           h.bootstrapEngine = null;
         }
-        return _ok(l.currentHealth == ControlHealth.ready ? 'Ready' : 'Recovering');
+        return _ok('Ended');
       case 'enterOrCoalesceDriver':
         final r = await l.enterOrCoalesceDriver(rid, a['dbUuid'] as String);
         if (r.status == 'Denied') return _denied(r);

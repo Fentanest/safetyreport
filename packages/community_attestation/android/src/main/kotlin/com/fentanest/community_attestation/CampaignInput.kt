@@ -8,7 +8,8 @@ internal fun validateControlInput(method:String,a:JSONObject) {
     if(method !in CampaignLedger.methods)throw ControlError("Unsupported")
     if(a.number("protocol")!=1L)invalid()
     val extras=when(method) {
-        "status","processIncarnation","beginBootstrap","bootstrapActualEnd" -> ""
+        "status","processIncarnation","beginBootstrap" -> ""
+        "bootstrapActualEnd" -> "capability"
         "bootstrapDbVerified" -> "capability dbUuid"
         "enterOrCoalesceDriver" -> "dbUuid"
         "reserveUnit" -> "dbUuid parentHandle unit covered"

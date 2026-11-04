@@ -470,6 +470,11 @@ void registerM1fAuthProduct({
   AuthCommitFenceBindings.productBootstrap = () async {
     try {
       await OwnershipBroker.engine.retryPendingCleanups();
+      // An unconfirmed native bootstrap end keeps its original obligation: no new bootstrap I/O, no business
+      // admission, until a retry (same request, original identity) confirms it. UI shows 'preparing'.
+      if (OwnershipBroker.engine.bootstrapCleanupPending) {
+        throw const AuthFenceWait('bootstrap_cleanup_pending');
+      }
       CommunityStore? store;
       Future<CommunityStore> open() async => store ??=
           await openStore() ?? (throw const AuthFenceWait('store_unavailable'));
@@ -507,6 +512,7 @@ void registerM1fAuthProduct({
           newId: newUuidV4,
         ).runBootstrap(endCapabilityOnFailure: true);
         if (r.reason != 'BootstrapReady') {
+          // cleanup_pending: the end of OUR failed bootstrap is not confirmed yet (typed, retried at the next entrance)
           throw AuthFenceWait('bootstrap_${r.reason}');
         }
         st = await client.status();

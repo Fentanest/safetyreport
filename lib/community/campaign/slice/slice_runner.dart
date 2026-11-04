@@ -228,17 +228,61 @@ class CampaignSliceRunner {
       return r;
     }
 
-    var ownedCapability = false;
-    // Called only after our own bootstrap Future has settled (never while it can still touch the DB).
-    Future<void> releaseOwnedCapability() async {
-      if (!endCapabilityOnFailure || !ownedCapability) return;
-      ownedCapability = false;
+    // Foreground end obligation (Astra 41e3c317): fixed on the bootstrap record when native Granted, kept
+    // until native CONFIRMS that capability is gone. OwnedIoRunning -> WorkQuiescent -> EndInFlight ->
+    // ClosedOwned, or CleanupPending (the scope stays registered: no new bootstrap I/O, no admission).
+    BootstrapEnd? ownedEnd;
+    Future<bool> sendOwnedEnd(BootstrapEnd end) async {
       try {
-        await client.bootstrapActualEnd();
+        final r = await client.bootstrapActualEnd(
+          capability: end.capability,
+          requestId: end.requestId,
+          ledgerEpoch: end.ledgerEpoch,
+          processEpoch: end.processEpoch,
+        );
+        // Only the method's own confirmation counts; ProtocolUnknown / wrong shape is NOT an end.
+        return r.code == 'Ended';
+      } on ControlError catch (e) {
+        if (e.code != 'Stale') return false;
+        // Native identity moved on: the old process (and with it the capability) is gone. Verify by status;
+        // the old identity is never rewritten into the new one.
+        try {
+          final st = await client.status();
+          return st.data['processEpoch'] != end.processEpoch ||
+              st.data['ledgerEpoch'] != end.ledgerEpoch;
+        } catch (_) {
+          return false;
+        }
       } catch (_) {
-        // Best effort: a lost end only keeps the pre-existing Busy until the next process.
+        return false;
       }
     }
+
+    // Only after our own bootstrap Future has settled (never while it can still touch the DB). True when no
+    // obligation remains (nothing owned, or native confirmed the end); false leaves CleanupPending.
+    Future<bool> releaseOwnedCapability() async {
+      final end = ownedEnd;
+      if (!endCapabilityOnFailure || end == null) return true;
+      ownedEnd = null;
+      broker.registerBootstrapEnd(bootstrapOp, end, () => sendOwnedEnd(end));
+      for (var i = 0; i < 3; i++) {
+        if (await broker.runBootstrapCleanup(bootstrapOp)) return true;
+      }
+      return false;
+    }
+
+    SliceResult pendingDone() {
+      // The scope is NOT ended: the owner keeps the original end request until native confirms it.
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.bootstrap,
+        RuntimeDiagStage.result,
+        code: 'bootstrap_cleanup_pending',
+      );
+      return SliceResult(SliceStatus.unavailable, 'cleanup_pending', trace);
+    }
+
+    Future<SliceResult> failDone(SliceStatus st, String reason) async =>
+        await releaseOwnedCapability() ? done(st, reason) : pendingDone();
 
     try {
       final status = await client.status(); // native-only; no business I/O.
@@ -272,7 +316,14 @@ class CampaignSliceRunner {
       }
       // 최초 capability: 자기 I/O를 시작한다. 이 Future가 실제로 끝날 때까지 완료 증거는 없다.
       session?.bootstrapIoStarted = true;
-      ownedCapability = true;
+      if (endCapabilityOnFailure) {
+        ownedEnd = BootstrapEnd(
+          capability: cap,
+          requestId: newId(),
+          ledgerEpoch: client.ledgerEpoch ?? '',
+          processEpoch: client.processEpoch ?? '',
+        );
+      }
       String uuid;
       try {
         uuid = await broker.runWork(bootstrapOp, open);
@@ -290,8 +341,7 @@ class CampaignSliceRunner {
           error: e,
         );
         session?.bootstrapIoEnded = true; // 예외로 끝났다 = I/O가 끝났다
-        await releaseOwnedCapability();
-        return done(SliceStatus.unavailable, 'bootstrap_failed');
+        return await failDone(SliceStatus.unavailable, 'bootstrap_failed');
       }
       session?.bootstrapIoEnded = true;
       final v = await client.bootstrapDbVerified(capability: cap, dbUuid: uuid);
@@ -302,7 +352,9 @@ class CampaignSliceRunner {
         db: uuid,
       );
       trace.add('bootstrap:${v.code == 'Ready' ? 'ready' : 'not_ready'}');
-      if (v.code != 'Ready') await releaseOwnedCapability();
+      if (v.code != 'Ready') {
+        return await failDone(SliceStatus.waiting, 'Recovering');
+      }
       return done(
         v.code == 'Ready' ? SliceStatus.ran : SliceStatus.waiting,
         v.code == 'Ready' ? 'BootstrapReady' : 'Recovering',
@@ -315,8 +367,7 @@ class CampaignSliceRunner {
         error: e,
       );
       // 자기 I/O가 시작됐고 아직 끝나지 않았을 수는 없다(await 완료 후에만 여기 온다).
-      await releaseOwnedCapability();
-      return done(SliceStatus.unavailable, e.code);
+      return await failDone(SliceStatus.unavailable, e.code);
     } catch (e) {
       RuntimeDiagnostics.emit(
         RuntimeDiagEvent.bootstrap,
@@ -324,8 +375,7 @@ class CampaignSliceRunner {
         code: 'bootstrap_failed',
         error: e,
       );
-      await releaseOwnedCapability();
-      return done(SliceStatus.unavailable, 'bootstrap_failed');
+      return failDone(SliceStatus.unavailable, 'bootstrap_failed');
     }
   }
 

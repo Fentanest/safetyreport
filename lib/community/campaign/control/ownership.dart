@@ -26,6 +26,9 @@ enum OpPhase {
   grantedNoBody,
   actualRunning,
   workQuiescent,
+
+  /// Bootstrap: the owner's native end request (original capability, fixed requestId) is in flight.
+  endInFlight,
   cleanupPending,
   closedOwned,
   observer,
@@ -90,6 +93,18 @@ class WorkerCompletionProof {
 
 enum WorkerMode { claimed, bootstrap, legacy }
 
+/// A foreground bootstrap owner's end obligation, fixed when native Granted the capability: the original
+/// capability, the ORIGINAL ledger/process epochs and one requestId. Every re-send uses exactly these.
+class BootstrapEnd {
+  const BootstrapEnd({
+    required this.capability,
+    required this.requestId,
+    required this.ledgerEpoch,
+    required this.processEpoch,
+  });
+  final String capability, requestId, ledgerEpoch, processEpoch;
+}
+
 /// 한 논리 연산. broker 밖에서는 읽기 전용으로만 쓴다.
 class OperationRecord {
   OperationRecord._({
@@ -140,6 +155,10 @@ class OperationRecord {
 
   /// 종료를 확인하지 못했을 때 같은 소유자가 다시 시도하는 정리(exact method 확인 포함).
   Future<bool> Function()? cleanup;
+
+  /// Bootstrap only: the fixed native end request (set before the first await of the end).
+  BootstrapEnd? bootstrapEnd;
+  Future<bool>? _cleanupFlight;
 
   /// 네이티브 resource 하나에 owner 하나: owner 완료 알림.
   final Completer<void> ownerDone = Completer<void>();
@@ -328,6 +347,60 @@ class OwnershipBroker {
     _bootstraps.remove(op);
     markClosed(op);
   }
+
+  /// Fixes the owner's end obligation to its bootstrap record BEFORE any end request is sent. [send] re-sends
+  /// the same request (same requestId/arguments/original identity) and returns true only when native confirmed
+  /// that capability is gone. The scope stays registered (no new bootstrap, no admission) until confirmed.
+  void registerBootstrapEnd(
+    OperationRecord op,
+    BootstrapEnd end,
+    Future<bool> Function() send,
+  ) {
+    if (op.kind != OpKind.bootstrap || !_bootstraps.contains(op)) {
+      throw StateError('not_a_bootstrap_scope');
+    }
+    if (op.bootstrapEnd != null) throw StateError('bootstrap_end_already_bound');
+    op.bootstrapEnd = end;
+    op.cleanup = send;
+  }
+
+  /// Single-flight end attempt for one bootstrap record: concurrent callers (another load, the auth entrance
+  /// retry) observe the same attempt. A confirmed end releases pending + scope together; anything else leaves
+  /// the original obligation as CleanupPending.
+  Future<bool> runBootstrapCleanup(OperationRecord op) {
+    final inFlight = op._cleanupFlight;
+    if (inFlight != null) return inFlight;
+    final send = op.cleanup;
+    if (op.closed || send == null) return Future.value(op.closed);
+    final flight = () async {
+      op.phase = OpPhase.endInFlight;
+      try {
+        if (await send()) {
+          completeBootstrapCleanup(op);
+          return true;
+        }
+        markCleanupPending(op, 'bootstrap_cleanup_pending');
+        return false;
+      } catch (e) {
+        markCleanupPending(op, 'bootstrap_cleanup_pending');
+        return false;
+      } finally {
+        op._cleanupFlight = null;
+      }
+    }();
+    op._cleanupFlight = flight;
+    return flight;
+  }
+
+  /// Confirmed bootstrap cleanup: pending record AND scope are released together.
+  void completeBootstrapCleanup(OperationRecord op) {
+    _bootstraps.remove(op);
+    markClosed(op);
+  }
+
+  /// True while an unconfirmed bootstrap end obligation exists (new bootstrap I/O must not start).
+  bool get bootstrapCleanupPending =>
+      _pending.any((o) => o.kind == OpKind.bootstrap);
 
   /// Business phases exclude the outer orchestration Future. Register before action
   /// invocation, including synchronous re-entry, and invalidate every earlier proof.
@@ -736,6 +809,10 @@ class OwnershipBroker {
   /// 소유자가 남긴 정리 의무를 다시 시도한다(관찰자 호출은 하지 않는다). 확인된 것만 닫는다.
   Future<void> retryPendingCleanups() async {
     for (final op in List.of(_pending)) {
+      if (op.kind == OpKind.bootstrap) {
+        await runBootstrapCleanup(op);
+        continue;
+      }
       final c = op.cleanup;
       if (c == null) continue;
       try {

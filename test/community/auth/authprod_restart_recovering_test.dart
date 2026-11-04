@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -160,52 +161,284 @@ void main() {
     },
   );
 
+  // ---- Astra 41e3c317: the end obligation survives until native CONFIRMS it ------------------------------------
+  /// Transport wrapper in front of FakeNative (the Kotlin capability model): fails the end request before it
+  /// reaches native, or after native processed it (lost reply), or answers with an unknown shape.
+  late _Flaky flaky;
+
+  Future<void> restartWith({bool storeUp = false}) async {
+    await control.restart(recoverBoundOnBoot: true);
+    flaky = _Flaky(control);
+    CampaignSliceWiring.invoker = flaky.invoke;
+    registerM1fAuthProduct(openStore: () async => storeUp ? f.store : null);
+  }
+
+  Future<void> connectedAfterRetry() async {
+    registerM1fAuthProduct(openStore: () async => f.store);
+    await auth.load();
+    expect(auth.state.value.phase, CommunityAccountPhase.connected);
+    expect((await statusClient().status()).code, 'Ready');
+    expect((await statusClient().status()).data['boundDbUuid'], 'dbA');
+  }
+
   test(
-    'AUTH-REC-P2-A: transient openStore failure during bootstrap releases the capability; same-process retry reaches connected',
+    'AUTH-REC-P2-A: store fails, end request lost BEFORE native -> pending, retried at the next load (same request) -> connected',
     () async {
       final before = await storage.readAll();
-      var failing = true;
-      registerM1fAuthProduct(openStore: () async => failing ? null : f.store);
-      await control.restart(recoverBoundOnBoot: true);
-      CampaignSliceWiring.invoker = FakeNative(control).invoke;
-
+      await restartWith();
+      flaky.failBeforeNative = 3; // the first load's bounded attempts all fail
       await auth.load();
       expect(auth.state.value.phase, CommunityAccountPhase.preparing);
       expect(
         control.bootstrapCapability,
-        isNull,
-        reason: 'the failed bootstrap released its native capability',
+        isNotNull,
+        reason: 'native still holds it: the end is unconfirmed',
       );
-      expect((await statusClient().status()).code, 'Recovering');
+      expect(OwnershipBroker.engine.bootstrapCleanupPending, isTrue);
+      expect(flaky.endCalls, hasLength(3));
 
-      failing = false; // the store is healthy again, SAME process (no restart)
-      await auth.load();
-      expect(auth.state.value.phase, CommunityAccountPhase.connected);
-      expect((await statusClient().status()).code, 'Ready');
-      expect((await statusClient().status()).data['boundDbUuid'], 'dbA');
+      await connectedAfterRetry(); // same process, store and transport healthy again
+      expect(control.bootstrapCapability, isNull);
+      expect(OwnershipBroker.engine.pendingCleanups, isEmpty);
+      // every send was the SAME request: id, capability and original epochs
+      expect(flaky.endCalls.map((c) => c['requestId']).toSet(), hasLength(1));
+      expect(flaky.endCalls.map((c) => c['capability']).toSet(), hasLength(1));
+      expect(
+        flaky.endCalls.map((c) => c['processEpoch']).toSet(),
+        hasLength(1),
+      );
       expect(await storage.readAll(), before);
       expect(requests, 0);
     },
   );
 
   test(
-    'FakeNative models the Kotlin capability lifetime: Granted -> Busy until the owner ends it',
+    'AUTH-REC-P2-A: native ended but the reply was lost -> the same request is re-sent and confirmed',
     () async {
-      await control.restart(recoverBoundOnBoot: true);
-      final owner = FakeNative(control, engineId: 'engine-a');
-      final other = FakeNative(control, engineId: 'engine-b');
-      CampaignControlClient clientOf(FakeNative n) =>
-          CampaignControlClient(n.invoke, newRequestId: newUuidV4);
-      final a = clientOf(owner), b = clientOf(other);
-      await a.status();
-      await b.status();
-      expect((await a.beginBootstrap()).code, 'Granted');
-      expect((await a.beginBootstrap()).code, 'Busy');
-      expect((await b.beginBootstrap()).code, 'Busy');
-      await b.bootstrapActualEnd(); // not the owner: no effect
-      expect((await b.beginBootstrap()).code, 'Busy');
-      await a.bootstrapActualEnd();
-      expect((await b.beginBootstrap()).code, 'Granted');
+      await restartWith();
+      flaky.failAfterNative = 3;
+      await auth.load();
+      expect(auth.state.value.phase, CommunityAccountPhase.preparing);
+      expect(control.bootstrapCapability, isNull, reason: 'native did end it');
+      expect(
+        OwnershipBroker.engine.bootstrapCleanupPending,
+        isTrue,
+        reason: 'but the owner has no confirmation',
+      );
+      await connectedAfterRetry();
+      expect(flaky.endCalls.map((c) => c['requestId']).toSet(), hasLength(1));
+      expect(OwnershipBroker.engine.pendingCleanups, isEmpty);
     },
   );
+
+  test(
+    'AUTH-REC-P2-A: failing longer than one call keeps the obligation; no bootstrap I/O, no admission, no busy loop',
+    () async {
+      var opens = 0;
+      await control.restart(recoverBoundOnBoot: true);
+      flaky = _Flaky(control)..failBeforeNative = 1 << 30;
+      CampaignSliceWiring.invoker = flaky.invoke;
+      var storeUp = false;
+      registerM1fAuthProduct(
+        openStore: () async {
+          opens++;
+          return storeUp ? f.store : null;
+        },
+      );
+      await auth.load(); // store fails, end fails 3x
+      final opensAfterFirst = opens;
+      for (var n = 0; n < 3; n++) {
+        storeUp =
+            true; // even with a healthy store: the unconfirmed end blocks new bootstrap I/O
+        await auth.load();
+        expect(auth.state.value.phase, CommunityAccountPhase.preparing);
+      }
+      expect(
+        opens,
+        opensAfterFirst,
+        reason: 'no new bootstrap DB I/O while the end is unconfirmed',
+      );
+      expect(
+        flaky.endCalls.length,
+        inInclusiveRange(4, 3 + 3 * 3),
+        reason: 'retried at the entrances, bounded, never a loop',
+      );
+      expect(flaky.endCalls.map((c) => c['requestId']).toSet(), hasLength(1));
+      expect(control.bootstrapCapability, isNotNull);
+      expect(
+        OwnershipBroker.engine.pendingCleanups.where(
+          (o) => o.kind == OpKind.bootstrap,
+        ),
+        hasLength(1),
+      );
+      expect(await statusClient().status().then((r) => r.code), 'Recovering');
+
+      flaky.failBeforeNative = 0; // transport recovers
+      await connectedAfterRetry();
+      expect(OwnershipBroker.engine.pendingCleanups, isEmpty);
+    },
+  );
+
+  test(
+    'AUTH-REC-P2-A: an unknown-shape reply is not an end (ProtocolUnknown stays pending)',
+    () async {
+      await restartWith();
+      flaky.unknownReply = 3;
+      await auth.load();
+      expect(OwnershipBroker.engine.bootstrapCleanupPending, isTrue);
+      expect(
+        control.bootstrapCapability,
+        isNull,
+        reason: 'native ended it, but the owner may not infer that',
+      );
+      await connectedAfterRetry();
+    },
+  );
+
+  test(
+    'AUTH-REC-P2-A: concurrent loads observe one end attempt (single-flight)',
+    () async {
+      await restartWith();
+      flaky.failBeforeNative = 3;
+      await auth.load(); // pending
+      flaky.endCalls.clear();
+      flaky.delay = const Duration(milliseconds: 30);
+      registerM1fAuthProduct(openStore: () async => f.store);
+      await Future.wait([auth.load(), auth.load()]);
+      expect(
+        flaky.endCalls,
+        hasLength(1),
+        reason: 'one in-flight end shared by both loads',
+      );
+      expect(auth.state.value.phase, CommunityAccountPhase.connected);
+    },
+  );
+
+  test(
+    'AUTH-REC-P2-A: a late old end can never clear a later capability or run for a new identity',
+    () async {
+      await restartWith();
+      final owner = statusClient();
+      await owner.status();
+      final a = await owner.beginBootstrap();
+      final capA = a.data['capability'] as String;
+      final ledgerA = owner.ledgerEpoch!, processA = owner.processEpoch!;
+      const rid = '00000000-0000-4000-8000-0000000000aa';
+      expect(
+        (await owner.bootstrapActualEnd(
+          capability: capA,
+          requestId: rid,
+          ledgerEpoch: ledgerA,
+          processEpoch: processA,
+        )).code,
+        'Ended',
+      );
+      final b = await owner.beginBootstrap();
+      expect(
+        b.grant,
+        isTrue,
+        reason: 'a new capability after the confirmed end',
+      );
+      // the OLD request arrives again (replay / late): B must survive
+      expect(
+        (await owner.bootstrapActualEnd(
+          capability: capA,
+          requestId: rid,
+          ledgerEpoch: ledgerA,
+          processEpoch: processA,
+        )).code,
+        'Ended',
+      );
+      expect(
+        (await owner.beginBootstrap()).code,
+        'Busy',
+        reason: 'B is still held',
+      );
+      // a different engine cannot end the owner's current capability
+      final other = CampaignControlClient(
+        FakeNative(control, engineId: 'engine-b').invoke,
+        newRequestId: newUuidV4,
+      );
+      await other.status();
+      expect(
+        (await other.bootstrapActualEnd(
+          capability: b.data['capability'] as String,
+          requestId: newUuidV4(),
+          ledgerEpoch: other.ledgerEpoch!,
+          processEpoch: other.processEpoch!,
+        )).code,
+        'Ended',
+      );
+      expect(
+        (await owner.beginBootstrap()).code,
+        'Busy',
+        reason: 'foreign end changed nothing',
+      );
+      // a process change: the old identity is rejected (Stale), never rewritten
+      await control.restart(recoverBoundOnBoot: true);
+      await expectLater(
+        owner.bootstrapActualEnd(
+          capability: capA,
+          requestId: newUuidV4(),
+          ledgerEpoch: ledgerA,
+          processEpoch: processA,
+        ),
+        throwsA(isA<ControlError>().having((e) => e.code, 'code', 'Stale')),
+      );
+    },
+  );
+
+  test(
+    'AUTH-REC-P2-A: after the process changed the old end is confirmed by process-gone (status), identity not rewritten',
+    () async {
+      await restartWith();
+      flaky.failBeforeNative = 3;
+      await auth.load(); // pending against the OLD process epoch
+      expect(OwnershipBroker.engine.bootstrapCleanupPending, isTrue);
+      final oldProcess = flaky.endCalls.first['processEpoch'];
+      await control.restart(
+        recoverBoundOnBoot: true,
+      ); // native process replaced: its capability is gone
+      flaky = _Flaky(control);
+      CampaignSliceWiring.invoker = flaky.invoke;
+      await connectedAfterRetry();
+      expect(
+        flaky.endCalls.every((c) => c['processEpoch'] == oldProcess),
+        isTrue,
+        reason: 'the stale identity was re-sent as is, never rewritten',
+      );
+      expect(OwnershipBroker.engine.pendingCleanups, isEmpty);
+    },
+  );
+}
+
+class _Flaky {
+  _Flaky(this.control);
+  final CH control;
+  int failBeforeNative = 0, failAfterNative = 0, unknownReply = 0;
+  Duration? delay;
+  final endCalls = <Map<String, Object?>>[];
+  Future<Map<Object?, Object?>?> invoke(
+    String m,
+    Map<String, Object?> a,
+  ) async {
+    final native = FakeNative(control);
+    if (m != 'bootstrapActualEnd') return native.invoke(m, a);
+    endCalls.add({...a});
+    if (delay != null) await Future<void>.delayed(delay!);
+    if (failBeforeNative > 0) {
+      failBeforeNative--;
+      throw PlatformException(code: 'Unavailable');
+    }
+    final r = await native.invoke(m, a);
+    if (failAfterNative > 0) {
+      failAfterNative--;
+      throw PlatformException(code: 'Unavailable');
+    }
+    if (unknownReply > 0) {
+      unknownReply--;
+      return null;
+    }
+    return r;
+  }
 }

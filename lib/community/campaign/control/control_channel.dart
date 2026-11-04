@@ -111,7 +111,7 @@ class CampaignControlClient implements CampaignControlPort {
     'processIncarnation': {'Ready', 'Recovering'},
     'beginBootstrap': {'Granted', 'Busy'},
     'bootstrapDbVerified': {'Ready'},
-    'bootstrapActualEnd': {'Ready', 'Recovering'},
+    'bootstrapActualEnd': {'Ended'},
     'enterOrCoalesceDriver': {'Reserved', 'Coalesced', 'Stopped'},
     'reserveUnit': {'Reserved', 'Stopped'},
     'enterUnit': {
@@ -313,11 +313,24 @@ class CampaignControlClient implements CampaignControlPort {
     'dbUuid': dbUuid,
   });
 
-  /// The foreground bootstrap owner ended its own bootstrap I/O WITHOUT a verified DB: releases this
-  /// engine's native bootstrap capability (Kotlin `control.bootstrap`) so the same process can ask again.
-  /// Never binds or creates anything.
-  Future<ControlReply> bootstrapActualEnd() =>
-      _call('bootstrapActualEnd', const {});
+  /// The foreground bootstrap owner ended its own bootstrap I/O WITHOUT a verified DB. [capability] is the one
+  /// native granted, [requestId] and the original [ledgerEpoch]/[processEpoch] are fixed by the owner's bootstrap
+  /// record, so a re-send after a lost reply is the SAME request. A reply code `Ended` means: that capability no
+  /// longer exists. Never binds or creates anything.
+  Future<ControlReply> bootstrapActualEnd({
+    required String capability,
+    required String requestId,
+    required String ledgerEpoch,
+    required String processEpoch,
+  }) => _call(
+    'bootstrapActualEnd',
+    {
+      'capability': capability,
+      'ledgerEpoch': ledgerEpoch,
+      'processEpoch': processEpoch,
+    },
+    requestId: requestId,
+  );
 
   Future<ControlReply> enterOrCoalesceDriver(
     String dbUuid, {
