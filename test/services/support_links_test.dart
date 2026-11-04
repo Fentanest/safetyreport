@@ -2,6 +2,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/services/support_links.dart';
 
 void main() {
+  test('계정·자료 삭제 안내 링크(D58)', () {
+    expect(
+      SupportLinks.deleteAccount,
+      'https://safeauth.worklazy.net/delete-account.html',
+    );
+    expect(Uri.parse(SupportLinks.deleteAccount).scheme, 'https');
+  });
+
   const repoIssues = '/Fentanest/safetyreport-mobile/issues/new';
 
   test('버그 제보 링크는 모바일 레포의 bug_report.yml 양식을 칸 id 로 채워 연다', () {

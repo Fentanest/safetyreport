@@ -16,6 +16,10 @@ import 'package:safetyreport/screens/settings_screen.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/theme/app_theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+// ignore: depend_on_referenced_packages
+import 'package:url_launcher_platform_interface/link.dart';
+// ignore: depend_on_referenced_packages
+import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart';
 
 import '../support/selfhost_client_fixture.dart';
 
@@ -145,6 +149,26 @@ void main() {
     expect(prefs.getBool(AppPrefsKeys.showMapAddressLabels), isFalse);
   });
 
+  testWidgets('설정 > 도움·문의에 계정·자료 삭제 안내가 있고 외부 브라우저로 연다(D58)', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      AppPrefsKeys.appMode: 'standalone',
+    });
+    final fake = _FakeLauncher();
+    UrlLauncherPlatform.instance = fake;
+    final provider = _DemoProvider();
+    addTearDown(provider.dispose);
+    await pumpSettings(tester, provider);
+    final button = find.text('계정·자료 삭제 안내');
+    expect(button, findsOneWidget);
+    expect(find.text('카카오 연결 끊기로 공유한 자료와 계정이 삭제됩니다.'), findsOneWidget);
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pump();
+    expect(fake.launched, [
+      ('https://safeauth.worklazy.net/delete-account.html', true),
+    ]);
+  });
+
   testWidgets('Client: sections in order, mode-only cards kept in place', (
     tester,
   ) async {
@@ -163,9 +187,18 @@ void main() {
       expectInSection(tester, find.text('서버 연결'), 'connection');
       expectInSection(tester, find.text('백그라운드 서버 연결'), 'connection');
       expectInSection(tester, find.text('DB 백업 (다운로드)'), 'data');
-      expect(find.textContaining('Android 10 이상: Download/mysafetyreport/'), findsOneWidget);
-      expect(find.textContaining('Android 7~9: 저장할 위치를 직접 선택합니다.'), findsOneWidget);
-      expect(find.textContaining('저장 경로: Documents/mysafetyreport/'), findsNothing);
+      expect(
+        find.textContaining('Android 10 이상: Download/mysafetyreport/'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('Android 7~9: 저장할 위치를 직접 선택합니다.'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('저장 경로: Documents/mysafetyreport/'),
+        findsNothing,
+      );
       expectInSection(tester, find.text('파일 관리 (서버 파일)'), 'data');
       expectInSection(tester, find.text('크롤링 자동 저장'), 'data');
       expectInSection(tester, find.text('화면 테마'), 'display');
@@ -353,4 +386,20 @@ void main() {
     expect(errors.map((e) => e.exceptionAsString().split("\n").first), isEmpty);
     expect(find.byKey(const ValueKey('settings-theme-mode')), findsOneWidget);
   });
+}
+
+class _FakeLauncher extends UrlLauncherPlatform {
+  final launched = <(String, bool)>[];
+  @override
+  LinkDelegate? get linkDelegate => null;
+  @override
+  Future<bool> canLaunch(String url) async => true;
+  @override
+  Future<bool> launchUrl(String url, LaunchOptions options) async {
+    launched.add((
+      url,
+      options.mode == PreferredLaunchMode.externalApplication,
+    ));
+    return true;
+  }
 }

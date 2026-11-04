@@ -14,6 +14,10 @@ class SupportLinks {
   /// 커뮤니티 지도(여러 사용자가 공유한 신고를 함께 보는 지도). 신고 지도 화면에서 연다.
   static const communityMap = 'https://safemap.worklazy.net/';
 
+  /// 계정·자료 삭제 안내(D58: 카카오 연결 끊기로 삭제됨). 설정 > 도움·문의에서 외부 브라우저로 연다.
+  static const deleteAccount =
+      'https://safeauth.worklazy.net/delete-account.html';
+
   static const _bugTemplate = 'bug_report.yml';
   static const _featureTemplate = 'feature_request.yml';
 
