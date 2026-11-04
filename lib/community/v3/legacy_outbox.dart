@@ -69,7 +69,8 @@ class LegacySummary {
     if (transferred > 0) '이전 기록 $transferred건을 새 전송 작업에 연결했습니다',
     if (closedStored > 0) '이전 기록 $closedStored건의 중앙 저장을 확인했습니다',
     if (closedUnsent > 0) '이전 전송 기록: 비전송 확정 $closedUnsent건',
-    if (unknown > 0) '이 기기의 이전 기록 보관 $unknown건(귀속 미확인)',
+    if (unknown > 0)
+      '이 기기의 이전 기록 보관 $unknown건(귀속 미확인) — 신고는 휴대폰의 원문으로 다시 확인해 올립니다',
   ];
 }
 
@@ -856,8 +857,7 @@ class LegacyOutbox {
           } else if (uncertainLegacy) {
             decision = 'waiting';
             reason = 'legacy_receipt_unknown';
-          } else if (row['blocked_reason'] != null ||
-              _parked(row)) {
+          } else if (row['blocked_reason'] != null || _parked(row)) {
             decision = 'waiting';
             reason = 'policy_wait';
           } else {
@@ -1209,8 +1209,7 @@ class LegacyOutbox {
             replacement['unknown'] == true) {
           return false;
         }
-        if (replacement['stored'] != true &&
-            _parked(row)) {
+        if (replacement['stored'] != true && _parked(row)) {
           return false;
         }
         final updated = {

@@ -227,7 +227,10 @@ void main() {
             local: await store.localDatasetId(),
           ),
         );
-        expect(summary.lines.join(' '), contains('이전 기록 보관 3건(귀속 미확인)'));
+        expect(
+          summary.lines.join(' '),
+          contains('이전 기록 보관 3건(귀속 미확인) — 신고는 휴대폰의 원문으로 다시 확인해 올립니다'),
+        );
       },
     );
   });
