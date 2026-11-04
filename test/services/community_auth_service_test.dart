@@ -369,7 +369,7 @@ void main() {
       expect(stored(), isNull);
       expect(svc.state.value.phase, CommunityAccountPhase.confirmRequired);
       expect(svc.state.value.candidate, isNotNull);
-      expect(svc.state.value.notice, contains('저장하지 못했습니다'));
+      expect(svc.state.value.notice, contains('저장하지 못했어요'));
 
       expect(
         await svc.confirmCandidate(),

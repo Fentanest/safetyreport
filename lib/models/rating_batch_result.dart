@@ -11,7 +11,7 @@ extension RatingBatchItemStatusX on RatingBatchItemStatus {
 
   String get label => switch (this) {
     RatingBatchItemStatus.success => '성공',
-    RatingBatchItemStatus.skip => '스킵',
+    RatingBatchItemStatus.skip => '건너뜀',
     RatingBatchItemStatus.failure => '실패',
   };
 
@@ -117,7 +117,7 @@ class RatingBatchResult {
       .toList(growable: false);
 
   String get title => '⭐ 별점 $score점 처리';
-  String get summary => '성공 $successCount건, 스킵 $skipCount건, 실패 $failureCount건';
+  String get summary => '성공 $successCount건, 건너뜀 $skipCount건, 실패 $failureCount건';
 
   RatingBatchResult copyWith({
     String? id,

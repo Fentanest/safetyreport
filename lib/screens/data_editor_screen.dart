@@ -651,7 +651,7 @@ class _EditableRecordSheetState extends State<_EditableRecordSheet> {
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      '서버 페이지와 같은 순서로 수정 항목을 보여줍니다. 저장 시 즉시 DB에 반영됩니다.',
+                      '수정할 항목을 보여 줍니다. 저장하면 바로 반영됩니다.',
                       style: TextStyle(
                         fontSize: 12,
                         color: context.sr.textSecondary,

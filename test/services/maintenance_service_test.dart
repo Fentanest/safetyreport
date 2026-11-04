@@ -377,7 +377,7 @@ void main() {
         state: 'paused',
         total: 5,
         done: 1,
-        message: '동기화가 끝나면 이어서 합니다',
+        message: '동기화가 끝나면 이어서 해요',
       );
       await tester.pump();
       expect(find.textContaining('동기화가 끝나면'), findsOneWidget);

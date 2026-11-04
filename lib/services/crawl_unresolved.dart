@@ -16,8 +16,8 @@ class CrawlUnresolved {
   final String reason;
 
   String get message => reason == 'ambiguous'
-      ? '여러 신고에 걸려 처리하지 못했습니다 — 정확한 신고번호로 다시 요청하세요'
-      : '신고 목록 전체에서 찾지 못했습니다';
+      ? '여러 신고에 해당해 처리하지 못했어요. 정확한 신고번호로 다시 요청해 주세요.'
+      : '신고 목록에서 찾지 못했어요';
 
   static List<CrawlUnresolved> fromStatus(Map<String, dynamic> status) {
     final raw = status['unresolved'];

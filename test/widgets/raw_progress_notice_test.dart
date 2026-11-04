@@ -39,11 +39,11 @@ void main() {
           ),
         ),
       );
-      expect(find.textContaining('원본 전송 1 / 2'), findsOneWidget);
-      expect(find.textContaining('원본 없음 1건'), findsOneWidget);
+      expect(find.textContaining('신고 내용 보내기 1/2건'), findsOneWidget);
+      expect(find.textContaining('휴대폰에 내용이 없는 신고 1건'), findsOneWidget);
       await tester.tap(find.byType(ExpansionTile));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('원본 전송 다시 시도'));
+      await tester.tap(find.text('신고 내용 다시 보내기'));
       expect(retried, 1);
     },
   );

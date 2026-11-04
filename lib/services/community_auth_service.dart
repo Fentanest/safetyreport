@@ -329,7 +329,7 @@ class CommunityAuthService {
         _emit(
           CommunityAccountPhase.reauthRequired,
           account: session?.info,
-          notice: '이전 계정 변경을 확인하지 못했습니다. 다시 로그인하거나 연결을 해제해 주세요.',
+          notice: '이전 계정 변경을 확인하지 못했어요. 다시 로그인하거나 연결을 해제해 주세요.',
         );
         return;
       }
@@ -368,7 +368,7 @@ class CommunityAuthService {
           ? CommunityAccountPhase.preparing
           : CommunityAccountPhase.unconfigured,
       account: config.isConfigured ? session?.info : null,
-      notice: '계정 연결 준비가 지연되고 있습니다. 잠시 후 다시 시도해 주세요.',
+      notice: '계정 연결 준비가 늦어지고 있어요. 잠시 뒤 다시 시도해 주세요.',
     );
   }
 
@@ -437,7 +437,7 @@ class CommunityAuthService {
     // Browser launch bypasses the HTTP client; honor the same observed outage.
     // With no recorded outage, OAuth keeps its normal immediate start.
     if (await CloudAvailability.shared?.coolingDown() ?? false) {
-      await _emitBase(notice: '서버 연결이 지연되고 있습니다. 상단 안내의 재확인 시간까지 기다려 주세요.');
+      await _emitBase(notice: '서버 연결이 늦어지고 있어요. 위쪽 안내에 나온 재확인 시간까지 기다려 주세요.');
       return CommunityStartOutcome.coolingDown;
     }
     final verifier = CommunityPkce.generateVerifier(_random);
@@ -461,7 +461,7 @@ class CommunityAuthService {
     }
     if (!launched) {
       await _storage.delete(key: pendingLoginKey);
-      await _emitBase(notice: '브라우저를 열지 못했습니다. 다시 시도해 주세요.');
+      await _emitBase(notice: '브라우저를 열지 못했어요. 다시 시도해 주세요.');
       return CommunityStartOutcome.launchFailed;
     }
     return CommunityStartOutcome.launched;
@@ -508,12 +508,12 @@ class CommunityAuthService {
     }
     final pending = await _readPending();
     if (pending == null) {
-      await _emitBase(notice: '진행 중인 로그인이 없습니다. 로그인을 다시 시작해 주세요.');
+      await _emitBase(notice: '진행 중인 로그인이 없어요. 로그인을 다시 시작해 주세요.');
       return CommunityLinkOutcome.ignoredNoPending;
     }
     if (_isPendingExpired(pending)) {
       await _storage.delete(key: pendingLoginKey);
-      await _emitBase(notice: '로그인 시간이 지났습니다. 로그인을 다시 시작해 주세요.');
+      await _emitBase(notice: '로그인 시간이 지났어요. 로그인을 다시 시작해 주세요.');
       return CommunityLinkOutcome.ignoredExpired;
     }
     // 교환 전에 대기 로그인을 소비한다 — 이후 어떤 경로로 같은 링크가 와도 다시 교환하지 않는다.
@@ -522,11 +522,11 @@ class CommunityAuthService {
 
     switch (cb.kind) {
       case CommunityCallbackKind.cancelled:
-        await _emitBase(notice: '카카오 로그인을 취소했습니다.');
+        await _emitBase(notice: '카카오 로그인을 취소했어요.');
         return CommunityLinkOutcome.cancelled;
       case CommunityCallbackKind.error:
       case CommunityCallbackKind.notOurs:
-        await _emitBase(notice: '카카오 로그인을 마치지 못했습니다. 로그인을 다시 시작해 주세요.');
+        await _emitBase(notice: '카카오 로그인을 마치지 못했어요. 로그인을 다시 시작해 주세요.');
         return CommunityLinkOutcome.failed;
       case CommunityCallbackKind.code:
         break;
@@ -549,15 +549,15 @@ class CommunityAuthService {
             code == 'bad_code_verifier';
         await _emitBase(
           notice: expired
-              ? '로그인 확인 시간이 지났거나 이미 사용한 요청입니다. 로그인을 다시 시작해 주세요.'
-              : '로그인을 마치지 못했습니다. 로그인을 다시 시작해 주세요.',
+              ? '로그인 확인 시간이 지났거나 이미 쓴 요청이에요. 로그인을 다시 시작해 주세요.'
+              : '로그인을 마치지 못했어요. 로그인을 다시 시작해 주세요.',
         );
         return CommunityLinkOutcome.failed;
       }
       tokens = _Tokens.parse(_body(res), _now());
     } catch (_) {
       // 네트워크 오류로 교환 결과를 모름 — 같은 코드를 다시 교환하지 않는다.
-      await _emitBase(notice: '네트워크 오류로 로그인을 마치지 못했습니다. 로그인을 다시 시작해 주세요.');
+      await _emitBase(notice: '네트워크 문제로 로그인을 마치지 못했어요. 로그인을 다시 시작해 주세요.');
       return CommunityLinkOutcome.failed;
     }
 
@@ -578,7 +578,7 @@ class CommunityAuthService {
         existing,
       );
     } catch (_) {
-      await _emitBase(notice: '계정 정보를 확인하지 못했습니다. 다시 로그인해 주세요.');
+      await _emitBase(notice: '계정 정보를 확인하지 못했어요. 다시 로그인해 주세요.');
       return CommunityLinkOutcome.failed;
     }
   }
@@ -588,7 +588,7 @@ class CommunityAuthService {
     _StoredSession? existing,
   ) async {
     if (_hasForeignAccessIssuer(tokens.access)) {
-      await _emitBase(notice: '현재 서버에서 발급한 로그인 정보가 아닙니다.');
+      await _emitBase(notice: '지금 연결한 서버에서 받은 로그인 정보가 아니에요.');
       return CommunityLinkOutcome.failed;
     }
     final _User user;
@@ -598,7 +598,7 @@ class CommunityAuthService {
       user = _User.parse(_body(res));
     } catch (_) {
       await _logoutLocal(tokens.access);
-      await _emitBase(notice: '계정 정보를 확인하지 못했습니다. 로그인을 다시 시작해 주세요.');
+      await _emitBase(notice: '계정 정보를 확인하지 못했어요. 로그인을 다시 시작해 주세요.');
       return CommunityLinkOutcome.failed;
     }
 
@@ -654,7 +654,7 @@ class CommunityAuthService {
           CommunityAccountPhase.confirmRequired,
           account: cur.account,
           candidate: cur.candidate,
-          notice: '이 기기에 계정을 저장하지 못했습니다. 다시 눌러 주세요.',
+          notice: '이 휴대폰에 계정을 저장하지 못했어요. 다시 눌러 주세요.',
         );
       }
       return false;
@@ -664,7 +664,7 @@ class CommunityAuthService {
       // 바뀐 이전 세션은 이 기기에서만 로그아웃(best effort).
       unawaited(_logoutLocal(old.accessToken));
     }
-    await _emitBase(notice: '커뮤니티 계정을 연결했습니다.');
+    await _emitBase(notice: '커뮤니티 계정을 연결했어요.');
     return true;
   }
 
@@ -691,7 +691,7 @@ class CommunityAuthService {
     if (c != null) await _logoutLocal(c.tokens.access);
     final old = await _readSession();
     await _emitBase(
-      notice: old == null ? '연결을 취소했습니다.' : '연결을 취소했습니다. 기존 연결은 그대로입니다.',
+      notice: old == null ? '연결을 취소했어요.' : '연결을 취소했어요. 기존 연결은 그대로예요.',
     );
   }
 
@@ -846,7 +846,7 @@ class CommunityAuthService {
         rethrow;
       }
       await _retireExpected(required.session);
-      if (_candidate == null) await _emitBase(notice: '커뮤니티 계정에 다시 로그인해야 합니다.');
+      if (_candidate == null) await _emitBase(notice: '커뮤니티 계정에 다시 로그인해 주세요.');
       return const CommunityTokenResult(CommunityTokenStatus.reauthRequired);
     }
   }
@@ -995,8 +995,8 @@ class CommunityAuthService {
       notice: s == null
           ? null
           : confirmed
-          ? '커뮤니티 계정 연결을 해제했습니다.'
-          : '이 기기의 연결은 해제했습니다. 서버 로그아웃은 확인하지 못했습니다.',
+          ? '커뮤니티 계정 연결을 해제했어요.'
+          : '이 휴대폰의 연결은 해제했어요. 서버 로그아웃은 확인하지 못했어요.',
     );
     return CommunityDisconnectResult(
       hadSession: s != null,

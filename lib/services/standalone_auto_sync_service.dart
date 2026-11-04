@@ -95,7 +95,7 @@ class StandaloneAutoSyncService {
       }
       return false;
     } catch (_) {
-      SyncEngine.emitLog('작업 소유권 저장소를 확인하지 못해 개별 동기화를 시작하지 않았습니다. 큐는 보존했습니다.');
+      SyncEngine.emitLog('휴대폰 저장소를 확인하지 못해 개별 동기화를 시작하지 않았어요. 대기 중인 신고는 그대로 남아 있어요.');
       try {
         await DbOptimize.notifySyncFinished();
       } catch (_) {}
@@ -164,7 +164,7 @@ class StandaloneAutoSyncService {
 
         // 첫 작업 직전에 FGS 가동 (큐가 비어 있으면 굳이 가동 안 함).
         if (!backgroundWorker && !fgsAcquired) {
-          await SyncEngine.acquireFgs('개별 동기화 진행 중...');
+          await SyncEngine.acquireFgs('개별 동기화 중...');
           fgsAcquired = true;
         }
         if (SyncEngine.stopRequested) break;
@@ -176,7 +176,7 @@ class StandaloneAutoSyncService {
             await SyncEngine.flushPendingUploadBeforeSync();
             preflightDone = true;
           } catch (e) {
-            SyncEngine.emitLog('이전 공유 자료 업로드가 남아 개별 동기화를 시작하지 않았습니다: $e');
+            SyncEngine.emitLog('이전에 올리지 못한 공유 자료가 남아 있어 개별 동기화를 시작하지 않았어요: $e');
             break; // 큐는 남겨 두고 다음 실행에서 다시 확인한다.
           }
         }
@@ -190,7 +190,7 @@ class StandaloneAutoSyncService {
         // 네트워크 일시 오류 → 큐 유지하고 drain 종료 (네트워크 복구 후 다음 launch 재시도)
         // C_NO 가 DB 에 있는데도 errno=104 등으로 실패한 경우 증분 fallback 으로 빠지면 안 됨.
         if (result == _FetchResult.networkError) {
-          SyncEngine.emitLog('네트워크 오류로 drain 중단 (큐 보존): $spp');
+          SyncEngine.emitLog('네트워크 오류로 대기 중인 신고 확인을 멈췄어요. 대기 목록은 그대로 남아 있어요: $spp');
           break;
         }
 
@@ -206,8 +206,8 @@ class StandaloneAutoSyncService {
           didIncremental = true;
           SyncEngine.emitLog(
             years == null
-                ? '증분 sync 1회 fallback 시작'
-                : '증분 sync fallback 시작 (${yearsKey.replaceAll(',', '·')}년 목록)',
+                ? '새 신고와 변경된 신고를 한 번 더 확인해요.'
+                : '${yearsKey.replaceAll(',', '·')}년 목록에서 새 신고와 변경된 신고를 한 번 더 확인해요.',
           );
           try {
             final sync = await SyncEngine.start(
@@ -219,24 +219,24 @@ class StandaloneAutoSyncService {
                 sync.busy ||
                 sync.cancelled ||
                 !sync.listComplete) {
-              SyncEngine.emitLog('증분 동기화 미완료 — 큐를 유지합니다.');
+              SyncEngine.emitLog('확인을 끝내지 못했어요. 대기 목록은 그대로 남겨 둬요.');
               break;
             }
             // 증분 후 DB 에 들어왔을 가능성 → 한 번 더 개별 시도
             result = await _tryFetchSingle(spp);
             // 증분 후 재시도에서도 네트워크 오류면 큐 유지하고 종료
             if (result == _FetchResult.networkError) {
-              SyncEngine.emitLog('증분 후 재시도에서 네트워크 오류 (큐 보존): $spp');
+              SyncEngine.emitLog('다시 확인하다 네트워크 오류가 났어요. 대기 목록은 그대로 남아 있어요: $spp');
               break;
             }
           } catch (e) {
-            SyncEngine.emitLog('증분 sync 실패: $e');
+            SyncEngine.emitLog('새 신고 확인에 실패했어요: $e');
             break;
           }
         }
 
         if (result != _FetchResult.success) {
-          SyncEngine.emitLog('다시 확인할 신고를 큐에 유지합니다.');
+          SyncEngine.emitLog('다시 확인할 신고는 대기 목록에 그대로 둬요.');
           break;
         }
         if (SyncEngine.stopRequested) break;
@@ -251,7 +251,7 @@ class StandaloneAutoSyncService {
           !didIncremental &&
           !LocalDbService.closeRequested) {
         final filled = await MaintenanceService.backfillMissing();
-        if (filled > 0) SyncEngine.emitLog('[photo] 촬영 시각 재시도로 $filled건 채움');
+        if (filled > 0) SyncEngine.emitLog('사진 촬영 시각을 다시 확인해 $filled건을 채웠어요.');
       }
 
       if (preflightDone) await SyncEngine.uploadCapturedAfterSync();
@@ -266,7 +266,7 @@ class StandaloneAutoSyncService {
       // (개별 fetch 는 SyncEngine.start() 를 거치지 않으므로 done 이벤트가 자동 emit 안 됨.)
       if (didAnyWork) {
         SyncEngine.emitDone(
-          completedAll ? '동기화 완료 (개별 처리)' : '동기화 보류 (처리 대기 보존)',
+          completedAll ? '개별 동기화를 마쳤어요' : '개별 동기화를 잠시 미뤘어요 (대기 목록은 그대로)',
         );
       }
       if (fgsAcquired) await SyncEngine.releaseFgs();
@@ -286,15 +286,15 @@ class StandaloneAutoSyncService {
   /// 답변 알림에 대한 갱신 요청이므로 종결여부와 무관하게 항상 크롤링.
   /// 실제 저장 변경만 알린다. 변화 없는 조회도 큐를 완료 처리하고 로그·done 으로 완료를 알린다.
   static Future<_FetchResult> _tryFetchSingle(String reportNumber) async {
-    SyncEngine.emitLog('개별 동기화: $reportNumber 조회 중...');
+    SyncEngine.emitLog('개별 동기화: $reportNumber 확인 중...');
     final existing = await LocalDbService.getReportByNumber(reportNumber);
     if (existing == null || existing.id.isEmpty) {
-      SyncEngine.emitLog('개별 동기화: $reportNumber 미발견 (DB)');
+      SyncEngine.emitLog('개별 동기화: $reportNumber 신고를 휴대폰에서 찾지 못했어요.');
       return _FetchResult.notInDb;
     }
     final beforeStatus = existing.status;
     try {
-      SyncEngine.emitLog('상세 API 호출 (ID=${existing.id})');
+      SyncEngine.emitLog('상세 내용을 받는 중 (ID=${existing.id})');
       final fetched = await StandaloneApiService.fetchReportDetail(existing.id);
       await SyncOperationAdmission.checkOwnership();
       // 증분·rebuild 와 같은 함수로 capture+저장한다. 재로그인 재시도 경로가
@@ -325,10 +325,10 @@ class StandaloneAutoSyncService {
           isCancelled: () => SyncEngine.stopRequested,
         );
       } on CaptureStoreUnavailable catch (e) {
-        SyncEngine.emitLog('커뮤니티 저장소 실패로 drain 중단 (큐 보존): $reportNumber → $e');
+        SyncEngine.emitLog('휴대폰 저장소 오류로 대기 중인 신고 확인을 멈췄어요. 대기 목록은 그대로 남아 있어요: $reportNumber → $e');
         return _FetchResult.networkError;
       } on DetailFailed catch (e) {
-        SyncEngine.emitLog('실패: $reportNumber → $e');
+        SyncEngine.emitLog('실패했어요: $reportNumber → $e');
         return _FetchResult.networkError;
       }
       final report = saved.report;
@@ -359,24 +359,24 @@ class StandaloneAutoSyncService {
             .whereType<Map<String, dynamic>>(),
       );
       SyncEngine.emitLog(
-        '완료: $reportNumber → ${changeType ?? '변경 없음'} (상태=${report.status})',
+        '확인했어요: $reportNumber → ${changeType ?? '변경 없음'} (상태=${report.status})',
       );
       return _FetchResult.success;
     } on TokenExpiredException catch (e) {
       // 재로그인이 필요한 상태 — 큐를 지우면 이 신고를 영영 놓친다. 큐를 보존하고 멈춘다.
-      SyncEngine.emitLog('로그인 필요로 drain 중단 (큐 보존): $reportNumber → $e');
+      SyncEngine.emitLog('다시 로그인해야 해서 대기 중인 신고 확인을 멈췄어요. 대기 목록은 그대로 남아 있어요: $reportNumber → $e');
       return _FetchResult.networkError;
     } on AuthTemporarilyUnavailableException catch (e) {
-      SyncEngine.emitLog('안전신문고 연결 실패로 drain 중단 (큐 보존): $reportNumber → $e');
+      SyncEngine.emitLog('안전신문고에 연결하지 못해 대기 중인 신고 확인을 멈췄어요. 대기 목록은 그대로 남아 있어요: $reportNumber → $e');
       return _FetchResult.networkError;
     } on SocketException catch (e) {
-      SyncEngine.emitLog('네트워크 오류 (Socket): $reportNumber → $e');
+      SyncEngine.emitLog('네트워크 오류가 났어요: $reportNumber → $e');
       return _FetchResult.networkError;
     } on TimeoutException catch (e) {
-      SyncEngine.emitLog('네트워크 오류 (Timeout): $reportNumber → $e');
+      SyncEngine.emitLog('응답이 늦어 시간이 초과됐어요: $reportNumber → $e');
       return _FetchResult.networkError;
     } on http.ClientException catch (e) {
-      SyncEngine.emitLog('네트워크 오류 (HTTP Client): $reportNumber → $e');
+      SyncEngine.emitLog('네트워크 오류가 났어요: $reportNumber → $e');
       return _FetchResult.networkError;
     } catch (e) {
       // _getWithRetry가 실패한 경우 throw Exception('네트워크 오류 (3회 재시도 실패): ...')
@@ -386,10 +386,10 @@ class StandaloneAutoSyncService {
           msg.contains('errno') ||
           msg.contains('reset') ||
           msg.contains('timed out')) {
-        SyncEngine.emitLog('네트워크 오류 (일반): $reportNumber → $e');
+        SyncEngine.emitLog('네트워크 오류가 났어요: $reportNumber → $e');
         return _FetchResult.networkError;
       }
-      SyncEngine.emitLog('실패: $reportNumber → $e');
+      SyncEngine.emitLog('실패했어요: $reportNumber → $e');
       return _FetchResult.networkError;
     }
   }

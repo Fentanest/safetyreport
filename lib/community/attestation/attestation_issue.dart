@@ -23,12 +23,12 @@ class AttestationIssue {
   final bool retryable;
   String get displayCode => reason ?? code;
   String get message => switch (reason) {
-    'device_integrity_failed' => '기기가 필요한 무결성 기준을 충족하지 못했습니다.',
-    'app_unrecognized' => 'Google Play에서 이 앱을 확인하지 못했습니다.',
-    'play_services_unavailable' => 'Google Play 서비스를 사용할 수 없습니다.',
-    'attestation_temporary' => '앱 증명을 잠시 사용할 수 없습니다. 나중에 다시 시도합니다.',
-    'attestation_configuration_error' => '앱 증명 서버 설정을 확인하고 있습니다.',
-    _ => '이 기기의 앱 증명을 확인하지 못했습니다.',
+    'device_integrity_failed' => '이 휴대폰은 기기 확인(Google Play 확인)을 통과하지 못했어요.',
+    'app_unrecognized' => 'Google Play에서 이 앱을 확인하지 못했어요.',
+    'play_services_unavailable' => 'Google Play 서비스를 쓸 수 없어요.',
+    'attestation_temporary' => '기기 확인을 지금은 할 수 없어요. 나중에 다시 시도해요.',
+    'attestation_configuration_error' => '기기 확인 서버 설정을 점검 중이에요.',
+    _ => '이 휴대폰의 기기 확인을 마치지 못했어요.',
   };
 }
 

@@ -142,7 +142,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       await ConsentHistory(_store).clearG1(account);
     }
     _notice =
-        '이 카카오 계정의 공유 동의가 철회되었거나 계정이 정리되었습니다. 카카오 로그인과 공유 동의를 다시 진행해 주세요.';
+        '이 카카오 계정의 공유 동의가 철회됐거나 계정이 정리됐어요. 카카오 로그인과 공유 동의를 다시 진행해 주세요.';
     _apply(const GateState(state: 'consent_required', canEnter: false));
     await _deactivate('gate:consent_required');
     _checked = true;
@@ -154,7 +154,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     _authGen++;
     _localAllowed = false;
     _invalidated = true;
-    _notice = '서버 동의 필요: 연결된 PC 서버에서 카카오 로그인과 공유 동의를 확인해 주세요.';
+    _notice = '내 서버에서 카카오 로그인과 공유 동의를 확인해 주세요.';
     _apply(const GateState(state: 'server_consent_required', canEnter: false));
     unawaited(_deactivate('server_consent_required'));
     _notifyIfChanged();
@@ -483,7 +483,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     invalidate('consent_revoked');
     await _prepareLocalUse(consentDenied: true);
     _apply(const GateState(state: 'revoke_pending', canEnter: false));
-    _notice = '철회 처리 중입니다. 서버 확인 후 카카오 로그인부터 다시 시작합니다.';
+    _notice = '철회하는 중이에요. 서버에서 확인되면 카카오 로그인부터 다시 시작해요.';
     await _deactivate('consent_revoked');
     _notifyIfChanged();
   }
@@ -734,7 +734,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
 
   Timer? _retryTimer;
   bool _changingOfficialAccount = false;
-  static const cloudUnavailableMessage = '클라우드에 연결할 수 없습니다. 잠시 후 이용해 주세요';
+  static const cloudUnavailableMessage = '서버에 연결할 수 없어요. 잠시 뒤 다시 이용해 주세요';
 
   Future<GateState> retryCloud() {
     _retryTimer?.cancel();
@@ -806,7 +806,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     if (token == null) {
       throw const CommunityAccountError(
         code: 'auth_required',
-        message: '카카오 인증을 먼저 완료해 주세요.',
+        message: '카카오 인증을 먼저 마쳐 주세요.',
       );
     }
     try {
@@ -815,7 +815,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       if (status.hasOfficialAccount && !status.officialAccountValid) {
         throw const CommunityAccountError(
           code: 'invalid_response',
-          message: '클라우드의 계정 정보를 확인할 수 없습니다. 다시 시도해 주세요.',
+          message: '서버의 계정 정보를 확인하지 못했어요. 다시 시도해 주세요.',
         );
       }
       return status.officialDatasetKey != null &&
@@ -880,7 +880,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     if (token == null) {
       throw const CommunityAccountError(
         code: 'auth_required',
-        message: '카카오 인증을 먼저 완료해 주세요.',
+        message: '카카오 인증을 먼저 마쳐 주세요.',
       );
     }
     final outcome = await CommunityUploadHooks.requestDeletion(() async {
@@ -889,7 +889,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       if (!result.officialAccountReleased) {
         throw const CommunityAccountError(
           code: 'release_unconfirmed',
-          message: '계정 연결 해제를 확인하지 못했습니다. 다시 시도해 주세요.',
+          message: '계정 연결 해제를 확인하지 못했어요. 다시 시도해 주세요.',
         );
       }
     }, guard: guard);
@@ -905,7 +905,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     if (!cleaned) {
       throw const CommunityAccountError(
         code: 'release_local_pending',
-        message: '공유자료 정리를 마치지 못했습니다. 다시 시도해 주세요.',
+        message: '공유한 자료 정리를 마치지 못했어요. 다시 시도해 주세요.',
       );
     }
     // Serial secure-storage mutation, guarded on both sides but outside SQLite.
@@ -949,7 +949,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     if (token == null) {
       throw const CommunityAccountError(
         code: 'auth_required',
-        message: '카카오 인증을 먼저 완료해 주세요.',
+        message: '카카오 인증을 먼저 마쳐 주세요.',
       );
     }
     final outcome = await CommunityUploadHooks.requestDeletion(() async {
@@ -958,7 +958,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       if (!result.officialAccountReleased) {
         throw const CommunityAccountError(
           code: 'release_unconfirmed',
-          message: '서버에서 계정 연결 해제를 확인하지 못했습니다. 서버 업데이트 후 다시 시도해 주세요.',
+          message: '서버에서 계정 연결 해제를 확인하지 못했어요. 서버를 업데이트한 뒤 다시 시도해 주세요.',
         );
       }
     });
@@ -972,7 +972,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     if (!await handleContributionsDeleted()) {
       throw const CommunityAccountError(
         code: 'release_local_pending',
-        message: '공유자료 정리를 마치지 못했습니다. 다시 시도해 주세요.',
+        message: '공유한 자료 정리를 마치지 못했어요. 다시 시도해 주세요.',
       );
     }
     _apply(
@@ -1159,7 +1159,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         _localAllowed = false;
         await _refreshRevokeAccount();
         _apply(const GateState(state: 'revoke_pending', canEnter: false));
-        _notice = '철회 처리 중입니다. 자동으로 다시 시도합니다.';
+        _notice = '철회하는 중이에요. 자동으로 다시 시도해요.';
         CommunityReset.resumePending(
           _store,
           auth: _auth,
@@ -1417,7 +1417,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       final store = _store;
       if (store != null && await deletionState(store: store) == 'unconfirmed') {
         _notice =
-            '공유한 자료 삭제 요청의 결과를 확인하지 못해 업로드를 멈춘 상태입니다. 설정에서 삭제 요청을 다시 눌러 주세요.';
+            '공유한 자료 삭제 요청의 결과를 확인하지 못해 공유를 멈췄어요. 설정에서 삭제 요청을 다시 눌러 주세요.';
       }
       _notifyIfChanged();
       if (!_firstPassFired) {
@@ -1472,7 +1472,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     _localAllowed = false;
     await _refreshRevokeAccount();
     _apply(const GateState(state: 'revoke_pending', canEnter: false));
-    _notice = '철회 처리 중입니다. 자동으로 다시 시도합니다.';
+    _notice = '철회하는 중이에요. 자동으로 다시 시도해요.';
     CommunityReset.resumePending(store, auth: _auth, client: accountClient);
     await _deactivate('consent_revoked');
     _checked = true;
@@ -1933,7 +1933,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     _assertCurrent(generation, mode);
     if (!manifestOk) {
       // 수집 시작 전 scope 검사(SyncEngine.ensureManifestFresh)가 다시 시도하고, 실패하면 수집하지 않는다.
-      _manifestError = '중앙 공유 목록을 확인하지 못했습니다. 다시 시도해 주세요.';
+      _manifestError = '서버에 공유된 목록을 불러오지 못했어요. 다시 시도해 주세요.';
     }
     return null;
   }
@@ -2116,7 +2116,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     final ok = await CommunityUploadHooks.contributionsDeletedNow();
     if (!ok) {
       _notice =
-          '중앙에서는 삭제했지만 이 기기의 대기 사본 정리를 끝내지 못했습니다. 정리될 때까지 업로드하지 않습니다. '
+          '서버에서는 삭제했지만 이 휴대폰에 남은 공유 대기 자료를 정리하지 못했어요. 정리될 때까지 공유하지 않아요. '
           '설정에서 삭제 요청을 다시 눌러 주세요.';
     }
     if (_disposed || generation != _authGen || mode != appMode) return false;

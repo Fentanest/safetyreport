@@ -95,11 +95,11 @@ class _UpdateRequiredScreenState extends State<UpdateRequiredScreen> {
     try {
       final outcome = await _auth.startLogin();
       if (outcome != CommunityStartOutcome.launched && mounted) {
-        setState(() => _error = '카카오 로그인 화면을 열지 못했습니다. 잠시 뒤 다시 눌러 주세요.');
+        setState(() => _error = '카카오 로그인 화면을 열지 못했어요. 잠시 뒤 다시 눌러 주세요.');
       }
     } catch (_) {
       if (mounted) {
-        setState(() => _error = '카카오 로그인 화면을 열지 못했습니다. 잠시 뒤 다시 눌러 주세요.');
+        setState(() => _error = '카카오 로그인 화면을 열지 못했어요. 잠시 뒤 다시 눌러 주세요.');
       }
     } finally {
       if (mounted) setState(() => _loginBusy = false);
@@ -126,7 +126,7 @@ class _UpdateRequiredScreenState extends State<UpdateRequiredScreen> {
           children: [
             const SizedBox(height: 16),
             Text(
-              '업데이트를 마쳤다면 카카오 로그인을 해 주세요. 로그인하면 바로 다시 확인합니다.',
+              '업데이트를 마쳤다면 카카오 로그인을 해 주세요. 로그인하면 바로 다시 확인해요.',
               key: const Key('updateRequiredLoginHint'),
               textAlign: TextAlign.center,
               style: theme.textTheme.bodySmall,
@@ -159,11 +159,11 @@ class _UpdateRequiredScreenState extends State<UpdateRequiredScreen> {
           UpdateRequiredScreen.launcherForTest ??
           (u) => launchUrl(u, mode: LaunchMode.externalApplication);
       if (!await launcher(uri) && mounted) {
-        setState(() => _error = '업데이트 화면을 열지 못했습니다. 잠시 뒤 다시 눌러 주세요.');
+        setState(() => _error = '업데이트 화면을 열지 못했어요. 잠시 뒤 다시 눌러 주세요.');
       }
     } catch (_) {
       if (mounted) {
-        setState(() => _error = '업데이트 화면을 열지 못했습니다. 잠시 뒤 다시 눌러 주세요.');
+        setState(() => _error = '업데이트 화면을 열지 못했어요. 잠시 뒤 다시 눌러 주세요.');
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -202,8 +202,8 @@ class _UpdateRequiredScreenState extends State<UpdateRequiredScreen> {
                   ),
                   const SizedBox(height: 12),
                   const Text(
-                    '이 버전은 더 이상 신고를 공유할 수 없습니다. 최신 버전으로 업데이트하면 이어서 쓸 수 있습니다. '
-                    '기기에 있는 신고 자료는 그대로 남아 있습니다.',
+                    '이 버전으로는 더 이상 신고를 공유할 수 없어요. 최신 버전으로 업데이트하면 이어서 쓸 수 있어요. '
+                    '휴대폰에 저장된 신고 내용은 그대로 남아 있어요.',
                     textAlign: TextAlign.center,
                     style: TextStyle(height: 1.5),
                   ),

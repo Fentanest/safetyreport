@@ -177,7 +177,7 @@ void main() {
       );
       final result = await u.requestCommunityUpload('realtime');
       expect(result.result, equals('sent'));
-      expect(progress.any((line) => line.contains('확인 1건')), isTrue);
+      expect(progress.any((line) => line.contains('서버에 저장된 것 1건')), isTrue);
       final outbox = await store.db.rawQuery('SELECT * FROM outbox');
       expect(outbox, isEmpty);
       final journal = await store.db.rawQuery(
@@ -709,11 +709,11 @@ void main() {
     });
 
     test('projection 문구 매핑', () {
-      expect(projectionMessage('published'), equals('지도 반영됨'));
+      expect(projectionMessage('published'), equals('지도에 나왔어요'));
       expect(projectionMessage('removed'), contains('지도에서 빠짐'));
-      expect(projectionMessage('held'), contains('대기'));
-      expect(projectionMessage('not_public'), contains('중앙 저장'));
-      expect(projectionMessage(null), equals('전송 대기'));
+      expect(projectionMessage('held'), contains('기다리는'));
+      expect(projectionMessage('not_public'), contains('서버에 저장됨'));
+      expect(projectionMessage(null), equals('보내기 대기'));
     });
   });
 

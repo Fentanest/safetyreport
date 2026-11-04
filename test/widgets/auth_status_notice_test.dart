@@ -40,15 +40,15 @@ void main() {
     final provider = _ModeProvider(AppMode.standalone);
     addTearDown(provider.dispose);
     await _pump(tester, provider);
-    expect(find.text('안전신문고 재로그인이 필요합니다'), findsNothing);
+    expect(find.text('안전신문고에 다시 로그인해야 해요'), findsNothing);
 
     StandaloneAuthService.status.value = status(ReloginOutcome.transient);
     await tester.pump();
-    expect(find.text('안전신문고 재로그인이 필요합니다'), findsNothing);
+    expect(find.text('안전신문고에 다시 로그인해야 해요'), findsNothing);
 
     StandaloneAuthService.status.value = status(ReloginOutcome.rejected);
     await tester.pump();
-    expect(find.text('안전신문고 재로그인이 필요합니다'), findsOneWidget);
+    expect(find.text('안전신문고에 다시 로그인해야 해요'), findsOneWidget);
     expect(find.text('사유 메시지'), findsOneWidget);
     expect(find.text('재로그인'), findsOneWidget);
   });
@@ -61,7 +61,7 @@ void main() {
     ]) {
       addTearDown(provider.dispose);
       await _pump(tester, provider);
-      expect(find.text('안전신문고 재로그인이 필요합니다'), findsNothing);
+      expect(find.text('안전신문고에 다시 로그인해야 해요'), findsNothing);
     }
   });
 }

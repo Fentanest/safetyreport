@@ -123,7 +123,7 @@ void main() {
     await tester.pumpWidget(_app(provider, gate));
     await tester.pumpAndSettle();
     // 모바일 일원화(2026-10-24): 모드 선택 없이 바로 로그인 화면이다.
-    expect(find.text('Client 모드'), findsNothing);
+    expect(find.text('서버에 연결해 쓰기'), findsNothing);
     await tester.enterText(find.widgetWithText(TextField, '아이디'), 'user');
     await tester.enterText(find.widgetWithText(TextField, '비밀번호'), pw);
     await tester.enterText(
@@ -173,7 +173,7 @@ void main() {
       await firstLogin(tester);
       await passGateAndPermissions(tester);
       await _settle(tester);
-      expect(find.text('PC 버전 DB 복원'), findsOneWidget);
+      expect(find.text('이전 서버 DB 복원'), findsOneWidget);
       expect(events, ['login:user:pw1'], reason: '안내를 닫기 전에는 Standalone 을 켜지 않는다');
       await tester.tap(find.widgetWithText(FilledButton, '확인'));
       await _settle(tester);
@@ -259,7 +259,7 @@ void main() {
     await tester.pumpWidget(_app(provider, gate));
     await tester.pumpAndSettle();
     // 모바일 일원화(2026-10-24): 모드 선택 없이 바로 로그인 화면이다.
-    expect(find.text('Client 모드'), findsNothing);
+    expect(find.text('서버에 연결해 쓰기'), findsNothing);
     await tester.enterText(find.widgetWithText(TextField, '아이디'), 'user');
     await tester.tap(find.text('로그인'));
     await tester.pumpAndSettle();
@@ -273,7 +273,7 @@ void main() {
     await tester.pumpWidget(_app(provider, gate));
     await tester.pumpAndSettle();
     // 모바일 일원화(2026-10-24): 모드 선택 없이 바로 로그인 화면이다.
-    expect(find.text('Client 모드'), findsNothing);
+    expect(find.text('서버에 연결해 쓰기'), findsNothing);
     await tester.enterText(find.widgetWithText(TextField, '아이디'), 'demo');
     await tester.enterText(find.widgetWithText(TextField, '비밀번호'), 'demo');
     await tester.tap(find.text('로그인'));
@@ -282,7 +282,7 @@ void main() {
     // 테스트 환경에서는 실제 데모 DB 시드가 실패할 수 있다. 그래도 데모 경로를 탔다는 증거(활성화 또는 시드 실패 안내)가 있어야 한다.
     expect(
       events.any((e) => e.endsWith('demo=true')) ||
-          find.textContaining('데모 데이터 준비 실패').evaluate().isNotEmpty,
+          find.textContaining('데모 데이터를 준비하지 못했어요').evaluate().isNotEmpty,
       isTrue,
     );
     expect(events.any((e) => e.startsWith('login:')), isFalse);

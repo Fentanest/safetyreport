@@ -106,7 +106,7 @@ class _WatchlistPanelState extends State<WatchlistPanel> {
         () => _items.removeWhere((i) => i.reportNumber == r.reportNumber),
       );
       if (mounted) {
-        showSrSnack(context, '감시 목록에서 제거되었습니다.');
+        showSrSnack(context, '감시 목록에서 제거했습니다.');
       }
     } catch (e) {
       if (mounted) {
@@ -154,7 +154,7 @@ class _WatchlistPanelState extends State<WatchlistPanel> {
       provider.markDataChanged();
       if (mounted) setState(() => _items.clear());
       if (mounted) {
-        showSrSnack(context, '감시 목록이 모두 해제되었습니다.');
+        showSrSnack(context, '감시 목록이 모두 해제했습니다.');
       }
     } catch (e) {
       if (mounted) {

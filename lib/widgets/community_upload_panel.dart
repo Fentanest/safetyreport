@@ -189,28 +189,28 @@ String kstLabel(String? iso) {
 String uploadErrorText(String? code) {
   if (code == null || code.isEmpty) return '';
   const known = {
-    'ownership_blocked': '공유 업로드가 보류되었습니다. 운영자에게 문의해 주세요.',
-    'ownership_review': '공유 정책 또는 데이터 품질 기준으로 비공개',
-    'policy_or_quality': '공유 정책 또는 데이터 품질 기준으로 비공개',
-    'ownership_excluded': '운영자 확인으로 공유 제외',
-    'rate_limited': '요청이 많아 서버가 잠시 대기를 요청함(429)',
-    'busy': '서버 혼잡(503)',
-    'service_unavailable': '서비스 일시 중단(503)',
-    'server_error': '서버 일시 오류(500)',
-    'offline': '네트워크 연결 실패',
-    'invalid_ack': '서버 응답 형식 이상',
-    'ack_missing': '일부 응답 누락',
-    'auth_unavailable': '인증 서버 연결 실패',
-    'blocked:cross_account_mismatch': '다른 계정의 같은 신고와 처리상태 외 내용이 달라 이전할 수 없음',
+    'ownership_blocked': '공유가 보류됐어요. 운영자에게 문의해 주세요.',
+    'ownership_review': '공유 기준에 맞지 않아 비공개로 뒀어요',
+    'policy_or_quality': '공유 기준에 맞지 않아 비공개로 뒀어요',
+    'ownership_excluded': '운영자 확인으로 공유에서 뺐어요',
+    'rate_limited': '요청이 많아 서버가 잠시 기다려 달라고 했어요(429)',
+    'busy': '서버가 붐벼요(503)',
+    'service_unavailable': '서비스가 잠시 멈췄어요(503)',
+    'server_error': '서버에 일시적인 오류가 있어요(500)',
+    'offline': '네트워크에 연결하지 못했어요',
+    'invalid_ack': '서버 응답이 올바르지 않아요',
+    'ack_missing': '서버 응답 일부가 빠졌어요',
+    'auth_unavailable': '로그인 서버에 연결하지 못했어요',
+    'blocked:cross_account_mismatch': '다른 계정의 같은 신고와 처리상태 외 내용이 달라 옮길 수 없어요',
     'blocked:report_identity_mismatch':
-        '같은 링크 ID의 신고번호가 다르거나 이전 계정에 신고번호가 없어 이전할 수 없음',
-    'blocked:ambiguous_existing_owners': '기존 소유 계정이 여럿이라 자동 이전할 수 없음',
+        '같은 신고인데 신고번호가 서로 다르거나, 이전 계정 기록에 신고번호가 없어 옮길 수 없어요',
+    'blocked:ambiguous_existing_owners': '기존에 올린 계정이 여러 개라 자동으로 옮길 수 없어요',
   };
   final hit = known[code];
   if (hit != null) return hit;
   final http = RegExp(r'^http_(\d{3})$').firstMatch(code);
-  if (http != null) return '서버 일시 오류(HTTP ${http.group(1)})';
-  return '오류 $code';
+  if (http != null) return '서버에 일시적인 오류가 있어요(HTTP ${http.group(1)})';
+  return '알 수 없는 오류($code)';
 }
 
 /// 필터 바 아래에 두는 접이식 카드 호스트 (스스로 로드·새로고침).
@@ -293,7 +293,7 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost> {
       setState(() => _notice = result);
     } catch (e) {
       if (!mounted) return;
-      setState(() => _notice = '업로드 요청 실패: $e');
+      setState(() => _notice = '공유를 요청하지 못했어요: $e');
     } finally {
       if (mounted) setState(() => _running = false);
       await _reload();
@@ -304,9 +304,9 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('이전 수집 사본 다시 공유'),
+        title: const Text('이전에 모은 신고 다시 공유'),
         content: Text(
-          '재동의·기기 전환 뒤 이전에 수집한 사본 ${_data?.reshareCandidates ?? 0}건을 다시 공유합니다. 계속하시겠습니까?',
+          '다시 동의하거나 기기를 바꾸기 전에 모은 신고 ${_data?.reshareCandidates ?? 0}건을 다시 공유할까요?',
         ),
         actions: [
           TextButton(
@@ -331,7 +331,7 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost> {
       setState(() => _notice = result);
     } catch (e) {
       if (!mounted) return;
-      setState(() => _notice = '다시 공유 실패: $e');
+      setState(() => _notice = '다시 공유하지 못했어요: $e');
     } finally {
       if (mounted) setState(() => _running = false);
       await _reload();
@@ -366,40 +366,40 @@ String runMessage(String result) {
   switch (result) {
     case 'sent':
     case 'success':
-      return '중앙 저장 확인';
+      return '서버에 저장됨';
     case 'no_pending':
     case 'no_change':
-      return '보낼 미전송 자료가 없습니다';
+      return '보낼 자료가 없어요';
     case 'not_due':
-      return '미전송 자료는 다음 재시도 시각에 보냅니다';
+      return '아직 못 보낸 자료는 다음 재시도 때 보내요';
     case 'more_pending':
-      return '남은 자료를 이어서 보냅니다';
+      return '남은 자료를 이어서 보내요';
     case 'partial':
-      return '일부만 저장 확인 — 확인이 필요한 항목이 있습니다';
+      return '일부만 서버에 저장됐어요. 남은 신고의 상태는 아래 숫자에서 확인할 수 있어요. 보낼 수 있는 것은 자동으로 다시 시도해요.';
     case 'cooldown':
-      return '서버가 일시적으로 요청을 받지 못해 잠시 기다립니다';
+      return '서버가 잠시 요청을 받지 못해 기다리는 중이에요';
     case 'deferred':
-      return '다음 기회에 다시 시도합니다';
+      return '다음에 다시 시도해요';
     case 'busy_other_run':
-      return '다른 업로드가 진행 중입니다';
+      return '다른 공유가 진행 중이에요';
     case 'ownership_blocked':
-      return '공유 업로드가 보류되었습니다. 운영자에게 문의해 주세요.';
+      return '공유가 보류됐어요. 운영자에게 문의해 주세요.';
     case 'blocked_gate':
-      return '커뮤니티 연결 확인 뒤 보냅니다';
+      return '커뮤니티 연결을 확인한 뒤 보내요';
     case 'needs_auth':
     case 'auth_required':
-      return '인증 필요 — 커뮤니티 계정을 다시 연결해 주세요';
+      return '로그인이 필요해요. 커뮤니티 계정을 다시 연결해 주세요';
     case 'needs_consent':
     case 'consent_required':
-      return '공유 동의 확인 필요';
+      return '공유 동의를 확인해야 해요';
     case 'connection_required':
-      return '연결 확인 필요';
+      return '연결을 확인해야 해요';
     case 'offline':
-      return '네트워크 연결 후 전송합니다';
+      return '네트워크에 연결되면 보내요';
     case 'requested':
-      return '서버에 업로드를 요청했습니다';
+      return '서버에 공유를 요청했어요';
     default:
-      return '실패($result)';
+      return '공유하지 못했어요($result)';
   }
 }
 
@@ -426,7 +426,7 @@ class CommunityUploadPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return Semantics(
-      label: '공유 업로드 상태',
+      label: '공유 상태',
       child: Card(
         margin: EdgeInsets.zero,
         color: cs.surfaceContainerLow,
@@ -434,7 +434,7 @@ class CommunityUploadPanel extends StatelessWidget {
           leading: const Icon(Icons.cloud_upload_outlined),
           title: Text(
             _summaryTitle(),
-            semanticsLabel: '공유 업로드, ${_summaryTitle()}',
+            semanticsLabel: '공유, ${_summaryTitle()}',
           ),
           subtitle: data.clientMode
               ? null
@@ -446,7 +446,7 @@ class CommunityUploadPanel extends StatelessWidget {
           children: [
             Semantics(
               liveRegion: true,
-              label: '공유 업로드 상세 상태',
+              label: '공유 상세 상태',
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
                 child: Column(
@@ -475,7 +475,7 @@ class CommunityUploadPanel extends StatelessWidget {
                         data.rawBackfill!['state'] != 'done')
                       TextButton(
                         onPressed: running ? null : onRetryRaw,
-                        child: const Text('원본 전송 다시 시도'),
+                        child: const Text('신고 내용 다시 보내기'),
                       ),
                     Row(
                       children: [
@@ -486,8 +486,8 @@ class CommunityUploadPanel extends StatelessWidget {
                                 : () => onUploadNow?.call(),
                             child: Text(
                               running
-                                  ? '전송 중…'
-                                  : (data.clientMode ? '서버에서 업로드' : '지금 업로드'),
+                                  ? '보내는 중…'
+                                  : (data.clientMode ? '서버에서 공유' : '지금 공유'),
                             ),
                           ),
                         if (!data.clientMode && data.reshareCandidates > 0) ...[
@@ -495,7 +495,7 @@ class CommunityUploadPanel extends StatelessWidget {
                           OutlinedButton(
                             onPressed: running ? null : () => onReshare?.call(),
                             child: Text(
-                              '이전 수집 사본 다시 공유(${data.reshareCandidates}건)',
+                              '이전에 모은 신고 다시 공유 (${data.reshareCandidates}건)',
                             ),
                           ),
                         ],
@@ -512,62 +512,62 @@ class CommunityUploadPanel extends StatelessWidget {
   }
 
   String _summaryTitle() {
-    if (data.error != null) return '공유 업로드 확인 필요';
-    if (data.clientMode) return '공유 업로드(서버)';
-    if (data.pending > 0) return '전송 대기 ${data.pending}건';
-    return '공유 업로드';
+    if (data.error != null) return '공유 상태 확인 필요';
+    if (data.clientMode) return '공유(서버)';
+    if (data.pending > 0) return '보내기 대기 ${data.pending}건';
+    return '공유';
   }
 
   String _summarySubtitle() {
     if (data.controlState == 'cooling_down') {
-      return '서버가 일시적으로 요청을 받지 못해 ${kstLabel(data.controlUntil)}까지 기다립니다';
+      return '서버가 잠시 요청을 받지 못해 ${kstLabel(data.controlUntil)}까지 기다려요';
     }
-    if (data.authRequired > 0) return '커뮤니티 계정 인증이 필요합니다';
+    if (data.authRequired > 0) return '커뮤니티 계정 로그인이 필요해요';
     if (data.lastProjection != null) {
       return projectionMessage(data.lastProjection);
     }
     if (data.lastResult != null) return runMessage(data.lastResult!);
-    return '전송 대기 없음';
+    return '보내기 대기 없음';
   }
 
   List<String> _detailLines() {
-    if (data.error != null) return ['상태를 읽지 못했습니다: ${data.error}'];
+    if (data.error != null) return ['상태를 불러오지 못했어요: ${data.error}'];
     if (data.clientMode) {
       return [
-        '업로드는 연결된 서버가 수행합니다',
+        '공유는 연결한 서버가 해요',
         if (data.serverState?.statusText != null)
           '서버: ${data.serverState!.statusText}',
       ];
     }
     final lines = <String>[
-      '전송 대기 ${data.pending}건',
+      '보내기 대기 ${data.pending}건',
       ...data.legacy.lines,
-      if (data.unreadSources > 0) '읽지 못한 원문 ${data.unreadSources}건(다시 시도 중)',
+      if (data.unreadSources > 0) '휴대폰에서 내용을 읽지 못한 신고 ${data.unreadSources}건(다시 시도하고 있어요)',
       if (data.authRequired > 0)
-        '인증 필요 ${data.authRequired}건 — 다시 연결하면 대기 중인 자료를 그대로 보냅니다',
+        '로그인이 필요한 자료 ${data.authRequired}건. 다시 연결하면 대기 중인 자료를 그대로 보내요',
       if (data.controlState == 'cooling_down')
         '서버 대기: ${kstLabel(data.controlUntil)}까지'
             '${data.controlReason == null ? '' : ' · ${uploadErrorText(data.controlReason)}'}',
       if (data.oldestUnsentAt != null)
-        '가장 오래된 미전송: ${kstLabel(data.oldestUnsentAt)}',
+        '가장 오래 기다린 자료: ${kstLabel(data.oldestUnsentAt)}',
       if (data.nextRetryAt != null) '다음 재시도: ${kstLabel(data.nextRetryAt)}',
       data.lastCentralAckAt != null
-          ? '마지막 중앙 저장 확인: ${kstLabel(data.lastCentralAckAt)}'
+          ? '마지막으로 서버에 저장된 때: ${kstLabel(data.lastCentralAckAt)}'
           : data.lastCentralAckUnknown || data.stored > 0
-          ? '중앙 저장 확인 시각 미기록(이전 버전 기록)'
-          : '중앙 저장 확인 기록 없음',
-      if (data.stored > 0) '중앙 저장 ${data.stored}건 중 지도 반영 ${data.published}건',
-      if (data.quarantined > 0) '중앙 보관·지도 미반영 ${data.quarantined}건(확인 필요)',
+          ? '서버에 저장된 시각 기록 없음(이전 버전에서 보낸 기록)'
+          : '서버에 저장된 기록 없음',
+      if (data.stored > 0) '서버에 저장된 ${data.stored}건 중 지도에 나온 것 ${data.published}건',
+      if (data.quarantined > 0) '서버에 저장됐지만 지도에 안 나온 것 ${data.quarantined}건(확인 필요)',
       if (data.lastProjection != null)
         '최근: ${projectionMessage(data.lastProjection)}',
-      if (data.blocked > 0) '보류 ${data.blocked}건(사유 확인 필요)',
+      if (data.blocked > 0) '보류된 신고 ${data.blocked}건(이유는 아래에 있어요)',
       for (final entry in data.blockedReasons.entries)
         if (entry.value > 0) '${uploadErrorText(entry.key)} ${entry.value}건',
-      if (data.deadLetter > 0) '전송 불가 ${data.deadLetter}건',
+      if (data.deadLetter > 0) '보낼 수 없는 자료 ${data.deadLetter}건',
       if (data.lastFinishedAt != null)
-        '마지막 전송: ${kstLabel(data.lastFinishedAt)}'
+        '마지막으로 보낸 때: ${kstLabel(data.lastFinishedAt)}'
             '${data.lastResult == null ? '' : ' · ${runMessage(data.lastResult!)}'}'
-            '${data.lastRequest == null ? '' : ' · 추적 ${data.lastRequest}'}',
+            '${data.lastRequest == null ? '' : ' · 요청 번호 ${data.lastRequest}'}',
       '(한국 시간)',
     ];
     return lines;
@@ -577,9 +577,9 @@ class CommunityUploadPanel extends StatelessWidget {
 String rawBackfillProgress(Map<String, dynamic> marker) {
   final stats = marker['stats'] as Map? ?? {};
   final suffix = marker['state'] == 'done'
-      ? ' · 완료'
+      ? ' · 끝났어요'
       : (marker['state'] == 'waiting_optimize'
-            ? ' · DB 최적화 대기'
-            : (marker['state'] == 'paused' ? ' · 재시도 대기' : ''));
-  return '원본 전송 ${stats['sent'] ?? 0} / ${stats['available'] ?? 0} · 원본 없음 ${stats['raw_unavailable'] ?? 0}건 · 채움 ${stats['filled'] ?? 0}건 · 못 채움 ${stats['unfilled'] ?? 0}건 · 보류 ${stats['holds'] ?? 0}건$suffix';
+            ? ' · DB 정리가 끝나면 이어서 해요'
+            : (marker['state'] == 'paused' ? ' · 잠시 멈춤, 곧 다시 시도해요' : ''));
+  return '신고 내용 보내기 ${stats['sent'] ?? 0}/${stats['available'] ?? 0}건 · 휴대폰에 내용이 없는 신고 ${stats['raw_unavailable'] ?? 0}건 · 다시 받아 채운 신고 ${stats['filled'] ?? 0}건 · 채우지 못한 신고 ${stats['unfilled'] ?? 0}건 · 잠시 미룬 신고 ${stats['holds'] ?? 0}건$suffix';
 }

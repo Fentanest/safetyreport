@@ -450,7 +450,7 @@ class _ReportListScreenState extends State<ReportListScreen>
         !provider.supportsFiveCategories) {
       return const SrEmptyState(
         icon: Icons.cloud_sync_outlined,
-        title: '구서버 연결',
+        title: '서버가 옛 버전입니다',
         message: '서버를 업데이트하면 안전신고·생활불편을 따로 볼 수 있습니다. 지금은 기타에 함께 보입니다.',
       );
     }

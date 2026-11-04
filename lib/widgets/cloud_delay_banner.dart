@@ -60,7 +60,7 @@ class _CloudDelayBannerState extends State<CloudDelayBanner> {
           child: SizedBox(
             width: double.infinity,
             child: Text(
-              '서버 연결 지연 · $checking · ${_pending > 0 ? '업로드 대기 중 ($_pending건)' : '대기 중인 업로드 없음'}',
+              '서버 연결 지연 · $checking · ${_pending > 0 ? '공유 대기 중 ($_pending건)' : '공유 대기 없음'}',
               style: Theme.of(context).textTheme.bodySmall,
             ),
           ),
@@ -100,8 +100,8 @@ class ClientServerWaitingBanner extends StatelessWidget {
                   child: Text(
                     unconfigured
                         // 서버가 커뮤니티 설정을 마치지 않았다(503) — 잠그지 않고 안내만(CLIENT-RULES 7절).
-                        ? '서버 관리자가 커뮤니티 설정을 마쳐야 공유됩니다.'
-                        : 'PC 서버 연결 대기 · 닿으면 자동으로 다시 확인합니다',
+                        ? '서버의 커뮤니티 설정이 끝나야 공유할 수 있어요.'
+                        : '서버 연결을 기다리는 중 · 연결되면 자동으로 다시 확인해요',
                     key: const Key('clientServerNote'),
                     style: Theme.of(context).textTheme.bodySmall,
                   ),

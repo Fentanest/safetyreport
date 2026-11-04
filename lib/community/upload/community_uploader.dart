@@ -1127,7 +1127,7 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
       );
       await _recordRun(store, trigger, started, out);
       _progress(
-        '결과 $result: 전송 ${counts['sent']}건, 확인 ${counts['acked']}건, 재시도 ${counts['retry']}건'
+        '보냄 ${counts['sent']}건 · 서버에 저장된 것 ${counts['acked']}건 · 다시 시도할 것 ${counts['retry']}건 ($result)'
         '${state.errorCode == null ? '' : ' (${state.errorCode})'}',
       );
       return out;
@@ -1376,7 +1376,7 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
           }),
         );
         _progress(
-          'v3 수신 ${outcome['acked']}건 · 영수증 대기 ${outcome['waiting']}건 · 공개 ${outcome['published']}건 · 비공개 ${outcome['not_public']}건',
+          '서버가 받은 ${outcome['acked']}건 · 저장 확인 중 ${outcome['waiting']}건 · 지도에 나옴 ${outcome['published']}건 · 지도에 안 나옴 ${outcome['not_public']}건',
         );
         if (outcome['ownership_blocked'] == 1) {
           state.errorCode = 'ownership_blocked';
@@ -1610,7 +1610,7 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
       if (interp.kind == 'ack') {
         await _applyAck(store, batch, interp, counts, ctx);
         _progress(
-          '진행: 전송 ${counts['sent']}건, 확인 ${counts['acked']}건, 재시도 ${counts['retry']}건',
+          '보내는 중: 보냄 ${counts['sent']}건 · 서버에 저장된 것 ${counts['acked']}건 · 다시 시도할 것 ${counts['retry']}건',
         );
         for (final scope in scopes.values) {
           await _controlMark(store, scope, ready: true);
@@ -1643,7 +1643,7 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
         run,
       );
       _progress(
-        '진행: 전송 ${counts['sent']}건, 확인 ${counts['acked']}건, 재시도 ${counts['retry']}건'
+        '보내는 중: 보냄 ${counts['sent']}건 · 서버에 저장된 것 ${counts['acked']}건 · 다시 시도할 것 ${counts['retry']}건'
         '${state.errorCode == null ? '' : ' (${state.errorCode})'}',
       );
       if (outcome == 'continue') {
@@ -2760,17 +2760,17 @@ Future<void> _onDeleted(CommunityStore store, DateTime deletedAt) async {
 String projectionMessage(String? projection) {
   switch (projection) {
     case 'published':
-      return '지도 반영됨';
+      return '지도에 나왔어요';
     case 'removed':
-      return '지도에서 빠짐(정정)';
+      return '지도에서 빠짐(정정됨)';
     case 'parse_pending':
     case 'held':
-      return '중앙 저장 완료·지도 반영 대기';
+      return '서버에 저장됨 · 지도에 나오기를 기다리는 중';
     case 'not_public':
-      return '중앙 저장(지도 비표시: 날짜 없음/미완료)';
+      return '서버에 저장됨 · 날짜가 없거나 덜 채워져 지도에는 안 나와요';
     case 'not_applicable':
       return '변경 없음';
     default:
-      return '전송 대기';
+      return '보내기 대기';
   }
 }

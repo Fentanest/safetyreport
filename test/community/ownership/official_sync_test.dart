@@ -111,7 +111,7 @@ void main() {
       final shared = await store.db.rawQuery('SELECT total_changes() n');
       final result = await SyncEngine.start();
       expect(result.admissionReason, SyncAdmissionReason.ownershipBlocked);
-      expect(result.errorMessage, '공유 업로드 보류 — 운영자 문의');
+      expect(result.errorMessage, '공유 업로드가 보류됐어요. 운영자에게 문의해 주세요.');
       final events = <SyncEvent>[];
       final sub = SyncEngine.events.listen(events.add);
       expect(

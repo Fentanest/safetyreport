@@ -78,7 +78,7 @@ void main() {
 
   test('message tells the user when to retry, without internal terms', () {
     final now = SyncOperationAdmission.busyMessage(null);
-    expect(now, '다른 동기화가 진행 중입니다. 끝나면 다시 눌러 주세요.');
+    expect(now, '다른 동기화가 진행 중이에요. 끝나면 다시 눌러 주세요.');
 
     expect(
       SyncOperationAdmission.busyMessage(const Duration(seconds: 61)),

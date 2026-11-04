@@ -1,5 +1,5 @@
 import 'package:shared_preferences/shared_preferences.dart';
-// Client mode: "PC 서버 연결 대기" is shown where the user sees it (main navigation banner),
+// Client mode: "서버 연결을 기다리는 중" is shown where the user sees it (main navigation banner),
 // never as a lock.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -40,11 +40,11 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(home: Scaffold(body: ClientServerWaitingBanner(gate: gate))),
     );
-    expect(find.textContaining('PC 서버 연결 대기'), findsNothing);
+    expect(find.textContaining('서버 연결을 기다리는 중'), findsNothing);
     await tester.runAsync(() => gate.refreshNow());
     await tester.pump();
     expect(gate.canEnter, isTrue);
-    expect(find.textContaining('PC 서버 연결 대기'), findsOneWidget);
+    expect(find.textContaining('서버 연결을 기다리는 중'), findsOneWidget);
   });
 
   testWidgets('a failed version recheck marks waiting, the next gate check clears it', (tester) async {
@@ -54,16 +54,16 @@ void main() {
     );
     await tester.runAsync(() => gate.refreshNow());
     await tester.pump();
-    expect(find.textContaining('PC 서버 연결 대기'), findsNothing);
+    expect(find.textContaining('서버 연결을 기다리는 중'), findsNothing);
     gate.markClientServerUnreachable();
     await tester.pump();
-    expect(find.textContaining('PC 서버 연결 대기'), findsOneWidget);
+    expect(find.textContaining('서버 연결을 기다리는 중'), findsOneWidget);
     expect(gate.canEnter, isTrue);
     await tester.runAsync(() async {
       gate.invalidate('poll');
       await gate.refreshNow();
     });
     await tester.pump();
-    expect(find.textContaining('PC 서버 연결 대기'), findsNothing);
+    expect(find.textContaining('서버 연결을 기다리는 중'), findsNothing);
   });
 }

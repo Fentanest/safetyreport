@@ -29,7 +29,7 @@ class SavedDbExport {
 
 class DbExportLocation {
   static const backupLocationHint =
-      'Android 10 이상: Download/mysafetyreport/\nAndroid 7~9: 저장할 위치를 직접 선택합니다.';
+      'Android 10 이상: Download/mysafetyreport/\nAndroid 7~9: 저장할 위치를 직접 선택해요.';
 
   static const _channel = MethodChannel(
     'com.fentanest.mysafetyreport/permissions',
@@ -109,7 +109,7 @@ class DbExportLocation {
         scrollable: true,
         title: const Text('DB 저장 완료'),
         content: SelectableText(
-          '${saved.filename}\n${saved.location}\n파일 앱을 열 수 없습니다. 파일 열기 또는 공유를 이용하세요.',
+          '${saved.filename}\n${saved.location}\n파일 앱을 열지 못했어요. 파일 열기나 공유를 눌러 주세요.',
         ),
         actions: [
           TextButton(
@@ -117,7 +117,7 @@ class DbExportLocation {
               if (!await open(saved, action: 'file') && ctx.mounted) {
                 showSrSnack(
                   ctx,
-                  'DB 파일을 처리할 앱이 없습니다.',
+                  'DB 파일을 열 수 있는 앱이 없어요.',
                   kind: SrSnackKind.error,
                 );
               }
@@ -127,7 +127,7 @@ class DbExportLocation {
           TextButton(
             onPressed: () async {
               if (!await open(saved, action: 'share') && ctx.mounted) {
-                showSrSnack(ctx, '공유 앱을 열 수 없습니다.', kind: SrSnackKind.error);
+                showSrSnack(ctx, '공유 앱을 열지 못했어요.', kind: SrSnackKind.error);
               }
             },
             child: const Text('공유'),

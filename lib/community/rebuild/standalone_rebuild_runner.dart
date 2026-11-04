@@ -76,27 +76,27 @@ class RebuildProgress {
 
   String get headline {
     if (stopping) return '중단 확인 중';
-    if (waitingForWorker && !executing) return '이전 작업이 남아 있습니다';
+    if (waitingForWorker && !executing) return '이전 작업이 아직 끝나지 않았어요';
     if (done) {
       return state == RebuildStates.completedWithGaps
-          ? '완료 · 가져오지 못한 신고 $failedPermanent건은 기존 자료 유지'
+          ? '완료 · 가져오지 못한 신고 $failedPermanent건은 기존 자료 그대로'
           : '완료';
     }
-    if (needsGapConsent) return '가져오지 못한 신고 $failedPermanent건 — 확인 필요';
+    if (needsGapConsent) return '가져오지 못한 신고 $failedPermanent건 · 확인 필요';
     if (executing) {
       return switch (state) {
         RebuildStates.preparingBackup => '백업 준비 중',
         RebuildStates.running when !listComplete => '전체 신고 확인 중',
-        RebuildStates.running => '상세 수집 중 $processed/$listed건',
-        RebuildStates.validating || RebuildStates.committing => '새 저장 구조 반영 중',
+        RebuildStates.running => '상세 내용 가져오는 중 $processed/$listed건',
+        RebuildStates.validating || RebuildStates.committing => '새 형식으로 저장하는 중',
         _ => '준비 중',
       };
     }
     return switch (state) {
       RebuildStates.paused when userPaused => '일시정지됨',
-      RebuildStates.paused => '중단됨 — 이어서 진행할 수 있습니다',
-      RebuildStates.failed => '실패 — 다시 시도할 수 있습니다',
-      RebuildStates.prerequisitesRequired => '준비 필요 — 연결을 확인한 뒤 이어서 진행해 주세요',
+      RebuildStates.paused => '중단됐어요. 이어서 진행할 수 있어요',
+      RebuildStates.failed => '실패했어요. 다시 시도할 수 있어요',
+      RebuildStates.prerequisitesRequired => '준비가 필요해요. 연결을 확인한 뒤 이어서 진행해 주세요',
       RebuildStates.waitingRetry => '자동 재시도 대기 중',
       _ => '시작 대기',
     };
@@ -268,10 +268,10 @@ class StandaloneRebuildRunner extends ChangeNotifier {
     final r = _current;
     if (r == null) return null;
     if (r.isExecuting) {
-      return '신고 내역 다시 불러오기가 진행 중입니다. 끝나면 동기화할 수 있습니다. 진행 상황은 대시보드에서 볼 수 있습니다.';
+      return '신고 내역을 다시 불러오는 중이에요. 끝나면 동기화할 수 있어요. 진행 상황은 대시보드에서 볼 수 있어요.';
     }
     if (!RebuildStates.terminalOk.contains(r.state)) {
-      return '신고 내역 다시 불러오기(1회)를 먼저 마쳐야 동기화할 수 있습니다. 다시 불러오기 카드에서 이어서 진행해 주세요.';
+      return '신고 내역 다시 불러오기(1회)를 먼저 마쳐야 동기화할 수 있어요. 다시 불러오기 카드에서 이어서 진행해 주세요.';
     }
     return null;
   }
@@ -279,8 +279,8 @@ class StandaloneRebuildRunner extends ChangeNotifier {
   /// DB 내보내기·백업·복원·모드 전환을 막는 이유(진행 중일 때만). 중단·실패 상태의 DB 는 일관되므로 막지 않는다.
   String? fileOperationBlockReason(String action) {
     if (!isExecuting) return null;
-    return '신고 내역 다시 불러오기가 진행 중이라 $action 할 수 없습니다. '
-        '대시보드의 다시 불러오기 카드에서 일시정지하거나 끝난 뒤 다시 시도해 주세요.';
+    return '신고 내역을 다시 불러오는 중이라 지금은 $action 할 수 없어요. '
+        '대시보드의 다시 불러오기 카드에서 일시정지하거나, 끝난 뒤 다시 시도해 주세요.';
   }
 
   /// 백그라운드로 시작(또는 같은 run 이어서). 이미 실행 중이면 그 실행을 그대로 둔다(single-flight).
@@ -414,8 +414,8 @@ class StandaloneRebuildRunner extends ChangeNotifier {
         '${at.minute.toString().padLeft(2, '0')}:'
         '${at.second.toString().padLeft(2, '0')}';
     _retryNotice =
-        '${r.waitingForWorker ? '이전 작업이 끝나기를 기다리고 있습니다.' : '공유 목록을 확인하지 못했습니다.'} '
-        '$time에 자동으로 다시 시도합니다${r.waitingForWorker ? ' ($attempt/$limit회)' : ''}.';
+        '${r.waitingForWorker ? '이전 작업이 끝나기를 기다리고 있어요.' : '서버에 공유된 목록을 불러오지 못했어요.'} '
+        '$time에 자동으로 다시 시도해요${r.waitingForWorker ? ' ($attempt/$limit회)' : ''}.';
     _retryTimer = Timer(delay, () {
       if (!_isCurrent(r, version)) return;
       _cancelRetry();
@@ -431,8 +431,8 @@ class StandaloneRebuildRunner extends ChangeNotifier {
     _cancelRetry();
     _retryStopped = true;
     _retryNotice =
-        '자동 재시도를 중단했습니다. 연결과 작업 상태를 확인한 뒤 '
-        '대시보드의 다시 불러오기 카드에서 다시 시도해 주세요. 기존 자료는 그대로입니다.';
+        '자동 재시도를 멈췄어요. 연결과 진행 상태를 확인한 뒤 '
+        '대시보드의 다시 불러오기 카드에서 다시 시도해 주세요. 기존 자료는 그대로예요.';
     unawaited(_sink.milestone('신고 내역 다시 불러오기 — 확인 필요', _retryNotice!));
   }
 
@@ -483,20 +483,20 @@ class StandaloneRebuildRunner extends ChangeNotifier {
     final (String, String)? message = switch (p.state) {
       RebuildStates.completed => (
         '신고 내역 다시 불러오기 완료',
-        '저장된 신고를 새 기준으로 다시 불러왔습니다.'
-            '${(p.pendingUploads ?? 0) > 0 ? ' 공유 전송 대기 ${p.pendingUploads}건은 이어서 보냅니다.' : ''}',
+        '저장된 신고를 새 기준으로 다시 불러왔어요.'
+            '${(p.pendingUploads ?? 0) > 0 ? ' 공유 대기 중인 ${p.pendingUploads}건은 이어서 보내요.' : ''}',
       ),
       RebuildStates.completedWithGaps => (
-        '신고 내역 다시 불러오기 완료(일부 누락)',
-        '가져오지 못한 신고 ${p.failedPermanent}건은 기존 자료를 그대로 두었습니다.',
+        '신고 내역 다시 불러오기 완료(일부 못 가져옴)',
+        '가져오지 못한 신고 ${p.failedPermanent}건은 기존 자료를 그대로 두었어요.',
       ),
       RebuildStates.validating when p.failedPermanent > 0 => (
         '신고 내역 다시 불러오기 — 확인 필요',
-        '가져오지 못한 신고 ${p.failedPermanent}건이 있습니다. 대시보드에서 확인한 뒤 마무리할 수 있습니다.',
+        '가져오지 못한 신고 ${p.failedPermanent}건이 있어요. 대시보드에서 확인한 뒤 마무리할 수 있어요.',
       ),
       RebuildStates.failed || RebuildStates.paused => (
         '신고 내역 다시 불러오기 중단',
-        '${p.notice ?? '다시 불러오기를 끝내지 못했습니다.'} 대시보드에서 다시 시도할 수 있습니다. 기존 자료는 그대로입니다.',
+        '${p.notice ?? '다시 불러오기를 끝내지 못했어요.'} 대시보드에서 다시 시도할 수 있어요. 기존 자료는 그대로예요.',
       ),
       _ => null,
     };

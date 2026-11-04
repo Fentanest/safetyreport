@@ -169,7 +169,7 @@ void main() {
               isA<ClientCompatibilityException>().having(
                 (e) => e.toString(),
                 'message',
-                contains('모바일 앱'),
+                contains('앱을 최신'),
               ),
             ),
           );
@@ -192,7 +192,7 @@ void main() {
         ServerConnectionService.upgradeMessage(
           '{"code":"SERVER_UPGRADE_REQUIRED"}',
         ),
-        contains('서버 프로그램 업데이트'),
+        contains('서버를 새 버전'),
       );
     },
   );

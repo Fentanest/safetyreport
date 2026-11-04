@@ -163,7 +163,7 @@ class _SummaryGrid extends StatelessWidget {
       ], serverCompletedColor),
       _SummaryItem('과태료 건수', d == null ? '미지원' : formatCount(d.fines), [
         d == null
-            ? '서버가 처분 분포를 제공하지 않습니다'
+            ? '서버가 처분 분포를 보내 주지 않습니다'
             : '총 ${formatCount(s.total)} 중 ${_pct(d.fines, s.total)}',
       ], serverTrafficFineColor),
       _SummaryItem('경고·범칙금 건수', d == null ? '미지원' : formatCount(d.warnings), [
@@ -174,9 +174,9 @@ class _SummaryGrid extends StatelessWidget {
         '평균 처리기간',
         s.avgDays == null ? '—' : '${s.avgDays!.toStringAsFixed(1)}일',
         [
-          '완료 신고 유효 표본 ${formatCount(s.avgDaysCount)}',
+          '답변 날짜가 맞는 완료 신고 ${formatCount(s.avgDaysCount)}',
           if (s.reversedDateCount > 0)
-            '날짜 역전 ${formatCount(s.reversedDateCount)} 제외',
+            '답변일이 신고일보다 빠른 ${formatCount(s.reversedDateCount)}건 제외',
         ],
         serverPartialAcceptColor,
       ),
@@ -922,7 +922,7 @@ class _DispositionCard extends StatelessWidget {
         title: '처분 분포',
         children: [
           Text(
-            '서버가 처분 분포를 제공하지 않습니다(구버전).',
+            '서버가 옛 버전이라 처분 분포를 볼 수 없습니다.',
             style: TextStyle(fontSize: 12, color: sr.textSecondary),
           ),
         ],
@@ -992,7 +992,7 @@ class _ReportTypesCardState extends State<_ReportTypesCard> {
         title: '위반 유형별 현황',
         children: [
           Text(
-            '서버가 위반 유형 집계를 제공하지 않습니다(구버전).',
+            '서버가 옛 버전이라 위반 유형 집계를 볼 수 없습니다.',
             style: TextStyle(fontSize: 12, color: sr.textSecondary),
           ),
         ],

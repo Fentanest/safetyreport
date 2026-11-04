@@ -106,8 +106,8 @@ class UnknownColumnsException implements Exception {
 
   @override
   String toString() =>
-      '이 앱이 모르는 열에 값이 있어 가져오지 않았습니다(그대로 바꾸면 값이 사라집니다): '
-      '${columns.join(', ')}. 앱을 최신 버전으로 업데이트한 뒤 다시 시도하세요.';
+      '이 앱이 모르는 열(${columns.join(', ')})에 값이 있어 가져오지 않았어요. 그대로 가져오면 그 값이 사라져요. '
+      '앱을 최신 버전으로 업데이트한 뒤 다시 시도해 주세요.';
 }
 
 /// 지원 범위를 벗어난 버전 DB(2026-10-17 명세 2절: 모바일 17~18, 서버 6~7은 올려서 받는다).
@@ -231,7 +231,7 @@ class LocalDbService {
   static void _refuseDuringBackgroundWork(String action) {
     if (_backgroundWork > 0) {
       throw DbBusyException(
-        '동기화·신고 내역 다시 불러오기 또는 지도 좌표 변환이 진행 중이라 $action 할 수 없습니다. 끝난 뒤 다시 시도하세요.',
+        '동기화, 신고 내역 다시 불러오기, 지도 위치 변환 중 하나가 진행 중이라 $action 할 수 없어요. 끝난 뒤 다시 시도해 주세요.',
       );
     }
   }
@@ -272,7 +272,7 @@ class LocalDbService {
   /// [hold] 가 있으면 백그라운드 작업이 모두 빠진 직후(같은 동기 구간) 파일 잠금을 건다 — 그 틈에 다시 열리지 않게.
   static Future<void> _closeDb({Completer<void>? hold}) async {
     if (Zone.current[_backgroundZoneKey] == true) {
-      throw StateError('백그라운드 작업 안에서는 DB 연결을 닫을 수 없습니다.');
+      throw StateError('백그라운드 작업 중에는 DB 연결을 닫을 수 없어요.');
     }
     _closeRequested = true;
     try {
@@ -373,8 +373,8 @@ class LocalDbService {
     int newV,
   ) async {
     throw LegacyDatabaseException(
-      '이전 버전 앱 DB(스키마 $oldV)는 이번 업데이트에서 옮기지 않습니다(지금 $newV). '
-      '초기화 동기화로 안전신문고에서 다시 수집하세요.',
+      '이전 버전 앱의 DB(DB 버전 $oldV)는 이번 업데이트에서 옮기지 않아요. (지금 버전 $newV) '
+      '초기화 동기화로 안전신문고에서 다시 받아 주세요.',
     );
   }
 
@@ -389,13 +389,13 @@ class LocalDbService {
   }) {
     if (version < min) {
       throw LegacyDatabaseException(
-        '이전 버전 $label DB(스키마 $version)는 가져올 수 없습니다(지원 $min~$max). '
-        '초기화 동기화로 안전신문고에서 다시 수집하세요.',
+        '이전 버전 $label DB(DB 버전 $version)는 가져올 수 없어요. (가져올 수 있는 버전 $min~$max) '
+        '초기화 동기화로 안전신문고에서 다시 받아 주세요.',
       );
     }
     if (version > max) {
       throw LegacyDatabaseException(
-        '더 새 버전 $label DB(스키마 $version)는 가져올 수 없습니다(지원 $min~$max). 앱을 먼저 업데이트하세요.',
+        '더 새로운 버전의 $label DB(DB 버전 $version)는 가져올 수 없어요. (가져올 수 있는 버전 $min~$max) 앱을 먼저 업데이트해 주세요.',
       );
     }
   }
@@ -436,9 +436,9 @@ class LocalDbService {
   static const _realDatabaseKey = #realDatabase;
 
   static const officialResetMessage =
-      '안전신문고 계정 변경을 완료해야 합니다. '
-      '계정별 자료가 섞이지 않도록 기존 신고 내역과 감시 목록을 비우고 다시 수집해야 합니다. '
-      '설정에서 재로그인하여 자료 초기화를 확인해 주세요.';
+      '안전신문고 계정 변경을 마쳐야 해요. '
+      '계정별 자료가 섞이지 않도록 기존 신고 내역과 감시 목록을 비우고 다시 받아야 해요. '
+      '설정에서 다시 로그인하고 자료 초기화를 확인해 주세요.';
 
   /// 정상 로그인 뒤 설정/서버 대조 결과로 변경을 준비한다. 개인 DB에는 공식 계정을 저장하지 않는다.
   /// 확인 UI를 포함한 전체 구간을 파일 잠금으로 보호한다. 데모에서 나올 때도 실제 DB를 검사한다.
@@ -524,19 +524,19 @@ class LocalDbService {
     final current = await currentKakaoId();
     if (current == null) {
       throw ForeignDatabaseException(
-        '카카오 로그인을 확인하지 못해 DB 를 가져올 수 없습니다. 다시 로그인한 뒤 시도하세요.',
+        '카카오 로그인을 확인하지 못해 DB를 가져올 수 없어요. 다시 로그인한 뒤 시도해 주세요.',
       );
     }
     final owner = await _fileOwner(source, table);
     if (owner == null) {
       throw ForeignDatabaseException(
-        '누구의 자료인지 알 수 없는 DB(카카오 계정 정보가 없는 이전 DB)는 가져올 수 없습니다. '
-        '초기화 동기화로 안전신문고에서 다시 받으세요.',
+        '누구의 자료인지 알 수 없는 DB(카카오 계정 정보가 없는 이전 DB)는 가져올 수 없어요. '
+        '초기화 동기화로 안전신문고에서 다시 받아 주세요.',
       );
     }
     if (owner != current) {
       throw ForeignDatabaseException(
-        '다른 카카오 계정의 DB 는 가져올 수 없습니다. 지금 로그인한 계정으로 만든 DB 만 가져올 수 있습니다.',
+        '다른 카카오 계정의 DB는 가져올 수 없어요. 지금 로그인한 계정으로 만든 DB만 가져올 수 있어요.',
       );
     }
   }
@@ -548,7 +548,7 @@ class LocalDbService {
   static Future<void> quarantineUnverifiedOwner() async {
     final prefs = await SharedPreferences.getInstance();
     if (!await prefs.setBool(AppPrefsKeys.communityOwnerQuarantined, true)) {
-      throw StateError('자료 보호 상태를 저장하지 못했습니다.');
+      throw StateError('자료를 보호하는 설정을 저장하지 못했어요.');
     }
   }
 
@@ -709,7 +709,7 @@ class LocalDbService {
             -1;
         if (after != before.length ||
             await _reportDigest(txn) != digestBefore) {
-          throw StateError('앱 DB 17 변환 대조 실패 — 되돌렸습니다(DB 는 그대로).');
+          throw StateError('앱 DB를 새 형식(17)으로 바꾼 결과가 맞지 않아 되돌렸어요. DB는 그대로예요.');
         }
         await txn.execute('PRAGMA user_version = 17');
         info = {
@@ -756,7 +756,7 @@ class LocalDbService {
         ));
         if (tables.isEmpty) {
           throw StateError(
-            '앱 DB 18 변환 실패 — report_detail_raw 표가 없습니다(DB 는 그대로).',
+            '앱 DB를 새 형식(18)으로 바꾸지 못했어요. 상세 원본 표가 없어요. DB는 그대로예요.',
           );
         }
         final columns = (await txn.rawQuery(
@@ -772,7 +772,7 @@ class LocalDbService {
         ];
         if (columns.join(',') != expected.join(',')) {
           throw StateError(
-            '앱 DB 18 변환 대조 실패 — report_detail_raw 열이 다릅니다(DB 는 그대로).',
+            '앱 DB를 새 형식(18)으로 바꾼 결과가 맞지 않아요. 상세 원본 표의 열이 달라요. DB는 그대로예요.',
           );
         }
         await txn.execute('PRAGMA user_version = 18');
@@ -1015,7 +1015,7 @@ class LocalDbService {
               await copy.rawQuery('SELECT count(*) FROM main."$t"'),
             );
             if (a != b) {
-              throw LegacyDatabaseException('DB 사본의 $t 행 수가 다릅니다($a → $b).');
+              throw LegacyDatabaseException('DB 사본의 $t 행 수가 달라요. ($a → $b)');
             }
           }
           for (final table in copied) {
@@ -1035,7 +1035,7 @@ class LocalDbService {
                 'SELECT $fields,COUNT(*) FROM $direction."$table" GROUP BY $fields EXCEPT SELECT $fields,COUNT(*) FROM $other."$table" GROUP BY $fields LIMIT 1',
               );
               if (differences.isNotEmpty) {
-                throw LegacyDatabaseException('DB 사본의 $table 값 또는 타입이 다릅니다.');
+                throw LegacyDatabaseException('DB 사본의 $table 값 또는 형식이 달라요.');
               }
             }
           }
@@ -1053,7 +1053,7 @@ class LocalDbService {
         'PRAGMA integrity_check',
       )).first.values.first.toString();
       if (result != 'ok') {
-        throw LegacyDatabaseException('DB 사본 무결성 검사 실패: $result');
+        throw LegacyDatabaseException('DB 사본 검사에서 문제가 발견됐어요: $result');
       }
       ok = true;
     } finally {
@@ -4923,7 +4923,7 @@ class LocalDbService {
     final dbPath = await getDbPath();
     final src = File(dbPath);
     if (!src.existsSync()) {
-      throw Exception('로컬 DB 파일이 존재하지 않습니다: $dbPath');
+      throw Exception('휴대폰의 DB 파일을 찾지 못했어요: $dbPath');
     }
     await src.copy(targetPath);
   }
@@ -4931,7 +4931,7 @@ class LocalDbService {
   static Future<String> _prepareExternalDbSnapshot(String sourceDbPath) async {
     final src = File(sourceDbPath);
     if (!src.existsSync()) {
-      throw Exception('DB 파일이 존재하지 않습니다: $sourceDbPath');
+      throw Exception('DB 파일을 찾지 못했어요: $sourceDbPath');
     }
 
     final tmpDir = await Directory.systemTemp.createTemp(
@@ -4979,7 +4979,7 @@ class LocalDbService {
         '$dbPath.pending.${DateTime.now().millisecondsSinceEpoch}';
     final stagedCopy = File(stagedCopyPath);
     if (!imported.existsSync()) {
-      throw Exception('임시 임포트 DB가 존재하지 않습니다.');
+      throw Exception('가져오는 중인 임시 DB 파일을 찾지 못했어요.');
     }
 
     await closeDb();
@@ -5032,12 +5032,12 @@ class LocalDbService {
       }
       if (restoreError != null) {
         throw Exception(
-          '임포트 DB 교체에 실패했고 기존 DB 복구도 실패했습니다. '
-          '백업 파일을 보존했습니다: ${backupPath ?? '없음'}. '
+          'DB를 바꾸지 못했고 기존 DB 복구도 하지 못했어요. '
+          '백업 파일은 그대로 남겨 두었어요: ${backupPath ?? '없음'}. '
           '교체 오류: $exc / 복구 오류: $restoreError',
         );
       }
-      throw Exception('임포트 DB 교체에 실패했습니다: $exc');
+      throw Exception('가져온 DB로 바꾸지 못했어요: $exc');
     } finally {
       try {
         await stagedCopy.delete();
@@ -5119,7 +5119,7 @@ class LocalDbService {
         .toSet();
 
     if (!tableNames.contains('mysafety_report')) {
-      throw Exception('유효하지 않은 서버 DB 형식입니다: mysafety_report 표가 없습니다.');
+      throw Exception('서버 DB가 아니에요. 신고 표(mysafety_report)가 없어요.');
     }
     final columns = await serverDb.rawQuery(
       'PRAGMA table_info(mysafety_report)',
@@ -5129,7 +5129,7 @@ class LocalDbService {
         .where((name) => name.isNotEmpty)
         .toSet();
     if (!columnNames.containsAll(const {'ID', '신고번호', '위반장소', 'category'})) {
-      throw Exception('서버 DB 신고 표 형식이 올바르지 않습니다: mysafety_report');
+      throw Exception('서버 DB의 신고 표(mysafety_report) 형식이 올바르지 않아요.');
     }
 
     // A supported, authenticated zero-row snapshot is valid.
@@ -5152,8 +5152,8 @@ class LocalDbService {
         0;
     if (listOnly > 0) {
       throw FormatException(
-        '서버에 상세를 아직 받지 않은 신고(목록만 있는 신고) $listOnly건이 있어 그대로 옮길 수 없습니다. '
-        '서버 크롤링이 끝난 뒤 DB를 다시 내려받아 주세요.',
+        '서버에서 상세를 아직 받지 않은 신고(목록만 있는 신고) $listOnly건이 있어 그대로 옮길 수 없어요. '
+        '서버의 동기화가 끝난 뒤 DB를 다시 받아 주세요.',
       );
     }
     const source =
@@ -5162,7 +5162,7 @@ class LocalDbService {
       "SELECT 1 FROM ($source) WHERE ID IS NULL OR typeof(ID)!='text' OR trim(ID)='' OR trim(ID)!=ID LIMIT 1",
     );
     if (invalid.isNotEmpty) {
-      throw const FormatException('신고 ID가 없거나 형식이 올바르지 않습니다.');
+      throw const FormatException('신고 ID가 없거나 형식이 올바르지 않아요.');
     }
     final marks = List.filled(report_category.categories.length, '?').join(',');
     final unknown = await serverDb.rawQuery(
@@ -5171,7 +5171,7 @@ class LocalDbService {
     );
     if (unknown.isNotEmpty) {
       throw FormatException(
-        '이 앱이 모르는 신고 분류(category)가 있습니다: '
+        '이 앱이 모르는 신고 분류가 있어요 (category): '
         '${unknown.map((r) => '${r['ID']}=${r['category']}').join(', ')}',
       );
     }
@@ -5181,7 +5181,7 @@ class LocalDbService {
         '(SELECT 1 FROM ($source) r WHERE r.ID=b.ID) LIMIT 1',
       );
       if (orphan.isNotEmpty) {
-        throw const FormatException('mysafety_report_body 원문 행을 보존할 신고가 없습니다.');
+        throw const FormatException('서버 DB에 신고 원문(mysafety_report_body)은 있는데 짝이 되는 신고가 없어 가져올 수 없어요.');
       }
     }
     // 상세 원본도 보존할 신고가 있어야 한다 — 없으면 옮기다 조용히 사라지므로 거절한다(본문 원문과 같은 규칙).
@@ -5192,7 +5192,7 @@ class LocalDbService {
         '(SELECT 1 FROM ($source) r WHERE r.ID=d.ID) LIMIT 1',
       );
       if (orphan.isNotEmpty) {
-        throw const FormatException('상세 원본 행을 보존할 신고가 없습니다.');
+        throw const FormatException('상세 원본은 있는데 짝이 되는 신고가 없어 가져올 수 없어요.');
       }
     }
   }
@@ -5211,7 +5211,7 @@ class LocalDbService {
         .map((r) => r['name'] as String)
         .toList();
     final types = await _columnTypes(target, targetTable);
-    if (keys.isEmpty) throw FormatException('$targetTable 검증 키가 없습니다.');
+    if (keys.isEmpty) throw FormatException('$targetTable 확인용 키가 없어요.');
     await for (final rows in _readServerTablePages(
       source,
       sourceTables,
@@ -5241,11 +5241,11 @@ class LocalDbService {
           jsonEncode(keys.map((k) => row[k]).toList());
       final actual = {for (final row in actualRows) key(row): row};
       if (actual.length != expectedRows.length) {
-        throw FormatException('$targetTable 원본 키 보존 실패');
+        throw FormatException('$targetTable의 원본 키를 그대로 옮기지 못했어요.');
       }
       for (final expected in expectedRows) {
         final row = actual[key(expected)];
-        if (row == null) throw FormatException('$targetTable 원본 키 보존 실패');
+        if (row == null) throw FormatException('$targetTable의 원본 키를 그대로 옮기지 못했어요.');
         _verifyCells(targetTable, expected, row);
       }
     }
@@ -5269,7 +5269,7 @@ class LocalDbService {
           (expectedValue is String && value is String) ||
           (expectedValue is List<int> && value is List<int>);
       if (!equal || !sameType) {
-        throw FormatException('$table.${entry.key} 값 또는 타입 보존 실패');
+        throw FormatException('$table.${entry.key} 값을 그대로 옮기지 못했어요.');
       }
     }
   }
@@ -5345,7 +5345,7 @@ class LocalDbService {
     final type = (declaredType ?? '').toUpperCase();
     if (value is num) {
       if (!value.isFinite || (type.contains('INT') && value != value.toInt())) {
-        throw const FormatException('숫자 열에 보존할 수 없는 값이 있습니다.');
+        throw const FormatException('숫자 열에 그대로 옮길 수 없는 값이 있어요.');
       }
       return value;
     }
@@ -5358,13 +5358,13 @@ class LocalDbService {
       if (number != null && number.isFinite && number == number.toInt()) {
         return number.toInt();
       }
-      throw const FormatException('정수 열에 보존할 수 없는 값이 있습니다.');
+      throw const FormatException('정수 열에 그대로 옮길 수 없는 값이 있어요.');
     }
     if (type.contains('REAL')) {
       if (value.trim().isEmpty) return null;
       final number = double.tryParse(value.trim());
       if (number == null || !number.isFinite) {
-        throw const FormatException('실수 열에 보존할 수 없는 값이 있습니다.');
+        throw const FormatException('실수 열에 그대로 옮길 수 없는 값이 있어요.');
       }
       return number;
     }
@@ -5585,7 +5585,7 @@ class LocalDbService {
         )) {
           for (final row in rows) {
             final reportId = row['ID']?.toString() ?? '';
-            if (reportId.isEmpty) throw const FormatException('빈 신고 ID');
+            if (reportId.isEmpty) throw const FormatException('신고 ID가 비어 있어요.');
             // 값은 바꾸지 않는다(NULL 은 NULL). 모바일에 있는 열만, 계약 타입에 맞춰. category·entry_value·SSNPC 도 서버 행 그대로.
             final importedRow = <String, Object?>{
               for (final e in row.entries)
@@ -5673,11 +5673,11 @@ class LocalDbService {
             '감시목록': watchNumbers.contains(row['신고번호']) ? 'Y' : 'N',
           };
           final actual = actualReports[row['ID']];
-          if (actual == null) throw const FormatException('신고 원본 키 보존 실패');
+          if (actual == null) throw const FormatException('신고 원본 키를 그대로 옮기지 못했어요.');
           _verifyCells('reports', expected, actual);
           if (row['_sr_raw_present'] != null) {
             final raw = actualRaw[row['ID']];
-            if (raw == null) throw const FormatException('원문 원본 키 보존 실패');
+            if (raw == null) throw const FormatException('신고 원문 키를 그대로 옮기지 못했어요.');
             _verifyCells('report_raw', {
               'ID': row['ID'],
               'raw_content': row['_sr_raw_content'],
@@ -5709,7 +5709,7 @@ class LocalDbService {
           where: 'key=?',
           whereArgs: [row['key']],
         );
-        if (actual.length != 1) throw const FormatException('메타데이터 키 보존 실패');
+        if (actual.length != 1) throw const FormatException('앱 정보(메타데이터) 키를 그대로 옮기지 못했어요.');
         _verifyCells('sync_meta', row, actual.single);
       }
       await _refuseForeignOwner(serverDb, 'mysafety_sync_meta');
@@ -5738,7 +5738,7 @@ class LocalDbService {
         'SELECT COUNT(*) AS cnt FROM reports',
       );
       if (reportCountRows.single['cnt'] != imported) {
-        throw const FormatException('임포트 원본과 결과의 신고 수가 다릅니다.');
+        throw const FormatException('가져온 결과의 신고 수가 원본과 달라요.');
       }
 
       // 이미 새 분류 기준으로 모은 PC 자료인가: 스키마 7 이상(상세 원본 저장은 2026-10-17 부터)이고
@@ -5808,7 +5808,7 @@ class LocalDbService {
           await currentKakaoId() != owner ||
           await getDbPath() != destination) {
         throw ForeignDatabaseException(
-          'DB 준비 중 계정 또는 데이터 경로가 변경되었습니다. 자료를 바꾸지 않았습니다.',
+          'DB를 준비하는 동안 계정이나 저장 위치가 바뀌었어요. 자료는 바꾸지 않았어요.',
         );
       }
     }
@@ -5839,7 +5839,7 @@ class LocalDbService {
       await store.rotateDataset(reason);
     } catch (e) {
       throw Exception(
-        '커뮤니티 공유 저장소를 준비하지 못해 DB 를 바꾸지 않았습니다($reason). 다시 시도해 주세요. [$e]',
+        '커뮤니티 공유 정보를 준비하지 못해 DB를 바꾸지 않았어요. ($reason) 다시 시도해 주세요. [$e]',
       );
     }
   }
@@ -5878,11 +5878,11 @@ class LocalDbService {
     final generation = preferences.getInt('native_config_generation') ?? 0;
     _invalidateProjectRowsCache();
     if (!File(backupDbPath).existsSync()) {
-      throw Exception('백업 파일이 존재하지 않습니다: $backupDbPath');
+      throw Exception('백업 파일을 찾지 못했어요: $backupDbPath');
     }
     final kind = await detectDbKind(backupDbPath);
     if (kind != 'mobile') {
-      throw Exception('앱 백업 형식이 아닙니다($kind). 서버 DB 는 서버 DB 가져오기를 사용하세요.');
+      throw Exception('이 앱의 백업 파일이 아니에요. ($kind) 서버 DB는 서버 DB 가져오기로 가져와 주세요.');
     }
     final preparedDbPath = await _prepareExternalDbSnapshot(backupDbPath);
     Directory? stagingDir;
@@ -5916,7 +5916,7 @@ class LocalDbService {
       await probe.close();
       if (probeError != null) throw ForeignDatabaseException(probeError);
       if (version <= 0) {
-        throw Exception('백업 파일의 DB 버전을 알 수 없습니다.');
+        throw Exception('백업 파일의 DB 버전을 알 수 없어요.');
       }
       // 지원 범위(모바일 17~18) 밖은 거절한다(2026-10-17 명세 2절).
       // 범위 안의 예전 백업(17)은 아래에서 같은 업그레이드 로직으로 올려서 받는다(원본 표는 비어 있다).
@@ -5924,12 +5924,12 @@ class LocalDbService {
         version,
         min: mobileMinSupportedSchema,
         max: dbVersion,
-        label: '모바일 앱',
+        label: '앱',
       );
       if (version < dbVersion) {
         final upgraded = await migrate17To18(stagedPath);
         if (upgraded == null) {
-          throw Exception('예전 백업 올리기에 실패했습니다(스키마 $version). DB 는 바꾸지 않았습니다.');
+          throw Exception('예전 백업을 새 형식으로 바꾸지 못했어요. (DB 버전 $version) DB는 바꾸지 않았어요.');
         }
       }
 
@@ -5944,7 +5944,7 @@ class LocalDbService {
         'PRAGMA integrity_check',
       )).first.values.first;
       if (integrity != 'ok') {
-        throw Exception('백업 파일 무결성 검사 실패: $integrity');
+        throw Exception('백업 파일 검사에서 문제가 발견됐어요: $integrity');
       }
       await staged.close();
       staged = null;

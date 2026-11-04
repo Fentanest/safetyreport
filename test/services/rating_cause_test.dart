@@ -166,7 +166,7 @@ void main() {
       final (items, posts) = await run(List.filled(8, site(0)));
       expect(posts, hasLength(1)); // 재시도에서 다시 제출하지 않는다(중복 제출 방지)
       expect(items.single.status, RatingBatchItemStatus.failure);
-      expect(items.single.message, contains('제출 후 사이트에서 점수를 확인하지 못했습니다'));
+      expect(items.single.message, contains('제출한 뒤 안전신문고에서 점수를 확인하지 못했어요'));
       expect((await row())['별점'], isNull);
     });
 
@@ -178,7 +178,7 @@ void main() {
         ]);
         expect(posts, isEmpty);
         expect(items.single.status, RatingBatchItemStatus.failure);
-        expect(items.single.message, contains('대상 신고건이 없거나'));
+        expect(items.single.message, contains('신고를 찾지 못했거나'));
       },
     );
 
@@ -192,7 +192,7 @@ void main() {
     test('site dropping the cause is noted and the site value saved', () async {
       final (items, _) = await run([site(0), site(4, '')]);
       expect(items.single.status, RatingBatchItemStatus.success);
-      expect(items.single.message, contains('사이트에 저장된 사유가 보낸 사유와 다릅니다'));
+      expect(items.single.message, contains('안전신문고에 저장된 사유가 보낸 사유와 달라요'));
       expect((await row())['별점사유'], '');
     });
   });

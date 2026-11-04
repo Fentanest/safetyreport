@@ -230,11 +230,11 @@ void main() {
     await tester.tap(find.text('Demo 보기'));
     await settle(tester);
 
-    expect(find.text('PC 버전 DB 가져오기 취소'), findsOneWidget);
+    expect(find.text('서버 DB 가져오기 취소'), findsOneWidget);
     await tester.tap(find.text('돌아가기'));
     await settle(tester);
 
-    expect(find.text('PC 버전 DB 가져오기 취소'), findsNothing);
+    expect(find.text('서버 DB 가져오기 취소'), findsNothing);
     expect(events, isEmpty, reason: 'Demo 로 들어가지 않는다');
     expect(await pendingRaw(), 'convert:$_path', reason: '돌아가면 가져오기를 남긴다');
   });

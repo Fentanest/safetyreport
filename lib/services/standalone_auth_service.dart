@@ -20,7 +20,7 @@ import 'network_retry_config.dart';
 class TokenExpiredException implements Exception {
   final String message;
   const TokenExpiredException([
-    this.message = '로그인이 만료되었습니다. 설정 > 재로그인에서 다시 로그인해 주세요.',
+    this.message = '로그인이 만료됐어요. 설정 > 재로그인에서 다시 로그인해 주세요.',
   ]);
   @override
   String toString() => message;
@@ -47,20 +47,20 @@ class LoginRejectedException implements Exception {
 class OfficialSessionRejectedException
     extends AuthTemporarilyUnavailableException {
   const OfficialSessionRejectedException()
-    : super('안전신문고에 다시 로그인했지만 접속이 거부되었습니다. 잠시 후 다시 시도해 주세요.');
+    : super('안전신문고에 다시 로그인했지만 접속이 거부됐어요. 잠시 후 다시 시도해 주세요.');
   String get code => 'official_session_rejected';
 }
 
 /// 안전신문고가 요청 속도 제한(429 `request_limited`)으로 기다린 뒤에도 계속 거절한다. 몇 분 뒤 다시 시도하면 된다.
 class OfficialRateLimitedException extends AuthTemporarilyUnavailableException {
   const OfficialRateLimitedException()
-    : super('안전신문고가 요청이 많다며 잠시 막았습니다. 몇 분 뒤 다시 시도해 주세요.');
+    : super('안전신문고가 요청이 많다며 잠시 막았어요. 몇 분 뒤 다시 시도해 주세요.');
 }
 
 /// 공식 API 요청이 네트워크 재시도를 모두 실패했다. 1회 전송은 이 타입으로 일시 오류(network)를 판정한다.
 class OfficialNetworkException extends AuthTemporarilyUnavailableException {
   const OfficialNetworkException()
-    : super('안전신문고에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.');
+    : super('안전신문고에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.');
 }
 
 enum ReloginOutcome { success, noCredentials, rejected, transient }
@@ -167,7 +167,7 @@ class StandaloneAuthService {
   static void _checkGeneration(int? generation) {
     if (generation != null && generation != _credentialGeneration) {
       throw const AuthTemporarilyUnavailableException(
-        '로그인하는 사이에 계정이나 모드가 바뀌어 멈췄습니다. 다시 시도해 주세요.',
+        '로그인하는 사이 계정이나 설정이 바뀌어 멈췄어요. 다시 시도해 주세요.',
       );
     }
   }
@@ -192,7 +192,7 @@ class StandaloneAuthService {
     void checkCurrent() {
       if (generation != _credentialGeneration) {
         throw const AuthTemporarilyUnavailableException(
-          '로그인하는 사이에 계정이나 모드가 바뀌어 멈췄습니다. 다시 시도해 주세요.',
+          '로그인하는 사이 계정이나 설정이 바뀌어 멈췄어요. 다시 시도해 주세요.',
         );
       }
     }
@@ -233,7 +233,7 @@ class StandaloneAuthService {
           _activeClients.add(client);
           if (attempt == mobileMaxRetryAttempts) {
             throw AuthTemporarilyUnavailableException(
-              '안전신문고에 연결하지 못했습니다. 네트워크를 확인하고 잠시 후 다시 시도해 주세요.',
+              '안전신문고에 연결하지 못했어요. 네트워크를 확인하고 잠시 후 다시 시도해 주세요.',
             );
           }
           await Future.delayed(Duration(seconds: attempt));
@@ -244,7 +244,7 @@ class StandaloneAuthService {
 
       if (keyRes.statusCode != 200) {
         throw AuthTemporarilyUnavailableException(
-          '안전신문고 로그인 서버 응답 오류(RSA 키 ${keyRes.statusCode}). 점검 중일 수 있으니 잠시 후 다시 시도해 주세요.',
+          '안전신문고 로그인 서버가 오류를 돌려줬어요(${keyRes.statusCode}). 점검 중일 수 있으니 잠시 후 다시 시도해 주세요.',
         );
       }
 
@@ -266,7 +266,7 @@ class StandaloneAuthService {
         exponentHex = keyData['RSAExponent'] as String;
       } catch (_) {
         throw const AuthTemporarilyUnavailableException(
-          '안전신문고 로그인 서버가 예상과 다른 응답을 보냈습니다. 점검 중일 수 있으니 잠시 후 다시 시도해 주세요.',
+          '안전신문고 로그인 서버가 이상한 응답을 보냈어요. 점검 중일 수 있으니 잠시 후 다시 시도해 주세요.',
         );
       }
 
@@ -336,7 +336,7 @@ class StandaloneAuthService {
       }
       if (!tokenSuccess) {
         throw AuthTemporarilyUnavailableException(
-          '안전신문고 로그인 요청이 네트워크 오류로 실패했습니다. 잠시 후 다시 시도해 주세요.',
+          '네트워크 오류로 안전신문고 로그인에 실패했어요. 잠시 후 다시 시도해 주세요.',
         );
       }
 
@@ -348,7 +348,7 @@ class StandaloneAuthService {
       );
       if (tokenRes.statusCode == 401 || tokenRes.statusCode == 400) {
         // 서버가 반환하는 에러 메시지가 있으면 포함
-        String detail = '아이디 또는 비밀번호가 올바르지 않습니다.';
+        String detail = '아이디 또는 비밀번호가 맞지 않아요.';
         try {
           final errJson = jsonDecode(tokenBody) as Map<String, dynamic>;
           final desc = errJson['error_description'] as String?;
@@ -357,7 +357,7 @@ class StandaloneAuthService {
         // RSA 복호화 실패는 세션(JSESSIONID) 문제라 비밀번호 탓이 아니다 — 다시 시도하면 된다.
         if (detail.contains('RSA')) {
           throw AuthTemporarilyUnavailableException(
-            '안전신문고 로그인을 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.',
+            '안전신문고 로그인을 확인하지 못했어요. 잠시 후 다시 시도해 주세요.',
           );
         }
         // 계정 잠김 등 공식 사이트가 준 안내문을 그대로 보인다(비밀값이 아니다).
@@ -365,7 +365,7 @@ class StandaloneAuthService {
       }
       if (tokenRes.statusCode != 200) {
         throw AuthTemporarilyUnavailableException(
-          '안전신문고 로그인 서버 응답 오류(HTTP ${tokenRes.statusCode}). 점검 중일 수 있으니 잠시 후 다시 시도해 주세요.',
+          '안전신문고 로그인 서버가 오류를 돌려줬어요(${tokenRes.statusCode}). 점검 중일 수 있으니 잠시 후 다시 시도해 주세요.',
         );
       }
 
@@ -374,19 +374,19 @@ class StandaloneAuthService {
         issued = _issuedToken(tokenBody, cookies);
       } catch (_) {
         throw const AuthTemporarilyUnavailableException(
-          '안전신문고 로그인 응답을 읽지 못했습니다. 잠시 후 다시 시도해 주세요.',
+          '안전신문고 로그인 응답을 읽지 못했어요. 잠시 후 다시 시도해 주세요.',
         );
       }
       final token = issued.token;
       if (token == null) {
         throw const AuthTemporarilyUnavailableException(
-          '안전신문고 로그인 응답에 토큰이 없습니다. 잠시 후 다시 시도해 주세요.',
+          '안전신문고 로그인 응답이 비어 있어요. 잠시 후 다시 시도해 주세요.',
         );
       }
 
       if (cookies['JSESSIONID']?.isNotEmpty != true) {
         throw const AuthTemporarilyUnavailableException(
-          '안전신문고 로그인을 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.',
+          '안전신문고 로그인을 확인하지 못했어요. 잠시 후 다시 시도해 주세요.',
         );
       }
 
@@ -429,7 +429,7 @@ class StandaloneAuthService {
       rethrow;
     } catch (_) {
       throw const AuthTemporarilyUnavailableException(
-        '안전신문고 로그인을 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.',
+        '안전신문고 로그인을 확인하지 못했어요. 잠시 후 다시 시도해 주세요.',
       );
     } finally {
       _activeClients.remove(client);
@@ -595,7 +595,7 @@ class StandaloneAuthService {
         (prefs.getString(AppPrefsKeys.appMode) == 'server' ||
             prefs.getBool(AppPrefsKeys.standaloneDemoMode) == true)) {
       throw const AuthTemporarilyUnavailableException(
-        '로그인하는 사이에 계정이나 모드가 바뀌어 멈췄습니다. 다시 시도해 주세요.',
+        '로그인하는 사이 계정이나 설정이 바뀌어 멈췄어요. 다시 시도해 주세요.',
       );
     }
     final epoch = prefs.getString(_sessionEpochKey) ?? '';
@@ -605,7 +605,7 @@ class StandaloneAuthService {
                 prefs.getString(AppPrefsKeys.standaloneUsername) !=
                     username))) {
       throw const AuthTemporarilyUnavailableException(
-        '로그인하는 사이에 계정이나 모드가 바뀌어 멈췄습니다. 다시 시도해 주세요.',
+        '로그인하는 사이 계정이나 설정이 바뀌어 멈췄어요. 다시 시도해 주세요.',
       );
     }
     _checkGeneration(generation);
@@ -693,7 +693,7 @@ class StandaloneAuthService {
     final session = await storedSession();
     if (session == null || !session.ready) {
       throw const AuthTemporarilyUnavailableException(
-        '안전신문고 로그인을 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.',
+        '안전신문고 로그인을 확인하지 못했어요. 잠시 후 다시 시도해 주세요.',
       );
     }
     return session;
@@ -742,7 +742,7 @@ class StandaloneAuthService {
         prefs.getString(AppPrefsKeys.standaloneUsername) != scope.username ||
         (prefs.getString(_sessionEpochKey) ?? '') != scope.epoch) {
       throw const AuthTemporarilyUnavailableException(
-        '계정이나 실행 모드가 바뀌어 조회를 중지했습니다.',
+        '계정이나 설정이 바뀌어 조회를 멈췄어요.',
       );
     }
     _checkGeneration(scope.generation);
@@ -768,7 +768,7 @@ class StandaloneAuthService {
     await checkNativeScope(scope);
     if (session.username != scope.username || session.epoch != scope.epoch) {
       throw const AuthTemporarilyUnavailableException(
-        '공식 앱 세션의 계정이 일치하지 않습니다.',
+        '로그인한 계정이 달라 조회를 멈췄어요.',
       );
     }
     await _secureStorage.write(
@@ -925,7 +925,7 @@ class StandaloneAuthService {
         prefs.getBool(AppPrefsKeys.standaloneDemoMode) == true) {
       return const ReloginResult(
         ReloginOutcome.transient,
-        message: '로그인하는 사이에 계정이나 모드가 바뀌어 멈췄습니다. 다시 시도해 주세요.',
+        message: '로그인하는 사이 계정이나 설정이 바뀌어 멈췄어요. 다시 시도해 주세요.',
       );
     }
     final username = prefs.getString(AppPrefsKeys.standaloneUsername) ?? '';
@@ -953,7 +953,7 @@ class StandaloneAuthService {
     } else if (username.isEmpty || password == null || password.isEmpty) {
       result = const ReloginResult(
         ReloginOutcome.noCredentials,
-        message: '저장된 로그인 정보가 없습니다. 설정 > 재로그인에서 다시 로그인해 주세요.',
+        message: '저장된 로그인 정보가 없어요. 설정 > 재로그인에서 다시 로그인해 주세요.',
       );
     } else {
       result = await _loginWithRetry(username, password);
@@ -963,7 +963,7 @@ class StandaloneAuthService {
         prefs.getString(AppPrefsKeys.standaloneUsername) != username) {
       return const ReloginResult(
         ReloginOutcome.transient,
-        message: '로그인하는 사이에 계정이나 모드가 바뀌어 멈췄습니다. 다시 시도해 주세요.',
+        message: '로그인하는 사이 계정이나 설정이 바뀌어 멈췄어요. 다시 시도해 주세요.',
       );
     }
     try {
@@ -971,7 +971,7 @@ class StandaloneAuthService {
     } on AuthTemporarilyUnavailableException {
       return const ReloginResult(
         ReloginOutcome.transient,
-        message: '로그인하는 사이에 계정이나 모드가 바뀌어 멈췄습니다. 다시 시도해 주세요.',
+        message: '로그인하는 사이 계정이나 설정이 바뀌어 멈췄어요. 다시 시도해 주세요.',
       );
     }
     return result;
@@ -993,7 +993,7 @@ class StandaloneAuthService {
         return ReloginResult(
           ReloginOutcome.rejected,
           message:
-              '안전신문고가 로그인을 거부했습니다: ${e.message} 아이디와 비밀번호를 확인하고 설정 > 재로그인에서 다시 로그인해 주세요.',
+              '안전신문고가 로그인을 거부했어요: ${e.message} 아이디와 비밀번호를 확인하고 설정 > 재로그인에서 다시 로그인해 주세요.',
         );
       } catch (e) {
         lastError = e;
@@ -1004,7 +1004,7 @@ class StandaloneAuthService {
       ReloginOutcome.transient,
       message: lastError is AuthTemporarilyUnavailableException
           ? lastError.message
-          : '안전신문고 로그인 중 오류가 났습니다. 잠시 후 다시 시도해 주세요.',
+          : '안전신문고 로그인 중 오류가 났어요. 잠시 후 다시 시도해 주세요.',
     );
   }
 

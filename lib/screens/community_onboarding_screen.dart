@@ -129,7 +129,7 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
         throw CommunityAccountError(
           code: unavailable ? 'cloud_unavailable' : 'kakao_required',
           message: unavailable
-              ? '서버 연결이 지연되고 있습니다. 잠시 후 자동으로 확인합니다.'
+              ? '서버 연결이 늦어지고 있어요. 잠시 뒤 자동으로 다시 확인해요.'
               : '먼저 카카오 인증을 완료해 주세요.',
           transient: unavailable,
         );
@@ -140,7 +140,7 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
       if (mounted) setState(() => _policyError = e.message);
     } catch (_) {
       if (mounted) {
-        setState(() => _policyError = '동의 문서를 불러오지 못했습니다. 잠시 뒤 다시 시도해 주세요.');
+        setState(() => _policyError = '동의 문서를 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.');
       }
     } finally {
       if (mounted) setState(() => _policyLoading = false);
@@ -161,7 +161,7 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
       _kakaoOk && (_consentSaved || _consentActiveOnServer);
 
   String get _docText {
-    if (!_kakaoOk) return '카카오 인증을 마치면 동의 문서를 불러옵니다.';
+    if (!_kakaoOk) return '카카오 인증을 마치면 동의 문서를 불러와요.';
     if (_policy != null) return _policy!.consentText;
     if (_policyError != null) return _policyError!;
     return '동의 문서를 불러오는 중...';
@@ -176,13 +176,13 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
 
   String? get _blockedReason {
     if (_revokePending) {
-      return '철회 처리가 끝나면 카카오 로그인부터 다시 시작할 수 있습니다.';
+      return '철회가 끝나면 카카오 로그인부터 다시 시작할 수 있어요.';
     }
     if (!_kakaoOk && !_consentDone) {
-      return '카카오 인증과 신고내용 공유 동의를 모두 완료하면 다음 단계로 이동할 수 있습니다.';
+      return '카카오 인증과 신고내용 공유 동의를 모두 마치면 다음으로 넘어갈 수 있어요.';
     }
-    if (!_kakaoOk) return '카카오 인증을 완료하면 다음 단계로 이동할 수 있습니다.';
-    if (!_consentDone) return '신고내용 공유 동의를 완료하면 다음 단계로 이동할 수 있습니다.';
+    if (!_kakaoOk) return '카카오 인증을 마치면 다음으로 넘어갈 수 있어요.';
+    if (!_consentDone) return '신고내용 공유 동의를 마치면 다음으로 넘어갈 수 있어요.';
     return null;
   }
 
@@ -198,7 +198,7 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
       if (client == null || gate == null) {
         throw const CommunityAccountError(
           code: 'unconfigured',
-          message: '커뮤니티 서버 설정이 없어 동의를 저장할 수 없습니다.',
+          message: '커뮤니티 서버 설정이 없어 동의를 저장할 수 없어요.',
         );
       }
       final token = await _auth.getAccessToken();
@@ -208,7 +208,7 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
         throw CommunityAccountError(
           code: unavailable ? 'cloud_unavailable' : 'kakao_required',
           message: unavailable
-              ? '서버 연결이 지연되고 있습니다. 잠시 후 자동으로 확인합니다.'
+              ? '서버 연결이 늦어지고 있어요. 잠시 뒤 자동으로 다시 확인해요.'
               : '먼저 카카오 인증을 완료해 주세요.',
           transient: unavailable,
         );
@@ -217,7 +217,7 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
         // 모드를 고르기 전이거나 서버와 다른 카카오 계정이면 동의를 저장하지 않는다(엉뚱한 표시·계정 방지).
         throw const CommunityAccountError(
           code: 'consent_blocked',
-          message: '지금은 동의를 저장할 수 없습니다. 안내에 따라 먼저 계정을 맞춰 주세요.',
+          message: '지금은 동의를 저장할 수 없어요. 안내에 따라 먼저 계정을 맞춰 주세요.',
         );
       }
       final policy = _policy;
@@ -248,7 +248,7 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
       )) {
         throw const CommunityAccountError(
           code: 'policy_mismatch',
-          message: '동의 문서가 바뀌었습니다. 새 문서를 확인한 뒤 다시 동의해 주세요.',
+          message: '동의 문서가 바뀌었어요. 새 문서를 확인한 뒤 다시 동의해 주세요.',
         );
       }
       await client.consent(
@@ -275,13 +275,13 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
       if (gate.lastStatus?.consentState == 'active') {
         setState(() => _consentSaved = true);
       } else {
-        setState(() => _consentError = '동의 저장 뒤 서버 확인에 실패했습니다. 다시 시도해 주세요.');
+        setState(() => _consentError = '동의를 저장한 뒤 서버에서 확인하지 못했어요. 다시 시도해 주세요.');
       }
     } on V3Failure catch (e) {
       if (mounted) {
         setState(
           () => _consentError =
-              '앱 증명을 확인하지 못했습니다 (${e.reason ?? e.code}). ${e.retryable ? '잠시 뒤 다시 시도해 주세요.' : 'Play 설치본과 기기 상태를 확인해 주세요.'}',
+              '기기 확인을 마치지 못했어요 (${e.reason ?? e.code}). ${e.retryable ? '잠시 뒤 다시 시도해 주세요.' : 'Play 스토어에서 설치한 앱인지, 휴대폰 상태가 정상인지 확인해 주세요.'}',
         );
       }
     } on CommunityAccountError catch (e) {
@@ -290,7 +290,7 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
           setState(() {
             _consentChecked = false;
             _policy = null;
-            _consentError = '동의 문서가 바뀌었습니다. 새 문서를 확인한 뒤 다시 동의해 주세요.';
+            _consentError = '동의 문서가 바뀌었어요. 새 문서를 확인한 뒤 다시 동의해 주세요.';
           });
         }
         await _loadPolicy();
@@ -299,7 +299,7 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
       }
     } catch (_) {
       if (mounted) {
-        setState(() => _consentError = '동의 저장에 실패했습니다. 다시 시도해 주세요.');
+        setState(() => _consentError = '동의를 저장하지 못했어요. 다시 시도해 주세요.');
       }
     } finally {
       if (mounted) setState(() => _consentBusy = false);
@@ -339,7 +339,7 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => Scaffold(
-          appBar: AppBar(title: const Text('서버의 커뮤니티 계정')),
+          appBar: AppBar(title: const Text('내 서버의 커뮤니티 계정')),
           body: SingleChildScrollView(
             padding: const EdgeInsets.all(16),
             child: CommunityServerAccountCard(
@@ -373,7 +373,7 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
       if (mounted) {
         showSrSnack(
           context,
-          '로그아웃하지 못했습니다. 다시 시도해 주세요.',
+          '로그아웃하지 못했어요. 다시 시도해 주세요.',
           kind: SrSnackKind.error,
         );
       }
@@ -395,8 +395,8 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
           children: [
             Text(
               name == null
-                  ? '서버에 연결된 카카오 계정으로 다시 로그인해 주세요.'
-                  : '서버에 연결된 카카오 계정($name)으로 다시 로그인해 주세요.',
+                  ? '서버에 연결한 카카오 계정으로 다시 로그인해 주세요.'
+                  : '서버에 연결한 카카오 계정($name)으로 다시 로그인해 주세요.',
               style: TextStyle(
                 fontSize: 13.5,
                 fontWeight: FontWeight.bold,
@@ -438,8 +438,8 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
       builder: (ctx) => AlertDialog(
         title: const Text('이 계정으로 새로 시작'),
         content: const Text(
-          '이 기기에 남아 있는 다른 카카오 계정의 신고 내역을 모두 지우고, 지금 로그인한 계정으로 새로 시작합니다. '
-          '신고 내역은 안전신문고에서 처음부터 다시 불러옵니다(감시 목록은 남습니다).',
+          '이 휴대폰에 남아 있는 다른 카카오 계정의 신고를 모두 지우고, 지금 로그인한 계정으로 새로 시작해요. '
+          '신고는 안전신문고에서 처음부터 다시 불러와요(감시 목록은 남아요).',
         ),
         actions: [
           TextButton(
@@ -481,11 +481,11 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
           ? await launcher(uri)
           : await launchUrl(uri, mode: LaunchMode.externalApplication);
       if (!ok && mounted) {
-        showSrSnack(context, '브라우저를 열지 못했습니다.', kind: SrSnackKind.error);
+        showSrSnack(context, '브라우저를 열지 못했어요.', kind: SrSnackKind.error);
       }
     } catch (_) {
       if (mounted) {
-        showSrSnack(context, '브라우저를 열지 못했습니다.', kind: SrSnackKind.error);
+        showSrSnack(context, '브라우저를 열지 못했어요.', kind: SrSnackKind.error);
       }
     }
   }
@@ -505,7 +505,7 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
       },
       child: Scaffold(
         appBar: AppBar(
-          title: const Text('서비스 이용을 위한 필수 설정'),
+          title: const Text('꼭 필요한 설정'),
           automaticallyImplyLeading: false,
           leading: widget.onBackToModeSelection == null
               ? null
@@ -547,7 +547,7 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const Text(
-            '카카오 인증과 신고내용 공유 동의를 모두 완료하면 다음 단계로 이동할 수 있습니다.',
+            '카카오 인증과 신고내용 공유 동의를 모두 마치면 다음으로 넘어갈 수 있어요.',
             style: TextStyle(fontSize: 13, height: 1.5),
           ),
           const SizedBox(height: 16),
@@ -565,7 +565,7 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      '서버 동의 필요: 연결된 PC 서버에서 카카오 로그인과 공유 동의를 마쳐 주세요. 서버 자료는 삭제되지 않았습니다.',
+                      '내 서버에서 카카오 로그인과 공유 동의를 마쳐 주세요. 서버에 저장된 자료는 지워지지 않았어요.',
                     ),
                     if (widget.clientServer != null) ...[
                       const SizedBox(height: 8),
@@ -592,15 +592,15 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
                 child: Column(
                   children: [
                     const Text(
-                      '철회 처리 중입니다. 서버 확인까지 앱을 잠그고 자동으로 다시 시도합니다. 카카오 로그인이 끊겼다면 아래에서 같은 계정으로 다시 로그인하면 철회를 마칩니다.',
+                      '철회하는 중이에요. 서버에서 확인될 때까지 앱을 잠그고 자동으로 다시 시도해요. 카카오 로그인이 끊겼다면 아래에서 같은 계정으로 다시 로그인하면 철회가 끝나요.',
                     ),
                     if (gate?.revokeAccountMismatch == true)
                       Padding(
                         key: const Key('revokeAccountMismatch'),
                         padding: const EdgeInsets.only(top: 8),
                         child: Text(
-                          '철회 중인 계정${gate?.revokeAccountName == null || gate!.revokeAccountName!.isEmpty ? '' : '(${gate.revokeAccountName})'}으로 로그인해야 철회를 마칠 수 있습니다. '
-                          '지금 연결된 카카오 계정은 다른 계정입니다. 아래에서 로그아웃한 뒤 철회 중인 계정으로 다시 로그인해 주세요.',
+                          '철회 중인 계정${gate?.revokeAccountName == null || gate!.revokeAccountName!.isEmpty ? '' : '(${gate.revokeAccountName})'}으로 로그인해야 철회를 마칠 수 있어요. '
+                          '지금 연결된 카카오 계정은 다른 계정이에요. 아래에서 로그아웃한 뒤 철회 중인 계정으로 다시 로그인해 주세요.',
                           style: TextStyle(
                             color: Theme.of(context).colorScheme.error,
                           ),
@@ -736,7 +736,7 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
             const SizedBox(height: 8),
             switch (st.phase) {
               CommunityAccountPhase.unconfigured => const Text(
-                '이 빌드에는 커뮤니티 서버 설정이 없어 연결할 수 없습니다.',
+                '이 앱에는 커뮤니티 서버 설정이 없어 연결할 수 없어요.',
                 style: TextStyle(fontSize: 13),
               ),
               CommunityAccountPhase.connected => Text(
@@ -744,7 +744,7 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
                 style: const TextStyle(fontSize: 13),
               ),
               CommunityAccountPhase.awaitingBrowser => const Text(
-                '브라우저에서 카카오 로그인을 진행 중입니다. 앱으로 돌아오지 않으면 아래 버튼으로 다시 열어 주세요.',
+                '브라우저에서 카카오 로그인을 진행 중이에요. 앱으로 돌아오지 않으면 아래 버튼으로 다시 열어 주세요.',
                 style: TextStyle(fontSize: 13),
               ),
               CommunityAccountPhase.exchanging => const Row(
@@ -755,11 +755,11 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
                     child: CircularProgressIndicator(strokeWidth: 2),
                   ),
                   SizedBox(width: 8),
-                  Text('계정 확인 중...', style: TextStyle(fontSize: 13)),
+                  Text('계정을 확인하는 중...', style: TextStyle(fontSize: 13)),
                 ],
               ),
               CommunityAccountPhase.confirmRequired => Text(
-                '로그인한 계정: ${st.candidate?.displayName ?? '카카오 사용자'} — 확인이 필요합니다.',
+                '로그인한 계정: ${st.candidate?.displayName ?? '카카오 사용자'} · 확인이 필요해요.',
                 style: const TextStyle(fontSize: 13),
               ),
               CommunityAccountPhase.preparing => Row(
@@ -772,18 +772,18 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      st.notice ?? '계정 연결을 준비하고 있습니다. 잠시 후 다시 시도해 주세요.',
+                      st.notice ?? '계정 연결을 준비하고 있어요. 잠시 뒤 다시 시도해 주세요.',
                       style: const TextStyle(fontSize: 13),
                     ),
                   ),
                 ],
               ),
               CommunityAccountPhase.reauthRequired => const Text(
-                '로그인이 만료되었습니다. 다시 로그인해 주세요.',
+                '로그인이 만료됐어요. 다시 로그인해 주세요.',
                 style: TextStyle(fontSize: 13),
               ),
               CommunityAccountPhase.disconnected => Text(
-                st.notice ?? '카카오 계정으로 로그인합니다.',
+                st.notice ?? '카카오 계정으로 로그인해 주세요.',
                 style: const TextStyle(fontSize: 13),
               ),
             },
@@ -972,13 +972,13 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              '다른 기기가 이 신고자 이름으로 업로드하고 있습니다.',
+              '다른 휴대폰이 이 신고자 이름으로 공유하고 있어요.',
               style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 8),
             FilledButton(
               onPressed: () => gate.requestTakeover(),
-              child: const Text('이 기기로 업로드 전환'),
+              child: const Text('이 휴대폰으로 공유 옮기기'),
             ),
           ],
         ),
@@ -998,8 +998,8 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
           children: [
             Text(
               widget.gate!.state.reasons.contains('data_owner_quarantined')
-                  ? '이 기기의 신고 내역은 주인을 확인할 수 없어 보호 중입니다.'
-                  : '이 기기의 신고 내역은 다른 카카오 계정의 것입니다.',
+                  ? '이 휴대폰의 신고가 누구 것인지 확인할 수 없어 그대로 보관 중이에요.'
+                  : '이 휴대폰의 신고는 다른 카카오 계정의 것이에요.',
               style: TextStyle(
                 fontSize: 13,
                 fontWeight: FontWeight.bold,
@@ -1008,8 +1008,8 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
             ),
             const SizedBox(height: 4),
             const Text(
-              '지금 계정으로 쓰려면 남아 있는 신고 내역을 지우고 새로 시작해야 합니다. '
-              '원래 계정의 신고 내역을 지키려면 로그아웃한 뒤 원래 계정으로 로그인하세요.',
+              '지금 계정으로 쓰려면 남아 있는 신고를 지우고 새로 시작해야 해요. '
+              '원래 계정의 신고를 지키려면 로그아웃한 뒤 원래 계정으로 로그인하세요.',
               style: TextStyle(fontSize: 12.5, height: 1.4),
             ),
             const SizedBox(height: 8),
@@ -1020,12 +1020,12 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
                 FilledButton(
                   key: const Key('communityOwnerAdopt'),
                   onPressed: _ownerBusy ? null : _adopt,
-                  child: const Text('신고 내역 지우고 이 계정으로 시작'),
+                  child: const Text('신고를 지우고 이 계정으로 시작'),
                 ),
                 OutlinedButton(
                   key: const Key('communityOwnerLogout'),
                   onPressed: _ownerBusy ? null : _logout,
-                  child: const Text('로그아웃(신고 내역 유지)'),
+                  child: const Text('로그아웃(신고는 그대로 둠)'),
                 ),
               ],
             ),
@@ -1038,8 +1038,8 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
   Widget _recoveryBox(BuildContext context, CommunityGate gate) {
     final s = gate.state.state;
     final title = switch (s) {
-      'config_invalid' => '커뮤니티 서버 설정에 문제가 있습니다.',
-      'suspended' => '커뮤니티 이용이 정지된 계정입니다.',
+      'config_invalid' => '커뮤니티 서버 설정에 문제가 있어요.',
+      'suspended' => '커뮤니티 이용이 정지된 계정이에요.',
       _ => _gateRecoveryMessage(gate),
     };
     return Card(
@@ -1081,18 +1081,18 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
     final reasons = gate.state.reasons;
     if (reasons.contains('data_owner_unverified')) {
       if (reasons.contains('local_db_unavailable')) {
-        return '이 기기의 신고 내역 저장소를 열거나 자료 주인을 확인하지 못했습니다. '
-            '기기 저장 공간을 확인한 뒤 재시도해 주세요. 로그아웃해도 확인하지 못한 자료는 지우지 않습니다.';
+        return '이 휴대폰에 저장된 신고를 열지 못했거나 누구 것인지 확인하지 못했어요. '
+            '저장 공간을 확인한 뒤 다시 시도해 주세요. 로그아웃해도 확인하지 못한 자료는 지우지 않아요.';
       }
       if (reasons.contains('kakao_id_missing') ||
           reasons.contains('user_mismatch')) {
-        return '로그인한 카카오 계정의 회원번호를 확인하지 못했습니다. 재시도하거나 로그아웃한 뒤 다시 로그인해 주세요.';
+        return '로그인한 카카오 계정의 회원번호를 확인하지 못했어요. 다시 시도하거나 로그아웃한 뒤 다시 로그인해 주세요.';
       }
       if (reasons.contains('auth_unavailable')) {
-        return '카카오 로그인 정보를 읽거나 확인하지 못했습니다. 연결 상태를 확인한 뒤 재시도해 주세요.';
+        return '카카오 로그인 정보를 확인하지 못했어요. 연결 상태를 확인한 뒤 다시 시도해 주세요.';
       }
-      return '이 기기의 신고 내역이 로그인한 계정의 자료인지 확인하지 못했습니다. 재시도해 주세요.';
+      return '이 휴대폰의 신고가 로그인한 계정의 것인지 확인하지 못했어요. 다시 시도해 주세요.';
     }
-    return '서버에서 필수 설정을 확인하지 못했습니다. 다시 시도해 주세요.';
+    return '서버에서 필수 설정을 확인하지 못했어요. 다시 시도해 주세요.';
   }
 }

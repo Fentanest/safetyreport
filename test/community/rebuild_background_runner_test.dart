@@ -249,7 +249,7 @@ void main() {
         LocalDbService.replaceFromBackup('${tmp.path}/x.db'),
         throwsA(isA<DbBusyException>()),
       );
-      expect(r.syncBlockReason(), contains('진행 중'));
+      expect(r.syncBlockReason(), contains('불러오는 중'));
       expect(r.fileOperationBlockReason('DB 복원을'), contains('DB 복원을'));
       engine.hold!.complete();
       await _until(() => !rebuild.isExecuting);
@@ -284,7 +284,7 @@ void main() {
             rebuild.state == RebuildStates.completedWithGaps,
       );
       await _until(() => sink.milestones.length == 2);
-      expect(sink.milestones.last, contains('일부 누락'));
+      expect(sink.milestones.last, contains('일부 못 가져옴'));
       expect(RebuildProgress.of(rebuild).headline, contains('2건'));
     },
   );
@@ -305,7 +305,7 @@ void main() {
       r.runInBackground(confirmedBy: 'resume', userAction: false);
       await _until(() => rebuild.waitingForWorker && !rebuild.isExecuting);
       expect(engine.runs, isEmpty);
-      expect(RebuildProgress.of(rebuild).headline, contains('작업이 남아'));
+      expect(RebuildProgress.of(rebuild).headline, contains('아직 끝나지'));
       // 이전 프로세스의 lease 가 만료되면 자동 재시도가 같은 run 을 이어서 끝낸다.
       await store.db.update('leases', {'until': '2026-01-01T00:00:00Z'});
       // 실제 만료 시각 + 5초 여유 후 재개한다.

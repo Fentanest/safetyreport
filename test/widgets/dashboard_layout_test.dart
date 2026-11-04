@@ -316,7 +316,7 @@ void main() {
       demo: true,
     );
     expect(errors, isEmpty, reason: describeErrors(errors));
-    final desc = find.text('데모 모드에서는 동기화를 실행할 수 없습니다');
+    final desc = find.text('데모 모드에서는 동기화할 수 없어요');
     // 이동 버튼이 설명 오른쪽에 있으면 폭이 모자라 "없습/니다"처럼 꺾였다.
     expect(tester.getSize(desc).height, lessThan(24));
     final action = find.text('동기화 화면');
@@ -332,7 +332,7 @@ void main() {
       demo: true,
     );
     expect(errors, isEmpty, reason: describeErrors(errors));
-    final desc = find.text('데모 모드에서는 동기화를 실행할 수 없습니다');
+    final desc = find.text('데모 모드에서는 동기화할 수 없어요');
     final action = find.text('동기화 화면');
     expect(
       tester.getTopLeft(action).dy,

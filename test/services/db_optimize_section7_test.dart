@@ -465,7 +465,7 @@ void main() {
     expect(meta!['done'], isTrue);
     expect((meta['holds'] as List? ?? const []), isEmpty);
     final logText = (DbOptimizeState.jobForStatus()!['log'] as List).join('\n');
-    expect(logText, contains('새 답변 — 일반 크롤로 넘김'));
+    expect(logText, contains('새 답변이 있어요. 일반 동기화로 넘겼어요.'));
   });
 
   test('7-2 새 활동 없음 → 정상 저장(원본 채움·대기 큐에 없음)', () async {

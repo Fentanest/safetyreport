@@ -64,13 +64,14 @@ class LegacySummary {
   });
   final int sealed, waiting, transferred, closedStored, closedUnsent, unknown;
   List<String> get lines => [
-    if (sealed > 0) '옛 전송 기록 $sealed건 보관 — 신고는 휴대폰의 원문으로 다시 확인해 올립니다',
-    if (waiting > 0) '이전 전송 기록 확인 대기 $waiting건',
-    if (transferred > 0) '이전 기록 $transferred건을 새 전송 작업에 연결했습니다',
-    if (closedStored > 0) '이전 기록 $closedStored건의 중앙 저장을 확인했습니다',
-    if (closedUnsent > 0) '이전 전송 기록: 비전송 확정 $closedUnsent건',
+    if (sealed > 0)
+      '이전 버전에서 보낸 기록 $sealed건은 그대로 두었어요. 신고는 휴대폰에 저장된 내용으로 다시 확인해서 올려요.',
+    if (waiting > 0) '이전 버전에서 보낸 기록 $waiting건은 서버 확인을 기다리고 있어요.',
+    if (transferred > 0) '이전 버전에서 보낸 기록 $transferred건을 새 방식으로 이어서 올리고 있어요.',
+    if (closedStored > 0) '이전 버전에서 보낸 기록 $closedStored건은 서버에 저장된 것을 확인했어요.',
+    if (closedUnsent > 0) '이전 버전에서 보낸 기록 $closedUnsent건은 더 올리지 않기로 했어요.',
     if (unknown > 0)
-      '이 기기의 이전 기록 보관 $unknown건(귀속 미확인) — 신고는 휴대폰의 원문으로 다시 확인해 올립니다',
+      '이전 버전에서 보낸 기록 $unknown건은 어느 계정의 것인지 확인하지 못해 그대로 두었어요. 신고는 휴대폰에 저장된 내용으로 다시 확인해서 올려요.',
   ];
 }
 

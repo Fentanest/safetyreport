@@ -98,7 +98,7 @@ void main() {
     expect(done, 0);
     expect(find.text(_rebuildTitle), findsOneWidget);
     expect(
-      find.textContaining('연결된 서버가 저장된 신고를 안전신문고에서 한 번 다시 불러옵니다'),
+      find.textContaining('연결한 서버가 저장된 신고를 안전신문고에서 한 번 다시 불러와요'),
       findsOneWidget,
     );
   });

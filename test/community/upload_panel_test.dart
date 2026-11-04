@@ -38,43 +38,43 @@ void main() {
   testWidgets('legacy_ui_separates_seal_wait_storage_and_completion', (tester) async {
     await pumpPanel(tester,const CommunityPanelData(clientMode:false,pending:2,stored:10,
       legacy:LegacySummary(sealed:3,waiting:4,transferred:5,closedUnsent:1)));
-    expect(find.text('전송 대기 2건'),findsWidgets);
-    expect(find.text('옛 전송 기록 3건 보관 — 신고는 휴대폰의 원문으로 다시 확인해 올립니다'),findsOneWidget);
-    expect(find.text('이전 전송 기록 확인 대기 4건'),findsOneWidget);
-    expect(find.text('이전 기록 5건을 새 전송 작업에 연결했습니다'),findsOneWidget);
-    expect(find.text('이전 전송 기록: 비전송 확정 1건'),findsOneWidget);
-    expect(find.text('중앙 저장 확인 기록 없음'),findsNothing);
-    expect(find.textContaining('확인 시각 미기록'),findsOneWidget);
-    expect(find.textContaining('전송 대기 9건'),findsNothing);
+    expect(find.text('보내기 대기 2건'),findsWidgets);
+    expect(find.text('이전 버전에서 보낸 기록 3건은 그대로 두었어요. 신고는 휴대폰에 저장된 내용으로 다시 확인해서 올려요.'),findsOneWidget);
+    expect(find.text('이전 버전에서 보낸 기록 4건은 서버 확인을 기다리고 있어요.'),findsOneWidget);
+    expect(find.text('이전 버전에서 보낸 기록 5건을 새 방식으로 이어서 올리고 있어요.'),findsOneWidget);
+    expect(find.text('이전 버전에서 보낸 기록 1건은 더 올리지 않기로 했어요.'),findsOneWidget);
+    expect(find.text('서버에 저장된 기록 없음'),findsNothing);
+    expect(find.textContaining('저장된 시각 기록 없음'),findsOneWidget);
+    expect(find.textContaining('보내기 대기 9건'),findsNothing);
   });
 
   group('CommunityUploadPanel', () {
     testWidgets('전송 대기 건수와 투영 문구', (tester) async {
       await pumpPanel(
           tester, data(pending: 3, projection: 'published'));
-      expect(find.text('전송 대기 3건'), findsWidgets);
-      expect(find.text('최근: 지도 반영됨'), findsOneWidget);
-      expect(find.text('지금 업로드'), findsOneWidget);
+      expect(find.text('보내기 대기 3건'), findsWidgets);
+      expect(find.text('최근: 지도에 나왔어요'), findsOneWidget);
+      expect(find.text('지금 공유'), findsOneWidget);
     });
 
     testWidgets('보류·전송 불가 표시', (tester) async {
       await pumpPanel(tester, data(blocked: 2, dead: 1));
-      expect(find.text('보류 2건(사유 확인 필요)'), findsOneWidget);
-      expect(find.text('전송 불가 1건'), findsOneWidget);
+      expect(find.text('보류된 신고 2건(이유는 아래에 있어요)'), findsOneWidget);
+      expect(find.text('보낼 수 없는 자료 1건'), findsOneWidget);
     });
 
     testWidgets('reshare 버튼은 후보 있을 때만', (tester) async {
       await pumpPanel(tester, data(reshare: 0));
       expect(find.textContaining('다시 공유'), findsNothing);
       await pumpPanel(tester, data(reshare: 5));
-      expect(find.text('이전 수집 사본 다시 공유(5건)'), findsOneWidget);
+      expect(find.text('이전에 모은 신고 다시 공유 (5건)'), findsOneWidget);
     });
 
     testWidgets('Client 모드 문구', (tester) async {
       await pumpPanel(tester, data(client: true));
-      expect(find.text('공유 업로드(서버)'), findsOneWidget);
-      expect(find.text('업로드는 연결된 서버가 수행합니다'), findsOneWidget);
-      expect(find.text('지금 업로드'), findsNothing);
+      expect(find.text('공유(서버)'), findsOneWidget);
+      expect(find.text('공유는 연결한 서버가 해요'), findsOneWidget);
+      expect(find.text('지금 공유'), findsNothing);
     });
 
     testWidgets('라이트·다크 모두 빌드', (tester) async {

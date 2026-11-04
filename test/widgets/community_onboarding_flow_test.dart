@@ -72,7 +72,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('[필수]'), findsNWidgets(2));
-    expect(find.text('서비스 이용을 위한 필수 설정'), findsOneWidget);
+    expect(find.text('꼭 필요한 설정'), findsOneWidget);
     final checkbox = tester.widget<CheckboxListTile>(find.byType(CheckboxListTile));
     expect(checkbox.value, isFalse);
     final next = tester.widget<FilledButton>(find.widgetWithText(FilledButton, '다음'));
@@ -102,16 +102,16 @@ void main() {
       auth.state.value = CommunityAuthState(
         CommunityAccountPhase.preparing,
         account: const CommunityAccountInfo(displayName: '테스터'),
-        notice: '계정 연결 준비가 지연되고 있습니다. 잠시 후 다시 시도해 주세요.',
+        notice: '계정 연결 준비가 늦어지고 있어요. 잠시 뒤 다시 시도해 주세요.',
       );
       await pumpScreen();
-      expect(find.textContaining('준비가 지연'), findsOneWidget);
+      expect(find.textContaining('준비가 늦어지'), findsOneWidget);
       expect(find.textContaining('만료'), findsNothing);
       expect(find.textContaining('다시 로그인'), findsNothing);
 
       auth.setPhase(CommunityAccountPhase.reauthRequired);
       await tester.pump();
-      expect(find.text('로그인이 만료되었습니다. 다시 로그인해 주세요.'), findsOneWidget);
+      expect(find.text('로그인이 만료됐어요. 다시 로그인해 주세요.'), findsOneWidget);
     },
   );
 
@@ -289,7 +289,7 @@ void main() {
       child: CommunityOnboardingScreen(gate: gate, auth: auth, accountClient: gate.accountClient),
     ));
     await tester.pumpAndSettle();
-    expect(find.textContaining('동의 문서를 확인하지 못했습니다'), findsOneWidget);
+    expect(find.textContaining('동의 문서를 불러오지 못했어요'), findsOneWidget);
     expect(tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).onChanged, isNull);
   });
 
@@ -302,7 +302,7 @@ void main() {
       child: CommunityOnboardingScreen(gate: gate, auth: auth, accountClient: gate.accountClient),
     ));
     await tester.pumpAndSettle();
-    expect(find.text('카카오 인증을 마치면 동의 문서를 불러옵니다.'), findsOneWidget);
+    expect(find.text('카카오 인증을 마치면 동의 문서를 불러와요.'), findsOneWidget);
     expect(server.count('/policy'), 0);
     auth.setPhase(CommunityAccountPhase.connected);
     await tester.pumpAndSettle();
@@ -347,7 +347,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(server.count('/policy'), 2, reason: '새 본문을 다시 받는다');
     expect(tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value, isFalse, reason: '새 본문을 읽고 다시 체크');
-    expect(find.textContaining('동의 문서가 바뀌었습니다'), findsOneWidget);
+    expect(find.textContaining('동의 문서가 바뀌었어요'), findsOneWidget);
   });
 
   testWidgets('a failed text load can be retried on the same screen', (tester) async {
@@ -463,7 +463,7 @@ void revokePendingOnboardingTests() {
       ),
     );
     await tester.pump(const Duration(milliseconds: 200));
-    expect(find.textContaining('철회 처리 중입니다'), findsWidgets);
+    expect(find.textContaining('철회하는 중이에요'), findsWidgets);
     expect(find.text('[필수]'), findsOneWidget, reason: '동의 카드는 숨기고 카카오 카드만');
     expect(find.byType(CheckboxListTile), findsNothing);
     final next = tester.widget<FilledButton>(find.widgetWithText(FilledButton, '다음'));
@@ -517,7 +517,7 @@ void revokePendingOnboardingTests() {
       ),
     );
     await tester.pump(const Duration(milliseconds: 200));
-    expect(find.textContaining('철회 처리 중입니다'), findsWidgets);
+    expect(find.textContaining('철회하는 중이에요'), findsWidgets);
     expect(find.text('[필수]'), findsOneWidget, reason: '동의 카드는 숨기고 카카오 카드만');
     expect(find.byType(CheckboxListTile), findsNothing);
     final next = tester.widget<FilledButton>(find.widgetWithText(FilledButton, '다음'));
@@ -579,7 +579,7 @@ void revokePendingOnboardingTests() {
     );
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.byKey(const Key('revokeAccountMismatch')), findsOneWidget);
-    expect(find.textContaining('철회 중인 계정(철회계정)으로 로그인해야 철회를 마칠 수 있습니다'), findsOneWidget);
+    expect(find.textContaining('철회 중인 계정(철회계정)으로 로그인해야 철회를 마칠 수 있어요'), findsOneWidget);
     expect(find.text('로그아웃'), findsWidgets);
   });
 }

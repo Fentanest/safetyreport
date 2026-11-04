@@ -266,7 +266,7 @@ class _NotificationsScreenState extends State<NotificationsScreen>
                   Icons.check_circle_outline,
                 ),
                 _countChip(
-                  '스킵 ${result.skipCount}',
+                  '건너뜀 ${result.skipCount}',
                   context.tone(SrTone.warning).foreground,
                   Icons.fast_forward_outlined,
                 ),
@@ -283,7 +283,7 @@ class _NotificationsScreenState extends State<NotificationsScreen>
             _detailRow('실행 건수', '${result.eligibleCount}건'),
             _detailRow(
               '실행 모드',
-              result.mode == 'standalone' ? 'Standalone' : 'Server 요청',
+              result.mode == 'standalone' ? '이 휴대폰에서' : '서버에 요청',
             ),
             _detailRow('완료 시각', result.timestamp),
             if (result.failedReportNumbers.isNotEmpty) ...[
@@ -817,7 +817,7 @@ class _RatingBatchTile extends StatelessWidget {
                     context.tone(SrTone.success).foreground,
                   ),
                   _summaryChip(
-                    '스킵 $skipCount',
+                    '건너뜀 $skipCount',
                     context.tone(SrTone.warning).foreground,
                   ),
                   _summaryChip(

@@ -288,7 +288,7 @@ void main() {
           }
           expect(
             find.textContaining(
-              code == 'server_login_required' ? '서버 안내 문구' : '필요할 수 있습니다',
+              code == 'server_login_required' ? '서버 안내 문구' : '로그인이 필요할 수 있어요',
             ),
             findsOneWidget,
           );
@@ -341,7 +341,7 @@ void main() {
         expect(find.text(actionLabel), findsNothing);
         final login = code == 'user_token_required';
         expect(
-          find.textContaining(login ? '커뮤니티 계정으로 다시 로그인' : '잠시 후 다시 시도'),
+          find.textContaining(login ? '커뮤니티 계정으로 다시 로그인' : '잠시 뒤 다시 시도'),
           findsOneWidget,
         );
         final button = find.text(login ? '커뮤니티 로그인 화면으로 이동' : '다시 시도');
@@ -585,7 +585,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.textContaining('바뀐 기준을 반영하기 위해'), findsOneWidget);
+    expect(find.textContaining('바뀐 분류를 반영하려고'), findsOneWidget);
     final confirm = find.widgetWithText(FilledButton, '확인 — 초기화 동기화 시작');
     expect(confirm, findsOneWidget);
     await tester.ensureVisible(confirm);
@@ -609,7 +609,7 @@ void main() {
       final text = tester
           .widget<Text>(find.byKey(const Key('rebuildPreservedText')))
           .data!;
-      expect(text, contains('이전 버전 DB 는 이번 업데이트에서 새 구조로 옮기지 않았습니다'));
+      expect(text, contains('이전 버전의 DB는 이번 업데이트에서 옮기지 않았어요'));
       expect(text, contains('/data/standalone_reports.db.legacy_v10.1.bak'));
       expect(text, isNot(contains(communityRebuildPreservedText)));
     },
@@ -646,17 +646,17 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('서버 권한 확인'), findsOneWidget);
-      expect(find.textContaining('PC 앱 설정 > 4. 커뮤니티 계정'), findsOneWidget);
+      expect(find.text('서버 확인'), findsOneWidget);
+      expect(find.textContaining('서버 설정 > 커뮤니티 계정'), findsOneWidget);
       expect(find.text('확인 — 초기화 동기화 시작'), findsNothing);
-      expect(find.textContaining('바뀐 기준을 반영하기 위해'), findsNothing);
+      expect(find.textContaining('바뀐 분류를 반영하려고'), findsNothing);
       expect(find.textContaining('HTTP 403'), findsNothing);
       expect(done, 0);
       client.allowed = true;
       await tester.tap(find.text('상태 다시 확인'));
       await tester.pumpAndSettle();
       expect(done, 1);
-      expect(find.text('서버 권한 확인'), findsNothing);
+      expect(find.text('서버 확인'), findsNothing);
     },
   );
 
@@ -715,7 +715,7 @@ void main() {
     );
     await tester.pump();
     expect(
-      find.textContaining('연결된 서버가 저장된 신고를 안전신문고에서 한 번 다시 불러옵니다'),
+      find.textContaining('연결한 서버가 저장된 신고를 안전신문고에서 한 번 다시 불러와요'),
       findsOneWidget,
     );
   });

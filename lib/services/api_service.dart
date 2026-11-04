@@ -70,7 +70,7 @@ class DownloadCancelled implements Exception {
   const DownloadCancelled();
 
   @override
-  String toString() => 'DB 다운로드를 취소했습니다.';
+  String toString() => 'DB 받기를 취소했어요.';
 }
 
 /// 신고 상세 원본 1건(2026-10-17, 명세 4절 — 서버 `GET /api/v1/reports/{id}/raw-detail`).
@@ -96,7 +96,7 @@ class RawDetailMissing implements Exception {
   const RawDetailMissing();
 
   @override
-  String toString() => '아직 원본이 없습니다(DB 최적화가 채웁니다)';
+  String toString() => '아직 저장된 원본이 없어요. DB 최적화가 끝나면 채워져요.';
 }
 
 /// 저장 원본 손상(409 `{error: "raw_detail_corrupt"}`).
@@ -104,7 +104,7 @@ class RawDetailCorrupt implements Exception {
   const RawDetailCorrupt();
 
   @override
-  String toString() => '저장된 원본이 손상되었습니다';
+  String toString() => '저장된 원본이 손상됐어요.';
 }
 
 class ApiService {
@@ -181,7 +181,7 @@ class ApiService {
         await Future.delayed(const Duration(seconds: mobileRetryDelaySeconds));
       }
     }
-    throw Exception('네트워크 오류 ($mobileMaxRetryAttempts회 재시도 실패): $lastError');
+    throw Exception('네트워크 오류로 $mobileMaxRetryAttempts번 다시 시도했지만 실패했어요: $lastError');
   }
 
   Future<http.StreamedResponse> _sendMultipartWithRetry(
@@ -223,7 +223,7 @@ class ApiService {
       }
     }
     throw Exception(
-      '업로드 네트워크 오류 ($mobileMaxRetryAttempts회 재시도 실패): $lastError',
+      '네트워크 오류로 업로드를 $mobileMaxRetryAttempts번 다시 시도했지만 실패했어요: $lastError',
     );
   }
 
@@ -303,11 +303,11 @@ class ApiService {
     if (isCancelled?.call() == true) throw const QueryCancelled();
     if (response.statusCode == 404 && searchFilter == null) {
       throw const ApiFeatureUnavailableException(
-        'PC 서버에 페이지 조회 기능이 없습니다. PC 서버를 업데이트하세요.',
+        '서버가 아직 이 목록 조회를 지원하지 않아요. 서버를 새 버전으로 업데이트해 주세요.',
       );
     }
     if (response.statusCode != 200) {
-      throw Exception('페이지 조회 실패: ${response.statusCode}');
+      throw Exception('페이지를 불러오지 못했어요. (실패: ${response.statusCode})');
     }
     final body = _decodeResponse(response) as Map;
     if (searchFilter != null &&
@@ -389,11 +389,11 @@ class ApiService {
     );
     if (response.statusCode == 404) {
       throw const ApiFeatureUnavailableException(
-        '서버가 중복 신고 관리 API를 아직 지원하지 않습니다.',
+        '서버가 아직 중복 신고 관리를 지원하지 않아요.',
       );
     }
     if (response.statusCode != 200) {
-      throw Exception('중복 신고 그룹 조회 실패: ${response.statusCode}');
+      throw Exception('중복 신고 묶음을 불러오지 못했어요. (${response.statusCode})');
     }
     final json = _decodeResponse(response) as Map<String, dynamic>;
     final list = json['data'] as List? ?? const [];
@@ -428,7 +428,7 @@ class ApiService {
       ),
     );
     if (response.statusCode != 200) {
-      throw Exception('중복 신고 그룹 저장 실패: ${response.statusCode}');
+      throw Exception('중복 신고 묶음을 저장하지 못했어요. (${response.statusCode})');
     }
   }
 
@@ -441,11 +441,11 @@ class ApiService {
     );
     if (response.statusCode == 404) {
       throw const ApiFeatureUnavailableException(
-        '서버가 데이터 수정 API를 아직 지원하지 않습니다.',
+        '서버가 아직 데이터 수정을 지원하지 않아요.',
       );
     }
     if (response.statusCode != 200) {
-      throw Exception('데이터 수정 스키마 조회 실패: ${response.statusCode}');
+      throw Exception('수정할 수 있는 항목을 불러오지 못했어요. (${response.statusCode})');
     }
     final json = _decodeResponse(response) as Map<String, dynamic>;
     return Map<String, dynamic>.from(json['data'] as Map);
@@ -466,11 +466,11 @@ class ApiService {
     );
     if (response.statusCode == 404) {
       throw const ApiFeatureUnavailableException(
-        '서버가 데이터 수정 API를 아직 지원하지 않습니다.',
+        '서버가 아직 데이터 수정을 지원하지 않아요.',
       );
     }
     if (response.statusCode != 200) {
-      throw Exception('수정 대상 조회 실패: ${response.statusCode}');
+      throw Exception('수정할 신고를 불러오지 못했어요. (${response.statusCode})');
     }
     final json = _decodeResponse(response) as Map<String, dynamic>;
     return Map<String, dynamic>.from(json['data'] as Map);
@@ -493,11 +493,11 @@ class ApiService {
     );
     if (response.statusCode == 404) {
       throw const ApiFeatureUnavailableException(
-        '서버가 데이터 수정 API를 아직 지원하지 않습니다.',
+        '서버가 아직 데이터 수정을 지원하지 않아요.',
       );
     }
     if (response.statusCode != 200) {
-      throw Exception('데이터 수정 저장 실패: ${response.statusCode}');
+      throw Exception('수정 내용을 저장하지 못했어요. (${response.statusCode})');
     }
   }
 
@@ -515,7 +515,7 @@ class ApiService {
       final list = json['data'] as List? ?? [];
       return list.map((i) => FileItem.fromJson(i)).toList();
     } else {
-      throw Exception('파일 목록 로드 실패: ${response.statusCode}');
+      throw Exception('파일 목록을 불러오지 못했어요. (${response.statusCode})');
     }
   }
 
@@ -537,11 +537,11 @@ class ApiService {
     );
     if (response.statusCode == 404) {
       throw const ApiFeatureUnavailableException(
-        '서버가 파일 다운로드 API를 아직 지원하지 않습니다.',
+        '서버가 아직 파일 받기를 지원하지 않아요.',
       );
     }
     if (response.statusCode != 200) {
-      throw Exception('파일 다운로드 실패: ${response.statusCode}');
+      throw Exception('파일을 받지 못했어요. (${response.statusCode})');
     }
     return DownloadedFilePayload(
       filename: _filenameFromResponse(response, fallback: path.split('/').last),
@@ -560,11 +560,11 @@ class ApiService {
     );
     if (response.statusCode == 404) {
       throw const ApiFeatureUnavailableException(
-        '서버가 다중 파일 다운로드를 아직 지원하지 않습니다.',
+        '서버가 아직 여러 파일 한꺼번에 받기를 지원하지 않아요.',
       );
     }
     if (response.statusCode != 200) {
-      throw Exception('다중 파일 다운로드 실패: ${response.statusCode}');
+      throw Exception('여러 파일을 받지 못했어요. (${response.statusCode})');
     }
     return DownloadedFilePayload(
       filename: _filenameFromResponse(
@@ -585,11 +585,11 @@ class ApiService {
     );
     if (response.statusCode == 404) {
       throw const ApiFeatureUnavailableException(
-        '서버가 파일 삭제 API를 아직 지원하지 않습니다.',
+        '서버가 아직 파일 삭제를 지원하지 않아요.',
       );
     }
     if (response.statusCode != 200) {
-      throw Exception('파일 삭제 실패: ${response.statusCode}');
+      throw Exception('파일을 삭제하지 못했어요. (${response.statusCode})');
     }
     final json = _decodeResponse(response) as Map<String, dynamic>;
     final rawErrors = json['errors'] as List? ?? const [];
@@ -611,7 +611,7 @@ class ApiService {
     if (response.statusCode == 404) throw const RawDetailMissing();
     if (response.statusCode == 409) throw const RawDetailCorrupt();
     if (response.statusCode != 200) {
-      throw Exception('원본 응답 조회 실패: ${response.statusCode}');
+      throw Exception('저장된 원본을 불러오지 못했어요. (${response.statusCode})');
     }
     final body = _decodeResponse(response) as Map<String, dynamic>;
     final json = body['json'];
@@ -637,7 +637,7 @@ class ApiService {
       ),
     );
     if (response.statusCode != 200) {
-      throw const ApiFeatureUnavailableException('서버의 필터 선택지 집계를 불러올 수 없습니다.');
+      throw const ApiFeatureUnavailableException('서버에서 필터 목록을 불러오지 못했어요.');
     }
     final body = _decodeResponse(response) as Map;
     final section = (body['data'] as Map)['all'] as Map;
@@ -666,14 +666,14 @@ class ApiService {
     );
     if (response.statusCode == 404) {
       throw const ApiFeatureUnavailableException(
-        '서버가 통계 요약 API를 아직 지원하지 않습니다. 서버를 업데이트하면 요약과 월별 추이가 표시됩니다.',
+        '서버가 아직 통계 요약을 지원하지 않아요. 서버를 업데이트하면 요약과 월별 추이가 표시돼요.',
       );
     }
     if (response.statusCode == 200) {
       final json = _decodeResponse(response);
       return StatsOverview.fromJson(json['data'] as Map<String, dynamic>);
     }
-    throw Exception('통계 요약 로드 실패: ${response.statusCode}');
+    throw Exception('통계 요약을 불러오지 못했어요. (${response.statusCode})');
   }
 
   Future<AgencyStats> getStats({String? year, String? law}) async {
@@ -692,7 +692,7 @@ class ApiService {
       final json = _decodeResponse(response);
       return AgencyStats.fromJson(json['data'] as Map<String, dynamic>);
     } else {
-      throw Exception('통계 로드 실패: ${response.statusCode}');
+      throw Exception('통계를 불러오지 못했어요. (${response.statusCode})');
     }
   }
 
@@ -726,7 +726,7 @@ class ApiService {
     );
     if (response.statusCode == 404) {
       throw const ApiFeatureUnavailableException(
-        'PC 서버에 범위 지도 조회 기능이 없습니다. PC 서버를 업데이트하세요.',
+        '서버가 아직 지도 범위 조회를 지원하지 않아요. 서버를 새 버전으로 업데이트해 주세요.',
       );
     }
     if (response.statusCode == 200) {
@@ -739,7 +739,7 @@ class ApiService {
       }
       return payload;
     }
-    throw Exception('지도 통계 로드 실패: ${response.statusCode}');
+    throw Exception('지도 통계를 불러오지 못했어요. (${response.statusCode})');
   }
 
   Future<GeocodeBackfillProgress> getReportMapProgress() async {
@@ -757,7 +757,7 @@ class ApiService {
           : const <String, dynamic>{};
       return GeocodeBackfillProgress.fromJson(data);
     }
-    throw Exception('지도 진행률 로드 실패: ${response.statusCode}');
+    throw Exception('지도 진행률을 불러오지 못했어요. (${response.statusCode})');
   }
 
   Future<ReportMapMissingPayload> getReportMapMissingGroups({
@@ -787,7 +787,7 @@ class ApiService {
           : const <String, dynamic>{};
       return ReportMapMissingPayload.fromJson(data);
     }
-    throw Exception('미변환 주소 목록 로드 실패: ${response.statusCode}');
+    throw Exception('변환하지 못한 주소 목록을 불러오지 못했어요. (${response.statusCode})');
   }
 
   Future<SunwiPayload> getSunwiPayload() async {
@@ -802,7 +802,7 @@ class ApiService {
       final json = _decodeResponse(response) as Map<String, dynamic>;
       return SunwiPayload.fromJson(json['data'] as Map<String, dynamic>);
     }
-    throw Exception('신고현황 로드 실패: ${response.statusCode}');
+    throw Exception('신고현황을 불러오지 못했어요. (${response.statusCode})');
   }
 
   Future<Map<String, dynamic>> exportSunwiCsv(String kind) async {
@@ -816,7 +816,7 @@ class ApiService {
     if (response.statusCode == 200) {
       return _decodeResponse(response) as Map<String, dynamic>;
     }
-    throw Exception('신고현황 CSV 생성 실패: ${response.statusCode}');
+    throw Exception('신고현황 CSV를 만들지 못했어요. (${response.statusCode})');
   }
 
   Future<List<Report>> getWatchlist() async {
@@ -831,7 +831,7 @@ class ApiService {
       final list = json['data'] as List? ?? [];
       return list.map((i) => Report.fromJson(i)).toList();
     } else {
-      throw Exception('감시 목록 로드 실패: ${response.statusCode}');
+      throw Exception('감시 목록을 불러오지 못했어요. (${response.statusCode})');
     }
   }
 
@@ -850,7 +850,7 @@ class ApiService {
       ),
     );
     if (response.statusCode != 200) {
-      throw Exception('감시 목록 업데이트 실패: ${response.statusCode}');
+      throw Exception('감시 목록을 갱신하지 못했어요. (${response.statusCode})');
     }
   }
 
@@ -886,7 +886,7 @@ class ApiService {
     if (response.statusCode == 200) {
       return _decodeResponse(response) as Map<String, dynamic>;
     }
-    throw Exception('상태 확인 실패');
+    throw Exception('상태를 확인하지 못했어요.');
   }
 
   Future<Map<String, dynamic>> getCrawlDone() async {
@@ -899,7 +899,7 @@ class ApiService {
     if (response.statusCode == 200) {
       return _decodeResponse(response) as Map<String, dynamic>;
     }
-    throw Exception('완료 확인 실패');
+    throw Exception('완료 여부를 확인하지 못했어요.');
   }
 
   /// 서버의 업데이트 뒤 한 번 훑기 작업 진행(하단 표시줄용). 구서버(엔드포인트 없음)·오류면 null.
@@ -939,7 +939,7 @@ class ApiService {
       final json = _decodeResponse(response);
       return (json['data'] as List? ?? []).cast<Map<String, dynamic>>();
     }
-    throw Exception('결과 조회 실패');
+    throw Exception('결과를 불러오지 못했어요.');
   }
 
   Future<Map<String, dynamic>> getCrawlConfig() async {
@@ -953,7 +953,7 @@ class ApiService {
       final json = _decodeResponse(response);
       return json['data'] as Map<String, dynamic>;
     }
-    throw Exception('설정 조회 실패');
+    throw Exception('설정을 불러오지 못했어요.');
   }
 
   /// 크롤링 시작. 서버는 API 방식·회원 로그인만 쓴다(레거시·비회원·최소 크롤링은 2026-09-25 제거).
@@ -970,7 +970,7 @@ class ApiService {
       timeout: const Duration(minutes: 10), // 이전 공유 자료 업로드를 마친 뒤 서버 크롤링을 시작한다.
     );
     if (response.statusCode != 200) {
-      final msg = _decodeResponse(response)['detail'] ?? '크롤링 시작 실패';
+      final msg = _decodeResponse(response)['detail'] ?? '동기화를 시작하지 못했어요.';
       throw Exception(msg);
     }
   }
@@ -983,7 +983,7 @@ class ApiService {
       ),
     );
     if (response.statusCode != 200) {
-      final msg = _decodeResponse(response)['detail'] ?? '중지 실패';
+      final msg = _decodeResponse(response)['detail'] ?? '중지하지 못했어요.';
       throw Exception(msg);
     }
   }
@@ -1002,7 +1002,7 @@ class ApiService {
       final json = _decodeResponse(response);
       return json['data'] as Map<String, dynamic>;
     }
-    throw Exception('앱 설정 조회 실패');
+    throw Exception('앱 설정을 불러오지 못했어요.');
   }
 
   /// 서버 DB 를 [targetPath] 로 흘려 받는다(메모리에 통째로 두지 않는다).
@@ -1048,7 +1048,7 @@ class ApiService {
         } on ClientCompatibilityException {
           rethrow;
         } catch (_) {}
-        throw Exception('DB 다운로드 실패: ${response.statusCode}$detail');
+        throw Exception('DB를 받지 못했어요. (${response.statusCode})$detail');
       }
       final total = response.contentLength;
       sink = part.openWrite();
@@ -1063,7 +1063,7 @@ class ApiService {
       sink = null;
       if (total != null && received != total) {
         throw Exception(
-          'DB 다운로드가 중간에 끊겼습니다(${_mb(received)} / ${_mb(total)}). 다시 시도해 주세요.',
+          'DB를 받다가 중간에 끊겼어요. (${_mb(received)} / ${_mb(total)}) 다시 시도해 주세요.',
         );
       }
       await part.rename(targetPath);
@@ -1071,8 +1071,8 @@ class ApiService {
     } on TimeoutException {
       if (cancel?.isCancelled ?? false) throw const DownloadCancelled();
       throw Exception(
-        '서버에서 ${idleTimeout.inSeconds}초 동안 데이터가 오지 않아 DB 다운로드를 멈췄습니다'
-        '(받은 크기 ${_mb(received)}). 네트워크 상태를 확인하고 다시 시도해 주세요.',
+        '서버에서 ${idleTimeout.inSeconds}초 동안 데이터가 오지 않아 DB 받기를 멈췄어요. '
+        '(받은 크기 ${_mb(received)}) 네트워크 상태를 확인하고 다시 시도해 주세요.',
       );
     } catch (e) {
       if (cancel?.isCancelled ?? false) throw const DownloadCancelled();
@@ -1106,7 +1106,7 @@ class ApiService {
         final j = jsonDecode(res.body);
         detail = (j['detail'] ?? j['message'] ?? res.body).toString();
       } catch (_) {}
-      throw Exception('업로드 실패 (${res.statusCode}): $detail');
+      throw Exception('업로드하지 못했어요. (${res.statusCode}) $detail');
     }
     return jsonDecode(res.body) as Map<String, dynamic>;
   }
@@ -1120,7 +1120,7 @@ class ApiService {
       ),
     );
     if (response.statusCode != 200) {
-      throw Exception('설정 저장 실패');
+      throw Exception('설정을 저장하지 못했어요.');
     }
   }
 
@@ -1149,16 +1149,16 @@ class ApiService {
       final message =
           json['message']?.toString() ??
           json['detail']?.toString() ??
-          '서버 응답이 비어 있습니다.';
+          '서버 응답이 비어 있어요.';
       return (ok, message);
     } catch (_) {
       if (response.statusCode == 302) {
         return (
           false,
-          '서버가 로그인 페이지로 리다이렉트했습니다. 서버 별점 API가 아직 적용되지 않았을 수 있습니다.',
+          '서버가 로그인 페이지로 넘겼어요. 서버가 아직 별점 기능을 지원하지 않을 수 있어요.',
         );
       }
-      return (false, '서버 별점 응답을 해석하지 못했습니다. (HTTP ${response.statusCode})');
+      return (false, '서버의 별점 응답을 읽지 못했어요. (HTTP ${response.statusCode})');
     }
   }
 
@@ -1180,7 +1180,7 @@ class ApiService {
     );
     if (response.statusCode == 404) return null;
     if (response.statusCode != 200) {
-      throw Exception('별점 로그 조회 실패: ${response.statusCode}');
+      throw Exception('별점 기록을 불러오지 못했어요. (${response.statusCode})');
     }
     return utf8.decode(response.bodyBytes, allowMalformed: true);
   }

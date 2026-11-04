@@ -192,7 +192,7 @@ void main() {
         findsOneWidget,
       );
       expect(
-        find.textContaining('Android 7~9: 저장할 위치를 직접 선택합니다.'),
+        find.textContaining('Android 7~9: 저장할 위치를 직접 선택해요.'),
         findsOneWidget,
       );
       expect(
@@ -200,7 +200,7 @@ void main() {
         findsNothing,
       );
       expectInSection(tester, find.text('파일 관리 (서버 파일)'), 'data');
-      expectInSection(tester, find.text('크롤링 자동 저장'), 'data');
+      expectInSection(tester, find.text('동기화 후 자동 저장'), 'data');
       expectInSection(tester, find.text('화면 테마'), 'display');
       expectInSection(tester, find.text('취하 데이터 숨기기'), 'list-basis');
       expectInSection(tester, find.text('중복 신고 대표건만 반영'), 'list-basis');
@@ -234,7 +234,7 @@ void main() {
     expectSectionOrder(tester);
     expectInSection(tester, find.text('안전신문고 계정'), 'connection');
     expect(find.text('서버 연결'), findsNothing);
-    expect(find.text('크롤링 자동 저장'), findsNothing);
+    expect(find.text('동기화 후 자동 저장'), findsNothing);
     expect(find.text('백그라운드 서버 연결'), findsNothing);
     expectInSection(tester, find.text('파일 관리 (내보낸 파일 · Excel)'), 'data');
   });

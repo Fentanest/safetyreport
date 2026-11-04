@@ -154,10 +154,10 @@ String? ownershipReceiptText(Map row) => switch (row['not_public_reason']) {
   'ownership_review' ||
   'ownership_excluded' ||
   'operator_excluded' ||
-  'policy_or_quality' => '공유 정책 또는 데이터 품질 기준으로 비공개',
+  'policy_or_quality' => '공유 기준에 맞지 않아 비공개로 뒀어요',
   _ =>
     row['error'] is Map && (row['error'] as Map)['code'] == 'ownership_excluded'
-        ? '운영자 확인으로 공유 제외'
+        ? '운영자 확인으로 공유에서 뺐어요'
         : null,
 };
 

@@ -117,7 +117,7 @@ void main() {
       '연결 안 됨': (
         () {},
         true,
-        ['연결 안 됨', '카카오 계정으로 연결', '계정 연결만으로 신고 데이터가 업로드되지는 않습니다.'],
+        ['연결 안 됨', '카카오 계정으로 연결', '계정만 연결해서는 신고가 공유되지 않아요.'],
       ),
       '연결됨': (
         () => secure[CommunityAuthService.sessionKey] = _session(),
@@ -203,7 +203,7 @@ void main() {
       });
       await tester.pumpAndSettle();
       expect(find.text('이 계정으로 연결할까요?'), findsOneWidget);
-      expect(find.textContaining('기존연결계정 계정이 이 계정으로 바뀝니다'), findsWidgets);
+      expect(find.textContaining('기존연결계정 계정이 이 계정으로 바뀌어요'), findsWidgets);
       expect(tester.takeException(), isNull);
       // 확인 창의 버튼.
       await tester.tap(
@@ -253,17 +253,17 @@ void main() {
       'disconnected': (_status('disconnected'), ['연결 안 됨', '카카오 계정으로 연결']),
       'pending': (
         _status('pending'),
-        ['연결 대기', 'ABCD-2345', '브라우저에서 비교코드가 같은지 확인하세요.', '요청 취소'],
+        ['연결 대기', 'ABCD-2345', '브라우저에 나온 비교코드와 같은지 확인하세요.', '요청 취소'],
       ),
       'confirm_required': (
         _status('confirm_required'),
-        ['연결된 서버를 확인해 주세요.', '서버가확인한아주긴카카오닉네임사용자', '이 계정으로 연결', '바뀝니다'],
+        ['연결한 서버를 확인해 주세요.', '서버가확인한아주긴카카오닉네임사용자', '이 계정으로 연결', '바뀌어요'],
       ),
-      'connected': (_status('connected'), ['연결됨', '연결된서버계정', '서버 관리자 화면에서']),
+      'connected': (_status('connected'), ['연결됨', '연결된서버계정', '서버 설정 화면에서']),
       'reauth_required': (_status('reauth_required'), ['다시 로그인 필요', '다시 연결']),
       'no permission': (
         _status('disconnected', canManage: false),
-        ['관리 권한을 허용해야 합니다'],
+        ['관리 권한을 허용해야 해요'],
       ),
     };
 
@@ -321,17 +321,17 @@ void main() {
       await pumpWith(
         selfhostMockClient(
           (_) async => _json({
-            'detail': '서버 관리자 화면에서 이 기기의 커뮤니티 계정 관리 권한을 허용해야 합니다.',
+            'detail': '서버 설정에서 이 휴대폰의 커뮤니티 계정 관리 권한을 허용해야 해요.',
             'code': 'permission_required',
           }, 403),
         ),
       );
-      expect(find.textContaining('관리 권한을 허용해야 합니다'), findsOneWidget);
+      expect(find.textContaining('관리 권한을 허용해야 해요'), findsOneWidget);
 
       await pumpWith(
         selfhostMockClient((_) async => _json({'detail': 'x'}, 404)),
       );
-      expect(find.text('서버가 이 기능을 아직 지원하지 않습니다.'), findsOneWidget);
+      expect(find.text('서버가 아직 이 기능을 지원하지 않아요.'), findsOneWidget);
 
       // 상태는 읽혔지만 시작 요청 때 서버가 꺼짐 → Standalone 으로 바꾸지 않고 오류만.
       var calls = 0;
@@ -347,7 +347,7 @@ void main() {
       await tester.tap(find.text('카카오 계정으로 연결'));
       await tester.pump();
       await tester.pump();
-      expect(find.text('서버에 연결할 수 없어 요청을 시작하지 못했습니다.'), findsOneWidget);
+      expect(find.text('서버에 연결하지 못해 요청을 시작하지 못했어요.'), findsOneWidget);
       expect(calls, 2);
     });
 

@@ -108,7 +108,7 @@ void main() {
             isA<LegacyDatabaseException>().having(
               (e) => e.toString(),
               'message',
-              contains('이전 버전 모바일 앱 DB(스키마 $version)'),
+              contains('이전 버전 앱 DB(DB 버전 $version)'),
             ),
           ),
         );

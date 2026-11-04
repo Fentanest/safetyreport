@@ -58,7 +58,7 @@ class _AttestationIssueNoticeState extends State<AttestationIssueNotice>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '${_issue!.retryable ? '앱 증명 대기' : '증명 불가 기기'} (${_issue!.displayCode})',
+                  '${_issue!.retryable ? '기기 확인 대기' : '기기 확인 실패'} (${_issue!.displayCode})',
                   style: Theme.of(context).textTheme.titleSmall,
                 ),
                 const SizedBox(height: 6),

@@ -308,7 +308,7 @@ void main() {
       );
       expect(await run, isFalse);
       expect(rebuild.job?['last_error'], 'progress_timeout');
-      expect(rebuild.notice, contains('일정 시간'));
+      expect(rebuild.notice, contains('한동안 진행이 없어'));
     },
   );
 

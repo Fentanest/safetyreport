@@ -4,7 +4,7 @@ class AccountChangeFailure implements Exception {
   const AccountChangeFailure(this.reason);
   final String reason;
   @override
-  String toString() => '계정 변경 중 작업 상태가 바뀌었습니다. 다시 로그인해 주세요.';
+  String toString() => '계정을 바꾸는 중에 작업 상태가 달라졌어요. 다시 로그인해 주세요.';
 }
 
 /// Account changes cannot inherit a sync zone or silently accept an inactive

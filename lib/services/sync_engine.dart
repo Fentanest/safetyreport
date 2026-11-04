@@ -169,7 +169,7 @@ class SyncEngine {
     if (owner == null || owner != _fgsOwner) return;
     fgsActive.value = false;
     _stopRequested = true;
-    _log('백그라운드 보호가 끝나 동기화를 중지합니다. 처리 대기는 보존합니다.');
+    _log('앱이 백그라운드에서 계속 실행되지 못해 동기화를 멈췄어요. 대기 중인 신고는 그대로 남아 있어요.');
   }
 
   /// 동기화 작업 시작 시 호출 — 첫 호출 시 Foreground Service 가동 → 프로세스 보호.
@@ -192,7 +192,7 @@ class SyncEngine {
       } catch (_) {
         fgsActive.value = false;
         if (Platform.isAndroid) {
-          _log('백그라운드 보호를 시작하지 못했습니다. 작업을 시작하지 않았습니다.');
+          _log('백그라운드 실행을 시작하지 못해 동기화를 시작하지 않았어요.');
           _stopRequested = true;
         }
       }
@@ -279,7 +279,7 @@ class SyncEngine {
   static Future<bool> Function()? localAccessAllowed;
 
   static const rebuildBlockedMessage =
-      '신고 내역 다시 불러오기(1회)가 끝나지 않아 일반 동기화를 시작하지 않았습니다. '
+      '신고 내역 다시 불러오기가 아직 끝나지 않아 동기화를 시작하지 않았어요. '
       '대시보드의 다시 불러오기 카드에서 진행 상황을 확인해 주세요.';
 
   /// [listYears] 를 주면 그 연도 목록만 받아 증분한다(큐의 신고가 DB 에 없을 때). 목록 전체를 본 것이 아니므로
@@ -379,7 +379,7 @@ class SyncEngine {
         errors: 0,
         failed: true,
         rebuildRunId: rebuildRunId,
-        errorMessage: 'community_store_unavailable: 작업 소유권 저장소를 확인하지 못했습니다.',
+        errorMessage: 'community_store_unavailable: 휴대폰 저장소를 확인하지 못해 동기화를 시작하지 못했어요.',
       );
     }
     // 동기화 종료 경로(성공·실패·거절·취소 공통): 영속 보류 요청이 남아 있으면 시작한다.
@@ -483,7 +483,7 @@ class SyncEngine {
       if (blocked) {
         _running = false;
         _refreshRunningNotifier();
-        _log('[community] $rebuildBlockedMessage');
+        _log(rebuildBlockedMessage);
         _emit(
           SyncEvent(type: SyncEventType.error, message: rebuildBlockedMessage),
         );
@@ -509,10 +509,10 @@ class SyncEngine {
     if (!backgroundWorker) {
       await acquireFgs(
         rebuildRunId != null
-            ? '신고 내역 다시 불러오기 진행 중...'
+            ? '신고 내역을 다시 불러오는 중...'
             : fullSync
-            ? '전체 재동기화 진행 중...'
-            : '증분 동기화 진행 중...',
+            ? '전체 동기화 중...'
+            : '새 신고와 변경된 신고를 확인하는 중...',
       );
     }
     try {
@@ -568,13 +568,13 @@ class SyncEngine {
     _workerDeadline = workerDeadline;
     await LocalDbService.requireAccountChangeComplete();
     wireOfficialApiHooks();
-    _log('동기화 시작...');
+    _log('동기화를 시작해요.');
 
     // 전체 건수 파악
     final yearLabel = listYears == null
         ? ''
         : ' (${(listYears.toList()..sort()).join('·')}년)';
-    _log('신고 건수 확인 중...$yearLabel');
+    _log('신고 건수를 확인하는 중...$yearLabel');
     int totalCount;
     try {
       totalCount = await StandaloneApiService.fetchTotalCount(years: listYears);
@@ -583,7 +583,7 @@ class SyncEngine {
     } on AuthTemporarilyUnavailableException {
       rethrow; // 네트워크·점검 — '토큰 만료'로 보이지 않게 그대로 전달
     } catch (e) {
-      throw Exception('목록 조회 실패: $e');
+      throw Exception('목록을 불러오지 못했어요: $e');
     }
     if (_stopping) {
       return const SyncRunResult(
@@ -594,7 +594,7 @@ class SyncEngine {
       );
     }
     await SyncOperationAdmission.checkOwnership();
-    _log('총 $totalCount건 발견');
+    _log('신고 $totalCount건을 찾았어요.');
     final inventory = ListInventory(totalCount, retainIds: false);
     final isRebuild = rebuildRunId != null;
     final trigger = isRebuild ? 'rebuild' : 'realtime';
@@ -615,7 +615,7 @@ class SyncEngine {
           ? 'community_store_unavailable'
           : 'manifest_unavailable';
       throw Exception(
-        '$reason: 로컬 공유 저장소 또는 공유 연결을 확인하지 못해 수집을 시작하지 않았습니다. 연결 상태를 확인한 뒤 다시 시도해 주세요.',
+        '$reason: 휴대폰 저장소나 서버 연결을 확인하지 못해 시작하지 못했어요. 연결을 확인한 뒤 다시 시도해 주세요.',
       );
     }
     await flushPendingUploadBeforeSync();
@@ -637,10 +637,10 @@ class SyncEngine {
         // 새 로컬 사본에서 전 건을 다시 capture 한다. 이전 journal/outbox 는 이미 보낸 사실과
         // 미전송 수정 기록을 잃지 않도록 보존하고, 중앙 manifest 도 그대로 둔다.
         await _rotateFullResyncDataset(community.store!);
-        _log('로컬 공유 사본을 새로 시작합니다. 이전 전송 기록과 서버에 공유한 자료는 유지합니다.');
+        _log('공유할 사본을 새로 만들어요. 이전에 보낸 기록과 서버에 공유한 자료는 그대로 남아 있어요.');
       }
 
-      _log('신고 내역이 없습니다.$yearLabel');
+      _log('신고 내역이 없어요.$yearLabel');
       if (isRebuild) {
         // 정상 인증의 빈 목록(총 0건)도 목록 탐색 완료 → completed (rebuild.md). 예전엔 여기서 돌아가 list_complete 가
         // 안 적혀 0건 계정이 초기화를 끝낼 수 없었다. PC start.py 와 같은 규칙.
@@ -663,7 +663,7 @@ class SyncEngine {
       community.store!,
     );
     try {
-      _log(fullSync ? '전체 재동기화 모드 (사용자 데이터 유지)' : '신규/변경 확인 시작');
+      _log(fullSync ? '전체 동기화 (내가 고친 내용은 그대로 둬요)' : '새 신고와 변경된 신고를 확인해요.');
       var listPageErrors = 0;
       int start = 1;
       // 공식 목록의 한 번 최대치(50건)와 같게 받는다 — 로그의 'N~M건 조회 중' 이 실제 요청 단위다.
@@ -676,11 +676,11 @@ class SyncEngine {
         if (_stopping) break;
         if (_stopping) {
           listPageErrors++; // 목록을 다 받지 못함 → 정리·동기화 시각 기록 안 함
-          _log('중지 요청 — 목록 조회를 멈춤');
+          _log('멈춤 요청을 받아 목록 불러오기를 멈췄어요.');
           break;
         }
         final end = (start + pageSize - 1).clamp(1, totalCount);
-        _log('목록 $start~$end건 조회 중...');
+        _log('목록 $start~$end건을 불러오는 중...');
         try {
           final data = await StandaloneApiService.fetchReportList(
             startRow: start,
@@ -705,7 +705,7 @@ class SyncEngine {
           rethrow;
         } catch (e) {
           listPageErrors++;
-          _log('[오류] 목록 조회 실패: $e');
+          _log('[오류] 목록을 불러오지 못했어요: $e');
         }
         start += pageSize;
       }
@@ -720,7 +720,7 @@ class SyncEngine {
         );
       }
       if (listPageErrors > 0 || !inventory.listComplete) {
-        throw const FormatException('목록 수집 검증 실패 — 상세 저장과 완료 처리를 시작하지 않았습니다.');
+        throw const FormatException('목록을 끝까지 확인하지 못해 상세 저장을 시작하지 않았어요.');
       }
       if (fullSync &&
           !isRebuild &&
@@ -729,7 +729,7 @@ class SyncEngine {
         // 새 로컬 사본에서 전 건을 다시 capture 한다. 이전 journal/outbox 는 이미 보낸 사실과
         // 미전송 수정 기록을 잃지 않도록 보존하고, 중앙 manifest 도 그대로 둔다.
         await _rotateFullResyncDataset(community.store!);
-        _log('로컬 공유 사본을 새로 시작합니다. 이전 전송 기록과 서버에 공유한 자료는 유지합니다.');
+        _log('공유할 사본을 새로 만들어요. 이전에 보낸 기록과 서버에 공유한 자료는 그대로 남아 있어요.');
       }
 
       final retryIds = await CaptureRetryStore.captureRetryIds(
@@ -804,9 +804,9 @@ class SyncEngine {
         await markRebuildListComplete(community.store!, rebuildRunId);
       }
       final todoCount = await stage.todoCount;
-      _log('상세 조회 대상: $todoCount건');
+      _log('상세 내용을 받을 신고: $todoCount건');
       if (todoCount > 30) {
-        _log('안전신문고 요청 제한 때문에 상세는 천천히 받습니다. 중간에 멈춰도 다음 동기화에서 이어서 받습니다.');
+        _log('안전신문고 요청 제한 때문에 상세 내용은 천천히 받아요. 중간에 멈춰도 다음 동기화 때 이어서 받아요.');
       }
 
       int done = 0;
@@ -820,7 +820,7 @@ class SyncEngine {
             _log('${progress.acked}/${progress.queued}건 전송');
           }
         } catch (_) {
-          _log('전송 진행 집계를 확인하지 못했습니다. 완료 상태는 변경하지 않습니다.');
+          _log('전송 진행 상황을 확인하지 못했어요. 완료 표시는 바꾸지 않았어요.');
         }
       }
 
@@ -834,7 +834,7 @@ class SyncEngine {
             _stopRequested = true;
           }
           if (_stopping) {
-            _log('중지 요청 — 상세 조회를 멈춤 ($done/$todoCount건 저장됨)');
+            _log('멈춤 요청을 받아 상세 내용 받기를 멈췄어요. ($done/$todoCount건 저장됨)');
             break;
           }
           final cNo = item['C_NO']?.toString() ?? '';
@@ -843,7 +843,7 @@ class SyncEngine {
           _emit(
             SyncEvent(
               type: SyncEventType.progress,
-              message: '상세 조회 중... ($cNo)',
+              message: '상세 내용을 받는 중... ($cNo)',
               current: done,
               total: todoCount,
             ),
@@ -900,7 +900,7 @@ class SyncEngine {
             done++;
 
             if (done % 10 == 0) {
-              _log('$done/$todoCount건 완료');
+              _log('$done/$todoCount건 받았어요.');
               await reportProgress();
             }
           } on TokenExpiredException {
@@ -910,14 +910,14 @@ class SyncEngine {
             // 중지 요청·백그라운드 마감이면 공식 요청 관문이 요청 제한 예외로 끊는다 — 오류가 아니라 중지다(2026-10-25 검토).
             if (StandaloneApiService.abortWait?.call() == true) {
               _stopRequested = true;
-              _log('중지 요청 — 상세 조회를 멈춤 ($done/$todoCount건 저장됨)');
+              _log('멈춤 요청을 받아 상세 내용 받기를 멈췄어요. ($done/$todoCount건 저장됨)');
               break;
             }
             // 네트워크·점검 — 남은 건도 같은 이유로 실패하므로 멈춘다. '토큰 만료'로 안내하지 않는다.
             rethrow;
           } on CaptureStoreUnavailable catch (e) {
             // 한 실행에서 연속 3회 capture 실패 → 공식 사이트 반복 호출 방지, 수집 중단.
-            _log('[community] 저장소 연속 실패로 동기화를 멈춥니다: $e');
+            _log('휴대폰 저장소에 계속 저장하지 못해 동기화를 멈췄어요: $e');
             rethrow;
           } catch (e) {
             if (_stopping) {
@@ -952,7 +952,7 @@ class SyncEngine {
         // 종결돼 다시 받지 않는 주정차 신고의 촬영 시각 재시도(서버 크롤링 끝 backfill_missing 과 같음)
         final filled =
             await (backfillForTest ?? MaintenanceService.backfillMissing)();
-        if (filled > 0) _log('[photo] 촬영 시각 재시도로 $filled건 채움');
+        if (filled > 0) _log('사진 촬영 시각을 다시 확인해 $filled건을 채웠어요.');
       }
 
       // 사이트 목록에서 사라진 신고 정리는 중복군 재계산보다 먼저(지운 신고를 가리키는 중복 멤버가 남지 않게).
@@ -961,11 +961,11 @@ class SyncEngine {
       var orphans = 0;
       if (isRebuild) {
         orphans = await stage.orphanCount;
-        if (orphans > 0) _log('목록에 없는 기존 신고 $orphans건 유지 (rebuild 삭제 금지)');
+        if (orphans > 0) _log('목록에 없는 기존 신고 $orphans건은 지우지 않고 그대로 두었어요.');
       } else if (fullSync) {
         // Offset pages have no stable snapshot authority, even with matching totals.
         // Keep absent reports, raw and user overrides until that contract exists.
-        _log('목록에 없는 기존 신고는 유지합니다.');
+        _log('목록에 없는 기존 신고는 지우지 않고 그대로 둬요.');
       }
 
       final duplicateRefresh =
@@ -985,13 +985,13 @@ class SyncEngine {
 
       // 목록 페이지가 하나라도 실패하면 마지막 동기화 시각을 성공으로 남기지 않는다(M-20).
       if (_stopping) {
-        _log('[주의] 중지됨 — 마지막 동기화 시각을 갱신하지 않음');
+        _log('[주의] 중간에 멈춰서 마지막 동기화 시각은 바꾸지 않았어요.');
       } else if (listYears != null) {
         // 연도 한정 확인 — 다른 연도는 보지 않았으므로 마지막 동기화 시각으로 남기지 않는다.
       } else if (listPageErrors == 0 && inventory.listComplete && errors == 0) {
         await _saveSyncTime();
       } else {
-        _log('[주의] 목록 $listPageErrors페이지 실패 — 마지막 동기화 시각을 갱신하지 않음');
+        _log('[주의] 목록 $listPageErrors페이지를 불러오지 못해 마지막 동기화 시각은 바꾸지 않았어요.');
       }
 
       if (_lastChanges.isNotEmpty && !isRebuild) {
@@ -1008,7 +1008,7 @@ class SyncEngine {
       }
 
       final msg =
-          '${_stopping ? '동기화 중지' : '동기화 완료'}: $done건 저장${errors > 0 ? ', $errors건 오류' : ''}';
+          '${_stopping ? '동기화를 멈췄어요' : '동기화를 마쳤어요'}: $done건 저장${errors > 0 ? ', $errors건 오류' : ''}';
       await finishCollectionUpload(isRebuild: isRebuild);
       await reportProgress();
       _log(msg);
@@ -1064,40 +1064,40 @@ class SyncEngine {
       CommunityUploadHooks.wakeUploadNow('recovery');
       return;
     }
-    _log('수집한 공유 자료 업로드 중...');
+    _log('받아 둔 공유 자료를 서버에 올리는 중...');
     final leaseDeadline = DateTime.now().add(const Duration(seconds: 125));
     var waitingForLease = false;
     try {
       while (true) {
         final outcome = await upload();
         if (outcome.remaining == 0) {
-          _log('대기 중인 공유 자료가 없습니다.');
+          _log('올릴 공유 자료가 없어요.');
           return;
         }
         if (outcome.run.result == 'busy_other_run' &&
             DateTime.now().isBefore(leaseDeadline) &&
             !_stopping) {
           if (!waitingForLease) {
-            _log('다른 업로드의 저장소 잠금이 풀리기를 기다립니다.');
+            _log('다른 업로드가 끝나기를 기다리고 있어요.');
             waitingForLease = true;
           }
           await Future<void>.delayed(const Duration(seconds: 2));
           continue;
         }
         if (outcome.run.result == 'more_pending' && _stopping) {
-          _log('${outcome.remaining}건은 다음 실행에서 이어서 업로드합니다.');
+          _log('${outcome.remaining}건은 다음에 이어서 올려요.');
           CommunityUploadHooks.wakeUploadNow('recovery');
           return;
         }
         if (outcome.run.result != 'more_pending') {
           _log(
-            '${outcome.remaining}건 업로드 대기 중 (${outcome.run.errorCode ?? outcome.run.result}).',
+            '${outcome.remaining}건은 아직 올리지 못했어요. (${outcome.run.errorCode ?? outcome.run.result})',
           );
           return;
         }
       }
     } catch (e) {
-      _log('업로드 확인 실패: $e');
+      _log('공유 자료를 올렸는지 확인하지 못했어요: $e');
       CommunityUploadHooks.wakeUploadNow('recovery');
     }
   }
@@ -1199,7 +1199,7 @@ class SyncEngine {
           ? await openCommunityStoreForTest!()
           : await CommunityStore.open();
     } catch (e) {
-      _log('[community] 저장소 열기 실패: $e');
+      _log('휴대폰 저장소를 열지 못했어요: $e');
     }
     return (
       store: store,
@@ -1413,7 +1413,7 @@ class SyncEngine {
           source: rawSource,
         );
       } catch (e) {
-        emitLog('원본 저장 준비 실패 — 신고 저장은 계속합니다 ($cNo): $e');
+        emitLog('원문 저장을 준비하지 못했지만 신고 저장은 계속해요. ($cNo): $e');
         rawDetail = null;
         rawSanitized = null;
       }
@@ -1484,7 +1484,7 @@ class SyncEngine {
       } catch (_) {
         if (tracker.recordFailure()) {
           throw CaptureStoreUnavailable(
-            'community_store_unavailable: $cNo (연속 ${tracker.consecutiveFailures}회 실패)',
+            'community_store_unavailable: $cNo (연속 ${tracker.consecutiveFailures}회 저장 실패)',
           );
         }
         throw DetailFailed('community_capture_failed: $cNo');
@@ -1521,10 +1521,10 @@ class SyncEngine {
           dir: rawFileDir,
         );
         if (written == null) {
-          emitLog('원본 파일 쓰기 건너뜀 — 안전하지 않은 ID ($cNo)');
+          emitLog('신고번호가 안전하지 않아 원문 파일 저장을 건너뛰었어요. ($cNo)');
         }
       } catch (e) {
-        emitLog('원본 파일 쓰기 실패 — DB 저장은 유지합니다 ($cNo): $e');
+        emitLog('원문 파일을 저장하지 못했지만 신고 저장은 그대로예요. ($cNo): $e');
       }
     }
     // 개인 저장 완료 뒤에 깨운다. pending 상태에서 먼저 돌면 업로더가 보낼 행을 찾지 못할 수 있다.
@@ -1623,7 +1623,7 @@ class SyncEngine {
       try {
         await _methodChannel.invokeMethod('showNotification', {
           'title': '🔔 신고 변경',
-          'body': '${changes.length}건의 변경사항이 있습니다',
+          'body': '신고 ${changes.length}건이 바뀌었어요',
           'nav_tab': 4,
           'nav_subtab': 1,
           'event_type': 'crawl_changes',

@@ -102,11 +102,11 @@ class UserActionNotifier {
 
   static String notificationText(String reason, {int? count}) =>
       switch (reason) {
-        reasonOfficialLogin => '안전신문고 로그인이 필요합니다. 앱에서 다시 로그인해 주세요.',
+        reasonOfficialLogin => '안전신문고 로그인이 필요해요. 앱에서 다시 로그인해 주세요.',
         reasonOptimizeBlocked => '신고 공유를 이어 가려면 앱을 한 번 열어 주세요.',
         reasonStaleHolds =>
-          '30일 넘게 올리지 못한 신고가 ${count ?? 0}건 있습니다. 앱에서 확인해 주세요.',
-        reasonUpdateRequired => '앱을 업데이트해 주세요. 업데이트하면 신고 공유를 이어 갑니다.',
+          '30일 넘게 공유하지 못한 신고가 ${count ?? 0}건 있어요. 앱에서 확인해 주세요.',
+        reasonUpdateRequired => '앱을 업데이트해 주세요. 업데이트하면 신고 공유를 이어 가요.',
         _ => '',
       };
 

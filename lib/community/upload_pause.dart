@@ -315,9 +315,9 @@ class UploadPause {
 String uploadPauseBannerText(UploadPause pause, {DateTime? now}) {
   final at = pause.resumeAt;
   if (at == null) {
-    return '서버 점검 중입니다. 신고 업로드를 잠시 멈췄고, 점검이 끝나면 자동으로 다시 올립니다.';
+    return '서버 점검 중이라 신고 공유를 잠시 멈췄어요. 점검이 끝나면 자동으로 다시 공유해요.';
   }
-  return '서버 점검 중입니다. 신고 업로드를 잠시 멈췄고, ${kstClockLabel(at, now: now)}에 자동으로 다시 올립니다.';
+  return '서버 점검 중이라 신고 공유를 잠시 멈췄어요. ${kstClockLabel(at, now: now)}에 자동으로 다시 공유해요.';
 }
 
 /// epoch 초 → KST "오후 3시 30분" / 날짜가 오늘(KST)이 아니면 "10월 23일 오전 9시". 0분이면 분을 뺀다.

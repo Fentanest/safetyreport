@@ -54,7 +54,7 @@ class LocalDatabaseExchange {
       );
       await commit();
       if (await _hash(destination) != record['prepared_sha256']) {
-        throw const FormatException('교환 DB 파일 검증 실패');
+        throw const FormatException('새 DB 파일을 확인하지 못했어요.');
       }
       record['stage'] = 'published';
       await _write(journal, record);
@@ -80,11 +80,11 @@ class LocalDatabaseExchange {
     if (record is! Map ||
         record['format_version'] != 1 ||
         !['prepared', 'publishing', 'published'].contains(record['stage'])) {
-      throw const FormatException('지원하지 않는 DB 교환 복구 기록');
+      throw const FormatException('DB 복구 기록 형식을 알 수 없어요.');
     }
     for (final key in ['operation_id', 'previous_dataset', 'next_dataset']) {
       if (record[key] is! String || (record[key] as String).isEmpty) {
-        throw const FormatException('DB 교환 복구 식별자가 없습니다.');
+        throw const FormatException('DB 복구 기록에 식별 정보가 없어요.');
       }
     }
     for (final key in [
@@ -95,12 +95,12 @@ class LocalDatabaseExchange {
       if (record[key] == null && key != 'prepared_sha256') continue;
       if (record[key] is! String ||
           !RegExp(r'^[a-f0-9]{64}$').hasMatch(record[key] as String)) {
-        throw const FormatException('DB 교환 복구 해시가 올바르지 않습니다.');
+        throw const FormatException('DB 복구 기록이 올바르지 않아요.');
       }
     }
     if (record['previous_history'] is! String ||
         jsonDecode(record['previous_history'] as String) is! List) {
-      throw const FormatException('DB 교환 이력 형식이 올바르지 않습니다.');
+      throw const FormatException('DB 복구 기록 형식이 올바르지 않아요.');
     }
     final backup = record['previous_good'];
     if (backup != null &&
@@ -108,7 +108,7 @@ class LocalDatabaseExchange {
             p.dirname(backup) != p.dirname(destination) ||
             !backup.startsWith('$destination.exchange-good-') ||
             !backup.endsWith('.db'))) {
-      throw const FormatException('DB 교환 복구 경로가 올바르지 않습니다.');
+      throw const FormatException('DB 복구 기록의 파일 위치가 올바르지 않아요.');
     }
     final s = store ?? await CommunityStore.open();
     final target = File(destination);
@@ -117,7 +117,7 @@ class LocalDatabaseExchange {
     // A durable published marker survives later legitimate writes. Never restore
     // an older file merely because those writes changed its hash.
     if (record['stage'] == 'published' && !exists) {
-      throw const FormatException('완료된 교환 DB 파일이 없습니다.');
+      throw const FormatException('가져온 DB 파일을 찾지 못했어요.');
     }
     final published =
         record['stage'] == 'published' ||
@@ -125,7 +125,7 @@ class LocalDatabaseExchange {
     if (!published &&
         exists &&
         targetHash != record['previous_target_sha256']) {
-      throw const FormatException('교환 이후 변경된 DB를 덮어쓰지 않았습니다.');
+      throw const FormatException('DB를 가져온 뒤 내용이 바뀌어 있어서 덮어쓰지 않았어요.');
     }
     if (published) {
       await s.setMeta('local_dataset_id', record['next_dataset'] as String);
@@ -133,7 +133,7 @@ class LocalDatabaseExchange {
       if (backup != null) {
         if (!await File(backup as String).exists() ||
             await _hash(backup) != record['previous_sha256']) {
-          throw const FormatException('정상 DB 복구 사본을 확인할 수 없습니다.');
+          throw const FormatException('복구할 정상 DB 사본을 찾지 못했어요.');
         }
         final recovery = '$destination.exchange-recovery';
         await File(backup).copy(recovery);
@@ -143,7 +143,7 @@ class LocalDatabaseExchange {
         }
         await File(recovery).rename(destination);
       } else if (await target.exists()) {
-        throw const FormatException('예상하지 못한 DB 파일을 덮어쓰지 않았습니다.');
+        throw const FormatException('알 수 없는 DB 파일이라 덮어쓰지 않았어요.');
       }
       await s.transaction((tx) async {
         await s.setMeta(

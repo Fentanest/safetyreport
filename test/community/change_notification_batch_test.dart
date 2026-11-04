@@ -30,7 +30,7 @@ void main() {
       expect(notifications.length, count <= 20 ? count : 1);
       if (count > 20) {
         final args = Map<String, dynamic>.from(notifications.single.arguments as Map);
-        expect(args['body'], '$count건의 변경사항이 있습니다');
+        expect(args['body'], '신고 $count건이 바뀌었어요');
         expect(args.containsKey('payload_json'), isFalse);
       }
       expect((await PendingChangesStore.readAndClear()).length, count);

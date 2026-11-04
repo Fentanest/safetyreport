@@ -136,7 +136,7 @@ void main() {
             findsOneWidget,
             reason: '진행 창 닫기용 pop 이 설정 화면을 닫으면 안 된다',
           );
-          expect(find.textContaining('취소했습니다'), findsOneWidget);
+          expect(find.textContaining('취소했어요'), findsOneWidget);
           expect(provider.resetCalls, 0, reason: '모드는 바꾸지 않는다');
           final prefs = await SharedPreferences.getInstance();
           expect(prefs.getString(AppPrefsKeys.pendingDbImport), isNull);

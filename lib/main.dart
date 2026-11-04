@@ -331,7 +331,7 @@ class _SafetyReportAppState extends State<SafetyReportApp>
       } catch (_) {
         result = ServerConnectionResult.networkError(
           normalizedUrl: url,
-          message: 'PC 서버 버전을 확인할 수 없습니다. 다시 확인해 주세요.',
+          message: '서버 버전을 확인하지 못했어요. 다시 확인해 주세요.',
         );
       }
       if (result.isOk) {
@@ -627,7 +627,7 @@ class _SafetyReportAppState extends State<SafetyReportApp>
       }
       if (!serverVersion.isOk && !_keepsWorking(provider, serverVersion)) {
         return _ServerVersionBlockedScreen(
-          message: serverVersion.message ?? 'PC 서버 버전을 확인할 수 없습니다.',
+          message: serverVersion.message ?? '서버 버전을 확인하지 못했어요.',
           onRetry: _retryServerVersion,
         );
       }
@@ -653,7 +653,7 @@ class _ServerVersionBlockedScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('PC 서버 연결 확인')),
+    appBar: AppBar(title: const Text('서버 연결 확인')),
     body: SafeArea(
       child: Center(
         child: ConstrainedBox(
@@ -807,13 +807,13 @@ class _StartupLoadingScreenState extends State<StartupLoadingScreen> {
         // 스타팅 화면(A안). DB 최적화 중이면 상태 문구 자리에 단계 기록을 보인다.
         return AppSplash(
           status: _delayed
-              ? 'DB 준비가 지연되고 있습니다…'
+              ? 'DB 준비가 늦어지고 있어요…'
               : showOptimize
               ? 'DB 최적화 중입니다…'
               : null,
           details: [
             if (showOptimize) ...logs.take(3),
-            if (_delayed) '기다리거나 앱을 완전히 종료한 뒤 다시 실행해 주세요.',
+            if (_delayed) '조금 기다리거나 앱을 완전히 종료한 뒤 다시 열어 주세요.',
           ],
         );
       },
@@ -1389,10 +1389,10 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('PC 버전 DB 복원'),
+        title: const Text('이전 서버 DB 복원'),
         content: const Text(
-          'PC 버전의 DB를 복원할 예정이면 동기화하기 전에 복원해 주세요.\n'
-          'PC 버전에서 DB를 백업한 뒤 설정 > 데이터 관리 > DB 복원을 이용하면 됩니다.',
+          '이전에 쓰던 서버의 DB를 가져올 예정이면 동기화하기 전에 먼저 가져와 주세요.\n'
+          '서버에서 DB를 백업한 뒤 설정 > 데이터 관리 > DB 복원을 누르면 돼요.',
         ),
         actions: [
           FilledButton(
@@ -1795,7 +1795,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
       await PendingChangesStore.acknowledge(claim);
       return true;
     } catch (_) {
-      SyncEngine.emitLog('대기 변경을 전달하지 못했습니다. 자료를 보존해 다시 확인합니다.');
+      SyncEngine.emitLog('변경 알림을 보여 주지 못했어요. 내용은 그대로 두고 다시 확인할게요.');
       return false;
     } finally {
       _checkingPendingChanges = false;
