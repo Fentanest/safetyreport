@@ -257,7 +257,30 @@ void main() {
         expect(out.trace.where((t) => t.startsWith('run:')), [
           for (final unit in CampaignSliceRunner.order) 'run:$unit',
         ]);
+        // D108-1 (INT7-P2-A): same two-slice flow as the default trigger tests.
+        // The first slice spends its 4 business requests on status, ACK,
+        // receipt and manifest: one session, commit pending, retry scheduled,
+        // every native participant ended.
+        final first = (await CampaignStore(h.store.db).loadRun(key))!;
+        expect(first.checkpoint['commit_acked'], isNot(true));
+        expect(first.nextRetryAt, isNotNull);
+        expect(io.sessions, 1);
+        expect(await h.native.count('participant', where: "state!='ended'"), 0);
+        // only the retry gate elapses; the SAME frozen run is resumed
+        await h.store.db.update('campaign_runs', {'next_retry_ms': null});
+        final second = await CampaignSliceWiring.runSliceFromTrigger(
+          h.store,
+          'foreground',
+        );
+        expect(second!.status, SliceStatus.ran, reason: '$second');
+        expect(
+          (await CampaignStore(
+            h.store.db,
+          ).loadRun(key))!.checkpoint['commit_acked'],
+          isTrue,
+        );
         expect(io.sessions, 2);
+        expect(await h.native.count('participant', where: "state!='ended'"), 0);
       },
       timeout: const Timeout(Duration(minutes: 2)),
     );
