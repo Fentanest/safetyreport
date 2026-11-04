@@ -14,6 +14,8 @@ import 'package:safetyreport/services/app_storage_scope.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/staging/seed_fixture.dart';
 import '../support/kakao_owner.dart';
+import 'package:safetyreport/staging_main.dart' show enterStagingApp;
+import 'package:safetyreport/services/community_auth_service.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -38,6 +40,36 @@ void main() {
     await CommunityStore.closeForTest((await CommunityStore.open()).path);
     await dir.delete(recursive: true);
   });
+  test(
+    'F06 enters the shared login path after F05 seed without a session',
+    () async {
+      LocalDbService.currentKakaoId = () async => null;
+      final auth = CommunityAuthService();
+      expect(auth.state.value.phase, isNot(CommunityAccountPhase.connected));
+      var entries = 0;
+      await enterStagingApp(
+        appMain: () async {
+          entries++;
+          final db = await LocalDbService.db;
+          expect((await db.query('reports')).length, 11);
+          final store = await CommunityStore.open();
+          final row = (await store.db.query(
+            'outbox',
+            where: 'event_id=?',
+            whereArgs: [stagingB9RejectedEvent],
+          )).single;
+          expect(row['state'], 'dead_letter');
+          expect(row['last_error_code'], 'schema_invalid');
+          expect(
+            auth.state.value.phase,
+            isNot(CommunityAccountPhase.connected),
+          );
+        },
+      );
+      expect(entries, 1);
+      auth.state.dispose();
+    },
+  );
   test(
     'staging fixture is bounded, complete and idempotent without official HTTP',
     () async {

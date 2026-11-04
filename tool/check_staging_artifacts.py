@@ -6,7 +6,8 @@ import re
 import zipfile
 
 ROOT=Path(__file__).resolve().parents[1]
-MARKERS=[b'STAGING_PASSWORD_LOGIN_ONLY_V1',b'STAGING_SYNTHETIC_REPORTS_ONLY_V1',b'v3-staging.worklazy.net']
+MARKERS=[b'STAGING_SYNTHETIC_REPORTS_ONLY_V1',b'v3-staging.worklazy.net']
+REMOVED_MARKERS=[b'STAGING_PASSWORD_LOGIN_ONLY_V1']
 STAGING_CLASSES=[b'Lcom/fentanest/mysafetyreport/StagingApplication;',b'Lcom/fentanest/mysafetyreport/StagingStorageContext;']
 
 def imports(entry):
@@ -34,6 +35,7 @@ def check(path,staging):
         for marker in MARKERS:
             found=any(marker in data for data in code)
             if found!=staging:raise ValueError(f'{path.name}: staging marker presence mismatch ({marker.decode()})')
+        if any(marker in data for marker in REMOVED_MARKERS for data in code):raise ValueError('removed staging password login in artifact')
         for marker in STAGING_CLASSES:
             # R8 may rename staging classes, so absence in production is the strict invariant.
             if not staging and any(marker in data for data in dex):raise ValueError('staging native class in production')
