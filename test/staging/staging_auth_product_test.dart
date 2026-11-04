@@ -156,7 +156,7 @@ void main() {
         },
       );
       await auth.load();
-      expect(auth.state.value.phase, CommunityAccountPhase.reauthRequired);
+      expect(auth.state.value.phase, CommunityAccountPhase.preparing);
       expect(AuthCommitFenceBindings.sessionTransitions, isNull);
       expect(
         await const FlutterSecureStorage().read(
@@ -204,7 +204,7 @@ void main() {
           throw ControlError('Unavailable');
       registerStagingAuthProduct(openStore: () async => f.store);
       await auth.load();
-      expect(auth.state.value.phase, CommunityAccountPhase.reauthRequired);
+      expect(auth.state.value.phase, CommunityAccountPhase.preparing);
       expect(AuthCommitFenceBindings.sessionTransitions, isNull);
       expect(await f.fence.readAuthority(), isNull);
       expect(httpCalls, 0);
@@ -233,7 +233,7 @@ void main() {
       };
       registerStagingAuthProduct(openStore: () async => f.store);
       await auth.load();
-      expect(auth.state.value.phase, CommunityAccountPhase.reauthRequired);
+      expect(auth.state.value.phase, CommunityAccountPhase.preparing);
       expect(AuthCommitFenceBindings.sessionTransitions, isNull);
       expect(await f.fence.readAuthority(), isNull);
       expect(

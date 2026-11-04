@@ -189,7 +189,7 @@ void main() {
         });
         expect(sibling, isTrue);
         expect(afterJoin, isTrue);
-        expect(auth.state.value.phase, CommunityAccountPhase.reauthRequired);
+        expect(auth.state.value.phase, CommunityAccountPhase.preparing);
         expect(auth.state.value.notice, isNotEmpty);
         expect(AuthCommitFenceBindings.sessionTransitions, isNull);
         await expectUntouched(before, stamp);
@@ -230,7 +230,7 @@ void main() {
       release.complete();
       await Future.wait([a, b]);
       expect(bootstrapCalls, 1);
-      expect(auth.state.value.phase, CommunityAccountPhase.reauthRequired);
+      expect(auth.state.value.phase, CommunityAccountPhase.preparing);
       await expectUntouched(session(), stamp);
       await auth.load();
       expect(bootstrapCalls, 2);
@@ -248,7 +248,7 @@ void main() {
         return resources(uuid: 'other-db');
       };
       await auth.load();
-      expect(auth.state.value.phase, CommunityAccountPhase.reauthRequired);
+      expect(auth.state.value.phase, CommunityAccountPhase.preparing);
       await expectUntouched(session(), stamp);
       await expectLater(
         AuthProductLifecycle.ensureInstalled(),
@@ -267,13 +267,13 @@ void main() {
     'no provider or unreadable storage stays waiting without credential cleanup',
     () async {
       await auth.load();
-      expect(auth.state.value.phase, CommunityAccountPhase.reauthRequired);
+      expect(auth.state.value.phase, CommunityAccountPhase.preparing);
       expect(storage.mutations, isEmpty);
       storage.failReads = true;
       AuthCommitFenceBindings.productBootstrap = () async =>
           throw const AuthStorageWait();
       await auth.load();
-      expect(auth.state.value.phase, CommunityAccountPhase.reauthRequired);
+      expect(auth.state.value.phase, CommunityAccountPhase.preparing);
       expect(storage.mutations, isEmpty);
     },
   );
@@ -291,7 +291,7 @@ void main() {
       final before = await storage.read(key: CommunityAuthService.sessionKey);
       final stamp = (await f.fence.readAuthority())!.stamp;
       await auth.load();
-      expect(auth.state.value.phase, CommunityAccountPhase.reauthRequired);
+      expect(auth.state.value.phase, CommunityAccountPhase.preparing);
       expect(await storage.read(key: CommunityAuthService.sessionKey), before);
       expect(storage.mutations, isEmpty);
       expect((await f.fence.readAuthority())!.stamp, stamp);
@@ -310,7 +310,7 @@ void main() {
         throwsA(isA<AuthStorageWait>()),
       );
       await auth.load();
-      expect(auth.state.value.phase, CommunityAccountPhase.reauthRequired);
+      expect(auth.state.value.phase, CommunityAccountPhase.preparing);
       await expectUntouched(session(), stamp);
       await expectLater(
         AuthProductLifecycle.ensureInstalled(), throwsA(same(failure)),
@@ -343,7 +343,7 @@ void main() {
     );
     expect(failure, isA<DatabaseException>());
     await Future.wait<void>([Future<void>.value(), auth.load()]);
-    expect(auth.state.value.phase, CommunityAccountPhase.reauthRequired);
+    expect(auth.state.value.phase, CommunityAccountPhase.preparing);
     await expectUntouched(session(), stamp);
     await auth.load();
     expect(bootstrapCalls, 3);

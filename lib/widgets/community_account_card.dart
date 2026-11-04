@@ -307,6 +307,20 @@ class _CommunityAccountCardState extends State<CommunityAccountCard> {
             ),
           ),
         ];
+      case CommunityAccountPhase.preparing:
+        final a = st.account;
+        return [
+          const CommunityStatusLine(
+            label: '연결 준비 중',
+            tone: CommunityTone.attention,
+          ),
+          const SizedBox(height: 10),
+          if (a != null) CommunityInfoRow(label: '계정', value: a.displayName),
+          Text(
+            st.notice ?? '계정 연결을 준비하고 있습니다. 잠시 후 다시 시도해 주세요.',
+            style: TextStyle(color: muted, fontSize: 12.5, height: 1.4),
+          ),
+        ];
       case CommunityAccountPhase.reauthRequired:
         final a = st.account;
         return [

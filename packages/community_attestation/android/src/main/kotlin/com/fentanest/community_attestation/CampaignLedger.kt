@@ -38,11 +38,11 @@ internal class CampaignLedger(
     private var fault=false
     private var receiptPressure=false
     private var maintenanceTicks=0
-    private val cleanupMethods=setOf("end","revoke","actualTxnEnd","abandonWrite","closeProtected","releaseStop","releasePlanner","finishDriverWithoutPlan","dbResetComplete","bootstrapDbVerified")
+    private val cleanupMethods=setOf("end","revoke","actualTxnEnd","abandonWrite","closeProtected","releaseStop","releasePlanner","finishDriverWithoutPlan","dbResetComplete","bootstrapDbVerified","bootstrapActualEnd")
     private val actualEndsDuringFault=mutableSetOf<String>()
     companion object {
         val tables=listOf("control","barrier","participant","permit","intent","delivery","operation_receipt","unit_retry","evaluation_event")
-        val methods=setOf("status","processIncarnation","beginBootstrap","bootstrapDbVerified","enterOrCoalesceDriver","reserveUnit","enterUnit","heartbeat","revoke","end","beginWrite","enterWrite","abandonWrite","actualTxnEnd","acquireStop","renewStop","releaseStop","drain","beginProtected","enterProtected","closeProtected","dbResetBegin","dbResetComplete","dbResetObserved","requestEvaluation","acquirePlanner","releasePlanner","publishPlan","finishDriverWithPlan","finishDriverWithoutPlan","repairPendingDeliveries","recordUnitOutcome","unitRetry")
+        val methods=setOf("status","processIncarnation","beginBootstrap","bootstrapDbVerified","bootstrapActualEnd","enterOrCoalesceDriver","reserveUnit","enterUnit","heartbeat","revoke","end","beginWrite","enterWrite","abandonWrite","actualTxnEnd","acquireStop","renewStop","releaseStop","drain","beginProtected","enterProtected","closeProtected","dbResetBegin","dbResetComplete","dbResetObserved","requestEvaluation","acquirePlanner","releasePlanner","publishPlan","finishDriverWithPlan","finishDriverWithoutPlan","repairPendingDeliveries","recordUnitOutcome","unitRetry")
         private val units=setOf("U-M2","U-N","U-R","U-C.recv","U-C.local","U-G")
     }
     init {
@@ -337,6 +337,18 @@ internal class CampaignLedger(
             if(c.has("bootstrap")) return result("Busy")
             val b=obj("id" to uuid(),"engineId" to e);c.put("bootstrap",b);save(c)
             return result("Granted",true,"capability" to b.text("id"))
+        }
+        if(m=="bootstrapActualEnd") {
+            // Foreground bootstrap owner ended ITS OWN bootstrap I/O without a verified DB. The request carries the
+            // original capability (and the original epochs, checked by identity() before execute). Reply "Ended"
+            // means: after this reply that capability no longer exists. Only the owning engine's CURRENT matching
+            // capability is removed (Recovering only); a different/foreign/absent capability changes nothing and
+            // still confirms ours is gone (only one capability exists at a time). Nothing is bound or created, a
+            // Ready ledger is untouched. Idempotent, so a re-sent request (receipt replay or capacity path) is safe.
+            val capability=a.text("capability");UUID.fromString(capability)
+            val b=c.optJSONObject("bootstrap")
+            if(c.text("health")=="Recovering" && b!=null && b.optString("engineId")==e && b.text("id")==capability) {c.remove("bootstrap");save(c)}
+            return result("Ended")
         }
         if(m=="bootstrapDbVerified") {
             if(c.text("health")!="Recovering") {

@@ -66,6 +66,10 @@ class CH {
   final wm = FakeWm();
   int reqn = 0;
 
+  /// FakeNative: Kotlin `control.bootstrap` model (cleared by a new process).
+  String? bootstrapCapability;
+  String? bootstrapEngine;
+
   /// native 입력 검증과 같은 UUID 형식 (접두사 인자는 호환용으로 무시).
   String req([String p = 'r']) =>
       '00000000-0000-4000-8000-${(reqn++).toRadixString(16).padLeft(12, '0')}';
@@ -98,8 +102,10 @@ class CH {
   Future<void> boot({
     ControlConfig config = const ControlConfig(),
     FakeLock? lockOverride,
+    bool recoverBoundOnBoot = false,
   }) async {
     l = await CampaignControlLedger.boot(
+      recoverBoundOnBoot: recoverBoundOnBoot,
       path: path,
       factory: databaseFactoryFfi,
       lock: lockOverride ?? lock,
@@ -117,9 +123,14 @@ class CH {
       );
 
   /// 프로세스 사망 → 새 boot (같은 파일).
-  Future<void> restart({ControlConfig config = const ControlConfig()}) async {
+  Future<void> restart({
+    ControlConfig config = const ControlConfig(),
+    bool recoverBoundOnBoot = false,
+  }) async {
     await l.close();
-    await boot(config: config);
+    bootstrapCapability = null;
+    bootstrapEngine = null;
+    await boot(config: config, recoverBoundOnBoot: recoverBoundOnBoot);
   }
 
   Future<void> dispose() async {

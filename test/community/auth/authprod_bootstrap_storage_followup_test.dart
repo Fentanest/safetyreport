@@ -96,7 +96,7 @@ void main() {
         throwsA(isA<AuthStorageWait>()),
       );
       await Future.wait<void>([Future<void>.value(), auth.load()]);
-      expect(auth.state.value.phase, CommunityAccountPhase.reauthRequired);
+      expect(auth.state.value.phase, CommunityAccountPhase.preparing);
       expect(AuthCommitFenceBindings.sessionTransitions, isNull);
       expect(await storage.readAll(), before);
       expect(requests, 0);

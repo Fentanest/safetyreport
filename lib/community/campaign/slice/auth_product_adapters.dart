@@ -470,6 +470,11 @@ void registerM1fAuthProduct({
   AuthCommitFenceBindings.productBootstrap = () async {
     try {
       await OwnershipBroker.engine.retryPendingCleanups();
+      // An unconfirmed native bootstrap end keeps its original obligation: no new bootstrap I/O, no business
+      // admission, until a retry (same request, original identity) confirms it. UI shows 'preparing'.
+      if (OwnershipBroker.engine.bootstrapCleanupPending) {
+        throw const AuthFenceWait('bootstrap_cleanup_pending');
+      }
       CommunityStore? store;
       Future<CommunityStore> open() async => store ??=
           await openStore() ?? (throw const AuthFenceWait('store_unavailable'));
@@ -478,18 +483,36 @@ void registerM1fAuthProduct({
         newRequestId: newUuidV4,
       );
       var st = await client.status();
-      if (st.data['boundDbUuid'] == null) {
-        // startup bootstrap: canonical UUID를 만들 수 있는 유일한 지점.
+      // A NEW native process is always Recovering until its startup bootstrap verifies the DB, even when it
+      // keeps the previous bound DB (CampaignLedger init). Skipping the bootstrap there made the business
+      // driver entry fail with StorageWait on every restart (U2 S20). So bootstrap whenever the native
+      // status is Recovering; a Ready status / replay never opens the DB (runBootstrap's bootstrap_no_grant).
+      final alreadyBound = st.data['boundDbUuid'] as String?;
+      if (alreadyBound == null || st.code == 'Recovering') {
         final r = await CampaignSliceRunner(
           client: client,
           units: const [],
           dbUuid: () async => throw StateError('unused'),
-          bootstrapDb: () async =>
-              CampaignSliceWiring.ensureDbIncarnation(await open()),
+          bootstrapDb: () async {
+            if (alreadyBound == null) {
+              // canonical UUID를 만들 수 있는 유일한 지점.
+              return CampaignSliceWiring.ensureDbIncarnation(await open());
+            }
+            // Re-bootstrap of an already bound DB only CONFIRMS it: the local incarnation must be the very
+            // UUID native keeps. A missing/different one is a typed Wait; nothing is created or re-bound.
+            final local = await CampaignSliceWiring.readDbIncarnation(
+              await open(),
+            );
+            if (local == null || local != alreadyBound) {
+              throw const AuthFenceWait('db_unverified');
+            }
+            return local;
+          },
           wallMs: () => DateTime.now().millisecondsSinceEpoch,
           newId: newUuidV4,
-        ).runBootstrap();
+        ).runBootstrap(endCapabilityOnFailure: true);
         if (r.reason != 'BootstrapReady') {
+          // cleanup_pending: the end of OUR failed bootstrap is not confirmed yet (typed, retried at the next entrance)
           throw AuthFenceWait('bootstrap_${r.reason}');
         }
         st = await client.status();
