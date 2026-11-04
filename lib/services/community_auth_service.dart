@@ -38,6 +38,10 @@ enum CommunityAccountPhase {
 
   /// refresh token 이 만료·철회됨 — 다시 로그인해야 한다.
   reauthRequired,
+
+  /// 계정 연결(인증 설치)이 아직 준비되지 않았다(native 복구·저장소 대기 등). 세션은 그대로이며 만료가 아니다:
+  /// 재로그인을 요구하지 않고 준비 중 안내만 보인다(U2 S20: 재시작 직후 '로그인 만료' 오표시).
+  preparing,
 }
 
 /// 저장된(연결된) 계정의 화면용 정보. 토큰·전역 사용자 UUID·이메일은 담지 않는다.
@@ -361,7 +365,7 @@ class CommunityAuthService {
     final session = await _readSession(); // presentation only; no cleanup/write
     _emit(
       config.isConfigured
-          ? CommunityAccountPhase.reauthRequired
+          ? CommunityAccountPhase.preparing
           : CommunityAccountPhase.unconfigured,
       account: config.isConfigured ? session?.info : null,
       notice: '계정 연결 준비가 지연되고 있습니다. 잠시 후 다시 시도해 주세요.',

@@ -606,6 +606,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       case CommunityAccountPhase.awaitingBrowser:
       case CommunityAccountPhase.exchanging:
       case CommunityAccountPhase.confirmRequired:
+      // 준비 중(인증 설치 대기)은 세션 만료가 아니다: 저장된 세션을 그대로 두고 만료로 판정하지 않는다.
+      case CommunityAccountPhase.preparing:
         return 'valid';
     }
   }

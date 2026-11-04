@@ -313,7 +313,7 @@ void main() {
     );
     final auth = service();
     await auth.load();
-    expect(auth.state.value.phase, CommunityAccountPhase.reauthRequired);
+    expect(auth.state.value.phase, CommunityAccountPhase.preparing);
     // Startup waits for the UI; the installation boundary still rejects the
     // wrong canonical DB and can be retried without weakening that check.
     await expectLater(

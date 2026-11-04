@@ -114,6 +114,9 @@ class CampaignControlLedger implements CampaignControlPort {
     required ProcessLifeLock lock,
     required ControlEnv env,
     ControlConfig config = const ControlConfig(),
+    // Native parity (CampaignLedger.kt init): a NEW process is always Recovering, even with a bound DB,
+    // until bootstrapDbVerified. The default keeps the historical reference behavior (bound -> ready).
+    bool recoverBoundOnBoot = false,
   }) async {
     if (!await lock.tryAcquire()) {
       return CampaignControlLedger._(null, env, config, ControlHealth.cold);
@@ -154,7 +157,9 @@ class CampaignControlLedger implements CampaignControlPort {
     // 최초 DB UUID 생성/조회는 Recovering의 독점 bootstrap이다: 바인딩 전에는
     // 입장·Drained·업무 진입이 없다 (정본 §2.1, T43).
     final bound = (await ledger._db!.query('control')).single['bound_db_uuid'];
-    ledger.health = bound == null ? ControlHealth.recovering : ControlHealth.ready;
+    ledger.health = (bound == null || recoverBoundOnBoot)
+        ? ControlHealth.recovering
+        : ControlHealth.ready;
     return ledger;
   }
 

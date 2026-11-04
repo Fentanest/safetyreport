@@ -79,6 +79,42 @@ void main() {
     expect(next.enabled, isFalse);
   });
 
+  testWidgets(
+    'U2: startup preparing wait shows a preparing notice, never "로그인 만료"; real reauth still does',
+    (tester) async {
+      final auth = StubAuthService();
+      final server = FakeAccountServer();
+      final gate = _makeGate(auth, server);
+      Future<void> pumpScreen() async {
+        await tester.pumpWidget(
+          _wrap(
+            gate: gate,
+            child: CommunityOnboardingScreen(
+              gate: gate,
+              auth: auth,
+              accountClient: server.accountClient(),
+            ),
+          ),
+        );
+        await tester.pump();
+      }
+
+      auth.state.value = CommunityAuthState(
+        CommunityAccountPhase.preparing,
+        account: const CommunityAccountInfo(displayName: '테스터'),
+        notice: '계정 연결 준비가 지연되고 있습니다. 잠시 후 다시 시도해 주세요.',
+      );
+      await pumpScreen();
+      expect(find.textContaining('준비가 지연'), findsOneWidget);
+      expect(find.textContaining('만료'), findsNothing);
+      expect(find.textContaining('다시 로그인'), findsNothing);
+
+      auth.setPhase(CommunityAccountPhase.reauthRequired);
+      await tester.pump();
+      expect(find.text('로그인이 만료되었습니다. 다시 로그인해 주세요.'), findsOneWidget);
+    },
+  );
+
   testWidgets('F03: kakao success alone saves zero consent', (tester) async {
     final auth = StubAuthService();
     auth.setPhase(CommunityAccountPhase.connected);

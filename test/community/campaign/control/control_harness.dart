@@ -98,8 +98,10 @@ class CH {
   Future<void> boot({
     ControlConfig config = const ControlConfig(),
     FakeLock? lockOverride,
+    bool recoverBoundOnBoot = false,
   }) async {
     l = await CampaignControlLedger.boot(
+      recoverBoundOnBoot: recoverBoundOnBoot,
       path: path,
       factory: databaseFactoryFfi,
       lock: lockOverride ?? lock,
@@ -117,9 +119,12 @@ class CH {
       );
 
   /// 프로세스 사망 → 새 boot (같은 파일).
-  Future<void> restart({ControlConfig config = const ControlConfig()}) async {
+  Future<void> restart({
+    ControlConfig config = const ControlConfig(),
+    bool recoverBoundOnBoot = false,
+  }) async {
     await l.close();
-    await boot(config: config);
+    await boot(config: config, recoverBoundOnBoot: recoverBoundOnBoot);
   }
 
   Future<void> dispose() async {

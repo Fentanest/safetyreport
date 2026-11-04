@@ -762,6 +762,22 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
                 '로그인한 계정: ${st.candidate?.displayName ?? '카카오 사용자'} — 확인이 필요합니다.',
                 style: const TextStyle(fontSize: 13),
               ),
+              CommunityAccountPhase.preparing => Row(
+                children: [
+                  const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      st.notice ?? '계정 연결을 준비하고 있습니다. 잠시 후 다시 시도해 주세요.',
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                  ),
+                ],
+              ),
               CommunityAccountPhase.reauthRequired => const Text(
                 '로그인이 만료되었습니다. 다시 로그인해 주세요.',
                 style: TextStyle(fontSize: 13),
