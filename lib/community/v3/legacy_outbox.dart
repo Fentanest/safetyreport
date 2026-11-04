@@ -168,7 +168,9 @@ class LegacyOutbox {
       }
       if (tables.contains('legacy_outbox_disposition') &&
           (await db.rawQuery(
-            "SELECT 1 FROM legacy_outbox_disposition WHERE scan_scope=? AND decision='waiting' AND retry_ms IS NOT NULL AND retry_ms<=? LIMIT 1",
+            // Same condition as the core `scan()` retry step: waiting AND transferred are both non-terminal
+            // (a transferred row's retry re-verifies it), so a due retry of either needs the scan.
+            "SELECT 1 FROM legacy_outbox_disposition WHERE scan_scope=? AND decision IN ('waiting','transferred') AND retry_ms IS NOT NULL AND retry_ms<=? LIMIT 1",
             [scope.stateScope, nowMs],
           )).isNotEmpty) {
         return true;

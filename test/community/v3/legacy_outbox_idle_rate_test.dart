@@ -141,6 +141,39 @@ void main() {
     expect(await LegacyOutbox.scanNeeded(store.db, scope, now: now.add(const Duration(hours: 2))), isTrue);
   });
 
+  test('a due TRANSFERRED retry asks for a scan exactly like a waiting one (core scan() retries both)', () async {
+    await seedRow(1);
+    await fullScan();
+    final now = DateTime.utc(2026, 11, 5);
+    Future<void> setDisposition(String decision, int retryMs) async {
+      await store.db.delete('legacy_outbox_disposition');
+      await store.db.insert('legacy_outbox_disposition', {
+        'id': 'd1',
+        'physical_id': 1,
+        'fingerprint': 'f',
+        'scan_scope': scope.stateScope,
+        'decision': decision,
+        'version': 1,
+        'retry_ms': retryMs,
+        'value': '{}',
+      });
+    }
+
+    final future = now.add(const Duration(hours: 1)).millisecondsSinceEpoch;
+    final due = now.subtract(const Duration(minutes: 1)).millisecondsSinceEpoch;
+    for (final decision in ['waiting', 'transferred']) {
+      await setDisposition(decision, future);
+      expect(await LegacyOutbox.scanNeeded(store.db, scope, now: now), isFalse, reason: '$decision not yet due');
+      await setDisposition(decision, due);
+      expect(await LegacyOutbox.scanNeeded(store.db, scope, now: now), isTrue, reason: '$decision due');
+    }
+    // terminal verdicts never ask for a scan on their own
+    for (final decision in ['sealed', 'closed_stored', 'closed_unsent']) {
+      await setDisposition(decision, due);
+      expect(await LegacyOutbox.scanNeeded(store.db, scope, now: now), isFalse, reason: '$decision is terminal');
+    }
+  });
+
   test('initialization runs once per connection and again only when the schema vanished', () async {
     await legacy.initialize();
     expect(LegacyOutbox.initializeRuns, 1);
