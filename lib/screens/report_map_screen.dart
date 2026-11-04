@@ -1107,11 +1107,11 @@ class _ReportMapScreenState extends State<ReportMapScreen>
             mapController: _mapController,
             options: MapOptions(
               onMapReady: () {
-                // 위치가 첫 집계 응답보다 먼저 도착하면 그때는 지도가 아직
-                // 붙지 않아 이동할 수 없다. 첫 렌더가 끝난 현재 영역을 읽는다.
-                if (_currentLocation != null) {
-                  _scheduleViewportLoad(_mapController.camera);
-                }
+                // 첫 조회는 뷰포트를 모르는 전국 집계라 한 원으로 몰려 보인다.
+                // 위치·제스처와 관계없이, 지도가 붙어 크기가 정해진 첫 프레임 뒤
+                // 현재 영역을 한 번 읽어 구 단위 묶음으로 나눈다. 위치가 먼저
+                // 도착했던 경우의 이동도 이 조회가 함께 반영한다.
+                _scheduleViewportLoad(_mapController.camera);
               },
               onPositionChanged: (camera, hasGesture) {
                 if (hasGesture) _scheduleViewportLoad(camera);
