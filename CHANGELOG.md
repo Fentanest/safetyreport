@@ -1,3 +1,9 @@
+## Staging Kakao login (F06)
+
+- Replace the staging password screen with the shared Kakao PKCE/candidate-confirmation flow.
+- Enter the shared app after the unchanged F05 seed, before requiring a connected session, so cold/warm OAuth callbacks are handled.
+- Preserve production auth/build paths and staging data isolation; add callback, account-switch, auth-product and F05 handoff coverage.
+
 ## README 예시 사진 2장 교체(신고 지도·신고 상세)
 
 - 사진: `example.png`, `example-dark.png`(대표 이미지), `docs/images/readme/screen-map.png`, `screen-detail.png`.

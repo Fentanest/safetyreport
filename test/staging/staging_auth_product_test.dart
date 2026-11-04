@@ -62,10 +62,13 @@ void main() {
         url: 'https://v3-staging.worklazy.net',
         key: 'sb_publishable_test',
       ),
+      launcher: (_) async => true,
       client: MockClient((r) async {
         AuthCommitFence.requireOutsideSql();
         httpCalls++;
         if (r.url.path.endsWith('/token')) {
+          expect(r.url.queryParameters['grant_type'], 'pkce');
+          expect(jsonDecode(r.body)['code_verifier'], isNotEmpty);
           return http.Response(
             jsonEncode({
               'access_token': 'synthetic-access',
@@ -105,7 +108,7 @@ void main() {
     await f.close();
   });
   test(
-    'F1 staging entry registration is lazy and installs real controller before password confirmation',
+    'F1 staging entry registration is lazy and installs real controller before PKCE confirmation',
     () async {
       var opens = 0;
       registerStagingAuthProduct(
@@ -125,9 +128,12 @@ void main() {
       expect(opens, 1);
       expect(await f.fence.readAuthority(), isNull);
       expect(httpCalls, 0);
+      expect(await auth.startLogin(), CommunityStartOutcome.launched);
       expect(
-        await auth.signInWithPassword('fixture@example.invalid', 'synthetic'),
-        isTrue,
+        await auth.handleCallbackLink(
+          '${CommunityAuthConfig.redirectUri}?code=synthetic-code',
+        ),
+        CommunityLinkOutcome.confirmRequired,
       );
       expect(auth.state.value.phase, CommunityAccountPhase.confirmRequired);
       expect(await auth.sessionUserId(), isNull);
@@ -140,7 +146,7 @@ void main() {
     },
   );
   test(
-    'F1 failed staging installation completes load and password confirmation retries safely',
+    'F1 failed staging installation completes load and PKCE confirmation retries safely',
     () async {
       var available = false, opens = 0;
       registerStagingAuthProduct(
@@ -161,9 +167,12 @@ void main() {
       expect(await f.fence.readAuthority(), isNull);
       expect(httpCalls, 0);
       available = true;
+      expect(await auth.startLogin(), CommunityStartOutcome.launched);
       expect(
-        await auth.signInWithPassword('fixture@example.invalid', 'synthetic'),
-        isTrue,
+        await auth.handleCallbackLink(
+          '${CommunityAuthConfig.redirectUri}?code=synthetic-code',
+        ),
+        CommunityLinkOutcome.confirmRequired,
       );
       expect(await auth.confirmCandidate(), isTrue);
       expect(opens, greaterThanOrEqualTo(2));

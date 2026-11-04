@@ -11,7 +11,6 @@ import 'services/community_auth_service.dart';
 import 'services/secure_storage_migration.dart';
 import 'services/bundled_sqlite.dart';
 import 'staging/staging_auth_service.dart';
-import 'staging/staging_login_screen.dart';
 import 'staging/seed_fixture.dart';
 import 'screens/secure_storage_recovery_screen.dart';
 
@@ -63,18 +62,14 @@ Future<void> main() async {
   await BundledSqlite.initialize();
   final auth = CommunityAuthService.instance as StagingAuthService;
   await auth.load();
-  Future<void> enter() async {
-    await seedStagingFixture();
-    await production.main();
-  }
+  await enterStagingApp();
+}
 
-  if (auth.state.value.phase == CommunityAccountPhase.connected) {
-    await enter();
-    return;
-  }
-  runApp(
-    MaterialApp(
-      home: StagingLoginScreen(auth: auth, onConnected: enter),
-    ),
-  );
+/// Seed before entering the shared app, including when no Kakao session exists.
+/// The shared app owns cold/warm callback delivery and candidate confirmation.
+/// [appMain] lets host tests observe the real F05 seed at the handoff boundary.
+Future<void> enterStagingApp({Future<void> Function()? appMain}) async {
+  if (!isStagingBuild) throw StateError('staging_flavor_required');
+  await seedStagingFixture();
+  await (appMain ?? production.main)();
 }
