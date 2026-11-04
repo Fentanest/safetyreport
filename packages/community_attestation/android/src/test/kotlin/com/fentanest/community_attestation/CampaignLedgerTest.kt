@@ -402,6 +402,61 @@ class CampaignLedgerTest {
         error("Invalid"){end(engine,"not-a-uuid")}
     }
 
+    private fun fillReceiptsToCapacity() {
+        db.beginTransaction()
+        try {
+            val insert=db.compileStatement("INSERT INTO operation_receipt(id,body) VALUES(?,?)")
+            try {
+                repeat(20000-count("operation_receipt")) {
+                    val id=uuid();insert.bindString(1,id)
+                    insert.bindString(2,obj("id" to id,"digest" to "retained","processEpoch" to l.processEpoch,
+                        "engineId" to engine,"result" to obj("code" to "Ended","grant" to false)).toString())
+                    insert.executeInsert();insert.clearBindings()
+                }
+            } finally {insert.close()}
+            db.setTransactionSuccessful()
+        } finally {db.endTransaction()}
+    }
+    @Test fun bootstrapEndResendUnderReceiptCapacityIsIdempotentAndCannotTouchALaterCapability() {
+        db.close();db=SQLiteDatabase.openOrCreateDatabase(file,null);l=CampaignLedger(db,uuid(),{clock},{clock})
+        val s0=l.observe(engine)
+        fun begin()=l.call("beginBootstrap",obj("protocol" to 1,"requestId" to uuid()),engine)
+        fun end(capability:String,request:String=uuid())=l.call("bootstrapActualEnd",
+            obj("protocol" to 1,"requestId" to request,"ledgerEpoch" to s0.text("ledgerEpoch"),"processEpoch" to s0.text("processEpoch"),"capability" to capability),engine)
+        // A is granted and ended BEFORE pressure (receipt stored), B is granted next.
+        val capA=begin().text("capability");val ridA=uuid()
+        assertEquals("Ended",end(capA,ridA).text("code"))
+        val capB=begin().text("capability")
+        fillReceiptsToCapacity()
+        assertEquals(20000,count("operation_receipt"))
+        // Pressure: no receipt is stored, the cleanup still runs. A late/old end of A (fresh and same request id)
+        // is a harmless 'Ended' and never removes B.
+        val late=end(capA)
+        assertEquals("Ended",late.text("code"));assertTrue(late.flag("capacityWait"))
+        assertEquals("Ended",end(capA,ridA).text("code"))
+        assertEquals(20000,count("operation_receipt"))
+        // B is alive: it can still verify (bootstrapDbVerified is a cleanup method, allowed under pressure)
+        call("bootstrapDbVerified","capability" to capB,"dbUuid" to database)
+        assertEquals("Ready",l.observe(engine).text("health"))
+        assertEquals(database,l.observe(engine).text("boundDbUuid"))
+
+        // New process again, grant under no pressure, then pressure: the owner's end of its CURRENT capability is
+        // re-sent with the same request id; every send executes (no receipt), is idempotent and releases only it.
+        db.close();db=SQLiteDatabase.openOrCreateDatabase(file,null);l=CampaignLedger(db,uuid(),{clock},{clock})
+        val s1=l.observe(engine)
+        val cap=l.call("beginBootstrap",obj("protocol" to 1,"requestId" to uuid()),engine).text("capability")
+        fillReceiptsToCapacity()
+        val rid=uuid()
+        fun end1(request:String)=l.call("bootstrapActualEnd",
+            obj("protocol" to 1,"requestId" to request,"ledgerEpoch" to s1.text("ledgerEpoch"),"processEpoch" to s1.text("processEpoch"),"capability" to cap),engine)
+        assertEquals("Ended",end1(rid).text("code"))
+        assertEquals("Ended",end1(rid).text("code"))
+        assertEquals(20000,count("operation_receipt"))
+        error("Foreign"){call("bootstrapDbVerified","capability" to cap,"dbUuid" to database)}
+        assertEquals("Recovering",l.observe(engine).text("health"))
+        assertEquals(database,l.observe(engine).text("boundDbUuid"))
+    }
+
     @Test fun participantTableAllStatesAndCoreEvents() {
         val h=driver()
         for(state in listOf("Reserved","Running","Revoking","Fenced","Ended"))for(event in listOf("enterUnit","heartbeat","beginWrite","end","revoke")) {

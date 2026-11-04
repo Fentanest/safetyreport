@@ -410,12 +410,111 @@ void main() {
       expect(OwnershipBroker.engine.pendingCleanups, isEmpty);
     },
   );
+
+  test(
+    'AUTH-REC-P2-A: Stale then a null/malformed/ProtocolUnknown status stays Pending; a valid status + the same original request recovers',
+    () async {
+      await restartWith();
+      flaky.failBeforeNative = 3;
+      await auth.load(); // pending against the OLD process epoch
+      expect(OwnershipBroker.engine.bootstrapCleanupPending, isTrue);
+      final oldProcess = flaky.endCalls.first['processEpoch'];
+      final firstRequest = flaky.endCalls.first['requestId'];
+      await control.restart(recoverBoundOnBoot: true); // end now answers Stale
+      // the pending cleanup keeps the transport it was created with (flaky): inject through that same one
+      const goodUuid = '30000000-0000-4000-8000-000000000003';
+      final malformed = <Object?>[
+        null, // lost / null reply -> ProtocolUnknown
+        <Object?, Object?>{'code': 'Ready', 'grant': false}, // epochs missing
+        <Object?, Object?>{
+          'code': 'Ready',
+          'grant': false,
+          'processEpoch': 7,
+          'ledgerEpoch': goodUuid,
+        }, // wrong type
+        <Object?, Object?>{
+          'code': 'Ready',
+          'grant': false,
+          'processEpoch': '',
+          'ledgerEpoch': goodUuid,
+        }, // empty id
+        <Object?, Object?>{
+          'code': 'Ready',
+          'grant': false,
+          'processEpoch': 'not-a-uuid',
+          'ledgerEpoch': goodUuid,
+        },
+        <Object?, Object?>{
+          'code': 'Bogus',
+          'grant': false,
+          'processEpoch': goodUuid,
+          'ledgerEpoch': goodUuid,
+        }, // unknown code
+      ];
+      for (final reply in malformed) {
+        flaky.statusReplies.add(reply);
+        registerM1fAuthProduct(openStore: () async => f.store);
+        await auth.load();
+        expect(
+          OwnershipBroker.engine.bootstrapCleanupPending,
+          isTrue,
+          reason: 'malformed status $reply is not process-gone',
+        );
+        expect(auth.state.value.phase, CommunityAccountPhase.preparing);
+      }
+      // a healthy status: the very same original request is re-sent, Stale again, and the valid new epoch confirms it
+      await connectedAfterRetry();
+      expect(flaky.endCalls.map((c) => c['requestId']).toSet(), {firstRequest});
+      expect(
+        flaky.endCalls.every((c) => c['processEpoch'] == oldProcess),
+        isTrue,
+      );
+      expect(OwnershipBroker.engine.pendingCleanups, isEmpty);
+    },
+  );
+
+  test(
+    'AUTH-REC-P2-A: bootstrapDbVerified succeeded but its reply was lost -> end confirmed, next load connected, binding preserved',
+    () async {
+      final before = await storage.readAll();
+      await control.restart(recoverBoundOnBoot: true);
+      flaky = _Flaky(control)..failAfterVerified = 1;
+      CampaignSliceWiring.invoker = flaky.invoke;
+      registerM1fAuthProduct(openStore: () async => f.store);
+      await auth.load();
+      // native already verified and went Ready; the owner only saw an error and still ended its capability
+      expect((await statusClient().status()).code, 'Ready');
+      expect((await statusClient().status()).data['boundDbUuid'], 'dbA');
+      expect(flaky.verifiedCalls, 1);
+      expect(
+        flaky.endCalls,
+        hasLength(1),
+        reason: 'the failed owner still confirmed the end of its capability',
+      );
+      expect(control.bootstrapCapability, isNull);
+      expect(OwnershipBroker.engine.pendingCleanups, isEmpty);
+      expect(OwnershipBroker.engine.bootstrapCleanupPending, isFalse);
+      await connectedAfterRetry();
+      expect(
+        flaky.verifiedCalls,
+        1,
+        reason: 'no second bootstrap / re-bind: Ready skips it',
+      );
+      expect(await storage.readAll(), before);
+      expect(requests, 0);
+    },
+  );
 }
 
 class _Flaky {
   _Flaky(this.control);
   final CH control;
-  int failBeforeNative = 0, failAfterNative = 0, unknownReply = 0;
+  int failBeforeNative = 0,
+      failAfterNative = 0,
+      unknownReply = 0,
+      failAfterVerified = 0,
+      verifiedCalls = 0;
+  final statusReplies = <Object?>[];
   Duration? delay;
   final endCalls = <Map<String, Object?>>[];
   Future<Map<Object?, Object?>?> invoke(
@@ -423,6 +522,20 @@ class _Flaky {
     Map<String, Object?> a,
   ) async {
     final native = FakeNative(control);
+    if (m == 'status' && statusReplies.isNotEmpty) {
+      return statusReplies.removeAt(0) as Map<Object?, Object?>?;
+    }
+    if (m == 'bootstrapDbVerified') {
+      verifiedCalls++;
+      final r = await native.invoke(m, a);
+      if (failAfterVerified > 0) {
+        failAfterVerified--;
+        throw PlatformException(
+          code: 'Unavailable',
+        ); // native committed Ready, the reply is lost
+      }
+      return r;
+    }
     if (m != 'bootstrapActualEnd') return native.invoke(m, a);
     endCalls.add({...a});
     if (delay != null) await Future<void>.delayed(delay!);

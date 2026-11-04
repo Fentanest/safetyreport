@@ -244,12 +244,21 @@ class CampaignSliceRunner {
         return r.code == 'Ended';
       } on ControlError catch (e) {
         if (e.code != 'Stale') return false;
-        // Native identity moved on: the old process (and with it the capability) is gone. Verify by status;
-        // the old identity is never rewritten into the new one.
+        // Native identity moved on: the old process (and with it the capability) is gone — but only a VALID
+        // status proves that. A null / malformed / ProtocolUnknown status stays Pending; only a Ready/Recovering
+        // status carrying well-formed epoch identifiers is compared with the ORIGINAL identity (never rewritten).
         try {
           final st = await client.status();
-          return st.data['processEpoch'] != end.processEpoch ||
-              st.data['ledgerEpoch'] != end.ledgerEpoch;
+          final uuid = RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$');
+          final process = st.data['processEpoch'], ledger = st.data['ledgerEpoch'];
+          if ((st.code != 'Ready' && st.code != 'Recovering') ||
+              process is! String ||
+              ledger is! String ||
+              !uuid.hasMatch(process) ||
+              !uuid.hasMatch(ledger)) {
+            return false;
+          }
+          return process != end.processEpoch || ledger != end.ledgerEpoch;
         } catch (_) {
           return false;
         }
