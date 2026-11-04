@@ -162,8 +162,8 @@ ReportMapPoint _point(
   categoryBreakdown: const [],
 );
 
-/// 첫 조회(화면 범위 없음)의 표시용 셀 집계에서 서울 두 지점은 한 셀로 묶이고(과태료 5/7 → 60% 이상),
-/// 제주 한 지점은 따로 남는다(과태료 1/3 → 50% 미만).
+/// 첫 조회(화면 범위 없음)는 세계 좌표 격자라 한국 전체가 한 셀로 몰린다. 지도가 붙은 뒤의
+/// 뷰포트 조회에서 서울 두 지점은 묶음 마커, 제주 한 지점(과태료 1/3 → 50% 미만)은 따로 보인다.
 ReportMapPayload _payload({String pinBasis = 'coords'}) => ReportMapPayload(
   points: [
     _point(37.5, 127.03, '서울특별시 강남구 테헤란로 1', total: 5, fines: 4),
@@ -824,18 +824,33 @@ void main() {
   });
 
   group('SQ-P05 마커 캐시와 Provider 구독 축소', () {
+    testWidgets('첫 진입은 제스처·위치 없이도 첫 프레임 뒤 뷰포트 조회를 정확히 1회 더 한다', (tester) async {
+      final h = _Harness();
+      await h.pump(tester);
+      // 첫 조회는 전국(bounds 없음), 지도가 붙은 뒤 현재 영역으로 한 번 더 읽는다.
+      await tester.pump(const Duration(seconds: 1));
+      await h.settle(tester);
+      expect(h.loads, 2);
+      final b = h.lastBounds;
+      expect(b, isNotNull, reason: '두 번째 조회는 뷰포트 bounds를 가져야 한다');
+      expect(b, hasLength(4));
+      // 더 이상 늘지 않는다(같은 영역 재예약 없음).
+      await tester.pump(const Duration(seconds: 2));
+      expect(h.loads, 2);
+    });
+
     testWidgets('조회 결과가 같으면 다시 그려도 같은 마커 리스트 인스턴스를 쓴다', (tester) async {
       final h = _Harness();
       await h.pump(tester);
       final before = _clusterMarkers(tester);
-      expect(before, hasLength(2));
+      expect(before, hasLength(3));
 
       // 테마가 바뀌어 화면이 다시 build 되어도 조회 결과는 같다.
       h.brightness.value = Brightness.dark;
       await h.settle(tester);
       await tester.pump(const Duration(seconds: 1));
       expect(identical(_clusterMarkers(tester), before), isTrue);
-      expect(h.loads, 1);
+      expect(h.loads, 2);
     });
 
     testWidgets('관련 없는 Provider 알림은 재조회하지 않고, 데이터 범위가 바뀌면 다시 조회한다', (
@@ -847,14 +862,14 @@ void main() {
 
       h.provider.notifyUnrelated();
       await h.settle(tester);
-      expect(h.loads, 1);
+      expect(h.loads, 2);
       expect(identical(_clusterMarkers(tester), before), isTrue);
 
       h.provider.bumpEpoch();
       await h.settle(tester);
-      expect(h.loads, 2);
+      expect(h.loads, 3);
       expect(identical(_clusterMarkers(tester), before), isFalse);
-      expect(_clusterMarkers(tester), hasLength(2));
+      expect(_clusterMarkers(tester), hasLength(3));
     });
   });
 
@@ -862,21 +877,21 @@ void main() {
     testWidgets('통계 탭 진입 신호로는 다시 조회하지 않고, 실제 변경이면 한 번 다시 조회한다', (tester) async {
       final h = _Harness();
       await h.pump(tester);
-      expect(h.loads, 1);
+      expect(h.loads, 2);
 
       h.provider.bumpStatsRefresh();
       await h.settle(tester);
-      expect(h.loads, 1);
+      expect(h.loads, 2);
 
       h.provider.markDataChanged();
       await h.settle(tester);
-      expect(h.loads, 2);
+      expect(h.loads, 3);
     });
 
     testWidgets('다른 화면에 가려진 동안의 변경은 다시 보일 때 한 번만 조회한다', (tester) async {
       final h = _Harness();
       await h.pump(tester);
-      expect(h.loads, 1);
+      expect(h.loads, 2);
 
       final navigator = tester.state<NavigatorState>(find.byType(Navigator));
       navigator.push(
@@ -888,12 +903,12 @@ void main() {
       h.provider.markDataChanged();
       h.provider.markDataChanged();
       await h.settle(tester);
-      expect(h.loads, 1, reason: '가려진 지도는 조회하지 않는다');
+      expect(h.loads, 2, reason: '가려진 지도는 조회하지 않는다');
 
       navigator.pop();
       await tester.pumpAndSettle();
       await h.settle(tester);
-      expect(h.loads, 2);
+      expect(h.loads, 3);
     });
   });
 
@@ -901,7 +916,7 @@ void main() {
     testWidgets('전환하면 다시 조회하고 주소 모드 안내를 보인다', (tester) async {
       final h = _Harness();
       await h.pump(tester);
-      expect(h.loads, 1);
+      expect(h.loads, 2);
       expect(h.lastPinBasis, 'coords');
       expect(find.text('핀 기준'), findsOneWidget);
       expect(
@@ -911,7 +926,7 @@ void main() {
 
       await tester.tap(find.widgetWithText(ChoiceChip, '주소'));
       await h.settle(tester);
-      expect(h.loads, 2);
+      expect(h.loads, 3);
       expect(h.lastPinBasis, 'address');
       expect(
         find.text('같은 주소의 신고를 한 핀으로 묶고, 그 주소에서 가장 많이 신고된 공식 좌표에 표시합니다.'),
@@ -920,7 +935,7 @@ void main() {
 
       await tester.tap(find.widgetWithText(ChoiceChip, '위도·경도'));
       await h.settle(tester);
-      expect(h.loads, 3);
+      expect(h.loads, 4);
       expect(h.lastPinBasis, 'coords');
       expect(
         find.text('같은 주소의 신고를 한 핀으로 묶고, 그 주소에서 가장 많이 신고된 공식 좌표에 표시합니다.'),
@@ -993,7 +1008,28 @@ void main() {
     expect(find.text('과태료율 50~60%'), findsOneWidget);
     expect(find.text('과태료율 50% 미만'), findsOneWidget);
     // 마커는 색 말고도 스크린리더 문구로 구간을 알린다.
-    expect(find.bySemanticsLabel('강남구 외, 7건, 과태료율 60% 이상'), findsOneWidget);
+    // 첫 화면 뒤 뷰포트 조회가 끝나면 가까운 서울 두 지점은 구 단위 묶음 마커가 된다.
+    expect(find.bySemanticsLabel('강남구 외, 7건 묶음'), findsOneWidget);
+    expect(find.bySemanticsLabel('제주시, 3건, 과태료율 50% 미만'), findsOneWidget);
+    semantics.dispose();
+  });
+
+  testWidgets('MAP-P3-A 단일 핀의 과태료율 구간 semantics (묶음 아님)', (tester) async {
+    final semantics = tester.ensureSemantics();
+    final base = _payload();
+    final h = _Harness(
+      mapPayload: ReportMapPayload(
+        points: [
+          _point(37.5, 127.03, '서울특별시 강남구 테헤란로 1', total: 5, fines: 4),
+          _point(33.5, 126.53, '제주특별자치도 제주시 문연로 6', total: 3, fines: 1),
+        ],
+        meta: base.meta,
+      ),
+    );
+    await h.pump(tester);
+    await tester.pump(const Duration(seconds: 1));
+    await h.settle(tester);
+    expect(find.bySemanticsLabel('강남구, 5건, 과태료율 60% 이상'), findsOneWidget);
     expect(find.bySemanticsLabel('제주시, 3건, 과태료율 50% 미만'), findsOneWidget);
     semantics.dispose();
   });
