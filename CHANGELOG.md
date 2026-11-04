@@ -1,3 +1,11 @@
+## README 예시 사진 2장 교체(신고 지도·신고 상세)
+
+- 사진: `example.png`, `example-dark.png`(대표 이미지), `docs/images/readme/screen-map.png`, `screen-detail.png`.
+  갤러리의 나머지 4장(`screen-dashboard`·`list`·`stats`·`settings`)은 그대로다.
+- 지도는 2,888건이 한 원에 몰려 보이던 사진을 구 단위로 나뉜 지금 화면으로, 상세는 행간이 들쭉날쭉하던 카드를 지금 화면으로 바꿨다.
+- 촬영: Redmi K20 Pro 실기기, 2.7.0 통합 브랜치 디버그 빌드, 실데이터 DB 사본(2026-10-14, 3,125건). 상태표시줄은 9:41로 맞췄다.
+  시험용 서버 사본의 API 키·관리자 계정은 지우고 썼고, 실서버·실계정 로그인은 쓰지 않았다. 원본 캡처는 `docs/images/readme/raw/`(git 제외).
+
 ## D77 campaign ownership admission
 
 - Merge the fixed read-only ownership predicate and apply it before native entry
