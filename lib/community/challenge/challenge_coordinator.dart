@@ -85,6 +85,26 @@ class ChallengeCoordinator {
     if (gate.activeNotBefore(_clock()) != null) {
       return recovery.sweep(fence: fence);
     }
+    // D124: an idle sweep must not open a write. The initialization below is a one-time cost: once the stored
+    // sweep state exists AND says there is no work (`done`, or `waiting` with every hold in the future) the
+    // tables exist and nothing is due, so return without a write transaction. A read failure or a missing
+    // state (never initialized) falls through to the normal path.
+    try {
+      final stored = await state.read(chsweepKey);
+      final st = SweepState.read(stored);
+      if (stored != null) {
+        final due = await recovery.recoveryDue();
+        if (st.phase == SweepPhase.done ||
+            (st.phase == SweepPhase.waiting &&
+                due != null &&
+                due.isAfter(_clock()))) {
+          return const SweepResult(processed: 0, hasMore: false);
+        }
+      }
+    } catch (error, stack) {
+      rethrowSqlAuthorityFailure(error, stack);
+      // fall through to the initializing path (it classifies storage failures)
+    }
     try {
       await writeRunner<void>((tx, wc) async {
         final session = auth.UnitAuthSession.current;

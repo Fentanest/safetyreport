@@ -5,6 +5,7 @@ import '../../services/community_auth_service.dart';
 import '../../services/sync_operation_admission.dart';
 import '../auth/auth_commit_fence.dart';
 import '../community_store.dart';
+import '../diagnostics/runtime_diagnostics.dart';
 import 'client.dart';
 import 'run_identity.dart';
 import 'persistence.dart';
@@ -55,6 +56,7 @@ class LegacyProductAuthority {
       }.contains(failure.code);
 
   static Future<T> run<T>({
+    String legacyTrigger = 'other',
     required CommunityStore store,
     required CommunityAuthService auth,
     required UploadRunSnapshot? snapshot,
@@ -112,7 +114,10 @@ class LegacyProductAuthority {
           if (provider == null) {
             throw const AuthFenceWait('native_execution_unavailable');
           }
-          return provider.withUnit(uuid, inUnit);
+          return RuntimeDiagnostics.scope(
+            () => provider.withUnit(uuid, inUnit),
+            trigger: legacyTrigger,
+          );
         },
         null,
         openStore: () async => store,
@@ -244,6 +249,7 @@ class LegacySelectionExecutor {
     if (!LegacyProductAuthority.canAttempt) return null;
     try {
       return await LegacyProductAuthority.run(
+        legacyTrigger: 'legacy_select',
         store: store,
         auth: auth,
         snapshot: snapshot,

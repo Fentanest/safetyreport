@@ -148,8 +148,13 @@ class ChallengeRecovery {
       for (final key in candidates) {
         if (fence != null && !await fence()) break;
         final token = gate.writeToken();
-        if (await _handleCopy(key)) gate.recordWriteSuccess(token);
-        processed++;
+        // D124: only a candidate that actually wrote a decision (disposition, hold or closing record) counts as
+        // progress. A copy that is mid-settle (ack + batch, no tracking yet) writes nothing; counting it made the
+        // unit report Progress, which clears the native retry back-off.
+        if (await _handleCopy(key)) {
+          gate.recordWriteSuccess(token);
+          processed++;
+        }
         if (holds[key] == null && key.compareTo(last) > 0) last = key;
       }
       // End-of-call state, CAS on the gen that was read.

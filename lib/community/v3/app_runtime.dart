@@ -710,17 +710,28 @@ class V3AppRuntime {
       context: context,
       leaseOwner: leaseOwner,
     );
-    Future<void> consumeLegacy() async {
+    // D124: the legacy scan opens a driver + a U-C.local unit + several writes. Do that only when a read-only look
+    // says there is something to evaluate: new outbox rows, an unfinished scan, a due waiting/deferred row — or
+    // [force], set when THIS run stored/settled something that can change a legacy row's verdict. An idle run (the
+    // common case once the legacy rows are dispositioned) therefore costs no unit at all.
+    Future<void> consumeLegacy({bool force = false}) async {
       if (!LegacyProductAuthority.canAttempt) return;
-      if ((await store.db.query(
-        'outbox',
-        columns: ['event_id'],
-        limit: 1,
-      )).isEmpty) {
+      final legacyScope = LegacyScope(
+        owner: identity.owner,
+        dataset: context['dataset_key'] as String,
+        local: local,
+        fingerprint: context['contributor_fingerprint'] as String,
+        binding: {
+          for (final k in ['connection_id', 'consent_grant_id', 'writer_epoch'])
+            k: context[k],
+        },
+      );
+      if (!await LegacyOutbox.scanNeeded(store.db, legacyScope, force: force)) {
         return;
       }
       try {
         await LegacyProductAuthority.run(
+          legacyTrigger: 'legacy_scan',
           store: store,
           auth: auth,
           snapshot: fixedRunScope,
@@ -730,20 +741,7 @@ class V3AppRuntime {
               db: store.db,
               writeExecutor: authority.atomic,
               sqlState: authority.sqlState,
-              scope: LegacyScope(
-                owner: identity.owner,
-                dataset: context['dataset_key'] as String,
-                local: local,
-                fingerprint: context['contributor_fingerprint'] as String,
-                binding: {
-                  for (final k in [
-                    'connection_id',
-                    'consent_grant_id',
-                    'writer_epoch',
-                  ])
-                    k: context[k],
-                },
-              ),
+              scope: legacyScope,
               verifyOrigin: legacyOriginVerifier,
               load: loadStoredRawSnapshot,
               current: (tx) async =>
@@ -841,7 +839,8 @@ class V3AppRuntime {
           },
         );
     await queue.acknowledgeSettlements(result.settlements, state: state);
-    await consumeLegacy();
+    // second look only when this run settled something that can change a legacy row's verdict (D124)
+    await consumeLegacy(force: result.settlements.isNotEmpty);
     if (challengeJoin.takeWake()) _wakeChallengeWorker(scope);
     // Diagnostic signal (§16) for rows that kept failing transiently:
     // observable in the v3 lane, retried daily, never stalling the queue.

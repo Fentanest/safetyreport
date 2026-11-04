@@ -1,0 +1,92 @@
+// D124 (U2 S20): the upload controller must not re-run at once when the next-due time computed from state is
+// already past after a run that could not act on it (observed ~143 runs/min on the device).
+// ignore_for_file: depend_on_referenced_packages
+import 'package:fake_async/fake_async.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/upload/community_uploader.dart';
+import 'package:safetyreport/community/upload/upload_controller.dart';
+
+class _Fake implements CommunityUploader {
+  _Fake(this.result, this.due, this.onRun);
+  final String result;
+  final DateTime Function() due;
+  final void Function() onRun;
+  int runs = 0;
+  @override
+  Future<UploadRunResult> requestCommunityUpload(String trigger) async {
+    runs++;
+    onRun();
+    return UploadRunResult(runId: 'r$runs', result: result);
+  }
+
+  @override
+  Future<DateTime?> nextDueAt() async => due();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+void main() {
+  final base = DateTime.utc(2026, 11, 5, 0, 0);
+
+  test('partial result with an already-past next-due time: one hour of wall time, bounded runs', () {
+    fakeAsync((fa) {
+      DateTime now() => base.add(fa.elapsed);
+      late CommunityUploadController controller;
+      late _Fake uploader;
+      uploader = _Fake('partial', () => now().subtract(const Duration(minutes: 1)), () {
+        if (uploader.runs > 400) controller.stop(); // the pre-fix loop would spin forever
+      });
+      controller = CommunityUploadController(now: now);
+      controller.start(() async => uploader);
+      fa.elapse(const Duration(hours: 1));
+      controller.stop();
+      expect(uploader.runs, lessThan(20), reason: 'was ~143/min on the device');
+      expect(uploader.runs, greaterThanOrEqualTo(4), reason: 'still retries, with back-off');
+    });
+  });
+
+  test('back-off grows 30s, 60s, ... and is capped at 15 minutes', () {
+    fakeAsync((fa) {
+      DateTime now() => base.add(fa.elapsed);
+      late CommunityUploadController controller;
+      final gaps = <Duration>[];
+      DateTime? last;
+      late _Fake uploader;
+      uploader = _Fake('partial', () => now().subtract(const Duration(seconds: 5)), () {
+        final t = now();
+        if (last != null) gaps.add(t.difference(last!));
+        last = t;
+        if (uploader.runs > 400) controller.stop();
+      });
+      controller = CommunityUploadController(now: now);
+      controller.start(() async => uploader);
+      fa.elapse(const Duration(hours: 3));
+      controller.stop();
+      expect(gaps.first, const Duration(seconds: 30));
+      expect(gaps[1], const Duration(seconds: 60));
+      expect(gaps[2], const Duration(seconds: 120));
+      expect(gaps.reduce((a, b) => a > b ? a : b), const Duration(minutes: 15));
+    });
+  });
+
+  test('a future due time is honored and resets the streak (no extra delay)', () {
+    fakeAsync((fa) {
+      DateTime now() => base.add(fa.elapsed);
+      late CommunityUploadController controller;
+      late _Fake uploader;
+      var toggle = 0;
+      DateTime due() => (toggle++).isEven
+          ? now().subtract(const Duration(seconds: 5)) // past -> back-off
+          : now().add(const Duration(minutes: 2)); // future -> exactly that
+      uploader = _Fake('sent', due, () {
+        if (uploader.runs > 400) controller.stop();
+      });
+      controller = CommunityUploadController(now: now);
+      controller.start(() async => uploader);
+      fa.elapse(const Duration(hours: 1));
+      controller.stop();
+      expect(uploader.runs, inInclusiveRange(40, 60), reason: '30 s after a past due, then exactly the 2 minutes asked');
+    });
+  });
+}

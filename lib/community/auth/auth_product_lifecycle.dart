@@ -61,12 +61,15 @@ class AuthProductLifecycle {
         store: resources.store,
         dbUuid: resources.dbUuid,
       );
-      await resources.businessUnits.withUnit<void>(resources.dbUuid, (_) async {
-        _require(
-          await fence.readDbUuid(resources.store.db) == resources.dbUuid,
-          'db_replaced',
-        );
-      });
+      await RuntimeDiagnostics.scope(
+        () => resources.businessUnits.withUnit<void>(resources.dbUuid, (_) async {
+          _require(
+            await fence.readDbUuid(resources.store.db) == resources.dbUuid,
+            'db_replaced',
+          );
+        }),
+        trigger: 'install',
+      );
       final producer = ControllerSessionTransitions(
         AuthTransitionController(
           fence: fence,

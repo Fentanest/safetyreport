@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import '../../community_store.dart';
 import '../../catchup/auth_fence_port.dart';
 import '../../consent_catchup.dart';
+import '../../diagnostics/runtime_diagnostics.dart';
 import '../control/control_channel.dart';
 import '../control/ownership.dart';
 import 'slice_units.dart';
@@ -115,6 +116,26 @@ class CampaignSliceWiring {
   /// 업무 store를 **입장(Running) 뒤에** 열어야 하는 호출(headless wake)용이다 (R2-P2-A).
   /// [openStore]는 native status·driver 입장이 끝난 뒤에만 불린다.
   static Future<SliceResult?> runSliceLazy(
+    Future<CommunityStore?> Function() openStore,
+    String trigger, {
+    String? claimedHandle,
+    WorkerSession? session,
+    Future<bool> Function()? verify,
+    Future<bool> Function()? networkAllowed,
+  }) => RuntimeDiagnostics.scope(
+    () => _runSliceLazy(
+      openStore,
+      trigger,
+      claimedHandle: claimedHandle,
+      session: session,
+      verify: verify,
+      networkAllowed: networkAllowed,
+    ),
+    caller: session != null || claimedHandle != null ? 'worker' : 'slice',
+    trigger: trigger,
+  );
+
+  static Future<SliceResult?> _runSliceLazy(
     Future<CommunityStore?> Function() openStore,
     String trigger, {
     String? claimedHandle,

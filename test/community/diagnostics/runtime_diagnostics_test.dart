@@ -225,4 +225,40 @@ void main() {
       expect(record(lines.single)['event'], 'authInstall');
     },
   );
+
+  test('D124 caller tags: caller/trigger/run on every line inside a scope, run numbers per caller', () async {
+    final lines = <String>[];
+    RuntimeDiagnostics.sink = lines.add;
+    addTearDown(() => RuntimeDiagnostics.sink = null);
+    RuntimeDiagnostics.emit(RuntimeDiagEvent.unit, RuntimeDiagStage.entered, unit: 'U-C.local');
+    await RuntimeDiagnostics.scope(() async {
+      RuntimeDiagnostics.emit(RuntimeDiagEvent.unit, RuntimeDiagStage.entered, unit: 'U-C.local');
+      await Future<void>.delayed(Duration.zero);
+      await RuntimeDiagnostics.scope(() async {
+        // nested without a caller: keeps the outer caller and run, sets only the trigger
+        RuntimeDiagnostics.emit(RuntimeDiagEvent.unit, RuntimeDiagStage.ended, unit: 'U-C.local');
+      }, trigger: 'legacy_scan');
+    }, caller: 'auth_business', trigger: 'install');
+    await RuntimeDiagnostics.scope(() async {
+      RuntimeDiagnostics.emit(RuntimeDiagEvent.unit, RuntimeDiagStage.entered, unit: 'U-C.local');
+    }, caller: 'auth_business');
+    await RuntimeDiagnostics.scope(() async {
+      RuntimeDiagnostics.emit(RuntimeDiagEvent.unit, RuntimeDiagStage.entered, unit: 'U-N');
+    }, caller: 'slice', trigger: 'not-in-the-vocabulary');
+    Map<String, Object?> rec(int i) => jsonDecode(lines[i].substring('SR_U2 '.length)) as Map<String, Object?>;
+    expect(rec(0).containsKey('caller'), isFalse, reason: 'outside any scope: untagged (unchanged behavior)');
+    expect(rec(1)['caller'], 'auth_business');
+    expect(rec(1)['trigger'], 'install');
+    final run1 = rec(1)['run'] as int;
+    expect(rec(2)['caller'], 'auth_business');
+    expect(rec(2)['trigger'], 'legacy_scan');
+    expect(rec(2)['run'], run1);
+    expect(rec(3)['caller'], 'auth_business');
+    expect(rec(3)['trigger'], 'other');
+    expect(rec(3)['run'], run1 + 1, reason: 'a new scope is a new run');
+    expect(rec(4)['caller'], 'slice');
+    expect(rec(4)['trigger'], 'other');
+    expect(rec(4).containsKey('trigger_ref'), isTrue, reason: 'unknown text is a hash, never raw');
+    expect(lines.join(), isNot(contains('not-in-the-vocabulary')));
+  });
 }
