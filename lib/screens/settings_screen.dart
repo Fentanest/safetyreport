@@ -1349,6 +1349,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               onGuide: () =>
                   _openSupportLink(Uri.parse(SupportLinks.userGuide)),
+              onDeleteGuide: () =>
+                  _openSupportLink(Uri.parse(SupportLinks.deleteAccount)),
               onRateApp: () async {
                 final messenger = ScaffoldMessenger.of(context);
                 try {
@@ -2450,12 +2452,14 @@ class _SupportCard extends StatelessWidget {
   final VoidCallback onBugReport;
   final VoidCallback onFeatureRequest;
   final VoidCallback onGuide;
+  final VoidCallback onDeleteGuide;
   final VoidCallback onRateApp;
 
   const _SupportCard({
     required this.onBugReport,
     required this.onFeatureRequest,
     required this.onGuide,
+    required this.onDeleteGuide,
     required this.onRateApp,
   });
 
@@ -2529,6 +2533,21 @@ class _SupportCard extends StatelessWidget {
               icon: const Icon(Icons.star_outline, size: 18),
               label: const Text('Play 스토어에서 평가하기'),
               onPressed: onRateApp,
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.delete_outline, size: 18),
+              label: const Text('계정·자료 삭제 안내'),
+              onPressed: onDeleteGuide,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '카카오 연결 끊기로 공유한 자료와 계정이 삭제됩니다.',
+              style: TextStyle(
+                fontSize: 12,
+                height: 1.45,
+                color: cs.onSurfaceVariant,
+              ),
             ),
           ],
         ),
