@@ -505,7 +505,7 @@ void registerM1fAuthProduct({
           },
           wallMs: () => DateTime.now().millisecondsSinceEpoch,
           newId: newUuidV4,
-        ).runBootstrap();
+        ).runBootstrap(endCapabilityOnFailure: true);
         if (r.reason != 'BootstrapReady') {
           throw AuthFenceWait('bootstrap_${r.reason}');
         }

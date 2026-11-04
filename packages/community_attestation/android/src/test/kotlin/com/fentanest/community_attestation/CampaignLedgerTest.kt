@@ -353,6 +353,38 @@ class CampaignLedgerTest {
         error("StorageWait"){call("drain","barrierId" to uuid(),"ownerId" to "owner","generation" to 1L)}
     }
 
+    @Test fun foregroundBootstrapEndReleasesOnlyTheOwnersCapabilityAndNeverBinds() {
+        // New process with a bound DB (Recovering): the foreground owner fails its bootstrap I/O and ends it.
+        db.close();db=SQLiteDatabase.openOrCreateDatabase(file,null);l=CampaignLedger(db,uuid(),{clock},{clock})
+        assertEquals("Recovering",l.observe(engine).text("health"))
+        assertEquals(database,l.observe(engine).text("boundDbUuid"))
+        fun begin(e:String)=l.call("beginBootstrap",obj("protocol" to 1,"requestId" to uuid()),e)
+        fun end(e:String):JSONObject {
+            val s=l.observe(e)
+            return l.call("bootstrapActualEnd",obj("protocol" to 1,"requestId" to uuid(),"ledgerEpoch" to s.text("ledgerEpoch"),"processEpoch" to s.text("processEpoch")),e)
+        }
+        val first=begin(engine)
+        assertTrue(first.flag("grant"))
+        assertEquals("Busy",begin(engine).text("code"))
+        assertEquals("Busy",begin(other).text("code"))
+        // another engine cannot end it
+        assertEquals("Recovering",end(other).text("code"))
+        assertEquals("Busy",begin(engine).text("code"))
+        // the owner can; nothing is bound or created by the end itself
+        assertEquals("Recovering",end(engine).text("code"))
+        assertEquals(database,l.observe(engine).text("boundDbUuid"))
+        assertEquals("Recovering",l.observe(engine).text("health"))
+        val again=begin(engine)
+        assertTrue(again.flag("grant"))
+        // the old capability is gone: it cannot verify, the new one can
+        error("Foreign"){call("bootstrapDbVerified","capability" to first.text("capability"),"dbUuid" to database)}
+        call("bootstrapDbVerified","capability" to again.text("capability"),"dbUuid" to database)
+        assertEquals("Ready",l.observe(engine).text("health"))
+        // a Ready ledger is untouched by a late end
+        assertEquals("Ready",end(engine).text("code"))
+        assertEquals(database,l.observe(engine).text("boundDbUuid"))
+    }
+
     @Test fun participantTableAllStatesAndCoreEvents() {
         val h=driver()
         for(state in listOf("Reserved","Running","Revoking","Fenced","Ended"))for(event in listOf("enterUnit","heartbeat","beginWrite","end","revoke")) {

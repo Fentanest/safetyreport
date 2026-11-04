@@ -159,4 +159,53 @@ void main() {
       expect(requests, 0);
     },
   );
+
+  test(
+    'AUTH-REC-P2-A: transient openStore failure during bootstrap releases the capability; same-process retry reaches connected',
+    () async {
+      final before = await storage.readAll();
+      var failing = true;
+      registerM1fAuthProduct(openStore: () async => failing ? null : f.store);
+      await control.restart(recoverBoundOnBoot: true);
+      CampaignSliceWiring.invoker = FakeNative(control).invoke;
+
+      await auth.load();
+      expect(auth.state.value.phase, CommunityAccountPhase.preparing);
+      expect(
+        control.bootstrapCapability,
+        isNull,
+        reason: 'the failed bootstrap released its native capability',
+      );
+      expect((await statusClient().status()).code, 'Recovering');
+
+      failing = false; // the store is healthy again, SAME process (no restart)
+      await auth.load();
+      expect(auth.state.value.phase, CommunityAccountPhase.connected);
+      expect((await statusClient().status()).code, 'Ready');
+      expect((await statusClient().status()).data['boundDbUuid'], 'dbA');
+      expect(await storage.readAll(), before);
+      expect(requests, 0);
+    },
+  );
+
+  test(
+    'FakeNative models the Kotlin capability lifetime: Granted -> Busy until the owner ends it',
+    () async {
+      await control.restart(recoverBoundOnBoot: true);
+      final owner = FakeNative(control, engineId: 'engine-a');
+      final other = FakeNative(control, engineId: 'engine-b');
+      CampaignControlClient clientOf(FakeNative n) =>
+          CampaignControlClient(n.invoke, newRequestId: newUuidV4);
+      final a = clientOf(owner), b = clientOf(other);
+      await a.status();
+      await b.status();
+      expect((await a.beginBootstrap()).code, 'Granted');
+      expect((await a.beginBootstrap()).code, 'Busy');
+      expect((await b.beginBootstrap()).code, 'Busy');
+      await b.bootstrapActualEnd(); // not the owner: no effect
+      expect((await b.beginBootstrap()).code, 'Busy');
+      await a.bootstrapActualEnd();
+      expect((await b.beginBootstrap()).code, 'Granted');
+    },
+  );
 }

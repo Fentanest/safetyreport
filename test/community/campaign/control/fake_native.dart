@@ -21,7 +21,7 @@ class FakeNative {
   Future<Map<Object?, Object?>?> invoke(String method, Map<String, Object?> args) async {
     calls.add(method);
     const known = {
-      'processIncarnation', 'status', 'beginBootstrap', 'bootstrapDbVerified',
+      'processIncarnation', 'status', 'beginBootstrap', 'bootstrapDbVerified', 'bootstrapActualEnd',
       'enterOrCoalesceDriver', 'reserveUnit', 'enterUnit', 'heartbeat', 'revoke', 'end',
       'beginWrite', 'enterWrite', 'abandonWrite', 'actualTxnEnd', 'acquireStop', 'renewStop',
       'releaseStop', 'drain', 'beginProtected', 'enterProtected', 'closeProtected',
@@ -125,10 +125,28 @@ class FakeNative {
         if (l.currentHealth != ControlHealth.recovering) {
           throw PlatformException(code: 'InvalidTransition');
         }
+        // Kotlin control.bootstrap lifetime: one capability at a time until bootstrapDbVerified succeeds,
+        // bootstrapActualEnd (owner engine) or a new process. An unfinished one answers Busy.
+        if (h.bootstrapCapability != null) return _ok('Busy');
+        h.bootstrapCapability = rid;
+        h.bootstrapEngine = engineId;
         return _ok('Granted', grant: true, extra: {'capability': rid});
       case 'bootstrapDbVerified':
+        if (h.bootstrapCapability != a['capability'] || h.bootstrapEngine != engineId) {
+          throw PlatformException(code: 'Foreign');
+        }
         final r = await l.bootstrapDbVerified(rid, a['dbUuid'] as String);
+        if (r.status == 'Ok') {
+          h.bootstrapCapability = null;
+          h.bootstrapEngine = null;
+        }
         return _fromRes(r, {'Ok': 'Ready'});
+      case 'bootstrapActualEnd':
+        if (l.currentHealth == ControlHealth.recovering && h.bootstrapEngine == engineId) {
+          h.bootstrapCapability = null;
+          h.bootstrapEngine = null;
+        }
+        return _ok(l.currentHealth == ControlHealth.ready ? 'Ready' : 'Recovering');
       case 'enterOrCoalesceDriver':
         final r = await l.enterOrCoalesceDriver(rid, a['dbUuid'] as String);
         if (r.status == 'Denied') return _denied(r);

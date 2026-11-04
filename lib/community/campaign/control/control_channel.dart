@@ -111,6 +111,7 @@ class CampaignControlClient implements CampaignControlPort {
     'processIncarnation': {'Ready', 'Recovering'},
     'beginBootstrap': {'Granted', 'Busy'},
     'bootstrapDbVerified': {'Ready'},
+    'bootstrapActualEnd': {'Ready', 'Recovering'},
     'enterOrCoalesceDriver': {'Reserved', 'Coalesced', 'Stopped'},
     'reserveUnit': {'Reserved', 'Stopped'},
     'enterUnit': {
@@ -311,6 +312,12 @@ class CampaignControlClient implements CampaignControlPort {
     'capability': capability,
     'dbUuid': dbUuid,
   });
+
+  /// The foreground bootstrap owner ended its own bootstrap I/O WITHOUT a verified DB: releases this
+  /// engine's native bootstrap capability (Kotlin `control.bootstrap`) so the same process can ask again.
+  /// Never binds or creates anything.
+  Future<ControlReply> bootstrapActualEnd() =>
+      _call('bootstrapActualEnd', const {});
 
   Future<ControlReply> enterOrCoalesceDriver(
     String dbUuid, {

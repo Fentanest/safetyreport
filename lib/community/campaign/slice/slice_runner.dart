@@ -186,7 +186,14 @@ class CampaignSliceRunner {
   /// - capability가 없으면(이미 Ready·replay·grant:false) DB를 열지 않는다.
   /// - capability가 있을 때만 [openAndVerifyDb]로 DB를 열어 UUID를 확인/생성하고, 그 Future가
   ///   실제로 끝난 뒤 BootstrapDbVerified를 보낸다. driver 입장·유닛·계획은 이 경로에 없다.
-  Future<SliceResult> runBootstrap({WorkerSession? session}) async {
+  Future<SliceResult> runBootstrap({
+    WorkerSession? session,
+
+    /// Foreground auth install: when OUR bootstrap I/O has finished without a verified DB, tell native to
+    /// release our capability (bootstrapActualEnd) so a same-process retry is not stuck on Busy. The Worker
+    /// path leaves this false: its bootstrap channel reports the actual end itself.
+    bool endCapabilityOnFailure = false,
+  }) async {
     final open = bootstrapDb;
     if (open == null) {
       RuntimeDiagnostics.emit(
@@ -221,6 +228,18 @@ class CampaignSliceRunner {
       return r;
     }
 
+    var ownedCapability = false;
+    // Called only after our own bootstrap Future has settled (never while it can still touch the DB).
+    Future<void> releaseOwnedCapability() async {
+      if (!endCapabilityOnFailure || !ownedCapability) return;
+      ownedCapability = false;
+      try {
+        await client.bootstrapActualEnd();
+      } catch (_) {
+        // Best effort: a lost end only keeps the pre-existing Busy until the next process.
+      }
+    }
+
     try {
       final status = await client.status(); // native-only; no business I/O.
       if (status.code == 'Ready' && status.data['boundDbUuid'] != null) {
@@ -253,6 +272,7 @@ class CampaignSliceRunner {
       }
       // 최초 capability: 자기 I/O를 시작한다. 이 Future가 실제로 끝날 때까지 완료 증거는 없다.
       session?.bootstrapIoStarted = true;
+      ownedCapability = true;
       String uuid;
       try {
         uuid = await broker.runWork(bootstrapOp, open);
@@ -270,6 +290,7 @@ class CampaignSliceRunner {
           error: e,
         );
         session?.bootstrapIoEnded = true; // 예외로 끝났다 = I/O가 끝났다
+        await releaseOwnedCapability();
         return done(SliceStatus.unavailable, 'bootstrap_failed');
       }
       session?.bootstrapIoEnded = true;
@@ -281,6 +302,7 @@ class CampaignSliceRunner {
         db: uuid,
       );
       trace.add('bootstrap:${v.code == 'Ready' ? 'ready' : 'not_ready'}');
+      if (v.code != 'Ready') await releaseOwnedCapability();
       return done(
         v.code == 'Ready' ? SliceStatus.ran : SliceStatus.waiting,
         v.code == 'Ready' ? 'BootstrapReady' : 'Recovering',
@@ -293,6 +315,7 @@ class CampaignSliceRunner {
         error: e,
       );
       // 자기 I/O가 시작됐고 아직 끝나지 않았을 수는 없다(await 완료 후에만 여기 온다).
+      await releaseOwnedCapability();
       return done(SliceStatus.unavailable, e.code);
     } catch (e) {
       RuntimeDiagnostics.emit(
@@ -301,6 +324,7 @@ class CampaignSliceRunner {
         code: 'bootstrap_failed',
         error: e,
       );
+      await releaseOwnedCapability();
       return done(SliceStatus.unavailable, 'bootstrap_failed');
     }
   }

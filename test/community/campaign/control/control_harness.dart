@@ -66,6 +66,10 @@ class CH {
   final wm = FakeWm();
   int reqn = 0;
 
+  /// FakeNative: Kotlin `control.bootstrap` model (cleared by a new process).
+  String? bootstrapCapability;
+  String? bootstrapEngine;
+
   /// native 입력 검증과 같은 UUID 형식 (접두사 인자는 호환용으로 무시).
   String req([String p = 'r']) =>
       '00000000-0000-4000-8000-${(reqn++).toRadixString(16).padLeft(12, '0')}';
@@ -124,6 +128,8 @@ class CH {
     bool recoverBoundOnBoot = false,
   }) async {
     await l.close();
+    bootstrapCapability = null;
+    bootstrapEngine = null;
     await boot(config: config, recoverBoundOnBoot: recoverBoundOnBoot);
   }
 
