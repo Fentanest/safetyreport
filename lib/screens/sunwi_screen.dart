@@ -155,7 +155,7 @@ class _SunwiSectionState extends State<SunwiSection>
         onProgress: (completed, total, label) {
           if (!mounted) return;
           setState(() {
-            _statusMessage = '전국 신고현황 수집 중... ($completed/$total) $label';
+            _statusMessage = '전국 신고현황을 불러오는 중... ($completed/$total) $label';
           });
         },
       );
@@ -175,7 +175,7 @@ class _SunwiSectionState extends State<SunwiSection>
       setState(() {
         _error = e.toString().replaceFirst('Exception: ', '');
         if (_payload != null) {
-          _statusMessage = '새 동기화에 실패해 기존 데이터를 유지합니다.';
+          _statusMessage = '새로 불러오지 못해 기존 데이터를 그대로 보여 줘요.';
         }
       });
     } finally {
@@ -386,7 +386,7 @@ class _SunwiSectionState extends State<SunwiSection>
             const CircularProgressIndicator(),
             const SizedBox(height: 16),
             Text(
-              _statusMessage.isEmpty ? '신고현황을 불러오는 중입니다.' : _statusMessage,
+              _statusMessage.isEmpty ? '신고현황을 불러오는 중이에요.' : _statusMessage,
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 13, height: 1.5),
             ),
@@ -397,7 +397,7 @@ class _SunwiSectionState extends State<SunwiSection>
   }
 
   Widget _buildEmptyOrErrorState() {
-    final message = _error ?? '표시할 신고현황 데이터가 없습니다.';
+    final message = _error ?? '표시할 신고현황 데이터가 없어요.';
     return Card(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
@@ -435,8 +435,8 @@ class _SunwiSectionState extends State<SunwiSection>
   Widget _buildInfoCard() {
     final payload = _payload!;
     final failedText = payload.failedCount > 0
-        ? '일부 지역 실패 ${payload.failedCount}건'
-        : '실패 지역 없음';
+        ? '일부 지역을 불러오지 못했어요 (${payload.failedCount}건)'
+        : '불러오지 못한 지역 없음';
     final periodLabel = payload.periodLabel.isEmpty
         ? '집계 기간 없음'
         : payload.periodLabel;
@@ -526,7 +526,7 @@ class _SunwiSectionState extends State<SunwiSection>
                 color: context.sr.textDisabled,
               ),
               const SizedBox(height: 12),
-              const Text('표시 가능한 신고현황 데이터가 없습니다.', textAlign: TextAlign.center),
+              const Text('표시할 신고현황 데이터가 없어요.', textAlign: TextAlign.center),
             ],
           ),
         ),
@@ -558,7 +558,7 @@ class _SunwiSectionState extends State<SunwiSection>
             ),
             const SizedBox(height: 14),
             Text(
-              '대분류와 소분류는 5초마다 자동으로 전환됩니다.',
+              '대분류와 소분류는 5초마다 자동으로 바뀌어요.',
               style: TextStyle(fontSize: 12, color: context.sr.textSecondary),
             ),
             const SizedBox(height: 10),
@@ -635,7 +635,7 @@ class _SunwiSectionState extends State<SunwiSection>
         borderRadius: BorderRadius.circular(SrRadius.lg),
       ),
       child: Text(
-        '이번 기간 데이터가 없습니다.',
+        '이번 기간 데이터가 없어요.',
         textAlign: TextAlign.center,
         style: TextStyle(color: context.sr.textSecondary),
       ),

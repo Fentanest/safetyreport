@@ -965,7 +965,7 @@ class ReportProvider with ChangeNotifier {
     }
     if (excludeWithdraw != null) {
       if (!await prefs.setBool('standaloneExcludeWithdraw', excludeWithdraw)) {
-        throw StateError('취하 제외 설정을 저장하지 못했습니다.');
+        throw StateError('취하 제외 설정을 저장하지 못했어요.');
       }
     }
     if (useRepresentativeRecords != null) {
@@ -973,7 +973,7 @@ class ReportProvider with ChangeNotifier {
         'standaloneUseRepresentativeRecords',
         useRepresentativeRecords,
       )) {
-        throw StateError('대표건 설정을 저장하지 못했습니다.');
+        throw StateError('대표건 설정을 저장하지 못했어요.');
       }
     }
     if (sourceEpoch != accountConfigEpoch ||
@@ -1067,7 +1067,7 @@ class ReportProvider with ChangeNotifier {
         startupDatabasePending.value = false;
       }
     } catch (e) {
-      _errorMessage = '초기화 실패: $e';
+      _errorMessage = '앱을 시작하지 못했어요: $e';
       ReviewPromptService.markSessionError();
     } finally {
       _isInitialized = true;
@@ -1213,7 +1213,7 @@ class ReportProvider with ChangeNotifier {
         await CommunityUploadHooks.cancelBackgroundJobsNow();
       }
     } catch (e) {
-      _errorMessage = '게이트 통과 후 시작 실패: $e';
+      _errorMessage = '앱을 시작하지 못했어요: $e';
       notifyListeners();
     }
   }
@@ -1398,7 +1398,7 @@ class ReportProvider with ChangeNotifier {
     try {
       final candidate = username.trim().toLowerCase();
       if (candidate.isEmpty) {
-        throw ForeignDatabaseException('안전신문고 로그인 계정을 확인할 수 없습니다.');
+        throw ForeignDatabaseException('안전신문고 로그인 계정을 확인하지 못했어요.');
       }
       final previous =
           _preparedOfficialId ?? _standaloneUsername.trim().toLowerCase();
@@ -1650,8 +1650,8 @@ class ReportProvider with ChangeNotifier {
     } catch (e) {
       if (epoch != _datasetEpoch) return;
       _errorMessage = _appMode == AppMode.standalone
-          ? '로컬 DB 오류: $e'
-          : '서버 연결 실패: $e';
+          ? '휴대폰 DB 오류: $e'
+          : '서버에 연결하지 못했어요: $e';
       _stats = null;
     } finally {
       _endLoad(notify: epoch == _datasetEpoch);
@@ -1834,7 +1834,7 @@ class ReportProvider with ChangeNotifier {
       _loadedCategories.add(category);
     } catch (e) {
       if (epoch != _datasetEpoch) return;
-      _errorMessage = '${_categoryLabel(category)} 내역 로드 실패: $e';
+      _errorMessage = '${_categoryLabel(category)} 내역을 불러오지 못했어요: $e';
       ReviewPromptService.markSessionError();
     } finally {
       _endLoad(notify: epoch == _datasetEpoch);
@@ -1899,7 +1899,7 @@ class ReportProvider with ChangeNotifier {
       }
     } catch (e) {
       if (epoch != _datasetEpoch) return;
-      _errorMessage = '중복차량 내역 로드 실패: $e';
+      _errorMessage = '중복차량 내역을 불러오지 못했어요: $e';
       ReviewPromptService.markSessionError();
     } finally {
       _endLoad(notify: epoch == _datasetEpoch);
@@ -2012,7 +2012,7 @@ class ReportProvider with ChangeNotifier {
   }) async {
     final numbers = reports.map((r) => r.reportNumber).toSet();
     if (numbers.any(_ratingInFlight.contains)) {
-      throw StateError('이미 별점을 처리 중인 신고가 있습니다. 완료 후 다시 시도하세요.');
+      throw StateError('이미 별점을 주는 신고가 있어요. 끝난 뒤 다시 시도해 주세요.');
     }
     _ratingInFlight.addAll(numbers);
     final epoch = _datasetEpoch;

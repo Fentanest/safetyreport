@@ -157,11 +157,11 @@ class _SetupScreenState extends State<SetupScreen> {
       final proceed = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Text('PC 버전 DB 가져오기 취소'),
+          title: const Text('서버 DB 가져오기 취소'),
           content: const Text(
-            '받아 둔 PC 버전 DB를 아직 가져오지 않았습니다.\n'
-            'Demo로 들어가면 이 가져오기를 취소합니다. 받은 파일은 지우지 않으므로 '
-            '나중에 설정 > 데이터 관리 > DB 복원으로 가져올 수 있습니다.',
+            '받아 둔 서버 DB를 아직 가져오지 않았어요.\n'
+            'Demo로 들어가면 가져오기가 취소돼요. 받은 파일은 지우지 않으니 '
+            '나중에 설정 > 데이터 관리 > DB 복원으로 가져올 수 있어요.',
           ),
           actions: [
             TextButton(
@@ -195,7 +195,7 @@ class _SetupScreenState extends State<SetupScreen> {
       await prefs.remove(AppPrefsKeys.pendingDbImport);
       _finishSetup();
     } catch (e) {
-      if (mounted) setState(() => _errorMessage = '데모 데이터 준비 실패: $e');
+      if (mounted) setState(() => _errorMessage = '데모 데이터를 준비하지 못했어요: $e');
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -226,7 +226,7 @@ class _SetupScreenState extends State<SetupScreen> {
       );
       if (!mounted) return;
       if (!result.isOk) {
-        setState(() => _errorMessage = result.message ?? '서버에 연결할 수 없습니다.');
+        setState(() => _errorMessage = result.message ?? '서버에 연결하지 못했어요.');
         return;
       }
       await context.read<ReportProvider>().setConfig(result.normalizedUrl, key);
@@ -234,7 +234,7 @@ class _SetupScreenState extends State<SetupScreen> {
       _finishSetup();
     } catch (e) {
       if (!mounted) return;
-      setState(() => _errorMessage = '서버에 연결할 수 없습니다.\n$e');
+      setState(() => _errorMessage = '서버에 연결하지 못했어요.\n$e');
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -319,7 +319,7 @@ class _SetupScreenState extends State<SetupScreen> {
         if (mounted) {
           setState(
             () => _errorMessage =
-                'DB 가져오기를 마치지 못해 Standalone 모드를 켜지 않았습니다. 다시 로그인하면 다시 시도합니다.',
+                'DB 가져오기를 마치지 못해 Standalone 모드를 켜지 않았어요. 다시 로그인하면 다시 시도해요.',
           );
         }
         return;
@@ -372,10 +372,10 @@ class _SetupScreenState extends State<SetupScreen> {
       context: context,
       barrierDismissible: false,
       builder: (ctx) => AlertDialog(
-        title: const Text('PC 버전 DB 복원'),
+        title: const Text('이전 서버 DB 복원'),
         content: const Text(
-          'PC 버전의 DB를 복원할 예정이면 동기화하기 전에 복원해 주세요.\n'
-          'PC 버전에서 DB를 백업한 뒤 설정 > 데이터 관리 > DB 복원을 이용하면 됩니다.',
+          '이전에 쓰던 서버의 DB를 가져올 예정이면 동기화하기 전에 먼저 가져와 주세요.\n'
+          '서버에서 DB를 백업한 뒤 설정 > 데이터 관리 > DB 복원을 누르면 돼요.',
         ),
         actions: [
           FilledButton(
@@ -412,8 +412,8 @@ class _SetupScreenState extends State<SetupScreen> {
                     SelectableText(action.path),
                     const SizedBox(height: 12),
                     const Text(
-                      '다시 시도하면 같은 파일로 다시 가져옵니다. '
-                      '버리면 빈 DB 로 시작하고, 파일은 위 위치에 그대로 남습니다.',
+                      '다시 시도하면 같은 파일로 다시 가져와요. '
+                      '버리면 빈 DB로 시작하고, 파일은 위 위치에 그대로 남아요.',
                     ),
                   ],
                 ),
@@ -456,7 +456,7 @@ class _SetupScreenState extends State<SetupScreen> {
       case PendingDbImportStatus.discarded:
         showSrSnackOn(
           messenger,
-          'DB 가져오기를 버리고 빈 DB 로 시작합니다. 파일: ${outcome.action?.path}',
+          'DB 가져오기를 버리고 빈 DB로 시작해요. 파일: ${outcome.action?.path}',
           kind: SrSnackKind.warning,
           duration: const Duration(seconds: 8),
         );
@@ -520,7 +520,7 @@ class _SetupScreenState extends State<SetupScreen> {
             color: Theme.of(context).colorScheme.primary,
             title: 'Client 모드',
             description:
-                '직접 구축한 크롤링 서버와 연결합니다.\n자동 크롤링, 통계, 파일 관리 등 모든 기능을 사용할 수 있습니다.',
+                '내 서버와 연결합니다.\n자동 동기화, 통계, 파일 관리 등 모든 기능을 사용할 수 있습니다.',
             onTap: () => _selectMode(AppMode.server),
           ),
           const SizedBox(height: 16),
@@ -798,7 +798,7 @@ class _SetupScreenState extends State<SetupScreen> {
                 SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    '비밀번호는 RSA 암호화 후 안전신문고 서버에 전송됩니다. 자동 재로그인을 위해 기기의 보안 저장소(암호화)에 저장됩니다.',
+                    '비밀번호는 암호화해서 안전신문고 서버로 보냅니다. 자동 로그인을 위해 휴대폰의 보안 저장소에도 암호화해 저장합니다.',
                     style: TextStyle(
                       fontSize: 12,
                       color: context.sr.textSecondary,

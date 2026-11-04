@@ -248,7 +248,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       }
       showSrSnack(
         context,
-        '설정을 저장하지 못했습니다. 연결 상태를 확인하고 다시 시도해 주세요.',
+        '설정을 저장하지 못했어요. 연결 상태를 확인하고 다시 시도해 주세요.',
         kind: SrSnackKind.error,
       );
     } finally {
@@ -340,7 +340,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!compatibility.isOk) {
         setState(
           () => _testResult = _TestResult.error(
-            compatibility.message ?? 'PC 서버 버전을 확인할 수 없습니다.',
+            compatibility.message ?? '서버 버전을 확인하지 못했어요.',
           ),
         );
         return;
@@ -362,36 +362,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
           final json = jsonDecode(response.body);
           final total = json['data']?['total'] ?? '?';
           setState(() {
-            _testResult = _TestResult.success('연결 성공! 총 $total건 조회됨');
+            _testResult = _TestResult.success('연결됐어요. 총 $total건을 불러왔어요.');
           });
         } catch (_) {
           setState(() {
             _testResult = _TestResult.warn(
-              '상태 $status 응답 수신, JSON 파싱 실패\n응답: $body',
+              '서버 응답을 읽지 못했어요. (상태 $status)\n응답: $body',
             );
           });
         }
       } else if (status == 401) {
         setState(() {
           _testResult = _TestResult.error(
-            'API 키 인증 실패 (401)\nAPI 키를 확인해주세요.\n응답: $body',
+            'API 키가 맞지 않아요. (401)\nAPI 키를 확인해 주세요.\n응답: $body',
           );
         });
       } else if (status == 302 || (status == 200 && body.contains('<html'))) {
         setState(() {
           _testResult = _TestResult.error(
-            '로그인 페이지로 리다이렉트됨 ($status)\n서버의 /api/v1/ 경로가 세션 인증을 우회하도록 설정되어 있는지 확인하세요.\n응답: $body',
+            '로그인 페이지로 넘어갔어요. ($status)\n서버의 /api/v1/ 주소가 로그인 없이 열리도록 설정됐는지 확인해 주세요.\n응답: $body',
           );
         });
       } else {
         setState(() {
-          _testResult = _TestResult.warn('예상치 못한 응답: $status\n$body');
+          _testResult = _TestResult.warn('예상하지 못한 응답이 왔어요: $status\n$body');
         });
       }
     } on Exception catch (e) {
       if (!mounted) return;
       setState(() {
-        _testResult = _TestResult.error('연결 실패: $e');
+        _testResult = _TestResult.error('연결하지 못했어요: $e');
       });
     } finally {
       if (mounted) setState(() => _testing = false);
@@ -403,7 +403,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final url = _urlController.text.trim();
     final key = _apiController.text.trim();
     if (url.isEmpty || key.isEmpty) {
-      showSrSnack(context, '모든 필드를 입력해주세요.');
+      showSrSnack(context, '모든 칸을 입력해 주세요.');
       return;
     }
     setState(() {
@@ -419,7 +419,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         );
       } catch (e) {
         if (mounted) {
-          setState(() => _testResult = _TestResult.error('서버에 연결할 수 없습니다: $e'));
+          setState(() => _testResult = _TestResult.error('서버에 연결하지 못했어요: $e'));
         }
         return;
       } finally {
@@ -429,7 +429,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!result.isOk) {
         setState(
           () => _testResult = _TestResult.error(
-            result.message ?? '서버에 연결할 수 없습니다.',
+            result.message ?? '서버에 연결하지 못했어요.',
           ),
         );
         return;
@@ -442,7 +442,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (mounted) {
         showSrSnack(
           context,
-          '설정이 저장되었습니다. 데이터를 불러오는 중...',
+          '설정을 저장했어요. 데이터를 불러오는 중...',
           kind: SrSnackKind.success,
         );
       }
@@ -588,7 +588,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             Navigator.pop(ctx);
                             showSrSnack(
                               context,
-                              isDemoLogin ? '데모 모드 전환 완료' : '재로그인 완료',
+                              isDemoLogin ? '데모 모드로 바꿨어요' : '다시 로그인했어요',
                               kind: SrSnackKind.success,
                             );
                           }
@@ -680,15 +680,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
         }
       }
       if (saved == null && mounted) {
-        showSrSnack(context, 'DB 저장을 취소했습니다.');
+        showSrSnack(context, 'DB 저장을 취소했어요.');
       }
     } on DownloadCancelled {
       if (mounted) {
-        showSrSnack(context, 'DB 백업을 취소했습니다.');
+        showSrSnack(context, 'DB 백업을 취소했어요.');
       }
     } catch (e) {
       if (mounted) {
-        showSrSnack(context, 'DB 백업 실패: $e', kind: SrSnackKind.error);
+        showSrSnack(context, 'DB를 백업하지 못했어요: $e', kind: SrSnackKind.error);
       }
     } finally {
       if (staged != null && await staged.exists()) await staged.delete();
@@ -716,7 +716,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       }
     }
     if (mainDb == null || mainDb.path == null) {
-      throw Exception('.db 본파일을 함께 선택해주세요.');
+      throw Exception('.db 파일도 함께 선택해 주세요.');
     }
 
     final stageDir = await Directory.systemTemp.createTemp(
@@ -757,10 +757,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('직전 DB 로 되돌리기'),
+        title: const Text('직전 DB로 되돌리기'),
         content: const Text(
-          '마지막 가져오기·복원 직전의 DB 로 되돌립니다.\n'
-          '지금 DB 도 사본으로 남기므로 다시 되돌릴 수 있습니다.\n계속하시겠습니까?',
+          '마지막으로 DB를 가져오거나 복원하기 직전 상태로 되돌려요.\n'
+          '지금 DB도 사본으로 남겨서 다시 되돌릴 수 있어요.\n계속할까요?',
         ),
         actions: [
           TextButton(
@@ -783,12 +783,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!mounted) return;
       showSrSnack(
         context,
-        done ? '직전 DB 로 되돌렸습니다.' : '되돌릴 사본이 없습니다.',
+        done ? '직전 DB로 되돌렸어요.' : '되돌릴 사본이 없어요.',
         kind: done ? SrSnackKind.success : SrSnackKind.error,
       );
     } catch (e) {
       if (mounted) {
-        showSrSnack(context, '되돌리기 실패: $e', kind: SrSnackKind.error);
+        showSrSnack(context, '되돌리지 못했어요: $e', kind: SrSnackKind.error);
       }
     } finally {
       if (mounted) setState(() => _isRestoringDb = false);
@@ -822,12 +822,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (result.isEmpty) return;
 
     final dialogMsg = isStandalone
-        ? '선택한 .db 파일 형식을 자동 감지합니다.\n'
-              '모바일 백업이면 그대로 복원하고, PC 버전 DB면 앱 형식으로 변환합니다.\n'
-              '같은 폴더에 -wal/-shm 파일이 있으면 함께 반영합니다.\n'
-              '계속하시겠습니까?'
-        : '서버의 DB가 선택한 파일로 교체됩니다. (서버 형식·모바일 형식 모두 자동 감지)\n'
-              '서버는 기존 DB를 자동 백업합니다.\n계속하시겠습니까?';
+        ? '선택한 .db 파일의 형식을 자동으로 확인해요.\n'
+              '이 앱에서 만든 백업이면 그대로 복원하고, 이전에 쓰던 서버의 DB면 앱 형식으로 바꿔서 가져와요.\n'
+              '같은 폴더에 -wal/-shm 파일이 있으면 함께 반영해요.\n'
+              '계속할까요?'
+        : '서버의 DB가 선택한 파일로 바뀌어요. (서버 DB와 앱 백업 모두 쓸 수 있어요)\n'
+              '서버는 기존 DB를 자동으로 백업해요.\n계속할까요?';
 
     if (!mounted) return;
     final confirmed = await showDialog<bool>(
@@ -868,7 +868,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           await LocalDbService.replaceFromBackup(selectedPath);
         } else {
           throw Exception(
-            '알 수 없는 DB 형식입니다. PC 버전 DB 또는 모바일 백업 .db 파일만 사용할 수 있습니다.',
+            '알 수 없는 DB 파일이에요. 이전 서버의 DB나 이 앱의 백업(.db) 파일만 쓸 수 있어요.',
           );
         }
 
@@ -878,8 +878,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           showSrSnack(
             context,
             kind == 'server'
-                ? 'PC 버전 DB 변환 복원이 완료되었습니다.'
-                : '모바일 백업 복원이 완료되었습니다.',
+                ? '이전 서버의 DB를 앱 형식으로 바꿔 복원했어요.'
+                : '앱 백업을 복원했어요.',
             kind: SrSnackKind.success,
           );
         }
@@ -892,7 +892,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           final imported = res['imported'];
           showSrSnack(
             context,
-            '서버 DB 복원 완료 (${kind == 'mobile' ? '모바일→서버 변환' : '서버 형식'}, $imported건)',
+            '서버 DB를 복원했어요 (${kind == 'mobile' ? '앱 백업을 서버 형식으로 변환' : '서버 DB'}, $imported건)',
             kind: SrSnackKind.success,
           );
         }
@@ -900,7 +900,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       return; // 아래 standalone 전용 블록 스킵
     } catch (e) {
       if (mounted) {
-        showSrSnack(context, 'DB 복원 실패: $e', kind: SrSnackKind.error);
+        showSrSnack(context, 'DB를 복원하지 못했어요: $e', kind: SrSnackKind.error);
       }
     } finally {
       if (mounted) setState(() => _isRestoringDb = false);
@@ -927,7 +927,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final isStandalone = p.appMode == AppMode.standalone;
     if (isStandalone) {
       // 모바일 일원화(2026-10-24): PC 버전 서비스 종료로 Client 전환을 열지 않는다(코드는 남겨 둔다).
-      showSrSnack(context, 'PC 버전 서비스가 종료되어 연결 방식을 바꿀 수 없습니다.');
+      showSrSnack(context, '서버 연결 방식은 서비스가 끝나서 바꿀 수 없어요.');
       return;
     } else {
       await _confirmServerToStandalone();
@@ -943,10 +943,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       builder: (ctx) => AlertDialog(
         title: const Text('Client 모드로 전환'),
         content: const Text(
-          '현재 Standalone DB 를 자동으로 백업한 후 Client 모드로 전환됩니다.\n'
+          '지금 Standalone DB를 자동으로 백업한 뒤 Client 모드로 바꿔요.\n'
           '백업 위치: Documents/mysafetyreport/\n'
-          '(저장할 수 없으면 Download/mysafetyreport/)\n\n'
-          '계속하시겠습니까?',
+          '(저장하지 못하면 Download/mysafetyreport/)\n\n'
+          '계속할까요?',
         ),
         actions: [
           TextButton(
@@ -982,7 +982,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } catch (e) {
       // 백업 실패해도 모드 전환 자체는 진행 (사용자가 명시 요청)
       if (mounted) {
-        showSrSnack(context, '백업 실패 (모드 전환은 진행): $e', kind: SrSnackKind.error);
+        showSrSnack(context, '백업하지 못했어요 (모드 전환은 계속해요): $e', kind: SrSnackKind.error);
       }
     }
 
@@ -992,7 +992,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (backupPath != null) {
         showSrSnack(
           context,
-          '백업 완료: $backupPath',
+          '백업을 마쳤어요: $backupPath',
           kind: SrSnackKind.success,
           duration: const Duration(seconds: 4),
         );
@@ -1017,7 +1017,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             mainAxisSize: MainAxisSize.min,
             children: [
               const Text(
-                '기존 데이터를 어떻게 시작할지 선택해주세요.',
+                '기존 데이터를 어떻게 시작할지 골라 주세요.',
                 style: TextStyle(fontSize: 13),
               ),
               const SizedBox(height: 16),
@@ -1025,8 +1025,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 icon: Icons.cloud_download,
                 title: '서버 DB 받아 변환',
                 subtitle:
-                    '현재 Client 서버에서 DB 를 받아 모바일 형식으로 변환.\n'
-                    '서버 데이터를 Standalone 에 그대로 가져옴.',
+                    '내 서버에서 DB를 받아 앱 형식으로 바꿔요.\n'
+                    '서버 데이터를 Standalone에 그대로 가져와요.',
                 onTap: () => Navigator.pop(ctx, 'server'),
               ),
               const SizedBox(height: 8),
@@ -1034,15 +1034,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 icon: Icons.folder_open,
                 title: '백업 파일 선택',
                 subtitle:
-                    '.db 파일을 직접 찾아 선택합니다.\n'
-                    '서버 live DB라면 같은 폴더의 -wal/-shm도 함께 반영합니다.',
+                    '.db 파일을 직접 찾아 선택해요.\n'
+                    '서버에서 쓰던 DB라면 같은 폴더의 -wal/-shm도 함께 반영해요.',
                 onTap: () => Navigator.pop(ctx, 'pick_backup'),
               ),
               const SizedBox(height: 8),
               _ChoiceTile(
                 icon: Icons.add_circle_outline,
                 title: '처음부터 시작',
-                subtitle: '빈 DB 로 시작. 로그인 후 첫 동기화로 안전신문고에서 모두 가져옴.',
+                subtitle: '빈 DB로 시작해요. 로그인 후 첫 동기화로 안전신문고에서 모두 가져와요.',
                 onTap: () => Navigator.pop(ctx, 'fresh'),
               ),
             ],
@@ -1071,7 +1071,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         }
       } catch (e) {
         if (mounted) {
-          showSrSnack(context, '서버 DB 다운로드 실패: $e', kind: SrSnackKind.error);
+          showSrSnack(context, '서버 DB를 받지 못했어요: $e', kind: SrSnackKind.error);
         }
         return;
       }
@@ -1141,12 +1141,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
         pendingAction = ConvertServerDbAction(target.path);
       } on DownloadCancelled {
         if (mounted) {
-          showSrSnack(context, '서버 DB 다운로드를 취소했습니다. 모드는 바꾸지 않았습니다.');
+          showSrSnack(context, '서버 DB 받기를 취소했어요. 모드는 바꾸지 않았어요.');
         }
         return;
       } catch (e) {
         if (mounted) {
-          showSrSnack(context, '서버 DB 다운로드 실패: $e', kind: SrSnackKind.error);
+          showSrSnack(context, '서버 DB를 받지 못했어요: $e', kind: SrSnackKind.error);
         }
         return;
       } finally {
@@ -1162,7 +1162,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         pendingAction = DetectAndApplyDbFileAction(selectedPath);
       } catch (e) {
         if (mounted) {
-          showSrSnack(context, '백업 파일 선택 실패: $e', kind: SrSnackKind.error);
+          showSrSnack(context, '백업 파일을 선택하지 못했어요: $e', kind: SrSnackKind.error);
         }
         return;
       }
@@ -1211,7 +1211,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _openSupportLink(Uri url) async {
     final ok = await launchUrl(url, mode: LaunchMode.externalApplication);
     if (!ok && mounted) {
-      showSrSnack(context, '브라우저를 열 수 없습니다.', kind: SrSnackKind.error);
+      showSrSnack(context, '브라우저를 열지 못했어요.', kind: SrSnackKind.error);
     }
   }
 
@@ -1219,7 +1219,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final url = Uri.parse(_officialSafetyReportUrl);
     final ok = await launchUrl(url, mode: LaunchMode.externalApplication);
     if (!ok && mounted) {
-      showSrSnack(context, '브라우저를 열 수 없습니다.', kind: SrSnackKind.error);
+      showSrSnack(context, '브라우저를 열지 못했어요.', kind: SrSnackKind.error);
     }
   }
 
@@ -1358,7 +1358,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 } catch (_) {
                   showSrSnackOn(
                     messenger,
-                    'Play 스토어를 열 수 없습니다.',
+                    'Play 스토어를 열지 못했어요.',
                     kind: SrSnackKind.error,
                   );
                 }
@@ -1554,7 +1554,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'Cloudflare Tunnel 또는 서버 주소를 입력하세요.',
+                        '내 서버 주소를 입력해 주세요.',
                         style: TextStyle(color: mutedColor, fontSize: 13),
                       ),
                       const SizedBox(height: 16),
@@ -1603,7 +1603,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   Clipboard.setData(
                                     ClipboardData(text: _apiController.text),
                                   );
-                                  showSrSnack(context, 'API 키가 복사되었습니다.');
+                                  showSrSnack(context, 'API 키를 복사했어요.');
                                 },
                               ),
                             ],
@@ -1699,7 +1699,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        '앱 종료 후에도 크롤링 시작·완료 이벤트를 실시간으로 알림으로 받습니다.\n상단 상태바에 지속 알림이 표시됩니다.',
+                        '앱을 닫아도 서버의 동기화 시작·완료 소식을 바로 알림으로 받아요.\n상단 상태바에 알림이 계속 표시돼요.',
                         style: TextStyle(
                           color: mutedColor,
                           fontSize: 12,
@@ -1904,7 +1904,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           const SizedBox(width: 8),
                           Flexible(
                             child: Text(
-                              '크롤링 자동 저장',
+                              '동기화 후 자동 저장',
                               style: TextStyle(
                                 fontSize: 16,
                                 fontWeight: FontWeight.bold,
@@ -1924,7 +1924,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        '크롤링 완료 후 자동으로 내보내기를 실행합니다.',
+                        '동기화가 끝나면 자동으로 내보내요.',
                         style: TextStyle(color: mutedColor, fontSize: 12),
                       ),
                       const SizedBox(height: 12),
@@ -1935,7 +1935,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           style: TextStyle(fontSize: 14),
                         ),
                         subtitle: const Text(
-                          '크롤링 완료 후 서버에 Excel 파일을 자동 생성합니다.',
+                          '동기화가 끝나면 서버에 Excel 파일을 자동으로 만들어요.',
                           style: TextStyle(fontSize: 12),
                         ),
                         value: _autoExportExcel,
@@ -1952,7 +1952,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           style: TextStyle(fontSize: 14),
                         ),
                         subtitle: const Text(
-                          '크롤링 완료 후 구글 시트에 자동 업로드합니다.',
+                          '동기화가 끝나면 구글 시트에 자동으로 올려요.',
                           style: TextStyle(fontSize: 12),
                         ),
                         value: _autoExportSheet,
@@ -2078,8 +2078,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     const SizedBox(height: 4),
                     Text(
                       isStandalone
-                          ? '신고 목록·대시보드·통계에 함께 적용됩니다. 변경 시 데이터가 즉시 갱신됩니다.'
-                          : '신고 목록·대시보드·통계에 함께 적용되며 웹앱 설정과 동기화됩니다. 변경 시 데이터가 즉시 갱신됩니다.',
+                          ? '신고 목록·대시보드·통계에 함께 적용돼요. 바꾸면 데이터가 바로 갱신돼요.'
+                          : '신고 목록·대시보드·통계에 함께 적용되고 서버 설정과도 맞춰져요. 바꾸면 데이터가 바로 갱신돼요.',
                       style: TextStyle(color: mutedColor, fontSize: 12),
                     ),
                     const SizedBox(height: 12),
@@ -2107,7 +2107,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         style: TextStyle(fontSize: 14),
                       ),
                       subtitle: const Text(
-                        '전체 신고 조회, 차량/주소 검색, 대시보드, 통계 등의 기본 집계 기준을 대표건 1건으로 맞춥니다.\n비활성화할 경우 원본 신고 row를 모두 반영합니다. 검토 필요 그룹은 항상 child 전체를 보여줍니다.',
+                        '신고 조회, 차량·주소 검색, 대시보드, 통계에서 중복 신고를 대표 신고 1건으로 묶어 셉니다.\n끄면 중복 신고도 모두 따로 셉니다. 검토가 필요한 중복 묶음은 항상 신고를 전부 보여줍니다.',
                         style: TextStyle(fontSize: 12),
                       ),
                       value: _useRepresentativeRecords,

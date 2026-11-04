@@ -60,9 +60,9 @@ String describeDbFailure(
 }) {
   if (!includeDetails) {
     return switch (classifyDbFailure(error)) {
-      DbFailureKind.locked => 'DB가 다른 작업에서 사용 중입니다. 잠시 뒤 다시 시도해 주세요.',
-      DbFailureKind.storageFull => '저장공간이 부족해 DB를 준비하지 못했습니다. 여유 공간을 확보해 주세요.',
-      DbFailureKind.other => 'DB를 준비하지 못했습니다. 앱을 다시 실행한 뒤 시도해 주세요.',
+      DbFailureKind.locked => 'DB가 다른 작업에서 사용 중이에요. 잠시 뒤 다시 시도해 주세요.',
+      DbFailureKind.storageFull => '저장공간이 부족해 DB를 준비하지 못했어요. 휴대폰 공간을 비워 주세요.',
+      DbFailureKind.other => 'DB를 준비하지 못했어요. 앱을 다시 실행한 뒤 시도해 주세요.',
     };
   }
   var text = '${error.runtimeType}: $error';

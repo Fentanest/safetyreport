@@ -511,20 +511,20 @@ class DbOptimize {
         DbOptimizeState.update(
           state: 'paused',
           stage: 'waiting_rebuild',
-          message: '초기화가 끝나면 이어서 합니다',
+          message: '초기화가 끝나면 이어서 해요',
         );
         if (first) {
-          DbOptimizeState.appendLog('초기화가 끝나면 시작합니다');
+          DbOptimizeState.appendLog('초기화가 끝나면 시작해요');
           first = false;
         }
       } else if ((isSyncing?.call() ?? false)) {
         DbOptimizeState.update(
           state: 'paused',
           stage: 'waiting_crawl',
-          message: '동기화가 끝나면 이어서 합니다',
+          message: '동기화가 끝나면 이어서 해요',
         );
         if (first) {
-          DbOptimizeState.appendLog('동기화가 끝나면 시작합니다');
+          DbOptimizeState.appendLog('동기화가 끝나면 시작해요');
           first = false;
         }
       } else {
@@ -765,7 +765,7 @@ class DbOptimize {
         if (outcome.ran) break;
         if (!DateTime.now().isBefore(leaseDeadline)) {
           DbOptimizeState.appendLog(
-            '${report.id} 저장 대기(다른 엔진이 처리 중, 다음에 다시 시도합니다)',
+            '${report.id} 저장 대기(다른 작업이 처리 중이라 다음에 다시 시도해요)',
           );
           throw SaveTransient('lease_busy');
         }
@@ -975,12 +975,12 @@ class DbOptimize {
           tally(skipped: retryExceededReason);
         }
         DbOptimizeState.appendLog(
-          '$reportId 보류(일시 실패 계속, 다음 회차에 다시 시도합니다'
+          '$reportId 보류(일시 실패가 계속돼 다음 회차에 다시 시도해요'
           '${note.isEmpty ? '' : ': $note'})',
         );
       } else {
         DbOptimizeState.appendLog(
-          '$reportId 일시 실패($note), 나중에 다시 시도합니다($count/$maxRetryAttempts)',
+          '$reportId 일시 실패($note), 나중에 다시 시도해요($count/$maxRetryAttempts)',
         );
       }
     }
@@ -996,7 +996,7 @@ class DbOptimize {
     void carryNext(String reportId, String note) {
       holds.add(reportId);
       DbOptimizeState.appendLog(
-        '$reportId 다음 회차에 다시 시도합니다($note)',
+        '$reportId 다음 회차에 다시 시도해요($note)',
       );
     }
 
@@ -1103,10 +1103,10 @@ class DbOptimize {
         DbOptimizeState.update(
           state: 'paused',
           stage: 'login_required',
-          message: '로그인 뒤 이어서 합니다',
+          message: '로그인한 뒤 이어서 해요',
         );
         DbOptimizeState.appendLog(
-          '로그인 필요 — 쉽니다(신고별 시도 없이 다음 회차·동기화 성공 뒤 이어서 시도합니다'
+          '로그인이 필요해서 잠시 쉬어요(다음 회차나 동기화가 성공한 뒤 이어서 해요'
           '${fetched.note.isEmpty ? '' : ': ${fetched.note}'})',
         );
         return 'auth';
@@ -1158,19 +1158,19 @@ class DbOptimize {
           // 신고번호 없는 행의 새 활동은 저장하지 않고(원본·파서 열·파일)
           // 대기열에도 넣지 않는다. 다음 일반 크롤에서 처리하도록 두고
           // 처리 완료로 센다(명세 P5).
-          DbOptimizeState.appendLog('$reportId 새 답변 — 다음 일반 크롤에서 처리(신고번호 없음)');
+          DbOptimizeState.appendLog('$reportId 새 답변이 있어요. 신고번호가 없어 다음 동기화에서 처리해요.');
           recordResolved(reportId);
           return 'resolved';
         }
         try {
           await StandalonePendingQueueStore.append([number]);
         } catch (e) {
-          recordTransient(reportId, '대기 큐 등록 실패($e)');
+          recordTransient(reportId, '대기 목록에 올리지 못했어요($e)');
           return 'deferred';
         }
         await markDrainDeferred();
         tally(forwarded: true);
-        DbOptimizeState.appendLog('$reportId 새 답변 — 일반 크롤로 넘김');
+        DbOptimizeState.appendLog('$reportId 새 답변이 있어요. 일반 동기화로 넘겼어요.');
         recordResolved(reportId);
         return 'resolved';
       }
@@ -1378,7 +1378,7 @@ class DbOptimize {
           message: '보류 ${sortedHolds.length}건, 다음 재시도 $text',
         );
         DbOptimizeState.appendLog(
-          '보류 ${sortedHolds.length}건 남음 — 다음 실행·동기화 성공 뒤 보류만 다시 시도합니다(다음 재시도 $text)',
+          '보류 ${sortedHolds.length}건이 남았어요. 다음 실행이나 동기화가 성공한 뒤 이 건만 다시 시도해요(다음 재시도 $text)',
         );
       } else {
         DbOptimizeState.update(
@@ -1437,8 +1437,8 @@ class DbOptimize {
           return await abortRest(
             'login_required',
             'login_required',
-            '로그인 뒤 이어서 합니다',
-            '로그인 필요 — 쉽니다(신고별 시도 없이 다음 회차·동기화 성공 뒤 이어서 시도합니다)',
+            '로그인한 뒤 이어서 해요',
+            '로그인이 필요해서 잠시 쉬어요(다음 회차나 동기화가 성공한 뒤 이어서 해요)',
             currentId: reportId,
             tail: sweep.sublist(index + 1),
           );
@@ -1449,8 +1449,8 @@ class DbOptimize {
             return await abortRest(
               'outage',
               'outage',
-              '일시 장애 — 잠시 뒤 다시 시도합니다',
-              '일시 장애가 계속돼 쉽니다(신고별 시도 횟수 없이 다음 회차·동기화 성공 뒤 다시 시도합니다)',
+              '일시 장애 — 잠시 뒤 다시 시도해요',
+              '일시 장애가 계속돼 잠시 쉬어요(다음 회차나 동기화가 성공한 뒤 다시 시도해요)',
               tail: sweep.sublist(index),
             );
           }
@@ -1519,8 +1519,8 @@ class DbOptimize {
             return await abortRest(
               'login_required',
               'login_required',
-              '로그인 뒤 이어서 합니다',
-              '로그인 필요 — 쉽니다(신고별 시도 없이 다음 회차·동기화 성공 뒤 이어서 시도합니다)',
+              '로그인한 뒤 이어서 해요',
+              '로그인이 필요해서 잠시 쉬어요(다음 회차나 동기화가 성공한 뒤 이어서 해요)',
               currentId: reportId,
               tail: current.sublist(i + 1),
             );
@@ -1532,8 +1532,8 @@ class DbOptimize {
               return await abortRest(
                 'outage',
                 'outage',
-                '일시 장애 — 잠시 뒤 다시 시도합니다',
-                '일시 장애가 계속돼 쉽니다(신고별 시도 횟수 없이 다음 회차·동기화 성공 뒤 다시 시도합니다)',
+                '일시 장애 — 잠시 뒤 다시 시도해요',
+                '일시 장애가 계속돼 잠시 쉬어요(다음 회차나 동기화가 성공한 뒤 다시 시도해요)',
                 tail: current.sublist(i + 1),
               );
             }
@@ -1556,11 +1556,11 @@ class DbOptimize {
 
       if (stoppedReason == 'restore') {
         // 복원된 DB 에 옛 ID 목록·커서·done 을 쓰지 않는다 — 메타를 그대로 둔다.
-        DbOptimizeState.appendLog('DB 복원으로 멈춤 — 복원된 DB에서 처음부터 다시 판단합니다');
+        DbOptimizeState.appendLog('DB를 복원해서 멈췄어요. 복원한 DB에서 처음부터 다시 살펴봐요.');
         DbOptimizeState.update(
           state: 'idle',
           stage: '',
-          message: 'DB 복원으로 멈춤 — 다음 기동 때 다시 판단합니다',
+          message: 'DB를 복원해서 멈췄어요. 다음에 앱을 켜면 다시 살펴봐요.',
         );
         return OptimizeRunResult(
           total: total,
@@ -1577,8 +1577,8 @@ class DbOptimize {
         try {
           await writeProgress(lastCursor);
         } catch (_) {}
-        DbOptimizeState.appendLog('중단됨 — 다음 실행 때 이어서 합니다');
-        DbOptimizeState.update(state: 'idle', stage: '', message: '중단됨');
+        DbOptimizeState.appendLog('중단됐어요. 다음 실행 때 이어서 해요.');
+        DbOptimizeState.update(state: 'idle', stage: '', message: '중단됐어요');
         return OptimizeRunResult(
           total: total,
           done: doneCount,
@@ -1611,7 +1611,7 @@ class DbOptimize {
         if (hasWork) {
           DbOptimizeState.appendLog(
             '완료(재파싱 변경 $changed건, 공유 재전송 $events건'
-            '${forwarded > 0 ? ', 일반 크롤로 넘김 $forwarded건' : ''}'
+            '${forwarded > 0 ? ', 일반 동기화로 넘김 $forwarded건' : ''}'
             '${skippedTotal > 0 ? ', 건너뜀 $skippedTotal건' : ''})',
           );
           DbOptimizeState.update(
@@ -1800,9 +1800,9 @@ class DbOptimize {
   }
 
   static String _restLogLabel(String rest) => switch (rest) {
-    'login_required' => '로그인 필요로 쉽니다',
-    'outage' => '일시 장애가 계속돼 쉽니다',
-    _ => '보류만 남아 쉽니다',
+    'login_required' => '로그인이 필요해서 쉬어요',
+    'outage' => '일시 장애가 계속돼 쉬어요',
+    _ => '보류된 건만 남아 쉬어요',
   };
 
   /// 모든 동기화 종료 경로(SyncEngine.start·drain 끝)에서 부른다. 영속 보류 요청이
@@ -2127,13 +2127,13 @@ class DbOptimize {
               ? '${backoff.inMinutes}분'
               : '${backoff.inSeconds}초';
           DbOptimizeState.appendLog(
-            '${_restLogLabel(result.rest!)} — $backoffText 뒤 다시 시도합니다'
-            '(동기화 성공 뒤에는 바로)',
+            '${_restLogLabel(result.rest!)} — $backoffText 뒤 다시 시도해요'
+            '(동기화가 성공하면 바로)',
           );
           final reason = await _sleepRest(backoff, driverIdentity);
           if (reason == 'stop') {
-            DbOptimizeState.appendLog('중단됨 — 다음 실행 때 이어서 합니다');
-            DbOptimizeState.update(state: 'idle', stage: '', message: '중단됨');
+            DbOptimizeState.appendLog('중단됐어요. 다음 실행 때 이어서 해요.');
+            DbOptimizeState.update(state: 'idle', stage: '', message: '중단됐어요');
             break;
           }
         }

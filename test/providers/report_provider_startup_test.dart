@@ -37,8 +37,8 @@ void main() {
       await tester.pump(const Duration(seconds: 31));
       expect(provider.isInitialized, isFalse);
       expect(calls, 1);
-      expect(find.text('DB 준비가 지연되고 있습니다…'), findsOneWidget);
-      expect(find.text('기다리거나 앱을 완전히 종료한 뒤 다시 실행해 주세요.'), findsOneWidget);
+      expect(find.text('DB 준비가 늦어지고 있어요…'), findsOneWidget);
+      expect(find.text('조금 기다리거나 앱을 완전히 종료한 뒤 다시 열어 주세요.'), findsOneWidget);
       // An indefinitely pending open stays unready with an explanation. There
       // is no retry action that could spawn a parallel open/migration.
       await tester.pump(const Duration(minutes: 5));
@@ -75,7 +75,7 @@ void main() {
   ) async {
     await tester.pumpWidget(const MaterialApp(home: StartupLoadingScreen()));
     await tester.pump(const Duration(minutes: 2));
-    expect(find.text('DB 준비가 지연되고 있습니다…'), findsNothing);
+    expect(find.text('DB 준비가 늦어지고 있어요…'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

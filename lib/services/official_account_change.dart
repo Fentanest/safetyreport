@@ -15,7 +15,7 @@ class _OfficialAccountChange {
     Future<void> Function({AccountChangeGuard? guard})? releaseBinding,
   }) async {
     if (targetUsername.trim().isEmpty) {
-      throw ForeignDatabaseException('안전신문고 로그인 계정을 확인할 수 없습니다.');
+      throw ForeignDatabaseException('안전신문고 로그인 계정을 확인하지 못했어요.');
     }
     if (SyncOperationAdmission.hasOwner) {
       throw DbBusyException(SyncOperationAdmission.busyMessage(null));
@@ -28,7 +28,7 @@ class _OfficialAccountChange {
     final kakao = await LocalDbService.currentKakaoId();
     final identity = await LocalDbService.accountChangeIdentity();
     if (identity == null || kakao == null || identity.kakaoId != kakao) {
-      throw ForeignDatabaseException('카카오 계정을 확인하지 못했습니다. 다시 인증해 주세요.');
+      throw ForeignDatabaseException('카카오 계정을 확인하지 못했어요. 다시 로그인해 주세요.');
     }
     final auth = CommunityAuthService.instance;
     final authState = auth.state.value;
@@ -76,7 +76,7 @@ class _OfficialAccountChange {
                   owner == null &&
                   prefs.getBool(AppPrefsKeys.communityOwnerQuarantined) == true;
               if (quarantined || (owner != null && owner != kakao)) {
-                throw ForeignDatabaseException('카카오 계정의 자료 소유권을 확인할 수 없습니다.');
+                throw ForeignDatabaseException('카카오 계정에 연결된 자료인지 확인하지 못했어요.');
               }
               final remote = await remoteResetRequired?.call() ?? false;
               await guard.check();
@@ -144,7 +144,7 @@ class _OfficialAccountChange {
                 }
                 await guard.check();
                 if (releaseBinding == null) {
-                  throw ForeignDatabaseException('클라우드 계정 변경을 준비하지 못했습니다.');
+                  throw ForeignDatabaseException('계정 변경을 준비하지 못했어요.');
                 }
                 final backup = join(
                   LocalDbService.accountBackupDirectory().path,
@@ -173,7 +173,7 @@ class _OfficialAccountChange {
               }
               if (phase['stage'] == 'prepared') {
                 if (releaseBinding == null) {
-                  throw ForeignDatabaseException('클라우드 계정 변경을 다시 확인해 주세요.');
+                  throw ForeignDatabaseException('계정 변경이 끝났는지 다시 확인해 주세요.');
                 }
                 await guard.check();
                 await releaseBinding(

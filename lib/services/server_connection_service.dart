@@ -75,27 +75,27 @@ class ServerConnectionService {
     } on HandshakeException {
       return ServerConnectionResult.networkError(
         normalizedUrl: cleanUrl,
-        message: 'TLS 인증서 확인에 실패했습니다. 서버 인증서와 주소를 확인하세요.',
+        message: '서버의 보안 인증서를 확인하지 못했어요. 서버 주소와 인증서를 확인해 주세요.',
       );
     } on SocketException catch (e) {
       return ServerConnectionResult.networkError(
         normalizedUrl: cleanUrl,
-        message: '서버 버전 확인 실패: $e',
+        message: '서버 버전을 확인하지 못했어요: $e',
       );
     } on http.ClientException catch (e) {
       return ServerConnectionResult.networkError(
         normalizedUrl: cleanUrl,
-        message: '서버 버전 확인 실패: $e',
+        message: '서버 버전을 확인하지 못했어요: $e',
       );
     } on TimeoutException {
       return ServerConnectionResult.networkError(
         normalizedUrl: cleanUrl,
-        message: '서버 버전 확인 시간이 초과되었습니다.',
+        message: '서버 버전 확인이 너무 오래 걸려요. 잠시 뒤 다시 시도해 주세요.',
       );
     } catch (_) {
       return ServerConnectionResult.networkError(
         normalizedUrl: cleanUrl,
-        message: '서버 버전을 확인할 수 없습니다.',
+        message: '서버 버전을 확인하지 못했어요.',
       );
     } finally {
       if (client == null) ownedClient.close();
@@ -151,7 +151,7 @@ class ServerConnectionService {
       if (response == null) {
         return ServerConnectionResult.networkError(
           normalizedUrl: cleanUrl,
-          message: '네트워크 오류 ($mobileMaxRetryAttempts회 재시도 실패): $lastError',
+          message: '네트워크 오류로 $mobileMaxRetryAttempts번 다시 시도했지만 실패했어요: $lastError',
         );
       }
 
@@ -171,7 +171,7 @@ class ServerConnectionService {
         } catch (_) {
           return ServerConnectionResult.networkError(
             normalizedUrl: cleanUrl,
-            message: '서버 응답 파싱 실패. 올바른 서버인지 확인해주세요.',
+            message: '서버 응답을 읽지 못했어요. 올바른 서버인지 확인해 주세요.',
           );
         }
       }
@@ -220,13 +220,13 @@ class ServerConnectionService {
           ? (json['code'] ?? (detail is Map ? detail['code'] : detail))
           : null;
       if (code == 'SERVER_UPGRADE_REQUIRED') {
-        return '서버 프로그램 업데이트가 필요합니다. 서버 관리자에게 업데이트를 요청해 주세요.';
+        return '서버를 새 버전으로 업데이트해야 해요.';
       }
       if (code == 'CLIENT_UPGRADE_REQUIRED') {
-        return '모바일 앱을 최신 버전으로 업데이트하세요.';
+        return '앱을 최신 버전으로 업데이트해 주세요.';
       }
       if (code == 'CLIENT_PROTOCOL_UNSUPPORTED') {
-        return '앱과 PC 서버의 통신 규약이 맞지 않습니다. protocol 3을 지원하는 앱과 서버로 업데이트하세요.';
+        return '앱과 서버의 버전이 맞지 않아요. 둘 다 최신 버전으로 업데이트해 주세요.';
       }
     } catch (_) {}
     return null;
@@ -309,7 +309,7 @@ class ServerConnectionResult {
     status: ServerConnectionStatus.unauthorized,
     normalizedUrl: normalizedUrl,
     statusCode: 401,
-    message: 'API Key 인증 실패 (401)',
+    message: 'API Key가 맞지 않아요. (401)',
   );
 
   /// PC 앱의 카카오 로그인(커뮤니티 연결)이 풀려 PC 가 API 를 막았다. API 키 문제가 아니다.
@@ -320,8 +320,8 @@ class ServerConnectionResult {
     normalizedUrl: normalizedUrl,
     statusCode: 403,
     message:
-        'PC 버전의 카카오 로그인이 풀려 있어 PC에 접속할 수 없습니다. '
-        'PC 버전에서 카카오 로그인과 공유 동의를 마친 뒤 다시 시도해 주세요.',
+        '서버의 카카오 로그인이 풀려 있어 연결하지 못했어요. '
+        '서버에서 카카오 로그인과 공유 동의를 마친 뒤 다시 시도해 주세요.',
   );
 
   factory ServerConnectionResult.incompatibleServer({
@@ -330,7 +330,7 @@ class ServerConnectionResult {
   }) => ServerConnectionResult._(
     status: ServerConnectionStatus.incompatibleServer,
     normalizedUrl: normalizedUrl,
-    message: message ?? 'PC 서버를 v3 이상으로 업데이트하고 self-host protocol 3 지원을 확인하세요.',
+    message: message ?? '서버를 새 버전(v3 이상)으로 업데이트해 주세요.',
   );
 
   factory ServerConnectionResult.httpError({
@@ -340,7 +340,7 @@ class ServerConnectionResult {
     status: ServerConnectionStatus.httpError,
     normalizedUrl: normalizedUrl,
     statusCode: statusCode,
-    message: '서버 오류: HTTP $statusCode',
+    message: '서버 오류가 났어요. (HTTP $statusCode)',
   );
 
   factory ServerConnectionResult.networkError({

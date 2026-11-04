@@ -85,7 +85,7 @@ void main() {
         ownershipReceiptText({
           'error': {'code': 'ownership_excluded'},
         }),
-        '운영자 확인으로 공유 제외',
+        '운영자 확인으로 공유에서 뺐어요',
       );
     },
   );
@@ -97,7 +97,7 @@ void main() {
     ]) {
       expect(
         ownershipSavedReceiptText({'code': reason}),
-        '공유 정책 또는 데이터 품질 기준으로 비공개',
+        '공유 기준에 맞지 않아 비공개로 뒀어요',
       );
     }
     expect(
@@ -105,7 +105,7 @@ void main() {
         'code': 'ownership_excluded',
         'source': 'ack',
       }),
-      '운영자 확인으로 공유 제외',
+      '운영자 확인으로 공유에서 뺐어요',
     );
     expect(
       ownershipSavedReceiptText({'code': 'ownership_review', 'source': 'ack'}),

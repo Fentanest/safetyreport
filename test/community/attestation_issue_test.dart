@@ -129,7 +129,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('증명 불가 기기 (device_integrity_failed)'), findsOneWidget);
-      expect(find.text('기기가 필요한 무결성 기준을 충족하지 못했습니다.'), findsOneWidget);
+      expect(find.text('이 휴대폰이 정품 인증 기준을 통과하지 못했어요.'), findsOneWidget);
       owner = 'ownerB';
       AttestationIssueStore.changed.value++;
       await tester.pumpAndSettle();

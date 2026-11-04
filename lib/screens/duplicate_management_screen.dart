@@ -682,7 +682,7 @@ class _DuplicateGroupCard extends StatelessWidget {
                   style: const TextStyle(fontSize: 12),
                 ),
               Text(
-                '멤버 ${formatCount(group.memberCount)} · ${group.representativeModeLabel}',
+                '묶인 신고 ${formatCount(group.memberCount)} · ${group.representativeModeLabel}',
                 style: const TextStyle(fontSize: 12),
               ),
               if (rep?.report.agency.isNotEmpty == true)

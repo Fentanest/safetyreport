@@ -156,7 +156,7 @@ class _DuplicateGroupDetailSheetState
                     ? context.sr.textSecondary
                     : cs.primary,
               ),
-              _metaChip('멤버', '${group.memberCount}건', cs.tertiary),
+              _metaChip('묶인 신고', '${group.memberCount}건', cs.tertiary),
             ],
           ),
           const SizedBox(height: 14),
@@ -173,7 +173,7 @@ class _DuplicateGroupDetailSheetState
             _detailRow(context, '처리기관', representative.report.agency),
             const SizedBox(height: 10),
           ],
-          _sectionTitle('멤버 목록'),
+          _sectionTitle('묶인 신고 목록'),
           const SizedBox(height: 6),
           ..._members.map(
             (member) => Card(
@@ -264,13 +264,13 @@ class _DuplicateGroupDetailSheetState
                   onPressed: !_loading && _page > 0
                       ? () => _load(_page - 1)
                       : null,
-                  child: const Text('이전 멤버'),
+                  child: const Text('이전 묶음'),
                 ),
                 TextButton(
                   onPressed: !_loading && (_page + 1) * 50 < group.memberCount
                       ? () => _load(_page + 1)
                       : null,
-                  child: const Text('다음 멤버'),
+                  child: const Text('다음 묶음'),
                 ),
               ],
             ),

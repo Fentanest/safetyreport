@@ -182,7 +182,7 @@ class _PermissionScreenState extends State<PermissionScreen>
                 const SizedBox(width: 10),
                 const Expanded(
                   child: Text(
-                    '카카오톡·안전신문고 알림에서 신고번호를 자동 감지하고,\n동기화 결과를 알림으로 받으려면\n아래 권한이 모두 필요합니다.',
+                    '카카오톡·안전신문고 알림에서 신고번호를 자동으로 찾고,\n동기화 결과를 알림으로 받으려면\n아래 권한이 모두 필요합니다.',
                     style: TextStyle(fontSize: 13, height: 1.5),
                   ),
                 ),
@@ -200,7 +200,7 @@ class _PermissionScreenState extends State<PermissionScreen>
                 icon: Icons.notifications_active,
                 title: '알림 접근 권한',
                 desc:
-                    '카카오톡·안전신문고 알림에서 신고번호를 자동으로 감지합니다.\n시스템 설정에서 직접 허용해야 합니다.',
+                    '카카오톡·안전신문고 알림에서 신고번호를 자동으로 찾습니다.\n휴대폰 설정에서 직접 허용해 주세요.',
                 granted: _listenerEnabled,
                 grantedLabel: '활성화됨',
                 deniedLabel: '허용 안 됨',
@@ -216,7 +216,7 @@ class _PermissionScreenState extends State<PermissionScreen>
               _PermCard(
                 icon: Icons.battery_full,
                 title: '배터리 최적화 제외',
-                desc: '백그라운드에서 알림을 지속적으로 감지하려면\n배터리 최적화에서 제외되어야 합니다.',
+                desc: '앱이 꺼져 있어도 알림을 계속 찾으려면\n배터리 최적화에서 제외해야 합니다.',
                 granted: _batteryIgnored,
                 grantedLabel: '제외됨',
                 deniedLabel: '최적화 대상',
@@ -231,7 +231,7 @@ class _PermissionScreenState extends State<PermissionScreen>
             _PermCard(
               icon: Icons.circle_notifications,
               title: '알림 표시 권한 (Android 13+)',
-              desc: '동기화 후 처리 결과를 팝업 알림으로 받으려면\n알림 표시 권한이 필요합니다.',
+              desc: '동기화 후 처리 결과를 알림으로 받으려면\n알림 표시 권한이 필요합니다.',
               granted: _notifGranted,
               grantedLabel: '허용됨',
               deniedLabel: '거부됨',
@@ -245,7 +245,7 @@ class _PermissionScreenState extends State<PermissionScreen>
             _PermCard(
               icon: Icons.my_location,
               title: '위치 권한 (선택)',
-              desc: '신고 지도에서 GPS로 현재 위치를 표시하는 선택 권한입니다.\n허용하지 않아도 나머지 기능은 정상 동작하며, 지도의 현재 위치 버튼을 누를 때 다시 요청합니다.',
+              desc: '신고 지도에 내 위치를 표시하는 선택 권한입니다.\n허용하지 않아도 다른 기능은 그대로 쓸 수 있고, 지도의 현재 위치 버튼을 누를 때 다시 물어봅니다.',
               granted: _locationGranted,
               grantedLabel: '허용됨',
               deniedLabel: '미허용',
@@ -270,8 +270,8 @@ class _PermissionScreenState extends State<PermissionScreen>
                   PermissionService.supportsWsService)) ...[
             _PermCard(
               icon: Icons.wifi_tethering,
-              title: '백그라운드 서버 연결 (WebSocket)',
-              desc: '앱을 종료해도 서버의 크롤링 이벤트를 실시간으로 받으려면\n백그라운드 서비스를 시작해야 합니다.\n상단 상태바에 지속 알림이 표시됩니다.',
+              title: '백그라운드 서버 연결',
+              desc: '앱을 닫아도 내 서버의 새 소식을 바로 받으려면\n백그라운드 서비스를 시작해야 합니다.\n상단 상태바에 알림이 계속 표시됩니다.',
               granted: _wsRunning,
               grantedLabel: '실행 중',
               deniedLabel: '중지됨',
@@ -336,8 +336,8 @@ class _PermissionScreenState extends State<PermissionScreen>
                 Expanded(
                   child: Text(
                     _allGranted
-                        ? '필수 권한이 모두 허용되었습니다. 알림 자동 처리가 활성화됩니다.'
-                        : '일부 권한이 허용되지 않아 자동 알림 기능이 제한될 수 있습니다.',
+                        ? '필수 권한이 모두 허용됐어요. 알림 자동 처리가 켜집니다.'
+                        : '허용되지 않은 권한이 있어 알림 자동 처리가 제한될 수 있어요.',
                     style: TextStyle(
                       fontSize: 13,
                       color: _allGranted

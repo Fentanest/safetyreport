@@ -515,7 +515,7 @@ void main() {
         rebuild.finish(RebuildStates.required);
         await tester.pump();
         expect(find.text('자동 재시도 대기 중'), findsNothing);
-        expect(find.text('자동 재시도 중단 — 확인 필요'), findsOneWidget);
+        expect(find.text('자동 재시도가 멈췄어요. 확인이 필요해요'), findsOneWidget);
         expect(runner.waitingToRetry, isFalse);
         expect(runner.resumeIfDue(), isFalse);
       },
@@ -590,7 +590,7 @@ void main() {
       for (final dark in [false, true]) {
         final key = await pumpCard(tester, runner, dark: dark);
         expect(find.text('신고 내역 다시 불러오기'), findsOneWidget);
-        expect(find.text('상세 수집 중 46/120건'), findsOneWidget);
+        expect(find.text('상세 내용 가져오는 중 46/120건'), findsOneWidget);
         expect(
           find.text('성공 45건 · 실패 1건 · 남은 74건 (재시도 대기 2건)'),
           findsOneWidget,
@@ -610,7 +610,7 @@ void main() {
       final rebuild = _MemRebuild(store)
         ..hasJob = true
         ..memState = RebuildStates.failed
-        ..memNotice = '전체 신고 확인에 실패했습니다. 다시 시도해 주세요.'
+        ..memNotice = '전체 신고를 확인하지 못했어요. 다시 시도해 주세요.'
         ..memListComplete = true
         ..memCounts = {'listed': 120, 'fetched': 45};
       final runner = newRunner()..adopt(rebuild);
@@ -641,11 +641,11 @@ void main() {
       final rebuild = _MemRebuild(store)
         ..hasJob = true
         ..memState = RebuildStates.failed
-        ..memNotice = '전체 신고 확인에 실패했습니다. 다시 시도해 주세요.';
+        ..memNotice = '전체 신고를 확인하지 못했어요. 다시 시도해 주세요.';
       final runner = newRunner()..adopt(rebuild);
       await pumpCard(tester, runner);
-      expect(find.text('실패 — 다시 시도할 수 있습니다'), findsOneWidget);
-      expect(find.text('전체 신고 확인에 실패했습니다. 다시 시도해 주세요.'), findsOneWidget);
+      expect(find.text('실패했어요. 다시 시도할 수 있어요'), findsOneWidget);
+      expect(find.text('전체 신고를 확인하지 못했어요. 다시 시도해 주세요.'), findsOneWidget);
       await tester.tap(find.text('다시 시도'));
       await tester.pump();
       expect(rebuild.starts, ['resume']);
@@ -677,7 +677,7 @@ void main() {
         ..memCounts = {'listed': 10, 'fetched': 8, 'failed_permanent': 2};
       final runner = newRunner()..adopt(rebuild);
       await pumpCard(tester, runner);
-      expect(find.text('가져오지 못한 신고 2건 — 확인 필요'), findsOneWidget);
+      expect(find.text('가져오지 못한 신고 2건 · 확인 필요'), findsOneWidget);
       await tester.tap(find.byKey(const Key('rebuildCardAcceptGaps')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('취소'));
@@ -698,7 +698,7 @@ void main() {
         ..memCounts = {'listed': 10, 'fetched': 8, 'failed_permanent': 2};
       final runner = newRunner()..adopt(rebuild);
       final key = await pumpCard(tester, runner);
-      expect(find.text('완료 · 가져오지 못한 신고 2건은 기존 자료 유지'), findsOneWidget);
+      expect(find.text('완료 · 가져오지 못한 신고 2건은 기존 자료 그대로'), findsOneWidget);
       await snapshot(tester, key, 'gaps-light');
       await tester.tap(find.byKey(const Key('rebuildCardDismiss')));
       await tester.pump();

@@ -48,9 +48,9 @@ void main() {
     );
     final bodies = shown.map((s) => s['body']).toList();
     expect(bodies, [
-      '앱을 업데이트해 주세요. 업데이트하면 신고 공유를 이어 갑니다.',
-      '안전신문고 로그인이 필요합니다. 앱에서 다시 로그인해 주세요.',
-      '30일 넘게 올리지 못한 신고가 3건 있습니다. 앱에서 확인해 주세요.',
+      '앱을 업데이트해 주세요. 업데이트하면 신고 공유를 이어 가요.',
+      '안전신문고 로그인이 필요해요. 앱에서 다시 로그인해 주세요.',
+      '30일 넘게 공유하지 못한 신고가 3건 있어요. 앱에서 확인해 주세요.',
       '신고 공유를 이어 가려면 앱을 한 번 열어 주세요.',
     ]);
     expect(shown.map((s) => s['event_type']), [
@@ -128,7 +128,7 @@ void main() {
       UserActionItem('official_login_required'),
     ];
     await tester.pump();
-    expect(find.text('안전신문고 로그인이 필요합니다. 앱에서 다시 로그인해 주세요.'), findsOneWidget);
+    expect(find.text('안전신문고 로그인이 필요해요. 앱에서 다시 로그인해 주세요.'), findsOneWidget);
     await tester.tap(find.text('로그인'));
     expect(logins, 1);
 
@@ -137,7 +137,7 @@ void main() {
     ];
     await tester.pump();
     expect(
-      find.text('30일 넘게 올리지 못한 신고가 2건 있습니다. 앱에서 확인해 주세요.'),
+      find.text('30일 넘게 공유하지 못한 신고가 2건 있어요. 앱에서 확인해 주세요.'),
       findsOneWidget,
     );
     await tester.tap(find.text('다시 시도'));

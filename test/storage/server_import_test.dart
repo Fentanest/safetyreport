@@ -322,8 +322,8 @@ void main() {
               'message',
               contains(
                 version < LocalDbService.serverSchemaVersion
-                    ? '이전 버전 서버 DB(스키마 $version)'
-                    : '더 새 버전 서버 DB(스키마 $version)',
+                    ? '이전 버전 서버 DB(DB 버전 $version)'
+                    : '더 새로운 버전의 서버 DB(DB 버전 $version)',
               ),
             ),
           ),
@@ -523,7 +523,7 @@ void main() {
         isA<FormatException>().having(
           (e) => e.toString(),
           'message',
-          contains('상세 원본 행을 보존할 신고가 없습니다'),
+          contains('상세 원본은 있는데 짝이 되는 신고가 없어'),
         ),
       ),
     );
@@ -666,7 +666,7 @@ void main() {
           isA<LegacyDatabaseException>().having(
             (e) => e.toString(),
             'message',
-            contains('이전 버전 서버 DB(스키마 5)'),
+            contains('이전 버전 서버 DB(DB 버전 5)'),
           ),
         ),
       );

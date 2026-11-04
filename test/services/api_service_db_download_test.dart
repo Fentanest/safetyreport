@@ -125,7 +125,7 @@ void main() {
           isA<Exception>().having(
             (e) => '$e',
             'message',
-            contains('중간에 끊겼습니다'),
+            contains('중간에 끊겼어요'),
           ),
         ),
       );

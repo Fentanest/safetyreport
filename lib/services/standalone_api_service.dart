@@ -215,7 +215,7 @@ class StandaloneApiService {
     }
     if (lastError != null) {
       throw Exception(
-        '공개 API 조회 실패 ($mobileMaxRetryAttempts회 재시도): $lastError',
+        '안전신문고에서 내용을 받지 못했어요 ($mobileMaxRetryAttempts회 재시도): $lastError',
       );
     }
     return null;
@@ -485,7 +485,7 @@ class StandaloneApiService {
         '[official_api] status=429 reason=${_limitReason(res) ?? 'none'} wait=${seconds}s',
       );
       rateLimitNotice?.call(
-        '안전신문고가 요청이 많다며 잠시 막았습니다. $seconds초 기다린 뒤 이어서 받습니다.',
+        '안전신문고가 요청이 많다며 잠시 막았어요. $seconds초 기다린 뒤 이어서 받아요.',
       );
       // 이 요청만 sleep하지 않는다. _pace가 모든 인증 요청의 공통 대기를 담당한다.
       res = await _getOnce(uri);
@@ -715,7 +715,7 @@ class StandaloneApiService {
       debugPrint('[official_api] native_unavailable=$e');
       throw e.code == 'native_login_unavailable'
           ? const AuthTemporarilyUnavailableException(
-              '안전신문고 앱 로그인을 하지 못했습니다. 잠시 후 다시 시도해 주세요.',
+              '안전신문고 앱 로그인을 하지 못했어요. 잠시 후 다시 시도해 주세요.',
             )
           : const OfficialNetworkException();
     }
@@ -852,7 +852,7 @@ class StandaloneApiService {
     final phone = await StandaloneAuthService.getPhoneNumber();
     final normalizedPhone = phone.replaceAll(RegExp(r'[^0-9]'), '');
     if (normalizedPhone.isEmpty) {
-      throw Exception('휴대폰 번호가 설정되어 있지 않습니다.');
+      throw Exception('휴대폰 번호가 설정되어 있지 않아요.');
     }
     final referer =
         '$_base/html/common/popup/satisfaction.html?seq=$spp&pn=$normalizedPhone';
@@ -870,7 +870,7 @@ class StandaloneApiService {
       },
     );
     if (response.statusCode != 200) {
-      throw Exception('별점 제출 실패: HTTP ${response.statusCode}');
+      throw Exception('별점을 제출하지 못했어요 (${response.statusCode})');
     }
   }
 }

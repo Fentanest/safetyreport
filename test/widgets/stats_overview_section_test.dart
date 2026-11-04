@@ -166,7 +166,7 @@ void main() {
       find.textContaining('추정(법정 최저) 56,500,000원 · 1,130건'),
       findsOneWidget,
     );
-    expect(find.textContaining('완료 신고 유효 표본 11,890건'), findsOneWidget);
+    expect(find.textContaining('답변 날짜가 맞는 완료 신고 11,890건'), findsOneWidget);
     expect(find.textContaining('처리 중 443건 · 보완요청 12건'), findsOneWidget);
     expect(find.text('처리(답변) 건수'), findsOneWidget);
     expect(find.text('그중 과태료'), findsOneWidget);
@@ -227,7 +227,7 @@ void main() {
       height: 2000,
     );
     expect(find.text('미지원'), findsNWidgets(3)); // 과태료·경고/범칙금·확정 과태료
-    expect(find.textContaining('처분 분포를 제공하지 않습니다'), findsWidgets);
+    expect(find.textContaining('처분 분포를 볼 수 없습니다'), findsWidgets);
     expect(find.text('그중 과태료'), findsNothing);
   });
 

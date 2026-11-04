@@ -390,11 +390,11 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
       }
     } on ExcelExportCancelled {
       if (mounted) {
-        showSrSnack(context, '내보내기를 취소했습니다.');
+        showSrSnack(context, '내보내기를 취소했어요.');
       }
     } catch (e) {
       if (mounted) {
-        showSrSnack(context, '내보내기 실패: $e', kind: SrSnackKind.error);
+        showSrSnack(context, '내보내지 못했어요: $e', kind: SrSnackKind.error);
       }
     } finally {
       _exportCancel = null;
@@ -448,7 +448,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
     } else if (result.type != ResultType.done && mounted) {
       showSrSnack(
         context,
-        '파일 열기 실패: ${result.message}',
+        '파일을 열지 못했어요: ${result.message}',
         kind: SrSnackKind.error,
       );
     }
@@ -462,7 +462,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
       await _openSavedFile(staged);
     } catch (e) {
       if (!mounted) return;
-      showSrSnack(context, '파일 준비 실패: $e', kind: SrSnackKind.error);
+      showSrSnack(context, '파일을 준비하지 못했어요: $e', kind: SrSnackKind.error);
     }
   }
 
@@ -497,7 +497,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
     if (items.isEmpty) return false;
     showSrSnack(
       context,
-      items.length == 1 ? '다운로드 중...' : '${items.length}개 파일 묶음 다운로드 중...',
+      items.length == 1 ? '받는 중...' : '${items.length}개 파일 묶음을 받는 중...',
       duration: const Duration(seconds: 30),
     );
 
@@ -516,7 +516,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
     } catch (e) {
       if (!mounted) return false;
       ScaffoldMessenger.of(context).hideCurrentSnackBar();
-      showSrSnack(context, '다운로드 실패: $e', kind: SrSnackKind.error);
+      showSrSnack(context, '파일을 받지 못했어요: $e', kind: SrSnackKind.error);
       return false;
     }
   }
@@ -538,7 +538,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
       );
     } catch (e) {
       if (!mounted) return;
-      showSrSnack(context, '공유 실패: $e', kind: SrSnackKind.error);
+      showSrSnack(context, '공유하지 못했어요: $e', kind: SrSnackKind.error);
     }
   }
 
@@ -556,7 +556,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
       if (mounted) _clearSelection();
     } catch (e) {
       if (!mounted) return;
-      showSrSnack(context, '공유 실패: $e', kind: SrSnackKind.error);
+      showSrSnack(context, '공유하지 못했어요: $e', kind: SrSnackKind.error);
     }
   }
 
@@ -565,7 +565,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
     if (f.isDirectory &&
         isProtectedRawDetailsDir(f.path, _localRootPath)) {
       if (mounted) {
-        showSrSnack(context, '원본 응답 폴더는 삭제할 수 없습니다.');
+        showSrSnack(context, '원본 응답 폴더는 삭제할 수 없어요.');
       }
       return;
     }
@@ -574,7 +574,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
       context: context,
       builder: (_) => AlertDialog(
         title: const Text('파일 삭제'),
-        content: Text('$name 을(를) 삭제하시겠습니까?'),
+        content: Text('$name 파일을 삭제할까요?'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -607,7 +607,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
       context: context,
       builder: (_) => AlertDialog(
         title: const Text('파일 삭제'),
-        content: Text('${files.length}개 파일을 삭제하시겠습니까?'),
+        content: Text('${files.length}개 파일을 삭제할까요?'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -640,8 +640,8 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
     _clearSelection();
     await _loadLocalFiles(_currentLocalPath);
     final baseMessage = errors.isEmpty
-        ? '$deletedCount개 파일을 삭제했습니다.'
-        : '$deletedCount개 삭제, ${errors.length}개 실패';
+        ? '$deletedCount개 파일을 삭제했어요.'
+        : '$deletedCount개 삭제했고, ${errors.length}개는 삭제하지 못했어요';
     showSrSnackOn(messenger, baseMessage);
   }
 
@@ -652,7 +652,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
       context: context,
       builder: (_) => AlertDialog(
         title: const Text('파일 삭제'),
-        content: Text('${items.length}개 서버 파일을 삭제하시겠습니까?'),
+        content: Text('${items.length}개 서버 파일을 삭제할까요?'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -680,12 +680,12 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
       await _loadServer(_currentPath);
       final hasErrors = result.errors.isNotEmpty;
       final message = hasErrors
-          ? '${result.deletedCount}개 삭제, ${result.errors.length}개 제외'
-          : '${result.deletedCount}개 파일을 삭제했습니다.';
+          ? '${result.deletedCount}개 삭제했고, ${result.errors.length}개는 삭제하지 않았어요'
+          : '${result.deletedCount}개 파일을 삭제했어요.';
       showSrSnackOn(messenger, message);
     } catch (e) {
       if (!mounted) return;
-      showSrSnack(context, '삭제 실패: $e', kind: SrSnackKind.error);
+      showSrSnack(context, '삭제하지 못했어요: $e', kind: SrSnackKind.error);
     }
   }
 
@@ -779,8 +779,8 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
 
     if (_localFiles.isEmpty) {
       final emptyMessage = _isLocalRoot
-          ? '내보낸 파일이 없습니다.\n아래 버튼으로 Excel을 생성하세요.'
-          : '이 폴더에는 파일이나 하위 폴더가 없습니다.';
+          ? '내보낸 파일이 없어요.\n아래 버튼으로 Excel 파일을 만들어 보세요.'
+          : '이 폴더에는 파일이나 하위 폴더가 없어요.';
       return LayoutBuilder(
         builder: (_, c) => SingleChildScrollView(
           physics: const AlwaysScrollableScrollPhysics(),

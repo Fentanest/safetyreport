@@ -440,11 +440,11 @@ void main() {
         expect(g.notice, contains('삭제 요청을 다시 눌러'));
         expect(
           deletionOutcomeMessage(outcome, cleaned: cleaned),
-          contains('정리를 끝내지 못했습니다'),
+          contains('정리하지 못했어요'),
         );
         expect(
           deletionOutcomeMessage(outcome, cleaned: cleaned),
-          isNot(contains('삭제를 요청했습니다')),
+          isNot(contains('삭제를 요청했어요')),
         );
 
         var sends = 0;
@@ -486,7 +486,7 @@ void main() {
         expect(await states(), isEmpty);
         expect(
           deletionOutcomeMessage(again, cleaned: cleanedAgain),
-          contains('삭제를 요청했습니다'),
+          contains('삭제를 요청했어요'),
         );
         final after = await store.db.rawQuery(
           "SELECT blocked_reason FROM source_journal WHERE source_report_id='L1'",
@@ -498,14 +498,14 @@ void main() {
     test('local_pending whose retry cleans up shows the success message', () {
       expect(
         deletionOutcomeMessage('local_pending', cleaned: true),
-        contains('삭제를 요청했습니다'),
+        contains('삭제를 요청했어요'),
       );
       expect(
         deletionOutcomeMessage('done', cleaned: false),
-        contains('정리를 끝내지 못했습니다'),
+        contains('정리하지 못했어요'),
       );
-      expect(deletionOutcomeMessage('unconfirmed'), contains('확인하지 못했습니다'));
-      expect(deletionOutcomeMessage('not_started'), contains('요청하지 않았습니다'));
+      expect(deletionOutcomeMessage('unconfirmed'), contains('확인하지 못했어요'));
+      expect(deletionOutcomeMessage('not_started'), contains('요청하지 않았어요'));
     });
 
     test(

@@ -183,7 +183,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('재로그인과 커뮤니티 연결 재설정이 필요합니다'), findsOneWidget);
+      expect(find.text('다시 로그인하고 커뮤니티를 다시 연결해야 해요'), findsOneWidget);
       expect(find.textContaining('지우고 계속'), findsNothing);
       await tester.tap(find.text('앱 종료'));
       expect(exits, 1);
@@ -201,7 +201,7 @@ void main() {
     );
     await tester.tap(find.text('저장된 로그인 정보 초기화하고 다시 로그인'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('신고 자료'), findsWidgets);
+    expect(find.textContaining('신고 내용'), findsWidgets);
     await tester.tap(find.text('취소'));
     await tester.pumpAndSettle();
     expect(
@@ -285,7 +285,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(resets, 1);
       expect(restarts, fails ? 0 : 1);
-      if (fails) expect(find.textContaining('초기화를 마치지 못했습니다'), findsOneWidget);
+      if (fails) expect(find.textContaining('초기화하지 못했어요'), findsOneWidget);
     });
   }
 

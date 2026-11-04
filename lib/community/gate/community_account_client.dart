@@ -166,7 +166,7 @@ class CommunityAccountClient {
     }
     throw const CommunityAccountError(
       code: 'policy_invalid',
-      message: '동의 문서를 확인하지 못했습니다. 잠시 뒤 다시 시도해 주세요.',
+      message: '동의 문서를 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.',
     );
   }
 
@@ -288,7 +288,7 @@ class CommunityAccountClient {
       if (maxResponseBytes != null && res.bodyBytes.length > maxResponseBytes) {
         throw const CommunityAccountError(
           code: 'summary_too_large',
-          message: '요약 크기를 확인하지 못했습니다.',
+          message: '요약 크기를 확인하지 못했어요.',
         );
       }
       return _decode(
@@ -299,7 +299,7 @@ class CommunityAccountClient {
     } on TimeoutException {
       throw const CommunityAccountError(
         code: 'timeout',
-        message: '서버 응답이 늦습니다. 다시 시도해 주세요.',
+        message: '서버 응답이 늦어요. 다시 시도해 주세요.',
         transient: true,
       );
     } on CommunityAccountError {
@@ -307,7 +307,7 @@ class CommunityAccountClient {
     } catch (_) {
       throw const CommunityAccountError(
         code: 'offline',
-        message: '서버에 연결할 수 없습니다.',
+        message: '서버에 연결할 수 없어요.',
         transient: true,
       );
     } finally {
@@ -339,30 +339,30 @@ class CommunityAccountClient {
   String _defaultMessage(int status, String code) {
     switch (code) {
       case 'auth_required':
-        return '로그인이 필요합니다. 카카오 인증을 다시 해주세요.';
+        return '로그인이 필요해요. 카카오 인증을 다시 해 주세요.';
       case 'kakao_required':
-        return '카카오 인증이 필요합니다.';
+        return '카카오 인증이 필요해요.';
       case 'policy_mismatch':
-        return '동의 문서가 바뀌었습니다. 새 동의 내용을 확인해 주세요.';
+        return '동의 문서가 바뀌었어요. 새 동의 내용을 확인해 주세요.';
       case 'contributor_suspended':
-        return '커뮤니티 이용이 정지된 계정입니다.';
+        return '커뮤니티 이용이 정지된 계정이에요.';
       case 'writer_conflict':
-        return '다른 기기가 이 신고자 이름으로 업로드하고 있습니다.';
+        return '다른 휴대폰이 이 신고자 이름으로 공유하고 있어요.';
       case 'stale_grant':
-        return '동의 상태가 바뀌었습니다. 최신 상태를 다시 확인합니다.';
+        return '동의 상태가 바뀌었어요. 최신 상태를 다시 확인해요.';
       case 'not_found':
-        return '요청한 정보를 찾을 수 없습니다.';
+        return '요청한 정보를 찾을 수 없어요.';
     }
-    if (status == 401) return '로그인이 필요합니다. 카카오 인증을 다시 해주세요.';
-    return '서버 오류: HTTP $status';
+    if (status == 401) return '로그인이 필요해요. 카카오 인증을 다시 해 주세요.';
+    return '서버에 오류가 있어요(HTTP $status)';
   }
 }
 
 String? officialAccountErrorMessage(String code) => switch (code) {
   'official_account_mismatch' =>
-    '연결된 안전신문고 계정이 다릅니다. 바인딩된 계정으로 로그인하거나 계정 변경 절차를 완료해 주세요.',
+    '연결된 안전신문고 계정과 달라요. 연결해 둔 계정으로 로그인하거나 계정 변경을 마쳐 주세요.',
   'official_account_taken' =>
-    '이 안전신문고 계정은 이미 다른 카카오 계정에 연결되어 있습니다. 운영자에게 문의해 주세요.',
+    '이 안전신문고 계정은 이미 다른 카카오 계정에 연결돼 있어요. 운영자에게 문의해 주세요.',
   _ => null,
 };
 
@@ -500,7 +500,7 @@ class CommunityConsentResult {
     if (grant is! String || version is! String) {
       throw const CommunityAccountError(
         code: 'invalid_response',
-        message: '서버 응답을 해석하지 못했습니다.',
+        message: '서버 응답을 읽지 못했어요.',
       );
     }
     return CommunityConsentResult(
@@ -547,7 +547,7 @@ class CommunityConnectionResult {
     if (id is! String) {
       throw const CommunityAccountError(
         code: 'invalid_response',
-        message: '서버 응답을 해석하지 못했습니다.',
+        message: '서버 응답을 읽지 못했어요.',
       );
     }
     return CommunityConnectionResult(

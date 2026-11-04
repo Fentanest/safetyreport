@@ -707,7 +707,7 @@ class _ReportDetailSheetState extends State<ReportDetailSheet> {
             ClientCompatibility.reject(
               provider.baseUrl,
               provider.apiKey,
-              '앱과 PC 서버의 protocol 3 지원을 확인하고 업데이트하세요.',
+              '내 서버가 이 앱 버전과 맞지 않아요. 서버를 새 버전으로 업데이트해 주세요.',
             );
           }
         },
@@ -1031,7 +1031,7 @@ class _RawDetailAction extends StatelessWidget {
         ),
         const SizedBox(height: 4),
         Text(
-          '신고자 정보를 뺀 상세 원본 JSON을 보여줍니다.',
+          '신고자 정보를 뺀 원본 내용을 보여 줍니다.',
           textAlign: TextAlign.center,
           style: TextStyle(
             fontSize: SrFontSize.caption,
@@ -1453,7 +1453,7 @@ class _RetryableImageState extends State<_RetryableImage> {
         ClientCompatibility.block(
           p.baseUrl,
           p.apiKey,
-          '앱과 PC 서버의 protocol 3 지원을 확인하고 업데이트하세요.',
+          '내 서버가 이 앱 버전과 맞지 않아요. 서버를 새 버전으로 업데이트해 주세요.',
         );
       }
       setState(() {

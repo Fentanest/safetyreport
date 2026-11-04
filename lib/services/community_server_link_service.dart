@@ -27,7 +27,7 @@ class CommunityServerLinkService {
     ServerContract.communityAuthStatusPath,
     null,
     client: client,
-    offlineMessage: '서버에 연결할 수 없어 상태를 확인하지 못했습니다.',
+    offlineMessage: '서버에 연결하지 못해 상태를 확인하지 못했어요.',
   );
 
   static Future<CommunityServerResult> start({
@@ -44,7 +44,7 @@ class CommunityServerLinkService {
         'device_label': deviceLabel.trim(),
     },
     client: client,
-    offlineMessage: '서버에 연결할 수 없어 요청을 시작하지 못했습니다.',
+    offlineMessage: '서버에 연결하지 못해 요청을 시작하지 못했어요.',
   );
 
   static Future<CommunityServerResult> confirm({
@@ -58,7 +58,7 @@ class CommunityServerLinkService {
     ServerContract.communityAuthConfirmPath,
     {'request_id': requestId},
     client: client,
-    offlineMessage: '서버에 연결할 수 없어 연결을 확정하지 못했습니다.',
+    offlineMessage: '서버에 연결하지 못해 연결을 마치지 못했어요.',
   );
 
   static Future<CommunityServerResult> cancel({
@@ -72,7 +72,7 @@ class CommunityServerLinkService {
     ServerContract.communityAuthCancelPath,
     {if (requestId != null && requestId.isNotEmpty) 'request_id': requestId},
     client: client,
-    offlineMessage: '서버에 연결할 수 없어 요청을 취소하지 못했습니다.',
+    offlineMessage: '서버에 연결하지 못해 요청을 취소하지 못했어요.',
   );
 
   // 2026-09-27: 카카오 로그인은 필수(사용자 결정) — 폰에서 서버의 카카오 로그인을 푸는 기능은 쓰지 않는다(서버 경로 삭제).
@@ -103,7 +103,7 @@ class CommunityServerLinkService {
     null,
     null,
     client: client,
-    offlineMessage: '서버에 연결할 수 없어 서버 게이트를 확인하지 못했습니다.',
+    offlineMessage: '서버에 연결하지 못해 커뮤니티 연결 상태를 확인하지 못했어요.',
   );
 
   /// Client 서버 초기화 job 조회.
@@ -119,7 +119,7 @@ class CommunityServerLinkService {
     null,
     userToken,
     client: client,
-    offlineMessage: '서버에 연결할 수 없어 초기화 상태를 확인하지 못했습니다.',
+    offlineMessage: '서버에 연결하지 못해 초기화 상태를 확인하지 못했어요.',
   );
 
   /// Client 서버 초기화 시작·재개. 409 `COMMUNITY_REBUILD_REQUIRED` 는 본문으로 전달.
@@ -135,7 +135,7 @@ class CommunityServerLinkService {
     const <String, Object?>{},
     userToken,
     client: client,
-    offlineMessage: '서버에 연결할 수 없어 초기화를 시작하지 못했습니다.',
+    offlineMessage: '서버에 연결하지 못해 초기화를 시작하지 못했어요.',
   );
 
   static Future<CommunityGateLinkResult> resumeCommunityRebuild({
@@ -150,7 +150,7 @@ class CommunityServerLinkService {
     const <String, Object?>{},
     userToken,
     client: client,
-    offlineMessage: '서버에 연결할 수 없어 초기화를 재개하지 못했습니다.',
+    offlineMessage: '서버에 연결하지 못해 초기화를 재개하지 못했어요.',
   );
 
   static Future<CommunityGateLinkResult> _callGate(
@@ -301,7 +301,7 @@ class CommunityServerLinkService {
           const CommunityServerError(
             CommunityServerErrorKind.invalidResponse,
             httpStatus: 200,
-            message: '서버 응답을 해석하지 못했습니다.',
+            message: '서버 응답을 읽지 못했어요.',
           ),
         );
       }
@@ -502,8 +502,8 @@ class CommunityServerError {
     required this.message,
   });
 
-  static const permissionMessage = '서버 관리자 화면에서 이 기기의 커뮤니티 계정 관리 권한을 허용해야 합니다.';
-  static const unsupportedMessage = '서버가 이 기능을 아직 지원하지 않습니다.';
+  static const permissionMessage = '서버 설정에서 이 휴대폰의 커뮤니티 계정 관리 권한을 허용해야 해요.';
+  static const unsupportedMessage = '서버가 아직 이 기능을 지원하지 않아요.';
 
   factory CommunityServerError.fromHttp(int status, Object? json) {
     String code = '';
@@ -522,7 +522,7 @@ class CommunityServerError {
     CommunityServerError err(CommunityServerErrorKind k, String m) =>
         CommunityServerError(k, httpStatus: status, code: code, message: m);
     if (status == 401) {
-      return err(CommunityServerErrorKind.unauthorized, 'API Key 인증 실패 (401)');
+      return err(CommunityServerErrorKind.unauthorized, 'API Key가 맞지 않아요. (401)');
     }
     if (status == 403 || code == 'permission_required') {
       return err(
@@ -535,68 +535,68 @@ class CommunityServerError {
     }
     switch (code) {
       case 'community_disabled':
-        return err(CommunityServerErrorKind.disabled, '서버에서 커뮤니티 기능이 꺼져 있습니다.');
+        return err(CommunityServerErrorKind.disabled, '서버에서 커뮤니티 기능이 꺼져 있어요.');
       case 'community_unconfigured':
-        return err(CommunityServerErrorKind.unconfigured, '서버에 커뮤니티 설정이 없습니다.');
+        return err(CommunityServerErrorKind.unconfigured, '서버에 커뮤니티 설정이 없어요.');
       case 'no_pending':
         return err(
           CommunityServerErrorKind.noPending,
-          '진행 중인 연결 요청이 없습니다. 다시 시작해 주세요.',
+          '진행 중인 연결 요청이 없어요. 다시 시작해 주세요.',
         );
       case 'request_mismatch':
         return err(
           CommunityServerErrorKind.requestMismatch,
-          '다른 연결 요청이 진행 중입니다. 상태를 새로 고친 뒤 다시 확인해 주세요.',
+          '다른 연결 요청이 진행 중이에요. 화면을 새로 고친 뒤 다시 확인해 주세요.',
         );
       case 'invalid_state':
         return err(
           CommunityServerErrorKind.invalidState,
-          '지금 상태에서는 할 수 없습니다. 상태를 새로 고쳐 주세요.',
+          '지금은 할 수 없어요. 화면을 새로 고쳐 주세요.',
         );
       case 'expired':
         return err(
           CommunityServerErrorKind.expired,
-          '연결 요청 시간이 지났습니다. 다시 시작해 주세요.',
+          '연결 요청 시간이 지났어요. 다시 시작해 주세요.',
         );
       case 'rate_limited':
         return err(
           CommunityServerErrorKind.rateLimited,
-          '요청이 너무 잦습니다. 잠시 후 다시 시도해 주세요.',
+          '요청이 너무 많아요. 잠시 후 다시 시도해 주세요.',
         );
       case 'relay_unavailable':
         return err(
           CommunityServerErrorKind.relayUnavailable,
-          '서버가 커뮤니티 인증 중계에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.',
+          '서버가 커뮤니티 인증에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.',
         );
     }
     if (status == 410) {
       return err(
         CommunityServerErrorKind.expired,
-        '연결 요청 시간이 지났습니다. 다시 시작해 주세요.',
+        '연결 요청 시간이 지났어요. 다시 시작해 주세요.',
       );
     }
     if (status == 429) {
       return err(
         CommunityServerErrorKind.rateLimited,
-        '요청이 너무 잦습니다. 잠시 후 다시 시도해 주세요.',
+        '요청이 너무 많아요. 잠시 후 다시 시도해 주세요.',
       );
     }
     if (status == 502) {
       return err(
         CommunityServerErrorKind.relayUnavailable,
-        '서버가 커뮤니티 인증 중계에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.',
+        '서버가 커뮤니티 인증에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.',
       );
     }
     if (status == 503) {
-      return err(CommunityServerErrorKind.disabled, '서버에서 커뮤니티 기능을 쓸 수 없습니다.');
+      return err(CommunityServerErrorKind.disabled, '서버에서 커뮤니티 기능을 쓸 수 없어요.');
     }
     if (status == 409) {
       return err(
         CommunityServerErrorKind.invalidState,
-        '지금 상태에서는 할 수 없습니다. 상태를 새로 고쳐 주세요.',
+        '지금은 할 수 없어요. 화면을 새로 고쳐 주세요.',
       );
     }
-    return err(CommunityServerErrorKind.server, '서버 오류: HTTP $status');
+    return err(CommunityServerErrorKind.server, '서버 오류가 났어요. (HTTP $status)');
   }
 }
 
@@ -651,8 +651,8 @@ class CommunityGateLinkResult {
   bool get needsPermission => code == 'permission_required';
 
   static const permissionMessage =
-      '이 API 키에는 서버의 커뮤니티 계정 관리 권한이 없습니다.\n'
-      'PC 앱 설정 > 4. 커뮤니티 계정에서 이 키의 “모바일 앱의 커뮤니티 계정 관리 권한”을 켠 뒤 다시 확인해 주세요.';
+      '이 API Key에는 서버의 커뮤니티 계정 관리 권한이 없어요.\n'
+      '서버 설정 > 커뮤니티 계정에서 이 키의 “모바일 앱의 커뮤니티 계정 관리 권한”을 켠 뒤 다시 확인해 주세요.';
 
   static CommunityGateLinkResult parse(int statusCode, String body) {
     Object? json;
@@ -686,7 +686,7 @@ class CommunityGateLinkResult {
       code: code.isEmpty ? 'server_error' : code,
       message: code == 'permission_required'
           ? permissionMessage
-          : message ?? '서버 오류: HTTP $statusCode',
+          : message ?? '서버 오류가 났어요. (HTTP $statusCode)',
       httpStatus: statusCode,
     );
   }

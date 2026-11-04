@@ -152,7 +152,7 @@ class _SelectionActionBarState extends State<SelectionActionBar> {
         try {
           showSrSnackOn(
             messenger,
-            '별점 ${result.score}점 처리 완료: 성공 ${result.successCount}, 스킵 ${result.skipCount}, 실패 ${result.failureCount}',
+            '별점 ${result.score}점 처리 완료: 성공 ${result.successCount}, 건너뜀 ${result.skipCount}, 실패 ${result.failureCount}',
             kind: result.failureCount > 0
                 ? SrSnackKind.error
                 : SrSnackKind.info,

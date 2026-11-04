@@ -103,7 +103,7 @@ void main() {
       );
       expect(res.needsPermission, isTrue);
       expect(res.isOk, isFalse);
-      expect(res.message, contains('PC 앱 설정 > 4. 커뮤니티 계정'));
+      expect(res.message, contains('서버 설정 > 커뮤니티 계정'));
       expect(res.message, isNot(contains('HTTP 403')));
     },
   );

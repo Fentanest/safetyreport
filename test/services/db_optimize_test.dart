@@ -462,7 +462,7 @@ void main() {
     expect(second.finished, isTrue);
     expect(second.stats['refetched'], ids.length);
     final logText = (DbOptimizeState.jobForStatus()!['log'] as List).join('\n');
-    expect(logText, contains('로그인 필요'));
+    expect(logText, contains('로그인이 필요'));
     expect(logText, contains('이어서'));
     expect(DbOptimizeState.jobForStatus()!['stage'], 'done');
   });

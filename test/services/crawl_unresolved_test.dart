@@ -27,7 +27,7 @@ void main() {
       });
       expect(list.map((u) => u.number), ['SPP-2609', 'SPP-0000-1']);
       expect(list.first.message, contains('정확한 신고번호'));
-      expect(list.last.message, contains('찾지 못했습니다'));
+      expect(list.last.message, contains('찾지 못했어요'));
       expect(
         CrawlUnresolved.fromStatus({'status': 'success', 'running': true}),
         isEmpty,

@@ -305,7 +305,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 100));
       }
       expect(find.byType(ClientRetirementScreen), findsOneWidget);
-      expect(find.textContaining('PC 버전의 서비스 종료로'), findsOneWidget);
+      expect(find.textContaining('서비스가 끝나서 Standalone'), findsOneWidget);
       expect(find.widgetWithText(FilledButton, '확인'), findsOneWidget);
       expect(find.widgetWithText(OutlinedButton, '나중에 하기'), findsOneWidget);
       expect(find.byType(PermissionScreen), findsNothing);
@@ -353,7 +353,7 @@ void main() {
       }
       await tester.tap(find.widgetWithText(OutlinedButton, '나중에 하기'));
       await tester.pumpAndSettle();
-      expect(find.textContaining('DB 복원을 이용해 주세요'), findsOneWidget);
+      expect(find.textContaining('DB 복원으로 가져와 주세요'), findsOneWidget);
       await tester.tap(
         find.descendant(
           of: find.byType(AlertDialog),
@@ -381,7 +381,7 @@ void main() {
       ClientRetirementScreen.connectionCheckOverride = (url, _) async =>
           ServerConnectionResult.networkError(
             normalizedUrl: url,
-            message: 'PC 버전에 연결할 수 없습니다.',
+            message: '서버에 연결하지 못했어요.',
           );
       addTearDown(() => ClientRetirementScreen.connectionCheckOverride = null);
       await tester.pumpWidget(_app(provider, gate));
@@ -510,7 +510,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       if (find.text('다시 시도').evaluate().isNotEmpty) break;
     }
-    expect(find.textContaining('PC 버전 DB 형식이 아닙니다'), findsOneWidget);
+    expect(find.textContaining('서버 DB가 아니에요'), findsOneWidget);
     expect(provider.isConfigured, isTrue);
     expect(
       (await SharedPreferences.getInstance()).getString(

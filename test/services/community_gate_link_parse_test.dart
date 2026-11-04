@@ -22,7 +22,7 @@ void main() {
 
   test('문구가 없으면 기존 일반 문구', () {
     final r = CommunityGateLinkResult.parse(500, '{"code":"x"}');
-    expect(r.message, '서버 오류: HTTP 500');
+    expect(r.message, '서버 오류가 났어요. (HTTP 500)');
   });
 
   test('permission_required 는 기존 안내 그대로', () {

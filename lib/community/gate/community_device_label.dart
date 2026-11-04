@@ -50,14 +50,14 @@ class CommunityDeviceLabel {
     final name = source == 'safetyreport-mobile'
         ? (localName ?? '이 기기')
         : source == 'safetyreport'
-        ? 'PC 서버'
+        ? '내 서버'
         : '연결 기기';
     final status = switch (connection['status']) {
       'active' => '연결됨',
-      'superseded' => '다른 기기로 전환됨',
+      'superseded' => '다른 휴대폰으로 옮겨짐',
       'revoked' => '연결 해제됨',
       'suspended' => '일시 중지됨',
-      _ => '상태 확인 필요',
+      _ => '상태를 확인해야 해요',
     };
     return '$name · $status';
   }

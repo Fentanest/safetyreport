@@ -130,7 +130,7 @@ void main() {
   test('403 permission_required → 권한 안내', () async {
     final client = selfhostMockClient(
       (_) async => jsonResponse({
-        'detail': '서버 관리자 화면에서 이 기기의 커뮤니티 계정 관리 권한을 허용해야 합니다.',
+        'detail': '서버 설정에서 이 휴대폰의 커뮤니티 계정 관리 권한을 허용해야 해요.',
         'code': 'permission_required',
       }, 403),
     );
@@ -141,7 +141,7 @@ void main() {
     );
     expect(r.isOk, isFalse);
     expect(r.error!.kind, CommunityServerErrorKind.permissionRequired);
-    expect(r.error!.message, contains('서버 관리자 화면'));
+    expect(r.error!.message, contains('서버 설정에서'));
   });
 
   test('404 → 서버가 아직 지원하지 않음', () async {
@@ -154,7 +154,7 @@ void main() {
       client: client,
     );
     expect(r.error!.kind, CommunityServerErrorKind.unsupported);
-    expect(r.error!.message, '서버가 이 기능을 아직 지원하지 않습니다.');
+    expect(r.error!.message, '서버가 아직 이 기능을 지원하지 않아요.');
   });
 
   test('오류 코드 대응', () {
@@ -251,7 +251,7 @@ void main() {
         client: client,
       );
       expect(r.error!.kind, CommunityServerErrorKind.offline);
-      expect(r.error!.message, '서버에 연결할 수 없어 요청을 시작하지 못했습니다.');
+      expect(r.error!.message, '서버에 연결하지 못해 요청을 시작하지 못했어요.');
       expect(hosts, ['nas.example.test']); // 한 번, 재시도 없음, 서버 주소만.
       expect(secure, isEmpty);
       final prefs = await SharedPreferences.getInstance();

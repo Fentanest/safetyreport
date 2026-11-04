@@ -19,9 +19,9 @@ import '../services/app_version.dart';
 /// sent automatically, and nobody but the repository administrator deletes it.
 const ownershipPublicAttachmentGuide =
     '본인 확인이 필요하면 마스킹 요약 파일과 안전신문고 공식 페이지 화면(스크린샷)을 공개 GitHub 이슈에 직접 첨부해 주세요. '
-    '이슈와 첨부는 누구나 볼 수 있습니다. 스크린샷은 앱이 자동으로 보내거나 요약에 넣지 않으며, '
-    '확인에 필요하지 않은 차량번호·사진·정확한 위치·비밀번호나 토큰은 가린 뒤 첨부해 주세요. '
-    '확인 후 저장소 관리자가 이슈를 삭제하지만, 알림 메일이나 외부에 남은 사본까지 지워진다고 보장하지는 않습니다.';
+    '이슈와 첨부는 누구나 볼 수 있어요. 스크린샷은 앱이 자동으로 보내거나 요약에 넣지 않아요. '
+    '확인에 필요하지 않은 차량번호·사진·정확한 위치·비밀번호·로그인 정보는 가린 뒤 첨부해 주세요. '
+    '확인이 끝나면 저장소 관리자가 이슈를 삭제하지만, 알림 메일이나 다른 곳에 남은 사본까지 지워지는 것은 아니에요.';
 
 /// Own exclusions / pending re-reads from the applied status snapshot (D88).
 /// Plain Korean only; no internal codes, no other account's data.
@@ -45,15 +45,15 @@ class OwnershipExclusionNotice extends StatelessWidget {
                 '운영자 확인으로 공유에서 제외된 신고 ${snapshot.exclusions.length}건',
                 style: Theme.of(context).textTheme.titleSmall,
               ),
-              const Text('이 신고는 다시 전송하지 않습니다. 기기에 있는 원본과 다른 신고는 그대로입니다.'),
+              const Text('이 신고는 다시 공유하지 않아요. 휴대폰에 저장된 내용과 다른 신고는 그대로예요.'),
               for (final e in snapshot.exclusions) Text('· ${label(e.ref)}'),
             ],
             if (snapshot.reuploads.isNotEmpty) ...[
               Text(
-                '다시 확인해 전송할 신고 ${snapshot.reuploads.length}건',
+                '다시 확인해 공유할 신고 ${snapshot.reuploads.length}건',
                 style: Theme.of(context).textTheme.titleSmall,
               ),
-              const Text('운영자 확인으로 이 계정의 신고로 인정되어 정상 절차로 다시 확인합니다.'),
+              const Text('운영자가 이 계정의 신고로 확인해서 다시 확인 절차를 거쳐요.'),
               for (final r in snapshot.reuploads) Text('· ${label(r.ref)}'),
             ],
           ],
@@ -85,12 +85,12 @@ class OwnershipUploadCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            '공유 업로드가 보류되었습니다',
+            '공유가 보류됐어요',
             style: Theme.of(context).textTheme.titleMedium,
           ),
           const SizedBox(height: 8),
           const Text(
-            '같은 신고 데이터가 다른 카카오 계정에서도 확인되어 공유 업로드를 보류했습니다. 운영자에게 문의해 주세요. 기기의 신고 자료는 삭제되지 않습니다.',
+            '같은 신고가 다른 카카오 계정에서도 확인돼서 공유를 보류했어요. 운영자에게 문의해 주세요. 휴대폰에 저장된 신고는 지워지지 않아요.',
           ),
           const SizedBox(height: 8),
           const Text(ownershipPublicAttachmentGuide),
@@ -264,7 +264,7 @@ class _OwnershipUploadCardHostState extends State<OwnershipUploadCardHost> {
     } catch (_) {
       if (mounted) {
         setState(
-          () => _notice = '상태를 확인하지 못했습니다. 문의 ID를 복사하거나 잠시 뒤 다시 시도해 주세요.',
+          () => _notice = '상태를 확인하지 못했어요. 문의 ID를 복사하거나 잠시 뒤 다시 시도해 주세요.',
         );
       }
     } finally {
@@ -325,7 +325,7 @@ class _OwnershipUploadCardHostState extends State<OwnershipUploadCardHost> {
     if (mounted && (!opened || link.fileFallback)) {
       setState(
         () => _notice =
-            '${opened ? '' : '브라우저를 열지 못했습니다. 문의 ID를 복사하고 다시 시도해 주세요. '}마스킹 요약을 저장·공유한 뒤 ${OwnershipInquiryLink.fallbackText}해 주세요.',
+            '${opened ? '' : '브라우저를 열지 못했어요. 문의 ID를 복사하고 다시 시도해 주세요. '}마스킹 요약을 저장·공유한 뒤 ${OwnershipInquiryLink.fallbackText}해 주세요.',
       );
     }
   });
@@ -349,7 +349,7 @@ class _OwnershipUploadCardHostState extends State<OwnershipUploadCardHost> {
             ),
             const Padding(
               padding: EdgeInsets.all(16),
-              child: Text('첨부는 선택입니다. 양식의 요약 파일 첨부 칸에 첨부해 주세요.'),
+              child: Text('첨부는 선택이에요. 첨부하려면 양식의 요약 파일 칸에 올려 주세요.'),
             ),
           ],
         ),
@@ -404,7 +404,7 @@ Future<OwnershipSupportSummary?> previewOwnershipSummary(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   const Text(
-                    'GitHub 문의와 첨부는 공개됩니다. 첨부 없이 문의 ID만으로도 문의할 수 있습니다.',
+                    'GitHub 문의와 첨부는 누구나 볼 수 있어요. 첨부 없이 문의 ID만으로도 문의할 수 있어요.',
                   ),
                   const Text(ownershipPublicAttachmentGuide),
                   for (var i = 0; i < summary.evidence.length; i++)

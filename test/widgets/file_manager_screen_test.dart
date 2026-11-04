@@ -279,19 +279,19 @@ void main() {
       expect(find.text('이 신고 열기'), findsOneWidget);
       await tester.tap(find.text('이 신고 열기'));
       await tester.pumpAndSettle();
-      expect(find.text('이 신고는 앱에 저장돼 있지 않습니다'), findsOneWidget);
+      expect(find.text('이 신고는 앱에 저장돼 있지 않아요'), findsOneWidget);
       await tester.pump(const Duration(seconds: 5));
       await tester.pumpAndSettle();
       await menu();
       await tester.tap(find.text('기기 저장소로 내보내기'));
       await tester.pumpAndSettle();
       expect(args?['paths'], ['/fixture/123.json']);
-      expect(find.text('1개 내보냈습니다'), findsOneWidget);
+      expect(find.text('1개 내보냈어요'), findsOneWidget);
       await menu();
       await tester.tap(find.text('삭제'));
       await tester.pumpAndSettle();
       expect(
-        find.text('앱에 저장된 신고 원본은 남아 있어 언제든 다시 만들 수 있습니다.'),
+        find.text('앱에 저장된 신고 원본은 남아 있어서 언제든 다시 만들 수 있어요.'),
         findsOneWidget,
       );
       await tester.tap(find.widgetWithText(TextButton, '취소'));
@@ -374,7 +374,7 @@ void main() {
       expect(find.text('이 신고 열기'), findsNothing);
       await tester.tap(find.text('삭제'));
       await tester.pumpAndSettle();
-      expect(find.text('문서 폴더에서 삭제한 파일은 되돌릴 수 없습니다.'), findsOneWidget);
+      expect(find.text('문서 폴더에서 삭제한 파일은 되돌릴 수 없어요.'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
       await pump(tester, FakeSource([]), folder: FileFolder.raw);
       expect(find.text('저장된 원본으로 파일 만들기'), findsOneWidget);
@@ -407,7 +407,7 @@ void main() {
       expect(tester.takeException(), isNull);
       await tester.tap(find.text('공유'));
       await tester.pumpAndSettle();
-      expect(find.text('많은 파일은 내보내기를 쓰세요'), findsOneWidget);
+      expect(find.text('파일이 많으면 내보내기를 이용해 주세요'), findsOneWidget);
     },
   );
   testWidgets(
@@ -601,7 +601,7 @@ void main() {
     await tester.tap(find.widgetWithText(TextButton, '취소'));
     await tester.pumpAndSettle();
     expect(exporter.cancelled, isTrue);
-    expect(find.text('1개 내보냈습니다 · 취소됨'), findsOneWidget);
+    expect(find.text('1개 내보냈어요 · 취소됨'), findsOneWidget);
     expect(source.deletes, 0);
   });
 }

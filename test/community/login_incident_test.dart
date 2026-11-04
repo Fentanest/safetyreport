@@ -194,7 +194,7 @@ void main() {
           } else {
             expect(
               svc.state.value.notice,
-              '계정 정보를 확인하지 못했습니다. 로그인을 다시 시작해 주세요.',
+              '계정 정보를 확인하지 못했어요. 로그인을 다시 시작해 주세요.',
             );
             expect(
               svc.state.value.phase,
@@ -231,7 +231,7 @@ void main() {
           if (cooldown) {
             expect(
               svc.state.value.notice,
-              '서버 연결이 지연되고 있습니다. 상단 안내의 재확인 시간까지 기다려 주세요.',
+              '서버 연결이 늦어지고 있어요. 위쪽 안내에 나온 재확인 시간까지 기다려 주세요.',
             );
             now = now.add(const Duration(seconds: 300));
             expect(await svc.startLogin(), CommunityStartOutcome.launched);
@@ -311,7 +311,7 @@ void main() {
           ),
           CommunityLinkOutcome.failed,
         );
-        expect(svc.state.value.notice, startsWith('계정 정보를 확인하지 못했습니다.'));
+        expect(svc.state.value.notice, startsWith('계정 정보를 확인하지 못했어요.'));
         expect(await CloudAvailability.shared!.coolingDown(), false);
         debugPrint(
           'TIMING outer timeout ${clock.elapsed.inSeconds}s: account message, cooldown=false',

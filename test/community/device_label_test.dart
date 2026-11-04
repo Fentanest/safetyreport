@@ -28,7 +28,7 @@ void main() {
         'writer_epoch': 4,
         'status': 'superseded',
       }, null),
-      'PC 서버 · 다른 기기로 전환됨',
+      '내 서버 · 다른 휴대폰으로 옮겨짐',
     );
   });
 }

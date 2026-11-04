@@ -40,16 +40,16 @@ abstract class RebuildStates {
 
 /// 초기화 안내 기준 문구 (`rebuild.md`, 2026-10-11). Standalone 은 이 기기가, Client 는 연결된 서버가 다시 불러온다.
 const String communityRebuildGuideText =
-    '이번 업데이트로 신고 분류가 안전신문고 공식 분류 기준으로 바뀌었습니다. 교통위반·주정차위반에 더해 기타 신고가 '
-    '안전신고·생활불편·기타로 나뉘고, 차량번호도 안전신문고에 등록된 값을 먼저 씁니다. '
-    '바뀐 기준을 반영하기 위해 저장된 신고를 안전신문고에서 한 번 다시 불러옵니다. '
-    '다시 불러오기는 앱을 쓰는 동안 백그라운드에서 진행되고, 진행 상황은 대시보드와 알림에서 볼 수 있습니다. '
-    '앱을 닫았다가 다시 열면 이어서 진행합니다.';
+    '이번 업데이트로 신고 분류가 안전신문고 공식 분류에 맞게 바뀌었어요. 교통위반·주정차위반에 더해 기타 신고가 '
+    '안전신고·생활불편·기타로 나뉘고, 차량번호도 안전신문고에 등록된 값을 먼저 써요. '
+    '바뀐 분류를 반영하려고 저장된 신고를 안전신문고에서 한 번 다시 불러와요. '
+    '다시 불러오기는 앱을 쓰는 동안 뒤에서 진행되고, 진행 상황은 대시보드와 알림에서 볼 수 있어요. '
+    '앱을 닫았다가 다시 열면 이어서 진행해요.';
 
 const String communityRebuildClientGuideText =
-    '이번 업데이트로 신고 분류가 안전신문고 공식 분류 기준으로 바뀌었습니다. 교통위반·주정차위반에 더해 기타 신고가 '
-    '안전신고·생활불편·기타로 나뉩니다. 바뀐 기준을 반영하기 위해 연결된 서버가 저장된 신고를 안전신문고에서 한 번 다시 불러옵니다. '
-    '서버에서 진행되므로 시작한 뒤에는 앱을 계속 쓰거나 닫아도 됩니다.';
+    '이번 업데이트로 신고 분류가 안전신문고 공식 분류에 맞게 바뀌었어요. 교통위반·주정차위반에 더해 기타 신고가 '
+    '안전신고·생활불편·기타로 나뉘어요. 바뀐 분류를 반영하려고 연결한 서버가 저장된 신고를 안전신문고에서 한 번 다시 불러와요. '
+    '서버에서 진행되니 시작한 뒤에는 앱을 계속 쓰거나 닫아도 돼요.';
 
 /// 사용자 지정 문구(2026-10-11). Client·PC 는 서버가 다시 불러오므로 '서버 사양 개선',
 /// Standalone 은 서버 없이 이 기기가 하므로 '앱 구조 개선'(2026-10-11 사용자 결정).
@@ -59,14 +59,14 @@ const String communityRebuildStandaloneApologyText =
     '앱 구조 개선에 따른 추가적인 불가피한 조치입니다. 불편을 드려 죄송합니다.';
 
 const String communityRebuildPreservedText =
-    '보존 항목: 관리자·공식 계정 설정, 커뮤니티 연결·동의, 앱 설정, 수정한 값·메모·감시목록·중복 판단, '
-    '지오코딩 캐시, 업로드 대기 자료. 시작 전 자동 백업을 만듭니다.';
+    '그대로 남는 것: 관리자·공식 계정 설정, 커뮤니티 연결·동의, 앱 설정, 직접 고친 값·메모·감시 목록·중복 판단, '
+    '주소 좌표 기록, 공유 대기 자료. 시작하기 전에 자동으로 백업해요.';
 
 /// 이전 버전 DB 를 비운 기존 사용자 안내(2026-09-26 — 이번 릴리스는 이전 DB 를 새 구조로 옮기지 않는다). PC onboarding_rebuild.html 과 같은 뜻.
 const String communityRebuildLegacyText =
-    '이전 버전 DB 는 이번 업데이트에서 새 구조로 옮기지 않았습니다. 이전 DB 전체를 백업한 뒤 신고 자료를 비웠고, '
-    '감시목록·지도 좌표 캐시는 그대로 두었습니다. 신고는 초기화 동기화로 안전신문고에서 다시 수집합니다. '
-    '예전에 직접 수정한 값·중복 판단·메모는 옮겨지지 않으니 필요하면 다시 지정해 주세요. 이전 DB 는 이 버전에서 가져올 수 없습니다.';
+    '이전 버전의 DB는 이번 업데이트에서 옮기지 않았어요. 이전 DB 전체를 백업한 뒤 신고를 비웠고, '
+    '감시 목록과 지도 좌표 기록은 그대로 두었어요. 신고는 초기화 동기화로 안전신문고에서 다시 가져와요. '
+    '예전에 직접 고친 값·중복 판단·메모는 옮겨지지 않으니 필요하면 다시 지정해 주세요. 이전 DB는 이 버전에서 가져올 수 없어요.';
 
 /// 새 설치 판정에 쓰는 개인 DB 사실(신고 수, 이전 DB 를 비운 기록). 신고 수 null = 읽지 못함(새 설치로 보지 않음).
 typedef PersonalDbFacts = ({int? reports, Map<String, Object?>? legacyReset});
@@ -277,15 +277,15 @@ class CommunityRebuild extends ChangeNotifier {
       manifestFailure?.message ??
       switch (_job?['last_error']) {
         null => null,
-        'interrupted' => '이전 초기화가 중단되었습니다. 저장된 자료부터 이어서 진행할 수 있습니다.',
-        'user_paused' => '초기화를 일시정지했습니다. 수집한 자료는 보존됩니다.',
-        'progress_timeout' => '일정 시간 진행이 없어 중단했습니다. 연결 상태를 확인한 뒤 이어서 진행해 주세요.',
+        'interrupted' => '이전 초기화가 중단됐어요. 저장된 자료부터 이어서 진행할 수 있어요.',
+        'user_paused' => '초기화를 일시정지했어요. 가져온 자료는 그대로 남아요.',
+        'progress_timeout' => '한동안 진행이 없어 멈췄어요. 연결 상태를 확인한 뒤 이어서 진행해 주세요.',
         'gate_required' ||
-        'gate_not_fresh' => '계정 또는 공유 연결을 확인하지 못했습니다. 연결 복구 후 이어서 진행해 주세요.',
-        'rebuild_lease_lost' => '작업 소유권을 확인하지 못해 중단했습니다. 상태를 다시 확인해 주세요.',
+        'gate_not_fresh' => '계정이나 공유 연결을 확인하지 못했어요. 연결을 복구한 뒤 이어서 진행해 주세요.',
+        'rebuild_lease_lost' => '다른 작업이 먼저 진행 중이라 멈췄어요. 잠시 뒤 다시 확인해 주세요.',
         'backup_missing_or_invalid' =>
-          '최초 백업을 확인하지 못해 중단했습니다. 기존 백업과 수집 자료는 유지됩니다.',
-        _ => '초기화 작업을 완료하지 못했습니다. 수집한 자료를 유지한 채 다시 시도할 수 있습니다.',
+          '처음 만든 백업을 확인하지 못해 멈췄어요. 기존 백업과 가져온 자료는 그대로 남아요.',
+        _ => '초기화를 마치지 못했어요. 가져온 자료는 그대로 두고 다시 시도할 수 있어요.',
       };
 
   String _guideKey(Map<String, Object?> s) =>
@@ -585,7 +585,7 @@ class CommunityRebuild extends ChangeNotifier {
       });
       await load();
     } catch (_) {
-      _notice = '초기화 상태를 읽지 못했습니다. 상태를 다시 확인해 주세요.';
+      _notice = '초기화 상태를 불러오지 못했어요. 상태를 다시 확인해 주세요.';
       notifyListeners();
     } finally {
       _refreshing = false;
@@ -696,7 +696,7 @@ class CommunityRebuild extends ChangeNotifier {
             const Duration(minutes: 2),
           )) {
             _waitingForWorker = true;
-            _notice = '다른 작업의 종료를 확인하고 있습니다. 잠시 후 상태를 다시 확인해 주세요.';
+            _notice = '다른 작업이 끝나기를 기다리고 있어요. 잠시 뒤 상태를 다시 확인해 주세요.';
             return false;
           }
           _leaseHeld = true;
@@ -786,10 +786,10 @@ class CommunityRebuild extends ChangeNotifier {
             error: _cancelReason ?? (_leaseLost ? 'rebuild_lease_lost' : '$e'),
           );
         } catch (_) {
-          _notice = '작업 소유권 또는 저장소를 확인하지 못했습니다. 상태를 다시 확인해 주세요.';
+          _notice = '다른 작업이 먼저 진행 중이거나 저장 공간을 확인하지 못했어요. 상태를 다시 확인해 주세요.';
         }
       } else {
-        _notice = '초기화를 시작하지 못했습니다. 상태를 다시 확인해 주세요.';
+        _notice = '초기화를 시작하지 못했어요. 상태를 다시 확인해 주세요.';
       }
       return false;
     } finally {
@@ -805,7 +805,7 @@ class CommunityRebuild extends ChangeNotifier {
       _operation = null;
       if (!admitted) {
         _waitingForWorker = true;
-        _notice = '다른 동기화 작업의 종료를 확인하고 있습니다. 잠시 후 상태를 다시 확인해 주세요.';
+        _notice = '다른 동기화가 끝나기를 기다리고 있어요. 잠시 뒤 상태를 다시 확인해 주세요.';
       }
       if (_cancelReason != null && state == RebuildStates.paused) {
         _notice = null;
@@ -813,7 +813,7 @@ class CommunityRebuild extends ChangeNotifier {
       if (!RebuildStates.terminalOk.contains(state) &&
           _notice == null &&
           _job == null) {
-        _notice = '다른 동기화 작업이 끝난 뒤 다시 시도해 주세요.';
+        _notice = '다른 동기화가 끝난 뒤 다시 시도해 주세요.';
       }
       notifyListeners();
     }
@@ -838,8 +838,8 @@ class CommunityRebuild extends ChangeNotifier {
     if (!isExecuting || _cancelReason != null) return;
     _cancelReason = reason;
     _notice = reason == 'progress_timeout'
-        ? '일정 시간 진행이 없어 중단을 요청했습니다. 현재 작업의 종료를 확인하고 있습니다.'
-        : '중단을 요청했습니다. 현재 작업의 종료를 확인하고 있습니다.';
+        ? '한동안 진행이 없어 멈추는 중이에요. 하던 작업이 끝나기를 기다리고 있어요.'
+        : '멈추는 중이에요. 하던 작업이 끝나기를 기다리고 있어요.';
     if (_collecting) _engine.cancel();
     notifyListeners();
   }
@@ -895,7 +895,7 @@ class CommunityRebuild extends ChangeNotifier {
         'state': RebuildStates.failed,
         'last_error': backup.error ?? 'backup_failed',
       });
-      _notice = '백업을 만들지 못해 시작하지 않았습니다. 저장 공간을 확인해 주세요.';
+      _notice = '백업을 만들지 못해 시작하지 않았어요. 저장 공간을 확인해 주세요.';
       notifyListeners();
       return;
     }
@@ -941,7 +941,7 @@ class CommunityRebuild extends ChangeNotifier {
         'state': RebuildStates.failed,
         'last_error': 'list_incomplete',
       });
-      _notice = '전체 신고 확인에 실패했습니다. 다시 시도해 주세요.';
+      _notice = '전체 신고를 확인하지 못했어요. 다시 시도해 주세요.';
       notifyListeners();
       return;
     }
@@ -954,7 +954,7 @@ class CommunityRebuild extends ChangeNotifier {
         'state': RebuildStates.paused,
         'last_error': 'rebuild_items_pending',
       });
-      _notice = '다시 시도할 신고가 남아 있습니다. 재개하면 이어서 수집합니다.';
+      _notice = '다시 시도할 신고가 남아 있어요. 이어서 진행하면 계속 가져와요.';
       notifyListeners();
       return;
     }
@@ -974,7 +974,7 @@ class CommunityRebuild extends ChangeNotifier {
     });
     if (outcome.permanentFailures.isNotEmpty) {
       _notice =
-          '가져오지 못한 신고 ${outcome.permanentFailures.length}건이 있습니다. 확인 뒤 계속할 수 있습니다.';
+          '가져오지 못한 신고 ${outcome.permanentFailures.length}건이 있어요. 확인한 뒤 계속할 수 있어요.';
       notifyListeners();
       return;
     }
@@ -1068,7 +1068,7 @@ class CommunityRebuild extends ChangeNotifier {
       _notice = null;
     } catch (e) {
       await pause('$e');
-      _notice = '수집 결과를 확정하지 못했습니다. 기존 자료는 유지됩니다. 재개해 주세요.';
+      _notice = '가져온 결과를 저장하지 못했어요. 기존 자료는 그대로예요. 이어서 진행해 주세요.';
     }
     notifyListeners();
   }

@@ -126,7 +126,7 @@ class _CommunityAccountCardState extends State<CommunityAccountCard> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '카카오 계정으로 커뮤니티 지도에 연결합니다. 안전신문고 계정과는 별개입니다.',
+                      '카카오 계정으로 커뮤니티 지도에 연결해요. 안전신문고 계정과는 별개예요.',
                       style: TextStyle(color: muted, fontSize: 12),
                     ),
                     const SizedBox(height: 12),
@@ -154,14 +154,14 @@ class _CommunityAccountCardState extends State<CommunityAccountCard> {
   List<Widget> _body(BuildContext context, CommunityAuthState st) {
     final cs = Theme.of(context).colorScheme;
     final muted = cs.onSurfaceVariant;
-    const uploadNote = '계정 연결만으로 신고 데이터가 업로드되지는 않습니다.';
+    const uploadNote = '계정만 연결해서는 신고가 공유되지 않아요.';
     switch (st.phase) {
       case CommunityAccountPhase.unconfigured:
         return [
           const CommunityStatusLine(label: '설정되지 않음'),
           const SizedBox(height: 8),
           Text(
-            '이 빌드에는 커뮤니티 서버 설정이 없어 연결할 수 없습니다.',
+            '이 앱에는 커뮤니티 서버 설정이 없어 연결할 수 없어요.',
             style: TextStyle(color: muted, fontSize: 12.5),
           ),
         ];
@@ -198,7 +198,7 @@ class _CommunityAccountCardState extends State<CommunityAccountCard> {
           ),
           const SizedBox(height: 8),
           Text(
-            '브라우저에서 카카오 로그인을 마치면 앱으로 돌아옵니다. '
+            '브라우저에서 카카오 로그인을 마치면 앱으로 돌아와요. '
             '돌아오지 않으면 로그인을 다시 시작해 주세요.',
             style: TextStyle(color: muted, fontSize: 12.5, height: 1.4),
           ),
@@ -229,7 +229,7 @@ class _CommunityAccountCardState extends State<CommunityAccountCard> {
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  '계정 확인 중...',
+                  '계정을 확인하는 중...',
                   style: TextStyle(color: muted, fontSize: 13),
                 ),
               ),
@@ -252,7 +252,7 @@ class _CommunityAccountCardState extends State<CommunityAccountCard> {
               tone: CommunityTone.danger,
               text:
                   '지금 연결된 ${st.account?.displayName ?? '다른'} 계정이 '
-                  '이 계정으로 바뀝니다.',
+                  '이 계정으로 바뀌어요.',
             ),
           ],
           const SizedBox(height: 12),
@@ -317,7 +317,7 @@ class _CommunityAccountCardState extends State<CommunityAccountCard> {
           const SizedBox(height: 10),
           if (a != null) CommunityInfoRow(label: '계정', value: a.displayName),
           Text(
-            st.notice ?? '계정 연결을 준비하고 있습니다. 잠시 후 다시 시도해 주세요.',
+            st.notice ?? '계정 연결을 준비하고 있어요. 잠시 뒤 다시 시도해 주세요.',
             style: TextStyle(color: muted, fontSize: 12.5, height: 1.4),
           ),
         ];
@@ -331,7 +331,7 @@ class _CommunityAccountCardState extends State<CommunityAccountCard> {
           const SizedBox(height: 10),
           if (a != null) CommunityInfoRow(label: '계정', value: a.displayName),
           Text(
-            '로그인이 만료되었거나 해제되었습니다. 카카오 계정으로 다시 로그인해 주세요.',
+            '로그인이 만료되었거나 풀렸어요. 카카오 계정으로 다시 로그인해 주세요.',
             style: TextStyle(color: muted, fontSize: 12.5, height: 1.4),
           ),
           const SizedBox(height: 12),
@@ -515,7 +515,7 @@ class _CommunityShareSectionState extends State<_CommunityShareSection> {
   Future<void> _revoke() async {
     final grantId = _gate.lastStatus?.consentGrantId;
     if (grantId == null || grantId.isEmpty) {
-      setState(() => _message = '철회할 동의 정보를 찾지 못했습니다.');
+      setState(() => _message = '철회할 동의 정보를 찾지 못했어요.');
       return;
     }
     final ok = await showDialog<bool>(
@@ -523,7 +523,7 @@ class _CommunityShareSectionState extends State<_CommunityShareSection> {
       builder: (ctx) => AlertDialog(
         title: const Text('신고내용 공유 동의 철회'),
         content: const Text(
-          '철회하면 지도 서비스에 보낸 원본이 삭제되고, 앱은 카카오 로그인부터 다시 시작합니다. 이 기기의 신고 자료는 남아 있으며 같은 카카오 계정으로 다시 동의하면 이어서 쓸 수 있습니다.',
+          '철회하면 지도 서비스에 보낸 신고 원문이 삭제되고, 앱은 카카오 로그인부터 다시 시작해요. 이 휴대폰에 저장된 신고는 그대로 남고, 같은 카카오 계정으로 다시 동의하면 이어서 쓸 수 있어요.',
         ),
         actions: [
           TextButton(
@@ -638,7 +638,7 @@ class _CommunityShareSectionState extends State<_CommunityShareSection> {
             CommunityInfoRow(label: '정책 버전', value: policyVersion),
             if (connection != null)
               CommunityInfoRow(
-                label: '연결 기기',
+                label: '연결한 휴대폰',
                 value: CommunityDeviceLabel.connectionDisplayName(
                   connection,
                   _deviceName,
@@ -649,7 +649,7 @@ class _CommunityShareSectionState extends State<_CommunityShareSection> {
               const CommunityNoticeBox(
                 icon: Icons.warning_amber_rounded,
                 tone: CommunityTone.danger,
-                text: '다른 기기가 이 신고자 이름으로 업로드하고 있습니다.',
+                text: '다른 휴대폰이 이 신고자 이름으로 공유하고 있어요.',
               ),
               const SizedBox(height: 8),
               SizedBox(
@@ -658,7 +658,7 @@ class _CommunityShareSectionState extends State<_CommunityShareSection> {
                   onPressed: widget.busy
                       ? null
                       : () => widget.run(() => _gate.requestTakeover()),
-                  child: const Text('이 기기로 업로드 전환'),
+                  child: const Text('이 휴대폰으로 공유 옮기기'),
                 ),
               ),
             ],
@@ -667,7 +667,7 @@ class _CommunityShareSectionState extends State<_CommunityShareSection> {
               const CommunityNoticeBox(
                 icon: Icons.sync_problem,
                 tone: CommunityTone.neutral,
-                text: '서버 연결 대기: 연결된 PC 서버의 동의 상태를 확인하지 못했습니다. 닿으면 자동으로 다시 확인합니다.',
+                text: '서버 연결 대기: 연결한 서버의 동의 상태를 확인하지 못했어요. 연결되면 자동으로 다시 확인해요.',
               ),
             ],
             if (_message != null) ...[
@@ -737,12 +737,12 @@ class CommunityConfirmDialog extends StatelessWidget {
                 CommunityNoticeBox(
                   icon: Icons.warning_amber_rounded,
                   tone: CommunityTone.danger,
-                  text: '지금 연결된 $replacingName 계정이 이 계정으로 바뀝니다.',
+                  text: '지금 연결된 $replacingName 계정이 이 계정으로 바뀌어요.',
                 ),
                 const SizedBox(height: 8),
               ],
               const Text(
-                '계정 연결만으로 신고 데이터가 업로드되지는 않습니다.',
+                '계정만 연결해서는 신고가 공유되지 않아요.',
                 style: TextStyle(fontSize: 12.5),
               ),
             ],

@@ -81,8 +81,8 @@ class _Card extends StatelessWidget {
       builder: (ctx) => AlertDialog(
         title: const Text('가져오지 못한 신고'),
         content: Text(
-          '안전신문고에서 가져오지 못한 신고 $gaps건은 기존 자료를 그대로 두고 다시 불러오기를 마칩니다. '
-          '자세한 목록은 \'자세히\' 에서 볼 수 있습니다. 계속할까요?',
+          '안전신문고에서 가져오지 못한 신고 $gaps건은 기존 자료를 그대로 두고 다시 불러오기를 마쳐요. '
+          '자세한 목록은 \'자세히\' 에서 볼 수 있어요. 계속할까요?',
         ),
         actions: [
           TextButton(
@@ -130,7 +130,7 @@ class _Card extends StatelessWidget {
         FilledButton(
           key: const Key('rebuildCardAcceptGaps'),
           onPressed: () => _acceptGaps(context, p.failedPermanent),
-          child: Text('누락 ${p.failedPermanent}건 확인하고 마무리'),
+          child: Text('가져오지 못한 ${p.failedPermanent}건 확인하고 마무리'),
         )
       else if (!p.done && rebuild.manifestFailure?.actionLabel != null)
         FilledButton(
@@ -208,7 +208,7 @@ class _Card extends StatelessWidget {
                           runner.waitingToRetry
                               ? '자동 재시도 대기 중'
                               : runner.retryStopped
-                              ? '자동 재시도 중단 — 확인 필요'
+                              ? '자동 재시도가 멈췄어요. 확인이 필요해요'
                               : p.headline,
                           key: const Key('rebuildCardHeadline'),
                           style: TextStyle(
@@ -257,7 +257,7 @@ class _Card extends StatelessWidget {
                     ),
                   if (p.done && (p.pendingUploads ?? 0) > 0)
                     Text(
-                      '공유 전송 대기 ${p.pendingUploads}건은 이어서 보냅니다.',
+                      '공유 대기 중인 ${p.pendingUploads}건은 이어서 보내요.',
                       style: TextStyle(fontSize: 12, color: sr.textSecondary),
                     ),
                   if (notice != null)
@@ -273,7 +273,7 @@ class _Card extends StatelessWidget {
                     Padding(
                       padding: const EdgeInsets.only(top: 4),
                       child: Text(
-                        '진행 중에도 기존 자료를 그대로 볼 수 있습니다. 일반 동기화는 끝난 뒤에 할 수 있습니다.',
+                        '진행 중에도 기존 자료를 볼 수 있어요. 일반 동기화는 끝난 뒤에 할 수 있어요.',
                         style: TextStyle(fontSize: 12, color: sr.textSecondary),
                       ),
                     ),

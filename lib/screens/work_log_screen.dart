@@ -80,7 +80,7 @@ class _WorkLogScreenState extends State<WorkLogScreen>
       await _loadRows(reset: true, generation: generation);
     } catch (_) {
       if (mounted && generation == _generation) {
-        setState(() => _error = '작업 로그를 읽지 못했습니다.');
+        setState(() => _error = '작업 로그를 읽지 못했어요.');
       }
     } finally {
       if (mounted && generation == _generation) setState(() => _busy = false);
@@ -124,14 +124,14 @@ class _WorkLogScreenState extends State<WorkLogScreen>
       });
     } catch (_) {
       if (mounted && stamp == _generation) {
-        setState(() => _error = '이 날짜의 작업 로그를 읽지 못했습니다.');
+        setState(() => _error = '이 날짜의 작업 로그를 읽지 못했어요.');
       }
     }
   }
 
   String _time(Object? value) {
     final time = DateTime.tryParse('$value')?.toLocal();
-    if (time == null) return '시각 확인 불가';
+    if (time == null) return '시각을 알 수 없음';
     String two(int v) => v.toString().padLeft(2, '0');
     return '${two(time.hour)}:${two(time.minute)}:${two(time.second)}';
   }
@@ -169,7 +169,7 @@ class _WorkLogScreenState extends State<WorkLogScreen>
         ),
       );
     } catch (_) {
-      if (mounted) setState(() => _error = '선택한 작업 로그를 내보내지 못했습니다.');
+      if (mounted) setState(() => _error = '선택한 작업 로그를 내보내지 못했어요.');
     }
   }
 
@@ -190,13 +190,13 @@ class _WorkLogScreenState extends State<WorkLogScreen>
         const Padding(
           padding: EdgeInsets.all(16),
           child: Text(
-            '기기 기준 최근 14개 날짜, 최대 20MB를 보관합니다. 현재 계정의 선택한 날짜·종류만 사본으로 내보냅니다.',
+            '휴대폰에 최근 14일 치, 최대 20MB까지 보관해요. 현재 계정에서 고른 날짜·종류만 파일로 내보내요.',
           ),
         ),
         if (_owner == null && !_busy)
           const Padding(
             padding: EdgeInsets.all(16),
-            child: Text('커뮤니티에 로그인하면 이 계정의 작업 로그가 보입니다.'),
+            child: Text('커뮤니티에 로그인하면 이 계정의 작업 로그가 보여요.'),
           ),
         if (_dates.isNotEmpty)
           Padding(
@@ -246,7 +246,7 @@ class _WorkLogScreenState extends State<WorkLogScreen>
         if (_owner != null && !_busy && _dates.isEmpty)
           const Padding(
             padding: EdgeInsets.all(16),
-            child: Text('아직 작업 로그가 없습니다.'),
+            child: Text('아직 작업 로그가 없어요.'),
           ),
         Expanded(
           child: ListView.builder(

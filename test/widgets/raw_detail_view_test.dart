@@ -239,7 +239,7 @@ void main() {
       await tester.tap(find.byTooltip('전체 복사'));
       await tester.pump();
       expect(copied, data.pretty);
-      expect(find.text('원본 JSON을 복사했습니다.'), findsOneWidget);
+      expect(find.text('원본 내용을 복사했습니다.'), findsOneWidget);
     });
 
     testWidgets('shares a <ID>.json file', (tester) async {
@@ -291,7 +291,7 @@ void main() {
 
     testWidgets('missing shows the optimize notice', (tester) async {
       await _pumpScreen(tester, _FakeSource());
-      expect(find.text('아직 원본이 없습니다(DB 최적화가 채웁니다)'), findsOneWidget);
+      expect(find.text('아직 저장된 원본이 없어요. DB 최적화가 끝나면 채워져요.'), findsOneWidget);
       expect(find.text('파일로 다시 쓰기'), findsNothing);
     });
 

@@ -51,12 +51,12 @@ class KakaoLogout {
         title: const Text('카카오 로그아웃'),
         content: Text(
           preserveUnverified
-              ? '신고 내역의 주인을 확인하지 못했습니다. 자료는 그대로 보호하고 카카오 계정에서만 로그아웃합니다. '
-                    '다시 로그인해도 자료 주인을 확인하기 전에는 신고 내역을 열거나 공유하지 않습니다.'
+              ? '이 휴대폰의 신고가 누구 것인지 확인하지 못했어요. 신고는 그대로 두고 카카오 계정에서만 로그아웃해요. '
+                    '다시 로그인해도 누구 것인지 확인되기 전에는 신고를 열거나 공유하지 않아요.'
               : wipes
-              ? '로그아웃하면 이 기기에 저장된 신고 내역이 모두 지워집니다. '
-                    '다시 로그인하면 안전신문고에서 신고 내역을 처음부터 다시 불러와야 합니다(감시 목록은 남습니다).'
-              : '카카오 계정에서 로그아웃합니다. 로그인하기 전까지 앱을 쓸 수 없습니다.',
+              ? '로그아웃하면 이 휴대폰에 저장된 신고가 모두 지워져요. '
+                    '다시 로그인하면 안전신문고에서 신고를 처음부터 다시 불러와야 해요(감시 목록은 남아요).'
+              : '카카오 계정에서 로그아웃해요. 다시 로그인하기 전까지 앱을 쓸 수 없어요.',
         ),
         actions: [
           TextButton(
@@ -104,7 +104,7 @@ class KakaoLogout {
       try {
         await LocalDbService.quarantineUnverifiedOwner();
       } catch (_) {
-        return '신고 자료 보호 상태를 저장하지 못했습니다. 기기 저장 공간을 확인한 뒤 다시 시도하세요.';
+        return '신고를 보관 상태로 바꾸지 못했어요. 저장 공간을 확인한 뒤 다시 시도하세요.';
       }
     }
     if (wipes) {
@@ -113,7 +113,7 @@ class KakaoLogout {
       } on DbBusyException catch (e) {
         return e.message;
       } catch (_) {
-        return '신고 내역을 지우지 못해 로그아웃하지 않았습니다. 잠시 뒤 다시 시도하세요.';
+        return '신고를 지우지 못해 로그아웃하지 않았어요. 잠시 뒤 다시 시도하세요.';
       }
       try {
         await afterWipe?.call();
@@ -123,7 +123,7 @@ class KakaoLogout {
     try {
       await auth.disconnect();
     } catch (_) {
-      return '카카오 로그인 정보를 지우지 못했습니다. 다시 시도해 주세요. 신고 자료는 보호됩니다.';
+      return '카카오 로그인 정보를 지우지 못했어요. 다시 시도해 주세요. 신고는 그대로 남아 있어요.';
     }
     gate?.invalidate('logout');
     return null;
@@ -136,14 +136,14 @@ class KakaoLogout {
     Future<void> Function(String reason, String owner)? wipe,
     Future<void> Function()? afterWipe,
   }) async {
-    if (gate.state.state != 'db_owner_mismatch') return '지금은 이 작업을 할 수 없습니다.';
+    if (gate.state.state != 'db_owner_mismatch') return '지금은 이 작업을 할 수 없어요.';
     final String? kakao;
     try {
       kakao = await auth.currentKakaoId();
     } catch (_) {
-      return '카카오 계정을 확인하지 못했습니다. 잠시 뒤 다시 시도하세요.';
+      return '카카오 계정을 확인하지 못했어요. 잠시 뒤 다시 시도하세요.';
     }
-    if (kakao == null) return '카카오 로그인이 필요합니다.';
+    if (kakao == null) return '카카오 로그인이 필요해요.';
     try {
       await (wipe ?? (r, o) => LocalDbService.wipeReportData(r, thenOwner: o))(
         'db_owner_adopt',
@@ -152,7 +152,7 @@ class KakaoLogout {
     } on DbBusyException catch (e) {
       return e.message;
     } catch (_) {
-      return '신고 내역을 지우지 못했습니다. 잠시 뒤 다시 시도하세요.';
+      return '신고를 지우지 못했어요. 잠시 뒤 다시 시도하세요.';
     }
     try {
       await afterWipe?.call();

@@ -244,6 +244,6 @@ void main() {
     // 패널이 읽히는 곳에 같은 문구로 보인다.
     final panel =
         File('lib/widgets/community_upload_panel.dart').readAsStringSync();
-    expect(panel, contains('읽지 못한 원문 \${data.unreadSources}건'));
+    expect(panel, contains('휴대폰에서 내용을 읽지 못한 신고 \${data.unreadSources}건(다시 시도하고 있어요)'));
   });
 }

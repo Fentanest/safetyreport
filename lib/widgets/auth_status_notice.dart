@@ -55,7 +55,7 @@ class ReloginRequiredBanner extends StatelessWidget {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        '안전신문고 재로그인이 필요합니다',
+                        '안전신문고에 다시 로그인해야 해요',
                         style: TextStyle(
                           fontWeight: FontWeight.bold,
                           color: tone.foreground,
@@ -114,9 +114,9 @@ class AuthStatusLine extends StatelessWidget {
         }
         final label = switch (status.outcome) {
           ReloginOutcome.success => '성공',
-          ReloginOutcome.transient => '연결 실패(잠시 후 자동 재시도)',
-          ReloginOutcome.rejected => '거부됨 — 재로그인 필요',
-          ReloginOutcome.noCredentials => '로그인 정보 없음 — 재로그인 필요',
+          ReloginOutcome.transient => '연결하지 못함(잠시 뒤 자동으로 다시 시도)',
+          ReloginOutcome.rejected => '로그인이 거부됐어요. 다시 로그인해 주세요',
+          ReloginOutcome.noCredentials => '저장된 로그인 정보가 없어요. 다시 로그인해 주세요',
         };
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,

@@ -175,12 +175,12 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
         if (!_isStandalone) return;
         if (context.read<ReportProvider>().isStandaloneDemo) {
           if (messenger != null) {
-            showSrSnackOn(messenger, '데모 모드에서는 동기화를 실행할 수 없습니다.');
+            showSrSnackOn(messenger, '데모 모드에서는 동기화를 할 수 없어요.');
           }
           return;
         }
         if (SyncEngine.isRunning || _isRunning) {
-          if (messenger != null) showSrSnackOn(messenger, '이미 동기화가 진행 중입니다.');
+          if (messenger != null) showSrSnackOn(messenger, '이미 동기화가 진행 중이에요.');
           return;
         }
         await _startSync(fullSync: false);
@@ -189,7 +189,7 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
         // 모바일 일원화(2026-10-24): 옛 크롤링 바로가기도 동기화로 처리한다.
         if (_isStandalone) return handleQuickAction('quick_sync');
         if (_isRunning) {
-          if (messenger != null) showSrSnackOn(messenger, '이미 크롤링이 진행 중입니다.');
+          if (messenger != null) showSrSnackOn(messenger, '이미 동기화가 진행 중이에요.');
           return;
         }
         await _startCrawl();
@@ -221,7 +221,7 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
       _lastSyncTime = syncTime;
       _loading = false;
       if (loadError != null) {
-        _logLines.add('[로드 지연/오류] $loadError');
+        _logLines.add('[불러오기 지연·오류] $loadError');
       }
     });
     // 항상 구독 — drainIfPending 이 뒤늦게 시작하는 sync 이벤트도 수신
@@ -435,7 +435,7 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
               ServerConnectionService.upgradeMessage(
                     jsonEncode({'code': ws.closeReason}),
                   ) ??
-                  '앱과 PC 서버의 protocol 3 지원을 확인하고 업데이트하세요.',
+                  '앱과 서버를 모두 최신 버전으로 업데이트해 주세요.',
             );
           }
           if (!identical(_ws, ws)) return;
@@ -474,7 +474,7 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
         builder: (_) => AlertDialog(
           title: const Text('DB 초기화 경고'),
           content: const Text(
-            'DB를 초기화하고 처음부터 새로 크롤링합니다.\n기존 데이터가 모두 삭제됩니다. 계속하시겠습니까?',
+            'DB를 지우고 처음부터 다시 받아요.\n기존 데이터가 모두 삭제돼요. 계속할까요?',
           ),
           actions: [
             TextButton(
@@ -496,7 +496,7 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
 
     setState(() {
       _logLines.clear();
-      _logLines.add('크롤링 시작 중...');
+      _logLines.add('동기화를 시작하는 중...');
     });
     _setRunning(true);
     final provider = context.read<ReportProvider>();
@@ -527,7 +527,7 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
       context: context,
       builder: (_) => AlertDialog(
         title: const Text('강제 중지'),
-        content: const Text('진행 중인 데이터는 저장되지 않습니다.\n정말 중지하시겠습니까?'),
+        content: const Text('진행 중인 데이터는 저장되지 않아요.\n정말 중지할까요?'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -798,8 +798,8 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
       builder: (_) => AlertDialog(
         title: const Text('전체 재동기화'),
         content: const Text(
-          '모든 신고를 다시 받아 갱신하고 로컬 공유 사본을 새로 만듭니다. '
-          '기존 수정값과 감시 목록, Supabase에 공유한 자료는 유지됩니다.\n계속하시겠습니까?',
+          '모든 신고를 다시 받아 갱신하고, 휴대폰에 있는 공유용 사본을 새로 만들어요. '
+          '직접 수정한 값, 감시 목록, 서버에 공유한 자료는 그대로 남아요.\n계속할까요?',
         ),
         actions: [
           TextButton(
@@ -838,7 +838,7 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
   Widget _buildServer() {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('크롤링 제어'),
+        title: const Text('동기화 제어'),
         actions: [const SettingsActionButton()],
       ),
       body: _withLogPanel(
@@ -852,7 +852,7 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _sectionTitle('1. 크롤링 범위'),
+                _sectionTitle('1. 동기화 범위'),
                 RadioGroup<String>(
                   groupValue: _crawlMode,
                   onChanged: (v) {
@@ -860,15 +860,15 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
                   },
                   child: Column(
                     children: [
-                      _radioTile('전체 크롤링', 'full', ''),
-                      _radioTile('DB 초기화 후 새로 크롤링', 'reset', '', isRed: true),
+                      _radioTile('전체 동기화', 'full', ''),
+                      _radioTile('DB 초기화 후 처음부터 동기화', 'reset', '', isRed: true),
                     ],
                   ),
                 ),
 
                 SizedBox(height: 12),
 
-                _sectionTitle('2. 큐 (선택사항)'),
+                _sectionTitle('2. 신고번호 목록 (선택)'),
                 if (_unresolved.isNotEmpty) _unresolvedNotice(),
                 TextField(
                   controller: _queueController,
@@ -890,7 +890,7 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
                     Expanded(
                       child: FilledButton.icon(
                         icon: Icon(Icons.play_arrow),
-                        label: const Text('크롤링 시작'),
+                        label: const Text('동기화 시작'),
                         onPressed: _isRunning ? null : _startCrawl,
                       ),
                     ),

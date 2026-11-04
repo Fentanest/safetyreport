@@ -216,7 +216,7 @@ void main() {
       await tester.pump();
       expect(find.byKey(const Key('clientAccountMismatch')), findsOneWidget);
       expect(
-        find.text('서버에 연결된 카카오 계정(서버계정)으로 다시 로그인해 주세요.'),
+        find.text('서버에 연결한 카카오 계정(서버계정)으로 다시 로그인해 주세요.'),
         findsOneWidget,
       );
       expect(find.text('로그아웃 후 다시 로그인'), findsOneWidget);

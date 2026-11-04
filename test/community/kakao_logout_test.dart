@@ -79,7 +79,7 @@ void main() {
     })));
     await tester.tap(find.text('test logout'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('자료는 그대로 보호하고'), findsOneWidget);
+    expect(find.textContaining('신고는 그대로 두고'), findsOneWidget);
     await tester.runAsync(() async {
       await tester.tap(find.widgetWithText(FilledButton, '로그아웃'));
       for (var i = 0; done == null && i < 100; i++) {
@@ -226,9 +226,9 @@ void main() {
     ));
     await tester.pump();
     expect(find.byKey(const Key('communityOwnerMismatch')), findsOneWidget);
-    expect(find.text('이 기기의 신고 내역은 다른 카카오 계정의 것입니다.'), findsOneWidget);
-    expect(find.text('신고 내역 지우고 이 계정으로 시작'), findsOneWidget);
-    expect(find.text('로그아웃(신고 내역 유지)'), findsOneWidget);
+    expect(find.text('이 휴대폰의 신고는 다른 카카오 계정의 것이에요.'), findsOneWidget);
+    expect(find.text('신고를 지우고 이 계정으로 시작'), findsOneWidget);
+    expect(find.text('로그아웃(신고는 그대로 둠)'), findsOneWidget);
 
     await tester.ensureVisible(find.byKey(const Key('communityOwnerAdopt')));
     await tester.ensureVisible(find.byKey(const Key('communityOwnerAdopt')));

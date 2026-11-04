@@ -168,7 +168,7 @@ class _RatingDialogState extends State<RatingDialog> {
             Text('선택한 ${widget.count}건에 대해 부여할 별점을 선택하세요.'),
             const SizedBox(height: 8),
             Text(
-              '진행 가능 ${widget.eligibleCount}건, 자동 스킵 ${widget.count - widget.eligibleCount}건',
+              '진행 가능 ${widget.eligibleCount}건, 자동 건너뜀 ${widget.count - widget.eligibleCount}건',
               style: TextStyle(fontSize: 12, color: context.sr.textSecondary),
             ),
             const SizedBox(height: 16),

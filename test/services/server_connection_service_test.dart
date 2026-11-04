@@ -183,7 +183,7 @@ void main() {
       );
 
       expect(result.status, ServerConnectionStatus.networkError);
-      expect(result.message, contains('서버 응답 파싱 실패'));
+      expect(result.message, contains('서버 응답을 읽지 못했어요'));
     });
   });
 

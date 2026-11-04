@@ -49,7 +49,7 @@ class RatingService {
   static String? causeError(String? text) {
     final length = normalizeCause(text).runes.length;
     return length > ratingCauseMax
-        ? '사유는 $ratingCauseMax자까지 입력할 수 있습니다. (현재 $length자)'
+        ? '사유는 $ratingCauseMax자까지 쓸 수 있어요. (지금 $length자)'
         : null;
   }
 
@@ -107,7 +107,7 @@ class RatingService {
 
     if (isStandaloneDemo) {
       final failed = uniqueReports
-          .map((report) => _failureItem(report, '데모 모드에서는 별점 주기를 실행할 수 없습니다.'))
+          .map((report) => _failureItem(report, '데모 모드에서는 별점을 줄 수 없어요.'))
           .toList(growable: false);
       return _buildResult(
         timestamp: timestamp,
@@ -153,6 +153,7 @@ class RatingService {
     final pollStatus = report.pollStatus.trim();
     final status = _canonicalStatus(report.status);
 
+    // 이 세 문장은 서버와 공유하는 contracts/rating-eligibility-vectors.json 의 reason 이라 문구를 바꾸지 않는다.
     if (pollStatus == '참여 완료') return '이미 만족도 조사에 참여한 신고입니다.';
     if (pollStatus == '참여 불가') return '만족도 조사가 불가능한 신고입니다.';
     if (_blockedStatuses.contains(status)) {
@@ -192,7 +193,7 @@ class RatingService {
         (String spp, int s, String c) =>
             StandaloneApiService.submitSatisfaction(spp, score: s, cause: c);
     final results = <RatingBatchItem>[];
-    await SyncEngine.acquireFgs('별점 주기 진행 중...');
+    await SyncEngine.acquireFgs('별점 주는 중...');
     try {
       if (lookup == null) await StandaloneApiService.warmUpSatisfaction();
       for (final report in reports) {
@@ -204,22 +205,22 @@ class RatingService {
           if (attempt > 0) await Future<void>.delayed(retryDelay);
           try {
             final site = await fetch(reportNumber);
-            if (!site.confirmed) throw Exception('만족도 조회 실패');
+            if (!site.confirmed) throw Exception('만족도 조사 상태를 확인하지 못했어요');
             if (!site.exists) {
               // 서버와 같음: 대상이 없으면 제출하지 않고 실패(재시도 의미 없음)
-              outcome = _failureItem(report, '대상 신고건이 없거나 휴대폰 번호가 맞지 않습니다.');
+              outcome = _failureItem(report, '안전신문고에서 신고를 찾지 못했거나 휴대폰 번호가 맞지 않아요.');
               break;
             }
             if (site.score != null && site.score! > 0) {
               await _saveSiteRating(report, site);
               outcome = posted
                   ? _successItem(report, site, cause)
-                  : _skipItem(report, '이미 만족도 조사에 참여한 신고입니다.');
+                  : _skipItem(report, '이미 만족도 조사에 참여한 신고예요.');
               break;
             }
             if (posted) {
               // 이미 제출했는데 아직 안 보인다 — 다시 제출하지 않고 확인만 되풀이(중복 제출 방지, 서버와 같음)
-              throw Exception('제출 후 사이트에서 점수를 확인하지 못했습니다');
+              throw Exception('제출한 뒤 안전신문고에서 점수를 확인하지 못했어요');
             }
             await send(reportNumber, score, cause);
             posted = true;
@@ -230,7 +231,7 @@ class RatingService {
               outcome = _successItem(report, verify, cause);
               break;
             }
-            throw Exception('제출 후 사이트에서 점수를 확인하지 못했습니다');
+            throw Exception('제출한 뒤 안전신문고에서 점수를 확인하지 못했어요');
           } catch (e) {
             lastError = e;
           }
@@ -270,7 +271,7 @@ class RatingService {
       name: report.name,
       status: RatingBatchItemStatus.success,
       message:
-          '${site.score}점 별점을 전송했습니다.${mismatch ? ' (사이트에 저장된 사유가 보낸 사유와 다릅니다)' : ''}',
+          '${site.score}점 별점을 보냈어요.${mismatch ? ' (안전신문고에 저장된 사유가 보낸 사유와 달라요)' : ''}',
       reportData: reportToMap(report),
     );
   }
@@ -302,11 +303,11 @@ class RatingService {
   }) async {
     if (api == null) {
       return eligibleReports
-          .map((report) => _failureItem(report, '서버 연결 정보가 없습니다.'))
+          .map((report) => _failureItem(report, '서버 연결 정보가 없어요.'))
           .toList(growable: false);
     }
 
-    await SyncEngine.acquireFgs('서버 별점 주기 상태 확인 중...');
+    await SyncEngine.acquireFgs('별점 진행 상황을 확인하는 중...');
     try {
       final start = await api.startRatingBatch(
         reportNumbers: eligibleReports
@@ -346,8 +347,8 @@ class RatingService {
         eligibleReports: eligibleReports,
         parsed: parsed,
         fallbackMessage: lastError == null
-            ? '서버 별점 작업 완료를 제한 시간 안에 확인하지 못했습니다.'
-            : '서버 별점 작업 완료를 확인하지 못했습니다: $lastError',
+            ? '별점 작업이 끝났는지 제한 시간 안에 확인하지 못했어요.'
+            : '별점 작업이 끝났는지 확인하지 못했어요: $lastError',
       );
     } finally {
       await SyncEngine.releaseFgs();
@@ -375,7 +376,7 @@ class RatingService {
             reportNumber: report.reportNumber,
             name: report.name,
             status: RatingBatchItemStatus.failure,
-            message: fallbackMessage ?? '서버 로그에서 결과를 확인하지 못했습니다.',
+            message: fallbackMessage ?? '결과를 확인하지 못했어요.',
             reportData: reportToMap(report),
           );
         })
@@ -402,7 +403,7 @@ class RatingService {
         if (reportNumber.isNotEmpty) {
           byReport[reportNumber] = (
             RatingBatchItemStatus.success,
-            line.contains('(API)') ? '별점 전송이 완료되었습니다.' : line.trim(),
+            line.contains('(API)') ? '별점을 보냈어요.' : line.trim(),
           );
         }
         continue;
@@ -411,7 +412,7 @@ class RatingService {
       final skipMatch = skipExp.firstMatch(line);
       if (skipMatch != null) {
         final reportNumber = skipMatch.group(1)?.trim() ?? '';
-        final message = skipMatch.group(2)?.trim() ?? '이미 참여한 신고입니다.';
+        final message = skipMatch.group(2)?.trim() ?? '이미 참여한 신고예요.';
         if (reportNumber.isNotEmpty) {
           byReport[reportNumber] = (RatingBatchItemStatus.skip, message);
         }
@@ -422,7 +423,7 @@ class RatingService {
           finalFailExp.firstMatch(line) ?? failExp.firstMatch(line);
       if (failMatch != null) {
         final reportNumber = failMatch.group(1)?.trim() ?? '';
-        final message = failMatch.group(2)?.trim() ?? '별점 전송에 실패했습니다.';
+        final message = failMatch.group(2)?.trim() ?? '별점을 보내지 못했어요.';
         if (reportNumber.isNotEmpty) {
           byReport[reportNumber] = (RatingBatchItemStatus.failure, message);
         }

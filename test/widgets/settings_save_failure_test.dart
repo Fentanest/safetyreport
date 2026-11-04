@@ -96,7 +96,7 @@ void main() {
           }
           expect(tester.widget<SwitchListTile>(toggle).value, before);
           expect(tester.widget<SwitchListTile>(toggle).onChanged, isNotNull);
-          expect(find.textContaining('설정을 저장하지 못했습니다'), findsWidgets);
+          expect(find.textContaining('설정을 저장하지 못했어요'), findsWidgets);
           expect(provider.refreshes, 0);
           expect(tester.takeException(), isNull);
         }

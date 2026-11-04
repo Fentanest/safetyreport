@@ -102,12 +102,12 @@ class PlayUpdateStatus extends ChangeNotifier {
           : PlayVersionState.available;
       if (result != AppUpdateResult.success) {
         message = result == AppUpdateResult.userDeniedUpdate
-            ? '업데이트를 취소했습니다.'
-            : '업데이트를 시작하지 못했습니다.';
+            ? '업데이트를 취소했어요.'
+            : '업데이트를 시작하지 못했어요.';
       }
     } catch (_) {
       state = PlayVersionState.available;
-      message = '업데이트를 시작하지 못했습니다.';
+      message = '업데이트를 시작하지 못했어요.';
     } finally {
       busy = false;
       notifyListeners();
@@ -122,7 +122,7 @@ class PlayUpdateStatus extends ChangeNotifier {
     try {
       await complete();
     } catch (_) {
-      message = '설치를 마치지 못했습니다. 다시 시도해 주세요.';
+      message = '설치를 마치지 못했어요. 다시 시도해 주세요.';
     } finally {
       busy = false;
       notifyListeners();
@@ -132,10 +132,10 @@ class PlayUpdateStatus extends ChangeNotifier {
   Future<void> openStore(Future<bool> Function() launch) async {
     try {
       if (!await launch()) {
-        message = 'Play 스토어를 열지 못했습니다.';
+        message = 'Play 스토어를 열지 못했어요.';
       }
     } catch (_) {
-      message = 'Play 스토어를 열지 못했습니다.';
+      message = 'Play 스토어를 열지 못했어요.';
     }
     notifyListeners();
   }

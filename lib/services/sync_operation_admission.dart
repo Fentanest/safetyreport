@@ -14,7 +14,7 @@ enum SyncAdmissionReason { ownershipBlocked }
 class SyncAdmissionDenied implements Exception {
   const SyncAdmissionDenied(this.reason);
   final SyncAdmissionReason reason;
-  static const ownershipMessage = '공유 업로드 보류 — 운영자 문의';
+  static const ownershipMessage = '공유 업로드가 보류됐어요. 운영자에게 문의해 주세요.';
   @override
   String toString() => ownershipMessage;
 }
@@ -66,10 +66,10 @@ class SyncOperationAdmission {
   /// 동기화를 시작하지 못했을 때 사용자에게 보일 안내. 남은 시간을 분 단위로 올림해 알린다.
   static String busyMessage(Duration? remaining) {
     if (remaining == null) {
-      return '다른 동기화가 진행 중입니다. 끝나면 다시 눌러 주세요.';
+      return '다른 동기화가 진행 중이에요. 끝나면 다시 눌러 주세요.';
     }
     final minutes = (remaining.inSeconds / 60).ceil().clamp(1, 60);
-    return '다른 동기화가 진행 중이거나 이전 동기화를 정리하고 있습니다. 약 $minutes분 뒤 다시 눌러 주세요.';
+    return '다른 동기화가 진행 중이거나 이전 동기화를 마무리하고 있어요. 약 $minutes분 뒤 다시 눌러 주세요.';
   }
 
   @visibleForTesting

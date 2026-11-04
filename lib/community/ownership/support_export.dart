@@ -65,7 +65,7 @@ class OwnershipSupportExport {
         await SharePlus.instance.share(
           ShareParams(
             files: [XFile(file.path, mimeType: 'application/json')],
-            subject: '공유 업로드 보류 문의 요약',
+            subject: '공유 보류 문의 요약',
           ),
         );
       });

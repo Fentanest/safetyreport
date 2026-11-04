@@ -13,7 +13,7 @@
 // P4 배출: 완료·partial·outage·login_required·오류 어떤 경로로 끝나거나 쉬든
 //   보류한 수동·단건 넘김 큐 요청을 배출한다.
 // P5 신고번호 없는 행의 새 활동: 저장하지 않고(원본·파서 열·파일) 대기열에
-//   넣지 않으며 '새 답변 — 다음 일반 크롤에서 처리(신고번호 없음)' 로그 뒤
+//   넣지 않으며 '새 답변이 있어요. 신고번호가 없어 다음 동기화에서 처리해요.' 로그 뒤
 //   처리 완료로 센다.
 // P6 저장 직전 충돌: 처리 완료로 세지 않고 시도 횟수 증가 없이 holds 로 넘긴다
 //   (기존 db_optimize_section7_test.dart 7-4 충돌 시험이 holds 키로 계속 확인).
@@ -442,7 +442,7 @@ void main() {
     expect(meta!['done'], isTrue);
     expect((meta['holds'] as List? ?? const []), isEmpty);
     final logText = (DbOptimizeState.jobForStatus()!['log'] as List).join('\n');
-    expect(logText, contains('새 답변 — 다음 일반 크롤에서 처리(신고번호 없음)'));
+    expect(logText, contains('새 답변이 있어요. 신고번호가 없어 다음 동기화에서 처리해요.'));
   });
 
   test('P2·P3 로그인·전역 장애 쉼은 지수 백오프(밑값 60초·최대 1시간)', () {

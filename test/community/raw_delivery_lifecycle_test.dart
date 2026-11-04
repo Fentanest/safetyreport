@@ -90,7 +90,7 @@ void main() {
     await gate.refreshNow();
     expect(gate.canBrowse, false);
     expect(gate.state.state, 'server_consent_required');
-    expect(gate.notice, contains('서버 동의 필요'));
+    expect(gate.notice, contains('내 서버에서 카카오 로그인과 공유 동의를 확인해 주세요'));
     expect(auth.state.value.phase, CommunityAccountPhase.connected);
   });
   test(

@@ -26,9 +26,9 @@ import 'raw_detail_view_screen.dart';
 import 'work_log_screen.dart';
 
 const _rawNotice =
-    '신고 상세를 받을 때마다 자동으로 저장됩니다. 앱을 지우면 함께 지워지니, 남겨 둘 파일은 내보내기 하세요.';
+    '신고 상세를 받을 때마다 자동으로 저장돼요. 앱을 지우면 함께 지워지니, 남겨 둘 파일은 내보내 두세요.';
 const _documentsNotice =
-    '다른 앱이나 예전 설치본이 만든 파일은 이 화면에 보이지 않을 수 있습니다. 백업 복원은 설정 > DB 복원에서 파일을 직접 고르세요.';
+    '다른 앱이나 예전에 설치한 앱이 만든 파일은 이 화면에 보이지 않을 수 있어요. 백업 복원은 설정 > DB 복원에서 파일을 직접 골라 주세요.';
 
 class FileManagerScreen extends StatefulWidget {
   const FileManagerScreen({
@@ -138,7 +138,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
       if (mounted) {
         setState(() {
           _loading = false;
-          _error = '파일 목록을 읽지 못했습니다.';
+          _error = '파일 목록을 읽지 못했어요.';
         });
       }
     }
@@ -188,7 +188,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
       await prefs.setString('fileManager.sort', sort.name);
       await prefs.setBool('fileManager.ascending', ascending);
     } catch (_) {
-      if (mounted) showSrSnack(context, '정렬 설정을 기억하지 못했습니다.');
+      if (mounted) showSrSnack(context, '정렬 설정을 저장하지 못했어요.');
     }
   }
 
@@ -258,13 +258,13 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
       } else if (result.type != ResultType.done) {
         showSrSnack(
           context,
-          '파일 열기 실패: ${result.message}',
+          '파일을 열지 못했어요: ${result.message}',
           kind: SrSnackKind.error,
         );
       }
     } catch (_) {
       if (mounted) {
-        showSrSnack(context, '파일을 열지 못했습니다.', kind: SrSnackKind.error);
+        showSrSnack(context, '파일을 열지 못했어요.', kind: SrSnackKind.error);
       }
     }
   }
@@ -276,13 +276,13 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
       );
       if (!mounted) return;
       if (report == null) {
-        showSrSnack(context, '이 신고는 앱에 저장돼 있지 않습니다');
+        showSrSnack(context, '이 신고는 앱에 저장돼 있지 않아요');
       } else {
         showReportDetailSheet(context, report);
       }
     } catch (_) {
       if (mounted) {
-        showSrSnack(context, '신고를 불러오지 못했습니다.', kind: SrSnackKind.error);
+        showSrSnack(context, '신고를 불러오지 못했어요.', kind: SrSnackKind.error);
       }
     }
   }
@@ -290,7 +290,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
   Future<void> _share(List<ManagedFile> files) async {
     if (files.isEmpty) return;
     if (!canShareFiles(files)) {
-      showSrSnack(context, '많은 파일은 내보내기를 쓰세요');
+      showSrSnack(context, '파일이 많으면 내보내기를 이용해 주세요');
       return;
     }
     try {
@@ -301,7 +301,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
       );
     } catch (_) {
       if (mounted) {
-        showSrSnack(context, '파일을 공유하지 못했습니다.', kind: SrSnackKind.error);
+        showSrSnack(context, '파일을 공유하지 못했어요.', kind: SrSnackKind.error);
       }
     }
   }
@@ -316,10 +316,10 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
         title: Text('${files.length}개 파일을 삭제할까요?'),
         content: Text(
           [
-            if (raw) '앱에 저장된 신고 원본은 남아 있어 언제든 다시 만들 수 있습니다.',
-            if (documents) '문서 폴더에서 삭제한 파일은 되돌릴 수 없습니다.',
+            if (raw) '앱에 저장된 신고 원본은 남아 있어서 언제든 다시 만들 수 있어요.',
+            if (documents) '문서 폴더에서 삭제한 파일은 되돌릴 수 없어요.',
             if (files.any((f) => f.companions.isNotEmpty))
-              'DB 백업의 짝 파일도 함께 삭제됩니다.',
+              'DB 백업과 함께 쓰는 파일(-wal/-shm)도 같이 삭제돼요.',
           ].join('\n\n'),
         ),
         actions: [
@@ -345,14 +345,14 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
         showSrSnack(
           context,
           failed == 0
-              ? '${files.length}개 삭제했습니다'
-              : '$failed개 파일을 삭제하지 못했습니다. 권한을 확인하세요.',
+              ? '${files.length}개 삭제했어요'
+              : '$failed개 파일을 삭제하지 못했어요. 권한을 확인해 주세요.',
           kind: failed == 0 ? SrSnackKind.success : SrSnackKind.error,
         );
       }
     } catch (_) {
       if (mounted) {
-        showSrSnack(context, '파일을 삭제하지 못했습니다.', kind: SrSnackKind.error);
+        showSrSnack(context, '파일을 삭제하지 못했어요.', kind: SrSnackKind.error);
       }
     } finally {
       if (mounted) {
@@ -389,7 +389,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
         }
         showSrSnack(
           context,
-          '$n개 내보냈습니다${result['cancelled'] == true ? ' · 취소됨' : ''}${failed != 0 ? '\n$failed개 실패: $errors' : ''}',
+          '$n개 내보냈어요${result['cancelled'] == true ? ' · 취소됨' : ''}${failed != 0 ? '\n$failed개는 내보내지 못했어요: $errors' : ''}',
           kind: failed == 0 ? SrSnackKind.success : SrSnackKind.error,
         );
       }
@@ -397,7 +397,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
       if (mounted) {
         showSrSnack(
           context,
-          '내보내기 실패: 저장 위치와 파일 권한을 확인하세요.',
+          '내보내지 못했어요. 저장 위치와 파일 권한을 확인해 주세요.',
           kind: SrSnackKind.error,
         );
       }
@@ -421,13 +421,13 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
       if (mounted) {
         showSrSnack(
           context,
-          '${result.created}개 만들었습니다${result.cancelled ? ' · 취소됨' : ''}${result.failed > 0 ? '\n${result.failed}개 실패: 원본 또는 저장 공간을 확인하세요.' : ''}',
+          '${result.created}개 만들었어요${result.cancelled ? ' · 취소됨' : ''}${result.failed > 0 ? '\n${result.failed}개는 만들지 못했어요. 원본이나 저장 공간을 확인해 주세요.' : ''}',
           kind: result.failed == 0 ? SrSnackKind.success : SrSnackKind.error,
         );
       }
     } catch (_) {
       if (mounted) {
-        showSrSnack(context, '원본 파일을 만들지 못했습니다.', kind: SrSnackKind.error);
+        showSrSnack(context, '원본 파일을 만들지 못했어요.', kind: SrSnackKind.error);
       }
     } finally {
       _rebuildCancel = null;
@@ -475,9 +475,9 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
         await _load();
       }
     } on ExcelExportCancelled {
-      if (mounted) showSrSnack(context, '내보내기를 취소했습니다.');
+      if (mounted) showSrSnack(context, '내보내기를 취소했어요.');
     } catch (e) {
-      if (mounted) showSrSnack(context, '내보내기 실패: $e', kind: SrSnackKind.error);
+      if (mounted) showSrSnack(context, '내보내지 못했어요: $e', kind: SrSnackKind.error);
     } finally {
       _excelCancel = null;
       if (mounted) setState(() => _work = null);
@@ -785,7 +785,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
               leading: _icon(FileFolder.excel),
               title: const Text('엑셀로 내보내기'),
               subtitle: const Text(
-                '저장된 신고 전체를 xlsx 파일로 만듭니다',
+                '저장된 신고 전체를 xlsx 파일로 만들어요',
                 style: SrTextStyles.caption,
               ),
               trailing: const Icon(Icons.chevron_right),
@@ -851,7 +851,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
             ),
           ),
           if (_inventory.errors.isNotEmpty)
-            _notice('일부 파일을 읽지 못했습니다: ${_inventory.errors.join('\n')}'),
+            _notice('일부 파일을 읽지 못했어요: ${_inventory.errors.join('\n')}'),
           Row(
             children: [
               Expanded(child: _label('최근 파일')),
@@ -864,7 +864,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
           if (_recent.isEmpty)
             const SrEmptyState(
               icon: Icons.folder_open,
-              title: '보관 중인 파일이 없습니다',
+              title: '보관 중인 파일이 없어요',
               scrollable: false,
             )
           else
@@ -911,7 +911,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
             if (widget.folder != FileFolder.raw && !_selecting)
               _notice(_documentsNotice),
             if (_inventory.errors.isNotEmpty)
-              _notice('일부 파일을 읽지 못했습니다: ${_inventory.errors.join('\n')}'),
+              _notice('일부 파일을 읽지 못했어요: ${_inventory.errors.join('\n')}'),
             const SizedBox(height: 12),
             _searchAndSort(),
             if (_sort != FileSort.recent) const SizedBox(height: 16),
@@ -923,7 +923,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
           hasScrollBody: false,
           child: SrEmptyState(
             icon: Icons.folder_open,
-            title: _search.text.isEmpty ? '파일이 없습니다' : '찾는 파일이 없습니다',
+            title: _search.text.isEmpty ? '파일이 없어요' : '찾는 파일이 없어요',
             scrollable: false,
             action: widget.folder == FileFolder.raw && _search.text.isEmpty
                 ? TextButton(

@@ -49,7 +49,7 @@ void main() {
     );
     expect(calls(), 0);
     expect(find.byKey(const Key('rebuildPrepareRetry')), findsOneWidget);
-    expect(find.textContaining('필요한지 확인하지 못했습니다'), findsOneWidget);
+    expect(find.textContaining('필요한지 확인하지 못했어요'), findsOneWidget);
   });
 
   testWidgets('retry reruns preparation once and only skips after success', (
@@ -164,7 +164,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.textContaining('필요한지 확인하지 못했습니다'), findsOneWidget);
+    expect(find.textContaining('필요한지 확인하지 못했어요'), findsOneWidget);
     expect(find.textContaining('StateError'), findsOneWidget);
     await tester.ensureVisible(find.byKey(const Key('rebuildPrepareExit')));
     await tester.tap(find.byKey(const Key('rebuildPrepareExit')));

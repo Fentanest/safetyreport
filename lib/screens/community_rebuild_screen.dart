@@ -73,7 +73,7 @@ class CommunityServerRebuildClient {
   );
 }
 
-const _phases = ['백업 준비', '전체 신고 확인', '상세 수집', '새 저장 구조 반영', '완료'];
+const _phases = ['백업 준비', '전체 신고 확인', '상세 내용 가져오기', '새 형식으로 저장', '완료'];
 
 class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
     with WidgetsBindingObserver {
@@ -152,7 +152,7 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
         final pending = widget.rebuild?.pendingUploads;
         if (pending != null && pending > 0) {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('초기화 완료 · 공유 전송 대기 $pending건')),
+            SnackBar(content: Text('초기화를 마쳤어요 · 공유 대기 $pending건')),
           );
         }
         widget.onDone?.call();
@@ -190,9 +190,9 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
           _permissionRequired = true;
         });
       } else if (res.needsOnboarding) {
-        setState(() => _error = '서버에서 커뮤니티 설정을 먼저 완료해야 합니다.');
+        setState(() => _error = '내 서버에서 커뮤니티 설정을 먼저 마쳐야 해요.');
       } else {
-        setState(() => _error = res.message ?? '서버 상태를 확인하지 못했습니다.');
+        setState(() => _error = res.message ?? '서버 상태를 확인하지 못했어요.');
       }
     } finally {
       if (mounted) setState(() => _serverLoading = false);
@@ -216,12 +216,12 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
       _permissionRequired = false;
       _recoveryCode = legacyServerLogin ? 'server_login_required' : result.code;
       _error = legacyServerLogin
-          ? 'PC 서버의 커뮤니티 계정 로그인이 필요할 수 있습니다. 휴대폰과 같은 커뮤니티 계정으로 서버에 로그인해 주세요.'
+          ? '내 서버에 커뮤니티 계정 로그인이 필요할 수 있어요. 휴대폰과 같은 커뮤니티 계정으로 서버에 로그인해 주세요.'
           : switch (result.code) {
               'server_login_required' =>
-                result.message ?? 'PC 서버의 커뮤니티 계정 로그인이 필요합니다.',
+                result.message ?? '내 서버에 커뮤니티 계정 로그인이 필요해요.',
               'user_token_required' => '커뮤니티 계정으로 다시 로그인해 주세요.',
-              _ => '커뮤니티 서버에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.',
+              _ => '커뮤니티 서버에 연결할 수 없어요. 잠시 뒤 다시 시도해 주세요.',
             };
     });
     return true;
@@ -231,7 +231,7 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (serverContext) => Scaffold(
-          appBar: AppBar(title: const Text('서버의 커뮤니티 계정')),
+          appBar: AppBar(title: const Text('내 서버의 커뮤니티 계정')),
           body: ListView(
             padding: const EdgeInsets.all(16),
             children: [
@@ -285,7 +285,7 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
       if (mounted) await _retryLocal();
     } else if (mounted) {
       setState(
-        () => _error = '이 기기로 업로드를 전환하지 못했습니다. 카카오 로그인과 공유 동의를 확인해 주세요.',
+        () => _error = '이 휴대폰으로 공유를 옮기지 못했어요. 카카오 로그인과 공유 동의를 확인해 주세요.',
       );
     }
   }
@@ -310,7 +310,7 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
       await action();
     } catch (_) {
       if (mounted) {
-        setState(() => _error = '작업 상태를 확인하지 못했습니다. 상태를 다시 확인해 주세요.');
+        setState(() => _error = '진행 상태를 확인하지 못했어요. 상태를 다시 확인해 주세요.');
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -321,7 +321,7 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
   Widget build(BuildContext context) {
     if (widget.isClient && _permissionRequired) {
       return Scaffold(
-        appBar: AppBar(title: const Text('서버 권한 확인')),
+        appBar: AppBar(title: const Text('서버 확인')),
         body: SingleChildScrollView(
           padding: const EdgeInsets.all(20),
           child: Column(
@@ -438,9 +438,9 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
                       : runner?.waitingToRetry == true
                       ? '자동 재시도 대기 중'
                       : runner?.retryStopped == true
-                      ? '자동 재시도 중단 — 확인 필요'
+                      ? '자동 재시도가 멈췄어요. 확인이 필요해요'
                       : rebuild.waitingForWorker
-                      ? '다른 작업 종료 확인 중'
+                      ? '다른 작업이 끝나기를 기다리는 중'
                       : _stateLabel(rebuild.state)}',
                   style: const TextStyle(
                     fontSize: 13,
@@ -456,7 +456,7 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
                 Text(
                   rebuild.countsKnown
                       ? '성공 ${counts['fetched'] ?? 0}건 · 실패 $failed건 · 남은 $remaining건\n'
-                            '보존된 기존 행 ${counts['orphan_preserved'] ?? 0}건'
+                            '그대로 둔 기존 신고 ${counts['orphan_preserved'] ?? 0}건'
                       : '진행 건수 확인 중...',
                   style: const TextStyle(fontSize: 12.5),
                 ),
@@ -500,7 +500,7 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
           OutlinedButton(
             key: const Key('rebuildTakeover'),
             onPressed: _busy ? null : () => _run(_takeOverLocal),
-            child: const Text('이 기기로 업로드 전환'),
+            child: const Text('이 휴대폰으로 공유 옮기기'),
           ),
         if (!executing &&
             !RebuildStates.terminalOk.contains(rebuild.state) &&
@@ -515,7 +515,7 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
                         }),
             child: Text(
               unavailable
-                  ? '작업 확인 중...'
+                  ? '상태를 확인하는 중...'
                   : rebuild.state == RebuildStates.required ||
                         rebuild.state == RebuildStates.prerequisitesRequired
                   ? '확인 — 초기화 동기화 시작'
@@ -530,7 +530,7 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
                       ? StandaloneRebuildRunner.instance
                             .acceptGapsInBackground()
                       : _run(() => rebuild.acceptGaps()),
-            child: Text('누락 $failed건을 확인하고 계속'),
+            child: Text('가져오지 못한 $failed건을 확인하고 계속'),
           ),
         // 공유 목록 실패일 때만 실제 재시도로 잇는다. 그 밖에는 시작 확인을 건너뛰지 않게 상태만 다시 읽는다.
         if (!RebuildStates.terminalOk.contains(rebuild.state))
@@ -627,7 +627,7 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
                       await widget.onDone?.call();
                     }
                   } else if (!_handleRecovery(res, token: token)) {
-                    setState(() => _error = res.message ?? '서버 초기화에 실패했습니다.');
+                    setState(() => _error = res.message ?? '서버 초기화를 하지 못했어요.');
                   }
                 }),
           child: Text(_busy ? '진행 중...' : '확인 — 초기화 동기화 시작'),
@@ -642,11 +642,11 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
     RebuildStates.waitingRetry => '자동 재시도 대기 중',
     RebuildStates.awaitingConfirmation => '확인 대기',
     RebuildStates.preparingBackup => '백업 준비',
-    RebuildStates.running => '전체 신고 확인·상세 수집 중',
+    RebuildStates.running => '전체 신고 확인·상세 내용 가져오는 중',
     RebuildStates.validating => '검증 중',
-    RebuildStates.committing => '새 저장 구조 반영 중',
+    RebuildStates.committing => '새 형식으로 저장하는 중',
     RebuildStates.completed => '완료',
-    RebuildStates.completedWithGaps => '완료(일부 누락 수락)',
+    RebuildStates.completedWithGaps => '완료(일부는 가져오지 못함)',
     RebuildStates.paused => '일시정지',
     RebuildStates.failed => '실패',
     _ => state,
@@ -748,7 +748,7 @@ class StandaloneRebuildGuideScreen extends StatelessWidget {
               _RebuildGuideCards(isClient: false, legacyReset: legacyReset),
               const SizedBox(height: 12),
               Text(
-                '진행 단계: ${_phases.join(' → ')}. 걸리는 시간은 신고 수와 안전신문고 응답에 따라 다릅니다.',
+                '진행 단계: ${_phases.join(' → ')}. 걸리는 시간은 신고 수와 안전신문고 응답 속도에 따라 달라요.',
                 key: const Key('rebuildGuidePhases'),
                 style: TextStyle(
                   fontSize: 12.5,

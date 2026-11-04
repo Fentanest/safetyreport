@@ -197,7 +197,7 @@ void main() {
         ),
       );
       expect(find.text('앱을 업데이트해 주세요'), findsOneWidget);
-      expect(find.textContaining('이 버전은 더 이상 신고를 공유할 수 없습니다.'), findsOneWidget);
+      expect(find.textContaining('이 버전으로는 더 이상 신고를 공유할 수 없어요.'), findsOneWidget);
       expect(find.text('필요한 버전: 2.5.1 이상'), findsOneWidget);
       expect(find.text('<b>점검</b> 안내'), findsOneWidget);
       await tester.tap(find.text('업데이트'));
@@ -431,11 +431,11 @@ void main() {
       final at = DateTime.utc(2026, 10, 22, 6, 30).millisecondsSinceEpoch ~/ 1000;
       UploadPause.current.value = UploadPause(paused: true, resumeAt: at, wakeAt: at, message: '<i>저장 공간</i>', source: 'status', savedAt: 0);
       await tester.pumpWidget(MaterialApp(home: Scaffold(body: UploadPauseBanner(now: () => now))));
-      expect(find.text('서버 점검 중입니다. 신고 업로드를 잠시 멈췄고, 오후 3시 30분에 자동으로 다시 올립니다.'), findsOneWidget);
+      expect(find.text('서버 점검 중이라 신고 공유를 잠시 멈췄어요. 오후 3시 30분에 자동으로 다시 공유해요.'), findsOneWidget);
       expect(find.text('<i>저장 공간</i>'), findsOneWidget);
       UploadPause.current.value = const UploadPause(paused: true, source: 'status', savedAt: 0);
       await tester.pump();
-      expect(find.text('서버 점검 중입니다. 신고 업로드를 잠시 멈췄고, 점검이 끝나면 자동으로 다시 올립니다.'), findsOneWidget);
+      expect(find.text('서버 점검 중이라 신고 공유를 잠시 멈췄어요. 점검이 끝나면 자동으로 다시 공유해요.'), findsOneWidget);
       UploadPause.current.value = null;
       await tester.pump();
       expect(find.byKey(const Key('uploadPauseBanner')), findsNothing);

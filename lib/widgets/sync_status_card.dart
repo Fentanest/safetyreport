@@ -39,7 +39,7 @@ class _SyncStatusCardState extends State<SyncStatusCard> {
 
   static String _format(String? iso) {
     final t = iso == null ? null : DateTime.tryParse(iso)?.toLocal();
-    if (t == null) return '아직 동기화 기록이 없습니다';
+    if (t == null) return '아직 동기화 기록이 없어요';
     String two(int v) => v.toString().padLeft(2, '0');
     return '마지막 동기화 ${t.year}-${two(t.month)}-${two(t.day)} ${two(t.hour)}:${two(t.minute)}';
   }
@@ -146,14 +146,14 @@ class _SyncStatusCardState extends State<SyncStatusCard> {
                       )
                     else if (!isStandalone)
                       Text(
-                        '서버 크롤링 실행·상태·로그는 크롤링 화면에서 확인합니다',
+                        '서버 크롤링 상태와 기록은 크롤링 화면에서 확인해요',
                         maxLines: large ? 4 : 2,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 12, color: sr.textSecondary),
                       )
                     else if (p.isStandaloneDemo)
                       Text(
-                        '데모 모드에서는 동기화를 실행할 수 없습니다',
+                        '데모 모드에서는 동기화할 수 없어요',
                         style: TextStyle(fontSize: 12, color: sr.textSecondary),
                       )
                     else

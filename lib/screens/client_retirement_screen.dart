@@ -68,7 +68,7 @@ class _ClientRetirementScreenState extends State<ClientRetirementScreen> {
     final apiKey = provider.apiKey;
     setState(() {
       _phase = _Phase.working;
-      _step = 'PC 버전에 연결하는 중…';
+      _step = '서버에 연결하는 중…';
       _error = null;
       _progress.value = (0, null);
     });
@@ -86,7 +86,7 @@ class _ClientRetirementScreenState extends State<ClientRetirementScreen> {
               ));
       if (!mounted) return;
       if (!check.isOk) {
-        throw Exception(check.message ?? 'PC 버전에 연결할 수 없습니다.');
+        throw Exception(check.message ?? '서버에 연결하지 못했어요.');
       }
       if (Platform.isAndroid) {
         try {
@@ -97,7 +97,7 @@ class _ClientRetirementScreenState extends State<ClientRetirementScreen> {
       if (!mounted) return;
       final cancel = DownloadCancel();
       setState(() {
-        _step = 'PC 버전 DB를 받는 중…';
+        _step = '서버에 저장된 DB를 받는 중…';
         _cancel = cancel;
       });
       final dir = AppStoragePaths.exportsRoot();
@@ -129,7 +129,7 @@ class _ClientRetirementScreenState extends State<ClientRetirementScreen> {
           await (ClientRetirementScreen.detectKindOverride?.call(target.path) ??
               LocalDbService.detectDbKind(target.path));
       if (kind != 'server') {
-        throw Exception('받은 파일이 PC 버전 DB 형식이 아닙니다.');
+        throw Exception('받은 파일이 서버 DB가 아니에요.');
       }
       // 실제 가져오기와 같은 검사(스키마 버전·구조·행·모르는 열)를 지금 끝낸다. 실패하면 PC 설정을 지우지 않는다.
       await (ClientRetirementScreen.preflightOverride?.call(target.path) ??
@@ -140,7 +140,7 @@ class _ClientRetirementScreenState extends State<ClientRetirementScreen> {
       pendingSaved = true;
       await _leaveClient(hint: false, provider: provider);
     } on DownloadCancelled {
-      _fail('DB 받기를 취소했습니다.', target);
+      _fail('DB 받기를 취소했어요.', target);
     } catch (e) {
       // 대기 작업을 남긴 뒤 실패하면 그 작업도 지운다 — 받은 파일을 지우는데 대기 작업이 그 파일을 가리키면 안 된다(2026-10-25 검토).
       if (pendingSaved) {
@@ -186,7 +186,7 @@ class _ClientRetirementScreenState extends State<ClientRetirementScreen> {
       builder: (ctx) => AlertDialog(
         title: const Text('나중에 옮기기'),
         content: const Text(
-          'PC 버전에서 DB를 백업한 뒤, 앱의 설정 > 데이터 관리 > DB 복원을 이용해 주세요.',
+          '이전에 쓰던 서버에서 DB를 백업한 뒤, 앱의 설정 > 데이터 관리 > DB 복원으로 가져와 주세요.',
         ),
         actions: [
           FilledButton(
@@ -250,9 +250,9 @@ class _ClientRetirementScreenState extends State<ClientRetirementScreen> {
                       ),
                       const SizedBox(height: 12),
                       Text(
-                        'PC 버전의 서비스 종료로 Standalone 모드로 전환이 필요합니다.\n\n'
-                        '확인을 누르면 PC 버전에 접속해 DB를 내려받아 변환합니다. '
-                        'PC 앱에 접속할 수 있는 상태인지 확인한 뒤 진행해 주세요.',
+                        '서버 연결 방식은 서비스가 끝나서 Standalone 모드로 바꿔야 해요.\n\n'
+                        '확인을 누르면 내 서버에서 DB를 받아 이 앱에서 쓸 수 있게 바꿔요. '
+                        '서버에 접속할 수 있는지 확인한 뒤 눌러 주세요.',
                         style: TextStyle(color: sr.textSecondary, height: 1.5),
                       ),
                       const SizedBox(height: 20),
@@ -307,7 +307,7 @@ class _ClientRetirementScreenState extends State<ClientRetirementScreen> {
               border: Border.all(color: context.tone(SrTone.danger).border),
             ),
             child: Text(
-              _error ?? 'PC 버전 DB를 받지 못했습니다.',
+              _error ?? '서버에 저장된 DB를 받지 못했어요.',
               style: TextStyle(
                 color: context.tone(SrTone.danger).foreground,
                 height: 1.5,

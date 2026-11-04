@@ -98,7 +98,7 @@ class ExcelExportService {
           );
         } on QueryCancelled {
           checkCancel();
-          throw StateError('DB 연결이 닫혀 내보내기를 중단했습니다.');
+          throw StateError('DB 연결이 닫혀 내보내기를 멈췄어요.');
         }
       }
       checkCancel();
@@ -160,7 +160,7 @@ class ExcelExportService {
 class ExcelExportCancelled implements Exception {
   const ExcelExportCancelled();
   @override
-  String toString() => '내보내기를 취소했습니다.';
+  String toString() => '내보내기를 취소했어요.';
 }
 
 enum ExcelExportPhase { reading, building, saving }
@@ -337,7 +337,7 @@ List<int> _encodeWorkbook(
   // remove default sheet
   excel.delete('Sheet1');
   final bytes = excel.encode();
-  if (bytes == null) throw Exception('Excel 인코딩 실패');
+  if (bytes == null) throw Exception('엑셀 파일을 만들지 못했어요');
   return bytes;
 }
 
@@ -397,10 +397,10 @@ class _ExportWorker {
       if (message == null) {
         // 정상 종료는 Isolate.exit 의 결과가 먼저 도착한다. 그 밖의 종료(kill·오류)는 실패다.
         if (!result.isCompleted) {
-          result.completeError(StateError('내보내기 작업자가 중단되었습니다.'));
+          result.completeError(StateError('내보내기가 중간에 멈췄어요.'));
         }
         if (!first.isCompleted) {
-          first.completeError(StateError('내보내기 작업자를 시작하지 못했습니다.'));
+          first.completeError(StateError('내보내기를 시작하지 못했어요.'));
         }
         replies.close();
         return;

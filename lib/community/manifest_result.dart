@@ -67,22 +67,22 @@ class ManifestResult {
   };
 
   String get message => switch (status) {
-    ManifestStatus.ok => '공유 목록을 확인했습니다.',
-    ManifestStatus.busyUploadLease => '신고 자료를 보내고 있습니다. 전송이 끝나면 자동으로 다시 시도합니다.',
+    ManifestStatus.ok => '공유 목록을 확인했어요.',
+    ManifestStatus.busyUploadLease => '신고를 보내는 중이에요. 끝나면 자동으로 다시 시도해요.',
     ManifestStatus.noContext =>
-      '공유 연결을 확인해 주세요. 다른 기기가 업로드 중이면 ‘이 기기로 업로드 전환’을 선택해 주세요.',
+      '공유 연결을 확인해 주세요. 다른 휴대폰이 공유 중이면 ‘이 휴대폰으로 공유 옮기기’를 눌러 주세요.',
     ManifestStatus.writerRequired =>
-      '다른 기기가 업로드하고 있습니다. 공유 연결 화면에서 ‘이 기기로 업로드 전환’을 선택해 주세요.',
+      '다른 휴대폰이 공유하고 있어요. 공유 연결 화면에서 ‘이 휴대폰으로 공유 옮기기’를 눌러 주세요.',
     ManifestStatus.noToken ||
-    ManifestStatus.auth => '카카오 계정을 확인하지 못했습니다. 카카오로 다시 로그인해 주세요.',
+    ManifestStatus.auth => '카카오 계정을 확인하지 못했어요. 카카오로 다시 로그인해 주세요.',
     ManifestStatus.consentRequired =>
-      '공유 동의문이 바뀌었거나 동의가 필요합니다. 새 동의문을 확인하고 동의해 주세요.',
-    ManifestStatus.paused => '공유 서버를 점검하고 있습니다. 잠시 후 자동으로 다시 시도합니다.',
-    ManifestStatus.rateLimited => '공유 서버에 요청이 많습니다. 잠시 후 자동으로 다시 시도합니다.',
+      '공유 동의문이 바뀌었거나 동의가 필요해요. 새 동의문을 확인하고 동의해 주세요.',
+    ManifestStatus.paused => '공유 서버를 점검 중이에요. 잠시 뒤 자동으로 다시 시도해요.',
+    ManifestStatus.rateLimited => '공유 서버에 요청이 많아요. 잠시 뒤 자동으로 다시 시도해요.',
     ManifestStatus.serverError ||
-    ManifestStatus.network => '공유 서버에 연결하지 못했습니다. 잠시 후 자동으로 다시 시도합니다.',
+    ManifestStatus.network => '공유 서버에 연결하지 못했어요. 잠시 뒤 자동으로 다시 시도해요.',
     ManifestStatus.invalidResponse =>
-      '공유 서버에서 받은 목록이 올바르지 않아 반영하지 않았습니다. 기존 자료는 그대로입니다. 잠시 후 다시 시도해 주세요.',
+      '공유 서버에서 받은 목록이 올바르지 않아 반영하지 않았어요. 기존 자료는 그대로예요. 잠시 뒤 다시 시도해 주세요.',
   };
 
   /// 서버의 구조화된 코드와 요청 ID만 제한된 문자·길이로 보존한다.

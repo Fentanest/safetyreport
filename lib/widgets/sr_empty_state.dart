@@ -26,8 +26,8 @@ class SrEmptyState extends StatelessWidget {
   const SrEmptyState.error({
     super.key,
     this.icon = Icons.error_outline_rounded,
-    this.title = '데이터를 불러오지 못했습니다',
-    this.message = '잠시 뒤 다시 시도하세요.',
+    this.title = '데이터를 불러오지 못했어요',
+    this.message = '잠시 뒤 다시 시도해 주세요.',
     this.detail,
     required VoidCallback this.onRetry,
     this.action,

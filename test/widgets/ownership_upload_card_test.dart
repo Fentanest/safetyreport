@@ -23,8 +23,8 @@ void main() {
           ),
         ),
       );
-      expect(find.text('공유 업로드가 보류되었습니다'), findsOneWidget);
-      expect(find.textContaining('기기의 신고 자료는 삭제되지 않습니다.'), findsOneWidget);
+      expect(find.text('공유가 보류됐어요'), findsOneWidget);
+      expect(find.textContaining('휴대폰에 저장된 신고는 지워지지 않아요.'), findsOneWidget);
       expect(find.text('문의 ID: $inquiry'), findsOneWidget);
       expect(find.text(ownershipPublicAttachmentGuide), findsOneWidget);
       expect(ownershipPublicAttachmentGuide, contains('스크린샷'));

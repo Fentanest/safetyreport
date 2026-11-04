@@ -619,7 +619,7 @@ class _RawDetailViewScreenState extends State<RawDetailViewScreen> {
       await Clipboard.setData(ClipboardData(text: text));
     }
     if (!mounted) return;
-    showSrSnack(context, '원본 JSON을 복사했습니다.');
+    showSrSnack(context, '원본 내용을 복사했습니다.');
   }
 
   Future<void> _share() async {
@@ -692,7 +692,7 @@ class _RawDetailViewScreenState extends State<RawDetailViewScreen> {
         child: Padding(
           padding: EdgeInsets.all(24),
           child: Text(
-            '아직 원본이 없습니다(DB 최적화가 채웁니다)',
+            '아직 저장된 원본이 없어요. DB 최적화가 끝나면 채워져요.',
             textAlign: TextAlign.center,
             style: TextStyle(fontSize: 14),
           ),

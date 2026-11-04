@@ -67,7 +67,7 @@ void main() {
       'appMode': 'standalone',
       'standaloneUsername': 'fixture',
     });
-    await SyncEngine.acquireFgs('별점 주기 진행 중...');
+    await SyncEngine.acquireFgs('별점 주는 중...');
     addTearDown(SyncEngine.releaseFgs);
     expect(p.isSyncing, isFalse); // 별점 주기는 수집이 아니다.
 

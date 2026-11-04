@@ -200,7 +200,7 @@ FileInventory scanFileInventory(String rawPath, String exportsPath) {
                 try {
                   size += File('${entity.path}$suffix').lengthSync();
                 } catch (_) {
-                  errors.add('$name$suffix: 크기를 읽지 못했습니다');
+                  errors.add('$name$suffix: 크기를 읽지 못했어요');
                 }
               }
             }
@@ -217,11 +217,11 @@ FileInventory scanFileInventory(String rawPath, String exportsPath) {
           );
           if (isDir) walk(entity.path, category);
         } catch (_) {
-          errors.add('$name: 파일 정보를 읽지 못했습니다');
+          errors.add('$name: 파일 정보를 읽지 못했어요');
         }
       }
     } catch (_) {
-      errors.add('${p.basename(directory)}: 폴더를 읽지 못했습니다');
+      errors.add('${p.basename(directory)}: 폴더를 읽지 못했어요');
     }
   }
 

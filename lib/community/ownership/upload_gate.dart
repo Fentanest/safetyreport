@@ -46,7 +46,7 @@ enum OwnershipControlSource { status, receipts, denial }
 class OwnershipUploadHold implements Exception {
   const OwnershipUploadHold();
   @override
-  String toString() => '공유 업로드가 보류되었습니다. 상태를 다시 확인해 주세요.';
+  String toString() => '공유가 보류됐어요. 상태를 다시 확인해 주세요.';
 }
 
 typedef OwnershipSql =
