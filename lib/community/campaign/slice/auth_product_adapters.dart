@@ -9,6 +9,7 @@
 // 자기 actual 종료 뒤 자기 permit에만 보낸다. 설치는 업무 권한을 발급하지 않는다(권한 정본은 AuthCommitFence).
 library;
 
+import '../../diagnostics/runtime_diagnostics.dart';
 import 'dart:async';
 
 import 'package:flutter/services.dart' show MissingPluginException;
@@ -209,6 +210,15 @@ class M1fAuthBusinessUnits implements AuthBusinessUnitProvider {
   ) => withNamedUnit('U-C.local', dbUuid, body);
 
   Future<T> withNamedUnit<T>(
+    String unit,
+    String dbUuid,
+    Future<T> Function(AuthExecutionContext) body,
+  ) => RuntimeDiagnostics.scope(
+    () => _withNamedUnit<T>(unit, dbUuid, body),
+    caller: 'auth_business',
+  );
+
+  Future<T> _withNamedUnit<T>(
     String unit,
     String dbUuid,
     Future<T> Function(AuthExecutionContext) body,
@@ -522,12 +532,17 @@ void registerM1fAuthProduct({
       // Even opening/reading an already bound store is business I/O: acquire a real
       // driver + child Running admission before touching it, and join before End.
       final business = M1fAuthBusinessUnits(client: client, newId: newUuidV4);
-      await business.withUnit<void>(bound, (_) async {
-        final local = await CampaignSliceWiring.readDbIncarnation(await open());
-        if (local == null || local != bound) {
-          throw const AuthFenceWait('db_unverified');
-        }
-      });
+      await RuntimeDiagnostics.scope(
+        () => business.withUnit<void>(bound, (_) async {
+          final local = await CampaignSliceWiring.readDbIncarnation(
+            await open(),
+          );
+          if (local == null || local != bound) {
+            throw const AuthFenceWait('db_unverified');
+          }
+        }),
+        trigger: 'install',
+      );
       return AuthProductResources(
         store: store!,
         dbUuid: bound,
@@ -591,6 +606,9 @@ void registerAuthProductConsumers({
     if (!identical(bound.store.db, store.db)) {
       throw const sql.AuthUnavailable('db_replaced');
     }
-    return units.withNamedUnit<T>('U-M2', bound.dbUuid, body);
+    return RuntimeDiagnostics.scope(
+      () => units.withNamedUnit<T>('U-M2', bound.dbUuid, body),
+      trigger: 'auth_entry',
+    );
   };
 }

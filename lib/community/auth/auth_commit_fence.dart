@@ -1,6 +1,6 @@
+import '../diagnostics/runtime_diagnostics.dart';
 import 'dart:async';
 import 'dart:convert';
-import '../diagnostics/runtime_diagnostics.dart';
 import 'package:sqflite/sqflite.dart';
 import '../community_store.dart';
 import '../../services/sync_operation_admission.dart';

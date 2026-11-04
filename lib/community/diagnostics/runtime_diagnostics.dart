@@ -1,4 +1,5 @@
 // U2 observation only. No authority, persistence, retry, timer or platform call.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show pid;
 import 'dart:isolate';
@@ -58,6 +59,45 @@ class RuntimeDiagnostics {
   static final String _source = _ref(Isolate.current.hashCode.toString());
 
   static const _units = {'U-M2', 'U-N', 'U-R', 'U-C.recv', 'U-C.local', 'U-G'};
+
+  /// D124 caller tags: which code path opened a driver/unit. `slice` = the campaign slice runner,
+  /// `auth_business` = an app business operation entering through [M1fAuthBusinessUnits] (named U-C.local /
+  /// U-M2 as well). Without them both paths log the same unit names (U2 S20: ~143 U-C.local/min, unattributable).
+  static const _callers = {'slice', 'auth_business', 'worker', 'other'};
+  static const _triggers = {
+    'foreground',
+    'resume',
+    'periodic',
+    'wake',
+    'worker',
+    'catchup',
+    'legacy_scan',
+    'legacy_select',
+    'install',
+    'auth_entry',
+    'other',
+  };
+  static const _zoneKey = #sr_u2_caller;
+  static final Map<String, int> _runs = {};
+
+  /// Runs [body] with the caller/trigger tag (and a per-process run number for a NEW caller scope). Nested
+  /// scopes inherit what they do not set; a nested scope that sets no [caller] keeps the outer run number.
+  /// Observation only: nothing here changes control flow.
+  static Future<T> scope<T>(
+    Future<T> Function() body, {
+    String? caller,
+    String? trigger,
+  }) {
+    final outer = Zone.current[_zoneKey] as Map<String, Object>?;
+    final next = <String, Object>{
+      'caller': caller ?? (outer?['caller'] as String?) ?? 'other',
+      'trigger': trigger ?? (outer?['trigger'] as String?) ?? 'other',
+      'run': caller != null
+          ? (_runs[caller] = (_runs[caller] ?? 0) + 1)
+          : (outer?['run'] as int? ?? 0),
+    };
+    return runZoned(body, zoneValues: {_zoneKey: next});
+  }
   static const _methods = {
     'status',
     'processIncarnation',
@@ -271,6 +311,12 @@ class RuntimeDiagnostics {
         if (n != null && n >= 0) record[key] = n;
       }
 
+      final callerTag = Zone.current[_zoneKey] as Map<String, Object>?;
+      if (callerTag != null) {
+        value('caller', callerTag['caller'] as String, _callers);
+        value('trigger', callerTag['trigger'] as String, _triggers);
+        count('run', callerTag['run'] as int);
+      }
       value('code', code, _codes);
       value('target', target, _codes);
       value('phase', phase, _codes);

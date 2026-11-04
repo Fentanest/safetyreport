@@ -24,6 +24,9 @@ class CommunityUploadController {
   String? _pending;
   Future<void>? _loop;
 
+  /// Consecutive reschedules whose computed due time was already past (D124 back-off input).
+  int _pastDueStreak = 0;
+
   /// 넓은 트리거가 이긴다: recovery·manual 은 enqueue 를 하므로 realtime 보다 우선.
   static const Map<String, int> _rank = {
     'realtime': 0,
@@ -129,7 +132,21 @@ class CommunityUploadController {
     }
     if (due == null || _build == null || _running) return;
     var delay = due.difference(_now());
-    if (delay.isNegative) delay = Duration.zero;
+    if (outcome == 'busy_other_run' || outcome == 'more_pending') {
+      // explicit short re-runs (5 s / the request interval): their own bound, not a stale "due".
+      _pastDueStreak = 0;
+    } else if (delay <= Duration.zero) {
+      // D124 (U2 S20, ~143 runs/min): the next-due time computed from state was ALREADY PAST after a run that
+      // could not act on it (a receipt/retry row the lane cannot clear right now, e.g. partial / waiting). A zero
+      // delay re-ran at once, forever. Back off 30 s, 60 s, ... up to 15 min while the due time keeps being past;
+      // the streak resets as soon as a due time lies in the future.
+      _pastDueStreak++;
+      final seconds = 30 * (1 << (_pastDueStreak > 6 ? 5 : _pastDueStreak - 1));
+      delay = Duration(seconds: seconds > 900 ? 900 : seconds);
+      due = _now().add(delay);
+    } else {
+      _pastDueStreak = 0;
+    }
     scheduledAt = due;
     _timer?.cancel();
     _timer = Timer(delay, () {

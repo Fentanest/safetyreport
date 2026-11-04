@@ -121,7 +121,94 @@ class LegacyOutbox {
     'personal_save_state',
   ];
 
+  /// D124: the DDL + state initialization is idempotent and was re-run (a write transaction) on EVERY call, twice
+  /// per upload run. Once per process and database connection is enough: the tables only ever appear.
+  static final Expando<Set<String>> _initialized = Expando<Set<String>>();
+
+  /// For tests: how many times the initialization transaction really ran.
+  static int initializeRuns = 0;
+
+  /// D124: read-only pre-check — is a scan worth opening a driver, unit and write for? False when there are no
+  /// outbox rows, or the scan of this scope is complete, no row is newer than it, and no deferred row / waiting
+  /// disposition is due. [force] (a run that stored something, a manual run) asks for a re-evaluation anyway.
+  /// Any doubt (missing table, unreadable row) answers true: the scan itself stays the source of truth.
+  static Future<bool> scanNeeded(
+    DatabaseExecutor db,
+    LegacyScope scope, {
+    bool force = false,
+    DateTime? now,
+  }) async {
+    try {
+      final tables = {
+        for (final r in await db.rawQuery(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('outbox','legacy_outbox_scan','legacy_outbox_disposition','legacy_outbox_deferred_scan')",
+        ))
+          r['name'],
+      };
+      if (!tables.contains('outbox')) return false;
+      final maxRow = (await db.rawQuery(
+        'SELECT COALESCE(MAX(rowid),0) n FROM outbox',
+      )).single['n'] as int;
+      if (maxRow == 0) return false;
+      if (!tables.contains('legacy_outbox_scan')) return true;
+      final scan = await db.query(
+        'legacy_outbox_scan',
+        where: 'scope=?',
+        whereArgs: [scope.stateScope],
+      );
+      if (scan.isEmpty || scan.single['complete'] != 1) return true;
+      if (maxRow > (scan.single['upper_id'] as int)) return true;
+      final nowMs = (now ?? DateTime.now()).toUtc().millisecondsSinceEpoch;
+      if (tables.contains('legacy_outbox_deferred_scan') &&
+          (await db.rawQuery(
+            'SELECT 1 FROM legacy_outbox_deferred_scan WHERE scope=? AND next_retry_ms<=? LIMIT 1',
+            [scope.stateScope, nowMs],
+          )).isNotEmpty) {
+        return true;
+      }
+      if (tables.contains('legacy_outbox_disposition') &&
+          (await db.rawQuery(
+            // Same condition as the core `scan()` retry step: waiting AND transferred are both non-terminal
+            // (a transferred row's retry re-verifies it), so a due retry of either needs the scan.
+            "SELECT 1 FROM legacy_outbox_disposition WHERE scan_scope=? AND decision IN ('waiting','transferred') AND retry_ms IS NOT NULL AND retry_ms<=? LIMIT 1",
+            [scope.stateScope, nowMs],
+          )).isNotEmpty) {
+        return true;
+      }
+      return force;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  static const _schemaObjects = [
+    'legacy_outbox_disposition',
+    'legacy_outbox_handoff',
+    'legacy_outbox_history',
+    'legacy_outbox_resolution',
+    'legacy_outbox_scan',
+    'legacy_outbox_deferred_scan',
+    'legacy_outbox_handoff_items',
+  ];
+
+  static Future<bool> _schemaPresent(DatabaseExecutor db) async {
+    try {
+      final rows = await db.rawQuery(
+        "SELECT COUNT(*) n FROM sqlite_master WHERE type='table' AND name IN (${_schemaObjects.map((_) => '?').join(',')})",
+        _schemaObjects,
+      );
+      return rows.single['n'] == _schemaObjects.length;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> initialize() async {
+    final done = _initialized[db] ??= <String>{};
+    // Cheap read-only guard: skip only while every table/index the initialization makes is still there (a schema
+    // change from outside, e.g. a restore or a migration test, re-runs it).
+    if (done.contains(scope.stateScope) && await _schemaPresent(db)) return;
+    initializeRuns++;
     await _atomic((tx) async {
       await sqlState(tx, scope.stateScope).initialize();
       await V3SourceQueue(
@@ -153,6 +240,7 @@ class LegacyOutbox {
         });
       }
     });
+    done.add(scope.stateScope);
   }
 
   Future<T> _atomic<T>(Future<T> Function(Transaction) body) async {

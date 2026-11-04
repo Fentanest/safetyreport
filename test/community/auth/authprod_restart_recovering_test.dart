@@ -11,6 +11,7 @@ import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/campaign/slice/auth_product_adapters.dart';
 import 'package:safetyreport/community/campaign/slice/slice_wiring.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/services/community_auth_config.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import '../campaign/control/control_harness.dart';
@@ -504,6 +505,36 @@ void main() {
       expect(requests, 0);
     },
   );
+
+  test('D124 caller tags: business-unit entries and slices are told apart in SR_U2 lines', () async {
+    final lines = <String>[];
+    RuntimeDiagnostics.sink = lines.add;
+    addTearDown(() => RuntimeDiagnostics.sink = null);
+    List<Map<String, Object?>> parsed() => [
+      for (final l in lines)
+        (jsonDecode(l.substring('SR_U2 '.length)) as Map).cast<String, Object?>(),
+    ];
+    // (1) auth install (a business unit): tagged auth_business / install
+    registerM1fAuthProduct(openStore: () async => f.store);
+    await control.restart(recoverBoundOnBoot: true);
+    CampaignSliceWiring.invoker = FakeNative(control).invoke;
+    await auth.load();
+    final units = parsed().where((r) => r['event'] == 'channel' && r['method'] == 'reserveUnit').toList();
+    expect(units, isNotEmpty);
+    expect(units.every((r) => r['caller'] == 'auth_business' && r['trigger'] == 'install'), isTrue);
+    final calls = units.where((r) => r['stage'] == 'call').toList();
+    expect(calls.map((r) => r['run']).toSet(), hasLength(calls.length), reason: 'each business entry is its own run number');
+    // (2) a slice from the foreground trigger: tagged slice / foreground, never auth_business
+    lines.clear();
+    final wasEnabled = CampaignSliceWiring.enabled;
+    CampaignSliceWiring.enabled = true;
+    addTearDown(() => CampaignSliceWiring.enabled = wasEnabled);
+    await CampaignSliceWiring.runSliceFromTrigger(f.store, 'foreground');
+    final slice = parsed().where((r) => r['event'] == 'channel').toList();
+    expect(slice, isNotEmpty);
+    expect(slice.every((r) => r['caller'] == 'slice' && r['trigger'] == 'foreground'), isTrue);
+    expect(slice.map((r) => r['run']).toSet(), hasLength(1), reason: 'one slice = one run number');
+  });
 }
 
 class _Flaky {
