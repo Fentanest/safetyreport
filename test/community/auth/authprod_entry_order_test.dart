@@ -116,8 +116,7 @@ void _stagingOrder(String source) {
   final main = _body(source, 'main');
   for (final entrance in [
     'awaitauth.load();',
-    'awaitenter();',
-    'StagingLoginScreen(',
+    'awaitenterStagingApp();',
   ]) {
     _before(main, 'registerStagingAuthProduct();', entrance);
   }
