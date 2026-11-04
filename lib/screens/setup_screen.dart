@@ -319,7 +319,7 @@ class _SetupScreenState extends State<SetupScreen> {
         if (mounted) {
           setState(
             () => _errorMessage =
-                'DB 가져오기를 마치지 못해 Standalone 모드를 켜지 않았어요. 다시 로그인하면 다시 시도해요.',
+                'DB 가져오기를 마치지 못해 직접 쓰는 방식을 켜지 않았어요. 다시 로그인하면 다시 시도해요.',
           );
         }
         return;
@@ -518,17 +518,17 @@ class _SetupScreenState extends State<SetupScreen> {
           _ModeCard(
             icon: Icons.dns_rounded,
             color: Theme.of(context).colorScheme.primary,
-            title: 'Client 모드',
+            title: '서버에 연결해 쓰기',
             description:
-                '내 서버와 연결합니다.\n자동 동기화, 통계, 파일 관리 등 모든 기능을 사용할 수 있습니다.',
+                '내 서버와 연결해요.\n자동 동기화, 통계, 파일 관리를 쓸 수 있어요.',
             onTap: () => _selectMode(AppMode.server),
           ),
           const SizedBox(height: 16),
           _ModeCard(
             icon: Icons.phone_android_rounded,
             color: context.tone(SrTone.success).foreground,
-            title: 'Standalone 모드',
-            description: '안전신문고 계정으로 앱에서 직접 접근합니다.\n서버 없이 신고 현황을 조회할 수 있습니다.',
+            title: '이 휴대폰에서 직접 쓰기',
+            description: '안전신문고 계정으로 이 앱에서 직접 신고를 조회해요.\n서버 없이도 신고 현황을 볼 수 있어요.',
             onTap: () => _selectMode(AppMode.standalone),
           ),
           const SizedBox(height: 16),

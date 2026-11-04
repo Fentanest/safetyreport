@@ -941,9 +941,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Client 모드로 전환'),
+        title: const Text('서버에 연결해 쓰기로 바꾸기'),
         content: const Text(
-          '지금 Standalone DB를 자동으로 백업한 뒤 Client 모드로 바꿔요.\n'
+          '지금 이 휴대폰의 DB를 자동으로 백업한 뒤 서버에 연결해 쓰는 방식으로 바꿔요.\n'
           '백업 위치: Documents/mysafetyreport/\n'
           '(저장하지 못하면 Download/mysafetyreport/)\n\n'
           '계속할까요?',
@@ -1010,7 +1010,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final choice = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Standalone 모드로 전환'),
+        title: const Text('이 휴대폰에서 직접 쓰기로 바꾸기'),
         content: SingleChildScrollView(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1026,7 +1026,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 title: '서버 DB 받아 변환',
                 subtitle:
                     '내 서버에서 DB를 받아 앱 형식으로 바꿔요.\n'
-                    '서버 데이터를 Standalone에 그대로 가져와요.',
+                    '서버 데이터를 이 휴대폰으로 그대로 가져와요.',
                 onTap: () => Navigator.pop(ctx, 'server'),
               ),
               const SizedBox(height: 8),
@@ -1291,7 +1291,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               Text(
-                                isStandalone ? '직접 연결 (스탠드어론)' : 'Client 모드',
+                                isStandalone ? '이 휴대폰에서 직접 쓰기' : '서버에 연결해 쓰기',
                                 style: const TextStyle(
                                   fontSize: 14,
                                   fontWeight: FontWeight.bold,

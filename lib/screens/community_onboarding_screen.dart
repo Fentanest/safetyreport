@@ -281,7 +281,7 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
       if (mounted) {
         setState(
           () => _consentError =
-              '정품 앱인지 확인하지 못했어요 (${e.reason ?? e.code}). ${e.retryable ? '잠시 뒤 다시 시도해 주세요.' : 'Play 스토어에서 설치한 앱인지, 휴대폰 상태가 정상인지 확인해 주세요.'}',
+              '기기 확인을 마치지 못했어요 (${e.reason ?? e.code}). ${e.retryable ? '잠시 뒤 다시 시도해 주세요.' : 'Play 스토어에서 설치한 앱인지, 휴대폰 상태가 정상인지 확인해 주세요.'}',
         );
       }
     } on CommunityAccountError catch (e) {

@@ -190,7 +190,7 @@ void main() {
       expect(find.byType(SetupScreen), findsOneWidget);
       expect(find.widgetWithText(TextField, '아이디'), findsOneWidget);
       expect(find.text('Demo 보기'), findsOneWidget);
-      expect(find.text('Client 모드'), findsNothing);
+      expect(find.text('서버에 연결해 쓰기'), findsNothing);
       expect(find.byType(PermissionScreen), findsNothing);
       expect(find.byType(MainNavigationScreen), findsNothing);
       expect(
@@ -305,7 +305,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 100));
       }
       expect(find.byType(ClientRetirementScreen), findsOneWidget);
-      expect(find.textContaining('서비스가 끝나서 Standalone'), findsOneWidget);
+      expect(find.textContaining('서비스가 끝났어요'), findsOneWidget);
       expect(find.widgetWithText(FilledButton, '확인'), findsOneWidget);
       expect(find.widgetWithText(OutlinedButton, '나중에 하기'), findsOneWidget);
       expect(find.byType(PermissionScreen), findsNothing);

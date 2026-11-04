@@ -242,7 +242,7 @@ class _ClientRetirementScreenState extends State<ClientRetirementScreen> {
                       ),
                       const SizedBox(height: 16),
                       Text(
-                        'Standalone 모드로 전환',
+                        '이 휴대폰에서 직접 쓰기로 바꾸기',
                         textAlign: TextAlign.center,
                         style: theme.textTheme.titleLarge?.copyWith(
                           fontWeight: FontWeight.w700,
@@ -250,7 +250,7 @@ class _ClientRetirementScreenState extends State<ClientRetirementScreen> {
                       ),
                       const SizedBox(height: 12),
                       Text(
-                        '서버 연결 방식은 서비스가 끝나서 Standalone 모드로 바꿔야 해요.\n\n'
+                        '서버에 연결해 쓰는 방식은 서비스가 끝났어요. 이 휴대폰에서 직접 신고를 모아 쓰는 방식으로 바꿔야 해요.\n\n'
                         '확인을 누르면 내 서버에서 DB를 받아 이 앱에서 쓸 수 있게 바꿔요. '
                         '서버에 접속할 수 있는지 확인한 뒤 눌러 주세요.',
                         style: TextStyle(color: sr.textSecondary, height: 1.5),

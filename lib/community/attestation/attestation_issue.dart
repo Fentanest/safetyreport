@@ -23,12 +23,12 @@ class AttestationIssue {
   final bool retryable;
   String get displayCode => reason ?? code;
   String get message => switch (reason) {
-    'device_integrity_failed' => '이 휴대폰이 정품 인증 기준을 통과하지 못했어요.',
+    'device_integrity_failed' => '이 휴대폰은 기기 확인(Google Play 확인)을 통과하지 못했어요.',
     'app_unrecognized' => 'Google Play에서 이 앱을 확인하지 못했어요.',
     'play_services_unavailable' => 'Google Play 서비스를 쓸 수 없어요.',
-    'attestation_temporary' => '정품 앱 확인을 지금은 할 수 없어요. 나중에 다시 시도해요.',
-    'attestation_configuration_error' => '정품 앱 확인 서버 설정을 점검 중이에요.',
-    _ => '이 휴대폰에서 정품 앱인지 확인하지 못했어요.',
+    'attestation_temporary' => '기기 확인을 지금은 할 수 없어요. 나중에 다시 시도해요.',
+    'attestation_configuration_error' => '기기 확인 서버 설정을 점검 중이에요.',
+    _ => '이 휴대폰의 기기 확인을 마치지 못했어요.',
   };
 }
 

@@ -62,7 +62,7 @@ void main() {
           return http.Response('{}', 500);
         }),
         onProgress: (m) {
-          if (m.contains('결과 cooldown')) runs++;
+          if (m.contains('(cooldown)')) runs++;
         },
       ),
     );

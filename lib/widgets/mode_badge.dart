@@ -22,8 +22,8 @@ class ModeBadge extends StatelessWidget {
       surface: sr.background,
     );
     final label = isStandalone
-        ? (isDemo ? 'Standalone · 데모' : 'Standalone')
-        : 'Client';
+        ? (isDemo ? '직접 사용 · 데모' : '직접 사용')
+        : '서버 사용';
     return Semantics(
       label: '실행 모드 $label',
       excludeSemantics: true,

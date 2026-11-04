@@ -123,7 +123,7 @@ void main() {
     await tester.pumpWidget(_app(provider, gate));
     await tester.pumpAndSettle();
     // 모바일 일원화(2026-10-24): 모드 선택 없이 바로 로그인 화면이다.
-    expect(find.text('Client 모드'), findsNothing);
+    expect(find.text('서버에 연결해 쓰기'), findsNothing);
     await tester.enterText(find.widgetWithText(TextField, '아이디'), 'user');
     await tester.enterText(find.widgetWithText(TextField, '비밀번호'), pw);
     await tester.enterText(
@@ -259,7 +259,7 @@ void main() {
     await tester.pumpWidget(_app(provider, gate));
     await tester.pumpAndSettle();
     // 모바일 일원화(2026-10-24): 모드 선택 없이 바로 로그인 화면이다.
-    expect(find.text('Client 모드'), findsNothing);
+    expect(find.text('서버에 연결해 쓰기'), findsNothing);
     await tester.enterText(find.widgetWithText(TextField, '아이디'), 'user');
     await tester.tap(find.text('로그인'));
     await tester.pumpAndSettle();
@@ -273,7 +273,7 @@ void main() {
     await tester.pumpWidget(_app(provider, gate));
     await tester.pumpAndSettle();
     // 모바일 일원화(2026-10-24): 모드 선택 없이 바로 로그인 화면이다.
-    expect(find.text('Client 모드'), findsNothing);
+    expect(find.text('서버에 연결해 쓰기'), findsNothing);
     await tester.enterText(find.widgetWithText(TextField, '아이디'), 'demo');
     await tester.enterText(find.widgetWithText(TextField, '비밀번호'), 'demo');
     await tester.tap(find.text('로그인'));

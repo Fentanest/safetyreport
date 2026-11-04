@@ -59,7 +59,7 @@ void main() {
 
     testWidgets('보류·전송 불가 표시', (tester) async {
       await pumpPanel(tester, data(blocked: 2, dead: 1));
-      expect(find.text('보류 2건(이유 확인 필요)'), findsOneWidget);
+      expect(find.text('보류된 신고 2건(이유는 아래에 있어요)'), findsOneWidget);
       expect(find.text('보낼 수 없는 자료 1건'), findsOneWidget);
     });
 

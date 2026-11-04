@@ -203,7 +203,7 @@ String uploadErrorText(String? code) {
     'auth_unavailable': '로그인 서버에 연결하지 못했어요',
     'blocked:cross_account_mismatch': '다른 계정의 같은 신고와 처리상태 외 내용이 달라 옮길 수 없어요',
     'blocked:report_identity_mismatch':
-        '같은 링크 ID의 신고번호가 다르거나 이전 계정에 신고번호가 없어 옮길 수 없어요',
+        '같은 신고인데 신고번호가 서로 다르거나, 이전 계정 기록에 신고번호가 없어 옮길 수 없어요',
     'blocked:ambiguous_existing_owners': '기존에 올린 계정이 여러 개라 자동으로 옮길 수 없어요',
   };
   final hit = known[code];
@@ -375,7 +375,7 @@ String runMessage(String result) {
     case 'more_pending':
       return '남은 자료를 이어서 보내요';
     case 'partial':
-      return '일부만 서버에 저장됐어요. 나머지는 확인되는 대로 이어서 처리해요.';
+      return '일부만 서버에 저장됐어요. 남은 신고의 상태는 아래 숫자에서 확인할 수 있어요. 보낼 수 있는 것은 자동으로 다시 시도해요.';
     case 'cooldown':
       return '서버가 잠시 요청을 받지 못해 기다리는 중이에요';
     case 'deferred':
@@ -560,7 +560,7 @@ class CommunityUploadPanel extends StatelessWidget {
       if (data.quarantined > 0) '서버에 저장됐지만 지도에 안 나온 것 ${data.quarantined}건(확인 필요)',
       if (data.lastProjection != null)
         '최근: ${projectionMessage(data.lastProjection)}',
-      if (data.blocked > 0) '보류 ${data.blocked}건(이유 확인 필요)',
+      if (data.blocked > 0) '보류된 신고 ${data.blocked}건(이유는 아래에 있어요)',
       for (final entry in data.blockedReasons.entries)
         if (entry.value > 0) '${uploadErrorText(entry.key)} ${entry.value}건',
       if (data.deadLetter > 0) '보낼 수 없는 자료 ${data.deadLetter}건',

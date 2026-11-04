@@ -177,7 +177,7 @@ void main() {
       );
       final result = await u.requestCommunityUpload('realtime');
       expect(result.result, equals('sent'));
-      expect(progress.any((line) => line.contains('확인 1건')), isTrue);
+      expect(progress.any((line) => line.contains('서버에 저장된 것 1건')), isTrue);
       final outbox = await store.db.rawQuery('SELECT * FROM outbox');
       expect(outbox, isEmpty);
       final journal = await store.db.rawQuery(
