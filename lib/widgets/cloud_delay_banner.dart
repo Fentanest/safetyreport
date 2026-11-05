@@ -44,6 +44,33 @@ class _CloudDelayBannerState extends State<CloudDelayBanner> {
   @override
   Widget build(BuildContext context) {
     final gate = widget.gate;
+    if (gate.writerConnectionDelayed) {
+      return SafeArea(
+        bottom: false,
+        child: Material(
+          color: Theme.of(context).colorScheme.secondaryContainer,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    gate.notice ?? '서버에 연결하지 못했어요. 잠시 뒤 다시 시도해 주세요.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
+                TextButton(
+                  onPressed: gate.isChecking
+                      ? null
+                      : () => unawaited(gate.retryCloud()),
+                  child: const Text('재시도'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
     if (gate.state.state != 'cloud_unavailable') return const SizedBox.shrink();
     final seconds =
         (gate.nextCloudAttempt?.difference(DateTime.now()).inSeconds ?? 0)

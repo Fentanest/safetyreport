@@ -44,6 +44,12 @@ export 'gate_state.dart';
 /// writer 연결 충돌 (`connections` 409 `writer_conflict`).
 class _GateScopeChanged implements Exception {}
 
+class _WriterConnectionFailure {
+  final String code;
+  final bool transient;
+  const _WriterConnectionFailure(this.code, {this.transient = false});
+}
+
 class WriterConflict {
   final String deviceLabel;
   final String platform;
@@ -266,6 +272,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       _checking,
       _notice,
       _manifestError,
+      writerConnectionDelayed,
       if (conflict != null)
         [
           conflict.deviceLabel,
@@ -559,6 +566,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
 
   String? _manifestError;
   String? get manifestError => _manifestError;
+
+  _WriterConnectionFailure? _writerConnectionFailure;
+  bool get writerConnectionDelayed =>
+      _writerConnectionFailure?.transient == true;
 
   Timer? _pollTimer;
   Future<GateState>? _inFlight;
@@ -1056,6 +1067,15 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         return _state;
       }
       if (await CloudAvailability.shared?.coolingDown() ?? false) {
+        _assertCurrent(authGen, checkedMode);
+        // 방금 확인한 로그인·동의는 연결 요청의 재시도 대기 때문에 무효로 바꾸지 않는다.
+        if (writerConnectionDelayed &&
+            canEnter &&
+            !_invalidated &&
+            (_ageSeconds() ?? double.infinity) <=
+                communityGateCacheTtl.inSeconds) {
+          return _state;
+        }
         await _cloudUnavailable(authGen, checkedMode);
         return _state;
       }
@@ -1339,13 +1359,14 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           _notifyIfChanged();
           return _state;
         }
-        // 이미 주인이 확인된 자료는 연결을 못 얻어도 화면을 쓴다. 빈 주인은 서버 수락 전에는 열지 않는다.
+        // 연결만 일시 실패하면 자료는 계속 쓴다. 빈 주인의 기록은 연결 성공까지 기다린다.
         final blocked = await _ensureWriterConnection(
           status,
           token,
           authGen,
           checkedMode,
         );
+        _writerConnectionFailure = blocked;
         if (blocked == null) {
           _assertCurrent(authGen, checkedMode);
           if (owner == 'empty') {
@@ -1358,15 +1379,15 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           }
           await _activateContext(status, authGen, checkedMode);
         } else {
-          await _deactivate('writer:$blocked');
-          if (blocked == 'official_account_mismatch' ||
-              blocked == 'official_account_taken') {
-            _apply(GateState(state: blocked, canEnter: false));
+          await _deactivate('writer:${blocked.code}');
+          if (blocked.code == 'official_account_mismatch' ||
+              blocked.code == 'official_account_taken') {
+            _apply(GateState(state: blocked.code, canEnter: false));
             _checked = true;
             _notifyIfChanged();
             return _state;
           }
-          if (owner == 'empty') {
+          if (owner == 'empty' && !blocked.transient) {
             await _blockDataOwner(owner, deactivate: false);
             return _state;
           }
@@ -1390,7 +1411,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         await _deactivate(appMode == 'demo' ? 'demo_mode' : 'client_mode');
       }
       _assertCurrent(authGen, checkedMode);
-      if (await CloudAvailability.shared?.coolingDown() ?? false) {
+      if (!writerConnectionDelayed &&
+          (await CloudAvailability.shared?.coolingDown() ?? false)) {
         await _cloudUnavailable(authGen, checkedMode);
         return _state;
       }
@@ -1795,7 +1817,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     final generation = _authGen;
     final mode = appMode;
     final state = _state;
-    if (!reason.startsWith('writer:')) _writerConflict = null;
+    if (!reason.startsWith('writer:')) {
+      _writerConflict = null;
+      _writerConnectionFailure = null;
+    }
     final deny = reason.startsWith('gate:') ? reason.substring(5) : reason;
     if (const {
       'suspended',
@@ -1885,21 +1910,22 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  /// Standalone writer 연결 확보. null = 연결 정상(context 활성화), 문자열 = 업로드를 멈출 이유(context 비활성).
+  /// null = 연결 정상. 실패는 코드와 일시 오류 여부를 함께 돌려주고 context는 끈다.
   /// PC `community_gate._ensure_writer` 와 같은 규칙: 같은 사용자·같은 공식 계정의 저장 연결이 status 에서 active 면
   /// (현재 세션에 묶이지 않았을 때만) rebind, superseded·suspended 면 멈춤(사용자가 전환 선택), 없거나 폐기면 새로 등록.
-  Future<String?> _ensureWriterConnection(
+  Future<_WriterConnectionFailure?> _ensureWriterConnection(
     CommunityAccountStatus status,
     String token,
     int generation,
     String mode,
   ) async {
     _writerConflict = null;
+    _writerConnectionFailure = null;
     _manifestError = null;
     final officialId = await _officialAccountId?.call();
     _assertCurrent(generation, mode);
     if (officialId == null || officialId.trim().isEmpty) {
-      return 'official_account_required';
+      return const _WriterConnectionFailure('official_account_required');
     }
     final datasetKey = datasetKeyForOfficialId(officialId);
     final claim = _claimRequested;
@@ -1934,7 +1960,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       } else if (conn != null &&
           (conn['status'] == 'suspended' ||
               (conn['status'] == 'superseded' && !claim))) {
-        return 'connection_${conn['status']}';
+        return _WriterConnectionFailure('connection_${conn['status']}');
       } else {
         // 저장 연결 없음·다른 공식 계정·다른 사용자(status 가 null 로 숨김)·폐기됨 → 새 등록.
         // 방금 이 기기에서 로그인·동의했으면 다른 기기의 연결을 가져온다(takeover). 계정 정지(suspended)는 가져오지 않는다.
@@ -1945,12 +1971,14 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           generation: generation,
           mode: mode,
         );
-        if (registered == null) return 'writer_conflict';
+        if (registered == null) {
+          return const _WriterConnectionFailure('writer_conflict');
+        }
       }
     } on CommunityAccountError catch (e) {
       _assertCurrent(generation, mode);
       _notice = e.message;
-      return e.code;
+      return _WriterConnectionFailure(e.code, transient: e.transient);
     }
     _assertCurrent(generation, mode);
     if (lastAccepted != null && lastAccepted > 0) {
