@@ -1,3 +1,4 @@
+import '../../services/server_error_message.dart';
 import '../ownership/common_status.dart';
 import '../ownership/support_summary.dart';
 import '../ownership/upload_gate.dart';
@@ -325,47 +326,18 @@ class CommunityAccountClient {
     if (result.success) return result.data!;
     throw CommunityAccountError(
       code: result.code!,
-      message:
-          officialAccountErrorMessage(result.code!) ??
-          (result.auth || result.code == 'kakao_required'
-              ? '카카오 로그인이 필요해요. 다시 로그인해 주세요.'
-              : null) ??
-          result.message ??
-          _defaultMessage(statusCode, result.code!),
+      message: serverErrorMessage(result.code),
       httpStatus: statusCode,
       extra: result.extra,
       transient: result.transient,
       retryAfterSeconds: result.retryAfterSeconds,
     );
   }
-
-  String _defaultMessage(int status, String code) {
-    switch (code) {
-      case 'auth_required':
-        return '로그인이 필요해요. 카카오 인증을 다시 해 주세요.';
-      case 'kakao_required':
-        return '카카오 인증이 필요해요.';
-      case 'policy_mismatch':
-        return '동의 문서가 바뀌었어요. 새 동의 내용을 확인해 주세요.';
-      case 'contributor_suspended':
-        return '커뮤니티 이용이 정지된 계정이에요.';
-      case 'writer_conflict':
-        return '다른 휴대폰이 이 신고자 이름으로 공유하고 있어요.';
-      case 'stale_grant':
-        return '동의 상태가 바뀌었어요. 최신 상태를 다시 확인해요.';
-      case 'not_found':
-        return '요청한 정보를 찾을 수 없어요.';
-    }
-    if (status == 401) return '로그인이 필요해요. 카카오 인증을 다시 해 주세요.';
-    return '서버에 오류가 있어요(HTTP $status)';
-  }
 }
 
 String? officialAccountErrorMessage(String code) => switch (code) {
-  'official_account_mismatch' =>
-    '연결된 안전신문고 계정과 달라요. 연결해 둔 계정으로 로그인하거나 계정 변경을 마쳐 주세요.',
-  'official_account_taken' =>
-    '이 안전신문고 계정은 이미 다른 카카오 계정에 연결돼 있어요. 운영자에게 문의해 주세요.',
+  'official_account_mismatch' ||
+  'official_account_taken' => serverErrorMessage(code),
   _ => null,
 };
 

@@ -1,3 +1,4 @@
+import 'server_error_message.dart';
 // DB 최적화 작업: 상세 원본 기반 재파싱 (2026-10-17 명세 3절·7절, 서버 services/db_optimize.py 와 같은 역할).
 //
 // 파서 버전이 오르면 Standalone 앱 실행 때 한 번, 신고 ID 순으로 훑는다. 원본 표에 행이 있고
@@ -601,8 +602,12 @@ class DbOptimize {
         if (envelope.containsKey('result') && !envelope.containsKey('error')) {
           return (envelope: envelope, outcome: 'ok', note: '');
         }
-        lastNote = '${envelope['error'] ?? 'No result key'}';
-        final outcome = classifyFetchError(lastNote);
+        final rawNote = '${envelope['error'] ?? 'No result key'}';
+        final outcome = classifyFetchError(rawNote);
+        lastNote = koreanServerText(
+          rawNote,
+          fallback: '신고 내용을 확인하지 못했어요. 다시 시도해 주세요.',
+        );
         if (outcome == 'retryable') {
           final gap = interval ?? requestInterval;
           if (gap > Duration.zero) {

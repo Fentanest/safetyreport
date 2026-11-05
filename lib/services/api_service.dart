@@ -1,3 +1,4 @@
+import 'server_error_message.dart';
 import '../community/client_server_consent.dart';
 import 'client_compatibility.dart';
 import 'performance_trace.dart';
@@ -181,7 +182,9 @@ class ApiService {
         await Future.delayed(const Duration(seconds: mobileRetryDelaySeconds));
       }
     }
-    throw Exception('네트워크 오류로 $mobileMaxRetryAttempts번 다시 시도했지만 실패했어요: $lastError');
+    throw Exception(
+      '네트워크 오류로 $mobileMaxRetryAttempts번 다시 시도했지만 실패했어요: $lastError',
+    );
   }
 
   Future<http.StreamedResponse> _sendMultipartWithRetry(
@@ -388,9 +391,7 @@ class ApiService {
       ),
     );
     if (response.statusCode == 404) {
-      throw const ApiFeatureUnavailableException(
-        '서버가 아직 중복 신고 관리를 지원하지 않아요.',
-      );
+      throw const ApiFeatureUnavailableException('서버가 아직 중복 신고 관리를 지원하지 않아요.');
     }
     if (response.statusCode != 200) {
       throw Exception('중복 신고 묶음을 불러오지 못했어요. (${response.statusCode})');
@@ -440,9 +441,7 @@ class ApiService {
       ),
     );
     if (response.statusCode == 404) {
-      throw const ApiFeatureUnavailableException(
-        '서버가 아직 데이터 수정을 지원하지 않아요.',
-      );
+      throw const ApiFeatureUnavailableException('서버가 아직 데이터 수정을 지원하지 않아요.');
     }
     if (response.statusCode != 200) {
       throw Exception('수정할 수 있는 항목을 불러오지 못했어요. (${response.statusCode})');
@@ -465,9 +464,7 @@ class ApiService {
       ),
     );
     if (response.statusCode == 404) {
-      throw const ApiFeatureUnavailableException(
-        '서버가 아직 데이터 수정을 지원하지 않아요.',
-      );
+      throw const ApiFeatureUnavailableException('서버가 아직 데이터 수정을 지원하지 않아요.');
     }
     if (response.statusCode != 200) {
       throw Exception('수정할 신고를 불러오지 못했어요. (${response.statusCode})');
@@ -492,9 +489,7 @@ class ApiService {
       ),
     );
     if (response.statusCode == 404) {
-      throw const ApiFeatureUnavailableException(
-        '서버가 아직 데이터 수정을 지원하지 않아요.',
-      );
+      throw const ApiFeatureUnavailableException('서버가 아직 데이터 수정을 지원하지 않아요.');
     }
     if (response.statusCode != 200) {
       throw Exception('수정 내용을 저장하지 못했어요. (${response.statusCode})');
@@ -536,9 +531,7 @@ class ApiService {
       timeout: const Duration(minutes: 2),
     );
     if (response.statusCode == 404) {
-      throw const ApiFeatureUnavailableException(
-        '서버가 아직 파일 받기를 지원하지 않아요.',
-      );
+      throw const ApiFeatureUnavailableException('서버가 아직 파일 받기를 지원하지 않아요.');
     }
     if (response.statusCode != 200) {
       throw Exception('파일을 받지 못했어요. (${response.statusCode})');
@@ -584,9 +577,7 @@ class ApiService {
       ),
     );
     if (response.statusCode == 404) {
-      throw const ApiFeatureUnavailableException(
-        '서버가 아직 파일 삭제를 지원하지 않아요.',
-      );
+      throw const ApiFeatureUnavailableException('서버가 아직 파일 삭제를 지원하지 않아요.');
     }
     if (response.statusCode != 200) {
       throw Exception('파일을 삭제하지 못했어요. (${response.statusCode})');
@@ -595,11 +586,18 @@ class ApiService {
     final rawErrors = json['errors'] as List? ?? const [];
     return DeleteFilesResult(
       deletedCount: (json['deleted_count'] as num?)?.toInt() ?? 0,
-      errors: rawErrors.map((error) => error.toString()).toList(),
+      errors: rawErrors
+          .map(
+            (error) => koreanServerText(
+              error,
+              fallback: '파일을 삭제하지 못했어요. 잠시 뒤 다시 시도해 주세요.',
+            ),
+          )
+          .toList(),
     );
   }
 
-    /// 신고 상세 원본(2026-10-17, 명세 4절, 추가만). 200 → payload, 404 → [RawDetailMissing],
+  /// 신고 상세 원본(2026-10-17, 명세 4절, 추가만). 200 → payload, 404 → [RawDetailMissing],
   /// 409 → [RawDetailCorrupt]. 그 밖의 상태·네트워크 오류는 그대로 던진다(화면에서 재시도).
   Future<RawDetailPayload> fetchRawDetail(String reportId) async {
     final response = await _sendWithRetry(
@@ -864,15 +862,18 @@ class ApiService {
       retry: false,
     );
     if (response.statusCode != 200) {
-      // 서버가 이유를 주면 그대로 보인다(예: 여러 신고에 걸리는 번호 400 — 서버 감사 R8-02).
+      // 한글 안내는 유지하되 서버의 영문 진단은 화면에 전달하지 않는다.
       String? detail;
       try {
         final body = _decodeResponse(response);
         if (body is Map && body['detail'] != null) {
-          detail = body['detail'].toString();
+          detail = serverResponseMessage(
+            body,
+            fallback: '신고를 동기화 대기 목록에 넣지 못했어요.',
+          );
         }
       } catch (_) {}
-      throw Exception(detail ?? 'Failed to enqueue crawl');
+      throw Exception(detail ?? '신고를 동기화 대기 목록에 넣지 못했어요.');
     }
   }
 
@@ -970,7 +971,10 @@ class ApiService {
       timeout: const Duration(minutes: 10), // 이전 공유 자료 업로드를 마친 뒤 서버 크롤링을 시작한다.
     );
     if (response.statusCode != 200) {
-      final msg = _decodeResponse(response)['detail'] ?? '동기화를 시작하지 못했어요.';
+      final msg = serverResponseMessage(
+        utf8.decode(response.bodyBytes, allowMalformed: true),
+        fallback: '동기화를 시작하지 못했어요.',
+      );
       throw Exception(msg);
     }
   }
@@ -983,7 +987,10 @@ class ApiService {
       ),
     );
     if (response.statusCode != 200) {
-      final msg = _decodeResponse(response)['detail'] ?? '중지하지 못했어요.';
+      final msg = serverResponseMessage(
+        utf8.decode(response.bodyBytes, allowMalformed: true),
+        fallback: '중지하지 못했어요.',
+      );
       throw Exception(msg);
     }
   }
@@ -1044,7 +1051,10 @@ class ApiService {
           if (response.statusCode == 409 && message != null) {
             ClientCompatibility.reject(baseUrl, apiKey, message);
           }
-          if (j is Map && j['detail'] != null) detail = ' ${j['detail']}';
+          if (j is Map) {
+            detail =
+                ' ${serverResponseMessage(j, fallback: '잠시 뒤 다시 시도해 주세요.')}';
+          }
         } on ClientCompatibilityException {
           rethrow;
         } catch (_) {}
@@ -1101,10 +1111,10 @@ class ApiService {
     final streamed = await _sendMultipartWithRetry(uri, filePath);
     final res = await http.Response.fromStream(streamed);
     if (res.statusCode != 200) {
-      String detail = res.body;
+      String detail = '잠시 뒤 다시 시도해 주세요.';
       try {
         final j = jsonDecode(res.body);
-        detail = (j['detail'] ?? j['message'] ?? res.body).toString();
+        detail = serverResponseMessage(j, fallback: detail);
       } catch (_) {}
       throw Exception('업로드하지 못했어요. (${res.statusCode}) $detail');
     }
@@ -1146,17 +1156,14 @@ class ApiService {
       final json = _decodeResponse(response) as Map<String, dynamic>;
       final ok =
           response.statusCode == 200 && json['status']?.toString() == 'success';
-      final message =
-          json['message']?.toString() ??
-          json['detail']?.toString() ??
-          '서버 응답이 비어 있어요.';
+      final message = serverResponseMessage(
+        json,
+        fallback: ok ? '별점을 보내기 시작했어요.' : '별점을 보내지 못했어요. 다시 시도해 주세요.',
+      );
       return (ok, message);
     } catch (_) {
       if (response.statusCode == 302) {
-        return (
-          false,
-          '서버가 로그인 페이지로 넘겼어요. 서버가 아직 별점 기능을 지원하지 않을 수 있어요.',
-        );
+        return (false, '서버가 로그인 페이지로 넘겼어요. 서버가 아직 별점 기능을 지원하지 않을 수 있어요.');
       }
       return (false, '서버의 별점 응답을 읽지 못했어요. (HTTP ${response.statusCode})');
     }

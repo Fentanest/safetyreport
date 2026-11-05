@@ -1,3 +1,4 @@
+import 'server_error_message.dart';
 // 업데이트 뒤 한 번 훑는 작업과 진행 상태 — 서버 services/maintenance_service.py 와 같은 역할(2026-09-25).
 //
 // Standalone: 앱을 열 때 촬영 시각을 아직 못 읽은 주정차 신고(신고일 6개월 이내)의 사진 촬영 시각을 채운다.
@@ -51,15 +52,19 @@ class MaintenanceJob {
 
   factory MaintenanceJob.fromJson(Map<String, dynamic> j) => MaintenanceJob(
     key: '${j['key'] ?? ''}',
-    label: '${j['label'] ?? ''}',
+    label: koreanServerText(j['label'], fallback: '자료 정리'),
     state: '${j['state'] ?? ''}',
     total: int.tryParse('${j['total'] ?? 0}') ?? 0,
     done: int.tryParse('${j['done'] ?? 0}') ?? 0,
     current: '${j['current'] ?? ''}',
-    message: '${j['message'] ?? ''}',
+    message: koreanServerText(
+      j['message'],
+      fallback: j['state'] == 'error' ? '작업을 마치지 못했어요. 잠시 뒤 다시 시도해 주세요.' : '',
+    ),
     stage: '${j['stage'] ?? ''}',
     log: [
-      for (final line in (j['log'] as List? ?? const [])) '$line',
+      for (final line in (j['log'] as List? ?? const []))
+        koreanServerText(line, fallback: '작업 상태를 확인하고 있어요.'),
     ],
     finishedAt: '${j['finished_at'] ?? ''}',
   );
@@ -343,11 +348,16 @@ class MaintenanceService {
           state: '${optimize['state']}',
           total: (optimize['total'] as num?)?.toInt() ?? 0,
           done: (optimize['done'] as num?)?.toInt() ?? 0,
-          message: '${optimize['message'] ?? ''}',
+          message: koreanServerText(
+            optimize['message'],
+            fallback: optimize['message'] == null || optimize['message'] == ''
+                ? ''
+                : '작업 상태를 확인해 주세요.',
+          ),
           stage: '${optimize['stage'] ?? ''}',
           log: [
             for (final line in (optimize['log'] as List? ?? const []))
-              '$line',
+              koreanServerText(line, fallback: '작업 상태를 확인하고 있어요.'),
           ],
           finishedAt: '${optimize['finished_at'] ?? ''}',
         ),

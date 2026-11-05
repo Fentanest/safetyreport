@@ -42,7 +42,7 @@ void main() {
         expect(result.isOk, isFalse);
         expect(result.httpStatus, 409);
         expect(result.code, 'server_login_required');
-        expect(result.message, message);
+        expect(result.message, '연결 화면에서 계정 연결을 마쳐 주세요.');
       },
     );
   }

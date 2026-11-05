@@ -1,4 +1,4 @@
-// PC 라우트 오류 응답의 문구는 `detail` 키에 있다 — 모바일이 그 문구를 그대로 보여야 한다(전엔 'HTTP 403' 일반 문구).
+// 이전 서버의 한글 안내는 유지하고 영문 오류는 앱 기본 안내로 바꾼다.
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/services/community_server_link_service.dart';
 
@@ -12,12 +12,14 @@ void main() {
     expect(r.message, contains('잠시 후 다시 시도'));
   });
 
-  test('message 가 있으면 message 가 우선', () {
+  test('영문 message·detail 은 앱의 한국어 안내로 바꾼다', () {
     final r = CommunityGateLinkResult.parse(
       503,
       '{"detail":"d","message":"m","code":"cloud_unavailable"}',
     );
-    expect(r.message, 'm');
+    expect(r.message, '서버 오류가 났어요. (HTTP 503)');
+    expect(r.code, 'cloud_unavailable');
+    expect(r.httpStatus, 503);
   });
 
   test('문구가 없으면 기존 일반 문구', () {

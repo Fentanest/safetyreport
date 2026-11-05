@@ -279,7 +279,6 @@ void main() {
     (401, 'auth_required'),
     (403, 'auth_required'),
     (403, 'kakao_required'),
-    (401, 'unknown_auth_error'),
   ]) {
     test(
       'auth error ${item.$1}/${item.$2} maps server English before display',

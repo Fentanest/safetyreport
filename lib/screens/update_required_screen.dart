@@ -1,3 +1,4 @@
+import '../services/server_error_message.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -221,7 +222,10 @@ class _UpdateRequiredScreenState extends State<UpdateRequiredScreen> {
                   if (req.message != null) ...[
                     const SizedBox(height: 8),
                     Text(
-                      req.message!,
+                      koreanServerText(
+                        req.message,
+                        fallback: serverErrorMessage('client_upgrade_required'),
+                      ),
                       key: const Key('updateRequiredMessage'),
                       textAlign: TextAlign.center,
                       style: theme.textTheme.bodySmall,

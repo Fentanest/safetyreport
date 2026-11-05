@@ -1,3 +1,4 @@
+import 'package:shared_preferences/shared_preferences.dart';
 // 온보딩 화면 — F01·F02·F03·F04·F07.
 import 'dart:convert';
 import 'dart:io';
@@ -47,6 +48,7 @@ CommunityGate _makeGate(StubAuthService auth, FakeAccountServer server, {String 
 
 void main() {
   setUp(() {
+    SharedPreferences.setMockInitialValues({});
     setUpSecureStorage();
     // M1b/D25: 정식에서도 proof를 보내므로 위젯 시험은 attestation 대신 주입 proof를 쓴다.
     CommunityOnboardingScreen.proofForTest = (policy) async => 'test-proof-id';

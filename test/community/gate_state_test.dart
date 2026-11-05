@@ -236,7 +236,9 @@ void main() {
     server.statusDelay = null;
     await inFlight;
     expect(gate.canEnter, isFalse, reason: '늦게 온 이전 세션의 ok 로 열리지 않는다');
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    // 로그아웃 리스너가 이어서 시작한 재검사·캐시 쓰기까지 끝낸 뒤 DB를 닫는다.
+    await gate.refreshNow();
+    await gate.persistForBackground();
     expect(gate.canEnter, isFalse);
     expect(gate.state.state, isNot('ok'));
   });

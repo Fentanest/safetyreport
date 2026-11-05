@@ -288,7 +288,7 @@ void main() {
           }
           expect(
             find.textContaining(
-              code == 'server_login_required' ? '서버 안내 문구' : '로그인이 필요할 수 있어요',
+              code == 'server_login_required' ? '연결 화면에서 계정 연결을 마쳐 주세요.' : '로그인이 필요할 수 있어요',
             ),
             findsOneWidget,
           );

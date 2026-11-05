@@ -1,3 +1,4 @@
+import 'server_error_message.dart';
 import 'client_compatibility.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -461,7 +462,11 @@ class CommunityServerStatus {
             )
           : null,
       lastErrorCode: e is Map ? _str(e['code']) : null,
-      lastErrorMessage: e is Map ? _str(e['message']) : null,
+      lastErrorMessage: e is Map
+          ? serverResponseMessage({
+              'error': e,
+            }, fallback: '계정을 연결하지 못했어요. 다시 시도해 주세요.')
+          : null,
       uploadEnabled: j['upload_enabled'] == true,
     );
   }
@@ -522,7 +527,10 @@ class CommunityServerError {
     CommunityServerError err(CommunityServerErrorKind k, String m) =>
         CommunityServerError(k, httpStatus: status, code: code, message: m);
     if (status == 401) {
-      return err(CommunityServerErrorKind.unauthorized, 'API Key가 맞지 않아요. (401)');
+      return err(
+        CommunityServerErrorKind.unauthorized,
+        'API Key가 맞지 않아요. (401)',
+      );
     }
     if (status == 403 || code == 'permission_required') {
       return err(
@@ -686,7 +694,13 @@ class CommunityGateLinkResult {
       code: code.isEmpty ? 'server_error' : code,
       message: code == 'permission_required'
           ? permissionMessage
-          : message ?? '서버 오류가 났어요. (HTTP $statusCode)',
+          : serverErrorMessage(
+              code,
+              fallback: koreanServerText(
+                message,
+                fallback: '서버 오류가 났어요. (HTTP $statusCode)',
+              ),
+            ),
       httpStatus: statusCode,
     );
   }

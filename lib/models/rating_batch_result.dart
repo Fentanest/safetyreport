@@ -1,3 +1,4 @@
+import '../services/server_error_message.dart';
 import 'report.dart';
 
 enum RatingBatchItemStatus { success, skip, failure }
@@ -63,7 +64,12 @@ class RatingBatchItem {
       status: RatingBatchItemStatusX.fromValue(
         json['status']?.toString() ?? '',
       ),
-      message: json['message']?.toString() ?? '',
+      message: koreanServerText(
+        json['message'],
+        fallback: json['message'] == null || json['message'] == ''
+            ? ''
+            : '별점 처리 결과를 확인해 주세요.',
+      ),
       reportData: json['reportData'] is Map
           ? Map<String, dynamic>.from(json['reportData'] as Map)
           : null,

@@ -1,3 +1,4 @@
+import '../services/server_error_message.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -496,7 +497,10 @@ class _SunwiSectionState extends State<SunwiSection>
             if (payload.error.isNotEmpty) ...[
               const SizedBox(height: 12),
               Text(
-                payload.error,
+                koreanServerText(
+                  payload.error,
+                  fallback: '통계를 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.',
+                ),
                 style: TextStyle(
                   color: Theme.of(context).colorScheme.error,
                   fontSize: 12,
