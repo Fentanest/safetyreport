@@ -748,7 +748,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   static const cloudUnavailableMessage = '서버에 연결할 수 없어요. 잠시 뒤 다시 이용해 주세요';
 
   Future<GateState> retryCloud() {
-    _retryTimer?.cancel();
+    // 대기 중 수동 재시도는 캐시를 돌려줘도 예약된 자동 확인을 유지한다.
     return refreshNow();
   }
 
@@ -779,9 +779,6 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     if (!fromSyntheticCooldown) {
       await CloudAvailability.shared?.ensureCooldown();
     }
-    if (isWriter && nextCloudAttempt != null) {
-      await schedule.scheduleCloudRecovery(nextCloudAttempt!);
-    }
     _assertCurrent(generation, mode);
     _invalidated = true;
     _notice = cloudUnavailableMessage;
@@ -795,6 +792,15 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     await _deactivate('cloud_unavailable');
     _checked = true;
     _notifyIfChanged();
+    await _scheduleCloudRetry(generation, mode);
+  }
+
+  Future<void> _scheduleCloudRetry(int generation, String mode) async {
+    _assertCurrent(generation, mode);
+    if (isWriter && nextCloudAttempt != null) {
+      await schedule.scheduleCloudRecovery(nextCloudAttempt!);
+    }
+    _assertCurrent(generation, mode);
     _retryTimer?.cancel();
     final remaining =
         nextCloudAttempt?.difference(DateTime.now()) ??
@@ -1380,6 +1386,12 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           await _activateContext(status, authGen, checkedMode);
         } else {
           await _deactivate('writer:${blocked.code}');
+          if (blocked.transient) {
+            if (blocked.code != 'cloud_cooldown') {
+              await CloudAvailability.shared?.ensureCooldown();
+            }
+            await _scheduleCloudRetry(authGen, checkedMode);
+          }
           if (blocked.code == 'official_account_mismatch' ||
               blocked.code == 'official_account_taken') {
             _apply(GateState(state: blocked.code, canEnter: false));
@@ -1818,6 +1830,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     final mode = appMode;
     final state = _state;
     if (!reason.startsWith('writer:')) {
+      _manifestError = null;
+      _retryTimer?.cancel();
       _writerConflict = null;
       _writerConnectionFailure = null;
     }

@@ -340,7 +340,7 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => Scaffold(
-          appBar: AppBar(title: const Text('내 서버의 커뮤니티 계정')),
+          appBar: AppBar(title: const Text('내 서버의 카카오 계정')),
           body: SingleChildScrollView(
             padding: const EdgeInsets.all(16),
             child: CommunityServerAccountCard(
@@ -576,7 +576,7 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
                           Icons.manage_accounts_outlined,
                           size: 16,
                         ),
-                        label: const Text('서버의 커뮤니티 계정 열기'),
+                        label: const Text('서버의 카카오 계정 열기'),
                         onPressed: _openServerAccountCard,
                       ),
                     ],
@@ -625,7 +625,7 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
             _consentCard(context),
           const SizedBox(height: 12),
           if (gate?.writerConflict != null) _writerConflictBox(context),
-          if (gate?.manifestError != null)
+          if (_kakaoOk && gate?.manifestError != null)
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(16),

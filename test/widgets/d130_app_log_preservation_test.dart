@@ -115,18 +115,57 @@ void main() {
     );
   });
   for (final note in ['opaque_log_code', 'connection reset by peer']) {
-    test('diagnostic generation preserves the original note: $note', () async {
-      final result = await DbOptimize.fetchEnvelope(
-        'SPP-2610-1234567',
-        attempts: 1,
-        interval: Duration.zero,
-        fetchFn: (_) async => (
-          result: <String, dynamic>{},
-          envelope: <String, dynamic>{'error': note},
-        ),
-      );
-      expect(result.note, note);
-      expect(result.outcome, 'retryable');
-    });
+    test(
+      'new diagnostic keeps codes and converts English sentences: $note',
+      () async {
+        final result = await DbOptimize.fetchEnvelope(
+          'SPP-2610-1234567',
+          attempts: 1,
+          interval: Duration.zero,
+          fetchFn: (_) async => (
+            result: <String, dynamic>{},
+            envelope: <String, dynamic>{'error': note},
+          ),
+        );
+        expect(
+          result.note,
+          note == 'opaque_log_code' ? note : 'fetch_failed_retryable',
+        );
+        expect(result.outcome, 'retryable');
+      },
+    );
+  }
+  test('missing detail result gets an app diagnostic code', () async {
+    final result = await DbOptimize.fetchEnvelope(
+      'SPP-2610-1234567',
+      attempts: 1,
+      interval: Duration.zero,
+      fetchFn: (_) async =>
+          (result: <String, dynamic>{}, envelope: <String, dynamic>{}),
+    );
+    expect(result.note, 'missing_result');
+    expect(result.outcome, 'retryable');
+  });
+  for (final (message, outcome) in [
+    ('HTTP 401', 'auth'),
+    ('HTTP 404', 'permanent'),
+    ('HTTP 500', 'retryable'),
+    ('connection reset by peer', 'retryable'),
+  ]) {
+    test(
+      'exception note uses an app code while classification stays $outcome: $message',
+      () async {
+        final error = Exception(message);
+        final result = await DbOptimize.fetchEnvelope(
+          'SPP-2610-1234567',
+          attempts: 1,
+          interval: Duration.zero,
+          fetchFn: (_) async => throw error,
+        );
+        expect(result.note, 'fetch_failed_$outcome');
+        expect(result.outcome, DbOptimize.classifyFetchError(error));
+        expect(result.outcome, outcome);
+      },
+    );
   }
 }

@@ -582,6 +582,17 @@ class DbOptimize {
     return 'retryable';
   }
 
+  // 새 진단만 코드로 만든다. 저장된 로그·note와 원래 오류 분류는 건드리지 않는다.
+  static String _fetchFailureNote(Object error, String outcome) {
+    final raw = error.toString();
+    // 이미 코드이거나 한글 안내인 값은 보존한다.
+    if (RegExp(r'^[a-z][a-z0-9_]*$').hasMatch(raw) ||
+        RegExp(r'[가-힣]').hasMatch(raw)) {
+      return raw;
+    }
+    return 'fetch_failed_$outcome';
+  }
+
   static Future<({Map<String, dynamic>? envelope, String outcome, String note})>
   fetchEnvelope(
     String reportId, {
@@ -601,8 +612,11 @@ class DbOptimize {
         if (envelope.containsKey('result') && !envelope.containsKey('error')) {
           return (envelope: envelope, outcome: 'ok', note: '');
         }
-        lastNote = '${envelope['error'] ?? 'No result key'}';
-        final outcome = classifyFetchError(lastNote);
+        final error = '${envelope['error'] ?? 'No result key'}';
+        final outcome = classifyFetchError(error);
+        lastNote = envelope['error'] == null
+            ? 'missing_result'
+            : _fetchFailureNote(error, outcome);
         if (outcome == 'retryable') {
           final gap = interval ?? requestInterval;
           if (gap > Duration.zero) {
@@ -612,11 +626,13 @@ class DbOptimize {
         }
         return (envelope: null, outcome: outcome, note: lastNote);
       } catch (e) {
-        lastNote = 'network: $e';
         final outcome = classifyFetchError(e);
-        if (outcome == 'auth') return (envelope: null, outcome: 'auth', note: '$e');
+        lastNote = _fetchFailureNote(e, outcome);
+        if (outcome == 'auth') {
+          return (envelope: null, outcome: 'auth', note: lastNote);
+        }
         if (outcome == 'permanent') {
-          return (envelope: null, outcome: 'permanent', note: '$e');
+          return (envelope: null, outcome: 'permanent', note: lastNote);
         }
         if (i + 1 < (attempts ?? fetchRetryAttempts)) {
           final gap = interval ?? requestInterval;

@@ -2,6 +2,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -14,6 +15,9 @@ import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/native_work_scheduler.dart';
+import 'package:safetyreport/community/upload/community_schedule.dart'
+    as schedule;
 import 'package:safetyreport/widgets/cloud_delay_banner.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -28,8 +32,21 @@ void main() {
   CommunityGate? activeGate;
   CloudAvailability? previousCloud;
   late DateTime now;
+  final recoveryCalls = <Map<dynamic, dynamic>>[];
 
   setUp(() async {
+    recoveryCalls.clear();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(NativeWorkScheduler.channel, (call) async {
+          if (call.method == 'scheduleWork') {
+            final args = call.arguments as Map;
+            if (args['task'] == schedule.communityRecoveryTaskName) {
+              recoveryCalls.add(args);
+            }
+            return {'registered': true};
+          }
+          return null;
+        });
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfiNoIsolate;
     SharedPreferences.setMockInitialValues({});
@@ -59,17 +76,22 @@ void main() {
     await LocalDbService.closeDb();
     await CommunityStore.closeForTest('${dir.path}/community.db');
     await dir.delete(recursive: true);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(NativeWorkScheduler.channel, null);
   });
 
-  for (final (code, statusCode, rebind, notice) in [
-    ('timeout', 408, false, '서버 응답이 늦어요. 다시 시도해 주세요.'),
-    ('server_error', 503, false, '지금은 서버에 연결하기 어려워요. 잠시 뒤 다시 시도해 주세요.'),
-    ('busy', 503, true, '지금은 서버에 연결하기 어려워요. 잠시 뒤 다시 시도해 주세요.'),
-    ('rate_limited', 429, true, '요청이 너무 많아요. 잠시 뒤 다시 시도해 주세요.'),
+  for (final (code, statusCode, rebind, owned, notice) in [
+    ('timeout', 408, false, false, '서버 응답이 늦어요. 다시 시도해 주세요.'),
+    ('server_error', 503, false, false, '지금은 서버에 연결하기 어려워요. 잠시 뒤 다시 시도해 주세요.'),
+    ('busy', 503, true, false, '지금은 서버에 연결하기 어려워요. 잠시 뒤 다시 시도해 주세요.'),
+    ('rate_limited', 429, true, false, '요청이 너무 많아요. 잠시 뒤 다시 시도해 주세요.'),
+    ('server_error', 503, false, true, '지금은 서버에 연결하기 어려워요. 잠시 뒤 다시 시도해 주세요.'),
   ]) {
     testWidgets(
-      '$code keeps unowned reports open until connection retry succeeds',
+      '$code keeps reports open (owned=$owned) until connection retry succeeds',
       (tester) async {
+        if (owned) await LocalDbService.adoptOwnerIfEmpty(auth.kakaoId);
+        final initialOwner = owned ? auth.kakaoId : null;
         var failing = true;
         var attempts = 0;
         if (rebind) {
@@ -138,7 +160,10 @@ void main() {
         expect(gate.state.state, isNot('verification_required'));
         expect(gate.writerConnectionDelayed, isTrue);
         expect(gate.notice, notice);
-        expect(await tester.runAsync(LocalDbService.dbOwner), isNull);
+        expect(recoveryCalls, hasLength(1));
+        expect(recoveryCalls.single['delay_ms'], greaterThan(0));
+        expect(recoveryCalls.single['policy'], 'replace');
+        expect(await tester.runAsync(LocalDbService.dbOwner), initialOwner);
         expect(
           (await tester.runAsync(store.context))?['state'],
           isNot('active'),
@@ -155,7 +180,14 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        expect(find.text(notice), findsOneWidget);
+        expect(find.textContaining(notice), findsOneWidget);
+        expect(find.textContaining('잠시 후 다시 시도할 수 있어요.'), findsOneWidget);
+        expect(
+          tester
+              .widget<TextButton>(find.widgetWithText(TextButton, '재시도'))
+              .onPressed,
+          isNull,
+        );
         expect(find.text('재시도'), findsOneWidget);
         expect(find.textContaining('주인'), findsNothing);
 
@@ -163,12 +195,11 @@ void main() {
         await tester.runAsync(gate.retryCloud);
         expect(attempts, 1);
         expect(gate.canBrowse, isTrue);
-        expect(await tester.runAsync(LocalDbService.dbOwner), isNull);
+        expect(await tester.runAsync(LocalDbService.dbOwner), initialOwner);
         now = now.add(const Duration(hours: 1));
         failing = false;
         await tester.runAsync(() async {
-          await tester.tap(find.text('재시도'));
-          await gate.refreshNow();
+          await gate.retryCloud();
         });
         await tester.pumpAndSettle();
         expect(attempts, 2);
@@ -176,10 +207,72 @@ void main() {
         expect(gate.notice, isNull);
         expect(await tester.runAsync(LocalDbService.dbOwner), auth.kakaoId);
         expect((await tester.runAsync(store.context))?['state'], 'active');
-        expect(find.text(notice), findsNothing);
+        expect(find.textContaining(notice), findsNothing);
         expect(find.text('재시도'), findsNothing);
         await tester.pumpWidget(const SizedBox());
       },
     );
   }
+  test(
+    'cooldown schedules recovery and automatically reconnects without polling',
+    () async {
+      final jitterSeconds = 300 * (1 + (Random(42).nextDouble() * 2 - 1) * .2);
+      now = DateTime.now().subtract(
+        Duration(milliseconds: (jitterSeconds * 1000).ceil() - 1000),
+      );
+      CloudAvailability.shared!.dispose();
+      CloudAvailability.shared = CloudAvailability(
+        store,
+        testAuthConfig().supabaseUrl,
+        now: () => now,
+        random: Random(42),
+      );
+      var attempts = 0;
+      final server = FakeAccountServer();
+      addTearDown(server.client.close);
+      final connected = Completer<void>();
+      final transport = MockClient((request) async {
+        if (request.url.path.endsWith('/connections') && ++attempts == 1) {
+          return http.Response('{"error":{"code":"server_error"}}', 503);
+        }
+        final response = await server.client.post(
+          request.url,
+          headers: request.headers,
+          body: request.body,
+        );
+        if (request.url.path.endsWith('/connections')) connected.complete();
+        return response;
+      });
+      addTearDown(transport.close);
+      final gate = activeGate = CommunityGate(
+        config: testAuthConfig(),
+        auth: auth,
+        store: store,
+        accountClient: CommunityAccountClient(
+          supabaseUrl: testAuthConfig().supabaseUrl,
+          publishableKey: testAuthConfig().publishableKey,
+          client: transport,
+        ),
+        configStatus: () => 'ok',
+        appMode: () => 'standalone',
+        officialAccountId: () async => 'official-fixture',
+        deviceLabel: () => 'fixture',
+        platformName: () => 'android',
+      );
+      await gate.refreshNow();
+      expect(gate.writerConnectionDelayed, isTrue);
+      expect(recoveryCalls, hasLength(1));
+      // A premature direct retry must preserve the already scheduled foreground timer.
+      await gate.retryCloud();
+      expect(attempts, 1);
+      now = now.add(const Duration(hours: 1));
+      await connected.future.timeout(const Duration(seconds: 5));
+      await gate.refreshNow(); // joins the timer's in-flight refresh
+      expect(attempts, 2);
+      expect(gate.writerConnectionDelayed, isFalse);
+      expect(gate.canEnter, isTrue);
+      expect(await LocalDbService.dbOwner(), auth.kakaoId);
+      expect((await store.context())?['state'], 'active');
+    },
+  );
 }

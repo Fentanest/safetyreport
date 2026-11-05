@@ -389,9 +389,7 @@ class ApiService {
       ),
     );
     if (response.statusCode == 404) {
-      throw const ApiFeatureUnavailableException(
-        '서버가 아직 중복 신고 관리를 지원하지 않아요.',
-      );
+      throw const ApiFeatureUnavailableException(appUpdateRequiredMessage);
     }
     if (response.statusCode != 200) {
       throw Exception('중복 신고 묶음을 불러오지 못했어요. (${response.statusCode})');
@@ -441,9 +439,7 @@ class ApiService {
       ),
     );
     if (response.statusCode == 404) {
-      throw const ApiFeatureUnavailableException(
-        '서버가 아직 데이터 수정을 지원하지 않아요.',
-      );
+      throw const ApiFeatureUnavailableException(appUpdateRequiredMessage);
     }
     if (response.statusCode != 200) {
       throw Exception('수정할 수 있는 항목을 불러오지 못했어요. (${response.statusCode})');
@@ -466,9 +462,7 @@ class ApiService {
       ),
     );
     if (response.statusCode == 404) {
-      throw const ApiFeatureUnavailableException(
-        '서버가 아직 데이터 수정을 지원하지 않아요.',
-      );
+      throw const ApiFeatureUnavailableException(appUpdateRequiredMessage);
     }
     if (response.statusCode != 200) {
       throw Exception('수정할 신고를 불러오지 못했어요. (${response.statusCode})');
@@ -493,9 +487,7 @@ class ApiService {
       ),
     );
     if (response.statusCode == 404) {
-      throw const ApiFeatureUnavailableException(
-        '서버가 아직 데이터 수정을 지원하지 않아요.',
-      );
+      throw const ApiFeatureUnavailableException(appUpdateRequiredMessage);
     }
     if (response.statusCode != 200) {
       throw Exception('수정 내용을 저장하지 못했어요. (${response.statusCode})');
@@ -537,9 +529,7 @@ class ApiService {
       timeout: const Duration(minutes: 2),
     );
     if (response.statusCode == 404) {
-      throw const ApiFeatureUnavailableException(
-        '서버가 아직 파일 받기를 지원하지 않아요.',
-      );
+      throw const ApiFeatureUnavailableException(appUpdateRequiredMessage);
     }
     if (response.statusCode != 200) {
       throw Exception('파일을 받지 못했어요. (${response.statusCode})');
@@ -560,9 +550,7 @@ class ApiService {
       timeout: const Duration(minutes: 2),
     );
     if (response.statusCode == 404) {
-      throw const ApiFeatureUnavailableException(
-        '서버가 아직 여러 파일 한꺼번에 받기를 지원하지 않아요.',
-      );
+      throw const ApiFeatureUnavailableException(appUpdateRequiredMessage);
     }
     if (response.statusCode != 200) {
       throw Exception('여러 파일을 받지 못했어요. (${response.statusCode})');
@@ -585,9 +573,7 @@ class ApiService {
       ),
     );
     if (response.statusCode == 404) {
-      throw const ApiFeatureUnavailableException(
-        '서버가 아직 파일 삭제를 지원하지 않아요.',
-      );
+      throw const ApiFeatureUnavailableException(appUpdateRequiredMessage);
     }
     if (response.statusCode != 200) {
       throw Exception('파일을 삭제하지 못했어요. (${response.statusCode})');
@@ -1173,10 +1159,7 @@ class ApiService {
       return (ok, message);
     } catch (_) {
       if (response.statusCode == 302) {
-        return (
-          false,
-          '서버가 로그인 페이지로 넘겼어요. 서버가 아직 별점 기능을 지원하지 않을 수 있어요.',
-        );
+        return (false, appUpdateRequiredMessage);
       }
       return (false, '서버의 별점 응답을 읽지 못했어요. (HTTP ${response.statusCode})');
     }

@@ -309,7 +309,7 @@ class ServerConnectionResult {
     status: ServerConnectionStatus.unauthorized,
     normalizedUrl: normalizedUrl,
     statusCode: 401,
-    message: 'API Key가 맞지 않아요. (401)',
+    message: '연결 정보를 확인해 주세요. (401)',
   );
 
   /// PC 앱의 카카오 로그인(커뮤니티 연결)이 풀려 PC 가 API 를 막았다. API 키 문제가 아니다.

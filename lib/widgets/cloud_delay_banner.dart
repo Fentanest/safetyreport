@@ -1,5 +1,7 @@
 import 'dart:async';
+
 import 'package:flutter/material.dart';
+
 import '../community/gate/community_gate.dart';
 
 /// The one-second tick only renders local time. It never triggers HTTP.
@@ -45,6 +47,7 @@ class _CloudDelayBannerState extends State<CloudDelayBanner> {
   Widget build(BuildContext context) {
     final gate = widget.gate;
     if (gate.writerConnectionDelayed) {
+      final waiting = gate.nextCloudAttempt?.isAfter(DateTime.now()) ?? false;
       return SafeArea(
         bottom: false,
         child: Material(
@@ -55,12 +58,14 @@ class _CloudDelayBannerState extends State<CloudDelayBanner> {
               children: [
                 Expanded(
                   child: Text(
-                    gate.notice ?? '서버에 연결하지 못했어요. 잠시 뒤 다시 시도해 주세요.',
+                    waiting
+                        ? '${gate.notice ?? '서버에 연결하지 못했어요.'} 잠시 후 다시 시도할 수 있어요.'
+                        : gate.notice ?? '서버에 연결하지 못했어요. 잠시 뒤 다시 시도해 주세요.',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ),
                 TextButton(
-                  onPressed: gate.isChecking
+                  onPressed: gate.isChecking || waiting
                       ? null
                       : () => unawaited(gate.retryCloud()),
                   child: const Text('재시도'),

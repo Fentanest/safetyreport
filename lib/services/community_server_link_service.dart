@@ -507,8 +507,8 @@ class CommunityServerError {
     required this.message,
   });
 
-  static const permissionMessage = '서버 설정에서 이 휴대폰의 커뮤니티 계정 관리 권한을 허용해야 해요.';
-  static const unsupportedMessage = '서버가 아직 이 기능을 지원하지 않아요.';
+  static const permissionMessage = '이 휴대폰은 계정을 연결할 수 없어요. 연결 설정을 확인해 주세요.';
+  static const unsupportedMessage = appUpdateRequiredMessage;
 
   factory CommunityServerError.fromHttp(int status, Object? json) {
     String code = '';
@@ -527,7 +527,7 @@ class CommunityServerError {
     CommunityServerError err(CommunityServerErrorKind k, String m) =>
         CommunityServerError(k, httpStatus: status, code: code, message: m);
     if (status == 401) {
-      return err(CommunityServerErrorKind.unauthorized, 'API Key가 맞지 않아요. (401)');
+      return err(CommunityServerErrorKind.unauthorized, '연결 정보를 확인해 주세요. (401)');
     }
     if (status == 403 || code == 'permission_required') {
       return err(
@@ -656,8 +656,7 @@ class CommunityGateLinkResult {
   bool get needsPermission => code == 'permission_required';
 
   static const permissionMessage =
-      '이 API Key에는 서버의 커뮤니티 계정 관리 권한이 없어요.\n'
-      '서버 설정 > 커뮤니티 계정에서 이 키의 “모바일 앱의 커뮤니티 계정 관리 권한”을 켠 뒤 다시 확인해 주세요.';
+      '계정 연결 권한이 없어요. 연결 설정을 확인해 주세요.';
 
   static CommunityGateLinkResult parse(int statusCode, String body) {
     Object? json;

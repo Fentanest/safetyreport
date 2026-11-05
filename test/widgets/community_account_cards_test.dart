@@ -263,7 +263,7 @@ void main() {
       'reauth_required': (_status('reauth_required'), ['다시 로그인 필요', '다시 연결']),
       'no permission': (
         _status('disconnected', canManage: false),
-        ['관리 권한을 허용해야 해요'],
+        ['연결 설정을 확인해 주세요.'],
       ),
     };
 
@@ -326,12 +326,12 @@ void main() {
           }, 403),
         ),
       );
-      expect(find.textContaining('관리 권한을 허용해야 해요'), findsOneWidget);
+      expect(find.textContaining('연결 설정을 확인해 주세요.'), findsOneWidget);
 
       await pumpWith(
         selfhostMockClient((_) async => _json({'detail': 'x'}, 404)),
       );
-      expect(find.text('서버가 아직 이 기능을 지원하지 않아요.'), findsOneWidget);
+      expect(find.text('앱을 최신 버전으로 업데이트해 주세요.'), findsOneWidget);
 
       // 상태는 읽혔지만 시작 요청 때 서버가 꺼짐 → Standalone 으로 바꾸지 않고 오류만.
       var calls = 0;

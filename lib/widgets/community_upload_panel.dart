@@ -388,7 +388,7 @@ String runMessage(String result) {
       return '커뮤니티 연결을 확인한 뒤 보내요';
     case 'needs_auth':
     case 'auth_required':
-      return '로그인이 필요해요. 커뮤니티 계정을 다시 연결해 주세요';
+      return '로그인이 필요해요. 카카오 계정을 다시 연결해 주세요';
     case 'needs_consent':
     case 'consent_required':
       return '공유 동의를 확인해야 해요';
@@ -522,7 +522,7 @@ class CommunityUploadPanel extends StatelessWidget {
     if (data.controlState == 'cooling_down') {
       return '서버가 잠시 요청을 받지 못해 ${kstLabel(data.controlUntil)}까지 기다려요';
     }
-    if (data.authRequired > 0) return '커뮤니티 계정 로그인이 필요해요';
+    if (data.authRequired > 0) return '카카오 계정 로그인이 필요해요';
     if (data.lastProjection != null) {
       return projectionMessage(data.lastProjection);
     }

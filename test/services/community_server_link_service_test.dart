@@ -141,7 +141,7 @@ void main() {
     );
     expect(r.isOk, isFalse);
     expect(r.error!.kind, CommunityServerErrorKind.permissionRequired);
-    expect(r.error!.message, contains('서버 설정에서'));
+    expect(r.error!.message, contains('연결 설정을 확인해 주세요.'));
   });
 
   test('404 → 서버가 아직 지원하지 않음', () async {
@@ -154,7 +154,7 @@ void main() {
       client: client,
     );
     expect(r.error!.kind, CommunityServerErrorKind.unsupported);
-    expect(r.error!.message, '서버가 아직 이 기능을 지원하지 않아요.');
+    expect(r.error!.message, '앱을 최신 버전으로 업데이트해 주세요.');
   });
 
   test('오류 코드 대응', () {

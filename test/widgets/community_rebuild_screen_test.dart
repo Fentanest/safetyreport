@@ -288,14 +288,16 @@ void main() {
           }
           expect(
             find.textContaining(
-              code == 'server_login_required' ? '연결 화면에서 계정 연결을 마쳐 주세요.' : '로그인이 필요할 수 있어요',
+              code == 'server_login_required'
+                  ? '연결 화면에서 계정 연결을 마쳐 주세요.'
+                  : '같은 카카오 계정으로 로그인한 뒤 다시 시도해 주세요.',
             ),
             findsOneWidget,
           );
-          expect(find.text('커뮤니티 로그인 화면으로 이동'), findsNothing);
+          expect(find.text('카카오 로그인 화면으로 이동'), findsNothing);
           expect(client.resumes, source == 'resume' ? 1 : 0);
-          await tester.ensureVisible(find.text('서버 커뮤니티 계정 로그인'));
-          await tester.tap(find.text('서버 커뮤니티 계정 로그인'));
+          await tester.ensureVisible(find.text('서버 카카오 계정 로그인'));
+          await tester.tap(find.text('서버 카카오 계정 로그인'));
           await tester.pumpAndSettle();
           expect(find.byType(CommunityServerAccountCard), findsOneWidget);
           expect(find.byType(CommunityOnboardingScreen), findsNothing);
@@ -341,10 +343,10 @@ void main() {
         expect(find.text(actionLabel), findsNothing);
         final login = code == 'user_token_required';
         expect(
-          find.textContaining(login ? '커뮤니티 계정으로 다시 로그인' : '잠시 뒤 다시 시도'),
+          find.textContaining(login ? '카카오 계정으로 다시 로그인' : '잠시 뒤 다시 시도'),
           findsOneWidget,
         );
-        final button = find.text(login ? '커뮤니티 로그인 화면으로 이동' : '다시 시도');
+        final button = find.text(login ? '카카오 로그인 화면으로 이동' : '다시 시도');
         await tester.ensureVisible(button);
         client.recovered = true;
         await tester.tap(button);
@@ -505,6 +507,21 @@ void main() {
     },
   );
 
+  testWidgets(
+    'unknown rebuild state uses Korean guidance without showing the raw state',
+    (tester) async {
+      final rebuild = _MemoryRebuild(store).._state = 'future_internal_state';
+      addTearDown(rebuild.dispose);
+      await tester.pumpWidget(
+        MaterialApp(home: CommunityRebuildScreen(rebuild: rebuild)),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('상태 확인 필요'), findsOneWidget);
+      expect(find.textContaining('future_internal_state'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
   for (final dark in [false, true]) {
     for (final width in [360.0, 412.0]) {
       for (final scale in [1.0, 2.0]) {
@@ -647,7 +664,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('서버 확인'), findsOneWidget);
-      expect(find.textContaining('서버 설정 > 커뮤니티 계정'), findsOneWidget);
+      expect(find.textContaining('계정 연결 권한이 없어요.'), findsOneWidget);
       expect(find.text('확인 — 초기화 동기화 시작'), findsNothing);
       expect(find.textContaining('바뀐 분류를 반영하려고'), findsNothing);
       expect(find.textContaining('HTTP 403'), findsNothing);

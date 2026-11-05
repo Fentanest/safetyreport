@@ -84,7 +84,7 @@ void main() {
   );
 
   test(
-    'old server rebuild permission denial explains the PC key setting',
+    'old server rebuild permission denial uses plain connection guidance',
     () async {
       final mock = selfhostMockClient(
         (_) async => http.Response(
@@ -103,7 +103,7 @@ void main() {
       );
       expect(res.needsPermission, isTrue);
       expect(res.isOk, isFalse);
-      expect(res.message, contains('서버 설정 > 커뮤니티 계정'));
+      expect(res.message, contains('계정 연결 권한이 없어요. 연결 설정을 확인해 주세요.'));
       expect(res.message, isNot(contains('HTTP 403')));
     },
   );

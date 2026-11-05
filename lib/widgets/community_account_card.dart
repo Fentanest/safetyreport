@@ -123,7 +123,7 @@ class _CommunityAccountCardState extends State<CommunityAccountCard> {
                   children: [
                     const CommunityCardHeader(
                       icon: Icons.forum_outlined,
-                      title: '커뮤니티 계정',
+                      title: '카카오 계정',
                     ),
                     const SizedBox(height: 4),
                     Text(
@@ -592,7 +592,17 @@ class _CommunityShareSectionState extends State<_CommunityShareSection> {
   @override
   Widget build(BuildContext context) {
     final status = _gate.lastStatus;
-    final consentState = status?.consentState ?? '-';
+    final consentState = switch (status?.consentState) {
+      'active'
+          when status?.requiredPolicyVersion.isEmpty == true ||
+              status?.consentPolicyVersion != status?.requiredPolicyVersion ||
+              status?.grantConsentTextSha256 != status?.consentTextSha256 =>
+        '다시 동의 필요',
+      'active' => '동의함',
+      'revoked' || 'none' || 'missing' => '동의 안 함',
+      'outdated' => '다시 동의 필요',
+      _ => '확인 필요',
+    };
     final policyVersion = status?.consentPolicyVersion ?? '-';
     final connection = status?.connection;
     return Card(

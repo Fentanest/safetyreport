@@ -664,7 +664,7 @@ class CommunityAuthService {
       // 바뀐 이전 세션은 이 기기에서만 로그아웃(best effort).
       unawaited(_logoutLocal(old.accessToken));
     }
-    await _emitBase(notice: '커뮤니티 계정을 연결했어요.');
+    await _emitBase(notice: '카카오 계정을 연결했어요.');
     return true;
   }
 
@@ -846,7 +846,7 @@ class CommunityAuthService {
         rethrow;
       }
       await _retireExpected(required.session);
-      if (_candidate == null) await _emitBase(notice: '커뮤니티 계정에 다시 로그인해 주세요.');
+      if (_candidate == null) await _emitBase(notice: '카카오 계정으로 다시 로그인해 주세요.');
       return const CommunityTokenResult(CommunityTokenStatus.reauthRequired);
     }
   }
@@ -995,7 +995,7 @@ class CommunityAuthService {
       notice: s == null
           ? null
           : confirmed
-          ? '커뮤니티 계정 연결을 해제했어요.'
+          ? '카카오 연결을 끊었어요.'
           : '이 휴대폰의 연결은 해제했어요. 서버 로그아웃은 확인하지 못했어요.',
     );
     return CommunityDisconnectResult(
@@ -1107,7 +1107,7 @@ class CommunityAuthService {
     _emit(
       CommunityAccountPhase.reauthRequired,
       account: current.info,
-      notice: '커뮤니티 계정으로 다시 로그인해 주세요.',
+      notice: '카카오 계정으로 다시 로그인해 주세요.',
     );
   }
 

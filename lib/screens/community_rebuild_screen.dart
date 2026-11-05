@@ -216,11 +216,11 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
       _permissionRequired = false;
       _recoveryCode = legacyServerLogin ? 'server_login_required' : result.code;
       _error = legacyServerLogin
-          ? '내 서버에 커뮤니티 계정 로그인이 필요할 수 있어요. 휴대폰과 같은 커뮤니티 계정으로 서버에 로그인해 주세요.'
+          ? '연결 화면에서 같은 카카오 계정으로 로그인한 뒤 다시 시도해 주세요.'
           : switch (result.code) {
               'server_login_required' =>
-                result.message ?? '내 서버에 커뮤니티 계정 로그인이 필요해요.',
-              'user_token_required' => '커뮤니티 계정으로 다시 로그인해 주세요.',
+                result.message ?? '연결 화면에서 카카오 로그인을 마친 뒤 다시 시도해 주세요.',
+              'user_token_required' => '카카오 계정으로 다시 로그인해 주세요.',
               _ => '커뮤니티 서버에 연결할 수 없어요. 잠시 뒤 다시 시도해 주세요.',
             };
     });
@@ -231,7 +231,7 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (serverContext) => Scaffold(
-          appBar: AppBar(title: const Text('내 서버의 커뮤니티 계정')),
+          appBar: AppBar(title: const Text('내 서버의 카카오 계정')),
           body: ListView(
             padding: const EdgeInsets.all(16),
             children: [
@@ -563,8 +563,8 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
                 _ => _loadServer,
               }),
         child: Text(switch (_recoveryCode) {
-          'server_login_required' => '서버 커뮤니티 계정 로그인',
-          'user_token_required' => '커뮤니티 로그인 화면으로 이동',
+          'server_login_required' => '서버 카카오 계정 로그인',
+          'user_token_required' => '카카오 로그인 화면으로 이동',
           _ => '다시 시도',
         }),
       );
@@ -649,7 +649,7 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
     RebuildStates.completedWithGaps => '완료(일부는 가져오지 못함)',
     RebuildStates.paused => '일시정지',
     RebuildStates.failed => '실패',
-    _ => state,
+    _ => '상태 확인 필요',
   };
 }
 
