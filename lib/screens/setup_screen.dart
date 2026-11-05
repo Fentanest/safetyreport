@@ -12,6 +12,7 @@ import '../services/community_auth_service.dart';
 import '../services/local_db_service.dart';
 import '../services/db_failure.dart';
 import '../widgets/app_splash.dart';
+import '../widgets/community_candidate_confirmation.dart';
 import '../widgets/official_account_reset_dialog.dart';
 import '../services/pending_db_import_action.dart';
 import '../services/pending_standalone_credentials.dart';
@@ -696,6 +697,10 @@ class _SetupScreenState extends State<SetupScreen> {
             style: TextStyle(color: context.sr.textSecondary, height: 1.5),
           ),
           const SizedBox(height: 28),
+          if (widget.accountRecovery)
+            CommunityCandidateConfirmation(
+              service: CommunityAuthService.instance,
+            ),
           TextField(
             controller: _usernameController,
             decoration: const InputDecoration(

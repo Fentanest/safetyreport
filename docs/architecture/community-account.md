@@ -62,6 +62,20 @@ MainActivity(onCreate/onNewIntent) → 보관함 → MethodChannel community_aut
   관리 권한이 있으면 연결됨 화면에 "다른 계정으로 다시 연결"(서버 `/start`)을 둔다(D2-08).
 - Supabase PKCE flow state 는 authorize 호출부터 300초. 앱의 10분 창은 늦게 온 링크에 "다시 시작" 안내를 하기 위한 것이고, 교환 자체는 Supabase 가 거부한다.
 
+### 계정 연결이 막힌 화면의 후보 확인
+
+`SetupScreen(accountRecovery: true)`에서도 `CommunityCandidateConfirmation`이
+`confirmRequired` 후보의 이름·계정 변경 안내·“이 계정으로 연결”·“취소”를 표시한다.
+설정 카드와 온보딩도 이 위젯을 사용한다. 전역 확인 창이 닫혀도 화면에서 다시 확인할 수 있다.
+후보는 메모리에만 두며 `confirmCandidate()` 성공 전에는 저장 세션·토큰을 바꾸지 않는다.
+확인이 끝나 `connected`로 바뀌면 기존 `CommunityGate._onAuthChanged()`가 저장된 새 세션으로
+다시 검사한다. 취소하면 후보 세션만 로그아웃하고 기존 계정과 안전신문고 로그인 입력은 유지한다.
+후보가 없으면 기존 안전신문고 로그인·다른 카카오 계정 로그인 동작을 유지한다.
+
+`CommunityAccountClient`는 `auth_required`·`kakao_required`·HTTP 401 응답을
+서버 문장보다 먼저 한국어 로그인 안내로 바꾼다. 오류 코드·HTTP 상태·재시도 분류는 유지한다.
+따라서 온보딩의 동의 문서·동의 저장과 같은 클라이언트를 쓰는 다른 화면에도 원문 영어가 노출되지 않는다.
+
 ### 세션 공급 (`getAccessToken` / `getAccessTokenResult`)
 
 - 만료 60초 전부터 `POST /auth/v1/token?grant_type=refresh_token {refresh_token}`. 동시 호출은 `Future` 하나를 공유(single-flight) → 갱신 한 번.

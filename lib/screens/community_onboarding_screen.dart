@@ -14,6 +14,7 @@ import '../community/report/setup_progress_reporter.dart';
 import '../widgets/community_server_account_card.dart';
 import '../services/community_auth_service.dart';
 import '../widgets/consent_markdown.dart';
+import '../widgets/community_candidate_confirmation.dart';
 import '../theme/sr_colors.dart';
 import '../theme/sr_tokens.dart';
 import '../widgets/sr_snack_bar.dart';
@@ -758,10 +759,8 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
                   Text('계정을 확인하는 중...', style: TextStyle(fontSize: 13)),
                 ],
               ),
-              CommunityAccountPhase.confirmRequired => Text(
-                '로그인한 계정: ${st.candidate?.displayName ?? '카카오 사용자'} · 확인이 필요해요.',
-                style: const TextStyle(fontSize: 13),
-              ),
+              CommunityAccountPhase.confirmRequired =>
+                CommunityCandidateConfirmation(service: _auth),
               CommunityAccountPhase.preparing => Row(
                 children: [
                   const SizedBox(
@@ -787,22 +786,6 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
                 style: const TextStyle(fontSize: 13),
               ),
             },
-            if (st.phase == CommunityAccountPhase.confirmRequired) ...[
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  OutlinedButton(
-                    onPressed: () => _auth.cancelCandidate(),
-                    child: const Text('취소'),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton(
-                    onPressed: () => _auth.confirmCandidate(),
-                    child: const Text('이 계정으로 연결'),
-                  ),
-                ],
-              ),
-            ],
             const SizedBox(height: 12),
             Row(
               children: [

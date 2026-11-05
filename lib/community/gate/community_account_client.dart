@@ -327,6 +327,9 @@ class CommunityAccountClient {
       code: result.code!,
       message:
           officialAccountErrorMessage(result.code!) ??
+          (result.auth || result.code == 'kakao_required'
+              ? '카카오 로그인이 필요해요. 다시 로그인해 주세요.'
+              : null) ??
           result.message ??
           _defaultMessage(statusCode, result.code!),
       httpStatus: statusCode,

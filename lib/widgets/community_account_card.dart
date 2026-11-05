@@ -14,6 +14,7 @@ import '../community/kakao_logout.dart';
 import '../providers/report_provider.dart';
 import '../services/community_auth_service.dart';
 import 'community_card_parts.dart';
+import 'community_candidate_confirmation.dart';
 import 'sr_snack_bar.dart';
 
 /// 앱 전체에서 한 번만 쓰는 전역 키 — 로그인 복귀 링크는 어느 화면에서나 올 수 있어서
@@ -237,40 +238,11 @@ class _CommunityAccountCardState extends State<CommunityAccountCard> {
           ),
         ];
       case CommunityAccountPhase.confirmRequired:
-        final c = st.candidate;
         return [
-          const CommunityStatusLine(
-            label: '계정 확인',
-            tone: CommunityTone.attention,
-          ),
-          const SizedBox(height: 10),
-          CommunityInfoRow(label: '로그인한 계정', value: c?.displayName ?? '-'),
-          if (c?.isDifferentAccount == true) ...[
-            const SizedBox(height: 8),
-            CommunityNoticeBox(
-              icon: Icons.warning_amber_rounded,
-              tone: CommunityTone.danger,
-              text:
-                  '지금 연결된 ${st.account?.displayName ?? '다른'} 계정이 '
-                  '이 계정으로 바뀌어요.',
-            ),
-          ],
-          const SizedBox(height: 12),
-          CommunityButtonBar(
-            children: [
-              OutlinedButton(
-                onPressed: _busy ? null : () => _run(_svc.cancelCandidate),
-                child: const Text('취소'),
-              ),
-              FilledButton(
-                onPressed: _busy
-                    ? null
-                    : () => _run(() async {
-                        await _svc.confirmCandidate();
-                      }),
-                child: const Text('이 계정으로 연결'),
-              ),
-            ],
+          CommunityCandidateConfirmation(
+            service: _svc,
+            enabled: !_busy,
+            run: _run,
           ),
         ];
       case CommunityAccountPhase.connected:
