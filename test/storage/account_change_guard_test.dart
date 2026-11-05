@@ -246,6 +246,22 @@ void main() {
     );
   }
 
+  test('completed official account setup still records the current owner', () async {
+    final db = await LocalDbService.db;
+    await db.delete(
+      'sync_meta',
+      where: 'key = ?',
+      whereArgs: [LocalDbService.kakaoMemberMetaKey],
+    );
+    await LocalDbService.prepareOfficialAccountChange(
+      resetRequired: false,
+      targetUsername: 'account-a',
+    );
+    expect(await LocalDbService.dbOwner(), kakao);
+    expect(await (await LocalDbService.db).query('reports'), hasLength(1));
+    expect(central, 0);
+  });
+
   test(
     'P/R/W/F use both DBs, preserve backup and finish without nested rotation',
     () async {

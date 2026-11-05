@@ -116,7 +116,10 @@ HTTP 401이면서 분류 결과가 `server_error`인 경우(본문에 오류 코
 - **카카오 회원번호** `kakaoMemberId(user)`: `/auth/v1/user` 의 `identities[provider=kakao]` → `identity_data.provider_id` → `sub` → `id`(숫자만).
   `user_metadata` 는 쓰지 않는다. 로그인 확정 때 세션 `kakao_id` 로 저장(재로그인 필요로 바뀌어도 남김). 이 기능 전 세션은 `currentKakaoId()` 가 한 번 받아 채운다.
   실패는 `CommunityKakaoIdUnavailable(code: auth_unavailable|user_mismatch|kakao_id_missing)`.
-- **주인 표시**: 개인 DB `sync_meta['kakao_member_id']`(서버 `mysafety_sync_meta` 와 같은 키, 교환 때 그대로). 게이트(Standalone writer)가 처음 통과할 때 적는다.
+- **주인 표시**: 개인 DB `sync_meta['kakao_member_id']`(서버 `mysafety_sync_meta` 와 같은 키, 교환 때 그대로). 게이트(Standalone writer)의 `checkOwner`는 읽기만 하며, 비어 있으면 `empty`를 돌려준다.
+  서버 연결 확인(`_ensureWriterConnection`)이 성공한 뒤 `adoptOwnerIfEmpty`가 빈 표시만 기록하고, 그 다음 공유 context를 켠다(D131).
+  기록할 때 트랜잭션 안에서 기존 표시·보호 설정을 다시 확인하며 로그인 중단은 쓰기를 되돌린다.
+  서버 거절·오프라인에서는 새 표시를 적지 않으며, 빈 주인의 자료도 열지 않는다. 이미 주인이 확인된 자료의 업로드 연결 충돌 때 로컬 사용은 유지한다. 이미 잘못 적힌 표시는 자동으로 바꾸지 않고 기존 사용자의 자료 지우기 버튼으로 처리한다.
 - **카카오 로그아웃**(설정 카드·온보딩): 확인 창 "로그아웃하면 이 기기에 저장된 신고 내역이 모두 지워집니다…" → `LocalDbService.wipeReportData('kakao_logout')`
   (커뮤니티 데이터셋 선회전 → 한 트랜잭션에서 `geocode_cache`·`android_metadata`·FTS 보조 표 밖의 모든 표 행 삭제, `sync_meta` 는 `watchlist` 만 남김, 백업 없음)
   → 게이트 무효화 → `disconnect()`. 동기화·지도 변환 중이면 `DbBusyException` 으로 아무것도 지우지 않고 로그인 유지.

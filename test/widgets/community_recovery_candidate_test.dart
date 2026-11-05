@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -16,6 +17,10 @@ import 'package:safetyreport/screens/community_onboarding_screen.dart';
 import 'package:safetyreport/screens/setup_screen.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/kakao_logout.dart';
+import 'package:safetyreport/services/local_db_service.dart';
 
 import '../community/fake_account.dart';
 import '../support/auth_protocol_adapter.dart';
@@ -34,6 +39,7 @@ http.Response _json(Object body, [int status = 200]) => http.Response.bytes(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory dir;
   late CommunityAuthService previousAuth;
   late CommunityAuthService auth;
   late Map<String, String> secure;
@@ -45,8 +51,24 @@ void main() {
 
   setUp(() async {
     installAuthProtocolAdapter();
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfiNoIsolate;
+    dir = await Directory.systemTemp.createTemp('d131-recovery-');
+    await databaseFactory.setDatabasesPath(dir.path);
     SharedPreferences.setMockInitialValues({});
     previousAuth = CommunityAuthService.instance;
+    // T 로그아웃 → 빈 주인 → O 로그인 거절 → T 재로그인 (D131).
+    final t = StubAuthService()..kakaoId = '10002';
+    t.setPhase(CommunityAccountPhase.connected);
+    await LocalDbService.adoptOwnerIfEmpty('10002');
+    await (await LocalDbService.db).insert('reports', {
+      'ID': 'd131-synthetic',
+      'category': 'traffic',
+    });
+    expect(await KakaoLogout.wipesData(gate: null, auth: t), isTrue);
+    expect(await KakaoLogout.run(gate: null, auth: t, wipes: true), isNull);
+    expect(await LocalDbService.dbOwner(), isNull);
+    expect(await (await LocalDbService.db).query('reports'), isEmpty);
     secure = {CommunityAuthService.sessionKey: _oldSession};
     FlutterSecureStorage.setMockInitialValues(secure);
     authRequests = [];
@@ -106,20 +128,23 @@ void main() {
       configStatus: () => 'ok',
       appMode: () => 'standalone',
       officialAccountId: () async => 'official-fixture',
-      checkDataOwner: ownerOk,
       deviceLabel: () => 'test',
       platformName: () => 'android',
     );
     await gate.refreshNow();
     expect(gate.state.state, 'official_account_taken');
+    expect(await LocalDbService.dbOwner(), isNull);
   });
 
-  tearDown(() {
+  tearDown(() async {
     gate.dispose();
     client.close();
     server.client.close();
     CommunityAuthService.instance = previousAuth;
     clearAuthProtocolAdapter();
+    await LocalDbService.closeDb();
+    await CommunityStore.closeForTest('${dir.path}/community.db');
+    await dir.delete(recursive: true);
   });
 
   Widget recovery() => const SetupScreen(
@@ -152,7 +177,7 @@ void main() {
   }
 
   testWidgets(
-    'taken → login candidate → explicit confirmation → verified dashboard',
+    'D131 T logout → O taken → T confirmation → dashboard without owner mismatch',
     (tester) async {
       final reports = ReportProvider();
       addTearDown(reports.dispose);
@@ -191,6 +216,7 @@ void main() {
       for (var i = 0; i < 5; i++) {
         await tester.pump(const Duration(milliseconds: 100));
       }
+      expect(await tester.runAsync(LocalDbService.dbOwner), '10002');
       expect(gate.canEnter, isTrue);
       expect(find.byType(DashboardScreen), findsOneWidget);
       expect(find.byType(SetupScreen), findsNothing);
@@ -224,6 +250,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.runAsync(gate.refreshNow);
       expect(secure[CommunityAuthService.sessionKey], _oldSession);
+      expect(await tester.runAsync(LocalDbService.dbOwner), isNull);
       expect(auth.state.value.candidate, isNull);
       expect(gate.state.state, 'official_account_taken');
       expect(find.text('이 계정으로 연결'), findsNothing);

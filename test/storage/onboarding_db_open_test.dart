@@ -33,7 +33,8 @@ void main() {
       // Recorded in the old-library run to prove which engine actually executed SQL.
       // ignore: avoid_print
       print('SQLite engine: ${await db.rawQuery('SELECT sqlite_version()')}');
-      expect(await LocalDbService.checkOwner('920001'), 'ok');
+      expect(await LocalDbService.checkOwner('920001'), 'empty');
+      expect(await LocalDbService.adoptOwnerIfEmpty('920001'), 'ok');
       expect(await LocalDbService.dbOwner(), '920001');
       expect(await LocalDbService.checkOwner('920002'), 'mismatch');
       final store = await CommunityStore.open();
@@ -76,7 +77,8 @@ void main() {
         expect(await db.getVersion(), LocalDbService.dbVersion);
         expect(await db.query('reports'), isEmpty);
         expect(await LocalDbService.getMeta('watchlist'), '["synthetic-1"]');
-        expect(await LocalDbService.checkOwner('920001'), 'ok');
+        expect(await LocalDbService.checkOwner('920001'), 'empty');
+        expect(await LocalDbService.adoptOwnerIfEmpty('920001'), 'ok');
         final reset =
             jsonDecode(
                   (await LocalDbService.getMeta(

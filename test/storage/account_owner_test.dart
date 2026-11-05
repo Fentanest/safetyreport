@@ -1,5 +1,5 @@
 // 신고 자료의 주인 = 로그인한 카카오 계정 (2026-09-27 사용자 결정, 서버 tests/test_account_data.py 와 같은 규칙).
-// - 게이트 통과 뒤 처음이면 DB 에 카카오 회원번호를 적고, 다르면 mismatch.
+// - 주인 검사는 읽기 전용이고, 서버 연결 성공 뒤 빈 주인만 기록한다. 다르면 mismatch.
 // - 카카오 로그아웃은 신고 자료만 지운다(감시목록·지오코딩 캐시 유지), 동기화·지도 변환 중이면 아무것도 지우지 않는다.
 // - 가져오기·복원은 주인이 같은 DB 만 받는다(주인 없는 DB·다른 계정 DB·로그인 확인 불가 거절, 무엇이든 바꾸기 전에).
 import 'dart:async';
@@ -109,19 +109,36 @@ void main() {
     dir.deleteSync(recursive: true);
   });
 
-  test('first login stamps the owner, the same account is ok, another account is a mismatch', () async {
+  test('owner checks never stamp; successful connection adopts only an empty owner', () async {
     expect(await LocalDbService.dbOwner(), isNull);
-    expect(await LocalDbService.checkOwner('910001'), 'ok');
+    expect(await LocalDbService.checkOwner('910001'), 'empty');
+    expect(await LocalDbService.checkOwner('910002'), 'empty');
+    expect(await LocalDbService.dbOwner(), isNull);
+    expect(await LocalDbService.adoptOwnerIfEmpty('910001'), 'ok');
     expect(await LocalDbService.dbOwner(), '910001');
     expect(await LocalDbService.checkOwner('910001'), 'ok');
     expect(await LocalDbService.checkOwner('910002'), 'mismatch');
+    expect(await LocalDbService.adoptOwnerIfEmpty('910002'), 'mismatch');
     expect(await LocalDbService.dbOwner(), '910001', reason: '다른 계정이 와도 주인은 바뀌지 않는다');
     expect(await LocalDbService.checkOwner(null), 'unknown');
     expect(await LocalDbService.checkOwner(''), 'unknown');
   });
 
+  test('adoption rolls back if the login is interrupted during the write', () async {
+    var checks = 0;
+    await expectLater(
+      LocalDbService.adoptOwnerIfEmpty('910001', checkScope: () {
+        if (++checks == 2) throw StateError('interrupted');
+      }),
+      throwsStateError,
+    );
+    expect(checks, 2);
+    expect(await LocalDbService.dbOwner(), isNull);
+    expect(await _count('reports'), 3);
+  });
+
   test('logout wipe empties the reports only and clears the owner', () async {
-    await LocalDbService.checkOwner('910001');
+    await LocalDbService.adoptOwnerIfEmpty('910001');
     await (await LocalDbService.db).insert('report_override', {
       'ID': 'm-1',
       'column_name': '처리상태',
@@ -152,6 +169,7 @@ void main() {
     await LocalDbService.quarantineUnverifiedOwner();
     await LocalDbService.closeDb();
     expect(await LocalDbService.checkOwner('910002'), 'quarantined');
+    expect(await LocalDbService.adoptOwnerIfEmpty('910002'), 'quarantined');
     expect(await LocalDbService.dbOwner(), isNull);
     expect(await _count('reports'), 3);
     await LocalDbService.wipeReportData('db_owner_adopt', thenOwner: '910002');
@@ -161,7 +179,7 @@ void main() {
   });
 
   test('session-only logout preserves known owner and prevents another account access', () async {
-    await LocalDbService.checkOwner('910001');
+    await LocalDbService.adoptOwnerIfEmpty('910001');
     await LocalDbService.quarantineUnverifiedOwner();
     await LocalDbService.closeDb();
     expect(await LocalDbService.checkOwner('910002'), 'mismatch');
@@ -170,7 +188,7 @@ void main() {
   });
 
   test('adopt wipes and stamps the new owner', () async {
-    await LocalDbService.checkOwner('910001');
+    await LocalDbService.adoptOwnerIfEmpty('910001');
     await LocalDbService.wipeReportData('db_owner_adopt', thenOwner: '910002');
     expect(await _count('reports'), 0);
     expect(await LocalDbService.dbOwner(), '910002');
@@ -178,7 +196,7 @@ void main() {
   });
 
   test('nothing is wiped while sync or map conversion is running', () async {
-    await LocalDbService.checkOwner('910001');
+    await LocalDbService.adoptOwnerIfEmpty('910001');
     final release = Completer<void>();
     final work = LocalDbService.runBackgroundWork(() => release.future);
     try {
@@ -192,7 +210,7 @@ void main() {
   });
 
   test('work started while the wipe runs waits and writes after it, never into the half-wiped DB', () async {
-    await LocalDbService.checkOwner('910001');
+    await LocalDbService.adoptOwnerIfEmpty('910001');
     final wipe = LocalDbService.wipeReportData('kakao_logout'); // 파일 배타 잠금은 동기 구간에서 걸린다
     var ranAfterWipe = false;
     final work = LocalDbService.runBackgroundWork(() async {
@@ -205,7 +223,7 @@ void main() {
   });
 
   group('import refusal', () {
-    setUp(() async => LocalDbService.checkOwner('910001'));
+    setUp(() async => LocalDbService.adoptOwnerIfEmpty('910001'));
 
     test('a server DB of another account, without an owner, or without a known login is refused before anything changes', () async {
       for (final (owner, current) in [('910002', '910001'), (null, '910001'), ('910001', null)]) {

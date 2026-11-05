@@ -552,7 +552,8 @@ class LocalDbService {
     }
   }
 
-  /// 'ok'(같음·처음이라 적음) | 'mismatch'(다른 계정) | 'quarantined'(로그아웃 복구로 보호한 주인 없는 자료) | 'unknown'(로그인 번호 모름).
+  /// 읽기 전용: 'ok'(같음) | 'empty'(주인 없음) | 'mismatch'(다른 계정) |
+  /// 'quarantined'(로그아웃 복구로 보호한 주인 없는 자료) | 'unknown'(로그인 번호 모름).
   static Future<String> checkOwner(String? kakaoId) async {
     if (kakaoId == null || kakaoId.isEmpty) return 'unknown';
     final owner = await dbOwner();
@@ -561,10 +562,42 @@ class LocalDbService {
       if (prefs.getBool(AppPrefsKeys.communityOwnerQuarantined) == true) {
         return 'quarantined'; // 명시적인 자료 비우기 전에는 새 계정에 귀속하지 않는다.
       }
-      await setMeta(kakaoMemberMetaKey, kakaoId);
-      return 'ok';
+      return 'empty';
     }
     return owner == kakaoId ? 'ok' : 'mismatch';
+  }
+
+  /// 서버 연결 성공 뒤에만 호출한다. 기존 주인과 보호 표시를 다시 확인하고 빈 주인만 기록한다.
+  /// [checkScope]가 중단을 알리면 쓰기 전 또는 commit 전에 예외로 되돌린다.
+  static Future<String> adoptOwnerIfEmpty(
+    String? kakaoId, {
+    void Function()? checkScope,
+  }) async {
+    if (kakaoId == null || kakaoId.isEmpty) return 'unknown';
+    final d = await db;
+    final prefs = await SharedPreferences.getInstance();
+    return d.transaction((tx) async {
+      final rows = await tx.query(
+        'sync_meta',
+        columns: ['value'],
+        where: 'key = ?',
+        whereArgs: [kakaoMemberMetaKey],
+      );
+      checkScope?.call();
+      final owner = rows.isEmpty ? null : rows.single['value'] as String?;
+      if (owner != null && owner.isNotEmpty) {
+        return owner == kakaoId ? 'ok' : 'mismatch';
+      }
+      if (prefs.getBool(AppPrefsKeys.communityOwnerQuarantined) == true) {
+        return 'quarantined';
+      }
+      await tx.insert('sync_meta', {
+        'key': kakaoMemberMetaKey,
+        'value': kakaoId,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      checkScope?.call();
+      return 'ok';
+    });
   }
 
   /// 카카오 로그아웃(또는 다른 계정으로 시작)할 때: 신고 자료만 비운다. 남기는 것은 이전 DB 초기화와 같다

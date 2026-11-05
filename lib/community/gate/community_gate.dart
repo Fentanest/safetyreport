@@ -1320,26 +1320,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         // 다른 계정의 자료가 남아 있으면 writer 연결도 만들지 않는다(PC services/community_gate.py _check_owner 와 같은 규칙).
         final owner = await _checkOwner();
         _assertCurrent(authGen, checkedMode);
-        if (owner != 'ok') {
-          final blocked = owner == 'mismatch' || owner == 'quarantined'
-              ? GateState(
-                  state: 'db_owner_mismatch',
-                  canEnter: false,
-                  reasons: [
-                    owner == 'quarantined'
-                        ? 'data_owner_quarantined'
-                        : 'db_owner_mismatch',
-                  ],
-                )
-              : GateState(
-                  state: 'verification_required',
-                  canEnter: false,
-                  reasons: ['data_owner_unverified', ?_ownerError],
-                );
-          _apply(blocked);
-          await _deactivate('gate:${blocked.state}');
-          _checked = true;
-          _notifyIfChanged();
+        if (owner != 'ok' && owner != 'empty') {
+          await _blockDataOwner(owner);
           return _state;
         }
         try {
@@ -1357,7 +1339,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           _notifyIfChanged();
           return _state;
         }
-        // 진입(K·C)과 업로드 연결은 별개다: 연결을 못 얻으면 화면은 쓰되 context 를 끄고 업로드만 멈춘다.
+        // 이미 주인이 확인된 자료는 연결을 못 얻어도 화면을 쓴다. 빈 주인은 서버 수락 전에는 열지 않는다.
         final blocked = await _ensureWriterConnection(
           status,
           token,
@@ -1366,6 +1348,14 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         );
         if (blocked == null) {
           _assertCurrent(authGen, checkedMode);
+          if (owner == 'empty') {
+            final adopted = await _adoptOwner(authGen, checkedMode);
+            _assertCurrent(authGen, checkedMode);
+            if (adopted != 'ok') {
+              await _blockDataOwner(adopted);
+              return _state;
+            }
+          }
           await _activateContext(status, authGen, checkedMode);
         } else {
           await _deactivate('writer:$blocked');
@@ -1374,6 +1364,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
             _apply(GateState(state: blocked, canEnter: false));
             _checked = true;
             _notifyIfChanged();
+            return _state;
+          }
+          if (owner == 'empty') {
+            await _blockDataOwner(owner, deactivate: false);
             return _state;
           }
         }
@@ -1691,7 +1685,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
 
   String? _ownerError;
 
-  /// 게이트 통과 뒤(Standalone writer): 개인 DB 의 주인 카카오 회원번호를 확인(처음이면 적음). 번호를 못 받으면 'unknown'.
+  /// 서버 연결 전 읽기 전용 검사. 빈 주인은 연결 성공 뒤에만 기록한다.
   Future<String> _checkOwner() async {
     _ownerError = null;
     String? kakaoId;
@@ -1714,6 +1708,45 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       _ownerError = 'local_db_unavailable';
       return 'unknown';
     }
+  }
+
+  Future<String> _adoptOwner(int generation, String mode) async {
+    try {
+      final kakaoId = await _auth.currentKakaoId();
+      _assertCurrent(generation, mode);
+      return await LocalDbService.adoptOwnerIfEmpty(
+        kakaoId,
+        checkScope: () => _assertCurrent(generation, mode),
+      );
+    } on _GateScopeChanged {
+      rethrow;
+    } catch (_) {
+      _ownerError = 'local_db_unavailable';
+      return 'unknown';
+    }
+  }
+
+  Future<void> _blockDataOwner(String owner, {bool deactivate = true}) async {
+    final blocked = owner == 'mismatch' || owner == 'quarantined'
+        ? GateState(
+            state: 'db_owner_mismatch',
+            canEnter: false,
+            reasons: [
+              owner == 'quarantined'
+                  ? 'data_owner_quarantined'
+                  : 'db_owner_mismatch',
+            ],
+          )
+        : GateState(
+            state: 'verification_required',
+            canEnter: false,
+            reasons: ['data_owner_unverified', ?_ownerError],
+          );
+    _localAllowed = false;
+    _apply(blocked);
+    if (deactivate) await _deactivate('gate:${blocked.state}');
+    _checked = true;
+    _notifyIfChanged();
   }
 
   /// 백그라운드 업로드(Workmanager)가 읽는 게이트 캐시(`isGateCacheFresh`, T6). ok 가 아니면 즉시 막힌다.
