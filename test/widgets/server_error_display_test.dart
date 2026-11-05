@@ -82,11 +82,11 @@ void main() {
   }
 
   testWidgets(
-    'update and pause surfaces hide English without changing stored verdicts',
+    'operator notices remain unchanged, including abbreviations and stored verdicts',
     (tester) async {
       const requirement = UpdateRequirement(
         locked: true,
-        message: 'Please upgrade your client.',
+        message: 'CSV 파일 안내를 확인해 주세요.',
       );
       final auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);
       await tester.pumpWidget(
@@ -95,12 +95,12 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Please upgrade your client.'), findsNothing);
+      expect(find.text('CSV 파일 안내를 확인해 주세요.'), findsOneWidget);
       expect(
         find.text(serverErrorMessage('client_upgrade_required')),
-        findsOneWidget,
+        findsNothing,
       );
-      expect(requirement.message, 'Please upgrade your client.');
+      expect(requirement.message, 'CSV 파일 안내를 확인해 주세요.');
       expect(requirement.locked, isTrue);
 
       final pause = UploadPause(
@@ -108,7 +108,7 @@ void main() {
         source: '503',
         savedAt: 123,
         resumeAt: 456,
-        message: 'Uploads are paused for server maintenance.',
+        message: 'Wi-Fi 점검 안내',
       );
       UploadPause.current.value = pause;
       addTearDown(() => UploadPause.current.value = null);
@@ -116,17 +116,17 @@ void main() {
         const MaterialApp(home: Scaffold(body: UploadPauseBanner())),
       );
       expect(
-        find.text('Uploads are paused for server maintenance.'),
-        findsNothing,
+        find.text('Wi-Fi 점검 안내'),
+        findsOneWidget,
       );
-      expect(find.text(serverErrorMessage('maintenance')), findsOneWidget);
+      expect(find.text(serverErrorMessage('maintenance')), findsNothing);
       expect(UploadPause.current.value, same(pause));
       expect(UploadPause.current.value!.resumeAt, 456);
     },
   );
 
   test(
-    'legacy account and maintenance errors use Korean; status/code/progress stay intact',
+    'external account errors use Korean; app job fields and log codes stay intact',
     () {
       final status = CommunityServerStatus.tryParse({
         'state': 'reauth_required',
@@ -146,15 +146,15 @@ void main() {
       expect(link.httpStatus, 401);
       final job = MaintenanceJob.fromJson({
         'key': 'job',
-        'label': 'Cleanup',
+        'label': 'CSV 자료 정리',
         'state': 'error',
         'done': 3,
         'total': 10,
-        'message': 'Internal server error',
-        'log': ['Error: Internal failure'],
+        'message': 'EXIF 확인 중',
+        'log': ['SPP-2610-1234567 건너뜀(parse_failed: FormatException)'],
       });
-      expect(job.message, '작업을 마치지 못했어요. 잠시 뒤 다시 시도해 주세요.');
-      expect(job.log.single, '작업 상태를 확인하고 있어요.');
+      expect(job.message, 'EXIF 확인 중');
+      expect(job.log.single, 'SPP-2610-1234567 건너뜀(parse_failed: FormatException)');
       expect(job.done, 3);
       expect(job.total, 10);
       expect(job.state, 'error');

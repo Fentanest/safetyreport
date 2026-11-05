@@ -77,25 +77,25 @@ class ServerConnectionService {
         normalizedUrl: cleanUrl,
         message: '서버의 보안 인증서를 확인하지 못했어요. 서버 주소와 인증서를 확인해 주세요.',
       );
-    } on SocketException catch (e) {
+    } on SocketException {
       return ServerConnectionResult.networkError(
         normalizedUrl: cleanUrl,
-        message: '서버 버전을 확인하지 못했어요: $e',
+        message: '앱 정보를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.',
       );
-    } on http.ClientException catch (e) {
+    } on http.ClientException {
       return ServerConnectionResult.networkError(
         normalizedUrl: cleanUrl,
-        message: '서버 버전을 확인하지 못했어요: $e',
+        message: '앱 정보를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.',
       );
     } on TimeoutException {
       return ServerConnectionResult.networkError(
         normalizedUrl: cleanUrl,
-        message: '서버 버전 확인이 너무 오래 걸려요. 잠시 뒤 다시 시도해 주세요.',
+        message: '앱 정보를 확인하는 데 시간이 걸려요. 잠시 뒤 다시 시도해 주세요.',
       );
     } catch (_) {
       return ServerConnectionResult.networkError(
         normalizedUrl: cleanUrl,
-        message: '서버 버전을 확인하지 못했어요.',
+        message: '앱 정보를 확인하지 못했어요.',
       );
     } finally {
       if (client == null) ownedClient.close();
@@ -220,13 +220,13 @@ class ServerConnectionService {
           ? (json['code'] ?? (detail is Map ? detail['code'] : detail))
           : null;
       if (code == 'SERVER_UPGRADE_REQUIRED') {
-        return '서버를 새 버전으로 업데이트해야 해요.';
+        return '앱을 최신 버전으로 업데이트해 주세요.';
       }
       if (code == 'CLIENT_UPGRADE_REQUIRED') {
         return '앱을 최신 버전으로 업데이트해 주세요.';
       }
       if (code == 'CLIENT_PROTOCOL_UNSUPPORTED') {
-        return '앱과 서버의 버전이 맞지 않아요. 둘 다 최신 버전으로 업데이트해 주세요.';
+        return '앱을 최신 버전으로 업데이트해 주세요.';
       }
     } catch (_) {}
     return null;
@@ -330,7 +330,7 @@ class ServerConnectionResult {
   }) => ServerConnectionResult._(
     status: ServerConnectionStatus.incompatibleServer,
     normalizedUrl: normalizedUrl,
-    message: message ?? '서버를 새 버전(v3 이상)으로 업데이트해 주세요.',
+    message: message ?? '앱을 최신 버전으로 업데이트해 주세요.',
   );
 
   factory ServerConnectionResult.httpError({

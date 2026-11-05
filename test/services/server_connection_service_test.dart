@@ -85,7 +85,7 @@ void main() {
         client: client,
       );
       expect(result.status, ServerConnectionStatus.incompatibleServer);
-      expect(result.message, contains('v3 이상'));
+      expect(result.message, '앱을 최신 버전으로 업데이트해 주세요.');
     });
 
     test('rejects an old server without a version endpoint', () async {

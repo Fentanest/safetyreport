@@ -90,14 +90,14 @@ void main() {
       await tester.tap(find.text('안전신고').first);
       await tester.pumpAndSettle();
       expect(
-        find.textContaining('서버를 업데이트하면 안전신고·생활불편을 따로 볼 수 있습니다'),
+        find.textContaining('앱을 최신 버전으로 업데이트하면 안전신고·생활불편을 따로 볼 수 있어요'),
         findsOneWidget,
       );
 
       await tester.tap(find.text('생활불편').first);
       await tester.pumpAndSettle();
       expect(
-        find.textContaining('서버를 업데이트하면 안전신고·생활불편을 따로 볼 수 있습니다'),
+        find.textContaining('앱을 최신 버전으로 업데이트하면 안전신고·생활불편을 따로 볼 수 있어요'),
         findsOneWidget,
       );
 
@@ -118,7 +118,7 @@ void main() {
     await tester.tap(find.text('안전신고').first);
     await tester.pumpAndSettle();
     expect(
-      find.textContaining('서버를 업데이트하면'),
+      find.textContaining('앱을 최신 버전으로 업데이트하면'),
       findsNothing,
     );
     expect(provider.requested, contains('safety'));

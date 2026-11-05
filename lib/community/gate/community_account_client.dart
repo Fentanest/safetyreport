@@ -326,7 +326,9 @@ class CommunityAccountClient {
     if (result.success) return result.data!;
     throw CommunityAccountError(
       code: result.code!,
-      message: serverErrorMessage(result.code),
+      message: statusCode == 401 && result.code == 'server_error'
+          ? kakaoSignInRequiredMessage
+          : serverErrorMessage(result.code),
       httpStatus: statusCode,
       extra: result.extra,
       transient: result.transient,

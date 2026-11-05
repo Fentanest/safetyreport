@@ -955,7 +955,7 @@ void main() {
           tester.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, label));
       expect(chip('위도·경도').selected, isTrue);
       expect(chip('주소').selected, isFalse);
-      expect(find.text('서버를 새 버전으로 업데이트해야 주소 기준을 쓸 수 있습니다.'), findsOneWidget);
+      expect(find.text('앱을 최신 버전으로 업데이트하면 주소 기준을 쓸 수 있어요.'), findsOneWidget);
       expect(
         find.text('같은 주소의 신고를 한 핀으로 묶고, 그 주소에서 가장 많이 신고된 공식 좌표에 표시합니다.'),
         findsNothing,

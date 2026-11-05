@@ -101,7 +101,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   // 서버 버전
   String? _serverVersion;
   String? _serverVersionStatus; // up_to_date / outdated / unknown
-  String? _serverVersionLatest;
   bool _serverVersionLoading = false;
 
   @override
@@ -151,7 +150,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
       setState(() {
         _serverVersion = info.version;
         _serverVersionStatus = info.status;
-        _serverVersionLatest = info.latestVersion;
       });
     } finally {
       if (mounted) setState(() => _serverVersionLoading = false);
@@ -340,7 +338,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!compatibility.isOk) {
         setState(
           () => _testResult = _TestResult.error(
-            compatibility.message ?? '서버 버전을 확인하지 못했어요.',
+            compatibility.message ?? '앱 정보를 확인하지 못했어요.',
           ),
         );
         return;
@@ -1459,7 +1457,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       Expanded(
                         child: _serverVersionLoading
                             ? Text(
-                                '서버 버전 확인 중...',
+                                '연결 정보 확인 중...',
                                 style: TextStyle(
                                   fontSize: 13,
                                   color: mutedColor,
@@ -1467,7 +1465,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               )
                             : _serverVersion == null
                             ? Text(
-                                '서버 버전 정보 없음',
+                                '연결 정보를 확인하지 못했어요.',
                                 style: TextStyle(
                                   fontSize: 13,
                                   color: mutedColor,
@@ -1477,7 +1475,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(
-                                    '서버 v$_serverVersion',
+                                    '연결 정보',
                                     style: const TextStyle(
                                       fontSize: 14,
                                       fontWeight: FontWeight.bold,
@@ -1488,10 +1486,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                       padding: const EdgeInsets.only(top: 2),
                                       child: Text(
                                         _serverVersionStatus == 'up_to_date'
-                                            ? '최신 버전입니다'
+                                            ? '연결 정보를 확인했어요.'
                                             : _serverVersionStatus == 'outdated'
-                                            ? '업데이트 가능: v$_serverVersionLatest'
-                                            : '업데이트 확인 불가',
+                                            ? '앱을 최신 버전으로 업데이트해 주세요.'
+                                            : '연결 정보를 확인하지 못했어요.',
                                         style: TextStyle(
                                           fontSize: 12,
                                           color:

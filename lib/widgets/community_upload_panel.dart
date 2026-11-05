@@ -554,7 +554,7 @@ class CommunityUploadPanel extends StatelessWidget {
       data.lastCentralAckAt != null
           ? '마지막으로 서버에 저장된 때: ${kstLabel(data.lastCentralAckAt)}'
           : data.lastCentralAckUnknown || data.stored > 0
-          ? '서버에 저장된 시각 기록 없음(이전 버전에서 보낸 기록)'
+          ? '저장된 시각 기록 없음(이전 버전에서 보낸 기록)'
           : '서버에 저장된 기록 없음',
       if (data.stored > 0) '서버에 저장된 ${data.stored}건 중 지도에 나온 것 ${data.published}건',
       if (data.quarantined > 0) '서버에 저장됐지만 지도에 안 나온 것 ${data.quarantined}건(확인 필요)',

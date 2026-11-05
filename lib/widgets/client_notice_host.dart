@@ -1,4 +1,3 @@
-import '../services/server_error_message.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -91,12 +90,7 @@ class _ClientNoticeHostState extends State<ClientNoticeHost> {
         context: ctx,
         builder: (dialog) => AlertDialog(
           title: const Text('앱 업데이트 안내'),
-          content: Text(
-            koreanServerText(
-              notice['message'],
-              fallback: serverErrorMessage('client_upgrade_required'),
-            ),
-          ),
+          content: Text(notice['message'] as String),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialog),
@@ -159,12 +153,7 @@ class _ClientNoticeHostState extends State<ClientNoticeHost> {
                   children: [
                     Expanded(
                       child: Text(
-                        koreanServerText(
-                          banner['message'],
-                          fallback: serverErrorMessage(
-                            'client_upgrade_required',
-                          ),
-                        ),
+                        banner['message'] as String,
                         style: const TextStyle(fontSize: 13),
                       ),
                     ),

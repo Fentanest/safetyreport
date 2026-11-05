@@ -707,7 +707,7 @@ class _ReportDetailSheetState extends State<ReportDetailSheet> {
             ClientCompatibility.reject(
               provider.baseUrl,
               provider.apiKey,
-              '내 서버가 이 앱 버전과 맞지 않아요. 서버를 새 버전으로 업데이트해 주세요.',
+              '앱을 최신 버전으로 업데이트해 주세요.',
             );
           }
         },
@@ -1453,7 +1453,7 @@ class _RetryableImageState extends State<_RetryableImage> {
         ClientCompatibility.block(
           p.baseUrl,
           p.apiKey,
-          '내 서버가 이 앱 버전과 맞지 않아요. 서버를 새 버전으로 업데이트해 주세요.',
+          '앱을 최신 버전으로 업데이트해 주세요.',
         );
       }
       setState(() {

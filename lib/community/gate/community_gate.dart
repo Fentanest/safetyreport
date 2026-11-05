@@ -958,7 +958,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       if (!result.officialAccountReleased) {
         throw const CommunityAccountError(
           code: 'release_unconfirmed',
-          message: '서버에서 계정 연결 해제를 확인하지 못했어요. 서버를 업데이트한 뒤 다시 시도해 주세요.',
+          message: '계정 연결 해제를 확인하지 못했어요. 앱을 업데이트한 뒤 다시 시도해 주세요.',
         );
       }
     });

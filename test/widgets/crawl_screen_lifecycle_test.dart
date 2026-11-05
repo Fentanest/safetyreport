@@ -242,11 +242,12 @@ void main() {
       await tester.pumpWidget(host(connect: (_) async => ws));
       await tester.pump();
       final controlsBefore = tester.state(find.byType(RefreshIndicator));
-      ws.controller.add('[1/3] SPP-1 조회\n[2/3] SPP-2 조회');
+      ws.controller.add('[1/3] SPP-1 조회\n[2/3] SPP-2 조회\nopaque_log_code Wi-Fi CSV EXIF');
       await tester.pump();
       await tester.pump();
 
       expect(find.text('[1/3] SPP-1 조회'), findsOneWidget);
+      expect(find.text('opaque_log_code Wi-Fi CSV EXIF'), findsOneWidget);
       expect(
         identical(tester.state(find.byType(RefreshIndicator)), controlsBefore),
         isTrue,

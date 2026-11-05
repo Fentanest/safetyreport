@@ -2,6 +2,7 @@ import 'dart:convert';
 
 /// 서버 오류 문장은 화면에 전달하지 않는다. 분류에는 원래 코드를 사용한다.
 const kakaoSignInRequiredMessage = '카카오 로그인이 필요해요. 다시 로그인해 주세요.';
+const appUpdateRequiredMessage = '앱을 최신 버전으로 업데이트해 주세요.';
 const serverRequestFailedMessage = '요청을 처리하지 못했어요. 잠시 뒤 다시 시도해 주세요.';
 
 /// 알려진 코드는 서버 문구보다 앱의 안내를 우선한다.
@@ -46,9 +47,9 @@ String serverErrorMessage(
   'client_observation_hash_mismatch' => '보낼 내용이 맞는지 확인하지 못했어요. 다시 시도해 주세요.',
   'payload_too_large' => '보낼 내용이 너무 커요. 앱을 업데이트하고 다시 시도해 주세요.',
   'client_upgrade_required' ||
-  'CLIENT_UPGRADE_REQUIRED' => '앱을 최신 버전으로 업데이트해 주세요.',
-  'SERVER_UPGRADE_REQUIRED' => '서버를 새 버전으로 업데이트해야 해요.',
-  'CLIENT_PROTOCOL_UNSUPPORTED' => '앱과 서버의 버전이 맞지 않아요. 최신 버전으로 업데이트해 주세요.',
+  'CLIENT_UPGRADE_REQUIRED' ||
+  'SERVER_UPGRADE_REQUIRED' ||
+  'CLIENT_PROTOCOL_UNSUPPORTED' => appUpdateRequiredMessage,
   'official_account_mismatch' =>
     '연결된 안전신문고 계정과 달라요. 연결해 둔 계정으로 로그인하거나 계정 변경을 마쳐 주세요.',
   'official_account_taken' =>
@@ -58,8 +59,8 @@ String serverErrorMessage(
   _ => fallback,
 };
 
-/// 코드가 없는 운영자 안내·이전 서버 응답용. 영어 문장이나 영문 진단이
-/// 섞인 안내는 앱의 기본 문구로 바꾼다. 원본 응답·판정·저장 내용은 바꾸지 않는다.
+/// 코드가 없는 서버·외부 오류 문장 전용. 앱 로그·저장 결과·운영 안내에
+/// 적용하지 않는다. 이 함수는 입력 문자열의 출처를 판별하지 않는다.
 String koreanServerText(Object? value, {required String fallback}) {
   if (value is! String || value.trim().isEmpty) return fallback;
   // 신고번호는 사용자 자료 식별값이므로 영문 오류 문장과 구분한다.
@@ -106,3 +107,9 @@ String serverResponseMessage(Object? body, {required String fallback}) {
     fallback: koreanServerText(text, fallback: fallback),
   );
 }
+
+/// 공식 로그인 거절 사유는 한글이 있으면 약어·계정 상태 안내까지 그대로 보인다.
+String officialLoginRejectionMessage(String reason) =>
+    RegExp(r'[가-힣]').hasMatch(reason)
+    ? reason
+    : '아이디 또는 비밀번호를 확인해 주세요. 계속 로그인할 수 없으면 안전신문고에서 계정 상태를 확인해 주세요.';

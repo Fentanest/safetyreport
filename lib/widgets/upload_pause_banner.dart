@@ -1,4 +1,3 @@
-import '../services/server_error_message.dart';
 import 'package:flutter/material.dart';
 
 import '../community/upload_pause.dart';
@@ -47,10 +46,7 @@ class UploadPauseBanner extends StatelessWidget {
                       if (pause.message != null) ...[
                         const SizedBox(height: 4),
                         Text(
-                          koreanServerText(
-                            pause.message,
-                            fallback: serverErrorMessage('maintenance'),
-                          ),
+                          pause.message!,
                           key: const Key('uploadPauseMessage'),
                           style: theme.textTheme.bodySmall?.copyWith(
                             color: theme.colorScheme.onSecondaryContainer,

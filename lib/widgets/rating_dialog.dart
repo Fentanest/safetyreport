@@ -199,7 +199,7 @@ class _RatingDialogState extends State<RatingDialog> {
             field()
           else
             Text(
-              '서버를 업데이트하면 사유도 함께 보낼 수 있습니다.',
+              '앱을 최신 버전으로 업데이트하면 사유도 함께 보낼 수 있어요.',
               style: TextStyle(fontSize: 12, color: context.sr.textSecondary),
             ),
         ],

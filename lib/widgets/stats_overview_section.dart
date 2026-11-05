@@ -922,7 +922,7 @@ class _DispositionCard extends StatelessWidget {
         title: '처분 분포',
         children: [
           Text(
-            '서버가 옛 버전이라 처분 분포를 볼 수 없습니다.',
+            '앱을 최신 버전으로 업데이트하면 처분 분포를 볼 수 있어요.',
             style: TextStyle(fontSize: 12, color: sr.textSecondary),
           ),
         ],
@@ -992,7 +992,7 @@ class _ReportTypesCardState extends State<_ReportTypesCard> {
         title: '위반 유형별 현황',
         children: [
           Text(
-            '서버가 옛 버전이라 위반 유형 집계를 볼 수 없습니다.',
+            '앱을 최신 버전으로 업데이트하면 위반 유형 집계를 볼 수 있어요.',
             style: TextStyle(fontSize: 12, color: sr.textSecondary),
           ),
         ],

@@ -361,14 +361,8 @@ class StandaloneAuthService {
             '안전신문고 로그인을 확인하지 못했어요. 잠시 후 다시 시도해 주세요.',
           );
         }
-        // 한글 계정 안내는 유지하고 서버의 영문 진단은 기본 안내로 바꾼다.
-        throw LoginRejectedException(
-          koreanServerText(
-            detail,
-            fallback:
-                '아이디 또는 비밀번호를 확인해 주세요. 계속 로그인할 수 없으면 안전신문고에서 계정 상태를 확인해 주세요.',
-          ),
-        );
+        // 한글 사유는 SMS 같은 약어가 섞여 있어도 그대로 보인다.
+        throw LoginRejectedException(officialLoginRejectionMessage(detail));
       }
       if (tokenRes.statusCode != 200) {
         throw AuthTemporarilyUnavailableException(
@@ -748,7 +742,9 @@ class StandaloneAuthService {
         prefs.getBool(AppPrefsKeys.standaloneDemoMode) == true ||
         prefs.getString(AppPrefsKeys.standaloneUsername) != scope.username ||
         (prefs.getString(_sessionEpochKey) ?? '') != scope.epoch) {
-      throw const AuthTemporarilyUnavailableException('계정이나 설정이 바뀌어 조회를 멈췄어요.');
+      throw const AuthTemporarilyUnavailableException(
+        '계정이나 설정이 바뀌어 조회를 멈췄어요.',
+      );
     }
     _checkGeneration(scope.generation);
   }
@@ -772,7 +768,9 @@ class StandaloneAuthService {
   ) => _writeCredentials(() async {
     await checkNativeScope(scope);
     if (session.username != scope.username || session.epoch != scope.epoch) {
-      throw const AuthTemporarilyUnavailableException('로그인한 계정이 달라 조회를 멈췄어요.');
+      throw const AuthTemporarilyUnavailableException(
+        '로그인한 계정이 달라 조회를 멈췄어요.',
+      );
     }
     await _secureStorage.write(
       key: nativeSessionStorageKey,

@@ -687,6 +687,42 @@ void main() {
     },
   );
 
+  for (final reason in ['SMS 인증이 필요합니다', 'Wi-Fi 연결을 확인해 주세요.', 'CSV 파일 확인이 필요합니다.', 'EXIF 정보를 확인해 주세요.']) {
+    test(
+      'Korean official rejection keeps abbreviations: $reason',
+      () async {
+        StandaloneAuthService.httpClientFactoryForTest = () => _Client((req) {
+          if (req.uri.path.endsWith('getPublicKey')) {
+            return _Response(
+              200,
+              jsonEncode({
+                'RSAModulus': List.filled(128, 'c7').join(),
+                'RSAExponent': '10001',
+              }),
+              [Cookie('JSESSIONID', 'rsa-secret')],
+            );
+          }
+          return _Response(
+            400,
+            jsonEncode({'error_description': reason}),
+            const [],
+          );
+        });
+        await expectLater(
+          StandaloneAuthService.login('tester', 'password-secret'),
+          throwsA(
+            isA<LoginRejectedException>().having(
+              (e) => e.message,
+              'message',
+              reason,
+            ),
+          ),
+        );
+      },
+    );
+
+  }
+
   test('native session drops cookies whose Max-Age or Expires has passed', () {
     final merged = OfficialSession.mergeNativeCookies(
       const {},

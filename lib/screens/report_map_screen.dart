@@ -272,7 +272,7 @@ class _ReportMapScreenState extends State<ReportMapScreen>
         _error = null;
         if (unsupported) {
           _selectedPinBasis = 'coords';
-          _pinBasisNotice = '서버를 새 버전으로 업데이트해야 주소 기준을 쓸 수 있습니다.';
+          _pinBasisNotice = '앱을 최신 버전으로 업데이트하면 주소 기준을 쓸 수 있어요.';
         }
       });
     } on QueryCancelled {

@@ -182,9 +182,7 @@ class ApiService {
         await Future.delayed(const Duration(seconds: mobileRetryDelaySeconds));
       }
     }
-    throw Exception(
-      '네트워크 오류로 $mobileMaxRetryAttempts번 다시 시도했지만 실패했어요: $lastError',
-    );
+    throw Exception('네트워크 오류로 $mobileMaxRetryAttempts번 다시 시도했지만 실패했어요: $lastError');
   }
 
   Future<http.StreamedResponse> _sendMultipartWithRetry(
@@ -306,7 +304,7 @@ class ApiService {
     if (isCancelled?.call() == true) throw const QueryCancelled();
     if (response.statusCode == 404 && searchFilter == null) {
       throw const ApiFeatureUnavailableException(
-        '서버가 아직 이 목록 조회를 지원하지 않아요. 서버를 새 버전으로 업데이트해 주세요.',
+        '앱을 최신 버전으로 업데이트하고 목록을 다시 열어 주세요.',
       );
     }
     if (response.statusCode != 200) {
@@ -391,7 +389,9 @@ class ApiService {
       ),
     );
     if (response.statusCode == 404) {
-      throw const ApiFeatureUnavailableException('서버가 아직 중복 신고 관리를 지원하지 않아요.');
+      throw const ApiFeatureUnavailableException(
+        '서버가 아직 중복 신고 관리를 지원하지 않아요.',
+      );
     }
     if (response.statusCode != 200) {
       throw Exception('중복 신고 묶음을 불러오지 못했어요. (${response.statusCode})');
@@ -441,7 +441,9 @@ class ApiService {
       ),
     );
     if (response.statusCode == 404) {
-      throw const ApiFeatureUnavailableException('서버가 아직 데이터 수정을 지원하지 않아요.');
+      throw const ApiFeatureUnavailableException(
+        '서버가 아직 데이터 수정을 지원하지 않아요.',
+      );
     }
     if (response.statusCode != 200) {
       throw Exception('수정할 수 있는 항목을 불러오지 못했어요. (${response.statusCode})');
@@ -464,7 +466,9 @@ class ApiService {
       ),
     );
     if (response.statusCode == 404) {
-      throw const ApiFeatureUnavailableException('서버가 아직 데이터 수정을 지원하지 않아요.');
+      throw const ApiFeatureUnavailableException(
+        '서버가 아직 데이터 수정을 지원하지 않아요.',
+      );
     }
     if (response.statusCode != 200) {
       throw Exception('수정할 신고를 불러오지 못했어요. (${response.statusCode})');
@@ -489,7 +493,9 @@ class ApiService {
       ),
     );
     if (response.statusCode == 404) {
-      throw const ApiFeatureUnavailableException('서버가 아직 데이터 수정을 지원하지 않아요.');
+      throw const ApiFeatureUnavailableException(
+        '서버가 아직 데이터 수정을 지원하지 않아요.',
+      );
     }
     if (response.statusCode != 200) {
       throw Exception('수정 내용을 저장하지 못했어요. (${response.statusCode})');
@@ -531,7 +537,9 @@ class ApiService {
       timeout: const Duration(minutes: 2),
     );
     if (response.statusCode == 404) {
-      throw const ApiFeatureUnavailableException('서버가 아직 파일 받기를 지원하지 않아요.');
+      throw const ApiFeatureUnavailableException(
+        '서버가 아직 파일 받기를 지원하지 않아요.',
+      );
     }
     if (response.statusCode != 200) {
       throw Exception('파일을 받지 못했어요. (${response.statusCode})');
@@ -577,7 +585,9 @@ class ApiService {
       ),
     );
     if (response.statusCode == 404) {
-      throw const ApiFeatureUnavailableException('서버가 아직 파일 삭제를 지원하지 않아요.');
+      throw const ApiFeatureUnavailableException(
+        '서버가 아직 파일 삭제를 지원하지 않아요.',
+      );
     }
     if (response.statusCode != 200) {
       throw Exception('파일을 삭제하지 못했어요. (${response.statusCode})');
@@ -597,7 +607,7 @@ class ApiService {
     );
   }
 
-  /// 신고 상세 원본(2026-10-17, 명세 4절, 추가만). 200 → payload, 404 → [RawDetailMissing],
+    /// 신고 상세 원본(2026-10-17, 명세 4절, 추가만). 200 → payload, 404 → [RawDetailMissing],
   /// 409 → [RawDetailCorrupt]. 그 밖의 상태·네트워크 오류는 그대로 던진다(화면에서 재시도).
   Future<RawDetailPayload> fetchRawDetail(String reportId) async {
     final response = await _sendWithRetry(
@@ -664,7 +674,7 @@ class ApiService {
     );
     if (response.statusCode == 404) {
       throw const ApiFeatureUnavailableException(
-        '서버가 아직 통계 요약을 지원하지 않아요. 서버를 업데이트하면 요약과 월별 추이가 표시돼요.',
+        '앱을 최신 버전으로 업데이트하면 통계 요약과 월별 추이를 볼 수 있어요.',
       );
     }
     if (response.statusCode == 200) {
@@ -724,7 +734,7 @@ class ApiService {
     );
     if (response.statusCode == 404) {
       throw const ApiFeatureUnavailableException(
-        '서버가 아직 지도 범위 조회를 지원하지 않아요. 서버를 새 버전으로 업데이트해 주세요.',
+        '앱을 최신 버전으로 업데이트하고 지도를 다시 열어 주세요.',
       );
     }
     if (response.statusCode == 200) {
@@ -1163,7 +1173,10 @@ class ApiService {
       return (ok, message);
     } catch (_) {
       if (response.statusCode == 302) {
-        return (false, '서버가 로그인 페이지로 넘겼어요. 서버가 아직 별점 기능을 지원하지 않을 수 있어요.');
+        return (
+          false,
+          '서버가 로그인 페이지로 넘겼어요. 서버가 아직 별점 기능을 지원하지 않을 수 있어요.',
+        );
       }
       return (false, '서버의 별점 응답을 읽지 못했어요. (HTTP ${response.statusCode})');
     }

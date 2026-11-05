@@ -227,7 +227,7 @@ void main() {
       height: 2000,
     );
     expect(find.text('미지원'), findsNWidgets(3)); // 과태료·경고/범칙금·확정 과태료
-    expect(find.textContaining('처분 분포를 볼 수 없습니다'), findsWidgets);
+    expect(find.text('앱을 최신 버전으로 업데이트하면 처분 분포를 볼 수 있어요.'), findsWidgets);
     expect(find.text('그중 과태료'), findsNothing);
   });
 

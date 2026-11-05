@@ -1,4 +1,3 @@
-import '../services/server_error_message.dart';
 import '../services/client_compatibility.dart';
 import '../services/server_contract.dart';
 import 'dart:async';
@@ -414,9 +413,6 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
               .toString()
               .split('\n')
               .where((l) => l.trim().isNotEmpty)
-              .map(
-                (line) => koreanServerText(line, fallback: '동기화 상태를 확인하고 있어요.'),
-              )
               .toList();
           setState(() {
             _logLines.addAll(lines);
@@ -439,7 +435,7 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
               ServerConnectionService.upgradeMessage(
                     jsonEncode({'code': ws.closeReason}),
                   ) ??
-                  '앱과 서버를 모두 최신 버전으로 업데이트해 주세요.',
+                  '앱을 최신 버전으로 업데이트해 주세요.',
             );
           }
           if (!identical(_ws, ws)) return;
@@ -477,7 +473,9 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
         context: context,
         builder: (_) => AlertDialog(
           title: const Text('DB 초기화 경고'),
-          content: const Text('DB를 지우고 처음부터 다시 받아요.\n기존 데이터가 모두 삭제돼요. 계속할까요?'),
+          content: const Text(
+            'DB를 지우고 처음부터 다시 받아요.\n기존 데이터가 모두 삭제돼요. 계속할까요?',
+          ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context, false),

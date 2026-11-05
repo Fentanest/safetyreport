@@ -69,7 +69,6 @@ void main() {
         'message': '알 수 없는 오류: Internal server error',
       },
     },
-    <String, Object?>{},
   ]) {
     test(
       'unknown 401 never replaces a non-auth code with Kakao login instructions: $body',
@@ -215,7 +214,7 @@ void main() {
     );
   });
   test(
-    'plain Korean markup and local diagnostic identifiers stay visible, English prose does not',
+    'plain Korean markup and diagnostic identifiers stay visible, English prose does not',
     () {
       for (final value in [
         '<b>점검</b> 안내',
@@ -241,4 +240,19 @@ void main() {
       '기본 안내',
     );
   });
+  for (final body in ['', '{}', '{"message":"Invalid JWT"}', '{"error":{"code":"server_error","message":"Invalid JWT"}}']) {
+    test('unclassified 401 gives login guidance and keeps classification: $body', () async {
+      final client = MockClient((_) async => http.Response(body, 401));
+      addTearDown(client.close);
+      final api = CommunityAccountClient(supabaseUrl: 'https://fixture.test', publishableKey: 'fixture', client: client);
+      final classified = classifyAccountResponse(401, body, const {});
+      await expectLater(api.status(accessToken: 'fixture'), throwsA(isA<CommunityAccountError>()
+        .having((e) => e.message, 'message', kakaoSignInRequiredMessage)
+        .having((e) => e.code, 'code', 'server_error')
+        .having((e) => e.httpStatus, 'status', 401)
+        .having((e) => e.transient, 'transient', classified.transient)
+        .having((e) => e.retryAfterSeconds, 'retryAfter', classified.retryAfterSeconds)));
+    });
+  }
+
 }

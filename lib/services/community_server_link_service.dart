@@ -527,10 +527,7 @@ class CommunityServerError {
     CommunityServerError err(CommunityServerErrorKind k, String m) =>
         CommunityServerError(k, httpStatus: status, code: code, message: m);
     if (status == 401) {
-      return err(
-        CommunityServerErrorKind.unauthorized,
-        'API Key가 맞지 않아요. (401)',
-      );
+      return err(CommunityServerErrorKind.unauthorized, 'API Key가 맞지 않아요. (401)');
     }
     if (status == 403 || code == 'permission_required') {
       return err(

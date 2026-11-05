@@ -331,7 +331,7 @@ class _SafetyReportAppState extends State<SafetyReportApp>
       } catch (_) {
         result = ServerConnectionResult.networkError(
           normalizedUrl: url,
-          message: '서버 버전을 확인하지 못했어요. 다시 확인해 주세요.',
+          message: '앱 정보를 확인하지 못했어요. 다시 확인해 주세요.',
         );
       }
       if (result.isOk) {
@@ -627,7 +627,7 @@ class _SafetyReportAppState extends State<SafetyReportApp>
       }
       if (!serverVersion.isOk && !_keepsWorking(provider, serverVersion)) {
         return _ServerVersionBlockedScreen(
-          message: serverVersion.message ?? '서버 버전을 확인하지 못했어요.',
+          message: serverVersion.message ?? '앱 정보를 확인하지 못했어요.',
           onRetry: _retryServerVersion,
         );
       }

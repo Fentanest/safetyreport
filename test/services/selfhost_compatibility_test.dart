@@ -192,7 +192,7 @@ void main() {
         ServerConnectionService.upgradeMessage(
           '{"code":"SERVER_UPGRADE_REQUIRED"}',
         ),
-        contains('서버를 새 버전'),
+        '앱을 최신 버전으로 업데이트해 주세요.',
       );
     },
   );
