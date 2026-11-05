@@ -592,17 +592,15 @@ class _CommunityShareSectionState extends State<_CommunityShareSection> {
   @override
   Widget build(BuildContext context) {
     final status = _gate.lastStatus;
-    final consentState = switch (status?.consentState) {
-      'active'
-          when status?.requiredPolicyVersion.isEmpty == true ||
-              status?.consentPolicyVersion != status?.requiredPolicyVersion ||
-              status?.grantConsentTextSha256 != status?.consentTextSha256 =>
-        '다시 동의 필요',
-      'active' => '동의함',
-      'revoked' || 'none' || 'missing' => '동의 안 함',
-      'outdated' => '다시 동의 필요',
-      _ => '확인 필요',
-    };
+    final consentState = status == null || status.requiredPolicyVersion.isEmpty
+        ? '확인 필요'
+        : switch (status.consentState) {
+            'active' =>
+              hasCurrentConsent(status.toGateInput()) ? '동의함' : '다시 동의 필요',
+            'revoked' || 'none' || 'missing' => '동의 안 함',
+            'outdated' => '다시 동의 필요',
+            _ => '확인 필요',
+          };
     final policyVersion = status?.consentPolicyVersion ?? '-';
     final connection = status?.connection;
     return Card(

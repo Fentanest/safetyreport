@@ -81,6 +81,25 @@ String clientAccountVerdict(
   return 'keep';
 }
 
+/// 현재 정책의 동의가 유효한가. 게이트와 화면은 같은 판정을 사용한다.
+/// 상태·필수 버전·필수 해시·동의한 버전/해시를 모두 확인한다.
+bool hasCurrentConsent(Map<String, Object?> status) {
+  final consent = status['consent'];
+  final consentState = consent is Map ? consent['state'] : null;
+  final consentPolicy = consent is Map ? consent['policy_version'] : null;
+  final consentHash = consent is Map ? consent['consent_text_sha256'] : null;
+  final policy = status['policy'];
+  final requiredVersion = policy is Map ? policy['required_version'] : null;
+  final requiredHash = policy is Map ? policy['consent_text_sha256'] : null;
+  return consentState == 'active' &&
+      requiredVersion is String &&
+      requiredVersion.isNotEmpty &&
+      requiredHash is String &&
+      requiredHash.isNotEmpty &&
+      consentPolicy == requiredVersion &&
+      consentHash == requiredHash;
+}
+
 GateState evaluateGate({
   required String config,
   required String session,
@@ -124,20 +143,7 @@ GateState evaluateGate({
   }
   // 6. 동의: state ≠ active 또는 grant 의 (버전, 동의문 해시) ≠ 중앙의 지금 정책 → consent_required.
   //    앱에 박힌 기준과 비교하지 않는다(PC services/community_gate.py decide 와 같은 규칙).
-  final consent = status['consent'];
-  final consentState = consent is Map ? consent['state'] : null;
-  final consentPolicy = consent is Map ? consent['policy_version'] : null;
-  final consentHash = consent is Map ? consent['consent_text_sha256'] : null;
-  final policy = status['policy'];
-  final requiredVersion = policy is Map ? policy['required_version'] : null;
-  final requiredHash = policy is Map ? policy['consent_text_sha256'] : null;
-  if (consentState != 'active' ||
-      requiredVersion is! String ||
-      requiredVersion.isEmpty ||
-      requiredHash is! String ||
-      requiredHash.isEmpty ||
-      consentPolicy != requiredVersion ||
-      consentHash != requiredHash) {
+  if (!hasCurrentConsent(status)) {
     return const GateState(state: 'consent_required', canEnter: false);
   }
   if (contributorStatus != 'active') {

@@ -109,6 +109,96 @@ void main() {
     );
   }
 
+  for (final (name, change, label, gateState)
+      in <(String, void Function(Map<String, Object?>), String, String)>[
+        (
+          'missing required policy',
+          (s) => (s['policy'] as Map).remove('required_version'),
+          '확인 필요',
+          'consent_required',
+        ),
+        (
+          'empty required policy',
+          (s) => (s['policy'] as Map)['required_version'] = '',
+          '확인 필요',
+          'consent_required',
+        ),
+        (
+          'revoked without required policy',
+          (s) {
+            (s['policy'] as Map)['required_version'] = '';
+            (s['consent'] as Map)['state'] = 'revoked';
+          },
+          '확인 필요',
+          'consent_required',
+        ),
+        (
+          'changed consent hash',
+          (s) => (s['consent'] as Map)['consent_text_sha256'] = 'old-hash',
+          '다시 동의 필요',
+          'consent_required',
+        ),
+        (
+          'both hashes empty',
+          (s) {
+            (s['policy'] as Map)['consent_text_sha256'] = '';
+            (s['consent'] as Map)['consent_text_sha256'] = '';
+          },
+          '다시 동의 필요',
+          'consent_required',
+        ),
+        (
+          'both hashes missing',
+          (s) {
+            (s['policy'] as Map).remove('consent_text_sha256');
+            (s['consent'] as Map).remove('consent_text_sha256');
+          },
+          '다시 동의 필요',
+          'consent_required',
+        ),
+        (
+          'suspension does not change valid consent',
+          (s) => (s['contributor'] as Map)['status'] = 'suspended',
+          '동의함',
+          'suspended',
+        ),
+      ]) {
+    testWidgets('consent card shares gate decision: $name', (tester) async {
+      server = FakeAccountServer(
+        status: () {
+          final status = statusJson();
+          change(status);
+          return status;
+        },
+      );
+      final g = createGate();
+      await tester.runAsync(g.refreshNow);
+      expect(g.state.state, gateState);
+      final status = g.lastStatus!;
+      expect(hasCurrentConsent(status.toGateInput()), label == '동의함');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: CommunityAccountCard(
+                service: auth,
+                gate: g,
+                accountClient: server.accountClient(),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(label), findsOneWidget);
+      if (label == '확인 필요') {
+        expect(find.text('다시 동의 필요'), findsNothing);
+        expect(status.requiredPolicyVersion, isEmpty);
+      }
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
   testWidgets(
     'logout clears prior manifest error and makes no new list request',
     (tester) async {
