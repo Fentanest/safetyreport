@@ -30,7 +30,11 @@ class _UserActionBannerState extends State<UserActionBanner> {
       valueListenable: UserActionNotifier.items,
       builder: (context, list, _) {
         final shown = list
-            .where((i) => i.reason != UserActionNotifier.reasonUpdateRequired)
+            .where(
+              (i) =>
+                  i.reason != UserActionNotifier.reasonUpdateRequired &&
+                  i.reason != UserActionNotifier.reasonWriterSuperseded,
+            )
             .toList();
         if (shown.isEmpty) return const SizedBox.shrink();
         final item = shown.first;

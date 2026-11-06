@@ -1,6 +1,7 @@
 import '../services/performance_trace.dart';
 
 import 'package:flutter/material.dart';
+import '../widgets/writer_reconnect_notice.dart';
 import '../utils/report_display_text.dart';
 import 'package:provider/provider.dart';
 import 'package:fl_chart/fl_chart.dart';
@@ -98,13 +99,20 @@ class _DashboardScreenState extends State<DashboardScreen> {
         // 탭별 동작은 왼쪽, 설정은 항상 맨 끝(SQ-U16).
         actions: const [SyncActionButton(), SettingsActionButton()],
       ),
-      body: RefreshIndicator(
-        onRefresh: provider.refreshSummaryAndRecentAnswers,
-        child: provider.isLoading && stats == null
-            ? const Center(child: CircularProgressIndicator())
-            : stats == null
-            ? _buildErrorState(context, provider)
-            : _buildContent(context, provider, stats),
+      body: Column(
+        children: [
+          const WriterReconnectNotice(),
+          Expanded(
+            child: RefreshIndicator(
+              onRefresh: provider.refreshSummaryAndRecentAnswers,
+              child: provider.isLoading && stats == null
+                  ? const Center(child: CircularProgressIndicator())
+                  : stats == null
+                  ? _buildErrorState(context, provider)
+                  : _buildContent(context, provider, stats),
+            ),
+          ),
+        ],
       ),
     );
   }

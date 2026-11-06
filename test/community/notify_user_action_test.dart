@@ -38,6 +38,31 @@ void main() {
     ReportEnv.reset();
   });
 
+  test(
+    'superseded persists without permission, progress evaluation keeps it, recovery preserves other reasons',
+    () async {
+      granted = false;
+      await UserActionNotifier.setWriterSuperseded(true);
+      await eval(stale: 2);
+      expect(shown, isEmpty);
+      expect(UserActionNotifier.items.value.map((i) => i.reason), [
+        'writer_superseded',
+        'stale_holds',
+      ]);
+      granted = true;
+      await eval(stale: 2);
+      expect(shown, hasLength(2));
+      await UserActionNotifier.setWriterSuperseded(false);
+      expect(UserActionNotifier.items.value.single.reason, 'stale_holds');
+      await UserActionNotifier.setWriterSuperseded(true);
+      expect(
+        shown,
+        hasLength(2),
+        reason: 'same-day reconnect and supersession do not repeat the push',
+      );
+    },
+  );
+
   test('사유별 문구(8절 표)와 누르면 갈 이벤트 이름', () async {
     await eval(
       reason: 'official_login_required',

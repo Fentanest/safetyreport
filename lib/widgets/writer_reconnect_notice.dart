@@ -1,0 +1,100 @@
+import 'package:flutter/material.dart';
+
+import '../community/community_wiring.dart';
+import '../community/gate/community_gate.dart';
+
+/// Shared by settings, the upload panel and dashboard. No action is performed
+/// until the user accepts the device-switch explanation.
+class WriterReconnectNotice extends StatefulWidget {
+  const WriterReconnectNotice({super.key, this.gate});
+  final CommunityGate? gate;
+  static const message = '다른 휴대폰에서 공유를 시작했어요. 이 휴대폰에서 올리려면 다시 연결해 주세요.';
+  static const button = '이 휴대폰에서 다시 연결';
+
+  @override
+  State<WriterReconnectNotice> createState() => _WriterReconnectNoticeState();
+}
+
+class _WriterReconnectNoticeState extends State<WriterReconnectNotice> {
+  bool _busy = false;
+  String? _error;
+
+  Future<void> _reconnect(CommunityGate gate) async {
+    if (_busy || gate.takingOver) return;
+    final generation = gate.generation;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text(WriterReconnectNotice.button),
+          content: const Text(
+            '다시 연결하면 다른 휴대폰의 업로드가 멈춰요. 이 휴대폰에 저장된 신고는 지우지 않고 공유를 이어 가요.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('취소'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('다시 연결'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true ||
+          !mounted ||
+          !gate.writerSuperseded ||
+          gate.generation != generation) {
+        return;
+      }
+      if (!await gate.requestTakeover() && mounted) {
+        setState(() => _error = '다시 연결하지 못했어요. 잠시 뒤 다시 눌러 주세요.');
+      }
+    } catch (_) {
+      if (mounted) setState(() => _error = '다시 연결하지 못했어요. 잠시 뒤 다시 눌러 주세요.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final gate = widget.gate ?? CommunityWiring.gate;
+    if (gate == null) return const SizedBox.shrink();
+    return ListenableBuilder(
+      listenable: gate,
+      builder: (context, _) {
+        if (!gate.writerSuperseded || !gate.isStandalone) {
+          return const SizedBox.shrink();
+        }
+        return Semantics(
+          liveRegion: true,
+          child: Card(
+            color: Theme.of(context).colorScheme.secondaryContainer,
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text(WriterReconnectNotice.message),
+                  if (_error != null) Text(_error!),
+                  TextButton(
+                    onPressed: _busy || gate.takingOver
+                        ? null
+                        : () => _reconnect(gate),
+                    child: const Text(WriterReconnectNotice.button),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}

@@ -12,7 +12,7 @@ import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 import '../services/sqlite_connection.dart';
 
-const int communityStoreSchemaVersion = 4;
+const int communityStoreSchemaVersion = 5;
 const String communityStoreFileName = 'community.db';
 
 const List<String> _schema = [
@@ -88,6 +88,16 @@ const String _uploadRunResults =
     "'offline','failed','deferred','sent','no_pending','not_due','cooldown','busy_other_run',"
     "'needs_auth','needs_consent','blocked_gate','more_pending'";
 const Map<int, List<String>> _migrations = {
+  5: [
+    'CREATE TABLE upload_runs_v5 (run_id TEXT PRIMARY KEY, trigger TEXT NOT NULL, schedule_key TEXT,'
+        ' contributor_fingerprint TEXT, started_at TEXT NOT NULL, finished_at TEXT,'
+        " result TEXT CHECK (result IN ($_uploadRunResults,'writer_superseded')), "
+        " counts_json TEXT NOT NULL DEFAULT '{}', request_ids TEXT NOT NULL DEFAULT '[]', error_code TEXT)",
+    'INSERT INTO upload_runs_v5 SELECT * FROM upload_runs',
+    'DROP TABLE upload_runs',
+    'ALTER TABLE upload_runs_v5 RENAME TO upload_runs',
+    'CREATE INDEX IF NOT EXISTS upload_runs_started ON upload_runs(started_at)',
+  ],
   4: ['ALTER TABLE source_journal ADD COLUMN raw_event_json TEXT'],
   3: ['ALTER TABLE source_journal ADD COLUMN report_number TEXT'],
   // v2 (2026-09-27 업로드 장애 대응 UC-1): 영속 전송 제어 표, upload_runs 결과 코드 확장(표 재생성·행 보존)

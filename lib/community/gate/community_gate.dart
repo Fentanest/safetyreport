@@ -34,6 +34,8 @@ import '../../services/sync_operation_admission.dart';
 import '../capture/server_completed.dart' show deletionState;
 import '../community_store.dart';
 import '../upload_hooks.dart';
+import '../notify/user_action_notifier.dart';
+import '../capture/reconnect_outbox.dart';
 import 'community_account_client.dart';
 import 'community_client_rules.dart';
 import 'community_device_label.dart';
@@ -273,6 +275,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       _notice,
       _manifestError,
       writerConnectionDelayed,
+      _writerSuperseded,
+      _takingOver,
       if (conflict != null)
         [
           conflict.deviceLabel,
@@ -561,6 +565,16 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   String? _notice;
   String? get notice => _notice;
 
+  bool _writerSuperseded = false;
+  bool get writerSuperseded => _writerSuperseded;
+  bool _takingOver = false;
+  bool get takingOver => _takingOver;
+
+  void _setWriterSuperseded(bool value) {
+    _writerSuperseded = value;
+    unawaited(UserActionNotifier.setWriterSuperseded(value));
+  }
+
   WriterConflict? _writerConflict;
   WriterConflict? get writerConflict => _writerConflict;
 
@@ -663,6 +677,13 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 로컬 철회·로그아웃·401/403 수신 뒤 status 를 다시 받기 전까지 진입 불가.
   void invalidate(String reason) {
+    if (reason == 'writer_superseded' || reason == 'connection_superseded') {
+      _invalidated = true;
+      _setWriterSuperseded(true);
+      unawaited(_deactivate('writer:$reason'));
+      _notifyIfChanged();
+      return;
+    }
     _localAllowed = false;
     _invalidated = true;
     _passedMode = null;
@@ -1834,6 +1855,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       _retryTimer?.cancel();
       _writerConflict = null;
       _writerConnectionFailure = null;
+      if (reason != 'cloud_unavailable') _setWriterSuperseded(false);
     }
     final deny = reason.startsWith('gate:') ? reason.substring(5) : reason;
     if (const {
@@ -1906,6 +1928,14 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         }, executor: tx);
       });
       final active = await store.activeContext();
+      if (active != null) {
+        await recoverReconnectedOutbox(
+          store,
+          current: () => _assertCurrent(generation, mode),
+        );
+        _assertCurrent(generation, mode);
+        _setWriterSuperseded(false);
+      }
       if (active != null &&
           await ConsentHistory(
             store,
@@ -1920,7 +1950,16 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     } on _GateScopeChanged {
       rethrow;
     } catch (_) {
-      await _deactivate('activation_failed');
+      if (await store.meta(reconnectOutboxKey) != null) {
+        _writerConnectionFailure = const _WriterConnectionFailure(
+          'reconnect_failed',
+          transient: true,
+        );
+        _setWriterSuperseded(true);
+        await _deactivate('writer:reconnect_failed');
+      } else {
+        await _deactivate('activation_failed');
+      }
     }
   }
 
@@ -1974,6 +2013,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       } else if (conn != null &&
           (conn['status'] == 'suspended' ||
               (conn['status'] == 'superseded' && !claim))) {
+        _setWriterSuperseded(conn['status'] == 'superseded');
         return _WriterConnectionFailure('connection_${conn['status']}');
       } else {
         // 저장 연결 없음·다른 공식 계정·다른 사용자(status 가 null 로 숨김)·폐기됨 → 새 등록.
@@ -1991,6 +2031,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       }
     } on CommunityAccountError catch (e) {
       _assertCurrent(generation, mode);
+      if (e.code == 'writer_superseded' || e.code == 'connection_superseded') {
+        _setWriterSuperseded(true);
+      }
       _notice = e.message;
       return _WriterConnectionFailure(e.code, transient: e.transient);
     }
@@ -2073,8 +2116,25 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
 
   /// "이 기기로 업로드 전환" — takeover 등록.
   Future<bool> requestTakeover() async {
+    if (_takingOver) return false;
+    _takingOver = true;
+    notifyListeners();
+    try {
+      return await _requestTakeover();
+    } on _GateScopeChanged {
+      return false;
+    } finally {
+      _takingOver = false;
+      _notifyIfChanged();
+    }
+  }
+
+  Future<bool> _requestTakeover() async {
     final generation = _authGen;
     final mode = appMode;
+    final pendingCheck = _inFlight;
+    if (pendingCheck != null) await pendingCheck;
+    _assertCurrent(generation, mode);
     final token = await _auth.getAccessToken();
     final officialId = await _officialAccountId?.call();
     if (_disposed || generation != _authGen || mode != appMode) return false;
@@ -2082,6 +2142,18 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       return false;
     }
     try {
+      final stored = await _readStoredConnection();
+      _assertCurrent(generation, mode);
+      final store = _store;
+      if (store != null && stored != null) {
+        await prepareReconnectOutbox(
+          store,
+          fingerprint: await _auth.sessionFingerprint(),
+          consentGrantId: _lastStatus?.consentGrantId,
+          stored: stored,
+          current: () => _assertCurrent(generation, mode),
+        );
+      }
       await _registerFresh(
         token,
         datasetKeyForOfficialId(officialId),
@@ -2101,6 +2173,15 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     }
     _writerConflict = null;
     await refreshNow();
+    _assertCurrent(generation, mode);
+    if (_writerConnectionFailure != null ||
+        _writerSuperseded ||
+        !canEnter ||
+        (_store != null && await _store.activeContext() == null)) {
+      return false;
+    }
+    await CommunityUploadHooks.registerBackgroundJobsNow();
+    CommunityUploadHooks.wakeUploadNow('recovery');
     return true;
   }
 

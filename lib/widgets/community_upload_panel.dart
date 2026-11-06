@@ -1,4 +1,5 @@
 import 'ownership_upload_card.dart';
+import 'writer_reconnect_notice.dart';
 import '../community/v3/legacy_outbox.dart';
 import 'dart:async';
 import '../community/raw_backfill_runtime.dart';
@@ -189,6 +190,9 @@ String kstLabel(String? iso) {
 String uploadErrorText(String? code) {
   if (code == null || code.isEmpty) return '';
   const known = {
+    'writer_superseded': '이 휴대폰에서 다시 연결해 주세요',
+    'connection_superseded': '이 휴대폰에서 다시 연결해 주세요',
+    'blocked:writer_superseded': '다른 휴대폰에서 공유 중이라 멈췄어요',
     'ownership_blocked': '공유가 보류됐어요. 운영자에게 문의해 주세요.',
     'ownership_review': '공유 기준에 맞지 않아 비공개로 뒀어요',
     'policy_or_quality': '공유 기준에 맞지 않아 비공개로 뒀어요',
@@ -384,6 +388,8 @@ String runMessage(String result) {
       return '다른 공유가 진행 중이에요';
     case 'ownership_blocked':
       return '공유가 보류됐어요. 운영자에게 문의해 주세요.';
+    case 'writer_superseded':
+      return '다른 휴대폰에서 공유 중이라 멈췄어요';
     case 'blocked_gate':
       return '커뮤니티 연결을 확인한 뒤 보내요';
     case 'needs_auth':
@@ -425,6 +431,16 @@ class CommunityUploadPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (!data.clientMode) const WriterReconnectNotice(),
+        _panel(context, cs),
+      ],
+    );
+  }
+
+  Widget _panel(BuildContext context, ColorScheme cs) {
     return Semantics(
       label: '공유 상태',
       child: Card(

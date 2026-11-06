@@ -29,6 +29,7 @@ import '../capture/raw_ingest.dart';
 //
 // Client 모드·데모 모드에서는 어떤 업로드·등록도 하지 않는다.
 import 'dart:async';
+import '../notify/user_action_notifier.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -99,6 +100,7 @@ const Set<String> _recordedWithoutRequests = {
   'needs_auth',
   'needs_consent',
   'blocked_gate',
+  'writer_superseded',
   'failed',
 };
 const Set<String> _rerunTriggers = {
@@ -1083,6 +1085,11 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
   // ── 실행 ───────────────────────────────────────────────────────────────────
 
   static String _gateResult(String? state) {
+    if (state == 'writer_superseded' ||
+        state == 'connection_superseded' ||
+        state == 'invalidated:writer_superseded') {
+      return 'writer_superseded';
+    }
     final s = state ?? '';
     if (s.contains('consent') || s.contains('suspend')) return 'needs_consent';
     if (s.contains('kakao') || s.contains('session') || s.contains('auth')) {
@@ -1259,6 +1266,11 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
     } on V3Failure catch (e) {
       // Sticky-active but unusable advertisement (D23): retry, never legacy.
       state.errorCode = e.code;
+      if (e.code == 'writer_superseded') {
+        await UserActionNotifier.setWriterSuperseded(true);
+        gate.invalidate(e.code);
+        return finish('writer_superseded');
+      }
       if (e.retryable) state.nextAttemptAt = isoUtc(_now().add(e.retryAfter));
       return finish(e.retryable ? 'cooldown' : 'blocked_gate');
     }
@@ -1391,6 +1403,11 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
         );
       } on V3Failure catch (e) {
         state.errorCode = e.reason ?? e.code;
+        if (e.code == 'writer_superseded') {
+          await UserActionNotifier.setWriterSuperseded(true);
+          gate.invalidate(e.code);
+          return await finish('writer_superseded');
+        }
         if (e.retryable) state.nextAttemptAt = isoUtc(_now().add(e.retryAfter));
         return await finish(e.retryable ? 'cooldown' : 'blocked_gate');
       } finally {
@@ -2018,6 +2035,11 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
       }
     });
     counts['blocked'] = counts['blocked']! + batch.length;
+    if (code == 'writer_superseded') {
+      await UserActionNotifier.setWriterSuperseded(true);
+      gate.invalidate(code);
+      return 'writer_superseded';
+    }
     gate.invalidate(code);
     return cls == 'consent_rejected' ? 'needs_consent' : 'blocked_gate';
   }

@@ -108,7 +108,8 @@ class CommunityUploadController {
     DateTime? due;
     if (outcome == 'needs_auth' ||
         outcome == 'needs_consent' ||
-        outcome == 'blocked_gate') {
+        outcome == 'blocked_gate' ||
+        outcome == 'writer_superseded') {
       due = null;
     } else if (outcome == 'cooldown' && result?.nextAttemptAt != null) {
       due = DateTime.tryParse(result!.nextAttemptAt!);

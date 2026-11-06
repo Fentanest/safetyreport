@@ -40,12 +40,15 @@ class UserActionItem {
 class UserActionNotifier {
   UserActionNotifier._();
 
+  static const reasonWriterSuperseded = 'writer_superseded';
+  static const prefsWriterSuperseded = 'user_action.writer_superseded';
   static const reasonOfficialLogin = 'official_login_required';
   static const reasonOptimizeBlocked = 'optimize_blocked_background';
   static const reasonStaleHolds = 'stale_holds';
   static const reasonUpdateRequired = 'update_required';
   static const reasons = [
     reasonUpdateRequired,
+    reasonWriterSuperseded,
     reasonOfficialLogin,
     reasonStaleHolds,
     reasonOptimizeBlocked,
@@ -102,6 +105,8 @@ class UserActionNotifier {
 
   static String notificationText(String reason, {int? count}) =>
       switch (reason) {
+        reasonWriterSuperseded =>
+          '다른 휴대폰에서 공유를 시작해 이 휴대폰은 공유를 멈췄어요. 앱에서 다시 연결해 주세요.',
         reasonOfficialLogin => '안전신문고 로그인이 필요해요. 앱에서 다시 로그인해 주세요.',
         reasonOptimizeBlocked => '신고 공유를 이어 가려면 앱을 한 번 열어 주세요.',
         reasonStaleHolds =>
@@ -109,6 +114,41 @@ class UserActionNotifier {
         reasonUpdateRequired => '앱을 업데이트해 주세요. 업데이트하면 신고 공유를 이어 가요.',
         _ => '',
       };
+
+  static Future<void>? _tail;
+
+  static Future<void> _serial(Future<void> Function() action) {
+    final previous = _tail;
+    final next =
+        (previous == null
+                ? Future<void>.sync(action)
+                : previous.then((_) => action()))
+            .catchError((Object _) {});
+    _tail = next;
+    next.then((_) {
+      if (identical(_tail, next)) _tail = null;
+    });
+    return next;
+  }
+
+  /// 게이트와 백그라운드 업로드에서 같은 사유를 기록한다. 다른 안내는 보존한다.
+  static Future<void> setWriterSuperseded(bool active) => _serial(() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    await prefs.setBool(prefsWriterSuperseded, active);
+    final saved = await load();
+    await _evaluate(
+      backfillReason: reasonOfficialLogin,
+      officialLoginManual: saved.any((i) => i.reason == reasonOfficialLogin),
+      optimizeBlockedInBackground: saved.any(
+        (i) => i.reason == reasonOptimizeBlocked,
+      ),
+      staleHolds:
+          saved.where((i) => i.reason == reasonStaleHolds).firstOrNull?.count ??
+          0,
+      updateRequired: saved.any((i) => i.reason == reasonUpdateRequired),
+    );
+  });
 
   /// 지금 조치가 필요한 사유를 모아 앱 안 안내 상태를 갱신하고, 오늘 아직 알리지 않은 사유만 알린다.
   /// 아무것도 던지지 않는다.
@@ -118,7 +158,7 @@ class UserActionNotifier {
     required bool optimizeBlockedInBackground,
     required int staleHolds,
     required bool updateRequired,
-  }) async {
+  }) => _serial(() async {
     try {
       await _evaluate(
         backfillReason: backfillReason,
@@ -128,7 +168,7 @@ class UserActionNotifier {
         updateRequired: updateRequired,
       );
     } catch (_) {}
-  }
+  });
 
   static Future<void> _evaluate({
     required String? backfillReason,
@@ -137,7 +177,11 @@ class UserActionNotifier {
     required int staleHolds,
     required bool updateRequired,
   }) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
     final active = <UserActionItem>[
+      if (prefs.getBool(prefsWriterSuperseded) == true)
+        const UserActionItem(reasonWriterSuperseded),
       if (updateRequired) const UserActionItem(reasonUpdateRequired),
       if (backfillReason == reasonOfficialLogin && officialLoginManual)
         const UserActionItem(reasonOfficialLogin),
@@ -145,8 +189,6 @@ class UserActionNotifier {
       if (optimizeBlockedInBackground)
         const UserActionItem(reasonOptimizeBlocked),
     ];
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.reload();
     await prefs.setString(
       prefsItems,
       jsonEncode([for (final i in active) i.toJson()]),
@@ -213,6 +255,7 @@ class UserActionNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(prefsItems);
+      await prefs.remove(prefsWriterSuperseded);
     } catch (_) {}
   }
 }

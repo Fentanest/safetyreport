@@ -1,4 +1,5 @@
 import '../../services/native_work_scheduler.dart';
+import '../notify/user_action_notifier.dart';
 // 자정 업로드 스케줄 (contracts/community-ingest/schedule.md).
 //
 // 기준 Asia/Seoul 00:00. 한국은 DST 가 없어 KST = UTC+9 고정으로 계산한다.
@@ -301,6 +302,11 @@ class CacheGateCheck implements CommunityGateCheck, CommunityScopeFence {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.reload();
+      if (prefs.getBool(UserActionNotifier.prefsWriterSuperseded) == true) {
+        _fingerprint = null;
+        _blocked = 'writer_superseded';
+        return false;
+      }
       final fresh = await isGateCacheFresh(prefs, DateTime.now());
       final raw = jsonDecode(
         prefs.getString('community_gate_cache_v1') ?? '{}',

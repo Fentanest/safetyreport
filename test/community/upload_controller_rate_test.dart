@@ -29,6 +29,28 @@ class _Fake implements CommunityUploader {
 void main() {
   final base = DateTime.utc(2026, 11, 5, 0, 0);
 
+  test(
+    'superseded stops the timer even with overdue pending rows; explicit recovery wakes it',
+    () {
+      fakeAsync((fa) {
+        final uploader = _Fake('writer_superseded', () => base, () {});
+        final controller = CommunityUploadController(
+          now: () => base.add(fa.elapsed),
+        );
+        controller.start(() async => uploader);
+        fa.flushMicrotasks();
+        expect(controller.scheduledAt, isNull);
+        fa.elapse(const Duration(days: 1));
+        expect(uploader.runs, 1);
+        controller.wake('recovery');
+        fa.flushMicrotasks();
+        expect(uploader.runs, 2);
+        controller.stop();
+      });
+    },
+  );
+
+
   test('partial result with an already-past next-due time: one hour of wall time, bounded runs', () {
     fakeAsync((fa) {
       DateTime now() => base.add(fa.elapsed);

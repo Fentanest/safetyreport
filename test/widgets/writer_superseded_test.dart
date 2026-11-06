@@ -1,0 +1,454 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:safetyreport/community/capture/community_capture.dart';
+import 'package:safetyreport/community/capture/reconnect_outbox.dart';
+import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/community_wiring.dart';
+import 'package:safetyreport/community/gate/community_gate.dart';
+import 'package:safetyreport/community/notify/user_action_notifier.dart';
+import 'package:safetyreport/community/report/report_env.dart';
+import 'package:safetyreport/community/upload/community_uploader.dart';
+import 'package:safetyreport/community/upload/community_schedule.dart'
+    show CacheGateCheck;
+import 'package:safetyreport/community/upload/upload_controller.dart';
+import 'package:safetyreport/community/upload_hooks.dart';
+import 'package:safetyreport/community/v3/client.dart';
+import 'package:safetyreport/models/app_mode.dart';
+import 'package:safetyreport/providers/report_provider.dart';
+import 'package:safetyreport/screens/dashboard_screen.dart';
+import 'package:safetyreport/services/community_auth_service.dart';
+import 'package:safetyreport/widgets/community_account_card.dart';
+import 'package:safetyreport/widgets/community_upload_panel.dart';
+import 'package:safetyreport/widgets/writer_reconnect_notice.dart';
+
+import '../community/fake_account.dart';
+import '../community/uploader_test.dart' as u;
+
+class _Reports extends ReportProvider {
+  @override
+  AppMode get appMode => AppMode.standalone;
+  @override
+  Future<void> fetchSummary() async {}
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory dir;
+  late CommunityStore store;
+  late StubAuthService auth;
+  late FakeAccountServer server;
+  late CommunityGate gate;
+  late bool superseded;
+  late int registrations;
+  late List<Map<String, Object?>> notifications;
+
+  CommunityGate makeGate() => CommunityGate(
+    config: testAuthConfig(),
+    auth: auth,
+    store: store,
+    accountClient: server.accountClient(),
+    configStatus: () => 'ok',
+    appMode: () => 'standalone',
+    checkDataOwner: ownerOk,
+    officialAccountId: () async => 'official-fixture',
+    deviceLabel: () => 'fixture',
+    platformName: () => 'android',
+  );
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfiNoIsolate;
+    dir = await Directory.systemTemp.createTemp('d133-');
+    store = await CommunityStore.open(
+      path: '${dir.path}/community.db',
+      factory: databaseFactoryFfiNoIsolate,
+    );
+    auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);
+    superseded = true;
+    registrations = 0;
+    notifications = [];
+    ReportEnv.now = () => DateTime.utc(2026, 11, 6, 3);
+    UserActionNotifier.permissionGranted = () async => true;
+    UserActionNotifier.show = (args) async => notifications.add(args);
+    UserActionNotifier.items.value = [];
+    FlutterSecureStorage.setMockInitialValues({
+      CommunityGate.connectionStorageKey: jsonEncode({
+        'connection_id': 'old-connection',
+        'connection_secret': 'synthetic',
+        'writer_epoch': 2,
+        'dataset_key': datasetKeyForOfficialId('official-fixture'),
+      }),
+    });
+    server = FakeAccountServer(
+      status: () => statusJson()
+        ..['connection'] = {
+          'connection_id': superseded ? 'old-connection' : 'conn-1',
+          'status': superseded ? 'superseded' : 'active',
+          'bound_to_current_session': true,
+          'last_accepted_revision': 0,
+        },
+    );
+    // When the real registration is accepted the next status sees the new writer.
+    server.requests.clear();
+    gate = makeGate();
+    CommunityWiring.gate = gate;
+    CommunityUploadHooks.registerBackgroundJobs = () async {
+      registrations++;
+    };
+    CommunityUploadHooks.wakeUpload = (_) {};
+  });
+  tearDown(() async {
+    gate.dispose();
+    CommunityWiring.gate = null;
+    CommunityUploadHooks.registerBackgroundJobs = null;
+    CommunityUploadHooks.wakeUpload = null;
+    CommunityUploadHooks.refreshServerCompleted = null;
+    await UserActionNotifier.setWriterSuperseded(false);
+    server.client.close();
+    ReportEnv.reset();
+    await CommunityStore.closeForTest(store.path);
+    await dir.delete(recursive: true);
+  });
+
+  Future<void> discover() async {
+    await gate.refreshNow();
+    expect(gate.canEnter, isTrue);
+    expect(gate.writerSuperseded, isTrue);
+    expect(await store.activeContext(), isNull);
+    expect(
+      server.registerTakeovers,
+      isEmpty,
+      reason: 'An app upgrade never claims uploading by itself',
+    );
+  }
+
+  test(
+    '2.6.4 stored connection on first 2.7.0 check, repeat checks and one daily notification',
+    () async {
+      // Model the installed v4 database, with its old upload result preserved.
+      await store.db.execute(
+        "INSERT INTO upload_runs(run_id,trigger,started_at,result) VALUES ('old','manual','t','blocked_gate')",
+      );
+      final oldRun = await store.db.query('upload_runs');
+      final local = await store.localDatasetId();
+      final schema =
+          (await store.db.rawQuery(
+                "SELECT sql FROM sqlite_master WHERE name='upload_runs'",
+              )).single['sql']
+              as String;
+      await store.db.execute('ALTER TABLE upload_runs RENAME TO previous_runs');
+      await store.db.execute(schema.replaceAll(",'writer_superseded'", ''));
+      await store.db.execute(
+        'INSERT INTO upload_runs SELECT * FROM previous_runs',
+      );
+      await expectLater(
+        store.db.execute(
+          "INSERT INTO upload_runs(run_id,trigger,started_at,result) VALUES ('unsupported','manual','t','writer_superseded')",
+        ),
+        throwsA(anything),
+      );
+      await store.db.execute('DROP TABLE previous_runs');
+      await store.setMeta('schema_version', '4');
+      await CommunityStore.closeForTest(store.path);
+      store = await CommunityStore.open(
+        path: '${dir.path}/community.db',
+        factory: databaseFactoryFfiNoIsolate,
+      );
+      gate.dispose();
+      gate = makeGate();
+      CommunityWiring.gate = gate;
+      await discover();
+      expect(await store.meta('schema_version'), '5');
+      expect(await store.localDatasetId(), local);
+      expect(await store.db.query('upload_runs'), oldRun);
+      await gate.refreshNow();
+      await UserActionNotifier.setWriterSuperseded(
+        true,
+      ); // waits for queued evaluations
+      await Future.wait(
+        List.generate(4, (_) => UserActionNotifier.setWriterSuperseded(true)),
+      );
+      expect(notifications, hasLength(1));
+      expect(notifications.single['body'], contains('다른 휴대폰에서 공유를 시작해'));
+      expect(
+        notifications.single['event_type'],
+        'user_action_writer_superseded',
+      );
+      ReportEnv.now = () => DateTime.utc(2026, 11, 7, 3);
+      await UserActionNotifier.setWriterSuperseded(true);
+      expect(notifications, hasLength(2));
+      UserActionNotifier.items.value = [];
+      expect(
+        (await UserActionNotifier.load()).single.reason,
+        'writer_superseded',
+      );
+    },
+  );
+
+  test(
+    'headless uploader reads superseded flag even if its ordinary gate cache is still fresh',
+    () async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        CommunityGate.gateCacheKey,
+        jsonEncode({
+          'state': 'ok',
+          'owner': 'fp-32hex',
+          'verified_at': DateTime.now().millisecondsSinceEpoch,
+        }),
+      );
+      await UserActionNotifier.setWriterSuperseded(true);
+      final cache = CacheGateCheck();
+      expect(await cache.requireFresh(), isFalse);
+      expect(cache.blockedState, 'writer_superseded');
+      await UserActionNotifier.setWriterSuperseded(false);
+      expect(await cache.requireFresh(), isTrue);
+    },
+  );
+
+  test(
+    'known superseded notice survives a temporary status outage; failed reconnect preserves reports',
+    () async {
+      await discover();
+      server.statusFailures = 5;
+      await gate.refreshNow();
+      expect(gate.writerSuperseded, isTrue);
+      server.statusFailures = 0;
+      await gate.refreshNow();
+      server.registerThrows = {'code': 'busy', 'retryable': true};
+      final before = await store.db.query('source_journal');
+      expect(await gate.requestTakeover(), isFalse);
+      expect(gate.writerSuperseded, isTrue);
+      expect(await store.db.query('source_journal'), before);
+    },
+  );
+
+  testWidgets(
+    'settings, collapsed panel and dashboard show reconnect; cancellation keeps state; confirmation resumes uploads',
+    (tester) async {
+      await tester.runAsync(discover);
+      final reports = _Reports();
+      addTearDown(reports.dispose);
+      for (final surface in ['card', 'panel', 'dashboard']) {
+        final widget = switch (surface) {
+          'card' => CommunityAccountCard(
+            service: auth,
+            gate: gate,
+            accountClient: server.accountClient(),
+          ),
+          'panel' => const CommunityUploadPanel(
+            data: CommunityPanelData(clientMode: false),
+          ),
+          _ => const DashboardScreen(),
+        };
+        await tester.pumpWidget(
+          ChangeNotifierProvider<ReportProvider>.value(
+            value: reports,
+            child: MaterialApp(
+              home: surface == 'dashboard'
+                  ? widget
+                  : Scaffold(body: SingleChildScrollView(child: widget)),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text(WriterReconnectNotice.message), findsOneWidget);
+        final button = find.text(WriterReconnectNotice.button);
+        await tester.ensureVisible(button);
+        await tester.tap(button);
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('다시 연결하면 다른 휴대폰의 업로드가 멈춰요.'),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('취소'));
+        await tester.pumpAndSettle();
+        expect(gate.writerSuperseded, isTrue);
+        expect(server.registerTakeovers, isEmpty);
+        expect(
+          await tester.runAsync(() => store.meta(reconnectOutboxKey)),
+          isNull,
+        );
+        if (surface != 'dashboard') continue;
+        await tester.tap(button);
+        await tester.pumpAndSettle();
+        superseded = false;
+        await tester.tap(find.text('다시 연결'));
+        // Dialog completion starts in the widget clock; SQLite finishes in the
+        // real event loop. Advance both clocks until the actual operation ends.
+        for (var i = 0; i < 100; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          if (server.registerTakeovers.isNotEmpty && !gate.takingOver) break;
+        }
+        await tester.pumpAndSettle();
+        expect(server.registerTakeovers, [true]);
+        expect(
+          gate.writerSuperseded,
+          isFalse,
+          reason:
+              'busy=${gate.takingOver}, notice=${gate.notice}, state=${gate.state.state}',
+        );
+        expect(registrations, 1);
+        expect(find.text(WriterReconnectNotice.message), findsNothing);
+        expect(tester.takeException(), isNull);
+        var notificationsDrained = false;
+        UserActionNotifier.setWriterSuperseded(
+          false,
+        ).then((_) => notificationsDrained = true);
+        for (var i = 0; i < 100 && !notificationsDrained; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+        }
+        expect(notificationsDrained, isTrue);
+      }
+    },
+  );
+
+  test(
+    '403 writer_superseded preserves original outbox; reconnect creates current-scope event, controller uploads it',
+    () async {
+      superseded = false;
+      await gate.refreshNow();
+      // Existing v2.6.4 report and its original connection are kept.
+      final captureResult = await capture(
+        u.adapter('수용'),
+        scope: await UploadScope.read(projectNamespace: u.kNs, store: store),
+        sourceReportId: 'R1',
+        trigger: 'realtime',
+        store: store,
+      );
+      await markPersonalSave(captureResult.eventId, true, store: store);
+      final id = captureResult.eventId!;
+      final original = (await store.db.query(
+        'source_journal',
+        where: 'event_id=?',
+        whereArgs: [id],
+      )).single;
+      var reject = true;
+      final bodies = <Map>[];
+      final client = MockClient((req) async {
+        final body = jsonDecode(req.body) as Map;
+        bodies.add(body);
+        if (reject) {
+          return http.Response(
+            jsonEncode({
+              'error': {'code': 'writer_superseded', 'retryable': false},
+            }),
+            403,
+          );
+        }
+        return http.Response(
+          jsonEncode({
+            'protocol': 1,
+            'request_id': 'req-2',
+            'results': [
+              for (final event in body['events'])
+                u.ackFor(event['event_id'] as String, 'accepted'),
+            ],
+          }),
+          200,
+        );
+      });
+      addTearDown(client.close);
+      CommunityUploader uploader() => CommunityUploader(
+        gate: LiveGateCheck(gate),
+        tokens: u.FakeTokens(),
+        appMode: () async => AppMode.standalone,
+        supabaseUrl: 'https://example.supabase.co',
+        publishableKey: 'sb_publishable_test',
+        clientVersion: '2.7.0',
+        httpClient: client,
+        openStore: () async => store,
+      );
+      final result = await uploader().requestCommunityUpload('realtime');
+      expect(result.result, 'writer_superseded');
+      expect(runMessage(result.result), '다른 휴대폰에서 공유 중이라 멈췄어요');
+      expect(uploadRunMessage(result), isNot(contains('알 수 없는')));
+      expect(uploadErrorText('blocked:writer_superseded'), contains('다른 휴대폰'));
+
+      expect(gate.writerSuperseded, isTrue);
+      expect((await store.db.query('outbox')).single['state'], 'blocked');
+      final blockedOriginal = (await store.db.query('source_journal')).single;
+      expect(blockedOriginal['payload_json'], original['payload_json']);
+      expect(blockedOriginal['event_id'], id);
+      expect(blockedOriginal['blocked_reason'], 'blocked:writer_superseded');
+      expect(original['connection_id'], 'old-connection');
+      reject = false;
+      final controller = CommunityUploadController();
+      addTearDown(controller.stop);
+      CommunityUploadHooks.registerBackgroundJobs = () async {
+        controller.start(() async => uploader());
+      };
+      CommunityUploadHooks.wakeUpload = controller.wake;
+      expect(await gate.requestTakeover(), isTrue);
+      await controller.idle();
+      expect(gate.writerSuperseded, isFalse);
+      expect(await store.meta(reconnectOutboxKey), isNull);
+      final journals = await store.db.query(
+        'source_journal',
+        orderBy: 'source_revision',
+      );
+      expect(journals, hasLength(2));
+      expect(journals.last['connection_id'], 'conn-1');
+      expect(journals.last['writer_epoch'], 3);
+      expect(journals.last['payload_json'], original['payload_json']);
+      expect(
+        journals.last['source_revision'] as int,
+        greaterThan(original['source_revision'] as int),
+      );
+      expect(journals.last['ack_status'], 'accepted');
+      expect((await store.db.query('outbox')).single['event_id'], id);
+      expect(bodies, hasLength(2));
+    },
+  );
+  test(
+    'v3 writer rejection uses same result, notification and display state without legacy fallback',
+    () async {
+      superseded = false;
+      await gate.refreshNow();
+      CommunityUploader.stagingBranchForTest = true;
+      CommunityUploader.v3RuntimeUploadForTest = (_, _, _, _, _) async =>
+          throw const V3Failure('writer_superseded', retryable: false);
+      addTearDown(() {
+        CommunityUploader.stagingBranchForTest = null;
+        CommunityUploader.v3RuntimeUploadForTest = null;
+      });
+      var legacyRequests = 0;
+      final client = MockClient((_) async {
+        legacyRequests++;
+        return http.Response('{}', 500);
+      });
+      addTearDown(client.close);
+      final uploader = CommunityUploader(
+        gate: LiveGateCheck(gate),
+        tokens: u.FakeTokens(),
+        appMode: () async => AppMode.standalone,
+        supabaseUrl: 'https://example.supabase.co',
+        publishableKey: 'sb_publishable_test',
+        clientVersion: '2.7.0',
+        httpClient: client,
+        openStore: () async => store,
+      );
+      final result = await uploader.requestCommunityUpload('manual');
+      expect(result.result, 'writer_superseded');
+      expect(gate.writerSuperseded, isTrue);
+      expect(legacyRequests, 0);
+      expect(notifications, hasLength(1));
+    },
+  );
+}

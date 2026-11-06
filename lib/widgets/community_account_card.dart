@@ -14,6 +14,7 @@ import '../community/kakao_logout.dart';
 import '../providers/report_provider.dart';
 import '../services/community_auth_service.dart';
 import 'community_card_parts.dart';
+import 'writer_reconnect_notice.dart';
 import 'community_candidate_confirmation.dart';
 import 'sr_snack_bar.dart';
 
@@ -624,6 +625,7 @@ class _CommunityShareSectionState extends State<_CommunityShareSection> {
                   _deviceName,
                 ),
               ),
+            WriterReconnectNotice(gate: _gate),
             if (_gate.writerConflict != null) ...[
               const SizedBox(height: 8),
               const CommunityNoticeBox(

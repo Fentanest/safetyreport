@@ -43,10 +43,15 @@ class LiveGateCheck
   final CommunityGate gate;
 
   @override
-  Future<bool> requireFresh() async => (await gate.requireFresh()).canEnter;
+  Future<bool> requireFresh() async =>
+      (await gate.requireFresh()).canEnter && !gate.writerSuperseded;
 
   @override
-  String? get blockedState => gate.canEnter ? null : gate.state.state;
+  String? get blockedState => gate.writerSuperseded
+      ? 'writer_superseded'
+      : gate.canEnter
+      ? null
+      : gate.state.state;
 
   @override
   void invalidate(String reason) => gate.invalidate(reason);

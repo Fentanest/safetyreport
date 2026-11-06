@@ -46,7 +46,15 @@ class ConsentHistory {
         await store.releaseLease(lease, owner);
       }
     });
-    _writes[account] = operation.catchError((Object _) {});
+    // A completed barrier must not retain an old caller's Zone. Keep only the
+    // newest pending operation, so concurrent writes remain ordered and a
+    // failed operation still releases the queue for its successor.
+    late final Future<void> tail;
+    void completed() {
+      if (identical(_writes[account], tail)) _writes.remove(account);
+    }
+    tail = operation.then<void>((_) => completed(), onError: (Object _, StackTrace _) => completed());
+    _writes[account] = tail;
     return operation;
   }
 
