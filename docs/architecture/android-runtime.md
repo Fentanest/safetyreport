@@ -4,6 +4,13 @@
 > 본문은 원문을 **그대로** 옮겼다. 코드와 달라진 부분은 아래 "코드 대조 정정"에만 적고 원문은 고치지 않았다.
 > 원본 전체 사본: [legacy-claude-reference.md](legacy-claude-reference.md) · 제목별 대응표: [README.md](README.md)
 
+## 코드 대조 정정: DB 백업 저장 폴더 (2026-11-06)
+
+- Android 10 이상 수동 DB 백업은 `Documents/mysafetyreport/`에 저장한다. staging은 `Documents/mysafetyreport-staging/`를 사용한다. Flutter에서 `AppStoragePaths.exportsDisplayLabel`을 전달하고 Kotlin은 Documents를 허용하는 `MediaStore.Files`의 `VOLUME_EXTERNAL_PRIMARY`에 새 항목을 만든다. 기본 저장소를 명시하여 `exportsRoot`의 저장소와 맞춘다([MediaStore 볼륨](https://developer.android.com/reference/android/provider/MediaStore#VOLUME_EXTERNAL_PRIMARY)). `Downloads` 컬렉션은 Documents 경로를 허용하지 않는다([Android MediaProvider 구현](https://android.googlesource.com/platform/packages/providers/MediaProvider/+/1de5478543444d53e5c6b5f682190f87fcfe2e64/src/com/android/providers/media/MediaProvider.java)).
+- 저장 중에는 pending으로 두고 복사·길이 확인 뒤 완료한다. 실패하면 이번에 만든 항목만 삭제한다. 실제 provider가 정한 이름·위치를 완료 안내에 사용한다. 기존 `downloads` 채널 필드는 MediaStore URI 여부로 유지하며 과거 Download 완료 알림도 계속 지원한다. Documents URI를 문서 URI로 바꾸지 못하면 다운로드 화면 대신 파일 선택기를 연다.
+- Android 7~9는 기존 `ACTION_CREATE_DOCUMENT` 위치 선택·취소·복사 처리를 유지한다. 새 저장소 권한은 추가하지 않는다.
+- 파일 관리 목록은 기존 exportsRoot의 모든 파일에 더해 Documents와 Download의 루트 `.db` 및 해당 짝 파일을 읽는다. 같은 경로는 한 번만 읽고, 이름이 같아도 다른 경로의 백업은 각각 표시한다. 추가 폴더의 `raw_details`·다른 하위 폴더는 읽지 않으며, 읽기용 폴더를 만들거나 기존 백업을 옮기거나 지우지 않는다. staging은 staging 폴더만 읽는다. 다른 내보내기의 기존 Documents→Download 대체 저장 동작은 유지한다.
+
 ## 코드 대조 정정: 동기화 FGS 정상 종료와 화면 상태 (2026-11-06, D134)
 
 - 마지막 `releaseFgs`는 Dart의 `_fgsOwner`를 먼저 비운 뒤, 저장한 owner로 `stopSyncFgs`를 호출한다. 네이티브의 정상 `onDestroy`가 즉시 또는 다음 실행 중에 도착해도 실패로 처리하지 않는다. 참조가 없는 추가 release는 아무 작업도 하지 않는다.

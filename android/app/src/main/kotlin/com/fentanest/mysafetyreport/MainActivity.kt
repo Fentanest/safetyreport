@@ -510,7 +510,8 @@ class MainActivity : FlutterFragmentActivity() {
                             if (Build.VERSION.SDK_INT >= 29) {
                                 Thread {
                                     try {
-                                        val data = DbExportLocation.publish(this, source, filename)
+                                        val data = DbExportLocation.publish(this, source, filename,
+                                            call.argument<String>("directory") ?: "")
                                         runOnUiThread { result.success(data) }
                                     } catch (e: Exception) { runOnUiThread { result.error("DB_EXPORT", e.message, null) } }
                                 }.start()

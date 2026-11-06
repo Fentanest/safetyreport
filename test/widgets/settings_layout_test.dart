@@ -188,7 +188,7 @@ void main() {
       expectInSection(tester, find.text('백그라운드 서버 연결'), 'connection');
       expectInSection(tester, find.text('DB 백업 (다운로드)'), 'data');
       expect(
-        find.textContaining('Android 10 이상: Download/mysafetyreport/'),
+        find.textContaining('Android 10 이상: Documents/mysafetyreport/'),
         findsOneWidget,
       );
       expect(

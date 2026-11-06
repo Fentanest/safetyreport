@@ -54,7 +54,7 @@ Provider의 `datasetEpoch`는 모드·계정·주소/키·게이트·Standalone 
 
 ## 완료된 DB 파일과 파일 앱
 
-Client는 정상 서버 DB를 `.part` 스트리밍→완료 임시 파일로 만들고, Standalone은 기존 정상 snapshot 내보내기를 이용한다. 운영 DB 경로를 외부로 전달하지 않는다. Kotlin은 canonical 경로가 앱 cache 아래인 완료 `.db`만 받는다. Android 29+는 MediaStore Downloads `Download/mysafetyreport/`, IS_PENDING=1, 64KiB stream, 길이 확인, IS_PENDING=0 순서다. 취소·오류 시 미완료본을 삭제한다. Android 28 이하는 SAF CREATE_DOCUMENT의 실제 선택 URI를 사용한다. 광범위 폴더/전체 저장소 권한은 추가하지 않는다.
+Client는 정상 서버 DB를 `.part` 스트리밍→완료 임시 파일로 만들고, Standalone은 기존 정상 snapshot 내보내기를 이용한다. 운영 DB 경로를 외부로 전달하지 않는다. Kotlin은 canonical 경로가 앱 cache 아래인 완료 `.db`만 받는다. Android 29+는 MediaStore Files의 기본 저장소(VOLUME_EXTERNAL_PRIMARY)에 `Documents/mysafetyreport/`(staging은 `Documents/mysafetyreport-staging/`)로 저장한다. 경로 이름은 Dart의 `AppStoragePaths.exportsDisplayLabel`을 전달해 다른 파일의 기본 저장 폴더와 맞춘다. IS_PENDING=1, 64KiB stream, 길이 확인, IS_PENDING=0 순서다. 취소·오류 시 미완료본을 삭제한다. Android 28 이하는 SAF CREATE_DOCUMENT의 실제 선택 URI를 사용한다. 광범위 폴더/전체 저장소 권한은 추가하지 않는다.
 
 완료 결과는 실제 content URI·파일명·저장 위치다. foreground는 완료 Snackbar의 위치 열기와 자동 파일 화면 전환, background는 완료 알림 클릭으로 연다. MediaStore가 돌려준 실제 document URI를 얻을 수 있으면 EXTRA_INITIAL_URI로 시작하고, 얻을 수 없으면 시스템 Downloads/문서 화면으로 대체한다. URI를 파일 경로로 추측하지 않는다. 파일 강조는 파일 앱마다 달라 보장하지 않는다. 위치 열기 실패는 파일명/위치와 파일 열기·공유 대체 동작을 보여 준다.
 

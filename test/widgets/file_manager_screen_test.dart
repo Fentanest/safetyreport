@@ -195,7 +195,8 @@ void main() {
             closeTo(324, 1),
           );
           expect(find.text('앱 내부'), findsOneWidget);
-          expect(find.text('문서 폴더'), findsNWidgets(3));
+          expect(find.text('문서 폴더'), findsNWidgets(2));
+          expect(find.text('문서·다운로드 폴더'), findsOneWidget);
           expect(find.text('기타'), findsNothing);
           expect(tester.takeException(), isNull);
           await checkTargets(tester);
@@ -374,7 +375,7 @@ void main() {
       expect(find.text('이 신고 열기'), findsNothing);
       await tester.tap(find.text('삭제'));
       await tester.pumpAndSettle();
-      expect(find.text('문서 폴더에서 삭제한 파일은 되돌릴 수 없어요.'), findsOneWidget);
+      expect(find.text('삭제한 파일은 되돌릴 수 없어요.'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
       await pump(tester, FakeSource([]), folder: FileFolder.raw);
       expect(find.text('저장된 원본으로 파일 만들기'), findsOneWidget);

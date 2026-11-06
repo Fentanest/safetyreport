@@ -25,8 +25,7 @@ import 'file_browser_screen.dart' show formatFileSize, mimeForPath;
 import 'raw_detail_view_screen.dart';
 import 'work_log_screen.dart';
 
-const _rawNotice =
-    '신고 상세를 받을 때마다 자동으로 저장돼요. 앱을 지우면 함께 지워지니, 남겨 둘 파일은 내보내 두세요.';
+const _rawNotice = '신고 상세를 받을 때마다 자동으로 저장돼요. 앱을 지우면 함께 지워지니, 남겨 둘 파일은 내보내 두세요.';
 const _documentsNotice =
     '다른 앱이나 예전에 설치한 앱이 만든 파일은 이 화면에 보이지 않을 수 있어요. 백업 복원은 설정 > DB 복원에서 파일을 직접 골라 주세요.';
 
@@ -317,7 +316,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
         content: Text(
           [
             if (raw) '앱에 저장된 신고 원본은 남아 있어서 언제든 다시 만들 수 있어요.',
-            if (documents) '문서 폴더에서 삭제한 파일은 되돌릴 수 없어요.',
+            if (documents) '삭제한 파일은 되돌릴 수 없어요.',
             if (files.any((f) => f.companions.isNotEmpty))
               'DB 백업과 함께 쓰는 파일(-wal/-shm)도 같이 삭제돼요.',
           ].join('\n\n'),
@@ -477,7 +476,9 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
     } on ExcelExportCancelled {
       if (mounted) showSrSnack(context, '내보내기를 취소했어요.');
     } catch (e) {
-      if (mounted) showSrSnack(context, '내보내지 못했어요: $e', kind: SrSnackKind.error);
+      if (mounted) {
+        showSrSnack(context, '내보내지 못했어요: $e', kind: SrSnackKind.error);
+      }
     } finally {
       _excelCancel = null;
       if (mounted) setState(() => _work = null);
@@ -819,7 +820,11 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
                             borderRadius: BorderRadius.circular(SrRadius.pill),
                           ),
                           child: Text(
-                            f == FileFolder.raw ? '앱 내부' : '문서 폴더',
+                            f == FileFolder.raw
+                                ? '앱 내부'
+                                : f == FileFolder.backup
+                                ? '문서·다운로드 폴더'
+                                : '문서 폴더',
                             style: SrTextStyles.caption,
                           ),
                         ),

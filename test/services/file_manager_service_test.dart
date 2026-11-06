@@ -17,6 +17,18 @@ class _Paths extends PathProviderPlatform {
   Future<String?> getApplicationSupportPath() async => root;
 }
 
+class _PublicBackupSource extends FileManagerSource {
+  _PublicBackupSource(this.raw, this.exports, this.backups);
+  final Directory raw, exports;
+  final List<Directory> backups;
+  @override
+  Future<Directory> rawDirectory() async => raw;
+  @override
+  Future<Directory> exportsDirectory() async => exports;
+  @override
+  Future<List<Directory>> backupDirectories() async => backups;
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory temp, raw, exports;
@@ -114,6 +126,105 @@ void main() {
       );
     },
   );
+  test(
+    'both public backup folders retain same names and their own companions',
+    () async {
+      final docs = await Directory(
+        '${temp.path}/Documents/mysafetyreport',
+      ).create(recursive: true);
+      final downloads = await Directory(
+        '${temp.path}/Download/mysafetyreport',
+      ).create(recursive: true);
+      final before = <String, List<int>>{};
+      for (final dir in [docs, downloads]) {
+        for (final name in [
+          'backup_data_1234567890123.db',
+          'backup_data_1234567890123.db-wal',
+        ]) {
+          final file = File('${dir.path}/$name');
+          final bytes = '${dir.path}:$name'.codeUnits;
+          await file.writeAsBytes(bytes);
+          before[file.path] = bytes;
+        }
+      }
+      await Directory('${downloads.path}/raw_details').create();
+      await File(
+        '${downloads.path}/raw_details/private.json',
+      ).writeAsString('old raw');
+      await File('${downloads.path}/old.xlsx').writeAsString('old export');
+      final inventory = scanFileInventory(
+        raw.path,
+        docs.path,
+        backupPaths: [
+          docs.path,
+          downloads.path,
+          '${downloads.path}/.',
+          '${temp.path}/absent',
+        ],
+      );
+      expect(inventory.errors, isEmpty);
+      final scanned = await _PublicBackupSource(raw, docs, [
+        docs,
+        downloads,
+      ]).scan();
+      expect(
+        scanned.entries.map((f) => f.path).toSet(),
+        inventory.entries.map((f) => f.path).toSet(),
+      );
+      final backups = queryManagedFiles(
+        inventory.entries,
+        folder: FileFolder.backup,
+      );
+      expect(backups, hasLength(2));
+      expect(backups.map((f) => f.location).toSet(), {'문서 폴더', '다운로드 폴더'});
+      expect(backups.expand((f) => f.paths).toSet(), before.keys.toSet());
+      for (final backup in backups) {
+        expect(backup.companions, ['${backup.path}-wal']);
+        expect(
+          backup.size,
+          before[backup.path]!.length + before['${backup.path}-wal']!.length,
+        );
+      }
+      expect(
+        queryManagedFiles(inventory.entries, search: 'backup_data'),
+        hasLength(2),
+      );
+      expect(
+        inventory.entries.any(
+          (f) => f.name == 'old.xlsx' || f.name == 'private.json',
+        ),
+        isFalse,
+      );
+      for (final entry in before.entries) {
+        expect(await File(entry.key).readAsBytes(), entry.value);
+      }
+      // Documents is still read for backups when ordinary exports use Download fallback.
+      final fallback = scanFileInventory(
+        raw.path,
+        downloads.path,
+        backupPaths: [docs.path, downloads.path],
+      );
+      expect(
+        queryManagedFiles(fallback.entries, folder: FileFolder.backup),
+        hasLength(2),
+      );
+      expect(fallback.entries.where((f) => f.name == 'old.xlsx'), hasLength(1));
+    },
+  );
+
+  test(
+    'public backup read roots follow the compiled flavor without creating folders',
+    () {
+      final roots = AppStoragePaths.exportRootsForReading
+          .map((d) => d.path)
+          .toList();
+      expect(roots, [
+        '/storage/emulated/0/${AppStoragePaths.exportsDisplayLabel}',
+        '/storage/emulated/0/${AppStoragePaths.exportsDisplayLabel.replaceFirst('Documents/', 'Download/')}',
+      ]);
+    },
+  );
+
   test('backup dates accept milliseconds and microseconds only', () {
     final date = DateTime(2026, 9, 27, 17);
     for (final name in [

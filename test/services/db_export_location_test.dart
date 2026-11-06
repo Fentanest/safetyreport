@@ -1,16 +1,18 @@
 import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/services/db_export_location.dart';
+import 'package:safetyreport/services/app_storage_paths.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const channel = MethodChannel('com.fentanest.mysafetyreport/permissions');
   const saved = SavedDbExport(
-    uri: 'content://downloads/42',
+    uri: 'content://media/external/file/42',
     filename: 'fixture.db',
-    location: 'Download/mysafetyreport/fixture.db',
+    location: 'Documents/mysafetyreport/',
     downloads: true,
   );
   final calls = <MethodCall>[];
@@ -36,6 +38,7 @@ void main() {
       expect(calls.single.arguments, {
         'path': '/fixture/cache/fixture.db',
         'filename': 'fixture.db',
+        'directory': '${AppStoragePaths.exportsDisplayLabel}/',
       });
       expect(
         await DbExportLocation.publish(File('/fixture/cache/fixture.db')),

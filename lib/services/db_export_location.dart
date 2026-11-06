@@ -1,8 +1,11 @@
 import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
+
 import '../widgets/sr_snack_bar.dart';
+import 'app_storage_paths.dart';
 
 class SavedDbExport {
   final String uri, filename, location;
@@ -29,7 +32,7 @@ class SavedDbExport {
 
 class DbExportLocation {
   static const backupLocationHint =
-      'Android 10 이상: Download/mysafetyreport/\nAndroid 7~9: 저장할 위치를 직접 선택해요.';
+      'Android 10 이상: ${AppStoragePaths.exportsDisplayLabel}/\nAndroid 7~9: 저장할 위치를 직접 선택해요.';
 
   static const _channel = MethodChannel(
     'com.fentanest.mysafetyreport/permissions',
@@ -42,7 +45,11 @@ class DbExportLocation {
   static Future<SavedDbExport?> publish(File source) async {
     final result = await _channel.invokeMapMethod<Object?, Object?>(
       'publishDbExport',
-      {'path': source.path, 'filename': source.uri.pathSegments.last},
+      {
+        'path': source.path,
+        'filename': source.uri.pathSegments.last,
+        'directory': '${AppStoragePaths.exportsDisplayLabel}/',
+      },
     );
     return result == null ? null : SavedDbExport.fromMap(result);
   }

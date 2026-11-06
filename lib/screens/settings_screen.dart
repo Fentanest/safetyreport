@@ -1806,7 +1806,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ],
                     const SizedBox(height: 14),
                     Text(
-                      '현재 기기(또는 서버)의 데이터를 파일로 백업합니다.\n${DbExportLocation.backupLocationHint}',
+                      '이 휴대폰의 데이터를 파일로 백업해요.\n${DbExportLocation.backupLocationHint}',
                       style: TextStyle(
                         fontSize: 12,
                         color: mutedColor,

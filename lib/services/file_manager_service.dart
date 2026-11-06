@@ -48,7 +48,11 @@ class ManagedFile {
   final List<String> companions;
   String get name => p.basename(path);
   String get title => folder == FileFolder.backup ? backupTitle(name) : name;
-  String get location => folder == FileFolder.raw ? '앱 내부' : '문서 폴더';
+  String get location => folder == FileFolder.raw
+      ? '앱 내부'
+      : p.split(path).contains('Download')
+      ? '다운로드 폴더'
+      : '문서 폴더';
   String get reportId => p.basenameWithoutExtension(path);
   List<String> get paths => [path, ...companions];
 }
@@ -70,9 +74,8 @@ String fileDayLabel(DateTime date, DateTime now) {
   final today = DateTime(now.year, now.month, now.day);
   if (day == today) return '오늘';
   if (day == DateTime(today.year, today.month, today.day - 1)) return '어제';
-  return DateFormat(
-    date.year == now.year ? 'M월 d일' : 'yyyy년 M월 d일',
-  ).format(date);
+  return DateFormat(date.year == now.year ? 'M월 d일' : 'yyyy년 M월 d일')
+      .format(date);
 }
 
 const fileShareLimit = 100;
@@ -91,10 +94,15 @@ class FileManagerSource {
   const FileManagerSource();
   Future<Directory> rawDirectory() => AppStoragePaths.rawDetailsDirectory();
   Future<Directory> exportsDirectory() async => AppStoragePaths.exportsRoot();
+  Future<List<Directory>> backupDirectories() async =>
+      AppStoragePaths.exportRootsForReading;
   Future<FileInventory> scan() async {
     final raw = await rawDirectory();
     final exports = await exportsDirectory();
-    return Isolate.run(() => scanFileInventory(raw.path, exports.path));
+    final backupPaths = (await backupDirectories()).map((d) => d.path).toList();
+    return Isolate.run(
+      () => scanFileInventory(raw.path, exports.path, backupPaths: backupPaths),
+    );
   }
 
   Future<List<ManagedFile>> query(
@@ -160,16 +168,26 @@ class FileManagerSource {
   }
 }
 
-FileInventory scanFileInventory(String rawPath, String exportsPath) {
+FileInventory scanFileInventory(
+  String rawPath,
+  String exportsPath, {
+  List<String> backupPaths = const [],
+}) {
   final entries = <ManagedFile>[];
   final errors = <String>[];
-  void walk(String directory, FileFolder folder, {bool root = false}) {
+  void walk(
+    String directory,
+    FileFolder folder, {
+    bool root = false,
+    bool backupsOnly = false,
+  }) {
     try {
       final entities = Directory(directory).listSync(followLinks: false);
       final names = entities.map((e) => p.basename(e.path)).toSet();
       for (final entity in entities) {
         final name = p.basename(entity.path);
         if (root && name == AppStoragePaths.rawDetailsSubdir) continue;
+        if (backupsOnly && (entity is! File || !name.endsWith('.db'))) continue;
         if (root &&
             RegExp(r'\.db-(wal|shm|journal)$').hasMatch(name) &&
             names.contains(
@@ -227,6 +245,14 @@ FileInventory scanFileInventory(String rawPath, String exportsPath) {
 
   walk(rawPath, FileFolder.raw);
   walk(exportsPath, FileFolder.other, root: true);
+  final scanned = {p.normalize(p.absolute(exportsPath))};
+  for (final path in backupPaths) {
+    if (!scanned.add(p.normalize(p.absolute(path)))) continue;
+    // An absent old folder is normal. Existing unreadable folders still report an error.
+    if (Directory(path).existsSync()) {
+      walk(path, FileFolder.other, root: true, backupsOnly: true);
+    }
+  }
   return FileInventory(entries, errors: errors);
 }
 

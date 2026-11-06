@@ -20,7 +20,6 @@ import java.io.File
 
 /** Only finalized export snapshots in the app cache can be published. */
 object DbExportLocation {
-    private const val DIRECTORY = "Download/mysafetyreport/"
     fun source(context: Context, path: String): File {
         val file = File(path).canonicalFile
         require(file.path.startsWith(context.cacheDir.canonicalPath + File.separator)) {
@@ -31,27 +30,32 @@ object DbExportLocation {
     }
 
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
-    fun publish(context: Context, source: File, filename: String): Map<String, Any> {
+    fun publish(context: Context, source: File, filename: String, directory: String): Map<String, Any> {
         check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+        // Dart supplies AppStoragePaths' flavor-specific Documents root. Downloads
+        // rejects Documents paths, so use the general Files collection instead.
+        require(directory in setOf("Documents/mysafetyreport/", "Documents/mysafetyreport-staging/")) {
+            "백업을 저장할 폴더가 올바르지 않아요."
+        }
         val resolver = context.contentResolver
         val values = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, File(filename).name)
-            put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
-            put(MediaStore.Downloads.RELATIVE_PATH, DIRECTORY)
-            put(MediaStore.Downloads.IS_PENDING, 1)
+            put(MediaStore.MediaColumns.DISPLAY_NAME, File(filename).name)
+            put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, directory)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
-        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-            ?: error("다운로드 저장 위치를 만들 수 없습니다.")
+        val uri = resolver.insert(MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
+            ?: error("백업을 저장할 폴더를 만들지 못했어요.")
         try {
             copy(context, source, uri)
-            val completed = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+            val completed = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
             check(resolver.update(uri, completed, null, null) == 1)
             var actualName = File(filename).name
-            var actualLocation = DIRECTORY
-            resolver.query(uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME, MediaStore.Downloads.RELATIVE_PATH), null, null, null)?.use {
+            var actualLocation = directory
+            resolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.RELATIVE_PATH), null, null, null)?.use {
                 if (it.moveToFirst()) { actualName = it.getString(0); actualLocation = it.getString(1) }
             }
-            return mapOf("uri" to uri.toString(), "filename" to actualName, "location" to actualLocation, "downloads" to true)
+            return mapOf("uri" to uri.toString(), "filename" to actualName, "location" to actualLocation, "downloads" to true) // Existing channel flag means a MediaStore URI, including Files.
         } catch (e: Exception) {
             resolver.delete(uri, null, null)
             throw e
@@ -70,11 +74,15 @@ object DbExportLocation {
         val document = if (!downloads) uri else try {
             if (Build.VERSION.SDK_INT >= 29) MediaStore.getDocumentUri(context, uri) else null
         } catch (_: Exception) { null }
-        if (document == null) return Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)
+        // Keep old Download notifications useful, but never send Documents
+        // exports to the Downloads screen when a provider cannot convert the URI.
+        if (document == null && uri.pathSegments.contains("downloads")) {
+            return Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)
+        }
         return Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
-            if (Build.VERSION.SDK_INT >= 26) putExtra(DocumentsContract.EXTRA_INITIAL_URI, document)
+            if (Build.VERSION.SDK_INT >= 26 && document != null) putExtra(DocumentsContract.EXTRA_INITIAL_URI, document)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }
@@ -129,7 +137,7 @@ object DbExportLocation {
         var actualLocation = location
         // Older completion notifications did not include these fields. Read the real provider.
         try {
-            val columns = if (downloads) arrayOf(OpenableColumns.DISPLAY_NAME, MediaStore.Downloads.RELATIVE_PATH)
+            val columns = if (downloads) arrayOf(OpenableColumns.DISPLAY_NAME, MediaStore.MediaColumns.RELATIVE_PATH)
                 else arrayOf(OpenableColumns.DISPLAY_NAME)
             activity.contentResolver.query(uri, columns, null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) {
