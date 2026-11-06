@@ -12,7 +12,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
   testWidgets(
-    'raw progress shows available denominator, unavailable and retry',
+    'raw hold offers retry without enrichment task totals',
     (tester) async {
       var retried = 0;
       await tester.pumpWidget(
@@ -39,8 +39,9 @@ void main() {
           ),
         ),
       );
-      expect(find.textContaining('신고 내용 보내기 1/2건'), findsOneWidget);
-      expect(find.textContaining('휴대폰에 내용이 없는 신고 1건'), findsOneWidget);
+      expect(find.text('일부 신고 내용을 보내지 못했어요'), findsOneWidget);
+      expect(find.textContaining('다시 받아 채운'), findsNothing);
+      expect(find.textContaining('채우지 못한'), findsNothing);
       await tester.tap(find.byType(ExpansionTile));
       await tester.pumpAndSettle();
       await tester.tap(find.text('신고 내용 다시 보내기'));

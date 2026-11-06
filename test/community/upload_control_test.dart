@@ -189,6 +189,7 @@ class Harness {
     final c = await captureFn(
         location == null ? adapter() : adapter(location: location),
         sourceReportId: rid, trigger: 'realtime', store: store, scope: await UploadScope.read(store: store, projectNamespace: kNs));
+    await markPersonalSave(c.eventId, true, store: store);
     return c.eventId!;
   }
 

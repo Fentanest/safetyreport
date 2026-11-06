@@ -1,4 +1,5 @@
 import '../services/app_storage_scope.dart';
+import '../community/community_store.dart';
 import '../services/db_export_location.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -635,7 +636,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return true;
   }
 
-  Future<void> _backupDb() async {
+  Future<void> _backupDb({bool sharingRecords = false}) async {
     if (_isBackingUpDb) return;
     if (_blockedByRebuild('DB 백업을')) return;
     setState(() => _isBackingUpDb = true);
@@ -647,11 +648,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final isStandalone = p.appMode == AppMode.standalone;
 
       final fileName =
-          'backup_data_${DateTime.now().millisecondsSinceEpoch}.db';
+          '${sharingRecords ? 'sharing_records' : 'backup_data'}_${DateTime.now().millisecondsSinceEpoch}.db';
       final targetFile = await DbExportLocation.stage(fileName);
       staged = targetFile;
 
-      if (isStandalone) {
+      if (sharingRecords) {
+        await (await CommunityStore.open()).exportDiagnostics(targetFile.path);
+      } else if (isStandalone) {
         await LocalDbService.exportBackup(targetFile.path);
       } else {
         final api = ApiService(baseUrl: p.baseUrl, apiKey: p.apiKey);
@@ -686,7 +689,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
       }
     } catch (e) {
       if (mounted) {
-        showSrSnack(context, 'DB를 백업하지 못했어요: $e', kind: SrSnackKind.error);
+        showSrSnack(
+          context,
+          '파일을 저장하지 못했어요. 잠시 뒤 다시 시도해 주세요.',
+          kind: SrSnackKind.error,
+        );
       }
     } finally {
       if (staged != null && await staged.exists()) await staged.delete();
@@ -1851,6 +1858,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               onPressed: _backupDb,
                             ),
                     ),
+                    if (provider.appMode == AppMode.standalone) ...[
+                      const SizedBox(height: 8),
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          icon: const Icon(Icons.save_alt, size: 18),
+                          label: const Text('공유 기록 저장'),
+                          onPressed: _isBackingUpDb
+                              ? null
+                              : () => _backupDb(sharingRecords: true),
+                        ),
+                      ),
+                      const Text(
+                        '공유 문제를 확인할 때 쓰는 파일이에요. 신고 내용과 공유 기록이 들어 있어요. DB 복원에는 쓰지 않아요.',
+                        style: TextStyle(fontSize: 12, height: 1.5),
+                      ),
+                    ],
                     const SizedBox(height: 8),
                     SizedBox(
                       width: double.infinity,

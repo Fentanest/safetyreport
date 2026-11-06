@@ -59,7 +59,7 @@ void main() {
       String? projection}) async {
     await store.db.insert('source_journal', {
       'event_id': eventId,
-      'project_namespace': 'ns',
+      'project_namespace': projectNamespace('https://example.supabase.co'),
       'local_dataset_id': 'local-1',
       'dataset_key': 'd1',
       'source_report_id': 'r-$eventId',
@@ -73,10 +73,16 @@ void main() {
       'payload_sha256': 'x',
       'eligible': 1,
       'contributor_fingerprint': _fp,
+      'consent_grant_id': 'g1',
+      'personal_save_state': 'saved',
       if (ackStatus case final v) 'ack_status': v,
       if (ackedAt case final v) 'acked_at': v,
       if (projection case final v) 'projection_status': v,
       if (blockedReason case final v) 'blocked_reason': v,
+    });
+    await store.db.insert('report_latest', {
+      'local_dataset_id': 'local-1', 'source_report_id': 'r-$eventId',
+      'event_id': eventId, 'payload_sha256': 'x', 'eligible': 1, 'source_generation': 0,
     });
     if (state != null) {
       await store.db.insert('outbox', {
@@ -150,6 +156,7 @@ void main() {
         path: '${dir.path}/community.db',
         factory: databaseFactoryFfi);
     await store.setContext(_ctx());
+    await store.setMeta('local_dataset_id', 'local-1');
     CommunityUploader.stagingBranchForTest = true;
     addTearDown(() {
       CommunityUploader.stagingBranchForTest = null;
@@ -170,6 +177,7 @@ void main() {
     final s = await uploader().uploadStatus();
     // 구 코드면 pending 20(legacy 10 + v3 waiting 10)이 나온다.
     expect(s.pending, 10);
+    expect(s.countsAreReports, isFalse);
     expect(s.stored, 10);
     expect(s.published, 10);
     expect(s.lastCentralAckAt, '2026-10-22T00:00:00Z');
@@ -216,6 +224,7 @@ void main() {
     );
     final s = await uploader().uploadStatus();
     expect(s.stored, 2);
+    expect(s.countsAreReports, isTrue);
     expect(s.lastCentralAckAt, '2026-10-21T00:00:00Z');
     expect(s.nextRetryAt, '2026-01-01T00:00:00Z');
     expect(s.authRequired, 1);
@@ -241,9 +250,6 @@ void main() {
     }
     final s = await uploader().uploadStatus();
     expect(s.unreadSources, 2);
-    // 패널이 읽히는 곳에 같은 문구로 보인다.
-    final panel =
-        File('lib/widgets/community_upload_panel.dart').readAsStringSync();
-    expect(panel, contains('휴대폰에서 내용을 읽지 못한 신고 \${data.unreadSources}건(다시 시도하고 있어요)'));
+    // This is a source diagnostic, not a report total for the user panel.
   });
 }

@@ -66,6 +66,28 @@ void main() {
     },
   );
   test(
+    'sharing diagnostic file is visible with companions but never described as a restore backup',
+    () async {
+      final names = [
+        'sharing_records_1793937770336.db',
+        'sharing_records_1793937770336.db-wal',
+      ];
+      for (final name in names) {
+        await File('${exports.path}/$name').writeAsString('synthetic');
+      }
+      final files = scanFileInventory(raw.path, exports.path).files;
+      expect(files, hasLength(1));
+      expect(files.single.title, '공유 기록 (문제 확인용)');
+      expect(files.single.folder, FileFolder.other);
+      expect(files.single.companions, ['${exports.path}/${names.last}']);
+      expect(queryManagedFiles(files, folder: FileFolder.backup), isEmpty);
+      for (final name in names) {
+        expect(await File('${exports.path}/$name').readAsString(), 'synthetic');
+      }
+    },
+  );
+
+  test(
     'classification groups db companions; retains all other files and empty folders; excludes legacy raw',
     () async {
       for (final name in [

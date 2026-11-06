@@ -1,7 +1,8 @@
 import 'backfill_store.dart' show backfillSchema;
 // 커뮤니티 공유용 로컬 저장소 `community.db` (contracts/community-ingest/local-store.md).
 //
-// 개인 DB(mysafetyreport.db)와 별도 파일이다. DB 백업·복원·서버 DB 가져오기·clearAll 은 이 파일을 건드리지 않는다.
+// 개인 DB와 별도 파일이다. 일반 DB 백업·복원·clearAll은 이 파일을 건드리지 않는다.
+// 공유 기록 내보내기는 별도 진단 사본만 만들며 복원하거나 연결을 활성화하지 않는다.
 // 앱 isolate 와 Workmanager 백그라운드 isolate 가 함께 열 수 있다 → WAL + busy_timeout, 쓰기는 짧은 트랜잭션,
 // 동시 업로드·초기화는 leases 표로 막는다. 비밀(토큰·연결 비밀)은 여기에 두지 않는다(secure storage).
 import 'dart:convert';
@@ -11,6 +12,7 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 import '../services/sqlite_connection.dart';
+import '../services/database_snapshot.dart';
 
 const int communityStoreSchemaVersion = 5;
 const String communityStoreFileName = 'community.db';
@@ -322,6 +324,12 @@ class CommunityStore {
     }
     return newId;
   }
+
+  /// Includes committed WAL rows, all scopes, ACKs and deletion markers from
+  /// one SQLite snapshot. This is diagnostic evidence, not a restorable session.
+  Future<void> exportDiagnostics(String target) => db.transaction((tx) async {
+    await copyReadOnlyDatabaseSnapshot(path, target, sourceSnapshot: tx);
+  }, exclusive: false);
 
   /// 트랜잭션 안에서만. 로컬 데이터셋 단조 증가 revision.
   Future<int> nextRevision(Transaction tx) async {

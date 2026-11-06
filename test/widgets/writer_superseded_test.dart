@@ -53,6 +53,7 @@ void main() {
 
   CommunityGate makeGate() => CommunityGate(
     config: testAuthConfig(),
+    projectNamespace: () => u.kNs,
     auth: auth,
     store: store,
     accountClient: server.accountClient(),
@@ -319,112 +320,131 @@ void main() {
     },
   );
 
-  test(
-    '403 writer_superseded preserves original outbox; reconnect creates current-scope event, controller uploads it',
-    () async {
-      superseded = false;
-      await gate.refreshNow();
-      // Existing v2.6.4 report and its original connection are kept.
-      final captureResult = await capture(
-        u.adapter('수용'),
-        scope: await UploadScope.read(projectNamespace: u.kNs, store: store),
-        sourceReportId: 'R1',
-        trigger: 'realtime',
-        store: store,
-      );
-      await markPersonalSave(captureResult.eventId, true, store: store);
-      final id = captureResult.eventId!;
-      final original = (await store.db.query(
-        'source_journal',
-        where: 'event_id=?',
-        whereArgs: [id],
-      )).single;
-      var reject = true;
-      final bodies = <Map>[];
-      final client = MockClient((req) async {
-        final body = jsonDecode(req.body) as Map;
-        bodies.add(body);
-        if (reject) {
-          return http.Response(
-            jsonEncode({
-              'error': {'code': 'writer_superseded', 'retryable': false},
-            }),
-            403,
-          );
-        }
-        return http.Response(
-          jsonEncode({
-            'protocol': 1,
-            'request_id': 'req-2',
-            'results': [
-              for (final event in body['events'])
-                u.ackFor(event['event_id'] as String, 'accepted'),
-            ],
-          }),
-          200,
+  for (final legacyMismatch in [false, true]) {
+    test(
+      'writer reconnect uploads once after ACK: context_mismatch=$legacyMismatch',
+      () async {
+        // This scenario verifies the legacy queue in both compiled flavors.
+        CommunityUploader.stagingBranchForTest = false;
+        addTearDown(() => CommunityUploader.stagingBranchForTest = null);
+        superseded = false;
+        await gate.refreshNow();
+        // Existing v2.6.4 report and its original connection are kept.
+        final captureResult = await capture(
+          u.adapter('수용'),
+          scope: await UploadScope.read(projectNamespace: u.kNs, store: store),
+          sourceReportId: 'R1',
+          trigger: 'realtime',
+          store: store,
         );
-      });
-      addTearDown(client.close);
-      CommunityUploader uploader() => CommunityUploader(
-        gate: LiveGateCheck(gate),
-        tokens: u.FakeTokens(),
-        appMode: () async => AppMode.standalone,
-        supabaseUrl: 'https://example.supabase.co',
-        publishableKey: 'sb_publishable_test',
-        clientVersion: '2.7.0',
-        httpClient: client,
-        openStore: () async => store,
-      );
-      final result = await uploader().requestCommunityUpload('realtime');
-      expect(result.result, 'writer_superseded');
-      expect(runMessage(result.result), '다른 휴대폰에서 공유 중이라 멈췄어요');
-      expect(uploadRunMessage(result), isNot(contains('알 수 없는')));
-      expect(uploadErrorText('blocked:writer_superseded'), contains('다른 휴대폰'));
-
-      expect(gate.writerSuperseded, isTrue);
-      expect((await store.db.query('outbox')).single['state'], 'blocked');
-      final blockedOriginal = (await store.db.query('source_journal')).single;
-      expect(blockedOriginal['payload_json'], original['payload_json']);
-      expect(blockedOriginal['event_id'], id);
-      expect(blockedOriginal['blocked_reason'], 'blocked:writer_superseded');
-      expect(original['connection_id'], 'old-connection');
-      reject = false;
-      final controller = CommunityUploadController();
-      addTearDown(controller.stop);
-      CommunityUploadHooks.registerBackgroundJobs = () async {
-        controller.start(() async => uploader());
-      };
-      CommunityUploadHooks.wakeUpload = controller.wake;
-      expect(await gate.requestTakeover(), isTrue);
-      await controller.idle();
-      expect(gate.writerSuperseded, isFalse);
-      expect(await store.meta(reconnectOutboxKey), isNull);
-      final journals = await store.db.query(
-        'source_journal',
-        orderBy: 'source_revision',
-      );
-      expect(journals, hasLength(2));
-      expect(journals.last['connection_id'], 'conn-1');
-      expect(journals.last['writer_epoch'], 3);
-      expect(journals.last['payload_json'], original['payload_json']);
-      expect(
-        journals.last['source_revision'] as int,
-        greaterThan(original['source_revision'] as int),
-      );
-      expect(journals.last['ack_status'], 'accepted');
-      expect(await store.db.query('outbox'), isEmpty);
-      expect((await uploader().uploadStatus()).blocked, 0);
-      expect(
-        (await store.db.query(
+        await markPersonalSave(captureResult.eventId, true, store: store);
+        final id = captureResult.eventId!;
+        final original = (await store.db.query(
           'source_journal',
           where: 'event_id=?',
           whereArgs: [id],
-        )).single,
-        blockedOriginal,
-      );
-      expect(bodies, hasLength(2));
-    },
-  );
+        )).single;
+        var reject = true;
+        final bodies = <Map>[];
+        final client = MockClient((req) async {
+          final body = jsonDecode(req.body) as Map;
+          bodies.add(body);
+          if (reject) {
+            return http.Response(
+              jsonEncode({
+                'error': {'code': 'writer_superseded', 'retryable': false},
+              }),
+              403,
+            );
+          }
+          return http.Response(
+            jsonEncode({
+              'protocol': 1,
+              'request_id': 'req-2',
+              'results': [
+                for (final event in body['events'])
+                  u.ackFor(event['event_id'] as String, 'accepted'),
+              ],
+            }),
+            200,
+          );
+        });
+        addTearDown(client.close);
+        CommunityUploader uploader() => CommunityUploader(
+          gate: LiveGateCheck(gate),
+          tokens: u.FakeTokens(),
+          appMode: () async => AppMode.standalone,
+          supabaseUrl: 'https://example.supabase.co',
+          publishableKey: 'sb_publishable_test',
+          clientVersion: '2.7.0',
+          httpClient: client,
+          openStore: () async => store,
+        );
+        final result = await uploader().requestCommunityUpload('realtime');
+        expect(result.result, 'writer_superseded');
+        expect(runMessage(result.result), '다른 휴대폰에서 공유 중이라 멈췄어요');
+        expect(uploadRunMessage(result), isNot(contains('알 수 없는')));
+        expect(
+          uploadErrorText('blocked:writer_superseded'),
+          contains('다른 휴대폰'),
+        );
+
+        expect(gate.writerSuperseded, isTrue);
+        expect((await store.db.query('outbox')).single['state'], 'blocked');
+        if (legacyMismatch) {
+          await store.db.update('outbox', {
+            'last_error_code': 'context_mismatch',
+          });
+          await store.db.update('source_journal', {'blocked_reason': null});
+        }
+        final blockedOriginal = (await store.db.query('source_journal')).single;
+        expect(blockedOriginal['payload_json'], original['payload_json']);
+        expect(blockedOriginal['event_id'], id);
+        expect(
+          blockedOriginal['blocked_reason'],
+          legacyMismatch ? null : 'blocked:writer_superseded',
+        );
+        expect(original['connection_id'], 'old-connection');
+        reject = false;
+        final controller = CommunityUploadController();
+        addTearDown(controller.stop);
+        CommunityUploadHooks.registerBackgroundJobs = () async {
+          controller.start(() async => uploader());
+        };
+        CommunityUploadHooks.wakeUpload = controller.wake;
+        expect(await gate.requestTakeover(), isTrue);
+        await controller.idle();
+        expect(gate.writerSuperseded, isFalse);
+        expect(await store.meta(reconnectOutboxKey), isNull);
+        final journals = await store.db.query(
+          'source_journal',
+          orderBy: 'source_revision',
+        );
+        expect(journals, hasLength(2));
+        expect(journals.last['connection_id'], 'conn-1');
+        expect(journals.last['writer_epoch'], 3);
+        expect(journals.last['payload_json'], original['payload_json']);
+        expect(
+          journals.last['source_revision'] as int,
+          greaterThan(original['source_revision'] as int),
+        );
+        expect(journals.last['ack_status'], 'accepted');
+        expect(await store.db.query('outbox'), isEmpty);
+        expect((await uploader().uploadStatus()).blocked, 0);
+        expect(
+          (await store.db.query(
+            'source_journal',
+            where: 'event_id=?',
+            whereArgs: [id],
+          )).single,
+          blockedOriginal,
+        );
+        await gate.refreshNow();
+        await uploader().requestCommunityUpload('manual');
+        expect(bodies, hasLength(2));
+      },
+    );
+  }
   test(
     'v3 writer rejection uses same result, notification and display state without legacy fallback',
     () async {

@@ -148,6 +148,7 @@ void main() {
         store: store,
       );
       final eventId = c.eventId!;
+      await markPersonalSave(eventId, true, store: store);
       final httpClient = MockClient((req) async {
         final body = jsonDecode(req.body) as Map<String, dynamic>;
         expect(body['source_app'], equals('safetyreport-mobile'));

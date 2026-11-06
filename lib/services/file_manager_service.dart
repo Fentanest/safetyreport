@@ -47,7 +47,11 @@ class ManagedFile {
   final bool directory;
   final List<String> companions;
   String get name => p.basename(path);
-  String get title => folder == FileFolder.backup ? backupTitle(name) : name;
+  String get title => isSharingRecordsFile(name)
+      ? '공유 기록 (문제 확인용)'
+      : folder == FileFolder.backup
+      ? backupTitle(name)
+      : name;
   String get location => folder == FileFolder.raw
       ? '앱 내부'
       : p.split(path).contains('Download')
@@ -56,6 +60,9 @@ class ManagedFile {
   String get reportId => p.basenameWithoutExtension(path);
   List<String> get paths => [path, ...companions];
 }
+
+bool isSharingRecordsFile(String name) =>
+    name.startsWith('sharing_records_') && name.endsWith('.db');
 
 String backupTitle(String name) {
   final match = RegExp(
@@ -74,8 +81,9 @@ String fileDayLabel(DateTime date, DateTime now) {
   final today = DateTime(now.year, now.month, now.day);
   if (day == today) return '오늘';
   if (day == DateTime(today.year, today.month, today.day - 1)) return '어제';
-  return DateFormat(date.year == now.year ? 'M월 d일' : 'yyyy년 M월 d일')
-      .format(date);
+  return DateFormat(
+    date.year == now.year ? 'M월 d일' : 'yyyy년 M월 d일',
+  ).format(date);
 }
 
 const fileShareLimit = 100;
@@ -202,7 +210,7 @@ FileInventory scanFileInventory(
           if (root) {
             category = isDir && name == 'sunwi'
                 ? FileFolder.sunwi
-                : !isDir && name.endsWith('.db')
+                : !isDir && name.endsWith('.db') && !isSharingRecordsFile(name)
                 ? FileFolder.backup
                 : !isDir && name.endsWith('.xlsx')
                 ? FileFolder.excel
@@ -211,7 +219,7 @@ FileInventory scanFileInventory(
           final stat = entity.statSync();
           final companions = <String>[];
           var size = isDir ? 0 : stat.size;
-          if (root && category == FileFolder.backup) {
+          if (root && !isDir && name.endsWith('.db')) {
             for (final suffix in ['-wal', '-shm', '-journal']) {
               if (names.contains('$name$suffix')) {
                 companions.add('${entity.path}$suffix');

@@ -67,6 +67,7 @@ Future<void> prepareReconnectOutbox(
 Future<void> recoverReconnectedOutbox(
   CommunityStore store, {
   required void Function() current,
+  required String projectNamespace,
 }) async {
   if (await store.meta(reconnectOutboxKey) == null) return;
   if (await deletionCleanupPending(store: store)) return;
@@ -74,6 +75,13 @@ Future<void> recoverReconnectedOutbox(
     current();
     final raw = await store.meta(reconnectOutboxKey, tx);
     if (raw == null) return;
+    // Recheck under the same write transaction as reissue: a deletion marker
+    // may have arrived while waiting for the SQLite writer lock.
+    if ((await tx.rawQuery(
+      "SELECT 1 FROM meta WHERE substr(key,1,17)='deletion_pending:' LIMIT 1",
+    )).isNotEmpty) {
+      return;
+    }
     final intent = jsonDecode(raw) as Map;
     final ctx = (await tx.query('context', where: 'id=1')).single;
     final local = await store.meta('local_dataset_id', tx);
@@ -112,15 +120,17 @@ Future<void> recoverReconnectedOutbox(
 SELECT j.* FROM report_latest l
 JOIN source_journal j ON j.event_id=l.event_id
 JOIN outbox o ON o.event_id=j.event_id
-WHERE j.local_dataset_id=? AND j.dataset_key IS ?
+WHERE j.project_namespace=? AND j.local_dataset_id=? AND j.dataset_key IS ?
   AND j.contributor_fingerprint IS ? AND j.consent_grant_id IS ?
-  AND j.connection_id IS ? AND j.eligible=1 AND j.ack_status IS NULL
+  AND (j.connection_id IS ? OR (o.state='blocked' AND o.last_error_code='context_mismatch'))
+  AND j.eligible=1 AND j.ack_status IS NULL
   AND j.personal_save_state='saved'
-  AND (j.blocked_reason IS NULL OR j.blocked_reason='blocked:writer_superseded')
+  AND (j.blocked_reason IS NULL OR j.blocked_reason IN ('blocked:writer_superseded','context_mismatch'))
   AND (o.state IN ('pending','retry_wait','auth_required')
-    OR (o.state='blocked' AND o.last_error_code='writer_superseded'))
+    OR (o.state='blocked' AND o.last_error_code IN ('writer_superseded','context_mismatch')))
 ''',
         [
+          projectNamespace,
           local,
           intent['dataset'],
           intent['fingerprint'],
@@ -165,9 +175,9 @@ DELETE FROM outbox WHERE event_id IN (
     AND contributor_fingerprint IS ? AND consent_grant_id IS ?
     AND connection_id IS ? AND source_report_id=? AND source_revision<=?
     AND ack_status IS NULL
-    AND (blocked_reason IS NULL OR blocked_reason='blocked:writer_superseded')
+    AND (blocked_reason IS NULL OR blocked_reason IN ('blocked:writer_superseded','context_mismatch'))
 ) AND (state IN ('pending','retry_wait','auth_required')
-  OR (state='blocked' AND last_error_code='writer_superseded'))
+  OR (state='blocked' AND last_error_code IN ('writer_superseded','context_mismatch')))
 ''',
           [
             local,
@@ -175,7 +185,7 @@ DELETE FROM outbox WHERE event_id IN (
             intent['dataset'],
             intent['fingerprint'],
             intent['grant'],
-            intent['connection'],
+            old['connection_id'],
             old['source_report_id'],
             old['source_revision'],
           ],

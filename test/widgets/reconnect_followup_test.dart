@@ -115,6 +115,7 @@ void main() {
     );
     gate = CommunityGate(
       config: testAuthConfig(),
+      projectNamespace: () => u.kNs,
       auth: auth,
       store: store,
       accountClient: server.accountClient(),

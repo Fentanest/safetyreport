@@ -156,6 +156,7 @@ class UploadRunResult {
 class UploadStatus {
   const UploadStatus({
     required this.pending,
+    this.countsAreReports = true,
     required this.blocked,
     required this.deadLetter,
     required this.lastResult,
@@ -179,6 +180,9 @@ class UploadStatus {
     this.controlReason,
     this.lastRequest,
   });
+
+  /// False for historical v3 run totals: these are diagnostic event counts.
+  final bool countsAreReports;
 
   /// 대기+재시도 대기+전송 중.
   final int pending;
@@ -875,44 +879,59 @@ class CommunityUploader {
     var quarantined = 0, stored = 0, published = 0;
     var lastAckUnknown = false;
     var unreadSources = 0;
-    if (fingerprint != null) {
+    var countsAreReports = true;
+    if (ctx != null && fingerprint != null) {
+      // One latest saved, eligible report in the active account/consent/dataset
+      // scope. Historical outbox rows remain evidence, never current failures.
+      const panelFrom =
+          ' FROM report_latest l JOIN source_journal j ON j.event_id=l.event_id'
+          ' LEFT JOIN outbox o ON o.event_id=j.event_id'
+          ' WHERE l.local_dataset_id=? AND j.local_dataset_id=l.local_dataset_id'
+          ' AND j.source_report_id=l.source_report_id AND j.project_namespace=?'
+          ' AND j.dataset_key IS ? AND j.contributor_fingerprint IS ?'
+          " AND j.consent_grant_id IS ? AND j.eligible=1 AND j.personal_save_state='saved'";
+      final args = <Object?>[
+        await store.localDatasetId(),
+        projectNamespace(supabaseUrl),
+        ctx['dataset_key'],
+        fingerprint,
+        ctx['consent_grant_id'],
+      ];
       for (final row in await store.db.rawQuery(
-        'SELECT o.state AS s, COUNT(*) AS n FROM outbox o JOIN source_journal j ON j.event_id=o.event_id'
-        ' WHERE j.contributor_fingerprint IS ? GROUP BY o.state',
-        [fingerprint],
+        'SELECT o.state AS s, COUNT(*) AS n$panelFrom'
+        ' AND j.ack_status IS NULL GROUP BY o.state',
+        args,
       )) {
-        states[row['s'] as String] = row['n'] as int;
+        if (row['s'] != null) states[row['s'] as String] = row['n'] as int;
       }
       for (final row in await store.db.rawQuery(
         "SELECT COALESCE(j.blocked_reason, o.last_error_code, 'unknown') AS reason, COUNT(*) AS n"
-        ' FROM outbox o JOIN source_journal j ON j.event_id=o.event_id'
-        " WHERE o.state IN ('blocked','dead_letter') AND j.contributor_fingerprint IS ? GROUP BY reason",
-        [fingerprint],
+        "$panelFrom AND j.ack_status IS NULL AND o.state IN ('blocked','dead_letter') GROUP BY reason",
+        args,
       )) {
         reasons[row['reason'] as String] = row['n'] as int;
       }
       final pendingRow = (await store.db.rawQuery(
-        'SELECT MIN(j.captured_at) AS oldest, MIN(o.next_retry_at) AS next FROM outbox o JOIN source_journal j'
-        " ON j.event_id=o.event_id WHERE o.state IN ('pending','retry_wait','in_flight','auth_required')"
-        ' AND j.contributor_fingerprint IS ?',
-        [fingerprint],
+        'SELECT MIN(j.captured_at) AS oldest, MIN(o.next_retry_at) AS next$panelFrom'
+        " AND j.ack_status IS NULL AND o.state IN ('pending','retry_wait','in_flight','auth_required')",
+        args,
       )).first;
       oldest = pendingRow['oldest'] as String?;
       nextRetry = pendingRow['next'] as String?;
       final acked = (await store.db.rawQuery(
-        "SELECT MAX(acked_at) AS last, SUM(ack_status='quarantined') AS q, SUM(ack_status IS NOT NULL) AS n,"
-        " SUM(ack_status IS NOT NULL AND projection_status='published') AS p"
-        ' FROM source_journal WHERE contributor_fingerprint IS ?',
-        [fingerprint],
+        "SELECT MAX(j.acked_at) AS last, SUM(j.ack_status='quarantined') AS q,"
+        " SUM(j.ack_status IS NOT NULL) AS n,"
+        " SUM(j.ack_status IS NOT NULL AND j.projection_status='published') AS p$panelFrom",
+        args,
       )).first;
       lastAck = acked['last'] as String?;
       quarantined = (acked['q'] as int?) ?? 0;
       stored = (acked['n'] as int?) ?? 0;
       published = (acked['p'] as int?) ?? 0;
       final projection = await store.db.rawQuery(
-        'SELECT projection_status FROM source_journal WHERE projection_status IS NOT NULL'
-        ' AND contributor_fingerprint IS ? ORDER BY acked_at DESC LIMIT 1',
-        [fingerprint],
+        'SELECT j.projection_status$panelFrom AND j.projection_status IS NOT NULL'
+        ' ORDER BY j.acked_at DESC LIMIT 1',
+        args,
       );
       lastProjection = projection.isEmpty
           ? null
@@ -958,6 +977,7 @@ class CommunityUploader {
         activeCtx: ctx,
       );
       if (v3 != null) {
+        countsAreReports = false;
         states['pending'] = 0;
         states['in_flight'] = 0;
         states['retry_wait'] = v3.retryWait;
@@ -1002,11 +1022,17 @@ class CommunityUploader {
     }
     final owner = await CommunityAuthService.instance.sessionUserId();
     final legacy = owner != null && ctx != null
-        ? await LegacyOutbox.summary(store.db, v3StateScope(
-            owner: owner, dataset: ctx['dataset_key'],
-            local: await store.localDatasetId()))
+        ? await LegacyOutbox.summary(
+            store.db,
+            v3StateScope(
+              owner: owner,
+              dataset: ctx['dataset_key'],
+              local: await store.localDatasetId(),
+            ),
+          )
         : const LegacySummary();
     return UploadStatus(
+      countsAreReports: countsAreReports,
       legacy: legacy,
       pending:
           states['pending']! + states['retry_wait']! + states['in_flight']!,

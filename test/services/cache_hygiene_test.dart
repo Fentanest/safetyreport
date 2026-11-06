@@ -41,6 +41,8 @@ void main() {
     await file('mysafetyreport_import_staged_b/x.db', at: fresh);
     await age('mysafetyreport_import_staged_b', old);
     await file('backup_data_1.db', at: old, bytes: 50);
+    await file('sharing_records_old.db', at: old, bytes: 25);
+    await file('sharing_records_active.db', at: fresh);
     await file('open_1_a.pdf', at: fresh);
     await file('unrelated/keep.txt', at: old);
     await age('unrelated', old);
@@ -61,8 +63,10 @@ void main() {
     expect(File('${root.path}/open_1_a.pdf').existsSync(), isTrue);
     expect(File('${root.path}/unrelated/keep.txt').existsSync(), isTrue);
     expect(File('${root.path}/share_plus/keep.png').existsSync(), isTrue);
-    expect(report.deletedEntries, 2);
-    expect(report.deletedBytes, 150);
+    expect(File('${root.path}/sharing_records_old.db').existsSync(), isFalse);
+    expect(File('${root.path}/sharing_records_active.db').existsSync(), isTrue);
+    expect(report.deletedEntries, 3);
+    expect(report.deletedBytes, 175);
   });
 
   test(

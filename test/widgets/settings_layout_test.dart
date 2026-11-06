@@ -187,6 +187,7 @@ void main() {
       expectInSection(tester, find.text('서버 연결'), 'connection');
       expectInSection(tester, find.text('백그라운드 서버 연결'), 'connection');
       expectInSection(tester, find.text('DB 백업 (다운로드)'), 'data');
+      expect(find.text('공유 기록 저장'), findsNothing);
       expect(
         find.textContaining('Android 10 이상: Documents/mysafetyreport/'),
         findsOneWidget,
@@ -237,6 +238,8 @@ void main() {
     expect(find.text('동기화 후 자동 저장'), findsNothing);
     expect(find.text('백그라운드 서버 연결'), findsNothing);
     expectInSection(tester, find.text('파일 관리 (내보낸 파일 · Excel)'), 'data');
+    expectInSection(tester, find.text('공유 기록 저장'), 'data');
+    expect(find.textContaining('DB 복원에는 쓰지 않아요.'), findsOneWidget);
   });
 
   testWidgets('single bug-report entry; 앱 정보 keeps source link and notice; '

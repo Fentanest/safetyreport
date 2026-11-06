@@ -8,6 +8,8 @@ import 'package:safetyreport/community/capture/reconnect_outbox.dart';
 import 'package:safetyreport/community/community_store.dart';
 
 import 'uploader_test.dart' as u;
+import 'package:safetyreport/community/capture/server_completed.dart'
+    show beginDeletion;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -55,7 +57,105 @@ void main() {
         'writer_epoch': 4,
         ...changes,
       });
-  Future<void> recover() => recoverReconnectedOutbox(store, current: () {});
+  Future<void> recover() =>
+      recoverReconnectedOutbox(store, projectNamespace: u.kNs, current: () {});
+
+  Future<void> mismatch({String? connection}) async {
+    await store.db.update('source_journal', {
+      'blocked_reason': null,
+      'connection_id': ?connection,
+    });
+    await store.db.update('outbox', {
+      'state': 'blocked',
+      'last_error_code': 'context_mismatch',
+    });
+  }
+
+  test(
+    'context mismatch from an earlier connection recovers once, preserving source evidence',
+    () async {
+      await mismatch(connection: 'even-older-connection');
+      final before = (await store.db.query('source_journal')).single;
+      await activate();
+      await recover();
+      await prepareReconnectOutbox(
+        store,
+        fingerprint: 'fp1',
+        consentGrantId: oldContext['consent_grant_id'] as String,
+        stored: oldContext,
+        current: () {},
+      );
+      await recover();
+      final rows = await store.db.query(
+        'source_journal',
+        orderBy: 'source_revision',
+      );
+      expect(rows, hasLength(2));
+      expect(rows.first, before);
+      expect(rows.last['connection_id'], 'new-connection');
+      expect(
+        (await store.db.query('outbox')).single['event_id'],
+        rows.last['event_id'],
+      );
+    },
+  );
+
+  for (final (field, value) in [
+    ('contributor_fingerprint', 'other-account'),
+    ('consent_grant_id', 'other-grant'),
+    ('dataset_key', 'other-dataset'),
+    ('project_namespace', 'other-backend'),
+    ('local_dataset_id', 'other-local'),
+    ('blocked_reason', 'deleted_by_user'),
+    ('personal_save_state', 'failed'),
+    ('eligible', 0),
+    ('ack_status', 'stored'),
+  ]) {
+    test('context mismatch preserves protected $field', () async {
+      await mismatch();
+      await store.db.update('source_journal', {field: value});
+      final before = await store.db.query('source_journal');
+      final boxes = await store.db.query('outbox');
+      await activate();
+      await recover();
+      expect(await store.db.query('source_journal'), before);
+      expect(await store.db.query('outbox'), boxes);
+    });
+  }
+
+  test(
+    'context mismatch with a newer saved replacement is never reissued',
+    () async {
+      await mismatch();
+      final old = (await store.db.query('source_journal')).single;
+      await store.db.insert('source_journal', {
+        ...old,
+        'event_id': 'replacement',
+        'source_revision': 20,
+        'connection_id': 'new-connection',
+        'ack_status': 'stored',
+      });
+      await store.db.update('report_latest', {'event_id': 'replacement'});
+      await activate();
+      final before = await store.db.query('source_journal');
+      await recover();
+      expect(await store.db.query('source_journal'), before);
+      expect((await store.db.query('outbox')).single['event_id'], originalId);
+    },
+  );
+
+  test(
+    'deletion pending blocks context mismatch recovery and retains intent',
+    () async {
+      await mismatch();
+      await beginDeletion(store: store);
+      await activate();
+      final before = await store.db.query('source_journal');
+      await recover();
+      expect(await store.db.query('source_journal'), before);
+      expect(await store.meta(reconnectOutboxKey), isNotNull);
+    },
+  );
 
   test(
     'durable intent survives reopening; original evidence preserved; recovery is idempotent',
@@ -223,6 +323,7 @@ void main() {
     await expectLater(
       recoverReconnectedOutbox(
         store,
+        projectNamespace: u.kNs,
         current: () {
           if (++calls > 2) throw StateError('auth changed');
         },

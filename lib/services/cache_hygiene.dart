@@ -26,7 +26,7 @@ class CacheHygiene {
   ];
 
   /// 이 접두사로 시작하는 캐시 파일은 앱이 만든 일회용 사본이다(DbExportLocation.stage·file_browser_screen).
-  static const stagingFilePrefixes = ['backup_data_', 'open_'];
+  static const stagingFilePrefixes = ['backup_data_', 'sharing_records_', 'open_'];
 
   static const attachmentsDirName = 'attachments';
 

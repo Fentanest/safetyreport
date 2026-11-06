@@ -1976,6 +1976,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       if (active != null) {
         await recoverReconnectedOutbox(
           store,
+          projectNamespace: _projectNamespaceOverride?.call() ??
+              projectNamespace(_config.supabaseUrl),
           current: () => _assertCurrent(generation, mode),
         );
         _assertCurrent(generation, mode);
