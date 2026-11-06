@@ -167,6 +167,8 @@ class SyncEngine {
 
   static void onNativeFgsStopped(String? owner) {
     if (owner == null || owner != _fgsOwner) return;
+    // Consume the signal once (onTimeout can be followed by onDestroy).
+    _fgsOwner = null;
     fgsActive.value = false;
     _stopRequested = true;
     _log('앱이 백그라운드에서 계속 실행되지 못해 동기화를 멈췄어요. 대기 중인 신고는 그대로 남아 있어요.');
@@ -177,19 +179,22 @@ class SyncEngine {
     _fgsRefCount++;
     _refreshRunningNotifier();
     if (_fgsRefCount == 1) {
+      final owner = newUuidV4();
+      _fgsOwner = owner;
       try {
-        _fgsOwner = newUuidV4();
         final started = await _methodChannel
             .invokeMethod<bool>('startSyncFgs', {
               'message': message,
-              'owner': _fgsOwner,
+              'owner': owner,
             })
             .timeout(const Duration(seconds: 6));
+        if (_fgsOwner != owner) return;
         fgsActive.value = started == true;
         if (Platform.isAndroid && started != true) {
           throw StateError('FGS start not confirmed');
         }
       } catch (_) {
+        if (_fgsOwner != owner) return;
         fgsActive.value = false;
         if (Platform.isAndroid) {
           _log('백그라운드 실행을 시작하지 못해 동기화를 시작하지 않았어요.');
@@ -222,13 +227,21 @@ class SyncEngine {
 
   /// 동기화 작업 종료 시 호출 — 마지막 호출 시 FGS 정지.
   static Future<void> releaseFgs() async {
-    if (_fgsRefCount > 0) _fgsRefCount--;
-    _refreshRunningNotifier();
+    if (_fgsRefCount == 0) return;
+    _fgsRefCount--;
     if (_fgsRefCount == 0) {
+      final owner = _fgsOwner;
+      // Invalidate before notifying listeners or crossing the platform channel:
+      // requested onDestroy (including a delayed callback) is not a failure.
+      _fgsOwner = null;
       fgsActive.value = false;
+      _refreshRunningNotifier();
+      if (owner == null) return;
       try {
-        await _methodChannel.invokeMethod('stopSyncFgs', {'owner': _fgsOwner});
+        await _methodChannel.invokeMethod('stopSyncFgs', {'owner': owner});
       } catch (_) {}
+    } else {
+      _refreshRunningNotifier();
     }
   }
 

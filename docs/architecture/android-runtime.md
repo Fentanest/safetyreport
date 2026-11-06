@@ -4,6 +4,12 @@
 > 본문은 원문을 **그대로** 옮겼다. 코드와 달라진 부분은 아래 "코드 대조 정정"에만 적고 원문은 고치지 않았다.
 > 원본 전체 사본: [legacy-claude-reference.md](legacy-claude-reference.md) · 제목별 대응표: [README.md](README.md)
 
+## 코드 대조 정정: 동기화 FGS 정상 종료와 화면 상태 (2026-11-06, D134)
+
+- 마지막 `releaseFgs`는 Dart의 `_fgsOwner`를 먼저 비운 뒤, 저장한 owner로 `stopSyncFgs`를 호출한다. 네이티브의 정상 `onDestroy`가 즉시 또는 다음 실행 중에 도착해도 실패로 처리하지 않는다. 참조가 없는 추가 release는 아무 작업도 하지 않는다.
+- 현재 owner의 timeout·외부 destroy만 `_stopRequested`와 중단 안내를 남기며, owner를 비워 timeout 뒤 destroy의 중복 안내를 막는다. 늦은 시작 응답도 이 owner가 이미 끝났으면 FGS 활성 상태를 다시 켜지 않는다. 실행 중에는 취소를 유지하고, 다음 수동 동기화는 `_startOwned`, 다음 자동 처리는 `beginOperation`에서 이전 취소를 해제한다.
+- 동기화 화면은 `runStateChanges`를 구독해 전체 동기화(`SyncEngine.isRunning`) 또는 개별 자동 처리(`StandaloneAutoSyncService.isRunning`)의 실행 상태를 표시한다. 별점 작업이 FGS를 함께 보유해도 수집이 끝나면 표시를 해제한다. 완료 뒤 도착한 로그·진행 이벤트 자체가 실행 표시를 켜지 않는다. 화면 종료 시 구독을 해제한다. 설정 화면을 위에 열어 둔 동안에도 상태 변경을 받는다.
+
 ## 코드 대조 정정: 파일 내보내기 SAF (2026-10-25)
 
 `MainActivity`가 `FileExportChannel`을 소유하며 `com.fentanest.mysafetyreport/file_export`를 등록한다.

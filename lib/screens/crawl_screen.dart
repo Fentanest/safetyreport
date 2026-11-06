@@ -12,6 +12,7 @@ import '../services/server_connection_service.dart';
 import '../services/crawl_unresolved.dart';
 import '../services/local_db_service.dart';
 import '../services/sync_engine.dart';
+import '../services/standalone_auto_sync_service.dart';
 import '../services/sync_operation_admission.dart';
 import '../widgets/auth_status_notice.dart';
 import '../widgets/sync_exit_guard.dart';
@@ -95,6 +96,7 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
     _stopStatusPolling();
     _closeWs();
     _syncSub?.cancel();
+    SyncEngine.runStateChanges.removeListener(_onSyncRunningChanged);
     _queueController.dispose();
     _logScroll.dispose();
     super.dispose();
@@ -226,23 +228,30 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
     });
     // 항상 구독 — drainIfPending 이 뒤늦게 시작하는 sync 이벤트도 수신
     if (_syncSub == null) _subscribeToSyncEvents();
-    if (SyncEngine.isRunning) _setRunning(true);
+    _onSyncRunningChanged();
+  }
+
+  void _onSyncRunningChanged() {
+    if (mounted && _isStandalone) {
+      _setRunning(SyncEngine.isRunning || StandaloneAutoSyncService.isRunning);
+    }
   }
 
   void _subscribeToSyncEvents() {
     _syncSub?.cancel();
+    SyncEngine.runStateChanges.removeListener(_onSyncRunningChanged);
+    SyncEngine.runStateChanges.addListener(_onSyncRunningChanged);
     _syncSub = SyncEngine.events.listen((event) {
       if (!mounted) return;
       setState(() {
         switch (event.type) {
           case SyncEventType.log:
-            if (!_isRunning) _setRunning(true);
+            // A late log after completion must not restart the progress UI.
             _logLines.add(event.message);
             if (_logLines.length > 300) {
               _logLines.removeRange(0, _logLines.length - 300);
             }
           case SyncEventType.progress:
-            if (!_isRunning) _setRunning(true);
             _syncProgress = event.current;
             _syncTotal = event.total;
           case SyncEventType.done:
