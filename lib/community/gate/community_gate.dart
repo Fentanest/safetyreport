@@ -276,6 +276,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       _manifestError,
       writerConnectionDelayed,
       _writerSuperseded,
+      _reconnectPreparationError,
       _takingOver,
       if (conflict != null)
         [
@@ -566,11 +567,36 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   String? get notice => _notice;
 
   bool _writerSuperseded = false;
+  bool _writerSupersededLoaded = false;
+  String? _reconnectPreparationError;
+  bool get reconnectPreparationFailed => _reconnectPreparationError != null;
+  static const reconnectPreparationMessage =
+      '다시 연결할 준비를 마치지 못했어요. 신고는 그대로 있어요. 잠시 뒤 다시 눌러 주세요.';
+  int? _resumeClaimGeneration;
+
+  Future<void> _loadWriterSuperseded() async {
+    // Unbound/onboarding gates have no upload store or cached writer to restore.
+    if (_writerSupersededLoaded || _store == null) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      // An upload rejection may have arrived while the stored state was loading.
+      if (_writerSupersededLoaded) return;
+      _writerSuperseded =
+          prefs.getBool(UserActionNotifier.prefsWriterSuperseded) ?? false;
+      _writerSupersededLoaded = true;
+    } catch (_) {
+      // This is display-only state. The authoritative connection check still runs.
+    }
+  }
+
   bool get writerSuperseded => _writerSuperseded;
   bool _takingOver = false;
   bool get takingOver => _takingOver;
 
   void _setWriterSuperseded(bool value) {
+    if (_writerSuperseded == value) return;
+    _writerSupersededLoaded = true;
     _writerSuperseded = value;
     unawaited(UserActionNotifier.setWriterSuperseded(value));
   }
@@ -1063,6 +1089,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       _notifyIfChanged();
     }
     try {
+      await _loadWriterSuperseded();
+      _assertCurrent(authGen, checkedMode);
       final config = configStatus();
       final phase = _auth.state.value.phase;
       final loginInProgress =
@@ -1477,6 +1505,13 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           } catch (_) {}
         }
       }
+      if (_resumeClaimGeneration == authGen &&
+          _writerConnectionFailure == null &&
+          !_writerSuperseded &&
+          canEnter) {
+        _resumeClaimGeneration = null;
+        _resumeClaimAfterCheck(authGen, checkedMode);
+      }
       return _state;
     } on _GateScopeChanged {
       return _state;
@@ -1850,6 +1885,16 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     final generation = _authGen;
     final mode = appMode;
     final state = _state;
+    if (const {
+      'login',
+      'logout',
+      'mode_change',
+      'dataset_change',
+      'official_account_change',
+      'consent_revoked',
+    }.contains(reason)) {
+      _reconnectPreparationError = null;
+    }
     if (!reason.startsWith('writer:')) {
       _manifestError = null;
       _retryTimer?.cancel();
@@ -2018,6 +2063,20 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       } else {
         // 저장 연결 없음·다른 공식 계정·다른 사용자(status 가 null 로 숨김)·폐기됨 → 새 등록.
         // 방금 이 기기에서 로그인·동의했으면 다른 기기의 연결을 가져온다(takeover). 계정 정지(suspended)는 가져오지 않는다.
+        final reconnecting = claim && conn?['status'] == 'superseded';
+        if (reconnecting) {
+          _setWriterSuperseded(true);
+          if (!await _prepareWriterReconnect(
+            stored!,
+            status.consentGrantId,
+            generation,
+            mode,
+          )) {
+            return const _WriterConnectionFailure(
+              'reconnect_preparation_failed',
+            );
+          }
+        }
         final registered = await _registerFresh(
           token,
           datasetKey,
@@ -2028,6 +2087,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         if (registered == null) {
           return const _WriterConnectionFailure('writer_conflict');
         }
+        if (reconnecting) _resumeClaimGeneration = generation;
       }
     } on CommunityAccountError catch (e) {
       _assertCurrent(generation, mode);
@@ -2114,6 +2174,63 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  Future<bool> _prepareWriterReconnect(
+    Map<String, Object?> stored,
+    String? grant,
+    int generation,
+    String mode,
+  ) async {
+    try {
+      final store = _store;
+      if (store == null) {
+        throw const ReconnectPreparationFailure('store_missing');
+      }
+      await prepareReconnectOutbox(
+        store,
+        fingerprint: await _auth.sessionFingerprint(),
+        consentGrantId: grant,
+        stored: stored,
+        current: () => _assertCurrent(generation, mode),
+      );
+      _assertCurrent(generation, mode);
+      _reconnectPreparationError = null;
+      return true;
+    } on _GateScopeChanged {
+      rethrow;
+    } catch (error) {
+      _assertCurrent(generation, mode);
+      // Fixed codes only: no account, connection, token, payload or exception text.
+      _reconnectPreparationError = error is ReconnectPreparationFailure
+          ? error.code
+          : 'local_write_failed';
+      debugPrint('SR_RECONNECT prepare_failed ($_reconnectPreparationError)');
+      _notifyIfChanged();
+      return false;
+    }
+  }
+
+  void _resumeClaimAfterCheck(int generation, String mode) {
+    final checked = _inFlight;
+    unawaited(() async {
+      try {
+        await checked;
+      } catch (_) {
+        return;
+      }
+      if (_disposed ||
+          generation != _authGen ||
+          mode != appMode ||
+          !canEnter ||
+          _writerSuperseded ||
+          _writerConnectionFailure != null) {
+        return;
+      }
+      await CommunityUploadHooks.registerBackgroundJobsNow();
+      if (_disposed || generation != _authGen || mode != appMode) return;
+      CommunityUploadHooks.wakeUploadNow('recovery');
+    }());
+  }
+
   /// "이 기기로 업로드 전환" — takeover 등록.
   Future<bool> requestTakeover() async {
     if (_takingOver) return false;
@@ -2144,15 +2261,14 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     try {
       final stored = await _readStoredConnection();
       _assertCurrent(generation, mode);
-      final store = _store;
-      if (store != null && stored != null) {
-        await prepareReconnectOutbox(
-          store,
-          fingerprint: await _auth.sessionFingerprint(),
-          consentGrantId: _lastStatus?.consentGrantId,
-          stored: stored,
-          current: () => _assertCurrent(generation, mode),
-        );
+      if (stored != null &&
+          !await _prepareWriterReconnect(
+            stored,
+            _lastStatus?.consentGrantId,
+            generation,
+            mode,
+          )) {
+        return false;
       }
       await _registerFresh(
         token,

@@ -48,12 +48,16 @@ class _WriterReconnectNoticeState extends State<WriterReconnectNotice> {
       );
       if (confirmed != true ||
           !mounted ||
-          !gate.writerSuperseded ||
+          (!gate.writerSuperseded && !gate.reconnectPreparationFailed) ||
           gate.generation != generation) {
         return;
       }
       if (!await gate.requestTakeover() && mounted) {
-        setState(() => _error = '다시 연결하지 못했어요. 잠시 뒤 다시 눌러 주세요.');
+        setState(
+          () => _error = gate.reconnectPreparationFailed
+              ? null
+              : '다시 연결하지 못했어요. 잠시 뒤 다시 눌러 주세요.',
+        );
       }
     } catch (_) {
       if (mounted) setState(() => _error = '다시 연결하지 못했어요. 잠시 뒤 다시 눌러 주세요.');
@@ -69,7 +73,8 @@ class _WriterReconnectNoticeState extends State<WriterReconnectNotice> {
     return ListenableBuilder(
       listenable: gate,
       builder: (context, _) {
-        if (!gate.writerSuperseded || !gate.isStandalone) {
+        if ((!gate.writerSuperseded && !gate.reconnectPreparationFailed) ||
+            !gate.isStandalone) {
           return const SizedBox.shrink();
         }
         return Semantics(
@@ -81,7 +86,11 @@ class _WriterReconnectNoticeState extends State<WriterReconnectNotice> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Text(WriterReconnectNotice.message),
+                  Text(
+                    gate.reconnectPreparationFailed
+                        ? CommunityGate.reconnectPreparationMessage
+                        : WriterReconnectNotice.message,
+                  ),
                   if (_error != null) Text(_error!),
                   TextButton(
                     onPressed: _busy || gate.takingOver

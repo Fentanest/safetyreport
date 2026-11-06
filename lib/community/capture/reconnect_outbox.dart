@@ -5,6 +5,11 @@ import 'server_completed.dart' show deletionCleanupPending;
 
 const reconnectOutboxKey = 'writer_reconnect_pending_v1';
 
+class ReconnectPreparationFailure implements Exception {
+  const ReconnectPreparationFailure(this.code);
+  final String code;
+}
+
 /// Intent is durable before registration. A restart after server acceptance can
 /// finish recovery with the stored new connection. Never rewrite old events.
 Future<void> prepareReconnectOutbox(
@@ -14,10 +19,23 @@ Future<void> prepareReconnectOutbox(
   required Map<String, Object?> stored,
   required void Function() current,
 }) async {
-  if (fingerprint == null || consentGrantId == null) return;
+  if (fingerprint == null || fingerprint.trim().isEmpty) {
+    throw const ReconnectPreparationFailure('fingerprint_missing');
+  }
+  if (consentGrantId == null || consentGrantId.trim().isEmpty) {
+    throw const ReconnectPreparationFailure('consent_missing');
+  }
+  for (final key in ['dataset_key', 'connection_id']) {
+    if (stored[key] is! String || (stored[key] as String).trim().isEmpty) {
+      throw const ReconnectPreparationFailure('connection_missing');
+    }
+  }
   await store.transaction((tx) async {
     current();
     final local = await store.meta('local_dataset_id', tx);
+    if (local == null || local.isEmpty) {
+      throw const ReconnectPreparationFailure('local_dataset_missing');
+    }
     final prior = await store.meta(reconnectOutboxKey, tx);
     if (prior != null) {
       final old = jsonDecode(prior) as Map;
