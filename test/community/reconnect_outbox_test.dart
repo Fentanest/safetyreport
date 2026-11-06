@@ -70,7 +70,6 @@ void main() {
         }),
       });
       final before = await store.db.query('source_journal');
-      final box = await store.db.query('outbox');
       final path = store.path;
       await activate();
       await CommunityStore.closeForTest(path);
@@ -93,13 +92,16 @@ void main() {
       expect(after.last['captured_at'], before.single['captured_at']);
       expect(after.last['blocked_reason'], isNull);
       expect(
-        (await store.db.query(
+        await store.db.query(
           'outbox',
           where: 'event_id=?',
           whereArgs: [originalId],
-        )).single,
-        box.single,
+        ),
+        isEmpty,
       );
+      final replacement = (await store.db.query('outbox')).single;
+      expect(replacement['event_id'], after.last['event_id']);
+      expect(replacement['state'], 'pending');
       expect(await store.meta(reconnectOutboxKey), isNull);
     },
   );
@@ -163,21 +165,73 @@ void main() {
     expect(await store.meta(reconnectOutboxKey), isNull);
   });
 
+  test(
+    'older superseded snapshots retire with the latest queue entry, other holds remain',
+    () async {
+      final old = (await store.db.query('source_journal')).single;
+      await store.db.update('source_journal', {'source_revision': 3});
+      await store.raiseRevisionFloor(3);
+      await store.db.insert('source_journal', {
+        ...old,
+        'event_id': 'older',
+        'source_revision': 1,
+      });
+      await store.db.insert('outbox', {
+        'event_id': 'older',
+        'state': 'blocked',
+        'last_error_code': 'writer_superseded',
+        'enqueued_trigger': 'realtime',
+        'enqueued_at': 't',
+      });
+      await store.db.insert('source_journal', {
+        ...old,
+        'event_id': 'held',
+        'source_revision': 2,
+        'blocked_reason': 'blocked:ownership_excluded',
+      });
+      await store.db.insert('outbox', {
+        'event_id': 'held',
+        'state': 'blocked',
+        'last_error_code': 'ownership_excluded',
+        'enqueued_trigger': 'realtime',
+        'enqueued_at': 't',
+      });
+      final before = await store.db.query(
+        'source_journal',
+        orderBy: 'source_revision',
+      );
+      await activate();
+      await recover();
+      final after = await store.db.query(
+        'source_journal',
+        orderBy: 'source_revision',
+      );
+      expect(after.take(3).toList(), before);
+      final boxes = await store.db.query('outbox');
+      expect(boxes, hasLength(2));
+      expect(boxes.map((r) => r['event_id']), contains('held'));
+      expect(boxes.map((r) => r['event_id']), isNot(contains('older')));
+      expect(boxes.map((r) => r['event_id']), isNot(contains(originalId)));
+    },
+  );
+
   test('scope change rolls back recovery and retains durable intent', () async {
     await activate();
     final before = await store.db.query('source_journal');
+    final boxesBefore = await store.db.query('outbox');
     var calls = 0;
     await expectLater(
       recoverReconnectedOutbox(
         store,
         current: () {
-          if (++calls > 1) throw StateError('auth changed');
+          if (++calls > 2) throw StateError('auth changed');
         },
       ),
       throwsStateError,
     );
     expect(await store.db.query('source_journal'), before);
     expect(await store.meta(reconnectOutboxKey), isNotNull);
+    expect(await store.db.query('outbox'), boxesBefore);
     await recover();
     expect(await store.db.query('source_journal'), hasLength(2));
   });

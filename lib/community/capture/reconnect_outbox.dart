@@ -44,7 +44,7 @@ Future<void> prepareReconnectOutbox(
 }
 
 /// The explicit reconnect authorizes fresh events for the latest unsent report
-/// in precisely the same local/account/dataset/consent scope. Originals, ACKs,
+/// in precisely the same local/account/dataset/consent scope. Journal evidence, ACKs,
 /// deleted/foreign/held reports and sticky-v3 evidence remain untouched.
 Future<void> recoverReconnectedOutbox(
   CommunityStore store, {
@@ -123,6 +123,11 @@ WHERE j.local_dataset_id=? AND j.dataset_key IS ?
           'connection_id': ctx['connection_id'],
           'writer_epoch': ctx['writer_epoch'],
           'blocked_reason': null,
+          'ack_status': null,
+          'receipt_id': null,
+          'acked_at': null,
+          'projection_status': null,
+          'rebuild_run_id': null,
         });
         await tx.insert('outbox', {
           'event_id': id,
@@ -131,6 +136,32 @@ WHERE j.local_dataset_id=? AND j.dataset_key IS ?
           'enqueued_trigger': 'recovery',
           'enqueued_at': isoUtc(DateTime.now()),
         });
+        // The fresh queue entry durably replaces older unsent snapshots of
+        // this report. Keep their journal evidence, but do not keep reporting
+        // the old writer rejection after the replacement has been uploaded.
+        await tx.rawDelete(
+          '''
+DELETE FROM outbox WHERE event_id IN (
+  SELECT event_id FROM source_journal
+  WHERE local_dataset_id=? AND project_namespace=? AND dataset_key IS ?
+    AND contributor_fingerprint IS ? AND consent_grant_id IS ?
+    AND connection_id IS ? AND source_report_id=? AND source_revision<=?
+    AND ack_status IS NULL
+    AND (blocked_reason IS NULL OR blocked_reason='blocked:writer_superseded')
+) AND (state IN ('pending','retry_wait','auth_required')
+  OR (state='blocked' AND last_error_code='writer_superseded'))
+''',
+          [
+            local,
+            old['project_namespace'],
+            intent['dataset'],
+            intent['fingerprint'],
+            intent['grant'],
+            intent['connection'],
+            old['source_report_id'],
+            old['source_revision'],
+          ],
+        );
         await tx.update(
           'report_latest',
           {'event_id': id},

@@ -412,7 +412,16 @@ void main() {
         greaterThan(original['source_revision'] as int),
       );
       expect(journals.last['ack_status'], 'accepted');
-      expect((await store.db.query('outbox')).single['event_id'], id);
+      expect(await store.db.query('outbox'), isEmpty);
+      expect((await uploader().uploadStatus()).blocked, 0);
+      expect(
+        (await store.db.query(
+          'source_journal',
+          where: 'event_id=?',
+          whereArgs: [id],
+        )).single,
+        blockedOriginal,
+      );
       expect(bodies, hasLength(2));
     },
   );
