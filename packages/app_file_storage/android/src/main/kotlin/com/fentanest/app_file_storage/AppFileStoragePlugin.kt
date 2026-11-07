@@ -95,7 +95,7 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
                     }
                     main.post { result.success(value) }
                 } catch (error: Exception) {
-                    main.post { result.error(if (error is PublicFiles.LocationRequired) "EXPORT_LOCATION_REQUIRED" else "FILE_STORAGE", "파일을 저장하지 못했어요.", null) }
+                    main.post { result.error(if (error is OwnedAutomaticFiles.Unavailable) "AUTO_EXPORT_REQUIRES_REMOVAL" else if (error is PublicFiles.LocationRequired) "EXPORT_LOCATION_REQUIRED" else "FILE_STORAGE", "파일을 저장하지 못했어요.", null) }
                 }
             }
         }

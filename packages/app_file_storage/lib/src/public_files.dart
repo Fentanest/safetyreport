@@ -15,6 +15,10 @@ class ExportStorageAccess {
   static const pendingKey = appFlavor == 'staging'
       ? 'staging_export_storage_notice'
       : 'export_storage_notice';
+  static const automaticSeenKey = '${pendingKey}_automatic_seen';
+  static const automaticPendingKey = '${pendingKey}_automatic_pending';
+  static const automaticMessage =
+      '최신 CSV 파일을 바꾸지 못했어요. 문서 폴더의 sunwi 최신 CSV 파일을 지우면 다시 저장돼요.';
   static const deniedMessage = '파일 저장 권한이 없어 저장하지 않았어요. 권한을 허용한 뒤 다시 시도해 주세요.';
   static const pendingMessage = '파일을 저장하지 못했어요. 앱에서 저장 위치를 골라 다시 저장해 주세요.';
 
@@ -36,21 +40,38 @@ class ExportStorageAccess {
     noticeEpoch.value++;
   }
 
+  /// One persistent notice for this installation/flavor, not every sync.
+  static Future<void> automaticUnavailableOnce() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool(automaticSeenKey) == true) return;
+    // setBool updates this isolate's cache synchronously before its Future,
+    // so concurrent CSV failures observe seen=true before another awaits disk.
+    if (!await prefs.setBool(automaticSeenKey, true)) return;
+    if (!await prefs.setBool(automaticPendingKey, true)) {
+      await prefs.remove(automaticSeenKey);
+      return;
+    }
+    noticeEpoch.value++;
+  }
+
   static bool _showingNotice = false;
   static Future<void> showPendingNotice(BuildContext context) async {
     if (_showingNotice) return;
     _showingNotice = true;
     try {
       final prefs = await SharedPreferences.getInstance();
-      if (prefs.getBool(pendingKey) != true ||
+      final automatic = prefs.getBool(automaticPendingKey) == true;
+      if ((!automatic && prefs.getBool(pendingKey) != true) ||
           !context.mounted ||
           !foreground) {
         return;
       }
       final messenger = ScaffoldMessenger.maybeOf(context);
       if (messenger == null) return;
-      messenger.showSnackBar(const SnackBar(content: Text(pendingMessage)));
-      await prefs.remove(pendingKey);
+      messenger.showSnackBar(
+        SnackBar(content: Text(automatic ? automaticMessage : pendingMessage)),
+      );
+      await prefs.remove(automatic ? automaticPendingKey : pendingKey);
     } finally {
       _showingNotice = false;
     }
@@ -271,6 +292,10 @@ class PublicFileStorage {
     try {
       return await save();
     } on PlatformException catch (error) {
+      if (error.code == 'AUTO_EXPORT_REQUIRES_REMOVAL') {
+        await ExportStorageAccess.automaticUnavailableOnce();
+        return null;
+      }
       if (error.code != 'EXPORT_LOCATION_REQUIRED') {
         if (context == null ||
             !context.mounted ||

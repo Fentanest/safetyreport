@@ -9,6 +9,10 @@ import org.robolectric.shadows.ShadowPosix;
 @Implements(className = "libcore.io.Posix", isInAndroidSdk = false, maxSdk = 25)
 public class RealPosixLstatShadow extends ShadowPosix {
     @Implementation
+    protected static Object fstat(java.io.FileDescriptor fd) throws ErrnoException {
+        return RealLstatShadowKt.realFstat(fd);
+    }
+    @Implementation
     protected static Object lstat(String path) throws ErrnoException {
         return RealLstatShadowKt.realLstat(path);
     }

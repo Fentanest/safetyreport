@@ -14,7 +14,7 @@ import java.io.File
 import java.io.IOException
 
 object PublicFiles {
-    class LocationRequired(cause: Exception? = null) : IOException("저장할 위치를 선택해 주세요.", cause)
+    open class LocationRequired(cause: Exception? = null) : IOException("저장할 위치를 선택해 주세요.", cause)
 
     fun source(context: Context, path: String): File {
         val file = StoragePaths.within(context.cacheDir, File(path))
@@ -45,14 +45,13 @@ object PublicFiles {
                         "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND ${MediaStore.MediaColumns.RELATIVE_PATH}=?", arrayOf(filename, directory), null)
                         ?: error("자동 파일을 확인하지 못했어요.")
                     rows.use { cursor ->
-                        while (cursor.moveToNext()) check(cursor.getString(0) != filename || cursor.getString(1) != directory) {
-                            "이 저장 위치는 자동 파일 교체를 지원하지 않아요."
-                        }
+                        while (cursor.moveToNext()) if (cursor.getString(0) == filename && cursor.getString(1) == directory) throw OwnedAutomaticFiles.Unavailable()
                     }
                 }
                 publishSnapshot(context, source, filename, directory, replaceOwnedAutomatic)
             } else publishDirect(context, source, filename, directory, replaceOwnedAutomatic)
         } catch (e: Exception) {
+            if (e is OwnedAutomaticFiles.Unavailable) throw e
             if (directory.startsWith("Documents/")) throw LocationRequired(e)
             throw e
         }

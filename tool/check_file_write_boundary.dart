@@ -337,13 +337,13 @@ List<FileWriteUse> nativeFileWriteUses(String source, String path) {
     (m) => m[0]!.replaceAll(RegExp(r'[^\n]'), ' '),
   );
   final pattern = RegExp(
-    r'\b(FileOutputStream|FileWriter|OutputStreamWriter|PrintWriter|RandomAccessFile|AtomicFile|openFileOutput|openOutputStream|createTempFile|createTempDirectory|createNewFile|renameTo|mkdirs|mkdir|writeBytes|writeText|appendBytes|appendText|startWrite|finishWrite|failWrite|setLength)\s*\(|\.\s*(write|copyTo|delete|deleteRecursively|outputStream|bufferedWriter|writer|move|newOutputStream|newBufferedWriter)\s*\(',
+    r'\b(FileOutputStream|FileWriter|OutputStreamWriter|PrintWriter|RandomAccessFile|AtomicFile|openFileOutput|openOutputStream|createTempFile|createTempDirectory|createNewFile|renameTo|mkdirs|mkdir|writeBytes|writeText|appendBytes|appendText|startWrite|finishWrite|failWrite|setLength)\s*\(|\.\s*(write|copyTo|delete|deleteExisting|deleteIfExists|createFile|createDirectory|createDirectories|copy|writeString|deleteRecursively|outputStream|bufferedWriter|writer|move|newOutputStream|newBufferedWriter)\s*\(',
   );
   final imports = RegExp(
-    r'\bimport\s+(?:(?:java\.io|android\.util|java\.nio\.file)\.(FileOutputStream|FileWriter|OutputStreamWriter|PrintWriter|RandomAccessFile|AtomicFile|Files)|kotlin\.io\.(writeBytes|writeText|appendBytes|appendText|outputStream|writer|bufferedWriter|copyTo|deleteRecursively))\b',
+    r'\bimport\s+(?:(?:java\.io|android\.util|java\.nio\.file)\.(FileOutputStream|FileWriter|OutputStreamWriter|PrintWriter|RandomAccessFile|AtomicFile|Files)|kotlin\.io\.(?:path\.)?(writeBytes|writeText|appendBytes|appendText|outputStream|writer|bufferedWriter|copyTo|moveTo|deleteRecursively|deleteExisting|deleteIfExists|createFile|createDirectory|createDirectories))\b',
   );
   final references = RegExp(
-    r'::\s*(writeBytes|writeText|appendBytes|appendText|outputStream|writer|bufferedWriter|copyTo|deleteRecursively|createNewFile|renameTo|mkdirs|delete)\b',
+    r'::\s*(writeBytes|writeText|appendBytes|appendText|outputStream|writer|bufferedWriter|copyTo|deleteRecursively|createNewFile|renameTo|mkdirs|delete|deleteExisting|deleteIfExists|createFile|createDirectory|createDirectories|copy|writeString)\b',
   );
   final uses = <FileWriteUse>[];
   void record(RegExpMatch match, String operation) {
@@ -381,6 +381,13 @@ bool _nativeMutation(
   String operation,
   String path,
 ) {
+  // A fully qualified storage-module delegation is already inside the boundary.
+  if (operation == 'copy' &&
+      code
+          .substring(0, match.start)
+          .endsWith('com.fentanest.app_file_storage.PublicFiles')) {
+    return false;
+  }
   // Argument count does not distinguish SQLite.delete from Files.delete(Path).
   // Unknown receivers remain filesystem mutations. Only typed SQLite parameters
   // or the two audited native SQLite owners can opt out.

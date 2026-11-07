@@ -17,6 +17,9 @@ import java.nio.file.attribute.BasicFileAttributes
 @Implements(className = "libcore.io.Linux", isInAndroidSdk = false)
 class RealLstatShadow: ShadowLinux() {
     @Implementation
+    override fun fstat(fd: java.io.FileDescriptor): StructStat = realFstat(fd)
+
+    @Implementation
     override fun lstat(path: String): StructStat {
         return realLstat(path)
     }
@@ -33,4 +36,10 @@ fun realLstat(path: String): StructStat {
         }
         val identity = Files.readAttributes(Paths.get(path), "unix:dev,ino", LinkOption.NOFOLLOW_LINKS)
         return StructStat((identity["dev"] as Number).toLong(), (identity["ino"] as Number).toLong(), mode, 1, 0, 0, 0, attributes.size(), 0, 0, 0, 0, 0)
+}
+
+fun realFstat(fd: java.io.FileDescriptor): StructStat {
+    val field = java.io.FileDescriptor::class.java.getDeclaredField("fd").apply { isAccessible = true }
+    val path = Paths.get("/proc/self/fd/${field.getInt(fd)}").toRealPath()
+    return realLstat(path.toString())
 }

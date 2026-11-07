@@ -125,6 +125,37 @@ object NewWriter {
     expect(uses, hasLength(3));
     expect(checkAllowList(uses, []), hasLength(3));
   });
+  test(
+    'native NIO deletion and creation helpers cannot bypass the boundary',
+    () {
+      final uses = nativeFileWriteUses("""
+fun mutate(path: java.nio.file.Path) {
+  Files.deleteIfExists(path)
+  java.nio.file.Files.createFile(path)
+  Files.createDirectory(path)
+  Files.createDirectories(path)
+  Files.copy(source, path)
+  Files.writeString(path, text)
+  val remove = Files::deleteIfExists
+}
+""", 'NewNioWriter.kt');
+      expect(checkAllowList(uses, []), hasLength(7));
+      expect(uses.every((u) => u.isMutation), isTrue);
+    },
+  );
+  test('Kotlin path mutation aliases and references are guarded', () {
+    final uses = nativeFileWriteUses("""
+import kotlin.io.path.deleteIfExists as remove
+import kotlin.io.path.createDirectories as make
+fun alias(path: Path) {
+  remove(path)
+  make(path)
+  val removeReference = Path::deleteIfExists
+  path.deleteExisting()
+}
+""", 'NewPathWriter.kt');
+    expect(checkAllowList(uses, []), hasLength(4));
+  });
   test('native argument-taking filesystem deletes remain mutations', () {
     final uses = nativeFileWriteUses("""
 fun remove(path: java.nio.file.Path) {
