@@ -7,6 +7,8 @@
 ## 코드 대조 정정: DB 백업 저장 폴더 (2026-11-06)
 
 - Android 10 이상 수동 DB 백업은 `Documents/mysafetyreport/`에 저장한다. staging은 `Documents/mysafetyreport-staging/`를 사용한다. Flutter에서 `AppStoragePaths.exportsDisplayLabel`을 전달하고 Kotlin은 Documents를 허용하는 `MediaStore.Files`의 `VOLUME_EXTERNAL_PRIMARY`에 새 항목을 만든다. 기본 저장소를 명시하여 `exportsRoot`의 저장소와 맞춘다([MediaStore 볼륨](https://developer.android.com/reference/android/provider/MediaStore#VOLUME_EXTERNAL_PRIMARY)). `Downloads` 컬렉션은 Documents 경로를 허용하지 않는다([Android MediaProvider 구현](https://android.googlesource.com/platform/packages/providers/MediaProvider/+/1de5478543444d53e5c6b5f682190f87fcfe2e64/src/com/android/providers/media/MediaProvider.java)).
+- 임시 사본 준비·개인 DB 백업·공유 기록 사본·공용 폴더 저장 실패는 `SR_DB_EXPORT`의 단계와 고정 원인 코드로 기록한다. 예외 문장·SQL·경로·플랫폼 응답 원문은 기록하지 않으며, 원래 예외와 사용자 오류 안내는 유지한다. Android 저장 실패도 같은 태그에 고정 분류만 남긴다.
+- Documents 항목 삽입이 null을 반환하거나 예외로 거절되면 `MediaStore.Downloads`의 `Download/mysafetyreport/`(staging은 `Download/mysafetyreport-staging/`)로 한 번 다시 시도한다. 복사·길이 확인·완료 처리 실패는 재시도하지 않고 이번 항목만 정리한다. 성공 안내와 알림에는 실제 provider가 돌려준 위치를 사용한다.
 - 저장 중에는 pending으로 두고 복사·길이 확인 뒤 완료한다. 실패하면 이번에 만든 항목만 삭제한다. 실제 provider가 정한 이름·위치를 완료 안내에 사용한다. 기존 `downloads` 채널 필드는 MediaStore URI 여부로 유지하며 과거 Download 완료 알림도 계속 지원한다. Documents URI를 문서 URI로 바꾸지 못하면 다운로드 화면 대신 파일 선택기를 연다.
 - Android 7~9는 기존 `ACTION_CREATE_DOCUMENT` 위치 선택·취소·복사 처리를 유지한다. 새 저장소 권한은 추가하지 않는다.
 - 파일 관리 목록은 기존 exportsRoot의 모든 파일에 더해 Documents와 Download의 루트 `.db` 및 해당 짝 파일을 읽는다. 같은 경로는 한 번만 읽고, 이름이 같아도 다른 경로의 백업은 각각 표시한다. 추가 폴더의 `raw_details`·다른 하위 폴더는 읽지 않으며, 읽기용 폴더를 만들거나 기존 백업을 옮기거나 지우지 않는다. staging은 staging 폴더만 읽는다. 다른 내보내기의 기존 Documents→Download 대체 저장 동작은 유지한다.

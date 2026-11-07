@@ -13,6 +13,7 @@ import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/crawl_screen.dart';
 import 'package:safetyreport/screens/settings_screen.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/app_storage_scope.dart';
 import 'package:safetyreport/services/standalone_api_service.dart';
 import 'package:safetyreport/services/standalone_auto_sync_service.dart';
 import 'package:safetyreport/services/standalone_pending_queue_store.dart';
@@ -46,6 +47,16 @@ Future<void> _stopped(String owner, String reason) async {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  if (isStagingBuild) {
+    test(
+      'production sync completion and settings round trip',
+      () {},
+      skip:
+          'staging blocks fetchReportDetail before the production test hook; '
+          'run these screen scenarios without --flavor staging',
+    );
+    return;
+  }
   useTestKakaoAccount();
   late Directory dir;
   late CommunityStore store;

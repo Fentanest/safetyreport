@@ -13,6 +13,7 @@ import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 import '../services/sqlite_connection.dart';
 import '../services/database_snapshot.dart';
+import '../services/db_export_diagnostics.dart';
 
 const int communityStoreSchemaVersion = 5;
 const String communityStoreFileName = 'community.db';
@@ -327,9 +328,12 @@ class CommunityStore {
 
   /// Includes committed WAL rows, all scopes, ACKs and deletion markers from
   /// one SQLite snapshot. This is diagnostic evidence, not a restorable session.
-  Future<void> exportDiagnostics(String target) => db.transaction((tx) async {
-    await copyReadOnlyDatabaseSnapshot(path, target, sourceSnapshot: tx);
-  }, exclusive: false);
+  Future<void> exportDiagnostics(String target) => DbExportDiagnostics.run(
+    DbExportStep.sharingRecords,
+    () => db.transaction((tx) async {
+      await copyReadOnlyDatabaseSnapshot(path, target, sourceSnapshot: tx);
+    }, exclusive: false),
+  );
 
   /// 트랜잭션 안에서만. 로컬 데이터셋 단조 증가 revision.
   Future<int> nextRevision(Transaction tx) async {

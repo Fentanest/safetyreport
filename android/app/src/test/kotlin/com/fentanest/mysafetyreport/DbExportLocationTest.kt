@@ -19,6 +19,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 import org.robolectric.shadows.ShadowContentResolver
 import java.io.File
 import java.io.FileNotFoundException
@@ -79,6 +80,50 @@ class DbExportLocationTest {
         assertTrue(source.exists())
     }
 
+    @Test fun documentsInsertionFailureRetriesDownloadsWithMatchingLocationAndBytes() {
+        for (directory in listOf("Documents/mysafetyreport/", "Documents/mysafetyreport-staging/")) {
+            for (throws in listOf(false, true)) {
+                provider.rejectDocuments = true
+                provider.throwOnInsert = throws
+                val result = DbExportLocation.publish(context, source, source.name, directory)
+                val expected = directory.replaceFirst("Documents/", "Download/")
+                assertEquals(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), provider.collection)
+                assertEquals(expected, result["location"])
+                assertEquals("provider-renamed.db", result["filename"])
+                assertEquals(true, result["downloads"])
+                assertArrayEquals(source.readBytes(), provider.current!!.readBytes())
+                assertEquals(0, provider.completed!!.getAsInteger(MediaStore.MediaColumns.IS_PENDING))
+            }
+        }
+        assertTrue(provider.deleted.isEmpty())
+    }
+
+    @Test fun bothInsertionFailuresPreserveSourceAndExistingBackup() {
+        val old = File(provider.root, "old.db").apply { writeText("existing backup") }
+        provider.rejectDocuments = true
+        provider.rejectDownloads = true
+        try {
+            DbExportLocation.publish(context, source, source.name, "Documents/mysafetyreport/")
+            fail("Both insertions failed")
+        } catch (_: IllegalStateException) { }
+        assertEquals(2, provider.insertCalls)
+        assertEquals("existing backup", old.readText())
+        assertTrue(source.exists())
+        assertTrue(provider.deleted.isEmpty())
+    }
+
+    @Test fun failedPublishLogsOnlyFixedCauseWithoutPrivatePathOrExceptionMessage() {
+        provider.failCopy = true
+        try {
+            DbExportLocation.publish(context, source, source.name, "Documents/mysafetyreport/")
+            fail("A failed copy cannot complete")
+        } catch (_: FileNotFoundException) { }
+        val logs = ShadowLog.getLogsForTag("SR_DB_EXPORT").map { it.msg }
+        assertTrue(logs.contains("failed step=publish code=file_io"))
+        assertFalse(logs.joinToString().contains(source.path))
+        assertFalse(logs.joinToString().contains("copy failed"))
+    }
+
     @Test fun invalidDirectoryIsRejectedBeforeInserting() {
         for (directory in listOf("Download/mysafetyreport/", "Documents/../other/", "Documents/other/")) {
             try {
@@ -105,13 +150,24 @@ class DbExportLocationTest {
         var inserted: ContentValues? = null
         var completed: ContentValues? = null
         var current: File? = null
+        var rejectDocuments = false
+        var rejectDownloads = false
+        var throwOnInsert = false
+        var insertCalls = 0
         var failCopy = false
         var failFinalize = false
         val deleted = mutableListOf<Uri>()
         private var nextId = 0
         override fun onCreate() = true
         override fun getType(uri: Uri) = "application/octet-stream"
-        override fun insert(uri: Uri, values: ContentValues?): Uri {
+        override fun insert(uri: Uri, values: ContentValues?): Uri? {
+            insertCalls++
+            val path = values!!.getAsString(MediaStore.MediaColumns.RELATIVE_PATH)
+            if ((rejectDocuments && path.startsWith("Documents/")) ||
+                (rejectDownloads && path.startsWith("Download/"))) {
+                if (throwOnInsert) throw IllegalArgumentException("synthetic unsupported folder")
+                return null
+            }
             collection = uri
             inserted = ContentValues(values!!)
             completed = null

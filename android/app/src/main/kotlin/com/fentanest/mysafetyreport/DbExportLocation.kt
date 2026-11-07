@@ -16,6 +16,8 @@ import android.provider.MediaStore
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.widget.Toast
+import android.util.Log
+import java.io.IOException
 import java.io.File
 
 /** Only finalized export snapshots in the app cache can be published. */
@@ -30,7 +32,23 @@ object DbExportLocation {
     }
 
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
-    fun publish(context: Context, source: File, filename: String, directory: String): Map<String, Any> {
+    fun publish(context: Context, source: File, filename: String, directory: String): Map<String, Any> = try {
+        publishSnapshot(context, source, filename, directory)
+    } catch (e: Exception) {
+        // Never pass exceptions to Log: their messages can contain private paths.
+        val code = when (e) {
+            is SecurityException -> "permission_denied"
+            is IOException -> "file_io"
+            is IllegalArgumentException -> "invalid_target"
+            is IllegalStateException -> "incomplete"
+            else -> "other"
+        }
+        Log.w("SR_DB_EXPORT", "failed step=publish code=$code")
+        throw e
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
+    private fun publishSnapshot(context: Context, source: File, filename: String, directory: String): Map<String, Any> {
         check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
         // Dart supplies AppStoragePaths' flavor-specific Documents root. Downloads
         // rejects Documents paths, so use the general Files collection instead.
@@ -44,14 +62,24 @@ object DbExportLocation {
             put(MediaStore.MediaColumns.RELATIVE_PATH, directory)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
-        val uri = resolver.insert(MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
-            ?: error("백업을 저장할 폴더를 만들지 못했어요.")
+        // Some providers reject Documents in the Files collection. Retry only
+        // insertion, before any bytes have been written or an item was created.
+        var destination = directory
+        val documentsUri = try {
+            resolver.insert(MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
+        } catch (_: Exception) { null }
+        val uri = documentsUri ?: run {
+            destination = directory.replaceFirst("Documents/", "Download/")
+            values.put(MediaStore.MediaColumns.RELATIVE_PATH, destination)
+            resolver.insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
+                ?: error("백업을 저장할 폴더를 만들지 못했어요.")
+        }
         try {
             copy(context, source, uri)
             val completed = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
             check(resolver.update(uri, completed, null, null) == 1)
             var actualName = File(filename).name
-            var actualLocation = directory
+            var actualLocation = destination
             resolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.RELATIVE_PATH), null, null, null)?.use {
                 if (it.moveToFirst()) { actualName = it.getString(0); actualLocation = it.getString(1) }
             }

@@ -47,6 +47,38 @@ void main() {
     },
   );
   test(
+    'publish failure logs a fixed cause and preserves the original exception',
+    () async {
+      final failure = PlatformException(
+        code: 'synthetic-private-token',
+        message: '/data/private/source.db',
+        details: 'secret-value',
+      );
+      final lines = <String>[];
+      final originalPrint = debugPrint;
+      debugPrint = (message, {wrapWidth}) {
+        if (message != null) lines.add(message);
+      };
+      addTearDown(() => debugPrint = originalPrint);
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (_) async => throw failure);
+      await expectLater(
+        DbExportLocation.publish(File('/private/source.db')),
+        throwsA(
+          isA<PlatformException>().having(
+            (e) => e.code,
+            'unchanged code',
+            failure.code,
+          ),
+        ),
+      );
+      expect(lines, ['SR_DB_EXPORT failed step=publish code=platform']);
+      expect(lines.join(), isNot(contains('private')));
+      expect(lines.join(), isNot(contains('secret')));
+    },
+  );
+
+  test(
     'missing file application is recoverable and does not fabricate a URI',
     () async {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger

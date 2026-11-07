@@ -253,6 +253,43 @@ void main() {
     },
   );
 
+  for (final code in [
+    'native_Coalesced',
+    'native_StorageWait',
+    'native_Unavailable',
+  ]) {
+    test(
+      'expected installation wait $code stays observable without error',
+      () async {
+        final wait = AuthFenceWait(code);
+        AuthCommitFenceBindings.productBootstrap = () async => throw wait;
+        await expectLater(
+          AuthProductLifecycle.ensureInstalled(),
+          throwsA(same(wait)),
+        );
+        expect(AuthCommitFenceBindings.sessionTransitions, isNull);
+        expect(records.last['event'], 'authInstall');
+        expect(records.last['stage'], 'observed');
+        expect(records.last['code'], code);
+        expect(records.last.containsKey('error'), isFalse);
+      },
+    );
+  }
+
+  test('unknown installation wait remains a redacted error', () async {
+    const code = 'native_private-token-/data/private';
+    const wait = AuthFenceWait(code);
+    AuthCommitFenceBindings.productBootstrap = () async => throw wait;
+    await expectLater(
+      AuthProductLifecycle.ensureInstalled(),
+      throwsA(same(wait)),
+    );
+    expect(records.last['stage'], 'error');
+    expect(records.last['code'], 'other');
+    expect(records.last['error'], 'other');
+    expect(jsonEncode(records), isNot(contains(code)));
+  });
+
   test(
     'install error classification survives startup Wait; retry installs and recovers none',
     () async {

@@ -2,6 +2,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/foundation.dart';
 import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/raw_detail.dart';
@@ -91,6 +92,29 @@ void main() {
     );
     return path;
   }
+
+  test(
+    'backup copy failure logs a fixed cause without its destination path',
+    () async {
+      final lines = <String>[];
+      final originalPrint = debugPrint;
+      debugPrint = (message, {wrapWidth}) {
+        if (message != null) lines.add(message);
+      };
+      addTearDown(() => debugPrint = originalPrint);
+      final target = '${files.path}/missing-parent/private-canary.db';
+      await expectLater(
+        LocalDbService.exportBackup(target),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(
+        lines,
+        contains('SR_DB_EXPORT failed step=personalBackup code=file_not_found'),
+      );
+      expect(lines.join(), isNot(contains(target)));
+      expect(await _ids(), isEmpty);
+    },
+  );
 
   for (final version in [10, 11, 14]) {
     test(

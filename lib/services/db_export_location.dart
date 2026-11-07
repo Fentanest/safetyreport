@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../widgets/sr_snack_bar.dart';
 import 'app_storage_paths.dart';
+import 'db_export_diagnostics.dart';
 
 class SavedDbExport {
   final String uri, filename, location;
@@ -32,27 +33,27 @@ class SavedDbExport {
 
 class DbExportLocation {
   static const backupLocationHint =
-      'Android 10 이상: ${AppStoragePaths.exportsDisplayLabel}/\nAndroid 7~9: 저장할 위치를 직접 선택해요.';
+      'Android 10 이상: ${AppStoragePaths.exportsDisplayLabel}/\n문서 폴더에 저장하지 못하면 다운로드 폴더에 저장해요.\nAndroid 7~9: 저장할 위치를 직접 선택해요.';
 
   static const _channel = MethodChannel(
     'com.fentanest.mysafetyreport/permissions',
   );
-  static Future<File> stage(String filename) async {
-    final dir = await getTemporaryDirectory();
-    return File('${dir.path}/$filename');
-  }
+  static Future<File> stage(String filename) =>
+      DbExportDiagnostics.run(DbExportStep.temporaryFile, () async {
+        final dir = await getTemporaryDirectory();
+        return File('${dir.path}/$filename');
+      });
 
-  static Future<SavedDbExport?> publish(File source) async {
-    final result = await _channel.invokeMapMethod<Object?, Object?>(
-      'publishDbExport',
-      {
-        'path': source.path,
-        'filename': source.uri.pathSegments.last,
-        'directory': '${AppStoragePaths.exportsDisplayLabel}/',
-      },
-    );
-    return result == null ? null : SavedDbExport.fromMap(result);
-  }
+  static Future<SavedDbExport?> publish(File source) =>
+      DbExportDiagnostics.run(DbExportStep.publish, () async {
+        final result = await _channel
+            .invokeMapMethod<Object?, Object?>('publishDbExport', {
+              'path': source.path,
+              'filename': source.uri.pathSegments.last,
+              'directory': '${AppStoragePaths.exportsDisplayLabel}/',
+            });
+        return result == null ? null : SavedDbExport.fromMap(result);
+      });
 
   static Future<bool> open(
     SavedDbExport saved, {

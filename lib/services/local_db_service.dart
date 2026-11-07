@@ -12,6 +12,7 @@ import 'report_filter_spec.dart';
 import 'performance_trace.dart';
 import 'app_prefs_keys.dart';
 import 'database_snapshot.dart';
+import 'db_export_diagnostics.dart';
 import 'community_auth_service.dart';
 import 'sync_operation_admission.dart';
 import 'package:crypto/crypto.dart' as crypto;
@@ -4947,10 +4948,11 @@ class LocalDbService {
   /// 현재 standalone DB를 백업 파일로 내보낸다.
   /// sqflite가 WAL을 사용할 수 있어 main .db만 그대로 복사하면 최신 변경이 누락될 수 있으므로
   /// 먼저 DB를 닫아 체크포인트/flush를 유도한 뒤 복사한다.
-  static Future<void> exportBackup(String targetPath) async {
-    _refuseDuringBackgroundWork('백업');
-    await _withFileExclusive(() => _exportBackupLocked(targetPath));
-  }
+  static Future<void> exportBackup(String targetPath) =>
+      DbExportDiagnostics.run(DbExportStep.personalBackup, () async {
+        _refuseDuringBackgroundWork('백업');
+        await _withFileExclusive(() => _exportBackupLocked(targetPath));
+      });
 
   static Future<void> _exportBackupLocked(String targetPath) async {
     final dbPath = await getDbPath();

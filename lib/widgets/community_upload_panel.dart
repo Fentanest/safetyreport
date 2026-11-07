@@ -129,7 +129,7 @@ Future<CommunityPanelData> loadCommunityPanelData({
       deadLetter: status.deadLetter,
       lastResult: status.lastResult,
       lastFinishedAt: status.lastFinishedAt,
-      reshareCandidates: status.reshareCandidateCount,
+      // TODO: Restore candidate loading only with an explicit reshare UI.
       lastProjection: status.lastProjection,
       authRequired: status.authRequired,
       quarantined: status.quarantined,

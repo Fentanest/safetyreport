@@ -949,12 +949,8 @@ class CommunityUploader {
         controlState = 'probing';
       }
     }
-    var reshare = 0;
-    if (fingerprint != null) {
-      try {
-        reshare = await reshareCandidates(store: store);
-      } catch (_) {}
-    }
+    // TODO: Load reshare candidates only when an explicit reshare UI returns.
+    // Keep the internal API; ordinary status polling must not scan its history.
     String? lastRequest;
     if (last.isNotEmpty) {
       try {
@@ -1042,7 +1038,7 @@ class CommunityUploader {
       lastFinishedAt: last.isEmpty
           ? null
           : last.first['finished_at'] as String?,
-      reshareCandidateCount: reshare,
+      reshareCandidateCount: 0,
       lastProjection: lastProjection,
       states: states,
       blockedReasons: reasons,

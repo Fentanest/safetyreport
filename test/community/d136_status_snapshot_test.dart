@@ -1,12 +1,13 @@
 // Synthetic SQLite fixtures only; no account, device or server access.
 import 'dart:io';
-import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/foundation.dart';
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/capture/community_capture.dart';
+import 'package:safetyreport/community/capture/reshare.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'uploader_test.dart' as u;
 
@@ -154,6 +155,53 @@ void main() {
       );
       final status = await uploader.uploadStatus();
       expect((status.pending, status.blocked), (0, 0));
+    },
+  );
+
+  test(
+    'diagnostic export rejection logs a cause without paths or exception text',
+    () async {
+      final target = File('${File(store.path).parent.path}/private-canary.db');
+      await target.writeAsString('existing');
+      final lines = <String>[];
+      final originalPrint = debugPrint;
+      debugPrint = (message, {wrapWidth}) {
+        if (message != null) lines.add(message);
+      };
+      addTearDown(() => debugPrint = originalPrint);
+      await expectLater(
+        store.exportDiagnostics(target.path),
+        throwsFormatException,
+      );
+      expect(
+        lines,
+        contains(
+          'SR_DB_EXPORT failed step=sharingRecords code=invalid_snapshot',
+        ),
+      );
+      expect(lines.join(), isNot(contains(target.path)));
+      expect(lines.join(), isNot(contains('private 파일')));
+      expect(await target.readAsString(), 'existing');
+    },
+  );
+
+  test(
+    'status polling leaves hidden reshare counts idle; explicit API still works',
+    () async {
+      await report('candidate');
+      expect(await reshareCandidates(store: store), 1);
+      final uploader = u.makeUploader(
+        store: store,
+        gate: u.FakeGate(),
+        tokens: u.FakeTokens(),
+        httpClient: MockClient(
+          (_) async => throw StateError('no network expected'),
+        ),
+      );
+      for (var i = 0; i < 2; i++) {
+        expect((await uploader.uploadStatus()).reshareCandidateCount, 0);
+      }
+      expect(await reshareCandidates(store: store), 1);
     },
   );
 

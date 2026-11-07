@@ -98,6 +98,7 @@ class RuntimeDiagnostics {
     };
     return runZoned(body, zoneValues: {_zoneKey: next});
   }
+
   static const _methods = {
     'status',
     'processIncarnation',
@@ -135,7 +136,19 @@ class RuntimeDiagnostics {
     'ready',
     'finish',
   };
+  // Only observed, fixed native wait codes are expected installation delays.
+  // Unknown AuthFenceWait codes must remain errors and keep their hashed refs.
+  static const _nativeInstallWaits = {
+    'native_Coalesced',
+    'native_StorageWait',
+    'native_Unavailable',
+  };
+
+  static bool isExpectedInstallWait(String code) =>
+      _nativeInstallWaits.contains(code);
+
   static const _codes = {
+    ..._nativeInstallWaits,
     'Ready',
     'Recovering',
     'Reserved',

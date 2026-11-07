@@ -372,6 +372,31 @@ void main() {
   );
 
   test(
+    'active recheck clears a background flag written after the first check',
+    () async {
+      await gate.refreshNow();
+      await notificationsIdle();
+      expect(gate.writerSuperseded, isFalse);
+      await UserActionNotifier.setWriterSuperseded(true);
+      final seeded = prefsStore.supersededWrites;
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getBool(UserActionNotifier.prefsWriterSuperseded), isTrue);
+      expect(gate.writerSuperseded, isFalse);
+      await gate.refreshNow();
+      await notificationsIdle();
+      expect(prefs.getBool(UserActionNotifier.prefsWriterSuperseded), isFalse);
+      expect(
+        UserActionNotifier.items.value.map((i) => i.reason),
+        isNot(contains('writer_superseded')),
+      );
+      expect(prefsStore.supersededWrites, seeded + 1);
+      await gate.refreshNow();
+      await notificationsIdle();
+      expect(prefsStore.supersededWrites, seeded + 1);
+    },
+  );
+
+  test(
     'first active check clears a superseded flag saved by a background engine only once',
     () async {
       final prefs = await SharedPreferences.getInstance();

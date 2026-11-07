@@ -601,6 +601,32 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     unawaited(UserActionNotifier.setWriterSuperseded(value));
   }
 
+  Future<void> _clearConfirmedWriterSuperseded(
+    int generation,
+    String mode,
+  ) async {
+    if (_writerSuperseded) {
+      _setWriterSuperseded(false);
+      return;
+    }
+    // A background engine can update preferences after our initial load. Read
+    // once per successful activation, and write only when a stale true remains.
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      _assertCurrent(generation, mode);
+      // Never overwrite a new foreground rejection received during that read.
+      if (_writerSuperseded) return;
+      if (prefs.getBool(UserActionNotifier.prefsWriterSuperseded) == true) {
+        await UserActionNotifier.setWriterSuperseded(false);
+      }
+    } on _GateScopeChanged {
+      rethrow;
+    } catch (_) {
+      // Display preference failures must not deactivate a verified connection.
+    }
+  }
+
   WriterConflict? _writerConflict;
   WriterConflict? get writerConflict => _writerConflict;
 
@@ -1981,7 +2007,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           current: () => _assertCurrent(generation, mode),
         );
         _assertCurrent(generation, mode);
-        _setWriterSuperseded(false);
+        await _clearConfirmedWriterSuperseded(generation, mode);
+        _assertCurrent(generation, mode);
       }
       if (active != null &&
           await ConsentHistory(

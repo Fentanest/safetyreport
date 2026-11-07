@@ -89,11 +89,14 @@ class AuthProductLifecycle {
     try {
       await actual;
     } catch (e) {
+      final expectedWait =
+          e is AuthFenceWait &&
+          RuntimeDiagnostics.isExpectedInstallWait(e.code);
       RuntimeDiagnostics.emit(
         RuntimeDiagEvent.authInstall,
-        RuntimeDiagStage.error,
+        expectedWait ? RuntimeDiagStage.observed : RuntimeDiagStage.error,
         code: e is AuthFenceWait ? e.code : null,
-        error: e,
+        error: expectedWait ? null : e,
       );
       rethrow;
     } finally {
