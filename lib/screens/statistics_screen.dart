@@ -1216,7 +1216,7 @@ class _RowCard extends StatelessWidget {
     required this.law,
   });
 
-  void _openList(BuildContext context) {
+  void _openList(BuildContext context, {String? disposition, String? label}) {
     final agency = row.agency;
     final person = showPerson ? row.person : '';
     // S-08: 통계 연도는 답변일 기준이므로 drilldown 도 답변일 범위로 좁힌다.
@@ -1224,45 +1224,49 @@ class _RowCard extends StatelessWidget {
     final responseDateEnd = year == 'all' ? '' : '$year-12-31';
     // SQ-U02: 공용 필터(하단 신고내역 탭)를 바꾸지 않고 이 화면만의 조건으로 연다.
     final condition = [agency, person].where((v) => v.isNotEmpty).join(' · ');
-    if (category == 'all') {
+    final filter = ReportFilter(
+      agency: agency,
+      agencyKey: row.agencyKey ?? '',
+      manager: person,
+      managerExact: showPerson,
+      law: law ?? '',
+      lawExact: law != null,
+      responseDateStart: responseDateStart,
+      responseDateEnd: responseDateEnd,
+      statuses: ReportPolicy.completedStatuses.toList(),
+    );
+    if (disposition != null || category == 'all') {
       // 분류별 탭과 같은 조회 조건(기관·담당자·법규·답변일·답변 완료)으로 연다. 조회 뒤 Dart 로 거르면
       // 페이지가 비거나(후보 LIMIT 뒤 제외) 서버 검색을 못 써 전체를 내려받는다(Astra 교차 확인 2026-10-18).
       // 기관 키·담당자 정확 조건은 항상 담는다. 서버가 지원을 알리기 전이거나 구서버면 보내는 단계
       // (ReportProvider 검색 요청)에서만 이름 조건으로 내린다 — 카드를 누른 시점의 미확인으로 잃지 않게(Astra 재감사).
-      Navigator.of(context).push(MaterialPageRoute<void>(
-        builder: (_) => FilteredListScreen(
-          title: condition.isEmpty ? '신고내역' : '$condition · 신고',
-          category: 'all',
-          reportFilter: ReportFilter(
-            agency: agency,
-            agencyKey: row.agencyKey ?? '',
-            manager: person,
-            managerExact: showPerson,
-            law: law ?? '',
-            lawExact: law != null,
-            responseDateStart: responseDateStart,
-            responseDateEnd: responseDateEnd,
-            statuses: ReportPolicy.completedStatuses.toList(),
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => FilteredListScreen(
+            title: label == null
+                ? (condition.isEmpty ? '신고내역' : '$condition · 신고')
+                : [condition, label].where((s) => s.isNotEmpty).join(' · '),
+            category: category,
+            reportFilter: filter,
+            // Standalone은 SQL COUNT/LIMIT 전에 적용한다. 구 연결 경로도 같은
+            // 통계 판정으로 전체 후보를 읽어 건수와 페이지를 맞춘다.
+            metric: disposition == null ? null : 'stats:$disposition',
+            filter: disposition == null
+                ? null
+                : (r) => ReportPolicy.tableDisposition({
+                    '처리상태': r.status,
+                    '범칙금_과태료': r.fineInfo,
+                    'category': r.category,
+                    'entry_value': r.entryValue,
+                  })[disposition]!,
           ),
         ),
-      ));
+      );
       return;
     }
     pushReportDrillDown(
       Navigator.of(context),
-      filter: ReportFilter(
-        agency: agency,
-        agencyKey: row.agencyKey ?? '',
-        manager: person,
-        managerExact: showPerson,
-        law: law ?? '',
-        // 통계 법규 선택과 같은 저장 키 소속 판정(서버 /stats·로컬 통계의 법규 필터와 같은 함수).
-        lawExact: law != null,
-        responseDateStart: responseDateStart,
-        responseDateEnd: responseDateEnd,
-        // 카드 건수는 답변 완료 신고만 센다 — 목록도 같은 모집단(웹 drilldown status=완료와 같음).
-        statuses: ReportPolicy.completedStatuses.toList(),
-      ),
+      filter: filter,
       title: condition.isEmpty ? '신고내역' : '$condition · 신고',
       initialTabIndex: switch (category) {
         'parking' => 1,
@@ -1289,35 +1293,56 @@ class _RowCard extends StatelessWidget {
         row.dispositionUnknown != null &&
         row.noPenalty != null &&
         row.unclassified != null;
-    final cells = <(String, int, double, Color)>[
-      ('과태료', row.fines, row.finesPct, serverTrafficFineColor),
-      ('경고/범칙금', row.warnings, row.warningsPct, serverTrafficPenaltyColor),
-      ('불수용/기타', row.rejects, row.rejectsPct, serverRejectColor),
+    final cells = <(String, int, double, Color, String)>[
+      ('과태료', row.fines, row.finesPct, serverTrafficFineColor, 'fines'),
+      (
+        '경고/범칙금',
+        row.warnings,
+        row.warningsPct,
+        serverTrafficPenaltyColor,
+        'warnings',
+      ),
+      ('불수용/기타', row.rejects, row.rejectsPct, serverRejectColor, 'rejects'),
       // 표는 답변 완료 신고만이라 처리중은 없다(2026-09-28). 예전 서버가 처리중을 섞어 보낼 때만 보인다.
       if ((row.inProgress ?? 0) > 0)
-        ('처리중', row.inProgress!, row.inProgressPct ?? 0, serverProcessingColor),
+        (
+          '처리중',
+          row.inProgress!,
+          row.inProgressPct ?? 0,
+          serverProcessingColor,
+          'in_progress',
+        ),
       if (hasSplit) ...[
         (
           '과태료 미확인',
           row.dispositionUnknown!,
           row.dispositionUnknownPct ?? 0,
           serverUnconfirmedColor,
+          'disposition_unknown',
         ),
         (
           '처분 대상 아님',
           row.noPenalty!,
           row.noPenaltyPct ?? 0,
           serverWithdrawColor,
+          'no_penalty',
         ),
         (
           '기타·미분류',
           row.unclassified!,
           row.unclassifiedPct ?? 0,
           serverUnconfirmedColor,
+          'unclassified',
         ),
       ] else
         // S-04: 대시보드 '처분 미확인'(교통, 처분이 '미확인')과 뜻이 달라 이름을 나눈다.
-        ('기타·미분류', row.unconfirmed, row.unconfirmedPct, serverUnconfirmedColor),
+        (
+          '기타·미분류',
+          row.unconfirmed,
+          row.unconfirmedPct,
+          serverUnconfirmedColor,
+          'unconfirmed',
+        ),
     ];
 
     return Card(
@@ -1445,11 +1470,19 @@ class _RowCard extends StatelessWidget {
                       for (final c in cells)
                         SizedBox(
                           width: w,
-                          child: _StatBadge(
-                            label: c.$1,
-                            count: c.$2,
-                            pct: c.$3,
-                            color: c.$4,
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(SrRadius.md),
+                            onTap: () => _openList(
+                              context,
+                              disposition: c.$5,
+                              label: c.$1,
+                            ),
+                            child: _StatBadge(
+                              label: c.$1,
+                              count: c.$2,
+                              pct: c.$3,
+                              color: c.$4,
+                            ),
                           ),
                         ),
                     ],

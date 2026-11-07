@@ -2590,6 +2590,8 @@ class LocalDbService {
           }
           if (metric != null) {
             final condition = switch (metric) {
+              final value when value.startsWith('stats:') =>
+                ReportPolicy.sqlTableDisposition(value.substring(6)),
               '전체' => '1=1',
               // 대시보드 막대·타일과 같은 규칙(ReportPolicy, 서버 대시보드와 같음)
               '보완 요청' => ReportPolicy.sqlStatusIs(

@@ -207,6 +207,42 @@ class ReportPolicy {
   static String sqlHasWarning(String column) =>
       '(${sqlContains(column, '경고')} OR ${sqlContains(column, '범칙금')})';
 
+  /// [tableDisposition]과 같은 통계 칸 조건. COUNT와 LIMIT 전에 적용한다.
+  /// 대시보드의 미확인 조건은 통계의 세부 분류와 다르므로 재사용하지 않는다.
+  static String sqlTableDisposition(String key) {
+    final fine = sqlNorm('범칙금_과태료');
+    final status = sqlNorm('처리상태');
+    final category = sqlNorm('category');
+    final fines = sqlHasFine('범칙금_과태료');
+    final warnings = sqlHasWarning('범칙금_과태료');
+    final rejects = sqlIn(status, rejectOrder);
+    final decided = '($fines OR $warnings OR $rejects)';
+    final completed = sqlIn(status, completedOrder);
+    final inProgress =
+        '(NOT $decided AND NOT ($completed) AND $status != \'$withdrawnStatus\')';
+    final unconfirmed = '(NOT $decided AND NOT $inProgress)';
+    String menu(Iterable<String> categories, Iterable<String> menus) =>
+        '(${sqlIn(category, categories)} OR ${menus.map((m) => sqlContains('entry_value', m)).join(' OR ')})';
+    final unknown =
+        '($unconfirmed AND ($fine = \'$fineUnknownText\' OR '
+        '($status = \'일부수용\' AND $fine = \'\' AND '
+        '${menu(_partialUnknownCategories, _partialUnknownMenus)})))';
+    final noPenalty =
+        '($unconfirmed AND NOT $unknown AND '
+        'NOT ${menu(_eligibleCategories, _eligibleMenus)} AND ($completed))';
+    return switch (key) {
+      'fines' => fines,
+      'warnings' => warnings,
+      'rejects' => rejects,
+      'in_progress' => inProgress,
+      'unconfirmed' => unconfirmed,
+      'disposition_unknown' => unknown,
+      'no_penalty' => noPenalty,
+      'unclassified' => '($unconfirmed AND NOT $unknown AND NOT $noPenalty)',
+      _ => throw ArgumentError.value(key, 'key', 'Unknown table disposition'),
+    };
+  }
+
   static String sqlFineUnknown(String fineColumn, String statusColumn) =>
       "${sqlNorm(fineColumn)} = '$fineUnknownText' AND ${sqlNorm(statusColumn)} NOT IN ('불수용','기타')";
 
