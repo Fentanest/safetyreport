@@ -232,7 +232,7 @@ class _CommunityServerAccountCardState extends State<CommunityServerAccountCard>
                 const Expanded(
                   child: CommunityCardHeader(
                     icon: Icons.forum_outlined,
-                    title: '내 서버의 카카오 계정',
+                    title: '연결된 기기의 카카오 계정',
                   ),
                 ),
                 IconButton(

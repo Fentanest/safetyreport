@@ -1,15 +1,18 @@
 import '../services/app_storage_scope.dart';
 import '../community/community_store.dart';
 import '../services/db_export_location.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
+
 import '../models/app_mode.dart';
 import '../models/app_theme_mode.dart';
 import '../providers/report_provider.dart';
@@ -26,8 +29,10 @@ import '../services/standalone_auth_service.dart';
 import '../services/review_prompt_service.dart';
 import '../services/support_links.dart';
 import 'permission_screen.dart';
+
 import 'package:permission_handler/permission_handler.dart';
 import 'package:file_picker/file_picker.dart';
+
 import '../navigation/app_routes.dart';
 import '../widgets/auth_status_notice.dart';
 import '../community/gate/community_gate.dart';
@@ -37,7 +42,6 @@ import '../widgets/community_server_account_card.dart';
 import '../widgets/dispose_on_unmount.dart';
 import '../widgets/play_version_row.dart';
 import '../widgets/attestation_issue_notice.dart';
-import '../widgets/mode_badge.dart';
 import '../widgets/sr_page_padding.dart';
 import '../server_palette.dart';
 import '../widgets/status_badge.dart';
@@ -373,13 +377,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
       } else if (status == 401) {
         setState(() {
           _testResult = _TestResult.error(
-            'API 키가 맞지 않아요. (401)\nAPI 키를 확인해 주세요.\n응답: $body',
+            '연결 정보가 맞지 않아요. (401)\n연결 정보를 다시 확인해 주세요.\n응답: $body',
           );
         });
       } else if (status == 302 || (status == 200 && body.contains('<html'))) {
         setState(() {
           _testResult = _TestResult.error(
-            '로그인 페이지로 넘어갔어요. ($status)\n서버의 /api/v1/ 주소가 로그인 없이 열리도록 설정됐는지 확인해 주세요.\n응답: $body',
+            '연결한 곳이 로그인 화면으로 넘겼어요. ($status)\n연결 주소를 다시 확인해 주세요.\n응답: $body',
           );
         });
       } else {
@@ -882,9 +886,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           if (!mounted) return;
           showSrSnack(
             context,
-            kind == 'server'
-                ? '이전 서버의 DB를 앱 형식으로 바꿔 복원했어요.'
-                : '앱 백업을 복원했어요.',
+            kind == 'server' ? '이전 서버의 DB를 앱 형식으로 바꿔 복원했어요.' : '앱 백업을 복원했어요.',
             kind: SrSnackKind.success,
           );
         }
@@ -987,7 +989,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } catch (e) {
       // 백업 실패해도 모드 전환 자체는 진행 (사용자가 명시 요청)
       if (mounted) {
-        showSrSnack(context, '백업하지 못했어요 (모드 전환은 계속해요): $e', kind: SrSnackKind.error);
+        showSrSnack(
+          context,
+          '백업하지 못했어요 (모드 전환은 계속해요): $e',
+          kind: SrSnackKind.error,
+        );
       }
     }
 
@@ -1015,7 +1021,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final choice = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('이 휴대폰에서 직접 쓰기로 바꾸기'),
+        title: const Text('이 휴대폰에서 쓰는 방식으로 바꾸기'),
         content: SingleChildScrollView(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1028,10 +1034,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
               const SizedBox(height: 16),
               _ChoiceTile(
                 icon: Icons.cloud_download,
-                title: '서버 DB 받아 변환',
+                title: '연결된 기기에서 신고 내역 받기',
                 subtitle:
-                    '내 서버에서 DB를 받아 앱 형식으로 바꿔요.\n'
-                    '서버 데이터를 이 휴대폰으로 그대로 가져와요.',
+                    '연결해 쓰던 기기에서 신고 내역을 받아 앱 형식으로 바꿔요.\n'
+                    '받은 내역을 이 휴대폰으로 그대로 가져와요.',
                 onTap: () => Navigator.pop(ctx, 'server'),
               ),
               const SizedBox(height: 8),
@@ -1185,12 +1191,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  String get _modeLabel {
-    final provider = context.read<ReportProvider>();
-    if (provider.appMode != AppMode.standalone) return 'Client';
-    return provider.isStandaloneDemo ? 'Standalone (데모)' : 'Standalone';
-  }
-
   String get _osLabel => Platform.isAndroid
       ? (_androidRelease.isEmpty
             ? 'Android ${Platform.operatingSystemVersion}'
@@ -1218,6 +1218,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (!ok && mounted) {
       showSrSnack(context, '브라우저를 열지 못했어요.', kind: SrSnackKind.error);
     }
+  }
+
+  /// 공유 기록 파일에는 신고 내용이 들어 있어, 저장 전에 보내지 말라고 한 번 알린다.
+  Future<void> _confirmSaveSharingRecords() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('공유 기록을 저장할까요?'),
+        content: const Text(
+          '이 파일에는 내 신고 내용과 공유 기록이 들어 있어요.\n'
+          '다른 사람에게 보내거나 올리지 마세요. 문제를 확인할 때 운영자에게만 보내 주세요.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('취소'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('저장'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    await _backupDb(sharingRecords: true);
   }
 
   Future<void> _openOfficialSource() async {
@@ -1270,67 +1296,49 @@ class _SettingsScreenState extends State<SettingsScreen> {
               key: ValueKey('settings-section-connection'),
               title: '연결·계정',
             ),
-            // ── 연결 방식 카드 ─────────────────────────────
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 20,
-                  vertical: 16,
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      isStandalone
-                          ? Icons.phone_android_rounded
-                          : Icons.dns_rounded,
-                      color: cs.primary,
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 4,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              Text(
-                                isStandalone ? '이 휴대폰에서 직접 쓰기' : '서버에 연결해 쓰기',
-                                style: const TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.bold,
-                                ),
+            // 연결 방식 카드는 연결해 쓰는 사용자(옛 방식)에게만 보인다. 이 휴대폰에서 직접 쓰는 화면에는 없다.
+            if (!isStandalone) ...[
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 20,
+                    vertical: 16,
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.dns_rounded, color: cs.primary),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              '연결해서 쓰는 중',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.bold,
                               ),
-                              ModeBadge(
-                                mode: provider.appMode,
-                                isDemo: provider.isStandaloneDemo,
-                              ),
-                            ],
-                          ),
-                          Text(
-                            isStandalone
-                                ? provider.standaloneUsername
-                                : provider.baseUrl.isEmpty
-                                ? '미설정'
-                                : provider.baseUrl,
-                            style: TextStyle(fontSize: 12, color: mutedColor),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ],
+                            ),
+                            Text(
+                              provider.baseUrl.isEmpty
+                                  ? '미설정'
+                                  : provider.baseUrl,
+                              style: TextStyle(fontSize: 12, color: mutedColor),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                    // 모바일 일원화(2026-10-24): Client(PC) 전환 진입을 없앴다. 남은 Client 설정은 시작 때 전환 안내로 간다.
-                    if (!isStandalone)
                       TextButton(
                         onPressed: _confirmModeReset,
                         child: const Text('변경'),
                       ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(height: 16),
+              const SizedBox(height: 16),
+            ],
             // ── 도움·문의 카드 ─────────────────────────────
             // 버그 제보 위치를 사용자가 자주 찾지 못해(2026-09-24 제보) 설정 맨 위(연결 방식 카드 바로 아래)에 둔다.
             // 버그 제보는 이 카드 한 곳에만 있다(SQ-U17: 앱 정보 카드의 중복 버튼 제거).
@@ -1339,7 +1347,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 SupportLinks.bugReport(
                   appVersion: _appVersion,
                   buildNumber: _appBuildNumber,
-                  modeLabel: _modeLabel,
+                  modeLabel: '',
                   osLabel: _osLabel,
                   deviceModel: _deviceModel,
                 ),
@@ -1348,7 +1356,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 SupportLinks.featureRequest(
                   appVersion: _appVersion,
                   buildNumber: _appBuildNumber,
-                  modeLabel: _modeLabel,
+                  modeLabel: '',
                   osLabel: _osLabel,
                 ),
               ),
@@ -1867,7 +1875,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           label: const Text('공유 기록 저장'),
                           onPressed: _isBackingUpDb
                               ? null
-                              : () => _backupDb(sharingRecords: true),
+                              : _confirmSaveSharingRecords,
                         ),
                       ),
                       const Text(
@@ -2512,7 +2520,7 @@ class _SupportCard extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              '앱이 이상하게 동작하면 알려 주세요. 앱 버전·모드가 미리 채워진 제보 양식이 열립니다.',
+              '앱이 이상하게 동작하면 알려 주세요. 앱 버전과 기기 정보가 미리 적힌 제보 양식이 열려요.',
               style: TextStyle(fontSize: 13, height: 1.45, color: cs.onSurface),
             ),
             const SizedBox(height: 4),
