@@ -1,3 +1,4 @@
+import '../capture/latest_uploads.dart';
 import '../../services/app_storage_scope.dart';
 import '../upload/community_schedule.dart' as schedule;
 import '../consent_catchup.dart';
@@ -388,12 +389,37 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   bool get canBrowse => canEnter || _localAllowed;
   DateTime? get nextCloudAttempt => CloudAvailability.shared?.nextAttemptAt;
   Future<int> pendingUploads() async {
+    final store = _store;
     final account = await _auth.sessionFingerprint();
-    final rows = await _store?.db.rawQuery(
-      "SELECT COUNT(*) AS n FROM source_journal WHERE contributor_fingerprint=? AND ack_status IS NULL AND (blocked_reason IS NULL OR blocked_reason IN ('consent_denied','consent_unknown'))",
-      [account],
-    );
-    return rows == null || rows.isEmpty ? 0 : (rows.first['n'] as num).toInt();
+    if (store == null || account == null) return 0;
+    // A cloud outage deactivates context but retains its last verified scope.
+    // Read that scope only for display; it never authorizes an upload.
+    return store.transaction((tx) async {
+      final contexts = await tx.query(
+        'context',
+        where: 'id=1 AND contributor_fingerprint=?',
+        whereArgs: [account],
+      );
+      if (contexts.isEmpty) return 0;
+      final ctx = contexts.single;
+      if (ctx['dataset_key'] == null || ctx['consent_grant_id'] == null) {
+        return 0;
+      }
+      final rows = await tx.rawQuery(
+        'SELECT COUNT(*) AS n$latestUploadFrom'
+        ' AND j.ack_status IS NULL'
+        " AND o.state IN ('pending','retry_wait','in_flight','auth_required','blocked','dead_letter')",
+        [
+          await store.meta('local_dataset_id', tx),
+          _projectNamespaceOverride?.call() ??
+              projectNamespace(_config.supabaseUrl),
+          ctx['dataset_key'],
+          account,
+          ctx['consent_grant_id'],
+        ],
+      );
+      return (rows.single['n'] as num).toInt();
+    });
   }
 
   Future<bool> _prepareLocalUse({bool consentDenied = false}) async {
@@ -1398,6 +1424,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         return _state;
       }
       // Client에는 공식 로그인 설정이 없다. 연결된 PC가 자기 설정과 대조한다.
+      var recoveredOutbox = 0;
       if (isWriter) {
         final officialId = await _officialAccountId?.call();
         _assertCurrent(authGen, checkedMode);
@@ -1458,7 +1485,11 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
               return _state;
             }
           }
-          await _activateContext(status, authGen, checkedMode);
+          recoveredOutbox = await _activateContext(
+            status,
+            authGen,
+            checkedMode,
+          );
         } else {
           await _deactivate('writer:${blocked.code}');
           if (blocked.transient) {
@@ -1516,6 +1547,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       if (_store != null) await ConsentHistory(_store).clearCapture();
       _apply(next);
       _passedMode = checkedMode;
+      if (recoveredOutbox > 0) CommunityUploadHooks.wakeUploadNow('recovery');
       _checked = true;
       final store = _store;
       if (store != null && await deletionState(store: store) == 'unconfirmed') {
@@ -1974,13 +2006,14 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     } catch (_) {}
   }
 
-  Future<void> _activateContext(
+  Future<int> _activateContext(
     CommunityAccountStatus status,
     int generation,
     String mode,
   ) async {
     final store = _store;
-    if (store == null) return;
+    if (store == null) return 0;
+    var recovered = 0;
     final stored = await _readStoredConnection();
     _assertCurrent(generation, mode);
     try {
@@ -2002,11 +2035,37 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       if (active != null) {
         await recoverReconnectedOutbox(
           store,
-          projectNamespace: _projectNamespaceOverride?.call() ??
+          projectNamespace:
+              _projectNamespaceOverride?.call() ??
               projectNamespace(_config.supabaseUrl),
           current: () => _assertCurrent(generation, mode),
         );
         _assertCurrent(generation, mode);
+        final account = await _auth.sessionFingerprint();
+        _assertCurrent(generation, mode);
+        final conn = status.connection;
+        // This path is reached only after gate/consent and local owner checks.
+        // Registration/rebind alone is insufficient: require status to confirm
+        // this exact active connection is already bound to the current session.
+        if (account != null &&
+            status.fingerprint == account &&
+            status.officialDatasetKey == active['dataset_key'] &&
+            status.officialDatasetKey != null &&
+            conn?['status'] == 'active' &&
+            conn?['bound_to_current_session'] == true &&
+            conn?['connection_id'] == active['connection_id']) {
+          final local = await store.localDatasetId();
+          _assertCurrent(generation, mode);
+          recovered = await recoverVerifiedOutbox(
+            store,
+            projectNamespace:
+                _projectNamespaceOverride?.call() ??
+                projectNamespace(_config.supabaseUrl),
+            verifiedContext: {...active, 'local_dataset_id': local},
+            current: () => _assertCurrent(generation, mode),
+          );
+          _assertCurrent(generation, mode);
+        }
         await _clearConfirmedWriterSuperseded(generation, mode);
         _assertCurrent(generation, mode);
       }
@@ -2035,6 +2094,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         await _deactivate('activation_failed');
       }
     }
+    return recovered;
   }
 
   /// null = 연결 정상. 실패는 코드와 일시 오류 여부를 함께 돌려주고 context는 끈다.

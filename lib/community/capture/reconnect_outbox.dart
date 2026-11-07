@@ -61,40 +61,94 @@ Future<void> prepareReconnectOutbox(
   });
 }
 
-/// The explicit reconnect authorizes fresh events for the latest unsent report
-/// in precisely the same local/account/dataset/consent scope. Journal evidence, ACKs,
-/// deleted/foreign/held reports and sticky-v3 evidence remain untouched.
+/// Explicit reconnect keeps its durable intent and existing candidate rules.
 Future<void> recoverReconnectedOutbox(
   CommunityStore store, {
   required void Function() current,
   required String projectNamespace,
 }) async {
-  if (await store.meta(reconnectOutboxKey) == null) return;
-  if (await deletionCleanupPending(store: store)) return;
-  await store.transaction((tx) async {
+  await _recoverOutbox(
+    store,
+    current: current,
+    projectNamespace: projectNamespace,
+  );
+}
+
+/// Only call after fresh server status, session binding and local ownership have
+/// been verified. The snapshot must still match inside the reissue transaction.
+/// Unlike takeover recovery this only retries latest blocked/context_mismatch.
+/// `unconfigured` means capture had no server URL; accept it only with the same
+/// nonempty local/account/grant/dataset and a confirmed current server scope.
+Future<int> recoverVerifiedOutbox(
+  CommunityStore store, {
+  required void Function() current,
+  required String projectNamespace,
+  required Map<String, Object?> verifiedContext,
+}) => _recoverOutbox(
+  store,
+  current: current,
+  projectNamespace: projectNamespace,
+  verifiedContext: verifiedContext,
+);
+
+Future<int> _recoverOutbox(
+  CommunityStore store, {
+  required void Function() current,
+  required String projectNamespace,
+  Map<String, Object?>? verifiedContext,
+}) async {
+  final automatic = verifiedContext != null;
+  if (!automatic && await store.meta(reconnectOutboxKey) == null) return 0;
+  if (await deletionCleanupPending(store: store)) return 0;
+  return store.transaction((tx) async {
     current();
     final raw = await store.meta(reconnectOutboxKey, tx);
-    if (raw == null) return;
-    // Recheck under the same write transaction as reissue: a deletion marker
-    // may have arrived while waiting for the SQLite writer lock.
+    if (!automatic && raw == null) return 0;
+    // Recheck after acquiring the writer lock, in the reissue transaction.
     if ((await tx.rawQuery(
       "SELECT 1 FROM meta WHERE substr(key,1,17)='deletion_pending:' LIMIT 1",
     )).isNotEmpty) {
-      return;
+      return 0;
     }
-    final intent = jsonDecode(raw) as Map;
     final ctx = (await tx.query('context', where: 'id=1')).single;
     final local = await store.meta('local_dataset_id', tx);
-    if (ctx['state'] != 'active' ||
-        ctx['connection_id'] == intent['connection']) {
-      return;
-    }
-    if (ctx['contributor_fingerprint'] != intent['fingerprint'] ||
-        ctx['dataset_key'] != intent['dataset'] ||
-        ctx['consent_grant_id'] != intent['grant'] ||
-        local != intent['local']) {
-      await tx.delete('meta', where: 'key=?', whereArgs: [reconnectOutboxKey]);
-      return;
+    if (ctx['state'] != 'active') return 0;
+    Map? intent;
+    if (automatic) {
+      if (projectNamespace.isEmpty ||
+          projectNamespace == 'unconfigured' ||
+          local == null ||
+          local.isEmpty ||
+          local != verifiedContext['local_dataset_id']) {
+        return 0;
+      }
+      for (final key in [
+        'contributor_fingerprint',
+        'dataset_key',
+        'consent_grant_id',
+        'connection_id',
+      ]) {
+        if (ctx[key] is! String || (ctx[key] as String).trim().isEmpty) {
+          return 0;
+        }
+      }
+      if (!contextFields.every((key) => ctx[key] == verifiedContext[key])) {
+        return 0;
+      }
+    } else {
+      intent = jsonDecode(raw!) as Map;
+      if (ctx['connection_id'] == intent['connection']) return 0;
+      if (ctx['contributor_fingerprint'] != intent['fingerprint'] ||
+          ctx['dataset_key'] != intent['dataset'] ||
+          ctx['consent_grant_id'] != intent['grant'] ||
+          local != intent['local']) {
+        await tx.delete(
+          'meta',
+          where: 'key=?',
+          whereArgs: [reconnectOutboxKey],
+        );
+        return 0;
+      }
     }
     final activations = await tx.rawQuery(
       "SELECT key,value FROM meta WHERE substr(key,1,14)='v3_activation:'",
@@ -114,28 +168,40 @@ Future<void> recoverReconnectedOutbox(
         return true;
       }
     });
+    var recovered = 0;
     if (!sealed) {
       final rows = await tx.rawQuery(
         '''
 SELECT j.* FROM report_latest l
 JOIN source_journal j ON j.event_id=l.event_id
 JOIN outbox o ON o.event_id=j.event_id
-WHERE j.project_namespace=? AND j.local_dataset_id=? AND j.dataset_key IS ?
-  AND j.contributor_fingerprint IS ? AND j.consent_grant_id IS ?
-  AND (j.connection_id IS ? OR (o.state='blocked' AND o.last_error_code='context_mismatch'))
-  AND j.eligible=1 AND j.ack_status IS NULL
-  AND j.personal_save_state='saved'
+WHERE l.local_dataset_id=? AND j.local_dataset_id=l.local_dataset_id
+  AND j.source_report_id=l.source_report_id
+  AND (j.project_namespace=? OR (?=1 AND j.project_namespace='unconfigured'))
+  AND j.dataset_key IS ? AND j.contributor_fingerprint IS ? AND j.consent_grant_id IS ?
+  AND j.eligible=1 AND j.ack_status IS NULL AND j.personal_save_state='saved'
   AND (j.blocked_reason IS NULL OR j.blocked_reason IN ('blocked:writer_superseded','context_mismatch'))
-  AND (o.state IN ('pending','retry_wait','auth_required')
-    OR (o.state='blocked' AND o.last_error_code IN ('writer_superseded','context_mismatch')))
+  AND ((?=1 AND o.state='blocked' AND o.last_error_code='context_mismatch')
+    OR (?=0 AND (j.connection_id IS ? OR (o.state='blocked' AND o.last_error_code='context_mismatch'))
+      AND (o.state IN ('pending','retry_wait','auth_required')
+        OR (o.state='blocked' AND o.last_error_code IN ('writer_superseded','context_mismatch')))))
+  AND NOT EXISTS (
+    SELECT 1 FROM source_journal d
+    WHERE d.local_dataset_id=j.local_dataset_id AND d.source_report_id=j.source_report_id
+      AND d.dataset_key IS j.dataset_key AND d.contributor_fingerprint IS j.contributor_fingerprint
+      AND d.consent_grant_id IS j.consent_grant_id AND d.blocked_reason='deleted_by_user'
+  )
 ''',
         [
-          projectNamespace,
           local,
-          intent['dataset'],
-          intent['fingerprint'],
-          intent['grant'],
-          intent['connection'],
+          projectNamespace,
+          automatic ? 1 : 0,
+          ctx['dataset_key'],
+          ctx['contributor_fingerprint'],
+          ctx['consent_grant_id'],
+          automatic ? 1 : 0,
+          automatic ? 1 : 0,
+          intent?['connection'],
         ],
       );
       for (final old in rows) {
@@ -148,6 +214,7 @@ WHERE j.project_namespace=? AND j.local_dataset_id=? AND j.dataset_key IS ?
           'source_revision': revision,
           'event_type': 'reshare',
           'capture_trigger': 'reshare',
+          'project_namespace': projectNamespace,
           'connection_id': ctx['connection_id'],
           'writer_epoch': ctx['writer_epoch'],
           'blocked_reason': null,
@@ -182,9 +249,9 @@ DELETE FROM outbox WHERE event_id IN (
           [
             local,
             old['project_namespace'],
-            intent['dataset'],
-            intent['fingerprint'],
-            intent['grant'],
+            ctx['dataset_key'],
+            ctx['contributor_fingerprint'],
+            ctx['consent_grant_id'],
             old['connection_id'],
             old['source_report_id'],
             old['source_revision'],
@@ -196,9 +263,13 @@ DELETE FROM outbox WHERE event_id IN (
           where: 'local_dataset_id=? AND source_report_id=? AND event_id=?',
           whereArgs: [local, old['source_report_id'], old['event_id']],
         );
+        recovered++;
       }
     }
     current();
-    await tx.delete('meta', where: 'key=?', whereArgs: [reconnectOutboxKey]);
+    if (!automatic) {
+      await tx.delete('meta', where: 'key=?', whereArgs: [reconnectOutboxKey]);
+    }
+    return recovered;
   });
 }

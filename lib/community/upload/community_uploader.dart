@@ -1,3 +1,4 @@
+import '../capture/latest_uploads.dart';
 import '../gate/community_account_client.dart';
 import '../ownership/upload_gate.dart';
 import '../v3/legacy_outbox.dart';
@@ -883,13 +884,7 @@ class CommunityUploader {
     if (ctx != null && fingerprint != null) {
       // One latest saved, eligible report in the active account/consent/dataset
       // scope. Historical outbox rows remain evidence, never current failures.
-      const panelFrom =
-          ' FROM report_latest l JOIN source_journal j ON j.event_id=l.event_id'
-          ' LEFT JOIN outbox o ON o.event_id=j.event_id'
-          ' WHERE l.local_dataset_id=? AND j.local_dataset_id=l.local_dataset_id'
-          ' AND j.source_report_id=l.source_report_id AND j.project_namespace=?'
-          ' AND j.dataset_key IS ? AND j.contributor_fingerprint IS ?'
-          " AND j.consent_grant_id IS ? AND j.eligible=1 AND j.personal_save_state='saved'";
+      const panelFrom = latestUploadFrom;
       final args = <Object?>[
         await store.localDatasetId(),
         projectNamespace(supabaseUrl),
@@ -2250,6 +2245,9 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
         '$sealedOutbox',
         sealedOutboxArgs,
       );
+      // Reissue retires the old queue entry while retaining its journal.
+      // A later recovery run must not resurrect that evidence, even when the
+      // current connection happens to equal the retired event's connection.
       final rows = await tx.rawQuery(
         '''
 SELECT j.event_id AS event_id FROM source_journal j
@@ -2257,6 +2255,15 @@ LEFT JOIN outbox o ON o.event_id = j.event_id
 WHERE o.event_id IS NULL AND j.ack_status IS NULL AND j.blocked_reason IS NULL
 AND j.project_namespace = ? AND j.contributor_fingerprint = ?
 AND j.connection_id = ? AND j.consent_grant_id = ?$sealedJ
+AND NOT EXISTS (
+  SELECT 1 FROM source_journal replacement
+  WHERE replacement.local_dataset_id=j.local_dataset_id
+    AND replacement.source_report_id=j.source_report_id
+    AND replacement.event_type='reshare' AND replacement.source_revision>j.source_revision
+    AND replacement.project_namespace=j.project_namespace AND replacement.dataset_key IS j.dataset_key
+    AND replacement.contributor_fingerprint IS j.contributor_fingerprint
+    AND replacement.consent_grant_id IS j.consent_grant_id
+)
 ''',
         [
           namespace,

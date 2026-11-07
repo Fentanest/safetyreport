@@ -186,7 +186,7 @@ void main() {
     final calls = server.statusCalls;
     await tester.pump(const Duration(seconds: 59));
     expect(server.statusCalls, calls);
-    expect(find.textContaining('서버 연결 지연'), findsOneWidget);
+    expect(find.textContaining('서버에 연결하지 못했어요.'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
 

@@ -320,3 +320,18 @@ D133의 명시적 재연결 또는 로그인 후 takeover가 기존 복구 의�
 일반 `backup_data_*.db`의 기존 개인 DB 복원 호환성을 유지한다. 공유 DB를 그 파일에 병합하거나 복원하면 오래된 연결·ACK·삭제 표시를 되살릴 수 있으므로 **공유 기록 저장**을 별도로 제공한다. `sharing_records_<시각>.db`에는 community.db의 모든 표·인덱스·view·trigger·메타값(공유 범위, journal, outbox, report_latest, ACK, 삭제 보호 등)이 담긴다. 토큰·연결 비밀은 기존대로 secure storage에 있고 내보내지 않는다. 신고 원문과 계정 식별 정보가 포함되는 진단용 개인 자료임을 UI에 알리며 자동 전송하지 않는다.
 
 SQLite 트랜잭션과 `copyReadOnlyDatabaseSnapshot`으로 WAL을 포함한 일관된 사본을 만들고 행·값·타입·무결성을 검사한다. 원본 DB를 닫거나 체크포인트·교체·삭제하지 않는다. 새 private 임시 파일만 사용하고 실패한 사본은 지운다. 기존 파일과 원본 경로에 덮어쓰지 않는다. Documents 저장/Android 7~9 위치 선택과 취소/완료 안내는 기존 DB 저장 경로를 쓴다. 임시 사본은 finally와 기존 캐시 정리로 제거한다. 개인 DB와 공유 DB 두 파일을 동시에 찍은 스냅샷은 아니며 각각의 생성 시각을 기준으로 대조해야 한다. 파일 관리에서도 ‘공유 기록 (문제 확인용)’으로 표시하고 복원용 DB 백업 분류에서 제외한다. 공유 사본은 개인 DB 형식 판정에서 unknown이므로 DB 복원에 사용할 수 없다. 새 스키마·복원 기능·연결 자동 활성화는 추가하지 않는다.
+
+
+## 연결 확인 후 최신 미전송 자동 복구 (851 수정, 2026-11-08)
+
+사용자 결정(안 B)에 따라 명시적 재연결 의도가 없는 정상 연결에서도 최신 `blocked/context_mismatch` 이벤트를 복구한다. `CommunityGate._activateContext`가 서버 status의 계정 fingerprint와 현재 로그인 계정을 대조하고, `official_account.dataset_key`가 활성 context와 같으며, status가 저장된 연결 ID를 `active`·`bound_to_current_session=true`로 확인한 경우에만 `recoverVerifiedOutbox`를 호출한다. 이 경로 앞에서 기존 게이트의 동의·정책·공식 계정·개인 DB 소유자 검사가 통과해야 한다. 연결 등록이나 rebind 응답만으로 자동 복구를 허용하지 않으며 다음 정상 status 확인을 기다린다. 전체 게이트 확인을 마친 뒤 복구 건수가 있으면 기존 업로더에 `recovery`를 알린다.
+
+`unconfigured`는 수집 당시 서버 URL이 비어 있던 namespace다. 이 값 자체는 현재 서버의 증거가 아니다. 위 정상 status 확인과 함께 현재 local dataset·account fingerprint·consent grant·server dataset이 모두 비어 있지 않고 같아야 현재 운영 namespace로 새 이벤트를 발급한다. 다른 명시적 namespace는 포함하지 않는다. 복구 트랜잭션 안에서 전달한 context 전체와 local dataset을 다시 대조하고, 삭제 대기 표시와 sticky-v3 활성 기록을 재확인한다. 최신 신고가 eligible·개인 저장 성공·미ACK이고 허용 차단 사유인 경우만 발급한다. 같은 범위의 같은 신고에 `deleted_by_user` 이력이 있어도 제외한다. 다른 계정·동의·자료, 이미 ACK, in-flight와 다른 보류 사유는 그대로 둔다.
+
+자동 복구와 명시적 재연결은 `_recoverOutbox`의 이벤트 복사·최신 포인터 변경·옛 outbox 교체를 공유한다. 원래 journal·내용·해시·수집 시각은 보존하고 새 event ID/revision·현재 namespace/connection/epoch만 발급한다. 처리 도중 범위가 바뀌거나 쓰기가 실패하면 전체 롤백한다. 재시작 후 최신 포인터가 이미 새 pending 또는 ACK 이벤트를 가리키면 다시 발급하지 않는다. 일반 업로더의 `_enqueueUnacked`도 같은 범위의 더 최신 `reshare`가 대체한 옛 journal을 다시 넣지 않는다. 이후 새 수집으로 최신 포인터가 또 바뀌어도 보존한 재발급 journal을 근거로 제외한다. 이 보호가 없으면 현재 connection·namespace가 옛 이벤트와 같은 경우 원본 증거가 다시 전송될 수 있다. 재발급 건수만큼 HTTP 요청을 한 번에 보내지 않으며 요청당 20개·실행 예산·간격·백오프는 기존 업로더 규칙을 유지한다. `stored`, `duplicate`, `stale_ignored`의 정상 ACK는 기존 응답 처리로 journal에 기록하고 outbox에서 제거한다.
+
+안내줄 `pendingUploads()`와 공유 패널은 `latestUploadFrom`으로 같은 최신 신고 범위를 사용한다. 안내줄은 미ACK이며 outbox에 남은 최신 신고만 센다. 과거 미ACK journal·다른 namespace·다른 계정/동의/자료·개인 저장 실패·부적격은 세지 않는다. 일시 오류로 context가 inactive여도 마지막 동일 계정의 범위는 표시용으로만 읽으며, 업로드 권한으로 쓰지 않는다. 0건일 때는 ‘연결되면 공유 상태를 다시 확인해요.’로 표시해 상태 확인 실패를 공유 완료 판정으로 표현하지 않는다.
+
+### 코드 대조 정정
+
+위 D136 절의 ‘851행의 건별 유래 미확정’은 당시 개인 DB만 본 조사 결과다. 이후 별도 공유 DB 사본 조사로 최신 미저장 이벤트 851개 전부 `unconfigured`·옛 connection·`blocked/context_mismatch`이고 이전 서버 저장본이 있음을 확인했다. 이번 구현 시험은 그 모양을 합성 DB로 재현한 것이며 사용자 원본 DB·실기기·운영 서버에는 쓰지 않았다. `test/community/verified_outbox_recovery_test.dart`는 합성 851건을 정상 status → 재발급 → 실제 업로더의 가짜 stored/duplicate/stale_ignored ACK → 안내줄 0으로 검증하고 보호 조건·반복 실행·롤백을 검사한다.
