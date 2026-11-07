@@ -1,0 +1,128 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+
+import '../../tool/check_file_write_boundary.dart';
+
+void main() {
+  test(
+    'product file writes stay in the module or exact staged call sites',
+    () async {
+      final entries =
+          (jsonDecode(
+                    File(
+                      'tool/file_storage/temporary_writers.json',
+                    ).readAsStringSync(),
+                  )
+                  as List)
+              .cast<Map<String, dynamic>>();
+      final uses = await collectFileWrites(Directory.current.path);
+      expect(checkAllowList(uses, entries), isEmpty);
+    },
+    timeout: const Timeout(Duration(minutes: 5)),
+  );
+
+  test(
+    'new writes, duplicate allowed calls and stale exceptions fail closed',
+    () {
+      final use = FileWriteUse(
+        'lib/example.dart',
+        'Example.save',
+        'writeAsBytes',
+        'file.writeAsBytes(bytes)',
+        1,
+      );
+      expect(checkAllowList([use], []), isNotEmpty);
+      final entry = {
+        ...use.toJson(),
+        'count': 1,
+        'stage': 'B',
+        'reason': 'Migrate private fixture in B',
+      };
+      expect(checkAllowList([use], [entry]), isEmpty);
+      expect(checkAllowList([use, use], [entry]), isNotEmpty);
+      expect(checkAllowList([], [entry]), isNotEmpty);
+      expect(
+        checkAllowList(
+          [use],
+          [
+            {...entry, 'path': 'lib/**'},
+          ],
+        ),
+        isNotEmpty,
+      );
+      expect(
+        checkAllowList(
+          [use],
+          [
+            {...entry, 'stage': 'A'},
+          ],
+        ),
+        isNotEmpty,
+      );
+    },
+  );
+
+  test(
+    'resolved AST catches aliases, cascades, tear-offs and dynamic writes',
+    () async {
+      final dir = await Directory('test').createTemp('file_write_mutants_');
+      addTearDown(() => dir.delete(recursive: true));
+      final fixture = File('${dir.path}/mutant.dart');
+      await fixture.writeAsString('''
+import 'dart:io' as io;
+Future<void> mutate(List<int> bytes) async {
+  final file = io.File('/tmp/not-executed');
+  await file.writeAsBytes(bytes);
+  final write = file.writeAsBytes;
+  await write(bytes);
+  file..writeAsString('bad')..rename('/tmp/also-not-executed');
+  dynamic alias = file;
+  await alias.writeAsBytes(bytes);
+}
+Future<void> reader() async {
+  await io.File('/tmp/not-executed').readAsBytes();
+  final socket = await io.HttpClient().postUrl(Uri.parse('https://example.invalid'));
+  socket.write('network request');
+}
+''');
+      final uses = await collectFileWrites(
+        Directory.current.path,
+        dartPaths: [fixture.absolute.path],
+      );
+      expect(uses.where((u) => u.operation == 'writeAsBytes'), hasLength(3));
+      expect(
+        uses.map((u) => u.operation),
+        containsAll(['writeAsString', 'rename']),
+      );
+      expect(uses.any((u) => u.symbol.endsWith('reader')), isFalse);
+      expect(checkAllowList(uses, []), hasLength(5));
+    },
+    timeout: const Timeout(Duration(minutes: 5)),
+  );
+  test('native IO aliases and method references cannot evade the boundary', () {
+    final uses = nativeFileWriteUses("""
+import java.io.FileOutputStream as Out
+object NewWriter {
+  fun save(file: File) {
+    val output = Out(file)
+    val writer = File::writeText
+    file.writeBytes(byteArrayOf(1))
+    // file.writeText("comment")
+    val label = "file.writeText(string)"
+  }
+}
+""", 'android/app/src/main/kotlin/NewWriter.kt');
+    expect(
+      uses.map((u) => u.operation),
+      containsAll([
+        'import:FileOutputStream',
+        'reference:writeText',
+        'writeBytes',
+      ]),
+    );
+    expect(uses, hasLength(3));
+    expect(checkAllowList(uses, []), hasLength(3));
+  });
+}

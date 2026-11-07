@@ -211,16 +211,15 @@ void main() {
         queryManagedFiles(inventory.entries, search: 'backup_data'),
         hasLength(2),
       );
-      expect(
-        inventory.entries.any(
-          (f) => f.name == 'old.xlsx' || f.name == 'private.json',
-        ),
-        isFalse,
-      );
+      expect(inventory.entries.any((f) => f.name == 'private.json'), isFalse);
       for (final entry in before.entries) {
         expect(await File(entry.key).readAsBytes(), entry.value);
       }
-      // Documents is still read for backups when ordinary exports use Download fallback.
+      expect(
+        inventory.entries.where((f) => f.name == 'old.xlsx'),
+        hasLength(1),
+      );
+      // Both roots remain visible regardless of the chosen export destination.
       final fallback = scanFileInventory(
         raw.path,
         downloads.path,
@@ -244,6 +243,26 @@ void main() {
         '/storage/emulated/0/${AppStoragePaths.exportsDisplayLabel}',
         '/storage/emulated/0/${AppStoragePaths.exportsDisplayLabel.replaceFirst('Documents/', 'Download/')}',
       ]);
+    },
+  );
+
+  test(
+    'empty public roots do not create directories or hide internal raw files',
+    () async {
+      final absent = '${temp.path}/not-created';
+      final snapshot = scanFileInventory(
+        raw.path,
+        absent,
+        backupPaths: ['$absent-download'],
+      );
+      expect(snapshot.errors, isEmpty);
+      expect(Directory(absent).existsSync(), isFalse);
+      expect(Directory('$absent-download').existsSync(), isFalse);
+      await Directory('${raw.path}/.app-file-storage').create();
+      await File(
+        '${raw.path}/.app-file-storage/coordination.lock',
+      ).writeAsString('internal');
+      expect(scanFileInventory(raw.path, absent).entries, isEmpty);
     },
   );
 

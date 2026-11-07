@@ -189,11 +189,11 @@ void main() {
       expectInSection(tester, find.text('DB 백업 (다운로드)'), 'data');
       expect(find.text('공유 기록 저장'), findsNothing);
       expect(
-        find.textContaining('Android 10 이상: Documents/mysafetyreport/'),
+        find.textContaining('Documents/mysafetyreport/에 저장해요.'),
         findsOneWidget,
       );
       expect(
-        find.textContaining('Android 7~9: 저장할 위치를 직접 선택해요.'),
+        find.textContaining('Android 7~9에서는 파일 저장 권한이 필요해요.'),
         findsOneWidget,
       );
       expect(

@@ -84,10 +84,7 @@ class OwnershipUploadCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            '공유가 보류됐어요',
-            style: Theme.of(context).textTheme.titleMedium,
-          ),
+          Text('공유가 보류됐어요', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 8),
           const Text(
             '같은 신고가 다른 카카오 계정에서도 확인돼서 공유를 보류했어요. 운영자에게 문의해 주세요. 휴대폰에 저장된 신고는 지워지지 않아요.',
@@ -357,7 +354,12 @@ class _OwnershipUploadCardHostState extends State<OwnershipUploadCardHost> {
     );
     final current = await (await _gate())?.read();
     if (current?.inquiryId != selected.inquiryId) return;
-    if (choice == 'save') await _export.save(selected);
+    if (choice == 'save' && mounted) {
+      final saved = await _export.save(selected, context: context);
+      if (mounted) {
+        setState(() => _notice = saved ? '요약 파일을 저장했어요.' : '요약 파일을 저장하지 않았어요.');
+      }
+    }
     if (choice == 'share') await _export.share(selected);
   });
   @override

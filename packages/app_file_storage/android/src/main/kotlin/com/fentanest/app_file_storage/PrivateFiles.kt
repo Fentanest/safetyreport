@@ -1,0 +1,95 @@
+package com.fentanest.app_file_storage
+
+import android.content.Context
+import java.io.File
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+
+/** Private writes shared by all engines, with process and OS locks. */
+object PrivateFiles {
+    private val locks = ConcurrentHashMap<String, Any>()
+
+    fun path(context: Context, path: String): File {
+        val file = File(path).absoluteFile
+        require(file.canonicalFile == file) { "바로가기 파일에는 저장하지 않아요." }
+        require(listOf(context.filesDir, context.cacheDir, context.noBackupFilesDir).any {
+            file.path == it.canonicalPath || file.path.startsWith(it.canonicalPath + File.separator)
+        }) { "앱 내부 저장 위치가 아니에요." }
+        return file
+    }
+
+    fun ensureDirectory(context: Context, path: String): File = path(context, path).apply {
+        check(isDirectory || mkdirs()) { "저장할 폴더를 만들지 못했어요." }
+    }
+
+    fun temp(context: Context, path: String, prefix: String): File {
+        require(prefix.matches(Regex("[A-Za-z0-9_-]+")))
+        val directory = ensureDirectory(context, path)
+        repeat(5) {
+            val target = File(directory, prefix + java.util.UUID.randomUUID())
+            if (target.mkdir()) return target
+        }
+        error("임시 폴더를 만들지 못했어요.")
+    }
+
+    fun remove(context: Context, path: String, recursive: Boolean) {
+        val file = path(context, path)
+        require(listOf(context.filesDir, context.cacheDir, context.noBackupFilesDir).none { it.canonicalFile == file })
+        if (!file.exists()) return
+        check(if (recursive) removeTree(file) else file.delete()) { "임시 파일을 정리하지 못했어요." }
+    }
+
+    private fun removeTree(file: File): Boolean {
+        if (file.canonicalFile != file.absoluteFile) return file.delete()
+        if (file.isDirectory) for (child in file.listFiles() ?: return false) if (!removeTree(child)) return false
+        return file.delete()
+    }
+
+    fun write(context: Context, targetPath: String, bytes: ByteArray, recoverRawTmp: Boolean) {
+        mutate(context, targetPath) { target ->
+            if (recoverRawTmp) recoverLegacyRaw(target)
+            atomic(target) { output -> output.write(bytes) }
+        }
+    }
+
+    fun copy(context: Context, source: File, targetPath: String) {
+        mutate(context, targetPath) { target ->
+            require(source.canonicalFile != target.canonicalFile)
+            atomic(target) { output -> source.inputStream().use { it.copyTo(output, 64 * 1024) } }
+        }
+    }
+
+    private fun mutate(context: Context, targetPath: String, action: (File) -> Unit) {
+        val target = path(context, targetPath)
+        synchronized(locks.computeIfAbsent(target.path) { Any() }) {
+            val lockDirectory = ensureDirectory(context, File(target.parentFile, ".app-file-storage").path)
+            val name = MessageDigest.getInstance("SHA-256").digest(target.name.toByteArray()).joinToString("") { "%02x".format(it) }
+            val lockFile = path(context, File(lockDirectory, "$name.lock").path)
+            RandomAccessFile(lockFile, "rw").use { handle -> handle.channel.lock().use {
+                // Revalidate after waiting for another process/engine.
+                path(context, targetPath)
+                action(target)
+            } }
+        }
+    }
+
+    private fun recoverLegacyRaw(target: File) {
+        val old = File(target.path + ".tmp")
+        if (!old.isFile || old.canonicalFile != old.absoluteFile || !target.isFile) return
+        val valid = runCatching { target.length() <= 16 * 1024 * 1024 && JsonFiles.completeObject(target.readBytes()) }.getOrDefault(false)
+        if (valid) check(old.delete()) { "남은 임시 파일을 정리하지 못했어요." }
+    }
+
+    private fun atomic(target: File, write: (FileOutputStream) -> Unit) {
+        val pending = File(target.path + ".file-storage-part")
+        require(pending.canonicalFile == pending.absoluteFile) { "바로가기 파일에는 저장하지 않아요." }
+        try {
+            FileOutputStream(pending).use { output -> write(output); output.fd.sync() }
+            check(pending.renameTo(target)) { "파일 저장을 마치지 못했어요." }
+        } finally {
+            if (pending.exists()) check(pending.delete()) { "임시 파일을 정리하지 못했어요." }
+        }
+    }
+}

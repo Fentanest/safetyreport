@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import 'app_storage_paths.dart';
 import 'local_db_service.dart';
 import 'raw_detail.dart';
+import 'file_storage.dart';
 
 enum FileFolder { raw, backup, excel, sunwi, other }
 
@@ -97,14 +98,20 @@ class FileInventory {
   List<ManagedFile> get files => entries.where((f) => !f.directory).toList();
 }
 
-/// Filesystem work stays off the UI isolate. Old public raw_details is never stat'ed or listed.
+/// Filesystem work stays off the UI isolate. Legacy raw folders are not listed; the storage module may clean verified temp pairs.
 class FileManagerSource {
   const FileManagerSource();
   Future<Directory> rawDirectory() => AppStoragePaths.rawDetailsDirectory();
-  Future<Directory> exportsDirectory() async => AppStoragePaths.exportsRoot();
+  Future<Directory> exportsDirectory() async =>
+      AppStoragePaths.exportRootsForReading.first;
   Future<List<Directory>> backupDirectories() async =>
       AppStoragePaths.exportRootsForReading;
   Future<FileInventory> scan() async {
+    try {
+      await PublicFileStorage.cleanupLegacyRaw();
+    } catch (_) {
+      /* Optional cleanup cannot hide saved files. */
+    }
     final raw = await rawDirectory();
     final exports = await exportsDirectory();
     final backupPaths = (await backupDirectories()).map((d) => d.path).toList();
@@ -183,19 +190,14 @@ FileInventory scanFileInventory(
 }) {
   final entries = <ManagedFile>[];
   final errors = <String>[];
-  void walk(
-    String directory,
-    FileFolder folder, {
-    bool root = false,
-    bool backupsOnly = false,
-  }) {
+  void walk(String directory, FileFolder folder, {bool root = false}) {
     try {
       final entities = Directory(directory).listSync(followLinks: false);
       final names = entities.map((e) => p.basename(e.path)).toSet();
       for (final entity in entities) {
         final name = p.basename(entity.path);
+        if (name == '.app-file-storage') continue;
         if (root && name == AppStoragePaths.rawDetailsSubdir) continue;
-        if (backupsOnly && (entity is! File || !name.endsWith('.db'))) continue;
         if (root &&
             RegExp(r'\.db-(wal|shm|journal)$').hasMatch(name) &&
             names.contains(
@@ -252,13 +254,15 @@ FileInventory scanFileInventory(
   }
 
   walk(rawPath, FileFolder.raw);
-  walk(exportsPath, FileFolder.other, root: true);
+  if (Directory(exportsPath).existsSync()) {
+    walk(exportsPath, FileFolder.other, root: true);
+  }
   final scanned = {p.normalize(p.absolute(exportsPath))};
   for (final path in backupPaths) {
     if (!scanned.add(p.normalize(p.absolute(path)))) continue;
     // An absent old folder is normal. Existing unreadable folders still report an error.
     if (Directory(path).existsSync()) {
-      walk(path, FileFolder.other, root: true, backupsOnly: true);
+      walk(path, FileFolder.other, root: true);
     }
   }
   return FileInventory(entries, errors: errors);

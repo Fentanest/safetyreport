@@ -3,12 +3,15 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:safetyreport/services/db_export_location.dart';
 import 'package:safetyreport/services/app_storage_paths.dart';
+import 'package:safetyreport/services/file_storage.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const channel = MethodChannel('com.fentanest.mysafetyreport/permissions');
+  const storage = ExportStorageAccess.channel;
   const saved = SavedDbExport(
     uri: 'content://media/external/file/42',
     filename: 'fixture.db',
@@ -18,10 +21,18 @@ void main() {
   final calls = <MethodCall>[];
   setUp(() {
     calls.clear();
+    SharedPreferences.setMockInitialValues({});
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(storage, (call) async {
+          calls.add(call);
+          return calls.length == 1 ? saved.arguments : null;
+        });
   });
   tearDown(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, null);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(storage, null);
   });
   test(
     'completed document metadata is retained; SAF cancellation returns no completed file',
@@ -39,6 +50,7 @@ void main() {
         'path': '/fixture/cache/fixture.db',
         'filename': 'fixture.db',
         'directory': '${AppStoragePaths.exportsDisplayLabel}/',
+        'interactive': false,
       });
       expect(
         await DbExportLocation.publish(File('/fixture/cache/fixture.db')),
@@ -61,7 +73,7 @@ void main() {
       };
       addTearDown(() => debugPrint = originalPrint);
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(channel, (_) async => throw failure);
+          .setMockMethodCallHandler(storage, (_) async => throw failure);
       await expectLater(
         DbExportLocation.publish(File('/private/source.db')),
         throwsA(

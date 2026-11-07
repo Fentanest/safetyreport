@@ -1,4 +1,5 @@
 // 진입 순서·게이트 가드 — F01·F05·F06·F12·F18, S-21 순서.
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -78,10 +79,29 @@ Widget _app(
   ),
 );
 
+final class _WritablePublicFixture extends IOOverrides {
+  _WritablePublicFixture(this.root);
+  final Directory root;
+  @override
+  Directory createDirectory(String path) =>
+      path.startsWith('/storage/emulated/0/')
+      ? root
+      : super.createDirectory(path);
+}
+
 void main() {
   late List<String> permCalls;
+  late Directory writableExports;
+  IOOverrides? previousIO;
 
   setUp(() {
+    // Legacy conversion flow uses a writable fixture. A storage failure now
+    // stops instead of silently returning an unusable Download path.
+    writableExports = Directory.systemTemp.createTempSync(
+      'entry-order-exports-',
+    );
+    previousIO = IOOverrides.current;
+    IOOverrides.global = _WritablePublicFixture(writableExports);
     FlutterSecureStorage.setMockInitialValues({});
     permCalls = [];
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -95,6 +115,8 @@ void main() {
   });
 
   tearDown(() {
+    IOOverrides.global = previousIO;
+    writableExports.deleteSync(recursive: true);
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
           const MethodChannel('com.fentanest.mysafetyreport/permissions'),
@@ -251,9 +273,7 @@ void main() {
     expect(find.byType(CommunityOnboardingScreen), findsOneWidget);
   });
 
-  testWidgets('S-21: login entry precedes common permissions', (
-    tester,
-  ) async {
+  testWidgets('S-21: login entry precedes common permissions', (tester) async {
     final provider = await _providerWith({});
     final gate = StubGate(enter: true);
     addTearDown(gate.dispose);
@@ -435,7 +455,10 @@ void main() {
       expect(preflighted, saved, reason: '설정을 지우기 전에 가져오기 사전 검사를 끝낸다');
       final prefs = await SharedPreferences.getInstance();
       // 변환·탑재는 로그인 직후 기존 대기 작업 경로에서 한다.
-      expect(prefs.getString(AppPrefsKeys.pendingDbImport), 'convert:${saved.single}');
+      expect(
+        prefs.getString(AppPrefsKeys.pendingDbImport),
+        'convert:${saved.single}',
+      );
       expect(prefs.getBool(AppPrefsKeys.pcRestoreHintPending), isFalse);
       expect(provider.isConfigured, isFalse);
       expect(find.byType(ClientRetirementScreen), findsNothing);
@@ -520,43 +543,44 @@ void main() {
     );
   });
 
-  testWidgets('Confirm keeps the Client config when the import preflight fails', (
-    tester,
-  ) async {
-    final provider = await clientProvider();
-    final gate = StubGate(enter: true);
-    addTearDown(gate.dispose);
-    ClientRetirementScreen.connectionCheckOverride = (url, _) async =>
-        ServerConnectionResult.ok(normalizedUrl: url);
-    ClientRetirementScreen.downloadOverride = (_) async {};
-    ClientRetirementScreen.detectKindOverride = (_) async => 'server';
-    ClientRetirementScreen.preflightOverride = (_) async =>
-        throw Exception('더 새 버전 서버 DB(스키마 99)는 가져올 수 없습니다');
-    addTearDown(() {
-      ClientRetirementScreen.connectionCheckOverride = null;
-      ClientRetirementScreen.downloadOverride = null;
-      ClientRetirementScreen.detectKindOverride = null;
-      ClientRetirementScreen.preflightOverride = null;
-    });
-    await tester.pumpWidget(_app(provider, gate));
-    for (var i = 0; i < 5; i++) {
-      await tester.pump(const Duration(milliseconds: 100));
-    }
-    await tester.tap(find.widgetWithText(FilledButton, '확인'));
-    for (var i = 0; i < 20; i++) {
-      await tester.pump(const Duration(milliseconds: 100));
-      if (find.text('다시 시도').evaluate().isNotEmpty) break;
-    }
-    expect(find.textContaining('스키마 99'), findsOneWidget);
-    expect(provider.isConfigured, isTrue);
-    expect(provider.baseUrl, 'http://pc-server');
-    expect(
-      (await SharedPreferences.getInstance()).getString(
-        AppPrefsKeys.pendingDbImport,
-      ),
-      isNull,
-    );
-  });
+  testWidgets(
+    'Confirm keeps the Client config when the import preflight fails',
+    (tester) async {
+      final provider = await clientProvider();
+      final gate = StubGate(enter: true);
+      addTearDown(gate.dispose);
+      ClientRetirementScreen.connectionCheckOverride = (url, _) async =>
+          ServerConnectionResult.ok(normalizedUrl: url);
+      ClientRetirementScreen.downloadOverride = (_) async {};
+      ClientRetirementScreen.detectKindOverride = (_) async => 'server';
+      ClientRetirementScreen.preflightOverride = (_) async =>
+          throw Exception('더 새 버전 서버 DB(스키마 99)는 가져올 수 없습니다');
+      addTearDown(() {
+        ClientRetirementScreen.connectionCheckOverride = null;
+        ClientRetirementScreen.downloadOverride = null;
+        ClientRetirementScreen.detectKindOverride = null;
+        ClientRetirementScreen.preflightOverride = null;
+      });
+      await tester.pumpWidget(_app(provider, gate));
+      for (var i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      await tester.tap(find.widgetWithText(FilledButton, '확인'));
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+        if (find.text('다시 시도').evaluate().isNotEmpty) break;
+      }
+      expect(find.textContaining('스키마 99'), findsOneWidget);
+      expect(provider.isConfigured, isTrue);
+      expect(provider.baseUrl, 'http://pc-server');
+      expect(
+        (await SharedPreferences.getInstance()).getString(
+          AppPrefsKeys.pendingDbImport,
+        ),
+        isNull,
+      );
+    },
+  );
 
   testWidgets('conversion notice comes before the Kakao consent gate', (
     tester,

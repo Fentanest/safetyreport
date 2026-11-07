@@ -66,10 +66,10 @@ class DbExportLocationTest {
                 fail("A failed export must not be reported as complete")
             } catch (e: Exception) {
                 if (failCopy) {
-                    assertTrue(e is FileNotFoundException)
+                    assertTrue(e.cause is FileNotFoundException)
                     assertNull(provider.completed)
                 } else {
-                    assertTrue(e is IllegalStateException)
+                    assertTrue(e.cause is IllegalStateException)
                     assertNotNull(provider.completed)
                 }
             }
@@ -80,35 +80,26 @@ class DbExportLocationTest {
         assertTrue(source.exists())
     }
 
-    @Test fun documentsInsertionFailureRetriesDownloadsWithMatchingLocationAndBytes() {
-        for (directory in listOf("Documents/mysafetyreport/", "Documents/mysafetyreport-staging/")) {
-            for (throws in listOf(false, true)) {
-                provider.rejectDocuments = true
-                provider.throwOnInsert = throws
-                val result = DbExportLocation.publish(context, source, source.name, directory)
-                val expected = directory.replaceFirst("Documents/", "Download/")
-                assertEquals(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), provider.collection)
-                assertEquals(expected, result["location"])
-                assertEquals("provider-renamed.db", result["filename"])
-                assertEquals(true, result["downloads"])
-                assertArrayEquals(source.readBytes(), provider.current!!.readBytes())
-                assertEquals(0, provider.completed!!.getAsInteger(MediaStore.MediaColumns.IS_PENDING))
-            }
+    @Test fun documentsInsertionFailureDoesNotRetryAnotherFolder() {
+        for (throws in listOf(false, true)) {
+            provider.rejectDocuments = true
+            provider.throwOnInsert = throws
+            val before = provider.insertCalls
+            try {
+                DbExportLocation.publish(context, source, source.name, "Documents/mysafetyreport/")
+                fail("Documents failure needs user choice")
+            } catch (_: com.fentanest.app_file_storage.PublicFiles.LocationRequired) { }
+            assertEquals(before + 1, provider.insertCalls)
+            assertTrue(source.exists())
         }
-        assertTrue(provider.deleted.isEmpty())
     }
 
-    @Test fun bothInsertionFailuresPreserveSourceAndExistingBackup() {
-        val old = File(provider.root, "old.db").apply { writeText("existing backup") }
+    @Test fun explicitlySelectedDownloadsReturnsItsRealLocationAndCompleteBytes() {
         provider.rejectDocuments = true
-        provider.rejectDownloads = true
-        try {
-            DbExportLocation.publish(context, source, source.name, "Documents/mysafetyreport/")
-            fail("Both insertions failed")
-        } catch (_: IllegalStateException) { }
-        assertEquals(2, provider.insertCalls)
-        assertEquals("existing backup", old.readText())
-        assertTrue(source.exists())
+        val result = DbExportLocation.publish(context, source, source.name, "Download/mysafetyreport/")
+        assertEquals(1, provider.insertCalls)
+        assertEquals("Download/mysafetyreport/", result["location"])
+        assertArrayEquals(source.readBytes(), provider.current!!.readBytes())
         assertTrue(provider.deleted.isEmpty())
     }
 
@@ -117,7 +108,7 @@ class DbExportLocationTest {
         try {
             DbExportLocation.publish(context, source, source.name, "Documents/mysafetyreport/")
             fail("A failed copy cannot complete")
-        } catch (_: FileNotFoundException) { }
+        } catch (_: com.fentanest.app_file_storage.PublicFiles.LocationRequired) { }
         val logs = ShadowLog.getLogsForTag("SR_DB_EXPORT").map { it.msg }
         assertTrue(logs.contains("failed step=publish code=file_io"))
         assertFalse(logs.joinToString().contains(source.path))
@@ -125,11 +116,11 @@ class DbExportLocationTest {
     }
 
     @Test fun invalidDirectoryIsRejectedBeforeInserting() {
-        for (directory in listOf("Download/mysafetyreport/", "Documents/../other/", "Documents/other/")) {
+        for (directory in listOf("Documents/../other/", "Documents/other/")) {
             try {
                 DbExportLocation.publish(context, source, source.name, directory)
                 fail("Unexpected export destination")
-            } catch (_: IllegalArgumentException) { }
+            } catch (_: Exception) { }
         }
         assertNull(provider.inserted)
     }

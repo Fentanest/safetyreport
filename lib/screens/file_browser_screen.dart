@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 import '../models/app_mode.dart';
@@ -13,6 +12,8 @@ import '../providers/report_provider.dart';
 import '../services/api_service.dart';
 import '../services/app_storage_paths.dart';
 import '../services/excel_export_service.dart';
+import '../services/db_export_location.dart';
+import '../services/file_storage.dart';
 import '../theme/sr_colors.dart';
 import '../widgets/sr_page_padding.dart';
 import '../server_palette.dart';
@@ -109,12 +110,13 @@ class LocalFileSource {
   const LocalFileSource();
 
   /// 내보내기 루트(mysafetyreport).
-  Future<Directory> root() async => AppStoragePaths.exportsRoot();
+  Future<Directory> root() async => AppStoragePaths.exportRootsForReading.first;
 
   /// 기능별 하위 폴더. 원본 쓰기([AppStoragePaths.subDir])와 같은 함수로 정한다 —
   /// Documents 아래 폴더 생성이 막혀 Download 로 대체된 기기에서도 '원본 응답 폴더'가
   /// 실제 `raw_details` 폴더를 열게 한다.
-  Future<Directory> subDir(String name) async => AppStoragePaths.subDir(name);
+  Future<Directory> subDir(String name) async =>
+      Directory('${AppStoragePaths.exportRootsForReading.first.path}/$name');
 
   Future<bool> exists(Directory dir) => dir.exists();
 
@@ -226,13 +228,8 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
   int get _selectedCount =>
       _isStandalone ? _selectedLocalFiles.length : _selectedServerFiles.length;
 
-  Future<void> _ensureStoragePermission() async {
-    if (!Platform.isAndroid) return;
-    final status = await Permission.storage.status;
-    if (!status.isGranted) {
-      await Permission.storage.request();
-    }
-  }
+  Future<bool> _ensureStoragePermission() =>
+      ExportStorageAccess.ensure(context: context);
 
   void _clearSelection() {
     if (!_selectionMode) return;
@@ -363,8 +360,6 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
   Future<void> _exportExcel() async {
     if (_exporting) return;
     final p = context.read<ReportProvider>();
-    await _ensureStoragePermission();
-    if (!mounted || _exporting) return;
 
     // 화면을 떠나도 예전처럼 내보내기는 끝까지 진행해 파일을 저장한다(결과 안내만 생략).
     final cancel = ExcelExportCancelToken();
@@ -373,8 +368,15 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
       _exportProgress = null;
     });
 
+    Directory? staging;
     try {
-      final dir = await _exportsDir();
+      if (!await _ensureStoragePermission() || !mounted) return;
+      final dir = Platform.isAndroid
+          ? staging = await PrivateFiles.createTemp(
+              await getTemporaryDirectory(),
+              'excel-',
+            )
+          : await _exportsDir();
       final saved = await ExcelExportService.exportToDirectory(
         dir,
         excludeWithdraw: p.excludeWithdraw,
@@ -384,8 +386,22 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
         },
       );
 
+      final published = Platform.isAndroid
+          ? await PublicFileStorage.publish(
+              saved,
+              context: mounted ? context : null,
+            )
+          : null;
       if (mounted) {
-        showSrSnack(context, '저장됨: ${saved.path.split('/').last}');
+        showSrSnack(
+          context,
+          published == null && Platform.isAndroid
+              ? '파일을 저장하지 않았어요.'
+              : '저장됨: ${published?.filename ?? saved.path.split('/').last}',
+        );
+        if (published != null) {
+          unawaited(DbExportLocation.showLocation(context, published));
+        }
         await _loadLocalFiles(_currentLocalPath);
       }
     } on ExcelExportCancelled {
@@ -397,6 +413,13 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
         showSrSnack(context, '내보내지 못했어요: $e', kind: SrSnackKind.error);
       }
     } finally {
+      try {
+        if (staging != null) {
+          await PrivateFiles.remove(staging, recursive: true);
+        }
+      } catch (_) {
+        debugPrint('FILE_STORAGE excel_cache_cleanup_failed');
+      }
       _exportCancel = null;
       _exportProgress = null;
       if (mounted) setState(() {});
@@ -430,9 +453,9 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
     final name = source.path.split('/').last;
     final staged = File('${dir.path}/open_${stamp}_$name');
     if (staged.existsSync()) {
-      await staged.delete();
+      await PrivateFiles.remove(staged);
     }
-    return source.copy(staged.path);
+    return PrivateFiles.copy(source, staged);
   }
 
   Future<void> _openSavedFile(File file) async {
@@ -466,31 +489,37 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
     }
   }
 
-  Future<File> _saveDownloadedFile(
+  Future<SavedPublicFile?> _saveDownloadedFile(
     DownloadedFilePayload payload, {
     String subdir = 'downloads',
   }) async {
-    await _ensureStoragePermission();
-    final dir = AppStoragePaths.subDir(subdir);
-    final baseName = payload.filename.trim().isEmpty
-        ? 'download_${DateTime.now().millisecondsSinceEpoch}'
-        : payload.filename.trim();
-    var target = File('${dir.path}/$baseName');
-    if (!target.existsSync()) {
-      await target.writeAsBytes(payload.bytes);
-      return target;
+    if (!await _ensureStoragePermission() || !mounted) return null;
+    final stage = await PrivateFiles.createTemp(
+      await getTemporaryDirectory(),
+      'download-',
+    );
+    try {
+      final name = payload.filename.trim().isEmpty
+          ? 'download_${DateTime.now().millisecondsSinceEpoch}'
+          : payload.filename.trim();
+      if (name.contains('/') ||
+          name.contains('\\') ||
+          name == '.' ||
+          name == '..') {
+        throw const FormatException('파일 이름을 확인해 주세요.');
+      }
+      final source = await PrivateFiles.writeBytes(
+        File('${stage.path}/$name'),
+        payload.bytes,
+      );
+      return await PublicFileStorage.publish(
+        source,
+        context: mounted ? context : null,
+        subdirectory: subdir,
+      );
+    } finally {
+      await PrivateFiles.remove(stage, recursive: true);
     }
-
-    final dot = baseName.lastIndexOf('.');
-    final stem = dot >= 0 ? baseName.substring(0, dot) : baseName;
-    final ext = dot >= 0 ? baseName.substring(dot) : '';
-    var index = 2;
-    while (target.existsSync()) {
-      target = File('${dir.path}/${stem}_$index$ext');
-      index++;
-    }
-    await target.writeAsBytes(payload.bytes);
-    return target;
   }
 
   Future<bool> _downloadServerItems(List<FileItem> items) async {
@@ -508,10 +537,10 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
               items.map((item) => item.path).toList(),
             );
       final saved = await _saveDownloadedFile(payload);
-      if (!mounted) return false;
+      if (!mounted || saved == null) return false;
       ScaffoldMessenger.of(context).hideCurrentSnackBar();
-      showSrSnack(context, '저장됨: ${saved.path.split('/').last}');
-      await _openSavedFile(saved);
+      showSrSnack(context, '저장됨: ${saved.filename}');
+      await DbExportLocation.showLocation(context, saved);
       return true;
     } catch (e) {
       if (!mounted) return false;
@@ -562,8 +591,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
 
   void _deleteLocalFile(LocalFileEntry f) async {
     // 원본 폴더 자체는 삭제할 수 없다(원본은 DB 에서 다시 만들 뿐 지우지 않는다).
-    if (f.isDirectory &&
-        isProtectedRawDetailsDir(f.path, _localRootPath)) {
+    if (f.isDirectory && isProtectedRawDetailsDir(f.path, _localRootPath)) {
       if (mounted) {
         showSrSnack(context, '원본 응답 폴더는 삭제할 수 없어요.');
       }

@@ -8,8 +8,8 @@
 
 아래 과거 기록의 `Documents/mysafetyreport/raw_details`는 이제 쓰지 않는다. 모든 새 사본은
 `getApplicationSupportDirectory()/raw_details/<ID>.json`에 저장한다(`AppStoragePaths.rawDetailsDirectory`).
-Android 공용 저장소는 이전 설치본 소유 파일에 새 설치본이 접근하지 못하므로 이전 Documents/Download 원본 폴더를 읽거나 이동·삭제하지 않는다.
-DB `report_detail_raw`와 교환 형식은 그대로다. 사본은 같은 sanitize·들여쓰기 2칸 UTF-8 인코더로 만들며 임시 파일 쓰기/rename 실패 시 임시 파일 정리를 시도하고 예외를 호출자에게 전달한다.
+Android 공용 저장소는 이전 설치본 파일 접근이 막힐 수 있다. 2026-11-07 파일 쓰기 A단계부터 파일 목록 진입 때 모듈이 접근 가능한 이전 Documents/Download 원본의 `.json.tmp` 중 정상 `.json`이 확인된 쌍만 정리한다. 읽을 수 없거나 최종본이 없거나 손상된 사본은 보존하며 이전 원본을 목록으로 노출하거나 옮기지 않는다. [파일 쓰기 규칙](file-storage.md)을 따른다.
+DB `report_detail_raw`와 교환 형식은 그대로다. 사본은 같은 sanitize·들여쓰기 2칸 UTF-8 인코더로 만들며 파일 쓰기는 단일 저장 모듈을 사용하며 임시 파일 쓰기/rename 실패 시 이번 임시 파일을 정리하고 예외를 호출자에게 전달한다. 강제 종료 잔여물은 재진입 때 검증하여 처리한다.
 `AppRoutes.openRawDetails`는 새 `FileManagerScreen(folder: FileFolder.raw)`를 연다. DB 원본에서 없는 파일만 다시 만들 수 있다. 앱 삭제 시 사본도 지워지므로 보관할 사본은 SAF로 내보낸다.
 
 ## 코드 대조 정정 (2026-09-24, base `c64be69a`)

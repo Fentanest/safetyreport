@@ -1,0 +1,1379 @@
+[
+  {
+    "path": "android/app/src/main/kotlin/com/fentanest/mysafetyreport/NativeProcessingRecovery.kt",
+    "symbol": "<top-level>.<initializer>",
+    "operation": "import:FileOutputStream",
+    "sha256": "20346a918dfe033940818c1c1fc2228b42971b2784b9f6dea8a878074fa2e3d7",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "android/app/src/main/kotlin/com/fentanest/mysafetyreport/NativeProcessingRecovery.kt",
+    "symbol": "NativeProcessingRecovery.quarantine",
+    "operation": "FileOutputStream",
+    "sha256": "baa28995876ef0c610fb0a9e86ede9ea86b995b93117cdb32f17d87b077021fa",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "android/app/src/main/kotlin/com/fentanest/mysafetyreport/NativeProcessingRecovery.kt",
+    "symbol": "NativeProcessingRecovery.quarantine",
+    "operation": "mkdirs",
+    "sha256": "3a39e737a8c8ab4fbad1b84b1413f2501749067d81b7c9f3768e86879a2cc3e1",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "android/app/src/main/kotlin/com/fentanest/mysafetyreport/NativeProcessingRecovery.kt",
+    "symbol": "NativeProcessingRecovery.quarantine",
+    "operation": "renameTo",
+    "sha256": "cc184661761a092bdb0853d055a9197007c4727ce7aee03ca6d7f6501cf8d6ed",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "android/app/src/main/kotlin/com/fentanest/mysafetyreport/NativeProcessingRecovery.kt",
+    "symbol": "NativeProcessingRecovery.quarantine",
+    "operation": "write",
+    "sha256": "254a0c58c1d95412b1e0e0cc9a8b45491e0d34f3262237fc38b40c069211fbf8",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "android/app/src/main/kotlin/com/fentanest/mysafetyreport/ProcessingInboxStore.kt",
+    "symbol": "ProcessingInboxStore.putNotification",
+    "operation": "delete",
+    "sha256": "d8a0e9a72edd8e804d31f6547050b4ca0c991ee891d2936450cf3bcaf0d8f18c",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "android/app/src/main/kotlin/com/fentanest/mysafetyreport/ProcessingInboxStore.kt",
+    "symbol": "ProcessingInboxStore.refreshUncertain",
+    "operation": "delete",
+    "sha256": "a4795bd37dab75a5655a72f9bd8e860b1a58a5b039922fe3b26d1db5da60edf4",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "android/app/src/main/kotlin/com/fentanest/mysafetyreport/ServerVersionCompatibility.kt",
+    "symbol": "Blocked.readBounded",
+    "operation": "write",
+    "sha256": "bdf90de14fcde9224dfbf3b6cd5a99dd45786921f81674cbd5244d4f30ca2c26",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/community/capture/capture_retry_store.dart",
+    "symbol": "CaptureRetryStore._append",
+    "operation": "create",
+    "sha256": "2970215cf41f30863f46477fe15f76b8b7bec25cf6976d034d4ff8bf029304bf",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/community/capture/capture_retry_store.dart",
+    "symbol": "CaptureRetryStore._append",
+    "operation": "rename",
+    "sha256": "8110084cb75c66b2dfbfdad9bbe001ee5691b26b6d4d0de56d0e05d63df7e244",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/community/capture/capture_retry_store.dart",
+    "symbol": "CaptureRetryStore._append",
+    "operation": "writeAsString",
+    "sha256": "0e447a7e175523ce779328b0be788910b170b44d9799d712bc12463939c25648",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/community/capture/capture_retry_store.dart",
+    "symbol": "CaptureRetryStore._retireAcknowledged",
+    "operation": "delete",
+    "sha256": "900ff6b60ccf6f274d063fca988297ad618472af0211537cd6c714126822d166",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/community/capture/capture_retry_store.dart",
+    "symbol": "CaptureRetryStore._retireAcknowledged",
+    "operation": "delete",
+    "sha256": "96417c8703ea9ff0cfbf4ddc34d053932106d650886be9be5d3858f610ece8d0",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/screens/client_retirement_screen.dart",
+    "symbol": "_ClientRetirementScreenState._deletePartial",
+    "operation": "delete",
+    "sha256": "65c4d3c2967119a3cac9b59d4cd0b4b40fe1154660d87106efbda9aa1717a350",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/screens/file_browser_screen.dart",
+    "symbol": "_FileBrowserScreenState._deleteLocalFile",
+    "operation": "delete",
+    "sha256": "2baea77199532eadea0c754d3a48eac4401f9aae7071a104670ec579e1d11e76",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/screens/file_browser_screen.dart",
+    "symbol": "_FileBrowserScreenState._deleteSelectedLocalFiles",
+    "operation": "delete",
+    "sha256": "5535d5fd2472f65eac4dadf0fc204a6ae5fa7c93a919c32b0b192ff3417feb54",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/screens/raw_detail_view_screen.dart",
+    "symbol": "cleanupRawShareTempFile",
+    "operation": "delete",
+    "sha256": "36580ab17637f8f77895b655b2c6355daaeb45310306e978113a673f1d7c4d68",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/screens/raw_detail_view_screen.dart",
+    "symbol": "cleanupRawShareTempFile",
+    "operation": "delete",
+    "sha256": "65c4d3c2967119a3cac9b59d4cd0b4b40fe1154660d87106efbda9aa1717a350",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/screens/raw_detail_view_screen.dart",
+    "symbol": "cleanupRawShareTempFile",
+    "operation": "delete",
+    "sha256": "9d4872140d7beaded893a528ab4e96b21075a9ea0c88b215f5225896807d01ad",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/screens/raw_detail_view_screen.dart",
+    "symbol": "sharePrettyRawJson",
+    "operation": "create",
+    "sha256": "3cf495214c96228bb9f869bcc8c284ec7c4ea828045c456f524309cd3146c558",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/screens/raw_detail_view_screen.dart",
+    "symbol": "sharePrettyRawJson",
+    "operation": "delete",
+    "sha256": "0cb882b3451a4bef135e22467779ea9c3a5c7a020acf82593c86415febd19e23",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/screens/raw_detail_view_screen.dart",
+    "symbol": "sharePrettyRawJson",
+    "operation": "delete",
+    "sha256": "77bc4939d87adc5fe8b801fd9b242c675e869f19d6e46b2a68118e08b224475f",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/screens/raw_detail_view_screen.dart",
+    "symbol": "sharePrettyRawJson",
+    "operation": "writeAsString",
+    "sha256": "ee258da139fe5edcfcb42ae020a5ccd83e6180fbcb372ab0e4fc10a7e4baa234",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/services/api_service.dart",
+    "symbol": "ApiService.downloadDbToFile",
+    "operation": "add",
+    "sha256": "8cd29576037f1b0e560bda8b569aa8855e4e001d4d6d331fba4a1de71ab0b8ab",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/services/api_service.dart",
+    "symbol": "ApiService.downloadDbToFile",
+    "operation": "deleteSync",
+    "sha256": "f245622090626d98dbe00b7482967c339fe54198803a3894895b169a5eaafcd1",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/services/api_service.dart",
+    "symbol": "ApiService.downloadDbToFile",
+    "operation": "flush",
+    "sha256": "613fc444b3216b8dbefc15ac5059c8f53c8e935ddee94e5ff20e5e154cd414a5",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/services/api_service.dart",
+    "symbol": "ApiService.downloadDbToFile",
+    "operation": "openWrite",
+    "sha256": "ffbda7212eeb358ad072bc8168a4f5b3149b269e5fb6122df9b6bd85aa542cde",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/services/api_service.dart",
+    "symbol": "ApiService.downloadDbToFile",
+    "operation": "rename",
+    "sha256": "4babe949de8da34fef1a52b5548fef23a545a4c7de0ef8cf81c15b743f3a9322",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/services/app_storage_paths.dart",
+    "symbol": "AppStoragePaths.subDir",
+    "operation": "legacyPublicDirectory",
+    "sha256": "f606030f5be5d3f07b0c5903eace57c723ba696d626117f31248366087d6e83a",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/services/attachment_cache.dart",
+    "symbol": "AttachmentCache.fetch",
+    "operation": "add",
+    "sha256": "472cd268a58da19d90a2e727cc756f1bdc27e8c1a36ccbc45de39a9442c37d02",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/services/attachment_cache.dart",
+    "symbol": "AttachmentCache.fetch",
+    "operation": "create",
+    "sha256": "2970215cf41f30863f46477fe15f76b8b7bec25cf6976d034d4ff8bf029304bf",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/services/attachment_cache.dart",
+    "symbol": "AttachmentCache.fetch",
+    "operation": "delete",
+    "sha256": "6c5cd0bc383d5df72b9e1ee83c2ac9c17b11b9b5896b3f8eec3faedf36dac7fc",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/services/attachment_cache.dart",
+    "symbol": "AttachmentCache.fetch",
+    "operation": "delete",
+    "sha256": "e2c0878cc7cbaa0d2b58c8b4711a3ce7e980e6e49d767032ef1dcee9ad7bb841",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/services/attachment_cache.dart",
+    "symbol": "AttachmentCache.fetch",
+    "operation": "flush",
+    "sha256": "5055e4deb87a6ff2bbda1439c10e0c0c6a87581929f7d93a5e005b809d191560",
+    "count": 2,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/services/attachment_cache.dart",
+    "symbol": "AttachmentCache.fetch",
+    "operation": "openWrite",
+    "sha256": "ffbda7212eeb358ad072bc8168a4f5b3149b269e5fb6122df9b6bd85aa542cde",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/services/attachment_cache.dart",
+    "symbol": "AttachmentCache.fetch",
+    "operation": "rename",
+    "sha256": "0693fa739683ee76fd4ab56c0c9f9bf09d62d40d56624231d67c44464b621d72",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/services/attachment_cache.dart",
+    "symbol": "AttachmentCache.fetch",
+    "operation": "rename",
+    "sha256": "8f90bb6659970e23930162814aab346838a55c7f16bebb6df7e1842b0bc0825b",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/services/attachment_cache.dart",
+    "symbol": "AttachmentCache.fetch",
+    "operation": "writeAsString",
+    "sha256": "3dd78333f4393c6d3013f6472305f08a08c8a612e23ac4874a59afa055d0e91b",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/services/bounded_duplicate_rebuild.dart",
+    "symbol": "_BoundedDuplicateRebuild._clearStaging",
+    "operation": "delete",
+    "sha256": "8ee6dcd28b696f198d7f516fc50adaa018875a76c58af63cc4d4d7ed20d470a5",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/services/bounded_duplicate_rebuild.dart",
+    "symbol": "_BoundedDuplicateRebuild._publish",
+    "operation": "createTemp",
+    "sha256": "342d167aac5792a51f5066951b1fff06a9625397ef31435d91b8adb4bf9c40c2",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/services/cache_hygiene.dart",
+    "symbol": "CacheHygiene._cleanAttachments",
+    "operation": "delete",
+    "sha256": "1c0ed4cc71fa18c8202126fde374c0500cadd58fd69127aea7b40008dec01933",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/services/cache_hygiene.dart",
+    "symbol": "CacheHygiene._cleanAttachments",
+    "operation": "delete",
+    "sha256": "36700d9030fca735e266ff8379148a69d1cb0c619ac0735275a7c531285f3dd1",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/services/cache_hygiene.dart",
+    "symbol": "CacheHygiene._cleanAttachments",
+    "operation": "delete",
+    "sha256": "65c4d3c2967119a3cac9b59d4cd0b4b40fe1154660d87106efbda9aa1717a350",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/services/cache_hygiene.dart",
+    "symbol": "CacheHygiene._cleanRoot",
+    "operation": "delete",
+    "sha256": "1c0ed4cc71fa18c8202126fde374c0500cadd58fd69127aea7b40008dec01933",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/services/cache_hygiene.dart",
+    "symbol": "CacheHygiene._cleanRoot",
+    "operation": "delete",
+    "sha256": "e821c9bdd26d2eb0380414bb602fdeb873456a19210ea90968deefb4d3de15fd",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/services/file_manager_service.dart",
+    "symbol": "FileManagerSource.deleteFiles",
+    "operation": "delete",
+    "sha256": "e81284cadc5710e735514e4d3415b5759b9c31697471b3cdeb6c1768111c883f",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/services/sunwi_service.dart",
+    "symbol": "SunwiService.exportStandaloneCsv",
+    "operation": "writeAsString",
+    "sha256": "33762165066248941b6d12fed6a8a12da94d2b3c3d2f695cea90303d07e64b0c",
+    "count": 1,
+    "stage": "B",
+    "reason": "A 검수 뒤 B에서 이관할 자동/내부 파일 작업; 새 호출 추가 금지"
+  },
+  {
+    "path": "lib/community/campaign/control/control_ledger.dart",
+    "symbol": "CampaignControlLedger.boot",
+    "operation": "renameSync",
+    "sha256": "2497556aa3d5a462c26e2338a33feed6fc21360b5a92be53f5c7e316b0768de7",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/community/campaign/control/control_ports.dart",
+    "symbol": "FileProcessLifeLock.tryAcquire",
+    "operation": "lock",
+    "sha256": "030790e1d2c0264392009cf26bda863452f28aa21552613e9eae637cd627aff6",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/community/campaign/control/control_ports.dart",
+    "symbol": "FileProcessLifeLock.tryAcquire",
+    "operation": "open",
+    "sha256": "62c939b38dff28a7f14807cb1b77367814dc1628222ffcbd383e911751488fd5",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/community/rebuild/community_rebuild.dart",
+    "symbol": "CommunityRebuild._doBackup",
+    "operation": "create",
+    "sha256": "f440fb59ae2d7d9fda0d69855ccf0b50935b3aed427a94ad542bc8261a1535c1",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/community/rebuild/community_rebuild.dart",
+    "symbol": "CommunityRebuild._doBackup",
+    "operation": "rename",
+    "sha256": "da6ed2a2ed69af6572a2a948e262be76d0313bedf31f0b2420a0f5685e3e3ed1",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/screens/settings_screen.dart",
+    "symbol": "_SettingsScreenState._stagePickedDbFiles",
+    "operation": "copy",
+    "sha256": "205eacbc2ee6c67344a674fb12f4676fee5573f6a412a4bac9db1444d4dc759f",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/screens/settings_screen.dart",
+    "symbol": "_SettingsScreenState._stagePickedDbFiles",
+    "operation": "copy",
+    "sha256": "5f69386595a986cf897dae6116177ed313557a96238f9c1a5c3339112e1575f1",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/screens/settings_screen.dart",
+    "symbol": "_SettingsScreenState._stagePickedDbFiles",
+    "operation": "copy",
+    "sha256": "b480bfbd8a8e52cc9f03ebca2b7ae41c8ab7390f041c4238e7eea3e3630305db",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/screens/settings_screen.dart",
+    "symbol": "_SettingsScreenState._stagePickedDbFiles",
+    "operation": "createTemp",
+    "sha256": "3ce9ae20eae8b7d32ebfb683206a95dc71fe108a8488b62b38e7bf4d1666fb67",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/services/app_storage_paths.dart",
+    "symbol": "AppStoragePaths.exportsRoot",
+    "operation": "legacyPublicDirectory",
+    "sha256": "b8394442310250773389526d225c5b24455cc4d513ff9c7a81d11ef7da74e297",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/services/database_snapshot.dart",
+    "symbol": "copyReadOnlyDatabaseSnapshot",
+    "operation": "delete",
+    "sha256": "0cb882b3451a4bef135e22467779ea9c3a5c7a020acf82593c86415febd19e23",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/services/local_database_exchange.dart",
+    "symbol": "LocalDatabaseExchange._write",
+    "operation": "rename",
+    "sha256": "178dd85f463f4459561766a95436a26109342f30d183e40da909356f7d591f38",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/services/local_database_exchange.dart",
+    "symbol": "LocalDatabaseExchange._write",
+    "operation": "writeAsString",
+    "sha256": "5f4a46cbe923d26677577c85d5215d3a4f4ebfe162ac54104a3c603fd931d472",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/services/local_database_exchange.dart",
+    "symbol": "LocalDatabaseExchange.publish",
+    "operation": "delete",
+    "sha256": "a4a104a8de05fe7c00e90e6d798c1be7b1c4346af1c86d54a6a151266180be29",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/services/local_database_exchange.dart",
+    "symbol": "LocalDatabaseExchange.publish",
+    "operation": "delete",
+    "sha256": "afb0c29b84a4166ba189ded018788dbe68b658f48885eb4faafdc3eb1cfa6167",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/services/local_database_exchange.dart",
+    "symbol": "LocalDatabaseExchange.recover",
+    "operation": "copy",
+    "sha256": "80b73993f79c8f94ca1c338dfd173ff62282329588eba09ff6114f5fcbee91b0",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/services/local_database_exchange.dart",
+    "symbol": "LocalDatabaseExchange.recover",
+    "operation": "delete",
+    "sha256": "a4a104a8de05fe7c00e90e6d798c1be7b1c4346af1c86d54a6a151266180be29",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/services/local_database_exchange.dart",
+    "symbol": "LocalDatabaseExchange.recover",
+    "operation": "delete",
+    "sha256": "aedeeb299bf40d0d571098dd2e78d95c1ff645a8d1ab1a3ac0c22a1ef68b074c",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/services/local_database_exchange.dart",
+    "symbol": "LocalDatabaseExchange.recover",
+    "operation": "delete",
+    "sha256": "afb0c29b84a4166ba189ded018788dbe68b658f48885eb4faafdc3eb1cfa6167",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/services/local_database_exchange.dart",
+    "symbol": "LocalDatabaseExchange.recover",
+    "operation": "rename",
+    "sha256": "2f0233b981d80c22ded14c9b4c863f0975c5c6d83a4a1fab698d2a5d404f3d0e",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/services/local_db_service.dart",
+    "symbol": "LocalDbService._cleanupPreparedSnapshot",
+    "operation": "delete",
+    "sha256": "08a04f1476d8443d7219e49229f1ee09fff5210300e3601d2389f75a2227f098",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/services/local_db_service.dart",
+    "symbol": "LocalDbService._commitImportedDatabaseLocked",
+    "operation": "copy",
+    "sha256": "0b7e3fa6e65c0ba04752cd1d0d1992c978ff7aee1e9879f307745f89796e0ffd",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/services/local_db_service.dart",
+    "symbol": "LocalDbService._commitImportedDatabaseLocked",
+    "operation": "copy",
+    "sha256": "3861995a171d3cab00a496204d3030a08aa68977ebda0a173b1a87cb1bd60cbe",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/services/local_db_service.dart",
+    "symbol": "LocalDbService._commitImportedDatabaseLocked",
+    "operation": "copy",
+    "sha256": "97ca88dcffd9650481930b2a9e5f4b509035e5b309bff51f8241a403fee38dc8",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/services/local_db_service.dart",
+    "symbol": "LocalDbService._commitImportedDatabaseLocked",
+    "operation": "delete",
+    "sha256": "8cdd4f3be2e58ef1e6a7ef3c5a83d77ef0922078a8e521619f07017e4f726ded",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/services/local_db_service.dart",
+    "symbol": "LocalDbService._commitImportedDatabaseLocked",
+    "operation": "delete",
+    "sha256": "a7dcf419f5384ff77e4d43aaa247c0c4009f467795bea5ef2d0a1d309287ce03",
+    "count": 2,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/services/local_db_service.dart",
+    "symbol": "LocalDbService._commitImportedDatabaseLocked",
+    "operation": "delete",
+    "sha256": "c5c4b082de1edb4a3ca0fbc7f71f57890dbc822eb2a933360faab60e045fed7c",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/services/local_db_service.dart",
+    "symbol": "LocalDbService._commitImportedDatabaseLocked",
+    "operation": "rename",
+    "sha256": "68933d78ac7576629863e99f11af0fa99aa8266844b383ccad42f89b485cfae6",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/services/local_db_service.dart",
+    "symbol": "LocalDbService._deleteDbSidecars",
+    "operation": "delete",
+    "sha256": "47d7e3a60c5815484afd7e04c780ede84c4a5d665318cfc1358ce409780671e7",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/services/local_db_service.dart",
+    "symbol": "LocalDbService._exportBackupLocked",
+    "operation": "copy",
+    "sha256": "af572ccd5272c9f096d1643c6275eab3145c35c8b81e83b13ea54308bb5e0327",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/services/local_db_service.dart",
+    "symbol": "LocalDbService._importFromServerDbLocked",
+    "operation": "createTemp",
+    "sha256": "e8fbfbc3cdcc88eaf15f1479be57f2a4e6eb7f8cbccdedbeb6b1f0875e0ebf09",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/services/local_db_service.dart",
+    "symbol": "LocalDbService._importFromServerDbLocked",
+    "operation": "delete",
+    "sha256": "7ac5d36cee289095f2d20200054494b951da795e0dad45bd7af664c219ec5036",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/services/local_db_service.dart",
+    "symbol": "LocalDbService._prepareExternalDbSnapshot",
+    "operation": "createTemp",
+    "sha256": "25af16830ca08f3987df1d112f169bf1350cb14a7c0f203cfd47e637d7217537",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/services/local_db_service.dart",
+    "symbol": "LocalDbService._pruneImportBackups",
+    "operation": "deleteSync",
+    "sha256": "f2e4d83f12efe84f6c95c887f4c2a93857d73c4276ab6d8560e6c24182649200",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/services/local_db_service.dart",
+    "symbol": "LocalDbService._replaceFromBackupLocked",
+    "operation": "copy",
+    "sha256": "2a9532420c8b158b71dc76079405b14b7170708a91d20e4876362cc3c5336a84",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/services/local_db_service.dart",
+    "symbol": "LocalDbService._replaceFromBackupLocked",
+    "operation": "copy",
+    "sha256": "fae71313ba76cb2922a33277fe1c5607c3a02b9a7196ed502efbc68519925529",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/services/local_db_service.dart",
+    "symbol": "LocalDbService._replaceFromBackupLocked",
+    "operation": "createTemp",
+    "sha256": "f370fe1abe1e95ec2f6111a96049e7a35f974ec810deb5d6a84a5c7c689ee824",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/services/local_db_service.dart",
+    "symbol": "LocalDbService._replaceFromBackupLocked",
+    "operation": "delete",
+    "sha256": "7ac5d36cee289095f2d20200054494b951da795e0dad45bd7af664c219ec5036",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/services/local_db_service.dart",
+    "symbol": "LocalDbService.backupBeforeUpgrade",
+    "operation": "copy",
+    "sha256": "ed7d5959847019c860ca72ac29e149b5a73c6e45d9d4229e35d6279df7b31038",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/services/local_db_service.dart",
+    "symbol": "LocalDbService.backupBeforeUpgrade",
+    "operation": "deleteSync",
+    "sha256": "f2e4d83f12efe84f6c95c887f4c2a93857d73c4276ab6d8560e6c24182649200",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/services/local_db_service.dart",
+    "symbol": "LocalDbService.preflightServerDbImport",
+    "operation": "createTemp",
+    "sha256": "974c104d9726906bc0b12c03c25d9c4af029ea92062071f0ade93eb6e0c715b0",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/services/local_db_service.dart",
+    "symbol": "LocalDbService.preflightServerDbImport",
+    "operation": "delete",
+    "sha256": "7ac5d36cee289095f2d20200054494b951da795e0dad45bd7af664c219ec5036",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "lib/services/local_db_service.dart",
+    "symbol": "LocalDbService.removeTarget",
+    "operation": "delete",
+    "sha256": "0cb882b3451a4bef135e22467779ea9c3a5c7a020acf82593c86415febd19e23",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/java/com/fentanest/community_attestation/OwnershipPublicationFence.java",
+    "symbol": "<top-level>.<initializer>",
+    "operation": "import:RandomAccessFile",
+    "sha256": "064f75e74f45db8d40ac04ed8a4fa56361a7eb036f29e43d39719e0c63d0173c",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/java/com/fentanest/community_attestation/OwnershipPublicationFence.java",
+    "symbol": "Held.path",
+    "operation": "RandomAccessFile",
+    "sha256": "94d943576dbe6613ccfd11ca28f0fd32555286d671c0f50da770934d1b2eaabc",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/java/com/fentanest/community_attestation/SessionOperationFence.java",
+    "symbol": "<top-level>.<initializer>",
+    "operation": "import:RandomAccessFile",
+    "sha256": "064f75e74f45db8d40ac04ed8a4fa56361a7eb036f29e43d39719e0c63d0173c",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/java/com/fentanest/community_attestation/SessionOperationFence.java",
+    "symbol": "Held.path",
+    "operation": "RandomAccessFile",
+    "sha256": "94d943576dbe6613ccfd11ca28f0fd32555286d671c0f50da770934d1b2eaabc",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/AttestationRuntime.kt",
+    "symbol": "<top-level>.<initializer>",
+    "operation": "import:AtomicFile",
+    "sha256": "ec4ceafd107001fb6f940bbc88332c53883f95e6b27575f3180b69aaa35fbcf4",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/AttestationRuntime.kt",
+    "symbol": "<top-level>.<initializer>",
+    "operation": "import:RandomAccessFile",
+    "sha256": "81a56fdb54865bcff5fe33bc8db62cc3e66142e23e8520a0c63fa28380f683af",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/AttestationRuntime.kt",
+    "symbol": "AttestationRuntime.<initializer>",
+    "operation": "mkdirs",
+    "sha256": "b39cccae1d545f12d6f7323dddc0666702a673f418c2b34a821d0d03be489e9e",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/AttestationRuntime.kt",
+    "symbol": "AttestationRuntime.nextSequence",
+    "operation": "AtomicFile",
+    "sha256": "8922e7d862ae1a74bb2e5f3c6210f32a60a9dbf8407dbe538b3a8bf29e67c044",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/AttestationRuntime.kt",
+    "symbol": "AttestationRuntime.nextSequence",
+    "operation": "failWrite",
+    "sha256": "83f5f38e40b6ef1d7e82cbd7730849bdbd900ea7a6dfe207f0fa41396141722c",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/AttestationRuntime.kt",
+    "symbol": "AttestationRuntime.nextSequence",
+    "operation": "finishWrite",
+    "sha256": "4d815e45951eb62fa77638b671d71f7ace101415f272de75b5ac317000c0689c",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/AttestationRuntime.kt",
+    "symbol": "AttestationRuntime.nextSequence",
+    "operation": "startWrite",
+    "sha256": "8cfb24caacc7db7ea561f83a4f61719e4ae16d51197c6c0a3873a725d59aafd5",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/AttestationRuntime.kt",
+    "symbol": "AttestationRuntime.nextSequence",
+    "operation": "write",
+    "sha256": "4d815e45951eb62fa77638b671d71f7ace101415f272de75b5ac317000c0689c",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/AttestationRuntime.kt",
+    "symbol": "AttestationRuntime.sha256",
+    "operation": "RandomAccessFile",
+    "sha256": "002136315e82c226cd7a40c661d6e59ff1aa804ab2f51dbed7f1d2ba1516dcef",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignControl.kt",
+    "symbol": "<top-level>.<initializer>",
+    "operation": "import:RandomAccessFile",
+    "sha256": "81a56fdb54865bcff5fe33bc8db62cc3e66142e23e8520a0c63fa28380f683af",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignControl.kt",
+    "symbol": "CampaignControl.get",
+    "operation": "renameTo",
+    "sha256": "06b39ed1e01d359d61abd29316d217161ac1a63a4e280a3e9cb46a01c93cb0b3",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignControl.kt",
+    "symbol": "CampaignOwnerLock.<initializer>",
+    "operation": "RandomAccessFile",
+    "sha256": "5a1ac2e5eaa31956b180314092f1328dfd33908bad3ebc0bd6227fc5231d9a26",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignLedger.kt",
+    "symbol": "CampaignLedger.canonical",
+    "operation": "delete",
+    "sha256": "da1c1b0939bfb1d8b48c6eeb1e8db51a763c4deb5807edac7f56a921681ced0d",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignLedger.kt",
+    "symbol": "CampaignLedger.collectTerminalHistory",
+    "operation": "delete",
+    "sha256": "0ad43e677aa0165504c2861bbf49a7bbb39f45404730be422f72c81eae35c330",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignLedger.kt",
+    "symbol": "CampaignLedger.collectTerminalHistory",
+    "operation": "delete",
+    "sha256": "25f49f153deb0c3a49a3f8c3a03eb93082c189419bf48f13e33d676007b8ecfd",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignLedger.kt",
+    "symbol": "CampaignLedger.collectTerminalHistory",
+    "operation": "delete",
+    "sha256": "3312081a4e9e3a1b91f20bb9a70bb6a22910b21696293a4d506bbda21c12be68",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignLedger.kt",
+    "symbol": "CampaignLedger.execute",
+    "operation": "delete",
+    "sha256": "210f6d877c4a0e0704c10ee3c9072179b9a932b100618d3ae90d3782ad65c200",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityAttestationPlugin.kt",
+    "symbol": "CommunityAttestationPlugin.onMethodCall",
+    "operation": "AtomicFile",
+    "sha256": "5244ae0ab95cbe45d6f6e4df91a511ebe2c4742173b3f2d686989478aed651bd",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityAttestationPlugin.kt",
+    "symbol": "CommunityAttestationPlugin.onMethodCall",
+    "operation": "failWrite",
+    "sha256": "ea455c943c14d2cb8a7b5f21b80b00ecf40f07f2cb34faa18c6d5ed62d8a5eaf",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityAttestationPlugin.kt",
+    "symbol": "CommunityAttestationPlugin.onMethodCall",
+    "operation": "finishWrite",
+    "sha256": "4a75f5801fa747e73899bdf8c16cf816cbd27ece8b5045307d0e798ae968c7ef",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityAttestationPlugin.kt",
+    "symbol": "CommunityAttestationPlugin.onMethodCall",
+    "operation": "openFileOutput",
+    "sha256": "54c84d6152ac10bcfd965761e06cdd37c074fd5c44212f29c8dc6bc8acfa3975",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityAttestationPlugin.kt",
+    "symbol": "CommunityAttestationPlugin.onMethodCall",
+    "operation": "openFileOutput",
+    "sha256": "ad106c1b29ca4761a46aa50b6a194de1d7782e252d4867d8107fc561fe81cea7",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityAttestationPlugin.kt",
+    "symbol": "CommunityAttestationPlugin.onMethodCall",
+    "operation": "startWrite",
+    "sha256": "d9bae1021d799661e07ef7ee120dcbad9e250be81507d420e09b0537de2a4dcf",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityAttestationPlugin.kt",
+    "symbol": "CommunityAttestationPlugin.onMethodCall",
+    "operation": "write",
+    "sha256": "4a75f5801fa747e73899bdf8c16cf816cbd27ece8b5045307d0e798ae968c7ef",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityAttestationPlugin.kt",
+    "symbol": "CommunityAttestationPlugin.onMethodCall",
+    "operation": "write",
+    "sha256": "54c84d6152ac10bcfd965761e06cdd37c074fd5c44212f29c8dc6bc8acfa3975",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityAttestationPlugin.kt",
+    "symbol": "CommunityAttestationPlugin.onMethodCall",
+    "operation": "write",
+    "sha256": "ad106c1b29ca4761a46aa50b6a194de1d7782e252d4867d8107fc561fe81cea7",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeInstallation.kt",
+    "symbol": "<top-level>.<initializer>",
+    "operation": "import:AtomicFile",
+    "sha256": "ec4ceafd107001fb6f940bbc88332c53883f95e6b27575f3180b69aaa35fbcf4",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeInstallation.kt",
+    "symbol": "<top-level>.<initializer>",
+    "operation": "import:RandomAccessFile",
+    "sha256": "81a56fdb54865bcff5fe33bc8db62cc3e66142e23e8520a0c63fa28380f683af",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeInstallation.kt",
+    "symbol": "NativeInstallation.id",
+    "operation": "AtomicFile",
+    "sha256": "40ac6a8aab46349a996ad6b79853924c601fc4394ee86c3b2b0059e2e8cebc60",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeInstallation.kt",
+    "symbol": "NativeInstallation.id",
+    "operation": "RandomAccessFile",
+    "sha256": "97464d358c4c99c3beec562925f42b7ea694ab7a1ec1738935320a2e00f3ffa9",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeInstallation.kt",
+    "symbol": "NativeInstallation.id",
+    "operation": "failWrite",
+    "sha256": "d2d0548d07cb5f9e9eb862ce420efab35ff4b1412387253a5fecd6ab3f50b30f",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeInstallation.kt",
+    "symbol": "NativeInstallation.id",
+    "operation": "finishWrite",
+    "sha256": "d2d0548d07cb5f9e9eb862ce420efab35ff4b1412387253a5fecd6ab3f50b30f",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeInstallation.kt",
+    "symbol": "NativeInstallation.id",
+    "operation": "startWrite",
+    "sha256": "1e7f586ee3687ce9b6a0ccbf88cf29f82ddf3b3e02680742d9d04ad5a8f4b93a",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeInstallation.kt",
+    "symbol": "NativeInstallation.id",
+    "operation": "write",
+    "sha256": "d2d0548d07cb5f9e9eb862ce420efab35ff4b1412387253a5fecd6ab3f50b30f",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeOperationLocks.kt",
+    "symbol": "<top-level>.<initializer>",
+    "operation": "import:RandomAccessFile",
+    "sha256": "81a56fdb54865bcff5fe33bc8db62cc3e66142e23e8520a0c63fa28380f683af",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeOperationLocks.kt",
+    "symbol": "Lease.acquire",
+    "operation": "RandomAccessFile",
+    "sha256": "75d0f951ed79dd62587cfa4b946786a342eb4c19378f5efa78b9c2e59cb10b98",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
+    "symbol": "<top-level>.<initializer>",
+    "operation": "import:AtomicFile",
+    "sha256": "ec4ceafd107001fb6f940bbc88332c53883f95e6b27575f3180b69aaa35fbcf4",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
+    "symbol": "<top-level>.<initializer>",
+    "operation": "import:FileOutputStream",
+    "sha256": "20346a918dfe033940818c1c1fc2228b42971b2784b9f6dea8a878074fa2e3d7",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
+    "symbol": "<top-level>.<initializer>",
+    "operation": "import:RandomAccessFile",
+    "sha256": "81a56fdb54865bcff5fe33bc8db62cc3e66142e23e8520a0c63fa28380f683af",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
+    "symbol": "Transfer.claimTransfer",
+    "operation": "RandomAccessFile",
+    "sha256": "3ec61c70f0403eed906f1429ffd132b80306100ac5c4f8928d6bf70b639d49c1",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
+    "symbol": "Transfer.claimTransfer",
+    "operation": "mkdirs",
+    "sha256": "951a128ae62a45d2cde97653ec69fec05c3d9d5369e03f212ec8a8f964943f42",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
+    "symbol": "Transfer.cleanup",
+    "operation": "delete",
+    "sha256": "c07b6aa7ca1e56160b1c7557f71d172afd25f6936b7519bb2d0764ea54fd3e91",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
+    "symbol": "Transfer.export",
+    "operation": "FileOutputStream",
+    "sha256": "a32f765982b30447ca5f83cec1adbc19df416c6f7d9cb0904c96ba86738da97d",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
+    "symbol": "Transfer.export",
+    "operation": "mkdirs",
+    "sha256": "04b12f95d412cef01c8dd9192714b2938d6a4435f3883f81bd5d0aa78ab27731",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
+    "symbol": "Transfer.export",
+    "operation": "write",
+    "sha256": "4008eb21fdd909782d2e5847345fcdc7594cd2dd3cd598bda98bb57a339bbd1b",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
+    "symbol": "Transfer.get",
+    "operation": "AtomicFile",
+    "sha256": "87ba5be383a37d742cd42f9d1bea2f8ea2778139b265697d0cb45eb4e32b58f0",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
+    "symbol": "Transfer.get",
+    "operation": "RandomAccessFile",
+    "sha256": "f4086542e4792b50c7a515c0037091b8ba5c6ce208ba61595ebb2bc717d525a0",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
+    "symbol": "Transfer.get",
+    "operation": "mkdirs",
+    "sha256": "471d0388a566d9802a1419cdc21b99ce0731504fdb12a48dbd5de89bfa0c83f7",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
+    "symbol": "Transfer.repairAppend",
+    "operation": "FileOutputStream",
+    "sha256": "fd9a1fe0fb11b8f46704fdb5eb162c295ab3a03cd720cd32fe553b751f60642b",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
+    "symbol": "Transfer.repairAppend",
+    "operation": "RandomAccessFile",
+    "sha256": "f11723e6eaf29bba1110299c722b65bc028616d5d3e296a79fb33d5352d524c3",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
+    "symbol": "Transfer.repairAppend",
+    "operation": "write",
+    "sha256": "6e3961531ecbd12d7bf766d2862b8013870e80b0c797d9461da54b620d556378",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
+    "symbol": "Transfer.repairAppend",
+    "operation": "write",
+    "sha256": "74fd73eeefddcb02206e9484e25b21efd44bc0ef507e292fd6774a955fd75354",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
+    "symbol": "Transfer.save",
+    "operation": "AtomicFile",
+    "sha256": "5c64ae8ce5fe2dc4548806971c8584b37bc81167c090f2bf7db05b320e19bcb5",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
+    "symbol": "Transfer.save",
+    "operation": "failWrite",
+    "sha256": "b07b224e746d26f339bfc509ec9dcb0c4f16a2b29fbf949ac7c4bc822809ac3f",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
+    "symbol": "Transfer.save",
+    "operation": "finishWrite",
+    "sha256": "7733d9d0085209e25c1768b9fdfdb2a15268080a099fe2e538c2329e4964a212",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
+    "symbol": "Transfer.save",
+    "operation": "startWrite",
+    "sha256": "5c64ae8ce5fe2dc4548806971c8584b37bc81167c090f2bf7db05b320e19bcb5",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
+    "symbol": "Transfer.save",
+    "operation": "write",
+    "sha256": "7733d9d0085209e25c1768b9fdfdb2a15268080a099fe2e538c2329e4964a212",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
+    "symbol": "Transfer.scan",
+    "operation": "RandomAccessFile",
+    "sha256": "45f2028ba9499eab20fd7a32bdd96bfe0688e62fa6941d989b1f0c6aedac351d",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  },
+  {
+    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
+    "symbol": "Transfer.scan",
+    "operation": "setLength",
+    "sha256": "8bb9253067ee506c01e77db84d33143dfb5d9b961b94a093b42e7b62e417063e",
+    "count": 1,
+    "stage": "C",
+    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+  }
+]

@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import 'app_storage_paths.dart';
+import 'file_storage.dart';
 import 'safepeople_adapter.dart';
 
 // 상세 원본 정규 직렬화(2026-10-17 명세 1-1, 서버 core/utils/raw_detail.py 와 같은 규칙).
@@ -144,19 +145,11 @@ Future<String?> writeRawDetailFile(
     debugPrint('원본 파일 쓰기 건너뜀 — 안전하지 않은 ID: $reportId');
     return null;
   }
-  final tmp = File('$targetPath.tmp');
-  final target = File(targetPath);
-  try {
-    await tmp.writeAsString(encodeRawDetailFile(sanitized), encoding: utf8);
-    await tmp.rename(target.path);
-  } catch (_) {
-    try {
-      await tmp.delete();
-    } catch (_) {
-      /* 원래 쓰기 오류를 유지한다. */
-    }
-    rethrow;
-  }
+  await PrivateFiles.writeText(
+    File(targetPath),
+    encodeRawDetailFile(sanitized),
+    recoverRawTmp: true,
+  );
   return targetPath;
 }
 

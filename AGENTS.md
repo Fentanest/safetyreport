@@ -19,6 +19,7 @@
 ## 문서 지도
 | 필요할 때 | 문서 |
 |---|---|
+| 파일 쓰기·저장 권한·원자적 저장 | [docs/architecture/file-storage.md](docs/architecture/file-storage.md) |
 | 구조·화면·흐름 | [docs/architecture/overview.md](docs/architecture/overview.md) |
 | Kotlin·권한·FGS·알림·빌드/서명 | [docs/architecture/android-runtime.md](docs/architecture/android-runtime.md) |
 | 서버 계약·SQLite·인증·집계 함정 | [docs/architecture/data-contracts.md](docs/architecture/data-contracts.md) |

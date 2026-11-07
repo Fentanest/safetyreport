@@ -465,9 +465,11 @@ void main() {
         clock: () => DateTime(2026, 10, 4, 9, 8, 7),
       );
       expect(file.path, '${out.path}/안전신문고_20261004_090807.xlsx');
-      expect(out.listSync().map((e) => e.path.split('/').last), [
-        '안전신문고_20261004_090807.xlsx',
-      ]);
+      // Module coordination directories are internal; published files remain exactly one.
+      expect(
+        out.listSync().whereType<File>().map((e) => e.path.split('/').last),
+        ['안전신문고_20261004_090807.xlsx'],
+      );
       final reading = progress
           .where((p) => p.phase == ExcelExportPhase.reading)
           .toList();

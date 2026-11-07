@@ -3,6 +3,7 @@
 //   설정 화면을 닫았다. 이제 뒤로가기 = 다운로드 취소, 진행 창은 자기 route 로만 닫는다.
 // - SQ-B08: "저장"에 진행 중 잠금이 없어 두 번 누르거나 연결 테스트 중에 누르면 setConfig 가 두 번 돌았다.
 import 'dart:async';
+import 'dart:io';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -34,6 +35,16 @@ class _Provider extends ReportProvider {
 
   @override
   Future<void> refreshAll() async {}
+}
+
+final class _FixturePublicDirectory extends IOOverrides {
+  _FixturePublicDirectory(this.directory);
+  final Directory directory;
+  @override
+  Directory createDirectory(String path) =>
+      path.startsWith('/storage/emulated/0/')
+      ? directory
+      : super.createDirectory(path);
 }
 
 void main() {
@@ -112,43 +123,50 @@ void main() {
     (tester) async {
       final release = Completer<void>();
       var dbRequests = 0;
-      await http.runWithClient(
-        () async {
-          final provider = await pumpSettings(tester);
-          addTearDown(provider.dispose);
+      final destination = Directory.systemTemp.createTempSync(
+        'settings-download-',
+      );
+      addTearDown(() => destination.deleteSync(recursive: true));
+      await IOOverrides.runWithIOOverrides(
+        () => http.runWithClient(
+          () async {
+            final provider = await pumpSettings(tester);
+            addTearDown(provider.dispose);
 
-          await tester.ensureVisible(find.text('변경'));
-          await tester.tap(find.text('변경'));
-          await tester.pumpAndSettle();
-          await tester.tap(find.text('연결된 기기에서 신고 내역 받기'));
-          await settle(tester);
-          expect(find.textContaining('서버 DB 다운로드 중'), findsOneWidget);
-          expect(dbRequests, 1);
+            await tester.ensureVisible(find.text('변경'));
+            await tester.tap(find.text('변경'));
+            await tester.pumpAndSettle();
+            await tester.tap(find.text('연결된 기기에서 신고 내역 받기'));
+            await settle(tester);
+            expect(find.textContaining('서버 DB 다운로드 중'), findsOneWidget);
+            expect(dbRequests, 1);
 
-          // Android 뒤로가기
-          await tester.binding.handlePopRoute();
-          if (!release.isCompleted) release.complete();
-          await settle(tester);
+            // Android 뒤로가기
+            await tester.binding.handlePopRoute();
+            if (!release.isCompleted) release.complete();
+            await settle(tester);
 
-          expect(find.textContaining('서버 DB 다운로드 중'), findsNothing);
-          expect(
-            find.byType(SettingsScreen),
-            findsOneWidget,
-            reason: '진행 창 닫기용 pop 이 설정 화면을 닫으면 안 된다',
-          );
-          expect(find.textContaining('취소했어요'), findsOneWidget);
-          expect(provider.resetCalls, 0, reason: '모드는 바꾸지 않는다');
-          final prefs = await SharedPreferences.getInstance();
-          expect(prefs.getString(AppPrefsKeys.pendingDbImport), isNull);
-        },
-        () => selfhostMockClient((request) async {
-          if (request.url.path == ServerContract.settingsDbPath) {
-            dbRequests++;
-            await release.future;
-            throw http.ClientException('closed');
-          }
-          return ok(<String, Object>{'total': 1});
-        }),
+            expect(find.textContaining('서버 DB 다운로드 중'), findsNothing);
+            expect(
+              find.byType(SettingsScreen),
+              findsOneWidget,
+              reason: '진행 창 닫기용 pop 이 설정 화면을 닫으면 안 된다',
+            );
+            expect(find.textContaining('취소했어요'), findsOneWidget);
+            expect(provider.resetCalls, 0, reason: '모드는 바꾸지 않는다');
+            final prefs = await SharedPreferences.getInstance();
+            expect(prefs.getString(AppPrefsKeys.pendingDbImport), isNull);
+          },
+          () => selfhostMockClient((request) async {
+            if (request.url.path == ServerContract.settingsDbPath) {
+              dbRequests++;
+              await release.future;
+              throw http.ClientException('closed');
+            }
+            return ok(<String, Object>{'total': 1});
+          }),
+        ),
+        _FixturePublicDirectory(destination),
       );
     },
   );

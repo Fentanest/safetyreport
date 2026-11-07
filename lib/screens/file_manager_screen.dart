@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -13,6 +12,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/report.dart';
 import '../providers/report_provider.dart';
 import '../services/excel_export_service.dart';
+import '../services/db_export_location.dart';
+import '../services/file_storage.dart';
 import '../services/file_export_service.dart';
 import '../services/file_manager_service.dart';
 import '../services/local_db_service.dart';
@@ -242,8 +243,11 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
     }
     try {
       final temp = await getTemporaryDirectory();
-      final staged = await File(file.path).copy(
-        '${temp.path}/open_${DateTime.now().microsecondsSinceEpoch}_${file.name}',
+      final staged = await PrivateFiles.copy(
+        File(file.path),
+        File(
+          '${temp.path}/open_${DateTime.now().microsecondsSinceEpoch}_${file.name}',
+        ),
       );
       final result = await OpenFilex.open(
         staged.path,
@@ -440,10 +444,6 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
   Future<void> _excel() async {
     if (_busy) return;
     final provider = context.read<ReportProvider>();
-    if (Platform.isAndroid && !await Permission.storage.status.isGranted) {
-      await Permission.storage.request();
-    }
-    if (!mounted || _busy) return;
     final cancel = ExcelExportCancelToken();
     setState(() {
       _excelCancel = cancel;
@@ -451,9 +451,19 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
       _done = 0;
       _total = 0;
     });
+    Directory? staging;
     try {
+      if (!await ExportStorageAccess.ensure(context: context) || !mounted) {
+        return;
+      }
+      final directory = Platform.isAndroid
+          ? staging = await PrivateFiles.createTemp(
+              await getTemporaryDirectory(),
+              'excel-',
+            )
+          : await widget.source.exportsDirectory();
       final saved = await ExcelExportService.exportToDirectory(
-        await widget.source.exportsDirectory(),
+        directory,
         excludeWithdraw: provider.excludeWithdraw,
         cancel: cancel,
         onProgress: (p) {
@@ -469,8 +479,24 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
           });
         },
       );
+      final published = Platform.isAndroid
+          ? await PublicFileStorage.publish(
+              saved,
+              context: mounted ? context : null,
+            )
+          : null;
       if (mounted) {
-        showSrSnack(context, '저장됨: ${saved.path.split('/').last}');
+        if (!Platform.isAndroid || published != null) {
+          showSrSnack(
+            context,
+            '저장됨: ${published?.filename ?? saved.path.split('/').last}',
+          );
+          if (published != null) {
+            unawaited(DbExportLocation.showLocation(context, published));
+          }
+        } else {
+          showSrSnack(context, '파일을 저장하지 않았어요.');
+        }
         await _load();
       }
     } on ExcelExportCancelled {
@@ -480,6 +506,13 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
         showSrSnack(context, '내보내지 못했어요: $e', kind: SrSnackKind.error);
       }
     } finally {
+      try {
+        if (staging != null) {
+          await PrivateFiles.remove(staging, recursive: true);
+        }
+      } catch (_) {
+        debugPrint('FILE_STORAGE excel_cache_cleanup_failed');
+      }
       _excelCancel = null;
       if (mounted) setState(() => _work = null);
     }

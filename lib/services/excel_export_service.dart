@@ -7,6 +7,7 @@ import 'package:excel/excel.dart';
 import 'package:intl/intl.dart';
 
 import '../models/report.dart';
+import 'file_storage.dart';
 import 'fine_estimate.dart' as fine_estimate;
 import 'local_db_service.dart';
 import 'performance_trace.dart' show QueryCancelled;
@@ -142,17 +143,13 @@ class ExcelExportService {
     );
     final name = fileNameFor((clock ?? DateTime.now)());
     final target = File('${directory.path}/$name');
-    final part = File('${target.path}.part');
-    try {
-      await part.writeAsBytes(bytes, flush: true);
-      if (cancel?.isCancelled == true) throw const ExcelExportCancelled();
-      return await part.rename(target.path);
-    } catch (_) {
-      try {
-        if (await part.exists()) await part.delete();
-      } catch (_) {}
-      rethrow;
+    if (cancel?.isCancelled == true) throw const ExcelExportCancelled();
+    final saved = await PrivateFiles.writeBytes(target, bytes);
+    if (cancel?.isCancelled == true) {
+      await PrivateFiles.remove(saved);
+      throw const ExcelExportCancelled();
     }
+    return saved;
   }
 }
 

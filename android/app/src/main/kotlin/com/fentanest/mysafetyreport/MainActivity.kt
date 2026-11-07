@@ -450,7 +450,7 @@ class MainActivity : FlutterFragmentActivity() {
                 val saved = mapOf("uri" to uri.toString(), "filename" to filename, "location" to "선택한 문서 위치: $uri", "downloads" to false)
                 runOnUiThread { result.success(saved) }
             } catch (e: Exception) {
-                try { android.provider.DocumentsContract.deleteDocument(contentResolver, uri) } catch (_: Exception) { }
+                try { com.fentanest.app_file_storage.PickedFiles.remove(this, uri) } catch (_: Exception) { }
                 runOnUiThread { result.error("DB_EXPORT", e.message, null) }
             }
         }.start()
@@ -503,17 +503,21 @@ class MainActivity : FlutterFragmentActivity() {
         channel.setMethodCallHandler { call, result ->
                 when (call.method) {
 
+                    "getAndroidSdkInt" -> result.success(Build.VERSION.SDK_INT)
+
                     "publishDbExport" -> {
                         try {
                             val source = DbExportLocation.source(this, call.argument<String>("path") ?: "")
                             val filename = call.argument<String>("filename") ?: source.name
-                            if (Build.VERSION.SDK_INT >= 29) {
+                            if (call.argument<Boolean>("pickLocation") != true) {
                                 Thread {
                                     try {
                                         val data = DbExportLocation.publish(this, source, filename,
                                             call.argument<String>("directory") ?: "")
                                         runOnUiThread { result.success(data) }
-                                    } catch (e: Exception) { runOnUiThread { result.error("DB_EXPORT", e.message, null) } }
+                                    } catch (e: Exception) { runOnUiThread {
+                                        result.error(if (e is com.fentanest.app_file_storage.PublicFiles.LocationRequired) "EXPORT_LOCATION_REQUIRED" else "DB_EXPORT", "파일을 저장하지 못했어요.", null)
+                                    } }
                                 }.start()
                             } else {
                                 check(exportResult == null) { "저장 위치를 선택 중입니다." }

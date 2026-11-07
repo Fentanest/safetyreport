@@ -1,0 +1,261 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:permission_handler/permission_handler.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+/// Public-folder permission only. App-private raw JSON and SAF grants are separate.
+class ExportStorageAccess {
+  static final noticeEpoch = ValueNotifier<int>(0);
+  static const channel = MethodChannel('com.fentanest.app_file_storage/files');
+  static const pendingKey = appFlavor == 'staging'
+      ? 'staging_export_storage_notice'
+      : 'export_storage_notice';
+  static const deniedMessage = '파일 저장 권한이 없어 저장하지 않았어요. 권한을 허용한 뒤 다시 시도해 주세요.';
+  static const pendingMessage = '파일을 저장하지 못했어요. 앱에서 저장 위치를 골라 다시 저장해 주세요.';
+
+  @visibleForTesting
+  static bool? androidForTest;
+  static bool get isAndroid => androidForTest ?? Platform.isAndroid;
+  static bool get foreground =>
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+
+  static Future<int> sdk() async =>
+      await channel.invokeMethod<int>('getAndroidSdkInt') ??
+      (throw StateError('Android 버전을 확인하지 못했어요.'));
+
+  static Future<void> deferNotice() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!await prefs.setBool(pendingKey, true)) {
+      throw StateError('미저장 안내를 기록하지 못했어요.');
+    }
+    noticeEpoch.value++;
+  }
+
+  static bool _showingNotice = false;
+  static Future<void> showPendingNotice(BuildContext context) async {
+    if (_showingNotice) return;
+    _showingNotice = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.getBool(pendingKey) != true ||
+          !context.mounted ||
+          !foreground) {
+        return;
+      }
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      if (messenger == null) return;
+      messenger.showSnackBar(const SnackBar(content: Text(pendingMessage)));
+      await prefs.remove(pendingKey);
+    } finally {
+      _showingNotice = false;
+    }
+  }
+
+  static Future<void> _deferFailureNotice() async {
+    try {
+      await deferNotice();
+    } catch (_) {
+      debugPrint('FILE_STORAGE notice_persist_failed');
+    }
+  }
+
+  /// No permission request on API 29+. Background callers never open a dialog.
+  static Future<bool> ensure({BuildContext? context}) async {
+    if (!isAndroid || await sdk() >= 29) return true;
+    if (await Permission.storage.isGranted) return true;
+    if (context == null || !context.mounted || !foreground) {
+      await deferNotice();
+      return false;
+    }
+    final proceed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('파일 저장 권한'),
+        content: const Text('문서 폴더에 파일을 저장하려면 저장 권한이 필요해요.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('취소'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('계속'),
+          ),
+        ],
+      ),
+    );
+    if (proceed != true || !context.mounted || !foreground) return false;
+    if ((await Permission.storage.request()).isGranted) return true;
+    if (context.mounted && foreground) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text(deniedMessage)));
+    } else {
+      await deferNotice();
+    }
+    return false;
+  }
+}
+
+class SavedPublicFile {
+  const SavedPublicFile({
+    required this.uri,
+    required this.filename,
+    required this.location,
+    required this.downloads,
+  });
+  final String uri, filename, location;
+  final bool downloads;
+  factory SavedPublicFile.fromMap(Map<Object?, Object?> map) => SavedPublicFile(
+    uri: map['uri'] as String,
+    filename: map['filename'] as String,
+    location: map['location'] as String,
+    downloads: map['downloads'] == true,
+  );
+  Map<String, Object> get arguments => {
+    'uri': uri,
+    'filename': filename,
+    'location': location,
+    'downloads': downloads,
+  };
+}
+
+/// User-visible publication policy shared by DB, Excel, JSON and downloaded files.
+class PublicFileStorage {
+  static const folder = appFlavor == 'staging'
+      ? 'mysafetyreport-staging'
+      : 'mysafetyreport';
+  static const displayRoot = 'Documents/$folder';
+
+  /// Transitional B/C call only. Never used by stage-A saves or file scans.
+  /// The boundary test pins its callers until their separate migration.
+  static Directory legacyPublicDirectory(String path) {
+    final directory = Directory(path);
+    if (directory.existsSync()) return directory;
+    try {
+      directory.createSync(recursive: true);
+      return directory;
+    } catch (_) {
+      unawaited(ExportStorageAccess._deferFailureNotice());
+      rethrow;
+    }
+  }
+
+  /// Only obsolete raw .json.tmp pairs are considered; incomplete final
+  /// objects, symlinks and unreadable prior-installation files are preserved.
+  static Future<void> cleanupLegacyRaw() async {
+    if (!ExportStorageAccess.isAndroid) return;
+    await ExportStorageAccess.channel.invokeMethod<void>('cleanupLegacyRaw', {
+      'folder': folder,
+    });
+  }
+
+  static Future<SavedPublicFile?> publish(
+    File source, {
+    BuildContext? context,
+    String subdirectory = '',
+  }) async {
+    if (!const [
+      '',
+      'sunwi',
+      'downloads',
+      'raw_details',
+    ].contains(subdirectory)) {
+      throw ArgumentError.value(subdirectory);
+    }
+    try {
+      if (!await ExportStorageAccess.ensure(context: context)) return null;
+    } catch (_) {
+      if (context == null ||
+          !context.mounted ||
+          !ExportStorageAccess.foreground) {
+        await ExportStorageAccess._deferFailureNotice();
+      }
+      rethrow;
+    }
+    Future<SavedPublicFile?> save({
+      bool download = false,
+      bool pick = false,
+    }) async {
+      try {
+        final result = await ExportStorageAccess.channel
+            .invokeMapMethod<Object?, Object?>('publish', {
+              'path': source.path,
+              'filename': source.uri.pathSegments.last,
+              'directory':
+                  '${download ? 'Download' : 'Documents'}/$folder/${subdirectory.isEmpty ? '' : '$subdirectory/'}',
+              if (pick) 'pickLocation': true,
+              'interactive':
+                  context != null &&
+                  context.mounted &&
+                  ExportStorageAccess.foreground,
+            });
+        return result == null ? null : SavedPublicFile.fromMap(result);
+      } catch (_) {
+        if ((download || pick) &&
+            (context == null ||
+                !context.mounted ||
+                !ExportStorageAccess.foreground)) {
+          await ExportStorageAccess._deferFailureNotice();
+        }
+        rethrow;
+      }
+    }
+
+    try {
+      return await save();
+    } on PlatformException catch (error) {
+      if (error.code != 'EXPORT_LOCATION_REQUIRED') {
+        if (context == null ||
+            !context.mounted ||
+            !ExportStorageAccess.foreground) {
+          await ExportStorageAccess._deferFailureNotice();
+        }
+        rethrow;
+      }
+      if (context == null ||
+          !context.mounted ||
+          !ExportStorageAccess.foreground) {
+        await ExportStorageAccess.deferNotice();
+        return null;
+      }
+      final choice = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('저장 위치 선택'),
+          content: const Text('문서 폴더에 저장하지 못했어요. 다운로드 폴더에 저장할까요?'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('취소'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, 'pick'),
+              child: const Text('직접 위치 고르기'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, 'download'),
+              child: const Text('다운로드에 저장'),
+            ),
+          ],
+        ),
+      );
+      if (choice == null) return null;
+      if (!context.mounted || !ExportStorageAccess.foreground) {
+        await ExportStorageAccess.deferNotice();
+        return null;
+      }
+      return save(download: choice == 'download', pick: choice == 'pick');
+    } on MissingPluginException {
+      if (context == null ||
+          !context.mounted ||
+          !ExportStorageAccess.foreground) {
+        await ExportStorageAccess._deferFailureNotice();
+      }
+      rethrow;
+    }
+  }
+}

@@ -1,6 +1,7 @@
 import '../services/app_storage_scope.dart';
 import '../community/community_store.dart';
 import '../services/db_export_location.dart';
+import '../services/file_storage.dart';
 
 import 'dart:async';
 import 'dart:convert';
@@ -647,7 +648,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     File? staged;
     try {
-      if (!mounted) return;
+      if (!await ExportStorageAccess.ensure(context: context) || !mounted) {
+        return;
+      }
       final p = context.read<ReportProvider>();
       final isStandalone = p.appMode == AppMode.standalone;
 
@@ -676,7 +679,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
         );
       }
 
-      final saved = await DbExportLocation.publish(targetFile);
+      final saved = await DbExportLocation.publish(
+        targetFile,
+        context: mounted ? context : null,
+      );
       if (saved != null) {
         if (mounted) {
           await DbExportLocation.completed(context, saved);
@@ -685,7 +691,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         }
       }
       if (saved == null && mounted) {
-        showSrSnack(context, 'DB 저장을 취소했어요.');
+        if (ExportStorageAccess.foreground) {
+          showSrSnack(context, '파일을 저장하지 않았어요.');
+        }
       }
     } on DownloadCancelled {
       if (mounted) {
@@ -700,7 +708,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
         );
       }
     } finally {
-      if (staged != null && await staged.exists()) await staged.delete();
+      try {
+        if (staged != null && await staged.exists()) {
+          await PrivateFiles.remove(staged);
+        }
+      } catch (_) {
+        debugPrint('FILE_STORAGE backup_cache_cleanup_failed');
+      }
       _dbDownloadCancel = null;
       if (mounted) setState(() => _isBackingUpDb = false);
     }

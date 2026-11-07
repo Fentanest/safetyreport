@@ -1,10 +1,10 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
-import 'dart:typed_data';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
-import 'package:file_picker/file_picker.dart';
+import 'package:flutter/widgets.dart';
+import '../../services/file_storage.dart';
 import 'support_summary.dart';
 
 /// App-cache artifacts only. User-saved copies belong to the user and are not
@@ -16,7 +16,7 @@ class OwnershipSupportExport {
   static final _active = <String>{};
   Future<Directory> _root() async {
     final root = Directory('${(await cache()).path}/ownership-support');
-    await root.create(recursive: true);
+    await PrivateFiles.ensureDirectory(root);
     return root;
   }
 
@@ -26,7 +26,7 @@ class OwnershipSupportExport {
     await for (final entry in root.list(followLinks: false)) {
       if (entry is! Directory || _active.contains(entry.path)) continue;
       if ((await entry.stat()).modified.isBefore(cutoff)) {
-        await entry.delete(recursive: true);
+        await PrivateFiles.remove(entry, recursive: true);
       }
     }
   }
@@ -36,11 +36,11 @@ class OwnershipSupportExport {
     Future<T> Function(File) action,
   ) async {
     await cleanup();
-    final dir = await (await _root()).createTemp('export-');
+    final dir = await PrivateFiles.createTemp(await _root(), 'export-');
     _active.add(dir.path);
     final expiry = Timer(const Duration(hours: 24), () async {
       try {
-        if (await dir.exists()) await dir.delete(recursive: true);
+        if (await dir.exists()) await PrivateFiles.remove(dir, recursive: true);
       } catch (_) {}
     });
     try {
@@ -51,12 +51,12 @@ class OwnershipSupportExport {
       if (bytes.length > ownershipSummaryMaxBytes) {
         throw const FormatException('ownership_summary_too_large');
       }
-      await file.writeAsBytes(bytes, flush: true);
+      await PrivateFiles.writeBytes(file, bytes);
       return await action(file);
     } finally {
       expiry.cancel();
       _active.remove(dir.path);
-      if (await dir.exists()) await dir.delete(recursive: true);
+      if (await dir.exists()) await PrivateFiles.remove(dir, recursive: true);
     }
   }
 
@@ -69,16 +69,10 @@ class OwnershipSupportExport {
           ),
         );
       });
-  Future<bool> save(OwnershipSupportSummary summary) =>
-      withFile(summary, (file) async {
-        final result = await FilePicker.saveFile(
-          fileName: file.uri.pathSegments.last,
-          bytes: Uint8List.fromList(await file.readAsBytes()),
-          mimeType: 'application/json',
-          type: FileType.custom,
-          allowedExtensions: ['json'],
-          dialogTitle: '마스킹 요약 저장',
-        );
-        return result != null;
-      });
+  Future<bool> save(OwnershipSupportSummary summary, {BuildContext? context}) =>
+      withFile(
+        summary,
+        (file) async =>
+            await PublicFileStorage.publish(file, context: context) != null,
+      );
 }

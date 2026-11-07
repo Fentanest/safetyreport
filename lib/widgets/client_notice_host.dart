@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../community/client_notice.dart';
+import '../services/file_storage.dart';
 import '../community/community_store.dart';
 import 'community_account_card.dart' show communityAuthNavigatorKey;
 
@@ -17,7 +18,8 @@ class ClientNoticeHost extends StatefulWidget {
   State<ClientNoticeHost> createState() => _ClientNoticeHostState();
 }
 
-class _ClientNoticeHostState extends State<ClientNoticeHost> {
+class _ClientNoticeHostState extends State<ClientNoticeHost>
+    with WidgetsBindingObserver {
   String? _handled;
 
   /// Identity of the notice being resolved. Set synchronously: the listener and _load() both call
@@ -30,7 +32,24 @@ class _ClientNoticeHostState extends State<ClientNoticeHost> {
   void initState() {
     super.initState();
     ClientNotice.current.addListener(_show);
+    WidgetsBinding.instance.addObserver(this);
+    ExportStorageAccess.noticeEpoch.addListener(_showStorageNotice);
+    _showStorageNotice();
     unawaited(_load());
+  }
+
+  void _showStorageNotice() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final current = communityAuthNavigatorKey.currentContext;
+      if (mounted && current != null) {
+        unawaited(ExportStorageAccess.showPendingNotice(current));
+      }
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _showStorageNotice();
   }
 
   Future<CommunityStore?> _store() async {
@@ -128,6 +147,8 @@ class _ClientNoticeHostState extends State<ClientNoticeHost> {
   @override
   void dispose() {
     ClientNotice.current.removeListener(_show);
+    WidgetsBinding.instance.removeObserver(this);
+    ExportStorageAccess.noticeEpoch.removeListener(_showStorageNotice);
     super.dispose();
   }
 
