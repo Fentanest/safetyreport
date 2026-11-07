@@ -19,7 +19,7 @@
 
 ## 내부 파일
 
-`PrivateFiles.writeText`, `writeBytes`, `copy`, `ensureDirectory`, `createTemp`, `remove`를 사용한다. Android는 모듈의 native 구현이 앱 files/cache/noBackup 범위와 경로의 심볼릭 링크를 검사한다. 공용 저장 경로를 내부 API로 넘기면 거절한다. Dart VM 시험에서는 같은 API의 파일 구현을 사용한다.
+`PrivateFiles.writeText`, `writeBytes`, `copy`, `ensureDirectory`, `createTemp`, `remove`를 사용한다. Android는 모듈의 native 구현이 앱 files/cache/noBackup 루트와 대상을 모두 canonical 경로로 바꿔 포함 여부를 검사한다. OS가 제공한 루트 자체나 그 위의 별칭/링크는 허용하고, 그 루트 아래 구성 요소는 lstat으로 확인해 링크를 거절한다. 복사·원자적 쓰기·재귀 삭제·공용 저장도 같은 검사기를 사용한다. 재귀 삭제에서 하위 링크는 링크 자체만 지우고 연결된 자료를 따라가지 않는다. 공용 저장 경로를 내부 API로 넘기면 거절한다. Dart VM 시험에서는 같은 API의 파일 구현을 사용한다.
 
 내용을 먼저 완성하고 같은 파일시스템의 임시 파일에 쓴다. 스트림 닫기와 flush/fsync를 마친 뒤 이름을 바꾼다. Android 버전에 따라 최종 파일을 쓰면서 backup으로 보호하는 `AtomicFile` 방식 대신, 모든 지원 버전에서 별도의 `.file-storage-part`를 사용한다. 같은 대상은 모듈 전용 process/OS 잠금으로 직렬화한다. 기존 업무의 process lock이나 journal 파일은 이 잠금으로 바꾸지 않는다.
 
@@ -49,7 +49,11 @@ Documents 저장에 실패하면 화면에서 다음 선택을 제공한다.
 
 일반 경로 저장은 모듈의 잠금 안에서 고유한 준비 파일에 복사한 뒤 이름을 바꾼다. 기존 이름이 있으면 새 이름을 쓴다. 빈 최종 파일은 미리 만들지 않는다. 강제 종료로 남은 모듈 전용 준비 파일은 다음에 **같은 폴더에 저장할 때** 정리한다. 다른 앱이 같은 이름을 동시에 만드는 외부 경쟁까지 보장하는 OS의 no-replace rename은 일반 File API에 없으므로, 모듈 밖 쓰기를 병행하지 않는다. 기존에 존재하는 사용자 파일과 앱의 동시 저장은 각각 보존/직렬화 시험을 둔다.
 
-MediaStore/SAF는 provider의 stream과 pending/삭제 기능을 이용한다. 처리된 오류·취소의 미완료 항목은 삭제한다. SAF provider가 rename/트랜잭션을 지원하지 않거나 프로세스가 복사 중 종료되면, 일반 파일의 rename과 같은 완전 원자성을 보장할 수 없다. 삭제 권한까지 거절되면 미완료 파일 확인 안내를 표시한다. 파일을 지울 권한이 없는데 정리가 끝났다고 보고하지 않는다.
+API 29는 다음 저장 전에 `IS_PENDING=1`이며 24시간보다 오래된 항목만 복구 정리를 시도한다. 소유 패키지가 현재 앱이고, 현재 정식/시험 환경의 정확한 Documents/Download 폴더이며, 모듈 pending 표식 또는 알려진 예전 내보내기 이름 규칙이 일치해야 한다. 소유자·시간·이름이 없거나 알 수 없으면 보존한다. 새 항목은 고유 pending 이름으로 만들고 완료 때 요청한 이름과 `IS_PENDING=0`으로 바꾼다. 삭제 조건을 DELETE에도 유지해 조회 뒤 완료된 항목을 지우지 않는다. [Android MediaColumns](https://developer.android.com/reference/android/provider/MediaStore.MediaColumns)의 소유자·pending 필드를 사용하며, metadata 조회/삭제가 거절되면 기존 항목을 보존하고 새 저장은 계속한다.
+
+DB용 `DbExportLocation`과 해당 native 채널은 cache의 `.db`만 받는다. 일반 내보내기 API는 엑셀·JSON 등 다른 파일 형식을 계속 받는다.
+
+MediaStore/SAF는 provider의 stream과 pending/삭제 기능을 이용한다. MediaStore insert나 모듈의 `createDocument`로 직접 만든 항목은 처리된 오류·취소 때 정리한다. 시스템 파일 선택기가 돌려준 URI는 신규 생성인지 기존 문서 덮어쓰기인지 확실히 구분할 수 없으므로, 실패해도 삭제하지 않는다. 이 경우 복사 전 검증 실패는 기존 내용을 그대로 두지만, 복사 도중 provider 오류는 일부 내용이 쓰인 상태로 남을 수 있다. SAF provider가 rename/트랜잭션을 지원하지 않거나 프로세스가 복사 중 종료되면, 일반 파일의 rename과 같은 완전 원자성을 보장할 수 없다. 삭제 권한까지 거절되면 미완료 파일 확인 안내를 표시한다. 파일을 지울 권한이 없는데 정리가 끝났다고 보고하지 않는다.
 
 일반 파일 경로가 사용자 기기에서 동작하더라도 모든 Android 저장소에서 같은 결과를 보장하지 않는다. 특히 재설치 뒤 이전 설치본이 만든 파일을 목록에서 보거나 덮어쓰는 것이 막힐 수 있다. 전체 저장소 권한을 추가해 강제하지 않고 사용자 선택으로 처리한다.
 

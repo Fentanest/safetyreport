@@ -86,28 +86,22 @@ class PickedFileExportChannel(private val activity: Activity, messenger: BinaryM
                 val outputNames = planFileExportNames(files, names)
                 for (source in files) {
                     if (cancelled.get()) {
-                        if (parent == null) try { PickedFiles.remove(activity, uri) } catch (_: Exception) { }
                         break
                     }
                     var destination: Uri? = if (parent == null) uri else null
                     var publishAttempted = false
                     try {
-                        // Do not follow symbolic links to arbitrary application/private files.
-                        val parentDirectory = source.absoluteFile.parentFile
-                            ?: throw java.io.IOException("파일 경로를 읽을 수 없습니다")
-                        if (!source.isFile || source.canonicalFile != File(parentDirectory.canonicalFile, source.name)) {
-                            throw java.io.IOException("파일을 읽을 수 없습니다")
-                        }
+                        val input = StoragePaths.source(activity, source)
                         destination = if (parent == null) uri else {
                             val name = outputNames.getValue(source)
                             DocumentsContract.createDocument(resolver, parent, mime(source), name)
                                 ?: throw java.io.IOException("파일을 만들지 못했습니다")
                         }
                         publishAttempted = true
-                        PickedFiles.publish(activity, source, destination) { cancelled.get() }
+                        PickedFiles.publish(activity, input, destination, createdByUs = parent != null) { cancelled.get() }
                         exported++
                     } catch (e: Exception) {
-                        if (!publishAttempted) destination?.let { try { PickedFiles.remove(activity, it) } catch (_: Exception) { errors.add("미완료 파일이 남았는지 확인해 주세요.") } }
+                        if (!publishAttempted && parent != null) destination?.let { try { PickedFiles.remove(activity, it) } catch (_: Exception) { errors.add("미완료 파일이 남았는지 확인해 주세요.") } }
                         if (!cancelled.get() || e is PickedFiles.CleanupRequired) {
                             failed++
                             errors.add(when (e) {
@@ -126,7 +120,6 @@ class PickedFileExportChannel(private val activity: Activity, messenger: BinaryM
                     }
                 }
             } catch (_: Exception) {
-                if (parentForCleanup(files, uri)) runCatching { PickedFiles.remove(activity, uri) }
                 failed += files.size - done; errors.add("선택한 폴더를 읽지 못했어요.")
             }
             val response = mapOf("exported" to exported, "failed" to failed,
@@ -138,8 +131,6 @@ class PickedFileExportChannel(private val activity: Activity, messenger: BinaryM
         }, "file-export").start()
         return true
     }
-
-    private fun parentForCleanup(files: List<File>, uri: Uri) = files.size == 1
 
     fun dispose() {
         closed = true

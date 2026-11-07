@@ -19,11 +19,11 @@ import java.io.File
 
 /** Only finalized export snapshots in the app cache can be published. */
 object DbExportLocation {
-    fun source(context: Context, path: String) = com.fentanest.app_file_storage.PublicFiles.source(context, path)
+    fun source(context: Context, path: String) = com.fentanest.app_file_storage.PublicFiles.databaseSource(context, path)
     fun publish(context: Context, source: File, filename: String, directory: String) =
-        com.fentanest.app_file_storage.PublicFiles.publish(context, source, filename, directory)
+        com.fentanest.app_file_storage.PublicFiles.publish(context, this.source(context, source.path), filename, directory)
     fun copy(context: Context, source: File, uri: Uri) =
-        com.fentanest.app_file_storage.PublicFiles.copy(context, source, uri)
+        com.fentanest.app_file_storage.PublicFiles.copy(context, this.source(context, source.path), uri)
 
     fun locationIntent(context: Context, uri: Uri, downloads: Boolean): Intent {
         // Ask the provider for its real document URI; never fabricate an ID/path.

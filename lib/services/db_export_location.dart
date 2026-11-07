@@ -20,6 +20,7 @@ class DbExportLocation {
   );
   static Future<File> stage(String filename) =>
       DbExportDiagnostics.run(DbExportStep.temporaryFile, () async {
+        if (!filename.endsWith('.db')) throw ArgumentError('DB 내보내기 파일이 아니에요.');
         final dir = await getTemporaryDirectory();
         return File('${dir.path}/$filename');
       });
@@ -34,6 +35,7 @@ class DbExportLocation {
       source,
       context: context,
       subdirectory: subdirectory,
+      databaseOnly: true,
     ),
   );
 

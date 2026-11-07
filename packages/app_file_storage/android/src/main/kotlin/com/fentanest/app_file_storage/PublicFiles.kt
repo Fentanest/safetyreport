@@ -17,12 +17,14 @@ object PublicFiles {
     class LocationRequired(cause: Exception? = null) : IOException("저장할 위치를 선택해 주세요.", cause)
 
     fun source(context: Context, path: String): File {
-        val file = File(path).canonicalFile
-        require(file.path.startsWith(context.cacheDir.canonicalPath + File.separator)) {
-            "내보내기 임시 사본만 저장할 수 있습니다."
-        }
+        val file = StoragePaths.within(context.cacheDir, File(path))
+        require(file != context.cacheDir.canonicalFile) { "내보내기 임시 사본만 저장할 수 있어요." }
         require(file.isFile && file.length() > 0) { "저장할 파일을 준비하지 못했어요." }
         return file
+    }
+
+    fun databaseSource(context: Context, path: String): File = source(context, path).also {
+        require(it.extension == "db") { "DB 내보내기 파일이 아니에요." }
     }
 
     @Synchronized
@@ -58,8 +60,7 @@ object PublicFiles {
         }
         val root = Environment.getExternalStoragePublicDirectory(
             if (directory.startsWith("Documents/")) Environment.DIRECTORY_DOCUMENTS else Environment.DIRECTORY_DOWNLOADS)
-        val folder = File(root, directory.trimEnd('/').substringAfter('/')).absoluteFile
-        require(folder.canonicalFile == folder) { "바로가기 폴더에는 저장하지 않아요." }
+        val folder = StoragePaths.within(root, File(root, directory.trimEnd('/').substringAfter('/')))
         check(folder.isDirectory || folder.mkdirs()) { "파일을 저장할 폴더를 만들지 못했어요." }
         val name = File(filename).name
         require(name == filename && name.isNotBlank() && name != "." && name != ".." && !name.contains('\\'))
@@ -67,20 +68,18 @@ object PublicFiles {
         val extension = name.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }
         // The private lock is shared by every process/engine of this installation.
         // No empty destination is reserved: the first final-path write is rename.
-        val locks = File(context.filesDir, ".app-file-storage-public-locks")
-        check(locks.isDirectory || locks.mkdirs())
+        val locks = PrivateFiles.ensureDirectory(context, File(context.filesDir, ".app-file-storage-public-locks").path)
         val id = java.security.MessageDigest.getInstance("SHA-256").digest(folder.path.toByteArray()).joinToString("") { "%02x".format(it) }
-        java.io.RandomAccessFile(File(locks, "$id.lock"), "rw").use { handle -> handle.channel.lock().use {
-            val staging = File(folder, ".app-file-storage")
-            require(staging.canonicalFile == staging.absoluteFile)
+        java.io.RandomAccessFile(StoragePaths.within(locks, File(locks, "$id.lock")), "rw").use { handle -> handle.channel.lock().use {
+            val staging = StoragePaths.within(folder, File(folder, ".app-file-storage"))
             check(staging.isDirectory || staging.mkdir())
             // Only our generated staging names, under this locked folder, can
             // be abandoned. Never touch user JSON, DBs or legacy .json.tmp here.
             for (old in staging.listFiles() ?: emptyArray()) {
-                if (old.name.matches(Regex("public-[a-f0-9-]+\\.part")) && old.isFile && old.canonicalFile == old.absoluteFile)
+                if (old.name.matches(Regex("public-[a-f0-9-]+\\.part")) && !StoragePaths.isLink(old) && old.isFile)
                     check(old.delete()) { "미완료 파일을 정리하지 못했어요." }
             }
-            val temporary = File(staging, "public-${java.util.UUID.randomUUID()}.part")
+            val temporary = StoragePaths.within(staging, File(staging, "public-${java.util.UUID.randomUUID()}.part"))
             try {
                 source.inputStream().use { input ->
                     java.io.FileOutputStream(temporary).use { out -> input.copyTo(out, 64 * 1024); out.fd.sync() }
@@ -91,7 +90,8 @@ object PublicFiles {
                 do {
                     target = File(folder, if (index == 1) name else "${stem}_${index}$extension")
                     index++
-                } while (target.exists() || target.canonicalFile != target.absoluteFile)
+                } while (StoragePaths.isLink(target) || target.exists())
+                target = StoragePaths.within(folder, target)
                 val uri = FileProvider.getUriForFile(context, "${context.packageName}.exports", target)
                 check(temporary.renameTo(target)) { "파일 저장을 마치지 못했어요." }
                 return mapOf("uri" to uri.toString(), "filename" to target.name, "location" to directory, "downloads" to false)
@@ -107,8 +107,9 @@ object PublicFiles {
         // Dart supplies AppStoragePaths' flavor-specific Documents root. Downloads
         // rejects Documents paths, so use the general Files collection instead.
         val resolver = context.contentResolver
+        PendingExports.cleanup(context, directory)
         val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, File(filename).name)
+            put(MediaStore.MediaColumns.DISPLAY_NAME, PendingExports.name(source.extension))
             put(MediaStore.MediaColumns.MIME_TYPE, android.webkit.MimeTypeMap.getSingleton()
                 .getMimeTypeFromExtension(source.extension.lowercase()) ?: "application/octet-stream")
             put(MediaStore.MediaColumns.RELATIVE_PATH, directory)
@@ -122,7 +123,10 @@ object PublicFiles {
             ?: error("파일을 저장할 폴더를 만들지 못했어요.")
         try {
             copy(context, source, uri)
-            val completed = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+            val completed = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, File(filename).name)
+                put(MediaStore.MediaColumns.IS_PENDING, 0)
+            }
             check(resolver.update(uri, completed, null, null) == 1)
             var actualName = File(filename).name
             var actualLocation = directory
@@ -141,15 +145,15 @@ object PublicFiles {
         if (Build.VERSION.SDK_INT <= 28 && ContextCompat.checkSelfPermission(context,
                 android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) return
         for (root in listOf(Environment.DIRECTORY_DOCUMENTS, Environment.DIRECTORY_DOWNLOADS)) {
-            val directory = File(Environment.getExternalStoragePublicDirectory(root), "$name/raw_details").absoluteFile
-            if (directory.canonicalFile != directory) continue
+            val trusted = Environment.getExternalStoragePublicDirectory(root)
+            val directory = runCatching { StoragePaths.within(trusted, File(trusted, "$name/raw_details")) }.getOrNull() ?: continue
             val files = directory.listFiles() ?: continue
             for (temporary in files) {
                 if (!temporary.name.matches(Regex("[A-Za-z0-9_-]{1,64}\\.json\\.tmp")) ||
-                    !temporary.isFile || temporary.canonicalFile != temporary.absoluteFile) continue
+                    StoragePaths.isLink(temporary) || !temporary.isFile) continue
                 val target = File(directory, temporary.name.removeSuffix(".tmp"))
                 val valid = runCatching {
-                    if (!target.isFile || target.length() > 16 * 1024 * 1024 || target.canonicalFile != target.absoluteFile) false
+                    if (!target.isFile || target.length() > 16 * 1024 * 1024 || StoragePaths.isLink(target)) false
                     else {
                         JsonFiles.completeObject(target.readBytes())
                     }

@@ -41,6 +41,14 @@ class DbExportLocationTest {
         }
     }
 
+    @Test fun databaseSourceRejectsOtherExtensionsWhileGenericExportsStillWork() {
+        val text = File(context.cacheDir, "fixture.txt").apply { writeText("generic export") }
+        try { DbExportLocation.source(context, text.path); fail("DB extension is required") }
+        catch (_: IllegalArgumentException) { }
+        assertEquals(text.canonicalFile, com.fentanest.app_file_storage.PublicFiles.source(context, text.path))
+        assertEquals(source.canonicalFile, DbExportLocation.source(context, source.path))
+    }
+
     @Test fun documentsAndStagingPublishCompleteBytesAndReturnProviderMetadata() {
         for (directory in listOf("Documents/mysafetyreport/", "Documents/mysafetyreport-staging/")) {
             val result = DbExportLocation.publish(context, source, source.name, directory)

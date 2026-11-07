@@ -11,14 +11,8 @@ import java.util.concurrent.ConcurrentHashMap
 object PrivateFiles {
     private val locks = ConcurrentHashMap<String, Any>()
 
-    fun path(context: Context, path: String): File {
-        val file = File(path).absoluteFile
-        require(file.canonicalFile == file) { "바로가기 파일에는 저장하지 않아요." }
-        require(listOf(context.filesDir, context.cacheDir, context.noBackupFilesDir).any {
-            file.path == it.canonicalPath || file.path.startsWith(it.canonicalPath + File.separator)
-        }) { "앱 내부 저장 위치가 아니에요." }
-        return file
-    }
+    fun path(context: Context, path: String): File =
+        StoragePaths.withinAny(StoragePaths.privateRoots(context), File(path))
 
     fun ensureDirectory(context: Context, path: String): File = path(context, path).apply {
         check(isDirectory || mkdirs()) { "저장할 폴더를 만들지 못했어요." }
@@ -36,13 +30,13 @@ object PrivateFiles {
 
     fun remove(context: Context, path: String, recursive: Boolean) {
         val file = path(context, path)
-        require(listOf(context.filesDir, context.cacheDir, context.noBackupFilesDir).none { it.canonicalFile == file })
+        require(file !in StoragePaths.privateRoots(context).map { it.canonicalFile })
         if (!file.exists()) return
         check(if (recursive) removeTree(file) else file.delete()) { "임시 파일을 정리하지 못했어요." }
     }
 
     private fun removeTree(file: File): Boolean {
-        if (file.canonicalFile != file.absoluteFile) return file.delete()
+        if (StoragePaths.isLink(file)) return file.delete()
         if (file.isDirectory) for (child in file.listFiles() ?: return false) if (!removeTree(child)) return false
         return file.delete()
     }
@@ -56,8 +50,9 @@ object PrivateFiles {
 
     fun copy(context: Context, source: File, targetPath: String) {
         mutate(context, targetPath) { target ->
-            require(source.canonicalFile != target.canonicalFile)
-            atomic(target) { output -> source.inputStream().use { it.copyTo(output, 64 * 1024) } }
+            val input = StoragePaths.source(context, source)
+            require(input != target)
+            atomic(target) { output -> input.inputStream().use { it.copyTo(output, 64 * 1024) } }
         }
     }
 
@@ -77,14 +72,13 @@ object PrivateFiles {
 
     private fun recoverLegacyRaw(target: File) {
         val old = File(target.path + ".tmp")
-        if (!old.isFile || old.canonicalFile != old.absoluteFile || !target.isFile) return
+        if (StoragePaths.isLink(old) || !old.isFile || !target.isFile) return
         val valid = runCatching { target.length() <= 16 * 1024 * 1024 && JsonFiles.completeObject(target.readBytes()) }.getOrDefault(false)
         if (valid) check(old.delete()) { "남은 임시 파일을 정리하지 못했어요." }
     }
 
     private fun atomic(target: File, write: (FileOutputStream) -> Unit) {
-        val pending = File(target.path + ".file-storage-part")
-        require(pending.canonicalFile == pending.absoluteFile) { "바로가기 파일에는 저장하지 않아요." }
+        val pending = StoragePaths.within(target.parentFile!!, File(target.path + ".file-storage-part"))
         try {
             FileOutputStream(pending).use { output -> write(output); output.fd.sync() }
             check(pending.renameTo(target)) { "파일 저장을 마치지 못했어요." }

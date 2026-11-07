@@ -34,7 +34,7 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
                     val current = activity
                     check(call.argument<Boolean>("interactive") == true && current != null && !current.isFinishing)
                     check(pending == null) { "저장 위치를 선택 중이에요." }
-                    val source = PublicFiles.source(app, call.argument<String>("path") ?: "")
+                    val source = if (call.argument<Boolean>("databaseOnly") == true) PublicFiles.databaseSource(app, call.argument<String>("path") ?: "") else PublicFiles.source(app, call.argument<String>("path") ?: "")
                     val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
                         type = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(source.extension) ?: "application/octet-stream"
@@ -58,7 +58,7 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
                         "removePrivate" -> { PrivateFiles.remove(app, call.argument<String>("path")!!, call.argument<Boolean>("recursive") == true); null }
                         "writePrivate" -> { PrivateFiles.write(app, call.argument<String>("path")!!, call.argument<ByteArray>("bytes")!!, call.argument<Boolean>("recoverRawTmp") == true); null }
                         "copyPrivate" -> { PrivateFiles.copy(app, File(call.argument<String>("source")!!), call.argument<String>("path")!!); null }
-                        "publish" -> PublicFiles.publish(app, PublicFiles.source(app, call.argument<String>("path") ?: ""),
+                        "publish" -> PublicFiles.publish(app, (if (call.argument<Boolean>("databaseOnly") == true) PublicFiles.databaseSource(app, call.argument<String>("path") ?: "") else PublicFiles.source(app, call.argument<String>("path") ?: "")),
                             call.argument<String>("filename") ?: "", call.argument<String>("directory") ?: "")
                         else -> { main.post { result.notImplemented() }; return@execute }
                     }

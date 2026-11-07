@@ -157,7 +157,11 @@ class PublicFileStorage {
     File source, {
     BuildContext? context,
     String subdirectory = '',
+    bool databaseOnly = false,
   }) async {
+    if (databaseOnly && !source.path.endsWith('.db')) {
+      throw ArgumentError('DB 내보내기 파일이 아니에요.');
+    }
     if (!const [
       '',
       'sunwi',
@@ -184,6 +188,7 @@ class PublicFileStorage {
         final result = await ExportStorageAccess.channel
             .invokeMapMethod<Object?, Object?>('publish', {
               'path': source.path,
+              if (databaseOnly) 'databaseOnly': true,
               'filename': source.uri.pathSegments.last,
               'directory':
                   '${download ? 'Download' : 'Documents'}/$folder/${subdirectory.isEmpty ? '' : '$subdirectory/'}',

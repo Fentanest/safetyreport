@@ -35,26 +35,43 @@ class PickedFilesTest {
         ShadowContentResolver.registerProviderInternal("picked", provider)
     }
     @Test fun selectedDocumentGetsCompleteBytes() {
-        PickedFiles.publish(app, source, uri)
+        PickedFiles.publish(app, source, uri, createdByUs = true)
         assertArrayEquals(source.readBytes(), provider.file.readBytes())
     }
     @Test fun midStreamCancellationNeverReportsCompletionAndSourceIsUnchanged() {
         val before = source.readBytes()
         var polls = 0
-        try { PickedFiles.publish(app, source, uri) { ++polls > 1 }; fail("must cancel") }
+        try { PickedFiles.publish(app, source, uri, createdByUs = true) { ++polls > 1 }; fail("must cancel") }
         catch (_: InterruptedIOException) { }
         assertArrayEquals(before, source.readBytes())
         assertFalse(provider.file.exists())
     }
     @Test fun truncatedProviderOutputIsRejected() {
         provider.truncate = true
-        try { PickedFiles.publish(app, source, uri); fail("truncated output cannot be complete") }
+        try { PickedFiles.publish(app, source, uri, createdByUs = true); fail("truncated output cannot be complete") }
         catch (_: IllegalStateException) { }
         assertTrue(source.exists())
         assertFalse(provider.file.exists())
     }
+    @Test fun failedOverwriteOfExistingOrUnconfirmedDocumentNeverDeletesIt() {
+        provider.file.writeText("existing document")
+        provider.truncate = true
+        try { PickedFiles.publish(app, source, uri); fail("truncated write must fail") }
+        catch (_: IllegalStateException) { }
+        assertTrue(provider.file.exists())
+        assertEquals(0, provider.deletions)
+    }
+    @Test fun validationFailurePreservesExistingDocumentBytes() {
+        provider.file.writeText("existing document")
+        source.delete()
+        try { PickedFiles.publish(app, source, uri); fail("source is missing") }
+        catch (_: IllegalArgumentException) { }
+        assertEquals("existing document", provider.file.readText())
+        assertEquals(0, provider.deletions)
+    }
     class OutputProvider(val file: File): ContentProvider() {
         var truncate = false
+        var deletions = 0
         override fun onCreate() = true
         override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
             if (mode == "w") return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_TRUNCATE)
@@ -62,7 +79,7 @@ class PickedFilesTest {
             return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
         }
         override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
-            if (method == "android:deleteDocument") { file.delete(); return Bundle() }
+            if (method == "android:deleteDocument") { deletions++; file.delete(); return Bundle() }
             return super.call(method, arg, extras)
         }
         override fun getType(uri: Uri) = "application/octet-stream"

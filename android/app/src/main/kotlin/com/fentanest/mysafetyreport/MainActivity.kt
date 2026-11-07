@@ -435,7 +435,7 @@ class MainActivity : FlutterFragmentActivity() {
         if (resultCode != RESULT_OK || uri == null || source == null) { result.success(null); return }
         Thread {
             try {
-                DbExportLocation.copy(this, source, uri)
+                com.fentanest.app_file_storage.PickedFiles.publish(this, source, uri, createdByUs = false)
                 try {
                     val read = data.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0
                     val write = data.flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION != 0
@@ -450,7 +450,6 @@ class MainActivity : FlutterFragmentActivity() {
                 val saved = mapOf("uri" to uri.toString(), "filename" to filename, "location" to "선택한 문서 위치: $uri", "downloads" to false)
                 runOnUiThread { result.success(saved) }
             } catch (e: Exception) {
-                try { com.fentanest.app_file_storage.PickedFiles.remove(this, uri) } catch (_: Exception) { }
                 runOnUiThread { result.error("DB_EXPORT", e.message, null) }
             }
         }.start()

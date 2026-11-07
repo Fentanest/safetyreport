@@ -48,6 +48,7 @@ void main() {
       expect(result!.arguments, saved.arguments);
       expect(calls.single.arguments, {
         'path': '/fixture/cache/fixture.db',
+        'databaseOnly': true,
         'filename': 'fixture.db',
         'directory': '${AppStoragePaths.exportsDisplayLabel}/',
         'interactive': false,
@@ -58,6 +59,18 @@ void main() {
       );
     },
   );
+  test('DB export refuses other extensions before any native write', () async {
+    await expectLater(
+      DbExportLocation.publish(File('/fixture/cache/fixture.txt')),
+      throwsArgumentError,
+    );
+    await expectLater(
+      DbExportLocation.stage('fixture.txt'),
+      throwsArgumentError,
+    );
+    expect(calls, isEmpty);
+  });
+
   test(
     'publish failure logs a fixed cause and preserves the original exception',
     () async {
