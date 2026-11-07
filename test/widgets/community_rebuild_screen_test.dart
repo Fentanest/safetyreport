@@ -296,8 +296,8 @@ void main() {
           );
           expect(find.text('카카오 로그인 화면으로 이동'), findsNothing);
           expect(client.resumes, source == 'resume' ? 1 : 0);
-          await tester.ensureVisible(find.text('서버 카카오 계정 로그인'));
-          await tester.tap(find.text('서버 카카오 계정 로그인'));
+          await tester.ensureVisible(find.text('연결된 기기의 카카오 로그인'));
+          await tester.tap(find.text('연결된 기기의 카카오 로그인'));
           await tester.pumpAndSettle();
           expect(find.byType(CommunityServerAccountCard), findsOneWidget);
           expect(find.byType(CommunityOnboardingScreen), findsNothing);
