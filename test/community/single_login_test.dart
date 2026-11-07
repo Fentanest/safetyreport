@@ -173,7 +173,7 @@ void main() {
       await firstLogin(tester);
       await passGateAndPermissions(tester);
       await _settle(tester);
-      expect(find.text('이전 서버 DB 복원'), findsOneWidget);
+      expect(find.text('신고 자료 복원'), findsOneWidget);
       expect(events, ['login:user:pw1'], reason: '안내를 닫기 전에는 Standalone 을 켜지 않는다');
       await tester.tap(find.widgetWithText(FilledButton, '확인'));
       await _settle(tester);
