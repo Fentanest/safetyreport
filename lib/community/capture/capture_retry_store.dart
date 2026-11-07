@@ -5,6 +5,7 @@
 // 원자적 쓰기(임시 파일 → rename).
 import 'dart:convert';
 import 'dart:io';
+import '../../services/file_storage.dart';
 import 'package:crypto/crypto.dart';
 
 import '../community_store.dart';
@@ -163,7 +164,7 @@ class CaptureRetryStore {
               add['source_report_id'] != ack['source_report_id']) {
             throw const FormatException('capture ACK source mismatch');
           }
-          await retired.delete();
+          await PrivateFiles.remove(retired);
         } on FileSystemException catch (e) {
           if (e.osError?.errorCode != 2) rethrow;
         }
@@ -173,7 +174,7 @@ class CaptureRetryStore {
       if (!observed.any((id) => id.startsWith('legacy:'))) {
         final receipt = File('${_events(file).path}/${ack['event_id']}.json');
         try {
-          await receipt.delete();
+          await PrivateFiles.remove(receipt);
         } on FileSystemException catch (e) {
           if (e.osError?.errorCode != 2) rethrow;
         }
@@ -186,17 +187,15 @@ class CaptureRetryStore {
     Map<String, Object?> data,
   ) async {
     final folder = _events(file);
-    await folder.create(recursive: true);
+    await PrivateFiles.ensureDirectory(folder);
     final id = newUuidV4();
     final target = File('${folder.path}/$id.json');
-    final part = File('${target.path}.part');
     final record = <String, Object?>{
       'format_version': 1,
       'event_id': id,
       ...data,
     };
-    await part.writeAsString(jsonEncode(record), flush: true);
-    await part.rename(target.path);
+    await PrivateFiles.writeText(target, jsonEncode(record));
     return record;
   }
 }

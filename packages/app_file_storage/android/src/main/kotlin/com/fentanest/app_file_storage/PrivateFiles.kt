@@ -9,6 +9,9 @@ import java.util.concurrent.ConcurrentHashMap
 
 /** Private writes shared by all engines, with process and OS locks. */
 object PrivateFiles {
+    private val activities = ConcurrentHashMap<String, String>()
+    private val activeDirectories = ConcurrentHashMap.newKeySet<String>()
+    private val activityGate = Any()
     private val locks = ConcurrentHashMap<String, Any>()
 
     fun path(context: Context, path: String): File =
@@ -23,7 +26,7 @@ object PrivateFiles {
         val directory = ensureDirectory(context, path)
         repeat(5) {
             val target = File(directory, prefix + java.util.UUID.randomUUID())
-            if (target.mkdir()) return target
+            synchronized(activityGate) { if (target.mkdir()) { activeDirectories.add(target.canonicalPath); return target.canonicalFile } }
         }
         error("임시 폴더를 만들지 못했어요.")
     }
@@ -31,8 +34,36 @@ object PrivateFiles {
     fun remove(context: Context, path: String, recursive: Boolean) {
         val file = path(context, path)
         require(file !in StoragePaths.privateRoots(context).map { it.canonicalFile })
-        if (!file.exists()) return
-        check(if (recursive) removeTree(file) else file.delete()) { "임시 파일을 정리하지 못했어요." }
+        try {
+            if (file.exists()) check(if (recursive) removeTree(file) else file.delete()) { "임시 파일을 정리하지 못했어요." }
+        } finally { activeDirectories.removeIf { it == file.path || it.startsWith(file.path + File.separator) } }
+    }
+
+    fun beginActivity(context: Context, targetPath: String): String = synchronized(activityGate) {
+        val canonical = path(context, targetPath).path
+        val token = java.util.UUID.randomUUID().toString()
+        activities[token] = canonical
+        token
+    }
+    fun endActivity(token: String) = synchronized(activityGate) { activities.remove(token); Unit }
+
+    fun isStagingActive(path: String): Boolean = activeDirectories.contains(path)
+    fun releaseStaging(paths: Collection<String>) = synchronized(activityGate) { activeDirectories.removeAll(paths.toSet()) }
+
+    fun removeIfInactive(context: Context, targetPath: String, recursive: Boolean): Boolean = synchronized(activityGate) {
+        val file = path(context, targetPath)
+        if ((activeDirectories + activities.values).any { it == file.path || it.startsWith(file.path + File.separator) || file.path.startsWith(it + File.separator) }) return@synchronized false
+        remove(context, file.path, recursive)
+        true
+    }
+
+    fun move(context: Context, source: File, targetPath: String) {
+        mutate(context, targetPath) { target ->
+            val input = path(context, source.path)
+            require(input != target && input.isFile)
+            RandomAccessFile(input, "rw").use { it.fd.sync() }
+            check(input.renameTo(target)) { "파일 저장을 마치지 못했어요." }
+        }
     }
 
     private fun removeTree(file: File): Boolean {

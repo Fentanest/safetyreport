@@ -10,6 +10,7 @@ import 'package:sqflite/sqflite.dart';
 import '../models/duplicate_group.dart';
 import '../storage/schema_utils.dart';
 import 'performance_trace.dart';
+import 'file_storage.dart';
 import 'local_db_service.dart';
 
 part 'bounded_duplicate_rebuild.dart';

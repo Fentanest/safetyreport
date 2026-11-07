@@ -125,4 +125,20 @@ object NewWriter {
     expect(uses, hasLength(3));
     expect(checkAllowList(uses, []), hasLength(3));
   });
+  test(
+    'native SQL rows and byte-array buffers are not file writes, while File IO still fails',
+    () {
+      final uses = nativeFileWriteUses("""
+fun read() {
+  val body = java.io.ByteArrayOutputStream()
+  body.write(buffer, 0, n)
+  db.delete("table", null, null)
+  file.delete()
+  java.io.FileOutputStream(file).write(buffer)
+}
+""", 'Native.kt');
+      expect(uses.where((u) => !u.isMutation), hasLength(2));
+      expect(checkAllowList(uses, []), hasLength(3));
+    },
+  );
 }

@@ -341,6 +341,14 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
       ),
     );
     if (yes != true || !mounted) return;
+    if (documents &&
+        !await ExportStorageAccess.ensure(
+          context: context,
+          explanation: '문서 폴더의 파일을 지우려면 저장 권한이 필요해요.',
+        )) {
+      return;
+    }
+    if (!mounted) return;
     setState(() => _work = '파일 삭제 중');
     try {
       final failed = await widget.source.deleteFiles(files);

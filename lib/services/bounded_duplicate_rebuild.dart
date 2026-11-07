@@ -359,7 +359,9 @@ class _BoundedDuplicateRebuild {
     // An attached file must remain on disk if DETACH/inspection failed.
     if (detached) {
       await attempt(() async {
-        if (await staging.exists()) await staging.delete(recursive: true);
+        if (await staging.exists()) {
+          await PrivateFiles.remove(staging, recursive: true);
+        }
       });
     }
     if (firstError != null) {
@@ -375,7 +377,8 @@ class _BoundedDuplicateRebuild {
   ) async {
     final previous = _staging[db];
     if (previous != null) await _clearStaging(db, previous);
-    final staging = await Directory.systemTemp.createTemp(
+    final staging = await PrivateFiles.createTemp(
+      Directory.systemTemp,
       'sr_duplicate_stage_',
     );
     _staging[db] = staging;

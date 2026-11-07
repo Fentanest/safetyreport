@@ -1,10 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
+import 'file_storage.dart';
 
 class AttachmentCancelled implements Exception {}
 
@@ -56,147 +56,141 @@ class AttachmentCache {
   }) async {
     final key = sha256.convert(utf8.encode('$scope\u0000$uri')).toString();
     final folder = Directory(p.join(root.path, 'attachments', key));
-    await folder.create(recursive: true);
-    final extension = p.extension(uri.path);
-    final safeExtension = RegExp(r'^\.[a-zA-Z0-9]{1,8}$').hasMatch(extension)
-        ? extension
-        : '.bin';
-    final metadata = File(p.join(folder.path, 'ready.json'));
-    final operation = List.generate(
-      16,
-      (_) => Random.secure().nextInt(256),
-    ).map((b) => b.toRadixString(16).padLeft(2, '0')).join();
-    final part = File(p.join(folder.path, '$operation.part'));
-    final metaPart = File('${metadata.path}.$operation.part');
-    Map<String, dynamic>? previous;
-    File? previousFile;
-    try {
-      if (await metadata.exists()) {
-        final raw =
-            jsonDecode(await metadata.readAsString()) as Map<String, dynamic>;
-        if (raw['sha256'] is! String ||
-            !RegExp(r'^[a-f0-9]{64}$').hasMatch(raw['sha256'] as String)) {
-          throw const FormatException('캐시 식별자 오류');
-        }
-        final storedExtension = raw['ext'] is String &&
-                RegExp(r'^\.[a-zA-Z0-9]{1,8}$').hasMatch(raw['ext'] as String)
-            ? raw['ext'] as String
-            : safeExtension;
-        final ready = File(
-          p.join(folder.path, '${raw['sha256']}$storedExtension'),
-        );
-        final digest = (await sha256.bind(ready.openRead()).first).toString();
-        if (raw['bytes'] == await ready.length() && raw['sha256'] == digest) {
-          previous = raw;
-          previousFile = ready;
-        }
-      }
-    } catch (_) {
-      previous = null;
-    }
-    final client = (clientFactory ?? http.Client.new)();
-    var expired = false;
-    final abort = Completer<void>();
-    void cancel() {
-      if (!abort.isCompleted) abort.complete();
-      client.close();
-    }
-
-    final timer = Timer(deadline, () {
-      expired = true;
-      cancel();
-    });
-    final poll = Timer.periodic(const Duration(milliseconds: 100), (_) {
-      if (isCancelled()) cancel();
-    });
-    IOSink? output;
-    final elapsed = Stopwatch()..start();
-    try {
-      if (isCancelled()) throw AttachmentCancelled();
-      final request = http.AbortableRequest(
-        'GET',
-        uri,
-        abortTrigger: abort.future,
-      );
-      request.headers.addAll(headers ?? const {});
-      if (previous?['etag'] is String) {
-        request.headers['If-None-Match'] = previous!['etag'] as String;
-      }
-      if (previous?['modified'] is String) {
-        request.headers['If-Modified-Since'] = previous!['modified'] as String;
-      }
-      final response = await client.send(request).timeout(deadline);
-      onStatus?.call(response.statusCode);
-      if (response.statusCode == 304 && previous != null) {
-        await response.stream.drain<void>();
-        if (expired || isCancelled()) throw AttachmentCancelled();
-        return previousFile!;
-      }
-      if (response.statusCode != 200) {
-        throw HttpException('첨부 다운로드 실패: ${response.statusCode}');
-      }
-      output = part.openWrite();
-      final head = <int>[];
-      var bytes = 0;
-      var bufferedBytes = 0;
-      final iterator = StreamIterator(response.stream);
+    await PrivateFiles.ensureDirectory(folder);
+    return PrivateFiles.withActivity(folder, () async {
+      final extension = p.extension(uri.path);
+      final safeExtension = RegExp(r'^\.[a-zA-Z0-9]{1,8}$').hasMatch(extension)
+          ? extension
+          : '.bin';
+      final metadata = File(p.join(folder.path, 'ready.json'));
+      Map<String, dynamic>? previous;
+      File? previousFile;
       try {
-        while (true) {
-          final remaining = deadline - elapsed.elapsed;
-          if (remaining <= Duration.zero) {
-            throw TimeoutException('첨부 다운로드 시간 초과');
+        if (await metadata.exists()) {
+          final raw =
+              jsonDecode(await metadata.readAsString()) as Map<String, dynamic>;
+          if (raw['sha256'] is! String ||
+              !RegExp(r'^[a-f0-9]{64}$').hasMatch(raw['sha256'] as String)) {
+            throw const FormatException('캐시 식별자 오류');
           }
-          if (!await iterator.moveNext().timeout(remaining)) break;
-          if (expired || isCancelled()) throw AttachmentCancelled();
-          output.add(iterator.current);
-          if (head.length < 16) {
-            head.addAll(iterator.current.take(16 - head.length));
-          }
-          bytes += iterator.current.length;
-          bufferedBytes += iterator.current.length;
-          if (bufferedBytes >= 256 * 1024) {
-            await output.flush().timeout(deadline - elapsed.elapsed);
-            bufferedBytes = 0;
+          final storedExtension =
+              raw['ext'] is String &&
+                  RegExp(r'^\.[a-zA-Z0-9]{1,8}$').hasMatch(raw['ext'] as String)
+              ? raw['ext'] as String
+              : safeExtension;
+          final ready = File(
+            p.join(folder.path, '${raw['sha256']}$storedExtension'),
+          );
+          final digest = (await sha256.bind(ready.openRead()).first).toString();
+          if (raw['bytes'] == await ready.length() && raw['sha256'] == digest) {
+            previous = raw;
+            previousFile = ready;
           }
         }
+      } catch (_) {
+        previous = null;
+      }
+      final client = (clientFactory ?? http.Client.new)();
+      var expired = false;
+      final abort = Completer<void>();
+      void cancel() {
+        if (!abort.isCompleted) abort.complete();
+        client.close();
+      }
+
+      final timer = Timer(deadline, () {
+        expired = true;
+        cancel();
+      });
+      final poll = Timer.periodic(const Duration(milliseconds: 100), (_) {
+        if (isCancelled()) cancel();
+      });
+      final elapsed = Stopwatch()..start();
+      try {
+        if (isCancelled()) throw AttachmentCancelled();
+        final request = http.AbortableRequest(
+          'GET',
+          uri,
+          abortTrigger: abort.future,
+        );
+        request.headers.addAll(headers ?? const {});
+        if (previous?['etag'] is String) {
+          request.headers['If-None-Match'] = previous!['etag'] as String;
+        }
+        if (previous?['modified'] is String) {
+          request.headers['If-Modified-Since'] =
+              previous!['modified'] as String;
+        }
+        final response = await client.send(request).timeout(deadline);
+        onStatus?.call(response.statusCode);
+        if (response.statusCode == 304 && previous != null) {
+          await response.stream.drain<void>();
+          if (expired || isCancelled()) throw AttachmentCancelled();
+          return previousFile!;
+        }
+        if (response.statusCode != 200) {
+          throw HttpException('첨부 다운로드 실패: ${response.statusCode}');
+        }
+        return await PrivateFiles.withStagingFile(folder, (stage) async {
+          final head = <int>[];
+          void check() {
+            if (expired || isCancelled()) throw AttachmentCancelled();
+          }
+
+          Stream<List<int>> boundedResponse() async* {
+            final iterator = StreamIterator(response.stream);
+            try {
+              while (true) {
+                final remaining = deadline - elapsed.elapsed;
+                if (remaining <= Duration.zero) {
+                  throw TimeoutException('첨부 다운로드 시간 초과');
+                }
+                if (!await iterator.moveNext().timeout(remaining)) break;
+                check();
+                yield iterator.current;
+              }
+            } finally {
+              await iterator.cancel();
+            }
+          }
+
+          final bytes = await stage.writeStream(
+            boundedResponse(),
+            check: check,
+            onChunk: (chunk) {
+              if (head.length < 16) head.addAll(chunk.take(16 - head.length));
+            },
+          );
+          check();
+          if (response.contentLength != null &&
+              bytes != response.contentLength) {
+            throw const FormatException('첨부 길이가 일치하지 않습니다.');
+          }
+          final digest = (await sha256.bind(stage.file.openRead()).first)
+              .toString();
+          check();
+          final extension = safeExtension == '.bin'
+              ? extensionForContent(response.headers['content-type'], head)
+              : safeExtension;
+          final ready = File(p.join(folder.path, '$digest$extension'));
+          await PrivateFiles.move(stage.file, ready);
+          await PrivateFiles.writeText(
+            metadata,
+            jsonEncode({
+              'bytes': bytes,
+              'sha256': digest,
+              'ext': extension,
+              'etag': response.headers['etag'],
+              'modified': response.headers['last-modified'],
+            }),
+          );
+          return ready;
+        });
       } finally {
-        await iterator.cancel();
+        timer.cancel();
+        poll.cancel();
+        client.close();
       }
-      await output.flush();
-      await output.close();
-      output = null;
-      if (expired || isCancelled()) throw AttachmentCancelled();
-      if (response.contentLength != null && bytes != response.contentLength) {
-        throw const FormatException('첨부 길이가 일치하지 않습니다.');
-      }
-      final digest = (await sha256.bind(part.openRead()).first).toString();
-      if (expired || isCancelled()) throw AttachmentCancelled();
-      // Each caller returns an immutable content file. Concurrent responses may
-      // replace the metadata pointer, but cannot overwrite another caller's bytes.
-      final extension = safeExtension == '.bin'
-          ? extensionForContent(response.headers['content-type'], head)
-          : safeExtension;
-      final ready = File(p.join(folder.path, '$digest$extension'));
-      await part.rename(ready.path);
-      await metaPart.writeAsString(
-        jsonEncode({
-          'bytes': bytes,
-          'sha256': digest,
-          'ext': extension,
-          'etag': response.headers['etag'],
-          'modified': response.headers['last-modified'],
-        }),
-        flush: true,
-      );
-      await metaPart.rename(metadata.path);
-      return ready;
-    } finally {
-      timer.cancel();
-      poll.cancel();
-      client.close();
-      await output?.close();
-      if (await part.exists()) await part.delete();
-      if (await metaPart.exists()) await metaPart.delete();
-    }
+    });
   }
 }

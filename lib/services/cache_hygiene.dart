@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'file_storage.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
@@ -23,10 +24,17 @@ class CacheHygiene {
     'mysafetyreport_import_',
     'mysafetyreport_restore_staged_',
     'sr_duplicate_stage_',
+    'excel-',
+    'download-',
+    'csv-',
   ];
 
   /// 이 접두사로 시작하는 캐시 파일은 앱이 만든 일회용 사본이다(DbExportLocation.stage·file_browser_screen).
-  static const stagingFilePrefixes = ['backup_data_', 'sharing_records_', 'open_'];
+  static const stagingFilePrefixes = [
+    'backup_data_',
+    'sharing_records_',
+    'open_',
+  ];
 
   static const attachmentsDirName = 'attachments';
 
@@ -106,7 +114,22 @@ class CacheHygiene {
       final name = p.basename(entity.path);
       try {
         if (entity is Directory) {
-          if (name == attachmentsDirName) {
+          if (name == '.app-file-storage') {
+            await for (final transfer in entity.list(followLinks: false)) {
+              if (transfer is! Directory ||
+                  !p.basename(transfer.path).startsWith('transfer-')) {
+                continue;
+              }
+              final usage = await _usage(transfer);
+              if (usage.newest.isBefore(staleBefore) &&
+                  await PrivateFiles.removeIfInactive(
+                    transfer,
+                    recursive: true,
+                  )) {
+                report += CacheHygieneReport(1, usage.bytes);
+              }
+            }
+          } else if (name == attachmentsDirName) {
             report += await _cleanAttachments(
               entity,
               staleBefore: staleBefore,
@@ -116,15 +139,20 @@ class CacheHygiene {
           } else if (stagingDirPrefixes.any(name.startsWith)) {
             final usage = await _usage(entity);
             if (usage.newest.isBefore(staleBefore)) {
-              await entity.delete(recursive: true);
-              report += CacheHygieneReport(1, usage.bytes);
+              if (await PrivateFiles.removeIfInactive(
+                entity,
+                recursive: true,
+              )) {
+                report += CacheHygieneReport(1, usage.bytes);
+              }
             }
           }
         } else if (entity is File && stagingFilePrefixes.any(name.startsWith)) {
           final stat = await entity.stat();
           if (stat.modified.isBefore(staleBefore)) {
-            await entity.delete();
-            report += CacheHygieneReport(1, stat.size);
+            if (await PrivateFiles.removeIfInactive(entity)) {
+              report += CacheHygieneReport(1, stat.size);
+            }
           }
         }
       } catch (e) {
@@ -150,15 +178,17 @@ class CacheHygiene {
           if (f is File && f.path.endsWith('.part')) {
             final stat = await f.stat();
             if (stat.modified.isBefore(staleBefore)) {
-              await f.delete();
-              report += CacheHygieneReport(1, stat.size);
+              if (await PrivateFiles.removeIfInactive(f)) {
+                report += CacheHygieneReport(1, stat.size);
+              }
             }
           }
         }
         final usage = await _usage(entity);
         if (usage.newest.isBefore(attachmentsBefore)) {
-          await entity.delete(recursive: true);
-          report += CacheHygieneReport(1, usage.bytes);
+          if (await PrivateFiles.removeIfInactive(entity, recursive: true)) {
+            report += CacheHygieneReport(1, usage.bytes);
+          }
         } else {
           kept.add((entity, usage));
         }
@@ -174,9 +204,10 @@ class CacheHygiene {
       // 지금 내려받는 중일 수 있는 항목은 남긴다.
       if (!usage.newest.isBefore(staleBefore)) continue;
       try {
-        await entry.delete(recursive: true);
-        total -= usage.bytes;
-        report += CacheHygieneReport(1, usage.bytes);
+        if (await PrivateFiles.removeIfInactive(entry, recursive: true)) {
+          total -= usage.bytes;
+          report += CacheHygieneReport(1, usage.bytes);
+        }
       } catch (_) {}
     }
     return report;

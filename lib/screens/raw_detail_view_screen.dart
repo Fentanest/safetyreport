@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import '../services/file_storage.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -21,8 +22,7 @@ import '../widgets/sr_snack_bar.dart';
 /// 서버 `<datapath>/raw_details/<ID>.json`, 모바일
 /// 앱 내부 `raw_details/<ID>.json` 과 같은 직렬화다.
 @visibleForTesting
-String prettyRawJson(Map<String, dynamic> json) =>
-    encodeRawDetailFile(json);
+String prettyRawJson(Map<String, dynamic> json) => encodeRawDetailFile(json);
 
 /// 원본 보기 줄 한 개의 대략 높이(고정폭 12pt·줄간격 1.5 → 18 + 여유).
 /// 검색 이동의 첫 점프 씨앗에만 쓰고(줄 번호 비율), 반복 어림에는 쓰지 않는다 —
@@ -208,7 +208,6 @@ class ClientRawDetailSource implements RawDetailSource {
 
 /// 진행 중인 공유가 쓰는 임시 하위 폴더 경로들. 화면 종료 정리 때 건드리지 않는다.
 final Set<String> _activeRawShareDirs = <String>{};
-int _rawShareSeq = 0;
 
 /// 공유용 `<ID>.json` 임시 파일을 만들어 다른 앱으로 공유한다.
 /// ID 검증 규칙([isSafeReportId])을 유지한다 — 어기면 쓰지 않고 던진다.
@@ -221,10 +220,7 @@ Future<void> sharePrettyRawJson(String reportId, String pretty) async {
     throw StateError('공유할 수 없는 신고 ID입니다: $reportId');
   }
   final dir = await _shareTempDir();
-  final shareDir = Directory(
-    '${dir.path}/raw_share_${reportId}_${DateTime.now().microsecondsSinceEpoch}_${_rawShareSeq++}',
-  );
-  await shareDir.create(recursive: true);
+  final shareDir = await PrivateFiles.createTemp(dir, 'raw_share_${reportId}_');
   _activeRawShareDirs.add(shareDir.path);
   final file = File('${shareDir.path}/$reportId.json');
   try {
@@ -232,7 +228,7 @@ Future<void> sharePrettyRawJson(String reportId, String pretty) async {
     if (write != null) {
       await write(file, pretty);
     } else {
-      await file.writeAsString(pretty, encoding: utf8);
+      await PrivateFiles.writeText(file, pretty);
     }
     final params = ShareParams(
       files: [XFile(file.path)],
@@ -247,12 +243,7 @@ Future<void> sharePrettyRawJson(String reportId, String pretty) async {
   } finally {
     _activeRawShareDirs.remove(shareDir.path);
     try {
-      if (await file.exists()) await file.delete();
-    } catch (_) {}
-    try {
-      if (await shareDir.exists() && await shareDir.list().isEmpty) {
-        await shareDir.delete();
-      }
+      await PrivateFiles.remove(shareDir, recursive: true);
     } catch (_) {}
   }
 }
@@ -270,7 +261,7 @@ Future<void> cleanupRawShareTempFile(String reportId) async {
     final flat = File('${dir.path}/$reportId.json');
     if (await flat.exists()) {
       try {
-        await flat.delete();
+        await PrivateFiles.removeIfInactive(flat);
       } catch (_) {}
     }
     final prefix = '${dir.path}/raw_share_${reportId}_';
@@ -279,11 +270,16 @@ Future<void> cleanupRawShareTempFile(String reportId) async {
       if (_activeRawShareDirs.contains(e.path)) continue;
       final f = File('${e.path}/$reportId.json');
       try {
-        if (await f.exists()) await f.delete();
+        if (await f.exists()) await PrivateFiles.removeIfInactive(f);
       } catch (_) {}
       try {
-        if (await e.exists() && await e.list().isEmpty) {
-          await e.delete();
+        if (await e.exists()) {
+          final remaining = await e.list(followLinks: false).toList();
+          if (remaining.every(
+            (entry) => entry.path.split('/').last == '.app-file-storage',
+          )) {
+            await PrivateFiles.removeIfInactive(e, recursive: true);
+          }
         }
       } catch (_) {}
     }
@@ -500,6 +496,7 @@ class _RawDetailViewScreenState extends State<RawDetailViewScreen> {
       }
       e.visitChildren(visit);
     }
+
     (ctx as Element).visitChildren(visit);
     if (lo == null || hi == null) return null;
     return (lo!, hi!);
@@ -551,10 +548,8 @@ class _RawDetailViewScreenState extends State<RawDetailViewScreen> {
       // 전체 높이가 한 번에 몇 배로 뛰면 지연 목록의 어림이 깨진 것으로 보고
       // 구간에 들이지 않는다(실제로 긴 줄 하나가 처음 배치되면 수백 배까지 뛴다).
       // 그 외의 증가(긴 줄 배치로 끝이 늘어남)는 상한에 따라간다.
-      final grew =
-          prevMax != null && curMax > prevMax + 1.0 && prevMax > 0;
-      final garbageSpike =
-          grew && curMax > prevMax * _maxSaneGrowthRatio;
+      final grew = prevMax != null && curMax > prevMax + 1.0 && prevMax > 0;
+      final garbageSpike = grew && curMax > prevMax * _maxSaneGrowthRatio;
       if (grew && !garbageSpike && curMax > hi) {
         hi = curMax;
       }
@@ -587,9 +582,7 @@ class _RawDetailViewScreenState extends State<RawDetailViewScreen> {
       } else if (attempt == 0) {
         final total = _data?.pretty.split('\n').length ?? 0;
         next = total > 1
-            ? (curMax * targetLine / (total - 1))
-                  .clamp(0.0, curMax)
-                  .toDouble()
+            ? (curMax * targetLine / (total - 1)).clamp(0.0, curMax).toDouble()
             : 0.0;
       } else {
         next = (lo + hi) / 2;
@@ -787,10 +780,7 @@ class _RawDetailViewScreenState extends State<RawDetailViewScreen> {
                   : _matches.isEmpty
                   ? '검색 일치 없음'
                   : '검색 일치 ${_matches.length}개 중 ${_current + 1}번째',
-              style: TextStyle(
-                fontSize: 12,
-                color: context.sr.textSecondary,
-              ),
+              style: TextStyle(fontSize: 12, color: context.sr.textSecondary),
             ),
           ),
         ),
@@ -804,10 +794,7 @@ class _RawDetailViewScreenState extends State<RawDetailViewScreen> {
                   if (data.fetchedAt.isNotEmpty) '받은 시각 ${data.fetchedAt}',
                   if (data.source.isNotEmpty) '출처 ${data.source}',
                 ].join(' · '),
-                style: TextStyle(
-                  fontSize: 12,
-                  color: context.sr.textSecondary,
-                ),
+                style: TextStyle(fontSize: 12, color: context.sr.textSecondary),
               ),
             ),
           ),

@@ -618,9 +618,26 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
         ],
       ),
     );
-    if (ok == true) {
-      await File(f.path).delete();
-      if (mounted) _loadLocalFiles(_currentLocalPath);
+    if (ok == true && mounted) {
+      if (!await ExportStorageAccess.ensure(
+            context: context,
+            explanation: '문서 폴더의 파일을 지우려면 저장 권한이 필요해요.',
+          ) ||
+          !mounted) {
+        return;
+      }
+      try {
+        await ManagedFiles.remove(File(f.path));
+        if (mounted) await _loadLocalFiles(_currentLocalPath);
+      } catch (_) {
+        if (mounted) {
+          showSrSnack(
+            context,
+            '파일을 지우지 못했어요. 권한을 확인해 주세요.',
+            kind: SrSnackKind.error,
+          );
+        }
+      }
     }
   }
 
@@ -651,13 +668,20 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
         ],
       ),
     );
-    if (ok != true) return;
+    if (ok != true || !mounted) return;
+    if (!await ExportStorageAccess.ensure(
+          context: context,
+          explanation: '문서 폴더의 파일을 지우려면 저장 권한이 필요해요.',
+        ) ||
+        !mounted) {
+      return;
+    }
 
     var deletedCount = 0;
     final errors = <String>[];
     for (final file in files) {
       try {
-        await File(file.path).delete();
+        await ManagedFiles.remove(File(file.path));
         deletedCount++;
       } catch (e) {
         errors.add('${file.name}: $e');

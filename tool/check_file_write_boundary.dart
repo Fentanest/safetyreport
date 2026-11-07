@@ -71,7 +71,15 @@ const _unambiguous = {
 };
 
 class FileWriteUse {
-  FileWriteUse(this.path, this.symbol, this.operation, this.code, this.line);
+  FileWriteUse(
+    this.path,
+    this.symbol,
+    this.operation,
+    this.code,
+    this.line, {
+    this.isMutation = true,
+  });
+  final bool isMutation;
   final String path, symbol, operation, code;
   final int line;
   String get digest => sha256
@@ -85,6 +93,7 @@ class FileWriteUse {
     'sha256': digest,
     'line': line,
     'code': code,
+    'file_mutation': isMutation,
   };
   @override
   String toString() => '$path:$line $symbol $operation';
@@ -349,6 +358,7 @@ List<FileWriteUse> nativeFileWriteUses(String source, String path) {
         operation,
         source.substring(start, end).trim(),
         line,
+        isMutation: _nativeMutation(code, match, operation),
       ),
     );
   }
@@ -363,6 +373,43 @@ List<FileWriteUse> nativeFileWriteUses(String source, String path) {
     record(match, 'reference:${match[1]!}');
   }
   return uses;
+}
+
+bool _nativeMutation(String code, RegExpMatch match, String operation) {
+  // java.io.File.delete takes no arguments. Native SQLite row deletion has
+  // arguments and is an engine call, not a direct filesystem operation.
+  if (operation == 'delete') {
+    final opening = code.indexOf('(', match.start);
+    final closing = code.indexOf(')', opening + 1);
+    if (closing > opening &&
+        code.substring(opening + 1, closing).trim().isNotEmpty) {
+      return false;
+    }
+  }
+  if (operation == 'write') {
+    if (code
+        .substring(0, match.start)
+        .endsWith('com.fentanest.app_file_storage.PrivateFiles')) {
+      return false;
+    }
+    final prefix = code.substring(0, match.start);
+    final receiver = RegExp(r'(\w+)\s*$').firstMatch(prefix)?.group(1);
+    if (receiver != null) {
+      final methods = RegExp(r'\bfun\s+\w+\s*\(').allMatches(prefix).toList();
+      final scope = prefix.substring(methods.isEmpty ? 0 : methods.last.start);
+      final declarations = RegExp(
+        '\\b(?:val|var)\\s+${RegExp.escape(receiver)}'
+        r'\b[^\n]*',
+      ).allMatches(scope).toList();
+      if (declarations.isNotEmpty &&
+          RegExp(
+            r'=\s*(?:java\.io\.)?ByteArrayOutputStream\s*\(',
+          ).hasMatch(declarations.last[0]!)) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 String _nativeSymbol(String prefix) {
@@ -399,6 +446,7 @@ List<String> checkAllowList(
   }
   for (final use in uses) {
     final count = remaining[use.key] ?? 0;
+    if (count <= 0 && !use.isMutation) continue;
     if (count <= 0) {
       errors.add('Direct file mutation outside app_file_storage: $use');
     } else {
@@ -436,7 +484,7 @@ Future<void> main(List<String> args) async {
     exitCode = 1;
   } else {
     stdout.writeln(
-      'File write boundary passed; ${uses.length} exact B/C call sites remain.',
+      'File write boundary passed; ${entries.length} exact staged allowances, ${entries.where((e) => e['stage'] == 'B').length} phase B.',
     );
   }
 }

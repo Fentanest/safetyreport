@@ -59,7 +59,12 @@ void main() {
   tearDown(() => dir.deleteSync(recursive: true));
 
   List<String> files() =>
-      dir.listSync().map((e) => e.uri.pathSegments.last).toList()..sort();
+      dir
+          .listSync()
+          .where((e) => e.path.split('/').last != '.app-file-storage')
+          .map((e) => e.uri.pathSegments.last)
+          .toList()
+        ..sort();
 
   test(
     'streams the body to the file with progress, sends the API key once, leaves no partial file',
@@ -122,11 +127,7 @@ void main() {
       await expectLater(
         done,
         throwsA(
-          isA<Exception>().having(
-            (e) => '$e',
-            'message',
-            contains('중간에 끊겼어요'),
-          ),
+          isA<Exception>().having((e) => '$e', 'message', contains('중간에 끊겼어요')),
         ),
       );
       expect(files(), isEmpty);
@@ -138,9 +139,7 @@ void main() {
     () async {
       final client = _StreamingClient(status: 403);
       final done = api.downloadDbToFile(target, client: client);
-      client.body.add(utf8.encode(jsonEncode({'detail': '커뮤니티 필수 설정이 필요합니다'})));
-      await client.body.close();
-      await expectLater(
+      final expected = expectLater(
         done,
         throwsA(
           isA<Exception>().having(
@@ -150,6 +149,9 @@ void main() {
           ),
         ),
       );
+      client.body.add(utf8.encode(jsonEncode({'detail': '커뮤니티 필수 설정이 필요합니다'})));
+      await client.body.close();
+      await expected;
       expect(files(), isEmpty);
     },
   );

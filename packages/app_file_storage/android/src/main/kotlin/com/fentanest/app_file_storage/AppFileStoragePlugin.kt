@@ -22,13 +22,32 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     private var pending: Pair<MethodChannel.Result, File>? = null
+    private val ownedActivities = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val ownedStaging = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    @Volatile private var detached = false
     private val requestCode = 9161
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        detached = false
         app = binding.applicationContext
         channel = MethodChannel(binding.binaryMessenger, "com.fentanest.app_file_storage/files")
         channel.setMethodCallHandler { call, result ->
             if (call.method == "getAndroidSdkInt") { result.success(Build.VERSION.SDK_INT); return@setMethodCallHandler }
+            if (call.method == "beginPrivateActivity" || call.method == "endPrivateActivity") {
+                try {
+                    if (call.method == "beginPrivateActivity") {
+                        val token = PrivateFiles.beginActivity(app, call.argument<String>("path")!!)
+                        ownedActivities.add(token)
+                        if (detached) { PrivateFiles.endActivity(token); ownedActivities.remove(token) }
+                        result.success(token)
+                    } else {
+                        val token = call.argument<String>("token")!!
+                        if (ownedActivities.remove(token)) PrivateFiles.endActivity(token)
+                        result.success(null)
+                    }
+                } catch (_: Exception) { result.error("FILE_STORAGE", "저장할 위치를 확인하지 못했어요.", null) }
+                return@setMethodCallHandler
+            }
             if (call.method == "publish" && call.argument<Boolean>("pickLocation") == true) {
                 try {
                     val current = activity
@@ -54,8 +73,20 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
                     val value: Any? = when (call.method) {
                         "cleanupLegacyRaw" -> { PublicFiles.cleanupLegacyRaw(app, call.argument<String>("folder")!!); null }
                         "ensurePrivateDirectory" -> { PrivateFiles.ensureDirectory(app, call.argument<String>("path")!!); null }
-                        "createPrivateTemp" -> PrivateFiles.temp(app, call.argument<String>("path")!!, call.argument<String>("prefix")!!).path
-                        "removePrivate" -> { PrivateFiles.remove(app, call.argument<String>("path")!!, call.argument<Boolean>("recursive") == true); null }
+                        "createPrivateTemp" -> {
+                            val directory = PrivateFiles.temp(app, call.argument<String>("path")!!, call.argument<String>("prefix")!!)
+                            ownedStaging.add(directory.path)
+                            if (detached) { PrivateFiles.releaseStaging(listOf(directory.path)); ownedStaging.remove(directory.path) }
+                            directory.path
+                        }
+                        "movePrivate" -> { PrivateFiles.move(app, File(call.argument<String>("source")!!), call.argument<String>("path")!!); null }
+                        "removePrivateIfInactive" -> PrivateFiles.removeIfInactive(app, call.argument<String>("path")!!, call.argument<Boolean>("recursive") == true)
+                        "removeManaged" -> { ManagedFiles.remove(app, call.argument<String>("path")!!, call.argument<String>("folder")!!); null }
+                        "removePrivate" -> {
+                            try { PrivateFiles.remove(app, call.argument<String>("path")!!, call.argument<Boolean>("recursive") == true) }
+                            finally { ownedStaging.removeIf { !PrivateFiles.isStagingActive(it) } }
+                            null
+                        }
                         "writePrivate" -> { PrivateFiles.write(app, call.argument<String>("path")!!, call.argument<ByteArray>("bytes")!!, call.argument<Boolean>("recoverRawTmp") == true); null }
                         "copyPrivate" -> { PrivateFiles.copy(app, File(call.argument<String>("source")!!), call.argument<String>("path")!!); null }
                         "publish" -> PublicFiles.publish(app, (if (call.argument<Boolean>("databaseOnly") == true) PublicFiles.databaseSource(app, call.argument<String>("path") ?: "") else PublicFiles.source(app, call.argument<String>("path") ?: "")),
@@ -107,5 +138,13 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
         onDetachedFromActivityForConfigChanges()
         pending?.first?.success(null); pending = null
     }
-    override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) { channel.setMethodCallHandler(null); worker.shutdown() }
+    override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        detached = true
+        channel.setMethodCallHandler(null)
+        ownedActivities.forEach { PrivateFiles.endActivity(it) }
+        ownedActivities.clear()
+        PrivateFiles.releaseStaging(ownedStaging.toList())
+        ownedStaging.clear()
+        worker.shutdown()
+    }
 }

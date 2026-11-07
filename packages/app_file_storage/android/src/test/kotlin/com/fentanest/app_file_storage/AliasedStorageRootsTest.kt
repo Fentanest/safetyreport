@@ -7,6 +7,8 @@ import android.content.ContextWrapper
 import android.content.pm.ProviderInfo
 import android.os.Bundle
 import android.os.Environment
+import android.net.Uri
+import org.robolectric.shadows.ShadowContentResolver
 import androidx.core.content.FileProvider
 import org.junit.Assert.*
 import org.junit.Before
@@ -91,17 +93,23 @@ class AliasedStorageRootsTest {
         val cache = FileProvider::class.java.getDeclaredField("sCache").apply { isAccessible = true }
         (cache.get(null) as MutableMap<*, *>).clear()
         shadowOf(app).grantPermissions(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-        shadowOf(app.packageManager).addOrUpdateProvider(ProviderInfo().apply {
+        val providerInfo = ProviderInfo().apply {
             name = FileProvider::class.java.name; authority = "${app.packageName}.exports"
             packageName = app.packageName; exported = false; grantUriPermissions = true
             metaData = Bundle().apply { putInt("android.support.FILE_PROVIDER_PATHS", R.xml.app_file_storage_paths) }
-        })
+        }
+        shadowOf(app.packageManager).addOrUpdateProvider(providerInfo)
+        val provider = FileProvider().apply { attachInfo(app, providerInfo) }
+        ShadowContentResolver.registerProviderInternal(providerInfo.authority, provider)
         val folder = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "mysafetyreport").apply { mkdirs() }
         File(folder, ".app-file-storage").mkdirs()
         File(folder, ".app-file-storage/public-123abc.part").writeText("interrupted")
         val existing = File(folder, "fixture.db").apply { writeText("existing") }
         val source = File(aliased.cacheDir, "fixture.db").apply { writeBytes(byteArrayOf(1, 2, 3)) }
         val result = PublicFiles.publish(aliased, PublicFiles.source(aliased, source.path), source.name, "Documents/mysafetyreport/")
+        val publishedUri = Uri.parse(result["uri"] as String)
+        assertArrayEquals(source.readBytes(), app.contentResolver.openInputStream(publishedUri)!!.use { it.readBytes() })
+        assertEquals(source.length(), app.contentResolver.openFileDescriptor(publishedUri, "r")!!.use { it.statSize })
         assertEquals("fixture_2.db", result["filename"])
         assertArrayEquals(source.readBytes(), File(folder, "fixture_2.db").readBytes())
         assertEquals("existing", existing.readText())
