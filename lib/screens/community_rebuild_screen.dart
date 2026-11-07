@@ -1,4 +1,5 @@
 import '../community/manifest_result.dart';
+
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -231,7 +232,7 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (serverContext) => Scaffold(
-          appBar: AppBar(title: const Text('내 서버의 카카오 계정')),
+          appBar: AppBar(title: const Text('연결된 기기의 카카오 계정')),
           body: ListView(
             padding: const EdgeInsets.all(16),
             children: [
@@ -284,9 +285,7 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
     if (gate != null && await gate.requestTakeover()) {
       if (mounted) await _retryLocal();
     } else if (mounted) {
-      setState(
-        () => _error = '이 휴대폰으로 공유를 옮기지 못했어요. 카카오 로그인과 공유 동의를 확인해 주세요.',
-      );
+      setState(() => _error = '이 휴대폰으로 공유를 옮기지 못했어요. 카카오 로그인과 공유 동의를 확인해 주세요.');
     }
   }
 
@@ -563,7 +562,7 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
                 _ => _loadServer,
               }),
         child: Text(switch (_recoveryCode) {
-          'server_login_required' => '서버 카카오 계정 로그인',
+          'server_login_required' => '연결된 기기의 카카오 로그인',
           'user_token_required' => '카카오 로그인 화면으로 이동',
           _ => '다시 시도',
         }),

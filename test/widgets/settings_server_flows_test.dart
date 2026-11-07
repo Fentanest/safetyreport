@@ -120,7 +120,7 @@ void main() {
           await tester.ensureVisible(find.text('변경'));
           await tester.tap(find.text('변경'));
           await tester.pumpAndSettle();
-          await tester.tap(find.text('서버 DB 받아 변환'));
+          await tester.tap(find.text('연결된 기기에서 신고 내역 받기'));
           await settle(tester);
           expect(find.textContaining('서버 DB 다운로드 중'), findsOneWidget);
           expect(dbRequests, 1);

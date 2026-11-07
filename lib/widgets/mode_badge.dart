@@ -13,19 +13,19 @@ class ModeBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final sr = context.sr;
     final isStandalone = mode == AppMode.standalone;
+    // 이 휴대폰에서 직접 쓰는 일반 화면에는 표시하지 않는다. 체험(데모)과 옛 연결 방식일 때만 보인다.
+    if (isStandalone && !isDemo) return const SizedBox.shrink();
+    final sr = context.sr;
     final base = isStandalone ? sr.modeStandalone : sr.modeClient;
     final tone = StatusTone.of(
       base,
       brightness: Theme.of(context).brightness,
       surface: sr.background,
     );
-    final label = isStandalone
-        ? (isDemo ? '직접 사용 · 데모' : '직접 사용')
-        : '서버 사용';
+    final label = isStandalone ? '체험 중' : '연결해서 사용';
     return Semantics(
-      label: '실행 모드 $label',
+      label: '상태 $label',
       excludeSemantics: true,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),

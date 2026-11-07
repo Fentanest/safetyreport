@@ -247,7 +247,7 @@ void main() {
       );
       await tester.pump();
       expect(find.byKey(const Key('openServerAccountCard')), findsOneWidget);
-      expect(find.text('서버의 카카오 계정 열기'), findsOneWidget);
+      expect(find.text('연결된 기기의 카카오 계정 열기'), findsOneWidget);
     });
   });
 }
