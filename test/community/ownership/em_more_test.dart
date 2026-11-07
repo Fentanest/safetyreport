@@ -60,7 +60,7 @@ void main() {
     final cloud=CloudAvailability(store,'https://j.invalid',now:()=>now);
     CloudAvailability.shared=cloud;
     addTearDown((){CloudAvailability.shared=null;});
-    await cloud.failed();
+    await cloud.failed(statusCode: 503);
     now=now.add(const Duration(hours:1)); // cooldown over -> next request is the probe
     final failuresBefore=await cloud.consecutiveFailures();
     await expectLater(

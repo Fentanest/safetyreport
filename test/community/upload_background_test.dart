@@ -214,9 +214,9 @@ void main() {
             serverGate: pcGateOk,
             expectedOwner: 'another-owner',
           ),
-          HeadlessGate.needsForeground,
+          HeadlessGate.blocked,
         );
-        expect(await cache(), isNull);
+        expect((await cache())!['state'], 'db_owner_mismatch');
         await expectLater(
           refreshGateHeadless(
             store,
@@ -229,7 +229,7 @@ void main() {
           ),
           throwsStateError,
         );
-        expect(await cache(), isNull);
+        expect((await cache())!['state'], 'db_owner_mismatch');
       },
     );
 
@@ -306,6 +306,13 @@ void main() {
         expect(first, HeadlessGate.blocked);
         expect((await cache())!['state'], 'consent_required');
         // With evidence and suspension together, suspension wins (no reset: the context stays recorded).
+        await ConsentHistory(store).event(
+          'fp1',
+          'ok',
+          'server-status',
+          status: status(),
+          grant: 'grant-1',
+        );
         await ConsentHistory(store).markG1('fp1', '910001', 'ds1');
         final second = await refreshGateHeadless(
           store,
@@ -355,11 +362,15 @@ void main() {
           now: () => time,
         );
         addTearDown(() => CloudAvailability.shared = null);
-        await CloudAvailability.shared!.failed(retryAfterSeconds: 900);
+        await CloudAvailability.shared!.failed(
+          statusCode: 503,
+          retryAfterSeconds: 900,
+        );
         final mock = client(() {
           calls++;
           return (200, status());
         });
+        final observations = <HeadlessObservation>[];
         final tokens = Tokens(
           const CommunityTokenResult(CommunityTokenStatus.ok, 'acc'),
         );
@@ -369,10 +380,12 @@ void main() {
             config: config,
             tokens: tokens,
             client: mock,
+            observe: observations.add,
           ),
           HeadlessGate.transient,
         );
         expect(calls, 0);
+        expect(observations.single.actualHttp, false);
         time = time.add(const Duration(seconds: 901));
         expect(
           await refreshGateHeadless(
@@ -380,10 +393,12 @@ void main() {
             config: config,
             tokens: tokens,
             client: mock,
+            observe: observations.add,
           ),
           HeadlessGate.ok,
         );
         expect(calls, 1);
+        expect(observations.last.actualHttp, true);
         expect(await store.activeContext(), isNotNull);
       },
     );
@@ -461,7 +476,7 @@ void main() {
     );
 
     test(
-      'a connection that needs rebind is left for the foreground gate (no writes in the background)',
+      'rebind stays foreground-only and unusable shared context cannot authorize cached work',
       () async {
         final r = await refreshGateHeadless(
           store,
@@ -473,7 +488,40 @@ void main() {
         );
         expect(r, HeadlessGate.needsForeground);
         expect(await cache(), isNull);
-        expect(await store.activeContext(), isNotNull);
+        expect(await store.activeContext(), isNull);
+        expect((await store.context())!['connection_id'], connectionId);
+      },
+    );
+    test(
+      'occupied status probe is not reported as a real HTTP failure',
+      () async {
+        final availability = CloudAvailability(store, config.supabaseUrl);
+        CloudAvailability.shared = availability;
+        addTearDown(() => CloudAvailability.shared = null);
+        await store.acquireLease(
+          '${availability.key}:probe',
+          'other-engine',
+          const Duration(seconds: 45),
+        );
+        var calls = 0;
+        HeadlessObservation? observation;
+        final result = await refreshGateHeadless(
+          store,
+          config: config,
+          tokens: Tokens(
+            const CommunityTokenResult(CommunityTokenStatus.ok, 'synthetic'),
+          ),
+          client: client(() {
+            calls++;
+            return (200, status());
+          }),
+          observe: (value) => observation = value,
+        );
+        expect(result, HeadlessGate.transient);
+        expect(calls, 0);
+        expect(observation!.actualHttp, false);
+        expect(await availability.consecutiveFailures(), 0);
+        expect(await availability.deadline(), isNull);
       },
     );
   });

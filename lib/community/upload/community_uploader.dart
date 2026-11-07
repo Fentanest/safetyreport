@@ -1,3 +1,4 @@
+import '../capture/latest_uploads.dart';
 import '../gate/community_account_client.dart';
 import '../ownership/upload_gate.dart';
 import '../v3/legacy_outbox.dart';
@@ -56,6 +57,13 @@ export '../../services/community_auth_service.dart'
     show CommunityTokenResult, CommunityTokenStatus;
 
 /// T5 의 CommunityGate 를 주입받는 인터페이스 (테스트는 가짜).
+/// Opt-in for an ordinary background legacy upload only. Campaign/challenge
+/// and fresh-status recovery never receive this cached permission.
+abstract interface class BackgroundUploadGateCheck {
+  Future<bool> allowStatusFailure();
+  Future<bool> permitsV3();
+}
+
 abstract class CommunityGateCheck {
   /// 60초 이내 검증된 gate 상태면 true.
   Future<bool> requireFresh();
@@ -883,13 +891,7 @@ class CommunityUploader {
     if (ctx != null && fingerprint != null) {
       // One latest saved, eligible report in the active account/consent/dataset
       // scope. Historical outbox rows remain evidence, never current failures.
-      const panelFrom =
-          ' FROM report_latest l JOIN source_journal j ON j.event_id=l.event_id'
-          ' LEFT JOIN outbox o ON o.event_id=j.event_id'
-          ' WHERE l.local_dataset_id=? AND j.local_dataset_id=l.local_dataset_id'
-          ' AND j.source_report_id=l.source_report_id AND j.project_namespace=?'
-          ' AND j.dataset_key IS ? AND j.contributor_fingerprint IS ?'
-          " AND j.consent_grant_id IS ? AND j.eligible=1 AND j.personal_save_state='saved'";
+      const panelFrom = latestUploadFrom;
       final args = <Object?>[
         await store.localDatasetId(),
         projectNamespace(supabaseUrl),
@@ -1295,6 +1297,12 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
       }
       if (e.retryable) state.nextAttemptAt = isoUtc(_now().add(e.retryAfter));
       return finish(e.retryable ? 'cooldown' : 'blocked_gate');
+    }
+    if (activation == V3Activation.v3 &&
+        gate is BackgroundUploadGateCheck &&
+        !await (gate as BackgroundUploadGateCheck).permitsV3()) {
+      state.errorCode = 'fresh_status_required';
+      return finish('cooldown');
     }
     if (activation == V3Activation.v3) {
       // 누적 P2-A 진입 fence: 광고 조회 await 동안 local이 회전했으면 고정
@@ -1779,6 +1787,11 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
       store,
       current: () => _sameScope(store, ctx),
     );
+    if (ownership == null && gate is BackgroundUploadGateCheck &&
+        await (gate as BackgroundUploadGateCheck).allowStatusFailure()) {
+      return (const _Sent(notSent: true), policy.errorOf('server_busy', null,
+        code: 'ownership_context_unavailable', hint: 60));
+    }
     try {
       if (ownership != null) {
         final accounts = CommunityAccountClient(
@@ -1813,15 +1826,39 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
         ),
       );
     } on CommunityAccountError catch (error) {
-      return (
-        const _Sent(notSent: true),
-        policy.errorOf(
-          error.isAuth ? 'auth_required' : 'server_busy',
-          error.httpStatus,
-          code: error.code,
-          hint: 60,
-        ),
-      );
+      if (error.isAuth || error.httpStatus == 403) gate.invalidate(error.code);
+      final fallback =
+          error.serviceUnavailable && error.httpStatus != 429 && error.httpStatus != 503 &&
+          gate is BackgroundUploadGateCheck &&
+          await (gate as BackgroundUploadGateCheck).allowStatusFailure();
+      // The ownership snapshot keeps its independent one-hour deadline and
+      // highest observed revision. A 24h access record cannot extend that view.
+      if (!fallback ||
+          ownership == null ||
+          await ownership.appliedView() == null) {
+        return (
+          const _Sent(notSent: true),
+          policy.errorOf(
+            error.isAuth ? 'auth_required' : 'server_busy',
+            error.httpStatus,
+            code: error.code,
+            hint: 60,
+          ),
+        );
+      }
+      try {
+        await ownership.requireAllowed();
+      } on OwnershipUploadHold {
+        return (
+          const _Sent(notSent: true),
+          policy.errorOf(
+            'server_busy',
+            403,
+            code: 'ownership_blocked',
+            hint: 60,
+          ),
+        );
+      }
     }
     if (envelope['protocol'] == 2) {
       // D90: v2 raw upload (authenticated, not device-signed) carries the own
@@ -2250,6 +2287,9 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
         '$sealedOutbox',
         sealedOutboxArgs,
       );
+      // Reissue retires the old queue entry while retaining its journal.
+      // A later recovery run must not resurrect that evidence, even when the
+      // current connection happens to equal the retired event's connection.
       final rows = await tx.rawQuery(
         '''
 SELECT j.event_id AS event_id FROM source_journal j
@@ -2257,6 +2297,15 @@ LEFT JOIN outbox o ON o.event_id = j.event_id
 WHERE o.event_id IS NULL AND j.ack_status IS NULL AND j.blocked_reason IS NULL
 AND j.project_namespace = ? AND j.contributor_fingerprint = ?
 AND j.connection_id = ? AND j.consent_grant_id = ?$sealedJ
+AND NOT EXISTS (
+  SELECT 1 FROM source_journal replacement
+  WHERE replacement.local_dataset_id=j.local_dataset_id
+    AND replacement.source_report_id=j.source_report_id
+    AND replacement.event_type='reshare' AND replacement.source_revision>j.source_revision
+    AND replacement.project_namespace=j.project_namespace AND replacement.dataset_key IS j.dataset_key
+    AND replacement.contributor_fingerprint IS j.contributor_fingerprint
+    AND replacement.consent_grant_id IS j.consent_grant_id
+)
 ''',
         [
           namespace,

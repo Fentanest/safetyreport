@@ -1,0 +1,691 @@
+import 'dart:convert';
+import 'package:crypto/crypto.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:safetyreport/community/consent_history.dart';
+import 'package:safetyreport/community/capture/community_capture.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/gate/access_evidence.dart';
+import 'uploader_test.dart' as u;
+import 'package:safetyreport/community/auth/auth_commit_fence.dart';
+import 'package:safetyreport/community/gate/gate_state.dart';
+import 'package:safetyreport/services/app_prefs_keys.dart';
+import 'package:safetyreport/services/community_auth_service.dart';
+import 'fake_account.dart';
+import 'package:safetyreport/community/upload/community_schedule.dart';
+import 'package:safetyreport/community/upload/upload_background.dart';
+import 'package:safetyreport/community/notify/user_action_notifier.dart';
+import 'package:safetyreport/services/notification_access.dart';
+
+class BindingAuth extends StubAuthService {
+  int reads = 0;
+  bool changeLogin = false;
+  @override
+  Future<ExternalAuthSession?> externalAuthSession() async =>
+      ExternalAuthSession(
+        ownerId: 'synthetic-account',
+        loginInstance: changeLogin && ++reads > 1 ? 'new-login' : 'login-1',
+        usable: true,
+      );
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late CommunityStore store;
+  late SharedPreferences prefs;
+  late AccessEvidence evidence;
+  late AccessBinding binding;
+  final checkedAt = DateTime.utc(2026, 11, 8);
+
+  AccessBinding copy({
+    String? owner,
+    String? member,
+    String? dataset,
+    String? local,
+    String? database,
+    String? login,
+    int? configuration,
+    String? namespace,
+  }) => AccessBinding(
+    namespace: namespace ?? binding.namespace,
+    owner: owner ?? binding.owner,
+    memberKey: member ?? binding.memberKey,
+    dataset: dataset ?? binding.dataset,
+    local: local ?? binding.local,
+    database: database ?? binding.database,
+    login: login ?? binding.login,
+    configuration: configuration ?? binding.configuration,
+    context: binding.context,
+  );
+  Future<bool> confirm({AccessAttempt? attempt, DateTime? at}) async =>
+      evidence.confirm(
+        binding,
+        attempt ?? await evidence.begin(),
+        at ?? checkedAt,
+        current: () async => true,
+        uploadVerified: true,
+        adoptLegacyQueue: true,
+      );
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    store = await u.openStore();
+    await store.setMeta('db_incarnation', 'synthetic-db');
+    prefs = await SharedPreferences.getInstance();
+    evidence = AccessEvidence(store, prefs);
+    binding = AccessBinding(
+      namespace: u.kNs,
+      owner: 'fp1',
+      memberKey: 'synthetic-member',
+      dataset: 'ds1',
+      local: await store.localDatasetId(),
+      database: 'synthetic-db',
+      login: 'synthetic-login-1',
+      configuration: 0,
+      context: (await store.context())!,
+    );
+  });
+  tearDown(() => u.closeStore(store));
+
+  test(
+    'seven days of local access never becomes seven days of upload access',
+    () async {
+      expect(await confirm(), true);
+      for (final age in [
+        Duration.zero,
+        const Duration(hours: 24),
+        const Duration(days: 7),
+      ]) {
+        final now = checkedAt.add(age);
+        expect(await evidence.valid(binding, now), isNotNull);
+        expect(
+          await evidence.valid(binding, now, upload: true),
+          age <= const Duration(hours: 24) ? isNotNull : isNull,
+        );
+      }
+      expect(
+        await evidence.valid(
+          binding,
+          checkedAt.subtract(const Duration(milliseconds: 1)),
+        ),
+        isNull,
+      );
+      expect(
+        await evidence.valid(
+          binding,
+          checkedAt.add(const Duration(days: 7, milliseconds: 1)),
+        ),
+        isNull,
+      );
+      expect(
+        await evidence.valid(
+          binding,
+          checkedAt.add(const Duration(hours: 24, milliseconds: 1)),
+          upload: true,
+        ),
+        isNull,
+      );
+    },
+  );
+
+  test(
+    'failure/current attempt time cannot replace actual last_success_at',
+    () async {
+      await confirm();
+      final before = prefs.getString(processingIdentityKey);
+      await prefs.setString(
+        'community_gate_cache_v1',
+        jsonEncode({
+          'state': 'cloud_unavailable',
+          'owner': null,
+          'verified_at': checkedAt
+              .add(const Duration(days: 100))
+              .millisecondsSinceEpoch,
+        }),
+      );
+      for (var i = 0; i < 3; i++) {
+        expect(
+          await evidence.valid(binding, checkedAt.add(const Duration(days: 6))),
+          isNotNull,
+        );
+        expect(await evidence.lastSuccess(), checkedAt.millisecondsSinceEpoch);
+      }
+      expect(prefs.getString(processingIdentityKey), before);
+    },
+  );
+
+  for (final reason in [
+    'consent_revoked',
+    'suspended',
+    'kakao_reauth_required',
+    'db_owner_mismatch',
+    'writer_superseded',
+    'update_required',
+    'needs_foreground',
+  ]) {
+    test(
+      'known $reason and a later denial beat an in-flight successful response',
+      () async {
+        await confirm();
+        final started = await evidence.begin();
+        final original = prefs.getString(processingIdentityKey);
+        await evidence.reject(reason);
+        expect(
+          await evidence.valid(
+            binding,
+            checkedAt.add(const Duration(hours: 1)),
+          ),
+          isNull,
+        );
+        expect(
+          await confirm(
+            attempt: started,
+            at: checkedAt.add(const Duration(hours: 1)),
+          ),
+          false,
+        );
+        expect(prefs.getString(processingIdentityKey), original);
+        expect((await store.context())!['state'], 'inactive');
+      },
+    );
+  }
+
+  for (final key in [
+    'owner',
+    'member',
+    'dataset',
+    'local',
+    'database',
+    'login',
+    'configuration',
+    'namespace',
+  ]) {
+    test('evidence is bound to the exact $key', () async {
+      await confirm();
+      final different = switch (key) {
+        'owner' => copy(owner: 'other'),
+        'member' => copy(member: 'other'),
+        'dataset' => copy(dataset: 'other'),
+        'local' => copy(local: 'other'),
+        'database' => copy(database: 'other'),
+        'login' => copy(login: 'other'),
+        'configuration' => copy(configuration: 1),
+        _ => copy(namespace: 'other'),
+      };
+      expect(await evidence.valid(different, checkedAt), isNull);
+    });
+  }
+
+  test(
+    'queue identity survives a failed gate cache and fresh checks without changing account/DB/login',
+    () async {
+      await confirm();
+      final first = AccessEvidence.decode(
+        prefs.getString(processingIdentityKey),
+      )!;
+      expect(first['queue_owner'], 'fp1');
+      await prefs.setString(
+        'community_gate_cache_v1',
+        '{"state":"cloud_unavailable","owner":null}',
+      );
+      await confirm(at: checkedAt.add(const Duration(hours: 1)));
+      final second = AccessEvidence.decode(
+        prefs.getString(processingIdentityKey),
+      )!;
+      expect(second['queue_owner'], first['queue_owner']);
+      expect(
+        second['last_success_at'],
+        checkedAt.add(const Duration(hours: 1)).millisecondsSinceEpoch,
+      );
+    },
+  );
+
+  test(
+    'fresh same-member same-data login retains obligations while changing execution identity',
+    () async {
+      await confirm();
+      final first = AccessEvidence.decode(
+        prefs.getString(processingIdentityKey),
+      )!;
+      binding = copy(login: 'new-login');
+      expect(await confirm(), true);
+      final next = AccessEvidence.decode(
+        prefs.getString(processingIdentityKey),
+      )!;
+      expect(next['queue_owner'], first['queue_owner']);
+      expect(next['identity'], isNot(first['identity']));
+    },
+  );
+
+  test(
+    'legacy timestamp migration does not clear a refusal or replace an existing proof',
+    () async {
+      final attempt = await evidence.begin();
+      await evidence.reject('consent_revoked');
+      expect(
+        await evidence.confirm(
+          binding,
+          attempt,
+          checkedAt,
+          migration: true,
+          current: () async => true,
+        ),
+        false,
+      );
+      expect(prefs.getString(processingIdentityKey), isNull);
+    },
+  );
+
+  test(
+    'logout/restore work generation fences late success even with unchanged account fields',
+    () async {
+      final attempt = await evidence.begin();
+      await store.setMeta('work_generation', '1');
+      expect(await confirm(attempt: attempt), false);
+      expect(prefs.getString(processingIdentityKey), isNull);
+    },
+  );
+  test(
+    'background 24h cache is distinct from the foreground ten-minute cache',
+    () async {
+      await confirm();
+      await prefs.setString(
+        'community_gate_cache_v1',
+        jsonEncode({
+          'state': 'cloud_unavailable',
+          'owner': null,
+          'verified_at': checkedAt
+              .add(const Duration(days: 20))
+              .millisecondsSinceEpoch,
+        }),
+      );
+      final background = CacheGateCheck(
+        store: store,
+        background: true,
+        now: () => checkedAt.add(const Duration(hours: 24)),
+        readBinding: () async => binding,
+      );
+      final foreground = CacheGateCheck(
+        store: store,
+        now: () => checkedAt.add(const Duration(hours: 24)),
+      );
+      expect(await background.requireFresh(), true);
+      expect(await foreground.requireFresh(), false);
+      expect(
+        await background.permitsV3(),
+        false,
+        reason: '24h fallback is not a v3/campaign fresh check',
+      );
+      expect(
+        await CacheGateCheck(
+          store: store,
+          background: true,
+          now: () => checkedAt.add(const Duration(hours: 24, milliseconds: 1)),
+          readBinding: () async => binding,
+        ).requireFresh(),
+        false,
+      );
+    },
+  );
+
+  for (final reason in ['consent_revoked', 'contributor_suspended']) {
+    test(
+      'ingest 403 $reason invalidates all later cached upload and local use',
+      () async {
+        await confirm();
+        final gate = CacheGateCheck(
+          store: store,
+          background: true,
+          now: () => checkedAt,
+          readBinding: () async => binding,
+        );
+        expect(await gate.requireFresh(), true);
+        gate.invalidate(reason);
+        await gate.flush();
+        expect(await gate.requireFresh(), false);
+        expect(await evidence.valid(binding, checkedAt), isNull);
+        expect(await evidence.lastSuccess(), checkedAt.millisecondsSinceEpoch);
+      },
+    );
+  }
+
+  for (final kind in [HeadlessGate.blocked, HeadlessGate.needsForeground]) {
+    test(
+      'notification collection never flattens $kind into temporary failure',
+      () async {
+        await confirm();
+        final actions = <String?>[];
+        final decision = await verifyNotificationAccess(
+          store: store,
+          prefs: prefs,
+          now: () => checkedAt.add(const Duration(hours: 1)),
+          readBinding: () async => binding,
+          refresh: (observe) async {
+            observe(HeadlessObservation(kind, 'blocked', true, 403));
+            return kind;
+          },
+          action: (reason) async => actions.add(reason),
+        );
+        expect(decision.allowed, false);
+        expect(actions, isNotEmpty);
+      },
+    );
+  }
+
+  for (final age in [const Duration(hours: 25), const Duration(days: 7)]) {
+    test(
+      'temporary failures at $age remain quiet and do not renew success',
+      () async {
+        await confirm();
+        for (var attempt = 0; attempt < 3; attempt++) {
+          final actions = <String?>[];
+          final decision = await verifyNotificationAccess(
+            store: store,
+            prefs: prefs,
+            now: () => checkedAt.add(age),
+            readBinding: () async => binding,
+            refresh: (observe) async {
+              observe(
+                const HeadlessObservation(
+                  HeadlessGate.transient,
+                  'http_error',
+                  true,
+                  500,
+                ),
+              );
+              return HeadlessGate.transient;
+            },
+            action: (reason) async => actions.add(reason),
+          );
+          expect(decision.allowed, true);
+          expect(actions, [null]);
+          expect(
+            await evidence.lastSuccess(),
+            checkedAt.millisecondsSinceEpoch,
+          );
+        }
+      },
+    );
+  }
+
+  for (final wire in [false, true]) {
+    test(
+      'expired grace requires a real failed check before an action: actual HTTP=$wire',
+      () async {
+        await confirm();
+        final actions = <String?>[];
+        var refreshes = 0;
+        final decision = await verifyNotificationAccess(
+          store: store,
+          prefs: prefs,
+          now: () => checkedAt.add(const Duration(days: 7, milliseconds: 1)),
+          readBinding: () async => binding,
+          refresh: (observe) async {
+            refreshes++;
+            observe(
+              HeadlessObservation(
+                HeadlessGate.transient,
+                wire ? 'http_error' : 'server_wait',
+                wire,
+                wire ? 500 : 503,
+              ),
+            );
+            return HeadlessGate.transient;
+          },
+          action: (reason) async => actions.add(reason),
+        );
+        expect(refreshes, 1);
+        expect(decision.allowed, false);
+        expect(
+          actions,
+          wire ? [UserActionNotifier.reasonCommunityCheck] : isEmpty,
+        );
+      },
+    );
+  }
+
+  test(
+    'known denial that arrives during discovery cannot be bypassed by old seven-day proof',
+    () async {
+      await confirm();
+      final decision = await verifyNotificationAccess(
+        store: store,
+        prefs: prefs,
+        now: () => checkedAt.add(const Duration(hours: 1)),
+        readBinding: () async => binding,
+        refresh: (observe) async {
+          await evidence.reject('consent_revoked');
+          observe(
+            const HeadlessObservation(
+              HeadlessGate.transient,
+              'http_error',
+              true,
+              500,
+            ),
+          );
+          return HeadlessGate.transient;
+        },
+        action: (_) async {},
+      );
+      expect(decision.allowed, false);
+    },
+  );
+  test(
+    'personal DB ownership is Kakao member, not the official login ID',
+    () async {
+      await prefs.setString(AppPrefsKeys.appMode, 'standalone');
+      await prefs.setString(AppPrefsKeys.standaloneUsername, 'official');
+      final ctx = (await store.context())!;
+      await store.setContext({
+        for (final key in contextFields) key: ctx[key],
+        'contributor_fingerprint': 'fp-32hex',
+        'dataset_key': datasetKeyForOfficialId('official'),
+      });
+      final auth = BindingAuth()..setPhase(CommunityAccountPhase.connected);
+      expect(
+        await AccessBinding.current(
+          store,
+          prefs,
+          auth: auth,
+          namespace: u.kNs,
+          dbOwner: () async => '910001',
+        ),
+        isNotNull,
+      );
+      String? denial;
+      expect(
+        await AccessBinding.current(
+          store,
+          prefs,
+          auth: auth,
+          namespace: u.kNs,
+          dbOwner: () async => 'official',
+          onBlocked: (reason) => denial = reason,
+        ),
+        isNull,
+      );
+      expect(denial, 'db_owner_mismatch');
+    },
+  );
+
+  test(
+    'login identity changing while reading personal ownership never creates a scope',
+    () async {
+      await prefs.setString(AppPrefsKeys.appMode, 'standalone');
+      await prefs.setString(AppPrefsKeys.standaloneUsername, 'official');
+      final ctx = (await store.context())!;
+      await store.setContext({
+        for (final key in contextFields) key: ctx[key],
+        'contributor_fingerprint': 'fp-32hex',
+        'dataset_key': datasetKeyForOfficialId('official'),
+      });
+      final auth = BindingAuth()..setPhase(CommunityAccountPhase.connected);
+      auth.changeLogin = true;
+      expect(
+        await AccessBinding.current(
+          store,
+          prefs,
+          auth: auth,
+          namespace: u.kNs,
+          dbOwner: () async => '910001',
+        ),
+        isNull,
+      );
+    },
+  );
+
+  test(
+    'old upload denial cannot invalidate a newer database/work generation',
+    () async {
+      await confirm();
+      final gate = CacheGateCheck(
+        store: store,
+        background: true,
+        now: () => checkedAt,
+        readBinding: () async => binding,
+      );
+      expect(await gate.requireFresh(), true);
+      await store.setMeta('work_generation', 'new-generation');
+      gate.invalidate('consent_revoked');
+      await gate.flush();
+      expect(await evidence.rejection(), isNull);
+      expect((await store.context())!['state'], 'active');
+    },
+  );
+
+  test(
+    'an unverified current binding inside a dated grace is retried quietly, not called expired',
+    () async {
+      await confirm();
+      final actions = <String?>[];
+      final result = await verifyNotificationAccess(
+        store: store,
+        prefs: prefs,
+        now: () => checkedAt.add(const Duration(days: 2)),
+        readBinding: () async => null,
+        refresh: (observe) async {
+          observe(
+            const HeadlessObservation(
+              HeadlessGate.transient,
+              'http_error',
+              true,
+              500,
+            ),
+          );
+          return HeadlessGate.transient;
+        },
+        action: (reason) async => actions.add(reason),
+      );
+      expect(result.allowed, false);
+      expect(result.reason, 'scope_changed');
+      expect(actions, isEmpty);
+    },
+  );
+  for (final rotated in [false, true]) {
+    test(
+      'legacy queue adoption needs actual member/dataset/login and no DB rotation: rotated=$rotated',
+      () async {
+        binding = AccessBinding(
+          namespace: u.kNs,
+          owner: 'fp1',
+          memberKey: sha256
+              .convert(utf8.encode(jsonEncode('member')))
+              .toString(),
+          dataset: binding.dataset,
+          local: binding.local,
+          database: binding.database,
+          login: binding.login,
+          confirmedSession: 'same-session',
+          configuration: 0,
+          context: binding.context,
+        );
+        final history = {
+          'result': 'ok',
+          'consent_state': 'active',
+          'last_success_at': checkedAt.millisecondsSinceEpoch,
+          'last_g1': {
+            'at': checkedAt.millisecondsSinceEpoch,
+            'member': 'member',
+            'dataset': 'ds1',
+            'session': 'same-session',
+          },
+        };
+        await ConsentHistory(store).storage.write(
+          key: ConsentHistory.key('fp1'),
+          value: jsonEncode(history),
+        );
+        if (rotated) {
+          await store.setMeta(
+            'dataset_history',
+            jsonEncode([
+              {
+                'dataset_id': 'old',
+                'rotated_at': checkedAt
+                    .add(const Duration(hours: 1))
+                    .toIso8601String(),
+                'reason': 'synthetic-restore',
+              },
+            ]),
+          );
+        }
+        final captured = await capture(
+          u.adapter('수용'),
+          scope: await UploadScope.read(projectNamespace: u.kNs, store: store),
+          sourceReportId: 'synthetic-old',
+          trigger: 'realtime',
+          store: store,
+        );
+        await markPersonalSave(captured.eventId!, true, store: store);
+        await store.db.update('source_journal', {
+          'project_namespace': 'unconfigured',
+          'connection_id': 'old',
+        });
+        await store.db.update('outbox', {
+          'state': 'blocked',
+          'last_error_code': 'context_mismatch',
+        });
+        final rows = await store.db.query('source_journal');
+        final actions = <String?>[];
+        final decision = await verifyNotificationAccess(
+          store: store,
+          prefs: prefs,
+          now: () => checkedAt.add(const Duration(days: 2)),
+          readBinding: () async => binding,
+          refresh: (observe) async {
+            observe(
+              const HeadlessObservation(
+                HeadlessGate.transient,
+                'http_error',
+                true,
+                500,
+              ),
+            );
+            return HeadlessGate.transient;
+          },
+          action: (reason) async => actions.add(reason),
+        );
+        expect(decision.allowed, !rotated);
+        expect(
+          await store.db.query('source_journal'),
+          rows,
+          reason: 'seven-day grace never invokes 851 reissue',
+        );
+        expect((await store.db.query('outbox')).single['state'], 'blocked');
+        final proof = AccessEvidence.decode(
+          prefs.getString(processingIdentityKey),
+        );
+        if (!rotated) {
+          expect(proof!['queue_owner'], 'fp1');
+          expect(proof['last_success_at'], checkedAt.millisecondsSinceEpoch);
+          expect(proof['upload_verified'], false);
+          expect(actions, [null]);
+        } else {
+          expect(proof, isNull);
+          expect(actions, isNotEmpty);
+        }
+      },
+    );
+  }
+}

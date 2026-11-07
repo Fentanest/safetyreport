@@ -384,7 +384,7 @@ class SyncEngine {
         errors: 0,
         failed: true,
         admissionReason: e.reason,
-        errorMessage: SyncAdmissionDenied.ownershipMessage,
+        errorMessage: e.toString(),
       );
     } catch (_) {
       result = SyncRunResult(

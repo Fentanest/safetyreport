@@ -98,13 +98,13 @@ void main() {
       expect(gate.canBrowse, isFalse);
     });
 
-    test('standalone upgrade (offline first start) is unchanged', () async {
+    test('standalone upgrade without a dated matching dataset requires a real check', () async {
       final fp = (await auth.sessionFingerprint())!;
       await ConsentHistory(store).event(fp, 'ok', 'server-status', status: statusJson(), grant: 'g');
       final server = FakeAccountServer()..statusFailures = 5;
       final gate = makeGate(server);
       await gate.refreshNow();
-      expect(gate.canBrowse, isTrue);
+      expect(gate.canBrowse, isFalse);
     });
   });
 

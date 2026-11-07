@@ -254,7 +254,10 @@ void main() {
           (await auth.sessionFingerprint())!,
           'ok',
           'server-status',
-          status: statusJson(),
+          status: statusJson()
+            ..['official_account'] = {
+              'dataset_key': datasetKeyForOfficialId('official-fixture'),
+            },
           grant: 'grant-1',
         );
         server.statusFailures = 5;

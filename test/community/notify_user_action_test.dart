@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'package:safetyreport/community/gate/access_evidence.dart'
+    show processingIdentityKey;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/notify/user_action_notifier.dart';
@@ -41,6 +44,11 @@ void main() {
   test(
     'superseded persists without permission, progress evaluation keeps it, recovery preserves other reasons',
     () async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        'community_gate_cache_v1',
+        jsonEncode({'state': 'ok', 'owner': 'fixture-owner'}),
+      );
       granted = false;
       await UserActionNotifier.setWriterSuperseded(true);
       await eval(stale: 2);
@@ -62,6 +70,21 @@ void main() {
       );
     },
   );
+
+  test('writer discovery waits for scope before publishing once', () async {
+    await UserActionNotifier.setWriterSuperseded(true);
+    expect(shown, isEmpty);
+    expect(UserActionNotifier.items.value.single.reason, 'writer_superseded');
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      'community_gate_cache_v1',
+      jsonEncode({'state': 'ok', 'owner': 'fixture-owner'}),
+    );
+    await UserActionNotifier.setWriterSuperseded(true);
+    await UserActionNotifier.setWriterSuperseded(true);
+    expect(shown, hasLength(1));
+    expect(shown.single['scope'], 'fixture-owner');
+  });
 
   test('사유별 문구(8절 표)와 누르면 갈 이벤트 이름', () async {
     await eval(
@@ -179,4 +202,97 @@ void main() {
     await tester.pump();
     expect(find.byKey(const Key('user_action_banner_text')), findsNothing);
   });
+  test(
+    'expiry action survives unrelated evaluators and clears on a genuine recovery',
+    () async {
+      await UserActionNotifier.setAccessAction(
+        UserActionNotifier.reasonCommunityCheck,
+      );
+      await eval(stale: 2);
+      expect(
+        UserActionNotifier.items.value.map((i) => i.reason),
+        contains(UserActionNotifier.reasonCommunityCheck),
+      );
+      expect(
+        shown.where(
+          (n) =>
+              n['event_type'] ==
+              UserActionNotifier.eventType(
+                UserActionNotifier.reasonCommunityCheck,
+              ),
+        ),
+        hasLength(1),
+      );
+      await UserActionNotifier.setAccessAction(null);
+      expect(
+        UserActionNotifier.items.value.map((i) => i.reason),
+        isNot(contains(UserActionNotifier.reasonCommunityCheck)),
+      );
+      expect(
+        UserActionNotifier.items.value.map((i) => i.reason),
+        contains(UserActionNotifier.reasonStaleHolds),
+      );
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        jsonDecode(prefs.getString(UserActionNotifier.prefsAlert)!)['clear'],
+        true,
+      );
+    },
+  );
+
+  test(
+    'same-day publication and app items are isolated to the verified queue identity',
+    () async {
+      final prefs = await SharedPreferences.getInstance();
+      Future<void> bind(String owner) => prefs.setString(
+        processingIdentityKey,
+        jsonEncode({
+          'version': 1,
+          'owner': owner,
+          'queue_owner': owner,
+          'native_generation': 0,
+        }),
+      );
+      await bind('account-a');
+      await UserActionNotifier.setAccessAction(
+        UserActionNotifier.reasonCommunityCheck,
+      );
+      expect(shown, hasLength(1));
+      await bind('account-b');
+      expect(
+        await UserActionNotifier.load(),
+        isEmpty,
+        reason: 'A action is not shown for B',
+      );
+      await UserActionNotifier.setAccessAction(
+        UserActionNotifier.reasonCommunityCheck,
+      );
+      expect(shown, hasLength(2), reason: 'A daily claim does not silence B');
+      expect(shown.last['scope'], 'account-b');
+    },
+  );
+
+  testWidgets(
+    'permission refusal leaves an expiry banner without sending a push',
+    (tester) async {
+      granted = false;
+      await UserActionNotifier.setAccessAction(
+        UserActionNotifier.reasonCommunityCheck,
+      );
+      expect(shown, isEmpty);
+      await tester.pumpWidget(
+        const MaterialApp(home: Scaffold(body: UserActionBanner())),
+      );
+      await tester.pump();
+      expect(
+        find.text(
+          UserActionNotifier.notificationText(
+            UserActionNotifier.reasonCommunityCheck,
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(shown, isEmpty);
+    },
+  );
 }

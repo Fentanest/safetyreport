@@ -1,3 +1,4 @@
+import 'dart:async';
 // FIX-M 회귀 시험: 필수 버전 잠금은 읽을 때마다 지금 버전과 다시 비교하고, 잠금 화면에서 카카오 로그인이 된다(R1-2, D3).
 // Client 계정 불일치 잠금은 모드·서버 주소가 바뀌면 남지 않는다(R1-5).
 import 'dart:convert';
@@ -153,10 +154,17 @@ void main() {
       expect(gate.clientAccountLocked, isTrue);
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(AppPrefsKeys.baseUrl, 'http://192.168.0.9:8000');
-      gate.onAppModeChanged();
-      for (var i = 0; i < 5; i++) {
-        await Future<void>.delayed(Duration.zero);
+      final revalidated = Completer<void>();
+      void changed() {
+        if (!gate.clientAccountLocked && !revalidated.isCompleted) {
+          revalidated.complete();
+        }
       }
+
+      gate.addListener(changed);
+      gate.onAppModeChanged();
+      await revalidated.future.timeout(const Duration(seconds: 5));
+      gate.removeListener(changed);
       expect(gate.clientAccountLocked, isFalse);
     });
   });

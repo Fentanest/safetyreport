@@ -1,3 +1,8 @@
+import '../gate/access_evidence.dart';
+import '../update_requirement.dart';
+import '../upload_pause.dart';
+import '../client_notice.dart';
+import '../cloud_availability.dart';
 import '../../services/native_work_scheduler.dart';
 import '../notify/user_action_notifier.dart';
 // 자정 업로드 스케줄 (contracts/community-ingest/schedule.md).
@@ -173,9 +178,15 @@ Future<void> registerMidnightTask({
 /// Client 전환·로그아웃 시 해제.
 Future<void> cancelBackgroundJobs() async {
   try {
-    await const NativeWorkScheduler().cancelByUniqueName(communityRecoveryUniqueName);
-    await const NativeWorkScheduler().cancelByUniqueName(communityPeriodicUniqueName);
-    await const NativeWorkScheduler().cancelByUniqueName(communityMidnightUniqueName);
+    await const NativeWorkScheduler().cancelByUniqueName(
+      communityRecoveryUniqueName,
+    );
+    await const NativeWorkScheduler().cancelByUniqueName(
+      communityPeriodicUniqueName,
+    );
+    await const NativeWorkScheduler().cancelByUniqueName(
+      communityMidnightUniqueName,
+    );
   } catch (_) {}
 }
 
@@ -293,21 +304,115 @@ String midnightState(String result) {
 
 /// 게이트 캐시(600초 이내 성공) 기반 판정. T5 의 CommunityGate 가 닿지 않는
 /// 경로(지도 패널·백그라운드)에서 uploader 의 requireFresh 를 만족한다.
-class CacheGateCheck implements CommunityGateCheck, CommunityScopeFence {
+class CacheGateCheck
+    implements
+        CommunityGateCheck,
+        CommunityScopeFence,
+        BackgroundUploadGateCheck {
+  CacheGateCheck({
+    this.store,
+    this.background = false,
+    DateTime Function()? now,
+    Future<AccessBinding?> Function()? readBinding,
+  }) : clock = now ?? DateTime.now,
+       _readBinding = readBinding;
+  final CommunityStore? store;
+  final bool background;
+  final DateTime Function() clock;
+  final Future<AccessBinding?> Function()? _readBinding;
   String? _fingerprint;
+  bool _denied = false;
+  AccessAttempt? _attempt;
+  String? _boundIdentity;
   @override
   String? get contributorFingerprint => _fingerprint;
   @override
   Future<bool> requireFresh() async {
+    if (_denied) {
+      await flush();
+      _fingerprint = null;
+      return false;
+    }
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.reload();
+      final proof = AccessEvidence.decode(
+        prefs.getString(processingIdentityKey),
+      );
+      if (proof != null &&
+          proof['access_revision'] !=
+              (prefs.getString(accessRevisionKey) ?? '0')) {
+        _fingerprint = null;
+        _blocked = 'gate_invalidated';
+        return false;
+      }
       if (prefs.getBool(UserActionNotifier.prefsWriterSuperseded) == true) {
         _fingerprint = null;
         _blocked = 'writer_superseded';
         return false;
       }
-      final fresh = await isGateCacheFresh(prefs, DateTime.now());
+      if (store != null &&
+          await AccessEvidence(store!, prefs).rejection() != null) {
+        _blocked = 'gate_invalidated';
+        _fingerprint = null;
+        return false;
+      }
+      if (background && store != null) {
+        final binding =
+            await (_readBinding?.call() ??
+                AccessBinding.current(store!, prefs));
+        if (binding == null ||
+            await AccessEvidence(
+                  store!,
+                  prefs,
+                ).valid(binding, clock(), upload: true) ==
+                null ||
+            (await UpdateRequirement.load(prefs)).locked ||
+            await UploadPause.read(store!) != null) {
+          _blocked = 'gate_not_fresh';
+          _fingerprint = null;
+          return false;
+        }
+        await ClientNotice.load(store!);
+        if (ClientNotice.current.value?['level'] == 'required') {
+          _blocked = 'client_upgrade_required';
+          _fingerprint = null;
+          return false;
+        }
+        if (binding.context['state'] != 'active') {
+          if (binding.context['inactive_reason'] != 'cloud_unavailable') {
+            return false;
+          }
+          final attempt = await AccessEvidence(store!, prefs).begin();
+          final restored = await store!.transaction((tx) async {
+            if (await store!.meta('access_explicit_denial_v1', tx) != null ||
+                (await store!.meta('access_denial_revision_v1', tx) ?? '0') !=
+                    attempt.denial ||
+                (await store!.meta('work_generation', tx) ?? '0') !=
+                    attempt.work) {
+              return false;
+            }
+            final ctx = await store!.context(tx);
+            if (ctx == null ||
+                !contextFields.every(
+                  (key) => ctx[key] == binding.context[key],
+                )) {
+              return false;
+            }
+            await store!.setContext({
+              for (final key in contextFields) key: ctx[key],
+            }, executor: tx);
+            return true;
+          });
+          if (!restored) return false;
+        }
+        _attempt = await AccessEvidence(store!, prefs).begin();
+        _boundIdentity = binding.identity;
+        _fingerprint = binding.owner;
+        _blocked = null;
+        return true;
+      }
+      final fresh = await isGateCacheFresh(prefs, clock());
       final raw = jsonDecode(
         prefs.getString('community_gate_cache_v1') ?? '{}',
       );
@@ -319,6 +424,24 @@ class CacheGateCheck implements CommunityGateCheck, CommunityScopeFence {
       _blocked = 'gate_not_fresh';
       return false;
     }
+  }
+
+  @override
+  Future<bool> allowStatusFailure() async =>
+      background &&
+      !(await CloudAvailability.shared?.coolingDown() ?? false) &&
+      await requireFresh();
+
+  @override
+  Future<bool> permitsV3() async {
+    if (!background) return true;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    final cache = AccessEvidence.decode(
+      prefs.getString('community_gate_cache_v1'),
+    );
+    return cache?['owner'] == _fingerprint &&
+        await isGateCacheFresh(prefs, clock());
   }
 
   String? _blocked;
@@ -334,18 +457,52 @@ class CacheGateCheck implements CommunityGateCheck, CommunityScopeFence {
   /// 앱 게이트는 다음 확인(60초 poll·requireFresh)에서 중앙 상태로 다시 쓴다.
   @override
   void invalidate(String reason) {
-    _blocked = reason;
-    _pendingWrite = SharedPreferences.getInstance()
-        .then(
-          (prefs) => prefs.setString(
-            'community_gate_cache_v1',
-            jsonEncode({
-              'state': 'invalidated:$reason',
-              'verified_at': DateTime.now().millisecondsSinceEpoch,
-            }),
-          ),
-        )
-        .then<void>((_) {}, onError: (_) {});
+    _blocked = 'invalidated:$reason';
+    _denied = true;
+    final ownerAtRequest = _fingerprint;
+    final previous = _pendingWrite;
+    _pendingWrite = () async {
+      if (previous != null) await previous;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      if (store != null && _attempt != null) {
+        final current =
+            await (_readBinding?.call() ??
+                AccessBinding.current(store!, prefs));
+        if (current?.identity != _boundIdentity ||
+            !await AccessEvidence(store!, prefs).attemptCurrent(_attempt!)) {
+          return;
+        }
+      }
+      if (store != null) {
+        await AccessEvidence(store!, prefs).reject(
+          explicitAccessDenial(reason) ? reason : 'needs_foreground',
+          expectedWorkGeneration: _attempt?.work,
+          expectedLocal: _attempt?.local,
+        );
+      }
+      if (store == null) {
+        final currentCache = AccessEvidence.decode(
+          prefs.getString('community_gate_cache_v1'),
+        );
+        if (ownerAtRequest != null && currentCache?['owner'] != ownerAtRequest) {
+          return;
+        }
+        await prefs.setString(accessRevisionKey, newUuidV4());
+      }
+      final proof = AccessEvidence.decode(
+        prefs.getString(processingIdentityKey),
+      );
+      await prefs.setString(
+        'community_gate_cache_v1',
+        jsonEncode({
+          'state': 'invalidated:$reason',
+          'verified_at': clock().millisecondsSinceEpoch,
+          'owner': proof?['owner'],
+          'last_success_at': proof?['last_success_at'],
+        }),
+      );
+    }().then<void>((_) {}, onError: (_) {});
   }
 }
 

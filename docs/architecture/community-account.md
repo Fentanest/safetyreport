@@ -320,3 +320,55 @@ D133의 명시적 재연결 또는 로그인 후 takeover가 기존 복구 의�
 일반 `backup_data_*.db`의 기존 개인 DB 복원 호환성을 유지한다. 공유 DB를 그 파일에 병합하거나 복원하면 오래된 연결·ACK·삭제 표시를 되살릴 수 있으므로 **공유 기록 저장**을 별도로 제공한다. `sharing_records_<시각>.db`에는 community.db의 모든 표·인덱스·view·trigger·메타값(공유 범위, journal, outbox, report_latest, ACK, 삭제 보호 등)이 담긴다. 토큰·연결 비밀은 기존대로 secure storage에 있고 내보내지 않는다. 신고 원문과 계정 식별 정보가 포함되는 진단용 개인 자료임을 UI에 알리며 자동 전송하지 않는다.
 
 SQLite 트랜잭션과 `copyReadOnlyDatabaseSnapshot`으로 WAL을 포함한 일관된 사본을 만들고 행·값·타입·무결성을 검사한다. 원본 DB를 닫거나 체크포인트·교체·삭제하지 않는다. 새 private 임시 파일만 사용하고 실패한 사본은 지운다. 기존 파일과 원본 경로에 덮어쓰지 않는다. Documents 저장/Android 7~9 위치 선택과 취소/완료 안내는 기존 DB 저장 경로를 쓴다. 임시 사본은 finally와 기존 캐시 정리로 제거한다. 개인 DB와 공유 DB 두 파일을 동시에 찍은 스냅샷은 아니며 각각의 생성 시각을 기준으로 대조해야 한다. 파일 관리에서도 ‘공유 기록 (문제 확인용)’으로 표시하고 복원용 DB 백업 분류에서 제외한다. 공유 사본은 개인 DB 형식 판정에서 unknown이므로 DB 복원에 사용할 수 없다. 새 스키마·복원 기능·연결 자동 활성화는 추가하지 않는다.
+
+
+## 연결 확인 후 최신 미전송 자동 복구 (851 수정, 2026-11-08)
+
+사용자 결정(안 B)에 따라 명시적 재연결 의도가 없는 정상 연결에서도 최신 `blocked/context_mismatch` 이벤트를 복구한다. `CommunityGate._activateContext`가 서버 status의 계정 fingerprint와 현재 로그인 계정을 대조하고, `official_account.dataset_key`가 활성 context와 같으며, status가 저장된 연결 ID를 `active`·`bound_to_current_session=true`로 확인한 경우에만 `recoverVerifiedOutbox`를 호출한다. 이 경로 앞에서 기존 게이트의 동의·정책·공식 계정·개인 DB 소유자 검사가 통과해야 한다. 연결 등록이나 rebind 응답만으로 자동 복구를 허용하지 않으며 다음 정상 status 확인을 기다린다. 전체 게이트 확인을 마친 뒤 복구 건수가 있으면 기존 업로더에 `recovery`를 알린다.
+
+`unconfigured`는 수집 당시 서버 URL이 비어 있던 namespace다. 이 값 자체는 현재 서버의 증거가 아니다. 위 정상 status 확인과 함께 현재 local dataset·account fingerprint·consent grant·server dataset이 모두 비어 있지 않고 같아야 현재 운영 namespace로 새 이벤트를 발급한다. 다른 명시적 namespace는 포함하지 않는다. 복구 트랜잭션 안에서 전달한 context 전체와 local dataset을 다시 대조하고, 삭제 대기 표시와 sticky-v3 활성 기록을 재확인한다. 최신 신고가 eligible·개인 저장 성공·미ACK이고 허용 차단 사유인 경우만 발급한다. 같은 범위의 같은 신고에 `deleted_by_user` 이력이 있어도 제외한다. 다른 계정·동의·자료, 이미 ACK, in-flight와 다른 보류 사유는 그대로 둔다.
+
+자동 복구와 명시적 재연결은 `_recoverOutbox`의 이벤트 복사·최신 포인터 변경·옛 outbox 교체를 공유한다. 원래 journal·내용·해시·수집 시각은 보존하고 새 event ID/revision·현재 namespace/connection/epoch만 발급한다. 처리 도중 범위가 바뀌거나 쓰기가 실패하면 전체 롤백한다. 재시작 후 최신 포인터가 이미 새 pending 또는 ACK 이벤트를 가리키면 다시 발급하지 않는다. 일반 업로더의 `_enqueueUnacked`도 같은 범위의 더 최신 `reshare`가 대체한 옛 journal을 다시 넣지 않는다. 이후 새 수집으로 최신 포인터가 또 바뀌어도 보존한 재발급 journal을 근거로 제외한다. 이 보호가 없으면 현재 connection·namespace가 옛 이벤트와 같은 경우 원본 증거가 다시 전송될 수 있다. 재발급 건수만큼 HTTP 요청을 한 번에 보내지 않으며 요청당 20개·실행 예산·간격·백오프는 기존 업로더 규칙을 유지한다. `stored`, `duplicate`, `stale_ignored`의 정상 ACK는 기존 응답 처리로 journal에 기록하고 outbox에서 제거한다.
+
+안내줄 `pendingUploads()`와 공유 패널은 `latestUploadFrom`으로 같은 최신 신고 범위를 사용한다. 안내줄은 미ACK이며 outbox에 남은 최신 신고만 센다. 과거 미ACK journal·다른 namespace·다른 계정/동의/자료·개인 저장 실패·부적격은 세지 않는다. 일시 오류로 context가 inactive여도 마지막 동일 계정의 범위는 표시용으로만 읽으며, 업로드 권한으로 쓰지 않는다. 0건일 때는 ‘연결되면 공유 상태를 다시 확인해요.’로 표시해 상태 확인 실패를 공유 완료 판정으로 표현하지 않는다.
+
+### 코드 대조 정정
+
+위 D136 절의 ‘851행의 건별 유래 미확정’은 당시 개인 DB만 본 조사 결과다. 이후 별도 공유 DB 사본 조사로 최신 미저장 이벤트 851개 전부 `unconfigured`·옛 connection·`blocked/context_mismatch`이고 이전 서버 저장본이 있음을 확인했다. 이번 구현 시험은 그 모양을 합성 DB로 재현한 것이며 사용자 원본 DB·실기기·운영 서버에는 쓰지 않았다. `test/community/verified_outbox_recovery_test.dart`는 합성 851건을 정상 status → 재발급 → 실제 업로더의 가짜 stored/duplicate/stale_ignored ACK → 안내줄 0으로 검증하고 보호 조건·반복 실행·롤백을 검사한다.
+
+
+## 정상 확인 증거와 백그라운드 동작 (D137, 2026-11-08)
+
+`gate/access_evidence.dart`의 `community_processing_identity_v1`은 실제 정상 status와 현재 계정·개인 DB 주인·공식 계정 dataset을 확인한 증거다. `last_success_at`은 그 성공 시각만 저장한다. `verified_at`은 최근 시도 결과의 표시/기존 짧은 캐시용이며, 실패 시각을 7일·24시간 허가의 기준으로 사용하지 않는다. 기존 `last_g1`의 실제 성공 시각은 사용할 수 있으나 `seeded:true`나 날짜 없는 이력을 지금 시각으로 바꾸지 않는다. 구버전 이관은 정상 status 전환에 실제 기록된 원래 시각과 계정·자료 증거가 있을 때만 한다. DB가 그 뒤에 회전했다면 새 정상 확인이 필요하다.
+
+7일 열람·가져오기와 24시간 백그라운드 업로드는 별도 판정이다. 두 경계는 정확히 만료 시각까지 포함하고, 미래·손상된 시각은 거절한다. 포그라운드 새 공유 작업의 60초 신선도와 기본 캐시의 600초는 유지한다. 성공 기록은 현재 인증 principal/login instance, 카카오 회원의 개인 DB 소유자, 공식 dataset, 로컬 dataset, DB incarnation, 설정 변경 번호와 서버 namespace에 묶인다. 개인 DB owner는 안전신문고 ID가 아니라 카카오 회원 ID와 대조한다.
+
+명시적 철회·정지·재인증·다른 계정·소유자 불일치·필수 업데이트·writer 교체·revoke pending은 유예보다 우선한다. SQLite의 거절 번호와 별도 native 변경 번호를 요청 시작 때 고정하고 성공 저장 때 다시 검사한다. 다른 isolate에서 먼저 받은 거절, logout/restore/work generation 변경 뒤의 늦은 성공은 기존 증거를 갱신하지 못한다. 거절 저장이 실패해도 별도 캐시·변경 번호를 무효로 해 이전 증거로 재허용하지 않는다. 거절은 native stamp와 앱 화면에도 전달한다. `SyncOperationAdmission`은 새 입장과 외부 await 뒤/개인 저장 직전에 같은 거절 번호를 검사하며, 실패한 큐를 성공 ACK하지 않는다.
+
+포그라운드에서 계정·동의·자료를 방금 정상 확인했고 공유 연결만 다른 기기로 바뀐 경우에는 기존의 내 신고 열람 동작을 유지한다. 이 결과를 7일 유예나 24시간 업로드 허가로 쓰지 않는다. 그 뒤 통신이 실패하면 저장된 writer 차단이 열람 유예보다 우선한다. 연결 정지는 즉시 차단하고 재시작 뒤에도 새 정상 확인 전까지 유지한다. 공유 context는 끄며 headless의 `blocked`/`needsForeground`도 그대로 중단한다. 첫 writer 안내는 처리 주체가 저장된 뒤 게시해 같은 실행의 무명/계정별 중복을 막는다.
+
+### 알림 큐와 가져오기
+
+`ClientGateGuard`의 처리 주체는 현재 게이트 캐시의 ok/owner 제거와 분리된 안정적인 identity에서 읽는다. 현재 확인이 일시 실패해도 큐 범위가 변하지 않는다. 다른 계정·DB/로컬 dataset·설정 범위가 되면 다른 큐 범위를 사용한다. 로그인·연결·동의가 바뀌면 실행 stamp가 바뀌어 진행 중 작업은 중단된다. 새 실제 정상 확인이 같은 회원·자료 연속성을 증명한 재로그인만 기존 개인 처리 의무의 큐 범위를 유지할 수 있다. 구버전 큐에는 DB/login 번호가 없으므로 실제 같은 회원·dataset·로그인 확인 이력이 있고 DB 회전 이력이 없을 때만 기존 owner 범위를 채택한다. 증거가 없는 이전 범위는 합치거나 ACK하지 않고 보존한다. 같은 계정의 구버전 범위에 남은 미확인 항목은 별도 판정해 ‘현재 큐가 비었다’는 성공으로 보고하지 않는다. 처음 범위를 모르는 워커도 pending 존재를 발견해 인증·자료 검사를 시작할 수 있지만, 그 검사 전에는 항목을 읽거나 ACK하지 않는다.
+
+`notification_access.dart`는 먼저 실제 headless 확인 기회를 준다. 정상 확인은 새 증거를 기록한다. `transient`만 유효한 7일 증거로 수집을 계속할 수 있으며 `blocked`/`needsForeground`는 우회하지 않는다. 만료/이력 없음은 실제 확인 시도 실패 뒤 조치를 안내한다. 유효한 서버 대기나 다른 probe의 lease 때문에 HTTP가 없었던 경우에는 새 만료 푸시를 만들지 않는다. 현재 범위를 검증할 수 없는 상태도 ‘유예 만료’로 뭉개지 않는다.
+
+공유용 manifest가 없어도 유효한 7일 범위의 개인 저장은 가능해야 한다. 이 경우 기존 `offline_capture`에 같은 원래 context를 보존하고 context를 공유 비활성 상태로 바꿔 journal-only 경로를 쓴다. `UploadScope`와 저장/재시도 보존 조건은 유지한다. 가져오기 뒤 공유를 깨우되, 실제 업로드는 별도 워커가 자기 조건으로 다시 판정한다. 개인 저장에 실패하면 큐와 원문 의무를 보존한다. 수집 도중 계정/자료/동의 context나 거절 번호가 달라져도 개인 쓰기와 ACK 전에 중단한다.
+
+### 공유의 24시간 허용 범위와 한계
+
+`CacheGateCheck(background:true)`와 일반 업로드 task만 실제 정상 확인의 24시간 증거를 사용할 수 있다. 현재 인증·DB·connection/dataset/grant, 무효화·revoke/reset·writer·업데이트·pause를 다시 확인한다. status 일시 실패 뒤 protocol 1/2가 보내려면 완전한 현재 소유권 view가 있어야 하며, 소유권의 기존 **1시간 viewValidity**, 가장 높은 권한 revision, 최종 egress publication fence와 서버의 revision 검사도 그대로 통과해야 한다. 증거가 없거나 만료/보류된 소유권 경로는 계속 보류한다. 따라서 12시간 전 정상 확인 기록만으로 모든 전송 경로가 성공한다고 보장하지 않는다.
+
+v3의 짧은 status 캐시와 upload session 검사를 늘리지 않는다. 24시간 허용으로 캠페인, challenge, 새 동의 catch-up/backfill, 재연결 또는 851 `unconfigured` 재발급을 시작하지 않는다. 851 재발급은 방금 받은 status가 현재 active connection/session/account/dataset을 확인한 기존 조건을 유지한다.
+
+### 연결 대기와 사용자 안내
+
+`CloudAvailability`의 영속 대기는 실제 429/503만 기록한다. Retry-After의 초/HTTP-date와 JSON 힌트를 따르며, 힌트가 없으면 300초 기준 ±20%에서 최대 1800초 기준까지 제한된 fallback을 사용한다. HTTP-date는 응답 Date를 기준으로 계산한다. 네트워크·timeout·408·500 등은 영속 점증에 넣지 않는다. 상위 게이트도 그 대기를 다시 만들지 않는다. foreground 시작/복귀/수동 ‘다시 확인’은 실행별 지연을 건너뛰고 status를 시도하지만 유효한 서버 대기와 공통 probe lease는 지킨다. 원인을 구분하지 않던 옛 transport 대기는 새 정책의 서버 지시로 간주하지 않는다. 오래된 probe 성공이 더 긴 새 서버 대기를 지우지 않는 보호를 유지한다.
+
+답변 알림의 접수·성공·일시 실패 공통 푸시를 제거했다. 이미 게시된 `notification-work/7302`는 Application/리스너 연결/워커의 안전한 시작 지점에서 취소한다. 저장 또는 작업 예약 자체가 실패해 Dart를 실행할 수 없을 때의 제한된 native 안내는 남긴다. 조치 푸시는 `UserActionNotifier`와 공통 `NativeUserAction` 게시 지점으로 모으며, 같은 범위/사유/KST 날짜에 대한 영속 claim을 원자적으로 먼저 저장한다. 서로 다른 엔진이 동시에 판단하거나 재시작해도 중복 게시하지 않는다. 권한이 없으면 claim을 소비하지 않고 앱 안 안내를 남긴다. 성공 재확인 후 해당 안내를 지우고, 다른 평가자가 활성 조치 목록을 재구성해도 독립된 게이트 사유를 잃지 않는다. 다른 계정의 목록/하루 제한도 상속하지 않는다.
+
+7일 안의 일시 실패에는 24시간/3회 실패 경고를 채택하지 않는다. ‘앱을 열면 바로 가져온다’는 약속도 하지 않는다. 7일 만료 뒤 다음 실행에서 실제 확인이 실패했을 때만 확인 조치를 안내한다. 실행되지 않은 시각에 자동으로 푸시가 생성된다고 보장하지 않는다. 만료 화면에는 인터넷 연결 뒤 ‘다시 확인’이라는 구체적인 행동을 제공한다.
+
+`SR_U2`의 제한된 진단은 실행/종료 사유, status 요청의 실제 raw submit 여부·HTTP 코드, 실제 정상 확인 나이, 서버 대기 연속 횟수·재시도 초, 현재 큐의 전후 건수만 남긴다. token, 회원·신고 번호, 원문, URL, 큐 범위 해시는 기록하지 않는다. `source`는 기존 process/isolate 진단 상관값이며 큐 범위가 아니다. Android의 실제 워커 실행 시각/Doze 효과는 별도 기기 시험으로 확인해야 한다. iOS의 Android 알림 리스너/WorkManager 및 기기 증명 어댑터 부재는 이 변경으로 해결하지 않는다. Dart의 같은 7일 판정과 앱 안 안내 외에 iOS 백그라운드/푸시 성공을 주장하지 않는다.
+
+일일 공식 로그인 점검의 실제 수동 로그인 사유도 별도 native 푸시를 만들지 않고 같은 UserActionNotifier 게시 경로로 보낸다. 기존 점검 요청의 72시간 간격은 영속 요청 시각으로 유지하며, 실제 공식 로그인 성공은 해당 조치를 해제한다. 커뮤니티 재확인 성공으로 공식 로그인 사유를 잘못 지우지 않는다.

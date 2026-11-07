@@ -116,7 +116,11 @@ void main() {
         // Same account logs in again; the server still says revoked.
         auth.setPhase(CommunityAccountPhase.connected);
         // 로그인 알림이 시작한 확인이 끝날 때까지(고정 100ms 는 부하가 큰 전체 실행에서 모자랐다 — 2026-10-22).
-        for (var i = 0; i < 100 && gate.state.state != 'consent_required'; i++) {
+        for (
+          var i = 0;
+          i < 100 && gate.state.state != 'consent_required';
+          i++
+        ) {
           await Future<void>.delayed(const Duration(milliseconds: 20));
         }
         // 그 확인의 남은 정리(context 끄기)까지 끝난 뒤 본다(진행 중이면 합류, 아니면 같은 결과로 한 번 더).
@@ -308,7 +312,7 @@ void main() {
     );
   });
 
-  group('72-hour grace seeded on upgrade', () {
+  group('dated seven-day grace migration on upgrade', () {
     test(
       'an existing user whose first status check fails offline is not locked',
       () async {
@@ -321,6 +325,12 @@ void main() {
             'grant_id': 'grant-1',
             'local_revoke': false,
             'suspended': false,
+            'status': {
+              ...status(),
+              'official_account': {
+                'dataset_key': datasetKeyForOfficialId('User@Example.com'),
+              },
+            },
             'transitions': [
               {
                 'state': 'ok',
@@ -343,49 +353,76 @@ void main() {
         expect(
           gate.canBrowse,
           isTrue,
-          reason: '이관된 last_g1 로 72시간 안에는 로컬 사용 허용',
+          reason: '같은 계정·자료의 실제 확인 시각을 보존해 7일 안에만 허용',
         );
         expect((await history())!['last_g1'], isNotNull);
       },
     );
 
-    test('the seed uses the first run (now), not the old transition time, and happens once', () async {
-      await ConsentHistory(store).storage.write(
-        key: ConsentHistory.key('fp-32hex'),
-        value: jsonEncode({
-          'result': 'ok',
-          'consent_state': 'active',
-          'transitions': [
-            {
-              'state': 'ok',
-              'at': DateTime.now().toUtc().subtract(const Duration(days: 90)).toIso8601String(),
+    test(
+      'migration preserves the real old timestamp and cannot renew an expired grace',
+      () async {
+        await ConsentHistory(store).storage.write(
+          key: ConsentHistory.key('fp-32hex'),
+          value: jsonEncode({
+            'result': 'ok',
+            'consent_state': 'active',
+            'status': {
+              ...status(),
+              'official_account': {
+                'dataset_key': datasetKeyForOfficialId('User@Example.com'),
+              },
             },
-          ],
-        }),
-      );
-      final server = FakeAccountServer(status: () => status())..statusFailures = 5;
-      final gate = makeGate(server);
-      await gate.refreshNow();
-      expect(gate.canBrowse, isTrue, reason: '오래된 사용자도 업그레이드 직후 오프라인에서 잠기지 않는다');
-      final h = (await history())!;
-      final at = (h['last_g1'] as Map)['at'] as int;
-      expect(DateTime.now().toUtc().millisecondsSinceEpoch - at, lessThan(60000));
-      expect(h['g1_seeded'], true);
-      // After a reset the evidence is gone and is never seeded again.
-      await ConsentHistory(store).clearG1('fp-32hex');
-      final after = (await history())!;
-      expect(after['last_g1'], isNull);
-      expect(after['reset_completed_at'], isNotNull);
-      expect(await ConsentHistory(store).seedLastG1('fp-32hex', '910001', null), isNull);
-    });
+            'transitions': [
+              {
+                'state': 'ok',
+                'source': 'server-status',
+                'at': DateTime.now()
+                    .toUtc()
+                    .subtract(const Duration(days: 90))
+                    .toIso8601String(),
+              },
+            ],
+          }),
+        );
+        final server = FakeAccountServer(status: () => status())
+          ..statusFailures = 5;
+        final gate = makeGate(server);
+        await gate.refreshNow();
+        expect(gate.canBrowse, isFalse, reason: '90일 전 확인을 지금 확인한 것으로 바꾸지 않는다');
+        final h = (await history())!;
+        final at = (h['last_g1'] as Map)['at'] as int;
+        expect(
+          DateTime.now().toUtc().millisecondsSinceEpoch - at,
+          greaterThan(const Duration(days: 89).inMilliseconds),
+        );
+        expect(h['g1_seeded'], isNot(true));
+        // After a reset the evidence is gone and is never seeded again.
+        await ConsentHistory(store).clearG1('fp-32hex');
+        final after = (await history())!;
+        expect(after['last_g1'], isNull);
+        expect(after['reset_completed_at'], isNotNull);
+        expect(
+          await ConsentHistory(store).seedLastG1('fp-32hex', '910001', null),
+          isNull,
+        );
+      },
+    );
 
     test('a history whose newest result is not active is not seeded', () async {
       for (final consent in ['revoked', 'outdated', 'none']) {
         await ConsentHistory(store).storage.write(
           key: ConsentHistory.key('fp-32hex'),
-          value: jsonEncode({'result': 'consent_required', 'consent_state': consent, 'transitions': []}),
+          value: jsonEncode({
+            'result': 'consent_required',
+            'consent_state': consent,
+            'transitions': [],
+          }),
         );
-        expect(await ConsentHistory(store).seedLastG1('fp-32hex', '910001', null), isNull);
+        expect(
+          await ConsentHistory(store).seedLastG1('fp-32hex', '910001', null),
+          isNull,
+        );
       }
     });
 

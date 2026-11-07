@@ -9,14 +9,16 @@ import 'package:sqflite/sqflite.dart';
 
 part 'account_change_guard.dart';
 
-enum SyncAdmissionReason { ownershipBlocked }
+enum SyncAdmissionReason { ownershipBlocked, communityBlocked }
 
 class SyncAdmissionDenied implements Exception {
   const SyncAdmissionDenied(this.reason);
   final SyncAdmissionReason reason;
   static const ownershipMessage = '공유 업로드가 보류됐어요. 운영자에게 문의해 주세요.';
   @override
-  String toString() => ownershipMessage;
+  String toString() => reason == SyncAdmissionReason.ownershipBlocked
+      ? ownershipMessage
+      : '계정이나 공유 동의를 확인해야 해요. 앱에서 다시 확인해 주세요.';
 }
 
 class _SyncOwner {
@@ -24,6 +26,7 @@ class _SyncOwner {
   bool lost = false;
   bool ownershipStopRequested = false;
   String generation = '0';
+  String? accessRevision;
   Map<String, Object?>? context;
   CommunityStore? store;
   bool Function()? stopRequested;
@@ -154,6 +157,13 @@ class SyncOperationAdmission {
         owner.lost = true;
         throw StateError('sync_context_changed');
       }
+    }
+    if (owner.accessRevision != null &&
+        (await owner.store!.meta('access_denial_revision_v1', executor) ??
+                '0') !=
+            owner.accessRevision) {
+      owner.lost = true;
+      throw StateError('sync_access_denied');
     }
     final gen = await owner.store!.meta('work_generation', executor);
     if ((gen ?? '0') != owner.generation) {
@@ -311,10 +321,15 @@ class SyncOperationAdmission {
     try {
       store = await (openStore?.call() ?? CommunityStore.open());
       owner.store = store;
+      if (await store.meta('access_explicit_denial_v1') != null) {
+        throw const SyncAdmissionDenied(SyncAdmissionReason.communityBlocked);
+      }
       if (await _ownershipBlocked(store)) {
         throw const SyncAdmissionDenied(SyncAdmissionReason.ownershipBlocked);
       }
       owner.generation = await store.meta('work_generation') ?? '0';
+      owner.accessRevision =
+          await store.meta('access_denial_revision_v1') ?? '0';
       owner.context = await store.activeContext();
       if (!await store.acquireLease(
         'personal_sync',

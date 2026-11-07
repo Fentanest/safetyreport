@@ -58,7 +58,7 @@ void main() {
       );
 
       // 1번째 실패로 첫 쿨다운을 만든다(n=1 → 300초, 지터 없음).
-      await CloudAvailability.shared!.failed();
+      await CloudAvailability.shared!.failed(statusCode: 503);
       final firstDeadline = await CloudAvailability.shared!.deadline();
       expect(firstDeadline, clock.add(const Duration(seconds: 300)));
 

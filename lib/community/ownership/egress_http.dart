@@ -24,10 +24,14 @@ Future<http.StreamedResponse> sendStreamedViaEgress({
   Future<bool> Function()? windowCurrent,
   SendBudget? budget,
   DateTime Function()? clock,
+  void Function()? onSubmitted,
 }) async {
   final base = origin.replaceFirst(RegExp(r'/+$'), '');
   final cloud = CloudAvailability.shared;
-  final probe = http.Request(packet.method, Uri.parse('$base/'));
+  final route = packet.route.startsWith('auth/')
+      ? '$base/${packet.route}'
+      : '$base/functions/v1/${packet.route}';
+  final probe = http.Request(packet.method, Uri.parse(route));
   final pass = await cloud?.admit(probe);
   if (pass?.refusal != null) return pass!.refusal!;
   final egress = OwnershipEgress(
@@ -53,6 +57,11 @@ Future<http.StreamedResponse> sendStreamedViaEgress({
     if (cloud != null && pass != null) await cloud.abandon(pass);
     rethrow;
   }
+  // Observation only, AFTER the unchanged fenced submit entered the raw sink.
+  // Refused admission/preparation never reaches this callback.
+  try {
+    onSubmitted?.call();
+  } catch (_) {}
   if (cloud == null || pass == null) return submission.response;
   return cloud.complete(pass, probe, () => submission.response);
 }
@@ -76,6 +85,7 @@ Future<http.Response> sendViaEgress({
   Future<bool> Function()? current,
   Future<bool> Function()? windowCurrent,
   DateTime Function()? clock,
+  void Function()? onSubmitted,
 
   /// Receives the ACTUAL in-flight request Future (no [timeout] applied): a
   /// logical timeout must not make the caller forget the real wire read (D77
@@ -93,6 +103,7 @@ Future<http.Response> sendViaEgress({
       current: current,
       windowCurrent: windowCurrent,
       clock: clock,
+      onSubmitted: onSubmitted,
     ),
   ))();
   onActual?.call(actual);

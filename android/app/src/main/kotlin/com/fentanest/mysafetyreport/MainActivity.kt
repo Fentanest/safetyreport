@@ -39,6 +39,13 @@ class MainActivity : FlutterFragmentActivity() {
     private var exportSource: java.io.File? = null
     private val EXPORT_REQUEST = 9136
     private var methodChannel: MethodChannel? = null
+    private val accessChanged = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == "flutter.community_access_revision_v1" || key == ClientGateGuard.PROCESSING_IDENTITY) {
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                methodChannel?.invokeMethod("communityAccessChanged", null)
+            }
+        }
+    }
     /**
      * 아직 Dart 가 받지 못한 알림 탭 이동 요청(SQ-B05). Dart 처리기가 없으면(notImplemented) 지우지 않고,
      * Dart 가 `dartReady` 를 보내면 다시 보낸다. Dart 는 메인 화면이 붙을 때까지 요청을 보관한다.
@@ -70,6 +77,7 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun onDestroy() {
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(accessChanged)
         fileExportChannel?.dispose()
         fileExportChannel = null
         if (SyncForegroundService.stoppedListener === syncStoppedListener) {
@@ -495,6 +503,7 @@ class MainActivity : FlutterFragmentActivity() {
 
         val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
         methodChannel = channel
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).registerOnSharedPreferenceChangeListener(accessChanged)
         syncStoppedListener = { owner, reason ->
             channel.invokeMethod("syncFgsStopped", mapOf("owner" to owner, "reason" to reason))
         }
@@ -634,6 +643,11 @@ class MainActivity : FlutterFragmentActivity() {
                     }
 
                     "showNotification" -> {
+                        if ((call.argument<String>("event_type") ?: "").startsWith("user_action_")) {
+                            NativeUserAction.publish(this, org.json.JSONObject(call.arguments as Map<*, *>))
+                            result.success(null)
+                            return@setMethodCallHandler
+                        }
                         val title = call.argument<String>("title") ?: "알림"
                         val body  = call.argument<String>("body")  ?: ""
                         val navTab = call.argument<Int>("nav_tab")

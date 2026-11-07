@@ -47,7 +47,7 @@ class _CloudDelayBannerState extends State<CloudDelayBanner> {
   Widget build(BuildContext context) {
     final gate = widget.gate;
     if (gate.writerConnectionDelayed) {
-      final waiting = gate.nextCloudAttempt?.isAfter(DateTime.now()) ?? false;
+      final waiting = gate.serverWaitActive;
       return SafeArea(
         bottom: false,
         child: Material(
@@ -82,7 +82,7 @@ class _CloudDelayBannerState extends State<CloudDelayBanner> {
             .clamp(0, 8640000);
     final clock =
         '${(seconds ~/ 60).toString().padLeft(2, '0')}:${(seconds % 60).toString().padLeft(2, '0')}';
-    final checking = seconds == 0 ? '연결 확인 대기 중' : '$clock 후 다시 확인';
+    final checking = seconds == 0 ? '잠시 뒤 다시 확인해요.' : '$clock 뒤 다시 확인해요.';
     return SafeArea(
       bottom: false,
       child: Material(
@@ -92,7 +92,7 @@ class _CloudDelayBannerState extends State<CloudDelayBanner> {
           child: SizedBox(
             width: double.infinity,
             child: Text(
-              '서버 연결 지연 · $checking · ${_pending > 0 ? '공유 대기 중 ($_pending건)' : '공유 대기 없음'}',
+              '서버에 연결하지 못했어요. $checking ${_pending > 0 ? '아직 못 보낸 신고 $_pending건' : '연결되면 공유 상태를 다시 확인해요.'}',
               style: Theme.of(context).textTheme.bodySmall,
             ),
           ),

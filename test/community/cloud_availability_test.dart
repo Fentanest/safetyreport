@@ -53,7 +53,7 @@ void main() {
       now: () => clock,
       random: const FixedRandom(0.0),
     );
-    await low.failed();
+    await low.failed(statusCode: 503);
     expect(
       await low.deadline(),
       clock.add(const Duration(seconds: 240)), // 300 * 0.8
@@ -74,7 +74,7 @@ void main() {
       now: () => clock,
       random: const FixedRandom(1.0),
     );
-    await high.failed();
+    await high.failed(statusCode: 503);
     expect(
       await high.deadline(),
       clock.add(const Duration(seconds: 360)), // 300 * 1.2
@@ -90,7 +90,7 @@ void main() {
       now: () => clock,
       random: const FixedRandom(),
     );
-    await foreground.failed(); // n=1 → 300초
+    await foreground.failed(statusCode: 503); // n=1 → 300초
     expect(await foreground.consecutiveFailures(), 1);
     expect(
       await foreground.deadline(),
@@ -106,7 +106,7 @@ void main() {
       now: () => clock,
       random: const FixedRandom(),
     );
-    await background.failed(); // n=2 → 600초
+    await background.failed(statusCode: 503); // n=2 → 600초
     expect(await background.consecutiveFailures(), 2);
     expect(
       await background.deadline(),
@@ -114,7 +114,7 @@ void main() {
     );
 
     clock = clock.add(const Duration(seconds: 601));
-    await foreground.failed(); // n=3 → 1200초(다시 foreground 인스턴스로)
+    await foreground.failed(statusCode: 503); // n=3 → 1200초(다시 foreground 인스턴스로)
     expect(await foreground.consecutiveFailures(), 3);
     expect(
       await foreground.deadline(),
@@ -131,9 +131,9 @@ void main() {
       random: const FixedRandom(),
     );
     CloudAvailability.shared = avail;
-    await avail.failed(); // n=1
+    await avail.failed(statusCode: 503); // n=1
     clock = clock.add(const Duration(seconds: 301));
-    await avail.failed(); // n=2 → 600초
+    await avail.failed(statusCode: 503); // n=2 → 600초
     expect(await avail.consecutiveFailures(), 2);
 
     clock = clock.add(const Duration(seconds: 601)); // n=2 쿨다운도 지남
@@ -144,7 +144,7 @@ void main() {
     expect(await avail.consecutiveFailures(), 0, reason: '성공하면 n=0');
     expect(await avail.coolingDown(), isFalse);
 
-    await avail.failed(); // 새 연속 실패: 다시 n=1 → 300초(점증이 이어지지 않는다)
+    await avail.failed(statusCode: 503); // 새 연속 실패: 다시 n=1 → 300초(점증이 이어지지 않는다)
     expect(await avail.consecutiveFailures(), 1);
     expect(await avail.deadline(), clock.add(const Duration(seconds: 300)));
   });
@@ -158,13 +158,13 @@ void main() {
       random: const FixedRandom(),
     );
     await avail.failed(
-      retryAfterSeconds: 50,
+      statusCode: 503, retryAfterSeconds: 50,
     ); // n=1: 점증 300 > Retry-After 50 → 300
     expect(await avail.deadline(), clock.add(const Duration(seconds: 300)));
 
     clock = clock.add(const Duration(seconds: 301));
     await avail.failed(
-      retryAfterSeconds: 5000,
+      statusCode: 503, retryAfterSeconds: 5000,
     ); // n=2: 점증 600 < Retry-After 5000 → 5000
     expect(await avail.deadline(), clock.add(const Duration(seconds: 5000)));
   });

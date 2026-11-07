@@ -68,7 +68,7 @@ void main() {
         if(kind!='snapshot')await gate.acceptSnapshot(OwnershipSnapshot('1',c.allowedCtl(kind=='blocked'?'3':'9'),const [],const []));
         if(kind=='blocked')await gate.accept({'account_upload':blocked()},OwnershipControlSource.status);
         if(kind=='fence'){PublicationFence.backend=const NativePublicationBackend();} // no channel => fail closed
-        if(kind=='cloud'){final cloud=CloudAvailability(f.base.store,'https://retry.invalid',now:()=>now);CloudAvailability.shared=cloud;await cloud.failed();}
+        if(kind=='cloud'){final cloud=CloudAvailability(f.base.store,'https://retry.invalid',now:()=>now);CloudAvailability.shared=cloud;await cloud.failed(statusCode: 503);}
         final q=ChallengeStore(f.base.store.db,v3StateScope(owner:data.account,dataset:data.dataset,local:f.scope['local'] as String));
         final transport=ChallengeHttpTransport(origin:'https://retry.invalid',publicKey:'p',client:MockClient((r)async {
           if(r.url.path.endsWith('/ownership-status')){
