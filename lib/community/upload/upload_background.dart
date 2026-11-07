@@ -1,3 +1,5 @@
+import '../gate/access_evidence.dart';
+import '../diagnostics/runtime_diagnostics.dart';
 import '../../services/app_storage_scope.dart';
 import '../cloud_availability.dart';
 import '../consent_history.dart';
@@ -8,8 +10,8 @@ import '../consent_catchup.dart';
 import '../../services/local_db_service.dart';
 // 백그라운드 isolate 용 업로드 조립 (background_login_check.dart 에서 호출).
 //
-// 포그라운드 T5 gate(위젯 바인딩·화면 상태)에 의존하지 않는다. 게이트 캐시가 유효 기간(600초) 안의 성공이면 그대로 쓰고,
-// 오래됐으면 [refreshGateHeadless] 로 중앙 상태를 제한적으로 다시 확인한다(설정·보안 저장소 세션·토큰 갱신·status 1회).
+// 포그라운드 T5 gate(위젯 바인딩·화면 상태)에 의존하지 않는다. 일반 업로드는 범위가 같은 실제 정상 확인의 24시간 증거를 검사하고,
+// 상태 확인은 [refreshGateHeadless] 로 중앙 상태를 제한적으로 다시 확인한다(설정·보안 저장소 세션·토큰 갱신·status 1회).
 // 연결 등록·rebind·takeover 같은 쓰기는 하지 않는다 — 그런 조치가 필요하면 앱이 열릴 때 포그라운드 게이트가 한다.
 import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
@@ -58,7 +60,7 @@ Future<UploadRunResult> uploadFromBackground(
   try {
     version = (await PackageInfo.fromPlatform()).version;
   } catch (_) {}
-  final gate = CacheGateCheck();
+  final gate = CacheGateCheck(store: store, background: true);
   final uploader = CommunityUploader(
     gate: gate,
     tokens: _BackgroundTokens(),
@@ -79,7 +81,7 @@ Future<UploadRunResult> uploadFromBackground(
 Future<bool> recoveryDue(CommunityStore store, {DateTime? now}) async {
   final config = CommunityAuthConfig.fromEnvironment;
   final uploader = CommunityUploader(
-    gate: CacheGateCheck(),
+    gate: CacheGateCheck(store: store, background: true),
     tokens: _BackgroundTokens(),
     appMode: () async => AppMode.standalone,
     supabaseUrl: config.supabaseUrl,
@@ -102,8 +104,21 @@ enum HeadlessGate {
   /// 명시적 거절(로그인 필요·동의 없음·정지) — 캐시에 기록하고 context 를 끈다. 업로드하지 않는다.
   blocked,
 
-  /// 연결 등록·rebind 등 포그라운드 조치가 필요하다 — 아무 것도 바꾸지 않고 끝낸다.
+  /// 연결 등록·rebind 등 포그라운드 조치가 필요하다 — 범위는 보존하고 캐시 재허용을 막는다.
   needsForeground,
+}
+
+class HeadlessObservation {
+  const HeadlessObservation(
+    this.result,
+    this.reason,
+    this.actualHttp,
+    this.httpStatus,
+  );
+  final HeadlessGate result;
+  final String reason;
+  final bool actualHttp;
+  final int? httpStatus;
 }
 
 /// 게이트 캐시가 오래됐을 때 백그라운드에서 중앙 상태를 한 번 다시 확인한다.
@@ -124,7 +139,41 @@ Future<HeadlessGate> refreshGateHeadless(
   Future<void> Function()? validateScope,
   Future<void> Function(String cache)? persistVerifiedCache,
   Future<String?> Function()? sessionMember,
+  Future<AccessBinding?> Function()? readBinding,
+  Future<void> Function(String identity)? persistIdentity,
+  void Function(HeadlessObservation observation)? observe,
 }) async {
+  final cfg = config ?? CommunityAuthConfig.fromEnvironment;
+  final clock = now ?? DateTime.now;
+  final p = prefs ?? await SharedPreferences.getInstance();
+  final evidence = AccessEvidence(store, p);
+  final accessAttempt = await evidence.begin();
+  var actualHttp = false;
+  int? httpStatus;
+  String? failureReason;
+  HeadlessGate finish(HeadlessGate result) {
+    final reason =
+        (result == HeadlessGate.transient ? failureReason : null) ??
+        switch (result) {
+          HeadlessGate.ok => 'normal',
+          HeadlessGate.transient => 'retry',
+          HeadlessGate.blocked => 'blocked',
+          HeadlessGate.needsForeground => 'needs_foreground',
+        };
+    observe?.call(HeadlessObservation(result, reason, actualHttp, httpStatus));
+    RuntimeDiagnostics.backgroundCheck(
+      reason,
+      actualHttp: actualHttp,
+      httpStatus: httpStatus,
+    );
+    return result;
+  }
+
+  Future<HeadlessGate> foreground() async {
+    await evidence.reject('needs_foreground');
+    return finish(HeadlessGate.needsForeground);
+  }
+
   final ownership = await OwnershipUploadGate.forStore(
     store,
     current: () async {
@@ -135,7 +184,9 @@ Future<HeadlessGate> refreshGateHeadless(
   final workGeneration = await store.meta('work_generation') ?? '0';
   final localDataset = await store.localDatasetId();
   Future<void> guardTx(DatabaseExecutor tx) async {
-    if ((await store.meta('work_generation', tx) ?? '0') != workGeneration ||
+    if ((await store.meta('access_denial_revision_v1', tx) ?? '0') !=
+            accessAttempt.denial ||
+        (await store.meta('work_generation', tx) ?? '0') != workGeneration ||
         await store.meta('revoke_pending', tx) != null ||
         await store.meta('local_dataset_id', tx) != localDataset) {
       throw StateError('headless_scope_changed');
@@ -147,10 +198,9 @@ Future<HeadlessGate> refreshGateHeadless(
     await guardTx(store.db);
   }
 
-  if (await CommunityReset.pending(store) != null) return HeadlessGate.blocked;
-  final cfg = config ?? CommunityAuthConfig.fromEnvironment;
-  final clock = now ?? DateTime.now;
-  final p = prefs ?? await SharedPreferences.getInstance();
+  if (await CommunityReset.pending(store) != null) {
+    return finish(HeadlessGate.blocked);
+  }
   Future<void> verified(String value) async {
     await guard();
     await store.transaction((tx) async {
@@ -169,7 +219,7 @@ Future<HeadlessGate> refreshGateHeadless(
     String? owner,
   }) async {
     await guard();
-    return _block(
+    final result = await _block(
       store,
       p,
       state,
@@ -178,9 +228,10 @@ Future<HeadlessGate> refreshGateHeadless(
       expectedWorkGeneration: workGeneration,
       owner: owner,
     );
+    return finish(result);
   }
 
-  if (!cfg.isConfigured) return HeadlessGate.needsForeground;
+  if (!cfg.isConfigured) return foreground();
   if (tokens == null) {
     CloudAvailability.shared ??= CloudAvailability(
       store,
@@ -189,21 +240,22 @@ Future<HeadlessGate> refreshGateHeadless(
     );
   }
   if (await CloudAvailability.shared?.coolingDown() ?? false) {
-    return HeadlessGate.transient;
+    failureReason = 'server_wait';
+    return finish(HeadlessGate.transient);
   }
   final CommunityTokenResult token;
   try {
     token = await (tokens ?? _BackgroundTokens()).getAccessTokenResult();
   } catch (_) {
-    return HeadlessGate.transient;
+    return finish(HeadlessGate.transient);
   }
   switch (token.status) {
     case CommunityTokenStatus.ok:
       break;
     case CommunityTokenStatus.temporarilyUnavailable:
-      return HeadlessGate.transient;
+      return finish(HeadlessGate.transient);
     case CommunityTokenStatus.notConfigured:
-      return HeadlessGate.needsForeground;
+      return foreground();
     case CommunityTokenStatus.notConnected:
       await guard();
       return block('kakao_required');
@@ -220,7 +272,7 @@ Future<HeadlessGate> refreshGateHeadless(
     final decoded = raw == null || raw.isEmpty ? null : jsonDecode(raw);
     stored = decoded is Map ? decoded.cast<String, Object?>() : null;
   } catch (_) {
-    return HeadlessGate.transient;
+    return finish(HeadlessGate.transient);
   }
   final accounts =
       client ??
@@ -230,20 +282,28 @@ Future<HeadlessGate> refreshGateHeadless(
       );
   final CommunityAccountStatus status;
   try {
-    status =
-        await accounts.status(
-              accessToken: token.accessToken!,
-              connectionId: stored?['connection_id'] as String?,
-            );
+    status = await accounts.status(
+      accessToken: token.accessToken!,
+      connectionId: stored?['connection_id'] as String?,
+      onSubmitted: () => actualHttp = true,
+    );
+    httpStatus = 200;
   } on CommunityAccountError catch (e) {
+    httpStatus = e.httpStatus;
+    failureReason = e.code == 'cloud_cooldown'
+        ? 'server_wait'
+        : (e.httpStatus != null
+              ? 'http_error'
+              : (e.code.contains('timeout') ? 'timeout' : 'net'));
     if (e.serviceUnavailable) {
       if (e.code != 'cloud_cooldown' &&
           !(await CloudAvailability.shared?.coolingDown() ?? false)) {
         await CloudAvailability.shared?.failed(
           retryAfterSeconds: e.retryAfterSeconds,
+          statusCode: e.httpStatus,
         );
       }
-      return HeadlessGate.transient;
+      return finish(HeadlessGate.transient);
     }
     if (e.isAuth) {
       await guard();
@@ -253,9 +313,9 @@ Future<HeadlessGate> refreshGateHeadless(
       await guard();
       return block(e.code == 'contributor_suspended' ? 'suspended' : e.code);
     }
-    return HeadlessGate.transient;
+    return finish(HeadlessGate.transient);
   } catch (_) {
-    return HeadlessGate.transient;
+    return finish(HeadlessGate.transient);
   }
   await guard();
   final next = evaluateGate(
@@ -265,8 +325,9 @@ Future<HeadlessGate> refreshGateHeadless(
     ageSeconds: 0,
   );
   final account = status.fingerprint;
-  if (account == null || (expectedOwner != null && account != expectedOwner)) {
-    return HeadlessGate.needsForeground;
+  if (account == null) return foreground();
+  if (expectedOwner != null && account != expectedOwner) {
+    return block('db_owner_mismatch');
   }
   await store.transaction((tx) async {
     await guardTx(tx);
@@ -285,6 +346,10 @@ Future<HeadlessGate> refreshGateHeadless(
   }
   await UploadPause.applyStatus(store, status.raw, now: clock());
   await UpdateRequirement.applyStatus(status.raw, prefs: p, now: clock());
+  if ((await UpdateRequirement.load(p)).locked) return block('update_required');
+  if (ClientNotice.current.value?['level'] == 'required') {
+    return block('client_upgrade_required');
+  }
   final previous = await ConsentHistory(store).latest(account);
   final member = sessionMember != null
       ? await sessionMember()
@@ -324,6 +389,7 @@ Future<HeadlessGate> refreshGateHeadless(
       owner: clientMode ? account : null,
     );
   }
+  await guard();
   await ConsentHistory(store).event(
     account,
     next.state,
@@ -350,23 +416,26 @@ Future<HeadlessGate> refreshGateHeadless(
     // Client is a reader: never require/register a Standalone writer or personal DB.
     // The phone's own session/consent is still checked; the PC gates its crawl separately.
     if (status.hasOfficialAccount && !status.officialAccountValid) {
-      return HeadlessGate.needsForeground;
+      return foreground();
     }
     if (tokens == null &&
         await CommunityAuthService.instance.sessionFingerprint() != account) {
-      return HeadlessGate.needsForeground;
+      return foreground();
     }
     await guard();
     await verified(
       jsonEncode({
         'state': 'ok',
+        'last_success_at': clock().millisecondsSinceEpoch,
         'owner': account,
         'verified_at': clock().millisecondsSinceEpoch,
       }),
     );
-    return HeadlessGate.ok;
+    return finish(HeadlessGate.ok);
   }
   final conn = status.connection;
+  if (conn?['status'] == 'superseded') return block('writer_superseded');
+  if (conn?['status'] == 'suspended') return block('connection_suspended');
   final ctx = await store.context();
   // Production validates current login and PERSONAL DB owner before restoring
   // an inactive writer. Injectable token sources are isolated test fixtures.
@@ -389,7 +458,7 @@ Future<HeadlessGate> refreshGateHeadless(
       ctx['contributor_fingerprint'] == status.fingerprint &&
       (!status.hasOfficialAccount ||
           status.officialDatasetKey == ctx['dataset_key']);
-  if (!usable) return HeadlessGate.needsForeground;
+  if (!usable) return foreground();
   await guard();
   await store.transaction((tx) async {
     await guardTx(tx);
@@ -416,6 +485,9 @@ Future<HeadlessGate> refreshGateHeadless(
           ? datasetKeyForOfficialId(localId)
           : ctx['dataset_key'] as String?,
       expectedWorkGeneration: workGeneration,
+      expectedAccessRevision: accessAttempt.denial,
+      expectedNativeRevision: accessAttempt.nativeRevision,
+      successfulAt: clock(),
       session: tokens == null
           ? await CommunityAuthService.instance.sessionConnectedAt()
           : null,
@@ -429,14 +501,45 @@ Future<HeadlessGate> refreshGateHeadless(
     await ConsentCatchup(store).schedule((await store.activeContext())!);
   }
   await guard();
+  final binding =
+      await (readBinding?.call() ??
+          AccessBinding.current(
+            store,
+            p,
+            namespace: projectNamespace(cfg.supabaseUrl),
+          ));
+  if (binding != null) {
+    final confirmed = await evidence.confirm(
+      binding,
+      accessAttempt,
+      clock(),
+      current: () async {
+        await validateScope?.call();
+        return true;
+      },
+      publishIdentity: persistIdentity,
+      adoptLegacyQueue: await evidence.canAdoptLegacyQueue(
+        binding,
+        previous,
+        clock(),
+      ),
+      uploadVerified:
+          conn['status'] == 'active' &&
+          conn['bound_to_current_session'] == true &&
+          conn['connection_id'] == binding.context['connection_id'],
+    );
+    if (!confirmed) return finish(HeadlessGate.blocked);
+  }
+  await guard();
   await verified(
     jsonEncode({
       'state': 'ok',
+      'last_success_at': clock().millisecondsSinceEpoch,
       'owner': status.fingerprint,
       'verified_at': clock().millisecondsSinceEpoch,
     }),
   );
-  return HeadlessGate.ok;
+  return finish(HeadlessGate.ok);
 }
 
 /// 헤드리스 소프트 리셋: 포그라운드 softReset 과 같게 원격 철회 이력(remote-reset, localRevoke)을 남긴 뒤 리셋을 마친다.
@@ -476,6 +579,10 @@ Future<HeadlessGate> _block(
   }
 
   await check(store.db);
+  await AccessEvidence(store, prefs).reject(
+    explicitAccessDenial(state) ? state : 'needs_foreground',
+    expectedWorkGeneration: expectedWorkGeneration,
+  );
   final ctx = await store.context();
   final account = ctx?['contributor_fingerprint'] as String?;
   if (record && account != null) {
@@ -502,7 +609,14 @@ Future<HeadlessGate> _block(
       // A Client lock keeps the owner so the notification worker can resume once the PC allows it.
       jsonEncode({
         'state': state,
-        'owner': ?owner,
+        'owner':
+            owner ??
+            AccessEvidence.decode(
+              prefs.getString(processingIdentityKey),
+            )?['owner'],
+        'last_success_at': AccessEvidence.decode(
+          prefs.getString(processingIdentityKey),
+        )?['last_success_at'],
         'verified_at': at.millisecondsSinceEpoch,
       }),
     );

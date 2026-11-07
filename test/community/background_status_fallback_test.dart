@@ -1,0 +1,340 @@
+// Real legacy uploader + auth authority + complete ownership snapshot. Only the
+// external principal store, personal-DB binding and HTTP peer are fixtures.
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:safetyreport/community/auth/auth_commit_fence.dart';
+import 'package:safetyreport/community/capture/community_capture.dart';
+import 'package:safetyreport/community/capture/raw_ingest.dart';
+import 'package:safetyreport/community/cloud_availability.dart';
+import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/gate/access_evidence.dart';
+import 'package:safetyreport/community/ownership/common_status.dart';
+import 'package:safetyreport/community/ownership/upload_gate.dart';
+import 'package:safetyreport/community/upload/community_schedule.dart';
+import 'package:safetyreport/community/upload/community_uploader.dart';
+import 'package:safetyreport/models/app_mode.dart';
+import 'package:safetyreport/services/community_auth_service.dart';
+import 'uploader_test.dart' as u;
+import 'ownership/support_summary_test.dart' show blocked;
+import 'package:safetyreport/community/v3/wire.dart' show v3SourceKey;
+
+const owner = '33333333-3333-4333-8333-333333333333';
+Map<String, Object?> control(String revision) => {
+  'state': 'allowed',
+  'reason': null,
+  'inquiry_id': null,
+  'revision': revision,
+  'blocked_at': null,
+};
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late CommunityStore store;
+  late SharedPreferences prefs;
+  late DateTime clock;
+  late AccessBinding binding;
+  late OwnershipUploadGate ownership;
+  late String event;
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({
+      CommunityAuthService.sessionKey: jsonEncode({
+        'v': 1,
+        'state': 'active',
+        'user_id': owner,
+        'login_instance': 'login-1',
+        'access_token': 'synthetic',
+        'refresh_token': 'synthetic',
+        'expires_at': 9999999999,
+        'connected_at': '2026-11-08T00:00:00Z',
+        'kakao_id': 'synthetic-member',
+      }),
+    });
+    clock = DateTime.now().toUtc();
+    store = await u.openStore();
+    var ctx = (await store.context())!;
+    await store.setContext({
+      for (final key in contextFields) key: ctx[key],
+      'contributor_fingerprint': await CommunityAuthService.instance
+          .sessionFingerprint(),
+    });
+    ctx = (await store.context())!;
+    await store.setMeta('db_incarnation', 'fallback-db');
+    await store.db.execute(AuthCommitFence.schema);
+    await store.db.insert('auth_authority', {
+      'id': 1,
+      'format_version': 1,
+      'db_incarnation': 'fallback-db',
+      'auth_generation': 1,
+      'phase': 'stable',
+      'owner_id': owner,
+      'login_instance': 'login-1',
+    });
+    prefs = await SharedPreferences.getInstance();
+    binding = AccessBinding(
+      namespace: u.kNs,
+      owner: ctx['contributor_fingerprint'] as String,
+      memberKey: 'synthetic',
+      dataset: 'ds1',
+      local: await store.localDatasetId(),
+      database: 'fallback-db',
+      login: 'login-1',
+      configuration: 0,
+      context: ctx,
+    );
+    final evidence = AccessEvidence(store, prefs);
+    expect(
+      await evidence.confirm(
+        binding,
+        await evidence.begin(),
+        clock.subtract(const Duration(hours: 12)),
+        current: () async => true,
+        uploadVerified: true,
+      ),
+      true,
+    );
+    ownership = (await OwnershipUploadGate.forStore(
+      store,
+      clock: () => clock.subtract(const Duration(minutes: 30)),
+    ))!;
+    expect(
+      await ownership.acceptSnapshot(
+        OwnershipSnapshot('3', control('3'), [], []),
+      ),
+      true,
+    );
+    await store.setMeta(
+      'ingest_status',
+      jsonEncode({
+        'consent': {
+          'state': 'active',
+          'grant_id': ctx['consent_grant_id'],
+          'policy_version': ctx['policy_version'],
+        },
+        'ingest': {
+          'contracts': [1, 2],
+          'raw_policy_version': ctx['policy_version'],
+        },
+      }),
+    );
+    final cap = await capture(
+      u.adapter('수용'),
+      scope: await UploadScope.read(projectNamespace: u.kNs, store: store),
+      sourceReportId: 'synthetic-report',
+      trigger: 'realtime',
+      store: store,
+      rawDetailSnapshot: rawSnapshot(
+        '{"result":{"C_NO":"synthetic-report"}}',
+        '2026-11-08T00:00:00Z',
+        'synthetic',
+        {},
+      ),
+    );
+    event = cap.eventId!;
+    await markPersonalSave(event, true, store: store);
+    CommunityUploader.stagingBranchForTest = false;
+    CloudAvailability.shared = CloudAvailability(
+      store,
+      'https://example.supabase.co',
+    );
+  });
+  tearDown(() async {
+    CommunityUploader.stagingBranchForTest = null;
+    CloudAvailability.shared = null;
+    await u.closeStore(store);
+  });
+
+  for (final status in [500, 403]) {
+    test(
+      'status $status: legacy fallback keeps real ownership and server revision fences',
+      () async {
+        final gate = CacheGateCheck(
+          store: store,
+          background: true,
+          now: () => clock,
+          readBinding: () async => binding,
+        );
+        var discoveries = 0, ingests = 0;
+        final client = MockClient((request) async {
+          if (request.url.path.endsWith('/community-account/status')) {
+            discoveries++;
+            return http.Response(
+              jsonEncode({
+                'error': {
+                  'code': status == 403 ? 'consent_revoked' : 'server_error',
+                  'retryable': status == 500,
+                },
+              }),
+              status,
+            );
+          }
+          if (request.url.path.endsWith('/community-ingest')) {
+            ingests++;
+            final body =
+                jsonDecode(
+                      utf8.decode(
+                        request.headers['content-encoding'] == 'gzip'
+                            ? gzip.decode(request.bodyBytes)
+                            : request.bodyBytes,
+                      ),
+                    )
+                    as Map;
+            expect(body['account_control_revision'], '3');
+            return http.Response(
+              jsonEncode({
+                'protocol': 2,
+                'request_id': 'synthetic',
+                'results': [u.ackFor(event, 'stored')],
+              }),
+              200,
+            );
+          }
+          throw StateError('unexpected fixture route');
+        });
+        final uploader = CommunityUploader(
+          gate: gate,
+          tokens: u.FakeTokens(),
+          appMode: () async => AppMode.standalone,
+          supabaseUrl: 'https://example.supabase.co',
+          publishableKey: 'synthetic',
+          clientVersion: '2.7.0',
+          httpClient: client,
+          openStore: () async => store,
+          now: () => clock,
+          sleep: (_) async {},
+        );
+        await uploader.requestCommunityUpload('recovery');
+        await gate.flush();
+        expect(discoveries, greaterThan(0));
+        expect(ingests, status == 500 ? 1 : 0);
+        final row = (await store.db.query(
+          'source_journal',
+          where: 'event_id=?',
+          whereArgs: [event],
+        )).single;
+        expect(row['ack_status'], status == 500 ? 'stored' : isNull);
+        expect(await CloudAvailability.shared!.coolingDown(), false);
+        if (status == 403) expect(await gate.requireFresh(), false);
+      },
+    );
+  }
+
+  test(
+    'twelve-hour access evidence cannot renew the one-hour ownership view',
+    () async {
+      final expired = (await OwnershipUploadGate.forStore(
+        store,
+        clock: () => clock.subtract(const Duration(hours: 2)),
+      ))!;
+      expect(
+        await expired.acceptSnapshot(
+          OwnershipSnapshot('4', control('4'), [], []),
+        ),
+        true,
+      );
+      final gate = CacheGateCheck(
+        store: store,
+        background: true,
+        now: () => clock,
+        readBinding: () async => binding,
+      );
+      var ingests = 0;
+      final uploader = CommunityUploader(
+        gate: gate,
+        tokens: u.FakeTokens(),
+        appMode: () async => AppMode.standalone,
+        supabaseUrl: 'https://example.supabase.co',
+        publishableKey: 'synthetic',
+        clientVersion: '2.7.0',
+        openStore: () async => store,
+        now: () => clock,
+        sleep: (_) async {},
+        httpClient: MockClient((request) async {
+          if (request.url.path.endsWith('/community-ingest')) ingests++;
+          return http.Response(
+            '{"error":{"code":"server_error","retryable":true}}',
+            500,
+          );
+        }),
+      );
+      await uploader.requestCommunityUpload('recovery');
+      expect(ingests, 0);
+      expect(
+        (await store.db.query(
+          'source_journal',
+          where: 'event_id=?',
+          whereArgs: [event],
+        )).single['ack_status'],
+        isNull,
+      );
+      expect(await store.db.query('outbox'), isNotEmpty);
+    },
+  );
+  for (final kind in ['blocked_control', 'excluded_report']) {
+    test('24h fallback preserves existing ownership $kind', () async {
+      if (kind == 'blocked_control') {
+        await ownership.accept({
+          'account_upload': blocked(),
+        }, OwnershipControlSource.denial);
+      } else {
+        await ownership.acceptSnapshot(
+          OwnershipSnapshot('4', control('4'), [
+            OwnershipExclusion.parse({
+              'exclusion_id': '44444444-4444-4444-8444-444444444441',
+              'report_ref': {
+                'source_system': 'safetyreport',
+                'source_report_key': v3SourceKey('synthetic-report'),
+                'report_number': 'SPP-202611-00000001',
+              },
+              'reason': 'operator_excluded',
+              'revision': '1',
+              'created_at': clock.toIso8601String(),
+            }),
+          ], []),
+        );
+      }
+      final gate = CacheGateCheck(
+        store: store,
+        background: true,
+        now: () => clock,
+        readBinding: () async => binding,
+      );
+      var ingests = 0;
+      final uploader = CommunityUploader(
+        gate: gate,
+        tokens: u.FakeTokens(),
+        appMode: () async => AppMode.standalone,
+        supabaseUrl: 'https://example.supabase.co',
+        publishableKey: 'synthetic',
+        clientVersion: '2.7.0',
+        openStore: () async => store,
+        now: () => clock,
+        sleep: (_) async {},
+        httpClient: MockClient((request) async {
+          if (request.url.path.endsWith('/community-ingest')) ingests++;
+          return http.Response(
+            '{"error":{"code":"server_error","retryable":true}}',
+            500,
+          );
+        }),
+      );
+      await uploader.requestCommunityUpload('recovery');
+      expect(ingests, 0);
+      expect(
+        (await store.db.query(
+          'source_journal',
+          where: 'event_id=?',
+          whereArgs: [event],
+        )).single['ack_status'],
+        isNull,
+      );
+      expect(await store.db.query('outbox'), isNotEmpty);
+    });
+  }
+}

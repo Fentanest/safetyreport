@@ -3,6 +3,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
@@ -100,6 +101,7 @@ void main() {
 
     setUp(() async {
       setUpSecureStorage();
+      SharedPreferences.setMockInitialValues({});
       tmp = await Directory.systemTemp.createTemp('techlog_gate_test');
       dbPath = '${tmp.path}/community.db';
       store = await CommunityStore.open(
@@ -141,7 +143,11 @@ void main() {
       expect(fresh.canEnter, isFalse);
       expect(fresh.state, 'cloud_unavailable');
       expect(gate.notice, CommunityGate.cloudUnavailableMessage);
-      expect(gate.state.canEnter, isFalse, reason: '2026-10-06 확정 계약: 성공 캐시로 클라우드 대조 실패를 우회하지 않음');
+      expect(
+        gate.state.canEnter,
+        isFalse,
+        reason: '2026-10-06 확정 계약: 성공 캐시로 클라우드 대조 실패를 우회하지 않음',
+      );
       expect(await store.activeContext(), isNull);
     });
   });

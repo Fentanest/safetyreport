@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../services/sync_engine.dart' show SyncEngine;
+import '../community/gate/access_evidence.dart' show AccessEvidence;
 
 /// MainActivity 가 보내는 `navigateToTab` 요청(알림 탭·런처 바로가기·감지 알림).
 @immutable
@@ -73,6 +74,9 @@ class NativeCallRouter {
 
   Future<dynamic> _handle(MethodCall call) async {
     switch (call.method) {
+      case 'communityAccessChanged':
+        AccessEvidence.notifyChanged();
+        return null;
       case 'syncFgsStopped':
         final args = call.arguments;
         SyncEngine.onNativeFgsStopped(

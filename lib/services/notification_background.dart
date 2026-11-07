@@ -1,4 +1,12 @@
 import 'dart:convert';
+import 'package:workmanager/workmanager.dart';
+import '../community/gate/access_evidence.dart';
+import '../community/diagnostics/runtime_diagnostics.dart';
+import '../community/notify/user_action_notifier.dart';
+import '../community/upload/community_schedule.dart'
+    show communityPeriodicTaskName;
+import 'notification_access.dart';
+import 'native_work_scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -24,20 +32,22 @@ const _legacyUncertainPrefix = 'crawl_legacy_enqueue_uncertain.';
 
 /// A separate FlutterEngine owns this entry point; there is no Activity/Provider.
 Future<void> runNotificationBackground() async {
-  // 바인딩을 먼저: PackageInfo 의 플랫폼 채널은 바인딩 전에는 실패해 버전이 null 이 된다(R1-8).
   WidgetsFlutterBinding.ensureInitialized();
-  await AppVersion.load(); // 필수 버전 판정·버전 헤더(CLIENT-RULES 6절)
+  RuntimeDiagnostics.backgroundCheck('started');
+  await AppVersion.load();
   var success = false;
+  var outcome = 'bootstrap_failed';
+  final startedAt = DateTime.now();
+  int? pendingBefore, pendingAfter;
   try {
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();
     if (!await SecureStorageMigration.isDone(prefs)) return;
-    // BL-1: 화면 없는 알림 엔진도 main·WorkManager 와 같은 번들 SQLite 로 DB 를 연다(기기 SQLite 와 섞지 않음).
     await BundledSqlite.initialize();
-    final initialScope = await _channel.invokeMethod<String>(
+    var initialScope = await _channel.invokeMethod<String>(
       'notificationWorkScope',
     );
-    Future<void> checkScope() async {
+    Future<void> checkNativeScope() async {
       if (initialScope == null ||
           await _channel.invokeMethod<String>('notificationWorkScope') !=
               initialScope) {
@@ -45,45 +55,139 @@ Future<void> runNotificationBackground() async {
       }
     }
 
-    final cache = jsonDecode(
-      prefs.getString('community_gate_cache_v1') ?? '{}',
+    Future<void> publishIdentity(String value) async {
+      await checkNativeScope();
+      initialScope = await _channel.invokeMethod<String>(
+        'notificationWorkCommitIdentity',
+        {'identity': value},
+      );
+      if (initialScope == null) throw StateError('notification_scope_changed');
+    }
+
+    Future<void> publishCache(String value) => _channel.invokeMethod<void>(
+      'notificationWorkCommitGateCache',
+      {'cache': value},
     );
-    final owner = cache is Map ? cache['owner'] : null;
-    if (owner is! String || owner.isEmpty) return;
+
     final standalone = prefs.getString(AppPrefsKeys.appMode) == 'standalone';
     if (standalone &&
         (prefs.getBool(AppPrefsKeys.standaloneDemoMode) ?? false)) {
       return;
     }
     final store = await CommunityStore.open();
-    final gate = await refreshGateHeadless(
-      store,
-      prefs: prefs,
-      clientMode: !standalone,
-      expectedOwner: owner,
-      validateScope: checkScope,
-      persistVerifiedCache: (value) => _channel.invokeMethod<void>(
-        'notificationWorkCommitGateCache',
-        {'cache': value},
-      ),
-    );
-    if (gate != HeadlessGate.ok) return;
-    // 필수 버전 잠금(CLIENT-RULES 6절): 크롤·동기화를 하지 않는다(게이트가 막힌 때와 같게 끝낸다).
-    if ((await UpdateRequirement.load(prefs)).locked) return;
-    await checkScope();
     if (standalone) {
+      String? bindingFailure;
+      Future<AccessBinding?> readBinding() async {
+        bindingFailure = null;
+        return AccessBinding.current(
+          store,
+          prefs,
+          onBlocked: (reason) => bindingFailure = reason,
+        );
+      }
+
+      final beforeBinding = await readBinding();
+      final decision = await verifyNotificationAccess(
+        store: store,
+        prefs: prefs,
+        readBinding: readBinding,
+        bindingFailure: () => bindingFailure,
+        publishIdentity: publishIdentity,
+        refresh: (observe) => refreshGateHeadless(
+          store,
+          prefs: prefs,
+          expectedOwner: beforeBinding?.owner,
+          validateScope: checkNativeScope,
+          persistIdentity: publishIdentity,
+          persistVerifiedCache: publishCache,
+          observe: observe,
+        ),
+      );
+      outcome = decision.reason;
+      if (!decision.allowed) return;
+      final binding = await readBinding();
+      if (binding == null) return;
+      Future<void> checkDrainScope() async {
+        await checkNativeScope();
+        final current = await readBinding();
+        if (current?.identity != binding.identity ||
+            current == null ||
+            !contextFields.every(
+              (key) => current.context[key] == binding.context[key],
+            ) ||
+            await AccessEvidence(store, prefs).valid(binding, DateTime.now()) ==
+                null) {
+          throw StateError('notification_access_changed');
+        }
+      }
+
+      await checkDrainScope();
+      if (decision.journalOnly) {
+        await prepareNotificationJournal(store, prefs, binding);
+      }
       SyncEngine.rebuildBlocks = () => headlessRebuildRequired(store, prefs);
-      if (await SyncEngine.rebuildBlocks!()) return;
+      if (await SyncEngine.rebuildBlocks!()) {
+        outcome = 'needs_foreground';
+        await UserActionNotifier.setAccessAction(
+          UserActionNotifier.reasonCommunityBlocked,
+        );
+        return;
+      }
       SyncEngine.localAccessAllowed = () async {
-        await checkScope();
+        await checkDrainScope();
         return true;
       };
+      pendingBefore = await _channel.invokeMethod<int>(
+        'notificationWorkPendingCount',
+      );
+      final actionScope = await UserActionNotifier.processingScope();
       await StandaloneAuthService.reloadStatus();
       await StandaloneAutoSyncService.drainIfPending(
         backgroundWorker: true,
-        validateScope: checkScope,
+        validateScope: checkDrainScope,
       );
+      await checkDrainScope();
+      await StandaloneAuthService.reloadStatus();
+      await checkDrainScope();
+      final official = StandaloneAuthService.status.value;
+      if (official != null && !official.at.isBefore(startedAt)) {
+        await UserActionNotifier.setOfficialLoginRequired(
+          official.needsManualLogin,
+          expectedScope: actionScope,
+        );
+        if (official.needsManualLogin) outcome = 'official_login_required';
+      }
+      // Collection is not an upload permit. The separate worker rechecks the
+      // independent 24h/scope/ownership/server requirements when it runs.
+      try {
+        await const NativeWorkScheduler().registerOneOffTask(
+          'community-upload-wake-v3',
+          communityPeriodicTaskName,
+          constraints: Constraints(networkType: NetworkType.connected),
+          existingWorkPolicy: ExistingWorkPolicy.keep,
+        );
+      } catch (_) {
+        /* Pending reports and journals remain durable. */
+      }
     } else {
+      // Legacy compatibility does not gain a seven-day upload/collection permit.
+      final cache = AccessEvidence.decode(
+        prefs.getString('community_gate_cache_v1'),
+      );
+      final owner = cache?['owner'];
+      if (owner is! String || owner.isEmpty) return;
+      final gate = await refreshGateHeadless(
+        store,
+        prefs: prefs,
+        clientMode: true,
+        expectedOwner: owner,
+        validateScope: checkNativeScope,
+        persistVerifiedCache: publishCache,
+      );
+      if (gate != HeadlessGate.ok ||
+          (await UpdateRequirement.load(prefs)).locked) {
+        return;
+      }
       await ServerContract.loadProductVersion();
       final baseUrl = prefs.getString(AppPrefsKeys.baseUrl) ?? '';
       final apiKey = prefs.getString(AppPrefsKeys.apiKey) ?? '';
@@ -95,20 +199,52 @@ Future<void> runNotificationBackground() async {
           baseUrl: baseUrl,
           apiKey: apiKey,
           client: client,
-          checkScope: checkScope,
+          checkScope: checkNativeScope,
         );
       } finally {
         client.close();
       }
     }
-    await checkScope();
+    await checkNativeScope();
+    pendingAfter = await _channel.invokeMethod<int>(
+      'notificationWorkPendingCount',
+    );
     success =
         await _channel.invokeMethod<bool>('notificationWorkPending') == false;
-  } catch (_) {
-    // Never include account, notification contents, URL or credentials in logs.
+    if (standalone &&
+        (await _channel.invokeMethod<int>('notificationWorkUnverifiedCount') ??
+                0) >
+            0) {
+      success = false;
+      outcome = 'needs_foreground';
+      await UserActionNotifier.setAccessAction(
+        UserActionNotifier.reasonCommunityBlocked,
+      );
+    }
+    if (outcome != 'official_login_required' && outcome != 'needs_foreground') {
+      outcome = success ? 'drained' : 'retry';
+    }
+  } catch (error) {
+    outcome =
+        error is StateError &&
+            const {
+              'notification_scope_changed',
+              'notification_access_changed',
+              'headless_scope_changed',
+              'sync_context_changed',
+              'sync_access_denied',
+            }.contains(error.message)
+        ? 'scope_changed'
+        : 'retry';
   } finally {
+    RuntimeDiagnostics.backgroundCheck(
+      outcome,
+      pendingBefore: pendingBefore,
+      pendingAfter: pendingAfter,
+    );
     await _channel.invokeMethod<void>('notificationWorkFinish', {
       'success': success,
+      'reason': outcome,
     });
   }
 }

@@ -48,6 +48,7 @@ void main() {
   late FakeAccountServer server;
   late CommunityGate gate;
   late bool superseded;
+  late bool connectionSuspended;
   late int registrations;
   late List<Map<String, Object?>> notifications;
 
@@ -76,6 +77,7 @@ void main() {
     );
     auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);
     superseded = true;
+    connectionSuspended = false;
     registrations = 0;
     notifications = [];
     ReportEnv.now = () => DateTime.utc(2026, 11, 6, 3);
@@ -94,7 +96,11 @@ void main() {
       status: () => statusJson()
         ..['connection'] = {
           'connection_id': superseded ? 'old-connection' : 'conn-1',
-          'status': superseded ? 'superseded' : 'active',
+          'status': connectionSuspended
+              ? 'suspended'
+              : superseded
+              ? 'superseded'
+              : 'active',
           'bound_to_current_session': true,
           'last_accepted_revision': 0,
         },
@@ -197,6 +203,30 @@ void main() {
   );
 
   test(
+    'suspended connection never grants read grace, including after restart',
+    () async {
+      superseded = false;
+      connectionSuspended = true;
+      await gate.refreshNow();
+      expect(gate.canBrowse, isFalse);
+      expect(await gate.requireLocalAccess(), isFalse);
+      expect(await store.activeContext(), isNull);
+      server.statusFailures = 5;
+      await gate.refreshNow();
+      expect(gate.canBrowse, isFalse);
+      gate.dispose();
+      gate = makeGate();
+      CommunityWiring.gate = gate;
+      await gate.refreshNow();
+      expect(gate.canBrowse, isFalse);
+      server.statusFailures = 0;
+      connectionSuspended = false;
+      await gate.refreshNow();
+      expect(gate.canBrowse, isTrue);
+    },
+  );
+
+  test(
     'headless uploader reads superseded flag even if its ordinary gate cache is still fresh',
     () async {
       final prefs = await SharedPreferences.getInstance();
@@ -224,6 +254,12 @@ void main() {
       server.statusFailures = 5;
       await gate.refreshNow();
       expect(gate.writerSuperseded, isTrue);
+      expect(
+        gate.canBrowse,
+        isFalse,
+        reason: 'known writer refusal must outrank outage grace',
+      );
+      expect(await gate.requireLocalAccess(), isFalse);
       server.statusFailures = 0;
       await gate.refreshNow();
       server.registerThrows = {'code': 'busy', 'retryable': true};

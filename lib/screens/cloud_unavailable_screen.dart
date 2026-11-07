@@ -22,17 +22,24 @@ class CloudUnavailableScreen extends StatelessWidget {
                 children: [
                   const Icon(Icons.cloud_off, size: 48),
                   const SizedBox(height: 20),
-                  const Text(
-                    CommunityGate.cloudUnavailableMessage,
+                  Text(
+                    gate.notice ?? CommunityGate.cloudUnavailableMessage,
                     textAlign: TextAlign.center,
                   ),
                   const SizedBox(height: 12),
                   const Text(
-                    '잠시 기다리면 자동으로 다시 연결합니다.',
+                    '인터넷 연결을 확인한 뒤 다시 확인을 눌러 주세요. 자동으로도 다시 시도해요.',
                     textAlign: TextAlign.center,
                   ),
                   const SizedBox(height: 20),
                   CloudDelayBanner(gate: gate),
+                  const SizedBox(height: 16),
+                  FilledButton(
+                    onPressed: gate.isChecking || gate.serverWaitActive
+                        ? null
+                        : () => gate.retryCloud(),
+                    child: const Text('다시 확인'),
+                  ),
                 ],
               ),
             ),

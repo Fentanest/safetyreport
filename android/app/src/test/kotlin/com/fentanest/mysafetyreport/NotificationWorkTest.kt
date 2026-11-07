@@ -103,15 +103,14 @@ class NotificationWorkTest {
         assertEquals(ListenableWorker.Result.success(), future.get())
     }
 
-    private fun assertUncertainNotice() {
-        assertEquals(1, notices.activeNotifications.size)
-        assertEquals("크롤링 접수 확인 필요", notices.activeNotifications.single().notification.extras.getString("android.title"))
+    private fun assertNoProcessingNotice() {
+        assertTrue(notices.activeNotifications.isEmpty())
     }
 
-    @Test fun dismissedNoticeDoesNotReturnOnPeriodicIdleRunsAfterRestart() {
+    @Test fun retriesRemainQuietAfterRestart() {
         uncertain("a")
         finish()
-        assertUncertainNotice()
+        assertNoProcessingNotice()
         notices.cancelAll() // User dismisses the notice.
         resetStore()
         store = ProcessingInboxStore.get(context)
@@ -120,18 +119,18 @@ class NotificationWorkTest {
         assertFalse(store.hasPending(prefs, PrefsInbox.ENQUEUE))
     }
 
-    @Test fun idleWorkerDoesNotPostEvenAnUnseenSet() {
+    @Test fun idleAndCompletedWorkersNeverPostProcessingNotices() {
         uncertain("a")
         idleCycle()
         assertTrue(notices.activeNotifications.isEmpty())
-        finish() // The idle run must not mark the unseen set as already notified.
-        assertUncertainNotice()
+        finish() // Finishing does not ACK the uncertain queue entry.
+        assertNoProcessingNotice()
     }
 
     @Test fun sameSetDoesNotReturnAfterOtherWorkSucceedsOrFails() {
         uncertain("a")
         finish()
-        assertUncertainNotice()
+        assertNoProcessingNotice()
         notices.cancelAll()
         finish(success = false)
         assertTrue(notices.activeNotifications.isEmpty())
@@ -139,39 +138,39 @@ class NotificationWorkTest {
         assertTrue(notices.activeNotifications.isEmpty())
     }
 
-    @Test fun newAndReplacedAndShrinkingSetsEachNotifyOnce() {
+    @Test fun uncertainSetsStayDurableWithoutProcessingPushes() {
         val a = uncertain("a")
         finish()
         notices.cancelAll()
         val b = uncertain("b")
         finish(success = false)
-        assertUncertainNotice()
+        assertNoProcessingNotice()
         notices.cancelAll()
         resolve(a)
         uncertain("c") // Same count, different event identity.
         finish()
-        assertUncertainNotice()
+        assertNoProcessingNotice()
         notices.cancelAll()
         resolve(b)
         finish()
-        assertUncertainNotice()
+        assertNoProcessingNotice()
         notices.cancelAll()
         finish()
         assertTrue(notices.activeNotifications.isEmpty())
     }
 
-    @Test fun emptySetAndSuccessfulReceiptResetOnlyThatScope() {
+    @Test fun successfulReceiptAndUncertaintyAreBothQuiet() {
         val a = uncertain("a")
         finish()
         notices.cancelAll()
         prefs.edit().putString("flutter.crawl_legacy_enqueue_sent_keys",
             io.flutter.plugins.sharedpreferences.JSON_LIST_PREFIX + org.json.JSONArray(listOf(a.removePrefix("flutter."))).toString()).commit()
         finish()
-        assertEquals("자동 처리 요청 완료", notices.activeNotifications.single().notification.extras.getString("android.title"))
+        assertTrue(notices.activeNotifications.isEmpty())
         notices.cancelAll()
         prefs.edit().remove("flutter.crawl_legacy_enqueue_sent_keys").commit()
         finish()
-        assertUncertainNotice()
+        assertNoProcessingNotice()
     }
 
     @Test fun scopeSwitchDoesNotForgetAlreadyNotifiedSet() {
@@ -182,7 +181,7 @@ class NotificationWorkTest {
         idleCycle()
         uncertain("b")
         finish()
-        assertUncertainNotice()
+        assertNoProcessingNotice()
         notices.cancelAll()
         prefs.edit().remove("flutter.baseUrl").commit()
         finish()
@@ -194,6 +193,21 @@ class NotificationWorkTest {
         finish(success = false, admitted = false)
         assertTrue(notices.activeNotifications.isEmpty())
         finish()
-        assertUncertainNotice()
+        assertNoProcessingNotice()
     }
+    @Test fun oldNotificationWorkNoticeIsRemovedOnSafeWorkerStart() {
+        NotificationWork.notice(context, "synthetic old notice", "synthetic")
+        assertEquals(1, notices.activeNotifications.size)
+        idleCycle()
+        assertTrue(notices.activeNotifications.isEmpty())
+    }
+
+    @Test fun ordinaryFailureIsQuietAndKeepsPendingWork() {
+        val key = store.put(PrefsInbox.ENQUEUE, "synthetic", scope = store.scope(prefs, PrefsInbox.ENQUEUE))
+        finish(success = false)
+        assertTrue(notices.activeNotifications.isEmpty())
+        val row = store.readableDatabase.rawQuery("SELECT terminal FROM events WHERE event_key=?", arrayOf(key))
+        row.use { assertTrue(it.moveToFirst()); assertEquals(0, it.getInt(0)) }
+    }
+
 }

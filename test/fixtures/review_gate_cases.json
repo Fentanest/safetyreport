@@ -30,7 +30,7 @@
         "binding": true,
         "same_member": true,
         "last_g1": 1000000,
-        "now": 1259200,
+        "now": 1604800,
         "reauth": false
       },
       "expected": "local_only"
@@ -47,7 +47,7 @@
         "binding": true,
         "same_member": true,
         "last_g1": 1000000,
-        "now": 1259201,
+        "now": 1604801,
         "reauth": false
       },
       "expected": "connection_required"

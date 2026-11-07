@@ -57,6 +57,13 @@ export '../../services/community_auth_service.dart'
     show CommunityTokenResult, CommunityTokenStatus;
 
 /// T5 의 CommunityGate 를 주입받는 인터페이스 (테스트는 가짜).
+/// Opt-in for an ordinary background legacy upload only. Campaign/challenge
+/// and fresh-status recovery never receive this cached permission.
+abstract interface class BackgroundUploadGateCheck {
+  Future<bool> allowStatusFailure();
+  Future<bool> permitsV3();
+}
+
 abstract class CommunityGateCheck {
   /// 60초 이내 검증된 gate 상태면 true.
   Future<bool> requireFresh();
@@ -1291,6 +1298,12 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
       if (e.retryable) state.nextAttemptAt = isoUtc(_now().add(e.retryAfter));
       return finish(e.retryable ? 'cooldown' : 'blocked_gate');
     }
+    if (activation == V3Activation.v3 &&
+        gate is BackgroundUploadGateCheck &&
+        !await (gate as BackgroundUploadGateCheck).permitsV3()) {
+      state.errorCode = 'fresh_status_required';
+      return finish('cooldown');
+    }
     if (activation == V3Activation.v3) {
       // 누적 P2-A 진입 fence: 광고 조회 await 동안 local이 회전했으면 고정
       // id(L1)와 새 scope(L2)를 섞지 않고 이 실행을 중단한다. 다음 실행이
@@ -1774,6 +1787,11 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
       store,
       current: () => _sameScope(store, ctx),
     );
+    if (ownership == null && gate is BackgroundUploadGateCheck &&
+        await (gate as BackgroundUploadGateCheck).allowStatusFailure()) {
+      return (const _Sent(notSent: true), policy.errorOf('server_busy', null,
+        code: 'ownership_context_unavailable', hint: 60));
+    }
     try {
       if (ownership != null) {
         final accounts = CommunityAccountClient(
@@ -1808,15 +1826,39 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
         ),
       );
     } on CommunityAccountError catch (error) {
-      return (
-        const _Sent(notSent: true),
-        policy.errorOf(
-          error.isAuth ? 'auth_required' : 'server_busy',
-          error.httpStatus,
-          code: error.code,
-          hint: 60,
-        ),
-      );
+      if (error.isAuth || error.httpStatus == 403) gate.invalidate(error.code);
+      final fallback =
+          error.serviceUnavailable && error.httpStatus != 429 && error.httpStatus != 503 &&
+          gate is BackgroundUploadGateCheck &&
+          await (gate as BackgroundUploadGateCheck).allowStatusFailure();
+      // The ownership snapshot keeps its independent one-hour deadline and
+      // highest observed revision. A 24h access record cannot extend that view.
+      if (!fallback ||
+          ownership == null ||
+          await ownership.appliedView() == null) {
+        return (
+          const _Sent(notSent: true),
+          policy.errorOf(
+            error.isAuth ? 'auth_required' : 'server_busy',
+            error.httpStatus,
+            code: error.code,
+            hint: 60,
+          ),
+        );
+      }
+      try {
+        await ownership.requireAllowed();
+      } on OwnershipUploadHold {
+        return (
+          const _Sent(notSent: true),
+          policy.errorOf(
+            'server_busy',
+            403,
+            code: 'ownership_blocked',
+            hint: 60,
+          ),
+        );
+      }
     }
     if (envelope['protocol'] == 2) {
       // D90: v2 raw upload (authenticated, not device-signed) carries the own

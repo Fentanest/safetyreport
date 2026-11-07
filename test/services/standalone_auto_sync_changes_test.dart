@@ -3,6 +3,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:safetyreport/community/consent_history.dart';
+import 'package:safetyreport/community/gate/access_evidence.dart';
+import 'package:safetyreport/community/upload/upload_background.dart';
+import 'package:safetyreport/services/notification_access.dart';
+import 'package:safetyreport/services/standalone_auth_service.dart';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -119,6 +125,7 @@ void main() {
     SyncEngine.openCommunityStoreForTest = null;
     SyncEngine.retryFileForTest = null;
     SyncEngine.backfillForTest = null;
+    SyncEngine.localAccessAllowed = null;
     await subscription.cancel();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(_channel, null);
@@ -522,4 +529,177 @@ void main() {
       expect(reloaded.items, hasLength(secondChanged ? 2 : 1));
     });
   }
+  group(
+    'seven-day notification collection with real personal save and queue ACK',
+    () {
+      late AccessBinding binding;
+      late AccessEvidence evidence;
+      late SharedPreferences prefs;
+      late DateTime checkedAt;
+
+      setUp(() async {
+        FlutterSecureStorage.setMockInitialValues({});
+        prefs = await SharedPreferences.getInstance();
+        await store.setMeta('db_incarnation', 'notification-db');
+        await store.setContext({
+          'contributor_fingerprint': 'fp1',
+          'dataset_key': 'ds1',
+          'connection_id': 'same-connection',
+          'writer_epoch': 1,
+          'consent_grant_id': 'grant-1',
+          'policy_version': 'p1',
+          'consent_text_sha256': 'synthetic',
+          'source_app': 'safetyreport-mobile',
+          'source_mode': 'standalone',
+        });
+        checkedAt = DateTime.now().subtract(const Duration(days: 6));
+        await ConsentHistory(store).event(
+          'fp1',
+          'ok',
+          'server-status',
+          grant: 'grant-1',
+          status: {
+            'consent': {'state': 'active'},
+            'contributor': {'status': 'active'},
+          },
+        );
+        await ConsentHistory(
+          store,
+        ).markG1('fp1', 'member', 'ds1', successfulAt: checkedAt);
+        binding = AccessBinding(
+          namespace: 'diagnosis',
+          owner: 'fp1',
+          memberKey: 'synthetic-member',
+          dataset: 'ds1',
+          local: await store.localDatasetId(),
+          database: 'notification-db',
+          login: 'same-login',
+          configuration: 0,
+          context: (await store.context())!,
+        );
+        evidence = AccessEvidence(store, prefs);
+        expect(
+          await evidence.confirm(
+            binding,
+            await evidence.begin(),
+            checkedAt,
+            current: () async => true,
+            uploadVerified: true,
+          ),
+          true,
+        );
+        await save(_detail(complete: false));
+      });
+
+      Future<void> authorize() async {
+        final actions = <String?>[];
+        final decision = await verifyNotificationAccess(
+          store: store,
+          prefs: prefs,
+          readBinding: () async => binding,
+          refresh: (observe) async {
+            observe(
+              const HeadlessObservation(
+                HeadlessGate.transient,
+                'http_error',
+                true,
+                500,
+              ),
+            );
+            return HeadlessGate.transient;
+          },
+          action: (reason) async => actions.add(reason),
+        );
+        expect(decision.allowed, true);
+        expect(
+          decision.journalOnly,
+          true,
+          reason: 'no shared manifest can block personal saving',
+        );
+        expect(actions, [
+          null,
+        ], reason: 'no temporary-failure action push within seven days');
+        await prepareNotificationJournal(store, prefs, binding);
+        SyncEngine.localAccessAllowed = () async =>
+            await evidence.valid(binding, DateTime.now()) != null;
+      }
+
+      test(
+        'status 500 + official API healthy stores report/journal and ACKs queue without an error push',
+        () async {
+          await authorize();
+          final before = await evidence.lastSuccess();
+          final changes = await drain(_detail());
+          expect(changes, hasLength(1));
+          expect(StandalonePendingQueueStore.read(prefs), isEmpty);
+          expect((await LocalDbService.getReport(_id))!.result, isNotEmpty);
+          final rows = await store.db.query(
+            'source_journal',
+            orderBy: 'source_revision DESC',
+          );
+          expect(rows.first['personal_save_state'], 'saved');
+          expect(rows.first['contributor_fingerprint'], 'fp1');
+          expect(rows.first['dataset_key'], 'ds1');
+          expect(
+            (await store.context())!['state'],
+            'inactive',
+            reason: 'collection does not grant upload authority',
+          );
+          expect(await evidence.lastSuccess(), before);
+          expect(
+            nativeCalls.where(
+              (c) =>
+                  c.method == 'showNotification' &&
+                  ((c.arguments as Map?)?['event_type']?.toString().startsWith(
+                        'user_action_',
+                      ) ??
+                      false),
+            ),
+            isEmpty,
+          );
+        },
+      );
+
+      test(
+        'official API failure preserves queue and does not emit a retry push',
+        () async {
+          await authorize();
+          await StandalonePendingQueueStore.append([_number]);
+          StandaloneApiService.detailForTest = (_) async =>
+              throw const AuthTemporarilyUnavailableException('synthetic');
+          await StandaloneAutoSyncService.drainIfPending(
+            backgroundWorker: true,
+          );
+          expect(StandalonePendingQueueStore.read(prefs), isNotEmpty);
+          expect(
+            nativeCalls.where((c) => c.method == 'showNotification'),
+            isEmpty,
+          );
+          expect(
+            await evidence.lastSuccess(),
+            checkedAt.millisecondsSinceEpoch,
+          );
+        },
+      );
+
+      test(
+        'explicit denial during official fetch stops personal write and queue ACK',
+        () async {
+          await authorize();
+          await StandalonePendingQueueStore.append([_number]);
+          final before = await (await LocalDbService.db).query('reports');
+          StandaloneApiService.detailForTest = (_) async {
+            await evidence.reject('consent_revoked');
+            return (result: _detail(), envelope: {'result': _detail()});
+          };
+          await StandaloneAutoSyncService.drainIfPending(
+            backgroundWorker: true,
+          );
+          expect(StandalonePendingQueueStore.read(prefs), isNotEmpty);
+          expect(await (await LocalDbService.db).query('reports'), before);
+          expect(await evidence.valid(binding, DateTime.now()), isNull);
+        },
+      );
+    },
+  );
 }

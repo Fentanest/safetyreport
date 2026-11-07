@@ -58,7 +58,7 @@ void main() {
                 now.add(const Duration(hours: 1)).millisecondsSinceEpoch ~/
                 1000,
             'user_id': 'fixture-user',
-      'login_instance':'protocol-fixture-login',
+            'login_instance': 'protocol-fixture-login',
             'display_name': 'fixture',
             'has_email': false,
             'state': 'active',
@@ -204,9 +204,6 @@ void main() {
             );
           }
           final cooldown = [
-            'network',
-            'timeout',
-            '500',
             '503',
             '401_logout503',
             'background503',
@@ -273,7 +270,7 @@ void main() {
     }
   }
   test(
-    'production timeouts: outer15s precedes transport32s cooldown',
+    'production timeouts: neither outer15s nor transport32s creates a durable service wait',
     () async {
       final dir = await Directory.systemTemp.createTemp('login-timing-');
       final store = await CommunityStore.open(
@@ -317,10 +314,10 @@ void main() {
           'TIMING outer timeout ${clock.elapsed.inSeconds}s: account message, cooldown=false',
         );
         await Future<void>.delayed(const Duration(seconds: 18));
-        expect(await CloudAvailability.shared!.coolingDown(), true);
-        expect(await svc.startLogin(), CommunityStartOutcome.coolingDown);
+        expect(await CloudAvailability.shared!.coolingDown(), false);
+        expect(await svc.startLogin(), CommunityStartOutcome.launched);
         debugPrint(
-          'TIMING transport timeout ${clock.elapsed.inSeconds}s: cooldown=true, retry blocked',
+          'TIMING transport timeout ${clock.elapsed.inSeconds}s: cooldown=false, a new login may probe',
         );
       } finally {
         stalled.complete(http.Response('{"id":"fixture-user"}', 200));

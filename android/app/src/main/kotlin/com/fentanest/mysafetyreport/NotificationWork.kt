@@ -26,6 +26,7 @@ class NotificationWork(context: Context, params: WorkerParameters) : ListenableW
         private val active = AtomicBoolean(false)
         private const val UNIQUE = "notification-processing"
         private val scheduler = Executors.newSingleThreadExecutor()
+        fun isActive(): Boolean = active.get()
 
         /**
          * 새 답변 알림 도착(2026-10-12 redroid 실측): KEEP 만 쓰면 앞선 실패의 지수 대기(최대 5시간) 중인 작업에
@@ -42,6 +43,9 @@ class NotificationWork(context: Context, params: WorkerParameters) : ListenableW
                     manager.enqueueUniqueWork(UNIQUE,
                         if (running) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.REPLACE, oneTime().build())
                     schedule(app)
+                }.onFailure {
+                    runCatching { NativeProcessingRecovery.mark(app) }
+                    notice(app, "알림을 확인해 주세요", "답변 알림 확인을 예약하지 못했어요. 앱을 열어 확인해 주세요.")
                 }
             }, scheduler)
         }
@@ -77,10 +81,15 @@ class NotificationWork(context: Context, params: WorkerParameters) : ListenableW
                 PeriodicWorkRequest.Builder(NotificationWork::class.java, 15, TimeUnit.MINUTES)
                     .setConstraints(constraints).build())
         }
+        fun clearLegacyNotice(context: Context) {
+            runCatching { (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+                .cancel("notification-work", NOTICE_ID) }
+        }
+
         fun notice(context: Context, title: String, body: String): Boolean =
             runCatching {
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                if (Build.VERSION.SDK_INT >= 26) nm.createNotificationChannel(NotificationChannel(CHANNEL, "자동 알림 처리", NotificationManager.IMPORTANCE_DEFAULT))
+                if (Build.VERSION.SDK_INT >= 26) nm.createNotificationChannel(NotificationChannel(CHANNEL, "답변 알림 확인", NotificationManager.IMPORTANCE_DEFAULT))
                 val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
                     putExtra("nav_tab", 6)
                 }
@@ -100,7 +109,9 @@ class NotificationWork(context: Context, params: WorkerParameters) : ListenableW
     private val owners = mutableSetOf<String>()
     private val prefs get() = applicationContext.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
     private var stamp = ""
-    private val timeout = Runnable { finish(false) }
+    private var baseStamp = ""
+    private var completionReason = "retry"
+    private val timeout = Runnable { completionReason = "timeout"; finish(false) }
 
     override fun startWork(): ListenableFuture<Result> = CallbackToFutureAdapter.getFuture { callback ->
         completion = callback
@@ -109,11 +120,16 @@ class NotificationWork(context: Context, params: WorkerParameters) : ListenableW
             admitted = active.compareAndSet(false, true)
             if (!admitted) { finish(false); return@post }
             try {
+                clearLegacyNotice(applicationContext)
+                baseStamp = ClientGateGuard.baseStamp(prefs)
                 stamp = ClientGateGuard.configStamp(prefs)
                 val prefix = if (prefs.getString("flutter.appMode", "server") == "standalone") PrefsInbox.QUEUE else PrefsInbox.ENQUEUE
                 val renew = prefix == PrefsInbox.ENQUEUE && ClientGateGuard.canRenew(prefs) &&
                     applicationContext.getSharedPreferences("NotificationWork", Context.MODE_PRIVATE).getBoolean("renew_gate", false)
-                hadPending = ProcessingInboxStore.get(applicationContext).hasPending(prefs, prefix)
+                val inbox = ProcessingInboxStore.get(applicationContext)
+                hadPending = inbox.hasPending(prefs, prefix) ||
+                    (ClientGateGuard.ownerScope(prefs).isBlank() && inbox.hasAnyPending(prefix)) ||
+                    (prefix == PrefsInbox.QUEUE && inbox.unverifiedLegacyCount(prefs) > 0)
                 if (!renew && !hadPending) {
                     finish(true); return@post
                 }
@@ -128,8 +144,29 @@ class NotificationWork(context: Context, params: WorkerParameters) : ListenableW
                         val channel = MethodChannel(flutter.dartExecutor.binaryMessenger, "com.fentanest.mysafetyreport/permissions")
                         channel.setMethodCallHandler { call, result ->
                             if (call.method == "notificationWorkFinish") {
+                                val reason = call.argument<String>("reason")
+                                completionReason = if (reason in setOf("bootstrap_failed", "blocked", "grace_expired", "drained", "retry", "needs_foreground", "official_login_required", "scope_changed")) reason!! else "retry"
                                 result.success(null)
                                 finish(call.argument<Boolean>("success") == true && stamp == ClientGateGuard.configStamp(prefs))
+                                return@setMethodCallHandler
+                            }
+                            if (call.method == "notificationWorkCommitIdentity") {
+                                val raw = call.argument<String>("identity") ?: ""
+                                val identity = runCatching { org.json.JSONObject(raw) }.getOrNull()
+                                val unclaimed = synchronized(owners) { owners.isEmpty() }
+                                val generation = (prefs.all["flutter.native_config_generation"] as? Number)?.toLong() ?: 0L
+                                if (finished.get() || baseStamp != ClientGateGuard.baseStamp(prefs) || !unclaimed ||
+                                    identity?.optInt("version") != 1 || identity.optString("owner").isBlank() ||
+                                    identity.optString("queue_owner").isBlank() ||
+                                    !(identity.optString("queue_owner") == identity.optString("owner") || identity.optString("queue_owner").startsWith(identity.optString("owner") + ":")) ||
+                                    identity.optString("access_revision", "0") != prefs.getString("flutter.community_access_revision_v1", "0") || identity.optLong("native_generation", -1L) != generation) {
+                                    result.error("SCOPE_CHANGED", "계정 또는 신고 자료가 바뀌었어요.", null)
+                                } else if (!prefs.edit().putString(ClientGateGuard.PROCESSING_IDENTITY, raw).commit()) {
+                                    result.error("CACHE_WRITE_FAILED", "확인한 내용을 저장하지 못했어요.", null)
+                                } else {
+                                    stamp = ClientGateGuard.configStamp(prefs)
+                                    result.success(stamp)
+                                }
                                 return@setMethodCallHandler
                             }
                             if (finished.get() || stamp != ClientGateGuard.configStamp(prefs)) {
@@ -139,11 +176,20 @@ class NotificationWork(context: Context, params: WorkerParameters) : ListenableW
                             if (call.method == "notificationWorkCommitGateCache") {
                                 val raw = call.argument<String>("cache") ?: ""
                                 val cache = runCatching { org.json.JSONObject(raw) }.getOrNull()
-                                if (cache?.optString("state") != "ok" || cache.optString("owner") != ClientGateGuard.ownerScope(prefs)) {
+                                if (cache?.optString("state") != "ok" || cache.optString("owner") != ClientGateGuard.authenticatedOwner(prefs)) {
                                     result.error("SCOPE_CHANGED", "인증 범위가 변경되었습니다.", null)
                                 } else if (!prefs.edit().putString("flutter.community_gate_cache_v1", raw).commit()) {
                                     result.error("CACHE_WRITE_FAILED", "인증 확인을 저장하지 못했습니다.", null)
                                 } else { result.success(null) }
+                                return@setMethodCallHandler
+                            }
+                            if (call.method == "notificationWorkUnverifiedCount") {
+                                result.success(ProcessingInboxStore.get(applicationContext).unverifiedLegacyCount(prefs))
+                                return@setMethodCallHandler
+                            }
+                            if (call.method == "notificationWorkPendingCount") {
+                                val prefix = if (prefs.getString("flutter.appMode", "server") == "standalone") PrefsInbox.QUEUE else PrefsInbox.ENQUEUE
+                                result.success(if (ClientGateGuard.ownerScope(prefs).isBlank()) null else ProcessingInboxStore.get(applicationContext).pendingCount(prefs, prefix))
                                 return@setMethodCallHandler
                             }
                             if (call.method == "notificationWorkPending") {
@@ -191,14 +237,18 @@ class NotificationWork(context: Context, params: WorkerParameters) : ListenableW
                             }
                         }
                         flutter.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint(loader.findAppBundlePath(), "notificationBackgroundMain"))
-                    } catch (_: Exception) { finish(false) }
+                    } catch (_: Exception) { completionReason = "bootstrap_failed"; finish(false) }
                 }
-            } catch (_: Exception) { finish(false) }
+            } catch (_: Exception) { completionReason = "bootstrap_failed"; finish(false) }
         }
         "notification-processing"
     }
 
     private fun showResult(call: io.flutter.plugin.common.MethodCall) {
+        if ((call.argument<String>("event_type") ?: "").startsWith("user_action_")) {
+            NativeUserAction.publish(applicationContext, org.json.JSONObject(call.arguments as Map<*, *>))
+            return
+        }
         val context = applicationContext
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val channel = "app_push_v2"
@@ -223,48 +273,28 @@ class NotificationWork(context: Context, params: WorkerParameters) : ListenableW
 
     private fun finish(success: Boolean) {
         if (!finished.compareAndSet(false, true)) return
+        val outcome = if (success && completionReason == "retry") { if (hadPending) "drained" else "no_pending" } else completionReason
+        android.util.Log.i("SR_U2", org.json.JSONObject(mapOf("v" to 1, "event" to "notification_worker", "reason" to outcome,
+            "success" to success, "pid" to android.os.Process.myPid())).toString())
         main.removeCallbacks(timeout)
         engine?.destroy()
         engine = null
         // Release claims only after the isolate is gone; OS stop never ACKs unfinished work.
         io.execute {
-            val uncertainty = runCatching {
+            runCatching {
                 val inbox = ProcessingInboxStore.get(applicationContext)
                 synchronized(owners) { owners.forEach { inbox.release(it) } }
-                inbox.scope(prefs, PrefsInbox.ENQUEUE) to
-                    if (prefs.getString("flutter.appMode", "server") != "standalone") inbox.uncertainKeys(prefs) else emptySet<String>()
-            }.getOrNull()
+            }
             main.post {
-                val uncertain = uncertainty?.second?.isNotEmpty() == true
-                val sameScope = admitted && stamp == ClientGateGuard.configStamp(prefs)
-                val workPrefs = applicationContext.getSharedPreferences("NotificationWork", Context.MODE_PRIVATE)
-                if (sameScope && uncertainty != null) {
-                    val (scope, keys) = uncertainty
-                    val receiptKey = "uncertain_notice.$scope"
-                    if (keys.isEmpty()) {
-                        workPrefs.edit().remove(receiptKey).commit()
-                    } else if (hadPending && keys != workPrefs.getStringSet(receiptKey, emptySet())) {
-                        // A dismissed notice stays dismissed across periodic runs/process restarts.
-                        // No-work runs neither post nor consume a previously unseen set.
-                        if (notice(applicationContext, "크롤링 접수 확인 필요", if (success)
-                            "일부 알림의 서버 접수 여부를 확인하지 못해 보관했습니다. 중복 접수를 막기 위해 자동 재전송하지 않습니다. 크롤링 현황에서 결과를 확인하고 필요하면 직접 크롤링을 요청하세요."
-                        else
-                            "접수 여부가 미확정인 알림은 보관하며 자동 재전송하지 않습니다. 크롤링 현황에서 결과를 확인하세요. 다른 대기 작업은 자동 재시도합니다.")) {
-                            workPrefs.edit().putStringSet(receiptKey, keys).commit()
-                        }
-                    }
-                }
-                if (success) {
-                    if (sameScope && hadPending && !uncertain) notice(applicationContext, "자동 처리 요청 완료", if (prefs.getString("flutter.appMode", "server") == "standalone") "대기 신고 동기화를 완료했습니다." else "서버가 크롤링 요청을 접수했습니다. 결과는 크롤링 현황에서 확인할 수 있습니다.")
-                    workPrefs.edit().remove("renew_gate").commit()
-                } else if (sameScope && !uncertain) {
-                    notice(applicationContext, "자동 처리 재시도 대기", "연결·인증 또는 처리 상태를 확인하지 못했습니다. 자동 재시도하며, 앱에서 상태를 확인할 수 있습니다.")
-                }
+                // A retry is not a user action. Dart records explicit actions
+                // through UserActionNotifier; unfinished claims are never ACKed.
+                if (success) applicationContext.getSharedPreferences("NotificationWork", Context.MODE_PRIVATE)
+                    .edit().remove("renew_gate").commit()
                 if (admitted) active.set(false)
                 completion?.set(if (success) Result.success() else Result.retry())
                 io.shutdown()
             }
         }
     }
-    override fun onStopped() { main.post { finish(false) } }
+    override fun onStopped() { main.post { completionReason = "stopped"; finish(false) } }
 }

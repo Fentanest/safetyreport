@@ -1,3 +1,4 @@
+import '../community/notify/user_action_notifier.dart';
 import 'server_error_message.dart';
 import 'app_storage_scope.dart';
 import 'official_session.dart';
@@ -742,9 +743,7 @@ class StandaloneAuthService {
         prefs.getBool(AppPrefsKeys.standaloneDemoMode) == true ||
         prefs.getString(AppPrefsKeys.standaloneUsername) != scope.username ||
         (prefs.getString(_sessionEpochKey) ?? '') != scope.epoch) {
-      throw const AuthTemporarilyUnavailableException(
-        '계정이나 설정이 바뀌어 조회를 멈췄어요.',
-      );
+      throw const AuthTemporarilyUnavailableException('계정이나 설정이 바뀌어 조회를 멈췄어요.');
     }
     _checkGeneration(scope.generation);
   }
@@ -768,9 +767,7 @@ class StandaloneAuthService {
   ) => _writeCredentials(() async {
     await checkNativeScope(scope);
     if (session.username != scope.username || session.epoch != scope.epoch) {
-      throw const AuthTemporarilyUnavailableException(
-        '로그인한 계정이 달라 조회를 멈췄어요.',
-      );
+      throw const AuthTemporarilyUnavailableException('로그인한 계정이 달라 조회를 멈췄어요.');
     }
     await _secureStorage.write(
       key: nativeSessionStorageKey,
@@ -1017,29 +1014,35 @@ class StandaloneAuthService {
     status.value = await lastReloginStatus();
   }
 
-  static Future<void> _recordResult(ReloginResult r, {int? generation}) =>
-      _writeCredentials(() async {
-        _checkGeneration(generation);
-        final prefs = await SharedPreferences.getInstance();
-        final now = DateTime.now();
-        status.value = ReloginStatus(now, r.outcome, r.message);
-        if (r.outcome != ReloginOutcome.success) {
-          ReviewPromptService.markSessionError();
-        }
-        await prefs.setInt(
-          AppPrefsKeys.standaloneAuthLastAt,
-          now.millisecondsSinceEpoch,
-        );
-        await prefs.setString(
-          AppPrefsKeys.standaloneAuthLastOutcome,
-          r.outcome.name,
-        );
-        await prefs.setString(
-          AppPrefsKeys.standaloneAuthLastMessage,
-          r.message,
-        );
-        _checkGeneration(generation);
-      });
+  static Future<void> _recordResult(ReloginResult r, {int? generation}) async {
+    final scope = await UserActionNotifier.processingScope();
+    await _writeCredentials(() async {
+      _checkGeneration(generation);
+      final prefs = await SharedPreferences.getInstance();
+      final now = DateTime.now();
+      status.value = ReloginStatus(now, r.outcome, r.message);
+      if (r.outcome != ReloginOutcome.success) {
+        ReviewPromptService.markSessionError();
+      }
+      await prefs.setInt(
+        AppPrefsKeys.standaloneAuthLastAt,
+        now.millisecondsSinceEpoch,
+      );
+      await prefs.setString(
+        AppPrefsKeys.standaloneAuthLastOutcome,
+        r.outcome.name,
+      );
+      await prefs.setString(AppPrefsKeys.standaloneAuthLastMessage, r.message);
+      _checkGeneration(generation);
+    });
+    _checkGeneration(generation);
+    if (r.outcome == ReloginOutcome.success) {
+      await UserActionNotifier.setOfficialLoginRequired(
+        false,
+        expectedScope: scope,
+      );
+    }
+  }
 
   /// 마지막 자동/수동 로그인 결과. 기록이 없으면 null.
   static Future<ReloginStatus?> lastReloginStatus() async {

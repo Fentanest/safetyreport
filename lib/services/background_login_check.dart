@@ -1,3 +1,4 @@
+import '../community/notify/user_action_notifier.dart';
 import 'native_work_scheduler.dart';
 import '../community/diagnostics/runtime_diagnostics.dart';
 import 'work_log.dart';
@@ -460,7 +461,15 @@ Future<bool> runCommunityUploadTask(
     final gate =
         await (verifyGate?.call(store, prefs) ??
             refreshGateHeadless(store, prefs: prefs));
-    if (gate != HeadlessGate.ok) {
+    final backgroundCache = CacheGateCheck(
+      store: store,
+      background: true,
+      now: () => now ?? DateTime.now(),
+    );
+    final cachedUpload =
+        gate == HeadlessGate.transient &&
+        await backgroundCache.allowStatusFailure();
+    if (gate != HeadlessGate.ok && !cachedUpload) {
       if (gate == HeadlessGate.transient) {
         // 과거(지난) nextAttemptAt 을 받아도 scheduleCloudRecovery 가 최소 지연을 둔다(결함 2:
         // probe 진행 중 로컬 재실행 루프 방지). PC·모바일 공용 원칙 cloud-retry-brief 참조.
@@ -486,6 +495,18 @@ Future<bool> runCommunityUploadTask(
         verify: () async => true,
         background: true,
       );
+      return true;
+    }
+    if (cachedUpload) {
+      // This fallback is ordinary upload only. It cannot start backfill,
+      // consent catch-up, campaign/challenge work or 851 reissue.
+      final runCached =
+          upload ?? ((String trigger) => uploadFromBackground(store, trigger));
+      await catchUp('os', store: store, runUpload: runCached, now: now);
+      if (await (recoveryCheck ?? recoveryDue)(store, now: now)) {
+        await runCached('recovery');
+      }
+      await backgroundCache.flush();
       return true;
     }
     // 백그라운드 isolate 에는 main.dart 의 SyncEngine.rebuildBlocks 가 없다 — 다시 불러오기가 필요하거나 진행·일시정지 중이면
@@ -554,8 +575,8 @@ Future<bool> headlessRebuildRequired(
 ///
 /// 토큰은 10분짜리라(2026-10-30 실측, 예전 1시간 아님) 미리 갱신해 둘 이유는 없다. 대신 앱이 닫혀 있는 동안 비밀번호가 바뀌거나
 /// 계정이 잠긴 것을 미리 알아채서, 사용자가 동기화하다 실패하기 전에 "재로그인 필요" 알림을 띄운다.
-/// 알림은 Kotlin `SafetyReportApplication` 이 [AppPrefsKeys.standaloneAuthAlert] 변경을 듣고 띄운다
-/// (백그라운드 엔진에는 MainActivity 의 MethodChannel 이 없다).
+/// 조치 알림은 UserActionNotifier의 공통 게시 경로를 사용한다.
+/// 예전 문자열 알림 키는 이관 시 마지막 요청 시각을 읽는 용도로만 남긴다.
 class BackgroundLoginCheck {
   static const taskName = 'standaloneDailyLoginCheck';
   static const _uniqueName = 'standalone-daily-login-check';
@@ -573,28 +594,45 @@ class BackgroundLoginCheck {
     // 보안 저장소 v10 이관은 포그라운드 앱만 한다(비밀번호를 읽기 전에 확인).
     if (!await SecureStorageMigration.isDone(prefs)) return false;
     // 최근에 앱이 로그인해 둔 토큰이 살아 있으면 점검할 필요가 없다.
-    if (await StandaloneAuthService.isTokenValid()) return false;
+    if (await StandaloneAuthService.isTokenValid()) {
+      return false;
+    }
 
+    final actionScope = await UserActionNotifier.processingScope();
     final result = await StandaloneAuthService.relogin();
     if (!result.needsManualLogin) return false; // 성공 또는 일시 오류(다음 날 다시)
-    return _requestAlert(prefs, result.message, now ?? DateTime.now());
+    return _requestAlert(prefs, now ?? DateTime.now(), actionScope);
   }
 
   static Future<bool> _requestAlert(
     SharedPreferences prefs,
-    String message,
     DateTime now,
+    String expectedScope,
   ) async {
+    if (await UserActionNotifier.processingScope() != expectedScope) {
+      return false;
+    }
     final previous = prefs.getString(AppPrefsKeys.standaloneAuthAlert) ?? '';
-    final previousAt = int.tryParse(previous.split('|').first);
+    final previousAt =
+        prefs.getInt('standalone_auth_action_last_at') ??
+        int.tryParse(previous.split('|').first);
     if (previousAt != null &&
+        (prefs.getString('standalone_auth_action_last_scope') ??
+                expectedScope) ==
+            expectedScope &&
+        now.millisecondsSinceEpoch >= previousAt &&
         now.millisecondsSinceEpoch - previousAt <
             alertCooldown.inMilliseconds) {
       return false;
     }
-    await prefs.setString(
-      AppPrefsKeys.standaloneAuthAlert,
-      '${now.millisecondsSinceEpoch}|$message',
+    await prefs.setInt(
+      'standalone_auth_action_last_at',
+      now.millisecondsSinceEpoch,
+    );
+    await prefs.setString('standalone_auth_action_last_scope', expectedScope);
+    await UserActionNotifier.setOfficialLoginRequired(
+      true,
+      expectedScope: expectedScope,
     );
     return true;
   }

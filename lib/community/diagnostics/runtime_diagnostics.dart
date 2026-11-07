@@ -19,6 +19,7 @@ enum RuntimeDiagEvent {
   unit,
   owner,
   channel,
+  backgroundCheck,
 }
 
 enum RuntimeDiagStage {
@@ -369,6 +370,74 @@ class RuntimeDiagnostics {
     } catch (_) {
       // Observability never changes the caller's grant, return, exception or
       // original Future/Close obligation. In particular there is no retry here.
+    }
+  }
+
+  /// Closed, identifier-free worker/network facts. No queue or account scope
+  /// hash is accepted here; process/isolate source is the existing SR_U2 tag.
+  static void backgroundCheck(
+    String reason, {
+    bool? actualHttp,
+    int? httpStatus,
+    int? failures,
+    int? lastSuccessAgeSeconds,
+    int? retryAfterSeconds,
+    int? pendingBefore,
+    int? pendingAfter,
+  }) {
+    if (!enabled ||
+        !const {
+          'server_wait',
+          'net',
+          'timeout',
+          'http_error',
+          'normal',
+          'grace_allowed',
+          'grace_expired',
+          'blocked',
+          'needs_foreground',
+          'scope_changed',
+          'official_login_required',
+          'update_required',
+          'drained',
+          'retry',
+          'no_pending',
+          'started',
+          'bootstrap_failed',
+          'legacy_wait_cleared',
+        }.contains(reason)) {
+      return;
+    }
+    try {
+      final record = <String, Object?>{
+        'v': 1,
+        'pid': pid,
+        'source': _source,
+        'seq': ++_sequence,
+        'event': RuntimeDiagEvent.backgroundCheck.name,
+        'reason': reason,
+        'actual_http': ?actualHttp,
+        if (httpStatus != null && httpStatus >= 100 && httpStatus <= 599)
+          'http_status': httpStatus,
+        if (failures != null && failures >= 0) 'failures': failures,
+        if (lastSuccessAgeSeconds != null && lastSuccessAgeSeconds >= 0)
+          'last_success_age_s': lastSuccessAgeSeconds,
+        if (retryAfterSeconds != null && retryAfterSeconds >= 0)
+          'retry_after_s': retryAfterSeconds,
+        if (pendingBefore != null && pendingBefore >= 0)
+          'pending_before': pendingBefore,
+        if (pendingAfter != null && pendingAfter >= 0)
+          'pending_after': pendingAfter,
+      };
+      final line = '$tag ${jsonEncode(record)}';
+      if (sink != null) {
+        sink!(line);
+      } else {
+        // ignore: avoid_print
+        print(line);
+      }
+    } catch (_) {
+      /* Observation never changes a decision. */
     }
   }
 

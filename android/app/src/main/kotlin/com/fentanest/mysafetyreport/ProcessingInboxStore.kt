@@ -98,9 +98,31 @@ class ProcessingInboxStore private constructor(context: Context) :
         } finally { db.endTransaction() }
     }
 
+    /** Bootstrap only: discovering foreign/unbound pending work never reads or ACKs it. */
+    @Synchronized fun hasAnyPending(prefix: String): Boolean = readableDatabase.rawQuery(
+        "SELECT 1 FROM events WHERE prefix=? AND terminal=0${retryableFilter(prefix)} LIMIT 1", arrayOf(prefix)
+    ).use { it.moveToFirst() }
+
     @Synchronized fun hasPending(prefs: SharedPreferences, prefix: String): Boolean {
         if (prefix == PrefsInbox.ENQUEUE) refreshUncertain(prefs)
         return readableDatabase.rawQuery("SELECT 1 FROM events WHERE prefix=? AND scope=? AND terminal=0${retryableFilter(prefix)} LIMIT 1", arrayOf(prefix, scope(prefs, prefix))).use { it.moveToFirst() }
+    }
+
+    @Synchronized fun pendingCount(prefs: SharedPreferences, prefix: String): Int {
+        if (prefix == PrefsInbox.ENQUEUE) refreshUncertain(prefs)
+        return readableDatabase.rawQuery("SELECT COUNT(*) FROM events WHERE prefix=? AND scope=? AND terminal=0${retryableFilter(prefix)}",
+            arrayOf(prefix, scope(prefs, prefix))).use { it.moveToFirst(); it.getInt(0) }
+    }
+
+    /** Known account's old DB-unbound queue stays parked when continuity cannot be proved. */
+    @Synchronized fun unverifiedLegacyCount(prefs: SharedPreferences): Int {
+        val owner = ClientGateGuard.authenticatedOwner(prefs)
+        if (owner.isBlank()) return 0
+        val raw = "standalone:" + (prefs.getString("flutter.standaloneUsername", "") ?: "") + ":" + owner
+        val legacy = java.security.MessageDigest.getInstance("SHA-256").digest(raw.toByteArray()).joinToString("") { "%02x".format(it) }
+        if (legacy == scope(prefs, PrefsInbox.QUEUE)) return 0
+        return readableDatabase.rawQuery("SELECT COUNT(*) FROM events WHERE prefix=? AND scope=? AND terminal=0",
+            arrayOf(PrefsInbox.QUEUE, legacy)).use { it.moveToFirst(); it.getInt(0) }
     }
 
     @Synchronized fun hasUncertain(prefs: SharedPreferences): Boolean = uncertainKeys(prefs).isNotEmpty()

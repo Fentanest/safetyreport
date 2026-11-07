@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:flutter/foundation.dart';
 
 import 'community_store.dart';
+import 'diagnostics/runtime_diagnostics.dart';
 
 /// 연속 실패 점증의 기준값(초) — 첫 실패 300초, 2배씩, 상한 1800초(30분).
 /// PC `community_upload_policy.py`·공용 원칙(cloud-retry-brief)과 같은 식: 300·2^(n-1).
@@ -51,9 +52,31 @@ class CloudAvailability extends ChangeNotifier {
   /// 연속 실패 횟수 영속 키(마감과 함께 쓰고 지운다 — 성공하면 둘 다 지워 n=0).
   String get _failuresKey => '$key:failures';
   DateTime? nextAttemptAt;
+  String get _policyKey => '$key:server_wait_v1';
 
   Future<DateTime?> deadline() async {
-    final raw = await store.meta(key);
+    var raw = await store.meta(key);
+    // Old holds did not distinguish a server instruction from an ordinary
+    // network failure. They cannot remain an authority to suppress new checks.
+    final policy = await store.meta(_policyKey);
+    if (!const {'429', '503'}.contains(policy) &&
+        (raw != null || await store.meta(_failuresKey) != null)) {
+      await store.transaction((tx) async {
+        if (await store.meta(key, tx) == raw &&
+            await store.meta(_policyKey, tx) == policy) {
+          await tx.delete(
+            'meta',
+            where: 'key IN (?,?,?)',
+            whereArgs: [key, _failuresKey, _policyKey],
+          );
+        }
+      });
+      raw = await store.meta(key);
+      RuntimeDiagnostics.backgroundCheck(
+        'legacy_wait_cleared',
+        actualHttp: false,
+      );
+    }
     nextAttemptAt = raw == null ? null : DateTime.tryParse(raw);
     return nextAttemptAt;
   }
@@ -72,7 +95,9 @@ class CloudAvailability extends ChangeNotifier {
     return seconds * factor;
   }
 
-  Future<void> failed({double? retryAfterSeconds}) async {
+  Future<void> failed({double? retryAfterSeconds, int? statusCode}) async {
+    if (statusCode != 429 && statusCode != 503) return;
+    await deadline();
     await store.transaction((tx) async {
       final failures =
           (int.tryParse(await store.meta(_failuresKey, tx) ?? '0') ?? 0) + 1;
@@ -86,13 +111,22 @@ class CloudAvailability extends ChangeNotifier {
       final at = old != null && old.isAfter(until) ? old : until;
       await store.setMeta(key, isoUtc(at), tx);
       await store.setMeta(_failuresKey, '$failures', tx);
+      await store.setMeta(_policyKey, '$statusCode', tx);
+      RuntimeDiagnostics.backgroundCheck(
+        'server_wait',
+        actualHttp: true,
+        httpStatus: statusCode,
+        failures: failures,
+        retryAfterSeconds: max(0, at.difference(now()).inSeconds),
+      );
       nextAttemptAt = at;
     });
     notifyListeners();
   }
 
   Future<void> ensureCooldown() async {
-    if (!await coolingDown()) await failed();
+    // An upper caller's generic failure is not a server wait instruction.
+    // Keep for source compatibility; callers must record an actual 429/503.
   }
 
   Future<http.StreamedResponse> send(
@@ -112,7 +146,8 @@ class CloudAvailability extends ChangeNotifier {
       return CloudPass._(null, null, false, '', external: true);
     }
     final at = await deadline();
-    final probe = at != null;
+    final probe =
+        at != null || request.url.path.endsWith('/community-account/status');
     final owner = newUuidV4();
     if ((at != null && now().isBefore(at)) ||
         (probe &&
@@ -128,7 +163,7 @@ class CloudAvailability extends ChangeNotifier {
           ),
           503,
           headers: {
-            'retry-after': '${max(1, (at.difference(now()).inSeconds))}',
+            'retry-after': '${max(1, (at?.difference(now()).inSeconds ?? 45))}',
           },
           request: request,
         ),
@@ -165,10 +200,10 @@ class CloudAvailability extends ChangeNotifier {
       final body = await response.stream.toBytes().timeout(
         const Duration(seconds: 32),
       );
-      if (response.statusCode == 429 ||
-          response.statusCode == 408 ||
-          response.statusCode >= 500) {
-        double? hint = retryAfter(response.headers['retry-after'], now());
+      if (response.statusCode == 429 || response.statusCode == 503) {
+        var serverNow = now();
+        try { serverNow = HttpDate.parse(response.headers['date'] ?? ''); } catch (_) {}
+        double? hint = retryAfter(response.headers['retry-after'], serverNow);
         try {
           final decoded = jsonDecode(utf8.decode(body));
           final error = decoded is Map ? decoded['error'] : null;
@@ -181,19 +216,29 @@ class CloudAvailability extends ChangeNotifier {
             }
           }
         } catch (_) {}
-        await failed(retryAfterSeconds: hint);
-      } else if (probe) {
+        await failed(retryAfterSeconds: hint, statusCode: response.statusCode);
+      } else if (probe && at != null && response.statusCode < 400) {
         // Do not clear a longer deadline recorded by another request.
         await store.transaction((tx) async {
           final current = await store.meta(key, tx);
-          if (current == isoUtc(at!)) {
+          if (current == isoUtc(at)) {
             await tx.delete('meta', where: 'key=?', whereArgs: [key]);
             // 성공하면 연속 실패 횟수도 0으로(같은 마감을 지울 때만 — 그 사이 다른 실패가
             // 새 마감을 썼으면 그 실패 횟수를 지우지 않는다).
             await tx.delete('meta', where: 'key=?', whereArgs: [_failuresKey]);
+            await tx.delete('meta', where: 'key=?', whereArgs: [_policyKey]);
             nextAttemptAt = null;
           }
         });
+      }
+      if (response.statusCode >= 400 &&
+          response.statusCode != 429 &&
+          response.statusCode != 503) {
+        RuntimeDiagnostics.backgroundCheck(
+          'http_error',
+          actualHttp: true,
+          httpStatus: response.statusCode,
+        );
       }
       return http.StreamedResponse(
         Stream.value(body),
@@ -204,8 +249,11 @@ class CloudAvailability extends ChangeNotifier {
         isRedirect: response.isRedirect,
         persistentConnection: response.persistentConnection,
       );
-    } catch (_) {
-      await failed();
+    } catch (error) {
+      RuntimeDiagnostics.backgroundCheck(
+        error is TimeoutException ? 'timeout' : 'net',
+        actualHttp: true,
+      );
       rethrow;
     } finally {
       if (probe) await store.releaseLease('$key:probe', owner);

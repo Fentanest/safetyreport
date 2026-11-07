@@ -177,12 +177,12 @@ void main() {
     },
   );
 
-  testWidgets('cloud page has no retry button and never polls every second', (tester) async {
+  testWidgets('cloud page permits an explicit real check and never polls every second', (tester) async {
     final g = gate(mode: 'server');
     server.statusFailures = 10;
     await tester.runAsync(g.refreshNow);
     await tester.pumpWidget(MaterialApp(home: CloudUnavailableScreen(gate: g)));
-    expect(find.text('재시도'), findsNothing);
+    expect(find.text('다시 확인'), findsOneWidget);
     final calls = server.statusCalls;
     await tester.pump(const Duration(seconds: 59));
     expect(server.statusCalls, calls);

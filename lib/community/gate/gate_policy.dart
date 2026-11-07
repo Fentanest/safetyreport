@@ -1,6 +1,6 @@
 /// Shared G1–G11 contract model. `last_g1` and `now` use Unix seconds.
 bool offlineGrace(num? last, num now, bool sameMember) =>
-    last != null && sameMember && now - last >= 0 && now - last <= 72 * 3600;
+    last != null && sameMember && now - last >= 0 && now - last <= 7 * 24 * 3600;
 String gatePolicy(Map<String, Object?> v) {
   if (v['owner'] != true) return 'owner_mismatch';
   if (v['binding'] != true) return 'binding_mismatch';

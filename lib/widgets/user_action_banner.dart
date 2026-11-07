@@ -55,6 +55,14 @@ class _UserActionBannerState extends State<UserActionBanner> {
             '',
             null,
           ),
+          UserActionNotifier.reasonCommunityCheck ||
+          UserActionNotifier.reasonCommunityLogin ||
+          UserActionNotifier.reasonCommunityConsent ||
+          UserActionNotifier.reasonCommunityBlocked => (
+            item.notificationText,
+            '',
+            null,
+          ),
           _ => ('', '', null),
         };
         if (text.isEmpty) return const SizedBox.shrink();

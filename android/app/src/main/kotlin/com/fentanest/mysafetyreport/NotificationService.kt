@@ -9,6 +9,7 @@ import android.util.Log
 class NotificationService : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
+        NotificationWork.clearLegacyNotice(this)
         NotificationWork.schedule(this)
     }
 
@@ -30,12 +31,11 @@ class NotificationService : NotificationListenerService() {
             val prefix = if (standalone) PrefsInbox.QUEUE else PrefsInbox.ENQUEUE
             val inbox = ProcessingInboxStore.get(this)
             for (number in reports) inbox.putNotification(prefs, prefix, number, packageName = sbn.packageName)
-            NotificationWork.notice(this, "답변 알림 처리 대기", "자동 처리를 예약했습니다. 연결이나 인증 확인이 늦어지면 재시도합니다.")
             // 앞선 실패의 재시도 대기에 묶이지 않게 새 알림은 바로 다시 예약한다.
             NotificationWork.scheduleFresh(this)
         } catch (_: Exception) {
             runCatching { NativeProcessingRecovery.mark(this) }
-            NotificationWork.notice(this, "자동 처리 확인 필요", "알림 처리 대기를 저장하거나 예약하지 못했습니다. 앱을 열어 확인해 주세요.")
+            NotificationWork.notice(this, "알림을 확인해 주세요", "답변 알림을 저장하거나 확인을 예약하지 못했어요. 앱을 열어 확인해 주세요.")
             Log.w("SafetyReportNS", "notification processing could not be scheduled")
         }
     }

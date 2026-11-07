@@ -47,7 +47,7 @@ class _CloudDelayBannerState extends State<CloudDelayBanner> {
   Widget build(BuildContext context) {
     final gate = widget.gate;
     if (gate.writerConnectionDelayed) {
-      final waiting = gate.nextCloudAttempt?.isAfter(DateTime.now()) ?? false;
+      final waiting = gate.serverWaitActive;
       return SafeArea(
         bottom: false,
         child: Material(

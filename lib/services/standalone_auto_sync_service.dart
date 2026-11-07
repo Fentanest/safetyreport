@@ -90,9 +90,7 @@ class StandaloneAutoSyncService {
         validateScope: validateScope,
       );
     } on SyncAdmissionDenied catch (e) {
-      if (e.reason == SyncAdmissionReason.ownershipBlocked) {
-        SyncEngine.emitLog(SyncAdmissionDenied.ownershipMessage);
-      }
+      SyncEngine.emitLog(e.toString());
       return false;
     } catch (_) {
       SyncEngine.emitLog('휴대폰 저장소를 확인하지 못해 개별 동기화를 시작하지 않았어요. 대기 중인 신고는 그대로 남아 있어요.');

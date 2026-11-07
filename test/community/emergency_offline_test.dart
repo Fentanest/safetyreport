@@ -232,7 +232,7 @@ void main() {
         random: const FixedRandom(),
       );
       expect(await auth.startLogin(), CommunityStartOutcome.launched);
-      await CloudAvailability.shared!.failed();
+      await CloudAvailability.shared!.failed(statusCode: 503);
       expect(await auth.startLogin(), CommunityStartOutcome.coolingDown);
       expect(launches, 1);
       time = time.add(const Duration(seconds: 301));
@@ -241,7 +241,7 @@ void main() {
     },
   );
   test(
-    'timeout has 300-second durable floor; plain 429 is transient',
+    'timeout has no durable service wait; plain 429 remains a bounded retry',
     () async {
       final clock = DateTime.utc(2026, 10, 7);
       CloudAvailability.shared = CloudAvailability(
@@ -257,10 +257,7 @@ void main() {
         client.get(Uri.parse('${u.url}/auth/v1/token')),
         throwsA(isA<TimeoutException>()),
       );
-      expect(
-        await CloudAvailability.shared!.deadline(),
-        clock.add(const Duration(seconds: 300)),
-      );
+      expect(await CloudAvailability.shared!.deadline(), isNull);
       expect(
         classifyAccountResponse(429, 'rate limited', {}).transient,
         isTrue,
@@ -344,7 +341,10 @@ void main() {
       await h.store.deactivateContext('consent_required');
       final event = await capture.capture(
         u.adapter(),
-        scope: await capture.UploadScope.read(projectNamespace: u.kNs, store: h.store),
+        scope: await capture.UploadScope.read(
+          projectNamespace: u.kNs,
+          store: h.store,
+        ),
         sourceReportId: 'offline',
         trigger: 'realtime',
         store: h.store,
@@ -453,42 +453,38 @@ void main() {
     },
   );
   for (final denied in ['none', 'revoked']) {
-    test(
-      'consent $denied then 503 stays locked',
-      () async {
-        final auth = StubAuthService()
-          ..setPhase(CommunityAccountPhase.connected);
-        var fail = false;
-        final client = CommunityAccountClient(
-          supabaseUrl: testAuthConfig().supabaseUrl,
-          publishableKey: 'test',
-          client: MockClient(
-            (r) async => fail
-                ? http.Response('busy', 503)
-                : http.Response.bytes(
-                    utf8.encode(jsonEncode(statusJson(consentState: denied))),
-                    200,
-                  ),
-          ),
-        );
-        final gate = CommunityGate(
-          auth: auth,
-          store: h.store,
-          config: testAuthConfig(),
-          accountClient: client,
-          appMode: () => 'standalone',
-          checkDataOwner: ownerOk,
-          officialAccountId: () async => 'official',
-        );
-        addTearDown(gate.dispose);
-        expect((await gate.refreshNow()).canEnter, isFalse);
-        expect(gate.canBrowse, isFalse);
-        fail = true;
-        await gate.refreshNow();
-        expect(gate.canBrowse, isFalse);
-        expect(gate.canEnter, isFalse);
-      },
-    );
+    test('consent $denied then 503 stays locked', () async {
+      final auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);
+      var fail = false;
+      final client = CommunityAccountClient(
+        supabaseUrl: testAuthConfig().supabaseUrl,
+        publishableKey: 'test',
+        client: MockClient(
+          (r) async => fail
+              ? http.Response('busy', 503)
+              : http.Response.bytes(
+                  utf8.encode(jsonEncode(statusJson(consentState: denied))),
+                  200,
+                ),
+        ),
+      );
+      final gate = CommunityGate(
+        auth: auth,
+        store: h.store,
+        config: testAuthConfig(),
+        accountClient: client,
+        appMode: () => 'standalone',
+        checkDataOwner: ownerOk,
+        officialAccountId: () async => 'official',
+      );
+      addTearDown(gate.dispose);
+      expect((await gate.refreshNow()).canEnter, isFalse);
+      expect(gate.canBrowse, isFalse);
+      fail = true;
+      await gate.refreshNow();
+      expect(gate.canBrowse, isFalse);
+      expect(gate.canEnter, isFalse);
+    });
   }
   test('suspension persists across failed refresh and gate restart', () async {
     final auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);

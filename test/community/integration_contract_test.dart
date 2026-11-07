@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -328,6 +329,7 @@ void main() {
 
     setUp(() async {
       setUpSecureStorage();
+      SharedPreferences.setMockInitialValues({});
       tmp = await Directory.systemTemp.createTemp('gate_writer_rules');
       dbPath = '${tmp.path}/community.db';
       store = await CommunityStore.open(

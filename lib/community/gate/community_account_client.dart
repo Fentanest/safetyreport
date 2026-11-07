@@ -66,11 +66,17 @@ class CommunityAccountClient {
   Future<CommunityAccountStatus> status({
     required String accessToken,
     String? connectionId,
+    void Function()? onSubmitted,
   }) async {
-    final json = await _post('status', {
-      if (connectionId != null && connectionId.isNotEmpty)
-        'connection_id': connectionId,
-    }, accessToken);
+    final json = await _post(
+      'status',
+      {
+        if (connectionId != null && connectionId.isNotEmpty)
+          'connection_id': connectionId,
+      },
+      accessToken,
+      onSubmitted: onSubmitted,
+    );
     return CommunityAccountStatus.parse(json);
   }
 
@@ -254,17 +260,21 @@ class CommunityAccountClient {
   Future<Map<String, Object?>> _post(
     String action,
     Map<String, Object?> body,
-    String accessToken,
-  ) => _postAbsolute('community-account/$action', {
-    'protocol': 1,
-    ...body,
-  }, accessToken);
+    String accessToken, {
+    void Function()? onSubmitted,
+  }) => _postAbsolute(
+    'community-account/$action',
+    {'protocol': 1, ...body},
+    accessToken,
+    onSubmitted: onSubmitted,
+  );
 
   Future<Map<String, Object?>> _postAbsolute(
     String route,
     Map<String, Object?> body,
     String accessToken, {
     int? maxResponseBytes,
+    void Function()? onSubmitted,
   }) async {
     final version = await versionHeaders();
     final owned = _client ?? http.Client();
@@ -285,6 +295,7 @@ class CommunityAccountClient {
         ),
         timeout: timeout,
         onActual: onActualRequest,
+        onSubmitted: onSubmitted,
       );
       if (maxResponseBytes != null && res.bodyBytes.length > maxResponseBytes) {
         throw const CommunityAccountError(

@@ -181,19 +181,32 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(find.textContaining(notice), findsOneWidget);
-        expect(find.textContaining('잠시 후 다시 시도할 수 있어요.'), findsOneWidget);
-        expect(
-          tester
-              .widget<TextButton>(find.widgetWithText(TextButton, '재시도'))
-              .onPressed,
-          isNull,
-        );
+        if (gate.serverWaitActive) {
+          expect(find.textContaining('잠시 후 다시 시도할 수 있어요.'), findsOneWidget);
+          expect(
+            tester
+                .widget<TextButton>(find.widgetWithText(TextButton, '재시도'))
+                .onPressed,
+            isNull,
+          );
+        } else {
+          expect(
+            tester
+                .widget<TextButton>(find.widgetWithText(TextButton, '재시도'))
+                .onPressed,
+            isNotNull,
+            reason:
+                'ordinary connection timeouts do not suppress a manual real probe',
+          );
+        }
         expect(find.text('재시도'), findsOneWidget);
         expect(find.textContaining('주인'), findsNothing);
 
-        // 재시도 대기 중에는 HTTP를 더 보내거나 자료를 잠그지 않는다.
+        // Only an actual server wait suppresses another HTTP request. A plain
+        // timeout permits the user's explicit real probe without locking reports.
+        final extraProbe = gate.serverWaitActive ? 0 : 1;
         await tester.runAsync(gate.retryCloud);
-        expect(attempts, 1);
+        expect(attempts, 1 + extraProbe);
         expect(gate.canBrowse, isTrue);
         expect(await tester.runAsync(LocalDbService.dbOwner), initialOwner);
         now = now.add(const Duration(hours: 1));
@@ -202,7 +215,7 @@ void main() {
           await gate.retryCloud();
         });
         await tester.pumpAndSettle();
-        expect(attempts, 2);
+        expect(attempts, 2 + extraProbe);
         expect(gate.writerConnectionDelayed, isFalse);
         expect(gate.notice, isNull);
         expect(await tester.runAsync(LocalDbService.dbOwner), auth.kakaoId);

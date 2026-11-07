@@ -2,8 +2,10 @@ import '../services/app_storage_scope.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'community_store.dart';
 import 'gate/gate_policy.dart';
+import 'gate/access_evidence.dart' show explicitAccessDenial;
 
 /// Account-scoped status transitions in app secure storage, outside report DB
 /// exports/backups. This is local history, never server authorization or a claim
@@ -53,7 +55,11 @@ class ConsentHistory {
     void completed() {
       if (identical(_writes[account], tail)) _writes.remove(account);
     }
-    tail = operation.then<void>((_) => completed(), onError: (Object _, StackTrace _) => completed());
+
+    tail = operation.then<void>(
+      (_) => completed(),
+      onError: (Object _, StackTrace _) => completed(),
+    );
     _writes[account] = tail;
     return operation;
   }
@@ -157,6 +163,9 @@ class ConsentHistory {
     String? dataset, {
     String? expectedWorkGeneration,
     String? session,
+    DateTime? successfulAt,
+    String? expectedAccessRevision,
+    String? expectedNativeRevision,
   }) => _write(account, () async {
     await store.transaction((tx) async {
       if (expectedWorkGeneration != null &&
@@ -165,15 +174,35 @@ class ConsentHistory {
               await store.meta('revoke_pending', tx) != null)) {
         return;
       }
+      if (expectedAccessRevision != null &&
+          (await store.meta('access_denial_revision_v1', tx) ?? '0') !=
+              expectedAccessRevision) {
+        return;
+      }
+      if (expectedNativeRevision != null) {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.reload();
+        if ((prefs.getString('community_access_revision_v1') ?? '0') !=
+            expectedNativeRevision) {
+          return;
+        }
+      }
       final previous = await latest(account) ?? <String, Object?>{};
-      if (previous['local_revoke'] == true) return;
+      if (previous['local_revoke'] == true ||
+          explicitAccessDenial(previous['result'] as String? ?? '')) {
+        return;
+      }
       final before = previous['last_g1'];
       // A missing dataset never erases a known one for the same member.
       final kept = before is Map && before['member'] == member
           ? before['dataset']
           : null;
+      final confirmedAt = (successfulAt ?? DateTime.now())
+          .toUtc()
+          .millisecondsSinceEpoch;
+      previous['last_success_at'] = confirmedAt;
       previous['last_g1'] = {
-        'at': DateTime.now().toUtc().millisecondsSinceEpoch,
+        'at': confirmedAt,
         'member': member,
         'dataset': dataset ?? kept,
         // Session (connected_at) that confirmed this G1. A caller that cannot read it keeps the
@@ -194,20 +223,20 @@ class ConsentHistory {
     final previous = await latest(account);
     if (previous == null) return;
     previous.remove('last_g1');
+    previous.remove('last_success_at');
     previous['reset_completed_at'] = DateTime.now().toUtc().toIso8601String();
     await storage.write(key: key(account), value: jsonEncode(previous));
   });
 
-  /// Upgrade seed (once): a history written before `last_g1` existed, whose newest result is
-  /// active for the same member/DB owner/dataset (the caller verified those), gets `last_g1 = now`
-  /// (the first run of this version — never the old time the history turned active), so an old user
-  /// who is offline right after the update is not locked. Never after a reset, a refusal or a suspension.
+  /// Migrate only a timestamp actually recorded for a normal server answer.
+  /// Missing/seeded/undated history requires a new server check; startup is not
+  /// evidence and must never grant another seven days.
   Future<Map<String, Object?>?> seedLastG1(
     String account,
     String member,
     String? dataset,
   ) async {
-    Map<String, Object?>? seeded;
+    Map<String, Object?>? migrated;
     await _write(account, () async {
       final previous = await latest(account);
       if (previous == null ||
@@ -220,17 +249,42 @@ class ConsentHistory {
           previous['suspended'] == true) {
         return;
       }
+      final status = previous['status'];
+      final identity = status is Map ? status['account'] : null;
+      final official = status is Map ? status['official_account'] : null;
+      if (identity is! Map ||
+          identity['fingerprint'] != account ||
+          (dataset != null &&
+              (official is! Map || official['dataset_key'] != dataset))) {
+        return;
+      }
+      final transitions = previous['transitions'];
+      if (transitions is! List) return;
+      DateTime? confirmed;
+      for (final row in transitions) {
+        if (row is Map &&
+            row['state'] == 'ok' &&
+            const {
+              'server-status',
+              'background-status',
+            }.contains(row['source']) &&
+            row['at'] is String) {
+          final at = DateTime.tryParse(row['at'] as String);
+          if (at != null && !at.isAfter(DateTime.now())) confirmed = at;
+        }
+      }
+      if (confirmed == null) return;
+      previous['last_success_at'] = confirmed.millisecondsSinceEpoch;
       previous['last_g1'] = {
-        'at': DateTime.now().toUtc().millisecondsSinceEpoch,
+        'at': confirmed.millisecondsSinceEpoch,
         'member': member,
         'dataset': dataset,
-        'seeded': true,
+        'migrated': true,
       };
-      previous['g1_seeded'] = true;
-      seeded = previous;
+      migrated = previous;
       await storage.write(key: key(account), value: jsonEncode(previous));
     });
-    return seeded;
+    return migrated;
   }
 
   static bool graceValid(
@@ -241,12 +295,14 @@ class ConsentHistory {
   ) {
     final verified = history?['last_g1'];
     if (verified is! Map ||
+        verified['seeded'] == true ||
+        explicitAccessDenial(history?['result'] as String? ?? '') ||
         history?['local_revoke'] == true ||
         history?['consent_state'] != 'active' ||
         history?['suspended'] == true) {
       return false;
     }
-    final at = verified['at'];
+    final at = history?['last_success_at'] ?? verified['at'];
     if (at is! num ||
         verified['member'] != member ||
         verified['dataset'] != dataset) {
