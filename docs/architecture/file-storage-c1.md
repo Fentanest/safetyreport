@@ -64,7 +64,9 @@ C2의 새 G1/G2는 UI/권한/목적지 선택을 모든 잠금 밖에서 하고,
 
 owner 확인 → 관련 handle 모두 close ACK → 집합/존재 비트/size/hash capture → checked manifest persist → 파일별 이동/검증 → recordedMoves persist → 원 namespace와 복구본 확인 → complete persist 순서다. C1은 capture/persist/진행 기록/검사 primitive를 추가할 뿐, 기존 손상 DB catch에 연결하지 않는다. 각 move는 C2/C4 업무 코드가 판단한다.
 
-시작 시 `QuarantineFiles.beforeOpen`/`beforeOpenForOwner`는 **SQLite open/reopen/새 DB 생성 전** 실행해야 한다. personal은 해당 DB Connection proof, native control은 실제 campaign_owner.lock proof가 필요하다. pending/손상/모르는 manifest 또는 `.new/.bak` 혼재는 새 DB로 오인하지 않고 중단한다. main 없이 WAL만 남고 알려진 pending manifest도 없으면 중단한다. entry가 source에만 있거나 destination에만 있고 hash/size가 맞을 때만 verified resume 계획을 만들 수 있다. 양쪽 존재·양쪽 없음·내용 불일치는 보존 후 중단한다.
+시작 시 `QuarantineFiles.beforeOpen`/`beforeOpenForOwner`는 **SQLite open/reopen/새 DB 생성 전** 실행해야 한다. personal은 해당 DB Connection proof, native control은 실제 campaign_owner.lock proof가 필요하다. `inspect`는 읽기만 하며 정상 base/bak 옆 `.new/.bak`, 또는 증명 가능한 첫 prepared new-only를 `needs_manifest_recovery`로 구분한다. 새 DB 허용은 아니다. personal 호출자는 connection을 닫고 drain/실제 close ACK/Exchange를 얻어 `recoverBeforeOpen`을 호출한다. native control은 기존 owner와 handle 종료를 확인하고 `recoverBeforeOpenForOwner`를 호출하며 `beforeOpenForOwner`도 이 checked 복구를 거친다. 정상 base/bak는 기존 bak 우선순위의 CheckedAtomicState.read로 sync/복원/new 정리/디렉터리 sync/재읽기 후 판정한다.
+
+new-only는 **온전한 v1 prepared, moved 모두 false, 실제 원본 1개 이상, 네 원본의 원래 존재/부재·size/hash 일치, 모든 격리 목적지 없음**이 모두 증명될 때만 fresh sync → checked rename → directory sync → readback으로 prepared base를 되살린다. 이 예외는 격리 manifest에만 적용한다. sequence/설치 ID의 new-only는 계속 보존·차단한다. 원본 변경/누락, 목적지 중복, moving/complete new-only, 손상/알 수 없는 metadata·bak는 보존·차단한다. 복구 중 IO/proof 실패는 성공으로 반환하지 않고 다음 checked 재시도로 이어간다. main 없이 WAL만 남고 알려진 pending manifest도 없으면 중단한다. entry가 source에만 있거나 destination에만 있고 hash/size가 맞을 때만 verified resume 계획을 만들 수 있다. 양쪽 존재·양쪽 없음·내용 불일치는 보존 후 중단한다.
 
 complete pending manifest도 먼저 복구 종료를 확인해야 하므로 open을 허용하지 않는다. **원 namespace가 비었음을 검증한 complete manifest를 checked rename+directory sync로 `.manifest.json.complete`에 보존한 뒤** 새 DB 생성을 허용한다. 이 archive가 있어야 새 main을 예전 부분 이동으로 오인하지 않는다. archive 자체도 schema·복구본 hash/size를 검사하고, 시작 gate는 directory sync 실패를 성공으로 바꾸지 않는다. `.lost/.corrupt`, pending/complete manifest와 유일 복구본은 일반 GC 대상이 아니다. archive/사본 보존 기간 축소는 C1 승인이 아니다.
 
@@ -84,7 +86,7 @@ PreparationTicket은 메모리 값이고 auth capability나 새 generation이 �
 
 ## B P3 보완
 
-이전 두 sunwi latest 파일에 현재 설치의 소유 기록이 없을 때만 MediaStore를 **경로별 1회** 조회한다. OWNER_PACKAGE_NAME=현재 앱, 정확한 RELATIVE_PATH/DISPLAY_NAME/DATA canonical 경로, IS_PENDING=0, 단일 항목, 조회 전후 동일 fingerprint를 모두 확인한 경우만 설치의 소유 증거로 이관한다. unknown owner/다른 경로/다른 이름/pending/조회 불가/API28 이하 등은 보존한다. 손상된 기존 소유 기록을 새로 덮어 복구한다고 추정하지 않는다.
+이전 두 sunwi latest 파일에 현재 설치의 소유 기록이 없을 때만 MediaStore를 조회한다. 정상 cursor 조회/소비/close가 끝나고 같은 대상의 안정된 metadata가 다른 패키지 소유임을 확정했을 때만 `.legacy-checked`에 byte 2를 기록해 부정 판정을 재사용한다. 이전 byte 1은 조회 전 시도 표식이므로 확정 증거로 보지 않고 재조회한다. OWNER_PACKAGE_NAME=현재 앱, 정확한 RELATIVE_PATH/DISPLAY_NAME/DATA canonical 경로, IS_PENDING=0, 단일 항목, 조회 전후 동일 fingerprint를 모두 확인한 경우만 설치의 소유 증거로 이관한다. unknown owner/다른 경로/다른 이름/pending/빈 결과/중복 결과/null cursor/조회 예외/API28 이하 등은 보존하고 부정 표식을 쓰지 않는다. 일시 오류나 불명 metadata는 다음 저장에서 다시 확인할 수 있다. Documents 경로 계산/검증도 try 안에서 처리해 실패가 표식이나 경로 예외를 남기지 않는다. 정상 소유 확인은 기존 fingerprint record로 저장하므로 이후 조회가 필요 없다. 손상된 기존 소유 기록을 새로 덮어 복구한다고 추정하지 않는다.
 
 확인 불가 또는 API29 원자 갱신 미지원은 전용 오류로 반환한다. Dart는 현재 환경의 persistent seen/pending 안내를 사용해 삭제 후 다시 저장할 수 있다는 안내를 **한 번만** 남긴다. 동시에 실패한 두 CSV도 한 번만 안내하고 다음 동기화마다 generic 미저장 안내로 반복하지 않는다. API29의 기존 파일 원자 갱신 제한 자체는 C1에서 바꾸지 않는다.
 

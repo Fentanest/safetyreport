@@ -93,7 +93,7 @@ B단계는 자동 CSV(sunwi), HTTP DB 다운로드, 첨부 캐시, raw 공유 �
 
 `publishBytes`/`publish`의 `replaceOwnedAutomatic: true`는 Documents의 현재 환경 `sunwi/` 아래 `sunwi_category_all_latest.csv`와 `sunwi_category_top5_latest.csv`에만 허용한다. 기본값 false인 일반 저장은 계속 새 이름을 만든다. 자동 모드는 사용자 파일과 다른 앱 파일을 이름만 보고 소유했다고 판단하지 않으며, 충돌 시 `_2`, `_3` 사본을 쌓지 않는다.
 
-API24~28(권한 허용 뒤)과 30+의 직접 경로에서는 모듈의 기존 폴더 잠금 아래 새 내용을 완성·sync하고 원자 rename으로 한 파일만 교체한다. 현재 설치의 noBackup 안에 canonical 대상 경로·device/inode·크기·SHA256 소유 증거를 둔다. 이전 파일 또는 이번 준비 파일의 fingerprint를 commit 전에 기록하므로 registry 쓰기 실패와 rename 실패는 기존 파일을 건드리지 않는다. rename 직전 기존 파일의 증거를 다시 확인한다. 수정된 파일·확인할 수 없는 파일은 보존한다. C1에서 이전 두 latest CSV는 같은 앱의 정확한 MediaStore 소유/경로 증거를 1회 확인해 이관하고, 안 되면 삭제 후 다시 저장할 수 있다는 안내를 한 번만 남긴다. API28 권한 거절도 같은 원칙이다. 외부 앱이 검증 직후 같은 경로를 바꾸는 경쟁까지 이 앱의 잠금으로 배제할 수는 없다.
+API24~28(권한 허용 뒤)과 30+의 직접 경로에서는 모듈의 기존 폴더 잠금 아래 새 내용을 완성·sync하고 원자 rename으로 한 파일만 교체한다. 현재 설치의 noBackup 안에 canonical 대상 경로·device/inode·크기·SHA256 소유 증거를 둔다. 이전 파일 또는 이번 준비 파일의 fingerprint를 commit 전에 기록하므로 registry 쓰기 실패와 rename 실패는 기존 파일을 건드리지 않는다. rename 직전 기존 파일의 증거를 다시 확인한다. 수정된 파일·확인할 수 없는 파일은 보존한다. C1에서 이전 두 latest CSV는 같은 앱의 정확한 MediaStore 소유/경로 증거를 확인해 이관하고, 안 되면 삭제 후 다시 저장할 수 있다는 안내를 한 번만 남긴다. API28 권한 거절도 같은 원칙이다. 외부 앱이 검증 직후 같은 경로를 바꾸는 경쟁까지 이 앱의 잠금으로 배제할 수는 없다.
 
 **API29 제한:** MediaStore는 기존 항목의 bytes를 원자 교체하는 기능을 제공하지 않으므로 기존 문서를 truncate하거나 삭제 후 새로 만들지 않는다. 처음에는 정확한 latest 이름으로 새 항목을 저장할 수 있지만, 같은 항목이 이미 있으면 기존 파일을 유지하고 미저장 안내를 남긴다. 이름 충돌로 provider가 이름을 바꾸면 이번 새 항목을 지우고 실패로 처리한다. 다운로드로 자동 우회하지 않는다. 이는 API29에서 latest 갱신 성공을 보장한다는 뜻이 아니다. 기존 파일을 지키는 실패 경로이며, 이 제한은 검수·출고 판단에서 확인해야 한다.
 

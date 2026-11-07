@@ -56,8 +56,8 @@ class LegacyAutomaticOwnershipTest {
         PublicFiles.publish(app,source,target.name,"Documents/mysafetyreport/sunwi/",true)
         assertEquals("new version csv",target.readText());assertEquals(1,metadata.queries)
     }
-    @Test fun ownerUnknownWrongPathOrPendingFileIsNeverAdoptedAndOnlyQueriedOnce() {
-        for (failure in listOf("owner","path","relative","name","pending","pending_unknown","unknown")) {
+    @Test fun onlyConfirmedForeignOwnerIsNeverAdoptedAndOnlyQueriedOnce() {
+        for (failure in listOf("owner")) {
             File(app.noBackupFilesDir,"automatic-public-ownership").deleteRecursively()
             metadata.failure=failure; val before=metadata.queries
             repeat(2) {
@@ -67,17 +67,70 @@ class LegacyAutomaticOwnershipTest {
             assertEquals("old version csv",target.readText()); assertEquals(before+1,metadata.queries)
         }
     }
+    @Test fun inconclusiveMetadataIsPreservedButCanBeQueriedAgain() {
+        for(failure in listOf("path","relative","name","pending","pending_unknown","unknown","empty","multiple")) {
+            File(app.noBackupFilesDir,"automatic-public-ownership").deleteRecursively()
+            target.writeText("old version csv");metadata.failure=failure
+            val before=metadata.queries
+            repeat(2) {
+                try { PublicFiles.publish(app,source,target.name,"Documents/mysafetyreport/sunwi/",true);fail(failure) }
+                catch (_: PublicFiles.LocationRequired) {}
+            }
+            assertEquals(before+2,metadata.queries);assertEquals("old version csv",target.readText())
+            assertFalse(File(app.noBackupFilesDir,"automatic-public-ownership").listFiles()!!.any { it.name.endsWith(".legacy-checked") })
+            metadata.failure=""
+            PublicFiles.publish(app,source,target.name,"Documents/mysafetyreport/sunwi/",true)
+            assertEquals("new version csv",target.readText())
+        }
+    }
+    @Test fun oldPreQueryAttemptMarkerIsNotTreatedAsConfirmedNegative() {
+        metadata.failure="owner"
+        try { PublicFiles.publish(app,source,target.name,"Documents/mysafetyreport/sunwi/",true);fail() }
+        catch (_: PublicFiles.LocationRequired) {}
+        val marker=File(app.noBackupFilesDir,"automatic-public-ownership").listFiles()!!.single { it.name.endsWith(".legacy-checked") }
+        assertArrayEquals(byteArrayOf(2),marker.readBytes())
+        marker.writeBytes(byteArrayOf(1)) // old C1 marker, possibly transient
+        metadata.failure=""
+        PublicFiles.publish(app,source,target.name,"Documents/mysafetyreport/sunwi/",true)
+        assertEquals("new version csv",target.readText());assertEquals(2,metadata.queries)
+    }
+    @Test fun transientQueryFailureCanRetryAndAdoptAfterMetadataRecovers() {
+        for(failure in listOf("query_error","null_cursor")) {
+            File(app.noBackupFilesDir,"automatic-public-ownership").deleteRecursively()
+            target.writeText("old version csv");metadata.failure=failure
+            try { PublicFiles.publish(app,source,target.name,"Documents/mysafetyreport/sunwi/",true);fail(failure) }
+            catch (_: PublicFiles.LocationRequired) {}
+            assertFalse(File(app.noBackupFilesDir,"automatic-public-ownership").listFiles()!!.any { it.name.endsWith(".legacy-checked") })
+            metadata.failure=""
+            PublicFiles.publish(app,source,target.name,"Documents/mysafetyreport/sunwi/",true)
+            assertEquals("new version csv",target.readText())
+        }
+    }
+    @Test fun outsideDocumentsPathDoesNotEscapeOrLeavePermanentNegativeMarker() {
+        val outside=File(app.cacheDir,"outside/${target.name}").apply { parentFile!!.mkdirs();writeText("keep") }
+        repeat(2) {
+            try { OwnedAutomaticFiles.prepare(app,outside,source);fail() }
+            catch (_: PublicFiles.LocationRequired) {}
+        }
+        assertEquals("keep",outside.readText());assertEquals(0,metadata.queries)
+        assertFalse(File(app.noBackupFilesDir,"automatic-public-ownership").listFiles()!!.any { it.name.endsWith(".legacy-checked") })
+    }
     class OwnershipProvider(val owner:String,val target:File): ContentProvider() {
         var failure="";var queries=0;var aliasPath:String?=null
         override fun onCreate()=true
-        override fun query(uri:Uri,columns:Array<out String>?,selection:String?,args:Array<out String>?,order:String?):Cursor {
+        override fun query(uri:Uri,columns:Array<out String>?,selection:String?,args:Array<out String>?,order:String?):Cursor? {
             queries++
+            if(failure=="query_error")throw SecurityException("temporary metadata failure")
+            if(failure=="null_cursor")return null
             val values=mapOf<String,Any?>("owner_package_name" to if(failure=="owner")"other.app" else if(failure=="unknown")null else owner,
                 "relative_path" to if(failure=="relative")"Documents/other/" else "Documents/mysafetyreport/sunwi/",
                 "_display_name" to if(failure=="name")"user.csv" else target.name,
                 "_data" to if(failure=="path")"/unrelated/${target.name}" else aliasPath ?: target.canonicalPath,
                 "is_pending" to if(failure=="pending")1 else if(failure=="pending_unknown")null else 0)
-            return MatrixCursor(columns!!).apply { addRow(columns.map { values[it] }.toTypedArray()) }
+            return MatrixCursor(columns!!).apply {
+                if(failure!="empty")addRow(columns.map { values[it] }.toTypedArray())
+                if(failure=="multiple")addRow(columns.map { values[it] }.toTypedArray())
+            }
         }
         override fun getType(uri:Uri)="text/csv"
         override fun insert(uri:Uri,values:ContentValues?):Uri?=throw UnsupportedOperationException()

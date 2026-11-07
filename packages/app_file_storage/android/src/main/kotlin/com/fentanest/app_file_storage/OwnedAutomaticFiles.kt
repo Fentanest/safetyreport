@@ -37,37 +37,50 @@ internal object OwnedAutomaticFiles {
         return File(PrivateFiles.ensureDirectory(context, File(context.noBackupFilesDir, "automatic-public-ownership").path), "$id.json")
     }
 
-    /** One metadata check per current-installation path. A name alone is never
-     * ownership. DATA, exact relative folder/name, owner and completed state must
-     * all identify this unchanged file. No new storage permission is requested.
+    /** Positive ownership is persisted as the normal fingerprint record.
+     * Only a completed, stable query proving a different owner is memoized as
+     * negative. Null/empty/ambiguous metadata and exceptions remain retryable.
      */
-    private fun adoptLegacy(context: Context, target: File, record: File, before: JSONObject): Boolean {
-        val attempted = File(record.path + ".legacy-checked")
-        if (attempted.exists()) return false
-        PrivateFiles.write(context, attempted.path, byteArrayOf(1), false)
-        if (android.os.Build.VERSION.SDK_INT < 29) return false
-        val root = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOCUMENTS).canonicalFile
-        val relative = "Documents/" + target.parentFile!!.canonicalPath.removePrefix(root.path + "/") + "/"
-        validate(relative, target.name)
-        val columns = arrayOf(android.provider.MediaStore.MediaColumns.OWNER_PACKAGE_NAME,
-            android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.provider.MediaStore.MediaColumns.DISPLAY_NAME,
-            android.provider.MediaStore.MediaColumns.DATA, android.provider.MediaStore.MediaColumns.IS_PENDING)
-        return try {
+    private fun adoptLegacy(context: Context, target: File, record: File, before: JSONObject): Boolean = try {
+        val attempted = StoragePaths.within(record.parentFile!!, File(record.path + ".legacy-checked"))
+        // The old byte 1 meant only "query attempted" and may have been written
+        // before a transient failure. It is not proof of a negative result.
+        if (attempted.isFile && attempted.length() == 1L && attempted.readBytes().contentEquals(byteArrayOf(2))) false
+        else if (android.os.Build.VERSION.SDK_INT < 29) false
+        else {
+            val root = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOCUMENTS).canonicalFile
+            val parent = StoragePaths.within(root, target.parentFile!!)
+            val relative = "Documents/" + parent.path.removePrefix(root.path + "/") + "/"
+            validate(relative, target.name)
+            val columns = arrayOf(android.provider.MediaStore.MediaColumns.OWNER_PACKAGE_NAME,
+                android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.provider.MediaStore.MediaColumns.DISPLAY_NAME,
+                android.provider.MediaStore.MediaColumns.DATA, android.provider.MediaStore.MediaColumns.IS_PENDING)
             val cursor = context.contentResolver.query(android.provider.MediaStore.Files.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY),
-                columns, "${columns[1]}=? AND ${columns[2]}=?", arrayOf(relative, target.name), null) ?: return false
-            cursor.use {
-                if (!it.moveToFirst()) return false
-                val data = it.getString(3) ?: return false
-                val actualPath = StoragePaths.within(root, File(data))
-                val valid = it.getString(0) == context.packageName && it.getString(1) == relative &&
-                    it.getString(2) == target.name && actualPath == target.canonicalFile && !it.isNull(4) && it.getInt(4) == 0
-                if (!valid || it.moveToNext() || fingerprint(target).toString() != before.toString()) return false
+                columns, "${columns[1]}=? AND ${columns[2]}=?", arrayOf(relative, target.name), null)
+            // null = inconclusive, true = ours, false = confirmed other package.
+            // Complete cursor consumption and close before persisting anything.
+            val ours: Boolean? = cursor?.use {
+                if (!it.moveToFirst()) null else {
+                    val owner = it.getString(0)
+                    val data = it.getString(3)
+                    val path = if (data == null) null else StoragePaths.within(root, File(data))
+                    val exact = it.getString(1) == relative && it.getString(2) == target.name && path == target.canonicalFile &&
+                        !it.isNull(4) && it.getInt(4) == 0 && !owner.isNullOrBlank()
+                    val single = !it.moveToNext()
+                    if (exact && single) owner == context.packageName else null
+                }
             }
-            PrivateFiles.write(context, record.path, JSONObject().put("version", 1).put("path", target.path)
-                .put("candidates", JSONArray().put(before)).toString().toByteArray(), false)
-            true
-        } catch (_: Exception) { false }
-    }
+            if (ours == null || fingerprint(target).toString() != before.toString()) false
+            else if (!ours) {
+                PrivateFiles.write(context, attempted.path, byteArrayOf(2), false)
+                false
+            } else {
+                PrivateFiles.write(context, record.path, JSONObject().put("version", 1).put("path", target.path)
+                    .put("candidates", JSONArray().put(before)).toString().toByteArray(), false)
+                true
+            }
+        }
+    } catch (_: Exception) { false }
 
     fun prepare(context: Context, target: File, temporary: File): () -> Unit {
         require(!StoragePaths.isLink(target))
