@@ -59,11 +59,11 @@ MediaStore/SAF는 provider의 stream과 pending/삭제 기능을 이용한다. M
 
 ## B·C단계 임시 호환
 
-A단계에서는 나머지 파일 쓰기를 완료했다고 주장하지 않는다. 정확한 잔여 호출은 `tool/file_storage/temporary_writers.json`에 단계·심볼·호출 코드 해시·허용 횟수·이유로 기록한다.
+A/B단계 이후에도 C 파일 쓰기가 남아 있다. 정확한 잔여 호출은 `tool/file_storage/temporary_writers.json`에 단계·심볼·호출 코드 해시·허용 횟수·이유로 기록한다.
 
-- B: 자동 CSV, HTTP/첨부 캐시 stream, raw 공유 임시 사본, 재시도 의도 파일, 일반 cache 청소·파일 삭제 등의 이관.
+- B: 아래 B단계 범위를 모듈로 이관했다. B 임시 예외는 0이다.
 - C: SQLite 파일 교체·복구·일관 snapshot의 파일 조작, native journal·sequence·설치 ID·process lock·attestation 패키지 이관. C 전용 계획과 Astra 검토 전까지 기존 형식·잠금 inode·단조 sequence를 바꾸지 않는다.
-- `PublicFileStorage.legacyPublicDirectory`는 남은 B/C에서 폴더 생성이 갑자기 사라지는 회귀를 막기 위한 임시 경계다. 기존 Documents 생성만 유지하고 Download 자동 대체를 제거했다. 호출은 AppStoragePaths의 정확한 두 심볼만 임시 허용한다. **A단계 저장이나 읽기 목록에는 사용하지 않으며 새 기능에서 호출하면 경계 시험에 실패한다.** B/C가 끝나면 API와 예외를 함께 제거한다.
+- `PublicFileStorage.legacyPublicDirectory`는 남은 B/C에서 폴더 생성이 갑자기 사라지는 회귀를 막기 위한 임시 경계다. 기존 Documents 생성만 유지하고 Download 자동 대체를 제거했다. 호출은 이제 AppStoragePaths.exportsRoot 한 심볼만 C 호환으로 임시 허용한다. subDir는 읽기용 경로만 반환한다. **A/B단계 저장이나 읽기 목록에는 사용하지 않으며 새 기능에서 호출하면 경계 시험에 실패한다.** B/C가 끝나면 API와 예외를 함께 제거한다.
 - SQLite 엔진의 row/transaction/DB/WAL 쓰기는 엔진에 맡긴다. 엔진 예외를 근거로 앱 코드의 File.copy/rename을 허용하지 않는다. 외부 플러그인 내부 구현은 검사 범위 밖이며, 자체 패키지 src/main은 검사 대상이다.
 
 ## 우회 방지와 검증
@@ -73,3 +73,26 @@ A단계에서는 나머지 파일 쓰기를 완료했다고 주장하지 않는�
 독립 검사 명령은 `dart tool/check_file_write_boundary.dart`이다. 전체 Flutter 시험에도 같은 검사를 포함한다. 미래에 새로운 primitive/새 native 문법을 사용하려면 scanner와 mutant 시험을 함께 보강한다. 이는 보안 sandbox가 아니라 검토 누락 방지 장치다.
 
 새 저장 기능은 내용 생성만 기존 업무 서비스에 두고 모듈 API를 고른다. 저장 위치·충돌·취소·백그라운드·정리 실패를 명시하고, 실제 성공한 이름과 위치만 안내한다. API 28/29/33 분기·사용자 선택·기존 데이터 보존을 확인한 뒤 검수한다.
+
+## B단계 적용 범위
+
+B단계는 자동 CSV(sunwi), HTTP DB 다운로드, 첨부 캐시, raw 공유 사본, capture 재시도 event 파일, cache GC, 중복 재계산의 임시 디렉터리, 로그인 뒤 가져올 준비 파일, 파일 관리 삭제, native 원문 격리 파일을 모듈로 이관한다. 단계 B 임시 허용 항목은 0이며 C의 106개 항목은 유지한다.
+
+- `PrivateFiles.withStagingFile`/`writeStream`은 모듈 소유의 고유 준비 파일에 스트림을 쓴다. sink를 업무 코드로 넘기지 않고 약 256 KiB마다 flush하며, 완료 후에만 읽기용 File을 제공한다. 업무 서비스의 Content-Length·HTTP 무응답 제한·인증·취소·첨부 SHA/확장자 검증을 유지한 뒤 모듈의 move로 fsync/rename한다. 응답 전체를 메모리에 모으지 않는다.
+- `withActivity`는 GC 제외 범위이며, 기존 C의 파일/프로세스 잠금과 다르다. 이전 다운로드 대상과 첨부 캐시를 읽는 동안도 보호한다. 같은 경로의 여러 활동은 각각의 token으로 보호하고 마지막 token이 해제돼야 GC가 지울 수 있다. 임시 폴더는 생성 시 등록하고 정리 시 해제한다. Android registry는 engine 사이에서 공유하며 engine 종료 시 해당 engine의 등록을 해제한다. 프로세스가 죽으면 오래된 active 표시를 유지하지 않는다.
+- cache GC는 모듈의 `removeIfInactive`를 사용한다. 정해진 캐시 접두사와 첨부 수명/예산만 적용하고 공용 파일·영구 데이터는 정리하지 않는다. `.app-file-storage`에서는 방치된 `transfer-*`만 정리하며 잠금 파일 자체를 GC하지 않는다. 재귀 삭제는 링크를 따라가지 않는다.
+- sunwi CSV는 기존 UTF-8/열/행 생성기를 유지하고 `publishBytes`로 준비·저장한다. 사용자에게 물을 수 없는 경로는 context 없이 호출하므로 Download로 자동 전환하거나 위치 선택기를 열지 않고 미저장 안내를 남긴다. 성공하면 실제 URI를 반환하고, 미저장을 실제 public 경로처럼 반환하지 않는다. 사용자가 저장한 일반 파일은 A단계의 새 이름 정책을 따른다. 자동 `latest` 두 파일만 아래 명시 모드를 사용한다.
+- 가져오기 준비 파일은 `getApplicationSupportDirectory()/prepared-imports[-staging]`에 둔다. 로그인 뒤 처리할 pending 경로가 cache GC로 사라지지 않게 cache와 구분한다. 아직 pending에 연결하지 않은 요청이 취소/실패하거나 화면이 닫히면 이번 사본만 정리한다. 가져오기 확정·실패 후 폐기·handoff 취소·pending 저장 실패 때는 `PreparedDbImports.release`가 pending 참조와 미해결 exchange 기록을 확인한 뒤 이번 사본만 지운다. 실패 후 재시도/결정 대기는 pending과 입력을 함께 보존한다. 사용자가 고른 다른 폴더의 원본은 지우지 않는다. 성공한 DB 교체를 cleanup 실패 때문에 다시 실행하지 않는다. 삭제 실패는 내용 hash/크기와 완료 시각을 private `.completed.json`에 남기고, 다음 준비 작업 저장/읽기 때 7일 지난 완료본만 다시 정리한다. pending·활성 입력·미해결 exchange/임시 journal/교체 파일이 있거나 내용이 바뀌었으면 보존한다. 프로세스 종료로 남은 완료 표식 없는 사본은 상태를 모르는 자료이므로 나이만 보고 지우지 않는다.
+- raw 공유 사본은 모듈의 고유 임시 폴더에 만들고 공유가 끝나면 내부 bookkeeping까지 함께 정리한다. 다른 진행 중인 공유는 local 활성 목록과 모듈 registry로 보호한다. 재시도 event JSON의 format_version·UUID·필드·ACK 순서와 native 격리 원문의 UTF-8/final `.raw` 형식은 바꾸지 않는다.
+- `ManagedFiles.remove`는 현재 환경의 public 내보내기와 private raw 사본에 한정한다. 앱 DB/noBackup 파일과 폴더 삭제는 허용하지 않는다. 링크 삭제는 링크 자체만 지운다. 구형 Android의 public 삭제도 사용자 권한 확인 뒤 진행한다.
+
+쓰기 경계 검사기는 B 목록에 섞였던 SQLite 행 delete와 ByteArrayOutputStream 쓰기를 실제 파일 IO와 구분한다. 이들의 업무 코드는 옮기거나 바꾸지 않는다. 기존 C에 보수적으로 등록했던 동일 호출은 C 항목을 소비하되, 새 비파일 호출에는 파일 쓰기 예외를 요구하지 않는다. `.delete(...)`의 인자 유무로 SQLite를 판별하지 않는다. 명시한 Android SQLiteDatabase 타입의 Kotlin 매개변수 또는 확인된 CampaignLedger/ProcessingInboxStore의 DB 수신자만 row delete로 제외한다. Files/Path/java.nio 및 타입을 모르는 수신자의 인자 있는 delete도 실제 변이로 검사하며 mutant 시험으로 고정한다. File.delete/출력 스트림 등 실제 파일 IO는 계속 실패시킨다. FileProvider 회귀 시험은 링크 아래 external root에서 반환 URI를 실제 ContentResolver로 열어, canonical 대상의 바이트와 크기가 같은지 확인한다.
+
+
+## 앱 소유 자동 파일 교체 모드
+
+`publishBytes`/`publish`의 `replaceOwnedAutomatic: true`는 Documents의 현재 환경 `sunwi/` 아래 `sunwi_category_all_latest.csv`와 `sunwi_category_top5_latest.csv`에만 허용한다. 기본값 false인 일반 저장은 계속 새 이름을 만든다. 자동 모드는 사용자 파일과 다른 앱 파일을 이름만 보고 소유했다고 판단하지 않으며, 충돌 시 `_2`, `_3` 사본을 쌓지 않는다.
+
+API24~28(권한 허용 뒤)과 30+의 직접 경로에서는 모듈의 기존 폴더 잠금 아래 새 내용을 완성·sync하고 원자 rename으로 한 파일만 교체한다. 현재 설치의 noBackup 안에 canonical 대상 경로·device/inode·크기·SHA256 소유 증거를 둔다. 이전 파일 또는 이번 준비 파일의 fingerprint를 commit 전에 기록하므로 registry 쓰기 실패와 rename 실패는 기존 파일을 건드리지 않는다. rename 직전 기존 파일의 증거를 다시 확인한다. 수정된 파일, 모르는 기존 파일, 재설치 후 증거가 없는 파일은 보존하고 미저장 안내를 남긴다. API28 권한 거절도 같은 원칙이다. 외부 앱이 검증 직후 같은 경로를 바꾸는 경쟁까지 이 앱의 잠금으로 배제할 수는 없다.
+
+**API29 제한:** MediaStore는 기존 항목의 bytes를 원자 교체하는 기능을 제공하지 않으므로 기존 문서를 truncate하거나 삭제 후 새로 만들지 않는다. 처음에는 정확한 latest 이름으로 새 항목을 저장할 수 있지만, 같은 항목이 이미 있으면 기존 파일을 유지하고 미저장 안내를 남긴다. 이름 충돌로 provider가 이름을 바꾸면 이번 새 항목을 지우고 실패로 처리한다. 다운로드로 자동 우회하지 않는다. 이는 API29에서 latest 갱신 성공을 보장한다는 뜻이 아니다. 기존 파일을 지키는 실패 경로이며, 이 제한은 검수·출고 판단에서 확인해야 한다.

@@ -1,5 +1,8 @@
 // 진입 순서·게이트 가드 — F01·F05·F06·F12·F18, S-21 순서.
 import 'dart:io';
+
+// ignore: depend_on_referenced_packages
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -89,10 +92,20 @@ final class _WritablePublicFixture extends IOOverrides {
       : super.createDirectory(path);
 }
 
+class _PrivatePaths extends PathProviderPlatform {
+  _PrivatePaths(this.root);
+  final String root;
+  @override
+  Future<String?> getApplicationSupportPath() async => root;
+  @override
+  Future<String?> getTemporaryPath() async => root;
+}
+
 void main() {
   late List<String> permCalls;
   late Directory writableExports;
   IOOverrides? previousIO;
+  late PathProviderPlatform previousPaths;
 
   setUp(() {
     // Legacy conversion flow uses a writable fixture. A storage failure now
@@ -100,6 +113,8 @@ void main() {
     writableExports = Directory.systemTemp.createTempSync(
       'entry-order-exports-',
     );
+    previousPaths = PathProviderPlatform.instance;
+    PathProviderPlatform.instance = _PrivatePaths(writableExports.path);
     previousIO = IOOverrides.current;
     IOOverrides.global = _WritablePublicFixture(writableExports);
     FlutterSecureStorage.setMockInitialValues({});
@@ -115,6 +130,7 @@ void main() {
   });
 
   tearDown(() {
+    PathProviderPlatform.instance = previousPaths;
     IOOverrides.global = previousIO;
     writableExports.deleteSync(recursive: true);
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -322,6 +338,9 @@ void main() {
         ),
       );
       for (var i = 0; i < 10; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
         await tester.pump(const Duration(milliseconds: 100));
       }
       expect(find.byType(ClientRetirementScreen), findsOneWidget);
@@ -370,6 +389,9 @@ void main() {
       addTearDown(gate.dispose);
       await tester.pumpWidget(_app(provider, gate));
       for (var i = 0; i < 5; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
         await tester.pump(const Duration(milliseconds: 100));
       }
       await tester.tap(find.widgetWithText(OutlinedButton, '나중에 하기'));
@@ -407,10 +429,16 @@ void main() {
       addTearDown(() => ClientRetirementScreen.connectionCheckOverride = null);
       await tester.pumpWidget(_app(provider, gate));
       for (var i = 0; i < 5; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
         await tester.pump(const Duration(milliseconds: 100));
       }
       await tester.tap(find.widgetWithText(FilledButton, '확인'));
       for (var i = 0; i < 20; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
         await tester.pump(const Duration(milliseconds: 100));
         if (find.text('다시 시도').evaluate().isNotEmpty) break;
       }
@@ -445,10 +473,16 @@ void main() {
       });
       await tester.pumpWidget(_app(provider, gate));
       for (var i = 0; i < 5; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
         await tester.pump(const Duration(milliseconds: 100));
       }
       await tester.tap(find.widgetWithText(FilledButton, '확인'));
       for (var i = 0; i < 20; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
         await tester.pump(const Duration(milliseconds: 100));
         if (find.byType(ClientRetirementScreen).evaluate().isEmpty) break;
       }
@@ -492,10 +526,16 @@ void main() {
       });
       await tester.pumpWidget(_app(provider, gate));
       for (var i = 0; i < 5; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
         await tester.pump(const Duration(milliseconds: 100));
       }
       await tester.tap(find.widgetWithText(FilledButton, '확인'));
       for (var i = 0; i < 20; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
         await tester.pump(const Duration(milliseconds: 100));
         if (find.text('다시 시도').evaluate().isNotEmpty) break;
       }
@@ -527,10 +567,16 @@ void main() {
     });
     await tester.pumpWidget(_app(provider, gate));
     for (var i = 0; i < 5; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
       await tester.pump(const Duration(milliseconds: 100));
     }
     await tester.tap(find.widgetWithText(FilledButton, '확인'));
     for (var i = 0; i < 20; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
       await tester.pump(const Duration(milliseconds: 100));
       if (find.text('다시 시도').evaluate().isNotEmpty) break;
     }
@@ -564,10 +610,16 @@ void main() {
       });
       await tester.pumpWidget(_app(provider, gate));
       for (var i = 0; i < 5; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
         await tester.pump(const Duration(milliseconds: 100));
       }
       await tester.tap(find.widgetWithText(FilledButton, '확인'));
       for (var i = 0; i < 20; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
         await tester.pump(const Duration(milliseconds: 100));
         if (find.text('다시 시도').evaluate().isNotEmpty) break;
       }
@@ -591,6 +643,9 @@ void main() {
     addTearDown(gate.dispose);
     await tester.pumpWidget(_app(provider, gate));
     for (var i = 0; i < 5; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
       await tester.pump(const Duration(milliseconds: 100));
     }
     expect(find.byType(ClientRetirementScreen), findsOneWidget);

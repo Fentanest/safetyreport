@@ -11,6 +11,7 @@ import 'dart:math';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'file_storage.dart';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
@@ -182,7 +183,9 @@ class ApiService {
         await Future.delayed(const Duration(seconds: mobileRetryDelaySeconds));
       }
     }
-    throw Exception('네트워크 오류로 $mobileMaxRetryAttempts번 다시 시도했지만 실패했어요: $lastError');
+    throw Exception(
+      '네트워크 오류로 $mobileMaxRetryAttempts번 다시 시도했지만 실패했어요: $lastError',
+    );
   }
 
   Future<http.StreamedResponse> _sendMultipartWithRetry(
@@ -593,7 +596,7 @@ class ApiService {
     );
   }
 
-    /// 신고 상세 원본(2026-10-17, 명세 4절, 추가만). 200 → payload, 404 → [RawDetailMissing],
+  /// 신고 상세 원본(2026-10-17, 명세 4절, 추가만). 200 → payload, 404 → [RawDetailMissing],
   /// 409 → [RawDetailCorrupt]. 그 밖의 상태·네트워크 오류는 그대로 던진다(화면에서 재시도).
   Future<RawDetailPayload> fetchRawDetail(String reportId) async {
     final response = await _sendWithRetry(
@@ -1023,76 +1026,74 @@ class ApiService {
     Duration idleTimeout = const Duration(seconds: 30),
     http.Client? client,
   }) async {
-    final c = client ?? http.Client();
-    cancel?._client = c;
-    final part = File('$targetPath.part');
-    IOSink? sink;
-    var received = 0;
-    try {
-      if (cancel?.isCancelled ?? false) throw const DownloadCancelled();
-      await ClientCompatibility.ensure(baseUrl, apiKey, client: c);
-      final request = http.Request(
-        'GET',
-        ServerContract.apiUri(baseUrl, ServerContract.settingsDbPath),
-      )..headers.addAll(_headers);
-      final response = await c.send(request).timeout(idleTimeout);
-      if (response.statusCode != 200) {
-        var detail = '';
-        try {
-          final body = await response.stream.bytesToString().timeout(
-            idleTimeout,
-          );
-          final j = jsonDecode(body);
-          final message = ServerConnectionService.upgradeMessage(body);
-          if (response.statusCode == 409 && message != null) {
-            ClientCompatibility.reject(baseUrl, apiKey, message);
-          }
-          if (j is Map) {
-            detail =
-                ' ${serverResponseMessage(j, fallback: '잠시 뒤 다시 시도해 주세요.')}';
-          }
-        } on ClientCompatibilityException {
-          rethrow;
-        } catch (_) {}
-        throw Exception('DB를 받지 못했어요. (${response.statusCode})$detail');
-      }
-      final total = response.contentLength;
-      sink = part.openWrite();
-      onProgress?.call(0, total);
-      await for (final chunk in response.stream.timeout(idleTimeout)) {
-        sink.add(chunk);
-        received += chunk.length;
-        onProgress?.call(received, total);
-      }
-      await sink.flush();
-      await sink.close();
-      sink = null;
-      if (total != null && received != total) {
-        throw Exception(
-          'DB를 받다가 중간에 끊겼어요. (${_mb(received)} / ${_mb(total)}) 다시 시도해 주세요.',
+    return PrivateFiles.withActivity(File(targetPath), () async {
+      final c = client ?? http.Client();
+      cancel?._client = c;
+      var received = 0;
+      try {
+        if (cancel?.isCancelled ?? false) throw const DownloadCancelled();
+        await ClientCompatibility.ensure(baseUrl, apiKey, client: c);
+        final request = http.Request(
+          'GET',
+          ServerContract.apiUri(baseUrl, ServerContract.settingsDbPath),
+        )..headers.addAll(_headers);
+        final response = await c.send(request).timeout(idleTimeout);
+        if (response.statusCode != 200) {
+          var detail = '';
+          try {
+            final body = await response.stream.bytesToString().timeout(
+              idleTimeout,
+            );
+            final j = jsonDecode(body);
+            final message = ServerConnectionService.upgradeMessage(body);
+            if (response.statusCode == 409 && message != null) {
+              ClientCompatibility.reject(baseUrl, apiKey, message);
+            }
+            if (j is Map) {
+              detail =
+                  ' ${serverResponseMessage(j, fallback: '잠시 뒤 다시 시도해 주세요.')}';
+            }
+          } on ClientCompatibilityException {
+            rethrow;
+          } catch (_) {}
+          throw Exception('DB를 받지 못했어요. (${response.statusCode})$detail');
+        }
+        final total = response.contentLength;
+        onProgress?.call(0, total);
+        await PrivateFiles.writeStream(
+          File(targetPath),
+          response.stream.timeout(idleTimeout),
+          check: () {
+            if (cancel?.isCancelled ?? false) throw const DownloadCancelled();
+          },
+          onChunk: (chunk) {
+            received += chunk.length;
+            onProgress?.call(received, total);
+          },
+          validate: (_, count) async {
+            if (count == 0) throw Exception('서버에서 빈 DB 파일을 받았어요. 다시 시도해 주세요.');
+            if (total != null && count != total) {
+              throw Exception(
+                'DB를 받다가 중간에 끊겼어요. (${_mb(count)} / ${_mb(total)}) 다시 시도해 주세요.',
+              );
+            }
+          },
         );
+        return received;
+      } on TimeoutException {
+        if (cancel?.isCancelled ?? false) throw const DownloadCancelled();
+        throw Exception(
+          '서버에서 ${idleTimeout.inSeconds}초 동안 데이터가 오지 않아 DB 받기를 멈췄어요. '
+          '(받은 크기 ${_mb(received)}) 네트워크 상태를 확인하고 다시 시도해 주세요.',
+        );
+      } catch (e) {
+        if (cancel?.isCancelled ?? false) throw const DownloadCancelled();
+        rethrow;
+      } finally {
+        cancel?._client = null;
+        if (client == null) c.close();
       }
-      await part.rename(targetPath);
-      return received;
-    } on TimeoutException {
-      if (cancel?.isCancelled ?? false) throw const DownloadCancelled();
-      throw Exception(
-        '서버에서 ${idleTimeout.inSeconds}초 동안 데이터가 오지 않아 DB 받기를 멈췄어요. '
-        '(받은 크기 ${_mb(received)}) 네트워크 상태를 확인하고 다시 시도해 주세요.',
-      );
-    } catch (e) {
-      if (cancel?.isCancelled ?? false) throw const DownloadCancelled();
-      rethrow;
-    } finally {
-      try {
-        await sink?.close();
-      } catch (_) {}
-      try {
-        if (part.existsSync()) part.deleteSync();
-      } catch (_) {}
-      cancel?._client = null;
-      if (client == null) c.close();
-    }
+    });
   }
 
   static String _mb(int bytes) => '${(bytes / 1048576).toStringAsFixed(1)}MB';

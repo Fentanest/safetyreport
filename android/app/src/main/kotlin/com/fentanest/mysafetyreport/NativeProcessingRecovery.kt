@@ -3,7 +3,6 @@ package com.fentanest.mysafetyreport
 import android.content.Context
 import android.util.Log
 import java.io.File
-import java.io.FileOutputStream
 import java.util.UUID
 
 /** Never put notification contents or credentials in a recovery log. */
@@ -19,14 +18,10 @@ object NativeProcessingRecovery {
 
     /** Preserve the original bytes before removing a malformed Flutter list. */
     fun quarantine(context: Context, raw: String) {
-        val directory = File(context.filesDir, "processing-quarantine")
-        check(directory.isDirectory || directory.mkdirs())
+        val directory = com.fentanest.app_file_storage.PrivateFiles.ensureDirectory(context,
+            File(context.filesDir, "processing-quarantine").path)
         val id = UUID.randomUUID().toString()
-        val temporary = File(directory, "$id.part")
-        FileOutputStream(temporary).use { output ->
-            output.write(raw.toByteArray(Charsets.UTF_8))
-            output.fd.sync()
-        }
-        check(temporary.renameTo(File(directory, "$id.raw")))
+        com.fentanest.app_file_storage.PrivateFiles.write(context, File(directory, "$id.raw").path,
+            raw.toByteArray(Charsets.UTF_8), false)
     }
 }

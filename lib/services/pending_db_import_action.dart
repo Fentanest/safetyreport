@@ -3,6 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_prefs_keys.dart';
 import 'local_db_service.dart';
+import 'prepared_db_imports.dart';
 
 /// SettingsScreen 이 모드 전환 시 SetupScreen 에 넘기는 임시 액션.
 ///
@@ -22,7 +23,10 @@ sealed class PendingDbImportAction {
   static Future<String?> Function(PendingDbImportAction action)? applyOverride;
 
   static Future<String?> _runApply(PendingDbImportAction action) =>
-      (applyOverride ?? (a) => a.apply())(action);
+      PreparedDbImports.applying(
+        action.path,
+        () => (applyOverride ?? (a) => a.apply())(action),
+      );
 
   String encode();
 
@@ -46,15 +50,22 @@ sealed class PendingDbImportAction {
   /// 저장된 대기 작업을 읽는다. 지우지 않는다 — 적용에 성공하거나 사용자가 버릴 때만 지운다(SQ-B03).
   static Future<PendingDbImportAction?> read() async {
     final prefs = await SharedPreferences.getInstance();
-    return decode(prefs.getString(AppPrefsKeys.pendingDbImport));
+    final action = decode(prefs.getString(AppPrefsKeys.pendingDbImport));
+    if (action != null && PreparedDbImports.isPreparationPath(action.path)) {
+      await PreparedDbImports.sweepCompleted();
+    }
+    return action;
   }
 
   /// 저장된 값이 [action] 일 때만 지운다(그사이 새 작업이 저장됐으면 그것은 남긴다).
   static Future<void> _clearIfCurrent(PendingDbImportAction action) async {
     final prefs = await SharedPreferences.getInstance();
     if (prefs.getString(AppPrefsKeys.pendingDbImport) == action.encode()) {
-      await prefs.remove(AppPrefsKeys.pendingDbImport);
+      if (!await prefs.remove(AppPrefsKeys.pendingDbImport)) {
+        throw StateError('가져오기 대기 기록을 지우지 못했어요.');
+      }
     }
+    await PreparedDbImports.release(action.path);
   }
 
   /// 대기 작업이 있으면 적용한다.
@@ -107,10 +118,29 @@ sealed class PendingDbImportAction {
 
   static Future<void> save(PendingDbImportAction? action) async {
     final prefs = await SharedPreferences.getInstance();
-    if (action == null) {
-      await prefs.remove(AppPrefsKeys.pendingDbImport);
-    } else {
-      await prefs.setString(AppPrefsKeys.pendingDbImport, action.encode());
+    final previous = decode(prefs.getString(AppPrefsKeys.pendingDbImport));
+    try {
+      final saved = action == null
+          ? await prefs.remove(AppPrefsKeys.pendingDbImport)
+          : await prefs.setString(
+              AppPrefsKeys.pendingDbImport,
+              action.encode(),
+            );
+      if (!saved) throw StateError('가져오기 대기 기록을 저장하지 못했어요.');
+    } catch (_) {
+      // SharedPreferences updates its in-memory cache before the platform write.
+      // Reload before deciding whether a failed handoff actually persisted.
+      await prefs.reload();
+      if (action != null) await PreparedDbImports.release(action.path);
+      rethrow;
+    }
+    if (previous != null && previous.path != action?.path) {
+      await PreparedDbImports.release(previous.path);
+    }
+    if ((action != null && PreparedDbImports.isPreparationPath(action.path)) ||
+        (previous != null &&
+            PreparedDbImports.isPreparationPath(previous.path))) {
+      await PreparedDbImports.sweepCompleted();
     }
   }
 }
@@ -126,7 +156,7 @@ enum PendingDbImportStatus {
   /// 적용했고 대기 작업을 지웠다.
   applied,
 
-  /// 실패했고 사용자가 버렸다(대기 작업을 지웠다. 받은 파일은 남아 있다).
+  /// 실패했고 사용자가 버렸다(대기 작업을 지웠다. 앱의 준비 사본은 안전 확인 후 정리한다).
   discarded,
 
   /// 실패했고 결정을 받지 못했다(대기 작업을 남겼다).
@@ -166,10 +196,10 @@ class ConvertServerDbAction extends PendingDbImportAction {
   String encode() => 'convert:$path';
 
   @override
-  Future<String?> apply() async {
+  Future<String?> apply() => PreparedDbImports.applying(path, () async {
     final imported = await LocalDbService.importFromServerDb(path);
     return '서버 DB 변환 완료: $imported건 임포트';
-  }
+  });
 }
 
 /// 모바일 형식 백업 .db 를 그대로 덮어쓰기.
@@ -182,10 +212,10 @@ class CopyMobileBackupAction extends PendingDbImportAction {
   String encode() => 'copy:$path';
 
   @override
-  Future<String?> apply() async {
+  Future<String?> apply() => PreparedDbImports.applying(path, () async {
     await LocalDbService.replaceFromBackup(path);
     return '백업 복원 완료: ${path.split('/').last}';
-  }
+  });
 }
 
 /// 사용자가 직접 고른 .db 파일. 서버/모바일 형식을 자동 판별.
@@ -198,7 +228,7 @@ class DetectAndApplyDbFileAction extends PendingDbImportAction {
   String encode() => 'file:$path';
 
   @override
-  Future<String?> apply() async {
+  Future<String?> apply() => PreparedDbImports.applying(path, () async {
     final kind = await LocalDbService.detectDbKind(path);
     if (kind == 'server') {
       final imported = await LocalDbService.importFromServerDb(path);
@@ -209,5 +239,5 @@ class DetectAndApplyDbFileAction extends PendingDbImportAction {
       return '모바일 백업 복원 완료: ${path.split('/').last}';
     }
     throw Exception('알 수 없는 DB 형식입니다. 서버 DB 또는 모바일 백업 .db 파일만 사용할 수 있습니다.');
-  }
+  });
 }

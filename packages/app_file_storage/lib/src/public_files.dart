@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:path_provider/path_provider.dart';
+import 'private_files.dart';
 
 /// Public-folder permission only. App-private raw JSON and SAF grants are separate.
 class ExportStorageAccess {
@@ -63,7 +65,10 @@ class ExportStorageAccess {
   }
 
   /// No permission request on API 29+. Background callers never open a dialog.
-  static Future<bool> ensure({BuildContext? context}) async {
+  static Future<bool> ensure({
+    BuildContext? context,
+    String? explanation,
+  }) async {
     if (!isAndroid || await sdk() >= 29) return true;
     if (await Permission.storage.isGranted) return true;
     if (context == null || !context.mounted || !foreground) {
@@ -74,7 +79,7 @@ class ExportStorageAccess {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('파일 저장 권한'),
-        content: const Text('문서 폴더에 파일을 저장하려면 저장 권한이 필요해요.'),
+        content: Text(explanation ?? '문서 폴더에 파일을 저장하려면 저장 권한이 필요해요.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -153,11 +158,62 @@ class PublicFileStorage {
     });
   }
 
+  /// Byte-producing automatic exports use the same policy. Preparing private
+  /// bytes is never reported as a completed public save.
+  static Future<SavedPublicFile?> publishBytes(
+    String name,
+    List<int> bytes, {
+    BuildContext? context,
+    String subdirectory = '',
+    bool replaceOwnedAutomatic = false,
+  }) async {
+    if (name.isEmpty ||
+        name == '.' ||
+        name == '..' ||
+        name.contains('/') ||
+        name.contains('\\')) {
+      throw ArgumentError('파일 이름을 확인해 주세요.');
+    }
+    Directory? staging;
+    try {
+      staging = await PrivateFiles.createTemp(
+        await getTemporaryDirectory(),
+        'csv-',
+      );
+      final source = await PrivateFiles.writeBytes(
+        File('${staging.path}/$name'),
+        bytes,
+      );
+      return await publish(
+        source,
+        context: context != null && context.mounted ? context : null,
+        subdirectory: subdirectory,
+        replaceOwnedAutomatic: replaceOwnedAutomatic,
+      );
+    } catch (_) {
+      if (context == null ||
+          !context.mounted ||
+          !ExportStorageAccess.foreground) {
+        await ExportStorageAccess._deferFailureNotice();
+      }
+      rethrow;
+    } finally {
+      if (staging != null) {
+        try {
+          await PrivateFiles.remove(staging, recursive: true);
+        } catch (_) {
+          debugPrint('FILE_STORAGE export_cache_cleanup_failed');
+        }
+      }
+    }
+  }
+
   static Future<SavedPublicFile?> publish(
     File source, {
     BuildContext? context,
     String subdirectory = '',
     bool databaseOnly = false,
+    bool replaceOwnedAutomatic = false,
   }) async {
     if (databaseOnly && !source.path.endsWith('.db')) {
       throw ArgumentError('DB 내보내기 파일이 아니에요.');
@@ -189,6 +245,8 @@ class PublicFileStorage {
             .invokeMapMethod<Object?, Object?>('publish', {
               'path': source.path,
               if (databaseOnly) 'databaseOnly': true,
+              if (replaceOwnedAutomatic && !download && !pick)
+                'replaceOwnedAutomatic': true,
               'filename': source.uri.pathSegments.last,
               'directory':
                   '${download ? 'Download' : 'Documents'}/$folder/${subdirectory.isEmpty ? '' : '$subdirectory/'}',

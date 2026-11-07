@@ -3,12 +3,16 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 /// Private file writes. Public destinations must use [PublicFileStorage].
 /// Android uses one native implementation shared by every Flutter engine.
 class PrivateFiles {
   static const _channel = MethodChannel('com.fentanest.app_file_storage/files');
+  static final _activities = <Object, String>{};
+  static final _activeStaging = <String>{};
   static final _writes = <String, Future<void>>{};
 
   static void _check(String path) {
@@ -43,7 +47,9 @@ class PrivateFiles {
         }))!,
       );
     }
-    return parent.createTemp(prefix);
+    final result = await parent.createTemp(prefix);
+    _activeStaging.add(p.normalize(result.absolute.path));
+    return result;
   }
 
   static Future<void> remove(
@@ -56,11 +62,157 @@ class PrivateFiles {
         'path': entity.absolute.path,
         'recursive': recursive,
       });
-    } else if (await FileSystemEntity.type(entity.path, followLinks: false) !=
-        FileSystemEntityType.notFound) {
-      await entity.delete(recursive: recursive);
+      return;
+    }
+    try {
+      if (await FileSystemEntity.type(entity.path, followLinks: false) !=
+          FileSystemEntityType.notFound) {
+        await entity.delete(recursive: recursive);
+      }
+    } finally {
+      final path = p.normalize(entity.absolute.path);
+      _activeStaging.removeWhere(
+        (entry) => entry == path || p.isWithin(path, entry),
+      );
     }
   }
+
+  /// GC may skip a live staging directory (including a staged child).
+  static Future<bool> removeIfInactive(
+    FileSystemEntity entity, {
+    bool recursive = false,
+  }) async {
+    _check(entity.absolute.path);
+    if (Platform.isAndroid) {
+      return await _channel.invokeMethod<bool>('removePrivateIfInactive', {
+            'path': entity.absolute.path,
+            'recursive': recursive,
+          }) ??
+          false;
+    }
+    final path = p.normalize(entity.absolute.path);
+    if ([..._activeStaging, ..._activities.values].any(
+      (entry) =>
+          entry == path || p.isWithin(path, entry) || p.isWithin(entry, path),
+    )) {
+      return false;
+    }
+    await remove(entity, recursive: recursive);
+    return true;
+  }
+
+  /// A GC exclusion, not a file-writer lock. Native ownership is shared by
+  /// engines and released when its owning engine detaches.
+  static Future<T> withActivity<T>(
+    FileSystemEntity entity,
+    Future<T> Function() action,
+  ) async {
+    _check(entity.absolute.path);
+    if (Platform.isAndroid) {
+      final token = await _channel.invokeMethod<String>(
+        'beginPrivateActivity',
+        {'path': entity.absolute.path},
+      );
+      try {
+        return await action();
+      } finally {
+        await _channel.invokeMethod<void>('endPrivateActivity', {
+          'token': token,
+        });
+      }
+    }
+    final token = Object();
+    _activities[token] = p.normalize(entity.absolute.path);
+    try {
+      return await action();
+    } finally {
+      _activities.remove(token);
+    }
+  }
+
+  /// Durable preparation for a pending import; it must survive process death
+  /// and is deliberately outside the cache GC policy.
+  static Future<Directory> preparedImportsDirectory() async => ensureDirectory(
+    Directory(
+      '${(await getApplicationSupportDirectory()).path}/prepared-imports${appFlavor == 'staging' ? '-staging' : ''}',
+    ),
+  );
+
+  static Future<File> move(File source, File target) async {
+    _check(source.absolute.path);
+    _check(target.absolute.path);
+    if (Platform.isAndroid) {
+      await _channel.invokeMethod<void>('movePrivate', {
+        'source': source.absolute.path,
+        'path': target.absolute.path,
+      });
+      return target;
+    }
+    return _locked(target, () async {
+      await _checkLinks(source);
+      await _checkLinks(target);
+      if (p.normalize(source.absolute.path) ==
+          p.normalize(target.absolute.path)) {
+        throw ArgumentError('같은 파일로 옮길 수 없어요.');
+      }
+      final input = await source.open(mode: FileMode.append);
+      try {
+        await input.flush();
+      } finally {
+        await input.close();
+      }
+      return source.rename(target.path);
+    });
+  }
+
+  /// A unique, module-owned file. The callback only gets a completed readable
+  /// file; sinks, buffering and cleanup remain inside this module.
+  static Future<T> withStagingFile<T>(
+    Directory parent,
+    Future<T> Function(PrivateStagingFile) action,
+  ) async {
+    final bookkeeping = await ensureDirectory(
+      Directory('${parent.path}/.app-file-storage'),
+    );
+    final directory = await createTemp(bookkeeping, 'transfer-');
+    Object? failure;
+    try {
+      return await action(
+        PrivateStagingFile._(File('${directory.path}/content.part')),
+      );
+    } catch (error) {
+      failure = error;
+      rethrow;
+    } finally {
+      try {
+        await remove(directory, recursive: true);
+      } catch (_) {
+        if (failure == null) rethrow;
+        debugPrint('FILE_STORAGE staging_cleanup_failed');
+      }
+    }
+  }
+
+  static Future<int> writeStream(
+    File target,
+    Stream<List<int>> stream, {
+    void Function(List<int>)? onChunk,
+    void Function()? check,
+    Future<void> Function(File, int)? validate,
+  }) => withActivity(
+    target,
+    () => withStagingFile(target.parent, (stage) async {
+      final count = await stage.writeStream(
+        stream,
+        onChunk: onChunk,
+        check: check,
+      );
+      if (validate != null) await validate(stage.file, count);
+      check?.call();
+      await move(stage.file, target);
+      return count;
+    }),
+  );
 
   static Future<File> writeText(
     File target,
@@ -191,5 +343,48 @@ class PrivateFiles {
       done.complete();
       if (identical(_writes[key], done.future)) _writes.remove(key);
     }
+  }
+}
+
+class PrivateStagingFile {
+  PrivateStagingFile._(this._file);
+  final File _file;
+  bool _complete = false;
+  File get file {
+    if (!_complete) throw StateError('파일을 아직 다 받지 못했어요.');
+    return _file;
+  }
+
+  Future<int> writeStream(
+    Stream<List<int>> stream, {
+    void Function(List<int>)? onChunk,
+    void Function()? check,
+  }) async {
+    if (_complete) throw StateError('완료한 파일에는 다시 쓰지 않아요.');
+    check?.call();
+    final output = _file.openWrite();
+    unawaited(
+      output.done.then<void>((_) {}, onError: (Object _, StackTrace _) {}),
+    );
+    var count = 0, buffered = 0;
+    try {
+      await for (final chunk in stream) {
+        check?.call();
+        output.add(chunk);
+        count += chunk.length;
+        buffered += chunk.length;
+        onChunk?.call(chunk);
+        if (buffered >= 256 * 1024) {
+          await output.flush();
+          buffered = 0;
+        }
+      }
+      await output.flush();
+      check?.call();
+    } finally {
+      await output.close();
+    }
+    _complete = true;
+    return count;
   }
 }

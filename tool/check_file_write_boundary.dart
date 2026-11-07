@@ -71,7 +71,15 @@ const _unambiguous = {
 };
 
 class FileWriteUse {
-  FileWriteUse(this.path, this.symbol, this.operation, this.code, this.line);
+  FileWriteUse(
+    this.path,
+    this.symbol,
+    this.operation,
+    this.code,
+    this.line, {
+    this.isMutation = true,
+  });
+  final bool isMutation;
   final String path, symbol, operation, code;
   final int line;
   String get digest => sha256
@@ -85,6 +93,7 @@ class FileWriteUse {
     'sha256': digest,
     'line': line,
     'code': code,
+    'file_mutation': isMutation,
   };
   @override
   String toString() => '$path:$line $symbol $operation';
@@ -349,6 +358,7 @@ List<FileWriteUse> nativeFileWriteUses(String source, String path) {
         operation,
         source.substring(start, end).trim(),
         line,
+        isMutation: _nativeMutation(code, match, operation, path),
       ),
     );
   }
@@ -363,6 +373,95 @@ List<FileWriteUse> nativeFileWriteUses(String source, String path) {
     record(match, 'reference:${match[1]!}');
   }
   return uses;
+}
+
+bool _nativeMutation(
+  String code,
+  RegExpMatch match,
+  String operation,
+  String path,
+) {
+  // Argument count does not distinguish SQLite.delete from Files.delete(Path).
+  // Unknown receivers remain filesystem mutations. Only typed SQLite parameters
+  // or the two audited native SQLite owners can opt out.
+  if (operation == 'delete') {
+    final prefix = code.substring(0, match.start);
+    final receiver = RegExp(r'(\w+)\s*$').firstMatch(prefix)?.group(1);
+    final methodStart =
+        RegExp(r'\bfun\s+\w+\s*\(').allMatches(prefix).lastOrNull?.start ?? 0;
+    final scope = prefix.substring(methodStart);
+    if (receiver == 'Files' ||
+        receiver == 'Path' ||
+        prefix.endsWith('java.nio.file.Files')) {
+      return true;
+    }
+    if (receiver != null) {
+      final sqliteImported =
+          code.contains('import android.database.sqlite.SQLiteDatabase') &&
+          !RegExp(
+            r'\b(?:class|object|interface)\s+SQLiteDatabase\b',
+          ).hasMatch(code);
+      final local = RegExp(
+        '\\b(?:val|var)\\s+${RegExp.escape(receiver)}\\b[^\\n]*',
+      ).allMatches(scope).lastOrNull;
+      final typedParameter = RegExp(
+        '[,(]\\s*${RegExp.escape(receiver)}\\s*:\\s*(?:android\\.database\\.sqlite\\.)?SQLiteDatabase\\b',
+      ).hasMatch(scope.split('{').first);
+      if (local == null &&
+          typedParameter &&
+          (sqliteImported ||
+              scope
+                  .split('{')
+                  .first
+                  .contains('android.database.sqlite.SQLiteDatabase'))) {
+        return false;
+      }
+      if (receiver == 'db') {
+        if (path ==
+                'android/app/src/main/kotlin/com/fentanest/mysafetyreport/ProcessingInboxStore.kt' &&
+            code.contains('SQLiteOpenHelper(') &&
+            local != null &&
+            RegExp(
+              r'\bval\s+db\s*=\s*writableDatabase\s*$',
+            ).hasMatch(local[0]!)) {
+          return false;
+        }
+        if (path ==
+                'packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignLedger.kt' &&
+            local == null &&
+            RegExp(
+              r'internal\s+val\s+db\s*:\s*SQLiteDatabase\b',
+            ).hasMatch(prefix) &&
+            !RegExp(r'[,(]\s*db\s*:').hasMatch(scope.split('{').first)) {
+          return false;
+        }
+      }
+    }
+  }
+  if (operation == 'write') {
+    if (code
+        .substring(0, match.start)
+        .endsWith('com.fentanest.app_file_storage.PrivateFiles')) {
+      return false;
+    }
+    final prefix = code.substring(0, match.start);
+    final receiver = RegExp(r'(\w+)\s*$').firstMatch(prefix)?.group(1);
+    if (receiver != null) {
+      final methods = RegExp(r'\bfun\s+\w+\s*\(').allMatches(prefix).toList();
+      final scope = prefix.substring(methods.isEmpty ? 0 : methods.last.start);
+      final declarations = RegExp(
+        '\\b(?:val|var)\\s+${RegExp.escape(receiver)}'
+        r'\b[^\n]*',
+      ).allMatches(scope).toList();
+      if (declarations.isNotEmpty &&
+          RegExp(
+            r'=\s*(?:java\.io\.)?ByteArrayOutputStream\s*\(',
+          ).hasMatch(declarations.last[0]!)) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 String _nativeSymbol(String prefix) {
@@ -399,6 +498,7 @@ List<String> checkAllowList(
   }
   for (final use in uses) {
     final count = remaining[use.key] ?? 0;
+    if (count <= 0 && !use.isMutation) continue;
     if (count <= 0) {
       errors.add('Direct file mutation outside app_file_storage: $use');
     } else {
@@ -436,7 +536,7 @@ Future<void> main(List<String> args) async {
     exitCode = 1;
   } else {
     stdout.writeln(
-      'File write boundary passed; ${uses.length} exact B/C call sites remain.',
+      'File write boundary passed; ${entries.length} exact staged allowances, ${entries.where((e) => e['stage'] == 'B').length} phase B.',
     );
   }
 }

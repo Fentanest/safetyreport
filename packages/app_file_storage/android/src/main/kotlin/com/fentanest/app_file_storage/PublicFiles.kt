@@ -28,13 +28,30 @@ object PublicFiles {
     }
 
     @Synchronized
-    fun publish(context: Context, source: File, filename: String, directory: String): Map<String, Any> = try {
+    fun publish(context: Context, source: File, filename: String, directory: String, replaceOwnedAutomatic: Boolean = false): Map<String, Any> = try {
         try {
             require(Regex("^(Documents|Download)/mysafetyreport(-staging)?/(sunwi/|downloads/|raw_details/)?$").matches(directory)) {
                 "파일을 저장할 폴더가 올바르지 않아요."
             }
-            if (Build.VERSION.SDK_INT == 29) publishSnapshot(context, source, filename, directory)
-            else publishDirect(context, source, filename, directory)
+            if (replaceOwnedAutomatic) OwnedAutomaticFiles.validate(directory, filename)
+            if (Build.VERSION.SDK_INT == 29) {
+                // MediaStore provides no atomic replacement transaction for an
+                // existing document's bytes. Never truncate it or create _2/_3
+                // copies pretending to replace "latest". Keep the last file and
+                // let the automatic caller record an unsaved notice.
+                if (replaceOwnedAutomatic) {
+                    val projection = arrayOf(MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.RELATIVE_PATH)
+                    val rows = context.contentResolver.query(MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), projection,
+                        "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND ${MediaStore.MediaColumns.RELATIVE_PATH}=?", arrayOf(filename, directory), null)
+                        ?: error("자동 파일을 확인하지 못했어요.")
+                    rows.use { cursor ->
+                        while (cursor.moveToNext()) check(cursor.getString(0) != filename || cursor.getString(1) != directory) {
+                            "이 저장 위치는 자동 파일 교체를 지원하지 않아요."
+                        }
+                    }
+                }
+                publishSnapshot(context, source, filename, directory, replaceOwnedAutomatic)
+            } else publishDirect(context, source, filename, directory, replaceOwnedAutomatic)
         } catch (e: Exception) {
             if (directory.startsWith("Documents/")) throw LocationRequired(e)
             throw e
@@ -53,7 +70,7 @@ object PublicFiles {
     }
 
     @Synchronized
-    private fun publishDirect(context: Context, source: File, filename: String, directory: String): Map<String, Any> {
+    private fun publishDirect(context: Context, source: File, filename: String, directory: String, replaceOwnedAutomatic: Boolean): Map<String, Any> {
         if (Build.VERSION.SDK_INT <= 28 && ContextCompat.checkSelfPermission(context,
                 android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
             throw SecurityException("파일 저장 권한이 필요해요.")
@@ -86,13 +103,17 @@ object PublicFiles {
                 }
                 check(temporary.length() == source.length() && temporary.length() > 0) { "파일 저장이 중간에 끊겼어요." }
                 var index = 1
-                var target: File
-                do {
-                    target = File(folder, if (index == 1) name else "${stem}_${index}$extension")
-                    index++
-                } while (StoragePaths.isLink(target) || target.exists())
+                var target = File(folder, name)
+                if (!replaceOwnedAutomatic) {
+                    while (StoragePaths.isLink(target) || target.exists()) {
+                        index++
+                        target = File(folder, "${stem}_${index}$extension")
+                    }
+                }
                 target = StoragePaths.within(folder, target)
+                val verifyOwnership = if (replaceOwnedAutomatic) OwnedAutomaticFiles.prepare(context, target, temporary) else ({})
                 val uri = FileProvider.getUriForFile(context, "${context.packageName}.exports", target)
+                verifyOwnership()
                 check(temporary.renameTo(target)) { "파일 저장을 마치지 못했어요." }
                 return mapOf("uri" to uri.toString(), "filename" to target.name, "location" to directory, "downloads" to false)
             } finally {
@@ -102,7 +123,7 @@ object PublicFiles {
     }
 
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
-    private fun publishSnapshot(context: Context, source: File, filename: String, directory: String): Map<String, Any> {
+    private fun publishSnapshot(context: Context, source: File, filename: String, directory: String, exactName: Boolean = false): Map<String, Any> {
         check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
         // Dart supplies AppStoragePaths' flavor-specific Documents root. Downloads
         // rejects Documents paths, so use the general Files collection instead.
@@ -133,6 +154,7 @@ object PublicFiles {
             resolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.RELATIVE_PATH), null, null, null)?.use {
                 if (it.moveToFirst()) { actualName = it.getString(0); actualLocation = it.getString(1) }
             }
+            check(!exactName || actualName == filename) { "자동 파일 이름이 겹쳐 저장하지 않았어요." }
             return mapOf("uri" to uri.toString(), "filename" to actualName, "location" to actualLocation, "downloads" to true) // Existing channel flag means a MediaStore URI, including Files.
         } catch (e: Exception) {
             try { resolver.delete(uri, null, null) } catch (_: Exception) { /* Keep the original failure. */ }

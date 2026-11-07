@@ -58,6 +58,31 @@ class PrivateFilesTest {
         assertEquals("preserve", temporary.readText())
     }
 
+    @Test fun activeStagingSurvivesGcAndReleasedStagingCanBeCollected() {
+        val directory = PrivateFiles.temp(app, app.cacheDir.path, "transfer-")
+        val source = File(directory, "content.part").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        assertFalse(PrivateFiles.removeIfInactive(app, directory.path, true))
+        val ready = File(app.cacheDir, "ready.bin")
+        PrivateFiles.move(app, source, ready.path)
+        assertArrayEquals(byteArrayOf(1, 2, 3), ready.readBytes())
+        assertFalse(PrivateFiles.removeIfInactive(app, directory.path, true))
+        PrivateFiles.releaseStaging(listOf(directory.path))
+        assertTrue(PrivateFiles.removeIfInactive(app, directory.path, true))
+        assertFalse(directory.exists())
+    }
+
+    @Test fun overlappingActivityLeasesProtectUntilTheirLastOwnerFinishes() {
+        val file = File(app.cacheDir, "backup_data_old.db").apply { writeText("old valid copy") }
+        val first = PrivateFiles.beginActivity(app, file.path)
+        val second = PrivateFiles.beginActivity(app, file.path)
+        assertFalse(PrivateFiles.removeIfInactive(app, file.path, false))
+        PrivateFiles.endActivity(first)
+        assertFalse(PrivateFiles.removeIfInactive(app, file.path, false))
+        PrivateFiles.endActivity(second)
+        assertTrue(PrivateFiles.removeIfInactive(app, file.path, false))
+        assertFalse(file.exists())
+    }
+
     @Test fun concurrentEnginesUseTheSameProcessLockAndPublishCompleteFiles() {
         val executor = Executors.newFixedThreadPool(4)
         val bytes = ("한글".repeat(1000)).toByteArray()

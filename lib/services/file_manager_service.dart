@@ -173,7 +173,7 @@ class FileManagerSource {
       }
       for (final path in file.paths) {
         try {
-          await File(path).delete();
+          await ManagedFiles.remove(File(path));
         } catch (_) {
           failed++;
         }

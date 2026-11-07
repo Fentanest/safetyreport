@@ -2,16 +2,16 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../providers/report_provider.dart';
 import '../services/api_service.dart';
 import '../services/app_prefs_keys.dart';
-import '../services/app_storage_paths.dart';
+import '../services/file_storage.dart';
 import '../services/local_db_service.dart';
 import '../services/pending_db_import_action.dart';
+import '../services/prepared_db_imports.dart';
 import '../services/server_connection_service.dart';
 import '../theme/sr_colors.dart';
 import '../theme/sr_tokens.dart';
@@ -88,19 +88,13 @@ class _ClientRetirementScreenState extends State<ClientRetirementScreen> {
       if (!check.isOk) {
         throw Exception(check.message ?? '연결하지 못했어요.');
       }
-      if (Platform.isAndroid) {
-        try {
-          final st = await Permission.storage.status;
-          if (!st.isGranted) await Permission.storage.request();
-        } catch (_) {}
-      }
       if (!mounted) return;
       final cancel = DownloadCancel();
       setState(() {
         _step = '저장된 신고 자료를 받는 중…';
         _cancel = cancel;
       });
-      final dir = AppStoragePaths.exportsRoot();
+      final dir = await PrivateFiles.preparedImportsDirectory();
       target = File(
         '${dir.path}/pc_db_${DateTime.now().millisecondsSinceEpoch}.db',
       );
@@ -114,8 +108,7 @@ class _ClientRetirementScreenState extends State<ClientRetirementScreen> {
         ).downloadDbToFile(
           target.path,
           cancel: cancel,
-          onProgress: (received, total) =>
-              _progress.value = (received, total),
+          onProgress: (received, total) => _progress.value = (received, total),
         );
       }
       if (!mounted) return;
@@ -150,6 +143,7 @@ class _ClientRetirementScreenState extends State<ClientRetirementScreen> {
       }
       _fail(e.toString().replaceFirst('Exception: ', ''), target);
     } finally {
+      if (!mounted && !pendingSaved) await _deletePartial(target);
       if (mounted) {
         setState(() => _cancel = null);
       } else {
@@ -171,11 +165,7 @@ class _ClientRetirementScreenState extends State<ClientRetirementScreen> {
 
   Future<void> _deletePartial(File? file) async {
     if (file == null) return;
-    for (final f in [file, File('${file.path}.part')]) {
-      try {
-        if (await f.exists()) await f.delete();
-      } catch (_) {}
-    }
+    await PreparedDbImports.release(file.path);
   }
 
   Future<void> _later() async {

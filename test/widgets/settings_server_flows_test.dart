@@ -4,6 +4,9 @@
 // - SQ-B08: "저장"에 진행 중 잠금이 없어 두 번 누르거나 연결 테스트 중에 누르면 setConfig 가 두 번 돌았다.
 import 'dart:async';
 import 'dart:io';
+
+// ignore: depend_on_referenced_packages
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -47,11 +50,25 @@ final class _FixturePublicDirectory extends IOOverrides {
       : super.createDirectory(path);
 }
 
+class _PrivatePaths extends PathProviderPlatform {
+  _PrivatePaths(this.root);
+  final String root;
+  @override
+  Future<String?> getApplicationSupportPath() async => root;
+  @override
+  Future<String?> getTemporaryPath() async => root;
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const perm = MethodChannel('com.fentanest.mysafetyreport/permissions');
 
+  late Directory privateExports;
+  late PathProviderPlatform previousPaths;
   setUp(() {
+    privateExports = Directory.systemTemp.createTempSync('settings-private-');
+    previousPaths = PathProviderPlatform.instance;
+    PathProviderPlatform.instance = _PrivatePaths(privateExports.path);
     resetSelfhostFixture();
     SharedPreferences.setMockInitialValues({
       AppPrefsKeys.appMode: 'server',
@@ -69,6 +86,8 @@ void main() {
         .setMockMethodCallHandler(perm, (_) async => false);
   });
   tearDown(() {
+    PathProviderPlatform.instance = previousPaths;
+    privateExports.deleteSync(recursive: true);
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(perm, null);
   });

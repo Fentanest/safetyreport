@@ -22,6 +22,7 @@ import '../services/local_db_service.dart';
 import '../services/db_failure.dart';
 import '../widgets/official_account_reset_dialog.dart';
 import '../services/pending_db_import_action.dart';
+import '../services/prepared_db_imports.dart';
 import '../services/permission_service.dart';
 import '../services/server_connection_service.dart';
 import '../services/server_contract.dart';
@@ -1085,21 +1086,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (choice == null || !mounted) return;
 
     PendingDbImportAction? pendingAction;
+    File? downloadedPreparation;
 
     if (choice == 'server') {
-      // 서버 DB 다운로드 (지금) → Documents/mysafetyreport 에 저장 → pending action 으로 표기.
+      // 서버 DB 다운로드 (지금) → 앱 내부 준비 폴더에 저장 → pending action 으로 표기.
       // 다운로드는 모드 reset 전에 (Client 자격증명 살아있을 때) 해야 함.
-      try {
-        if (Platform.isAndroid) {
-          final st = await Permission.storage.status;
-          if (!st.isGranted) await Permission.storage.request();
-        }
-      } catch (e) {
-        if (mounted) {
-          showSrSnack(context, '서버 DB를 받지 못했어요: $e', kind: SrSnackKind.error);
-        }
-        return;
-      }
       // 화면이 닫혔으면 다운로드·모드 전환을 시작하지 않는다.
       if (!mounted) return;
       // 진행 다이얼로그(받은 크기·취소). 뒤로가기도 취소로 처리하고(SQ-B06),
@@ -1154,7 +1145,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
       try {
         final api = ApiService(baseUrl: p.baseUrl, apiKey: p.apiKey);
-        final dir = _backupDir();
+        final dir = await PrivateFiles.preparedImportsDirectory();
         final fileName =
             'server_db_${DateTime.now().millisecondsSinceEpoch}.db';
         final target = File('${dir.path}/$fileName');
@@ -1163,6 +1154,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           cancel: cancel,
           onProgress: (received, total) => progress.value = (received, total),
         );
+        downloadedPreparation = target;
         pendingAction = ConvertServerDbAction(target.path);
       } on DownloadCancelled {
         if (mounted) {
@@ -1196,8 +1188,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     // 대기 작업 저장과 모드 초기화는 함께 하거나 둘 다 하지 않는다(SQ-B06). 다운로드·파일 선택 중 화면이
     // 사라졌으면 여기서 멈춘다 — 대기 작업만 남으면 나중에 엉뚱한 Standalone 로그인에서 적용된다.
-    // 받은 파일은 지우지 않는다(사용자 자료).
-    if (!mounted) return;
+    // 사용자가 고른 원본은 보존한다. 아직 대기 작업에 연결하지 않은 내부 다운로드 사본만 정리한다.
+    if (!mounted) {
+      if (downloadedPreparation != null) {
+        await PreparedDbImports.release(downloadedPreparation.path);
+      }
+      return;
+    }
     await PendingDbImportAction.save(pendingAction);
     await p.resetConfig();
     if (mounted) {

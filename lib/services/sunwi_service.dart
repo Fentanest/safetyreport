@@ -1,12 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
+import 'dart:io' show HttpException, SocketException;
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:http/http.dart' as http;
 
 import '../models/sunwi.dart';
-import 'app_storage_paths.dart';
+import 'file_storage.dart';
 
 class SunwiDataset {
   final SunwiPayload payload;
@@ -140,24 +140,24 @@ class SunwiService {
     );
   }
 
-  static Future<String> exportStandaloneCsv(
+  static Future<String?> exportStandaloneCsv(
     SunwiDataset dataset, {
     required bool top5,
   }) async {
-    final dir = await _standaloneExportDir();
     final fileName = top5 ? _top5CsvFileName : _allCsvFileName;
-    final target = File('${dir.path}/$fileName');
     final rows = top5 ? dataset.top5Rows : dataset.allRows;
     final headers = top5
         ? const ['대분류', '소분류', '순위', '시도', '시군구', '건수']
         : const ['대분류', '소분류', '시도', '시군구', '건수'];
     final csv = _toCsv(headers, rows);
-    await target.writeAsString(csv, encoding: utf8);
-    return target.path;
+    final saved = await PublicFileStorage.publishBytes(
+      fileName,
+      utf8.encode(csv),
+      subdirectory: 'sunwi',
+      replaceOwnedAutomatic: true,
+    );
+    return saved?.uri;
   }
-
-  static Future<Directory> _standaloneExportDir() async =>
-      AppStoragePaths.subDir('sunwi');
 
   static List<_SunwiRegionRequest> _buildRegionQueue() {
     final queue = <_SunwiRegionRequest>[];

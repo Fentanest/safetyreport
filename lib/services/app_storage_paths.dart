@@ -46,7 +46,7 @@ class AppStoragePaths {
     if (!RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(subdir)) {
       throw ArgumentError.value(subdir, 'subdir');
     }
-    return PublicFileStorage.legacyPublicDirectory('$_documentsRoot/$subdir');
+    return Directory('$_documentsRoot/$subdir');
   }
 
   /// UI 안내 문구용 표시 경로 ("Documents/mysafetyreport").

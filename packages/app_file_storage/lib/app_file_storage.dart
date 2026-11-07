@@ -3,3 +3,4 @@ library;
 
 export 'src/private_files.dart';
 export 'src/public_files.dart';
+export 'src/managed_files.dart';
