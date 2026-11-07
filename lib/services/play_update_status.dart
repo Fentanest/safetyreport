@@ -35,7 +35,7 @@ class PlayUpdateStatus extends ChangeNotifier {
 
   String get label => switch (state) {
     PlayVersionState.checking => '확인 중',
-    PlayVersionState.current => '이 기기 기준 최신',
+    PlayVersionState.current => '최신 버전',
     PlayVersionState.available => '새 버전 있음',
     PlayVersionState.downloading => '다운로드 중',
     PlayVersionState.downloaded => '다운로드 완료',

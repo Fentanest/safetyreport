@@ -590,6 +590,41 @@ class _CommunityShareSectionState extends State<_CommunityShareSection> {
   //   });
   // }
 
+  Future<void> _openConsentScreen() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => CommunityOnboardingScreen(
+          auth: widget.auth,
+          gate: _gate,
+          accountClient: widget.client,
+          returnable: true,
+        ),
+      ),
+    );
+    // 로그인·동의를 마치고 돌아오면 지금 상태를 다시 읽는다.
+    if (mounted) unawaited(_gate.refreshNow(silent: true));
+  }
+
+  List<Widget> _consentButtons() {
+    final onTap = widget.busy ? null : _openConsentScreen;
+    switch (consentEntryKind(_gate.state.state, _gate.clientServerCheckPending)) {
+      case ConsentEntryKind.needsConsent:
+        return [FilledButton(onPressed: onTap, child: const Text('공유 동의 확인'))];
+      case ConsentEntryKind.waiting:
+        return [
+          OutlinedButton(
+            onPressed: widget.busy
+                ? null
+                : () => unawaited(_gate.refreshNow()),
+            child: const Text('다시 확인'),
+          ),
+          OutlinedButton(onPressed: onTap, child: const Text('동의 내용 보기')),
+        ];
+      case ConsentEntryKind.view:
+        return [OutlinedButton(onPressed: onTap, child: const Text('동의 내용 보기'))];
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final status = _gate.lastStatus;
@@ -659,21 +694,7 @@ class _CommunityShareSectionState extends State<_CommunityShareSection> {
             const SizedBox(height: 12),
             CommunityButtonBar(
               children: [
-                if (!_gate.canEnter)
-                  OutlinedButton(
-                    onPressed: widget.busy
-                        ? null
-                        : () => Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) => CommunityOnboardingScreen(
-                                auth: widget.auth,
-                                gate: _gate,
-                                accountClient: widget.client,
-                              ),
-                            ),
-                          ),
-                    child: const Text('공유 동의 확인'),
-                  ),
+                ..._consentButtons(),
                 OutlinedButton(
                   onPressed: widget.busy ? null : _revoke,
                   child: const Text('동의 철회'),
@@ -743,4 +764,20 @@ class CommunityConfirmDialog extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 설정 > 신고내용 공유 카드의 동의 버튼 종류.
+/// - [needsConsent]: 동의를 새로 하거나 다시 해야 해서 '공유 동의 확인'을 눈에 띄게 보인다(로그인이 필요한 경우 포함).
+/// - [waiting]: 서버가 잠시 응답하지 않아(연결 장애 포함) 상태를 모르는 때. 동의를 요구하지 않고 '다시 확인'을 먼저 보인다.
+/// - [view]: 이미 동의했고 정상일 때. 동의 내용·상태를 언제든 볼 수 있게 '동의 내용 보기'만 보인다.
+enum ConsentEntryKind { needsConsent, waiting, view }
+
+ConsentEntryKind consentEntryKind(String gateState, bool serverCheckPending) {
+  if (serverCheckPending ||
+      gateState == 'verification_required' ||
+      gateState == 'cloud_unavailable') {
+    return ConsentEntryKind.waiting;
+  }
+  if (gateState == 'ok') return ConsentEntryKind.view;
+  return ConsentEntryKind.needsConsent;
 }

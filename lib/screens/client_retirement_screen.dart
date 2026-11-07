@@ -68,7 +68,7 @@ class _ClientRetirementScreenState extends State<ClientRetirementScreen> {
     final apiKey = provider.apiKey;
     setState(() {
       _phase = _Phase.working;
-      _step = '서버에 연결하는 중…';
+      _step = '연결하는 중…';
       _error = null;
       _progress.value = (0, null);
     });
@@ -86,7 +86,7 @@ class _ClientRetirementScreenState extends State<ClientRetirementScreen> {
               ));
       if (!mounted) return;
       if (!check.isOk) {
-        throw Exception(check.message ?? '서버에 연결하지 못했어요.');
+        throw Exception(check.message ?? '연결하지 못했어요.');
       }
       if (Platform.isAndroid) {
         try {
@@ -97,7 +97,7 @@ class _ClientRetirementScreenState extends State<ClientRetirementScreen> {
       if (!mounted) return;
       final cancel = DownloadCancel();
       setState(() {
-        _step = '서버에 저장된 DB를 받는 중…';
+        _step = '저장된 신고 자료를 받는 중…';
         _cancel = cancel;
       });
       final dir = AppStoragePaths.exportsRoot();
@@ -129,7 +129,7 @@ class _ClientRetirementScreenState extends State<ClientRetirementScreen> {
           await (ClientRetirementScreen.detectKindOverride?.call(target.path) ??
               LocalDbService.detectDbKind(target.path));
       if (kind != 'server') {
-        throw Exception('받은 파일이 서버 DB가 아니에요.');
+        throw Exception('받은 파일이 신고 자료 파일이 아니에요.');
       }
       // 실제 가져오기와 같은 검사(스키마 버전·구조·행·모르는 열)를 지금 끝낸다. 실패하면 PC 설정을 지우지 않는다.
       await (ClientRetirementScreen.preflightOverride?.call(target.path) ??
@@ -186,7 +186,7 @@ class _ClientRetirementScreenState extends State<ClientRetirementScreen> {
       builder: (ctx) => AlertDialog(
         title: const Text('나중에 옮기기'),
         content: const Text(
-          '이전에 쓰던 서버에서 DB를 백업한 뒤, 앱의 설정 > 데이터 관리 > DB 복원으로 가져와 주세요.',
+          '백업해 둔 신고 자료가 있다면 앱의 설정 > 데이터 관리 > DB 복원으로 가져와 주세요.',
         ),
         actions: [
           FilledButton(
@@ -250,9 +250,9 @@ class _ClientRetirementScreenState extends State<ClientRetirementScreen> {
                       ),
                       const SizedBox(height: 12),
                       Text(
-                        '서버에 연결해 쓰는 방식은 서비스가 끝났어요. 이 휴대폰에서 직접 신고를 모아 쓰는 방식으로 바꿔야 해요.\n\n'
-                        '확인을 누르면 내 서버에서 DB를 받아 이 앱에서 쓸 수 있게 바꿔요. '
-                        '서버에 접속할 수 있는지 확인한 뒤 눌러 주세요.',
+                        '예전에 쓰던 연결 방식은 이제 끝났어요. 앞으로는 이 휴대폰에 신고를 모아서 써요.\n\n'
+                        '확인을 누르면 예전에 저장해 둔 신고 자료를 받아 이 앱에서 쓸 수 있게 바꿔요. '
+                        '인터넷에 연결된 상태에서 눌러 주세요.',
                         style: TextStyle(color: sr.textSecondary, height: 1.5),
                       ),
                       const SizedBox(height: 20),
@@ -307,7 +307,7 @@ class _ClientRetirementScreenState extends State<ClientRetirementScreen> {
               border: Border.all(color: context.tone(SrTone.danger).border),
             ),
             child: Text(
-              _error ?? '서버에 저장된 DB를 받지 못했어요.',
+              _error ?? '저장된 신고 자료를 받지 못했어요.',
               style: TextStyle(
                 color: context.tone(SrTone.danger).foreground,
                 height: 1.5,

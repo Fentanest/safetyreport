@@ -20,7 +20,8 @@ class _PlayVersionRowState extends State<PlayVersionRow>
       [
         null,
         AppLifecycleState.resumed,
-      ].contains(WidgetsBinding.instance.lifecycleState);
+      ].contains(_lifecycle ?? WidgetsBinding.instance.lifecycleState);
+  AppLifecycleState? _lifecycle;
   @override
   void initState() {
     super.initState();
@@ -32,6 +33,9 @@ class _PlayVersionRowState extends State<PlayVersionRow>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 앞에 보이는 상태가 바뀌면 버튼의 눌림 가능 여부도 다시 그린다.
+    _lifecycle = state;
+    if (mounted) setState(() {});
     if (state == AppLifecycleState.resumed) {
       status.refresh(foreground: foreground);
     }
@@ -62,16 +66,15 @@ class _PlayVersionRowState extends State<PlayVersionRow>
           ),
           const SizedBox(height: 4),
           Text(
-            '최신 여부는 이 기기에 Google Play가 제공하는 버전을 기준으로 합니다.',
+            'Google Play에서 이 휴대폰에 제공하는 버전을 확인해요.',
             style: Theme.of(context).textTheme.bodySmall,
           ),
           if (status.message != null) Text(status.message!),
           if (status.state == PlayVersionState.available)
             TextButton(
-              onPressed: status.busy
+              onPressed: status.busy || !foreground
                   ? null
                   : () async {
-                      if (!foreground) return;
                       if (status.flexibleAllowed) {
                         await status.startDownload();
                       } else {
@@ -87,11 +90,9 @@ class _PlayVersionRowState extends State<PlayVersionRow>
             ),
           if (status.state == PlayVersionState.downloaded)
             TextButton(
-              onPressed: status.busy
+              onPressed: status.busy || !foreground
                   ? null
-                  : () {
-                      if (foreground) status.installDownloaded();
-                    },
+                  : status.installDownloaded,
               child: const Text('설치하고 다시 시작'),
             ),
         ],

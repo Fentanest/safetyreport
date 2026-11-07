@@ -373,10 +373,10 @@ class _SetupScreenState extends State<SetupScreen> {
       context: context,
       barrierDismissible: false,
       builder: (ctx) => AlertDialog(
-        title: const Text('이전 서버 DB 복원'),
+        title: const Text('신고 자료 복원'),
         content: const Text(
-          '이전에 쓰던 서버의 DB를 가져올 예정이면 동기화하기 전에 먼저 가져와 주세요.\n'
-          '서버에서 DB를 백업한 뒤 설정 > 데이터 관리 > DB 복원을 누르면 돼요.',
+          '백업해 둔 신고 자료를 되살릴 예정이면 동기화하기 전에 먼저 복원해 주세요.\n'
+          '설정 > 데이터 관리 > DB 복원에서 백업 파일을 고르면 돼요.',
         ),
         actions: [
           FilledButton(

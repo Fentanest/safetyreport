@@ -12,7 +12,6 @@ import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
 import 'package:http/http.dart' as http;
-import 'package:url_launcher/url_launcher.dart';
 
 import '../models/app_mode.dart';
 import '../models/app_theme_mode.dart';
@@ -48,6 +47,7 @@ import '../server_palette.dart';
 import '../widgets/status_badge.dart';
 import '../theme/sr_colors.dart';
 import '../theme/sr_tokens.dart';
+import '../widgets/external_link.dart';
 import '../widgets/sr_snack_bar.dart';
 
 const _officialSafetyReportUrl = 'https://www.safetyreport.go.kr/';
@@ -846,7 +846,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     final dialogMsg = isStandalone
         ? '선택한 .db 파일의 형식을 자동으로 확인해요.\n'
-              '이 앱에서 만든 백업이면 그대로 복원하고, 이전에 쓰던 서버의 DB면 앱 형식으로 바꿔서 가져와요.\n'
+              '이 앱에서 만든 백업 파일을 골라 주세요. 신고 자료를 그대로 되살려요.\n'
               '같은 폴더에 -wal/-shm 파일이 있으면 함께 반영해요.\n'
               '계속할까요?'
         : '서버의 DB가 선택한 파일로 바뀌어요. (서버 DB와 앱 백업 모두 쓸 수 있어요)\n'
@@ -891,7 +891,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           await LocalDbService.replaceFromBackup(selectedPath);
         } else {
           throw Exception(
-            '알 수 없는 DB 파일이에요. 이전 서버의 DB나 이 앱의 백업(.db) 파일만 쓸 수 있어요.',
+            '쓸 수 없는 파일이에요. 이 앱에서 만든 백업(.db) 파일을 골라 주세요.',
           );
         }
 
@@ -900,7 +900,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           if (!mounted) return;
           showSrSnack(
             context,
-            kind == 'server' ? '이전 서버의 DB를 앱 형식으로 바꿔 복원했어요.' : '앱 백업을 복원했어요.',
+            kind == 'server' ? '백업 파일의 신고 자료를 복원했어요.' : '앱 백업을 복원했어요.',
             kind: SrSnackKind.success,
           );
         }
@@ -1228,10 +1228,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   /// 도움·문의 카드 링크(버그 제보·기능 요청·사용 가이드). 양쪽 모드 공통.
   Future<void> _openSupportLink(Uri url) async {
-    final ok = await launchUrl(url, mode: LaunchMode.externalApplication);
-    if (!ok && mounted) {
-      showSrSnack(context, '브라우저를 열지 못했어요.', kind: SrSnackKind.error);
-    }
+    await openExternalOrCopy(context, url);
   }
 
   /// 공유 기록 파일에는 신고 내용이 들어 있어, 저장 전에 보내지 말라고 한 번 알린다.
@@ -1262,10 +1259,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _openOfficialSource() async {
     final url = Uri.parse(_officialSafetyReportUrl);
-    final ok = await launchUrl(url, mode: LaunchMode.externalApplication);
-    if (!ok && mounted) {
-      showSrSnack(context, '브라우저를 열지 못했어요.', kind: SrSnackKind.error);
-    }
+    await openExternalOrCopy(context, url);
   }
 
   String _themeModeDescription(AppThemeMode mode) {
@@ -2308,7 +2302,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                     const SizedBox(height: 12),
                     Text(
-                      '※ 인터넷 권한(INTERNET)은 Android 일반 권한으로 설치 시 별도 요청 없이 자동 부여됩니다.',
+                      '※ 인터넷 연결은 따로 권한을 허용하지 않아도 쓸 수 있어요.',
                       style: TextStyle(
                         fontSize: SrFontSize.caption,
                         color: mutedColor,
@@ -2325,8 +2319,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 icon: const Icon(Icons.language, size: 18),
                 label: const Text('홈페이지 바로가기'),
                 onPressed: () async {
-                  final url = Uri.parse(SupportLinks.userGuide);
-                  await launchUrl(url, mode: LaunchMode.externalApplication);
+                  await openExternalOrCopy(
+                    context,
+                    Uri.parse(SupportLinks.userGuide),
+                  );
                 },
               ),
             ),

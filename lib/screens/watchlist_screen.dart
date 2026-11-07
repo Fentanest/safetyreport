@@ -226,7 +226,7 @@ class _WatchlistPanelState extends State<WatchlistPanel> {
                     icon: Icons.bookmark_border,
                     title: '감시 목록이 비어 있습니다.',
                     message:
-                        '서버에서 감시 목록에 추가하거나\n신고리스트 다중 선택 모드에서 바로 추가할 수 있습니다.',
+                        '신고 목록에서 여러 건을 선택해\n감시 목록에 추가할 수 있어요.',
                   ),
                 )
               : RefreshIndicator(

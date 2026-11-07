@@ -32,7 +32,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('설치하고 다시 시작'), findsOneWidget);
-      expect(find.textContaining('이 기기에 Google Play가 제공'), findsOneWidget);
+      expect(find.textContaining('이 휴대폰에 제공하는 버전'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );
@@ -53,4 +53,25 @@ void main() {
       expect(find.byType(AlertDialog), findsNothing);
     },
   );
+  testWidgets('앞에 보이지 않는 상태면 설치 버튼이 눌리지 않게 비활성으로 보인다', (tester) async {
+    final status = PlayUpdateStatus(
+      installer: () async => 'com.android.vending',
+      check: () async => info(install: InstallStatus.downloaded),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: PlayVersionRow(version: '2.7.0', status: status)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    TextButton btn() => tester.widget<TextButton>(
+      find.widgetWithText(TextButton, '설치하고 다시 시작'),
+    );
+    expect(btn().onPressed, isNotNull);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    expect(btn().onPressed, isNull);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+  });
 }

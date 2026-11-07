@@ -325,7 +325,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 100));
       }
       expect(find.byType(ClientRetirementScreen), findsOneWidget);
-      expect(find.textContaining('서비스가 끝났어요'), findsOneWidget);
+      expect(find.textContaining('이제 끝났어요'), findsOneWidget);
       expect(find.widgetWithText(FilledButton, '확인'), findsOneWidget);
       expect(find.widgetWithText(OutlinedButton, '나중에 하기'), findsOneWidget);
       expect(find.byType(PermissionScreen), findsNothing);
@@ -350,8 +350,9 @@ void main() {
       if (find.byType(MainNavigationScreen).evaluate().isNotEmpty) break;
     }
     expect(find.byType(MainNavigationScreen), findsNothing);
-    expect(find.text('개인 DB를 확인하지 못했습니다. 다시 시도해 주세요.'), findsOneWidget);
+    expect(find.textContaining('저장된 신고 자료를 확인하지 못했어요'), findsOneWidget);
     expect(find.text('재시도'), findsOneWidget);
+    expect(find.text('문의하기'), findsOneWidget); // 빠져나갈 길
     StandaloneAuthService.stopKeepAlive();
   });
 
@@ -533,7 +534,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       if (find.text('다시 시도').evaluate().isNotEmpty) break;
     }
-    expect(find.textContaining('서버 DB가 아니에요'), findsOneWidget);
+    expect(find.textContaining('신고 자료 파일이 아니에요'), findsOneWidget);
     expect(provider.isConfigured, isTrue);
     expect(
       (await SharedPreferences.getInstance()).getString(
