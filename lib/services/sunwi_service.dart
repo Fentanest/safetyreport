@@ -154,6 +154,7 @@ class SunwiService {
       fileName,
       utf8.encode(csv),
       subdirectory: 'sunwi',
+      replaceOwnedAutomatic: true,
     );
     return saved?.uri;
   }

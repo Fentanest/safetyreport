@@ -152,7 +152,7 @@ class _SetupScreenState extends State<SetupScreen> {
   }
 
   Future<void> _enterDemo() async {
-    // PC 버전 DB 가져오기가 남아 있으면 Demo 로 들어가기 전에 묻는다 — Demo 는 그 대기 작업을 버린다(받은 파일은 지우지 않는다).
+    // PC 버전 DB 가져오기가 남아 있으면 Demo 로 들어가기 전에 묻는다 — Demo 는 대기 작업을 버리고 필요 없어진 앱 사본을 정리한다.
     if (await PendingDbImportAction.read() != null) {
       if (!mounted) return;
       final proceed = await showDialog<bool>(
@@ -161,8 +161,8 @@ class _SetupScreenState extends State<SetupScreen> {
           title: const Text('서버 DB 가져오기 취소'),
           content: const Text(
             '받아 둔 서버 DB를 아직 가져오지 않았어요.\n'
-            'Demo로 들어가면 가져오기가 취소돼요. 받은 파일은 지우지 않으니 '
-            '나중에 설정 > 데이터 관리 > DB 복원으로 가져올 수 있어요.',
+            'Demo로 들어가면 가져오기가 취소돼요. '
+            '필요 없어진 앱 사본은 정리하고, 직접 고른 원본은 남겨요.',
           ),
           actions: [
             TextButton(
@@ -414,7 +414,8 @@ class _SetupScreenState extends State<SetupScreen> {
                     const SizedBox(height: 12),
                     const Text(
                       '다시 시도하면 같은 파일로 다시 가져와요. '
-                      '버리면 빈 DB로 시작하고, 파일은 위 위치에 그대로 남아요.',
+                      '버리면 빈 DB로 시작해요. '
+                      '필요 없어진 앱 사본은 정리하고, 직접 고른 원본은 남겨요.',
                     ),
                   ],
                 ),
@@ -520,8 +521,7 @@ class _SetupScreenState extends State<SetupScreen> {
             icon: Icons.dns_rounded,
             color: Theme.of(context).colorScheme.primary,
             title: '서버에 연결해 쓰기',
-            description:
-                '내 서버와 연결해요.\n자동 동기화, 통계, 파일 관리를 쓸 수 있어요.',
+            description: '내 서버와 연결해요.\n자동 동기화, 통계, 파일 관리를 쓸 수 있어요.',
             onTap: () => _selectMode(AppMode.server),
           ),
           const SizedBox(height: 16),
@@ -529,7 +529,8 @@ class _SetupScreenState extends State<SetupScreen> {
             icon: Icons.phone_android_rounded,
             color: context.tone(SrTone.success).foreground,
             title: '이 휴대폰에서 직접 쓰기',
-            description: '안전신문고 계정으로 이 앱에서 직접 신고를 조회해요.\n서버 없이도 신고 현황을 볼 수 있어요.',
+            description:
+                '안전신문고 계정으로 이 앱에서 직접 신고를 조회해요.\n서버 없이도 신고 현황을 볼 수 있어요.',
             onTap: () => _selectMode(AppMode.standalone),
           ),
           const SizedBox(height: 16),

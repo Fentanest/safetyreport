@@ -125,11 +125,24 @@ object NewWriter {
     expect(uses, hasLength(3));
     expect(checkAllowList(uses, []), hasLength(3));
   });
+  test('native argument-taking filesystem deletes remain mutations', () {
+    final uses = nativeFileWriteUses("""
+fun remove(path: java.nio.file.Path) {
+  java.nio.file.Files.delete(path)
+  Files.delete(path)
+  path.delete(true)
+  unknown.delete("anything")
+}
+""", 'Native.kt');
+    expect(uses.where((u) => u.operation == 'delete'), hasLength(4));
+    expect(uses.every((u) => u.isMutation), isTrue);
+    expect(checkAllowList(uses, []), hasLength(4));
+  });
   test(
     'native SQL rows and byte-array buffers are not file writes, while File IO still fails',
     () {
       final uses = nativeFileWriteUses("""
-fun read() {
+fun read(db: android.database.sqlite.SQLiteDatabase) {
   val body = java.io.ByteArrayOutputStream()
   body.write(buffer, 0, n)
   db.delete("table", null, null)

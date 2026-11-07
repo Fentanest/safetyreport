@@ -109,6 +109,10 @@ void main() {
         final saves = calls.where((call) => call.method == 'publish').toList();
         expect(saves, hasLength(1));
         expect(
+          (saves.single.arguments as Map)['replaceOwnedAutomatic'],
+          isTrue,
+        );
+        expect(
           (saves.single.arguments as Map)['directory'],
           'Documents/${PublicFileStorage.folder}/sunwi/',
         );

@@ -90,7 +90,7 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
                         "writePrivate" -> { PrivateFiles.write(app, call.argument<String>("path")!!, call.argument<ByteArray>("bytes")!!, call.argument<Boolean>("recoverRawTmp") == true); null }
                         "copyPrivate" -> { PrivateFiles.copy(app, File(call.argument<String>("source")!!), call.argument<String>("path")!!); null }
                         "publish" -> PublicFiles.publish(app, (if (call.argument<Boolean>("databaseOnly") == true) PublicFiles.databaseSource(app, call.argument<String>("path") ?: "") else PublicFiles.source(app, call.argument<String>("path") ?: "")),
-                            call.argument<String>("filename") ?: "", call.argument<String>("directory") ?: "")
+                            call.argument<String>("filename") ?: "", call.argument<String>("directory") ?: "", call.argument<Boolean>("replaceOwnedAutomatic") == true)
                         else -> { main.post { result.notImplemented() }; return@execute }
                     }
                     main.post { result.success(value) }

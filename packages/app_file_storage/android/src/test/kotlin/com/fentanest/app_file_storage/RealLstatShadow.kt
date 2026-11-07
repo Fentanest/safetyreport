@@ -31,5 +31,6 @@ fun realLstat(path: String): StructStat {
             attributes.isDirectory -> OsConstants.S_IFDIR
             else -> OsConstants.S_IFREG
         }
-        return StructStat(0, 0, mode, 1, 0, 0, 0, attributes.size(), 0, 0, 0, 0, 0)
+        val identity = Files.readAttributes(Paths.get(path), "unix:dev,ino", LinkOption.NOFOLLOW_LINKS)
+        return StructStat((identity["dev"] as Number).toLong(), (identity["ino"] as Number).toLong(), mode, 1, 0, 0, 0, attributes.size(), 0, 0, 0, 0, 0)
 }

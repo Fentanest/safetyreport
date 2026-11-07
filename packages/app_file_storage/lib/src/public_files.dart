@@ -165,6 +165,7 @@ class PublicFileStorage {
     List<int> bytes, {
     BuildContext? context,
     String subdirectory = '',
+    bool replaceOwnedAutomatic = false,
   }) async {
     if (name.isEmpty ||
         name == '.' ||
@@ -187,6 +188,7 @@ class PublicFileStorage {
         source,
         context: context != null && context.mounted ? context : null,
         subdirectory: subdirectory,
+        replaceOwnedAutomatic: replaceOwnedAutomatic,
       );
     } catch (_) {
       if (context == null ||
@@ -211,6 +213,7 @@ class PublicFileStorage {
     BuildContext? context,
     String subdirectory = '',
     bool databaseOnly = false,
+    bool replaceOwnedAutomatic = false,
   }) async {
     if (databaseOnly && !source.path.endsWith('.db')) {
       throw ArgumentError('DB 내보내기 파일이 아니에요.');
@@ -242,6 +245,8 @@ class PublicFileStorage {
             .invokeMapMethod<Object?, Object?>('publish', {
               'path': source.path,
               if (databaseOnly) 'databaseOnly': true,
+              if (replaceOwnedAutomatic && !download && !pick)
+                'replaceOwnedAutomatic': true,
               'filename': source.uri.pathSegments.last,
               'directory':
                   '${download ? 'Download' : 'Documents'}/$folder/${subdirectory.isEmpty ? '' : '$subdirectory/'}',

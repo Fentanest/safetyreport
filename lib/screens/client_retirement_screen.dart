@@ -11,6 +11,7 @@ import '../services/app_prefs_keys.dart';
 import '../services/file_storage.dart';
 import '../services/local_db_service.dart';
 import '../services/pending_db_import_action.dart';
+import '../services/prepared_db_imports.dart';
 import '../services/server_connection_service.dart';
 import '../theme/sr_colors.dart';
 import '../theme/sr_tokens.dart';
@@ -164,11 +165,7 @@ class _ClientRetirementScreenState extends State<ClientRetirementScreen> {
 
   Future<void> _deletePartial(File? file) async {
     if (file == null) return;
-    for (final f in [file, File('${file.path}.part')]) {
-      try {
-        if (await f.exists()) await PrivateFiles.remove(f);
-      } catch (_) {}
-    }
+    await PreparedDbImports.release(file.path);
   }
 
   Future<void> _later() async {

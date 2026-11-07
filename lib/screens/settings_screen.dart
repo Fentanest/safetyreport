@@ -23,6 +23,7 @@ import '../services/local_db_service.dart';
 import '../services/db_failure.dart';
 import '../widgets/official_account_reset_dialog.dart';
 import '../services/pending_db_import_action.dart';
+import '../services/prepared_db_imports.dart';
 import '../services/permission_service.dart';
 import '../services/server_connection_service.dart';
 import '../services/server_contract.dart';
@@ -1190,7 +1191,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     // 사용자가 고른 원본은 보존한다. 아직 대기 작업에 연결하지 않은 내부 다운로드 사본만 정리한다.
     if (!mounted) {
       if (downloadedPreparation != null) {
-        await PrivateFiles.remove(downloadedPreparation);
+        await PreparedDbImports.release(downloadedPreparation.path);
       }
       return;
     }

@@ -152,6 +152,7 @@ void main() {
     await login(tester);
 
     expect(find.text('DB 가져오기 실패'), findsOneWidget);
+    expect(find.textContaining('필요 없어진 앱 사본은 정리하고'), findsOneWidget);
     await tester.tap(find.text('버리고 빈 DB로 시작'));
     await settle(tester);
 
@@ -231,6 +232,7 @@ void main() {
     await settle(tester);
 
     expect(find.text('서버 DB 가져오기 취소'), findsOneWidget);
+    expect(find.textContaining('필요 없어진 앱 사본은 정리하고'), findsOneWidget);
     await tester.tap(find.text('돌아가기'));
     await settle(tester);
 

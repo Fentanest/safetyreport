@@ -358,7 +358,7 @@ List<FileWriteUse> nativeFileWriteUses(String source, String path) {
         operation,
         source.substring(start, end).trim(),
         line,
-        isMutation: _nativeMutation(code, match, operation),
+        isMutation: _nativeMutation(code, match, operation, path),
       ),
     );
   }
@@ -375,15 +375,67 @@ List<FileWriteUse> nativeFileWriteUses(String source, String path) {
   return uses;
 }
 
-bool _nativeMutation(String code, RegExpMatch match, String operation) {
-  // java.io.File.delete takes no arguments. Native SQLite row deletion has
-  // arguments and is an engine call, not a direct filesystem operation.
+bool _nativeMutation(
+  String code,
+  RegExpMatch match,
+  String operation,
+  String path,
+) {
+  // Argument count does not distinguish SQLite.delete from Files.delete(Path).
+  // Unknown receivers remain filesystem mutations. Only typed SQLite parameters
+  // or the two audited native SQLite owners can opt out.
   if (operation == 'delete') {
-    final opening = code.indexOf('(', match.start);
-    final closing = code.indexOf(')', opening + 1);
-    if (closing > opening &&
-        code.substring(opening + 1, closing).trim().isNotEmpty) {
-      return false;
+    final prefix = code.substring(0, match.start);
+    final receiver = RegExp(r'(\w+)\s*$').firstMatch(prefix)?.group(1);
+    final methodStart =
+        RegExp(r'\bfun\s+\w+\s*\(').allMatches(prefix).lastOrNull?.start ?? 0;
+    final scope = prefix.substring(methodStart);
+    if (receiver == 'Files' ||
+        receiver == 'Path' ||
+        prefix.endsWith('java.nio.file.Files')) {
+      return true;
+    }
+    if (receiver != null) {
+      final sqliteImported =
+          code.contains('import android.database.sqlite.SQLiteDatabase') &&
+          !RegExp(
+            r'\b(?:class|object|interface)\s+SQLiteDatabase\b',
+          ).hasMatch(code);
+      final local = RegExp(
+        '\\b(?:val|var)\\s+${RegExp.escape(receiver)}\\b[^\\n]*',
+      ).allMatches(scope).lastOrNull;
+      final typedParameter = RegExp(
+        '[,(]\\s*${RegExp.escape(receiver)}\\s*:\\s*(?:android\\.database\\.sqlite\\.)?SQLiteDatabase\\b',
+      ).hasMatch(scope.split('{').first);
+      if (local == null &&
+          typedParameter &&
+          (sqliteImported ||
+              scope
+                  .split('{')
+                  .first
+                  .contains('android.database.sqlite.SQLiteDatabase'))) {
+        return false;
+      }
+      if (receiver == 'db') {
+        if (path ==
+                'android/app/src/main/kotlin/com/fentanest/mysafetyreport/ProcessingInboxStore.kt' &&
+            code.contains('SQLiteOpenHelper(') &&
+            local != null &&
+            RegExp(
+              r'\bval\s+db\s*=\s*writableDatabase\s*$',
+            ).hasMatch(local[0]!)) {
+          return false;
+        }
+        if (path ==
+                'packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignLedger.kt' &&
+            local == null &&
+            RegExp(
+              r'internal\s+val\s+db\s*:\s*SQLiteDatabase\b',
+            ).hasMatch(prefix) &&
+            !RegExp(r'[,(]\s*db\s*:').hasMatch(scope.split('{').first)) {
+          return false;
+        }
+      }
     }
   }
   if (operation == 'write') {

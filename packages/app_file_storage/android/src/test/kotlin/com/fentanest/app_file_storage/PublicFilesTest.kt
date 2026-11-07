@@ -72,6 +72,63 @@ class PublicFilesTest {
         assertEquals("keep", File(folder, "keep.db").readText())
     }
 
+    @Test fun automaticModeAtomicallyReplacesOnlyOwnedLatestSlot() {
+        val csv = "sunwi_category_all_latest.csv"
+        val directory = "Documents/mysafetyreport/sunwi/"
+        val first = PublicFiles.publish(app, source, csv, directory, true)
+        source.writeText("new complete csv")
+        val second = PublicFiles.publish(app, source, csv, directory, true)
+        assertEquals(first["uri"], second["uri"])
+        val sunwi = File(folder, "sunwi")
+        assertEquals(listOf(csv), sunwi.listFiles()!!.filter { it.isFile }.map { it.name })
+        assertEquals("new complete csv", File(sunwi, csv).readText())
+        assertEquals("sunwi_category_all_latest_2.csv", PublicFiles.publish(app, source, csv, directory)["filename"])
+    }
+
+    @Test fun automaticModeNeverReplacesUnknownOrUserEditedFile() {
+        val csv = "sunwi_category_top5_latest.csv"
+        val directory = "Documents/mysafetyreport/sunwi/"
+        val sunwi = File(folder, "sunwi").apply { mkdirs() }
+        val target = File(sunwi, csv).apply { writeText("unknown app") }
+        try { PublicFiles.publish(app, source, csv, directory, true); fail() }
+        catch (_: PublicFiles.LocationRequired) { }
+        assertEquals("unknown app", target.readText())
+        target.delete()
+        PublicFiles.publish(app, source, csv, directory, true)
+        target.writeText("edited by user")
+        try { PublicFiles.publish(app, source, csv, directory, true); fail() }
+        catch (_: PublicFiles.LocationRequired) { }
+        assertEquals("edited by user", target.readText())
+        assertEquals(listOf(csv), sunwi.listFiles()!!.filter { it.isFile }.map { it.name })
+        assertTrue(File(sunwi, ".app-file-storage").listFiles()!!.isEmpty())
+    }
+
+    @Test fun failedCopyOrOwnershipRecordKeepsPreviousAutomaticBytes() {
+        val csv = "sunwi_category_all_latest.csv"
+        val directory = "Documents/mysafetyreport/sunwi/"
+        PublicFiles.publish(app, source, csv, directory, true)
+        val target = File(folder, "sunwi/$csv")
+        val old = target.readBytes()
+        source.delete()
+        try { PublicFiles.publish(app, source, csv, directory, true); fail() }
+        catch (_: PublicFiles.LocationRequired) { }
+        assertArrayEquals(old, target.readBytes())
+        val records = File(app.noBackupFilesDir, "automatic-public-ownership")
+        records.deleteRecursively(); records.writeText("blocked")
+        source.writeText("new")
+        try { PublicFiles.publish(app, source, csv, directory, true); fail() }
+        catch (_: PublicFiles.LocationRequired) { }
+        assertArrayEquals(old, target.readBytes())
+    }
+
+    @Test fun automaticModeIsRestrictedToTwoSunwiNames() {
+        for ((name, directory) in listOf("user.csv" to "Documents/mysafetyreport/sunwi/",
+            "sunwi_category_all_latest.csv" to "Documents/mysafetyreport/")) {
+            try { PublicFiles.publish(app, source, name, directory, true); fail() }
+            catch (_: PublicFiles.LocationRequired) { }
+        }
+    }
+
     @Test fun legacyRawCleanupRequiresACompleteSameNameObjectAndNeverTouchesJson() {
         val raw = File(folder, "raw_details").apply { mkdirs() }
         val originals = mapOf("good" to "{\"result\":{}}", "broken" to "{", "array" to "[]")

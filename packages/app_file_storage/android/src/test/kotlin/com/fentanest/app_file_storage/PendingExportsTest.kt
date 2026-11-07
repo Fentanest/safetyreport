@@ -82,6 +82,27 @@ class PendingExportsTest {
         assertTrue(provider.deleted.isEmpty())
     }
 
+    @Test fun automaticMediaStoreKeepsOldLatestAndDoesNotCreateDuplicates() {
+        val name = "sunwi_category_all_latest.csv"
+        val directory = "Documents/mysafetyreport/sunwi/"
+        val existing = provider.seed(name, path = directory, pending = 0, added = now)
+        val before = provider.file(existing).readBytes()
+        repeat(3) {
+            try { PublicFiles.publish(app, source, name, directory, true); fail() }
+            catch (_: PublicFiles.LocationRequired) { }
+        }
+        assertArrayEquals(before, provider.file(existing).readBytes())
+        assertEquals(1, provider.rows.size)
+        assertFalse(provider.events.contains("insert"))
+    }
+
+    @Test fun firstAutomaticMediaStoreSaveUsesExactName() {
+        val name = "sunwi_category_all_latest.csv"
+        val result = PublicFiles.publish(app, source, name, "Documents/mysafetyreport/sunwi/", true)
+        assertEquals(name, result["filename"])
+        assertEquals(1, provider.rows.size)
+    }
+
     class PendingProvider(val root: File, private val ownPackage: String): ContentProvider() {
         val rows = linkedMapOf<Long, ContentValues>()
         val deleted = mutableListOf<Long>()
