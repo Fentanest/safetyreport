@@ -135,6 +135,28 @@ void main() {
       }
     });
 
+    test('통계 칸 SQL은 모든 처분 계약 벡터와 같다', () async {
+      for (final c in dispositionCases) {
+        final row = Map<String, dynamic>.from(c['row'] as Map);
+        final expected = c['table'] as Map;
+        final result = await db.rawQuery(
+          '''
+          SELECT ${ReportPolicy.tableDispositionKeys.map((key) => '(${ReportPolicy.sqlTableDisposition(key)}) AS $key').join(',')}
+          FROM (SELECT ? AS 처리상태, ? AS 범칙금_과태료,
+                       ? AS category, ? AS entry_value)
+        ''',
+          [row['처리상태'], row['범칙금_과태료'], row['category'], row['entry_value']],
+        );
+        for (final key in ReportPolicy.tableDispositionKeys) {
+          expect(
+            result.single[key] == 1,
+            expected[key],
+            reason: '$key: ${jsonEncode(row)}',
+          );
+        }
+      }
+    });
+
     test('취하 제외는 NULL 을 남기고 공백을 뗀다', () async {
       final expected = [
         for (final r in filterRows) !ReportPolicy.isWithdrawn(r['처리상태']),
