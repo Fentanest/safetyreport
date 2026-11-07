@@ -1,6 +1,6 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
+import 'external_link.dart';
 import '../theme/sr_tokens.dart';
 
 /// The small Markdown subset used by the centrally supplied consent document.
@@ -81,8 +81,7 @@ class _ConsentMarkdownState extends State<ConsentMarkdown> {
           spans.add(TextSpan(text: '$label ($address)'));
         } else {
           final recognizer = TapGestureRecognizer()
-            ..onTap = () =>
-                launchUrl(uri, mode: LaunchMode.externalApplication);
+            ..onTap = () => openExternalOrCopy(context, uri);
           _recognizers.add(recognizer);
           spans.add(
             TextSpan(

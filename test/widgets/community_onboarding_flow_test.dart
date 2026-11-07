@@ -584,4 +584,58 @@ void revokePendingOnboardingTests() {
     expect(find.textContaining('철회 중인 계정(철회계정)으로 로그인해야 철회를 마칠 수 있어요'), findsOneWidget);
     expect(find.text('로그아웃'), findsWidgets);
   });
+  group('설정에서 얹어 연 동의 확인 화면(returnable)', () {
+    Future<void> openOver(WidgetTester tester, {required bool returnable}) async {
+      final auth = StubAuthService();
+      final server = FakeAccountServer();
+      final gate = _makeGate(auth, server);
+      await tester.pumpWidget(
+        _wrap(
+          gate: gate,
+          child: Builder(
+            builder: (ctx) => Scaffold(
+              body: Text('앱 홈'),
+              floatingActionButton: FloatingActionButton(
+                onPressed: () => Navigator.of(ctx).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => CommunityOnboardingScreen(
+                      gate: gate,
+                      auth: auth,
+                      accountClient: server.accountClient(),
+                      returnable: returnable,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.byType(FloatingActionButton));
+      await tester.pumpAndSettle();
+      expect(find.text('꼭 필요한 설정'), findsOneWidget);
+    }
+
+    testWidgets('뒤로 가기는 이전 화면으로 돌아간다', (tester) async {
+      await openOver(tester, returnable: true);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('꼭 필요한 설정'), findsNothing);
+      expect(find.text('앱 홈'), findsOneWidget);
+    });
+
+    testWidgets('X(닫기)도 이전 화면으로 돌아간다', (tester) async {
+      await openOver(tester, returnable: true);
+      await tester.tap(find.byTooltip('닫기'));
+      await tester.pumpAndSettle();
+      expect(find.text('앱 홈'), findsOneWidget);
+    });
+
+    testWidgets('returnable 이 아니면 기존대로 뒤로 가기가 화면을 닫지 않는다', (tester) async {
+      await openOver(tester, returnable: false);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('꼭 필요한 설정'), findsOneWidget);
+    });
+  });
 }

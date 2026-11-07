@@ -262,6 +262,7 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
           auth: _auth,
           gate: gate,
           accountClient: gate?.accountClient,
+          returnable: true,
           clientServer: widget.isClient
               ? (baseUrl: widget.serverBaseUrl, apiKey: widget.serverApiKey)
               : null,

@@ -31,6 +31,7 @@ import 'report_list_screen.dart';
 import 'settings_screen.dart';
 import '../theme/sr_colors.dart';
 import '../theme/sr_tokens.dart';
+import '../widgets/external_link.dart';
 import '../widgets/sr_snack_bar.dart';
 import '../services/support_links.dart';
 
@@ -1238,9 +1239,9 @@ class _ReportMapScreenState extends State<ReportMapScreen>
                       child: Align(
                         alignment: Alignment.bottomLeft,
                         child: MapOsmAttribution(
-                          onTap: () => launchUrl(
+                          onTap: () => openExternalOrCopy(
+                            context,
                             Uri.parse(_kOsmCopyrightUrl),
-                            mode: LaunchMode.externalApplication,
                           ),
                         ),
                       ),

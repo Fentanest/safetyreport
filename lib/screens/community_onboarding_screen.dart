@@ -23,7 +23,7 @@ import '../widgets/sr_snack_bar.dart';
 ///
 /// - `다음` 은 둘 다 완료 전 비활성. 서버 재검증 실패 시 이동하지 않는다.
 /// - 생략·연기 동작 없음. 도움말·개인정보·로그아웃·앱 종료는 항상 가능.
-/// - Android back = 앱 종료 (`SystemNavigator.pop()`).
+/// - Android back = 앱 종료 (`SystemNavigator.pop()`). 단 설정에서 얹어 연 화면([returnable])은 이 화면만 닫는다.
 /// - 동의 proof(M1b/D25): 정식 fresh·reconsent 모두에서 attestation proof를
 ///   만들어 보낸다. staging 분기로 proof 유무를 가리지 않는다. proof는
 ///   생성 시점의 정책(버전·해시)과 로그인 epoch에 묶이며, 생성 중 정책이나
@@ -50,6 +50,7 @@ class CommunityOnboardingScreen extends StatefulWidget {
     this.onReportsWiped,
     this.clientServer,
     this.onBackToModeSelection,
+    this.returnable = false,
   });
 
   /// 시험 주입용 proof 생성기. null이면 실제 V3 attestation proof를 만든다.
@@ -68,6 +69,9 @@ class CommunityOnboardingScreen extends StatefulWidget {
   /// Client 모드면 서버 주소·API 키 — 서버 로그인 전 잠금에서 "서버의 커뮤니티 계정" 카드를 연다.
   final ({String baseUrl, String apiKey})? clientServer;
   final VoidCallback? onBackToModeSelection;
+
+  /// 설정 등에서 위에 얹어 연 화면이면 true. 뒤로 가기·X가 앱을 끄지 않고 이 화면만 닫는다.
+  final bool returnable;
 
   @override
   State<CommunityOnboardingScreen> createState() =>
@@ -324,6 +328,9 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
         }
       }
       await widget.onNext?.call();
+      if (widget.onNext == null && widget.returnable && mounted) {
+        Navigator.of(context).maybePop();
+      }
     } finally {
       if (mounted) setState(() => _nextBusy = false);
     }
@@ -491,10 +498,18 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
     }
   }
 
+  void _exitOrClose() {
+    if (widget.returnable) {
+      Navigator.of(context).maybePop();
+    } else {
+      SystemNavigator.pop();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return PopScope(
-      canPop: false,
+      canPop: widget.returnable,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) {
           if (widget.onBackToModeSelection != null) {
@@ -507,7 +522,7 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
       child: Scaffold(
         appBar: AppBar(
           title: const Text('꼭 필요한 설정'),
-          automaticallyImplyLeading: false,
+          automaticallyImplyLeading: widget.returnable,
           leading: widget.onBackToModeSelection == null
               ? null
               : IconButton(
@@ -522,9 +537,9 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
               onPressed: _openPrivacy,
             ),
             IconButton(
-              tooltip: '앱 종료',
+              tooltip: widget.returnable ? '닫기' : '앱 종료',
               icon: const Icon(Icons.close),
-              onPressed: () => SystemNavigator.pop(),
+              onPressed: _exitOrClose,
             ),
           ],
         ),
@@ -1049,8 +1064,8 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
                 ),
                 OutlinedButton(onPressed: _logout, child: const Text('로그아웃')),
                 OutlinedButton(
-                  onPressed: () => SystemNavigator.pop(),
-                  child: const Text('앱 종료'),
+                  onPressed: _exitOrClose,
+                  child: Text(widget.returnable ? '닫기' : '앱 종료'),
                 ),
               ],
             ),
