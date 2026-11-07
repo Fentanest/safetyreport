@@ -768,12 +768,14 @@ class CommunityConfirmDialog extends StatelessWidget {
 
 /// 설정 > 신고내용 공유 카드의 동의 버튼 종류.
 /// - [needsConsent]: 동의를 새로 하거나 다시 해야 해서 '공유 동의 확인'을 눈에 띄게 보인다(로그인이 필요한 경우 포함).
-/// - [waiting]: 서버가 잠시 응답하지 않아 상태를 모르는 때. 동의를 요구하지 않고 '다시 확인'을 먼저 보인다.
+/// - [waiting]: 서버가 잠시 응답하지 않아(연결 장애 포함) 상태를 모르는 때. 동의를 요구하지 않고 '다시 확인'을 먼저 보인다.
 /// - [view]: 이미 동의했고 정상일 때. 동의 내용·상태를 언제든 볼 수 있게 '동의 내용 보기'만 보인다.
 enum ConsentEntryKind { needsConsent, waiting, view }
 
 ConsentEntryKind consentEntryKind(String gateState, bool serverCheckPending) {
-  if (serverCheckPending || gateState == 'verification_required') {
+  if (serverCheckPending ||
+      gateState == 'verification_required' ||
+      gateState == 'cloud_unavailable') {
     return ConsentEntryKind.waiting;
   }
   if (gateState == 'ok') return ConsentEntryKind.view;
