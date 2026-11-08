@@ -39,20 +39,39 @@ class OwnerHelperPortServer
   /// helper's evidence port must be confirmed (P10 contract 1, Reviewer(sol) b24-62b8e296 P2): otherwise
   /// this throws and the helper's creation fails before anything is granted.
   @override
-  Future<void> srHelperSpawned(Isolate helper, SendPort requestPort) async {
-    try {
-      await _confirmWatched(helper, requestPort);
-    } catch (_) {
-      _bootstrapFailures++;
-      rethrow;
+  Future<void> srHelperSpawned(Isolate helper, SendPort requestPort) =>
+      _confirmWatched(helper, requestPort);
+
+  /// P10c (Reviewer(sol) b24 재검수 50b3b8dc P2): the helper's creation started. Its port is published —
+  /// [currentPort] and the owner's port name — only when [ready] succeeds, i.e. after the outside watch and
+  /// the evidence port were confirmed. Every caller meanwhile awaits the same result ([ensureCurrent]); a
+  /// failure fails them all (the next request creates a new helper).
+  @override
+  void srHelperCreating(Future<SendPort> ready) {
+    _creations++;
+    currentPort = null;
+    final published = ready.then((port) {
+      IsolateNameServer.removePortNameMapping(_name);
+      IsolateNameServer.registerPortWithName(port, _name);
+      currentPort = port;
+      // P10 (contract 7): a reclaim that always runs when an engine starts, so what ended engines left is
+      // consumed without waiting for a Busy.
+      unawaited(OrphanDbRecovery.reclaimAtEngineStart());
+      return port;
+    });
+    _creating = published;
+    void settled() {
+      if (identical(_creating, published)) _creating = null;
     }
-    // P10 (contract 7): a reclaim that always runs when an engine starts, so what ended engines left is
-    // consumed without waiting for a Busy.
-    unawaited(OrphanDbRecovery.reclaimAtEngineStart());
+
+    published.then((_) => settled(), onError: (Object _) => settled());
   }
 
-  /// Owner helpers whose watch could not be confirmed (their creation failed).
-  static int _bootstrapFailures = 0;
+  /// The owner helper's creation in flight (none when idle, ready or failed).
+  static Future<SendPort>? _creating;
+
+  /// Owner helper creations started in this isolate.
+  static int _creations = 0;
 
   Future<void> _confirmWatched(Isolate helper, SendPort requestPort) async {
     final host =
@@ -90,45 +109,63 @@ class OwnerHelperPortServer
   @override
   SendPort? lookupPort() => null;
 
-  /// This engine's own helper port (B2-2: raw workers are registered and started there).
+  /// This engine's own helper port (B2-2: raw workers are registered and started there) — set only once
+  /// that helper is ready (P10c); null while none exists, while it is being created, or after it failed.
   static SendPort? currentPort;
 
-  /// B2-3 (Reviewer(sol) b24-62b8e296 P2): makes sure this engine's helper exists before a guard needs its
-  /// reservation — the first ordinary open may come before anything else used [factory]. A request through
-  /// [factory] creates the helper (its watch confirmed first, P10b). Throws when an owner helper's creation
-  /// failed. Null when [factory] is not served by an owner helper (host factories): such a guard stays
-  /// plain, as before.
+  /// This engine's ready helper port. While a creation is in flight every caller awaits that same creation;
+  /// otherwise a request through [factory] creates the helper (the first ordinary open may come before
+  /// anything else used it, Reviewer(sol) b24-62b8e296 P2). Throws when the owner helper's creation failed —
+  /// at any step, before or inside the observer callback — so no guard is issued without its helper. Null
+  /// only when no owner helper creation happened for the request: [factory] is not served by an owner helper
+  /// (host factories), and such a guard stays plain, as before. (The FFI layer keeps one helper per isolate,
+  /// so this state is that isolate's — the installed factory's — helper.)
   static Future<SendPort?> ensureCurrent(
     DatabaseFactory factory,
     String path,
+  ) => ensureCurrentWith(() => factory, path);
+
+  /// [ensureCurrent] with the factory looked up only when a helper must be created (the global factory
+  /// getter throws where none is installed: then no owner creation happens and the answer is null).
+  static Future<SendPort?> ensureCurrentWith(
+    DatabaseFactory Function() factory,
+    String path,
+  ) {
+    if (currentPort != null) return Future.value(currentPort);
+    final inFlight = _creating;
+    if (inFlight != null) return inFlight;
+    // Callers that arrive before the creation registered itself share this one attempt and its result.
+    return _ensuring ??= _ensure(factory, path).whenComplete(() {
+      _ensuring = null;
+    });
+  }
+
+  static Future<SendPort?>? _ensuring;
+
+  static Future<SendPort?> _ensure(
+    DatabaseFactory Function() factory,
+    String path,
   ) async {
-    if (currentPort != null) return currentPort;
-    final failures = _bootstrapFailures;
+    final before = _creations;
+    Object? error;
     try {
-      await factory.databaseExists(path);
-    } catch (_) {
-      if (_bootstrapFailures != failures) rethrow;
+      await factory().databaseExists(path);
+    } catch (e) {
+      error = e;
     }
-    if (_bootstrapFailures != failures) {
-      throw StateError('helper_bootstrap_failed');
-    }
-    return currentPort;
+    if (_creations == before) return currentPort; // not an owner helper factory
+    final again = _creating;
+    if (again != null) return await again;
+    if (currentPort != null) return currentPort;
+    throw StateError('helper_bootstrap_failed: $error');
   }
 
+  /// The created helper's port, held back until it is ready ([srHelperCreating]).
   @override
-  bool registerPort(SendPort sendPort) {
-    currentPort = sendPort;
-    IsolateNameServer.removePortNameMapping(_name);
-    return IsolateNameServer.registerPortWithName(sendPort, _name);
-  }
+  bool registerPort(SendPort sendPort) => true;
 
   @override
-  bool unregisterPort() {
-    if (currentPort == IsolateNameServer.lookupPortByName(_name)) {
-      currentPort = null;
-    }
-    return IsolateNameServer.removePortNameMapping(_name);
-  }
+  bool unregisterPort() => IsolateNameServer.removePortNameMapping(_name);
 }
 
 /// B2-1 (Astra 구현 방식 결정 2, Reviewer(sol) b21-c97b3db0 P2): one observer isolate per process records

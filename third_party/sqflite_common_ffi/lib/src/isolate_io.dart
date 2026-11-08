@@ -42,6 +42,11 @@ abstract class SqfliteFfiIsolatePortServer {
 /// the first open) is sent to it. SR patch P10b: a failure (the observer refused or did not confirm) fails
 /// the helper's creation — the helper is ended before anything was granted, and the open fails.
 abstract class SrHelperSpawnObserver {
+  /// SR patch P10c: a creation started (nothing spawned yet). [ready] completes with the request port once
+  /// the helper is ready — after [srHelperSpawned] succeeded — or with the creation's error. Until then the
+  /// port must not be handed out for use.
+  void srHelperCreating(Future<SendPort> ready);
+
   /// Registers [helper] (whose request port is [requestPort]) with the observer.
   Future<void> srHelperSpawned(Isolate helper, SendPort requestPort);
 }
@@ -111,38 +116,67 @@ Future<SqfliteIsolate> createIsolate(
       return existingIsolate;
     }
   }
+  // SR patch P10c (Reviewer(sol) b24 재검수 50b3b8dc P2): an observing port server learns that a creation
+  // started before anything is spawned, with one result for every caller: the request port once the helper
+  // is ready (outside watch and evidence port confirmed), or the creation's error — whatever step failed
+  // (spawn, ffiInit, creator watch, observer). It hands the port out only then.
+  final observer = portServer is SrHelperSpawnObserver
+      ? portServer as SrHelperSpawnObserver
+      : null;
+  if (observer == null) return _srSpawnHelper(ffiInit, portServer);
+  final ready = Completer<SendPort>();
+  observer.srHelperCreating(ready.future);
+  try {
+    final helper = await _srSpawnHelper(ffiInit, portServer);
+    ready.complete(helper.sendPort);
+    return helper;
+  } catch (e, st) {
+    ready.completeError(e, st);
+    rethrow;
+  }
+}
 
+Future<SqfliteIsolate> _srSpawnHelper(
+  SqfliteFfiInit? ffiInit,
+  SqfliteFfiIsolatePortServer? portServer,
+) async {
   // create a long-lived port for receiving messages
   var ourFirstReceivePort = ReceivePort();
   // SR patch P10: the helper's early end (bootstrap failure) is a failure here, never a hang.
   var bootstrapExit = ReceivePort();
 
-  // spawn the isolate with an initial sendPort.
-  // SR patch P10: the creating isolate's control port (and the self-cleanup choice) are spawn arguments,
-  // so the helper confirms its watch on this isolate before it hands out its request port.
-  var spawnedIsolate = await Isolate.spawn(
-    _isolate,
-    [
-      ourFirstReceivePort.sendPort,
-      ffiInit,
-      Isolate.current.controlPort,
-      srSelfCleanupOnCreatorExit,
-      // P10b: an observed helper may end only once that observer accepted its evidence.
-      portServer is SrHelperSpawnObserver,
-    ],
-    debugName: 'SqfliteIsolate',
-    onExit: bootstrapExit.sendPort,
-  );
+  final Isolate spawnedIsolate;
+  final Object? first;
+  try {
+    // spawn the isolate with an initial sendPort.
+    // SR patch P10: the creating isolate's control port (and the self-cleanup choice) are spawn arguments,
+    // so the helper confirms its watch on this isolate before it hands out its request port.
+    spawnedIsolate = await Isolate.spawn(
+      _isolate,
+      [
+        ourFirstReceivePort.sendPort,
+        ffiInit,
+        Isolate.current.controlPort,
+        srSelfCleanupOnCreatorExit,
+        // P10b: an observed helper may end only once that observer accepted its evidence.
+        portServer is SrHelperSpawnObserver,
+      ],
+      debugName: 'SqfliteIsolate',
+      onExit: bootstrapExit.sendPort,
+    );
 
-  // the isolate sends us its SendPort as its first message.
-  // this lets us communicate with it. we’ll always use this port to
-  // send it messages.
-  final first = await Future.any<Object?>([
-    ourFirstReceivePort.first,
-    bootstrapExit.first.then((_) => null),
-  ]);
-  ourFirstReceivePort.close();
-  bootstrapExit.close();
+    // the isolate sends us its SendPort as its first message.
+    // this lets us communicate with it. we’ll always use this port to
+    // send it messages.
+    first = await Future.any<Object?>([
+      ourFirstReceivePort.first,
+      bootstrapExit.first.then((_) => null),
+    ]);
+  } finally {
+    // P10c: closed on every path, a failed spawn included.
+    ourFirstReceivePort.close();
+    bootstrapExit.close();
+  }
   if (first is! SendPort) throw StateError('sr_helper_bootstrap_failed');
   var sendPort = first;
   // SR patch: register the helper's control (port + terminate capability) with the helper itself

@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:sqflite_common_ffi/src/isolate.dart' show SqfliteIsolate;
 // ignore: implementation_imports
 import 'package:sqflite_common_ffi/src/method_call.dart' show FfiMethodCall;
+import 'package:sqflite/sqflite.dart' show databaseFactory;
 import 'package:sqlite3/sqlite3.dart' as sqlite3_lib;
 
 import 'orphan_db_recovery.dart' show OwnerHelperPortServer;
@@ -86,14 +87,18 @@ class PlateGroupSql {
   /// (native guard tagged with that helper and worker, one call) → start (the helper spawns the worker and
   /// owns its onExit) → open/select/close (the worker reports its own close to the helper). If this engine is
   /// destroyed meanwhile, the helper keeps the worker's close result and a later engine can return exactly
-  /// this guard. Without a managed helper (host tests, helper not yet created) the old unmanaged path runs;
-  /// its plain guard stays unprovable (fail-closed).
+  /// this guard. The helper is created first if needed and used only once ready (P10c). Without an owner
+  /// helper (host factories) the old unmanaged path runs; its plain guard stays unprovable (fail-closed).
   static Future<List<Map<String, dynamic>>> selectAsync(
     String path,
     String sql, [
     List<Object?> params = const [],
   ]) async {
-    final port = OwnerHelperPortServer.currentPort;
+    // P10c: the engine's ready helper (a creation in flight is awaited; a failed one fails this lookup).
+    final port = await OwnerHelperPortServer.ensureCurrentWith(
+      () => databaseFactory,
+      path,
+    );
     if (port == null) return _selectUnmanaged(path, sql, params);
     final helper = SqfliteIsolate(sendPort: port);
     final reg =

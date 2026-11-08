@@ -415,7 +415,10 @@ class LocalDbService {
     int? scopeReservation;
     SendPort? helper;
     try {
-      helper = await OwnerHelperPortServer.ensureCurrent(databaseFactory, path);
+      helper = await OwnerHelperPortServer.ensureCurrentWith(
+        () => databaseFactory,
+        path,
+      );
       if (helper != null) {
         final r =
             await SqfliteIsolate(

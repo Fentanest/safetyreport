@@ -1,6 +1,7 @@
 // ignore_for_file: implementation_imports, depend_on_referenced_packages
 // B2-3·B2-4 integrated review fix (Reviewer(sol) b24-62b8e296): the edges around the five P2 fixes.
 // - A raw guard native never granted frees the helper's worker record (only a failed release keeps it).
+// - P10c: an owner helper's port is published only once ready; callers share one creation result.
 // - ensureCurrent: a factory without an owner helper keeps the plain guard; an owner helper whose watch was
 //   refused fails the first ordinary open's guard instead of issuing one without a reservation.
 import 'dart:async';
@@ -205,4 +206,117 @@ void main() {
       await root.delete(recursive: true);
     }
   });
+
+  test(
+    'P10c: while the outside watch is unconfirmed the port is not published and every caller waits for the '
+    'same result; a refusal fails them all; the next request creates a ready helper',
+    () async {
+      final observer = ReceivePort();
+      final watches = StreamController<SendPort>();
+      final real = IsolateNameServer.lookupPortByName(
+        HelperExitObserver.portName,
+      );
+      IsolateNameServer.removePortNameMapping(HelperExitObserver.portName);
+      IsolateNameServer.registerPortWithName(
+        observer.sendPort,
+        HelperExitObserver.portName,
+      );
+      observer.listen((m) {
+        if (m is! List) return;
+        switch (m[0]) {
+          case 'ping':
+            (m[1] as SendPort).send(true);
+          case 'watch':
+            watches.add(m[3] as SendPort); // the test answers
+          case 'prepare':
+            (m[3] as SendPort).send(true);
+        }
+      });
+      final owner = 'b24r3-shared-${DateTime.now().microsecondsSinceEpoch}';
+      final root = await Directory.systemTemp.createTemp('b24r3-shared-');
+      final dbPath = '${root.path}/a.db';
+      final events = ReceivePort();
+      final toTest = events.sendPort;
+      final inbox = StreamIterator(events);
+      final pendingWatch = StreamIterator(watches.stream);
+      final engine = Isolate.run(() async {
+        sqfliteFfiInit();
+        final f = createDatabaseFactoryFfi(
+          isolatePortServer: OwnerHelperPortServer(owner),
+        );
+        Future<String> attempt() =>
+            OwnerHelperPortServer.ensureCurrent(f, dbPath).then(
+              (p) => p == null ? 'null' : 'ready',
+              onError: (Object e) => 'failed',
+            );
+        final a = attempt(), b = attempt();
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        toTest.send([
+          OwnerHelperPortServer.currentPort == null,
+          OrphanDbRecovery.lookupHelper(owner) == null,
+        ]);
+        final first = [await a, await b];
+        final next = await attempt();
+        return [
+          ...first,
+          next,
+          OrphanDbRecovery.lookupHelper(owner) ==
+              OwnerHelperPortServer.currentPort,
+        ];
+      });
+      try {
+        expect(await pendingWatch.moveNext(), isTrue);
+        expect(await inbox.moveNext(), isTrue);
+        expect(inbox.current, [true, true], reason: 'nothing published yet');
+        pendingWatch.current.send(false); // refuse the first creation
+        expect(
+          await pendingWatch.moveNext(),
+          isTrue,
+        ); // the next request creates again
+        pendingWatch.current.send(true);
+        final r = await engine;
+        expect(r[0], 'failed');
+        expect(r[1], 'failed', reason: 'the waiting caller shares the refusal');
+        expect(r[2], 'ready');
+        expect(r[3], isTrue, reason: 'port and name published together');
+      } finally {
+        final p = OrphanDbRecovery.lookupHelper(owner);
+        if (p != null &&
+            await SqfliteIsolate(
+              sendPort: p,
+            ).ping(timeout: const Duration(milliseconds: 500))) {
+          final done = ReceivePort();
+          try {
+            final c =
+                await SqfliteIsolate(sendPort: p)
+                        .handle(const FfiMethodCall('srControl'))
+                        .timeout(const Duration(seconds: 1))
+                    as List;
+            Isolate(c[0] as SendPort, terminateCapability: c[1] as Capability)
+              ..addOnExitListener(done.sendPort)
+              ..kill(priority: Isolate.beforeNextEvent);
+            await done.first.timeout(const Duration(seconds: 3));
+          } on TimeoutException {
+            // ended on its own meanwhile
+          } finally {
+            done.close();
+          }
+        }
+        IsolateNameServer.removePortNameMapping(
+          '$sqliteHelperPortPrefix$owner',
+        );
+        IsolateNameServer.removePortNameMapping(HelperExitObserver.portName);
+        if (real != null) {
+          IsolateNameServer.registerPortWithName(
+            real,
+            HelperExitObserver.portName,
+          );
+        }
+        observer.close();
+        events.close();
+        unawaited(watches.close());
+        await root.delete(recursive: true);
+      }
+    },
+  );
 }
