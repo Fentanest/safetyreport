@@ -14,17 +14,43 @@ class _SrRawWorker {
   String state = 'registered';
   Isolate? isolate;
   final exited = Completer<void>();
+
+  /// A stop accepted before the isolate exists (spawn still pending): applied as soon as it exists
+  /// (Reviewer(sol) b22-4040ed2d P2).
+  bool stopRequested = false;
+
+  /// The worker reported that it could not close its connection (kept for diagnostics; its observed exit
+  /// still becomes 'exited').
+  bool closeFailed = false;
+}
+
+/// The worker's observed exit is its termination proof, also after a failed close report: its native
+/// finalizers closed whatever it still had open (Reviewer(sol) b22-4040ed2d P2).
+void _srObservedExit(_SrRawWorker w) {
+  if (w.state == 'running' || w.state == 'close_failed') w.state = 'exited';
+  if (!w.exited.isCompleted) w.exited.complete();
 }
 
 final _workers = <int, _SrRawWorker>{};
 var _lastWorkerId = 0;
 
-/// The worker's top-level body. [entry] returns `{rows | error, closed: bool}` and must close its own
-/// connection before returning (`closed: true` is the worker's own close receipt).
-void _srRawWorkerMain(List<Object?> a) {
+/// The worker's top-level body. It first asks the helper for a go: a stop accepted before then (also while
+/// the spawn was pending) is answered with cancel, and the worker ends without opening anything. [entry]
+/// returns `{rows | error, closed: bool}` and must close its own connection before returning (`closed: true`
+/// is the worker's own close receipt). [entry] is synchronous, so the worker handles no event until it
+/// returned — a stop waits for that (never interrupting an open or a statement midway).
+Future<void> _srRawWorkerMain(List<Object?> a) async {
   final entry = a[0] as Map<String, Object?> Function(Object?);
   final args = a[1];
   final port = a[2] as SendPort;
+  final gate = ReceivePort();
+  port.send(gate.sendPort);
+  final go = await gate.first;
+  gate.close();
+  if (go != true) {
+    port.send(const {'cancelled': true});
+    return;
+  }
   Map<String, Object?> result;
   try {
     result = entry(args);
@@ -54,28 +80,50 @@ Future<Object?> srRawStart(
     throw quiescedError();
   }
   final result = ReceivePort();
+  final inbox = StreamIterator<Object?>(result);
   final exit = ReceivePort();
   w.state = 'running';
-  w.isolate = await Isolate.spawn(
-    _srRawWorkerMain,
-    [args['entry'], args['args'], result.sendPort],
-    onExit: exit.sendPort, // observed before the worker can open anything
-  );
+  try {
+    w.isolate = await Isolate.spawn(
+      _srRawWorkerMain,
+      [args['entry'], args['args'], result.sendPort],
+      onExit: exit.sendPort, // observed before the worker can open anything
+    );
+  } catch (_) {
+    // Never existed, opened nothing: cancelled (a pending stop is answered).
+    await inbox.cancel();
+    exit.close();
+    w.state = 'cancelled';
+    if (!w.exited.isCompleted) w.exited.complete();
+    rethrow;
+  }
   unawaited(
     exit.first.then((_) {
       exit.close();
-      if (w.state == 'running') w.state = 'exited';
-      if (!w.exited.isCompleted) w.exited.complete();
+      _srObservedExit(w);
     }),
   );
-  final message = await Future.any<Object?>([
-    result.first,
+  Future<Object?> next() => Future.any<Object?>([
+    inbox.moveNext().then((more) => more ? inbox.current : null),
     w.exited.future.then((_) => null),
   ]);
-  result.close();
-  if (message is! Map) throw StateError('sr_raw_exited');
+  // The gate: a stop that arrived while the spawn was pending (or before this point) cancels the worker
+  // before it opens anything (Reviewer(sol) b22-4040ed2d P2); its observed exit then ends the stop.
+  final gate = await next();
+  if (gate is SendPort) gate.send(!w.stopRequested);
+  final message = gate is SendPort ? await next() : null;
+  await inbox.cancel();
+  if (message is! Map || message['cancelled'] == true) {
+    throw StateError('sr_raw_exited');
+  }
   if (w.state == 'running') {
-    w.state = message['closed'] == true ? 'closed' : 'close_failed';
+    if (message['closed'] == true) {
+      w.state = 'closed';
+    } else {
+      w.closeFailed = true;
+      w.state =
+          'close_failed'; // until its observed exit turns it into 'exited'
+    }
   }
   final error = message['error'];
   if (error != null) throw StateError('$error');
@@ -99,8 +147,10 @@ Map<String, Object?> srRawSettle(Map args, String hostId) {
   return {'hostId': hostId, 'status': status};
 }
 
-/// Stops a running worker: kill it and wait for its observed exit (its native finalizers close the raw
-/// connection). A kill without the observed exit proves nothing; the caller bounds the wait.
+/// Stops a running (or close-failed) worker and waits for its observed exit. Before the worker's gate the
+/// worker is cancelled without opening anything; afterwards the stop takes effect when its synchronous
+/// work is over (its own close done). A kill request without the observed exit proves nothing; the caller
+/// bounds the wait.
 Future<Object?> srRawStop(Map args) async {
   final w = _workers[args['workerId'] as int];
   if (w == null) return 'unknown';
@@ -108,8 +158,14 @@ Future<Object?> srRawStop(Map args) async {
     w.state = 'cancelled';
     return w.state;
   }
-  if (w.state == 'running') {
-    w.isolate?.kill(priority: Isolate.immediate);
+  if (w.state == 'running' || w.state == 'close_failed') {
+    // Kept for the gate (spawn pending or not yet answered): the worker is cancelled before it opens.
+    w.stopRequested = true;
+    // Never mid-SQL: an immediate kill can land between an FFI open/prepare and the attachment of its
+    // native finalizer, which then never closes the file (observed: fds left after the exit). The kill takes
+    // effect at the worker's next event — after its synchronous entry closed its own connection, or while it
+    // waits for the gate.
+    w.isolate?.kill(priority: Isolate.beforeNextEvent);
     await w.exited.future;
   }
   return w.state;

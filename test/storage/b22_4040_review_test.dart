@@ -1,0 +1,580 @@
+// ignore_for_file: implementation_imports, depend_on_referenced_packages
+// Reviewer(sol) b22-4040ed2d test, brought in as a regression test (.team/reviews/b22-4040ed2d-evidence/b22_review_test.dart).
+// ignore_for_file: avoid_print, annotate_overrides, unnecessary_underscores, curly_braces_in_flow_control_structures, duplicate_import, unnecessary_import
+// B2-2 (Astra astra-orphandb.md 구현 방식 결정 3): PlateGroupSql's raw sqlite3 worker is managed by the engine's
+// SQLite helper (pinned sqflite_common_ffi, SR patch P7). Real helpers and worker isolates; files via
+// /proc/self/fd.
+import 'dart:async';
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:ui' show IsolateNameServer;
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:sqflite_common_ffi/src/isolate.dart' show SqfliteIsolate;
+import 'package:sqflite_common_ffi/src/method_call.dart' show FfiMethodCall;
+import 'package:sqlite3/sqlite3.dart' as sqlite;
+import 'package:safetyreport/services/file_storage.dart';
+import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/orphan_db_recovery.dart';
+import 'package:safetyreport/services/orphan_db_recovery.dart'
+    show HelperExitObserver;
+import 'package:safetyreport/services/plate_group_sql.dart';
+
+import '../community/fake_account.dart';
+
+class _Receipts implements ReceiptLeaseSource {
+  _Receipts(this.rows);
+  List<Map<String, Object?>> rows;
+  final finished = <({List<int> handles, List<int> workers})>[];
+  @override
+  Future<List<Map<String, Object?>>> detachedOwners(String family) async =>
+      rows;
+  @override
+  Future<int> releaseDetached(String owner, String family) =>
+      throw UnsupportedError('receipt_required');
+  @override
+  Future<int> finish(
+    ReclaimClaim claim,
+    String owner,
+    String family,
+    String hostId,
+    List<int> closedIds, {
+    List<int> closedWorkers = const [],
+  }) async {
+    finished.add((handles: closedIds, workers: closedWorkers));
+    return (closedIds.length + closedWorkers.length) * 2;
+  }
+}
+
+List<String> _fds(String path) {
+  final out = <String>[];
+  for (final e in Directory('/proc/self/fd').listSync(followLinks: false)) {
+    try {
+      final t = Link(e.path).targetSync();
+      if (t == path || t == '$path-wal' || t == '$path-shm') out.add(t);
+    } catch (_) {}
+  }
+  return out;
+}
+
+/// A raw reader that holds the file open for [args][1] ms in a Dart loop (interruptible by kill), then closes.
+Map<String, Object?> _slowRawEntry(Object? a) {
+  final args = a as List;
+  final db = sqlite.sqlite3.open(
+    args[0] as String,
+    mode: sqlite.OpenMode.readOnly,
+  );
+  final rows = db.select('SELECT COUNT(*) AS n FROM sync_meta');
+  final sw = Stopwatch()..start();
+  while (sw.elapsedMilliseconds < (args[1] as int)) {}
+  db.close();
+  return {
+    'rows': [
+      {'n': rows.single['n']},
+    ],
+    'closed': true,
+  };
+}
+
+typedef _Dead = ({String host, int workerId, int? writerId});
+
+/// An engine that registers (and optionally starts) a managed raw worker, optionally leaves a helper writer
+/// mid-transaction, then its root isolate ends.
+Future<_Dead> _engine(
+  String path,
+  String owner, {
+  required bool start,
+  int holdMs = 1500,
+  bool writer = false,
+}) async {
+  final ready = ReceivePort(), exited = ReceivePort();
+  await Isolate.spawn(_deadEngine, [
+    ready.sendPort,
+    path,
+    owner,
+    start,
+    holdMs,
+    writer,
+  ], onExit: exited.sendPort);
+  final r = await ready.first as List;
+  await exited.first;
+  ready.close();
+  exited.close();
+  return (host: r[0] as String, workerId: r[1] as int, writerId: r[2] as int?);
+}
+
+Future<void> _deadEngine(List<Object> a) async {
+  final ready = a[0] as SendPort, path = a[1] as String, owner = a[2] as String;
+  final start = a[3] as bool, holdMs = a[4] as int, writer = a[5] as bool;
+  sqfliteFfiInit();
+  final factory = createDatabaseFactoryFfi(
+    isolatePortServer: OwnerHelperPortServer(owner),
+  );
+  final db = await factory.openDatabase(path);
+  int? writerId;
+  if (writer) {
+    await db.execute('BEGIN IMMEDIATE');
+    await db.insert('sync_meta', {'key': 'engine_uncommitted', 'value': 'x'});
+    writerId = (db as dynamic).id as int;
+  } else {
+    await db
+        .close(); // only the raw worker (and, in the writer case, the writer) stays open
+  }
+  final helper = SqfliteIsolate(
+    sendPort: IsolateNameServer.lookupPortByName(
+      '$sqliteHelperPortPrefix$owner',
+    )!,
+  );
+  final reg = await helper.handle(const FfiMethodCall('srRawRegister')) as Map;
+  if (start) {
+    // The root dies while its worker runs: the reply is never received here.
+    unawaited(
+      helper
+          .handle(
+            FfiMethodCall('srRawStart', {
+              'workerId': reg['workerId'],
+              'path': path,
+              'entry': _slowRawEntry,
+              'args': [path, holdMs],
+            }),
+          )
+          .catchError((_) => null),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+  }
+  ready.send([reg['hostId'], reg['workerId'], writerId]);
+  Isolate.exit();
+}
+
+SqfliteIsolate _helper(String owner) =>
+    SqfliteIsolate(sendPort: OrphanDbRecovery.lookupHelper(owner)!);
+
+Future<void> _untilIdle(String owner) async {
+  for (var i = 0; i < 100; i++) {
+    final s =
+        await _helper(owner).handle(const FfiMethodCall('srRawStats')) as Map;
+    if (s['running'] == 0) return;
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+  }
+  fail('worker did not finish');
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory root;
+  late String path;
+  late OrphanLeaseSource originalSource;
+
+  setUp(() async {
+    root = await Directory.systemTemp.createTemp('b22-');
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+    await databaseFactory.setDatabasesPath(root.path);
+    SharedPreferences.setMockInitialValues({});
+    setUpSecureStorage();
+    path = await LocalDbService.getDbPath();
+    await LocalDbService.setMeta(LocalDbService.kakaoMemberMetaKey, '910001');
+    await LocalDbService.closeDb();
+    originalSource = OrphanDbRecovery.source;
+    OrphanDbRecovery.sink = (_) {};
+  });
+
+  tearDown(() async {
+    DatabaseStorage.reclaimOrphans = null;
+    OrphanDbRecovery.source = originalSource;
+    OrphanDbRecovery.sink = null;
+    await LocalDbService.closeDb();
+    await root.delete(recursive: true);
+  });
+
+  Map<String, Object?> workerRow(String owner, _Dead d) => {
+    'owner': owner,
+    'handles': [
+      if (d.writerId != null) {'host': d.host, 'id': d.writerId},
+    ],
+    'workers': [
+      {'host': d.host, 'id': d.workerId},
+    ],
+    'provable': true,
+  };
+
+  test(
+    'review two concurrent headless-style roots keep managed results and leave no worker records',
+    () async {
+      final ports = [ReceivePort(), ReceivePort()],
+          exits = [ReceivePort(), ReceivePort()];
+      for (var i = 0; i < 2; i++) {
+        await Isolate.spawn(_stressEngine, [
+          ports[i].sendPort,
+          path,
+          'review-concurrent-$i',
+        ], onExit: exits[i].sendPort);
+      }
+      final stats = await Future.wait([
+        for (final p in ports) p.first.timeout(const Duration(seconds: 30)),
+      ]);
+      await Future.wait([
+        for (final p in exits) p.first.timeout(const Duration(seconds: 5)),
+      ]);
+      for (final p in [...ports, ...exits]) {
+        p.close();
+      }
+      print('REVIEW concurrent roots: $stats fd=${_fds(path).length}');
+      expect(stats, [
+        {'records': 0, 'running': 0},
+        {'records': 0, 'running': 0},
+      ]);
+      expect(_fds(path), isEmpty);
+    },
+  );
+  test(
+    'review a failed close report is replaced by an actually observed worker exit',
+    () async {
+      final owner = 'review-failed-exit';
+      final d = await _engine(path, owner, start: false);
+      final done = ReceivePort();
+      await expectLater(
+        _helper(owner).handle(
+          FfiMethodCall('srRawStart', {
+            'workerId': d.workerId,
+            'path': path,
+            'entry': _failedRawEntry,
+            'args': [path, done.sendPort],
+          }),
+        ),
+        throwsA(anything),
+      );
+      await done.first.timeout(const Duration(seconds: 3));
+      done.close();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      final settled =
+          await _helper(owner).handle(
+                FfiMethodCall('srRawSettle', {
+                  'workerIds': [d.workerId],
+                }),
+              )
+              as Map;
+      final src = _Receipts([workerRow(owner, d)]);
+      OrphanDbRecovery.source = src;
+      final recovered = await OrphanDbRecovery.reclaim(path);
+      print(
+        'REVIEW failed report then observed exit: status=${settled["status"]} fd=${_fds(path).length} recovered=$recovered finishes=${src.finished}',
+      );
+      expect(_fds(path), isEmpty);
+      expect(
+        (settled['status'] as Map)['${d.workerId}'],
+        'exited',
+        reason:
+            'actual onExit is independent proof even after a failed close report',
+      );
+      expect(recovered, isTrue);
+    },
+  );
+  test(
+    'review stop arriving while spawn is pending still stops its worker',
+    () async {
+      final owner = 'review-start-stop';
+      final d = await _engine(path, owner, start: false);
+      final h = _helper(owner);
+      final run = h
+          .handle(
+            FfiMethodCall('srRawStart', {
+              'workerId': d.workerId,
+              'path': path,
+              'entry': _slowRawEntry,
+              'args': [path, 60000],
+            }),
+          )
+          .catchError((_) => null);
+      Object? first;
+      try {
+        first = await h
+            .handle(FfiMethodCall('srRawStop', {'workerId': d.workerId}))
+            .timeout(const Duration(seconds: 10));
+      } catch (e) {
+        first = '$e';
+      }
+      print(
+        'REVIEW startup stop first=$first stats=${await h.handle(const FfiMethodCall("srRawStats"))} fd=${_fds(path).length}',
+      );
+      // Cleanup also detects the difference between a lost stop and a genuinely blocked native call.
+      await h
+          .handle(FfiMethodCall('srRawStop', {'workerId': d.workerId}))
+          .timeout(const Duration(seconds: 10));
+      await run;
+      expect(
+        first,
+        'exited',
+        reason:
+            'a stop after start acceptance must not lose its kill while Isolate.spawn is awaited',
+      );
+      expect(_fds(path), isEmpty);
+    },
+  );
+
+  test(
+    'review helper exit proves its writer but never its live raw worker',
+    () async {
+      final owner = 'review-mixed-exit';
+      final d = await _engine(
+        path,
+        owner,
+        start: true,
+        writer: true,
+        holdMs: 7000,
+      );
+      final c =
+          await _helper(owner).handle(const FfiMethodCall('srControl')) as List;
+      final exit = ReceivePort();
+      final helper = Isolate(
+        c[0] as SendPort,
+        terminateCapability: c[1] as Capability,
+      );
+      helper.addOnExitListener(exit.sendPort);
+      helper.kill(priority: Isolate.immediate);
+      await exit.first.timeout(const Duration(seconds: 3));
+      exit.close();
+      for (
+        var i = 0;
+        i < 50 && await HelperExitObserver.state(d.host) != 'exited';
+        i++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      final src = _Receipts([workerRow(owner, d)]);
+      OrphanDbRecovery.source = src;
+      expect(await OrphanDbRecovery.reclaim(path), isTrue);
+      print(
+        'REVIEW helper exited, raw remains: finish=${src.finished} fd=${_fds(path).length}',
+      );
+      expect(src.finished.single.handles, [d.writerId]);
+      expect(src.finished.single.workers, isEmpty);
+      expect(
+        _fds(path),
+        isNotEmpty,
+        reason: 'helper exit did not close the separate raw isolate',
+      );
+      await Future<void>.delayed(const Duration(seconds: 7));
+      expect(_fds(path), isEmpty);
+    },
+  );
+
+  test(
+    'review 150 fast managed product lookups preserve results and leave no records',
+    () async {
+      final done = ReceivePort();
+      await Isolate.spawn(_stressEngine, [done.sendPort, path]);
+      final answer = await done.first.timeout(const Duration(seconds: 30));
+      done.close();
+      print('REVIEW 150 fast managed product lookups: $answer');
+      expect(answer, {'records': 0, 'running': 0});
+    },
+  );
+  test(
+    '3: a running raw worker keeps its guard; once it reports its own close, exactly that guard returns',
+    () async {
+      final d = await _engine(path, 'w-running', start: true, holdMs: 1500);
+      final src = _Receipts([workerRow('w-running', d)]);
+      OrphanDbRecovery.source = src;
+      expect(_fds(path), isNotEmpty, reason: 'the worker still reads');
+      expect(await OrphanDbRecovery.reclaim(path), isFalse);
+      expect(
+        src.finished.single.workers,
+        isEmpty,
+        reason: 'running: nothing proven',
+      );
+      await _untilIdle('w-running');
+      expect(
+        _fds(path),
+        isEmpty,
+        reason: 'the worker closed its own connection',
+      );
+      expect(await OrphanDbRecovery.reclaim(path), isTrue);
+      expect(src.finished.last.workers, [d.workerId]);
+    },
+  );
+
+  test(
+    '6: registered but never started (engine died first): cancelled, and a late start is refused',
+    () async {
+      final d = await _engine(path, 'w-registered', start: false);
+      final src = _Receipts([workerRow('w-registered', d)]);
+      OrphanDbRecovery.source = src;
+      expect(await OrphanDbRecovery.reclaim(path), isTrue);
+      expect(src.finished.single.workers, [d.workerId]);
+      await expectLater(
+        _helper('w-registered').handle(
+          FfiMethodCall('srRawStart', {
+            'workerId': d.workerId,
+            'path': path,
+            'entry': _slowRawEntry,
+            'args': [path, 10],
+          }),
+        ),
+        throwsA(predicate((e) => '$e'.contains('sr_quiesced'))),
+      );
+      expect(_fds(path), isEmpty);
+    },
+  );
+
+  test(
+    '4: helper writer + running raw worker: the writer closes now (writes recover), the worker later',
+    () async {
+      final d = await _engine(
+        path,
+        'w-mixed',
+        start: true,
+        holdMs: 9000, // longer than the 5s busy_timeout of the blocked write
+        writer: true,
+      );
+      final src = _Receipts([workerRow('w-mixed', d)]);
+      OrphanDbRecovery.source = src;
+      DatabaseStorage.reclaimOrphans = OrphanDbRecovery.reclaim;
+      await LocalDbService.setMeta('after_mixed', 'v');
+      expect(await LocalDbService.getMeta('after_mixed'), 'v');
+      expect(await LocalDbService.getMeta('engine_uncommitted'), isNull);
+      expect(src.finished.first.handles, [d.writerId]);
+      expect(
+        src.finished.first.workers,
+        isEmpty,
+        reason: 'raw protection stays while it runs',
+      );
+      await LocalDbService.closeDb();
+      await _untilIdle('w-mixed');
+      src.rows = [
+        {
+          'owner': 'w-mixed',
+          'handles': const [],
+          'workers': [
+            {'host': d.host, 'id': d.workerId},
+          ],
+        },
+      ];
+      expect(await OrphanDbRecovery.reclaim(path), isTrue);
+      expect(src.finished.last.workers, [d.workerId]);
+      expect(_fds(path), isEmpty);
+    },
+  );
+
+  test(
+    // Adaptation (B2-2 fix round 1): a stop no longer kills mid-SQL (immediate kill leaked an open file,
+    // .team/evidence/opus-dbunavail/b22r3/immediate-kill-leak.log); it ends after the worker's own close.
+    '14: an explicit stop of a running raw lookup waits for its own close, then its exit; no file open',
+    () async {
+      final d = await _engine(path, 'w-stop', start: true, holdMs: 3000);
+      final sw = Stopwatch()..start();
+      final state = await _helper('w-stop')
+          .handle(FfiMethodCall('srRawStop', {'workerId': d.workerId}))
+          .timeout(const Duration(seconds: 10));
+      expect(state, 'closed');
+      expect(sw.elapsed, lessThan(const Duration(seconds: 10)));
+      expect(
+        _fds(path),
+        isEmpty,
+        reason: 'the worker closed its raw connection itself',
+      );
+      final settled =
+          await _helper('w-stop').handle(
+                FfiMethodCall('srRawSettle', {
+                  'workerIds': [d.workerId, 999],
+                }),
+              )
+              as Map;
+      expect((settled['status'] as Map)['${d.workerId}'], 'closed');
+      expect((settled['status'] as Map)['999'], 'unknown');
+    },
+  );
+
+  test(
+    '14: managed lookups give the same rows and leave no worker, record or file behind (5 engines)',
+    () async {
+      for (var round = 0; round < 5; round++) {
+        final done = ReceivePort(), exited = ReceivePort();
+        await Isolate.spawn(_liveEngine, [
+          done.sendPort,
+          path,
+          'w-live-$round',
+        ], onExit: exited.sendPort);
+        final r = await done.first as List;
+        await exited.first;
+        done.close();
+        exited.close();
+        expect(r[0], r[1], reason: 'managed == unmanaged rows');
+        expect(r[2], {'records': 0, 'running': 0});
+        expect(_fds(path), isEmpty, reason: 'round $round: nothing left open');
+      }
+    },
+  );
+}
+
+/// A live engine: its own helper (registered), three managed lookups, the same three unmanaged; closes and ends.
+Future<void> _liveEngine(List<Object> a) async {
+  final done = a[0] as SendPort, path = a[1] as String, owner = a[2] as String;
+  sqfliteFfiInit();
+  final factory = createDatabaseFactoryFfi(
+    isolatePortServer: OwnerHelperPortServer(owner),
+  );
+  final db = await factory.openDatabase(
+    path,
+  ); // creates and registers this engine's helper
+  const sql = 'SELECT normalize_plate(?) AS k';
+  final plates = ['12가3456', ' 서울12가 3456 ', 'abc'];
+  final managed = [
+    for (final p in plates) await PlateGroupSql.selectAsync(path, sql, [p]),
+  ];
+  final port = OwnerHelperPortServer.currentPort;
+  OwnerHelperPortServer.currentPort = null;
+  final unmanaged = [
+    for (final p in plates) await PlateGroupSql.selectAsync(path, sql, [p]),
+  ];
+  OwnerHelperPortServer.currentPort = port;
+  final stats = await SqfliteIsolate(
+    sendPort: port!,
+  ).handle(const FfiMethodCall('srRawStats'));
+  await db.close();
+  done.send([managed, unmanaged, stats]);
+}
+
+Future<void> _stressEngine(List<Object> a) async {
+  final done = a[0] as SendPort, path = a[1] as String;
+  try {
+    sqfliteFfiInit();
+    final f = createDatabaseFactoryFfi(
+      isolatePortServer: OwnerHelperPortServer(
+        a.length > 2 ? a[2] as String : 'review-fast',
+      ),
+    );
+    final db = await f.openDatabase(path);
+    final h = SqfliteIsolate(sendPort: OwnerHelperPortServer.currentPort!);
+    for (var i = 0; i < 150; i++) {
+      final rows = await PlateGroupSql.selectAsync(
+        path,
+        'SELECT normalize_plate(?) AS k',
+        ['12가3456'],
+      );
+      if (rows.length != 1 || rows.single['k'] != '12가3456')
+        throw StateError('wrong rows $rows');
+    }
+    final stats = await h.handle(const FfiMethodCall('srRawStats'));
+    await db.close();
+    done.send(stats);
+  } catch (e, st) {
+    done.send('$e $st');
+  }
+}
+
+Map<String, Object?> _failedRawEntry(Object? a) {
+  final args = a as List;
+  Isolate.current.addOnExitListener(args[1] as SendPort);
+  // The failure report is delivered before native finalizers run on the actual isolate exit.
+  final linger = ReceivePort();
+  Timer(const Duration(milliseconds: 100), linger.close);
+  final db = sqlite.sqlite3.open(
+    args[0] as String,
+    mode: sqlite.OpenMode.readOnly,
+  );
+  db.select('SELECT * FROM definitely_missing_review_table');
+  return {'rows': const [], 'closed': false};
+}

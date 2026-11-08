@@ -125,6 +125,8 @@ c202d49b 검수 반려(activity·미완료 cursor를 helper ACK로 덮음, 회�
 - **engine이 사라져도:** helper가 worker 상태(registered/running/closed/close_failed/exited/cancelled)를 보관한다. 회수자는 `srRawSettle`로 묻는다(registered는 cancelled로 바꿔 늦은 start를 거절). closed/exited/cancelled인 worker의 activity lease와 그 위 write만 `dbReclaimFinish(closedWorkers)`로 돌려받는다.
   - running이면 보호를 유지한다(자동 회수는 kill하지 않는다).
   - plain activity(관리되지 않는 guard, 예: `_openOrdinary` 검사)는 B2-3까지 미증명으로 남는다.
-- **명시 중단:** `srRawStop` = kill + 관찰된 onExit(worker의 native finalizer가 raw 연결을 닫는다). kill 호출만으로는 증거가 아니다.
+- **명시 중단(수정 1회차):** worker는 entry를 실행하기 전에 helper에 시작 허가를 묻는다. 그 전에 받은 stop(spawn 대기 중 포함)은 취소로 답해 worker가 아무것도 열지 않고 끝난다(관찰된 onExit). 실행 중의 stop은 **SQL 중간에 죽이지 않는다**: 즉시 kill은 FFI open/prepare와 native finalizer 연결 사이에 걸리면 파일을 연 채 끝나는 일이 있었다(종료가 관찰돼도 fd가 남음, `b22r3/immediate-kill-leak.log`). 그래서 kill은 worker의 다음 이벤트에서 효력이 나며(동기 entry가 자기 연결을 닫은 뒤), stop은 그 close 영수증과 종료를 기다린다. kill 요청만으로는 증거가 아니다. 제품 경로는 stop을 쓰지 않는다(조회는 끝날 때까지 보호 유지).
+- **결정(2026-11-09, 총괄): 즉시 kill은 종료 증거로 쓰지 않는다.** FFI open/prepare와 finalizer 연결 사이에 걸린 kill은 fd를 남긴다(위 증거). `srRawStop`은 worker의 다음 이벤트(자기 close 뒤, 또는 시작 허가 대기 중)에만 효력이 나고, 보호는 worker의 close 영수증이나 관찰된 onExit까지 유지한다. 제품 경로는 stop을 쓰지 않는다. 같은 결정을 `third_party/sqflite_common_ffi/SR_PATCHES.md`에 적었다.
+- **close 실패 보고 뒤 종료(수정 1회차):** worker가 `closed:false`를 보고한 뒤 실제 종료가 관찰되면 `exited`로 바꿔 기록한다(종료한 isolate의 native finalizer가 남은 연결을 닫는다). 회수자는 그 worker 보호를 돌려받는다.
 - **helper 종료 기록과의 관계(B2-1 수정 1회차 위에 다시 얹음):** 종료 관찰자의 helper `exited` 기록은 그 helper의 SQLite handle만 증명한다. helper가 spawn한 raw worker는 별도 isolate라 helper가 끝나도 살아 있을 수 있으므로, 그 activity 보호는 worker 자신의 close·onExit 영수증 없이는 풀지 않는다.
 - **관리 helper가 없을 때**(host 시험, helper가 아직 없을 때): 예전 비관리 경로로 실행한다(plain guard, fail-closed).

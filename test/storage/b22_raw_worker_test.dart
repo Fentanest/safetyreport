@@ -283,19 +283,22 @@ void main() {
   );
 
   test(
-    '14: an explicit stop of a long raw lookup is observed (onExit) and leaves no file open',
+    '14: an explicit stop of a running raw lookup waits for its own close (never killed mid-SQL), then its exit; no file open',
     () async {
-      final d = await _engine(path, 'w-stop', start: true, holdMs: 60000);
+      // B2-2 fix round 1: an immediate kill can land between an FFI open/prepare and its native finalizer
+      // attach and leave the file open after the exit (.team/evidence/opus-dbunavail/b22r3/
+      // immediate-kill-leak.log). The stop now takes effect after the worker's synchronous work.
+      final d = await _engine(path, 'w-stop', start: true, holdMs: 3000);
       final sw = Stopwatch()..start();
       final state = await _helper('w-stop')
           .handle(FfiMethodCall('srRawStop', {'workerId': d.workerId}))
           .timeout(const Duration(seconds: 10));
-      expect(state, 'exited');
+      expect(state, 'closed', reason: 'its own close receipt, then its exit');
       expect(sw.elapsed, lessThan(const Duration(seconds: 10)));
       expect(
         _fds(path),
         isEmpty,
-        reason: 'its native finalizer closed the raw connection',
+        reason: 'the worker closed its raw connection itself',
       );
       final settled =
           await _helper('w-stop').handle(
@@ -304,7 +307,7 @@ void main() {
                 }),
               )
               as Map;
-      expect((settled['status'] as Map)['${d.workerId}'], 'exited');
+      expect((settled['status'] as Map)['${d.workerId}'], 'closed');
       expect((settled['status'] as Map)['999'], 'unknown');
     },
   );
