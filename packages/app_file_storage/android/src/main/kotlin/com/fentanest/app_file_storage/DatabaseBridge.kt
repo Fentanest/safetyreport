@@ -33,15 +33,30 @@ internal object DatabaseBridge {
      * held stays (its operation id is handed over to the next claimant). */
     @Synchronized fun detach(owner:String):Int {
         attached.remove(owner)
+        detaching.remove(owner)
         return held.values.count { it.owner==owner }
     }
+    /** Engines destroyed whose detach still waits behind their queued file/DB calls ([detachAfterQueue]). */
+    private val detaching=mutableSetOf<String>()
+    @Synchronized private fun markDetaching(owner:String) { if(owner in attached) detaching.add(owner) }
     /** File-queue barrier (B2-3, Astra 4.5): the engine's file/DB calls run one at a time on [queue]. Detach is
      * queued behind them, so the owner stays attached — and no reclaim, finish or exchange handover can touch
      * it — until every call it already queued (a publish, a move, a copy of an exchange) has finished. The
      * queue then takes no more work ([queue] is shut down by the caller). */
     fun detachAfterQueue(queue:java.util.concurrent.Executor,owner:String,report:(Int)->Unit={}) {
+        markDetaching(owner)
         queue.execute { report(runCatching { detach(owner) }.getOrDefault(-1)) }
     }
+
+    /** Helper hosts any lease still names (Reviewer(sol) b24-62b8e296 P2) — of every owner, attached or not, every
+     * family, borrowed records under an exchange included — plus how many destroyed engines still wait at
+     * their file-queue barrier (their queued calls may still name a host) and how many reclaim claims run.
+     * An exited helper's evidence may be dropped only when no lease names its host, nobody waits at a barrier
+     * and no claim runs: "not in a detached list" is never that proof. */
+    @Synchronized fun referencedHosts():Map<String,Any> = mapOf(
+        "hosts" to held.values.mapNotNull { h -> h.tag?.split(":")?.takeIf { it.size==3 }?.get(1) }.distinct(),
+        "detaching" to detaching.size,
+        "claims" to claims.size)
 
     // --- Process-wide reclaim claim per family (B2-1). A timeout never releases anything. ---------------
     private data class Claim(val id:String,val operationId:String,val claimant:String)
@@ -221,6 +236,7 @@ internal object DatabaseBridge {
                 add(t.path,Borrowed(),args["token"] as String).also { held[it]!!.tag=tag }}
             "dbOwner" -> owner
             "dbDetachedOwners" -> {val p=family(context,path().path)?:error("database_scope");detachedOwners(p)}
+            "dbReferencedHosts" -> referencedHosts()
             "dbCheckExclusiveOpen" -> {val t=token();(t.value as DatabaseCoordinator.Exchange).checkFor(t.path)
                 val decision=NativeStorage.quarantineFiles(context,t.path.path).recoverBeforeOpen(t.value)
                 check(decision.status in setOf("clean","clean_with_archive")){decision.status};null}

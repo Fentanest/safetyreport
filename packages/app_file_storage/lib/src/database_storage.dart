@@ -185,6 +185,13 @@ class DatabaseStorage {
     ];
   }
 
+  /// B2-4: `{hosts, detaching, claims}` — every helper host a lease names (any owner), engines still waiting
+  /// at their file-queue barrier and running reclaim claims (DatabaseBridge.referencedHosts).
+  static Future<Map<String, Object?>> referencedHosts() async {
+    final r = await _call('dbReferencedHosts', const {}) as Map;
+    return {for (final e in r.entries) '${e.key}': e.value};
+  }
+
   static bool _listening = false;
   static Future<dynamic> _call(
     String method,
@@ -425,7 +432,6 @@ class DatabaseStorage {
   ) async {
     _listen();
     final r = await resolve(path);
-    final drain = _Token(r.family, drainToken, 'drain');
     final exchange = _Token(r.family, exchangeToken, 'exchange');
     var closed = false, recovered = false;
     try {
@@ -438,10 +444,43 @@ class DatabaseStorage {
       // Only a completed recovery hands the family back (Reviewer(sol) b23-0dcb5821 P1): a refused or failed
       // one keeps drain and exchange held, so ordinary admission stays blocked.
       if (closed && recovered) {
-        await exchange.close();
-        await drain.close();
+        // From here only the two releases remain (Reviewer(sol) b24-62b8e296 P2): a release that fails is
+        // finished later by [finishAdoptedExchange], never by running the recovery again.
+        _adoptedEnded.putIfAbsent(exchangeToken, () => false);
+        await _finishAdopted(r.family, drainToken, exchangeToken);
       }
     }
+  }
+
+  /// Adopted scopes that ended (record recovered, handles closed) but whose leases are not all released:
+  /// exchange token → whether that exchange token is already released.
+  static final Map<String, bool> _adoptedEnded = {};
+
+  static Future<void> _finishAdopted(
+    String family,
+    String drainToken,
+    String exchangeToken,
+  ) async {
+    if (_adoptedEnded[exchangeToken] == false) {
+      await _Token(family, exchangeToken, 'exchange').close();
+      _adoptedEnded[exchangeToken] = true;
+    }
+    await _Token(family, drainToken, 'drain').close();
+    _adoptedEnded.remove(exchangeToken);
+  }
+
+  /// B2-3: an adopted scope that already ended and only failed to release its leases: release what is left
+  /// (an exchange token released before is not touched again). False when that scope has not ended — run it.
+  /// Throws when a release fails again (the rest stays recorded for the next call).
+  static Future<bool> finishAdoptedExchange(
+    String path,
+    String drainToken,
+    String exchangeToken,
+  ) async {
+    if (!_adoptedEnded.containsKey(exchangeToken)) return false;
+    final r = await resolve(path);
+    await _finishAdopted(r.family, drainToken, exchangeToken);
+    return true;
   }
 
   /// B2-3: take over a destroyed engine's exchange after its borrowed handles are proven closed:
@@ -471,6 +510,10 @@ class DatabaseStorage {
   ///
   /// [scopeHost]/[scopeReservation] (B2-3): an open reservation of this engine's helper that [body] uses for
   /// its one open; the guard is tagged with it, so settling that reservation proves both.
+  ///
+  /// [onReleased] runs once the guard and everything it took natively are released — or native granted
+  /// nothing (Reviewer(sol) b24-62b8e296 P2): only then may a caller drop the helper's evidence for that
+  /// guard. A failed release never calls it, whether [body] succeeded or not.
   static Future<T> readActivity<T>(
     String path,
     Future<T> Function() body, {
@@ -478,16 +521,23 @@ class DatabaseStorage {
     int? workerId,
     String? scopeHost,
     int? scopeReservation,
+    void Function()? onReleased,
   }) async {
-    final connection = await _connect(
-      path,
-      role: 'activity',
-      worker: workerHost != null
-          ? {'hostId': workerHost, 'workerId': workerId}
-          : scopeHost != null
-          ? {'hostId': scopeHost, 'scopeReservation': scopeReservation}
-          : const {},
-    );
+    final _Token connection;
+    try {
+      connection = await _connect(
+        path,
+        role: 'activity',
+        worker: workerHost != null
+            ? {'hostId': workerHost, 'workerId': workerId}
+            : scopeHost != null
+            ? {'hostId': scopeHost, 'scopeReservation': scopeReservation}
+            : const {},
+      );
+    } catch (_) {
+      onReleased?.call(); // nothing was granted
+      rethrow;
+    }
     if (scopeHost != null) {
       final inner = body;
       body = () => runZoned(
@@ -500,32 +550,36 @@ class DatabaseStorage {
     // (Reviewer(sol) b23-0dcb5821 P1), tagged with its worker or its open reservation so a receipt can prove
     // it; without either the record is unprovable and blocks a handover until it is released here.
     String? borrowRecord;
-    if (scope != null && _native) {
-      borrowRecord =
-          await _call('dbBorrow', {
-                'token': scope.token.id,
-                'role': 'activity',
-                if (workerHost != null) ...{
-                  'hostId': workerHost,
-                  'workerId': workerId,
-                } else if (scopeHost != null) ...{
-                  'hostId': scopeHost,
-                  'scopeReservation': scopeReservation,
-                },
-              })
-              as String;
-    }
-    late _Token guard;
+    _Token? taken;
     try {
-      guard = await _write(connection);
-      await _tag(guard, 'activity');
+      if (scope != null && _native) {
+        borrowRecord =
+            await _call('dbBorrow', {
+                  'token': scope.token.id,
+                  'role': 'activity',
+                  if (workerHost != null) ...{
+                    'hostId': workerHost,
+                    'workerId': workerId,
+                  } else if (scopeHost != null) ...{
+                    'hostId': scopeHost,
+                    'scopeReservation': scopeReservation,
+                  },
+                })
+                as String;
+      }
+      taken = await _write(connection);
+      await _tag(taken, 'activity');
     } catch (_) {
+      // Everything taken so far is released before the error goes on; only then is nothing held.
+      await taken?.close();
       await connection.close();
       if (borrowRecord != null) {
         await _call('dbRelease', {'token': borrowRecord});
       }
+      onReleased?.call();
       rethrow;
     }
+    final guard = taken;
     final key = Object();
     final finished = Completer<void>();
     if (scope != null) scope.handles[key] = () => finished.future;
@@ -540,6 +594,7 @@ class DatabaseStorage {
       }
       scope?.handles.remove(key);
       finished.complete();
+      onReleased?.call();
     }
   }
 

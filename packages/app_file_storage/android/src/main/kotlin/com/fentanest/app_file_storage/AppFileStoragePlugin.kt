@@ -75,7 +75,7 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
             }
             worker.execute {
                 try {
-                    val value: Any? = if (call.method in setOf("dbCheckExclusiveOpen","dbIdentity","dbResolve","dbConnect","dbDrain","dbExchange","dbWrite","dbCheck","dbRelease","dbValidateFile","dbTag","dbOwner","dbDetachedOwners","dbReclaimClaim","dbReclaimDone","dbReclaimResult","dbReclaimFinish","dbExchangeAdopt","dbBorrow")) {
+                    val value: Any? = if (call.method in setOf("dbCheckExclusiveOpen","dbIdentity","dbResolve","dbConnect","dbDrain","dbExchange","dbWrite","dbCheck","dbRelease","dbValidateFile","dbTag","dbOwner","dbDetachedOwners","dbReferencedHosts","dbReclaimClaim","dbReclaimDone","dbReclaimResult","dbReclaimFinish","dbExchangeAdopt","dbBorrow")) {
                         val value = DatabaseBridge.call(app,call.method,call.arguments as Map<*,*>,databaseOwner)
                         if(call.method=="dbDrain") main.post { databaseChannels.filter { it !== channel }.forEach { it.invokeMethod("databaseDrain",mapOf("path" to call.argument<String>("path"))) } }
                         value

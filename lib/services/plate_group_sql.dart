@@ -99,7 +99,7 @@ class PlateGroupSql {
     final reg =
         await helper.handle(const FfiMethodCall('srRawRegister')) as Map;
     final workerId = reg['workerId'] as int;
-    var started = false;
+    var started = false, released = false;
     try {
       final rows = await DatabaseStorage.readActivity(
         path,
@@ -116,12 +116,12 @@ class PlateGroupSql {
         },
         workerHost: reg['hostId'] as String,
         workerId: workerId,
+        onReleased: () => released = true,
       );
       return [
         for (final row in rows as List) Map<String, dynamic>.from(row as Map),
       ];
     } finally {
-      // The guard is released (or the start never happened): the helper's record is no longer needed.
       try {
         if (!started) {
           await helper.handle(
@@ -130,9 +130,14 @@ class PlateGroupSql {
             }),
           );
         }
-        await helper.handle(
-          FfiMethodCall('srRawForget', {'workerId': workerId}),
-        );
+        // Only a guard native confirmed released frees the helper's record (Reviewer(sol) b24-62b8e296 P2).
+        // A failed release — whatever the query's own result — keeps the worker's close record: it is the
+        // only evidence that returns that guard later (handed over when this engine ends).
+        if (released) {
+          await helper.handle(
+            FfiMethodCall('srRawForget', {'workerId': workerId}),
+          );
+        }
       } catch (_) {}
     }
   }

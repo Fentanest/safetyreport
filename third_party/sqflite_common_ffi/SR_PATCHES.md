@@ -12,7 +12,7 @@ unchanged except **P1** (close finalizes open cursors first) and the extra `srHo
 | P5 | same, new methods `srHost`, `srControl` | Return this helper's random host id; return the control port + terminate capability registered at spawn. | Host identity for receipts; base for an observed-onExit termination path (not used by automatic reclaim in B2-1). |
 | P6 | `lib/src/isolate_io.dart` `createIsolate` / `_isolate` | Right after spawn, send `{srControl: [controlPort, terminateCapability]}` to the helper before any request; the helper stores it. | Control capability registered before the first DB open (Astra 구현 방식 결정 2). |
 | P2b | `lib/src/sr_canonical_io.dart` (+ `_web`), `_srInFamily` in `sqflite_ffi_impl.dart` | Compare a path with a quiesced family on the real files (symlinks resolved; a not-yet-existing file by its resolved directory). | Reviewer(sol) b21-c97b3db0 P2: a handle or late open through a path alias of the same files must not escape the quiesce. |
-| P6b | `lib/src/isolate_io.dart` `SrHelperSpawnObserver`, end of `createIsolate` | If the port server also implements `SrHelperSpawnObserver`, await its `srHelperSpawned(isolate, requestPort)` before returning the new helper (so before the first open). Errors leave the helper unobserved. | Astra 구현 방식 결정 2 / Reviewer(sol) b21-c97b3db0 P2: register the helper with an exit observer that outlives the spawning root, before any open. |
+| P6b | `lib/src/isolate_io.dart` `SrHelperSpawnObserver`, end of `createIsolate` | If the port server also implements `SrHelperSpawnObserver`, await its `srHelperSpawned(isolate, requestPort)` before returning the new helper (so before the first open). Errors leave the helper unobserved (superseded by P10b: an error now fails the creation). | Astra 구현 방식 결정 2 / Reviewer(sol) b21-c97b3db0 P2: register the helper with an exit observer that outlives the spawning root, before any open. |
 | P7 | `lib/src/sr_raw_workers_io.dart` (+ `_web.dart` stub), dispatch in `sqflite_ffi_impl.dart` | Raw SQLite worker manager: `srRawRegister` (id only, nothing runs), `srRawStart` (refused for a quiesced family or a non-registered id; the helper spawns the worker with its own onExit listener first and waits for the worker's own close report), `srRawSettle` (registered → cancelled, so a late start is refused; returns registered/running/closed/close_failed/exited/cancelled/unknown), `srRawStop` (kill + wait for the observed exit), `srRawForget`, `srRawStats`. | B2-2: PlateGroupSql's raw worker survives its engine; its close result must stay where a later engine can read it (Astra 구현 방식 결정 3). |
 | P7a | `lib/src/sr_raw_workers_io.dart` (B2-2 fix round 1) | The worker asks the helper for a go before it runs its entry; a stop accepted before that (also while the spawn is pending) is answered with cancel, and the worker ends without opening anything. `srRawStop` no longer kills with immediate priority: the kill takes effect at the worker's next event, i.e. after its synchronous entry closed its own connection (or while it waits for the go). An observed exit after a `close_failed` report becomes `exited`. A spawn that throws marks the worker `cancelled`. | Reviewer(sol) b22-4040ed2d P2 x2. An immediate kill can land between an FFI open/prepare and its native finalizer attach; the file then stays open after the exit (evidence `.team/evidence/opus-dbunavail/b22r3/immediate-kill-leak.log`), so "kill + observed onExit" is not proof by itself. |
 | P7b | `lib/src/sr_raw_workers_io.dart` `srRawStart` (B2-2 fix round 2) | When the worker reports `closed: false`, the answer to the caller (its error, or its rows) waits for that worker's observed exit. No timeout. | Reviewer(sol) b22-4040ed2d "재검수 4032dd72" P1: a live caller released its activity guard on the error while the raw file was still open, so an exchange was admitted in front of it. The guard now ends only after the close receipt or the observed exit. |
@@ -20,6 +20,7 @@ unchanged except **P1** (close finalizes open cursors first) and the extra `srHo
 | P9 | `lib/src/isolate_io.dart` (`srCreator` in the spawn message, `_srWatchCreator`, `_srCheckRetire`, in-flight count), `srHelperLoad` in `sqflite_ffi_impl.dart`, `srRawLoad`/`srRawChanged` in `sr_raw_workers_io.dart` (+ web stub) | The helper watches the isolate that created it. Once that isolate has exited, after each request (and each observed raw-worker exit) it checks what it holds: an open handle, an open in flight, a reserved open or an active raw worker keeps it; nothing at all retires it at once; only finished records (receipts, settled reservations, finished workers) retire it after `srRetireGrace` (2 s) without requests. It retires with `Isolate.beforeNextEvent` (no open handle left by then), never while a request is being handled. | Reviewer(sol) b23-0dcb5821 P2 / Astra 7절 14: helpers of ended roots no longer pile up. The app's exit observer records the exit and drops the owner's port name (if it still points to that helper). |
 | P10 | `lib/src/isolate_io.dart` (spawn arguments, `_srConfirmCreatorWatch`, `_srOnCreatorExit`, `_srCleanUpAndEnd`, `srEvidencePort` message, `srSelfCleanupOnCreatorExit`), `sqflite_ffi_impl.dart` (`srQuiesceHost`, `srSelfClose`, `_srCloseTargets` shared with srQuiesceClose, host-wide checks at every entrance and before queued work), `sr_raw_workers_io.dart` `srRawQuiesceAll` (+ web stub) | Bootstrap: the creating isolate's control port is a spawn argument; the helper registers its exit listener and confirms it with an immediate ping before it hands out its request port (creator gone or silent during the bootstrap: the helper ends empty and `createIsolate` fails). With self-cleanup on (default on Android): on the creator's exit the helper quiesces the whole host in that first step (no open, reservation, SQL, cursor step or raw worker; queued work re-checked before it runs), closes every handle with the reclaim's own close under the global lock, settles raw workers (registered cancelled, not yet started cancelled at the gate, running awaited until its own close or exit — never killed), hands `{closedIds, reservations, workers}` to the app's exit observer, waits for its acceptance and ends. Off (host default): the P9 helper. | Astra 'P10 판단' (수정 채택), contracts 1-6. Self-cleanup frees the ended engine's helper and every DB file at once; native leases are still returned only by a reclaim with claim and evidence. |
 | P9b | `lib/src/isolate_io.dart` (`_srHandOver`, P9 `retire`), `srEvidenceSnapshot` in `sqflite_ffi_impl.dart`, `srRawStates` in `sr_raw_workers_io.dart` (+ web stub) | The P9 retirement (self-cleanup off) hands the same evidence as P10 — closed handles, reservation states, each raw worker's state — to the exit observer and ends only after it accepted it; not accepted: it keeps its receipts and tries again later. P10 uses the same hand-over. | Reviewer(sol) b23 재검수 c781de7c P2: the 2 s retirement dropped a finished raw worker's only close receipt before native returned its guard. The helper's own exit is still never evidence for a worker. |
+| P10b | `lib/src/isolate_io.dart` (`createIsolate`: fifth spawn argument, observer failure handling; `_srEvidenceRequired`, `_srHandOver`, `_srRecordEmpty`) | An error from `srHelperSpawned` (the app's observer refused the watch, or the evidence port was not confirmed) fails the creation: the port name is removed, the helper — which holds nothing yet — is ended, and `createIsolate` throws `sr_helper_observer_failed` (the factory caches nothing; the next request tries again). A helper created for an `SrHelperSpawnObserver` must have its evidence accepted by that observer: without an evidence port `_srHandOver` is true only for a record with nothing in it. | Reviewer(sol) b24-62b8e296 P2 (P10 contract 1 and 6): the outside watch is confirmed before any resource exists; a helper the app observes never assumes that nothing outside relies on its receipts. The kill here ends a helper that never granted anything; it is not used as evidence. |
 
 ## 결정: 즉시 kill은 종료 증거가 아니다 (2026-11-09, 총괄 결정, B2-2 수정 1회차)
 
@@ -32,7 +33,7 @@ Full diff against upstream (the unmodified copy, commit `f696d15a`):
 
 ```diff
 diff --git a/third_party/sqflite_common_ffi/lib/src/isolate_io.dart b/third_party/sqflite_common_ffi/lib/src/isolate_io.dart
-index 623f1a72..940d31a6 100644
+index 623f1a72..7362a27d 100644
 --- a/third_party/sqflite_common_ffi/lib/src/isolate_io.dart
 +++ b/third_party/sqflite_common_ffi/lib/src/isolate_io.dart
 @@ -1,4 +1,5 @@
@@ -49,13 +50,14 @@ index 623f1a72..940d31a6 100644
  
  bool _debug = false; // devWarning(true); // false;
  
-@@ -35,6 +37,14 @@ abstract class SqfliteFfiIsolatePortServer {
+@@ -35,6 +37,15 @@ abstract class SqfliteFfiIsolatePortServer {
    bool unregisterPort();
  }
  
 +/// SR patch P6b: a port server that also has the helpers it registers observed by something that outlives
 +/// the spawning isolate. Called once for the helper [createIsolate] returns, before any request (so before
-+/// the first open) is sent to it. A failure leaves the helper unobserved (its leases then need a receipt).
++/// the first open) is sent to it. SR patch P10b: a failure (the observer refused or did not confirm) fails
++/// the helper's creation — the helper is ended before anything was granted, and the open fails.
 +abstract class SrHelperSpawnObserver {
 +  /// Registers [helper] (whose request port is [requestPort]) with the observer.
 +  Future<void> srHelperSpawned(Isolate helper, SendPort requestPort);
@@ -64,7 +66,7 @@ index 623f1a72..940d31a6 100644
  /// Sqflite isolate.
  class SqfliteIsolate {
    /// Sqflite isolate.
-@@ -103,17 +113,43 @@ Future<SqfliteIsolate> createIsolate(
+@@ -103,17 +114,45 @@ Future<SqfliteIsolate> createIsolate(
  
    // create a long-lived port for receiving messages
    var ourFirstReceivePort = ReceivePort();
@@ -85,6 +87,8 @@ index 623f1a72..940d31a6 100644
 +      ffiInit,
 +      Isolate.current.controlPort,
 +      srSelfCleanupOnCreatorExit,
++      // P10b: an observed helper may end only once that observer accepted its evidence.
++      portServer is SrHelperSpawnObserver,
 +    ],
 +    debugName: 'SqfliteIsolate',
 +    onExit: bootstrapExit.sendPort,
@@ -113,7 +117,7 @@ index 623f1a72..940d31a6 100644
  
    if (portServer != null && !portServer.registerPort(sendPort)) {
      // Another isolate registered its port first, use it if alive.
-@@ -126,6 +162,14 @@ Future<SqfliteIsolate> createIsolate(
+@@ -126,6 +165,20 @@ Future<SqfliteIsolate> createIsolate(
      // The registered port was dead and has been unregistered, use ours.
      portServer.registerPort(sendPort);
    }
@@ -123,12 +127,18 @@ index 623f1a72..940d31a6 100644
 +        spawnedIsolate,
 +        sendPort,
 +      );
-+    } catch (_) {}
++    } catch (e) {
++      // SR patch P10b (Reviewer(sol) b24-62b8e296 P2): without the outside watch confirmed nothing may be
++      // granted. The helper holds nothing yet: end it and fail this creation (a later open tries again).
++      portServer!.unregisterPort();
++      spawnedIsolate.kill(priority: Isolate.immediate);
++      throw StateError('sr_helper_observer_failed: $e');
++    }
 +  }
    return SqfliteIsolate(sendPort: sendPort);
  }
  
-@@ -146,6 +190,127 @@ Future<SqfliteIsolate?> _lookupIsolate(
+@@ -146,6 +199,136 @@ Future<SqfliteIsolate?> _lookupIsolate(
    return null;
  }
  
@@ -153,6 +163,10 @@ index 623f1a72..940d31a6 100644
 +
 +/// The app's exit observer (P10 evidence): set by the `srEvidencePort` request.
 +SendPort? _srEvidencePort;
++
++/// P10b: this helper was created for an observer ([SrHelperSpawnObserver]); its evidence must be accepted by
++/// that observer before it ends.
++var _srEvidenceRequired = false;
 +
 +/// Contract 1 (Astra P10): listen for the creator's exit, then confirm the listener with an immediate ping on
 +/// the same control channel (control messages are handled in order). Only then is the request port handed
@@ -207,11 +221,12 @@ index 623f1a72..940d31a6 100644
 +  Isolate.current.kill(priority: Isolate.beforeNextEvent);
 +}
 +
-+/// Hands [record] to the app's exit observer and waits for its acceptance. True also when there is no
-+/// observer (nothing outside relies on this helper's receipts then).
++/// Hands [record] to the app's exit observer and waits for its acceptance. Without an evidence port it is
++/// true only for a helper nobody observes, or for a record with nothing in it (P10b, Reviewer(sol)
++/// b24-62b8e296 P2: a helper created for an observer never assumes nothing outside relies on it).
 +Future<bool> _srHandOver(Map<String, Object?> record) async {
 +  final port = _srEvidencePort;
-+  if (port == null) return true;
++  if (port == null) return !_srEvidenceRequired || _srRecordEmpty(record);
 +  final ack = ReceivePort();
 +  port.send(['prepare', srHostId, record, ack.sendPort]);
 +  final ok = await ack.first.timeout(
@@ -221,6 +236,10 @@ index 623f1a72..940d31a6 100644
 +  ack.close();
 +  return ok == true;
 +}
++
++bool _srRecordEmpty(Map<String, Object?> record) => record.values.every(
++  (v) => !(v is Iterable && v.isNotEmpty) && !(v is Map && v.isNotEmpty),
++);
 +
 +/// P9 (self-cleanup off): after its creator exited: with nothing held at all the helper ends now; with only
 +/// finished records it ends after [srRetireGrace] without requests; while it holds anything live it stays.
@@ -256,12 +275,13 @@ index 623f1a72..940d31a6 100644
  /// The isolate
  Future _isolate(List<dynamic> args) async {
    // open our receive port. this is like turning on
-@@ -154,10 +319,18 @@ Future _isolate(List<dynamic> args) async {
+@@ -154,10 +337,19 @@ Future _isolate(List<dynamic> args) async {
  
    final sendPort = args[0] as SendPort;
    final ffiInit = (args[1] as SqfliteFfiInit?);
 +  final creator = args.length > 2 ? args[2] as SendPort? : null;
 +  _srSelfCleanup = args.length > 3 && args[3] == true;
++  _srEvidenceRequired = args.length > 4 && args[4] == true;
  
    // Initialize with the FFI callback if provided
    ffiInit?.call();
@@ -275,7 +295,7 @@ index 623f1a72..940d31a6 100644
    // tell whoever created us what port they can reach us on
    // (like giving them our phone number)
    sendPort.send(ourReceivePort.sendPort);
-@@ -168,6 +341,16 @@ Future _isolate(List<dynamic> args) async {
+@@ -168,6 +360,16 @@ Future _isolate(List<dynamic> args) async {
      // devPrint('msg: $msg');
      // Handle message asynchronously
      unawaited(() async {
@@ -292,7 +312,7 @@ index 623f1a72..940d31a6 100644
        if (msg is Map) {
          var sendPort = msg['sendPort'];
  
-@@ -179,11 +362,15 @@ Future _isolate(List<dynamic> args) async {
+@@ -179,11 +381,15 @@ Future _isolate(List<dynamic> args) async {
            var methodCall = FfiMethodCall.fromDataMap(msg);
  
            if (methodCall != null) {

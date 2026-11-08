@@ -281,6 +281,42 @@ class OrphanReclaimBridgeTest {
         DatabaseBridge.detach("me")
     }
 
+    /** Reviewer(sol) b24-62b8e296 P2: an exited helper's evidence may be dropped only when native confirms no lease
+     * names its host — whatever the owner's state — nobody waits at a file-queue barrier and no claim runs. */
+    @Test fun referencedHostsNameEveryLeaseHostAndTheBarrierAndClaimsHoldTheEvidenceGc() {
+        @Suppress("UNCHECKED_CAST") fun refs()=call("x","dbReferencedHosts",emptyMap()) as Map<String,Any>
+        @Suppress("UNCHECKED_CAST") fun hosts()=(refs()["hosts"] as List<String>).toSet()
+        DatabaseBridge.attach("gc");DatabaseBridge.attach("live");DatabaseBridge.attach("me")
+        val h=handle("gc",1,h1)
+        val pending=call("live","dbConnect",mapOf("path" to db.path,"role" to "pending","hostId" to h2,"reservation" to 3)) as String
+        assertEquals("an attached owner's handle and a live open in flight both name their helper",setOf(h1,h2),hosts())
+        assertEquals(0,refs()["detaching"])
+        val queue=java.util.concurrent.Executors.newSingleThreadExecutor()
+        val release=java.util.concurrent.CountDownLatch(1);val running=java.util.concurrent.CountDownLatch(1)
+        queue.execute { running.countDown();release.await() } // file work the engine already queued
+        assertTrue(running.await(5,java.util.concurrent.TimeUnit.SECONDS))
+        DatabaseBridge.detachAfterQueue(queue,"gc") // engine destroyed now; detach waits behind that work
+        queue.shutdown()
+        assertEquals("still attached: not listed as detached",emptyList<Any>(),detached())
+        assertEquals("waiting at its barrier: no evidence may be dropped",1,refs()["detaching"])
+        assertTrue(h1 in hosts())
+        release.countDown()
+        assertTrue(queue.awaitTermination(5,java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(0,refs()["detaching"])
+        assertTrue("detached now, its lease still names the helper",h1 in hosts())
+        val claimsBefore=refs()["claims"] as Int // the bridge is process-wide: other tests' claims may remain
+        val c=claim("me")
+        assertEquals("a running claim holds the GC",claimsBefore+1,refs()["claims"])
+        assertEquals(1,finish("me",c["claimId"]!!,"gc",h1,listOf(1)))
+        call("me","dbReclaimDone",mapOf("claimId" to c["claimId"]!!,"released" to 1))
+        assertEquals(setOf(h2),hosts())
+        assertEquals(claimsBefore,refs()["claims"])
+        call("live","dbRelease",mapOf("token" to pending))
+        assertEquals(emptySet<String>(),hosts())
+        assertNotNull(h)
+        DatabaseBridge.detach("live");DatabaseBridge.detach("me")
+    }
+
     @Test fun aDeadDrainWithoutExchangeIsReleasedByFinish() {
         DatabaseBridge.attach("dr");DatabaseBridge.attach("me")
         val drain=call("dr","dbDrain",mapOf("path" to db.path)) as String

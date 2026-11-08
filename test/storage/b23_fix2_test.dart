@@ -1,5 +1,5 @@
 // B2-3 fix round 2 (Reviewer(sol) c781de7c P2): a held exchange whose recovery succeeded but whose release
-// failed keeps its state; the next reclaim runs the scope again with the same tokens and reports success only
+// failed keeps its state; the next reclaim releases what is left (no second recovery) and reports success only
 // after both leases are released. Native bridge branch against a mocked channel (DatabaseStorage.debugNativeBridge).
 import 'dart:io';
 
@@ -107,8 +107,9 @@ void main() {
         );
         expect(
           recoveries,
-          2,
-          reason: 'the re-run finds nothing left to recover',
+          1,
+          reason:
+              'the scope already ended: the retry only releases what is left (Reviewer(sol) b24-62b8e296 P2)',
         );
       } finally {
         OrphanDbRecovery.source = old.$1;

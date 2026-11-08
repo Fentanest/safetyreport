@@ -30,6 +30,7 @@ import '../storage/schema_utils.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate' show SendPort;
 
 import 'package:flutter/foundation.dart'
     show visibleForTesting, listEquals, mapEquals;
@@ -406,13 +407,16 @@ class LocalDbService {
   /// 버전 차이(변환·초기화·생성)·격리 복구가 필요하면 null 을 돌려주고 지금처럼 교환 권한으로 연다.
   static Future<Database?> _openOrdinary(String path) async {
     // B2-3: the guard and the one open inside it share an open reservation of this engine's SQLite helper,
-    // so a destroyed engine's guard is proven by settling that reservation (no reservation: plain guard,
-    // fail-closed as before).
+    // so a destroyed engine's guard is proven by settling that reservation. The helper is created first if
+    // this is the engine's first use of it (Reviewer(sol) b24-62b8e296 P2): with an owner helper the guard
+    // is never issued without its reservation — if the helper or the reservation cannot be had, no guard
+    // (the exchange path decides). Only a factory without an owner helper (host) keeps the plain guard.
     String? scopeHost;
     int? scopeReservation;
-    final helper = OwnerHelperPortServer.currentPort;
-    if (helper != null) {
-      try {
+    SendPort? helper;
+    try {
+      helper = await OwnerHelperPortServer.ensureCurrent(databaseFactory, path);
+      if (helper != null) {
         final r =
             await SqfliteIsolate(
                   sendPort: helper,
@@ -420,7 +424,10 @@ class LocalDbService {
                 as Map;
         scopeHost = r['hostId'] as String;
         scopeReservation = r['reservation'] as int;
-      } catch (_) {}
+      }
+    } catch (e) {
+      RuntimeDiagnostics.localDb('open_ordinary', e);
+      return null;
     }
     try {
       return await DatabaseStorage.readActivity(

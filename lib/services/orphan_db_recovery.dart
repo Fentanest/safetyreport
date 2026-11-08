@@ -15,7 +15,7 @@ import 'dart:ui' show IsolateNameServer;
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart'
-    show SqfliteFfiIsolatePortServer;
+    show DatabaseFactory, SqfliteFfiIsolatePortServer;
 // The helper protocol client of the pinned sqflite_common_ffi (2.4.3).
 // ignore: implementation_imports
 import 'package:sqflite_common_ffi/src/isolate.dart'
@@ -35,34 +35,53 @@ class OwnerHelperPortServer
   OwnerHelperPortServer(this.owner);
 
   /// Before the first open (P6b): the helper is watched by the process-wide [HelperExitObserver], which
-  /// outlives this engine's root, so its exit stays on record for a later reclaim.
+  /// outlives this engine's root, so its exit stays on record for a later reclaim. Both the watch and the
+  /// helper's evidence port must be confirmed (P10 contract 1, Reviewer(sol) b24-62b8e296 P2): otherwise
+  /// this throws and the helper's creation fails before anything is granted.
   @override
   Future<void> srHelperSpawned(Isolate helper, SendPort requestPort) async {
+    try {
+      await _confirmWatched(helper, requestPort);
+    } catch (_) {
+      _bootstrapFailures++;
+      rethrow;
+    }
+    // P10 (contract 7): a reclaim that always runs when an engine starts, so what ended engines left is
+    // consumed without waiting for a Busy.
+    unawaited(OrphanDbRecovery.reclaimAtEngineStart());
+  }
+
+  /// Owner helpers whose watch could not be confirmed (their creation failed).
+  static int _bootstrapFailures = 0;
+
+  Future<void> _confirmWatched(Isolate helper, SendPort requestPort) async {
     final host =
         (await SqfliteIsolate(sendPort: requestPort)
                     .handle(const FfiMethodCall('srHost'))
                     .timeout(OrphanDbRecovery.step)
                 as Map)['hostId']
             as String;
-    await HelperExitObserver.watch(
+    if (!await HelperExitObserver.watch(
       host,
       helper,
       ownerName: _name,
       requestPort: requestPort,
-    );
+    )) {
+      throw StateError('helper_watch_refused');
+    }
     // P10 (contract 6): the helper hands its closing evidence to the observer before it ends.
     final observer = IsolateNameServer.lookupPortByName(
       HelperExitObserver.portName,
     );
-    if (observer != null) {
-      final reply = ReceivePort();
-      requestPort.send({'srEvidencePort': observer, 'reply': reply.sendPort});
-      await reply.first.timeout(OrphanDbRecovery.step, onTimeout: () => false);
-      reply.close();
-    }
-    // P10 (contract 7): a reclaim that always runs when an engine starts, so what ended engines left is
-    // consumed without waiting for a Busy.
-    unawaited(OrphanDbRecovery.reclaimAtEngineStart());
+    if (observer == null) throw StateError('helper_observer_missing');
+    final reply = ReceivePort();
+    requestPort.send({'srEvidencePort': observer, 'reply': reply.sendPort});
+    final set = await reply.first.timeout(
+      OrphanDbRecovery.step,
+      onTimeout: () => false,
+    );
+    reply.close();
+    if (set != true) throw StateError('helper_evidence_port_unconfirmed');
   }
 
   final String owner;
@@ -74,6 +93,28 @@ class OwnerHelperPortServer
   /// This engine's own helper port (B2-2: raw workers are registered and started there).
   static SendPort? currentPort;
 
+  /// B2-3 (Reviewer(sol) b24-62b8e296 P2): makes sure this engine's helper exists before a guard needs its
+  /// reservation — the first ordinary open may come before anything else used [factory]. A request through
+  /// [factory] creates the helper (its watch confirmed first, P10b). Throws when an owner helper's creation
+  /// failed. Null when [factory] is not served by an owner helper (host factories): such a guard stays
+  /// plain, as before.
+  static Future<SendPort?> ensureCurrent(
+    DatabaseFactory factory,
+    String path,
+  ) async {
+    if (currentPort != null) return currentPort;
+    final failures = _bootstrapFailures;
+    try {
+      await factory.databaseExists(path);
+    } catch (_) {
+      if (_bootstrapFailures != failures) rethrow;
+    }
+    if (_bootstrapFailures != failures) {
+      throw StateError('helper_bootstrap_failed');
+    }
+    return currentPort;
+  }
+
   @override
   bool registerPort(SendPort sendPort) {
     currentPort = sendPort;
@@ -82,7 +123,12 @@ class OwnerHelperPortServer
   }
 
   @override
-  bool unregisterPort() => IsolateNameServer.removePortNameMapping(_name);
+  bool unregisterPort() {
+    if (currentPort == IsolateNameServer.lookupPortByName(_name)) {
+      currentPort = null;
+    }
+    return IsolateNameServer.removePortNameMapping(_name);
+  }
 }
 
 /// B2-1 (Astra 구현 방식 결정 2, Reviewer(sol) b21-c97b3db0 P2): one observer isolate per process records
@@ -162,14 +208,31 @@ class HelperExitObserver {
     }
   }
 
-  /// P10 (contract 7): drops the records of exited hosts that no lease references any more ([keep] are
-  /// still referenced). Watching hosts and hosts in [keep] stay. Returns how many were dropped.
-  static Future<int> forgetExitedExcept(Set<String> keep) async {
+  /// Hosts whose exit is on record.
+  static Future<Set<String>> exitedHosts() async {
+    final port = IsolateNameServer.lookupPortByName(portName);
+    if (port == null) return const {};
+    final reply = ReceivePort();
+    try {
+      port.send(['exitedHosts', reply.sendPort]);
+      final r = await reply.first.timeout(
+        OrphanDbRecovery.step,
+        onTimeout: () => const <String>[],
+      );
+      return {for (final h in r as List) '$h'};
+    } finally {
+      reply.close();
+    }
+  }
+
+  /// P10 (contract 7): drops the records of these exited hosts (the caller established that nothing needs
+  /// them, see OrphanDbRecovery._forgetUnreferenced). Watching hosts stay. Returns how many were dropped.
+  static Future<int> forgetExited(Set<String> hosts) async {
     final port = IsolateNameServer.lookupPortByName(portName);
     if (port == null) return 0;
     final reply = ReceivePort();
     try {
-      port.send(['forgetExited', keep.toList(), reply.sendPort]);
+      port.send(['forgetExited', hosts.toList(), reply.sendPort]);
       final r = await reply.first.timeout(
         OrphanDbRecovery.step,
         onTimeout: () => 0,
@@ -300,11 +363,13 @@ void _observerMain(SendPort ready) {
           'exited': exited.contains(host),
           'prepared': prepared[host],
         });
+      case 'exitedHosts':
+        (m[1] as SendPort).send(exited.toList());
       case 'forgetExited':
-        final keep = (m[1] as List).cast<String>().toSet();
+        final only = (m[1] as List).cast<String>().toSet();
         final drop = [
           for (final h in exited)
-            if (!keep.contains(h)) h,
+            if (only.contains(h)) h,
         ];
         for (final h in drop) {
           exited.remove(h);
@@ -359,9 +424,20 @@ abstract class ExchangeAdoptingSource {
   );
 }
 
+/// Reviewer(sol) b24-62b8e296 P2: native's own view of what still names a helper host, the only proof that
+/// an exited helper's evidence is no longer needed.
+abstract class HostReferenceSource {
+  /// `{hosts: [...], detaching: n, claims: n}`: hosts any lease names (every owner, attached or not), engines
+  /// still waiting at their file-queue barrier, reclaim claims running.
+  Future<Map<String, Object?>> referencedHosts();
+}
+
 class _NativeOrphanLeaseSource
-    implements ReceiptLeaseSource, ExchangeAdoptingSource {
+    implements ReceiptLeaseSource, ExchangeAdoptingSource, HostReferenceSource {
   const _NativeOrphanLeaseSource();
+  @override
+  Future<Map<String, Object?>> referencedHosts() =>
+      DatabaseStorage.referencedHosts();
   @override
   Future<List<Map<String, Object?>>> detachedOwners(String family) =>
       DatabaseStorage.detachedOwners(family);
@@ -528,6 +604,16 @@ class OrphanDbRecovery {
     body,
   );
 
+  /// B2-3: releases what is left of an adopted scope that already ended (DatabaseStorage.finishAdoptedExchange;
+  /// replaceable in tests). False when that scope has not ended and must be run again.
+  @visibleForTesting
+  static Future<bool> Function(String family, Map<String, String> tokens)
+  finishAdopted = (family, tokens) => DatabaseStorage.finishAdoptedExchange(
+    family,
+    tokens['drain']!,
+    tokens['exchange']!,
+  );
+
   static ReclaimClaims claims = Platform.isAndroid
       ? const _NativeClaims()
       : _NameServerClaims();
@@ -630,22 +716,60 @@ class OrphanDbRecovery {
       for (final f in paths) {
         await reclaim(f);
       }
-      final referenced = <String>{};
+      await _forgetUnreferenced(paths);
+    } catch (_) {}
+  }
+
+  /// Hosts a reclaim of this process finished a receipt for, with that host's owner.
+  static final Map<String, String> _finishedHosts = {};
+
+  /// Drops exit records nothing can need any more (Reviewer(sol) b24-62b8e296 P2). Only hosts already exited
+  /// before native is asked: their engine's detach was marked before its root (and so its helper) ended, so
+  /// native either counts it as waiting at its file-queue barrier or has applied every call it queued.
+  /// Native ([HostReferenceSource]) decides: nothing is dropped while an engine waits at its barrier or a
+  /// claim runs, and never a host any lease names (any owner, attached or detached). A source that cannot
+  /// say drops only hosts whose owner a reclaim here finished and that is no longer listed — an owner
+  /// missing from the detached list (still attached at its barrier) is never proof that nothing names it.
+  static Future<int> _forgetUnreferenced(List<String> paths) async {
+    final exited = await HelperExitObserver.exitedHosts();
+    if (exited.isEmpty) return 0;
+    final drop = <String>{};
+    final src = source;
+    if (src is HostReferenceSource) {
+      final refs = await (src as HostReferenceSource).referencedHosts();
+      if ((refs['detaching'] as num? ?? 1) != 0) return 0;
+      if ((refs['claims'] as num? ?? 1) != 0) return 0;
+      final named = {for (final h in refs['hosts'] as List? ?? const []) '$h'};
+      drop.addAll(exited.where((h) => !named.contains(h)));
+    } else {
+      final listed = <String>{}, named = <String>{};
       for (final f in paths) {
-        for (final row in await source.detachedOwners(f)) {
+        for (final row in await src.detachedOwners(f)) {
+          listed.add('${row['owner']}');
           for (final key in ['handles', 'reservations', 'workers']) {
             final list = row[key];
             if (list is! List) continue;
             for (final e in list) {
               if (e is Map && e['host'] is String) {
-                referenced.add(e['host'] as String);
+                named.add(e['host'] as String);
               }
             }
           }
         }
       }
-      await HelperExitObserver.forgetExitedExcept(referenced);
-    } catch (_) {}
+      drop.addAll(
+        exited.where(
+          (h) =>
+              _finishedHosts.containsKey(h) &&
+              !listed.contains(_finishedHosts[h]) &&
+              !named.contains(h),
+        ),
+      );
+    }
+    if (drop.isEmpty) return 0;
+    final n = await HelperExitObserver.forgetExited(drop);
+    _finishedHosts.removeWhere((h, _) => drop.contains(h));
+    return n;
   }
 
   /// Released count for a claim that ran nothing: the family's previous result stays.
@@ -878,6 +1002,7 @@ class OrphanDbRecovery {
                           ? await source.releaseDetached(owner, family)
                           : 0);
                 finishedHere = true;
+                if (receiptSource != null) _finishedHosts[host] = owner;
                 releasedTokens += released;
                 ownerReleased += released;
                 if (closed.length < ids.length ||
@@ -1015,8 +1140,8 @@ class OrphanDbRecovery {
 
   /// Runs (or re-runs) the handed-over scope: recovery attempts inside it; [held]'s attempt completes true
   /// only after the scope ended and released its leases. A failure of that release keeps the scope state:
-  /// the next retry runs the scope again with the same tokens (the record is already recovered then, so the
-  /// body ends at once and the release is tried again).
+  /// the next retry releases only what is left ([finishAdopted]), or runs the scope again with the same
+  /// tokens when it had not ended.
   static void _runHeld(
     String family,
     _HeldRecovery held,
@@ -1064,16 +1189,29 @@ class OrphanDbRecovery {
   static final Map<String, _HeldRecovery> _held = {};
 
   /// Retries a held scope; true once it ended — record recovered and leases released (admission resumes).
-  static Future<bool> _retryHeld(String family) {
+  /// A scope that already ended and only failed to release a lease is finished by releasing what is left
+  /// (Reviewer(sol) b24-62b8e296 P2): its exchange token may already be gone, so the recovery is not run
+  /// again under it.
+  static Future<bool> _retryHeld(String family) async {
     final h = _held.remove(family)!;
     h.attempt = Completer<bool>();
     if (h.waitingInside) {
       h.retry.complete();
-    } else {
-      final recover = recoverExchange;
-      if (recover == null) return Future.value(false);
-      _runHeld(family, h, recover);
+      return h.attempt.future;
     }
+    try {
+      if (await finishAdopted(family, h.tokens)) return true;
+    } catch (_) {
+      // A release failed again: keep what is left for the next retry.
+      _held[family] = h;
+      return false;
+    }
+    final recover = recoverExchange;
+    if (recover == null) {
+      _held[family] = h;
+      return false;
+    }
+    _runHeld(family, h, recover);
     return h.attempt.future;
   }
 
@@ -1137,6 +1275,7 @@ class OrphanDbRecovery {
           closedWorkers: closedWorkers,
         );
         closed += ids[host]?.length ?? 0;
+        _finishedHosts[host] = owner;
         // Only once native took the proof; otherwise it stays in the live lists.
         exited.add(host);
         provenWorkers.addAll([for (final id in closedWorkers) '$host:$id']);

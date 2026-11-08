@@ -39,7 +39,8 @@ abstract class SqfliteFfiIsolatePortServer {
 
 /// SR patch P6b: a port server that also has the helpers it registers observed by something that outlives
 /// the spawning isolate. Called once for the helper [createIsolate] returns, before any request (so before
-/// the first open) is sent to it. A failure leaves the helper unobserved (its leases then need a receipt).
+/// the first open) is sent to it. SR patch P10b: a failure (the observer refused or did not confirm) fails
+/// the helper's creation — the helper is ended before anything was granted, and the open fails.
 abstract class SrHelperSpawnObserver {
   /// Registers [helper] (whose request port is [requestPort]) with the observer.
   Future<void> srHelperSpawned(Isolate helper, SendPort requestPort);
@@ -126,6 +127,8 @@ Future<SqfliteIsolate> createIsolate(
       ffiInit,
       Isolate.current.controlPort,
       srSelfCleanupOnCreatorExit,
+      // P10b: an observed helper may end only once that observer accepted its evidence.
+      portServer is SrHelperSpawnObserver,
     ],
     debugName: 'SqfliteIsolate',
     onExit: bootstrapExit.sendPort,
@@ -168,7 +171,13 @@ Future<SqfliteIsolate> createIsolate(
         spawnedIsolate,
         sendPort,
       );
-    } catch (_) {}
+    } catch (e) {
+      // SR patch P10b (Reviewer(sol) b24-62b8e296 P2): without the outside watch confirmed nothing may be
+      // granted. The helper holds nothing yet: end it and fail this creation (a later open tries again).
+      portServer!.unregisterPort();
+      spawnedIsolate.kill(priority: Isolate.immediate);
+      throw StateError('sr_helper_observer_failed: $e');
+    }
   }
   return SqfliteIsolate(sendPort: sendPort);
 }
@@ -211,6 +220,10 @@ const srBootstrapWait = Duration(seconds: 5);
 
 /// The app's exit observer (P10 evidence): set by the `srEvidencePort` request.
 SendPort? _srEvidencePort;
+
+/// P10b: this helper was created for an observer ([SrHelperSpawnObserver]); its evidence must be accepted by
+/// that observer before it ends.
+var _srEvidenceRequired = false;
 
 /// Contract 1 (Astra P10): listen for the creator's exit, then confirm the listener with an immediate ping on
 /// the same control channel (control messages are handled in order). Only then is the request port handed
@@ -265,11 +278,12 @@ Future<void> _srCleanUpAndEnd() async {
   Isolate.current.kill(priority: Isolate.beforeNextEvent);
 }
 
-/// Hands [record] to the app's exit observer and waits for its acceptance. True also when there is no
-/// observer (nothing outside relies on this helper's receipts then).
+/// Hands [record] to the app's exit observer and waits for its acceptance. Without an evidence port it is
+/// true only for a helper nobody observes, or for a record with nothing in it (P10b, Reviewer(sol)
+/// b24-62b8e296 P2: a helper created for an observer never assumes nothing outside relies on it).
 Future<bool> _srHandOver(Map<String, Object?> record) async {
   final port = _srEvidencePort;
-  if (port == null) return true;
+  if (port == null) return !_srEvidenceRequired || _srRecordEmpty(record);
   final ack = ReceivePort();
   port.send(['prepare', srHostId, record, ack.sendPort]);
   final ok = await ack.first.timeout(
@@ -279,6 +293,10 @@ Future<bool> _srHandOver(Map<String, Object?> record) async {
   ack.close();
   return ok == true;
 }
+
+bool _srRecordEmpty(Map<String, Object?> record) => record.values.every(
+  (v) => !(v is Iterable && v.isNotEmpty) && !(v is Map && v.isNotEmpty),
+);
 
 /// P9 (self-cleanup off): after its creator exited: with nothing held at all the helper ends now; with only
 /// finished records it ends after [srRetireGrace] without requests; while it holds anything live it stays.
@@ -321,6 +339,7 @@ Future _isolate(List<dynamic> args) async {
   final ffiInit = (args[1] as SqfliteFfiInit?);
   final creator = args.length > 2 ? args[2] as SendPort? : null;
   _srSelfCleanup = args.length > 3 && args[3] == true;
+  _srEvidenceRequired = args.length > 4 && args[4] == true;
 
   // Initialize with the FFI callback if provided
   ffiInit?.call();

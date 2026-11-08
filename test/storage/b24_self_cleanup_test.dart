@@ -61,6 +61,32 @@ class _Scope implements ReceiptLeaseSource {
   }
 }
 
+/// A native answer set by the test.
+class _RefScope extends _Scope implements HostReferenceSource {
+  _RefScope(super.rows, this.refs);
+  final Map<String, Object?> refs;
+  @override
+  Future<Map<String, Object?>> referencedHosts() async => {...refs};
+}
+
+/// The native ledger's own answer (DatabaseBridge.referencedHosts): every host its rows name, no engine
+/// waiting at a file-queue barrier, no claim running (Reviewer(sol) b24-62b8e296 P2: the evidence GC asks
+/// native, never the detached list).
+class _NativeModelScope extends _Scope implements HostReferenceSource {
+  _NativeModelScope(super.rows);
+  @override
+  Future<Map<String, Object?>> referencedHosts() async => {
+    'hosts': [
+      for (final r in rows)
+        for (final key in ['handles', 'reservations', 'workers'])
+          for (final e in (r[key] as List?) ?? const [])
+            if (e is Map) e['host'],
+    ],
+    'detaching': 0,
+    'claims': 0,
+  };
+}
+
 List<String> _fds(String dir) {
   final out = <String>[];
   for (final e in Directory('/proc/self/fd').listSync(followLinks: false)) {
@@ -432,7 +458,7 @@ void main() {
     'six ended roots (personal + community each): helpers and DB files do not accumulate, and the '
     'engine-start reclaim consumes the leases and the observer records',
     () async {
-      final src = _Scope([]);
+      final src = _NativeModelScope([]);
       OrphanDbRecovery.source = src;
       for (var round = 0; round < 6; round++) {
         final owner = 'p10-round-$round';
@@ -472,6 +498,50 @@ void main() {
             'no lease references an ended helper any more: every exit record consumed',
       );
       expect(after['prepared'], 0);
+    },
+  );
+
+  test(
+    'evidence GC asks native (Reviewer(sol) b24-62b8e296 P2): nothing is dropped while an engine waits at its '
+    'file-queue barrier or a claim runs, a host any lease names stays, only an unnamed exited host goes',
+    () async {
+      final d = await start('p10-gc', 'busy');
+      expect(
+        await _until(
+          () async => await HelperExitObserver.state(d.host) == 'exited',
+        ),
+        isTrue,
+      );
+      final refs = <String, Object?>{
+        'hosts': [d.host],
+        'detaching': 1,
+        'claims': 0,
+      };
+      final src = _RefScope([], refs);
+      OrphanDbRecovery.source = src;
+      OrphanDbRecovery.startupFamilies = () async => [
+        '$dir/standalone_reports.db',
+      ];
+      addTearDown(() => OrphanDbRecovery.startupFamilies = null);
+      Future<bool> kept() async =>
+          (await HelperExitObserver.record(d.host))['exited'] == true;
+
+      await OrphanDbRecovery.reclaimAtEngineStart();
+      expect(await kept(), isTrue, reason: 'an engine waits at its barrier');
+      refs['detaching'] = 0;
+      refs['claims'] = 1;
+      await OrphanDbRecovery.reclaimAtEngineStart();
+      expect(await kept(), isTrue, reason: 'a claim runs');
+      refs['claims'] = 0;
+      await OrphanDbRecovery.reclaimAtEngineStart();
+      expect(
+        await kept(),
+        isTrue,
+        reason: 'a lease (of any owner, attached or not) names the host',
+      );
+      refs['hosts'] = <String>[];
+      await OrphanDbRecovery.reclaimAtEngineStart();
+      expect(await kept(), isFalse, reason: 'nothing names it any more');
     },
   );
 
