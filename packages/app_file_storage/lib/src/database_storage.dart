@@ -102,6 +102,32 @@ class DatabaseStorage {
     }
   }
 
+  /// Tells native what a retained write lease protects (B단계 reclaim). A lease
+  /// left untagged stays unprovable, so a failure here is only fail-closed.
+  static Future<void> _tag(
+    _Token guard,
+    String role, [
+    Map<String, Object?> extra = const {},
+  ]) async {
+    if (!Platform.isAndroid || guard.id == null) return;
+    try {
+      await _call('dbTag', {'token': guard.id, 'role': role, ...extra});
+    } catch (_) {}
+  }
+
+  /// Process-wide, per-family reclaim claim (native). Null while another
+  /// engine or isolate is reclaiming the same family.
+  static Future<String?> reclaimClaim(String path) async {
+    try {
+      return await _call('dbReclaimClaim', {'path': path}) as String;
+    } on DatabaseStorageBusy {
+      return null;
+    }
+  }
+
+  static Future<void> reclaimDone(String token) =>
+      _call('dbReclaimDone', {'token': token});
+
   /// This engine's lease owner id (Android). Names its SQLite helper port.
   static Future<String?> engineOwner() async =>
       Platform.isAndroid ? await _call('dbOwner', {}) as String? : null;
@@ -344,6 +370,7 @@ class DatabaseStorage {
     late _Token guard;
     try {
       guard = await _write(connection);
+      await _tag(guard, 'activity');
     } catch (_) {
       await connection.close();
       rethrow;
@@ -589,6 +616,7 @@ class DatabaseStorage {
       if (begin) {
         h.transaction = guard;
         retained = true;
+        await _tag(guard, 'txn');
       }
       if (end && h.transaction != null) {
         await h.transaction!.close();
@@ -600,6 +628,9 @@ class DatabaseStorage {
           h.transaction == null) {
         h.cursors[result['cursorId']!] = guard;
         retained = true;
+        // An unfinished cursor keeps its statement (and the file) open after a
+        // plain close; reclaim cancels it by id first, or stays fail-closed.
+        await _tag(guard, 'cursor', {'sqliteId': id, 'cursorId': result['cursorId']});
       }
       if (method == 'queryCursorNext' &&
           (args['cancel'] == true ||
