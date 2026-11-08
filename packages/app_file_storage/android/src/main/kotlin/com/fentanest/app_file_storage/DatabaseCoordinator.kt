@@ -16,7 +16,8 @@ class DatabaseCoordinator internal constructor(
     file: File,
     private val identity: (File) -> String = { Os.lstat(it.path).let { s -> "${s.st_dev}:${s.st_ino}" } },
 ) {
-    class Busy : IllegalStateException("database_coordinator_busy")
+    /** [range]: 0=open admission, 1=connection lifetime, 2=SQL write (diagnostics only). */
+    class Busy(val range: Int = -1) : IllegalStateException("database_coordinator_busy")
     private val file = file.canonicalFile
     internal class Slot(val handle: RandomAccessFile, val inode: String) {
         val locks = mutableMapOf<Int, FileLock>()
@@ -35,12 +36,12 @@ class DatabaseCoordinator internal constructor(
         val slot = slot()
         val held = slot.locks[range]
         if (held != null) {
-            if (!shared || !held.isShared) throw Busy()
+            if (!shared || !held.isShared) throw Busy(range)
         } else {
             val lock = try { slot.handle.channel.tryLock(range.toLong(), 1, shared) } catch (_: OverlappingFileLockException) { null }
             if (lock == null) {
                 if (slot.locks.isEmpty()) { slot.handle.close(); slots.remove(file.path) }
-                throw Busy()
+                throw Busy(range)
             }
             slot.locks[range] = lock
         }

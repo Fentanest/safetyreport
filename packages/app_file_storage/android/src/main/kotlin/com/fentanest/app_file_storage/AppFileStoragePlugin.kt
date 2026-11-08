@@ -25,6 +25,8 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
     private val ownedActivities = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val ownedStaging = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     @Volatile private var detached = false
+    /** This engine's identity for its DB leases; released when the engine is destroyed. */
+    private val databaseOwner = java.util.UUID.randomUUID().toString()
     private val requestCode = 9161
     companion object { private val databaseChannels=java.util.concurrent.CopyOnWriteArraySet<MethodChannel>() }
 
@@ -33,6 +35,7 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
         app = binding.applicationContext
         channel = MethodChannel(binding.binaryMessenger, "com.fentanest.app_file_storage/files")
         databaseChannels.add(channel)
+        DatabaseBridge.attach(databaseOwner)
         channel.setMethodCallHandler { call, result ->
             if (call.method == "getAndroidSdkInt") { result.success(Build.VERSION.SDK_INT); return@setMethodCallHandler }
             if (call.method == "beginPrivateActivity" || call.method == "endPrivateActivity") {
@@ -73,7 +76,7 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
             worker.execute {
                 try {
                     val value: Any? = if (call.method in setOf("dbCheckExclusiveOpen","dbIdentity","dbResolve","dbConnect","dbDrain","dbExchange","dbWrite","dbCheck","dbRelease","dbValidateFile")) {
-                        val value = DatabaseBridge.call(app,call.method,call.arguments as Map<*,*>)
+                        val value = DatabaseBridge.call(app,call.method,call.arguments as Map<*,*>,databaseOwner)
                         if(call.method=="dbDrain") main.post { databaseChannels.filter { it !== channel }.forEach { it.invokeMethod("databaseDrain",mapOf("path" to call.argument<String>("path"))) } }
                         value
                     } else when (call.method) {
@@ -101,7 +104,10 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
                     }
                     main.post { result.success(value) }
                 } catch (error: Exception) {
-                    main.post { result.error(if (error is DatabaseCoordinator.Busy) "DATABASE_BUSY" else if (error is OwnedAutomaticFiles.Unavailable) "AUTO_EXPORT_REQUIRES_REMOVAL" else if (error is PublicFiles.LocationRequired) "EXPORT_LOCATION_REQUIRED" else "FILE_STORAGE", "파일을 저장하지 못했어요.", null) }
+                    // Busy carries who holds the leases (kinds/ages only, no paths or ids) so the next stuck
+                    // report names the holder: self / other live engine / detached engine.
+                    val details: Any? = if (error is DatabaseCoordinator.Busy) runCatching { DatabaseBridge.holders(databaseOwner) + mapOf("range" to error.range, "method" to call.method) }.getOrNull() else null
+                    main.post { result.error(if (error is DatabaseCoordinator.Busy) "DATABASE_BUSY" else if (error is OwnedAutomaticFiles.Unavailable) "AUTO_EXPORT_REQUIRES_REMOVAL" else if (error is PublicFiles.LocationRequired) "EXPORT_LOCATION_REQUIRED" else "FILE_STORAGE", "파일을 저장하지 못했어요.", details) }
                 }
             }
         }
@@ -152,6 +158,12 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
         ownedActivities.clear()
         PrivateFiles.releaseStaging(ownedStaging.toList())
         ownedStaging.clear()
+        // Queued after any DB call this engine already sent (single-thread executor, FIFO), so a lease
+        // taken by a late call is released too. The destroyed engine runs no more Dart/SQL.
+        worker.execute {
+            val released = runCatching { DatabaseBridge.detach(databaseOwner) }.getOrDefault(-1)
+            if (released != 0) android.util.Log.i("SR_U2", "{\"v\":1,\"event\":\"dbLease\",\"stage\":\"engine_detached\",\"released\":$released}")
+        }
         worker.shutdown()
     }
 }

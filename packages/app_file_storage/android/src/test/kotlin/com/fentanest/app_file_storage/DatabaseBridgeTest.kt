@@ -35,4 +35,30 @@ class DatabaseBridgeTest {
         try { call("dbValidateFile",mapOf("path" to File(db.parentFile,"community.db").path,"token" to exchange));fail() } catch (_: IllegalArgumentException) {}
         call("dbRelease",mapOf("token" to exchange));call("dbRelease",mapOf("token" to drain))
     }
+    /** 2026-11-08 fold: back on the first screen destroyed the main FlutterEngine while its Dart side
+     * still had the personal DB open. The new engine in the same process then waited on that dead engine's
+     * connection lease forever (every open needs the exchange lease) until the process was killed. */
+    @Test fun destroyedEngineLeasesDoNotBlockTheNextEngineInTheSameProcess() {
+        val app=RuntimeEnvironment.getApplication();val db=app.getDatabasePath("standalone_reports.db");db.parentFile!!.mkdirs()
+        fun call(owner:String,method:String,args:Map<String,Any>)=DatabaseBridge.call(app,method,args,owner)
+        // Old main engine: open connection + an in-flight write, then the engine is destroyed (no Dart dbRelease).
+        val old=call("engine-old","dbConnect",mapOf("path" to db.path)) as String
+        call("engine-old","dbWrite",mapOf("token" to old))
+        // Before detach the new engine's open (drain -> exchange) is refused: this was the stuck state.
+        val first=call("engine-new","dbDrain",mapOf("path" to db.path)) as String
+        try { call("engine-new","dbExchange",mapOf("token" to first));fail("dead engine lease must block until detach") } catch (_: DatabaseCoordinator.Busy) {}
+        call("engine-new","dbRelease",mapOf("token" to first))
+        assertEquals(2,DatabaseBridge.detach("engine-old"))
+        // After detach the same process recovers without a restart.
+        val drain=call("engine-new","dbDrain",mapOf("path" to db.path)) as String
+        val exchange=call("engine-new","dbExchange",mapOf("token" to drain)) as String
+        call("engine-new","dbRelease",mapOf("token" to exchange));call("engine-new","dbRelease",mapOf("token" to drain))
+        val again=call("engine-new","dbConnect",mapOf("path" to db.path)) as String
+        call("engine-new","dbRelease",mapOf("token" to again))
+        // Detaching an engine never touches another live engine's lease.
+        val live=call("engine-new","dbConnect",mapOf("path" to db.path)) as String
+        assertEquals(0,DatabaseBridge.detach("engine-gone"))
+        call("engine-new","dbCheck",mapOf("token" to live))
+        call("engine-new","dbRelease",mapOf("token" to live))
+    }
 }

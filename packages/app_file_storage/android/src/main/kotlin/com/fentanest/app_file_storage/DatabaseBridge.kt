@@ -6,12 +6,43 @@ import java.io.Closeable
 import java.util.UUID
 
 /** Dart connection lifetimes use C1's existing coordinator. No native business
- * journal/sequence/owner lock is migrated. Leases survive engine detach until
- * actual SQLite-close ACK; unknown/dead engines remain fail-closed until death.
+ * journal/sequence/owner lock is migrated. A lease is released by the Dart SQLite-close
+ * ACK, or when the FlutterEngine that took it is destroyed ([detach]): a destroyed engine
+ * runs no more Dart/SQL, so keeping its lease would only lock every later engine of this
+ * process out of the database until the process dies (2026-11-08 fold: back on the first
+ * screen destroyed the main engine; the next engine could not open the DB until force-stop).
  */
 internal object DatabaseBridge {
-    private data class Held(val path: File,val value: Closeable)
+    private data class Held(val path: File,val value: Closeable,val owner:String,val at:Long)
     private val held=mutableMapOf<String,Held>()
+    private val attached=mutableSetOf<String>()
+    private fun kind(value:Closeable)=when(value){is DatabaseCoordinator.Connection->"connection";is DatabaseCoordinator.Write->"write";is DatabaseCoordinator.Drain->"drain";is DatabaseCoordinator.Exchange->"exchange";else->"other"}
+    @Synchronized fun attach(owner:String) { attached.add(owner) }
+    /** Releases every lease the destroyed engine still holds (inner leases first). Returns the count. */
+    @Synchronized fun detach(owner:String):Int {
+        attached.remove(owner)
+        val order=listOf("write","exchange","drain","connection","other")
+        val mine=held.filterValues { it.owner==owner }.entries.sortedBy { order.indexOf(kind(it.value.value)) }
+        var released=0
+        for((id,h) in mine) {
+            try { h.value.close();released++ } catch(_:Exception) { /* keep the entry: still fail-closed */ continue }
+            held.remove(id)
+        }
+        return released
+    }
+    /** Identifier-free picture of who holds leases, for the Busy diagnostic. */
+    @Synchronized fun holders(owner:String):Map<String,Any> {
+        val now=System.currentTimeMillis()
+        val out=linkedMapOf<String,Any>()
+        for(h in held.values) {
+            val who=when { h.owner==owner -> "self"; h.owner in attached -> "other"; else -> "detached" }
+            val key="${kind(h.value)}_$who"
+            out[key]=((out[key] as? Int) ?: 0)+1
+            val age="${key}_max_age_s"
+            out[age]=maxOf((out[age] as? Long) ?: 0L,(now-h.at)/1000)
+        }
+        return out
+    }
     private val names=listOf("standalone_reports.db","standalone_reports_demo.db")
     private fun family(context:Context,path:String):File? {
         val requested=File(path).absoluteFile
@@ -22,8 +53,8 @@ internal object DatabaseBridge {
         if(file.parentFile!=root)return null
         return names.firstOrNull { file.name==it || file.name.startsWith("$it.") || file.name in listOf("$it-wal","$it-shm","$it-journal") }?.let { File(root,it) }
     }
-    private fun add(path:File,value:Closeable):String=UUID.randomUUID().toString().also { held[it]=Held(path,value) }
-    @Synchronized fun call(context:Context,method:String,args:Map<*,*>):Any? {
+    @Synchronized fun call(context:Context,method:String,args:Map<*,*>,owner:String=""):Any? {
+        fun add(path:File,value:Closeable):String=UUID.randomUUID().toString().also { held[it]=Held(path,value,owner,System.currentTimeMillis()) }
         fun path()=File(args["path"] as String).absoluteFile
         fun token()=held[args["token"] as String]?:error("database_lease_missing")
         return when(method) {
