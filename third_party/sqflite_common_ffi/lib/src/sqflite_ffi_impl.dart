@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:path/path.dart';
@@ -33,6 +34,43 @@ var ffiDbs = <int, SqfliteFfiDatabase>{};
 var ffiSingleInstanceDbs = <String?, SqfliteFfiDatabase>{};
 
 var _lastFfiId = 0;
+
+// --- SR patch (safetyreport orphan DB reclaim, see SR_PATCHES.md) -----------------------------
+/// This helper's identity (random, one per helper isolate). Returned with every open so the
+/// app can tie a native lease to (host, id); a receipt from another helper never matches.
+final String srHostId = () {
+  final r = math.Random.secure();
+  return List<String>.generate(
+    16,
+    (_) => r.nextInt(256).toRadixString(16).padLeft(2, '0'),
+  ).join();
+}();
+
+/// Close receipts by operation id: a repeated quiesce/close returns the same result.
+final _srReceipts = <String, Map<String, Object?>>{};
+
+/// Families (main DB file path) whose new opens this helper refuses after a reclaim close.
+final _srQuiescedFamilies = <String>{};
+
+/// Opens in flight inside this helper (reply not sent yet).
+var _srPendingOpens = 0;
+
+/// Isolate control (port + terminate capability) registered by the spawner before the
+/// first open request, for an observed-onExit termination path.
+List<Object?>? srControl;
+
+bool _srInFamily(String? path, String family) {
+  if (path == null) return false;
+  if (path == family) return true;
+  return dirname(path) == dirname(family) &&
+      basename(path).startsWith('${basename(family)}.');
+}
+
+SqfliteFfiException _srQuiesced() => SqfliteFfiException(
+  code: 'sr_quiesced',
+  message: 'database is being closed for reclaim',
+);
+// ------------------------------------------------------------------------------------------------
 
 /// Ffi log level.
 int logLevel = sqfliteLogLevelNone;
@@ -134,6 +172,12 @@ class SqfliteFfiDatabase {
   final _cursors = <int, _SqfliteFfiCursorInfo>{};
   var _lastCursorId = 0;
 
+  /// SR patch: no new SQL once a reclaim targets this database.
+  bool _srQuiesced = false;
+
+  /// SR patch: closed through [close] (every cursor statement finalized first).
+  bool _srClosed = false;
+
   /// Debug map.
   Map<String, Object?> toDebugMap() {
     var map = <String, Object?>{
@@ -163,10 +207,18 @@ class SqfliteFfiDatabase {
   String toString() => toDebugMap().toString();
 
   /// Close the database.
+  ///
+  /// SR patch: every open cursor statement is closed first (otherwise sqlite3_close_v2 defers the
+  /// physical close and the file stays open). Normal close and reclaim close share this path.
   void close() {
+    if (_srClosed) return;
     _cancelQueuedHandlers();
+    for (final cursorId in _cursors.keys.toList()) {
+      _closeCursor(cursorId);
+    }
     logResult(result: 'Closing database $this');
     _ffiDb.close();
+    _srClosed = true;
   }
 
   List<Object?> _ffiArguments(List? sqlArguments) {
@@ -761,6 +813,7 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
 
   Future _wrapSqlHandler(Future Function(SqfliteFfiDatabase database) handler) {
     var database = getDatabaseOrThrow();
+    if (database._srQuiesced || database._srClosed) throw _srQuiesced();
 
     var transactionId = argumentsMap[paramTransactionId] as int?;
     return database.handleTransactionId(transactionId, () => handler(database));
@@ -780,6 +833,12 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
         return await _wrapGlobalHandler(handleOpenDatabase);
       case methodCloseDatabase:
         return await _wrapGlobalHandler(handleCloseDatabase);
+      case 'srHost':
+        return <String, Object?>{'hostId': srHostId};
+      case 'srControl':
+        return srControl;
+      case 'srQuiesceClose':
+        return await _wrapGlobalHandler(srHandleQuiesceClose);
 
       case methodQuery:
         return await _wrapSqlHandler(handleQuery);
@@ -828,14 +887,17 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
     var path = argumentsMap['path'] as String;
 
     Map wrapDbId(int id) {
-      return <String, Object?>{'id': id};
+      return <String, Object?>{'id': id, 'srHost': srHostId};
     }
 
     var singleInstance = (argumentsMap['singleInstance'] as bool?) ?? false;
     var readOnly = (argumentsMap['readOnly'] as bool?) ?? false;
+    if (_srQuiescedFamilies.any((f) => _srInFamily(path, f))) {
+      throw _srQuiesced();
+    }
     if (singleInstance) {
       var database = ffiSingleInstanceDbs[path];
-      if (database != null) {
+      if (database != null && !database._srClosed) {
         if (logLevel >= sqfliteLogLevelVerbose) {
           database.logResult(
             result: 'Reopening existing single database $database',
@@ -846,10 +908,13 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
     }
 
     common.CommonDatabase ffiDb;
+    _srPendingOpens++;
     try {
       ffiDb = await sqfliteFfiHandler.openPlatform(argumentsMap);
     } on common.SqliteException catch (e) {
       throw wrapSqlException(e, code: 'open_failed');
+    } finally {
+      _srPendingOpens--;
     }
 
     var id = ++_lastFfiId;
@@ -866,6 +931,60 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
       ffiSingleInstanceDbs[path] = database;
     }
     return wrapDbId(id);
+  }
+
+  /// SR patch: quiesce a family and close the listed handles (plus every other handle of that family
+  /// this helper still has), each after its running statement and with its cursors finalized. Late
+  /// opens of the family and SQL on these handles are refused from now on. Queued SQL waiting behind
+  /// an abandoned transaction is cancelled, not run. The receipt is kept per operation id; a repeat
+  /// returns it unchanged. Per id: 'closed' (now), 'closed_before' (closed earlier through the
+  /// patched close), 'unknown' (never seen here — not evidence of anything).
+  Future<Map<String, Object?>> srHandleQuiesceClose() async {
+    final operationId = argumentsMap['operationId'] as String;
+    final family = argumentsMap['family'] as String;
+    final ids = (argumentsMap['ids'] as List).cast<int>();
+    final previous = _srReceipts[operationId];
+    if (previous != null) return previous;
+    _srQuiescedFamilies.add(family);
+    final targets = <SqfliteFfiDatabase>[
+      for (final db in ffiDbs.values)
+        if (!db._srClosed &&
+            (ids.contains(db.id) || _srInFamily(db.path, family)))
+          db,
+    ];
+    for (final db in targets) {
+      db._srQuiesced = true;
+    }
+    final closedNow = <int>[];
+    for (final db in targets) {
+      // Wait for a statement already running on this handle; queued SQL is cancelled by close().
+      await db._handlerLock.synchronized(() {
+        if (db.singleInstance && ffiSingleInstanceDbs[db.path] == db) {
+          ffiSingleInstanceDbs.remove(db.path);
+          tracker.markClosed(db._ffiDb);
+        }
+        db.close();
+      });
+      closedNow.add(db.id);
+    }
+    final status = <String, String>{
+      for (final id in ids)
+        '$id': closedNow.contains(id)
+            ? 'closed'
+            : (ffiDbs[id]?._srClosed ?? false)
+            ? 'closed_before'
+            : 'unknown',
+    };
+    final receipt = <String, Object?>{
+      'operationId': operationId,
+      'hostId': srHostId,
+      'family': family,
+      'status': status,
+      'closedIds': closedNow,
+      'pendingOpens': _srPendingOpens,
+    };
+    _srReceipts[operationId] = receipt;
+    return receipt;
   }
 
   /// Handle close database.

@@ -81,3 +81,31 @@ Dart 임시 허용 43개를 제거하고 native C 63개는 byte 그대로 둔다
   - native `detachedOwners(family)`: 없어진 engine마다 handle id 목록과 `provable`(표시 안 된 연결=열기 도중, 또는 drain/exchange=교환 도중이면 false).
   - provable인 owner마다: 이름으로 helper port 조회 → ping 2초 → 그 helper에 `closeDatabase(id)`(handle마다 2초, 미커밋 transaction은 rollback; "not found"는 이미 닫힘) → 모두 확인되면 native `releaseDetached(owner, family)`가 그 owner의 그 family lease만 해제(쓰기 → 연결). 살아 있는(attached) owner·다른 family·provable 아닌 owner는 native가 거절한다. 실패하면 그대로 둔다(다음 Busy에서 다시 시도).
   - 해제했으면 막혔던 단계를 한 번 더 시도한다. 진단 `SR_U2 {"event":"dbLease","stage":"orphan_closed"|"orphan_kept","owners","handles","skipped","ms"}` — 이름·경로·계정 없음.
+
+## B2-1 회수 기반 (2026-11-08, Astra `astra-orphandb.md` B2 / 구현 방식 결정 (가))
+
+c202d49b 검수 반려(activity·미완료 cursor를 helper ACK로 덮음, 회수 조정 범위)와 Astra 재설계에 따른 첫 묶음이다. **B2-1 단독은 B2 완료가 아니다**(B2-2 raw worker, B2-3 pending·borrowed·scope 복구가 남음).
+
+- **고정 사본:** `third_party/sqflite_common_ffi`(2.4.3, 원본 해시·라이선스·`SR_PATCHES.md`), `pubspec.yaml` `dependency_overrides`. 업그레이드 없음(lock은 이 패키지 source만 바뀜).
+- **helper 안(패치 P1~P6):**
+  - close는 모든 cursor statement를 먼저 닫는다(정상 close·AppExit·회수 공통).
+  - open 응답에 helper host id. 열기 도중 수를 센다.
+  - `srQuiesceClose(operationId, family, ids)`: 그 family의 새 open·대상 handle의 SQL을 거절하고, 실행 중 statement 뒤에 닫는다. 버려진 transaction 뒤 대기 SQL은 실행하지 않고 취소한다.
+  - 영수증(`closed`/`closed_before`/`unknown`)을 operation id별로 보관한다(같은 id 재요청 = 같은 영수증, "not found"는 증거 아님).
+  - spawn 직후 첫 요청 전에 control port·terminate capability를 helper에 등록한다(onExit 기반. 자동 회수는 kill을 쓰지 않는다).
+- **native(`DatabaseBridge`):**
+  - write lease는 그것을 얻은 connection을 부모로 기억한다.
+  - handle 태그는 `handle:<host>:<id>`.
+  - `dbReclaimClaim`: family별 프로세스 공용 claim. 살아 있는 claimant면 Busy. claimant engine이 없어졌으면 **같은 operation id**로 인계. timeout으로 아무것도 풀지 않는다.
+  - `dbReclaimFinish(claimId, owner, family, host, closedIds)`: 현재 claim·detached owner만 처리한다. 그 host의 그 id handle connection과 그 위의 write만 반환한다(옛 claim id·live owner·다른 host·activity·열기 도중·drain/exchange는 그대로).
+  - `dbReclaimDone`·`dbReclaimResult`로 family별 결과를 남긴다.
+- **회수 흐름(`OrphanDbRecovery`):**
+  1. claim
+  2. detachedOwners
+  3. owner별 helper ping → `srHost`
+  4. 그 host의 handle id로 `srQuiesceClose`
+  5. 영수증의 closed id만 finish
+  6. claim 해제(실제 반환 건수 기록)
+
+  같은 owner에 activity(번호판 raw worker 등)가 남아도 helper writer는 닫혀 일반 쓰기는 회복되지만, activity 보호는 남아 파일 교환은 계속 거절된다.
+- **SQL 자동 재시도:** 아무것도 하지 않고 잠금에 걸린 문장만 한 번 한다(autocommit 단일 문장, BEGIN). transaction 안·batch는 재시도하지 않고 호출자에게 돌려준다(중복 쓰기 방지).

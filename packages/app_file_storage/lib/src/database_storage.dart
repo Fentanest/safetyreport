@@ -115,25 +115,44 @@ class DatabaseStorage {
     } catch (_) {}
   }
 
-  /// Process-wide, per-family reclaim claim (native). Null while another
-  /// engine or isolate is reclaiming the same family.
-  static Future<String?> reclaimClaim(String path) async {
+  /// Process-wide, per-family reclaim claim (native): `{claimId, operationId, takeover}`, or null while
+  /// a live engine holds it. A dead claimant's claim is taken over with the same operation id.
+  static Future<Map<String, Object?>?> reclaimClaim(String path) async {
     try {
-      return await _call('dbReclaimClaim', {'path': path}) as String;
+      final r = await _call('dbReclaimClaim', {'path': path}) as Map;
+      return {for (final e in r.entries) '${e.key}': e.value};
     } on DatabaseStorageBusy {
       return null;
     }
   }
 
-  static Future<void> reclaimDone(String token) =>
-      _call('dbReclaimDone', {'token': token});
+  static Future<void> reclaimDone(String claimId, int released) =>
+      _call('dbReclaimDone', {'claimId': claimId, 'released': released});
+
+  /// Releases, under a current claim, only the leases of [owner] that [hostId]'s close receipt proves
+  /// (the listed closed handle ids and the writes taken on them). Returns tokens released.
+  static Future<int> reclaimFinish({
+    required String claimId,
+    required String owner,
+    required String path,
+    required String hostId,
+    required List<int> closedIds,
+  }) async =>
+      await _call('dbReclaimFinish', {
+            'claimId': claimId,
+            'owner': owner,
+            'path': path,
+            'hostId': hostId,
+            'closedIds': closedIds,
+          })
+          as int;
 
   /// This engine's lease owner id (Android). Names its SQLite helper port.
   static Future<String?> engineOwner() async =>
       Platform.isAndroid ? await _call('dbOwner', {}) as String? : null;
 
   /// Destroyed engines still holding leases on [path]'s family:
-  /// `{owner, handles: [helper db ids], provable}`.
+  /// `{owner, handles: [{host, id}], remaining: {...}, provable}`.
   static Future<List<Map<String, Object?>>> detachedOwners(String path) async {
     if (!Platform.isAndroid) return const [];
     final rows = await _call('dbDetachedOwners', {'path': path}) as List;
@@ -143,10 +162,6 @@ class DatabaseStorage {
     ];
   }
 
-  /// Releases [owner]'s leases on [path]'s family. Native refuses a live
-  /// (attached) owner or one whose leases are not all tied to closed handles.
-  static Future<int> releaseDetached(String owner, String path) async =>
-      await _call('dbReleaseDetached', {'owner': owner, 'path': path}) as int;
   static bool _listening = false;
   static Future<dynamic> _call(
     String method,
@@ -561,9 +576,14 @@ class DatabaseStorage {
           // Tie the native connection lease to this helper db id, so a
           // destroyed engine's handle can be closed by its helper and only
           // then released (reclaim). An untagged lease stays fail-closed.
-          if (Platform.isAndroid && connection.id != null) {
+          final host = result['srHost'];
+          if (Platform.isAndroid && connection.id != null && host is String) {
             try {
-              await _call('dbTag', {'token': connection.id, 'sqliteId': id});
+              await _call('dbTag', {
+                'token': connection.id,
+                'hostId': host,
+                'sqliteId': id,
+              });
             } catch (_) {}
           }
           connection.borrowed?.handles[(backend, id)] = () async {
@@ -612,6 +632,8 @@ class DatabaseStorage {
         method,
         arguments,
         h.connection.family,
+        // Retrying can duplicate a write only inside a transaction or a batch.
+        retryable: begin || (h.transaction == null && method != 'batch'),
       );
       if (begin) {
         h.transaction = guard;
@@ -652,12 +674,17 @@ Future<dynamic> _invokeSql(
   SqfliteInvokeHandler port,
   String method,
   Object? arguments,
-  String family,
-) async {
+  String family, {
+  required bool retryable,
+}) async {
   try {
     return await port.invokeMethod<dynamic>(method, arguments);
   } catch (e) {
-    if (!_isLocked(e) || !await DatabaseStorage._reclaim(family)) rethrow;
+    // Only a statement that did nothing before it hit the lock is retried, once: an autocommit
+    // single statement or the BEGIN of a transaction. Inside a transaction or a batch the error goes
+    // back to the caller (the transaction rolls back) — a retry there could repeat earlier writes.
+    if (!retryable || !_isLocked(e)) rethrow;
+    if (!await DatabaseStorage._reclaim(family)) rethrow;
     return port.invokeMethod<dynamic>(method, arguments);
   }
 }

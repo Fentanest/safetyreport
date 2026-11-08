@@ -9,6 +9,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Platform, pid;
+import 'dart:math' as math;
 import 'dart:isolate';
 import 'dart:ui' show IsolateNameServer;
 
@@ -47,36 +48,76 @@ class OwnerHelperPortServer implements SqfliteFfiIsolatePortServer {
 }
 
 /// Where orphan leases are listed and released (native DatabaseBridge on Android; fakes in tests).
+/// [releaseDetached] is the all-or-nothing release older fakes model; the native source instead
+/// implements [ReceiptLeaseSource] and releases only what a helper receipt proves.
 abstract class OrphanLeaseSource {
   Future<List<Map<String, Object?>>> detachedOwners(String family);
   Future<int> releaseDetached(String owner, String family);
 }
 
-class _NativeOrphanLeaseSource implements OrphanLeaseSource {
+/// Releases, under a claim, only the leases a helper close receipt proves (B2-1).
+abstract class ReceiptLeaseSource implements OrphanLeaseSource {
+  Future<int> finish(
+    ReclaimClaim claim,
+    String owner,
+    String family,
+    String hostId,
+    List<int> closedIds,
+  );
+}
+
+class _NativeOrphanLeaseSource implements ReceiptLeaseSource {
   const _NativeOrphanLeaseSource();
   @override
   Future<List<Map<String, Object?>>> detachedOwners(String family) =>
       DatabaseStorage.detachedOwners(family);
   @override
   Future<int> releaseDetached(String owner, String family) =>
-      DatabaseStorage.releaseDetached(owner, family);
+      throw UnsupportedError('receipt_required');
+  @override
+  Future<int> finish(
+    ReclaimClaim claim,
+    String owner,
+    String family,
+    String hostId,
+    List<int> closedIds,
+  ) => DatabaseStorage.reclaimFinish(
+    claimId: claim.id,
+    owner: owner,
+    path: family,
+    hostId: hostId,
+    closedIds: closedIds,
+  );
+}
+
+class ReclaimClaim {
+  const ReclaimClaim(this.id, this.operationId);
+  final String id;
+
+  /// Same across a takeover, so the helper answers a repeated close with the stored receipt.
+  final String operationId;
 }
 
 /// Process-wide, per-family reclaim coordination across engines/isolates.
 abstract class ReclaimClaims {
-  /// A token, or null while someone else holds this family's claim.
-  Future<Object?> acquire(String family);
-  Future<void> release(Object token);
+  /// A claim, or null while someone else (alive) holds this family's claim.
+  Future<ReclaimClaim?> acquire(String family);
+  Future<void> release(ReclaimClaim claim, int released);
 }
 
-/// Android: native DatabaseBridge claim (dropped automatically if the claiming engine is destroyed).
+/// Android: native DatabaseBridge claim (a dead claimant's claim is taken over with the same operation).
 class _NativeClaims implements ReclaimClaims {
   const _NativeClaims();
   @override
-  Future<Object?> acquire(String family) => DatabaseStorage.reclaimClaim(family);
+  Future<ReclaimClaim?> acquire(String family) async {
+    final c = await DatabaseStorage.reclaimClaim(family);
+    if (c == null) return null;
+    return ReclaimClaim(c['claimId'] as String, c['operationId'] as String);
+  }
+
   @override
-  Future<void> release(Object token) =>
-      DatabaseStorage.reclaimDone(token as String);
+  Future<void> release(ReclaimClaim claim, int released) =>
+      DatabaseStorage.reclaimDone(claim.id, released);
 }
 
 /// Elsewhere (host): an IsolateNameServer name is atomic and shared by every isolate of the process.
@@ -84,21 +125,24 @@ class _NameServerClaims implements ReclaimClaims {
   final _ports = <String, ReceivePort>{};
   String _name(String family) => 'sr.orphan_reclaim.${family.hashCode}';
   @override
-  Future<Object?> acquire(String family) async {
+  Future<ReclaimClaim?> acquire(String family) async {
     final port = ReceivePort();
     if (!IsolateNameServer.registerPortWithName(port.sendPort, _name(family))) {
       port.close();
       return null;
     }
     _ports[family] = port;
-    return family;
+    final r = math.Random.secure();
+    return ReclaimClaim(
+      family,
+      List.generate(16, (_) => r.nextInt(256).toRadixString(16)).join(),
+    );
   }
 
   @override
-  Future<void> release(Object token) async {
-    final family = token as String;
-    IsolateNameServer.removePortNameMapping(_name(family));
-    _ports.remove(family)?.close();
+  Future<void> release(ReclaimClaim claim, int released) async {
+    IsolateNameServer.removePortNameMapping(_name(claim.id));
+    _ports.remove(claim.id)?.close();
   }
 }
 
@@ -115,8 +159,11 @@ class OrphanDbRecovery {
 
   static const step = Duration(seconds: 2);
 
+  /// The helper waits for a statement already running on the handle before closing it.
+  static const closeStep = Duration(seconds: 10);
+
   /// How long a caller waits for another engine's reclaim of the same family.
-  static const claimWait = Duration(seconds: 10);
+  static const claimWait = Duration(seconds: 15);
 
   /// Optional synchronous observer for tests (SR_U2 line).
   @visibleForTesting
@@ -139,43 +186,46 @@ class OrphanDbRecovery {
   }
 
   static Future<bool> _claimed(String family) async {
-    var token = await claims.acquire(family);
-    if (token == null) {
+    var claim = await claims.acquire(family);
+    if (claim == null) {
       final until = DateTime.now().add(claimWait);
-      while (token == null && DateTime.now().isBefore(until)) {
+      while (claim == null && DateTime.now().isBefore(until)) {
         await Future<void>.delayed(const Duration(milliseconds: 50));
-        token = await claims.acquire(family);
+        claim = await claims.acquire(family);
       }
-      if (token == null) return false;
-      await claims.release(token);
+      if (claim == null) return false;
+      await claims.release(claim, 0);
       return true; // another engine/isolate just ran this family's reclaim
     }
+    var released = 0;
     try {
-      return await _reclaim(family);
+      released = await _reclaim(family, claim);
+      return released > 0;
     } finally {
       try {
-        await claims.release(token);
+        await claims.release(claim, released);
       } catch (_) {}
     }
   }
 
-  static Future<bool> _reclaim(String family) async {
+  static Future<int> _reclaim(String family, ReclaimClaim claim) async {
     final started = DateTime.now();
     final owners = await source.detachedOwners(family);
-    if (owners.isEmpty) return false;
-    var closedOwners = 0, closedHandles = 0, skipped = 0;
+    if (owners.isEmpty) return 0;
+    final receiptSource = source is ReceiptLeaseSource
+        ? source as ReceiptLeaseSource
+        : null;
+    var releasedTokens = 0, closedOwners = 0, closedHandles = 0, skipped = 0;
     for (final row in owners) {
       final owner = row['owner'];
       final handles = row['handles'];
-      final cursors = row['cursors'] ?? const [];
-      // Dart-side guard as well as native: only an owner whose every lease is a SQLite handle its own
-      // helper can close. No handle (e.g. only an activity that may cover a raw worker) proves nothing.
-      if (owner is! String ||
-          handles is! List ||
-          handles.isEmpty ||
-          cursors is! List ||
-          row['provable'] != true ||
-          (row['activity'] ?? 0) != 0) {
+      if (owner is! String || handles is! List || handles.isEmpty) {
+        skipped++; // no SQLite handle a helper can close proves nothing (e.g. only an activity guard)
+        continue;
+      }
+      // An all-or-nothing source may release only a fully provable owner.
+      if (receiptSource == null &&
+          (row['provable'] != true || (row['activity'] ?? 0) != 0)) {
         skipped++;
         continue;
       }
@@ -189,51 +239,55 @@ class OrphanDbRecovery {
         skipped++;
         continue;
       }
-      var acknowledged = true;
-      // Unfinished paged cursors keep their statement — and the file — open after a plain close.
-      for (final c in cursors) {
-        if (c is! Map) {
-          acknowledged = false;
-          break;
-        }
-        try {
-          await helper
-              .handle(
-                FfiMethodCall('queryCursorNext', {
-                  'id': c['handle'],
-                  'cursorId': c['cursor'],
-                  'cancel': true,
-                  'transactionId': -1, // past a transaction the dead engine left open
-                }),
-              )
-              .timeout(step);
-        } catch (e) {
-          if (!e.toString().contains('not found')) {
-            acknowledged = false;
-            break;
-          }
-        }
-      }
-      for (final id in handles) {
-        if (!acknowledged) break;
-        try {
-          await helper
-              .handle(FfiMethodCall('closeDatabase', {'id': id}))
-              .timeout(step);
-          closedHandles++;
-        } catch (e) {
-          // "Database N not found": that handle is already closed in its helper.
-          if (!e.toString().contains('not found')) acknowledged = false;
-        }
-      }
-      if (!acknowledged) {
-        skipped++;
-        continue;
-      }
       try {
-        // Only what native actually released counts (another engine may have finished it first).
-        if (await source.releaseDetached(owner, family) > 0) closedOwners++;
+        final host =
+            (await helper
+                    .handle(const FfiMethodCall('srHost'))
+                    .timeout(step)
+                as Map)['hostId']
+                as String;
+        // Handles listed for another helper (another host id) are not this helper's to close.
+        final ids = <int>[
+          for (final h in handles)
+            if (h is int) h else if (h is Map && h['host'] == host) h['id'] as int,
+        ];
+        if (ids.isEmpty) {
+          skipped++;
+          continue;
+        }
+        final receipt =
+            await helper
+                    .handle(
+                      FfiMethodCall('srQuiesceClose', {
+                        'operationId': '${claim.operationId}:$owner',
+                        'family': family,
+                        'ids': ids,
+                      }),
+                    )
+                    .timeout(closeStep)
+                as Map;
+        if (receipt['hostId'] != host) {
+          skipped++;
+          continue;
+        }
+        final status = receipt['status'] as Map;
+        final closed = [
+          for (final id in ids)
+            if (status['$id'] == 'closed' || status['$id'] == 'closed_before')
+              id,
+        ];
+        closedHandles += closed.length;
+        final released = receiptSource != null
+            ? await receiptSource.finish(claim, owner, family, host, closed)
+            : (closed.length == ids.length
+                  ? await source.releaseDetached(owner, family)
+                  : 0);
+        releasedTokens += released;
+        if (released > 0) closedOwners++;
+        if (closed.length < ids.length) skipped++;
       } catch (_) {
+        // No receipt (timeout, lost reply, refused): nothing is released; the same operation id
+        // asks the helper again on the next attempt and gets the stored receipt.
         skipped++;
       }
     }
@@ -244,7 +298,7 @@ class OrphanDbRecovery {
       skipped: skipped,
       ms: DateTime.now().difference(started).inMilliseconds,
     );
-    return closedOwners > 0;
+    return releasedTokens;
   }
 
   static void _emit(

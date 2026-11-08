@@ -114,6 +114,14 @@ Future<SqfliteIsolate> createIsolate(
   // this lets us communicate with it. we’ll always use this port to
   // send it messages.
   var sendPort = (await ourFirstReceivePort.first) as SendPort;
+  // SR patch: register the helper's control (port + terminate capability) with the helper itself
+  // before any open request can reach it, for an observed-onExit termination path.
+  sendPort.send({
+    'srControl': [
+      spawnedIsolate.controlPort,
+      spawnedIsolate.terminateCapability,
+    ],
+  });
 
   if (portServer != null && !portServer.registerPort(sendPort)) {
     // Another isolate registered its port first, use it if alive.
@@ -168,6 +176,10 @@ Future _isolate(List<dynamic> args) async {
     // devPrint('msg: $msg');
     // Handle message asynchronously
     unawaited(() async {
+      if (msg is Map && msg.containsKey('srControl')) {
+        srControl = (msg['srControl'] as List).cast<Object?>();
+        return;
+      }
       if (msg is Map) {
         var sendPort = msg['sendPort'];
 
