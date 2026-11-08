@@ -35,6 +35,14 @@ abstract class SqfliteFfiIsolatePortServer {
   bool unregisterPort();
 }
 
+/// SR patch P6b: a port server that also has the helpers it registers observed by something that outlives
+/// the spawning isolate. Called once for the helper [createIsolate] returns, before any request (so before
+/// the first open) is sent to it. A failure leaves the helper unobserved (its leases then need a receipt).
+abstract class SrHelperSpawnObserver {
+  /// Registers [helper] (whose request port is [requestPort]) with the observer.
+  Future<void> srHelperSpawned(Isolate helper, SendPort requestPort);
+}
+
 /// Sqflite isolate.
 class SqfliteIsolate {
   /// Sqflite isolate.
@@ -133,6 +141,14 @@ Future<SqfliteIsolate> createIsolate(
     }
     // The registered port was dead and has been unregistered, use ours.
     portServer.registerPort(sendPort);
+  }
+  if (portServer is SrHelperSpawnObserver) {
+    try {
+      await (portServer as SrHelperSpawnObserver).srHelperSpawned(
+        spawnedIsolate,
+        sendPort,
+      );
+    } catch (_) {}
   }
   return SqfliteIsolate(sendPort: sendPort);
 }

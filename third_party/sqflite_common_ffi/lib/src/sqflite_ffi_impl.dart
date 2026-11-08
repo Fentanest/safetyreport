@@ -14,6 +14,8 @@ import 'package:synchronized/synchronized.dart';
 import 'database_tracker.dart'
     if (dart.library.js_interop) 'database_tracker_web.dart';
 import 'import.dart';
+import 'sr_canonical_io.dart'
+    if (dart.library.js_interop) 'sr_canonical_web.dart';
 import 'sqflite_ffi_impl_io.dart'
     if (dart.library.js_interop) 'sqflite_ffi_impl_web.dart';
 
@@ -59,11 +61,14 @@ var _srPendingOpens = 0;
 /// first open request, for an observed-onExit termination path.
 List<Object?>? srControl;
 
+/// Compared on the real files (P2b): a symlinked directory or file is the same family.
 bool _srInFamily(String? path, String family) {
   if (path == null) return false;
   if (path == family) return true;
-  return dirname(path) == dirname(family) &&
-      basename(path).startsWith('${basename(family)}.');
+  final real = srCanonicalPath(path), base = srCanonicalPath(family);
+  if (real == base) return true;
+  return dirname(real) == dirname(base) &&
+      basename(real).startsWith('${basename(base)}.');
 }
 
 SqfliteFfiException _srQuiesced() => SqfliteFfiException(

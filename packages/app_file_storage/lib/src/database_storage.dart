@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 import 'package:sqflite_common/sqlite_api.dart';
 import 'package:sqflite_common/sqflite_logger.dart'
@@ -124,6 +125,13 @@ class DatabaseStorage {
     } on DatabaseStorageBusy {
       return null;
     }
+  }
+
+  /// The family's last finished reclaim (native keeps it per family), or null.
+  static Future<Map<String, Object?>?> reclaimResult(String path) async {
+    final r = await _call('dbReclaimResult', {'path': path});
+    if (r is! Map) return null;
+    return {for (final e in r.entries) '${e.key}': e.value};
   }
 
   static Future<void> reclaimDone(String claimId, int released) =>
@@ -632,8 +640,15 @@ class DatabaseStorage {
         method,
         arguments,
         h.connection.family,
-        // Retrying can duplicate a write only inside a transaction or a batch.
-        retryable: begin || (h.transaction == null && method != 'batch'),
+        // Only a call that provably did nothing (Reviewer(sol) b21-c97b3db0 P1): one statement — a lone
+        // BEGIN, or a single autocommit statement, which SQLite rolls back whole when it fails. A call
+        // with several statements may have committed its first ones before the lock; it goes back to the
+        // caller, as does anything inside a transaction, a batch or a cursor.
+        retryable:
+            _retryMethods.contains(method) &&
+            cursorId == null &&
+            (begin || h.transaction == null) &&
+            isSingleSqlStatement(args['sql'] as String? ?? ''),
       );
       if (begin) {
         h.transaction = guard;
@@ -652,7 +667,10 @@ class DatabaseStorage {
         retained = true;
         // An unfinished cursor keeps its statement (and the file) open after a
         // plain close; reclaim cancels it by id first, or stays fail-closed.
-        await _tag(guard, 'cursor', {'sqliteId': id, 'cursorId': result['cursorId']});
+        await _tag(guard, 'cursor', {
+          'sqliteId': id,
+          'cursorId': result['cursorId'],
+        });
       }
       if (method == 'queryCursorNext' &&
           (args['cancel'] == true ||
@@ -665,6 +683,69 @@ class DatabaseStorage {
       if (!retained) await guard.close();
     }
   }
+}
+
+const _retryMethods = {'execute', 'insert', 'update', 'query'};
+
+/// Whether [sql] holds exactly one statement: no further statement after a `;` outside string literals,
+/// quoted names and comments. Conservative — a trigger body (`BEGIN ... ; ... END`) counts as several, so
+/// it is never retried.
+@visibleForTesting
+bool isSingleSqlStatement(String sql) {
+  var statements = 0, inStatement = false;
+  var i = 0;
+  while (i < sql.length) {
+    final c = sql[i];
+    if (c == '-' && i + 1 < sql.length && sql[i + 1] == '-') {
+      final end = sql.indexOf('\n', i);
+      i = end < 0 ? sql.length : end + 1;
+      continue;
+    }
+    if (c == '/' && i + 1 < sql.length && sql[i + 1] == '*') {
+      final end = sql.indexOf('*/', i + 2);
+      if (end < 0) return false; // unterminated: not provably one statement
+      i = end + 2;
+      continue;
+    }
+    if (c == ';') {
+      inStatement = false;
+      i++;
+      continue;
+    }
+    if (c.trim().isEmpty) {
+      i++;
+      continue;
+    }
+    if (!inStatement) {
+      statements++;
+      inStatement = true;
+      if (statements > 1) return false;
+    }
+    final close = switch (c) {
+      "'" => "'",
+      '"' => '"',
+      '`' => '`',
+      '[' => ']',
+      _ => null,
+    };
+    if (close != null) {
+      var j = i + 1;
+      while (true) {
+        final k = sql.indexOf(close, j);
+        if (k < 0) return false; // unterminated literal
+        // '' inside a literal (and "" / `` inside a name) is an escaped quote
+        if (close != ']' && k + 1 < sql.length && sql[k + 1] == close) {
+          j = k + 2;
+          continue;
+        }
+        i = k + 1;
+        break;
+      }
+      continue;
+    }
+    i++;
+  }
+  return statements == 1;
 }
 
 /// SQL that waited out busy_timeout on a lock may be held by a destroyed
@@ -716,6 +797,7 @@ class _CoordinatedFactory with SqfliteDatabaseFactoryMixin {
       throw UnsupportedError('nullable_database_path');
     }
   }
+
   @override
   Future<T> wrapDatabaseException<T>(Future<T> Function() action) =>
       backend is SqfliteDatabaseFactory

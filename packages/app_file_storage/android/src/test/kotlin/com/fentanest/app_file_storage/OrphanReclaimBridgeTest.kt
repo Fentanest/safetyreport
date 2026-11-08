@@ -71,6 +71,10 @@ class OrphanReclaimBridgeTest {
         call("e1","dbReclaimDone",mapOf("claimId" to first["claimId"]!!,"released" to 2))
         @Suppress("UNCHECKED_CAST") val result=call("e2","dbReclaimResult",mapOf("path" to db.path)) as Map<String,Any>
         assertEquals(first["operationId"],result["operationId"]);assertEquals(2,result["released"])
+        // A waiter that only took the claim to end it (ran nothing) keeps that result for later waiters.
+        val waiter=claim("e2");call("e2","dbReclaimDone",mapOf("claimId" to waiter["claimId"]!!,"released" to -1))
+        @Suppress("UNCHECKED_CAST") val kept=call("e2","dbReclaimResult",mapOf("path" to db.path)) as Map<String,Any>
+        assertEquals(first["operationId"],kept["operationId"]);assertEquals(2,kept["released"])
         // The claimant engine dies mid-reclaim: the claim is taken over with the same operation id; the old claim id is stale.
         val dying=claim("gone")
         DatabaseBridge.attach("gone") // still alive: no takeover

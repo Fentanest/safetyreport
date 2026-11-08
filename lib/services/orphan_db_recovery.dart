@@ -18,7 +18,8 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart'
     show SqfliteFfiIsolatePortServer;
 // The helper protocol client of the pinned sqflite_common_ffi (2.4.3).
 // ignore: implementation_imports
-import 'package:sqflite_common_ffi/src/isolate.dart' show SqfliteIsolate;
+import 'package:sqflite_common_ffi/src/isolate.dart'
+    show SqfliteIsolate, SrHelperSpawnObserver;
 // ignore: implementation_imports
 import 'package:sqflite_common_ffi/src/method_call.dart' show FfiMethodCall;
 
@@ -29,8 +30,23 @@ const sqliteHelperPortPrefix = 'sr.sqlite_helper.';
 
 /// One SQLite helper per engine, as before ([lookupPort] is always null), but its request port is
 /// published under this engine's owner id so a later engine can ask it to close what it left open.
-class OwnerHelperPortServer implements SqfliteFfiIsolatePortServer {
+class OwnerHelperPortServer
+    implements SqfliteFfiIsolatePortServer, SrHelperSpawnObserver {
   OwnerHelperPortServer(this.owner);
+
+  /// Before the first open (P6b): the helper is watched by the process-wide [HelperExitObserver], which
+  /// outlives this engine's root, so its exit stays on record for a later reclaim.
+  @override
+  Future<void> srHelperSpawned(Isolate helper, SendPort requestPort) async {
+    final host =
+        (await SqfliteIsolate(sendPort: requestPort)
+                    .handle(const FfiMethodCall('srHost'))
+                    .timeout(OrphanDbRecovery.step)
+                as Map)['hostId']
+            as String;
+    await HelperExitObserver.watch(host, helper);
+  }
+
   final String owner;
   String get _name => '$sqliteHelperPortPrefix$owner';
 
@@ -45,6 +61,141 @@ class OwnerHelperPortServer implements SqfliteFfiIsolatePortServer {
 
   @override
   bool unregisterPort() => IsolateNameServer.removePortNameMapping(_name);
+}
+
+/// B2-1 (Astra 구현 방식 결정 2, Reviewer(sol) b21-c97b3db0 P2): one observer isolate per process records
+/// the real exit of every SQLite helper registered with it. It is not tied to any engine's root (a destroyed
+/// engine's spawned isolates live on, as the helper itself does), so a helper's exit observed after its
+/// engine and even after the reclaiming caller are gone can still be looked up. Only an observed exit counts:
+/// a dead port, a kill request or a timeout is never evidence. If the observer itself is gone, nothing is on
+/// record and the leases stay held.
+class HelperExitObserver {
+  static const portName = 'sr.helper_exit_observer';
+
+  /// Watches helper [host] through [helper]'s control port. True once the exit listener is installed
+  /// (confirmed by a ping on the same control channel, so the helper was alive and is now watched).
+  static Future<bool> watch(String host, Isolate helper) async {
+    final port = await _observer();
+    if (port == null) return false;
+    final reply = ReceivePort();
+    try {
+      port.send(['watch', host, helper.controlPort, reply.sendPort]);
+      return await reply.first.timeout(
+            OrphanDbRecovery.step,
+            onTimeout: () => false,
+          ) ==
+          true;
+    } finally {
+      reply.close();
+    }
+  }
+
+  /// 'exited' (observed), 'watching' (alive when last seen) or 'unknown' (never registered, observer gone).
+  static Future<String> state(String host) async {
+    final port = IsolateNameServer.lookupPortByName(portName);
+    if (port == null) return 'unknown';
+    final reply = ReceivePort();
+    try {
+      port.send(['state', host, reply.sendPort]);
+      final r = await reply.first.timeout(
+        OrphanDbRecovery.step,
+        onTimeout: () => 'unknown',
+      );
+      return r is String ? r : 'unknown';
+    } finally {
+      reply.close();
+    }
+  }
+
+  static Future<SendPort?> _observer() async {
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final existing = IsolateNameServer.lookupPortByName(portName);
+      if (existing != null) {
+        if (await _alive(existing)) return existing;
+        // A registration left by an observer that is gone: its records are gone too.
+        IsolateNameServer.removePortNameMapping(portName);
+      }
+      final ready = ReceivePort();
+      try {
+        await Isolate.spawn(
+          _observerMain,
+          ready.sendPort,
+          debugName: 'SrHelperExitObserver',
+        );
+        await ready.first.timeout(OrphanDbRecovery.step);
+      } catch (_) {
+      } finally {
+        ready.close();
+      }
+    }
+    return IsolateNameServer.lookupPortByName(portName);
+  }
+
+  static Future<bool> _alive(SendPort port) async {
+    final reply = ReceivePort();
+    try {
+      port.send(['ping', reply.sendPort]);
+      return await reply.first.timeout(
+            OrphanDbRecovery.step,
+            onTimeout: () => false,
+          ) ==
+          true;
+    } finally {
+      reply.close();
+    }
+  }
+}
+
+/// The observer isolate. Registers itself (atomically; a second one quits) and keeps the exit record.
+void _observerMain(SendPort ready) {
+  final requests = ReceivePort(), exits = ReceivePort();
+  if (!IsolateNameServer.registerPortWithName(
+    requests.sendPort,
+    HelperExitObserver.portName,
+  )) {
+    requests.close();
+    exits.close();
+    ready.send(false); // another observer won; the caller uses that one
+    return;
+  }
+  final watching = <String>{}, exited = <String>{};
+  exits.listen((host) {
+    if (host is String) {
+      watching.remove(host);
+      exited.add(host);
+    }
+  });
+  requests.listen((m) async {
+    if (m is! List || m.isEmpty) return;
+    switch (m[0]) {
+      case 'watch':
+        final host = m[1] as String, reply = m[3] as SendPort;
+        final helper = Isolate(m[2] as SendPort);
+        helper.addOnExitListener(exits.sendPort, response: host);
+        // Control messages are handled in order: the ping answer means the listener is installed.
+        final pong = ReceivePort();
+        helper.ping(pong.sendPort, response: true, priority: Isolate.immediate);
+        final alive = await pong.first.timeout(
+          OrphanDbRecovery.step,
+          onTimeout: () => false,
+        );
+        pong.close();
+        if (alive == true && !exited.contains(host)) watching.add(host);
+        reply.send(alive == true);
+      case 'state':
+        final host = m[1] as String;
+        (m[2] as SendPort).send(
+          exited.contains(host)
+              ? 'exited'
+              : watching.contains(host)
+              ? 'watching'
+              : 'unknown',
+        );
+      case 'ping':
+        (m[1] as SendPort).send(true);
+    }
+  });
+  ready.send(true);
 }
 
 /// Where orphan leases are listed and released (native DatabaseBridge on Android; fakes in tests).
@@ -91,11 +242,15 @@ class _NativeOrphanLeaseSource implements ReceiptLeaseSource {
 }
 
 class ReclaimClaim {
-  const ReclaimClaim(this.id, this.operationId);
+  const ReclaimClaim(this.id, this.operationId, {this.takeover = false});
   final String id;
 
   /// Same across a takeover, so the helper answers a repeated close with the stored receipt.
   final String operationId;
+
+  /// The claim was inherited from a claimant that died before finishing (native sets it; diagnostic only:
+  /// a claim acquired after waiting always runs the reclaim, inherited or not).
+  final bool takeover;
 }
 
 /// Process-wide, per-family reclaim coordination across engines/isolates.
@@ -112,7 +267,11 @@ class _NativeClaims implements ReclaimClaims {
   Future<ReclaimClaim?> acquire(String family) async {
     final c = await DatabaseStorage.reclaimClaim(family);
     if (c == null) return null;
-    return ReclaimClaim(c['claimId'] as String, c['operationId'] as String);
+    return ReclaimClaim(
+      c['claimId'] as String,
+      c['operationId'] as String,
+      takeover: c['takeover'] == true,
+    );
   }
 
   @override
@@ -141,8 +300,48 @@ class _NameServerClaims implements ReclaimClaims {
 
   @override
   Future<void> release(ReclaimClaim claim, int released) async {
+    if (released >= 0) {
+      // Each finished round leaves a name (process-wide, outlives this isolate): round n, and whether it
+      // released anything.
+      final family = claim.id;
+      final n = _rounds(family) + 1;
+      final mark = ReceivePort()..close();
+      IsolateNameServer.registerPortWithName(mark.sendPort, _round(family, n));
+      if (released > 0) {
+        IsolateNameServer.registerPortWithName(
+          mark.sendPort,
+          '${_round(family, n)}.released',
+        );
+      }
+    }
     IsolateNameServer.removePortNameMapping(_name(claim.id));
     _ports.remove(claim.id)?.close();
+  }
+
+  static String _round(String family, int n) =>
+      'sr.orphan_reclaim_round.${family.hashCode}.$n';
+
+  static int _rounds(String family) {
+    var n = 0;
+    while (IsolateNameServer.lookupPortByName(_round(family, n + 1)) != null) {
+      n++;
+    }
+    return n;
+  }
+
+  /// The family's last finished round in this process, or null if none.
+  static Map<String, Object?>? result(String family) {
+    final n = _rounds(family);
+    if (n == 0) return null;
+    return {
+      'operationId': 'round-$n',
+      'at': n,
+      'released':
+          IsolateNameServer.lookupPortByName('${_round(family, n)}.released') ==
+              null
+          ? 0
+          : 1,
+    };
   }
 }
 
@@ -188,14 +387,30 @@ class OrphanDbRecovery {
   static Future<bool> _claimed(String family) async {
     var claim = await claims.acquire(family);
     if (claim == null) {
+      final before = await _familyResult(family);
       final until = DateTime.now().add(claimWait);
       while (claim == null && DateTime.now().isBefore(until)) {
         await Future<void>.delayed(const Duration(milliseconds: 50));
         claim = await claims.acquire(family);
       }
       if (claim == null) return false;
-      await claims.release(claim, 0);
-      return true; // another engine/isolate just ran this family's reclaim
+      // The caller we waited for finished this family (a new result since we started waiting): its result
+      // answers us. An inherited claim (that caller died mid-way) or an unknown outcome is not finished:
+      // run the reclaim with it — same operation id, so the helper answers with its stored receipt
+      // (Reviewer(sol) b21-c97b3db0 P2: never close an inherited operation with 0).
+      final after = await _familyResult(family);
+      final finished =
+          !claim.takeover &&
+          after != null &&
+          (before == null ||
+              after['operationId'] != before['operationId'] ||
+              after['at'] != before['at']);
+      if (finished) {
+        try {
+          await claims.release(claim, noRun); // keeps that caller's result
+        } catch (_) {}
+        return ((after['released'] as num?) ?? 0) > 0;
+      }
     }
     var released = 0;
     try {
@@ -205,6 +420,24 @@ class OrphanDbRecovery {
       try {
         await claims.release(claim, released);
       } catch (_) {}
+    }
+  }
+
+  /// Released count for a claim that ran nothing: the family's previous result stays.
+  static const noRun = -1;
+
+  /// The family's last finished reclaim on native (`{operationId, released, at}`); null where unknown.
+  @visibleForTesting
+  static Future<Map<String, Object?>?> Function(String family) familyResult =
+      (family) async => Platform.isAndroid
+      ? DatabaseStorage.reclaimResult(family)
+      : _NameServerClaims.result(family);
+
+  static Future<Map<String, Object?>?> _familyResult(String family) async {
+    try {
+      return await familyResult(family);
+    } catch (_) {
+      return null;
     }
   }
 
@@ -230,26 +463,37 @@ class OrphanDbRecovery {
         continue;
       }
       final port = lookupHelper(owner);
-      if (port == null) {
-        skipped++;
-        continue;
-      }
-      final helper = SqfliteIsolate(sendPort: port);
-      if (!await helper.ping(timeout: step)) {
-        skipped++;
+      final helper = port == null ? null : SqfliteIsolate(sendPort: port);
+      if (helper == null || !await helper.ping(timeout: step)) {
+        // No answering helper: only an exit the observer recorded proves its handles closed.
+        final (released, handlesClosed) = await _byObservedExit(
+          receiptSource,
+          claim,
+          owner,
+          family,
+          handles,
+        );
+        releasedTokens += released;
+        closedHandles += handlesClosed;
+        if (released > 0) {
+          closedOwners++;
+        } else {
+          skipped++;
+        }
         continue;
       }
       try {
         final host =
-            (await helper
-                    .handle(const FfiMethodCall('srHost'))
-                    .timeout(step)
-                as Map)['hostId']
+            (await helper.handle(const FfiMethodCall('srHost')).timeout(step)
+                    as Map)['hostId']
                 as String;
         // Handles listed for another helper (another host id) are not this helper's to close.
         final ids = <int>[
           for (final h in handles)
-            if (h is int) h else if (h is Map && h['host'] == host) h['id'] as int,
+            if (h is int)
+              h
+            else if (h is Map && h['host'] == host)
+              h['id'] as int,
         ];
         if (ids.isEmpty) {
           skipped++;
@@ -299,6 +543,34 @@ class OrphanDbRecovery {
       ms: DateTime.now().difference(started).inMilliseconds,
     );
     return releasedTokens;
+  }
+
+  /// For each host whose exit [HelperExitObserver] recorded, every handle listed for it closed with it (the
+  /// exiting isolate's native finalizers finalize its statements and close its handles). Other hosts, and
+  /// hosts merely silent or unknown to the observer, stay held.
+  static Future<(int, int)> _byObservedExit(
+    ReceiptLeaseSource? receipts,
+    ReclaimClaim claim,
+    String owner,
+    String family,
+    List handles,
+  ) async {
+    if (receipts == null) return (0, 0);
+    final byHost = <String, List<int>>{};
+    for (final h in handles) {
+      if (h is Map && h['host'] is String && h['id'] is int) {
+        byHost.putIfAbsent(h['host'] as String, () => []).add(h['id'] as int);
+      }
+    }
+    var released = 0, closed = 0;
+    for (final e in byHost.entries) {
+      try {
+        if (await HelperExitObserver.state(e.key) != 'exited') continue;
+        released += await receipts.finish(claim, owner, family, e.key, e.value);
+        closed += e.value.length;
+      } catch (_) {}
+    }
+    return (released, closed);
   }
 
   static void _emit(

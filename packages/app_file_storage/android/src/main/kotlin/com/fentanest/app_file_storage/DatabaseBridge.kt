@@ -48,11 +48,13 @@ internal object DatabaseBridge {
     }
     private fun currentClaim(claimId:String):Pair<File,Claim> =
         claims.entries.firstOrNull { it.value.id==claimId }?.toPair() ?: throw IllegalStateException("database_claim_stale")
-    /** Ends the claim; the family's result is kept for engines that waited on it. */
+    /** Ends the claim; the family's result is kept for engines that waited on it (not for a run-less claim). */
     @Synchronized fun claimDone(claimId:String,released:Int) {
         val (family,claim)=claims.entries.firstOrNull { it.value.id==claimId }?.toPair() ?: return
         claims.remove(family)
-        results[family]=mapOf("operationId" to claim.operationId,"released" to released,"at" to System.currentTimeMillis())
+        // A negative count: the claimant only waited for another caller and ran nothing; that caller's
+        // result stays the family's result (Reviewer(sol) b21-c97b3db0 P2).
+        if(released>=0) results[family]=mapOf("operationId" to claim.operationId,"released" to released,"at" to System.currentTimeMillis())
     }
     @Synchronized fun claimResult(family:File):Map<String,Any>? = results[family]
 
