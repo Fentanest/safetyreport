@@ -158,4 +158,9 @@ S20 14번(엔진 반복 생성·종료)에서 끝난 engine의 helper가 communi
 - **반드시 도는 회수 시점(계약 7):** 새 engine의 helper가 처음 생길 때 개인 family(일반·데모)를 회수한다(`reclaimAtEngineStart`). 끝난 engine들의 native lease가 Busy 없이 다음 engine 시작에서 반환된다. 이어서 어떤 lease도 가리키지 않는 종료 기록은 관찰자에서 지운다. 마지막 engine이 끝난 뒤 다음 engine이 없으면 그 lease는 다음 시작까지 남는다(증거는 있음).
 - 외부 회수는 그대로 claim·영수증을 따른다. 자기 정리는 lease 반환·교환 인계를 직접 허가하지 않는다. drain/exchange는 파일 실행열 barrier와 adopt→복구 절차를 그대로 거친다.
 - host 기본값은 자기 정리 끔(`srSelfCleanupOnCreatorExit`, P9 helper)이다. 외부 회수 시험이 "끝난 engine의 helper가 자원을 쥔 채 남는" 상황을 그대로 쓰도록 하려는 것이다. B2-4 시험은 engine isolate에서 켠다.
+- **B2-3 수정 2회차(Reviewer(sol) 재검수 c781de7c, B2-4 위):**
+  - **P9 helper도 증거를 넘기고 끝난다(P9b):** 자기 정리를 끈 helper(host 기본)도 끝나기 전에 닫은 handle·예약·raw worker 상태를 종료 관찰자에 넘기고 수락을 받는다. 수락이 없으면 영수증을 가진 채 남아 나중에 다시 시도한다. 2초 유예 종료가 끝난 raw worker의 유일한 닫힘 영수증을 버리던 문제를 막는다. helper 종료 자체는 여전히 worker 증거가 아니다.
+  - **복구 성공은 scope가 끝난 뒤에:** 넘겨받은 scope의 복구가 성공해도, drain/exchange 해제까지 끝난 뒤에야 성공을 알린다. caller의 한 번 재시도가 아직 drain이 남은 때에 쓰이지 않는다. 해제가 실패하면 그 scope 상태(같은 토큰)를 남기고, 다음 회수가 scope를 다시 실행한다(기록은 이미 복구됐으므로 body는 바로 끝나고 해제를 다시 시도).
+  - **비개인 DB writer:** B2-4 자기 정리(Android 기본)가 끝난 engine의 helper가 쥔 모든 DB(community 포함)를 닫는다. host 기본(P9 helper)에는 해당하지 않는다.
+  - **회수 중 helper 종료:** 자기 정리를 마친 helper가 회수 대화 도중 끝나면, helper가 답하지 않은 경우에 한해 종료 관찰자의 기록을 잠깐(최대 `step`) 기다렸다가 종료 증거로 이어 간다. 이미 닫힌 자원에 대해 "회수 0"으로 답하지 않는다.
 

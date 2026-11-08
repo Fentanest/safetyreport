@@ -258,23 +258,26 @@ void _srOnCreatorExit() {
 Future<void> _srCleanUpAndEnd() async {
   final record = await srSelfClose();
   record['workers'] = await srRawQuiesceAll();
-  while (true) {
-    final port = _srEvidencePort;
-    // No observer: nothing outside relies on this helper's receipts.
-    if (port == null) break;
-    final ack = ReceivePort();
-    port.send(['prepare', srHostId, record, ack.sendPort]);
-    final ok = await ack.first.timeout(
-      const Duration(seconds: 5),
-      onTimeout: () => false,
-    );
-    ack.close();
-    if (ok == true) break;
-    await Future<void>.delayed(
-      const Duration(seconds: 5),
-    ); // keep the receipts until it is accepted
+  while (!await _srHandOver(record)) {
+    // Not accepted: keep the receipts and try again.
+    await Future<void>.delayed(const Duration(seconds: 5));
   }
   Isolate.current.kill(priority: Isolate.beforeNextEvent);
+}
+
+/// Hands [record] to the app's exit observer and waits for its acceptance. True also when there is no
+/// observer (nothing outside relies on this helper's receipts then).
+Future<bool> _srHandOver(Map<String, Object?> record) async {
+  final port = _srEvidencePort;
+  if (port == null) return true;
+  final ack = ReceivePort();
+  port.send(['prepare', srHostId, record, ack.sendPort]);
+  final ok = await ack.first.timeout(
+    const Duration(seconds: 5),
+    onTimeout: () => false,
+  );
+  ack.close();
+  return ok == true;
 }
 
 /// P9 (self-cleanup off): after its creator exited: with nothing held at all the helper ends now; with only
@@ -286,7 +289,16 @@ void _srCheckRetire() {
   if (!_srCreatorGone || _srInFlight > 0) return;
   final load = srHelperLoad();
   if (load == 2) return;
-  void retire() {
+  // The worker close results, reservation states and closed handles are the only receipts of what this
+  // helper ran: they go to the exit observer (accepted) before the helper ends (Reviewer(sol) c781de7c P2;
+  // the helper's own exit is never evidence for a raw worker).
+  Future<void> retire() async {
+    if (_srInFlight != 0 || srHelperLoad() == 2) return;
+    if (!await _srHandOver(srEvidenceSnapshot())) {
+      // Not accepted: keep the receipts, try again later.
+      _srRetireTimer = Timer(srRetireGrace, _srCheckRetire);
+      return;
+    }
     if (_srInFlight == 0 && srHelperLoad() != 2) {
       Isolate.current.kill(priority: Isolate.beforeNextEvent);
     }

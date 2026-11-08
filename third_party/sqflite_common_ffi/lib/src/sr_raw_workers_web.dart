@@ -20,3 +20,6 @@ int srRawLoad() => 0;
 
 /// SR patch P10: no raw workers on the web.
 Future<Map<String, String>> srRawQuiesceAll() async => const {};
+
+/// SR patch P9/P10: no raw workers on the web.
+Map<String, String> srRawStates() => const {};

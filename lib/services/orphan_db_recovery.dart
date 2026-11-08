@@ -737,12 +737,14 @@ class OrphanDbRecovery {
           if (!(w is Map && provenWorkers.contains('${w['host']}:${w['id']}')))
             w,
       ];
+      var silent = false;
       if (live.isNotEmpty ||
           liveWorkers.isNotEmpty ||
           liveReservations.isNotEmpty) {
         final port = lookupHelper(owner);
         final helper = port == null ? null : SqfliteIsolate(sendPort: port);
         if (helper == null || !await helper.ping(timeout: step)) {
+          silent = true;
           kept =
               true; // no answering helper and no recorded exit for these hosts or workers
         } else {
@@ -888,7 +890,57 @@ class OrphanDbRecovery {
           } catch (_) {
             // No receipt (timeout, lost reply, refused): nothing is released; the same operation id
             // asks the helper again on the next attempt and gets the stored receipt.
+            silent = true;
             kept = true;
+          }
+        }
+        // The helper may have just ended (it cleans itself up once its engine is gone, B2-4): its exit is
+        // recorded a moment later. Wait for that briefly and continue on the exit evidence, instead of
+        // answering "nothing reclaimed" for resources that are already closed.
+        // Only hosts the exit pass above did not already settle (an exited host's unproven worker stays held).
+        bool unsettled(Object? e) =>
+            e is Map && !exitedHosts.contains(e['host']);
+        final pendingWorkers = liveWorkers.where(unsettled).toList();
+        if (kept &&
+            silent &&
+            receiptSource != null &&
+            (live.isNotEmpty ||
+                liveReservations.isNotEmpty ||
+                pendingWorkers.isNotEmpty)) {
+          final until = DateTime.now().add(step);
+          while (DateTime.now().isBefore(until)) {
+            final (
+              late,
+              lateClosed,
+              lateHosts,
+              lateWorkers,
+            ) = await _byObservedExit(
+              receiptSource,
+              claim,
+              owner,
+              family,
+              live,
+              liveReservations,
+              pendingWorkers,
+            );
+            if (lateHosts.isNotEmpty) {
+              releasedTokens += late;
+              closedHandles += lateClosed;
+              ownerReleased += late;
+              finishedHere = true;
+              bool stillLive(Object? e) =>
+                  e is Map && !lateHosts.contains(e['host']);
+              kept =
+                  live.any(stillLive) ||
+                  liveReservations.any(stillLive) ||
+                  liveWorkers.any(
+                    (w) =>
+                        w is Map &&
+                        !lateWorkers.contains('${w['host']}:${w['id']}'),
+                  );
+              break;
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 100));
           }
         }
       }
@@ -952,15 +1004,30 @@ class OrphanDbRecovery {
     }
     // The handed-over scope stays open until the record is recovered (Reviewer(sol) b23-0dcb5821 P1). A
     // refused or failed recovery keeps it open — ordinary admission stays blocked — and the next reclaim of
-    // this family retries under the same protection ([_retryHeld]).
-    final held = _HeldRecovery();
+    // this family retries under the same protection ([_retryHeld]). Success is reported only once the whole
+    // scope ended, its drain/exchange released (Reviewer(sol) c781de7c P2): the caller's one retry then
+    // meets normal admission.
+    final held = _HeldRecovery(tokens);
     final first = held.attempt;
+    _runHeld(family, held, recover);
+    return await first.future ? 2 : 0;
+  }
+
+  /// Runs (or re-runs) the handed-over scope: recovery attempts inside it; [held]'s attempt completes true
+  /// only after the scope ended and released its leases. A failure of that release keeps the scope state:
+  /// the next retry runs the scope again with the same tokens (the record is already recovered then, so the
+  /// body ends at once and the release is tried again).
+  static void _runHeld(
+    String family,
+    _HeldRecovery held,
+    Future<void> Function(String) recover,
+  ) {
+    held.waitingInside = false;
     unawaited(
-      runAdopted(family, tokens, () async {
+      runAdopted(family, held.tokens, () async {
         while (true) {
           try {
             await recover(family);
-            if (!held.attempt.isCompleted) held.attempt.complete(true);
             return;
           } catch (_) {
             _emit(
@@ -971,31 +1038,42 @@ class OrphanDbRecovery {
               ms: 0,
             );
             held.retry = Completer<void>();
+            held.waitingInside = true;
             _held[family] = held;
             if (!held.attempt.isCompleted) held.attempt.complete(false);
             await held.retry.future;
+            held.waitingInside = false;
           }
         }
       }).then(
-        (_) => _held.remove(family),
-        onError: (Object _) {
+        (_) {
           _held.remove(family);
+          if (!held.attempt.isCompleted) held.attempt.complete(true);
+        },
+        onError: (Object _) {
+          // The scope could not end cleanly (e.g. its release failed): keep it for a re-run.
+          held.waitingInside = false;
+          _held[family] = held;
           if (!held.attempt.isCompleted) held.attempt.complete(false);
         },
       ),
     );
-    return await first.future ? 2 : 0;
   }
 
   /// Exchange scopes this engine took over whose record is not recovered yet (kept open, admission blocked).
   static final Map<String, _HeldRecovery> _held = {};
 
-  /// Retries the recovery of a held scope; true once it completed (the scope then ends and admission resumes).
+  /// Retries a held scope; true once it ended — record recovered and leases released (admission resumes).
   static Future<bool> _retryHeld(String family) {
-    final h = _held[family]!;
-    _held.remove(family);
+    final h = _held.remove(family)!;
     h.attempt = Completer<bool>();
-    h.retry.complete();
+    if (h.waitingInside) {
+      h.retry.complete();
+    } else {
+      final recover = recoverExchange;
+      if (recover == null) return Future.value(false);
+      _runHeld(family, h, recover);
+    }
     return h.attempt.future;
   }
 
@@ -1089,6 +1167,11 @@ class OrphanDbRecovery {
 }
 
 class _HeldRecovery {
+  _HeldRecovery(this.tokens);
+  final Map<String, String> tokens;
   Completer<bool> attempt = Completer<bool>();
   Completer<void> retry = Completer<void>();
+
+  /// The scope is open and its body waits for [retry] (else: the scope must be run again).
+  bool waitingInside = false;
 }

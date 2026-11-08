@@ -225,3 +225,8 @@ Future<Map<String, String>> srRawQuiesceAll() async {
   }
   return {for (final w in _workers.values) '${w.id}': w.state};
 }
+
+/// SR patch P9/P10: each worker's state (for the exit observer's evidence).
+Map<String, String> srRawStates() => {
+  for (final w in _workers.values) '${w.id}': w.state,
+};

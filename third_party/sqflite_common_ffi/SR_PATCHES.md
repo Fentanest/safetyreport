@@ -19,6 +19,7 @@ unchanged except **P1** (close finalizes open cursors first) and the extra `srHo
 | P8 | `lib/src/sqflite_ffi_impl.dart`: `_SrReservation`, methods `srOpenReserve`, `srSettleOpens` (global handler), `srForgetReservation`, `srOpenStats`; `handleOpenDatabase` takes `srReservation`; `srQuiesceClose` cancels reserved ones of the family | An open is reserved (`{hostId, reservation}`) before the app takes its lease and before the open is sent. An open carrying a reservation runs only while it is `reserved`, otherwise `sr_quiesced`; the open records `opened` + db id (or `reused` / `failed`) at the creation point, whether or not the reply reaches the app. Settling for a reclaim turns `reserved` into `cancelled` (a late open is refused) and reports each state; `unknown` = never reserved here. The live app forgets a reservation once its lease names the handle (or the scope ended). | Astra 구현 방식 결정 4 / 4.2-5: pending opens are known to the helper ledger before any lease or open exists; a parent that dies before the reply or before `dbTag` leaves nothing untracked. |
 | P9 | `lib/src/isolate_io.dart` (`srCreator` in the spawn message, `_srWatchCreator`, `_srCheckRetire`, in-flight count), `srHelperLoad` in `sqflite_ffi_impl.dart`, `srRawLoad`/`srRawChanged` in `sr_raw_workers_io.dart` (+ web stub) | The helper watches the isolate that created it. Once that isolate has exited, after each request (and each observed raw-worker exit) it checks what it holds: an open handle, an open in flight, a reserved open or an active raw worker keeps it; nothing at all retires it at once; only finished records (receipts, settled reservations, finished workers) retire it after `srRetireGrace` (2 s) without requests. It retires with `Isolate.beforeNextEvent` (no open handle left by then), never while a request is being handled. | Reviewer(sol) b23-0dcb5821 P2 / Astra 7절 14: helpers of ended roots no longer pile up. The app's exit observer records the exit and drops the owner's port name (if it still points to that helper). |
 | P10 | `lib/src/isolate_io.dart` (spawn arguments, `_srConfirmCreatorWatch`, `_srOnCreatorExit`, `_srCleanUpAndEnd`, `srEvidencePort` message, `srSelfCleanupOnCreatorExit`), `sqflite_ffi_impl.dart` (`srQuiesceHost`, `srSelfClose`, `_srCloseTargets` shared with srQuiesceClose, host-wide checks at every entrance and before queued work), `sr_raw_workers_io.dart` `srRawQuiesceAll` (+ web stub) | Bootstrap: the creating isolate's control port is a spawn argument; the helper registers its exit listener and confirms it with an immediate ping before it hands out its request port (creator gone or silent during the bootstrap: the helper ends empty and `createIsolate` fails). With self-cleanup on (default on Android): on the creator's exit the helper quiesces the whole host in that first step (no open, reservation, SQL, cursor step or raw worker; queued work re-checked before it runs), closes every handle with the reclaim's own close under the global lock, settles raw workers (registered cancelled, not yet started cancelled at the gate, running awaited until its own close or exit — never killed), hands `{closedIds, reservations, workers}` to the app's exit observer, waits for its acceptance and ends. Off (host default): the P9 helper. | Astra 'P10 판단' (수정 채택), contracts 1-6. Self-cleanup frees the ended engine's helper and every DB file at once; native leases are still returned only by a reclaim with claim and evidence. |
+| P9b | `lib/src/isolate_io.dart` (`_srHandOver`, P9 `retire`), `srEvidenceSnapshot` in `sqflite_ffi_impl.dart`, `srRawStates` in `sr_raw_workers_io.dart` (+ web stub) | The P9 retirement (self-cleanup off) hands the same evidence as P10 — closed handles, reservation states, each raw worker's state — to the exit observer and ends only after it accepted it; not accepted: it keeps its receipts and tries again later. P10 uses the same hand-over. | Reviewer(sol) b23 재검수 c781de7c P2: the 2 s retirement dropped a finished raw worker's only close receipt before native returned its guard. The helper's own exit is still never evidence for a worker. |
 
 ## 결정: 즉시 kill은 종료 증거가 아니다 (2026-11-09, 총괄 결정, B2-2 수정 1회차)
 
@@ -31,7 +32,7 @@ Full diff against upstream (the unmodified copy, commit `f696d15a`):
 
 ```diff
 diff --git a/third_party/sqflite_common_ffi/lib/src/isolate_io.dart b/third_party/sqflite_common_ffi/lib/src/isolate_io.dart
-index 623f1a72..6b3620e2 100644
+index 623f1a72..940d31a6 100644
 --- a/third_party/sqflite_common_ffi/lib/src/isolate_io.dart
 +++ b/third_party/sqflite_common_ffi/lib/src/isolate_io.dart
 @@ -1,4 +1,5 @@
@@ -127,7 +128,7 @@ index 623f1a72..6b3620e2 100644
    return SqfliteIsolate(sendPort: sendPort);
  }
  
-@@ -146,6 +190,115 @@ Future<SqfliteIsolate?> _lookupIsolate(
+@@ -146,6 +190,127 @@ Future<SqfliteIsolate?> _lookupIsolate(
    return null;
  }
  
@@ -199,23 +200,26 @@ index 623f1a72..6b3620e2 100644
 +Future<void> _srCleanUpAndEnd() async {
 +  final record = await srSelfClose();
 +  record['workers'] = await srRawQuiesceAll();
-+  while (true) {
-+    final port = _srEvidencePort;
-+    // No observer: nothing outside relies on this helper's receipts.
-+    if (port == null) break;
-+    final ack = ReceivePort();
-+    port.send(['prepare', srHostId, record, ack.sendPort]);
-+    final ok = await ack.first.timeout(
-+      const Duration(seconds: 5),
-+      onTimeout: () => false,
-+    );
-+    ack.close();
-+    if (ok == true) break;
-+    await Future<void>.delayed(
-+      const Duration(seconds: 5),
-+    ); // keep the receipts until it is accepted
++  while (!await _srHandOver(record)) {
++    // Not accepted: keep the receipts and try again.
++    await Future<void>.delayed(const Duration(seconds: 5));
 +  }
 +  Isolate.current.kill(priority: Isolate.beforeNextEvent);
++}
++
++/// Hands [record] to the app's exit observer and waits for its acceptance. True also when there is no
++/// observer (nothing outside relies on this helper's receipts then).
++Future<bool> _srHandOver(Map<String, Object?> record) async {
++  final port = _srEvidencePort;
++  if (port == null) return true;
++  final ack = ReceivePort();
++  port.send(['prepare', srHostId, record, ack.sendPort]);
++  final ok = await ack.first.timeout(
++    const Duration(seconds: 5),
++    onTimeout: () => false,
++  );
++  ack.close();
++  return ok == true;
 +}
 +
 +/// P9 (self-cleanup off): after its creator exited: with nothing held at all the helper ends now; with only
@@ -227,7 +231,16 @@ index 623f1a72..6b3620e2 100644
 +  if (!_srCreatorGone || _srInFlight > 0) return;
 +  final load = srHelperLoad();
 +  if (load == 2) return;
-+  void retire() {
++  // The worker close results, reservation states and closed handles are the only receipts of what this
++  // helper ran: they go to the exit observer (accepted) before the helper ends (Reviewer(sol) c781de7c P2;
++  // the helper's own exit is never evidence for a raw worker).
++  Future<void> retire() async {
++    if (_srInFlight != 0 || srHelperLoad() == 2) return;
++    if (!await _srHandOver(srEvidenceSnapshot())) {
++      // Not accepted: keep the receipts, try again later.
++      _srRetireTimer = Timer(srRetireGrace, _srCheckRetire);
++      return;
++    }
 +    if (_srInFlight == 0 && srHelperLoad() != 2) {
 +      Isolate.current.kill(priority: Isolate.beforeNextEvent);
 +    }
@@ -243,7 +256,7 @@ index 623f1a72..6b3620e2 100644
  /// The isolate
  Future _isolate(List<dynamic> args) async {
    // open our receive port. this is like turning on
-@@ -154,10 +307,18 @@ Future _isolate(List<dynamic> args) async {
+@@ -154,10 +319,18 @@ Future _isolate(List<dynamic> args) async {
  
    final sendPort = args[0] as SendPort;
    final ffiInit = (args[1] as SqfliteFfiInit?);
@@ -262,7 +275,7 @@ index 623f1a72..6b3620e2 100644
    // tell whoever created us what port they can reach us on
    // (like giving them our phone number)
    sendPort.send(ourReceivePort.sendPort);
-@@ -168,6 +329,16 @@ Future _isolate(List<dynamic> args) async {
+@@ -168,6 +341,16 @@ Future _isolate(List<dynamic> args) async {
      // devPrint('msg: $msg');
      // Handle message asynchronously
      unawaited(() async {
@@ -279,7 +292,7 @@ index 623f1a72..6b3620e2 100644
        if (msg is Map) {
          var sendPort = msg['sendPort'];
  
-@@ -179,11 +350,15 @@ Future _isolate(List<dynamic> args) async {
+@@ -179,11 +362,15 @@ Future _isolate(List<dynamic> args) async {
            var methodCall = FfiMethodCall.fromDataMap(msg);
  
            if (methodCall != null) {
@@ -296,7 +309,7 @@ index 623f1a72..6b3620e2 100644
            }
          }
 diff --git a/third_party/sqflite_common_ffi/lib/src/sqflite_ffi_impl.dart b/third_party/sqflite_common_ffi/lib/src/sqflite_ffi_impl.dart
-index d01cfada..45f89d1d 100644
+index d01cfada..b9ee695c 100644
 --- a/third_party/sqflite_common_ffi/lib/src/sqflite_ffi_impl.dart
 +++ b/third_party/sqflite_common_ffi/lib/src/sqflite_ffi_impl.dart
 @@ -1,4 +1,5 @@
@@ -318,7 +331,7 @@ index d01cfada..45f89d1d 100644
  
  export 'sqflite_ffi_handler.dart'
      show SqfliteFfiHandler; // compatibility, was defined here before
-@@ -34,6 +39,130 @@ var ffiSingleInstanceDbs = <String?, SqfliteFfiDatabase>{};
+@@ -34,6 +39,144 @@ var ffiSingleInstanceDbs = <String?, SqfliteFfiDatabase>{};
  
  var _lastFfiId = 0;
  
@@ -408,6 +421,20 @@ index d01cfada..45f89d1d 100644
 +      };
 +    });
 +
++/// SR patch P9/P10: the evidence a helper hands to the app's exit observer before it ends: every handle id
++/// it ever had (all closed by then), each reservation's state and each raw worker's final state.
++Map<String, Object?> srEvidenceSnapshot() => <String, Object?>{
++  'hostId': srHostId,
++  'closedIds': [
++    for (final e in ffiDbs.entries)
++      if (e.value._srClosed) e.key,
++  ],
++  'reservations': {
++    for (final e in _srReservations.entries) '${e.key}': e.value.state,
++  },
++  'workers': srRawStates(),
++};
++
 +/// Waits for a statement already running on each target, then closes it (cursors finalized, queued SQL
 +/// cancelled, an open transaction rolled back by the close). Shared by srQuiesceClose and srSelfClose.
 +Future<List<int>> _srCloseTargets(List<SqfliteFfiDatabase> targets) async {
@@ -449,7 +476,7 @@ index d01cfada..45f89d1d 100644
  /// Ffi log level.
  int logLevel = sqfliteLogLevelNone;
  
-@@ -134,6 +263,12 @@ class SqfliteFfiDatabase {
+@@ -134,6 +277,12 @@ class SqfliteFfiDatabase {
    final _cursors = <int, _SqfliteFfiCursorInfo>{};
    var _lastCursorId = 0;
  
@@ -462,7 +489,7 @@ index d01cfada..45f89d1d 100644
    /// Debug map.
    Map<String, Object?> toDebugMap() {
      var map = <String, Object?>{
-@@ -163,10 +298,18 @@ class SqfliteFfiDatabase {
+@@ -163,10 +312,18 @@ class SqfliteFfiDatabase {
    String toString() => toDebugMap().toString();
  
    /// Close the database.
@@ -481,7 +508,7 @@ index d01cfada..45f89d1d 100644
    }
  
    List<Object?> _ffiArguments(List? sqlArguments) {
-@@ -761,9 +904,18 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
+@@ -761,9 +918,18 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
  
    Future _wrapSqlHandler(Future Function(SqfliteFfiDatabase database) handler) {
      var database = getDatabaseOrThrow();
@@ -501,7 +528,7 @@ index d01cfada..45f89d1d 100644
    }
  
    Future _wrapGlobalHandler(Future Function() handler) {
-@@ -780,6 +932,42 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
+@@ -780,6 +946,42 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
          return await _wrapGlobalHandler(handleOpenDatabase);
        case methodCloseDatabase:
          return await _wrapGlobalHandler(handleCloseDatabase);
@@ -544,7 +571,7 @@ index d01cfada..45f89d1d 100644
  
        case methodQuery:
          return await _wrapSqlHandler(handleQuery);
-@@ -828,28 +1016,51 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
+@@ -828,28 +1030,51 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
      var path = argumentsMap['path'] as String;
  
      Map wrapDbId(int id) {
@@ -598,7 +625,7 @@ index d01cfada..45f89d1d 100644
      }
  
      var id = ++_lastFfiId;
-@@ -865,9 +1076,89 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
+@@ -865,9 +1090,89 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
      if (singleInstance) {
        ffiSingleInstanceDbs[path] = database;
      }
@@ -728,10 +755,10 @@ index 00000000..8a8a469d
 +String srCanonicalPath(String path) => p.normalize(path);
 diff --git a/third_party/sqflite_common_ffi/lib/src/sr_raw_workers_io.dart b/third_party/sqflite_common_ffi/lib/src/sr_raw_workers_io.dart
 new file mode 100644
-index 00000000..7d6e8e4a
+index 00000000..757bf8d3
 --- /dev/null
 +++ b/third_party/sqflite_common_ffi/lib/src/sr_raw_workers_io.dart
-@@ -0,0 +1,227 @@
+@@ -0,0 +1,232 @@
 +// SR patch P7 (safetyreport, see SR_PATCHES.md): raw SQLite worker management inside the helper.
 +//
 +// Register -> protect (caller takes its native lease) -> start (this helper spawns the worker and owns its
@@ -959,12 +986,17 @@ index 00000000..7d6e8e4a
 +  }
 +  return {for (final w in _workers.values) '${w.id}': w.state};
 +}
++
++/// SR patch P9/P10: each worker's state (for the exit observer's evidence).
++Map<String, String> srRawStates() => {
++  for (final w in _workers.values) '${w.id}': w.state,
++};
 diff --git a/third_party/sqflite_common_ffi/lib/src/sr_raw_workers_web.dart b/third_party/sqflite_common_ffi/lib/src/sr_raw_workers_web.dart
 new file mode 100644
-index 00000000..66445a04
+index 00000000..ef28b785
 --- /dev/null
 +++ b/third_party/sqflite_common_ffi/lib/src/sr_raw_workers_web.dart
-@@ -0,0 +1,22 @@
+@@ -0,0 +1,25 @@
 +// SR patch P7: raw workers are not supported on the web (no isolates there).
 +Map<String, Object?> srRawRegister(String hostId) =>
 +    throw UnsupportedError('sr_raw_unsupported');
@@ -987,4 +1019,7 @@ index 00000000..66445a04
 +
 +/// SR patch P10: no raw workers on the web.
 +Future<Map<String, String>> srRawQuiesceAll() async => const {};
++
++/// SR patch P9/P10: no raw workers on the web.
++Map<String, String> srRawStates() => const {};
 ```

@@ -125,6 +125,20 @@ Future<Map<String, Object?>> srSelfClose() =>
       };
     });
 
+/// SR patch P9/P10: the evidence a helper hands to the app's exit observer before it ends: every handle id
+/// it ever had (all closed by then), each reservation's state and each raw worker's final state.
+Map<String, Object?> srEvidenceSnapshot() => <String, Object?>{
+  'hostId': srHostId,
+  'closedIds': [
+    for (final e in ffiDbs.entries)
+      if (e.value._srClosed) e.key,
+  ],
+  'reservations': {
+    for (final e in _srReservations.entries) '${e.key}': e.value.state,
+  },
+  'workers': srRawStates(),
+};
+
 /// Waits for a statement already running on each target, then closes it (cursors finalized, queued SQL
 /// cancelled, an open transaction rolled back by the close). Shared by srQuiesceClose and srSelfClose.
 Future<List<int>> _srCloseTargets(List<SqfliteFfiDatabase> targets) async {
