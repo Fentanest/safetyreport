@@ -1,4 +1,5 @@
 import 'sqlite_connection.dart';
+import 'file_storage.dart';
 import 'dart:io';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:sqflite/sqflite.dart';
@@ -12,6 +13,7 @@ Future<void> copyReadOnlyDatabaseSnapshot(
   String target, {
   DatabaseExecutor? sourceSnapshot,
 }) async {
+  await DatabaseFiles.validateTarget(target);
   if (File(sourcePath).absolute.path == File(target).absolute.path ||
       await File(target).exists()) {
     throw const FormatException('사본 경로는 새 private 파일이어야 합니다.');
@@ -71,6 +73,9 @@ Future<void> copyReadOnlyDatabaseSnapshot(
             '_rowid_',
             'oid',
           ].where((a) => !names.contains(a)).toList();
+          if (!withoutRowid && aliases.isEmpty) {
+            throw const FormatException('행 번호를 확인하지 못해 사본을 만들지 않았어요.');
+          }
           final cursor = !withoutRowid && aliases.isNotEmpty
               ? aliases.first
               : null;
@@ -152,6 +157,34 @@ Future<void> copyReadOnlyDatabaseSnapshot(
             }
           }
         }
+        final statistics = (await input.rawQuery(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'sqlite_stat%'",
+        )).map((r) => r['name'] as String).toSet();
+        if (statistics.isNotEmpty) {
+          if (statistics.any(
+            (n) => !const {'sqlite_stat1', 'sqlite_stat4'}.contains(n),
+          )) {
+            throw StateError('알 수 없는 DB 통계 형식이에요.');
+          }
+          await copy.execute('ANALYZE');
+          final created = await copy.rawQuery(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'sqlite_stat%'",
+          );
+          if (!created.map((r) => r['name']).toSet().containsAll(statistics)) {
+            throw const FormatException('이 DB의 통계를 옮길 수 없어 사본을 만들지 않았어요.');
+          }
+          for (final row in created) {
+            final name = row['name'] as String;
+            if (!statistics.contains(name)) {
+              await copy.execute('DROP TABLE ${quote(name)}');
+              continue;
+            }
+            await copy.delete(name);
+            for (final data in await input.query(name)) {
+              await copy.insert(name, data);
+            }
+          }
+        }
         final version =
             Sqflite.firstIntValue(
               await input.rawQuery('PRAGMA user_version'),
@@ -164,20 +197,30 @@ Future<void> copyReadOnlyDatabaseSnapshot(
     if (sourceSnapshot != null) {
       await copyFrom(sourceSnapshot);
     } else {
-      await source!.transaction(copyFrom, exclusive: false);
+      await SqliteReadSnapshot.run(
+        execute: source!.execute,
+        read: source.rawQuery,
+        body: (_) => copyFrom(source!),
+      );
     }
     if ((await output.rawQuery('PRAGMA integrity_check')).first.values.first !=
         'ok') {
       throw const FormatException('사본 무결성 검사 실패');
     }
+    await output.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
+    final mode = await output.rawQuery('PRAGMA journal_mode=DELETE');
+    if (mode.first.values.first.toString().toLowerCase() != 'delete') {
+      throw StateError('사본 저장을 마치지 못했어요.');
+    }
     complete = true;
   } finally {
     await destination?.close();
     await source?.close();
+    if (complete) await DatabaseFiles.sync(File(target));
     if (!complete) {
       for (final suffix in ['', '-wal', '-shm', '-journal']) {
         final file = File('$target$suffix');
-        if (await file.exists()) await file.delete();
+        if (await file.exists()) await DatabaseFiles.remove(file);
       }
     }
   }

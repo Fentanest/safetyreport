@@ -1,3 +1,4 @@
+import '../../services/file_storage.dart';
 import '../manifest_result.dart';
 import '../../services/sqlite_connection.dart';
 import 'dart:async';
@@ -1098,7 +1099,10 @@ class CommunityRebuild extends ChangeNotifier {
         return const RebuildBackupResult(ok: false, error: 'no_personal_db');
       }
       final dir = p.join(p.dirname(personalPath), 'backups');
-      await Directory(dir).create(recursive: true);
+      await DatabaseStorage.withExchange(
+        personalPath,
+        () => DatabaseFiles.ensureDirectory(Directory(dir)),
+      );
       final dest = p.join(dir, 'pre-rebuild-$runId.db');
       // Recover a completed snapshot whose job update was interrupted. Never
       // overwrite it with an already partially rebuilt personal database.
@@ -1117,7 +1121,10 @@ class CommunityRebuild extends ChangeNotifier {
           if (await File(dest).exists()) {
             throw StateError('backup_already_exists');
           }
-          await File(temporary).rename(dest);
+          await DatabaseStorage.withExchange(
+            personalPath,
+            () => DatabaseFiles.rename(File(temporary), File(dest)),
+          );
         });
       } catch (e) {
         return RebuildBackupResult(ok: false, error: 'backup_failed: $e');

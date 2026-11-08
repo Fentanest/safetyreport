@@ -101,3 +101,8 @@ API24~28(권한 허용 뒤)과 30+의 직접 경로에서는 모듈의 기존 �
 ## C1 foundation (호출부 이관 전)
 
 [파일 저장 C1 계약](file-storage-c1.md)에 checked state/append backend, API별 지원 증거, DB connection/write/exchange coordinator 필요성 및 graph, 격리 manifest schema/시작 gate, 계정 변경 영구 File/cache 분리와 논리 fingerprint, 단방향 패키지 연결을 고정한다. 새 API는 기존 C 호출부에 아직 연결하지 않는다. C1 검수 전 C2 이관 금지이며 C 임시 허용 106개를 소진하지 않는다.
+
+
+## C2 Dart 호출부
+
+[파일 저장 C2 계약](file-storage-c2.md)에 DB lifetime/실제 close ACK·snapshot/exchange·계정 변경 두 구간·Dart 격리와 사용처별 이관을 기록한다. Dart의 직접 파일 변이 임시 예외 43개는 0이며 native C 63개는 C3/C4로 남긴다. 기존 DB/phase/exchange/sequence/journal 형식과 업무 owner 정책은 유지한다. C2 검수 전 C3 금지다.

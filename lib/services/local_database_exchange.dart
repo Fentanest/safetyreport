@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'file_storage.dart';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import '../community/community_store.dart';
@@ -11,12 +12,29 @@ class LocalDatabaseExchange {
       (await sha256.bind(File(path).openRead()).first).toString();
 
   static Future<void> _write(File file, Map<String, Object?> data) async {
-    final temporary = File('${file.path}.tmp');
-    await temporary.writeAsString(jsonEncode(data), flush: true);
-    await temporary.rename(file.path);
+    await DatabaseFiles.writeJournal(file, data);
   }
 
   static Future<void> publish({
+    required String destination,
+    required String prepared,
+    required String reason,
+    required CommunityStore store,
+    required Future<void> Function(String, String) copy,
+    required Future<void> Function() commit,
+  }) => DatabaseStorage.withExchange(
+    destination,
+    () => _publish(
+      destination: destination,
+      prepared: prepared,
+      reason: reason,
+      store: store,
+      copy: copy,
+      commit: commit,
+    ),
+  );
+
+  static Future<void> _publish({
     required String destination,
     required String prepared,
     required String reason,
@@ -25,12 +43,15 @@ class LocalDatabaseExchange {
     required Future<void> Function() commit,
   }) async {
     await recover(destination, store: store);
+    await DatabaseStorage.requireClosedExchange(destination);
     final journal = File('$destination.exchange.json');
     final previous = File(destination);
     final operation = newUuidV4();
     final backup = '$destination.exchange-good-$operation.db';
     final hadPrevious = await previous.exists();
-    if (hadPrevious) await copy(destination, backup);
+    if (hadPrevious) {
+      await DatabaseFiles.copy(File(destination), File(backup), replace: false);
+    }
     final record = <String, Object?>{
       'format_version': 1,
       'operation_id': operation,
@@ -58,8 +79,8 @@ class LocalDatabaseExchange {
       }
       record['stage'] = 'published';
       await _write(journal, record);
-      if (hadPrevious) await File(backup).delete();
-      await journal.delete();
+      if (hadPrevious) await DatabaseFiles.remove(File(backup));
+      await DatabaseFiles.remove(journal);
     } catch (_) {
       // If rename succeeded, hash decides which complete file won. If it did
       // not, restore the previous good file and its dataset together.
@@ -70,13 +91,24 @@ class LocalDatabaseExchange {
 
   /// Called before opening the personal DB, after a crash or failed publication.
   /// Unknown formats, damaged backups and unexpected paths fail closed.
-  static Future<void> recover(
+  static Future<void> recover(String destination, {CommunityStore? store}) =>
+      DatabaseStorage.withExchange(
+        destination,
+        () => _recover(destination, store: store),
+      );
+
+  static Future<void> _recover(
     String destination, {
     CommunityStore? store,
   }) async {
     final journal = File('$destination.exchange.json');
-    if (!await journal.exists()) return;
-    final record = jsonDecode(await journal.readAsString());
+    final temporary = File('$destination.exchange.json.tmp');
+    final uncommitted = !await journal.exists();
+    if (uncommitted && !await temporary.exists()) return;
+    await DatabaseStorage.requireClosedExchange(destination);
+    final record = jsonDecode(
+      await (uncommitted ? temporary : journal).readAsString(),
+    );
     if (record is! Map ||
         record['format_version'] != 1 ||
         !['prepared', 'publishing', 'published'].contains(record['stage'])) {
@@ -113,7 +145,23 @@ class LocalDatabaseExchange {
     final s = store ?? await CommunityStore.open();
     final target = File(destination);
     final exists = await target.exists();
+    if (exists) await DatabaseFiles.sync(target);
     final targetHash = exists ? await _hash(destination) : null;
+    if (uncommitted) {
+      if (record['stage'] != 'prepared' ||
+          (exists
+              ? targetHash != record['previous_target_sha256']
+              : backup != null)) {
+        throw const FormatException('DB 복구 기록을 확인하지 못했어요. 파일은 보존했어요.');
+      }
+      if (backup != null &&
+          (!await File(backup as String).exists() ||
+              await _hash(backup) != record['previous_sha256'])) {
+        throw const FormatException('DB 복구 사본을 확인하지 못했어요.');
+      }
+      await DatabaseFiles.sync(temporary);
+      await DatabaseFiles.rename(temporary, journal);
+    }
     // A durable published marker survives later legitimate writes. Never restore
     // an older file merely because those writes changed its hash.
     if (record['stage'] == 'published' && !exists) {
@@ -136,12 +184,12 @@ class LocalDatabaseExchange {
           throw const FormatException('복구할 정상 DB 사본을 찾지 못했어요.');
         }
         final recovery = '$destination.exchange-recovery';
-        await File(backup).copy(recovery);
+        await DatabaseFiles.copy(File(backup), File(recovery));
         for (final suffix in ['-wal', '-shm', '-journal']) {
           final side = File('$destination$suffix');
-          if (await side.exists()) await side.delete();
+          if (await side.exists()) await DatabaseFiles.remove(side);
         }
-        await File(recovery).rename(destination);
+        await DatabaseFiles.rename(File(recovery), File(destination));
       } else if (await target.exists()) {
         throw const FormatException('알 수 없는 DB 파일이라 덮어쓰지 않았어요.');
       }
@@ -159,9 +207,20 @@ class LocalDatabaseExchange {
       });
     }
     await s.deactivateContext('database_exchange_recovery');
-    if (backup != null && await File(backup as String).exists()) {
-      await File(backup).delete();
+    // A process kill skips the kernel's finally. Only after this journal and
+    // the winning complete DB are proven can its owned partial copies be lost.
+    for (final partial in [
+      '$destination.file-storage-part',
+      '$destination.exchange-recovery.file-storage-part',
+    ]) {
+      if (await File(partial).exists()) {
+        await DatabaseFiles.remove(File(partial));
+      }
     }
-    await journal.delete();
+    if (backup != null && await File(backup as String).exists()) {
+      await DatabaseFiles.remove(File(backup));
+    }
+    if (await temporary.exists()) await DatabaseFiles.remove(temporary);
+    await DatabaseFiles.remove(journal);
   }
 }

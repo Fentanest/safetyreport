@@ -6,7 +6,7 @@
 // 원장 쓰기 실패는 health=Fault로 고정하고 같은 프로세스에서 복권하지 않는다.
 library;
 
-import 'dart:io';
+import '../../../services/file_storage.dart';
 
 import 'package:sqflite/sqflite.dart';
 
@@ -121,6 +121,7 @@ class CampaignControlLedger implements CampaignControlPort {
     if (!await lock.tryAcquire()) {
       return CampaignControlLedger._(null, env, config, ControlHealth.cold);
     }
+    await DatabaseQuarantine.beforeOpen(path, owner: lock.tryAcquire);
     Database? db;
     var fresh = false;
     try {
@@ -140,15 +141,12 @@ class CampaignControlLedger implements CampaignControlPort {
       }
     } catch (_) {
       // 손상: 이전 원장은 격리 보존하고 새 epoch로 만든다 (lock 확보 증거 있음).
-      try {
-        await db?.close();
-      } catch (_) {}
-      try {
-        final f = File(path);
-        if (f.existsSync()) {
-          f.renameSync('$path.lost.${env.wallMs()}');
-        }
-      } catch (_) {}
+      await db?.close();
+      await DatabaseQuarantine.quarantine(
+        path,
+        timestamp: env.wallMs(),
+        owner: lock.tryAcquire,
+      );
       db = await factory.openDatabase(path);
       fresh = true;
     }

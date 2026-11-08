@@ -36,13 +36,15 @@ class PreparedDbImports {
       RegExp(
         r'^prepared-imports(?:-staging)?$',
       ).hasMatch(p.basename(p.dirname(path))) &&
-      RegExp(r'^server_db_\d+\.db$').hasMatch(p.basename(path));
+      RegExp(r'^(?:server_db|picked_db)_\d+\.db$').hasMatch(p.basename(path));
 
   static Future<File?> _owned(String path) async {
     if (!isPreparationPath(path)) return null;
     final root = await PrivateFiles.preparedImportsDirectory();
     final file = File(path).absolute;
-    if (!RegExp(r'^server_db_\d+\.db$').hasMatch(p.basename(path)) ||
+    if (!RegExp(
+          r'^(?:server_db|picked_db)_\d+\.db$',
+        ).hasMatch(p.basename(path)) ||
         p.normalize(file.parent.path) != p.normalize(root.absolute.path) ||
         await FileSystemEntity.type(file.path, followLinks: false) !=
             FileSystemEntityType.file ||
@@ -94,6 +96,10 @@ class PreparedDbImports {
       return;
     }
     if (await PrivateFiles.removeIfInactive(file)) {
+      for (final suffix in ['-wal', '-shm', '-journal']) {
+        final side = File(file.path + suffix);
+        if (await side.exists()) await PrivateFiles.remove(side);
+      }
       await PrivateFiles.remove(marker);
     }
   }

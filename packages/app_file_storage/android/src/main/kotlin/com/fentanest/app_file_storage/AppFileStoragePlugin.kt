@@ -26,11 +26,13 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
     private val ownedStaging = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     @Volatile private var detached = false
     private val requestCode = 9161
+    companion object { private val databaseChannels=java.util.concurrent.CopyOnWriteArraySet<MethodChannel>() }
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         detached = false
         app = binding.applicationContext
         channel = MethodChannel(binding.binaryMessenger, "com.fentanest.app_file_storage/files")
+        databaseChannels.add(channel)
         channel.setMethodCallHandler { call, result ->
             if (call.method == "getAndroidSdkInt") { result.success(Build.VERSION.SDK_INT); return@setMethodCallHandler }
             if (call.method == "beginPrivateActivity" || call.method == "endPrivateActivity") {
@@ -70,7 +72,11 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
             }
             worker.execute {
                 try {
-                    val value: Any? = when (call.method) {
+                    val value: Any? = if (call.method in setOf("dbCheckExclusiveOpen","dbIdentity","dbResolve","dbConnect","dbDrain","dbExchange","dbWrite","dbCheck","dbRelease","dbValidateFile")) {
+                        val value = DatabaseBridge.call(app,call.method,call.arguments as Map<*,*>)
+                        if(call.method=="dbDrain") main.post { databaseChannels.filter { it !== channel }.forEach { it.invokeMethod("databaseDrain",mapOf("path" to call.argument<String>("path"))) } }
+                        value
+                    } else when (call.method) {
                         "cleanupLegacyRaw" -> { PublicFiles.cleanupLegacyRaw(app, call.argument<String>("folder")!!); null }
                         "ensurePrivateDirectory" -> { PrivateFiles.ensureDirectory(app, call.argument<String>("path")!!); null }
                         "createPrivateTemp" -> {
@@ -95,7 +101,7 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
                     }
                     main.post { result.success(value) }
                 } catch (error: Exception) {
-                    main.post { result.error(if (error is OwnedAutomaticFiles.Unavailable) "AUTO_EXPORT_REQUIRES_REMOVAL" else if (error is PublicFiles.LocationRequired) "EXPORT_LOCATION_REQUIRED" else "FILE_STORAGE", "파일을 저장하지 못했어요.", null) }
+                    main.post { result.error(if (error is DatabaseCoordinator.Busy) "DATABASE_BUSY" else if (error is OwnedAutomaticFiles.Unavailable) "AUTO_EXPORT_REQUIRES_REMOVAL" else if (error is PublicFiles.LocationRequired) "EXPORT_LOCATION_REQUIRED" else "FILE_STORAGE", "파일을 저장하지 못했어요.", null) }
                 }
             }
         }
@@ -140,6 +146,7 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
     }
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         detached = true
+        databaseChannels.remove(channel)
         channel.setMethodCallHandler(null)
         ownedActivities.forEach { PrivateFiles.endActivity(it) }
         ownedActivities.clear()

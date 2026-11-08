@@ -36,6 +36,7 @@ void main() {
     dir = await Directory.systemTemp.createTemp('official_binding_');
     await databaseFactory.setDatabasesPath(dir.path);
     LocalDbService.accountBackupDirectory = () => dir;
+    LocalDbService.accountBackupPublisher = (_) async => true;
     SharedPreferences.setMockInitialValues({
       AppPrefsKeys.appMode: 'standalone',
       AppPrefsKeys.standaloneUsername: 'account-a',
@@ -65,6 +66,7 @@ void main() {
 
   tearDown(() async {
     LocalDbService.accountBackupDirectory = realBackupDirectory;
+    LocalDbService.accountBackupPublisher = null;
     StandaloneAuthService.stopKeepAlive();
     LocalDbService.currentKakaoId = realKakao;
     LocalDbService.accountChangeIdentity = realIdentity;
@@ -77,6 +79,86 @@ void main() {
     for (final row in await (await LocalDbService.db).query('reports'))
       row['ID'] as String,
   ];
+
+  test(
+    'C2 confirmation runs before account admission and session fences',
+    () async {
+      bool? admitted;
+      Object? guard;
+      try {
+        await LocalDbService.prepareOfficialAccountChange(
+          resetRequired: true,
+          targetUsername: 'account-b',
+          confirmReset: () async {
+            admitted = SyncOperationAdmission.hasOwner;
+            guard = AccountChangeGuard.current;
+            return false;
+          },
+        );
+      } catch (_) {
+        /* Confirmation cancellation keeps all personal data. */
+      }
+      expect(admitted, isFalse);
+      expect(guard, isNull);
+    },
+  );
+
+  test(
+    'C2 public backup cancel is outside fences and never releases or wipes',
+    () async {
+      var released = false;
+      LocalDbService.accountBackupPublisher = (file) async {
+        expect(SyncOperationAdmission.hasOwner, isFalse);
+        expect(AccountChangeGuard.current, isNull);
+        expect(file.existsSync(), isTrue);
+        return false;
+      };
+      await expectLater(
+        LocalDbService.prepareOfficialAccountChange(
+          resetRequired: true,
+          targetUsername: 'account-b',
+          confirmReset: () async => true,
+          releaseBinding: ({guard}) async {
+            released = true;
+          },
+        ),
+        throwsA(isA<AccountChangeFailure>()),
+      );
+      expect(released, isFalse);
+      expect(await ids(), ['a-1']);
+      expect(
+        await LocalDbService.getMeta(LocalDbService.officialChangePendingKey),
+        isNull,
+      );
+    },
+  );
+  test(
+    'C2 personal change during public backup invalidates the old preparation',
+    () async {
+      var released = false;
+      LocalDbService.accountBackupPublisher = (file) async {
+        await (await LocalDbService.db).insert('reports', {
+          'ID': 'during-public',
+          'category': 'traffic',
+        });
+        return true;
+      };
+      await expectLater(
+        LocalDbService.prepareOfficialAccountChange(
+          resetRequired: true,
+          targetUsername: 'account-b',
+          confirmReset: () async => true,
+          releaseBinding: ({guard}) async {
+            released = true;
+          },
+        ),
+        throwsA(isA<AccountChangeFailure>()),
+      );
+      expect(released, isFalse);
+      expect(await ids(), containsAll(['a-1', 'during-public']));
+    },
+  );
+
   Future<String> backup({String? key, bool unknown = false}) async {
     final path =
         '${dir.path}/backup-${DateTime.now().microsecondsSinceEpoch}.db';
@@ -352,14 +434,16 @@ void main() {
       resetRequired: true,
       confirmReset: () async => true,
       releaseBinding: ({guard}) async {
-        final backups = dir
-            .listSync()
-            .whereType<File>()
-            .where(
-              (f) => f.path.split('/').last.startsWith('standalone_backup_'),
-            )
-            .toList();
-        expect(backups, hasLength(1));
+        final phase =
+            jsonDecode(
+                  (await LocalDbService.getMeta(
+                    LocalDbService.officialChangePhaseKey,
+                  ))!,
+                )
+                as Map;
+        final backups = [File(phase['backup'] as String)];
+        expect(backups.single.path, endsWith('/backup.db'));
+        expect(backups.single.existsSync(), isTrue);
         final saved = await openDatabase(
           backups.single.path,
           singleInstance: false,

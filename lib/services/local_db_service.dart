@@ -1,3 +1,4 @@
+import 'file_storage.dart';
 import 'app_storage_scope.dart';
 import '../community/auth/auth_commit_fence.dart';
 import '../models/report_sort.dart';
@@ -23,7 +24,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show visibleForTesting, listEquals, mapEquals;
+import 'package:flutter/foundation.dart'
+    show visibleForTesting, listEquals, mapEquals;
 import 'package:path/path.dart';
 import 'package:safetyreport/services/fine_estimate.dart' as fine_estimate;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -257,7 +259,17 @@ class LocalDbService {
     final op = Completer<void>();
     try {
       await _closeDb(hold: op);
-      return await runZoned(body, zoneValues: {_fileOpZoneKey: true});
+      final path = await getDbPath();
+      return await DatabaseStorage.withExchange(
+        path,
+        () => runZoned(() async {
+          try {
+            return await body();
+          } finally {
+            await closeDb();
+          }
+        }, zoneValues: {_fileOpZoneKey: true}),
+      );
     } finally {
       if (identical(_fileOp, op)) _fileOp = null;
       op.complete();
@@ -330,26 +342,34 @@ class LocalDbService {
 
   static Future<Database> _open() async {
     final path = await getDbPath();
-    await LocalDatabaseExchange.recover(path);
-    // 이전 버전 DB 는 제자리 변환 체인으로 올린다(2026-10-17 명세 2절): 16→17→18.
-    // 16 미만은 [resetLegacyDatabase] 가 백업 뒤 비운다(2026-09-26 초기화 크롤링 릴리스 규칙 유지).
-    // 업그레이드 단계는 시작 화면 하단·최적화 작업 로그에 남긴다(명세 3-4, 서버 record_migration_event 와 같은 자리).
-    upgradeRunning = true;
-    DbOptimizeState.notifyChanged();
-    try {
-      // 데모 DB(심사용 합성 데이터)는 실제 계정의 커뮤니티 데이터셋과 무관하다 — 선회전하지 않는다(Sol 재검증 2).
-      // 버전 16 DB 는 제자리 변환(백업 → 열 추가·분류 다시 정하기 → 행 수 대조 → 커밋)으로 신고·수정값·판단을 그대로 둔다.
-      await migrateInPlace(path);
-      // 버전 17 DB 는 상세 원본 표만 추가한다(백업 → 표 생성 → 버전 → 커밋, 실패하면 무변경).
-      await migrate17To18(path);
-    } finally {
-      upgradeRunning = false;
+    DatabaseStorage.onDrain = (requested) async {
+      if ((await DatabaseStorage.resolve(requested)).path ==
+          (await DatabaseStorage.resolve(path)).path) {
+        await closeDb();
+      }
+    };
+    await DatabaseStorage.withExchange(path, () async {
+      await LocalDatabaseExchange.recover(path);
+      // 이전 버전 DB 는 제자리 변환 체인으로 올린다(2026-10-17 명세 2절): 16→17→18.
+      // 16 미만은 [resetLegacyDatabase] 가 백업 뒤 비운다(2026-09-26 초기화 크롤링 릴리스 규칙 유지).
+      // 업그레이드 단계는 시작 화면 하단·최적화 작업 로그에 남긴다(명세 3-4, 서버 record_migration_event 와 같은 자리).
+      upgradeRunning = true;
       DbOptimizeState.notifyChanged();
-    }
-    await resetLegacyDatabase(
-      path,
-      beforeReset: basename(path) == demoDbFileName ? () async {} : null,
-    );
+      try {
+        // 데모 DB(심사용 합성 데이터)는 실제 계정의 커뮤니티 데이터셋과 무관하다 — 선회전하지 않는다(Sol 재검증 2).
+        // 버전 16 DB 는 제자리 변환(백업 → 열 추가·분류 다시 정하기 → 행 수 대조 → 커밋)으로 신고·수정값·판단을 그대로 둔다.
+        await migrateInPlace(path);
+        // 버전 17 DB 는 상세 원본 표만 추가한다(백업 → 표 생성 → 버전 → 커밋, 실패하면 무변경).
+        await migrate17To18(path);
+      } finally {
+        upgradeRunning = false;
+        DbOptimizeState.notifyChanged();
+      }
+      await resetLegacyDatabase(
+        path,
+        beforeReset: basename(path) == demoDbFileName ? () async {} : null,
+      );
+    });
     final database = await openAppDatabase(
       path,
       version: dbVersion,
@@ -434,6 +454,8 @@ class LocalDbService {
   @visibleForTesting
   static Directory Function() accountBackupDirectory =
       AppStoragePaths.exportsRoot;
+  @visibleForTesting
+  static Future<bool> Function(File)? accountBackupPublisher;
   static const _realDatabaseKey = #realDatabase;
 
   static const officialResetMessage =
@@ -484,14 +506,22 @@ class LocalDbService {
       throw ForeignDatabaseException(officialResetMessage);
     }
     final phase = await _OfficialAccountChange._phase();
-    if (phase == null) { return; }
-    if (phase['stage'] != 'completed') { throw ForeignDatabaseException(officialResetMessage); }
+    if (phase == null) {
+      return;
+    }
+    if (phase['stage'] != 'completed') {
+      throw ForeignDatabaseException(officialResetMessage);
+    }
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();
     final username = prefs.getString(AppPrefsKeys.standaloneUsername) ?? '';
-    final selected = crypto.sha256.convert(utf8.encode(username.trim().toLowerCase())).toString();
+    final selected = crypto.sha256
+        .convert(utf8.encode(username.trim().toLowerCase()))
+        .toString();
     // F and settings activation are separate. Old-settings workers stay blocked.
-    if (selected != phase['target']) { throw ForeignDatabaseException(officialResetMessage); }
+    if (selected != phase['target']) {
+      throw ForeignDatabaseException(officialResetMessage);
+    }
   }
 
   /// 지금 로그인한 카카오 회원번호(가져오기 검사용). 시험은 바꿔 끼운다. 확인할 수 없으면 null(→ 거절).
@@ -960,143 +990,32 @@ class LocalDbService {
   /// 끝나면 표별 행 수 비교와 `integrity_check`. 어긋나면 사본을 지우고 예외. 초기화 크롤링 사전 백업도 쓴다.
   static Future<void> copyDatabaseConsistent(
     String sourcePath,
-    String target,
-  ) async {
-    Future<void> removeTarget() async {
-      for (final f in [
-        target,
-        '$target-wal',
-        '$target-shm',
-        '$target-journal',
-      ]) {
-        final file = File(f);
-        if (file.existsSync()) await file.delete();
+    String target, {
+    DatabaseExecutor? sourceSnapshot,
+  }) async {
+    Future<void> copy() async {
+      final staging = await DatabaseFiles.temporary('db-snapshot-');
+      try {
+        final ready = File(join(staging.path, 'ready.db'));
+        await copyReadOnlyDatabaseSnapshot(
+          sourcePath,
+          ready.path,
+          sourceSnapshot: sourceSnapshot,
+        );
+        await DatabaseFiles.copy(ready, File(target));
+      } finally {
+        await DatabaseFiles.remove(staging, recursive: true);
       }
     }
 
-    await removeTarget();
-    final copy = await openAppDatabase(target, singleInstance: false);
-    var ok = false;
-    try {
-      await copy.execute('ATTACH DATABASE ? AS src', [sourcePath]);
-      try {
-        await copy.execute('BEGIN');
-        try {
-          final objects = await copy.rawQuery(
-            "SELECT type, name, sql FROM src.sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY rowid",
-          );
-          bool isVirtual(Map<String, Object?> o) => RegExp(
-            r'^\s*CREATE\s+VIRTUAL\s+TABLE',
-            caseSensitive: false,
-          ).hasMatch(o['sql'] as String);
-          Future<bool> existsInCopy(String name) async => (await copy.rawQuery(
-            'SELECT 1 FROM main.sqlite_master WHERE name = ?',
-            [name],
-          )).isNotEmpty;
-          final tableObjects = objects
-              .where((o) => o['type'] == 'table')
-              .toList();
-          // 가상 표(FTS 등)를 먼저 만든다 — 그 보조(shadow) 표가 함께 생기므로 아래에서 다시 만들지 않는다(Sol 재검증 5).
-          for (final o in tableObjects.where(isVirtual)) {
-            await copy.execute(o['sql'] as String);
-          }
-          final copied = <String>[];
-          for (final o in tableObjects.where((o) => !isVirtual(o))) {
-            final name = o['name'] as String;
-            if (await existsInCopy(name)) {
-              await copy.execute(
-                'DELETE FROM main."$name"',
-              ); // 가상 표가 만든 보조 표: 원본 행으로 바꾼다
-            } else {
-              await copy.execute(o['sql'] as String);
-            }
-            copied.add(name);
-          }
-          // 가상 표 자체에는 넣지 않는다 — 내용은 방금 옮길 보조 표에 있다.
-          for (final t in copied) {
-            await copy.execute('INSERT INTO main."$t" SELECT * FROM src."$t"');
-          }
-          final hasSequence = (await copy.rawQuery(
-            "SELECT 1 FROM src.sqlite_master WHERE name = 'sqlite_sequence'",
-          )).isNotEmpty;
-          if (hasSequence) {
-            await copy.execute('DELETE FROM main.sqlite_sequence');
-            await copy.execute(
-              'INSERT INTO main.sqlite_sequence SELECT * FROM src.sqlite_sequence',
-            );
-          }
-          // 인덱스 → 보기 → 트리거(보기에 다는 INSTEAD OF 트리거는 보기가 있어야 한다, Sol 재검증 5). 데이터를 다 넣은 뒤라 트리거가 복사 중에 발동하지 않는다.
-          for (final type in const ['index', 'view', 'trigger']) {
-            for (final o in objects.where((o) => o['type'] == type)) {
-              if (await existsInCopy(o['name'] as String)) {
-                continue; // 가상 표가 이미 만든 것
-              }
-              await copy.execute(o['sql'] as String);
-            }
-          }
-          final tables = copied;
-          final version =
-              Sqflite.firstIntValue(
-                await copy.rawQuery('PRAGMA src.user_version'),
-              ) ??
-              0;
-          await copy.execute('PRAGMA main.user_version = $version');
-          for (final t in tables) {
-            final a = Sqflite.firstIntValue(
-              await copy.rawQuery('SELECT count(*) FROM src."$t"'),
-            );
-            final b = Sqflite.firstIntValue(
-              await copy.rawQuery('SELECT count(*) FROM main."$t"'),
-            );
-            if (a != b) {
-              throw LegacyDatabaseException('DB 사본의 $t 행 수가 달라요. ($a → $b)');
-            }
-          }
-          for (final table in copied) {
-            final columns = await copy.rawQuery(
-              'PRAGMA src.table_info("$table")',
-            );
-            final expressions = <String>[];
-            for (final column in columns) {
-              final name = (column['name'] as String).replaceAll('"', '""');
-              expressions.add('"$name"');
-              expressions.add('typeof("$name")');
-            }
-            final fields = expressions.join(',');
-            for (final direction in ['src', 'main']) {
-              final other = direction == 'src' ? 'main' : 'src';
-              final differences = await copy.rawQuery(
-                'SELECT $fields,COUNT(*) FROM $direction."$table" GROUP BY $fields EXCEPT SELECT $fields,COUNT(*) FROM $other."$table" GROUP BY $fields LIMIT 1',
-              );
-              if (differences.isNotEmpty) {
-                throw LegacyDatabaseException('DB 사본의 $table 값 또는 형식이 달라요.');
-              }
-            }
-          }
-          await copy.execute('COMMIT');
-        } catch (_) {
-          try {
-            await copy.execute('ROLLBACK');
-          } catch (_) {}
-          rethrow;
-        }
-      } finally {
-        await copy.execute('DETACH DATABASE src');
+    if (await DatabaseStorage.isExclusive(sourcePath)) {
+      await copy();
+    } else {
+      if (_db != null &&
+          File(_db!.path).absolute.path == File(sourcePath).absolute.path) {
+        await closeDb();
       }
-      final result = (await copy.rawQuery(
-        'PRAGMA integrity_check',
-      )).first.values.first.toString();
-      if (result != 'ok') {
-        throw LegacyDatabaseException('DB 사본 검사에서 문제가 발견됐어요: $result');
-      }
-      ok = true;
-    } finally {
-      await copy.close();
-      if (!ok) {
-        try {
-          await removeTarget();
-        } catch (_) {}
-      }
+      await DatabaseStorage.withExchange(sourcePath, copy);
     }
   }
 
@@ -1353,7 +1272,7 @@ class LocalDbService {
     if (version < 1 || version >= dbVersion) return null;
     final target =
         '$path.pre_v$version.${DateTime.now().millisecondsSinceEpoch}.bak';
-    await file.copy(target);
+    await copyDatabaseConsistent(path, target);
     final dir = file.parent;
     final name = file.uri.pathSegments.last;
     final olds = dir.listSync().whereType<File>().where((f) {
@@ -1366,7 +1285,7 @@ class LocalDbService {
           : 0,
     )) {
       try {
-        f.deleteSync();
+        unawaited(DatabaseFiles.remove(f));
       } catch (_) {}
     }
     return target;
@@ -4957,12 +4876,19 @@ class LocalDbService {
       });
 
   static Future<void> _exportBackupLocked(String targetPath) async {
+    if (!await Directory(dirname(targetPath)).exists()) {
+      throw FileSystemException(
+        '저장 폴더를 찾지 못했어요.',
+        targetPath,
+        const OSError('not_found', 2),
+      );
+    }
     final dbPath = await getDbPath();
     final src = File(dbPath);
     if (!src.existsSync()) {
       throw Exception('휴대폰의 DB 파일을 찾지 못했어요: $dbPath');
     }
-    await src.copy(targetPath);
+    await copyDatabaseConsistent(dbPath, targetPath);
   }
 
   static Future<String> _prepareExternalDbSnapshot(String sourceDbPath) async {
@@ -4971,9 +4897,7 @@ class LocalDbService {
       throw Exception('DB 파일을 찾지 못했어요: $sourceDbPath');
     }
 
-    final tmpDir = await Directory.systemTemp.createTemp(
-      'mysafetyreport_import_',
-    );
+    final tmpDir = await DatabaseFiles.temporary('mysafetyreport_import_');
     final preparedDbPath = join(tmpDir.path, basename(sourceDbPath));
     try {
       // Read all tables from one SQLite snapshot, including committed WAL rows.
@@ -4991,18 +4915,8 @@ class LocalDbService {
     final dir = Directory(dirname(preparedDbPath));
     if (!dir.existsSync()) return;
     try {
-      await dir.delete(recursive: true);
+      await DatabaseFiles.remove(dir, recursive: true);
     } catch (_) {}
-  }
-
-  static Future<void> _deleteDbSidecars(String dbPath) async {
-    for (final ext in ['-wal', '-shm']) {
-      final sidecar = File('$dbPath$ext');
-      if (!sidecar.existsSync()) continue;
-      try {
-        await sidecar.delete();
-      } catch (_) {}
-    }
   }
 
   static Future<void> _commitImportedDatabaseLocked(
@@ -5010,83 +4924,10 @@ class LocalDbService {
     String? destination,
   }) async {
     final dbPath = destination ?? await getDbPath();
-    final target = File(dbPath);
-    final imported = File(importedDbPath);
-    final stagedCopyPath =
-        '$dbPath.pending.${DateTime.now().millisecondsSinceEpoch}';
-    final stagedCopy = File(stagedCopyPath);
-    if (!imported.existsSync()) {
-      throw Exception('가져오는 중인 임시 DB 파일을 찾지 못했어요.');
-    }
-
     await closeDb();
     _invalidateProjectRowsCache();
-    await _deleteDbSidecars(dbPath);
-
-    final hadCurrentDb = await target.exists();
-    String? backupPath;
-    var replacementSucceeded = false;
-    var restoreSucceeded = !hadCurrentDb;
-
-    if (hadCurrentDb) {
-      // 성공해도 남긴다 — 잘못 가져온 뒤 직전 DB 로 되돌릴 사본(감사 SOL-05). 최근 [importBackupKeep] 개만.
-      backupPath =
-          '$dbPath.before_import.${DateTime.now().millisecondsSinceEpoch}.bak';
-      await target.copy(backupPath);
-      // A closed WAL database has all values in the main file, but its WAL
-      // header makes read-only backup consumers create sidecars. Finalize the
-      // copied snapshot as a portable standalone SQLite file.
-      final portable = await openAppDatabase(backupPath, singleInstance: false);
-      try {
-        await portable.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
-        await portable.rawQuery('PRAGMA journal_mode=DELETE');
-      } finally {
-        await portable.close();
-      }
-    }
-
-    try {
-      await imported.copy(stagedCopyPath);
-      if (hadCurrentDb && await target.exists()) {
-        await target.delete();
-      }
-      await stagedCopy.rename(dbPath);
-      replacementSucceeded = true;
-    } catch (exc) {
-      Object? restoreError;
-      if (hadCurrentDb) {
-        try {
-          if (await target.exists()) {
-            await target.delete();
-          }
-          if (backupPath != null) {
-            await File(backupPath).copy(dbPath);
-            restoreSucceeded = true;
-          }
-        } catch (restoreExc) {
-          restoreError = restoreExc;
-        }
-      }
-      if (restoreError != null) {
-        throw Exception(
-          'DB를 바꾸지 못했고 기존 DB 복구도 하지 못했어요. '
-          '백업 파일은 그대로 남겨 두었어요: ${backupPath ?? '없음'}. '
-          '교체 오류: $exc / 복구 오류: $restoreError',
-        );
-      }
-      throw Exception('가져온 DB로 바꾸지 못했어요: $exc');
-    } finally {
-      try {
-        await stagedCopy.delete();
-      } catch (_) {}
-      if (backupPath != null && !replacementSucceeded && restoreSucceeded) {
-        // 교체 실패 → 원래 DB 를 되돌렸으니 같은 내용의 사본은 필요 없다.
-        try {
-          await File(backupPath).delete();
-        } catch (_) {}
-      }
-    }
-    if (replacementSucceeded) _pruneImportBackups(dbPath);
+    await DatabaseFiles.atomicPublish(File(importedDbPath), File(dbPath));
+    _pruneImportBackups(dbPath);
   }
 
   static const importBackupKeep = 3;
@@ -5104,7 +4945,7 @@ class LocalDbService {
         olds.length > importBackupKeep ? olds.length - importBackupKeep : 0,
       )) {
         try {
-          f.deleteSync();
+          unawaited(DatabaseFiles.remove(f));
         } catch (_) {}
       }
     } catch (_) {}
@@ -5218,7 +5059,9 @@ class LocalDbService {
         '(SELECT 1 FROM ($source) r WHERE r.ID=b.ID) LIMIT 1',
       );
       if (orphan.isNotEmpty) {
-        throw const FormatException('서버 DB에 신고 원문(mysafety_report_body)은 있는데 짝이 되는 신고가 없어 가져올 수 없어요.');
+        throw const FormatException(
+          '서버 DB에 신고 원문(mysafety_report_body)은 있는데 짝이 되는 신고가 없어 가져올 수 없어요.',
+        );
       }
     }
     // 상세 원본도 보존할 신고가 있어야 한다 — 없으면 옮기다 조용히 사라지므로 거절한다(본문 원문과 같은 규칙).
@@ -5282,7 +5125,9 @@ class LocalDbService {
       }
       for (final expected in expectedRows) {
         final row = actual[key(expected)];
-        if (row == null) throw FormatException('$targetTable의 원본 키를 그대로 옮기지 못했어요.');
+        if (row == null) {
+          throw FormatException('$targetTable의 원본 키를 그대로 옮기지 못했어요.');
+        }
         _verifyCells(targetTable, expected, row);
       }
     }
@@ -5508,9 +5353,7 @@ class LocalDbService {
         "SELECT name FROM sqlite_master WHERE type='table'",
       )).map((r) => r['name'] as String).toSet();
       await _preflightServerPopulation(serverDb, serverTables);
-      stagingDir = await Directory.systemTemp.createTemp(
-        'mysafetyreport_preflight_',
-      );
+      stagingDir = await DatabaseFiles.temporary('mysafetyreport_preflight_');
       target = await _createImportTargetDb(
         join(stagingDir.path, 'preflight_target.db'),
       );
@@ -5520,7 +5363,7 @@ class LocalDbService {
       await serverDb?.close();
       if (stagingDir != null) {
         try {
-          await stagingDir.delete(recursive: true);
+          await DatabaseFiles.remove(stagingDir, recursive: true);
         } catch (_) {}
       }
       await _cleanupPreparedSnapshot(preparedDbPath);
@@ -5563,7 +5406,7 @@ class LocalDbService {
       await _refuseForeignOwner(serverDb, 'mysafety_sync_meta');
       await _validateServerDbSchema(serverDb);
 
-      stagingDir = await Directory.systemTemp.createTemp(
+      stagingDir = await DatabaseFiles.temporary(
         'mysafetyreport_import_staged_',
       );
       final stagedDbPath = join(
@@ -5710,11 +5553,15 @@ class LocalDbService {
             '감시목록': watchNumbers.contains(row['신고번호']) ? 'Y' : 'N',
           };
           final actual = actualReports[row['ID']];
-          if (actual == null) throw const FormatException('신고 원본 키를 그대로 옮기지 못했어요.');
+          if (actual == null) {
+            throw const FormatException('신고 원본 키를 그대로 옮기지 못했어요.');
+          }
           _verifyCells('reports', expected, actual);
           if (row['_sr_raw_present'] != null) {
             final raw = actualRaw[row['ID']];
-            if (raw == null) throw const FormatException('신고 원문 키를 그대로 옮기지 못했어요.');
+            if (raw == null) {
+              throw const FormatException('신고 원문 키를 그대로 옮기지 못했어요.');
+            }
             _verifyCells('report_raw', {
               'ID': row['ID'],
               'raw_content': row['_sr_raw_content'],
@@ -5746,7 +5593,9 @@ class LocalDbService {
           where: 'key=?',
           whereArgs: [row['key']],
         );
-        if (actual.length != 1) throw const FormatException('앱 정보(메타데이터) 키를 그대로 옮기지 못했어요.');
+        if (actual.length != 1) {
+          throw const FormatException('앱 정보(메타데이터) 키를 그대로 옮기지 못했어요.');
+        }
         _verifyCells('sync_meta', row, actual.single);
       }
       await _refuseForeignOwner(serverDb, 'mysafety_sync_meta');
@@ -5823,7 +5672,7 @@ class LocalDbService {
       }
       if (stagingDir != null) {
         try {
-          await stagingDir.delete(recursive: true);
+          await DatabaseFiles.remove(stagingDir, recursive: true);
         } catch (_) {}
       }
       await _cleanupPreparedSnapshot(preparedDbPath);
@@ -5851,6 +5700,26 @@ class LocalDbService {
     }
 
     await checkScope();
+    await closeDb();
+    if (await File(destination).exists()) {
+      final checkpoint = await openAppDatabase(
+        destination,
+        singleInstance: false,
+      );
+      try {
+        final result = await checkpoint.rawQuery(
+          'PRAGMA wal_checkpoint(TRUNCATE)',
+        );
+        if (result.isNotEmpty && (result.first.values.first as int) != 0) {
+          throw DbBusyException('자료 저장이 끝나기를 기다려 주세요.');
+        }
+      } finally {
+        await checkpoint.close();
+      }
+      final undo =
+          '$destination.before_import.${DateTime.now().millisecondsSinceEpoch}.bak';
+      await copyReadOnlyDatabaseSnapshot(destination, undo);
+    }
     final store = await CommunityStore.open();
     await LocalDatabaseExchange.publish(
       destination: destination,
@@ -5925,14 +5794,16 @@ class LocalDbService {
     Directory? stagingDir;
     Database? staged;
     try {
-      stagingDir = await Directory.systemTemp.createTemp(
+      stagingDir = await DatabaseFiles.temporary(
         'mysafetyreport_restore_staged_',
       );
       final stagedPath = join(stagingDir.path, 'standalone_reports_restore.db');
-      await File(preparedDbPath).copy(stagedPath);
+      await DatabaseFiles.copy(File(preparedDbPath), File(stagedPath));
       for (final ext in ['-wal', '-shm']) {
         final side = File('$preparedDbPath$ext');
-        if (side.existsSync()) await side.copy('$stagedPath$ext');
+        if (side.existsSync()) {
+          await DatabaseFiles.copy(side, File('$stagedPath$ext'));
+        }
       }
 
       final probe = await openAppDatabase(
@@ -5966,7 +5837,9 @@ class LocalDbService {
       if (version < dbVersion) {
         final upgraded = await migrate17To18(stagedPath);
         if (upgraded == null) {
-          throw Exception('예전 백업을 새 형식으로 바꾸지 못했어요. (DB 버전 $version) DB는 바꾸지 않았어요.');
+          throw Exception(
+            '예전 백업을 새 형식으로 바꾸지 못했어요. (DB 버전 $version) DB는 바꾸지 않았어요.',
+          );
         }
       }
 
@@ -6002,7 +5875,7 @@ class LocalDbService {
       }
       if (stagingDir != null) {
         try {
-          await stagingDir.delete(recursive: true);
+          await DatabaseFiles.remove(stagingDir, recursive: true);
         } catch (_) {}
       }
       await _cleanupPreparedSnapshot(preparedDbPath);

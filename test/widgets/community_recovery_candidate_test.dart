@@ -206,7 +206,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(gate.state.state, 'official_account_taken');
       await tester.ensureVisible(find.text('이 계정으로 연결'));
-      await tester.tap(find.text('이 계정으로 연결'));
+      await tester.runAsync(() => tester.tap(find.text('이 계정으로 연결')));
       await tester.runAsync(() async {
         for (var i = 0; i < 5; i++) {
           await Future<void>.delayed(Duration.zero);
@@ -246,7 +246,13 @@ void main() {
       );
       await loginCandidate(tester);
       await tester.ensureVisible(find.text('취소'));
-      await tester.tap(find.text('취소'));
+      // Wait for the button's async action (including the gate refresh), rather
+      // than just pointer delivery, before inspecting the restored old session.
+      final cancel = tester
+          .widget<OutlinedButton>(find.widgetWithText(OutlinedButton, '취소'))
+          .onPressed;
+      expect(cancel, isNotNull);
+      await tester.runAsync(() => Future<void>.sync(cancel!));
       await tester.pumpAndSettle();
       await tester.runAsync(gate.refreshNow);
       expect(secure[CommunityAuthService.sessionKey], _oldSession);

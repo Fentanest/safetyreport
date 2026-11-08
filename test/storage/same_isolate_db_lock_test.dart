@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/services/duplicate_projection_service.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/sqlite_connection.dart';
+import 'package:safetyreport/services/file_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 // The public logger API observes the pinned sqflite implementation in this test.
 // ignore: depend_on_referenced_packages
@@ -154,17 +155,20 @@ void main() {
       await seedLargeDataFixture(db, 12, giantRawGroups: true);
       final independentWritablePaths = <String>[];
       // Public API, pinned by pubspec.lock; observe opens without faking SQL.
-      // ignore: experimental_member_use
-      databaseFactory = SqfliteDatabaseFactoryLogger(
+      databaseFactory = DatabaseStorage.decorateFactory(
         databaseFactoryFfi,
-        options: SqfliteLoggerOptions(
-          log: (event) {
-            if (event is SqfliteLoggerDatabaseOpenEvent &&
-                event.options?.singleInstance == false &&
-                event.options?.readOnly != true) {
-              independentWritablePaths.add(event.path!);
-            }
-          },
+        // ignore: experimental_member_use
+        (coordinated) => SqfliteDatabaseFactoryLogger(
+          coordinated,
+          options: SqfliteLoggerOptions(
+            log: (event) {
+              if (event is SqfliteLoggerDatabaseOpenEvent &&
+                  event.options?.singleInstance == false &&
+                  event.options?.readOnly != true) {
+                independentWritablePaths.add(event.path!);
+              }
+            },
+          ),
         ),
       );
       final result = await DuplicateProjectionService.refreshDuplicateGroups(

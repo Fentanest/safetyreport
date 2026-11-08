@@ -1,0 +1,77 @@
+import 'dart:async';
+import 'dart:io';
+import 'package:path_provider/path_provider.dart';
+import 'database_storage.dart';
+import 'posix_io.dart';
+import 'database_file_kernel.dart';
+import 'private_files.dart';
+
+/// Database-root file IO has a separate domain from generic PrivateFiles/GC.
+/// SQLite row/schema serialization and journal state decisions stay in callers.
+class DatabaseFiles {
+  static FutureOr<void> Function(String point, String path)? faultForTest;
+  static Future<void> step(String point, String path) async =>
+      faultForTest?.call(point, path);
+  static Future<File> _path(String path, {bool read = false}) async =>
+      File(await DatabaseStorage.validateFile(path, read: read));
+  static Future<void> validateTarget(String path) async {
+    await DatabaseStorage.validateFile(path);
+  }
+
+  static Future<String> identity(File file) async => Platform.isAndroid
+      ? (await DatabaseStorage.channel.invokeMethod<String>('dbIdentity', {
+          'path': file.path,
+        }))!
+      : PosixIo.identity(file.path);
+  static DatabaseFileKernel get _io => DatabaseFileKernel(
+    path: _path,
+    fault: step,
+    recursiveRemove: (dir) => PrivateFiles.remove(dir, recursive: true),
+  );
+  static Future<void> sync(File file) => _io.sync(file);
+  static Future<void> ensureDirectory(Directory directory) =>
+      _io.ensureDirectory(directory);
+  static Future<Directory> temporary(String prefix) async =>
+      PrivateFiles.createTemp(
+        Platform.isAndroid
+            ? await getTemporaryDirectory()
+            : Directory.systemTemp,
+        prefix,
+      );
+  static Future<void> remove(
+    FileSystemEntity entity, {
+    bool recursive = false,
+  }) => _io.remove(entity, recursive: recursive);
+  static Future<void> removeFamily(String path) => _io.removeFamily(path);
+  static Future<void> rename(File from, File to) => _io.rename(from, to);
+  static Future<String> hash(File file) => _io.hash(file);
+  static Future<void> copy(
+    File from,
+    File to, {
+    bool replace = true,
+    String? stagingPath,
+  }) => _io.copy(from, to, replace: replace, stagingPath: stagingPath);
+  static Future<void> writeBytes(File file, List<int> bytes) =>
+      _io.writeBytes(file, bytes);
+  static Future<void> writeJournal(File file, Map<String, Object?> value) =>
+      _io.writeJournal(file, value);
+  static Future<void> removeSidecars(String path) => _io.removeSidecars(path);
+  static Future<void> atomicPublish(File from, File to) async {
+    await DatabaseStorage.requireClosedExchange(to.path);
+    await _io.atomicPublish(from, to);
+  }
+
+  /// Process-life legacy Dart reference lock. Same append mode and OS lock, no
+  /// TTL/detach release. Failed acquisition closes its FD; native IO stays C4.
+  static Future<RandomAccessFile?> processLifeLock(String path) async {
+    RandomAccessFile? fd;
+    try {
+      fd = await File(path).open(mode: FileMode.append);
+      await fd.lock(FileLock.exclusive);
+      return fd;
+    } catch (_) {
+      await fd?.close();
+      return null;
+    }
+  }
+}

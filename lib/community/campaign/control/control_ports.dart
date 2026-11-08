@@ -2,6 +2,7 @@
 library;
 
 import 'dart:io';
+import '../../../services/file_storage.dart';
 
 import 'control_types.dart';
 
@@ -21,15 +22,10 @@ class FileProcessLifeLock implements ProcessLifeLock {
   @override
   Future<bool> tryAcquire() async {
     if (_held != null) return true;
-    try {
-      final f = await File(path).open(mode: FileMode.append);
-      await f.lock(FileLock.exclusive);
-      // lock 호출이 막히면 예외가 난다. 성공했으면 프로세스가 끝날 때까지 유지.
-      _held = f;
-      return true;
-    } catch (_) {
-      return false;
-    }
+    final file = await DatabaseFiles.processLifeLock(path);
+    if (file == null) return false;
+    _held = file;
+    return true;
   }
 }
 

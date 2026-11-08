@@ -9,13 +9,16 @@ import 'private_files.dart';
 /// C1 foundation. Only new account-change preparations use this permanent File
 /// path. Existing public phase v1 strings remain readable and are never moved.
 class AccountRecoveryFiles {
-  static Future<Directory> root() async => PrivateFiles.ensureDirectory(
-    Directory(
-      p.join(
-        (await getApplicationSupportDirectory()).path,
-        'account-change-recovery${appFlavor == 'staging' ? '-staging' : ''}',
-      ),
-    ),
+  static Future<Directory> root({
+    Directory? rootOverride,
+  }) async => PrivateFiles.ensureDirectory(
+    rootOverride ??
+        Directory(
+          p.join(
+            (await getApplicationSupportDirectory()).path,
+            'account-change-recovery${appFlavor == 'staging' ? '-staging' : ''}',
+          ),
+        ),
   );
   static String _uuid() {
     final random = Random.secure();
@@ -28,8 +31,8 @@ class AccountRecoveryFiles {
 
   /// Reserves a permanent directory, never an empty final DB. Caller supplies
   /// a consistent independent SQLite snapshot in C2 under its short exclusion.
-  static Future<File> reserve() async {
-    final directory = await root();
+  static Future<File> reserve({Directory? rootOverride}) async {
+    final directory = await root(rootOverride: rootOverride);
     for (var attempt = 0; attempt < 8; attempt++) {
       final path = p.join(directory.path, _uuid());
       if (await FileSystemEntity.type(path, followLinks: false) !=
@@ -42,8 +45,8 @@ class AccountRecoveryFiles {
     throw StateError('account_recovery_name_collision');
   }
 
-  static Future<String> phasePath(File file) async {
-    final trusted = await root();
+  static Future<String> phasePath(File file, {Directory? rootOverride}) async {
+    final trusted = await root(rootOverride: rootOverride);
     final absolute = file.absolute.path;
     if (p.basename(absolute) != 'backup.db' ||
         p.dirname(p.dirname(absolute)) != trusted.absolute.path ||
@@ -69,8 +72,11 @@ class AccountRecoveryFiles {
 
   /// Public input stays cache-only. Cache disposal never deletes permanent
   /// recovery data, even after public failure/cancel. This runs outside locks.
-  static Future<RecoveryPublicationCopy> publicationCopy(File recovery) async {
-    await phasePath(recovery);
+  static Future<RecoveryPublicationCopy> publicationCopy(
+    File recovery, {
+    Directory? rootOverride,
+  }) async {
+    await phasePath(recovery, rootOverride: rootOverride);
     final temporary = await PrivateFiles.createTemp(
       await getTemporaryDirectory(),
       'account-backup-',

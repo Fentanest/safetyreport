@@ -17,7 +17,6 @@ import '../models/app_mode.dart';
 import '../models/app_theme_mode.dart';
 import '../providers/report_provider.dart';
 import '../services/api_service.dart';
-import '../services/app_storage_paths.dart';
 import '../services/local_db_service.dart';
 import '../services/db_failure.dart';
 import '../widgets/official_account_reset_dialog.dart';
@@ -31,7 +30,6 @@ import '../services/review_prompt_service.dart';
 import '../services/support_links.dart';
 import 'permission_screen.dart';
 
-import 'package:permission_handler/permission_handler.dart';
 import 'package:file_picker/file_picker.dart';
 
 import '../navigation/app_routes.dart';
@@ -743,26 +741,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
       throw Exception('.db 파일도 함께 선택해 주세요.');
     }
 
-    final stageDir = await Directory.systemTemp.createTemp(
-      'mysafetyreport_pick_',
-    );
-    final stagedDbPath = '${stageDir.path}/${mainDb.name}';
-    await File(mainDb.path!).copy(stagedDbPath);
+    final stageDir = await PrivateFiles.preparedImportsDirectory();
+    final stagedDbPath =
+        '${stageDir.path}/picked_db_${DateTime.now().microsecondsSinceEpoch}.db';
+    try {
+      await DatabaseFiles.copy(File(mainDb.path!), File(stagedDbPath));
 
-    final walName = '${mainDb.name}-wal'.toLowerCase();
-    final shmName = '${mainDb.name}-shm'.toLowerCase();
+      final walName = '${mainDb.name}-wal'.toLowerCase();
+      final shmName = '${mainDb.name}-shm'.toLowerCase();
 
-    for (final file in files) {
-      final path = file.path;
-      if (path == null) continue;
-      final lowerName = file.name.toLowerCase();
-      if (lowerName == walName) {
-        await File(path).copy('$stagedDbPath-wal');
-      } else if (lowerName == shmName) {
-        await File(path).copy('$stagedDbPath-shm');
+      for (final file in files) {
+        final path = file.path;
+        if (path == null) continue;
+        final lowerName = file.name.toLowerCase();
+        if (lowerName == walName) {
+          await DatabaseFiles.copy(File(path), File('$stagedDbPath-wal'));
+        } else if (lowerName == shmName) {
+          await DatabaseFiles.copy(File(path), File('$stagedDbPath-shm'));
+        }
       }
+    } catch (_) {
+      await PreparedDbImports.release(stagedDbPath);
+      rethrow;
     }
-
     return stagedDbPath;
   }
 
@@ -891,9 +892,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         } else if (kind == 'mobile') {
           await LocalDbService.replaceFromBackup(selectedPath);
         } else {
-          throw Exception(
-            '쓸 수 없는 파일이에요. 이 앱에서 만든 백업(.db) 파일을 골라 주세요.',
-          );
+          throw Exception('쓸 수 없는 파일이에요. 이 앱에서 만든 백업(.db) 파일을 골라 주세요.');
         }
 
         if (mounted) {
@@ -941,7 +940,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   // Client → Standalone: 3-way 선택 (서버 DB 변환 / 백업 파일 선택 / 처음부터).
 
   /// Documents/mysafetyreport (없으면 Download/mysafetyreport) 디렉토리 보장.
-  static Directory _backupDir() => AppStoragePaths.exportsRoot();
 
   Future<void> _confirmModeReset() async {
     if (_blockedByRebuild('모드를 전환')) return;
@@ -967,7 +965,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         content: const Text(
           '지금 이 휴대폰의 DB를 자동으로 백업한 뒤 서버에 연결해 쓰는 방식으로 바꿔요.\n'
           '백업 위치: Documents/mysafetyreport/\n'
-          '(저장하지 못하면 Download/mysafetyreport/)\n\n'
+          '저장하지 못하면 다른 위치를 고를 수 있어요.\n\n'
           '계속할까요?',
         ),
         actions: [
@@ -986,20 +984,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     String? backupPath;
     try {
-      if (Platform.isAndroid) {
-        final st = await Permission.storage.status;
-        if (!st.isGranted) await Permission.storage.request();
-      }
-      final dir = _backupDir();
       final fileName =
           'standalone_backup_${DateTime.now().millisecondsSinceEpoch}.db';
-      final target = File('${dir.path}/$fileName');
+      final target = await DbExportLocation.stage(fileName);
       final srcPath = await LocalDbService.getDbPath();
       if (File(srcPath).existsSync()) {
-        // 모드 전환은 사용자가 명시 요청 — 진행 중인 동기화·좌표 변환이 멈출 때까지 기다린 뒤 백업(M-25).
         await LocalDbService.closeDb();
-        await LocalDbService.exportBackup(target.path);
-        backupPath = target.path;
+        try {
+          await LocalDbService.exportBackup(target.path);
+          if (!mounted) return;
+          final saved = await DbExportLocation.publish(
+            target,
+            context: context,
+          );
+          if (saved == null) return;
+          backupPath = '${saved.location}/${saved.filename}';
+        } finally {
+          await PrivateFiles.remove(target);
+        }
       }
     } catch (e) {
       // 백업 실패해도 모드 전환 자체는 진행 (사용자가 명시 요청)
@@ -1177,6 +1179,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         final selectedPath = await _stagePickedDbFiles(result);
         if (selectedPath == null || selectedPath.isEmpty) return;
         pendingAction = DetectAndApplyDbFileAction(selectedPath);
+        downloadedPreparation = File(selectedPath);
       } catch (e) {
         if (mounted) {
           showSrSnack(context, '백업 파일을 선택하지 못했어요: $e', kind: SrSnackKind.error);

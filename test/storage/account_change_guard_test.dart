@@ -85,6 +85,7 @@ void main() {
       );
     };
     LocalDbService.accountBackupDirectory = () => dir;
+    LocalDbService.accountBackupPublisher = (_) async => true;
     store = await CommunityStore.open();
     await LocalDbService.prepareOfficialAccountChange(
       resetRequired: false,
@@ -136,6 +137,7 @@ void main() {
     LocalDbService.currentKakaoId = realKakao;
     LocalDbService.accountChangeIdentity = realIdentity;
     LocalDbService.accountBackupDirectory = realBackup;
+    LocalDbService.accountBackupPublisher = null;
     await LocalDbService.closeDb();
     await CommunityStore.closeForTest(store.path);
     await dir.delete(recursive: true);
@@ -246,21 +248,24 @@ void main() {
     );
   }
 
-  test('completed official account setup still records the current owner', () async {
-    final db = await LocalDbService.db;
-    await db.delete(
-      'sync_meta',
-      where: 'key = ?',
-      whereArgs: [LocalDbService.kakaoMemberMetaKey],
-    );
-    await LocalDbService.prepareOfficialAccountChange(
-      resetRequired: false,
-      targetUsername: 'account-a',
-    );
-    expect(await LocalDbService.dbOwner(), kakao);
-    expect(await (await LocalDbService.db).query('reports'), hasLength(1));
-    expect(central, 0);
-  });
+  test(
+    'completed official account setup still records the current owner',
+    () async {
+      final db = await LocalDbService.db;
+      await db.delete(
+        'sync_meta',
+        where: 'key = ?',
+        whereArgs: [LocalDbService.kakaoMemberMetaKey],
+      );
+      await LocalDbService.prepareOfficialAccountChange(
+        resetRequired: false,
+        targetUsername: 'account-a',
+      );
+      expect(await LocalDbService.dbOwner(), kakao);
+      expect(await (await LocalDbService.db).query('reports'), hasLength(1));
+      expect(central, 0);
+    },
+  );
 
   test(
     'P/R/W/F use both DBs, preserve backup and finish without nested rotation',
@@ -277,7 +282,7 @@ void main() {
   );
 
   test(
-    'heartbeat failure during confirmation never calls central or destroys data',
+    'heartbeat failure during private preparation never calls central or destroys data',
     () async {
       LocalDbService.accountChangeHeartbeatInterval = const Duration(
         milliseconds: 10,
@@ -297,20 +302,27 @@ void main() {
       expect(central, 0);
       expect(await digest(await LocalDbService.db), before);
       expect(await phase(), isNull);
-      expect(
-        dir.listSync().whereType<File>().where(
-          (f) => f.path.contains('standalone_backup_'),
-        ),
-        isEmpty,
-      );
-      expect(
-        await store.db.query(
-          'leases',
-          where: 'name=?',
-          whereArgs: ['personal_sync'],
-        ),
-        isEmpty,
-      );
+      for (final file
+          in dir
+              .listSync(recursive: true)
+              .whereType<File>()
+              .where((f) => f.path.endsWith('/backup.db'))) {
+        final saved = await openDatabase(
+          file.path,
+          readOnly: true,
+          singleInstance: false,
+        );
+        try {
+          expect(
+            (await saved.rawQuery(
+              'PRAGMA integrity_check',
+            )).single.values.single,
+            'ok',
+          );
+        } finally {
+          await saved.close();
+        }
+      }
     },
   );
 
@@ -936,9 +948,10 @@ void main() {
       );
       expect(prefs.getString(AppPrefsKeys.standaloneUsername), isNull);
       expect(
-        dir.listSync().whereType<File>().where(
-          (f) => f.path.contains('standalone_backup_'),
-        ),
+        dir
+            .listSync(recursive: true)
+            .whereType<File>()
+            .where((f) => f.path.endsWith('/backup.db')),
         hasLength(1),
       );
       await expectLater(

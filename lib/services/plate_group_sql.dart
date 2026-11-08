@@ -1,4 +1,5 @@
 import 'dart:isolate';
+import 'file_storage.dart';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:sqlite3/sqlite3.dart' as sqlite3_lib;
@@ -78,13 +79,16 @@ class PlateGroupSql {
     String path,
     String sql, [
     List<Object?> params = const [],
-  ]) => Isolate.run(() {
-    try {
-      return select(path, sql, params);
-    } finally {
-      closeAll();
-    }
-  });
+  ]) => DatabaseStorage.readActivity(
+    path,
+    () => Isolate.run(() {
+      try {
+        return select(path, sql, params);
+      } finally {
+        closeAll();
+      }
+    }),
+  );
 
   /// DB 파일이 교체되기 전(백업 복원·서버 DB 가져오기·데모 전환 — [LocalDbService.closeDb])
   /// 반드시 모든 연결을 닫는다. 안 그러면 옛 파일을 가리키는 핸들이 새 파일과 뒤섞인다(DB

@@ -7,3 +7,8 @@ export 'src/managed_files.dart';
 
 export 'src/account_recovery_files.dart';
 export 'src/database_fingerprint.dart';
+
+export 'src/database_storage.dart';
+export 'src/database_files.dart';
+
+export 'src/database_quarantine.dart';

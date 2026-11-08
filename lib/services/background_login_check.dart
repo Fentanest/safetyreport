@@ -207,6 +207,7 @@ Future<void> runFixedCommunityBackground() async {
         ? const OwnedPending('dispatch_exception')
         : OwnedTerminal('bootstrap_failed', proof);
   }
+  if (result is OwnedTerminal) await LocalDbService.closeDb();
   await sendWorkerFinish(channel, session, result);
 }
 

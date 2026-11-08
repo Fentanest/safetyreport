@@ -32,8 +32,7 @@ class AppStoragePaths {
 
   /// B/C 호환 경로. Documents 생성만 유지하고 다른 폴더로 바꾸지 않는다.
   /// A단계 저장은 이 경로를 쓰지 않고 PublicFileStorage.publish를 호출한다.
-  static Directory exportsRoot() =>
-      PublicFileStorage.legacyPublicDirectory(_documentsRoot);
+  static Directory exportsRoot() => Directory(_documentsRoot);
 
   /// Read both public roots without creating, moving or removing legacy files.
   static List<Directory> get exportRootsForReading => [

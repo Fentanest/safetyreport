@@ -1,4 +1,5 @@
 import 'package:sqflite/sqflite.dart';
+import 'file_storage.dart';
 
 /// Applies connection-local settings on every open, including independent
 /// WorkManager engines, snapshot readers and duplicate rebuild publishers.
@@ -15,7 +16,8 @@ Future<Database> openAppDatabase(
   bool readOnly = false,
   bool singleInstance = true,
   int busyTimeoutMs = sqliteBusyTimeoutMs,
-}) => (factory ?? databaseFactory).openDatabase(
+}) => DatabaseStorage.open(
+  factory ?? databaseFactory,
   path,
   options: OpenDatabaseOptions(
     version: version,

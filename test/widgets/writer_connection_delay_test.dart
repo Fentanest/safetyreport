@@ -90,7 +90,11 @@ void main() {
     testWidgets(
       '$code keeps reports open (owned=$owned) until connection retry succeeds',
       (tester) async {
-        if (owned) await LocalDbService.adoptOwnerIfEmpty(auth.kakaoId);
+        if (owned) {
+          await tester.runAsync(
+            () => LocalDbService.adoptOwnerIfEmpty(auth.kakaoId),
+          );
+        }
         final initialOwner = owned ? auth.kakaoId : null;
         var failing = true;
         var attempts = 0;

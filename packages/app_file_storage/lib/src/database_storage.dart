@@ -1,0 +1,615 @@
+import 'dart:async';
+import 'dart:io';
+import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
+import 'package:sqflite_common/sqlite_api.dart';
+import 'package:sqflite_common/sqflite_logger.dart'
+    show SqfliteDatabaseFactoryLogger;
+// Pinned sqflite transport adapter preserves real executor/transaction classes,
+// including getVersion/setVersion, batch and cursor extension compatibility.
+// ignore: implementation_imports
+import 'package:sqflite_common/src/mixin/factory.dart';
+// ignore: implementation_imports
+import 'package:sqflite_common/src/database.dart' show SqfliteDatabase;
+// ignore: implementation_imports
+import 'package:sqflite_common/src/factory.dart' show SqfliteDatabaseFactory;
+// ignore: implementation_imports
+import 'package:sqflite_common/src/factory_mixin.dart'
+    show SqfliteDatabaseFactoryMixin;
+import 'posix_io.dart';
+
+class DatabaseStorageBusy implements Exception {
+  const DatabaseStorageBusy();
+  @override
+  String toString() => '자료를 사용 중이에요. 잠시 뒤 다시 시도해 주세요.';
+}
+
+class _Token {
+  _Token(this.family, this.id, this.kind, {this.borrowed});
+  final String family, kind;
+  final Object? id;
+  final _Exchange? borrowed;
+  bool live = true;
+  Future<void> check() async {
+    if (!live) throw const DatabaseStorageBusy();
+    if (borrowed != null) {
+      await borrowed!.token.check();
+      return;
+    }
+    if (id == null) return;
+    if (Platform.isAndroid) {
+      if (kind == 'connection' || kind == 'exchange') {
+        await DatabaseStorage._call('dbCheck', {'token': id});
+      }
+    } else {
+      _LinuxLocks.check(id! as int);
+    }
+  }
+
+  Future<void> close() async {
+    if (!live) return;
+    if (id != null) {
+      if (Platform.isAndroid) {
+        await DatabaseStorage._call('dbRelease', {'token': id});
+      } else {
+        _LinuxLocks.release(id! as int);
+      }
+    }
+    live = false;
+  }
+}
+
+class _Exchange {
+  _Exchange(this.token);
+  final _Token token;
+  final Map<Object, Future<void> Function()> handles = {};
+}
+
+class _Handle {
+  _Handle(this.connection);
+  final _Token connection;
+  _Token? transaction;
+  final Map<Object, _Token> cursors = {};
+}
+
+class DatabaseStorage {
+  static const channel = MethodChannel('com.fentanest.app_file_storage/files');
+  static final Object _scopeKey = Object();
+  static final Map<DatabaseFactory, DatabaseFactory> _factories = {};
+  static final Map<DatabaseFactory, DatabaseFactory> _decorated = {};
+  static final Map<DatabaseFactory, Map<Object, _Handle>> _handles = {};
+  static Future<void> Function(String path)? onDrain;
+  static bool _listening = false;
+  static Future<dynamic> _call(
+    String method,
+    Map<String, Object?> arguments,
+  ) async {
+    try {
+      return await channel.invokeMethod<dynamic>(method, arguments);
+    } on PlatformException catch (e) {
+      if (e.code == 'DATABASE_BUSY') throw const DatabaseStorageBusy();
+      rethrow;
+    }
+  }
+
+  static void _listen() {
+    if (!Platform.isAndroid || _listening) return;
+    _listening = true;
+    Zone.root.run(() {
+      channel.setMethodCallHandler((call) async {
+        if (call.method == 'databaseDrain') {
+          await onDrain?.call((call.arguments as Map)['path'] as String);
+        }
+      });
+    });
+  }
+
+  static Future<({String path, String family})> resolve(String path) async {
+    if (path == inMemoryDatabasePath) return (path: path, family: '');
+    if (Platform.isAndroid) {
+      final map = await _call('dbResolve', {'path': path}) as Map;
+      return (path: map['path'] as String, family: map['family'] as String);
+    }
+    final normalized = p.normalize(p.absolute(path));
+    final parent = Directory(p.dirname(normalized));
+    final actual = await parent.exists()
+        ? p.join(await parent.resolveSymbolicLinks(), p.basename(normalized))
+        : normalized;
+    final name = p.basename(actual);
+    final index = name.indexOf('.db.');
+    return (
+      path: actual,
+      family: index < 0
+          ? actual
+          : p.join(p.dirname(actual), name.substring(0, index + 3)),
+    );
+  }
+
+  static Map<String, _Exchange> get _scopes =>
+      (Zone.current[_scopeKey] as Map<String, _Exchange>?) ?? const {};
+  static Future<_Token> _connect(String path) async {
+    final r = await resolve(path);
+    if (r.family.isEmpty) return _Token('', null, 'connection');
+    final scope = _scopes[r.family];
+    if (scope != null) {
+      await scope.token.check();
+      if (Platform.isAndroid) {
+        await _call('dbCheckExclusiveOpen', {
+          'path': r.family,
+          'token': scope.token.id,
+        });
+      }
+      return _Token(r.family, null, 'connection', borrowed: scope);
+    }
+    if (Platform.isAndroid) {
+      return _Token(
+        r.family,
+        await _call('dbConnect', {'path': r.family}),
+        'connection',
+      );
+    }
+    final gate = _LinuxLocks.acquire(r.family, 0, true);
+    try {
+      return _Token(
+        r.family,
+        _LinuxLocks.acquire(r.family, 1, true),
+        'connection',
+      );
+    } finally {
+      _LinuxLocks.release(gate);
+    }
+  }
+
+  static Future<_Token> _write(_Token connection) async {
+    await connection.check();
+    if (connection.borrowed != null || connection.id == null) {
+      return _Token(
+        connection.family,
+        null,
+        'write',
+        borrowed: connection.borrowed,
+      );
+    }
+    if (Platform.isAndroid) {
+      return _Token(
+        connection.family,
+        await _call('dbWrite', {'token': connection.id}),
+        'write',
+      );
+    }
+    return _Token(
+      connection.family,
+      _LinuxLocks.acquire(connection.family, 2, true),
+      'write',
+    );
+  }
+
+  static Future<T> withExchange<T>(
+    String path,
+    Future<T> Function() body,
+  ) async {
+    _listen();
+    final r = await resolve(path);
+    if (r.family.isEmpty) return body();
+    if (_scopes[r.family] case final active?) {
+      await active.token.check();
+      return body();
+    }
+    final drain = Platform.isAndroid
+        ? _Token(r.family, await _call('dbDrain', {'path': r.family}), 'drain')
+        : _Token(r.family, _LinuxLocks.acquire(r.family, 0, false), 'drain');
+    _Token? exchange;
+    bool closed = false;
+    try {
+      if (Platform.isAndroid) {
+        final until = DateTime.now().add(const Duration(seconds: 5));
+        while (true) {
+          try {
+            exchange = _Token(
+              r.family,
+              await _call('dbExchange', {'token': drain.id}),
+              'exchange',
+            );
+            break;
+          } on DatabaseStorageBusy {
+            if (DateTime.now().isAfter(until)) rethrow;
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+          }
+        }
+      } else {
+        exchange = _Token(
+          r.family,
+          _LinuxLocks.acquire(r.family, 1, false),
+          'exchange',
+        );
+      }
+      final scope = _Exchange(exchange);
+      return await runZoned(
+        () async {
+          try {
+            return await body();
+          } finally {
+            // Borrowed SQL handles must actually close before range1 is released.
+            while (scope.handles.isNotEmpty) {
+              final before = scope.handles.keys.toSet();
+              for (final close in List.of(scope.handles.values)) {
+                await close();
+              }
+              if (before.length == scope.handles.length &&
+                  before.every(scope.handles.containsKey)) {
+                throw const DatabaseStorageBusy();
+              }
+            }
+            closed = true;
+          }
+        },
+        zoneValues: {
+          _scopeKey: {..._scopes, r.family: scope},
+        },
+      );
+    } finally {
+      if (exchange == null || closed) {
+        if (exchange != null) await exchange.close();
+        await drain.close();
+      }
+    }
+  }
+
+  static Future<bool> isExclusive(String path) async {
+    final r = await resolve(path);
+    return _scopes.containsKey(r.family);
+  }
+
+  static Future<T> readActivity<T>(
+    String path,
+    Future<T> Function() body,
+  ) async {
+    final connection = await _connect(path);
+    late _Token guard;
+    try {
+      guard = await _write(connection);
+    } catch (_) {
+      await connection.close();
+      rethrow;
+    }
+    final scope = connection.borrowed;
+    final key = Object();
+    final finished = Completer<void>();
+    if (scope != null) scope.handles[key] = () => finished.future;
+    try {
+      return await body();
+    } finally {
+      await guard.close();
+      await connection.close();
+      scope?.handles.remove(key);
+      finished.complete();
+    }
+  }
+
+  static Future<String> validateFile(String path, {bool read = false}) async {
+    if (path.contains('\x00')) throw ArgumentError('invalid_path');
+    if (!Platform.isAndroid) return p.normalize(p.absolute(path));
+    final r = await resolve(path);
+    final active =
+        _scopes[r.family] ??
+        (_scopes.values
+            .where(
+              (s) =>
+                  p.dirname(s.token.family) == p.dirname(path) ||
+                  p.isWithin(p.dirname(s.token.family), path),
+            )
+            .firstOrNull);
+    return await _call('dbValidateFile', {
+          'path': path,
+          'read': read,
+          if (active != null) 'token': active.token.id,
+        })
+        as String;
+  }
+
+  static Future<void> requireExchange(String path) async {
+    final r = await resolve(path);
+    final scope = _scopes[r.family];
+    if (scope == null) throw const DatabaseStorageBusy();
+    await scope.token.check();
+  }
+
+  static Future<void> requireClosedExchange(String path) async {
+    final r = await resolve(path);
+    final scope = _scopes[r.family];
+    if (scope == null || scope.handles.isNotEmpty) {
+      throw const DatabaseStorageBusy();
+    }
+    await scope.token.check();
+  }
+
+  static DatabaseFactory _coordinatedFactory(DatabaseFactory backend) {
+    if (backend is! SqfliteInvokeHandler) {
+      throw UnsupportedError('coordinated_factory_required');
+    }
+    return _factories.putIfAbsent(backend, () => _CoordinatedFactory(backend));
+  }
+
+  /// Install SQL diagnostics/decorators above the coordinated transport, so
+  /// their real executor/transaction hooks and failure injection remain intact.
+  /// An opaque decorator cannot safely be reconstructed from invokeMethod.
+  static DatabaseFactory decorateFactory(
+    DatabaseFactory backend,
+    DatabaseFactory Function(DatabaseFactory coordinated) decorate,
+  ) {
+    final port = _decorated[backend] ?? backend;
+    final result = decorate(
+      _decorated.containsKey(backend) ? backend : _coordinatedFactory(backend),
+    );
+    _decorated[result] = port;
+    return result;
+  }
+
+  static Future<Database> open(
+    DatabaseFactory backend,
+    String path, {
+    OpenDatabaseOptions? options,
+  }) async {
+    _listen();
+    final resolved = await resolve(path);
+    final named = const {
+      'standalone_reports.db',
+      'standalone_reports_demo.db',
+    }.contains(p.basename(resolved.family));
+    if (resolved.family.isEmpty ||
+        (!Platform.isAndroid &&
+            !named &&
+            !_scopes.containsKey(resolved.family))) {
+      return backend.openDatabase(path, options: options);
+    }
+    if (backend is SqfliteDatabaseFactoryLogger &&
+        !_decorated.containsKey(backend)) {
+      throw UnsupportedError('use_DatabaseStorage_decorateFactory');
+    }
+    final port = _decorated[backend] ?? backend;
+    final factory = _decorated.containsKey(backend)
+        ? backend
+        : _coordinatedFactory(backend);
+    // Include an in-flight open before the backend can allocate a SQLite FD.
+    // If a caller starts it without awaiting it, scope exit still waits for the
+    // resulting handle and its real close ACK before releasing range1.
+    final active = _scopes.values.toList();
+    final key = Object(), finished = Completer<void>();
+    for (final scope in active) {
+      scope.handles[key] = () => finished.future;
+    }
+    try {
+      final db = await factory.openDatabase(path, options: options);
+      if (db is SqfliteDatabase) {
+        final h = _handles[port]?[db.id];
+        if (h?.connection.borrowed case final scope?) {
+          scope.handles[(port, db.id!)] = db.close;
+        }
+      }
+      return db;
+    } finally {
+      for (final scope in active) {
+        scope.handles.remove(key);
+      }
+      finished.complete();
+    }
+  }
+
+  static Future<dynamic> _invoke(
+    DatabaseFactory backend,
+    String method,
+    Object? arguments,
+  ) {
+    // Transport completion/FD-close ACK must progress independently of a
+    // caller's paused zone (e.g. a Flutter frame/fake clock). Business callbacks
+    // remain in sqflite's caller zone; preserve only the explicit IO lease scope.
+    final scopes = _scopes;
+    // IO always awaits before settling; synchronous delivery avoids queueing a
+    // second completion event onto the caller's paused frame/fake-clock zone.
+    final reply = Completer<dynamic>.sync();
+    Zone.root.run(() {
+      runZoned(
+        () => _invokeIo(backend, method, arguments),
+        zoneValues: {_scopeKey: scopes},
+      ).then(
+        reply.complete,
+        onError: (Object error, StackTrace stack) {
+          // A Future error must not cross distinct error zones directly. Deliver
+          // it to the caller-owned Future while transport cleanup keeps running.
+          reply.completeError(error, stack);
+        },
+      );
+    });
+    return reply.future;
+  }
+
+  static Future<dynamic> _invokeIo(
+    DatabaseFactory backend,
+    String method,
+    Object? arguments,
+  ) async {
+    final port = backend as SqfliteInvokeHandler;
+    final args = (arguments is Map)
+        ? Map<String, Object?>.from(arguments)
+        : <String, Object?>{};
+    final map = _handles.putIfAbsent(backend, () => {});
+    if (method == 'openDatabase') {
+      final connection = await _connect(args['path'] as String);
+      late _Token guard;
+      try {
+        guard = await _write(connection);
+      } catch (_) {
+        await connection.close();
+        rethrow;
+      }
+      var registered = false;
+      try {
+        final result = await port.invokeMethod<dynamic>(method, arguments);
+        final id = (result as Map)['id']!;
+        if (map.containsKey(id)) {
+          await guard.close();
+          await connection.close();
+        } else {
+          // Record the actual SQLite handle before a lease release can fail.
+          // It must remain protected/closeable until the real backend ACK.
+          final handle = _Handle(connection)..transaction = guard;
+          map[id] = handle;
+          registered = true;
+          connection.borrowed?.handles[(backend, id)] = () async {
+            await _invoke(backend, 'closeDatabase', {'id': id});
+          };
+          await guard.close();
+          handle.transaction = null;
+        }
+        return result;
+      } catch (_) {
+        if (!registered) {
+          await guard.close();
+          await connection.close();
+        }
+        rethrow;
+      }
+    }
+    final id = args['id'];
+    final h = map[id];
+    if (h == null) return port.invokeMethod<dynamic>(method, arguments);
+    await h.connection.check();
+    if (method == 'closeDatabase') {
+      final result = await port.invokeMethod<dynamic>(method, arguments);
+      await h.transaction?.close();
+      for (final g in h.cursors.values) {
+        await g.close();
+      }
+      h.connection.borrowed?.handles.remove((backend, id));
+      await h.connection.close();
+      map.remove(id);
+      return result;
+    }
+    final sql = (args['sql'] as String? ?? '').trimLeft().toUpperCase();
+    final begin = RegExp(r'^BEGIN\b').hasMatch(sql),
+        end = RegExp(r'^(COMMIT|ROLLBACK|END)\b').hasMatch(sql);
+    final cursorId = args['cursorId'];
+    final existing = h.transaction ?? h.cursors[cursorId];
+    final guard = existing ?? await _write(h.connection);
+    var retained = existing != null;
+    try {
+      final result = await port.invokeMethod<dynamic>(method, arguments);
+      if (begin) {
+        h.transaction = guard;
+        retained = true;
+      }
+      if (end && h.transaction != null) {
+        await h.transaction!.close();
+        h.transaction = null;
+      }
+      if (method == 'query' &&
+          result is Map &&
+          result['cursorId'] != null &&
+          h.transaction == null) {
+        h.cursors[result['cursorId']!] = guard;
+        retained = true;
+      }
+      if (method == 'queryCursorNext' &&
+          (args['cancel'] == true ||
+              result == null ||
+              (result is Map && result['cursorId'] == null))) {
+        await h.cursors.remove(cursorId)?.close();
+      }
+      return result;
+    } finally {
+      if (!retained) await guard.close();
+    }
+  }
+}
+
+class _CoordinatedFactory with SqfliteDatabaseFactoryMixin {
+  _CoordinatedFactory(this.backend);
+  final DatabaseFactory backend;
+  @override
+  Future<T> invokeMethod<T>(String method, [Object? arguments]) async =>
+      (await DatabaseStorage._invoke(backend, method, arguments)) as T;
+  @override
+  Future<String> getDatabasesPath() => backend.getDatabasesPath();
+  @override
+  Future<void> setDatabasesPath(String? path) async {
+    if (path != null) {
+      await backend.setDatabasesPath(path);
+    } else if (backend is SqfliteDatabaseFactoryMixin) {
+      (backend as SqfliteDatabaseFactoryMixin).setDatabasesPathOrNull(null);
+    } else {
+      throw UnsupportedError('nullable_database_path');
+    }
+  }
+  @override
+  Future<T> wrapDatabaseException<T>(Future<T> Function() action) =>
+      backend is SqfliteDatabaseFactory
+      ? (backend as SqfliteDatabaseFactory).wrapDatabaseException(action)
+      : action();
+}
+
+class _Slot {
+  _Slot(this.fd, this.inode);
+  final int fd;
+  final String inode;
+  final refs = <int, int>{};
+  final shared = <int, bool>{};
+}
+
+class _LinuxLocks {
+  static final slots = <String, _Slot>{},
+      tokens = <int, ({String path, int range})>{};
+  static int next = 0;
+  static int acquire(String path, int range, bool shared) {
+    final lock = '$path.file-storage-connection.lock';
+    Directory(p.dirname(lock)).createSync(recursive: true);
+    final slot = slots.putIfAbsent(
+      lock,
+      () => _Slot(PosixIo.open(lock, lockFile: true), PosixIo.identity(lock)),
+    );
+    if (PosixIo.identity(lock) != slot.inode) throw const DatabaseStorageBusy();
+    final count = slot.refs[range] ?? 0;
+    if (count > 0 && (!shared || slot.shared[range] != true)) {
+      throw const DatabaseStorageBusy();
+    }
+    if (count == 0 && !PosixIo.range(slot.fd, range, shared: shared)) {
+      if (slot.refs.isEmpty) {
+        PosixIo.close(slot.fd);
+        slots.remove(lock);
+      }
+      throw const DatabaseStorageBusy();
+    }
+    slot.refs[range] = count + 1;
+    slot.shared[range] = shared;
+    final id = ++next;
+    tokens[id] = (path: lock, range: range);
+    return id;
+  }
+
+  static void check(int id) {
+    final token = tokens[id];
+    if (token == null ||
+        PosixIo.identity(token.path) != slots[token.path]!.inode) {
+      throw const DatabaseStorageBusy();
+    }
+  }
+
+  static void release(int id) {
+    final token = tokens.remove(id);
+    if (token == null) return;
+    final slot = slots[token.path]!;
+    final n = slot.refs[token.range]! - 1;
+    if (n == 0) {
+      if (!PosixIo.range(slot.fd, token.range, unlock: true)) {
+        throw const DatabaseStorageBusy();
+      }
+      slot.refs.remove(token.range);
+      slot.shared.remove(token.range);
+    } else {
+      slot.refs[token.range] = n;
+    }
+    if (slot.refs.isEmpty) {
+      PosixIo.close(slot.fd);
+      slots.remove(token.path);
+    }
+  }
+}

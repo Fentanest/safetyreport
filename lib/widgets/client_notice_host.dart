@@ -31,6 +31,8 @@ class _ClientNoticeHostState extends State<ClientNoticeHost>
   @override
   void initState() {
     super.initState();
+    ExportStorageAccess.accountInteractionContext = () =>
+        communityAuthNavigatorKey.currentContext;
     ClientNotice.current.addListener(_show);
     WidgetsBinding.instance.addObserver(this);
     ExportStorageAccess.noticeEpoch.addListener(_showStorageNotice);

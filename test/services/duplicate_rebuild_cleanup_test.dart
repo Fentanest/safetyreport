@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/services/duplicate_projection_service.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/file_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 // ignore: depend_on_referenced_packages
 import 'package:sqflite_common/sqflite_logger.dart';
@@ -23,10 +24,13 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     // Observe real SQL completions, including failure immediately after native
     // ATTACH. This covers the uncertainty of a success flag not being set.
-    // ignore: experimental_member_use
-    databaseFactory = SqfliteDatabaseFactoryLogger(
+    databaseFactory = DatabaseStorage.decorateFactory(
       databaseFactoryFfi,
-      options: SqfliteLoggerOptions(log: (e) => observe?.call(e)),
+      // ignore: experimental_member_use
+      (coordinated) => SqfliteDatabaseFactoryLogger(
+        coordinated,
+        options: SqfliteLoggerOptions(log: (e) => observe?.call(e)),
+      ),
     );
     db = await LocalDbService.db;
     await seedLargeDataFixture(db, 12, giantRawGroups: true);
