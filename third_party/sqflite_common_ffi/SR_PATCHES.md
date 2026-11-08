@@ -16,6 +16,7 @@ unchanged except **P1** (close finalizes open cursors first) and the extra `srHo
 | P7 | `lib/src/sr_raw_workers_io.dart` (+ `_web.dart` stub), dispatch in `sqflite_ffi_impl.dart` | Raw SQLite worker manager: `srRawRegister` (id only, nothing runs), `srRawStart` (refused for a quiesced family or a non-registered id; the helper spawns the worker with its own onExit listener first and waits for the worker's own close report), `srRawSettle` (registered → cancelled, so a late start is refused; returns registered/running/closed/close_failed/exited/cancelled/unknown), `srRawStop` (kill + wait for the observed exit), `srRawForget`, `srRawStats`. | B2-2: PlateGroupSql's raw worker survives its engine; its close result must stay where a later engine can read it (Astra 구현 방식 결정 3). |
 | P7a | `lib/src/sr_raw_workers_io.dart` (B2-2 fix round 1) | The worker asks the helper for a go before it runs its entry; a stop accepted before that (also while the spawn is pending) is answered with cancel, and the worker ends without opening anything. `srRawStop` no longer kills with immediate priority: the kill takes effect at the worker's next event, i.e. after its synchronous entry closed its own connection (or while it waits for the go). An observed exit after a `close_failed` report becomes `exited`. A spawn that throws marks the worker `cancelled`. | Reviewer(sol) b22-4040ed2d P2 x2. An immediate kill can land between an FFI open/prepare and its native finalizer attach; the file then stays open after the exit (evidence `.team/evidence/opus-dbunavail/b22r3/immediate-kill-leak.log`), so "kill + observed onExit" is not proof by itself. |
 | P7b | `lib/src/sr_raw_workers_io.dart` `srRawStart` (B2-2 fix round 2) | When the worker reports `closed: false`, the answer to the caller (its error, or its rows) waits for that worker's observed exit. No timeout. | Reviewer(sol) b22-4040ed2d "재검수 4032dd72" P1: a live caller released its activity guard on the error while the raw file was still open, so an exchange was admitted in front of it. The guard now ends only after the close receipt or the observed exit. |
+| P8 | `lib/src/sqflite_ffi_impl.dart`: `_SrReservation`, methods `srOpenReserve`, `srSettleOpens` (global handler), `srForgetReservation`, `srOpenStats`; `handleOpenDatabase` takes `srReservation`; `srQuiesceClose` cancels reserved ones of the family | An open is reserved (`{hostId, reservation}`) before the app takes its lease and before the open is sent. An open carrying a reservation runs only while it is `reserved`, otherwise `sr_quiesced`; the open records `opened` + db id (or `reused` / `failed`) at the creation point, whether or not the reply reaches the app. Settling for a reclaim turns `reserved` into `cancelled` (a late open is refused) and reports each state; `unknown` = never reserved here. The live app forgets a reservation once its lease names the handle (or the scope ended). | Astra 구현 방식 결정 4 / 4.2-5: pending opens are known to the helper ledger before any lease or open exists; a parent that dies before the reply or before `dbTag` leaves nothing untracked. |
 
 ## 결정: 즉시 kill은 종료 증거가 아니다 (2026-11-09, 총괄 결정, B2-2 수정 1회차)
 
@@ -88,7 +89,7 @@ index 623f1a72..ec3fb0c4 100644
          var sendPort = msg['sendPort'];
  
 diff --git a/third_party/sqflite_common_ffi/lib/src/sqflite_ffi_impl.dart b/third_party/sqflite_common_ffi/lib/src/sqflite_ffi_impl.dart
-index d01cfada..d184a842 100644
+index d01cfada..41b9702f 100644
 --- a/third_party/sqflite_common_ffi/lib/src/sqflite_ffi_impl.dart
 +++ b/third_party/sqflite_common_ffi/lib/src/sqflite_ffi_impl.dart
 @@ -1,4 +1,5 @@
@@ -110,7 +111,7 @@ index d01cfada..d184a842 100644
  
  export 'sqflite_ffi_handler.dart'
      show SqfliteFfiHandler; // compatibility, was defined here before
-@@ -34,6 +39,46 @@ var ffiSingleInstanceDbs = <String?, SqfliteFfiDatabase>{};
+@@ -34,6 +39,61 @@ var ffiSingleInstanceDbs = <String?, SqfliteFfiDatabase>{};
  
  var _lastFfiId = 0;
  
@@ -133,6 +134,21 @@ index d01cfada..d184a842 100644
 +
 +/// Opens in flight inside this helper (reply not sent yet).
 +var _srPendingOpens = 0;
++
++/// SR patch P8: open reservations. The app reserves before it takes its native lease and before it sends
++/// the open, so every open is known here from the start; the handle an open creates is recorded at the
++/// creation point, whether or not its reply ever reaches the app.
++class _SrReservation {
++  _SrReservation(this.path);
++  final String? path;
++
++  /// reserved | opened | reused | failed | cancelled
++  String state = 'reserved';
++  int? dbId;
++}
++
++final _srReservations = <int, _SrReservation>{};
++var _srLastReservation = 0;
 +
 +/// Isolate control (port + terminate capability) registered by the spawner before the
 +/// first open request, for an observed-onExit termination path.
@@ -157,7 +173,7 @@ index d01cfada..d184a842 100644
  /// Ffi log level.
  int logLevel = sqfliteLogLevelNone;
  
-@@ -134,6 +179,12 @@ class SqfliteFfiDatabase {
+@@ -134,6 +194,12 @@ class SqfliteFfiDatabase {
    final _cursors = <int, _SqfliteFfiCursorInfo>{};
    var _lastCursorId = 0;
  
@@ -170,7 +186,7 @@ index d01cfada..d184a842 100644
    /// Debug map.
    Map<String, Object?> toDebugMap() {
      var map = <String, Object?>{
-@@ -163,10 +214,18 @@ class SqfliteFfiDatabase {
+@@ -163,10 +229,18 @@ class SqfliteFfiDatabase {
    String toString() => toDebugMap().toString();
  
    /// Close the database.
@@ -189,7 +205,7 @@ index d01cfada..d184a842 100644
    }
  
    List<Object?> _ffiArguments(List? sqlArguments) {
-@@ -761,6 +820,7 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
+@@ -761,6 +835,7 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
  
    Future _wrapSqlHandler(Future Function(SqfliteFfiDatabase database) handler) {
      var database = getDatabaseOrThrow();
@@ -197,7 +213,7 @@ index d01cfada..d184a842 100644
  
      var transactionId = argumentsMap[paramTransactionId] as int?;
      return database.handleTransactionId(transactionId, () => handler(database));
-@@ -780,6 +840,30 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
+@@ -780,6 +855,39 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
          return await _wrapGlobalHandler(handleOpenDatabase);
        case methodCloseDatabase:
          return await _wrapGlobalHandler(handleCloseDatabase);
@@ -207,6 +223,15 @@ index d01cfada..d184a842 100644
 +        return srControl;
 +      case 'srQuiesceClose':
 +        return await _wrapGlobalHandler(srHandleQuiesceClose);
++      case 'srOpenReserve':
++        return srHandleOpenReserve();
++      case 'srSettleOpens':
++        return await _wrapGlobalHandler(() async => srHandleSettleOpens());
++      case 'srOpenStats':
++        return <String, Object?>{'reservations': _srReservations.length};
++      case 'srForgetReservation':
++        srHandleForgetReservation();
++        return null;
 +      case 'srRawRegister':
 +        return srRawRegister(srHostId);
 +      case 'srRawStart':
@@ -228,7 +253,7 @@ index d01cfada..d184a842 100644
  
        case methodQuery:
          return await _wrapSqlHandler(handleQuery);
-@@ -828,14 +912,17 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
+@@ -828,28 +936,50 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
      var path = argumentsMap['path'] as String;
  
      Map wrapDbId(int id) {
@@ -238,7 +263,16 @@ index d01cfada..d184a842 100644
  
      var singleInstance = (argumentsMap['singleInstance'] as bool?) ?? false;
      var readOnly = (argumentsMap['readOnly'] as bool?) ?? false;
++    final reservationId = argumentsMap['srReservation'] as int?;
++    final reservation = reservationId == null
++        ? null
++        : _srReservations[reservationId];
++    if (reservationId != null &&
++        (reservation == null || reservation.state != 'reserved')) {
++      throw _srQuiesced(); // cancelled by a reclaim (or never reserved here): never open late
++    }
 +    if (_srQuiescedFamilies.any((f) => _srInFamily(path, f))) {
++      reservation?.state = 'cancelled';
 +      throw _srQuiesced();
 +    }
      if (singleInstance) {
@@ -248,7 +282,13 @@ index d01cfada..d184a842 100644
          if (logLevel >= sqfliteLogLevelVerbose) {
            database.logResult(
              result: 'Reopening existing single database $database',
-@@ -846,10 +933,13 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
+           );
+         }
++        reservation
++          ?..state = 'reused'
++          ..dbId = database.id;
+         return wrapDbId(database.id);
+       }
      }
  
      common.CommonDatabase ffiDb;
@@ -256,16 +296,57 @@ index d01cfada..d184a842 100644
      try {
        ffiDb = await sqfliteFfiHandler.openPlatform(argumentsMap);
      } on common.SqliteException catch (e) {
++      reservation?.state = 'failed';
        throw wrapSqlException(e, code: 'open_failed');
++    } catch (_) {
++      reservation?.state = 'failed';
++      rethrow;
 +    } finally {
 +      _srPendingOpens--;
      }
  
      var id = ++_lastFfiId;
-@@ -868,6 +958,60 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
+@@ -865,9 +995,102 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
+     if (singleInstance) {
+       ffiSingleInstanceDbs[path] = database;
+     }
++    reservation
++      ?..state = 'opened'
++      ..dbId = id;
      return wrapDbId(id);
    }
  
++  /// SR patch P8: reserve an open (nothing is opened yet).
++  Map<String, Object?> srHandleOpenReserve() {
++    final r = _SrReservation(argumentsMap['path'] as String?);
++    _srReservations[++_srLastReservation] = r;
++    return {'hostId': srHostId, 'reservation': _srLastReservation};
++  }
++
++  /// SR patch P8: for a reclaim (global handler, so an open in flight finishes first). A reservation not
++  /// yet used is cancelled (its open is refused if it still arrives). Per id: state and the db id it
++  /// created; 'unknown' = never reserved here.
++  Map<String, Object?> srHandleSettleOpens() {
++    final ids = (argumentsMap['reservations'] as List).cast<int>();
++    final status = <String, Object?>{};
++    for (final id in ids) {
++      final r = _srReservations[id];
++      if (r == null) {
++        status['$id'] = {'state': 'unknown'};
++        continue;
++      }
++      if (r.state == 'reserved') r.state = 'cancelled';
++      status['$id'] = {'state': r.state, 'dbId': r.dbId};
++    }
++    return {'hostId': srHostId, 'status': status};
++  }
++
++  /// SR patch P8: the live app no longer needs the record (its lease was retagged or released). An unused
++  /// reservation is dropped too: a later open with it is refused (never reserved here any more).
++  void srHandleForgetReservation() {
++    _srReservations.remove(argumentsMap['reservation'] as int);
++  }
++
 +  /// SR patch: quiesce a family and close the listed handles (plus every other handle of that family
 +  /// this helper still has), each after its running statement and with its cursors finalized. Late
 +  /// opens of the family and SQL on these handles are refused from now on. Queued SQL waiting behind
@@ -279,6 +360,11 @@ index d01cfada..d184a842 100644
 +    final previous = _srReceipts[operationId];
 +    if (previous != null) return previous;
 +    _srQuiescedFamilies.add(family);
++    for (final r in _srReservations.values) {
++      if (r.state == 'reserved' && _srInFamily(r.path, family)) {
++        r.state = 'cancelled';
++      }
++    }
 +    final targets = <SqfliteFfiDatabase>[
 +      for (final db in ffiDbs.values)
 +        if (!db._srClosed &&

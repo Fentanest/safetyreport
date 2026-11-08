@@ -221,10 +221,23 @@ abstract class ReceiptLeaseSource implements OrphanLeaseSource {
     String hostId,
     List<int> closedIds, {
     List<int> closedWorkers = const [],
+    List<int> closedReservations = const [],
   });
 }
 
-class _NativeOrphanLeaseSource implements ReceiptLeaseSource {
+/// B2-3: a source that can hand a dead owner's exchange over (after its borrowed handles are proven
+/// closed) instead of releasing it. Optional: without it a dead exchange stays held.
+abstract class ExchangeAdoptingSource {
+  /// `{drain, exchange}` tokens now owned by this engine, or a thrown refusal.
+  Future<Map<String, String>> adopt(
+    ReclaimClaim claim,
+    String owner,
+    String family,
+  );
+}
+
+class _NativeOrphanLeaseSource
+    implements ReceiptLeaseSource, ExchangeAdoptingSource {
   const _NativeOrphanLeaseSource();
   @override
   Future<List<Map<String, Object?>>> detachedOwners(String family) =>
@@ -240,6 +253,7 @@ class _NativeOrphanLeaseSource implements ReceiptLeaseSource {
     String hostId,
     List<int> closedIds, {
     List<int> closedWorkers = const [],
+    List<int> closedReservations = const [],
   }) => DatabaseStorage.reclaimFinish(
     claimId: claim.id,
     owner: owner,
@@ -247,6 +261,18 @@ class _NativeOrphanLeaseSource implements ReceiptLeaseSource {
     hostId: hostId,
     closedIds: closedIds,
     closedWorkers: closedWorkers,
+    closedReservations: closedReservations,
+  );
+
+  @override
+  Future<Map<String, String>> adopt(
+    ReclaimClaim claim,
+    String owner,
+    String family,
+  ) => DatabaseStorage.exchangeAdopt(
+    claimId: claim.id,
+    owner: owner,
+    path: family,
   );
 }
 
@@ -360,6 +386,24 @@ class _NameServerClaims implements ReclaimClaims {
 
 class OrphanDbRecovery {
   static OrphanLeaseSource source = const _NativeOrphanLeaseSource();
+
+  /// B2-3: recovers a handed-over exchange record inside the adopted scope (LocalDatabaseExchange.recover;
+  /// injected by the app — this file does not depend on the personal DB service).
+  static Future<void> Function(String family)? recoverExchange;
+
+  /// B2-3: runs [body] in the adopted scope (DatabaseStorage.withAdoptedExchange; replaceable in tests).
+  @visibleForTesting
+  static Future<void> Function(
+    String family,
+    Map<String, String> tokens,
+    Future<void> Function() body,
+  )
+  runAdopted = (family, tokens, body) => DatabaseStorage.withAdoptedExchange(
+    family,
+    tokens['drain']!,
+    tokens['exchange']!,
+    body,
+  );
 
   static ReclaimClaims claims = Platform.isAndroid
       ? const _NativeClaims()
@@ -478,10 +522,18 @@ class OrphanDbRecovery {
       final owner = row['owner'];
       final handles = row['handles'];
       final workers = row['workers'] ?? const [];
+      final reservations = row['reservations'] ?? const [];
+      final exchange = row['exchange'] == true;
+      final drainOnly = row['drainOnly'] == true;
       if (owner is! String ||
           handles is! List ||
           workers is! List ||
-          (handles.isEmpty && workers.isEmpty)) {
+          reservations is! List ||
+          (handles.isEmpty &&
+              workers.isEmpty &&
+              reservations.isEmpty &&
+              !exchange &&
+              !drainOnly)) {
         skipped++; // nothing a helper tracks: e.g. only an unmanaged activity guard proves nothing
         continue;
       }
@@ -493,23 +545,33 @@ class OrphanDbRecovery {
       }
       // Observed exits first, per host, whatever the owner's current helper does (Reviewer(sol) fd01b2d3
       // P2): one owner can have handles on several helpers (a new helper after the first one ended). A
-      // helper's exit proves only its own handles; a raw worker it spawned is a separate isolate (B2-2).
+      // helper's exit proves its own handles and open reservations; a raw worker it spawned is a separate
+      // isolate (B2-2) and is not covered.
       final (exitReleased, exitClosed, exitedHosts) = await _byObservedExit(
         receiptSource,
         claim,
         owner,
         family,
         handles,
+        reservations,
       );
       releasedTokens += exitReleased;
       closedHandles += exitClosed;
       var ownerReleased = exitReleased;
+      var finishedHere = exitedHosts.isNotEmpty;
       var kept = false;
+      bool onExited(Object? e) => e is Map && exitedHosts.contains(e['host']);
       final live = [
         for (final h in handles)
-          if (!(h is Map && exitedHosts.contains(h['host']))) h,
+          if (!onExited(h)) h,
       ];
-      if (live.isNotEmpty || workers.isNotEmpty) {
+      final liveReservations = [
+        for (final r in reservations)
+          if (!onExited(r)) r,
+      ];
+      if (live.isNotEmpty ||
+          workers.isNotEmpty ||
+          liveReservations.isNotEmpty) {
         final port = lookupHelper(owner);
         final helper = port == null ? null : SqfliteIsolate(sendPort: port);
         if (helper == null || !await helper.ping(timeout: step)) {
@@ -523,7 +585,7 @@ class OrphanDbRecovery {
                             .timeout(step)
                         as Map)['hostId']
                     as String;
-            // Handles and workers listed for another helper (another host id) are not this helper's.
+            // What is listed for another helper (another host id) is not this helper's.
             final ids = <int>[
               for (final h in live)
                 if (h is int)
@@ -535,13 +597,50 @@ class OrphanDbRecovery {
               for (final w in workers)
                 if (w is Map && w['host'] == host) w['id'] as int,
             ];
-            if (ids.length < live.length || workerIds.length < workers.length) {
+            final reservationIds = <int>[
+              for (final r in liveReservations)
+                if (r is Map && r['host'] == host) r['id'] as int,
+            ];
+            if (ids.length < live.length ||
+                workerIds.length < workers.length ||
+                reservationIds.length < liveReservations.length) {
               kept =
-                  true; // what neither answers here nor has a recorded exit stays held
+                  true; // neither answering here nor recorded as exited: stays held
             }
-            if (ids.isNotEmpty || workerIds.isNotEmpty) {
-              // Raw workers: a registered one is cancelled (a late start is refused); a running one keeps
-              // its protection until it reports its own close or its exit is observed.
+            if (ids.isNotEmpty ||
+                workerIds.isNotEmpty ||
+                reservationIds.isNotEmpty) {
+              // Opens in flight and the ordinary-open guard (B2-3): settle each reservation on its helper
+              // (a reserved one is cancelled, so a late open is refused; an opened one names its handle,
+              // which joins the close).
+              final closedReservations = <int>[];
+              final reservationHandles = <int, int>{};
+              if (reservationIds.isNotEmpty) {
+                final settled =
+                    await helper
+                            .handle(
+                              FfiMethodCall('srSettleOpens', {
+                                'reservations': reservationIds,
+                              }),
+                            )
+                            .timeout(closeStep)
+                        as Map;
+                if (settled['hostId'] == host) {
+                  final st = settled['status'] as Map;
+                  for (final id in reservationIds) {
+                    final e = st['$id'] as Map?;
+                    switch (e?['state']) {
+                      case 'cancelled' || 'failed' || 'reused':
+                        closedReservations.add(id);
+                      case 'opened':
+                        reservationHandles[id] = e!['dbId'] as int;
+                        if (!ids.contains(e['dbId'])) ids.add(e['dbId'] as int);
+                    }
+                  }
+                }
+              }
+              // Raw workers (B2-2): a registered one is cancelled (a late start is refused); a running one
+              // keeps its protection until it reports its own close or its exit is observed.
               final closedWorkers = <int>[];
               if (workerIds.isNotEmpty) {
                 final settled =
@@ -589,6 +688,9 @@ class OrphanDbRecovery {
                       id,
                 ];
                 closedHandles += closed.length;
+                reservationHandles.forEach((rid, dbId) {
+                  if (closed.contains(dbId)) closedReservations.add(rid);
+                });
                 final released = receiptSource != null
                     ? await receiptSource.finish(
                         claim,
@@ -597,14 +699,20 @@ class OrphanDbRecovery {
                         host,
                         closed,
                         closedWorkers: closedWorkers,
+                        closedReservations: closedReservations,
                       )
-                    : (closed.length == ids.length && workerIds.isEmpty && !kept
+                    : (closed.length == ids.length &&
+                              workerIds.isEmpty &&
+                              reservationIds.isEmpty &&
+                              !kept
                           ? await source.releaseDetached(owner, family)
                           : 0);
+                finishedHere = true;
                 releasedTokens += released;
                 ownerReleased += released;
                 if (closed.length < ids.length ||
-                    closedWorkers.length < workerIds.length) {
+                    closedWorkers.length < workerIds.length ||
+                    closedReservations.length < reservationIds.length) {
                   kept = true;
                 }
               }
@@ -615,6 +723,31 @@ class OrphanDbRecovery {
             kept = true;
           }
         }
+      }
+      // A drain that never reached its exchange is released by any finish of this owner (B2-3: no file work
+      // started; the owner is detached only after its file queue drained). Make sure one is sent.
+      if ((drainOnly || exchange) && !finishedHere && receiptSource != null) {
+        try {
+          final released = await receiptSource.finish(
+            claim,
+            owner,
+            family,
+            '',
+            const [],
+          );
+          releasedTokens += released;
+          ownerReleased += released;
+        } catch (_) {
+          kept = true;
+        }
+      }
+      // A dead exchange whose borrowed handles are now all proven closed: hand it over (never release it)
+      // and recover its exchange record in that protected scope (B2-3, Astra 4.5).
+      if (exchange) {
+        final adopted = await _adoptExchange(claim, owner, family);
+        releasedTokens += adopted;
+        ownerReleased += adopted;
+        if (adopted == 0) kept = true;
       }
       if (ownerReleased > 0) closedOwners++;
       if (kept || ownerReleased == 0) skipped++;
@@ -629,33 +762,70 @@ class OrphanDbRecovery {
     return releasedTokens;
   }
 
-  /// For each host whose exit [HelperExitObserver] recorded, every handle listed for it closed with it (the
-  /// exiting isolate's native finalizers finalize its statements and close its handles). Other hosts, and
-  /// hosts merely silent or unknown to the observer, stay held.
+  /// A dead exchange whose borrowed handles are proven closed (released by finish): take it over (never
+  /// release it), recover its exchange record in that protected scope, then end the scope normally.
+  /// Returns the two scope tokens handed back, or 0 when not all is proven or recovery was refused (the
+  /// protection — or the record — stays).
+  static Future<int> _adoptExchange(
+    ReclaimClaim claim,
+    String owner,
+    String family,
+  ) async {
+    final adopting = source is ExchangeAdoptingSource
+        ? source as ExchangeAdoptingSource
+        : null;
+    final recover = recoverExchange;
+    if (adopting == null || recover == null) return 0;
+    try {
+      final tokens = await adopting.adopt(claim, owner, family);
+      await runAdopted(family, tokens, () => recover(family));
+      return 2;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  /// For each host whose exit [HelperExitObserver] recorded, every handle and open reservation listed for
+  /// it closed with it (the exiting isolate's native finalizers finalize its statements and close its
+  /// handles; a reserved open can no longer happen). Other hosts, and hosts merely silent or unknown to the
+  /// observer, stay held. Returns tokens released, handles closed and the hosts native accepted.
   static Future<(int, int, Set<String>)> _byObservedExit(
     ReceiptLeaseSource? receipts,
     ReclaimClaim claim,
     String owner,
     String family,
     List handles,
+    List reservations,
   ) async {
     if (receipts == null) return (0, 0, <String>{});
-    final byHost = <String, List<int>>{};
+    final ids = <String, List<int>>{}, rids = <String, List<int>>{};
     for (final h in handles) {
       if (h is Map && h['host'] is String && h['id'] is int) {
-        byHost.putIfAbsent(h['host'] as String, () => []).add(h['id'] as int);
+        ids.putIfAbsent(h['host'] as String, () => []).add(h['id'] as int);
+      }
+    }
+    for (final r in reservations) {
+      if (r is Map && r['host'] is String && r['id'] is int) {
+        rids.putIfAbsent(r['host'] as String, () => []).add(r['id'] as int);
       }
     }
     var released = 0, closed = 0;
     final exited = <String>{};
-    for (final e in byHost.entries) {
+    for (final host in {...ids.keys, ...rids.keys}) {
       try {
-        if (await HelperExitObserver.state(e.key) != 'exited') continue;
-        released += await receipts.finish(claim, owner, family, e.key, e.value);
-        closed += e.value.length;
+        if (await HelperExitObserver.state(host) != 'exited') continue;
+        released += await receipts.finish(
+          claim,
+          owner,
+          family,
+          host,
+          ids[host] ?? const [],
+          closedReservations: rids[host] ?? const [],
+        );
+        closed += ids[host]?.length ?? 0;
         exited.add(
-          e.key,
-        ); // only once native took the proof; otherwise it stays in the live list
+          host,
+        ); // only once native took the proof; otherwise it stays in the live lists
       } catch (_) {}
     }
     return (released, closed, exited);

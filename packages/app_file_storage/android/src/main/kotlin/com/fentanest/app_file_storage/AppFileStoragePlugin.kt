@@ -75,7 +75,7 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
             }
             worker.execute {
                 try {
-                    val value: Any? = if (call.method in setOf("dbCheckExclusiveOpen","dbIdentity","dbResolve","dbConnect","dbDrain","dbExchange","dbWrite","dbCheck","dbRelease","dbValidateFile","dbTag","dbOwner","dbDetachedOwners","dbReclaimClaim","dbReclaimDone","dbReclaimResult","dbReclaimFinish")) {
+                    val value: Any? = if (call.method in setOf("dbCheckExclusiveOpen","dbIdentity","dbResolve","dbConnect","dbDrain","dbExchange","dbWrite","dbCheck","dbRelease","dbValidateFile","dbTag","dbOwner","dbDetachedOwners","dbReclaimClaim","dbReclaimDone","dbReclaimResult","dbReclaimFinish","dbExchangeAdopt","dbBorrow")) {
                         val value = DatabaseBridge.call(app,call.method,call.arguments as Map<*,*>,databaseOwner)
                         if(call.method=="dbDrain") main.post { databaseChannels.filter { it !== channel }.forEach { it.invokeMethod("databaseDrain",mapOf("path" to call.argument<String>("path"))) } }
                         value
@@ -160,8 +160,7 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
         ownedStaging.clear()
         // Not a close ACK: leases stay held (see DatabaseBridge). Record what this engine leaves
         // behind, after any DB call it already queued, so the next Busy names the holder.
-        worker.execute {
-            val orphaned = runCatching { DatabaseBridge.detach(databaseOwner) }.getOrDefault(-1)
+        DatabaseBridge.detachAfterQueue(worker, databaseOwner) { orphaned ->
             if (orphaned != 0) android.util.Log.i("SR_U2", "{\"v\":1,\"event\":\"dbLease\",\"stage\":\"engine_detached\",\"orphaned\":$orphaned}")
         }
         worker.shutdown()

@@ -131,3 +131,15 @@ c202d49b 검수 반려(activity·미완료 cursor를 helper ACK로 덮음, 회�
 - **close 실패 보고는 종료까지 답하지 않는다(수정 2회차, P7b):** worker가 `closed:false`를 보고하면 helper는 그 worker의 관찰된 onExit까지 `srRawStart`의 답(오류·rows)을 미룬다. 살아 있는 caller의 `readActivity`가 오류를 받자마자 guard를 풀어, 열린 raw 파일 앞에서 교환이 허용되던 틈을 막았다. 시간 제한은 두지 않는다(살아 있는 worker는 보호 유지).
 - **helper 종료 기록과의 관계(B2-1 수정 1회차 위에 다시 얹음):** 종료 관찰자의 helper `exited` 기록은 그 helper의 SQLite handle만 증명한다. helper가 spawn한 raw worker는 별도 isolate라 helper가 끝나도 살아 있을 수 있으므로, 그 activity 보호는 worker 자신의 close·onExit 영수증 없이는 풀지 않는다.
 - **관리 helper가 없을 때**(host 시험, helper가 아직 없을 때): 예전 비관리 경로로 실행한다(plain guard, fail-closed).
+
+## B2-3 열기 도중·borrowed·교환 scope 회수 (2026-11-09, Astra 구현 방식 결정 4·4.5)
+
+B2-1/2에서 미증명으로 남긴 정상 경로(열기 도중 connection, `_openOrdinary`의 plain activity, exchange scope의 borrowed handle, drain/exchange)를 회수 가능하게 했다. B2-1·B2-2·B2-3을 합쳐야 B2 후보다(출시 게이트는 Astra 7절 그대로).
+
+- **open 예약(패치 P8):** 모든 coordinated open은 먼저 helper에 `srOpenReserve` → `(host, reservation)`. native lease는 그 예약으로 **같은 호출에서** 태그된다(`dbConnect role=pending` → `pending:<host>:<rid>`). open 요청에 `srReservation`을 실어 보내고, helper는 생성 지점에서 `opened`+db id(또는 `reused`/`failed`)를 기록한다. 응답이 오면 lease를 `handle:<host>:<id>`로 바꾸고(같은 host만 허용) 예약을 지운다. 응답 유실·`dbTag` 전 종료에도 helper 장부에 남는다.
+- **`_openOrdinary` scope:** 검사 guard와 그 안의 한 번의 open이 예약 하나를 함께 쓴다(guard 태그 `scope:<host>:<rid>`, open은 zone으로 같은 예약). scope가 끝나면 예약을 지운다.
+- **borrowed handle:** exchange scope 안의 open은 자기 lease가 없으므로 native에 `dbBorrow`로 exchange 아래 기록(`Borrowed`, 태그 pending→handle). 정상 close·재사용·오류 때 기록을 지운다.
+- **회수:** owner의 helper에 `srSettleOpens` — `reserved`는 `cancelled`(늦은 open 거절), `cancelled/failed/reused`는 닫힘, `opened`는 그 db id를 닫기 대상에 넣고 영수증으로 닫히면 예약도 닫힘. `dbReclaimFinish(closedReservations)`가 그 예약의 pending/scope lease(borrowed 포함)만 반환한다. B2-1 종료 관찰자에 `exited`로 기록된 host의 handle·예약(borrowed 포함)은 owner의 지금 helper가 응답하든 말든 host마다 반환한다. exchange가 있는 owner에서 아무 finish도 없었으면 빈 finish를 한 번 보내 drain만 남은 경우를 풀어 준다.
+- **drain/exchange (4.5 순서):** 옛 자원 종료(위) → **파일 실행열 barrier**(engine 종료 처리 `detachAfterQueue`가 그 engine의 파일 실행열 맨 뒤에서 detach한다; 그 전까지 owner는 attached라 회수·finish·인계 모두 거절) → borrowed가 모두 증명되면 `dbExchangeAdopt`로 drain+exchange를 **해제하지 않고 회수 engine에 넘김**(그 사이 다른 open 불가) → 그 보호 scope(`withAdoptedExchange`)에서 `LocalDatabaseExchange.recover`로 교환 기록 복구 → scope를 정상 해제해 일반 admission 재개. borrowed가 남거나 복구가 거절되면(불명확 기록 = 기존 무결성 정책대로 중단) 보호와 기록이 남는다. exchange 없이 drain만 남은 owner는 파일 작업 전이므로 finish가 drain을 푼다.
+- 시험: host `test/storage/b23_scope_test.dart`, Kotlin `OrphanReclaimBridgeTest`(예약·borrowed 인계·drain만·파일 실행열 barrier).
+

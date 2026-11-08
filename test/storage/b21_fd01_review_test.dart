@@ -40,6 +40,7 @@ class _Receipts implements ReceiptLeaseSource {
     String hostId,
     List<int> closedIds, {
     List<int> closedWorkers = const [], // adaptation (B2-2 signature)
+    List<int> closedReservations = const [], // adaptation (B2-3 signature)
   }) async {
     finished.add((owner, hostId, closedIds));
     rows = [];
@@ -151,6 +152,7 @@ class _PartialReceipts extends _Receipts {
     String host,
     List<int> ids, {
     List<int> closedWorkers = const [], // adaptation (B2-2 signature)
+    List<int> closedReservations = const [], // adaptation (B2-3 signature)
   }) async {
     finished.add((owner, host, ids));
     rows = [

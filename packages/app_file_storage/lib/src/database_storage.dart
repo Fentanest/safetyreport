@@ -77,11 +77,17 @@ class _Handle {
   final _Token connection;
   _Token? transaction;
   final Map<Object, _Token> cursors = {};
+
+  /// B2-3: native record of a handle opened inside an exchange scope (no lease of its own).
+  String? borrowRecord;
 }
 
 class DatabaseStorage {
   static const channel = MethodChannel('com.fentanest.app_file_storage/files');
   static final Object _scopeKey = Object();
+
+  /// B2-3: an open reservation `(host, id)` to use for the next open in this zone (see [readActivity]).
+  static final Object _reservationKey = Object();
   static final Map<DatabaseFactory, DatabaseFactory> _factories = {};
   static final Map<DatabaseFactory, DatabaseFactory> _decorated = {};
   static final Map<DatabaseFactory, Map<Object, _Handle>> _handles = {};
@@ -146,6 +152,7 @@ class DatabaseStorage {
     required String hostId,
     required List<int> closedIds,
     List<int> closedWorkers = const [],
+    List<int> closedReservations = const [],
   }) async =>
       await _call('dbReclaimFinish', {
             'claimId': claimId,
@@ -154,6 +161,7 @@ class DatabaseStorage {
             'hostId': hostId,
             'closedIds': closedIds,
             'closedWorkers': closedWorkers,
+            'closedReservations': closedReservations,
           })
           as int;
 
@@ -349,30 +357,7 @@ class DatabaseStorage {
           'exchange',
         );
       }
-      final scope = _Exchange(exchange);
-      return await runZoned(
-        () async {
-          try {
-            return await body();
-          } finally {
-            // Borrowed SQL handles must actually close before range1 is released.
-            while (scope.handles.isNotEmpty) {
-              final before = scope.handles.keys.toSet();
-              for (final close in List.of(scope.handles.values)) {
-                await close();
-              }
-              if (before.length == scope.handles.length &&
-                  before.every(scope.handles.containsKey)) {
-                throw const DatabaseStorageBusy();
-              }
-            }
-            closed = true;
-          }
-        },
-        zoneValues: {
-          _scopeKey: {..._scopes, r.family: scope},
-        },
-      );
+      return await _runScope(r.family, exchange, body, () => closed = true);
     } finally {
       if (exchange == null || closed) {
         if (exchange != null) await exchange.close();
@@ -390,6 +375,81 @@ class DatabaseStorage {
     }
   }
 
+  /// [onClosed] runs once every borrowed handle really closed — also when [body] threw (the scope's
+  /// leases may then be released, as before).
+  static Future<T> _runScope<T>(
+    String family,
+    _Token exchange,
+    Future<T> Function() body,
+    void Function() onClosed,
+  ) {
+    final scope = _Exchange(exchange);
+    return runZoned(
+      () async {
+        try {
+          return await body();
+        } finally {
+          // Borrowed SQL handles must actually close before range1 is released.
+          while (scope.handles.isNotEmpty) {
+            final before = scope.handles.keys.toSet();
+            for (final close in List.of(scope.handles.values)) {
+              await close();
+            }
+            if (before.length == scope.handles.length &&
+                before.every(scope.handles.containsKey)) {
+              throw const DatabaseStorageBusy();
+            }
+          }
+          onClosed();
+        }
+      },
+      zoneValues: {
+        _scopeKey: {..._scopes, family: scope},
+      },
+    );
+  }
+
+  /// B2-3: run [body] in an exchange scope whose drain/exchange leases were handed over from a destroyed
+  /// engine ([exchangeAdopt]); then release them normally. Used to recover that engine's exchange record
+  /// with nothing slipping in between.
+  static Future<T> withAdoptedExchange<T>(
+    String path,
+    String drainToken,
+    String exchangeToken,
+    Future<T> Function() body,
+  ) async {
+    _listen();
+    final r = await resolve(path);
+    final drain = _Token(r.family, drainToken, 'drain');
+    final exchange = _Token(r.family, exchangeToken, 'exchange');
+    var closed = false;
+    try {
+      return await _runScope(r.family, exchange, body, () => closed = true);
+    } finally {
+      if (closed) {
+        await exchange.close();
+        await drain.close();
+      }
+    }
+  }
+
+  /// B2-3: take over a destroyed engine's exchange after its borrowed handles are proven closed:
+  /// `{drain, exchange}` tokens, now owned by this engine.
+  static Future<Map<String, String>> exchangeAdopt({
+    required String claimId,
+    required String owner,
+    required String path,
+  }) async {
+    final r =
+        await _call('dbExchangeAdopt', {
+              'claimId': claimId,
+              'owner': owner,
+              'path': path,
+            })
+            as Map;
+    return {for (final e in r.entries) '${e.key}': '${e.value}'};
+  }
+
   static Future<bool> isExclusive(String path) async {
     final r = await resolve(path);
     return _scopes.containsKey(r.family);
@@ -397,19 +457,33 @@ class DatabaseStorage {
 
   /// [workerHost]/[workerId]: a raw worker registered with this engine's SQLite helper (B2-2). The guard
   /// is tagged with them in the same native call, so its helper's worker receipt can return it later.
+  ///
+  /// [scopeHost]/[scopeReservation] (B2-3): an open reservation of this engine's helper that [body] uses for
+  /// its one open; the guard is tagged with it, so settling that reservation proves both.
   static Future<T> readActivity<T>(
     String path,
     Future<T> Function() body, {
     String? workerHost,
     int? workerId,
+    String? scopeHost,
+    int? scopeReservation,
   }) async {
     final connection = await _connect(
       path,
       role: 'activity',
-      worker: workerHost == null
-          ? const {}
-          : {'hostId': workerHost, 'workerId': workerId},
+      worker: workerHost != null
+          ? {'hostId': workerHost, 'workerId': workerId}
+          : scopeHost != null
+          ? {'hostId': scopeHost, 'scopeReservation': scopeReservation}
+          : const {},
     );
+    if (scopeHost != null) {
+      final inner = body;
+      body = () => runZoned(
+        inner,
+        zoneValues: {_reservationKey: (host: scopeHost, id: scopeReservation!)},
+      );
+    }
     late _Token guard;
     try {
       guard = await _write(connection);
@@ -550,13 +624,14 @@ class DatabaseStorage {
     // caller's paused zone (e.g. a Flutter frame/fake clock). Business callbacks
     // remain in sqflite's caller zone; preserve only the explicit IO lease scope.
     final scopes = _scopes;
+    final reservation = Zone.current[_reservationKey];
     // IO always awaits before settling; synchronous delivery avoids queueing a
     // second completion event onto the caller's paused frame/fake-clock zone.
     final reply = Completer<dynamic>.sync();
     Zone.root.run(() {
       runZoned(
         () => _invokeIo(backend, method, arguments),
-        zoneValues: {_scopeKey: scopes},
+        zoneValues: {_scopeKey: scopes, _reservationKey: reservation},
       ).then(
         reply.complete,
         onError: (Object error, StackTrace stack) {
@@ -580,7 +655,58 @@ class DatabaseStorage {
         : <String, Object?>{};
     final map = _handles.putIfAbsent(backend, () => {});
     if (method == 'openDatabase') {
-      final connection = await _connect(args['path'] as String);
+      // B2-3: reserve the open with the helper first, so the helper knows it before any lease or open
+      // exists; the lease is tagged with the reservation in the same native call.
+      var reservation =
+          Zone.current[_reservationKey] as ({String host, int id})?;
+      // A scope's reservation (readActivity) is forgotten by that scope after its guard is released.
+      final ownReservation = reservation == null;
+      if (reservation == null) {
+        try {
+          final r =
+              await port.invokeMethod<dynamic>('srOpenReserve', {
+                    'path': args['path'],
+                  })
+                  as Map;
+          reservation = (
+            host: r['hostId'] as String,
+            id: r['reservation'] as int,
+          );
+        } catch (_) {
+          // A backend without the pinned helper patch: the lease stays untagged (fail-closed).
+        }
+      }
+      final reserved = reservation == null
+          ? const <String, Object?>{}
+          : {'hostId': reservation.host, 'reservation': reservation.id};
+      final connection = await _connect(
+        args['path'] as String,
+        role: reservation == null ? null : 'pending',
+        worker: reserved,
+      );
+      String? borrowRecord;
+      if (Platform.isAndroid &&
+          connection.borrowed != null &&
+          reservation != null) {
+        borrowRecord =
+            await _call('dbBorrow', {
+                  'token': connection.borrowed!.token.id,
+                  ...reserved,
+                })
+                as String;
+      }
+      if (reservation != null) {
+        arguments = {...args, 'srReservation': reservation.id};
+      }
+      Future<void> forget() async {
+        if (reservation == null || !ownReservation) return;
+        try {
+          await port.invokeMethod<dynamic>('srForgetReservation', {
+            'reservation': reservation.id,
+          });
+        } catch (_) {}
+      }
+
       late _Token guard;
       try {
         guard = await _write(connection);
@@ -595,25 +721,37 @@ class DatabaseStorage {
         if (map.containsKey(id)) {
           await guard.close();
           await connection.close();
+          if (borrowRecord != null) {
+            await _call('dbRelease', {'token': borrowRecord});
+          }
+          await forget();
         } else {
           // Record the actual SQLite handle before a lease release can fail.
           // It must remain protected/closeable until the real backend ACK.
-          final handle = _Handle(connection)..transaction = guard;
+          final handle = _Handle(connection)
+            ..transaction = guard
+            ..borrowRecord = borrowRecord;
           map[id] = handle;
           registered = true;
           // Tie the native connection lease to this helper db id, so a
           // destroyed engine's handle can be closed by its helper and only
           // then released (reclaim). An untagged lease stays fail-closed.
           final host = result['srHost'];
-          if (Platform.isAndroid && connection.id != null && host is String) {
+          final tagToken = connection.id ?? borrowRecord;
+          // Without a native lease (non-Android) there is nothing to retag; otherwise the reservation is
+          // forgotten only once the lease names the handle itself.
+          var retagged = !Platform.isAndroid || tagToken == null;
+          if (Platform.isAndroid && tagToken != null && host is String) {
             try {
               await _call('dbTag', {
-                'token': connection.id,
+                'token': tagToken,
                 'hostId': host,
                 'sqliteId': id,
               });
+              retagged = true;
             } catch (_) {}
           }
+          if (retagged) await forget();
           connection.borrowed?.handles[(backend, id)] = () async {
             await _invoke(backend, 'closeDatabase', {'id': id});
           };
@@ -625,6 +763,12 @@ class DatabaseStorage {
         if (!registered) {
           await guard.close();
           await connection.close();
+          if (borrowRecord != null) {
+            try {
+              await _call('dbRelease', {'token': borrowRecord});
+            } catch (_) {}
+          }
+          await forget();
         }
         rethrow;
       }
@@ -644,6 +788,9 @@ class DatabaseStorage {
       }
       h.connection.borrowed?.handles.remove((backend, id));
       await h.connection.close();
+      if (h.borrowRecord != null) {
+        await _call('dbRelease', {'token': h.borrowRecord});
+      }
       map.remove(id);
       return result;
     }

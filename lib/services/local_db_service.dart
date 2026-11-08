@@ -16,6 +16,12 @@ import 'database_snapshot.dart';
 import 'db_export_diagnostics.dart';
 import 'community_auth_service.dart';
 import 'sync_operation_admission.dart';
+import 'orphan_db_recovery.dart' show OwnerHelperPortServer;
+// The pinned helper's request client (third_party/sqflite_common_ffi, SR patch P8).
+// ignore: implementation_imports
+import 'package:sqflite_common_ffi/src/isolate.dart' show SqfliteIsolate;
+// ignore: implementation_imports
+import 'package:sqflite_common_ffi/src/method_call.dart' show FfiMethodCall;
 import '../community/diagnostics/runtime_diagnostics.dart';
 import 'package:crypto/crypto.dart' as crypto;
 import '../models/editor_schema.dart';
@@ -399,35 +405,68 @@ class LocalDbService {
   /// 확인은 연결 권한을 쥔 채 한다 — 그동안 다른 쪽이 교환을 시작하거나 진행 중일 수 없다. 새 파일·복구 기록·
   /// 버전 차이(변환·초기화·생성)·격리 복구가 필요하면 null 을 돌려주고 지금처럼 교환 권한으로 연다.
   static Future<Database?> _openOrdinary(String path) async {
+    // B2-3: the guard and the one open inside it share an open reservation of this engine's SQLite helper,
+    // so a destroyed engine's guard is proven by settling that reservation (no reservation: plain guard,
+    // fail-closed as before).
+    String? scopeHost;
+    int? scopeReservation;
+    final helper = OwnerHelperPortServer.currentPort;
+    if (helper != null) {
+      try {
+        final r =
+            await SqfliteIsolate(
+                  sendPort: helper,
+                ).handle(FfiMethodCall('srOpenReserve', {'path': path}))
+                as Map;
+        scopeHost = r['hostId'] as String;
+        scopeReservation = r['reservation'] as int;
+      } catch (_) {}
+    }
     try {
-      return await DatabaseStorage.readActivity(path, () async {
-        if (!await File(path).exists() ||
-            await File('$path.exchange.json').exists() ||
-            await File('$path.exchange.json.tmp').exists()) {
-          return null;
-        }
-        final database = await openAppDatabase(
-          path,
-          onConfigure: (db) async {
-            await db.rawQuery('PRAGMA journal_mode=WAL');
-          },
-        );
-        try {
-          if (await database.getVersion() != dbVersion) {
-            await database.close();
+      return await DatabaseStorage.readActivity(
+        scopeHost: scopeHost,
+        scopeReservation: scopeReservation,
+        path,
+        () async {
+          if (!await File(path).exists() ||
+              await File('$path.exchange.json').exists() ||
+              await File('$path.exchange.json.tmp').exists()) {
             return null;
           }
-          await _ensureEffectiveView(database);
-          return database;
-        } catch (_) {
-          await database.close();
-          rethrow;
-        }
-      });
+          final database = await openAppDatabase(
+            path,
+            onConfigure: (db) async {
+              await db.rawQuery('PRAGMA journal_mode=WAL');
+            },
+          );
+          try {
+            if (await database.getVersion() != dbVersion) {
+              await database.close();
+              return null;
+            }
+            await _ensureEffectiveView(database);
+            return database;
+          } catch (_) {
+            await database.close();
+            rethrow;
+          }
+        },
+      );
     } catch (e) {
       // 교환 권한으로 다시 판단한다(그 경로의 실패는 db 가 기록한다).
       RuntimeDiagnostics.localDb('open_ordinary', e);
       return null;
+    } finally {
+      // The guard is released: the shared reservation is no longer needed.
+      if (helper != null && scopeReservation != null) {
+        try {
+          await SqfliteIsolate(sendPort: helper).handle(
+            FfiMethodCall('srForgetReservation', {
+              'reservation': scopeReservation,
+            }),
+          );
+        } catch (_) {}
+      }
     }
   }
 
@@ -1436,7 +1475,8 @@ class LocalDbService {
     }
     // 같은 정의면 다시 만들지 않는다: 매번 DROP/CREATE 하면 열 때마다 본 DB 스키마 쓰기 잠금이 필요해,
     // 다른 연결(예: 없어진 engine이 남긴 미완료 쓰기)이 있으면 평상시 열기가 잠금 대기로 실패한다.
-    final viewSql = 'CREATE VIEW $effectiveReportsView AS SELECT $select FROM reports r';
+    final viewSql =
+        'CREATE VIEW $effectiveReportsView AS SELECT $select FROM reports r';
     final existing = await db.rawQuery(
       "SELECT sql FROM sqlite_master WHERE type = 'view' AND name = ?",
       [effectiveReportsView],

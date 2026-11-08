@@ -20,7 +20,10 @@ internal object DatabaseBridge {
      * "activity:<helperHostId>:<workerId>" for a readActivity guard of a raw worker that helper manages (B2-2),
      * plain "activity" for any other readActivity guard (unprovable), null while an open is in flight.
      * A write is only as provable as its parent connection. */
-    private data class Held(val path: File,val value: Closeable,val owner:String,val at:Long,var tag:String?=null,val parent:String?=null)
+    private data class Held(val path: File,val value: Closeable,var owner:String,val at:Long,var tag:String?=null,val parent:String?=null)
+    /** B2-3: a handle opened inside an exchange scope (no lease of its own), recorded under that exchange so a
+     * dead scope's borrowed handles are known and must be proven closed before the exchange is handed over. */
+    private class Borrowed : Closeable { override fun close() {} }
     private val held=mutableMapOf<String,Held>()
     private val attached=mutableSetOf<String>()
     private fun kind(value:Closeable)=when(value){is DatabaseCoordinator.Connection->"connection";is DatabaseCoordinator.Write->"write";is DatabaseCoordinator.Drain->"drain";is DatabaseCoordinator.Exchange->"exchange";else->"other"}
@@ -31,6 +34,13 @@ internal object DatabaseBridge {
     @Synchronized fun detach(owner:String):Int {
         attached.remove(owner)
         return held.values.count { it.owner==owner }
+    }
+    /** File-queue barrier (B2-3, Astra 4.5): the engine's file/DB calls run one at a time on [queue]. Detach is
+     * queued behind them, so the owner stays attached — and no reclaim, finish or exchange handover can touch
+     * it — until every call it already queued (a publish, a move, a copy of an exchange) has finished. The
+     * queue then takes no more work ([queue] is shut down by the caller). */
+    fun detachAfterQueue(queue:java.util.concurrent.Executor,owner:String,report:(Int)->Unit={}) {
+        queue.execute { report(runCatching { detach(owner) }.getOrDefault(-1)) }
     }
 
     // --- Process-wide reclaim claim per family (B2-1). A timeout never releases anything. ---------------
@@ -66,12 +76,13 @@ internal object DatabaseBridge {
 
     /** Is this lease (with its parent chain) a helper-tracked resource a receipt can prove closed:
      * a SQLite handle ("handle:host:id") or a managed raw worker ("activity:host:id")? */
+    private val provableKinds=setOf("handle","activity","pending","scope")
     private fun handleOf(h:Held):String? = when(h.value) {
-        is DatabaseCoordinator.Connection -> h.tag?.takeIf { (it.startsWith("handle:") || it.startsWith("activity:")) && it.split(":").size==3 }
+        is DatabaseCoordinator.Connection, is Borrowed -> h.tag?.takeIf { t -> t.split(":").let { it.size==3 && it[0] in provableKinds } }
         is DatabaseCoordinator.Write -> h.parent?.let { held[it] }?.let { if(it.value is DatabaseCoordinator.Connection) handleOf(it) else null }
         else -> null
     }
-    private fun tagged(h:Held,prefix:String)=h.value is DatabaseCoordinator.Connection && h.tag?.startsWith("$prefix:")==true &&
+    private fun tagged(h:Held,prefix:String)=(h.value is DatabaseCoordinator.Connection || h.value is Borrowed) && h.tag?.startsWith("$prefix:")==true &&
         h.tag!!.split(":").size==3
     /** Destroyed engines that still hold leases on [family]. `handles` are the (host, id) SQLite handles a
      * helper receipt can prove closed; `remaining` counts what no receipt here can prove (activity guards
@@ -81,34 +92,62 @@ internal object DatabaseBridge {
         return byOwner.map { (owner,leases) ->
             val handles=leases.filter { tagged(it,"handle") }.map { it.tag!!.split(":").let { p -> mapOf("host" to p[1],"id" to p[2].toInt()) } }
             val workers=leases.filter { tagged(it,"activity") }.map { it.tag!!.split(":").let { p -> mapOf("host" to p[1],"id" to p[2].toInt()) } }
-            val unproven=leases.filter { handleOf(it)==null }
-            mapOf("owner" to owner,"handles" to handles,"workers" to workers,
+            val reservations=leases.filter { tagged(it,"pending") || tagged(it,"scope") }.map { it.tag!!.split(":").let { p -> mapOf("host" to p[1],"id" to p[2].toInt()) } }.distinct()
+            val exchange=leases.any { it.value is DatabaseCoordinator.Exchange }
+            val drainOnly=!exchange && leases.any { it.value is DatabaseCoordinator.Drain }
+            val unproven=leases.filter { handleOf(it)==null && !(it.value is DatabaseCoordinator.Drain || it.value is DatabaseCoordinator.Exchange) }
+            mapOf("owner" to owner,"handles" to handles,"workers" to workers,"reservations" to reservations,
+                "exchange" to exchange,"drainOnly" to drainOnly,"borrowed" to leases.count { it.value is Borrowed },
                 "remaining" to mapOf(
                     "activity" to unproven.count { it.tag=="activity" || (it.parent?.let { p -> held[p]?.tag }=="activity") },
                     "open_in_flight" to unproven.count { it.value is DatabaseCoordinator.Connection && it.tag==null },
                     "exchange" to unproven.count { it.value is DatabaseCoordinator.Drain || it.value is DatabaseCoordinator.Exchange },
                     "other" to unproven.count { it.value is DatabaseCoordinator.Write && it.parent?.let { p -> held[p] }==null }),
-                "provable" to ((handles.isNotEmpty() || workers.isNotEmpty()) && unproven.isEmpty()))
+                "provable" to ((handles.isNotEmpty() || workers.isNotEmpty() || reservations.isNotEmpty()) && unproven.isEmpty() && !exchange))
         }
     }
     /** With a current claim, release only what [hostId]'s receipt proves: for each handle id the helper reports
      * closed, that connection lease and the writes taken on it. Nothing else (activity, opens in flight,
      * drain/exchange, other hosts' handles) is touched. Live owners are refused. Returns tokens released. */
-    @Synchronized fun finish(claimId:String,target:String,family:File,hostId:String,closedIds:Collection<Int>,closedWorkers:Collection<Int> = emptyList()):Int {
+    @Synchronized fun finish(claimId:String,target:String,family:File,hostId:String,closedIds:Collection<Int>,closedWorkers:Collection<Int> = emptyList(),
+                             closedReservations:Collection<Int> = emptyList()):Int {
         val (claimed,_)=currentClaim(claimId)
         check(claimed==family){"database_claim_family"}
         if(target in attached) throw IllegalStateException("database_owner_attached")
         var released=0
-        val connections=held.filter { (_,h) -> h.owner==target && h.path==family && h.value is DatabaseCoordinator.Connection &&
+        val connections=held.filter { (_,h) -> h.owner==target && h.path==family && (h.value is DatabaseCoordinator.Connection || h.value is Borrowed) &&
             h.tag?.split(":")?.let { p -> p.size==3 && p[1]==hostId &&
-                ((p[0]=="handle" && p[2].toIntOrNull() in closedIds) || (p[0]=="activity" && p[2].toIntOrNull() in closedWorkers)) }==true }
+                ((p[0]=="handle" && p[2].toIntOrNull() in closedIds) || (p[0]=="activity" && p[2].toIntOrNull() in closedWorkers) ||
+                    ((p[0]=="pending" || p[0]=="scope") && p[2].toIntOrNull() in closedReservations)) }==true }
         for((connId,_) in connections) {
             for((wid,w) in held.filter { it.value.parent==connId && it.value.value is DatabaseCoordinator.Write }) {
                 w.value.close();held.remove(wid);released++
             }
             held.remove(connId)!!.value.close();released++
         }
+        // A drain without an exchange never started file work (the body runs only after the exchange), and a
+        // detached owner's file queue has drained (detach runs as the last task of its executor).
+        val leases=held.filterValues { it.owner==target && it.path==family }
+        if(leases.values.none { it.value is DatabaseCoordinator.Exchange })
+            for((id,h) in leases) if(h.value is DatabaseCoordinator.Drain) { h.value.close();held.remove(id);released++ }
         return released
+    }
+    /** B2-3: hand a dead owner's exchange (drain + exchange leases) over to [claimant] instead of releasing it,
+     * so the next step — recovering the exchange record — runs in a protected scope and nothing slips in
+     * between. Only when every borrowed handle of that scope is already proven closed (released by finish). */
+    @Synchronized fun adopt(claimId:String,target:String,family:File,claimant:String):Map<String,String> {
+        val (claimed,_)=currentClaim(claimId)
+        check(claimed==family){"database_claim_family"}
+        if(target in attached) throw IllegalStateException("database_owner_attached")
+        check(claimant in attached){"database_claimant_detached"}
+        val mine=held.filterValues { it.owner==target && it.path==family }
+        check(mine.values.none { it.value is Borrowed }){"database_borrowed_open"}
+        val exchange=mine.entries.singleOrNull { it.value.value is DatabaseCoordinator.Exchange } ?: throw IllegalStateException("database_no_exchange")
+        val drainId=exchange.value.parent ?: throw IllegalStateException("database_no_drain")
+        val drain=held[drainId] ?: throw IllegalStateException("database_no_drain")
+        check(mine.size==2){"database_orphan_unprovable"}
+        exchange.value.owner=claimant;drain.owner=claimant
+        return mapOf("drain" to drainId,"exchange" to exchange.key)
     }
     /** Identifier-free picture of who holds leases, for the Busy diagnostic. */
     @Synchronized fun holders(owner:String):Map<String,Any> {
@@ -137,7 +176,13 @@ internal object DatabaseBridge {
     private fun activityTag(args:Map<*,*>):String {
         val host=args["hostId"] as String? ?: return "activity"
         require(host.matches(Regex("[0-9a-f]{8,64}")))
+        args["scopeReservation"]?.let { return "scope:$host:"+(it as Number).toInt() }
         return "activity:$host:"+(args["workerId"] as Number).toInt()
+    }
+    private fun pendingTag(args:Map<*,*>):String? {
+        val host=args["hostId"] as String? ?: return null
+        require(host.matches(Regex("[0-9a-f]{8,64}")))
+        return "pending:$host:"+(args["reservation"] as Number).toInt()
     }
     @Synchronized fun call(context:Context,method:String,args:Map<*,*>,owner:String=""):Any? {
         fun add(path:File,value:Closeable,parent:String?=null):String=UUID.randomUUID().toString().also { held[it]=Held(path,value,owner,System.currentTimeMillis(),parent=parent) }
@@ -150,11 +195,15 @@ internal object DatabaseBridge {
                 mapOf("path" to file.canonicalPath,"family" to (family?.path?:""))
             }
             "dbConnect" -> {val p=family(context,path().path)?:error("database_scope");val connection=NativeStorage.personalDatabaseCoordinator(context,p.name).openConnection()
-                try { NativeStorage.quarantineFiles(context,p.path).beforeOpen(connection);add(p,connection).also { if(args["role"]=="activity") held[it]!!.tag=activityTag(args) } } catch(e:Exception){connection.close();throw e}}
-            "dbTag" -> {val t=token();check(t.owner==owner && t.tag==null){"database_tag"}
-                t.tag=when(val role=args["role"] as String? ?: "handle") {
-                    "handle" -> {check(t.value is DatabaseCoordinator.Connection){"database_tag"}
-                        "handle:"+(args["hostId"] as String).also { require(it.matches(Regex("[0-9a-f]{8,64}"))) }+":"+(args["sqliteId"] as Number).toInt()}
+                try { NativeStorage.quarantineFiles(context,p.path).beforeOpen(connection);add(p,connection).also { if(args["role"]=="activity") held[it]!!.tag=activityTag(args) else if(args["role"]=="pending") held[it]!!.tag=pendingTag(args) } } catch(e:Exception){connection.close();throw e}}
+            "dbTag" -> {val t=token();val role=args["role"] as String? ?: "handle"
+                // An open's pending tag becomes its handle tag (same helper) once the reply names the handle.
+                check(t.owner==owner && (t.tag==null || (role=="handle" && t.tag!!.startsWith("pending:")))){"database_tag"}
+                t.tag=when(role) {
+                    "handle" -> {check(t.value is DatabaseCoordinator.Connection || t.value is Borrowed){"database_tag"}
+                        val host=(args["hostId"] as String).also { require(it.matches(Regex("[0-9a-f]{8,64}"))) }
+                        t.tag?.let { old -> check(old.split(":")[1]==host){"database_tag_host"} }
+                        "handle:$host:"+(args["sqliteId"] as Number).toInt()}
                     "txn","activity","cursor" -> {check(t.value is DatabaseCoordinator.Write){"database_tag"};role}
                     else -> error("database_tag")
                 };null}
@@ -162,8 +211,11 @@ internal object DatabaseBridge {
             "dbReclaimDone" -> {claimDone(args["claimId"] as String,(args["released"] as Number?)?.toInt() ?: 0);null}
             "dbReclaimResult" -> {val p=family(context,path().path)?:error("database_scope");claimResult(p)}
             "dbReclaimFinish" -> {val p=family(context,path().path)?:error("database_scope")
-                finish(args["claimId"] as String,args["owner"] as String,p,args["hostId"] as String,(args["closedIds"] as List<*>).map { (it as Number).toInt() },
-                    ((args["closedWorkers"] as List<*>?) ?: emptyList<Any>()).map { (it as Number).toInt() })}
+                fun ints(k:String)=((args[k] as List<*>?) ?: emptyList<Any>()).map { (it as Number).toInt() }
+                finish(args["claimId"] as String,args["owner"] as String,p,args["hostId"] as String,ints("closedIds"),ints("closedWorkers"),ints("closedReservations"))}
+            "dbExchangeAdopt" -> {val p=family(context,path().path)?:error("database_scope");adopt(args["claimId"] as String,args["owner"] as String,p,owner)}
+            "dbBorrow" -> {val t=token();check(t.owner==owner && t.value is DatabaseCoordinator.Exchange){"database_borrow"}
+                add(t.path,Borrowed(),args["token"] as String).also { held[it]!!.tag=pendingTag(args) ?: error("database_borrow") }}
             "dbOwner" -> owner
             "dbDetachedOwners" -> {val p=family(context,path().path)?:error("database_scope");detachedOwners(p)}
             "dbCheckExclusiveOpen" -> {val t=token();(t.value as DatabaseCoordinator.Exchange).checkFor(t.path)

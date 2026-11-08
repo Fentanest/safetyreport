@@ -30,6 +30,7 @@ class Receipts implements ReceiptLeaseSource {
     String h,
     List<int> ids, {
     List<int> closedWorkers = const [], // adaptation (B2-2 signature)
+    List<int> closedReservations = const [], // adaptation (B2-3 signature)
   }) async {
     finishes++;
     return ids.length * 2;

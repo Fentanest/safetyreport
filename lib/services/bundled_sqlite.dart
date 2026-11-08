@@ -5,6 +5,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'file_storage.dart';
+import 'local_database_exchange.dart';
 import 'orphan_db_recovery.dart';
 
 /// One factory per Flutter engine/isolate. Capture the Android plugin's existing
@@ -43,6 +44,8 @@ class BundledSqlite {
             ),
     );
     DatabaseStorage.reclaimOrphans = OrphanDbRecovery.reclaim;
+    OrphanDbRecovery.recoverExchange = (family) =>
+        LocalDatabaseExchange.recover(family);
   }
 
   @visibleForTesting

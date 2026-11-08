@@ -145,6 +145,101 @@ class OrphanReclaimBridgeTest {
         DatabaseBridge.detach("me")
     }
 
+    /** B2-3: an open in flight is reserved first (pending:host:rid in the same dbConnect); the ordinary-open
+     * guard shares that reservation (scope:host:rid). A reservation receipt returns both; a pending tag becomes
+     * a handle tag only from the same helper. */
+    @Test fun reservationsMakeOpensInFlightAndTheOrdinaryOpenGuardProvable() {
+        DatabaseBridge.attach("op");DatabaseBridge.attach("me")
+        val guard=call("op","dbConnect",mapOf("path" to db.path,"role" to "activity","hostId" to h1,"scopeReservation" to 4)) as String
+        val guardWrite=call("op","dbWrite",mapOf("token" to guard)) as String
+        val pending=call("op","dbConnect",mapOf("path" to db.path,"role" to "pending","hostId" to h1,"reservation" to 4)) as String
+        val other=call("op","dbConnect",mapOf("path" to db.path,"role" to "pending","hostId" to h1,"reservation" to 9)) as String
+        try { call("op","dbTag",mapOf("token" to other,"hostId" to h2,"sqliteId" to 3));fail("another helper cannot claim this open") } catch (_: IllegalStateException) {}
+        call("op","dbTag",mapOf("token" to other,"hostId" to h1,"sqliteId" to 3)) // reply arrived: pending -> handle
+        DatabaseBridge.detach("op")
+        val row=detached().single()
+        assertEquals(listOf(mapOf("host" to h1,"id" to 4)),row["reservations"]);assertEquals(listOf(mapOf("host" to h1,"id" to 3)),row["handles"])
+        assertEquals(true,row["provable"])
+        val c=claim("me")
+        val released=call("me","dbReclaimFinish",mapOf("claimId" to c["claimId"]!!,"owner" to "op","path" to db.path,"hostId" to h1,
+            "closedIds" to listOf(3),"closedReservations" to listOf(4))) as Int
+        assertEquals(4,released) // scope guard + its write, the pending open, the handle
+        call("me","dbReclaimDone",mapOf("claimId" to c["claimId"]!!))
+        assertEquals(emptyList<Any>(),detached())
+        assertNotNull(guardWrite);assertNotNull(pending)
+        DatabaseBridge.detach("me")
+    }
+
+    /** B2-3: a dead engine mid file exchange. Its borrowed handles are recorded under the exchange; only when
+     * their receipt has returned them is the exchange handed over (not released) to the reclaiming engine,
+     * which recovers the exchange record in that protected scope and then releases it normally. */
+    @Test fun aDeadExchangeIsHandedOverOnlyAfterItsBorrowedHandlesAreProvenClosed() {
+        DatabaseBridge.attach("ex");DatabaseBridge.attach("me");DatabaseBridge.attach("other")
+        val drain=call("ex","dbDrain",mapOf("path" to db.path)) as String
+        val exchange=call("ex","dbExchange",mapOf("token" to drain)) as String
+        val borrowed=call("ex","dbBorrow",mapOf("token" to exchange,"hostId" to h1,"reservation" to 7)) as String
+        call("ex","dbTag",mapOf("token" to borrowed,"hostId" to h1,"sqliteId" to 11))
+        val borrowed2=call("ex","dbBorrow",mapOf("token" to exchange,"hostId" to h1,"reservation" to 8)) as String // reply never came
+        val c=claim("me")
+        try { call("me","dbExchangeAdopt",mapOf("claimId" to c["claimId"]!!,"owner" to "ex","path" to db.path));fail("live owner") } catch (_: IllegalStateException) {}
+        DatabaseBridge.detach("ex")
+        val row=detached().single()
+        assertEquals(true,row["exchange"]);assertEquals(2,row["borrowed"]);assertEquals(false,row["provable"])
+        try { call("me","dbExchangeAdopt",mapOf("claimId" to c["claimId"]!!,"owner" to "ex","path" to db.path));fail("borrowed handles still open") } catch (_: IllegalStateException) {}
+        assertEquals(1,call("me","dbReclaimFinish",mapOf("claimId" to c["claimId"]!!,"owner" to "ex","path" to db.path,"hostId" to h1,"closedIds" to listOf(11))))
+        try { call("me","dbExchangeAdopt",mapOf("claimId" to c["claimId"]!!,"owner" to "ex","path" to db.path));fail("reservation 8 not settled") } catch (_: IllegalStateException) {}
+        assertEquals(1,call("me","dbReclaimFinish",mapOf("claimId" to c["claimId"]!!,"owner" to "ex","path" to db.path,"hostId" to h1,"closedIds" to emptyList<Int>(),"closedReservations" to listOf(8))))
+        @Suppress("UNCHECKED_CAST") val tokens=call("me","dbExchangeAdopt",mapOf("claimId" to c["claimId"]!!,"owner" to "ex","path" to db.path)) as Map<String,String>
+        assertEquals(drain,tokens["drain"]);assertEquals(exchange,tokens["exchange"])
+        // Still exclusive for everyone else while the reclaiming engine recovers the exchange record.
+        try { call("other","dbConnect",mapOf("path" to db.path));fail("handover keeps the scope exclusive") } catch (_: DatabaseCoordinator.Busy) {}
+        assertEquals(db.canonicalPath,call("me","dbValidateFile",mapOf("path" to db.path,"token" to tokens["exchange"]!!)))
+        call("me","dbRelease",mapOf("token" to tokens["exchange"]!!));call("me","dbRelease",mapOf("token" to tokens["drain"]!!))
+        call("me","dbReclaimDone",mapOf("claimId" to c["claimId"]!!))
+        call("other","dbRelease",mapOf("token" to (call("other","dbConnect",mapOf("path" to db.path)) as String))) // admission resumed
+        assertEquals(emptyList<Any>(),detached())
+        assertNotNull(borrowed2)
+        DatabaseBridge.detach("me");DatabaseBridge.detach("other")
+    }
+
+    @Test fun fileQueueBarrierTheOwnerStaysAttachedUntilItsQueuedFileWorkHasFinished() {
+        DatabaseBridge.attach("pub");DatabaseBridge.attach("me")
+        val drain=call("pub","dbDrain",mapOf("path" to db.path)) as String
+        call("pub","dbExchange",mapOf("token" to drain))
+        val queue=java.util.concurrent.Executors.newSingleThreadExecutor()
+        val publishing=java.util.concurrent.CountDownLatch(1);val release=java.util.concurrent.CountDownLatch(1)
+        queue.execute { publishing.countDown();release.await() } // an exchange's file publish already queued
+        assertTrue(publishing.await(5,java.util.concurrent.TimeUnit.SECONDS))
+        val reported=java.util.concurrent.atomic.AtomicInteger(-2)
+        DatabaseBridge.detachAfterQueue(queue,"pub") { reported.set(it) } // engine destroyed now
+        queue.shutdown()
+        assertEquals("still attached: no reclaim while its file work runs",emptyList<Any>(),detached())
+        val c=claim("me")
+        try { call("me","dbExchangeAdopt",mapOf("claimId" to c["claimId"]!!,"owner" to "pub","path" to db.path));fail("attached") } catch (_: IllegalStateException) {}
+        release.countDown()
+        assertTrue(queue.awaitTermination(5,java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(2,reported.get())
+        assertEquals(true,detached().single()["exchange"])
+        @Suppress("UNCHECKED_CAST") val tokens=call("me","dbExchangeAdopt",mapOf("claimId" to c["claimId"]!!,"owner" to "pub","path" to db.path)) as Map<String,String>
+        call("me","dbRelease",mapOf("token" to tokens["exchange"]!!));call("me","dbRelease",mapOf("token" to tokens["drain"]!!))
+        call("me","dbReclaimDone",mapOf("claimId" to c["claimId"]!!))
+        assertEquals(emptyList<Any>(),detached())
+        DatabaseBridge.detach("me")
+    }
+
+    @Test fun aDeadDrainWithoutExchangeIsReleasedByFinish() {
+        DatabaseBridge.attach("dr");DatabaseBridge.attach("me")
+        val drain=call("dr","dbDrain",mapOf("path" to db.path)) as String
+        DatabaseBridge.detach("dr")
+        assertEquals(true,detached().single()["drainOnly"])
+        val c=claim("me")
+        assertEquals(1,call("me","dbReclaimFinish",mapOf("claimId" to c["claimId"]!!,"owner" to "dr","path" to db.path,"hostId" to h1,"closedIds" to emptyList<Int>())))
+        call("me","dbReclaimDone",mapOf("claimId" to c["claimId"]!!))
+        call("me","dbRelease",mapOf("token" to (call("me","dbConnect",mapOf("path" to db.path)) as String)))
+        assertNotNull(drain)
+        DatabaseBridge.detach("me")
+    }
+
     @Test fun aTagBelongsToTheEngineThatOpenedTheHandleAndNamesItsHelper() {
         DatabaseBridge.attach("c")
         val conn=call("c","dbConnect",mapOf("path" to db.path)) as String
