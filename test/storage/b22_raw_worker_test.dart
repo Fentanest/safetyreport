@@ -144,6 +144,21 @@ Future<void> _deadEngine(List<Object> a) async {
   Isolate.exit();
 }
 
+/// Fault injection (B2-2 fix round 2): rows come back with `closed: false` while the raw connection is still
+/// open; the worker closes it 1500 ms later and only then exits.
+Map<String, Object?> _rowsWithoutCloseEntry(Object? a) {
+  final path = (a as List)[0] as String;
+  final db = sqlite.sqlite3.open(path, mode: sqlite.OpenMode.readOnly);
+  final rows = db.select('SELECT COUNT(*) AS n FROM sync_meta');
+  Timer(const Duration(milliseconds: 1500), db.close);
+  return {
+    'rows': [
+      {'n': rows.single['n']},
+    ],
+    'closed': false,
+  };
+}
+
 SqfliteIsolate _helper(String owner) =>
     SqfliteIsolate(sendPort: OrphanDbRecovery.lookupHelper(owner)!);
 
@@ -195,6 +210,41 @@ void main() {
     ],
     'provable': true,
   };
+
+  test(
+    'a worker whose own close failed answers only after its observed exit (rows too): the caller never '
+    'gets its result while the raw file is open',
+    () async {
+      final d = await _engine(path, 'w-rows-no-close', start: false);
+      final sw = Stopwatch()..start();
+      final rows =
+          await _helper('w-rows-no-close').handle(
+                FfiMethodCall('srRawStart', {
+                  'workerId': d.workerId,
+                  'path': path,
+                  'entry': _rowsWithoutCloseEntry,
+                  'args': [path],
+                }),
+              )
+              as List;
+      expect(rows, hasLength(1));
+      expect(
+        _fds(path),
+        isEmpty,
+        reason:
+            'answered after the worker exited, never while its connection was open',
+      );
+      expect(sw.elapsed, greaterThan(const Duration(milliseconds: 1400)));
+      final settled =
+          await _helper('w-rows-no-close').handle(
+                FfiMethodCall('srRawSettle', {
+                  'workerIds': [d.workerId],
+                }),
+              )
+              as Map;
+      expect((settled['status'] as Map)['${d.workerId}'], 'exited');
+    },
+  );
 
   test(
     '3: a running raw worker keeps its guard; once it reports its own close, exactly that guard returns',

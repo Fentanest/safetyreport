@@ -125,6 +125,10 @@ Future<Object?> srRawStart(
           'close_failed'; // until its observed exit turns it into 'exited'
     }
   }
+  // A worker that could not close its connection has not proven anything yet: answer (error or rows) only
+  // once its exit is observed, so the caller keeps its protection until the file is really closed
+  // (Reviewer(sol) b22-4040ed2d "재검수 4032dd72" P1). No timeout: a worker that stays alive stays protected.
+  if (message['closed'] != true) await w.exited.future;
   final error = message['error'];
   if (error != null) throw StateError('$error');
   return message['rows'];

@@ -1,5 +1,5 @@
 // ignore_for_file: implementation_imports, depend_on_referenced_packages
-// Reviewer(sol) b22-4040ed2d test, brought in as a regression test (.team/reviews/b22-4040ed2d-evidence/b22_review_test.dart).
+// Reviewer(sol) b22-4040ed2d + "재검수 4032dd72" tests, brought in as a regression test (.team/reviews/b22-4032dd72-evidence/live_failed_close_review_test.dart; superset of b22_4040_review_test).
 // ignore_for_file: avoid_print, annotate_overrides, unnecessary_underscores, curly_braces_in_flow_control_structures, duplicate_import, unnecessary_import
 // B2-2 (Astra astra-orphandb.md 구현 방식 결정 3): PlateGroupSql's raw sqlite3 worker is managed by the engine's
 // SQLite helper (pinned sqflite_common_ffi, SR patch P7). Real helpers and worker isolates; files via
@@ -200,6 +200,93 @@ void main() {
     'provable': true,
   };
 
+  test('review live failed close must keep guard until observed exit', () async {
+    final owner = 'review-live-failed-close';
+    final d = await _engine(path, owner, start: false);
+    final exit = ReceivePort();
+    Object? failure;
+    bool admittedDuringGuard = false;
+    final resolved = await DatabaseStorage.resolve(path);
+    try {
+      await DatabaseStorage.readActivity(
+        path,
+        () async {
+          try {
+            await DatabaseStorage.withExchange(path, () async {
+              admittedDuringGuard = true;
+            });
+          } catch (_) {}
+          return _helper(owner).handle(
+            FfiMethodCall('srRawStart', {
+              'workerId': d.workerId,
+              'path': path,
+              'entry': _heldFailedEntry,
+              'args': [path, exit.sendPort],
+            }),
+          );
+        },
+        workerHost: d.host,
+        workerId: d.workerId,
+      );
+    } catch (e) {
+      failure = e;
+    }
+    final fdsAfterFailure = _fds(path).length;
+    bool exchanged = false;
+    try {
+      await DatabaseStorage.withExchange(path, () async {
+        exchanged = true;
+      });
+    } catch (_) {}
+    print(
+      'REVIEW live failed close: scoped=${resolved.family.isNotEmpty} admittedDuringGuard=$admittedDuringGuard bodyFailed=${failure != null} fdAfterFailure=$fdsAfterFailure exchangeAdmitted=$exchanged',
+    );
+    await exit.first.timeout(const Duration(seconds: 5));
+    exit.close();
+    expect(_fds(path), isEmpty);
+    expect(resolved.family, isNotEmpty);
+    expect(admittedDuringGuard, isFalse);
+    expect(
+      exchanged && fdsAfterFailure > 0,
+      isFalse,
+      reason:
+          'error is not a successful close ACK: guard cannot disappear while the worker still has an open DB',
+    );
+  });
+  test(
+    'review safe stop keeps raw protection until its own synchronous close',
+    () async {
+      final owner = 'review-safe-stop';
+      final d = await _engine(path, owner, start: true, holdMs: 3000);
+      final src = _Receipts([workerRow(owner, d)]);
+      OrphanDbRecovery.source = src;
+      bool stopped = false;
+      final stop = _helper(owner)
+          .handle(FfiMethodCall('srRawStop', {'workerId': d.workerId}))
+          .then((s) {
+            stopped = true;
+            return s;
+          });
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      expect(
+        stopped,
+        isFalse,
+        reason: 'stop must wait for the synchronous entry and its own close',
+      );
+      expect(_fds(path), isNotEmpty);
+      final early = await OrphanDbRecovery.reclaim(path);
+      expect(early, isFalse);
+      expect(src.finished.last.workers, isEmpty);
+      final state = await stop.timeout(const Duration(seconds: 10));
+      expect(state, 'closed');
+      expect(_fds(path), isEmpty);
+      expect(await OrphanDbRecovery.reclaim(path), isTrue);
+      expect(src.finished.last.workers, [d.workerId]);
+      print(
+        'REVIEW safe stop: before close stopped=false/reclaim=$early; after own close state=$state/fd=${_fds(path).length}/workers=${src.finished.last.workers}',
+      );
+    },
+  );
   test(
     'review two concurrent headless-style roots keep managed results and leave no worker records',
     () async {
@@ -577,4 +664,20 @@ Map<String, Object?> _failedRawEntry(Object? a) {
   );
   db.select('SELECT * FROM definitely_missing_review_table');
   return {'rows': const [], 'closed': false};
+}
+
+Map<String, Object?> _heldFailedEntry(Object? a) {
+  final args = a as List;
+  Isolate.current.addOnExitListener(args[1] as SendPort);
+  final db = sqlite.sqlite3.open(
+    args[0] as String,
+    mode: sqlite.OpenMode.readOnly,
+  );
+  final linger = ReceivePort();
+  // Models a close failure: connection stays alive until the worker's actual normal exit.
+  Timer(const Duration(seconds: 2), () {
+    db.select('SELECT 1');
+    linger.close();
+  });
+  return {'error': 'injected close failure', 'closed': false};
 }
