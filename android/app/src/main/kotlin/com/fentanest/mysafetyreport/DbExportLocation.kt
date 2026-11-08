@@ -25,7 +25,8 @@ object DbExportLocation {
     fun copy(context: Context, source: File, uri: Uri) =
         com.fentanest.app_file_storage.PublicFiles.copy(context, this.source(context, source.path), uri)
 
-    fun locationIntent(context: Context, uri: Uri, downloads: Boolean): Intent {
+    /** Null when the real saved folder cannot be shown; callers then show the file details instead of an empty picker. */
+    fun locationIntent(context: Context, uri: Uri, downloads: Boolean): Intent? {
         // Ask the provider for its real document URI; never fabricate an ID/path.
         val document = if (!downloads) uri.takeUnless { it.authority == "${context.packageName}.exports" } else try {
             if (Build.VERSION.SDK_INT >= 29) MediaStore.getDocumentUri(context, uri) else null
@@ -35,10 +36,12 @@ object DbExportLocation {
         if (document == null && uri.pathSegments.contains("downloads")) {
             return Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)
         }
+        // An OPEN_DOCUMENT picker without a start folder opens on an empty 'Recent' list.
+        if (document == null || Build.VERSION.SDK_INT < 26) return null
         return Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
-            if (Build.VERSION.SDK_INT >= 26 && document != null) putExtra(DocumentsContract.EXTRA_INITIAL_URI, document)
+            putExtra(DocumentsContract.EXTRA_INITIAL_URI, document)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }
@@ -54,17 +57,12 @@ object DbExportLocation {
                 setDataAndType(uri, mime)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            else -> locationIntent(context, uri, downloads)
+            else -> locationIntent(context, uri, downloads) ?: return false
         }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
         true
     } catch (_: Exception) {
-        if (action != "location") false else try {
-            context.startActivity(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }); true
-        } catch (_: Exception) { false }
+        false
     }
 
     fun notifyCompleted(context: Context, data: Map<String, Any>) {

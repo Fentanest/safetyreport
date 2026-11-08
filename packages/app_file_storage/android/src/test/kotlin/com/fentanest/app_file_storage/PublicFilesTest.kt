@@ -100,7 +100,7 @@ class PublicFilesTest {
         catch (_: PublicFiles.LocationRequired) { }
         assertEquals("edited by user", target.readText())
         assertEquals(listOf(csv), sunwi.listFiles()!!.filter { it.isFile }.map { it.name })
-        assertTrue(File(sunwi, ".app-file-storage").listFiles()!!.isEmpty())
+        assertFalse(File(sunwi, ".app-file-storage").exists())
     }
 
     @Test fun failedCopyOrOwnershipRecordKeepsPreviousAutomaticBytes() {

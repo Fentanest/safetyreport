@@ -498,10 +498,10 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
           showSrSnack(
             context,
             '저장됨: ${published?.filename ?? saved.path.split('/').last}',
+            action: published == null
+                ? null
+                : DbExportLocation.openAction(context, published),
           );
-          if (published != null) {
-            unawaited(DbExportLocation.showLocation(context, published));
-          }
         } else {
           showSrSnack(context, '파일을 저장하지 않았어요.');
         }

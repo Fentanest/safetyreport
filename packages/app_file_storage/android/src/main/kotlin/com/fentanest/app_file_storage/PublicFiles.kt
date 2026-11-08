@@ -117,6 +117,10 @@ object PublicFiles {
                 return mapOf("uri" to uri.toString(), "filename" to target.name, "location" to directory, "downloads" to false)
             } finally {
                 if (temporary.exists()) check(temporary.delete()) { "미완료 파일을 정리하지 못했어요." }
+                // The staging folder must stay next to the target so the final rename is atomic.
+                // Once it is empty, remove it so no stray folder remains in the user's folder.
+                // File.delete() refuses a non-empty folder and the folder lock is still held.
+                if (!StoragePaths.isLink(staging) && staging.listFiles()?.isEmpty() == true) staging.delete()
             }
         } }
     }

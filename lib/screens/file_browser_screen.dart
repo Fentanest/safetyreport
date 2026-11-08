@@ -398,10 +398,10 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
           published == null && Platform.isAndroid
               ? '파일을 저장하지 않았어요.'
               : '저장됨: ${published?.filename ?? saved.path.split('/').last}',
+          action: published == null
+              ? null
+              : DbExportLocation.openAction(context, published),
         );
-        if (published != null) {
-          unawaited(DbExportLocation.showLocation(context, published));
-        }
         await _loadLocalFiles(_currentLocalPath);
       }
     } on ExcelExportCancelled {
@@ -539,8 +539,11 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
       final saved = await _saveDownloadedFile(payload);
       if (!mounted || saved == null) return false;
       ScaffoldMessenger.of(context).hideCurrentSnackBar();
-      showSrSnack(context, '저장됨: ${saved.filename}');
-      await DbExportLocation.showLocation(context, saved);
+      showSrSnack(
+        context,
+        '저장됨: ${saved.filename}',
+        action: DbExportLocation.openAction(context, saved),
+      );
       return true;
     } catch (e) {
       if (!mounted) return false;

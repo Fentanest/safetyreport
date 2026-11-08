@@ -81,13 +81,16 @@ class DbExportLocation {
       context,
       '${saved.filename.endsWith('.db') ? 'DB' : '파일'} 저장 완료\n${saved.filename}\n${saved.location}',
       duration: const Duration(seconds: 15),
-      action: SnackBarAction(
+      action: openAction(context, saved),
+    );
+  }
+
+  /// 저장 위치를 누른 사용자에게만 보여 준다. 저장이 끝났다고 창을 저절로 열지 않는다.
+  static SnackBarAction openAction(BuildContext context, SavedDbExport saved) =>
+      SnackBarAction(
         label: '저장 위치 열기',
         onPressed: () => showLocation(context, saved),
-      ),
-    );
-    await showLocation(context, saved);
-  }
+      );
 
   static Future<void> showLocation(
     BuildContext context,

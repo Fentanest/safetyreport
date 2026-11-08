@@ -15,7 +15,7 @@
 | 파일 관리의 직접 내보내기 | 사용자가 고른 SAF 문서/폴더에 모듈의 `PickedFiles`가 복사; DB 짝 파일의 충돌 이름 유지 |
 | 예전 raw `.json.tmp` | 내부는 해당 신고를 다시 쓸 때, 공용 Documents/Download는 파일 목록 진입 때 정상 `.json` 쌍만 조건부 정리 |
 
-앱 내부 원본은 `getApplicationSupportDirectory()/raw_details`에 그대로 둔다. 파일 관리의 기본 공용 위치는 `Documents/mysafetyreport/`, 시험 환경은 `Documents/mysafetyreport-staging/`이다. 기존 Download 폴더도 목록에 함께 보인다. 읽기만 하는 파일 목록은 폴더를 만들거나 다른 폴더를 선택하지 않는다. `.app-file-storage`는 모듈의 임시·잠금 자료이며 사용자 파일 목록에서 제외한다.
+앱 내부 원본은 `getApplicationSupportDirectory()/raw_details`에 그대로 둔다. 파일 관리의 기본 공용 위치는 `Documents/mysafetyreport/`, 시험 환경은 `Documents/mysafetyreport-staging/`이다. 기존 Download 폴더도 목록에 함께 보인다. 읽기만 하는 파일 목록은 폴더를 만들거나 다른 폴더를 선택하지 않는다. `.app-file-storage`는 모듈의 임시·잠금 자료이며 사용자 파일 목록에서 제외한다. 공용 폴더의 임시 작업 폴더는 같은 폴더 안에 있어야 마지막 이름 바꾸기가 한 번에 끝나므로 앱 전용 영역으로 옮기지 않고, 저장이 끝나 비어 있으면 지운다.
 
 ## 내부 파일
 

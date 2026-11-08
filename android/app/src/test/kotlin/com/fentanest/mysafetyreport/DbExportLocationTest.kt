@@ -133,14 +133,15 @@ class DbExportLocationTest {
         assertNull(provider.inserted)
     }
 
-    @Test fun documentsLocationFallbackOpensPickerAndLegacyDownloadsStillOpenDownloads() {
+    @Test fun documentsLocationWithoutRealFolderOpensNothingAndLegacyDownloadsStillOpenDownloads() {
         val documents = DbExportLocation.locationIntent(context, Uri.parse("content://media/external/file/1"), true)
-        assertEquals(Intent.ACTION_OPEN_DOCUMENT, documents.action)
+        assertNull(documents)
+        assertFalse(DbExportLocation.open(context, Uri.parse("content://media/external/file/1"), true, "location"))
         val legacy = DbExportLocation.locationIntent(context, Uri.parse("content://media/external/downloads/1"), true)
-        assertEquals(DownloadManager.ACTION_VIEW_DOWNLOADS, legacy.action)
+        assertEquals(DownloadManager.ACTION_VIEW_DOWNLOADS, legacy!!.action)
         val safUri = Uri.parse("content://test.documents/document/selected")
         val saf = DbExportLocation.locationIntent(context, safUri, false)
-        assertEquals(Intent.ACTION_OPEN_DOCUMENT, saf.action)
+        assertEquals(Intent.ACTION_OPEN_DOCUMENT, saf!!.action)
         assertEquals(safUri, saf.getParcelableExtra<Uri>(DocumentsContract.EXTRA_INITIAL_URI))
     }
 

@@ -144,6 +144,44 @@ void main() {
     },
   );
   testWidgets(
+    'foreground completion opens nothing until the user taps the snack bar action',
+    (tester) async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            calls.add(call);
+            return false;
+          });
+      late BuildContext context;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (c) {
+                context = c;
+                return const SizedBox();
+              },
+            ),
+          ),
+        ),
+      );
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await DbExportLocation.completed(context, saved);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 6));
+      expect(calls, isEmpty);
+      expect(find.byType(AlertDialog), findsNothing);
+      await tester.tap(find.text('저장 위치 열기'));
+      await tester.pumpAndSettle();
+      expect(calls.map((c) => c.method), ['openDbExport']);
+      expect(calls.single.arguments['action'], 'location');
+      // 폴더를 열 수 없으면 빈 선택 창 대신 파일 이름과 위치를 보여 준다.
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(find.text('파일 열기'), findsOneWidget);
+      await tester.tap(find.text('확인'));
+      await tester.pumpAndSettle();
+    },
+  );
+  testWidgets(
     'file application failure shows actual location with open and share alternatives',
     (tester) async {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
