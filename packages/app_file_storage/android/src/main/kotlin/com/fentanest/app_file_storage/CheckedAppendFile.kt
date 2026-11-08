@@ -13,6 +13,22 @@ class CheckedAppendFile internal constructor(
     private val step: (String) -> Unit = {},
 ) {
     private fun checkPath() { proof(); StoragePaths.within(file.parentFile!!,file) }
+    /** Observe bytes only; the caller decides whether its partial tail may go. */
+    fun completeLineBoundary():Pair<Long,Long> {
+        checkPath()
+        RandomAccessFile(file,"r").use { input ->
+            val observed=input.length();var end=observed
+            if(end>0) {input.seek(end-1);if(input.read()!=10) {
+                while(end>0) {end--;input.seek(end);if(input.read()==10){end++;break}}
+            }}
+            proof();return observed to end
+        }
+    }
+    fun sync() {
+        checkPath();require(file.isFile)
+        RandomAccessFile(file,"r").use {it.fd.sync()}
+        directorySync(file.parentFile!!);proof()
+    }
     fun append(expectedLength: Long, bytes: ByteArray) {
         require(expectedLength >= 0 && bytes.isNotEmpty()); checkPath()
         if (expectedLength > 0) check(file.isFile) { "append_input_missing" }

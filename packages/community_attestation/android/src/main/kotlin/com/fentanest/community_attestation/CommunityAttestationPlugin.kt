@@ -105,15 +105,12 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
                         check(app.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0)
                         val name = call.argument<String>("name") ?: ""
                         require(name in setOf("config", "outbox", "result"))
-                        val file = android.util.AtomicFile(java.io.File(app.filesDir, "attestation_spike.$name.json"))
                         if (call.method == "loadSpikeState") {
-                            if (file.baseFile.exists()) file.openRead().use { it.readBytes().toString(Charsets.UTF_8) } else null
+                            com.fentanest.app_file_storage.NativeStorage.readProbe(app,"$name.json")?.toString(Charsets.UTF_8)
                         } else {
                             val json = call.argument<String>("json") ?: error("json_required")
                             require(json.toByteArray().size <= 131072)
-                            val output = file.startWrite()
-                            try { output.write(json.toByteArray()); file.finishWrite(output) }
-                            catch (e: Exception) { file.failWrite(output); throw e }
+                            com.fentanest.app_file_storage.NativeStorage.writeProbe(app,"$name.json",json.toByteArray(Charsets.UTF_8))
                             true
                         }
                     }
@@ -122,8 +119,8 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
                         val token = call.argument<String>("token") ?: error("token_required")
                         val hash = call.argument<String>("request_hash") ?: error("hash_required")
                         require(token.length in 1..65536 && Regex("^(?:[0-9a-f]{64}|[A-Za-z0-9_-]{43})$").matches(hash))
-                        app.openFileOutput("attestation_spike.token", Context.MODE_PRIVATE).use { it.write(token.toByteArray()); it.fd.sync() }
-                        app.openFileOutput("attestation_spike.hash", Context.MODE_PRIVATE).use { it.write(hash.toByteArray()); it.fd.sync() }
+                        com.fentanest.app_file_storage.NativeStorage.writeProbe(app,"token",token.toByteArray(Charsets.UTF_8))
+                        com.fentanest.app_file_storage.NativeStorage.writeProbe(app,"hash",hash.toByteArray(Charsets.UTF_8))
                         true
                     }
                     "spikeStatus" -> {

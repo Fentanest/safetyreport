@@ -1,11 +1,9 @@
 package com.fentanest.community_attestation
 
 import android.content.Context
-import android.util.AtomicFile
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -13,6 +11,9 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
+import com.fentanest.app_file_storage.NativeStorage
+import com.fentanest.app_file_storage.CheckedAtomicState
+import com.fentanest.app_file_storage.HeldStateLock
 
 /** One typed writer for every engine. Does not accept print/exception/HTTP text. */
 class NativeWorkLogStore(
@@ -22,7 +23,14 @@ class NativeWorkLogStore(
     private val maxBytes: Long = 20L*1024*1024,
     private val installId:String?=null,
     private val fault:(String)->Unit={}, // deterministic IO crash points for file-backed tests
+    context:Context,
 ) {
+    private val app=context.applicationContext
+    init {require(root.canonicalFile==File(app.noBackupFilesDir,"work_logs").canonicalFile)}
+    private var stateStorage:CheckedAtomicState?=null
+    private var writerProof:HeldStateLock?=null
+    private fun logFile(name:String)=NativeStorage.workLogFile(app,name,checkNotNull(writerProof),fault)
+    private fun validateState(bytes:ByteArray) {check(JSONObject(bytes.toString(Charsets.UTF_8)).optInt("format_version",1) in 1..2) {"work_log_schema_unsupported"}}
     private val mutex=Any()
     private var recovered=false
     private data class Transfer(val id:String,val file:RandomAccessFile,val lock:java.nio.channels.FileLock)
@@ -34,16 +42,20 @@ class NativeWorkLogStore(
         fun detached(engine:String) { instance?.interruptEngine(engine) }
         fun get(context: Context): NativeWorkLogStore = instance ?: synchronized(this) {
             instance ?: NativeWorkLogStore(File(context.noBackupFilesDir,"work_logs"),
-                JSONObject(context.assets.open("diagnostics-v1/codes.json").bufferedReader().use { it.readText() }),installId=NativeInstallation.id(context))
+                JSONObject(context.assets.open("diagnostics-v1/codes.json").bufferedReader().use { it.readText() }),installId=NativeInstallation.id(context),context=context)
                 .also { instance=it }
         }
     }
     private fun <T> locked(block:(JSONObject)->T):T=synchronized(mutex) {
-        root.mkdirs()
+        NativeStorage.workLogDirectory(app)
         RandomAccessFile(File(root,"writer.lock"),"rw").use { lock -> lock.channel.lock().use {
-            val file=AtomicFile(File(root,"state.json"))
+            val held=NativeStorage.borrowStateLock(app,File(root,"writer.lock").path,lock,it)
             val backup=File(root,"state.json.bak").exists()
-            val state=if(file.baseFile.exists()||backup) JSONObject(file.openRead().bufferedReader().use { it.readText() })
+            val file=NativeStorage.checkedState(app,File(root,"state.json").path,held)
+            stateStorage=file;writerProof=held
+            try {
+            val committed=file.read(::validateState)
+            val state=if(committed!=null) JSONObject(committed.toString(Charsets.UTF_8))
                 else JSONObject().put("format_version",2).put("install_id",installId?:UUID.randomUUID().toString())
                     .put("store_generation",UUID.randomUUID().toString()).put("execution_high_water",0)
                     .put("streams",JSONObject()).put("current",JSONObject()).put("active",JSONObject())
@@ -63,13 +75,12 @@ class NativeWorkLogStore(
             }
             cleanup(state)
             block(state)
+            } finally {stateStorage=null;writerProof=null}
         }}
     }
     private fun save(state:JSONObject) {
         fault("save_before")
-        val file=AtomicFile(File(root,"state.json"));val output=file.startWrite()
-        try {output.write(state.toString().toByteArray(Charsets.UTF_8));file.finishWrite(output)}
-        catch(e:Exception){file.failWrite(output);throw e}
+        NativeStorage.commitState(checkNotNull(stateStorage),state.toString().toByteArray(Charsets.UTF_8),::validateState)
         fault("save_after")
     }
     private fun days()=root.listFiles { f->Regex("^\\d{4}-\\d{2}-\\d{2}\\.jsonl$").matches(f.name) }?.sortedBy { it.name } ?: emptyList()
@@ -141,10 +152,8 @@ class NativeWorkLogStore(
     private fun scan(state:JSONObject) {
         val seen=mutableSetOf<String>()
         for(file in days()) {
-            RandomAccessFile(file,"rw").use { f->
-                var size=f.length()
-                if(size>0) {f.seek(size-1);if(f.read()!=10){while(size>0){size--;f.seek(size);if(f.read()==10){size++;break}};f.setLength(size);f.fd.sync()}}
-            }
+            val tail=logFile(file.name).completeLineBoundary()
+            if(tail.second<tail.first)logFile(file.name).truncate(tail.first,tail.second)
             for(record in rows(file)) {
                 validateRecord(state,record)
                 val row=record.getJSONObject("row");val epoch=record.getString("stream_epoch");val seq=row.getLong("seq")
@@ -214,14 +223,11 @@ class NativeWorkLogStore(
             check(same(existing.single(),record)) {"work_log_append_conflict"}
             check(file.exists()&&rows(file).any {same(it,record)})
             // The previous call may have failed after write but before fsync.
-            RandomAccessFile(file,"rw").use {it.fd.sync()}
+            logFile(file.name).sync()
         }
         else {
             val bytes=(record.toString()+"\n").toByteArray(Charsets.UTF_8)
-            FileOutputStream(file,true).use {out->
-                val half=bytes.size/2;out.write(bytes,0,half);fault("append_half")
-                out.write(bytes,half,bytes.size-half);fault("appended");out.fd.sync();fault("synced")
-            }
+            logFile(file.name).append(file.length(),bytes)
         }
         val id=record.getString("execution_id")
         if(record.getBoolean("terminal"))state.getJSONObject("active").remove(id)
@@ -333,7 +339,7 @@ class NativeWorkLogStore(
                 addGap(stream,seq)
             }
             save(state) // gap ledger is durable before bytes disappear
-            val bytes=file.length();check(file.delete());size-=bytes
+            val bytes=file.length();NativeStorage.removeWorkLogFile(app,file.name,checkNotNull(writerProof));size-=bytes
         }
     }
     fun dates(owner:String):List<String> = locked { _->
@@ -410,7 +416,7 @@ class NativeWorkLogStore(
         mapOf("install_id" to state.getString("install_id"),"pending_streams" to state.getJSONObject("streams").keys().asSequence().count {val stream=state.getJSONObject("streams").getJSONObject(it);stream.getString("owner")==owner&&stream.getLong("last_seq")>stream.getLong("ack_seq")})
     }
     fun claimTransfer(owner:String,id:String):Boolean = synchronized(mutex) {
-        require(uuid.matches(owner)&&uuid.matches(id));root.mkdirs()
+        require(uuid.matches(owner)&&uuid.matches(id));NativeStorage.workLogDirectory(app)
         if(transfers.containsKey(owner))return@synchronized transfers[owner]!!.id==id
         val file=RandomAccessFile(File(root,"send-$owner.lock"),"rw")
         val lock=try {file.channel.tryLock()}catch(_:java.nio.channels.OverlappingFileLockException){null}
@@ -468,12 +474,16 @@ class NativeWorkLogStore(
     fun export(owner:String,date:String,category:String?,directory:File):String = locked { _->
         require(uuid.matches(owner)&&Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(date))
         require(category==null||codes.getJSONObject("categories").has(category))
-        directory.mkdirs();val copy=File(directory,"work-log-$date-${UUID.randomUUID()}.jsonl")
-        FileOutputStream(copy).use {out->
-            val file=File(root,"$date.jsonl")
-            if(file.exists())file.forEachLine {line->val record=JSONObject(line);val row=wire(record.getJSONObject("row"));if(record.getString("owner")==owner&&(category==null||row.getString("category")==category))out.write((row.toString()+"\n").toByteArray())}
-            out.fd.sync()
-        }
+        val name="work-log-$date-${UUID.randomUUID()}.jsonl"
+        val file=File(root,"$date.jsonl")
+        val copy=if(file.exists()) file.useLines { lines ->
+            val chunks=lines.map {line ->
+                val record=JSONObject(line);val row=wire(record.getJSONObject("row"))
+                if(record.getString("owner")==owner&&(category==null||row.getString("category")==category))
+                    (row.toString()+"\n").toByteArray(Charsets.UTF_8) else null
+            }.filterNotNull()
+            NativeStorage.exportWorkLog(app,directory,name,chunks)
+        } else NativeStorage.exportWorkLog(app,directory,name,emptySequence())
         copy.path
     }
 

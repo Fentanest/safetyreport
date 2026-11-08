@@ -9,6 +9,24 @@ import java.nio.channels.FileLock
  * C1 adds this boundary without wiring any production C writer to it.
  */
 object NativeStorage {
+    /** Explicit byte-IO delegation for native callers and boundary checking. */
+    @JvmStatic fun commitState(state:CheckedAtomicState,bytes:ByteArray,validate:(ByteArray)->Unit) {
+        state.write(bytes,validate)
+    }
+    /** Robolectric's ShadowLinux cannot open directory FDs. Tests may supply
+     * a checked host syscall; Android production always uses the null default. */
+    @Volatile var systemCallsForTest:StorageSystemCalls?=null
+    @JvmStatic fun <T> withIoFaultForTest(fault:(String,File)->Unit,body:()->T):T {
+        val previous=StorageIoFaults.current.get();StorageIoFaults.current.set(fault)
+        try{return body()}finally{StorageIoFaults.current.set(previous)}
+    }
+    @JvmStatic fun attestationDirectory(context:Context):File = directory(context,File(context.applicationContext.noBackupFilesDir,"community_attestation"))
+    @JvmStatic fun workLogDirectory(context:Context):File = directory(context,File(context.applicationContext.noBackupFilesDir,"work_logs"))
+    private fun directory(context:Context,file:File):File {
+        val result=PrivateFiles.ensureDirectory(context.applicationContext,file.path)
+        AndroidStateIo.syncDirectory(result.parentFile!!)
+        return result
+    }
     @JvmStatic fun borrowStateLock(context: Context, path: String, handle: RandomAccessFile, lock: FileLock): HeldStateLock {
         val file = StoragePaths.withinAny(StoragePaths.privateRoots(context.applicationContext), File(path))
         return HeldStateLock(file, handle, lock).also { it.check() }
@@ -28,14 +46,45 @@ object NativeStorage {
         val known = candidates.singleOrNull { it.canonicalFile == target.canonicalFile } ?: throw IllegalArgumentException("quarantine_database_scope")
         return QuarantineFiles(StoragePaths.within(known.parentFile!!, target))
     }
-    @JvmStatic fun workLogFile(context: Context, name: String, held: HeldStateLock): CheckedAppendFile {
+    @JvmStatic fun workLogFile(context:Context,name:String,held:HeldStateLock):CheckedAppendFile = workLogFile(context,name,held,{})
+    @JvmStatic fun workLogFile(context: Context, name: String, held: HeldStateLock, step:(String)->Unit): CheckedAppendFile {
         require(name.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}\\.jsonl")))
         val trusted = context.applicationContext.noBackupFilesDir
         val root = StoragePaths.within(trusted, File(trusted,"work_logs"))
         val file = StoragePaths.within(root,File(root,name))
         held.checkPath(File(root,"writer.lock"))
-        return CheckedAppendFile(file,{ held.checkPath(File(root,"writer.lock")) })
+        return CheckedAppendFile(file,{ held.checkPath(File(root,"writer.lock")) },step=step)
     }
+    @JvmStatic fun removeWorkLogFile(context:Context,name:String,held:HeldStateLock) {
+        require(name.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}\\.jsonl")))
+        val root=workLogDirectory(context);held.checkPath(File(root,"writer.lock"))
+        PrivateFiles.remove(context,StoragePaths.within(root,File(root,name)).path,false)
+        AndroidStateIo.syncDirectory(root);held.check()
+    }
+    @JvmStatic fun exportWorkLog(context:Context,directory:File,name:String,chunks:Sequence<ByteArray>):File {
+        require(name.matches(Regex("work-log-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9a-f-]{36}\\.jsonl")))
+        val folder=StoragePaths.within(context.applicationContext.cacheDir,directory)
+        PrivateFiles.ensureDirectory(context,folder.path)
+        val target=StoragePaths.within(folder,File(folder,name))
+        val activity=PrivateFiles.beginActivity(context,target.path)
+        try {
+            val expected=java.security.MessageDigest.getInstance("SHA-256")
+            PrivateFiles.writeGenerated(context,target.path) {output -> chunks.forEach {output.write(it);expected.update(it)} }
+            AndroidStateIo.syncDirectory(folder)
+            val actual=java.security.MessageDigest.getInstance("SHA-256")
+            target.inputStream().use {input ->val buffer=ByteArray(65536);while(true){val n=input.read(buffer);if(n<0)break;actual.update(buffer,0,n)}}
+            check(actual.digest().contentEquals(expected.digest())) {"work_log_export_readback"}
+            return target
+        } finally {PrivateFiles.endActivity(activity)}
+    }
+    private fun probe(context:Context,name:String):File {
+        val app=context.applicationContext
+        check(app.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0)
+        require(name in setOf("config.json","outbox.json","result.json","token","hash"))
+        return StoragePaths.within(app.filesDir,File(app.filesDir,"attestation_spike.$name"))
+    }
+    @JvmStatic fun readProbe(context:Context,name:String):ByteArray? = PrivateFiles.readChecked(context,probe(context,name).path) { require(it.size<=131072) }
+    @JvmStatic fun writeProbe(context:Context,name:String,bytes:ByteArray) = PrivateFiles.writeChecked(context,probe(context,name).path,bytes) { require(it.size<=131072) }
     @JvmStatic fun checkedState(context: Context, path: String, held: HeldStateLock): CheckedAtomicState {
         val trusted = context.applicationContext.noBackupFilesDir
         val file = StoragePaths.within(trusted, File(path))
@@ -49,4 +98,12 @@ object NativeStorage {
         require(file.parentFile!!.isDirectory);held.checkPath(lock)
         return CheckedAtomicState(file, held::check)
     }
+}
+
+/** Host test port for Robolectric's unsupported directory/rename syscalls.
+ * The product null default always executes android.system.Os instead. */
+interface StorageSystemCalls {
+    fun syncDirectory(directory:File)
+    fun rename(from:File,to:File)
+    fun remove(file:File)
 }

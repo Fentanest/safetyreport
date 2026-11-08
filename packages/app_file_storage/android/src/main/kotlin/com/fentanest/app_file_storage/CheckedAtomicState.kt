@@ -29,15 +29,30 @@ internal interface StateIo {
 }
 internal object AndroidStateIo : StateIo {
     override fun write(file: File, bytes: ByteArray) {
-        FileOutputStream(file).use { output -> output.write(bytes); output.fd.sync() }
+        FileOutputStream(file).use { output ->
+            output.write(bytes,0,bytes.size/2); StorageIoFaults.step("write_half",file)
+            output.write(bytes,bytes.size/2,bytes.size-bytes.size/2)
+            StorageIoFaults.step("file_sync",file);output.fd.sync();StorageIoFaults.step("write_synced",file)
+        }
+        StorageIoFaults.step("close",file)
     }
-    override fun syncFile(file: File) { RandomAccessFile(file, "r").use { it.fd.sync() } }
+    override fun syncFile(file: File) { StorageIoFaults.step("file_sync",file);RandomAccessFile(file, "r").use { it.fd.sync() } }
     override fun syncDirectory(directory: File) {
+        StorageIoFaults.step("directory_sync",directory)
+        NativeStorage.systemCallsForTest?.let {it.syncDirectory(directory);return}
         val fd = Os.open(directory.path, OsConstants.O_RDONLY, 0)
         try { check(OsConstants.S_ISDIR(Os.fstat(fd).st_mode)); Os.fsync(fd) } finally { Os.close(fd) }
     }
-    override fun rename(from: File, to: File) { Os.rename(from.path, to.path) }
-    override fun remove(file: File) { Os.remove(file.path) }
+    override fun rename(from: File, to: File) {
+        StorageIoFaults.step("rename",to)
+        NativeStorage.systemCallsForTest?.let {it.rename(from,to);return}
+        Os.rename(from.path, to.path)
+    }
+    override fun remove(file: File) {
+        StorageIoFaults.step("remove",file)
+        NativeStorage.systemCallsForTest?.let {it.remove(file);return}
+        Os.remove(file.path)
+    }
 }
 
 /** C1 foundation only. Production attestation writers still use their old IO.
@@ -51,6 +66,15 @@ class CheckedAtomicState internal constructor(
     private val io: StateIo = AndroidStateIo,
     private val verifyPath: (File) -> Unit = { StoragePaths.within(base.parentFile!!, it) },
 ) {
+    fun read(validate: (ByteArray) -> Unit): ByteArray? = read(validate) {
+        android.util.AtomicFile(base).openRead().use { it.readBytes() }
+    }
+    fun write(bytes:ByteArray, validate:(ByteArray)->Unit) = write(bytes,validate) {
+        android.util.AtomicFile(base).openRead().use { it.readBytes() }
+    }
+    internal fun writeCompatibleEmpty(bytes:ByteArray,validate:(ByteArray)->Unit) = writeImpl(bytes,validate,{
+        android.util.AtomicFile(base).openRead().use { it.readBytes() }
+    },true)
     private val backup = File(base.path + ".bak")
     private val fresh = File(base.path + ".new")
     private fun paths() {
@@ -73,12 +97,16 @@ class CheckedAtomicState internal constructor(
         // be discarded. Corruption/ambiguous first creation is preserved above.
         if (fresh.exists()) { check(fresh.isFile); io.remove(fresh) }
         io.syncDirectory(base.parentFile!!)
+        StorageIoFaults.step("readback",base)
         check(oldReader().contentEquals(bytes)) { "atomic_readback_mismatch" }
         proof()
         return bytes
     }
     fun write(bytes: ByteArray, validate: (ByteArray) -> Unit, oldReader: () -> ByteArray) {
-        require(bytes.isNotEmpty()); validate(bytes)
+        writeImpl(bytes,validate,oldReader,false)
+    }
+    private fun writeImpl(bytes:ByteArray,validate:(ByteArray)->Unit,oldReader:()->ByteArray,allowEmpty:Boolean) {
+        require(allowEmpty||bytes.isNotEmpty()); validate(bytes)
         read(validate, oldReader) // Recover/validate before touching any candidate.
         paths()
         // On failure leave .new as evidence; a valid base permits checked cleanup
@@ -88,7 +116,14 @@ class CheckedAtomicState internal constructor(
         io.rename(fresh, base) // last path switch is a checked OS rename, no delete(base)
         io.syncDirectory(base.parentFile!!)
         check(base.isFile && base.readBytes().contentEquals(bytes)) { "atomic_commit_mismatch" }
+        StorageIoFaults.step("readback",base)
         check(oldReader().contentEquals(bytes)) { "atomic_readback_mismatch" }
         proof()
     }
+}
+
+/** Scoped fault seam: null on product threads; never supplies successful IO. */
+internal object StorageIoFaults {
+    val current=ThreadLocal<((String,File)->Unit)?>()
+    fun step(point:String,file:File) { current.get()?.invoke(point,file) }
 }

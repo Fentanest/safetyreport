@@ -87,6 +87,23 @@ object PrivateFiles {
         }
     }
 
+    internal fun readChecked(context:Context,path:String,validate:(ByteArray)->Unit):ByteArray? {
+        var result:ByteArray?=null
+        mutate(context,path) { target ->
+            var live=true
+            try { result=CheckedAtomicState(target,{check(live);this.path(context,path)}).read(validate) } finally {live=false}
+        }
+        return result
+    }
+    internal fun writeChecked(context:Context,path:String,bytes:ByteArray,validate:(ByteArray)->Unit) {
+        mutate(context,path) { target ->
+            var live=true
+            try {CheckedAtomicState(target,{check(live);this.path(context,path)}).writeCompatibleEmpty(bytes,validate)}finally{live=false}
+        }
+    }
+    internal fun writeGenerated(context:Context,path:String,write:(java.io.OutputStream)->Unit) {
+        mutate(context,path) { target -> atomic(target,write) }
+    }
     private fun mutate(context: Context, targetPath: String, action: (File) -> Unit) {
         val target = path(context, targetPath)
         synchronized(locks.computeIfAbsent(target.path) { Any() }) {

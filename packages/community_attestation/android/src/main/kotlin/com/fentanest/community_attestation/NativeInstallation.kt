@@ -1,21 +1,21 @@
 package com.fentanest.community_attestation
 
 import android.content.Context
-import android.util.AtomicFile
 import java.io.File
 import java.io.RandomAccessFile
 import java.util.UUID
+import com.fentanest.app_file_storage.NativeStorage
 
 object NativeInstallation {
     @Synchronized fun id(context:Context):String {
         val root=context.noBackupFilesDir
         RandomAccessFile(File(root,"community_install.lock"),"rw").use {lock->lock.channel.lock().use {
-            val file=AtomicFile(File(root,"community_install.id"))
-            if(file.baseFile.exists()||File(root,"community_install.id.bak").exists()) {
-                return UUID.fromString(file.openRead().bufferedReader().use {it.readText()}).toString()
-            }
-            val id=UUID.randomUUID().toString();val output=file.startWrite()
-            try {output.write(id.toByteArray());file.finishWrite(output)}catch(e:Exception){file.failWrite(output);throw e}
+            val held=NativeStorage.borrowStateLock(context,File(root,"community_install.lock").path,lock,it)
+            val file=NativeStorage.checkedState(context,File(root,"community_install.id").path,held)
+            fun validate(bytes:ByteArray) { UUID.fromString(bytes.toString(Charsets.UTF_8)) }
+            file.read(::validate)?.let { return UUID.fromString(it.toString(Charsets.UTF_8)).toString() }
+            val id=UUID.randomUUID().toString()
+            NativeStorage.commitState(file,id.toByteArray(Charsets.UTF_8),::validate)
             return id
         }}
     }

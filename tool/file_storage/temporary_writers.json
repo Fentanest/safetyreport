@@ -6,7 +6,7 @@
     "sha256": "064f75e74f45db8d40ac04ed8a4fa56361a7eb036f29e43d39719e0c63d0173c",
     "count": 1,
     "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+    "reason": "C4 전용: 기존 native/Java lock IO 및 native 격리; 파일·owner·수명·inode 정책 유지"
   },
   {
     "path": "packages/community_attestation/android/src/main/java/com/fentanest/community_attestation/OwnershipPublicationFence.java",
@@ -15,7 +15,7 @@
     "sha256": "94d943576dbe6613ccfd11ca28f0fd32555286d671c0f50da770934d1b2eaabc",
     "count": 1,
     "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+    "reason": "C4 전용: 기존 native/Java lock IO 및 native 격리; 파일·owner·수명·inode 정책 유지"
   },
   {
     "path": "packages/community_attestation/android/src/main/java/com/fentanest/community_attestation/SessionOperationFence.java",
@@ -24,7 +24,7 @@
     "sha256": "064f75e74f45db8d40ac04ed8a4fa56361a7eb036f29e43d39719e0c63d0173c",
     "count": 1,
     "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+    "reason": "C4 전용: 기존 native/Java lock IO 및 native 격리; 파일·owner·수명·inode 정책 유지"
   },
   {
     "path": "packages/community_attestation/android/src/main/java/com/fentanest/community_attestation/SessionOperationFence.java",
@@ -33,16 +33,7 @@
     "sha256": "94d943576dbe6613ccfd11ca28f0fd32555286d671c0f50da770934d1b2eaabc",
     "count": 1,
     "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/AttestationRuntime.kt",
-    "symbol": "<top-level>.<initializer>",
-    "operation": "import:AtomicFile",
-    "sha256": "ec4ceafd107001fb6f940bbc88332c53883f95e6b27575f3180b69aaa35fbcf4",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+    "reason": "C4 전용: 기존 native/Java lock IO 및 native 격리; 파일·owner·수명·inode 정책 유지"
   },
   {
     "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/AttestationRuntime.kt",
@@ -51,61 +42,7 @@
     "sha256": "81a56fdb54865bcff5fe33bc8db62cc3e66142e23e8520a0c63fa28380f683af",
     "count": 1,
     "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/AttestationRuntime.kt",
-    "symbol": "AttestationRuntime.<initializer>",
-    "operation": "mkdirs",
-    "sha256": "b39cccae1d545f12d6f7323dddc0666702a673f418c2b34a821d0d03be489e9e",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/AttestationRuntime.kt",
-    "symbol": "AttestationRuntime.nextSequence",
-    "operation": "AtomicFile",
-    "sha256": "8922e7d862ae1a74bb2e5f3c6210f32a60a9dbf8407dbe538b3a8bf29e67c044",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/AttestationRuntime.kt",
-    "symbol": "AttestationRuntime.nextSequence",
-    "operation": "failWrite",
-    "sha256": "83f5f38e40b6ef1d7e82cbd7730849bdbd900ea7a6dfe207f0fa41396141722c",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/AttestationRuntime.kt",
-    "symbol": "AttestationRuntime.nextSequence",
-    "operation": "finishWrite",
-    "sha256": "4d815e45951eb62fa77638b671d71f7ace101415f272de75b5ac317000c0689c",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/AttestationRuntime.kt",
-    "symbol": "AttestationRuntime.nextSequence",
-    "operation": "startWrite",
-    "sha256": "8cfb24caacc7db7ea561f83a4f61719e4ae16d51197c6c0a3873a725d59aafd5",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/AttestationRuntime.kt",
-    "symbol": "AttestationRuntime.nextSequence",
-    "operation": "write",
-    "sha256": "4d815e45951eb62fa77638b671d71f7ace101415f272de75b5ac317000c0689c",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+    "reason": "C4 전용: 기존 native/Java lock IO 및 native 격리; 파일·owner·수명·inode 정책 유지"
   },
   {
     "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/AttestationRuntime.kt",
@@ -114,7 +51,7 @@
     "sha256": "002136315e82c226cd7a40c661d6e59ff1aa804ab2f51dbed7f1d2ba1516dcef",
     "count": 1,
     "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+    "reason": "C4 전용: 기존 native/Java lock IO 및 native 격리; 파일·owner·수명·inode 정책 유지"
   },
   {
     "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignControl.kt",
@@ -123,7 +60,7 @@
     "sha256": "81a56fdb54865bcff5fe33bc8db62cc3e66142e23e8520a0c63fa28380f683af",
     "count": 1,
     "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+    "reason": "C4 전용: 기존 native/Java lock IO 및 native 격리; 파일·owner·수명·inode 정책 유지"
   },
   {
     "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignControl.kt",
@@ -132,7 +69,7 @@
     "sha256": "06b39ed1e01d359d61abd29316d217161ac1a63a4e280a3e9cb46a01c93cb0b3",
     "count": 1,
     "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+    "reason": "C4 전용: 기존 native/Java lock IO 및 native 격리; 파일·owner·수명·inode 정책 유지"
   },
   {
     "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignControl.kt",
@@ -141,7 +78,7 @@
     "sha256": "5a1ac2e5eaa31956b180314092f1328dfd33908bad3ebc0bd6227fc5231d9a26",
     "count": 1,
     "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+    "reason": "C4 전용: 기존 native/Java lock IO 및 native 격리; 파일·owner·수명·inode 정책 유지"
   },
   {
     "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignLedger.kt",
@@ -150,7 +87,7 @@
     "sha256": "da1c1b0939bfb1d8b48c6eeb1e8db51a763c4deb5807edac7f56a921681ced0d",
     "count": 1,
     "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+    "reason": "C5 비파일 호출 분류 유지"
   },
   {
     "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignLedger.kt",
@@ -159,7 +96,7 @@
     "sha256": "0ad43e677aa0165504c2861bbf49a7bbb39f45404730be422f72c81eae35c330",
     "count": 1,
     "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+    "reason": "C5 비파일 호출 분류 유지"
   },
   {
     "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignLedger.kt",
@@ -168,7 +105,7 @@
     "sha256": "25f49f153deb0c3a49a3f8c3a03eb93082c189419bf48f13e33d676007b8ecfd",
     "count": 1,
     "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+    "reason": "C5 비파일 호출 분류 유지"
   },
   {
     "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignLedger.kt",
@@ -177,7 +114,7 @@
     "sha256": "3312081a4e9e3a1b91f20bb9a70bb6a22910b21696293a4d506bbda21c12be68",
     "count": 1,
     "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+    "reason": "C5 비파일 호출 분류 유지"
   },
   {
     "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignLedger.kt",
@@ -186,97 +123,7 @@
     "sha256": "210f6d877c4a0e0704c10ee3c9072179b9a932b100618d3ae90d3782ad65c200",
     "count": 1,
     "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityAttestationPlugin.kt",
-    "symbol": "CommunityAttestationPlugin.onMethodCall",
-    "operation": "AtomicFile",
-    "sha256": "5244ae0ab95cbe45d6f6e4df91a511ebe2c4742173b3f2d686989478aed651bd",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityAttestationPlugin.kt",
-    "symbol": "CommunityAttestationPlugin.onMethodCall",
-    "operation": "failWrite",
-    "sha256": "ea455c943c14d2cb8a7b5f21b80b00ecf40f07f2cb34faa18c6d5ed62d8a5eaf",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityAttestationPlugin.kt",
-    "symbol": "CommunityAttestationPlugin.onMethodCall",
-    "operation": "finishWrite",
-    "sha256": "4a75f5801fa747e73899bdf8c16cf816cbd27ece8b5045307d0e798ae968c7ef",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityAttestationPlugin.kt",
-    "symbol": "CommunityAttestationPlugin.onMethodCall",
-    "operation": "openFileOutput",
-    "sha256": "54c84d6152ac10bcfd965761e06cdd37c074fd5c44212f29c8dc6bc8acfa3975",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityAttestationPlugin.kt",
-    "symbol": "CommunityAttestationPlugin.onMethodCall",
-    "operation": "openFileOutput",
-    "sha256": "ad106c1b29ca4761a46aa50b6a194de1d7782e252d4867d8107fc561fe81cea7",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityAttestationPlugin.kt",
-    "symbol": "CommunityAttestationPlugin.onMethodCall",
-    "operation": "startWrite",
-    "sha256": "d9bae1021d799661e07ef7ee120dcbad9e250be81507d420e09b0537de2a4dcf",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityAttestationPlugin.kt",
-    "symbol": "CommunityAttestationPlugin.onMethodCall",
-    "operation": "write",
-    "sha256": "4a75f5801fa747e73899bdf8c16cf816cbd27ece8b5045307d0e798ae968c7ef",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityAttestationPlugin.kt",
-    "symbol": "CommunityAttestationPlugin.onMethodCall",
-    "operation": "write",
-    "sha256": "54c84d6152ac10bcfd965761e06cdd37c074fd5c44212f29c8dc6bc8acfa3975",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityAttestationPlugin.kt",
-    "symbol": "CommunityAttestationPlugin.onMethodCall",
-    "operation": "write",
-    "sha256": "ad106c1b29ca4761a46aa50b6a194de1d7782e252d4867d8107fc561fe81cea7",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeInstallation.kt",
-    "symbol": "<top-level>.<initializer>",
-    "operation": "import:AtomicFile",
-    "sha256": "ec4ceafd107001fb6f940bbc88332c53883f95e6b27575f3180b69aaa35fbcf4",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+    "reason": "C5 비파일 호출 분류 유지"
   },
   {
     "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeInstallation.kt",
@@ -285,16 +132,7 @@
     "sha256": "81a56fdb54865bcff5fe33bc8db62cc3e66142e23e8520a0c63fa28380f683af",
     "count": 1,
     "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeInstallation.kt",
-    "symbol": "NativeInstallation.id",
-    "operation": "AtomicFile",
-    "sha256": "40ac6a8aab46349a996ad6b79853924c601fc4394ee86c3b2b0059e2e8cebc60",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+    "reason": "C4 전용: 기존 native/Java lock IO 및 native 격리; 파일·owner·수명·inode 정책 유지"
   },
   {
     "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeInstallation.kt",
@@ -303,43 +141,7 @@
     "sha256": "97464d358c4c99c3beec562925f42b7ea694ab7a1ec1738935320a2e00f3ffa9",
     "count": 1,
     "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeInstallation.kt",
-    "symbol": "NativeInstallation.id",
-    "operation": "failWrite",
-    "sha256": "d2d0548d07cb5f9e9eb862ce420efab35ff4b1412387253a5fecd6ab3f50b30f",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeInstallation.kt",
-    "symbol": "NativeInstallation.id",
-    "operation": "finishWrite",
-    "sha256": "d2d0548d07cb5f9e9eb862ce420efab35ff4b1412387253a5fecd6ab3f50b30f",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeInstallation.kt",
-    "symbol": "NativeInstallation.id",
-    "operation": "startWrite",
-    "sha256": "1e7f586ee3687ce9b6a0ccbf88cf29f82ddf3b3e02680742d9d04ad5a8f4b93a",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeInstallation.kt",
-    "symbol": "NativeInstallation.id",
-    "operation": "write",
-    "sha256": "d2d0548d07cb5f9e9eb862ce420efab35ff4b1412387253a5fecd6ab3f50b30f",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+    "reason": "C4 전용: 기존 native/Java lock IO 및 native 격리; 파일·owner·수명·inode 정책 유지"
   },
   {
     "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeOperationLocks.kt",
@@ -348,7 +150,7 @@
     "sha256": "81a56fdb54865bcff5fe33bc8db62cc3e66142e23e8520a0c63fa28380f683af",
     "count": 1,
     "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+    "reason": "C4 전용: 기존 native/Java lock IO 및 native 격리; 파일·owner·수명·inode 정책 유지"
   },
   {
     "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeOperationLocks.kt",
@@ -357,25 +159,7 @@
     "sha256": "75d0f951ed79dd62587cfa4b946786a342eb4c19378f5efa78b9c2e59cb10b98",
     "count": 1,
     "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
-    "symbol": "<top-level>.<initializer>",
-    "operation": "import:AtomicFile",
-    "sha256": "ec4ceafd107001fb6f940bbc88332c53883f95e6b27575f3180b69aaa35fbcf4",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
-    "symbol": "<top-level>.<initializer>",
-    "operation": "import:FileOutputStream",
-    "sha256": "20346a918dfe033940818c1c1fc2228b42971b2784b9f6dea8a878074fa2e3d7",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+    "reason": "C4 전용: 기존 native/Java lock IO 및 native 격리; 파일·owner·수명·inode 정책 유지"
   },
   {
     "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
@@ -384,7 +168,7 @@
     "sha256": "81a56fdb54865bcff5fe33bc8db62cc3e66142e23e8520a0c63fa28380f683af",
     "count": 1,
     "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+    "reason": "C4 전용: 기존 native/Java lock IO 및 native 격리; 파일·owner·수명·inode 정책 유지"
   },
   {
     "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
@@ -393,61 +177,7 @@
     "sha256": "3ec61c70f0403eed906f1429ffd132b80306100ac5c4f8928d6bf70b639d49c1",
     "count": 1,
     "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
-    "symbol": "Transfer.claimTransfer",
-    "operation": "mkdirs",
-    "sha256": "951a128ae62a45d2cde97653ec69fec05c3d9d5369e03f212ec8a8f964943f42",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
-    "symbol": "Transfer.cleanup",
-    "operation": "delete",
-    "sha256": "c07b6aa7ca1e56160b1c7557f71d172afd25f6936b7519bb2d0764ea54fd3e91",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
-    "symbol": "Transfer.export",
-    "operation": "FileOutputStream",
-    "sha256": "a32f765982b30447ca5f83cec1adbc19df416c6f7d9cb0904c96ba86738da97d",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
-    "symbol": "Transfer.export",
-    "operation": "mkdirs",
-    "sha256": "04b12f95d412cef01c8dd9192714b2938d6a4435f3883f81bd5d0aa78ab27731",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
-    "symbol": "Transfer.export",
-    "operation": "write",
-    "sha256": "4008eb21fdd909782d2e5847345fcdc7594cd2dd3cd598bda98bb57a339bbd1b",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
-    "symbol": "Transfer.get",
-    "operation": "AtomicFile",
-    "sha256": "87ba5be383a37d742cd42f9d1bea2f8ea2778139b265697d0cb45eb4e32b58f0",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+    "reason": "C4 전용: 기존 native/Java lock IO 및 native 격리; 파일·owner·수명·inode 정책 유지"
   },
   {
     "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
@@ -456,114 +186,6 @@
     "sha256": "f4086542e4792b50c7a515c0037091b8ba5c6ce208ba61595ebb2bc717d525a0",
     "count": 1,
     "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
-    "symbol": "Transfer.get",
-    "operation": "mkdirs",
-    "sha256": "471d0388a566d9802a1419cdc21b99ce0731504fdb12a48dbd5de89bfa0c83f7",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
-    "symbol": "Transfer.repairAppend",
-    "operation": "FileOutputStream",
-    "sha256": "fd9a1fe0fb11b8f46704fdb5eb162c295ab3a03cd720cd32fe553b751f60642b",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
-    "symbol": "Transfer.repairAppend",
-    "operation": "RandomAccessFile",
-    "sha256": "f11723e6eaf29bba1110299c722b65bc028616d5d3e296a79fb33d5352d524c3",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
-    "symbol": "Transfer.repairAppend",
-    "operation": "write",
-    "sha256": "6e3961531ecbd12d7bf766d2862b8013870e80b0c797d9461da54b620d556378",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
-    "symbol": "Transfer.repairAppend",
-    "operation": "write",
-    "sha256": "74fd73eeefddcb02206e9484e25b21efd44bc0ef507e292fd6774a955fd75354",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
-    "symbol": "Transfer.save",
-    "operation": "AtomicFile",
-    "sha256": "5c64ae8ce5fe2dc4548806971c8584b37bc81167c090f2bf7db05b320e19bcb5",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
-    "symbol": "Transfer.save",
-    "operation": "failWrite",
-    "sha256": "b07b224e746d26f339bfc509ec9dcb0c4f16a2b29fbf949ac7c4bc822809ac3f",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
-    "symbol": "Transfer.save",
-    "operation": "finishWrite",
-    "sha256": "7733d9d0085209e25c1768b9fdfdb2a15268080a099fe2e538c2329e4964a212",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
-    "symbol": "Transfer.save",
-    "operation": "startWrite",
-    "sha256": "5c64ae8ce5fe2dc4548806971c8584b37bc81167c090f2bf7db05b320e19bcb5",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
-    "symbol": "Transfer.save",
-    "operation": "write",
-    "sha256": "7733d9d0085209e25c1768b9fdfdb2a15268080a099fe2e538c2329e4964a212",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
-    "symbol": "Transfer.scan",
-    "operation": "RandomAccessFile",
-    "sha256": "45f2028ba9499eab20fd7a32bdd96bfe0688e62fa6941d989b1f0c6aedac351d",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
-  },
-  {
-    "path": "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt",
-    "symbol": "Transfer.scan",
-    "operation": "setLength",
-    "sha256": "8bb9253067ee506c01e77db84d33143dfb5d9b961b94a093b42e7b62e417063e",
-    "count": 1,
-    "stage": "C",
-    "reason": "C 전용 계획·검토 전까지 기존 SQLite 파일 교체/일관 snapshot/native journal·sequence·lock 유지"
+    "reason": "C4 전용: 기존 native/Java lock IO 및 native 격리; 파일·owner·수명·inode 정책 유지"
   }
 ]

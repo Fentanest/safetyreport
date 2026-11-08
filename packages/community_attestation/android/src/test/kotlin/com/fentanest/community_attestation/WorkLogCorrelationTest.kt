@@ -18,6 +18,9 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[28])
 class WorkLogCorrelationTest {
+    @Before fun storageBackend() {installStorageHostIo()}
+    @After fun storageBackendDone() {clearStorageHostIo()}
+
     private lateinit var root:File
     private lateinit var codes:JSONObject
     private var time=1793059200000L
@@ -27,9 +30,9 @@ class WorkLogCorrelationTest {
     private val epoch="a".repeat(64)
     private var fail:String?=null
     private var failSkip=0
-    private fun store()=NativeWorkLogStore(root,codes,{time},fault={point->if(point==fail&&failSkip--<=0){fail=null;failSkip=0;throw IOException(point)}})
+    private fun store()=NativeWorkLogStore(root,codes,{time},fault={point->if(point==fail&&failSkip--<=0){fail=null;failSkip=0;throw IOException(point)}},context=RuntimeEnvironment.getApplication())
     @Before fun setup() {
-        root=File(RuntimeEnvironment.getApplication().cacheDir,"corr-${UUID.randomUUID()}")
+        root=File(RuntimeEnvironment.getApplication().noBackupFilesDir,"work_logs")
         codes=JSONObject(RuntimeEnvironment.getApplication().assets.open("diagnostics-v1/codes.json").bufferedReader().use {it.readText()})
     }
     @After fun cleanup(){root.deleteRecursively()}
@@ -189,7 +192,7 @@ class WorkLogCorrelationTest {
         val read=s.read(owner,s.dates(owner).single(),null)
         assertEquals(50,read.size)
         for(row in read.map(::JSONObject)){assertEquals(expected,row.keys().asSequence().toSet());assertTrue(row.toString().toByteArray().size<=1024)}
-        val exported=File(s.export(owner,s.dates(owner).single(),null,File(root,"exports")))
+        val exported=File(s.export(owner,s.dates(owner).single(),null,File(RuntimeEnvironment.getApplication().cacheDir,"work_log_export")))
         assertEquals(read.map {JSONObject(it).toString()},exported.readLines().map {JSONObject(it).toString()})
         assertFalse(batch.toString().contains("execution_id"));assertFalse(exported.readText().contains("login_epoch"))
     }
@@ -290,7 +293,7 @@ class WorkLogCorrelationTest {
     @Test fun legacyGapPendingAndBlockedProbeRemainUnchanged() {
         for(probing in listOf(false,true)) {
             root.deleteRecursively()
-            val s=NativeWorkLogStore(root,codes,{time},10)
+            val s=NativeWorkLogStore(root,codes,{time},10,context=RuntimeEnvironment.getApplication())
             finish(s,begin(s));s.metadata(owner)
             val pending=JSONObject(s.nextBatch(owner)!!)
             assertEquals(0,pending.getJSONArray("rows").length())

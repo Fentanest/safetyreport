@@ -1,6 +1,8 @@
 package com.fentanest.community_attestation
 
 import org.junit.Assert.*
+import org.junit.Before
+import org.junit.After
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -13,6 +15,9 @@ import java.util.UUID
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class AttestationRuntimeTest {
+    @Before fun storageBackend() {installStorageHostIo()}
+    @After fun storageBackendDone() {clearStorageHostIo()}
+
     @Test fun interruptedAtomicWriteDoesNotResetOrReuseSequence() {
         val app = RuntimeEnvironment.getApplication()
         val runtime = AttestationRuntime.get(app)

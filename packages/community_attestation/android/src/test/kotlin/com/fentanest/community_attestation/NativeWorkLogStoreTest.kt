@@ -18,6 +18,9 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[28])
 class NativeWorkLogStoreTest {
+    @Before fun storageBackend() {installStorageHostIo()}
+    @After fun storageBackendDone() {clearStorageHostIo()}
+
     private lateinit var root:File
     private lateinit var codes:JSONObject
     private var time=1793059200000L
@@ -25,11 +28,11 @@ class NativeWorkLogStoreTest {
     private val other="22222222-2222-4222-8222-222222222222"
     private val epoch="a".repeat(64)
     @Before fun setup() {
-        root=File(RuntimeEnvironment.getApplication().cacheDir,"logs-${UUID.randomUUID()}")
+        root=File(RuntimeEnvironment.getApplication().noBackupFilesDir,"work_logs")
         codes=JSONObject(RuntimeEnvironment.getApplication().assets.open("diagnostics-v1/codes.json").bufferedReader().use {it.readText()})
     }
     @After fun cleanup(){root.deleteRecursively()}
-    private fun store(max:Long=20L*1024*1024)=NativeWorkLogStore(root,codes,{time},max)
+    private fun store(max:Long=20L*1024*1024)=NativeWorkLogStore(root,codes,{time},max,context=RuntimeEnvironment.getApplication())
     private fun complete(s:NativeWorkLogStore,account:String=owner):String {
         val run=UUID.randomUUID().toString();val handle=s.begin(account,epoch,run,"sync","prepare_raw","2.7.0");s.finish(handle["execution_id"] as String,"completed",JSONObject().put("succeeded",2));return run
     }
@@ -98,7 +101,7 @@ class NativeWorkLogStoreTest {
         assertThrows(IllegalArgumentException::class.java){s.begin(owner,epoch,run,"token:secret","upload","2.7.0")}
         complete(s);complete(s,other)
         val date=s.dates(owner).single()
-        val copy=File(s.export(owner,date,null,File(root,"copies")))
+        val copy=File(s.export(owner,date,null,File(RuntimeEnvironment.getApplication().cacheDir,"work_log_export")))
         assertTrue(copy.exists());assertFalse(copy.readText().contains(other))
         assertEquals(2,copy.readLines().size)
         assertFalse(copy.readText().contains("owner"))
