@@ -698,6 +698,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (mounted) {
         showSrSnack(context, 'DB 백업을 취소했어요.');
       }
+    } on DatabaseStorageBusy catch (e) {
+      // 저장 위치·권한 문제가 아니다: 다른 작업이 아직 DB를 쓰고 있어 복사를 시작하지 않았다.
+      if (mounted) showSrSnack(context, e.toString(), kind: SrSnackKind.error);
+    } on DbBusyException catch (e) {
+      if (mounted) showSrSnack(context, e.toString(), kind: SrSnackKind.error);
     } catch (e) {
       if (mounted) {
         showSrSnack(
