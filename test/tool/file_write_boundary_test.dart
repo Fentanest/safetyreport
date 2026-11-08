@@ -17,6 +17,7 @@ void main() {
                   )
                   as List)
               .cast<Map<String, dynamic>>();
+      expect(entries, isEmpty, reason: 'C5 consumes all staged exceptions');
       final uses = await collectFileWrites(Directory.current.path);
       expect(checkAllowList(uses, entries), isEmpty);
     },
@@ -183,6 +184,49 @@ fun read(db: android.database.sqlite.SQLiteDatabase) {
 """, 'Native.kt');
       expect(uses.where((u) => !u.isMutation), hasLength(2));
       expect(checkAllowList(uses, []), hasLength(3));
+    },
+  );
+  test('C5 removes arbitrary legacy directory creator', () {
+    final source = File(
+      'packages/app_file_storage/lib/src/public_files.dart',
+    ).readAsStringSync();
+    expect(source, isNot(contains('legacyPublicDirectory')));
+    expect(source, contains('ensureExportsDirectory()'));
+  });
+  test(
+    'CampaignLedger five deletes are typed SQL, shadowed receivers stay guarded',
+    () {
+      const path =
+          'packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignLedger.kt';
+      final uses = nativeFileWriteUses(File(path).readAsStringSync(), path);
+      expect(uses.where((u) => u.operation == 'delete'), hasLength(5));
+      expect(uses.every((u) => !u.isMutation), isTrue);
+      final mutants = nativeFileWriteUses("""
+import android.database.sqlite.SQLiteDatabase
+class CampaignLedger(internal val db: SQLiteDatabase) {
+  fun bad(db: File) { db.delete() }
+  fun another() { val db = File(path)
+    db.delete()
+    Files.delete(path)
+    Files.deleteIfExists(path)
+  }
+}
+""", path);
+      expect(mutants.every((u) => u.isMutation), isTrue);
+      expect(checkAllowList(mutants, []), hasLength(4));
+    },
+  );
+  test(
+    'Context adapter declarations are not writes, their bodies remain scanned',
+    () {
+      final uses = nativeFileWriteUses("""
+class Adapter : ContextWrapper(base) {
+  override fun openFileOutput(name: String, mode: Int) = ContextFileStorage.openPlatformOutput(baseContext, ownFile(name), false)
+  fun another() { context.openFileOutput(name, mode) }
+}
+""", 'Adapter.kt');
+      expect(uses, hasLength(1));
+      expect(checkAllowList(uses, []), hasLength(1));
     },
   );
 }

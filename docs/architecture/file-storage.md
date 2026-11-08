@@ -63,7 +63,7 @@ A/B단계 이후에도 C 파일 쓰기가 남아 있다. 정확한 잔여 호출
 
 - B: 아래 B단계 범위를 모듈로 이관했다. B 임시 예외는 0이다.
 - C: SQLite 파일 교체·복구·일관 snapshot의 파일 조작, native journal·sequence·설치 ID·process lock·attestation 패키지 이관. C 전용 계획과 Astra 검토 전까지 기존 형식·잠금 inode·단조 sequence를 바꾸지 않는다.
-- `PublicFileStorage.legacyPublicDirectory`는 남은 B/C에서 폴더 생성이 갑자기 사라지는 회귀를 막기 위한 임시 경계다. 기존 Documents 생성만 유지하고 Download 자동 대체를 제거했다. 호출은 이제 AppStoragePaths.exportsRoot 한 심볼만 C 호환으로 임시 허용한다. subDir는 읽기용 경로만 반환한다. **A/B단계 저장이나 읽기 목록에는 사용하지 않으며 새 기능에서 호출하면 경계 시험에 실패한다.** B/C가 끝나면 API와 예외를 함께 제거한다.
+- 임시 public directory helper는 C5에서 제거했다. `ensureExportsDirectory()`는 고정 Documents 경로 생성만 유지하며 파일 저장은 `publish`로 한다.
 - SQLite 엔진의 row/transaction/DB/WAL 쓰기는 엔진에 맡긴다. 엔진 예외를 근거로 앱 코드의 File.copy/rename을 허용하지 않는다. 외부 플러그인 내부 구현은 검사 범위 밖이며, 자체 패키지 src/main은 검사 대상이다.
 
 ## 우회 방지와 검증
@@ -116,3 +116,7 @@ C3는 sequence/installation/work-log/state/probe를 checked native facade로 연
 ## C4 lock IO 및 native 격리
 
 [파일 저장 C4](file-storage-c4.md)에 native/Java descriptor IO와 기존 업무 owner/TTL/detach 정책의 경계를 기록한다. native 쓰기 예외 21개 중 C4 16개를 제거하고 C5의 기존 분류 항목 5개만 남긴다. C5는 C4 정식 검수 및 총괄 GO 전 금지다.
+
+## C5 최종 경계
+
+[파일 저장 C5](file-storage-c5.md)는 C 임시 허용 106개 소진과 실제 파일 IO/비파일 SQL 분류, 교차 읽기·실기기 probe의 범위와 한계를 기록한다. 임시 허용 목록은 0이며 다시 추가하면 경계 시험과 CLI가 실패한다. 저장 모듈 밖 새 직접 쓰기는 허용하지 않는다.

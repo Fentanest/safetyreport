@@ -306,6 +306,7 @@ Future<List<FileWriteUse>> collectFileWrites(
   if (dartPaths != null) return uses;
   final native = [
     Directory(p.join(root, 'android/app/src/main')),
+    Directory(p.join(root, 'android/app/src/staging')),
     ...ownedPackages
         .map(
           (directory) => Directory(p.join(directory.path, 'android/src/main')),
@@ -347,6 +348,10 @@ List<FileWriteUse> nativeFileWriteUses(String source, String path) {
   );
   final uses = <FileWriteUse>[];
   void record(RegExpMatch match, String operation) {
+    // Kotlin method declarations do not perform IO; their bodies are scanned.
+    if (RegExp(r'\bfun\s+$').hasMatch(code.substring(0, match.start))) {
+      return;
+    }
     final line = '\n'.allMatches(code.substring(0, match.start)).length + 1;
     final start = code.lastIndexOf('\n', match.start) + 1;
     var end = code.indexOf('\n', match.end);
@@ -435,7 +440,11 @@ bool _nativeMutation(
         }
         if (path ==
                 'packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignLedger.kt' &&
-            local == null &&
+            sqliteImported &&
+            (local == null ||
+                RegExp(
+                  r'^val\s+db\s*:\s*SQLiteDatabase\s*,?\s*$',
+                ).hasMatch(local[0]!)) &&
             RegExp(
               r'internal\s+val\s+db\s*:\s*SQLiteDatabase\b',
             ).hasMatch(prefix) &&
@@ -537,7 +546,10 @@ Future<void> main(List<String> args) async {
               )
               as List)
           .cast<Map<String, dynamic>>();
-  final errors = checkAllowList(uses, entries);
+  final errors = [
+    if (entries.isNotEmpty) 'C5 boundary forbids new temporary allowances.',
+    ...checkAllowList(uses, entries),
+  ];
   if (errors.isNotEmpty) {
     stderr.writeln(errors.join('\n'));
     exitCode = 1;

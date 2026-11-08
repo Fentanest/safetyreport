@@ -157,15 +157,10 @@ class PublicFileStorage {
       : 'mysafetyreport';
   static const displayRoot = 'Documents/$folder';
 
-  /// Bounded directory-only compatibility contract. No caller-supplied public
-  /// path, alternative folder or file publication; scans use descriptors.
-  static Directory ensureExportsDirectory() =>
-      legacyPublicDirectory('/storage/emulated/0/$displayRoot');
-
-  /// Transitional B/C call only. Never used by stage-A saves or file scans.
-  /// The boundary test pins its callers until their separate migration.
-  static Directory legacyPublicDirectory(String path) {
-    final directory = Directory(path);
+  /// Fixed Documents directory contract for existing file-manager callers.
+  /// Publication still uses publish(), including permission and failure policy.
+  static Directory ensureExportsDirectory() {
+    final directory = Directory('/storage/emulated/0/$displayRoot');
     if (directory.existsSync()) return directory;
     try {
       directory.createSync(recursive: true);

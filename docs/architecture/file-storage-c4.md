@@ -35,3 +35,7 @@ Android의 default DatabaseErrorHandler는 catch 전에 원본을 지울 수 있
 실제 Java child JVM의 live/death/구신 actor, real path/FD inode·alias/link/교체, invalid owner/FD cleanup, engine detach/queued acquire, 90초/late release 및 실제 SQLite main/WAL/SHM/journal 바이트의 각 move 경계·재시작/반복 복구를 시험한다. native startup에서는 corrupt manifest/unknown owner/close 실패로 새 DB가 생기지 않는지 검사한다. before 반례는 b9의 public API로 컴파일/실행하는 테스트이며 새 생산 API에 의존하지 않는다.
 
 Robolectric의 unsupported directory/rename syscall은 C3와 같은 명시적 checked host port를 쓴다. 순수 JVM lock 시험은 test-only reflection으로 FD 번호를 얻고 실제 /proc fd identity를 읽는다. main에는 java.nio.file/Unsafe를 추가하지 않는다. SDK24/28/29/33/35 모델과 host syscall 증거는 실제 Android filesystem/프로세스 사망·API36·전원 손실 증거와 다르다. 후자는 C5 출고 게이트로 남긴다. 기기 조작·배포·push는 하지 않는다.
+
+C5 보완: 첫 생성 증거가 `publish_started`인데 base/bak 없이 `.new`만 남은 좁은 경우에는 응답 여부를 증명할 수 없어 계속 차단하며, 현재 복구 수단은 앱 데이터 삭제뿐이다. 사용자 자료 소실을 동반하므로 자동으로 삭제하지 않는다.
+
+표식 도입 전 계정 변경 사본과 표식을 쓰기 전 종료된 디렉터리는 보존하며, 관리 사본 최대 1개 정책에 포함하지 않는다.
