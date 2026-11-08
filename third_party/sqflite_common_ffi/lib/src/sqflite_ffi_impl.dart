@@ -107,23 +107,33 @@ void srQuiesceHost() {
 /// with the same per-handle close as srQuiesceClose (serialized with it by the global handler lock; a
 /// handle an external reclaim already closed is reported as closed before). Returns the evidence for the
 /// app's exit observer: every handle id this helper ever had and the state of each reservation.
-Future<Map<String, Object?>> srSelfClose() =>
-    _globalHandlerLock.synchronized(() async {
-      srQuiesceHost();
-      final targets = [
-        for (final db in ffiDbs.values)
-          if (!db._srClosed) db,
-      ];
-      final closedNow = await _srCloseTargets(targets);
-      return <String, Object?>{
-        'hostId': srHostId,
-        'closedIds': [for (final id in ffiDbs.keys) id],
-        'closedNow': closedNow,
-        'reservations': {
-          for (final e in _srReservations.entries) '${e.key}': e.value.state,
-        },
-      };
-    });
+Future<Map<String, Object?>> srSelfClose() => _globalHandlerLock.synchronized(
+  () async {
+    srQuiesceHost();
+    final targets = [
+      for (final db in ffiDbs.values)
+        if (!db._srClosed) db,
+    ];
+    final failed = <int>[];
+    final closedNow = await _srCloseTargets(targets, failed);
+    return <String, Object?>{
+      'hostId': srHostId,
+      // P10d: only what is closed; a handle whose close failed is listed apart.
+      'closedIds': [
+        for (final e in ffiDbs.entries)
+          if (e.value._srClosed) e.key,
+      ],
+      'closeFailed': failed,
+      'closedNow': closedNow,
+      'reservations': {
+        for (final e in _srReservations.entries) '${e.key}': e.value.state,
+      },
+    };
+  },
+);
+
+/// SR patch P10d test seam: handle id → how many more closes fail (debug builds only).
+final _srDebugCloseFailures = <int, int>{};
 
 /// SR patch P9/P10: the evidence a helper hands to the app's exit observer before it ends: every handle id
 /// it ever had (all closed by then), each reservation's state and each raw worker's final state.
@@ -141,7 +151,12 @@ Map<String, Object?> srEvidenceSnapshot() => <String, Object?>{
 
 /// Waits for a statement already running on each target, then closes it (cursors finalized, queued SQL
 /// cancelled, an open transaction rolled back by the close). Shared by srQuiesceClose and srSelfClose.
-Future<List<int>> _srCloseTargets(List<SqfliteFfiDatabase> targets) async {
+/// SR patch P10d: a close that fails does not stop the others; that handle stays open (never reported as
+/// closed) and its id is added to [failed].
+Future<List<int>> _srCloseTargets(
+  List<SqfliteFfiDatabase> targets, [
+  List<int>? failed,
+]) async {
   for (final db in targets) {
     db._srQuiesced = true;
   }
@@ -149,11 +164,16 @@ Future<List<int>> _srCloseTargets(List<SqfliteFfiDatabase> targets) async {
   for (final db in targets) {
     await db._handlerLock.synchronized(() {
       if (db._srClosed) return;
+      try {
+        db.close();
+      } catch (_) {
+        failed?.add(db.id);
+        return;
+      }
       if (db.singleInstance && ffiSingleInstanceDbs[db.path] == db) {
         ffiSingleInstanceDbs.remove(db.path);
         tracker.markClosed(db._ffiDb);
       }
-      db.close();
       closedNow.add(db.id);
     });
   }
@@ -317,6 +337,15 @@ class SqfliteFfiDatabase {
   /// physical close and the file stays open). Normal close and reclaim close share this path.
   void close() {
     if (_srClosed) return;
+    // SR patch P10d test seam (debug builds only, asserts on): a close that fails.
+    assert(() {
+      final n = _srDebugCloseFailures[id];
+      if (n != null && n > 0) {
+        _srDebugCloseFailures[id] = n - 1;
+        throw StateError('sr_debug_close_failed');
+      }
+      return true;
+    }());
     _cancelQueuedHandlers();
     for (final cursorId in _cursors.keys.toList()) {
       _closeCursor(cursorId);
@@ -957,6 +986,15 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
         return srHandleOpenReserve();
       case 'srSettleOpens':
         return await _wrapGlobalHandler(() async => srHandleSettleOpens());
+      case 'srDebugFailClose':
+        // SR patch P10d test seam (debug builds only, asserts on): the next [times] closes of these handles fail.
+        assert(() {
+          for (final id in (argumentsMap['ids'] as List).cast<int>()) {
+            _srDebugCloseFailures[id] = argumentsMap['times'] as int? ?? 1;
+          }
+          return true;
+        }());
+        return null;
       case 'srOpenStats':
         return <String, Object?>{'reservations': _srReservations.length};
       case 'srForgetReservation':
@@ -1152,11 +1190,14 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
           db,
     ];
     // Wait for a statement already running on each handle; queued SQL is cancelled by close().
-    final closedNow = await _srCloseTargets(targets);
+    final failed = <int>[];
+    final closedNow = await _srCloseTargets(targets, failed);
     final status = <String, String>{
       for (final id in ids)
         '$id': closedNow.contains(id)
             ? 'closed'
+            : failed.contains(id)
+            ? 'close_failed'
             : (ffiDbs[id]?._srClosed ?? false)
             ? 'closed_before'
             : 'unknown',
@@ -1167,9 +1208,11 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
       'family': family,
       'status': status,
       'closedIds': closedNow,
+      'closeFailed': failed,
       'pendingOpens': _srPendingOpens,
     };
-    _srReceipts[operationId] = receipt;
+    // P10d: a receipt with a failed close is not stored — a repeat of this operation tries the close again.
+    if (failed.isEmpty) _srReceipts[operationId] = receipt;
     return receipt;
   }
 

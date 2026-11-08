@@ -22,6 +22,7 @@ unchanged except **P1** (close finalizes open cursors first) and the extra `srHo
 | P9b | `lib/src/isolate_io.dart` (`_srHandOver`, P9 `retire`), `srEvidenceSnapshot` in `sqflite_ffi_impl.dart`, `srRawStates` in `sr_raw_workers_io.dart` (+ web stub) | The P9 retirement (self-cleanup off) hands the same evidence as P10 — closed handles, reservation states, each raw worker's state — to the exit observer and ends only after it accepted it; not accepted: it keeps its receipts and tries again later. P10 uses the same hand-over. | Reviewer(sol) b23 재검수 c781de7c P2: the 2 s retirement dropped a finished raw worker's only close receipt before native returned its guard. The helper's own exit is still never evidence for a worker. |
 | P10b | `lib/src/isolate_io.dart` (`createIsolate`: fifth spawn argument, observer failure handling; `_srEvidenceRequired`, `_srHandOver`, `_srRecordEmpty`) | An error from `srHelperSpawned` (the app's observer refused the watch, or the evidence port was not confirmed) fails the creation: the port name is removed, the helper — which holds nothing yet — is ended, and `createIsolate` throws `sr_helper_observer_failed` (the factory caches nothing; the next request tries again). A helper created for an `SrHelperSpawnObserver` must have its evidence accepted by that observer: without an evidence port `_srHandOver` is true only for a record with nothing in it. | Reviewer(sol) b24-62b8e296 P2 (P10 contract 1 and 6): the outside watch is confirmed before any resource exists; a helper the app observes never assumes that nothing outside relies on its receipts. The kill here ends a helper that never granted anything; it is not used as evidence. |
 | P10c | `lib/src/isolate_io.dart` (`SrHelperSpawnObserver.srHelperCreating`, `createIsolate` → `_srSpawnHelper`) | A port server that observes its helpers is told that a creation started before anything is spawned, with one future for the result: the request port once the helper is ready (after `srHelperSpawned` succeeded), or the error of whichever step failed — spawn, `ffiInit`, creator watch, observer. The bootstrap's temporary ports are closed on every path, a failed spawn included. | Reviewer(sol) b24 재검수 50b3b8dc P2: the port was usable while the outside watch was still unconfirmed, and a failure before the observer callback looked like "no owner helper". The app publishes the port only on that future's success, and every caller in between waits for the same result. |
+| P10d | `lib/src/sqflite_ffi_impl.dart` (`_srCloseTargets`, `srSelfClose`, `srHandleQuiesceClose`; test seam `srDebugFailClose` and a check in `SqfliteFfiDatabase.close`) | A handle whose close fails no longer stops the other closes: it stays open, is never reported closed, and is listed in `closeFailed`; `srQuiesceClose` reports it `close_failed` and does not store that receipt (a repeat of the operation tries the close again); `srSelfClose` lists in `closedIds` only what is closed. Self-cleanup then hands its evidence over and ends as before — its observed exit (the isolate's native finalizers close the long-open handle) is what proves that handle. Test seam (debug builds only, inside `assert`): `srDebugFailClose {ids, times}` makes the next closes of those handles fail. | B2 gate item 10 (Reviewer(sol) b24 재검수 296f72f4): a failed close in self-cleanup threw out of `srSelfClose`; the helper isolate died on the unhandled error without handing over its evidence (raw-worker receipts lost) and without closing the remaining handles itself (`.team/evidence/opus-dbunavail/b2g/close-failure-red.log`). |
 
 ## 결정: 즉시 kill은 종료 증거가 아니다 (2026-11-09, 총괄 결정, B2-2 수정 1회차)
 
@@ -371,7 +372,7 @@ index 623f1a72..35c4ef4c 100644
            }
          }
 diff --git a/third_party/sqflite_common_ffi/lib/src/sqflite_ffi_impl.dart b/third_party/sqflite_common_ffi/lib/src/sqflite_ffi_impl.dart
-index d01cfada..b9ee695c 100644
+index d01cfada..98f15816 100644
 --- a/third_party/sqflite_common_ffi/lib/src/sqflite_ffi_impl.dart
 +++ b/third_party/sqflite_common_ffi/lib/src/sqflite_ffi_impl.dart
 @@ -1,4 +1,5 @@
@@ -393,7 +394,7 @@ index d01cfada..b9ee695c 100644
  
  export 'sqflite_ffi_handler.dart'
      show SqfliteFfiHandler; // compatibility, was defined here before
-@@ -34,6 +39,144 @@ var ffiSingleInstanceDbs = <String?, SqfliteFfiDatabase>{};
+@@ -34,6 +39,164 @@ var ffiSingleInstanceDbs = <String?, SqfliteFfiDatabase>{};
  
  var _lastFfiId = 0;
  
@@ -465,23 +466,33 @@ index d01cfada..b9ee695c 100644
 +/// with the same per-handle close as srQuiesceClose (serialized with it by the global handler lock; a
 +/// handle an external reclaim already closed is reported as closed before). Returns the evidence for the
 +/// app's exit observer: every handle id this helper ever had and the state of each reservation.
-+Future<Map<String, Object?>> srSelfClose() =>
-+    _globalHandlerLock.synchronized(() async {
-+      srQuiesceHost();
-+      final targets = [
-+        for (final db in ffiDbs.values)
-+          if (!db._srClosed) db,
-+      ];
-+      final closedNow = await _srCloseTargets(targets);
-+      return <String, Object?>{
-+        'hostId': srHostId,
-+        'closedIds': [for (final id in ffiDbs.keys) id],
-+        'closedNow': closedNow,
-+        'reservations': {
-+          for (final e in _srReservations.entries) '${e.key}': e.value.state,
-+        },
-+      };
-+    });
++Future<Map<String, Object?>> srSelfClose() => _globalHandlerLock.synchronized(
++  () async {
++    srQuiesceHost();
++    final targets = [
++      for (final db in ffiDbs.values)
++        if (!db._srClosed) db,
++    ];
++    final failed = <int>[];
++    final closedNow = await _srCloseTargets(targets, failed);
++    return <String, Object?>{
++      'hostId': srHostId,
++      // P10d: only what is closed; a handle whose close failed is listed apart.
++      'closedIds': [
++        for (final e in ffiDbs.entries)
++          if (e.value._srClosed) e.key,
++      ],
++      'closeFailed': failed,
++      'closedNow': closedNow,
++      'reservations': {
++        for (final e in _srReservations.entries) '${e.key}': e.value.state,
++      },
++    };
++  },
++);
++
++/// SR patch P10d test seam: handle id → how many more closes fail (debug builds only).
++final _srDebugCloseFailures = <int, int>{};
 +
 +/// SR patch P9/P10: the evidence a helper hands to the app's exit observer before it ends: every handle id
 +/// it ever had (all closed by then), each reservation's state and each raw worker's final state.
@@ -499,7 +510,12 @@ index d01cfada..b9ee695c 100644
 +
 +/// Waits for a statement already running on each target, then closes it (cursors finalized, queued SQL
 +/// cancelled, an open transaction rolled back by the close). Shared by srQuiesceClose and srSelfClose.
-+Future<List<int>> _srCloseTargets(List<SqfliteFfiDatabase> targets) async {
++/// SR patch P10d: a close that fails does not stop the others; that handle stays open (never reported as
++/// closed) and its id is added to [failed].
++Future<List<int>> _srCloseTargets(
++  List<SqfliteFfiDatabase> targets, [
++  List<int>? failed,
++]) async {
 +  for (final db in targets) {
 +    db._srQuiesced = true;
 +  }
@@ -507,11 +523,16 @@ index d01cfada..b9ee695c 100644
 +  for (final db in targets) {
 +    await db._handlerLock.synchronized(() {
 +      if (db._srClosed) return;
++      try {
++        db.close();
++      } catch (_) {
++        failed?.add(db.id);
++        return;
++      }
 +      if (db.singleInstance && ffiSingleInstanceDbs[db.path] == db) {
 +        ffiSingleInstanceDbs.remove(db.path);
 +        tracker.markClosed(db._ffiDb);
 +      }
-+      db.close();
 +      closedNow.add(db.id);
 +    });
 +  }
@@ -538,7 +559,7 @@ index d01cfada..b9ee695c 100644
  /// Ffi log level.
  int logLevel = sqfliteLogLevelNone;
  
-@@ -134,6 +277,12 @@ class SqfliteFfiDatabase {
+@@ -134,6 +297,12 @@ class SqfliteFfiDatabase {
    final _cursors = <int, _SqfliteFfiCursorInfo>{};
    var _lastCursorId = 0;
  
@@ -551,7 +572,7 @@ index d01cfada..b9ee695c 100644
    /// Debug map.
    Map<String, Object?> toDebugMap() {
      var map = <String, Object?>{
-@@ -163,10 +312,18 @@ class SqfliteFfiDatabase {
+@@ -163,10 +332,27 @@ class SqfliteFfiDatabase {
    String toString() => toDebugMap().toString();
  
    /// Close the database.
@@ -560,6 +581,15 @@ index d01cfada..b9ee695c 100644
 +  /// physical close and the file stays open). Normal close and reclaim close share this path.
    void close() {
 +    if (_srClosed) return;
++    // SR patch P10d test seam (debug builds only, asserts on): a close that fails.
++    assert(() {
++      final n = _srDebugCloseFailures[id];
++      if (n != null && n > 0) {
++        _srDebugCloseFailures[id] = n - 1;
++        throw StateError('sr_debug_close_failed');
++      }
++      return true;
++    }());
      _cancelQueuedHandlers();
 +    for (final cursorId in _cursors.keys.toList()) {
 +      _closeCursor(cursorId);
@@ -570,7 +600,7 @@ index d01cfada..b9ee695c 100644
    }
  
    List<Object?> _ffiArguments(List? sqlArguments) {
-@@ -761,9 +918,18 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
+@@ -761,9 +947,18 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
  
    Future _wrapSqlHandler(Future Function(SqfliteFfiDatabase database) handler) {
      var database = getDatabaseOrThrow();
@@ -590,7 +620,7 @@ index d01cfada..b9ee695c 100644
    }
  
    Future _wrapGlobalHandler(Future Function() handler) {
-@@ -780,6 +946,42 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
+@@ -780,6 +975,51 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
          return await _wrapGlobalHandler(handleOpenDatabase);
        case methodCloseDatabase:
          return await _wrapGlobalHandler(handleCloseDatabase);
@@ -605,6 +635,15 @@ index d01cfada..b9ee695c 100644
 +        return srHandleOpenReserve();
 +      case 'srSettleOpens':
 +        return await _wrapGlobalHandler(() async => srHandleSettleOpens());
++      case 'srDebugFailClose':
++        // SR patch P10d test seam (debug builds only, asserts on): the next [times] closes of these handles fail.
++        assert(() {
++          for (final id in (argumentsMap['ids'] as List).cast<int>()) {
++            _srDebugCloseFailures[id] = argumentsMap['times'] as int? ?? 1;
++          }
++          return true;
++        }());
++        return null;
 +      case 'srOpenStats':
 +        return <String, Object?>{'reservations': _srReservations.length};
 +      case 'srForgetReservation':
@@ -633,7 +672,7 @@ index d01cfada..b9ee695c 100644
  
        case methodQuery:
          return await _wrapSqlHandler(handleQuery);
-@@ -828,28 +1030,51 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
+@@ -828,28 +1068,51 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
      var path = argumentsMap['path'] as String;
  
      Map wrapDbId(int id) {
@@ -687,7 +726,7 @@ index d01cfada..b9ee695c 100644
      }
  
      var id = ++_lastFfiId;
-@@ -865,9 +1090,89 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
+@@ -865,9 +1128,94 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
      if (singleInstance) {
        ffiSingleInstanceDbs[path] = database;
      }
@@ -753,11 +792,14 @@ index d01cfada..b9ee695c 100644
 +          db,
 +    ];
 +    // Wait for a statement already running on each handle; queued SQL is cancelled by close().
-+    final closedNow = await _srCloseTargets(targets);
++    final failed = <int>[];
++    final closedNow = await _srCloseTargets(targets, failed);
 +    final status = <String, String>{
 +      for (final id in ids)
 +        '$id': closedNow.contains(id)
 +            ? 'closed'
++            : failed.contains(id)
++            ? 'close_failed'
 +            : (ffiDbs[id]?._srClosed ?? false)
 +            ? 'closed_before'
 +            : 'unknown',
@@ -768,9 +810,11 @@ index d01cfada..b9ee695c 100644
 +      'family': family,
 +      'status': status,
 +      'closedIds': closedNow,
++      'closeFailed': failed,
 +      'pendingOpens': _srPendingOpens,
 +    };
-+    _srReceipts[operationId] = receipt;
++    // P10d: a receipt with a failed close is not stored — a repeat of this operation tries the close again.
++    if (failed.isEmpty) _srReceipts[operationId] = receipt;
 +    return receipt;
 +  }
 +
