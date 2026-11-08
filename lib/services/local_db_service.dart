@@ -16,6 +16,7 @@ import 'database_snapshot.dart';
 import 'db_export_diagnostics.dart';
 import 'community_auth_service.dart';
 import 'sync_operation_admission.dart';
+import '../community/diagnostics/runtime_diagnostics.dart';
 import 'package:crypto/crypto.dart' as crypto;
 import '../models/editor_schema.dart';
 import '../models/rating_lookup.dart';
@@ -177,8 +178,12 @@ class LocalDbService {
       final opened = await pending;
       if (identical(_initFuture, pending)) _db = opened;
       return opened;
-    } catch (_) {
-      if (identical(_initFuture, pending)) _initFuture = null;
+    } catch (e) {
+      // A failed open is never cached: the next access (e.g. one retry) opens again.
+      if (identical(_initFuture, pending)) {
+        _initFuture = null;
+        RuntimeDiagnostics.localDb('open', e);
+      }
       rethrow;
     }
   }

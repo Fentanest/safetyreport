@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
+import 'package:safetyreport/services/file_storage.dart' show DatabaseStorageBusy;
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -180,6 +182,51 @@ void main() {
     expect(blocked.canEnter, isFalse);
     expect(blocked.reasons, ['data_owner_unverified', 'local_db_unavailable']);
     expect(registered(), isFalse);
+    failing = false;
+    expect((await gate.refreshNow()).canEnter, isTrue);
+  });
+
+  test('a busy personal DB says so (not a server problem), logs who holds it, and one retry recovers', () async {
+    final lines = <String>[];
+    RuntimeDiagnostics.sink = lines.add;
+    addTearDown(() => RuntimeDiagnostics.sink = null);
+    var failing = true;
+    final gate = CommunityGate(
+      checkDataOwner: (_) async => 'ok',
+      config: testAuthConfig(),
+      auth: auth,
+      store: store,
+      accountClient: server.accountClient(),
+      configStatus: () => 'ok',
+      // A DB step outside the owner check that used to escape refreshNow and leave the
+      // initial state (generic "server" text, retry looked dead) on the 2026-11-08 fold.
+      officialAccountId: () async {
+        if (failing) {
+          throw const DatabaseStorageBusy({
+            'method': 'dbExchange',
+            'range': 1,
+            'connection_detached': 1,
+            'connection_detached_max_age_s': 312,
+            'path': '/data/user/0/secret/standalone_reports.db',
+          });
+        }
+        return 'User@Example.com';
+      },
+    );
+    addTearDown(gate.dispose);
+    final blocked = await gate.refreshNow();
+    expect(blocked.canEnter, isFalse);
+    expect(blocked.state, 'verification_required');
+    expect(blocked.reasons, ['local_db_unavailable']);
+    expect(gate.isChecked, isTrue);
+    final diag = lines.where((l) => l.contains('"event":"localDb"')).single;
+    expect(diag, contains('"step":"gate_refresh"'));
+    expect(diag, contains('"error":"busy"'));
+    expect(diag, contains('"method":"dbExchange"'));
+    expect(diag, contains('"range":1'));
+    expect(diag, contains('"connection_detached":1'));
+    expect(diag, contains('"connection_detached_max_age_s":312'));
+    expect(diag, isNot(contains('secret')), reason: '경로 같은 값은 남기지 않는다');
     failing = false;
     expect((await gate.refreshNow()).canEnter, isTrue);
   });

@@ -337,6 +337,39 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
   }
 
   bool _ownerBusy = false;
+
+  /// 재시도를 누른 뒤 확인이 끝날 때까지 true. 같은 문구만 남고 아무 반응이 없어 보이지 않게 한다.
+  bool _retrying = false;
+
+  /// 다시 확인했는데도 막혀 있으면 그 사실과 시각을 보인다.
+  String? _retryNote;
+
+  Future<void> _retry(CommunityGate gate) async {
+    if (_retrying) return;
+    setState(() {
+      _retrying = true;
+      _retryNote = null;
+    });
+    String? note;
+    try {
+      final result = await gate.refreshNow();
+      if (!result.canEnter) {
+        final now = TimeOfDay.now();
+        final hh = now.hour.toString().padLeft(2, '0');
+        final mm = now.minute.toString().padLeft(2, '0');
+        note = '$hh:$mm에 다시 확인했지만 아직 해결되지 않았어요.';
+      }
+    } catch (_) {
+      note = '다시 확인하지 못했어요. 잠시 뒤 다시 눌러 주세요.';
+    } finally {
+      if (mounted) {
+        setState(() {
+          _retrying = false;
+          _retryNote = note;
+        });
+      }
+    }
+  }
   bool _relogBusy = false;
 
   /// Client 서버 로그인 전 잠금: 설정의 "서버의 커뮤니티 계정" 카드(기존 start/confirm)를 바로 연다.
@@ -1040,6 +1073,7 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
       'suspended' => '커뮤니티 이용이 정지된 계정이에요.',
       _ => _gateRecoveryMessage(gate),
     };
+    final busy = _retrying || gate.isChecking;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -1054,13 +1088,35 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
               const SizedBox(height: 4),
               Text(gate.notice!, style: const TextStyle(fontSize: 12.5)),
             ],
+            if (_retryNote != null && !busy) ...[
+              const SizedBox(height: 4),
+              Text(
+                _retryNote!,
+                key: const Key('communityGateRetryNote'),
+                style: const TextStyle(fontSize: 12.5),
+              ),
+            ],
             const SizedBox(height: 8),
             Wrap(
               spacing: 8,
               children: [
                 OutlinedButton(
-                  onPressed: () => gate.refreshNow(),
-                  child: const Text('재시도'),
+                  key: const Key('communityGateRetry'),
+                  onPressed: busy ? null : () => _retry(gate),
+                  child: busy
+                      ? const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                            SizedBox(width: 8),
+                            Text('확인 중…'),
+                          ],
+                        )
+                      : const Text('재시도'),
                 ),
                 OutlinedButton(onPressed: _logout, child: const Text('로그아웃')),
                 OutlinedButton(
@@ -1077,11 +1133,16 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
 
   String _gateRecoveryMessage(CommunityGate gate) {
     final reasons = gate.state.reasons;
+    // 휴대폰 안의 문제는 서버 문제처럼 보이지 않게 먼저 가린다(2026-11-08 폴드: 서버는 정상이었다).
+    if (reasons.contains('local_db_unavailable')) {
+      return '이 휴대폰에 저장된 신고를 지금 열지 못했어요. 재시도를 눌러 주세요. '
+          '로그아웃해도 신고는 지워지지 않아요. (local_db_unavailable)';
+    }
+    if (reasons.contains('local_check_failed')) {
+      return '이 휴대폰에서 확인하는 중 문제가 생겼어요. 재시도를 눌러 주세요. (local_check_failed)';
+    }
+    if (!gate.isChecked) return '필요한 설정을 확인하고 있어요. 잠시만 기다려 주세요.';
     if (reasons.contains('data_owner_unverified')) {
-      if (reasons.contains('local_db_unavailable')) {
-        return '이 휴대폰에 저장된 신고를 열지 못했거나 누구 것인지 확인하지 못했어요. '
-            '저장 공간을 확인한 뒤 다시 시도해 주세요. 로그아웃해도 확인하지 못한 자료는 지우지 않아요.';
-      }
       if (reasons.contains('kakao_id_missing') ||
           reasons.contains('user_mismatch')) {
         return '로그인한 카카오 계정의 회원번호를 확인하지 못했어요. 다시 시도하거나 로그아웃한 뒤 다시 로그인해 주세요.';

@@ -31,6 +31,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../services/community_auth_config.dart';
 import '../../services/community_auth_service.dart';
 import '../../services/local_db_service.dart';
+import '../../services/file_storage.dart' show DatabaseStorageBusy;
+import '../diagnostics/runtime_diagnostics.dart';
+import 'package:sqflite/sqflite.dart' show DatabaseException;
 import '../auth/product_auth_fence.dart' show ProductAuthSessionReader;
 import '../../services/sync_operation_admission.dart';
 import '../capture/server_completed.dart' show deletionState;
@@ -1806,6 +1809,27 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       return _state;
     } on _GateScopeChanged {
       return _state;
+    } catch (e) {
+      // An unexpected failure used to escape refreshNow and leave the previous (often initial) state on
+      // screen: the retry button looked dead and the generic "server" text stayed although the server
+      // answered (2026-11-08 fold). A passed gate is not closed by this; a blocked one says what failed.
+      RuntimeDiagnostics.localDb('gate_refresh', e);
+      if (!_state.canEnter) {
+        _apply(
+          GateState(
+            state: 'verification_required',
+            canEnter: false,
+            reasons: [
+              e is DatabaseStorageBusy || e is DatabaseException
+                  ? 'local_db_unavailable'
+                  : 'local_check_failed',
+            ],
+          ),
+        );
+      }
+      _checked = true;
+      _notifyIfChanged();
+      return _state;
     } finally {
       if (!silent) {
         _checking = false;
@@ -2086,8 +2110,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       return await (_checkDataOwnerOverride ?? LocalDbService.checkOwner)(
         kakaoId,
       );
-    } catch (_) {
+    } catch (e) {
       _ownerError = 'local_db_unavailable';
+      RuntimeDiagnostics.localDb('gate_owner', e);
       return 'unknown';
     }
   }
@@ -2102,8 +2127,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       );
     } on _GateScopeChanged {
       rethrow;
-    } catch (_) {
+    } catch (e) {
       _ownerError = 'local_db_unavailable';
+      RuntimeDiagnostics.localDb('gate_adopt', e);
       return 'unknown';
     }
   }

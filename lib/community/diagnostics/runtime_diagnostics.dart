@@ -8,6 +8,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart'
     show MissingPluginException, PlatformException;
 import 'package:sqflite/sqflite.dart' show DatabaseException;
+import '../../services/file_storage.dart' show DatabaseStorageBusy;
 
 enum RuntimeDiagEvent {
   authTransition,
@@ -371,6 +372,70 @@ class RuntimeDiagnostics {
       // Observability never changes the caller's grant, return, exception or
       // original Future/Close obligation. In particular there is no retry here.
     }
+  }
+
+  static const _localDbSteps = {
+    'open',
+    'gate_owner',
+    'gate_adopt',
+    'gate_refresh',
+  };
+  static const _localDbMethods = {
+    'dbConnect',
+    'dbDrain',
+    'dbExchange',
+    'dbWrite',
+    'dbCheck',
+    'dbCheckExclusiveOpen',
+    'dbRelease',
+    'dbResolve',
+    'dbValidateFile',
+  };
+  static final _holderKey = RegExp(
+    r'^(connection|write|drain|exchange|other)_(self|other|detached)(_max_age_s)?$',
+  );
+
+  /// Personal DB could not be used (2026-11-08 fold: stuck until restart).
+  /// Names the step, the refused native lease call/range and who holds leases
+  /// (kind x this engine / another live engine / destroyed engine, counts and
+  /// max age in seconds). No path, id, SQL or message text is logged.
+  static void localDb(String step, Object error) {
+    if (!enabled) return;
+    try {
+      final record = <String, Object>{
+        'v': 1,
+        'pid': pid,
+        'source': _source,
+        'seq': ++_sequence,
+        'event': 'localDb',
+        'stage': 'error',
+        'step': _localDbSteps.contains(step) ? step : 'other',
+        'error': error is DatabaseStorageBusy ? 'busy' : _error(error),
+      };
+      final detail = error is DatabaseStorageBusy ? error.detail : null;
+      if (detail != null) {
+        final method = detail['method'];
+        if (method is String) {
+          record['method'] = _localDbMethods.contains(method) ? method : 'other';
+        }
+        final range = detail['range'];
+        if (range is int && range >= -1 && range <= 2) record['range'] = range;
+        for (final entry in detail.entries) {
+          final value = entry.value;
+          if (_holderKey.hasMatch(entry.key) && value is int && value >= 0) {
+            record[entry.key] = value;
+          }
+        }
+      }
+      final line = '$tag ${jsonEncode(record)}';
+      final output = sink;
+      if (output != null) {
+        output(line);
+      } else {
+        // ignore: avoid_print
+        print(line);
+      }
+    } catch (_) {}
   }
 
   /// Closed, identifier-free worker/network facts. No queue or account scope

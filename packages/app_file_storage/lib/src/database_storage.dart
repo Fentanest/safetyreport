@@ -19,7 +19,12 @@ import 'package:sqflite_common/src/factory_mixin.dart'
 import 'posix_io.dart';
 
 class DatabaseStorageBusy implements Exception {
-  const DatabaseStorageBusy();
+  const DatabaseStorageBusy([this.detail]);
+
+  /// Android only: which native step was refused (`method`, `range`) and an
+  /// identifier-free count of lease holders by kind and owner
+  /// (`connection_self`, `connection_other`, `connection_detached`, ...).
+  final Map<String, Object?>? detail;
   @override
   String toString() => '자료를 사용 중이에요. 잠시 뒤 다시 시도해 주세요.';
 }
@@ -87,7 +92,14 @@ class DatabaseStorage {
     try {
       return await channel.invokeMethod<dynamic>(method, arguments);
     } on PlatformException catch (e) {
-      if (e.code == 'DATABASE_BUSY') throw const DatabaseStorageBusy();
+      if (e.code == 'DATABASE_BUSY') {
+        final details = e.details;
+        throw DatabaseStorageBusy(
+          details is Map
+              ? {for (final e in details.entries) '${e.key}': e.value}
+              : null,
+        );
+      }
       rethrow;
     }
   }
@@ -473,7 +485,10 @@ class DatabaseStorage {
     final id = args['id'];
     final h = map[id];
     if (h == null) return port.invokeMethod<dynamic>(method, arguments);
-    await h.connection.check();
+    // Closing is always allowed: refusing it because the lease is no longer
+    // valid would keep the SQLite handle and its lease for the rest of the
+    // process, and every later open would stay Busy.
+    if (method != 'closeDatabase') await h.connection.check();
     if (method == 'closeDatabase') {
       final result = await port.invokeMethod<dynamic>(method, arguments);
       await h.transaction?.close();
