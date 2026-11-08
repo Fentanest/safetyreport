@@ -11,21 +11,25 @@ import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 import org.json.JSONObject
 import java.io.File
-import java.io.RandomAccessFile
-import java.nio.channels.FileLock
+import com.fentanest.app_file_storage.NativeFileLocks
+import com.fentanest.app_file_storage.NativeStorage
+import com.fentanest.app_file_storage.HeldStateLock
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 /** Deliberately has no release/delete API. Only process death releases ownership. */
 internal class CampaignOwnerLock(private val file:File, private val identity:(File)->String) {
-    private val handle=RandomAccessFile(file,"rw")
-    private val lock:FileLock
+    private val descriptor:NativeFileLocks.Handle
     private val inode:String
     init {
-        try { lock=handle.channel.tryLock() ?: throw ControlError("Unavailable");inode=identity(file) }
-        catch(e:Exception) {handle.close();throw ControlError("Unavailable")}
+        val held=try {NativeFileLocks.tryAcquire(file.parentFile!!,file.name)}catch(_:Exception){null}
+            ?:throw ControlError("Unavailable")
+        try {inode=identity(file);descriptor=held}
+        catch(e:Exception){held.close();throw ControlError("Unavailable")}
     }
-    fun valid():Boolean=lock.isValid && file.exists() && runCatching {identity(file)==inode}.getOrDefault(false)
+    fun valid():Boolean=descriptor.valid() && file.exists() && runCatching {identity(file)==inode}.getOrDefault(false)
+    fun storageProof():HeldStateLock {check(valid());return descriptor.stateProof()}
+
 }
 
 /** One application-process instance, shared by every Flutter engine. Sticky boot failure. */
@@ -35,6 +39,8 @@ internal object CampaignControl {
     private var instance:CampaignLedger?=null
     private var owner:CampaignOwnerLock?=null
     private var failed:String?=null
+    internal var afterOpenForTest:((SQLiteDatabase)->Unit)?=null
+    internal var closeForTest:((SQLiteDatabase)->Unit)?=null
     val runningWorkers=ConcurrentHashMap<String,Any>()
     @Synchronized fun get(context:Context):CampaignLedger {
         // No directory, SQLite, WM or owner-lock access before this check.
@@ -46,18 +52,29 @@ internal object CampaignControl {
             val lock=CampaignOwnerLock(File(app.noBackupFilesDir,"campaign_owner.lock")) { f -> Os.stat(f.path).let {"${it.st_dev}:${it.st_ino}"} }
             owner=lock
             val file=File(app.noBackupFilesDir,"campaign_control_v1.db")
-            val db=try { SQLiteDatabase.openOrCreateDatabase(file,null) } catch(corrupt:android.database.sqlite.SQLiteDatabaseCorruptException) {
-                // Only this new lock-owning process can quarantine a corrupt ledger.
-                // Do not reuse an epoch/sequence from untrusted bytes.
-                for(suffix in listOf("","-wal","-shm","-journal")) {
-                    val old=File(file.path+suffix)
-                    if(old.exists() && !old.renameTo(File(old.path+".corrupt."+uuid())))throw ControlError("Unavailable")
+            val quarantine=NativeStorage.quarantineFiles(app,file.path)
+            val proof=lock.storageProof()
+            quarantine.resumeForOwner(proof) // before any SQLite open/create
+            var opened:SQLiteDatabase?=null
+            fun openLedger():CampaignLedger {
+                check(lock.valid())
+                // Android's default corruption handler deletes the family
+                // before its caller can preserve it. Only our owner-proven
+                // closed-family manifest workflow may move these bytes.
+                val db=SQLiteDatabase.openOrCreateDatabase(file.path,null,android.database.DatabaseErrorHandler { })
+                opened=db
+                afterOpenForTest?.invoke(db)
+                val inode=Os.stat(file.path).let {"${it.st_dev}:${it.st_ino}"}
+                return CampaignLedger(db,uuid(),SystemClock::elapsedRealtime,System::currentTimeMillis) {
+                    lock.valid() && file.exists() && runCatching {Os.stat(file.path).let {"${it.st_dev}:${it.st_ino}"}==inode}.getOrDefault(false)
                 }
-                SQLiteDatabase.openOrCreateDatabase(file,null)
             }
-            val inode=Os.stat(file.path).let {"${it.st_dev}:${it.st_ino}"}
-            val ledger=CampaignLedger(db,uuid(),SystemClock::elapsedRealtime,System::currentTimeMillis) {
-                lock.valid() && file.exists() && runCatching {Os.stat(file.path).let {"${it.st_dev}:${it.st_ino}"}==inode}.getOrDefault(false)
+            val ledger=try {openLedger()}catch(corrupt:android.database.sqlite.SQLiteDatabaseCorruptException) {
+                opened?.let {db -> closeForTest?.invoke(db) ?: db.close()}
+                opened=null // a failed close must never reach quarantine/fresh open
+                check(lock.valid())
+                quarantine.quarantineForOwner(proof)
+                openLedger()
             }
             instance=ledger;return ledger
         } catch(e:Exception) {failed=(e as? ControlError)?.code ?: "Unavailable";throw ControlError(failed!!)}

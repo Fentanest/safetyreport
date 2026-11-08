@@ -11,8 +11,8 @@ import com.google.android.play.core.integrity.IntegrityManagerFactory
 import com.google.android.play.core.integrity.StandardIntegrityManager
 import java.io.File
 import com.fentanest.app_file_storage.NativeStorage
+import com.fentanest.app_file_storage.NativeFileLocks
 import com.fentanest.app_file_storage.HeldStateLock
-import java.io.RandomAccessFile
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
@@ -41,9 +41,7 @@ class AttestationRuntime private constructor(context: Context) {
 
     /** OS lock coordinates independent engines/processes; process death releases it. */
     private fun <T> locked(body: (HeldStateLock) -> T): T = synchronized(mutex) {
-        RandomAccessFile(File(root, "runtime.lock"), "rw").use { file ->
-            file.channel.lock().use { lock -> body(NativeStorage.borrowStateLock(app,File(root,"runtime.lock").path,file,lock)) }
-        }
+        NativeFileLocks.acquire(root,"runtime.lock").use { body(it.stateProof()) }
     }
     private fun keys(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     private fun ensureKey(store: KeyStore) {

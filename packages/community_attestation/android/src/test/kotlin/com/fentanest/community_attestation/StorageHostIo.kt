@@ -12,6 +12,7 @@ import java.nio.file.StandardOpenOption
  * callers against checked IO; actual Android filesystem verification stays C5.
  */
 internal fun installStorageHostIo() {
+    StorageHostLockIdentity.install()
     // A new Robolectric application has a new private directory, unlike an
     // Android process. Do not carry a previous test application's singleton.
     for(type in listOf(AttestationRuntime::class.java,NativeWorkLogStore::class.java)) {
@@ -28,4 +29,4 @@ internal fun installStorageHostIo() {
         override fun remove(file:File) {Files.delete(file.toPath())}
     }
 }
-internal fun clearStorageHostIo() {NativeStorage.systemCallsForTest=null}
+internal fun clearStorageHostIo() {NativeStorage.systemCallsForTest=null;StorageHostLockIdentity.clear()}

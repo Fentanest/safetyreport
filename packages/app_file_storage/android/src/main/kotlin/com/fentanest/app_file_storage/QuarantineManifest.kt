@@ -231,6 +231,51 @@ class QuarantineFiles internal constructor(private val database: File) {
         require(database.name == "campaign_control_v1.db")
         owner.checkPath(File(database.parentFile,"campaign_owner.lock"))
     }
+    /** Called only before first open/create, or after an actual SQLite close
+     * ACK. A process-life owner excludes all participating old/new processes. */
+    fun resumeForOwner(owner:HeldStateLock) {
+        ownerProof(owner)
+        val decision=recoverBeforeOpenForOwner(owner)
+        check(decision.status in setOf("clean","clean_with_archive","needs_recovery")){decision.status}
+        val pending=decision.operations.filter {it.file.exists()}
+        check(pending.size<=1){"quarantine_multiple_pending"}
+        // Validate the complete operation before any of its files move.
+        pending.forEach {it.recordedMoves {ownerProof(owner)}}
+        pending.forEach {finishForOwner(it,owner)}
+        beforeOpenForOwner(owner)
+    }
+    fun quarantineForOwner(owner:HeldStateLock) {
+        resumeForOwner(owner)
+        ownerProof(owner)
+        val operation=UUID.randomUUID().toString()
+        val destinations=listOf("","-wal","-shm","-journal").map {File(database.path+it+".corrupt."+operation)}
+        val plan=captureForOwner(operation,destinations,owner)
+        check(plan.entries.any{it.present}){"quarantine_no_original_files"}
+        persistForOwner(plan,owner)
+        StorageIoFaults.step("quarantine_prepared",database)
+        finishForOwner(plan,owner)
+        beforeOpenForOwner(owner)
+    }
+    private fun finishForOwner(initial:QuarantineManifest,owner:HeldStateLock) {
+        var current=initial.recordedMoves {ownerProof(owner)}
+        for(entry in current.entries) {
+            ownerProof(owner)
+            current=current.recordedMoves {ownerProof(owner)}
+            val move=current.entries.single{it.suffix==entry.suffix}
+            if(move.present&&!move.moved) {
+                val source=StoragePaths.within(database.parentFile!!,File(database.path+move.suffix))
+                AndroidStateIo.rename(source,move.destination)
+                AndroidStateIo.syncDirectory(database.parentFile!!)
+                StorageIoFaults.step("quarantine_moved",source)
+                current=current.recordedMoves {ownerProof(owner)}
+                persistForOwner(current,owner)
+            }
+        }
+        current=current.recordedMoves {ownerProof(owner)}
+        persistForOwner(current,owner)
+        archiveForOwner(current,owner)
+        StorageIoFaults.step("quarantine_archived",database)
+    }
     private fun requireOpenable(proof: () -> Unit, recoverMetadata: Boolean = false) {
         proof(); val decision = if (recoverMetadata) DatabaseStartupRecovery.recover(database, proof) else inspectBeforeOpen()
         check(decision.status in setOf("clean","clean_with_archive")) { decision.status }

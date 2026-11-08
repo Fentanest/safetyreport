@@ -112,3 +112,7 @@ API24~28(권한 허용 뒤)과 30+의 직접 경로에서는 모듈의 기존 �
 [파일 저장 C3](file-storage-c3.md)에 C2 P3와 계정 사본 수명 예외를 기록한다. 완료된 private 계정 복구 사본은 계정 변경 흐름에서만 지우고 새 시도에서 미사용 사본을 정리한다. 기존 C1의 일반 GC 금지는 이 좁은 예외 외에는 유지한다.
 
 C3는 sequence/installation/work-log/state/probe를 checked native facade로 연결한다. native 예외 63개 중 42개를 없앴고 C4/C5의 정확한 21개만 남긴다. Android 기본 syscall과 명시적 host 시험 port의 증거 범위는 위 C3 문서에 구분했다.
+
+## C4 lock IO 및 native 격리
+
+[파일 저장 C4](file-storage-c4.md)에 native/Java descriptor IO와 기존 업무 owner/TTL/detach 정책의 경계를 기록한다. native 쓰기 예외 21개 중 C4 16개를 제거하고 C5의 기존 분류 항목 5개만 남긴다. C5는 C4 정식 검수 및 총괄 GO 전 금지다.

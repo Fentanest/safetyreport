@@ -4,7 +4,6 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.io.RandomAccessFile
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -12,6 +11,7 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
 import com.fentanest.app_file_storage.NativeStorage
+import com.fentanest.app_file_storage.NativeFileLocks
 import com.fentanest.app_file_storage.CheckedAtomicState
 import com.fentanest.app_file_storage.HeldStateLock
 
@@ -24,6 +24,7 @@ class NativeWorkLogStore(
     private val installId:String?=null,
     private val fault:(String)->Unit={}, // deterministic IO crash points for file-backed tests
     context:Context,
+    private val scheduleTransferForTest:((()->Unit,Long,java.util.concurrent.TimeUnit)->Unit)?=null,
 ) {
     private val app=context.applicationContext
     init {require(root.canonicalFile==File(app.noBackupFilesDir,"work_logs").canonicalFile)}
@@ -33,7 +34,7 @@ class NativeWorkLogStore(
     private fun validateState(bytes:ByteArray) {check(JSONObject(bytes.toString(Charsets.UTF_8)).optInt("format_version",1) in 1..2) {"work_log_schema_unsupported"}}
     private val mutex=Any()
     private var recovered=false
-    private data class Transfer(val id:String,val file:RandomAccessFile,val lock:java.nio.channels.FileLock)
+    private data class Transfer(val id:String,val descriptor:NativeFileLocks.Handle)
     private val transfers=mutableMapOf<String,Transfer>()
     private val leaseTimer=java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
     private val uuid=Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -48,8 +49,8 @@ class NativeWorkLogStore(
     }
     private fun <T> locked(block:(JSONObject)->T):T=synchronized(mutex) {
         NativeStorage.workLogDirectory(app)
-        RandomAccessFile(File(root,"writer.lock"),"rw").use { lock -> lock.channel.lock().use {
-            val held=NativeStorage.borrowStateLock(app,File(root,"writer.lock").path,lock,it)
+        NativeFileLocks.acquire(root,"writer.lock").use { descriptor ->
+            val held=descriptor.stateProof()
             val backup=File(root,"state.json.bak").exists()
             val file=NativeStorage.checkedState(app,File(root,"state.json").path,held)
             stateStorage=file;writerProof=held
@@ -76,7 +77,7 @@ class NativeWorkLogStore(
             cleanup(state)
             block(state)
             } finally {stateStorage=null;writerProof=null}
-        }}
+        }
     }
     private fun save(state:JSONObject) {
         fault("save_before")
@@ -417,17 +418,17 @@ class NativeWorkLogStore(
     }
     fun claimTransfer(owner:String,id:String):Boolean = synchronized(mutex) {
         require(uuid.matches(owner)&&uuid.matches(id));NativeStorage.workLogDirectory(app)
-        if(transfers.containsKey(owner))return@synchronized transfers[owner]!!.id==id
-        val file=RandomAccessFile(File(root,"send-$owner.lock"),"rw")
-        val lock=try {file.channel.tryLock()}catch(_:java.nio.channels.OverlappingFileLockException){null}
-        if(lock==null){file.close();return@synchronized false}
-        transfers[owner]=Transfer(id,file,lock)
-        leaseTimer.schedule({releaseTransfer(owner,id)},90,java.util.concurrent.TimeUnit.SECONDS)
+        if(transfers.containsKey(owner))return@synchronized transfers[owner]!!.id==id&&transfers[owner]!!.descriptor.valid()
+        val descriptor=NativeFileLocks.tryAcquire(root,"send-$owner.lock")?:return@synchronized false
+        transfers[owner]=Transfer(id,descriptor)
+        val expiry={releaseTransfer(owner,id)}
+        if(scheduleTransferForTest!=null)scheduleTransferForTest.invoke(expiry,90,java.util.concurrent.TimeUnit.SECONDS)
+        else leaseTimer.schedule(expiry,90,java.util.concurrent.TimeUnit.SECONDS)
         true
     }
     fun releaseTransfer(owner:String,id:String):Unit = synchronized(mutex) {
         val transfer=transfers[owner]
-        if(transfer?.id==id){transfers.remove(owner);transfer.lock.release();transfer.file.close()}
+        if(transfer?.id==id){transfers.remove(owner);transfer.descriptor.close()}
     }
     fun ownsTransfer(owner:String,id:String):Boolean = synchronized(mutex) {transfers[owner]?.id==id}
     fun requestProbe(owner:String):Unit = locked {state->

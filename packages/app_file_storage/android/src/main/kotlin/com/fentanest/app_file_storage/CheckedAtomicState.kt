@@ -14,8 +14,7 @@ class HeldStateLock internal constructor(private val file: File, private val han
     internal fun checkPath(expected: File) { require(file == expected.canonicalFile); check() }
     fun check() {
         check(lock.isValid && lock.channel() === handle.channel && !lock.isShared)
-        val path = Os.lstat(file.path); val fd = Os.fstat(handle.fd)
-        check(path.st_dev == fd.st_dev && path.st_ino == fd.st_ino) { "state_lock_inode_changed" }
+        check(NativeFileLocks.sameDescriptor(file,handle)) { "state_lock_inode_changed" }
     }
 }
 

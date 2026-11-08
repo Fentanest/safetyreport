@@ -1,10 +1,8 @@
 package com.fentanest.community_attestation;
 
 import java.io.File;
+import com.fentanest.app_file_storage.NativeFileLocks;
 import java.io.IOException;
-import java.io.RandomAccessFile;
-import java.nio.channels.FileLock;
-import java.nio.channels.OverlappingFileLockException;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -26,10 +24,9 @@ public final class OwnershipPublicationFence {
     private static final class Held {
         final String id;
         final String engine;
-        final RandomAccessFile file;
-        final FileLock lock;
-        Held(String id, String engine, RandomAccessFile file, FileLock lock) {
-            this.id = id; this.engine = engine; this.file = file; this.lock = lock;
+        final NativeFileLocks.Handle descriptor;
+        Held(String id, String engine, NativeFileLocks.Handle descriptor) {
+            this.id = id; this.engine = engine; this.descriptor=descriptor;
         }
     }
     private static final Map<String, Held> held = new HashMap<>();
@@ -49,22 +46,17 @@ public final class OwnershipPublicationFence {
         if (detached.contains(engine)) throw new IllegalStateException("publication_engine_detached");
         String path = path(root);
         Held current = held.get(path);
-        if (current != null) return current.id.equals(id);
-        RandomAccessFile file = new RandomAccessFile(path, "rw");
-        FileLock lock;
-        try { lock = file.getChannel().tryLock(); }
-        catch (OverlappingFileLockException busy) { file.close(); return false; }
-        catch (IOException failure) { file.close(); throw failure; }
-        if (lock == null) { file.close(); return false; }
-        held.put(path, new Held(id, engine, file, lock));
+        if (current != null) return current.id.equals(id)&&current.descriptor.valid();
+        NativeFileLocks.Handle descriptor=NativeFileLocks.tryAcquire(root,"community_ownership_publication.lock");
+        if(descriptor==null)return false;
+        held.put(path, new Held(id, engine, descriptor));
         return true;
     }
     public static synchronized void release(File root, String id) throws IOException {
         String path = path(root);
         Held current = held.get(path);
         if (current == null || !current.id.equals(id)) return;
-        try { current.lock.release(); }
-        finally { held.remove(path); current.file.close(); }
+        try {current.descriptor.close();} finally {held.remove(path);}
     }
     /** Engine detach: releases only leases that this engine still holds. */
     public static synchronized void releaseEngine(String engine) {
@@ -73,8 +65,7 @@ public final class OwnershipPublicationFence {
         while (it.hasNext()) {
             Held h = it.next().getValue();
             if (!h.engine.equals(engine)) continue;
-            try { h.lock.release(); } catch (IOException ignored) {}
-            try { h.file.close(); } catch (IOException ignored) {}
+            try {h.descriptor.close();} catch(IOException ignored) {}
             it.remove();
         }
     }

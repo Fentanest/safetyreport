@@ -1,6 +1,9 @@
 package com.fentanest.community_attestation
 
 import org.junit.Test
+import org.junit.Before
+import org.junit.After
+import com.fentanest.app_file_storage.NativeFileLocks
 import org.junit.Assert.*
 import java.io.File
 import java.nio.file.Files
@@ -8,6 +11,7 @@ import java.nio.file.Files
 /** Executed in a real child JVM, not a mocked process-alive boolean. */
 object CampaignOwnerProbe {
     @JvmStatic fun main(args:Array<String>) {
+        StorageHostLockIdentity.install()
         try {
             val lock=CampaignOwnerLock(File(args[0])) {Files.readAttributes(it.toPath(),java.nio.file.attribute.BasicFileAttributes::class.java).fileKey().toString()}
             println("OWNED");System.out.flush()
@@ -17,8 +21,10 @@ object CampaignOwnerProbe {
     }
 }
 class CampaignOwnerLockTest {
+    @Before fun identity(){StorageHostLockIdentity.install()}
+    @After fun identityDone(){StorageHostLockIdentity.clear()}
     private fun process(file:File,hold:Boolean=false):Process {
-        val classes=listOf(CampaignOwnerProbe::class.java,CampaignOwnerLock::class.java,kotlin.jvm.internal.Intrinsics::class.java)
+        val classes=listOf(CampaignOwnerProbe::class.java,CampaignOwnerLock::class.java,NativeFileLocks::class.java,StorageHostLockIdentity::class.java,kotlin.jvm.internal.Intrinsics::class.java,android.content.Context::class.java)
         val cp=classes.map {it.protectionDomain.codeSource.location.toURI().path}.distinct().joinToString(File.pathSeparator)
         return ProcessBuilder(File(System.getProperty("java.home"),"bin/java").path,"-cp",cp,CampaignOwnerProbe::class.java.name,file.path,if(hold)"hold" else "once").redirectErrorStream(true).start()
     }
