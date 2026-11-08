@@ -4927,13 +4927,12 @@ class LocalDbService {
     await closeDb();
     _invalidateProjectRowsCache();
     await DatabaseFiles.atomicPublish(File(importedDbPath), File(dbPath));
-    _pruneImportBackups(dbPath);
   }
 
   static const importBackupKeep = 3;
 
   /// 가져오기·복원 직전 사본 `<db>.before_import.<epoch ms>.bak` 은 최근 [importBackupKeep] 개만 남긴다.
-  static void _pruneImportBackups(String dbPath) {
+  static Future<void> _pruneImportBackups(String dbPath) async {
     final file = File(dbPath);
     final name = file.uri.pathSegments.last;
     try {
@@ -4945,7 +4944,7 @@ class LocalDbService {
         olds.length > importBackupKeep ? olds.length - importBackupKeep : 0,
       )) {
         try {
-          unawaited(DatabaseFiles.remove(f));
+          await DatabaseFiles.remove(f);
         } catch (_) {}
       }
     } catch (_) {}
@@ -5701,37 +5700,81 @@ class LocalDbService {
 
     await checkScope();
     await closeDb();
-    if (await File(destination).exists()) {
-      final checkpoint = await openAppDatabase(
-        destination,
-        singleInstance: false,
-      );
-      try {
-        final result = await checkpoint.rawQuery(
-          'PRAGMA wal_checkpoint(TRUNCATE)',
-        );
-        if (result.isNotEmpty && (result.first.values.first as int) != 0) {
-          throw DbBusyException('자료 저장이 끝나기를 기다려 주세요.');
-        }
-      } finally {
-        await checkpoint.close();
-      }
-      final undo =
-          '$destination.before_import.${DateTime.now().millisecondsSinceEpoch}.bak';
-      await copyReadOnlyDatabaseSnapshot(destination, undo);
-    }
     final store = await CommunityStore.open();
-    await LocalDatabaseExchange.publish(
-      destination: destination,
-      prepared: prepared,
-      reason: reason,
-      store: store,
-      copy: copyDatabaseConsistent,
-      commit: () async {
-        await checkScope();
-        await _commitImportedDatabaseLocked(prepared, destination: destination);
-      },
+    await LocalDatabaseExchange.recover(destination, store: store);
+    final pendingUndo = File(
+      '$destination.import-undo-pending-${newUuidV4()}.db',
     );
+    String? previousHash;
+    try {
+      if (await File(destination).exists()) {
+        final checkpoint = await openAppDatabase(
+          destination,
+          singleInstance: false,
+        );
+        Future<void> flushWal() async {
+          final result = await checkpoint.rawQuery(
+            'PRAGMA wal_checkpoint(TRUNCATE)',
+          );
+          if (result.length != 1 || result.single.values.length != 3) {
+            throw DbBusyException('자료 저장이 끝나기를 기다려 주세요.');
+          }
+          final values = result.single.values.toList();
+          if (values[0] != 0 ||
+              values[1] != values[2] ||
+              !const [0, -1].contains(values[1])) {
+            throw DbBusyException('자료 저장이 끝나기를 기다려 주세요.');
+          }
+        }
+
+        try {
+          await flushWal();
+          await checkpoint.transaction(
+            (tx) => copyReadOnlyDatabaseSnapshot(
+              destination,
+              pendingUndo.path,
+              sourceSnapshot: tx,
+            ),
+          );
+          await flushWal();
+        } finally {
+          await checkpoint.close();
+        }
+        await DatabaseFiles.requireCheckpointedClosed(destination);
+        previousHash = await DatabaseFiles.hash(File(destination));
+      }
+      await LocalDatabaseExchange.publish(
+        destination: destination,
+        prepared: prepared,
+        reason: reason,
+        store: store,
+        commit: () async {
+          await checkScope();
+          await _commitImportedDatabaseLocked(
+            prepared,
+            destination: destination,
+          );
+        },
+      );
+      if (await pendingUndo.exists()) {
+        var stamp = DateTime.now().millisecondsSinceEpoch;
+        var undo = File('$destination.before_import.$stamp.bak');
+        while (await undo.exists()) {
+          undo = File('$destination.before_import.${++stamp}.bak');
+        }
+        await DatabaseFiles.rename(pendingUndo, undo);
+        await _pruneImportBackups(destination);
+      }
+    } finally {
+      // Failed attempts never enter the three real undo slots. Preserve an
+      // unlabelled durable recovery snapshot if the old main is no longer proven.
+      if (await pendingUndo.exists() &&
+          previousHash != null &&
+          await File(destination).exists() &&
+          await DatabaseFiles.hash(File(destination)) == previousHash) {
+        await DatabaseFiles.removeFamily(pendingUndo.path);
+      }
+    }
   }
 
   /// 커뮤니티 dataset 선회전 (보수적): 개인 DB 파일을 교체하기 직전에 호출한다.

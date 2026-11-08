@@ -107,27 +107,36 @@ class PrivateFiles {
     FileSystemEntity entity,
     Future<T> Function() action,
   ) async {
+    final activity = await holdActivity(entity);
+    try {
+      return await action();
+    } finally {
+      await activity.close();
+    }
+  }
+
+  /// An explicit lifetime for flows which cross several short business locks.
+  /// It protects GC only; it grants no file-write or account authority.
+  static Future<PrivateFileActivity> holdActivity(
+    FileSystemEntity entity,
+  ) async {
     _check(entity.absolute.path);
     if (Platform.isAndroid) {
       final token = await _channel.invokeMethod<String>(
         'beginPrivateActivity',
         {'path': entity.absolute.path},
       );
-      try {
-        return await action();
-      } finally {
+      return PrivateFileActivity._(() async {
         await _channel.invokeMethod<void>('endPrivateActivity', {
           'token': token,
         });
-      }
+      });
     }
     final token = Object();
     _activities[token] = p.normalize(entity.absolute.path);
-    try {
-      return await action();
-    } finally {
+    return PrivateFileActivity._(() async {
       _activities.remove(token);
-    }
+    });
   }
 
   /// Durable preparation for a pending import; it must survive process death
@@ -343,6 +352,17 @@ class PrivateFiles {
       done.complete();
       if (identical(_writes[key], done.future)) _writes.remove(key);
     }
+  }
+}
+
+class PrivateFileActivity {
+  PrivateFileActivity._(this._release);
+  Future<void> Function()? _release;
+  Future<void> close() async {
+    final release = _release;
+    if (release == null) return;
+    await release();
+    _release = null;
   }
 }
 

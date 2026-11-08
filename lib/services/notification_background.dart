@@ -1,4 +1,4 @@
-import 'local_db_service.dart';
+import 'worker_finish.dart';
 import 'dart:convert';
 import 'package:workmanager/workmanager.dart';
 import '../community/gate/access_evidence.dart';
@@ -243,11 +243,12 @@ Future<void> runNotificationBackground() async {
       pendingBefore: pendingBefore,
       pendingAfter: pendingAfter,
     );
-    await LocalDbService.closeDb();
-    await _channel.invokeMethod<void>('notificationWorkFinish', {
-      'success': success,
-      'reason': outcome,
-    });
+    await finishWorkerAfterDbClose(
+      () => _channel.invokeMethod<void>('notificationWorkFinish', {
+        'success': success,
+        'reason': outcome,
+      }),
+    );
   }
 }
 

@@ -4,6 +4,7 @@ import '../community/diagnostics/runtime_diagnostics.dart';
 import 'work_log.dart';
 import '../community/diagnostics/diagnostics_delivery.dart';
 import 'bundled_sqlite.dart';
+import 'worker_finish.dart';
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
@@ -49,8 +50,12 @@ void backgroundTaskDispatcher() {
     DartPluginRegistrant.ensureInitialized();
     registerM1fAuthProduct(openStore: openCommunityStoreForBackground);
     registerAuthProductConsumers();
-    final result = await dispatchFixedBackgroundTask(task);
-    return result != 'unknown_task' && result != 'bootstrap_failed';
+    try {
+      final result = await dispatchFixedBackgroundTask(task);
+      return result != 'unknown_task' && result != 'bootstrap_failed';
+    } finally {
+      await finishWorkerAfterDbClose(() async {});
+    }
   });
 }
 
@@ -62,11 +67,34 @@ const communityCampaignWakeTaskName = 'community-campaign-wake';
 Future<void> sendWorkerFinish(
   MethodChannel channel,
   WorkerSession session,
-  DispatchResult result,
-) async {
-  if (result is! OwnedTerminal) return;
+  DispatchResult result, {
+  Future<void> Function()? closeDatabase,
+}) async {
+  // Pending owns this dispatch but cannot invent a resourcesEnded proof.
+  // Observers do not close another dispatch's resources.
   final broker = OwnershipBroker.engine;
-  if (!broker.beginFinish(session, result.proof, result.outcome)) return;
+  if (result is OwnedPending) {
+    if (broker.ownsWorkerSession(session)) {
+      await finishWorkerAfterDbClose(() async {}, closeDatabase: closeDatabase);
+    }
+    return;
+  }
+  if (result is! OwnedTerminal ||
+      !broker.beginFinish(session, result.proof, result.outcome)) {
+    return;
+  }
+  await finishWorkerAfterDbClose(
+    () => _sendWorkerFinish(channel, session, result),
+    closeDatabase: closeDatabase,
+  );
+}
+
+Future<void> _sendWorkerFinish(
+  MethodChannel channel,
+  WorkerSession session,
+  OwnedTerminal result,
+) async {
+  final broker = OwnershipBroker.engine;
   // 계약 r3: bootstrap 전용은 ready → handshake → finish. native가 Ready가 아니면 StorageWait로
   // 거절하는 것은 예외로 온다 — 삼키고 두 번째 ready·업무 body 우회 없이 native의 retry에 맡긴다.
   final diagnosticCall = RuntimeDiagnostics.nextCall();
@@ -207,7 +235,6 @@ Future<void> runFixedCommunityBackground() async {
         ? const OwnedPending('dispatch_exception')
         : OwnedTerminal('bootstrap_failed', proof);
   }
-  if (result is OwnedTerminal) await LocalDbService.closeDb();
   await sendWorkerFinish(channel, session, result);
 }
 

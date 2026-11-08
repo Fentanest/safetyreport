@@ -83,6 +83,7 @@ class _OfficialAccountChange {
                 initialPhase?['target'] != target));
     AccountChangePreparation? preparation;
     File? privateBackup;
+    AccountRecoveryAttempt? recoveryAttempt;
     final privateRoot =
         identical(
           LocalDbService.accountBackupDirectory,
@@ -108,357 +109,407 @@ class _OfficialAccountChange {
       };
     }
 
-    if (needsPreparation) {
-      if (confirmReset == null || !await confirmReset()) {
-        throw ForeignDatabaseException(LocalDbService.officialResetMessage);
+    try {
+      if (needsPreparation) {
+        if (confirmReset == null || !await confirmReset()) {
+          throw ForeignDatabaseException(LocalDbService.officialResetMessage);
+        }
+        await refresh();
+        if (releaseBinding == null) {
+          throw ForeignDatabaseException('계정 변경을 준비하지 못했어요.');
+        }
+        final prepared =
+            await SyncOperationAdmission.runAccountChange<
+              AccountChangePreparation?
+            >(
+              (guard) async {
+                final transitions = auth.sessionTransitions;
+                if (transitions == null) {
+                  throw const AuthFenceWait('transition_provider_unavailable');
+                }
+                return transitions.officialScope(
+                  guard,
+                  target,
+                  readSession: auth.externalAuthSession,
+                  effect: () => LocalDbService._withFileExclusive(() async {
+                    try {
+                      await guard.check();
+                      final d = await LocalDbService.db;
+                      if (await LocalDbService.dbOwner() != kakao &&
+                          await LocalDbService.dbOwner() != null) {
+                        throw const AccountChangeFailure('identity_changed');
+                      }
+                      if (await LocalDbService.getMeta(
+                                LocalDbService.officialChangePendingKey,
+                              ) !=
+                              initialPending ||
+                          jsonEncode(await _phase()) !=
+                              jsonEncode(initialPhase)) {
+                        throw const AccountChangeFailure('phase_changed');
+                      }
+                      recoveryAttempt = await AccountRecoveryFiles.beginAttempt(
+                        rootOverride: privateRoot,
+                      );
+                      privateBackup = recoveryAttempt!.file;
+                      late String digest;
+                      await d.transaction((tx) async {
+                        digest = await DatabaseFingerprint.capture(
+                          (body) => body(tx.rawQuery),
+                        );
+                        await copyReadOnlyDatabaseSnapshot(
+                          path,
+                          privateBackup!.path,
+                          sourceSnapshot: tx,
+                        );
+                      });
+                      final check = await openAppDatabase(
+                        privateBackup!.path,
+                        readOnly: true,
+                        singleInstance: false,
+                      );
+                      try {
+                        final copied = await SqliteReadSnapshot.run(
+                          execute: check.execute,
+                          read: check.rawQuery,
+                          body: (read) =>
+                              DatabaseFingerprint.capture((body) => body(read)),
+                        );
+                        if (copied != digest) {
+                          throw const AccountChangeFailure('backup_changed');
+                        }
+                      } finally {
+                        await check.close();
+                      }
+                      await guard.check();
+                      return AccountChangePreparation(
+                        await scope(guard),
+                        digest,
+                        await AccountRecoveryFiles.phasePath(
+                          privateBackup!,
+                          rootOverride: privateRoot,
+                        ),
+                      );
+                    } finally {
+                      await LocalDbService.closeDb();
+                    }
+                  }),
+                );
+              },
+              null,
+              refreshScope: refresh,
+              checkMemory: memory,
+              heartbeatInterval: LocalDbService.accountChangeHeartbeatInterval,
+            );
+        if (prepared == null) {
+          throw DbBusyException(SyncOperationAdmission.busyMessage(null));
+        }
+        preparation = prepared;
+        final publisher = LocalDbService.accountBackupPublisher;
+        bool saved;
+        if (publisher != null) {
+          saved = await publisher(privateBackup!);
+        } else {
+          final copy = await AccountRecoveryFiles.publicationCopy(
+            privateBackup!,
+            rootOverride: privateRoot,
+          );
+          try {
+            saved =
+                await PublicFileStorage.publish(
+                  copy.file,
+                  context: ExportStorageAccess.accountInteractionContext
+                      ?.call(),
+                  databaseOnly: true,
+                ) !=
+                null;
+          } finally {
+            await copy.close();
+          }
+        }
+        if (!saved) throw const AccountChangeFailure('backup_not_saved');
+        await refresh();
       }
-      await refresh();
-      if (releaseBinding == null) {
-        throw ForeignDatabaseException('계정 변경을 준비하지 못했어요.');
-      }
-      final prepared =
-          await SyncOperationAdmission.runAccountChange<
-            AccountChangePreparation?
-          >(
-            (guard) async {
-              final transitions = auth.sessionTransitions;
-              if (transitions == null) {
-                throw const AuthFenceWait('transition_provider_unavailable');
-              }
-              return transitions.officialScope(
-                guard,
-                target,
-                readSession: auth.externalAuthSession,
-                effect: () => LocalDbService._withFileExclusive(() async {
-                  try {
+
+      final result = await SyncOperationAdmission.runAccountChange<bool?>(
+        (guard) async {
+          final transitions = auth.sessionTransitions;
+          if (transitions == null) {
+            throw const AuthFenceWait('transition_provider_unavailable');
+          }
+          return transitions.officialScope(
+            guard,
+            target,
+            readSession: auth.externalAuthSession,
+            effect: () => LocalDbService._withFileExclusive(() async {
+              try {
+                await guard.check();
+                final d = await LocalDbService
+                    .db; // Open/migrate BEFORE community tx.
+                await guard.check();
+                final owner = await LocalDbService.dbOwner();
+                final prefs = await SharedPreferences.getInstance();
+                final quarantined =
+                    owner == null &&
+                    prefs.getBool(AppPrefsKeys.communityOwnerQuarantined) ==
+                        true;
+                if (quarantined || (owner != null && owner != kakao)) {
+                  throw ForeignDatabaseException('카카오 계정에 연결된 자료인지 확인하지 못했어요.');
+                }
+                await guard.check();
+                final pending = await LocalDbService.getMeta(
+                  LocalDbService.officialChangePendingKey,
+                );
+                var phase = await _phase();
+                if (phase != null &&
+                    ((phase['stage'] == 'completed') == (pending != null))) {
+                  throw const AccountChangeFailure('inconsistent_phase');
+                }
+                // Settings reset or an imported DB can erase the previous username
+                // while retaining a completed target fence. A different candidate is
+                // a NEW confirmed change, never a no-op or an unconditional retirement.
+                final completedTargetChanged =
+                    phase?['stage'] == 'completed' &&
+                    phase?['target'] != target;
+                final recovering =
+                    pending != null ||
+                    (allowCompletedRecovery &&
+                        phase?['stage'] == 'completed' &&
+                        phase?['target'] == target);
+                if (recovering && phase != null) {
+                  if (phase['owner'] != kakao ||
+                      phase['target'] != target ||
+                      phase['fingerprint'] != identity.fingerprint ||
+                      phase['connected_at'] != identity.connectedAt ||
+                      (phase['stage'] != 'completed' ||
+                              !await AccountRecoveryFiles.ownsPath(
+                                File(phase['backup'] as String),
+                                rootOverride: privateRoot,
+                              )) &&
+                          !await File(phase['backup'] as String).exists()) {
+                    throw const AccountChangeFailure('recovery_scope');
+                  }
+                  await _verifyRecovery(guard, phase);
+                  if (phase['stage'] == 'completed') {
                     await guard.check();
-                    final d = await LocalDbService.db;
-                    if (await LocalDbService.dbOwner() != kakao &&
-                        await LocalDbService.dbOwner() != null) {
-                      throw const AccountChangeFailure('identity_changed');
-                    }
                     if (await LocalDbService.getMeta(
-                              LocalDbService.officialChangePendingKey,
-                            ) !=
-                            initialPending ||
-                        jsonEncode(await _phase()) != jsonEncode(initialPhase)) {
-                      throw const AccountChangeFailure('phase_changed');
+                          LocalDbService.officialRestartKey,
+                        ) !=
+                        'true') {
+                      throw const AccountChangeFailure('recovery_restart');
                     }
-                    privateBackup = await AccountRecoveryFiles.reserve(
+                    await AccountRecoveryFiles.removeCompleted(
+                      File(phase['backup'] as String),
                       rootOverride: privateRoot,
                     );
-                    late String digest;
-                    await d.transaction((tx) async {
-                      digest = await DatabaseFingerprint.capture(
-                        (body) => body(tx.rawQuery),
-                      );
-                      await copyReadOnlyDatabaseSnapshot(
-                        path,
-                        privateBackup!.path,
-                        sourceSnapshot: tx,
-                      );
-                    });
-                    final check = await openAppDatabase(
-                      privateBackup!.path,
-                      readOnly: true,
-                      singleInstance: false,
-                    );
-                    try {
-                      final copied = await SqliteReadSnapshot.run(
-                        execute: check.execute,
-                        read: check.rawQuery,
-                        body: (read) =>
-                            DatabaseFingerprint.capture((body) => body(read)),
-                      );
-                      if (copied != digest) {
-                        throw const AccountChangeFailure('backup_changed');
-                      }
-                    } finally {
-                      await check.close();
-                    }
-                    await guard.check();
-                    return AccountChangePreparation(
-                      await scope(guard),
-                      digest,
-                      await AccountRecoveryFiles.phasePath(
-                        privateBackup!,
-                        rootOverride: privateRoot,
-                      ),
-                    );
-                  } finally {
-                    await LocalDbService.closeDb();
+                    return true;
                   }
-                }),
-              );
-            },
-            null,
-            refreshScope: refresh,
-            checkMemory: memory,
-            heartbeatInterval: LocalDbService.accountChangeHeartbeatInterval,
-          );
-      if (prepared == null) {
-        throw DbBusyException(SyncOperationAdmission.busyMessage(null));
-      }
-      preparation = prepared;
-      final publisher = LocalDbService.accountBackupPublisher;
-      bool saved;
-      if (publisher != null) {
-        saved = await publisher(privateBackup!);
-      } else {
-        final copy = await AccountRecoveryFiles.publicationCopy(
-          privateBackup!,
-          rootOverride: privateRoot,
-        );
-        try {
-          saved =
-              await PublicFileStorage.publish(
-                copy.file,
-                context: ExportStorageAccess.accountInteractionContext?.call(),
-                databaseOnly: true,
-              ) !=
-              null;
-        } finally {
-          await copy.close();
-        }
-      }
-      if (!saved) throw const AccountChangeFailure('backup_not_saved');
-      await refresh();
-    }
-
-    final result = await SyncOperationAdmission.runAccountChange<bool?>(
-      (guard) async {
-        final transitions = auth.sessionTransitions;
-        if (transitions == null) {
-          throw const AuthFenceWait('transition_provider_unavailable');
-        }
-        return transitions.officialScope(
-          guard,
-          target,
-          readSession: auth.externalAuthSession,
-          effect: () => LocalDbService._withFileExclusive(() async {
-            try {
-              await guard.check();
-              final d =
-                  await LocalDbService.db; // Open/migrate BEFORE community tx.
-              await guard.check();
-              final owner = await LocalDbService.dbOwner();
-              final prefs = await SharedPreferences.getInstance();
-              final quarantined =
-                  owner == null &&
-                  prefs.getBool(AppPrefsKeys.communityOwnerQuarantined) == true;
-              if (quarantined || (owner != null && owner != kakao)) {
-                throw ForeignDatabaseException('카카오 계정에 연결된 자료인지 확인하지 못했어요.');
-              }
-              await guard.check();
-              final pending = await LocalDbService.getMeta(
-                LocalDbService.officialChangePendingKey,
-              );
-              var phase = await _phase();
-              if (phase != null &&
-                  ((phase['stage'] == 'completed') == (pending != null))) {
-                throw const AccountChangeFailure('inconsistent_phase');
-              }
-              // Settings reset or an imported DB can erase the previous username
-              // while retaining a completed target fence. A different candidate is
-              // a NEW confirmed change, never a no-op or an unconditional retirement.
-              final completedTargetChanged =
-                  phase?['stage'] == 'completed' && phase?['target'] != target;
-              final recovering =
-                  pending != null ||
-                  (allowCompletedRecovery &&
-                      phase?['stage'] == 'completed' &&
-                      phase?['target'] == target);
-              if (recovering && phase != null) {
-                if (phase['owner'] != kakao ||
-                    phase['target'] != target ||
-                    phase['fingerprint'] != identity.fingerprint ||
-                    phase['connected_at'] != identity.connectedAt ||
-                    !await File(phase['backup'] as String).exists()) {
-                  throw const AccountChangeFailure('recovery_scope');
+                } else if (!recovering) {
+                  phase = null;
                 }
-                await _verifyRecovery(guard, phase);
-                if (phase['stage'] == 'completed') {
-                  await guard.check();
-                  if (await LocalDbService.getMeta(
+                if (!(resetRequired ||
+                    remote ||
+                    pending != null ||
+                    completedTargetChanged)) {
+                  await _personal(guard, d, 'owner', (tx) async {
+                    await _meta(tx, LocalDbService.kakaoMemberMetaKey, kakao);
+                    if (requestRestart) {
+                      await _meta(
+                        tx,
                         LocalDbService.officialRestartKey,
-                      ) !=
-                      'true') {
-                    throw const AccountChangeFailure('recovery_restart');
-                  }
-                  return true;
+                        'true',
+                      );
+                    }
+                  });
+                  await guard.check();
+                  return await LocalDbService.getMeta(
+                        LocalDbService.officialRestartKey,
+                      ) ==
+                      'true';
                 }
-              } else if (!recovering) {
-                phase = null;
-              }
-              if (!(resetRequired ||
-                  remote ||
-                  pending != null ||
-                  completedTargetChanged)) {
-                await _personal(guard, d, 'owner', (tx) async {
-                  await _meta(tx, LocalDbService.kakaoMemberMetaKey, kakao);
-                  if (requestRestart) {
-                    await _meta(tx, LocalDbService.officialRestartKey, 'true');
+                if (phase == null) {
+                  final ticket = preparation;
+                  if (ticket == null || privateBackup == null) {
+                    throw const AccountChangeFailure('preparation_missing');
                   }
-                });
-                await guard.check();
-                return await LocalDbService.getMeta(
-                      LocalDbService.officialRestartKey,
-                    ) ==
-                    'true';
-              }
-              if (phase == null) {
-                final ticket = preparation;
-                if (ticket == null || privateBackup == null) {
-                  throw const AccountChangeFailure('preparation_missing');
-                }
-                late String currentDigest;
-                await d.transaction((tx) async {
-                  currentDigest = await DatabaseFingerprint.capture(
-                    (body) => body(tx.rawQuery),
+                  late String currentDigest;
+                  await d.transaction((tx) async {
+                    currentDigest = await DatabaseFingerprint.capture(
+                      (body) => body(tx.rawQuery),
+                    );
+                  });
+                  if (!ticket.matches(await scope(guard), currentDigest)) {
+                    throw const AccountChangeFailure('preparation_changed');
+                  }
+                  final backup = await AccountRecoveryFiles.phasePath(
+                    privateBackup!,
+                    rootOverride: privateRoot,
                   );
-                });
-                if (!ticket.matches(await scope(guard), currentDigest)) {
-                  throw const AccountChangeFailure('preparation_changed');
-                }
-                final backup = await AccountRecoveryFiles.phasePath(
-                  privateBackup!,
-                  rootOverride: privateRoot,
-                );
-                await guard.check();
-                phase = {
-                  'v': 1,
-                  'stage': 'prepared',
-                  'fingerprint': identity.fingerprint,
-                  'connected_at': identity.connectedAt,
-                  'context_before': guard.contextSnapshot,
-                  'owner': kakao,
-                  'target': target,
-                  'operation_id': guard.operationId,
-                  'receipt_key': guard.receiptKey,
-                  'receipt_owner': guard.leaseToken,
-                  'receipt_generation': guard.generation,
-                  'backup': backup,
-                  'from_dataset': guard.datasetId,
-                  'to_dataset': newUuidV4(),
-                };
-                await _save(guard, d, 'P', phase, pending: true);
-                await guard.check();
-              }
-              if (phase['stage'] == 'prepared') {
-                if (releaseBinding == null) {
-                  throw ForeignDatabaseException('계정 변경이 끝났는지 다시 확인해 주세요.');
-                }
-                await guard.check();
-                await releaseBinding(
-                  guard: guard,
-                ); // HTTP/secure storage outside tx.
-                await guard.check();
-                phase = {
-                  ...phase,
-                  'stage': 'central_released',
-                  'operation_id': guard.operationId,
-                  'receipt_key': guard.receiptKey,
-                  'receipt_owner': guard.leaseToken,
-                  'receipt_generation': guard.generation,
-                };
-                await _save(guard, d, 'C', phase, pending: true);
-              }
-              if (phase['stage'] == 'central_released') {
-                await guard.check();
-                if (guard.datasetId == phase['from_dataset']) {
+                  await guard.check();
                   phase = {
-                    ...phase,
+                    'v': 1,
+                    'stage': 'prepared',
+                    'fingerprint': identity.fingerprint,
+                    'connected_at': identity.connectedAt,
+                    'context_before': guard.contextSnapshot,
+                    'owner': kakao,
+                    'target': target,
                     'operation_id': guard.operationId,
                     'receipt_key': guard.receiptKey,
                     'receipt_owner': guard.leaseToken,
                     'receipt_generation': guard.generation,
-                    'context_before': guard.contextSnapshot,
+                    'backup': backup,
+                    'from_dataset': guard.datasetId,
+                    'to_dataset': newUuidV4(),
                   };
-                  await _save(
-                    guard,
-                    d,
-                    'rotation_intent',
-                    phase,
-                    pending: true,
-                  );
-                  await guard.write('R', (tx) async {
-                    await guard.deactivate(tx);
-                    await guard.rotate(tx, phase!['to_dataset'] as String);
+                  await _save(guard, d, 'P', phase, pending: true);
+                  await guard.check();
+                }
+                if (phase['stage'] == 'prepared') {
+                  if (releaseBinding == null) {
+                    throw ForeignDatabaseException('계정 변경이 끝났는지 다시 확인해 주세요.');
+                  }
+                  await guard.check();
+                  await releaseBinding(
+                    guard: guard,
+                  ); // HTTP/secure storage outside tx.
+                  await guard.check();
+                  phase = {
+                    ...phase,
+                    'stage': 'central_released',
+                    'operation_id': guard.operationId,
+                    'receipt_key': guard.receiptKey,
+                    'receipt_owner': guard.leaseToken,
+                    'receipt_generation': guard.generation,
+                  };
+                  await _save(guard, d, 'C', phase, pending: true);
+                }
+                if (phase['stage'] == 'central_released') {
+                  await guard.check();
+                  if (guard.datasetId == phase['from_dataset']) {
+                    phase = {
+                      ...phase,
+                      'operation_id': guard.operationId,
+                      'receipt_key': guard.receiptKey,
+                      'receipt_owner': guard.leaseToken,
+                      'receipt_generation': guard.generation,
+                      'context_before': guard.contextSnapshot,
+                    };
+                    await _save(
+                      guard,
+                      d,
+                      'rotation_intent',
+                      phase,
+                      pending: true,
+                    );
+                    await guard.write('R', (tx) async {
+                      await guard.deactivate(tx);
+                      await guard.rotate(tx, phase!['to_dataset'] as String);
+                    });
+                  } else {
+                    await _verifyRecovery(guard, phase);
+                  }
+                  await guard.check();
+                  phase = {...phase, 'stage': 'personal_reset'};
+                  await _personal(guard, d, 'W', (tx) async {
+                    await LocalDbService._clearPersonalReportTables(
+                      tx,
+                      kakao,
+                      keepAccountPhase: true,
+                    );
+                    await tx.delete(
+                      'sync_meta',
+                      where: 'key=?',
+                      whereArgs: ['watchlist'],
+                    );
+                    await _meta(
+                      tx,
+                      LocalDbService.officialChangePendingKey,
+                      'true',
+                    );
+                    await _meta(
+                      tx,
+                      LocalDbService.officialChangePhaseKey,
+                      jsonEncode(phase),
+                    );
                   });
-                } else {
-                  await _verifyRecovery(guard, phase);
+                  LocalDbService._invalidateProjectRowsCache();
+                }
+                if (phase['stage'] != 'personal_reset') {
+                  throw const AccountChangeFailure('unknown_phase');
+                }
+                // Do not wipe newly introduced data just because an old marker exists.
+                if (!await _resetIsEmpty(d)) {
+                  throw const AccountChangeFailure('recovery_data_changed');
                 }
                 await guard.check();
-                phase = {...phase, 'stage': 'personal_reset'};
-                await _personal(guard, d, 'W', (tx) async {
-                  await LocalDbService._clearPersonalReportTables(
-                    tx,
-                    kakao,
-                    keepAccountPhase: true,
-                  );
-                  await tx.delete(
-                    'sync_meta',
-                    where: 'key=?',
-                    whereArgs: ['watchlist'],
-                  );
-                  await _meta(
-                    tx,
-                    LocalDbService.officialChangePendingKey,
-                    'true',
-                  );
+                phase = {...phase, 'stage': 'completed'};
+                await _personal(guard, d, 'F', (tx) async {
+                  await _meta(tx, LocalDbService.officialRestartKey, 'true');
                   await _meta(
                     tx,
                     LocalDbService.officialChangePhaseKey,
                     jsonEncode(phase),
                   );
+                  await tx.delete(
+                    'sync_meta',
+                    where: 'key=?',
+                    whereArgs: [LocalDbService.officialChangePendingKey],
+                  );
                 });
-                LocalDbService._invalidateProjectRowsCache();
-              }
-              if (phase['stage'] != 'personal_reset') {
-                throw const AccountChangeFailure('unknown_phase');
-              }
-              // Do not wipe newly introduced data just because an old marker exists.
-              if (!await _resetIsEmpty(d)) {
-                throw const AccountChangeFailure('recovery_data_changed');
-              }
-              await guard.check();
-              phase = {...phase, 'stage': 'completed'};
-              await _personal(guard, d, 'F', (tx) async {
-                await _meta(tx, LocalDbService.officialRestartKey, 'true');
-                await _meta(
-                  tx,
-                  LocalDbService.officialChangePhaseKey,
-                  jsonEncode(phase),
+                await guard.check();
+                await prefs.remove(AppPrefsKeys.communityOwnerQuarantined);
+                await guard.check();
+                await AccountRecoveryFiles.removeCompleted(
+                  File(phase['backup'] as String),
+                  rootOverride: privateRoot,
                 );
-                await tx.delete(
-                  'sync_meta',
-                  where: 'key=?',
-                  whereArgs: [LocalDbService.officialChangePendingKey],
-                );
-              });
-              await guard.check();
-              await prefs.remove(AppPrefsKeys.communityOwnerQuarantined);
-              await guard.check();
-              return true;
-            } finally {
-              await LocalDbService.closeDb();
-            }
-          }),
-        );
-      },
-      null,
-      refreshScope: refresh,
-      checkMemory: memory,
-      heartbeatInterval: LocalDbService.accountChangeHeartbeatInterval,
-    );
-    if (result == null) {
-      throw DbBusyException(
-        SyncOperationAdmission.busyMessage(
-          await SyncOperationAdmission.busyRemaining(),
-        ),
+                return true;
+              } finally {
+                // F may commit before its fence-completion ACK fails. Delete
+                // only our proven terminal private copy, even on that path.
+                try {
+                  final latest = await _phase();
+                  final expected =
+                      privateBackup?.path ?? initialPhase?['backup'];
+                  if (latest?['stage'] == 'completed' &&
+                      latest?['backup'] == expected &&
+                      await LocalDbService.getMeta(
+                            LocalDbService.officialRestartKey,
+                          ) ==
+                          'true' &&
+                      await LocalDbService.getMeta(
+                            LocalDbService.officialChangePendingKey,
+                          ) ==
+                          null) {
+                    await AccountRecoveryFiles.removeCompleted(
+                      File(expected as String),
+                      rootOverride: privateRoot,
+                    );
+                  }
+                } catch (_) {
+                  /* Unproven terminal state: preserve recovery data. */
+                }
+                await LocalDbService.closeDb();
+              }
+            }),
+          );
+        },
+        null,
+        refreshScope: refresh,
+        checkMemory: memory,
+        heartbeatInterval: LocalDbService.accountChangeHeartbeatInterval,
       );
+      if (result == null) {
+        throw DbBusyException(
+          SyncOperationAdmission.busyMessage(
+            await SyncOperationAdmission.busyRemaining(),
+          ),
+        );
+      }
+      return result;
+    } finally {
+      await recoveryAttempt?.close();
     }
-    return result;
   }
 
   static Future<Map<String, dynamic>?> _phase() async {

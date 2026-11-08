@@ -114,6 +114,22 @@ class CampaignControlLedger implements CampaignControlPort {
     required ProcessLifeLock lock,
     required ControlEnv env,
     ControlConfig config = const ControlConfig(),
+    bool recoverBoundOnBoot = false,
+  }) async {
+    try {
+      return await _boot(path:path,factory:factory,lock:lock,env:env,config:config,recoverBoundOnBoot:recoverBoundOnBoot);
+    } catch (_) {
+      // Unknown owner/close/manifest/storage state never creates a fresh ledger.
+      return CampaignControlLedger._(null,env,config,ControlHealth.fault).._faulted=true;
+    }
+  }
+
+  static Future<CampaignControlLedger> _boot({
+    required String path,
+    required DatabaseFactory factory,
+    required ProcessLifeLock lock,
+    required ControlEnv env,
+    ControlConfig config = const ControlConfig(),
     // Native parity (CampaignLedger.kt init): a NEW process is always Recovering, even with a bound DB,
     // until bootstrapDbVerified. The default keeps the historical reference behavior (bound -> ready).
     bool recoverBoundOnBoot = false,

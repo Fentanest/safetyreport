@@ -185,9 +185,6 @@ void main() {
           prepared: prepared.path,
           reason: 'fixture',
           store: store,
-          copy: (a, b) async {
-            await File(a).copy(b);
-          },
           commit: () async {
             await old.delete();
             throw StateError('injected-before-rename');

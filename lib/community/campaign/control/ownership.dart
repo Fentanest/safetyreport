@@ -723,6 +723,9 @@ class OwnershipBroker {
     if (identical(_worker, s)) _worker = null;
   }
 
+  bool ownsWorkerSession(WorkerSession s) =>
+      identical(_worker, s) && !s.finishSent;
+
   /// claimed: 자기 소유 연산이 모두 ClosedOwned이고 소유 증거 없는 claim이 0일 때만 proof.
   WorkerCompletionProof? completionProof(WorkerSession s) {
     if (!identical(_worker, s) || s.finishSent) return null;

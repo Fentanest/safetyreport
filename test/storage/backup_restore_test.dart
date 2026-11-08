@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/foundation.dart';
 import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/services/raw_detail.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -149,6 +150,62 @@ void main() {
       },
     );
   }
+
+  test(
+    'P3 failed dataset publication never displaces the three genuine undo backups',
+    () async {
+      final incoming = await makeBackup('next');
+      final main = await LocalDbService.getDbPath();
+      await LocalDbService.closeDb();
+      final original = <String, List<int>>{};
+      for (var i = 1; i <= 3; i++) {
+        final copy = await File(main).copy('$main.before_import.$i.bak');
+        original[copy.path] = await copy.readAsBytes();
+      }
+      final store = await CommunityStore.open();
+      try {
+        await store.db.execute(
+          "CREATE TEMP TRIGGER fail_import_dataset BEFORE INSERT ON meta WHEN NEW.key='local_dataset_id' BEGIN SELECT RAISE(ABORT,'synthetic dataset failure'); END",
+        );
+        for (var i = 0; i < 3; i++) {
+          await expectLater(
+            LocalDbService.replaceFromBackup(incoming),
+            throwsException,
+          );
+          final actual = File(main).parent
+              .listSync()
+              .whereType<File>()
+              .where(
+                (f) =>
+                    f.path.startsWith('$main.before_import.') &&
+                    f.path.endsWith('.bak'),
+              )
+              .toList();
+          expect(actual.map((f) => f.path).toSet(), original.keys.toSet());
+          for (final e in original.entries) {
+            expect(await File(e.key).readAsBytes(), e.value);
+          }
+        }
+        await store.db.execute('DROP TRIGGER fail_import_dataset');
+        await LocalDbService.replaceFromBackup(incoming);
+        expect(await _ids(), {'next'});
+        final actual = File(main).parent
+            .listSync()
+            .whereType<File>()
+            .where(
+              (f) =>
+                  f.path.startsWith('$main.before_import.') &&
+                  f.path.endsWith('.bak'),
+            )
+            .toList();
+        expect(actual, hasLength(3));
+        expect(await File('$main.before_import.2.bak').exists(), isTrue);
+        expect(await File('$main.before_import.3.bak').exists(), isTrue);
+      } finally {
+        await CommunityStore.closeForTest(store.path);
+      }
+    },
+  );
 
   test('a backup from this app version is swapped in', () async {
     final path = await makeBackup('cur-1');

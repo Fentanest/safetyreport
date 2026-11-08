@@ -51,6 +51,7 @@ void main() {
   late String dataset;
   late String kakao;
   var central = 0;
+  final publishedDigests = <String, String>{};
   final realKakao = LocalDbService.currentKakaoId;
   final realIdentity = LocalDbService.accountChangeIdentity;
   final realBackup = LocalDbService.accountBackupDirectory;
@@ -63,6 +64,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     FlutterSecureStorage.setMockInitialValues({});
     central = 0;
+    publishedDigests.clear();
     kakao = '910001';
     LocalDbService.currentKakaoId = () async {
       expect(
@@ -85,7 +87,19 @@ void main() {
       );
     };
     LocalDbService.accountBackupDirectory = () => dir;
-    LocalDbService.accountBackupPublisher = (_) async => true;
+    LocalDbService.accountBackupPublisher = (file) async {
+      final copy = await openDatabase(
+        file.path,
+        readOnly: true,
+        singleInstance: false,
+      );
+      try {
+        publishedDigests[file.path] = await digest(copy);
+      } finally {
+        await copy.close();
+      }
+      return true;
+    };
     store = await CommunityStore.open();
     await LocalDbService.prepareOfficialAccountChange(
       resetRequired: false,
@@ -167,6 +181,17 @@ void main() {
   );
   Future<void> backupIntact(Map<String, dynamic> p) async {
     final backup = File(p['backup'] as String);
+    final current = await phase();
+    if (current?['stage'] == 'completed' &&
+        current?['backup'] == p['backup'] &&
+        await LocalDbService.getMeta(LocalDbService.officialRestartKey) ==
+            'true' &&
+        await LocalDbService.getMeta(LocalDbService.officialChangePendingKey) ==
+            null) {
+      expect(await backup.exists(), isFalse);
+      expect(publishedDigests[backup.path], before);
+      return;
+    }
     expect(await backup.exists(), isTrue);
     final db = await openDatabase(
       backup.path,
@@ -247,6 +272,34 @@ void main() {
       await store.localDatasetId(),
     );
   }
+
+  test(
+    'P3 repeated cancelled new attempts keep at most one copy; completion deletes it',
+    () async {
+      LocalDbService.accountBackupPublisher = (_) async => false;
+      for (var i = 0; i < 3; i++) {
+        await expectLater(prepare(), throwsA(isA<AccountChangeFailure>()));
+        expect(
+          dir
+              .listSync(recursive: true)
+              .whereType<File>()
+              .where((f) => f.path.endsWith('/backup.db')),
+          hasLength(1),
+        );
+        expect(central, 0);
+        expect(await digest(await LocalDbService.db), before);
+      }
+      LocalDbService.accountBackupPublisher = (_) async => true;
+      await prepare();
+      expect(
+        dir
+            .listSync(recursive: true)
+            .whereType<File>()
+            .where((f) => f.path.endsWith('/backup.db')),
+        isEmpty,
+      );
+    },
+  );
 
   test(
     'completed official account setup still records the current owner',
@@ -723,7 +776,9 @@ void main() {
       await LocalDbService.closeDb();
       await expectLater(prepare(), throwsA(isA<AccountChangeFailure>()));
       expect(central, 1);
-      await backupIntact((await phase())!);
+      final completed = (await phase())!;
+      expect(await File(completed['backup'] as String).exists(), isFalse);
+      expect(publishedDigests[completed['backup']], before);
     },
   );
 
@@ -866,17 +921,9 @@ void main() {
         );
         expect(current['operation_id'], isNot(previous['operation_id']));
         expect(current['backup'], isNot(previous['backup']));
-        expect(await File(previous['backup'] as String).exists(), isTrue);
-        final saved = await openDatabase(
-          current['backup'] as String,
-          readOnly: true,
-          singleInstance: false,
-        );
-        try {
-          expect(await digest(saved), bDigest);
-        } finally {
-          await saved.close();
-        }
+        expect(await File(previous['backup'] as String).exists(), isFalse);
+        expect(await File(current['backup'] as String).exists(), isFalse);
+        expect(publishedDigests[current['backup']], bDigest);
         expect(
           (await (await LocalDbService.db).query(
             'reports',
@@ -952,7 +999,7 @@ void main() {
             .listSync(recursive: true)
             .whereType<File>()
             .where((f) => f.path.endsWith('/backup.db')),
-        hasLength(1),
+        isEmpty,
       );
       await expectLater(
         LocalDbService.requireAccountChangeComplete(),

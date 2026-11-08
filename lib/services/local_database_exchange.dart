@@ -20,7 +20,6 @@ class LocalDatabaseExchange {
     required String prepared,
     required String reason,
     required CommunityStore store,
-    required Future<void> Function(String, String) copy,
     required Future<void> Function() commit,
   }) => DatabaseStorage.withExchange(
     destination,
@@ -29,7 +28,6 @@ class LocalDatabaseExchange {
       prepared: prepared,
       reason: reason,
       store: store,
-      copy: copy,
       commit: commit,
     ),
   );
@@ -39,11 +37,11 @@ class LocalDatabaseExchange {
     required String prepared,
     required String reason,
     required CommunityStore store,
-    required Future<void> Function(String source, String target) copy,
     required Future<void> Function() commit,
   }) async {
     await recover(destination, store: store);
-    await DatabaseStorage.requireClosedExchange(destination);
+    await DatabaseFiles.requireCheckpointedClosed(destination);
+    await DatabaseFiles.requireStandaloneFile(prepared);
     final journal = File('$destination.exchange.json');
     final previous = File(destination);
     final operation = newUuidV4();

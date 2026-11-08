@@ -61,6 +61,24 @@ class DatabaseFiles {
     await _io.atomicPublish(from, to);
   }
 
+  /// A byte-only main-file snapshot must never omit a live WAL/hot journal.
+  /// Actual managed SQLite handles must have acknowledged close as well.
+  static Future<void> requireCheckpointedClosed(String path) async {
+    await DatabaseStorage.requireClosedExchange(path);
+    await requireStandaloneFile(path);
+  }
+
+  /// Prepared input is an immutable, closed private snapshot supplied by the
+  /// caller. Reject an obvious WAL/hot-journal dependency rather than omit it.
+  static Future<void> requireStandaloneFile(String path) async {
+    for (final suffix in ['-wal', '-shm', '-journal']) {
+      final side = File(await DatabaseStorage.validateFile(path + suffix));
+      if (await side.exists() && await side.length() != 0) {
+        throw StateError('자료 저장이 끝난 뒤 다시 시도해 주세요.');
+      }
+    }
+  }
+
   /// Process-life legacy Dart reference lock. Same append mode and OS lock, no
   /// TTL/detach release. Failed acquisition closes its FD; native IO stays C4.
   static Future<RandomAccessFile?> processLifeLock(String path) async {

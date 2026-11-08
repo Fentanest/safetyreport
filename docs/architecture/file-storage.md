@@ -106,3 +106,7 @@ API24~28(권한 허용 뒤)과 30+의 직접 경로에서는 모듈의 기존 �
 ## C2 Dart 호출부
 
 [파일 저장 C2 계약](file-storage-c2.md)에 DB lifetime/실제 close ACK·snapshot/exchange·계정 변경 두 구간·Dart 격리와 사용처별 이관을 기록한다. Dart의 직접 파일 변이 임시 예외 43개는 0이며 native C 63개는 C3/C4로 남긴다. 기존 DB/phase/exchange/sequence/journal 형식과 업무 owner 정책은 유지한다. C2 검수 전 C3 금지다.
+
+## C3 선행 보완
+
+[파일 저장 C3](file-storage-c3.md)에 C2 P3와 계정 사본 수명 예외를 기록한다. 완료된 private 계정 복구 사본은 계정 변경 흐름에서만 지우고 새 시도에서 미사용 사본을 정리한다. 기존 C1의 일반 GC 금지는 이 좁은 예외 외에는 유지한다.

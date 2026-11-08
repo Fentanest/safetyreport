@@ -45,6 +45,63 @@ class AccountRecoveryFiles {
     throw StateError('account_recovery_name_collision');
   }
 
+  static Future<bool> ownsPath(File file, {Directory? rootOverride}) async {
+    final trusted = await root(rootOverride: rootOverride);
+    final absolute = p.normalize(file.absolute.path);
+    return p.basename(absolute) == 'backup.db' &&
+        p.dirname(p.dirname(absolute)) == p.normalize(trusted.absolute.path) &&
+        RegExp(
+          r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+        ).hasMatch(p.basename(p.dirname(absolute)));
+  }
+
+  /// User-authorized narrow GC exception: call only inside a NEW account-change
+  /// preparation's existing admission/file exclusion, with no pending phase.
+  /// A live preparation in another engine blocks this attempt instead of being
+  /// deleted while its public copy is in progress.
+  static Future<AccountRecoveryAttempt> beginAttempt({
+    Directory? rootOverride,
+  }) async {
+    final directory = await root(rootOverride: rootOverride);
+    await for (final entry in directory.list(followLinks: false)) {
+      if (entry is! Directory ||
+          !await ownsPath(
+            File(p.join(entry.path, 'backup.db')),
+            rootOverride: rootOverride,
+          )) {
+        continue;
+      }
+      if (!await PrivateFiles.removeIfInactive(entry, recursive: true)) {
+        throw StateError('account_backup_in_use');
+      }
+    }
+    final file = await reserve(rootOverride: rootOverride);
+    final activity = await PrivateFiles.holdActivity(file.parent);
+    return AccountRecoveryAttempt._(file, activity);
+  }
+
+  /// Completion is already durable in phase v1. Never remove a legacy public
+  /// path, an unknown directory or a pending phase's only recovery copy.
+  static Future<void> removeCompleted(
+    File file, {
+    Directory? rootOverride,
+  }) async {
+    if (!await ownsPath(file, rootOverride: rootOverride)) return;
+    final trusted = await root(rootOverride: rootOverride);
+    if (await FileSystemEntity.type(file.parent.path, followLinks: false) ==
+        FileSystemEntityType.notFound) {
+      return;
+    }
+    if (await file.parent.resolveSymbolicLinks() !=
+        p.join(
+          await trusted.resolveSymbolicLinks(),
+          p.basename(file.parent.path),
+        )) {
+      throw StateError('account_recovery_path');
+    }
+    await PrivateFiles.remove(file.parent, recursive: true);
+  }
+
   static Future<String> phasePath(File file, {Directory? rootOverride}) async {
     final trusted = await root(rootOverride: rootOverride);
     final absolute = file.absolute.path;
@@ -96,6 +153,13 @@ class AccountRecoveryFiles {
       rethrow;
     }
   }
+}
+
+class AccountRecoveryAttempt {
+  AccountRecoveryAttempt._(this.file, this._activity);
+  final File file;
+  final PrivateFileActivity _activity;
+  Future<void> close() => _activity.close();
 }
 
 class RecoveryPublicationCopy {
