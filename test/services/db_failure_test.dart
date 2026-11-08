@@ -3,7 +3,9 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/screens/rebuild_prepare_failure_screen.dart';
 import 'package:safetyreport/services/db_failure.dart';
+import 'package:safetyreport/services/file_storage.dart' show DatabaseStorageBusy;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 class _SyntheticDbFailure extends DatabaseException {
@@ -165,5 +167,19 @@ void main() {
       stage: DbFailureStage.standaloneLogin,
       dbPath: () async => throw StateError('path failed'),
     );
+  });
+
+  test('a DB held by another connection is "in use": plain fact, no retry promise or restart advice', () {
+    const busy = DatabaseStorageBusy();
+    expect(classifyDbFailure(busy), DbFailureKind.inUse);
+    expect(
+      describeDbFailure(busy, includeDetails: false),
+      '지금은 자료를 사용 중이라 이 작업을 할 수 없어요.',
+    );
+    final screen = RebuildPrepareFailureScreen.messageFor(DbFailureKind.inUse);
+    expect(screen, contains('지금은 자료를 사용 중'));
+    for (final promise in ['잠시', '종료', '다시 열어', '다시 실행']) {
+      expect(screen, isNot(contains(promise)));
+    }
   });
 }

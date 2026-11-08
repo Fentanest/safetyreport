@@ -36,6 +36,8 @@ class RebuildPrepareFailureScreen extends StatelessWidget {
     DbFailureKind.locked =>
       '동기화나 공유 작업이 신고 내용을 쓰고 있어 다시 불러오기가 필요한지 확인하지 못했어요. '
           '기존 내용은 그대로예요.\n잠시 후 다시 시도하거나, 앱을 완전히 종료한 뒤 다시 열어 주세요.',
+    DbFailureKind.inUse =>
+      '지금은 자료를 사용 중이라 다시 불러오기가 필요한지 확인하지 못했어요. 기존 내용은 그대로예요.',
     DbFailureKind.other =>
       '다시 불러오기가 필요한지 확인하지 못했어요. 기존 내용은 그대로예요. 잠시 후 다시 시도해 주세요.\n'
           '계속 안 되면 앱을 완전히 종료한 뒤 다시 열어 주세요.',

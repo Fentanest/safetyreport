@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/community_auth_service.dart';
+import '../services/file_storage.dart' show DatabaseStorageBusy;
 import '../services/local_db_service.dart';
 import 'gate/community_gate.dart';
 import '../widgets/sr_snack_bar.dart';
@@ -112,6 +113,9 @@ class KakaoLogout {
         await (wipe ?? (r) => LocalDbService.wipeReportData(r))('kakao_logout');
       } on DbBusyException catch (e) {
         return e.message;
+      } on DatabaseStorageBusy catch (e) {
+        // 언제 풀릴지 약속하지 않는다(남은 연결은 실제로 닫힐 때까지 남는다).
+        return '신고를 지우지 못해 로그아웃하지 않았어요. $e';
       } catch (_) {
         return '신고를 지우지 못해 로그아웃하지 않았어요. 잠시 뒤 다시 시도하세요.';
       }
@@ -151,6 +155,8 @@ class KakaoLogout {
       );
     } on DbBusyException catch (e) {
       return e.message;
+    } on DatabaseStorageBusy catch (e) {
+      return '신고를 지우지 못했어요. $e';
     } catch (_) {
       return '신고를 지우지 못했어요. 잠시 뒤 다시 시도하세요.';
     }
