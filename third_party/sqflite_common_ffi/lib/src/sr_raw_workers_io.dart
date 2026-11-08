@@ -205,3 +205,23 @@ Map<String, Object?> srRawStats() => {
   'records': _workers.length,
   'running': _workers.values.where((w) => w.state == 'running').length,
 };
+
+/// SR patch P10: the helper is closing: a registered worker is cancelled, one not yet past its gate is
+/// cancelled at the gate, a running or close-failed one is awaited until its own close or its observed exit
+/// (never killed). Returns each worker's final state for the exit observer.
+Future<Map<String, String>> srRawQuiesceAll() async {
+  for (final w in _workers.values) {
+    if (w.state == 'registered') {
+      w.state = 'cancelled';
+      if (!w.exited.isCompleted) w.exited.complete();
+    } else if (w.state == 'running' || w.state == 'close_failed') {
+      w.stopRequested = true; // still before its gate: cancelled there
+    }
+  }
+  for (final w in _workers.values.toList()) {
+    if (w.state == 'running' || w.state == 'close_failed') {
+      await w.exited.future;
+    }
+  }
+  return {for (final w in _workers.values) '${w.id}': w.state};
+}

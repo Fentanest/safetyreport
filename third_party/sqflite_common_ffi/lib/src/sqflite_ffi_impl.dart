@@ -88,6 +88,64 @@ bool _srInFamily(String? path, String family) {
       basename(real).startsWith('${basename(base)}.');
 }
 
+/// SR patch P10: the whole helper is closing (its creator exited): no new open, reservation, SQL, cursor
+/// step or raw worker from now on. Checked at every entrance and again right before queued work runs.
+var _srHostQuiesced = false;
+
+/// SR patch P10.
+bool get srHostQuiesced => _srHostQuiesced;
+
+/// SR patch P10: close every entrance (synchronous, first step after the creator's exit).
+void srQuiesceHost() {
+  _srHostQuiesced = true;
+  for (final r in _srReservations.values) {
+    if (r.state == 'reserved') r.state = 'cancelled';
+  }
+}
+
+/// SR patch P10: close everything this helper holds — every family, community and temporary DBs too —
+/// with the same per-handle close as srQuiesceClose (serialized with it by the global handler lock; a
+/// handle an external reclaim already closed is reported as closed before). Returns the evidence for the
+/// app's exit observer: every handle id this helper ever had and the state of each reservation.
+Future<Map<String, Object?>> srSelfClose() =>
+    _globalHandlerLock.synchronized(() async {
+      srQuiesceHost();
+      final targets = [
+        for (final db in ffiDbs.values)
+          if (!db._srClosed) db,
+      ];
+      final closedNow = await _srCloseTargets(targets);
+      return <String, Object?>{
+        'hostId': srHostId,
+        'closedIds': [for (final id in ffiDbs.keys) id],
+        'closedNow': closedNow,
+        'reservations': {
+          for (final e in _srReservations.entries) '${e.key}': e.value.state,
+        },
+      };
+    });
+
+/// Waits for a statement already running on each target, then closes it (cursors finalized, queued SQL
+/// cancelled, an open transaction rolled back by the close). Shared by srQuiesceClose and srSelfClose.
+Future<List<int>> _srCloseTargets(List<SqfliteFfiDatabase> targets) async {
+  for (final db in targets) {
+    db._srQuiesced = true;
+  }
+  final closedNow = <int>[];
+  for (final db in targets) {
+    await db._handlerLock.synchronized(() {
+      if (db._srClosed) return;
+      if (db.singleInstance && ffiSingleInstanceDbs[db.path] == db) {
+        ffiSingleInstanceDbs.remove(db.path);
+        tracker.markClosed(db._ffiDb);
+      }
+      db.close();
+      closedNow.add(db.id);
+    });
+  }
+  return closedNow;
+}
+
 /// SR patch P9: what this helper still holds. 2 = something live (an open handle, an open in flight, a
 /// reserved open, an active raw worker): it must stay. 1 = only finished records (close receipts, settled
 /// reservations, finished workers). 0 = nothing at all.
@@ -846,10 +904,18 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
 
   Future _wrapSqlHandler(Future Function(SqfliteFfiDatabase database) handler) {
     var database = getDatabaseOrThrow();
-    if (database._srQuiesced || database._srClosed) throw _srQuiesced();
+    if (_srHostQuiesced || database._srQuiesced || database._srClosed) {
+      throw _srQuiesced();
+    }
 
     var transactionId = argumentsMap[paramTransactionId] as int?;
-    return database.handleTransactionId(transactionId, () => handler(database));
+    // SR patch P10: queued work (behind a transaction) is checked again right before it runs.
+    return database.handleTransactionId(transactionId, () {
+      if (_srHostQuiesced || database._srQuiesced || database._srClosed) {
+        throw _srQuiesced();
+      }
+      return handler(database);
+    });
   }
 
   Future _wrapGlobalHandler(Future Function() handler) {
@@ -873,6 +939,7 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
       case 'srQuiesceClose':
         return await _wrapGlobalHandler(srHandleQuiesceClose);
       case 'srOpenReserve':
+        if (_srHostQuiesced) throw _srQuiesced();
         return srHandleOpenReserve();
       case 'srSettleOpens':
         return await _wrapGlobalHandler(() async => srHandleSettleOpens());
@@ -882,11 +949,13 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
         srHandleForgetReservation();
         return null;
       case 'srRawRegister':
+        if (_srHostQuiesced) throw _srQuiesced();
         return srRawRegister(srHostId);
       case 'srRawStart':
         return await srRawStart(
           argumentsMap,
           refused: (path) =>
+              _srHostQuiesced ||
               _srQuiescedFamilies.any((f) => _srInFamily(path, f)),
           quiescedError: _srQuiesced,
         );
@@ -960,7 +1029,8 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
         (reservation == null || reservation.state != 'reserved')) {
       throw _srQuiesced(); // cancelled by a reclaim (or never reserved here): never open late
     }
-    if (_srQuiescedFamilies.any((f) => _srInFamily(path, f))) {
+    if (_srHostQuiesced ||
+        _srQuiescedFamilies.any((f) => _srInFamily(path, f))) {
       reservation?.state = 'cancelled';
       throw _srQuiesced();
     }
@@ -1067,21 +1137,8 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
             (ids.contains(db.id) || _srInFamily(db.path, family)))
           db,
     ];
-    for (final db in targets) {
-      db._srQuiesced = true;
-    }
-    final closedNow = <int>[];
-    for (final db in targets) {
-      // Wait for a statement already running on this handle; queued SQL is cancelled by close().
-      await db._handlerLock.synchronized(() {
-        if (db.singleInstance && ffiSingleInstanceDbs[db.path] == db) {
-          ffiSingleInstanceDbs.remove(db.path);
-          tracker.markClosed(db._ffiDb);
-        }
-        db.close();
-      });
-      closedNow.add(db.id);
-    }
+    // Wait for a statement already running on each handle; queued SQL is cancelled by close().
+    final closedNow = await _srCloseTargets(targets);
     final status = <String, String>{
       for (final id in ids)
         '$id': closedNow.contains(id)

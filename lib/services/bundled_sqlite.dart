@@ -4,7 +4,10 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:sqflite/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import 'package:path/path.dart' as p;
+
 import 'file_storage.dart';
+import 'local_db_service.dart' show LocalDbService;
 import 'local_database_exchange.dart';
 import 'orphan_db_recovery.dart';
 
@@ -46,6 +49,13 @@ class BundledSqlite {
     DatabaseStorage.reclaimOrphans = OrphanDbRecovery.reclaim;
     OrphanDbRecovery.recoverExchange = (family) =>
         LocalDatabaseExchange.recover(family);
+    OrphanDbRecovery.startupFamilies = () async {
+      final dir = await databaseFactory.getDatabasesPath();
+      return [
+        p.join(dir, 'standalone_reports.db'),
+        p.join(dir, LocalDbService.demoDbFileName),
+      ];
+    };
   }
 
   @visibleForTesting

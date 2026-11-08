@@ -50,6 +50,19 @@ class OwnerHelperPortServer
       ownerName: _name,
       requestPort: requestPort,
     );
+    // P10 (contract 6): the helper hands its closing evidence to the observer before it ends.
+    final observer = IsolateNameServer.lookupPortByName(
+      HelperExitObserver.portName,
+    );
+    if (observer != null) {
+      final reply = ReceivePort();
+      requestPort.send({'srEvidencePort': observer, 'reply': reply.sendPort});
+      await reply.first.timeout(OrphanDbRecovery.step, onTimeout: () => false);
+      reply.close();
+    }
+    // P10 (contract 7): a reclaim that always runs when an engine starts, so what ended engines left is
+    // consumed without waiting for a Busy.
+    unawaited(OrphanDbRecovery.reclaimAtEngineStart());
   }
 
   final String owner;
@@ -131,6 +144,59 @@ class HelperExitObserver {
     }
   }
 
+  /// P10: what the observer holds for [host]: `{exited, prepared}` — prepared is the evidence the helper
+  /// handed over before it ended (closed handles, reservation and worker states), or null.
+  static Future<Map<String, Object?>> record(String host) async {
+    final port = IsolateNameServer.lookupPortByName(portName);
+    if (port == null) return const {'exited': false};
+    final reply = ReceivePort();
+    try {
+      port.send(['record', host, reply.sendPort]);
+      final r = await reply.first.timeout(
+        OrphanDbRecovery.step,
+        onTimeout: () => null,
+      );
+      return r is Map ? Map<String, Object?>.from(r) : const {'exited': false};
+    } finally {
+      reply.close();
+    }
+  }
+
+  /// P10 (contract 7): drops the records of exited hosts that no lease references any more ([keep] are
+  /// still referenced). Watching hosts and hosts in [keep] stay. Returns how many were dropped.
+  static Future<int> forgetExitedExcept(Set<String> keep) async {
+    final port = IsolateNameServer.lookupPortByName(portName);
+    if (port == null) return 0;
+    final reply = ReceivePort();
+    try {
+      port.send(['forgetExited', keep.toList(), reply.sendPort]);
+      final r = await reply.first.timeout(
+        OrphanDbRecovery.step,
+        onTimeout: () => 0,
+      );
+      return r is int ? r : 0;
+    } finally {
+      reply.close();
+    }
+  }
+
+  /// Diagnostics/tests: `{watching, exited, prepared}` counts.
+  static Future<Map<String, int>> counts() async {
+    final port = IsolateNameServer.lookupPortByName(portName);
+    if (port == null) return const {};
+    final reply = ReceivePort();
+    try {
+      port.send(['counts', reply.sendPort]);
+      final r = await reply.first.timeout(
+        OrphanDbRecovery.step,
+        onTimeout: () => null,
+      );
+      return r is Map ? Map<String, int>.from(r) : const {};
+    } finally {
+      reply.close();
+    }
+  }
+
   static Future<SendPort?> _observer() async {
     for (var attempt = 0; attempt < 2; attempt++) {
       final existing = IsolateNameServer.lookupPortByName(portName);
@@ -184,6 +250,7 @@ void _observerMain(SendPort ready) {
   }
   final watching = <String>{}, exited = <String>{};
   final names = <String, (String, SendPort)>{};
+  final prepared = <String, Object?>{};
   exits.listen((host) {
     if (host is String) {
       watching.remove(host);
@@ -223,6 +290,34 @@ void _observerMain(SendPort ready) {
               ? 'watching'
               : 'unknown',
         );
+      case 'prepare':
+        // P10: the helper's closing evidence, kept apart from its actual exit (both are needed).
+        prepared[m[1] as String] = m[2];
+        (m[3] as SendPort).send(true);
+      case 'record':
+        final host = m[1] as String;
+        (m[2] as SendPort).send({
+          'exited': exited.contains(host),
+          'prepared': prepared[host],
+        });
+      case 'forgetExited':
+        final keep = (m[1] as List).cast<String>().toSet();
+        final drop = [
+          for (final h in exited)
+            if (!keep.contains(h)) h,
+        ];
+        for (final h in drop) {
+          exited.remove(h);
+          prepared.remove(h);
+          names.remove(h);
+        }
+        (m[2] as SendPort).send(drop.length);
+      case 'counts':
+        (m[1] as SendPort).send({
+          'watching': watching.length,
+          'exited': exited.length,
+          'prepared': prepared.length,
+        });
       case 'ping':
         (m[1] as SendPort).send(true);
     }
@@ -521,6 +616,38 @@ class OrphanDbRecovery {
     return a != b || after['operationId'] != before['operationId'];
   }
 
+  /// P10 (contract 7): the personal families to reclaim when an engine starts (set by the app).
+  static Future<List<String>> Function()? startupFamilies;
+
+  /// P10 (contract 7): a reclaim that always runs when an engine starts — not only on a Busy — so what
+  /// ended engines left (handles their helpers already closed, reservations, finished workers) is returned
+  /// with the exit evidence at the next start. Then the observer drops the records no lease needs any more.
+  static Future<void> reclaimAtEngineStart() async {
+    final families = startupFamilies;
+    if (families == null) return;
+    try {
+      final paths = await families();
+      for (final f in paths) {
+        await reclaim(f);
+      }
+      final referenced = <String>{};
+      for (final f in paths) {
+        for (final row in await source.detachedOwners(f)) {
+          for (final key in ['handles', 'reservations', 'workers']) {
+            final list = row[key];
+            if (list is! List) continue;
+            for (final e in list) {
+              if (e is Map && e['host'] is String) {
+                referenced.add(e['host'] as String);
+              }
+            }
+          }
+        }
+      }
+      await HelperExitObserver.forgetExitedExcept(referenced);
+    } catch (_) {}
+  }
+
   /// Released count for a claim that ran nothing: the family's previous result stays.
   static const noRun = -1;
 
@@ -577,13 +704,19 @@ class OrphanDbRecovery {
       // P2): one owner can have handles on several helpers (a new helper after the first one ended). A
       // helper's exit proves its own handles and open reservations; a raw worker it spawned is a separate
       // isolate (B2-2) and is not covered.
-      final (exitReleased, exitClosed, exitedHosts) = await _byObservedExit(
+      final (
+        exitReleased,
+        exitClosed,
+        exitedHosts,
+        provenWorkers,
+      ) = await _byObservedExit(
         receiptSource,
         claim,
         owner,
         family,
         handles,
         reservations,
+        workers,
       );
       releasedTokens += exitReleased;
       closedHandles += exitClosed;
@@ -599,8 +732,13 @@ class OrphanDbRecovery {
         for (final r in reservations)
           if (!onExited(r)) r,
       ];
+      final liveWorkers = [
+        for (final w in workers)
+          if (!(w is Map && provenWorkers.contains('${w['host']}:${w['id']}')))
+            w,
+      ];
       if (live.isNotEmpty ||
-          workers.isNotEmpty ||
+          liveWorkers.isNotEmpty ||
           liveReservations.isNotEmpty) {
         final port = lookupHelper(owner);
         final helper = port == null ? null : SqfliteIsolate(sendPort: port);
@@ -624,7 +762,7 @@ class OrphanDbRecovery {
                   h['id'] as int,
             ];
             final workerIds = <int>[
-              for (final w in workers)
+              for (final w in liveWorkers)
                 if (w is Map && w['host'] == host) w['id'] as int,
             ];
             final reservationIds = <int>[
@@ -632,7 +770,7 @@ class OrphanDbRecovery {
                 if (r is Map && r['host'] == host) r['id'] as int,
             ];
             if (ids.length < live.length ||
-                workerIds.length < workers.length ||
+                workerIds.length < liveWorkers.length ||
                 reservationIds.length < liveReservations.length) {
               kept =
                   true; // neither answering here nor recorded as exited: stays held
@@ -863,33 +1001,54 @@ class OrphanDbRecovery {
 
   /// For each host whose exit [HelperExitObserver] recorded, every handle and open reservation listed for
   /// it closed with it (the exiting isolate's native finalizers finalize its statements and close its
-  /// handles; a reserved open can no longer happen). Other hosts, and hosts merely silent or unknown to the
-  /// observer, stay held. Returns tokens released, handles closed and the hosts native accepted.
-  static Future<(int, int, Set<String>)> _byObservedExit(
+  /// handles; a reserved open can no longer happen). A raw worker is separate isolate: it is returned only
+  /// when the helper's prepared evidence (P10, handed over before it ended) shows that worker finished —
+  /// never from the helper's exit alone. Other hosts, and hosts merely silent or unknown to the observer, stay
+  /// held. Returns tokens released, handles closed, the hosts native accepted and the workers proven
+  /// ("host:id").
+  static Future<(int, int, Set<String>, Set<String>)> _byObservedExit(
     ReceiptLeaseSource? receipts,
     ReclaimClaim claim,
     String owner,
     String family,
     List handles,
-    List reservations,
-  ) async {
-    if (receipts == null) return (0, 0, <String>{});
-    final ids = <String, List<int>>{}, rids = <String, List<int>>{};
-    for (final h in handles) {
-      if (h is Map && h['host'] is String && h['id'] is int) {
-        ids.putIfAbsent(h['host'] as String, () => []).add(h['id'] as int);
+    List reservations, [
+    List workers = const [],
+  ]) async {
+    if (receipts == null) return (0, 0, <String>{}, <String>{});
+    final ids = <String, List<int>>{},
+        rids = <String, List<int>>{},
+        wids = <String, List<int>>{};
+    void collect(List from, Map<String, List<int>> into) {
+      for (final e in from) {
+        if (e is Map && e['host'] is String && e['id'] is int) {
+          into.putIfAbsent(e['host'] as String, () => []).add(e['id'] as int);
+        }
       }
     }
-    for (final r in reservations) {
-      if (r is Map && r['host'] is String && r['id'] is int) {
-        rids.putIfAbsent(r['host'] as String, () => []).add(r['id'] as int);
-      }
-    }
+
+    collect(handles, ids);
+    collect(reservations, rids);
+    collect(workers, wids);
     var released = 0, closed = 0;
-    final exited = <String>{};
-    for (final host in {...ids.keys, ...rids.keys}) {
+    final exited = <String>{}, provenWorkers = <String>{};
+    for (final host in {...ids.keys, ...rids.keys, ...wids.keys}) {
       try {
-        if (await HelperExitObserver.state(host) != 'exited') continue;
+        final record = await HelperExitObserver.record(host);
+        if (record['exited'] != true) continue;
+        final prepared = record['prepared'];
+        final workerStates = prepared is Map && prepared['workers'] is Map
+            ? prepared['workers'] as Map
+            : const {};
+        final closedWorkers = [
+          for (final id in wids[host] ?? const <int>[])
+            if (const {
+              'closed',
+              'exited',
+              'cancelled',
+            }.contains(workerStates['$id']))
+              id,
+        ];
         released += await receipts.finish(
           claim,
           owner,
@@ -897,14 +1056,15 @@ class OrphanDbRecovery {
           host,
           ids[host] ?? const [],
           closedReservations: rids[host] ?? const [],
+          closedWorkers: closedWorkers,
         );
         closed += ids[host]?.length ?? 0;
-        exited.add(
-          host,
-        ); // only once native took the proof; otherwise it stays in the live lists
+        // Only once native took the proof; otherwise it stays in the live lists.
+        exited.add(host);
+        provenWorkers.addAll([for (final id in closedWorkers) '$host:$id']);
       } catch (_) {}
     }
-    return (released, closed, exited);
+    return (released, closed, exited, provenWorkers);
   }
 
   static void _emit(

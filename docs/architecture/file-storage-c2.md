@@ -148,3 +148,14 @@ B2-1/2에서 미증명으로 남긴 정상 경로(열기 도중 connection, `_op
   - **끝난 root의 helper 정리(P2, 패치 P9):** helper는 자기를 만든 isolate를 지켜본다. 그 isolate가 끝났고 아무것도 쥐고 있지 않으면 바로 끝난다. 끝난 기록만 남았으면 마지막 요청 뒤 2초에 끝난다. 열린 handle·열기 도중·예약·실행 중 worker가 있으면 남는다(회수가 먼저 닫는다). 종료 관찰자는 그 종료를 기록하고, owner 이름 등록이 그 helper를 가리키면 지운다.
   - 시험용 스위치 `DatabaseStorage.debugNativeBridge`(기본 false): host 시험에서 native bridge 분기를 mock 채널로 돌린다.
 
+## B2-4 끝난 engine의 helper 자기 정리 (2026-11-09, Astra 'P10 판단' 수정 채택, 패치 P10)
+
+S20 14번(엔진 반복 생성·종료)에서 끝난 engine의 helper가 community.db 등 다른 DB를 쥔 채 남아 helper·fd가 회차마다 늘었다. 회수는 개인 DB family만 닫기 때문이다. B2-4는 **자기 정리와 native lease 반환을 분리**한다.
+
+- **시작 확인(계약 1):** helper를 만든 isolate의 control port를 spawn 인자로 넘긴다. helper는 그 isolate의 종료 수신기를 등록하고, 같은 control 채널의 immediate ping 응답으로 등록을 확인한 뒤에야 요청 포트를 내준다. 그 전에 만든 isolate가 끝나거나 답이 없으면 아무것도 허가하지 않은 채 끝나고, `createIsolate`는 실패한다(멈추지 않음).
+- **자기 정리(계약 3~5, Android 기본):** 만든 isolate가 끝나면 그 첫 동기 단계에서 helper 전체를 막는다. 새 open·예약·SQL·cursor·raw 등록·시작을 받지 않고, transaction 뒤 대기 작업도 실행 직전에 다시 검사한다. 이어서 외부 회수와 **같은 close**(전역 lock으로 직렬화, 이미 닫힌 것은 closed_before)로 모든 handle을 닫는다: 개인·데모·community·in-memory·ATTACH, 미커밋 롤백, cursor finalize. raw worker는 등록만 된 것은 취소, gate 전은 gate에서 취소, 실행 중은 자기 close나 실제 종료까지 기다린다(죽이지 않음).
+- **밖으로 넘기는 증거(계약 6):** 끝나기 전에 `{closedIds, reservations, workers}`를 종료 관찰자에 넘기고 수락을 받는다. 수락이 없으면 영수증을 가진 채 남는다. 관찰자는 이 준비 기록과 실제 helper 종료를 따로 둔다. 회수의 종료 경로는 handle·예약은 host 종료로, **raw worker는 준비 기록에 끝남이 적힌 것만** 반환한다. 준비 기록 없는 비정상 helper 종료로는 worker를 반환하지 않는다.
+- **반드시 도는 회수 시점(계약 7):** 새 engine의 helper가 처음 생길 때 개인 family(일반·데모)를 회수한다(`reclaimAtEngineStart`). 끝난 engine들의 native lease가 Busy 없이 다음 engine 시작에서 반환된다. 이어서 어떤 lease도 가리키지 않는 종료 기록은 관찰자에서 지운다. 마지막 engine이 끝난 뒤 다음 engine이 없으면 그 lease는 다음 시작까지 남는다(증거는 있음).
+- 외부 회수는 그대로 claim·영수증을 따른다. 자기 정리는 lease 반환·교환 인계를 직접 허가하지 않는다. drain/exchange는 파일 실행열 barrier와 adopt→복구 절차를 그대로 거친다.
+- host 기본값은 자기 정리 끔(`srSelfCleanupOnCreatorExit`, P9 helper)이다. 외부 회수 시험이 "끝난 engine의 helper가 자원을 쥔 채 남는" 상황을 그대로 쓰도록 하려는 것이다. B2-4 시험은 engine isolate에서 켠다.
+

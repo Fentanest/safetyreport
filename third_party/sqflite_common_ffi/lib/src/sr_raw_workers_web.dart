@@ -17,3 +17,6 @@ Map<String, Object?> srRawStats() =>
 /// SR patch P9: no raw workers on the web.
 void Function()? srRawChanged;
 int srRawLoad() => 0;
+
+/// SR patch P10: no raw workers on the web.
+Future<Map<String, String>> srRawQuiesceAll() async => const {};

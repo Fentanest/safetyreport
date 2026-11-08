@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:isolate';
 
 import 'package:sqflite_common/src/mixin/constant.dart'; // ignore: implementation_imports
@@ -6,7 +7,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:sqflite_common_ffi/src/method_call.dart';
 
 import 'sqflite_ffi_impl.dart';
-import 'sr_raw_workers_io.dart' show srRawChanged;
+import 'sr_raw_workers_io.dart' show srRawChanged, srRawQuiesceAll;
 
 bool _debug = false; // devWarning(true); // false;
 
@@ -112,17 +113,35 @@ Future<SqfliteIsolate> createIsolate(
 
   // create a long-lived port for receiving messages
   var ourFirstReceivePort = ReceivePort();
+  // SR patch P10: the helper's early end (bootstrap failure) is a failure here, never a hang.
+  var bootstrapExit = ReceivePort();
 
   // spawn the isolate with an initial sendPort.
-  var spawnedIsolate = await Isolate.spawn(_isolate, [
-    ourFirstReceivePort.sendPort,
-    ffiInit,
-  ], debugName: 'SqfliteIsolate');
+  // SR patch P10: the creating isolate's control port (and the self-cleanup choice) are spawn arguments,
+  // so the helper confirms its watch on this isolate before it hands out its request port.
+  var spawnedIsolate = await Isolate.spawn(
+    _isolate,
+    [
+      ourFirstReceivePort.sendPort,
+      ffiInit,
+      Isolate.current.controlPort,
+      srSelfCleanupOnCreatorExit,
+    ],
+    debugName: 'SqfliteIsolate',
+    onExit: bootstrapExit.sendPort,
+  );
 
   // the isolate sends us its SendPort as its first message.
   // this lets us communicate with it. we’ll always use this port to
   // send it messages.
-  var sendPort = (await ourFirstReceivePort.first) as SendPort;
+  final first = await Future.any<Object?>([
+    ourFirstReceivePort.first,
+    bootstrapExit.first.then((_) => null),
+  ]);
+  ourFirstReceivePort.close();
+  bootstrapExit.close();
+  if (first is! SendPort) throw StateError('sr_helper_bootstrap_failed');
+  var sendPort = first;
   // SR patch: register the helper's control (port + terminate capability) with the helper itself
   // before any open request can reach it, for an observed-onExit termination path.
   sendPort.send({
@@ -130,9 +149,6 @@ Future<SqfliteIsolate> createIsolate(
       spawnedIsolate.controlPort,
       spawnedIsolate.terminateCapability,
     ],
-    // SR patch P9: the isolate that created this helper; once it has exited and nothing is held, the
-    // helper retires.
-    'srCreator': Isolate.current.controlPort,
   });
 
   if (portServer != null && !portServer.registerPort(sendPort)) {
@@ -174,31 +190,97 @@ Future<SqfliteIsolate?> _lookupIsolate(
   return null;
 }
 
-// --- SR patch P9: retire an idle helper whose creator is gone (see SR_PATCHES.md) -----------------------
+// --- SR patch P9/P10: the helper's life after its creating isolate ended (see SR_PATCHES.md) --------------
+
+/// SR patch P10: whether a helper created from this isolate closes everything it holds once this isolate
+/// has exited (and then hands its evidence to the app's exit observer and ends). On by default on Android
+/// (one helper per FlutterEngine root); host tests of the external reclaim keep the earlier helper (P9:
+/// it ends only when it holds nothing) unless they turn this on.
+bool srSelfCleanupOnCreatorExit = Platform.isAndroid;
+
+var _srSelfCleanup = false;
 var _srCreatorGone = false;
 var _srInFlight = 0;
 Timer? _srRetireTimer;
 
-/// Leftover records (receipts, settled reservations, finished workers) keep a retiring helper this long
-/// after its last request, so a reclaimer's next call or a repeated close request is still answered.
+/// P9: leftover records keep a retiring helper this long after its last request.
 const srRetireGrace = Duration(seconds: 2);
 
-void _srWatchCreator(SendPort creator) {
-  final gone = RawReceivePort();
-  gone.handler = (_) {
-    gone.close();
+/// P10: how long the bootstrap waits for the creator's ping answer before it gives up (nothing granted).
+const srBootstrapWait = Duration(seconds: 5);
+
+/// The app's exit observer (P10 evidence): set by the `srEvidencePort` request.
+SendPort? _srEvidencePort;
+
+/// Contract 1 (Astra P10): listen for the creator's exit, then confirm the listener with an immediate ping on
+/// the same control channel (control messages are handled in order). Only then is the request port handed
+/// out, so no resource exists before the watch is in place. False: the creator ended (or never answered)
+/// during the bootstrap — nothing was ever granted, the helper ends empty.
+Future<bool> _srConfirmCreatorWatch(SendPort creator) async {
+  final gone = Completer<void>();
+  final exitPort = RawReceivePort();
+  exitPort.handler = (_) {
+    exitPort.close();
+    if (!gone.isCompleted) gone.complete();
     _srCreatorGone = true;
-    _srCheckRetire();
+    _srOnCreatorExit();
   };
-  Isolate(creator).addOnExitListener(gone.sendPort);
-  srRawChanged = _srCheckRetire;
+  Isolate(creator).addOnExitListener(exitPort.sendPort);
+  final pong = ReceivePort();
+  Isolate(
+    creator,
+  ).ping(pong.sendPort, response: true, priority: Isolate.immediate);
+  final answer = await Future.any<Object?>([
+    pong.first,
+    gone.future.then((_) => 'gone'),
+    Future<Object?>.delayed(srBootstrapWait, () => 'silent'),
+  ]);
+  pong.close();
+  if (answer == true && !gone.isCompleted) return true;
+  exitPort.close();
+  return false;
 }
 
-/// After its creator exited: with nothing held at all the helper ends now; with only finished records it
-/// ends after [srRetireGrace] without requests; while it holds anything live it stays (a reclaim closes
-/// that first). The exit is observed like any other (HelperExitObserver), and no request is dropped while
-/// one is being handled.
+void _srOnCreatorExit() {
+  if (_srSelfCleanup) {
+    if (srHostQuiesced) return;
+    // Contract 3: the first synchronous step closes every entrance (open, reserve, SQL, cursor, raw).
+    srQuiesceHost();
+    unawaited(_srCleanUpAndEnd());
+  } else {
+    _srCheckRetire();
+  }
+}
+
+/// Contracts 3-6: close everything with the same close as an external reclaim (serialized with it), settle
+/// the raw workers (a running one is awaited until its own close or exit), hand the evidence to the app's
+/// observer and end only once it accepted it.
+Future<void> _srCleanUpAndEnd() async {
+  final record = await srSelfClose();
+  record['workers'] = await srRawQuiesceAll();
+  while (true) {
+    final port = _srEvidencePort;
+    // No observer: nothing outside relies on this helper's receipts.
+    if (port == null) break;
+    final ack = ReceivePort();
+    port.send(['prepare', srHostId, record, ack.sendPort]);
+    final ok = await ack.first.timeout(
+      const Duration(seconds: 5),
+      onTimeout: () => false,
+    );
+    ack.close();
+    if (ok == true) break;
+    await Future<void>.delayed(
+      const Duration(seconds: 5),
+    ); // keep the receipts until it is accepted
+  }
+  Isolate.current.kill(priority: Isolate.beforeNextEvent);
+}
+
+/// P9 (self-cleanup off): after its creator exited: with nothing held at all the helper ends now; with only
+/// finished records it ends after [srRetireGrace] without requests; while it holds anything live it stays.
 void _srCheckRetire() {
+  if (_srSelfCleanup) return;
   _srRetireTimer?.cancel();
   _srRetireTimer = null;
   if (!_srCreatorGone || _srInFlight > 0) return;
@@ -225,9 +307,17 @@ Future _isolate(List<dynamic> args) async {
 
   final sendPort = args[0] as SendPort;
   final ffiInit = (args[1] as SqfliteFfiInit?);
+  final creator = args.length > 2 ? args[2] as SendPort? : null;
+  _srSelfCleanup = args.length > 3 && args[3] == true;
 
   // Initialize with the FFI callback if provided
   ffiInit?.call();
+
+  srRawChanged = _srCheckRetire;
+  if (creator != null && !await _srConfirmCreatorWatch(creator)) {
+    ourReceivePort.close();
+    return; // nothing was granted: end empty (the creator sees the bootstrap fail)
+  }
 
   // tell whoever created us what port they can reach us on
   // (like giving them our phone number)
@@ -241,8 +331,12 @@ Future _isolate(List<dynamic> args) async {
     unawaited(() async {
       if (msg is Map && msg.containsKey('srControl')) {
         srControl = (msg['srControl'] as List).cast<Object?>();
-        final creator = msg['srCreator'];
-        if (creator is SendPort) _srWatchCreator(creator);
+        return;
+      }
+      if (msg is Map && msg['srEvidencePort'] is SendPort) {
+        _srEvidencePort = msg['srEvidencePort'] as SendPort;
+        final reply = msg['reply'];
+        if (reply is SendPort) reply.send(true);
         return;
       }
       if (msg is Map) {
