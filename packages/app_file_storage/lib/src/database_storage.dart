@@ -25,8 +25,9 @@ class DatabaseStorageBusy implements Exception {
   /// identifier-free count of lease holders by kind and owner
   /// (`connection_self`, `connection_other`, `connection_detached`, ...).
   final Map<String, Object?>? detail;
+  // 언제 풀릴지 약속하지 않는다: 없어진 화면이 남긴 연결은 실제로 닫힐 때까지 남는다(file-storage-c2.md).
   @override
-  String toString() => '자료를 사용 중이에요. 잠시 뒤 다시 시도해 주세요.';
+  String toString() => '지금은 자료를 사용 중이라 이 작업을 할 수 없어요.';
 }
 
 class _Token {

@@ -1,5 +1,5 @@
 // Reviewer(sol) gatedb-3995fa40 P3: a connection left open by another engine makes the personal backup
-// refuse with DatabaseStorageBusy. The settings screen must keep that plain reason ("자료를 사용 중이에요…")
+// refuse with DatabaseStorageBusy. The settings screen must keep that plain reason ("지금은 자료를 사용 중이라 이 작업을 할 수 없어요.")
 // instead of the generic file-save failure.
 import 'dart:io';
 import 'package:flutter/material.dart';
@@ -116,7 +116,11 @@ void main() {
           findsNothing,
           reason: '저장 위치·권한 문제로 오해하게 하지 않는다',
         );
-        expect(find.textContaining('자료를 사용 중'), findsOneWidget);
+        expect(
+          find.text('지금은 자료를 사용 중이라 이 작업을 할 수 없어요.'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('잠시 뒤'), findsNothing, reason: '풀릴 때를 약속하지 않는다');
       } finally {
         await t.pumpWidget(const SizedBox());
         await t.runAsync(() async {
