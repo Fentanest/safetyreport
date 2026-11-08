@@ -228,6 +228,34 @@ class OrphanReclaimBridgeTest {
         DatabaseBridge.detach("rx");DatabaseBridge.detach("me")
     }
 
+    @Test fun aClaimantThatDiesHoldingAHandedOverExchangeIsHandedOverAgain() {
+        // Astra 7절 7: the engine that took a dead exchange over dies before its recovery completed.
+        DatabaseBridge.attach("x");DatabaseBridge.attach("a");DatabaseBridge.attach("b")
+        val drain=call("x","dbDrain",mapOf("path" to db.path)) as String
+        val exchange=call("x","dbExchange",mapOf("token" to drain)) as String
+        DatabaseBridge.detach("x")
+        val ca=claim("a")
+        @Suppress("UNCHECKED_CAST") val toA=call("a","dbExchangeAdopt",mapOf("claimId" to ca["claimId"]!!,"owner" to "x","path" to db.path)) as Map<String,String>
+        assertEquals(mapOf("drain" to drain,"exchange" to exchange),toA)
+        call("a","dbReclaimDone",mapOf("claimId" to ca["claimId"]!!,"released" to 0)) // recovery refused: a keeps the scope
+        assertEquals("a holds it now, alive: nothing detached",emptyList<Any>(),detached())
+        try { call("b","dbConnect",mapOf("path" to db.path));fail("the held scope keeps admission closed") } catch (_: DatabaseCoordinator.Busy) {}
+        val cb=claim("b")
+        try { call("b","dbExchangeAdopt",mapOf("claimId" to cb["claimId"]!!,"owner" to "a","path" to db.path));fail("live claimant") } catch (_: IllegalStateException) {}
+        call("b","dbReclaimDone",mapOf("claimId" to cb["claimId"]!!))
+        DatabaseBridge.detach("a") // the claimant's engine is destroyed
+        val row=detached().single()
+        assertEquals("a",row["owner"]);assertEquals(true,row["exchange"]);assertEquals(0,row["borrowed"])
+        val cb2=claim("b")
+        @Suppress("UNCHECKED_CAST") val toB=call("b","dbExchangeAdopt",mapOf("claimId" to cb2["claimId"]!!,"owner" to "a","path" to db.path)) as Map<String,String>
+        assertEquals(toA,toB) // the same leases, never released in between
+        call("b","dbRelease",mapOf("token" to toB["exchange"]!!));call("b","dbRelease",mapOf("token" to toB["drain"]!!)) // recovered
+        call("b","dbReclaimDone",mapOf("claimId" to cb2["claimId"]!!,"released" to 2))
+        call("b","dbRelease",mapOf("token" to (call("b","dbConnect",mapOf("path" to db.path)) as String))) // admission resumed
+        assertEquals(emptyList<Any>(),detached())
+        DatabaseBridge.detach("b")
+    }
+
     @Test fun fileQueueBarrierTheOwnerStaysAttachedUntilItsQueuedFileWorkHasFinished() {
         DatabaseBridge.attach("pub");DatabaseBridge.attach("me")
         val drain=call("pub","dbDrain",mapOf("path" to db.path)) as String
