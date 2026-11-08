@@ -10,11 +10,13 @@ class SecureStorageRecoveryApp extends StatelessWidget {
     this.exit,
     this.reset,
     this.onRecovered,
+    this.recheck,
     this.readiness = SecureStorageReadiness.unavailable,
   });
 
   /// 시험 주입용.
   final Future<void> Function()? exit;
+  final Future<SecureStorageReadiness> Function()? recheck;
   final Future<void> Function()? reset;
   final Future<void> Function()? onRecovered;
   final SecureStorageReadiness readiness;
@@ -30,6 +32,7 @@ class SecureStorageRecoveryApp extends StatelessWidget {
       readiness: readiness,
       reset: reset,
       onRecovered: onRecovered,
+      recheck: recheck,
     ),
   );
 }
@@ -40,9 +43,13 @@ class SecureStorageRecoveryScreen extends StatefulWidget {
     this.exit,
     this.reset,
     this.onRecovered,
+    this.recheck,
     this.readiness = SecureStorageReadiness.unavailable,
   });
   final Future<void> Function()? exit;
+
+  /// 같은 자리에서 다시 확인한다(앱을 다시 열라고 하지 않는다). 시험 주입용.
+  final Future<SecureStorageReadiness> Function()? recheck;
   final Future<void> Function()? reset;
   final Future<void> Function()? onRecovered;
   final SecureStorageReadiness readiness;
@@ -56,6 +63,40 @@ class _SecureStorageRecoveryScreenState
     extends State<SecureStorageRecoveryScreen> {
   bool _busy = false;
   String? _error;
+  late SecureStorageReadiness _readiness = widget.readiness;
+
+  Future<void> _recheck() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final next =
+          await (widget.recheck ?? SecureStorageMigration.checkReady)();
+      // 원인을 특정할 수 있게 상태 이름만 남긴다(값·계정 없음).
+      debugPrint('SECURE_STORAGE recheck=${next.name}');
+      if (next == SecureStorageReadiness.ready) {
+        await widget.onRecovered?.call();
+        return;
+      }
+      if (!mounted) return;
+      setState(() {
+        _readiness = next;
+        _error = next == SecureStorageReadiness.unavailable
+            ? '다시 확인했지만 아직 저장된 정보를 읽지 못했어요. 저장된 자료는 그대로예요.'
+            : null;
+      });
+    } catch (_) {
+      debugPrint('SECURE_STORAGE recheck=error');
+      if (mounted) {
+        setState(
+          () => _error = '다시 확인하지 못했어요. 저장된 자료는 그대로예요.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
 
   Future<void> _confirmReset() async {
     final confirmed = await showDialog<bool>(
@@ -114,7 +155,7 @@ class _SecureStorageRecoveryScreenState
                     children: [
                       const SizedBox(height: 24),
                       Text(
-                        widget.readiness ==
+                        _readiness ==
                                 SecureStorageReadiness.reauthenticationRequired
                             ? '다시 로그인하고 커뮤니티를 다시 연결해야 해요'
                             : '저장된 로그인 정보를 읽지 못했어요',
@@ -122,14 +163,14 @@ class _SecureStorageRecoveryScreenState
                       ),
                       const SizedBox(height: 12),
                       Text(
-                        widget.readiness ==
+                        _readiness ==
                                 SecureStorageReadiness.reauthenticationRequired
                             ? '이전 버전의 로그인 정보를 이 버전에서 옮겨 올 수 없어요. '
                                   '카카오와 안전신문고에 다시 로그인하고 커뮤니티도 다시 연결해야 해요. '
                                   '아래 버튼으로 저장된 로그인 정보만 지운 뒤 다시 로그인해 주세요. '
                                   '신고 내용, 앱 설정, 휴대폰에 저장된 커뮤니티 자료는 그대로 남아요.'
                             : '저장된 정보를 확인하다 오류가 났어요. 저장된 자료를 지우지는 않았어요. '
-                                  '앱을 다시 열어 확인해 주세요. 계속 안 되면 앱을 지우거나 데이터를 초기화하지 말고 개발자에게 문의해 주세요.',
+                                  '아래 다시 확인을 눌러 주세요. 계속 안 되면 앱을 지우거나 데이터를 초기화하지 말고 개발자에게 문의해 주세요.',
                       ),
                     ],
                   ),
@@ -137,13 +178,21 @@ class _SecureStorageRecoveryScreenState
               ),
               const SizedBox(height: 16),
               if (_error != null) Text(_error!),
-              if (widget.readiness ==
+              if (_readiness ==
                   SecureStorageReadiness.reauthenticationRequired)
                 FilledButton(
                   onPressed: _busy ? null : _confirmReset,
                   child: Text(_busy ? '초기화 중…' : '저장된 로그인 정보 초기화하고 다시 로그인'),
                 ),
-              FilledButton(
+              if (_readiness == SecureStorageReadiness.unavailable) ...[
+                FilledButton(
+                  key: const Key('secureStorageRecheck'),
+                  onPressed: _busy ? null : _recheck,
+                  child: Text(_busy ? '확인 중…' : '다시 확인'),
+                ),
+                const SizedBox(height: 8),
+              ],
+              OutlinedButton(
                 onPressed: _busy
                     ? null
                     : () => (widget.exit ?? AppExit.closeThenPop)(),

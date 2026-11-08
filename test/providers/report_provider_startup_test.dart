@@ -38,7 +38,11 @@ void main() {
       expect(provider.isInitialized, isFalse);
       expect(calls, 1);
       expect(find.text('DB 준비가 늦어지고 있어요…'), findsOneWidget);
-      expect(find.text('조금 기다리거나 앱을 완전히 종료한 뒤 다시 열어 주세요.'), findsOneWidget);
+      expect(
+        find.text('시간이 걸리고 있어요. 기존 신고 내용은 그대로예요. 준비가 끝나면 자동으로 넘어가요.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('종료'), findsNothing, reason: '재시작 안내 금지');
       // An indefinitely pending open stays unready with an explanation. There
       // is no retry action that could spawn a parallel open/migration.
       await tester.pump(const Duration(minutes: 5));

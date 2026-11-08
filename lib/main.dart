@@ -95,6 +95,7 @@ import 'widgets/maintenance_status_bar.dart';
 import 'widgets/community_account_card.dart';
 import 'theme/sr_tokens.dart';
 import 'services/app_exit.dart';
+import 'community/diagnostics/runtime_diagnostics.dart';
 
 @pragma('vm:entry-point')
 Future<void> notificationBackgroundMain() => runNotificationBackground();
@@ -780,6 +781,11 @@ class _StartupLoadingScreenState extends State<StartupLoadingScreen> {
       return;
     }
     _noticeTimer ??= Timer(const Duration(seconds: 30), () {
+      // 원인을 바로 특정할 수 있게 남긴다(개인정보 없음). 안내는 기다림만 — 앱을 껐다 켜라고 하지 않는다.
+      RuntimeDiagnostics.startupDelayed(
+        upgrading: LocalDbService.upgradeRunning,
+        backgroundWork: LocalDbService.hasBackgroundWork,
+      );
       if (mounted) setState(() => _delayed = true);
     });
   }
@@ -814,7 +820,7 @@ class _StartupLoadingScreenState extends State<StartupLoadingScreen> {
               : null,
           details: [
             if (showOptimize) ...logs.take(3),
-            if (_delayed) '조금 기다리거나 앱을 완전히 종료한 뒤 다시 열어 주세요.',
+            if (_delayed) '시간이 걸리고 있어요. 기존 신고 내용은 그대로예요. 준비가 끝나면 자동으로 넘어가요.',
           ],
         );
       },
@@ -1149,6 +1155,14 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
     } catch (e, st) {
       final kind = classifyDbFailure(e);
       debugPrint('[rebuild-gate] prepare failed ($kind): $e\n$st');
+      unawaited(
+        DbFailureDiagnostics.record(
+          e,
+          st,
+          stage: DbFailureStage.rebuildCheck,
+          dbPath: LocalDbService.getDbPath,
+        ),
+      );
       if (kind == DbFailureKind.other) {
         _failureKind = kind;
         rethrow;
@@ -1165,6 +1179,14 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
       } catch (e2, st2) {
         _failureKind = classifyDbFailure(e2);
         debugPrint('[rebuild-gate] retry failed ($_failureKind): $e2\n$st2');
+        unawaited(
+          DbFailureDiagnostics.record(
+            e2,
+            st2,
+            stage: DbFailureStage.rebuildCheck,
+            dbPath: LocalDbService.getDbPath,
+          ),
+        );
         rethrow;
       }
     }
@@ -1284,6 +1306,7 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
           return RebuildPrepareFailureScreen(
             kind: _failureKind,
             detail: describeDbFailure(snap.error),
+            cause: plainDbFailureCause(snap.error),
             exiting: _exiting,
             onRetry: _retry,
             onEnter: widget.onDone,

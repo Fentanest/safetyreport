@@ -11,8 +11,8 @@ enum DbFailureKind {
   /// 저장공간 부족(SQLITE_FULL, ENOSPC). 임시 파일을 정리하면 풀릴 수 있다.
   storageFull,
 
-  /// 다른 연결이 쓰기 잠금을 쥐고 있다(SQLITE_BUSY·SQLITE_LOCKED). 같은 프로세스의 멈춘 백그라운드 작업이면
-  /// 앱을 완전히 종료해야 풀린다.
+  /// 다른 연결이 쓰기 잠금을 쥐고 있다(SQLITE_BUSY·SQLITE_LOCKED). 없어진 화면·작업이 남긴 미완료 쓰기면
+  /// SQL 단계에서 그 작업 공간이 닫게 한 뒤 다시 시도한다(B단계 회수).
   locked,
 
   /// 다른 화면·작업이 남긴 연결이 DB를 쓰고 있어 파일 단위 작업을 할 수 없다([DatabaseStorageBusy]).
@@ -70,7 +70,7 @@ String describeDbFailure(
       DbFailureKind.locked => 'DB가 다른 작업에서 사용 중이에요. 잠시 뒤 다시 시도해 주세요.',
       DbFailureKind.storageFull => '저장공간이 부족해 DB를 준비하지 못했어요. 휴대폰 공간을 비워 주세요.',
       DbFailureKind.inUse => '$error',
-      DbFailureKind.other => 'DB를 준비하지 못했어요. 앱을 다시 실행한 뒤 시도해 주세요.',
+      DbFailureKind.other => '${plainDbFailureCause(error)} 다시 시도해 주세요.',
     };
   }
   var text = '${error.runtimeType}: $error';
@@ -82,7 +82,37 @@ String describeDbFailure(
   return text;
 }
 
-enum DbFailureStage { startupOpen, standaloneLogin, relogin }
+enum DbFailureStage { startupOpen, standaloneLogin, relogin, rebuildCheck }
+
+/// 원인을 쉬운 말로(한 문장). 앱을 껐다 켜라는 안내는 하지 않는다 — 회복은 그 자리의 다시 시도·다시 확인이 한다.
+/// 경로·SQL·계정 같은 값은 넣지 않는다.
+String plainDbFailureCause(Object? error) {
+  switch (classifyDbFailure(error)) {
+    case DbFailureKind.storageFull:
+      return '휴대폰 저장공간이 부족해요.';
+    case DbFailureKind.locked:
+      return '다른 작업이 신고 내용을 쓰고 있어요.';
+    case DbFailureKind.inUse:
+      return '지금은 자료를 사용 중이에요.';
+    case DbFailureKind.other:
+      break;
+  }
+  if (error is DatabaseException) {
+    final code = error.getResultCode();
+    switch (code == null ? null : code & 0xff) {
+      case 11 || 26:
+        return '신고 내용 파일이 손상됐을 수 있어요.';
+      case 3 || 8 || 14 || 23:
+        return '신고 내용 파일을 열지 못했어요.';
+      case 10:
+        return '휴대폰 저장소에서 읽거나 쓰는 중 오류가 났어요.';
+    }
+    return '신고 내용 파일을 다루다 오류가 났어요.';
+  }
+  if (error is FileSystemException) return '신고 내용 파일을 읽거나 쓰지 못했어요.';
+  if (error is FormatException) return '신고 내용 복구 기록을 읽지 못했어요.';
+  return '알 수 없는 문제로 확인하지 못했어요.';
+}
 
 /// Only fixed labels reach the message. The exception (including SQL parameters)
 /// never goes into developer.log's message or error argument.

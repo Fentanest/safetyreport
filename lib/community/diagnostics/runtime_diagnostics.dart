@@ -439,6 +439,25 @@ class RuntimeDiagnostics {
     } catch (_) {}
   }
 
+  /// The startup splash waited 30s for the personal DB (no restart advice is shown; this names why).
+  static void startupDelayed({
+    required bool upgrading,
+    required bool backgroundWork,
+  }) {
+    if (!enabled) return;
+    try {
+      final line =
+          '$tag ${jsonEncode({'v': 1, 'pid': pid, 'source': _source, 'seq': ++_sequence, 'event': 'localDb', 'stage': 'startup_delayed', 'upgrading': upgrading, 'background_work': backgroundWork})}';
+      final output = sink;
+      if (output != null) {
+        output(line);
+      } else {
+        // ignore: avoid_print
+        print(line);
+      }
+    } catch (_) {}
+  }
+
   /// Closed, identifier-free worker/network facts. No queue or account scope
   /// hash is accepted here; process/isolate source is the existing SR_U2 tag.
   static void backgroundCheck(
