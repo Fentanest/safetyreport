@@ -85,6 +85,42 @@ class DatabaseStorage {
   static final Map<DatabaseFactory, DatabaseFactory> _decorated = {};
   static final Map<DatabaseFactory, Map<Object, _Handle>> _handles = {};
   static Future<void> Function(String path)? onDrain;
+
+  /// Reclaims leases left on [family] by destroyed engines, after their own
+  /// SQLite helper acknowledged closing every handle (app side, B단계 c').
+  /// Returns true when something was released, so the refused step is tried
+  /// once more. Never called for a live engine's lease.
+  static Future<bool> Function(String family)? reclaimOrphans;
+
+  static Future<bool> _reclaim(String family) async {
+    final reclaim = reclaimOrphans;
+    if (reclaim == null || family.isEmpty) return false;
+    try {
+      return await reclaim(family);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// This engine's lease owner id (Android). Names its SQLite helper port.
+  static Future<String?> engineOwner() async =>
+      Platform.isAndroid ? await _call('dbOwner', {}) as String? : null;
+
+  /// Destroyed engines still holding leases on [path]'s family:
+  /// `{owner, handles: [helper db ids], provable}`.
+  static Future<List<Map<String, Object?>>> detachedOwners(String path) async {
+    if (!Platform.isAndroid) return const [];
+    final rows = await _call('dbDetachedOwners', {'path': path}) as List;
+    return [
+      for (final r in rows)
+        {for (final e in (r as Map).entries) '${e.key}': e.value},
+    ];
+  }
+
+  /// Releases [owner]'s leases on [path]'s family. Native refuses a live
+  /// (attached) owner or one whose leases are not all tied to closed handles.
+  static Future<int> releaseDetached(String owner, String path) async =>
+      await _call('dbReleaseDetached', {'owner': owner, 'path': path}) as int;
   static bool _listening = false;
   static Future<dynamic> _call(
     String method,
@@ -140,7 +176,7 @@ class DatabaseStorage {
 
   static Map<String, _Exchange> get _scopes =>
       (Zone.current[_scopeKey] as Map<String, _Exchange>?) ?? const {};
-  static Future<_Token> _connect(String path) async {
+  static Future<_Token> _connect(String path, {String? role}) async {
     final r = await resolve(path);
     if (r.family.isEmpty) return _Token('', null, 'connection');
     final scope = _scopes[r.family];
@@ -157,7 +193,7 @@ class DatabaseStorage {
     if (Platform.isAndroid) {
       return _Token(
         r.family,
-        await _call('dbConnect', {'path': r.family}),
+        await _connectAndroid(r.family, role),
         'connection',
       );
     }
@@ -170,6 +206,17 @@ class DatabaseStorage {
       );
     } finally {
       _LinuxLocks.release(gate);
+    }
+  }
+
+  static Future<Object?> _connectAndroid(String family, String? role) async {
+    final args = {'path': family, 'role': ?role};
+    try {
+      return await _call('dbConnect', args);
+    } on DatabaseStorageBusy {
+      // A destroyed engine may hold the open admission (drain) — reclaim once.
+      if (!await _reclaim(family)) rethrow;
+      return _call('dbConnect', args);
     }
   }
 
@@ -209,13 +256,14 @@ class DatabaseStorage {
       return body();
     }
     final drain = Platform.isAndroid
-        ? _Token(r.family, await _call('dbDrain', {'path': r.family}), 'drain')
+        ? _Token(r.family, await _drainAndroid(r.family), 'drain')
         : _Token(r.family, _LinuxLocks.acquire(r.family, 0, false), 'drain');
     _Token? exchange;
     bool closed = false;
     try {
       if (Platform.isAndroid) {
         final until = DateTime.now().add(const Duration(seconds: 5));
+        var reclaimTried = false;
         while (true) {
           try {
             exchange = _Token(
@@ -225,6 +273,12 @@ class DatabaseStorage {
             );
             break;
           } on DatabaseStorageBusy {
+            // Live engines get databaseDrain and close; a destroyed engine's
+            // handle can only be closed by its own helper (reclaim, once).
+            if (!reclaimTried) {
+              reclaimTried = true;
+              if (await _reclaim(r.family)) continue;
+            }
             if (DateTime.now().isAfter(until)) rethrow;
             await Future<void>.delayed(const Duration(milliseconds: 20));
           }
@@ -268,6 +322,15 @@ class DatabaseStorage {
     }
   }
 
+  static Future<Object?> _drainAndroid(String family) async {
+    try {
+      return await _call('dbDrain', {'path': family});
+    } on DatabaseStorageBusy {
+      if (!await _reclaim(family)) rethrow;
+      return _call('dbDrain', {'path': family});
+    }
+  }
+
   static Future<bool> isExclusive(String path) async {
     final r = await resolve(path);
     return _scopes.containsKey(r.family);
@@ -277,7 +340,7 @@ class DatabaseStorage {
     String path,
     Future<T> Function() body,
   ) async {
-    final connection = await _connect(path);
+    final connection = await _connect(path, role: 'activity');
     late _Token guard;
     try {
       guard = await _write(connection);
@@ -468,6 +531,14 @@ class DatabaseStorage {
           final handle = _Handle(connection)..transaction = guard;
           map[id] = handle;
           registered = true;
+          // Tie the native connection lease to this helper db id, so a
+          // destroyed engine's handle can be closed by its helper and only
+          // then released (reclaim). An untagged lease stays fail-closed.
+          if (Platform.isAndroid && connection.id != null) {
+            try {
+              await _call('dbTag', {'token': connection.id, 'sqliteId': id});
+            } catch (_) {}
+          }
           connection.borrowed?.handles[(backend, id)] = () async {
             await _invoke(backend, 'closeDatabase', {'id': id});
           };
@@ -509,7 +580,12 @@ class DatabaseStorage {
     final guard = existing ?? await _write(h.connection);
     var retained = existing != null;
     try {
-      final result = await port.invokeMethod<dynamic>(method, arguments);
+      final result = await _invokeSql(
+        port,
+        method,
+        arguments,
+        h.connection.family,
+      );
       if (begin) {
         h.transaction = guard;
         retained = true;
@@ -536,6 +612,32 @@ class DatabaseStorage {
       if (!retained) await guard.close();
     }
   }
+}
+
+/// SQL that waited out busy_timeout on a lock may be held by a destroyed
+/// engine's uncommitted transaction (its helper isolate lives on). Reclaim
+/// once — only that engine's handles, closed by its own helper — and retry.
+Future<dynamic> _invokeSql(
+  SqfliteInvokeHandler port,
+  String method,
+  Object? arguments,
+  String family,
+) async {
+  try {
+    return await port.invokeMethod<dynamic>(method, arguments);
+  } catch (e) {
+    if (!_isLocked(e) || !await DatabaseStorage._reclaim(family)) rethrow;
+    return port.invokeMethod<dynamic>(method, arguments);
+  }
+}
+
+bool _isLocked(Object e) {
+  if (e is DatabaseException) {
+    final code = e.getResultCode();
+    if (code == 5 || code == 6) return true;
+  }
+  final text = e.toString();
+  return text.contains('database is locked') || text.contains('SQLITE_BUSY');
 }
 
 class _CoordinatedFactory with SqfliteDatabaseFactoryMixin {

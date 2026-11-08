@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show SystemNavigator;
 
 import '../theme/app_theme.dart';
 import '../services/secure_storage_migration.dart';
+import '../services/app_exit.dart';
 
 class SecureStorageRecoveryApp extends StatelessWidget {
   const SecureStorageRecoveryApp({
@@ -146,7 +146,7 @@ class _SecureStorageRecoveryScreenState
               FilledButton(
                 onPressed: _busy
                     ? null
-                    : () => (widget.exit ?? () => SystemNavigator.pop())(),
+                    : () => (widget.exit ?? AppExit.closeThenPop)(),
                 child: const Text('앱 종료'),
               ),
             ],

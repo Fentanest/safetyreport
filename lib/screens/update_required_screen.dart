@@ -1,12 +1,12 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:in_app_update/in_app_update.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../community/update_requirement.dart';
 import '../services/community_auth_service.dart';
+import '../services/app_exit.dart';
 
 /// 필수 버전 잠금 화면(CLIENT-RULES 6절·11절 문구). 로컬 자료는 지우지 않는다.
 ///
@@ -177,7 +177,7 @@ class _UpdateRequiredScreenState extends State<UpdateRequiredScreen> {
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) SystemNavigator.pop();
+        if (!didPop) AppExit.closeThenPop();
       },
       child: Scaffold(
         key: const Key('updateRequiredScreen'),

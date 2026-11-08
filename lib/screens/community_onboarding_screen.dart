@@ -4,7 +4,6 @@ import '../community/v3/client.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../community/gate/community_account_client.dart';
@@ -18,6 +17,7 @@ import '../widgets/community_candidate_confirmation.dart';
 import '../theme/sr_colors.dart';
 import '../theme/sr_tokens.dart';
 import '../widgets/sr_snack_bar.dart';
+import '../services/app_exit.dart';
 
 /// 필수 게이트 온보딩: `[필수] 카카오 인증` + `[필수] 신고내용 공유 동의`.
 ///
@@ -535,7 +535,7 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
     if (widget.returnable) {
       Navigator.of(context).maybePop();
     } else {
-      SystemNavigator.pop();
+      AppExit.closeThenPop();
     }
   }
 
@@ -548,7 +548,7 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
           if (widget.onBackToModeSelection != null) {
             widget.onBackToModeSelection!();
           } else {
-            SystemNavigator.pop();
+            AppExit.closeThenPop();
           }
         }
       },

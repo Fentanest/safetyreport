@@ -94,6 +94,7 @@ import 'widgets/report_detail_sheet.dart';
 import 'widgets/maintenance_status_bar.dart';
 import 'widgets/community_account_card.dart';
 import 'theme/sr_tokens.dart';
+import 'services/app_exit.dart';
 
 @pragma('vm:entry-point')
 Future<void> notificationBackgroundMain() => runNotificationBackground();
@@ -1196,6 +1197,7 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
       await injected();
       return;
     }
+    await AppExit.closeDatabaseBeforeExit();
     await SystemNavigator.pop();
     exit(0);
   }

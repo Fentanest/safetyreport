@@ -71,3 +71,13 @@ Dart 임시 허용 43개를 제거하고 native C 63개는 byte 그대로 둔다
 - 부수 효과: 백그라운드 작업이 개인 DB를 열 때 메인 화면의 연결을 닫게 하던 drain 요청이 평상시에는 생기지 않는다.
 - 닫기(`closeDatabase`)는 lease 확인이 실패해도 진행한다. 거절하면 handle과 lease가 프로세스 끝까지 남는다.
 - 진단: Busy details(막힌 단계·range·보유 현황 종류×self/other/detached·최대 나이 초)와 `SR_U2 {"event":"localDb"}`, engine 종료 때 `SR_U2 {"event":"dbLease","stage":"engine_detached","orphaned":n}`.
+
+## 고아 연결 회수 (B단계, 2026-11-08)
+
+- **사실(실기기 S20·소스):** engine destroy는 root isolate만 끝낸다. sqflite_common_ffi helper isolate는 살아남아 SQLite handle·미커밋 transaction을 쥔다. helper가 끝날 때에만 그 isolate의 NativeFinalizer가 `sqlite3_close_v2`를 부른다(onExit 전에). 주의: engine `runtime/dart_isolate.h:45–46·147–148` 주석 "When the root isolate dies, all isolates in its group are terminated"는 이 버전(af7e796e)·Dart VM(b530c21f)의 구현과 다르다 — 구현은 root만 `Dart_ShutdownIsolate`하고 group은 마지막 isolate가 끝날 때만 내린다. 주석을 믿고 detach 때 lease를 풀지 않는다.
+- **(a) 고아를 만들지 않기:** 앱이 스스로 닫는 곳(첫 화면 뒤로·X, 필수 업데이트 화면 뒤로, 보안 저장소 복구 '앱 종료', main `_exit`)은 `AppExit`이 `LocalDbService.closeDb()`의 실제 닫기 확인을 최대 3초 기다린 뒤 닫는다. 백그라운드 작업이 DB를 쓰는 중이면 빠른 확인이 불가능하므로 기다리지 않는다. 넘기면 예전처럼 닫는다.
+- **(c') 회수:** 각 engine의 helper 요청 port를 그 engine의 lease 소유자 UUID 이름으로 `IsolateNameServer`에 등록한다(`OwnerHelperPortServer`, lookup은 항상 null — engine마다 helper 하나는 그대로). 연결 lease는 열기 응답 뒤 helper의 db id로 표시한다(`dbTag`), `readActivity` 연결은 handle 없는 표시(`activity`).
+  - 교환(`dbExchange`)·drain·연결이 Busy이거나 SQL이 잠금 오류(SQLITE_BUSY/LOCKED)로 끝나면 `DatabaseStorage.reclaimOrphans`(앱 `OrphanDbRecovery.reclaim`)를 한 번 부른다(프로세스당 한 번에 하나).
+  - native `detachedOwners(family)`: 없어진 engine마다 handle id 목록과 `provable`(표시 안 된 연결=열기 도중, 또는 drain/exchange=교환 도중이면 false).
+  - provable인 owner마다: 이름으로 helper port 조회 → ping 2초 → 그 helper에 `closeDatabase(id)`(handle마다 2초, 미커밋 transaction은 rollback; "not found"는 이미 닫힘) → 모두 확인되면 native `releaseDetached(owner, family)`가 그 owner의 그 family lease만 해제(쓰기 → 연결). 살아 있는(attached) owner·다른 family·provable 아닌 owner는 native가 거절한다. 실패하면 그대로 둔다(다음 Busy에서 다시 시도).
+  - 해제했으면 막혔던 단계를 한 번 더 시도한다. 진단 `SR_U2 {"event":"dbLease","stage":"orphan_closed"|"orphan_kept","owners","handles","skipped","ms"}` — 이름·경로·계정 없음.

@@ -15,7 +15,9 @@ import java.util.UUID
  * an orphan does not stop another engine from opening the DB (LocalDbService._open).
  */
 internal object DatabaseBridge {
-    private data class Held(val path: File,val value: Closeable,val owner:String,val at:Long)
+    /** [tag]: "handle:<sqflite helper db id>" for a SQLite handle's connection lease (set by dbTag after the
+     * open reply), "activity" for a readActivity guard without a handle, null while an open is in flight. */
+    private data class Held(val path: File,val value: Closeable,val owner:String,val at:Long,var tag:String?=null)
     private val held=mutableMapOf<String,Held>()
     private val attached=mutableSetOf<String>()
     private fun kind(value:Closeable)=when(value){is DatabaseCoordinator.Connection->"connection";is DatabaseCoordinator.Write->"write";is DatabaseCoordinator.Drain->"drain";is DatabaseCoordinator.Exchange->"exchange";else->"other"}
@@ -25,6 +27,32 @@ internal object DatabaseBridge {
     @Synchronized fun detach(owner:String):Int {
         attached.remove(owner)
         return held.values.count { it.owner==owner }
+    }
+    /** Destroyed engines that still hold leases on [path]'s family, with the helper db ids of their SQLite
+     * handles. `provable` is false when some lease cannot be tied to a handle we can close (an untagged
+     * connection = open in flight, or a drain/exchange whose borrowed handles have no own lease). */
+    @Synchronized fun detachedOwners(family:File):List<Map<String,Any>> {
+        val byOwner=held.values.filter { it.path==family && it.owner !in attached }.groupBy { it.owner }
+        return byOwner.map { (owner,leases) ->
+            val handles=leases.mapNotNull { it.tag?.removePrefix("handle:")?.takeIf { _ -> it.tag!!.startsWith("handle:") }?.toIntOrNull() }
+            val untagged=leases.count { it.value is DatabaseCoordinator.Connection && it.tag==null }
+            val exchange=leases.any { it.value is DatabaseCoordinator.Drain || it.value is DatabaseCoordinator.Exchange }
+            mapOf("owner" to owner,"handles" to handles,"provable" to (untagged==0 && !exchange))
+        }
+    }
+    /** After the destroyed engine's own helper isolate acknowledged closing every handle listed by
+     * [detachedOwners], release that owner's leases on this family (writes first). Never touches an
+     * attached (live) engine, another family, or an owner whose leases are not all provable. */
+    @Synchronized fun releaseDetached(owner:String,family:File):Int {
+        if(owner in attached) throw IllegalStateException("database_owner_attached")
+        val mine=held.filterValues { it.owner==owner && it.path==family }
+        if(mine.values.any { (it.value is DatabaseCoordinator.Connection && it.tag==null) || it.value is DatabaseCoordinator.Drain || it.value is DatabaseCoordinator.Exchange }) throw IllegalStateException("database_orphan_unprovable")
+        val order=listOf("write","connection","other")
+        var released=0
+        for((id,h) in mine.entries.sortedBy { order.indexOf(kind(it.value.value)).let { i -> if(i<0) 2 else i } }) {
+            h.value.close();held.remove(id);released++
+        }
+        return released
     }
     /** Identifier-free picture of who holds leases, for the Busy diagnostic. */
     @Synchronized fun holders(owner:String):Map<String,Any> {
@@ -60,7 +88,12 @@ internal object DatabaseBridge {
                 mapOf("path" to file.canonicalPath,"family" to (family?.path?:""))
             }
             "dbConnect" -> {val p=family(context,path().path)?:error("database_scope");val connection=NativeStorage.personalDatabaseCoordinator(context,p.name).openConnection()
-                try { NativeStorage.quarantineFiles(context,p.path).beforeOpen(connection);add(p,connection) } catch(e:Exception){connection.close();throw e}}
+                try { NativeStorage.quarantineFiles(context,p.path).beforeOpen(connection);add(p,connection).also { if(args["role"]=="activity") held[it]!!.tag="activity" } } catch(e:Exception){connection.close();throw e}}
+            "dbTag" -> {val t=token();check(t.owner==owner && t.value is DatabaseCoordinator.Connection && t.tag==null){"database_tag"}
+                t.tag="handle:"+(args["sqliteId"] as Number).toInt();null}
+            "dbOwner" -> owner
+            "dbDetachedOwners" -> {val p=family(context,path().path)?:error("database_scope");detachedOwners(p)}
+            "dbReleaseDetached" -> {val p=family(context,path().path)?:error("database_scope");releaseDetached(args["owner"] as String,p)}
             "dbCheckExclusiveOpen" -> {val t=token();(t.value as DatabaseCoordinator.Exchange).checkFor(t.path)
                 val decision=NativeStorage.quarantineFiles(context,t.path.path).recoverBeforeOpen(t.value)
                 check(decision.status in setOf("clean","clean_with_archive")){decision.status};null}
