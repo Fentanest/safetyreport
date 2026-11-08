@@ -54,7 +54,12 @@ internal object DatabaseBridge {
         claims.remove(family)
         // A negative count: the claimant only waited for another caller and ran nothing; that caller's
         // result stays the family's result (Reviewer(sol) b21-c97b3db0 P2).
-        if(released>=0) results[family]=mapOf("operationId" to claim.operationId,"released" to released,"at" to System.currentTimeMillis())
+        // Each finished run raises the family's revision; releasedTotal only grows, so a waiter compares its
+        // snapshot (taken before it asked for the claim) and sees any recovery in between.
+        if(released>=0) { val previous=results[family]
+            results[family]=mapOf("operationId" to claim.operationId,"released" to released,"at" to System.currentTimeMillis(),
+                "revision" to ((previous?.get("revision") as Int?) ?: 0)+1,
+                "releasedTotal" to ((previous?.get("releasedTotal") as Int?) ?: 0)+released) }
     }
     @Synchronized fun claimResult(family:File):Map<String,Any>? = results[family]
 

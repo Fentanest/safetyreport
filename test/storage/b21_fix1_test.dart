@@ -386,6 +386,16 @@ void main() {
           reason: 'an old result from before the wait is not this round',
         );
 
+        // A recovery followed by a later empty round while we waited: the running total still shows it.
+        calls = 0;
+        final ended = _WaitThenFree();
+        OrphanDbRecovery.claims = ended;
+        OrphanDbRecovery.familyResult = (_) async => ++calls == 1
+            ? {'revision': 4, 'released': 1, 'releasedTotal': 5}
+            : {'revision': 6, 'released': 0, 'releasedTotal': 7};
+        expect(await OrphanDbRecovery.reclaim(path), isTrue);
+        expect(ended.released, [OrphanDbRecovery.noRun]);
+
         // An inherited claim runs the reclaim even though a newer result exists.
         final d = await _engine(path, 'o-inherited');
         final src2 = _Receipts([

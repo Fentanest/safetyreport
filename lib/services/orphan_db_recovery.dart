@@ -333,14 +333,18 @@ class _NameServerClaims implements ReclaimClaims {
   static Map<String, Object?>? result(String family) {
     final n = _rounds(family);
     if (n == 0) return null;
+    bool released(int i) =>
+        IsolateNameServer.lookupPortByName('${_round(family, i)}.released') !=
+        null;
+    var total = 0;
+    for (var i = 1; i <= n; i++) {
+      if (released(i)) total++;
+    }
     return {
       'operationId': 'round-$n',
-      'at': n,
-      'released':
-          IsolateNameServer.lookupPortByName('${_round(family, n)}.released') ==
-              null
-          ? 0
-          : 1,
+      'revision': n,
+      'released': released(n) ? 1 : 0,
+      'releasedTotal': total,
     };
   }
 }
@@ -385,31 +389,28 @@ class OrphanDbRecovery {
   }
 
   static Future<bool> _claimed(String family) async {
+    // Snapshot the family result BEFORE asking for the claim (Reviewer(sol) fd01b2d3 P2): a holder that
+    // finishes between our Busy and a later lookup must count as "finished while we waited".
+    final before = await _familyResult(family);
     var claim = await claims.acquire(family);
     if (claim == null) {
-      final before = await _familyResult(family);
       final until = DateTime.now().add(claimWait);
       while (claim == null && DateTime.now().isBefore(until)) {
         await Future<void>.delayed(const Duration(milliseconds: 50));
         claim = await claims.acquire(family);
       }
       if (claim == null) return false;
-      // The caller we waited for finished this family (a new result since we started waiting): its result
-      // answers us. An inherited claim (that caller died mid-way) or an unknown outcome is not finished:
-      // run the reclaim with it — same operation id, so the helper answers with its stored receipt
-      // (Reviewer(sol) b21-c97b3db0 P2: never close an inherited operation with 0).
+      // The caller we waited for finished this family (a newer result revision than our snapshot): its
+      // result answers us. An inherited claim (that caller died mid-way) or an unknown outcome is not
+      // finished: run the reclaim with it — same operation id, so the helper answers with its stored
+      // receipt (never close an inherited operation with 0).
       final after = await _familyResult(family);
-      final finished =
-          !claim.takeover &&
-          after != null &&
-          (before == null ||
-              after['operationId'] != before['operationId'] ||
-              after['at'] != before['at']);
-      if (finished) {
+      if (!claim.takeover && after != null && _newer(after, before)) {
         try {
           await claims.release(claim, noRun); // keeps that caller's result
         } catch (_) {}
-        return ((after['released'] as num?) ?? 0) > 0;
+        // Anything released since our snapshot (the running total only grows) is worth one retry.
+        return _total(after) > (before == null ? 0 : _total(before));
       }
     }
     var released = 0;
@@ -423,10 +424,25 @@ class OrphanDbRecovery {
     }
   }
 
+  /// A family result's revision (native counts up on every finished run; older maps: `at`).
+  static Object? _revision(Map<String, Object?> r) => r['revision'] ?? r['at'];
+
+  /// Tokens released by this family's runs so far (only grows; older maps: the last run's count).
+  static num _total(Map<String, Object?> r) =>
+      (r['releasedTotal'] ?? r['released'] ?? 0) as num;
+
+  static bool _newer(Map<String, Object?> after, Map<String, Object?>? before) {
+    if (before == null) return true;
+    final a = _revision(after), b = _revision(before);
+    if (a is num && b is num) return a > b;
+    return a != b || after['operationId'] != before['operationId'];
+  }
+
   /// Released count for a claim that ran nothing: the family's previous result stays.
   static const noRun = -1;
 
-  /// The family's last finished reclaim on native (`{operationId, released, at}`); null where unknown.
+  /// The family's last finished reclaim (`{operationId, released, revision, releasedTotal}`; native keeps it,
+  /// host keeps IsolateNameServer round names); null where unknown.
   @visibleForTesting
   static Future<Map<String, Object?>?> Function(String family) familyResult =
       (family) async => Platform.isAndroid
@@ -462,78 +478,97 @@ class OrphanDbRecovery {
         skipped++;
         continue;
       }
-      final port = lookupHelper(owner);
-      final helper = port == null ? null : SqfliteIsolate(sendPort: port);
-      if (helper == null || !await helper.ping(timeout: step)) {
-        // No answering helper: only an exit the observer recorded proves its handles closed.
-        final (released, handlesClosed) = await _byObservedExit(
-          receiptSource,
-          claim,
-          owner,
-          family,
-          handles,
-        );
-        releasedTokens += released;
-        closedHandles += handlesClosed;
-        if (released > 0) {
-          closedOwners++;
+      // Observed exits first, per host, whatever the owner's current helper does (Reviewer(sol) fd01b2d3
+      // P2): one owner can have handles on several helpers (a new helper after the first one ended).
+      final (exitReleased, exitClosed, exitedHosts) = await _byObservedExit(
+        receiptSource,
+        claim,
+        owner,
+        family,
+        handles,
+      );
+      releasedTokens += exitReleased;
+      closedHandles += exitClosed;
+      var ownerReleased = exitReleased;
+      var kept = false;
+      final live = [
+        for (final h in handles)
+          if (!(h is Map && exitedHosts.contains(h['host']))) h,
+      ];
+      if (live.isNotEmpty) {
+        final port = lookupHelper(owner);
+        final helper = port == null ? null : SqfliteIsolate(sendPort: port);
+        if (helper == null || !await helper.ping(timeout: step)) {
+          kept =
+              true; // no answering helper and no recorded exit for these hosts
         } else {
-          skipped++;
+          try {
+            final host =
+                (await helper
+                            .handle(const FfiMethodCall('srHost'))
+                            .timeout(step)
+                        as Map)['hostId']
+                    as String;
+            // Handles listed for another helper (another host id) are not this helper's to close.
+            final ids = <int>[
+              for (final h in live)
+                if (h is int)
+                  h
+                else if (h is Map && h['host'] == host)
+                  h['id'] as int,
+            ];
+            if (ids.length < live.length) {
+              kept =
+                  true; // handles of hosts that neither answer nor have a recorded exit
+            }
+            if (ids.isNotEmpty) {
+              final receipt =
+                  await helper
+                          .handle(
+                            FfiMethodCall('srQuiesceClose', {
+                              'operationId': '${claim.operationId}:$owner',
+                              'family': family,
+                              'ids': ids,
+                            }),
+                          )
+                          .timeout(closeStep)
+                      as Map;
+              if (receipt['hostId'] != host) {
+                kept = true;
+              } else {
+                final status = receipt['status'] as Map;
+                final closed = [
+                  for (final id in ids)
+                    if (status['$id'] == 'closed' ||
+                        status['$id'] == 'closed_before')
+                      id,
+                ];
+                closedHandles += closed.length;
+                final released = receiptSource != null
+                    ? await receiptSource.finish(
+                        claim,
+                        owner,
+                        family,
+                        host,
+                        closed,
+                      )
+                    : (closed.length == ids.length && !kept
+                          ? await source.releaseDetached(owner, family)
+                          : 0);
+                releasedTokens += released;
+                ownerReleased += released;
+                if (closed.length < ids.length) kept = true;
+              }
+            }
+          } catch (_) {
+            // No receipt (timeout, lost reply, refused): nothing is released; the same operation id
+            // asks the helper again on the next attempt and gets the stored receipt.
+            kept = true;
+          }
         }
-        continue;
       }
-      try {
-        final host =
-            (await helper.handle(const FfiMethodCall('srHost')).timeout(step)
-                    as Map)['hostId']
-                as String;
-        // Handles listed for another helper (another host id) are not this helper's to close.
-        final ids = <int>[
-          for (final h in handles)
-            if (h is int)
-              h
-            else if (h is Map && h['host'] == host)
-              h['id'] as int,
-        ];
-        if (ids.isEmpty) {
-          skipped++;
-          continue;
-        }
-        final receipt =
-            await helper
-                    .handle(
-                      FfiMethodCall('srQuiesceClose', {
-                        'operationId': '${claim.operationId}:$owner',
-                        'family': family,
-                        'ids': ids,
-                      }),
-                    )
-                    .timeout(closeStep)
-                as Map;
-        if (receipt['hostId'] != host) {
-          skipped++;
-          continue;
-        }
-        final status = receipt['status'] as Map;
-        final closed = [
-          for (final id in ids)
-            if (status['$id'] == 'closed' || status['$id'] == 'closed_before')
-              id,
-        ];
-        closedHandles += closed.length;
-        final released = receiptSource != null
-            ? await receiptSource.finish(claim, owner, family, host, closed)
-            : (closed.length == ids.length
-                  ? await source.releaseDetached(owner, family)
-                  : 0);
-        releasedTokens += released;
-        if (released > 0) closedOwners++;
-        if (closed.length < ids.length) skipped++;
-      } catch (_) {
-        // No receipt (timeout, lost reply, refused): nothing is released; the same operation id
-        // asks the helper again on the next attempt and gets the stored receipt.
-        skipped++;
-      }
+      if (ownerReleased > 0) closedOwners++;
+      if (kept || ownerReleased == 0) skipped++;
     }
     _emit(
       closedOwners > 0 ? 'orphan_closed' : 'orphan_kept',
@@ -548,14 +583,14 @@ class OrphanDbRecovery {
   /// For each host whose exit [HelperExitObserver] recorded, every handle listed for it closed with it (the
   /// exiting isolate's native finalizers finalize its statements and close its handles). Other hosts, and
   /// hosts merely silent or unknown to the observer, stay held.
-  static Future<(int, int)> _byObservedExit(
+  static Future<(int, int, Set<String>)> _byObservedExit(
     ReceiptLeaseSource? receipts,
     ReclaimClaim claim,
     String owner,
     String family,
     List handles,
   ) async {
-    if (receipts == null) return (0, 0);
+    if (receipts == null) return (0, 0, <String>{});
     final byHost = <String, List<int>>{};
     for (final h in handles) {
       if (h is Map && h['host'] is String && h['id'] is int) {
@@ -563,14 +598,18 @@ class OrphanDbRecovery {
       }
     }
     var released = 0, closed = 0;
+    final exited = <String>{};
     for (final e in byHost.entries) {
       try {
         if (await HelperExitObserver.state(e.key) != 'exited') continue;
         released += await receipts.finish(claim, owner, family, e.key, e.value);
         closed += e.value.length;
+        exited.add(
+          e.key,
+        ); // only once native took the proof; otherwise it stays in the live list
       } catch (_) {}
     }
-    return (released, closed);
+    return (released, closed, exited);
   }
 
   static void _emit(
