@@ -6,11 +6,13 @@ import java.io.Closeable
 import java.util.UUID
 
 /** Dart connection lifetimes use C1's existing coordinator. No native business
- * journal/sequence/owner lock is migrated. A lease is released by the Dart SQLite-close
- * ACK, or when the FlutterEngine that took it is destroyed ([detach]): a destroyed engine
- * runs no more Dart/SQL, so keeping its lease would only lock every later engine of this
- * process out of the database until the process dies (2026-11-08 fold: back on the first
- * screen destroyed the main engine; the next engine could not open the DB until force-stop).
+ * journal/sequence/owner lock is migrated. A lease is released only by the Dart
+ * SQLite-close ACK (dbRelease). Engine detach is NOT a close ACK: sqflite_common_ffi
+ * runs SQLite in a helper isolate that can outlive the engine's root isolate with an
+ * open handle/transaction, so a destroyed engine's leases stay held (fail-closed for
+ * exchange) until the process dies. [detach] only marks them as left by a destroyed
+ * engine for diagnostics. Ordinary opens take only shared connection leases, so such
+ * an orphan does not stop another engine from opening the DB (LocalDbService._open).
  */
 internal object DatabaseBridge {
     private data class Held(val path: File,val value: Closeable,val owner:String,val at:Long)
@@ -18,17 +20,11 @@ internal object DatabaseBridge {
     private val attached=mutableSetOf<String>()
     private fun kind(value:Closeable)=when(value){is DatabaseCoordinator.Connection->"connection";is DatabaseCoordinator.Write->"write";is DatabaseCoordinator.Drain->"drain";is DatabaseCoordinator.Exchange->"exchange";else->"other"}
     @Synchronized fun attach(owner:String) { attached.add(owner) }
-    /** Releases every lease the destroyed engine still holds (inner leases first). Returns the count. */
+    /** The engine is being destroyed. Nothing is released (no close ACK); returns how many
+     * leases it leaves behind, which later Busy diagnostics report as `*_detached`. */
     @Synchronized fun detach(owner:String):Int {
         attached.remove(owner)
-        val order=listOf("write","exchange","drain","connection","other")
-        val mine=held.filterValues { it.owner==owner }.entries.sortedBy { order.indexOf(kind(it.value.value)) }
-        var released=0
-        for((id,h) in mine) {
-            try { h.value.close();released++ } catch(_:Exception) { /* keep the entry: still fail-closed */ continue }
-            held.remove(id)
-        }
-        return released
+        return held.values.count { it.owner==owner }
     }
     /** Identifier-free picture of who holds leases, for the Busy diagnostic. */
     @Synchronized fun holders(owner:String):Map<String,Any> {

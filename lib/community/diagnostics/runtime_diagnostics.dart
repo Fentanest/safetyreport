@@ -376,6 +376,7 @@ class RuntimeDiagnostics {
 
   static const _localDbSteps = {
     'open',
+    'open_ordinary',
     'gate_owner',
     'gate_adopt',
     'gate_refresh',

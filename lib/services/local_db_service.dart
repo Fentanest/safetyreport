@@ -353,6 +353,8 @@ class LocalDbService {
         await closeDb();
       }
     };
+    final ordinary = await _openOrdinary(path);
+    if (ordinary != null) return ordinary;
     await DatabaseStorage.withExchange(path, () async {
       await LocalDatabaseExchange.recover(path);
       // 이전 버전 DB 는 제자리 변환 체인으로 올린다(2026-10-17 명세 2절): 16→17→18.
@@ -389,6 +391,44 @@ class LocalDbService {
     );
     await _ensureEffectiveView(database);
     return database;
+  }
+
+  /// 평상시 열기: 이미 지금 버전이고 끝나지 않은 교환 기록이 없으면 공유 연결 권한만으로 연다.
+  /// 교환(파일 교체) 권한은 다른 연결이 모두 실제로 닫혀야 받으므로, 없어진 engine이 남긴 연결(실제 닫기 확인 전)이
+  /// 있으면 평상시 열기까지 막혀 같은 프로세스에서 다시 열 수 없었다(2026-11-08 폴드). 그 연결은 교환만 계속 막는다.
+  /// 확인은 연결 권한을 쥔 채 한다 — 그동안 다른 쪽이 교환을 시작하거나 진행 중일 수 없다. 새 파일·복구 기록·
+  /// 버전 차이(변환·초기화·생성)·격리 복구가 필요하면 null 을 돌려주고 지금처럼 교환 권한으로 연다.
+  static Future<Database?> _openOrdinary(String path) async {
+    try {
+      return await DatabaseStorage.readActivity(path, () async {
+        if (!await File(path).exists() ||
+            await File('$path.exchange.json').exists() ||
+            await File('$path.exchange.json.tmp').exists()) {
+          return null;
+        }
+        final database = await openAppDatabase(
+          path,
+          onConfigure: (db) async {
+            await db.rawQuery('PRAGMA journal_mode=WAL');
+          },
+        );
+        try {
+          if (await database.getVersion() != dbVersion) {
+            await database.close();
+            return null;
+          }
+          await _ensureEffectiveView(database);
+          return database;
+        } catch (_) {
+          await database.close();
+          rethrow;
+        }
+      });
+    } catch (e) {
+      // 교환 권한으로 다시 판단한다(그 경로의 실패는 db 가 기록한다).
+      RuntimeDiagnostics.localDb('open_ordinary', e);
+      return null;
+    }
   }
 
   /// 안전망: 제자리 변환 체인([migrateInPlace]→[migrate17To18])을 거치지 않은 옛 파일이 여기까지 오면 옮기지 않고 멈춘다.
@@ -1394,10 +1434,16 @@ class LocalDbService {
         );
       }
     }
-    await db.execute('DROP VIEW IF EXISTS $effectiveReportsView');
-    await db.execute(
-      'CREATE VIEW $effectiveReportsView AS SELECT $select FROM reports r',
+    // 같은 정의면 다시 만들지 않는다: 매번 DROP/CREATE 하면 열 때마다 본 DB 스키마 쓰기 잠금이 필요해,
+    // 다른 연결(예: 없어진 engine이 남긴 미완료 쓰기)이 있으면 평상시 열기가 잠금 대기로 실패한다.
+    final viewSql = 'CREATE VIEW $effectiveReportsView AS SELECT $select FROM reports r';
+    final existing = await db.rawQuery(
+      "SELECT sql FROM sqlite_master WHERE type = 'view' AND name = ?",
+      [effectiveReportsView],
     );
+    if (existing.length == 1 && existing.single['sql'] == viewSql) return;
+    await db.execute('DROP VIEW IF EXISTS $effectiveReportsView');
+    await db.execute(viewSql);
   }
 
   /// v12(저장 계층 재설계 R1): 사용자 수정값·중복 판단 표. 서버 mysafety_report_override / mysafety_duplicate_decision 과 같은 구조.

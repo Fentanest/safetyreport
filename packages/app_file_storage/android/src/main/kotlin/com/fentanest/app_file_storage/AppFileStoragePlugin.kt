@@ -158,11 +158,11 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
         ownedActivities.clear()
         PrivateFiles.releaseStaging(ownedStaging.toList())
         ownedStaging.clear()
-        // Queued after any DB call this engine already sent (single-thread executor, FIFO), so a lease
-        // taken by a late call is released too. The destroyed engine runs no more Dart/SQL.
+        // Not a close ACK: leases stay held (see DatabaseBridge). Record what this engine leaves
+        // behind, after any DB call it already queued, so the next Busy names the holder.
         worker.execute {
-            val released = runCatching { DatabaseBridge.detach(databaseOwner) }.getOrDefault(-1)
-            if (released != 0) android.util.Log.i("SR_U2", "{\"v\":1,\"event\":\"dbLease\",\"stage\":\"engine_detached\",\"released\":$released}")
+            val orphaned = runCatching { DatabaseBridge.detach(databaseOwner) }.getOrDefault(-1)
+            if (orphaned != 0) android.util.Log.i("SR_U2", "{\"v\":1,\"event\":\"dbLease\",\"stage\":\"engine_detached\",\"orphaned\":$orphaned}")
         }
         worker.shutdown()
     }

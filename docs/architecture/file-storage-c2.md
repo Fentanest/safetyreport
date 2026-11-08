@@ -15,7 +15,7 @@ DatabaseFileKernel은 production facade와 강제 종료용 별도 Dart VM이 **
 - Android는 C1 DatabaseCoordinator의 process-wide JVM registry/OS range0·1·2를 사용한다. main과 같은 family의 backup/probe도 lifetime에 참여한다. connection lease는 SQLite close ACK 뒤 해제한다. transaction guard는 SQL commit/rollback까지, paged cursor guard는 실제 cursor 끝/close까지 유지한다.
 - Linux 검증 port는 같은 permanent lock 파일에 OFD byte-range lock을 쓴다. Dart isolate별 map이 달라도 커널이 다른 open description을 구분한다. Android의 기존 business lock을 이 방식으로 바꾸는 것은 아니다.
 - 파일 작업은 기존 LocalDbService의 isolate file guard/closeRequested/background drain을 유지하고 C1 drain/exchange를 추가한다. 새 open은 range0에서 막고, 다른 살아 있는 Flutter engine에는 DB close 요청을 보낸다. 요청을 보낸 자기 engine은 제외한다. 실제 close는 Dart에서 기존 close 절차를 거친 뒤 ACK한다. callback은 background-work zone을 상속하지 않게 root zone에서 받는다.
-- tryLock/제한된 재확인만 사용하고 native 단일 worker queue에서 close를 기다리지 않는다. 무응답/다른 process의 열린 handle은 Busy로 중단한다. engine detach 때는 그 engine이 쥔 lease를 해제한다(2026-11-08 정정, 아래 "engine 종료와 lease"). 정상 headless 종료는 개인 DB close를 먼저 확인한다. 실제 close가 불명확하면 열린 resource를 남기고 fail-closed 한다.
+- tryLock/제한된 재확인만 사용하고 native 단일 worker queue에서 close를 기다리지 않는다. 무응답/다른 process의 열린 handle은 Busy로 중단한다. engine detach만으로 fd lease를 추정 해제하지 않는다(아래 "engine 종료와 lease"). 정상 headless 종료는 개인 DB close를 먼저 확인한다. 실제 close가 불명확하면 열린 resource를 남기고 fail-closed 한다.
 - Exchange 내부의 snapshot/checkpoint SQL handle은 borrowed lease로 추적한다. backend open 대기부터 scope에 등록하고, scope 종료 때 열기가 끝나 새로 등록된 handle까지 반복 확인해 actual close를 완료한다. open ACK 뒤 lease 정리 실패도 실제 handle을 먼저 기록해 보호를 잃지 않는다. main publish는 자기 handle도 남아 있으면 거절한다. 닫힘 실패 시 exchange를 풀어 다른 actor가 파일을 바꾸게 하지 않는다.
 - 번호판 sqlite3 보조 연결은 parent readActivity가 Isolate.run과 worker finally.closeAll 완료까지 lifetime을 보호한다. production 조회는 이 async 경로다. 동기 select는 기존 참조/시험 API이며 새 production 호출은 추가하지 않는다.
 
@@ -59,15 +59,15 @@ G2는 새 guard를 얻어 owner/identity/fingerprint/connected_at/target/dataset
 
 Dart 임시 허용 43개를 제거하고 native C 63개는 byte 그대로 둔다. C3/C4의 business schema/sequence/lock inode/owner TTL/형식을 바꾸지 않는다. 수정 전 rowid 손실·잠금 안 확인 시험과 실제 SQLite에 대한 별도 Dart VM SIGKILL 종료, 부분 실패·반복 복구·두 isolate 연결 차단을 검증한다. 실제 Android/filesystem/API36·전원 손실은 C5 출고 게이트이며 host process exit를 전원 손실로 세지 않는다. C2 검수 통과 전 C3는 금지한다.
 
-## engine 종료와 lease (2026-11-08 정정)
+## engine 종료와 lease (2026-11-08)
 
-처음 C2는 "engine detach만으로 lease를 해제하지 않는다"였다. 실폰(폴드)에서 첫 화면에서 뒤로 가기를 누르자 `MainActivity`가 끝나며 Flutter가 메인 engine을 없앴고,
-그 engine의 Dart가 열어 둔 개인 DB 연결 lease가 `DatabaseBridge.held`에 주인 없이 남았다. 같은 프로세스의 새 engine은 `LocalDbService._open`마다 exchange(range1 배타)가 필요하므로
-5초씩 Busy로 실패했고, 게이트는 `local_db_unavailable`로 막혔으며 재시도로 풀리지 않았다(프로세스가 죽어야 풀림).
+실폰(폴드)에서 첫 화면에서 뒤로 가기를 누른 뒤 같은 프로세스에서 앱 화면이 다시 열리자 개인 DB를 열지 못해 게이트가 `local_db_unavailable`로 막혔고 재시도로 풀리지 않았다.
+없어진 engine이 쥔 연결 lease가 남은 상태에서, `LocalDbService._open`이 **열 때마다** exchange(range1 배타)를 요구했기 때문이다.
 
-- lease마다 잡은 engine(플러그인 인스턴스 UUID)을 적는다. `onDetachedFromEngine`은 그 engine이 이미 보낸 DB 호출 뒤(단일 worker 큐 FIFO)에 `DatabaseBridge.detach(owner)`를 넣어
-  write→exchange→drain→connection 순서로 해제한다. 없어진 engine은 Dart/SQL을 더 실행하지 않으므로 그 lease가 막는 것은 같은 프로세스의 다른 engine뿐이다.
-- 프로세스가 죽을 때와 같은 결과다: 중단된 exchange는 다음 `_open`의 `LocalDatabaseExchange.recover`가 복구한다.
-- 남는 위험: 없어진 engine의 SQLite handle이 helper isolate에 남는 경우 그 handle은 더 쓰이지 않는다. 쓰기 transaction 도중 없어졌다면 다른 연결의 쓰기는 SQLite busy_timeout(5초)으로 실패할 수 있다(영구 잠금 대신 재시도 가능한 실패).
-- Busy 응답은 막힌 단계(`method`)·range와 lease 보유 현황(종류×self/other/detached 개수·최대 나이 초)을 details로 돌려준다. Dart는 `SR_U2 {"event":"localDb",...}`로 남긴다(경로·id 없음).
+- **detach는 실제 닫기 확인이 아니다.** sqflite_common_ffi는 SQLite를 helper isolate에서 돌리고, 부모(engine root isolate)가 끝나도 helper는 handle과 미완료 transaction을 쥘 수 있다(`test/storage/ffi_helper_outlives_owner_test.dart`, Reviewer(sol) 재현). Flutter embedding은 플러그인 detach를 Dart 종료보다 **먼저** 부른다. 그래서 detach 때 lease를 풀지 않는다(`DatabaseDetachSafetyReviewTest`). `DatabaseBridge.detach`는 lease를 남긴 engine으로 표시만 하고, Busy 진단이 `*_detached`로 보인다.
+- **평상시 열기는 공유 연결 권한만 쓴다**(`LocalDbService._openOrdinary`). 연결 권한(range1 공유)을 쥔 채 파일이 있고 `.exchange.json`/`.exchange.json.tmp`가 없음을 확인한 뒤 version 없이 열어 `user_version == dbVersion`이면 그대로 쓴다. 그동안 다른 쪽이 교환을 시작하거나 진행 중일 수 없다(교환은 range0·range1 배타). 새 파일·복구 기록·버전 차이(변환·초기화·생성)·격리 복구 필요·그 밖의 실패는 지금처럼 exchange 경로로 연다. 그 조건에서 exchange 경로 본문(recover·migrate·reset)은 아무것도 하지 않으므로 결과가 같다.
+- 열 때마다 하던 효과 보기(view) DROP/CREATE는 정의가 같으면 건너뛴다. 매번 본 DB 스키마 쓰기 잠금이 필요해, 남은 미완료 쓰기가 있으면 평상시 열기가 잠금 대기로 실패했다.
+- 남은 lease가 있는 동안 막히는 것은 교환이 필요한 일(백업 복원·서버 DB 가져오기·계정 변경 자료 비우기·옛 버전 변환)뿐이고 "자료를 사용 중이에요"로 안내된다. 그 연결의 실제 닫기 확인(dbRelease)이 오면 같은 프로세스에서 다시 가능하다.
+- 부수 효과: 백그라운드 작업이 개인 DB를 열 때 메인 화면의 연결을 닫게 하던 drain 요청이 평상시에는 생기지 않는다.
 - 닫기(`closeDatabase`)는 lease 확인이 실패해도 진행한다. 거절하면 handle과 lease가 프로세스 끝까지 남는다.
+- 진단: Busy details(막힌 단계·range·보유 현황 종류×self/other/detached·최대 나이 초)와 `SR_U2 {"event":"localDb"}`, engine 종료 때 `SR_U2 {"event":"dbLease","stage":"engine_detached","orphaned":n}`.
