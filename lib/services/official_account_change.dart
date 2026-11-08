@@ -241,10 +241,12 @@ class _OfficialAccountChange {
             target,
             readSession: auth.externalAuthSession,
             effect: () => LocalDbService._withFileExclusive(() async {
+              Database? openedForCleanup;
               try {
                 await guard.check();
                 final d = await LocalDbService
                     .db; // Open/migrate BEFORE community tx.
+                openedForCleanup = d;
                 await guard.check();
                 final owner = await LocalDbService.dbOwner();
                 final prefs = await SharedPreferences.getInstance();
@@ -468,23 +470,32 @@ class _OfficialAccountChange {
                 // F may commit before its fence-completion ACK fails. Delete
                 // only our proven terminal private copy, even on that path.
                 try {
-                  final latest = await _phase();
+                  final opened = openedForCleanup;
                   final expected =
                       privateBackup?.path ?? initialPhase?['backup'];
-                  if (latest?['stage'] == 'completed' &&
-                      latest?['backup'] == expected &&
-                      await LocalDbService.getMeta(
-                            LocalDbService.officialRestartKey,
-                          ) ==
-                          'true' &&
-                      await LocalDbService.getMeta(
-                            LocalDbService.officialChangePendingKey,
-                          ) ==
-                          null) {
-                    await AccountRecoveryFiles.removeCompleted(
-                      File(expected as String),
-                      rootOverride: privateRoot,
-                    );
+                  if (opened != null &&
+                      opened.isOpen &&
+                      expected != null &&
+                      File(opened.path).absolute.path ==
+                          File(path).absolute.path) {
+                    final latest = await _phase(database: opened);
+                    if (latest?['stage'] == 'completed' &&
+                        latest?['backup'] == expected &&
+                        await _readMeta(
+                              opened,
+                              LocalDbService.officialRestartKey,
+                            ) ==
+                            'true' &&
+                        await _readMeta(
+                              opened,
+                              LocalDbService.officialChangePendingKey,
+                            ) ==
+                            null) {
+                      await AccountRecoveryFiles.removeCompleted(
+                        File(expected as String),
+                        rootOverride: privateRoot,
+                      );
+                    }
                   }
                 } catch (_) {
                   /* Unproven terminal state: preserve recovery data. */
@@ -512,10 +523,25 @@ class _OfficialAccountChange {
     }
   }
 
-  static Future<Map<String, dynamic>?> _phase() async {
-    final raw = await LocalDbService.getMeta(
-      LocalDbService.officialChangePhaseKey,
+  static Future<String?> _readMeta(
+    DatabaseExecutor database,
+    String key,
+  ) async {
+    final rows = await database.query(
+      'sync_meta',
+      columns: ['value'],
+      where: 'key=?',
+      whereArgs: [key],
     );
+    return rows.isEmpty ? null : rows.single['value'] as String?;
+  }
+
+  static Future<Map<String, dynamic>?> _phase({
+    DatabaseExecutor? database,
+  }) async {
+    final raw = database == null
+        ? await LocalDbService.getMeta(LocalDbService.officialChangePhaseKey)
+        : await _readMeta(database, LocalDbService.officialChangePhaseKey);
     if (raw == null) return null;
     try {
       final p = (jsonDecode(raw) as Map).cast<String, dynamic>();

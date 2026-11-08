@@ -21,6 +21,8 @@ import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+// ignore: depend_on_referenced_packages, implementation_imports
+import 'package:sqflite_common/src/mixin/factory.dart';
 
 Future<void> _takeLease((String, SendPort) args) async {
   final (path, reply) = args;
@@ -757,6 +759,42 @@ void main() {
         isNull,
       );
       await backupIntact(p);
+    },
+  );
+
+  test(
+    'P3 terminal cleanup never reopens DB after the original handle closes',
+    () async {
+      final path = await LocalDbService.getDbPath();
+      await LocalDbService.closeDb();
+      var closed = false;
+      var reopened = 0;
+      final port = databaseFactoryFfi as SqfliteInvokeHandler;
+      final watched = buildDatabaseFactory(
+        invokeMethod: (method, [arguments]) {
+          if (closed &&
+              method == 'openDatabase' &&
+              (arguments as Map)['path'] == path) {
+            reopened++;
+          }
+          return port.invokeMethod<dynamic>(method, arguments);
+        },
+      );
+      await watched.setDatabasesPath(dir.path);
+      databaseFactory = watched;
+      AccountChangeGuard.afterFenceForTest = (step, g) async {
+        if (step == 'F') {
+          await LocalDbService.closeDb();
+          closed = true;
+          throw StateError('closed after F');
+        }
+      };
+      try {
+        await expectLater(prepare(), throwsStateError);
+        expect(reopened, 0);
+      } finally {
+        databaseFactory = databaseFactoryFfi;
+      }
     },
   );
 
