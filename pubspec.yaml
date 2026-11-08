@@ -152,3 +152,9 @@ hooks:
         defines:
           - SQLITE_ENABLE_FTS3
           - SQLITE_ENABLE_FTS3_PARENTHESIS
+
+# Pinned, minimally patched copy (orphan DB reclaim, B단계). See third_party/sqflite_common_ffi/SR_PINNED.md.
+# Do not upgrade: the patch is tied to 2.4.3.
+dependency_overrides:
+  sqflite_common_ffi:
+    path: third_party/sqflite_common_ffi
