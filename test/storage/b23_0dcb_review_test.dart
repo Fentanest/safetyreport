@@ -1,4 +1,6 @@
 // ignore_for_file: implementation_imports, depend_on_referenced_packages
+// Reviewer(sol) b23-0dcb5821 test (superset of b23_scope_test, which it replaces), brought in as a regression test.
+// ignore_for_file: avoid_print, annotate_overrides, unnecessary_underscores, curly_braces_in_flow_control_structures, unused_import
 // B2-3 (Astra astra-orphandb.md 구현 방식 결정 4, 4.5, 7절 시험 6·10·11·13): open reservations tie every open to
 // the helper's ledger before any lease or open exists; a destroyed engine's opens in flight, borrowed handles
 // and exchange are proven closed, the exchange is handed over and its record recovered in that protected
@@ -8,6 +10,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:ui' show IsolateNameServer;
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -294,6 +297,111 @@ void main() {
     );
   }
 
+  test('review failed adopted recovery keeps admission closed', () async {
+    await File('$path.exchange.json').writeAsString('{"format_version":999}');
+    final src = _Scope([
+      {
+        'owner': 'review-journal-failure',
+        'handles': <Object>[],
+        'reservations': <Object>[],
+        'exchange': true,
+        'provable': false,
+      },
+    ]);
+    OrphanDbRecovery.source = src;
+    bool protectedDuring = false;
+    OrphanDbRecovery.recoverExchange = (family) async {
+      protectedDuring = await DatabaseStorage.isExclusive(family);
+      await LocalDatabaseExchange.recover(family, store: store);
+    };
+    final result = await OrphanDbRecovery.reclaim(path);
+    final admitted = await Isolate.run(() async {
+      sqfliteFfiInit();
+      try {
+        final db = await openAppDatabase(
+          path,
+          factory: databaseFactoryFfi,
+          singleInstance: false,
+        );
+        try {
+          await db.rawQuery('SELECT 1');
+          return true;
+        } finally {
+          await db.close();
+        }
+      } catch (_) {
+        return false;
+      }
+    });
+    print(
+      'REVIEW recovery failure: reclaim=$result protectedDuring=$protectedDuring journal=${await File("$path.exchange.json").exists()} admitted=$admitted events=${src.events}',
+    );
+    expect(result, isFalse);
+    expect(protectedDuring, isTrue);
+    expect(await File('$path.exchange.json').exists(), isTrue);
+    expect(
+      admitted,
+      isFalse,
+      reason:
+          'unrecognized recovery record is not completed: ordinary admission must remain blocked',
+    );
+  });
+
+  test(
+    'review five ended roots with all handles closed do not accumulate live helpers',
+    () async {
+      final helpers = <SqfliteIsolate>[], counts = <int>[];
+      try {
+        for (var round = 0; round < 5; round++) {
+          final owner = 'review-ended-root-$round';
+          final ready = ReceivePort(), exited = ReceivePort();
+          await Isolate.spawn(_liveEngine, [
+            ready.sendPort,
+            path,
+            owner,
+          ], onExit: exited.sendPort);
+          final r = await ready.first.timeout(const Duration(seconds: 10));
+          await exited.first.timeout(const Duration(seconds: 3));
+          ready.close();
+          exited.close();
+          expect(r, [0, 'opened', 1, 0]);
+          expect(_fds(path), isEmpty);
+          final p = OrphanDbRecovery.lookupHelper(owner);
+          if (p != null) helpers.add(SqfliteIsolate(sendPort: p));
+          var n = 0;
+          for (final h in helpers) {
+            if (await h.ping()) n++;
+          }
+          counts.add(n);
+        }
+        print(
+          'REVIEW ended roots: live helper counts=$counts fd=${_fds(path).length}',
+        );
+        expect(
+          counts.last,
+          lessThanOrEqualTo(counts.first),
+          reason:
+              'all roots ended and no resource remains; helper isolates/ports must not grow every cycle',
+        );
+      } finally {
+        // All DBs and reservations were already closed; only fixture helpers are stopped for cleanup.
+        for (final h in helpers) {
+          try {
+            final c = await h.handle(const FfiMethodCall('srControl')) as List;
+            final exit = ReceivePort();
+            final iso = Isolate(
+              c[0] as SendPort,
+              terminateCapability: c[1] as Capability,
+            );
+            iso.addOnExitListener(exit.sendPort);
+            iso.kill(priority: Isolate.beforeNextEvent);
+            await exit.first.timeout(const Duration(seconds: 3));
+            exit.close();
+          } catch (_) {}
+        }
+      }
+    },
+  );
   group('시험 6 — open 등록 경계', () {
     test(
       'reserved, root gone before the open: settling cancels it, its lease comes back, a late open is refused',

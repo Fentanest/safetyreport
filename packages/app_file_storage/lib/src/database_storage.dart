@@ -44,7 +44,7 @@ class _Token {
       return;
     }
     if (id == null) return;
-    if (Platform.isAndroid) {
+    if (DatabaseStorage._native) {
       if (kind == 'connection' || kind == 'exchange') {
         await DatabaseStorage._call('dbCheck', {'token': id});
       }
@@ -56,7 +56,7 @@ class _Token {
   Future<void> close() async {
     if (!live) return;
     if (id != null) {
-      if (Platform.isAndroid) {
+      if (DatabaseStorage._native) {
         await DatabaseStorage._call('dbRelease', {'token': id});
       } else {
         _LinuxLocks.release(id! as int);
@@ -84,6 +84,11 @@ class _Handle {
 
 class DatabaseStorage {
   static const channel = MethodChannel('com.fentanest.app_file_storage/files');
+
+  /// Host tests only: take the native-bridge branches (Android) against a mocked [channel].
+  @visibleForTesting
+  static bool debugNativeBridge = false;
+  static bool get _native => Platform.isAndroid || debugNativeBridge;
   static final Object _scopeKey = Object();
 
   /// B2-3: an open reservation `(host, id)` to use for the next open in this zone (see [readActivity]).
@@ -116,7 +121,7 @@ class DatabaseStorage {
     String role, [
     Map<String, Object?> extra = const {},
   ]) async {
-    if (!Platform.isAndroid || guard.id == null) return;
+    if (!DatabaseStorage._native || guard.id == null) return;
     try {
       await _call('dbTag', {'token': guard.id, 'role': role, ...extra});
     } catch (_) {}
@@ -167,12 +172,12 @@ class DatabaseStorage {
 
   /// This engine's lease owner id (Android). Names its SQLite helper port.
   static Future<String?> engineOwner() async =>
-      Platform.isAndroid ? await _call('dbOwner', {}) as String? : null;
+      DatabaseStorage._native ? await _call('dbOwner', {}) as String? : null;
 
   /// Destroyed engines still holding leases on [path]'s family:
   /// `{owner, handles: [{host, id}], remaining: {...}, provable}`.
   static Future<List<Map<String, Object?>>> detachedOwners(String path) async {
-    if (!Platform.isAndroid) return const [];
+    if (!DatabaseStorage._native) return const [];
     final rows = await _call('dbDetachedOwners', {'path': path}) as List;
     return [
       for (final r in rows)
@@ -201,7 +206,7 @@ class DatabaseStorage {
   }
 
   static void _listen() {
-    if (!Platform.isAndroid || _listening) return;
+    if (!DatabaseStorage._native || _listening) return;
     _listening = true;
     Zone.root.run(() {
       channel.setMethodCallHandler((call) async {
@@ -214,7 +219,7 @@ class DatabaseStorage {
 
   static Future<({String path, String family})> resolve(String path) async {
     if (path == inMemoryDatabasePath) return (path: path, family: '');
-    if (Platform.isAndroid) {
+    if (DatabaseStorage._native) {
       final map = await _call('dbResolve', {'path': path}) as Map;
       return (path: map['path'] as String, family: map['family'] as String);
     }
@@ -245,7 +250,7 @@ class DatabaseStorage {
     final scope = _scopes[r.family];
     if (scope != null) {
       await scope.token.check();
-      if (Platform.isAndroid) {
+      if (DatabaseStorage._native) {
         await _call('dbCheckExclusiveOpen', {
           'path': r.family,
           'token': scope.token.id,
@@ -253,7 +258,7 @@ class DatabaseStorage {
       }
       return _Token(r.family, null, 'connection', borrowed: scope);
     }
-    if (Platform.isAndroid) {
+    if (DatabaseStorage._native) {
       return _Token(
         r.family,
         await _connectAndroid(r.family, role, worker),
@@ -297,7 +302,7 @@ class DatabaseStorage {
         borrowed: connection.borrowed,
       );
     }
-    if (Platform.isAndroid) {
+    if (DatabaseStorage._native) {
       return _Token(
         connection.family,
         await _call('dbWrite', {'token': connection.id}),
@@ -322,13 +327,13 @@ class DatabaseStorage {
       await active.token.check();
       return body();
     }
-    final drain = Platform.isAndroid
+    final drain = DatabaseStorage._native
         ? _Token(r.family, await _drainAndroid(r.family), 'drain')
         : _Token(r.family, _LinuxLocks.acquire(r.family, 0, false), 'drain');
     _Token? exchange;
     bool closed = false;
     try {
-      if (Platform.isAndroid) {
+      if (DatabaseStorage._native) {
         final until = DateTime.now().add(const Duration(seconds: 5));
         var reclaimTried = false;
         while (true) {
@@ -410,7 +415,7 @@ class DatabaseStorage {
   }
 
   /// B2-3: run [body] in an exchange scope whose drain/exchange leases were handed over from a destroyed
-  /// engine ([exchangeAdopt]); then release them normally. Used to recover that engine's exchange record
+  /// engine ([exchangeAdopt]); release them only if [body] completed (the record was recovered). Used to recover that engine's exchange record
   /// with nothing slipping in between.
   static Future<T> withAdoptedExchange<T>(
     String path,
@@ -422,11 +427,17 @@ class DatabaseStorage {
     final r = await resolve(path);
     final drain = _Token(r.family, drainToken, 'drain');
     final exchange = _Token(r.family, exchangeToken, 'exchange');
-    var closed = false;
+    var closed = false, recovered = false;
     try {
-      return await _runScope(r.family, exchange, body, () => closed = true);
+      return await _runScope(r.family, exchange, () async {
+        final value = await body();
+        recovered = true;
+        return value;
+      }, () => closed = true);
     } finally {
-      if (closed) {
+      // Only a completed recovery hands the family back (Reviewer(sol) b23-0dcb5821 P1): a refused or failed
+      // one keeps drain and exchange held, so ordinary admission stays blocked.
+      if (closed && recovered) {
         await exchange.close();
         await drain.close();
       }
@@ -484,15 +495,37 @@ class DatabaseStorage {
         zoneValues: {_reservationKey: (host: scopeHost, id: scopeReservation!)},
       );
     }
+    final scope = connection.borrowed;
+    // Inside an exchange scope the activity has no lease of its own: record it natively under that exchange
+    // (Reviewer(sol) b23-0dcb5821 P1), tagged with its worker or its open reservation so a receipt can prove
+    // it; without either the record is unprovable and blocks a handover until it is released here.
+    String? borrowRecord;
+    if (scope != null && _native) {
+      borrowRecord =
+          await _call('dbBorrow', {
+                'token': scope.token.id,
+                'role': 'activity',
+                if (workerHost != null) ...{
+                  'hostId': workerHost,
+                  'workerId': workerId,
+                } else if (scopeHost != null) ...{
+                  'hostId': scopeHost,
+                  'scopeReservation': scopeReservation,
+                },
+              })
+              as String;
+    }
     late _Token guard;
     try {
       guard = await _write(connection);
       await _tag(guard, 'activity');
     } catch (_) {
       await connection.close();
+      if (borrowRecord != null) {
+        await _call('dbRelease', {'token': borrowRecord});
+      }
       rethrow;
     }
-    final scope = connection.borrowed;
     final key = Object();
     final finished = Completer<void>();
     if (scope != null) scope.handles[key] = () => finished.future;
@@ -501,6 +534,10 @@ class DatabaseStorage {
     } finally {
       await guard.close();
       await connection.close();
+      // The body is over: a managed raw worker answered only after its own close or its observed exit.
+      if (borrowRecord != null) {
+        await _call('dbRelease', {'token': borrowRecord});
+      }
       scope?.handles.remove(key);
       finished.complete();
     }
@@ -508,7 +545,7 @@ class DatabaseStorage {
 
   static Future<String> validateFile(String path, {bool read = false}) async {
     if (path.contains('\x00')) throw ArgumentError('invalid_path');
-    if (!Platform.isAndroid) return p.normalize(p.absolute(path));
+    if (!DatabaseStorage._native) return p.normalize(p.absolute(path));
     final r = await resolve(path);
     final active =
         _scopes[r.family] ??
@@ -577,7 +614,7 @@ class DatabaseStorage {
       'standalone_reports_demo.db',
     }.contains(p.basename(resolved.family));
     if (resolved.family.isEmpty ||
-        (!Platform.isAndroid &&
+        (!DatabaseStorage._native &&
             !named &&
             !_scopes.containsKey(resolved.family))) {
       return backend.openDatabase(path, options: options);
@@ -685,9 +722,9 @@ class DatabaseStorage {
         worker: reserved,
       );
       String? borrowRecord;
-      if (Platform.isAndroid &&
-          connection.borrowed != null &&
-          reservation != null) {
+      if (DatabaseStorage._native && connection.borrowed != null) {
+        // Without a reservation (a backend without the pinned helper patch) the record is unprovable and
+        // blocks a handover until released (fail-closed), instead of opening with no record at all.
         borrowRecord =
             await _call('dbBorrow', {
                   'token': connection.borrowed!.token.id,
@@ -740,8 +777,8 @@ class DatabaseStorage {
           final tagToken = connection.id ?? borrowRecord;
           // Without a native lease (non-Android) there is nothing to retag; otherwise the reservation is
           // forgotten only once the lease names the handle itself.
-          var retagged = !Platform.isAndroid || tagToken == null;
-          if (Platform.isAndroid && tagToken != null && host is String) {
+          var retagged = !DatabaseStorage._native || tagToken == null;
+          if (DatabaseStorage._native && tagToken != null && host is String) {
             try {
               await _call('dbTag', {
                 'token': tagToken,

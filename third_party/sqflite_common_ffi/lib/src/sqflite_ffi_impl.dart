@@ -88,6 +88,17 @@ bool _srInFamily(String? path, String family) {
       basename(real).startsWith('${basename(base)}.');
 }
 
+/// SR patch P9: what this helper still holds. 2 = something live (an open handle, an open in flight, a
+/// reserved open, an active raw worker): it must stay. 1 = only finished records (close receipts, settled
+/// reservations, finished workers). 0 = nothing at all.
+int srHelperLoad() {
+  if (_srPendingOpens > 0 || ffiDbs.values.any((db) => !db._srClosed)) return 2;
+  if (_srReservations.values.any((r) => r.state == 'reserved')) return 2;
+  final raw = srRawLoad();
+  if (raw == 2) return 2;
+  return _srReservations.isEmpty && _srReceipts.isEmpty && raw == 0 ? 0 : 1;
+}
+
 SqfliteFfiException _srQuiesced() => SqfliteFfiException(
   code: 'sr_quiesced',
   message: 'database is being closed for reclaim',

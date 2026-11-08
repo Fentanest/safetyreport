@@ -13,3 +13,7 @@ Future<Object?> srRawStop(Map args) =>
 void srRawForget(Map args) => throw UnsupportedError('sr_raw_unsupported');
 Map<String, Object?> srRawStats() =>
     throw UnsupportedError('sr_raw_unsupported');
+
+/// SR patch P9: no raw workers on the web.
+void Function()? srRawChanged;
+int srRawLoad() => 0;

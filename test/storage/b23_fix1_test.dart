@@ -1,0 +1,302 @@
+// ignore_for_file: implementation_imports, depend_on_referenced_packages
+// B2-3 fix round 1 (Reviewer(sol) b23-0dcb5821): a refused exchange-record recovery keeps the handed-over
+// scope and is retried under it; a helper whose creator is gone retires once it holds nothing, and its
+// name goes with it. Real FFI helpers, real files; native leases modelled by [_Scope].
+import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:ui' show IsolateNameServer;
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common/src/database.dart' show SqfliteDatabase;
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:sqflite_common_ffi/src/isolate.dart'
+    show SqfliteIsolate, srRetireGrace;
+import 'package:sqflite_common_ffi/src/method_call.dart' show FfiMethodCall;
+import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/services/file_storage.dart';
+import 'package:safetyreport/services/local_database_exchange.dart';
+import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/orphan_db_recovery.dart';
+import 'package:safetyreport/services/sqlite_connection.dart';
+
+import '../community/fake_account.dart';
+
+class _Scope implements ReceiptLeaseSource, ExchangeAdoptingSource {
+  _Scope(this.rows);
+  final List<Map<String, Object?>> rows;
+  final events = <String>[];
+  @override
+  Future<List<Map<String, Object?>>> detachedOwners(String family) async => [
+    for (final r in rows) {...r},
+  ];
+  @override
+  Future<int> releaseDetached(String owner, String family) =>
+      throw UnsupportedError('receipt_required');
+  @override
+  Future<int> finish(
+    ReclaimClaim claim,
+    String owner,
+    String family,
+    String hostId,
+    List<int> closedIds, {
+    List<int> closedWorkers = const [],
+    List<int> closedReservations = const [],
+  }) async {
+    events.add('finish');
+    final row = rows.firstWhere((r) => r['owner'] == owner);
+    row['handles'] = [
+      for (final h in row['handles'] as List)
+        if (!(h is Map && h['host'] == hostId && closedIds.contains(h['id'])))
+          h,
+    ];
+    if (row['exchange'] != true && (row['handles'] as List).isEmpty) {
+      rows.remove(row);
+    }
+    return closedIds.length * 2;
+  }
+
+  @override
+  Future<Map<String, String>> adopt(
+    ReclaimClaim claim,
+    String owner,
+    String family,
+  ) async {
+    events.add('adopt');
+    rows.removeWhere((r) => r['owner'] == owner);
+    return {'drain': 'd', 'exchange': 'e'};
+  }
+}
+
+Future<bool> _admitted(String path) => Isolate.run(() async {
+  sqfliteFfiInit();
+  try {
+    final db = await openAppDatabase(
+      path,
+      factory: databaseFactoryFfi,
+      singleInstance: false,
+    );
+    try {
+      await db.rawQuery('SELECT 1');
+      return true;
+    } finally {
+      await db.close();
+    }
+  } catch (_) {
+    return false;
+  }
+});
+
+/// A root that opens the DB through its own helper and then exits; with [keepOpen] it leaves the handle open.
+Future<({String host, int id})> _root(
+  String path,
+  String owner, {
+  required bool keepOpen,
+}) async {
+  final ready = ReceivePort(), exited = ReceivePort();
+  await Isolate.spawn(_rootMain, [
+    ready.sendPort,
+    path,
+    owner,
+    keepOpen,
+  ], onExit: exited.sendPort);
+  final r = await ready.first as List;
+  await exited.first;
+  ready.close();
+  exited.close();
+  return (host: r[0] as String, id: r[1] as int);
+}
+
+Future<void> _rootMain(List<Object> a) async {
+  final ready = a[0] as SendPort, path = a[1] as String, owner = a[2] as String;
+  final keepOpen = a[3] as bool;
+  sqfliteFfiInit();
+  final factory = createDatabaseFactoryFfi(
+    isolatePortServer: OwnerHelperPortServer(owner),
+  );
+  final db = await factory.openDatabase(
+    path,
+    options: OpenDatabaseOptions(singleInstance: false),
+  );
+  final id = (db as SqfliteDatabase).id!;
+  final host =
+      (await SqfliteIsolate(
+                sendPort: OrphanDbRecovery.lookupHelper(owner)!,
+              ).handle(const FfiMethodCall('srHost'))
+              as Map)['hostId']
+          as String;
+  if (!keepOpen) await db.close();
+  ready.send([host, id]);
+  Isolate.exit();
+}
+
+Future<bool> _answers(String owner) async {
+  final port = OrphanDbRecovery.lookupHelper(owner);
+  if (port == null) return false;
+  return SqfliteIsolate(
+    sendPort: port,
+  ).ping(timeout: const Duration(milliseconds: 500));
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory root;
+  late String path;
+  late OrphanLeaseSource originalSource;
+  late CommunityStore store;
+
+  setUp(() async {
+    root = await Directory.systemTemp.createTemp('b23-fix1-');
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+    await databaseFactory.setDatabasesPath(root.path);
+    SharedPreferences.setMockInitialValues({});
+    setUpSecureStorage();
+    path = await LocalDbService.getDbPath();
+    await LocalDbService.setMeta('committed_before', 'kept');
+    await LocalDbService.closeDb();
+    store = await CommunityStore.open(
+      path: '${root.path}/community.db',
+      factory: databaseFactoryFfi,
+    );
+    await store.setMeta('local_dataset_id', 'old-dataset');
+    await store.setMeta('dataset_history', '[]');
+    originalSource = OrphanDbRecovery.source;
+    OrphanDbRecovery.sink = (_) {};
+    OrphanDbRecovery.recoverExchange = (family) =>
+        LocalDatabaseExchange.recover(family, store: store);
+    OrphanDbRecovery.runAdopted = (family, tokens, body) =>
+        DatabaseStorage.withExchange(family, body);
+  });
+
+  tearDown(() async {
+    OrphanDbRecovery.source = originalSource;
+    OrphanDbRecovery.sink = null;
+    OrphanDbRecovery.recoverExchange = null;
+    await LocalDbService.closeDb();
+    await CommunityStore.closeForTest(store.path);
+    await root.delete(recursive: true);
+  });
+
+  group('P2: a helper whose creator is gone', () {
+    test(
+      'and that holds nothing retires at once; the observer records it and its name is removed',
+      () async {
+        final d = await _root(path, 'h-clean', keepOpen: false);
+        for (var i = 0; i < 20 && await _answers('h-clean'); i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+        expect(await _answers('h-clean'), isFalse);
+        expect(await HelperExitObserver.state(d.host), 'exited');
+        expect(
+          IsolateNameServer.lookupPortByName(
+            '${sqliteHelperPortPrefix}h-clean',
+          ),
+          isNull,
+          reason: 'no stale registration',
+        );
+      },
+    );
+
+    test(
+      'that still holds an open handle stays (a reclaim needs it); after the reclaim it retires after the '
+      'grace period',
+      () async {
+        final d = await _root(path, 'h-open', keepOpen: true);
+        await Future<void>.delayed(const Duration(seconds: 1));
+        expect(
+          await _answers('h-open'),
+          isTrue,
+          reason: 'it still holds a handle',
+        );
+        final src = _Scope([
+          {
+            'owner': 'h-open',
+            'handles': [
+              {'host': d.host, 'id': d.id},
+            ],
+            'reservations': <Object>[],
+            'provable': true,
+          },
+        ]);
+        OrphanDbRecovery.source = src;
+        expect(await OrphanDbRecovery.reclaim(path), isTrue);
+        expect(
+          await _answers('h-open'),
+          isTrue,
+          reason:
+              'only finished records left: kept for the grace period (a repeated close is still answered)',
+        );
+        await Future<void>.delayed(srRetireGrace + const Duration(seconds: 1));
+        expect(await _answers('h-open'), isFalse);
+        expect(await HelperExitObserver.state(d.host), 'exited');
+        expect(
+          IsolateNameServer.lookupPortByName('${sqliteHelperPortPrefix}h-open'),
+          isNull,
+        );
+      },
+    );
+  });
+
+  test(
+    'P1-2: a refused recovery keeps the handed-over scope; once the record can be recovered the next reclaim '
+    'finishes it under the same protection and admission resumes',
+    () async {
+      await File('$path.exchange.json').writeAsString('{"format_version":999}');
+      final src = _Scope([
+        {
+          'owner': 'x-refused',
+          'handles': <Object>[],
+          'reservations': <Object>[],
+          'exchange': true,
+          'provable': false,
+        },
+      ]);
+      OrphanDbRecovery.source = src;
+      expect(await OrphanDbRecovery.reclaim(path), isFalse);
+      expect(src.events, ['finish', 'adopt']);
+      expect(await _admitted(path), isFalse, reason: 'record not recovered');
+      expect(
+        await OrphanDbRecovery.reclaim(path),
+        isFalse,
+        reason: 'retried, refused again',
+      );
+      expect(await _admitted(path), isFalse);
+      expect(src.events, [
+        'finish',
+        'adopt',
+      ], reason: 'no second handover: the same scope is retried');
+
+      // The record becomes recoverable (a valid published marker): the next retry completes it.
+      final backup = File('$path.exchange-good-fixture.db')
+        ..writeAsStringSync('old-file');
+      final prepared = File('${root.path}/prepared.db')
+        ..writeAsStringSync('new-file');
+      String digest(File f) => sha256.convert(f.readAsBytesSync()).toString();
+      await File('$path.exchange.json').writeAsString(
+        jsonEncode({
+          'format_version': 1,
+          'operation_id': 'fixture',
+          'stage': 'published',
+          'previous_good': backup.path,
+          'previous_sha256': digest(backup),
+          'previous_target_sha256': digest(backup),
+          'prepared_sha256': digest(prepared),
+          'previous_dataset': 'old-dataset',
+          'previous_history': '[]',
+          'next_dataset': 'new-dataset',
+        }),
+      );
+      expect(await OrphanDbRecovery.reclaim(path), isTrue);
+      expect(await File('$path.exchange.json').exists(), isFalse);
+      expect(await store.localDatasetId(), 'new-dataset');
+      expect(
+        await _admitted(path),
+        isTrue,
+        reason: 'scope released after the recovery',
+      );
+    },
+  );
+}

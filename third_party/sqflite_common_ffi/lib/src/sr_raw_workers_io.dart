@@ -29,6 +29,24 @@ class _SrRawWorker {
 void _srObservedExit(_SrRawWorker w) {
   if (w.state == 'running' || w.state == 'close_failed') w.state = 'exited';
   if (!w.exited.isCompleted) w.exited.complete();
+  srRawChanged?.call();
+}
+
+/// SR patch P9: called when a worker's exit is observed (the helper may now be idle).
+void Function()? srRawChanged;
+
+/// SR patch P9: 2 = an active worker (registered, running or close-failed), 1 = only finished records,
+/// 0 = none.
+int srRawLoad() {
+  if (_workers.values.any(
+    (w) =>
+        w.state == 'registered' ||
+        w.state == 'running' ||
+        w.state == 'close_failed',
+  )) {
+    return 2;
+  }
+  return _workers.isEmpty ? 0 : 1;
 }
 
 final _workers = <int, _SrRawWorker>{};

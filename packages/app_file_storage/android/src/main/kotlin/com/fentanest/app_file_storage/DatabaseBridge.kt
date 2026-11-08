@@ -215,7 +215,10 @@ internal object DatabaseBridge {
                 finish(args["claimId"] as String,args["owner"] as String,p,args["hostId"] as String,ints("closedIds"),ints("closedWorkers"),ints("closedReservations"))}
             "dbExchangeAdopt" -> {val p=family(context,path().path)?:error("database_scope");adopt(args["claimId"] as String,args["owner"] as String,p,owner)}
             "dbBorrow" -> {val t=token();check(t.owner==owner && t.value is DatabaseCoordinator.Exchange){"database_borrow"}
-                add(t.path,Borrowed(),args["token"] as String).also { held[it]!!.tag=pendingTag(args) ?: error("database_borrow") }}
+                // An open (pending:<host>:<rid>), a raw/activity guard (activity:<host>:<worker> or scope:<host>:<rid>),
+                // or — without a helper identity — an unprovable record that only its live owner can release.
+                val tag=if(args["role"]=="activity") activityTag(args) else pendingTag(args) ?: "borrowed"
+                add(t.path,Borrowed(),args["token"] as String).also { held[it]!!.tag=tag }}
             "dbOwner" -> owner
             "dbDetachedOwners" -> {val p=family(context,path().path)?:error("database_scope");detachedOwners(p)}
             "dbCheckExclusiveOpen" -> {val t=token();(t.value as DatabaseCoordinator.Exchange).checkFor(t.path)

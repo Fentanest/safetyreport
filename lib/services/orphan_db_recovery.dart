@@ -44,7 +44,12 @@ class OwnerHelperPortServer
                     .timeout(OrphanDbRecovery.step)
                 as Map)['hostId']
             as String;
-    await HelperExitObserver.watch(host, helper);
+    await HelperExitObserver.watch(
+      host,
+      helper,
+      ownerName: _name,
+      requestPort: requestPort,
+    );
   }
 
   final String owner;
@@ -78,12 +83,27 @@ class HelperExitObserver {
 
   /// Watches helper [host] through [helper]'s control port. True once the exit listener is installed
   /// (confirmed by a ping on the same control channel, so the helper was alive and is now watched).
-  static Future<bool> watch(String host, Isolate helper) async {
+  ///
+  /// With [ownerName] and [requestPort], the observer also removes that port-name registration when the
+  /// helper's exit is recorded and the name still points to that helper (P9: a retired helper leaves no name).
+  static Future<bool> watch(
+    String host,
+    Isolate helper, {
+    String? ownerName,
+    SendPort? requestPort,
+  }) async {
     final port = await _observer();
     if (port == null) return false;
     final reply = ReceivePort();
     try {
-      port.send(['watch', host, helper.controlPort, reply.sendPort]);
+      port.send([
+        'watch',
+        host,
+        helper.controlPort,
+        reply.sendPort,
+        ownerName,
+        requestPort,
+      ]);
       return await reply.first.timeout(
             OrphanDbRecovery.step,
             onTimeout: () => false,
@@ -163,10 +183,15 @@ void _observerMain(SendPort ready) {
     return;
   }
   final watching = <String>{}, exited = <String>{};
+  final names = <String, (String, SendPort)>{};
   exits.listen((host) {
     if (host is String) {
       watching.remove(host);
       exited.add(host);
+      final n = names.remove(host);
+      if (n != null && IsolateNameServer.lookupPortByName(n.$1) == n.$2) {
+        IsolateNameServer.removePortNameMapping(n.$1);
+      }
     }
   });
   requests.listen((m) async {
@@ -174,6 +199,9 @@ void _observerMain(SendPort ready) {
     switch (m[0]) {
       case 'watch':
         final host = m[1] as String, reply = m[3] as SendPort;
+        if (m.length > 5 && m[4] is String && m[5] is SendPort) {
+          names[host] = (m[4] as String, m[5] as SendPort);
+        }
         final helper = Isolate(m[2] as SendPort);
         helper.addOnExitListener(exits.sendPort, response: host);
         // Control messages are handled in order: the ping answer means the listener is installed.
@@ -442,6 +470,8 @@ class OrphanDbRecovery {
   }
 
   static Future<bool> _claimed(String family) async {
+    // This engine already holds the family's handed-over exchange: retry its recovery, nothing else.
+    if (_held.containsKey(family)) return _retryHeld(family);
     // Snapshot the family result BEFORE asking for the claim (Reviewer(sol) fd01b2d3 P2): a holder that
     // finishes between our Busy and a later lookup must count as "finished while we waited".
     final before = await _familyResult(family);
@@ -776,13 +806,59 @@ class OrphanDbRecovery {
         : null;
     final recover = recoverExchange;
     if (adopting == null || recover == null) return 0;
+    final Map<String, String> tokens;
     try {
-      final tokens = await adopting.adopt(claim, owner, family);
-      await runAdopted(family, tokens, () => recover(family));
-      return 2;
+      tokens = await adopting.adopt(claim, owner, family);
     } catch (_) {
-      return 0;
+      return 0; // not all proven: the dead owner keeps its protection
     }
+    // The handed-over scope stays open until the record is recovered (Reviewer(sol) b23-0dcb5821 P1). A
+    // refused or failed recovery keeps it open — ordinary admission stays blocked — and the next reclaim of
+    // this family retries under the same protection ([_retryHeld]).
+    final held = _HeldRecovery();
+    final first = held.attempt;
+    unawaited(
+      runAdopted(family, tokens, () async {
+        while (true) {
+          try {
+            await recover(family);
+            if (!held.attempt.isCompleted) held.attempt.complete(true);
+            return;
+          } catch (_) {
+            _emit(
+              'exchange_recovery_held',
+              owners: 1,
+              handles: 0,
+              skipped: 1,
+              ms: 0,
+            );
+            held.retry = Completer<void>();
+            _held[family] = held;
+            if (!held.attempt.isCompleted) held.attempt.complete(false);
+            await held.retry.future;
+          }
+        }
+      }).then(
+        (_) => _held.remove(family),
+        onError: (Object _) {
+          _held.remove(family);
+          if (!held.attempt.isCompleted) held.attempt.complete(false);
+        },
+      ),
+    );
+    return await first.future ? 2 : 0;
+  }
+
+  /// Exchange scopes this engine took over whose record is not recovered yet (kept open, admission blocked).
+  static final Map<String, _HeldRecovery> _held = {};
+
+  /// Retries the recovery of a held scope; true once it completed (the scope then ends and admission resumes).
+  static Future<bool> _retryHeld(String family) {
+    final h = _held[family]!;
+    _held.remove(family);
+    h.attempt = Completer<bool>();
+    h.retry.complete();
+    return h.attempt.future;
   }
 
   /// For each host whose exit [HelperExitObserver] recorded, every handle and open reservation listed for
@@ -850,4 +926,9 @@ class OrphanDbRecovery {
       }
     } catch (_) {}
   }
+}
+
+class _HeldRecovery {
+  Completer<bool> attempt = Completer<bool>();
+  Completer<void> retry = Completer<void>();
 }

@@ -6,6 +6,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:sqflite_common_ffi/src/method_call.dart';
 
 import 'sqflite_ffi_impl.dart';
+import 'sr_raw_workers_io.dart' show srRawChanged;
 
 bool _debug = false; // devWarning(true); // false;
 
@@ -129,6 +130,9 @@ Future<SqfliteIsolate> createIsolate(
       spawnedIsolate.controlPort,
       spawnedIsolate.terminateCapability,
     ],
+    // SR patch P9: the isolate that created this helper; once it has exited and nothing is held, the
+    // helper retires.
+    'srCreator': Isolate.current.controlPort,
   });
 
   if (portServer != null && !portServer.registerPort(sendPort)) {
@@ -170,6 +174,49 @@ Future<SqfliteIsolate?> _lookupIsolate(
   return null;
 }
 
+// --- SR patch P9: retire an idle helper whose creator is gone (see SR_PATCHES.md) -----------------------
+var _srCreatorGone = false;
+var _srInFlight = 0;
+Timer? _srRetireTimer;
+
+/// Leftover records (receipts, settled reservations, finished workers) keep a retiring helper this long
+/// after its last request, so a reclaimer's next call or a repeated close request is still answered.
+const srRetireGrace = Duration(seconds: 2);
+
+void _srWatchCreator(SendPort creator) {
+  final gone = RawReceivePort();
+  gone.handler = (_) {
+    gone.close();
+    _srCreatorGone = true;
+    _srCheckRetire();
+  };
+  Isolate(creator).addOnExitListener(gone.sendPort);
+  srRawChanged = _srCheckRetire;
+}
+
+/// After its creator exited: with nothing held at all the helper ends now; with only finished records it
+/// ends after [srRetireGrace] without requests; while it holds anything live it stays (a reclaim closes
+/// that first). The exit is observed like any other (HelperExitObserver), and no request is dropped while
+/// one is being handled.
+void _srCheckRetire() {
+  _srRetireTimer?.cancel();
+  _srRetireTimer = null;
+  if (!_srCreatorGone || _srInFlight > 0) return;
+  final load = srHelperLoad();
+  if (load == 2) return;
+  void retire() {
+    if (_srInFlight == 0 && srHelperLoad() != 2) {
+      Isolate.current.kill(priority: Isolate.beforeNextEvent);
+    }
+  }
+
+  if (load == 0) {
+    retire();
+  } else {
+    _srRetireTimer = Timer(srRetireGrace, retire);
+  }
+}
+
 /// The isolate
 Future _isolate(List<dynamic> args) async {
   // open our receive port. this is like turning on
@@ -194,6 +241,8 @@ Future _isolate(List<dynamic> args) async {
     unawaited(() async {
       if (msg is Map && msg.containsKey('srControl')) {
         srControl = (msg['srControl'] as List).cast<Object?>();
+        final creator = msg['srCreator'];
+        if (creator is SendPort) _srWatchCreator(creator);
         return;
       }
       if (msg is Map) {
@@ -207,11 +256,15 @@ Future _isolate(List<dynamic> args) async {
           var methodCall = FfiMethodCall.fromDataMap(msg);
 
           if (methodCall != null) {
+            _srInFlight++;
             try {
               var result = await methodCall.handleImpl();
               sendResponse(FfiMethodResponse(result: result));
             } catch (e, st) {
               sendResponse(FfiMethodResponse.fromException(e, st));
+            } finally {
+              _srInFlight--;
+              _srCheckRetire();
             }
           }
         }

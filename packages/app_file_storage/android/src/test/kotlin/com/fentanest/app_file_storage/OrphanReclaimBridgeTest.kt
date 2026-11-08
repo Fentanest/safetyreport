@@ -202,6 +202,32 @@ class OrphanReclaimBridgeTest {
         DatabaseBridge.detach("me");DatabaseBridge.detach("other")
     }
 
+    @Test fun aRawActivityInsideAnExchangeIsRecordedAndBlocksTheHandoverUntilItsWorkerIsProven() {
+        DatabaseBridge.attach("rx");DatabaseBridge.attach("me")
+        val drain=call("rx","dbDrain",mapOf("path" to db.path)) as String
+        val exchange=call("rx","dbExchange",mapOf("token" to drain)) as String
+        call("rx","dbBorrow",mapOf("token" to exchange,"role" to "activity","hostId" to h1,"workerId" to 4))
+        val plain=call("rx","dbBorrow",mapOf("token" to exchange,"role" to "activity")) as String // no helper identity
+        DatabaseBridge.detach("rx")
+        val row=detached().single()
+        assertEquals(listOf(mapOf("host" to h1,"id" to 4)),row["workers"]);assertEquals(2,row["borrowed"]);assertEquals(false,row["provable"])
+        val c=claim("me")
+        fun adopt()=call("me","dbExchangeAdopt",mapOf("claimId" to c["claimId"]!!,"owner" to "rx","path" to db.path))
+        try { adopt();fail("running raw worker under the exchange") } catch (_: IllegalStateException) {}
+        assertEquals(1,call("me","dbReclaimFinish",mapOf("claimId" to c["claimId"]!!,"owner" to "rx","path" to db.path,"hostId" to h1,
+            "closedIds" to emptyList<Int>(),"closedWorkers" to listOf(4))))
+        try { adopt();fail("an unprovable borrowed record stays: fail-closed") } catch (_: IllegalStateException) {}
+        assertEquals(0,call("me","dbReclaimFinish",mapOf("claimId" to c["claimId"]!!,"owner" to "rx","path" to db.path,"hostId" to h1,
+            "closedIds" to listOf(1,2,3),"closedWorkers" to listOf(1,2,3),"closedReservations" to listOf(1,2,3))))
+        try { adopt();fail("still held") } catch (_: IllegalStateException) {}
+        call("me","dbReclaimDone",mapOf("claimId" to c["claimId"]!!))
+        // Cleanup for the shared bridge state: the owner comes back and releases what only it can release.
+        DatabaseBridge.attach("rx")
+        call("rx","dbRelease",mapOf("token" to plain));call("rx","dbRelease",mapOf("token" to exchange));call("rx","dbRelease",mapOf("token" to drain))
+        assertEquals(emptyList<Any>(),detached())
+        DatabaseBridge.detach("rx");DatabaseBridge.detach("me")
+    }
+
     @Test fun fileQueueBarrierTheOwnerStaysAttachedUntilItsQueuedFileWorkHasFinished() {
         DatabaseBridge.attach("pub");DatabaseBridge.attach("me")
         val drain=call("pub","dbDrain",mapOf("path" to db.path)) as String
