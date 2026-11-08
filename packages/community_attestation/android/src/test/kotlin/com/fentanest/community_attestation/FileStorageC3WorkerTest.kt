@@ -54,9 +54,11 @@ class FileStorageC3WorkerTest {
         }) {worker.doWork()}
         assertTrue(result is androidx.work.ListenableWorker.Result.Retry)
         assertEquals(id,NativeInstallation.id(app))
-        assertTrue(worker.doWork() is androidx.work.ListenableWorker.Result.Retry)
+        val retry=worker.doWork() as androidx.work.ListenableWorker.Result.Success
+        assertEquals(1L,retry.outputData.getLong("sequence",0))
         val base=File(app.noBackupFilesDir,"community_attestation/sequence-${"a".repeat(64)}")
-        assertFalse(base.exists());assertTrue(File(base.path+".new").exists())
+        assertEquals("1",base.readText());assertFalse(File(base.path+".new").exists())
+        assertTrue(base.parentFile!!.listFiles()!!.any{it.name.startsWith(base.name+".unacknowledged-")})
     }
 
 }

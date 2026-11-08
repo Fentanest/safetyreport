@@ -234,4 +234,35 @@ void main() {
       }
     },
   );
+  test(
+    'C4 account-only root cleanup requires its exact ownership marker',
+    () async {
+      final private = Directory('${root.path}/account-only');
+      final unknown = await AccountRecoveryFiles.reserve(rootOverride: private);
+      await PrivateFiles.writeText(unknown, 'other feature must survive');
+      await AccountRecoveryFiles.removeCompleted(
+        unknown,
+        rootOverride: private,
+      );
+      expect(unknown.readAsStringSync(), 'other feature must survive');
+      final a = await AccountRecoveryFiles.beginAttempt(rootOverride: private);
+      await PrivateFiles.writeText(a.file, 'own');
+      await a.close();
+      final b = await AccountRecoveryFiles.beginAttempt(rootOverride: private);
+      expect(a.file.existsSync(), isFalse);
+      expect(unknown.existsSync(), isTrue);
+      final marker = File(
+        '${b.file.parent.path}/${AccountRecoveryFiles.ownerMarker}',
+      );
+      await PrivateFiles.writeText(
+        marker,
+        '{"format_version":1,"purpose":"other","directory":"bad"}',
+      );
+      await PrivateFiles.writeText(b.file, 'unproven');
+      await b.close();
+      await AccountRecoveryFiles.removeCompleted(b.file, rootOverride: private);
+      expect(b.file.readAsStringSync(), 'unproven');
+      expect(unknown.existsSync(), isTrue);
+    },
+  );
 }

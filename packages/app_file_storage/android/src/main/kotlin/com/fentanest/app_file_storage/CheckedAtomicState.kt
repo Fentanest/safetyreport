@@ -55,7 +55,7 @@ internal object AndroidStateIo : StateIo {
     }
 }
 
-/** C1 foundation only. Production attestation writers still use their old IO.
+/** Checked IO used by native state producers; business locks stay in callers.
  * base/.bak/.new paths and caller bytes stay compatible with API24+ AtomicFile.
  * The caller supplies validation and its actual old reader (no serialization here).
  * Directory fsync unsupported/failure is failure, never a successful allocation.
@@ -65,7 +65,9 @@ class CheckedAtomicState internal constructor(
     private val proof: () -> Unit,
     private val io: StateIo = AndroidStateIo,
     private val verifyPath: (File) -> Unit = { StoragePaths.within(base.parentFile!!, it) },
+    firstCreationRole:String?=null,
 ) {
+    private val creation=firstCreationRole?.let {FirstCreationEvidence(base,it,proof,io,verifyPath)}
     fun read(validate: (ByteArray) -> Unit): ByteArray? = read(validate) {
         android.util.AtomicFile(base).openRead().use { it.readBytes() }
     }
@@ -85,21 +87,29 @@ class CheckedAtomicState internal constructor(
     fun read(validate: (ByteArray) -> Unit, oldReader: () -> ByteArray): ByteArray? {
         paths()
         if (!base.exists() && !backup.exists()) {
-            check(!fresh.exists()) { "atomic_new_only_preserved" }
+            if(fresh.exists()) {
+                check(creation!=null) {"atomic_new_only_preserved"}
+                creation.quarantineUnacknowledged(fresh)
+            }
+            creation?.emptyIsSafe()
             return null
         }
-        val selected = if (backup.exists()) backup else base
+        val hadBackup=backup.exists();val hadFresh=fresh.exists()
+        val needsWitness=creation?.needsReadCommit()==true
+        val selected = if (hadBackup) backup else base
         check(selected.isFile)
         val bytes = selected.readBytes(); validate(bytes)
-        io.syncFile(selected)
-        if (backup.exists()) { io.rename(backup, base); io.syncDirectory(base.parentFile!!) }
+        val recovering=hadBackup||hadFresh||needsWitness
+        if(recovering)io.syncFile(selected)
+        if (hadBackup) { io.rename(backup, base); io.syncDirectory(base.parentFile!!) }
         // Only after a valid committed candidate is durable can uncommitted .new
         // be discarded. Corruption/ambiguous first creation is preserved above.
         if (fresh.exists()) { check(fresh.isFile); io.remove(fresh) }
-        io.syncDirectory(base.parentFile!!)
+        if(recovering)io.syncDirectory(base.parentFile!!)
         StorageIoFaults.step("readback",base)
         check(oldReader().contentEquals(bytes)) { "atomic_readback_mismatch" }
         proof()
+        if(needsWitness)creation.acknowledgeExisting()
         return bytes
     }
     fun write(bytes: ByteArray, validate: (ByteArray) -> Unit, oldReader: () -> ByteArray) {
@@ -107,12 +117,14 @@ class CheckedAtomicState internal constructor(
     }
     private fun writeImpl(bytes:ByteArray,validate:(ByteArray)->Unit,oldReader:()->ByteArray,allowEmpty:Boolean) {
         require(allowEmpty||bytes.isNotEmpty()); validate(bytes)
-        read(validate, oldReader) // Recover/validate before touching any candidate.
+        val prior=read(validate, oldReader) // Recover/validate before touching any candidate.
+        creation?.prepare(prior!=null)
         paths()
         // On failure leave .new as evidence; a valid base permits checked cleanup
         // on retry. New-only after first-create failure remains fail-closed.
         io.write(fresh, bytes) // write, checked FD sync and checked close
         proof()
+        creation?.beforePublish()
         io.rename(fresh, base) // last path switch is a checked OS rename, no delete(base)
         io.syncDirectory(base.parentFile!!)
         check(base.isFile && base.readBytes().contentEquals(bytes)) { "atomic_commit_mismatch" }

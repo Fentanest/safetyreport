@@ -23,8 +23,9 @@ object NativeStorage {
     @JvmStatic fun attestationDirectory(context:Context):File = directory(context,File(context.applicationContext.noBackupFilesDir,"community_attestation"))
     @JvmStatic fun workLogDirectory(context:Context):File = directory(context,File(context.applicationContext.noBackupFilesDir,"work_logs"))
     private fun directory(context:Context,file:File):File {
+        val existed=file.isDirectory
         val result=PrivateFiles.ensureDirectory(context.applicationContext,file.path)
-        AndroidStateIo.syncDirectory(result.parentFile!!)
+        if(!existed)AndroidStateIo.syncDirectory(result.parentFile!!)
         return result
     }
     @JvmStatic fun borrowStateLock(context: Context, path: String, handle: RandomAccessFile, lock: FileLock): HeldStateLock {
@@ -96,7 +97,11 @@ object NativeStorage {
             else -> throw IllegalArgumentException("checked_state_scope")
         }
         require(file.parentFile!!.isDirectory);held.checkPath(lock)
-        return CheckedAtomicState(file, held::check)
+        return CheckedAtomicState(file, held::check,firstCreationRole=when {
+            relative=="community_install.id"->"installation"
+            relative.startsWith("community_attestation/sequence-")->"sequence"
+            else->null
+        })
     }
 }
 

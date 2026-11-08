@@ -39,3 +39,11 @@ Robolectric 4.16.1 ShadowLinux는 디렉터리 open에서 EIO를 던지고 renam
 기준 P3 native 코드의 sequence/설치 ID new-only 반례는 2개×5 SDK 모두 실패한다. 새 생산 호출부에서 같은 조건을 막고, base/bak/new·손상·기존 byte reader·probe 빈 값·work-log pending_append와 새/옛 record fixture를 검사한다. AndroidX Worker 시험은 Flutter engine/Activity 없이 application Context만으로 실제 singleton을 호출하며, 실패는 Retry로 남기고 ID 재생성/불확실한 sequence 성공을 허용하지 않는다. 이전 C1의 두 JVM writer/checked commit·Runtime.halt primitive 증거도 유지한다. 실제 Android 프로세스 사망은 C5로 구분한다.
 
 C3 정식 검수 통과와 총괄 C4 GO 전 기존 native/Java lock IO 및 native 격리를 이관하지 않는다.
+
+## C4 착수 전 C3 P3 보완 — 2026-11-08 총괄 결정
+
+계정 사본 root `account-change-recovery[-staging]`는 **계정 변경 전용**이다. 다른 기능은 이 root를 쓰지 않는다. 새 시도가 만든 UUID 디렉터리에는 `.account-change-recovery.json`(version/purpose/directory) 표식을 먼저 저장한다. 정리는 이 정확한 표식과 경로가 맞는 디렉터리에만 적용한다. 과거 무표식·다른 purpose·손상/링크 표식은 보존한다. 따라서 최대 1개는 이 흐름이 만든 표식 있는 관리 사본에 대한 제한이며, 알 수 없는 기존 자료를 그 제한 때문에 지우지 않는다. 완료 여부가 불명확하면 복구 사본을 남기고, 닫힌 DB를 다시 열어 정리 근거를 만들지 않는다.
+
+sequence/설치 ID의 최초 생성에는 새 보조 증거 `<base>.creation.json`을 쓴다. 기존 값의 ASCII/UUID 형식은 바꾸지 않는다. 증거가 `preparing`이고 base/bak와 다른 manifest 흔적이 없을 때만, 성공 반환 전 publish가 시작되지 않았음을 입증할 수 있다. 이때 `.new`는 `<base>.unacknowledged-UUID`로 sync/rename하여 보존하고 처음 생성을 재시도한다. data rename보다 먼저 `publish_started` 증거를 영속화하므로 한번이라도 성공했을 가능성이 있는 scope는 다시 처음으로 돌리지 않는다. 무표식 legacy new-only, publish_started, metadata new/bak/손상·알 수 없는 이력은 계속 차단한다. work-log/probe의 new-only 정책은 바꾸지 않는다.
+
+읽기는 base만 있고 복구/증거 보완이 필요 없으면 fsync 없이 검증·기존 reader 재읽기를 한다. bak/new 복구·증거 보완과 쓰기의 file sync/close/rename/directory sync/readback은 유지한다. 기존 디렉터리 조회도 parent fsync를 반복하지 않으며 새 디렉터리 생성 때는 유지한다.

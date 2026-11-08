@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:convert';
 import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart' show appFlavor;
@@ -9,6 +10,7 @@ import 'private_files.dart';
 /// C1 foundation. Only new account-change preparations use this permanent File
 /// path. Existing public phase v1 strings remain readable and are never moved.
 class AccountRecoveryFiles {
+  static const ownerMarker = '.account-change-recovery.json';
   static Future<Directory> root({
     Directory? rootOverride,
   }) async => PrivateFiles.ensureDirectory(
@@ -71,11 +73,20 @@ class AccountRecoveryFiles {
           )) {
         continue;
       }
+      if (!await _marked(entry, rootOverride: rootOverride)) continue;
       if (!await PrivateFiles.removeIfInactive(entry, recursive: true)) {
         throw StateError('account_backup_in_use');
       }
     }
     final file = await reserve(rootOverride: rootOverride);
+    await PrivateFiles.writeText(
+      File(p.join(file.parent.path, ownerMarker)),
+      jsonEncode({
+        'format_version': 1,
+        'purpose': 'account-change-recovery',
+        'directory': p.basename(file.parent.path),
+      }),
+    );
     final activity = await PrivateFiles.holdActivity(file.parent);
     return AccountRecoveryAttempt._(file, activity);
   }
@@ -87,6 +98,7 @@ class AccountRecoveryFiles {
     Directory? rootOverride,
   }) async {
     if (!await ownsPath(file, rootOverride: rootOverride)) return;
+    if (!await _marked(file.parent, rootOverride: rootOverride)) return;
     final trusted = await root(rootOverride: rootOverride);
     if (await FileSystemEntity.type(file.parent.path, followLinks: false) ==
         FileSystemEntityType.notFound) {
@@ -100,6 +112,42 @@ class AccountRecoveryFiles {
       throw StateError('account_recovery_path');
     }
     await PrivateFiles.remove(file.parent, recursive: true);
+  }
+
+  static Future<bool> _marked(
+    Directory directory, {
+    Directory? rootOverride,
+  }) async {
+    try {
+      if (!await ownsPath(
+        File(p.join(directory.path, 'backup.db')),
+        rootOverride: rootOverride,
+      )) {
+        return false;
+      }
+      final trusted = await root(rootOverride: rootOverride);
+      if (await directory.resolveSymbolicLinks() !=
+          p.join(
+            await trusted.resolveSymbolicLinks(),
+            p.basename(directory.path),
+          )) {
+        return false;
+      }
+      final marker = File(p.join(directory.path, ownerMarker));
+      if (await FileSystemEntity.type(marker.path, followLinks: false) !=
+              FileSystemEntityType.file ||
+          await marker.length() > 4096) {
+        return false;
+      }
+      final data = jsonDecode(await marker.readAsString());
+      return data is Map &&
+          data.length == 3 &&
+          data['format_version'] == 1 &&
+          data['purpose'] == 'account-change-recovery' &&
+          data['directory'] == p.basename(directory.path);
+    } catch (_) {
+      return false;
+    }
   }
 
   static Future<String> phasePath(File file, {Directory? rootOverride}) async {
