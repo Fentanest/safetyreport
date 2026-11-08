@@ -18,6 +18,8 @@ import 'sr_canonical_io.dart'
     if (dart.library.js_interop) 'sr_canonical_web.dart';
 import 'sqflite_ffi_impl_io.dart'
     if (dart.library.js_interop) 'sqflite_ffi_impl_web.dart';
+import 'sr_raw_workers_io.dart'
+    if (dart.library.js_interop) 'sr_raw_workers_web.dart';
 
 export 'sqflite_ffi_handler.dart'
     show SqfliteFfiHandler; // compatibility, was defined here before
@@ -844,6 +846,24 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
         return srControl;
       case 'srQuiesceClose':
         return await _wrapGlobalHandler(srHandleQuiesceClose);
+      case 'srRawRegister':
+        return srRawRegister(srHostId);
+      case 'srRawStart':
+        return await srRawStart(
+          argumentsMap,
+          refused: (path) =>
+              _srQuiescedFamilies.any((f) => _srInFamily(path, f)),
+          quiescedError: _srQuiesced,
+        );
+      case 'srRawSettle':
+        return srRawSettle(argumentsMap, srHostId);
+      case 'srRawStop':
+        return await srRawStop(argumentsMap);
+      case 'srRawForget':
+        srRawForget(argumentsMap);
+        return null;
+      case 'srRawStats':
+        return srRawStats();
 
       case methodQuery:
         return await _wrapSqlHandler(handleQuery);

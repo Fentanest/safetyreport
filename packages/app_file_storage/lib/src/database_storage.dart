@@ -145,6 +145,7 @@ class DatabaseStorage {
     required String path,
     required String hostId,
     required List<int> closedIds,
+    List<int> closedWorkers = const [],
   }) async =>
       await _call('dbReclaimFinish', {
             'claimId': claimId,
@@ -152,6 +153,7 @@ class DatabaseStorage {
             'path': path,
             'hostId': hostId,
             'closedIds': closedIds,
+            'closedWorkers': closedWorkers,
           })
           as int;
 
@@ -225,7 +227,11 @@ class DatabaseStorage {
 
   static Map<String, _Exchange> get _scopes =>
       (Zone.current[_scopeKey] as Map<String, _Exchange>?) ?? const {};
-  static Future<_Token> _connect(String path, {String? role}) async {
+  static Future<_Token> _connect(
+    String path, {
+    String? role,
+    Map<String, Object?> worker = const {},
+  }) async {
     final r = await resolve(path);
     if (r.family.isEmpty) return _Token('', null, 'connection');
     final scope = _scopes[r.family];
@@ -242,7 +248,7 @@ class DatabaseStorage {
     if (Platform.isAndroid) {
       return _Token(
         r.family,
-        await _connectAndroid(r.family, role),
+        await _connectAndroid(r.family, role, worker),
         'connection',
       );
     }
@@ -258,8 +264,12 @@ class DatabaseStorage {
     }
   }
 
-  static Future<Object?> _connectAndroid(String family, String? role) async {
-    final args = {'path': family, 'role': ?role};
+  static Future<Object?> _connectAndroid(
+    String family,
+    String? role,
+    Map<String, Object?> worker,
+  ) async {
+    final args = {'path': family, 'role': ?role, ...worker};
     try {
       return await _call('dbConnect', args);
     } on DatabaseStorageBusy {
@@ -385,11 +395,21 @@ class DatabaseStorage {
     return _scopes.containsKey(r.family);
   }
 
+  /// [workerHost]/[workerId]: a raw worker registered with this engine's SQLite helper (B2-2). The guard
+  /// is tagged with them in the same native call, so its helper's worker receipt can return it later.
   static Future<T> readActivity<T>(
     String path,
-    Future<T> Function() body,
-  ) async {
-    final connection = await _connect(path, role: 'activity');
+    Future<T> Function() body, {
+    String? workerHost,
+    int? workerId,
+  }) async {
+    final connection = await _connect(
+      path,
+      role: 'activity',
+      worker: workerHost == null
+          ? const {}
+          : {'hostId': workerHost, 'workerId': workerId},
+    );
     late _Token guard;
     try {
       guard = await _write(connection);

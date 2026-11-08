@@ -38,8 +38,9 @@ class _Receipts implements ReceiptLeaseSource {
     String owner,
     String family,
     String hostId,
-    List<int> closedIds,
-  ) async {
+    List<int> closedIds, {
+    List<int> closedWorkers = const [], // adaptation (B2-2 signature)
+  }) async {
     finished.add((owner, hostId, closedIds));
     rows = [];
     return closedIds.length * 2;
@@ -148,8 +149,9 @@ class _PartialReceipts extends _Receipts {
     String owner,
     String family,
     String host,
-    List<int> ids,
-  ) async {
+    List<int> ids, {
+    List<int> closedWorkers = const [], // adaptation (B2-2 signature)
+  }) async {
     finished.add((owner, host, ids));
     rows = [
       for (final row in rows)

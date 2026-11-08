@@ -117,6 +117,34 @@ class OrphanReclaimBridgeTest {
         DatabaseBridge.detach("live2");DatabaseBridge.detach("me")
     }
 
+    /** B2-2: a managed raw worker's guard comes back only when its helper reports that worker closed/exited/
+     * cancelled; a plain (unmanaged) activity guard and other hosts' workers stay held. */
+    @Test fun aManagedRawWorkersGuardComesBackOnlyOnItsHelpersWorkerReceipt() {
+        DatabaseBridge.attach("rw");DatabaseBridge.attach("me")
+        val worker=call("rw","dbConnect",mapOf("path" to db.path,"role" to "activity","hostId" to h1,"workerId" to 5)) as String
+        val workerWrite=call("rw","dbWrite",mapOf("token" to worker)) as String
+        call("rw","dbTag",mapOf("token" to workerWrite,"role" to "activity"))
+        val plain=call("rw","dbConnect",mapOf("path" to db.path,"role" to "activity")) as String // unmanaged guard
+        DatabaseBridge.detach("rw")
+        val row=detached().single()
+        assertEquals(listOf(mapOf("host" to h1,"id" to 5)),row["workers"]);assertEquals(false,row["provable"])
+        @Suppress("UNCHECKED_CAST") assertEquals(1,(row["remaining"] as Map<String,Any>)["activity"])
+        val c=claim("me")
+        fun fin(host:String,workers:List<Int>)=call("me","dbReclaimFinish",mapOf("claimId" to c["claimId"]!!,"owner" to "rw","path" to db.path,
+            "hostId" to host,"closedIds" to emptyList<Int>(),"closedWorkers" to workers)) as Int
+        assertEquals(0,fin(h2,listOf(5)))  // another helper cannot prove this worker
+        assertEquals(0,fin(h1,listOf(6)))  // not this worker
+        assertEquals(2,fin(h1,listOf(5)))  // the worker guard + its write
+        call("me","dbReclaimDone",mapOf("claimId" to c["claimId"]!!))
+        val d=call("me","dbDrain",mapOf("path" to db.path)) as String
+        try { call("me","dbExchange",mapOf("token" to d));fail("the plain guard still protects") } catch (_: DatabaseCoordinator.Busy) {}
+        call("rw","dbRelease",mapOf("token" to plain))
+        val ex=call("me","dbExchange",mapOf("token" to d)) as String
+        call("me","dbRelease",mapOf("token" to ex));call("me","dbRelease",mapOf("token" to d))
+        assertNotNull(worker)
+        DatabaseBridge.detach("me")
+    }
+
     @Test fun aTagBelongsToTheEngineThatOpenedTheHandleAndNamesItsHelper() {
         DatabaseBridge.attach("c")
         val conn=call("c","dbConnect",mapOf("path" to db.path)) as String

@@ -43,8 +43,9 @@ class _Receipts implements ReceiptLeaseSource {
     String owner,
     String family,
     String hostId,
-    List<int> closedIds,
-  ) async {
+    List<int> closedIds, {
+    List<int> closedWorkers = const [],
+  }) async {
     if (failFinish) throw StateError('claimant gone before finish');
     finished.add((owner, hostId, closedIds, claim.operationId));
     rows = [];

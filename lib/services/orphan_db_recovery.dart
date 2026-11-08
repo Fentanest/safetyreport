@@ -53,8 +53,12 @@ class OwnerHelperPortServer
   @override
   SendPort? lookupPort() => null;
 
+  /// This engine's own helper port (B2-2: raw workers are registered and started there).
+  static SendPort? currentPort;
+
   @override
   bool registerPort(SendPort sendPort) {
+    currentPort = sendPort;
     IsolateNameServer.removePortNameMapping(_name);
     return IsolateNameServer.registerPortWithName(sendPort, _name);
   }
@@ -208,13 +212,16 @@ abstract class OrphanLeaseSource {
 
 /// Releases, under a claim, only the leases a helper close receipt proves (B2-1).
 abstract class ReceiptLeaseSource implements OrphanLeaseSource {
+  /// [closedIds]: SQLite handles the helper closed; [closedWorkers]: raw workers it reports
+  /// closed / exited / cancelled (B2-2).
   Future<int> finish(
     ReclaimClaim claim,
     String owner,
     String family,
     String hostId,
-    List<int> closedIds,
-  );
+    List<int> closedIds, {
+    List<int> closedWorkers = const [],
+  });
 }
 
 class _NativeOrphanLeaseSource implements ReceiptLeaseSource {
@@ -231,13 +238,15 @@ class _NativeOrphanLeaseSource implements ReceiptLeaseSource {
     String owner,
     String family,
     String hostId,
-    List<int> closedIds,
-  ) => DatabaseStorage.reclaimFinish(
+    List<int> closedIds, {
+    List<int> closedWorkers = const [],
+  }) => DatabaseStorage.reclaimFinish(
     claimId: claim.id,
     owner: owner,
     path: family,
     hostId: hostId,
     closedIds: closedIds,
+    closedWorkers: closedWorkers,
   );
 }
 
@@ -468,8 +477,12 @@ class OrphanDbRecovery {
     for (final row in owners) {
       final owner = row['owner'];
       final handles = row['handles'];
-      if (owner is! String || handles is! List || handles.isEmpty) {
-        skipped++; // no SQLite handle a helper can close proves nothing (e.g. only an activity guard)
+      final workers = row['workers'] ?? const [];
+      if (owner is! String ||
+          handles is! List ||
+          workers is! List ||
+          (handles.isEmpty && workers.isEmpty)) {
+        skipped++; // nothing a helper tracks: e.g. only an unmanaged activity guard proves nothing
         continue;
       }
       // An all-or-nothing source may release only a fully provable owner.
@@ -479,7 +492,8 @@ class OrphanDbRecovery {
         continue;
       }
       // Observed exits first, per host, whatever the owner's current helper does (Reviewer(sol) fd01b2d3
-      // P2): one owner can have handles on several helpers (a new helper after the first one ended).
+      // P2): one owner can have handles on several helpers (a new helper after the first one ended). A
+      // helper's exit proves only its own handles; a raw worker it spawned is a separate isolate (B2-2).
       final (exitReleased, exitClosed, exitedHosts) = await _byObservedExit(
         receiptSource,
         claim,
@@ -495,12 +509,12 @@ class OrphanDbRecovery {
         for (final h in handles)
           if (!(h is Map && exitedHosts.contains(h['host']))) h,
       ];
-      if (live.isNotEmpty) {
+      if (live.isNotEmpty || workers.isNotEmpty) {
         final port = lookupHelper(owner);
         final helper = port == null ? null : SqfliteIsolate(sendPort: port);
         if (helper == null || !await helper.ping(timeout: step)) {
           kept =
-              true; // no answering helper and no recorded exit for these hosts
+              true; // no answering helper and no recorded exit for these hosts or workers
         } else {
           try {
             final host =
@@ -509,7 +523,7 @@ class OrphanDbRecovery {
                             .timeout(step)
                         as Map)['hostId']
                     as String;
-            // Handles listed for another helper (another host id) are not this helper's to close.
+            // Handles and workers listed for another helper (another host id) are not this helper's.
             final ids = <int>[
               for (final h in live)
                 if (h is int)
@@ -517,22 +531,53 @@ class OrphanDbRecovery {
                 else if (h is Map && h['host'] == host)
                   h['id'] as int,
             ];
-            if (ids.length < live.length) {
+            final workerIds = <int>[
+              for (final w in workers)
+                if (w is Map && w['host'] == host) w['id'] as int,
+            ];
+            if (ids.length < live.length || workerIds.length < workers.length) {
               kept =
-                  true; // handles of hosts that neither answer nor have a recorded exit
+                  true; // what neither answers here nor has a recorded exit stays held
             }
-            if (ids.isNotEmpty) {
-              final receipt =
-                  await helper
-                          .handle(
-                            FfiMethodCall('srQuiesceClose', {
-                              'operationId': '${claim.operationId}:$owner',
-                              'family': family,
-                              'ids': ids,
-                            }),
-                          )
-                          .timeout(closeStep)
-                      as Map;
+            if (ids.isNotEmpty || workerIds.isNotEmpty) {
+              // Raw workers: a registered one is cancelled (a late start is refused); a running one keeps
+              // its protection until it reports its own close or its exit is observed.
+              final closedWorkers = <int>[];
+              if (workerIds.isNotEmpty) {
+                final settled =
+                    await helper
+                            .handle(
+                              FfiMethodCall('srRawSettle', {
+                                'workerIds': workerIds,
+                              }),
+                            )
+                            .timeout(step)
+                        as Map;
+                if (settled['hostId'] == host) {
+                  final st = settled['status'] as Map;
+                  for (final id in workerIds) {
+                    if (const {
+                      'closed',
+                      'exited',
+                      'cancelled',
+                    }.contains(st['$id'])) {
+                      closedWorkers.add(id);
+                    }
+                  }
+                }
+              }
+              final receipt = ids.isEmpty
+                  ? <String, Object?>{'hostId': host, 'status': const {}}
+                  : await helper
+                            .handle(
+                              FfiMethodCall('srQuiesceClose', {
+                                'operationId': '${claim.operationId}:$owner',
+                                'family': family,
+                                'ids': ids,
+                              }),
+                            )
+                            .timeout(closeStep)
+                        as Map;
               if (receipt['hostId'] != host) {
                 kept = true;
               } else {
@@ -551,13 +596,17 @@ class OrphanDbRecovery {
                         family,
                         host,
                         closed,
+                        closedWorkers: closedWorkers,
                       )
-                    : (closed.length == ids.length && !kept
+                    : (closed.length == ids.length && workerIds.isEmpty && !kept
                           ? await source.releaseDetached(owner, family)
                           : 0);
                 releasedTokens += released;
                 ownerReleased += released;
-                if (closed.length < ids.length) kept = true;
+                if (closed.length < ids.length ||
+                    closedWorkers.length < workerIds.length) {
+                  kept = true;
+                }
               }
             }
           } catch (_) {

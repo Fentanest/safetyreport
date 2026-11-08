@@ -113,3 +113,18 @@ c202d49b 검수 반려(activity·미완료 cursor를 helper ACK로 덮음, 회�
 - **기다린 caller (수정 1·2회차, P2):** claim을 요청하기 **전에** family 결과(native `dbReclaimResult`: 끝난 실행마다 1씩 오르는 `revision`과 줄지 않는 누적 반환 수 `releasedTotal`, host는 IsolateNameServer 회차 이름)를 받아 둔다. 기다린 뒤 claim을 얻으면 그 사진보다 새 revision이 있고 인계가 아닐 때 기다린 caller가 끝낸 것으로 보고, 누적 반환 수가 늘었으면 true(한 번 더 시도할 만함)로 답한다. 이 claim은 released=-1로 닫아 결과를 덮지 않는다(Busy 응답 직후에 끝난 회수도 놓치지 않는다, 2회차). **인계받은 claim(같은 operation id, takeover)이나 결과를 모르면 회수를 직접 이어서 한다** — helper가 같은 operation id에 보관한 영수증으로 답하므로 중복 close가 없다. 0건으로 claim만 닫지 않는다.
 - **같은 실제 파일 (수정 1회차, P2, 패치 P2b):** helper의 family 비교는 실제 파일 경로(symlink 해석, 아직 없는 파일은 디렉터리 해석)로 한다. 별칭 경로로 연 handle도 quiesce 대상이 되고, 별칭 경로의 늦은 open도 거절된다.
 - **종료 관찰자 (수정 1회차, P2, Astra 구현 방식 결정 2, 패치 P6b):** 프로세스에 하나인 관찰 isolate(`HelperExitObserver`, 이름 `sr.helper_exit_observer`)가 helper마다 onExit를 받아 둔다. `createIsolate`가 helper를 돌려주기 전(첫 open 전)에 `OwnerHelperPortServer.srHelperSpawned`가 그 helper의 host id와 control port를 관찰자에 등록하고, 같은 control 채널의 ping 응답으로 listener 설치를 확인한다. 관찰자는 어느 engine root에도 묶이지 않으므로(engine을 없애도 spawn한 isolate는 남는다) helper가 engine과 회수 caller보다 늦게 끝나도 기록이 남는다. 회수 때 owner의 **handle host마다** 관찰자에 묻고, `exited`로 기록된 host의 handle은 owner의 지금 helper가 응답하든 말든 모두 닫힌 것으로 finish한다(수정 2회차: 같은 owner가 끝난 helper A와 새 helper B를 함께 남긴 경우 A도 반환, B는 B의 영수증으로). 나머지 host는 응답하는 helper의 영수증으로만(종료한 isolate의 native finalizer가 statement·handle을 닫는다 — fd 0 시험). 포트 소실·kill 요청·timeout·관찰자에 없는 host(`unknown`)는 증거가 아니며 보호를 유지한다. 관찰자가 사라지면 기록도 없으므로 보호 유지. 자동 회수는 여전히 kill하지 않는다.
+
+## B2-2 raw worker 관리 (2026-11-08, Astra 구현 방식 결정 3)
+
+- **대상:** `PlateGroupSql.selectAsync`(lib의 유일한 raw sqlite3 open). 결과·`normalize_plate` UDF·readOnly 의미는 그대로다.
+- **순서:**
+  1. 등록: 이 engine의 helper `srRawRegister` → `(host, workerId)`. 아직 아무것도 실행·open 안 함.
+  2. 보호: `readActivity(…, workerHost, workerId)` — native activity lease가 `activity:<host>:<workerId>` 태그와 **같은 호출**로 생긴다(틈 없음).
+  3. 실행 허가: `srRawStart` — helper가 worker를 직접 spawn하고 onExit 수신기를 먼저 단다.
+  4. worker: open → select → `closeAll` → 닫힘 성공 여부를 helper에 보고(자기 close 영수증).
+- **engine이 사라져도:** helper가 worker 상태(registered/running/closed/close_failed/exited/cancelled)를 보관한다. 회수자는 `srRawSettle`로 묻는다(registered는 cancelled로 바꿔 늦은 start를 거절). closed/exited/cancelled인 worker의 activity lease와 그 위 write만 `dbReclaimFinish(closedWorkers)`로 돌려받는다.
+  - running이면 보호를 유지한다(자동 회수는 kill하지 않는다).
+  - plain activity(관리되지 않는 guard, 예: `_openOrdinary` 검사)는 B2-3까지 미증명으로 남는다.
+- **명시 중단:** `srRawStop` = kill + 관찰된 onExit(worker의 native finalizer가 raw 연결을 닫는다). kill 호출만으로는 증거가 아니다.
+- **helper 종료 기록과의 관계(B2-1 수정 1회차 위에 다시 얹음):** 종료 관찰자의 helper `exited` 기록은 그 helper의 SQLite handle만 증명한다. helper가 spawn한 raw worker는 별도 isolate라 helper가 끝나도 살아 있을 수 있으므로, 그 activity 보호는 worker 자신의 close·onExit 영수증 없이는 풀지 않는다.
+- **관리 helper가 없을 때**(host 시험, helper가 아직 없을 때): 예전 비관리 경로로 실행한다(plain guard, fail-closed).

@@ -2,8 +2,14 @@ import 'dart:isolate';
 import 'file_storage.dart';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
+// The pinned helper's request client (third_party/sqflite_common_ffi, SR patch P7).
+// ignore: implementation_imports
+import 'package:sqflite_common_ffi/src/isolate.dart' show SqfliteIsolate;
+// ignore: implementation_imports
+import 'package:sqflite_common_ffi/src/method_call.dart' show FfiMethodCall;
 import 'package:sqlite3/sqlite3.dart' as sqlite3_lib;
 
+import 'orphan_db_recovery.dart' show OwnerHelperPortServer;
 import 'plate_normalize.dart';
 import 'sqlite_connection.dart' show sqliteBusyTimeoutMs;
 
@@ -75,11 +81,67 @@ class PlateGroupSql {
   /// Open, normalize, select and materialize rows entirely in a worker isolate.
   /// Only the path, SQL and parameters cross the isolate boundary. Always close,
   /// including SQL failures, before the caller's DB lifetime guard is released.
+  ///
+  /// B2-2: on Android the worker is managed by this engine's SQLite helper — register (helper) → protect
+  /// (native guard tagged with that helper and worker, one call) → start (the helper spawns the worker and
+  /// owns its onExit) → open/select/close (the worker reports its own close to the helper). If this engine is
+  /// destroyed meanwhile, the helper keeps the worker's close result and a later engine can return exactly
+  /// this guard. Without a managed helper (host tests, helper not yet created) the old unmanaged path runs;
+  /// its plain guard stays unprovable (fail-closed).
   static Future<List<Map<String, dynamic>>> selectAsync(
     String path,
     String sql, [
     List<Object?> params = const [],
-  ]) => DatabaseStorage.readActivity(
+  ]) async {
+    final port = OwnerHelperPortServer.currentPort;
+    if (port == null) return _selectUnmanaged(path, sql, params);
+    final helper = SqfliteIsolate(sendPort: port);
+    final reg =
+        await helper.handle(const FfiMethodCall('srRawRegister')) as Map;
+    final workerId = reg['workerId'] as int;
+    var started = false;
+    try {
+      final rows = await DatabaseStorage.readActivity(
+        path,
+        () {
+          started = true;
+          return helper.handle(
+            FfiMethodCall('srRawStart', {
+              'workerId': workerId,
+              'path': path,
+              'entry': _managedWorker,
+              'args': [path, sql, params],
+            }),
+          );
+        },
+        workerHost: reg['hostId'] as String,
+        workerId: workerId,
+      );
+      return [
+        for (final row in rows as List) Map<String, dynamic>.from(row as Map),
+      ];
+    } finally {
+      // The guard is released (or the start never happened): the helper's record is no longer needed.
+      try {
+        if (!started) {
+          await helper.handle(
+            FfiMethodCall('srRawSettle', {
+              'workerIds': [workerId],
+            }),
+          );
+        }
+        await helper.handle(
+          FfiMethodCall('srRawForget', {'workerId': workerId}),
+        );
+      } catch (_) {}
+    }
+  }
+
+  static Future<List<Map<String, dynamic>>> _selectUnmanaged(
+    String path,
+    String sql,
+    List<Object?> params,
+  ) => DatabaseStorage.readActivity(
     path,
     () => Isolate.run(() {
       try {
@@ -89,6 +151,31 @@ class PlateGroupSql {
       }
     }),
   );
+
+  /// The managed worker's body (runs in the worker isolate the helper spawned). `closed: true` is reported
+  /// only after this isolate's raw connections really closed — the worker's own close receipt.
+  static Map<String, Object?> _managedWorker(Object? a) {
+    final args = a as List;
+    Object? rows;
+    Object? error;
+    try {
+      rows = select(
+        args[0] as String,
+        args[1] as String,
+        (args[2] as List).cast<Object?>(),
+      );
+    } catch (e) {
+      error = '$e';
+    }
+    var closed = false;
+    try {
+      closeAll();
+      closed = true;
+    } catch (e) {
+      error ??= '$e';
+    }
+    return {'rows': ?rows, 'error': ?error, 'closed': closed};
+  }
 
   /// DB 파일이 교체되기 전(백업 복원·서버 DB 가져오기·데모 전환 — [LocalDbService.closeDb])
   /// 반드시 모든 연결을 닫는다. 안 그러면 옛 파일을 가리키는 핸들이 새 파일과 뒤섞인다(DB

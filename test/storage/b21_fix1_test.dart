@@ -36,8 +36,9 @@ class _Receipts implements ReceiptLeaseSource {
     String owner,
     String family,
     String hostId,
-    List<int> closedIds,
-  ) async {
+    List<int> closedIds, {
+    List<int> closedWorkers = const [],
+  }) async {
     finished.add((owner, hostId, closedIds));
     rows = [];
     return closedIds.length * 2;
