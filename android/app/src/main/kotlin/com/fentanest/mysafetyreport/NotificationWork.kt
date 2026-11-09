@@ -33,16 +33,18 @@ class NotificationWork(context: Context, params: WorkerParameters) : ListenableW
 
         /**
          * The processing identity is rewritten after every successful community check (its `last_success_at`
-         * changes) — by the app, the community workers and this worker. Only a new scope (login, grant,
-         * account) may cut a waiting retry short ([FRESH]). A refresh of the same scope only makes sure some
-         * work exists ([KEEP]): a failed worker keeps its backoff. Before (fold 2026-11-09), every refresh
-         * replaced the waiting retry, so worker → community upload wake → community check → worker ran
-         * every few seconds all night, each run with its own Flutter engine. [NONE] / [KEEP] / [FRESH] are
+         * changes) — by the app, the community workers and this worker. Only a changed binding — a new queue
+         * owner, or a new execution binding of the same queue (renewed login, grant, writer, policy, access
+         * revision: [ClientGateGuard.configStamp], which leaves the last success time out) — may cut a waiting
+         * retry short ([FRESH]). A refresh that only moved the last success time only makes sure some work
+         * exists ([KEEP]): a failed worker keeps its backoff. Before (fold 2026-11-09), every refresh replaced the
+         * waiting retry, so worker → community upload wake → community check → worker ran every few seconds all
+         * night, each run with its own Flutter engine. [NONE] / [KEEP] / [FRESH] are
          * [NotificationIdentitySchedule] values.
          */
-        fun identitySchedule(changedScope: Boolean, active: Boolean, hasPending: Boolean): NotificationIdentitySchedule = when {
+        fun identitySchedule(changedBinding: Boolean, active: Boolean, hasPending: Boolean): NotificationIdentitySchedule = when {
             !hasPending -> NotificationIdentitySchedule.NONE
-            changedScope -> NotificationIdentitySchedule.FRESH
+            changedBinding -> NotificationIdentitySchedule.FRESH
             active -> NotificationIdentitySchedule.NONE
             else -> NotificationIdentitySchedule.KEEP
         }

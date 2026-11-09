@@ -15,6 +15,9 @@ open class SafetyReportApplication : Application() {
 
     // Keep the publication listener strongly referenced across Flutter engines.
     private var processingScope: String? = null
+    // The execution binding (login identity, connection/grant/writer/policy, access revision) without the
+    // last success time: a renewed login keeps the queue owner but changes this (review notifbackoff P2).
+    private var processingStamp: String? = null
 
     // 사용자 조치 알림(CLIENT-RULES 8절). WorkManager 백그라운드 엔진에는 MainActivity 의 showNotification 채널이 없어서
     // Dart 가 이 키에 `{"title","body","nav_tab","event_type","at"}` 를 쓰면 여기서 앱 알림과 같은 모양으로 띄운다.
@@ -23,14 +26,18 @@ open class SafetyReportApplication : Application() {
             if (key == ClientGateGuard.PROCESSING_IDENTITY) {
                 runCatching {
                     val next = ClientGateGuard.ownerScope(prefs)
-                    val changedScope = next != processingScope
+                    val nextStamp = ClientGateGuard.configStamp(prefs)
+                    val changedBinding = next != processingScope || nextStamp != processingStamp
                     processingScope = next
+                    processingStamp = nextStamp
                     val prefix = if (prefs.getString("flutter.appMode", "server") == "standalone") PrefsInbox.QUEUE else PrefsInbox.ENQUEUE
                     // A running worker's own successful renewal must not append another worker after every
-                    // ordinary API failure, and a mere refresh of the same scope must not cut a failed worker's
-                    // backoff short (fold 2026-11-09: worker ↔ community check every few seconds all night).
+                    // ordinary API failure, and a refresh that only moved the last success time must not cut a
+                    // failed worker's backoff short (fold 2026-11-09: worker ↔ community check every few seconds
+                    // all night). A new queue owner or a new execution binding (renewed login, grant, writer,
+                    // revision) still runs at once.
                     val pending = ProcessingInboxStore.get(this).hasAnyPending(prefix)
-                    when (NotificationWork.identitySchedule(changedScope, NotificationWork.isActive(), pending)) {
+                    when (NotificationWork.identitySchedule(changedBinding, NotificationWork.isActive(), pending)) {
                         NotificationIdentitySchedule.FRESH -> NotificationWork.scheduleFresh(this)
                         NotificationIdentitySchedule.KEEP -> NotificationWork.schedule(this)
                         NotificationIdentitySchedule.NONE -> Unit
@@ -45,7 +52,10 @@ open class SafetyReportApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         NotificationWork.clearLegacyNotice(this)
-        processingScope = ClientGateGuard.ownerScope(getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE))
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).let {
+            processingScope = ClientGateGuard.ownerScope(it)
+            processingStamp = ClientGateGuard.configStamp(it)
+        }
         runCatching { NotificationWork.schedule(this) }
         @Suppress("DEPRECATION")
         val info = packageManager.getPackageInfo(packageName, 0)

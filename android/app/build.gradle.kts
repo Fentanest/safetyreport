@@ -123,6 +123,9 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.16.1")
     testImplementation("org.json:json:20240303")
+    // Test only: the real WorkManager database in NotificationBackoffReviewTest (review notifbackoff-84a66082).
+    testImplementation("androidx.work:work-testing:2.11.2")
+    testImplementation("androidx.room:room-runtime:2.7.0")
     // WebSocket 클라이언트 (WsService용)
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }

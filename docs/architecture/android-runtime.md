@@ -503,7 +503,9 @@ CI `build-dev-apk.yml`(2026-09-27): `dev` push(문서만 바뀐 push 제외)·�
 - **처리 신원 갱신은 지수 대기를 끊지 않는다(2026-11-09, 폴드 알파 207)**: `community_processing_identity_v1` 은 커뮤니티 확인이 성공할 때마다(앱·커뮤니티 Worker·NotificationWork 모두) `last_success_at` 이 바뀌어 다시 쓰인다.
   `SafetyReportApplication` 의 리스너는 대기 항목이 있고 Worker 가 돌지 않으면 매번 `scheduleFresh`(REPLACE)를 불러, 실패한 NotificationWork 의 재시도 대기를 없애고 곧바로 다시 돌렸다.
   그 결과 NotificationWork(처리 실패) → 커뮤니티 업로드 깨우기 → 커뮤니티 확인 → 신원 다시 쓰기 → NotificationWork 가 몇 초마다 밤새 돌았고, 실행마다 FlutterEngine 을 새로 만들었다.
-  이제 `NotificationWork.identitySchedule` 이 정한다: 범위(`ownerScope`)가 바뀐 경우(로그인·권한·계정)만 `scheduleFresh`, 같은 범위의 갱신은 `schedule`(KEEP — 대기 중 재시도는 그대로, 작업이 없을 때만 새로 넣음), Worker 실행 중이거나 대기 항목이 없으면 아무것도 하지 않는다.
+  이제 `NotificationWork.identitySchedule` 이 정한다: 대기열 소유자(`ownerScope`)나 실행 신원(`ClientGateGuard.configStamp` — 로그인 identity·연결·동의·writer·정책·권한 revision, 마지막 성공 시각은 빠짐)이 바뀐 경우만 `scheduleFresh`, 마지막 성공 시각만 바뀐 갱신은 `schedule`(KEEP — 대기 중 재시도는 그대로, 작업이 없을 때만 새로 넣음), Worker 실행 중이거나 대기 항목이 없으면 아무것도 하지 않는다.
+  같은 회원·자료로 다시 로그인하면 대기열 소유자는 보존되지만(`AccessEvidence.confirm` sameData) 실행 신원이 바뀌므로 바로 다시 실행한다(검수 notifbackoff-84a66082 P2).
+- **앱 안의 확인 대기는 서버 실패로 보이지 않는다**: 다른 확인이 같은 상태 조회 잠금을 쥐고 있어 서버에 묻지 않은 경우(합성 `cloud_cooldown` 503, 공유 서버 대기 없음) 게이트는 `CommunityGate.localCheckNotice`('공유 동의 상태를 확인하고 있어요…')를 두고 `localCheckPending` 이 참이 된다. `CloudDelayBanner` 는 그때 '서버에 연결하지 못했어요' 대신 그 문구를 보인다. 실제 서버 429/503 대기의 안내는 그대로다.
   새 답변 알림(`NotificationService`)은 예전처럼 `scheduleFresh` 로 바로 돈다.
 - 만료 대기 중에는 네트워크 없이 로컬 캐시만 5초마다 다시 보고, 화면 문구는 "로그인 확인 중입니다. 확인되면 서버에 다시 연결합니다", 재시도 번호를 0으로 되돌린다.
   연결 문구는 첫 시도 "서버 연결 중...", 실패 뒤 "서버 연결 재시도 중... (N회째)", 성공 "서버 연결됨 ✓". 실패 로그에 HTTP 상태를 남긴다.

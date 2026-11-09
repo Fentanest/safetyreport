@@ -732,6 +732,14 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   String? _notice;
   String? get notice => _notice;
 
+  /// Shown when this check was not even sent because another check of this app is already asking the
+  /// server (the app's own wait, no server answer): the server did not fail.
+  static const localCheckNotice = '공유 동의 상태를 확인하고 있어요. 잠시 뒤 다시 확인해 주세요.';
+
+  /// The current unavailable state comes from the app's own wait for another check, not from the server
+  /// (review notifbackoff-84a66082 P2): the banner must not call it a server failure.
+  bool get localCheckPending => notice == localCheckNotice && !serverWaitActive;
+
   bool _writerSuperseded = false;
   bool _writerSupersededLoaded = false;
   String? _reconnectPreparationError;
@@ -1030,7 +1038,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     _assertCurrent(generation, mode);
     _invalidated = true;
     _notice = fromSyntheticCooldown && !serverWaitActive
-        ? '공유 동의 상태를 확인하고 있어요. 잠시 뒤 다시 확인해 주세요.'
+        ? localCheckNotice
         : _localGraceExpired
         ? '7일 넘게 공유 동의를 확인하지 못했어요. 인터넷에 연결한 뒤 다시 확인을 눌러 주세요.'
         : cloudUnavailableMessage;

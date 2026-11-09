@@ -10,21 +10,21 @@ import org.junit.Test
  * NotificationWork ran every few seconds all night, each run with its own Flutter engine.
  */
 class NotificationIdentityScheduleTest {
-    private fun decide(changedScope: Boolean, active: Boolean, pending: Boolean) =
-        NotificationWork.identitySchedule(changedScope, active, pending)
+    private fun decide(changedBinding: Boolean, active: Boolean, pending: Boolean) =
+        NotificationWork.identitySchedule(changedBinding, active, pending)
 
     @Test fun aRefreshOfTheSameScopeKeepsAFailedWorkersBackoff() {
         // The case that looped: nothing changed but last_success_at, no worker running, an item still pending.
-        assertEquals(NotificationIdentitySchedule.KEEP, decide(changedScope = false, active = false, pending = true))
+        assertEquals(NotificationIdentitySchedule.KEEP, decide(changedBinding = false, active = false, pending = true))
     }
 
     @Test fun aNewScopeStillRunsAtOnce() {
-        assertEquals(NotificationIdentitySchedule.FRESH, decide(changedScope = true, active = false, pending = true))
-        assertEquals(NotificationIdentitySchedule.FRESH, decide(changedScope = true, active = true, pending = true))
+        assertEquals(NotificationIdentitySchedule.FRESH, decide(changedBinding = true, active = false, pending = true))
+        assertEquals(NotificationIdentitySchedule.FRESH, decide(changedBinding = true, active = true, pending = true))
     }
 
     @Test fun aRunningWorkersOwnRenewalAddsNothing() {
-        assertEquals(NotificationIdentitySchedule.NONE, decide(changedScope = false, active = true, pending = true))
+        assertEquals(NotificationIdentitySchedule.NONE, decide(changedBinding = false, active = true, pending = true))
     }
 
     @Test fun nothingPendingSchedulesNothing() {
