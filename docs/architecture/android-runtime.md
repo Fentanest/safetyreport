@@ -154,6 +154,10 @@ while (queue not empty):
 **앱 죽임 → 다음 launch 자동 재시도 보장**: 처리 도중 앱이 죽으면 항목이 큐에 남아 있어 다음 init drain 이 처리.  
 **과거 버그**: drain 진입 즉시 큐를 비웠던 옛 코드는 처리 도중 죽으면 항목 영구 손실 → 현재 per-item 제거로 해결.
 
+**코드 대조 정정(2026-11-09, 폴드 알파 209):** 위 의사코드와 달리 지금 코드는 성공한 항목만 ACK 한다. 실패하면 그 항목을 남기고 이번 drain 을 멈춘다(증분 fallback 은 연도 묶음마다 1회).
+- **꺼내는 순서:** `StandalonePendingQueueStore.claim(prefs, prefer:)` 은 가장 오래된 항목을 꺼내되, `prefer`(사용자가 꾹 눌러 고른 신고번호)가 대기 목록에 있으면 그것을 먼저 꺼낸다. 예전에는 늘 가장 오래된 항목부터 꺼냈다. 그래서 앞선 항목이 매번 실패하면(폴드: 재시도 기록 쓰기 거절) 뒤에 넣은 사용자 요청과 새 알림이 한 번도 차례를 받지 못했다. 선호 없는 drain(알림·앱 복귀)은 예전 순서 그대로다.
+- **결과 안내:** `_tryFetchSingle` 은 신고번호별 결과(`SingleSyncOutcome`: 확인함·바뀜 여부, 또는 실패 분류 storage/login/connection/notFound/other)를 남긴다. `SelectionActionBar._sync` 는 `waitForOutcomes` 로 고른 신고의 결과가 모두 나오거나 drain 이 끝나면 `SingleSyncSummary` 문구를 안내 줄로 보인다. 대기 목록의 나머지 항목까지 기다리지 않는다.
+
 ### 4. 변경사항 emit (SyncEngine)
 
 ```

@@ -9,7 +9,15 @@ import java.io.File
 
 /** OS-provided roots may be aliases; only links below those roots are forbidden. */
 internal object StoragePaths {
-    fun privateRoots(context: Context) = listOf(context.filesDir, context.cacheDir, context.noBackupFilesDir)
+    /**
+     * App-private roots. `flutterDocuments` is Flutter's own private folder (`getApplicationDocumentsDirectory()`,
+     * `<data>/app_flutter`), where the capture retry records have always lived. Without it every retry-record
+     * write was refused from alpha 207 on, and with it every report detail save (fold 2026-11-09).
+     */
+    fun privateRoots(context: Context) = listOf(context.filesDir, context.cacheDir, context.noBackupFilesDir, flutterDocuments(context))
+
+    /** The same folder path_provider returns for getApplicationDocumentsDirectory() on Android. */
+    fun flutterDocuments(context: Context): File = context.getDir("flutter", Context.MODE_PRIVATE)
     fun publicRoots() = listOf(Environment.DIRECTORY_DOCUMENTS, Environment.DIRECTORY_DOWNLOADS)
         .map { Environment.getExternalStoragePublicDirectory(it) }
 

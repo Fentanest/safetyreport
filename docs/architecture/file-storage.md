@@ -19,7 +19,9 @@
 
 ## 내부 파일
 
-`PrivateFiles.writeText`, `writeBytes`, `copy`, `ensureDirectory`, `createTemp`, `remove`를 사용한다. Android는 모듈의 native 구현이 앱 files/cache/noBackup 루트와 대상을 모두 canonical 경로로 바꿔 포함 여부를 검사한다. OS가 제공한 루트 자체나 그 위의 별칭/링크는 허용하고, 그 루트 아래 구성 요소는 lstat으로 확인해 링크를 거절한다. 복사·원자적 쓰기·재귀 삭제·공용 저장도 같은 검사기를 사용한다. 재귀 삭제에서 하위 링크는 링크 자체만 지우고 연결된 자료를 따라가지 않는다. 공용 저장 경로를 내부 API로 넘기면 거절한다. Dart VM 시험에서는 같은 API의 파일 구현을 사용한다.
+`PrivateFiles.writeText`, `writeBytes`, `copy`, `ensureDirectory`, `createTemp`, `remove`를 사용한다. Android는 모듈의 native 구현이 앱 files/cache/noBackup 루트와 Flutter 문서 폴더(`getApplicationDocumentsDirectory()` = `getDir("flutter")` = `<data>/app_flutter`), 그리고 대상을 모두 canonical 경로로 바꿔 포함 여부를 검사한다. OS가 제공한 루트 자체나 그 위의 별칭/링크는 허용하고, 그 루트 아래 구성 요소는 lstat으로 확인해 링크를 거절한다. 복사·원자적 쓰기·재귀 삭제·공용 저장도 같은 검사기를 사용한다. 재귀 삭제에서 하위 링크는 링크 자체만 지우고 연결된 자료를 따라가지 않는다. 공용 저장 경로를 내부 API로 넘기면 거절한다. Dart VM 시험에서는 같은 API의 파일 구현을 사용한다.
+
+- **Flutter 문서 폴더도 내부 루트다(2026-11-09, 폴드 알파 209).** 공유 재시도 기록(`community_capture_retry.json`과 `.events-v1`)은 처음부터 `getApplicationDocumentsDirectory()`에 있었다. 89ec19c6(알파 206부터)이 이 기록의 쓰기·삭제를 `PrivateFiles`로 옮겼는데 루트 목록에 이 폴더가 없어, Android에서 재시도 기록 쓰기가 모두 거절됐다('허용된 저장 위치가 아니에요' → `FILE_STORAGE`). 신고 상세는 재시도 기록을 남긴 뒤에만 저장하므로(H-01) 단건·전체·알림 동기화 모두 상세를 저장하지 못했다. 기록 위치를 옮기면 기존 기록을 이관해야 하므로, 위치는 두고 루트에 더했다. staging은 `getDir`를 `app_staging_runtime/app_flutter`로 돌리므로 같은 호출로 맞는다. 루트 자체는 지우지 않는다.
 
 내용을 먼저 완성하고 같은 파일시스템의 임시 파일에 쓴다. 스트림 닫기와 flush/fsync를 마친 뒤 이름을 바꾼다. Android 버전에 따라 최종 파일을 쓰면서 backup으로 보호하는 `AtomicFile` 방식 대신, 모든 지원 버전에서 별도의 `.file-storage-part`를 사용한다. 같은 대상은 모듈 전용 process/OS 잠금으로 직렬화한다. 기존 업무의 process lock이나 journal 파일은 이 잠금으로 바꾸지 않는다.
 

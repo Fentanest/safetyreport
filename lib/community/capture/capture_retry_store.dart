@@ -227,9 +227,12 @@ Future<void> recordCaptureIntent(
       'capture_pending',
       now: now,
     );
-  } catch (_) {
+  } catch (e) {
+    // Keep the cause (exception type and code, no paths): fold 2026-11-09 lost a week of saves to a refusal
+    // whose reason never reached any log or screen.
+    final cause = e.toString().replaceAll(RegExp(r'/\S+'), '<path>');
     throw CaptureStoreUnavailable(
-      'community_capture_retry 기록 실패: $sourceReportId',
+      'community_capture_retry 기록 실패: $sourceReportId (${e.runtimeType}: ${cause.length > 160 ? cause.substring(0, 160) : cause})',
     );
   }
 }

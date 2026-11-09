@@ -33,10 +33,18 @@ class StandalonePendingQueueStore {
     return <String>{...legacy, ...inbox}.toList();
   }
 
-  static PendingReportClaim? claim(SharedPreferences prefs) {
+  /// The oldest number, except that numbers in [prefer] (the ones the user just asked for) go first. Without
+  /// that, an older item that keeps failing held the user's request behind it forever (fold 2026-11-09).
+  static PendingReportClaim? claim(
+    SharedPreferences prefs, {
+    Set<String> prefer = const {},
+  }) {
     final numbers = read(prefs);
     if (numbers.isEmpty) return null;
-    final number = numbers.first;
+    final number = numbers.firstWhere(
+      prefer.contains,
+      orElse: () => numbers.first,
+    );
     return PendingReportClaim(
       number,
       _inboxEntries(

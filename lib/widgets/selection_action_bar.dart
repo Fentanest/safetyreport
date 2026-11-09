@@ -73,14 +73,30 @@ class _SelectionActionBarState extends State<SelectionActionBar> {
     final provider = context.read<ReportProvider>();
     try {
       final reportNumbers = reports.map((r) => r.reportNumber).toList();
-      // 선택된 신고번호를 pending 큐에 추가 후 drain
+      final messenger = ScaffoldMessenger.of(context);
+      // 선택된 신고번호를 pending 큐에 추가 후 drain. 고른 신고를 대기 목록의 앞선 항목보다 먼저 확인한다.
+      StandaloneAutoSyncService.forgetOutcomes(reportNumbers);
       await StandalonePendingQueueStore.append(reportNumbers);
       if (!mounted) return;
       _snack('동기화 요청: ${reportNumbers.length}건', icon: Icons.sync);
       // 백그라운드 drain 시작 — 완료되면 refreshAll
-      StandaloneAutoSyncService.drainIfPending().then((_) {
-        provider.refreshAll();
-      });
+      final drain = StandaloneAutoSyncService.drainIfPending(
+        prefer: reportNumbers.toSet(),
+      ).then((_) => provider.refreshAll());
+      // 결과를 알린다(선택 막대가 닫혀도 화면의 안내 줄로). 예전에는 요청 안내 뒤에 아무 결과가 없었다.
+      unawaited(
+        StandaloneAutoSyncService.waitForOutcomes(reportNumbers, drain).then((
+          summary,
+        ) {
+          try {
+            showSrSnackOn(
+              messenger,
+              summary.message,
+              kind: summary.problem ? SrSnackKind.error : SrSnackKind.info,
+            );
+          } catch (_) {}
+        }),
+      );
     } catch (e) {
       if (!mounted) return;
       _snack('동기화 요청 실패: $e', icon: Icons.warning_amber, error: true);
