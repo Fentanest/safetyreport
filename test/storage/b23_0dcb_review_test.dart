@@ -1,5 +1,7 @@
 // ignore_for_file: implementation_imports, depend_on_referenced_packages
 // Reviewer(sol) b23-0dcb5821 test (superset of b23_scope_test, which it replaces), brought in as a regression test.
+// Cleanup adapted (B2 기기 보완): helpers that already retired are skipped instead of awaited forever (under full-suite
+// load their names were still registered when looked up; the assertions are unchanged).
 // ignore_for_file: avoid_print, annotate_overrides, unnecessary_underscores, curly_braces_in_flow_control_structures, unused_import
 // B2-3 (Astra astra-orphandb.md 구현 방식 결정 4, 4.5, 7절 시험 6·10·11·13): open reservations tie every open to
 // the helper's ledger before any lease or open exists; a destroyed engine's opens in flight, borrowed handles
@@ -387,7 +389,15 @@ void main() {
         // All DBs and reservations were already closed; only fixture helpers are stopped for cleanup.
         for (final h in helpers) {
           try {
-            final c = await h.handle(const FfiMethodCall('srControl')) as List;
+            // A helper that already retired (P9) answers nothing: skip it instead of waiting forever.
+            if (!await h.ping(timeout: const Duration(milliseconds: 500))) {
+              continue;
+            }
+            final c =
+                await h
+                        .handle(const FfiMethodCall('srControl'))
+                        .timeout(const Duration(seconds: 2))
+                    as List;
             final exit = ReceivePort();
             final iso = Isolate(
               c[0] as SendPort,
