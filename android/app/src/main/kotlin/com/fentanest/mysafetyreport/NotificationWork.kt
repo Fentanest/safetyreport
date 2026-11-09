@@ -18,6 +18,9 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** What a write of the processing identity asks of [NotificationWork] (see [NotificationWork.identitySchedule]). */
+enum class NotificationIdentitySchedule { NONE, KEEP, FRESH }
+
 /** OS-owned lifetime: works without an Activity, retries after process death/network loss. */
 class NotificationWork(context: Context, params: WorkerParameters) : ListenableWorker(context, params) {
     companion object {
@@ -27,6 +30,22 @@ class NotificationWork(context: Context, params: WorkerParameters) : ListenableW
         private const val UNIQUE = "notification-processing"
         private val scheduler = Executors.newSingleThreadExecutor()
         fun isActive(): Boolean = active.get()
+
+        /**
+         * The processing identity is rewritten after every successful community check (its `last_success_at`
+         * changes) — by the app, the community workers and this worker. Only a new scope (login, grant,
+         * account) may cut a waiting retry short ([FRESH]). A refresh of the same scope only makes sure some
+         * work exists ([KEEP]): a failed worker keeps its backoff. Before (fold 2026-11-09), every refresh
+         * replaced the waiting retry, so worker → community upload wake → community check → worker ran
+         * every few seconds all night, each run with its own Flutter engine. [NONE] / [KEEP] / [FRESH] are
+         * [NotificationIdentitySchedule] values.
+         */
+        fun identitySchedule(changedScope: Boolean, active: Boolean, hasPending: Boolean): NotificationIdentitySchedule = when {
+            !hasPending -> NotificationIdentitySchedule.NONE
+            changedScope -> NotificationIdentitySchedule.FRESH
+            active -> NotificationIdentitySchedule.NONE
+            else -> NotificationIdentitySchedule.KEEP
+        }
 
         /**
          * 새 답변 알림 도착(2026-10-12 redroid 실측): KEEP 만 쓰면 앞선 실패의 지수 대기(최대 5시간) 중인 작업에

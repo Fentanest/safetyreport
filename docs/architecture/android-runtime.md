@@ -500,6 +500,11 @@ CI `build-dev-apk.yml`(2026-09-27): `dev` push(문서만 바뀐 push 제외)·�
   갱신이 제때 끝나면 연결이 끊기지 않는다. 요청 간격은 2분, 만료된 채 갱신이 안 되면 30분까지 두 배씩 늘린다(실패가 이어질 때 화면 없는 엔진을 계속 띄우지 않게). 캐시가 다시 열리면 되돌린다.
 - **KEEP 대기 회피**: 갱신은 `NotificationWork.scheduleGateRenewal`(`scheduleFresh` 규칙: 대기 중이면 REPLACE, 실행 중이면 APPEND_OR_REPLACE)로 예약한다.
   예전 `schedule(renewGate=true)` 는 KEEP 이라 앞선 실패의 지수 대기(최대 5시간) 뒤에 묶여 그동안 '인증 확인 후…' 에서 멈췄다.
+- **처리 신원 갱신은 지수 대기를 끊지 않는다(2026-11-09, 폴드 알파 207)**: `community_processing_identity_v1` 은 커뮤니티 확인이 성공할 때마다(앱·커뮤니티 Worker·NotificationWork 모두) `last_success_at` 이 바뀌어 다시 쓰인다.
+  `SafetyReportApplication` 의 리스너는 대기 항목이 있고 Worker 가 돌지 않으면 매번 `scheduleFresh`(REPLACE)를 불러, 실패한 NotificationWork 의 재시도 대기를 없애고 곧바로 다시 돌렸다.
+  그 결과 NotificationWork(처리 실패) → 커뮤니티 업로드 깨우기 → 커뮤니티 확인 → 신원 다시 쓰기 → NotificationWork 가 몇 초마다 밤새 돌았고, 실행마다 FlutterEngine 을 새로 만들었다.
+  이제 `NotificationWork.identitySchedule` 이 정한다: 범위(`ownerScope`)가 바뀐 경우(로그인·권한·계정)만 `scheduleFresh`, 같은 범위의 갱신은 `schedule`(KEEP — 대기 중 재시도는 그대로, 작업이 없을 때만 새로 넣음), Worker 실행 중이거나 대기 항목이 없으면 아무것도 하지 않는다.
+  새 답변 알림(`NotificationService`)은 예전처럼 `scheduleFresh` 로 바로 돈다.
 - 만료 대기 중에는 네트워크 없이 로컬 캐시만 5초마다 다시 보고, 화면 문구는 "로그인 확인 중입니다. 확인되면 서버에 다시 연결합니다", 재시도 번호를 0으로 되돌린다.
   연결 문구는 첫 시도 "서버 연결 중...", 실패 뒤 "서버 연결 재시도 중... (N회째)", 성공 "서버 연결됨 ✓". 실패 로그에 HTTP 상태를 남긴다.
 - `MainActivity.onResume` 은 만료만 된 캐시(`canRenew`)로 서비스를 멈추지 않는다(예전에는 앱을 열 때마다 멈췄다 Flutter 확인 뒤 처음부터 다시 연결했다).

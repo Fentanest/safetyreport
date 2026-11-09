@@ -1,0 +1,35 @@
+package com.fentanest.mysafetyreport
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+/**
+ * Fold 2026-11-09 (alpha 207): every successful community check rewrites the processing identity
+ * (`last_success_at`). The application listener answered every rewrite with [NotificationWork.scheduleFresh],
+ * which replaces a failed worker's waiting retry, so NotificationWork → community upload wake → community check →
+ * NotificationWork ran every few seconds all night, each run with its own Flutter engine.
+ */
+class NotificationIdentityScheduleTest {
+    private fun decide(changedScope: Boolean, active: Boolean, pending: Boolean) =
+        NotificationWork.identitySchedule(changedScope, active, pending)
+
+    @Test fun aRefreshOfTheSameScopeKeepsAFailedWorkersBackoff() {
+        // The case that looped: nothing changed but last_success_at, no worker running, an item still pending.
+        assertEquals(NotificationIdentitySchedule.KEEP, decide(changedScope = false, active = false, pending = true))
+    }
+
+    @Test fun aNewScopeStillRunsAtOnce() {
+        assertEquals(NotificationIdentitySchedule.FRESH, decide(changedScope = true, active = false, pending = true))
+        assertEquals(NotificationIdentitySchedule.FRESH, decide(changedScope = true, active = true, pending = true))
+    }
+
+    @Test fun aRunningWorkersOwnRenewalAddsNothing() {
+        assertEquals(NotificationIdentitySchedule.NONE, decide(changedScope = false, active = true, pending = true))
+    }
+
+    @Test fun nothingPendingSchedulesNothing() {
+        for (changed in listOf(true, false)) for (active in listOf(true, false)) {
+            assertEquals(NotificationIdentitySchedule.NONE, decide(changed, active, pending = false))
+        }
+    }
+}

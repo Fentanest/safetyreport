@@ -26,9 +26,15 @@ open class SafetyReportApplication : Application() {
                     val changedScope = next != processingScope
                     processingScope = next
                     val prefix = if (prefs.getString("flutter.appMode", "server") == "standalone") PrefsInbox.QUEUE else PrefsInbox.ENQUEUE
-                    // A running worker's own successful renewal must not append
-                    // another worker after every ordinary API failure.
-                    if ((changedScope || !NotificationWork.isActive()) && ProcessingInboxStore.get(this).hasAnyPending(prefix)) NotificationWork.scheduleFresh(this)
+                    // A running worker's own successful renewal must not append another worker after every
+                    // ordinary API failure, and a mere refresh of the same scope must not cut a failed worker's
+                    // backoff short (fold 2026-11-09: worker ↔ community check every few seconds all night).
+                    val pending = ProcessingInboxStore.get(this).hasAnyPending(prefix)
+                    when (NotificationWork.identitySchedule(changedScope, NotificationWork.isActive(), pending)) {
+                        NotificationIdentitySchedule.FRESH -> NotificationWork.scheduleFresh(this)
+                        NotificationIdentitySchedule.KEEP -> NotificationWork.schedule(this)
+                        NotificationIdentitySchedule.NONE -> Unit
+                    }
                 }
             }
             if (key != PREF_USER_ACTION_ALERT) return@OnSharedPreferenceChangeListener
