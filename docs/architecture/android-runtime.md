@@ -503,10 +503,17 @@ CI `build-dev-apk.yml`(2026-09-27): `dev` push(문서만 바뀐 push 제외)·�
 - **처리 신원 갱신은 지수 대기를 끊지 않는다(2026-11-09, 폴드 알파 207)**: `community_processing_identity_v1` 은 커뮤니티 확인이 성공할 때마다(앱·커뮤니티 Worker·NotificationWork 모두) `last_success_at` 이 바뀌어 다시 쓰인다.
   `SafetyReportApplication` 의 리스너는 대기 항목이 있고 Worker 가 돌지 않으면 매번 `scheduleFresh`(REPLACE)를 불러, 실패한 NotificationWork 의 재시도 대기를 없애고 곧바로 다시 돌렸다.
   그 결과 NotificationWork(처리 실패) → 커뮤니티 업로드 깨우기 → 커뮤니티 확인 → 신원 다시 쓰기 → NotificationWork 가 몇 초마다 밤새 돌았고, 실행마다 FlutterEngine 을 새로 만들었다.
-  이제 `NotificationWork.identitySchedule` 이 정한다: 대기열 소유자(`ownerScope`)나 실행 신원(`ClientGateGuard.configStamp` — 로그인 identity·연결·동의·writer·정책·권한 revision, 마지막 성공 시각은 빠짐)이 바뀐 경우만 `scheduleFresh`, 마지막 성공 시각만 바뀐 갱신은 `schedule`(KEEP — 대기 중 재시도는 그대로, 작업이 없을 때만 새로 넣음), Worker 실행 중이거나 대기 항목이 없으면 아무것도 하지 않는다.
+  이제 `NotificationWork.identitySchedule` 이 정한다: 대기열 소유자(`ownerScope`)나 실행 신원(`ClientGateGuard.configStamp` — 로그인 identity·연결·동의·writer·정책·권한 revision, 마지막 성공 시각은 빠짐)이 바뀐 경우만 `scheduleReplace`, 마지막 성공 시각만 바뀐 갱신은 `schedule`(KEEP — 대기 중 재시도는 그대로, 작업이 없을 때만 새로 넣음), Worker 실행 중이거나 대기 항목이 없으면 아무것도 하지 않는다.
   같은 회원·자료로 다시 로그인하면 대기열 소유자는 보존되지만(`AccessEvidence.confirm` sameData) 실행 신원이 바뀌므로 바로 다시 실행한다(검수 notifbackoff-84a66082 P2).
+  새 답변 알림(`NotificationService`)은 예전처럼 `scheduleFresh` 로 바로 돈다(대기 중이면 REPLACE, 실행 중이면 APPEND_OR_REPLACE — 실행 중 작업이 새 항목을 못 봤을 수 있어서 끝난 뒤 한 번 더).
+- **실행 중에 바깥에서 신원이 바뀌면 그 실행을 대체한다(검수 notifbackoff-75526eb3 P2)**: 실행 중인 NotificationWork 는 옛 신원에 묶여 있어 결과가 무효다(신원이 바뀌면 `finish` 의 stamp 비교로 실패 → `Result.retry`).
+  예전처럼 `scheduleFresh` 의 APPEND_OR_REPLACE 로 뒤에 붙이면 새 실행이 옛 실행의 재시도 대기 전체 동안 BLOCKED 로 남았다.
+  `scheduleReplace` 는 실행 중이어도 REPLACE 한다. WorkManager(2.11.2 `EnqueueRunnable`)는 옛 작업을 이름으로 취소한 뒤 그 행을 지우므로 옛 실행의 재시도 결과가 남을 곳이 없고, 새 작업은 의존 없이 ENQUEUED 다.
+  취소된 옛 Worker 는 `onStopped` → `finish(false)` 로 FlutterEngine 을 먼저 없애고, isolate 가 사라진 뒤에 claim 을 풀며, 끝나지 않은 항목은 ACK 하지 않는다(종료 순서·미완료 보존은 예전과 같다).
+  옛 Worker 가 정리하는 동안(`active`) 새 Worker 가 시작하면 보통처럼 곧바로 재시도로 끝나 30초 대기를 물려받게 된다. 그래서 `scheduleReplace` 가 `superseded` 를 켜 두고, 새 Worker 는 그때만 `admit` 에서 200ms 간격으로 최대 1분 기다렸다 들어간다. 평소처럼 두 Worker 가 겹치면 예전대로 재시도로 끝난다.
+  실행 중인 Worker 가 `notificationWorkCommitIdentity` 로 새 신원을 스스로 저장한 경우는 바깥 변화가 아니다: 저장 직전에 `ownIdentity` 를 적어 두고, 리스너는 `NotificationWork.isOwnCommit` 이면 아무것도 예약하지 않는다(그 Worker 가 새 stamp 로 이어서 돈다). `ownIdentity` 는 그 Worker 가 끝날 때 지운다.
+  `queue_owner` 는 바꾸지 않고, 확인 갱신(마지막 성공 시각만 바뀜)은 예전처럼 대체하지 않는다.
 - **앱 안의 확인 대기는 서버 실패로 보이지 않는다**: 다른 확인이 같은 상태 조회 잠금을 쥐고 있어 서버에 묻지 않은 경우(합성 `cloud_cooldown` 503, 공유 서버 대기 없음) 게이트는 `CommunityGate.localCheckNotice`('공유 동의 상태를 확인하고 있어요…')를 두고 `localCheckPending` 이 참이 된다. `CloudDelayBanner` 는 그때 '서버에 연결하지 못했어요' 대신 그 문구를 보인다. 실제 서버 429/503 대기의 안내는 그대로다.
-  새 답변 알림(`NotificationService`)은 예전처럼 `scheduleFresh` 로 바로 돈다.
 - 만료 대기 중에는 네트워크 없이 로컬 캐시만 5초마다 다시 보고, 화면 문구는 "로그인 확인 중입니다. 확인되면 서버에 다시 연결합니다", 재시도 번호를 0으로 되돌린다.
   연결 문구는 첫 시도 "서버 연결 중...", 실패 뒤 "서버 연결 재시도 중... (N회째)", 성공 "서버 연결됨 ✓". 실패 로그에 HTTP 상태를 남긴다.
 - `MainActivity.onResume` 은 만료만 된 캐시(`canRenew`)로 서비스를 멈추지 않는다(예전에는 앱을 열 때마다 멈췄다 Flutter 확인 뒤 처음부터 다시 연결했다).

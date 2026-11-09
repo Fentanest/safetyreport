@@ -25,6 +25,9 @@ class NotificationIdentityScheduleTest {
 
     @Test fun aRunningWorkersOwnRenewalAddsNothing() {
         assertEquals(NotificationIdentitySchedule.NONE, decide(changedBinding = false, active = true, pending = true))
+        // Review notifbackoff-75526eb3: a new identity the running worker commits itself is not an outside change.
+        assertEquals(NotificationIdentitySchedule.NONE,
+            NotificationWork.identitySchedule(changedBinding = true, active = true, hasPending = true, ownCommit = true))
     }
 
     @Test fun nothingPendingSchedulesNothing() {

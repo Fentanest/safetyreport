@@ -35,10 +35,13 @@ open class SafetyReportApplication : Application() {
                     // ordinary API failure, and a refresh that only moved the last success time must not cut a
                     // failed worker's backoff short (fold 2026-11-09: worker ↔ community check every few seconds
                     // all night). A new queue owner or a new execution binding (renewed login, grant, writer,
-                    // revision) still runs at once.
+                    // revision) still runs at once, on its own: a running worker bound to the old identity is
+                    // replaced, not waited for (review notifbackoff-75526eb3). The running worker committing a new
+                    // identity itself is not an outside change.
                     val pending = ProcessingInboxStore.get(this).hasAnyPending(prefix)
-                    when (NotificationWork.identitySchedule(changedBinding, NotificationWork.isActive(), pending)) {
-                        NotificationIdentitySchedule.FRESH -> NotificationWork.scheduleFresh(this)
+                    val own = NotificationWork.isOwnCommit(prefs.getString(ClientGateGuard.PROCESSING_IDENTITY, null))
+                    when (NotificationWork.identitySchedule(changedBinding, NotificationWork.isActive(), pending, own)) {
+                        NotificationIdentitySchedule.FRESH -> NotificationWork.scheduleReplace(this)
                         NotificationIdentitySchedule.KEEP -> NotificationWork.schedule(this)
                         NotificationIdentitySchedule.NONE -> Unit
                     }

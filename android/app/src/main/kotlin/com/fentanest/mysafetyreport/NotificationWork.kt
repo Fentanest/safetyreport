@@ -17,6 +17,7 @@ import io.flutter.plugin.common.MethodChannel
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /** What a write of the processing identity asks of [NotificationWork] (see [NotificationWork.identitySchedule]). */
 enum class NotificationIdentitySchedule { NONE, KEEP, FRESH }
@@ -27,9 +28,16 @@ class NotificationWork(context: Context, params: WorkerParameters) : ListenableW
         private const val CHANNEL = "notification_processing"
         private const val NOTICE_ID = 7302
         private val active = AtomicBoolean(false)
+        // Set when a new binding replaced a running worker: the next worker waits for its teardown instead of retrying.
+        private val superseded = AtomicBoolean(false)
+        // The identity the running worker is committing itself (notificationWorkCommitIdentity), cleared when it ends.
+        private val ownIdentity = AtomicReference<String?>(null)
         private const val UNIQUE = "notification-processing"
         private val scheduler = Executors.newSingleThreadExecutor()
         fun isActive(): Boolean = active.get()
+
+        /** True when [raw] is the identity the running worker just wrote itself, not an outside change. */
+        fun isOwnCommit(raw: String?): Boolean = raw != null && active.get() && raw == ownIdentity.get()
 
         /**
          * The processing identity is rewritten after every successful community check (its `last_success_at`
@@ -41,10 +49,15 @@ class NotificationWork(context: Context, params: WorkerParameters) : ListenableW
          * waiting retry, so worker → community upload wake → community check → worker ran every few seconds all
          * night, each run with its own Flutter engine. [NONE] / [KEEP] / [FRESH] are
          * [NotificationIdentitySchedule] values.
+         *
+         * [FRESH] goes to [scheduleReplace], also while a worker runs: that run was bound to the old identity, so its
+         * result is void, and appending the new run behind it left the new run BLOCKED for the old run's whole retry
+         * wait (review notifbackoff-75526eb3). A binding the running worker commits itself ([ownCommit]) is not an
+         * outside change: that worker already carries it, so nothing is scheduled.
          */
-        fun identitySchedule(changedBinding: Boolean, active: Boolean, hasPending: Boolean): NotificationIdentitySchedule = when {
+        fun identitySchedule(changedBinding: Boolean, active: Boolean, hasPending: Boolean, ownCommit: Boolean = false): NotificationIdentitySchedule = when {
             !hasPending -> NotificationIdentitySchedule.NONE
-            changedBinding -> NotificationIdentitySchedule.FRESH
+            changedBinding && !ownCommit -> NotificationIdentitySchedule.FRESH
             active -> NotificationIdentitySchedule.NONE
             else -> NotificationIdentitySchedule.KEEP
         }
@@ -69,6 +82,25 @@ class NotificationWork(context: Context, params: WorkerParameters) : ListenableW
                     notice(app, "알림을 확인해 주세요", "답변 알림 확인을 예약하지 못했어요. 앱을 열어 확인해 주세요.")
                 }
             }, scheduler)
+        }
+
+        /**
+         * A new execution binding from outside the running worker (renewed login, new queue owner, grant, writer,
+         * revision). REPLACE cancels a running obsolete worker — WorkManager stops it, [onStopped] destroys its engine
+         * and releases its claims only after the isolate is gone, unfinished items stay unacknowledged — and enqueues
+         * the new run on its own, never as a dependent of the old run's retry. The new run waits for that teardown
+         * ([superseded]) instead of taking a retry wait.
+         */
+        fun scheduleReplace(context: Context) {
+            val app = context.applicationContext
+            if (active.get()) superseded.set(true)
+            runCatching {
+                WorkManager.getInstance(app).enqueueUniqueWork(UNIQUE, ExistingWorkPolicy.REPLACE, oneTime().build())
+                schedule(app)
+            }.onFailure {
+                runCatching { NativeProcessingRecovery.mark(app) }
+                notice(app, "알림을 확인해 주세요", "답변 알림 확인을 예약하지 못했어요. 앱을 열어 확인해 주세요.")
+            }
         }
 
         /**
@@ -136,10 +168,8 @@ class NotificationWork(context: Context, params: WorkerParameters) : ListenableW
 
     override fun startWork(): ListenableFuture<Result> = CallbackToFutureAdapter.getFuture { callback ->
         completion = callback
-        main.post {
-            if (finished.get()) return@post
-            admitted = active.compareAndSet(false, true)
-            if (!admitted) { finish(false); return@post }
+        val since = android.os.SystemClock.elapsedRealtime()
+        main.post { admit(since) {
             try {
                 clearLegacyNotice(applicationContext)
                 baseStamp = ClientGateGuard.baseStamp(prefs)
@@ -152,7 +182,7 @@ class NotificationWork(context: Context, params: WorkerParameters) : ListenableW
                     (ClientGateGuard.ownerScope(prefs).isBlank() && inbox.hasAnyPending(prefix)) ||
                     (prefix == PrefsInbox.QUEUE && inbox.unverifiedLegacyCount(prefs) > 0)
                 if (!renew && !hadPending) {
-                    finish(true); return@post
+                    finish(true); return@admit
                 }
                 main.postDelayed(timeout, 8 * 60_000L)
                 val loader = FlutterInjector.instance().flutterLoader()
@@ -182,7 +212,8 @@ class NotificationWork(context: Context, params: WorkerParameters) : ListenableW
                                     !(identity.optString("queue_owner") == identity.optString("owner") || identity.optString("queue_owner").startsWith(identity.optString("owner") + ":")) ||
                                     identity.optString("access_revision", "0") != prefs.getString("flutter.community_access_revision_v1", "0") || identity.optLong("native_generation", -1L) != generation) {
                                     result.error("SCOPE_CHANGED", "계정 또는 신고 자료가 바뀌었어요.", null)
-                                } else if (!prefs.edit().putString(ClientGateGuard.PROCESSING_IDENTITY, raw).commit()) {
+                                } else if (run { ownIdentity.set(raw); !prefs.edit().putString(ClientGateGuard.PROCESSING_IDENTITY, raw).commit() }) {
+                                    ownIdentity.set(null)
                                     result.error("CACHE_WRITE_FAILED", "확인한 내용을 저장하지 못했어요.", null)
                                 } else {
                                     stamp = ClientGateGuard.configStamp(prefs)
@@ -261,8 +292,24 @@ class NotificationWork(context: Context, params: WorkerParameters) : ListenableW
                     } catch (_: Exception) { completionReason = "bootstrap_failed"; finish(false) }
                 }
             } catch (_: Exception) { completionReason = "bootstrap_failed"; finish(false) }
-        }
+        } }
         "notification-processing"
+    }
+
+    /**
+     * One worker at a time. A worker that finds another one active normally retries later. When that other worker
+     * was replaced by a new binding ([scheduleReplace]) it is only tearing down (engine, claims), so this run waits
+     * for it — up to a minute — instead of taking a retry wait it did not earn.
+     */
+    private fun admit(since: Long, start: () -> Unit) {
+        if (finished.get()) return
+        admitted = active.compareAndSet(false, true)
+        if (admitted) { superseded.set(false); start(); return }
+        if (superseded.get() && android.os.SystemClock.elapsedRealtime() - since < 60_000L) {
+            main.postDelayed({ admit(since, start) }, 200L)
+            return
+        }
+        finish(false)
     }
 
     private fun showResult(call: io.flutter.plugin.common.MethodCall) {
@@ -311,7 +358,7 @@ class NotificationWork(context: Context, params: WorkerParameters) : ListenableW
                 // through UserActionNotifier; unfinished claims are never ACKed.
                 if (success) applicationContext.getSharedPreferences("NotificationWork", Context.MODE_PRIVATE)
                     .edit().remove("renew_gate").commit()
-                if (admitted) active.set(false)
+                if (admitted) { ownIdentity.set(null); active.set(false) }
                 completion?.set(if (success) Result.success() else Result.retry())
                 io.shutdown()
             }
