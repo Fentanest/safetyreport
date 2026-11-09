@@ -104,9 +104,19 @@ class LocalDatabaseExchange {
     final uncommitted = !await journal.exists();
     if (uncommitted && !await temporary.exists()) return;
     await DatabaseStorage.requireClosedExchange(destination);
-    final record = jsonDecode(
-      await (uncommitted ? temporary : journal).readAsString(),
-    );
+    final dynamic record;
+    try {
+      record = jsonDecode(
+        await (uncommitted ? temporary : journal).readAsString(),
+      );
+    } on FormatException {
+      if (!uncommitted) rethrow;
+      // The first record was never completely written (the engine ended while writing it; S20 B2 기기 보완).
+      // Publication waits for that record before it changes anything — dataset or file — so nothing was
+      // published: drop the incomplete record. A complete record of an unknown format still fails closed.
+      await DatabaseFiles.remove(temporary);
+      return;
+    }
     if (record is! Map ||
         record['format_version'] != 1 ||
         !['prepared', 'publishing', 'published'].contains(record['stage'])) {
