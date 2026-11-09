@@ -24,6 +24,7 @@ import 'package:safetyreport/services/standalone_api_service.dart';
 import 'package:safetyreport/services/standalone_auto_sync_service.dart';
 import 'package:safetyreport/services/standalone_pending_queue_store.dart';
 import 'package:safetyreport/services/sync_engine.dart';
+import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -195,6 +196,55 @@ void main() {
     await file.writeAsString('[{"source_report_id":"PRIVATE_RECORD_CANARY","reason":"capture_pending"');
     try{await recordCaptureIntent(file,'CURRENT');fail('must refuse malformed journal');}
     catch(e){print('diagnostic=$e');expect(e.toString(),isNot(contains('PRIVATE_RECORD_CANARY')),reason:'diagnostics should retain type/code, not source excerpts');}
+  });
+
+  // Reviewer(sol) fold209-r1-6a7ae1d6: two more boundary tests, brought in unchanged (source:
+  // .team/reviews/fold209-r1-6a7ae1d6-evidence/fold209_r1_boundaries_test.dart).
+  test('review r1: user stop must cancel the handed-over request too', () async {
+    await seed(_old); await seed(_mine);
+    final entered = Completer<void>(), release = Completer<void>();
+    final fetched = <String>[];
+    StandaloneApiService.detailForTest = (id) async {
+      fetched.add(id);
+      if (id == _old.id) { if (!entered.isCompleted) entered.complete(); await release.future; }
+      final r = id == _old.id ? _old : _mine;
+      final d = _detail(r.id, r.number);
+      return (result: d, envelope: {'result': d});
+    };
+    await StandalonePendingQueueStore.append([_old.number]);
+    final active = StandaloneAutoSyncService.drainIfPending();
+    await entered.future.timeout(const Duration(seconds: 10));
+    await StandalonePendingQueueStore.append([_mine.number]);
+    await StandaloneAutoSyncService.drainIfPending(prefer: {_mine.number});
+    SyncEngine.stop();
+    expect(SyncEngine.stopRequested, isTrue, reason: 'foreground FGS owns an active operation');
+    release.complete();
+    await active;
+    print('stop handover fetched=$fetched pending=${await queue()} stop=${SyncEngine.stopRequested}');
+    expect(fetched, [_old.id], reason: 'Stop ends the current run including requests handed to it; no automatic fresh operation');
+    expect(await queue(), containsAll([_old.number, _mine.number]));
+  });
+
+  test('review r1: a different operation owner must not promise handover', () async {
+    await seed(_mine);
+    final entered = Completer<void>(), release = Completer<void>();
+    var fetched = false;
+    StandaloneApiService.detailForTest = (id) async { fetched = true; throw const SocketException('must not be fetched'); };
+    final owner = SyncOperationAdmission.run(() async {
+      entered.complete(); await release.future; return true;
+    }, false, openStore: () async => store);
+    await entered.future;
+    try {
+      await StandalonePendingQueueStore.append([_mine.number]);
+      final drain = StandaloneAutoSyncService.drainIfPending(prefer: {_mine.number});
+      final summary = await StandaloneAutoSyncService.waitForOutcomes([_mine.number], drain);
+      await drain;
+      expect(summary.handedOver, isFalse);
+      expect(summary.problem, isTrue);
+      expect(summary.message, contains('잠시 뒤 다시 눌러 주세요'));
+      expect(fetched, isFalse);
+      expect(await queue(), [_mine.number]);
+    } finally { release.complete(); await owner; }
   });
 
 }

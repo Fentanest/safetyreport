@@ -31,19 +31,30 @@ enum SingleSyncFailure { storage, login, connection, notFound, other }
 class SingleSyncOutcome {
   const SingleSyncOutcome.done({required this.changed})
     : failure = null,
-      reached = true;
+      reached = true,
+      stopped = false;
   const SingleSyncOutcome.failed(SingleSyncFailure this.failure)
     : changed = false,
-      reached = true;
+      reached = true,
+      stopped = false;
 
   /// 이번 확인이 끝날 때까지 이 신고의 차례가 오지 않았다(대기 목록에는 남아 있다).
   const SingleSyncOutcome.notReached()
     : changed = false,
       failure = null,
-      reached = false;
+      reached = false,
+      stopped = false;
+
+  /// 사용자가 동기화를 멈췄거나(알림의 중지 포함) 실행 시간이 끝나 확인하지 않았다. 항목 실패가 아니다.
+  const SingleSyncOutcome.stopped()
+    : changed = false,
+      failure = null,
+      reached = false,
+      stopped = true;
   final bool changed;
   final SingleSyncFailure? failure;
   final bool reached;
+  final bool stopped;
 }
 
 /// 꾹 눌러 고른 신고의 동기화 결과를 쉬운 말로 알린다(폴드 2026-11-09: 결과 안내가 없어 '반응 없음'으로 보였다).
@@ -93,6 +104,16 @@ class SingleSyncSummary {
         requested.every(
           (n) => outcomes[n]?.reached == true || waiting.contains(n),
         );
+    if (done == 0 &&
+        requested.any((n) => outcomes[n]?.stopped == true) &&
+        requested.every(
+          (n) => outcomes[n]?.stopped == true || waiting.contains(n),
+        )) {
+      return const SingleSyncSummary(
+        '동기화를 멈춰서 고른 신고는 확인하지 않았어요. 대기 목록에 남아 있어요.',
+        problem: false,
+      );
+    }
     if (done == 0) {
       return handedOver
           ? const SingleSyncSummary(
@@ -164,6 +185,9 @@ class StandaloneAutoSyncService {
       StreamController<void>.broadcast();
 
   static void _record(String reportNumber, SingleSyncOutcome outcome) {
+    // A failure seen after a stop request (cancelled query, closed connection) is the stop, not the report's
+    // own failure: the drain end records it as stopped (review fold209-r1-6a7ae1d6).
+    if (outcome.failure != null && SyncEngine.stopRequested) return;
     _outcomes[reportNumber] = outcome;
     _requested.remove(reportNumber);
     _outcomeChanges.add(null);
@@ -171,6 +195,9 @@ class StandaloneAutoSyncService {
 
   /// 꾹 눌러 고른 신고 중 아직 결과가 없는 것. 이 엔진의 drain 은 이것을 먼저 꺼낸다(native 창 포함).
   static final Set<String> _requested = {};
+
+  /// 마지막 [_drainIfPending] 이 중지(사용자·알림의 중지, DB 닫기, 작업 소유권 취소)나 실행 시간 끝으로 멈췄는지.
+  static bool _lastRunStopped = false;
 
   /// 이 엔진에서 지금 도는 drain(끝난 뒤 이어서 하는 확인 포함). 없으면 null.
   static Completer<void>? _active;
@@ -225,21 +252,30 @@ class StandaloneAutoSyncService {
     if (_active != null) return false;
     final active = _active = Completer<void>();
     var started = false;
+    _lastRunStopped = false;
     try {
       started = await _admittedDrain(
         backgroundWorker: backgroundWorker,
         validateScope: validateScope,
       );
       // Requests that arrived while this drain was busy and did not get their turn: check them now, once.
-      if (started && _requested.isNotEmpty) {
+      // Never after a stopped run: a new operation would clear the stop and check (and save) again
+      // although the user stopped the sync (review fold209-r1-6a7ae1d6).
+      if (started && !_lastRunStopped && _requested.isNotEmpty) {
         await _admittedDrain(
           backgroundWorker: backgroundWorker,
           validateScope: validateScope,
         );
       }
     } finally {
+      final stopped = _lastRunStopped;
       for (final n in _requested.toList()) {
-        _record(n, const SingleSyncOutcome.notReached());
+        _record(
+          n,
+          stopped
+              ? const SingleSyncOutcome.stopped()
+              : const SingleSyncOutcome.notReached(),
+        );
       }
       _requested.clear();
       _active = null;
@@ -461,6 +497,9 @@ class StandaloneAutoSyncService {
         await SyncEngine.emitChanges(_singleFetchChanges);
       }
     } finally {
+      _lastRunStopped =
+          SyncEngine.stopRequested ||
+          (backgroundWorker && DateTime.now().isAfter(deadline));
       _running = false;
       // CrawlScreen 의 'sync 진행 중' 인디케이터 해제 신호.
       // (개별 fetch 는 SyncEngine.start() 를 거치지 않으므로 done 이벤트가 자동 emit 안 됨.)

@@ -3,6 +3,7 @@
 //   failing held the user's request (and every newer notification) behind it.
 // - The failure was a refused capture-retry write, and its cause was dropped from the message.
 // Real single drain, SQLite saves and the capture retry store, with synthetic detail responses.
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -239,6 +240,70 @@ void main() {
     );
   });
 
+  // Review fold209-r1-6a7ae1d6: a stop is not an item failure, and a stopped run is never continued.
+  test('고른 신고를 확인하는 중에 중지하면 실패가 아니라 중지로 끝나고 다시 시작하지 않는다', () async {
+    await seed(_mine);
+    final entered = Completer<void>(), release = Completer<void>();
+    var fetches = 0;
+    StandaloneApiService.detailForTest = (id) async {
+      fetches++;
+      if (!entered.isCompleted) entered.complete();
+      await release.future;
+      throw const SocketException('cut off by the stop');
+    };
+    await StandalonePendingQueueStore.append([_mine.number]);
+    final drain = StandaloneAutoSyncService.drainIfPending(
+      prefer: {_mine.number},
+    );
+    await entered.future.timeout(const Duration(seconds: 10));
+    SyncEngine.stop();
+    release.complete();
+    final summary = await StandaloneAutoSyncService.waitForOutcomes([
+      _mine.number,
+    ], drain);
+    await drain;
+    expect(fetches, 1);
+    expect(await queue(), [_mine.number]);
+    expect(summary.problem, isFalse);
+    expect(summary.message, '동기화를 멈춰서 고른 신고는 확인하지 않았어요. 대기 목록에 남아 있어요.');
+  });
+
+  test('앞선 항목이 실패로 끝나면(중지 아님) 넘겨받은 신고를 이어서 확인한다', () async {
+    await seed(_old);
+    await seed(_mine);
+    final entered = Completer<void>(), release = Completer<void>();
+    final fetched = <String>[];
+    StandaloneApiService.detailForTest = (id) async {
+      fetched.add(id);
+      if (id == _old.id) {
+        if (!entered.isCompleted) entered.complete();
+        await release.future;
+        throw const SocketException('old failure');
+      }
+      final d = _detail(_mine.id, _mine.number);
+      return (result: d, envelope: {'result': d});
+    };
+    await StandalonePendingQueueStore.append([_old.number]);
+    final active = StandaloneAutoSyncService.drainIfPending();
+    await entered.future.timeout(const Duration(seconds: 10));
+    await StandalonePendingQueueStore.append([_mine.number]);
+    final handed = StandaloneAutoSyncService.drainIfPending(
+      prefer: {_mine.number},
+    );
+    final first = await StandaloneAutoSyncService.waitForOutcomes([
+      _mine.number,
+    ], handed);
+    expect(first.handedOver, isTrue);
+    release.complete();
+    await active;
+    final last = await StandaloneAutoSyncService.waitForOutcomes([
+      _mine.number,
+    ], StandaloneAutoSyncService.idle);
+    expect(fetched, [_old.id, _mine.id, _old.id]);
+    expect(await queue(), [_old.number]);
+    expect(last.message, '신고 1건을 확인했어요. 바뀐 내용 1건을 저장했어요.');
+  });
+
   group('SingleSyncSummary', () {
     const a = 'SPP-1', b = 'SPP-2';
     test('넘겨받은 확인이 없으면 이어서 확인한다고 약속하지 않는다', () {
@@ -269,6 +334,15 @@ void main() {
         s.message,
         '이번에는 고른 신고를 확인하지 못했어요. 대기 목록에 남아 있어요. 잠시 뒤 다시 눌러 주세요.',
       );
+    });
+    test('중지로 끝난 신고는 남아 있다고만 알린다', () {
+      final s = SingleSyncSummary.of(
+        [a],
+        {a: const SingleSyncOutcome.stopped()},
+      );
+      expect(s.problem, isFalse);
+      expect(s.handedOver, isFalse);
+      expect(s.message, '동기화를 멈춰서 고른 신고는 확인하지 않았어요. 대기 목록에 남아 있어요.');
     });
     test('바뀐 내용이 없으면 그렇게 알린다', () {
       final s = SingleSyncSummary.of(
