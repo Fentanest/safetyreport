@@ -127,6 +127,50 @@ class ProcessingInboxStoreTest {
         assertEquals(201, count())
     }
 
+    // Fold 2026-11-09 (review fold209-7060def4): a report the user picks can sit outside the oldest-200 window.
+    @Suppress("UNCHECKED_CAST")
+    private fun readPreferring(owner: String, vararg prefer: String) =
+        store.read(prefs, prefix, emptyList(), owner, prefer.toList())["pending"] as List<Map<String, String>>
+    private fun fill201WithPickedLast() {
+        repeat(200) { store.put(prefix, "SPP-PAD-$it", prefix + "native.notification.${it.toString().padStart(3, '0')}", store.scope(prefs, prefix)) }
+        store.put(prefix, b, prefix + "native.notification.200", store.scope(prefs, prefix))
+    }
+    private fun claimOwner(value: String) = store.readableDatabase.rawQuery("SELECT claim_owner, terminal FROM events WHERE value=?", arrayOf(value)).use {
+        assertTrue(it.moveToFirst()); (it.getString(0) ?: "") to it.getInt(1)
+    }
+
+    @Test fun preferredEventOutsideTheWindowIsClaimedToo() {
+        fill201WithPickedLast()
+        assertFalse(read("plain").any { it["value"] == b })
+        store.release("plain")
+        val batch = readPreferring("ui", b)
+        assertEquals(201, batch.size)
+        assertEquals(1, batch.count { it["value"] == b })
+        assertEquals("ui" to 0, claimOwner(b))
+    }
+
+    @Test fun preferenceDoesNotTakeAnotherOwnersLiveClaim() {
+        fill201WithPickedLast()
+        assertTrue(readPreferring("worker", b).any { it["value"] == b })
+        assertTrue("the worker holds every eligible event", readPreferring("ui", b).isEmpty())
+        assertEquals("worker" to 0, claimOwner(b))
+        // Nor can the other owner acknowledge it.
+        try { store.acknowledge(listOf(prefix + "native.notification.200"), "ui"); fail("only the claim owner may acknowledge") }
+        catch (_: IllegalStateException) { }
+        assertEquals("worker" to 0, claimOwner(b))
+    }
+
+    @Test fun preferenceSkipsFinishedEventsAndOtherScopes() {
+        fill201WithPickedLast()
+        val key = prefix + "native.notification.200"
+        assertTrue(readPreferring("ui", b).any { it["value"] == b })
+        store.acknowledge(listOf(key), "ui")
+        assertEquals("ui" to 1, claimOwner(b))
+        assertFalse(readPreferring("ui", b).any { it["value"] == b })
+        store.put(prefix, b, prefix + "native.notification.other", "another-scope")
+        assertFalse(readPreferring("ui", b).any { it["value"] == b })
+    }
+
     @Test fun differentScopeIsPreservedAndBecomesReadableOnlyWhenOriginalScopeReturns() {
         post(a) // Notification received before server configuration.
         prefs.edit().putString("flutter.baseUrl", "https://fixture.invalid").commit()

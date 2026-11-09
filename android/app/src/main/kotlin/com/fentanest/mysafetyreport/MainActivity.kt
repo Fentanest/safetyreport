@@ -594,7 +594,7 @@ class MainActivity : FlutterFragmentActivity() {
                                     }
                                     "processingInboxRead" -> {
                                         check(!NativeProcessingRecovery.required(this)) { "processing recovery required" }
-                                        inbox.read(getSharedPreferences(PREFS_NAME, MODE_PRIVATE), "flutter." + (call.argument<String>("prefix") ?: ""), call.argument<List<String>>("mirrors") ?: emptyList(), call.argument<String>("owner") ?: throw IllegalArgumentException("missing owner"))
+                                        inbox.read(getSharedPreferences(PREFS_NAME, MODE_PRIVATE), "flutter." + (call.argument<String>("prefix") ?: ""), call.argument<List<String>>("mirrors") ?: emptyList(), call.argument<String>("owner") ?: throw IllegalArgumentException("missing owner"), call.argument<List<String>>("prefer") ?: emptyList())
                                     }
                                     else -> { inbox.acknowledge((call.argument<List<String>>("keys") ?: emptyList()).map { "flutter.$it" }, call.argument<String>("owner") ?: throw IllegalArgumentException("missing owner")); true }
                                 }

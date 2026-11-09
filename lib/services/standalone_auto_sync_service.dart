@@ -29,18 +29,35 @@ enum SingleSyncFailure { storage, login, connection, notFound, other }
 
 /// 사용자가 고른 신고 한 건의 이번 확인 결과.
 class SingleSyncOutcome {
-  const SingleSyncOutcome.done({required this.changed}) : failure = null;
+  const SingleSyncOutcome.done({required this.changed})
+    : failure = null,
+      reached = true;
   const SingleSyncOutcome.failed(SingleSyncFailure this.failure)
-    : changed = false;
+    : changed = false,
+      reached = true;
+
+  /// 이번 확인이 끝날 때까지 이 신고의 차례가 오지 않았다(대기 목록에는 남아 있다).
+  const SingleSyncOutcome.notReached()
+    : changed = false,
+      failure = null,
+      reached = false;
   final bool changed;
   final SingleSyncFailure? failure;
+  final bool reached;
 }
 
 /// 꾹 눌러 고른 신고의 동기화 결과를 쉬운 말로 알린다(폴드 2026-11-09: 결과 안내가 없어 '반응 없음'으로 보였다).
 class SingleSyncSummary {
-  const SingleSyncSummary(this.message, {required this.problem});
+  const SingleSyncSummary(
+    this.message, {
+    required this.problem,
+    this.handedOver = false,
+  });
   final String message;
   final bool problem;
+
+  /// 아직 결과가 없는 신고를 지금 도는 확인이 끝난 뒤 이어서 확인한다. 화면은 그 결과를 한 번 더 기다린다.
+  final bool handedOver;
 
   static String _reason(SingleSyncFailure failure) => switch (failure) {
     SingleSyncFailure.storage => '휴대폰에 저장하지 못했어요',
@@ -50,10 +67,13 @@ class SingleSyncSummary {
     SingleSyncFailure.other => '확인하는 중에 문제가 생겼어요',
   };
 
+  /// [waiting]: 결과는 아직 없지만 지금 도는 확인이 끝난 뒤 이어서 확인하기로 넘겨받은 신고번호.
+  /// 그 밖에 결과가 없는 신고는 이어서 확인한다고 약속하지 않는다(검수 fold209-7060def4).
   static SingleSyncSummary of(
     List<String> requested,
-    Map<String, SingleSyncOutcome> outcomes,
-  ) {
+    Map<String, SingleSyncOutcome> outcomes, {
+    Set<String> waiting = const {},
+  }) {
     final results = [
       for (final n in requested)
         if (outcomes[n] != null) outcomes[n]!,
@@ -65,22 +85,40 @@ class SingleSyncSummary {
         problem: true,
       );
     }
-    final done = results.length;
+    final done = results.where((r) => r.reached).length;
     final changed = results.where((r) => r.changed).length;
-    final waiting = requested.length - done;
+    final rest = requested.length - done;
+    final handedOver =
+        rest > 0 &&
+        requested.every(
+          (n) => outcomes[n]?.reached == true || waiting.contains(n),
+        );
     if (done == 0) {
-      return const SingleSyncSummary(
-        '다른 확인이 진행 중이에요. 대기 목록에 넣어 두었고 끝나면 이어서 확인해요.',
-        problem: false,
-      );
+      return handedOver
+          ? const SingleSyncSummary(
+              '다른 확인이 진행 중이에요. 그 확인이 끝나면 고른 신고를 먼저 확인하고 결과를 알려 드릴게요.',
+              problem: false,
+              handedOver: true,
+            )
+          : const SingleSyncSummary(
+              '이번에는 고른 신고를 확인하지 못했어요. 대기 목록에 남아 있어요. 잠시 뒤 다시 눌러 주세요.',
+              problem: true,
+            );
     }
     final head = changed > 0
         ? '신고 $done건을 확인했어요. 바뀐 내용 $changed건을 저장했어요.'
         : '신고 $done건을 확인했어요. 바뀐 내용은 없어요.';
-    return SingleSyncSummary(
-      waiting > 0 ? '$head 나머지 $waiting건은 이어서 확인해요.' : head,
-      problem: false,
-    );
+    if (rest == 0) return SingleSyncSummary(head, problem: false);
+    return handedOver
+        ? SingleSyncSummary(
+            '$head 나머지 $rest건은 지금 하는 확인이 끝나면 이어서 확인할게요.',
+            problem: false,
+            handedOver: true,
+          )
+        : SingleSyncSummary(
+            '$head 나머지 $rest건은 아직 확인하지 못했어요. 대기 목록에 남아 있어요.',
+            problem: true,
+          );
   }
 }
 
@@ -127,8 +165,18 @@ class StandaloneAutoSyncService {
 
   static void _record(String reportNumber, SingleSyncOutcome outcome) {
     _outcomes[reportNumber] = outcome;
+    _requested.remove(reportNumber);
     _outcomeChanges.add(null);
   }
+
+  /// 꾹 눌러 고른 신고 중 아직 결과가 없는 것. 이 엔진의 drain 은 이것을 먼저 꺼낸다(native 창 포함).
+  static final Set<String> _requested = {};
+
+  /// 이 엔진에서 지금 도는 drain(끝난 뒤 이어서 하는 확인 포함). 없으면 null.
+  static Completer<void>? _active;
+
+  /// 이 엔진의 drain(이어서 하는 확인 포함)이 모두 끝나면 완료된다.
+  static Future<void> get idle => _active?.future ?? Future<void>.value();
 
   /// 앞선 결과를 지운다(같은 신고를 다시 요청할 때).
   static void forgetOutcomes(Iterable<String> reportNumbers) {
@@ -155,17 +203,54 @@ class StandaloneAutoSyncService {
         await sub.cancel();
       }
     }
-    return SingleSyncSummary.of(reportNumbers, _outcomes);
+    return SingleSyncSummary.of(reportNumbers, _outcomes, waiting: _requested);
   }
 
   /// 공유 DB 연결을 쓰는 백그라운드 작업으로 등록한다 — 백업·복원이 도중에 연결을 닫지 않게(M-25).
   ///
   /// 반환: 실제 작업을 시작했으면 true. 최적화 중 보류·소유권 경합이면 false — 알림 대기열(기존 영속 큐)은
   /// 그대로 두고, 최적화 보류 표시는 [DbOptimize] 가 실제로 시작된 뒤에만 지운다(유실 금지).
+  ///
+  /// [prefer]: 사용자가 꾹 눌러 고른 신고번호. 대기 목록의 앞선 항목보다 먼저 꺼낸다. 이 엔진에서 다른 drain 이
+  /// 이미 돌고 있으면 그 drain 이 넘겨받는다: 다음 항목으로 이것을 먼저 꺼내고, 그 전에 끝나면 끝난 뒤 한 번 더
+  /// 확인한다(검수 fold209-7060def4 — 예전에는 바쁘면 그냥 false 로 끝나 선택이 사라졌다). 차례가 끝내 오지 않은
+  /// 신고는 [SingleSyncOutcome.notReached] 로 남긴다.
   static Future<bool> drainIfPending({
     bool backgroundWorker = false,
     Future<void> Function()? validateScope,
     Set<String> prefer = const {},
+  }) async {
+    _requested.addAll(prefer);
+    // Another drain of this engine owns the run: it takes the requests (see above).
+    if (_active != null) return false;
+    final active = _active = Completer<void>();
+    var started = false;
+    try {
+      started = await _admittedDrain(
+        backgroundWorker: backgroundWorker,
+        validateScope: validateScope,
+      );
+      // Requests that arrived while this drain was busy and did not get their turn: check them now, once.
+      if (started && _requested.isNotEmpty) {
+        await _admittedDrain(
+          backgroundWorker: backgroundWorker,
+          validateScope: validateScope,
+        );
+      }
+    } finally {
+      for (final n in _requested.toList()) {
+        _record(n, const SingleSyncOutcome.notReached());
+      }
+      _requested.clear();
+      _active = null;
+      active.complete();
+    }
+    return started;
+  }
+
+  static Future<bool> _admittedDrain({
+    required bool backgroundWorker,
+    Future<void> Function()? validateScope,
   }) async {
     SyncEngine.wireOfficialApiHooks();
     // DB 최적화가 실제로 신고를 처리하는 동안만 알림 동기화를 뒤로 미루고 표시만 영속한다(명세 7-3).
@@ -182,10 +267,7 @@ class StandaloneAutoSyncService {
     try {
       started = await SyncOperationAdmission.run(
         () => LocalDbService.runBackgroundWork(
-          () => _drainIfPending(
-            backgroundWorker: backgroundWorker,
-            prefer: prefer,
-          ),
+          () => _drainIfPending(backgroundWorker: backgroundWorker),
         ),
         false,
         openStore: SyncEngine.openCommunityStoreForTest,
@@ -223,10 +305,7 @@ class StandaloneAutoSyncService {
     return drainIfPending();
   }
 
-  static Future<bool> _drainIfPending({
-    bool backgroundWorker = false,
-    Set<String> prefer = const {},
-  }) async {
+  static Future<bool> _drainIfPending({bool backgroundWorker = false}) async {
     final deadline = DateTime.now().add(const Duration(minutes: 6));
     if (_running || SyncEngine.isRunning) return false;
     // DB 최적화가 실제로 신고를 처리하는 동안만 뒤로 미룬다(명세 7-3).
@@ -260,8 +339,16 @@ class StandaloneAutoSyncService {
         await SyncOperationAdmission.checkOwnership();
         if (SyncEngine.stopRequested) break; // 큐는 그대로 — 다음 drain 에서 이어 감
         await prefs.reload();
-        await PrefsInbox.synchronize(prefs, PrefsInbox.queue);
-        final claim = StandalonePendingQueueStore.claim(prefs, prefer: prefer);
+        // Picked numbers go first, also from outside native's oldest-200 window.
+        await PrefsInbox.synchronize(
+          prefs,
+          PrefsInbox.queue,
+          prefer: _requested,
+        );
+        final claim = StandalonePendingQueueStore.claim(
+          prefs,
+          prefer: {..._requested},
+        );
         if (claim == null) {
           completedAll = true;
           break;

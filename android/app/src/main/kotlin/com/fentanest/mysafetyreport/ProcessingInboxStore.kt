@@ -181,7 +181,14 @@ class ProcessingInboxStore private constructor(context: Context) :
         }
     }
 
-    @Synchronized fun read(prefs: SharedPreferences, prefix: String, mirrors: List<String>, owner: String): Map<String, Any> {
+    /**
+     * Claims (for [owner], 10 minutes) and returns the oldest eligible events of the current scope, at most 200.
+     * Eligible events whose value is in [prefer] — report numbers the user just picked — are claimed as well even
+     * when they fall outside that window (fold 2026-11-09: with a long queue the picked report was never in the
+     * window, so the drain could not take it first). Eligibility is the same for both: unfinished, current scope,
+     * and not held by another owner's live claim.
+     */
+    @Synchronized fun read(prefs: SharedPreferences, prefix: String, mirrors: List<String>, owner: String, prefer: List<String> = emptyList()): Map<String, Any> {
         require(prefix in prefixes)
         require(owner.isNotBlank())
         migrate(prefs, prefix)
@@ -192,13 +199,20 @@ class ProcessingInboxStore private constructor(context: Context) :
         val now = System.currentTimeMillis()
         db.beginTransaction()
         try {
-            db.query("events", arrayOf("event_key", "value"), "prefix=? AND terminal=0 AND scope=?${retryableFilter(prefix)} AND (claim_owner IS NULL OR claim_owner=? OR claim_until<=?)", arrayOf(prefix, currentScope, owner, now.toString()), null, null, "seq", "200").use { c ->
+            val eligible = "prefix=? AND terminal=0 AND scope=?${retryableFilter(prefix)} AND (claim_owner IS NULL OR claim_owner=? OR claim_until<=?)"
+            val eligibleArgs = arrayOf(prefix, currentScope, owner, now.toString())
+            val taken = HashSet<String>()
+            fun claim(selection: String, args: Array<String>) = db.query("events", arrayOf("event_key", "value"), selection, args, null, null, "seq", "200").use { c ->
                 while (c.moveToNext()) {
                     val key = c.getString(0)
+                    if (!taken.add(key)) continue
                     pending.add(mapOf("key" to key.removePrefix("flutter."), "value" to c.getString(1)))
                     db.update("events", ContentValues().apply { put("claim_owner", owner); put("claim_until", now + 600_000L) }, "event_key=?", arrayOf(key))
                 }
             }
+            claim(eligible, eligibleArgs)
+            val wanted = prefer.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(50)
+            if (wanted.isNotEmpty()) claim("$eligible AND value IN (${wanted.joinToString(",") { "?" }})", eligibleArgs + wanted)
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
         val acknowledged = mirrors.filter { key ->

@@ -84,10 +84,9 @@ class _SelectionActionBarState extends State<SelectionActionBar> {
         prefer: reportNumbers.toSet(),
       ).then((_) => provider.refreshAll());
       // 결과를 알린다(선택 막대가 닫혀도 화면의 안내 줄로). 예전에는 요청 안내 뒤에 아무 결과가 없었다.
-      unawaited(
-        StandaloneAutoSyncService.waitForOutcomes(reportNumbers, drain).then((
-          summary,
-        ) {
+      // 다른 확인이 넘겨받았으면 그 확인(이어서 하는 확인 포함)이 끝난 뒤 실제 결과를 한 번 더 알린다.
+      unawaited(() async {
+        void show(SingleSyncSummary summary) {
           try {
             showSrSnackOn(
               messenger,
@@ -95,8 +94,21 @@ class _SelectionActionBarState extends State<SelectionActionBar> {
               kind: summary.problem ? SrSnackKind.error : SrSnackKind.info,
             );
           } catch (_) {}
-        }),
-      );
+        }
+
+        final first = await StandaloneAutoSyncService.waitForOutcomes(
+          reportNumbers,
+          drain,
+        );
+        show(first);
+        if (!first.handedOver) return;
+        final later = await StandaloneAutoSyncService.waitForOutcomes(
+          reportNumbers,
+          StandaloneAutoSyncService.idle,
+        );
+        show(later);
+        await provider.refreshAll();
+      }());
     } catch (e) {
       if (!mounted) return;
       _snack('동기화 요청 실패: $e', icon: Icons.warning_amber, error: true);

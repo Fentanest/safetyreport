@@ -155,8 +155,13 @@ while (queue not empty):
 **과거 버그**: drain 진입 즉시 큐를 비웠던 옛 코드는 처리 도중 죽으면 항목 영구 손실 → 현재 per-item 제거로 해결.
 
 **코드 대조 정정(2026-11-09, 폴드 알파 209):** 위 의사코드와 달리 지금 코드는 성공한 항목만 ACK 한다. 실패하면 그 항목을 남기고 이번 drain 을 멈춘다(증분 fallback 은 연도 묶음마다 1회).
-- **꺼내는 순서:** `StandalonePendingQueueStore.claim(prefs, prefer:)` 은 가장 오래된 항목을 꺼내되, `prefer`(사용자가 꾹 눌러 고른 신고번호)가 대기 목록에 있으면 그것을 먼저 꺼낸다. 예전에는 늘 가장 오래된 항목부터 꺼냈다. 그래서 앞선 항목이 매번 실패하면(폴드: 재시도 기록 쓰기 거절) 뒤에 넣은 사용자 요청과 새 알림이 한 번도 차례를 받지 못했다. 선호 없는 drain(알림·앱 복귀)은 예전 순서 그대로다.
+- **꺼내는 순서:** `StandalonePendingQueueStore.claim(prefs, prefer:)` 은 가장 오래된 항목을 꺼내되, 사용자가 꾹 눌러 고른 신고번호가 대기 목록에 있으면 그것을 먼저 꺼낸다. 예전에는 늘 가장 오래된 항목부터 꺼냈다. 그래서 앞선 항목이 매번 실패하면(폴드: 재시도 기록 쓰기 거절) 뒤에 넣은 사용자 요청과 새 알림이 한 번도 차례를 받지 못했다. 선호 없는 drain(알림·앱 복귀)은 예전 순서 그대로다.
+- **native 창(검수 fold209-7060def4):** Android 에서 Dart 는 native 가 claim·mirror 해 준 event 만 읽는다. `ProcessingInboxStore.read` 는 현재 scope 의 가장 오래된 eligible event 200개를 잡는데, 고른 신고가 그 창 밖이면 Dart 의 선호가 소용없었다. 이제 `PrefsInbox.synchronize(prefer:)` → `processingInboxRead` 의 `prefer` 인자(MainActivity·NotificationWork 둘 다)로 native 가 고른 신고의 eligible event 도 함께 잡는다(번호는 최대 50개, 그 event 는 따로 최대 200개). eligible 조건은 같다: 끝나지 않았고, 현재 scope 이며, 다른 owner 의 살아 있는 claim 이 아니다. 그래서 다른 owner 가 잡은 event 를 가져오지 않는다. ACK 는 예전처럼 claim 한 owner 만 할 수 있다.
+- **바쁜 drain 의 인계(검수 fold209-7060def4):** 꾹 눌러 고른 번호는 엔진별 `_requested` 에 넣는다. 같은 엔진에서 drain 이 이미 돌고 있으면 새 호출은 바로 false 로 끝나지만 선택은 남는다. 도는 drain 은 다음 항목을 꺼낼 때 그 번호를 먼저 꺼낸다. 그 전에 끝나면, 끝난 직후 한 번 더 drain 해서 그 번호부터 확인한다. 그래도 차례가 오지 않은 번호(첫 drain 이 시작하지 못함·DB 최적화 보류·다른 엔진이 작업 소유권을 쥠·미리 할 일 실패 등)는 `SingleSyncOutcome.notReached` 로 끝내고 대기 목록에 그대로 둔다.
 - **결과 안내:** `_tryFetchSingle` 은 신고번호별 결과(`SingleSyncOutcome`: 확인함·바뀜 여부, 또는 실패 분류 storage/login/connection/notFound/other)를 남긴다. `SelectionActionBar._sync` 는 `waitForOutcomes` 로 고른 신고의 결과가 모두 나오거나 drain 이 끝나면 `SingleSyncSummary` 문구를 안내 줄로 보인다. 대기 목록의 나머지 항목까지 기다리지 않는다.
+  - 같은 엔진의 drain 이 넘겨받은 경우에만 '그 확인이 끝나면 먼저 확인하고 결과를 알려 드릴게요'라고 안내하고, `idle` 이 끝나면 실제 결과를 한 번 더 보인다.
+  - 넘겨받지 못하면 이어서 확인한다고 약속하지 않고 '대기 목록에 남아 있어요. 잠시 뒤 다시 눌러 주세요'라고 안내한다.
+- **원인 기록:** `recordCaptureIntent` 오류에는 `captureRetryCause` 의 허용 목록만 남긴다(예외 종류, `PlatformException.code`, OS errno). 메시지·details·해석 실패 원문은 다른 기록의 내용을 옮길 수 있어 복사하지 않는다.
 
 ### 4. 변경사항 emit (SyncEngine)
 

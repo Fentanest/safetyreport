@@ -231,7 +231,7 @@ void main() {
           (e) => e.message,
           'message',
           allOf(
-            startsWith('community_capture_retry 기록 실패: X1 (FormatException: '),
+            equals('community_capture_retry 기록 실패: X1 (FormatException)'),
             isNot(contains(dir.path)),
           ),
         ),
@@ -241,10 +241,34 @@ void main() {
 
   group('SingleSyncSummary', () {
     const a = 'SPP-1', b = 'SPP-2';
-    test('결과가 없으면 이어서 확인한다고 알린다', () {
+    test('넘겨받은 확인이 없으면 이어서 확인한다고 약속하지 않는다', () {
       final s = SingleSyncSummary.of([a], {});
+      expect(s.problem, isTrue);
+      expect(s.handedOver, isFalse);
+      expect(
+        s.message,
+        '이번에는 고른 신고를 확인하지 못했어요. 대기 목록에 남아 있어요. 잠시 뒤 다시 눌러 주세요.',
+      );
+    });
+    test('지금 도는 확인이 넘겨받았으면 끝난 뒤 먼저 확인한다고 알린다', () {
+      final s = SingleSyncSummary.of([a], {}, waiting: {a});
       expect(s.problem, isFalse);
-      expect(s.message, '다른 확인이 진행 중이에요. 대기 목록에 넣어 두었고 끝나면 이어서 확인해요.');
+      expect(s.handedOver, isTrue);
+      expect(
+        s.message,
+        '다른 확인이 진행 중이에요. 그 확인이 끝나면 고른 신고를 먼저 확인하고 결과를 알려 드릴게요.',
+      );
+    });
+    test('차례가 오지 않은 신고는 남아 있다고만 알린다', () {
+      final s = SingleSyncSummary.of(
+        [a],
+        {a: const SingleSyncOutcome.notReached()},
+      );
+      expect(s.problem, isTrue);
+      expect(
+        s.message,
+        '이번에는 고른 신고를 확인하지 못했어요. 대기 목록에 남아 있어요. 잠시 뒤 다시 눌러 주세요.',
+      );
     });
     test('바뀐 내용이 없으면 그렇게 알린다', () {
       final s = SingleSyncSummary.of(
@@ -253,12 +277,20 @@ void main() {
       );
       expect(s.message, '신고 1건을 확인했어요. 바뀐 내용은 없어요.');
     });
-    test('일부만 확인했으면 나머지를 이어서 확인한다고 알린다', () {
-      final s = SingleSyncSummary.of(
-        [a, b],
-        {a: const SingleSyncOutcome.done(changed: true)},
+    test('일부만 확인했으면 나머지는 넘겨받았을 때만 이어서 확인한다고 알린다', () {
+      final done = {a: const SingleSyncOutcome.done(changed: true)};
+      final left = SingleSyncSummary.of([a, b], done);
+      expect(
+        left.message,
+        '신고 1건을 확인했어요. 바뀐 내용 1건을 저장했어요. 나머지 1건은 아직 확인하지 못했어요. 대기 목록에 남아 있어요.',
       );
-      expect(s.message, '신고 1건을 확인했어요. 바뀐 내용 1건을 저장했어요. 나머지 1건은 이어서 확인해요.');
+      expect(left.handedOver, isFalse);
+      final handed = SingleSyncSummary.of([a, b], done, waiting: {b});
+      expect(
+        handed.message,
+        '신고 1건을 확인했어요. 바뀐 내용 1건을 저장했어요. 나머지 1건은 지금 하는 확인이 끝나면 이어서 확인할게요.',
+      );
+      expect(handed.handedOver, isTrue);
     });
     test('실패는 쉬운 말로 이유를 알린다', () {
       for (final (failure, reason) in [

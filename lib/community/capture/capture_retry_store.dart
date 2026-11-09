@@ -5,6 +5,7 @@
 // 원자적 쓰기(임시 파일 → rename).
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/services.dart' show PlatformException;
 import '../../services/file_storage.dart';
 import 'package:crypto/crypto.dart';
 
@@ -228,11 +229,27 @@ Future<void> recordCaptureIntent(
       now: now,
     );
   } catch (e) {
-    // Keep the cause (exception type and code, no paths): fold 2026-11-09 lost a week of saves to a refusal
-    // whose reason never reached any log or screen.
-    final cause = e.toString().replaceAll(RegExp(r'/\S+'), '<path>');
+    // Keep the kind of cause: fold 2026-11-09 lost days of saves to a refusal whose reason reached no log
+    // or screen. Only an allowlist (type, platform code, OS errno) — never the message, details or a decode
+    // source, which can quote other records' contents.
     throw CaptureStoreUnavailable(
-      'community_capture_retry 기록 실패: $sourceReportId (${e.runtimeType}: ${cause.length > 160 ? cause.substring(0, 160) : cause})',
+      'community_capture_retry 기록 실패: $sourceReportId (${captureRetryCause(e)})',
     );
   }
+}
+
+/// The allowlisted classification of a retry-store failure: the exception type, plus a platform error
+/// code or an OS errno when there is one. Nothing else from the error is copied.
+String captureRetryCause(Object error) {
+  final code = switch (error) {
+    PlatformException(:final code)
+        when RegExp(r'^[A-Z_]{1,40}$').hasMatch(code) =>
+      code,
+    FileSystemException(:final osError?) => 'errno ${osError.errorCode}',
+    _ => null,
+  };
+  final type = RegExp(r'^[A-Za-z_]{1,40}$').hasMatch('${error.runtimeType}')
+      ? '${error.runtimeType}'
+      : 'Error';
+  return code == null ? type : '$type $code';
 }

@@ -269,7 +269,7 @@ class NotificationWork(context: Context, params: WorkerParameters) : ListenableW
                                             check(!NativeProcessingRecovery.required(applicationContext))
                                             val owner = call.argument<String>("owner") ?: error("missing owner")
                                             synchronized(owners) { owners.add(owner) }
-                                            inbox.read(prefs, "flutter." + (call.argument<String>("prefix") ?: ""), call.argument<List<String>>("mirrors") ?: emptyList(), owner)
+                                            inbox.read(prefs, "flutter." + (call.argument<String>("prefix") ?: ""), call.argument<List<String>>("mirrors") ?: emptyList(), owner, call.argument<List<String>>("prefer") ?: emptyList())
                                         }
                                         "processingInboxAck" -> {
                                             val keys = (call.argument<List<String>>("keys") ?: emptyList()).map { "flutter.$it" }

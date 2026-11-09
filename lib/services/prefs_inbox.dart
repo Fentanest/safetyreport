@@ -35,20 +35,26 @@ class PrefsInbox {
     'com.fentanest.mysafetyreport/permissions',
   );
 
+  /// [prefer]: report numbers the user just picked. Native also claims their eligible events when they are
+  /// outside its oldest-200 window, so the drain can take them first (fold 2026-11-09).
   static Future<void> synchronize(
     SharedPreferences prefs,
-    String prefix,
-  ) async {
+    String prefix, {
+    Iterable<String> prefer = const [],
+  }) async {
     if (prefix == history || !_useNative) return;
     try {
       final mirrors = prefs
           .getKeys()
           .where((k) => k.startsWith('${prefix}native.'))
           .toList();
-      final result = await _channel.invokeMapMethod<String, dynamic>(
-        'processingInboxRead',
-        {'prefix': prefix, 'mirrors': mirrors, 'owner': _claimOwner},
-      );
+      final result = await _channel
+          .invokeMapMethod<String, dynamic>('processingInboxRead', {
+            'prefix': prefix,
+            'mirrors': mirrors,
+            'owner': _claimOwner,
+            if (prefer.isNotEmpty) 'prefer': prefer.toList(),
+          });
       if (result == null) throw StateError('processing inbox unavailable');
       _migrated.removeWhere((k) => k.startsWith(prefix));
       _migrated.addAll((result['migrated'] as List? ?? []).cast<String>());
