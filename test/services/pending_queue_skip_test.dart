@@ -3,6 +3,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:flutter_test/flutter_test.dart';
 // Test-only adapter from the existing path_provider dependency.
 // ignore: depend_on_referenced_packages
@@ -11,6 +12,7 @@ import 'package:safetyreport/community/capture/capture_retry_store.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/official_api_error.dart';
+import 'package:safetyreport/services/network_request_exception.dart';
 import 'package:safetyreport/services/prefs_inbox.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
@@ -230,6 +232,8 @@ void main() {
         httpStatus: 500,
       ),
     ),
+    for (final word in ['네트워크', 'errno', 'reset', 'timed out'])
+      ('non-network detail mentioning $word', FormatException(word)),
     ('parse error', const FormatException('synthetic malformed detail')),
     ('DetailFailed', DetailFailed('synthetic one-report save failure')),
   ]) {
@@ -281,7 +285,18 @@ void main() {
 
   for (final failure in [
     ('connection', const SocketException('synthetic offline'), '연결하지 못했어요'),
-    ('timeout', TimeoutException('synthetic timeout'), '연결하지 못했어요'),
+    ('socket errno', const SocketException('errno = 104'), '연결하지 못했어요'),
+    ('socket reset', const SocketException('Connection reset'), '연결하지 못했어요'),
+    ('timeout', TimeoutException('timed out'), '연결하지 못했어요'),
+    ('http client', http.ClientException('reset'), '연결하지 못했어요'),
+    ('TLS handshake', const HandshakeException('reset'), '연결하지 못했어요'),
+    ('TLS', const TlsException('errno'), '연결하지 못했어요'),
+    ('official retry exhausted', const OfficialNetworkException(), '연결하지 못했어요'),
+    (
+      'server retry exhausted without network words',
+      const NetworkRequestException('다시 시도해 주세요.', cause: null),
+      '연결하지 못했어요',
+    ),
     ('login', const TokenExpiredException(), '다시 로그인해야 해요'),
     for (final status in [401, 403, 419])
       (

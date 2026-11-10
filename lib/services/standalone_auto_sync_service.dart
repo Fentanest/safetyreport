@@ -11,6 +11,7 @@ import 'duplicate_projection_service.dart';
 import 'local_db_service.dart';
 import 'maintenance_service.dart';
 import 'official_api_error.dart';
+import 'network_request_exception.dart';
 import 'standalone_api_service.dart';
 import 'standalone_auth_service.dart';
 import 'standalone_pending_queue_store.dart';
@@ -702,13 +703,7 @@ class StandaloneAutoSyncService {
         );
         return _FetchResult.networkError;
       }
-      // _getWithRetry가 실패한 경우 throw Exception('네트워크 오류 (3회 재시도 실패): ...')
-      // 으로 일반 Exception을 던지므로 메시지로도 판별
-      final msg = e.toString();
-      if (msg.contains('네트워크') ||
-          msg.contains('errno') ||
-          msg.contains('reset') ||
-          msg.contains('timed out')) {
+      if (e is NetworkRequestException || e is TlsException) {
         SyncEngine.emitLog('네트워크 오류가 났어요: $reportNumber → $e');
         _record(
           reportNumber,

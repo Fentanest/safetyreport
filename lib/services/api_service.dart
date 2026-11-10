@@ -24,6 +24,7 @@ import '../models/file_item.dart';
 import '../models/agency_stats.dart';
 import '../models/sunwi.dart';
 import 'network_retry_config.dart';
+import 'network_request_exception.dart';
 import 'server_contract.dart';
 import 'map_pin_basis.dart';
 import '../models/stats_overview.dart';
@@ -183,8 +184,9 @@ class ApiService {
         await Future.delayed(const Duration(seconds: mobileRetryDelaySeconds));
       }
     }
-    throw Exception(
+    throw NetworkRequestException(
       '네트워크 오류로 $mobileMaxRetryAttempts번 다시 시도했지만 실패했어요: $lastError',
+      cause: lastError,
     );
   }
 
@@ -226,8 +228,9 @@ class ApiService {
         await Future.delayed(const Duration(seconds: mobileRetryDelaySeconds));
       }
     }
-    throw Exception(
+    throw NetworkRequestException(
       '네트워크 오류로 업로드를 $mobileMaxRetryAttempts번 다시 시도했지만 실패했어요: $lastError',
+      cause: lastError,
     );
   }
 
