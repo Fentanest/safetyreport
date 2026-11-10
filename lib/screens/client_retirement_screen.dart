@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -53,23 +52,39 @@ class _ClientRetirementScreenState extends State<ClientRetirementScreen> {
   String _step = '';
   String? _error;
   DownloadCancel? _cancel;
+  int _attempt = 0;
+  bool _canCancel = false;
   final _progress = ValueNotifier<(int, int?)>((0, null));
 
   @override
   void dispose() {
+    _attempt++;
     _cancel?.cancel();
     _progress.dispose();
     super.dispose();
+  }
+
+  void _cancelAttempt() {
+    if (!_canCancel || _phase != _Phase.working) return;
+    _attempt++; // 연결·파일 검사가 끝나더라도 이 시도는 다시 이어 가지 않는다.
+    _cancel?.cancel();
+    _cancel = null;
+    _fail('취소했어요. 기존 자료와 설정은 그대로예요.');
   }
 
   Future<void> _confirm() async {
     final provider = context.read<ReportProvider>();
     final baseUrl = provider.baseUrl;
     final apiKey = provider.apiKey;
+    final attempt = ++_attempt;
+    bool isCurrent() => mounted && attempt == _attempt;
+    final cancel = DownloadCancel();
     setState(() {
       _phase = _Phase.working;
       _step = '연결하는 중…';
       _error = null;
+      _cancel = cancel;
+      _canCancel = true;
       _progress.value = (0, null);
     });
     File? target;
@@ -84,19 +99,15 @@ class _ClientRetirementScreenState extends State<ClientRetirementScreen> {
                 baseUrl: baseUrl,
                 apiKey: apiKey,
               ));
-      if (!mounted) return;
+      if (!isCurrent()) return;
       if (!check.isOk) {
         throw Exception(check.message ?? '연결하지 못했어요.');
       }
-      if (!mounted) return;
-      final cancel = DownloadCancel();
-      setState(() {
-        _step = '저장된 신고 자료를 받는 중…';
-        _cancel = cancel;
-      });
+      setState(() => _step = '저장된 신고 자료를 받는 중…');
       final dir = await PrivateFiles.preparedImportsDirectory();
+      if (!isCurrent()) return;
       target = File(
-        '${dir.path}/pc_db_${DateTime.now().millisecondsSinceEpoch}.db',
+        '${dir.path}/server_db_${DateTime.now().microsecondsSinceEpoch}.db',
       );
       final download = ClientRetirementScreen.downloadOverride;
       if (download != null) {
@@ -108,59 +119,65 @@ class _ClientRetirementScreenState extends State<ClientRetirementScreen> {
         ).downloadDbToFile(
           target.path,
           cancel: cancel,
-          onProgress: (received, total) => _progress.value = (received, total),
+          onProgress: (received, total) {
+            if (isCurrent()) _progress.value = (received, total);
+          },
         );
       }
-      if (!mounted) return;
-      // 받기가 끝나면 취소할 수 없다(이후 단계는 기존 설정을 바꾸기 전 검사뿐이다). 끝나기 전 취소는 위에서 처리됐다.
+      if (!isCurrent()) return;
       if (cancel.isCancelled) throw const DownloadCancelled();
-      setState(() {
-        _step = '받은 DB를 확인하는 중…';
-        _cancel = null;
-      });
+      setState(() => _step = '받은 DB를 확인하는 중…');
       final kind =
           await (ClientRetirementScreen.detectKindOverride?.call(target.path) ??
               LocalDbService.detectDbKind(target.path));
+      if (!isCurrent()) return;
       if (kind != 'server') {
         throw Exception('받은 파일이 신고 자료 파일이 아니에요.');
       }
-      // 실제 가져오기와 같은 검사(스키마 버전·구조·행·모르는 열)를 지금 끝낸다. 실패하면 PC 설정을 지우지 않는다.
+      // 검사는 취소할 수 있지만 작업 자체에 제한 시간을 씌우지는 않는다.
       await (ClientRetirementScreen.preflightOverride?.call(target.path) ??
           LocalDbService.preflightServerDbImport(target.path));
-      if (!mounted) return;
-      // 변환·탑재는 로그인 직후 기존 경로에서 한다(로그인 계정과 DB 계정 확인, 동기화 전에 넣기).
+      if (!isCurrent()) return;
+      // 여기부터는 대기 작업 저장·설정 변경을 끝까지 마친다. 중간 취소는 허용하지 않는다.
+      setState(() {
+        _step = '신고 자료를 옮길 준비를 마무리하는 중…';
+        _canCancel = false;
+        _cancel = null;
+      });
       await PendingDbImportAction.save(ConvertServerDbAction(target.path));
       pendingSaved = true;
       await _leaveClient(hint: false, provider: provider);
     } on DownloadCancelled {
-      _fail('DB 받기를 취소했어요.', target);
+      if (isCurrent()) _fail('취소했어요. 기존 자료와 설정은 그대로예요.');
     } catch (e) {
-      // 대기 작업을 남긴 뒤 실패하면 그 작업도 지운다 — 받은 파일을 지우는데 대기 작업이 그 파일을 가리키면 안 된다(2026-10-25 검토).
+      // 저장 이후 실패하면 대기 작업부터 거둔다. 거두지 못한 파일은 참조를 보존한다.
       if (pendingSaved) {
         try {
           await PendingDbImportAction.save(null);
+          pendingSaved = false;
         } catch (_) {}
       }
-      _fail(e.toString().replaceFirst('Exception: ', ''), target);
+      if (isCurrent()) _fail(e.toString().replaceFirst('Exception: ', ''));
     } finally {
-      if (!mounted && !pendingSaved) await _deletePartial(target);
-      if (mounted) {
-        setState(() => _cancel = null);
-      } else {
-        _cancel = null;
+      // 늦은 받기·검사가 끝난 뒤 이번 시도의 임시 파일만 정리한다.
+      if (!pendingSaved) await _deletePartial(target);
+      if (isCurrent()) {
+        setState(() {
+          _cancel = null;
+          _canCancel = false;
+        });
       }
     }
   }
 
-  /// 실패를 먼저 보이고, 받다 만 파일은 뒤에서 지운다(사용자 자료가 아닌 이번 시도의 임시 파일).
-  void _fail(String message, File? partial) {
+  void _fail(String message) {
     if (mounted) {
       setState(() {
         _phase = _Phase.failed;
+        _canCancel = false;
         _error = message;
       });
     }
-    unawaited(_deletePartial(partial));
   }
 
   Future<void> _deletePartial(File? file) async {
@@ -279,12 +296,9 @@ class _ClientRetirementScreenState extends State<ClientRetirementScreen> {
                     ],
                   ),
           ),
-          if (_cancel != null) ...[
+          if (_canCancel) ...[
             const SizedBox(height: 12),
-            TextButton(
-              onPressed: () => _cancel?.cancel(),
-              child: const Text('취소'),
-            ),
+            TextButton(onPressed: _cancelAttempt, child: const Text('취소')),
           ],
         ];
       case _Phase.failed:
