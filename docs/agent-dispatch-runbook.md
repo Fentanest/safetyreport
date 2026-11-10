@@ -56,11 +56,11 @@
 |---|---|---|---|
 | 보고 파일 생성·갱신 | `FILES:` | `find status reviews -maxdepth 1 -newer "$MARK" -type f` | 2026-11-10 확인 |
 | 질문·권한 요청 대기 | `PERMISSION <id>` | `paseo permit ls --json`에 감시 대상 id가 있음 | 실제 대기 건으로는 미검증 |
-| 끊김·오류·사라짐 | `CLOSED`·`ERROR`·`GONE <id>` | `paseo ls -a -g --json`의 상태 | `CLOSED`·`GONE`은 2026-11-10 실제 상태로 확인, `ERROR`는 미검증 |
+| 끊김·오류·사라짐 | `CLOSED`·`ERROR`·`GONE <id>` | `paseo ls -a -g --json`의 상태 | `CLOSED`·`GONE`은 2026-11-10 실제 상태로 확인. `ERROR`도 2026-11-10 실제 사건으로 확인(Sol이 Codex 사용 한도에 걸리자 상태가 `error`가 되고 감시가 `ERROR`로 끝남) |
 | 작동 중이던 작업자가 멈춤 | `STOPPED <id>` | 감시 중 `running`이던 대상이 `idle`로 두 번 연속 | 2026-11-10 실제 Sol 검수 에이전트로 확인 |
 | 감시를 걸 때 이미 멈춰 있음 | `IDLE <id>` | 이번 감시에서 일하는 것을 본 적 없이 `idle`인데 `=idle` 표시가 없음. 첫 상태 조회가 실패했다가 살아난 뒤에도 같게 판정한다 | 2026-11-10 실제 idle 에이전트로 확인. 조회 실패 뒤 복구는 모의 `paseo`로만 확인 |
 | 상태 조회가 계속 실패 | `SNAPFAIL` | `paseo ls`가 6회 연속 실패 | 모의 `paseo`로만 확인 |
-| 한도·용량 오류 | `LIMIT? <id>` | 멈춘 대상의 `paseo logs <id> --tail 12`에 `usage limit`·`limit reached`·`hit your`·`at capacity`·`rate limit`·`quota` | **미검증**(실제 한도 화면 표본이 아직 없다. 처음 겪으면 그 문구로 시험하고 이 칸을 고친다) |
+| 한도·용량 오류 | `ERROR <id>`(주 경로) 또는 `LIMIT? <id>` | Codex 사용 한도는 상태 `error`로 나타나 위 `ERROR`로 잡힌다. 그때 `paseo logs <id> --tail 6`에 `You’ve hit your usage limit … try again at <시각>`이 보인다. `LIMIT?`는 상태가 `idle`인데 최근 기록에 `usage limit`·`limit reached`·`hit your`·`at capacity`·`rate limit`·`quota`가 있을 때다 | `ERROR` 경로는 2026-11-10 실제 한도 사건으로 확인. `idle` 상태의 `LIMIT?` 경로와 Claude·Gemini·OpenCode의 한도 화면은 **미검증** |
 | 장시간 무변화 | `TIMEOUT` | 반복 상한(`MAXLOOP`, 기본 540회 × 20초 = 3시간)을 넘김 | 2026-11-10 확인 |
 
 ```sh
