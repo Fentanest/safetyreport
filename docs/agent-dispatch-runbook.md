@@ -1,88 +1,81 @@
-# 에이전트 위임 런북 (Opus → herdr 페인의 Gemini/agy·Codex·Sonnet)
+# 에이전트 위임 런북 (총괄 Claude → Paseo 에이전트: Muse·Sol·Sonnet·Astra·Gemini·Terra)
 
-작성 2026-09-24. 이 문서의 명령과 결과는 이 PC에서 실제로 실행해 확인한 것이다. 추정은 "미검증"으로 표시한다.
+작성 2026-09-24, Paseo 전환 2026-11-10. 이 문서의 명령과 결과는 이 PC에서 실제로 실행해 확인한 것이다. 추정은 "미검증"으로 표시한다.
 
-## 0. 기본 실행 표면 — herdr (2026-10-26 사용자 지시)
+## 0. 기본 실행 표면 — Paseo (2026-11-10 사용자 지시로 herdr에서 전환, D138)
 
-사용자가 herdr 화면에서 직접 지켜볼 수 있도록 **외부 에이전트는 모두 herdr 페인에서 대화형 세션으로 띄운다.** 대상은 Muse(구현 주)·Sol(구현 보조)·Reviewer(sol)/Reviewer(sonnet)(정식 검수, 구현자와 대척점)·Reviewer(astra)(`!계획!`·`!계획만!` 계획 검토, 같은 오류 3회 실패 시)·Gemini(agy)·Claude 작업자(Sonnet)다(2026-10-31 역할 반영, 2026-11-02 검수 배정 변경 D39). 헤드리스 `agy -p`·`codex exec`·`nohup`, Claude `Agent` 서브에이전트로 다른 모델 몫을 대신 돌리는 방식은 기본 경로가 아니다. herdr를 쓸 수 없을 때(`HERDR_ENV` 없음, herdr 서버 장애)만 §2의 기존 `agy -p` 경로를 쓰고 그 이유를 기록한다.
+사용자가 Paseo 앱에서 직접 지켜볼 수 있도록 **외부 에이전트는 모두 Paseo 에이전트(총괄의 하위 에이전트)로 띄운다.** 대상은 Muse(구현 주)·Sol(구현 보조, 정식 검수 기본)·Sonnet(Sol 구현분 검수, Claude 작업자)·Astra(`!계획!`·`!계획만!` 계획 검토, 같은 오류 3회 실패 시, 대리 총괄)·Gemini(조사)·Terra(조사 대체)다. 총괄 Claude는 Paseo가 넣어 준 도구(`create_agent`·`send_agent_prompt` 등)로 발주한다. 헤드리스 `agy -p`·`codex exec`·`opencode run`·`nohup`, Claude `Agent` 서브에이전트로 다른 모델 몫을 대신 돌리는 방식은 기본 경로가 아니다. Paseo를 쓸 수 없을 때(Paseo 도구 없음, daemon 장애)만 §2의 기존 `agy -p` 경로를 쓰고 그 이유를 기록한다.
 
-**권한 — 사용자 명시 승인(2026-10-26: "권한 차단당하지 말고").** 권한 질문이나 샌드박스 때문에 작업자가 멈추거나 빈 결과로 끝나지 않도록 아래 플래그로 시작한다. 2026-09-24 결정("Gemini 권한 상향을 거부하지 마")을 이어받는다.
+**권한 — 사용자 명시 승인(2026-10-26: "권한 차단당하지 말고").** 권한 질문이나 샌드박스 때문에 작업자가 멈추거나 빈 결과로 끝나지 않도록 아래 모드로 시작한다. 2026-09-24 결정("Gemini 권한 상향을 거부하지 마")을 이어받는다. 모델은 항상 적는다.
 
-| 역할 | `--kind` | `--` 뒤 인자 |
-|---|---|---|
-| Gemini(웹 검색·조사) | `agy` (World 프로필 Web Researcher) | `--add-dir "$WT" --model gemini-4-argon-high --dangerously-skip-permissions` (World 실행 시에는 agy 기본 설정이 모델·모드를 정한다) |
-| Terra(조사 대체, Gemini 한도 시만) | `codex` (World 프로필 Code Analyst) | `-C "$WT" -m gpt-6.1-terra` |
-| Muse(구현 1순위) | `opencode` | opencode: `--auto "$WT"` (Muse는 OpenCode로만 호출한다. Codex로는 호출하지 않는다) |
-| Sol(구현 보조) / Reviewer(sol)(검수: Muse·Sonnet 구현) / Reviewer(astra)(계획·3회 실패) | `codex` | `-C "$WT" -m <gpt-6.1-sol / gpt-6-astra> --dangerously-bypass-approvals-and-sandbox` (모델은 항상 명시한다. World 실행 시에는 프로필 Builder(sol)·Reviewer(sol)·Reviewer(astra)) |
-| Reviewer(sonnet)(검수: Sol 구현) | `claude` | `--model sonnet --dangerously-skip-permissions` (World 프로필 Reviewer(sonnet)) |
-| Claude 작업자 | `claude` | `--model sonnet --dangerously-skip-permissions` |
+**에이전트 표.** 정본은 `~/projects/safetyreport/AGENTS.md` 「에이전트 배정」 표이고 아래는 그 실행값을 옮긴 것이다. Paseo 프로필(`list_profiles`)은 쓰지 않는다. 비어 있어도 정상이고, 생겨도 정본 표가 우선한다. `create_agent`에는 `provider`, `settings.modeId`, `settings.thinkingOptionId`로 그대로 옮겨 적는다.
 
-- 권한 플래그와 아래 「최대 허용」 범위를 따른다. 작업서 금지는 아래 남기는 금지와 PROJECT_RULES §3 제품 금지(VERSION·서명·키스토어·실서버 데이터·main 직접 push·태그/릴리즈·실계정 변경·골든 자동 갱신)만 둔다. §3의 사후 파일 검사는 그대로 한다.
-**권한 범위 — 최대 허용(2026-10-31 사용자 지시 「권한은 최대한 허락하는 쪽으로 모두 맞추고」).** 위 플래그로 띄운 작업자는 작업서의 일을 끝내는 데 필요한 명령을 질문 없이 실행한다.
+| 에이전트 | `provider`(provider/model) | `modeId` | `thinkingOptionId` | 이 프로젝트의 역할 |
+|---|---|---|---|---|
+| Muse | `opencode/opencode-go/muse-spark-1.3-contributor` | `build` | (기본) | 구현 1순위. OpenCode로만 호출한다 |
+| Sol | `codex/gpt-6.1-sol` | `full-access` | `high` | 구현 병렬(계약·데이터·보안·CI·통합), 정식 검수 기본(Muse·Sonnet·그 밖 구현분) |
+| Sonnet | `claude/claude-sonnet-5-5` | `bypassPermissions` | (기본) | Sol 구현분 정식 검수, Claude 작업자 |
+| Astra | `codex/gpt-6-astra` | `full-access` | `high` | 계획 검토, 같은 오류 3회 수정 실패 시 해결, Claude 사용량이 다했을 때 대리 총괄 |
+| Gemini | `antigravity/gemini-4-argon-high` | `full-access` | (없음) | 웹 검색·조사. 한도 초과가 확인되면 `antigravity/gemini-3.8-flash-high`로 다시 부른다 |
+| Terra | `codex/gpt-6.1-terra` | `full-access` | `high` | Gemini 두 모델이 모두 한도 초과일 때만 조사 대체 |
+| Opus | `claude/claude-opus-5-5` | `bypassPermissions` | (기본) | 총괄이 따로 맡길 때만: Claude 작업자 구현·기기 시험·디자인 |
+| Fable | `claude/claude-fable-5-2` | `auto` | (기본) | 필요할 때만 자문. 검수·구현을 대신하지 않는다 |
+
+- 모드 대응: Codex `full-access`는 예전 `--dangerously-bypass-approvals-and-sandbox`, Claude `bypassPermissions`와 antigravity `full-access`는 `--dangerously-skip-permissions`, OpenCode `build`는 `--auto`와 같은 취지다.
+- 총괄은 사용자가 Paseo 앱에서 Claude로 직접 띄운다. Claude 사용량이 다해 총괄이 없으면 Astra를 표의 값으로 띄워 대리 총괄을 맡기고 작업서에 그 역할을 적는다.
+- `claude-fable-5-2`는 Paseo 내장 목록에 없어 `~/.paseo/config.json`의 `additionalModels`로 넣어 둔 모델이다(2026-11-10). 화면의 「Fable 5」는 `claude-fable-5`다. 세션이 실제로 어떤 모델인지는 자기소개가 아니라 `get_agent_status`의 model 값으로 확인한다.
+- 권한 모드와 아래 「최대 허용」 범위를 따른다. 작업서 금지는 아래 남기는 금지와 PROJECT_RULES §3 제품 금지(VERSION·서명·키스토어·실서버 데이터·태그/릴리즈·실계정 변경·골든 자동 갱신)만 둔다. §3의 사후 파일 검사는 그대로 한다.
+**권한 범위 — 최대 허용(2026-10-31 사용자 지시 「권한은 최대한 허락하는 쪽으로 모두 맞추고」).** 위 모드로 띄운 작업자는 작업서의 일을 끝내는 데 필요한 명령을 질문 없이 실행한다.
 - 허용: 자기 worktree·작업 브랜치의 파일 쓰기와 커밋(총괄 대리 커밋이 기본이 아니다), 네트워크, 작업 공간 안 패키지·도구 설치, docker·`sudo`, 운영 데이터·로그·컨테이너 상태 읽기, 시험용 일회용 서비스·컨테이너 기동과 정리, 작업서가 지정한 운영 단계(출고·재적재·스냅샷·기기 시험 등)의 실행.
-- 남기는 금지(되돌릴 수 없거나 바깥에 영향이 가는 것만): 비밀값·토큰 출력·전송, 실주문·실결제·주문 API, 사용자 승인 없는 원격 push·출고·스토어 업로드, 운영 데이터 삭제·수동 수정(작업서가 지정한 운영 단계 제외), 다른 작업의 worktree 쓰기, 전역 설정(`~/.claude`·`~/.codex`·셸 rc 등) 변경, 여러 에이전트가 함께 쓰는 공용 서비스(adb 서버·운영 Redis 등) 재시작.
+- 남기는 금지(되돌릴 수 없거나 바깥에 영향이 가는 것만): 비밀값·토큰 출력·전송, 실주문·실결제·주문 API, 사용자 승인 없는 원격 push·출고·스토어 업로드, 운영 데이터 삭제·수동 수정(작업서가 지정한 운영 단계 제외), 다른 작업의 worktree 쓰기, 전역 설정(`~/.claude`·`~/.codex`·`~/.paseo`·셸 rc 등) 변경, 여러 에이전트가 함께 쓰는 공용 서비스(adb 서버·운영 Redis·Paseo daemon 등) 재시작.
 - 지킨 여부는 작업서의 사후 검사(`git status --short`, `find <경로> -newer <marker>`, 운영 기록)로 확인한다.
 
 ### 절차
 
-총괄 Claude가 herdr 페인 안에서 실행 중이어야 한다(`test "$HERDR_ENV" = 1`). 아니면 사용자의 herdr 세션을 바깥에서 조작하지 말고 herdr 안에서 Claude를 다시 열어 달라고 요청한다.
+총괄 Claude가 Paseo 에이전트로 실행 중이어야 한다(`PASEO_AGENT_ID`가 있고 `mcp__paseo__*` 도구가 보인다). 아니면 바깥에서 사용자의 Paseo 세션을 조작하지 말고 Paseo 안에서 Claude를 다시 열어 달라고 요청한다. 도구 문법의 정본은 Paseo 도구 설명과 `paseo --help`다.
 
-```sh
-WT=/절대/경로/safetyreport-mobile-gemini-<task>; NAME=gemini-<task>   # 이름: [a-z][a-z0-9_-]{0,31}
-herdr pane layout --pane "$HERDR_PANE_ID"            # 넓으면 right, 좁거나 길면 down
-P=$(herdr pane split --current --direction right --cwd "$WT" --no-focus | jq -r .result.pane.pane_id)
-herdr agent start "$NAME" --kind agy --pane "$P" --timeout 60000 -- \
-  --add-dir "$WT" --model gemini-4-argon-high --dangerously-skip-permissions
-herdr agent prompt "$NAME" "작업서 $WT/<경로>/TASK.md 를 읽고 수행하라. 결과는 $WT/<경로>/ 에 쓰고 끝나면 결과 파일 경로와 한 줄 요약만 답하라." --wait --timeout 120000
-herdr agent wait "$NAME" --timeout 3600000          # 긴 작업은 Bash run_in_background로 걸어 완료 알림을 받는다
-herdr agent read "$NAME" --source recent-unwrapped --lines 200
-```
+1. **작업 공간.** 총괄이 worktree를 만든 뒤(`git worktree add`) `create_workspace(isolation="local", path=<worktree 절대경로>, projectId=<총괄 작업 공간의 projectId>, title=<작업>)`로 등록하고 `workspaceId`를 받는다. `projectId`는 `list_workspaces`에서 총괄 cwd(`~/projects/safetyreport`) 행의 값을 쓴다. **빼면 Paseo가 worktree마다 새 프로젝트를 만들어 사이드바에 safetyreport 밖의 항목으로 뜬다.** 이미 등록된 경로는 `list_workspaces`로 찾아 다시 쓴다. Paseo가 브랜치·worktree를 만드는 방식(`isolation="worktree"`)은 쓰지 않는다.
+2. **기동.** `create_agent(title="sol-<작업>", provider="codex/gpt-6.1-sol", settings={modeId:"full-access", thinkingOptionId:"high"}, workspaceId=<id>, initialPrompt="작업서 <경로> 를 읽고 수행하라. 결과는 <결과 경로> 에 쓰고, 끝나면 그 경로와 한 줄 요약만 답하라.", notifyOnFinish=true)`. 돌려받은 `agentId`를 `.team/ledger.md`에 적는다.
+3. **대기.** `notifyOnFinish` 알림(완료·오류·권한 요청)을 받고, 아래 「완료 감시·알람」의 백그라운드 감시도 함께 건다. 필요할 때 `get_agent_status`·`get_agent_activity`로 상태와 마지막 응답을 본다. 셸에서는 `paseo ls -a -g`·`paseo inspect <id>`·`paseo logs <id>`를 쓸 수 있다.
+4. **후속.** 같은 작업의 후속 지시는 같은 `agentId`에 `send_agent_prompt`로 보내 세션을 잇는다. 다른 작업·다른 worktree는 새 에이전트로 띄운다.
+5. **정리.** 결과를 회수해 보고한 뒤 **자기가 만든 에이전트만** 바로 `archive_agent`로 정리한다. 다른 에이전트·작업 공간·Paseo daemon은 건드리지 않는다.
 
-- 배치는 현재 탭의 형제 페인, `--no-focus`. 동시 작업자가 3개를 넘으면 `herdr tab create --label <묶음> --cwd "$WT" --no-focus`.
-- `idle`/`done`은 입력 대기일 뿐이다. 결과 파일·diff·사후 파일 검사로 완료를 판정한다(§5). agy는 내부 백그라운드 작업이 남아 있어도 idle로 보일 수 있다.
-- `timeout`·`agent_prompt_stalled`면 같은 프롬프트를 다시 보내기 전에 `agent get`/`agent read`로 상태를 본다. `blocked`는 화면을 읽고, 작업서 범위 안이면 `agent send-keys`로 답하고 밖이면 사용자에게 묻는다.
-- 같은 작업의 후속은 같은 이름으로 `agent prompt`한다. 결과를 회수해 보고한 뒤 자기가 만든 페인만 `herdr pane close`로 닫는다(사용자가 보는 중이면 남긴다).
+- 기동 확인: `get_agent_status`의 provider·model·cwd가 표와 worktree에 맞는지 본다. Codex는 `~/.codex/sessions/<날짜>/` rollout의 turn_context로 model·cwd·sandbox를 더 확인할 수 있다.
+- 완료 판정: `idle`과 완료 알림은 입력 대기일 뿐이다. 결과 파일·diff·사후 파일 검사로 완료를 판정한다(§5). Gemini(agy)는 내부 백그라운드 작업이 남아 있어도 idle로 보일 수 있다. 응답이 늦다고 같은 프롬프트를 바로 다시 보내지 말고 상태부터 본다.
+- 질문·권한 요청: 알림이 오거나 상태가 입력 대기에서 멈추면 `list_pending_permissions`로 내용을 읽는다. 작업서 범위 안이면 `respond_to_permission`이나 `send_agent_prompt`로 바로 답하고, 밖이면 사용자에게 묻는다. Codex 질문(kind=question)에 답할 때는 `{"behavior":"allow","updatedInput":{"answers":{"Question 1":"<답 문자열>"}}}`처럼 질문의 header를 키로 쓴다(mytradingdesk 2026-11-09 확인. 질문 id 키나 객체 값은 거부됐다).
+- 끊긴 작업자: 상태가 완료 알림 없이 `closed`로 바뀔 수 있다(mytradingdesk 2026-11-09, Sol 2건). worktree의 미커밋 변경은 남는다. `git status`와 작업 기록을 먼저 보고, 같은 `workspaceId`에 새 에이전트(`<이름>-r2`)를 띄워 "이전 세션이 끊겼다, 미커밋 파일 목록은 이렇다, stash·reset·clean 금지"와 끊긴 세션에 이미 내린 결정을 다시 적어 이어가게 한다. ledger에는 실행기 이상으로 적고 실패 회차로 세지 않는다.
+- Gemini 호출 순서(2026-11-10 사용자 결정): `antigravity/gemini-4-argon-high` → 한도 초과가 로그·화면으로 확인되면 `antigravity/gemini-3.8-flash-high` → 그것도 한도 초과면 Terra. 한도 초과가 아닌 오류는 원인을 고쳐 같은 모델로 한 번 다시 부른다.
 
 ### 완료 감시·알람 — 필수 (2026-11-02 사용자 지시)
 
-하위 에이전트를 **발주·재발주·재개(멈춘 작업자에 다시 지시)할 때마다 그 자리에서 완료 감시를 건다.** 발주만 하고 감시 없이 넘어가지 않는다. 감시는 Bash `run_in_background`로 돌려 종료 알림(알람)을 받는다. `sleep` 뒤 한 번 보는 방식은 감시가 아니다.
+하위 에이전트를 **발주·재발주·재개(멈춘 작업자에 다시 지시)할 때마다 그 자리에서 완료 알림을 켜고(`notifyOnFinish=true`) 백그라운드 감시도 함께 건다.** 발주만 하고 감시 없이 넘어가지 않는다. Paseo 알림은 완료·오류·권한 요청을 알려 주지만, 알림 없이 `closed`로 끊긴 사례가 있고 보고 파일만 쓰고 계속 도는 작업자도 있어 알림 하나에만 기대지 않는다. 감시는 Bash `run_in_background`로 돌려 종료 알림(알람)을 받는다. `sleep` 뒤 한 번 보는 방식은 감시가 아니다.
 
-감시는 아래 다섯 가지 중 하나라도 생기면 즉시 끝나서 총괄에게 알린다.
+감시 스크립트는 `~/projects/safetyreport/.team/tools/paseo-watch.sh`다. 아래 가운데 하나라도 생기면 사유 한 줄을 찍고 끝난다.
 
-| 사건 | 확인 방법 |
-|---|---|
-| 보고 파일 생성·갱신 | `find <status·reviews 경로> -newer "$MARK" -type f` |
-| 질문·승인 대기 | `herdr agent get <이름>`의 `agent_status`가 `blocked` |
-| 작동 중이던 작업자가 멈춤 | 감시 시작 때 `working`이던 작업자가 `idle`/`done`으로 바뀜 |
-| 한도·용량 오류 | `herdr agent read <이름> --source visible` 끝 부분에 `usage limit`·`limit reached`·`hit your`·`at capacity`. 단 같은 화면에 `Working (`·`esc to interrupt`가 있으면 옛 문구로 보고 넘긴다 |
-| 장시간 무변화 | 작업서에 적은 예상 시간을 넘김. 감시 반복 상한으로 강제 종료해 화면을 본다 |
+| 사건 | 출력 | 확인 방법 | 시험 |
+|---|---|---|---|
+| 보고 파일 생성·갱신 | `FILES:` | `find status reviews -maxdepth 1 -newer "$MARK" -type f` | 2026-11-10 확인 |
+| 질문·권한 요청 대기 | `PERMISSION <id>` | `paseo permit ls --json`에 감시 대상 id가 있음 | 실제 대기 건으로는 미검증 |
+| 끊김·오류·사라짐 | `CLOSED`·`ERROR`·`GONE <id>` | `paseo ls -a -g --json`의 상태 | `CLOSED`·`GONE`은 2026-11-10 실제 상태로 확인, `ERROR`는 미검증 |
+| 작동 중이던 작업자가 멈춤 | `STOPPED <id>` | 감시 중 `running`이던 대상이 `idle`로 두 번 연속 | 2026-11-10 확인 |
+| 한도·용량 오류 | `LIMIT? <id>` | 멈춘 대상의 `paseo logs <id> --tail 12`에 `usage limit`·`limit reached`·`hit your`·`at capacity`·`rate limit`·`quota` | **미검증**(실제 한도 화면 표본이 아직 없다. 처음 겪으면 그 문구로 시험하고 이 칸을 고친다) |
+| 장시간 무변화 | `TIMEOUT` | 반복 상한(`MAXLOOP`, 기본 540회 × 20초 = 3시간)을 넘김 | 2026-11-10 확인 |
 
 ```sh
-MARK=<마지막으로 처리한 보고 파일과 같은 시각의 표시 파일>; A="<감시할 에이전트 이름들>"
-W=""; for p in $A; do herdr agent get $p | grep -q '"agent_status":"working"' && W="$W $p"; done
-for i in $(seq 1 2880); do
-  n=$(find status reviews -newer "$MARK" -type f); [ -n "$n" ] && { sleep 30; echo "changed:"; echo "$n"; exit 0; }
-  for p in $A; do
-    herdr agent get $p | grep -q '"agent_status":"blocked"' && { echo "BLOCKED $p"; exit 0; }
-    v=$(herdr agent read $p --source visible | tail -12)
-    echo "$v" | grep -q 'Working (\|esc to interrupt' && continue
-    echo "$v" | grep -qi 'usage limit\|limit reached\|hit your\|at capacity' && { echo "LIMIT $p"; exit 0; }
-  done
-  for p in $W; do herdr agent get $p | grep -q '"agent_status":"working"' || { echo "STOPPED $p"; exit 0; }; done
-  sleep 20
-done
+MARK=<마지막으로 처리한 보고 파일과 같은 시각의 표시 파일>
+~/projects/safetyreport/.team/tools/paseo-watch.sh "$MARK" <agentId> [<agentId> ...]   # Bash run_in_background 로 건다
 ```
 
 - **알림을 받으면 처리하고 곧바로 감시를 다시 건다.** 감시가 없는 시간을 만들지 않는다. 처리 중인 작업자가 아닌 다른 작업자도 계속 감시 대상에 넣는다.
 - **`MARK`는 실제로 처리를 마친 보고 파일 가운데 가장 새것의 시각으로 둔다.** 알림에 나온 파일을 하나라도 처리하지 않았으면 MARK를 올리지 않는다. 더 새 파일 시각으로 올리면 그 앞에 들어온 미처리 보고를 건너뛴다. 2026-11-02에 이렇게 놓친 보고 2건 때문에 약 2시간이 멈췄다.
-- `working` 표시만 믿지 않는다. 모델 오류로 멈춘 Codex도 `working`으로 보일 수 있으므로 화면 문구를 같이 본다(위 한도·용량 행).
+- `running` 표시만 믿지 않는다. 모델 오류로 멈춘 작업자도 `running`으로 보일 수 있으므로, 예상 시간을 넘기면 `get_agent_activity`로 마지막 활동 시각을 본다.
+- 감시가 잡는다고 사용자에게 말하기 전에, 그 사건의 실제 출력으로 감시가 울리는지 먼저 시험한다(위 표의 「시험」 칸). 미검증 칸을 근거로 "바로 알림이 온다"고 약속하지 않는다.
 - 처리할 때마다 `.team/ledger.md`에 받은 사건, 판정, 다음 발주를 바로 적는다.
 
-### agy가 시작 직후 꺼지거나 빈 결과로 끝날 때
-- `-p`를 쓰지 않는다. 인쇄 모드는 한 턴 뒤 끝나고 권한 질문을 자동 거부해 빈 출력이 된다(§2 표 참고).
-- `--dangerously-skip-permissions`와 `--add-dir "$WT"`를 반드시 준다. `--sandbox`(셸 전부 실패, §3)와 `--mode plan`(막지도 못함)은 쓰지 않는다.
-- `agent start`가 `agent_not_ready`·타임아웃으로 끝나거나 페인이 셸 프롬프트로 돌아오면 `herdr pane read "$P" --source recent-unwrapped --lines 200`으로 원인(인증·한도·모델 ID·신뢰 질문)을 확인한다. 고칠 수 있는 원인을 고친 뒤 같은 인자로 한 번만 다시 시작한다.
-- 대용량 미추적 파일이 있는 폴더를 `--add-dir`로 주면 agy 메모리가 크게 늘 수 있다(WorklazyTools 2026-10-13 OOM). 전용 worktree만 주고, 필요하면 페인 셸을 `systemd-run --user --scope --collect -p MemoryMax=8G -p MemorySwapMax=0 bash`로 바꾼 뒤 agy를 시작한다(herdr 인식 여부 미검증).
+### Gemini(agy)가 시작 직후 꺼지거나 빈 결과로 끝날 때
+- `get_agent_activity`와 agy 로그로 원인(인증·한도·모델 ID·신뢰 질문)을 확인한다. 고칠 수 있는 원인을 고친 뒤 같은 값으로 한 번만 다시 띄운다. 한도 초과면 위 호출 순서대로 넘긴다.
+- Paseo를 못 써서 §2 인쇄 모드(`-p`)를 쓸 때는 `--dangerously-skip-permissions`와 `--add-dir "$WT"`를 반드시 준다. 인쇄 모드는 권한 질문을 자동 거부해 빈 출력이 된다(§2 표 참고). `--sandbox`(셸 전부 실패, §3)와 `--mode plan`(막지도 못함)은 쓰지 않는다.
+- 대용량 미추적 파일이 있는 폴더를 작업 공간으로 주면 agy 메모리가 크게 늘 수 있다(WorklazyTools 2026-10-13 OOM). Paseo `create_agent`로는 메모리 상한을 씌울 수 없으므로 **전용 worktree만 작업 공간으로 주고**, 큰 미추적 자료가 있는 폴더는 주지 않는다.
 
 ## 1. agy 기본 정보
 
@@ -94,9 +87,9 @@ done
 | 설정 파일 | 전역 `~/.gemini/antigravity-cli/settings.json` 만 존재. **프로젝트 단위 settings 파일은 공식 문서에 없음** |
 | 프로젝트 컨텍스트 | 워크스페이스 루트 `GEMINI.md`/`AGENTS.md`, 규칙 `.agents/rules/*.md`, 스킬 `.agents/skills/`, MCP `.agents/mcp_config.json` |
 
-## 2. 호출 문법 (검증됨) — herdr를 못 쓸 때의 대체 경로
+## 2. 호출 문법 (검증됨) — Paseo를 못 쓸 때의 대체 경로
 
-기본은 §0 herdr 대화형이다. 아래 인쇄 모드를 쓸 때도 셸이 필요하면 `--dangerously-skip-permissions`를 붙인다.
+기본은 §0 Paseo 에이전트다. 아래 인쇄 모드를 쓸 때도 셸이 필요하면 `--dangerously-skip-permissions`를 붙인다.
 
 ```sh
 cd <worker-worktree>
@@ -122,7 +115,7 @@ agy --sandbox --add-dir <worker-worktree> --model gemini-4-argon-high \
   ```sh
   git worktree add --detach ../safetyreport-mobile-gemini-<task> <base-sha>
   cd ../safetyreport-mobile-gemini-<task>
-  agy --add-dir $PWD --model gemini-4-argon-high --dangerously-skip-permissions --print-timeout 35m --output-format json -p "<작업서>" > out.json 2> err.txt   # herdr 불가 시. 기본은 §0
+  agy --add-dir $PWD --model gemini-4-argon-high --dangerously-skip-permissions --print-timeout 35m --output-format json -p "<작업서>" > out.json 2> err.txt   # Paseo 불가 시. 기본은 §0
   ```
 - 안전장치(설정 강제가 아니라 작업서 + 사후 검증): 작업서 금지 목록(메인 레포 직접 쓰기, 원격 push, 전역 설정, 운영 API 쓰기 — 자기 작업 브랜치 커밋·작업 공간 안 설치·작업서가 지정한 에뮬레이터/시험 기기 adb·작업서가 지정한 pubspec 의존성 변경은 허용, 2026-10-31),
   실행 후 `find <main-repo> ~/.gemini/antigravity-cli/scratch -newer <marker> -type f -not -path '*/.git/*'`, 메인 레포 `git status --short`, worktree `git status --short`/diff 검토.
