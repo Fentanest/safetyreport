@@ -580,7 +580,7 @@ class _SafetyReportAppState extends State<SafetyReportApp>
       );
     }
     if (!gate.isChecked) {
-      return const StartupLoadingScreen();
+      return const StartupLoadingScreen(accountCheck: true);
     }
     if (!gate.canEnter && gate.canBrowse && provider.isConfigured) {
       return const MainNavigationScreen();
@@ -755,8 +755,13 @@ class _StartupBootstrapState extends State<StartupBootstrap> {
 /// 단계 로그(백업·표 생성·버전)를 보여 앱이 멈춘 것처럼 보이지 않게 한다(명세 3-4).
 /// 실제 DB 열기(`ReportProvider.init` 의 warmup = 17→18 변환이 실제로 일어나는 지점)와
 /// 연결돼 있고, 상태 변경(`DbOptimizeState.revision`) 때마다 다시 그린다.
+///
+/// [accountCheck] 는 DB 를 연 뒤 첫 계정 확인(커뮤니티 게이트)을 기다리는 동안이다. 확인 요청은 모두 제한
+/// 시간이 있어 스스로 끝나지만, 30초가 넘으면 무엇을 기다리는지 쉬운 말로 알린다(DB 탓으로 보이지 않게 따로 둔다).
 class StartupLoadingScreen extends StatefulWidget {
-  const StartupLoadingScreen({super.key});
+  const StartupLoadingScreen({super.key, this.accountCheck = false});
+
+  final bool accountCheck;
 
   @override
   State<StartupLoadingScreen> createState() => _StartupLoadingScreenState();
@@ -765,12 +770,35 @@ class StartupLoadingScreen extends StatefulWidget {
 class _StartupLoadingScreenState extends State<StartupLoadingScreen> {
   Timer? _noticeTimer;
   bool _delayed = false;
+  Timer? _checkTimer;
+  bool _checkDelayed = false;
 
   @override
   void initState() {
     super.initState();
     ReportProvider.startupDatabasePending.addListener(_watchOpen);
     _watchOpen();
+    _watchCheck();
+  }
+
+  @override
+  void didUpdateWidget(StartupLoadingScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // 같은 자리에서 DB 대기 → 계정 확인 대기로 바뀌면 State 를 그대로 쓴다. 바로 다음에 다시 그린다.
+    if (oldWidget.accountCheck != widget.accountCheck) _watchCheck();
+  }
+
+  void _watchCheck() {
+    if (!widget.accountCheck) {
+      _checkTimer?.cancel();
+      _checkTimer = null;
+      _checkDelayed = false;
+      return;
+    }
+    _checkTimer ??= Timer(const Duration(seconds: 30), () {
+      RuntimeDiagnostics.startupCheckDelayed('account_check');
+      if (mounted) setState(() => _checkDelayed = true);
+    });
   }
 
   void _watchOpen() {
@@ -794,6 +822,7 @@ class _StartupLoadingScreenState extends State<StartupLoadingScreen> {
   void dispose() {
     ReportProvider.startupDatabasePending.removeListener(_watchOpen);
     _noticeTimer?.cancel();
+    _checkTimer?.cancel();
     super.dispose();
   }
 
@@ -812,15 +841,20 @@ class _StartupLoadingScreenState extends State<StartupLoadingScreen> {
                 (optimize['state'] == 'running' ||
                     optimize['state'] == 'paused'));
         // 스타팅 화면(A안). DB 최적화 중이면 상태 문구 자리에 단계 기록을 보인다.
+        final checkDelayed = _checkDelayed && !_delayed && !showOptimize;
         return AppSplash(
           status: _delayed
               ? 'DB 준비가 늦어지고 있어요…'
               : showOptimize
               ? 'DB 최적화 중입니다…'
+              : checkDelayed
+              ? '계정 확인이 늦어지고 있어요…'
               : null,
           details: [
             if (showOptimize) ...logs.take(3),
             if (_delayed) '시간이 걸리고 있어요. 기존 신고 내용은 그대로예요. 준비가 끝나면 자동으로 넘어가요.',
+            if (checkDelayed)
+              '인터넷 연결을 확인해 주세요. 확인이 끝나면 자동으로 넘어가요. 저장된 신고 내용은 그대로예요.',
           ],
         );
       },
