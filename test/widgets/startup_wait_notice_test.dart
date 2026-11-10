@@ -11,7 +11,9 @@ import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/main.dart' show StartupLoadingScreen;
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/official_account_start_screen.dart';
+import 'package:safetyreport/services/db_optimize_state.dart';
 import 'package:safetyreport/services/server_connection_service.dart';
+import 'package:safetyreport/widgets/app_splash.dart';
 
 import '../support/selfhost_client_fixture.dart';
 
@@ -19,6 +21,20 @@ const _checkStatus = '계정 확인이 늦어지고 있어요…';
 const _checkDetail = '인터넷 연결을 확인해 주세요. 확인이 끝나면 자동으로 넘어가요. 저장된 신고 내용은 그대로예요.';
 const _dbStatus = 'DB 준비가 늦어지고 있어요…';
 const _dataSlow = '저장된 신고 자료를 확인하고 있어요.\n백업이나 복원이 끝나면 자동으로 넘어가요. 자료는 그대로예요.';
+
+/// 스플래시가 실제로 넘긴 상세 줄. AppSplash 는 상세를 한 Text 로 합치므로 완전 일치 검사로는 섞인 줄을 놓친다.
+List<String> _splashDetails(WidgetTester tester) =>
+    tester.widget<AppSplash>(find.byType(AppSplash)).details;
+
+/// 계정 확인 안내가 화면 어디에도(제목·상세, 다른 줄과 섞인 경우 포함) 없다.
+void _noAccountNotice(WidgetTester tester) {
+  expect(find.textContaining('계정 확인이 늦어'), findsNothing);
+  expect(find.textContaining('인터넷 연결을 확인해 주세요'), findsNothing);
+  expect(
+    _splashDetails(tester).where((d) => d.contains('인터넷 연결을 확인')),
+    isEmpty,
+  );
+}
 
 void _noRestartAdvice() {
   expect(find.textContaining('종료'), findsNothing, reason: '재시작 안내 금지');
@@ -35,6 +51,7 @@ void main() {
   tearDown(() {
     RuntimeDiagnostics.sink = null;
     ReportProvider.startupDatabasePending.value = false;
+    DbOptimizeState.update(state: 'idle', stage: '');
     OfficialAccountStartScreen.readMetaOverride = null;
     OfficialAccountStartScreen.writeMetaOverride = null;
   });
@@ -79,15 +96,39 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
 
-    testWidgets('DB 열기가 늦어지는 중이면 DB 안내만 보인다', (tester) async {
+    testWidgets('DB 열기가 늦어지는 중이면 DB 안내만 보이고, 끝나면 계정 안내로 돌아온다', (tester) async {
       ReportProvider.startupDatabasePending.value = true;
       await tester.pumpWidget(
         const MaterialApp(home: StartupLoadingScreen(accountCheck: true)),
       );
       await tester.pump(const Duration(seconds: 31));
       expect(find.text(_dbStatus), findsOneWidget);
-      expect(find.text(_checkStatus), findsNothing);
-      expect(find.text(_checkDetail), findsNothing);
+      expect(find.textContaining('기존 신고 내용은 그대로예요'), findsOneWidget);
+      // 상세는 한 Text 로 합쳐지므로 포함 여부와 넘긴 줄 자체를 본다.
+      _noAccountNotice(tester);
+      expect(_splashDetails(tester), hasLength(1));
+      // DB 가 열리면 DB 안내를 내리고 이미 지난 계정 확인 대기를 알린다.
+      ReportProvider.startupDatabasePending.value = false;
+      await tester.pump();
+      expect(find.text(_dbStatus), findsNothing);
+      expect(find.text(_checkStatus), findsOneWidget);
+      expect(_splashDetails(tester), [_checkDetail]);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('DB 최적화 안내가 계정 안내보다 먼저고, 끝나면 계정 안내로 돌아온다', (tester) async {
+      DbOptimizeState.update(state: 'running', stage: 'running');
+      await tester.pumpWidget(
+        const MaterialApp(home: StartupLoadingScreen(accountCheck: true)),
+      );
+      await tester.pump(const Duration(seconds: 31));
+      expect(find.text('DB 최적화 중입니다…'), findsOneWidget);
+      _noAccountNotice(tester);
+      DbOptimizeState.update(state: 'idle', stage: '');
+      await tester.pump();
+      expect(find.text('DB 최적화 중입니다…'), findsNothing);
+      expect(find.text(_checkStatus), findsOneWidget);
+      expect(_splashDetails(tester), [_checkDetail]);
       await tester.pumpWidget(const SizedBox.shrink());
     });
 
@@ -178,6 +219,63 @@ void main() {
       await tester.pump();
       expect(find.text('본 화면'), findsOneWidget);
     });
+
+    testWidgets('같은 프레임에 저장 콜백이 두 번 불려도 한 번만 저장한다', (tester) async {
+      OfficialAccountStartScreen.readMetaOverride = (_) async => 'true';
+      final write = Completer<void>();
+      var writes = 0;
+      OfficialAccountStartScreen.writeMetaOverride = (_, _) {
+        writes++;
+        return write.future;
+      };
+      await tester.pumpWidget(app());
+      await tester.pump();
+      // 다시 그리기 전(버튼이 아직 살아 있는 프레임)에 두 번 누른 경우.
+      final onPressed = tester
+          .widget<FilledButton>(find.byType(FilledButton))
+          .onPressed!;
+      onPressed();
+      onPressed();
+      expect(writes, 1);
+      write.complete();
+      await tester.pump();
+      expect(find.text('본 화면'), findsOneWidget);
+    });
+
+    for (final fail in [false, true]) {
+      testWidgets('화면이 닫힌 뒤 읽기가 늦게 끝나도 오류·기록이 없다 (실패=$fail)', (tester) async {
+        final read = Completer<String?>();
+        OfficialAccountStartScreen.readMetaOverride = (_) => read.future;
+        await tester.pumpWidget(app());
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(seconds: 31));
+        expect(lines, isEmpty, reason: '닫힌 화면의 늦음 기록 금지');
+        if (fail) {
+          read.completeError(StateError('late'));
+        } else {
+          read.complete('true');
+        }
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+      });
+
+      testWidgets('화면이 닫힌 뒤 저장이 늦게 끝나도 오류가 없다 (실패=$fail)', (tester) async {
+        final write = Completer<void>();
+        OfficialAccountStartScreen.readMetaOverride = (_) async => 'true';
+        OfficialAccountStartScreen.writeMetaOverride = (_, _) => write.future;
+        await tester.pumpWidget(app());
+        await tester.pump();
+        await tester.tap(find.text('새 계정으로 시작'));
+        await tester.pumpWidget(const SizedBox.shrink());
+        if (fail) {
+          write.completeError(StateError('late'));
+        } else {
+          write.complete();
+        }
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+      });
+    }
 
     testWidgets('저장에 실패하면 버튼이 다시 살아나고 문의하기가 보인다', (tester) async {
       OfficialAccountStartScreen.readMetaOverride = (_) async => 'true';
