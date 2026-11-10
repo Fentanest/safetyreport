@@ -22,6 +22,9 @@ class OfficialApiException implements Exception, UserFacingError {
 
   /// A route-level HTTP 404 alone cannot establish report unavailability.
   final bool reportUnavailable;
+
+  /// 403은 한 신고의 접근 거부일 수도 있어 순회 중에는 연속 상한으로 판단한다.
+  bool get requiresImmediateLogin => const [401, 419].contains(httpStatus);
   bool get requiresLogin => const [401, 403, 419].contains(httpStatus);
   String? get transientReason => httpStatus == 429
       ? 'rate_limited'

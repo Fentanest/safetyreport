@@ -25,6 +25,7 @@ enum _FetchResult {
   success, // 정상 처리 + 큐 제거
   notInDb, // DB에 없음 → 증분 fallback 1회
   itemFailure, // 이 신고의 상세 확인·저장 실패 → 큐 유지하고 다음 신고
+  forbidden, // 포털 403 — 상한 판정 뒤 결과 안내를 확정한다
   networkError, // 연결·로그인·429 대기 소진·저장소 불가 → 큐 유지하고 drain 종료
 }
 
@@ -412,6 +413,7 @@ class StandaloneAutoSyncService {
     bool didIncremental = false;
     final attempted = <String>{};
     var consecutiveItemFailures = 0;
+    final consecutiveForbiddenReports = <String>[];
     // 이번 drain 에서 이미 목록을 받은 연도 묶음(연도를 모르는 번호는 전체 목록 = null). 같은 묶음은 한 번만 받는다.
     final checkedYears = <String>{};
     bool fgsAcquired = false;
@@ -551,18 +553,55 @@ class StandaloneAutoSyncService {
               const SingleSyncOutcome.failed(SingleSyncFailure.notFound),
             );
           }
+          if (result == _FetchResult.forbidden) {
+            consecutiveForbiddenReports.add(spp);
+          } else {
+            consecutiveForbiddenReports.clear();
+          }
           consecutiveItemFailures++;
+          final allForbiddenAtLimit =
+              consecutiveItemFailures >= _maxConsecutiveItemFailures &&
+              consecutiveForbiddenReports.length == consecutiveItemFailures;
+          if (result == _FetchResult.forbidden && !allForbiddenAtLimit) {
+            _record(
+              spp,
+              const SingleSyncOutcome.failed(
+                SingleSyncFailure.other,
+                httpStatus: 403,
+              ),
+            );
+          }
           if (consecutiveItemFailures >= _maxConsecutiveItemFailures) {
             _lastRunItemFailureLimit = true;
-            SyncEngine.emitLog(
-              '신고 $consecutiveItemFailures건을 연달아 확인하지 못해 이번 확인을 멈췄어요. 대기 목록에 남겨 두고 다음에 다시 확인해요.',
-            );
+            if (allForbiddenAtLimit) {
+              // 처음 두 건만으로 로그인 문제라 단정하지 않는다. 세 건 모두 거부된 뒤 안내를 바꾼다.
+              for (final number in consecutiveForbiddenReports) {
+                _record(
+                  number,
+                  const SingleSyncOutcome.failed(
+                    SingleSyncFailure.login,
+                    httpStatus: 403,
+                  ),
+                );
+              }
+              SyncEngine.emitLog(
+                httpStatusMessage(
+                  '안전신문고가 신고 $consecutiveItemFailures건의 조회를 연달아 거부해 확인을 멈췄어요. 다시 로그인한 뒤 확인해 주세요. 대기 목록은 그대로 남아 있어요.',
+                  403,
+                ),
+              );
+            } else {
+              SyncEngine.emitLog(
+                '신고 $consecutiveItemFailures건을 연달아 확인하지 못해 이번 확인을 멈췄어요. 대기 목록에 남겨 두고 다음에 다시 확인해요.',
+              );
+            }
             break;
           }
           SyncEngine.emitLog('이 신고는 대기 목록에 남겨 두고 다음 신고를 확인해요.');
           continue;
         }
         consecutiveItemFailures = 0;
+        consecutiveForbiddenReports.clear();
         if (SyncEngine.stopRequested) break;
         await StandalonePendingQueueStore.acknowledge(prefs, claim);
         // 다음 iteration 으로 → drain 도중 Kotlin 이 추가한 항목까지 처리.
@@ -773,8 +812,8 @@ class StandaloneAutoSyncService {
       );
       return _FetchResult.networkError;
     } catch (e) {
-      // 공식 HTTP 인증 오류는 DB 상세 재조회와 같은 requiresLogin 계약을 따른다.
-      if (e is OfficialApiException && e.requiresLogin) {
+      // 401·419는 즉시 로그인 안내. 포털 403은 항목 실패로 남기고 연속 상한에서 판단한다.
+      if (e is OfficialApiException && e.requiresImmediateLogin) {
         SyncEngine.emitLog(
           httpStatusMessage(
             '다시 로그인해야 해서 대기 중인 신고 확인을 멈췄어요. 대기 목록은 그대로 남아 있어요.',
@@ -806,6 +845,10 @@ class StandaloneAutoSyncService {
       SyncEngine.emitLog(
         userErrorMessage(e, fallback: '신고를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.'),
       );
+      if (e is OfficialApiException && e.httpStatus == 403) {
+        // 상한 판단 전에 other를 알리면 세 번째 403의 선택 안내가 너무 일찍 끝난다.
+        return _FetchResult.forbidden;
+      }
       _record(
         reportNumber,
         SingleSyncOutcome.failed(

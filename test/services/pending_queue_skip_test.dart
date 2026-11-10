@@ -187,7 +187,7 @@ void main() {
         expect(logs.any((l) => l.endsWith('($status)')), isTrue);
         expect(logs.join('\n'), isNot(contains('OfficialApiException')));
         expect(logs.join('\n'), isNot(contains('private_token')));
-        final login = status == 401 || status == 403;
+        final login = status == 401;
         expect(fetched, login ? [_old.id] : [_old.id, _mine.id]);
         expect(
           await queue(),
@@ -254,6 +254,112 @@ void main() {
       expect(await queue(), [_old.number, _mine.number]);
     },
   );
+
+  for (final preferred in [false, true]) {
+    test(
+      'N6 three portal 403s stop with login advice and preserve every item (preferred=$preferred)',
+      () async {
+        final reports = [
+          _old,
+          _mine,
+          (id: 'THIRD001', number: 'SPP-2609-2251572'),
+          (id: 'FOURTH01', number: 'SPP-2609-2251573'),
+        ];
+        await enqueue(reports);
+        final fetched = <String>[];
+        final logs = <String>[];
+        final sub = SyncEngine.events.listen((e) => logs.add(e.message));
+        addTearDown(sub.cancel);
+        StandaloneApiService.detailForTest = (id) async {
+          fetched.add(id);
+          throw const OfficialApiException(
+            operation: OfficialApiOperation.detail,
+            httpStatus: 403,
+          );
+        };
+        StandaloneAutoSyncService.forgetOutcomes(reports.map((r) => r.number));
+        final drain = StandaloneAutoSyncService.drainIfPending(
+          backgroundWorker: true,
+          prefer: preferred ? reports.map((r) => r.number).toSet() : {},
+        );
+        final liveSummary = await StandaloneAutoSyncService.waitForOutcomes(
+          reports.take(3).map((r) => r.number).toList(),
+          drain,
+        );
+        await drain;
+        expect(liveSummary.message, contains('다시 로그인해야 해요'));
+        expect(liveSummary.message, endsWith('(403)'));
+        await Future<void>.delayed(Duration.zero);
+        final summary = await StandaloneAutoSyncService.waitForOutcomes(
+          reports.take(3).map((r) => r.number).toList(),
+          StandaloneAutoSyncService.idle,
+        );
+        expect(fetched, reports.take(3).map((r) => r.id).toList());
+        expect(await queue(), reports.map((r) => r.number).toList());
+        expect(
+          logs.any((l) => l.contains('로그인') && l.endsWith('(403)')),
+          isTrue,
+        );
+        expect(summary.message, contains('다시 로그인해야 해요'));
+        expect(summary.message, endsWith('(403)'));
+      },
+    );
+  }
+
+  test(
+    'N6 a mixed failure streak keeps the three-item cap without login advice',
+    () async {
+      final reports = [
+        _old,
+        _mine,
+        (id: 'THIRD001', number: 'SPP-2609-2251572'),
+        (id: 'FOURTH01', number: 'SPP-2609-2251573'),
+      ];
+      await enqueue(reports);
+      final fetched = <String>[];
+      final logs = <String>[];
+      final sub = SyncEngine.events.listen((e) => logs.add(e.message));
+      addTearDown(sub.cancel);
+      StandaloneApiService.detailForTest = (id) async {
+        fetched.add(id);
+        throw OfficialApiException(
+          operation: OfficialApiOperation.detail,
+          httpStatus: id == _mine.id ? 500 : 403,
+        );
+      };
+      await run();
+      await Future<void>.delayed(Duration.zero);
+      expect(fetched, reports.take(3).map((r) => r.id).toList());
+      expect(await queue(), reports.map((r) => r.number).toList());
+      expect(logs.any((l) => l.contains('로그인')), isFalse);
+    },
+  );
+
+  test('N6 a successful save resets the portal 403 streak', () async {
+    final reports = [
+      for (var i = 0; i < 6; i++)
+        (id: 'REPORT0$i', number: 'SPP-2609-225158$i'),
+    ];
+    await enqueue(reports);
+    final fetched = <String>[];
+    StandaloneApiService.detailForTest = (id) async {
+      fetched.add(id);
+      final index = reports.indexWhere((r) => r.id == id);
+      if (index != 2 && index != 5) {
+        throw const OfficialApiException(
+          operation: OfficialApiOperation.detail,
+          httpStatus: 403,
+        );
+      }
+      final d = _detail(id, reports[index].number);
+      return (result: d, envelope: {'result': d});
+    };
+    await run();
+    expect(fetched, reports.map((r) => r.id).toList());
+    expect(await queue(), [
+      for (var i in [0, 1, 3, 4]) reports[i].number,
+    ]);
+  });
 
   for (final native in [false, true]) {
     test(
@@ -393,7 +499,7 @@ void main() {
       '연결하지 못했어요',
     ),
     ('login', const TokenExpiredException(), '다시 로그인해야 해요'),
-    for (final status in [401, 403, 419])
+    for (final status in [401, 419])
       (
         'portal HTTP $status',
         OfficialApiException(
