@@ -1,4 +1,5 @@
 import 'server_error_message.dart';
+import 'official_api_error.dart';
 import 'work_log.dart';
 import '../community/capture/raw_capture_source.dart' show rawSnapshotIfReady;
 import '../models/rating_lookup.dart';
@@ -849,6 +850,7 @@ class SyncEngine {
 
       int done = 0;
       int errors = 0;
+      var consecutivePortalForbidden = 0;
       final cStore = community.store;
       // 이번 실행에서 캡처한 공유 이벤트 — 10건 단위 '전송' 진행 표시용.
       Future<void> reportProgress() async {
@@ -936,6 +938,7 @@ class SyncEngine {
             final eventId = saved.capture?.eventId;
             if (eventId != null) await stage.recordEvent(eventId);
             done++;
+            consecutivePortalForbidden = 0;
 
             if (done % 10 == 0) {
               _log('$done/$todoCount건 받았어요.');
@@ -961,6 +964,17 @@ class SyncEngine {
             if (_stopping) {
               rethrow; // Cancellation is not a failed detail attempt.
             }
+            if (e is OfficialApiException && e.requiresImmediateLogin) {
+              // 저장·진행 표시와 마무리는 기존 토큰 만료 중단 경로를 그대로 따른다.
+              throw TokenExpiredException(
+                '로그인 상태를 확인하지 못했어요. 설정 > 재로그인에서 다시 로그인해 주세요.',
+                e.httpStatus,
+              );
+            }
+            consecutivePortalForbidden =
+                e is OfficialApiException && e.httpStatus == 403
+                ? consecutivePortalForbidden + 1
+                : 0;
             errors++;
             _log(
               '[오류] $cNo: ${userErrorMessage(e, fallback: '신고 상세를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.')}',
@@ -974,6 +988,13 @@ class SyncEngine {
                 cNo,
                 _listLabel(item),
                 e,
+              );
+            }
+            // 세 번째 403도 rebuild 항목 실패를 기록한 뒤 로그인 중단으로 넘긴다.
+            if (consecutivePortalForbidden >= 3 && !_stopping) {
+              throw const TokenExpiredException(
+                '신고 조회가 연달아 거부됐어요. 설정 > 재로그인에서 다시 로그인해 주세요.',
+                403,
               );
             }
           }

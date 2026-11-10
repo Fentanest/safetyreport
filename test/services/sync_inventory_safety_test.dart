@@ -111,9 +111,10 @@ void main() {
           final result = await SyncEngine.start(backgroundWorker: true);
           await Future<void>.delayed(Duration.zero);
           expect(result.failed, isTrue);
-          expect(result.errors, stage == 'detail' ? 1 : 0);
+          final immediateLogin = stage == 'detail' && status == 401;
+          expect(result.errors, stage == 'detail' && !immediateLogin ? 1 : 0);
           expect(detailCalls, stage == 'detail' ? 1 : 0);
-          final shown = stage == 'total'
+          final shown = stage == 'total' || immediateLogin
               ? result.errorMessage!
               : logs.firstWhere((l) => l.contains('[오류]'));
           expect(shown, endsWith('($status)'));
@@ -139,6 +140,158 @@ void main() {
     expect(logs.join('\n'), isNot(contains('secret-host')));
     expect(result.errorMessage, isNot(contains('Exception')));
   });
+
+  for (final rebuild in [false, true]) {
+    for (final responses in <List<int>>[
+      [401, 0],
+      [419, 0],
+      [-1, 0],
+      [403, 0],
+      [403, 403, 403, 0],
+      [503, 503, 503, 0],
+      [403, 403, 0, 403, 403, 0],
+      [403, 503, 403, 403, 0],
+      [0, 401, 0],
+      [0, 419, 0],
+      [0, -1, 0],
+      [0, 403, 403, 403, 0],
+    ]) {
+      test(
+        'N7 general auth boundary $responses preserves saves and rebuild records (rebuild=$rebuild)',
+        () async {
+          const runId = 'n7-auth-run';
+          if (rebuild) {
+            await store.db.insert('rebuild_jobs', {
+              'run_id': runId,
+              'required_version': communityRebuildRequiredVersion,
+              'local_dataset_id': await store.localDatasetId(),
+              'source_account_namespace': 'fixture',
+              'state': 'running',
+              'updated_at': isoUtc(DateTime.now()),
+            });
+          }
+          final ids = [
+            for (var i = 0; i < responses.length; i++)
+              'N7-${i.toString().padLeft(4, '0')}',
+          ];
+          StandaloneApiService.listForTest = (_, _) async => {
+            'totalCnt': ids.length,
+            'result': [
+              for (final id in ids) {'C_NO': id, 'C_TITLE': '합성 신고'},
+            ],
+          };
+          final calls = <String>[];
+          final events = <SyncEvent>[];
+          final sub = SyncEngine.events.listen(events.add);
+          addTearDown(sub.cancel);
+          StandaloneApiService.detailForTest = (id) async {
+            calls.add(id);
+            final i = ids.indexOf(id);
+            final status = responses[i];
+            if (status == -1) throw const TokenExpiredException();
+            if (status != 0) {
+              throw OfficialApiException(
+                operation: OfficialApiOperation.detail,
+                httpStatus: status,
+              );
+            }
+            final detail = <String, dynamic>{
+              'C_NO': id,
+              'STTEMNT_NO': 'SPP-2609-22515${i.toString().padLeft(2, '0')}',
+              'C_TITLE': '합성 신고',
+              'C_NOW': 0,
+              'C_DATE': '2026-09-01',
+              'C_CONTENT': '합성 내용',
+            };
+            return (result: detail, envelope: {'result': detail});
+          };
+          var streak = 0;
+          int? stopAt;
+          for (var i = 0; i < responses.length; i++) {
+            final status = responses[i];
+            streak = status == 403 ? streak + 1 : 0;
+            if ([-1, 401, 419].contains(status) || streak == 3) {
+              stopAt = i;
+              break;
+            }
+          }
+          final attempted = stopAt == null ? ids.length : stopAt + 1;
+          await LocalDbService.setMeta('last_sync', 'before-n7');
+          final result = await SyncEngine.start(
+            fullSync: rebuild,
+            rebuildRunId: rebuild ? runId : null,
+            backgroundWorker: true,
+          );
+          await Future<void>.delayed(Duration.zero);
+          expect(calls, ids.take(attempted).toList());
+          expect(result.failed, isTrue);
+          expect(result.cancelled, isFalse);
+          expect(await LocalDbService.getMeta('last_sync'), 'before-n7');
+          final savedCount = responses
+              .take(attempted)
+              .where((s) => s == 0)
+              .length;
+          expect(
+            result.done,
+            stopAt == null ? savedCount : 0,
+            reason: '로그인 중단의 기존 TokenExpiredException 결과와 같다',
+          );
+          expect(
+            result.errors,
+            stopAt == null ? responses.where((s) => s != 0).length : 0,
+          );
+          for (var i = 0; i < ids.length; i++) {
+            expect(
+              await LocalDbService.getReport(ids[i]),
+              i < attempted && responses[i] == 0 ? isNotNull : isNull,
+            );
+          }
+          if (stopAt != null) {
+            final error = events.lastWhere(
+              (e) => e.type == SyncEventType.error,
+            );
+            expect(error.message, contains('로그인'));
+            if (responses[stopAt] != -1) {
+              expect(error.message, endsWith('(${responses[stopAt]})'));
+            }
+            final progress = events.lastWhere(
+              (e) => e.type == SyncEventType.progress,
+            );
+            expect(progress.current, savedCount);
+            expect(events.any((e) => e.type == SyncEventType.done), isFalse);
+          } else {
+            expect(events.any((e) => e.type == SyncEventType.error), isFalse);
+          }
+          if (rebuild) {
+            final rows = await store.db.query(
+              'rebuild_items',
+              orderBy: 'source_report_id',
+            );
+            expect(rows, hasLength(ids.length));
+            for (var i = 0; i < ids.length; i++) {
+              final row = rows.singleWhere(
+                (r) => r['source_report_id'] == ids[i],
+              );
+              final fetched = i < attempted && responses[i] == 0;
+              final itemFailed =
+                  i < attempted &&
+                  responses[i] != 0 &&
+                  ![-1, 401, 419].contains(responses[i]);
+              expect(
+                row['state'],
+                fetched
+                    ? 'fetched'
+                    : itemFailed
+                    ? 'failed_retryable'
+                    : 'pending',
+              );
+              if (!fetched) expect(row['attempts'], itemFailed ? 1 : 0);
+            }
+          }
+        },
+      );
+    }
+  }
 
   for (final scenario in [
     'empty',
