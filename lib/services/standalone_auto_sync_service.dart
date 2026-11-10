@@ -10,6 +10,7 @@ import 'db_optimize_state.dart';
 import 'duplicate_projection_service.dart';
 import 'local_db_service.dart';
 import 'maintenance_service.dart';
+import 'official_api_error.dart';
 import 'standalone_api_service.dart';
 import 'standalone_auth_service.dart';
 import 'standalone_pending_queue_store.dart';
@@ -692,6 +693,15 @@ class StandaloneAutoSyncService {
       );
       return _FetchResult.networkError;
     } catch (e) {
+      // 공식 HTTP 인증 오류는 DB 상세 재조회와 같은 requiresLogin 계약을 따른다.
+      if (e is OfficialApiException && e.requiresLogin) {
+        SyncEngine.emitLog('다시 로그인해야 해서 대기 중인 신고 확인을 멈췄어요. 대기 목록은 그대로 남아 있어요.');
+        _record(
+          reportNumber,
+          const SingleSyncOutcome.failed(SingleSyncFailure.login),
+        );
+        return _FetchResult.networkError;
+      }
       // _getWithRetry가 실패한 경우 throw Exception('네트워크 오류 (3회 재시도 실패): ...')
       // 으로 일반 Exception을 던지므로 메시지로도 판별
       final msg = e.toString();

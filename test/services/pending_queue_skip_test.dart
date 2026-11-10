@@ -283,6 +283,15 @@ void main() {
     ('connection', const SocketException('synthetic offline'), '연결하지 못했어요'),
     ('timeout', TimeoutException('synthetic timeout'), '연결하지 못했어요'),
     ('login', const TokenExpiredException(), '다시 로그인해야 해요'),
+    for (final status in [401, 403, 419])
+      (
+        'portal HTTP $status',
+        OfficialApiException(
+          operation: OfficialApiOperation.detail,
+          httpStatus: status,
+        ),
+        '다시 로그인해야 해요',
+      ),
     (
       'auth transient',
       const AuthTemporarilyUnavailableException('synthetic'),
