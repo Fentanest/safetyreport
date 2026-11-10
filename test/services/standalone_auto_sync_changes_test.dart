@@ -307,7 +307,7 @@ void main() {
     expect(events.where((e) => e.type == SyncEventType.done), hasLength(2));
   });
 
-  test('처리 중 같은 번호의 새 큐 항목은 재조회하되 실제 변경 한 번만 알린다', () async {
+  test('처리 중 같은 번호의 새 큐 항목은 다음 회차에 재조회하되 실제 변경 한 번만 알린다', () async {
     await save(_detail(complete: false));
     var fetches = 0;
     StandaloneApiService.detailForTest = (_) async {
@@ -317,13 +317,24 @@ void main() {
     };
     await StandalonePendingQueueStore.append([_number]);
     await drainQueued();
-    expect(fetches, 2);
+    expect(fetches, 1, reason: '한 회차에 같은 신고를 두 번 확인하지 않는다');
     final changes = await PendingChangesStore.readAndClear();
     expect(changes, hasLength(1));
     expect(changes.single['change_type'], ChangeType.statusChanged);
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();
+    expect(StandalonePendingQueueStore.read(prefs), [
+      _number,
+    ], reason: '새 알림은 이전 claim의 ACK로 지우지 않는다');
+    await drainQueued();
+    expect(fetches, 2, reason: '남겨 둔 새 알림은 다음 회차에서 확인한다');
+    await prefs.reload();
     expect(StandalonePendingQueueStore.read(prefs), isEmpty);
+    expect((await PendingChangesStore.readPending()).items, isEmpty);
+    expect(
+      nativeCalls.where((c) => c.method == 'showNotification'),
+      hasLength(1),
+    );
     await expectPersistedOnce(changes);
   });
 

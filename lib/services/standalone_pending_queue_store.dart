@@ -35,11 +35,13 @@ class StandalonePendingQueueStore {
 
   /// The oldest number, except that numbers in [prefer] (the ones the user just asked for) go first. Without
   /// that, an older item that keeps failing held the user's request behind it forever (fold 2026-11-09).
+  /// [exclude] only skips numbers already attempted by this drain; their events remain pending, without ACK.
   static PendingReportClaim? claim(
     SharedPreferences prefs, {
     Set<String> prefer = const {},
+    Set<String> exclude = const {},
   }) {
-    final numbers = read(prefs);
+    final numbers = read(prefs).where((n) => !exclude.contains(n)).toList();
     if (numbers.isEmpty) return null;
     final number = numbers.firstWhere(
       prefer.contains,

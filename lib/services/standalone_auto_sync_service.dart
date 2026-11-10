@@ -21,7 +21,8 @@ import 'sync_operation_admission.dart';
 enum _FetchResult {
   success, // 정상 처리 + 큐 제거
   notInDb, // DB에 없음 → 증분 fallback 1회
-  networkError, // errno=104, timeout, 로그인 필요·안전신문고 연결 실패 → 큐 유지하고 drain 종료
+  itemFailure, // 이 신고의 상세 확인·저장 실패 → 큐 유지하고 다음 신고
+  networkError, // 연결·로그인·429 대기 소진·저장소 불가 → 큐 유지하고 drain 종료
 }
 
 /// 한 신고를 이번에 확인하지 못한 이유(사용자 안내용 분류).
@@ -154,9 +155,10 @@ class SingleSyncSummary {
 ///     → 앱이 처리 도중 죽어도 미완료 항목은 큐에 남아 다음 launch 의 drain 에서 재처리됨.
 ///   - 각 항목 처리:
 ///       1. DB 에서 신고번호로 조회 → C_NO 있으면 상세 API 개별 호출 + upsert (개별 fetch)
-///       2. DB 에 없으면 → **이번 drain 에서 1회만** 증분 sync (SyncEngine.start) fallback
+///       2. DB 에 없으면 → **이번 drain 에서 연도 묶음마다 1회** 증분 sync (SyncEngine.start) fallback
 ///          증분 후 다시 개별 fetch 시도.
-///       3. 증분 후에도 미발견 → 의무를 유지하고 이번 drain 종료
+///       3. 증분 후에도 미발견·상세 한 건 실패 → 큐에 남기고 다음 신고(3건 연속이면 종료)
+///   - 같은 번호는 이번 drain 에서 한 번만 처리한다. 실패한 번호·도중에 온 같은 번호의 새 알림은 다음 drain 에서 확인한다.
 ///   - 처리 도중 Kotlin 이 큐에 추가하는 신호도 다음 iteration 에서 자연스럽게 잡힘
 ///     (큐 read 시 prefs.reload 로 디스크 동기화).
 ///
@@ -167,6 +169,8 @@ class SingleSyncSummary {
 ///   - flutter.pending_crawl_changes SharedPref 에 누적 → main.dart 카드 시트
 ///   - 20건 이하면 개별 heads-up, 21건 이상이면 총건수 알림 한 건 (MainActivity.showNotification)
 class StandaloneAutoSyncService {
+  // 한두 건의 항목 오류는 넘기되, 전체 장애 때 큐 전체에 요청을 보내지 않는다.
+  static const _maxConsecutiveItemFailures = 3;
   static bool _running = false;
   static bool get isRunning => _running;
 
@@ -198,6 +202,9 @@ class StandaloneAutoSyncService {
 
   /// 마지막 [_drainIfPending] 이 중지(사용자·알림의 중지, DB 닫기, 작업 소유권 취소)나 실행 시간 끝으로 멈췄는지.
   static bool _lastRunStopped = false;
+
+  /// 연속 실패 상한에서 멈추면 넘겨받은 선택이 있어도 자동으로 새 drain 을 시작하지 않는다.
+  static bool _lastRunItemFailureLimit = false;
 
   /// 이 엔진에서 지금 도는 drain(끝난 뒤 이어서 하는 확인 포함). 없으면 null.
   static Completer<void>? _active;
@@ -253,6 +260,7 @@ class StandaloneAutoSyncService {
     final active = _active = Completer<void>();
     var started = false;
     _lastRunStopped = false;
+    _lastRunItemFailureLimit = false;
     try {
       started = await _admittedDrain(
         backgroundWorker: backgroundWorker,
@@ -261,7 +269,10 @@ class StandaloneAutoSyncService {
       // Requests that arrived while this drain was busy and did not get their turn: check them now, once.
       // Never after a stopped run: a new operation would clear the stop and check (and save) again
       // although the user stopped the sync (review fold209-r1-6a7ae1d6).
-      if (started && !_lastRunStopped && _requested.isNotEmpty) {
+      if (started &&
+          !_lastRunStopped &&
+          !_lastRunItemFailureLimit &&
+          _requested.isNotEmpty) {
         await _admittedDrain(
           backgroundWorker: backgroundWorker,
           validateScope: validateScope,
@@ -363,6 +374,8 @@ class StandaloneAutoSyncService {
     bool didAnyWork = false;
     bool completedAll = false;
     bool didIncremental = false;
+    final attempted = <String>{};
+    var consecutiveItemFailures = 0;
     // 이번 drain 에서 이미 목록을 받은 연도 묶음(연도를 모르는 번호는 전체 목록 = null). 같은 묶음은 한 번만 받는다.
     final checkedYears = <String>{};
     bool fgsAcquired = false;
@@ -384,9 +397,10 @@ class StandaloneAutoSyncService {
         final claim = StandalonePendingQueueStore.claim(
           prefs,
           prefer: {..._requested},
+          exclude: attempted,
         );
         if (claim == null) {
-          completedAll = true;
+          completedAll = StandalonePendingQueueStore.read(prefs).isEmpty;
           break;
         }
 
@@ -412,6 +426,7 @@ class StandaloneAutoSyncService {
         // 큐 맨 앞 항목을 꺼내 처리 — 큐에서 제거는 성공 확인 후에만!
         // (앱이 처리 도중 죽으면 항목이 큐에 남아 다음 drain 에서 재시도)
         final spp = claim.reportNumber;
+        attempted.add(spp);
 
         var result = await _tryFetchSingle(spp);
 
@@ -431,6 +446,12 @@ class StandaloneAutoSyncService {
         if (result == _FetchResult.notInDb &&
             !checkedYears.contains('all') &&
             checkedYears.add(yearsKey)) {
+          // 목록 동기화의 beginOperation 이 중지 표시를 지우기 전에 확인한다.
+          if (SyncEngine.stopRequested ||
+              (backgroundWorker && DateTime.now().isAfter(deadline))) {
+            break;
+          }
+          await SyncOperationAdmission.checkOwnership();
           didIncremental = true;
           SyncEngine.emitLog(
             years == null
@@ -465,6 +486,11 @@ class StandaloneAutoSyncService {
           }
         }
 
+        if (SyncEngine.stopRequested ||
+            (backgroundWorker && DateTime.now().isAfter(deadline))) {
+          break;
+        }
+        await SyncOperationAdmission.checkOwnership();
         if (result != _FetchResult.success) {
           if (result == _FetchResult.notInDb) {
             _record(
@@ -472,9 +498,18 @@ class StandaloneAutoSyncService {
               const SingleSyncOutcome.failed(SingleSyncFailure.notFound),
             );
           }
-          SyncEngine.emitLog('다시 확인할 신고는 대기 목록에 그대로 둬요.');
-          break;
+          consecutiveItemFailures++;
+          if (consecutiveItemFailures >= _maxConsecutiveItemFailures) {
+            _lastRunItemFailureLimit = true;
+            SyncEngine.emitLog(
+              '신고 $consecutiveItemFailures건을 연달아 확인하지 못해 이번 확인을 멈췄어요. 대기 목록에 남겨 두고 다음에 다시 확인해요.',
+            );
+            break;
+          }
+          SyncEngine.emitLog('이 신고는 대기 목록에 남겨 두고 다음 신고를 확인해요.');
+          continue;
         }
+        consecutiveItemFailures = 0;
         if (SyncEngine.stopRequested) break;
         await StandalonePendingQueueStore.acknowledge(prefs, claim);
         // 다음 iteration 으로 → drain 도중 Kotlin 이 추가한 항목까지 처리.
@@ -519,8 +554,8 @@ class StandaloneAutoSyncService {
   /// 반환:
   ///   - success      : 정상 처리 (큐 제거)
   ///   - notInDb      : C_NO 모름 → 증분 fallback 트리거
-  ///   - networkError : errno=104 / timeout 등 일시 오류 (큐 유지, drain 종료)
-  ///   - 임시·불명 실패: 큐 보존
+  ///   - itemFailure  : 상세 한 건 실패 (큐 유지, 다음 신고)
+  ///   - networkError : 연결·로그인·429 대기 소진·저장소 불가 (큐 유지, drain 종료)
   ///
   /// 답변 알림에 대한 갱신 요청이므로 종결여부와 무관하게 항상 크롤링.
   /// 실제 저장 변경만 알린다. 변화 없는 조회도 큐를 완료 처리하고 로그·done 으로 완료를 알린다.
@@ -578,7 +613,7 @@ class StandaloneAutoSyncService {
           reportNumber,
           const SingleSyncOutcome.failed(SingleSyncFailure.other),
         );
-        return _FetchResult.networkError;
+        return _FetchResult.itemFailure;
       }
       final report = saved.report;
       final duplicateRefresh =
@@ -626,6 +661,7 @@ class StandaloneAutoSyncService {
       );
       return _FetchResult.networkError;
     } on AuthTemporarilyUnavailableException catch (e) {
+      // OfficialRateLimitedException(429 대기 소진)도 이 타입이다. 다음 항목으로 넘기지 않는다.
       SyncEngine.emitLog(
         '안전신문고에 연결하지 못해 대기 중인 신고 확인을 멈췄어요. 대기 목록은 그대로 남아 있어요: $reportNumber → $e',
       );
@@ -675,7 +711,7 @@ class StandaloneAutoSyncService {
         reportNumber,
         const SingleSyncOutcome.failed(SingleSyncFailure.other),
       );
-      return _FetchResult.networkError;
+      return _FetchResult.itemFailure;
     }
   }
 
