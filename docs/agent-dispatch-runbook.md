@@ -58,7 +58,8 @@
 | 질문·권한 요청 대기 | `PERMISSION <id>` | `paseo permit ls --json`에 감시 대상 id가 있음 | 실제 대기 건으로는 미검증 |
 | 끊김·오류·사라짐 | `CLOSED`·`ERROR`·`GONE <id>` | `paseo ls -a -g --json`의 상태 | `CLOSED`·`GONE`은 2026-11-10 실제 상태로 확인, `ERROR`는 미검증 |
 | 작동 중이던 작업자가 멈춤 | `STOPPED <id>` | 감시 중 `running`이던 대상이 `idle`로 두 번 연속 | 2026-11-10 실제 Sol 검수 에이전트로 확인 |
-| 감시를 걸 때 이미 멈춰 있음 | `IDLE <id>` | 시작 스냅샷에서 `idle`인데 `=idle` 표시가 없음 | 2026-11-10 실제 idle 에이전트로 확인 |
+| 감시를 걸 때 이미 멈춰 있음 | `IDLE <id>` | 이번 감시에서 일하는 것을 본 적 없이 `idle`인데 `=idle` 표시가 없음. 첫 상태 조회가 실패했다가 살아난 뒤에도 같게 판정한다 | 2026-11-10 실제 idle 에이전트로 확인. 조회 실패 뒤 복구는 모의 `paseo`로만 확인 |
+| 상태 조회가 계속 실패 | `SNAPFAIL` | `paseo ls`가 6회 연속 실패 | 모의 `paseo`로만 확인 |
 | 한도·용량 오류 | `LIMIT? <id>` | 멈춘 대상의 `paseo logs <id> --tail 12`에 `usage limit`·`limit reached`·`hit your`·`at capacity`·`rate limit`·`quota` | **미검증**(실제 한도 화면 표본이 아직 없다. 처음 겪으면 그 문구로 시험하고 이 칸을 고친다) |
 | 장시간 무변화 | `TIMEOUT` | 반복 상한(`MAXLOOP`, 기본 540회 × 20초 = 3시간)을 넘김 | 2026-11-10 확인 |
 
@@ -81,9 +82,9 @@ MARK=<마지막으로 처리한 보고 파일과 같은 시각의 표시 파일>
 - 대용량 미추적 파일이 있는 폴더를 작업 공간으로 주면 agy 메모리가 크게 늘 수 있다(WorklazyTools 2026-10-13 OOM: agy가 미추적 파일마다 diff를 만든다). Paseo `create_agent`로는 메모리 상한을 씌울 수 없다. 전용 worktree라는 이유만으로 안전하다고 보지 않고, **띄우기 전에 작업 공간으로 줄 폴더의 미추적 파일을 확인한다.**
   ```sh
   git -C "$WT" status --porcelain --untracked-files=all | grep -c '^??'                                   # 미추적 파일 수
-  git -C "$WT" ls-files --others --exclude-standard -z | du -ch --files0-from=- 2>/dev/null | tail -1     # 미추적 용량
+  (cd "$WT" && git ls-files --others --exclude-standard -z | du -ch --files0-from=- | tail -1)          # 미추적 용량. 반드시 대상 폴더 안에서 센다
   ```
-  빌드 산출물·DB 백업·기기 자료처럼 큰 미추적 자료가 있으면 지우거나 다른 곳으로 옮기거나 `.git/info/exclude`에 넣은 뒤 띄운다. 조사에 필요 없는 폴더는 주지 않는다. 일하는 중 메모리가 급히 늘면(`free -g`, `ps -o rss,cmd -C agy`) 자기가 띄운 그 Gemini 에이전트만 멈추고(`archive_agent`), 입력을 줄여 다시 띄운다.
+  용량 명령은 대상 폴더로 들어가서 실행해야 한다(밖에서 돌리면 경로를 못 찾아 `0 total`이 나온다). 오류 문구가 보이면 0으로 읽지 않는다. 빌드 산출물·DB 백업·기기 자료처럼 큰 미추적 자료가 있으면 지우거나 다른 곳으로 옮기거나 `.git/info/exclude`에 넣은 뒤 띄운다. 조사에 필요 없는 폴더는 주지 않는다. 일하는 중 메모리가 급히 늘면(`free -g`, `ps -o rss,cmd -C agy`) 자기가 띄운 그 Gemini 에이전트만 멈추고(`archive_agent`), 입력을 줄여 다시 띄운다.
 
 ## 1. agy 기본 정보
 
