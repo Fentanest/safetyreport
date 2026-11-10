@@ -135,27 +135,39 @@ Flutter `NativeCallRouter`(앱 루트, `main()` 에서 시작) → 메인 화면
 
 ### 3. Standalone drainIfPending (`StandaloneAutoSyncService`)
 
-큐 영속성 보장을 위해 **항목당 처리 → 결정 후 제거** 방식:
+큐 영속성 보장을 위해 **성공한 항목만 ACK** 한다. 실패한 항목은 저장소에서 빼지 않는다.
 
-```
-while (queue not empty):
-  spp = queue.first
-  ok = _tryFetchSingle(spp)            ── DB 조회 + 상세 API + upsert
-  if !ok and !didIncremental:
-    didIncremental = true (drain 당 1회만)
-    SyncEngine.start(fullSync: false)  ── 증분 sync fallback
-    ok = _tryFetchSingle(spp)          ── 증분 후 재시도
-  _removeFromQueue(spp)                ── 성공/포기 무관 제거 (3회 retry 안 함)
+```text
+attempted = {}                         ── 이번 drain에서 처리한 번호(메모리만)
+consecutiveItemFailures = 0
+while (중지·실행 시간 끝·소유권 상실이 아님):
+  native 큐를 현재 scope로 동기화(prefer: 사용자 선택)
+  claim(prefer: 사용자 선택, exclude: attempted)
+  처리할 번호가 없으면 종료             ── 남은 실패 항목을 완료로 세지 않음
+  attempted에 번호 추가
+  DB 조회 + 상세 API + capture/저장
+  DB에 없으면 해당 접수 연도 목록 증분   ── 연도 묶음마다 1회, 완료한 목록만 인정
+  증분 후에도 없거나 상세 한 건 실패:
+    ACK하지 않고 다음 번호로            ── 3건 연속이면 이번 drain 종료
+  연결·로그인·429 대기 소진·저장소 불가, 목록 실패·미완료·바쁨:
+    ACK하지 않고 이번 drain 종료
+  성공:
+    consecutiveItemFailures = 0
+    claim에 담긴 event key만 ACK         ── 처리 도중 온 같은 번호의 새 event는 보존
 
-→ FGS acquireFgs("개별 동기화 진행 중") wrapped (ref counting)
+→ FGS acquireFgs("개별 동기화 중...") wrapped (ref counting)
 → 종료 시 emitChanges(_singleFetchChanges) + emitDone
 ```
+
+한 번호는 이번 drain에서 다시 꺼내지 않는다(처음에 DB에 없어 목록 증분 뒤 다시 조회하는 절차는 한 번의 항목 처리에 포함한다). 실패한 번호와 처리 도중 도착한 같은 번호의 새 event는 다음 drain에서 다시 확인한다. `exclude`는 Dart의 메모리 필터이며 native claim·ACK 계약, 큐 저장 형식, DB 스키마는 바꾸지 않는다.
+
+항목별 실패가 **3건 연속**이면 전체 장애일 수 있어 멈춘다. 한두 건만의 오류는 넘기면서 장애 때 큐 전체에 요청을 보내지 않도록 정한 보수적인 상한이다. 성공한 신고가 있으면 연속 횟수를 0으로 돌린다. 상한에 걸렸을 때는 넘겨받은 사용자 선택이 남았어도 자동으로 새 drain을 시작하지 않는다. 아직 차례가 오지 않은 선택은 `notReached`로 안내하고 큐에 둔다. 공식 요청 간격·429 대기·재시도는 기존 관문을 그대로 거친다.
 
 **앱 죽임 → 다음 launch 자동 재시도 보장**: 처리 도중 앱이 죽으면 항목이 큐에 남아 있어 다음 init drain 이 처리.  
 **과거 버그**: drain 진입 즉시 큐를 비웠던 옛 코드는 처리 도중 죽으면 항목 영구 손실 → 현재 per-item 제거로 해결.
 
-**코드 대조 정정(2026-11-09, 폴드 알파 209):** 위 의사코드와 달리 지금 코드는 성공한 항목만 ACK 한다. 실패하면 그 항목을 남기고 이번 drain 을 멈춘다(증분 fallback 은 연도 묶음마다 1회).
-- **꺼내는 순서:** `StandalonePendingQueueStore.claim(prefs, prefer:)` 은 가장 오래된 항목을 꺼내되, 사용자가 꾹 눌러 고른 신고번호가 대기 목록에 있으면 그것을 먼저 꺼낸다. 예전에는 늘 가장 오래된 항목부터 꺼냈다. 그래서 앞선 항목이 매번 실패하면(폴드: 재시도 기록 쓰기 거절) 뒤에 넣은 사용자 요청과 새 알림이 한 번도 차례를 받지 못했다. 선호 없는 drain(알림·앱 복귀)은 예전 순서 그대로다.
+**코드 대조 정정(2026-11-11, N3-QUEUESKIP):** 예전 문서의 성공/포기 무관 제거 설명을 현재 코드에 맞췄다. 성공한 항목만 ACK한다. `notFound`(완료한 목록에도 없음)와 `other`(상세 비정상 응답·해석 실패·`DetailFailed`)는 남겨 두고 다음 항목을 확인하며, 연결·로그인·저장 불가·429 대기 소진은 멈춘다. `OfficialRateLimitedException`은 `AuthTemporarilyUnavailableException`을 상속해 `connection`으로 안내되며, 항목별 실패로 넘기지 않는다.
+- **꺼내는 순서:** `StandalonePendingQueueStore.claim(prefs, prefer:)` 은 가장 오래된 항목을 꺼내되, 사용자가 꾹 눌러 고른 신고번호가 대기 목록에 있으면 그것을 먼저 꺼낸다. 예전에는 늘 가장 오래된 항목부터 꺼냈다. 그래서 앞선 항목이 매번 실패하면(폴드: 재시도 기록 쓰기 거절) 뒤에 넣은 사용자 요청과 새 알림이 한 번도 차례를 받지 못했다. 선호 없는 drain(알림·앱 복귀)은 오래된 순서로 꺼내며, 이번 drain에서 시도한 번호는 제외한다.
 - **native 창(검수 fold209-7060def4):** Android 에서 Dart 는 native 가 claim·mirror 해 준 event 만 읽는다. `ProcessingInboxStore.read` 는 현재 scope 의 가장 오래된 eligible event 200개를 잡는데, 고른 신고가 그 창 밖이면 Dart 의 선호가 소용없었다. 이제 `PrefsInbox.synchronize(prefer:)` → `processingInboxRead` 의 `prefer` 인자(MainActivity·NotificationWork 둘 다)로 native 가 고른 신고의 eligible event 도 함께 잡는다(번호는 최대 50개, 그 event 는 따로 최대 200개). eligible 조건은 같다: 끝나지 않았고, 현재 scope 이며, 다른 owner 의 살아 있는 claim 이 아니다. 그래서 다른 owner 가 잡은 event 를 가져오지 않는다. ACK 는 예전처럼 claim 한 owner 만 할 수 있다.
 - **바쁜 drain 의 인계(검수 fold209-7060def4):** 꾹 눌러 고른 번호는 엔진별 `_requested` 에 넣는다. 같은 엔진에서 drain 이 이미 돌고 있으면 새 호출은 바로 false 로 끝나지만 선택은 남는다. 도는 drain 은 다음 항목을 꺼낼 때 그 번호를 먼저 꺼낸다. 그 전에 끝나면, 끝난 직후 한 번 더 drain 해서 그 번호부터 확인한다. 그래도 차례가 오지 않은 번호(첫 drain 이 시작하지 못함·DB 최적화 보류·다른 엔진이 작업 소유권을 쥠·미리 할 일 실패 등)는 `SingleSyncOutcome.notReached` 로 끝내고 대기 목록에 그대로 둔다.
   - **중지는 실패가 아니다(검수 fold209-r1-6a7ae1d6):** drain 이 중지(사용자·알림의 중지, DB 닫기, 작업 소유권 취소 — `SyncEngine.stopRequested`)나 백그라운드 실행 시간 끝으로 멈췄으면 끝난 뒤 한 번 더 하는 drain 을 하지 않는다. 새 drain 의 `beginOperation` 이 중지 표시를 지워 사용자가 멈춘 확인·저장·ACK 를 다시 하게 되기 때문이다. 넘겨받은 번호는 `SingleSyncOutcome.stopped` 로 끝내고 대기 목록에 둔다. 중지 요청 뒤에 나는 실패(취소된 조회·닫힌 연결)도 그 신고의 실패로 기록하지 않는다. 안내는 '동기화를 멈춰서 고른 신고는 확인하지 않았어요. 대기 목록에 남아 있어요.'다.
