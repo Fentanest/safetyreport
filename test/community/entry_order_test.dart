@@ -53,6 +53,14 @@ class StubGate extends CommunityGate {
   void startPolling() {}
 }
 
+/// 첫 계정 확인이 아직 끝나지 않은 게이트(실제 앱 진입의 `!gate.isChecked` 분기).
+class _UncheckedGate extends StubGate {
+  _UncheckedGate() : super(enter: false);
+
+  @override
+  bool get isChecked => false;
+}
+
 class _FailingResetProvider extends ReportProvider {
   @override
   Future<void> resetConfig() async => throw Exception('설정 저장 실패(합성)');
@@ -808,4 +816,33 @@ void main() {
     await tester.pump(const Duration(seconds: 6));
     await tester.pump(const Duration(seconds: 6));
   });
+
+  // S20 점검(2026-11-10): 계정 확인이 늦어질 때의 안내는 앱 진입점이 accountCheck 를 넘겨야만 보인다.
+  testWidgets(
+    'app entry: an unchecked gate shows the delayed account-check notice after 30s',
+    (tester) async {
+      final provider = await _providerWith({
+        AppPrefsKeys.appMode: 'standalone',
+        AppPrefsKeys.standaloneUsername: 'user1',
+      });
+      final gate = _UncheckedGate();
+      addTearDown(gate.dispose);
+      await tester.pumpWidget(_app(provider, gate));
+      await tester.pump();
+      expect(
+        tester
+            .widget<StartupLoadingScreen>(find.byType(StartupLoadingScreen))
+            .accountCheck,
+        isTrue,
+      );
+      await tester.pump(const Duration(seconds: 29));
+      expect(find.text('계정 확인이 늦어지고 있어요…'), findsNothing);
+      await tester.pump(const Duration(seconds: 2));
+      expect(find.text('계정 확인이 늦어지고 있어요…'), findsOneWidget);
+      expect(find.textContaining('인터넷 연결을 확인해 주세요'), findsOneWidget);
+      expect(find.textContaining('DB 준비가 늦어'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      provider.dispose();
+    },
+  );
 }

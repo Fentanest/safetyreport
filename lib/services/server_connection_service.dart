@@ -116,7 +116,6 @@ class ServerConnectionService {
   }) async {
     final cleanUrl = ServerContract.normalizeBaseUrl(baseUrl);
     final ownedClient = client ?? http.Client();
-    Object? lastError;
     http.Response? response;
     try {
       final compatibility = await checkVersion(
@@ -135,12 +134,12 @@ class ServerConnectionService {
               )
               .timeout(timeout);
           break;
-        } on SocketException catch (e) {
-          lastError = e;
-        } on http.ClientException catch (e) {
-          lastError = e;
-        } on TimeoutException catch (e) {
-          lastError = e;
+        } on SocketException {
+          // 아래에서 다시 시도한다. 원문 오류는 화면에 보이지 않는다(쉬운 말 안내, D123).
+        } on http.ClientException {
+          // 위와 같다.
+        } on TimeoutException {
+          // 위와 같다.
         }
         if (attempt < mobileMaxRetryAttempts) {
           await Future.delayed(
@@ -151,7 +150,8 @@ class ServerConnectionService {
       if (response == null) {
         return ServerConnectionResult.networkError(
           normalizedUrl: cleanUrl,
-          message: '네트워크 오류로 $mobileMaxRetryAttempts번 다시 시도했지만 실패했어요: $lastError',
+          message:
+              '$mobileMaxRetryAttempts번 시도했지만 연결하지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요.',
         );
       }
 

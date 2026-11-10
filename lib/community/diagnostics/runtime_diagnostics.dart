@@ -458,6 +458,24 @@ class RuntimeDiagnostics {
     } catch (_) {}
   }
 
+  /// A startup wait other than the DB open passed 30s (the splash now says what it waits for).
+  /// [waiting] is a closed name; anything else is logged as `other`.
+  static void startupCheckDelayed(String waiting) {
+    if (!enabled) return;
+    try {
+      const known = {'account_check', 'account_data'};
+      final line =
+          '$tag ${jsonEncode({'v': 1, 'pid': pid, 'source': _source, 'seq': ++_sequence, 'event': 'startup', 'stage': 'check_delayed', 'waiting': known.contains(waiting) ? waiting : 'other'})}';
+      final output = sink;
+      if (output != null) {
+        output(line);
+      } else {
+        // ignore: avoid_print
+        print(line);
+      }
+    } catch (_) {}
+  }
+
   /// Closed, identifier-free worker/network facts. No queue or account scope
   /// hash is accepted here; process/isolate source is the existing SR_U2 tag.
   static void backgroundCheck(
