@@ -684,6 +684,35 @@ void main() {
     },
   );
 
+  for (final status in [401, 403, 429, 503]) {
+    test(
+      'actual native HTTP $status survives exception translation and wait notices',
+      () async {
+        final notices = <String>[];
+        StandaloneApiService.rateLimitNotice = notices.add;
+        addTearDown(() => StandaloneApiService.rateLimitNotice = null);
+        handler = (request) async => request.url.path.endsWith('mySingoDetail')
+            ? response({}, status: status, code: '$status')
+            : null;
+        await expectLater(
+          StandaloneApiService.fetchReportDetail('SYN1'),
+          throwsA(
+            predicate<Object>(
+              (e) =>
+                  e is AuthTemporarilyUnavailableException &&
+                  e.toString().endsWith('($status)'),
+            ),
+          ),
+        );
+        if (status == 429) {
+          expect(notices, isNotEmpty);
+          expect(notices.every((n) => n.endsWith('(429)')), isTrue);
+        }
+        expect(portalCalls, 0);
+      },
+    );
+  }
+
   test('native login 401 is not bypassed with a portal read', () async {
     handler = (request) async => response({}, status: 401, code: '401');
     await expectLater(

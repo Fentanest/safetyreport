@@ -19,49 +19,63 @@ import 'network_retry_config.dart';
 
 /// 자동 재로그인으로 해결할 수 없는 인증 실패 — 사용자가 설정 > 재로그인을 해야 한다.
 /// (저장된 로그인 정보 없음, 안전신문고가 아이디/비밀번호를 거부)
-class TokenExpiredException implements Exception {
+class TokenExpiredException implements Exception, UserFacingError {
   final String message;
+  @override
+  final int? httpStatus;
+  @override
+  String get userMessage => message;
   const TokenExpiredException([
     this.message = '로그인이 만료됐어요. 설정 > 재로그인에서 다시 로그인해 주세요.',
+    this.httpStatus,
   ]);
   @override
-  String toString() => message;
+  String toString() => httpStatusMessage(message, httpStatus);
 }
 
 /// 안전신문고 로그인 서버에 잠시 닿지 못함(네트워크 끊김·점검·5xx·비정상 응답).
 /// 재로그인 안내 대상이 아니다 — 잠시 후 다시 시도하면 된다.
-class AuthTemporarilyUnavailableException implements Exception {
+class AuthTemporarilyUnavailableException
+    implements Exception, UserFacingError {
   final String message;
-  const AuthTemporarilyUnavailableException(this.message);
   @override
-  String toString() => message;
+  final int? httpStatus;
+  @override
+  String get userMessage => message;
+  const AuthTemporarilyUnavailableException(this.message, {this.httpStatus});
+  @override
+  String toString() => httpStatusMessage(message, httpStatus);
 }
 
 /// 안전신문고가 로그인을 거부함(HTTP 400/401: 아이디·비밀번호 불일치, 계정 잠김 등).
-class LoginRejectedException implements Exception {
+class LoginRejectedException implements Exception, UserFacingError {
   final String message;
-  const LoginRejectedException(this.message);
   @override
-  String toString() => message;
+  final int? httpStatus;
+  @override
+  String get userMessage => message;
+  const LoginRejectedException(this.message, {this.httpStatus});
+  @override
+  String toString() => httpStatusMessage(message, httpStatus);
 }
 
 /// 새 로그인으로도 공식 API가 인증을 거절했다. 비밀번호 오류로 단정하지 않는다.
 class OfficialSessionRejectedException
     extends AuthTemporarilyUnavailableException {
-  const OfficialSessionRejectedException()
+  const OfficialSessionRejectedException({super.httpStatus})
     : super('안전신문고에 다시 로그인했지만 접속이 거부됐어요. 잠시 후 다시 시도해 주세요.');
   String get code => 'official_session_rejected';
 }
 
 /// 안전신문고가 요청 속도 제한(429 `request_limited`)으로 기다린 뒤에도 계속 거절한다. 몇 분 뒤 다시 시도하면 된다.
 class OfficialRateLimitedException extends AuthTemporarilyUnavailableException {
-  const OfficialRateLimitedException()
+  const OfficialRateLimitedException({super.httpStatus})
     : super('안전신문고가 요청이 많다며 잠시 막았어요. 몇 분 뒤 다시 시도해 주세요.');
 }
 
 /// 공식 API 요청이 네트워크 재시도를 모두 실패했다. 1회 전송은 이 타입으로 일시 오류(network)를 판정한다.
 class OfficialNetworkException extends AuthTemporarilyUnavailableException {
-  const OfficialNetworkException()
+  const OfficialNetworkException({super.httpStatus})
     : super('안전신문고에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.');
 }
 
@@ -84,9 +98,16 @@ class OfficialCredentialScope {
 class ReloginResult {
   final ReloginOutcome outcome;
   final String? token;
-  final String message;
+  final String _message;
+  final int? httpStatus;
+  String get message => httpStatusMessage(_message, httpStatus);
 
-  const ReloginResult(this.outcome, {this.token, this.message = ''});
+  const ReloginResult(
+    this.outcome, {
+    this.token,
+    String message = '',
+    this.httpStatus,
+  }) : _message = message;
 
   bool get needsManualLogin =>
       outcome == ReloginOutcome.noCredentials ||
@@ -246,7 +267,8 @@ class StandaloneAuthService {
 
       if (keyRes.statusCode != 200) {
         throw AuthTemporarilyUnavailableException(
-          '안전신문고 로그인 서버가 오류를 돌려줬어요(${keyRes.statusCode}). 점검 중일 수 있으니 잠시 후 다시 시도해 주세요.',
+          '안전신문고 로그인 서버가 오류를 돌려줬어요. 점검 중일 수 있으니 잠시 후 다시 시도해 주세요.',
+          httpStatus: keyRes.statusCode,
         );
       }
 
@@ -360,14 +382,19 @@ class StandaloneAuthService {
         if (detail.contains('RSA')) {
           throw AuthTemporarilyUnavailableException(
             '안전신문고 로그인을 확인하지 못했어요. 잠시 후 다시 시도해 주세요.',
+            httpStatus: tokenRes.statusCode,
           );
         }
         // 한글 사유는 SMS 같은 약어가 섞여 있어도 그대로 보인다.
-        throw LoginRejectedException(officialLoginRejectionMessage(detail));
+        throw LoginRejectedException(
+          officialLoginRejectionMessage(detail),
+          httpStatus: tokenRes.statusCode,
+        );
       }
       if (tokenRes.statusCode != 200) {
         throw AuthTemporarilyUnavailableException(
-          '안전신문고 로그인 서버가 오류를 돌려줬어요(${tokenRes.statusCode}). 점검 중일 수 있으니 잠시 후 다시 시도해 주세요.',
+          '안전신문고 로그인 서버가 오류를 돌려줬어요. 점검 중일 수 있으니 잠시 후 다시 시도해 주세요.',
+          httpStatus: tokenRes.statusCode,
         );
       }
 
@@ -992,6 +1019,7 @@ class StandaloneAuthService {
           ReloginOutcome.rejected,
           message:
               '안전신문고가 로그인을 거부했어요: ${e.message} 아이디와 비밀번호를 확인하고 설정 > 재로그인에서 다시 로그인해 주세요.',
+          httpStatus: e.httpStatus,
         );
       } catch (e) {
         lastError = e;
@@ -1000,6 +1028,7 @@ class StandaloneAuthService {
     }
     return ReloginResult(
       ReloginOutcome.transient,
+      httpStatus: lastError == null ? null : errorHttpStatus(lastError),
       message: lastError is AuthTemporarilyUnavailableException
           ? lastError.message
           : '안전신문고 로그인 중 오류가 났어요. 잠시 후 다시 시도해 주세요.',
@@ -1080,10 +1109,13 @@ class StandaloneAuthService {
       case ReloginOutcome.success:
         return r.token!;
       case ReloginOutcome.transient:
-        throw AuthTemporarilyUnavailableException(r.message);
+        throw AuthTemporarilyUnavailableException(
+          r.message,
+          httpStatus: r.httpStatus,
+        );
       case ReloginOutcome.noCredentials:
       case ReloginOutcome.rejected:
-        throw TokenExpiredException(r.message);
+        throw TokenExpiredException(r.message, r.httpStatus);
     }
   }
 

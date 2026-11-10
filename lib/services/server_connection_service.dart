@@ -1,3 +1,4 @@
+import 'server_error_message.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -30,11 +31,15 @@ class ServerConnectionService {
           )
           .timeout(timeout);
       if (const [401, 403].contains(response.statusCode)) {
-        return ServerConnectionResult.unauthorized(normalizedUrl: cleanUrl);
+        return ServerConnectionResult.unauthorized(
+          normalizedUrl: cleanUrl,
+          statusCode: response.statusCode,
+        );
       }
       if (response.statusCode == 404) {
         return ServerConnectionResult.incompatibleServer(
           normalizedUrl: cleanUrl,
+          statusCode: response.statusCode,
         );
       }
       if (response.statusCode == 409) {
@@ -42,6 +47,7 @@ class ServerConnectionService {
         if (message != null) {
           return ServerConnectionResult.incompatibleServer(
             normalizedUrl: cleanUrl,
+            statusCode: response.statusCode,
             message: message,
           );
         }
@@ -58,6 +64,7 @@ class ServerConnectionService {
       } catch (_) {
         return ServerConnectionResult.incompatibleServer(
           normalizedUrl: cleanUrl,
+          statusCode: response.statusCode,
         );
       }
       final version = body is Map<String, dynamic> ? body['version'] : null;
@@ -69,6 +76,7 @@ class ServerConnectionService {
           !(body['supported_client_protocols'] as List).contains(3)) {
         return ServerConnectionResult.incompatibleServer(
           normalizedUrl: cleanUrl,
+          statusCode: response.statusCode,
         );
       }
       return ServerConnectionResult.ok(normalizedUrl: cleanUrl);
@@ -160,6 +168,7 @@ class ServerConnectionService {
         if (message != null) {
           return ServerConnectionResult.incompatibleServer(
             normalizedUrl: cleanUrl,
+            statusCode: response.statusCode,
             message: message,
           );
         }
@@ -172,6 +181,7 @@ class ServerConnectionService {
           return ServerConnectionResult.networkError(
             normalizedUrl: cleanUrl,
             message: '서버 응답을 읽지 못했어요. 올바른 서버인지 확인해 주세요.',
+            statusCode: response.statusCode,
           );
         }
       }
@@ -179,7 +189,10 @@ class ServerConnectionService {
         return ServerConnectionResult.pcLoginRequired(normalizedUrl: cleanUrl);
       }
       if (const [401, 403].contains(response.statusCode)) {
-        return ServerConnectionResult.unauthorized(normalizedUrl: cleanUrl);
+        return ServerConnectionResult.unauthorized(
+          normalizedUrl: cleanUrl,
+          statusCode: response.statusCode,
+        );
       }
       return ServerConnectionResult.httpError(
         normalizedUrl: cleanUrl,
@@ -288,14 +301,16 @@ class ServerConnectionResult {
   final ServerConnectionStatus status;
   final String normalizedUrl;
   final int? statusCode;
-  final String? message;
+  final String? _message;
+  String? get message =>
+      _message == null ? null : httpStatusMessage(_message, statusCode);
 
   const ServerConnectionResult._({
     required this.status,
     required this.normalizedUrl,
     this.statusCode,
-    this.message,
-  });
+    String? message,
+  }) : _message = message;
 
   factory ServerConnectionResult.ok({required String normalizedUrl}) =>
       ServerConnectionResult._(
@@ -305,11 +320,12 @@ class ServerConnectionResult {
 
   factory ServerConnectionResult.unauthorized({
     required String normalizedUrl,
+    int statusCode = 401,
   }) => ServerConnectionResult._(
     status: ServerConnectionStatus.unauthorized,
     normalizedUrl: normalizedUrl,
-    statusCode: 401,
-    message: '연결 정보를 확인해 주세요. (401)',
+    statusCode: statusCode,
+    message: '연결 정보를 확인해 주세요.',
   );
 
   /// PC 앱의 카카오 로그인(커뮤니티 연결)이 풀려 PC 가 API 를 막았다. API 키 문제가 아니다.
@@ -326,10 +342,12 @@ class ServerConnectionResult {
 
   factory ServerConnectionResult.incompatibleServer({
     required String normalizedUrl,
+    int? statusCode,
     String? message,
   }) => ServerConnectionResult._(
     status: ServerConnectionStatus.incompatibleServer,
     normalizedUrl: normalizedUrl,
+    statusCode: statusCode,
     message: message ?? '앱을 최신 버전으로 업데이트해 주세요.',
   );
 
@@ -340,15 +358,17 @@ class ServerConnectionResult {
     status: ServerConnectionStatus.httpError,
     normalizedUrl: normalizedUrl,
     statusCode: statusCode,
-    message: '서버 오류가 났어요. (HTTP $statusCode)',
+    message: '서버 오류가 났어요.',
   );
 
   factory ServerConnectionResult.networkError({
     required String normalizedUrl,
+    int? statusCode,
     required String message,
   }) => ServerConnectionResult._(
     status: ServerConnectionStatus.networkError,
     normalizedUrl: normalizedUrl,
+    statusCode: statusCode,
     message: message,
   );
 

@@ -247,9 +247,9 @@ class ReportProvider with ChangeNotifier {
   }
 
   /// `ApiService.getReportsPage` 가 안전신고·생활불편 요청에 400(Invalid category)으로 실패했는지
-  /// 판별해 구서버로 확정한다(Astra 검토 항목 5-A). `getReportsPage` 는 상태코드를 그대로 담아
-  /// `'페이지 조회 실패: $statusCode'` 를 던진다 — 그 외 오류(네트워크 오류 등)는 구서버 판정에
-  /// 쓰지 않는다. 확인 대기 중 연결이 바뀌었으면(epoch·baseUrl·apiKey) 지금 연결에 적용하지 않는다
+  /// 판별해 구서버로 확정한다(Astra 검토 항목 5-A). `getReportsPage` 의 구조화된 HTTP 상태를
+  /// 읽고, 구 어댑터의 '실패: 400' 문구는 호환용으로만 읽는다. 그 외 오류(네트워크 오류 등)는
+  /// 구서버 판정에 쓰지 않는다. 확인 대기 중 연결이 바뀌었으면(epoch·baseUrl·apiKey) 지금 연결에 적용하지 않는다
   /// (Astra 검토 항목 5-B 와 같은 보호).
   bool _markLegacyCategoryIfRejected(
     String category,
@@ -258,11 +258,14 @@ class ReportProvider with ChangeNotifier {
     required String baseUrl,
     required String apiKey,
   }) {
+    final rejected = error is ApiHttpException
+        ? error.httpStatus == 400
+        : RegExp(r'실패:\s*400\b').hasMatch(error.toString());
     if ((category != 'safety' && category != 'living') ||
         epoch != _datasetEpoch ||
         _baseUrl != baseUrl ||
         _apiKey != apiKey ||
-        !RegExp(r'실패:\s*400\b').hasMatch(error.toString())) {
+        !rejected) {
       return false;
     }
     if (_serverSupportsFiveCategoriesKnown != false) {

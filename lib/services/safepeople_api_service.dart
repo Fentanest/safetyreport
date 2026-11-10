@@ -1,3 +1,4 @@
+import 'server_error_message.dart';
 import 'app_storage_scope.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -14,7 +15,8 @@ import 'safepeople_client_identity.dart';
 import 'standalone_auth_service.dart';
 
 class NativeUnavailable implements Exception {
-  const NativeUnavailable(this.code, [this.cause = '']);
+  const NativeUnavailable(this.code, [this.cause = '', this.httpStatus]);
+  final int? httpStatus;
   final String code;
 
   /// 진단용 원인 종류(예외 타입 이름·OS 오류 번호). 주소·본문·계정값은 넣지 않는다.
@@ -265,16 +267,23 @@ class SafepeopleApiService {
         if (stopOnRateLimit ||
             path == 'api/usr/login' ||
             attempt >= waits.length) {
-          throw const OfficialRateLimitedException();
+          throw OfficialRateLimitedException(httpStatus: response.statusCode);
         }
-        notice?.call('안전신문고 요청 제한으로 ${wait.inSeconds}초 기다린 뒤 이어서 받습니다.');
+        notice?.call(
+          httpStatusMessage(
+            '안전신문고 요청 제한으로 ${wait.inSeconds}초 기다린 뒤 이어서 받습니다.',
+            response.statusCode,
+          ),
+        );
         continue;
       }
       if (response.statusCode == 401 || code == '401') {
         if (path == 'api/usr/login') {
-          throw const OfficialSessionRejectedException();
+          throw OfficialSessionRejectedException(
+            httpStatus: response.statusCode,
+          );
         }
-        throw const NativeUnavailable('native_unauthorized');
+        throw NativeUnavailable('native_unauthorized', '', response.statusCode);
       }
       // 공식 3.2.9 `common_api.js`(D37/D38): 서버는 토큰이 없거나 만료된 요청을 200 + `errorCode`
       // IDOR_APP_UPDATE_REQUIRED/IDOR_LOGIN_REQUIRED 로 거절하고, 공식 앱은 토큰을 지우고 다시 로그인한다.
@@ -286,7 +295,7 @@ class SafepeopleApiService {
             'IDOR_APP_UPDATE_REQUIRED',
             'IDOR_LOGIN_REQUIRED',
           ].contains(appError)) {
-        throw const NativeUnavailable('native_unauthorized');
+        throw NativeUnavailable('native_unauthorized', '', response.statusCode);
       }
       // 앱용이 신고 한 건을 찾지 못하면(404) 그 신고만 포털로 보강한다 — 세션 거부로 보면 그 신고 하나 때문에 매번
       // 동기화 전체가 멈춘다(2026-10-25 검토). 소유 불일치(IDOR)는 계정·세션 문제일 수 있어 예전처럼 멈춘다.
@@ -299,14 +308,18 @@ class SafepeopleApiService {
           (path != 'api/usr/login' &&
               (response.statusCode == 404 || code == '404')) ||
           ['IDOR_OWNER_MISMATCH', 'IDOR_VHCL_NOT_OWNED'].contains(appError)) {
-        throw const OfficialSessionRejectedException();
+        throw OfficialSessionRejectedException(httpStatus: response.statusCode);
       }
       if (response.statusCode == 200 &&
           code == '200' &&
           result is Map<String, dynamic> &&
           '${result['resCd']}' != '0') {
         if (path == 'api/usr/login') {
-          throw const NativeUnavailable('native_login_unavailable');
+          throw NativeUnavailable(
+            'native_login_unavailable',
+            '',
+            response.statusCode,
+          );
         }
         throw const NativeCompatibilityException(
           'native_business_response_unavailable',
@@ -316,7 +329,7 @@ class SafepeopleApiService {
           code != '200' ||
           result is! Map<String, dynamic> ||
           '${result['resCd']}' != '0') {
-        throw const NativeUnavailable('native_unavailable');
+        throw NativeUnavailable('native_unavailable', '', response.statusCode);
       }
       return (body: result, cookie: response.headers['set-cookie']);
     }
@@ -428,7 +441,9 @@ class SafepeopleApiService {
         return response.body;
       } on NativeUnavailable catch (e) {
         if (e.code != 'native_unauthorized') rethrow;
-        if (attempt == 1) throw const OfficialSessionRejectedException();
+        if (attempt == 1) {
+          throw OfficialSessionRejectedException(httpStatus: e.httpStatus);
+        }
       }
     }
     throw const OfficialSessionRejectedException();
@@ -502,11 +517,11 @@ class SafepeopleApiService {
       }
       if (response.statusCode == 429) {
         _nextAt = _now().add(_retryDelay(response, 10));
-        throw const OfficialRateLimitedException();
+        throw OfficialRateLimitedException(httpStatus: response.statusCode);
       }
       if (response.statusCode == 401 && attempt == 0) continue;
       if (response.statusCode == 401 || response.statusCode == 403) {
-        throw const OfficialSessionRejectedException();
+        throw OfficialSessionRejectedException(httpStatus: response.statusCode);
       }
       return response;
     }

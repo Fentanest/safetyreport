@@ -1,3 +1,4 @@
+import 'server_error_message.dart';
 import 'work_log.dart';
 import '../community/capture/raw_capture_source.dart' show rawSnapshotIfReady;
 import '../models/rating_lookup.dart';
@@ -85,6 +86,7 @@ class SyncRunResult {
     this.cancelled = false,
     this.busy = false,
     this.admissionReason,
+    this.httpStatuses = const {},
   });
 
   final int done;
@@ -99,6 +101,9 @@ class SyncRunResult {
   final bool busy;
   final SyncAdmissionReason? admissionReason;
   final String? errorMessage;
+
+  /// 표시용 실제 응답 코드. 동기화 판정에는 사용하지 않는다.
+  final Set<int> httpStatuses;
 }
 
 /// 동기화 엔진
@@ -392,7 +397,8 @@ class SyncEngine {
         errors: 0,
         failed: true,
         rebuildRunId: rebuildRunId,
-        errorMessage: 'community_store_unavailable: 휴대폰 저장소를 확인하지 못해 동기화를 시작하지 못했어요.',
+        errorMessage:
+            'community_store_unavailable: 휴대폰 저장소를 확인하지 못해 동기화를 시작하지 못했어요.',
       );
     }
     // 동기화 종료 경로(성공·실패·거절·취소 공통): 영속 보류 요청이 남아 있으면 시작한다.
@@ -528,6 +534,7 @@ class SyncEngine {
             : '새 신고와 변경된 신고를 확인하는 중...',
       );
     }
+    final errorStatuses = <int>{};
     try {
       return await LocalDbService.runBackgroundWork(
         () => _run(
@@ -537,17 +544,26 @@ class SyncEngine {
           backgroundWorker: backgroundWorker,
           rebuildRunId: rebuildRunId,
           listYears: listYears,
+          errorStatuses: errorStatuses,
         ),
       );
     } catch (e) {
+      final status = errorHttpStatus(e);
+      if (status != null) errorStatuses.add(status);
+      final message = httpStatusMessage(
+        userErrorMessage(e, fallback: '동기화를 끝내지 못했어요. 잠시 뒤 다시 시도해 주세요.'),
+        null,
+        statuses: errorStatuses,
+      );
       ReviewPromptService.markSessionError();
-      _emit(SyncEvent(type: SyncEventType.error, message: e.toString()));
+      _emit(SyncEvent(type: SyncEventType.error, message: message));
       return SyncRunResult(
         done: 0,
         errors: 0,
         rebuildRunId: rebuildRunId,
         failed: true,
-        errorMessage: e.toString(),
+        errorMessage: message,
+        httpStatuses: Set.unmodifiable(errorStatuses),
         cancelled: _stopping,
       );
     } finally {
@@ -565,6 +581,7 @@ class SyncEngine {
     bool backgroundWorker = false,
     String? rebuildRunId,
     Set<int>? listYears,
+    required Set<int> errorStatuses,
   }) async {
     if (_stopping) {
       return const SyncRunResult(
@@ -596,7 +613,11 @@ class SyncEngine {
     } on AuthTemporarilyUnavailableException {
       rethrow; // 네트워크·점검 — '토큰 만료'로 보이지 않게 그대로 전달
     } catch (e) {
-      throw Exception('목록을 불러오지 못했어요: $e');
+      final status = errorHttpStatus(e);
+      if (status != null) errorStatuses.add(status);
+      throw Exception(
+        userErrorMessage(e, fallback: '목록을 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.'),
+      );
     }
     if (_stopping) {
       return const SyncRunResult(
@@ -718,7 +739,11 @@ class SyncEngine {
           rethrow;
         } catch (e) {
           listPageErrors++;
-          _log('[오류] 목록을 불러오지 못했어요: $e');
+          _log(
+            '[오류] ${userErrorMessage(e, fallback: '목록을 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.')}',
+          );
+          final status = errorHttpStatus(e);
+          if (status != null) errorStatuses.add(status);
         }
         start += pageSize;
       }
@@ -937,7 +962,11 @@ class SyncEngine {
               rethrow; // Cancellation is not a failed detail attempt.
             }
             errors++;
-            _log('[오류] $cNo: $e');
+            _log(
+              '[오류] $cNo: ${userErrorMessage(e, fallback: '신고 상세를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.')}',
+            );
+            final status = errorHttpStatus(e);
+            if (status != null) errorStatuses.add(status);
             if (isRebuild && cStore != null) {
               await _markRebuildItemFailed(
                 cStore,
@@ -1020,8 +1049,11 @@ class SyncEngine {
         await emitChanges(_lastChanges);
       }
 
-      final msg =
-          '${_stopping ? '동기화를 멈췄어요' : '동기화를 마쳤어요'}: $done건 저장${errors > 0 ? ', $errors건 오류' : ''}';
+      final msg = httpStatusMessage(
+        '${_stopping ? '동기화를 멈췄어요' : '동기화를 마쳤어요'}: $done건 저장${errors > 0 ? ', $errors건 오류' : ''}',
+        null,
+        statuses: errorStatuses,
+      );
       await finishCollectionUpload(isRebuild: isRebuild);
       await reportProgress();
       _log(msg);
@@ -1045,6 +1077,7 @@ class SyncEngine {
             errors > 0 ||
             !inventory.listComplete ||
             listPageErrors > 0,
+        httpStatuses: Set.unmodifiable(errorStatuses),
         errorMessage: _stopping
             ? 'sync_cancelled'
             : (errors > 0 || !inventory.listComplete || listPageErrors > 0

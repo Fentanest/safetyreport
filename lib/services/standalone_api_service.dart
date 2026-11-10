@@ -1,3 +1,4 @@
+import 'server_error_message.dart';
 import 'app_storage_scope.dart';
 import 'official_session.dart';
 import 'dart:async';
@@ -478,14 +479,19 @@ class StandaloneApiService {
       final until = _now().add(delay);
       if (until.isAfter(_cooldownUntil)) _cooldownUntil = until;
       // 마지막 실패도 다른 요청에 쿨다운을 알린다. 큐의 다음 신고가 즉시 다시 두드리지 않는다.
-      if (attempt >= waits.length) throw const OfficialRateLimitedException();
+      if (attempt >= waits.length) {
+        throw OfficialRateLimitedException(httpStatus: res.statusCode);
+      }
       attempt++;
       final seconds = (delay.inMilliseconds + 999) ~/ 1000;
       debugPrint(
         '[official_api] status=429 reason=${_limitReason(res) ?? 'none'} wait=${seconds}s',
       );
       rateLimitNotice?.call(
-        '안전신문고가 요청이 많다며 잠시 막았어요. $seconds초 기다린 뒤 이어서 받아요.',
+        httpStatusMessage(
+          '안전신문고가 요청이 많다며 잠시 막았어요. $seconds초 기다린 뒤 이어서 받아요.',
+          res.statusCode,
+        ),
       );
       // 이 요청만 sleep하지 않는다. _pace가 모든 인증 요청의 공통 대기를 담당한다.
       res = await _getOnce(uri);
@@ -540,7 +546,9 @@ class StandaloneApiService {
         '[official_api] status=${res.statusCode} retry=1 format=${_responseFormat(res)}'
         '${res.statusCode == 401 ? ' code=official_session_rejected' : ''}',
       );
-      if (res.statusCode == 401) throw const OfficialSessionRejectedException();
+      if (res.statusCode == 401) {
+        throw OfficialSessionRejectedException(httpStatus: res.statusCode);
+      }
     }
     return res;
   }
@@ -714,10 +722,11 @@ class StandaloneApiService {
       // 재시도 뒤에도 실패하면 일시 오류로 동기화를 멈추고, 남은 신고는 다음 동기화가 이어 받는다.
       debugPrint('[official_api] native_unavailable=$e');
       throw e.code == 'native_login_unavailable'
-          ? const AuthTemporarilyUnavailableException(
+          ? AuthTemporarilyUnavailableException(
               '안전신문고 앱 로그인을 하지 못했어요. 잠시 후 다시 시도해 주세요.',
+              httpStatus: e.httpStatus,
             )
-          : const OfficialNetworkException();
+          : OfficialNetworkException(httpStatus: e.httpStatus);
     }
     final uri = Uri.parse('$_base/api/v1/portal/mypage/mysafereport/$cNo');
     final res = await _getWithRetry(uri);

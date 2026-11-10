@@ -1,3 +1,4 @@
+import 'server_error_message.dart';
 import 'dart:async';
 import 'dart:io';
 import 'package:http/http.dart' as http;
@@ -33,27 +34,33 @@ enum SingleSyncFailure { storage, login, connection, notFound, other }
 /// 사용자가 고른 신고 한 건의 이번 확인 결과.
 class SingleSyncOutcome {
   const SingleSyncOutcome.done({required this.changed})
-    : failure = null,
+    : httpStatus = null,
+      failure = null,
       reached = true,
       stopped = false;
-  const SingleSyncOutcome.failed(SingleSyncFailure this.failure)
-    : changed = false,
-      reached = true,
-      stopped = false;
+  const SingleSyncOutcome.failed(
+    SingleSyncFailure this.failure, {
+    this.httpStatus,
+  }) : changed = false,
+       reached = true,
+       stopped = false;
 
   /// 이번 확인이 끝날 때까지 이 신고의 차례가 오지 않았다(대기 목록에는 남아 있다).
   const SingleSyncOutcome.notReached()
-    : changed = false,
+    : httpStatus = null,
+      changed = false,
       failure = null,
       reached = false,
       stopped = false;
 
   /// 사용자가 동기화를 멈췄거나(알림의 중지 포함) 실행 시간이 끝나 확인하지 않았다. 항목 실패가 아니다.
   const SingleSyncOutcome.stopped()
-    : changed = false,
+    : httpStatus = null,
+      changed = false,
       failure = null,
       reached = false,
       stopped = true;
+  final int? httpStatus;
   final bool changed;
   final SingleSyncFailure? failure;
   final bool reached;
@@ -87,6 +94,20 @@ class SingleSyncSummary {
     List<String> requested,
     Map<String, SingleSyncOutcome> outcomes, {
     Set<String> waiting = const {},
+    Iterable<int> httpStatuses = const [],
+  }) {
+    final summary = _of(requested, outcomes, waiting: waiting);
+    return SingleSyncSummary(
+      httpStatusMessage(summary.message, null, statuses: httpStatuses),
+      problem: summary.problem,
+      handedOver: summary.handedOver,
+    );
+  }
+
+  static SingleSyncSummary _of(
+    List<String> requested,
+    Map<String, SingleSyncOutcome> outcomes, {
+    Set<String> waiting = const {},
   }) {
     final results = [
       for (final n in requested)
@@ -95,7 +116,11 @@ class SingleSyncSummary {
     final failed = results.where((r) => r.failure != null).toList();
     if (failed.isNotEmpty) {
       return SingleSyncSummary(
-        '신고를 확인하지 못했어요: ${_reason(failed.first.failure!)}. 대기 목록에 남겨 두고 다음에 다시 확인해요.',
+        httpStatusMessage(
+          '신고를 확인하지 못했어요: ${_reason(failed.first.failure!)}. 대기 목록에 남겨 두고 다음에 다시 확인해요.',
+          null,
+          statuses: failed.map((r) => r.httpStatus).whereType<int>(),
+        ),
         problem: true,
       );
     }
@@ -187,6 +212,7 @@ class StandaloneAutoSyncService {
 
   /// 신고번호별 이번 확인 결과. 꾹 눌러 동기화한 화면이 [waitForOutcomes] 로 읽는다.
   static final Map<String, SingleSyncOutcome> _outcomes = {};
+  static final Map<String, Set<int>> _displayHttpStatuses = {};
   static final StreamController<void> _outcomeChanges =
       StreamController<void>.broadcast();
 
@@ -218,6 +244,7 @@ class StandaloneAutoSyncService {
   static void forgetOutcomes(Iterable<String> reportNumbers) {
     for (final n in reportNumbers) {
       _outcomes.remove(n);
+      _displayHttpStatuses.remove(n);
     }
   }
 
@@ -239,7 +266,14 @@ class StandaloneAutoSyncService {
         await sub.cancel();
       }
     }
-    return SingleSyncSummary.of(reportNumbers, _outcomes, waiting: _requested);
+    return SingleSyncSummary.of(
+      reportNumbers,
+      _outcomes,
+      waiting: _requested,
+      httpStatuses: reportNumbers
+          .where((n) => _outcomes[n]?.stopped != true)
+          .expand((n) => _displayHttpStatuses[n] ?? const <int>{}),
+    );
   }
 
   /// 공유 DB 연결을 쓰는 백그라운드 작업으로 등록한다 — 백업·복원이 도중에 연결을 닫지 않게(M-25).
@@ -435,7 +469,12 @@ class StandaloneAutoSyncService {
         // 네트워크 일시 오류 → 큐 유지하고 drain 종료 (네트워크 복구 후 다음 launch 재시도)
         // C_NO 가 DB 에 있는데도 errno=104 등으로 실패한 경우 증분 fallback 으로 빠지면 안 됨.
         if (result == _FetchResult.networkError) {
-          SyncEngine.emitLog('대기 중인 신고 확인을 멈췄어요. 대기 목록은 그대로 남아 있어요: $spp');
+          SyncEngine.emitLog(
+            httpStatusMessage(
+              '대기 중인 신고 확인을 멈췄어요. 대기 목록은 그대로 남아 있어요: $spp',
+              _outcomes[spp]?.httpStatus,
+            ),
+          );
           break;
         }
 
@@ -470,7 +509,14 @@ class StandaloneAutoSyncService {
                 sync.busy ||
                 sync.cancelled ||
                 !sync.listComplete) {
-              SyncEngine.emitLog('확인을 끝내지 못했어요. 대기 목록은 그대로 남겨 둬요.');
+              _displayHttpStatuses[spp] = sync.httpStatuses;
+              SyncEngine.emitLog(
+                httpStatusMessage(
+                  '확인을 끝내지 못했어요. 대기 목록은 그대로 남겨 둬요.',
+                  null,
+                  statuses: sync.httpStatuses,
+                ),
+              );
               break;
             }
             // 증분 후 DB 에 들어왔을 가능성 → 한 번 더 개별 시도
@@ -478,12 +524,17 @@ class StandaloneAutoSyncService {
             // 증분 후 재시도에서도 네트워크 오류면 큐 유지하고 종료
             if (result == _FetchResult.networkError) {
               SyncEngine.emitLog(
-                '다시 확인하다 네트워크 오류가 났어요. 대기 목록은 그대로 남아 있어요: $spp',
+                httpStatusMessage(
+                  '다시 확인하다 네트워크 오류가 났어요. 대기 목록은 그대로 남아 있어요: $spp',
+                  _outcomes[spp]?.httpStatus,
+                ),
               );
               break;
             }
           } catch (e) {
-            SyncEngine.emitLog('새 신고 확인에 실패했어요: $e');
+            SyncEngine.emitLog(
+              userErrorMessage(e, fallback: '새 신고 확인에 실패했어요. 잠시 뒤 다시 시도해 주세요.'),
+            );
             break;
           }
         }
@@ -562,6 +613,7 @@ class StandaloneAutoSyncService {
   /// 답변 알림에 대한 갱신 요청이므로 종결여부와 무관하게 항상 크롤링.
   /// 실제 저장 변경만 알린다. 변화 없는 조회도 큐를 완료 처리하고 로그·done 으로 완료를 알린다.
   static Future<_FetchResult> _tryFetchSingle(String reportNumber) async {
+    _displayHttpStatuses.remove(reportNumber);
     SyncEngine.emitLog('개별 동기화: $reportNumber 확인 중...');
     final existing = await LocalDbService.getReportByNumber(reportNumber);
     if (existing == null || existing.id.isEmpty) {
@@ -610,7 +662,9 @@ class StandaloneAutoSyncService {
         );
         return _FetchResult.networkError;
       } on DetailFailed catch (e) {
-        SyncEngine.emitLog('실패했어요: $reportNumber → $e');
+        SyncEngine.emitLog(
+          userErrorMessage(e, fallback: '신고를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.'),
+        );
         _record(
           reportNumber,
           const SingleSyncOutcome.failed(SingleSyncFailure.other),
@@ -655,66 +709,109 @@ class StandaloneAutoSyncService {
     } on TokenExpiredException catch (e) {
       // 재로그인이 필요한 상태 — 큐를 지우면 이 신고를 영영 놓친다. 큐를 보존하고 멈춘다.
       SyncEngine.emitLog(
-        '다시 로그인해야 해서 대기 중인 신고 확인을 멈췄어요. 대기 목록은 그대로 남아 있어요: $reportNumber → $e',
+        httpStatusMessage(
+          '다시 로그인해야 해서 대기 중인 신고 확인을 멈췄어요. 대기 목록은 그대로 남아 있어요: $reportNumber',
+          errorHttpStatus(e),
+        ),
       );
       _record(
         reportNumber,
-        const SingleSyncOutcome.failed(SingleSyncFailure.login),
+        SingleSyncOutcome.failed(
+          SingleSyncFailure.login,
+          httpStatus: errorHttpStatus(e),
+        ),
       );
       return _FetchResult.networkError;
     } on AuthTemporarilyUnavailableException catch (e) {
       // OfficialRateLimitedException(429 대기 소진)도 이 타입이다. 다음 항목으로 넘기지 않는다.
       SyncEngine.emitLog(
-        '안전신문고에 연결하지 못해 대기 중인 신고 확인을 멈췄어요. 대기 목록은 그대로 남아 있어요: $reportNumber → $e',
+        httpStatusMessage(
+          '안전신문고에 연결하지 못해 대기 중인 신고 확인을 멈췄어요. 대기 목록은 그대로 남아 있어요: $reportNumber',
+          errorHttpStatus(e),
+        ),
       );
       _record(
         reportNumber,
-        const SingleSyncOutcome.failed(SingleSyncFailure.connection),
+        SingleSyncOutcome.failed(
+          SingleSyncFailure.connection,
+          httpStatus: errorHttpStatus(e),
+        ),
       );
       return _FetchResult.networkError;
     } on SocketException catch (e) {
-      SyncEngine.emitLog('네트워크 오류가 났어요: $reportNumber → $e');
+      SyncEngine.emitLog(
+        httpStatusMessage('네트워크 오류가 났어요: $reportNumber', errorHttpStatus(e)),
+      );
       _record(
         reportNumber,
-        const SingleSyncOutcome.failed(SingleSyncFailure.connection),
+        SingleSyncOutcome.failed(
+          SingleSyncFailure.connection,
+          httpStatus: errorHttpStatus(e),
+        ),
       );
       return _FetchResult.networkError;
     } on TimeoutException catch (e) {
-      SyncEngine.emitLog('응답이 늦어 시간이 초과됐어요: $reportNumber → $e');
+      SyncEngine.emitLog('응답이 늦어 시간이 초과됐어요: $reportNumber');
       _record(
         reportNumber,
-        const SingleSyncOutcome.failed(SingleSyncFailure.connection),
+        SingleSyncOutcome.failed(
+          SingleSyncFailure.connection,
+          httpStatus: errorHttpStatus(e),
+        ),
       );
       return _FetchResult.networkError;
     } on http.ClientException catch (e) {
-      SyncEngine.emitLog('네트워크 오류가 났어요: $reportNumber → $e');
+      SyncEngine.emitLog(
+        httpStatusMessage('네트워크 오류가 났어요: $reportNumber', errorHttpStatus(e)),
+      );
       _record(
         reportNumber,
-        const SingleSyncOutcome.failed(SingleSyncFailure.connection),
+        SingleSyncOutcome.failed(
+          SingleSyncFailure.connection,
+          httpStatus: errorHttpStatus(e),
+        ),
       );
       return _FetchResult.networkError;
     } catch (e) {
       // 공식 HTTP 인증 오류는 DB 상세 재조회와 같은 requiresLogin 계약을 따른다.
       if (e is OfficialApiException && e.requiresLogin) {
-        SyncEngine.emitLog('다시 로그인해야 해서 대기 중인 신고 확인을 멈췄어요. 대기 목록은 그대로 남아 있어요.');
+        SyncEngine.emitLog(
+          httpStatusMessage(
+            '다시 로그인해야 해서 대기 중인 신고 확인을 멈췄어요. 대기 목록은 그대로 남아 있어요.',
+            e.httpStatus,
+          ),
+        );
         _record(
           reportNumber,
-          const SingleSyncOutcome.failed(SingleSyncFailure.login),
+          SingleSyncOutcome.failed(
+            SingleSyncFailure.login,
+            httpStatus: errorHttpStatus(e),
+          ),
         );
         return _FetchResult.networkError;
       }
       if (e is NetworkRequestException || e is TlsException) {
-        SyncEngine.emitLog('네트워크 오류가 났어요: $reportNumber → $e');
+        SyncEngine.emitLog(
+          httpStatusMessage('네트워크 오류가 났어요: $reportNumber', errorHttpStatus(e)),
+        );
         _record(
           reportNumber,
-          const SingleSyncOutcome.failed(SingleSyncFailure.connection),
+          SingleSyncOutcome.failed(
+            SingleSyncFailure.connection,
+            httpStatus: errorHttpStatus(e),
+          ),
         );
         return _FetchResult.networkError;
       }
-      SyncEngine.emitLog('실패했어요: $reportNumber → $e');
+      SyncEngine.emitLog(
+        userErrorMessage(e, fallback: '신고를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.'),
+      );
       _record(
         reportNumber,
-        const SingleSyncOutcome.failed(SingleSyncFailure.other),
+        SingleSyncOutcome.failed(
+          SingleSyncFailure.other,
+          httpStatus: errorHttpStatus(e),
+        ),
       );
       return _FetchResult.itemFailure;
     }

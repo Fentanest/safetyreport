@@ -1,7 +1,9 @@
+import 'server_error_message.dart';
+
 /// Structured official API failure; contains neither report ID nor response body.
 enum OfficialApiOperation { list, detail }
 
-class OfficialApiException implements Exception {
+class OfficialApiException implements Exception, UserFacingError {
   const OfficialApiException({
     required this.operation,
     required this.httpStatus,
@@ -10,7 +12,12 @@ class OfficialApiException implements Exception {
   });
 
   final OfficialApiOperation operation;
+  @override
   final int httpStatus;
+  @override
+  String get userMessage => operation == OfficialApiOperation.list
+      ? '신고 목록을 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.'
+      : '신고 상세를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.';
   final String? appCode;
 
   /// A route-level HTTP 404 alone cannot establish report unavailability.

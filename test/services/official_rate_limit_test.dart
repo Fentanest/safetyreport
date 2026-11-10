@@ -81,6 +81,7 @@ void main() {
     );
     expect(notices.every((n) => !n.contains('R1')), isTrue);
     expect(notices, hasLength(2));
+    expect(notices.every((n) => n.endsWith('(429)')), isTrue);
   });
 
   test(
@@ -97,7 +98,13 @@ void main() {
           });
       await expectLater(
         StandaloneApiService.fetchReportDetail('R1'),
-        throwsA(isA<OfficialRateLimitedException>()),
+        throwsA(
+          isA<OfficialRateLimitedException>().having(
+            (e) => e.toString(),
+            'user message',
+            endsWith('(429)'),
+          ),
+        ),
       );
       expect(calls, StandaloneApiService.detailRateLimitWaitSeconds.length + 1);
       expect(sleeps, [

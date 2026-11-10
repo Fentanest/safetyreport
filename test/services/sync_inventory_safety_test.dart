@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:safetyreport/community/gate/gate_state.dart'
     show datasetKeyForOfficialId;
 import 'package:safetyreport/services/app_prefs_keys.dart';
+import 'package:safetyreport/services/official_api_error.dart';
 import 'package:safetyreport/services/standalone_auto_sync_service.dart';
 import 'package:safetyreport/services/standalone_pending_queue_store.dart';
 import 'dart:io';
@@ -74,6 +75,71 @@ void main() {
     await CommunityStore.closeForTest(store.path);
     await dir.delete(recursive: true);
   });
+  for (final stage in ['total', 'page', 'detail']) {
+    for (final status in [401, 403, 429, 503]) {
+      test(
+        'HTTP display general $stage $status keeps control flow and hides raw errors',
+        () async {
+          final logs = <String>[];
+          final sub = SyncEngine.events.listen((e) => logs.add(e.message));
+          addTearDown(sub.cancel);
+          final error = OfficialApiException(
+            operation: stage == 'detail'
+                ? OfficialApiOperation.detail
+                : OfficialApiOperation.list,
+            httpStatus: status,
+            appCode: 'private_token_do_not_display',
+          );
+          var listCalls = 0;
+          var detailCalls = 0;
+          StandaloneApiService.listForTest = (_, _) async {
+            listCalls++;
+            if (stage == 'total' || (stage == 'page' && listCalls > 1)) {
+              throw error;
+            }
+            return {
+              'totalCnt': 1,
+              'result': [
+                {'C_NO': '002'},
+              ],
+            };
+          };
+          StandaloneApiService.detailForTest = (_) async {
+            detailCalls++;
+            throw error;
+          };
+          final result = await SyncEngine.start(backgroundWorker: true);
+          await Future<void>.delayed(Duration.zero);
+          expect(result.failed, isTrue);
+          expect(result.errors, stage == 'detail' ? 1 : 0);
+          expect(detailCalls, stage == 'detail' ? 1 : 0);
+          final shown = stage == 'total'
+              ? result.errorMessage!
+              : logs.firstWhere((l) => l.contains('[오류]'));
+          expect(shown, endsWith('($status)'));
+          expect(result.httpStatuses, {status});
+          expect(logs.join('\n'), isNot(contains('Exception')));
+          expect(logs.join('\n'), isNot(contains('OfficialApiException')));
+          expect(logs.join('\n'), isNot(contains('private_token')));
+        },
+      );
+    }
+  }
+
+  test('HTTP display general timeout has no status or raw address', () async {
+    final logs = <String>[];
+    final sub = SyncEngine.events.listen((e) => logs.add(e.message));
+    addTearDown(sub.cancel);
+    StandaloneApiService.listForTest = (_, _) async =>
+        throw TimeoutException('https://secret-host/token');
+    final result = await SyncEngine.start(backgroundWorker: true);
+    await Future<void>.delayed(Duration.zero);
+    expect(result.failed, isTrue);
+    expect(result.errorMessage, isNot(matches(r'\(\d{3}\)$')));
+    expect(logs.join('\n'), isNot(contains('secret-host')));
+    expect(result.errorMessage, isNot(contains('Exception')));
+  });
+
   for (final scenario in [
     'empty',
     'complete',
@@ -419,7 +485,10 @@ void main() {
       expect(await store.localDatasetId(), dataset);
       final captured = await capture.capture(
         fixture.adapter(),
-        scope: await capture.UploadScope.read(projectNamespace: fixture.kNs, store: store),
+        scope: await capture.UploadScope.read(
+          projectNamespace: fixture.kNs,
+          store: store,
+        ),
         sourceReportId: 'scope-check',
         trigger: 'realtime',
         store: store,

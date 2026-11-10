@@ -160,6 +160,101 @@ void main() {
     return summary;
   }
 
+  for (final status in [401, 403, 429, 503]) {
+    test(
+      'HTTP display pending $status retains classification and hides diagnostic data',
+      () async {
+        await enqueue([_old, _mine]);
+        final logs = <String>[];
+        final sub = SyncEngine.events.listen((e) => logs.add(e.message));
+        addTearDown(sub.cancel);
+        final fetched = <String>[];
+        StandaloneApiService.detailForTest = (id) async {
+          fetched.add(id);
+          if (id == _old.id) {
+            throw OfficialApiException(
+              operation: OfficialApiOperation.detail,
+              httpStatus: status,
+              appCode: 'private_token_do_not_display',
+            );
+          }
+          final d = _detail(_mine.id, _mine.number);
+          return (result: d, envelope: {'result': d});
+        };
+        final summary = await run();
+        await Future<void>.delayed(Duration.zero);
+        expect(summary.message, endsWith('($status)'));
+        expect(logs.any((l) => l.endsWith('($status)')), isTrue);
+        expect(logs.join('\n'), isNot(contains('OfficialApiException')));
+        expect(logs.join('\n'), isNot(contains('private_token')));
+        final login = status == 401 || status == 403;
+        expect(fetched, login ? [_old.id] : [_old.id, _mine.id]);
+        expect(
+          await queue(),
+          login ? [_old.number, _mine.number] : [_old.number],
+        );
+      },
+    );
+  }
+
+  for (final error in [
+    const OfficialSessionRejectedException(httpStatus: 401),
+    const OfficialSessionRejectedException(httpStatus: 403),
+    const OfficialRateLimitedException(httpStatus: 429),
+    const OfficialNetworkException(httpStatus: 503),
+    const SocketException('https://secret-host/token'),
+    TimeoutException('https://secret-host/token'),
+  ]) {
+    test(
+      'HTTP display typed pending $error still stops with connection outcome',
+      () async {
+        await enqueue([_old, _mine]);
+        final logs = <String>[];
+        final sub = SyncEngine.events.listen((e) => logs.add(e.message));
+        addTearDown(sub.cancel);
+        var calls = 0;
+        StandaloneApiService.detailForTest = (_) async {
+          calls++;
+          throw error;
+        };
+        final summary = await run();
+        await Future<void>.delayed(Duration.zero);
+        expect(calls, 1);
+        expect(await queue(), [_old.number, _mine.number]);
+        expect(summary.message, contains('연결하지 못했어요'));
+        if (error is AuthTemporarilyUnavailableException) {
+          expect(summary.message, endsWith('(${error.httpStatus})'));
+        } else {
+          expect(summary.message, isNot(matches(r'\(\d{3}\)$')));
+        }
+        expect(logs.join('\n'), isNot(contains('secret-host')));
+      },
+    );
+  }
+
+  test(
+    'HTTP display pending list fallback keeps its outcome but shows the response code',
+    () async {
+      await seed(_mine);
+      await StandalonePendingQueueStore.append([_old.number, _mine.number]);
+      StandaloneApiService.listForTest = (_, _) async =>
+          throw const OfficialApiException(
+            operation: OfficialApiOperation.list,
+            httpStatus: 503,
+          );
+      final fetched = <String>[];
+      StandaloneApiService.detailForTest = (id) async {
+        fetched.add(id);
+        throw StateError('must not fetch');
+      };
+      final summary = await run();
+      expect(summary.message, contains('이번에는 고른 신고를 확인하지 못했어요'));
+      expect(summary.message, endsWith('(503)'));
+      expect(fetched, isEmpty);
+      expect(await queue(), [_old.number, _mine.number]);
+    },
+  );
+
   for (final native in [false, true]) {
     test(
       'notFound skips to the next report, retaining the missing report (native=$native)',

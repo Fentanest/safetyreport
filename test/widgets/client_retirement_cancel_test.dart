@@ -118,6 +118,24 @@ void main() {
     expect(provider.resets, 0);
   }
 
+  for (final status in [401, 403, 429, 503]) {
+    testWidgets(
+      'HTTP connection failure $status is visible on retirement retry screen',
+      (tester) async {
+        ClientRetirementScreen.connectionCheckOverride = (url, _) async =>
+            ServerConnectionResult.httpError(
+              normalizedUrl: url,
+              statusCode: status,
+            );
+        await open(tester);
+        expect(find.text('서버 오류가 났어요. ($status)'), findsOneWidget);
+        expect(find.text('다시 시도'), findsOneWidget);
+        expect(find.text('나중에 하기'), findsOneWidget);
+        await unchanged();
+      },
+    );
+  }
+
   for (final stage in ['connection', 'download', 'detect', 'preflight']) {
     testWidgets(
       'cancel $stage ignores late success and preserves existing data',

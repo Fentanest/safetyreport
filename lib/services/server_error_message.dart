@@ -113,3 +113,43 @@ String officialLoginRejectionMessage(String reason) =>
     RegExp(r'[가-힣]').hasMatch(reason)
     ? reason
     : '아이디 또는 비밀번호를 확인해 주세요. 계속 로그인할 수 없으면 안전신문고에서 계정 상태를 확인해 주세요.';
+
+/// 표시용 상태만 운반한다. 분류·재시도 판단은 원래 예외 종류가 맡는다.
+abstract interface class UserFacingError {
+  String get userMessage;
+  int? get httpStatus;
+}
+
+/// 실제 응답이 있을 때만 HTTP 상태를 뒤에 붙인다. 중지·연결 실패에는 추정하지 않는다.
+String httpStatusMessage(
+  String message,
+  int? status, {
+  Iterable<int> statuses = const [],
+}) {
+  final codes = <int>{
+    ?status,
+    ...statuses,
+  }.where((s) => s >= 100 && s <= 599).toList()..sort();
+  if (codes.isEmpty) return message;
+  final previous = RegExp(r' \((\d{3}(?:·\d{3})*)\)$').firstMatch(message);
+  if (previous != null) {
+    codes.addAll(previous.group(1)!.split('·').map(int.parse));
+    message = message.substring(0, previous.start);
+  }
+  final merged = codes.where((s) => s >= 100 && s <= 599).toSet().toList()
+    ..sort();
+  return '$message (${merged.join('·')})';
+}
+
+String userErrorMessage(Object error, {required String fallback}) {
+  if (error is UserFacingError) {
+    return httpStatusMessage(error.userMessage, error.httpStatus);
+  }
+  final text = error is FormatException
+      ? error.message
+      : error.toString().replaceFirst('Exception: ', '');
+  return koreanServerText(text, fallback: fallback);
+}
+
+int? errorHttpStatus(Object error) =>
+    error is UserFacingError ? error.httpStatus : null;
