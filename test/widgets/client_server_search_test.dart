@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/services/api_service.dart';
+import 'package:safetyreport/services/network_request_exception.dart';
 import 'package:safetyreport/services/server_contract.dart';
 import 'package:safetyreport/services/performance_trace.dart';
 import 'package:safetyreport/widgets/local_paged_report_list.dart';
@@ -346,11 +347,25 @@ void main() {
         await expectLater(
           p.supportsServerSearch(),
           throwsA(
-            isA<Exception>().having(
-              (e) => e.toString(),
-              'cause',
-              contains('TimeoutException: synthetic'),
-            ),
+            isA<NetworkRequestException>()
+                .having(
+                  (e) => e.cause,
+                  'cause',
+                  isA<TimeoutException>().having(
+                    (e) => e.message,
+                    'diagnostic message',
+                    'synthetic',
+                  ),
+                )
+                .having(
+                  (e) => e.toString(),
+                  'user message',
+                  allOf(
+                    contains('인터넷 연결을 확인하고 다시 시도해 주세요.'),
+                    isNot(contains('TimeoutException')),
+                    isNot(contains('synthetic')),
+                  ),
+                ),
           ),
         );
         expect(calls, 5);

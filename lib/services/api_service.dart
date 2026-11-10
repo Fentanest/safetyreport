@@ -15,6 +15,7 @@ import 'file_storage.dart';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
+import 'package:flutter/foundation.dart' show debugPrint;
 
 import '../models/report.dart';
 import '../models/report_filter.dart';
@@ -184,8 +185,9 @@ class ApiService {
         await Future.delayed(const Duration(seconds: mobileRetryDelaySeconds));
       }
     }
+    debugPrint('[api] request_retry_exhausted: $lastError');
     throw NetworkRequestException(
-      '네트워크 오류로 $mobileMaxRetryAttempts번 다시 시도했지만 실패했어요: $lastError',
+      '네트워크 연결 문제로 $attempts번 시도했지만 연결하지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요.',
       cause: lastError,
     );
   }
@@ -228,8 +230,9 @@ class ApiService {
         await Future.delayed(const Duration(seconds: mobileRetryDelaySeconds));
       }
     }
+    debugPrint('[api] multipart_retry_exhausted: $lastError');
     throw NetworkRequestException(
-      '네트워크 오류로 업로드를 $mobileMaxRetryAttempts번 다시 시도했지만 실패했어요: $lastError',
+      '네트워크 연결 문제로 자료를 보내지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요.',
       cause: lastError,
     );
   }

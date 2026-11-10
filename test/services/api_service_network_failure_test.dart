@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:safetyreport/services/api_service.dart';
 import 'package:safetyreport/services/network_request_exception.dart';
@@ -24,6 +25,12 @@ void main() {
           addTearDown(() => dir.deleteSync(recursive: true));
           final file = File('${dir.path}/fixture.db')
             ..writeAsStringSync('fixture');
+          final logs = <String>[];
+          final previousPrint = debugPrint;
+          debugPrint = (message, {wrapWidth}) {
+            if (message != null) logs.add(message);
+          };
+          addTearDown(() => debugPrint = previousPrint);
           Object? failure;
           var attempts = 0;
           final operation = http.runWithClient(
@@ -51,6 +58,9 @@ void main() {
           expect(attempts, mobileMaxRetryAttempts, reason: '$failure');
           expect(failure, isA<NetworkRequestException>());
           expect((failure as NetworkRequestException).cause, same(cause));
+          expect(failure.toString(), isNot(contains(cause.toString())));
+          expect(failure.toString(), contains('인터넷 연결을 확인하고 다시 시도해 주세요.'));
+          expect(logs.join('\n'), contains(cause.toString()));
         },
       );
     }
