@@ -13,7 +13,7 @@
 | 실제 두 Flutter engine destroyContext, txn/cursor/raw와 독립 fstat 관측 | **1 PASS**, 최신 재실행 | `engine-xctest-r5-second.log` |
 | 실제 두 engine, published 교환의 borrowed transaction close→exchange adopt | **1 PASS**, borrowed close receipt 이후 adopt·dataset·반복 복구 | `engine-xctest-r5-second.log` |
 | 외부 앱 SIGKILL 14경계, 재시작 | **14 PASS**, 각 경계 카나리아 PASS | `simulator-kills-r5-third.log`, `simulator-kills/results.json`, `r5-guard.jsonl` |
-| iPhone/iPad 실제 main→Demo→대시보드 및 framebuffer | **NOT_RUN**, 실행/캡처 도구 준비 | `ios_demo_dashboard_test.dart`, `tool/ios_s1/capture_demo.py` |
+| iPhone/iPad 실제 main→Demo→대시보드 및 framebuffer | **각1 PASS**, 합성100건/integrity=ok/실제캡처 | `demo-iphone-r5-third.log`, `demo-ipad-r5.log`, `demo/*-proof.json` |
 | native C ASan/UBSan·SDK compile·ABI/errno/OFD/receipt/claim/owned tree | 앞선 실행 PASS, 새 실행은 host 프로세스 U 상태로 완료 전 | `ios-owned-scope-native-final.log`, `native-sdk-final.log` |
 | 실제 파일 worker/creator kill·독립 inode/FD 관측·orphan FD close | PASS | `processed-stage-worker.log` |
 | Android/Linux 구현·SQLite C bytes 비교 | **121파일 동일**, 기준0e4f0010 | `final-platform-bytes.json` |
@@ -139,4 +139,11 @@ r5 완료 ACK 수정 뒤 외부 kill 전체 **14 PASS**. 매 경계마다 실제
 r5 engine_host 재실행은 **2 XCTest PASS/실패0** (`engine-xctest-r5-second.log`, **TEST SUCCEEDED**, wrapper종료0/카나리아PASS). 첫 실행은 fixture의 prepared 복사 권한 누락으로 database_exchange_required를 정상 거절했다. fixture를 WAL checkpoint/DELETE 후 정상 withExchange(prepared) 복사로 수정했다. 제품 admission을 완화하지 않았다. 두 시험 진입점 Dart analyze도0이다(`r5-host-analyze.log`).
 
 
-r5 iPhone 실제 main→Demo는 Documents 직하 DB의 lock 키 `./name` 대 `name` 불일치를 찾아냈다(`demo/iphone-failed` 대신 실패 원문은 `r5-demo-iphone-sqlite-failure.log`). 파생 키만 normalize하여 동일 coordinator 예약을 찾도록 고쳤으며 rootDevice/rootInode/owner/host/resource/role/kind 및 dbCheck는 모두 유지한다. 수정 뒤 iPhone Demo **1 PASS**, 합성 신고100건, integrity=ok, 실제 캡처 `demo/iphone-dashboard.png`/`demo/iphone-proof.json` (`demo-iphone-r5-third.log`). analyze0. 첫 감시 ps5초 timeout은 카나리아 정상 확인 후 자기시험그룹을 정리했고 실패로 보존했다.
+r5 iPhone 실제 main→Demo는 Documents 직하 DB의 lock 키 `./name` 대 `name` 불일치를 찾아냈다(실패 요약은 `r5-demo-iphone-sqlite-failure.log`; 재실행으로 내부 `demo/iphone.log`는 성공 로그로 덮였으며 요약을 원문 로그로 보지 않는다). 파생 키만 normalize하여 동일 coordinator 예약을 찾도록 고쳤으며 rootDevice/rootInode/owner/host/resource/role/kind 및 dbCheck는 모두 유지한다. 수정 뒤 iPhone Demo **1 PASS**, 합성 신고100건, integrity=ok, 실제 캡처 `demo/iphone-dashboard.png`/`demo/iphone-proof.json` (`demo-iphone-r5-third.log`). analyze0. 첫 감시 ps5초 timeout은 카나리아 정상 확인 후 자기시험그룹을 정리했고 실패로 보존했다.
+
+
+## 실제 Demo 캡처
+
+두 Simulator 모두 기본 Documents 경로의 Demo DB, 합성 신고100건, integrity=ok를 확인한 후 host가 실제 framebuffer를 캡처했다. mock 화면이나 생성 시안이 아니다. 두 캡처를 직접 확인했다. 전체 analyze 지적0(`analyze-r5-final.log`).
+
+[iPhone 대시보드](assets/2026-11-12-ios-s1/iphone-dashboard.png) · [iPad 대시보드](assets/2026-11-12-ios-s1/ipad-dashboard.png)

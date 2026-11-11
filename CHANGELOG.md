@@ -1,3 +1,7 @@
+## 2026-11-12 — IOS-S1 iPhone·iPad 실제 Demo 캡처
+
+- 두 Simulator에서 실제 main 진입점의 Demo 버튼으로 대시보드에 진입했다. Demo DB integrity=ok·합성 신고100건을 확인하고 host framebuffer를 캡처해 검수 문서에 보존했다. 전체 flutter analyze 지적0이다.
+
 ## 2026-11-12 — IOS-S1 Documents 직하 DB 예약 키 수정
 
 - Documents 바로 아래의 DB를 열 때 helper가 `./name.lock`, coordinator가 `name.lock`로 비교하여 sqlite_reservation_root_identity로 거절되던 문제를 고쳤다. 파생 root-relative lock 키만 정규화하고 root inode·owner·host·reservation 검사는 그대로 유지했다.
