@@ -1,3 +1,7 @@
+## 2026-11-12 — IOS-S1 최신 제품 저장 시나리오 전수
+
+- 최신 소스에서 원래9파일의 본문·assertions를 유지한 generated88개를 다시 생성해 iPad 제품 backend에서 **88 PASS/실패0/skip0**를 확인했다. 종료 후 gh 카나리아도 통과했다.
+
 ## 2026-11-12 — IOS-S1 실제 두 engine 최신 검증
 
 - borrowed exchange fixture의 prepared 사본은 WAL checkpoint/DELETE 후 정상 withExchange 권한으로 만든다. 제품의 database_exchange_required 보호는 유지했다.

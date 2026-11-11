@@ -7,8 +7,8 @@
 | 실행 | 결과 | 로컬 원본 증거 (`.agent-runs/ios-s1/`) |
 |---|---|---|
 | Mac 기존 저장 전수, 실제 Darwin 파일 IO/OFD + 원래 helper/ledger fixture | 64파일 **443 PASS**, 실패/skip 0 | `storage-host-final-verified.jsonl`, `host-suite-results.json` |
-| iPad 제품 backend, 기존 변환·복원·격리·교환 assertions 그대로 | 9파일 **88 PASS** | `ios-semantic-product-sixth.log` |
-| 같은 실행의 제품 core | **12 PASS**, 위와 합계100 | `ios-semantic-product-sixth.log` |
+| iPad 제품 backend, 기존 변환·복원·격리·교환 assertions 그대로 | 최신 소스 9파일 **88 PASS**, 실패/skip0 | `ios-generated-r5.log`, `generated-r5.log` |
+| 앞선 실행의 제품 core | **12 PASS**, 최신88 재실행과 별도 | `ios-semantic-product-sixth.log` |
 | 추가 부모 journal/actual archive path/query-close + FULL VFS 오류 | core12+VFS1 **13 PASS** | `ios-sql-path-final-product.log` |
 | 실제 두 Flutter engine destroyContext, txn/cursor/raw와 독립 fstat 관측 | **1 PASS**, 최신 재실행 | `engine-xctest-r5-second.log` |
 | 실제 두 engine, published 교환의 borrowed transaction close→exchange adopt | **1 PASS**, borrowed close receipt 이후 adopt·dataset·반복 복구 | `engine-xctest-r5-second.log` |
@@ -18,7 +18,7 @@
 | 실제 파일 worker/creator kill·독립 inode/FD 관측·orphan FD close | PASS | `processed-stage-worker.log` |
 | Android/Linux 구현·SQLite C bytes 비교 | **121파일 동일**, 기준0e4f0010 | `final-platform-bytes.json` |
 
-`ios-semantic-product-sixth.log`의88개 실행 뒤 부모 family의 pending journal/quarantine 보호를 더했고, 그 분기는 최신13개 제품 시험으로 확인했다. 같은88개를 최신 소스에서 재실행한 결과로 혼동하지 않는다.
+부모 family의 pending journal/quarantine 보호는13개 제품 시험으로 확인했다. r5는 해당 보호가 포함된 최신 소스에서 원래9파일88개를 다시 생성해 전부 통과했다. core12개와 추가 VFS1개는 앞선 실행 증거로 구분한다.
 
 Mac late-request fixture는 FULL sync가 helper의 정상 idle grace를 넘기는 경우가 있어 그 시험 동안 일반 ping으로 같은 endpoint를 유지한다. assert/lease/receipt/retire 정책은 변경하지 않았다. 보강 전 재실행의442 PASS/1 FAIL도 `storage-host-final-regression.jsonl`에 남긴다. 보강 후 해당8 PASS(`late-endpoint-host.jsonl`), 전체443 PASS다.
 
