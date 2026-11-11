@@ -1,3 +1,8 @@
+## 2026-11-12 — IOS-S1 Documents 직하 DB 예약 키 수정
+
+- Documents 바로 아래의 DB를 열 때 helper가 `./name.lock`, coordinator가 `name.lock`로 비교하여 sqlite_reservation_root_identity로 거절되던 문제를 고쳤다. 파생 root-relative lock 키만 정규화하고 root inode·owner·host·reservation 검사는 그대로 유지했다.
+- 실제 iPhone main→Demo→대시보드에서 합성 신고100건, Demo DB integrity=ok, 실제 framebuffer 캡처를 확인했다. 해당 iOS 코드 analyze 지적0. iPad 및 최신 제품 회귀는 이어서 실행한다.
+
 ## 2026-11-12 — IOS-S1 최신 제품 저장 시나리오 전수
 
 - 최신 소스에서 원래9파일의 본문·assertions를 유지한 generated88개를 다시 생성해 iPad 제품 backend에서 **88 PASS/실패0/skip0**를 확인했다. 종료 후 gh 카나리아도 통과했다.

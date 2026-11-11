@@ -137,3 +137,6 @@ r5 완료 ACK 수정 뒤 외부 kill 전체 **14 PASS**. 매 경계마다 실제
 
 
 r5 engine_host 재실행은 **2 XCTest PASS/실패0** (`engine-xctest-r5-second.log`, **TEST SUCCEEDED**, wrapper종료0/카나리아PASS). 첫 실행은 fixture의 prepared 복사 권한 누락으로 database_exchange_required를 정상 거절했다. fixture를 WAL checkpoint/DELETE 후 정상 withExchange(prepared) 복사로 수정했다. 제품 admission을 완화하지 않았다. 두 시험 진입점 Dart analyze도0이다(`r5-host-analyze.log`).
+
+
+r5 iPhone 실제 main→Demo는 Documents 직하 DB의 lock 키 `./name` 대 `name` 불일치를 찾아냈다(`demo/iphone-failed` 대신 실패 원문은 `r5-demo-iphone-sqlite-failure.log`). 파생 키만 normalize하여 동일 coordinator 예약을 찾도록 고쳤으며 rootDevice/rootInode/owner/host/resource/role/kind 및 dbCheck는 모두 유지한다. 수정 뒤 iPhone Demo **1 PASS**, 합성 신고100건, integrity=ok, 실제 캡처 `demo/iphone-dashboard.png`/`demo/iphone-proof.json` (`demo-iphone-r5-third.log`). analyze0. 첫 감시 ps5초 timeout은 카나리아 정상 확인 후 자기시험그룹을 정리했고 실패로 보존했다.

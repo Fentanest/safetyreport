@@ -152,9 +152,15 @@ final class _DarwinHandler implements transport.SqfliteFfiHandler {
       late final int mainLease;
       {
         final identity = await io.rootIdentity();
-        final lock = p.join(
-          p.dirname(relative),
-          '${match?[1] ?? p.basename(canonical)}.file-storage-connection.lock',
+        // A database directly in Documents has dirname '.'. The coordinator
+        // stores normalized root-relative paths, so './name' is a different
+        // key even though it names the same file. Keep the exact identity and
+        // owner/host/resource checks; normalize only this derived lock key.
+        final lock = p.normalize(
+          p.join(
+            p.dirname(relative),
+            '${match?[1] ?? p.basename(canonical)}.file-storage-connection.lock',
+          ),
         );
         final snapshot = (await io.coordinate(owner, 'snapshot', {}))! as Map;
         final ownerName =
