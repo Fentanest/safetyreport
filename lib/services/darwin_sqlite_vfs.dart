@@ -87,7 +87,7 @@ final class DarwinSqliteVfs {
   static String _family(String path) {
     final plain = path.replaceFirst(RegExp(r'-(wal|shm|journal)$'), '');
     final match = RegExp(
-      r'^(.+?\.db)(?:[.].*|-(?:wal|shm|journal))?$',
+      r'^(.+?\.db)(?:[.].*|-(?:wal|shm|journal)(?:[.].*)?)?$',
     ).firstMatch(p.basename(plain));
     return match == null ? plain : p.join(p.dirname(plain), match[1]!);
   }

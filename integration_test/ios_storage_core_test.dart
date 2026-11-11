@@ -475,4 +475,68 @@ void main() {
       }
     },
   );
+  testWidgets('a drain with no connection never closes a later fresh DB', (
+    tester,
+  ) async {
+    await BundledSqlite.initialize();
+    final tree = await DatabaseFiles.temporary('empty-drain-');
+    final path = '${tree.path}/fresh.db';
+    final previous = DatabaseStorage.onDrain;
+    var called = 0;
+    DatabaseStorage.onDrain = (family) async {
+      if (family == path) called++;
+    };
+    try {
+      await DatabaseStorage.withExchange(path, () async {});
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(
+        called,
+        0,
+        reason: 'the drain itself is not a connection to close',
+      );
+      final db = await openAppDatabase(path, singleInstance: false);
+      try {
+        await db.execute('CREATE TABLE proof(value TEXT)');
+        await expectLater(
+          DatabaseFiles.requireStandaloneFile(path),
+          throwsA(anything),
+        );
+      } finally {
+        await db.close();
+      }
+      await DatabaseFiles.requireStandaloneFile(path);
+    } finally {
+      DatabaseStorage.onDrain = previous;
+      await DatabaseFiles.remove(tree, recursive: true);
+    }
+  });
+  testWidgets('SQL target preflight exports no file mutation authority', (
+    tester,
+  ) async {
+    await BundledSqlite.initialize();
+    final root = await (await getApplicationSupportDirectory()).createTemp(
+      'sql-preflight-',
+    );
+    final path = '${root.path}/new.db';
+    try {
+      await DatabaseFiles.validateTarget(path);
+      await expectLater(
+        DatabaseFiles.writeBytes(File(path), [1, 2, 3]),
+        throwsStateError,
+      );
+      expect(await File(path).exists(), isFalse);
+      final db = await openAppDatabase(path, singleInstance: false);
+      await db.execute('CREATE TABLE proof(value TEXT)');
+      await db.close();
+      final alias = Link('${root.path}/alias.db');
+      await alias.create(path);
+      await expectLater(
+        DatabaseFiles.validateTarget(alias.path),
+        throwsA(anything),
+      );
+      await alias.delete();
+    } finally {
+      await root.delete(recursive: true);
+    }
+  });
 }

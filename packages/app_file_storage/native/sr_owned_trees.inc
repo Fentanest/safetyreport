@@ -36,8 +36,31 @@ static int file_gate_contains(const char *base, const char *path) {
   if (strncmp(base, path, n)) return 0;
   return !strcmp(path+n, ".file-storage-part") || !strcmp(path+n, ".file-storage-write") || !strcmp(path+n, ".tmp");
 }
+static int database_gate_contains(const char *base,const char *path) {
+  size_t n=strlen(base);
+  if(strncmp(base,path,n))return 0;
+  if(!path[n] || path[n]=='.')return 1;
+  for(const char **suffix=(const char *[]){"-wal","-shm","-journal",NULL};*suffix;suffix++) {
+    size_t sn=strlen(*suffix);
+    if(!strncmp(path+n,*suffix,sn) && (!path[n+sn] || path[n+sn]=='.'))return 1;
+  }
+  return 0;
+}
+static char *database_gate_name(const char *name) {
+  char *scope=strdup(name);if(!scope)return NULL;
+  char *leaf=strrchr(scope,'/');leaf=leaf?leaf+1:scope;
+  for(char *p=leaf;(p=strstr(p,".db"));p++) {
+    if(!p[3] || p[3]=='.') {p[3]=0;break;}
+    const char *tail=p+3;
+    if(!strncmp(tail,"-wal",4) || !strncmp(tail,"-shm",4) || !strncmp(tail,"-journal",8)) {
+      size_t sn=!strncmp(tail,"-journal",8)?8:4;
+      if(!tail[sn] || tail[sn]=='.'){p[3]=0;break;}
+    }
+  }
+  return scope;
+}
 static int gate_contains(sr_tree_gate *g, const char *path) {
-  return g->directory ? beneath(g->path, path) : file_gate_contains(g->path, path);
+  return g->directory ? beneath(g->path, path) : g->mode==1 ? database_gate_contains(g->path,path) : file_gate_contains(g->path, path);
 }
 static int same_root_id(sr_identity *root, uint64_t device, uint64_t inode) {
   return root->device == device && root->inode == inode;
@@ -141,14 +164,14 @@ int32_t sr_tree_create(uint64_t owner, uint64_t root, const uint8_t *parent_path
 static int overlap(sr_tree_gate *a,const char *path,int directory) {
   return gate_contains(a,path) || (directory && beneath(path,a->path));
 }
-static int no_live_resources(uint64_t root_id,sr_identity *root,const char *name,int directory) {
+static int no_live_resources(uint64_t root_id,sr_identity *root,const char *name,int directory,int database) {
   for(sr_lease *l=leases;l;l=l->next) {
     if(!l->live || !l->slot || !same_root_id(root,l->slot->root_identity.device,l->slot->root_identity.inode)) continue;
     const char *path=l->slot->path;
     size_t n=strlen(path),sn=strlen(".file-storage-connection.lock");
     char plain[PATH_MAX];memcpy(plain,path,n+1);
     if(n>=sn && !strcmp(plain+n-sn,".file-storage-connection.lock")) plain[n-sn]=0;
-    if(directory?beneath(name,plain):file_gate_contains(name,plain)) return EBUSY;
+    if(directory?beneath(name,plain):database?database_gate_contains(name,plain):file_gate_contains(name,plain)) return EBUSY;
   }
   int fd,error=pin(root_id,1,&fd);if(error) return error;
   char base[PATH_MAX];if(fcntl(fd,F_GETPATH,base)) error=errno;
@@ -159,7 +182,7 @@ static int no_live_resources(uint64_t root_id,sr_identity *root,const char *name
   for(sr_handle_entry *h=handles;h;h=h->next) {
     char actual[PATH_MAX];
     if(fcntl(h->fd,F_GETPATH,actual)) { error=EBUSY;break; }
-    if(directory?beneath(full,actual):file_gate_contains(full,actual)) { error=EBUSY;break; }
+    if(directory?beneath(full,actual):database?database_gate_contains(full,actual):file_gate_contains(full,actual)) { error=EBUSY;break; }
   }
   pthread_mutex_unlock(&handles_mutex);return error;
 }
@@ -236,9 +259,8 @@ int32_t sr_tree_begin(uint64_t owner,uint64_t root,const uint8_t *path,uint64_t 
     }
   }
   if(!error) {
-    const char *scope=mode==1 && t?t->path:name;
-    g->directory=mode!=4;
-    g->path=strdup(scope);if(!g->path) error=ENOMEM;
+    g->directory=mode==2 || mode==3;
+    g->path=mode==1?database_gate_name(name):strdup(name);if(!g->path) error=ENOMEM;
     g->root_device=ri.device;g->root_inode=ri.inode;g->owner=owner;g->mode=(int)mode;
   }
   if(!error) for(sr_tree_gate *other=tree_gates;other;other=other->next) {
@@ -251,7 +273,7 @@ int32_t sr_tree_begin(uint64_t owner,uint64_t root,const uint8_t *path,uint64_t 
     if(!same_root_id(&ri,a->root_device,a->root_inode)) continue;
     if(mode==3 && (beneath(a->path,g->path) || beneath(g->path,a->path))) {error=EBUSY;break;}
   }
-  if(!error) error=no_live_resources(root,&ri,g->path,g->directory);
+  if(!error) error=no_live_resources(root,&ri,g->path,g->directory,g->mode==1);
   if(!error && coordinator_id==UINT64_MAX) error=EOVERFLOW;
   if(!error) {
     g->id=coordinator_id++;g->next=tree_gates;tree_gates=g;*out=g->id;
@@ -270,7 +292,7 @@ int32_t sr_tree_end(uint64_t owner,uint64_t root,uint64_t id) {
     else if(g->busy) error=EBUSY;
     else { sr_identity ri;error=sr_stat(root,&ri);
       if(!error && !same_root_id(&ri,g->root_device,g->root_inode))error=ESTALE;
-      if(!error)error=no_live_resources(root,&ri,g->path,g->directory);
+      if(!error)error=no_live_resources(root,&ri,g->path,g->directory,g->mode==1);
     }
     if(!error) {*p=g->next;free(g->path);free(g);}
   }

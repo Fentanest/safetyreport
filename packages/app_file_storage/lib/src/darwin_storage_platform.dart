@@ -114,7 +114,7 @@ final class DarwinStoragePlatform implements StoragePlatform {
   String _family(String path) {
     final name = p.basename(path);
     final match = RegExp(
-      r'^(.+?\.db)(?:[.].*|-(?:wal|shm|journal))?$',
+      r'^(.+?\.db)(?:[.].*|-(?:wal|shm|journal)(?:[.].*)?)?$',
     ).firstMatch(name);
     return match == null ? path : p.join(p.dirname(path), match[1]!);
   }
@@ -226,6 +226,47 @@ final class DarwinStoragePlatform implements StoragePlatform {
       return bytes.takeBytes();
     } finally {
       await io.close(h);
+    }
+  });
+
+  /// Read-only preflight for a SQL-built private snapshot. This grants no
+  /// file mutation permit: the subsequent SQLite open independently acquires
+  /// the owner/helper reservation and connection/activity leases.
+  Future<void> validateSqliteTarget(String path) => admitted(() async {
+    final (root, canonical) = await _resolve(path);
+    if (p.equals(root.canonical, canonical)) {
+      throw StateError('database_root_operation');
+    }
+    await _checkedPath(root, canonical, missing: true);
+  });
+
+  /// A prepared input is a closed immutable file, not a mutation of the live
+  /// destination. Inspect sidecars through checked read FDs without granting
+  /// it the destination exchange's file-write authority.
+  Future<void> requireStandalone(String path) => admitted(() async {
+    final (root, canonical) = await _resolve(path);
+    final rows = await _rows(root, _family(canonical), await _owner());
+    if (rows.any((row) => row['kind'] == 1 || row['kind'] == 7)) {
+      throw StateError('database_input_still_open');
+    }
+    final io = await _worker(root);
+    for (final suffix in ['-wal', '-shm', '-journal']) {
+      final relative = p.relative(canonical + suffix, from: root.canonical);
+      int handle;
+      try {
+        handle = await io.open(relative, DarwinFileIo.readOnly);
+      } on DarwinStorageException catch (error) {
+        if (error.errno == 2) continue;
+        rethrow;
+      }
+      try {
+        if ((await io.identity(handle)).size != 0) {
+          throw StateError('자료 저장이 끝난 뒤 다시 시도해 주세요.');
+        }
+        await io.matches(relative, handle);
+      } finally {
+        await io.close(handle);
+      }
     }
   });
 
@@ -448,7 +489,7 @@ final class DarwinStoragePlatform implements StoragePlatform {
       }
       final token = arguments['token'];
       final context = token is String ? _tokens[token] : null;
-      if (context == null) {
+      Future<String> ownedPermit() async {
         if (darwinTreePermits.isEmpty) {
           throw StateError('database_exchange_required');
         }
@@ -460,6 +501,8 @@ final class DarwinStoragePlatform implements StoragePlatform {
         await _checkedPath(root, path, missing: true);
         return path;
       }
+
+      if (context == null) return ownedPermit();
       final scopeFamily = context.$2;
       final rows = await _rows(context.$1, scopeFamily, owner);
       if (!rows.any(
@@ -475,10 +518,12 @@ final class DarwinStoragePlatform implements StoragePlatform {
       final base = p.basename(scopeFamily);
       if (!(relative == base ||
           relative.startsWith('$base.') ||
-          ['-wal', '-shm', '-journal'].any((s) => relative == base + s) ||
+          ['-wal', '-shm', '-journal'].any(
+            (s) => relative == base + s || relative.startsWith('$base$s.'),
+          ) ||
           relative == 'backups' ||
           relative.startsWith('backups/pre-rebuild-'))) {
-        throw StateError('database_file_scope');
+        return ownedPermit();
       }
       await _checkedPath(root, path, missing: true);
       return path;
@@ -554,7 +599,7 @@ final class DarwinStoragePlatform implements StoragePlatform {
     if (method == 'dbDrain') {
       final rows = await _rows(root, family, owner);
       final owners = rows
-          .where((r) => r['state'] == 0)
+          .where((r) => r['state'] == 0 && (r['kind'] == 1 || r['kind'] == 7))
           .map((r) => r['owner'] as String)
           .toSet();
       for (final target in owners) {

@@ -1104,6 +1104,11 @@ class LocalDbService {
 
     if (await DatabaseStorage.isExclusive(sourcePath)) {
       await copy();
+    } else if (Platform.isIOS) {
+      // The source is read through one managed SQLite read transaction, which
+      // pins its snapshot/connection without draining live WAL readers. Only
+      // the destination is physically replaced and needs an exchange lease.
+      await DatabaseStorage.withExchange(target, copy);
     } else {
       if (_db != null &&
           File(_db!.path).absolute.path == File(sourcePath).absolute.path) {

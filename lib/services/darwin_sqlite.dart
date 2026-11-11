@@ -147,7 +147,7 @@ final class _DarwinHandler implements transport.SqfliteFfiHandler {
         throw StateError('sqlite_helper_reservation_required');
       }
       final match = RegExp(
-        r'^(.+?\.db)(?:[.].*|-(?:wal|shm|journal))?$',
+        r'^(.+?\.db)(?:[.].*|-(?:wal|shm|journal)(?:[.].*)?)?$',
       ).firstMatch(p.basename(canonical));
       late final int mainLease;
       {

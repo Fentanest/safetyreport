@@ -1,3 +1,11 @@
+## 2026-11-12 — IOS-S1 제품 변환 경로의 admission 보강
+
+- 연결이 없는 drain 자체를 닫기 요청 대상으로 세던 Darwin dispatch를 고쳤다. 실제 connection/borrowed owner에게만 요청하여 이후 만들어진 새 LocalDbService DB를 뒤늦게 닫지 않는다.
+- owned-tree mutation은 해당 DB family만 막고 전체 tree 정리는 모든 자식을 기다린다. 서로 다른 family의 교환과 스냅샷 쓰기가 불필요하게 충돌하지 않으며 WAL/SHM/journal archive 이름도 같은 보호 범위에 둔다.
+- iOS SQL snapshot target의 사전 검증은 checked root/no-follow 검사이며 파일 쓰기 권한을 남기지 않는다. 실제 SQLite open은 별도 owner/helper reservation과 connection/activity를 받아야 한다. immutable input의 sidecar 검사는 checked read FD로 수행하고 열린 입력은 거절한다.
+- iOS 일관 사본은 managed SQLite read transaction으로 live WAL의 값을 읽고 물리적으로 교체하는 목적지만 exchange로 보호한다. 교환 복구 hash도 checked worker에서 읽는다. Android/Linux 경로는 기존 분기를 유지했다.
+- 제품 iPad core **11 PASS**(ios-semantic-product-fifth.log의 첫 target), native/SDK 계약 PASS(ios-owned-scope-native-final.log). 실제 LocalDbService 초기화·WAL-only snapshot·격리·복원/변환의 기존 assertions를 재사용한 제품 전수 포팅은 진행 중이다.
+
 ## 2026-11-12 — IOS-S1 Mac 저장 전수 시험 포팅
 
 - 명시적인 Mac 시험 driver가 기존 host/fake-native ledger 시나리오의 파일 IO·동기화·OFD를 Darwin C 코어로 실행한다. 제품 driver와 실제 2-engine owner/receipt 시험을 대체하지 않는다. 별도 isolate의 driver 초기화, canonical OS temporary fixture, Mac stat/SIGKILL child 실행을 연결했다. Android bridge spy와 Linux 제품 구현은 그대로다.

@@ -16,6 +16,11 @@ class DatabaseFiles {
   static Future<File> _path(String path, {bool read = false}) async =>
       File(await DatabaseStorage.validateFile(path, read: read));
   static Future<void> validateTarget(String path) async {
+    if (Platform.isIOS) {
+      return (storagePlatform() as DarwinStoragePlatform).validateSqliteTarget(
+        path,
+      );
+    }
     await DatabaseStorage.validateFile(path);
   }
 
@@ -87,6 +92,11 @@ class DatabaseFiles {
   /// Prepared input is an immutable, closed private snapshot supplied by the
   /// caller. Reject an obvious WAL/hot-journal dependency rather than omit it.
   static Future<void> requireStandaloneFile(String path) async {
+    if (Platform.isIOS) {
+      return (storagePlatform() as DarwinStoragePlatform).requireStandalone(
+        path,
+      );
+    }
     for (final suffix in ['-wal', '-shm', '-journal']) {
       final side = File(await DatabaseStorage.validateFile(path + suffix));
       if (await side.exists() && await side.length() != 0) {

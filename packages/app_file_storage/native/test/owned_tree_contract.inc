@@ -17,6 +17,18 @@ static void owned_tree_contract(uint64_t root,const char *absolute_root) {
   coordinator_busy(sr_lease_acquire(other,root,BYTES(lock),SR_CONNECTION,0,&denied));
   coordinator_busy(sr_io_worker_open(other_worker,root,BYTES(file),SR_READ,&denied));
   OK(sr_io_worker_close(worker,h));OK(sr_tree_end(owner,root,gate));OK(sr_tree_end(owner,root,gate));
+  // A mutation of another owned DB family must not inherit the whole tree's
+  // exclusion scope or deadlock against this family's valid exchange.
+  uint64_t drain,exchange,second_gate;
+  OK(sr_lease_acquire(owner,root,BYTES(lock),SR_DRAIN,0,&drain));
+  OK(sr_lease_acquire(owner,root,BYTES(lock),SR_EXCHANGE,drain,&exchange));
+  char second[PATH_MAX];snprintf(second,sizeof(second),"%s/second.db",tree);
+  OK(sr_tree_begin(owner,root,BYTES(second),1,NULL,0,&second_gate));
+  OK(sr_io_worker_open_permitted(worker,root,BYTES(second),SR_CREATE_EXCLUSIVE,&second_gate,1,&h));
+  OK(sr_write(h,header,sizeof(header)));OK(sr_io_worker_close(worker,h));
+  coordinator_busy(sr_tree_begin(owner,root,BYTES(tree),2,NULL,0,&denied));
+  OK(sr_tree_end(owner,root,second_gate));
+  OK(sr_lease_release(owner,exchange));OK(sr_lease_release(owner,drain));
   OK(sr_lease_acquire(owner,root,BYTES(lock),SR_CONNECTION,0,&connection));
   coordinator_busy(sr_tree_begin(owner,root,BYTES(tree),2,NULL,0,&denied));
   OK(sr_lease_release(owner,connection));
