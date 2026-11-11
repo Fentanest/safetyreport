@@ -1,3 +1,9 @@
+## 2026-11-12 — IOS-S1 checked 파일 커널 경계 (S1a 계속)
+
+- 공통 파일 작업/checked IO 인터페이스와 immutable 파일 식별 모델을 추가했다. 기존 Android/Linux 커널의 메서드 본문은 유지했다.
+- Darwin 커널에서 복사·해시·동기화·journal v1 쓰기를 checked FD로 수행하고 실패한 staging/tmp를 보존한다. 원본 inode 교체, symlink·경로 탈출, 무소유 재귀 삭제를 거절한다. worker 종료 시 대기 호출 실패 전달과 consume-on-close-error 처리를 추가했다.
+- Mac native/worker/kernel 계약, 제품 iPad simulator 2개 계약, Android 채널 계약 6개 및 analyze 0건을 확인했다. 제품 factory·DB facade 선택, 기존 파일 덮어쓰기/owned-tree 호환, owner coordinator·SQLite·교환 전수·Demo 진입은 미완료다. 제품 DB open이 연결된 것으로 보고하지 않는다.
+
 ## 2026-11-12 — IOS-S1 iOS 단일 링크·FD 보호 속성 (S1a 계속)
 
 - 저장 코어를 app_file_storage의 정적 iOS 플러그인이 한 번만 링크하고 최종 앱의 FFI export를 보존하도록 연결했다. OS 루트·보호 데이터 가용성 조회를 추가했다. 기존 iOS DB 루트 Documents는 이관 없이 유지한다.

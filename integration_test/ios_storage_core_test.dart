@@ -7,6 +7,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../packages/app_file_storage/native/test/dart_kernel_contract.dart'
+    show kernelContract;
+
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
@@ -79,6 +82,18 @@ void main() {
     } finally {
       await a.dispose();
       await b.dispose();
+      await root.delete(recursive: true);
+    }
+  });
+  testWidgets('product-linked checked database file kernel', (tester) async {
+    final support = await getApplicationSupportDirectory();
+    final temporary = await support.createTemp('storage-kernel-contract-');
+    final root = Directory(await temporary.resolveSymbolicLinks());
+    final io = await DarwinFileIo.openRoot(root.path);
+    try {
+      await kernelContract(root, io);
+    } finally {
+      await io.dispose();
       await root.delete(recursive: true);
     }
   });

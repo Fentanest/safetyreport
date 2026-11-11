@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
@@ -5,6 +6,8 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
+
+import 'durable_file_io.dart';
 
 /// File-layer error only. The owner coordinator must interpret contention in
 /// context; EACCES from a path operation is not automatically a busy lease.
@@ -17,9 +20,8 @@ class DarwinStorageException implements Exception {
   String toString() => '자료 저장을 마치지 못했어요. ($operation: $errno)';
 }
 
-class DarwinFileIdentity {
-  const DarwinFileIdentity(this.device, this.inode, this.size, this.links);
-  final int device, inode, size, links;
+class DarwinFileIdentity extends FileIdentity {
+  const DarwinFileIdentity(super.device, super.inode, super.size, super.links);
 }
 
 /// Staged Darwin driver. Not yet selected by DatabaseStorage: owner admission,
@@ -27,10 +29,21 @@ class DarwinFileIdentity {
 /// before using this driver for an application DB. Handles are opaque C IDs.
 /// One worker serializes this root's IO; no FULLFSYNC or bulk IO runs on the UI
 /// isolate. The process must link exactly one native core, shared by engines.
-class DarwinFileIo {
-  DarwinFileIo._(this._port, this._exit);
-  final SendPort _port;
+class DarwinFileIo implements DurableFileIo {
+  DarwinFileIo._(this._exit) {
+    _exit.listen((event) {
+      _closed = true;
+      for (final reply in _pending.toList()) {
+        reply.sendPort.send(null);
+      }
+      if (!_terminated.isCompleted) _terminated.complete();
+      _exit.close();
+    });
+  }
+  late final SendPort _port;
   final ReceivePort _exit;
+  final _pending = <ReceivePort>{};
+  final _terminated = Completer<void>();
   bool _closed = false;
   static const readOnly = 1, createExclusive = 2, lockFile = 3, directory = 4;
 
@@ -42,20 +55,30 @@ class DarwinFileIo {
       throw UnsupportedError('Darwin native core required');
     }
     final ready = ReceivePort(), exit = ReceivePort();
-    // The first response is either a port or a captured native/loader error.
-    await Isolate.spawn(
-      _worker,
-      [ready.sendPort, trustedRoot, hostLibraryPath],
-      onExit: exit.sendPort,
-      onError: ready.sendPort,
-    );
-    final response = await ready.first;
-    ready.close();
-    if (response is! SendPort) {
+    final client = DarwinFileIo._(exit);
+    try {
+      await Isolate.spawn(
+        _worker,
+        [ready.sendPort, trustedRoot, hostLibraryPath],
+        onExit: exit.sendPort,
+        onError: exit.sendPort,
+        errorsAreFatal: true,
+      );
+      final response = await Future.any<Object?>([
+        ready.first,
+        client._terminated.future.then<Object?>((_) => null),
+      ]);
+      if (response is! SendPort || client._closed) {
+        throw StateError('Darwin storage initialization failed: $response');
+      }
+      client._port = response;
+      return client;
+    } catch (_) {
       exit.close();
-      throw StateError('Darwin storage initialization failed: $response');
+      rethrow;
+    } finally {
+      ready.close();
     }
-    return DarwinFileIo._(response, exit);
   }
 
   Future<Object?> _call(String op, List<Object?> arguments) async {
@@ -63,7 +86,10 @@ class DarwinFileIo {
     final reply = ReceivePort();
     _port.send([reply.sendPort, op, arguments]);
     try {
-      final response = await reply.first as List;
+      _pending.add(reply);
+      final message = await reply.first;
+      if (message == null) throw StateError('storage_worker_terminated');
+      final response = message as List;
       if (response[0] != 0) {
         throw DarwinStorageException(
           op,
@@ -73,13 +99,17 @@ class DarwinFileIo {
       }
       return response[1];
     } finally {
+      _pending.remove(reply);
       reply.close();
     }
   }
 
+  @override
   Future<int> open(String relativePath, int purpose) async =>
       (await _call('open', [relativePath, purpose]))! as int;
+  @override
   Future<void> close(int handle) async => _call('close', [handle]);
+  @override
   Future<DarwinFileIdentity> identity(int handle) async {
     final values = (await _call('stat', [handle]))! as List;
     return DarwinFileIdentity(
@@ -90,8 +120,10 @@ class DarwinFileIo {
     );
   }
 
+  @override
   Future<void> matches(String path, int handle) async =>
       _call('matches', [path, handle]);
+  @override
   Future<Uint8List> read(int handle, {int length = 65536}) async {
     if (length < 0 || length > 1024 * 1024) throw ArgumentError.value(length);
     return ((await _call('read', [handle, length]))! as TransferableTypedData)
@@ -99,26 +131,32 @@ class DarwinFileIo {
         .asUint8List();
   }
 
+  @override
   Future<void> write(int handle, Uint8List bytes) async => _call('write', [
     handle,
     TransferableTypedData.fromList([bytes]),
   ]);
   Future<int> protectionClass(int handle) async =>
       (await _call('protection', [handle]))! as int;
+  @override
   Future<void> sync(int handle) async => _call('sync', [handle]);
+  @override
+  Future<void> syncRoot() async => _call('syncRoot', []);
   Future<void> range(int handle, int offset, int mode) async =>
       _call('range', [handle, offset, mode]);
+  @override
   Future<void> mkdir(String path) async => _call('mkdir', [path]);
+  @override
   Future<void> rename(String from, String to) async =>
       _call('rename', [from, to]);
+  @override
   Future<void> unlink(String path) async => _call('unlink', [path]);
 
   /// Refuses shutdown while any file handle remains open. No forced release.
   Future<void> dispose() async {
     await _call('dispose', []);
     _closed = true;
-    await _exit.first;
-    _exit.close();
+    await _terminated.future;
   }
 }
 
@@ -175,8 +213,11 @@ void _worker(List<Object?> args) {
           case 'close':
             final h = a[0] as int;
             if (!files.contains(h)) throw const _NativeError(-1, 3);
-            native.check(native.close(h));
-            files.remove(h);
+            final error = native.close(h);
+            // sr_close consumes the native handle on every result except
+            // EBUSY (16 on Darwin). Never retry an EINTR/IO close on a stale ID.
+            if (error != 16) files.remove(h);
+            native.check(error);
           case 'protection':
             value = native.protectionClass(a[0] as int);
           case 'stat':
@@ -192,6 +233,8 @@ void _worker(List<Object?> args) {
             );
           case 'sync':
             native.check(native.sync(a[0] as int));
+          case 'syncRoot':
+            native.check(native.sync(root));
           case 'range':
             native.check(native.range(a[0] as int, a[1] as int, a[2] as int));
           case 'matches':
@@ -203,8 +246,9 @@ void _worker(List<Object?> args) {
             native.rename(root, a[0] as String, a[1] as String);
           case 'dispose':
             if (files.isNotEmpty) throw const _NativeError(-1, 3);
-            native.check(native.close(root));
-            receive.close();
+            final error = native.close(root);
+            if (error != 16) receive.close();
+            native.check(error);
           default:
             throw StateError('unknown_storage_operation');
         }

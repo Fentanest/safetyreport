@@ -42,3 +42,11 @@ Implicit engine의 앱 채널 messenger는 `engineBridge.applicationRegistrar.me
 - C 코어는 iOS에서 root/open/mkdir의 checked FD에 보호등급 C(`CompleteUntilFirstUserAuthentication`)를 설정하고 읽어 확인한다. 설정 실패를 성공으로 반환하거나 생성 파일을 삭제하지 않는다. macOS에서는 이 보호 기능을 지원했다고 보고하지 않으며 조회는 ENOTSUP이다. iCloud 백업 제외는 결정하지 않았다.
 - 이 경계는 shim이 연 파일의 보호 속성이다. SQLite VFS가 생성하는 WAL/SHM/journal의 보호·FULL/fullfsync 검증, 첫 unlock 전 admission, engine detach/receipt, 일반 PrivateFiles GC 차단은 별도로 연결해야 한다. facade dispatch가 Linux 상태인 동안 제품 DB 사용이 가능하다고 판정하지 않는다.
 - 제품 sandbox에서의 링크·IO 계약: `flutter test --no-pub -d <simulator UUID> integration_test/ios_storage_core_test.dart`. 두 IO worker의 단일 C registry·OFD 충돌을 검사한다. 두 Flutter engine의 수명/회수 시험이나 release/AOT 시험은 아니다. 실기기 및 iOS15 실행 결과로 대체하지 않는다.
+
+## S1a checked 파일 커널 (제품 admission 연결 전)
+
+- `DatabaseFileOperations`는 기존 커널과 Darwin 커널의 바이트 작업 경계다. 기존 Android/Linux `DatabaseFileKernel`은 인터페이스 선언과 override 표시만 추가했으며 메서드 본문은 동일하다. `DurableFileIo`와 immutable `FileIdentity`는 FD를 노출하지 않는 하위 IO 경계다.
+- `DarwinDatabaseFileKernel`은 canonical private root, 그 root를 pin한 worker, 작업 종료까지 lease를 유지하는 admission callback을 요구한다. hash도 checked FD에서 읽는다. 복사는 sibling exclusive staging·chunk write·FULLFSYNC·크기/해시·원본 inode 일치 확인 후 rename한다. journal v1 이름/JSON 직렬화는 유지한다. 실패한 staging/tmp는 복구 판단 전까지 보존한다.
+- **아직 제품 factory에 선택하지 않는다.** process 공용 owner coordinator 및 family lease 검증이 없는 callback으로 SQLite를 열면 안 된다. 현재 `writeBytes`는 exclusive 생성만 허용하며 기존 파일 truncate 호환 정책은 미완료다. 재귀 삭제도 owned-tree 정책이 연결되기 전까지 거절한다. 이를 기존 facade의 완전한 대체물로 판정하지 않는다. root별 IO 선택·DB/temporary 간 사본·GC 경계도 플랫폼 adapter의 잔여다.
+- worker 종료 시 대기 호출을 실패로 완료하고, close 결과가 EBUSY가 아니면 오류여도 소비된 handle을 worker 목록에서 제거한다. 이는 native owner receipt나 creator-exit SQLite close 증명이 아니다. 비정상 worker의 남은 C handle 정리는 coordinator/barrier 잔여다.
+- host 재현은 기존 `run_dart_host.sh`가 worker 계약 다음에 `dart_kernel_contract.dart`를 실행한다. 제품 simulator는 `ios_storage_core_test.dart`의 두 번째 시험이 동일 kernel fixture를 실행한다. 이 fixture의 admission은 시험 전용이며 SQLite/교환 전수·engine 수명 검증을 대체하지 않는다.

@@ -8,3 +8,6 @@ xcrun --sdk macosx clang -std=c11 -Wall -Wextra -Werror -dynamiclib \
   -fvisibility=hidden "$native_dir/sr_storage.c" -o "$output_dir/libsr_storage.dylib"
 dart --packages="$repo_dir/.dart_tool/package_config.json" \
   "$native_dir/test/dart_contract.dart" "$output_dir/libsr_storage.dylib"
+
+dart --packages="$repo_dir/.dart_tool/package_config.json" \
+  "$native_dir/test/dart_kernel_contract.dart" "$output_dir/libsr_storage.dylib"

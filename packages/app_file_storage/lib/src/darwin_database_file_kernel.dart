@@ -1,0 +1,248 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
+import 'package:path/path.dart' as p;
+
+import 'darwin_file_io.dart';
+import 'database_file_operations.dart';
+import 'durable_file_io.dart';
+
+/// A kernel bound to one pinned private root. The platform must supply lease
+/// admission for every path and hold that lease until the operation completes.
+/// This is intentionally not selected for DB use before the owner coordinator
+/// exists. It never reopens a checked path with dart:io, including for hashing.
+final class DarwinDatabaseFileKernel implements DatabaseFileOperations {
+  DarwinDatabaseFileKernel({
+    required this.root,
+    required this.files,
+    required this.admit,
+    required this.fault,
+  });
+
+  /// Canonical spelling returned at the trusted-root boundary, not resolved for
+  /// each descendant. The C worker independently pins and validates that root.
+  final String root;
+  final DurableFileIo files;
+  final Future<void> Function(String path, {required bool read}) admit;
+  final FutureOr<void> Function(String point, String path) fault;
+
+  Future<String> _path(String path, {bool read = false}) async {
+    // Reject traversal before normalization: normalizing a/../b can conceal a
+    // symlink in a. Aliases are resolved only when the trusted root is acquired.
+    if (!p.isAbsolute(path) ||
+        path.contains('\x00') ||
+        p.split(path).any((part) => part == '..' || part == '.')) {
+      throw ArgumentError('invalid_file_path');
+    }
+    if (!p.isWithin(root, path)) throw StateError('outside_storage_root');
+    await admit(path, read: read);
+    return p.relative(path, from: root);
+  }
+
+  Future<T> _opened<T>(
+    String relative,
+    int purpose,
+    Future<T> Function(int) body,
+  ) async {
+    final h = await files.open(relative, purpose);
+    try {
+      return await body(h);
+    } finally {
+      await files.close(h);
+    }
+  }
+
+  Future<void> _syncParent(String relative) async {
+    final parent = p.dirname(relative);
+    if (parent == '.') {
+      await files.syncRoot();
+    } else {
+      await _opened(parent, DarwinFileIo.directory, files.sync);
+    }
+  }
+
+  Future<bool> _exists(String relative) async {
+    try {
+      await _opened(relative, DarwinFileIo.readOnly, (_) async {});
+      return true;
+    } on DarwinStorageException catch (error) {
+      if (error.errno == 2) {
+        return false;
+      } // ENOENT only; policy errors propagate.
+      rethrow;
+    }
+  }
+
+  @override
+  Future<void> sync(File file) async {
+    final name = await _path(file.path, read: true);
+    await _opened(name, DarwinFileIo.readOnly, (h) async {
+      await fault('file_sync', file.path);
+      await files.sync(h);
+      await files.matches(name, h);
+    });
+    await _syncParent(name);
+  }
+
+  @override
+  Future<void> ensureDirectory(Directory directory) async {
+    if (directory.path == root) {
+      await admit(root, read: false);
+      await files.syncRoot();
+      return;
+    }
+    final relative = await _path(directory.path);
+    var current = '';
+    for (final part in p.split(relative)) {
+      current = current.isEmpty ? part : '$current/$part';
+      try {
+        await files.mkdir(current);
+      } on DarwinStorageException catch (error) {
+        if (error.errno != 17) rethrow; // EEXIST must still be a checked dir.
+        await _opened(current, DarwinFileIo.directory, (_) async {});
+      }
+    }
+  }
+
+  @override
+  Future<void> remove(FileSystemEntity entity, {bool recursive = false}) async {
+    final name = await _path(entity.path);
+    // No generic recursive GC may cross a DB family. Directory deletion needs
+    // the separate owned-tree policy, never PrivateFiles' pathname recursion.
+    if (recursive) throw UnsupportedError('owned_tree_removal_required');
+    if (!await _exists(name)) return;
+    await fault('remove', entity.path);
+    await files.unlink(name);
+  }
+
+  @override
+  Future<void> removeFamily(String path) async {
+    for (final suffix in ['', '-wal', '-shm', '-journal']) {
+      await remove(File(path + suffix));
+    }
+  }
+
+  @override
+  Future<void> rename(File source, File target) async {
+    final from = await _path(source.path), to = await _path(target.path);
+    await fault('rename', target.path);
+    // C checks both parents and syncs both after rename; EXDEV is an error.
+    await files.rename(from, to);
+  }
+
+  Stream<List<int>> _chunks(int h) async* {
+    while (true) {
+      final bytes = await files.read(h);
+      if (bytes.isEmpty) break;
+      yield bytes;
+    }
+  }
+
+  Future<String> _hash(String name) =>
+      _opened(name, DarwinFileIo.readOnly, (h) async {
+        final digest = await sha256.bind(_chunks(h)).single;
+        await files.matches(name, h);
+        return digest.toString();
+      });
+
+  @override
+  Future<String> hash(File file) async =>
+      _hash(await _path(file.path, read: true));
+
+  @override
+  Future<void> copy(
+    File source,
+    File target, {
+    bool replace = true,
+    String? stagingPath,
+  }) async {
+    final input = await _path(source.path, read: true);
+    final output = await _path(target.path);
+    final stageFile = File(stagingPath ?? '${target.path}.file-storage-part');
+    final stage = await _path(stageFile.path);
+    if (input == output || input == stage || output == stage) {
+      throw ArgumentError('same_database_path');
+    }
+    if (p.dirname(output) != p.dirname(stage)) {
+      throw ArgumentError('sibling_staging_required');
+    }
+    await ensureDirectory(target.parent);
+    if (!replace && await _exists(output)) throw StateError('파일 이름이 이미 있어요.');
+    await _opened(input, DarwinFileIo.readOnly, (reader) async {
+      final original = await files.identity(reader);
+      await _opened(stage, DarwinFileIo.createExclusive, (writer) async {
+        await for (final bytes in _chunks(reader)) {
+          await files.write(writer, Uint8List.fromList(bytes));
+          await fault('copy_chunk', target.path);
+        }
+        await fault('file_sync', target.path);
+        await files.sync(writer);
+        if ((await files.identity(writer)).size != original.size) {
+          throw StateError('사본 내용이 달라 저장하지 않았어요.');
+        }
+        await files.matches(stage, writer);
+        if (await _hash(stage) != await _hash(input)) {
+          throw StateError('사본 내용이 달라 저장하지 않았어요.');
+        }
+        await files.matches(input, reader);
+        if (!replace && await _exists(output)) {
+          throw StateError('파일 이름이 이미 있어요.');
+        }
+        await rename(stageFile, target);
+        await fault('published', target.path);
+      });
+    });
+    // On failure keep the exclusive staging file. Recovery owns its disposition;
+    // never delete a pre-existing stage or the only complete recovery copy.
+  }
+
+  @override
+  Future<void> writeBytes(File file, List<int> bytes) async {
+    final name = await _path(file.path);
+    await _writeNew(name, bytes, 'file_sync', file.path);
+    await _syncParent(name);
+  }
+
+  Future<void> _writeNew(
+    String name,
+    List<int> bytes,
+    String point,
+    String target,
+  ) => _opened(name, DarwinFileIo.createExclusive, (h) async {
+    await files.write(h, Uint8List.fromList(bytes));
+    await fault(point, target);
+    await files.sync(h);
+    await files.matches(name, h);
+  });
+
+  @override
+  Future<void> writeJournal(File file, Map<String, Object?> value) async {
+    await _path(file.path);
+    final temporary = File('${file.path}.tmp');
+    final name = await _path(temporary.path);
+    await _writeNew(
+      name,
+      utf8.encode(jsonEncode(value)),
+      'journal_sync',
+      file.path,
+    );
+    await rename(temporary, file);
+    await fault('journal_committed', file.path);
+  }
+
+  @override
+  Future<void> removeSidecars(String path) async {
+    for (final suffix in ['-wal', '-shm', '-journal']) {
+      await remove(File(path + suffix));
+    }
+  }
+
+  @override
+  Future<void> atomicPublish(File prepared, File target) async {
+    await removeSidecars(target.path);
+    await copy(prepared, target);
+  }
+}
