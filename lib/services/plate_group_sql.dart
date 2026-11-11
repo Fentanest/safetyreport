@@ -1,4 +1,6 @@
 import 'dart:isolate';
+import 'dart:io' show Platform;
+import 'darwin_sqlite.dart';
 import 'file_storage.dart';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -46,10 +48,9 @@ class PlateGroupSql {
 
   static sqlite3_lib.Database _forPath(String path) {
     return _connections.putIfAbsent(path, () {
-      final conn = sqlite3_lib.sqlite3.open(
-        path,
-        mode: sqlite3_lib.OpenMode.readOnly,
-      );
+      final conn = Platform.isIOS
+          ? openDarwinSqlite(path, readOnly: true)
+          : sqlite3_lib.sqlite3.open(path, mode: sqlite3_lib.OpenMode.readOnly);
       conn.execute('PRAGMA busy_timeout=$sqliteBusyTimeoutMs');
       conn.createFunction(
         functionName: functionName,

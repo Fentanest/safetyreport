@@ -1,3 +1,9 @@
+## 2026-11-12 — IOS-S1 실제 iOS bundled DB open·close ACK 교환 (S1b 진행)
+
+- Darwin DB facade에 필수 lease·tag·borrow·receipt 회수·adopt·referenced-host 계약을 연결했다. 일반 open은 미완료 교환/격리 기록을 거절하고, exchange 안에서만 격리 복구를 허용한다. 파일 커널이 이미 허용된 target의 부모를 준비할 때도 원래 target의 exchange 권한을 재확인한다.
+- 별도 iOS initializer가 owner helper와 creator-exit cleanup/observer, native reclaim을 연결한다. SQLite open은 같은 native asset의 NOFOLLOW로 수행하고 모든 파일 연결의 synchronous=FULL/fullfsync=ON/checkpoint_fullfsync=ON을 적용·readback한다. checked FD로 가족 보호 class C를 적용·확인한다. Android initializer와 기존 host 기본 선택은 유지한다. ffi는 이미 고정된 2.2.0을 직접 의존성으로 표기했다.
+- 제품 iPad simulator 6개 계약 PASS: 실제 WAL DB/한글·NULL·빈값 트랜잭션, 등록된 raw worker 조회, 실제 SQLite close ACK 뒤 exchange, borrowed open, DELETE export 사본 해시와 재조회. analyze 0건. Android 채널 6개와 Android/기존 Linux 119파일 bytes 불변을 확인했다. 실제 2 engine detach·worker 비정상 종료 FD·VFS trace·S1c 전수는 다음 검증 대상이다.
+
 ## 2026-11-12 — IOS-S1 worker coordinator FFI 연결 (S1b 진행)
 
 - DarwinFileIo worker에 C coordinator의 tagged lease·claim/result/finish·adopt·atomic snapshot 바인딩을 추가했다. snapshot은 owner의 64비트 전체 비트와 root/lock inode·host/resource를 전달하며 native Busy 오류를 보존한다.

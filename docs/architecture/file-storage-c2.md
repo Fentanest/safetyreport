@@ -202,3 +202,19 @@ handle 정리도 아직 이 ticket 도구가 증명하는 범위가 아니다.
 ticket은 비동기 검증·worker IO·최종 close까지 유지된다. 입구가 닫힌 owner는
 새 작업을 접수하지 못한다. 이 범위는 file-operation barrier이며 장기간 열린
 SQLite connection이나 비정상 종료 worker의 잔여 FD에 대한 close receipt는 아니다.
+
+
+### 코드 대조 정정 — iOS 실제 SQLite 연결
+
+초기 iOS 구현의 "owner coordinator 부재로 모든 DB open 거절" 경계는
+현재 별도 iOS initializer와 필수 db* 계약 연결로 대체되었다. owner helper의
+reservation 없는 일반 open은 계속 거절한다. `lib/services/darwin_sqlite.dart`가
+같은 bundled native asset의 NOFOLLOW open과 FULL/fullfsync/checkpoint_fullfsync
+설정·readback을 수행한다. Android initializer의 기존 함수 본문과 host 기본 선택은
+유지하며 iOS만 native reclaim/creator-exit 정책을 설치한다.
+
+일반 open은 quarantine을 검사하되 복구하지 않는다(`recover:false`). 미완료
+exchange journal이나 orphan sidecar가 있으면 새 빈 DB로 바꾸지 않는다. 격리
+복구와 파일 변경은 exchange 권한 아래에서 진행한다. 실제 두 engine detach,
+비정상 IO worker FD 정리, VFS trace 및 전체 복구 시험이 끝나기 전에는 S1b/S1c
+전체 완료로 판정하지 않는다.

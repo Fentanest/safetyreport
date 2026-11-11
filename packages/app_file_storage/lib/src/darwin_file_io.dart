@@ -105,6 +105,9 @@ class DarwinFileIo implements DurableFileIo {
     }
   }
 
+  Future<List<int>> rootIdentity() async =>
+      ((await _call('statRoot', []))! as List).cast<int>();
+
   Future<Object?> coordinate(
     int owner,
     String method,
@@ -214,6 +217,8 @@ void _worker(List<Object?> args) {
           throw const _NativeError(-1, 3);
         }
         switch (op) {
+          case 'statRoot':
+            value = native.identity(root);
           case 'coordinator':
             value = coordinator.call(
               a[0] as int,

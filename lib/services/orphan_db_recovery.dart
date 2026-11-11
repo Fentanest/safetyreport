@@ -651,6 +651,13 @@ class OrphanDbRecovery {
     tokens['exchange']!,
   );
 
+  /// Separate iOS adapter setup; Android and host default selection is unchanged.
+  static void configureDarwinCoordinator() {
+    if (!Platform.isIOS) throw UnsupportedError('darwin_coordinator');
+    claims = const _NativeClaims();
+    familyResult = DatabaseStorage.reclaimResult;
+  }
+
   static ReclaimClaims claims = Platform.isAndroid
       ? const _NativeClaims()
       : _NameServerClaims();

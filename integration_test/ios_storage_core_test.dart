@@ -1,5 +1,8 @@
 import 'dart:ffi';
 import 'dart:io';
+import 'package:safetyreport/services/bundled_sqlite.dart';
+import 'package:safetyreport/services/sqlite_connection.dart';
+import 'package:safetyreport/services/plate_group_sql.dart';
 
 import 'package:app_file_storage/src/darwin_file_io.dart';
 import 'package:app_file_storage/app_file_storage.dart';
@@ -148,6 +151,122 @@ void main() {
           isFalse,
         );
       } finally {
+        await root.delete(recursive: true);
+      }
+    },
+  );
+  testWidgets(
+    'iOS bundled owner helper opens real DB and exchanges after close ACK',
+    (tester) async {
+      await BundledSqlite.initialize();
+      final support = await getApplicationSupportDirectory();
+      final root = await support.createTemp('real-sqlite-owner-');
+      final path = '${root.path}/contract.db';
+      final oldDrain = DatabaseStorage.onDrain;
+      Database? db;
+      try {
+        db = await openAppDatabase(
+          path,
+          version: 1,
+          singleInstance: false,
+          onConfigure: (db) async {
+            await db.rawQuery('PRAGMA journal_mode=WAL');
+          },
+          onCreate: (db, _) async {
+            await db.execute(
+              'CREATE TABLE proof(id INTEGER PRIMARY KEY, value TEXT, empty TEXT, amount REAL)',
+            );
+          },
+        );
+        for (final setting in {
+          'synchronous': 2,
+          'fullfsync': 1,
+          'checkpoint_fullfsync': 1,
+        }.entries) {
+          expect(
+            (await db.rawQuery('PRAGMA ${setting.key}')).single.values.single,
+            setting.value,
+          );
+        }
+        await db.transaction((txn) async {
+          await txn.rawInsert('INSERT INTO proof VALUES(?,?,?,?)', [
+            1,
+            '한글\n무손실',
+            '',
+            12.5,
+          ]);
+          await txn.rawInsert('INSERT INTO proof VALUES(?,?,?,?)', [
+            2,
+            null,
+            '',
+            null,
+          ]);
+        });
+        expect(
+          (await PlateGroupSql.selectAsync(
+            path,
+            'SELECT * FROM proof ORDER BY id',
+          )).length,
+          2,
+        );
+        final expected = await db.rawQuery('SELECT * FROM proof ORDER BY id');
+        await db.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
+        DatabaseStorage.onDrain = (family) async {
+          if (family.endsWith('/contract.db')) {
+            await db?.close();
+            db = null;
+          } else {
+            await oldDrain?.call(family);
+          }
+        };
+        await DatabaseStorage.withExchange(path, () async {
+          expect(
+            db,
+            isNull,
+            reason: 'exchange waits for actual helper SQLite close',
+          );
+          final borrowed = await openAppDatabase(
+            path,
+            readOnly: true,
+            singleInstance: false,
+          );
+          try {
+            expect(
+              await borrowed.rawQuery('SELECT * FROM proof ORDER BY id'),
+              expected,
+            );
+          } finally {
+            await borrowed.close();
+          }
+          // Match the product export contract: live WAL is preserved until a
+          // writable, closed export connection explicitly selects DELETE.
+          final export = await openAppDatabase(path, singleInstance: false);
+          try {
+            await export.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
+            expect(
+              (await export.rawQuery(
+                'PRAGMA journal_mode=DELETE',
+              )).single.values.single,
+              'delete',
+            );
+          } finally {
+            await export.close();
+          }
+          await DatabaseFiles.requireCheckpointedClosed(path);
+          final copy = File('$path.snapshot');
+          await DatabaseFiles.copy(File(path), copy);
+          expect(
+            await DatabaseFiles.hash(copy),
+            await DatabaseFiles.hash(File(path)),
+          );
+        });
+        db = await openAppDatabase(path, singleInstance: false);
+        expect(await db!.rawQuery('SELECT * FROM proof ORDER BY id'), expected);
+        await db!.close();
+        db = null;
+      } finally {
+        DatabaseStorage.onDrain = oldDrain;
+        await db?.close();
         await root.delete(recursive: true);
       }
     },

@@ -122,6 +122,7 @@ class DatabaseQuarantine {
   static Future<void> beforeOpen(
     String path, {
     required Future<bool> Function() owner,
+    bool recover = true,
   }) async {
     await _proof(owner);
     final database = File(path).absolute.path;
@@ -201,6 +202,9 @@ class DatabaseQuarantine {
         }
       }
       work.add((base: base, data: data, sides: sides));
+    }
+    if (!recover && work.any((item) => !item.sides.contains('.complete'))) {
+      throw StateError('quarantine_recovery_requires_exchange');
     }
     for (final item in work) {
       if (item.sides.contains('.complete')) continue;

@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:ui' show IsolateNameServer;
 
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
@@ -10,6 +12,7 @@ import 'darwin_file_io.dart';
 import 'darwin_owner_barrier.dart';
 import 'database_file_operations.dart';
 import 'storage_platform.dart';
+import 'database_quarantine.dart';
 
 /// Product Darwin dispatch. A missing owner implementation is a capability
 /// failure, never a fallback to Linux locks or to a successful no-op lease.
@@ -95,37 +98,339 @@ final class DarwinStoragePlatform implements StoragePlatform {
     return DarwinOwnerBarrier(int.parse('0x$owner')).run(operation);
   }
 
+  final _tokens = <String, (_Root, String)>{};
+  ReceivePort? _drainPort;
+  Future<void> Function(String)? _onDrain;
+
+  String _family(String path) {
+    final name = p.basename(path);
+    final match = RegExp(
+      r'^(.+?\.db)(?:[.].*|-(?:wal|shm|journal))?$',
+    ).firstMatch(name);
+    return match == null ? '' : p.join(p.dirname(path), match[1]!);
+  }
+
+  Future<int> _owner() async {
+    final environment = await environmentChannel
+        .invokeMapMethod<String, Object?>('environment');
+    final owner = environment?['owner'];
+    if (owner is! String || !RegExp(r'^[0-9a-f]{16}$').hasMatch(owner)) {
+      throw StateError('storage_owner_missing');
+    }
+    return int.parse('0x$owner');
+  }
+
+  String _ownerName(int owner) =>
+      ((owner >> 32) & 0xffffffff).toRadixString(16).padLeft(8, '0') +
+      (owner & 0xffffffff).toRadixString(16).padLeft(8, '0');
+
+  Future<Object?> _coordinate(
+    _Root root,
+    int owner,
+    String method,
+    Map<String, Object?> args,
+  ) async {
+    try {
+      return await (await _worker(root)).coordinate(owner, method, args);
+    } on DarwinStorageException catch (error) {
+      // EACCES means lock contention only for coordinator range acquisition.
+      // File permission/protection failures are never translated to Busy.
+      if (error.kind == 1) {
+        throw PlatformException(code: 'DATABASE_BUSY', message: '자료를 사용 중이에요.');
+      }
+      rethrow;
+    }
+  }
+
+  Future<Map> _snapshot(_Root root, int owner) async =>
+      (await _coordinate(root, owner, 'snapshot', {}))! as Map;
+  Future<List<Map>> _rows(_Root root, String family, int owner) async {
+    final identity = await (await _worker(root)).rootIdentity();
+    final lock = p.relative(
+      '$family.file-storage-connection.lock',
+      from: root.canonical,
+    );
+    return ((await _snapshot(root, owner))['rows'] as List)
+        .cast<Map>()
+        .where(
+          (r) =>
+              r['rootDevice'] == identity[0] &&
+              r['rootInode'] == identity[1] &&
+              r['path'] == lock,
+        )
+        .toList();
+  }
+
+  Future<void> _checkedPath(
+    _Root root,
+    String path, {
+    bool missing = false,
+  }) async {
+    final io = await _worker(root);
+    final relative = p.relative(path, from: root.canonical);
+    if (relative == '.') throw StateError('database_root_operation');
+    final parent = p.dirname(relative);
+    if (parent != '.') {
+      final h = await io.open(parent, DarwinFileIo.directory);
+      await io.close(h);
+    }
+    try {
+      final h = await io.open(relative, DarwinFileIo.readOnly);
+      try {
+        await io.matches(relative, h);
+      } finally {
+        await io.close(h);
+      }
+    } on DarwinStorageException catch (e) {
+      if (!missing || e.errno != 2) rethrow;
+    }
+  }
+
+  Future<void> _startup(
+    _Root root,
+    String family,
+    int owner,
+    String token, {
+    bool recover = false,
+  }) async {
+    Future<bool> proof() async {
+      await _coordinate(root, owner, 'dbCheck', {'token': token});
+      return true;
+    }
+
+    await _checkedPath(root, family, missing: true);
+    for (final suffix in ['-wal', '-shm', '-journal']) {
+      await _checkedPath(root, family + suffix, missing: true);
+    }
+    // Exchange bytes must be recovered by LocalDatabaseExchange, never by
+    // SQLite silently creating a new main file while a winning copy exists.
+    if (!recover) {
+      for (final suffix in ['.exchange.json', '.exchange.json.tmp']) {
+        if (await File(family + suffix).exists()) {
+          throw StateError('exchange_recovery_required');
+        }
+      }
+    }
+    await DatabaseQuarantine.beforeOpen(family, owner: proof, recover: recover);
+  }
+
   @override
-  Future<dynamic> invoke(String method, Map<String, Object?> arguments) async {
-    await _protectedData();
+  Future<dynamic> invoke(
+    String method,
+    Map<String, Object?> arguments,
+  ) => admitted(() async {
+    final owner = await _owner();
+    if (method == 'dbOwner') return _ownerName(owner);
+    if (method == 'dbIdentity') return identity(arguments['path']! as String);
     if (method == 'dbResolve') {
-      final (_, path) = await _resolve(arguments['path'] as String);
-      final name = p.basename(path), index = p.basename(path).indexOf('.db.');
-      final resolved = ResolvedFamily(
-        path,
-        index < 0
-            ? path
-            : p.join(p.dirname(path), name.substring(0, index + 3)),
-      );
-      return {'path': resolved.path, 'family': resolved.family};
+      final (_, path) = await _resolve(arguments['path']! as String);
+      return {'path': path, 'family': _family(path)};
     }
-    if (method == 'dbIdentity') return identity(arguments['path'] as String);
+    late final _Root root;
+    late final String family;
+    String? canonical;
+    if (arguments['path'] case final String path) {
+      final resolved = await _resolve(path);
+      root = resolved.$1;
+      canonical = resolved.$2;
+      family = _family(canonical);
+    } else if (arguments['token'] case final String token) {
+      final context = _tokens[token];
+      if (context == null) throw StateError('database_lease_missing');
+      root = context.$1;
+      family = context.$2;
+    } else {
+      root = (await (_roots ??= _loadRoots())).first;
+      family = '';
+    }
+    if (method == 'dbReferencedHosts') {
+      final snapshot = await _snapshot(root, owner);
+      return {
+        'hosts': (snapshot['rows'] as List)
+            .cast<Map>()
+            .map((r) => r['host'] as String)
+            .where((h) => h.isNotEmpty)
+            .toSet()
+            .toList(),
+        'detaching': snapshot['detaching'],
+        'claims': snapshot['claims'],
+      };
+    }
     if (method == 'dbValidateFile') {
-      final (_, path) = await _resolve(arguments['path'] as String);
-      // Reading immutable snapshots is permitted; mutable file admission must
-      // be tied to the C exchange token before the driver can create anything.
-      if (arguments['read'] == true) return path;
+      final path = canonical!;
+      if (arguments['read'] == true) {
+        await _checkedPath(root, path);
+        return path;
+      }
+      if (p.equals(path, root.canonical)) {
+        throw StateError('database_root_operation');
+      }
+      final token = arguments['token'];
+      final context = token is String ? _tokens[token] : null;
+      if (context == null) throw StateError('database_exchange_required');
+      final scopeFamily = context.$2;
+      final rows = await _rows(context.$1, scopeFamily, owner);
+      if (!rows.any(
+        (r) =>
+            r['id'] == token &&
+            r['owner'] == _ownerName(owner) &&
+            r['kind'] == 3,
+      )) {
+        throw StateError('database_exchange_required');
+      }
+      await _coordinate(context.$1, owner, 'dbCheck', {'token': token});
+      final relative = p.relative(path, from: p.dirname(scopeFamily));
+      final base = p.basename(scopeFamily);
+      if (!(relative == base ||
+          relative.startsWith('$base.') ||
+          ['-wal', '-shm', '-journal'].any((s) => relative == base + s) ||
+          relative == 'backups' ||
+          relative.startsWith('backups/pre-rebuild-'))) {
+        throw StateError('database_file_scope');
+      }
+      await _checkedPath(root, path, missing: true);
+      return path;
     }
-    // S1b implements owner registration/lease/recovery here. Do not claim that
-    // a lifecycle observation, Dart mutex, or absent channel is an admission.
-    throw UnsupportedError('iOS 자료 저장 연결이 아직 준비되지 않았어요.');
+    if (family.isEmpty && !{'dbReclaimDone'}.contains(method)) {
+      throw StateError('database_scope');
+    }
+    final args = <String, Object?>{
+      ...arguments,
+      if (family.isNotEmpty)
+        'lock': p.relative(
+          '$family.file-storage-connection.lock',
+          from: root.canonical,
+        ),
+    };
+    if (method == 'dbDetachedOwners') {
+      final rows = await _rows(root, family, owner);
+      final grouped = <String, List<Map>>{};
+      for (final r in rows.where((r) => r['state'] == 2)) {
+        grouped.putIfAbsent(r['owner'] as String, () => []).add(r);
+      }
+      return [
+        for (final entry in grouped.entries) _detached(entry.key, entry.value),
+      ];
+    }
+    if (method == 'dbCheckExclusiveOpen') {
+      final rows = await _rows(root, family, owner);
+      if (!rows.any(
+        (r) =>
+            r['id'] == args['token'] &&
+            r['owner'] == _ownerName(owner) &&
+            r['kind'] == 3,
+      )) {
+        throw StateError('database_exchange_required');
+      }
+      await _startup(
+        root,
+        family,
+        owner,
+        args['token']! as String,
+        recover: true,
+      );
+      return null;
+    }
+    if (method == 'dbConnect' &&
+        arguments['role'] != 'activity' &&
+        arguments['hostId'] == null) {
+      throw UnsupportedError('ios_owner_helper_required');
+    }
+    final result = await _coordinate(root, owner, method, args);
+    if ({
+      'dbConnect',
+      'dbDrain',
+      'dbExchange',
+      'dbWrite',
+      'dbBorrow',
+    }.contains(method)) {
+      _tokens[result! as String] = (root, family);
+    }
+    if (method == 'dbConnect') {
+      try {
+        await _startup(root, family, owner, result! as String);
+      } catch (_) {
+        await _coordinate(root, owner, 'dbRelease', {'token': result});
+        rethrow;
+      }
+    }
+    if (method == 'dbExchangeAdopt') {
+      for (final token in (result! as Map).values) {
+        _tokens[token as String] = (root, family);
+      }
+    }
+    if (method == 'dbDrain') {
+      final rows = await _rows(root, family, owner);
+      final owners = rows
+          .where((r) => r['state'] == 0)
+          .map((r) => r['owner'] as String)
+          .toSet();
+      for (final target in owners) {
+        IsolateNameServer.lookupPortByName(
+          'sr.storage.drain.$target',
+        )?.send(family);
+      }
+    }
+    return result;
+  });
+
+  Map<String, Object?> _detached(String owner, List<Map> rows) {
+    final connections = rows
+        .where((r) => r['kind'] == 1 || r['kind'] == 7)
+        .toList();
+    List<Map<String, Object>> resources(Set<int> roles) => [
+      for (final r in connections.where(
+        (r) => roles.contains(r['role']) && (r['host'] as String).isNotEmpty,
+      ))
+        {'host': r['host'] as String, 'id': r['resource'] as int},
+    ];
+    final unproven = connections
+        .where((r) => ![1, 2, 3, 4].contains(r['role']))
+        .toList();
+    final exchange = rows.any((r) => r['kind'] == 3);
+    return {
+      'owner': owner,
+      'handles': resources({1}),
+      'workers': resources({3}),
+      'reservations': resources({2, 4}),
+      'exchange': exchange,
+      'drainOnly': !exchange && rows.any((r) => r['kind'] == 2),
+      'borrowed': rows.where((r) => r['kind'] == 7).length,
+      'remaining': {
+        'activity': unproven.where((r) => r['role'] == 3).length,
+        'open_in_flight': unproven.length,
+        'exchange': rows.where((r) => r['kind'] == 2 || r['kind'] == 3).length,
+        'other': 0,
+      },
+      'provable': connections.isNotEmpty && unproven.isEmpty && !exchange,
+    };
   }
 
   @override
   void listen(Future<void> Function(String) onDrain) {
-    // No engine registration is claimed until the native admission/barrier
-    // implementation exists. All coordinated opens above remain refused.
+    _onDrain = onDrain;
+    if (_drainPort != null) return;
+    final port = ReceivePort();
+    _drainPort = port;
+    port.listen((dynamic path) {
+      if (path is String) {
+        unawaited(_onDrain?.call(path).catchError((Object _) {}));
+      }
+    });
+    unawaited(
+      _owner().then((owner) {
+        if (!IsolateNameServer.registerPortWithName(
+          port.sendPort,
+          'sr.storage.drain.${_ownerName(owner)}',
+        )) {
+          port.close();
+          _drainPort = null;
+          throw StateError('database_drain_registration');
+        }
+      }),
+    );
   }
+
   @override
   int acquire(String path, int range, bool shared) =>
       throw UnsupportedError('native_coordinator_required');
@@ -200,7 +505,17 @@ final class _DarwinFiles implements DatabaseFileOperations {
         root: root.canonical,
         files: await platform._worker(root),
         admit: (path, {required read}) async {
-          await validate(path, read: read);
+          if (!read &&
+              p.isWithin(path, canonical) &&
+              (p.equals(path, root.canonical) ||
+                  p.isWithin(root.canonical, path))) {
+            // The kernel ensures/syncs parents of an already authorized target.
+            // Recheck that target's exchange authority; C still no-follows
+            // every directory component. This grants no unrelated file access.
+            await validate(checked.path);
+          } else {
+            await validate(path, read: read);
+          }
         },
         fault: fault,
       ),

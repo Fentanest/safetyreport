@@ -1,4 +1,10 @@
 import 'dart:io';
+import 'package:path_provider/path_provider.dart';
+// Pinned creator-exit policy is set only by the separate iOS initializer.
+// ignore: implementation_imports
+import 'package:sqflite_common_ffi/src/isolate_io.dart'
+    show srSelfCleanupOnCreatorExit;
+import 'darwin_sqlite.dart';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:sqflite/sqflite.dart';
@@ -20,6 +26,15 @@ class BundledSqlite {
   static Future<void>? _initializing;
 
   static Future<void> initialize() {
+    if (Platform.isIOS) {
+      return _initializing ??= _initializeDarwin().catchError((
+        Object error,
+        StackTrace stack,
+      ) {
+        _initializing = null;
+        Error.throwWithStackTrace(error, stack);
+      });
+    }
     if (!Platform.isAndroid) return Future<void>.value();
     return _initializing ??= _initializeAndroid().catchError((
       Object error,
@@ -56,6 +71,38 @@ class BundledSqlite {
         p.join(dir, LocalDbService.demoDbFileName),
       ];
     };
+  }
+
+  static Future<void> _initializeDarwin() async {
+    final owner = await DatabaseStorage.engineOwner();
+    if (owner == null || owner.isEmpty) {
+      throw StateError('ios_owner_registration_required');
+    }
+    final oldPath = await databaseFactorySqflitePlugin.getDatabasesPath();
+    final roots = <(String, String)>[];
+    for (final dir in [
+      Directory(oldPath),
+      await getTemporaryDirectory(),
+      await getApplicationSupportDirectory(),
+    ]) {
+      roots.add((dir.path, await dir.resolveSymbolicLinks()));
+    }
+    srSelfCleanupOnCreatorExit = true;
+    await install(
+      platformFactory: databaseFactorySqflitePlugin,
+      bundledFactory: createDatabaseFactoryFfi(
+        ffiInit: darwinSqliteInitializer(roots),
+        isolatePortServer: OwnerHelperPortServer(owner),
+      ),
+    );
+    OrphanDbRecovery.configureDarwinCoordinator();
+    DatabaseStorage.reclaimOrphans = OrphanDbRecovery.reclaim;
+    OrphanDbRecovery.recoverExchange = (family) =>
+        LocalDatabaseExchange.recover(family);
+    OrphanDbRecovery.startupFamilies = () async => [
+      p.join(oldPath, 'standalone_reports.db'),
+      p.join(oldPath, LocalDbService.demoDbFileName),
+    ];
   }
 
   @visibleForTesting
