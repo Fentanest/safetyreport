@@ -1,3 +1,7 @@
+## 2026-11-11 — IOS-PHASE0 iOS 빌드 설정 이관
+
+- Flutter 3.47.5가 생성한 iOS 15 최소 배포 대상, SwiftPM 연동, CocoaPods Podfile·잠금 파일과 xcconfig/workspace 연결을 보존했다. Android 설정은 변경하지 않았다.
+
 ## 2026-11-11 — 2.7.0 정식 트랙 제출·상태 조회 보완 (REL-270 2단계)
 
 - 빌드 `2.7.0+213`을 Play production에 제출하고 태그 `v2.7.0`과 릴리스 노트를 확정했다(run 42972345449). 스토어 검토 완료·노출 여부는 별도로 확인한다.
