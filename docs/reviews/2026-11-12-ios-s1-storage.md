@@ -123,3 +123,8 @@ python3 tool/ios_s1/capture_demo.py --device C6CB8F44-CE1C-4DF4-8A0C-606027DB788
 사용자 승인으로 07:33 KST 재부팅한 뒤 작업을 재개했다. 05:10~05:16 로그와 interposer/외부 kill/FD probe 코드를 읽었지만 호스트 전체 실행 정지의 원인은 **미확인**이다. 첫 시험 interposer의 RTLD_NEXT 재귀는 시험 앱 내부 재귀를 설명하며 direct original 참조로 이미 수정됐다. 주입 환경은 simctl child 전용이고 외부 SIGKILL은 설치 앱 경로와 PID를 확인한다. Mac FD probe는 자기 PID의 descriptor를 열거하고 fstat하며, 제품에 링크하지 않는다. 이 코드만으로 무관한 gh까지 U 상태가 된 인과관계는 입증되지 않았다. 앞 세션의 exec 진단 두 로그에는 헤더만 있으며 유효한 stack 증거가 없다. 호스트/커널 결함 가능성도 확정하지 않는다.
 
 재개 시 gh 카나리아는 5초 내 성공했다. 외부 kill 실행기에 각 경계 완료 후 같은 검사를 추가했다. r5 실행은 전체 시간 제한 및 시험 프로세스의 U 상태 60초 감시를 둔 wrapper로 실행하며 원본은 `r5-guard.jsonl`, `simulator-kills-r5.log`에 남긴다. 시험 assertion이나 무결성 요구를 줄이지 않았다.
+
+
+r5 첫 재실행은 `prepare`에서 90초 timeout이었다. Runner의 실제 화면은 전용 fixture였고 sample은 정상 event loop이며 U/재귀가 아니었다. unified log의 `Unhandled Exception: Bad state: fixture case id`로 Dart 환경 조회의 시험 설정 누락을 확인했다(`r5-runner-unified.log`, `r5-runner-sample.txt`, `r5-prepare.png`). 전용 Dart 진입점은 libc getenv로 설정을 읽도록 수정했다. 이후 재빌드/재실행 중이며 이 실패를 성공·skip으로 세지 않는다. Android/Linux/SQLite 121파일 hash는 r5에서도 동일하다(`r5-platform-bytes.json`).
+
+종료 stall 보고서를 spindump로 읽기 변환한 `r5-shutdown-stall.txt`도 보존했다. shutdown 당시의 샘플이며 05:16 최초 멈춤의 인과관계를 특정하는 증거로 삼지 않는다.

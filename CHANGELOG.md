@@ -1,3 +1,7 @@
+## 2026-11-12 — IOS-S1 외부 kill 시험 설정 전달
+
+- 재부팅 뒤 첫 prepare 실행이 fixture case id 오류로 실패한 것을 Simulator unified log에서 확인했다. 전용 시험 진입점의 simctl launch 설정을 libc getenv로 읽도록 바꿨다. 제품 파일·무결성 assertions는 변경하지 않았다. 해당 Dart analyze 지적0, 새 runtime 검증은 진행 중이다.
+
 ## 2026-11-12 — IOS-S1 재부팅 후 안전 감시
 
 - 외부 Simulator SIGKILL 시험 실행기에 시작 및 각 복구 경계 완료 후 5초 gh 카나리아를 추가했다. 시간 초과·실패 시 다음 경계를 실행하지 않는다. 제품 무결성 검사와 Android/Linux 코드는 변경하지 않았다.

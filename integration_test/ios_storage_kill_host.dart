@@ -15,6 +15,23 @@ import 'package:safetyreport/services/file_storage.dart';
 import 'package:safetyreport/services/local_database_exchange.dart';
 import 'package:safetyreport/services/sqlite_connection.dart';
 
+// dart:io's iOS environment map omits host-injected simulator variables.
+// Read only this dedicated test's native launch configuration via libc.
+String? testEnvironment(String name) {
+  final getenv = DynamicLibrary.process()
+      .lookupFunction<
+        Pointer<Utf8> Function(Pointer<Utf8>),
+        Pointer<Utf8> Function(Pointer<Utf8>)
+      >('getenv');
+  final key = name.toNativeUtf8();
+  try {
+    final value = getenv(key);
+    return value == nullptr ? null : value.toDartString();
+  } finally {
+    malloc.free(key);
+  }
+}
+
 void require(bool value, String message) {
   if (!value) throw StateError(message);
 }
@@ -147,7 +164,7 @@ final class CrashStore implements CommunityStore {
 }
 
 void observePausedFDs(Directory root, File gate) {
-  final library = Platform.environment['IOS_S1_TEST_DYLIB'];
+  final library = testEnvironment('IOS_S1_TEST_DYLIB');
   require(library != null, 'independent simulator observer required');
   final lib = DynamicLibrary.open(library!);
   final inode = lib
@@ -253,7 +270,7 @@ Future<void> runFixture(Directory root, String command, String phase) async {
         'parent_sync_before',
         'parent_sync_after',
       ].contains(phase)) {
-        final library = Platform.environment['IOS_S1_TEST_DYLIB'];
+        final library = testEnvironment('IOS_S1_TEST_DYLIB');
         require(library != null, 'simulator fault dylib missing');
         final lib = DynamicLibrary.open(library!);
         final p = phase.toNativeUtf8(),
@@ -399,9 +416,9 @@ Future<void> main() async {
     ),
   );
   await BundledSqlite.initialize();
-  final command = Platform.environment['IOS_S1_KILL_COMMAND'] ?? '',
-      phase = Platform.environment['IOS_S1_KILL_PHASE'] ?? '',
-      caseId = Platform.environment['IOS_S1_KILL_CASE'] ?? '';
+  final command = testEnvironment('IOS_S1_KILL_COMMAND') ?? '',
+      phase = testEnvironment('IOS_S1_KILL_PHASE') ?? '',
+      caseId = testEnvironment('IOS_S1_KILL_CASE') ?? '';
   require(RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(caseId), 'fixture case id');
   final support = await getApplicationSupportDirectory();
   final path = '${support.path}/ios-s1-kill/$caseId';
