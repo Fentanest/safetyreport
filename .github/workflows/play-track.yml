@@ -93,6 +93,13 @@ jobs:
             # 모든 트랙의 출시와, Play 가 배포용 APK 에 쓰는 서명 인증서(SHA-256)를 버전별로 보여 준다.
             for t in call("GET", f"{base}/{edit}/tracks").get("tracks", []):
                 print("track", t["track"], json.dumps(t.get("releases", []), ensure_ascii=False)[:600])
+                if t["track"] == "production":
+                    for release in t.get("releases", []):
+                        print("production-summary", json.dumps({
+                            "versionCodes": release.get("versionCodes", []),
+                            "status": release.get("status"),
+                            "userFraction": release.get("userFraction"),
+                        }, ensure_ascii=False))
             codes = sorted({int(b["versionCode"]) for b in call("GET", f"{base}/{edit}/bundles").get("bundles", [])})
             print("bundles", codes)
             root = f"https://androidpublisher.googleapis.com/androidpublisher/v3/applications/{pkg}/generatedApks"
