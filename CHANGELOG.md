@@ -1,3 +1,8 @@
+## 2026-11-12 — IOS-S1 owner registry·detach barrier 기반 (S1b 진행)
+
+- 단일 Darwin C 코어에 임의 owner ID, admission ticket, owner·lock inode별 OFD 공유 참조와 connection/drain/exchange/activity lease를 추가했다. 자식 lease가 남은 부모 release와 lock inode 교체를 거절한다. detach는 입구만 닫고 접수된 작업 완료를 기다리며 DB lease를 회수하지 않는다.
+- iOS registrar를 publish해 engine detach hook을 받도록 연결했다. Dart 비동기 작업 barrier와 Mac C/FFI 계약을 추가했다. SQLite helper·close receipt·claim/adopt·제품 DB open은 아직 미구현이며 명시 거절을 유지한다.
+
 ## 2026-11-12 — IOS-S1 DB facade 플랫폼 dispatch 연결 (S1a 계속)
 
 - DB facade와 파일 facade가 한 factory에서 Android/Linux/Darwin adapter를 선택하도록 연결했다. Android 채널 payload와 기존 Linux 잠금 코드는 유지했으며 PosixIo·기존 파일 커널 bytes는 바꾸지 않았다.

@@ -49,4 +49,20 @@ SR_EXPORT int32_t sr_mkdir(uint64_t, const uint8_t *, uint64_t);
 SR_EXPORT int32_t sr_rename(uint64_t, const uint8_t *, uint64_t,
                             const uint8_t *, uint64_t);
 SR_EXPORT int32_t sr_unlink(uint64_t, const uint8_t *, uint64_t);
+/* Owner barrier and lease ABI. Tokens are opaque, never lock handles. A detach
+ * returning EBUSY has closed admission; the last ticket completion marks it
+ * detached. Detach never closes SQLite or releases leases. No TTL recovery.
+ * A release is idempotent for the same owner, including after detach.
+ * This primitive layer does NOT yet authorize product database opens. */
+enum { SR_CONNECTION = 1, SR_DRAIN = 2, SR_EXCHANGE = 3,
+       SR_ACTIVITY = 4, SR_WRITE_EXCLUSIVE = 5, SR_ADMISSION = 6 };
+SR_EXPORT int32_t sr_owner_register(uint64_t *);
+SR_EXPORT int32_t sr_owner_enter(uint64_t, uint64_t *);
+SR_EXPORT int32_t sr_owner_detach(uint64_t);
+/* 0 admitting, 1 barrier pending, 2 detached. */
+SR_EXPORT int32_t sr_owner_state(uint64_t, uint32_t *);
+SR_EXPORT int32_t sr_lease_acquire(uint64_t, uint64_t, const uint8_t *, uint64_t,
+                                  uint32_t, uint64_t, uint64_t *);
+SR_EXPORT int32_t sr_lease_check(uint64_t, uint64_t);
+SR_EXPORT int32_t sr_lease_release(uint64_t, uint64_t);
 #endif

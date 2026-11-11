@@ -372,3 +372,5 @@ int32_t sr_unlink(uint64_t root, const uint8_t *bytes, uint64_t n) {
   if (!error && fsync(dir)) error = errno;
   unpin(root, dir); free(storage); return error;
 }
+
+#include "sr_coordinator.inc"

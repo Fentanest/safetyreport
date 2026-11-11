@@ -11,3 +11,6 @@ dart --packages="$repo_dir/.dart_tool/package_config.json" \
 
 dart --packages="$repo_dir/.dart_tool/package_config.json" \
   "$native_dir/test/dart_kernel_contract.dart" "$output_dir/libsr_storage.dylib"
+
+dart --packages="$repo_dir/.dart_tool/package_config.json" \
+  "$native_dir/test/dart_coordinator_contract.dart" "$output_dir/libsr_storage.dylib"

@@ -15,5 +15,5 @@ Pod::Spec.new do |s|
   s.static_framework = true
   s.pod_target_xcconfig = { 'DEFINES_MODULE' => 'YES' }
   # Dart process lookups must survive the final app's dead stripping too.
-  s.user_target_xcconfig = { 'OTHER_LDFLAGS' => '$(inherited) -Wl,-u,_sr_storage_abi_version -Wl,-u,_sr_error_kind -Wl,-u,_sr_root_open -Wl,-u,_sr_open -Wl,-u,_sr_close -Wl,-u,_sr_protection_class -Wl,-u,_sr_stat -Wl,-u,_sr_matches -Wl,-u,_sr_read -Wl,-u,_sr_write -Wl,-u,_sr_sync -Wl,-u,_sr_range -Wl,-u,_sr_mkdir -Wl,-u,_sr_rename -Wl,-u,_sr_unlink' }
+  s.user_target_xcconfig = { 'OTHER_LDFLAGS' => '$(inherited) -Wl,-u,_sr_storage_abi_version -Wl,-u,_sr_error_kind -Wl,-u,_sr_root_open -Wl,-u,_sr_open -Wl,-u,_sr_close -Wl,-u,_sr_protection_class -Wl,-u,_sr_stat -Wl,-u,_sr_matches -Wl,-u,_sr_read -Wl,-u,_sr_write -Wl,-u,_sr_sync -Wl,-u,_sr_range -Wl,-u,_sr_mkdir -Wl,-u,_sr_rename -Wl,-u,_sr_unlink -Wl,-u,_sr_owner_register -Wl,-u,_sr_owner_enter -Wl,-u,_sr_owner_detach -Wl,-u,_sr_owner_state -Wl,-u,_sr_lease_acquire -Wl,-u,_sr_lease_check -Wl,-u,_sr_lease_release' }
 end

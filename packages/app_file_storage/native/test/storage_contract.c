@@ -81,6 +81,60 @@ static int observed_fds(sr_identity identity) {
   return found;
 }
 
+static void coordinator_busy(int error) { assert(error == EBUSY || error == EAGAIN || error == EACCES); }
+static void coordinator_contract(uint64_t root) {
+  uint64_t a, b, c1, c2, drain, exchange, activity, exclusive, ticket, denied;
+  uint32_t state;
+  OK(sr_owner_register(&a)); OK(sr_owner_register(&b)); assert(a && b && a != b);
+  OK(sr_owner_enter(a, &ticket));
+  OK(sr_lease_acquire(a, root, BYTES("owner.lock"), SR_CONNECTION, 0, &c1));
+  OK(sr_lease_acquire(a, root, BYTES("owner.lock"), SR_CONNECTION, 0, &c2));
+  OK(sr_lease_acquire(a, 0, NULL, 0, SR_ACTIVITY, c1, &activity));
+  coordinator_busy(sr_lease_release(a, c1));
+  coordinator_busy(sr_lease_acquire(a, 0, NULL, 0, SR_WRITE_EXCLUSIVE, c2, &denied));
+  assert(denied == 0);
+  OK(sr_lease_release(a, activity)); OK(sr_lease_release(a, activity));
+  OK(sr_lease_acquire(a, 0, NULL, 0, SR_WRITE_EXCLUSIVE, c2, &exclusive));
+  OK(sr_lease_acquire(b, root, BYTES("owner.lock"), SR_DRAIN, 0, &drain));
+  coordinator_busy(sr_lease_acquire(b, 0, NULL, 0, SR_EXCHANGE, drain, &denied));
+  coordinator_busy(sr_lease_acquire(a, root, BYTES("owner.lock"), SR_CONNECTION, 0, &denied));
+  coordinator_busy(sr_owner_detach(a)); OK(sr_owner_state(a, &state)); assert(state == 1);
+  coordinator_busy(sr_owner_enter(a, &denied));
+  coordinator_busy(sr_lease_check(a, c1));
+  OK(sr_lease_release(a, ticket)); OK(sr_owner_state(a, &state)); assert(state == 2);
+  /* detach/barrier completion is NOT a SQLite-close receipt. */
+  coordinator_busy(sr_lease_acquire(b, 0, NULL, 0, SR_EXCHANGE, drain, &denied));
+  OK(sr_lease_release(a, c1));
+  coordinator_busy(sr_lease_release(a, c2));
+  OK(sr_lease_release(a, exclusive)); OK(sr_lease_release(a, c2));
+  OK(sr_lease_acquire(b, 0, NULL, 0, SR_EXCHANGE, drain, &exchange));
+  coordinator_busy(sr_lease_release(b, drain));
+  assert(sr_lease_release(a, exchange) == ENOENT);
+  OK(sr_lease_release(b, exchange)); OK(sr_lease_release(b, drain));
+  OK(sr_owner_detach(b)); OK(sr_owner_detach(b));
+  /* Same-owner drain must not upgrade its own connection lock. */
+  OK(sr_owner_register(&a));
+  OK(sr_lease_acquire(a, root, BYTES("owner.lock"), SR_CONNECTION, 0, &c1));
+  OK(sr_lease_acquire(a, root, BYTES("owner.lock"), SR_DRAIN, 0, &drain));
+  coordinator_busy(sr_lease_acquire(a, 0, NULL, 0, SR_EXCHANGE, drain, &denied));
+  OK(sr_lease_release(a, c1));
+  OK(sr_lease_acquire(a, 0, NULL, 0, SR_EXCHANGE, drain, &exchange));
+  OK(sr_lease_release(a, exchange)); OK(sr_lease_release(a, drain));
+  /* Replacing the lock inode while held fails even for a different owner. */
+  OK(sr_lease_acquire(a, root, BYTES("owner.lock"), SR_CONNECTION, 0, &c1));
+  OK(sr_owner_register(&b));
+  OK(sr_rename(root, BYTES("owner.lock"), BYTES("old-owner.lock")));
+  uint64_t replacement = open_file(root, "owner.lock", SR_LOCK_FILE);
+  OK(sr_close(replacement));
+  assert(sr_lease_check(a, c1) == ESTALE);
+  assert(sr_lease_acquire(b, root, BYTES("owner.lock"), SR_CONNECTION, 0, &denied) == ESTALE);
+  OK(sr_lease_release(a, c1));
+  OK(sr_unlink(root, BYTES("owner.lock")));
+  OK(sr_unlink(root, BYTES("old-owner.lock")));
+  OK(sr_owner_detach(a)); OK(sr_owner_detach(b));
+  puts("PASS coordinator shared refs / child barriers / drain / detached lease retention / inode replacement");
+}
+
 int main(void) {
   char template[] = "/tmp/sr-storage-contract-XXXXXX";
   char *path = mkdtemp(template); assert(path);
@@ -240,6 +294,7 @@ int main(void) {
   OK(sr_range(survivor, 1, SR_EXCLUSIVE)); OK(sr_close(survivor));
   puts("PASS real child SIGKILL releases only its OFD / subsequent acquisition");
 
+  coordinator_contract(root);
   OK(sr_unlink(root, BYTES("persistent.lock")));
   OK(sr_unlink(root, BYTES("nested/data")));
   OK(sr_close(root));

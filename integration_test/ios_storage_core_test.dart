@@ -12,8 +12,19 @@ import 'package:path_provider/path_provider.dart';
 import '../packages/app_file_storage/native/test/dart_kernel_contract.dart'
     show kernelContract;
 
+import '../packages/app_file_storage/native/test/dart_coordinator_contract.dart'
+    show coordinatorContract;
+
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('product-linked owner admission barrier', (tester) async {
+    await coordinatorContract();
+    final environment = await const MethodChannel(
+      'com.fentanest.app_file_storage/darwin',
+    ).invokeMapMethod<String, Object?>('environment');
+    expect(environment!['owner'], matches(RegExp(r'^[0-9a-f]{16}$')));
+  });
 
   testWidgets('product-linked core shares checked handles across workers', (
     tester,

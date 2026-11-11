@@ -174,3 +174,25 @@ S20 14번(엔진 반복 생성·종료)에서 끝난 engine의 helper가 communi
 - **B2 기기 보완에서 고친 두 가지(S20, 원문 `s20-b6`):**
   - **교환 기록의 덜 써진 첫 기록(`2b426edc`):** journal은 `<journal>.tmp`에 쓰고 flush한 뒤 이름을 바꾼다. 첫 기록을 쓰는 도중에 engine이 끝나 빈(또는 잘린) `.tmp`만 남고 journal이 없으면, 게시는 아직 아무것도 바꾸지 않은 것이다(게시는 첫 기록을 기다린 뒤에야 dataset·파일을 바꾼다). 그래서 그 기록만 버리고 원래 자료로 연다. 예전에는 이것을 모르는 기록으로 보고 매번 실패해, 넘겨받은 교환이 계속 묶이고 앱이 DB를 열 수 없었다. 완전한 미지 형식 기록과 잘린 journal은 그대로 막는다.
   - **중복 재계산 임시 폴더(`07fa6028`):** Android의 `Directory.systemTemp`는 code_cache라 native 파일 저장의 private 경로가 아니다. 중복 재계산(복원 뒤 포함)은 `DatabaseFiles.temporary`(앱 cache)에 임시 폴더를 만든다.
+
+
+### iOS owner 기반 구현 경계
+
+Darwin은 `native/sr_storage.c`가 포함하는 `sr_coordinator.inc` 한 사본을
+제품 플러그인과 FFI worker가 공유한다. owner는 임의 64비트 ID이며 admission
+작업마다 별도 ticket을 발급한다. detach는 admission을 닫고 마지막 ticket
+완료 뒤 detached로 표시한다. registrar publish가 detach callback을 연결한다.
+이는 SQLite close ACK가 아니므로 connection/activity/exchange lease는 남는다.
+
+slot은 owner, pinned root와 상대 lock 경로, 확인한 lock inode로 식별한다.
+같은 owner의 range별 참조만 합치고 다른 owner는 독립 OFD를 사용한다.
+connection은 range 0 공유→1 공유→0 해제, drain은 0 배타, exchange는
+connection이 사라진 뒤 1 배타, activity는 connection 아래 range 2를 사용한다.
+부모는 자식이 남으면 release를 거절한다. lock 파일은 release 때 unlink하지 않는다.
+모든 OFD 호출은 nonblocking이며 C mutex를 비동기 대기 중 보유하지 않는다.
+
+`DarwinOwnerBarrier`는 비동기 작업 전체를 ticket으로 감싸는 도구다.
+이 기반만으로 제품 DB admission을 허용하지 않는다. helper의 reservation/tag,
+실제 SQLite close receipt, orphan claim/adopt, quarantine/첫 생성 검증은
+제품 DB open 차단을 해제하기 전에 연결해야 한다. 죽은 IO worker의 checked
+handle 정리도 아직 이 ticket 도구가 증명하는 범위가 아니다.
