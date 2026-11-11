@@ -4,6 +4,7 @@
 // - P10c: an owner helper's port is published only once ready; callers share one creation result.
 // - ensureCurrent: a factory without an owner helper keeps the plain guard; an owner helper whose watch was
 //   refused fails the first ordinary open's guard instead of issuing one without a reservation.
+import '../support/darwin_host_storage.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
@@ -131,6 +132,7 @@ void main() {
     final toTest = gate.sendPort;
     // Its own isolate: the FFI factory keeps one helper per isolate, and this one must create its own.
     final engine = Isolate.run(() async {
+  configureDarwinHostForTest();
       sqfliteFfiInit();
       final f = createDatabaseFactoryFfi(
         isolatePortServer: OwnerHelperPortServer(owner),
@@ -240,6 +242,7 @@ void main() {
       final inbox = StreamIterator(events);
       final pendingWatch = StreamIterator(watches.stream);
       final engine = Isolate.run(() async {
+  configureDarwinHostForTest();
         sqfliteFfiInit();
         final f = createDatabaseFactoryFfi(
           isolatePortServer: OwnerHelperPortServer(owner),

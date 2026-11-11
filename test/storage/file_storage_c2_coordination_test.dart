@@ -1,3 +1,4 @@
+import '../support/darwin_host_storage.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
@@ -11,7 +12,7 @@ import 'package:safetyreport/services/file_storage.dart';
 // Keep the worker closure's context to the path; the test's gates/real database
 // factory contain Futures and cannot cross an isolate boundary.
 Future<void> _competingExchange(String path) =>
-    Isolate.run(() => DatabaseStorage.withExchange(path, () async {}));
+    Isolate.run(() { configureDarwinHostForTest(); return DatabaseStorage.withExchange(path, () async {}); });
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -32,6 +33,7 @@ void main() {
       final db = await openAppDatabase(path);
       await db.execute('CREATE TABLE t(v INTEGER)');
       final blocked = await Isolate.run(() async {
+  configureDarwinHostForTest();
         try {
           await DatabaseStorage.withExchange(path, () async {});
           return false;
@@ -43,7 +45,7 @@ void main() {
       await db.close();
       expect(
         await Isolate.run(
-          () => DatabaseStorage.withExchange(path, () async => true),
+          () { configureDarwinHostForTest(); return DatabaseStorage.withExchange(path, () async => true); },
         ),
         isTrue,
       );

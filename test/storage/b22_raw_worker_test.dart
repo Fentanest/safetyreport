@@ -2,6 +2,8 @@
 // B2-2 (Astra astra-orphandb.md 구현 방식 결정 3): PlateGroupSql's raw sqlite3 worker is managed by the engine's
 // SQLite helper (pinned sqflite_common_ffi, SR patch P7). Real helpers and worker isolates; files via
 // /proc/self/fd.
+import '../support/darwin_host_storage.dart';
+import '../support/open_fd_probe.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
@@ -46,6 +48,7 @@ class _Receipts implements ReceiptLeaseSource {
 }
 
 List<String> _fds(String path) {
+  if (Platform.isMacOS) { return OpenFdProbe.family(path); }
   final out = <String>[];
   for (final e in Directory('/proc/self/fd').listSync(followLinks: false)) {
     try {
@@ -105,6 +108,7 @@ Future<_Dead> _engine(
 Future<void> _deadEngine(List<Object> a) async {
   final ready = a[0] as SendPort, path = a[1] as String, owner = a[2] as String;
   final start = a[3] as bool, holdMs = a[4] as int, writer = a[5] as bool;
+  configureDarwinHostForTest();
   sqfliteFfiInit();
   final factory = createDatabaseFactoryFfi(
     isolatePortServer: OwnerHelperPortServer(owner),
@@ -181,6 +185,7 @@ void main() {
 
   setUp(() async {
     root = await Directory.systemTemp.createTemp('b22-');
+    configureDarwinHostForTest();
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
     await databaseFactory.setDatabasesPath(root.path);
@@ -388,6 +393,7 @@ void main() {
 /// A live engine: its own helper (registered), three managed lookups, the same three unmanaged; closes and ends.
 Future<void> _liveEngine(List<Object> a) async {
   final done = a[0] as SendPort, path = a[1] as String, owner = a[2] as String;
+  configureDarwinHostForTest();
   sqfliteFfiInit();
   final factory = createDatabaseFactoryFfi(
     isolatePortServer: OwnerHelperPortServer(owner),

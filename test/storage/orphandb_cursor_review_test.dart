@@ -2,6 +2,7 @@
 // Reviewer(sol) orphandb-c202d49b evidence, brought in as a regression test.
 // Adaptation: the fake source reports the unfinished cursor as native DatabaseBridge.detachedOwners now does
 // (cursor guards are tagged), so reclaim must cancel it before the helper close ACK. Assertions unchanged.
+import '../support/open_fd_probe.dart';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -14,6 +15,7 @@ class Source implements OrphanLeaseSource {
  Future<int> releaseDetached(String _,String __) async{releases++;return 2;}
 }
 List<String> fds(String path){
+  if (Platform.isMacOS) { return OpenFdProbe.family(path); }
  final out=<String>[];
  for(final e in Directory('/proc/self/fd').listSync(followLinks:false)){
   try{final t=Link(e.path).targetSync();if(t==path||t=='$path-wal'||t=='$path-shm')out.add(t);}catch(_){}

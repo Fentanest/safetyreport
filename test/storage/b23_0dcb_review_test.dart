@@ -8,6 +8,8 @@
 // and exchange are proven closed, the exchange is handed over and its record recovered in that protected
 // scope, and late events from the dead engine cannot touch the recovered DB. Real FFI helpers and files;
 // native leases are modelled by [_Scope] (Kotlin OrphanReclaimBridgeTest covers the native side).
+import '../support/darwin_host_storage.dart';
+import '../support/open_fd_probe.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -100,6 +102,7 @@ class _Scope implements ReceiptLeaseSource, ExchangeAdoptingSource {
 }
 
 List<String> _fds(String path) {
+  if (Platform.isMacOS) { return OpenFdProbe.family(path); }
   final out = <String>[];
   for (final e in Directory('/proc/self/fd').listSync(followLinks: false)) {
     try {
@@ -133,6 +136,7 @@ Future<_Dead> _engine(String path, String owner, String mode) async {
 Future<void> _deadEngine(List<Object> a) async {
   final ready = a[0] as SendPort, path = a[1] as String, owner = a[2] as String;
   final mode = a[3] as String;
+  configureDarwinHostForTest();
   sqfliteFfiInit();
   final factory = createDatabaseFactoryFfi(
     isolatePortServer: OwnerHelperPortServer(owner),
@@ -180,6 +184,7 @@ Future<void> _deadEngine(List<Object> a) async {
 /// settled state and the helper's reservation count afterwards.
 Future<void> _liveEngine(List<Object> a) async {
   final ready = a[0] as SendPort, path = a[1] as String, owner = a[2] as String;
+  configureDarwinHostForTest();
   sqfliteFfiInit();
   final factory = createDatabaseFactoryFfi(
     isolatePortServer: OwnerHelperPortServer(owner),
@@ -238,6 +243,7 @@ void main() {
 
   setUp(() async {
     root = await Directory.systemTemp.createTemp('b23-');
+    configureDarwinHostForTest();
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
     await databaseFactory.setDatabasesPath(root.path);
@@ -318,6 +324,7 @@ void main() {
     };
     final result = await OrphanDbRecovery.reclaim(path);
     final admitted = await Isolate.run(() async {
+      configureDarwinHostForTest();
       sqfliteFfiInit();
       try {
         final db = await openAppDatabase(

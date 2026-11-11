@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import 'darwin_storage_platform.dart';
 import 'database_file_kernel.dart';
@@ -37,10 +38,16 @@ final _android = AndroidStoragePlatform();
 final _linux = LinuxStoragePlatform();
 final _darwin = DarwinStoragePlatform();
 
+/// Explicit host fixture injection; product initialization never sets this.
+@visibleForTesting
+StoragePlatform? storagePlatformForTest;
+
 /// The sole product platform selection. The debug override preserves existing
 /// Android channel-spy tests without changing any Android payload or ordering.
 StoragePlatform storagePlatform({bool debugAndroidBridge = false}) {
   if (Platform.isAndroid || debugAndroidBridge) return _android;
+  final fixture = storagePlatformForTest;
+  if (fixture != null) return fixture;
   if (Platform.isIOS) return _darwin;
   return _linux;
 }

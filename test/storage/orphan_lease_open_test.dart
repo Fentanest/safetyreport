@@ -1,3 +1,4 @@
+import '../support/darwin_host_storage.dart';
 import 'dart:io';
 import 'dart:isolate';
 import 'package:flutter_test/flutter_test.dart';
@@ -23,6 +24,7 @@ void main() {
 
   setUp(() async {
     root = await Directory.systemTemp.createTemp('orphan-lease-open-');
+    configureDarwinHostForTest();
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
     await databaseFactory.setDatabasesPath(root.path);
@@ -125,6 +127,7 @@ void main() {
 Future<void> _stoppedWorker(List<Object> args) async {
   final ready = args[0] as SendPort;
   final path = args[1] as String;
+  configureDarwinHostForTest();
   sqfliteFfiInit();
   databaseFactory = databaseFactoryFfi;
   final db = await openAppDatabase(path, singleInstance: false);

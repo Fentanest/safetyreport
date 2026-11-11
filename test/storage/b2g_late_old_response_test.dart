@@ -123,7 +123,7 @@ void main() {
         rid = r[2] as int,
         worker = r[3] as int;
     final oldIno = int.parse(
-      (Process.runSync('stat', ['-c', '%i', path]).stdout as String).trim(),
+      (Process.runSync('stat', Platform.isMacOS ? ['-f', '%i', path] : ['-c', '%i', path]).stdout as String).trim(),
     );
     expect(model.of('b2g-old'), hasLength(3));
     expect(
@@ -154,7 +154,7 @@ void main() {
     }
     File(prepared).renameSync(path);
     final newIno = int.parse(
-      (Process.runSync('stat', ['-c', '%i', path]).stdout as String).trim(),
+      (Process.runSync('stat', Platform.isMacOS ? ['-f', '%i', path] : ['-c', '%i', path]).stdout as String).trim(),
     );
     expect(newIno, isNot(oldIno));
 

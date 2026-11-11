@@ -8,6 +8,8 @@
 // OrphanReclaimBridgeTest checks the real bridge; these tests check the Dart reclaim and the real helpers
 // against the same contract. [LedgerSource] is the reclaim's source over it, in this isolate or (through a
 // port) in another one.
+import '../../support/open_fd_probe.dart';
+import '../../support/darwin_host_storage.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
@@ -392,6 +394,7 @@ class LedgerSource
 
 /// Open DB files (db, -wal, -shm) under [dir] in this process.
 List<String> openDbFiles(String dir) {
+  if (Platform.isMacOS) { return OpenFdProbe.directory(dir); }
   final out = <String>[];
   for (final e in Directory('/proc/self/fd').listSync(followLinks: false)) {
     try {
@@ -472,6 +475,7 @@ class LedgerClaims implements ReclaimClaims {
 /// reclaim hands over (adopt) or releases (finish) — modelled by [NativeLedger]. This closes those leftover
 /// lock descriptors under [dir], standing in for that hand-over, so the reclaimer's own host scope can run.
 int releaseDeadEngineHostLocks(String dir) {
+  if (Platform.isMacOS) { return DarwinHostStorage.releaseDeadLegacyLocks(dir); }
   var n = 0;
   for (final e in Directory('/proc/self/fd').listSync(followLinks: false)) {
     try {

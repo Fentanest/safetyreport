@@ -1,3 +1,9 @@
+## 2026-11-12 — IOS-S1 Mac 저장 전수 시험 포팅
+
+- 명시적인 Mac 시험 driver가 기존 host/fake-native ledger 시나리오의 파일 IO·동기화·OFD를 Darwin C 코어로 실행한다. 제품 driver와 실제 2-engine owner/receipt 시험을 대체하지 않는다. 별도 isolate의 driver 초기화, canonical OS temporary fixture, Mac stat/SIGKILL child 실행을 연결했다. Android bridge spy와 Linux 제품 구현은 그대로다.
+- Linux `/proc` 관측기는 Mac의 test-only libproc descriptor 열거+독립 fstat/inode probe로 대응한다. unlink된 inode도 관측하며 가득 찬 descriptor 목록은 성공으로 처리하지 않는다. fake ledger 시험의 명시적 dead legacy lock 정리만 test library에 두며, 제품 lease/receipt에는 이 함수를 링크하지 않는다.
+- `sh packages/app_file_storage/native/test/run_storage_host.sh`: 기존 test/storage **64파일 443 PASS, skip 0**(storage-host-full-canonical.jsonl). Android/Linux 구현·bundled SQLite C 등 121파일은 0e4f0010 대비 bytes 동일(host-port-platform-bytes.json). 제품 시뮬레이터의 기존 변환/복구 전수 포팅과 외부 kill·Demo 캡처는 이어서 진행한다.
+
 ## 2026-11-12 — IOS-S1 iOS tree/PrivateFiles 연결·ATTACH 수명·실패 사본 정리
 
 - C 소유 tree/activity permit을 worker의 checked open/path로 전달하고 DatabaseFiles temporary·mutation·recursive 정리와 iOS PrivateFiles write/copy/move/stream/activity/GC를 연결했다. actual FD/SQLite 자식이 있으면 거절하며 unknown DB tree는 일반 GC로 삭제하지 않는다. worker의 실제 종료 receipt 뒤 재시작과 process 공용 root inode 재바인딩 거절을 연결했다.

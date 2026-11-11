@@ -4,6 +4,7 @@
 // B2-3 fix round 1 (Reviewer(sol) b23-0dcb5821): a refused exchange-record recovery keeps the handed-over
 // scope and is retried under it; a helper whose creator is gone retires once it holds nothing, and its
 // name goes with it. Real FFI helpers, real files; native leases modelled by [_Scope].
+import '../support/darwin_host_storage.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -73,6 +74,7 @@ class _Scope implements ReceiptLeaseSource, ExchangeAdoptingSource {
 }
 
 Future<bool> _admitted(String path) => Isolate.run(() async {
+  configureDarwinHostForTest();
   sqfliteFfiInit();
   try {
     final db = await openAppDatabase(
@@ -114,6 +116,7 @@ Future<({String host, int id})> _root(
 Future<void> _rootMain(List<Object> a) async {
   final ready = a[0] as SendPort, path = a[1] as String, owner = a[2] as String;
   final keepOpen = a[3] as bool;
+  configureDarwinHostForTest();
   sqfliteFfiInit();
   final factory = createDatabaseFactoryFfi(
     isolatePortServer: OwnerHelperPortServer(owner),
@@ -151,6 +154,7 @@ void main() {
 
   setUp(() async {
     root = await Directory.systemTemp.createTemp('b23-fix1-');
+    configureDarwinHostForTest();
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
     await databaseFactory.setDatabasesPath(root.path);
@@ -389,6 +393,7 @@ Future<void> _communityOwner(List<Object> a) async {
   // Adaptation (B2-4): this engine's helper uses the product (Android) default, self-cleanup on creator
   // exit (P10); host tests otherwise keep the P9 helper. Assertions unchanged.
   srSelfCleanupOnCreatorExit = true;
+  configureDarwinHostForTest();
   sqfliteFfiInit();
   final f = createDatabaseFactoryFfi(
     isolatePortServer: OwnerHelperPortServer('review-community-owner'),

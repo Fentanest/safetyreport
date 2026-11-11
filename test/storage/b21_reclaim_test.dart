@@ -2,6 +2,8 @@
 // B2-1 (Astra astra-orphandb.md "구현 방식 결정"): reclaim through the dead engine's own SQLite helper, with
 // the patched pinned sqflite_common_ffi (third_party/sqflite_common_ffi/SR_PATCHES.md). Real FFI helpers whose
 // parent isolate has exited; real files checked through /proc/self/fd.
+import '../support/darwin_host_storage.dart';
+import '../support/open_fd_probe.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
@@ -66,6 +68,7 @@ class _FixedClaims implements ReclaimClaims {
 }
 
 List<String> _fds(String path) {
+  if (Platform.isMacOS) { return OpenFdProbe.family(path); }
   final out = <String>[];
   for (final e in Directory('/proc/self/fd').listSync(followLinks: false)) {
     try {
@@ -110,6 +113,7 @@ Future<_Dead> _engine(
 Future<void> _deadEngine(List<Object> a) async {
   final ready = a[0] as SendPort, path = a[1] as String, owner = a[2] as String;
   final mode = a[3] as String, community = a[4] as String;
+  configureDarwinHostForTest();
   sqfliteFfiInit();
   final factory = createDatabaseFactoryFfi(
     isolatePortServer: OwnerHelperPortServer(owner),
@@ -207,6 +211,7 @@ void main() {
 
   setUp(() async {
     root = await Directory.systemTemp.createTemp('b21-');
+    configureDarwinHostForTest();
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
     await databaseFactory.setDatabasesPath(root.path);
@@ -269,6 +274,7 @@ void main() {
   test(
     'a normal close with an open cursor also finalizes it (shared close path)',
     () async {
+      configureDarwinHostForTest();
       sqfliteFfiInit();
       final factory = createDatabaseFactoryFfi();
       final db = await factory.openDatabase(path);

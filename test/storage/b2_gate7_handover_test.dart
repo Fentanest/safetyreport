@@ -4,6 +4,7 @@
 // isolates (each with its own OrphanDbRecovery state) talk to one model of the native ledger kept in the
 // test isolate: adopt moves the drain/exchange to the claimant, a live claimant is never listed, and a
 // claimant that dies is listed again (Kotlin OrphanReclaimBridgeTest covers the real bridge).
+import '../support/darwin_host_storage.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -99,6 +100,7 @@ class _RemoteSource implements ReceiptLeaseSource, ExchangeAdoptingSource {
 Future<void> _engine(List<Object> a) async {
   final control = a[0] as SendPort, ledger = a[1] as SendPort;
   final me = a[2] as String, path = a[3] as String, storePath = a[4] as String;
+  configureDarwinHostForTest();
   sqfliteFfiInit();
   final store = await CommunityStore.open(
     path: storePath,
@@ -131,6 +133,7 @@ void main() {
     () async {
       final root = await Directory.systemTemp.createTemp('b2-gate7-');
       addTearDown(() => root.delete(recursive: true));
+      configureDarwinHostForTest();
       sqfliteFfiInit();
       final path = '${root.path}/standalone_reports.db';
       final storePath = '${root.path}/community.db';

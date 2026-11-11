@@ -1,3 +1,4 @@
+import '../support/darwin_host_storage.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
@@ -15,6 +16,7 @@ import '../../tool/large_data_fixture.dart';
 // same Dart isolate share an FFI worker, whose synchronous busy wait would also
 // block the holder's COMMIT. This matches main vs WorkManager in production.
 Future<void> _contender((String, SendPort, bool) args) async {
+  configureDarwinHostForTest();
   final (path, reply, write) = args;
   final commands = ReceivePort();
   Database? db;
@@ -54,6 +56,7 @@ void main() {
 
   late Directory dir;
   setUp(() async {
+    configureDarwinHostForTest();
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
     dir = await Directory.systemTemp.createTemp('sr-contention-');
