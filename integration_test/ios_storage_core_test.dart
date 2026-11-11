@@ -156,6 +156,37 @@ void main() {
       }
     },
   );
+  testWidgets('owned DB staging tree requires real child close before removal', (
+    tester,
+  ) async {
+    await BundledSqlite.initialize();
+    final tree = await DatabaseFiles.temporary('owned-db-product-');
+    final bytes = File('${tree.path}/payload');
+    await DatabaseFiles.writeBytes(bytes, [0, 255, 42]);
+    expect(await DatabaseFiles.readBytes(bytes), [0, 255, 42]);
+    // Non-.db SQLite snapshots must still have native reservation/lease tracking.
+    final db = await openAppDatabase(
+      '${tree.path}/content.part',
+      singleInstance: false,
+    );
+    try {
+      await db.execute('CREATE TABLE proof(value TEXT)');
+      await db.rawInsert('INSERT INTO proof VALUES(?)', ['한글\n닫힘']);
+      await expectLater(
+        DatabaseFiles.remove(tree, recursive: true),
+        throwsA(anything),
+      );
+      expect(await db.rawQuery('SELECT * FROM proof'), [
+        {'value': '한글\n닫힘'},
+      ]);
+    } finally {
+      await db.close();
+    }
+    await DatabaseFiles.remove(tree, recursive: true);
+    expect(await tree.exists(), isFalse);
+    await DatabaseFiles.remove(tree, recursive: true);
+  });
+
   testWidgets(
     'iOS bundled owner helper opens real DB and exchanges after close ACK',
     (tester) async {

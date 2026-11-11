@@ -131,11 +131,11 @@ final class _DarwinHandler implements transport.SqfliteFfiHandler {
       final match = RegExp(
         r'^(.+?\.db)(?:[.].*|-(?:wal|shm|journal))?$',
       ).firstMatch(p.basename(canonical));
-      if (match != null) {
+      {
         final identity = await io.rootIdentity();
         final lock = p.join(
           p.dirname(relative),
-          '${match[1]}.file-storage-connection.lock',
+          '${match?[1] ?? p.basename(canonical)}.file-storage-connection.lock',
         );
         final snapshot = (await io.coordinate(owner, 'snapshot', {}))! as Map;
         final ownerName =
@@ -159,8 +159,6 @@ final class _DarwinHandler implements transport.SqfliteFfiHandler {
           throw StateError('sqlite_reservation_root_identity');
         }
         await io.coordinate(owner, 'dbCheck', {'token': records.first['id']});
-      } else if (args['readOnly'] != true) {
-        throw StateError('sqlite_unmanaged_write');
       }
       final parent = p.dirname(relative);
       if (parent != '.') {

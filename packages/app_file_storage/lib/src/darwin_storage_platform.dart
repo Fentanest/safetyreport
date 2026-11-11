@@ -13,6 +13,7 @@ import 'darwin_database_file_kernel.dart';
 import 'darwin_file_io.dart';
 import 'darwin_owner_barrier.dart';
 import 'darwin_worker_observer.dart';
+import 'darwin_tree_scope.dart';
 import 'database_file_operations.dart';
 import 'storage_platform.dart';
 import 'database_quarantine.dart';
@@ -111,7 +112,7 @@ final class DarwinStoragePlatform implements StoragePlatform {
     final match = RegExp(
       r'^(.+?\.db)(?:[.].*|-(?:wal|shm|journal))?$',
     ).firstMatch(name);
-    return match == null ? '' : p.join(p.dirname(path), match[1]!);
+    return match == null ? path : p.join(p.dirname(path), match[1]!);
   }
 
   Future<int> _owner() async {
@@ -177,8 +178,17 @@ final class DarwinStoragePlatform implements StoragePlatform {
     if (relative == '.') throw StateError('database_root_operation');
     final parent = p.dirname(relative);
     if (parent != '.') {
-      final h = await io.open(parent, DarwinFileIo.directory);
-      await io.close(h);
+      var current = '';
+      for (final part in p.split(parent)) {
+        current = current.isEmpty ? part : '$current/$part';
+        try {
+          final h = await io.open(current, DarwinFileIo.directory);
+          await io.close(h);
+        } on DarwinStorageException catch (error) {
+          if (missing && error.errno == 2) return;
+          rethrow;
+        }
+      }
     }
     try {
       final h = await io.open(relative, DarwinFileIo.readOnly);
@@ -214,6 +224,79 @@ final class DarwinStoragePlatform implements StoragePlatform {
       await io.close(h);
     }
   });
+
+  Future<Directory> createTemporary(
+    Directory parent,
+    String prefix, {
+    required bool database,
+  }) => admitted(() async {
+    final (root, canonical) = await _resolve(parent.absolute.path);
+    final relative = p.equals(root.canonical, canonical)
+        ? ''
+        : p.relative(canonical, from: root.canonical);
+    final created =
+        await _coordinate(root, await _owner(), 'treeCreate', {
+              'parent': relative,
+              'prefix': prefix,
+              'database': database,
+            })
+            as String;
+    return Directory(p.join(root.canonical, created));
+  });
+
+  Future<T> _treeOperation<T>(
+    String path,
+    int mode,
+    Future<T> Function(_Root root, String path, int owner, int permit) body,
+  ) async {
+    final (root, canonical) = await _resolve(path);
+    if (p.equals(root.canonical, canonical)) {
+      throw StateError('storage_root_operation');
+    }
+    final owner = await _owner();
+    final permit =
+        await _coordinate(root, owner, 'treeBegin', {
+              'path': p.relative(canonical, from: root.canonical),
+              'mode': mode,
+              'held': darwinTreePermits,
+            })
+            as int;
+    try {
+      return await withDarwinTreePermit(
+        permit,
+        () => body(root, canonical, owner, permit),
+      );
+    } finally {
+      await _coordinate(root, owner, 'treeEnd', {'permit': permit});
+    }
+  }
+
+  Future<void> removeOwnedTree(String path) => admitted(
+    () => _treeOperation(path, 2, (root, canonical, owner, permit) async {
+      await _coordinate(root, owner, 'treeRemove', {
+        'path': p.relative(canonical, from: root.canonical),
+        'permit': permit,
+      });
+    }),
+  );
+
+  Future<T> databaseMutation<T>(
+    String path,
+    Future<void> Function() validate,
+    Future<T> Function() body,
+  ) async {
+    try {
+      await validate();
+    } on StateError catch (error) {
+      if (error.message != 'database_exchange_required') rethrow;
+      return _treeOperation(path, 1, (_, _, _, permit) async {
+        if (permit == 0) throw StateError('database_exchange_required');
+        await validate();
+        return body();
+      });
+    }
+    return body();
+  }
 
   Future<void> _firstCreation(String family) async {
     if (await File(family).exists()) return;
@@ -361,7 +444,18 @@ final class DarwinStoragePlatform implements StoragePlatform {
       }
       final token = arguments['token'];
       final context = token is String ? _tokens[token] : null;
-      if (context == null) throw StateError('database_exchange_required');
+      if (context == null) {
+        if (darwinTreePermits.isEmpty) {
+          throw StateError('database_exchange_required');
+        }
+        await _coordinate(root, owner, 'treeCheck', {
+          'path': p.relative(path, from: root.canonical),
+          'held': darwinTreePermits,
+          'private': false,
+        });
+        await _checkedPath(root, path, missing: true);
+        return path;
+      }
       final scopeFamily = context.$2;
       final rows = await _rows(context.$1, scopeFamily, owner);
       if (!rows.any(
@@ -644,31 +738,41 @@ final class _DarwinFiles implements DatabaseFileOperations {
     await k.sync(f);
   });
 
+  Future<T> _mutate<T>(String path, Future<T> Function() body) =>
+      platform.admitted(
+        () => platform.databaseMutation(path, () async {
+          await validate(path);
+        }, body),
+      );
+
   @override
   Future<void> ensureDirectory(Directory directory) =>
-      platform.admitted(() async {
+      _mutate(directory.path, () async {
         final (k, f) = await _one(directory.path);
         await k.ensureDirectory(Directory(f.path));
       });
 
   @override
   Future<void> remove(FileSystemEntity entity, {bool recursive = false}) =>
-      platform.admitted(() async {
-        final (k, f) = await _one(entity.path);
-        await k.remove(f, recursive: recursive);
-      });
+      recursive
+      ? platform.removeOwnedTree(entity.path)
+      : _mutate(entity.path, () async {
+          final (k, f) = await _one(entity.path);
+          await k.remove(f);
+        });
 
   @override
-  Future<void> removeFamily(String path) => platform.admitted(() async {
+  Future<void> removeFamily(String path) => _mutate(path, () async {
     final (k, f) = await _one(path);
     await k.removeFamily(f.path);
   });
 
   @override
-  Future<void> rename(File source, File target) => platform.admitted(() async {
-    final (k, from, to) = await _two(source, target);
-    await k.rename(from, to);
-  });
+  Future<void> rename(File source, File target) =>
+      _mutate(target.path, () async {
+        final (k, from, to) = await _two(source, target);
+        await k.rename(from, to);
+      });
 
   @override
   Future<String> hash(File file) => platform.admitted(() async {
@@ -682,7 +786,7 @@ final class _DarwinFiles implements DatabaseFileOperations {
     File target, {
     bool replace = true,
     String? stagingPath,
-  }) => platform.admitted(() async {
+  }) => _mutate(target.path, () async {
     final (k, to) = await _one(target.path);
     final (sourceKernel, from) = await _one(source.path, read: true);
     final stage = stagingPath == null
@@ -699,27 +803,27 @@ final class _DarwinFiles implements DatabaseFileOperations {
 
   @override
   Future<void> writeBytes(File file, List<int> bytes) =>
-      platform.admitted(() async {
+      _mutate(file.path, () async {
         final (k, f) = await _one(file.path);
         await k.writeBytes(f, bytes);
       });
 
   @override
   Future<void> writeJournal(File file, Map<String, Object?> value) =>
-      platform.admitted(() async {
+      _mutate(file.path, () async {
         final (k, f) = await _one(file.path);
         await k.writeJournal(f, value);
       });
 
   @override
-  Future<void> removeSidecars(String path) => platform.admitted(() async {
+  Future<void> removeSidecars(String path) => _mutate(path, () async {
     final (k, f) = await _one(path);
     await k.removeSidecars(f.path);
   });
 
   @override
   Future<void> atomicPublish(File prepared, File target) =>
-      platform.admitted(() async {
+      _mutate(target.path, () async {
         final (k, from, to) = await _two(prepared, target);
         await k.atomicPublish(from, to);
       });

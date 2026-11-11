@@ -36,13 +36,18 @@ class DatabaseFiles {
   static Future<void> sync(File file) async => (await _io).sync(file);
   static Future<void> ensureDirectory(Directory directory) async =>
       (await _io).ensureDirectory(directory);
-  static Future<Directory> temporary(String prefix) async =>
-      PrivateFiles.createTemp(
-        Platform.isAndroid
-            ? await getTemporaryDirectory()
-            : Directory.systemTemp,
-        prefix,
-      );
+  static Future<Directory> temporary(String prefix) async => Platform.isIOS
+      ? (storagePlatform() as DarwinStoragePlatform).createTemporary(
+          Directory.systemTemp,
+          prefix,
+          database: true,
+        )
+      : PrivateFiles.createTemp(
+          Platform.isAndroid
+              ? await getTemporaryDirectory()
+              : Directory.systemTemp,
+          prefix,
+        );
   static Future<void> remove(
     FileSystemEntity entity, {
     bool recursive = false,
