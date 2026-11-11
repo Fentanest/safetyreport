@@ -171,7 +171,7 @@ void main() {
     },
   );
   test(
-    'production hourly wait persists across runtimes and DB binding change',
+    'production first-stage wait persists across runtimes and DB binding change',
     () async {
       api.limited = true;
       await expectLater(supply(), throwsA(isA<V3Failure>()));
@@ -183,7 +183,7 @@ void main() {
             isA<V3Failure>().having(
               (e) => e.retryAfter.inSeconds,
               'wait',
-              greaterThan(3500),
+              greaterThan(80),
             ),
           ),
         );

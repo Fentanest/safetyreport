@@ -854,38 +854,68 @@ Future<DateTime?> v3NextDue(V3State state, {required DateTime now}) async {
 }
 
 class SecureAttestationPending implements AttestationPendingStore {
-  const SecureAttestationPending({this.storageKey = v3PendingStorageKey});
+  const SecureAttestationPending({
+    this.storageKey = v3PendingStorageKey,
+    this.recoverReadErrors = false,
+  });
+  final bool recoverReadErrors;
   final String storageKey;
 
   static const uploadSessions = SecureAttestationPending(
     storageKey: v3UploadSessionStorageKey,
+    recoverReadErrors: true,
   );
 
   static SecureAttestationPending cooldownFor(String account) =>
       SecureAttestationPending(
         storageKey: 'community_v3_session_wait_${v3Hash(account)}',
+        recoverReadErrors: true,
       );
 
   static SecureAttestationPending rejectionFor(String session) =>
       SecureAttestationPending(
         storageKey: 'community_v3_session_rejected_${v3Hash(session)}',
+        recoverReadErrors: true,
       );
 
-  static Future<void> rejectUploadSession(String session) =>
-      rejectionFor(session).save(session, {'rejected': true});
+  static final _rejectedInMemory = <String>{};
+  static Future<void> rejectUploadSession(String session) async {
+    _rejectedInMemory.add(session);
+    try {
+      await rejectionFor(session).save(session, {'rejected': true});
+    } catch (_) {
+      // The denial must keep its original classification; never log the value.
+    }
+  }
+
   static const storage = FlutterSecureStorage(
     aOptions: appSecureStorageOptions,
   );
+  Future<void> _discard() async {
+    try {
+      await storage.delete(key: storageKey);
+    } catch (_) {
+      // A failed keystore cleanup must not block a fresh exchange.
+    }
+  }
+
   @override
   Future<Map<String, Object?>?> load(String scope) async {
-    final raw = await storage.read(key: storageKey);
-    if (raw == null) return null;
-    final row = jsonDecode(raw) as Map;
-    if (row['scope'] != scope) {
-      await storage.delete(key: storageKey);
-      return null;
+    try {
+      final raw = await storage.read(key: storageKey);
+      if (raw == null) return null;
+      final row = jsonDecode(raw) as Map;
+      if (row['scope'] != scope) {
+        await storage.delete(key: storageKey);
+        return null;
+      }
+      return Map<String, Object?>.from(row['value'] as Map);
+    } catch (_) {
+      if (!recoverReadErrors) rethrow;
+      await _discard();
+      // Let the cache treat this as a miss, including an unknown rejection.
+      throw const FormatException('attestation_cache_read_unavailable');
     }
-    return (row['value'] as Map).cast<String, Object?>();
   }
 
   @override
@@ -896,9 +926,14 @@ class SecureAttestationPending implements AttestationPendingStore {
       );
   @override
   Future<void> clear(String scope) async {
-    final raw = await storage.read(key: storageKey);
-    if (raw != null && (jsonDecode(raw) as Map)['scope'] == scope) {
-      await storage.delete(key: storageKey);
+    try {
+      final raw = await storage.read(key: storageKey);
+      if (raw != null && (jsonDecode(raw) as Map)['scope'] == scope) {
+        await storage.delete(key: storageKey);
+      }
+    } catch (_) {
+      if (!recoverReadErrors) rethrow;
+      await _discard();
     }
   }
 }
@@ -908,8 +943,10 @@ class SecureAttestationPending implements AttestationPendingStore {
 class SecureSessionRejections implements AttestationPendingStore {
   const SecureSessionRejections();
   @override
-  Future<Map<String, Object?>?> load(String scope) =>
-      SecureAttestationPending.rejectionFor(scope).load(scope);
+  Future<Map<String, Object?>?> load(String scope) async =>
+      SecureAttestationPending._rejectedInMemory.contains(scope)
+      ? {'rejected': true}
+      : await SecureAttestationPending.rejectionFor(scope).load(scope);
   @override
   Future<void> save(String scope, Map<String, Object?> request) =>
       SecureAttestationPending.rejectionFor(scope).save(scope, request);

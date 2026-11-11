@@ -16,6 +16,74 @@ class UploadSessionCache {
   final DateTime Function() now;
   final AttestationExchangeFailure Function(Duration)? waitFailure;
 
+  // Fallback only when a write fails. The account key includes the server
+  // environment; new cache instances in this execution must observe the wait.
+  static final _waitInMemory = <String, Map<String, Object?>>{};
+
+  Future<void> _clear(AttestationPendingStore store, String scope) async {
+    try {
+      await store.clear(scope);
+    } catch (_) {
+      // Best effort: never emit an exception containing stored session values.
+    }
+  }
+
+  Future<({Map<String, Object?>? value, bool failed})> _load(
+    AttestationPendingStore store,
+    String scope, {
+    bool Function(Map<String, Object?>)? valid,
+  }) async {
+    try {
+      final value = await store.load(scope);
+      if (value != null && valid != null && !valid(value)) {
+        throw const FormatException('attestation_cache_value_invalid');
+      }
+      return (value: value, failed: false);
+    } catch (_) {
+      await _clear(store, scope);
+      return (value: null, failed: true);
+    }
+  }
+
+  Future<bool> _save(
+    AttestationPendingStore store,
+    String scope,
+    Map<String, Object?> value,
+  ) async {
+    try {
+      await store.save(scope, value);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  bool _validWait(Map<String, Object?> value) {
+    final until = value['until_ms'];
+    final stage = value['stage'] ?? 1; // Already persisted pre-hotfix waits.
+    return until is int &&
+        until >= 0 &&
+        until <= now().add(const Duration(days: 1)).millisecondsSinceEpoch &&
+        stage is int &&
+        stage >= 0 &&
+        stage <= 2 &&
+        (stage == 0 ? until == 0 : until > 0);
+  }
+
+  Future<Map<String, Object?>?> _readWait(String account) async {
+    final stored = await _load(cooldown, account, valid: _validWait);
+    return _waitInMemory[account] ?? stored.value;
+  }
+
+  Future<void> _writeWait(String account, Map<String, Object?> value) async {
+    // Publish before awaiting storage so another caller sees the same deadline.
+    _waitInMemory[account] = value;
+    if (await _save(cooldown, account, value) &&
+        identical(_waitInMemory[account], value)) {
+      _waitInMemory.remove(account);
+    }
+  }
+
   Future<Map<String, Object?>> get({
     required String scope,
     required String account,
@@ -33,33 +101,44 @@ class UploadSessionCache {
     }
 
     await fence();
-    final saved = await sessions.load(scope);
+    final saved = (await _load(sessions, scope)).value;
     if (saved != null) {
+      IssuedUploadSession? session;
       try {
-        final session = IssuedUploadSession.fromJson(saved);
-        if (IssuedUploadScope.keys.every(
-              (k) => session.scope.fields[k] == binding[k],
-            ) &&
-            !now().isBefore(session.issuedAt) &&
-            (saved['_cache_read_at_ms'] is! int ||
-                now().millisecondsSinceEpoch >=
-                    (saved['_cache_read_at_ms'] as int)) &&
-            now().isBefore(session.renewAfter) &&
-            now().isBefore(session.expiresAt) &&
-            await rejections.load(session.sessionId) == null) {
+        session = IssuedUploadSession.fromJson(saved);
+        final readAt = saved['_cache_read_at_ms'];
+        if (!IssuedUploadScope.keys.every(
+              (k) => session!.scope.fields[k] == binding[k],
+            ) ||
+            now().isBefore(session.issuedAt) ||
+            (readAt != null &&
+                (readAt is! int || now().millisecondsSinceEpoch < readAt)) ||
+            !now().isBefore(session.renewAfter) ||
+            !now().isBefore(session.expiresAt)) {
+          session = null;
+        }
+      } catch (_) {
+        // Only local data is parsed here; authority fences stay outside catch.
+        session = null;
+      }
+      if (session != null) {
+        final rejected = await _load(
+          rejections,
+          session.sessionId,
+          valid: (value) => value['rejected'] == true,
+        );
+        if (!rejected.failed && rejected.value == null) {
           await fence();
-          await sessions.save(scope, {
+          await _save(sessions, scope, {
             ...saved,
             '_cache_read_at_ms': now().millisecondsSinceEpoch,
           });
           return saved;
         }
-      } on FormatException {
-        // Malformed local cache never grants permission.
       }
-      await sessions.clear(scope);
+      await _clear(sessions, scope);
     }
-    final wait = await cooldown.load(account);
+    final wait = await _readWait(account);
     final until = wait?['until_ms'];
     if (until is int && until > now().millisecondsSinceEpoch) {
       final remaining = Duration(
@@ -85,29 +164,39 @@ class UploadSessionCache {
           !now().isBefore(session.expiresAt)) {
         throw const FormatException('upload_session_time_invalid');
       }
-      await sessions.save(scope, {
+      await _save(sessions, scope, {
         ...response,
         '_cache_read_at_ms': now().millisecondsSinceEpoch,
       });
+      await _writeWait(account, {'until_ms': 0, 'stage': 0});
       return response;
     } on AttestationExchangeFailure catch (error) {
       if (error is SessionRateLimited) {
-        // The server currently sends 30s even for the rolling hourly quota.
-        // One hour avoids exhausting Integrity tokens on every wake. A longer
-        // server hint wins; re-entry during this wait never extends it.
-        final delay = error.retryAfter > const Duration(hours: 1)
-            ? error.retryAfter
-            : const Duration(hours: 1);
+        final previous = await _readWait(account);
+        final stage = previous?['stage'] ?? (previous == null ? 0 : 1);
+        // Session 429 cannot distinguish the common minute limit from the
+        // hourly decode quota. Cross a minute window once, then back off hourly.
+        final minimum = stage is int && stage > 0
+            ? const Duration(hours: 1)
+            : const Duration(seconds: 90);
+        final delay = error.retryAfter > minimum ? error.retryAfter : minimum;
         final next = now().add(delay).millisecondsSinceEpoch;
-        final previous = (await cooldown.load(account))?['until_ms'];
-        await cooldown.save(account, {
-          'until_ms': previous is int && previous > next ? previous : next,
+        final priorUntil = previous?['until_ms'];
+        final deadline = priorUntil is int && priorUntil > next
+            ? priorUntil
+            : next;
+        await _writeWait(account, {
+          'until_ms': deadline,
+          'stage': stage is int && stage > 0 ? 2 : 1,
         });
-        throw waitFailure?.call(delay) ??
+        final remaining = Duration(
+          milliseconds: deadline - now().millisecondsSinceEpoch,
+        );
+        throw waitFailure?.call(remaining) ??
             AttestationExchangeFailure(
               'rate_limited',
               retryable: true,
-              retryAfter: delay,
+              retryAfter: remaining,
             );
       }
       rethrow;
