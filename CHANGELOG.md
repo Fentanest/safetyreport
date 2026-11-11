@@ -1,3 +1,11 @@
+## 2026-11-11 — IOS-PHASE0 Swift 연결·권한 설정
+
+- iOS implicit engine의 채널 messenger 접근을 Flutter 3.47 API에 맞추고 scene 연결 인자 이름을 고쳤다. 알림 권한 구현을 Podfile에서 활성화했다. Android·Dart 제품 코드는 변경하지 않았다.
+- iPhone 17·iPad Pro 11 시뮬레이터에서 로그인 전 화면을 확인했다. Linux 전용 저장 계층과 인증 잠금·기기 확인·작업 예약·파일 경로 등 미지원 경계는 `docs/architecture/ios-runtime.md`에 기록했다. 저장 무결성 검사를 우회하지 않았다.
+- iOS 시뮬레이터와 서명 없는 arm64 기기용 빌드가 성공했다. iPad 기존 Demo 버튼에서 libc.so.6 로드 실패, 인증 잠금·작업 예약·기기 정보·파일 내보내기·알림 채널의 미지원을 실제 확인했다. 합성 텍스트 공유 시트는 정상 표시됐다.
+- 직접 Flutter 빌드 시 pubspec 기본 버전이 적용되는 차이를 확인하고, iOS 빌드 문서에 VERSION과 같은 build-name/build-number 인자를 명시했다.
+- Dart analyze 0건. Mac 저장 계층 시험은 166개 통과·320개 실패(Linux 라이브러리·procfs·경로 가정 포함)로 기록한다. Android 빌드는 SDK 부재로 미실행이다.
+
 ## 2026-11-11 — IOS-PHASE0 iOS 빌드 설정 이관
 
 - Flutter 3.47.5가 생성한 iOS 15 최소 배포 대상, SwiftPM 연동, CocoaPods Podfile·잠금 파일과 xcconfig/workspace 연결을 보존했다. Android 설정은 변경하지 않았다.

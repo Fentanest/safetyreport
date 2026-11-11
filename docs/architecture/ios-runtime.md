@@ -1,0 +1,32 @@
+# iOS 실행 경계 (phase 0)
+
+기준: Flutter 3.47.5, 앱 2.7.0+213. iPhone·iPad 시뮬레이터용 빌드 설정이며 배포·서명 설정은 아니다.
+
+## 빌드
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+flutter build ios --simulator --debug --build-name=2.7.0 --build-number=213
+flutter build ios --debug --no-codesign --build-name=2.7.0 --build-number=213
+```
+
+`VERSION`은 2.7.0+213이지만 pubspec의 기본 버전은 2.2.0+42다. 직접 Flutter를 실행하면 기본 메타데이터를 쓰므로 위처럼 VERSION에 맞춘 빌드 인자를 넘긴다. VERSION·pubspec을 수정하지 않는다.
+
+Flutter의 자동 이관을 보존한다: iOS 최소 15.0, SwiftPM 생성 패키지 연결, CocoaPods 미지원 플러그인용 Podfile·잠금 파일·xcconfig. 생성된 ephemeral 패키지·Pods 자체는 추적하지 않는다. 알림 권한은 `permission_handler_apple`의 `PERMISSION_NOTIFICATIONS=1`로 컴파일한다. 위치 권한은 기존 geolocator 경로다.
+
+Implicit engine의 앱 채널 messenger는 `engineBridge.applicationRegistrar.messenger()`에서 가져온다. scene 연결 인자는 `UIScene.ConnectionOptions`다. Android 네이티브 코드는 이 설정과 무관하다.
+
+## 아직 보장하지 않는 실행 경로
+
+- `app_file_storage`의 비 Android 경로는 Linux용이다. `libc.so.6`, `statx`, Linux `struct flock`/OFD 상수를 쓴다. iOS에서 DB를 열거나 교체할 수 있다고 가정하지 않는다. DB 무결성 검사를 끄거나 잠금을 메모리 락으로 대체해서는 안 된다.
+- Darwin용 저장 구현은 파일 식별의 no-follow 동작, open/fcntl의 arm64 가변인자 ABI, 독립 isolate/engine의 잠금 충돌, 디렉터리 fsync, 원자 교체·중단 복구를 함께 검증해야 한다. `DynamicLibrary.process()`로 바꾸는 것만으로는 충분하지 않다.
+- `AuthSessionWriterLatch`는 Android만 허용한다. 커뮤니티 로그인 확정은 iOS에서 지원되지 않는다. 필수 인증 게이트를 우회하지 않는다.
+- 기기 증명·캠페인 제어·네이티브 작업 예약·파일 내보내기·로컬 알림용 Android 채널 구현이 iOS에 없다. App Attest, 백그라운드 동기화, 알림 자동 수집 대안은 별도 설계 대상이다.
+- 앱용 공식 API 식별정보는 Android 값/빈 기기 값이 남아 있다. iOS 공식 요청 규격이 정해지기 전에는 임의로 바꾸지 않는다.
+- 커뮤니티 서버 공개 설정은 기존 `--dart-define` 주입 방식이다. 설정 없는 빌드의 로그인 전 화면 확인으로 카카오 로그인이 검증된 것은 아니다.
+
+## 코드 대조 정정
+
+- “공유 위치 인자 없으면 iPad에서 항상 크래시”라는 사전 조사와 달리 설치된 `share_plus 13.3.1`의 iOS 코드는 빈 origin에 화면 중앙 앵커를 제공한다. 앱 호출부에는 명시적 앵커가 없다. phase 0의 합성 텍스트 공유에서 iPad 시트 표시를 확인했다. 실제 파일과 호출 화면별 UX는 별도 확인한다.
+- 두 로컬 플러그인의 iOS 선언 부재는 시뮬레이터 컴파일 자체를 막지 않는다. 실행 시 채널 공백과 Linux 경로가 문제다.
+- Mac 호스트 저장 시험은 Linux 전용 `/proc/self/fd`, `libc.so.6`, 임시 경로의 심볼릭 링크 가정 때문에 실패할 수 있다. 이를 통과시키려고 제품 무결성 검사를 완화하지 않는다.
