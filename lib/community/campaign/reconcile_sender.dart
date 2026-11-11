@@ -246,6 +246,14 @@ class CampaignReconcileSender {
         ? await _putRunBackoff(key, leaseToken, guard, outcome.retryAfter!)
         : null;
     switch (outcome.kind) {
+      case TransportKind.sessionRenewal:
+        // A definitive denial permits a NEW request. Keep the rejected K for
+        // audit; never patch its session/sequence/request id/signature.
+        await _guardedPut(key, leaseToken, a, guard, (rec, now) async {
+          await rec.abandonOpenRequests(run, a, now);
+        });
+        if (httpHint != null) return StepWait(httpHint, 'server_retry_after');
+        return const StepNotReady('session_renewal');
       case TransportKind.ok:
         final res = await settler.settle(
           ResponseCtx(attempt: a, requestId: k.requestId),

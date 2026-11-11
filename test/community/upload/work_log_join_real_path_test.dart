@@ -432,7 +432,7 @@ void main() {
           state: state,
           context: c,
           owner: account,
-          prove: (onAttemptId) => AttestationHandshake(
+          prove: (onAttemptId, binding) => AttestationHandshake(
             provider: peer.provider,
             transport: peer,
             pending: _Pending(),

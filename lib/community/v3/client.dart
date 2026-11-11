@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../attestation/handshake.dart';
+import '../attestation/upload_session_cache.dart';
+import 'persistence.dart' show SecureAttestationPending;
 import '../attestation/session_contract.dart';
 import '../attestation/attestation_issue.dart';
 import '../ownership/upload_gate.dart';
@@ -24,6 +26,8 @@ class V3Failure extends AttestationExchangeFailure {
     this.queueHold = false,
     this.definitiveOwnershipRejection = false,
   });
+  @override
+  bool get rateLimited => httpStatus == 429 || super.rateLimited;
   final String? reason;
   final int? httpStatus;
   final bool queueHold;
@@ -88,6 +92,7 @@ class V3Http
   final _stampByRequest = <String, String>{};
   bool _pinsEvicted = false;
   final String origin, publicKey;
+
   /// Private: only handed to the egress (never exposed, EM-P3-B).
   final http.Client _client;
   final Future<String?> Function({String? rejected}) token;
@@ -385,6 +390,18 @@ class V3Http
             publicCode == 'ownership_refresh_required') {
           await _ownership()?.markRefreshNeeded();
         }
+        final mode = attestationRetryMode(e['retry_mode']);
+        final rejectedSession = body['session_id'];
+        if (rejectedSession is String &&
+            uploadSessionRejected(
+              publicCode,
+              status: response.statusCode,
+              mode: mode,
+            )) {
+          // A marker is matched to the cached session under the issuance lease.
+          // A late denial for S0 cannot clear the newly issued S1.
+          await SecureAttestationPending.rejectUploadSession(rejectedSession);
+        }
         throw V3Failure(
           publicCode,
           definitiveOwnershipRejection: definitiveOwnership,
@@ -393,10 +410,12 @@ class V3Http
               response.statusCode == 403 &&
               !const {
                 'signature_invalid',
+                'upload_session_required',
                 'upload_session_expired',
                 'session_expired',
                 'session_invalid',
                 'attestation_required',
+                'reattest_required',
               }.contains(publicCode),
           retryable:
               e['retryable'] == true ||

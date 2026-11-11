@@ -11,6 +11,7 @@ import 'wire.dart';
 import 'metadata.dart';
 
 const v3PendingStorageKey = 'community_v3_attestation_pending';
+const v3UploadSessionStorageKey = 'community_v3_upload_session';
 
 /// lane·세대별 head namespace. normal lane은 '' 그대로 쓴다.
 /// campaign은 generation까지 포함해 lane·세대가 다르면 head/event_id를
@@ -853,17 +854,35 @@ Future<DateTime?> v3NextDue(V3State state, {required DateTime now}) async {
 }
 
 class SecureAttestationPending implements AttestationPendingStore {
-  const SecureAttestationPending();
+  const SecureAttestationPending({this.storageKey = v3PendingStorageKey});
+  final String storageKey;
+
+  static const uploadSessions = SecureAttestationPending(
+    storageKey: v3UploadSessionStorageKey,
+  );
+
+  static SecureAttestationPending cooldownFor(String account) =>
+      SecureAttestationPending(
+        storageKey: 'community_v3_session_wait_${v3Hash(account)}',
+      );
+
+  static SecureAttestationPending rejectionFor(String session) =>
+      SecureAttestationPending(
+        storageKey: 'community_v3_session_rejected_${v3Hash(session)}',
+      );
+
+  static Future<void> rejectUploadSession(String session) =>
+      rejectionFor(session).save(session, {'rejected': true});
   static const storage = FlutterSecureStorage(
     aOptions: appSecureStorageOptions,
   );
   @override
   Future<Map<String, Object?>?> load(String scope) async {
-    final raw = await storage.read(key: v3PendingStorageKey);
+    final raw = await storage.read(key: storageKey);
     if (raw == null) return null;
     final row = jsonDecode(raw) as Map;
     if (row['scope'] != scope) {
-      await storage.delete(key: v3PendingStorageKey);
+      await storage.delete(key: storageKey);
       return null;
     }
     return (row['value'] as Map).cast<String, Object?>();
@@ -872,14 +891,29 @@ class SecureAttestationPending implements AttestationPendingStore {
   @override
   Future<void> save(String scope, Map<String, Object?> request) =>
       storage.write(
-        key: v3PendingStorageKey,
+        key: storageKey,
         value: jsonEncode({'scope': scope, 'value': request}),
       );
   @override
   Future<void> clear(String scope) async {
-    final raw = await storage.read(key: v3PendingStorageKey);
+    final raw = await storage.read(key: storageKey);
     if (raw != null && (jsonDecode(raw) as Map)['scope'] == scope) {
-      await storage.delete(key: v3PendingStorageKey);
+      await storage.delete(key: storageKey);
     }
   }
+}
+
+/// Each rejection has its own key so an old in-flight denial cannot erase a
+/// newer session or overwrite a concurrent denial for another session.
+class SecureSessionRejections implements AttestationPendingStore {
+  const SecureSessionRejections();
+  @override
+  Future<Map<String, Object?>?> load(String scope) =>
+      SecureAttestationPending.rejectionFor(scope).load(scope);
+  @override
+  Future<void> save(String scope, Map<String, Object?> request) =>
+      SecureAttestationPending.rejectionFor(scope).save(scope, request);
+  @override
+  Future<void> clear(String scope) =>
+      SecureAttestationPending.rejectionFor(scope).clear(scope);
 }

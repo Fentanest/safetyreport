@@ -266,6 +266,27 @@ void main() {
         sessionLoginEpoch: loginEpoch,
       );
 
+  for(final commit in [false,true]) {
+    test('definitive session rejection on ${commit ? "commit" : "manifest"} preserves bytes and resumes with new session', () async {
+      Future<Map<String,Object?>> reject(Map<String,Object?> body) async {
+        throw const V3Failure('upload_session_required',retryable:false,httpStatus:401);
+      }
+      if(commit) {transport.onCommit=reject;} else {transport.onManifest=reject;}
+      final held=await runSend();
+      expect(held.fault,'session_renewal:upload_session_required');
+      final oldBody=Map<String,Object?>.from(commit?transport.commitCalls.last:transport.manifestCalls.last);
+      final original=jsonEncode(oldBody);
+      transport.onCommit=null;transport.onManifest=null;
+      final result=await runSend(session:{...testSession(),
+        'session_id':'66666666-6666-4666-8666-666666666666'});
+      expect(result.committed,isTrue);
+      final newBody=commit?transport.commitCalls.last:transport.manifestCalls.last;
+      expect(newBody['session_id'],isNot(oldBody['session_id']));
+      expect(newBody['request_id'],isNot(oldBody['request_id']));
+      expect(jsonEncode(oldBody),original);
+    });
+  }
+
   test('전체 전송: 고정·서명·2페이지+commit, envelope 필드 전파', () async {
     final result = await runSend();
     expect(result.decision, CampaignSendDecision.sent);

@@ -49,6 +49,7 @@ import 'package:sqflite/sqflite.dart' show DatabaseFactory, Transaction;
 import '../../services/community_auth_config.dart';
 import '../../services/community_auth_service.dart';
 import '../attestation/session_contract.dart' show IssuedUploadSession;
+import '../attestation/upload_session_cache.dart';
 import '../capture/raw_capture_source.dart'
     show RawSnapshotLoad, loadStoredRawSnapshot;
 import '../community_store.dart'
@@ -654,6 +655,10 @@ class CampaignSender {
           requests += result['requests'] ?? 0;
         }
       } on V3Failure catch (e) {
+        if (uploadSessionRejected(e.code, status: e.httpStatus, mode: e.mode)) {
+          return CampaignSendResult(decision: CampaignSendDecision.notReady,
+            pagesSent: sent, committed: false, fault: 'session_renewal:${e.code}');
+        }
         if (e.code == 'budget_exhausted') {
           return (await stopOnBudget()) ??
               CampaignSendResult(
@@ -752,6 +757,10 @@ class CampaignSender {
       try {
         ack = await transport.postManifestPage(signed);
       } on V3Failure catch (e) {
+        if (uploadSessionRejected(e.code, status: e.httpStatus, mode: e.mode)) {
+          return CampaignSendResult(decision: CampaignSendDecision.notReady,
+            pagesSent: sent, committed: false, fault: 'session_renewal:${e.code}');
+        }
         if (e.code == 'budget_exhausted') {
           return (await stopOnBudget()) ??
               CampaignSendResult(
@@ -889,6 +898,10 @@ class CampaignSender {
     try {
       commitAck = await transport.postCommit(signedCommit);
     } on V3Failure catch (e) {
+        if (uploadSessionRejected(e.code, status: e.httpStatus, mode: e.mode)) {
+          return CampaignSendResult(decision: CampaignSendDecision.notReady,
+            pagesSent: sent, committed: false, fault: 'session_renewal:${e.code}');
+        }
       if (e.code == 'budget_exhausted') {
         return (await stopOnBudget()) ??
             CampaignSendResult(
@@ -1883,6 +1896,7 @@ Future<CampaignSendResult> runCampaignLane({
           token: token, sendBudget: laneSendBudget);
   final transport = V3HttpCampaignTransport(v3api);
   final session = await sessionFactory();
+  Future<CampaignSendResult> sendWith(IssuedUploadSession session) async {
   final sessionScope = Map<String, Object?>.from(session.signingScope);
   // envelope·manifest·commit이 같은 session allocator를 공유한다 (P2-B).
   var alloc = sequenceAllocator;
@@ -2036,6 +2050,14 @@ Future<CampaignSendResult> runCampaignLane({
     leaseToken: leaseToken,
     sessionLoginEpoch: sessionLoginEpoch,
   );
+  }
+  final result = await sendWith(session);
+  if (result.fault?.startsWith('session_renewal:') == true && await current()) {
+    fence.update(laneCurrent);
+    final renewed = await sessionFactory();
+    if (renewed.sessionId != session.sessionId) return await sendWith(renewed);
+  }
+  return result;
   } on auth.AuthStale {
     // Normalize only after every original SQL/Close and lease cleanup Future
     // settled. Never compensate with an unguarded retry or lease mutation.

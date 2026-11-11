@@ -48,6 +48,22 @@ void main() {
     expect(body['purpose'], 'campaign');
   });
 
+  test('upload_session_required abandons only refused K and permits new request', () async {
+    h.transport.handler=(b)async=>throw const V3Failure('upload_session_required',retryable:false,httpStatus:401);
+    final first=await h.step();
+    expect(first,isA<StepWait>());
+    expect((first as StepWait).reason,'server_retry_after');
+    final rejected=Map<String,Object?>.from(h.transport.bodies.single);
+    final oldK=await RecStore(h.db).readRequest(keyOf().stableId,1,rejected['request_id'] as String);
+    expect(oldK!.phase,KPhase.abandoned);
+    h.transport.handler=(b)async=>h.accountComplete(fix,device:h.deviceComplete(fix,items));
+    h.clock=h.clock.add(const Duration(minutes:1));
+    final second=await h.step();
+    expect(second,isA<StepSettled>());
+    expect(h.transport.bodies.last['request_id'],isNot(rejected['request_id']));
+    expect(h.transport.bodies.first,rejected);
+  });
+
   test('D54: UploadPause 중 HTTP 0·쓰기 0·WaitExternal', () async {
     final before = await RecStore(h.db).projection(keyOf().stableId, 1);
     final r = await h.step(pause: true);

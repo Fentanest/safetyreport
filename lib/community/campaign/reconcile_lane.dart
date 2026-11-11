@@ -67,6 +67,7 @@ Future<StepResult> runReconcileStep({
     await RecStore.init(tx);
   });
   final session = await sessionFactory();
+  Future<StepResult> stepWith(IssuedUploadSession session) async {
   final sessionScope = Map<String, Object?>.from(session.signingScope);
   final alloc =
       sequenceAllocator ??
@@ -121,4 +122,11 @@ Future<StepResult> runReconcileStep({
     uploadPause: uploadPause,
     guard: guard,
   );
+  }
+  final result = await stepWith(session);
+  if (result is StepNotReady && result.reason == 'session_renewal' && await current()) {
+    final renewed = await sessionFactory();
+    if (renewed.sessionId != session.sessionId) return stepWith(renewed);
+  }
+  return result;
 }

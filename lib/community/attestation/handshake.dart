@@ -12,10 +12,16 @@ class AttestationExchangeFailure implements Exception {
     this.mode,
     this.retryAfter = const Duration(seconds: 30),
   });
+  bool get rateLimited => code == 'rate_limited';
   final String code;
   final bool retryable;
   final AttestationRetryMode? mode;
   final Duration retryAfter;
+}
+
+class SessionRateLimited extends AttestationExchangeFailure {
+  const SessionRateLimited({required super.retryAfter})
+    : super('rate_limited', retryable: true);
 }
 
 abstract class AttestationTransport {
@@ -51,6 +57,7 @@ class AttestationHandshake {
     required int cloudProjectNumber,
     required Map<String, Object?> device,
     int maxAttempts = 3,
+
     /// Called with the session request body right before it is sent
     /// (new, resumed and retried attempts alike). Receivers must not throw;
     /// the handshake awaits it so pre-send bookkeeping lands first.
@@ -184,6 +191,9 @@ class AttestationHandshake {
             !error.retryable) {
           await pending.clear(scope);
           request = null;
+        }
+        if (error.rateLimited) {
+          throw SessionRateLimited(retryAfter: error.retryAfter);
         }
         if (!error.retryable ||
             attempt + 1 >= maxAttempts ||
