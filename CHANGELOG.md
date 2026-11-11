@@ -1,3 +1,8 @@
+## 2026-11-12 — IOS-S1 재부팅 후 안전 감시
+
+- 외부 Simulator SIGKILL 시험 실행기에 시작 및 각 복구 경계 완료 후 5초 gh 카나리아를 추가했다. 시간 초과·실패 시 다음 경계를 실행하지 않는다. 제품 무결성 검사와 Android/Linux 코드는 변경하지 않았다.
+- 앞 세션 호스트 전체 U 상태의 원인은 로그·시험 코드 조사만으로 특정하지 못해 미확인으로 기록했다.
+
 ## 2026-11-12 — IOS-S1 잔여 제품 시험·증거 대응표
 
 - 실제 두 engine의 published 교환 중 borrowed transaction을 남긴 뒤 A.destroyContext→실제 close receipt→B의 OFD 유지 adopt·dataset/행/반복 복구를 검사하는 XCTest를 추가했다. 실제 main과 Demo 버튼을 사용하는 대시보드 진입 시험과 iPhone/iPad framebuffer 캡처 실행기도 추가했다. Dart analyze·Swift parse는 통과했으나 이 새 runtime 시험·캡처는 아직 NOT_RUN이다.

@@ -30,6 +30,21 @@ def command(*args, env=None, timeout=300):
         raise RuntimeError(f'{args[:4]} failed ({result.returncode}):\n{result.stdout}\n{result.stderr}')
     return result.stdout.strip()
 
+def host_canary():
+    # Poll without subprocess.run's unbounded post-SIGKILL wait on a stuck host.
+    probe = subprocess.Popen(['/usr/local/bin/gh', '--version'],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    deadline = time.monotonic() + 5
+    while probe.poll() is None and time.monotonic() < deadline:
+        time.sleep(.05)
+    if probe.poll() is None:
+        probe.kill()
+        raise RuntimeError(f'STOP host canary exceeded 5 seconds, pid={probe.pid}')
+    if probe.returncode:
+        raise RuntimeError('STOP host canary failed')
+    print('host canary: PASS', flush=True)
+
+
 def wait_json(path, *, result=None, timeout=90):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
@@ -82,6 +97,7 @@ def main():
                         help='reuse only a dedicated app with byte-identical embedded Dart sources and older native inputs')
     args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
+    host_canary()
     info = json.loads(command('xcrun', 'simctl', 'list', 'devices', '--json'))
     device = next(d for group in info['devices'].values() for d in group if d['udid'] == args.device)
     if device['state'] != 'Booted':
@@ -160,6 +176,7 @@ def main():
         results.append(recovered)
         (OUT / 'results.json').write_text(json.dumps(results, ensure_ascii=False, indent=2) + '\n')
         print(f'{phase}: PASS exact {expected} file + dataset / all values / integrity / repeated recovery', flush=True)
+        host_canary()
     command('xcrun', 'simctl', 'terminate', args.device, BUNDLE)
     print(f'PASS {len(results)} actual external process-kill boundaries; fixtures preserved', flush=True)
 
