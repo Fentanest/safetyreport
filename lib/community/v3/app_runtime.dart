@@ -1,3 +1,4 @@
+import '../gate/status_read_cache.dart';
 import 'dart:async';
 import '../attestation/upload_session_cache.dart';
 import '../auth/authorized_sql.dart' as authsql;
@@ -392,6 +393,7 @@ class V3AppRuntime {
     final store = await CommunityStore.open();
     final ownership = await OwnershipUploadGate.forStore(store);
     final api = V3Http(
+      statusReads: StatusReadCache.shared,
       ownershipGate: ownership,
       origin: config.supabaseUrl,
       publicKey: config.publishableKey,

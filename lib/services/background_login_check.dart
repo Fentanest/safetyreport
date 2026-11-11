@@ -325,7 +325,7 @@ Future<DispatchResult> dispatchCampaignWake(
 
 Future<String> dispatchFixedBackgroundTask(String task) =>
     task == diagnosticsTaskName
-    ? _dispatchFixedBackgroundTask(task)
+    ? WorkLog.duringDelivery(() => _dispatchFixedBackgroundTask(task))
     : WorkLog.track(
         WorkCategory.schedule,
         WorkStage.schedule,
@@ -363,8 +363,8 @@ Future<String> _dispatchFixedBackgroundTask(String task) async {
         await const NativeWorkScheduler().registerOneOffTask(
           'community-diagnostics-retry-v1',
           diagnosticsTaskName,
-          initialDelay: const Duration(minutes: 1),
-          existingWorkPolicy: ExistingWorkPolicy.update,
+          initialDelay: diagnosticsInterval,
+          existingWorkPolicy: ExistingWorkPolicy.keep,
         );
       }
       return result == 'waiting_auth' ? 'deferred' : result;

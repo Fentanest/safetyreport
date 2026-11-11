@@ -1,3 +1,4 @@
+import 'gate/status_read_cache.dart';
 import '../services/app_storage_scope.dart';
 import '../services/native_work_scheduler.dart';
 import 'dart:async';
@@ -187,6 +188,7 @@ class CommunityReset {
       final accountClient =
           client ??
           CommunityAccountClient(
+            statusReads: StatusReadCache.shared,
             supabaseUrl: cfg.supabaseUrl,
             publishableKey: cfg.publishableKey,
           );

@@ -24,6 +24,8 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
     private var engine: FlutterEngine? = null
     companion object {
         const val CONTROL = "com.fentanest.mysafetyreport/community_work"
+        const val DIAGNOSTICS_TASK = "community-diagnostics-v1"
+        private val diagnosticsIntervalMs = TimeUnit.MINUTES.toMillis(15)
         const val STATUS_TASK = "community-status-check-v3"
         private const val PREFS = "community_native_work"
         fun record(context: Context, task: String, run: String, outcome: String) {
@@ -43,11 +45,14 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
             val manager = WorkManager.getInstance(context)
             val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).setRequiresBatteryNotLow(batteryNotLow).build()
+            // A log completion can request delivery often; KEEP coalesces them
+            // and the same 15-minute floor as periodic delivery prevents engine churn.
+            val effectiveDelay = if(task==DIAGNOSTICS_TASK) maxOf(delay,diagnosticsIntervalMs) else delay
             val input = Data.Builder().putString("task",task).build()
             try {
                 if (frequency != null) {
                     val request = PeriodicWorkRequest.Builder(CommunityBackgroundWorker::class.java, frequency, TimeUnit.MILLISECONDS)
-                        .setInputData(input).addTag("community-task:$task").setConstraints(constraints).setInitialDelay(delay,TimeUnit.MILLISECONDS).build()
+                        .setInputData(input).addTag("community-task:$task").setConstraints(constraints).setInitialDelay(effectiveDelay,TimeUnit.MILLISECONDS).build()
                     // First registration upgrades an old plugin Worker in place; later calls preserve cadence.
                     val definition="fixed-entry-v1|$task|$frequency|$delay|$batteryNotLow"
                     manager.enqueueUniquePeriodicWork(unique, if(prefs.getString("definition:$unique",null)!=definition) ExistingPeriodicWorkPolicy.UPDATE else ExistingPeriodicWorkPolicy.KEEP, request).result.get()
@@ -55,7 +60,7 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
                 } else {
                     val requested = when(policy) { "replace" -> ExistingWorkPolicy.REPLACE; "append" -> ExistingWorkPolicy.APPEND; "appendOrReplace", "update" -> ExistingWorkPolicy.APPEND_OR_REPLACE; else -> ExistingWorkPolicy.KEEP }
                     val request = OneTimeWorkRequest.Builder(CommunityBackgroundWorker::class.java).setInputData(input).addTag("community-task:$task").setConstraints(constraints)
-                        .setInitialDelay(delay,TimeUnit.MILLISECONDS).setBackoffCriteria(BackoffPolicy.EXPONENTIAL,30,TimeUnit.SECONDS).build()
+                        .setInitialDelay(effectiveDelay,TimeUnit.MILLISECONDS).setBackoffCriteria(BackoffPolicy.EXPONENTIAL,30,TimeUnit.SECONDS).build()
                     manager.enqueueUniqueWork(unique, if(prefs.getInt("schema:$unique",0)<1 && requested==ExistingWorkPolicy.KEEP) ExistingWorkPolicy.REPLACE else requested, request).result.get()
                 }
                 val infos = manager.getWorkInfosForUniqueWork(unique).get()
@@ -70,6 +75,21 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
         if(task=="community-campaign-wake") {
             CampaignControl.io.execute { completion.set(if(CampaignControl.legacyWake(applicationContext))Result.success() else Result.retry()) }
             return@getFuture "legacy-campaign-rejected"
+        }
+        if(task==DIAGNOSTICS_TASK) {
+            val admitted = synchronized(CommunityBackgroundWorker::class.java) {
+                val prefs=applicationContext.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
+                val at=System.currentTimeMillis()
+                val last=prefs.getLong("diagnostics_last_engine",0)
+                if(last>0 && at>=last && at-last<diagnosticsIntervalMs) false
+                else prefs.edit().putLong("diagnostics_last_engine",at).commit()
+            }
+            // Old queued one-offs and periodic work can overlap after upgrade.
+            // Leave their durable queue untouched; periodic delivery will drain it.
+            if(!admitted) {
+                completion.set(Result.success())
+                return@getFuture "diagnostics-spacing"
+            }
         }
         fun finish(outcome: String) {
             if(!finished.compareAndSet(false,true))return

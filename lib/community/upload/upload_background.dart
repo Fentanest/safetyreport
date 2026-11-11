@@ -1,3 +1,4 @@
+import '../gate/status_read_cache.dart';
 import '../gate/access_evidence.dart';
 import '../diagnostics/runtime_diagnostics.dart';
 import '../../services/app_storage_scope.dart';
@@ -277,6 +278,7 @@ Future<HeadlessGate> refreshGateHeadless(
   final accounts =
       client ??
       CommunityAccountClient(
+        statusReads: StatusReadCache.shared,
         supabaseUrl: cfg.supabaseUrl,
         publishableKey: cfg.publishableKey,
       );

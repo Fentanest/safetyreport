@@ -2,6 +2,8 @@
 // this file supplies the original prepared ticket/runner and domain inputs.
 library;
 
+import '../../gate/status_read_cache.dart';
+
 import 'dart:typed_data';
 import 'package:community_attestation/community_attestation.dart';
 import 'package:http/http.dart' as http;
@@ -83,6 +85,7 @@ class SliceProductIo {
   V3Http api(http.Client client, Future<bool> Function() current) {
     final config = CommunityAuthConfig.fromEnvironment;
     return V3Http(
+      statusReads: StatusReadCache.shared,
       origin: config.supabaseUrl,
       publicKey: config.publishableKey,
       client: client,

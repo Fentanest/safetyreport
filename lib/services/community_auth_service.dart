@@ -1,3 +1,4 @@
+import '../community/gate/status_read_cache.dart';
 import 'app_storage_scope.dart';
 import '../community/auth/auth_commit_fence.dart';
 import 'sync_operation_admission.dart';
@@ -254,11 +255,16 @@ class CommunityAuthService {
     if (transitions == null) {
       throw const AuthFenceWait('transition_provider_unavailable');
     }
-    await transitions.apply(
-      change,
-      effect: effect,
-      readSession: externalAuthSession,
-    );
+    StatusReadCache.shared.invalidate();
+    try {
+      await transitions.apply(
+        change,
+        effect: effect,
+        readSession: externalAuthSession,
+      );
+    } finally {
+      StatusReadCache.shared.invalidate();
+    }
   }
 
   /// Single strict external snapshot. connectedAt hash is diagnostics only.

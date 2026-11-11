@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
@@ -8,6 +9,7 @@ import 'native_work_scheduler.dart';
 import 'secure_storage_migration.dart';
 
 const diagnosticsTaskName = 'community-diagnostics-v1';
+const diagnosticsInterval = Duration(minutes: 15);
 
 enum WorkCategory {
   sync,
@@ -155,6 +157,10 @@ class WorkLog {
     } catch (_) {}
   }
 
+  static const _deliveryZone = #diagnosticsDelivery;
+  static Future<T> duringDelivery<T>(Future<T> Function() body) =>
+      runZoned(body, zoneValues: {_deliveryZone: true});
+
   static bool _watchingAuth = false;
   static Future<void> initialize() async {
     if (!enabled) return;
@@ -166,19 +172,19 @@ class WorkLog {
       await const NativeWorkScheduler().registerPeriodicTask(
         'community-diagnostics-periodic-v1',
         diagnosticsTaskName,
-        frequency: const Duration(minutes: 15),
+        frequency: diagnosticsInterval,
       );
     } catch (_) {}
     await wake();
   }
 
   static Future<void> wake() async {
-    if (!enabled) return;
+    if (!enabled || Zone.current[_deliveryZone] == true) return;
     try {
       await const NativeWorkScheduler().registerOneOffTask(
         diagnosticsTaskName,
         diagnosticsTaskName,
-        initialDelay: const Duration(seconds: 15),
+        initialDelay: diagnosticsInterval,
       );
     } catch (_) {}
   }

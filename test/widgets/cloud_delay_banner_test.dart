@@ -11,6 +11,9 @@ class DelayGate extends CommunityGate {
     : super(config: testAuthConfig(), auth: StubAuthService());
   final int pending;
   @override
+  bool get rateLimited => limited;
+  bool limited = false;
+  @override
   GateState get state =>
       const GateState(state: 'cloud_unavailable', canEnter: false);
   @override
@@ -27,6 +30,22 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     setUpSecureStorage();
   });
+  testWidgets(
+    '429 wait describes a temporary sharing check, never a connection failure',
+    (tester) async {
+      final gate = DelayGate(2)..limited = true;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: CloudDelayBanner(gate: gate)),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('잠시 뒤 공유 상태를 다시 확인해요.'), findsOneWidget);
+      expect(find.textContaining('서버에 연결하지 못했어요'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      gate.dispose();
+    },
+  );
   for (final pending in [0, 2]) {
     testWidgets(
       'connection notice displays only the current unsent count: $pending',

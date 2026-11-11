@@ -1,3 +1,4 @@
+import 'status_read_cache.dart';
 import 'access_evidence.dart';
 import '../capture/latest_uploads.dart';
 import '../../services/app_storage_scope.dart';
@@ -443,6 +444,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       (canEnter || _localAllowed);
   bool _localGraceExpired = false;
   bool get localGraceExpired => _localGraceExpired;
+  bool get rateLimited => CloudAvailability.shared?.rateLimited ?? false;
   bool get serverWaitActive =>
       CloudAvailability.shared?.nextAttemptAt?.isAfter(DateTime.now()) ?? false;
   DateTime? _localCloudRetryAt;
@@ -870,6 +872,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     final override = _accountClientOverride;
     if (override != null) return override;
     return CommunityAccountClient(
+      statusReads: StatusReadCache.shared,
       supabaseUrl: _config.supabaseUrl,
       publishableKey: _config.publishableKey,
       client: _httpClient,
@@ -903,6 +906,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 로컬 철회·로그아웃·401/403 수신 뒤 status 를 다시 받기 전까지 진입 불가.
   void invalidate(String reason) {
+    StatusReadCache.shared.invalidate();
     if (reason == 'writer_superseded' || reason == 'connection_superseded') {
       _invalidated = true;
       _setWriterSuperseded(true);

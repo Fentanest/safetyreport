@@ -9,6 +9,8 @@
 /// verdict).
 library;
 
+import '../gate/status_read_cache.dart';
+
 import '../gate/community_account_client.dart';
 import '../ownership/egress_http.dart';
 import '../ownership/send_coordinator.dart';
@@ -162,6 +164,7 @@ class ChallengeHttpTransport implements ChallengeTransport {
             try {
               await ownership.refreshSnapshotIfDue(
                 () => CommunityAccountClient(
+                  statusReads: StatusReadCache.shared,
                   supabaseUrl: origin,
                   publishableKey: publicKey,
                   client: _client,
