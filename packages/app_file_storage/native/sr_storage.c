@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,6 +23,16 @@
 #ifndef SR_SET_PROTECTION
 #define SR_SET_PROTECTION(fd, value) fcntl((fd), F_SETPROTECTIONCLASS, (value))
 #endif
+
+/* An uncertain close cannot become a positive file/owner receipt. Stop new
+ * storage admission until process restart; never retry an ambiguous FD close. */
+static _Atomic int storage_io_uncertain;
+int32_t sr_storage_health(void) { return storage_io_uncertain ? EIO : 0; }
+static int checked_close(int fd) {
+  int error = close(fd) ? errno : 0;
+  if (error) storage_io_uncertain = 1;
+  return error;
+}
 
 typedef struct sr_handle_entry {
   uint64_t id;
@@ -56,7 +67,7 @@ static int pin(uint64_t id, int require_root, int *out) {
       char actual[PATH_MAX];
       if (fcntl(fd, F_GETPATH, actual)) error = errno;
       else if (!e->root_name || strcmp(actual, e->root_name)) error = ESTALE;
-      if (error) close(fd);
+      if (error) checked_close(fd);
     }
     if (!error) { *out = fd; ++e->active; }
     break;
@@ -64,13 +75,18 @@ static int pin(uint64_t id, int require_root, int *out) {
   pthread_mutex_unlock(&handles_mutex);
   return error;
 }
-static void unpin(uint64_t id, int fd) {
-  close(fd);
+static int unpin(uint64_t id, int fd) {
+  int error=checked_close(fd);
   pthread_mutex_lock(&handles_mutex);
   for (sr_handle_entry *e = handles; e; e = e->next) {
     if (e->id == id) { --e->active; break; }
   }
   pthread_mutex_unlock(&handles_mutex);
+  return error;
+}
+static int finish_pin(uint64_t id,int fd,int error) {
+  int closed=unpin(id,fd);
+  return error?error:closed;
 }
 /* Darwin protection class C is CompleteUntilFirstUserAuthentication. Set and
  * read back on the checked FD, never reopen a validated pathname in Foundation.
@@ -102,22 +118,22 @@ int32_t sr_protection_class(uint64_t id, uint32_t *out) {
 #else
   error = ENOTSUP;
 #endif
-  unpin(id, fd); return error;
+  return finish_pin(id,fd,error);
 }
 
 static int keep(int fd, int root, uint64_t *out) {
   sr_handle_entry *e = calloc(1, sizeof(*e));
-  if (!e) { close(fd); return ENOMEM; }
+  if (!e) { checked_close(fd); return ENOMEM; }
   if (root) {
     char actual[PATH_MAX];
-    if (fcntl(fd, F_GETPATH, actual)) { int error = errno; free(e); close(fd); return error; }
+    if (fcntl(fd, F_GETPATH, actual)) { int error = errno; free(e); checked_close(fd); return error; }
     e->root_name = strdup(actual);
-    if (!e->root_name) { free(e); close(fd); return ENOMEM; }
+    if (!e->root_name) { free(e); checked_close(fd); return ENOMEM; }
   }
   pthread_mutex_lock(&handles_mutex);
   if (next_id == UINT64_MAX) {
     pthread_mutex_unlock(&handles_mutex);
-    free(e->root_name); free(e); close(fd); return EOVERFLOW;
+    free(e->root_name); free(e); checked_close(fd); return EOVERFLOW;
   }
   e->id = next_id++; e->fd = fd; e->root = root; e->active = 0;
   e->next = handles; handles = e; *out = e->id;
@@ -172,7 +188,7 @@ int32_t sr_root_open(const uint8_t *bytes, uint64_t n, uint64_t *out) {
   int fd = open(canonical, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
   if (fd < 0) return errno;
   error = protect(fd);
-  if (error) { close(fd); return error; }
+  if (error) { checked_close(fd); return error; }
   return keep(fd, 1, out);
 }
 /* Walk from a pinned root; return pinned parent plus final component. */
@@ -185,7 +201,7 @@ static int parent(uint64_t root, const uint8_t *bytes, uint64_t n,
   if (error) { free(*storage); return error; }
   struct stat root_stat;
   if (fstat(fd, &root_stat)) {
-    error = errno; unpin(root, fd); free(*storage); return error;
+    error = finish_pin(root,fd,errno); free(*storage); return error;
   }
   char *part = *storage, *slash;
   while ((slash = strchr(part, '/'))) {
@@ -196,10 +212,11 @@ static int parent(uint64_t root, const uint8_t *bytes, uint64_t n,
       struct stat child_stat;
       if (fstat(child, &child_stat)) error = errno;
       else if (child_stat.st_dev != root_stat.st_dev) error = EXDEV;
-      if (error) close(child);
     }
-    close(fd);
+    int previous_closed=checked_close(fd);
+    if (!error) error=previous_closed;
     if (error) {
+      if (child>=0) checked_close(child);
       /* The original descriptor was already closed by this walk. */
       pthread_mutex_lock(&handles_mutex);
       for (sr_handle_entry *e = handles; e; e = e->next) {
@@ -244,8 +261,8 @@ int32_t sr_open(uint64_t root, const uint8_t *bytes, uint64_t n,
     if (!error && (s.st_dev != named.st_dev || s.st_ino != named.st_ino)) error = ESTALE;
   }
   if (!error) error = protect(fd);
-  unpin(root, dir); free(storage);
-  if (error) { if (fd >= 0) close(fd); return error; }
+  error=finish_pin(root,dir,error); free(storage);
+  if (error) { if (fd >= 0) checked_close(fd); return error; }
   return keep(fd, 0, out);
 }
 int32_t sr_close(uint64_t id) {
@@ -260,7 +277,7 @@ int32_t sr_close(uint64_t id) {
   pthread_mutex_unlock(&handles_mutex);
   if (!e) return EBADF;
   /* close is never retried: EINTR does not establish ownership of the FD. */
-  int error = close(e->fd) ? errno : 0;
+  int error = checked_close(e->fd);
   free(e->root_name); free(e); return error;
 }
 int32_t sr_stat(uint64_t id, sr_identity *out) {
@@ -275,7 +292,7 @@ int32_t sr_stat(uint64_t id, sr_identity *out) {
     out->size = (uint64_t)s.st_size; out->links = s.st_nlink;
     out->kind = S_ISDIR(s.st_mode) ? SR_DIRECTORY : SR_READ;
   }
-  unpin(id, fd); return error;
+  return finish_pin(id,fd,error);
 }
 int32_t sr_matches(uint64_t root, const uint8_t *bytes, uint64_t n, uint64_t id) {
   uint64_t other;
@@ -297,7 +314,7 @@ int32_t sr_read(uint64_t id, uint8_t *buffer, uint64_t n, uint64_t *count) {
   do { got = read(fd, buffer, (size_t)n); } while (got < 0 && errno == EINTR);
   error = got < 0 ? errno : 0;
   if (!error) *count = (uint64_t)got;
-  unpin(id, fd); return error;
+  return finish_pin(id,fd,error);
 }
 int32_t sr_write(uint64_t id, const uint8_t *buffer, uint64_t n) {
   if ((!buffer && n) || n > SSIZE_MAX) return EINVAL;
@@ -310,7 +327,7 @@ int32_t sr_write(uint64_t id, const uint8_t *buffer, uint64_t n) {
     if (put <= 0) { error = put < 0 ? errno : EIO; break; }
     done += (uint64_t)put;
   }
-  unpin(id, fd); return error;
+  return finish_pin(id,fd,error);
 }
 int32_t sr_sync(uint64_t id) {
   int fd; int error = pin(id, 0, &fd);
@@ -325,7 +342,7 @@ int32_t sr_sync(uint64_t id) {
       if (r) error = errno; /* no capability downgrade */
     }
   }
-  unpin(id, fd); return error;
+  return finish_pin(id,fd,error);
 }
 int32_t sr_range(uint64_t id, uint32_t offset, uint32_t mode) {
   if (offset > 2 || mode > SR_EXCLUSIVE) return EINVAL;
@@ -336,7 +353,7 @@ int32_t sr_range(uint64_t id, uint32_t offset, uint32_t mode) {
   lock.l_whence = SEEK_SET; lock.l_start = offset; lock.l_len = 1;
   int r; do { r = fcntl(fd, F_OFD_SETLK, &lock); } while (r && errno == EINTR);
   error = r ? errno : 0;
-  unpin(id, fd); return error;
+  return finish_pin(id,fd,error);
 }
 int32_t sr_mkdir(uint64_t root, const uint8_t *bytes, uint64_t n) {
   char *storage, *leaf; int dir;
@@ -349,11 +366,11 @@ int32_t sr_mkdir(uint64_t root, const uint8_t *bytes, uint64_t n) {
     else {
       error = protect(child);
       if (!error && fsync(child)) error = errno;
-      if (close(child) && !error) error = errno;
+      int closed=checked_close(child);if(!error) error=closed;
     }
   }
   if (!error && fsync(dir)) error = errno;
-  unpin(root, dir); free(storage); return error;
+  error=finish_pin(root,dir,error); free(storage); return error;
 }
 static int check_leaf(int dir, const char *leaf, int missing) {
   struct stat s;
@@ -373,9 +390,9 @@ int32_t sr_rename(uint64_t root, const uint8_t *from, uint64_t fn,
     if (!error && renameat(ad, al, bd, bl)) error = errno;
     if (!error && fsync(bd)) error = errno;
     if (!error && fsync(ad)) error = errno;
-    unpin(root, bd); free(b);
+    error=finish_pin(root,bd,error); free(b);
   }
-  unpin(root, ad); free(a); return error;
+  error=finish_pin(root,ad,error); free(a); return error;
 }
 int32_t sr_unlink(uint64_t root, const uint8_t *bytes, uint64_t n) {
   char *storage, *leaf; int dir;
@@ -384,9 +401,13 @@ int32_t sr_unlink(uint64_t root, const uint8_t *bytes, uint64_t n) {
   error = check_leaf(dir, leaf, 0);
   if (!error && unlinkat(dir, leaf, 0)) error = errno;
   if (!error && fsync(dir)) error = errno;
-  unpin(root, dir); free(storage); return error;
+  error=finish_pin(root,dir,error); free(storage); return error;
 }
 
+static int tree_gate_check(uint64_t,const uint8_t *,uint64_t,uint64_t,const uint64_t *,uint64_t,int);
+static void tree_owner_finished(uint64_t);
 #include "sr_coordinator.inc"
 
 #include "sr_io_workers.inc"
+
+#include "sr_owned_trees.inc"

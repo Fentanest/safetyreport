@@ -12,7 +12,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
-static int write_fault, sync_fault, rename_fault, full_sync_fault;
+static int write_fault, sync_fault, rename_fault, full_sync_fault, close_fault;
 static pthread_mutex_t test_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t test_condition = PTHREAD_COND_INITIALIZER;
 static int paused, resume_write;
@@ -28,6 +28,11 @@ static ssize_t test_write(int fd, const void *p, size_t n) {
   if (write_fault == 3) { errno = ENOSPC; return -1; }
   if (write_fault == 4) return 0;
   return write(fd, p, n);
+}
+static int test_close(int fd) {
+  int result=close(fd);
+  if(close_fault) { close_fault=0;errno=EIO;return -1; }
+  return result;
 }
 static int test_sync(int fd) {
   if (sync_fault) { errno = EIO; return -1; }
@@ -50,10 +55,12 @@ static int test_set_protection(int fd, int value) {
 #define SR_SET_PROTECTION(fd, value) test_set_protection(fd, value)
 #endif
 #define SR_FULL_SYNC(fd) test_full_sync(fd)
+#define close test_close
 #define write test_write
 #define fsync test_sync
 #define renameat test_rename
 #include "../sr_storage.c"
+#undef close
 #undef write
 #undef fsync
 #undef renameat
@@ -202,7 +209,31 @@ static void root_name_contract(uint64_t root, const char *path) {
   puts("PASS pinned root rename/replacement rejects admission without touching either tree");
 }
 
+static void close_health_contract(uint64_t root) {
+  pid_t child=fork();assert(child>=0);
+  if(!child) {
+    uint64_t owner,worker,h,ticket;
+    OK(sr_owner_register(&owner));OK(sr_owner_enter(owner,&ticket));
+    OK(sr_io_worker_register(owner,&worker));
+    OK(sr_io_worker_open(worker,root,BYTES("close-fault"),SR_CREATE_EXCLUSIVE,&h));
+    close_fault=1; // the internal read/write pin duplicate's close, not sr_close
+    assert(sr_write(h,BYTES("preserved"))==EIO);
+    assert(sr_storage_health()==EIO);
+    assert(sr_owner_detach(owner)==EIO);
+    assert(sr_owner_creator_exit(owner)==EIO);
+    assert(sr_io_worker_reap(worker)==EIO);
+    uint64_t denied;assert(sr_owner_enter(owner,&denied)!=0 && !denied);
+    uint32_t state;OK(sr_owner_state(owner,&state));assert(state!=2);
+    _exit(0); // only process exit clears uncertain descriptor ownership
+  }
+  int status;assert(waitpid(child,&status,0)==child && WIFEXITED(status) && WEXITSTATUS(status)==0);
+  assert(sr_storage_health()==0); // independent parent process remains healthy
+  OK(sr_unlink(root,BYTES("close-fault")));
+  puts("PASS internal duplicate close IO error propagates / health latch / no owner or worker receipt / process isolation");
+}
+
 #include "recovery_contract.inc"
+#include "owned_tree_contract.inc"
 
 int main(void) {
   char template[] = "/tmp/sr-storage-contract-XXXXXX";
@@ -367,6 +398,8 @@ int main(void) {
   recovery_contract(root);
   io_worker_contract(root, path);
   root_name_contract(root, path);
+  close_health_contract(root);
+  owned_tree_contract(root,path);
   OK(sr_unlink(root, BYTES("persistent.lock")));
   OK(sr_unlink(root, BYTES("nested/data")));
   OK(sr_close(root));

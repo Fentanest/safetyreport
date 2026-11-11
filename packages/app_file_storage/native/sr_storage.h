@@ -31,6 +31,8 @@ typedef struct {
 } sr_identity;
 
 SR_EXPORT uint32_t sr_storage_abi_version(void);
+/* Latched uncertain-close failure. No new admission/positive receipt until restart. */
+SR_EXPORT int32_t sr_storage_health(void);
 /* 1 = lock contention, 2 = unsupported capability, 3 = other IO/policy error. */
 SR_EXPORT uint32_t sr_error_kind(int32_t);
 SR_EXPORT int32_t sr_root_open(const uint8_t *, uint64_t, uint64_t *);
@@ -104,4 +106,14 @@ SR_EXPORT int32_t sr_io_worker_close(uint64_t, uint64_t);
  * Never convert an uncertain close to an owner/SQLite recovery receipt. */
 SR_EXPORT int32_t sr_io_worker_reap(uint64_t);
 SR_EXPORT int32_t sr_owner_creator_exit(uint64_t);
+
+SR_EXPORT int32_t sr_tree_create(uint64_t,uint64_t,const uint8_t *,uint64_t,const uint8_t *,uint64_t,uint32_t,uint8_t *,uint64_t,uint64_t *);
+SR_EXPORT int32_t sr_tree_begin(uint64_t,uint64_t,const uint8_t *,uint64_t,uint32_t,const uint64_t *,uint64_t,uint64_t *);
+SR_EXPORT int32_t sr_tree_end(uint64_t,uint64_t,uint64_t);
+SR_EXPORT int32_t sr_tree_check(uint64_t,uint64_t,const uint8_t *,uint64_t,const uint64_t *,uint64_t,uint32_t);
+SR_EXPORT int32_t sr_tree_remove(uint64_t,uint64_t,const uint8_t *,uint64_t,uint64_t);
+SR_EXPORT int32_t sr_private_activity_begin(uint64_t,uint64_t,const uint8_t *,uint64_t,uint64_t *);
+SR_EXPORT int32_t sr_private_activity_end(uint64_t,uint64_t);
+SR_EXPORT int32_t sr_io_worker_open_permitted(uint64_t,uint64_t,const uint8_t *,uint64_t,uint32_t,const uint64_t *,uint64_t,uint64_t *);
+SR_EXPORT int32_t sr_io_worker_path(uint64_t,uint64_t,uint32_t,const uint8_t *,uint64_t,const uint8_t *,uint64_t,const uint64_t *,uint64_t);
 #endif

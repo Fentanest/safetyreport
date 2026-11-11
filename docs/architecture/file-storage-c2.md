@@ -239,3 +239,20 @@ complete manifest의 정확한 archive 목적지만 명시적인 비움의 증�
 lease/FD는 유지한다. raw worker가 정상 종료하고 receipt를 회수한 다음 독립
 fstat scan으로 같은 inode의 FD 0개를 대조한다. VFS trace/fault wrapper도 별도
 integration test에만 있으며 정상 SQLite 설정이나 검사 강도를 바꾸지 않는다.
+
+
+### Darwin close 불확실성과 임시 tree 경계
+
+외부 handle close뿐 아니라 내부 pin duplicate/parent walk의 close 오류도
+반영한다. 모호한 close를 재시도하지 않고 process health를 오류로 유지한다.
+신규 admission과 양성 파일/owner receipt·reclaim/adopt는 프로세스 재시작까지
+막힌다. 이 경계는 fsync 오류(복구 기록으로 다음 시도 가능)와 구별한다.
+
+C owned-tree registry는 native 생성 시 root/dir inode와 owner를 함께 기록한다.
+subtree mutation/GC permit은 실제 DB lease와 checked FD가 있으면 획득/해제할 수
+없고, generic GC는 DB 이름/SQLite magic을 발견하면 전체 inventory를 보존한다.
+삭제는 no-follow로 전체 inventory를 검증한 뒤 inode를 재확인하며 진행한다.
+프로세스 종료 뒤의 임시 DB tree는 prefix나 TTL만으로 인수하지 않는다. 새 디스크
+소유권 형식을 추가하지 않았으며 모르는 old DB staging은 보존한다. 제품의
+DatabaseFiles/PrivateFiles 연결과 관련 전수 시험이 끝나기 전에는 이 C 기반만으로
+GC 경계 완료를 보고하지 않는다.

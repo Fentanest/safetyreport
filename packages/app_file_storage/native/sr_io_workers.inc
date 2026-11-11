@@ -19,6 +19,7 @@ static sr_io_worker *find_worker(uint64_t id) {
 }
 static int finish_file_barrier(uint64_t owner) {
   sr_owner *o = find_owner(owner);
+  if(storage_io_uncertain) return EIO;
   if (!o || !o->creator_exited) return 0;
   for (sr_io_worker *w = io_workers; w; w = w->next)
     if (w->owner == owner && !w->ended) return EBUSY;
@@ -29,6 +30,7 @@ static int finish_file_barrier(uint64_t owner) {
     if (l->owner == owner && l->live && l->kind == SR_ADMISSION) {
       int error = lease_release(owner, l->id); if (error) return error;
     }
+  tree_owner_finished(owner);
   o->closing = o->detached = 1; return 0;
 }
 int32_t sr_io_worker_register(uint64_t owner, uint64_t *out) {
@@ -58,6 +60,7 @@ static int worker_open(uint64_t worker, uint64_t root, const uint8_t *path,
   sr_io_worker *w = find_worker(worker);
   sr_owner *o = w ? find_owner(w->owner) : NULL;
   int error = !w || w->ended || !o || o->creator_exited ? EBUSY : storage_io_uncertain ? EIO : 0;
+  if(!error && !is_root)error=tree_gate_check(root,path,n,w->owner,NULL,0,0);
   if (!error) error = is_root ? sr_root_open(path, n, out) : sr_open(root, path, n, purpose, out);
   if (!error) { h->handle = *out; h->next = w->handles; w->handles = h; }
   pthread_mutex_unlock(&coordinator_mutex);
@@ -86,7 +89,7 @@ int32_t sr_io_worker_close(uint64_t worker, uint64_t handle) {
 int32_t sr_io_worker_reap(uint64_t worker) {
   pthread_mutex_lock(&coordinator_mutex);
   sr_io_worker *w = find_worker(worker);
-  int error = !w ? ENOENT : w->uncertain ? EIO : 0;
+  int error = !w ? ENOENT : w->uncertain || storage_io_uncertain ? EIO : 0;
   if (!error && !w->ended) {
     // Preflight every handle before consuming any. A concurrently pinned IO
     // keeps the entire receipt pending; no forced release of active IO.

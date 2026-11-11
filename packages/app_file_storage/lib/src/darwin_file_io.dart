@@ -264,6 +264,9 @@ void _worker(List<Object?> args) {
       final op = request[1] as String, a = request[2] as List;
       try {
         Object? value;
+        if (!{'close', 'dispose', 'quiesce'}.contains(op)) {
+          native.check(native.health());
+        }
         if (const {
               'close',
               'stat',
@@ -397,7 +400,11 @@ class _Native {
       .lookupFunction<Uint32 Function(Int32), int Function(int)>(
         'sr_error_kind',
       );
+  late final health = lib.lookupFunction<Int32 Function(), int Function()>(
+    'sr_storage_health',
+  );
   void check(int error) {
+    if (error == 0) error = health();
     if (error != 0) throw _NativeError(error, _errorKind(error));
   }
 

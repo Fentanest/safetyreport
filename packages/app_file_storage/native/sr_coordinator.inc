@@ -28,7 +28,6 @@ static sr_owner *owners;
 static sr_slot *slots;
 static sr_lease *leases;
 static uint64_t coordinator_id = 1;
-static int storage_io_uncertain;
 static sr_owner *find_owner(uint64_t id) {
   for (sr_owner *o = owners; o; o = o->next) if (o->id == id) return o;
   return NULL;
@@ -73,7 +72,8 @@ int32_t sr_owner_detach(uint64_t owner) {
   int error = !o ? ENOENT : 0;
   if (o) {
     o->closing = 1;
-    if (o->active) error = EBUSY;
+    if (storage_io_uncertain) error = EIO;
+    else if (o->active) error = EBUSY;
     else o->detached = 1;
   }
   pthread_mutex_unlock(&coordinator_mutex); return error;
@@ -109,7 +109,7 @@ static int slot_for(uint64_t owner, uint64_t root, const uint8_t *path,
   if (!error) {
     int copy = fcntl(fd, F_DUPFD_CLOEXEC, 0);
     error = copy < 0 ? errno : keep(copy, 1, &s->root);
-    unpin(root, fd);
+    int closed=unpin(root,fd);if(!error) error=closed;
   }
   if (!error) error = sr_open(s->root, path, n, SR_LOCK_FILE, &s->lock);
   if (!error) error = sr_stat(s->lock, &s->identity);
@@ -151,7 +151,10 @@ static int lease_acquire(uint64_t owner, uint64_t root, const uint8_t *path,
   if (!error) {
     if (kind == SR_CONNECTION || kind == SR_DRAIN) {
       if (parent_id) error = EINVAL;
-      else error = slot_for(owner, root, path, n, &s);
+      else {
+        error=tree_gate_check(root,path,n,owner,NULL,0,1);
+        if(!error)error = slot_for(owner, root, path, n, &s);
+      }
     } else if (!p || !p->live || p->owner != owner) error = EINVAL;
     else {
       s = p->slot;
@@ -243,7 +246,7 @@ static int lease_release(uint64_t owner, uint64_t id) {
         else if (l->kind == SR_BORROWED) --s->borrowed;
         else {
           sr_owner *o = find_owner(owner); --o->active;
-          if (o->closing && !o->active) o->detached = 1;
+          if (o->closing && !o->active && !storage_io_uncertain) o->detached = 1;
         }
         if (l->parent) --find_lease(l->parent)->children;
         l->live = 0;
@@ -349,7 +352,7 @@ int32_t sr_claim_begin(uint64_t owner, uint64_t root, const uint8_t *path,
   memset(out, 0, sizeof(*out));
   pthread_mutex_lock(&coordinator_mutex);
   sr_owner *o = find_owner(owner); sr_family_record *f = NULL;
-  int error = !o || o->closing ? EBUSY : family_record(root, path, n, &f);
+  int error = storage_io_uncertain ? EIO : !o || o->closing ? EBUSY : family_record(root, path, n, &f);
   if (!error && f->claim) {
     sr_owner *previous = find_owner(f->claimant);
     if (!previous || !previous->detached) error = EBUSY;
@@ -422,7 +425,8 @@ int32_t sr_reclaim_finish(uint64_t claimant, uint64_t claim, uint64_t target,
   pthread_mutex_lock(&coordinator_mutex);
   sr_family_record *f = find_claim(claimant, claim), *requested = NULL;
   sr_owner *o = find_owner(target);
-  if (!f || !o || !o->detached) error = EBUSY;
+  if(storage_io_uncertain) error=EIO;
+  else if (!f || !o || !o->detached) error = EBUSY;
   if (!error) error = family_record(root, path, n, &requested);
   if (!error && requested != f) error = EINVAL;
   if (!error) error = sr_matches(f->slot->root, (const uint8_t *)f->path, strlen(f->path), f->slot->lock);
@@ -465,7 +469,7 @@ int32_t sr_exchange_adopt(uint64_t claimant, uint64_t claim, uint64_t target,
   pthread_mutex_lock(&coordinator_mutex);
   sr_family_record *f = find_claim(claimant, claim), *requested = NULL;
   sr_owner *o = find_owner(target);
-  int error = !f || !o || !o->detached ? EBUSY : family_record(root, path, n, &requested);
+  int error = storage_io_uncertain ? EIO : !f || !o || !o->detached ? EBUSY : family_record(root, path, n, &requested);
   if (!error && requested != f) error = EINVAL;
   sr_lease *d = NULL, *e = NULL; uint64_t found = 0;
   if (!error) for (sr_lease *l = leases; l; l = l->next) {

@@ -72,7 +72,11 @@ final class DarwinCoordinatorNative {
       .lookupFunction<Uint32 Function(Int32), int Function(int)>(
         'sr_error_kind',
       );
+  late final _health = lib.lookupFunction<Int32 Function(), int Function()>(
+    'sr_storage_health',
+  );
   void check(int error) {
+    if (error == 0) error = _health();
     if (error != 0) {
       throw DarwinStorageException('coordinator', error, _kind(error));
     }

@@ -1,3 +1,9 @@
+## 2026-11-12 — IOS-S1 C close 오류·임시 tree 소유 경계
+
+- 내부 pin duplicate와 parent walk의 close 오류도 전파한다. close 소유권이 불확실해지면 process health를 오류로 유지하고 신규 admission·양성 worker/owner receipt·회수/인계를 막는다. close를 재시도하거나 TTL로 lease를 풀지 않는다. Dart worker/coordinator/barrier도 health를 확인한다.
+- C 공용 registry에 native 생성한 temporary directory의 root/dir inode 소유 증명, subtree/file permit·SQLite/checked-FD 자식 barrier·process 공용 private activity·전체 inventory 검사 후 삭제를 추가했다. generic GC는 SQLite magic/DB 이름·alias·hard link를 거절한다. 프로세스 종료 뒤 소유 증명을 잃은 DB tree는 이름으로 인수하지 않는다. 이 tree API는 아직 제품 Dart facade에 연결하지 않았다.
+- Mac ASan/UBSan·standalone simulator에서 내부 close fault의 오류/receipt 거절, 소유 tree만 정리, 실제 FD/SQLite guard가 남으면 Busy, 다른 owner의 GC 제외, unknown SQLite magic·symlink 전량 사전 거절, 멱등 cleanup을 검증했다(owned-tree-native-contract.log, owned-tree-native-simulator.log). 제품 iPad close health 회귀 6 PASS(close-health-product.log), analyze 0건(owned-tree-core-analyze.log).
+
 ## 2026-11-12 — IOS-S1 기존 파일 쓰기 호환
 
 - Darwin writeBytes가 기존 파일을 truncate하지 않고 exclusive sibling staging에 write/FULLFSYNC/hash 검증을 마친 뒤 원래 inode를 재확인하고 교체한다. 중단된 staging이 있으면 재사용하지 않고 원본과 staging을 보존한다. 첫 생성의 exclusive semantics와 v1 journal 이름/bytes는 유지한다.

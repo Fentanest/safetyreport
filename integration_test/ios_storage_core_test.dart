@@ -52,6 +52,7 @@ void main() {
     final lib = DynamicLibrary.process();
     for (final name in [
       'sr_storage_abi_version',
+      'sr_storage_health',
       'sr_error_kind',
       'sr_root_open',
       'sr_open',

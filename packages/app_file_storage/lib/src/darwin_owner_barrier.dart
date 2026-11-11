@@ -26,6 +26,9 @@ final class DarwinOwnerBarrier {
         'sr_error_kind',
       );
 
+  late final _health = _library
+      .lookupFunction<Int32 Function(), int Function()>('sr_storage_health');
+
   Future<T> run<T>(Future<T> Function() body) async {
     final out = calloc<Uint64>();
     late final int ticket;
@@ -41,7 +44,8 @@ final class DarwinOwnerBarrier {
     try {
       return await body();
     } finally {
-      final error = _release(owner, ticket);
+      var error = _release(owner, ticket);
+      if (error == 0) error = _health();
       if (error != 0) {
         throw DarwinStorageException('owner_complete', error, _kind(error));
       }
