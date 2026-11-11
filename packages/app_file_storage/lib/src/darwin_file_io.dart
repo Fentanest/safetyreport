@@ -8,6 +8,7 @@ import 'dart:typed_data';
 import 'package:ffi/ffi.dart';
 
 import 'durable_file_io.dart';
+import 'darwin_coordinator_native.dart';
 
 /// File-layer error only. The owner coordinator must interpret contention in
 /// context; EACCES from a path operation is not automatically a busy lease.
@@ -104,6 +105,12 @@ class DarwinFileIo implements DurableFileIo {
     }
   }
 
+  Future<Object?> coordinate(
+    int owner,
+    String method,
+    Map<String, Object?> args,
+  ) => _call('coordinator', [owner, method, args]);
+
   @override
   Future<int> open(String relativePath, int purpose) async =>
       (await _call('open', [relativePath, purpose]))! as int;
@@ -183,6 +190,7 @@ void _worker(List<Object?> args) {
     final native = _Native(args[2] as String?);
     final root = native.root(args[1]! as String);
     final files = <int>{};
+    final coordinator = DarwinCoordinatorNative(native.lib, root);
     ready.send(receive.sendPort);
     receive.listen((dynamic message) {
       final request = message as List;
@@ -206,6 +214,12 @@ void _worker(List<Object?> args) {
           throw const _NativeError(-1, 3);
         }
         switch (op) {
+          case 'coordinator':
+            value = coordinator.call(
+              a[0] as int,
+              a[1] as String,
+              (a[2] as Map).cast<String, Object?>(),
+            );
           case 'open':
             final h = native.open(root, a[0] as String, a[1] as int);
             files.add(h);
@@ -253,6 +267,8 @@ void _worker(List<Object?> args) {
             throw StateError('unknown_storage_operation');
         }
         reply.send([0, value]);
+      } on DarwinStorageException catch (error) {
+        reply.send([error.errno, error.kind]);
       } on _NativeError catch (error) {
         reply.send([error.errno, error.kind]);
       } catch (_) {

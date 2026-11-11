@@ -125,5 +125,90 @@ Future<void> coordinatorContract({String? hostLibraryPath}) async {
   );
 }
 
-Future<void> main(List<String> args) =>
-    coordinatorContract(hostLibraryPath: args.single);
+Future<void> workerReceiptContract(
+  Directory root, {
+  String? hostLibraryPath,
+}) async {
+  final probe = CoordinatorProbe(hostLibraryPath);
+  final dead = probe.owner(), next = probe.owner();
+  final io = await DarwinFileIo.openRoot(
+    root.path,
+    hostLibraryPath: hostLibraryPath,
+  );
+  const host = 'abc0123456789def';
+  const lock = 'worker-receipt.lock';
+  Future<Object?> call(int owner, String method, Map<String, Object?> args) =>
+      io.coordinate(owner, method, args);
+  try {
+    final pending = await call(dead, 'dbConnect', {
+      'lock': lock,
+      'role': 'pending',
+      'hostId': host,
+      'reservation': 42,
+    });
+    final write = await call(dead, 'dbWrite', {'token': pending});
+    await call(dead, 'dbTag', {
+      'token': pending,
+      'role': 'handle',
+      'hostId': host,
+      'sqliteId': 99,
+    });
+    final snapshot = (await call(next, 'snapshot', {}))! as Map;
+    final rows = snapshot['rows']! as List;
+    final row = (rows.singleWhere((dynamic r) => r['id'] == pending) as Map);
+    final ownerName =
+        ((dead >> 32) & 0xffffffff).toRadixString(16).padLeft(8, '0') +
+        (dead & 0xffffffff).toRadixString(16).padLeft(8, '0');
+    require(
+      row['owner'] == ownerName &&
+          row['path'] == lock &&
+          row['host'] == host &&
+          row['role'] == 1 &&
+          row['resource'] == 99,
+      'FFI snapshot ABI and uint64 owner bits',
+    );
+    require(
+      rows.any((dynamic r) => r['id'] == write && r['parent'] == pending),
+      'FFI write parent',
+    );
+    final claim = (await call(next, 'dbReclaimClaim', {'lock': lock}))! as Map;
+    require(probe.detach(dead) == 0, 'receipt target detached');
+    final released = await call(next, 'dbReclaimFinish', {
+      'lock': lock,
+      'claimId': claim['claimId'],
+      'owner': ownerName,
+      'hostId': host,
+      'closedIds': [99],
+    });
+    require(released == 2, 'FFI receipt releases exact parent+write');
+    await call(next, 'dbReclaimDone', {
+      'claimId': claim['claimId'],
+      'released': released,
+    });
+    final result =
+        (await call(next, 'dbReclaimResult', {'lock': lock}))! as Map;
+    require(
+      result['revision'] == 1 &&
+          result['releasedTotal'] == 2 &&
+          result['operationId'] == claim['operationId'],
+      'FFI claim/result ABI',
+    );
+    await io.unlink(lock);
+  } finally {
+    await io.dispose();
+    probe.detach(next);
+  }
+  stdout.writeln(
+    'PASS worker coordinator FFI / tagged reservation / snapshot ABI / receipt / result',
+  );
+}
+
+Future<void> main(List<String> args) async {
+  await coordinatorContract(hostLibraryPath: args.single);
+  final root = await Directory.systemTemp.createTemp('sr-receipt-contract-');
+  try {
+    await workerReceiptContract(root, hostLibraryPath: args.single);
+  } finally {
+    await root.delete(recursive: true);
+  }
+}

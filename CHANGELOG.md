@@ -1,3 +1,8 @@
+## 2026-11-12 — IOS-S1 worker coordinator FFI 연결 (S1b 진행)
+
+- DarwinFileIo worker에 C coordinator의 tagged lease·claim/result/finish·adopt·atomic snapshot 바인딩을 추가했다. snapshot은 owner의 64비트 전체 비트와 root/lock inode·host/resource를 전달하며 native Busy 오류를 보존한다.
+- Mac worker와 제품 iPad simulator에서 pending→handle tag, 부모 write, exact receipt의 두 lease 해제, result revision 및 FFI struct ABI를 검증했다. 제품 5개 계약 PASS, analyze 0건. 제품 DB dispatch·SQLite initializer는 이어서 구현한다.
+
 ## 2026-11-12 — IOS-S1 C helper receipt 기반 회수 (S1b 진행)
 
 - connection/borrowed의 pending·raw·scope tag를 lease 획득과 함께 기록하고 동일 helper의 pending→handle 전환만 허용한다. borrowed 기록도 부모 exchange가 닫히기 전에 실제 close가 필요하다.

@@ -13,11 +13,20 @@ import '../packages/app_file_storage/native/test/dart_kernel_contract.dart'
     show kernelContract;
 
 import '../packages/app_file_storage/native/test/dart_coordinator_contract.dart'
-    show coordinatorContract;
+    show coordinatorContract, workerReceiptContract;
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
+  testWidgets('product-linked receipt worker ABI', (tester) async {
+    final support = await getApplicationSupportDirectory();
+    final root = await support.createTemp('receipt-worker-');
+    try {
+      await workerReceiptContract(root);
+    } finally {
+      await root.delete(recursive: true);
+    }
+  });
   testWidgets('product-linked owner admission barrier', (tester) async {
     await coordinatorContract();
     final environment = await const MethodChannel(
