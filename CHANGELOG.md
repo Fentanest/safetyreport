@@ -1,3 +1,8 @@
+## 2026-11-12 — IOS-S1 외부 시뮬레이터 kill 실행기
+
+- 전용 시험 entrypoint와 Simulator 전용 interposer로 실제 제품 교환의 14경계에서 정지한 뒤, host가 PID·설치 앱을 확인하고 SIGKILL한다. 일반 제품에는 제어 채널/dylib를 링크하지 않는다. 독립 전체 FD fstat/inode 열거·보호 class 관측, 재시작 후 exact old/new hash·모든 값·dataset·integrity·반복 복구 검증을 추가했다.
+- 첫 시험 fixture 이전에 발생한 interposer의 RTLD_NEXT 재귀를 direct original 참조로 고쳤다. 현재 재빌드 실행 대기 중이며 14경계 성공으로 기록하지 않는다. Mac 저장 최종 전수는 **64파일 443 PASS/skip 0**(storage-host-final-verified.jsonl), Android/Linux/SQLite C 등121파일 bytes 동일(final-platform-bytes.json)이다.
+
 ## 2026-11-12 — IOS-S1 실제 SQL 경로·close 순서 및 제품 시나리오 포팅
 
 - iOS의 archive SQLite open은 실제 파일 경로와 부모 DB family의 복구·격리 기록을 함께 검사한다. 보관 사본을 여는 중에 없는 main을 새로 만들지 않는다.
