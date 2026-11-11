@@ -1,3 +1,7 @@
+## 2026-11-12 — IOS-S1 Documents 수정 후 제품 회귀
+
+- lock 키 정규화가 포함된 최종 코드에서 generated88+core12=**100 PASS/실패0/skip0**, 종료 카나리아PASS를 확인했다.
+
 ## 2026-11-12 — IOS-S1 iPhone·iPad 실제 Demo 캡처
 
 - 두 Simulator에서 실제 main 진입점의 Demo 버튼으로 대시보드에 진입했다. Demo DB integrity=ok·합성 신고100건을 확인하고 host framebuffer를 캡처해 검수 문서에 보존했다. 전체 flutter analyze 지적0이다.
