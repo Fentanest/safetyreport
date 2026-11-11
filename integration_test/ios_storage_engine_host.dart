@@ -92,10 +92,15 @@ void iosOwnerEngineMain() async {
             return {'owner': await DatabaseStorage.engineOwner(), 'path': path};
           case 'holdExchange':
             final path = db!.path;
+            await db!.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
+            await db!.rawQuery('PRAGMA journal_mode=DELETE');
             await db!.close();
             db = null;
             final prepared = '$path.prepared.db';
-            await DatabaseFiles.copy(File(path), File(prepared));
+            await DatabaseStorage.withExchange(
+              prepared,
+              () => DatabaseFiles.copy(File(path), File(prepared)),
+            );
             final next = await openAppDatabase(prepared, singleInstance: false);
             await next.rawUpdate('UPDATE engine_proof SET value=? WHERE id=1', [
               'published 한글',

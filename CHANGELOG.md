@@ -1,3 +1,8 @@
+## 2026-11-12 — IOS-S1 실제 두 engine 최신 검증
+
+- borrowed exchange fixture의 prepared 사본은 WAL checkpoint/DELETE 후 정상 withExchange 권한으로 만든다. 제품의 database_exchange_required 보호는 유지했다.
+- 실제 두 Flutter engine의 borrowed close receipt 이후 교환 adopt/dataset/반복복구, detach 후 txn/cursor/raw의 실제 FD 회수 XCTest **2 PASS/실패0**. 두 시험 진입점 analyze 지적0, 종료 카나리아 PASS다.
+
 ## 2026-11-12 — IOS-S1 실제 외부 kill 14경계 검증
 
 - iPad Simulator에서 journal sync부터 backup/journal cleanup까지 외부 SIGKILL 14경계 전부 통과했다. exact old/new hash·모든 값·dataset·integrity·반복 복구와 독립 live FD/protection 관측을 유지했다. 각 경계와 전체 종료 후 gh 카나리아도 통과했다.

@@ -10,8 +10,8 @@
 | iPad 제품 backend, 기존 변환·복원·격리·교환 assertions 그대로 | 9파일 **88 PASS** | `ios-semantic-product-sixth.log` |
 | 같은 실행의 제품 core | **12 PASS**, 위와 합계100 | `ios-semantic-product-sixth.log` |
 | 추가 부모 journal/actual archive path/query-close + FULL VFS 오류 | core12+VFS1 **13 PASS** | `ios-sql-path-final-product.log` |
-| 실제 두 Flutter engine destroyContext, txn/cursor/raw와 독립 fstat 관측 | **1 PASS** (마지막 close 순서 수정 전; 최종 재실행 대기) | `attach-two-engine-xctest.log` |
-| 실제 두 engine, published 교환의 borrowed transaction close→exchange adopt | **NOT_RUN**, 시험 소스·Swift parse·Dart analyze 준비 | `ios_storage_engine_host.dart`, `RunnerTests.swift` |
+| 실제 두 Flutter engine destroyContext, txn/cursor/raw와 독립 fstat 관측 | **1 PASS**, 최신 재실행 | `engine-xctest-r5-second.log` |
+| 실제 두 engine, published 교환의 borrowed transaction close→exchange adopt | **1 PASS**, borrowed close receipt 이후 adopt·dataset·반복 복구 | `engine-xctest-r5-second.log` |
 | 외부 앱 SIGKILL 14경계, 재시작 | **14 PASS**, 각 경계 카나리아 PASS | `simulator-kills-r5-third.log`, `simulator-kills/results.json`, `r5-guard.jsonl` |
 | iPhone/iPad 실제 main→Demo→대시보드 및 framebuffer | **NOT_RUN**, 실행/캡처 도구 준비 | `ios_demo_dashboard_test.dart`, `tool/ios_s1/capture_demo.py` |
 | native C ASan/UBSan·SDK compile·ABI/errno/OFD/receipt/claim/owned tree | 앞선 실행 PASS, 새 실행은 host 프로세스 U 상태로 완료 전 | `ios-owned-scope-native-final.log`, `native-sdk-final.log` |
@@ -97,7 +97,7 @@ Mac late-request fixture는 FULL sync가 helper의 정상 idle grace를 넘기�
 
 - `b21_*`/`orphan_reclaim`의 family별 claim 경쟁·중단 인계·결과 누적·late ACK는 `native/test/recovery_contract.inc`의 같은 C 구현 계약에 대응한다. owner detach/barrier와 SQLite-close를 분리하고 잘못된 host/resource/옛 pending receipt를 거절하며 claim 인계 시 operationId를 유지한다.
 - `b22_*`/`ffi_helper_outlives_owner`/cursor 계열은 제품 `ios_storage_core_test.dart`의 worker actual-exit receipt/owner barrier 및 `RunnerTests.testRealTwoEngineDetachReclaimsTxnCursorAndRawOnlyAfterClose`로 대응한다. 실제 열린 FD가 관측된 상태에서 A.destroyContext, raw가 남으면 Busy와 독립 fstat FD>0, 정상 raw close 후 exact receipt·native slots0·FD0·미커밋 rollback을 검사한다. raw worker의 종료를 helper 종료로 대신하지 않는다.
-- `b23_*`의 borrowed close·exchange 인계는 native `recovery_contract.inc`가 OFD를 닫지 않고 owner만 옮기는 계약을 확인한다. 실제 published journal+borrowed transaction의 두 engine 제품 시험은 추가했으며 아직 실행하지 못했다.
+- `b23_*`의 borrowed close·exchange 인계는 native `recovery_contract.inc`가 OFD를 닫지 않고 owner만 옮기는 계약을 확인한다. 실제 published journal+borrowed transaction의 두 engine 제품 시험도 최신 실행에서 통과했다.
 - `b24*`의 creator-exit bootstrap/observer/부분 회수는 실제 OwnerHelperPortServer와 creator-exit listener/독립 observer를 쓰는 제품 engine/worker 시험 및 Mac 원래 시나리오에 대응한다. 관측기 종료·missing/late ACK·timeout은 성공 receipt가 아니며, 원래 모든 per-case 제품 execution을 했다고 주장하지 않는다.
 - `OpenFdProbe`의 Mac 구현은 독립 libproc+fstat로 모든 descriptor를 열거하고, 한도를 다 채운 목록은 늘려 재시도한다. unlink된 inode도 기억해서 fstat로 구분한다. iOS 전용 observer는 getrlimit 범위 전체 fstat/inode scan이며 registry의 closed 값이나 F_GETPATH 실패를 근거로 닫혔다고 하지 않는다. libproc는 제품 iOS에 링크하지 않는다.
 
@@ -134,3 +134,6 @@ r5 두 번째 실행은 journal_sync/prepared/deactivated **3 PASS** 후 publish
 
 
 r5 완료 ACK 수정 뒤 외부 kill 전체 **14 PASS**. 매 경계마다 실제 외부 SIGKILL, 독립 live FD/protection class=3 관측, exact old/new hash·모든 값·dataset·integrity·반복 복구를 통과했다. rename/parent fsync 네 경계는 native gate=true다. 모든 경계 및 전체 종료 후 gh 카나리아 PASS, wrapper 종료코드0. 두 engine 최신 XCTest는 다음 실행 단계다.
+
+
+r5 engine_host 재실행은 **2 XCTest PASS/실패0** (`engine-xctest-r5-second.log`, **TEST SUCCEEDED**, wrapper종료0/카나리아PASS). 첫 실행은 fixture의 prepared 복사 권한 누락으로 database_exchange_required를 정상 거절했다. fixture를 WAL checkpoint/DELETE 후 정상 withExchange(prepared) 복사로 수정했다. 제품 admission을 완화하지 않았다. 두 시험 진입점 Dart analyze도0이다(`r5-host-analyze.log`).
