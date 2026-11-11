@@ -154,6 +154,8 @@ static void coordinator_contract(uint64_t root) {
   puts("PASS coordinator shared refs / child barriers / drain / detached lease retention / inode replacement");
 }
 
+#include "recovery_contract.inc"
+
 int main(void) {
   char template[] = "/tmp/sr-storage-contract-XXXXXX";
   char *path = mkdtemp(template); assert(path);
@@ -314,6 +316,7 @@ int main(void) {
   puts("PASS real child SIGKILL releases only its OFD / subsequent acquisition");
 
   coordinator_contract(root);
+  recovery_contract(root);
   OK(sr_unlink(root, BYTES("persistent.lock")));
   OK(sr_unlink(root, BYTES("nested/data")));
   OK(sr_close(root));

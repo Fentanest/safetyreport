@@ -10,7 +10,7 @@ typedef struct sr_slot {
   uint64_t owner, root, lock;
   sr_identity identity, root_identity;
   char *path;
-  uint64_t connection, drain, exchange, shared, exclusive;
+  uint64_t connection, drain, exchange, shared, exclusive, borrowed, claims;
   struct sr_slot *next;
 } sr_slot;
 typedef struct sr_lease {
@@ -18,6 +18,9 @@ typedef struct sr_lease {
   uint32_t kind;
   sr_slot *slot;
   int live;
+  uint32_t role;
+  int64_t resource;
+  char host[65];
   struct sr_lease *next;
 } sr_lease;
 static pthread_mutex_t coordinator_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -117,7 +120,7 @@ static int slot_for(uint64_t owner, uint64_t root, const uint8_t *path,
   s->next = slots; slots = s; *out = s; return 0;
 }
 static void discard_empty_slot(sr_slot *s) {
-  if (!s || s->connection || s->drain || s->exchange || s->shared || s->exclusive) return;
+  if (!s || s->connection || s->drain || s->exchange || s->shared || s->exclusive || s->borrowed || s->claims) return;
   sr_slot **p = &slots;
   while (*p && *p != s) p = &(*p)->next;
   if (!*p) return;
@@ -129,9 +132,9 @@ static void discard_empty_slot(sr_slot *s) {
 /* Entry kinds: connection and drain have no parent. Exchange is a drain's
  * child, and activity/exclusive write are connection children. Only identical
  * owner+checked lock inode shares an OFD and range reference counts. */
-int32_t sr_lease_acquire(uint64_t owner, uint64_t root, const uint8_t *path,
+static int lease_acquire(uint64_t owner, uint64_t root, const uint8_t *path,
                          uint64_t n, uint32_t kind, uint64_t parent_id,
-                         uint64_t *out) {
+                         uint64_t *out, uint32_t role, const char *host, int64_t resource) {
   if (!out) return EINVAL;
   *out = 0;
   sr_lease *l = calloc(1, sizeof(*l));
@@ -149,7 +152,8 @@ int32_t sr_lease_acquire(uint64_t owner, uint64_t root, const uint8_t *path,
     } else if (!p || !p->live || p->owner != owner) error = EINVAL;
     else {
       s = p->slot;
-      if (!s || (kind == SR_EXCHANGE ? p->kind != SR_DRAIN :
+      if (!s || (kind == SR_BORROWED ? p->kind != SR_EXCHANGE :
+          kind == SR_EXCHANGE ? p->kind != SR_DRAIN :
           (kind != SR_ACTIVITY && kind != SR_WRITE_EXCLUSIVE) ||
           p->kind != SR_CONNECTION)) error = EINVAL;
       if (!error) error = sr_matches(s->root, (const uint8_t *)s->path,
@@ -157,6 +161,7 @@ int32_t sr_lease_acquire(uint64_t owner, uint64_t root, const uint8_t *path,
     }
   }
   if (!error) switch (kind) {
+    case SR_BORROWED: ++s->borrowed; break;
     case SR_CONNECTION:
       if (s->drain || s->exchange) { error = EBUSY; break; }
       error = sr_range(s->lock, 0, SR_SHARED);
@@ -190,7 +195,9 @@ int32_t sr_lease_acquire(uint64_t owner, uint64_t root, const uint8_t *path,
   }
   if (!error) {
     l->id = coordinator_id++; l->owner = owner; l->slot = s; l->kind = kind;
-    l->parent = parent_id; l->live = 1; l->next = leases; leases = l;
+    l->parent = parent_id; l->live = 1; l->role = role; l->resource = resource;
+    if (host) memcpy(l->host, host, strlen(host) + 1);
+    l->next = leases; leases = l;
     if (p) ++p->children;
     *out = l->id;
   }
@@ -209,8 +216,7 @@ int32_t sr_lease_check(uint64_t owner, uint64_t id) {
       (const uint8_t *)l->slot->path, strlen(l->slot->path), l->slot->lock);
   pthread_mutex_unlock(&coordinator_mutex); return error;
 }
-int32_t sr_lease_release(uint64_t owner, uint64_t id) {
-  pthread_mutex_lock(&coordinator_mutex);
+static int lease_release(uint64_t owner, uint64_t id) {
   sr_lease *l = find_lease(id);
   int error = !l || l->owner != owner ? ENOENT : 0;
   if (!error && l->live) {
@@ -224,12 +230,14 @@ int32_t sr_lease_release(uint64_t owner, uint64_t id) {
         case SR_EXCHANGE: count = &s->exchange; range = 1; break;
         case SR_ACTIVITY: count = &s->shared; range = 2; break;
         case SR_WRITE_EXCLUSIVE: count = &s->exclusive; range = 2; break;
+        case SR_BORROWED: break;
         case SR_ADMISSION: break;
         default: error = EINVAL;
       }
       if (!error && count && *count == 1) error = sr_range(s->lock, range, SR_UNLOCK);
       if (!error) {
         if (count) --*count;
+        else if (l->kind == SR_BORROWED) --s->borrowed;
         else {
           sr_owner *o = find_owner(owner); --o->active;
           if (o->closing && !o->active) o->detached = 1;
@@ -240,5 +248,303 @@ int32_t sr_lease_release(uint64_t owner, uint64_t id) {
       }
     }
   }
+  return error;
+}
+
+int32_t sr_lease_release(uint64_t owner, uint64_t id) {
+  pthread_mutex_lock(&coordinator_mutex);
+  int error = lease_release(owner, id);
   pthread_mutex_unlock(&coordinator_mutex); return error;
+}
+static int valid_host(const uint8_t *host, uint64_t n, char out[65]) {
+  if (!host || n < 8 || n > 64) return EINVAL;
+  for (uint64_t i = 0; i < n; ++i)
+    if (!((host[i] >= '0' && host[i] <= '9') || (host[i] >= 'a' && host[i] <= 'f'))) return EINVAL;
+  memcpy(out, host, n); out[n] = 0; return 0;
+}
+int32_t sr_lease_acquire(uint64_t owner, uint64_t root, const uint8_t *path,
+                       uint64_t n, uint32_t kind, uint64_t parent, uint64_t *out) {
+  return lease_acquire(owner, root, path, n, kind, parent, out, 0, NULL, 0);
+}
+int32_t sr_lease_acquire_tagged(uint64_t owner, uint64_t root, const uint8_t *path,
+                       uint64_t n, uint32_t kind, uint64_t parent, uint32_t role,
+                       const uint8_t *host, uint64_t hn, int64_t resource, uint64_t *out) {
+  char name[65];
+  if (out) *out = 0;
+  int error = valid_host(host, hn, name);
+  if (error) return error;
+  if ((kind != SR_CONNECTION && kind != SR_BORROWED) ||
+      (role != SR_PENDING && role != SR_RAW && role != SR_SCOPE) || resource < 0) return EINVAL;
+  return lease_acquire(owner, root, path, n, kind, parent, out, role, name, resource);
+}
+int32_t sr_lease_tag(uint64_t owner, uint64_t id, uint32_t role,
+                    const uint8_t *host, uint64_t hn, int64_t resource) {
+  char name[65] = {0};
+  int error = role == SR_HANDLE ? valid_host(host, hn, name) : 0;
+  if (error || resource < 0) return error ? error : EINVAL;
+  pthread_mutex_lock(&coordinator_mutex);
+  sr_owner *o = find_owner(owner); sr_lease *l = find_lease(id);
+  if (!o || o->closing || !l || !l->live || l->owner != owner) error = EBUSY;
+  else if (role == SR_HANDLE) {
+    if ((l->kind != SR_CONNECTION && l->kind != SR_BORROWED) ||
+        (l->role != 0 && l->role != SR_PENDING) ||
+        (l->role == SR_PENDING && strcmp(l->host, name))) error = EINVAL;
+    else { l->role = role; l->resource = resource; memcpy(l->host, name, sizeof(name)); }
+  } else if (role != SR_WRITE_TAG || l->role ||
+             (l->kind != SR_ACTIVITY && l->kind != SR_WRITE_EXCLUSIVE)) error = EINVAL;
+  else l->role = role;
+  pthread_mutex_unlock(&coordinator_mutex); return error;
+}
+
+/* Reclaim ownership lives in the same process registry as the OFD leases.
+ * Detached means the admitted file barrier completed, never merely detaching.
+ * Receipts prove exact helper host + resource IDs, not an owner-wide close. */
+typedef struct sr_family_record {
+  sr_identity root_identity;
+  char *path;
+  uint64_t claim, operation, claimant, revision, released_total, result_operation;
+  int64_t released, at;
+  sr_slot *slot; /* retained only while a claim is running */
+  struct sr_family_record *next;
+} sr_family_record;
+static sr_family_record *families;
+static int same_family(sr_slot *s, sr_family_record *f) {
+  return s && s->root_identity.device == f->root_identity.device &&
+      s->root_identity.inode == f->root_identity.inode && !strcmp(s->path, f->path);
+}
+static int family_record(uint64_t root, const uint8_t *path, uint64_t n,
+                         sr_family_record **out) {
+  char *name; int error = path_copy(path, n, 0, &name);
+  if (error) return error;
+  sr_identity ri; error = sr_stat(root, &ri);
+  if (error) { free(name); return error; }
+  for (sr_family_record *f = families; f; f = f->next) {
+    if (f->root_identity.device == ri.device && f->root_identity.inode == ri.inode &&
+        !strcmp(f->path, name)) { free(name); *out = f; return 0; }
+  }
+  sr_family_record *f = calloc(1, sizeof(*f));
+  if (!f) { free(name); return ENOMEM; }
+  f->root_identity = ri; f->path = name; f->next = families; families = f;
+  *out = f; return 0;
+}
+static sr_family_record *find_claim(uint64_t owner, uint64_t claim) {
+  if (!claim) return NULL;
+  sr_owner *o = find_owner(owner);
+  if (!o || o->closing) return NULL;
+  for (sr_family_record *f = families; f; f = f->next)
+    if (f->claim == claim && f->claimant == owner) return f;
+  return NULL;
+}
+static void claim_info(sr_family_record *f, sr_claim_info *out) {
+  out->claim = f->claim; out->operation = f->operation;
+  out->revision = f->revision; out->released_total = f->released_total;
+  out->released = f->released; out->at = f->at;
+}
+int32_t sr_claim_begin(uint64_t owner, uint64_t root, const uint8_t *path,
+                        uint64_t n, sr_claim_info *out) {
+  if (!out) return EINVAL;
+  memset(out, 0, sizeof(*out));
+  pthread_mutex_lock(&coordinator_mutex);
+  sr_owner *o = find_owner(owner); sr_family_record *f = NULL;
+  int error = !o || o->closing ? EBUSY : family_record(root, path, n, &f);
+  if (!error && f->claim) {
+    sr_owner *previous = find_owner(f->claimant);
+    if (!previous || !previous->detached) error = EBUSY;
+  }
+  if (!error && coordinator_id > UINT64_MAX - 2) error = EOVERFLOW;
+  sr_slot *slot = NULL;
+  if (!error) error = slot_for(owner, root, path, n, &slot);
+  if (!error) {
+    if (f->claim) {
+      out->takeover = 1;
+      --f->slot->claims;
+      if (f->slot != slot) discard_empty_slot(f->slot);
+    } else f->operation = coordinator_id++;
+    f->claim = coordinator_id++; f->claimant = owner;
+    f->slot = slot; ++slot->claims;
+    claim_info(f, out);
+  }
+  pthread_mutex_unlock(&coordinator_mutex); return error;
+}
+int32_t sr_claim_result(uint64_t root, const uint8_t *path, uint64_t n, sr_claim_info *out) {
+  if (!out) return EINVAL;
+  memset(out, 0, sizeof(*out));
+  pthread_mutex_lock(&coordinator_mutex);
+  sr_family_record *f; int error = family_record(root, path, n, &f);
+  if (!error && f->revision) {
+    // Results must survive a later begin/takeover. The last result's operation
+    // is kept separately from the running claim's operation.
+    out->operation = f->result_operation;
+    out->revision = f->revision; out->released_total = f->released_total;
+    out->released = f->released; out->at = f->at;
+  }
+  pthread_mutex_unlock(&coordinator_mutex); return error;
+}
+int32_t sr_claim_done(uint64_t owner, uint64_t claim, int64_t released) {
+  pthread_mutex_lock(&coordinator_mutex);
+  sr_family_record *f = find_claim(owner, claim);
+  // Replaying a completed/stale claim cannot end a new claimant's operation.
+  if (!f) { pthread_mutex_unlock(&coordinator_mutex); return 0; }
+  if (released >= 0 && (f->revision == UINT64_MAX ||
+      (uint64_t)released > UINT64_MAX - f->released_total)) {
+    pthread_mutex_unlock(&coordinator_mutex); return EOVERFLOW;
+  }
+  if (released >= 0) {
+    ++f->revision; f->released_total += (uint64_t)released;
+    f->released = released; f->result_operation = f->operation;
+    struct timeval now; gettimeofday(&now, NULL);
+    f->at = (int64_t)now.tv_sec * 1000 + now.tv_usec / 1000;
+  }
+  f->claim = 0; --f->slot->claims; discard_empty_slot(f->slot); f->slot = NULL;
+  pthread_mutex_unlock(&coordinator_mutex); return 0;
+}
+static int receipt_has(sr_lease *l, const char *host, const sr_closed_resource *closed, uint64_t n) {
+  if (strcmp(l->host, host)) return 0;
+  uint32_t role = l->role == SR_SCOPE ? SR_PENDING : l->role;
+  if (role != SR_HANDLE && role != SR_RAW && role != SR_PENDING) return 0;
+  for (uint64_t i = 0; i < n; ++i)
+    if (closed[i].role == role && closed[i].id == l->resource) return 1;
+  return 0;
+}
+int32_t sr_reclaim_finish(uint64_t claimant, uint64_t claim, uint64_t target,
+    uint64_t root, const uint8_t *path, uint64_t n, const uint8_t *host, uint64_t hn,
+    const sr_closed_resource *closed, uint64_t count, uint64_t *out) {
+  if (!out || (count && !closed) || count > 1000000) return EINVAL;
+  *out = 0;
+  char name[65]; int error = valid_host(host, hn, name);
+  if (error) return error;
+  for (uint64_t i = 0; i < count; ++i)
+    if (closed[i].id < 0 || (closed[i].role != SR_HANDLE && closed[i].role != SR_RAW &&
+                           closed[i].role != SR_PENDING)) return EINVAL;
+  pthread_mutex_lock(&coordinator_mutex);
+  sr_family_record *f = find_claim(claimant, claim), *requested = NULL;
+  sr_owner *o = find_owner(target);
+  if (!f || !o || !o->detached) error = EBUSY;
+  if (!error) error = family_record(root, path, n, &requested);
+  if (!error && requested != f) error = EINVAL;
+  if (!error) error = sr_matches(f->slot->root, (const uint8_t *)f->path, strlen(f->path), f->slot->lock);
+  if (!error) for (sr_lease *l = leases; l; l = l->next) {
+    if (!l->live || l->owner != target || !same_family(l->slot, f) ||
+        (l->kind != SR_CONNECTION && l->kind != SR_BORROWED) ||
+        !receipt_has(l, name, closed, count)) continue;
+    // The helper closed the actual handle/worker/reservation. Only its direct
+    // activity children can be proven by that same receipt. Unknown children
+    // preserve the parent rather than releasing a partial unproven chain.
+    int unproven = 0;
+    for (sr_lease *w = leases; w; w = w->next) if (w->live && w->parent == l->id)
+      if (w->children || (w->kind != SR_ACTIVITY && w->kind != SR_WRITE_EXCLUSIVE)) unproven = 1;
+    if (unproven) continue;
+    for (sr_lease *w = leases; w; w = w->next) if (w->live && w->parent == l->id) {
+      error = lease_release(target, w->id);
+      if (error) break;
+      ++*out;
+    }
+    if (error) break;
+    error = lease_release(target, l->id);
+    if (error) break;
+    ++*out;
+  }
+  if (!error) {
+    int exchange = 0;
+    for (sr_lease *l = leases; l; l = l->next)
+      if (l->live && l->owner == target && same_family(l->slot, f) && l->kind == SR_EXCHANGE) exchange = 1;
+    if (!exchange) for (sr_lease *l = leases; l; l = l->next)
+      if (l->live && l->owner == target && same_family(l->slot, f) && l->kind == SR_DRAIN && !l->children) {
+        error = lease_release(target, l->id); if (error) break; ++*out;
+      }
+  }
+  pthread_mutex_unlock(&coordinator_mutex); return error;
+}
+int32_t sr_exchange_adopt(uint64_t claimant, uint64_t claim, uint64_t target,
+    uint64_t root, const uint8_t *path, uint64_t n, uint64_t *drain, uint64_t *exchange) {
+  if (!drain || !exchange) return EINVAL;
+  *drain = *exchange = 0;
+  pthread_mutex_lock(&coordinator_mutex);
+  sr_family_record *f = find_claim(claimant, claim), *requested = NULL;
+  sr_owner *o = find_owner(target);
+  int error = !f || !o || !o->detached ? EBUSY : family_record(root, path, n, &requested);
+  if (!error && requested != f) error = EINVAL;
+  sr_lease *d = NULL, *e = NULL; uint64_t found = 0;
+  if (!error) for (sr_lease *l = leases; l; l = l->next) {
+    if (!l->live || l->owner != target || !same_family(l->slot, f)) continue;
+    ++found;
+    if (l->kind == SR_DRAIN) d = l;
+    if (l->kind == SR_EXCHANGE) e = l;
+  }
+  if (!error && (found != 2 || !d || !e || e->parent != d->id ||
+      d->children != 1 || e->children || d->slot != e->slot)) error = EBUSY;
+  if (!error) error = sr_matches(d->slot->root, (const uint8_t *)f->path, strlen(f->path), d->slot->lock);
+  if (!error) {
+    sr_slot *s = f->slot;
+    if (s != d->slot && (s->connection || s->drain || s->exchange || s->shared || s->exclusive || s->borrowed)) error = EBUSY;
+    else {
+      // Preserve the *same* locked OFD: no unlock/reacquire gap on takeover.
+      --s->claims; ++d->slot->claims; f->slot = d->slot;
+      d->slot->owner = claimant; d->owner = e->owner = claimant;
+      if (s != d->slot) discard_empty_slot(s);
+      *drain = d->id; *exchange = e->id;
+    }
+  }
+  pthread_mutex_unlock(&coordinator_mutex); return error;
+}
+int32_t sr_registry_list(uint64_t index, sr_lease_info *out) {
+  if (!out) return EINVAL;
+  memset(out, 0, sizeof(*out));
+  pthread_mutex_lock(&coordinator_mutex);
+  sr_lease *selected = NULL;
+  for (sr_lease *l = leases; l; l = l->next) {
+    if (!l->live) continue;
+    if (!index--) { selected = l; break; }
+  }
+  if (selected) {
+    sr_lease *l = selected; sr_owner *o = find_owner(l->owner);
+    out->id = l->id; out->owner = l->owner; out->parent = l->parent;
+    out->kind = l->kind; out->role = l->role; out->resource = l->resource;
+    out->state = o->detached ? 2 : o->closing ? 1 : 0;
+    memcpy(out->host, l->host, sizeof(out->host));
+    if (l->slot) {
+      out->root_device = l->slot->root_identity.device;
+      out->root_inode = l->slot->root_identity.inode;
+      out->lock_device = l->slot->identity.device;
+      out->lock_inode = l->slot->identity.inode;
+      memcpy(out->path, l->slot->path, strlen(l->slot->path) + 1);
+    }
+  }
+  pthread_mutex_unlock(&coordinator_mutex); return selected ? 0 : ENOENT;
+}
+int32_t sr_registry_counts(uint64_t *detaching, uint64_t *claims) {
+  if (!detaching || !claims) return EINVAL;
+  *detaching = *claims = 0;
+  pthread_mutex_lock(&coordinator_mutex);
+  for (sr_owner *o = owners; o; o = o->next) if (o->closing && !o->detached) ++*detaching;
+  for (sr_family_record *f = families; f; f = f->next) if (f->claim) ++*claims;
+  pthread_mutex_unlock(&coordinator_mutex); return 0;
+}
+/* Atomic host/reference snapshot for observer GC. Per-index observations must
+ * never be used to drop evidence while another isolate mutates the registry. */
+int32_t sr_registry_snapshot(sr_lease_info *rows, uint64_t capacity, uint64_t *count,
+                             uint64_t *detaching, uint64_t *claims) {
+  if (!count || !detaching || !claims || (capacity && !rows)) return EINVAL;
+  *count = *detaching = *claims = 0;
+  pthread_mutex_lock(&coordinator_mutex);
+  for (sr_lease *l = leases; l; l = l->next) if (l->live) ++*count;
+  for (sr_owner *o = owners; o; o = o->next) if (o->closing && !o->detached) ++*detaching;
+  for (sr_family_record *f = families; f; f = f->next) if (f->claim) ++*claims;
+  if (*count > capacity) { pthread_mutex_unlock(&coordinator_mutex); return ENOBUFS; }
+  uint64_t i = 0;
+  for (sr_lease *l = leases; l; l = l->next) {
+    if (!l->live) continue;
+    sr_lease_info *out = &rows[i++]; memset(out, 0, sizeof(*out));
+    sr_owner *o = find_owner(l->owner);
+    out->id = l->id; out->owner = l->owner; out->parent = l->parent;
+    out->kind = l->kind; out->role = l->role; out->resource = l->resource;
+    out->state = o->detached ? 2 : o->closing ? 1 : 0;
+    memcpy(out->host, l->host, sizeof(out->host));
+    if (l->slot) {
+      out->root_device = l->slot->root_identity.device; out->root_inode = l->slot->root_identity.inode;
+      out->lock_device = l->slot->identity.device; out->lock_inode = l->slot->identity.inode;
+      memcpy(out->path, l->slot->path, strlen(l->slot->path) + 1);
+    }
+  }
+  pthread_mutex_unlock(&coordinator_mutex); return 0;
 }

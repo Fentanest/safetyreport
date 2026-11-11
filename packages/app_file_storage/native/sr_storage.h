@@ -55,7 +55,7 @@ SR_EXPORT int32_t sr_unlink(uint64_t, const uint8_t *, uint64_t);
  * A release is idempotent for the same owner, including after detach.
  * This primitive layer does NOT yet authorize product database opens. */
 enum { SR_CONNECTION = 1, SR_DRAIN = 2, SR_EXCHANGE = 3,
-       SR_ACTIVITY = 4, SR_WRITE_EXCLUSIVE = 5, SR_ADMISSION = 6 };
+       SR_ACTIVITY = 4, SR_WRITE_EXCLUSIVE = 5, SR_ADMISSION = 6, SR_BORROWED = 7 };
 SR_EXPORT int32_t sr_owner_register(uint64_t *);
 SR_EXPORT int32_t sr_owner_enter(uint64_t, uint64_t *);
 SR_EXPORT int32_t sr_owner_detach(uint64_t);
@@ -65,4 +65,34 @@ SR_EXPORT int32_t sr_lease_acquire(uint64_t, uint64_t, const uint8_t *, uint64_t
                                   uint32_t, uint64_t, uint64_t *);
 SR_EXPORT int32_t sr_lease_check(uint64_t, uint64_t);
 SR_EXPORT int32_t sr_lease_release(uint64_t, uint64_t);
+
+enum { SR_HANDLE = 1, SR_PENDING = 2, SR_RAW = 3, SR_SCOPE = 4, SR_WRITE_TAG = 5 };
+SR_EXPORT int32_t sr_lease_acquire_tagged(uint64_t, uint64_t, const uint8_t *, uint64_t,
+    uint32_t, uint64_t, uint32_t, const uint8_t *, uint64_t, int64_t, uint64_t *);
+SR_EXPORT int32_t sr_lease_tag(uint64_t, uint64_t, uint32_t, const uint8_t *, uint64_t, int64_t);
+
+typedef struct {
+  uint64_t claim, operation, revision, released_total;
+  int64_t released, at;
+  uint32_t takeover, reserved;
+} sr_claim_info;
+typedef struct { int64_t id; uint32_t role, reserved; } sr_closed_resource;
+typedef struct {
+  uint64_t id, owner, parent, root_device, root_inode, lock_device, lock_inode;
+  int64_t resource;
+  uint32_t kind, role, state, reserved;
+  char host[65], path[1024];
+} sr_lease_info;
+SR_EXPORT int32_t sr_claim_begin(uint64_t, uint64_t, const uint8_t *, uint64_t, sr_claim_info *);
+SR_EXPORT int32_t sr_claim_result(uint64_t, const uint8_t *, uint64_t, sr_claim_info *);
+SR_EXPORT int32_t sr_claim_done(uint64_t, uint64_t, int64_t);
+SR_EXPORT int32_t sr_reclaim_finish(uint64_t, uint64_t, uint64_t, uint64_t,
+  const uint8_t *, uint64_t, const uint8_t *, uint64_t, const sr_closed_resource *, uint64_t, uint64_t *);
+SR_EXPORT int32_t sr_exchange_adopt(uint64_t, uint64_t, uint64_t, uint64_t,
+  const uint8_t *, uint64_t, uint64_t *, uint64_t *);
+/* Enumerations are observational snapshots, never evidence authorizing release.
+ * Every mutation above revalidates under the process registry mutex. */
+SR_EXPORT int32_t sr_registry_list(uint64_t, sr_lease_info *);
+SR_EXPORT int32_t sr_registry_counts(uint64_t *, uint64_t *);
+SR_EXPORT int32_t sr_registry_snapshot(sr_lease_info *, uint64_t, uint64_t *, uint64_t *, uint64_t *);
 #endif

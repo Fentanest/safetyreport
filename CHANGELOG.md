@@ -1,3 +1,9 @@
+## 2026-11-12 — IOS-S1 C helper receipt 기반 회수 (S1b 진행)
+
+- connection/borrowed의 pending·raw·scope tag를 lease 획득과 함께 기록하고 동일 helper의 pending→handle 전환만 허용한다. borrowed 기록도 부모 exchange가 닫히기 전에 실제 close가 필요하다.
+- C 공용 registry에 reclaim claim·동일 operation ID takeover·결과 revision, exact host/resource receipt 한정 finish와 잠긴 OFD를 유지하는 exchange adopt를 추가했다. 살아 있거나 detach barrier 대기 중인 owner는 회수하지 않는다. helper observer용 전체 registry snapshot은 단일 mutex 아래 관측한다.
+- Mac ASan/UBSan과 standalone simulator native 계약에서 late ACK·다른 host/family·claim 중단·중복 receipt·borrow close·adopt 전후 OFD 충돌을 검증했다. 제품 Dart dispatch/helper 연결은 다음 조각이며 DB open 차단을 유지한다.
+
 ## 2026-11-12 — IOS-S1 제품 파일 작업 admission 연결 (S1b 진행)
 
 - Darwin 제품의 identity와 모든 파일 커널 작업을 native owner ticket으로 감쌌다. 비동기 IO 전체가 끝날 때 완료하며 오류 경로도 ticket을 반환한다. bulk IO는 기존 worker에서 수행한다. SQLite lease/close receipt를 대신하지 않으며 실제 DB open 거절은 유지한다.
