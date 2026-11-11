@@ -539,4 +539,53 @@ void main() {
       await root.delete(recursive: true);
     }
   });
+  testWidgets(
+    'archive SQL open checks its actual path and close waits for accepted queries',
+    (tester) async {
+      await BundledSqlite.initialize();
+      final root = await DatabaseFiles.temporary('archive-open-');
+      final base = '${root.path}/missing.db',
+          archive = '$base.before_import.17.bak';
+      try {
+        final seed = await openAppDatabase(archive, singleInstance: false);
+        await seed.execute('CREATE TABLE proof(value TEXT)');
+        await seed.rawInsert('INSERT INTO proof VALUES(?)', ['한글\narchive']);
+        await seed.close();
+        expect(await File(base).exists(), isFalse);
+        for (var i = 0; i < 10; i++) {
+          final db = await openAppDatabase(
+            archive,
+            readOnly: true,
+            singleInstance: false,
+          );
+          final pending = db.rawQuery('SELECT * FROM proof');
+          final closing = db.close();
+          expect(await pending, [
+            {'value': '한글\narchive'},
+          ]);
+          await closing;
+        }
+        await expectLater(
+          openAppDatabase(base, singleInstance: false),
+          throwsStateError,
+        );
+        expect(await File(base).exists(), isFalse);
+        expect(await File(archive).exists(), isTrue);
+        final hash = await DatabaseFiles.hash(File(archive));
+        await DatabaseFiles.writeBytes(
+          File('$base.exchange.json'),
+          utf8.encode('{unknown'),
+        );
+        await expectLater(
+          openAppDatabase(archive, readOnly: true, singleInstance: false),
+          throwsStateError,
+        );
+        expect(await DatabaseFiles.hash(File(archive)), hash);
+        expect(await File(base).exists(), isFalse);
+        await DatabaseFiles.remove(File('$base.exchange.json'));
+      } finally {
+        await DatabaseFiles.remove(root, recursive: true);
+      }
+    },
+  );
 }

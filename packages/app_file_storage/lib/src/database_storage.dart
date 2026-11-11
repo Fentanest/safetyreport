@@ -82,6 +82,20 @@ class _Handle {
   String? borrowRecord;
 }
 
+// iOS guard RPCs are asynchronous. Closing waits for accepted SQL to reach
+// the helper, then lets helper close cancel queued work, then waits for native
+// activity cleanup before releasing the connection. Other adapters stay on
+// their existing transport path.
+final _darwinDispatched = Object(), _darwinClosed = Object();
+
+class _DarwinCalls {
+  bool closing = false;
+  Future<dynamic>? close;
+  final preparing = <Future<void>>{}, finished = <Future<void>>{};
+}
+
+final _darwinCalls = Expando<_DarwinCalls>();
+
 class DatabaseStorage {
   static const channel = storageChannel;
 
@@ -261,6 +275,7 @@ class DatabaseStorage {
         await _call('dbCheckExclusiveOpen', {
           'path': r.family,
           'token': scope.token.id,
+          if (Platform.isIOS && !debugNativeBridge) 'sqlitePath': r.path,
         });
       }
       return _Token(r.family, null, 'connection', borrowed: scope);
@@ -268,7 +283,10 @@ class DatabaseStorage {
     if (DatabaseStorage._native) {
       return _Token(
         r.family,
-        await _connectAndroid(r.family, role, worker),
+        await _connectAndroid(r.family, role, {
+          ...worker,
+          if (Platform.isIOS && !debugNativeBridge) 'sqlitePath': r.path,
+        }),
         'connection',
       );
     }
@@ -726,7 +744,9 @@ class DatabaseStorage {
     final reply = Completer<dynamic>.sync();
     Zone.root.run(() {
       runZoned(
-        () => _invokeIo(backend, method, arguments),
+        () => Platform.isIOS && !debugNativeBridge
+            ? _invokeDarwin(backend, method, arguments)
+            : _invokeIo(backend, method, arguments),
         zoneValues: {_scopeKey: scopes, _reservationKey: reservation},
       ).then(
         reply.complete,
@@ -738,6 +758,61 @@ class DatabaseStorage {
       );
     });
     return reply.future;
+  }
+
+  static Future<dynamic> _invokeDarwin(
+    DatabaseFactory backend,
+    String method,
+    Object? args,
+  ) async {
+    final id = args is Map ? args['id'] : null;
+    final handle = _handles[backend]?[id];
+    if (handle == null) return _invokeIo(backend, method, args);
+    final state = _darwinCalls[handle] ??= _DarwinCalls();
+    if (method == 'closeDatabase') {
+      if (state.close != null) return state.close;
+      state.closing = true;
+      final closing = () async {
+        await Future.wait(state.preparing.toList());
+        return runZoned(
+          () => _invokeIo(backend, method, args),
+          zoneValues: {
+            _darwinClosed: () async {
+              await Future.wait(state.finished.toList());
+            },
+          },
+        );
+      }();
+      state.close = closing;
+      try {
+        return await closing;
+      } catch (_) {
+        state.close = null;
+        state.closing = false;
+        rethrow;
+      }
+    }
+    if (state.closing) throw const DatabaseStorageBusy();
+    final preparing = Completer<void>.sync(), finished = Completer<void>.sync();
+    state.preparing.add(preparing.future);
+    state.finished.add(finished.future);
+    void dispatched() {
+      if (!preparing.isCompleted) {
+        state.preparing.remove(preparing.future);
+        preparing.complete();
+      }
+    }
+
+    try {
+      return await runZoned(
+        () => _invokeIo(backend, method, args),
+        zoneValues: {_darwinDispatched: dispatched},
+      );
+    } finally {
+      dispatched();
+      state.finished.remove(finished.future);
+      finished.complete();
+    }
   }
 
   static Future<dynamic> _invokeIo(
@@ -878,6 +953,9 @@ class DatabaseStorage {
     if (method != 'closeDatabase') await h.connection.check();
     if (method == 'closeDatabase') {
       final result = await port.invokeMethod<dynamic>(method, arguments);
+      final afterClose =
+          Zone.current[_darwinClosed] as Future<void> Function()?;
+      if (afterClose != null) await afterClose();
       await h.transaction?.close();
       for (final g in h.cursors.values) {
         await g.close();
@@ -1022,7 +1100,9 @@ Future<dynamic> _invokeSql(
   required bool retryable,
 }) async {
   try {
-    return await port.invokeMethod<dynamic>(method, arguments);
+    final pending = port.invokeMethod<dynamic>(method, arguments);
+    (Zone.current[_darwinDispatched] as void Function()?)?.call();
+    return await pending;
   } catch (e) {
     // Only a statement that did nothing before it hit the lock is retried, once: an autocommit
     // single statement or the BEGIN of a transaction. Inside a transaction or a batch the error goes

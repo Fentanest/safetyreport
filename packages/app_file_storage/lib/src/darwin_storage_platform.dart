@@ -378,36 +378,62 @@ final class DarwinStoragePlatform implements StoragePlatform {
     }
   }
 
+  Future<String> _sqliteTarget(
+    _Root root,
+    String family,
+    Map<String, Object?> args,
+  ) async {
+    final path = args['sqlitePath'];
+    if (path == null) return family;
+    final (actualRoot, canonical) = await _resolve(path as String);
+    if (actualRoot.canonical != root.canonical ||
+        _family(canonical) != family) {
+      throw StateError('sqlite_family_scope');
+    }
+    return canonical;
+  }
+
   Future<void> _startup(
     _Root root,
     String family,
     int owner,
     String token, {
     bool recover = false,
+    String? sqlitePath,
   }) async {
+    final target = sqlitePath ?? family;
     Future<bool> proof() async {
       await _coordinate(root, owner, 'dbCheck', {'token': token});
       return true;
     }
 
-    await _checkedPath(root, family, missing: true);
+    await _checkedPath(root, target, missing: true);
     for (final suffix in ['-wal', '-shm', '-journal']) {
-      await _checkedPath(root, family + suffix, missing: true);
+      await _checkedPath(root, target + suffix, missing: true);
     }
     // Exchange bytes must be recovered by LocalDatabaseExchange, never by
     // SQLite silently creating a new main file while a winning copy exists.
     if (!recover) {
-      for (final suffix in ['.exchange.json', '.exchange.json.tmp']) {
-        if (await File(family + suffix).exists()) {
-          throw StateError('exchange_recovery_required');
+      for (final member in {family, target}) {
+        for (final suffix in ['.exchange.json', '.exchange.json.tmp']) {
+          if (await File(member + suffix).exists()) {
+            throw StateError('exchange_recovery_required');
+          }
         }
       }
     }
-    await DatabaseQuarantine.beforeOpen(family, owner: proof, recover: recover);
-    await _firstCreation(family);
-    final base = p.basename(family);
+    if (target != family) {
+      await DatabaseQuarantine.beforeOpen(
+        family,
+        owner: proof,
+        recover: recover,
+      );
+    }
+    await DatabaseQuarantine.beforeOpen(target, owner: proof, recover: recover);
+    await _firstCreation(target);
+    final base = p.basename(target);
     for (final entry in await File(
-      family,
+      target,
     ).parent.list(followLinks: false).toList()) {
       if (p.basename(entry.path).startsWith('$base.quarantine-') &&
           entry.path.endsWith('.manifest.json.complete')) {
@@ -565,6 +591,7 @@ final class DarwinStoragePlatform implements StoragePlatform {
         owner,
         args['token']! as String,
         recover: true,
+        sqlitePath: await _sqliteTarget(root, family, arguments),
       );
       return null;
     }
@@ -585,7 +612,13 @@ final class DarwinStoragePlatform implements StoragePlatform {
     }
     if (method == 'dbConnect') {
       try {
-        await _startup(root, family, owner, result! as String);
+        await _startup(
+          root,
+          family,
+          owner,
+          result! as String,
+          sqlitePath: await _sqliteTarget(root, family, arguments),
+        );
       } catch (_) {
         await _coordinate(root, owner, 'dbRelease', {'token': result});
         rethrow;

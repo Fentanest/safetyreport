@@ -1,3 +1,9 @@
+## 2026-11-12 — IOS-S1 실제 SQL 경로·close 순서 및 제품 시나리오 포팅
+
+- iOS의 archive SQLite open은 실제 파일 경로와 부모 DB family의 복구·격리 기록을 함께 검사한다. 보관 사본을 여는 중에 없는 main을 새로 만들지 않는다.
+- iOS close는 이미 접수한 SQL의 helper 전달과 실제 종료 후 activity 정리를 기다린다. 큐에 남은 SQL은 정상 helper close로 취소하며 native connection은 마지막 cleanup 뒤 놓는다. 다른 플랫폼의 close 경로는 유지했다.
+- 기존 9개 저장 시험 파일의 본문·assertions를 유지한 생성기와 제품 fixture를 추가했다. 제품 iPad에서 변환·복원·스냅샷·격리·교환 복구 88개와 core 12개 총 **100 PASS**, 추가 부모 복구 기록 거절·FULL VFS 오류 전파 **13 PASS**(ios-semantic-product-sixth.log, ios-sql-path-final-product.log). Mac 재실행에서 FULL sync 지연으로 late-event 시험 helper가 정상 idle retire하던 fixture는 해당 late 요청 시험 동안 일반 ping으로 유지한다. 제품 retirement/receipt 규칙은 바꾸지 않는다.
+
 ## 2026-11-12 — IOS-S1 제품 변환 경로의 admission 보강
 
 - 연결이 없는 drain 자체를 닫기 요청 대상으로 세던 Darwin dispatch를 고쳤다. 실제 connection/borrowed owner에게만 요청하여 이후 만들어진 새 LocalDbService DB를 뒤늦게 닫지 않는다.

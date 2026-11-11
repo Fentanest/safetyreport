@@ -73,3 +73,7 @@ docs/images/readme/raw/
 
 # Gradle configuration failure reports (before shared build-directory setup).
 /android/build/
+
+# Deterministic iOS copies of original storage scenario assertions.
+/test/.generated_ios_s1/
+/integration_test/.generated_ios_s1/

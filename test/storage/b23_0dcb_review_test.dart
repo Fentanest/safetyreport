@@ -102,7 +102,9 @@ class _Scope implements ReceiptLeaseSource, ExchangeAdoptingSource {
 }
 
 List<String> _fds(String path) {
-  if (Platform.isMacOS) { return OpenFdProbe.family(path); }
+  if (Platform.isMacOS) {
+    return OpenFdProbe.family(path);
+  }
   final out = <String>[];
   for (final e in Directory('/proc/self/fd').listSync(followLinks: false)) {
     try {
@@ -515,113 +517,120 @@ void main() {
       );
     }
 
-    test(
-      'an engine dies inside its exchange (borrowed handle mid-transaction, record published): the borrowed '
-      'handle is closed first, then the exchange is handed over and its record recovered; admission resumes; '
-      'late events from the dead engine change nothing',
-      () async {
-        await publishedJournal();
-        final d = await _engine(path, 'o-exchange', 'borrowed_txn');
-        final src = _Scope([
-          row('o-exchange', d, handle: true, exchange: true),
-        ]);
-        OrphanDbRecovery.source = src;
-        DatabaseStorage.reclaimOrphans = OrphanDbRecovery.reclaim;
+    test('an engine dies inside its exchange (borrowed handle mid-transaction, record published): the borrowed '
+        'handle is closed first, then the exchange is handed over and its record recovered; admission resumes; '
+        'late events from the dead engine change nothing', () async {
+      await publishedJournal();
+      final d = await _engine(path, 'o-exchange', 'borrowed_txn');
+      // The test deliberately sends late requests to the *same live helper*.
+      // Darwin FULL sync under host-suite load can exceed its normal 2s idle
+      // retirement grace. Ordinary pings keep this synthetic endpoint alive
+      // until those assertions run; no lease/receipt or retire policy changes.
+      final latePort = OrphanDbRecovery.lookupHelper('o-exchange')!;
+      final lateHelper = SqfliteIsolate(sendPort: latePort);
+      final keepLateEndpoint =
+          Platform.isMacOS && Platform.environment['IOS_S1_DARWIN_HOST'] == '1'
+          ? Timer.periodic(const Duration(milliseconds: 100), (_) {
+              unawaited(lateHelper.ping());
+            })
+          : null;
+      addTearDown(() => keepLateEndpoint?.cancel());
+      final src = _Scope([row('o-exchange', d, handle: true, exchange: true)]);
+      OrphanDbRecovery.source = src;
+      DatabaseStorage.reclaimOrphans = OrphanDbRecovery.reclaim;
 
-        expect(await OrphanDbRecovery.reclaim(path), isTrue);
-        expect(src.events, [
-          'finish',
-          'adopt',
-        ], reason: 'handover only after the borrowed handle is proven closed');
-        expect(src.finished.single.ids, [d.id]);
-        expect(src.finished.single.reservations, [d.reservation]);
-        expect(
-          await File('$path.exchange.json').exists(),
-          isFalse,
-          reason: 'the record was recovered in the handed-over scope',
-        );
-        expect(await store.localDatasetId(), 'new-dataset');
-        expect(_fds(path), isEmpty);
+      expect(await OrphanDbRecovery.reclaim(path), isTrue);
+      expect(src.events, [
+        'finish',
+        'adopt',
+      ], reason: 'handover only after the borrowed handle is proven closed');
+      expect(src.finished.single.ids, [d.id]);
+      expect(src.finished.single.reservations, [d.reservation]);
+      expect(
+        await File('$path.exchange.json').exists(),
+        isFalse,
+        reason: 'the record was recovered in the handed-over scope',
+      );
+      expect(await store.localDatasetId(), 'new-dataset');
+      expect(_fds(path), isEmpty);
 
-        // Admission resumes: ordinary writes through the app, WAL included.
-        for (var i = 0; i < 20; i++) {
-          await LocalDbService.setMeta('after_$i', 'v$i');
+      // Admission resumes: ordinary writes through the app, WAL included.
+      for (var i = 0; i < 20; i++) {
+        await LocalDbService.setMeta('after_$i', 'v$i');
+      }
+      expect(await LocalDbService.getMeta('engine_uncommitted'), isNull);
+      expect(await LocalDbService.getMeta('committed_before'), 'kept');
+      await LocalDbService.closeDb(); // fds below are only what the dead engine could still hold
+      Future<String> state() async {
+        final db = await openAppDatabase(path, singleInstance: false);
+        try {
+          final rows = await db.rawQuery(
+            'SELECT key, value FROM sync_meta ORDER BY key',
+          );
+          final check = await db.rawQuery('PRAGMA integrity_check');
+          expect(check.single.values.single, 'ok');
+          return sha256.convert(utf8.encode(jsonEncode(rows))).toString();
+        } finally {
+          await db.close();
         }
-        expect(await LocalDbService.getMeta('engine_uncommitted'), isNull);
-        expect(await LocalDbService.getMeta('committed_before'), 'kept');
-        await LocalDbService.closeDb(); // fds below are only what the dead engine could still hold
-        Future<String> state() async {
-          final db = await openAppDatabase(path, singleInstance: false);
-          try {
-            final rows = await db.rawQuery(
-              'SELECT key, value FROM sync_meta ORDER BY key',
-            );
-            final check = await db.rawQuery('PRAGMA integrity_check');
-            expect(check.single.values.single, 'ok');
-            return sha256.convert(utf8.encode(jsonEncode(rows))).toString();
-          } finally {
-            await db.close();
-          }
-        }
+      }
 
-        final before = await state();
+      final before = await state();
 
-        // 시험 11: the dead engine's late events — a late open with its old reservation, SQL on its old handle,
-        // a repeated close of the same operation.
-        final helper = SqfliteIsolate(
-          sendPort: OrphanDbRecovery.lookupHelper('o-exchange')!,
-        );
-        await refusedLate('o-exchange', {
-          'path': path,
-          'singleInstance': false,
-          'srReservation': d.reservation,
-        });
-        await expectLater(
-          helper.handle(
-            FfiMethodCall('execute', {
-              'id': d.id,
-              'sql': "INSERT INTO sync_meta(key, value) VALUES('late', 'x')",
-            }),
-          ),
-          throwsA(anything),
-        );
-        await expectLater(
-          helper.handle(
-            FfiMethodCall('execute', {'id': d.id, 'sql': 'COMMIT'}),
-          ),
-          throwsA(anything),
-        );
-        final again =
-            await helper.handle(
-                  FfiMethodCall('srSettleOpens', {
-                    'reservations': [d.reservation],
-                  }),
-                )
-                as Map;
-        expect(
-          ((again['status'] as Map)['${d.reservation}'] as Map)['state'],
-          'opened',
-        );
-        expect(_fds(path), isEmpty);
-        expect(await state(), before, reason: 'values and integrity unchanged');
-        expect(await LocalDbService.getMeta('late'), isNull);
-        await LocalDbService.closeDb();
+      // 시험 11: the dead engine's late events — a late open with its old reservation, SQL on its old handle,
+      // a repeated close of the same operation.
+      final helper = SqfliteIsolate(
+        sendPort: OrphanDbRecovery.lookupHelper('o-exchange')!,
+      );
+      await refusedLate('o-exchange', {
+        'path': path,
+        'singleInstance': false,
+        'srReservation': d.reservation,
+      });
+      await expectLater(
+        helper.handle(
+          FfiMethodCall('execute', {
+            'id': d.id,
+            'sql': "INSERT INTO sync_meta(key, value) VALUES('late', 'x')",
+          }),
+        ),
+        throwsA(anything),
+      );
+      await expectLater(
+        helper.handle(FfiMethodCall('execute', {'id': d.id, 'sql': 'COMMIT'})),
+        throwsA(anything),
+      );
+      final again =
+          await helper.handle(
+                FfiMethodCall('srSettleOpens', {
+                  'reservations': [d.reservation],
+                }),
+              )
+              as Map;
+      expect(
+        ((again['status'] as Map)['${d.reservation}'] as Map)['state'],
+        'opened',
+      );
+      expect(_fds(path), isEmpty);
+      expect(await state(), before, reason: 'values and integrity unchanged');
+      keepLateEndpoint?.cancel();
+      expect(await LocalDbService.getMeta('late'), isNull);
+      await LocalDbService.closeDb();
 
-        // 시험 13 (사용자 기능): a backup after the recovery is complete and readable.
-        final backup = '${root.path}/after-recovery-backup.db';
-        await LocalDbService.exportBackup(backup);
-        final copy = await openAppDatabase(backup, singleInstance: false);
-        expect(
-          (await copy.rawQuery('PRAGMA integrity_check')).single.values.single,
-          'ok',
-        );
-        expect(
-          await copy.query('sync_meta', where: "key = 'after_19'"),
-          hasLength(1),
-        );
-        await copy.close();
-      },
-    );
+      // 시험 13 (사용자 기능): a backup after the recovery is complete and readable.
+      final backup = '${root.path}/after-recovery-backup.db';
+      await LocalDbService.exportBackup(backup);
+      final copy = await openAppDatabase(backup, singleInstance: false);
+      expect(
+        (await copy.rawQuery('PRAGMA integrity_check')).single.values.single,
+        'ok',
+      );
+      expect(
+        await copy.query('sync_meta', where: "key = 'after_19'"),
+        hasLength(1),
+      );
+      await copy.close();
+    });
 
     test(
       'a borrowed handle that cannot be proven closed keeps the exchange held: no handover, the record stays',
