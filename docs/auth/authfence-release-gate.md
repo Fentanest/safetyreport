@@ -86,3 +86,21 @@ engine/process 배제 구현과 검증을 먼저 추가한다.
 logout은 로컬 폐쇄/삭제/T_finish와 실제 자원 종료 후, 원래 token에 대한 원격
 local-scope logout을 best effort로 수행한다. HTTP 대기 중 admission/latch/보호 permit/
 barrier를 붙잡지 않으며 늦은 응답이 새 세션을 삭제하지 않는다.
+
+## M6 참고: 비차단 P3 관찰
+
+`reviews/authfence-7a523497.md`의 P3-A/B는 아직 남아 있다. 아래는 현재 동작의
+관찰 절차이며 위 반입 게이트 5항목이나 합격 조건을 추가·변경하지 않는다.
+
+| 항목 | 현재 동작 | M6에서 기록할 조건 |
+|---|---|---|
+| P3-A | provider 미설치 + session null인 cleanup은 ensureInstalled보다 먼저 반환한다 | productBootstrap은 등록됐으나 load 전인 Worker, 다른 isolate의 login이 session 저장 전인 상태에서 mode clear. pendingLoginKey/consumedCallbackKey의 존재 여부와 bootstrap 호출 여부를 관찰 |
+| P3-B | bootstrap 예외가 start → load 밖으로 전파된다 | 등록한 bootstrap이 실패할 때 앱 시작·설정 진입·Worker 호출자의 예외 처리와 화면/작업 종료를 관찰. 실패를 인증 성공으로 승격하지 않는지 확인 |
+
+기록에는 준비 단계·키의 존재 여부·예외 타입만 사용한다. credential/키 값·owner·신고
+원문은 남기지 않는다. 이 문서 정리로 두 P3가 해소되었거나 실제 M1f 조합을 시험했다고
+표기하지 않는다.
+
+후속 코드 후보는 bootstrap을 먼저 실행할 때의 빈 세션 cleanup 실패 정책(P3-A),
+bootstrap 예외 정규화 및 load의 unavailable 처리(P3-B)다. 각각 호출 순서·예외/반환
+의미가 바뀌므로 이번 정리에 포함하지 않는다. 별도 의미 결정과 소비자 검증이 필요하다.
