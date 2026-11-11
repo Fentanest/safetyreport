@@ -1,3 +1,11 @@
+## 2026-10-26 — 업로드 계약 사본 갱신(빈 contracts 뜻)
+
+- 지도 정본 `contracts/community-ingest-v2/`(account-api.md·README.md·MANIFEST.sha256)를 같은 바이트로 복사했다. 서버는 v1 업로드를 426 으로 막고
+  status 의 `ingest.contracts` 를 수신 켜짐 `[2]`, 꺼짐 `[]`(받는 계약 없음)로 알린다. 앱 코드는 바꾸지 않았다 — `rawV2Ready` 는 `contracts` 에 2 가
+  있는지만 보므로 `[]` 에서 예외 없이 v2 를 쓰지 않는다(임시 시험으로 확인).
+- 확인: `test/community/{raw_ingest_v2,contract_vectors,pause_update,gate_evaluate}_test.dart` 147개 통과(Flutter 3.47.5), `dart run scripts/check_raw_ingest.dart` 통과.
+
+
 ## 2026-11-03 — AuthCommitFence P3 M6 관찰 문서
 
 - 비차단 P3-A/B의 현재 bootstrap 순서와 예외 전달, M6에서 관찰할 호출 조건을 반입 게이트 문서에 정리했다.
