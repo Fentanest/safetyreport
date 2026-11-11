@@ -150,3 +150,6 @@ r5 iPhone 실제 main→Demo는 Documents 직하 DB의 lock 키 `./name` 대 `na
 
 
 Documents lock 키 수정 후 최종 제품 회귀는 generated88+core12=**100 PASS/실패0/skip0** (`ios-product-r5-final.log`), wrapper종료0/카나리아PASS다. 두 engine과 외부kill은 이 수정이 포함된 코드로 최종 증거를 갱신한다.
+
+
+최종 두 engine **2 PASS** (`engine-xctest-r5-final.log`) 및 FULL VFS 오류 전파 **1 PASS** (`ios-vfs-r5-final.log`), 각 종료 카나리아PASS. 외부kill 첫 최종 재실행은 rename_after 복구의 보조 결과 polling에서 부분 JSON을 읽어 실행기가 중단했다(`simulator-kills-r5-final.log`). 오류 결과 조회도 부분 쓰기를 재조회하도록 보강했다. 완료 ACK·완성된 실패 전파는 유지하며 별도 회귀도 PASS(`r5-json-poll-regression.log`). 최종 전체는 현재 Dart bytes/native입력을 검증한 전용 앱으로 `simulator-kills-r5-verified-final.log`에 재실행한다.

@@ -55,9 +55,15 @@ def wait_json(path, *, result=None, timeout=90):
             except (json.JSONDecodeError, OSError):
                 pass
         if result is not None and result.exists():
-            value = json.loads(result.read_text())
-            if value.get('ok') is False:
-                raise RuntimeError(json.dumps(value, ensure_ascii=False))
+            try:
+                value = json.loads(result.read_text())
+            except (json.JSONDecodeError, OSError):
+                # A result can be visible before its checked writer finishes.
+                # Keep waiting for a complete failure or the completion ACK.
+                pass
+            else:
+                if value.get('ok') is False:
+                    raise RuntimeError(json.dumps(value, ensure_ascii=False))
         time.sleep(.05)
     raise TimeoutError(f'expected real fixture boundary/result: {path}')
 
