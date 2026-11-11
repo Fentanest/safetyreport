@@ -297,7 +297,7 @@ final class DarwinCoordinatorNative {
               >('sr_lease_tag')(
                 ownerId,
                 parent,
-                args['role'] == 'handle' ? 1 : 5,
+                (args['role'] ?? 'handle') == 'handle' ? 1 : 5,
                 p,
                 n,
                 args['sqliteId'] as int? ?? 0,

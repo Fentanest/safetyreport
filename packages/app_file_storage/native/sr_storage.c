@@ -27,6 +27,7 @@
 /* An uncertain close cannot become a positive file/owner receipt. Stop new
  * storage admission until process restart; never retry an ambiguous FD close. */
 static _Atomic int storage_io_uncertain;
+void sr_storage_uncertain(void) { storage_io_uncertain=1; }
 int32_t sr_storage_health(void) { return storage_io_uncertain ? EIO : 0; }
 static int checked_close(int fd) {
   int error = close(fd) ? errno : 0;

@@ -149,7 +149,7 @@ Future<void> workerReceiptContract(
     final write = await call(dead, 'dbWrite', {'token': pending});
     await call(dead, 'dbTag', {
       'token': pending,
-      'role': 'handle',
+      // The product omits role: the channel contract defaults to handle.
       'hostId': host,
       'sqliteId': 99,
     });

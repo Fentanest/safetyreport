@@ -1,6 +1,7 @@
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
+import 'darwin_sqlite_vfs.dart';
 
 // Internal checked worker, shared with the iOS storage adapter.
 // ignore: implementation_imports
@@ -18,21 +19,27 @@ import 'package:sqlite3/src/ffi/libsqlite3.g.dart' as native;
 
 /// No fallback when the bundled VFS cannot honor NOFOLLOW. This API is also
 /// used by the registered read-only raw worker; it never creates parent dirs.
-sqlite.Database openDarwinSqlite(String path, {required bool readOnly}) {
+sqlite.Database openDarwinSqlite(
+  String path, {
+  required bool readOnly,
+  String? vfs,
+}) {
   if (!Platform.isIOS) throw UnsupportedError('darwin_sqlite_initializer');
   if (path.contains('\x00') ||
       !p.isAbsolute(path) ||
       p.split(path).contains('..')) {
     throw ArgumentError('database_path');
   }
-  final filename = path.toNativeUtf8(), out = calloc<Pointer<native.sqlite3>>();
+  final filename = path.toNativeUtf8(),
+      out = calloc<Pointer<native.sqlite3>>(),
+      vfsName = vfs?.toNativeUtf8();
   try {
     // SQLITE_OPEN_NOFOLLOW is a public SQLite flag (pinned amalgamation).
     final status = native.sqlite3_open_v2(
       filename.cast(),
       out,
       (readOnly ? 0x1 : 0x2 | 0x4) | 0x01000000,
-      nullptr,
+      vfsName?.cast() ?? nullptr,
     );
     if (status != 0) {
       final handle = out.value;
@@ -61,6 +68,7 @@ sqlite.Database openDarwinSqlite(String path, {required bool readOnly}) {
       rethrow;
     }
   } finally {
+    if (vfsName != null) calloc.free(vfsName);
     calloc.free(filename);
     calloc.free(out);
   }
@@ -71,15 +79,25 @@ SqfliteFfiInit darwinSqliteInitializer(
   int owner,
 ) => () {
   if (!Platform.isIOS) throw UnsupportedError('darwin_sqlite_initializer');
+  final guards = <sqlite.Database, DarwinSqliteVfs>{};
+  transport.srAfterDatabaseClose = (db) {
+    final guard = guards[db];
+    if (guard != null) {
+      guard.close();
+      guards.remove(db);
+    }
+  };
   transport.sqfliteFfiHandler = _DarwinHandler(
     transport.sqfliteFfiHandler,
     roots,
     owner,
+    guards,
   );
 };
 
 final class _DarwinHandler implements transport.SqfliteFfiHandler {
-  _DarwinHandler(this.delegate, this.roots, this.owner);
+  _DarwinHandler(this.delegate, this.roots, this.owner, this.guards);
+  final Map<sqlite.Database, DarwinSqliteVfs> guards;
   final int owner;
   final transport.SqfliteFfiHandler delegate;
   final List<(String, String)> roots;
@@ -131,6 +149,7 @@ final class _DarwinHandler implements transport.SqfliteFfiHandler {
       final match = RegExp(
         r'^(.+?\.db)(?:[.].*|-(?:wal|shm|journal))?$',
       ).firstMatch(p.basename(canonical));
+      late final int mainLease;
       {
         final identity = await io.rootIdentity();
         final lock = p.join(
@@ -159,6 +178,7 @@ final class _DarwinHandler implements transport.SqfliteFfiHandler {
           throw StateError('sqlite_reservation_root_identity');
         }
         await io.coordinate(owner, 'dbCheck', {'token': records.first['id']});
+        mainLease = int.parse(records.first['id'] as String);
       }
       final parent = p.dirname(relative);
       if (parent != '.') {
@@ -168,15 +188,25 @@ final class _DarwinHandler implements transport.SqfliteFfiHandler {
       for (final suffix in ['', '-wal', '-shm', '-journal']) {
         await checked(relative + suffix, missing: true);
       }
-      final db = openDarwinSqlite(
-        canonical,
-        readOnly: args['readOnly'] == true,
-      );
+      final guard = DarwinSqliteVfs(roots, owner, mainLease, canonical);
+      late final sqlite.Database db;
+      try {
+        db = openDarwinSqlite(
+          canonical,
+          readOnly: args['readOnly'] == true,
+          vfs: guard.name,
+        );
+      } catch (_) {
+        guard.close();
+        rethrow;
+      }
       try {
         await checked(relative);
+        guards[db] = guard;
         return db;
       } catch (_) {
         db.close();
+        guard.close();
         rethrow;
       }
     } finally {

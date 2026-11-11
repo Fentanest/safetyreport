@@ -136,7 +136,7 @@ static void discard_empty_slot(sr_slot *s) {
  * owner+checked lock inode shares an OFD and range reference counts. */
 static int lease_acquire(uint64_t owner, uint64_t root, const uint8_t *path,
                          uint64_t n, uint32_t kind, uint64_t parent_id,
-                         uint64_t *out, uint32_t role, const char *host, int64_t resource) {
+                         uint64_t *out, uint32_t role, const char *host, int64_t resource, uint64_t related) {
   if (!out) return EINVAL;
   *out = 0;
   sr_lease *l = calloc(1, sizeof(*l));
@@ -147,6 +147,12 @@ static int lease_acquire(uint64_t owner, uint64_t root, const uint8_t *path,
   sr_slot *s = NULL;
   int error = !o ? ENOENT : o->closing ? EBUSY : 0;
   if (!error && storage_io_uncertain) error = EIO;
+  if (!error && related) {
+    sr_lease *main=find_lease(related);
+    if(!main || !main->live || main->owner!=owner || main->role!=SR_HANDLE ||
+       (main->kind!=SR_CONNECTION && main->kind!=SR_BORROWED)) error=EPERM;
+    else { role=main->role;host=main->host;resource=main->resource; }
+  }
   if (!error && coordinator_id == UINT64_MAX) error = EOVERFLOW;
   if (!error) {
     if (kind == SR_CONNECTION || kind == SR_DRAIN) {
@@ -270,7 +276,7 @@ static int valid_host(const uint8_t *host, uint64_t n, char out[65]) {
 }
 int32_t sr_lease_acquire(uint64_t owner, uint64_t root, const uint8_t *path,
                        uint64_t n, uint32_t kind, uint64_t parent, uint64_t *out) {
-  return lease_acquire(owner, root, path, n, kind, parent, out, 0, NULL, 0);
+  return lease_acquire(owner, root, path, n, kind, parent, out, 0, NULL, 0, 0);
 }
 int32_t sr_lease_acquire_tagged(uint64_t owner, uint64_t root, const uint8_t *path,
                        uint64_t n, uint32_t kind, uint64_t parent, uint32_t role,
@@ -281,7 +287,14 @@ int32_t sr_lease_acquire_tagged(uint64_t owner, uint64_t root, const uint8_t *pa
   if (error) return error;
   if ((kind != SR_CONNECTION && kind != SR_BORROWED) ||
       (role != SR_PENDING && role != SR_RAW && role != SR_SCOPE) || resource < 0) return EINVAL;
-  return lease_acquire(owner, root, path, n, kind, parent, out, role, name, resource);
+  return lease_acquire(owner, root, path, n, kind, parent, out, role, name, resource, 0);
+}
+/* A VFS-opened ATTACH file belongs to the same real helper SQLite handle.
+ * Clone its exact host/resource tag atomically, before opening the child file.
+ * The child's actual xClose (or that exact helper close receipt) releases it. */
+int32_t sr_sqlite_child_acquire(uint64_t owner,uint64_t root,const uint8_t *path,
+    uint64_t n,uint64_t main,uint64_t *out) {
+  return lease_acquire(owner,root,path,n,SR_CONNECTION,0,out,0,NULL,0,main);
 }
 int32_t sr_lease_tag(uint64_t owner, uint64_t id, uint32_t role,
                     const uint8_t *host, uint64_t hn, int64_t resource) {

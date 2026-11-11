@@ -431,4 +431,48 @@ void main() {
     }
     expect(await tree.exists(), isFalse);
   });
+  testWidgets(
+    'ATTACH owns the evaluated child path until actual DETACH close',
+    (tester) async {
+      await BundledSqlite.initialize();
+      final main = await DatabaseFiles.temporary('attach-main-');
+      final child = await DatabaseFiles.temporary('attach-child-');
+      final db = await openAppDatabase(
+        '${main.path}/main.db',
+        singleInstance: false,
+      );
+      try {
+        await db.execute('ATTACH DATABASE ? AS child', [
+          '${child.path}/projection.db',
+        ]);
+        await db.execute('CREATE TABLE child.proof(value TEXT)');
+        await db.rawInsert('INSERT INTO child.proof VALUES(?)', ['한글\nATTACH']);
+        await expectLater(
+          DatabaseFiles.remove(child, recursive: true),
+          throwsA(anything),
+        );
+        expect(await db.rawQuery('SELECT * FROM child.proof'), [
+          {'value': '한글\nATTACH'},
+        ]);
+        await db.execute('DETACH DATABASE child');
+        // The main connection is still open. Only the actual attached family
+        // close can authorize this child cleanup.
+        await DatabaseFiles.remove(child, recursive: true);
+        expect(await child.exists(), isFalse);
+        await expectLater(
+          db.execute('ATTACH DATABASE ? AS forbidden', ['/etc/passwd']),
+          throwsA(anything),
+        );
+        expect((await db.rawQuery('PRAGMA database_list')).length, 1);
+        expect(
+          (await db.rawQuery('PRAGMA integrity_check')).single.values.single,
+          'ok',
+        );
+      } finally {
+        await db.close();
+        await DatabaseFiles.remove(child, recursive: true);
+        await DatabaseFiles.remove(main, recursive: true);
+      }
+    },
+  );
 }

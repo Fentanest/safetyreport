@@ -32,6 +32,8 @@ typedef struct {
 
 SR_EXPORT uint32_t sr_storage_abi_version(void);
 /* Latched uncertain-close failure. No new admission/positive receipt until restart. */
+SR_EXPORT void sr_storage_uncertain(void);
+SR_EXPORT int32_t sr_sqlite_child_acquire(uint64_t,uint64_t,const uint8_t *,uint64_t,uint64_t,uint64_t *);
 SR_EXPORT int32_t sr_storage_health(void);
 /* 1 = lock contention, 2 = unsupported capability, 3 = other IO/policy error. */
 SR_EXPORT uint32_t sr_error_kind(int32_t);

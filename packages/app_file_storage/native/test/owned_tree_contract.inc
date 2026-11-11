@@ -61,6 +61,23 @@ static void owned_tree_contract(uint64_t root,const char *absolute_root) {
   OK(sr_tree_begin(other,root,BYTES(tree),2,NULL,0,&gate));
   OK(sr_tree_remove_empty(other,root,BYTES(tree),gate));OK(sr_tree_end(other,root,gate));
 
+  // An ATTACH child clones the exact main helper host/sqliteId, never a
+  // path-only or arbitrary caller-supplied close claim.
+  uint64_t main,attached;
+  OK(sr_tree_create(other,root,NULL,0,BYTES("attach-child-"),1,relative,sizeof(relative),&length));
+  memcpy(tree,relative,(size_t)length);tree[length]=0;
+  snprintf(lock,sizeof(lock),"%s/projection.db.file-storage-connection.lock",tree);
+  OK(sr_lease_acquire_tagged(other,root,BYTES("attach-main.db.file-storage-connection.lock"),SR_CONNECTION,0,SR_PENDING,BYTES("0123456789abcdef"),8,&main));
+  assert(sr_sqlite_child_acquire(other,root,BYTES(lock),main,&attached)==EPERM);
+  OK(sr_lease_tag(other,main,SR_HANDLE,BYTES("0123456789abcdef"),17));
+  OK(sr_sqlite_child_acquire(other,root,BYTES(lock),main,&attached));
+  coordinator_busy(sr_tree_begin(other,root,BYTES(tree),2,NULL,0,&denied));
+  sr_lease *child=find_lease(attached);assert(child && child->role==SR_HANDLE && child->resource==17 && !strcmp(child->host,"0123456789abcdef"));
+  OK(sr_lease_release(other,attached));OK(sr_lease_release(other,main));
+  OK(sr_unlink(root,BYTES("attach-main.db.file-storage-connection.lock")));
+  OK(sr_tree_begin(other,root,BYTES(tree),2,NULL,0,&gate));
+  OK(sr_tree_remove(other,root,BYTES(tree),gate));OK(sr_tree_end(other,root,gate));
+
   // Process-shared activity excludes generic GC even across owners.
   OK(sr_mkdir(root,BYTES("plain-cache")));
   uint64_t activity;OK(sr_private_activity_begin(other,root,BYTES("plain-cache/item"),&activity));
