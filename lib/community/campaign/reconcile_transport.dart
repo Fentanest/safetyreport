@@ -6,6 +6,7 @@
 library;
 
 import '../v3/client.dart' show V3Api, V3Failure;
+import '../attestation/upload_session_cache.dart';
 
 abstract class ReconcileTransport {
   /// `POST /campaign/reconcile` — reconcile 응답 모양(JSON 객체)을 돌려준다.
@@ -24,6 +25,7 @@ class V3HttpReconcileTransport implements ReconcileTransport {
 
 /// 단계 0 분류 (v4 A.1 0-b~0-e + addendum v2 V2-6).
 enum TransportKind {
+  sessionRenewal,
   /// 2xx JSON 객체 → 단계 1로.
   ok,
 
@@ -64,6 +66,10 @@ Future<TransportOutcome> sendClassified(
     final r = await transport.postReconcile(body);
     return TransportOutcome(TransportKind.ok, response: r);
   } on V3Failure catch (e) {
+    if (uploadSessionRejected(e.code, status: e.httpStatus, mode: e.mode)) {
+      return TransportOutcome(TransportKind.sessionRenewal, code: e.code,
+        retryAfter: e.retryAfter, httpStatus: e.httpStatus);
+    }
     switch (e.code) {
       case 'campaign_not_participant':
         return TransportOutcome(TransportKind.notParticipant,
