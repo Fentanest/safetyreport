@@ -1,4 +1,5 @@
 import 'dart:ffi';
+import 'dart:convert';
 import 'dart:io';
 import 'package:safetyreport/services/bundled_sqlite.dart';
 import 'package:safetyreport/services/sqlite_connection.dart';
@@ -336,4 +337,98 @@ void main() {
       }
     },
   );
+  testWidgets('private checked writes, stream validation and DB-aware GC', (
+    tester,
+  ) async {
+    await BundledSqlite.initialize();
+    final temp = await getTemporaryDirectory();
+    final tree = await PrivateFiles.createTemp(temp, 'private-product-');
+    final target = File('${tree.path}/nested/data.json');
+    try {
+      await PrivateFiles.writeText(target, '{"한글":"첫 값"}');
+      await PrivateFiles.writeText(target, '{"한글":"새 값"}');
+      expect(
+        await DatabaseFiles.readBytes(target),
+        utf8.encode('{"한글":"새 값"}'),
+      );
+      await PrivateFiles.withActivity(tree, () async {
+        expect(
+          await PrivateFiles.removeIfInactive(tree, recursive: true),
+          isFalse,
+        );
+      });
+      expect(
+        await PrivateFiles.removeIfInactive(tree, recursive: true),
+        isFalse,
+        reason: 'a live owned staging tree is never generic GC',
+      );
+      final snapshot = await DatabaseFiles.temporary('stream-db-source-');
+      try {
+        final db = await openAppDatabase(
+          '${snapshot.path}/source.db',
+          singleInstance: false,
+        );
+        await db.execute('CREATE TABLE proof(value TEXT)');
+        await db.rawInsert('INSERT INTO proof VALUES(?)', ['한글\nNULL과 빈 값']);
+        await db.close();
+        final bytes = await DatabaseFiles.readBytes(
+          File('${snapshot.path}/source.db'),
+        );
+        var validated = false;
+        final output = File('${tree.path}/download.bin');
+        final count = await PrivateFiles.writeStream(
+          output,
+          Stream.fromIterable([bytes.sublist(0, 100), bytes.sublist(100)]),
+          validate: (stage, length) async {
+            final read = await openAppDatabase(
+              stage.path,
+              readOnly: true,
+              singleInstance: false,
+            );
+            try {
+              expect(await read.rawQuery('SELECT * FROM proof'), [
+                {'value': '한글\nNULL과 빈 값'},
+              ]);
+              await expectLater(
+                PrivateFiles.remove(stage.parent, recursive: true),
+                throwsA(anything),
+              );
+            } finally {
+              await read.close();
+            }
+            validated = true;
+          },
+        );
+        expect(validated, isTrue);
+        expect(count, bytes.length);
+        expect(await DatabaseFiles.readBytes(output), bytes);
+        final unknown = await temp.createTemp('unknown-sqlite-gc-');
+        await File(
+          '${unknown.path}/content.part',
+        ).writeAsBytes(bytes, flush: true);
+        // A generic sweep refuses SQLite magic even when no connection is open.
+        expect(
+          await PrivateFiles.removeIfInactive(unknown, recursive: true),
+          isFalse,
+        );
+        expect(
+          await File('${unknown.path}/content.part').length(),
+          bytes.length,
+        );
+        await unknown.delete(recursive: true);
+      } finally {
+        await DatabaseFiles.remove(snapshot, recursive: true);
+      }
+      final empty = await PrivateFiles.ensureDirectory(
+        Directory('${tree.path}/empty'),
+      );
+      await PrivateFiles.remove(empty);
+      expect(await empty.exists(), isFalse);
+      await expectLater(PrivateFiles.remove(target.parent), throwsA(anything));
+      expect(await target.exists(), isTrue);
+    } finally {
+      await PrivateFiles.remove(tree, recursive: true);
+    }
+    expect(await tree.exists(), isFalse);
+  });
 }

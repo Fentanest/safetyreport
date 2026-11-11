@@ -187,12 +187,17 @@ final class DarwinTreeNative {
           );
           return true;
         case 'treeRemove':
+        case 'treeRemoveEmpty':
           path(args['path']! as String, (p, n) {
             check(
               lib.lookupFunction<
                 Int32 Function(Uint64, Uint64, Pointer<Uint8>, Uint64, Uint64),
                 int Function(int, int, Pointer<Uint8>, int, int)
-              >('sr_tree_remove')(owner, root, p, n, args['permit']! as int),
+              >(
+                method == 'treeRemoveEmpty'
+                    ? 'sr_tree_remove_empty'
+                    : 'sr_tree_remove',
+              )(owner, root, p, n, args['permit']! as int),
             );
           });
           return null;

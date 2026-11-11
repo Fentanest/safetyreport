@@ -206,7 +206,7 @@ int32_t sr_tree_begin(uint64_t owner,uint64_t root,const uint8_t *path,uint64_t 
     if(!missing)sr_close(existing);
     error=missing?missing:EPERM;
   }
-  if(!error && mode==2 && t && strcmp(t->path,name))error=EPERM;
+  if(!error && mode==2 && t && t->database && strcmp(t->path,name))error=EPERM;
   if(!error && t && t->active && t->owner!=owner) error=EBUSY;
   if(!error && mode==3 && t && (t->active || t->database)) error=EBUSY;
   if(!error && mode==4 && t && t->database) error=EPERM;
@@ -231,8 +231,8 @@ int32_t sr_tree_begin(uint64_t owner,uint64_t root,const uint8_t *path,uint64_t 
           if(!fstatat(parent_fd,lock,&s,AT_SYMLINK_NOFOLLOW)) error=EPERM;
           else if(errno!=ENOENT) error=errno;
         }
-        unpin(root,parent_fd);free(storage);
-      }
+        error=finish_pin(root,parent_fd,error);free(storage);
+      } else if(error==ENOENT) error=0;
     }
   }
   if(!error) {
@@ -393,7 +393,7 @@ static int remove_inventory(int parent_fd,sr_tree_entry *e) {
   } else if(unlinkat(parent_fd,e->name,0)) return errno;
   return 0;
 }
-int32_t sr_tree_remove(uint64_t owner,uint64_t root,const uint8_t *path,uint64_t n,uint64_t permit) {
+static int tree_remove(uint64_t owner,uint64_t root,const uint8_t *path,uint64_t n,uint64_t permit,int recursive) {
   char *name;int error=path_copy(path,n,0,&name);if(error)return error;
   if(!permit) {
     char *storage,*leaf;int fd;
@@ -422,6 +422,7 @@ int32_t sr_tree_remove(uint64_t owner,uint64_t root,const uint8_t *path,uint64_t
   if(!error) {
     error=inventory(parent_fd,leaf,(dev_t)ri.device,generic,&entries);
     if(error==ENOENT)error=0; // idempotent missing target still syncs parent
+    if(!error && entries && !recursive && entries->children)error=ENOTEMPTY;
     if(!error && entries)error=remove_inventory(parent_fd,entries);
     if(!error)error=sync_directory_fd(parent_fd);
     int freed=free_inventory(entries);if(!error)error=freed;
@@ -438,6 +439,13 @@ int32_t sr_tree_remove(uint64_t owner,uint64_t root,const uint8_t *path,uint64_t
     }
   }
   pthread_mutex_unlock(&coordinator_mutex);free(name);return error;
+}
+
+int32_t sr_tree_remove(uint64_t owner,uint64_t root,const uint8_t *path,uint64_t n,uint64_t permit) {
+  return tree_remove(owner,root,path,n,permit,1);
+}
+int32_t sr_tree_remove_empty(uint64_t owner,uint64_t root,const uint8_t *path,uint64_t n,uint64_t permit) {
+  return tree_remove(owner,root,path,n,permit,0);
 }
 
 /* Worker path operations honor the same tree/file gate as SQLite admission.

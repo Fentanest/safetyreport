@@ -111,6 +111,7 @@ SR_EXPORT int32_t sr_tree_create(uint64_t,uint64_t,const uint8_t *,uint64_t,cons
 SR_EXPORT int32_t sr_tree_begin(uint64_t,uint64_t,const uint8_t *,uint64_t,uint32_t,const uint64_t *,uint64_t,uint64_t *);
 SR_EXPORT int32_t sr_tree_end(uint64_t,uint64_t,uint64_t);
 SR_EXPORT int32_t sr_tree_check(uint64_t,uint64_t,const uint8_t *,uint64_t,const uint64_t *,uint64_t,uint32_t);
+SR_EXPORT int32_t sr_tree_remove_empty(uint64_t,uint64_t,const uint8_t *,uint64_t,uint64_t);
 SR_EXPORT int32_t sr_tree_remove(uint64_t,uint64_t,const uint8_t *,uint64_t,uint64_t);
 SR_EXPORT int32_t sr_private_activity_begin(uint64_t,uint64_t,const uint8_t *,uint64_t,uint64_t *);
 SR_EXPORT int32_t sr_private_activity_end(uint64_t,uint64_t);

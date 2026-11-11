@@ -18,12 +18,16 @@ import 'database_file_operations.dart';
 import 'storage_platform.dart';
 import 'database_quarantine.dart';
 
+part 'darwin_private_files.dart';
+
 /// Product Darwin dispatch. A missing owner implementation is a capability
 /// failure, never a fallback to Linux locks or to a successful no-op lease.
 final class DarwinStoragePlatform implements StoragePlatform {
   static const environmentChannel = MethodChannel(
     'com.fentanest.app_file_storage/darwin',
   );
+  DarwinPrivateFiles get privateFiles => DarwinPrivateFiles(this);
+
   Future<List<_Root>>? _roots;
   final _workers = <String, Future<DarwinFileIo>>{};
   @override

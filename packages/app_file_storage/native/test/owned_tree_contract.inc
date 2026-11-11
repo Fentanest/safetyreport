@@ -48,6 +48,19 @@ static void owned_tree_contract(uint64_t root,const char *absolute_root) {
   OK(sr_unlink(root,BYTES("unknown-db-tree/content.part")));
   char unknown[PATH_MAX];snprintf(unknown,sizeof(unknown),"%s/unknown-db-tree",absolute_root);assert(rmdir(unknown)==0);
 
+  // Explicit private ownership permits an empty child directory, while a
+  // nonrecursive removal never expands into recursive cleanup.
+  OK(sr_tree_create(other,root,NULL,0,BYTES("private-stage-"),0,relative,sizeof(relative),&length));
+  memcpy(tree,relative,(size_t)length);tree[length]=0;
+  snprintf(file,sizeof(file),"%s/empty",tree);OK(sr_mkdir(root,BYTES(file)));
+  OK(sr_tree_begin(other,root,BYTES(tree),2,NULL,0,&gate));
+  assert(sr_tree_remove_empty(other,root,BYTES(tree),gate)==ENOTEMPTY);
+  OK(sr_tree_end(other,root,gate));
+  OK(sr_tree_begin(other,root,BYTES(file),2,NULL,0,&gate));
+  OK(sr_tree_remove_empty(other,root,BYTES(file),gate));OK(sr_tree_end(other,root,gate));
+  OK(sr_tree_begin(other,root,BYTES(tree),2,NULL,0,&gate));
+  OK(sr_tree_remove_empty(other,root,BYTES(tree),gate));OK(sr_tree_end(other,root,gate));
+
   // Process-shared activity excludes generic GC even across owners.
   OK(sr_mkdir(root,BYTES("plain-cache")));
   uint64_t activity;OK(sr_private_activity_begin(other,root,BYTES("plain-cache/item"),&activity));

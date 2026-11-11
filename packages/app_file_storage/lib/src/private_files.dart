@@ -6,10 +6,14 @@ import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'darwin_storage_platform.dart';
+import 'storage_platform.dart';
 
 /// Private file writes. Public destinations must use [PublicFileStorage].
 /// Android uses one native implementation shared by every Flutter engine.
 class PrivateFiles {
+  static DarwinPrivateFiles get _darwin =>
+      (storagePlatform() as DarwinStoragePlatform).privateFiles;
   static const _channel = MethodChannel('com.fentanest.app_file_storage/files');
   static final _activities = <Object, String>{};
   static final _activeStaging = <String>{};
@@ -25,6 +29,7 @@ class PrivateFiles {
 
   static Future<Directory> ensureDirectory(Directory directory) async {
     _check(directory.absolute.path);
+    if (Platform.isIOS) return _darwin.ensureDirectory(directory);
     if (Platform.isAndroid) {
       await _channel.invokeMethod<void>('ensurePrivateDirectory', {
         'path': directory.absolute.path,
@@ -47,6 +52,13 @@ class PrivateFiles {
         }))!,
       );
     }
+    if (Platform.isIOS) {
+      return (storagePlatform() as DarwinStoragePlatform).createTemporary(
+        parent,
+        prefix,
+        database: false,
+      );
+    }
     final result = await parent.createTemp(prefix);
     _activeStaging.add(p.normalize(result.absolute.path));
     return result;
@@ -57,6 +69,7 @@ class PrivateFiles {
     bool recursive = false,
   }) async {
     _check(entity.absolute.path);
+    if (Platform.isIOS) return _darwin.remove(entity, recursive: recursive);
     if (Platform.isAndroid) {
       await _channel.invokeMethod<void>('removePrivate', {
         'path': entity.absolute.path,
@@ -83,6 +96,9 @@ class PrivateFiles {
     bool recursive = false,
   }) async {
     _check(entity.absolute.path);
+    if (Platform.isIOS) {
+      return _darwin.removeIfInactive(entity, recursive: recursive);
+    }
     if (Platform.isAndroid) {
       return await _channel.invokeMethod<bool>('removePrivateIfInactive', {
             'path': entity.absolute.path,
@@ -121,6 +137,11 @@ class PrivateFiles {
     FileSystemEntity entity,
   ) async {
     _check(entity.absolute.path);
+    if (Platform.isIOS) {
+      return PrivateFileActivity._(
+        await _darwin.holdActivity(entity.absolute.path),
+      );
+    }
     if (Platform.isAndroid) {
       final token = await _channel.invokeMethod<String>(
         'beginPrivateActivity',
@@ -150,6 +171,7 @@ class PrivateFiles {
   static Future<File> move(File source, File target) async {
     _check(source.absolute.path);
     _check(target.absolute.path);
+    if (Platform.isIOS) return _darwin.move(source, target);
     if (Platform.isAndroid) {
       await _channel.invokeMethod<void>('movePrivate', {
         'source': source.absolute.path,
@@ -235,6 +257,9 @@ class PrivateFiles {
     bool recoverRawTmp = false,
   }) async {
     _check(target.absolute.path);
+    if (Platform.isIOS) {
+      return _darwin.writeBytes(target, bytes, recoverRawTmp: recoverRawTmp);
+    }
     if (Platform.isAndroid) {
       await _channel.invokeMethod<void>('writePrivate', {
         'path': target.absolute.path,
@@ -262,6 +287,7 @@ class PrivateFiles {
 
   static Future<File> copy(File source, File target) async {
     _check(target.absolute.path);
+    if (Platform.isIOS) return _darwin.copy(source, target);
     if (Platform.isAndroid) {
       await _channel.invokeMethod<void>('copyPrivate', {
         'source': source.absolute.path,
@@ -382,6 +408,16 @@ class PrivateStagingFile {
   }) async {
     if (_complete) throw StateError('완료한 파일에는 다시 쓰지 않아요.');
     check?.call();
+    if (Platform.isIOS) {
+      final count = await PrivateFiles._darwin.writeStream(
+        _file,
+        stream,
+        onChunk: onChunk,
+        check: check,
+      );
+      _complete = true;
+      return count;
+    }
     final output = _file.openWrite();
     unawaited(
       output.done.then<void>((_) {}, onError: (Object _, StackTrace _) {}),
