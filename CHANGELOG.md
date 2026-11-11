@@ -1,3 +1,10 @@
+## 2026-11-12 — IOS-S1 iOS tree/PrivateFiles 연결·ATTACH 수명·실패 사본 정리
+
+- C 소유 tree/activity permit을 worker의 checked open/path로 전달하고 DatabaseFiles temporary·mutation·recursive 정리와 iOS PrivateFiles write/copy/move/stream/activity/GC를 연결했다. actual FD/SQLite 자식이 있으면 거절하며 unknown DB tree는 일반 GC로 삭제하지 않는다. worker의 실제 종료 receipt 뒤 재시작과 process 공용 root inode 재바인딩 거절을 연결했다.
+- 같은 bundled SQLite의 connection별 VFS에 ATTACH 실제 경로 검증과 동일 host/sqliteId의 자식 lease를 추가했다. 실제 xClose 및 VFS 파일 barrier를 통과해야 helper가 closed receipt를 낸다. `dbTag` role 생략 시 handle이라는 기존 channel 기본 계약을 Darwin에도 맞췄다. Android initializer·Linux/Android 파일 구현은 변경하지 않았다.
+- 실패한 복사는 이번 호출이 exclusive-create한 stage이며 원본 inode·크기·전체 hash가 그대로임을 확인했을 때만 정리한다. 출처가 다른 stage, 원본 교체/변경, close 불확실성, process kill은 복구 증거를 보존한다.
+- 제품 iPad core 9 PASS(processed-stage-product.log), 앞선 VFS FULL/fault 포함 10 PASS(attach-vfs-product-final.log), 실제 2 Flutter engine detach/txn/cursor/raw·독립 FD 회수 XCTest PASS(attach-two-engine-xctest.log), Mac native/worker·source 교체/unknown stage 보존 계약 PASS. S1c 저장 전수 포팅·Demo 캡처는 진행 중이며 실기기·최소 OS는 NOT_RUN이다.
+
 ## 2026-11-12 — IOS-S1 C close 오류·임시 tree 소유 경계
 
 - 내부 pin duplicate와 parent walk의 close 오류도 전파한다. close 소유권이 불확실해지면 process health를 오류로 유지하고 신규 admission·양성 worker/owner receipt·회수/인계를 막는다. close를 재시도하거나 TTL로 lease를 풀지 않는다. Dart worker/coordinator/barrier도 health를 확인한다.

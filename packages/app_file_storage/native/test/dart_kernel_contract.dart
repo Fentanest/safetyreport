@@ -89,11 +89,12 @@ Future<void> kernelContract(
 
   fail = 'copy_chunk';
   await refused(() => kernel.copy(file('source'), file('failed')));
-  require(await file('failed.file-storage-part').exists());
+  require(!await file('failed.file-storage-part').exists());
   require(!await file('failed').exists());
   require(await file('source').length() == bytes.length);
   fail = null;
-  // A retry cannot truncate the preserved stage.
+  // A stage from another/interrupted call is never truncated or retired.
+  await file('failed.file-storage-part').writeAsBytes([1, 2, 3, 0, 255]);
   final partial = await file('failed.file-storage-part').readAsBytes();
   await refused(() => kernel.copy(file('source'), file('failed')));
   require(
@@ -119,6 +120,7 @@ Future<void> kernelContract(
   // Equal bytes do not make a replacement inode the admitted source.
   await refused(() => kernel.copy(file('source'), file('swapped')));
   require(!await file('swapped').exists());
+  require(await file('swapped.file-storage-part').exists());
   require(await file('swapped.file-storage-part').exists());
   action = null;
   fail = 'published';
@@ -166,7 +168,7 @@ Future<void> kernelContract(
       () => kernel.copyFrom(sourceKernel, source, file('cross-root-fault')),
     );
     fail = null;
-    require(await file('cross-root-fault.file-storage-part').exists());
+    require(!await file('cross-root-fault.file-storage-part').exists());
     require(!await file('cross-root-fault').exists());
     require(base64Encode(await source.readAsBytes()) == base64Encode(bytes));
   } finally {
@@ -185,7 +187,7 @@ Future<void> main(List<String> args) async {
   try {
     await kernelContract(root, io, hostLibraryPath: args.single);
     stdout.writeln(
-      'PASS Darwin kernel: checked multichunk bytes/hash, v1 JSON, durable replace, faults preserve source/stage/journal, no-follow, traversal, GC refusal',
+      'PASS Darwin kernel: checked multichunk bytes/hash, v1 JSON, durable replace, faults retire only proven-owned duplicates; preserve unknown/source-changed stage/journal, no-follow, traversal, GC refusal',
     );
   } finally {
     await io.dispose();

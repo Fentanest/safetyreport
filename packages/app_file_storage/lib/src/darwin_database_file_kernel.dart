@@ -192,30 +192,51 @@ final class DarwinDatabaseFileKernel implements DatabaseFileOperations {
     if (!replace && await _exists(output)) throw StateError('파일 이름이 이미 있어요.');
     await sourceKernel._opened(input, DarwinFileIo.readOnly, (reader) async {
       final original = await sourceKernel.files.identity(reader);
+      final originalHash = await sourceKernel._hash(input);
+      await sourceKernel.files.matches(input, reader);
       await _opened(stage, DarwinFileIo.createExclusive, (writer) async {
-        await for (final bytes in sourceKernel._chunks(reader)) {
-          await files.write(writer, Uint8List.fromList(bytes));
-          await fault('copy_chunk', target.path);
+        try {
+          await for (final bytes in sourceKernel._chunks(reader)) {
+            await files.write(writer, Uint8List.fromList(bytes));
+            await fault('copy_chunk', target.path);
+          }
+          await fault('file_sync', target.path);
+          await files.sync(writer);
+          if ((await files.identity(writer)).size != original.size) {
+            throw StateError('사본 내용이 달라 저장하지 않았어요.');
+          }
+          await files.matches(stage, writer);
+          if (await _hash(stage) != originalHash ||
+              await sourceKernel._hash(input) != originalHash) {
+            throw StateError('사본 내용이 달라 저장하지 않았어요.');
+          }
+          await sourceKernel.files.matches(input, reader);
+          if (!replace && await _exists(output)) {
+            throw StateError('파일 이름이 이미 있어요.');
+          }
+          await rename(stageFile, target);
+          await fault('published', target.path);
+        } catch (_) {
+          // Retire only this call's exclusively created, still-open stage, and
+          // only while the original input inode/size/full hash is still intact.
+          // A pre-existing stage never reaches this block; an unproven source,
+          // uncertain close or a process kill preserves the recovery evidence.
+          try {
+            await files.matches(stage, writer);
+            await sourceKernel.files.matches(input, reader);
+            if ((await sourceKernel.files.identity(reader)).size ==
+                    original.size &&
+                await sourceKernel._hash(input) == originalHash) {
+              await files.matches(stage, writer);
+              await files.unlink(stage);
+            }
+          } catch (_) {
+            /* No proof: keep the stage for recovery. */
+          }
+          rethrow;
         }
-        await fault('file_sync', target.path);
-        await files.sync(writer);
-        if ((await files.identity(writer)).size != original.size) {
-          throw StateError('사본 내용이 달라 저장하지 않았어요.');
-        }
-        await files.matches(stage, writer);
-        if (await _hash(stage) != await sourceKernel._hash(input)) {
-          throw StateError('사본 내용이 달라 저장하지 않았어요.');
-        }
-        await sourceKernel.files.matches(input, reader);
-        if (!replace && await _exists(output)) {
-          throw StateError('파일 이름이 이미 있어요.');
-        }
-        await rename(stageFile, target);
-        await fault('published', target.path);
       });
     });
-    // On failure keep the exclusive staging file. Recovery owns its disposition;
-    // never delete a pre-existing stage or the only complete recovery copy.
   }
 
   @override
