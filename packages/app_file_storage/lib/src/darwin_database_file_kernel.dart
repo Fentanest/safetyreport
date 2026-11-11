@@ -221,8 +221,25 @@ final class DarwinDatabaseFileKernel implements DatabaseFileOperations {
   @override
   Future<void> writeBytes(File file, List<int> bytes) async {
     final name = await _path(file.path);
-    await _writeNew(name, bytes, 'file_sync', file.path);
-    await _syncParent(name);
+    if (!await _exists(name)) {
+      await _writeNew(name, bytes, 'file_sync', file.path);
+      await _syncParent(name);
+      return;
+    }
+    final stageFile = File('${file.path}.file-storage-write');
+    final stage = await _path(stageFile.path),
+        expected = Uint8List.fromList(bytes);
+    await _opened(name, DarwinFileIo.readOnly, (original) async {
+      // Never truncate the only acknowledged target. An existing stage belongs
+      // to interrupted recovery and is deliberately preserved, not reused.
+      await _writeNew(stage, expected, 'file_sync', file.path);
+      if (await _hash(stage) != sha256.convert(expected).toString()) {
+        throw StateError('write_bytes_hash_mismatch');
+      }
+      await files.matches(name, original);
+      await rename(stageFile, file);
+      await fault('published', file.path);
+    });
   }
 
   Future<void> _writeNew(

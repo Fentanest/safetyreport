@@ -1,3 +1,8 @@
+## 2026-11-12 — IOS-S1 기존 파일 쓰기 호환
+
+- Darwin writeBytes가 기존 파일을 truncate하지 않고 exclusive sibling staging에 write/FULLFSYNC/hash 검증을 마친 뒤 원래 inode를 재확인하고 교체한다. 중단된 staging이 있으면 재사용하지 않고 원본과 staging을 보존한다. 첫 생성의 exclusive semantics와 v1 journal 이름/bytes는 유지한다.
+- Mac 공통 fixture에서 기존 값 교체·복구, sync fault와 재시도 거절의 원본/staging 보존을 검증했고 제품 iPad 6개 계약이 통과했다(existing-write-host.log, existing-write-product.log).
+
 ## 2026-11-12 — IOS-S1 checked cross-root copy
 
 - 서로 다른 private root의 source/target을 각자의 pinned FD worker로 처리하도록 기존 copy 알고리즘을 공유했다. target의 sibling staging·FULLFSYNC·size/hash·source inode 재확인·rename/parent sync 순서는 유지하고 cross-root rename fallback은 허용하지 않는다.

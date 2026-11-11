@@ -62,8 +62,22 @@ Future<void> kernelContract(
   await refused(
     () => kernel.copy(file('source'), file('nested/copy'), replace: false),
   );
-  await refused(() => kernel.writeBytes(file('source'), [0]));
+  await kernel.writeBytes(file('source'), [1, 2, 3]);
+  require((await file('source').readAsBytes()).join(',') == '1,2,3');
+  await kernel.writeBytes(file('source'), bytes);
   require((await file('source').length()) == bytes.length);
+  fail = 'file_sync';
+  await refused(() => kernel.writeBytes(file('source'), [0]));
+  fail = null;
+  require(
+    base64Encode(await file('source').readAsBytes()) == base64Encode(bytes),
+  );
+  require(await file('source.file-storage-write').exists());
+  await refused(() => kernel.writeBytes(file('source'), [9]));
+  require(
+    base64Encode(await file('source').readAsBytes()) == base64Encode(bytes),
+  );
+  await kernel.remove(file('source.file-storage-write'));
   final journal = <String, Object?>{'version': 1, '한글': '\n', 'null': null};
   await kernel.writeJournal(file('exchange.json'), journal);
   require(await file('exchange.json').readAsString() == jsonEncode(journal));
