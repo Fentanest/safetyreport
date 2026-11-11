@@ -1,3 +1,9 @@
+## 2026-11-11 — IOS-S1 Darwin 파일 코어 준비 (S1a 미완료)
+
+- 비가변인자 C ABI로 pinned root·no-follow 경로·파일 식별·OFD 잠금·checked FD IO·FULLFSYNC·원자 rename 및 directory fsync를 추가했다. 파일 IO 중 close는 거절한다. IO worker에서 호출하는 Dart FFI 드라이버를 추가했으며 기존 Android/Linux 및 iOS 제품 dispatch는 변경하지 않았다.
+- Mac 네이티브 계약 시험(ASan/UBSan), Dart FFI 독립 worker 계약 시험과 iPad 시뮬레이터의 별도 네이티브 실행기 시험이 통과했다. ENOSPC/EINTR/short write·sync 실패·미지원 FULLFSYNC·EXDEV·inode 교체·열린 unlinked FD·실제 SIGKILL/OFD 충돌을 검증했다. iOS arm64는 object compile만 확인했다.
+- S1a의 제품 플랫폼 층·보호 속성·빌드 링크, S1b 실행기·소유권 회수, S1c DB 교환 전수와 Demo 진입은 미완료다. 저장 검사를 우회하거나 Demo가 열린 것으로 보고하지 않는다.
+
 ## 2026-11-11 — IOS-PHASE0 Swift 연결·권한 설정
 
 - iOS implicit engine의 채널 messenger 접근을 Flutter 3.47 API에 맞추고 scene 연결 인자 이름을 고쳤다. 알림 권한 구현을 Podfile에서 활성화했다. Android·Dart 제품 코드는 변경하지 않았다.

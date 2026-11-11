@@ -1,0 +1,325 @@
+#include "sr_storage.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#ifndef __APPLE__
+#error This source requires the Darwin SDK; Linux/Android retain their implementation.
+#endif
+
+/* Compile-time seam for the standalone fault harness only. */
+#ifndef SR_FULL_SYNC
+#define SR_FULL_SYNC(fd) fcntl((fd), F_FULLFSYNC)
+#endif
+
+typedef struct entry {
+  uint64_t id;
+  int fd;
+  int root;
+  uint64_t active;
+  struct entry *next;
+} entry;
+static pthread_mutex_t handles_mutex = PTHREAD_MUTEX_INITIALIZER;
+static entry *handles;
+static uint64_t next_id = 1;
+
+uint32_t sr_storage_abi_version(void) { return 1; }
+uint32_t sr_error_kind(int32_t error) {
+  if (error == EAGAIN || error == EACCES || error == EBUSY) return 1;
+  if (error == ENOTSUP || error == ENOSYS) return 2;
+  return 3;
+}
+
+/* Duplicates pin the open description during concurrent close. An unrelated
+ * descriptor close therefore cannot release OFD locks. Never return an FD. */
+static int pin(uint64_t id, int require_root, int *out) {
+  int error = EBADF;
+  pthread_mutex_lock(&handles_mutex);
+  for (entry *e = handles; e; e = e->next) {
+    if (e->id != id) continue;
+    if (require_root && !e->root) break;
+    int fd = fcntl(e->fd, F_DUPFD_CLOEXEC, 0);
+    error = fd < 0 ? errno : 0;
+    if (!error) { *out = fd; ++e->active; }
+    break;
+  }
+  pthread_mutex_unlock(&handles_mutex);
+  return error;
+}
+static void unpin(uint64_t id, int fd) {
+  close(fd);
+  pthread_mutex_lock(&handles_mutex);
+  for (entry *e = handles; e; e = e->next) {
+    if (e->id == id) { --e->active; break; }
+  }
+  pthread_mutex_unlock(&handles_mutex);
+}
+static int keep(int fd, int root, uint64_t *out) {
+  entry *e = malloc(sizeof(*e));
+  if (!e) { close(fd); return ENOMEM; }
+  pthread_mutex_lock(&handles_mutex);
+  if (next_id == UINT64_MAX) {
+    pthread_mutex_unlock(&handles_mutex);
+    free(e); close(fd); return EOVERFLOW;
+  }
+  e->id = next_id++; e->fd = fd; e->root = root; e->active = 0;
+  e->next = handles; handles = e; *out = e->id;
+  pthread_mutex_unlock(&handles_mutex);
+  return 0;
+}
+static int path_copy(const uint8_t *bytes, uint64_t n, int absolute, char **out) {
+  if (!bytes || !n || n >= PATH_MAX || memchr(bytes, 0, (size_t)n)) return EINVAL;
+  if ((bytes[0] == '/') != absolute) return EINVAL;
+  for (uint64_t i = 0; i < n;) {
+    uint32_t c = bytes[i++], min = 0; unsigned more = 0;
+    if (c < 0x80) continue;
+    if (c >= 0xc2 && c <= 0xdf) { c &= 0x1f; more = 1; min = 0x80; }
+    else if (c >= 0xe0 && c <= 0xef) { c &= 0x0f; more = 2; min = 0x800; }
+    else if (c >= 0xf0 && c <= 0xf4) { c &= 7; more = 3; min = 0x10000; }
+    else return EINVAL;
+    if (n - i < more) return EINVAL;
+    while (more--) {
+      uint8_t b = bytes[i++];
+      if ((b & 0xc0) != 0x80) return EINVAL;
+      c = (c << 6) | (b & 0x3f);
+    }
+    if (c < min || c > 0x10ffff || (c >= 0xd800 && c <= 0xdfff)) return EINVAL;
+  }
+  char *s = malloc((size_t)n + 1);
+  if (!s) return ENOMEM;
+  memcpy(s, bytes, (size_t)n); s[n] = 0;
+  if (!absolute) {
+    const char *part = s;
+    for (const char *c = s;; ++c) {
+      if (*c && *c != '/') continue;
+      size_t len = (size_t)(c - part);
+      if (!len || (len == 1 && part[0] == '.') ||
+          (len == 2 && part[0] == '.' && part[1] == '.')) {
+        free(s); return EINVAL;
+      }
+      if (!*c) break;
+      part = c + 1;
+    }
+  }
+  *out = s; return 0;
+}
+int32_t sr_root_open(const uint8_t *bytes, uint64_t n, uint64_t *out) {
+  if (!out) return EINVAL;
+  *out = 0;
+  char *path = NULL;
+  int error = path_copy(bytes, n, 1, &path);
+  if (error) return error;
+  char canonical[PATH_MAX];
+  if (!realpath(path, canonical)) { error = errno; free(path); return error; }
+  free(path);
+  int fd = open(canonical, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (fd < 0) return errno;
+  return keep(fd, 1, out);
+}
+/* Walk from a pinned root; return pinned parent plus final component. */
+static int parent(uint64_t root, const uint8_t *bytes, uint64_t n,
+                  int *out, char **storage, char **leaf) {
+  int error = path_copy(bytes, n, 0, storage);
+  if (error) return error;
+  int fd;
+  error = pin(root, 1, &fd);
+  if (error) { free(*storage); return error; }
+  struct stat root_stat;
+  if (fstat(fd, &root_stat)) {
+    error = errno; unpin(root, fd); free(*storage); return error;
+  }
+  char *part = *storage, *slash;
+  while ((slash = strchr(part, '/'))) {
+    *slash = 0;
+    int child = openat(fd, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    error = child < 0 ? errno : 0;
+    if (!error) {
+      struct stat child_stat;
+      if (fstat(child, &child_stat)) error = errno;
+      else if (child_stat.st_dev != root_stat.st_dev) error = EXDEV;
+      if (error) close(child);
+    }
+    close(fd);
+    if (error) {
+      /* The original descriptor was already closed by this walk. */
+      pthread_mutex_lock(&handles_mutex);
+      for (entry *e = handles; e; e = e->next) {
+        if (e->id == root) { --e->active; break; }
+      }
+      pthread_mutex_unlock(&handles_mutex);
+      free(*storage); return error;
+    }
+    fd = child; part = slash + 1;
+  }
+  *out = fd; *leaf = part; return 0;
+}
+static int checked_stat(int fd, struct stat *s) {
+  if (fstat(fd, s)) return errno;
+  if (!S_ISREG(s->st_mode) && !S_ISDIR(s->st_mode)) return EINVAL;
+  /* A pinned, replaced inode may have nlink==0 and must remain observable. */
+  if (S_ISREG(s->st_mode) && s->st_nlink > 1) return EMLINK;
+  return 0;
+}
+int32_t sr_open(uint64_t root, const uint8_t *bytes, uint64_t n,
+                uint32_t purpose, uint64_t *out) {
+  if (!out) return EINVAL;
+  *out = 0;
+  int flags = O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
+  switch (purpose) {
+    case SR_READ: flags |= O_RDONLY; break;
+    case SR_CREATE_EXCLUSIVE: flags |= O_RDWR | O_CREAT | O_EXCL; break;
+    case SR_LOCK_FILE: flags |= O_RDWR | O_CREAT; break;
+    case SR_DIRECTORY: flags |= O_RDONLY | O_DIRECTORY; break;
+    default: return EINVAL;
+  }
+  char *storage, *leaf; int dir;
+  int error = parent(root, bytes, n, &dir, &storage, &leaf);
+  if (error) return error;
+  int fd = openat(dir, leaf, flags, 0600);
+  error = fd < 0 ? errno : 0;
+  if (!error) {
+    struct stat s, named;
+    error = checked_stat(fd, &s);
+    if (!error && ((purpose == SR_DIRECTORY) != S_ISDIR(s.st_mode))) error = EINVAL;
+    if (!error && fstatat(dir, leaf, &named, AT_SYMLINK_NOFOLLOW)) error = errno;
+    if (!error && (s.st_dev != named.st_dev || s.st_ino != named.st_ino)) error = ESTALE;
+  }
+  unpin(root, dir); free(storage);
+  if (error) { if (fd >= 0) close(fd); return error; }
+  return keep(fd, 0, out);
+}
+int32_t sr_close(uint64_t id) {
+  pthread_mutex_lock(&handles_mutex);
+  entry **p = &handles;
+  while (*p && (*p)->id != id) p = &(*p)->next;
+  entry *e = *p;
+  if (e && e->active) {
+    pthread_mutex_unlock(&handles_mutex); return EBUSY;
+  }
+  if (e) *p = e->next;
+  pthread_mutex_unlock(&handles_mutex);
+  if (!e) return EBADF;
+  /* close is never retried: EINTR does not establish ownership of the FD. */
+  int error = close(e->fd) ? errno : 0;
+  free(e); return error;
+}
+int32_t sr_stat(uint64_t id, sr_identity *out) {
+  if (!out) return EINVAL;
+  memset(out, 0, sizeof(*out));
+  int fd; int error = pin(id, 0, &fd);
+  if (error) return error;
+  struct stat s;
+  error = checked_stat(fd, &s);
+  if (!error) {
+    out->device = (uint64_t)(uint32_t)s.st_dev; out->inode = s.st_ino;
+    out->size = (uint64_t)s.st_size; out->links = s.st_nlink;
+    out->kind = S_ISDIR(s.st_mode) ? SR_DIRECTORY : SR_READ;
+  }
+  unpin(id, fd); return error;
+}
+int32_t sr_matches(uint64_t root, const uint8_t *bytes, uint64_t n, uint64_t id) {
+  uint64_t other;
+  int error = sr_open(root, bytes, n, SR_READ, &other);
+  if (error) return error;
+  sr_identity a, b;
+  error = sr_stat(id, &a);
+  if (!error) error = sr_stat(other, &b);
+  if (!error && (a.device != b.device || a.inode != b.inode)) error = ESTALE;
+  int closed = sr_close(other);
+  return error ? error : closed;
+}
+int32_t sr_read(uint64_t id, uint8_t *buffer, uint64_t n, uint64_t *count) {
+  if (!count || (!buffer && n) || n > SSIZE_MAX) return EINVAL;
+  *count = 0;
+  int fd; int error = pin(id, 0, &fd);
+  if (error) return error;
+  ssize_t got;
+  do { got = read(fd, buffer, (size_t)n); } while (got < 0 && errno == EINTR);
+  error = got < 0 ? errno : 0;
+  if (!error) *count = (uint64_t)got;
+  unpin(id, fd); return error;
+}
+int32_t sr_write(uint64_t id, const uint8_t *buffer, uint64_t n) {
+  if ((!buffer && n) || n > SSIZE_MAX) return EINVAL;
+  int fd; int error = pin(id, 0, &fd);
+  if (error) return error;
+  uint64_t done = 0;
+  while (done < n) {
+    ssize_t put = write(fd, buffer + done, (size_t)(n - done));
+    if (put < 0 && errno == EINTR) continue;
+    if (put <= 0) { error = put < 0 ? errno : EIO; break; }
+    done += (uint64_t)put;
+  }
+  unpin(id, fd); return error;
+}
+int32_t sr_sync(uint64_t id) {
+  int fd; int error = pin(id, 0, &fd);
+  if (error) return error;
+  struct stat s;
+  error = checked_stat(fd, &s);
+  if (!error) {
+    int r; do { r = fsync(fd); } while (r && errno == EINTR);
+    if (r) error = errno;
+    if (!error && S_ISREG(s.st_mode)) {
+      do { r = SR_FULL_SYNC(fd); } while (r && errno == EINTR);
+      if (r) error = errno; /* no capability downgrade */
+    }
+  }
+  unpin(id, fd); return error;
+}
+int32_t sr_range(uint64_t id, uint32_t offset, uint32_t mode) {
+  if (offset > 2 || mode > SR_EXCLUSIVE) return EINVAL;
+  int fd; int error = pin(id, 0, &fd);
+  if (error) return error;
+  struct flock lock = {0};
+  lock.l_type = mode == SR_UNLOCK ? F_UNLCK : mode == SR_SHARED ? F_RDLCK : F_WRLCK;
+  lock.l_whence = SEEK_SET; lock.l_start = offset; lock.l_len = 1;
+  int r; do { r = fcntl(fd, F_OFD_SETLK, &lock); } while (r && errno == EINTR);
+  error = r ? errno : 0;
+  unpin(id, fd); return error;
+}
+int32_t sr_mkdir(uint64_t root, const uint8_t *bytes, uint64_t n) {
+  char *storage, *leaf; int dir;
+  int error = parent(root, bytes, n, &dir, &storage, &leaf);
+  if (error) return error;
+  if (mkdirat(dir, leaf, 0700)) error = errno;
+  if (!error && fsync(dir)) error = errno;
+  unpin(root, dir); free(storage); return error;
+}
+static int check_leaf(int dir, const char *leaf, int missing) {
+  struct stat s;
+  if (fstatat(dir, leaf, &s, AT_SYMLINK_NOFOLLOW)) return missing && errno == ENOENT ? 0 : errno;
+  if (!S_ISREG(s.st_mode)) return EINVAL;
+  return s.st_nlink != 1 ? EMLINK : 0;
+}
+int32_t sr_rename(uint64_t root, const uint8_t *from, uint64_t fn,
+                  const uint8_t *to, uint64_t tn) {
+  char *a, *al, *b, *bl; int ad, bd;
+  int error = parent(root, from, fn, &ad, &a, &al);
+  if (error) return error;
+  error = parent(root, to, tn, &bd, &b, &bl);
+  if (!error) {
+    error = check_leaf(ad, al, 0);
+    if (!error) error = check_leaf(bd, bl, 1);
+    if (!error && renameat(ad, al, bd, bl)) error = errno;
+    if (!error && fsync(bd)) error = errno;
+    if (!error && fsync(ad)) error = errno;
+    unpin(root, bd); free(b);
+  }
+  unpin(root, ad); free(a); return error;
+}
+int32_t sr_unlink(uint64_t root, const uint8_t *bytes, uint64_t n) {
+  char *storage, *leaf; int dir;
+  int error = parent(root, bytes, n, &dir, &storage, &leaf);
+  if (error) return error;
+  error = check_leaf(dir, leaf, 0);
+  if (!error && unlinkat(dir, leaf, 0)) error = errno;
+  if (!error && fsync(dir)) error = errno;
+  unpin(root, dir); free(storage); return error;
+}

@@ -27,6 +27,10 @@ Implicit engine의 앱 채널 messenger는 `engineBridge.applicationRegistrar.me
 
 ## 코드 대조 정정
 
+- S1의 Darwin 파일 코어는 `packages/app_file_storage/native/sr_storage.c`이며 SDK가 stat/flock·open/fcntl ABI를 컴파일한다. root에서만 alias를 해소하고, 하위 경로는 no-follow openat으로 걷는다. opaque handle을 사용하며 OFD 3개 range, exclusive-create, fullfsync, renameat 및 directory fsync를 제공한다. 이 코어는 아직 제품 타깃에 링크하지 않았다.
+- `darwin_file_io.dart`는 같은 코어를 IO worker에서 호출하는 준비 단계 드라이버다. Mac은 명시적 dylib 경로, 향후 iOS는 process symbols를 사용한다. 기존 DatabaseStorage/DatabaseFiles/PosixIo의 dispatch는 그대로다. 이 드라이버만으로 DB를 열면 안 된다. 공용 owner coordinator·reservation/receipt·detach barrier·quarantine/첫 생성 검사·파일 보호 속성을 연결한 뒤 facade 선택을 바꿔야 한다.
+- 네이티브 시험 재현: `sh packages/app_file_storage/native/test/run_host.sh`, 의존성 준비 후 `sh packages/app_file_storage/native/test/run_dart_host.sh`, boot된 Intel 시뮬레이터에서 `sh packages/app_file_storage/native/test/run_simulator.sh <UUID>`. simulator runner는 별도 실행 파일이므로 Flutter 제품 sandbox/engine/AOT 검증을 대신하지 않는다. iOS15 object compile도 최소 OS 실행을 증명하지 않는다.
+
 - “공유 위치 인자 없으면 iPad에서 항상 크래시”라는 사전 조사와 달리 설치된 `share_plus 13.3.1`의 iOS 코드는 빈 origin에 화면 중앙 앵커를 제공한다. 앱 호출부에는 명시적 앵커가 없다. phase 0의 합성 텍스트 공유에서 iPad 시트 표시를 확인했다. 실제 파일과 호출 화면별 UX는 별도 확인한다.
 - 두 로컬 플러그인의 iOS 선언 부재는 시뮬레이터 컴파일 자체를 막지 않는다. 실행 시 채널 공백과 Linux 경로가 문제다.
 - Mac 호스트 저장 시험은 Linux 전용 `/proc/self/fd`, `libc.so.6`, 임시 경로의 심볼릭 링크 가정 때문에 실패할 수 있다. 이를 통과시키려고 제품 무결성 검사를 완화하지 않는다.

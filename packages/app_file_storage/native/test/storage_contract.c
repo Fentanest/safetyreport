@@ -1,0 +1,215 @@
+/* Standalone Darwin contract harness, synthetic data only. Include the same
+ * production core with syscall fault seams confined to this translation unit. */
+#include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+static int write_fault, sync_fault, rename_fault, full_sync_fault;
+static pthread_mutex_t test_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t test_condition = PTHREAD_COND_INITIALIZER;
+static int paused, resume_write;
+static ssize_t test_write(int fd, const void *p, size_t n) {
+  if (write_fault == 5) {
+    pthread_mutex_lock(&test_mutex);
+    paused = 1; pthread_cond_broadcast(&test_condition);
+    while (!resume_write) pthread_cond_wait(&test_condition, &test_mutex);
+    pthread_mutex_unlock(&test_mutex);
+  }
+  if (write_fault == 1) { write_fault = 2; errno = EINTR; return -1; }
+  if (write_fault == 2 && n > 3) n = 3;
+  if (write_fault == 3) { errno = ENOSPC; return -1; }
+  if (write_fault == 4) return 0;
+  return write(fd, p, n);
+}
+static int test_sync(int fd) {
+  if (sync_fault) { errno = EIO; return -1; }
+  return fsync(fd);
+}
+static int test_rename(int ad, const char *a, int bd, const char *b) {
+  if (rename_fault) { errno = EXDEV; return -1; }
+  return renameat(ad, a, bd, b);
+}
+static int test_full_sync(int fd) {
+  if (full_sync_fault) { errno = ENOTSUP; return -1; }
+  return fcntl(fd, F_FULLFSYNC);
+}
+#define SR_FULL_SYNC(fd) test_full_sync(fd)
+#define write test_write
+#define fsync test_sync
+#define renameat test_rename
+#include "../sr_storage.c"
+#undef write
+#undef fsync
+#undef renameat
+
+#define BYTES(s) (const uint8_t *)(s), strlen(s)
+#define OK(call) do { int result = (call); if (result) { \
+  fprintf(stderr, "%s:%d %s errno=%d\n", __FILE__, __LINE__, #call, result); abort(); \
+} } while (0)
+static uint64_t open_file(uint64_t root, const char *name, uint32_t purpose) {
+  uint64_t h; OK(sr_open(root, BYTES(name), purpose, &h)); return h;
+}
+static void busy(int error) { assert(error == EAGAIN || error == EACCES); }
+static void *writer_thread(void *arg) {
+  uint64_t *id = arg; OK(sr_write(*id, BYTES("worker"))); return NULL;
+}
+/* Independent observation: never ask the product handle registry whether an
+ * inode is still open, including an unlinked FD where F_GETPATH may fail. */
+static int observed_fds(sr_identity identity) {
+  int found = 0, limit = getdtablesize();
+  for (int fd = 0; fd < limit; ++fd) {
+    struct stat s;
+    if (!fstat(fd, &s) && (uint64_t)(uint32_t)s.st_dev == identity.device &&
+        s.st_ino == identity.inode) ++found;
+  }
+  return found;
+}
+
+int main(void) {
+  char template[] = "/tmp/sr-storage-contract-XXXXXX";
+  char *path = mkdtemp(template); assert(path);
+  uint64_t root; OK(sr_root_open(BYTES(path), &root));
+  assert(sr_storage_abi_version() == 1);
+  assert(sizeof(sr_identity) == 40);
+  uint64_t h = 17;
+  const char *invalid[] = {"", "/absolute", "../a", "a/..", "./a", "a//b", "a/"};
+  for (size_t i = 0; i < sizeof(invalid)/sizeof(*invalid); ++i) {
+    assert(sr_open(root, BYTES(invalid[i]), SR_READ, &h) == EINVAL); assert(h == 0);
+  }
+  assert(sr_open(root, (const uint8_t *)"a\0b", 3, SR_READ, &h) == EINVAL);
+  assert(sr_open(root, (const uint8_t *)"\xc0\xaf", 2, SR_READ, &h) == EINVAL);
+  assert(sr_open(root, (const uint8_t *)"\xed\xa0\x80", 3, SR_READ, &h) == EINVAL);
+  assert(sr_root_open(BYTES("relative"), &h) == EINVAL);
+  puts("PASS ABI / NUL / relative path policy / trusted root alias");
+
+  OK(sr_mkdir(root, BYTES("nested")));
+  uint64_t file = open_file(root, "nested/data", SR_CREATE_EXCLUSIVE);
+  assert(sr_open(root, BYTES("nested/data"), SR_CREATE_EXCLUSIVE, &h) == EEXIST);
+  write_fault = 1; OK(sr_write(file, BYTES("synthetic 한글\n"))); write_fault = 0;
+  OK(sr_sync(file));
+  sr_identity original; OK(sr_stat(file, &original));
+  assert(original.size == strlen("synthetic 한글\n") && original.links == 1);
+  OK(sr_matches(root, BYTES("nested/data"), file));
+  uint64_t reader = open_file(root, "nested/data", SR_READ);
+  uint8_t data[128]; uint64_t count;
+  OK(sr_read(reader, data, sizeof(data), &count));
+  assert(count == original.size && !memcmp(data, "synthetic 한글\n", count));
+  OK(sr_read(reader, data, sizeof(data), &count)); assert(count == 0);
+  OK(sr_close(reader)); assert(sr_close(reader) == EBADF);
+  assert(sr_stat(reader, &original) == EBADF);
+  puts("PASS checked FD / short write / EINTR / UTF-8 bytes / EOF / stale handle");
+
+  write_fault = 3; assert(sr_write(file, BYTES("x")) == ENOSPC);
+  write_fault = 4; assert(sr_write(file, BYTES("x")) == EIO); write_fault = 0;
+  sync_fault = 1; assert(sr_sync(file) == EIO); sync_fault = 0;
+  full_sync_fault = 1; assert(sr_sync(file) == ENOTSUP); full_sync_fault = 0;
+  OK(sr_sync(file)); OK(sr_sync(root));
+  puts("PASS ENOSPC / zero write / sync failure / FULLFSYNC unsupported fails closed / directory fsync");
+
+  uint64_t worker_file = open_file(root, "worker", SR_CREATE_EXCLUSIVE);
+  pthread_t thread; write_fault = 5;
+  assert(pthread_create(&thread, NULL, writer_thread, &worker_file) == 0);
+  pthread_mutex_lock(&test_mutex);
+  while (!paused) pthread_cond_wait(&test_condition, &test_mutex);
+  pthread_mutex_unlock(&test_mutex);
+  assert(sr_close(worker_file) == EBUSY);
+  pthread_mutex_lock(&test_mutex);
+  resume_write = 1; pthread_cond_broadcast(&test_condition);
+  pthread_mutex_unlock(&test_mutex);
+  assert(pthread_join(thread, NULL) == 0); write_fault = 0;
+  OK(sr_close(worker_file)); OK(sr_unlink(root, BYTES("worker")));
+  puts("PASS concurrent IO keeps handle alive / close refuses before IO completion");
+
+  char link_path[PATH_MAX], data_path[PATH_MAX], nested[PATH_MAX];
+  snprintf(link_path, sizeof(link_path), "%s/link", path);
+  snprintf(data_path, sizeof(data_path), "%s/nested/data", path);
+  snprintf(nested, sizeof(nested), "%s/nested", path);
+  assert(symlink(nested, link_path) == 0);
+  assert(sr_open(root, BYTES("link/data"), SR_READ, &h) != 0);
+  assert(unlink(link_path) == 0);
+  assert(symlink(data_path, link_path) == 0);
+  assert(sr_open(root, BYTES("link"), SR_READ, &h) != 0);
+  assert(sr_unlink(root, BYTES("link")) == EINVAL);
+  assert(unlink(link_path) == 0);
+  assert(link(data_path, link_path) == 0);
+  assert(sr_open(root, BYTES("nested/data"), SR_LOCK_FILE, &h) == EMLINK);
+  assert(unlink(link_path) == 0);
+  assert(mkfifo(link_path, 0600) == 0);
+  assert(sr_open(root, BYTES("link"), SR_READ, &h) == EINVAL);
+  assert(unlink(link_path) == 0);
+  puts("PASS descendant symlink / final symlink / hard link / FIFO rejection");
+
+  uint64_t replacement = open_file(root, "new", SR_CREATE_EXCLUSIVE);
+  OK(sr_write(replacement, BYTES("replacement"))); OK(sr_sync(replacement));
+  rename_fault = 1;
+  assert(sr_rename(root, BYTES("new"), BYTES("nested/data")) == EXDEV);
+  rename_fault = 0;
+  OK(sr_matches(root, BYTES("nested/data"), file));
+  OK(sr_matches(root, BYTES("new"), replacement));
+  OK(sr_rename(root, BYTES("new"), BYTES("nested/data")));
+  assert(sr_matches(root, BYTES("nested/data"), file) == ESTALE);
+  sr_identity unlinked; OK(sr_stat(file, &unlinked)); assert(unlinked.links == 0);
+  assert(observed_fds(unlinked) == 1);
+  OK(sr_matches(root, BYTES("nested/data"), replacement));
+  OK(sr_close(replacement)); OK(sr_close(file));
+  assert(observed_fds(unlinked) == 0);
+  puts("PASS EXDEV preserves both files / atomic replacement / independent unlinked FD observation");
+
+  uint64_t a = open_file(root, "persistent.lock", SR_LOCK_FILE);
+  uint64_t b = open_file(root, "persistent.lock", SR_LOCK_FILE);
+  uint64_t c = open_file(root, "persistent.lock", SR_LOCK_FILE);
+  for (uint32_t range = 0; range <= 2; ++range) {
+    OK(sr_range(a, range, SR_SHARED)); OK(sr_range(b, range, SR_SHARED));
+    busy(sr_range(c, range, SR_EXCLUSIVE));
+    uint64_t unrelated = open_file(root, "persistent.lock", SR_LOCK_FILE);
+    OK(sr_close(unrelated)); busy(sr_range(c, range, SR_EXCLUSIVE));
+    OK(sr_range(a, range, SR_UNLOCK)); busy(sr_range(c, range, SR_EXCLUSIVE));
+    OK(sr_range(b, range, SR_UNLOCK)); OK(sr_range(c, range, SR_EXCLUSIVE));
+    OK(sr_range(c, range, SR_UNLOCK));
+  }
+  OK(sr_range(a, 1, SR_EXCLUSIVE));
+  pid_t pid = fork(); assert(pid >= 0);
+  if (pid == 0) {
+    /* Inherited descriptor shares A's OFD; close that reference first. */
+    OK(sr_close(a));
+    uint64_t child = open_file(root, "persistent.lock", SR_LOCK_FILE);
+    busy(sr_range(child, 1, SR_EXCLUSIVE)); OK(sr_close(child)); _exit(0);
+  }
+  int status; assert(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  OK(sr_close(a)); OK(sr_range(c, 1, SR_EXCLUSIVE));
+  OK(sr_close(b)); OK(sr_close(c));
+  uint64_t persistent = open_file(root, "persistent.lock", SR_READ); OK(sr_close(persistent));
+  puts("PASS three OFD ranges / independent opens / unrelated close / process conflict / owner close");
+
+  int signal_pipe[2]; assert(pipe(signal_pipe) == 0);
+  pid = fork(); assert(pid >= 0);
+  if (!pid) {
+    close(signal_pipe[0]);
+    uint64_t child = open_file(root, "persistent.lock", SR_LOCK_FILE);
+    OK(sr_range(child, 1, SR_EXCLUSIVE));
+    assert(write(signal_pipe[1], "r", 1) == 1);
+    for (;;) pause();
+  }
+  close(signal_pipe[1]); char ready;
+  assert(read(signal_pipe[0], &ready, 1) == 1); close(signal_pipe[0]);
+  uint64_t survivor = open_file(root, "persistent.lock", SR_LOCK_FILE);
+  busy(sr_range(survivor, 1, SR_EXCLUSIVE));
+  assert(kill(pid, SIGKILL) == 0);
+  assert(waitpid(pid, &status, 0) == pid && WIFSIGNALED(status));
+  OK(sr_range(survivor, 1, SR_EXCLUSIVE)); OK(sr_close(survivor));
+  puts("PASS real child SIGKILL releases only its OFD / subsequent acquisition");
+
+  OK(sr_unlink(root, BYTES("persistent.lock")));
+  OK(sr_unlink(root, BYTES("nested/data")));
+  OK(sr_close(root));
+  assert(rmdir(nested) == 0 && rmdir(path) == 0);
+  puts("PASS cleanup / all native host contracts");
+  return 0;
+}
