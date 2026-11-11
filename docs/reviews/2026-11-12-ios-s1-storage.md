@@ -128,3 +128,6 @@ python3 tool/ios_s1/capture_demo.py --device C6CB8F44-CE1C-4DF4-8A0C-606027DB788
 r5 첫 재실행은 `prepare`에서 90초 timeout이었다. Runner의 실제 화면은 전용 fixture였고 sample은 정상 event loop이며 U/재귀가 아니었다. unified log의 `Unhandled Exception: Bad state: fixture case id`로 Dart 환경 조회의 시험 설정 누락을 확인했다(`r5-runner-unified.log`, `r5-runner-sample.txt`, `r5-prepare.png`). 전용 Dart 진입점은 libc getenv로 설정을 읽도록 수정했다. 이후 재빌드/재실행 중이며 이 실패를 성공·skip으로 세지 않는다. Android/Linux/SQLite 121파일 hash는 r5에서도 동일하다(`r5-platform-bytes.json`).
 
 종료 stall 보고서를 spindump로 읽기 변환한 `r5-shutdown-stall.txt`도 보존했다. shutdown 당시의 샘플이며 05:16 최초 멈춤의 인과관계를 특정하는 증거로 삼지 않는다.
+
+
+r5 두 번째 실행은 journal_sync/prepared/deactivated **3 PASS** 후 publishing의 prepare 결과 쓰기와 host unlink 경쟁으로 중단했다(`simulator-kills-r5-second.log`, `r5-kills-partial-before-ack.json`). 결과 파일이 읽힌 시점에도 checked write의 matches가 남아 있을 수 있으므로, runFixture의 모든 await가 끝난 후 시험 전용 완료 표식을 기록하고 host가 이를 기다리도록 수정했다. 제품 matches 검사 자체는 유지한다. 수정 뒤 전체 재실행은 `simulator-kills-r5-third.log`다.

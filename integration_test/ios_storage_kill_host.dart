@@ -427,4 +427,10 @@ Future<void> main() async {
   }
   final root = await PrivateFiles.ensureDirectory(Directory(path));
   await runFixture(root, command, phase);
+  // The host must not unlink a result merely because its bytes became visible:
+  // checked writeBytes still has fsync/matches/parent-sync work to finish.
+  await File('${root.path}/$command.done').writeAsString(
+    jsonEncode({'command': command, 'completed': true}),
+    flush: true,
+  );
 }

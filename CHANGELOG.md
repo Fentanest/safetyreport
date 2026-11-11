@@ -1,3 +1,8 @@
+## 2026-11-12 — IOS-S1 외부 시험 완료 ACK
+
+- 외부 kill 첫 3경계는 실제 SIGKILL·복구·무결성·카나리아를 통과했다. 네 번째 prepare에서는 실행기가 결과 bytes를 관측하자마자 파일을 지워 아직 수행 중인 제품 matches 검사를 실패시키는 경쟁을 확인했다.
+- 시험은 runFixture의 모든 checked 쓰기가 반환한 뒤 별도 완료 표식을 남기며, host는 이 표식까지 기다린 뒤 결과를 소비한다. 제품 IO·검사·복구 조건은 바꾸지 않았다. 전체 14경계 재실행 중이다.
+
 ## 2026-11-12 — IOS-S1 외부 kill 시험 설정 전달
 
 - 재부팅 뒤 첫 prepare 실행이 fixture case id 오류로 실패한 것을 Simulator unified log에서 확인했다. 전용 시험 진입점의 simctl launch 설정을 libc getenv로 읽도록 바꿨다. 제품 파일·무결성 assertions는 변경하지 않았다. 해당 Dart analyze 지적0, 새 runtime 검증은 진행 중이다.

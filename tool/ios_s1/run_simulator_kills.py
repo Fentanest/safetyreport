@@ -153,6 +153,7 @@ def main():
         result_file = fixture / 'result.json'
         print(f'{phase}: prepare', flush=True)
         launch(args.device, dylib, case_id, phase, 'prepare')
+        wait_json(fixture / 'prepare.done', result=result_file)
         prepared = wait_json(result_file)
         if prepared != {'command': 'prepare', 'ok': True}:
             raise RuntimeError(json.dumps(prepared, ensure_ascii=False))
@@ -168,6 +169,7 @@ def main():
         kill_exact_test_app(pid, installed)
         print(f'{phase}: actual SIGKILL pid={pid}, native_gate={gate["native"]}', flush=True)
         launch(args.device, dylib, case_id, phase, 'recover')
+        wait_json(fixture / 'recover.done', result=result_file)
         recovered = wait_json(result_file)
         expected = 'old' if phase in OLD else 'new'
         if not recovered.get('ok') or recovered.get('winner') != expected:
