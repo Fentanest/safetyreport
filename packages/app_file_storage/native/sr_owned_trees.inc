@@ -236,8 +236,8 @@ int32_t sr_tree_begin(uint64_t owner,uint64_t root,const uint8_t *path,uint64_t 
     }
   }
   if(!error) {
-    const char *scope=(mode==1 || mode==4) && t?t->path:name;
-    g->directory=mode!=4 || t!=NULL;
+    const char *scope=mode==1 && t?t->path:name;
+    g->directory=mode!=4;
     g->path=strdup(scope);if(!g->path) error=ENOMEM;
     g->root_device=ri.device;g->root_inode=ri.inode;g->owner=owner;g->mode=(int)mode;
   }

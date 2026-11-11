@@ -541,7 +541,15 @@ final class DarwinStoragePlatform implements StoragePlatform {
       () async => DarwinFileIo.openRoot(root.canonical, owner: await _owner()),
     );
     try {
-      return await loading;
+      final io = await loading;
+      if (io.isClosed) {
+        await io.waitForExitReceipt();
+        if (identical(_workers[root.canonical], loading)) {
+          _workers.remove(root.canonical);
+        }
+        return await _worker(root);
+      }
+      return io;
     } catch (_) {
       if (identical(_workers[root.canonical], loading)) {
         _workers.remove(root.canonical);

@@ -7,6 +7,7 @@ import 'package:ffi/ffi.dart';
 import 'package:app_file_storage/src/darwin_file_io.dart';
 import 'package:app_file_storage/src/darwin_worker_observer.dart';
 import 'package:app_file_storage/src/darwin_worker_names_host.dart';
+import 'package:app_file_storage/src/darwin_tree_scope.dart';
 import 'dart_coordinator_contract.dart' show CoordinatorProbe, require;
 
 Future<void> _abruptWorker(List<Object?> args) async {
@@ -113,6 +114,55 @@ Future<void> _creator(List<Object?> args) async {
     hostLibraryPath: library,
     owner: owner,
   );
+  final tree =
+      await io.coordinate(owner, 'treeCreate', {
+            'parent': '',
+            'prefix': 'ffi-tree-',
+            'database': true,
+          })
+          as String;
+  final permit =
+      await io.coordinate(owner, 'treeBegin', {
+            'path': '$tree/input.db',
+            'mode': 1,
+            'held': <int>[],
+          })
+          as int;
+  require(permit != 0, 'native tree permit');
+  try {
+    await io.open('$tree/input.db', DarwinFileIo.createExclusive);
+    throw StateError('tree allowed unpermitted IO');
+  } on DarwinStorageException catch (e) {
+    require(e.kind == 1, 'native gate reports Busy');
+  }
+  await withDarwinTreePermit(permit, () async {
+    await io.coordinate(owner, 'treeCheck', {
+      'path': '$tree/input.db',
+      'held': darwinTreePermits,
+      'private': false,
+    });
+    final staged = await io.open(
+      '$tree/input.db',
+      DarwinFileIo.createExclusive,
+    );
+    try {
+      await io.write(staged, Uint8List.fromList([42, 0, 255]));
+      await io.sync(staged);
+    } finally {
+      await io.close(staged);
+    }
+  });
+  await io.coordinate(owner, 'treeEnd', {'permit': permit});
+  final cleanup =
+      await io.coordinate(owner, 'treeBegin', {
+            'path': tree,
+            'mode': 2,
+            'held': <int>[],
+          })
+          as int;
+  await io.coordinate(owner, 'treeRemove', {'path': tree, 'permit': cleanup});
+  await io.coordinate(owner, 'treeEnd', {'permit': cleanup});
+  require(!await Directory('$root/$tree').exists(), 'native tree removed');
   final h = await io.open('orphan', DarwinFileIo.createExclusive);
   await io.write(h, Uint8List.fromList([0, 255, 42]));
   await io.sync(h);

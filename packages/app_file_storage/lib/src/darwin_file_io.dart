@@ -10,6 +10,8 @@ import 'package:ffi/ffi.dart';
 import 'durable_file_io.dart';
 import 'darwin_coordinator_native.dart';
 import 'darwin_worker_observer.dart';
+import 'darwin_tree_scope.dart';
+import 'darwin_tree_native.dart';
 
 /// File-layer error only. The owner coordinator must interpret contention in
 /// context; EACCES from a path operation is not automatically a busy lease.
@@ -62,6 +64,14 @@ class DarwinFileIo implements DurableFileIo {
   final _pending = <ReceivePort>{};
   final _terminated = Completer<void>();
   bool _closed = false;
+  bool get isClosed => _closed;
+  Future<void> waitForExitReceipt() async {
+    await _terminated.future;
+    if (_exitError != null) {
+      throw StateError('file_worker_close_unproven:$_exitError');
+    }
+  }
+
   static const readOnly = 1, createExclusive = 2, lockFile = 3, directory = 4;
 
   static Future<DarwinFileIo> openRoot(
@@ -145,7 +155,7 @@ class DarwinFileIo implements DurableFileIo {
   Future<Object?> _call(String op, List<Object?> arguments) async {
     if (_closed) throw StateError('storage_closed');
     final reply = ReceivePort();
-    _port.send([reply.sendPort, op, arguments]);
+    _port.send([reply.sendPort, op, arguments, darwinTreePermits]);
     try {
       _pending.add(reply);
       final message = await reply.first;
@@ -257,11 +267,15 @@ void _worker(List<Object?> args) {
     final root = native.root(args[1]! as String);
     final files = <int>{};
     final coordinator = DarwinCoordinatorNative(native.lib, root);
+    final trees = DarwinTreeNative(native.lib, root);
     ready.send(receive.sendPort);
     receive.listen((dynamic message) {
       final request = message as List;
       final reply = request[0] as SendPort?;
       final op = request[1] as String, a = request[2] as List;
+      native.permits = request.length > 3
+          ? (request[3] as List).cast<int>()
+          : const [];
       try {
         Object? value;
         if (!{'close', 'dispose', 'quiesce'}.contains(op)) {
@@ -297,11 +311,11 @@ void _worker(List<Object?> args) {
           case 'statRoot':
             value = native.identity(root);
           case 'coordinator':
-            value = coordinator.call(
-              a[0] as int,
-              a[1] as String,
-              (a[2] as Map).cast<String, Object?>(),
-            );
+            final method = a[1] as String,
+                args = (a[2] as Map).cast<String, Object?>();
+            value = (method.startsWith('tree') || method.startsWith('activity'))
+                ? trees.call(a[0] as int, method, args)
+                : coordinator.call(a[0] as int, method, args);
           case 'open':
             final h = native.open(root, a[0] as String, a[1] as int);
             files.add(h);
@@ -381,6 +395,19 @@ class _Native {
   }
   final DynamicLibrary lib;
   final int? worker;
+  List<int> permits = const [];
+  T withPermits<T>(T Function(Pointer<Uint64>, int) body) {
+    final out = calloc<Uint64>(permits.isEmpty ? 1 : permits.length);
+    try {
+      for (var i = 0; i < permits.length; i++) {
+        out[i] = permits[i];
+      }
+      return body(out, permits.length);
+    } finally {
+      calloc.free(out);
+    }
+  }
+
   late final _close = lib
       .lookupFunction<Int32 Function(Uint64), int Function(int)>('sr_close');
   int close(int handle) => worker == null
@@ -446,19 +473,41 @@ class _Native {
     final out = calloc<Uint64>();
     try {
       if (worker != null) {
-        check(
-          lib.lookupFunction<
-            Int32 Function(
-              Uint64,
-              Uint64,
-              Pointer<Uint8>,
-              Uint64,
-              Uint32,
-              Pointer<Uint64>,
+        withPermits((ids, count) {
+          check(
+            lib.lookupFunction<
+              Int32 Function(
+                Uint64,
+                Uint64,
+                Pointer<Uint8>,
+                Uint64,
+                Uint32,
+                Pointer<Uint64>,
+                Uint64,
+                Pointer<Uint64>,
+              ),
+              int Function(
+                int,
+                int,
+                Pointer<Uint8>,
+                int,
+                int,
+                Pointer<Uint64>,
+                int,
+                Pointer<Uint64>,
+              )
+            >('sr_io_worker_open_permitted')(
+              worker!,
+              root,
+              p,
+              n,
+              purpose,
+              ids,
+              count,
+              out,
             ),
-            int Function(int, int, Pointer<Uint8>, int, int, Pointer<Uint64>)
-          >('sr_io_worker_open')(worker!, root, p, n, purpose, out),
-        );
+          );
+        });
       } else {
         check(
           lib.lookupFunction<
@@ -549,6 +598,47 @@ class _Native {
     );
   });
   void pathOp(String op, int root, String path) => _path(path, (p, n) {
+    if (worker != null) {
+      withPermits((ids, count) {
+        check(
+          lib.lookupFunction<
+            Int32 Function(
+              Uint64,
+              Uint64,
+              Uint32,
+              Pointer<Uint8>,
+              Uint64,
+              Pointer<Uint8>,
+              Uint64,
+              Pointer<Uint64>,
+              Uint64,
+            ),
+            int Function(
+              int,
+              int,
+              int,
+              Pointer<Uint8>,
+              int,
+              Pointer<Uint8>,
+              int,
+              Pointer<Uint64>,
+              int,
+            )
+          >('sr_io_worker_path')(
+            worker!,
+            root,
+            op == 'mkdir' ? 1 : 2,
+            p,
+            n,
+            nullptr,
+            0,
+            ids,
+            count,
+          ),
+        );
+      });
+      return;
+    }
     check(
       lib.lookupFunction<
         Int32 Function(Uint64, Pointer<Uint8>, Uint64),
@@ -559,6 +649,37 @@ class _Native {
   void rename(int root, String from, String to) => _path(
     from,
     (a, an) => _path(to, (b, bn) {
+      if (worker != null) {
+        withPermits((ids, count) {
+          check(
+            lib.lookupFunction<
+              Int32 Function(
+                Uint64,
+                Uint64,
+                Uint32,
+                Pointer<Uint8>,
+                Uint64,
+                Pointer<Uint8>,
+                Uint64,
+                Pointer<Uint64>,
+                Uint64,
+              ),
+              int Function(
+                int,
+                int,
+                int,
+                Pointer<Uint8>,
+                int,
+                Pointer<Uint8>,
+                int,
+                Pointer<Uint64>,
+                int,
+              )
+            >('sr_io_worker_path')(worker!, root, 3, a, an, b, bn, ids, count),
+          );
+        });
+        return;
+      }
       check(
         lib.lookupFunction<
           Int32 Function(

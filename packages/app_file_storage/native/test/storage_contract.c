@@ -203,6 +203,8 @@ static void root_name_contract(uint64_t root, const char *path) {
   assert(rename(original, moved) == 0);
   assert(sr_open(pinned, BYTES("must-not-create"), SR_CREATE_EXCLUSIVE, &denied) == ESTALE);
   assert(mkdir(original, 0700) == 0);
+  uint64_t replacement_root=0;
+  assert(sr_root_open(BYTES(original),&replacement_root)==ESTALE && !replacement_root);
   assert(sr_open(pinned, BYTES("must-not-create"), SR_CREATE_EXCLUSIVE, &denied) == ESTALE);
   OK(sr_close(pinned));
   assert(rmdir(original) == 0 && rmdir(moved) == 0);

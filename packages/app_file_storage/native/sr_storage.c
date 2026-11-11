@@ -42,6 +42,12 @@ typedef struct sr_handle_entry {
   uint64_t active;
   struct sr_handle_entry *next;
 } sr_handle_entry;
+typedef struct sr_root_binding {
+  char *path;
+  dev_t device;ino_t inode;
+  struct sr_root_binding *next;
+} sr_root_binding;
+static sr_root_binding *root_bindings;
 static pthread_mutex_t handles_mutex = PTHREAD_MUTEX_INITIALIZER;
 static sr_handle_entry *handles;
 static uint64_t next_id = 1;
@@ -131,6 +137,25 @@ static int keep(int fd, int root, uint64_t *out) {
     if (!e->root_name) { free(e); checked_close(fd); return ENOMEM; }
   }
   pthread_mutex_lock(&handles_mutex);
+  if(root) {
+    struct stat identity;
+    int error=fstat(fd,&identity)?errno:0;
+    sr_root_binding *b=root_bindings;
+    while(b && strcmp(b->path,e->root_name))b=b->next;
+    if(!error && b && (b->device!=identity.st_dev || b->inode!=identity.st_ino))error=ESTALE;
+    if(!error && !b) {
+      b=calloc(1,sizeof(*b));
+      if(!b)error=ENOMEM;
+      else {
+        b->path=strdup(e->root_name);
+        if(!b->path){free(b);error=ENOMEM;}
+        else {b->device=identity.st_dev;b->inode=identity.st_ino;b->next=root_bindings;root_bindings=b;}
+      }
+    }
+    if(error) {
+      pthread_mutex_unlock(&handles_mutex);free(e->root_name);free(e);checked_close(fd);return error;
+    }
+  }
   if (next_id == UINT64_MAX) {
     pthread_mutex_unlock(&handles_mutex);
     free(e->root_name); free(e); checked_close(fd); return EOVERFLOW;
