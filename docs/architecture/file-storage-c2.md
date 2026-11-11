@@ -196,3 +196,9 @@ connection이 사라진 뒤 1 배타, activity는 connection 아래 range 2를 �
 실제 SQLite close receipt, orphan claim/adopt, quarantine/첫 생성 검증은
 제품 DB open 차단을 해제하기 전에 연결해야 한다. 죽은 IO worker의 checked
 handle 정리도 아직 이 ticket 도구가 증명하는 범위가 아니다.
+
+제품 `DarwinStoragePlatform`의 identity와 `_DarwinFiles`의 각 공개 작업은
+환경에서 확인한 해당 engine의 owner ID로 `DarwinOwnerBarrier.run`을 호출한다.
+ticket은 비동기 검증·worker IO·최종 close까지 유지된다. 입구가 닫힌 owner는
+새 작업을 접수하지 못한다. 이 범위는 file-operation barrier이며 장기간 열린
+SQLite connection이나 비정상 종료 worker의 잔여 FD에 대한 close receipt는 아니다.

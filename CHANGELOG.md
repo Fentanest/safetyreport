@@ -1,3 +1,8 @@
+## 2026-11-12 — IOS-S1 제품 파일 작업 admission 연결 (S1b 진행)
+
+- Darwin 제품의 identity와 모든 파일 커널 작업을 native owner ticket으로 감쌌다. 비동기 IO 전체가 끝날 때 완료하며 오류 경로도 ticket을 반환한다. bulk IO는 기존 worker에서 수행한다. SQLite lease/close receipt를 대신하지 않으며 실제 DB open 거절은 유지한다.
+- 제품 iPad simulator 4개 계약, Mac C의 4개 동시 thread·공유 참조와 async 작업/실패 barrier 계약, Android 채널 계약 6개, analyze 0건을 확인했다. 시작 0e4f0010 대비 Android·기존 Linux 관련 119파일 bytes 동일. helper/회수·교환 전수·Demo는 잔여다.
+
 ## 2026-11-12 — IOS-S1 owner registry·detach barrier 기반 (S1b 진행)
 
 - 단일 Darwin C 코어에 임의 owner ID, admission ticket, owner·lock inode별 OFD 공유 참조와 connection/drain/exchange/activity lease를 추가했다. 자식 lease가 남은 부모 release와 lock inode 교체를 거절한다. detach는 입구만 닫고 접수된 작업 완료를 기다리며 DB lease를 회수하지 않는다.

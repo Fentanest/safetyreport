@@ -4,8 +4,8 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
-import '../../lib/src/darwin_owner_barrier.dart';
-import '../../lib/src/darwin_file_io.dart';
+import 'package:app_file_storage/src/darwin_owner_barrier.dart';
+import 'package:app_file_storage/src/darwin_file_io.dart';
 
 void require(bool value, String message) {
   if (!value) throw StateError(message);

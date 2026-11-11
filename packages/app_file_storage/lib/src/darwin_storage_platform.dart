@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'darwin_database_file_kernel.dart';
 import 'darwin_file_io.dart';
+import 'darwin_owner_barrier.dart';
 import 'database_file_operations.dart';
 import 'storage_platform.dart';
 
@@ -79,6 +80,21 @@ final class DarwinStoragePlatform implements StoragePlatform {
     }
   }
 
+  Future<T> admitted<T>(Future<T> Function() operation) async {
+    final environment = await environmentChannel
+        .invokeMapMethod<String, Object?>('environment');
+    if (environment?['protectedDataAvailable'] != true) {
+      throw StateError('기기 잠금을 해제한 뒤 다시 시도해 주세요.');
+    }
+    final owner = environment?['owner'];
+    if (owner is! String || !RegExp(r'^[0-9a-f]{16}$').hasMatch(owner)) {
+      throw StateError('자료 저장 연결을 확인하지 못했어요.');
+    }
+    // Hex parsing preserves the complete native uint64 bit pattern in Dart's
+    // signed int representation. Only short C registry calls occur here.
+    return DarwinOwnerBarrier(int.parse('0x$owner')).run(operation);
+  }
+
   @override
   Future<dynamic> invoke(String method, Map<String, Object?> arguments) async {
     await _protectedData();
@@ -136,7 +152,7 @@ final class DarwinStoragePlatform implements StoragePlatform {
   }
 
   @override
-  Future<String> identity(String path) async {
+  Future<String> identity(String path) => admitted(() async {
     await _protectedData();
     final (root, canonical) = await _resolve(path);
     final io = await _worker(root);
@@ -149,7 +165,7 @@ final class DarwinStoragePlatform implements StoragePlatform {
     } finally {
       await io.close(h);
     }
-  }
+  });
 
   @override
   Future<DatabaseFileOperations> kernel({
@@ -206,40 +222,42 @@ final class _DarwinFiles implements DatabaseFileOperations {
   }
 
   @override
-  Future<void> sync(File file) async {
+  Future<void> sync(File file) => platform.admitted(() async {
     final (k, f) = await _one(file.path, read: true);
     await k.sync(f);
-  }
+  });
 
   @override
-  Future<void> ensureDirectory(Directory directory) async {
-    final (k, f) = await _one(directory.path);
-    await k.ensureDirectory(Directory(f.path));
-  }
+  Future<void> ensureDirectory(Directory directory) =>
+      platform.admitted(() async {
+        final (k, f) = await _one(directory.path);
+        await k.ensureDirectory(Directory(f.path));
+      });
 
   @override
-  Future<void> remove(FileSystemEntity entity, {bool recursive = false}) async {
-    final (k, f) = await _one(entity.path);
-    await k.remove(f, recursive: recursive);
-  }
+  Future<void> remove(FileSystemEntity entity, {bool recursive = false}) =>
+      platform.admitted(() async {
+        final (k, f) = await _one(entity.path);
+        await k.remove(f, recursive: recursive);
+      });
 
   @override
-  Future<void> removeFamily(String path) async {
+  Future<void> removeFamily(String path) => platform.admitted(() async {
     final (k, f) = await _one(path);
     await k.removeFamily(f.path);
-  }
+  });
 
   @override
-  Future<void> rename(File source, File target) async {
+  Future<void> rename(File source, File target) => platform.admitted(() async {
     final (k, from, to) = await _two(source, target);
     await k.rename(from, to);
-  }
+  });
 
   @override
-  Future<String> hash(File file) async {
+  Future<String> hash(File file) => platform.admitted(() async {
     final (k, f) = await _one(file.path, read: true);
     return k.hash(f);
-  }
+  });
 
   @override
   Future<void> copy(
@@ -247,35 +265,38 @@ final class _DarwinFiles implements DatabaseFileOperations {
     File target, {
     bool replace = true,
     String? stagingPath,
-  }) async {
+  }) => platform.admitted(() async {
     final (k, from, to) = await _two(source, target);
     final stage = stagingPath == null
         ? null
         : (await platform._resolve(stagingPath)).$2;
     await k.copy(from, to, replace: replace, stagingPath: stage);
-  }
+  });
 
   @override
-  Future<void> writeBytes(File file, List<int> bytes) async {
-    final (k, f) = await _one(file.path);
-    await k.writeBytes(f, bytes);
-  }
+  Future<void> writeBytes(File file, List<int> bytes) =>
+      platform.admitted(() async {
+        final (k, f) = await _one(file.path);
+        await k.writeBytes(f, bytes);
+      });
 
   @override
-  Future<void> writeJournal(File file, Map<String, Object?> value) async {
-    final (k, f) = await _one(file.path);
-    await k.writeJournal(f, value);
-  }
+  Future<void> writeJournal(File file, Map<String, Object?> value) =>
+      platform.admitted(() async {
+        final (k, f) = await _one(file.path);
+        await k.writeJournal(f, value);
+      });
 
   @override
-  Future<void> removeSidecars(String path) async {
+  Future<void> removeSidecars(String path) => platform.admitted(() async {
     final (k, f) = await _one(path);
     await k.removeSidecars(f.path);
-  }
+  });
 
   @override
-  Future<void> atomicPublish(File prepared, File target) async {
-    final (k, from, to) = await _two(prepared, target);
-    await k.atomicPublish(from, to);
-  }
+  Future<void> atomicPublish(File prepared, File target) =>
+      platform.admitted(() async {
+        final (k, from, to) = await _two(prepared, target);
+        await k.atomicPublish(from, to);
+      });
 }

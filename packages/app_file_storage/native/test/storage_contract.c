@@ -82,6 +82,20 @@ static int observed_fds(sr_identity identity) {
 }
 
 static void coordinator_busy(int error) { assert(error == EBUSY || error == EAGAIN || error == EACCES); }
+static void *coordinator_thread(void *context) {
+  uint64_t root = *(uint64_t *)context;
+  uint64_t owner; OK(sr_owner_register(&owner));
+  for (int i = 0; i < 32; ++i) {
+    uint64_t ticket, connection, activity;
+    OK(sr_owner_enter(owner, &ticket));
+    OK(sr_lease_acquire(owner, root, BYTES("parallel.lock"), SR_CONNECTION, 0, &connection));
+    OK(sr_lease_acquire(owner, 0, NULL, 0, SR_ACTIVITY, connection, &activity));
+    OK(sr_lease_release(owner, activity));
+    OK(sr_lease_release(owner, connection));
+    OK(sr_lease_release(owner, ticket));
+  }
+  OK(sr_owner_detach(owner)); return NULL;
+}
 static void coordinator_contract(uint64_t root) {
   uint64_t a, b, c1, c2, drain, exchange, activity, exclusive, ticket, denied;
   uint32_t state;
@@ -132,6 +146,11 @@ static void coordinator_contract(uint64_t root) {
   OK(sr_unlink(root, BYTES("owner.lock")));
   OK(sr_unlink(root, BYTES("old-owner.lock")));
   OK(sr_owner_detach(a)); OK(sr_owner_detach(b));
+  pthread_t threads[4];
+  for (unsigned i = 0; i < 4; ++i) assert(!pthread_create(&threads[i], NULL, coordinator_thread, &root));
+  for (unsigned i = 0; i < 4; ++i) assert(!pthread_join(threads[i], NULL));
+  assert(slots == NULL); /* No private lock/root FD retained after last ref. */
+  OK(sr_unlink(root, BYTES("parallel.lock")));
   puts("PASS coordinator shared refs / child barriers / drain / detached lease retention / inode replacement");
 }
 
