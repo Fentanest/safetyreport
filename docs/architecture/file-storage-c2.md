@@ -218,3 +218,24 @@ exchange journal이나 orphan sidecar가 있으면 새 빈 DB로 바꾸지 않�
 복구와 파일 변경은 exchange 권한 아래에서 진행한다. 실제 두 engine detach,
 비정상 IO worker FD 정리, VFS trace 및 전체 복구 시험이 끝나기 전에는 S1b/S1c
 전체 완료로 판정하지 않는다.
+
+
+### iOS file-worker 실제 종료와 SQLite receipt의 분리
+
+`sr_io_workers.inc`는 open과 같은 C 호출에서 checked FD를 worker에 귀속한다.
+독립 observer가 실제 worker exit를 관찰한 뒤에만 reap하고, actual creator exit와
+모든 file-worker FD receipt가 모여야 남은 file-operation ticket을 완료한다.
+그 과정은 SQLite connection/activity/exchange lease를 해제하지 않는다.
+close 결과가 불확실하면 새 admission을 차단하고 프로세스 재시작 복구를 기다린다.
+observer의 cross-engine 메시지는 controlPort·기본 자료형만 사용한다.
+
+root의 F_GETPATH가 등록 당시 이름과 달라지면 ESTALE로 막는다. helper는
+reservation의 owner·host·id·root inode를 재확인한다. DB가 없는데 미완료 사본이나
+알 수 없는 가족 파일이 남으면 새 빈 DB를 만들지 않는다. 검증한 quarantine
+complete manifest의 정확한 archive 목적지만 명시적인 비움의 증거가 된다.
+
+실제 두 engine 검증은 XCTest 전용 host에 있고 정상 제품은 시험 채널을 등록하지
+않는다. 종료된 engine의 txn/cursor를 실제로 닫은 뒤에도 실행 중 raw worker의
+lease/FD는 유지한다. raw worker가 정상 종료하고 receipt를 회수한 다음 독립
+fstat scan으로 같은 inode의 FD 0개를 대조한다. VFS trace/fault wrapper도 별도
+integration test에만 있으며 정상 SQLite 설정이나 검사 강도를 바꾸지 않는다.

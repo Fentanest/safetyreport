@@ -9,6 +9,7 @@ import 'package:ffi/ffi.dart';
 
 import 'durable_file_io.dart';
 import 'darwin_coordinator_native.dart';
+import 'darwin_worker_observer.dart';
 
 /// File-layer error only. The owner coordinator must interpret contention in
 /// context; EACCES from a path operation is not automatically a busy lease.
@@ -31,16 +32,31 @@ class DarwinFileIdentity extends FileIdentity {
 /// One worker serializes this root's IO; no FULLFSYNC or bulk IO runs on the UI
 /// isolate. The process must link exactly one native core, shared by engines.
 class DarwinFileIo implements DurableFileIo {
-  DarwinFileIo._(this._exit) {
-    _exit.listen((event) {
+  DarwinFileIo._(this._exit, this._errors, this._workerId, this._library) {
+    _errors.listen((_) {
       _closed = true;
+    });
+    _exit.listen((event) async {
+      _closed = true;
+      try {
+        if (_workerId != null) {
+          await DarwinFileWorkerObserver.closed(_workerId, library: _library);
+        }
+      } catch (e) {
+        _exitError = e;
+      }
       for (final reply in _pending.toList()) {
         reply.sendPort.send(null);
       }
       if (!_terminated.isCompleted) _terminated.complete();
       _exit.close();
+      _errors.close();
     });
   }
+  final ReceivePort _errors;
+  final int? _workerId;
+  final String? _library;
+  Object? _exitError;
   late final SendPort _port;
   final ReceivePort _exit;
   final _pending = <ReceivePort>{};
@@ -51,20 +67,45 @@ class DarwinFileIo implements DurableFileIo {
   static Future<DarwinFileIo> openRoot(
     String trustedRoot, {
     String? hostLibraryPath,
+    int? owner,
   }) async {
     if (!Platform.isIOS && !(Platform.isMacOS && hostLibraryPath != null)) {
       throw UnsupportedError('Darwin native core required');
     }
-    final ready = ReceivePort(), exit = ReceivePort();
-    final client = DarwinFileIo._(exit);
-    try {
-      await Isolate.spawn(
-        _worker,
-        [ready.sendPort, trustedRoot, hostLibraryPath],
-        onExit: exit.sendPort,
-        onError: exit.sendPort,
-        errorsAreFatal: true,
+    int? workerId;
+    if (owner != null) {
+      await DarwinFileWorkerObserver.watchOwner(
+        owner,
+        library: hostLibraryPath,
       );
+      workerId = await DarwinFileWorkerObserver.registerWorker(
+        owner,
+        library: hostLibraryPath,
+      );
+    }
+    final ready = ReceivePort(), exit = ReceivePort(), errors = ReceivePort();
+    final client = DarwinFileIo._(exit, errors, workerId, hostLibraryPath);
+    Isolate? isolate;
+    var resumed = false, watched = false;
+    try {
+      isolate = await Isolate.spawn(
+        _worker,
+        [ready.sendPort, trustedRoot, hostLibraryPath, workerId],
+        onExit: exit.sendPort,
+        onError: errors.sendPort,
+        errorsAreFatal: true,
+        paused: workerId != null,
+      );
+      if (workerId != null) {
+        await DarwinFileWorkerObserver.watchWorker(
+          workerId,
+          isolate,
+          library: hostLibraryPath,
+        );
+        watched = true;
+        isolate.resume(isolate.pauseCapability!);
+      }
+      resumed = true;
       final response = await Future.any<Object?>([
         ready.first,
         client._terminated.future.then<Object?>((_) => null),
@@ -73,9 +114,28 @@ class DarwinFileIo implements DurableFileIo {
         throw StateError('Darwin storage initialization failed: $response');
       }
       client._port = response;
+      if (workerId != null) {
+        await DarwinFileWorkerObserver.bind(
+          workerId,
+          response,
+          library: hostLibraryPath,
+        );
+      }
       return client;
     } catch (_) {
-      exit.close();
+      if (isolate != null) isolate.kill(priority: Isolate.immediate);
+      if (workerId != null && !watched && !resumed) {
+        await DarwinFileWorkerObserver.spawnFailed(
+          workerId,
+          library: hostLibraryPath,
+        );
+      }
+      if (isolate != null) {
+        await client._terminated.future;
+      } else {
+        exit.close();
+        errors.close();
+      }
       rethrow;
     } finally {
       ready.close();
@@ -167,6 +227,9 @@ class DarwinFileIo implements DurableFileIo {
     await _call('dispose', []);
     _closed = true;
     await _terminated.future;
+    if (_exitError != null) {
+      throw StateError('file_worker_close_unproven:$_exitError');
+    }
   }
 }
 
@@ -190,14 +253,14 @@ void _worker(List<Object?> args) {
   final ready = args[0]! as SendPort;
   final receive = ReceivePort();
   try {
-    final native = _Native(args[2] as String?);
+    final native = _Native(args[2] as String?, worker: args[3] as int?);
     final root = native.root(args[1]! as String);
     final files = <int>{};
     final coordinator = DarwinCoordinatorNative(native.lib, root);
     ready.send(receive.sendPort);
     receive.listen((dynamic message) {
       final request = message as List;
-      final reply = request[0] as SendPort;
+      final reply = request[0] as SendPort?;
       final op = request[1] as String, a = request[2] as List;
       try {
         Object? value;
@@ -217,6 +280,17 @@ void _worker(List<Object?> args) {
           throw const _NativeError(-1, 3);
         }
         switch (op) {
+          case 'quiesce':
+            var error = 0;
+            for (final handle in files.toList()) {
+              final closed = native.close(handle);
+              if (closed != 16) files.remove(handle);
+              if (error == 0) error = closed;
+            }
+            final rootClosed = native.close(root);
+            if (error == 0) error = rootClosed;
+            receive.close();
+            native.check(error);
           case 'statRoot':
             value = native.identity(root);
           case 'coordinator':
@@ -271,14 +345,14 @@ void _worker(List<Object?> args) {
           default:
             throw StateError('unknown_storage_operation');
         }
-        reply.send([0, value]);
+        reply?.send([0, value]);
       } on DarwinStorageException catch (error) {
-        reply.send([error.errno, error.kind]);
+        reply?.send([error.errno, error.kind]);
       } on _NativeError catch (error) {
-        reply.send([error.errno, error.kind]);
+        reply?.send([error.errno, error.kind]);
       } catch (_) {
         // Malformed requests never become successful IO.
-        reply.send([-1, 3]);
+        reply?.send([-1, 3]);
       }
     });
   } catch (error) {
@@ -293,7 +367,7 @@ class _NativeError implements Exception {
 }
 
 class _Native {
-  _Native(String? path)
+  _Native(String? path, {this.worker})
     : lib = path == null
           ? DynamicLibrary.process()
           : DynamicLibrary.open(path) {
@@ -303,8 +377,15 @@ class _Native {
     if (version != 1) throw StateError('storage_abi_mismatch');
   }
   final DynamicLibrary lib;
-  late final close = lib
+  final int? worker;
+  late final _close = lib
       .lookupFunction<Int32 Function(Uint64), int Function(int)>('sr_close');
+  int close(int handle) => worker == null
+      ? _close(handle)
+      : lib.lookupFunction<
+          Int32 Function(Uint64, Uint64),
+          int Function(int, int)
+        >('sr_io_worker_close')(worker!, handle);
   late final sync = lib
       .lookupFunction<Int32 Function(Uint64), int Function(int)>('sr_sync');
   late final range = lib
@@ -334,12 +415,21 @@ class _Native {
   int root(String path) => _path(path, (p, n) {
     final out = calloc<Uint64>();
     try {
-      check(
-        lib.lookupFunction<
-          Int32 Function(Pointer<Uint8>, Uint64, Pointer<Uint64>),
-          int Function(Pointer<Uint8>, int, Pointer<Uint64>)
-        >('sr_root_open')(p, n, out),
-      );
+      if (worker != null) {
+        check(
+          lib.lookupFunction<
+            Int32 Function(Uint64, Pointer<Uint8>, Uint64, Pointer<Uint64>),
+            int Function(int, Pointer<Uint8>, int, Pointer<Uint64>)
+          >('sr_io_worker_root')(worker!, p, n, out),
+        );
+      } else {
+        check(
+          lib.lookupFunction<
+            Int32 Function(Pointer<Uint8>, Uint64, Pointer<Uint64>),
+            int Function(Pointer<Uint8>, int, Pointer<Uint64>)
+          >('sr_root_open')(p, n, out),
+        );
+      }
       return out.value;
     } finally {
       calloc.free(out);
@@ -348,18 +438,34 @@ class _Native {
   int open(int root, String path, int purpose) => _path(path, (p, n) {
     final out = calloc<Uint64>();
     try {
-      check(
-        lib.lookupFunction<
-          Int32 Function(
-            Uint64,
-            Pointer<Uint8>,
-            Uint64,
-            Uint32,
-            Pointer<Uint64>,
-          ),
-          int Function(int, Pointer<Uint8>, int, int, Pointer<Uint64>)
-        >('sr_open')(root, p, n, purpose, out),
-      );
+      if (worker != null) {
+        check(
+          lib.lookupFunction<
+            Int32 Function(
+              Uint64,
+              Uint64,
+              Pointer<Uint8>,
+              Uint64,
+              Uint32,
+              Pointer<Uint64>,
+            ),
+            int Function(int, int, Pointer<Uint8>, int, int, Pointer<Uint64>)
+          >('sr_io_worker_open')(worker!, root, p, n, purpose, out),
+        );
+      } else {
+        check(
+          lib.lookupFunction<
+            Int32 Function(
+              Uint64,
+              Pointer<Uint8>,
+              Uint64,
+              Uint32,
+              Pointer<Uint64>,
+            ),
+            int Function(int, Pointer<Uint8>, int, int, Pointer<Uint64>)
+          >('sr_open')(root, p, n, purpose, out),
+        );
+      }
       return out.value;
     } finally {
       calloc.free(out);

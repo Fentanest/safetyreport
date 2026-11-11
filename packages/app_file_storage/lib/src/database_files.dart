@@ -5,6 +5,7 @@ import 'database_storage.dart';
 import 'storage_platform.dart';
 import 'database_file_operations.dart';
 import 'private_files.dart';
+import 'darwin_storage_platform.dart';
 
 /// Database-root file IO has a separate domain from generic PrivateFiles/GC.
 /// SQLite row/schema serialization and journal state decisions stay in callers.
@@ -25,6 +26,13 @@ class DatabaseFiles {
     fault: step,
     recursiveRemove: (dir) => PrivateFiles.remove(dir, recursive: true),
   );
+  static Future<List<int>> readBytes(File file) async {
+    if (Platform.isIOS) {
+      return (storagePlatform() as DarwinStoragePlatform).readBytes(file.path);
+    }
+    return file.readAsBytes();
+  }
+
   static Future<void> sync(File file) async => (await _io).sync(file);
   static Future<void> ensureDirectory(Directory directory) async =>
       (await _io).ensureDirectory(directory);

@@ -27,6 +27,7 @@ typedef struct sr_handle_entry {
   uint64_t id;
   int fd;
   int root;
+  char *root_name;
   uint64_t active;
   struct sr_handle_entry *next;
 } sr_handle_entry;
@@ -51,6 +52,12 @@ static int pin(uint64_t id, int require_root, int *out) {
     if (require_root && !e->root) break;
     int fd = fcntl(e->fd, F_DUPFD_CLOEXEC, 0);
     error = fd < 0 ? errno : 0;
+    if (!error && require_root) {
+      char actual[PATH_MAX];
+      if (fcntl(fd, F_GETPATH, actual)) error = errno;
+      else if (!e->root_name || strcmp(actual, e->root_name)) error = ESTALE;
+      if (error) close(fd);
+    }
     if (!error) { *out = fd; ++e->active; }
     break;
   }
@@ -99,12 +106,18 @@ int32_t sr_protection_class(uint64_t id, uint32_t *out) {
 }
 
 static int keep(int fd, int root, uint64_t *out) {
-  sr_handle_entry *e = malloc(sizeof(*e));
+  sr_handle_entry *e = calloc(1, sizeof(*e));
   if (!e) { close(fd); return ENOMEM; }
+  if (root) {
+    char actual[PATH_MAX];
+    if (fcntl(fd, F_GETPATH, actual)) { int error = errno; free(e); close(fd); return error; }
+    e->root_name = strdup(actual);
+    if (!e->root_name) { free(e); close(fd); return ENOMEM; }
+  }
   pthread_mutex_lock(&handles_mutex);
   if (next_id == UINT64_MAX) {
     pthread_mutex_unlock(&handles_mutex);
-    free(e); close(fd); return EOVERFLOW;
+    free(e->root_name); free(e); close(fd); return EOVERFLOW;
   }
   e->id = next_id++; e->fd = fd; e->root = root; e->active = 0;
   e->next = handles; handles = e; *out = e->id;
@@ -248,7 +261,7 @@ int32_t sr_close(uint64_t id) {
   if (!e) return EBADF;
   /* close is never retried: EINTR does not establish ownership of the FD. */
   int error = close(e->fd) ? errno : 0;
-  free(e); return error;
+  free(e->root_name); free(e); return error;
 }
 int32_t sr_stat(uint64_t id, sr_identity *out) {
   if (!out) return EINVAL;
@@ -375,3 +388,5 @@ int32_t sr_unlink(uint64_t root, const uint8_t *bytes, uint64_t n) {
 }
 
 #include "sr_coordinator.inc"
+
+#include "sr_io_workers.inc"

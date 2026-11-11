@@ -3,7 +3,7 @@
  * Detach closes admission only; SQLite close receipts are a separate layer. */
 typedef struct sr_owner {
   uint64_t id, active;
-  int closing, detached;
+  int closing, detached, creator_exited;
   struct sr_owner *next;
 } sr_owner;
 typedef struct sr_slot {
@@ -28,6 +28,7 @@ static sr_owner *owners;
 static sr_slot *slots;
 static sr_lease *leases;
 static uint64_t coordinator_id = 1;
+static int storage_io_uncertain;
 static sr_owner *find_owner(uint64_t id) {
   for (sr_owner *o = owners; o; o = o->next) if (o->id == id) return o;
   return NULL;
@@ -56,6 +57,7 @@ int32_t sr_owner_enter(uint64_t owner, uint64_t *out) {
   pthread_mutex_lock(&coordinator_mutex);
   sr_owner *o = find_owner(owner);
   int error = !o ? ENOENT : o->closing ? EBUSY : 0;
+  if (!error && storage_io_uncertain) error = EIO;
   if (!error && coordinator_id == UINT64_MAX) error = EOVERFLOW;
   if (!error) {
     l->id = coordinator_id++; l->owner = owner; l->kind = SR_ADMISSION;
@@ -144,6 +146,7 @@ static int lease_acquire(uint64_t owner, uint64_t root, const uint8_t *path,
   sr_lease *p = parent_id ? find_lease(parent_id) : NULL;
   sr_slot *s = NULL;
   int error = !o ? ENOENT : o->closing ? EBUSY : 0;
+  if (!error && storage_io_uncertain) error = EIO;
   if (!error && coordinator_id == UINT64_MAX) error = EOVERFLOW;
   if (!error) {
     if (kind == SR_CONNECTION || kind == SR_DRAIN) {

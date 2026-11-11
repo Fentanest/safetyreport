@@ -14,3 +14,9 @@ dart --packages="$repo_dir/.dart_tool/package_config.json" \
 
 dart --packages="$repo_dir/.dart_tool/package_config.json" \
   "$native_dir/test/dart_coordinator_contract.dart" "$output_dir/libsr_storage.dylib"
+
+xcrun --sdk macosx clang -std=c11 -Wall -Wextra -Werror -dynamiclib \
+  "$native_dir/test/fd_probe.c" -o "$output_dir/libsr_fd_probe.dylib"
+dart --packages="$repo_dir/.dart_tool/package_config.json" \
+  "$native_dir/test/dart_worker_recovery_contract.dart" \
+  "$output_dir/libsr_storage.dylib" "$output_dir/libsr_fd_probe.dylib"

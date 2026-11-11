@@ -264,6 +264,23 @@ void main() {
         expect(await db!.rawQuery('SELECT * FROM proof ORDER BY id'), expected);
         await db!.close();
         db = null;
+        final blocked = '${root.path}/blocked.db';
+        final soleCopy = File(
+          '$blocked.exchange-good-00000000-0000-4000-8000-000000000001.db',
+        );
+        await soleCopy.writeAsString('sole recovery copy preserved');
+        await expectLater(
+          openAppDatabase(blocked, singleInstance: false),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'reason',
+              'database_first_creation_unproven',
+            ),
+          ),
+        );
+        expect(await File(blocked).exists(), false);
+        expect(await soleCopy.readAsString(), 'sole recovery copy preserved');
       } finally {
         DatabaseStorage.onDrain = oldDrain;
         await db?.close();

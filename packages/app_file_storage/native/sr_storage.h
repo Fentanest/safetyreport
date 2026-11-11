@@ -95,4 +95,13 @@ SR_EXPORT int32_t sr_exchange_adopt(uint64_t, uint64_t, uint64_t, uint64_t,
 SR_EXPORT int32_t sr_registry_list(uint64_t, sr_lease_info *);
 SR_EXPORT int32_t sr_registry_counts(uint64_t *, uint64_t *);
 SR_EXPORT int32_t sr_registry_snapshot(sr_lease_info *, uint64_t, uint64_t *, uint64_t *, uint64_t *);
+
+SR_EXPORT int32_t sr_io_worker_register(uint64_t, uint64_t *);
+SR_EXPORT int32_t sr_io_worker_root(uint64_t, const uint8_t *, uint64_t, uint64_t *);
+SR_EXPORT int32_t sr_io_worker_open(uint64_t, uint64_t, const uint8_t *, uint64_t, uint32_t, uint64_t *);
+SR_EXPORT int32_t sr_io_worker_close(uint64_t, uint64_t);
+/* Called by an independent exit observer, AFTER actual worker/creator exit.
+ * Never convert an uncertain close to an owner/SQLite recovery receipt. */
+SR_EXPORT int32_t sr_io_worker_reap(uint64_t);
+SR_EXPORT int32_t sr_owner_creator_exit(uint64_t);
 #endif

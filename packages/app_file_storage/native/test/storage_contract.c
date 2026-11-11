@@ -154,6 +154,54 @@ static void coordinator_contract(uint64_t root) {
   puts("PASS coordinator shared refs / child barriers / drain / detached lease retention / inode replacement");
 }
 
+static void io_worker_contract(uint64_t root, const char *path) {
+  uint64_t owner, other, worker, worker_root, orphan, ticket, connection, drain, denied;
+  uint32_t state;
+  OK(sr_owner_register(&owner)); OK(sr_owner_register(&other));
+  OK(sr_owner_enter(owner, &ticket));
+  OK(sr_lease_acquire(owner, root, BYTES("io-owner.lock"), SR_CONNECTION, 0, &connection));
+  OK(sr_io_worker_register(owner, &worker));
+  OK(sr_io_worker_root(worker, BYTES(path), &worker_root));
+  OK(sr_io_worker_open(worker, worker_root, BYTES("orphan-io"), SR_CREATE_EXCLUSIVE, &orphan));
+  OK(sr_write(orphan, BYTES("preserve complete bytes")));
+  OK(sr_sync(orphan));
+  coordinator_busy(sr_owner_creator_exit(owner));
+  OK(sr_owner_state(owner, &state)); assert(state == 1);
+  coordinator_busy(sr_io_worker_open(worker, worker_root, BYTES("must-not-create"), SR_CREATE_EXCLUSIVE, &denied));
+  OK(sr_lease_acquire(other, root, BYTES("io-owner.lock"), SR_DRAIN, 0, &drain));
+  coordinator_busy(sr_lease_acquire(other, 0, NULL, 0, SR_EXCHANGE, drain, &denied));
+  // Actual-exit receipt closes orphan file handles and only admission tickets.
+  OK(sr_io_worker_reap(worker)); OK(sr_io_worker_reap(worker));
+  OK(sr_owner_state(owner, &state)); assert(state == 2);
+  sr_identity identity; assert(sr_stat(orphan, &identity) == EBADF);
+  assert(sr_stat(worker_root, &identity) == EBADF);
+  OK(sr_lease_release(owner, ticket)); // completion replay after observer cleanup
+  coordinator_busy(sr_lease_acquire(other, 0, NULL, 0, SR_EXCHANGE, drain, &denied));
+  OK(sr_lease_release(owner, connection)); OK(sr_lease_release(other, drain));
+  uint64_t preserved = open_file(root, "orphan-io", SR_READ);
+  OK(sr_stat(preserved, &identity)); assert(identity.size == strlen("preserve complete bytes"));
+  OK(sr_close(preserved)); OK(sr_unlink(root, BYTES("orphan-io")));
+  OK(sr_unlink(root, BYTES("io-owner.lock"))); OK(sr_owner_detach(other));
+  puts("PASS actual file-worker exit receipt / orphan FD close / barrier completion / SQLite leases retained");
+}
+
+static void root_name_contract(uint64_t root, const char *path) {
+  OK(sr_mkdir(root, BYTES("pinned-root")));
+  char original[PATH_MAX], moved[PATH_MAX];
+  assert(strlen(path) + 32 < PATH_MAX);
+  snprintf(original, sizeof(original), "%s/pinned-root", path);
+  snprintf(moved, sizeof(moved), "%s/moved-root", path);
+  uint64_t pinned, denied;
+  OK(sr_root_open(BYTES(original), &pinned));
+  assert(rename(original, moved) == 0);
+  assert(sr_open(pinned, BYTES("must-not-create"), SR_CREATE_EXCLUSIVE, &denied) == ESTALE);
+  assert(mkdir(original, 0700) == 0);
+  assert(sr_open(pinned, BYTES("must-not-create"), SR_CREATE_EXCLUSIVE, &denied) == ESTALE);
+  OK(sr_close(pinned));
+  assert(rmdir(original) == 0 && rmdir(moved) == 0);
+  puts("PASS pinned root rename/replacement rejects admission without touching either tree");
+}
+
 #include "recovery_contract.inc"
 
 int main(void) {
@@ -317,6 +365,8 @@ int main(void) {
 
   coordinator_contract(root);
   recovery_contract(root);
+  io_worker_contract(root, path);
+  root_name_contract(root, path);
   OK(sr_unlink(root, BYTES("persistent.lock")));
   OK(sr_unlink(root, BYTES("nested/data")));
   OK(sr_close(root));

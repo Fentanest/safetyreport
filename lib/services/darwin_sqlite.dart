@@ -66,16 +66,21 @@ sqlite.Database openDarwinSqlite(String path, {required bool readOnly}) {
   }
 }
 
-SqfliteFfiInit darwinSqliteInitializer(List<(String, String)> roots) => () {
+SqfliteFfiInit darwinSqliteInitializer(
+  List<(String, String)> roots,
+  int owner,
+) => () {
   if (!Platform.isIOS) throw UnsupportedError('darwin_sqlite_initializer');
   transport.sqfliteFfiHandler = _DarwinHandler(
     transport.sqfliteFfiHandler,
     roots,
+    owner,
   );
 };
 
 final class _DarwinHandler implements transport.SqfliteFfiHandler {
-  _DarwinHandler(this.delegate, this.roots);
+  _DarwinHandler(this.delegate, this.roots, this.owner);
+  final int owner;
   final transport.SqfliteFfiHandler delegate;
   final List<(String, String)> roots;
   @override
@@ -100,7 +105,7 @@ final class _DarwinHandler implements transport.SqfliteFfiHandler {
       if (selected != null) break;
     }
     if (selected == null) throw StateError('sqlite_private_root');
-    final io = await DarwinFileIo.openRoot(selected.$2);
+    final io = await DarwinFileIo.openRoot(selected.$2, owner: owner);
     final relative = p.relative(canonical!, from: selected.$2);
     Future<void> checked(String name, {bool missing = false}) async {
       try {
@@ -119,6 +124,44 @@ final class _DarwinHandler implements transport.SqfliteFfiHandler {
     }
 
     try {
+      final reservation = args['srReservation'];
+      if (reservation is! int) {
+        throw StateError('sqlite_helper_reservation_required');
+      }
+      final match = RegExp(
+        r'^(.+?\.db)(?:[.].*|-(?:wal|shm|journal))?$',
+      ).firstMatch(p.basename(canonical));
+      if (match != null) {
+        final identity = await io.rootIdentity();
+        final lock = p.join(
+          p.dirname(relative),
+          '${match[1]}.file-storage-connection.lock',
+        );
+        final snapshot = (await io.coordinate(owner, 'snapshot', {}))! as Map;
+        final ownerName =
+            ((owner >> 32) & 0xffffffff).toRadixString(16).padLeft(8, '0') +
+            (owner & 0xffffffff).toRadixString(16).padLeft(8, '0');
+        final records = (snapshot['rows']! as List)
+            .cast<Map>()
+            .where(
+              (r) =>
+                  r['owner'] == ownerName &&
+                  r['rootDevice'] == identity[0] &&
+                  r['rootInode'] == identity[1] &&
+                  r['path'] == lock &&
+                  r['host'] == transport.srHostId &&
+                  r['resource'] == reservation &&
+                  (r['role'] == 2 || r['role'] == 4) &&
+                  (r['kind'] == 1 || r['kind'] == 7),
+            )
+            .toList();
+        if (records.isEmpty) {
+          throw StateError('sqlite_reservation_root_identity');
+        }
+        await io.coordinate(owner, 'dbCheck', {'token': records.first['id']});
+      } else if (args['readOnly'] != true) {
+        throw StateError('sqlite_unmanaged_write');
+      }
       final parent = p.dirname(relative);
       if (parent != '.') {
         final h = await io.open(parent, DarwinFileIo.directory);

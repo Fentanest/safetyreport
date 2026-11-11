@@ -107,7 +107,13 @@ class LocalDatabaseExchange {
     final dynamic record;
     try {
       record = jsonDecode(
-        await (uncommitted ? temporary : journal).readAsString(),
+        Platform.isIOS
+            ? utf8.decode(
+                await DatabaseFiles.readBytes(
+                  uncommitted ? temporary : journal,
+                ),
+              )
+            : await (uncommitted ? temporary : journal).readAsString(),
       );
     } on FormatException {
       if (!uncommitted) rethrow;

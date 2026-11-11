@@ -1,3 +1,10 @@
+## 2026-11-12 — IOS-S1 실제 engine/worker 종료·VFS 내구성 검증 (S1b 진행)
+
+- 독립 file-worker observer가 실제 creator/worker exit를 관찰한다. C가 FD를 open과 같은 호출에서 worker에 귀속하고 실제 exit 뒤 orphan FD를 닫은 receipt가 있어야 파일 barrier를 완료한다. SQLite lease는 별도 helper receipt까지 보존한다. 서로 다른 Flutter isolate group 사이에는 Isolate 객체 대신 controlPort만 전달한다.
+- checked root의 F_GETPATH 이름이 바뀌면 작업을 거절하고, helper open은 reservation의 owner/host/id와 pinned root inode를 재검증한다. 미완료 복구 사본이 남은 가족은 첫 생성으로 취급하지 않는다. iOS quarantine/exchange JSON도 checked FD로 읽고 archive의 file/parent sync를 재확인한다.
+- 실제 두 Flutter engine XCTest PASS(two-engine-receipt-barrier-xctest.log): A 종료 후 txn rollback/cursor close, 실행 중 raw worker의 Busy·열린 FD 보존, 정상 close receipt 뒤 native lease 회수와 독립 fstat FD 0개. Mac actual worker kill/creator kill도 독립 FD 전수 관측·bytes 보존 PASS.
+- 제품 iPad 7개 계약 PASS(io-first-vfs-product.log): 실제 DB/첫 생성 거절, main·WAL VFS SQLITE_SYNC_FULL trace, SQLITE_IOERR_FSYNC 주입 시 commit 실패와 재open 무결성/행수 보존. 이 trace는 VFS 호출 증거이며 SQLite unix VFS의 FULLFSYNC 실패 시 fsync fallback 정책은 그대로다. shim의 FULLFSYNC 엄격 실패 정책과 구별한다. analyze 0건, Android/기존 Linux 119파일 bytes 동일. 실기기/최소 OS/S1c 전수·Demo는 미완료다.
+
 ## 2026-11-12 — IOS-S1 실제 iOS bundled DB open·close ACK 교환 (S1b 진행)
 
 - Darwin DB facade에 필수 lease·tag·borrow·receipt 회수·adopt·referenced-host 계약을 연결했다. 일반 open은 미완료 교환/격리 기록을 거절하고, exchange 안에서만 격리 복구를 허용한다. 파일 커널이 이미 허용된 target의 부모를 준비할 때도 원래 target의 exchange 권한을 재확인한다.

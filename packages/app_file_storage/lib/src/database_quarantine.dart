@@ -37,8 +37,10 @@ class DatabaseQuarantine {
     File candidate,
   ) async {
     await _normal(candidate);
-    final data = (jsonDecode(await candidate.readAsString()) as Map)
-        .cast<String, dynamic>();
+    final data =
+        (jsonDecode(utf8.decode(await DatabaseFiles.readBytes(candidate)))
+                as Map)
+            .cast<String, dynamic>();
     final op = data['operation_id'];
     if (data.keys.toSet().difference({
           'format_version',

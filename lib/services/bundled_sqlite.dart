@@ -83,6 +83,7 @@ class BundledSqlite {
     for (final dir in [
       Directory(oldPath),
       await getTemporaryDirectory(),
+      Directory.systemTemp,
       await getApplicationSupportDirectory(),
     ]) {
       roots.add((dir.path, await dir.resolveSymbolicLinks()));
@@ -91,7 +92,7 @@ class BundledSqlite {
     await install(
       platformFactory: databaseFactorySqflitePlugin,
       bundledFactory: createDatabaseFactoryFfi(
-        ffiInit: darwinSqliteInitializer(roots),
+        ffiInit: darwinSqliteInitializer(roots, int.parse('0x$owner')),
         isolatePortServer: OwnerHelperPortServer(owner),
       ),
     );

@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:convert';
+import 'dart:typed_data';
 import 'dart:ui' show IsolateNameServer;
 
 import 'package:flutter/services.dart';
@@ -10,6 +12,7 @@ import 'package:path_provider/path_provider.dart';
 import 'darwin_database_file_kernel.dart';
 import 'darwin_file_io.dart';
 import 'darwin_owner_barrier.dart';
+import 'darwin_worker_observer.dart';
 import 'database_file_operations.dart';
 import 'storage_platform.dart';
 import 'database_quarantine.dart';
@@ -36,6 +39,7 @@ final class DarwinStoragePlatform implements StoragePlatform {
     for (final path in [
       environment['legacyDatabaseRoot'] as String,
       temporary.path,
+      Directory.systemTemp.path,
     ]) {
       final canonical = await Directory(path).resolveSymbolicLinks();
       roots.add(_Root(path, canonical));
@@ -117,7 +121,9 @@ final class DarwinStoragePlatform implements StoragePlatform {
     if (owner is! String || !RegExp(r'^[0-9a-f]{16}$').hasMatch(owner)) {
       throw StateError('storage_owner_missing');
     }
-    return int.parse('0x$owner');
+    final id = int.parse('0x$owner');
+    await DarwinFileWorkerObserver.watchOwner(id);
+    return id;
   }
 
   String _ownerName(int owner) =>
@@ -186,6 +192,64 @@ final class DarwinStoragePlatform implements StoragePlatform {
     }
   }
 
+  Future<Uint8List> readBytes(String path) => admitted(() async {
+    final (root, canonical) = await _resolve(path);
+    final io = await _worker(root),
+        relative = p.relative(canonical, from: root.canonical);
+    final h = await io.open(relative, DarwinFileIo.readOnly);
+    try {
+      final before = await io.identity(h), bytes = BytesBuilder(copy: false);
+      while (true) {
+        final chunk = await io.read(h);
+        if (chunk.isEmpty) break;
+        bytes.add(chunk);
+      }
+      final after = await io.identity(h);
+      await io.matches(relative, h);
+      if (before.size != after.size || bytes.length != before.size) {
+        throw StateError('checked_read_changed');
+      }
+      return bytes.takeBytes();
+    } finally {
+      await io.close(h);
+    }
+  });
+
+  Future<void> _firstCreation(String family) async {
+    if (await File(family).exists()) return;
+    final base = p.basename(family),
+        allowed = <String>{'$family.file-storage-connection.lock'};
+    final entries = await File(family).parent.list(followLinks: false).toList();
+    // beforeOpen already validated every v1 manifest and archive's size/hash.
+    // Only those exact archive destinations can justify an intentionally empty
+    // family. An orphan backup/staging/unknown record is never a fresh DB.
+    for (final entry in entries) {
+      final name = p.basename(entry.path);
+      if (name.startsWith('$base.quarantine-') &&
+          name.endsWith('.manifest.json.complete')) {
+        final data =
+            jsonDecode(utf8.decode(await readBytes(entry.path))) as Map;
+        allowed.add(entry.path);
+        for (final item in (data['files'] as List).cast<Map>()) {
+          if (item['was_present'] == true) {
+            allowed.add(item['destination'] as String);
+          }
+        }
+      }
+    }
+    for (final entry in entries) {
+      final name = p.basename(entry.path);
+      if ((name.startsWith('$base.') ||
+              ['-wal', '-shm', '-journal'].any(
+                (suffix) =>
+                    name == base + suffix || name.startsWith('$base$suffix.'),
+              )) &&
+          !allowed.contains(entry.path)) {
+        throw StateError('database_first_creation_unproven');
+      }
+    }
+  }
+
   Future<void> _startup(
     _Root root,
     String family,
@@ -212,6 +276,36 @@ final class DarwinStoragePlatform implements StoragePlatform {
       }
     }
     await DatabaseQuarantine.beforeOpen(family, owner: proof, recover: recover);
+    await _firstCreation(family);
+    final base = p.basename(family);
+    for (final entry in await File(
+      family,
+    ).parent.list(followLinks: false).toList()) {
+      if (p.basename(entry.path).startsWith('$base.quarantine-') &&
+          entry.path.endsWith('.manifest.json.complete')) {
+        // A previous archive rename may have completed before parent sync failed.
+        final io = await _worker(root);
+        final relative = p.relative(entry.path, from: root.canonical);
+        final h = await io.open(relative, DarwinFileIo.readOnly);
+        try {
+          await io.sync(h);
+          await io.matches(relative, h);
+        } finally {
+          await io.close(h);
+        }
+        final parent = p.dirname(relative);
+        if (parent == '.') {
+          await io.syncRoot();
+        } else {
+          final d = await io.open(parent, DarwinFileIo.directory);
+          try {
+            await io.sync(d);
+          } finally {
+            await io.close(d);
+          }
+        }
+      }
+    }
   }
 
   @override
@@ -444,7 +538,7 @@ final class DarwinStoragePlatform implements StoragePlatform {
   Future<DarwinFileIo> _worker(_Root root) async {
     final loading = _workers.putIfAbsent(
       root.canonical,
-      () => DarwinFileIo.openRoot(root.canonical),
+      () async => DarwinFileIo.openRoot(root.canonical, owner: await _owner()),
     );
     try {
       return await loading;
