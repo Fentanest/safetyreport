@@ -158,12 +158,31 @@ final class DarwinDatabaseFileKernel implements DatabaseFileOperations {
     File target, {
     bool replace = true,
     String? stagingPath,
+  }) => copyFrom(
+    this,
+    source,
+    target,
+    replace: replace,
+    stagingPath: stagingPath,
+  );
+
+  /// Checked source and target may have different pinned private roots. Only
+  /// the target's sibling stage is renamed; source reads keep their own FD and
+  /// identity checks. Never reopen a source pathname through Dart File IO.
+  Future<void> copyFrom(
+    DarwinDatabaseFileKernel sourceKernel,
+    File source,
+    File target, {
+    bool replace = true,
+    String? stagingPath,
   }) async {
-    final input = await _path(source.path, read: true);
+    final input = await sourceKernel._path(source.path, read: true);
     final output = await _path(target.path);
     final stageFile = File(stagingPath ?? '${target.path}.file-storage-part');
     final stage = await _path(stageFile.path);
-    if (input == output || input == stage || output == stage) {
+    if (source.path == target.path ||
+        source.path == stageFile.path ||
+        output == stage) {
       throw ArgumentError('same_database_path');
     }
     if (p.dirname(output) != p.dirname(stage)) {
@@ -171,10 +190,10 @@ final class DarwinDatabaseFileKernel implements DatabaseFileOperations {
     }
     await ensureDirectory(target.parent);
     if (!replace && await _exists(output)) throw StateError('파일 이름이 이미 있어요.');
-    await _opened(input, DarwinFileIo.readOnly, (reader) async {
-      final original = await files.identity(reader);
+    await sourceKernel._opened(input, DarwinFileIo.readOnly, (reader) async {
+      final original = await sourceKernel.files.identity(reader);
       await _opened(stage, DarwinFileIo.createExclusive, (writer) async {
-        await for (final bytes in _chunks(reader)) {
+        await for (final bytes in sourceKernel._chunks(reader)) {
           await files.write(writer, Uint8List.fromList(bytes));
           await fault('copy_chunk', target.path);
         }
@@ -184,10 +203,10 @@ final class DarwinDatabaseFileKernel implements DatabaseFileOperations {
           throw StateError('사본 내용이 달라 저장하지 않았어요.');
         }
         await files.matches(stage, writer);
-        if (await _hash(stage) != await _hash(input)) {
+        if (await _hash(stage) != await sourceKernel._hash(input)) {
           throw StateError('사본 내용이 달라 저장하지 않았어요.');
         }
-        await files.matches(input, reader);
+        await sourceKernel.files.matches(input, reader);
         if (!replace && await _exists(output)) {
           throw StateError('파일 이름이 이미 있어요.');
         }

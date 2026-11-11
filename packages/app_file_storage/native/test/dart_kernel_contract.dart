@@ -20,7 +20,11 @@ Future<void> refused(Future<void> Function() operation) async {
 
 /// Shared host/product test; dart:io here is an independent byte/path observer,
 /// not the kernel implementation. The caller owns an isolated private fixture.
-Future<void> kernelContract(Directory root, DarwinFileIo io) async {
+Future<void> kernelContract(
+  Directory root,
+  DarwinFileIo io, {
+  String? hostLibraryPath,
+}) async {
   final points = <String>[];
   final admissions = <String>[];
   String? fail;
@@ -119,6 +123,41 @@ Future<void> kernelContract(Directory root, DarwinFileIo io) async {
   await kernel.remove(file('missing'));
   await kernel.remove(file('nested/copy'));
   require(!await file('nested/copy').exists());
+  final sourceRoot = await Directory('${root.path}/independent-root').create();
+  final sourceIo = await DarwinFileIo.openRoot(
+    sourceRoot.path,
+    hostLibraryPath: hostLibraryPath,
+  );
+  final sourceKernel = DarwinDatabaseFileKernel(
+    root: sourceRoot.path,
+    files: sourceIo,
+    admit: (path, {required read}) async {
+      admissions.add('$read:$path');
+    },
+    fault: (point, path) {},
+  );
+  try {
+    final source = File('${sourceRoot.path}/same-name');
+    await sourceKernel.writeBytes(source, bytes);
+    await kernel.copyFrom(sourceKernel, source, file('same-name'));
+    require(
+      await sourceKernel.hash(source) == await kernel.hash(file('same-name')),
+    );
+    require(
+      base64Encode(await file('same-name').readAsBytes()) ==
+          base64Encode(bytes),
+    );
+    fail = 'copy_chunk';
+    await refused(
+      () => kernel.copyFrom(sourceKernel, source, file('cross-root-fault')),
+    );
+    fail = null;
+    require(await file('cross-root-fault.file-storage-part').exists());
+    require(!await file('cross-root-fault').exists());
+    require(base64Encode(await source.readAsBytes()) == base64Encode(bytes));
+  } finally {
+    await sourceIo.dispose();
+  }
   require(admissions.isNotEmpty);
 }
 
@@ -130,7 +169,7 @@ Future<void> main(List<String> args) async {
     hostLibraryPath: args.single,
   );
   try {
-    await kernelContract(root, io);
+    await kernelContract(root, io, hostLibraryPath: args.single);
     stdout.writeln(
       'PASS Darwin kernel: checked multichunk bytes/hash, v1 JSON, durable replace, faults preserve source/stage/journal, no-follow, traversal, GC refusal',
     );

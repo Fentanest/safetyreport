@@ -259,6 +259,22 @@ void main() {
             await DatabaseFiles.hash(copy),
             await DatabaseFiles.hash(File(path)),
           );
+          final inputRoot = await Directory.systemTemp.createTemp(
+            'cross-root-product-',
+          );
+          try {
+            final input = File('${inputRoot.path}/immutable-source');
+            await input.writeAsBytes([0, 255, 13, 10, ...'한글'.codeUnits]);
+            final cross = File('$path.cross-root');
+            await DatabaseFiles.copy(input, cross);
+            expect(
+              await DatabaseFiles.hash(cross),
+              await DatabaseFiles.hash(input),
+            );
+            expect(await cross.readAsBytes(), await input.readAsBytes());
+          } finally {
+            await inputRoot.delete(recursive: true);
+          }
         });
         db = await openAppDatabase(path, singleInstance: false);
         expect(await db!.rawQuery('SELECT * FROM proof ORDER BY id'), expected);

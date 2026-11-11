@@ -675,11 +675,18 @@ final class _DarwinFiles implements DatabaseFileOperations {
     bool replace = true,
     String? stagingPath,
   }) => platform.admitted(() async {
-    final (k, from, to) = await _two(source, target);
+    final (k, to) = await _one(target.path);
+    final (sourceKernel, from) = await _one(source.path, read: true);
     final stage = stagingPath == null
         ? null
         : (await platform._resolve(stagingPath)).$2;
-    await k.copy(from, to, replace: replace, stagingPath: stage);
+    await k.copyFrom(
+      sourceKernel,
+      from,
+      to,
+      replace: replace,
+      stagingPath: stage,
+    );
   });
 
   @override

@@ -1,3 +1,8 @@
+## 2026-11-12 — IOS-S1 checked cross-root copy
+
+- 서로 다른 private root의 source/target을 각자의 pinned FD worker로 처리하도록 기존 copy 알고리즘을 공유했다. target의 sibling staging·FULLFSYNC·size/hash·source inode 재확인·rename/parent sync 순서는 유지하고 cross-root rename fallback은 허용하지 않는다.
+- Mac 공통 커널 fixture에서 동일 상대 이름의 두 root 복사, multi-chunk bytes/hash 및 fault 시 source/staging 보존을 확인했다. 제품 iPad 6개 계약에서 OS temporary root→DB exchange scope 복사를 검증했다(cross-root-product.log). Android/Linux 기존 경로는 바꾸지 않았다.
+
 ## 2026-11-12 — IOS-S1 실제 engine/worker 종료·VFS 내구성 검증 (S1b 진행)
 
 - 독립 file-worker observer가 실제 creator/worker exit를 관찰한다. C가 FD를 open과 같은 호출에서 worker에 귀속하고 실제 exit 뒤 orphan FD를 닫은 receipt가 있어야 파일 barrier를 완료한다. SQLite lease는 별도 helper receipt까지 보존한다. 서로 다른 Flutter isolate group 사이에는 Isolate 객체 대신 controlPort만 전달한다.
