@@ -12,7 +12,7 @@
 | 추가 부모 journal/actual archive path/query-close + FULL VFS 오류 | core12+VFS1 **13 PASS** | `ios-sql-path-final-product.log` |
 | 실제 두 Flutter engine destroyContext, txn/cursor/raw와 독립 fstat 관측 | **1 PASS** (마지막 close 순서 수정 전; 최종 재실행 대기) | `attach-two-engine-xctest.log` |
 | 실제 두 engine, published 교환의 borrowed transaction close→exchange adopt | **NOT_RUN**, 시험 소스·Swift parse·Dart analyze 준비 | `ios_storage_engine_host.dart`, `RunnerTests.swift` |
-| 외부 앱 SIGKILL 14경계, 재시작 | **NOT_RUN**, 첫 gate 도달 전 시험 interposer 재귀 수정·재실행 대기 | `simulator-kills-first.log`, `simulator-kills-second.log`, `simulator-kills-third.log` |
+| 외부 앱 SIGKILL 14경계, 재시작 | **14 PASS**, 각 경계 카나리아 PASS | `simulator-kills-r5-third.log`, `simulator-kills/results.json`, `r5-guard.jsonl` |
 | iPhone/iPad 실제 main→Demo→대시보드 및 framebuffer | **NOT_RUN**, 실행/캡처 도구 준비 | `ios_demo_dashboard_test.dart`, `tool/ios_s1/capture_demo.py` |
 | native C ASan/UBSan·SDK compile·ABI/errno/OFD/receipt/claim/owned tree | 앞선 실행 PASS, 새 실행은 host 프로세스 U 상태로 완료 전 | `ios-owned-scope-native-final.log`, `native-sdk-final.log` |
 | 실제 파일 worker/creator kill·독립 inode/FD 관측·orphan FD close | PASS | `processed-stage-worker.log` |
@@ -71,7 +71,7 @@ Mac late-request fixture는 FULL sync가 helper의 정상 idle grace를 넘기�
 | `exchange_recovery_test.dart` | 9 | 동일 본문/assertions 9 PASS (`test/.generated_ios_s1/exchange_recovery_scenarios.dart`) |
 | `ffi_helper_outlives_owner_test.dart` | 1 | 아래 owner/helper/receipt/claim 대응 계약 + 실제2engine; 개별 원본을 제품 native로 그대로 실행한 것은 아님 |
 | `file_storage_c2_coordination_test.dart` | 5 | 제품 core/kernel + VFS fault/trace; 해당 원본 전체 제품 실행은 위88개에 포함된 경우만 |
-| `file_storage_c2_interruption_test.dart` | 5 | 외부 `run_simulator_kills.py` 14경계, 완료 전 |
+| `file_storage_c2_interruption_test.dart` | 5 | 외부 `run_simulator_kills.py` 14경계 PASS |
 | `file_storage_c2_p3_test.dart` | 6 | 제품 core/kernel + VFS fault/trace; 해당 원본 전체 제품 실행은 위88개에 포함된 경우만 |
 | `file_storage_c2_quarantine_test.dart` | 3 | 동일 본문/assertions 3 PASS (`test/.generated_ios_s1/file_storage_c2_quarantine_scenarios.dart`) |
 | `file_storage_c2_snapshot_test.dart` | 2 | 동일 본문/assertions 2 PASS (`test/.generated_ios_s1/file_storage_c2_snapshot_scenarios.dart`) |
@@ -131,3 +131,6 @@ r5 첫 재실행은 `prepare`에서 90초 timeout이었다. Runner의 실제 화
 
 
 r5 두 번째 실행은 journal_sync/prepared/deactivated **3 PASS** 후 publishing의 prepare 결과 쓰기와 host unlink 경쟁으로 중단했다(`simulator-kills-r5-second.log`, `r5-kills-partial-before-ack.json`). 결과 파일이 읽힌 시점에도 checked write의 matches가 남아 있을 수 있으므로, runFixture의 모든 await가 끝난 후 시험 전용 완료 표식을 기록하고 host가 이를 기다리도록 수정했다. 제품 matches 검사 자체는 유지한다. 수정 뒤 전체 재실행은 `simulator-kills-r5-third.log`다.
+
+
+r5 완료 ACK 수정 뒤 외부 kill 전체 **14 PASS**. 매 경계마다 실제 외부 SIGKILL, 독립 live FD/protection class=3 관측, exact old/new hash·모든 값·dataset·integrity·반복 복구를 통과했다. rename/parent fsync 네 경계는 native gate=true다. 모든 경계 및 전체 종료 후 gh 카나리아 PASS, wrapper 종료코드0. 두 engine 최신 XCTest는 다음 실행 단계다.

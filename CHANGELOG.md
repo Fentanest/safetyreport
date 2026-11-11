@@ -1,3 +1,7 @@
+## 2026-11-12 — IOS-S1 실제 외부 kill 14경계 검증
+
+- iPad Simulator에서 journal sync부터 backup/journal cleanup까지 외부 SIGKILL 14경계 전부 통과했다. exact old/new hash·모든 값·dataset·integrity·반복 복구와 독립 live FD/protection 관측을 유지했다. 각 경계와 전체 종료 후 gh 카나리아도 통과했다.
+
 ## 2026-11-12 — IOS-S1 외부 시험 완료 ACK
 
 - 외부 kill 첫 3경계는 실제 SIGKILL·복구·무결성·카나리아를 통과했다. 네 번째 prepare에서는 실행기가 결과 bytes를 관측하자마자 파일을 지워 아직 수행 중인 제품 matches 검사를 실패시키는 경쟁을 확인했다.
