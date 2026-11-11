@@ -1,3 +1,9 @@
+## 2026-11-12 — IOS-S1 잔여 제품 시험·증거 대응표
+
+- 실제 두 engine의 published 교환 중 borrowed transaction을 남긴 뒤 A.destroyContext→실제 close receipt→B의 OFD 유지 adopt·dataset/행/반복 복구를 검사하는 XCTest를 추가했다. 실제 main과 Demo 버튼을 사용하는 대시보드 진입 시험과 iPhone/iPad framebuffer 캡처 실행기도 추가했다. Dart analyze·Swift parse는 통과했으나 이 새 runtime 시험·캡처는 아직 NOT_RUN이다.
+- 기존64파일 Mac 결과와 제품88개, 실제 engine/worker/native 계약의 대응과 한계를 검수 문서에 분리했다. 외부 kill 재빌드가 Swift manifest의 Mac U 상태에서 멈춰, 현재 Dart 원문 bytes가 kernel에 그대로 있고 native 입력이 링크 결과보다 오래된 전용 시험 앱에 한해 재사용하는 검증 옵션을 추가했다. 시험 assertions/무결성 검사나 fault는 생략하지 않는다.
+- 새 native 실행과 시뮬레이터 앱 자체도 U 상태에 머물러 실제 gate 도달·새 engine 시험·Demo 캡처를 완료하지 못했다. 이 실행 환경 문제를 성공/skip으로 바꾸지 않는다.
+
 ## 2026-11-12 — IOS-S1 외부 시뮬레이터 kill 실행기
 
 - 전용 시험 entrypoint와 Simulator 전용 interposer로 실제 제품 교환의 14경계에서 정지한 뒤, host가 PID·설치 앱을 확인하고 SIGKILL한다. 일반 제품에는 제어 채널/dylib를 링크하지 않는다. 독립 전체 FD fstat/inode 열거·보호 class 관측, 재시작 후 exact old/new hash·모든 값·dataset·integrity·반복 복구 검증을 추가했다.

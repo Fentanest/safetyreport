@@ -6,6 +6,7 @@ observer/gate dylib, and preserves every fixture and result for inspection.
 No receipt, lease, integrity check, assertion or recovery phase is bypassed.
 """
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -77,6 +78,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--device', default='C6CB8F44-CE1C-4DF4-8A0C-606027DB788D')
     parser.add_argument('--phase', choices=PHASES, action='append')
+    parser.add_argument('--reuse-verified-test-app', action='store_true',
+                        help='reuse only a dedicated app with byte-identical embedded Dart sources and older native inputs')
     args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     info = json.loads(command('xcrun', 'simctl', 'list', 'devices', '--json'))
@@ -84,11 +87,37 @@ def main():
     if device['state'] != 'Booted':
         command('xcrun', 'simctl', 'boot', args.device)
         command('xcrun', 'simctl', 'bootstatus', args.device, '-b')
-    build = subprocess.run(['flutter', 'build', 'ios', '--debug', '--simulator', '--no-codesign', '--no-pub',
-                            '--target', 'integration_test/ios_storage_kill_host.dart'], cwd=ROOT,
-                            stdout=(OUT / 'build.log').open('w'), stderr=subprocess.STDOUT)
-    if build.returncode:
-        raise RuntimeError(f'test target build failed: {OUT / "build.log"}')
+    app = ROOT / 'build/ios/iphonesimulator/Runner.app'
+    if args.reuse_verified_test_app:
+        kernel = app / 'Frameworks/App.framework/flutter_assets/kernel_blob.bin'
+        payload = kernel.read_bytes()
+        required = [ROOT / 'integration_test/ios_storage_kill_host.dart',
+                    ROOT / 'lib/services/bundled_sqlite.dart',
+                    ROOT / 'packages/app_file_storage/lib/src/darwin_storage_platform.dart']
+        candidates = list((ROOT / 'lib').rglob('*.dart')) + list((ROOT / 'packages/app_file_storage/lib').rglob('*.dart')) + list((ROOT / 'third_party/sqflite_common_ffi/lib').rglob('*.dart'))
+        checked = []
+        for source in set(required + candidates):
+            if source in required or str(source).encode() in payload:
+                if source.read_bytes() not in payload:
+                    raise RuntimeError(f'refuse stale test app Dart source: {source}')
+                checked.append(str(source.relative_to(ROOT)))
+        linked = app / 'Runner.debug.dylib'
+        native = [p for p in (ROOT / 'packages/app_file_storage/native').iterdir() if p.suffix in {'.c', '.h', '.inc'}]
+        native += [p for p in (ROOT / 'packages/app_file_storage/ios/Classes').rglob('*') if p.suffix in {'.c', '.h', '.m', '.mm', '.swift'}]
+        if any(p.stat().st_mtime > linked.stat().st_mtime for p in native):
+            raise RuntimeError('refuse stale native storage input')
+        (OUT / 'reused-app-proof.json').write_text(json.dumps({
+            'embedded_source_bytes_match': checked,
+            'kernel_sha256': hashlib.sha256(payload).hexdigest(),
+            'linked_native_sha256': hashlib.sha256(linked.read_bytes()).hexdigest(),
+            'native_source_sha256': {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in native},
+        }, indent=2)+'\n')
+    else:
+        build = subprocess.run(['flutter', 'build', 'ios', '--debug', '--simulator', '--no-codesign', '--no-pub',
+                                '--target', 'integration_test/ios_storage_kill_host.dart'], cwd=ROOT,
+                                stdout=(OUT / 'build.log').open('w'), stderr=subprocess.STDOUT, timeout=600)
+        if build.returncode:
+            raise RuntimeError(f'test target build failed: {OUT / "build.log"}')
     sdk = command('xcrun', '--sdk', 'iphonesimulator', '--show-sdk-path')
     arch = command('uname', '-m')
     library = OUT / 'libIOSStorageTest.dylib'

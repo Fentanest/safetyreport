@@ -95,4 +95,28 @@ final class RunnerTests: XCTestCase {
     XCTAssertEqual(openFamilyFDs(inodes), [], "helper receipt must correspond to actual closed family FDs")
     try FileManager.default.removeItem(atPath: directory)
   }
+
+  func testRealTwoEngineBorrowedExchangeAdoptAfterCloseReceipt() async throws {
+    let a = try await start("ios-s1-exchange-A")
+    let b = try await start("ios-s1-exchange-B")
+    defer { a.destroy(); b.destroy() }
+    let directoryReply = try await call(b, "temporary")
+    let directory = try XCTUnwrap(directoryReply as? String)
+    let path = directory + "/exchange.db"
+    _ = try await call(a, "open", ["path": path])
+    let heldReply = try await call(a, "holdExchange")
+    let held = try XCTUnwrap(heldReply as? [String: Any])
+    let inodes = familyInodes(path)
+    XCTAssertFalse(openFamilyFDs(inodes).isEmpty, "borrowed transaction has actual live SQLite descriptors")
+    XCTAssertTrue(FileManager.default.fileExists(atPath: path + ".exchange.json"))
+    a.destroy()
+    let recoveredReply = try await call(b, "recoverExchange", ["path": path])
+    let recovered = try XCTUnwrap(recoveredReply as? [String: Any])
+    XCTAssertEqual(recovered["adopted"] as? Bool, true)
+    XCTAssertEqual(recovered["dataset"] as? String, held["next_dataset"] as? String)
+    XCTAssertEqual((recovered["detached"] as? [Any])?.count, 0)
+    XCTAssertEqual(openFamilyFDs(inodes), [], "exchange transfer follows actual borrowed SQLite closure")
+    try FileManager.default.removeItem(atPath: directory)
+  }
+
 }
