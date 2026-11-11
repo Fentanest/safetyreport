@@ -1,3 +1,10 @@
+## 2026-11-12 — IOS-S1 iOS 단일 링크·FD 보호 속성 (S1a 계속)
+
+- 저장 코어를 app_file_storage의 정적 iOS 플러그인이 한 번만 링크하고 최종 앱의 FFI export를 보존하도록 연결했다. OS 루트·보호 데이터 가용성 조회를 추가했다. 기존 iOS DB 루트 Documents는 이관 없이 유지한다.
+- iOS checked FD로 보호등급 C를 설정·확인하며 실패는 오류로 반환하고 파일을 보존한다. macOS는 보호 기능 지원으로 보고하지 않는다. SDK 모듈과 충돌한 내부 C 타입 이름에 저장 코어 접두사를 붙였다.
+- Mac C·Dart worker 계약, 별도 simulator C 계약, 제품 iPad simulator의 process symbol/checked IO/보호등급/OFD 계약이 통과했다. analyze 0건, 기존 Android 채널 계약 6개 통과.
+- 기존 DB facade·Android/Linux 구현은 그대로다. SQLite 실행기·owner coordinator·전체 DB 가족 보호·교환 전수·Demo 진입은 아직 미완료다. iCloud 백업 제외 정책은 확정하지 않았다.
+
 ## 2026-11-11 — IOS-S1 Darwin 파일 코어 준비 (S1a 미완료)
 
 - 비가변인자 C ABI로 pinned root·no-follow 경로·파일 식별·OFD 잠금·checked FD IO·FULLFSYNC·원자 rename 및 directory fsync를 추가했다. 파일 IO 중 close는 거절한다. IO worker에서 호출하는 Dart FFI 드라이버를 추가했으며 기존 Android/Linux 및 iOS 제품 dispatch는 변경하지 않았다.

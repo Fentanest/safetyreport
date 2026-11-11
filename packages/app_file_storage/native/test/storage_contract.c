@@ -1,6 +1,7 @@
 /* Standalone Darwin contract harness, synthetic data only. Include the same
  * production core with syscall fault seams confined to this translation unit. */
 #include <assert.h>
+#include <TargetConditionals.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -40,6 +41,14 @@ static int test_full_sync(int fd) {
   if (full_sync_fault) { errno = ENOTSUP; return -1; }
   return fcntl(fd, F_FULLFSYNC);
 }
+#if TARGET_OS_IOS
+static int protection_fault;
+static int test_set_protection(int fd, int value) {
+  if (protection_fault) { errno = EACCES; return -1; }
+  return fcntl(fd, F_SETPROTECTIONCLASS, value);
+}
+#define SR_SET_PROTECTION(fd, value) test_set_protection(fd, value)
+#endif
 #define SR_FULL_SYNC(fd) test_full_sync(fd)
 #define write test_write
 #define fsync test_sync
@@ -76,6 +85,15 @@ int main(void) {
   char template[] = "/tmp/sr-storage-contract-XXXXXX";
   char *path = mkdtemp(template); assert(path);
   uint64_t root; OK(sr_root_open(BYTES(path), &root));
+  uint32_t protection = 99;
+#if TARGET_OS_IOS
+  OK(sr_protection_class(root, &protection)); assert(protection == 3);
+#else
+  assert(sr_protection_class(root, &protection) == ENOTSUP);
+  assert(protection == 0);
+#endif
+  assert(sr_protection_class(UINT64_MAX, &protection) == EBADF);
+  assert(sr_protection_class(root, NULL) == EINVAL);
   assert(sr_storage_abi_version() == 1);
   assert(sizeof(sr_identity) == 40);
   uint64_t h = 17;
@@ -91,6 +109,22 @@ int main(void) {
 
   OK(sr_mkdir(root, BYTES("nested")));
   uint64_t file = open_file(root, "nested/data", SR_CREATE_EXCLUSIVE);
+#if TARGET_OS_IOS
+  OK(sr_protection_class(file, &protection)); assert(protection == 3);
+  uint64_t protected_dir = open_file(root, "nested", SR_DIRECTORY);
+  OK(sr_protection_class(protected_dir, &protection)); assert(protection == 3);
+  OK(sr_close(protected_dir));
+  protection_fault = 1;
+  assert(sr_open(root, BYTES("protection-failed"), SR_CREATE_EXCLUSIVE, &h) == EACCES);
+  assert(h == 0); /* Never return a handle after protection failure. */
+  protection_fault = 0;
+  /* Failed creation is preserved, not silently deleted/replaced. */
+  uint64_t preserved = open_file(root, "protection-failed", SR_READ);
+  OK(sr_protection_class(preserved, &protection)); assert(protection == 3);
+  OK(sr_close(preserved));
+  OK(sr_unlink(root, BYTES("protection-failed")));
+  puts("PASS iOS FD protection C: root / directory / file / failure preserves file and refuses handle");
+#endif
   assert(sr_open(root, BYTES("nested/data"), SR_CREATE_EXCLUSIVE, &h) == EEXIST);
   write_fault = 1; OK(sr_write(file, BYTES("synthetic 한글\n"))); write_fault = 0;
   OK(sr_sync(file));

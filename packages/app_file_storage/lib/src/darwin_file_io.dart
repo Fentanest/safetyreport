@@ -103,6 +103,8 @@ class DarwinFileIo {
     handle,
     TransferableTypedData.fromList([bytes]),
   ]);
+  Future<int> protectionClass(int handle) async =>
+      (await _call('protection', [handle]))! as int;
   Future<void> sync(int handle) async => _call('sync', [handle]);
   Future<void> range(int handle, int offset, int mode) async =>
       _call('range', [handle, offset, mode]);
@@ -153,6 +155,7 @@ void _worker(List<Object?> args) {
         if (const {
               'close',
               'stat',
+              'protection',
               'read',
               'write',
               'sync',
@@ -174,6 +177,8 @@ void _worker(List<Object?> args) {
             if (!files.contains(h)) throw const _NativeError(-1, 3);
             native.check(native.close(h));
             files.remove(h);
+          case 'protection':
+            value = native.protectionClass(a[0] as int);
           case 'stat':
             value = native.identity(a[0] as int);
           case 'read':
@@ -295,6 +300,21 @@ class _Native {
       calloc.free(out);
     }
   });
+  int protectionClass(int handle) {
+    final out = calloc<Uint32>();
+    try {
+      check(
+        lib.lookupFunction<
+          Int32 Function(Uint64, Pointer<Uint32>),
+          int Function(int, Pointer<Uint32>)
+        >('sr_protection_class')(handle, out),
+      );
+      return out.value;
+    } finally {
+      calloc.free(out);
+    }
+  }
+
   List<int> identity(int handle) {
     final out = calloc<_Identity>();
     try {

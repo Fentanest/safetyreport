@@ -20,3 +20,5 @@ flutter:
       android:
         package: com.fentanest.app_file_storage
         pluginClass: AppFileStoragePlugin
+      ios:
+        pluginClass: AppFileStoragePlugin

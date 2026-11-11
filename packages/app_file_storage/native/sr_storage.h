@@ -37,6 +37,8 @@ SR_EXPORT int32_t sr_root_open(const uint8_t *, uint64_t, uint64_t *);
 SR_EXPORT int32_t sr_open(uint64_t, const uint8_t *, uint64_t, uint32_t,
                           uint64_t *);
 SR_EXPORT int32_t sr_close(uint64_t);
+/* iOS: observed protection class (3 = until first unlock). macOS: ENOTSUP. */
+SR_EXPORT int32_t sr_protection_class(uint64_t, uint32_t *);
 SR_EXPORT int32_t sr_stat(uint64_t, sr_identity *);
 SR_EXPORT int32_t sr_matches(uint64_t, const uint8_t *, uint64_t, uint64_t);
 SR_EXPORT int32_t sr_read(uint64_t, uint8_t *, uint64_t, uint64_t *);

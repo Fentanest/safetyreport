@@ -27,10 +27,18 @@ Implicit engine의 앱 채널 messenger는 `engineBridge.applicationRegistrar.me
 
 ## 코드 대조 정정
 
-- S1의 Darwin 파일 코어는 `packages/app_file_storage/native/sr_storage.c`이며 SDK가 stat/flock·open/fcntl ABI를 컴파일한다. root에서만 alias를 해소하고, 하위 경로는 no-follow openat으로 걷는다. opaque handle을 사용하며 OFD 3개 range, exclusive-create, fullfsync, renameat 및 directory fsync를 제공한다. 이 코어는 아직 제품 타깃에 링크하지 않았다.
-- `darwin_file_io.dart`는 같은 코어를 IO worker에서 호출하는 준비 단계 드라이버다. Mac은 명시적 dylib 경로, 향후 iOS는 process symbols를 사용한다. 기존 DatabaseStorage/DatabaseFiles/PosixIo의 dispatch는 그대로다. 이 드라이버만으로 DB를 열면 안 된다. 공용 owner coordinator·reservation/receipt·detach barrier·quarantine/첫 생성 검사·파일 보호 속성을 연결한 뒤 facade 선택을 바꿔야 한다.
+- S1의 Darwin 파일 코어는 `packages/app_file_storage/native/sr_storage.c`이며 SDK가 stat/flock·open/fcntl ABI를 컴파일한다. root에서만 alias를 해소하고, 하위 경로는 no-follow openat으로 걷는다. opaque handle을 사용하며 OFD 3개 range, exclusive-create, fullfsync, renameat 및 directory fsync를 제공한다. 이 코어는 `app_file_storage`의 정적 CocoaPods 플러그인이 한 번만 링크하며, 최종 앱의 dead stripping에서 FFI export를 보존한다. 별도 native asset으로 중복 링크하지 않는다.
+- `darwin_file_io.dart`는 같은 코어를 IO worker에서 호출하는 준비 단계 드라이버다. Mac은 명시적 dylib 경로, iOS는 process symbols를 사용한다. 기존 DatabaseStorage/DatabaseFiles/PosixIo의 dispatch는 그대로다. 이 드라이버만으로 DB를 열면 안 된다. 공용 owner coordinator·reservation/receipt·detach barrier·quarantine/첫 생성 검사·SQLite 생성 파일의 보호 속성까지 연결한 뒤 facade 선택을 바꿔야 한다.
 - 네이티브 시험 재현: `sh packages/app_file_storage/native/test/run_host.sh`, 의존성 준비 후 `sh packages/app_file_storage/native/test/run_dart_host.sh`, boot된 Intel 시뮬레이터에서 `sh packages/app_file_storage/native/test/run_simulator.sh <UUID>`. simulator runner는 별도 실행 파일이므로 Flutter 제품 sandbox/engine/AOT 검증을 대신하지 않는다. iOS15 object compile도 최소 OS 실행을 증명하지 않는다.
 
 - “공유 위치 인자 없으면 iPad에서 항상 크래시”라는 사전 조사와 달리 설치된 `share_plus 13.3.1`의 iOS 코드는 빈 origin에 화면 중앙 앵커를 제공한다. 앱 호출부에는 명시적 앵커가 없다. phase 0의 합성 텍스트 공유에서 iPad 시트 표시를 확인했다. 실제 파일과 호출 화면별 UX는 별도 확인한다.
 - 두 로컬 플러그인의 iOS 선언 부재는 시뮬레이터 컴파일 자체를 막지 않는다. 실행 시 채널 공백과 Linux 경로가 문제다.
 - Mac 호스트 저장 시험은 Linux 전용 `/proc/self/fd`, `libc.so.6`, 임시 경로의 심볼릭 링크 가정 때문에 실패할 수 있다. 이를 통과시키려고 제품 무결성 검사를 완화하지 않는다.
+
+## S1a 제품 링크·보호 속성 경계
+
+- iOS 플러그인의 `darwin/environment`는 OS의 Documents/Application Support 루트와 protected-data 가용성만 관찰한다. engine 등록 성공을 DB admission/close receipt로 취급하지 않는다. 수명 coordinator는 S1b 잔여다.
+- 설치된 `sqflite_darwin 2.4.4`는 iOS에서 Documents를 `getDatabasesPath()`로 반환한다. 기존 앱 DB 경로를 Application Support로 조용히 옮기지 않는다. 기존 DB를 변경하지 않는 합성 IO 계약 fixture만 Application Support의 독립 임시 하위 디렉터리를 쓴다.
+- C 코어는 iOS에서 root/open/mkdir의 checked FD에 보호등급 C(`CompleteUntilFirstUserAuthentication`)를 설정하고 읽어 확인한다. 설정 실패를 성공으로 반환하거나 생성 파일을 삭제하지 않는다. macOS에서는 이 보호 기능을 지원했다고 보고하지 않으며 조회는 ENOTSUP이다. iCloud 백업 제외는 결정하지 않았다.
+- 이 경계는 shim이 연 파일의 보호 속성이다. SQLite VFS가 생성하는 WAL/SHM/journal의 보호·FULL/fullfsync 검증, 첫 unlock 전 admission, engine detach/receipt, 일반 PrivateFiles GC 차단은 별도로 연결해야 한다. facade dispatch가 Linux 상태인 동안 제품 DB 사용이 가능하다고 판정하지 않는다.
+- 제품 sandbox에서의 링크·IO 계약: `flutter test --no-pub -d <simulator UUID> integration_test/ios_storage_core_test.dart`. 두 IO worker의 단일 C registry·OFD 충돌을 검사한다. 두 Flutter engine의 수명/회수 시험이나 release/AOT 시험은 아니다. 실기기 및 iOS15 실행 결과로 대체하지 않는다.

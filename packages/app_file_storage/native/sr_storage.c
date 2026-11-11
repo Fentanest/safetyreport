@@ -1,5 +1,6 @@
 #include "sr_storage.h"
 #include <errno.h>
+#include <TargetConditionals.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
@@ -17,16 +18,19 @@
 #ifndef SR_FULL_SYNC
 #define SR_FULL_SYNC(fd) fcntl((fd), F_FULLFSYNC)
 #endif
+#ifndef SR_SET_PROTECTION
+#define SR_SET_PROTECTION(fd, value) fcntl((fd), F_SETPROTECTIONCLASS, (value))
+#endif
 
-typedef struct entry {
+typedef struct sr_handle_entry {
   uint64_t id;
   int fd;
   int root;
   uint64_t active;
-  struct entry *next;
-} entry;
+  struct sr_handle_entry *next;
+} sr_handle_entry;
 static pthread_mutex_t handles_mutex = PTHREAD_MUTEX_INITIALIZER;
-static entry *handles;
+static sr_handle_entry *handles;
 static uint64_t next_id = 1;
 
 uint32_t sr_storage_abi_version(void) { return 1; }
@@ -41,7 +45,7 @@ uint32_t sr_error_kind(int32_t error) {
 static int pin(uint64_t id, int require_root, int *out) {
   int error = EBADF;
   pthread_mutex_lock(&handles_mutex);
-  for (entry *e = handles; e; e = e->next) {
+  for (sr_handle_entry *e = handles; e; e = e->next) {
     if (e->id != id) continue;
     if (require_root && !e->root) break;
     int fd = fcntl(e->fd, F_DUPFD_CLOEXEC, 0);
@@ -55,13 +59,46 @@ static int pin(uint64_t id, int require_root, int *out) {
 static void unpin(uint64_t id, int fd) {
   close(fd);
   pthread_mutex_lock(&handles_mutex);
-  for (entry *e = handles; e; e = e->next) {
+  for (sr_handle_entry *e = handles; e; e = e->next) {
     if (e->id == id) { --e->active; break; }
   }
   pthread_mutex_unlock(&handles_mutex);
 }
+/* Darwin protection class C is CompleteUntilFirstUserAuthentication. Set and
+ * read back on the checked FD, never reopen a validated pathname in Foundation.
+ * macOS has no iOS data-protection contract; it must not claim this capability.
+ */
+static int protect(int fd) {
+#if TARGET_OS_IOS
+  const int until_first_unlock = 3;
+  int r;
+  do { r = SR_SET_PROTECTION(fd, until_first_unlock); } while (r < 0 && errno == EINTR);
+  if (r < 0) return errno;
+  int actual = fcntl(fd, F_GETPROTECTIONCLASS);
+  if (actual < 0) return errno;
+  return actual == until_first_unlock ? 0 : EIO;
+#else
+  (void)fd;
+  return 0;
+#endif
+}
+int32_t sr_protection_class(uint64_t id, uint32_t *out) {
+  if (!out) return EINVAL;
+  *out = 0;
+  int fd; int error = pin(id, 0, &fd);
+  if (error) return error;
+#if TARGET_OS_IOS
+  int actual = fcntl(fd, F_GETPROTECTIONCLASS);
+  if (actual < 0) error = errno;
+  else *out = (uint32_t)actual;
+#else
+  error = ENOTSUP;
+#endif
+  unpin(id, fd); return error;
+}
+
 static int keep(int fd, int root, uint64_t *out) {
-  entry *e = malloc(sizeof(*e));
+  sr_handle_entry *e = malloc(sizeof(*e));
   if (!e) { close(fd); return ENOMEM; }
   pthread_mutex_lock(&handles_mutex);
   if (next_id == UINT64_MAX) {
@@ -120,6 +157,8 @@ int32_t sr_root_open(const uint8_t *bytes, uint64_t n, uint64_t *out) {
   free(path);
   int fd = open(canonical, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
   if (fd < 0) return errno;
+  error = protect(fd);
+  if (error) { close(fd); return error; }
   return keep(fd, 1, out);
 }
 /* Walk from a pinned root; return pinned parent plus final component. */
@@ -149,7 +188,7 @@ static int parent(uint64_t root, const uint8_t *bytes, uint64_t n,
     if (error) {
       /* The original descriptor was already closed by this walk. */
       pthread_mutex_lock(&handles_mutex);
-      for (entry *e = handles; e; e = e->next) {
+      for (sr_handle_entry *e = handles; e; e = e->next) {
         if (e->id == root) { --e->active; break; }
       }
       pthread_mutex_unlock(&handles_mutex);
@@ -190,15 +229,16 @@ int32_t sr_open(uint64_t root, const uint8_t *bytes, uint64_t n,
     if (!error && fstatat(dir, leaf, &named, AT_SYMLINK_NOFOLLOW)) error = errno;
     if (!error && (s.st_dev != named.st_dev || s.st_ino != named.st_ino)) error = ESTALE;
   }
+  if (!error) error = protect(fd);
   unpin(root, dir); free(storage);
   if (error) { if (fd >= 0) close(fd); return error; }
   return keep(fd, 0, out);
 }
 int32_t sr_close(uint64_t id) {
   pthread_mutex_lock(&handles_mutex);
-  entry **p = &handles;
+  sr_handle_entry **p = &handles;
   while (*p && (*p)->id != id) p = &(*p)->next;
-  entry *e = *p;
+  sr_handle_entry *e = *p;
   if (e && e->active) {
     pthread_mutex_unlock(&handles_mutex); return EBUSY;
   }
@@ -289,6 +329,15 @@ int32_t sr_mkdir(uint64_t root, const uint8_t *bytes, uint64_t n) {
   int error = parent(root, bytes, n, &dir, &storage, &leaf);
   if (error) return error;
   if (mkdirat(dir, leaf, 0700)) error = errno;
+  if (!error) {
+    int child = openat(dir, leaf, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (child < 0) error = errno;
+    else {
+      error = protect(child);
+      if (!error && fsync(child)) error = errno;
+      if (close(child) && !error) error = errno;
+    }
+  }
   if (!error && fsync(dir)) error = errno;
   unpin(root, dir); free(storage); return error;
 }
