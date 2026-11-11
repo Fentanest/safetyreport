@@ -1,3 +1,9 @@
+## 2026-11-12 — IOS-S1 DB facade 플랫폼 dispatch 연결 (S1a 계속)
+
+- DB facade와 파일 facade가 한 factory에서 Android/Linux/Darwin adapter를 선택하도록 연결했다. Android 채널 payload와 기존 Linux 잠금 코드는 유지했으며 PosixIo·기존 파일 커널 bytes는 바꾸지 않았다.
+- iOS의 경로·파일 식별·해시는 OS private root와 checked Darwin 커널로 연결했다. owner coordinator가 아직 없으므로 실제 DB open과 파일 변경은 파일 생성 전에 명시적으로 거절한다. 실제 DB 사용·Demo 진입은 미완료다.
+- 제품 iPad simulator 3개 계약과 analyze 0건을 확인했다. 동일 Mac 회귀 21개는 시작 커밋/후보 모두 9 통과·12 실패·skip 0으로 일치했다(남은 Linux libc/procfs 의존).
+
 ## 2026-11-12 — IOS-S1 checked 파일 커널 경계 (S1a 계속)
 
 - 공통 파일 작업/checked IO 인터페이스와 immutable 파일 식별 모델을 추가했다. 기존 Android/Linux 커널의 메서드 본문은 유지했다.

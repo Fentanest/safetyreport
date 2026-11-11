@@ -2,8 +2,8 @@ import 'dart:async';
 import 'dart:io';
 import 'package:path_provider/path_provider.dart';
 import 'database_storage.dart';
-import 'posix_io.dart';
-import 'database_file_kernel.dart';
+import 'storage_platform.dart';
+import 'database_file_operations.dart';
 import 'private_files.dart';
 
 /// Database-root file IO has a separate domain from generic PrivateFiles/GC.
@@ -18,19 +18,16 @@ class DatabaseFiles {
     await DatabaseStorage.validateFile(path);
   }
 
-  static Future<String> identity(File file) async => Platform.isAndroid
-      ? (await DatabaseStorage.channel.invokeMethod<String>('dbIdentity', {
-          'path': file.path,
-        }))!
-      : PosixIo.identity(file.path);
-  static DatabaseFileKernel get _io => DatabaseFileKernel(
+  static Future<String> identity(File file) =>
+      storagePlatform().identity(file.path);
+  static Future<DatabaseFileOperations> get _io => storagePlatform().kernel(
     path: _path,
     fault: step,
     recursiveRemove: (dir) => PrivateFiles.remove(dir, recursive: true),
   );
-  static Future<void> sync(File file) => _io.sync(file);
-  static Future<void> ensureDirectory(Directory directory) =>
-      _io.ensureDirectory(directory);
+  static Future<void> sync(File file) async => (await _io).sync(file);
+  static Future<void> ensureDirectory(Directory directory) async =>
+      (await _io).ensureDirectory(directory);
   static Future<Directory> temporary(String prefix) async =>
       PrivateFiles.createTemp(
         Platform.isAndroid
@@ -41,24 +38,30 @@ class DatabaseFiles {
   static Future<void> remove(
     FileSystemEntity entity, {
     bool recursive = false,
-  }) => _io.remove(entity, recursive: recursive);
-  static Future<void> removeFamily(String path) => _io.removeFamily(path);
-  static Future<void> rename(File from, File to) => _io.rename(from, to);
-  static Future<String> hash(File file) => _io.hash(file);
+  }) async => (await _io).remove(entity, recursive: recursive);
+  static Future<void> removeFamily(String path) async =>
+      (await _io).removeFamily(path);
+  static Future<void> rename(File from, File to) async =>
+      (await _io).rename(from, to);
+  static Future<String> hash(File file) async => (await _io).hash(file);
   static Future<void> copy(
     File from,
     File to, {
     bool replace = true,
     String? stagingPath,
-  }) => _io.copy(from, to, replace: replace, stagingPath: stagingPath);
-  static Future<void> writeBytes(File file, List<int> bytes) =>
-      _io.writeBytes(file, bytes);
-  static Future<void> writeJournal(File file, Map<String, Object?> value) =>
-      _io.writeJournal(file, value);
-  static Future<void> removeSidecars(String path) => _io.removeSidecars(path);
+  }) async =>
+      (await _io).copy(from, to, replace: replace, stagingPath: stagingPath);
+  static Future<void> writeBytes(File file, List<int> bytes) async =>
+      (await _io).writeBytes(file, bytes);
+  static Future<void> writeJournal(
+    File file,
+    Map<String, Object?> value,
+  ) async => (await _io).writeJournal(file, value);
+  static Future<void> removeSidecars(String path) async =>
+      (await _io).removeSidecars(path);
   static Future<void> atomicPublish(File from, File to) async {
     await DatabaseStorage.requireClosedExchange(to.path);
-    await _io.atomicPublish(from, to);
+    await (await _io).atomicPublish(from, to);
   }
 
   /// A byte-only main-file snapshot must never omit a live WAL/hot journal.

@@ -17,7 +17,7 @@ import 'package:sqflite_common/src/factory.dart' show SqfliteDatabaseFactory;
 // ignore: implementation_imports
 import 'package:sqflite_common/src/factory_mixin.dart'
     show SqfliteDatabaseFactoryMixin;
-import 'posix_io.dart';
+import 'storage_platform.dart';
 
 class DatabaseStorageBusy implements Exception {
   const DatabaseStorageBusy([this.detail]);
@@ -49,7 +49,7 @@ class _Token {
         await DatabaseStorage._call('dbCheck', {'token': id});
       }
     } else {
-      _LinuxLocks.check(id! as int);
+      DatabaseStorage.platform.check(id! as int);
     }
   }
 
@@ -59,7 +59,7 @@ class _Token {
       if (DatabaseStorage._native) {
         await DatabaseStorage._call('dbRelease', {'token': id});
       } else {
-        _LinuxLocks.release(id! as int);
+        DatabaseStorage.platform.release(id! as int);
       }
     }
     live = false;
@@ -83,12 +83,14 @@ class _Handle {
 }
 
 class DatabaseStorage {
-  static const channel = MethodChannel('com.fentanest.app_file_storage/files');
+  static const channel = storageChannel;
 
   /// Host tests only: take the native-bridge branches (Android) against a mocked [channel].
   @visibleForTesting
   static bool debugNativeBridge = false;
-  static bool get _native => Platform.isAndroid || debugNativeBridge;
+  static StoragePlatform get platform =>
+      storagePlatform(debugAndroidBridge: debugNativeBridge);
+  static bool get _native => platform.coordinated;
   static final Object _scopeKey = Object();
 
   /// B2-3: an open reservation `(host, id)` to use for the next open in this zone (see [readActivity]).
@@ -198,7 +200,7 @@ class DatabaseStorage {
     Map<String, Object?> arguments,
   ) async {
     try {
-      return await channel.invokeMethod<dynamic>(method, arguments);
+      return await platform.invoke(method, arguments);
     } on PlatformException catch (e) {
       if (e.code == 'DATABASE_BUSY') {
         final details = e.details;
@@ -216,10 +218,8 @@ class DatabaseStorage {
     if (!DatabaseStorage._native || _listening) return;
     _listening = true;
     Zone.root.run(() {
-      channel.setMethodCallHandler((call) async {
-        if (call.method == 'databaseDrain') {
-          await onDrain?.call((call.arguments as Map)['path'] as String);
-        }
+      platform.listen((path) async {
+        await onDrain?.call(path);
       });
     });
   }
@@ -272,15 +272,15 @@ class DatabaseStorage {
         'connection',
       );
     }
-    final gate = _LinuxLocks.acquire(r.family, 0, true);
+    final gate = DatabaseStorage.platform.acquire(r.family, 0, true);
     try {
       return _Token(
         r.family,
-        _LinuxLocks.acquire(r.family, 1, true),
+        DatabaseStorage.platform.acquire(r.family, 1, true),
         'connection',
       );
     } finally {
-      _LinuxLocks.release(gate);
+      DatabaseStorage.platform.release(gate);
     }
   }
 
@@ -318,7 +318,7 @@ class DatabaseStorage {
     }
     return _Token(
       connection.family,
-      _LinuxLocks.acquire(connection.family, 2, true),
+      DatabaseStorage.platform.acquire(connection.family, 2, true),
       'write',
     );
   }
@@ -336,7 +336,11 @@ class DatabaseStorage {
     }
     final drain = DatabaseStorage._native
         ? _Token(r.family, await _drainAndroid(r.family), 'drain')
-        : _Token(r.family, _LinuxLocks.acquire(r.family, 0, false), 'drain');
+        : _Token(
+            r.family,
+            DatabaseStorage.platform.acquire(r.family, 0, false),
+            'drain',
+          );
     _Token? exchange;
     bool closed = false;
     try {
@@ -365,7 +369,7 @@ class DatabaseStorage {
       } else {
         exchange = _Token(
           r.family,
-          _LinuxLocks.acquire(r.family, 1, false),
+          DatabaseStorage.platform.acquire(r.family, 1, false),
           'exchange',
         );
       }
@@ -1062,71 +1066,4 @@ class _CoordinatedFactory with SqfliteDatabaseFactoryMixin {
       backend is SqfliteDatabaseFactory
       ? (backend as SqfliteDatabaseFactory).wrapDatabaseException(action)
       : action();
-}
-
-class _Slot {
-  _Slot(this.fd, this.inode);
-  final int fd;
-  final String inode;
-  final refs = <int, int>{};
-  final shared = <int, bool>{};
-}
-
-class _LinuxLocks {
-  static final slots = <String, _Slot>{},
-      tokens = <int, ({String path, int range})>{};
-  static int next = 0;
-  static int acquire(String path, int range, bool shared) {
-    final lock = '$path.file-storage-connection.lock';
-    Directory(p.dirname(lock)).createSync(recursive: true);
-    final slot = slots.putIfAbsent(
-      lock,
-      () => _Slot(PosixIo.open(lock, lockFile: true), PosixIo.identity(lock)),
-    );
-    if (PosixIo.identity(lock) != slot.inode) throw const DatabaseStorageBusy();
-    final count = slot.refs[range] ?? 0;
-    if (count > 0 && (!shared || slot.shared[range] != true)) {
-      throw const DatabaseStorageBusy();
-    }
-    if (count == 0 && !PosixIo.range(slot.fd, range, shared: shared)) {
-      if (slot.refs.isEmpty) {
-        PosixIo.close(slot.fd);
-        slots.remove(lock);
-      }
-      throw const DatabaseStorageBusy();
-    }
-    slot.refs[range] = count + 1;
-    slot.shared[range] = shared;
-    final id = ++next;
-    tokens[id] = (path: lock, range: range);
-    return id;
-  }
-
-  static void check(int id) {
-    final token = tokens[id];
-    if (token == null ||
-        PosixIo.identity(token.path) != slots[token.path]!.inode) {
-      throw const DatabaseStorageBusy();
-    }
-  }
-
-  static void release(int id) {
-    final token = tokens.remove(id);
-    if (token == null) return;
-    final slot = slots[token.path]!;
-    final n = slot.refs[token.range]! - 1;
-    if (n == 0) {
-      if (!PosixIo.range(slot.fd, token.range, unlock: true)) {
-        throw const DatabaseStorageBusy();
-      }
-      slot.refs.remove(token.range);
-      slot.shared.remove(token.range);
-    } else {
-      slot.refs[token.range] = n;
-    }
-    if (slot.refs.isEmpty) {
-      PosixIo.close(slot.fd);
-      slots.remove(token.path);
-    }
-  }
 }

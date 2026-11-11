@@ -2,6 +2,8 @@ import 'dart:ffi';
 import 'dart:io';
 
 import 'package:app_file_storage/src/darwin_file_io.dart';
+import 'package:app_file_storage/app_file_storage.dart';
+import 'package:sqflite/sqflite.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -97,4 +99,37 @@ void main() {
       await root.delete(recursive: true);
     }
   });
+  testWidgets(
+    'product facade selects Darwin and refuses unregistered DB admission',
+    (tester) async {
+      final support = await getApplicationSupportDirectory();
+      final temporary = await support.createTemp('storage-facade-contract-');
+      final root = Directory(await temporary.resolveSymbolicLinks());
+      final source = File('${root.path}/fixture');
+      await source.writeAsString('한글\nchecked-facade');
+      try {
+        expect(
+          await DatabaseFiles.identity(source),
+          matches(RegExp(r'^\d+:\d+$')),
+        );
+        expect(await DatabaseFiles.hash(source), hasLength(64));
+        final resolved = await DatabaseStorage.resolve(source.path);
+        expect(resolved.path, source.path);
+        // S1b registration is deliberately missing. No Linux loader, SQLite
+        // creation, or empty replacement DB is allowed to masquerade as success.
+        final target = '${root.path}/standalone_reports_demo.db';
+        await expectLater(
+          DatabaseStorage.open(databaseFactory, target),
+          throwsUnsupportedError,
+        );
+        expect(await File(target).exists(), isFalse);
+        expect(
+          await File('$target.file-storage-connection.lock').exists(),
+          isFalse,
+        );
+      } finally {
+        await root.delete(recursive: true);
+      }
+    },
+  );
 }
