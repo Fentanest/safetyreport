@@ -1,3 +1,8 @@
+## 2026-11-12 — IOS-S1 S1c 시험·캡처 확정
+
+- Documents 예약 키 수정이 포함된 최종 코드에서 generated88+core12=100개, FULL VFS1개, 실제 두 engine XCTest2개, 실제 외부 SIGKILL14경계, iPhone/iPad 실제 Demo 각1개를 모두 통과했다. 모든 시험 종료/kill경계 카나리아PASS, 실패·skip0이다.
+- 실제 두 대시보드 캡처와 검수 결과를 확정했다. 전체 analyze0, Android/Linux/SQLite121파일 bytes동일이다. 호스트 전체 U의 원인은 미확인으로 남겼다. push·실기기·Apple 로그인/서명은 하지 않았다.
+
 ## 2026-11-12 — IOS-S1 외부 실행기 부분 결과 재조회
 
 - 최종 kill 재실행의 rename_after에서 아직 쓰는 중인 오류 결과 파일을 읽어 JSON 파싱이 실패한 실행기 경쟁을 고쳤다. 완료 ACK와 완성된 실패 결과는 계속 요구하며, 부분 JSON만 다시 읽는다.

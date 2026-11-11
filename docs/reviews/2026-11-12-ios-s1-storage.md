@@ -1,6 +1,6 @@
 # IOS-S1 저장 계층 시험 증거
 
-검증 범위는 Mac host와 iOS 26.5 x86_64 Simulator다. S1c는 아직 진행 중이다. 실기기, Apple 로그인/서명, 최소 지원 OS runtime, Linux host 및 Android 기기 실행은 **NOT_RUN**이다. SDK의 arm64/iOS15 object compile은 해당 OS/device/AOT 실행 증거가 아니다. 구현자와 대척점 모델의 고정 커밋 검수는 별도다.
+검증 범위는 Mac host와 iOS 26.5 x86_64 Simulator다. 요청된 S1c 시험·Demo 캡처는 완료했다. 실기기, Apple 로그인/서명, 최소 지원 OS runtime, Linux host 및 Android 기기 실행은 **NOT_RUN**이다. SDK의 arm64/iOS15 object compile은 해당 OS/device/AOT 실행 증거가 아니다. 구현자와 대척점 모델의 고정 커밋 검수는 별도다.
 
 ## 실행 결과
 
@@ -9,14 +9,14 @@
 | Mac 기존 저장 전수, 실제 Darwin 파일 IO/OFD + 원래 helper/ledger fixture | 64파일 **443 PASS**, 실패/skip 0 | `storage-host-final-verified.jsonl`, `host-suite-results.json` |
 | iPad 제품 backend, 기존 변환·복원·격리·교환 assertions 그대로 | 최신 소스 9파일 **88 PASS**, 실패/skip0 | `ios-product-r5-final.log`, `generated-r5-final.log` |
 | 같은 최신 실행의 제품 core | **12 PASS**, 합계100/실패0/skip0 | `ios-product-r5-final.log` |
-| 추가 부모 journal/actual archive path/query-close + FULL VFS 오류 | core12+VFS1 **13 PASS** | `ios-sql-path-final-product.log` |
-| 실제 두 Flutter engine destroyContext, txn/cursor/raw와 독립 fstat 관측 | **1 PASS**, 최신 재실행 | `engine-xctest-r5-second.log` |
-| 실제 두 engine, published 교환의 borrowed transaction close→exchange adopt | **1 PASS**, borrowed close receipt 이후 adopt·dataset·반복 복구 | `engine-xctest-r5-second.log` |
-| 외부 앱 SIGKILL 14경계, 재시작 | **14 PASS**, 각 경계 카나리아 PASS | `simulator-kills-r5-third.log`, `simulator-kills/results.json`, `r5-guard.jsonl` |
+| 추가 부모 journal/actual archive path/query-close + FULL VFS 오류 | 최신 core12+VFS1 **13 PASS** | `ios-product-r5-final.log`, `ios-vfs-r5-final.log` |
+| 실제 두 Flutter engine destroyContext, txn/cursor/raw와 독립 fstat 관측 | **1 PASS**, 최신 재실행 | `engine-xctest-r5-final.log` |
+| 실제 두 engine, published 교환의 borrowed transaction close→exchange adopt | **1 PASS**, borrowed close receipt 이후 adopt·dataset·반복 복구 | `engine-xctest-r5-final.log` |
+| 외부 앱 SIGKILL 14경계, 재시작 | **14 PASS**, 각 경계 카나리아 PASS | `simulator-kills-r5-verified-final.log`, `simulator-kills/results.json`, `r5-guard.jsonl` |
 | iPhone/iPad 실제 main→Demo→대시보드 및 framebuffer | **각1 PASS**, 합성100건/integrity=ok/실제캡처 | `demo-iphone-r5-third.log`, `demo-ipad-r5.log`, `demo/*-proof.json` |
-| native C ASan/UBSan·SDK compile·ABI/errno/OFD/receipt/claim/owned tree | 앞선 실행 PASS, 새 실행은 host 프로세스 U 상태로 완료 전 | `ios-owned-scope-native-final.log`, `native-sdk-final.log` |
+| native C ASan/UBSan·SDK compile·ABI/errno/OFD/receipt/claim/owned tree | 앞선 실행 PASS; r4 후속 실행은 U 중단, r5 재실행 없음 | `ios-owned-scope-native-final.log`, `native-sdk-final.log` |
 | 실제 파일 worker/creator kill·독립 inode/FD 관측·orphan FD close | PASS | `processed-stage-worker.log` |
-| Android/Linux 구현·SQLite C bytes 비교 | **121파일 동일**, 기준0e4f0010 | `final-platform-bytes.json` |
+| Android/Linux 구현·SQLite C bytes 비교 | **121파일 동일**, 기준0e4f0010 | `r5-platform-bytes-final.json` |
 
 부모 family의 pending journal/quarantine 보호는13개 제품 시험으로 확인했다. r5는 해당 보호가 포함된 최신 소스에서 원래9파일88개를 다시 생성해 전부 통과했다. lock 키 정규화 뒤 최신 재실행에서 core12개도 같은 로그로 통과했다. 추가 VFS1개는 별도 실행 증거다.
 
@@ -118,38 +118,27 @@ python3 tool/ios_s1/capture_demo.py --device C6CB8F44-CE1C-4DF4-8A0C-606027DB788
 외부 중단 경계는 journal_sync, prepared, deactivate 직후, publishing, metadata rotate 직후, copy_chunk, file_sync, rename 직전/직후, parent fsync 직전/직후, published, backup/journal cleanup이다. 각 실행은 정확한 old/new 파일 hash·모든 NULL/빈값/한글/줄바꿈/수치/시각/blob 값·dataset 일치·PRAGMA integrity_check·반복 복구를 모두 요구한다.
 
 
-## r5 호스트 멈춤 조사 (2026-11-12)
+## r5 호스트 조사와 최종 판정
 
-사용자 승인으로 07:33 KST 재부팅한 뒤 작업을 재개했다. 05:10~05:16 로그와 interposer/외부 kill/FD probe 코드를 읽었지만 호스트 전체 실행 정지의 원인은 **미확인**이다. 첫 시험 interposer의 RTLD_NEXT 재귀는 시험 앱 내부 재귀를 설명하며 direct original 참조로 이미 수정됐다. 주입 환경은 simctl child 전용이고 외부 SIGKILL은 설치 앱 경로와 PID를 확인한다. Mac FD probe는 자기 PID의 descriptor를 열거하고 fstat하며, 제품에 링크하지 않는다. 이 코드만으로 무관한 gh까지 U 상태가 된 인과관계는 입증되지 않았다. 앞 세션의 exec 진단 두 로그에는 헤더만 있으며 유효한 stack 증거가 없다. 호스트/커널 결함 가능성도 확정하지 않는다.
+사용자 승인 07:33 KST 재부팅 후 15분 이내 읽기 조사에서, 호스트 전체 실행 정지의 원인은 **미확인**이다. 첫 RTLD_NEXT 재귀는 시험 앱 내부 현상을 설명하며 이미 direct original 참조로 수정됐다. 주입 환경은 simctl child 전용, SIGKILL은 설치 앱 경로/PID 확인 후 적용하며, Mac FD probe는 자기 PID의 FD만 열거·fstat한다. 무관한 gh까지 U 상태가 된 인과관계는 입증하지 못했다. 이전 exec 진단 로그는 헤더뿐이다. 종료 stall 보고서의 읽기 변환(`r5-shutdown-stall.txt`)도 최초 멈춤의 원인을 확정하는 증거로 쓰지 않는다.
 
-재개 시 gh 카나리아는 5초 내 성공했다. 외부 kill 실행기에 각 경계 완료 후 같은 검사를 추가했다. r5 실행은 전체 시간 제한 및 시험 프로세스의 U 상태 60초 감시를 둔 wrapper로 실행하며 원본은 `r5-guard.jsonl`, `simulator-kills-r5.log`에 남긴다. 시험 assertion이나 무결성 요구를 줄이지 않았다.
+최종 제품 코드(0561d1f5의 Documents lock 키 정규화 포함)에서 generated88+core12 **100 PASS**, 별도 FULL VFS **1 PASS**, 두 실제 engine XCTest **2 PASS**, 외부 실제 SIGKILL **14 PASS**, iPhone/iPad Demo **각1 PASS**다. 최신 실행 실패/skip0이며 앞선 실패를 성공이나 skip으로 치환하지 않았다. 전체 analyze 지적0(`analyze-r5-final.log`), Android/Linux/SQLite121파일 hash동일(`r5-platform-bytes-final.json`).
 
+외부kill 최종14개는 독립 live FD/protection class3, exact old/new hash·모든 값·dataset·integrity·반복 복구를 모두 통과했고 rename/parent fsync 네 경계는 native gate=true다. `--reuse-verified-test-app`의 현재 Dart원문/native입력 검증은 `simulator-kills/reused-app-proof.json`에 남긴다. 매경계 및 각 시험 종료 뒤 gh가5초 내 종료했고, 시간 제한/U60초 감시의 wrapper도 최종 종료0이다(`r5-guard.jsonl`).
 
-r5 첫 재실행은 `prepare`에서 90초 timeout이었다. Runner의 실제 화면은 전용 fixture였고 sample은 정상 event loop이며 U/재귀가 아니었다. unified log의 `Unhandled Exception: Bad state: fixture case id`로 Dart 환경 조회의 시험 설정 누락을 확인했다(`r5-runner-unified.log`, `r5-runner-sample.txt`, `r5-prepare.png`). 전용 Dart 진입점은 libc getenv로 설정을 읽도록 수정했다. 이후 재빌드/재실행 중이며 이 실패를 성공·skip으로 세지 않는다. Android/Linux/SQLite 121파일 hash는 r5에서도 동일하다(`r5-platform-bytes.json`).
+실패·진단 증거는 다음과 같이 구분한다. 수정한 시험 제어나 제품 보호를 우회하지 않았다.
 
-종료 stall 보고서를 spindump로 읽기 변환한 `r5-shutdown-stall.txt`도 보존했다. shutdown 당시의 샘플이며 05:16 최초 멈춤의 인과관계를 특정하는 증거로 삼지 않는다.
-
-
-r5 두 번째 실행은 journal_sync/prepared/deactivated **3 PASS** 후 publishing의 prepare 결과 쓰기와 host unlink 경쟁으로 중단했다(`simulator-kills-r5-second.log`, `r5-kills-partial-before-ack.json`). 결과 파일이 읽힌 시점에도 checked write의 matches가 남아 있을 수 있으므로, runFixture의 모든 await가 끝난 후 시험 전용 완료 표식을 기록하고 host가 이를 기다리도록 수정했다. 제품 matches 검사 자체는 유지한다. 수정 뒤 전체 재실행은 `simulator-kills-r5-third.log`다.
-
-
-r5 완료 ACK 수정 뒤 외부 kill 전체 **14 PASS**. 매 경계마다 실제 외부 SIGKILL, 독립 live FD/protection class=3 관측, exact old/new hash·모든 값·dataset·integrity·반복 복구를 통과했다. rename/parent fsync 네 경계는 native gate=true다. 모든 경계 및 전체 종료 후 gh 카나리아 PASS, wrapper 종료코드0. 두 engine 최신 XCTest는 다음 실행 단계다.
-
-
-r5 engine_host 재실행은 **2 XCTest PASS/실패0** (`engine-xctest-r5-second.log`, **TEST SUCCEEDED**, wrapper종료0/카나리아PASS). 첫 실행은 fixture의 prepared 복사 권한 누락으로 database_exchange_required를 정상 거절했다. fixture를 WAL checkpoint/DELETE 후 정상 withExchange(prepared) 복사로 수정했다. 제품 admission을 완화하지 않았다. 두 시험 진입점 Dart analyze도0이다(`r5-host-analyze.log`).
-
-
-r5 iPhone 실제 main→Demo는 Documents 직하 DB의 lock 키 `./name` 대 `name` 불일치를 찾아냈다(실패 요약은 `r5-demo-iphone-sqlite-failure.log`; 재실행으로 내부 `demo/iphone.log`는 성공 로그로 덮였으며 요약을 원문 로그로 보지 않는다). 파생 키만 normalize하여 동일 coordinator 예약을 찾도록 고쳤으며 rootDevice/rootInode/owner/host/resource/role/kind 및 dbCheck는 모두 유지한다. 수정 뒤 iPhone Demo **1 PASS**, 합성 신고100건, integrity=ok, 실제 캡처 `demo/iphone-dashboard.png`/`demo/iphone-proof.json` (`demo-iphone-r5-third.log`). analyze0. 첫 감시 ps5초 timeout은 카나리아 정상 확인 후 자기시험그룹을 정리했고 실패로 보존했다.
-
+| 증거 | 판정·대응 |
+|---|---|
+| `simulator-kills-r5.log`, `r5-runner-unified.log`, `r5-runner-sample.txt` | 첫 prepare 설정 누락. 전용 Dart 설정을 libc getenv로 읽도록 수정 |
+| `simulator-kills-r5-second.log`, `r5-kills-partial-before-ack.json` | host unlink와 아직 진행 중인 checked matches 경쟁. 모든 await 후 별도 완료 ACK를 요구 |
+| `engine-xctest-r5.log` | fixture prepared 복사의 exchange 권한 누락. 정상 WAL checkpoint/DELETE+withExchange로 구성 |
+| `demo-iphone-r5.log` | 감시 ps5초 timeout. gh정상 확인 후 자기 그룹 중단; 감시 실패도 정리·기록하도록 보강 |
+| `demo-iphone-r5-second.log`, `r5-demo-iphone-sqlite-failure.log` | Documents 직하 `./name` 대 `name` 예약 키 불일치. 파생 키만 normalize하며 root/owner/host/resource/role/kind/dbCheck 모두 유지. 후자는 실패 요약이며 재실행으로 덮인 내부 iphone.log의 원문이 아님 |
+| `simulator-kills-r5-final.log`, `r5-json-poll-regression.log` | 보조 결과 polling의 부분 JSON. 부분 쓰기는 재조회하고 완료 ACK·완성된 실패 전파 유지, 별도 회귀PASS |
 
 ## 실제 Demo 캡처
 
-두 Simulator 모두 기본 Documents 경로의 Demo DB, 합성 신고100건, integrity=ok를 확인한 후 host가 실제 framebuffer를 캡처했다. mock 화면이나 생성 시안이 아니다. 두 캡처를 직접 확인했다. 전체 analyze 지적0(`analyze-r5-final.log`).
+두 Simulator 모두 실제 main과 Demo 버튼으로 기본 Documents 경로의 Demo DB를 열었다. 합성 신고100건과 integrity=ok를 확인한 후 host가 실제 framebuffer를 캡처했고 두 이미지를 직접 확인했다.
 
 [iPhone 대시보드](assets/2026-11-12-ios-s1/iphone-dashboard.png) · [iPad 대시보드](assets/2026-11-12-ios-s1/ipad-dashboard.png)
-
-
-Documents lock 키 수정 후 최종 제품 회귀는 generated88+core12=**100 PASS/실패0/skip0** (`ios-product-r5-final.log`), wrapper종료0/카나리아PASS다. 두 engine과 외부kill은 이 수정이 포함된 코드로 최종 증거를 갱신한다.
-
-
-최종 두 engine **2 PASS** (`engine-xctest-r5-final.log`) 및 FULL VFS 오류 전파 **1 PASS** (`ios-vfs-r5-final.log`), 각 종료 카나리아PASS. 외부kill 첫 최종 재실행은 rename_after 복구의 보조 결과 polling에서 부분 JSON을 읽어 실행기가 중단했다(`simulator-kills-r5-final.log`). 오류 결과 조회도 부분 쓰기를 재조회하도록 보강했다. 완료 ACK·완성된 실패 전파는 유지하며 별도 회귀도 PASS(`r5-json-poll-regression.log`). 최종 전체는 현재 Dart bytes/native입력을 검증한 전용 앱으로 `simulator-kills-r5-verified-final.log`에 재실행한다.
