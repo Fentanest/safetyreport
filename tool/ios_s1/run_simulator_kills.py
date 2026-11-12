@@ -19,10 +19,11 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / '.agent-runs/ios-s1/simulator-kills'
 BUNDLE = 'com.fentanest.mysafetyreport'
-PHASES = ['journal_sync', 'prepared', 'deactivated', 'publishing', 'metadata_after',
+PHASES = ['drain_close_before', 'drain_close_after', 'journal_sync', 'prepared', 'deactivated', 'publishing', 'metadata_after',
           'copy_chunk', 'file_sync', 'rename_before', 'rename_after',
           'parent_sync_before', 'parent_sync_after', 'published', 'cleanup_backup', 'cleanup_journal']
-OLD = set(PHASES[:8])
+OLD = {'drain_close_before', 'drain_close_after', 'journal_sync', 'prepared',
+       'deactivated', 'publishing', 'metadata_after', 'copy_chunk', 'file_sync', 'rename_before'}
 
 def command(*args, env=None, timeout=300):
     result = subprocess.run(args, cwd=ROOT, env=env, text=True, capture_output=True, timeout=timeout)
@@ -171,6 +172,10 @@ def main():
         observed = wait_json(fixture / 'fd-observation.json', result=result_file)
         if not observed['independent'] or observed['total'] <= 0 or observed['bad_protection'] != 0:
             raise RuntimeError(f'independent live FD/protection observation failed: {observed}')
+        if phase.startswith('drain_close_'):
+            target_fds = observed['files']['target.db']['fds']
+            if (phase == 'drain_close_before' and target_fds <= 0) or (phase == 'drain_close_after' and target_fds != 0):
+                raise RuntimeError(f'actual target close boundary not proven: {observed}')
         (OUT / f'{phase}-fds.json').write_text(json.dumps(observed, indent=2) + '\n')
         kill_exact_test_app(pid, installed)
         print(f'{phase}: actual SIGKILL pid={pid}, native_gate={gate["native"]}', flush=True)

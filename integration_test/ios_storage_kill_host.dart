@@ -264,6 +264,20 @@ Future<void> runFixture(Directory root, String command, String phase) async {
     final store = await CommunityStore.open(path: '${root.path}/community.db');
     if (command == 'publish') {
       observePausedFDs(root, gate);
+      if (phase == 'drain_close_before' || phase == 'drain_close_after') {
+        final live = await openAppDatabase(target, singleInstance: false);
+        await live.rawQuery('SELECT * FROM proof');
+        DatabaseStorage.onDrain = (path) async {
+          require(
+            path == (await DatabaseStorage.resolve(target)).path,
+            'target drain only',
+          );
+          if (phase == 'drain_close_before') await freeze(gate, phase);
+          await live.close();
+          if (phase == 'drain_close_after') await freeze(gate, phase);
+        };
+      }
+
       if ([
         'rename_before',
         'rename_after',
