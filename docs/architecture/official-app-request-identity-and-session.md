@@ -542,7 +542,7 @@ URLSession이 해제한 본문을 전달한다. compressed 응답은 wire Conten
 
 | 경로 | 상한 | 받은 자료를 어디에 두나 |
 |---|---|---|
-| 앱용 JSON(`safepeople_api_service.dart` 앱용 클라이언트), 선위 JSON(`sunwi_service.dart`) | 8MiB(기본값) | 메모리, 상한 안 |
+| 앱용 JSON(`safepeople_api_service.dart` 앱용 클라이언트), 전국 현황(`sunwi_service.dart`) | 8MiB(기본값) | 메모리, 상한 안 |
 | 포털 로그인·갱신(`official_portal_auth_transport.dart`) | 1MiB | 메모리, 상한 안 |
 | 사진 촬영 시각(`photo_capture_time.dart`) | 앞부분만 읽고 끊음 | 상한 안 |
 | 영상 미리보기(`ios_video_download.dart`) | 100MiB, 5분·20초 | 앱 전용 임시 파일 |
