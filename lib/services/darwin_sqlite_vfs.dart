@@ -265,7 +265,14 @@ final class DarwinSqliteVfs {
       }
       return result;
     } catch (error) {
-      if (!wrapped && file.ref.pMethods != nullptr) _uncertain();
+      // SQLite does not own a failed xOpen. Close our successful base open
+      // through the wrapper so its FD and family lease receive real receipts.
+      if (file.ref.pMethods != nullptr) {
+        final closed = file.ref.pMethods.ref.xClose
+            .asFunction<int Function(Pointer<native.sqlite3_file>)>()(file);
+        file.ref.pMethods = nullptr;
+        if (closed != 0) _uncertain();
+      }
       failure = error;
       return 14;
     } finally {
@@ -333,10 +340,46 @@ final class DarwinSqliteVfs {
     try {
       final resolved = _resolve(name.cast<Utf8>().toDartString());
       _checked(resolved.$2, resolved.$3, missing: true);
-      return base.ref.xDelete
+      final result = base.ref.xDelete
           .asFunction<
             int Function(Pointer<native.sqlite3_vfs>, Pointer<Char>, int)
           >()(base, name, syncDir);
+      if (result == 0 && syncDir != 0) {
+        final out = calloc<Uint64>();
+        try {
+          _path(p.dirname(resolved.$3), (path, n) {
+            if (p.dirname(resolved.$3) == '.') {
+              _check(
+                lib.lookupFunction<Int32 Function(Uint64), int Function(int)>(
+                  'sr_sync',
+                )(resolved.$2),
+              );
+            } else {
+              _check(
+                lib.lookupFunction<
+                  Int32 Function(
+                    Uint64,
+                    Pointer<Uint8>,
+                    Uint64,
+                    Uint32,
+                    Pointer<Uint64>,
+                  ),
+                  int Function(int, Pointer<Uint8>, int, int, Pointer<Uint64>)
+                >('sr_open')(resolved.$2, path, n, 4, out),
+              );
+              _check(
+                lib.lookupFunction<Int32 Function(Uint64), int Function(int)>(
+                  'sr_sync',
+                )(out.value),
+              );
+            }
+          });
+        } finally {
+          if (out.value != 0) _check(_closeHandle(out.value));
+          calloc.free(out);
+        }
+      }
+      return result;
     } catch (error) {
       failure = error;
       return 2570;

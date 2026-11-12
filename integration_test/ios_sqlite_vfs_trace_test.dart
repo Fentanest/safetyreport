@@ -20,6 +20,7 @@ import 'package:sqlite3/sqlite3.dart' as sqlite;
 import 'package:sqlite3/src/ffi/libsqlite3.g.dart' as native;
 import 'package:safetyreport/services/bundled_sqlite.dart';
 import 'package:safetyreport/services/darwin_sqlite.dart';
+import 'package:safetyreport/services/darwin_sqlite_vfs.dart';
 import 'package:safetyreport/services/file_storage.dart';
 import 'package:safetyreport/services/orphan_db_recovery.dart';
 import 'package:safetyreport/services/sqlite_connection.dart';
@@ -180,6 +181,85 @@ final class _TraceHandler implements transport.SqfliteFfiHandler {
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  testWidgets('failed post-open path check closes VFS file and family', (
+    tester,
+  ) async {
+    final support = await getApplicationSupportDirectory();
+    final root = await support.createTemp('vfs-open-race-');
+    final canonical = await root.resolveSymbolicLinks();
+    final path = '$canonical/race.db';
+    final owner = await DatabaseStorage.engineOwner();
+    final guard = DarwinSqliteVfs(
+      [(canonical, canonical)],
+      int.parse('0x$owner'),
+      0,
+      path,
+    );
+    final original = guard.base.ref.xOpen;
+    final callback =
+        NativeCallable<
+          Int Function(
+            Pointer<native.sqlite3_vfs>,
+            Pointer<Char>,
+            Pointer<native.sqlite3_file>,
+            Int,
+            Pointer<Int>,
+          )
+        >.isolateLocal((
+          Pointer<native.sqlite3_vfs> vfs,
+          Pointer<Char> name,
+          Pointer<native.sqlite3_file> file,
+          int flags,
+          Pointer<Int> outFlags,
+        ) {
+          final result = original
+              .asFunction<
+                int Function(
+                  Pointer<native.sqlite3_vfs>,
+                  Pointer<Char>,
+                  Pointer<native.sqlite3_file>,
+                  int,
+                  Pointer<Int>,
+                )
+              >()(vfs, name, file, flags, outFlags);
+          if (result == 0) {
+            File(path).renameSync('$path.held');
+            Link(path).createSync('$path.held');
+          }
+          return result;
+        }, exceptionalReturn: 14);
+    final file = calloc<Uint8>(
+      guard.vfs.ref.szOsFile,
+    ).cast<native.sqlite3_file>();
+    final name = path.toNativeUtf8(), outFlags = calloc<Int>();
+    try {
+      guard.base.ref.xOpen = callback.nativeFunction;
+      final result = guard.vfs.ref.xOpen
+          .asFunction<
+            int Function(
+              Pointer<native.sqlite3_vfs>,
+              Pointer<Char>,
+              Pointer<native.sqlite3_file>,
+              int,
+              Pointer<Int>,
+            )
+          >()(guard.vfs, name.cast(), file, 0x106, outFlags);
+      expect(result, 14);
+      expect(guard.failure, isNotNull);
+      expect(file.ref.pMethods, nullptr);
+      expect(guard.files, isEmpty);
+      expect(guard.families, isEmpty);
+    } finally {
+      guard.base.ref.xOpen = original;
+      guard.close();
+      callback.close();
+      calloc.free(file);
+      calloc.free(name);
+      calloc.free(outFlags);
+      await root.delete(recursive: true);
+    }
+    await Future<void>.delayed(Duration.zero);
+  });
   testWidgets('bundled Darwin VFS FULL sync trace and injected fsync failure', (
     tester,
   ) async {
