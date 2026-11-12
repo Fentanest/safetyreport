@@ -1437,6 +1437,7 @@ class SyncEngine {
     var report = parseJsonToReport(
       item,
       detail,
+      nativeSupplementCompletion: nativeSupplementCompletionFromEnvelope(envelope),
       supplementFiles: supplementAttachmentFiles(envelope),
     );
     final ev = entryValueFromDetail(item, detail);

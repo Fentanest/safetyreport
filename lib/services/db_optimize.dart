@@ -655,6 +655,7 @@ class DbOptimize {
       // 파서 입력은 지금처럼 `result` 이다. 목록 값은 상세에서 읽는다(재파싱은 목록 열을 쓰지 않음).
       return parseJsonToReport(
         const {}, result,
+        nativeSupplementCompletion: nativeSupplementCompletionFromEnvelope(envelope),
         supplementFiles: supplementAttachmentFiles(envelope),
       );
     } catch (e) {

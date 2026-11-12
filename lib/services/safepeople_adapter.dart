@@ -2,13 +2,8 @@
 // No I/O. Unknown required fields request the existing portal path.
 import 'standalone_parser.dart' show parseJsonToReport;
 import 'dart:convert';
-
-class NativeCompatibilityException implements Exception {
-  const NativeCompatibilityException(this.code);
-  final String code;
-  @override
-  String toString() => code;
-}
+import 'native_compatibility.dart';
+export 'native_compatibility.dart' show NativeCompatibilityException;
 
 const safepeopleSourceApi = 'safepeople-app-v1';
 Never _fail(String code) => throw NativeCompatibilityException(code);
@@ -364,6 +359,69 @@ List<int> nativeAttachmentIndices(List names, List urls) {
         return matches.single;
       })(),
   ];
+}
+
+/// 앱용 원본의 보완 제출 여부는 요약 splmntCmptnYn 기준이다.
+/// 공식 앱과 같은 기준(2026-11-12 사용자 결정). raw/result 맵은 고쳐 쓰지 않는다.
+/// 요약이 없거나 null이면 null을 반환한다. 파서는 그 경우 상세의 명시 Y/N을 읽는다.
+String? nativeSupplementCompletionFromEnvelope(Map<String, dynamic>? envelope) {
+  if (envelope?['source_api'] != safepeopleSourceApi) return null;
+  final native = envelope?['native'];
+  final detail = native is Map ? native['detail'] : null;
+  final summary = detail is Map ? detail['singoList'] : null;
+  if (summary is! Map) return null;
+  final history = detail['splmntList'];
+  if (history is List && history.isEmpty) {
+    if (!['', '0'].contains(_text(summary['splmntDmndNo']))) {
+      _fail('native_missing_supplement_history');
+    }
+    return null;
+  }
+  final complete = summary['splmntCmptnYn'];
+  final supplement = native is Map ? native['supplement'] : null;
+  final detailComplete = supplement is Map
+      ? supplement['SPLMNT_CMPTN_YN']
+      : null;
+  if (!['Y', 'N', null].contains(detailComplete)) {
+    _fail('native_supplement_status_unverified');
+  }
+  if (complete != null &&
+      detailComplete != null &&
+      detailComplete != complete) {
+    _fail('native_snapshot_changed');
+  }
+  if (complete == null) return null;
+  if (complete != 'Y' && complete != 'N') {
+    _fail('native_supplement_status_unverified');
+  }
+  final result = envelope?['result'];
+  final id = result is Map ? _text(result['C_NO']) : '';
+  if (id.isEmpty || _text(summary['cNo']) != id) {
+    _fail('native_report_mismatch');
+  }
+  if (history is! List) _fail('native_missing_supplements');
+  final rounds = <int, Map>{};
+  for (final row in history) {
+    if (row is! Map) _fail('native_invalid_supplement_round');
+    final number = int.tryParse(_text(row['splmntDmndNo']));
+    if (number == null || number < 1 || rounds.containsKey(number)) {
+      _fail('native_invalid_supplement_round');
+    }
+    rounds[number] = row;
+  }
+  final latest = rounds[(rounds.keys.toList()..sort()).last]!;
+  final latestNo = _text(latest['splmntDmndNo']);
+  if (supplement is! Map || _text(supplement['C_NO']) != id) {
+    _fail('native_missing_supplement_detail');
+  }
+  // normalizeNativeDetail의 기존 차수 대조와 동일하다(요약 번호의 누락/빈값 허용도 유지).
+  if ((summary['splmntDmndNo'] != null &&
+          !['', latestNo].contains(_text(summary['splmntDmndNo']))) ||
+      _text(supplement['SPLMNT_DMND_NO']) != latestNo ||
+      (result is Map && _text(result['SPLMNT_DMND_NO']) != latestNo)) {
+    _fail('native_snapshot_changed');
+  }
+  return complete as String;
 }
 
 /// 저장용 envelope는 바꾸지 않고, 앱용 보완 이력의 파일만 파서에 따로 건넨다.

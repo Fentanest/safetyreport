@@ -1014,6 +1014,7 @@ class RawBackfillRuntimeBackend
       'C_DATE': row['신고일'],
       'STTEMNT_NO': row['신고번호'],
     }, (envelope['result'] as Map).cast<String, dynamic>(),
+      nativeSupplementCompletion: nativeSupplementCompletionFromEnvelope(envelope.cast<String, dynamic>()),
       supplementFiles: supplementAttachmentFiles(envelope.cast<String, dynamic>()),
     );
   }
