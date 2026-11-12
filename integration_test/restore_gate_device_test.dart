@@ -186,8 +186,9 @@ List<String> _diff(Snap a, Snap b, {bool canonical = true}) {
       );
     }
   }
-  if (a.version != b.version)
+  if (a.version != b.version) {
     out.add('user_version ${a.version} != ${b.version}');
+  }
   if (b.integrity != 'ok') out.add('integrity ${b.integrity}');
   return out;
 }
