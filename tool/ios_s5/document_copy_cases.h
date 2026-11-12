@@ -53,16 +53,18 @@ static BOOL SRCase(NSString *name, NSURL *root, NSError **error) {
     return SRCheck([next sweepOrphans:error]==0 && !*error && [fm fileExistsAtPath:unknown.path],@"unknown-provenance-retained",error);
   }
   if ([name isEqualToString:@"changed"]) {
+    __block BOOL changedOnce = NO;
     service.checkpoint = ^(NSString *point, NSURL *input, NSURL *output) {
       (void)output;
-      if (![point isEqualToString:@"copied"]) return;
+      if (![point isEqualToString:@"chunk"] || changedOnce) return;
+      changedOnce = YES;
       NSMutableData *changed = [bytes mutableCopy]; ((unsigned char *)changed.mutableBytes)[0] ^= 127;
       [changed writeToURL:input atomically:NO];
     };
   } else if ([name isEqualToString:@"identity"]) {
     service.checkpoint = ^(NSString *point, NSURL *input, NSURL *output) {
       (void)output;
-      if (![point isEqualToString:@"copied"]) return;
+      if (![point isEqualToString:@"chunk"]) return;
       [fm removeItemAtURL:input error:nil]; [bytes writeToURL:input atomically:NO];
     };
   } else if ([name isEqualToString:@"length"]) {
