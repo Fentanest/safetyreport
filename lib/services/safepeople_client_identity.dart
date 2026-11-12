@@ -4,6 +4,10 @@
 import 'dart:io';
 import 'app_platform_capabilities.dart';
 
+class OfficialIosIdentityPending extends UnsupportedError {
+  OfficialIosIdentityPending() : super('이 기기에서는 안전신문고 연결을 아직 지원하지 않아요.');
+}
+
 class SafepeopleClientIdentity {
   SafepeopleClientIdentity._();
 
@@ -40,21 +44,42 @@ class SafepeopleClientIdentity {
 
   /// HTTP 헤더. 공식 앱은 `content_type`(밑줄 이름 그대로)·`Accept`를 넣고, 본문은 문자열 엔티티라
   /// 표준 Content-Type이 text/plain이 된다. Referer는 보내지 않는다. 쿠키가 없으면 Cookie 헤더를 뺀다.
-  static Map<String, String> jsonHeaders(String cookieHeader) => {
-    'User-Agent': userAgent,
-    'content_type': 'application/json; charset=utf-8',
-    'Accept': 'application/json',
-    'Accept-Encoding': 'gzip',
-    'Content-Type': 'text/plain; charset=utf-8',
-    if (cookieHeader.isNotEmpty) 'Cookie': cookieHeader,
-  };
+  static Map<String, String> jsonHeaders(String cookieHeader) {
+    requireSupported();
+    return {
+      'User-Agent': userAgent,
+      'content_type': 'application/json; charset=utf-8',
+      'Accept': 'application/json',
+      'Accept-Encoding': 'gzip',
+      'Content-Type': 'text/plain; charset=utf-8',
+      if (cookieHeader.isNotEmpty) 'Cookie': cookieHeader,
+    };
+  }
 
   /// 첨부·사진 GET 헤더(같은 앱용 세션 쿠키와 UA).
-  static Map<String, String> fileHeaders(String cookieHeader) => {
-    'User-Agent': userAgent,
-    'Accept-Encoding': 'gzip',
-    if (cookieHeader.isNotEmpty) 'Cookie': cookieHeader,
-  };
+  static Map<String, String> fileHeaders(String cookieHeader) {
+    requireSupported();
+    return {
+      'User-Agent': userAgent,
+      'Accept-Encoding': 'gzip',
+      if (cookieHeader.isNotEmpty) 'Cookie': cookieHeader,
+    };
+  }
+
+  /// Until the official iOS request identity is approved, do not send an
+  /// anonymous request or substitute Android identity. Applies to every path.
+  static void requireSupported() {
+    if (isIosApp) {
+      throw OfficialIosIdentityPending();
+    }
+  }
+
+  static void requireSupportedUri(Uri uri) {
+    if (uri.host.toLowerCase().replaceFirst(RegExp(r'\.$'), '') ==
+        'm.safetyreport.go.kr') {
+      requireSupported();
+    }
+  }
 
   static int _packetSeq = 0;
 
@@ -89,9 +114,7 @@ class SafepeopleClientIdentity {
 
   /// JSON `head`. 공식 `HttpDefaultNetworkManager.setRequestHeader()`와 같은 키·값.
   static Future<Map<String, String>> head() async {
-    if (isIosApp) {
-      throw UnsupportedError('이 기기에서는 안전신문고 연결을 아직 지원하지 않아요.');
-    }
+    requireSupported();
     final d = await device();
     return {
       'app_version': appVersion,
@@ -114,6 +137,7 @@ class SafepeopleClientIdentity {
     Map<String, dynamic> data, {
     String? accessToken,
   }) {
+    requireSupported();
     final out = Map<String, dynamic>.of(data)
       ..remove('accessToken')
       ..remove('jwtClientVersion')

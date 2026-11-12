@@ -99,7 +99,12 @@ void main() {
     headers = [];
     logs = [];
     previousPrint = debugPrint;
-    temp = Directory.systemTemp.createTempSync('video-widget-');
+    // PrivateFiles rejects symlink ancestors; /var on macOS aliases /private/var.
+    temp = Directory(
+      Directory.systemTemp
+          .createTempSync('video-widget-')
+          .resolveSymbolicLinksSync(),
+    );
     previousPaths = PathProviderPlatform.instance;
     PathProviderPlatform.instance = _Paths(temp.path);
     SharedPreferences.setMockInitialValues({
