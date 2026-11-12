@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
@@ -64,8 +65,9 @@ void main() {
           '/redirect' => 302,
           _ => 200,
         };
-        if (req.uri.path == '/redirect')
+        if (req.uri.path == '/redirect') {
           req.response.headers.set('location', '/forbidden');
+        }
         req.response.headers.add('set-cookie', 'WMONID=one; Path=/');
         req.response.headers.add(
           'set-cookie',
