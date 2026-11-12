@@ -21,7 +21,8 @@ if not jdk.exists():
     jdk.mkdir()
     subprocess.run(['tar','-xzf',str(OUT/'jdk.tar.gz'),'--strip-components=1','-C',str(jdk)],check=True)
 java=jdk/'Contents/Home/bin/java'
-jars=[str(p) for p in OUT.glob('*.jar')]
+# Only pinned dependencies, never an output jar from a previous compilation.
+jars=[str(OUT/name) for name in manifest if name.endswith('.jar')]
 cp=os.pathsep.join(jars)
 android=ROOT/'packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation'
 sources=[str(p) for p in Path(__file__).parent.glob('*.kt')]+[str(android/'CampaignLedger.kt'),str(android/'CampaignInput.kt')]

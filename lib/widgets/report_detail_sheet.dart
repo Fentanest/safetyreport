@@ -739,7 +739,7 @@ class _ReportDetailSheetState extends State<ReportDetailSheet> {
         showSrSnack(
           context,
           error is OfficialIosIdentityPending
-              ? error.message!
+              ? error.message
               : '파일을 열지 못했습니다. 다시 시도해 주세요.',
           kind: SrSnackKind.error,
         );
