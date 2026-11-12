@@ -1,3 +1,9 @@
+## 2026-11-12 — IOS-S2 dev/S5 병합 준비·통합 검증
+
+- dev 2765c26d(Android2.7.3·S5 파일/복원/공유·규칙)를 S2에 병합했다. CHANGELOG 양쪽 이력과 두 iOS pod 항목을 보존했고 S2 복귀/보호·S5 문서 복사/공유를 같은 앱에서 확인했다.
+- 공식 iOS 연결의 지원 대기를 Exception/UserFacingError로 정의해 Exception 처리기와 한국어 안내를 맞췄다. 최적화 tear-off까지 확인했으며 요청0·거절 단언을 유지했다. 다른 검수자도 host/제품 재현 runner를 쓸 수 있게 했다.
+- 병합 후 S2 native23/fence12·Kotlin/Swift 압력 동등·세션1·회귀666·Android 채널60·추가 경계11, S5 native12+정리1·제품 파일2, 같은 앱의 native 인증3+복사12, S1 제품88+core12, 복귀 주소1, iPhone/iPad 실제 Demo 캡처가 통과했다. analyze 지적0. S5 host는 기존과 같은140 PASS/4 FAIL이며 새 실패0이다. 시뮬레이터 Debug ad-hoc 조건과 fixture 격리·OS 사진 분석 부하 처리·남은 실기기 범위는 결과 문서에 구분했다. push·배포 없음.
+
 ## 2026-11-12 — IOS-S2 정식 검수 보완
 
 - iOS의 native Unsupported 지원 대기 분류를 플랫폼 안으로 한정해 Android의 오류·비식별화·재throw 기준 동작으로 되돌렸다. 공식 모바일 API와 복원된 사진·동영상·첨부 경로는 iOS에서 승인되지 않은 Android 식별값이나 식별정보 없는 요청을 보내기 전에 지원 대기로 막는다.

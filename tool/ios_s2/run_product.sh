@@ -5,6 +5,9 @@
 set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH"
 TASK_LOG="$PWD/.agent-runs/ios-s2b"
+# Protocol fixtures bind a synthetic UUID; keep this native-fixture simulator
+# separate from ordinary app/Demo startup verification. Never rebind a real DB
+# or erase its ledger to make a fixture look like production.
 TASK_SIM=9AB2D095-951B-4309-96C5-948DA2F605CC
 TASK_SIGNING=(CODE_SIGNING_ALLOWED=NO)
 if [[ "${1:-}" == "--simulator-adhoc" ]]; then

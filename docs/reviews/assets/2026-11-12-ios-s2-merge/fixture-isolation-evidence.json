@@ -1,0 +1,11 @@
+{
+  "synthetic_contract_db_uuid": "22222222-2222-4222-8222-222222222222",
+  "sha256_prefix": "h:b454f82c5857ebab",
+  "matches_first_demo_bound_db_ref": true,
+  "guard_source": "lib/community/campaign/slice/auth_product_adapters.dart:506-518",
+  "fixture_source": "integration_test/ios_auth_control_host.dart:105-108",
+  "main_policy": "already-bound ledger requires matching canonical meta; no rebind on missing/different identity",
+  "first_demo_ui_pass": true,
+  "first_demo_auth_install_pass": false,
+  "original_log_sha256": "8002ef254159200520299c70b4eeaa2ca5f2492adc8f23f667d5010c3d5b51ad"
+}
