@@ -252,6 +252,13 @@ class _Attempt {
   bool unverifiedHandoff = false;
   final probes = <_NoticePaint>{};
   Duration? lastPaintFrame;
+
+  /// The SnackBar's own expand/collapse animation. Scaffold hands it to the
+  /// SnackBar it shows; during a page transition the SnackBar's Hero rebuilds
+  /// [_Presence] in the Overlay flight, where no SnackBar ancestor exists.
+  /// The animation is one controller per shown SnackBar, so the flight reads
+  /// the same animation the Scaffold-hosted copy reported.
+  Animation<double>? animation;
 }
 
 class _Presence extends StatelessWidget {
@@ -260,11 +267,17 @@ class _Presence extends StatelessWidget {
   final Widget child;
   Object get token => attempt.token;
   @override
-  Widget build(BuildContext context) => _PaintMarker(
-    attempt: attempt,
-    animation: context.findAncestorWidgetOfExactType<SnackBar>()?.animation,
-    child: child,
-  );
+  Widget build(BuildContext context) {
+    final inherited = context
+        .findAncestorWidgetOfExactType<SnackBar>()
+        ?.animation;
+    if (inherited != null) attempt.animation = inherited;
+    return _PaintMarker(
+      attempt: attempt,
+      animation: inherited ?? attempt.animation,
+      child: child,
+    );
+  }
 }
 
 class _PaintMarker extends SingleChildRenderObjectWidget {
