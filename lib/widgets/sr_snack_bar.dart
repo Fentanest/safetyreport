@@ -951,6 +951,13 @@ class _SnackQueue with WidgetsBindingObserver {
     if (state != AppLifecycleState.resumed && _current?.notice.urgent == true) {
       _interrupt(_current!, SnackBarClosedReason.remove, redisplay: true);
     }
+    if (state != AppLifecycleState.resumed &&
+        _current?.notice.urgent == false) {
+      // Information keeps its SDK attempt, but time off screen is not time
+      // shown: close the exposure segment now; the next displayed frame after
+      // resume opens a new one.
+      _exposure(_current!, visible: false);
+    }
     if (state == AppLifecycleState.resumed) {
       _inputEpoch++;
       _drain();
