@@ -402,6 +402,60 @@ void main() {
         (await db.rawQuery('SELECT count(*) FROM proof')).single.values.single,
         3,
       );
+      // A failed close handler must report the error without poisoning this
+      // engine. Keep its live connection until the next successful drain.
+      final previousHandler = DatabaseStorage.onDrain;
+      final previousError = FlutterError.onError;
+      final errors = <FlutterErrorDetails>[];
+      final failed = Completer<void>(), closed = Completer<void>();
+      var attempts = 0;
+      FlutterError.onError = (details) {
+        errors.add(details);
+        if (!failed.isCompleted) failed.complete();
+      };
+      DatabaseStorage.onDrain = (requested) async {
+        expect(requested, (await DatabaseStorage.resolve(path)).path);
+        attempts++;
+        if (attempts == 1) throw StateError('injected_close_handler');
+        await db!.close();
+        db = null;
+        closed.complete();
+      };
+      try {
+        final drain = IsolateNameServer.lookupPortByName(
+          'sr.storage.drain.$owner',
+        )!;
+        drain.send((await DatabaseStorage.resolve(path)).path);
+        await failed.future;
+        expect(errors, hasLength(1));
+        expect(
+          errors.single.exception.toString(),
+          contains('injected_close_handler'),
+        );
+        await db!.rawInsert('INSERT INTO proof VALUES(4,?)', [
+          'recovered same engine',
+        ]);
+        drain.send((await DatabaseStorage.resolve(path)).path);
+        await closed.future;
+        // Exchange can only finish after the original connection's leases and
+        // actual SQLite handles have closed; no restart/detach releases them.
+        await DatabaseStorage.withExchange(path, () async {});
+        db = await openAppDatabase(path, singleInstance: false);
+        expect(
+          (await db!.rawQuery('PRAGMA integrity_check')).single.values.single,
+          'ok',
+        );
+        expect(
+          (await db!.rawQuery(
+            'SELECT count(*) FROM proof',
+          )).single.values.single,
+          4,
+        );
+        expect(attempts, 2);
+      } finally {
+        DatabaseStorage.onDrain = previousHandler;
+        FlutterError.onError = previousError;
+      }
     } finally {
       await db?.close();
       await root.delete(recursive: true);

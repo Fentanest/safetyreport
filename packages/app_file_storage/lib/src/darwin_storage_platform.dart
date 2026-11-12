@@ -95,8 +95,8 @@ final class DarwinStoragePlatform implements StoragePlatform {
 
   Future<T> admitted<T>(Future<T> Function() operation) async {
     await _drainRegistration;
-    if (_drainFailure != null) {
-      throw StateError('database_drain_failed:$_drainFailure');
+    if (_drainRegistrationFailure != null) {
+      throw StateError('database_drain_failed:$_drainRegistrationFailure');
     }
     final environment = await environmentChannel
         .invokeMapMethod<String, Object?>('environment');
@@ -115,10 +115,12 @@ final class DarwinStoragePlatform implements StoragePlatform {
   final _tokens = <String, (_Root, String)>{};
   ReceivePort? _drainPort;
   Future<void>? _drainRegistration;
-  Object? _drainFailure;
+  // Only a missing drain endpoint makes admission unsafe for this isolate.
+  // Handler errors keep their existing connection/lease ownership; report them
+  // and allow a later drain to close it without restarting the engine.
+  Object? _drainRegistrationFailure;
 
   void _drainFailed(Object error, StackTrace stack) {
-    _drainFailure = error;
     FlutterError.reportError(
       FlutterErrorDetails(
         exception: error,
@@ -725,6 +727,7 @@ final class DarwinStoragePlatform implements StoragePlatform {
         .catchError((Object error, StackTrace stack) {
           port.close();
           _drainPort = null;
+          _drainRegistrationFailure = error;
           _drainFailed(error, stack);
         });
   }
