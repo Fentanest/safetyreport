@@ -26,7 +26,7 @@ def main():
         run('xcrun', 'simctl', 'bootstatus', args.device, '-b')
     started = time.time()
     with (OUT / f'{args.name}.log').open('w') as log:
-        process = subprocess.Popen(['flutter', 'test', '--no-pub', '-d', args.device,
+        process = subprocess.Popen(['flutter', 'test', '--no-pub', '--concurrency=2', '-d', args.device,
             'integration_test/ios_demo_dashboard_test.dart'], cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
         captured = False
         deadline = time.monotonic() + 600
