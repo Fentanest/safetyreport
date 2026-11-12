@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'dart:ui' show IsolateNameServer;
 
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
@@ -93,6 +94,10 @@ final class DarwinStoragePlatform implements StoragePlatform {
   }
 
   Future<T> admitted<T>(Future<T> Function() operation) async {
+    await _drainRegistration;
+    if (_drainFailure != null) {
+      throw StateError('database_drain_failed:$_drainFailure');
+    }
     final environment = await environmentChannel
         .invokeMapMethod<String, Object?>('environment');
     if (environment?['protectedDataAvailable'] != true) {
@@ -109,6 +114,21 @@ final class DarwinStoragePlatform implements StoragePlatform {
 
   final _tokens = <String, (_Root, String)>{};
   ReceivePort? _drainPort;
+  Future<void>? _drainRegistration;
+  Object? _drainFailure;
+
+  void _drainFailed(Object error, StackTrace stack) {
+    _drainFailure = error;
+    FlutterError.reportError(
+      FlutterErrorDetails(
+        exception: error,
+        stack: stack,
+        library: 'app_file_storage',
+        context: ErrorDescription('database drain failed'),
+      ),
+    );
+  }
+
   Future<void> Function(String)? _onDrain;
 
   String _family(String path) {
@@ -684,21 +704,29 @@ final class DarwinStoragePlatform implements StoragePlatform {
     _drainPort = port;
     port.listen((dynamic path) {
       if (path is String) {
-        unawaited(_onDrain?.call(path).catchError((Object _) {}));
+        unawaited(
+          Future<void>.sync(() async {
+            await _onDrain?.call(path);
+          }).catchError(_drainFailed),
+        );
       }
     });
-    unawaited(
-      _owner().then((owner) {
-        if (!IsolateNameServer.registerPortWithName(
-          port.sendPort,
-          'sr.storage.drain.${_ownerName(owner)}',
-        )) {
+    _drainRegistration = _owner()
+        .then((owner) {
+          if (!IsolateNameServer.registerPortWithName(
+            port.sendPort,
+            'sr.storage.drain.${_ownerName(owner)}',
+          )) {
+            port.close();
+            _drainPort = null;
+            throw StateError('database_drain_registration');
+          }
+        })
+        .catchError((Object error, StackTrace stack) {
           port.close();
           _drainPort = null;
-          throw StateError('database_drain_registration');
-        }
-      }),
-    );
+          _drainFailed(error, stack);
+        });
   }
 
   @override
