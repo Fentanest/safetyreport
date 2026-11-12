@@ -8,6 +8,8 @@ class AppPrefsKeys {
 
   // 모드 / 자격증명
   static const appMode = 'appMode';
+  static const notificationSources = 'notificationSourcesV1';
+  static const iosSmsRecognitionEnabled = 'iosSmsRecognitionEnabledV1';
   static const themeMode = 'themeMode';
   static const showMapAddressLabels = 'showMapAddressLabels';
   static const baseUrl = 'baseUrl';

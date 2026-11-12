@@ -40,6 +40,7 @@ import '../widgets/community_account_card.dart';
 import '../widgets/community_server_account_card.dart';
 import '../widgets/dispose_on_unmount.dart';
 import '../widgets/play_version_row.dart';
+import '../widgets/notification_sources_card.dart';
 import '../widgets/attestation_issue_notice.dart';
 import '../widgets/sr_page_padding.dart';
 import '../server_palette.dart';
@@ -2169,6 +2170,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               key: ValueKey('settings-section-permissions'),
               title: '권한',
             ),
+            const NotificationSourcesCard(),
+            const SizedBox(height: 16),
             Card(
               child: InkWell(
                 borderRadius: BorderRadius.circular(SrRadius.lg),
