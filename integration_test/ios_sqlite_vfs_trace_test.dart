@@ -409,12 +409,14 @@ void main() {
       final errors = <FlutterErrorDetails>[];
       final failed = Completer<void>(), closed = Completer<void>();
       var attempts = 0;
+      final drainPath = (await DatabaseStorage.resolve(path)).path;
+      final drainPaths = <String>[];
       FlutterError.onError = (details) {
         errors.add(details);
         if (!failed.isCompleted) failed.complete();
       };
       DatabaseStorage.onDrain = (requested) async {
-        expect(requested, (await DatabaseStorage.resolve(path)).path);
+        drainPaths.add(requested);
         attempts++;
         if (attempts == 1) throw StateError('injected_close_handler');
         await db!.close();
@@ -452,6 +454,7 @@ void main() {
           4,
         );
         expect(attempts, 2);
+        expect(drainPaths, [drainPath, drainPath]);
       } finally {
         DatabaseStorage.onDrain = previousHandler;
         FlutterError.onError = previousError;
