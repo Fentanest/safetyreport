@@ -723,6 +723,7 @@ class _SnackQueue with WidgetsBindingObserver {
       attempt.replayInfo &&
       !attempt.notice.urgent &&
       !attempt.notice.handle.isFinished &&
+      !attempt.notice.actionInvoked &&
       attempt.notice.exposure < attempt.notice.snack.duration;
 
   void _putBackBehindErrors(_Notice notice) {

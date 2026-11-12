@@ -165,4 +165,34 @@ void main() {
     expect(await first.closed, SnackBarClosedReason.remove);
     expect(find.text('first'), findsNothing);
   });
+
+  testWidgets(
+    'an information acknowledged by its button is not replayed after an error '
+    'raised inside the button callback',
+    (tester) async {
+      await tester.pumpWidget(app(owner, key));
+      final handle = showSrSnackOn(
+        key.currentState!,
+        'saved',
+        duration: const Duration(seconds: 15),
+        action: SnackBarAction(
+          label: 'open',
+          onPressed: () => showSrSnackOn(
+            key.currentState!,
+            'unread error',
+            kind: SrSnackKind.error,
+          ),
+        ),
+      );
+      await pumpFor(tester, const Duration(seconds: 1));
+      await tester.tap(find.text('open'));
+      await pumpFor(tester, const Duration(seconds: 1));
+      expect(find.text('unread error'), findsOneWidget);
+      expect(owner.debugNoticeCount, 1); // only the error: SDK did not close it
+      await pumpFor(tester, const Duration(seconds: 6));
+      expect(find.text('saved'), findsNothing);
+      expect(handle.isFinished, isTrue);
+      expect(owner.debugNoticeCount, 0);
+    },
+  );
 }
