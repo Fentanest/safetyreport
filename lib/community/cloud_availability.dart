@@ -52,6 +52,7 @@ class CloudAvailability extends ChangeNotifier {
   /// 연속 실패 횟수 영속 키(마감과 함께 쓰고 지운다 — 성공하면 둘 다 지워 n=0).
   String get _failuresKey => '$key:failures';
   DateTime? nextAttemptAt;
+  bool rateLimited = false;
   String get _policyKey => '$key:server_wait_v1';
 
   Future<DateTime?> deadline() async {
@@ -59,6 +60,7 @@ class CloudAvailability extends ChangeNotifier {
     // Old holds did not distinguish a server instruction from an ordinary
     // network failure. They cannot remain an authority to suppress new checks.
     final policy = await store.meta(_policyKey);
+    rateLimited = policy == '429';
     if (!const {'429', '503'}.contains(policy) &&
         (raw != null || await store.meta(_failuresKey) != null)) {
       await store.transaction((tx) async {
@@ -120,6 +122,24 @@ class CloudAvailability extends ChangeNotifier {
         retryAfterSeconds: max(0, at.difference(now()).inSeconds),
       );
       nextAttemptAt = at;
+      rateLimited = statusCode == 429;
+    });
+    notifyListeners();
+  }
+
+  /// A successful live status clears only the wait observed before that read.
+  /// A concurrent newer server instruction remains authoritative.
+  Future<void> recovered(DateTime? observed) async {
+    if (observed == null) return;
+    await store.transaction((tx) async {
+      if (await store.meta(key, tx) != isoUtc(observed)) return;
+      await tx.delete(
+        'meta',
+        where: 'key IN (?,?,?)',
+        whereArgs: [key, _failuresKey, _policyKey],
+      );
+      nextAttemptAt = null;
+      rateLimited = false;
     });
     notifyListeners();
   }
@@ -202,7 +222,9 @@ class CloudAvailability extends ChangeNotifier {
       );
       if (response.statusCode == 429 || response.statusCode == 503) {
         var serverNow = now();
-        try { serverNow = HttpDate.parse(response.headers['date'] ?? ''); } catch (_) {}
+        try {
+          serverNow = HttpDate.parse(response.headers['date'] ?? '');
+        } catch (_) {}
         double? hint = retryAfter(response.headers['retry-after'], serverNow);
         try {
           final decoded = jsonDecode(utf8.decode(body));
@@ -228,6 +250,7 @@ class CloudAvailability extends ChangeNotifier {
             await tx.delete('meta', where: 'key=?', whereArgs: [_failuresKey]);
             await tx.delete('meta', where: 'key=?', whereArgs: [_policyKey]);
             nextAttemptAt = null;
+            rateLimited = false;
           }
         });
       }

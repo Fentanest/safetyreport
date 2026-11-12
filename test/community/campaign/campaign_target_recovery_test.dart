@@ -59,6 +59,11 @@ void main() {
             ),
           ],
           now: DateTime.now().toUtc().add(Duration(minutes: 16 * attempt)),
+          // Exercise the frozen-commit boundary explicitly: shared status now
+          // leaves enough wire budget to finish in the old default slice.
+          budget: !cached && attempt == 1
+              ? const CampaignSliceBudget(maxRequests: 3)
+              : const CampaignSliceBudget(),
           sessionFactory: () async => fixture.testSession(),
           sign: (bytes) async {
             if ((jsonDecode(utf8.decode(bytes)) as Map)['route'] ==

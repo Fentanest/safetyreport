@@ -2,6 +2,7 @@ package com.fentanest.community_attestation
 
 import android.content.Context
 import androidx.work.*
+import androidx.work.testing.TestListenableWorkerBuilder
 import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.WorkManagerTestInitHelper
 import org.junit.Assert.*
@@ -24,6 +25,25 @@ class CommunityBackgroundWorkerTest {
     @Before fun setup() {
         WorkManagerTestInitHelper.initializeTestWorkManager(app,Configuration.Builder()
             .setExecutor(SynchronousExecutor()).setTaskExecutor(SynchronousExecutor()).build())
+    }
+    @Test fun diagnosticWakesCoalesceAndWaitForPeriodicFloor() {
+        val unique="diagnostics-${UUID.randomUUID()}"
+        val manager=WorkManager.getInstance(app)
+        val before=System.currentTimeMillis()
+        fun register()=CommunityBackgroundWorker.schedule(app,unique,CommunityBackgroundWorker.DIAGNOSTICS_TASK,
+            null,0,"keep",false)
+        register()
+        val first=manager.getWorkInfosForUniqueWork(unique).get().single()
+        assertTrue(first.nextScheduleTimeMillis>=before+TimeUnit.MINUTES.toMillis(15))
+        register()
+        assertEquals(first.id,manager.getWorkInfosForUniqueWork(unique).get().single().id)
+    }
+    @Test fun oldQueuedDiagnosticIsDeferredBeforeCreatingAnEngine() {
+        app.getSharedPreferences("community_native_work",Context.MODE_PRIVATE).edit()
+            .putLong("diagnostics_last_engine",System.currentTimeMillis()).commit()
+        val worker=TestListenableWorkerBuilder<CommunityBackgroundWorker>(app)
+            .setInputData(Data.Builder().putString("task",CommunityBackgroundWorker.DIAGNOSTICS_TASK).build()).build()
+        assertEquals(ListenableWorker.Result.success(),worker.startWork().get(5,TimeUnit.SECONDS))
     }
     @Test fun repeatedRegistrationPreservesWorkAndCancellationCanRecover() {
         val unique="test-${UUID.randomUUID()}"

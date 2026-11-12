@@ -1,6 +1,8 @@
 // Product activation is a scoped server decision, never a global v3 switch.
 library;
 
+import '../../gate/status_read_cache.dart';
+
 import 'dart:convert';
 import 'dart:async';
 
@@ -52,6 +54,7 @@ class ProductCampaignStatusSource implements CampaignStatusSource {
     final actualRequests = <Future<void>>[];
     try {
       return (await CommunityAccountClient(
+        statusReads: StatusReadCache.shared,
         supabaseUrl: config.supabaseUrl,
         publishableKey: config.publishableKey,
         client: client,

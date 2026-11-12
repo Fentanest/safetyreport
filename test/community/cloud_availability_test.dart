@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'package:safetyreport/community/gate/status_read_cache.dart';
+import 'package:safetyreport/community/v3/client.dart';
 // CloudAvailability 쿨다운 지터(±20%) + 연속 실패 점증(300·2^(n-1), 상한 1800초, 성공 시 n=0) 회귀.
 // cloud-retry-brief 공용 원칙 ①(PC 와 같은 식). isolate 간 공유는 같은 community.db(store)를 쓰는
 // 서로 다른 CloudAvailability 인스턴스로 흉내 낸다(실제로는 포그라운드/WorkManager 가 각자 isolate).
@@ -35,6 +38,75 @@ void main() {
     await CommunityStore.closeForTest(dbPath);
     await tmp.delete(recursive: true);
   });
+
+  test(
+    'V3 status 429 persists a wait, repeated runs do not send or extend, recovery shares the fresh result',
+    () async {
+      var clock = DateTime.utc(2026, 11, 12);
+      final cloud = CloudAvailability(
+        store,
+        _url,
+        now: () => clock,
+        random: const FixedRandom(),
+      );
+      CloudAvailability.shared = cloud;
+      final cache = StatusReadCache(now: () => clock);
+      var calls = 0;
+      final api = V3Http(
+        origin: _url,
+        publicKey: 'public',
+        current: () async => true,
+        token: ({rejected}) async => 'token',
+        statusReads: cache,
+        client: MockClient((r) async {
+          calls++;
+          return calls == 1
+              ? http.Response(
+                  jsonEncode({
+                    'error': {
+                      'code': 'rate_limited',
+                      'retryable': true,
+                      'retry_after_seconds': 600,
+                    },
+                  }),
+                  429,
+                  headers: {'retry-after': '60'},
+                )
+              : http.Response('{}', 200);
+        }),
+      );
+      Future<void> status() =>
+          api.post('community-account/status', {'protocol': 1}).then((_) {});
+      await expectLater(
+        status(),
+        throwsA(isA<V3Failure>().having((e) => e.httpStatus, 'status', 429)),
+      );
+      expect(cloud.rateLimited, true);
+      final at = await cloud.deadline();
+      expect(
+        at,
+        clock.add(const Duration(seconds: 600)),
+        reason: 'longer server body wait wins over header/base',
+      );
+      for (var i = 0; i < 40; i++) {
+        await expectLater(status(), throwsA(isA<V3Failure>()));
+      }
+      expect(calls, 1);
+      expect(await cloud.deadline(), at);
+      expect(await cloud.consecutiveFailures(), 1);
+      clock = at!;
+      await status();
+      await status();
+      expect(calls, 2);
+      expect(await cloud.deadline(), isNull);
+      expect(cloud.rateLimited, false);
+      // A second engine/service instance restores the persisted classification.
+      await cloud.failed(statusCode: 429);
+      final other = CloudAvailability(store, _url, now: () => clock);
+      await other.deadline();
+      expect(other.rateLimited, true);
+    },
+  );
 
   test('escalatedCooldownBaseSeconds: 300·2^(n-1), 상한 1800초', () {
     expect(escalatedCooldownBaseSeconds(1), 300);
@@ -114,7 +186,9 @@ void main() {
     );
 
     clock = clock.add(const Duration(seconds: 601));
-    await foreground.failed(statusCode: 503); // n=3 → 1200초(다시 foreground 인스턴스로)
+    await foreground.failed(
+      statusCode: 503,
+    ); // n=3 → 1200초(다시 foreground 인스턴스로)
     expect(await foreground.consecutiveFailures(), 3);
     expect(
       await foreground.deadline(),
@@ -158,13 +232,15 @@ void main() {
       random: const FixedRandom(),
     );
     await avail.failed(
-      statusCode: 503, retryAfterSeconds: 50,
+      statusCode: 503,
+      retryAfterSeconds: 50,
     ); // n=1: 점증 300 > Retry-After 50 → 300
     expect(await avail.deadline(), clock.add(const Duration(seconds: 300)));
 
     clock = clock.add(const Duration(seconds: 301));
     await avail.failed(
-      statusCode: 503, retryAfterSeconds: 5000,
+      statusCode: 503,
+      retryAfterSeconds: 5000,
     ); // n=2: 점증 600 < Retry-After 5000 → 5000
     expect(await avail.deadline(), clock.add(const Duration(seconds: 5000)));
   });

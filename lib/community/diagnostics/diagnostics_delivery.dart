@@ -387,6 +387,19 @@ class DiagnosticsDelivery {
     if (!await queue.claim(_owner!, _lease!)) return 'deferred';
     var healthComplete = false;
     try {
+      // The native owner lease serializes this persisted floor across engines.
+      // This is attempt spacing, so failures and queued work cannot spin up a
+      // minute retry loop. Nothing is dequeued or ACKed when deferred here.
+      final key = 'diagnostics_last_attempt:$_owner';
+      await _prefs.reload();
+      final at = now().millisecondsSinceEpoch;
+      final last = _prefs.getInt(key);
+      if (last != null &&
+          at >= last &&
+          at - last < diagnosticsInterval.inMilliseconds) {
+        return 'deferred';
+      }
+      if (!await _prefs.setInt(key, at)) return 'deferred';
       // Health has a reserved quota and never inherits the log retry deadline.
       try {
         await _health(initial);

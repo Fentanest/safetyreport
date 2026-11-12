@@ -119,6 +119,40 @@ void main() {
     now: () => DateTime.utc(2026, 10, 27),
   );
   test(
+    'new delivery instance defers for 15 minutes without dropping queued rows',
+    () async {
+      final queue = Queue();
+      var clock = DateTime.utc(2026, 10, 27);
+      var posts = 0;
+      DiagnosticsDelivery sender() => DiagnosticsDelivery(
+        base: Uri.parse('https://synthetic.invalid'),
+        session: ({rejected}) async => (owner: owner, token: 'synthetic'),
+        queue: queue,
+        client: MockClient((r) async {
+          posts++;
+          return success(body(r));
+        }),
+        device: () async => {'install_id': install, 'app_version': '2.7.1'},
+        now: () => clock,
+      );
+      await sender().flush();
+      expect(posts, 1);
+      queue.entries.add(batch());
+      for (var i = 0; i < 30; i++) {
+        clock = clock.add(const Duration(seconds: 29));
+        expect(await sender().flush(), 'deferred');
+      }
+      expect(posts, 1);
+      expect(queue.entries, hasLength(1));
+      expect(queue.acknowledgements, 0);
+      clock = clock.add(const Duration(seconds: 30));
+      await sender().flush();
+      expect(posts, 3);
+      expect(queue.entries, isEmpty);
+      expect(queue.acknowledgements, 1);
+    },
+  );
+  test(
     'health goes before logs without requiring upload context and unknown count stays null',
     () async {
       final queue = Queue()..entries.add(batch());
@@ -143,12 +177,13 @@ void main() {
     'health carries the v3 session attempt id when the lane published one',
     () async {
       await (await SharedPreferences.getInstance()).setString(
-          'v3_corr:$owner',
-          jsonEncode({
-            'run_id': '55555555-5555-4555-8555-555555555555',
-            'session_id': '66666666-6666-4666-8666-666666666666',
-            'attempt_id': '77777777-7777-4777-8777-777777777777',
-          }));
+        'v3_corr:$owner',
+        jsonEncode({
+          'run_id': '55555555-5555-4555-8555-555555555555',
+          'session_id': '66666666-6666-4666-8666-666666666666',
+          'attempt_id': '77777777-7777-4777-8777-777777777777',
+        }),
+      );
       final queue = Queue()..entries.add(batch());
       final kinds = <Object?>[];
       String? attempt;

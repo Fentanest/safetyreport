@@ -1,3 +1,4 @@
+import '../gate/status_read_cache.dart';
 import '../capture/latest_uploads.dart';
 import '../gate/community_account_client.dart';
 import '../ownership/upload_gate.dart';
@@ -577,6 +578,7 @@ class CommunityUploader {
       final client = http.Client();
       try {
         final api = V3Http(
+          statusReads: StatusReadCache.shared,
           origin: config.supabaseUrl,
           publicKey: config.publishableKey,
           client: client,
@@ -1795,6 +1797,7 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
     try {
       if (ownership != null) {
         final accounts = CommunityAccountClient(
+          statusReads: StatusReadCache.shared,
           supabaseUrl: supabaseUrl,
           publishableKey: publishableKey,
           client: _httpClient,

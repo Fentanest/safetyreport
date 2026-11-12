@@ -5,6 +5,8 @@
 // UploadPause(로컬)이면 **세션 발급·store 열기 이전에** 반환한다(D54).
 library;
 
+import '../gate/status_read_cache.dart';
+
 import 'dart:typed_data';
 
 import 'package:community_attestation/community_attestation.dart'
@@ -80,6 +82,7 @@ Future<StepResult> runReconcileStep({
         final config = CommunityAuthConfig.fromEnvironment;
         final auth = CommunityAuthService.instance;
         return V3Http(
+          statusReads: StatusReadCache.shared,
           origin: config.supabaseUrl,
           publicKey: config.publishableKey,
           client: httpClient ?? http.Client(),

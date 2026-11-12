@@ -1,5 +1,8 @@
 import 'dart:async';
 
+import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/gate/status_read_cache.dart';
+
 import 'package:safetyreport/services/standalone_api_service.dart';
 import 'package:safetyreport/services/safepeople_api_service.dart';
 
@@ -10,5 +13,9 @@ Future<void> testExecutable(FutureOr<void> Function() testMain) async {
   // Existing suites explicitly exercise the portal contract. Native integration
   // tests opt in with a mocked transport and exercise the actual routing path.
   SafepeopleApiService.enabledForTest = false;
+  // Production readers intentionally share this process-local cache. Tests
+  // model independent app sessions/DBs and must not inherit another test's
+  // synthetic token/connection result; reuse WITHIN each test stays enabled.
+  setUp(StatusReadCache.shared.invalidate);
   await testMain();
 }
