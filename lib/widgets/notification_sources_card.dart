@@ -17,7 +17,9 @@ class _NotificationSourcesCardState extends State<NotificationSourcesCard>
     with WidgetsBindingObserver {
   NotificationSources? _sources;
   bool? _access;
-  bool _saving = false;
+  NotificationSources? _confirmedSources;
+  Future<void> _saveTail = Future<void>.value();
+  int _changeRevision = 0;
   bool _loadFailed = false;
 
   @override
@@ -54,6 +56,7 @@ class _NotificationSourcesCardState extends State<NotificationSourcesCard>
       if (mounted) {
         setState(() {
           _sources = sources;
+          _confirmedSources = sources;
           _loadFailed = false;
         });
       }
@@ -62,22 +65,25 @@ class _NotificationSourcesCardState extends State<NotificationSourcesCard>
     }
   }
 
-  Future<void> _change(NotificationSource source, bool enabled) async {
-    if (_saving ||
-        _sources == null ||
-        (PermissionService.isIOS && source != NotificationSource.sms)) {
-      return;
-    }
+  void _change(NotificationSource source, bool enabled) {
+    final isIOS = PermissionService.isIOS;
+    if (_sources == null || (isIOS && source != NotificationSource.sms)) return;
     final next = _sources!.changed(source, enabled);
-    setState(() => _saving = true);
-    try {
-      await next.save(isIOS: PermissionService.isIOS);
-      if (mounted) setState(() => _sources = next);
-    } catch (_) {
-      if (mounted) showSrSnack(context, '알림 인식 설정을 저장하지 못했어요. 다시 시도해 주세요.');
-    } finally {
-      if (mounted) setState(() => _saving = false);
-    }
+    final revision = ++_changeRevision;
+    setState(() => _sources = next);
+    // Keep both Android switches tappable while writes finish in tap order.
+    _saveTail = _saveTail.then((_) async {
+      try {
+        await next.save(isIOS: isIOS);
+        _confirmedSources = next;
+      } catch (_) {
+        if (!mounted) return;
+        if (revision == _changeRevision) {
+          setState(() => _sources = _confirmedSources);
+        }
+        showSrSnack(context, '알림 인식 설정을 저장하지 못했어요. 다시 시도해 주세요.');
+      }
+    });
   }
 
   @override
@@ -157,8 +163,7 @@ class _NotificationSourcesCardState extends State<NotificationSourcesCard>
                     style: const TextStyle(fontSize: 12),
                   ),
                   value: _sources!.enabled(entry.$1),
-                  onChanged:
-                      _saving || (isIOS && entry.$1 != NotificationSource.sms)
+                  onChanged: isIOS && entry.$1 != NotificationSource.sms
                       ? null
                       : (value) => _change(entry.$1, value),
                 ),

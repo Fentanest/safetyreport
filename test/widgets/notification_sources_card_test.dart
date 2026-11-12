@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -18,6 +20,19 @@ class _FailingStore extends InMemorySharedPreferencesStore {
   Future<bool> setValue(String valueType, String key, Object value) async {
     writes++;
     if (fail) return false;
+    return super.setValue(valueType, key, value);
+  }
+}
+
+class _DelayedStore extends InMemorySharedPreferencesStore {
+  _DelayedStore() : super.empty();
+  final release = Completer<void>();
+  final writes = <Object>[];
+
+  @override
+  Future<bool> setValue(String valueType, String key, Object value) async {
+    writes.add(value);
+    if (writes.length == 1) await release.future;
     return super.setValue(valueType, key, value);
   }
 }
@@ -62,6 +77,14 @@ void main() {
     await tester.ensureVisible(source(name));
     await tester.tap(source(name));
     await tester.pumpAndSettle();
+    if (!PermissionService.isIOS) {
+      for (final sourceName in ['official', 'kakao', 'sms']) {
+        expect(
+          tester.widget<SwitchListTile>(source(sourceName)).onChanged,
+          isNotNull,
+        );
+      }
+    }
   }
 
   testWidgets(
@@ -183,6 +206,38 @@ void main() {
       expect(value(tester, 'sms'), isTrue);
       expect((await NotificationSources.load(isIOS: true)).encode(), '0:sms');
       expect((await NotificationSources.load()).encode(), '0:kakao');
+    },
+  );
+
+  testWidgets(
+    'Android switches remain enabled during writes and preserve rapid tap order',
+    (tester) async {
+      final store = _DelayedStore();
+      SharedPreferencesStorePlatform.instance = store;
+      await pumpCard(tester);
+      await tester.tap(source('sms'));
+      await tester.pump();
+      expect(value(tester, 'sms'), isTrue);
+      for (final name in ['official', 'kakao', 'sms']) {
+        expect(
+          tester.widget<SwitchListTile>(source(name)).onChanged,
+          isNotNull,
+        );
+      }
+      await tester.tap(source('kakao'));
+      await tester.pump();
+      expect(value(tester, 'sms'), isFalse);
+      expect(value(tester, 'kakao'), isTrue);
+      for (final name in ['kakao', 'sms']) {
+        expect(
+          tester.widget<SwitchListTile>(source(name)).onChanged,
+          isNotNull,
+        );
+      }
+      store.release.complete();
+      await tester.pumpAndSettle();
+      expect(store.writes, ['1:sms', '1:kakao']);
+      expect((await NotificationSources.load()).encode(), '1:kakao');
     },
   );
 
