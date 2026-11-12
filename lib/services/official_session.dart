@@ -30,7 +30,8 @@ class OfficialSession {
     this.allCookies = false,
     this.cookieExpiry = const {},
     this.memberPhone,
-  });
+    bool? memberPhoneChecked,
+  }) : memberPhoneChecked = memberPhoneChecked ?? (memberPhone != null);
   final String token;
   final String username;
   final String epoch;
@@ -42,22 +43,24 @@ class OfficialSession {
   /// 포털 세션·설정 번호와 공유하지 않는다.
   final String? memberPhone;
 
+  /// 로그인 응답을 이 세션에 대해 확인했는지. 확인했는데 번호를 알 수 없으면
+  /// [memberPhone]은 null이고 이 값만 true다 — 번호를 쓰는 요청마다 다시 로그인하지 않게 한다.
+  final bool memberPhoneChecked;
+
   static bool _validPhone(String value) =>
       value.isEmpty || RegExp(r'^\+?[0-9]{7,15}$').hasMatch(value);
 
-  /// 계정은 대소문자·공백까지 정확히 일치해야 한다. 값을 보정하지 않는다.
-  static String phoneFromLogin(Map<String, dynamic> body, String username) {
+  /// 계정은 대소문자·공백까지 정확히 일치해야 번호를 채택한다. 값을 보정하지 않는다.
+  /// 응답 모양이 다르거나 계정이 다르거나 번호 형식이 맞지 않으면 null(번호를 알 수 없음)이다 —
+  /// 로그인 실패가 아니다. 번호가 정말 없으면 ''.
+  static String? phoneFromLogin(Map<String, dynamic> body, String username) {
     final rows = body['loginList'];
-    if (rows is! List || rows.length != 1 || rows.single is! Map) {
-      throw const OfficialMemberInfoException();
-    }
+    if (rows is! List || rows.length != 1 || rows.single is! Map) return null;
     final member = rows.single as Map;
-    if (member['cId'] != username) throw const OfficialMemberInfoException();
+    if (member['cId'] != username) return null;
     final phone = member['cPhone2'];
     if (phone == null) return '';
-    if (phone is! String || !_validPhone(phone)) {
-      throw const OfficialMemberInfoException();
-    }
+    if (phone is! String || !_validPhone(phone)) return null;
     return phone;
   }
 
@@ -192,17 +195,26 @@ class OfficialSession {
     'expires_at': expiresAt,
     'cookies': cookies,
     if (allCookies && memberPhone != null) 'member_phone': memberPhone,
+    if (allCookies && memberPhoneChecked) 'member_checked': true,
     if (cookieExpiry.isNotEmpty) 'cookie_expiry': cookieExpiry,
   });
-  static OfficialSession? decode(String? raw, {bool allCookies = false}) {
+  static OfficialSession? decode(
+    String? raw, {
+    bool allCookies = false,
+    bool strictMember = true,
+  }) {
     try {
       final m = jsonDecode(raw!) as Map;
       final cookies = (m['cookies'] as Map).cast<String, String>();
-      final phone = allCookies ? m['member_phone'] : null;
+      var corrupt = false;
+      var phone = allCookies ? m['member_phone'] : null;
       if (allCookies &&
           m.containsKey('member_phone') &&
           (phone is! String || !_validPhone(phone))) {
-        throw const OfficialMemberInfoException();
+        // 손상된 번호는 iOS에서만 오류다. Android는 번호 저장 전과 같게 번호만 모르는 것으로 본다.
+        if (strictMember) throw const OfficialMemberInfoException();
+        phone = null;
+        corrupt = true;
       }
       return OfficialSession(
         token: m['token'] as String,
@@ -211,6 +223,10 @@ class OfficialSession {
         expiresAt: m['expires_at'] as int?,
         allCookies: allCookies,
         memberPhone: phone as String?,
+        memberPhoneChecked:
+            allCookies &&
+            !corrupt &&
+            (m['member_checked'] == true || phone != null),
         cookieExpiry: m['cookie_expiry'] is Map
             ? {
                 for (final e in (m['cookie_expiry'] as Map).entries)

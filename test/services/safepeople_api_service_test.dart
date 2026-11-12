@@ -902,32 +902,26 @@ void main() {
   });
 
   test(
-    'corrupt stored native session is not silently replaced by login',
+    'Android: corrupt stored native session is replaced by a new login as before',
     () async {
       await secure.write(
         key: StandaloneAuthService.nativeSessionStorageKey,
         value: '{broken',
       );
-      await expectLater(
-        StandaloneApiService.fetchReportDetail('SYN1'),
-        throwsA(isA<OfficialMemberInfoException>()),
-      );
-      expect(paths, isEmpty);
+      await StandaloneApiService.fetchReportDetail('SYN1');
+      expect(paths.first, endsWith('/login'));
     },
   );
 
   test(
-    'credential read failure is not absence and sends neither native nor portal',
+    'Android: credential read failure keeps the earlier no-credentials path',
     () async {
       StandaloneAuthService.passwordReaderOverride = () async =>
           throw StateError('fixture read failure');
       try {
-        await expectLater(
-          StandaloneApiService.fetchReportDetail('SYN1'),
-          throwsA(isA<AuthTemporarilyUnavailableException>()),
-        );
+        await StandaloneApiService.fetchReportDetail('SYN1');
         expect(paths, isEmpty);
-        expect(portalCalls, 0);
+        expect(portalCalls, greaterThan(0));
       } finally {
         StandaloneAuthService.passwordReaderOverride = null;
       }

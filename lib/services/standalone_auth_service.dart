@@ -734,6 +734,8 @@ class StandaloneAuthService {
           await (passwordReaderOverride?.call() ??
               _secureStorage.read(key: _securePasswordKey));
     } catch (_) {
+      // Android는 이전처럼 저장 정보 없음으로 본다. iOS는 읽기 실패를 없음으로 덮지 않는다.
+      if (!isIosApp) return null;
       throw const AuthTemporarilyUnavailableException(
         '저장한 로그인 정보를 읽지 못해 조회를 멈췄어요. 다시 시도해 주세요.',
       );
@@ -770,15 +772,20 @@ class StandaloneAuthService {
     OfficialCredentialScope scope,
   ) async {
     final raw = await _secureStorage.read(key: nativeSessionStorageKey);
-    final session = OfficialSession.decode(raw, allCookies: true);
+    final session = OfficialSession.decode(
+      raw,
+      allCookies: true,
+      strictMember: isIosApp,
+    );
     await checkNativeScope(scope);
-    if (raw != null &&
-        (session == null ||
-            session.username != scope.username ||
-            session.epoch != scope.epoch)) {
-      throw const OfficialMemberInfoException();
-    }
-    return session;
+    final matches =
+        session != null &&
+        session.username == scope.username &&
+        session.epoch == scope.epoch;
+    if (matches) return session;
+    // 손상·다른 계정 세션: iOS는 오류로 멈추고, Android는 이전처럼 세션 없음(새 로그인)이다.
+    if (raw != null && isIosApp) throw const OfficialMemberInfoException();
+    return null;
   }
 
   static Future<void> saveNativeSession(
@@ -821,6 +828,7 @@ class StandaloneAuthService {
         expiresAt: current.expiresAt,
         allCookies: true,
         memberPhone: current.memberPhone,
+        memberPhoneChecked: current.memberPhoneChecked,
         cookies: merged.cookies,
         cookieExpiry: merged.expiry,
       ).encode(),

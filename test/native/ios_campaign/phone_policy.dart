@@ -24,7 +24,10 @@ void main() {
       final sent = <http.Request>[];
       var logins = 0;
       Object? phone = '01011111111';
-      var wrongAccount = false, changeAccount = false, rejectDetail = false;
+      var wrongAccount = false,
+          changeAccount = false,
+          rejectDetail = false,
+          oldShape = false;
       setUp(() async {
         expect(const bool.fromEnvironment('SR_OFFICIAL_IOS_TEST'), isTrue);
         StandaloneAuthService.invalidateOperations();
@@ -64,7 +67,7 @@ void main() {
         sent.clear();
         logins = 0;
         phone = '01011111111';
-        wrongAccount = changeAccount = rejectDetail = false;
+        wrongAccount = changeAccount = rejectDetail = oldShape = false;
         SafepeopleApiService.enabledForTest = true;
         SafepeopleApiService.sleepForTest = (_) async {};
         SafepeopleClientIdentity.setDeviceForTest('30', 'fixture');
@@ -77,13 +80,15 @@ void main() {
                 body = {
                   'resCd': '0',
                   'accessToken': 'token-$logins',
-                  'loginList': [
-                    {
-                      'cId': wrongAccount ? 'other' : 'member',
-                      'cPhone2': phone,
-                      'cPhone': '01099999999',
-                    },
-                  ],
+                  // 원래(회원 목록이 없던) 로그인 응답 모양도 만들 수 있다.
+                  if (!oldShape)
+                    'loginList': [
+                      {
+                        'cId': wrongAccount ? 'other' : 'member',
+                        'cPhone2': phone,
+                        'cPhone': '01099999999',
+                      },
+                    ],
                 };
                 if (changeAccount) {
                   await (await SharedPreferences.getInstance()).setString(
@@ -213,28 +218,125 @@ void main() {
           expect(body(sent.last)['cPhoneNumber'], '');
         },
       );
-      test(
-        '${platform.name}: malformed member info stops before detail',
-        () async {
-          phone = '010-1111-1111';
+      // 번호를 알 수 없는 로그인 응답(형식 오류·다른 계정): 로그인 실패가 아니다.
+      // Android는 이전처럼 빈 번호로 조회하고, iPhone은 값을 지어내지 않고 보내지 않는다.
+      for (final entry in {
+        'malformed member info': () => phone = '010-1111-1111',
+        'mismatched login account': () => wrongAccount = true,
+      }.entries) {
+        test('${platform.name}: ${entry.key} is not a login failure', () async {
+          entry.value();
+          if (platform == TargetPlatform.iOS) {
+            await expectLater(
+              detail(),
+              throwsA(isA<OfficialMemberInfoException>()),
+            );
+            expect(sent, hasLength(1)); // 로그인뿐, 상세 요청 없음
+            return;
+          }
+          await detail();
+          await detail();
+          expect(logins, 1, reason: 'unconfirmed is remembered, no relogin');
+          final details = sent.where(
+            (r) => r.url.path.endsWith('mySingoDetail'),
+          );
+          expect(details, isNotEmpty);
+          expect(details.map((r) => body(r)['cPhoneNumber']), everyElement(''));
+          // 번호를 쓰지 않는 요청은 이전과 똑같이 나간다.
+          expect(
+            sent.where((r) => r.url.path.endsWith('selectVhclSafeReport')),
+            isNotEmpty,
+          );
+        });
+      }
+      test('${platform.name}: original login response shape', () async {
+        oldShape = true;
+        if (platform == TargetPlatform.iOS) {
           await expectLater(
             detail(),
             throwsA(isA<OfficialMemberInfoException>()),
           );
           expect(sent, hasLength(1));
-        },
-      );
-      test(
-        '${platform.name}: mismatched login account stops before detail',
-        () async {
-          wrongAccount = true;
+          return;
+        }
+        // Android: 로그인 응답에 회원 목록이 없어도 이전과 같은 요청이 나간다.
+        await detail();
+        final details = sent.where((r) => r.url.path.endsWith('mySingoDetail'));
+        expect(details, isNotEmpty);
+        expect(details.map((r) => body(r)['cPhoneNumber']), everyElement(''));
+        expect(logins, 1);
+        expect(
+          sent.where((r) => r.url.path.endsWith('selectVhclSafeReport')),
+          isNotEmpty,
+        );
+      });
+      test('${platform.name}: corrupt stored native session', () async {
+        await const FlutterSecureStorage().write(
+          key: StandaloneAuthService.nativeSessionStorageKey,
+          value: '{broken',
+        );
+        if (platform == TargetPlatform.iOS) {
           await expectLater(
             detail(),
             throwsA(isA<OfficialMemberInfoException>()),
           );
-          expect(sent, hasLength(1));
-        },
-      );
+          expect(sent, isEmpty);
+        } else {
+          await detail();
+          expect(sent.first.url.path, endsWith('/login'));
+        }
+      });
+      test('${platform.name}: credential read failure', () async {
+        StandaloneAuthService.passwordReaderOverride = () async =>
+            throw StateError('fixture read failure');
+        try {
+          if (platform == TargetPlatform.iOS) {
+            await expectLater(
+              StandaloneAuthService.nativeCredentials(),
+              throwsA(isA<AuthTemporarilyUnavailableException>()),
+            );
+          } else {
+            expect(await StandaloneAuthService.nativeCredentials(), isNull);
+          }
+          expect(sent, isEmpty);
+        } finally {
+          StandaloneAuthService.passwordReaderOverride = null;
+        }
+      });
+      test('${platform.name}: same-named WMONID never crosses m and www', () async {
+        if (platform != TargetPlatform.iOS) return;
+        final future = DateTime.now()
+            .add(const Duration(hours: 1))
+            .millisecondsSinceEpoch;
+        OfficialSession session(String wmonid, bool all) => OfficialSession(
+          token: 'tok-$wmonid',
+          username: 'member',
+          epoch: '',
+          allCookies: all,
+          expiresAt: future,
+          memberPhone: all ? '' : null,
+          cookies: {'JSESSIONID': 'sess-$wmonid', 'WMONID': wmonid},
+        );
+        await const FlutterSecureStorage().write(
+          key: StandaloneAuthService.nativeSessionStorageKey,
+          value: session('native-m', true).encode(),
+        );
+        await const FlutterSecureStorage().write(
+          key: StandaloneAuthService.sessionStorageKey,
+          value: session('portal-www', false).encode(),
+        );
+        final m = await SafepeopleApiService.officialFileHeaders(
+          Uri.https('m.safetyreport.go.kr', '/fileDown/a.jpg'),
+        );
+        final www = await SafepeopleApiService.officialFileHeaders(
+          Uri.https('www.safetyreport.go.kr', '/fileDown/a.jpg'),
+        );
+        expect(m!['Cookie'], contains('WMONID=native-m'));
+        expect(m['Cookie'], isNot(contains('portal-www')));
+        expect(www!['Cookie'], contains('WMONID=portal-www'));
+        expect(www['Cookie'], isNot(contains('native-m')));
+        expect(sent, isEmpty);
+      });
       test(
         '${platform.name}: late account A response cannot save after B takes over',
         () async {

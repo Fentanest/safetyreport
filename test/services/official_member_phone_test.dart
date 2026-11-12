@@ -47,14 +47,16 @@ void main() {
         'masked',
         '+123',
       ]) {
-        expect(
-          () => OfficialSession.phoneFromLogin(body(phone), 'member'),
-          throwsA(isA<OfficialMemberInfoException>()),
-        );
+        // 번호를 알 수 없음(null) — 로그인 실패가 아니고 다른 값으로 대신하지도 않는다.
+        expect(OfficialSession.phoneFromLogin(body(phone), 'member'), isNull);
       }
       expect(
-        () => OfficialSession.phoneFromLogin(body('', id: 'other'), 'member'),
-        throwsA(isA<OfficialMemberInfoException>()),
+        OfficialSession.phoneFromLogin(body('', id: 'other'), 'member'),
+        isNull,
+      );
+      expect(
+        OfficialSession.phoneFromLogin(body('', id: 'Member'), 'member'),
+        isNull,
       );
       for (final rows in [
         null,
@@ -65,8 +67,8 @@ void main() {
         ],
       ]) {
         expect(
-          () => OfficialSession.phoneFromLogin({'loginList': rows}, 'member'),
-          throwsA(isA<OfficialMemberInfoException>()),
+          OfficialSession.phoneFromLogin({'loginList': rows}, 'member'),
+          isNull,
         );
       }
     },
@@ -81,6 +83,27 @@ void main() {
         () => OfficialSession.decode(raw, allCookies: true),
         throwsA(isA<OfficialMemberInfoException>()),
       );
+      // Android는 번호 저장 전과 같게 번호만 모르는 세션으로 본다.
+      final lenient = OfficialSession.decode(
+        raw,
+        allCookies: true,
+        strictMember: false,
+      )!;
+      expect(lenient.memberPhone, isNull);
+      expect(lenient.memberPhoneChecked, isFalse);
     },
   );
+  test('unconfirmed login is remembered without a phone', () {
+    final s = OfficialSession(
+      token: 't',
+      username: 'member',
+      epoch: '',
+      allCookies: true,
+      cookies: const {'JSESSIONID': 'x'},
+      memberPhoneChecked: true,
+    );
+    final back = OfficialSession.decode(s.encode(), allCookies: true)!;
+    expect(back.memberPhone, isNull);
+    expect(back.memberPhoneChecked, isTrue);
+  });
 }

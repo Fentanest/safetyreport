@@ -389,7 +389,7 @@ class SafepeopleApiService {
     final old = await StandaloneAuthService.readNativeSession(scope);
     if (!refresh &&
         _usable(old) &&
-        (!requireMemberPhone || old!.memberPhone != null)) {
+        (!requireMemberPhone || old!.memberPhoneChecked)) {
       return old!;
     }
     final key =
@@ -444,6 +444,7 @@ class SafepeopleApiService {
               response.body,
               scope.username,
             ),
+            memberPhoneChecked: true,
             cookies: merged.cookies,
             cookieExpiry: merged.expiry,
           );
@@ -473,9 +474,15 @@ class SafepeopleApiService {
       );
       final path = purpose.path;
       // 재인증에서도 이번 시도의 세션으로 본문을 다시 만든다.
+      // 번호를 알 수 없을 때: Android는 이전처럼 빈 값, iPhone은 값을 지어내지 않고 보내지 않는다.
+      if (purpose.usesMemberPhone && session.memberPhone == null && isIosApp) {
+        throw const OfficialMemberInfoException();
+      }
       final requestData = {
         ...data,
-        'cPhoneNumber': purpose.usesMemberPhone ? session.memberPhone! : '',
+        'cPhoneNumber': purpose.usesMemberPhone
+            ? (session.memberPhone ?? '')
+            : '',
       };
       try {
         final response = await _post(
