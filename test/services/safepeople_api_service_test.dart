@@ -992,6 +992,207 @@ void main() {
         '${videoToken(0)}|${videoToken(1)}';
   }
 
+  Map requestBody(http.Request r) => (jsonDecode(r.body) as Map)['body'] as Map;
+
+  test(
+    'approved phone change is limited to member detail; Android envelope unchanged',
+    () async {
+      await StandaloneApiService.fetchReportDetail('SYN1');
+      for (var i = 0; i < requests.length; i++) {
+        final r = requests[i];
+        final packet = jsonDecode(r.body) as Map;
+        final body = packet['body'] as Map;
+        expect(r.method, 'POST');
+        expect(r.followRedirects, isFalse);
+        expect(r.headers, {
+          'User-Agent': 'TECH_REAL',
+          'content_type': 'application/json; charset=utf-8',
+          'Accept': 'application/json',
+          'Accept-Encoding': 'gzip',
+          'Content-Type': 'text/plain; charset=utf-8',
+          if (i > 0) 'Cookie': 'JSESSIONID=native-cookie-secret',
+        });
+        expect(packet['head'], {
+          'app_version': '3.2.9',
+          'app_name': '안전신문고',
+          'appid': 'kr.go.safepeople',
+          'screen_id': '$i',
+          'system_version': '30',
+          'system_name': 'Android',
+          'device_id': 'UNKNOWN',
+          'device_md': 'Redmi K20 Pro',
+          'callback_request_data_flag': 'n',
+          'action': 'defensiveCode',
+          'service_id': 'smartOffice',
+        });
+        if (r.url.path.endsWith('mySingoDetail')) {
+          expect(body['cPhoneNumber'], '01012345678');
+        } else if (r.url.path.contains('/singo/')) {
+          expect(body['cPhoneNumber'], '');
+        } else {
+          expect(body.containsKey('cPhoneNumber'), isFalse);
+        }
+      }
+      expect(
+        StandaloneApiService.officialRequestInterval,
+        const Duration(seconds: 3),
+      );
+    },
+  );
+
+  test('legacy phone is collected once only at member-detail entry', () async {
+    final scope = (await StandaloneAuthService.nativeCredentials())!;
+    await StandaloneAuthService.saveNativeSession(
+      scope,
+      OfficialSession(
+        token: 'native-secret-0',
+        username: 'tester',
+        epoch: '',
+        allCookies: true,
+        expiresAt: now.add(const Duration(hours: 1)).millisecondsSinceEpoch,
+        cookies: const {},
+      ),
+    );
+    addVideos();
+    final videoSession = SafepeopleVideoSession('SYN1');
+    addTearDown(videoSession.dispose);
+    await videoSession.resolve(video(0));
+    expect(logins, 0);
+    expect(requestBody(requests.single)['cPhoneNumber'], '');
+    await StandaloneApiService.fetchReportDetail('SYN1');
+    await StandaloneApiService.fetchReportDetail('SYN1');
+    expect(logins, 1);
+    expect(
+      requests
+          .where((r) => r.url.path.endsWith('mySingoDetail'))
+          .skip(1)
+          .map((r) => requestBody(r)['cPhoneNumber']),
+      everyElement('01012345678'),
+    );
+  });
+
+  test(
+    'supplement and vehicle keep explicit empty phone with collected member',
+    () async {
+      loadCase('completed supplement');
+      await StandaloneApiService.fetchReportDetail('SYN1');
+      for (final suffix in [
+        'selectVhclSafeReport',
+        'selectMySafeReportSplmnt',
+      ]) {
+        expect(
+          requestBody(
+            requests.singleWhere((r) => r.url.path.endsWith(suffix)),
+          )['cPhoneNumber'],
+          '',
+        );
+      }
+    },
+  );
+
+  test(
+    'account B cannot accept account A login phone or send followup',
+    () async {
+      handler = (r) async {
+        if (r.url.path.endsWith('/login')) {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString(
+            AppPrefsKeys.standaloneUsername,
+            'other-member',
+          );
+          StandaloneAuthService.invalidateOperations();
+          return response({
+            'resCd': '0',
+            'accessToken': 'late-token',
+            'loginList': [
+              {'cId': 'tester', 'cPhone2': '01011111111'},
+            ],
+          });
+        }
+        return null;
+      };
+      await expectLater(
+        StandaloneApiService.fetchReportDetail('SYN1'),
+        throwsA(isA<AuthTemporarilyUnavailableException>()),
+      );
+      expect(paths, ['/api/usr/login']);
+      expect(
+        await secure.read(key: StandaloneAuthService.nativeSessionStorageKey),
+        isNull,
+      );
+    },
+  );
+
+  test(
+    'confirmed absent phone stays empty without repeated login or fallback',
+    () async {
+      handler = (r) async {
+        if (r.url.path.endsWith('/login')) {
+          logins++;
+          return response({
+            'resCd': '0',
+            'accessToken': 'native-secret-$logins',
+            'loginList': [
+              {'cId': 'tester', 'cPhone': '01099999999'},
+            ],
+          });
+        }
+        return null;
+      };
+      await StandaloneApiService.fetchReportDetail('SYN1');
+      await StandaloneApiService.fetchReportDetail('SYN1');
+      expect(logins, 1);
+      final scope = (await StandaloneAuthService.nativeCredentials())!;
+      expect(
+        (await StandaloneAuthService.readNativeSession(scope))!.memberPhone,
+        '',
+      );
+      for (final r in requests.where((r) => r.url.path.contains('/singo/'))) {
+        expect(requestBody(r)['cPhoneNumber'], '');
+      }
+      expect(portalCalls, 0);
+    },
+  );
+
+  test(
+    '401 rebuilds phone and token from refreshed member, video stays empty',
+    () async {
+      var rejected = false;
+      handler = (r) async {
+        if (r.url.path.endsWith('/login')) {
+          logins++;
+          return response({
+            'resCd': '0',
+            'accessToken': 'native-secret-$logins',
+            'loginList': [
+              {
+                'cId': 'tester',
+                'cPhone2': logins == 1 ? '01011111111' : '01022222222',
+              },
+            ],
+          });
+        }
+        if (r.url.path.endsWith('mySingoDetail') && !rejected) {
+          rejected = true;
+          return response({}, status: 401, code: '401');
+        }
+        return null;
+      };
+      await StandaloneApiService.fetchReportDetail('SYN1');
+      final details = requests
+          .where((r) => r.url.path.endsWith('mySingoDetail'))
+          .toList();
+      expect(requestBody(details[0])['cPhoneNumber'], '01011111111');
+      expect(requestBody(details[1])['cPhoneNumber'], '01022222222');
+      expect(requestBody(details[1])['accessToken'], 'native-secret-2');
+      addVideos();
+      final videoSession = SafepeopleVideoSession('SYN1');
+      addTearDown(videoSession.dispose);
+      await videoSession.resolve(video(0));
+      expect(requestBody(requests.last)['cPhoneNumber'], '');
+    },
+  );
+
   test(
     'video session shares one detail read concurrently and sequentially, without extra APIs',
     () async {

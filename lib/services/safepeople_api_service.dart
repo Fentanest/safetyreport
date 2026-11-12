@@ -25,6 +25,18 @@ class NativeUnavailable implements Exception {
   String toString() => cause.isEmpty ? code : '$code($cause)';
 }
 
+/// 같은 mySingoDetail도 목록 상세와 영상 토큰 재조회는 번호 정책이 다르다.
+enum _NativeReadPurpose {
+  memberDetail('api/singo/mySingoDetail', true),
+  vehicle('api/singo/selectVhclSafeReport', false),
+  supplement('api/singo/selectMySafeReportSplmnt', false),
+  videoToken('api/singo/mySingoDetail', false);
+
+  const _NativeReadPurpose(this.path, this.usesMemberPhone);
+  final String path;
+  final bool usesMemberPhone;
+}
+
 /// Authenticated read-only app protocol. It never sends write/submit/SMS calls.
 /// 요청 형식(UA·head·헤더·쿠키·토큰·버전 표식)은 공식 앱과 같다 — [SafepeopleClientIdentity].
 class SafepeopleApiService {
@@ -347,11 +359,15 @@ class SafepeopleApiService {
   static Future<OfficialSession> _session(
     OfficialCredentialScope scope, {
     bool refresh = false,
+    bool requireMemberPhone = false,
     bool Function()? stop,
   }) async {
     // 강제 재로그인(401)이어도 저장된 쿠키는 그대로 보내고 이어 쓴다 — 바꾸는 것은 토큰뿐이다.
     final old = await StandaloneAuthService.readNativeSession(scope);
-    if (!refresh && _usable(old)) return old!;
+    if (!refresh &&
+        _usable(old) &&
+        (!requireMemberPhone || old!.memberPhone != null))
+      return old!;
     final key =
         '${scope.username}\u0000${scope.epoch}\u0000${scope.generation}';
     if (_loginFuture != null && _loginScope == key) return _loginFuture!;
@@ -417,7 +433,7 @@ class SafepeopleApiService {
   }
 
   static Future<Map<String, dynamic>> _read(
-    String path,
+    _NativeReadPurpose purpose,
     Map<String, dynamic> data,
     OfficialCredentialScope scope, {
     bool Function()? stop,
@@ -425,11 +441,26 @@ class SafepeopleApiService {
     bool stopOnRateLimit = false,
   }) async {
     for (var attempt = 0; attempt < 2; attempt++) {
-      final session = await _session(scope, refresh: attempt == 1, stop: stop);
+      final session = await _session(
+        scope,
+        refresh: attempt == 1,
+        requireMemberPhone: purpose.usesMemberPhone,
+        stop: stop,
+      );
+      final path = purpose.path;
+      // 재인증에서도 이번 시도의 세션으로 본문을 다시 만든다.
+      final requestData = {
+        ...data,
+        'cPhoneNumber': purpose.usesMemberPhone ? session.memberPhone! : '',
+      };
       try {
         final response = await _post(
           path,
-          SafepeopleClientIdentity.body(path, data, accessToken: session.token),
+          SafepeopleClientIdentity.body(
+            path,
+            requestData,
+            accessToken: session.token,
+          ),
           scope,
           session: session,
           stop: stop,
@@ -735,7 +766,7 @@ class SafepeopleApiService {
     void Function(String)? notice,
   }) async {
     final detail = await _read(
-      'api/singo/mySingoDetail',
+      _NativeReadPurpose.memberDetail,
       {'cNo': id, 'sttemntNo': '', 'cPhoneNumber': ''},
       scope,
       stop: stop,
@@ -763,7 +794,7 @@ class SafepeopleApiService {
       searched[name] = code;
     }
     final vehicle = await _read(
-      'api/singo/selectVhclSafeReport',
+      _NativeReadPurpose.vehicle,
       {'cNo': id, 'cPhoneNumber': ''},
       scope,
       stop: stop,
@@ -773,7 +804,7 @@ class SafepeopleApiService {
     final history = detail['splmntList'];
     if (history is List && history.isNotEmpty) {
       final response = await _read(
-        'api/singo/selectMySafeReportSplmnt',
+        _NativeReadPurpose.supplement,
         {'cNo': id, 'cPhoneNumber': ''},
         scope,
         stop: stop,
@@ -838,7 +869,7 @@ class SafepeopleVideoSession {
     _loading = true;
     try {
       final detail = await SafepeopleApiService._read(
-        'api/singo/mySingoDetail',
+        _NativeReadPurpose.videoToken,
         {'cNo': reportId, 'sttemntNo': '', 'cPhoneNumber': ''},
         scope,
         stop: () => _disposed,
