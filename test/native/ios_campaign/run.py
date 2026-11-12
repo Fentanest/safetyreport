@@ -253,4 +253,18 @@ with tempfile.TemporaryDirectory(prefix='s2-inode-') as root:
     finally: b.close()
     print('PASS ledger path replacement causes sticky Fault'); passed+=1
 
+for kind in ['retry_boolean_count','retry_string_time','intent_missing_due']:
+    with tempfile.TemporaryDirectory(prefix='s2-stored-type-') as root:
+        b=Backend(root); b.bind(); db=b.db; b.close()
+        path=Path(root)/'campaign_control_v1.json'; doc=json.loads(path.read_text())
+        if kind=='intent_missing_due':
+            doc['intent']={'slot':{'id':'slot','dbUuid':db,'state':'Current','semantic':'At','constraints':{'batteryNotLow':False}}}
+        else:
+            doc['unit_retry']={'slot':{'id':'slot','dbUuid':db,'noProgressCount':False if kind=='retry_boolean_count' else 1,'retryAtMs':None if kind=='retry_boolean_count' else '1000000'}}
+        path.write_text(json.dumps(doc)); before=path.read_bytes()
+        r=subprocess.run([str(out/'campaign-host'),root],capture_output=True,text=True,timeout=10)
+        assert r.returncode==3 and json.loads(r.stdout)['bootError']=='Fault',r
+        assert path.read_bytes()==before and not list(Path(root).glob('campaign-corrupt-*'))
+        print('PASS malformed stored field rejected without rewriting:',kind); passed+=1
+
 print(f'{passed} scenarios PASS')

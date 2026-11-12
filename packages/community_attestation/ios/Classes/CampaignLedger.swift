@@ -292,6 +292,10 @@ final class CampaignLedger {
     for k in ["schemaVersion","nextSeq","barrierGeneration","evaluationReqSeq","evaluationDoneSeq","controlRetryCount"] {
       guard let n = c[k] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), !["f","d"].contains(String(cString:n.objCType)), n.int64Value >= 0 else { try ccError("Fault") }
     }
+    func integer(_ row: Row, _ key: String) -> Int64? {
+      guard let n = row[key] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), !["f","d"].contains(String(cString:n.objCType)) else { return nil }
+      return n.int64Value
+    }
     let states: [String:Set<String>] = ["participant":["Reserved","Running","Revoking","Fenced","Ended"], "permit":["Granted","InUse","Closed"], "barrier":["Held","Stale","Released"], "intent":["Current","Consumed","Obsolete"], "delivery":["Pending","Applying","Applied","Claimed","Finished","Retired"]]
     for table in ["participant","permit","barrier","intent","delivery","operation_receipt","unit_retry","evaluation_event"] {
       guard state[table] == nil || state.row(table) != nil else { try ccError("Fault") }
@@ -299,9 +303,17 @@ final class CampaignLedger {
         guard let r = value as? Row else { try ccError("Fault") }
         if let allowed = states[table], !allowed.contains(r.s("state")) { try ccError("Fault") }
         if table == "permit" && !["business_write","community_prepare","personal_destructive","db_reset"].contains(r.s("kind")) { try ccError("Fault") }
-        if table == "intent" && (!["Ready","At","None"].contains(r.s("semantic")) || (r.s("semantic") != "None" && r.n("absDueMs") < 0)) { try ccError("Fault") }
+        if table == "intent" {
+          guard ["Ready","At","None"].contains(r.s("semantic")) else { try ccError("Fault") }
+          if r.s("semantic") != "None" { guard let due = integer(r,"absDueMs"), due >= 0 else { try ccError("Fault") } }
+        }
         if table == "participant" { guard let n = r["covered"] as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { try ccError("Fault") } }
-        if table == "unit_retry" && (!(0...6).contains(r.n("noProgressCount")) || (r.n("noProgressCount") > 0 && (r["retryAtMs"] == nil || r["retryAtMs"] is NSNull)) || r.n("retryAtMs") < 0) { try ccError("Fault") }
+        if table == "unit_retry" {
+          guard let n = integer(r,"noProgressCount"), (0...6).contains(n) else { try ccError("Fault") }
+          if r["retryAtMs"] != nil && !(r["retryAtMs"] is NSNull) {
+            guard let at = integer(r,"retryAtMs"), at >= 0 else { try ccError("Fault") }
+          } else if n > 0 { try ccError("Fault") }
+        }
       }
     }
   }

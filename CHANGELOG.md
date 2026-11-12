@@ -1,7 +1,7 @@
 ## 2026-11-12 — IOS-S2B 전환 보호·세션 writer 구현
 
 - iOS native campaign 제어 원장과 DB 밖의 비만료 세션 writer 잠금을 추가했다. 최초 실행권·stop/drain/protected·DB incarnation·실제 callback 종료·engine detach·프로세스 재시작의 소유권을 분리한다. 영속 저장은 기존 S1 C IO와 FULLFSYNC를 사용한다.
-- iOS 인증 흐름을 기존 공용 보호 어댑터에 연결했다. native/실제 SQLite/합성 인증 서버로 로그인 확정·refresh·계정 전환·logout을 확인했고 인증·제어 회귀478개가 통과했다. native19개, 제품 실제 두 engine·키체인·callback/detach3개, 실제 종료/복구3경계가 통과했고 analyze 지적0이다. 제품 통과는 승인된 Debug Simulator ad-hoc 서명 조건이며 실기기 통과로 세지 않는다. 상세·중간 실패는 S2B 검수 절을 따른다.
+- iOS 인증 흐름을 기존 공용 보호 어댑터에 연결했다. native/실제 SQLite/합성 인증 서버로 로그인 확정·refresh·계정 전환·logout을 확인했고 인증·제어 회귀478개가 통과했다. native22개, 제품 실제 두 engine·키체인·callback/detach3개, 실제 종료/복구3경계가 통과했고 analyze 지적0이다. 제품 통과는 승인된 Debug Simulator ad-hoc 서명 조건이며 실기기 통과로 세지 않는다. 상세·중간 실패는 S2B 검수 절을 따른다.
 - Android/Linux 바이트와 공식 iOS API 식별정보 지원 대기·기기 증명·배경 예약의 담당 경계는 유지했다. push·실계정·서명·배포 없음.
 
 ## 2026-11-12 — IOS-S2 인증 경계 보완 (전체 완료 아님)
