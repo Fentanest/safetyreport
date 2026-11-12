@@ -1,3 +1,4 @@
+import '../widgets/sr_snack_bar.dart';
 import '../community/manifest_result.dart';
 
 import 'dart:async';
@@ -152,9 +153,7 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
         if (!mounted) return;
         final pending = widget.rebuild?.pendingUploads;
         if (pending != null && pending > 0) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('초기화를 마쳤어요 · 공유 대기 $pending건')),
-          );
+          showSrSnack(context, '초기화를 마쳤어요 · 공유 대기 $pending건');
         }
         widget.onDone?.call();
       });

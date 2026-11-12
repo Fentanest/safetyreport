@@ -113,7 +113,7 @@ void _showReportDetailSheetNow(BuildContext context, Report report) {
       );
     } catch (_) {}
   }
-  ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
+  hideSrSnackInfo(context);
   var isDemo = false;
   try {
     isDemo = context.read<ReportProvider>().isStandaloneDemo;
@@ -758,7 +758,7 @@ class _ReportDetailSheetState extends State<ReportDetailSheet> {
       );
 
       if (context.mounted) {
-        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+        hideSrSnackInfo(context);
       }
 
       _externalVideoFailed = false;
@@ -773,7 +773,7 @@ class _ReportDetailSheetState extends State<ReportDetailSheet> {
     } catch (_) {
       if (isVideo) _externalVideoFailed = true;
       if (context.mounted) {
-        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+        hideSrSnackInfo(context);
         // 네트워크 예외에는 일시적인 영상 자격 주소가 포함될 수 있다.
         showSrSnack(
           context,

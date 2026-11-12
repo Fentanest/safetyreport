@@ -1,3 +1,4 @@
+import 'sr_snack_bar.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -24,7 +25,7 @@ void showDuplicateGroupDetailSheet(BuildContext context, DuplicateGroup group) {
       ),
     );
   } catch (_) {}
-  ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
+  hideSrSnackInfo(context);
   final provider = Provider.of<ReportProvider?>(context, listen: false);
   final epoch = provider?.datasetEpoch;
   final repository = provider?.appMode == AppMode.standalone

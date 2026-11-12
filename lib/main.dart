@@ -1,3 +1,4 @@
+import 'widgets/sr_snack_bar.dart';
 import 'community/campaign/slice/auth_product_adapters.dart'
     show registerM1fAuthProduct, registerAuthProductConsumers;
 import 'community/upload/upload_background.dart'
@@ -1407,7 +1408,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
       DateTime.now().difference(_payloadNavAt!) < const Duration(seconds: 5);
 
   /// 지금 떠 있는 하단 알림(SnackBar)과 그것이 가리키는 변경. 그 변경을 어느 경로로든 읽으면 닫는다.
-  ScaffoldFeatureController<SnackBar, SnackBarClosedReason>? _noticeSnack;
+  SrSnackHandle? _noticeSnack;
   Map<String, dynamic>? _noticeSnackPayload;
   NotificationHistoryProvider? _historyListened;
 
@@ -1713,9 +1714,9 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
       }
     }
     final messenger = ScaffoldMessenger.of(context);
-    messenger.clearSnackBars();
     _noticeSnackPayload = payload;
-    final controller = messenger.showSnackBar(
+    final controller = showSrSnackBarOn(
+      messenger,
       SnackBar(
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1740,6 +1741,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
           },
         ),
       ),
+      infoReplacementKey: 'native-notification',
     );
     _noticeSnack = controller;
     unawaited(

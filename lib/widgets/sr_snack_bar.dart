@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../theme/sr_colors.dart';
@@ -47,7 +48,7 @@ SnackBar srSnackBar(
 /// 대기 중인 안내는 지우지 않고 새 안내 뒤에 이어 표시한다.
 /// [infoReplacementKey] 는 반복 정보 안내의 최신 한 건만 유지하되 오류·경고를
 /// 덮지 않는다. [isInfoRelevant] 가 표시 직전에 false이면 그 대기 정보는 생략한다.
-void showSrSnack(
+SrSnackHandle? showSrSnack(
   BuildContext context,
   String message, {
   SrSnackKind kind = SrSnackKind.info,
@@ -59,8 +60,8 @@ void showSrSnack(
   bool Function()? isInfoRelevant,
 }) {
   final messenger = ScaffoldMessenger.maybeOf(context);
-  if (messenger == null) return;
-  showSrSnackOn(
+  if (messenger == null) return null;
+  return showSrSnackOn(
     messenger,
     message,
     kind: kind,
@@ -74,7 +75,7 @@ void showSrSnack(
 }
 
 /// await 전에 잡아 둔 [messenger] 로 띄울 때.
-void showSrSnackOn(
+SrSnackHandle showSrSnackOn(
   ScaffoldMessengerState messenger,
   String message, {
   SrSnackKind kind = SrSnackKind.info,
@@ -85,7 +86,8 @@ void showSrSnackOn(
   String? infoReplacementKey,
   bool Function()? isInfoRelevant,
 }) {
-  (_queues[messenger] ??= _SnackQueue(messenger)).add(
+  return showSrSnackBarOn(
+    messenger,
     srSnackBar(
       message,
       kind: kind,
@@ -93,23 +95,59 @@ void showSrSnackOn(
       action: action,
       icon: icon,
     ),
-    urgent: kind == SrSnackKind.error || kind == SrSnackKind.warning,
-    replaceCurrent: hideCurrent,
-    infoKey: infoReplacementKey,
+    kind: kind,
+    hideCurrent: hideCurrent,
+    infoReplacementKey: infoReplacementKey,
     isInfoRelevant: isInfoRelevant,
   );
+}
+
+/// A handle belongs to one app notice, including while it is still waiting.
+/// Closing a waiting native notification must not close an unrelated error.
+class SrSnackHandle {
+  final _finished = Completer<SnackBarClosedReason>();
+  late VoidCallback _close;
+  Future<SnackBarClosedReason> get closed => _finished.future;
+  void close() => _close();
+  void _finish(SnackBarClosedReason reason) {
+    if (!_finished.isCompleted) _finished.complete(reason);
+  }
+}
+
+/// Keep custom native-notification content/buttons in the same queue owner.
+SrSnackHandle showSrSnackBarOn(
+  ScaffoldMessengerState messenger,
+  SnackBar snack, {
+  SrSnackKind kind = SrSnackKind.info,
+  bool hideCurrent = false,
+  String? infoReplacementKey,
+  bool Function()? isInfoRelevant,
+}) => (_queues[messenger] ??= _SnackQueue(messenger)).add(
+  snack,
+  urgent: kind == SrSnackKind.error || kind == SrSnackKind.warning,
+  replaceCurrent: hideCurrent,
+  infoKey: infoReplacementKey,
+  isInfoRelevant: isInfoRelevant,
+);
+
+/// Existing detail/download transitions hide their information only.
+void hideSrSnackInfo(BuildContext context) {
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  if (messenger != null) _queues[messenger]?.hideInfo();
 }
 
 final _queues = Expando<_SnackQueue>();
 
 /// Keep our pending notices outside ScaffoldMessenger so urgent notices can
 /// overtake information without deleting an earlier error from its FIFO queue.
-typedef _Notice = ({
-  SnackBar snack,
-  bool urgent,
-  String? infoKey,
-  bool Function()? isInfoRelevant,
-});
+class _Notice {
+  _Notice(this.snack, this.urgent, this.infoKey, this.isInfoRelevant);
+  final SnackBar snack;
+  final bool urgent;
+  final String? infoKey;
+  final bool Function()? isInfoRelevant;
+  final handle = SrSnackHandle();
+}
 
 class _SnackQueue {
   _SnackQueue(this.messenger);
@@ -117,7 +155,7 @@ class _SnackQueue {
   final _pending = <_Notice>[];
   _Notice? _current;
 
-  void add(
+  SrSnackHandle add(
     SnackBar snack, {
     required bool urgent,
     required bool replaceCurrent,
@@ -126,12 +164,8 @@ class _SnackQueue {
   }) {
     assert(infoKey == null || !urgent);
     assert(isInfoRelevant == null || infoKey != null);
-    final notice = (
-      snack: snack,
-      urgent: urgent,
-      infoKey: infoKey,
-      isInfoRelevant: isInfoRelevant,
-    );
+    final notice = _Notice(snack, urgent, infoKey, isInfoRelevant);
+    notice.handle._close = () => _close(notice);
     final previous = infoKey == null
         ? -1
         : _pending.indexWhere((n) => n.infoKey == infoKey);
@@ -141,9 +175,12 @@ class _SnackQueue {
       _pending.insert(0, notice);
     } else if (previous >= 0 && !replacingInfo) {
       // Keep the stream's position relative to every other pending notice.
+      _pending[previous].handle._finish(SnackBarClosedReason.remove);
       _pending[previous] = notice;
     } else if (urgent || replacingInfo) {
-      if (previous >= 0) _pending.removeAt(previous);
+      if (previous >= 0) {
+        _pending.removeAt(previous).handle._finish(SnackBarClosedReason.remove);
+      }
       final firstInfo = _pending.indexWhere((n) => !n.urgent);
       _pending.insert(firstInfo < 0 ? _pending.length : firstInfo, notice);
     } else {
@@ -156,15 +193,33 @@ class _SnackQueue {
       messenger.removeCurrentSnackBar();
     }
     _showNext();
+    return notice.handle;
+  }
+
+  void hideInfo() {
+    final notice = _current;
+    if (notice != null && !notice.urgent) _close(notice);
+  }
+
+  void _close(_Notice notice) {
+    if (_pending.remove(notice)) {
+      notice.handle._finish(SnackBarClosedReason.hide);
+    } else if (identical(_current, notice)) {
+      messenger.removeCurrentSnackBar();
+    }
   }
 
   void _showNext() {
     if (_current != null || _pending.isEmpty || !messenger.mounted) return;
     while (_pending.isNotEmpty) {
       final notice = _pending.removeAt(0);
-      if (!notice.urgent && notice.isInfoRelevant?.call() == false) continue;
+      if (!notice.urgent && notice.isInfoRelevant?.call() == false) {
+        notice.handle._finish(SnackBarClosedReason.remove);
+        continue;
+      }
       _current = notice;
-      messenger.showSnackBar(notice.snack).closed.then((_) {
+      messenger.showSnackBar(notice.snack).closed.then((reason) {
+        notice.handle._finish(reason);
         _current = null;
         _showNext();
       });

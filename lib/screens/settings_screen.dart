@@ -863,9 +863,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _restoreDb() async {
     if (isStagingBuild) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('시험 환경에서는 합성 자료만 사용합니다.')));
+        showSrSnack(context, '시험 환경에서는 합성 자료만 사용합니다.');
       }
       return;
     }
