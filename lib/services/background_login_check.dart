@@ -359,14 +359,6 @@ Future<String> _dispatchFixedBackgroundTask(String task) async {
     if (!await SecureStorageMigration.isDone()) return 'bootstrap_required';
     if (task == diagnosticsTaskName) {
       final result = await DiagnosticsDelivery.runForApp();
-      if (result == 'deferred') {
-        await const NativeWorkScheduler().registerOneOffTask(
-          'community-diagnostics-retry-v1',
-          diagnosticsTaskName,
-          initialDelay: diagnosticsInterval,
-          existingWorkPolicy: ExistingWorkPolicy.keep,
-        );
-      }
       return result == 'waiting_auth' ? 'deferred' : result;
     }
     if (task == communityStatusTaskName) return await runCommunityStatusTask();

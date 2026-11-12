@@ -1,10 +1,12 @@
 import 'dart:convert';
 import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:safetyreport/community/diagnostics/diagnostics_delivery.dart';
+import 'package:safetyreport/services/native_work_scheduler.dart';
 
 const owner = '11111111-1111-4111-8111-111111111111';
 const install = '22222222-2222-4222-8222-222222222222';
@@ -96,6 +98,10 @@ http.Response success(Map<String, dynamic> b) => http.Response(
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
+  tearDown(
+    () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(NativeWorkScheduler.channel, null),
+  );
   DiagnosticsDelivery delivery(
     Queue queue,
     http.Client client, {
@@ -118,6 +124,59 @@ void main() {
     },
     now: () => DateTime.utc(2026, 10, 27),
   );
+  test('twenty early deliveries reserve the remaining interval and preserve payloads', () async {
+    final queue = Queue();
+    final start = DateTime.utc(2026, 11, 12);
+    var clock = start;
+    var posts = 0;
+    final delays = <int>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(NativeWorkScheduler.channel, (call) async {
+          expect(call.method, 'scheduleWork');
+          expect(call.arguments['unique'], 'community-diagnostics-retry-v2');
+          expect(call.arguments['policy'], 'keep');
+          delays.add(call.arguments['delay_ms'] as int);
+          return {'registered': true};
+        });
+    DiagnosticsDelivery sender() => DiagnosticsDelivery(
+      base: Uri.parse('https://synthetic.invalid'),
+      session: ({rejected}) async => (owner: owner, token: 'synthetic'),
+      queue: queue,
+      client: MockClient((r) async {
+        posts++;
+        return success(body(r));
+      }),
+      device: () async => {'install_id': install, 'app_version': 'fixture'},
+      now: () => clock,
+    );
+    expect(await sender().flushAndScheduleRetry(), 'executed');
+    final pending = batch();
+    queue.entries.add(pending);
+    final prefs = await SharedPreferences.getInstance();
+    const health = '{"fixture":"unacknowledged"}';
+    await prefs.setString('diagnostics_health_pending:$owner', health);
+    for (var i = 1; i <= 20; i++) {
+      clock = start.add(Duration(seconds: i * 30));
+      expect(await sender().flushAndScheduleRetry(), 'deferred');
+      final remaining = start
+          .add(const Duration(minutes: 15))
+          .difference(clock);
+      expect(delays.last, remaining.inMilliseconds);
+      expect(queue.entries.single, same(pending));
+      expect(prefs.getString('diagnostics_health_pending:$owner'), health);
+    }
+    expect(posts, 1);
+    expect(delays, hasLength(20));
+    expect(queue.acknowledgements, 0);
+    expect(queue.held, false);
+    // Restore the synthetic health fixture before verifying normal delivery.
+    await prefs.remove('diagnostics_health_pending:$owner');
+    clock = start.add(const Duration(minutes: 15));
+    expect(await sender().flushAndScheduleRetry(), 'executed');
+    expect(posts, 3);
+    expect(queue.entries, isEmpty);
+    expect(queue.acknowledgements, 1);
+  });
   test(
     'new delivery instance defers for 15 minutes without dropping queued rows',
     () async {
@@ -152,26 +211,23 @@ void main() {
       expect(queue.acknowledgements, 1);
     },
   );
-  test(
-    'health goes before logs without requiring upload context and unknown count stays null',
-    () async {
-      final queue = Queue()..entries.add(batch());
-      final kinds = <Object?>[];
-      final result = await delivery(
-        queue,
-        MockClient((r) async {
-          final b = body(r);
-          kinds.add(b['kind']);
-          if (b['kind'] == 'health') expect(b['work_available_count'], isNull);
-          return success(b);
-        }),
-      ).flush();
-      expect(kinds, ['health', 'work_log']);
-      expect(result, 'executed');
-      expect(queue.acknowledgements, 1);
-      expect(queue.held, false);
-    },
-  );
+  test('health goes before logs without requiring upload context and unknown count stays null', () async {
+    final queue = Queue()..entries.add(batch());
+    final kinds = <Object?>[];
+    final result = await delivery(
+      queue,
+      MockClient((r) async {
+        final b = body(r);
+        kinds.add(b['kind']);
+        if (b['kind'] == 'health') expect(b['work_available_count'], isNull);
+        return success(b);
+      }),
+    ).flush();
+    expect(kinds, ['health', 'work_log']);
+    expect(result, 'executed');
+    expect(queue.acknowledgements, 1);
+    expect(queue.held, false);
+  });
 
   test(
     'health carries the v3 session attempt id when the lane published one',
