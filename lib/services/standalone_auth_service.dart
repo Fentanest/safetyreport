@@ -3,6 +3,7 @@ import '../community/notify/user_action_notifier.dart';
 import 'server_error_message.dart';
 import 'app_storage_scope.dart';
 import 'official_session.dart';
+import 'official_portal_auth_transport.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -148,14 +149,16 @@ class StandaloneAuthService {
   static const _sessionEpochKey = 'official_session_epoch';
   @visibleForTesting
   static HttpClient Function()? httpClientFactoryForTest;
-  static HttpClient _newClient() {
+  static OfficialPortalAuthTransport _newClient() {
     if (isIosApp) {
       throw const AuthTemporarilyUnavailableException(
         '이 기기에서는 안전신문고 연결을 아직 지원하지 않아요.',
       );
     }
-    return (httpClientFactoryForTest?.call() ?? HttpClient())
-      ..connectionTimeout = const Duration(seconds: 15);
+    return IoOfficialPortalAuthTransport(
+      (httpClientFactoryForTest?.call() ?? HttpClient())
+        ..connectionTimeout = const Duration(seconds: 15),
+    );
   }
 
   // 서버가 Referer·X-Requested-With·User-Agent 없으면 연결을 차단함 (errno 104)
@@ -175,7 +178,7 @@ class StandaloneAuthService {
   /// RSA 공개키 조회 → 비밀번호 암호화(hex) → OAuth2 토큰 발급
   /// [saveCredentials] true이면 재로그인용 비밀번호를 secure storage에 저장
   static int _credentialGeneration = 0;
-  static final _activeClients = <HttpClient>{};
+  static final _activeClients = <OfficialPortalAuthTransport>{};
   static Future<void>? _credentialWrites;
   static Future<T> _writeCredentials<T>(Future<T> Function() body) {
     final previous = _credentialWrites;
@@ -236,7 +239,7 @@ class StandaloneAuthService {
 
     try {
       // ── Step 1: RSA 키 조회 (최대 3회 재시도) ──
-      late HttpClientResponse keyRes;
+      late OfficialPortalAuthResponse keyRes;
       late String keyBody;
       for (var attempt = 1; attempt <= mobileMaxRetryAttempts; attempt++) {
         checkCurrent();
@@ -246,15 +249,11 @@ class StandaloneAuthService {
           () => owned.close(force: true),
         );
         try {
-          final req = await client.getUrl(
+          keyRes = await client.get(
             Uri.parse('$_base/api/v1/common/rsa/getPublicKey'),
+            _commonHeaders,
           );
-          req.followRedirects = false;
-          _commonHeaders.forEach((k, v) => req.headers.set(k, v));
-          keyRes = await req.close().timeout(const Duration(seconds: 15));
-          keyBody = await _boundedAuthBody(
-            keyRes,
-          ).timeout(const Duration(seconds: 15));
+          keyBody = keyRes.body;
           break;
         } catch (e) {
           checkCurrent();
@@ -315,9 +314,8 @@ class StandaloneAuthService {
           'password': encryptedPw,
         },
       ).query;
-      final bodyBytes = utf8.encode(body);
 
-      late HttpClientResponse tokenRes;
+      late OfficialPortalAuthResponse tokenRes;
       late String tokenBody;
       var tokenSuccess = false;
       for (var attempt = 1; attempt <= mobileMaxRetryAttempts; attempt++) {
@@ -328,27 +326,13 @@ class StandaloneAuthService {
           () => owned.close(force: true),
         );
         try {
-          final tokenReq = await client.postUrl(
+          tokenRes = await client.post(
             Uri.parse('$_base/oauth/token'),
+            _commonHeaders,
+            body,
+            cookies.entries.map((entry) => Cookie(entry.key, entry.value)),
           );
-          tokenReq.followRedirects = false;
-          _commonHeaders.forEach((k, v) => tokenReq.headers.set(k, v));
-          tokenReq.headers.contentType = ContentType(
-            'application',
-            'x-www-form-urlencoded',
-            charset: 'utf-8',
-          );
-          for (final entry in cookies.entries) {
-            tokenReq.cookies.add(Cookie(entry.key, entry.value));
-          }
-          tokenReq.headers.contentLength = bodyBytes.length;
-          tokenReq.write(body);
-          tokenRes = await tokenReq.close().timeout(
-            const Duration(seconds: 15),
-          );
-          tokenBody = await _boundedAuthBody(
-            tokenRes,
-          ).timeout(const Duration(seconds: 15));
+          tokenBody = tokenRes.body;
           tokenSuccess = true;
           break;
         } catch (e) {
@@ -474,17 +458,6 @@ class StandaloneAuthService {
     }
   }
 
-  static Future<String> _boundedAuthBody(HttpClientResponse response) async {
-    final bytes = BytesBuilder(copy: false);
-    await for (final chunk in response) {
-      if (bytes.length + chunk.length > 1024 * 1024) {
-        throw const FormatException('인증 응답이 너무 큽니다.');
-      }
-      bytes.add(chunk);
-    }
-    return utf8.decode(bytes.takeBytes());
-  }
-
   static const _accessCookie = 'safepeople.accessToken';
   static const _refreshCookie = 'safepeople.refreshToken';
 
@@ -548,25 +521,15 @@ class StandaloneAuthService {
     );
     try {
       const body = 'client_id=web&grant_type=refresh_token';
-      final req = await client.postUrl(Uri.parse('$_base/oauth/token'));
-      req.followRedirects = false;
-      _commonHeaders.forEach((k, v) => req.headers.set(k, v));
-      req.headers.contentType = ContentType(
-        'application',
-        'x-www-form-urlencoded',
-        charset: 'utf-8',
+      final res = await client.post(
+        Uri.parse('$_base/oauth/token'),
+        _commonHeaders,
+        body,
+        session.cookies.entries
+            .where((entry) => session!.cookieLive(entry.key))
+            .map((entry) => Cookie(entry.key, entry.value)),
       );
-      for (final entry in session.cookies.entries) {
-        if (session.cookieLive(entry.key)) {
-          req.cookies.add(Cookie(entry.key, entry.value));
-        }
-      }
-      req.headers.contentLength = body.length;
-      req.write(body);
-      final res = await req.close().timeout(const Duration(seconds: 15));
-      final text = await _boundedAuthBody(
-        res,
-      ).timeout(const Duration(seconds: 15));
+      final text = res.body;
       if (res.statusCode != 200) {
         debugPrint('[auth] portal_refresh_rejected status=${res.statusCode}');
         return null;
