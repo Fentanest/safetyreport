@@ -44,7 +44,19 @@ static BOOL SRCase(NSString *name, NSURL *root, NSError **error) {
     // process SIGKILL during copy is additionally run by the Mac executable.
     if (truncate(copy.fileSystemRepresentation, 3)) return NO;
     if (!SRCheck([SRService(root) sweepOrphans:error]==0 && !*error,@"live-partial-retained",error)) return NO;
-    service = nil; // close owner FD; preserve scratch as process death would
+    // Foundation may retain the accessor past this scope on iOS. Do not infer
+    // OS lease close from ARC lifetime. Model process death by closing the
+    // exact fixture-owned lease, and independently check the old inode is no
+    // longer attached to that FD. Mac additionally SIGKILLs a real child midcopy.
+    NSMutableDictionary *leases = [service valueForKey:@"leases"];
+    for (NSDictionary *lease in leases.allValues) {
+      int fd = [lease[@"fd"] intValue];
+      struct stat held, afterClose;
+      if (!SRCheck(!fstat(fd,&held) && !close(fd),@"fixture-owner-close",error)) return NO;
+      if (!SRCheck(fstat(fd,&afterClose) != 0 || held.st_dev != afterClose.st_dev || held.st_ino != afterClose.st_ino,@"fixture-close-observed",error)) return NO;
+    }
+    [leases removeAllObjects]; // never double-close an FD reused by the engine
+    service = nil;
     IOSDocumentCopy *next = SRService(root);
     if (!SRCheck([next sweepOrphans:error]==1 && !*error && ![fm fileExistsAtPath:copy],@"orphan-partial-swept",error)) return NO;
     NSURL *unknown = SRPath(SRPath(root,@"scratch"),NSUUID.UUID.UUIDString);
