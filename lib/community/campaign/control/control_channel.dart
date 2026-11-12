@@ -7,6 +7,7 @@
 library;
 
 import 'package:flutter/services.dart';
+import '../../../services/app_platform_capabilities.dart';
 
 import '../../diagnostics/runtime_diagnostics.dart';
 
@@ -27,6 +28,9 @@ typedef ControlInvoker =
 ControlInvoker methodChannelInvoker([MethodChannel? channel]) {
   final ch = channel ?? const MethodChannel(campaignControlChannelName);
   return (method, args) {
+    if (isIosApp) {
+      throw ControlError('Unsupported', iosCommunityUnavailableMessage);
+    }
     // A background isolate cannot create an independent owner registry for this engine.
     // Until a root-broker proxy is attached it must wait without native mutations.
     if (RootIsolateToken.instance == null) {
@@ -322,15 +326,11 @@ class CampaignControlClient implements CampaignControlPort {
     required String requestId,
     required String ledgerEpoch,
     required String processEpoch,
-  }) => _call(
-    'bootstrapActualEnd',
-    {
-      'capability': capability,
-      'ledgerEpoch': ledgerEpoch,
-      'processEpoch': processEpoch,
-    },
-    requestId: requestId,
-  );
+  }) => _call('bootstrapActualEnd', {
+    'capability': capability,
+    'ledgerEpoch': ledgerEpoch,
+    'processEpoch': processEpoch,
+  }, requestId: requestId);
 
   Future<ControlReply> enterOrCoalesceDriver(
     String dbUuid, {

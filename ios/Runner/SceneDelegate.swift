@@ -22,8 +22,20 @@ class SceneDelegate: FlutterSceneDelegate {
     if let shortcutType = connectionOptions.shortcutItem?.type {
       pendingEventType = eventType(for: shortcutType)
     }
+    for context in connectionOptions.urlContexts {
+      (UIApplication.shared.delegate as? AppDelegate)?.captureCommunityAuthLink(context.url)
+    }
     super.scene(scene, willConnectTo: session, options: connectionOptions)
     refreshQuickActions()
+  }
+
+  override func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+    guard let app = UIApplication.shared.delegate as? AppDelegate else {
+      super.scene(scene, openURLContexts: URLContexts)
+      return
+    }
+    let remaining = Set(URLContexts.filter { !app.captureCommunityAuthLink($0.url) })
+    if !remaining.isEmpty { super.scene(scene, openURLContexts: remaining) }
   }
 
   override func sceneDidBecomeActive(_ scene: UIScene) {

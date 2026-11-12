@@ -101,7 +101,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
        _store = store,
        _secureStorage =
            secureStorage ??
-           const FlutterSecureStorage(aOptions: appSecureStorageOptions),
+           const FlutterSecureStorage(
+              aOptions: appSecureStorageOptions,
+              iOptions: appIosSecureStorageOptions,
+            ),
        _httpClient = httpClient,
        _accountClientOverride = accountClient,
        _configStatusOverride = configStatus,

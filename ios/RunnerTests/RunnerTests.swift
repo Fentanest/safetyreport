@@ -7,6 +7,19 @@ import XCTest
 // Only compiled into the XCTest bundle. The product registers no test channel.
 @MainActor
 final class RunnerTests: XCTestCase {
+  func testCommunityCallbackAddressValidation() {
+    XCTAssertTrue(AppDelegate.isCommunityAuthLink(URL(string: "com.fentanest.mysafetyreport://auth/callback?code=synthetic-code")!))
+    for link in [
+      "other://auth/callback?code=synthetic-code",
+      "com.fentanest.mysafetyreport://auth/other",
+      "com.fentanest.mysafetyreport://user@auth/callback",
+      "com.fentanest.mysafetyreport://auth:123/callback",
+      "com.fentanest.mysafetyreport://auth/callback?code=" + String(repeating: "a", count: 4096)
+    ] {
+      XCTAssertFalse(AppDelegate.isCommunityAuthLink(URL(string: link)!))
+    }
+  }
+
   private final class Harness {
     var engine: FlutterEngine?
     let channel: FlutterMethodChannel

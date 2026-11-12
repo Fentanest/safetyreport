@@ -144,6 +144,7 @@ class RuntimeDiagnostics {
     'native_Coalesced',
     'native_StorageWait',
     'native_Unavailable',
+    'native_Unsupported',
   };
 
   static bool isExpectedInstallWait(String code) =>

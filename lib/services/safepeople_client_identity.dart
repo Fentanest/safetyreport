@@ -2,6 +2,7 @@
 // 근거: docs/architecture/official-app-request-identity-and-session.md (정적 분석), 2026-10-24 사용자 결정.
 // 공식 앱이 업데이트되면 이 파일의 값만 바꾼다.
 import 'dart:io';
+import 'app_platform_capabilities.dart';
 
 class SafepeopleClientIdentity {
   SafepeopleClientIdentity._();
@@ -88,6 +89,9 @@ class SafepeopleClientIdentity {
 
   /// JSON `head`. 공식 `HttpDefaultNetworkManager.setRequestHeader()`와 같은 키·값.
   static Future<Map<String, String>> head() async {
+    if (isIosApp) {
+      throw UnsupportedError('이 기기에서는 안전신문고 연결을 아직 지원하지 않아요.');
+    }
     final d = await device();
     return {
       'app_version': appVersion,
