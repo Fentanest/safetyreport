@@ -30,7 +30,11 @@ void main() {
   setUpAll(() async {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
-    tempDb = Directory.systemTemp.createTempSync('sr-native-parity-');
+    tempDb = Directory(
+      Directory.systemTemp
+          .createTempSync('sr-native-parity-')
+          .resolveSymbolicLinksSync(),
+    );
     await databaseFactory.setDatabasesPath(tempDb.path);
     SharedPreferences.setMockInitialValues({});
   });

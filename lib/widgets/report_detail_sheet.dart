@@ -1,3 +1,4 @@
+import '../services/safepeople_client_identity.dart';
 import '../services/law_values.dart';
 import '../utils/report_display_text.dart';
 import '../services/attachment_policy.dart';
@@ -55,6 +56,8 @@ Future<Map<String, String>?> _mediaHeaders(
   BuildContext context,
   String url,
 ) async {
+  final parsed = Uri.tryParse(url);
+  if (parsed != null) SafepeopleClientIdentity.requireSupportedUri(parsed);
   final client = await _clientMediaHeaders(context, url);
   if (client != null) return client;
   final uri = Uri.tryParse(url);
@@ -195,6 +198,7 @@ class _ReportDetailSheetState extends State<ReportDetailSheet> {
 
   Future<Uri> _videoUri(String url, {bool refresh = false}) {
     final uri = Uri.parse(url);
+    SafepeopleClientIdentity.requireSupportedUri(uri);
     // Client 매체 경로는 공식 앱 API를 조회하지 않는다.
     if (context.read<ReportProvider?>()?.appMode == AppMode.server) {
       return Future.value(uri);
@@ -724,6 +728,7 @@ class _ReportDetailSheetState extends State<ReportDetailSheet> {
     showSrSnack(context, '파일 불러오는 중...', duration: const Duration(seconds: 10));
 
     try {
+      SafepeopleClientIdentity.requireSupportedUri(uri);
       final provider = context.read<ReportProvider>();
       final epoch = provider.datasetEpoch;
       final scope =
@@ -770,14 +775,16 @@ class _ReportDetailSheetState extends State<ReportDetailSheet> {
           kind: SrSnackKind.error,
         );
       }
-    } catch (_) {
+    } catch (error) {
       if (isVideo) _externalVideoFailed = true;
       if (context.mounted) {
         hideSrSnackInfo(context);
         // 네트워크 예외에는 일시적인 영상 자격 주소가 포함될 수 있다.
         showSrSnack(
           context,
-          '파일을 열지 못했습니다. 다시 시도해 주세요.',
+          error is OfficialIosIdentityPending
+              ? error.message
+              : '파일을 열지 못했습니다. 다시 시도해 주세요.',
           kind: SrSnackKind.error,
         );
       }
@@ -1430,6 +1437,7 @@ class _RetryableImageState extends State<_RetryableImage> {
   Timer? _retryTimer;
   Map<String, String>? _headers;
   bool _headersReady = false;
+  String? _supportWait;
   bool _authRetried = false;
   Uint8List? _officialBytes;
 
@@ -1440,13 +1448,15 @@ class _RetryableImageState extends State<_RetryableImage> {
   }
 
   Future<void> _prepareHeaders() async {
+    _supportWait = null;
     try {
       _headers = await _mediaHeaders(context, widget.url);
       _authRetried = false; // 첫 요청은 저장 쿠키로, 401/403 이면 세션을 새로 받아 한 번 더 읽는다.
       if (mounted) setState(() => _headersReady = true);
-    } catch (_) {
+    } catch (error) {
       if (mounted) {
         setState(() {
+          if (error is OfficialIosIdentityPending) _supportWait = error.message;
           _failed = true;
           _headersReady = true;
         });
@@ -1541,7 +1551,10 @@ class _RetryableImageState extends State<_RetryableImage> {
     }
     if (_failed) {
       return Container(
-        height: 80,
+        height: _supportWait == null ? 80 : null,
+        constraints: _supportWait == null
+            ? null
+            : const BoxConstraints(minHeight: 120),
         decoration: BoxDecoration(
           color: context.sr.surfaceAlt,
           borderRadius: BorderRadius.circular(SrRadius.md),
@@ -1554,6 +1567,7 @@ class _RetryableImageState extends State<_RetryableImage> {
                 Icons.broken_image_outlined,
                 color: context.sr.textSecondary,
               ),
+              if (_supportWait != null) Text(_supportWait!),
               TextButton(
                 onPressed: _manualRetry,
                 child: const Text('다시 시도', style: TextStyle(fontSize: 12)),
@@ -1613,7 +1627,7 @@ class _RetryableImageState extends State<_RetryableImage> {
           // errorBuilder는 동기적으로 호출되므로 addPostFrameCallback으로 상태 변경
           WidgetsBinding.instance.addPostFrameCallback((_) => _onError(error));
           return Container(
-            height: 80,
+            height: _supportWait == null ? 80 : 120,
             color: context.sr.surfaceAlt,
             child: const Center(
               child: CircularProgressIndicator(strokeWidth: 2),
@@ -1667,6 +1681,7 @@ class _VideoPlayerState extends State<_VideoPlayer>
   Completer<bool>? _idleWaiter;
   ValueListenable<bool>? _scrolling;
   bool _error = false;
+  String? _supportWait;
   bool _seeking = false;
   bool _wasPlaying = false;
   Duration _seekPosition = Duration.zero;
@@ -1757,8 +1772,15 @@ class _VideoPlayerState extends State<_VideoPlayer>
         if (await _waitForIdle() && mounted && !_initialized) {
           setState(() => _initialized = true);
         }
-      } catch (_) {
-        if (mounted) setState(() => _error = true);
+      } catch (error) {
+        if (mounted) {
+          setState(() {
+            if (error is OfficialIosIdentityPending) {
+              _supportWait = error.message;
+            }
+            _error = true;
+          });
+        }
       }
     });
   }
@@ -1796,7 +1818,12 @@ class _VideoPlayerState extends State<_VideoPlayer>
     child: AspectRatio(
       aspectRatio: 16 / 9,
       // 사진·영상 뷰어 바탕은 테마와 무관하게 검정 고정(SQ-U23).
-      child: ColoredBox(color: Colors.black, child: child),
+      child: ColoredBox(
+        color: Colors.black,
+        child: _supportWait != null && _error
+            ? SingleChildScrollView(child: child)
+            : child,
+      ),
     ),
   );
 
@@ -1822,9 +1849,9 @@ class _VideoPlayerState extends State<_VideoPlayer>
               ),
               const SizedBox(height: 6),
               Text(
-                '${widget.label ?? '동영상'}을 불러오지 못했습니다',
+                _supportWait ?? '${widget.label ?? '동영상'}을 불러오지 못했습니다',
                 style: const TextStyle(color: Colors.white, fontSize: 13),
-                maxLines: 1,
+                maxLines: _supportWait == null ? 1 : 2,
                 overflow: TextOverflow.ellipsis,
               ),
               TextButton(

@@ -49,16 +49,23 @@ import UIKit
     options: [UIApplication.OpenURLOptionsKey: Any] = [:]
   ) -> Bool {
     // Android `MainActivity.captureCommunityAuthLink` 와 같은 판정: scheme/host/path 정확히 일치만 받는다.
-    if Self.isCommunityAuthLink(url) {
-      pendingCommunityAuthLink = url.absoluteString
-      communityAuthChannelRef?.invokeMethod("onCommunityAuthLink", arguments: nil)
-      return true
-    }
+    if captureCommunityAuthLink(url) { return true }
     return super.application(app, open: url, options: options)
   }
 
-  private static func isCommunityAuthLink(_ url: URL) -> Bool {
-    return url.scheme == communityAuthScheme
+  /// Scene and application lifecycle share one destructive-read inbox.
+  @discardableResult
+  func captureCommunityAuthLink(_ url: URL) -> Bool {
+    guard Self.isCommunityAuthLink(url) else { return false }
+    pendingCommunityAuthLink = url.absoluteString
+    communityAuthChannelRef?.invokeMethod("onCommunityAuthLink", arguments: nil)
+    return true
+  }
+
+  static func isCommunityAuthLink(_ url: URL) -> Bool {
+    return url.absoluteString.utf8.count <= 4096
+      && url.user == nil && url.password == nil && url.port == nil
+      && url.scheme == communityAuthScheme
       && url.host == communityAuthHost
       && url.path == communityAuthPath
   }

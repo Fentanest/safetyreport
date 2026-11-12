@@ -1,4 +1,6 @@
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart';
+import 'package:safetyreport/community/upload_pause.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:safetyreport/services/native_work_scheduler.dart';
@@ -21,6 +23,29 @@ void main() {
   tearDown(() {
     messenger.setMockMethodCallHandler(NativeWorkScheduler.channel, null);
   });
+  test(
+    'iOS cancellation remains explicit and scheduled cleanup callers handle it',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      var calls = 0;
+      messenger.setMockMethodCallHandler(NativeWorkScheduler.channel, (
+        _,
+      ) async {
+        calls++;
+        return null;
+      });
+      await expectLater(
+        const NativeWorkScheduler().cancelByUniqueName('synthetic'),
+        throwsUnsupportedError,
+      );
+      await cancelBackgroundJobs();
+      await BackgroundLoginCheck.cancel();
+      await UploadPause.cancelResumeWake();
+      expect(calls, 0);
+    },
+  );
+
   test('status schedule survives cancellation of upload jobs', () async {
     final calls = <MethodCall>[];
     messenger.setMockMethodCallHandler(NativeWorkScheduler.channel, (

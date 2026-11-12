@@ -1,6 +1,8 @@
 import '../services/app_storage_scope.dart';
 import 'dart:async';
 import 'dart:convert';
+
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'community_store.dart';
@@ -14,7 +16,10 @@ class ConsentHistory {
   ConsentHistory(this.store, {FlutterSecureStorage? storage})
     : storage =
           storage ??
-          const FlutterSecureStorage(aOptions: appSecureStorageOptions);
+          const FlutterSecureStorage(
+              aOptions: appSecureStorageOptions,
+              iOptions: appIosSecureStorageOptions,
+            );
   final CommunityStore store;
   final FlutterSecureStorage storage;
   static String key(String account) => 'community_consent_history_v1:$account';
@@ -150,7 +155,12 @@ class ConsentHistory {
     });
   }
 
+  /// 시험용: 동의 기록 쓰기를 실패시킨다.
+  @visibleForTesting
+  static bool failAcceptedWritesForTest = false;
+
   Future<void> acceptedExplicitly(String account) => _write(account, () async {
+    if (failAcceptedWritesForTest) throw StateError('consent record write failed');
     final previous = await latest(account) ?? <String, Object?>{};
     previous['local_revoke'] = false;
     previous['accepted_explicitly'] = true;

@@ -1,3 +1,4 @@
+import 'app_platform_capabilities.dart';
 import '../community/gate/status_read_cache.dart';
 import 'app_storage_scope.dart';
 import '../community/auth/auth_commit_fence.dart';
@@ -5,6 +6,7 @@ import 'sync_operation_admission.dart';
 import '../community/cloud_availability.dart';
 import '../community/ownership/egress_http.dart';
 import '../community/ownership/send_coordinator.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
@@ -170,6 +172,7 @@ class CommunityAuthService {
 
   static const _defaultStorage = FlutterSecureStorage(
     aOptions: appSecureStorageOptions,
+    iOptions: appIosSecureStorageOptions,
   );
 
   static CommunityAuthService? _instance;
@@ -374,7 +377,9 @@ class CommunityAuthService {
           ? CommunityAccountPhase.preparing
           : CommunityAccountPhase.unconfigured,
       account: config.isConfigured ? session?.info : null,
-      notice: '계정 연결 준비가 늦어지고 있어요. 잠시 뒤 다시 시도해 주세요.',
+      notice: isIosApp
+          ? iosCommunityUnavailableMessage
+          : '계정 연결 준비가 늦어지고 있어요. 잠시 뒤 다시 시도해 주세요.',
     );
   }
 
@@ -1471,9 +1476,10 @@ class _StoredSession {
 }
 
 /// isolate 간 토큰 갱신 잠금. body 를 잠금 안에서 실행한다.
-typedef CommunityRefreshLock = Future<CommunityTokenResult> Function(
-  Future<CommunityTokenResult> Function() body,
-);
+typedef CommunityRefreshLock =
+    Future<CommunityTokenResult> Function(
+      Future<CommunityTokenResult> Function() body,
+    );
 
 /// Compatibility name for the shared actual-lifetime Android session latch.
 /// No expiring lease or uncoordinated fallback is used on unsupported platforms.

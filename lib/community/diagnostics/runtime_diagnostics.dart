@@ -1,5 +1,6 @@
 // U2 observation only. No authority, persistence, retry, timer or platform call.
 import 'dart:async';
+import '../../services/app_platform_capabilities.dart';
 import 'dart:convert';
 import 'dart:io' show pid;
 import 'dart:isolate';
@@ -147,7 +148,8 @@ class RuntimeDiagnostics {
   };
 
   static bool isExpectedInstallWait(String code) =>
-      _nativeInstallWaits.contains(code);
+      _nativeInstallWaits.contains(code) ||
+      (isIosApp && code == 'native_Unsupported');
 
   static const _codes = {
     ..._nativeInstallWaits,
@@ -332,7 +334,11 @@ class RuntimeDiagnostics {
         value('trigger', callerTag['trigger'] as String, _triggers);
         count('run', callerTag['run'] as int);
       }
-      value('code', code, _codes);
+      value(
+        'code',
+        code,
+        isIosApp ? {..._codes, 'native_Unsupported'} : _codes,
+      );
       value('target', target, _codes);
       value('phase', phase, _codes);
       value('unit', unit, _units);
@@ -417,7 +423,9 @@ class RuntimeDiagnostics {
       if (detail != null) {
         final method = detail['method'];
         if (method is String) {
-          record['method'] = _localDbMethods.contains(method) ? method : 'other';
+          record['method'] = _localDbMethods.contains(method)
+              ? method
+              : 'other';
         }
         final range = detail['range'];
         if (range is int && range >= -1 && range <= 2) record['range'] = range;

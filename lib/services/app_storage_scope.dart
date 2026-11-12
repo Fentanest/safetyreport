@@ -8,6 +8,13 @@ const AndroidOptions appSecureStorageOptions = AndroidOptions(
   storageNamespace: isStagingBuild ? 'staging' : null,
 );
 
+// Match the private DB policy: defer work until the first device unlock.
+// Keep credentials on this device and out of iCloud Keychain.
+const IOSOptions appIosSecureStorageOptions = IOSOptions(
+  accessibility: KeychainAccessibility.first_unlock_this_device,
+  synchronizable: false,
+);
+
 class StagingSourceUnavailable implements Exception {
   const StagingSourceUnavailable();
   @override

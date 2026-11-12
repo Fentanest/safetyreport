@@ -45,6 +45,47 @@
 - 버튼이 있는 공통 알림에도 정한 표시 시간을 적용했다. 오류·경고는 앞의 정보 안내를 바로 닫고 먼저 표시하며, 연속 오류는 도착 순서를 보존한다.
 - 버튼 알림의 15초 만료와 정보 대기열 앞 오류 표시, 연속 오류 두 건 보존을 위젯 시험으로 검증했다.
 
+## 2026-11-13 — 동의 저장 뒤 확인 수리 (fix/consent-confirm)
+
+- 원인: 동의 저장 뒤 `gate.refreshNow()`가 저장 전에 시작한 읽기에 합류하거나 서버 지시 대기로 읽기를 건너뛰어, 화면이 옛 상태로 '확인 못 함'이라 안내하고 동의 버튼을 되살렸다(`community_gate.dart` `refreshNow`, `community_onboarding_screen.dart` `_saveConsent`). 온보딩 화면은 `cloud_unavailable`·상태 미확인을 '동의 안 됨'으로 보고 동의 카드를 보였다.
+- 수리: 게이트에 `refreshAfterChange()`(진행 중 읽기가 끝난 뒤 새로 읽고, 저장 뒤 읽기가 실제로 끝났는지 돌려줌) 추가. 서버 지시 대기는 풀지 않는다. 화면은 '저장됨·확인 대기'·'확인 불가'를 따로 보이고 동의 체크·버튼을 숨긴다. 저장 뒤 두 번 읽었는데도 서버에 동의가 없을 때만 다시 동의를 받는다.
+- 시험: `test/widgets/community_consent_confirmation_test.dart` 9건(대기 중 저장, 진행 중 읽기 합류, 상태 미확인 기존 사용자, 두 번 읽어도 동의 없음, 계정 바뀜, 재확인 중 서버 대기, 저장 직후 정책 바뀜, 로컬 기록 실패, 확인 불가 재확인 안내).
+- 보완(검수 반영): 계정이 바뀌면 '저장됨' 표시를 비움. 다시 확인은 공유 읽기 캐시를 비우고 실제로 읽음(서버 대기 중이면 읽지 않음). 동의 완료 판정에 정책 버전·동의문 해시 포함, 저장 직후 정책이 바뀌면 새 문서 안내. 서버 저장 뒤 이 휴대폰 기록이 실패해도 저장 실패로 알리지 않고 따로 안내하며 다시 확인 때 다시 기록. 문구·카드 아래 안내·남은 시간 표시(mm:ss, 1초 갱신)를 기존 배너에 맞춤.
+- 23초 지연 수리(유력 원인, 기기 기록 미확인): status 확인 잠금(`leases` `cloud_availability:<ns>:probe`, 45초)을 잡은 프로세스가 업데이트·강제 종료로 죽으면 잠금이 만료까지 남아 새 프로세스의 첫 status가 서버로 가지 못했다(`cloud_availability.dart` `admit`). 206 기록의 시간표와 맞는다(2.7.1 마지막 기록 13:27:27.38 + 45초 = 2.7.4 세 번째 시작 13:28:12.37, 첫 status 13:28:13). 잠금 소유자 이름을 `p1:<pid>:<시작 표식>:<uuid>`로 하고(`lease_liveness.dart`, 판정은 한 곳·판정표 주석), 소유자가 **확실히 죽었을 때만**(Android·Linux는 `/proc/<pid>` 없음 또는 시작 표식 다름, iOS는 다른 pid) 그 줄을 치운다. 살아 있거나 판정 못 하면 지금처럼 만료까지 기다린다. 옛 형식 잠금(2.7.4 이하가 남긴 것)은 벽시계 비교가 필요해 판정하지 않는다(적용은 이 버전 이후 잠금부터). 서버 대기(429/503)는 그대로 지킨다. 시험 `test/community/status_lease_dead_owner_test.dart`.
+- 보완2(재검수 반영): 서버가 동의 저장을 받은 뒤 이 휴대폰의 동의 기록(`ConsentHistory.acceptedExplicitly` — 로컬 철회 표시 해제, 이미 동의가 있던 계정의 소급 공유 이어가기)이 실패하면, 그 사실을 DB(`consent_record_pending_v1`)에 남기고 게이트를 열지 않으며(`reasons: consent_record_pending`) 다음 확인마다 다시 남긴다(`community_gate.dart` `recordConsentAccepted`·`_flushConsentRecord`). 화면은 "동의는 서버에 저장됐어요. 이 휴대폰에 기록하지 못했어요."와 `다시 확인`을 보인다(`동의 완료`·`다음`은 열지 않음). 계정 확인 중 예외는 '저장됨' 표시를 비운다. 시각 안내는 '오전/오후 N:MM'으로 남은 시간과 구분. 시험: `consent_record_flush_test.dart` 4건, 위젯 시험 1건 추가. 알려진 한계: 기록 실패 중 앱이 죽으면 대기 표시는 DB에 남아 다음 시작 때 게이트가 다시 남긴다(별도 조치 불필요).
+
+## 2026-11-12 — IOS-S2 dev 2.7.4·스키마19 병합 검증
+
+- dev 2ccd95de(Android2.7.4·모바일 DB19·보완 첨부·알림 출처 설정)를 S2에 merge했다. 양쪽 CHANGELOG와 상세 미디어 분기를 보존했고 요청 범위 Android/Linux 네이티브 diff0을 확인했다.
+- 일반 main·실제 Demo·설정 화면의 제품 fixture와 framebuffer 캡처 도구를 추가했다. iPhone·iPad 밝은 화면에서 공식/카카오 비활성·문자 기본켬·지정 안내문 전체 표시와 실제 설정 키의 off/on 저장·reload를 확인했다.
+- 스키마19에서 S1 전체 storage host448·제품88+core12, S2 회귀668·Android 채널60·entry_order24·native23/fence12·Kotlin/Swift 압력 동등·세션1, 같은 앱 native 인증3+복사12·S5 제품 파일2·Mac native 복사12+정리1이 통과했다. analyze 지적0. S5 host는140 PASS/기존4 FAIL·새 실패0이며 사용자 지정 유예를 유지했다. 제품은 Debug Simulator ad-hoc 조건이며 push·출고 없음.
+
+## 2026-11-12 — IOS-S2 dev/S5 병합 준비·통합 검증
+
+- dev 2765c26d(Android2.7.3·S5 파일/복원/공유·규칙)를 S2에 병합했다. CHANGELOG 양쪽 이력과 두 iOS pod 항목을 보존했고 S2 복귀/보호·S5 문서 복사/공유를 같은 앱에서 확인했다.
+- 공식 iOS 연결의 지원 대기를 Exception/UserFacingError로 정의해 Exception 처리기와 한국어 안내를 맞췄다. 최적화 tear-off까지 확인했으며 요청0·거절 단언을 유지했다. 다른 검수자도 host/제품 재현 runner를 쓸 수 있게 했다.
+- 병합 후 S2 native23/fence12·Kotlin/Swift 압력 동등·세션1·회귀666·Android 채널60·추가 경계11, S5 native12+정리1·제품 파일2, 같은 앱의 native 인증3+복사12, S1 제품88+core12, 복귀 주소1, iPhone/iPad 실제 Demo 캡처가 통과했다. analyze 지적0. S5 host는 기존과 같은140 PASS/4 FAIL이며 새 실패0이다. 시뮬레이터 Debug ad-hoc 조건과 fixture 격리·OS 사진 분석 부하 처리·남은 실기기 범위는 결과 문서에 구분했다. push·배포 없음.
+
+## 2026-11-12 — IOS-S2 정식 검수 보완
+
+- iOS의 native Unsupported 지원 대기 분류를 플랫폼 안으로 한정해 Android의 오류·비식별화·재throw 기준 동작으로 되돌렸다. 공식 모바일 API와 복원된 사진·동영상·첨부 경로는 iOS에서 승인되지 않은 Android 식별값이나 식별정보 없는 요청을 보내기 전에 지원 대기로 막는다.
+- iOS `unitRetry`를 영수증 압력 admission에서 분리했다. 같은 입력을 원본 Android Kotlin/JDBC 원장과 Swift/S1 원장에 실행해 전체 조회 응답의 일치를 확인했다. 무변경 관측은 snapshot 교체·FULLFSYNC를 생략하고 정상 receipt 정리는32회 주기로 줄였다.
+- native campaign23·fence12, Kotlin/Swift 압력 비교, Flutter 회귀665·Android 채널60·실제 SQLite 인증 세션1, 제품 XCTest3이 통과했고 analyze 지적0이다. 제품 통과는 승인된 Debug Simulator ad-hoc 조건이며 실기기 통과가 아니다.
+- 공용 공개 채널 시나리오1개와 iOS 전용 시험·새 압력 비교의 범위를 구분하고 계약별 실행/미실행 대응표와 Mac 재현 명령을 추가했다. 최소 OS 실기기·큰 원장 성능·첫 unlock 전 배경 복구 정책의 미검증 범위는 검수 문서에 남겼다.
+
+## 2026-11-12 — IOS-S2B 전환 보호·세션 writer 구현
+
+- iOS native campaign 제어 원장과 DB 밖의 비만료 세션 writer 잠금을 추가했다. 최초 실행권·stop/drain/protected·DB incarnation·실제 callback 종료·engine detach·프로세스 재시작의 소유권을 분리한다. 영속 저장은 기존 S1 C IO와 FULLFSYNC를 사용한다.
+- iOS 인증 흐름을 기존 공용 보호 어댑터에 연결했다. native/실제 SQLite/합성 인증 서버로 로그인 확정·refresh·계정 전환·logout을 확인했고 인증·제어 회귀478개가 통과했다. native22개, 제품 실제 두 engine·키체인·callback/detach3개, 실제 종료/복구3경계가 통과했고 analyze 지적0이다. 제품 통과는 승인된 Debug Simulator ad-hoc 서명 조건이며 실기기 통과로 세지 않는다. 상세·중간 실패는 S2B 검수 절을 따른다.
+- Android/Linux 바이트와 공식 iOS API 식별정보 지원 대기·기기 증명·배경 예약의 담당 경계는 유지했다. push·실계정·서명·배포 없음.
+
+## 2026-11-12 — IOS-S2 인증 경계 보완 (전체 완료 아님)
+
+- iOS Scene의 cold/warm 로그인 복귀를 기존 인증 보관함에 연결하고 URL의 userinfo·port·과대 입력을 거절한다. 기본 Flutter 딥링크 라우팅과 중복 처리하지 않게 설정했다.
+- 제품 보안 저장소에 첫 잠금 해제 후 이 기기에서만 접근하는 키체인 옵션을 명시했다. Android 옵션·Kotlin·Linux 저장소 구현은 유지한다.
+- iOS에 없는 인증 전환 보호·작업 예약 채널은 명시적인 지원 대기로 처리한다. 공식 iOS 요청 식별정보 확정 전 Android 식별값을 보내지 않도록 막았다.
+- Mac host 인증/세션/Android 채널 회귀 108개 통과, analyze 지적 0. 제한 병렬수(-jobs 2)의 서명 없는 main 앱 시뮬레이터 SDK 빌드 성공. 최초 제품 키체인 시험은 과부하로 빌드를 취소해 실행 미완료다. 전환 보호 계층·writer latch의 iOS 구현 배정과 공식 요청 식별정보 결정이 필요하며 전체 인증 완료가 아니다. 상세·시뮬레이터 결과는 IOS-S2 검수 문서에 기록한다.
+
 ## 2026-11-12 — 앱 정보 버전 줄 정리
 
 - 모든 상태의 고정 Play 설명과 확인 실패 시 ‘버전 확인 불가’ 표시를 없애 버전 숫자만 보이게 했다. 확인 상태·기록·다운로드·스토어 이동·명시 설치 동작과 실제 동작 오류 안내는 유지한다.

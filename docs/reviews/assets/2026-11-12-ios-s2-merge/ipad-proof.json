@@ -1,0 +1,9 @@
+{
+  "dashboard": true,
+  "demo": true,
+  "integrity": "ok",
+  "report_count": 100,
+  "device": "iPad Pro 11-inch (M5) Simulator / iOS26.5",
+  "database_path": "omitted; synthetic demo DB",
+  "screenshot_sha256": "654bb43903334d34308ef217e4b623d83c79c26092073bb4b4edafa98d724b4f"
+}

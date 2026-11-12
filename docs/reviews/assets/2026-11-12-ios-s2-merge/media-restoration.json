@@ -1,0 +1,6 @@
+{
+  "pid": 8893,
+  "signal": "SIGCONT",
+  "reason": "real Demo screenshot captured; restored before own simulator shutdown",
+  "restored": true
+}

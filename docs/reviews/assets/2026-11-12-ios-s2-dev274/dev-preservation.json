@@ -1,0 +1,30 @@
+{
+  "dev": "2ccd95de88e0df403f8872ba83295d6335853be2",
+  "native_diff_bytes": 0,
+  "files": {
+    "lib/widgets/notification_sources_card.dart": {
+      "unchanged_from_dev": true,
+      "sha256": "f1bcbc0998c7dbda1d645c46f127b32c8794267bb0267313c6eabad0509ed1bb"
+    },
+    "lib/services/notification_sources.dart": {
+      "unchanged_from_dev": true,
+      "sha256": "7c453c3ce715dabd900248586d46db8c85cfcd05de5aa93684a89919f9fb36c1"
+    },
+    "lib/services/local_db_service.dart": {
+      "unchanged_from_dev": true,
+      "sha256": "716eb214e63afc87cba8b58bfc8e6de043ed70500d0965568aebcb942f733452"
+    },
+    "contracts/storage-contract.json": {
+      "unchanged_from_dev": true,
+      "sha256": "6028183592e897c2851c7daae4a853be193d14c3bda3004f5645174a31418866"
+    },
+    "lib/services/db_optimize.dart": {
+      "unchanged_from_dev": true,
+      "sha256": "0636774d6e1264fe14496ec7ec3ddf8ca3265c954a2cba048b438543ca6b1ad7"
+    },
+    "lib/theme/app_theme.dart": {
+      "unchanged_from_dev": true,
+      "sha256": "0cd7e953905283e3c09642715efdc1576cd886b8a74904fc9ec0d91ce19e3c44"
+    }
+  }
+}

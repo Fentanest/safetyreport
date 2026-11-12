@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../services/app_platform_capabilities.dart';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -62,6 +63,7 @@ class NativeCallRouter {
   /// 앱 시작 때 부른다: 처리기를 걸고 Kotlin 에 준비됨을 알린다.
   Future<void> start() async {
     install();
+    if (isIosApp) return; // SceneDelegate emits navigation without dartReady.
     try {
       await channel.invokeMethod<void>('dartReady');
     } catch (_) {

@@ -1,0 +1,76 @@
+{
+  "merge_commit": "30345440",
+  "dev_baseline": "2765c26d",
+  "code_and_test_commit": "25aed809",
+  "host_pass": {
+    "regression": 666,
+    "android-mocks": 60,
+    "session-flow": 1,
+    "official-boundary": 11,
+    "product-files": 2,
+    "product-storage-generated": 88,
+    "product-storage-core": 12
+  },
+  "native_campaign": 23,
+  "native_fence": 12,
+  "kotlin_swift_pressure_equal": true,
+  "s5_native_copy": 12,
+  "s5_actual_child_kill_cleanup": 1,
+  "s5_host": {
+    "counts": {
+      "success": 140,
+      "error": 4,
+      "failure": 0
+    },
+    "failed": [
+      "C2 production exclusion refuses a second isolate until actual release",
+      "document search and compact sort remain readable at large scales",
+      "folder selection sheet light dark scales no overflow and accessibility",
+      "home categories, location badges and conditional other with real renders"
+    ],
+    "new_failures": [],
+    "baseline": "S5 accepted host-comparison.json"
+  },
+  "product_auth_and_copy_xctest": 15,
+  "product_callback_validation": 1,
+  "demo_iphone_and_ipad": {
+    "passed": 2,
+    "reports_each": 100,
+    "auth_install_each": "installed",
+    "integrity_each": "ok"
+  },
+  "android_linux_sqlite_files_unchanged_from_dev": 170,
+  "logs_sha256": {
+    "analyze-final.log": "36d5f537f0bda822451c4d6cc068516a6ab56e5e122df38fe83d96ce6d3c82b8",
+    "analyze.log": "62aedd22c0cc1a7c20812d998f6561ca7b5f482ca2bdf25936002d5145c821c1",
+    "android-mocks.log": "c5fe61f04486fab306d00f6df537486f0a73eb33712c5a0f248438ec2a584673",
+    "boot-clean-iphone.log": "37f60b8a04ff04bb0102b0d539d2522eae0e4d14f601ee9eafb15805c66f3a0a",
+    "boot-ipad.log": "5a5322ba8573236d736d7ac84b8fa3490861e8747b3e8659e669b1d5a31d88ea",
+    "boot-iphone.log": "3a115ab7663dc6876c0f00781efa7ea81c3068d2e5cacf0808faaa337756829a",
+    "boot-ordinary-iphone.log": "8c9ad89207dbece362e031ab0a565dabbde74320e7feefb33090fbaf5ec49d42",
+    "callback-validation.log": "6b166ad67dcd97d14e728462d4b72db5121423d6d65a1e699ada44b040a4cb70",
+    "campaign.log": "51712637167fffc904bfed37a03a5bff77b4f5b3546a4095187c446fe9ecb44f",
+    "demo-ipad.log": "21e9dbde01da1edf680cf696cdc552886194b3311186ead34b0666828171feb5",
+    "demo-iphone.log": "d60c5dbedcdeb9e20f4fb190b7f4c260c02a0bdc94a8fd4db33b9b259fb99079",
+    "demo-ordinary-iphone.log": "414d703f35ba907d62679f15f0d57f2cf182d0421922edccc127c787f7fa6f0e",
+    "demo-preflight.log": "f399fb63518f53c41e09b3a116c20bc641df837d6a755a067fca878cba36285f",
+    "fence.log": "ce6ea81fa84e8ebf94d0576f85e285ad9a0fd79483760b1f14b13c2a5a9cacc8",
+    "generate-storage.log": "a7b725366f8209fb54988e4310944948e0bacde3bda39d57bb95bdd76477fd64",
+    "kotlin-build-final.log": "579187146450e78432f77bc62564af6bb60db16d841357df81b3915ee0588b41",
+    "kotlin-build.log": "0614db286c251c9e27d1cb359e9570b2c6b184c78af8d24e226c8a5af46453f4",
+    "official-boundary.log": "1327808ce21337bbd93dc384fb506bc672c5e3682416a5f4e7c3bfcd150901e5",
+    "pressure-final.log": "114338c80eaaf30b5a4e701d88f597ba626b4ce58a5be3b6565b93ddccd06d5d",
+    "pressure.log": "114338c80eaaf30b5a4e701d88f597ba626b4ce58a5be3b6565b93ddccd06d5d",
+    "product-files.log": "f73b6c0f5e43ad224da0d70958097249cff710b9da878c5a2c57bc6cdca773d4",
+    "product-storage-core.log": "2d18f8ed2c91c5f4e6b8d2cf409164467f6558d18d7d489068706fbb68430ff6",
+    "product-storage-generated.log": "fcc05b9b10f03b06b02ed838a3ab3f06abc51d022d5d971e9115dbb11aff8f01",
+    "product-xctest.log": "5ebbc372ab628620e709febe1a2788637bc9f8ddd6571891211a5166002c54b7",
+    "regression.log": "1971af94daeea9df538a9ad73054f335e3cf48a1e172ee88d296d465c63281a7",
+    "s5-host.log": "7334b9e07008884b4c03ce3ecd983aacf2cf672992b85e8605e5a2f0a4c365a5",
+    "s5-native-copy.log": "fb34442e491cf6d01f14a916da3efe98e2f8a7e2d34b6d9e43ce8d30d55d22df",
+    "session-flow.log": "ddfecf2a7690be3ca25861b0e534267949f5b2a35f1e7a984fefde9ab696519b",
+    "shutdown-ipad.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "shutdown-iphone.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "shutdown-ordinary-iphone.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  }
+}
