@@ -58,9 +58,7 @@ class _CloudDelayBannerState extends State<CloudDelayBanner> {
               children: [
                 Expanded(
                   child: Text(
-                    gate.rateLimited
-                        ? '잠시 뒤 공유 상태를 다시 확인해요.'
-                        : waiting
+                    waiting
                         ? '${gate.notice ?? '서버에 연결하지 못했어요.'} 잠시 후 다시 시도할 수 있어요.'
                         : gate.notice ?? '서버에 연결하지 못했어요. 잠시 뒤 다시 시도해 주세요.',
                     style: Theme.of(context).textTheme.bodySmall,
