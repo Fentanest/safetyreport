@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'file_storage.dart';
@@ -30,6 +31,10 @@ class IosVideoException implements Exception, UserFacingError {
 /// One private preview lifetime. No URI/token/account is written to a filename or metadata.
 /// No retry is hidden here: the existing video's explicit refresh resolves new tokens.
 class IosVideoDownload {
+  @visibleForTesting
+  static void Function(IosVideoDownload owner)? createdForTest;
+  @visibleForTesting
+  bool get cancellationRequestedForTest => _cancelled;
   IosVideoDownload({
     required this.root,
     required this.resolve,
@@ -40,7 +45,9 @@ class IosVideoDownload {
     this.onInvalidated,
     this.clientFactory,
     this.limit = maxBytes,
-  });
+  }) {
+    createdForTest?.call(this);
+  }
   static const directoryPrefix = 'ios_video_';
   // Preview policy, not an official server limit: >2x the captured ~47 MB file,
   // while bounding one temporary copy below the existing 300 MiB cache budget.

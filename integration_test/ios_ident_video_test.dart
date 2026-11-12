@@ -15,6 +15,8 @@ import 'package:safetyreport/services/official_ios_transport.dart';
 import 'package:safetyreport/services/safepeople_client_identity.dart';
 import 'package:safetyreport/widgets/report_detail_sheet.dart';
 import 'package:safetyreport/theme/app_theme.dart';
+import 'package:safetyreport/services/ios_video_download.dart';
+import 'support/ios_ident_fixture_bootstrap.dart';
 
 // Scope the iOS 44pt guideline to the new cancellation control. Existing detail
 // actions have their own visual QA; this does not claim a whole-screen audit.
@@ -27,7 +29,18 @@ class _VideoCancelGuideline extends MinimumTapTargetGuideline {
 }
 
 class _LocalFixtureClient extends OfficialIosClient {
-  _LocalFixtureClient() : super(limit: 100 * 1024 * 1024);
+  _LocalFixtureClient() : super(limit: 100 * 1024 * 1024) {
+    all.add(this);
+  }
+  static final all = <_LocalFixtureClient>[];
+  bool closing = false, closed = false;
+  @override
+  Future<void> closeAndWait({bool timeout = false}) async {
+    closing = true;
+    await super.closeAndWait(timeout: timeout);
+    closed = true;
+  }
+
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) {
     if (request.url.host != '127.0.0.1' || request.url.port != 18443) {
@@ -41,12 +54,34 @@ class _LocalFixtureClient extends OfficialIosClient {
 }
 
 void main() {
-  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  Map<String, Object?>? completedBody;
+  final diagnostics = <String, Object?>{};
+  IosVideoDownload? downloadOwner;
+  IosVideoDownload.createdForTest = (owner) => downloadOwner = owner;
+  setUpAll(waitForIosIdentFixtureView);
+  tearDownAll(() async {
+    final support = await getApplicationSupportDirectory();
+    await File('${support.path}/ios-ident-video-complete.json').writeAsString(
+      jsonEncode({
+        ...?completedBody,
+        'passed':
+            completedBody != null &&
+            binding.results.length == 1 &&
+            binding.failureMethodsDetails.isEmpty &&
+            binding.results.values.single == 'success',
+        'framework_complete': true,
+        'diagnostics': diagnostics,
+
+        'failures': [
+          for (final failure in binding.failureMethodsDetails) failure.toJson(),
+        ],
+      }),
+    );
+  });
   testWidgets(
     'real iOS whole-file download progress cancel local playback and cleanup',
     (tester) async {
-      final semantics = tester.ensureSemantics();
-      addTearDown(semantics.dispose);
       SharedPreferences.setMockInitialValues({});
       FlutterSecureStorage.setMockInitialValues({});
       await tester.pumpWidget(
@@ -136,14 +171,17 @@ void main() {
       expect(cancel.getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
       await expectLater(tester, meetsGuideline(const _VideoCancelGuideline()));
       await checkpoint('video-progress');
+      final cancelTime = Stopwatch()..start();
       await tester.tap(find.text('취소').hitTestable());
-      for (
-        var i = 0;
-        i < 40 && find.text('동영상 받기를 취소했어요.').evaluate().isEmpty;
-        i++
-      ) {
-        await tester.pump(const Duration(milliseconds: 100));
-      }
+      await tester.pump();
+      expect(
+        downloadOwner!.cancellationRequestedForTest,
+        isTrue,
+        reason: 'the actual button must initiate cancellation',
+      );
+      await downloadOwner!.cancelAndWait();
+      await tester.pump();
+      diagnostics['cancel_join_ms'] = cancelTime.elapsedMilliseconds;
       expect(find.text('동영상 받기를 취소했어요.'), findsOneWidget);
       await checkpoint('video-cancelled');
       await tester.tap(find.text('재시도').hitTestable());
@@ -190,16 +228,13 @@ void main() {
       } finally {
         await concurrent.closeAndWait();
       }
-      await File('${support.path}/ios-ident-video-complete.json').writeAsString(
-        jsonEncode({
-          'passed': true,
-          'network_players': networkPlayers,
-          'local_playback': true,
-          'deleted_after_completion': true,
-          'cancel_label_and_44pt_target': true,
-          'real_event_channel_concurrent_tasks': 4,
-        }),
-      );
+      completedBody = {
+        'network_players': networkPlayers,
+        'local_playback': true,
+        'deleted_after_completion': true,
+        'cancel_label_and_44pt_target': true,
+        'real_event_channel_concurrent_tasks': 4,
+      };
     },
   );
 }

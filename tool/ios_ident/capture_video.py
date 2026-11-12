@@ -17,6 +17,10 @@ with (OUT/'video-ui.log').open('w') as log:
             ready=support/f'ios-ident-{stage}-ready';deadline=time.monotonic()+180
             while not ready.exists() and time.monotonic()<deadline:
                 if process.poll() is not None: raise RuntimeError('fixture app exited before visual checkpoint')
+                complete=support/'ios-ident-video-complete.json'
+                if complete.exists():
+                    result=json.loads(complete.read_text())
+                    if not result['passed']: raise RuntimeError(result)
                 time.sleep(.2)
             if not ready.exists(): raise TimeoutError(f'visual checkpoint missing: {stage}')
             run('xcrun','simctl','io',a.device,'screenshot',str(OUT/f'{stage}.png'))
@@ -25,7 +29,7 @@ with (OUT/'video-ui.log').open('w') as log:
         complete=support/'ios-ident-video-complete.json';deadline=time.monotonic()+60
         while not complete.exists() and time.monotonic()<deadline: time.sleep(.2)
         assert complete.exists(),'fixture did not confirm local playback cleanup'
-        proof=json.loads(complete.read_text());assert proof['passed'] and proof['network_players']==0 and proof['deleted_after_completion']
+        proof=json.loads(complete.read_text());assert proof['passed'] and proof['framework_complete'] and not proof['failures'] and proof['network_players']==0 and proof['deleted_after_completion'],proof
         rows=[json.loads(line) for line in records.read_text().splitlines()[initial:]]
         video_rows=[r for r in rows if r['path'].startswith('/preview/video.mp4?token=synthetic-ui')]
         concurrent_rows=[r for r in rows if r['path'].startswith('/compression/')]

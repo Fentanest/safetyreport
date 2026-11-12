@@ -94,6 +94,39 @@ void main() {
     );
   }
   test(
+    'disk full stops before request and removes the private staging folder',
+    () async {
+      final client = _Client(
+        (_) async => http.StreamedResponse(const Stream.empty(), 200),
+      );
+      final owner = download(
+        client,
+        ensureCurrent: () async {
+          throw const FileSystemException(
+            'synthetic storage failure',
+            '',
+            OSError('ENOSPC', 28),
+          );
+        },
+      );
+      await expectLater(
+        owner.load(),
+        throwsA(
+          isA<IosVideoException>()
+              .having((e) => e.code, 'code', 'storage_full')
+              .having(
+                (e) => e.userMessage,
+                'guidance',
+                contains('저장 공간이 부족해요'),
+              ),
+        ),
+      );
+      expect(client.sends, 0);
+      expect(client.closed, isTrue);
+      expect(await root.list().isEmpty, isTrue);
+    },
+  );
+  test(
     'one whole GET, private local file, progress, GC lease and explicit release',
     () async {
       final progress = <int>[];
