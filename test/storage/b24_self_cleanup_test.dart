@@ -4,6 +4,8 @@
 // rolled back, cursors finalized), settles its raw workers, hands its evidence to the exit observer and
 // ends. Native leases are still returned only through the reclaim (claim + evidence). Real helpers, real
 // files; native leases modelled by [_Scope]. The engine isolates here turn self-cleanup on (Android default).
+import '../support/darwin_host_storage.dart';
+import '../support/open_fd_probe.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
@@ -88,6 +90,7 @@ class _NativeModelScope extends _Scope implements HostReferenceSource {
 }
 
 List<String> _fds(String dir) {
+  if (Platform.isMacOS) { return OpenFdProbe.directory(dir); }
   final out = <String>[];
   for (final e in Directory('/proc/self/fd').listSync(followLinks: false)) {
     try {
@@ -132,6 +135,7 @@ Future<void> _root(List<Object> a) async {
   final ready = a[0] as SendPort, dir = a[1] as String, owner = a[2] as String;
   final mode = a[3] as String;
   srSelfCleanupOnCreatorExit = true;
+  configureDarwinHostForTest();
   sqfliteFfiInit();
   final factory = createDatabaseFactoryFfi(
     isolatePortServer: OwnerHelperPortServer(owner),
@@ -224,6 +228,7 @@ void main() {
   setUp(() async {
     root = await Directory.systemTemp.createTemp('b24-');
     dir = root.path;
+    configureDarwinHostForTest();
     sqfliteFfiInit();
     final p = await databaseFactoryFfiNoIsolate.openDatabase(
       '$dir/standalone_reports.db',
@@ -563,6 +568,7 @@ void main() {
 Future<void> _plainRootWithWorker(List<Object> a) async {
   final ready = a[0] as SendPort, dir = a[1] as String;
   srSelfCleanupOnCreatorExit = false;
+  configureDarwinHostForTest();
   sqfliteFfiInit();
   final factory = createDatabaseFactoryFfi(
     isolatePortServer: OwnerHelperPortServer('p10-abnormal'),

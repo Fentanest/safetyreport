@@ -1,3 +1,4 @@
+import '../support/darwin_host_storage.dart';
 import '../support/auth_protocol_adapter.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -25,6 +26,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:sqflite_common/src/mixin/factory.dart';
 
 Future<void> _takeLease((String, SendPort) args) async {
+  configureDarwinHostForTest();
   final (path, reply) = args;
   final store = await CommunityStore.open(
     path: path,
@@ -59,6 +61,7 @@ void main() {
   final realBackup = LocalDbService.accountBackupDirectory;
 
   setUp(() async {
+    configureDarwinHostForTest();
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
     dir = await Directory.systemTemp.createTemp('sr-account-guard-');

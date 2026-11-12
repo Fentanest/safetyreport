@@ -17,7 +17,7 @@ import 'package:sqflite_common/src/factory.dart' show SqfliteDatabaseFactory;
 // ignore: implementation_imports
 import 'package:sqflite_common/src/factory_mixin.dart'
     show SqfliteDatabaseFactoryMixin;
-import 'posix_io.dart';
+import 'storage_platform.dart';
 
 class DatabaseStorageBusy implements Exception {
   const DatabaseStorageBusy([this.detail]);
@@ -49,7 +49,7 @@ class _Token {
         await DatabaseStorage._call('dbCheck', {'token': id});
       }
     } else {
-      _LinuxLocks.check(id! as int);
+      DatabaseStorage.platform.check(id! as int);
     }
   }
 
@@ -59,7 +59,7 @@ class _Token {
       if (DatabaseStorage._native) {
         await DatabaseStorage._call('dbRelease', {'token': id});
       } else {
-        _LinuxLocks.release(id! as int);
+        DatabaseStorage.platform.release(id! as int);
       }
     }
     live = false;
@@ -82,13 +82,29 @@ class _Handle {
   String? borrowRecord;
 }
 
+// iOS guard RPCs are asynchronous. Closing waits for accepted SQL to reach
+// the helper, then lets helper close cancel queued work, then waits for native
+// activity cleanup before releasing the connection. Other adapters stay on
+// their existing transport path.
+final _darwinDispatched = Object(), _darwinClosed = Object();
+
+class _DarwinCalls {
+  bool closing = false;
+  Future<dynamic>? close;
+  final preparing = <Future<void>>{}, finished = <Future<void>>{};
+}
+
+final _darwinCalls = Expando<_DarwinCalls>();
+
 class DatabaseStorage {
-  static const channel = MethodChannel('com.fentanest.app_file_storage/files');
+  static const channel = storageChannel;
 
   /// Host tests only: take the native-bridge branches (Android) against a mocked [channel].
   @visibleForTesting
   static bool debugNativeBridge = false;
-  static bool get _native => Platform.isAndroid || debugNativeBridge;
+  static StoragePlatform get platform =>
+      storagePlatform(debugAndroidBridge: debugNativeBridge);
+  static bool get _native => platform.coordinated;
   static final Object _scopeKey = Object();
 
   /// B2-3: an open reservation `(host, id)` to use for the next open in this zone (see [readActivity]).
@@ -198,7 +214,7 @@ class DatabaseStorage {
     Map<String, Object?> arguments,
   ) async {
     try {
-      return await channel.invokeMethod<dynamic>(method, arguments);
+      return await platform.invoke(method, arguments);
     } on PlatformException catch (e) {
       if (e.code == 'DATABASE_BUSY') {
         final details = e.details;
@@ -216,10 +232,8 @@ class DatabaseStorage {
     if (!DatabaseStorage._native || _listening) return;
     _listening = true;
     Zone.root.run(() {
-      channel.setMethodCallHandler((call) async {
-        if (call.method == 'databaseDrain') {
-          await onDrain?.call((call.arguments as Map)['path'] as String);
-        }
+      platform.listen((path) async {
+        await onDrain?.call(path);
       });
     });
   }
@@ -261,6 +275,7 @@ class DatabaseStorage {
         await _call('dbCheckExclusiveOpen', {
           'path': r.family,
           'token': scope.token.id,
+          if (Platform.isIOS && !debugNativeBridge) 'sqlitePath': r.path,
         });
       }
       return _Token(r.family, null, 'connection', borrowed: scope);
@@ -268,19 +283,22 @@ class DatabaseStorage {
     if (DatabaseStorage._native) {
       return _Token(
         r.family,
-        await _connectAndroid(r.family, role, worker),
+        await _connectAndroid(r.family, role, {
+          ...worker,
+          if (Platform.isIOS && !debugNativeBridge) 'sqlitePath': r.path,
+        }),
         'connection',
       );
     }
-    final gate = _LinuxLocks.acquire(r.family, 0, true);
+    final gate = DatabaseStorage.platform.acquire(r.family, 0, true);
     try {
       return _Token(
         r.family,
-        _LinuxLocks.acquire(r.family, 1, true),
+        DatabaseStorage.platform.acquire(r.family, 1, true),
         'connection',
       );
     } finally {
-      _LinuxLocks.release(gate);
+      DatabaseStorage.platform.release(gate);
     }
   }
 
@@ -318,7 +336,7 @@ class DatabaseStorage {
     }
     return _Token(
       connection.family,
-      _LinuxLocks.acquire(connection.family, 2, true),
+      DatabaseStorage.platform.acquire(connection.family, 2, true),
       'write',
     );
   }
@@ -336,7 +354,11 @@ class DatabaseStorage {
     }
     final drain = DatabaseStorage._native
         ? _Token(r.family, await _drainAndroid(r.family), 'drain')
-        : _Token(r.family, _LinuxLocks.acquire(r.family, 0, false), 'drain');
+        : _Token(
+            r.family,
+            DatabaseStorage.platform.acquire(r.family, 0, false),
+            'drain',
+          );
     _Token? exchange;
     bool closed = false;
     try {
@@ -365,7 +387,7 @@ class DatabaseStorage {
       } else {
         exchange = _Token(
           r.family,
-          _LinuxLocks.acquire(r.family, 1, false),
+          DatabaseStorage.platform.acquire(r.family, 1, false),
           'exchange',
         );
       }
@@ -722,7 +744,9 @@ class DatabaseStorage {
     final reply = Completer<dynamic>.sync();
     Zone.root.run(() {
       runZoned(
-        () => _invokeIo(backend, method, arguments),
+        () => Platform.isIOS && !debugNativeBridge
+            ? _invokeDarwin(backend, method, arguments)
+            : _invokeIo(backend, method, arguments),
         zoneValues: {_scopeKey: scopes, _reservationKey: reservation},
       ).then(
         reply.complete,
@@ -734,6 +758,61 @@ class DatabaseStorage {
       );
     });
     return reply.future;
+  }
+
+  static Future<dynamic> _invokeDarwin(
+    DatabaseFactory backend,
+    String method,
+    Object? args,
+  ) async {
+    final id = args is Map ? args['id'] : null;
+    final handle = _handles[backend]?[id];
+    if (handle == null) return _invokeIo(backend, method, args);
+    final state = _darwinCalls[handle] ??= _DarwinCalls();
+    if (method == 'closeDatabase') {
+      if (state.close != null) return state.close;
+      state.closing = true;
+      final closing = () async {
+        await Future.wait(state.preparing.toList());
+        return runZoned(
+          () => _invokeIo(backend, method, args),
+          zoneValues: {
+            _darwinClosed: () async {
+              await Future.wait(state.finished.toList());
+            },
+          },
+        );
+      }();
+      state.close = closing;
+      try {
+        return await closing;
+      } catch (_) {
+        state.close = null;
+        state.closing = false;
+        rethrow;
+      }
+    }
+    if (state.closing) throw const DatabaseStorageBusy();
+    final preparing = Completer<void>.sync(), finished = Completer<void>.sync();
+    state.preparing.add(preparing.future);
+    state.finished.add(finished.future);
+    void dispatched() {
+      if (!preparing.isCompleted) {
+        state.preparing.remove(preparing.future);
+        preparing.complete();
+      }
+    }
+
+    try {
+      return await runZoned(
+        () => _invokeIo(backend, method, args),
+        zoneValues: {_darwinDispatched: dispatched},
+      );
+    } finally {
+      dispatched();
+      state.finished.remove(finished.future);
+      finished.complete();
+    }
   }
 
   static Future<dynamic> _invokeIo(
@@ -874,6 +953,9 @@ class DatabaseStorage {
     if (method != 'closeDatabase') await h.connection.check();
     if (method == 'closeDatabase') {
       final result = await port.invokeMethod<dynamic>(method, arguments);
+      final afterClose =
+          Zone.current[_darwinClosed] as Future<void> Function()?;
+      if (afterClose != null) await afterClose();
       await h.transaction?.close();
       for (final g in h.cursors.values) {
         await g.close();
@@ -1018,7 +1100,9 @@ Future<dynamic> _invokeSql(
   required bool retryable,
 }) async {
   try {
-    return await port.invokeMethod<dynamic>(method, arguments);
+    final pending = port.invokeMethod<dynamic>(method, arguments);
+    (Zone.current[_darwinDispatched] as void Function()?)?.call();
+    return await pending;
   } catch (e) {
     // Only a statement that did nothing before it hit the lock is retried, once: an autocommit
     // single statement or the BEGIN of a transaction. Inside a transaction or a batch the error goes
@@ -1062,71 +1146,4 @@ class _CoordinatedFactory with SqfliteDatabaseFactoryMixin {
       backend is SqfliteDatabaseFactory
       ? (backend as SqfliteDatabaseFactory).wrapDatabaseException(action)
       : action();
-}
-
-class _Slot {
-  _Slot(this.fd, this.inode);
-  final int fd;
-  final String inode;
-  final refs = <int, int>{};
-  final shared = <int, bool>{};
-}
-
-class _LinuxLocks {
-  static final slots = <String, _Slot>{},
-      tokens = <int, ({String path, int range})>{};
-  static int next = 0;
-  static int acquire(String path, int range, bool shared) {
-    final lock = '$path.file-storage-connection.lock';
-    Directory(p.dirname(lock)).createSync(recursive: true);
-    final slot = slots.putIfAbsent(
-      lock,
-      () => _Slot(PosixIo.open(lock, lockFile: true), PosixIo.identity(lock)),
-    );
-    if (PosixIo.identity(lock) != slot.inode) throw const DatabaseStorageBusy();
-    final count = slot.refs[range] ?? 0;
-    if (count > 0 && (!shared || slot.shared[range] != true)) {
-      throw const DatabaseStorageBusy();
-    }
-    if (count == 0 && !PosixIo.range(slot.fd, range, shared: shared)) {
-      if (slot.refs.isEmpty) {
-        PosixIo.close(slot.fd);
-        slots.remove(lock);
-      }
-      throw const DatabaseStorageBusy();
-    }
-    slot.refs[range] = count + 1;
-    slot.shared[range] = shared;
-    final id = ++next;
-    tokens[id] = (path: lock, range: range);
-    return id;
-  }
-
-  static void check(int id) {
-    final token = tokens[id];
-    if (token == null ||
-        PosixIo.identity(token.path) != slots[token.path]!.inode) {
-      throw const DatabaseStorageBusy();
-    }
-  }
-
-  static void release(int id) {
-    final token = tokens.remove(id);
-    if (token == null) return;
-    final slot = slots[token.path]!;
-    final n = slot.refs[token.range]! - 1;
-    if (n == 0) {
-      if (!PosixIo.range(slot.fd, token.range, unlock: true)) {
-        throw const DatabaseStorageBusy();
-      }
-      slot.refs.remove(token.range);
-      slot.shared.remove(token.range);
-    } else {
-      slot.refs[token.range] = n;
-    }
-    if (slot.refs.isEmpty) {
-      PosixIo.close(slot.fd);
-      slots.remove(token.path);
-    }
-  }
 }

@@ -58,6 +58,7 @@ dependencies:
   sqflite: ^2.4.4+1
   sqflite_common_ffi: ^2.4.3
   sqlite3: 3.7.0
+  ffi: 2.2.0
   path: ^1.9.0
   excel: ^4.0.6
   file_picker: ^13.1.0

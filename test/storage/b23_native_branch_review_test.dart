@@ -3,6 +3,7 @@
 // test switch DatabaseStorage.debugNativeBridge selects the same native-bridge branch.
 // The method channel models native calls; the product PlateGroupSql and its FFI helper/worker are real.
 // ignore_for_file: implementation_imports, depend_on_referenced_packages, avoid_print
+import '../support/open_fd_probe.dart';
 import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -15,7 +16,7 @@ import 'package:safetyreport/services/orphan_db_recovery.dart';
 import 'package:safetyreport/services/plate_group_sql.dart';
 import 'package:safetyreport/services/local_database_exchange.dart';
 
-List<String> fds(String p) => [
+List<String> fds(String p) => Platform.isMacOS ? OpenFdProbe.family(p) : [
   for (final e in Directory('/proc/self/fd').listSync(followLinks: false))
     if (e is Link)
       ...(() {

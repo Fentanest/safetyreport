@@ -1,3 +1,197 @@
+## 2026-11-12 — IOS-S1 r7 iOS 검증 완료
+
+- 과부하 확인 뒤 총괄이 조정한 iOS 범위로 검증을 재개했다. Mac에서 Linux CI 전체를 반복하지 않고, load 확인 후 각 단계를 하나씩 실행했다.
+- handler 예외 뒤 admission 재개·다음 실제 close와 등록 충돌 거절을 Mac host/제품 DB에서 확인했다. host 회귀를 추가하고 제품 회귀의 root-zone 단언 위치를 바로잡았다.
+- 최종 host64파일440개, 제품 generated88+core12, FULL VFS3개, 두 engine2개, close 전후 실제 SIGKILL2개, iPhone/iPad Demo 대시보드가 모두 통과했다. 최종 analyze 지적0. 결과와 중간 fixture 실패는 r7 검수 문서에 보존했다. Android/Linux 판정은 총괄의 별도 CI 범위다. push·실기기·서명 없음.
+
+## 2026-11-12 — IOS-S1 r7 dev 병합 준비 (검증 중단)
+
+- iOS 저장소 브랜치에 2.7.2까지의 dev를 병합하고 양쪽 변경 이력과 공통 테스트 설정을 보존했다.
+- iOS drain handler 예외는 보고하되 다음 저장·drain을 다시 받도록 등록 실패 latch와 분리했다. 등록 실패의 admission 거절은 유지한다.
+- handler 오류 뒤 저장·재close 회귀와 외부 SIGKILL의 실제 close 전후 FD 경계 시험을 추가했다. 새 제품 시험은 아직 실행하지 못했다.
+- 전체 검증 중 Mac 감시 ps 응답 지연과 후속 Flutter U 상태로 중단했다. 최종 통과·iOS 빌드·Demo 재확인을 주장하지 않으며 미실행 항목과 로그는 r7 검수 문서에 기록했다. push·실기기·서명 없음.
+
+## 2026-11-12 — IOS-S1 r6 검수 보완
+
+- Darwin 디렉터리 namespace 변경에도 fsync 뒤 F_FULLFSYNC를 요구하고, 지원되지 않는 경우 오류를 반환한다. SQLite xDelete(syncDir)에도 checked 부모 FULLFSYNC를 연결했다. Android/Linux 구현은 수정하지 않았다.
+- VFS 개방 뒤 검사 실패 시 실제 파일을 닫고 lease를 정리한다. drain 등록/handler 오류를 보고하고 이후 admission을 거절한다. 오류 경로 제품 회귀 2개를 추가했다.
+- 세 거절 DB API의 제품 호출처를 전수 대조하고, 보호 목록의 기준 차이·영구 root 목록의 상한 부재·기준/현재 b23 10회 비교와 중간 실행 실패를 검수 문서 r6절에 기록했다.
+- 최종 Mac438개·제품100개·FULL VFS 및 오류 회귀3개·rename 관련 외부 SIGKILL4경계가 실패/skip 없이 통과했고 analyze 지적0이다. Android mock 마지막 묶음14개 통과, 10회 비교의 별개 timeout1회는 숨기지 않고 기록했다. 모든 단계/kill경계 gh 카나리아가 통과했다.
+
+## 2026-11-12 — IOS-S1 S1c 시험·캡처 확정
+
+- Documents 예약 키 수정이 포함된 최종 코드에서 generated88+core12=100개, FULL VFS1개, 실제 두 engine XCTest2개, 실제 외부 SIGKILL14경계, iPhone/iPad 실제 Demo 각1개를 모두 통과했다. 모든 시험 종료/kill경계 카나리아PASS, 실패·skip0이다.
+- 실제 두 대시보드 캡처와 검수 결과를 확정했다. 전체 analyze0, Android/Linux/SQLite121파일 bytes동일이다. 호스트 전체 U의 원인은 미확인으로 남겼다. push·실기기·Apple 로그인/서명은 하지 않았다.
+
+## 2026-11-12 — IOS-S1 외부 실행기 부분 결과 재조회
+
+- 최종 kill 재실행의 rename_after에서 아직 쓰는 중인 오류 결과 파일을 읽어 JSON 파싱이 실패한 실행기 경쟁을 고쳤다. 완료 ACK와 완성된 실패 결과는 계속 요구하며, 부분 JSON만 다시 읽는다.
+- 부분 결과→완료 ACK 및 완성된 실패 전파를 별도 회귀로 확인했다. 제품 무결성 조건은 변경하지 않았다. 동일 제품 코드의 두 engine2개·VFS1개 최종 재실행은 통과했다.
+
+## 2026-11-12 — IOS-S1 Documents 수정 후 제품 회귀
+
+- lock 키 정규화가 포함된 최종 코드에서 generated88+core12=**100 PASS/실패0/skip0**, 종료 카나리아PASS를 확인했다.
+
+## 2026-11-12 — IOS-S1 iPhone·iPad 실제 Demo 캡처
+
+- 두 Simulator에서 실제 main 진입점의 Demo 버튼으로 대시보드에 진입했다. Demo DB integrity=ok·합성 신고100건을 확인하고 host framebuffer를 캡처해 검수 문서에 보존했다. 전체 flutter analyze 지적0이다.
+
+## 2026-11-12 — IOS-S1 Documents 직하 DB 예약 키 수정
+
+- Documents 바로 아래의 DB를 열 때 helper가 `./name.lock`, coordinator가 `name.lock`로 비교하여 sqlite_reservation_root_identity로 거절되던 문제를 고쳤다. 파생 root-relative lock 키만 정규화하고 root inode·owner·host·reservation 검사는 그대로 유지했다.
+- 실제 iPhone main→Demo→대시보드에서 합성 신고100건, Demo DB integrity=ok, 실제 framebuffer 캡처를 확인했다. 해당 iOS 코드 analyze 지적0. iPad 및 최신 제품 회귀는 이어서 실행한다.
+
+## 2026-11-12 — IOS-S1 최신 제품 저장 시나리오 전수
+
+- 최신 소스에서 원래9파일의 본문·assertions를 유지한 generated88개를 다시 생성해 iPad 제품 backend에서 **88 PASS/실패0/skip0**를 확인했다. 종료 후 gh 카나리아도 통과했다.
+
+## 2026-11-12 — IOS-S1 실제 두 engine 최신 검증
+
+- borrowed exchange fixture의 prepared 사본은 WAL checkpoint/DELETE 후 정상 withExchange 권한으로 만든다. 제품의 database_exchange_required 보호는 유지했다.
+- 실제 두 Flutter engine의 borrowed close receipt 이후 교환 adopt/dataset/반복복구, detach 후 txn/cursor/raw의 실제 FD 회수 XCTest **2 PASS/실패0**. 두 시험 진입점 analyze 지적0, 종료 카나리아 PASS다.
+
+## 2026-11-12 — IOS-S1 실제 외부 kill 14경계 검증
+
+- iPad Simulator에서 journal sync부터 backup/journal cleanup까지 외부 SIGKILL 14경계 전부 통과했다. exact old/new hash·모든 값·dataset·integrity·반복 복구와 독립 live FD/protection 관측을 유지했다. 각 경계와 전체 종료 후 gh 카나리아도 통과했다.
+
+## 2026-11-12 — IOS-S1 외부 시험 완료 ACK
+
+- 외부 kill 첫 3경계는 실제 SIGKILL·복구·무결성·카나리아를 통과했다. 네 번째 prepare에서는 실행기가 결과 bytes를 관측하자마자 파일을 지워 아직 수행 중인 제품 matches 검사를 실패시키는 경쟁을 확인했다.
+- 시험은 runFixture의 모든 checked 쓰기가 반환한 뒤 별도 완료 표식을 남기며, host는 이 표식까지 기다린 뒤 결과를 소비한다. 제품 IO·검사·복구 조건은 바꾸지 않았다. 전체 14경계 재실행 중이다.
+
+## 2026-11-12 — IOS-S1 외부 kill 시험 설정 전달
+
+- 재부팅 뒤 첫 prepare 실행이 fixture case id 오류로 실패한 것을 Simulator unified log에서 확인했다. 전용 시험 진입점의 simctl launch 설정을 libc getenv로 읽도록 바꿨다. 제품 파일·무결성 assertions는 변경하지 않았다. 해당 Dart analyze 지적0, 새 runtime 검증은 진행 중이다.
+
+## 2026-11-12 — IOS-S1 재부팅 후 안전 감시
+
+- 외부 Simulator SIGKILL 시험 실행기에 시작 및 각 복구 경계 완료 후 5초 gh 카나리아를 추가했다. 시간 초과·실패 시 다음 경계를 실행하지 않는다. 제품 무결성 검사와 Android/Linux 코드는 변경하지 않았다.
+- 앞 세션 호스트 전체 U 상태의 원인은 로그·시험 코드 조사만으로 특정하지 못해 미확인으로 기록했다.
+
+## 2026-11-12 — IOS-S1 잔여 제품 시험·증거 대응표
+
+- 실제 두 engine의 published 교환 중 borrowed transaction을 남긴 뒤 A.destroyContext→실제 close receipt→B의 OFD 유지 adopt·dataset/행/반복 복구를 검사하는 XCTest를 추가했다. 실제 main과 Demo 버튼을 사용하는 대시보드 진입 시험과 iPhone/iPad framebuffer 캡처 실행기도 추가했다. Dart analyze·Swift parse는 통과했으나 이 새 runtime 시험·캡처는 아직 NOT_RUN이다.
+- 기존64파일 Mac 결과와 제품88개, 실제 engine/worker/native 계약의 대응과 한계를 검수 문서에 분리했다. 외부 kill 재빌드가 Swift manifest의 Mac U 상태에서 멈춰, 현재 Dart 원문 bytes가 kernel에 그대로 있고 native 입력이 링크 결과보다 오래된 전용 시험 앱에 한해 재사용하는 검증 옵션을 추가했다. 시험 assertions/무결성 검사나 fault는 생략하지 않는다.
+- 새 native 실행과 시뮬레이터 앱 자체도 U 상태에 머물러 실제 gate 도달·새 engine 시험·Demo 캡처를 완료하지 못했다. 이 실행 환경 문제를 성공/skip으로 바꾸지 않는다.
+
+## 2026-11-12 — IOS-S1 외부 시뮬레이터 kill 실행기
+
+- 전용 시험 entrypoint와 Simulator 전용 interposer로 실제 제품 교환의 14경계에서 정지한 뒤, host가 PID·설치 앱을 확인하고 SIGKILL한다. 일반 제품에는 제어 채널/dylib를 링크하지 않는다. 독립 전체 FD fstat/inode 열거·보호 class 관측, 재시작 후 exact old/new hash·모든 값·dataset·integrity·반복 복구 검증을 추가했다.
+- 첫 시험 fixture 이전에 발생한 interposer의 RTLD_NEXT 재귀를 direct original 참조로 고쳤다. 현재 재빌드 실행 대기 중이며 14경계 성공으로 기록하지 않는다. Mac 저장 최종 전수는 **64파일 443 PASS/skip 0**(storage-host-final-verified.jsonl), Android/Linux/SQLite C 등121파일 bytes 동일(final-platform-bytes.json)이다.
+
+## 2026-11-12 — IOS-S1 실제 SQL 경로·close 순서 및 제품 시나리오 포팅
+
+- iOS의 archive SQLite open은 실제 파일 경로와 부모 DB family의 복구·격리 기록을 함께 검사한다. 보관 사본을 여는 중에 없는 main을 새로 만들지 않는다.
+- iOS close는 이미 접수한 SQL의 helper 전달과 실제 종료 후 activity 정리를 기다린다. 큐에 남은 SQL은 정상 helper close로 취소하며 native connection은 마지막 cleanup 뒤 놓는다. 다른 플랫폼의 close 경로는 유지했다.
+- 기존 9개 저장 시험 파일의 본문·assertions를 유지한 생성기와 제품 fixture를 추가했다. 제품 iPad에서 변환·복원·스냅샷·격리·교환 복구 88개와 core 12개 총 **100 PASS**, 추가 부모 복구 기록 거절·FULL VFS 오류 전파 **13 PASS**(ios-semantic-product-sixth.log, ios-sql-path-final-product.log). Mac 재실행에서 FULL sync 지연으로 late-event 시험 helper가 정상 idle retire하던 fixture는 해당 late 요청 시험 동안 일반 ping으로 유지한다. 제품 retirement/receipt 규칙은 바꾸지 않는다.
+
+## 2026-11-12 — IOS-S1 제품 변환 경로의 admission 보강
+
+- 연결이 없는 drain 자체를 닫기 요청 대상으로 세던 Darwin dispatch를 고쳤다. 실제 connection/borrowed owner에게만 요청하여 이후 만들어진 새 LocalDbService DB를 뒤늦게 닫지 않는다.
+- owned-tree mutation은 해당 DB family만 막고 전체 tree 정리는 모든 자식을 기다린다. 서로 다른 family의 교환과 스냅샷 쓰기가 불필요하게 충돌하지 않으며 WAL/SHM/journal archive 이름도 같은 보호 범위에 둔다.
+- iOS SQL snapshot target의 사전 검증은 checked root/no-follow 검사이며 파일 쓰기 권한을 남기지 않는다. 실제 SQLite open은 별도 owner/helper reservation과 connection/activity를 받아야 한다. immutable input의 sidecar 검사는 checked read FD로 수행하고 열린 입력은 거절한다.
+- iOS 일관 사본은 managed SQLite read transaction으로 live WAL의 값을 읽고 물리적으로 교체하는 목적지만 exchange로 보호한다. 교환 복구 hash도 checked worker에서 읽는다. Android/Linux 경로는 기존 분기를 유지했다.
+- 제품 iPad core **11 PASS**(ios-semantic-product-fifth.log의 첫 target), native/SDK 계약 PASS(ios-owned-scope-native-final.log). 실제 LocalDbService 초기화·WAL-only snapshot·격리·복원/변환의 기존 assertions를 재사용한 제품 전수 포팅은 진행 중이다.
+
+## 2026-11-12 — IOS-S1 Mac 저장 전수 시험 포팅
+
+- 명시적인 Mac 시험 driver가 기존 host/fake-native ledger 시나리오의 파일 IO·동기화·OFD를 Darwin C 코어로 실행한다. 제품 driver와 실제 2-engine owner/receipt 시험을 대체하지 않는다. 별도 isolate의 driver 초기화, canonical OS temporary fixture, Mac stat/SIGKILL child 실행을 연결했다. Android bridge spy와 Linux 제품 구현은 그대로다.
+- Linux `/proc` 관측기는 Mac의 test-only libproc descriptor 열거+독립 fstat/inode probe로 대응한다. unlink된 inode도 관측하며 가득 찬 descriptor 목록은 성공으로 처리하지 않는다. fake ledger 시험의 명시적 dead legacy lock 정리만 test library에 두며, 제품 lease/receipt에는 이 함수를 링크하지 않는다.
+- `sh packages/app_file_storage/native/test/run_storage_host.sh`: 기존 test/storage **64파일 443 PASS, skip 0**(storage-host-full-canonical.jsonl). Android/Linux 구현·bundled SQLite C 등 121파일은 0e4f0010 대비 bytes 동일(host-port-platform-bytes.json). 제품 시뮬레이터의 기존 변환/복구 전수 포팅과 외부 kill·Demo 캡처는 이어서 진행한다.
+
+## 2026-11-12 — IOS-S1 iOS tree/PrivateFiles 연결·ATTACH 수명·실패 사본 정리
+
+- C 소유 tree/activity permit을 worker의 checked open/path로 전달하고 DatabaseFiles temporary·mutation·recursive 정리와 iOS PrivateFiles write/copy/move/stream/activity/GC를 연결했다. actual FD/SQLite 자식이 있으면 거절하며 unknown DB tree는 일반 GC로 삭제하지 않는다. worker의 실제 종료 receipt 뒤 재시작과 process 공용 root inode 재바인딩 거절을 연결했다.
+- 같은 bundled SQLite의 connection별 VFS에 ATTACH 실제 경로 검증과 동일 host/sqliteId의 자식 lease를 추가했다. 실제 xClose 및 VFS 파일 barrier를 통과해야 helper가 closed receipt를 낸다. `dbTag` role 생략 시 handle이라는 기존 channel 기본 계약을 Darwin에도 맞췄다. Android initializer·Linux/Android 파일 구현은 변경하지 않았다.
+- 실패한 복사는 이번 호출이 exclusive-create한 stage이며 원본 inode·크기·전체 hash가 그대로임을 확인했을 때만 정리한다. 출처가 다른 stage, 원본 교체/변경, close 불확실성, process kill은 복구 증거를 보존한다.
+- 제품 iPad core 9 PASS(processed-stage-product.log), 앞선 VFS FULL/fault 포함 10 PASS(attach-vfs-product-final.log), 실제 2 Flutter engine detach/txn/cursor/raw·독립 FD 회수 XCTest PASS(attach-two-engine-xctest.log), Mac native/worker·source 교체/unknown stage 보존 계약 PASS. S1c 저장 전수 포팅·Demo 캡처는 진행 중이며 실기기·최소 OS는 NOT_RUN이다.
+
+## 2026-11-12 — IOS-S1 C close 오류·임시 tree 소유 경계
+
+- 내부 pin duplicate와 parent walk의 close 오류도 전파한다. close 소유권이 불확실해지면 process health를 오류로 유지하고 신규 admission·양성 worker/owner receipt·회수/인계를 막는다. close를 재시도하거나 TTL로 lease를 풀지 않는다. Dart worker/coordinator/barrier도 health를 확인한다.
+- C 공용 registry에 native 생성한 temporary directory의 root/dir inode 소유 증명, subtree/file permit·SQLite/checked-FD 자식 barrier·process 공용 private activity·전체 inventory 검사 후 삭제를 추가했다. generic GC는 SQLite magic/DB 이름·alias·hard link를 거절한다. 프로세스 종료 뒤 소유 증명을 잃은 DB tree는 이름으로 인수하지 않는다. 이 tree API는 아직 제품 Dart facade에 연결하지 않았다.
+- Mac ASan/UBSan·standalone simulator에서 내부 close fault의 오류/receipt 거절, 소유 tree만 정리, 실제 FD/SQLite guard가 남으면 Busy, 다른 owner의 GC 제외, unknown SQLite magic·symlink 전량 사전 거절, 멱등 cleanup을 검증했다(owned-tree-native-contract.log, owned-tree-native-simulator.log). 제품 iPad close health 회귀 6 PASS(close-health-product.log), analyze 0건(owned-tree-core-analyze.log).
+
+## 2026-11-12 — IOS-S1 기존 파일 쓰기 호환
+
+- Darwin writeBytes가 기존 파일을 truncate하지 않고 exclusive sibling staging에 write/FULLFSYNC/hash 검증을 마친 뒤 원래 inode를 재확인하고 교체한다. 중단된 staging이 있으면 재사용하지 않고 원본과 staging을 보존한다. 첫 생성의 exclusive semantics와 v1 journal 이름/bytes는 유지한다.
+- Mac 공통 fixture에서 기존 값 교체·복구, sync fault와 재시도 거절의 원본/staging 보존을 검증했고 제품 iPad 6개 계약이 통과했다(existing-write-host.log, existing-write-product.log).
+
+## 2026-11-12 — IOS-S1 checked cross-root copy
+
+- 서로 다른 private root의 source/target을 각자의 pinned FD worker로 처리하도록 기존 copy 알고리즘을 공유했다. target의 sibling staging·FULLFSYNC·size/hash·source inode 재확인·rename/parent sync 순서는 유지하고 cross-root rename fallback은 허용하지 않는다.
+- Mac 공통 커널 fixture에서 동일 상대 이름의 두 root 복사, multi-chunk bytes/hash 및 fault 시 source/staging 보존을 확인했다. 제품 iPad 6개 계약에서 OS temporary root→DB exchange scope 복사를 검증했다(cross-root-product.log). Android/Linux 기존 경로는 바꾸지 않았다.
+
+## 2026-11-12 — IOS-S1 실제 engine/worker 종료·VFS 내구성 검증 (S1b 진행)
+
+- 독립 file-worker observer가 실제 creator/worker exit를 관찰한다. C가 FD를 open과 같은 호출에서 worker에 귀속하고 실제 exit 뒤 orphan FD를 닫은 receipt가 있어야 파일 barrier를 완료한다. SQLite lease는 별도 helper receipt까지 보존한다. 서로 다른 Flutter isolate group 사이에는 Isolate 객체 대신 controlPort만 전달한다.
+- checked root의 F_GETPATH 이름이 바뀌면 작업을 거절하고, helper open은 reservation의 owner/host/id와 pinned root inode를 재검증한다. 미완료 복구 사본이 남은 가족은 첫 생성으로 취급하지 않는다. iOS quarantine/exchange JSON도 checked FD로 읽고 archive의 file/parent sync를 재확인한다.
+- 실제 두 Flutter engine XCTest PASS(two-engine-receipt-barrier-xctest.log): A 종료 후 txn rollback/cursor close, 실행 중 raw worker의 Busy·열린 FD 보존, 정상 close receipt 뒤 native lease 회수와 독립 fstat FD 0개. Mac actual worker kill/creator kill도 독립 FD 전수 관측·bytes 보존 PASS.
+- 제품 iPad 7개 계약 PASS(io-first-vfs-product.log): 실제 DB/첫 생성 거절, main·WAL VFS SQLITE_SYNC_FULL trace, SQLITE_IOERR_FSYNC 주입 시 commit 실패와 재open 무결성/행수 보존. 이 trace는 VFS 호출 증거이며 SQLite unix VFS의 FULLFSYNC 실패 시 fsync fallback 정책은 그대로다. shim의 FULLFSYNC 엄격 실패 정책과 구별한다. analyze 0건, Android/기존 Linux 119파일 bytes 동일. 실기기/최소 OS/S1c 전수·Demo는 미완료다.
+
+## 2026-11-12 — IOS-S1 실제 iOS bundled DB open·close ACK 교환 (S1b 진행)
+
+- Darwin DB facade에 필수 lease·tag·borrow·receipt 회수·adopt·referenced-host 계약을 연결했다. 일반 open은 미완료 교환/격리 기록을 거절하고, exchange 안에서만 격리 복구를 허용한다. 파일 커널이 이미 허용된 target의 부모를 준비할 때도 원래 target의 exchange 권한을 재확인한다.
+- 별도 iOS initializer가 owner helper와 creator-exit cleanup/observer, native reclaim을 연결한다. SQLite open은 같은 native asset의 NOFOLLOW로 수행하고 모든 파일 연결의 synchronous=FULL/fullfsync=ON/checkpoint_fullfsync=ON을 적용·readback한다. checked FD로 가족 보호 class C를 적용·확인한다. Android initializer와 기존 host 기본 선택은 유지한다. ffi는 이미 고정된 2.2.0을 직접 의존성으로 표기했다.
+- 제품 iPad simulator 6개 계약 PASS: 실제 WAL DB/한글·NULL·빈값 트랜잭션, 등록된 raw worker 조회, 실제 SQLite close ACK 뒤 exchange, borrowed open, DELETE export 사본 해시와 재조회. analyze 0건. Android 채널 6개와 Android/기존 Linux 119파일 bytes 불변을 확인했다. 실제 2 engine detach·worker 비정상 종료 FD·VFS trace·S1c 전수는 다음 검증 대상이다.
+
+## 2026-11-12 — IOS-S1 worker coordinator FFI 연결 (S1b 진행)
+
+- DarwinFileIo worker에 C coordinator의 tagged lease·claim/result/finish·adopt·atomic snapshot 바인딩을 추가했다. snapshot은 owner의 64비트 전체 비트와 root/lock inode·host/resource를 전달하며 native Busy 오류를 보존한다.
+- Mac worker와 제품 iPad simulator에서 pending→handle tag, 부모 write, exact receipt의 두 lease 해제, result revision 및 FFI struct ABI를 검증했다. 제품 5개 계약 PASS, analyze 0건. 제품 DB dispatch·SQLite initializer는 이어서 구현한다.
+
+## 2026-11-12 — IOS-S1 C helper receipt 기반 회수 (S1b 진행)
+
+- connection/borrowed의 pending·raw·scope tag를 lease 획득과 함께 기록하고 동일 helper의 pending→handle 전환만 허용한다. borrowed 기록도 부모 exchange가 닫히기 전에 실제 close가 필요하다.
+- C 공용 registry에 reclaim claim·동일 operation ID takeover·결과 revision, exact host/resource receipt 한정 finish와 잠긴 OFD를 유지하는 exchange adopt를 추가했다. 살아 있거나 detach barrier 대기 중인 owner는 회수하지 않는다. helper observer용 전체 registry snapshot은 단일 mutex 아래 관측한다.
+- Mac ASan/UBSan과 standalone simulator native 계약에서 late ACK·다른 host/family·claim 중단·중복 receipt·borrow close·adopt 전후 OFD 충돌을 검증했다. 제품 Dart dispatch/helper 연결은 다음 조각이며 DB open 차단을 유지한다.
+
+## 2026-11-12 — IOS-S1 제품 파일 작업 admission 연결 (S1b 진행)
+
+- Darwin 제품의 identity와 모든 파일 커널 작업을 native owner ticket으로 감쌌다. 비동기 IO 전체가 끝날 때 완료하며 오류 경로도 ticket을 반환한다. bulk IO는 기존 worker에서 수행한다. SQLite lease/close receipt를 대신하지 않으며 실제 DB open 거절은 유지한다.
+- 제품 iPad simulator 4개 계약, Mac C의 4개 동시 thread·공유 참조와 async 작업/실패 barrier 계약, Android 채널 계약 6개, analyze 0건을 확인했다. 시작 0e4f0010 대비 Android·기존 Linux 관련 119파일 bytes 동일. helper/회수·교환 전수·Demo는 잔여다.
+
+## 2026-11-12 — IOS-S1 owner registry·detach barrier 기반 (S1b 진행)
+
+- 단일 Darwin C 코어에 임의 owner ID, admission ticket, owner·lock inode별 OFD 공유 참조와 connection/drain/exchange/activity lease를 추가했다. 자식 lease가 남은 부모 release와 lock inode 교체를 거절한다. detach는 입구만 닫고 접수된 작업 완료를 기다리며 DB lease를 회수하지 않는다.
+- iOS registrar를 publish해 engine detach hook을 받도록 연결했다. Dart 비동기 작업 barrier와 Mac C/FFI 계약을 추가했다. SQLite helper·close receipt·claim/adopt·제품 DB open은 아직 미구현이며 명시 거절을 유지한다.
+
+## 2026-11-12 — IOS-S1 DB facade 플랫폼 dispatch 연결 (S1a 계속)
+
+- DB facade와 파일 facade가 한 factory에서 Android/Linux/Darwin adapter를 선택하도록 연결했다. Android 채널 payload와 기존 Linux 잠금 코드는 유지했으며 PosixIo·기존 파일 커널 bytes는 바꾸지 않았다.
+- iOS의 경로·파일 식별·해시는 OS private root와 checked Darwin 커널로 연결했다. owner coordinator가 아직 없으므로 실제 DB open과 파일 변경은 파일 생성 전에 명시적으로 거절한다. 실제 DB 사용·Demo 진입은 미완료다.
+- 제품 iPad simulator 3개 계약과 analyze 0건을 확인했다. 동일 Mac 회귀 21개는 시작 커밋/후보 모두 9 통과·12 실패·skip 0으로 일치했다(남은 Linux libc/procfs 의존).
+
+## 2026-11-12 — IOS-S1 checked 파일 커널 경계 (S1a 계속)
+
+- 공통 파일 작업/checked IO 인터페이스와 immutable 파일 식별 모델을 추가했다. 기존 Android/Linux 커널의 메서드 본문은 유지했다.
+- Darwin 커널에서 복사·해시·동기화·journal v1 쓰기를 checked FD로 수행하고 실패한 staging/tmp를 보존한다. 원본 inode 교체, symlink·경로 탈출, 무소유 재귀 삭제를 거절한다. worker 종료 시 대기 호출 실패 전달과 consume-on-close-error 처리를 추가했다.
+- Mac native/worker/kernel 계약, 제품 iPad simulator 2개 계약, Android 채널 계약 6개 및 analyze 0건을 확인했다. 제품 factory·DB facade 선택, 기존 파일 덮어쓰기/owned-tree 호환, owner coordinator·SQLite·교환 전수·Demo 진입은 미완료다. 제품 DB open이 연결된 것으로 보고하지 않는다.
+
+## 2026-11-12 — IOS-S1 iOS 단일 링크·FD 보호 속성 (S1a 계속)
+
+- 저장 코어를 app_file_storage의 정적 iOS 플러그인이 한 번만 링크하고 최종 앱의 FFI export를 보존하도록 연결했다. OS 루트·보호 데이터 가용성 조회를 추가했다. 기존 iOS DB 루트 Documents는 이관 없이 유지한다.
+- iOS checked FD로 보호등급 C를 설정·확인하며 실패는 오류로 반환하고 파일을 보존한다. macOS는 보호 기능 지원으로 보고하지 않는다. SDK 모듈과 충돌한 내부 C 타입 이름에 저장 코어 접두사를 붙였다.
+- Mac C·Dart worker 계약, 별도 simulator C 계약, 제품 iPad simulator의 process symbol/checked IO/보호등급/OFD 계약이 통과했다. analyze 0건, 기존 Android 채널 계약 6개 통과.
+- 기존 DB facade·Android/Linux 구현은 그대로다. SQLite 실행기·owner coordinator·전체 DB 가족 보호·교환 전수·Demo 진입은 아직 미완료다. iCloud 백업 제외 정책은 확정하지 않았다.
+
+## 2026-11-11 — IOS-S1 Darwin 파일 코어 준비 (S1a 미완료)
+
+- 비가변인자 C ABI로 pinned root·no-follow 경로·파일 식별·OFD 잠금·checked FD IO·FULLFSYNC·원자 rename 및 directory fsync를 추가했다. 파일 IO 중 close는 거절한다. IO worker에서 호출하는 Dart FFI 드라이버를 추가했으며 기존 Android/Linux 및 iOS 제품 dispatch는 변경하지 않았다.
+- Mac 네이티브 계약 시험(ASan/UBSan), Dart FFI 독립 worker 계약 시험과 iPad 시뮬레이터의 별도 네이티브 실행기 시험이 통과했다. ENOSPC/EINTR/short write·sync 실패·미지원 FULLFSYNC·EXDEV·inode 교체·열린 unlinked FD·실제 SIGKILL/OFD 충돌을 검증했다. iOS arm64는 object compile만 확인했다.
+- S1a의 제품 플랫폼 층·보호 속성·빌드 링크, S1b 실행기·소유권 회수, S1c DB 교환 전수와 Demo 진입은 미완료다. 저장 검사를 우회하거나 Demo가 열린 것으로 보고하지 않는다.
+
+## 2026-11-11 — IOS-PHASE0 Swift 연결·권한 설정
+
+- iOS implicit engine의 채널 messenger 접근을 Flutter 3.47 API에 맞추고 scene 연결 인자 이름을 고쳤다. 알림 권한 구현을 Podfile에서 활성화했다. Android·Dart 제품 코드는 변경하지 않았다.
+- iPhone 17·iPad Pro 11 시뮬레이터에서 로그인 전 화면을 확인했다. Linux 전용 저장 계층과 인증 잠금·기기 확인·작업 예약·파일 경로 등 미지원 경계는 `docs/architecture/ios-runtime.md`에 기록했다. 저장 무결성 검사를 우회하지 않았다.
+- iOS 시뮬레이터와 서명 없는 arm64 기기용 빌드가 성공했다. iPad 기존 Demo 버튼에서 libc.so.6 로드 실패, 인증 잠금·작업 예약·기기 정보·파일 내보내기·알림 채널의 미지원을 실제 확인했다. 합성 텍스트 공유 시트는 정상 표시됐다.
+- 직접 Flutter 빌드 시 pubspec 기본 버전이 적용되는 차이를 확인하고, iOS 빌드 문서에 VERSION과 같은 build-name/build-number 인자를 명시했다.
+- Dart analyze 0건. Mac 저장 계층 시험은 166개 통과·320개 실패(Linux 라이브러리·procfs·경로 가정 포함)로 기록한다. Android 빌드는 SDK 부재로 미실행이다.
+
+## 2026-11-11 — IOS-PHASE0 iOS 빌드 설정 이관
+
+- Flutter 3.47.5가 생성한 iOS 15 최소 배포 대상, SwiftPM 연동, CocoaPods Podfile·잠금 파일과 xcconfig/workspace 연결을 보존했다. Android 설정은 변경하지 않았다.
 ## 2026-11-12 — 전체 검증의 캠페인·연결 안내 회귀 수정 (FIX-STATUS429-R2)
 
 - 연결 등록·재연결 요청의 429는 기존 요청 제한 안내와 재시도 대기를 다시 표시한다. status 429의 공유 상태 재확인 안내는 유지한다.

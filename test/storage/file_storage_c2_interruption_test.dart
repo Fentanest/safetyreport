@@ -85,10 +85,10 @@ void main() {
             record,
           );
           final result = await Process.run(
-            '/home/better0101/development/flutter-3.47.5/bin/cache/dart-sdk/bin/dart',
+            Platform.isMacOS ? 'dart' : '/home/better0101/development/flutter-3.47.5/bin/cache/dart-sdk/bin/dart',
             [
               '--packages=.dart_tool/package_config.json',
-              'test/support/file_storage_c2_child.dart',
+              Platform.isMacOS ? 'test/support/file_storage_c2_child_darwin.dart' : 'test/support/file_storage_c2_child.dart',
               root.path,
               prepared,
               target,
@@ -147,10 +147,10 @@ void main() {
         final input = File('${root.path}/journal-input.json')
           ..writeAsStringSync(jsonEncode(record));
         final result = await Process.run(
-          '/home/better0101/development/flutter-3.47.5/bin/cache/dart-sdk/bin/dart',
+          Platform.isMacOS ? 'dart' : '/home/better0101/development/flutter-3.47.5/bin/cache/dart-sdk/bin/dart',
           [
             '--packages=.dart_tool/package_config.json',
-            'test/support/file_storage_c2_child.dart',
+            Platform.isMacOS ? 'test/support/file_storage_c2_child_darwin.dart' : 'test/support/file_storage_c2_child.dart',
             root.path,
             input.path,
             '$target.exchange.json',

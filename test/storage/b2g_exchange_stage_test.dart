@@ -12,6 +12,7 @@
 // exactly the previous file or exactly the published one (values, integrity, dataset), with no journal or
 // backup left. A handle whose close fails keeps the exchange held (no adopt, files untouched) for as long as
 // that helper lives; once it has ended, its exit proves the handle and the recovery completes.
+import '../support/darwin_host_storage.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -57,6 +58,7 @@ class _EndAtDeactivate implements CommunityStore {
 }
 
 Future<void> _engine(List<Object?> a) async {
+  configureDarwinHostForTest();
   final report = a[0] as SendPort, ledgerPort = a[1] as SendPort;
   final dir = a[2] as String, stage = a[3] as String;
   final path = '$dir/standalone_reports.db';

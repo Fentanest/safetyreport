@@ -29,6 +29,10 @@ const _debug = false; // devWarning(true); // false
 // ignore: avoid_print
 void _log(Object? object) => print(object);
 
+// Platform adapter hook. Unset for Android/Linux; iOS verifies VFS close
+// evidence before any helper marks the SQLite handle closed.
+void Function(common.CommonDatabase)? srAfterDatabaseClose;
+
 final _globalHandlerLock = Lock();
 
 /// By id
@@ -352,6 +356,7 @@ class SqfliteFfiDatabase {
     }
     logResult(result: 'Closing database $this');
     _ffiDb.close();
+    srAfterDatabaseClose?.call(_ffiDb);
     _srClosed = true;
   }
 

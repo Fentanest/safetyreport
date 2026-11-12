@@ -1,3 +1,4 @@
+import '../support/darwin_host_storage.dart';
 import 'dart:io';
 import 'dart:isolate';
 import 'package:flutter_test/flutter_test.dart';
@@ -40,6 +41,7 @@ void main() {
 
   setUp(() async {
     root = await Directory.systemTemp.createTemp('orphan-reclaim-');
+    configureDarwinHostForTest();
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
     await databaseFactory.setDatabasesPath(root.path);
@@ -192,6 +194,7 @@ Future<void> _destroyedEngine(List<Object> args) async {
   final path = args[1] as String;
   final owner = args[2] as String;
   final write = args[3] as bool;
+  configureDarwinHostForTest();
   sqfliteFfiInit();
   final factory = createDatabaseFactoryFfi(
     isolatePortServer: OwnerHelperPortServer(owner),

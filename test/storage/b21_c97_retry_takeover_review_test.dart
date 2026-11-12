@@ -1,5 +1,6 @@
 // Reviewer(sol) b21-c97b3db0 test, brought in as a regression test (dart format; one adaptation marked below) (.team/reviews/b21-c97b3db0-evidence/).
 // ignore_for_file: depend_on_referenced_packages, implementation_imports, avoid_print, annotate_overrides, unnecessary_underscores, unnecessary_import, unnecessary_non_null_assertion
+import '../support/darwin_host_storage.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
@@ -49,6 +50,7 @@ class WaitThenTakeover implements ReclaimClaims {
 }
 
 Future<void> orphan(List<Object> a) async {
+  configureDarwinHostForTest();
   final factory = createDatabaseFactoryFfi(
     isolatePortServer: OwnerHelperPortServer(a[2] as String),
   );
@@ -85,6 +87,7 @@ Future<({int id, String host})> dead(String path, String owner) async {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  configureDarwinHostForTest();
   sqfliteFfiInit();
   databaseFactory = databaseFactoryFfi;
   test(

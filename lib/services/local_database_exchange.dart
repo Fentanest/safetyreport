@@ -8,8 +8,9 @@ import '../community/community_store.dart';
 /// Connects the personal-file publication and community dataset rotation.
 /// This private journal is not part of the server/mobile exchange schema.
 class LocalDatabaseExchange {
-  static Future<String> _hash(String path) async =>
-      (await sha256.bind(File(path).openRead()).first).toString();
+  static Future<String> _hash(String path) async => Platform.isIOS
+      ? DatabaseFiles.hash(File(path))
+      : (await sha256.bind(File(path).openRead()).first).toString();
 
   static Future<void> _write(File file, Map<String, Object?> data) async {
     await DatabaseFiles.writeJournal(file, data);
@@ -107,7 +108,13 @@ class LocalDatabaseExchange {
     final dynamic record;
     try {
       record = jsonDecode(
-        await (uncommitted ? temporary : journal).readAsString(),
+        Platform.isIOS
+            ? utf8.decode(
+                await DatabaseFiles.readBytes(
+                  uncommitted ? temporary : journal,
+                ),
+              )
+            : await (uncommitted ? temporary : journal).readAsString(),
       );
     } on FormatException {
       if (!uncommitted) rethrow;

@@ -174,3 +174,85 @@ S20 14번(엔진 반복 생성·종료)에서 끝난 engine의 helper가 communi
 - **B2 기기 보완에서 고친 두 가지(S20, 원문 `s20-b6`):**
   - **교환 기록의 덜 써진 첫 기록(`2b426edc`):** journal은 `<journal>.tmp`에 쓰고 flush한 뒤 이름을 바꾼다. 첫 기록을 쓰는 도중에 engine이 끝나 빈(또는 잘린) `.tmp`만 남고 journal이 없으면, 게시는 아직 아무것도 바꾸지 않은 것이다(게시는 첫 기록을 기다린 뒤에야 dataset·파일을 바꾼다). 그래서 그 기록만 버리고 원래 자료로 연다. 예전에는 이것을 모르는 기록으로 보고 매번 실패해, 넘겨받은 교환이 계속 묶이고 앱이 DB를 열 수 없었다. 완전한 미지 형식 기록과 잘린 journal은 그대로 막는다.
   - **중복 재계산 임시 폴더(`07fa6028`):** Android의 `Directory.systemTemp`는 code_cache라 native 파일 저장의 private 경로가 아니다. 중복 재계산(복원 뒤 포함)은 `DatabaseFiles.temporary`(앱 cache)에 임시 폴더를 만든다.
+
+
+### iOS owner 기반 구현 경계
+
+Darwin은 `native/sr_storage.c`가 포함하는 `sr_coordinator.inc` 한 사본을
+제품 플러그인과 FFI worker가 공유한다. owner는 임의 64비트 ID이며 admission
+작업마다 별도 ticket을 발급한다. detach는 admission을 닫고 마지막 ticket
+완료 뒤 detached로 표시한다. registrar publish가 detach callback을 연결한다.
+이는 SQLite close ACK가 아니므로 connection/activity/exchange lease는 남는다.
+
+slot은 owner, pinned root와 상대 lock 경로, 확인한 lock inode로 식별한다.
+같은 owner의 range별 참조만 합치고 다른 owner는 독립 OFD를 사용한다.
+connection은 range 0 공유→1 공유→0 해제, drain은 0 배타, exchange는
+connection이 사라진 뒤 1 배타, activity는 connection 아래 range 2를 사용한다.
+부모는 자식이 남으면 release를 거절한다. lock 파일은 release 때 unlink하지 않는다.
+모든 OFD 호출은 nonblocking이며 C mutex를 비동기 대기 중 보유하지 않는다.
+
+`DarwinOwnerBarrier`는 비동기 작업 전체를 ticket으로 감싸는 도구다.
+이 기반만으로 제품 DB admission을 허용하지 않는다. helper의 reservation/tag,
+실제 SQLite close receipt, orphan claim/adopt, quarantine/첫 생성 검증은
+제품 DB open 차단을 해제하기 전에 연결해야 한다. 죽은 IO worker의 checked
+handle 정리도 아직 이 ticket 도구가 증명하는 범위가 아니다.
+
+제품 `DarwinStoragePlatform`의 identity와 `_DarwinFiles`의 각 공개 작업은
+환경에서 확인한 해당 engine의 owner ID로 `DarwinOwnerBarrier.run`을 호출한다.
+ticket은 비동기 검증·worker IO·최종 close까지 유지된다. 입구가 닫힌 owner는
+새 작업을 접수하지 못한다. 이 범위는 file-operation barrier이며 장기간 열린
+SQLite connection이나 비정상 종료 worker의 잔여 FD에 대한 close receipt는 아니다.
+
+
+### 코드 대조 정정 — iOS 실제 SQLite 연결
+
+초기 iOS 구현의 "owner coordinator 부재로 모든 DB open 거절" 경계는
+현재 별도 iOS initializer와 필수 db* 계약 연결로 대체되었다. owner helper의
+reservation 없는 일반 open은 계속 거절한다. `lib/services/darwin_sqlite.dart`가
+같은 bundled native asset의 NOFOLLOW open과 FULL/fullfsync/checkpoint_fullfsync
+설정·readback을 수행한다. Android initializer의 기존 함수 본문과 host 기본 선택은
+유지하며 iOS만 native reclaim/creator-exit 정책을 설치한다.
+
+일반 open은 quarantine을 검사하되 복구하지 않는다(`recover:false`). 미완료
+exchange journal이나 orphan sidecar가 있으면 새 빈 DB로 바꾸지 않는다. 격리
+복구와 파일 변경은 exchange 권한 아래에서 진행한다. 실제 두 engine detach,
+비정상 IO worker FD 정리, VFS trace 및 전체 복구 시험이 끝나기 전에는 S1b/S1c
+전체 완료로 판정하지 않는다.
+
+
+### iOS file-worker 실제 종료와 SQLite receipt의 분리
+
+`sr_io_workers.inc`는 open과 같은 C 호출에서 checked FD를 worker에 귀속한다.
+독립 observer가 실제 worker exit를 관찰한 뒤에만 reap하고, actual creator exit와
+모든 file-worker FD receipt가 모여야 남은 file-operation ticket을 완료한다.
+그 과정은 SQLite connection/activity/exchange lease를 해제하지 않는다.
+close 결과가 불확실하면 새 admission을 차단하고 프로세스 재시작 복구를 기다린다.
+observer의 cross-engine 메시지는 controlPort·기본 자료형만 사용한다.
+
+root의 F_GETPATH가 등록 당시 이름과 달라지면 ESTALE로 막는다. helper는
+reservation의 owner·host·id·root inode를 재확인한다. DB가 없는데 미완료 사본이나
+알 수 없는 가족 파일이 남으면 새 빈 DB를 만들지 않는다. 검증한 quarantine
+complete manifest의 정확한 archive 목적지만 명시적인 비움의 증거가 된다.
+
+실제 두 engine 검증은 XCTest 전용 host에 있고 정상 제품은 시험 채널을 등록하지
+않는다. 종료된 engine의 txn/cursor를 실제로 닫은 뒤에도 실행 중 raw worker의
+lease/FD는 유지한다. raw worker가 정상 종료하고 receipt를 회수한 다음 독립
+fstat scan으로 같은 inode의 FD 0개를 대조한다. VFS trace/fault wrapper도 별도
+integration test에만 있으며 정상 SQLite 설정이나 검사 강도를 바꾸지 않는다.
+
+
+### Darwin close 불확실성과 임시 tree 경계
+
+외부 handle close뿐 아니라 내부 pin duplicate/parent walk의 close 오류도
+반영한다. 모호한 close를 재시도하지 않고 process health를 오류로 유지한다.
+신규 admission과 양성 파일/owner receipt·reclaim/adopt는 프로세스 재시작까지
+막힌다. 이 경계는 fsync 오류(복구 기록으로 다음 시도 가능)와 구별한다.
+
+C owned-tree registry는 native 생성 시 root/dir inode와 owner를 함께 기록한다.
+subtree mutation/GC permit은 실제 DB lease와 checked FD가 있으면 획득/해제할 수
+없고, generic GC는 DB 이름/SQLite magic을 발견하면 전체 inventory를 보존한다.
+삭제는 no-follow로 전체 inventory를 검증한 뒤 inode를 재확인하며 진행한다.
+프로세스 종료 뒤의 임시 DB tree는 prefix나 TTL만으로 인수하지 않는다. 새 디스크
+소유권 형식을 추가하지 않았으며 모르는 old DB staging은 보존한다. 제품의
+DatabaseFiles/PrivateFiles 연결과 관련 전수 시험이 끝나기 전에는 이 C 기반만으로
+GC 경계 완료를 보고하지 않는다.

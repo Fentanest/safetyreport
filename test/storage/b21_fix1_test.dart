@@ -1,6 +1,8 @@
 // ignore_for_file: implementation_imports, depend_on_referenced_packages
 // B2-1 fix round 1 (Reviewer(sol) b21-c97b3db0): the retry range, a waiter's claim, path aliases of a
 // quiesced family, and the helper exit observer that outlives the engine root. Real FFI helpers and files.
+import '../support/darwin_host_storage.dart';
+import '../support/open_fd_probe.dart';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:ui' show IsolateNameServer;
@@ -63,6 +65,7 @@ class _WaitThenFree implements ReclaimClaims {
 }
 
 List<String> _fds(String path) {
+  if (Platform.isMacOS) { return OpenFdProbe.family(path); }
   final out = <String>[];
   for (final e in Directory('/proc/self/fd').listSync(followLinks: false)) {
     try {
@@ -99,6 +102,7 @@ Future<_Dead> _engine(String path, String owner, {bool cursor = false}) async {
 Future<void> _deadEngine(List<Object> a) async {
   final ready = a[0] as SendPort, path = a[1] as String, owner = a[2] as String;
   final cursor = a[3] as bool;
+  configureDarwinHostForTest();
   sqfliteFfiInit();
   final factory = createDatabaseFactoryFfi(
     isolatePortServer: OwnerHelperPortServer(owner),
@@ -150,6 +154,7 @@ void main() {
 
   setUp(() async {
     root = await Directory.systemTemp.createTemp('b21-fix1-');
+    configureDarwinHostForTest();
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
     await databaseFactory.setDatabasesPath(root.path);

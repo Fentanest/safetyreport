@@ -1,3 +1,4 @@
+import '../support/darwin_host_storage.dart';
 import 'dart:io';
 import 'dart:isolate';
 
@@ -41,6 +42,7 @@ void main() {
         final version = await db.rawQuery('SELECT sqlite_version() AS version');
         expect(version.single['version'], '3.53.4');
         final other = await Isolate.run(() async {
+  configureDarwinHostForTest();
           final connection = await databaseFactoryFfi.openDatabase(path);
           try {
             return <String, Object?>{
