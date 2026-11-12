@@ -140,7 +140,13 @@ void main() {
         logins++;
         expect(body['cPass'], 'password-secret');
         return response(
-          {'resCd': '0', 'accessToken': 'native-secret-$logins'},
+          {
+            'resCd': '0',
+            'accessToken': 'native-secret-$logins',
+            'loginList': [
+              {'cId': 'tester', 'cPhone2': '01012345678'},
+            ],
+          },
           headers: {'set-cookie': 'JSESSIONID=native-cookie-secret; Path=/'},
         );
       }
@@ -391,7 +397,13 @@ void main() {
         loginCount++;
         logins++;
         return response(
-          {'resCd': '0', 'accessToken': 'native-secret-$logins'},
+          {
+            'resCd': '0',
+            'accessToken': 'native-secret-$logins',
+            'loginList': [
+              {'cId': 'tester', 'cPhone2': '01012345678'},
+            ],
+          },
           headers: loginCount == 1
               ? {
                   'set-cookie':
@@ -469,7 +481,13 @@ void main() {
   test('native session keeps every cookie the app host sets', () async {
     handler = (request) async => request.url.path == '/api/usr/login'
         ? response(
-            {'resCd': '0', 'accessToken': 'native-secret-${++logins}'},
+            {
+              'resCd': '0',
+              'accessToken': 'native-secret-${++logins}',
+              'loginList': [
+                {'cId': 'tester', 'cPhone2': '01012345678'},
+              ],
+            },
             headers: {
               'set-cookie':
                   'JSESSIONID=native-cookie-secret; Path=/,SCOUTER=x1; Path=/',
@@ -841,7 +859,13 @@ void main() {
         if (request.url.path == '/api/usr/login') {
           started.complete();
           await release.future;
-          return response({'resCd': '0', 'accessToken': 'late-native-secret'});
+          return response({
+            'resCd': '0',
+            'accessToken': 'late-native-secret',
+            'loginList': [
+              {'cId': 'tester', 'cPhone2': '01012345678'},
+            ],
+          });
         }
         return null;
       };
@@ -859,6 +883,36 @@ void main() {
         isNull,
       );
       expect(portalCalls, 0);
+    },
+  );
+
+  test('cookie rotation preserves the collected member phone', () async {
+    await StandaloneApiService.fetchReportDetail('SYN1');
+    final scope = (await StandaloneAuthService.nativeCredentials())!;
+    final before = (await StandaloneAuthService.readNativeSession(scope))!;
+    expect(before.memberPhone, '01012345678');
+    await StandaloneAuthService.updateNativeCookies(
+      scope,
+      before,
+      'WMONID=rotated; Path=/',
+    );
+    final after = (await StandaloneAuthService.readNativeSession(scope))!;
+    expect(after.memberPhone, before.memberPhone);
+    expect(after.cookies['WMONID'], 'rotated');
+  });
+
+  test(
+    'corrupt stored native session is not silently replaced by login',
+    () async {
+      await secure.write(
+        key: StandaloneAuthService.nativeSessionStorageKey,
+        value: '{broken',
+      );
+      await expectLater(
+        StandaloneApiService.fetchReportDetail('SYN1'),
+        throwsA(isA<OfficialMemberInfoException>()),
+      );
+      expect(paths, isEmpty);
     },
   );
 

@@ -1,6 +1,19 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'server_error_message.dart';
+
+/// 회원 정보 손상·불일치는 네트워크 장애나 번호 결측으로 낮추지 않는다.
+class OfficialMemberInfoException implements Exception, UserFacingError {
+  const OfficialMemberInfoException();
+  @override
+  String get userMessage => '안전신문고 계정 정보를 확인하지 못해 조회를 멈췄어요. 다시 로그인해 주세요.';
+  @override
+  int? get httpStatus => null;
+  @override
+  String toString() => userMessage;
+}
+
 /// 공식 사이트 토큰과 서버 세션을 한 저장 단위로 묶는다. 로그에 출력하지 않는다.
 ///
 /// 포털 세션은 [cookieNames]을 다룬다. 2026-10-30 실측부터 포털 `/oauth/token` 이
@@ -16,6 +29,7 @@ class OfficialSession {
     this.expiresAt,
     this.allCookies = false,
     this.cookieExpiry = const {},
+    this.memberPhone,
   });
   final String token;
   final String username;
@@ -23,6 +37,29 @@ class OfficialSession {
   final int? expiresAt;
   final Map<String, String> cookies;
   final bool allCookies;
+
+  /// 앱용 암호화 세션에만 저장. null=미수집, ''=로그인에서 결측 확인.
+  /// 포털 세션·설정 번호와 공유하지 않는다.
+  final String? memberPhone;
+
+  static bool _validPhone(String value) =>
+      value.isEmpty || RegExp(r'^\+?[0-9]{7,15}$').hasMatch(value);
+
+  /// 계정은 대소문자·공백까지 정확히 일치해야 한다. 값을 보정하지 않는다.
+  static String phoneFromLogin(Map<String, dynamic> body, String username) {
+    final rows = body['loginList'];
+    if (rows is! List || rows.length != 1 || rows.single is! Map) {
+      throw const OfficialMemberInfoException();
+    }
+    final member = rows.single as Map;
+    if (member['cId'] != username) throw const OfficialMemberInfoException();
+    final phone = member['cPhone2'];
+    if (phone == null) return '';
+    if (phone is! String || !_validPhone(phone)) {
+      throw const OfficialMemberInfoException();
+    }
+    return phone;
+  }
 
   /// 쿠키별 만료 시각(epoch ms). `Max-Age`/`Expires`가 없던 쿠키(세션 쿠키)는 없다.
   /// 만료된 쿠키는 보내지 않는다. Path·Domain 은 보존하지 않는다(한 주소에만 보내므로).
@@ -154,18 +191,24 @@ class OfficialSession {
     'epoch': epoch,
     'expires_at': expiresAt,
     'cookies': cookies,
+    if (allCookies && memberPhone != null) 'member_phone': memberPhone,
     if (cookieExpiry.isNotEmpty) 'cookie_expiry': cookieExpiry,
   });
   static OfficialSession? decode(String? raw, {bool allCookies = false}) {
     try {
       final m = jsonDecode(raw!) as Map;
       final cookies = (m['cookies'] as Map).cast<String, String>();
+      final phone = allCookies ? m['member_phone'] : null;
+      if (phone != null && (phone is! String || !_validPhone(phone))) {
+        throw const OfficialMemberInfoException();
+      }
       return OfficialSession(
         token: m['token'] as String,
         username: m['username'] as String,
         epoch: m['epoch'] as String,
         expiresAt: m['expires_at'] as int?,
         allCookies: allCookies,
+        memberPhone: phone as String?,
         cookieExpiry: m['cookie_expiry'] is Map
             ? {
                 for (final e in (m['cookie_expiry'] as Map).entries)
@@ -180,6 +223,8 @@ class OfficialSession {
                   if (cookies[name] != null) name: cookies[name]!,
               },
       );
+    } on OfficialMemberInfoException {
+      rethrow;
     } catch (_) {
       return null;
     }

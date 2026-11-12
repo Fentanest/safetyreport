@@ -400,6 +400,10 @@ class SafepeopleApiService {
             epoch: scope.epoch,
             expiresAt: expiry,
             allCookies: true,
+            memberPhone: OfficialSession.phoneFromLogin(
+              response.body,
+              scope.username,
+            ),
             cookies: merged.cookies,
             cookieExpiry: merged.expiry,
           );

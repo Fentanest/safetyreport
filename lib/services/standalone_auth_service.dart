@@ -786,14 +786,16 @@ class StandaloneAuthService {
   static Future<OfficialSession?> readNativeSession(
     OfficialCredentialScope scope,
   ) async {
-    final session = OfficialSession.decode(
-      await _secureStorage.read(key: nativeSessionStorageKey),
-      allCookies: true,
-    );
+    final raw = await _secureStorage.read(key: nativeSessionStorageKey);
+    final session = OfficialSession.decode(raw, allCookies: true);
     await checkNativeScope(scope);
-    return session?.username == scope.username && session?.epoch == scope.epoch
-        ? session
-        : null;
+    if (raw != null &&
+        (session == null ||
+            session.username != scope.username ||
+            session.epoch != scope.epoch)) {
+      throw const OfficialMemberInfoException();
+    }
+    return session;
   }
 
   static Future<void> saveNativeSession(
@@ -835,6 +837,7 @@ class StandaloneAuthService {
         epoch: current.epoch,
         expiresAt: current.expiresAt,
         allCookies: true,
+        memberPhone: current.memberPhone,
         cookies: merged.cookies,
         cookieExpiry: merged.expiry,
       ).encode(),
