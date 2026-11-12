@@ -1272,3 +1272,33 @@ community.db 스키마 4는 source_journal.raw_event_json을 추가한다. 개�
 - F와 Provider 설정 활성화는 서로 다른 저장소 작업이다. completed phase의 대상 hash가 현재 저장된 공식 계정 설정과 맞기 전에는 `requireAccountChangeComplete`가 이전 설정 worker를 차단한다. restart 결과 조회/가져오기 후 재적용은 real DB admission 안에서 끝내며 Provider는 밖에서 DB를 재열어 읽거나 쓰지 않는다.
 - **completed 기록의 설정 수명:** `resetConfig`·재인증·가져오기는 completed target을 무조건 폐기하지 않는다. `prepareOfficialAccountChange`는 Provider의 이전 username/localReset 및 중앙 binding 유무와 독립적으로 디스크의 completed target과 후보를 비교한다. 다르면 같은 완료 작업의 재개가 아니라 새 변경으로 처리해 확인→백업→P/C/R/W/F를 거친다. 거절/백업 실패 전에는 이전 phase를 덮어쓰지 않는다. 같은 C로 반복 재로그인하는 경우도 이전 B target이 남아 있으면 이 경로로 복구하며, 성공한 C의 completed target은 C와 일치해야 한다. 미완료 pending/phase의 scope 검증과 F→설정 활성화 사이 target 비교는 그대로 유지한다.
 - 여러 SQLite 파일과 secure storage의 원자 commit을 주장하지 않는다. 백업/개인 phase/community 영수증은 부분 commit과 응답 유실을 구별하는 재시작 증거다. 불명확한 marker/receipt/session scope는 자동 성공으로 처리하지 않는다. 모든 DB 접근을 새 전역 파일 mutex로 막거나 사용자 기기의 원래 code 5 경로를 종단 확정한 변경도 아니다.
+
+## 2026-11-12 보완 첨부 칸 (코드 대조 정정)
+
+- 모바일 스키마는 19다. 기존 문서의 version 8·17~18 표기는 과거 설명이다. 복원 지원은 모바일 17~19, PC 6~7이다.
+- 변환 대상에 `보완_첨부사진 TEXT`, `보완_첨부파일 TEXT`를 추가한다. 각 칸은 줄바꿈으로 이은 주소이며 모든 보완 회차를 차수 순서로 모은다. 원본 `첨부사진`·`첨부파일`과 중복되는 주소는 제외한다. 완료 여부와 무관하게 응답에 있는 파일을 읽는다.
+- 18→19는 기존 행을 보존하고 두 칸을 NULL로 추가한다. 17 백업은 17→18→19 체인을 거친다. PC DB에 칸이 없으면 NULL로 가져오며, 값이 있으면 NULL·빈 문자열·줄바꿈을 그대로 보존한다. 모바일 백업·복원과 모드 전환 가져오기도 같은 경로다.
+- 저장 계약 `contracts/storage-contract.json`의 두 칸은 모바일 추가 열(`server: []`)이다. 배포가 중단된 PC의 스키마는 바꾸지 않는다. 모바일→PC 역변환은 보장 대상이 아니다(PROJECT_RULES 모바일 일원화 예외).
+- 파서 입력에는 저장된 앱용 envelope의 `native.detail.splmntList`에서 파일 목록을 따로 읽어 건넨다. 저장용 envelope·raw 해시·커뮤니티 전송 원문에는 필드를 추가하지 않는다. `ParsedReport`는 현 코드에 없고 공용 `Report` 모델이 파싱 결과다.
+- 사진 촬영 시각 추출·추정 금액은 계속 원본 사진 칸만 사용한다. 6개월 보존 기한과 동영상 토큰 해석은 기존 첨부와 같다. iOS/Darwin도 공용 Dart 스키마·변환 코드를 쓴다.
+- 기존 신고는 다음 상세 갱신 때 채워진다. 일괄 재조회는 추가하지 않았다. 필요 시 `보완횟수 > 0 AND 신고일 >= attachmentCutoff`를 세고 같은 조건의 ID를 기존 상세 갱신 대기열에 한 번 넣는 방법을 검토할 수 있다. 규모는 개인 DB의 보유 신고와 마지막 동기화 시점에 따라 다르다.
+
+
+## 2026-11-12 보완 제출 완료 상태 (D149, 코드 대조 정정)
+
+- 앱용 원본의 보완 제출 여부는 요약 `splmntCmptnYn` 기준이다(공식 앱과 같음, 2026-11-12 사용자 결정). `nativeSupplementCompletionFromEnvelope` 한 함수가 요약 값을 읽고, 파서의 명시적 인자 `nativeSupplementCompletion`으로 전달한다. 맵 복사·빈 값 채우기·`result.SPLMNT_CMPTN_YN` 덮어쓰기는 하지 않는다.
+- `normalizeNativeDetail`의 기존 차수·명시 값 불일치 거절은 유지한다. 보완 상세가 명시적으로 N/Y이고 요약과 다르면 `native_snapshot_changed`다. 요약 번호가 있으면 최신 차수와 대조하고, 기존처럼 번호 누락/빈값은 허용하되 상세·이력 최신 번호는 일치해야 한다. 로컬 실제 보완 표본104건은 세 번호가 모두 존재·일치했다.
+- 요약이 없는 옛 앱용 raw/호출 또는 요약값 null은 요약 없음으로 전달한다. 파서는 요약 Y/N을 우선 읽고, 없으면 상세의 명시 Y/N을 읽는다. 둘 다 없으면 요청 차수>0·답변 없음·C_NOW=0에서 기존 앱용 정책대로 보완요청/미응답 Y다. 두 명시값이 다르면 거절한다. 보완 이력 자체가 없는 신고는 보완요청을 만들지 않는다.
+- 직접 파싱 진입점은3곳, 원천 호출처는7개다: `SyncEngine.captureAndSaveDetail`(전체/증분/재수집, 개별/알림 큐, fresh raw backfill의3개 호출처), `DbOptimize.parseStoredResult`(저장 원본/새 조회2개), `RawBackfillRuntime._reportFromSnapshot`(보충/재캡처2개). 모두 한 추출 함수를 거친다. 기관코드 재사용의 답변 전용 합성 파싱1곳과 staging 합성 seed2곳은 native 원본 파싱 경로가 아니다.
+- 앱용 판정은 요약이 있으면 그 값, 없으면 상세의 명시값이 기준이며 Y는 처리중/미응답 N, N 또는 둘 다 없음은 보완요청/미응답 Y다(진행 중·답변 없음 조건). 기한 종료 여부는 앱용에 없어 기한과 관계없이 본다는2026-10-25 결정은 그대로다. 포털/PC 판정은 기존 두 필드가 모두 N인 조건을 유지한다. 답변·취하·이송은 기존 종결 우선이다.
+- 앱용 보완 완료 시각 표시는 `SPLMNT_CMPTN_DT`(사용자 자료 제출 시각)를 쓴다. 기존 화면 ‘응답 완료/완료 일시’와 공식 앱의 ‘보완완료 일시’ 의미에 맞춘 최소 교정이며 기관의 최종 처리 시각이 아니다. 포털/PC의 기존 FNSH_DT 표시는 이 작업에서 바꾸지 않는다. 앱용 차량·장소 갱신도 같은 읽기 우선순위를 쓰되 기존 완료시각 존재·N이 아닌 조건은 유지한다.
+- raw 내용·해시는 불변이다. 서버 파서는 raw[result]를 독립 파싱한다(`safetyreport-community-parser/parse_report.py:96`). 이번 미답변 진행 건은 보완요청·처리중 모두 eligible=false여서 공유 이벤트/지도·통계에 영향없다(`contracts/community-ingest/observation.md:45`, parser `community_adapter.py:10`). 서버 코드 미수정.
+- 종결여부 N인 기존 보완요청 건은 다음 정상 동기화의 상세 대상이며 같은 요약 입력으로 바로잡힌다. 일괄 재조회·파서 세대 변경은 추가하지 않는다.
+
+
+### 요약이 없는 실제 호출 경계 (D149 최종 읽기 우선순위)
+
+- 요약 번호의 누락/빈값과 **요약 완료값의 부재는 다르다**. 전자는 기존 native 차수 검증이 허용하며, 완료 Y/N이 있으면 그 요약 값을 읽는다. 이 경우를 상세 값으로 대신하지 않는다.
+- 저장된 옛 앱용 raw의 native 요약/완료값이 없거나, `parseStoredResult` 같은 함수가 envelope 없이 호출되면 이름 있는 요약 입력은 null이다. 앱용 표식이 있는 파서는 상세의 명시 Y/N을 읽고, 둘 다 없으면 기존의 보완 중 규칙을 쓴다. 원래 두 인자만 받던 파서 호출도 같은 동작을 보존한다.
+- 포털 보강/PC raw에는 native 요약이 없지만 앱용 표식도 없으므로 **기존 포털 두 플래그 규칙**을 적용한다. 앱용 우선순위를 포털 입력에 섞지 않는다.
+- API 수집의 기존 완전성 검증도 유지한다. 예를 들어 상세 N·요약 null인 fresh native 응답은 기존 `native_snapshot_changed` 판정/포털 보강 대상인 합성 계약이 있다. 파싱 단계의 옛 raw 읽기 우선순위 때문에 이 기존 수집 검증을 몰래 완화하지 않는다. 두 명시 값이 충돌하는 parser 직접 호출도 같은 오류로 거절한다.

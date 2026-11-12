@@ -1,3 +1,4 @@
+import 'native_compatibility.dart';
 import '../models/report.dart';
 import 'report_category.dart' as report_category;
 import 'fine_estimate.dart' as fine_estimate;
@@ -187,14 +188,46 @@ int extractFineAmount(String fineInfo, [Map<String, dynamic>? record]) =>
 
 // ── parse_json_details 이식 ──────────────────────────────────────────────────
 
+/// 앱용 제출 여부의 읽기 우선순위. 맵을 고치거나 값을 채우지 않는다.
+Object? _nativeSubmissionFlag({
+  required String? summary,
+  required Object? detail,
+}) {
+  if (!['Y', 'N', null].contains(summary)) {
+    throw const NativeCompatibilityException(
+      'native_supplement_status_unverified',
+    );
+  }
+  if (summary != null) {
+    if (detail != null && detail != summary) {
+      throw const NativeCompatibilityException('native_snapshot_changed');
+    }
+    return summary;
+  }
+  // 요약이 없는 옛 raw/호출은 전용 상세의 명시값을 읽는다. 둘 다 없으면 미상(null).
+  return detail;
+}
+
 /// 안전신문고 상세 API 응답 JSON을 Report 객체로 파싱.
 /// [cNo]: 안전신문고 C_NO (내부 ID)
 /// [listData]: 목록 API 항목 (STTEMNT_NO, C_A_TITLE, C_DATE, STSFDG_SCORE)
-/// [detailData]: 상세 API 응답 전체
+/// [detailData]: 상세 API 응답의 result.
+/// [nativeSupplementCompletion]: 앱용 보완 제출 여부. 공식 앱과 같은 요약 splmntCmptnYn 기준(2026-11-12 사용자 결정).
+/// 요약이 없으면 상세의 명시 Y/N을 읽고, 둘 다 없으면 기존 정책대로 보완 중으로 본다.
+/// [supplementFiles]: 원본 envelope에서 따로 읽은 보완 첨부. 저장 원본은 바꾸지 않는다.
 Report parseJsonToReport(
   Map<String, dynamic> listData,
-  Map<String, dynamic> detailData,
-) {
+  Map<String, dynamic> detailData, {
+  String? nativeSupplementCompletion,
+  List<Map<String, dynamic>> supplementFiles = const [],
+}) {
+  final nativeResult = detailData.containsKey('STTEMNT_IMAGE_URL_ORG');
+  final nativeSubmission = nativeResult
+      ? _nativeSubmissionFlag(
+          summary: nativeSupplementCompletion,
+          detail: detailData['SPLMNT_CMPTN_YN'],
+        )
+      : null;
   final cNo =
       detailData['C_NO']?.toString() ?? listData['C_NO']?.toString() ?? '';
 
@@ -249,7 +282,9 @@ Report parseJsonToReport(
 
   // 보완 완료 시 신고 정보 갱신
   if ((detailData['SPLMNT_CMPTN_DT'] != null) &&
-      (detailData['SPLMNT_CMPTN_YN'] as String?) != 'N') {
+      (nativeResult
+          ? (nativeSubmission as String?) != 'N'
+          : (detailData['SPLMNT_CMPTN_YN'] as String?) != 'N')) {
     if (detailData['SPLMNT_VHRNO'] != null) {
       carNumber = (detailData['SPLMNT_VHRNO'] as String).replaceAll(
         RegExp(r'\s+'),
@@ -301,16 +336,15 @@ Report parseJsonToReport(
   }
   final answersList = detailData['answers'] as List? ?? [];
   // 앱용 원본에는 보완 기한 종료 여부(SPLMNT_FNSH_YN)가 없어 null 이다. 2026-10-25 사용자 결정: 앱용 원본은 기한과 관계없이
-  // 보완 중으로 보고, 완료 플래그도 'Y' 가 아니면 미완료로 본다. 포털·PC 원본은 PC 파서와 같은 규칙('N' 만)을 그대로 쓴다.
+  // 보완 중으로 본다. 요약 입력을 우선 읽고, 없으면 상세 명시값을 읽는다(2026-11-12 사용자 결정).
+  // 포털·PC 원본은 기존 두 값이 모두 N일 때의 규칙을 그대로 쓴다.
   // 앱용 원본 표시는 safepeople_adapter 만 넣는 `STTEMNT_IMAGE_URL_ORG` 열이다.
-  final nativeResult = detailData.containsKey('STTEMNT_IMAGE_URL_ORG');
   final splmntOpen =
       splmntDmndNo > 0 &&
       answersList.isEmpty &&
       cNow == 0 &&
       (nativeResult
-          ? detailData['SPLMNT_FNSH_YN'] != 'Y' &&
-                detailData['SPLMNT_CMPTN_YN'] != 'Y'
+          ? nativeSubmission != 'Y'
           : detailData['SPLMNT_FNSH_YN'] == 'N' &&
                 detailData['SPLMNT_CMPTN_YN'] == 'N');
 
@@ -508,6 +542,28 @@ Report parseJsonToReport(
     }
   }
 
+  final supplementImages = <String>[];
+  final supplementOthers = <String>[];
+  final seenAttachments = {
+    ...imgLinks,
+    ...otherLinks,
+    if (mapImage.isNotEmpty) mapImage,
+  };
+  for (final file in supplementFiles) {
+    final url = file['FILE_URL'] as String? ?? '';
+    if (url.isEmpty || !seenAttachments.add(url)) continue;
+    final name = (file['ORGINL_FILE_NM'] ?? '').toString().toLowerCase();
+    final ext = name.isNotEmpty
+        ? name.split('.').last
+        : Uri.tryParse(url)?.path.split('.').last.toLowerCase();
+    if (['1', '3', '8'].contains('${file['FILE_TY'] ?? ''}') ||
+        ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp'].contains(ext)) {
+      supplementImages.add(url);
+    } else {
+      supplementOthers.add(url);
+    }
+  }
+
   // ── 제목/신고번호 ─────────────────────────────────────────────────────────
   final titleRaw =
       (detailData['C_A_TITLE'] ?? listData['C_A_TITLE'] ?? '') as String;
@@ -545,6 +601,7 @@ Report parseJsonToReport(
   final supplementSummary = _summarizeLastSupplementFromJson(
     detailData,
     closedState: processingStatus != '보완요청',
+    nativeSupplementCompletion: nativeSupplementCompletion,
   );
 
   // 분류용 원시 코드. 정규화(대문자·두 자리·빈 값은 null)만 하고 분류 자체는 하지 않는다.
@@ -579,6 +636,8 @@ Report parseJsonToReport(
     processContent: processingContent,
     attachedPhotos: imgLinks.join('\n'),
     attachedFiles: otherLinks.join('\n'),
+    supplementPhotos: supplementImages.join('\n'),
+    supplementFiles: supplementOthers.join('\n'),
     mapImage: mapImage,
     pollStatus: pollStatus,
     processingFinish: processingFinish,
@@ -642,6 +701,7 @@ String _formatSupplementEpoch(dynamic epoch) {
 _SupplementSummary _summarizeLastSupplementFromJson(
   Map<String, dynamic> detailData, {
   bool closedState = false,
+  String? nativeSupplementCompletion,
 }) {
   int dmndNo = 0;
   final raw = detailData['SPLMNT_DMND_NO'];
@@ -659,12 +719,22 @@ _SupplementSummary _summarizeLastSupplementFromJson(
 
   final requester = (detailData['SPLMNT_RQSTR'] ?? '').toString().trim();
   final requestedAt = _formatSupplementEpoch(detailData['SPLMNT_DMND_DT']);
-  final completedAt = _formatSupplementEpoch(detailData['SPLMNT_FNSH_DT']);
+  final nativeResult = detailData.containsKey('STTEMNT_IMAGE_URL_ORG');
+  // 앱용 이력의 완료 시각은 사용자가 보완 자료를 제출한 시각이다. 포털/PC 표시는 그대로 둔다.
+  final completedAt = _formatSupplementEpoch(
+    detailData[nativeResult ? 'SPLMNT_CMPTN_DT' : 'SPLMNT_FNSH_DT'],
+  );
   final content = dmndContents.trim();
 
-  final isOpenRaw =
-      detailData['SPLMNT_FNSH_YN'] == 'N' &&
-      detailData['SPLMNT_CMPTN_YN'] == 'N';
+  // 처리상태의 앱용 미완료 규칙과 같은 입력을 쓴다. 기한을 모르는 null도 보완 중이다.
+  final isOpenRaw = nativeResult
+      ? _nativeSubmissionFlag(
+              summary: nativeSupplementCompletion,
+              detail: detailData['SPLMNT_CMPTN_YN'],
+            ) !=
+            'Y'
+      : detailData['SPLMNT_FNSH_YN'] == 'N' &&
+            detailData['SPLMNT_CMPTN_YN'] == 'N';
   final isOpen = isOpenRaw && !closedState;
   final opinion = isOpen
       ? ''

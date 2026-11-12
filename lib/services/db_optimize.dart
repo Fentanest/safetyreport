@@ -24,6 +24,7 @@
 // 취소 수단 없음. 앱 종료 뒤에는 메타 커서부터 이어서 한다. 크롤(수동 동기화·알림 동기화)과는
 // `blocksSync` 로 순서를 맞춘다(실제로 처리하는 동안의 시작 요청만 대기열 뒤에 붙는다).
 // 크롤링 상태 UI(크롤 창의 진행/중지 버튼, 크롤 run 상태)에는 넣지 않는다.
+import 'safepeople_adapter.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -645,10 +646,18 @@ class DbOptimize {
     return (envelope: null, outcome: 'retryable', note: lastNote);
   }
 
-  static Report? parseStoredResult(String reportId, Map<String, dynamic> result) {
+  static Report? parseStoredResult(
+    String reportId,
+    Map<String, dynamic> result, {
+    Map<String, dynamic>? envelope,
+  }) {
     try {
       // 파서 입력은 지금처럼 `result` 이다. 목록 값은 상세에서 읽는다(재파싱은 목록 열을 쓰지 않음).
-      return parseJsonToReport(const {}, result);
+      return parseJsonToReport(
+        const {}, result,
+        nativeSupplementCompletion: nativeSupplementCompletionFromEnvelope(envelope),
+        supplementFiles: supplementAttachmentFiles(envelope),
+      );
     } catch (e) {
       DbOptimizeState.appendLog('$reportId 건너뜀(parse_failed: ${e.runtimeType})');
       return null;
@@ -1057,7 +1066,7 @@ class DbOptimize {
           recordResolved(reportId);
           return 'resolved';
         }
-        final report = parseStoredResult(reportId, result);
+        final report = parseStoredResult(reportId, result, envelope: envelope);
         if (report == null) {
           tally(skipped: 'parse_failed');
           recordResolved(reportId);
@@ -1155,7 +1164,7 @@ class DbOptimize {
         recordResolved(reportId);
         return 'resolved';
       }
-      final report = parseStoredResult(reportId, result);
+      final report = parseStoredResult(reportId, result, envelope: data);
       if (report == null) {
         tally(skipped: 'parse_failed');
         recordResolved(reportId);
