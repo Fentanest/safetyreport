@@ -27,7 +27,7 @@ Host 없이 기존 helper를 쓰는 화면·시험은 messenger별 독립 큐를
 - 정보의 `isInfoRelevant`가 표시 직전 false면 생략한다. 동기화 안내는 원래 화면·동기화 상태, 계정 안내는 noticeSerial/phase/문구를 확인한다.
 - 그 notice의 추적된 action callback, 실제 scene에 나왔던 notice의 swipe/dismiss, 앱 handle의 명시 close, 정상 표시 뒤 duration 만료는 완료다. 이를 다시 넣지 않는다. SDK의 닫기 사유 열거값만으로 아직 그려지지 않은 다른 오류를 사용자가 확인했다고 치지 않는다.
 - **오류·경고에 밀린 일반 안내는 오류 뒤에 다시 보인다**(2026-11-13, 앞선 "밀리면 끝난다" 규칙을 바꿈). 오류가 오면 떠 있던 안내를 SDK에서 거두고 오류 줄 바로 뒤, 다른 대기 안내 앞에 되돌려 놓는다. 다시 보일 때는 지정 시간에서 이미 본 시간을 뺀 나머지만 보인다. 다시 보이지 않는 경우: 이미 지정 시간을 다 본 안내, 그 사이 같은 키로 새 안내가 와서 바뀐 옛 안내, `close()`로 닫힌 안내, 주인 화면이 없어져 `isInfoRelevant`가 false인 안내, 명시 교체(`hideCurrent`)로 밀린 안내. 이 항목을 되돌리려면 `_Attempt.replayInfo` 설정 두 곳(`add`, `_observe`)과 `_replaysInfo`를 없앤다.
-- 외부 hide/remove/clear나 표시 대상 소실로 오류·경고가 일찍 지워졌으면 같은 객체 한 건만 다시 넣는다. '보았다'의 기준은 임의 유예시간이 아니라 그 안내에 지정된 duration 전체다. Offstage가 아닌 실제 렌더 Scaffold에 완전히 펼쳐진 marker가 foreground에 붙어 있던 시간만 누적한다. 시간은 프레임이 없어도 흐르는 단조 시계(`package:clock`의 Stopwatch, 시험은 가짜 시간으로 주입) 하나로 `visibleSince`와 "지금"을 함께 읽는다. 프레임 시각은 "이 프레임에 합성됐다"는 식별에만 쓴다. 다시 넘길 때는 지정 시간에서 이미 누적한 노출을 뺀 나머지만 SDK에 준다. pause·미표시 구간은 세지 않는다. Scaffold 자체가 없는 구간은 정보도 넘기지 않고 기다리며, 이미 넘겼던 안내도 돌아온 표시 대상에서 유효성을 다시 확인한다.
+- 외부 hide/remove/clear나 표시 대상 소실로 오류·경고가 일찍 지워졌으면 같은 객체 한 건만 다시 넣는다. '보았다'의 기준은 임의 유예시간이 아니라 그 안내에 지정된 duration 전체다. Offstage가 아닌 실제 렌더 Scaffold에 완전히 펼쳐진 marker가 foreground에 붙어 있던 시간만 누적한다. 시간은 프레임이 없어도 흐르고 시스템 시각 보정에 영향받지 않는 `dart:core` `Stopwatch`(프로세스 하나, 시험은 `debugSrSnackElapsed`로 가짜 시간에 연결) 하나로 `visibleSince`와 "지금"을 함께 읽는다. 프레임 시각은 "이 프레임에 합성됐다"는 식별에만 쓴다. 다시 넘길 때는 지정 시간에서 이미 누적한 노출을 뺀 나머지만 SDK에 준다. pause·미표시 구간은 세지 않는다. Scaffold 자체가 없는 구간은 정보도 넘기지 않고 기다리며, 이미 넘겼던 안내도 돌아온 표시 대상에서 유효성을 다시 확인한다.
 
 ## closed 외의 실제 관측
 

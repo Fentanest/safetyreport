@@ -76,4 +76,39 @@ void main() {
       },
     );
   });
+
+  testWidgets(
+    'exposure follows the elapsed source only: a wall-clock jump is not time shown',
+    (tester) async {
+      // The elapsed source is independent of the (fake) wall clock that the
+      // SDK timer and the frames use.
+      var shownFor = Duration.zero;
+      final saved = debugSrSnackElapsed;
+      debugSrSnackElapsed = () => shownFor;
+      addTearDown(() => debugSrSnackElapsed = saved);
+      final owner = SrSnackOwner();
+      addTearDown(owner.dispose);
+      final key = GlobalKey<ScaffoldMessengerState>();
+      final nav = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(app(owner, key, nav));
+      var shown = 0;
+      final handle = showSrSnackBarOn(
+        key.currentState!,
+        errorSnack('boom', const Duration(seconds: 8), () => shown++),
+        kind: SrSnackKind.error,
+      );
+      await pumpFor(tester, const Duration(seconds: 1));
+      shownFor = const Duration(seconds: 1); // 1s really shown
+      // The system time is corrected 1 hour forward: the SDK timer fires, but
+      // only ~1s of it was ever shown.
+      await tester.binding.delayed(const Duration(hours: 1));
+      await pumpFor(tester, const Duration(seconds: 1));
+      var ended = false;
+      handle.closed.then((_) => ended = true);
+      await tester.pump();
+      expect(ended, isFalse, reason: 'a time correction is not exposure');
+      expect(find.text('boom'), findsOneWidget);
+      expect(shown, 2);
+    },
+  );
 }

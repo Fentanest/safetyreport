@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/rendering.dart';
@@ -154,6 +153,18 @@ void hideSrSnackInfo(BuildContext context) {
 }
 
 final _queues = Expando<_SnackQueue>();
+
+/// Exposure is measured on the process' monotonic [Stopwatch], which keeps
+/// running while the display idles and ignores wall-clock corrections. Frame
+/// timestamps stop when no frame is made (this module makes none for a still
+/// notice), so they cannot time one. Tests replace the source with their fake
+/// time through [debugSrSnackElapsed]; they never wait for real time.
+final Stopwatch _monotonic = Stopwatch()..start();
+
+@visibleForTesting
+Duration Function()? debugSrSnackElapsed;
+
+Duration _elapsed() => (debugSrSnackElapsed ?? () => _monotonic.elapsed)();
 
 /// Keep our pending notices outside ScaffoldMessenger so urgent notices can
 /// overtake information without deleting an earlier error from its FIFO queue.
@@ -529,12 +540,6 @@ SnackBar _observed(
 class _SnackQueue with WidgetsBindingObserver {
   _SnackQueue(this._messenger);
   ScaffoldMessengerState? _messenger;
-
-  /// Exposure is measured on one monotonic clock that keeps running while the
-  /// display idles. Frame timestamps stop when no frame is made, which this
-  /// module avoids on purpose, so they cannot time a still notice. Tests drive
-  /// it with `package:clock` (`withClock` / fake async), not real waiting.
-  final Stopwatch _clock = clock.stopwatch()..start();
   bool _persistent = false;
   bool _disposed = false;
   bool _watchingLifecycle = false;
@@ -814,7 +819,7 @@ class _SnackQueue with WidgetsBindingObserver {
   }
 
   void _exposure(_Attempt attempt, {required bool visible}) {
-    final now = _clock.elapsed;
+    final now = _elapsed();
     final since = attempt.visibleSince;
     if (since != null && now >= since) attempt.notice.exposure += now - since;
     attempt.visibleSince = visible && _foreground ? now : null;
