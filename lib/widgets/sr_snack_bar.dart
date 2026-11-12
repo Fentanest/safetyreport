@@ -29,6 +29,8 @@ SnackBar srSnackBar(
         : _IconRow(icon: icon, color: foreground, child: text),
     backgroundColor: background,
     duration: duration ?? const Duration(milliseconds: 4000),
+    // Flutter 3.38+ keeps action snacks open unless persist is explicit.
+    persist: false,
     action: action == null || foreground == null
         ? action
         : SnackBarAction(
@@ -40,7 +42,8 @@ SnackBar srSnackBar(
 }
 
 /// [context] 의 ScaffoldMessenger 에 [srSnackBar] 를 띄운다. messenger 가 없으면 아무것도 하지 않는다.
-/// [hideCurrent] 가 참이면 떠 있는 SnackBar 를 먼저 닫는다.
+/// 오류·경고는 정보 안내보다 먼저 표시한다. 오류·경고끼리는 도착 순서를 지킨다.
+/// [hideCurrent] 는 앞의 정보 안내를 닫고 새 안내를 표시한다.
 void showSrSnack(
   BuildContext context,
   String message, {
@@ -73,8 +76,7 @@ void showSrSnackOn(
   IconData? icon,
   bool hideCurrent = false,
 }) {
-  if (hideCurrent) messenger.hideCurrentSnackBar();
-  messenger.showSnackBar(
+  (_queues[messenger] ??= _SnackQueue(messenger)).add(
     srSnackBar(
       message,
       kind: kind,
@@ -82,7 +84,45 @@ void showSrSnackOn(
       action: action,
       icon: icon,
     ),
+    urgent: kind == SrSnackKind.error || kind == SrSnackKind.warning,
+    replaceInfo: hideCurrent,
   );
+}
+
+final _queues = Expando<_SnackQueue>();
+
+/// Keep our pending notices outside ScaffoldMessenger so urgent notices can
+/// overtake information without deleting an earlier error from its FIFO queue.
+class _SnackQueue {
+  _SnackQueue(this.messenger);
+  final ScaffoldMessengerState messenger;
+  final _pending = <({SnackBar snack, bool urgent})>[];
+  ({SnackBar snack, bool urgent})? _current;
+
+  void add(SnackBar snack, {required bool urgent, required bool replaceInfo}) {
+    final notice = (snack: snack, urgent: urgent);
+    if (urgent) {
+      final firstInfo = _pending.indexWhere((n) => !n.urgent);
+      _pending.insert(firstInfo < 0 ? _pending.length : firstInfo, notice);
+    } else {
+      _pending.add(notice);
+    }
+    if (_current != null && !_current!.urgent && (urgent || replaceInfo)) {
+      // Close without an exit animation: a refusal must be visible now.
+      messenger.removeCurrentSnackBar();
+    }
+    _showNext();
+  }
+
+  void _showNext() {
+    if (_current != null || _pending.isEmpty || !messenger.mounted) return;
+    final notice = _pending.removeAt(0);
+    _current = notice;
+    messenger.showSnackBar(notice.snack).closed.then((_) {
+      _current = null;
+      _showNext();
+    });
+  }
 }
 
 class _IconRow extends StatelessWidget {
@@ -90,7 +130,11 @@ class _IconRow extends StatelessWidget {
   final Color? color;
   final Widget child;
 
-  const _IconRow({required this.icon, required this.color, required this.child});
+  const _IconRow({
+    required this.icon,
+    required this.color,
+    required this.child,
+  });
 
   @override
   Widget build(BuildContext context) {
