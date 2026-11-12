@@ -8,6 +8,7 @@ import 'package:safetyreport/services/photo_capture_time.dart';
 import 'package:safetyreport/services/safepeople_api_service.dart';
 import 'package:safetyreport/services/safepeople_client_identity.dart';
 import 'package:safetyreport/services/standalone_api_service.dart';
+import 'package:safetyreport/services/server_error_message.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -17,23 +18,42 @@ void main() {
     SafepeopleApiService.httpClientFactoryForTest = null;
   });
   test(
+    'support wait reaches Exception-only handlers with a user message',
+    () async {
+      Exception? caught;
+      try {
+        await SafepeopleApiService.officialFileHeaders(
+          Uri.parse('https://m.safetyreport.go.kr/fileDown/photo.jpg'),
+        );
+      } on Exception catch (error) {
+        caught = error;
+      }
+      expect(caught, isA<OfficialIosIdentityPending>());
+      expect(
+        userErrorMessage(caught!, fallback: 'fallback'),
+        caught.toString(),
+      );
+      expect(caught.toString(), '이 기기에서는 안전신문고 연결을 아직 지원하지 않아요.');
+    },
+  );
+  test(
     'iOS identity builders stop instead of emitting Android or anonymous identity',
     () async {
       expect(
         () => SafepeopleClientIdentity.fileHeaders(''),
-        throwsUnsupportedError,
+        throwsA(isA<OfficialIosIdentityPending>()),
       );
       expect(
         () => SafepeopleClientIdentity.jsonHeaders(''),
-        throwsUnsupportedError,
+        throwsA(isA<OfficialIosIdentityPending>()),
       );
       expect(
         () => SafepeopleClientIdentity.body('api/singo/mySingoList', {}),
-        throwsUnsupportedError,
+        throwsA(isA<OfficialIosIdentityPending>()),
       );
       await expectLater(
         SafepeopleClientIdentity.head(),
-        throwsUnsupportedError,
+        throwsA(isA<OfficialIosIdentityPending>()),
       );
     },
   );
@@ -56,23 +76,23 @@ void main() {
         SafepeopleApiService.httpClientFactoryForTest = () => client;
         await expectLater(
           SafepeopleApiService.officialFileHeaders(uri),
-          throwsUnsupportedError,
+          throwsA(isA<OfficialIosIdentityPending>()),
         );
         await expectLater(
           SafepeopleApiService.openAttachment(uri, client),
-          throwsUnsupportedError,
+          throwsA(isA<OfficialIosIdentityPending>()),
         );
         await expectLater(
           SafepeopleApiService.fetchAttachment(uri),
-          throwsUnsupportedError,
+          throwsA(isA<OfficialIosIdentityPending>()),
         );
         await expectLater(
           StandaloneApiService.fetchOfficialAttachment(uri),
-          throwsUnsupportedError,
+          throwsA(isA<OfficialIosIdentityPending>()),
         );
         await expectLater(
           fetchCaptureTime(uri.toString(), client: client),
-          throwsUnsupportedError,
+          throwsA(isA<OfficialIosIdentityPending>()),
         );
         await expectLater(
           AttachmentCache.fetch(
@@ -83,7 +103,7 @@ void main() {
             isCancelled: () => false,
             clientFactory: () => client,
           ),
-          throwsUnsupportedError,
+          throwsA(isA<OfficialIosIdentityPending>()),
         );
         expect(sent, 0);
         client.close();
@@ -104,7 +124,7 @@ void main() {
           'synthetic',
           previous: () async => null,
         ),
-        throwsUnsupportedError,
+        throwsA(isA<OfficialIosIdentityPending>()),
       );
       expect(sent, 0);
     },

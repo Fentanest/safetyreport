@@ -85,7 +85,10 @@ void main() {
   });
 
   test('iOS does not reuse Android official app identity', () async {
-    await expectLater(SafepeopleClientIdentity.head(), throwsUnsupportedError);
+    await expectLater(
+      SafepeopleClientIdentity.head(),
+      throwsA(isA<OfficialIosIdentityPending>()),
+    );
   });
 
   test('cold and warm callbacks consume the shared inbox once', () async {

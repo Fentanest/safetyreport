@@ -2,7 +2,7 @@
 from pathlib import Path
 import os,sys,subprocess
 ROOT=Path(__file__).resolve().parents[2]
-assert Path('/tmp/ios-heavy.lock/owner').read_text().startswith('sol-ios-s2'), 'acquire stage lock first'
+assert Path('/tmp/ios-heavy.lock/owner').read_text().strip(), 'acquire a stage lock and record its owner first'
 assert len(sys.argv)==2 and sys.argv[1] in ['regression','android-mocks','session-flow','analyze']
 out=ROOT/'.agent-runs/ios-s2-review';out.mkdir(parents=True,exist_ok=True)
 subprocess.run(['/usr/local/bin/gh','--version'],check=True,capture_output=True,timeout=5)

@@ -3,9 +3,17 @@
 // 공식 앱이 업데이트되면 이 파일의 값만 바꾼다.
 import 'dart:io';
 import 'app_platform_capabilities.dart';
+import 'server_error_message.dart';
 
-class OfficialIosIdentityPending extends UnsupportedError {
-  OfficialIosIdentityPending() : super('이 기기에서는 안전신문고 연결을 아직 지원하지 않아요.');
+/// Expected platform capability wait, handled by Exception/UI boundaries.
+class OfficialIosIdentityPending implements Exception, UserFacingError {
+  final String message = '이 기기에서는 안전신문고 연결을 아직 지원하지 않아요.';
+  @override
+  String get userMessage => message;
+  @override
+  int? get httpStatus => null;
+  @override
+  String toString() => message;
 }
 
 class SafepeopleClientIdentity {
