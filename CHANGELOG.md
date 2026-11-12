@@ -1,3 +1,9 @@
+## 2026-11-12 — IOS-S1 r7 iOS 검증 완료
+
+- 과부하 확인 뒤 총괄이 조정한 iOS 범위로 검증을 재개했다. Mac에서 Linux CI 전체를 반복하지 않고, load 확인 후 각 단계를 하나씩 실행했다.
+- handler 예외 뒤 admission 재개·다음 실제 close와 등록 충돌 거절을 Mac host/제품 DB에서 확인했다. host 회귀를 추가하고 제품 회귀의 root-zone 단언 위치를 바로잡았다.
+- 최종 host64파일440개, 제품 generated88+core12, FULL VFS3개, 두 engine2개, close 전후 실제 SIGKILL2개, iPhone/iPad Demo 대시보드가 모두 통과했다. 최종 analyze 지적0. 결과와 중간 fixture 실패는 r7 검수 문서에 보존했다. Android/Linux 판정은 총괄의 별도 CI 범위다. push·실기기·서명 없음.
+
 ## 2026-11-12 — IOS-S1 r7 dev 병합 준비 (검증 중단)
 
 - iOS 저장소 브랜치에 2.7.2까지의 dev를 병합하고 양쪽 변경 이력과 공통 테스트 설정을 보존했다.

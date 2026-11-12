@@ -257,3 +257,64 @@ FFI 공개 API 자체는 남아 있다. 미래에 직접 호출하면 읽기/쓰
 대기 driver는 `blocked` 문자열만 확인해 monitor_timeout(82)을 놓쳤다. 잘못 이어진 perf까지 포함해 결과를 보존하며 향후에는 guard의 종료코드를 직접 받아 비정상 종료 시 후속 발주를 막아야 한다. 작업자 대기 driver 2개와 monitor를 종료하고 **자신이 시작한 process group93017/83531에만 SIGTERM**했다. 다른 에이전트/daemon/기기는 건드리지 않았다. 재부팅·공용 프로세스 조작·실기기·서명·push 없음. 비교용으로 만든 깨끗한 r7-dev worktree만 정리했다.
 
 **판정: blocked.** 사용자의 Mac 재차 막힘 중단 조건에 따라 무거운 시험을 더 실행하지 않는다. 병합 자체와 수정 커밋은 있으나 dev 병합 준비 완료가 아니다. 재개 시 먼저 호스트 상태를 확인하고, 전체 test를 실제 끝까지 완료 및 dev 실패 대조, 누락된 모든 r7 단계, 최종 analyze를 수행해야 한다. r6 Sonnet pass를 r7 변경/미실행 검증의 승인으로 확대하지 않는다. `.team` ledger/decisions/HANDOFF는 수정하지 않았다.
+
+
+## r7 iOS 한정 재개 — 완료 (2026-11-12, 시험 HEAD a147cd38)
+
+**이 절이 직전 r7 blocked 판정과 재개 지침을 대체한다.** 총괄의 11:22 KST 확인/범위 변경을 반영했다. 당시 U 프로세스0·gh 정상·Paseo health200·메모리 여유55%였고 load14/66/72(CPU8)였으므로, 직전 ps 지연/일시 U를 재발한 영구 정지로 확정하지 않는다. 재개 후에는 Linux CI 전체를 Mac에서 돌리지 않았다. 이전 Mac 실행의 753 실패/기존 skip/미완료 집계는 Android·Linux 회귀 판정 근거에서 제외한다. `0ce7e73a`의 Linux CI는 총괄이 Linux PC에서 수행하는 별도 판정이며, 여기서는 그 결과를 대신 주장하지 않는다.
+
+### 재개 방식과 코드 범위
+
+- 각 단계 전에 `uptime`과 load1<8을 확인하고 하나씩 실행했다. 중간 gh5초 카나리아를 유지했다. ps 지연은 중단 조건에서 제외하고, gh5초 실패 또는 자신의 프로세스가 SIGKILL 후60초 넘게 잔류할 때만 Mac 정지로 판단하도록 로컬 guard를 바꿨다.
+- 시뮬레이터 부팅 직후 load가 크게 상승했지만 시험을 시작하지 않고 기다렸다. S1의 두 시뮬레이터를 동시에 켜지 않고 iPad→iPhone 순서로 사용했으며 끝나면 각각 내렸다. 시스템 서비스·다른 작업자·daemon은 건드리지 않았다.
+- Flutter 시험에 `--concurrency=2`를 지정했다. host는 실제2로 실행한다. Flutter3.47.5는 integration test에서 이 옵션을 지원하지 않아 무시한다는 안내를 출력했다. 한 기기/한 실행만 유지했고 XCTest도 `-parallel-testing-enabled NO`다.
+- `3012f18b`: 실제 Darwin listener/native admission barrier를 사용하는 Mac host 회귀2개와 Demo 캡처 concurrency 인자. `a147cd38`: root-zone drain callback에서는 경로를 기록하고 같은 경로 단언을 test zone에서 수행하도록 회귀를 정정했다. **0ce7e73a 뒤 제품 Dart/native/Android/iOS 코드는 변경하지 않았다.** 추가 변경 파일은 테스트2개·캡처 도구1개뿐이다. 등록 실패만 latch하는 P3-A 제품 수정은 기존 `7d22da12`다.
+
+### 최종 실행 증거
+
+모든 경로는 `.agent-runs/ios-s1/` 기준. 최종 시험에는 새 skip/단언 축소/약한 sync/무결성 우회가 없다.
+
+| 검증 | 최종 결과 | 로그/증거 |
+|---|---|---|
+| 시작/최종 `flutter analyze --no-pub` | **No issues found**, 종료0 | `analyze-r7-ios-final.log`, `analyze-r7-ios-last.log` |
+| Mac host 저장소, interruption 제외63파일 + 추가 drain1파일 | **440 PASS / 실패0 / skip0**, 64파일 전체를 마지막에 재실행하여 종료0 | `host-r7-ios-final.jsonl` |
+| iOS simulator main 앱 빌드 | **PASS**, debug/서명 없음, VERSION과 같은2.7.2+215 | `build-r7-ios.log` |
+| 제품 generated88 + core12 | **100 PASS / 실패0 / skip0**, 종료0 | `generate-r7-ios.log`, `product-r7-ios.log` |
+| FULL VFS·후검사 실패 close·drain 등록 충돌·handler 오류 뒤 실제 DB 복구 | **3 PASS / 실패0 / skip0**, 종료0 | `vfs-r7-ios-final.log` |
+| 실제 두 engine XCTest | **2 PASS / 실패0**, 종료0 | `engine-r7-ios.log` |
+| close 직전/직후 외부 실제 SIGKILL | **2 PASS**, 두 경우 exact old 파일+dataset, all_columns/integrity/idempotent/source_preserved | `kills-r7-ios.log`, `simulator-kills/results.json` |
+| iPad 실제 main→Demo→대시보드/host framebuffer | **1 PASS**, 합성100건/integrity=ok, 이미지 직접 확인 | `demo-ipad-r7-ios.log`, `demo/ipad-proof.json`, `demo/ipad-dashboard.png` |
+| iPhone 실제 main→Demo→대시보드/host framebuffer | **1 PASS**, 합성100건/integrity=ok, 이미지 직접 확인 | `demo-iphone-r7-ios.log`, `demo/iphone-proof.json`, `demo/iphone-dashboard.png` |
+| 순차 실행·load·gh 감시 | 단계 겹침0, 모든 단계 시작 load1<8, **gh 카나리아156 PASS**, 재개 후 정지 조건0 | `r7-ios-guard.jsonl`, `r7-ios-run-summary.json` |
+
+XCTest 이름은 `testRealTwoEngineDetachReclaimsTxnCursorAndRawOnlyAfterClose`와 `testRealTwoEngineBorrowedExchangeAdoptAfterCloseReceipt`다. 실제 원본 FD가 닫힌 뒤의 receipt/인계를 검사하며 모델 종료 메시지를 성공 증거로 쓰지 않았다.
+
+### P3-A와 close 경계의 소유권/FD 확인
+
+- host는 첫 handler 예외를 보고하면서 열린 FD를 그대로 유지하고 같은 owner의 native admission으로 내용을 저장한다. 다음 drain에서 FD를 닫고 닫힌 FD 접근 거절·저장 내용 읽기를 확인한다. teardown의 native detach 성공은 남은 admission ticket이 없음을 확인한다. 별도 회귀는 이름 등록 충돌이 계속 보고/거절되고 기존 포트를 보존하는지 검사한다.
+- 제품 VFS 회귀는 첫 handler 예외 후 **같은 engine/연결에 INSERT 성공**, 두 번째 drain의 실제 close, exchange 획득, 재open 뒤4행 및 integrity=ok, 두 요청 경로 일치를 확인했다. 실패 drain에서 소유권을 임의 반환하거나 FD가 닫혔다고 가장하지 않는다.
+- 외부 harness는 열린 target을 drain으로 닫기 직전/await close 직후에 정지한다. 독립 inode/FD 관측에서 **target FD1→0**, 전체 live FD4→3, 보호 class 오류0을 요구하고 통과했다. 이 두 경계는 Dart callback gate라 `native_gate=false`가 정상이며, 이전 native rename/fsync gate 시험을 재실행했다고 주장하지 않는다. 각 프로세스의 실제 SIGKILL과 재시작 후 exact old bytes·dataset·모든 값·integrity·반복 복구를 확인했다.
+- 이전 결과는 `kill-evidence-before-r7-ios/`, 이전 Demo 캡처는 `demo-before-r7-ios/`에 보존했다. 기존14경계를 재실행하거나 옛 결과를 이번 결과로 합산하지 않았다.
+
+### 중간 실패와 정정 (숨기지 않음)
+
+1. 추가 host 회귀의 첫 분석: test harness 의존성 lint와 미정의 예외 matcher. app의 harness로 실행한다는 import 주석/해당 lint 지시를 붙이고 동일 FileSystemException 단언의 matcher를 고쳤다. 제품 의존성은 변경하지 않았다.
+2. 첫 host 합동 실행은 기존438 성공/새2 실패였다. mock owner를 signed64 값에서 단순 radix 변환해 `storage_owner_missing`이 난 시험 설정 문제로, 제품과 같은32비트 두 조각 표현으로 정정했다. 다음 targeted 실행은 등록 충돌 성공/handler 본문 뒤 teardown 이중 close1 오류였다. 실제 close 완료 여부를 기록해 정리의 이중 close를 고쳤다. targeted2 PASS 뒤 **64파일 전체440 PASS**로 다시 확인했다.
+3. 첫 제품 VFS 실행은 기존2 성공/새 handler 회귀1 실패였다. root-zone callback 안의 `expect`가 OutsideTestException을 내므로, callback은 경로를 기록하고 같은 `[expected, expected]` 단언을 test zone으로 옮겼다. 재실행3 PASS다. 제품 drain/SQLite 코드를 성공에 맞춰 바꾸지 않았다. 동일 미해결 오류를3회 고친 경우는 없다.
+
+### P3-B 및 dev 새 경로 판정
+
+앞 r7의 호출처 판정과 경로 표는 유지한다. 동일 engine 두 번째 isolate에서 제품 `listen`을 호출하는 경로는 찾지 못했다. 제품 진입 isolate의 open/exchange가 listener를 한 번 등록하며, helper/raw/파일 스캔/계산 worker는 재등록하지 않고 Android background worker는 별도 FlutterEngine이다.
+
+후속 iOS 목록은 다음과 같다.
+
+- 새 upload session cache의 소비 경로는 기존 AndroidAttestationProvider의 `attestation` key/sign/token/nextSequence/deviceInfo에 연결된다. iOS 기기 증명은 S2~S5 범위다.
+- SecureAttestationPending의 새 세션/대기/거절 키는 공용 FlutterSecureStorage이며 Darwin 플러그인이 빌드에 포함된다. Android 전용 저장소 추가로 판정하지 않는다. 실제 계정 세션의 iOS keychain 동작을 검증한 것은 아니다.
+- status30초 공유 캐시 자체에는 native 채널/파일 저장이 없다. Kotlin CommunityBackgroundWorker의 진단15분 하한은 Android WorkManager/새 engine 경로다.
+- 진단 WorkLog는 기존 `attestation` workLog 계열, 계정/캠페인 시작은 `campaign_control_v1` 등 미구현 경계가 남는다. **두 Demo 실제 로그에서 startup status의 missing_plugin→native_Unavailable 결과를 관측**했다. 이 미지원 경계가 Demo 진입을 막지 않았고, 새 묵살 우회나 임의 성공 응답을 넣지 않았다. iOS 기기 증명·작업 예약·진단 전체 구현 완료를 뜻하지 않는다.
+
+### 판정과 한계
+
+**r7의 조정된 Mac/iOS 범위는 done.** origin/dev=99f7e87f는 merge 커밋f11168b5를 통해 포함돼 있고 rebase하지 않았다. dev 병합 후 simulator build와 두 폼팩터의 실제 Demo 경로가 유지된다. Android/Linux의 최종 CI 판정은 총괄의 별도 실행에 맡긴다. 이 자체 검증을 새로운 Sonnet 정식 검수로 세지 않는다.
+
+실기기 APFS/전원 손실/첫 잠금 해제/보호 class 강제/최소 지원 OS runtime 및 운영 keychain·인증·백그라운드 통합은 기존 미검증 범위다. 무결성 보장 축소·약한 FULLFSYNC fallback·시험 skip 추가 없음. push·실기기·서명·배포·재부팅 없음. `.team`은 지정 status만 갱신하며 ledger/decisions/HANDOFF는 수정하지 않았다.
