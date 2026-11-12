@@ -45,6 +45,8 @@ SnackBar srSnackBar(
 /// 오류·경고는 정보 안내보다 먼저 표시한다. 오류·경고끼리는 도착 순서를 지킨다.
 /// [hideCurrent] 가 참이면 현재 안내(오류 포함)를 명시적으로 교체한다.
 /// 대기 중인 안내는 지우지 않고 새 안내 뒤에 이어 표시한다.
+/// [infoReplacementKey] 는 반복 정보 안내의 최신 한 건만 유지하되 오류·경고를
+/// 덮지 않는다. [isInfoRelevant] 가 표시 직전에 false이면 그 대기 정보는 생략한다.
 void showSrSnack(
   BuildContext context,
   String message, {
@@ -53,6 +55,8 @@ void showSrSnack(
   SnackBarAction? action,
   IconData? icon,
   bool hideCurrent = false,
+  String? infoReplacementKey,
+  bool Function()? isInfoRelevant,
 }) {
   final messenger = ScaffoldMessenger.maybeOf(context);
   if (messenger == null) return;
@@ -64,6 +68,8 @@ void showSrSnack(
     action: action,
     icon: icon,
     hideCurrent: hideCurrent,
+    infoReplacementKey: infoReplacementKey,
+    isInfoRelevant: isInfoRelevant,
   );
 }
 
@@ -76,6 +82,8 @@ void showSrSnackOn(
   SnackBarAction? action,
   IconData? icon,
   bool hideCurrent = false,
+  String? infoReplacementKey,
+  bool Function()? isInfoRelevant,
 }) {
   (_queues[messenger] ??= _SnackQueue(messenger)).add(
     srSnackBar(
@@ -87,6 +95,8 @@ void showSrSnackOn(
     ),
     urgent: kind == SrSnackKind.error || kind == SrSnackKind.warning,
     replaceCurrent: hideCurrent,
+    infoKey: infoReplacementKey,
+    isInfoRelevant: isInfoRelevant,
   );
 }
 
@@ -94,27 +104,54 @@ final _queues = Expando<_SnackQueue>();
 
 /// Keep our pending notices outside ScaffoldMessenger so urgent notices can
 /// overtake information without deleting an earlier error from its FIFO queue.
+typedef _Notice = ({
+  SnackBar snack,
+  bool urgent,
+  String? infoKey,
+  bool Function()? isInfoRelevant,
+});
+
 class _SnackQueue {
   _SnackQueue(this.messenger);
   final ScaffoldMessengerState messenger;
-  final _pending = <({SnackBar snack, bool urgent})>[];
-  ({SnackBar snack, bool urgent})? _current;
+  final _pending = <_Notice>[];
+  _Notice? _current;
 
   void add(
     SnackBar snack, {
     required bool urgent,
     required bool replaceCurrent,
+    String? infoKey,
+    bool Function()? isInfoRelevant,
   }) {
-    final notice = (snack: snack, urgent: urgent);
+    assert(infoKey == null || !urgent);
+    assert(isInfoRelevant == null || infoKey != null);
+    final notice = (
+      snack: snack,
+      urgent: urgent,
+      infoKey: infoKey,
+      isInfoRelevant: isInfoRelevant,
+    );
+    final previous = infoKey == null
+        ? -1
+        : _pending.indexWhere((n) => n.infoKey == infoKey);
+    final replacingInfo =
+        infoKey != null && _current != null && !_current!.urgent;
     if (replaceCurrent) {
       _pending.insert(0, notice);
-    } else if (urgent) {
+    } else if (previous >= 0 && !replacingInfo) {
+      // Keep the stream's position relative to every other pending notice.
+      _pending[previous] = notice;
+    } else if (urgent || replacingInfo) {
+      if (previous >= 0) _pending.removeAt(previous);
       final firstInfo = _pending.indexWhere((n) => !n.urgent);
       _pending.insert(firstInfo < 0 ? _pending.length : firstInfo, notice);
     } else {
       _pending.add(notice);
     }
-    if (_current != null && (replaceCurrent || (!_current!.urgent && urgent))) {
+    if (_current != null &&
+        (replaceCurrent ||
+            (!_current!.urgent && (urgent || infoKey != null)))) {
       // Close without an exit animation: a refusal must be visible now.
       messenger.removeCurrentSnackBar();
     }
@@ -123,12 +160,16 @@ class _SnackQueue {
 
   void _showNext() {
     if (_current != null || _pending.isEmpty || !messenger.mounted) return;
-    final notice = _pending.removeAt(0);
-    _current = notice;
-    messenger.showSnackBar(notice.snack).closed.then((_) {
-      _current = null;
-      _showNext();
-    });
+    while (_pending.isNotEmpty) {
+      final notice = _pending.removeAt(0);
+      if (!notice.urgent && notice.isInfoRelevant?.call() == false) continue;
+      _current = notice;
+      messenger.showSnackBar(notice.snack).closed.then((_) {
+        _current = null;
+        _showNext();
+      });
+      return;
+    }
   }
 }
 
