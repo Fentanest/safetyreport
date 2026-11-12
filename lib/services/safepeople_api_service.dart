@@ -366,8 +366,9 @@ class SafepeopleApiService {
     final old = await StandaloneAuthService.readNativeSession(scope);
     if (!refresh &&
         _usable(old) &&
-        (!requireMemberPhone || old!.memberPhone != null))
+        (!requireMemberPhone || old!.memberPhone != null)) {
       return old!;
+    }
     final key =
         '${scope.username}\u0000${scope.epoch}\u0000${scope.generation}';
     if (_loginFuture != null && _loginScope == key) return _loginFuture!;
