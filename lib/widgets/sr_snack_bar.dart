@@ -724,7 +724,21 @@ class _SnackQueue with WidgetsBindingObserver {
       !attempt.notice.urgent &&
       !attempt.notice.handle.isFinished &&
       !attempt.notice.actionInvoked &&
+      !_sdkEnded(attempt) &&
       attempt.notice.exposure < attempt.notice.snack.duration;
+
+  /// Only an attempt still alive on screen was pushed aside by an error. One
+  /// the SDK already ended (its timer ran out in the background, the user
+  /// swiped it) or is closing is final: the SDK's own signals say so, either
+  /// the closed result already delivered or the SnackBar animation having left
+  /// forward/completed. Re-queueing it here would skip that terminal result,
+  /// because [_observe] has not processed it yet.
+  bool _sdkEnded(_Attempt attempt) {
+    if (attempt.sdkClosedReason != null) return true;
+    final status = attempt.animation?.status;
+    return status == AnimationStatus.reverse ||
+        status == AnimationStatus.dismissed;
+  }
 
   void _putBackBehindErrors(_Notice notice) {
     if (_pending.contains(notice)) return;

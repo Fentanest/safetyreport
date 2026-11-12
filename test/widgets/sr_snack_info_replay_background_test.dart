@@ -54,4 +54,115 @@ void main() {
       expect(left, greaterThan(const Duration(seconds: 55)));
     },
   );
+
+  Widget plainApp(SrSnackOwner owner, GlobalKey<ScaffoldMessengerState> key) =>
+      MaterialApp(
+        scaffoldMessengerKey: key,
+        builder: (_, child) => SrSnackHost(owner: owner, child: child!),
+        home: const Scaffold(body: Text('screen')),
+      );
+
+  void leave(WidgetTester t) {
+    for (final s in [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+    ]) {
+      t.binding.handleAppLifecycleStateChanged(s);
+    }
+  }
+
+  void resume(WidgetTester t) {
+    for (final s in [
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      t.binding.handleAppLifecycleStateChanged(s);
+    }
+  }
+
+  // An information the SDK timer already ended while the app was away is final,
+  // also when an error arrives before the first frame after resume.
+  for (final immediateError in [false, true]) {
+    testWidgets(
+      'SDK timeout in the background is final (error before first frame: '
+      '$immediateError)',
+      (tester) async {
+        final owner = SrSnackOwner();
+        addTearDown(owner.dispose);
+        final key = GlobalKey<ScaffoldMessengerState>();
+        await tester.pumpWidget(plainApp(owner, key));
+        final handle = showSrSnackOn(
+          key.currentState!,
+          'saved',
+          duration: const Duration(seconds: 3),
+        );
+        await pumpFor(tester, const Duration(seconds: 1));
+        leave(tester);
+        await tester.binding.delayed(const Duration(seconds: 10));
+        resume(tester);
+        if (!immediateError) await pumpFor(tester, const Duration(seconds: 1));
+        showSrSnackOn(key.currentState!, 'boom', kind: SrSnackKind.error);
+        await pumpFor(tester, const Duration(seconds: 6));
+        expect(find.text('saved'), findsNothing);
+        expect(handle.isFinished, isTrue);
+        expect(owner.debugNoticeCount, 0);
+      },
+    );
+  }
+
+  testWidgets('accessible mode: a completed SDK timeout is final too', (
+    tester,
+  ) async {
+    final owner = SrSnackOwner();
+    addTearDown(owner.dispose);
+    final key = GlobalKey<ScaffoldMessengerState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (_, child) => MediaQuery(
+          data: const MediaQueryData(accessibleNavigation: true),
+          child: ScaffoldMessenger(
+            key: key,
+            child: SrSnackHost(owner: owner, child: child!),
+          ),
+        ),
+        home: const Scaffold(body: Text('screen')),
+      ),
+    );
+    final handle = showSrSnackOn(
+      key.currentState!,
+      'saved',
+      duration: const Duration(seconds: 3),
+    );
+    await pumpFor(tester, const Duration(seconds: 1));
+    leave(tester);
+    await tester.binding.delayed(const Duration(seconds: 10));
+    resume(tester);
+    showSrSnackOn(key.currentState!, 'boom', kind: SrSnackKind.error);
+    await pumpFor(tester, const Duration(seconds: 6));
+    expect(find.text('saved'), findsNothing);
+    expect(handle.isFinished, isTrue);
+    expect(owner.debugNoticeCount, 0);
+  });
+
+  testWidgets('swiped away just before an error: not replayed', (tester) async {
+    final owner = SrSnackOwner();
+    addTearDown(owner.dispose);
+    final key = GlobalKey<ScaffoldMessengerState>();
+    await tester.pumpWidget(plainApp(owner, key));
+    final handle = showSrSnackOn(
+      key.currentState!,
+      'saved',
+      duration: const Duration(seconds: 30),
+    );
+    await pumpFor(tester, const Duration(seconds: 1));
+    await tester.drag(find.text('saved'), const Offset(0, 200));
+    await tester.pump(const Duration(milliseconds: 20)); // dismissing
+    showSrSnackOn(key.currentState!, 'boom', kind: SrSnackKind.error);
+    await pumpFor(tester, const Duration(seconds: 6));
+    expect(find.text('saved'), findsNothing);
+    expect(handle.isFinished, isTrue);
+    expect(owner.debugNoticeCount, 0);
+  });
 }
