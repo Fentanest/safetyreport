@@ -153,4 +153,25 @@ void main() {
     expect(find.text('다시 확인'), findsOneWidget);
     expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, '다음')).enabled, isFalse);
   });
+
+  testWidgets('server still shows no consent after two post-save reads: only then consent is offered again', (tester) async {
+    final auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);
+    final server = FakeAccountServer(status: () => statusJson(consentState: 'none', consentPolicy: null));
+    final setup = await open(tester, auth, server);
+    await save(tester);
+    expect(server.count('/consent'), 1);
+    // First read after save: not visible yet -> saved notice, no consent controls, no new consent.
+    expect(find.textContaining('아직 동의가 보이지 않아요'), findsOneWidget);
+    expect(find.byType(CheckboxListTile), findsNothing);
+    expect(find.widgetWithText(FilledButton, '동의하고 계속'), findsNothing);
+    await tester.tap(find.byKey(const Key('consentRecheck')));
+    for (var i = 0; i < 4; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 200)));
+      await tester.pump(const Duration(seconds: 1));
+    }
+    expect(server.count('/consent'), 1, reason: 'recheck never saves again');
+    expect(find.textContaining('서버에 동의가 저장되지 않았어요. 다시 동의해 주세요.'), findsOneWidget);
+    expect(find.byType(CheckboxListTile), findsOneWidget);
+    expect(setup.gate.canEnter, isFalse);
+  });
 }
