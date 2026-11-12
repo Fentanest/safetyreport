@@ -85,12 +85,14 @@ void main() {
   late PathProviderPlatform previousPaths;
   late DateTime now;
   var details = 0;
+  var supplementVideos = false;
   var status = 200;
   var failPlayback = false;
   Completer<void>? holdDetail;
 
   setUp(() {
     details = 0;
+    supplementVideos = false;
     status = 200;
     failPlayback = false;
     holdDetail = null;
@@ -99,7 +101,12 @@ void main() {
     headers = [];
     logs = [];
     previousPrint = debugPrint;
-    temp = Directory.systemTemp.createTempSync('video-widget-');
+    // PrivateFiles rejects symlink ancestors; /var on macOS aliases /private/var.
+    temp = Directory(
+      Directory.systemTemp
+          .createTempSync('video-widget-')
+          .resolveSymbolicLinksSync(),
+    );
     previousPaths = PathProviderPlatform.instance;
     PathProviderPlatform.instance = _Paths(temp.path);
     SharedPreferences.setMockInitialValues({
@@ -124,29 +131,42 @@ void main() {
     SafepeopleApiService.sleepForTest = (delay) async {
       now = now.add(delay);
     };
-    SafepeopleApiService.httpClientFactoryForTest = () =>
-        MockClient((request) async {
-          expect(request.url.path, '/api/singo/mySingoDetail');
-          details++;
-          await holdDetail?.future;
-          return http.Response(
-            jsonEncode({
-              'head': {'result_code': '$status'},
-              'body': {
-                'resCd': '0',
-                'singoList': {
-                  'cNo': 'SYN1',
-                  'cFilesArr': ['1.mp4', '0.mp4'],
-                  'urlRfilesArr': [_video(0).path, _video(1).path],
-                  'tokens': '${_token(details, 0)}|${_token(details, 1)}',
+    SafepeopleApiService.httpClientFactoryForTest = () => MockClient((
+      request,
+    ) async {
+      expect(request.url.path, '/api/singo/mySingoDetail');
+      details++;
+      await holdDetail?.future;
+      return http.Response(
+        jsonEncode({
+          'head': {'result_code': '$status'},
+          'body': {
+            'resCd': '0',
+            'singoList': {
+              'cNo': 'SYN1',
+              'cFilesArr': supplementVideos ? ['0.mp4'] : ['1.mp4', '0.mp4'],
+              'urlRfilesArr': supplementVideos
+                  ? [_video(0).path]
+                  : [_video(0).path, _video(1).path],
+              'tokens': supplementVideos
+                  ? _token(details, 0)
+                  : '${_token(details, 0)}|${_token(details, 1)}',
+            },
+            'answerList': [],
+            'splmntList': [
+              if (supplementVideos)
+                {
+                  'splmntDmndNo': 1,
+                  'splmntCFilesArr': ['1.mp4'],
+                  'splmntUrlRfilesArr': [_video(1).path],
+                  'splmntTokens': _token(details, 1),
                 },
-                'answerList': [],
-                'splmntList': [],
-              },
-            }),
-            status,
-          );
-        });
+            ],
+          },
+        }),
+        status,
+      );
+    });
     ReportDetailSheet.resetVideoLoadQueue();
     ReportDetailSheet.videoWithHeadersControllerFactory = (uri, value) {
       created.add(uri);
@@ -171,7 +191,9 @@ void main() {
   Future<void> show(
     WidgetTester tester, {
     AppMode mode = AppMode.standalone,
+    bool supplement = false,
   }) async {
+    supplementVideos = supplement;
     SafepeopleClientIdentity.setDeviceForTest('30', 'synthetic');
     previousPrint = debugPrint;
     debugPrint = (message, {wrapWidth}) {
@@ -187,7 +209,16 @@ void main() {
       ChangeNotifierProvider<ReportProvider>.value(
         value: provider,
         child: MaterialApp(
-          home: Scaffold(body: ReportDetailSheet(report: _report())),
+          home: Scaffold(
+            body: ReportDetailSheet(
+              report: supplement
+                  ? _report().copyWith(
+                      attachedFiles: '${_video(0)}',
+                      supplementFiles: '${_video(1)}',
+                    )
+                  : _report(),
+            ),
+          ),
         ),
       ),
     );
@@ -207,6 +238,18 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     debugPrint = previousPrint;
   }
+
+  testWidgets('보완 동영상은 보완 묶음의 토큰으로 열고 원본 아래에 보인다', (tester) async {
+    await show(tester, supplement: true);
+    expect(find.text('보완 때 추가한 자료'), findsOneWidget);
+    expect(details, 1);
+    expect(created, hasLength(2));
+    final supplement = created.singleWhere((u) => u.path == _video(1).path);
+    expect(supplement.queryParameters['token'], _token(1, 1));
+    final original = created.singleWhere((u) => u.path == _video(0).path);
+    expect(original.queryParameters['token'], _token(1, 0));
+    await close(tester);
+  });
 
   testWidgets(
     'two inline videos use one fresh detail and existing file headers',

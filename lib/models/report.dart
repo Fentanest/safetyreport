@@ -56,6 +56,8 @@ class Report {
   final String processContent;
   final String attachedPhotos;
   final String attachedFiles;
+  final String supplementPhotos;
+  final String supplementFiles;
   final String mapImage;
   final String pollStatus; // 만족도조사여부
   final String processingFinish; // 종결여부 (Y/N)
@@ -111,6 +113,8 @@ class Report {
     required this.processContent,
     this.attachedPhotos = '',
     this.attachedFiles = '',
+    this.supplementPhotos = '',
+    this.supplementFiles = '',
     this.mapImage = '',
     this.pollStatus = '답변 대기',
     this.processingFinish = 'N',
@@ -162,6 +166,8 @@ class Report {
     String? processContent,
     String? attachedPhotos,
     String? attachedFiles,
+    String? supplementPhotos,
+    String? supplementFiles,
     String? mapImage,
     String? pollStatus,
     String? processingFinish,
@@ -212,6 +218,8 @@ class Report {
       processContent: processContent ?? this.processContent,
       attachedPhotos: attachedPhotos ?? this.attachedPhotos,
       attachedFiles: attachedFiles ?? this.attachedFiles,
+      supplementPhotos: supplementPhotos ?? this.supplementPhotos,
+      supplementFiles: supplementFiles ?? this.supplementFiles,
       mapImage: mapImage ?? this.mapImage,
       pollStatus: pollStatus ?? this.pollStatus,
       processingFinish: processingFinish ?? this.processingFinish,
@@ -284,6 +292,8 @@ class Report {
       processContent: json['처리내용']?.toString() ?? '',
       attachedPhotos: json['첨부사진']?.toString() ?? '',
       attachedFiles: json['첨부파일']?.toString() ?? '',
+      supplementPhotos: json['보완_첨부사진']?.toString() ?? '',
+      supplementFiles: json['보완_첨부파일']?.toString() ?? '',
       mapImage: json['지도']?.toString() ?? '',
       pollStatus: json['만족도조사여부']?.toString() ?? '답변 대기',
       processingFinish: json['종결여부']?.toString() ?? 'N',

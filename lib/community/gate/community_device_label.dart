@@ -1,3 +1,4 @@
+import '../../services/app_platform_capabilities.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
@@ -12,6 +13,7 @@ class CommunityDeviceLabel {
     final fallback = defaultTargetPlatform == TargetPlatform.iOS
         ? 'iPhone'
         : 'Android 기기';
+    if (isIosApp) return '이 기기'; // S4 supplies the actual iPhone/iPad label.
     try {
       final name = await _channel
           .invokeMethod<String>('getDeviceName')

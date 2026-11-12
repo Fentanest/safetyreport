@@ -191,7 +191,7 @@ class ExcelExportCancelToken {
 
 /// 신고 1건 → 작업자로 보내는 문자열 행. 첨부는 원문 그대로(시트에서 나눈다), 감시 여부는 작업자가 붙인다.
 /// 순서: 예전 시트 열의 앞 20개 + 첨부사진 원문 + 첨부파일 원문 + 만족도조사여부 + 별점 + 별점사유
-/// + 추정 금액 + 추정 근거(row-estimate, 2026-10-12 — 끝에 붙여 기존 열 인덱스를 바꾸지 않는다).
+/// + 추정 금액 + 추정 근거 + 보완 사진·파일 원문(기존 열 인덱스를 바꾸지 않고 끝에 붙인다).
 List<String> excelExportRowValues(Report r) {
   final est = fine_estimate.estimateForReport(r);
   return [
@@ -222,6 +222,8 @@ List<String> excelExportRowValues(Report r) {
     r.ratingCause,
     est == null ? '' : (est['amount'] as int).toString(),
     est == null ? '' : est['basis'] as String,
+    r.supplementPhotos,
+    r.supplementFiles,
   ];
 }
 
@@ -229,6 +231,7 @@ const _idxReportNumber = 2;
 const _idxPhotos = 20;
 const _idxFiles = 21;
 const _idxPoll = 22;
+const _idxSupplement = 27;
 
 List<String> _splitAttachments(String raw) => raw.isEmpty
     ? <String>[]
@@ -242,6 +245,9 @@ void _fillExportSheet(
   Set<String> watchlist,
 ) {
   final sheet = excel[sheetName];
+  final hasSupplements = rows.any(
+    (r) => r[_idxSupplement].isNotEmpty || r[_idxSupplement + 1].isNotEmpty,
+  );
   final photoLists = [for (final r in rows) _splitAttachments(r[_idxPhotos])];
   final fileLists = [for (final r in rows) _splitAttachments(r[_idxFiles])];
   final maxPhotos = photoLists.fold<int>(
@@ -285,6 +291,7 @@ void _fillExportSheet(
     // PC `docs/design/statistics-spec.md` §4-2 와 같은 열 이름.
     '추정 금액',
     '추정 근거',
+    if (hasSupplements) ...['보완_첨부사진', '보완_첨부파일'],
     '감시목록',
   ];
   for (var col = 0; col < headers.length; col++) {
@@ -303,7 +310,8 @@ void _fillExportSheet(
       ...r.sublist(0, _idxPhotos),
       for (var i = 0; i < maxPhotos; i++) i < photos.length ? photos[i] : '',
       for (var i = 0; i < maxFiles; i++) i < files.length ? files[i] : '',
-      ...r.sublist(_idxPoll),
+      ...r.sublist(_idxPoll, _idxSupplement),
+      if (hasSupplements) ...r.sublist(_idxSupplement),
       watchlist.contains(r[_idxReportNumber]) ? 'Y' : 'N',
     ];
     for (var col = 0; col < values.length; col++) {

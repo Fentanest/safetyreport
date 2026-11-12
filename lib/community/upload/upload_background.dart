@@ -268,7 +268,10 @@ Future<HeadlessGate> refreshGateHeadless(
   try {
     final raw =
         await (secureStorage ??
-                const FlutterSecureStorage(aOptions: appSecureStorageOptions))
+                const FlutterSecureStorage(
+              aOptions: appSecureStorageOptions,
+              iOptions: appIosSecureStorageOptions,
+            ))
             .read(key: 'community_connection_v1');
     final decoded = raw == null || raw.isEmpty ? null : jsonDecode(raw);
     stored = decoded is Map ? decoded.cast<String, Object?>() : null;

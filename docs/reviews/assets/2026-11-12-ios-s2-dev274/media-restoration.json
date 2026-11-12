@@ -1,0 +1,18 @@
+[
+  {
+    "pid": 57447,
+    "parent": 56095,
+    "simulator": "E0B0988D-387A-4ED9-BD73-0E8F1FCFA49A",
+    "cpu_percent_before": 364.2,
+    "scope": "own simulator OS photo analysis only",
+    "restored": true
+  },
+  {
+    "pid": 63739,
+    "parent": 63464,
+    "simulator": "C6CB8F44-CE1C-4DF4-8A0C-606027DB788D",
+    "cpu_percent_before": 472.5,
+    "scope": "own simulator OS photo analysis only",
+    "restored": true
+  }
+]

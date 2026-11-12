@@ -17,6 +17,7 @@ class SecureStorageMigration {
 
   static const _storage = FlutterSecureStorage(
     aOptions: appSecureStorageOptions,
+    iOptions: appIosSecureStorageOptions,
   );
   static const _channel = MethodChannel(
     'com.fentanest.mysafetyreport/secure_storage',

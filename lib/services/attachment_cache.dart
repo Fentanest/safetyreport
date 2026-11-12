@@ -1,3 +1,4 @@
+import 'safepeople_client_identity.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -54,6 +55,7 @@ class AttachmentCache {
     Duration deadline = const Duration(seconds: 30),
     void Function(int status)? onStatus,
   }) async {
+    SafepeopleClientIdentity.requireSupportedUri(uri);
     final key = sha256.convert(utf8.encode('$scope\u0000$uri')).toString();
     final folder = Directory(p.join(root.path, 'attachments', key));
     await PrivateFiles.ensureDirectory(folder);

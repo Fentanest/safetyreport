@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:flutter/foundation.dart';
 
 import 'community_store.dart';
+import 'lease_liveness.dart';
 import 'diagnostics/runtime_diagnostics.dart';
 
 /// 연속 실패 점증의 기준값(초) — 첫 실패 300초, 2배씩, 상한 1800초(30분).
@@ -37,8 +38,13 @@ class CloudAvailability extends ChangeNotifier {
     this.url, {
     DateTime Function()? now,
     Random? random,
+    LeaseLiveness? liveness,
   }) : now = now ?? DateTime.now,
-       random = random ?? Random();
+       random = random ?? Random(),
+       liveness = liveness ?? LeaseLiveness.system;
+
+  /// 확인 잠금 소유자 이름을 만들고, 남은 잠금의 소유자가 죽었는지 판정한다([LeaseLiveness]).
+  final LeaseLiveness liveness;
   static CloudAvailability? shared;
   final CommunityStore store;
   final String url;
@@ -168,7 +174,10 @@ class CloudAvailability extends ChangeNotifier {
     final at = await deadline();
     final probe =
         at != null || request.url.path.endsWith('/community-account/status');
-    final owner = newUuidV4();
+    final owner = liveness.mint();
+    // 업데이트·강제 종료로 죽은 프로세스가 status 요청 중에 잡은 잠금은 만료(45초)까지 남는다. 소유자가 확실히 죽었으면
+    // 그 줄만 치운다(소유자가 같을 때만 지우는 releaseLease). 살아 있거나 모르면 건드리지 않는다.
+    if (probe) await _clearDeadProbeOwner();
     if ((at != null && now().isBefore(at)) ||
         (probe &&
             !await store.acquireLease(
@@ -193,6 +202,25 @@ class CloudAvailability extends ChangeNotifier {
       );
     }
     return CloudPass._(null, at, probe, owner);
+  }
+
+  Future<void> _clearDeadProbeOwner() async {
+    try {
+      final name = '$key:probe';
+      final row = await store.leaseRow(name);
+      final owner = row?['owner'];
+      final until = row?['until'];
+      if (owner is! String ||
+          until is! String ||
+          until.compareTo(isoUtc(DateTime.now())) <= 0) {
+        return;
+      }
+      if (liveness.judge(owner) == LeaseOwnerLiveness.dead) {
+        await store.releaseLease(name, owner);
+      }
+    } catch (_) {
+      // 판정·정리에 실패하면 지금처럼 만료까지 기다린다(잠금을 약하게 만들지 않는다).
+    }
   }
 
   /// The request was refused BEFORE submission (ownership hold, budget,

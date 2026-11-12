@@ -6,7 +6,10 @@ import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:path_provider/path_provider.dart';
+
 import 'private_files.dart';
+import 'database_files.dart';
+import 'database_storage.dart';
 
 /// Public-folder permission only. App-private raw JSON and SAF grants are separate.
 class ExportStorageAccess {
@@ -55,14 +58,26 @@ class ExportStorageAccess {
     noticeEpoch.value++;
   }
 
+  static const _iosSavedKey = '${pendingKey}_ios_saved';
+  static Future<void> deferIosSavedNotice(String filename) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!await prefs.setString(_iosSavedKey, filename)) {
+      throw StateError('파일 저장 안내를 기록하지 못했어요.');
+    }
+    noticeEpoch.value++;
+  }
+
   static bool _showingNotice = false;
   static Future<void> showPendingNotice(BuildContext context) async {
     if (_showingNotice) return;
     _showingNotice = true;
     try {
       final prefs = await SharedPreferences.getInstance();
+      final iosSaved = Platform.isIOS ? prefs.getString(_iosSavedKey) : null;
       final automatic = prefs.getBool(automaticPendingKey) == true;
-      if ((!automatic && prefs.getBool(pendingKey) != true) ||
+      if ((iosSaved == null &&
+              !automatic &&
+              prefs.getBool(pendingKey) != true) ||
           !context.mounted ||
           !foreground) {
         return;
@@ -70,9 +85,23 @@ class ExportStorageAccess {
       final messenger = ScaffoldMessenger.maybeOf(context);
       if (messenger == null) return;
       messenger.showSnackBar(
-        SnackBar(content: Text(automatic ? automaticMessage : pendingMessage)),
+        SnackBar(
+          content: Text(
+            iosSaved != null
+                ? '파일을 저장했어요. 앱 안의 파일 목록에서 확인해 주세요.\n$iosSaved'
+                : automatic
+                ? automaticMessage
+                : pendingMessage,
+          ),
+        ),
       );
-      await prefs.remove(automatic ? automaticPendingKey : pendingKey);
+      await prefs.remove(
+        iosSaved != null
+            ? _iosSavedKey
+            : automatic
+            ? automaticPendingKey
+            : pendingKey,
+      );
     } finally {
       _showingNotice = false;
     }
@@ -156,6 +185,14 @@ class PublicFileStorage {
       ? 'mysafetyreport-staging'
       : 'mysafetyreport';
   static const displayRoot = 'Documents/$folder';
+
+  /// iOS exports contain explicit copies only; live SQLite remains in Documents.
+  static Future<Directory> iosExportsDirectory() async {
+    final support = await getApplicationSupportDirectory();
+    return PrivateFiles.ensureDirectory(
+      Directory('${support.path}/exports/$folder'),
+    );
+  }
 
   /// Fixed Documents directory contract for existing file-manager callers.
   /// Publication still uses publish(), including permission and failure policy.
@@ -247,6 +284,36 @@ class PublicFileStorage {
       'raw_details',
     ].contains(subdirectory)) {
       throw ArgumentError.value(subdirectory);
+    }
+    if (Platform.isIOS) {
+      final root = await iosExportsDirectory();
+      final directory = subdirectory.isEmpty
+          ? root
+          : await PrivateFiles.ensureDirectory(
+              Directory('${root.path}/$subdirectory'),
+            );
+      final name = source.uri.pathSegments.last;
+      var target = File('${directory.path}/$name');
+      if (!replaceOwnedAutomatic && await target.exists()) {
+        target = File(
+          '${directory.path}/${DateTime.now().microsecondsSinceEpoch}_$name',
+        );
+      }
+      // Checked S1 copy publishes by atomic rename, so partial files stay hidden.
+      if (source.path.endsWith('.db')) {
+        await DatabaseStorage.withExchange(
+          target.path,
+          () => DatabaseFiles.copy(source, target, replace: false),
+        );
+      } else {
+        await PrivateFiles.copy(source, target);
+      }
+      return SavedPublicFile(
+        uri: target.uri.toString(),
+        filename: target.uri.pathSegments.last,
+        location: '앱 안의 파일 목록',
+        downloads: false,
+      );
     }
     try {
       if (!await ExportStorageAccess.ensure(context: context)) return null;

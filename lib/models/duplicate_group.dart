@@ -111,6 +111,8 @@ class DuplicateMember {
       '처리내용': report.processContent,
       '첨부사진': report.attachedPhotos,
       '첨부파일': report.attachedFiles,
+      '보완_첨부사진': report.supplementPhotos,
+      '보완_첨부파일': report.supplementFiles,
       '지도': report.mapImage,
       '만족도조사여부': report.pollStatus,
       '종결여부': report.processingFinish,

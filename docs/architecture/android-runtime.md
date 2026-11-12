@@ -1,3 +1,13 @@
+## 코드 대조 정정: 알림 인식 출처 설정 (2026-11-12)
+
+- 설정 > 권한의 `NotificationSourcesCard`를 두 플랫폼에 표시한다. Android에서는 권한이 없어도 선택은 저장하며 기존 권한 화면으로 연결하고, 복귀 시 권한 상태를 다시 확인한다.
+- `notificationSourcesV1` 문자열(네이티브 `flutter.` 접두사)은 `1:kakao`가 기본이다. 첫 값은 공식 앱 0/1, 뒤 값은 `kakao`/`sms`/`none`이다. 단일 SharedPreferences 쓰기로 배타 전환을 저장하고, 서비스는 매 알림마다 같은 값을 읽는다. 저장 중에도 스위치를 활성 상태로 유지하고 최신 선택을 즉시 표시하며, 쓰기는 입력 순서대로 직렬 처리한다. 마지막 저장 실패 시 확인된 저장값으로 화면을 되돌리고 오류를 알린다. 잘못된 값은 기본값으로 덮지 않고 화면 오류/네이티브 복구 안내로 처리한다.
+- iOS는 공식 앱·카카오톡 스위치를 꺼진 비활성 상태로 두고 문자만 조작한다. iOS 전용 bool `iosSmsRecognitionEnabledV1`은 기본 true이며 Android 문자열 설정과 독립이다. 지정 안내 문구를 문자 스위치 바로 아래에 항상 표시한다. 이 변경은 화면·설정 값까지만이며 단축어 자동화 연결은 S3의 별도 구현이다.
+- 기존 테마 등 설치 환경 설정처럼 DB 밖의 기기 설정이다. DB 백업·복원은 신고 DB를 교체하므로 이 설정을 포함하거나 덮어쓰지 않는다. DB 스키마·교환 형식 변경 없음. Android 자동 백업도 기존 `allowBackup=false`를 유지한다.
+- 공식 앱/카카오톡은 기존 신고번호 추출 조건을 유지한다. 문자는 `Telephony.Sms.getDefaultSmsPackage`로 **매번** 확인한 현재 기본 문자 앱만 읽는다. [Android 공식 문서](https://developer.android.com/reference/android/provider/Telephony.Sms#getDefaultSmsPackage(android.content.Context))에 따라 `SMS_DELIVER` queries만 추가하며 READ_SMS/RECEIVE_SMS 등 새 권한은 없다. 시스템이 null을 반환하면 어떤 문자 앱도 수락하지 않는다.
+- 문자 판정: `EXTRA_TITLE`이 정확히 ‘안전신문고’이거나 독립된 번호 `1600-7395`(하이픈/공백 생략 허용)를 포함하고, `EXTRA_TEXT`·`EXTRA_BIG_TEXT`·`EXTRA_TEXT_LINES` 본문에 ‘안전신문고’가 있으며 기존 `NotificationReports.extract`가 신고번호를 찾을 때만 수락한다. 사용자 제시 발신 표시와 문구가 근거다. 본문에 복사된 발신번호만으로 수락하지 않는다. 표시 이름은 발신자 인증 수단이 아니므로 위 조건도 발신 진위 자체를 보증하지 않는다.
+- 꺼진 출처는 extras 읽기 전에 버린다. 일반 문자/대화 원문은 메모리 판정에만 쓰고 저장·로그·전송하지 않는다. 기존 private inbox에는 추출된 신고번호만 들어간다. 본문 숨김·다른 발신 표시·기본 문자 앱이 아닌 앱의 알림은 인식되지 않는다.
+
 # 파일 쓰기 A단계 코드 대조 정정 (2026-11-07)
 
 사용자 백업·엑셀·JSON·파일 저장은 [파일 쓰기 단일 모듈](file-storage.md)을 따른다. API 30+는 Documents 일반 파일 경로, API 29는 MediaStore, API 24~28은 제한된 저장 권한을 허용한 뒤 Documents에 쓴다. 실패 시 다운로드로 자동 전환하지 않고 사용자에게 다운로드/시스템 위치 선택/취소를 묻는다. 아래 과거 MediaStore와 저장 위치 설명보다 이 정정을 우선한다.

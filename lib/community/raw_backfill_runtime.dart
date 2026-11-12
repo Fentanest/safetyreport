@@ -1,3 +1,4 @@
+import '../services/safepeople_adapter.dart';
 import '../services/native_work_scheduler.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -1012,7 +1013,10 @@ class RawBackfillRuntimeBackend
       'C_A_TITLE': row['신고명'],
       'C_DATE': row['신고일'],
       'STTEMNT_NO': row['신고번호'],
-    }, (envelope['result'] as Map).cast<String, dynamic>());
+    }, (envelope['result'] as Map).cast<String, dynamic>(),
+      nativeSupplementCompletion: nativeSupplementCompletionFromEnvelope(envelope.cast<String, dynamic>()),
+      supplementFiles: supplementAttachmentFiles(envelope.cast<String, dynamic>()),
+    );
   }
 
   /// event_id -> 영수증 판정. [prefetchReceipts] 가 채우고 [receipt] 가 한 번 쓰고 비운다.

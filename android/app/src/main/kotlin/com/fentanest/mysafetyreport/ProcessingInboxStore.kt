@@ -16,6 +16,8 @@ import org.json.JSONArray
  */
 class ProcessingInboxStore private constructor(context: Context) :
     SQLiteOpenHelper(context.applicationContext, "processing_inbox.db", null, 2) {
+    private val appContext = context.applicationContext
+
     companion object {
         @Volatile private var instance: ProcessingInboxStore? = null
         fun get(context: Context): ProcessingInboxStore = instance ?: synchronized(this) {
@@ -40,7 +42,9 @@ class ProcessingInboxStore private constructor(context: Context) :
 
     /** Two-minute, persistent report identity. Summary text/count changes are not new answers. */
     @Synchronized fun putNotification(prefs: SharedPreferences, prefix: String, number: String, packageName: String) {
-        require(NotificationReports.accepts(packageName))
+        val sources = NotificationSources.read(prefs)
+        val smsPackage = if (sources.message == "sms") android.provider.Telephony.Sms.getDefaultSmsPackage(appContext) else null
+        require(sources.acceptsPackage(packageName, smsPackage))
         if (prefix == PrefsInbox.ENQUEUE) refreshUncertain(prefs)
         val scope = scope(prefs, prefix)
         val fingerprint = java.security.MessageDigest.getInstance("SHA-256")

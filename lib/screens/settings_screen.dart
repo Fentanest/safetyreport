@@ -32,6 +32,8 @@ import 'permission_screen.dart';
 
 import 'package:file_picker/file_picker.dart';
 
+import '../services/ios_file_transfer.dart';
+
 import '../navigation/app_routes.dart';
 import '../widgets/auth_status_notice.dart';
 import '../community/gate/community_gate.dart';
@@ -40,6 +42,7 @@ import '../widgets/community_account_card.dart';
 import '../widgets/community_server_account_card.dart';
 import '../widgets/dispose_on_unmount.dart';
 import '../widgets/play_version_row.dart';
+import '../widgets/notification_sources_card.dart';
 import '../widgets/attestation_issue_notice.dart';
 import '../widgets/sr_page_padding.dart';
 import '../server_palette.dart';
@@ -714,7 +717,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } finally {
       try {
         if (staged != null && await staged.exists()) {
-          await PrivateFiles.remove(staged);
+          await DbExportLocation.releaseStage(staged);
         }
       } catch (_) {
         debugPrint('FILE_STORAGE backup_cache_cleanup_failed');
@@ -731,7 +734,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
         !lower.endsWith('.db-shm');
   }
 
+  Future<List<PlatformFile>> _pickDbFiles() async {
+    if (!Platform.isIOS) return FilePicker.pickFiles(type: FileType.any);
+    try {
+      return await IosFileTransfer.pickDatabaseFiles();
+    } catch (error) {
+      if (mounted) {
+        showSrSnack(
+          context,
+          (error is PlatformException ? error.message : null) ??
+              '파일을 가져오지 못했어요. 파일 앱에서 내려받은 뒤 다시 선택해 주세요.',
+          kind: SrSnackKind.error,
+        );
+      }
+      return [];
+    }
+  }
+
   Future<String?> _stagePickedDbFiles(List<PlatformFile> result) async {
+    try {
+      return await _stagePickedDbFilesInner(result);
+    } finally {
+      await IosFileTransfer.releaseSelection(result);
+    }
+  }
+
+  Future<String?> _stagePickedDbFilesInner(List<PlatformFile> result) async {
     final files = result.where((file) => file.path != null).toList();
     if (files.isEmpty) return null;
 
@@ -847,19 +875,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     if (_isRestoringDb) return;
 
-    final result = await FilePicker.pickFiles(type: FileType.any);
+    final result = await _pickDbFiles();
 
     if (result.isEmpty) return;
 
     final dialogMsg = isStandalone
         ? '선택한 .db 파일의 형식을 자동으로 확인해요.\n'
               '이 앱에서 만든 백업 파일을 골라 주세요. 신고 자료를 그대로 되살려요.\n'
-              '같은 폴더에 -wal/-shm 파일이 있으면 함께 반영해요.\n'
+              '${Platform.isIOS ? '이 앱에서 백업해 만든 파일 하나만 선택해 주세요. 백업과 함께 쓰는 다른 자료가 있거나 사용 중인 파일은 가져오지 않아요.' : '같은 폴더에 -wal/-shm 파일이 있으면 함께 반영해요.'}\n'
               '계속할까요?'
         : '서버의 DB가 선택한 파일로 바뀌어요. (서버 DB와 앱 백업 모두 쓸 수 있어요)\n'
               '서버는 기존 DB를 자동으로 백업해요.\n계속할까요?';
 
-    if (!mounted) return;
+    if (!mounted) {
+      await IosFileTransfer.releaseSelection(result);
+      return;
+    }
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -882,7 +913,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     );
 
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true || !mounted) {
+      await IosFileTransfer.releaseSelection(result);
+      return;
+    }
 
     setState(() => _isRestoringDb = true);
 
@@ -1179,7 +1213,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       }
     } else if (choice == 'pick_backup') {
       try {
-        final result = await FilePicker.pickFiles(type: FileType.any);
+        final result = await _pickDbFiles();
         if (result.isEmpty) return;
         final selectedPath = await _stagePickedDbFiles(result);
         if (selectedPath == null || selectedPath.isEmpty) return;
@@ -2169,6 +2203,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               key: ValueKey('settings-section-permissions'),
               title: '권한',
             ),
+            const NotificationSourcesCard(),
+            const SizedBox(height: 16),
             Card(
               child: InkWell(
                 borderRadius: BorderRadius.circular(SrRadius.lg),

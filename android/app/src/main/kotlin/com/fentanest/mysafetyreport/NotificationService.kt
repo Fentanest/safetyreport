@@ -4,8 +4,9 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.app.Notification
 import android.util.Log
+import android.provider.Telephony
 
-/** Persist before admission checks: a stale gate or unavailable network is retryable. */
+/** Persist eligible reports before account/network checks; disabled sources never enter the queue. */
 class NotificationService : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
@@ -14,18 +15,21 @@ class NotificationService : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        if (!NotificationReports.accepts(sbn.packageName)) return
-        val extras = sbn.notification.extras
-        val parts = listOf(
-            extras.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
-            extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
-            extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
-            extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.joinToString(" "),
-        )
-        val reports = NotificationReports.extract(parts)
-        if (reports.isEmpty()) return
         try {
             val prefs = getSharedPreferences("FlutterSharedPreferences", MODE_PRIVATE)
+            val sources = NotificationSources.read(prefs)
+            val smsPackage = if (sources.message == "sms") Telephony.Sms.getDefaultSmsPackage(this) else null
+            // Reject disabled sources before reading any notification text.
+            if (!sources.acceptsPackage(sbn.packageName, smsPackage)) return
+            val extras = sbn.notification.extras
+            val parts = listOf(
+                extras.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
+                extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+                extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
+                extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.joinToString(" "),
+            )
+            val reports = sources.reports(sbn.packageName, smsPackage, parts)
+            if (reports.isEmpty()) return
             val standalone = prefs.getString("flutter.appMode", "server") == "standalone"
             if (standalone && prefs.getBoolean("flutter.standaloneDemoMode", false)) return
             val prefix = if (standalone) PrefsInbox.QUEUE else PrefsInbox.ENQUEUE

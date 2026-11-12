@@ -1,3 +1,4 @@
+import 'safepeople_client_identity.dart';
 import 'server_error_message.dart';
 import 'app_storage_scope.dart';
 import 'official_session.dart';
@@ -177,6 +178,7 @@ class StandaloneApiService {
     Map<String, String> headers,
     Duration timeout,
   ) async {
+    SafepeopleClientIdentity.requireSupportedUri(uri);
     final client = _client();
     try {
       if (headers.containsKey('Authorization')) {
@@ -230,6 +232,7 @@ class StandaloneApiService {
     String? referer,
   }) async {
     requireProductionSource();
+    SafepeopleClientIdentity.requireSupportedUri(uri);
     final client = _client();
     try {
       return await client

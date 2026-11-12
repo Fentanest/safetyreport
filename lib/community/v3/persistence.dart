@@ -890,6 +890,7 @@ class SecureAttestationPending implements AttestationPendingStore {
 
   static const storage = FlutterSecureStorage(
     aOptions: appSecureStorageOptions,
+    iOptions: appIosSecureStorageOptions,
   );
   Future<void> _discard() async {
     try {

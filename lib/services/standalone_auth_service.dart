@@ -1,3 +1,4 @@
+import 'app_platform_capabilities.dart';
 import '../community/notify/user_action_notifier.dart';
 import 'server_error_message.dart';
 import 'app_storage_scope.dart';
@@ -139,6 +140,7 @@ class StandaloneAuthService {
   static const _securePasswordKey = AppPrefsKeys.standalonePassword;
   static const _secureStorage = FlutterSecureStorage(
     aOptions: appSecureStorageOptions,
+    iOptions: appIosSecureStorageOptions,
   );
   static Timer? _keepAliveTimer;
   static const sessionStorageKey = 'official_session_v1';
@@ -146,9 +148,15 @@ class StandaloneAuthService {
   static const _sessionEpochKey = 'official_session_epoch';
   @visibleForTesting
   static HttpClient Function()? httpClientFactoryForTest;
-  static HttpClient _newClient() =>
-      (httpClientFactoryForTest?.call() ?? HttpClient())
-        ..connectionTimeout = const Duration(seconds: 15);
+  static HttpClient _newClient() {
+    if (isIosApp) {
+      throw const AuthTemporarilyUnavailableException(
+        '이 기기에서는 안전신문고 연결을 아직 지원하지 않아요.',
+      );
+    }
+    return (httpClientFactoryForTest?.call() ?? HttpClient())
+      ..connectionTimeout = const Duration(seconds: 15);
+  }
 
   // 서버가 Referer·X-Requested-With·User-Agent 없으면 연결을 차단함 (errno 104)
   static const _commonHeaders = {

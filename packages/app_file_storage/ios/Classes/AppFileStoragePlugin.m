@@ -1,4 +1,5 @@
 #import "AppFileStoragePlugin.h"
+#import "IOSDocumentImport.h"
 #import <UIKit/UIKit.h>
 #import "../../native/sr_storage.h"
 
@@ -9,6 +10,7 @@
 
 @implementation AppFileStoragePlugin
 + (void)registerWithRegistrar:(NSObject<FlutterPluginRegistrar> *)registrar {
+  [IOSDocumentImport registerWithRegistrar:registrar];
   FlutterMethodChannel *channel = [FlutterMethodChannel
       methodChannelWithName:@"com.fentanest.app_file_storage/darwin"
       binaryMessenger:[registrar messenger]];

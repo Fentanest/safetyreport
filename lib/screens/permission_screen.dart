@@ -182,7 +182,7 @@ class _PermissionScreenState extends State<PermissionScreen>
                 const SizedBox(width: 10),
                 const Expanded(
                   child: Text(
-                    '카카오톡·안전신문고 알림에서 신고번호를 자동으로 찾고,\n동기화 결과를 알림으로 받으려면\n아래 권한이 모두 필요합니다.',
+                    '선택한 공식 앱·카카오톡·문자 알림에서 신고번호를 자동으로 찾고,\n동기화 결과를 알림으로 받으려면\n아래 권한이 모두 필요합니다.',
                     style: TextStyle(fontSize: 13, height: 1.5),
                   ),
                 ),
@@ -199,8 +199,7 @@ class _PermissionScreenState extends State<PermissionScreen>
               _PermCard(
                 icon: Icons.notifications_active,
                 title: '알림 접근 권한',
-                desc:
-                    '카카오톡·안전신문고 알림에서 신고번호를 자동으로 찾습니다.\n휴대폰 설정에서 직접 허용해 주세요.',
+                desc: '선택한 공식 앱·카카오톡·문자 알림에서 신고번호를 자동으로 찾습니다.\n휴대폰 설정에서 직접 허용해 주세요.',
                 granted: _listenerEnabled,
                 grantedLabel: '활성화됨',
                 deniedLabel: '허용 안 됨',

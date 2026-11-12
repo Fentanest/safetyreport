@@ -1,0 +1,8 @@
+{
+  "pid": 8893,
+  "parent": 8566,
+  "simulator": "E0B0988D-387A-4ED9-BD73-0E8F1FCFA49A",
+  "signal": "SIGSTOP",
+  "reason": "background OS photo analysis, unrelated to Demo; restore SIGCONT then shutdown own simulator",
+  "global_daemons_changed": false
+}
