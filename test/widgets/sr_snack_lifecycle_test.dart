@@ -366,11 +366,20 @@ void main() {
         kind: SrSnackKind.error,
       );
       await tester.pumpAndSettle();
-      expect(await native.closed, SnackBarClosedReason.remove);
+      // The pushed-aside information waits behind the error (it is not ended).
+      var nativeEnded = false;
+      native.closed.then((_) => nativeEnded = true);
       expect(find.text('error first'), findsOneWidget);
+      expect(find.text('native'), findsNothing);
       expect(find.text('waiting info'), findsNothing);
       error.close();
       await tester.pumpAndSettle();
+      expect(nativeEnded, isFalse);
+      expect(find.text('native'), findsOneWidget);
+      expect(find.text('waiting info'), findsNothing);
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(await native.closed, SnackBarClosedReason.timeout);
       expect(find.text('waiting info'), findsOneWidget);
     },
   );

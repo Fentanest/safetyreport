@@ -11,7 +11,9 @@ import '../theme/sr_colors.dart';
 // all pending notices outside it and hands over at most one observed attempt.
 // A critical notice completes on user action/close, normal visible timeout, or
 // its declared foreground display exposure; an earlier external loss is replayed.
-// Information may coalesce, expire or be cancelled; stale keyed information
+// Information may coalesce or expire. One pushed aside by an error waits behind
+// the errors and returns for its remaining time (not if fully shown, replaced
+// by the same key, closed, or its screen is gone); stale keyed information
 // is skipped only by its explicit relevance rule. SDK user-close reasons must
 // belong to the notice being acknowledged, not the next SDK current item.
 enum SrSnackKind { info, success, warning, error }
@@ -119,6 +121,7 @@ class SrSnackHandle {
   final _finished = Completer<SnackBarClosedReason>();
   late VoidCallback _close;
   Future<SnackBarClosedReason> get closed => _finished.future;
+  bool get isFinished => _finished.isCompleted;
   void close() => _close();
   void _finish(SnackBarClosedReason reason) {
     if (!_finished.isCompleted) {
@@ -251,6 +254,10 @@ class _Attempt {
   bool cancelled = false;
   SnackBarClosedReason? cancelReason;
   bool unverifiedHandoff = false;
+
+  /// Set only when an error/warning pushed this information aside. The
+  /// information then waits behind the errors instead of being cancelled.
+  bool replayInfo = false;
   final probes = <_NoticePaint>{};
   Duration? lastPaintFrame;
 
@@ -623,6 +630,9 @@ class _SnackQueue with WidgetsBindingObserver {
     if (_current != null &&
         (replaceCurrent ||
             (!_current!.notice.urgent && (urgent || infoKey != null)))) {
+      if (urgent && !replaceCurrent && !_current!.cancelled) {
+        _current!.replayInfo = true;
+      }
       _interrupt(_current!, SnackBarClosedReason.remove);
     }
     _drain();
@@ -638,6 +648,7 @@ class _SnackQueue with WidgetsBindingObserver {
     if (_pending.remove(notice)) {
       notice.handle._finish(SnackBarClosedReason.hide);
     } else if (identical(_current?.notice, notice)) {
+      _current!.replayInfo = false; // The user/owner ended it: never replay.
       _interrupt(_current!, SnackBarClosedReason.hide);
     }
     _syncObservation();
@@ -664,7 +675,7 @@ class _SnackQueue with WidgetsBindingObserver {
       if (!redisplay) {
         attempt.cancelled = true;
         attempt.cancelReason = reason;
-        attempt.notice.handle._finish(reason);
+        if (!_replaysInfo(attempt)) attempt.notice.handle._finish(reason);
       }
       return;
     }
@@ -677,7 +688,7 @@ class _SnackQueue with WidgetsBindingObserver {
       if (!redisplay) {
         attempt.cancelled = true;
         attempt.cancelReason = reason;
-        attempt.notice.handle._finish(reason);
+        if (!_replaysInfo(attempt)) attempt.notice.handle._finish(reason);
       }
       return;
     }
@@ -686,6 +697,8 @@ class _SnackQueue with WidgetsBindingObserver {
     _current = null;
     if (redisplay) {
       _putBack(attempt.notice);
+    } else if (_replaysInfo(attempt)) {
+      _putBackBehindErrors(attempt.notice);
     } else {
       attempt.notice.handle._finish(reason);
     }
@@ -695,6 +708,22 @@ class _SnackQueue with WidgetsBindingObserver {
     // The old rendered element survives until this scheduled frame. The SDK
     // removal above is authoritative; ignore only this exact obsolete token.
     if (!redisplay) _drain(afterFrame: true, ignored: {attempt.token});
+  }
+
+  /// An information pushed aside by an error is shown again after the errors,
+  /// unless it was already shown for its whole time. A newer information with
+  /// the same key replaces it in [add]; one that was closed or whose screen
+  /// is gone ([isInfoRelevant]) is dropped in [_drain].
+  bool _replaysInfo(_Attempt attempt) =>
+      attempt.replayInfo &&
+      !attempt.notice.urgent &&
+      !attempt.notice.handle.isFinished &&
+      attempt.notice.exposure < attempt.notice.snack.duration;
+
+  void _putBackBehindErrors(_Notice notice) {
+    if (_pending.contains(notice)) return;
+    final firstInfo = _pending.indexWhere((n) => !n.urgent);
+    _pending.insert(firstInfo < 0 ? _pending.length : firstInfo, notice);
   }
 
   void _putBack(_Notice notice) {
@@ -866,6 +895,7 @@ class _SnackQueue with WidgetsBindingObserver {
           !attempt.notice.forceFront &&
           _pending.isNotEmpty &&
           _pending.first.urgent) {
+        attempt.replayInfo = true;
         _interrupt(attempt, SnackBarClosedReason.remove);
       }
     }

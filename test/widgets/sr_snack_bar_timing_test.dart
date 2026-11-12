@@ -56,6 +56,11 @@ void main() {
     expect(find.text('second error'), findsOneWidget);
     await tester.pump(const Duration(seconds: 4));
     await tester.pumpAndSettle();
+    // The pushed-aside 'saved' comes back first (it was ahead of 'queued info').
+    expect(find.text('saved'), findsOneWidget);
+    expect(find.text('queued info'), findsNothing);
+    await tester.pump(const Duration(seconds: 15));
+    await tester.pumpAndSettle();
     expect(find.text('queued info'), findsOneWidget);
   });
 
