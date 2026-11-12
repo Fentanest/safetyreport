@@ -3,6 +3,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:ui' show IsolateNameServer;
+import 'package:app_file_storage/src/darwin_storage_platform.dart';
+import 'package:flutter/foundation.dart' show FlutterError, FlutterErrorDetails;
 import 'dart:typed_data';
 import 'package:ffi/ffi.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -259,6 +263,38 @@ void main() {
       await root.delete(recursive: true);
     }
     await Future<void>.delayed(Duration.zero);
+  });
+  testWidgets('drain registration collision reports and blocks admission', (
+    tester,
+  ) async {
+    final owner = await DatabaseStorage.engineOwner();
+    final name = 'sr.storage.drain.$owner';
+    final existing = IsolateNameServer.lookupPortByName(name);
+    final port = ReceivePort();
+    if (existing == null) {
+      expect(IsolateNameServer.registerPortWithName(port.sendPort, name), true);
+    }
+    final failures = <FlutterErrorDetails>[];
+    final previous = FlutterError.onError;
+    FlutterError.onError = failures.add;
+    try {
+      final platform = DarwinStoragePlatform();
+      platform.listen((_) async {});
+      await expectLater(platform.admitted(() async => true), throwsStateError);
+      expect(failures, hasLength(1));
+      expect(
+        failures.single.exception.toString(),
+        contains('database_drain_registration'),
+      );
+      expect(
+        IsolateNameServer.lookupPortByName(name),
+        existing ?? port.sendPort,
+      );
+    } finally {
+      FlutterError.onError = previous;
+      if (existing == null) IsolateNameServer.removePortNameMapping(name);
+      port.close();
+    }
   });
   testWidgets('bundled Darwin VFS FULL sync trace and injected fsync failure', (
     tester,
