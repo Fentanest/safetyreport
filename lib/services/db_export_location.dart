@@ -1,5 +1,9 @@
 import 'dart:io';
 
+import 'package:open_filex/open_filex.dart';
+
+import 'ios_file_transfer.dart';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
@@ -12,8 +16,9 @@ import 'file_storage.dart';
 typedef SavedDbExport = SavedPublicFile;
 
 class DbExportLocation {
-  static const backupLocationHint =
-      '${AppStoragePaths.exportsDisplayLabel}/에 저장해요.\n저장하지 못하면 다른 위치를 고를 수 있어요.\nAndroid 7~9에서는 파일 저장 권한이 필요해요.';
+  static String get backupLocationHint => Platform.isIOS
+      ? '앱 안의 파일 목록에 백업 사본을 저장해요. 공유를 눌러 파일 앱에도 저장할 수 있어요.'
+      : '${AppStoragePaths.exportsDisplayLabel}/에 저장해요.\n저장하지 못하면 다른 위치를 고를 수 있어요.\nAndroid 7~9에서는 파일 저장 권한이 필요해요.';
 
   static const _channel = MethodChannel(
     'com.fentanest.mysafetyreport/permissions',
@@ -24,6 +29,18 @@ class DbExportLocation {
         final dir = await getTemporaryDirectory();
         return File('${dir.path}/$filename');
       });
+
+  static Future<void> releaseStage(File file) async {
+    if (!await file.exists()) return;
+    if (Platform.isIOS) {
+      await DatabaseStorage.withExchange(
+        file.path,
+        () => DatabaseFiles.removeFamily(file.path),
+      );
+    } else {
+      await PrivateFiles.remove(file);
+    }
+  }
 
   static Future<SavedDbExport?> publish(
     File source, {
@@ -43,6 +60,15 @@ class DbExportLocation {
     SavedDbExport saved, {
     String action = 'location',
   }) async {
+    if (Platform.isIOS) {
+      final path = File.fromUri(Uri.parse(saved.uri)).path;
+      if (action == 'location') return false;
+      if (action == 'share') {
+        await IosFileTransfer.share([path]);
+        return true;
+      }
+      return (await OpenFilex.open(path)).type == ResultType.done;
+    }
     try {
       return await _channel.invokeMethod<bool>('openDbExport', {
             ...saved.arguments,
@@ -57,6 +83,10 @@ class DbExportLocation {
   }
 
   static Future<void> notify(SavedDbExport saved) async {
+    if (Platform.isIOS) {
+      await ExportStorageAccess.deferIosSavedNotice(saved.filename);
+      return;
+    }
     try {
       await _channel.invokeMethod<void>('notifyDbExport', saved.arguments);
     } on PlatformException {
@@ -104,7 +134,7 @@ class DbExportLocation {
         scrollable: true,
         title: Text('${saved.filename.endsWith('.db') ? 'DB' : '파일'} 저장 완료'),
         content: SelectableText(
-          '${saved.filename}\n${saved.location}\n파일 앱을 열지 못했어요. 파일 열기나 공유를 눌러 주세요.',
+          '${saved.filename}\n${saved.location}\n${Platform.isIOS ? '공유를 누른 뒤 파일에 저장을 고르면 파일 앱으로 내보낼 수 있어요.' : '파일 앱을 열지 못했어요. 파일 열기나 공유를 눌러 주세요.'}',
         ),
         actions: [
           TextButton(

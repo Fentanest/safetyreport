@@ -34,6 +34,10 @@ class AppStoragePaths {
   /// 파일 저장은 PublicFileStorage.publish를 호출한다.
   static Directory exportsRoot() => PublicFileStorage.ensureExportsDirectory();
 
+  static Future<List<Directory>> exportDirectories() async => Platform.isIOS
+      ? [await PublicFileStorage.iosExportsDirectory()]
+      : exportRootsForReading;
+
   /// Read both public roots without creating, moving or removing legacy files.
   static List<Directory> get exportRootsForReading => [
     Directory(_documentsRoot),

@@ -1,9 +1,13 @@
+import '../../services/ios_file_transfer.dart';
+
 import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
+
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:flutter/widgets.dart';
+
 import '../../services/file_storage.dart';
 import 'support_summary.dart';
 
@@ -64,6 +68,7 @@ class OwnershipSupportExport {
       withFile(summary, (file) async {
         await SharePlus.instance.share(
           ShareParams(
+            sharePositionOrigin: IosFileTransfer.anchor(),
             files: [XFile(file.path, mimeType: 'application/json')],
             subject: '공유 보류 문의 요약',
           ),

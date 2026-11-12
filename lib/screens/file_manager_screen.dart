@@ -1,3 +1,5 @@
+import '../services/ios_file_transfer.dart';
+
 import 'dart:async';
 import 'dart:io';
 
@@ -256,7 +258,11 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
       if (!mounted) return;
       if (result.type == ResultType.noAppToOpen) {
         await SharePlus.instance.share(
-          ShareParams(files: [XFile(staged.path)], subject: file.name),
+          ShareParams(
+            sharePositionOrigin: IosFileTransfer.anchor(context),
+            files: [XFile(staged.path)],
+            subject: file.name,
+          ),
         );
       } else if (result.type != ResultType.done) {
         showSrSnack(
@@ -299,6 +305,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
     try {
       await SharePlus.instance.share(
         ShareParams(
+          sharePositionOrigin: IosFileTransfer.anchor(context),
           files: files.expand((f) => f.paths).map(XFile.new).toList(),
         ),
       );
@@ -863,6 +870,8 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
                           child: Text(
                             f == FileFolder.raw
                                 ? '앱 내부'
+                                : Platform.isIOS
+                                ? '앱 안의 파일 목록'
                                 : f == FileFolder.backup
                                 ? '문서·다운로드 폴더'
                                 : '문서 폴더',

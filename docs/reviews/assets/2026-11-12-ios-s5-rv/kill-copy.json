@@ -1,0 +1,22 @@
+{
+  "tests_commit": "fb563d4a",
+  "raw_sha256": "40f2e45d536b9284b087cc9f240c8aee2d1231c63f0864c626791f6f58728218",
+  "cases": [
+    {
+      "command": "recover",
+      "phase": "copy_chunk",
+      "ok": true,
+      "winner": "old",
+      "dataset": "old-dataset",
+      "integrity": "ok",
+      "all_columns": true,
+      "idempotent": true,
+      "source_preserved": true,
+      "actual_sigkill": true,
+      "native_gate": false,
+      "independent_live_fds": 5,
+      "protection_class": 3,
+      "case": "1794468851_0_copy_chunk"
+    }
+  ]
+}

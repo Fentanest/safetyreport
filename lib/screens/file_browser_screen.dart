@@ -1,11 +1,15 @@
+import '../services/ios_file_transfer.dart';
+
 import 'dart:async';
 import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
+
 import '../models/app_mode.dart';
 import '../models/file_item.dart';
 import '../providers/report_provider.dart';
@@ -110,13 +114,15 @@ class LocalFileSource {
   const LocalFileSource();
 
   /// 내보내기 루트(mysafetyreport).
-  Future<Directory> root() async => AppStoragePaths.exportRootsForReading.first;
+  Future<Directory> root() async =>
+      (await AppStoragePaths.exportDirectories()).first;
 
   /// 기능별 하위 폴더. 원본 쓰기([AppStoragePaths.subDir])와 같은 함수로 정한다 —
   /// Documents 아래 폴더 생성이 막혀 Download 로 대체된 기기에서도 '원본 응답 폴더'가
   /// 실제 `raw_details` 폴더를 열게 한다.
-  Future<Directory> subDir(String name) async =>
-      Directory('${AppStoragePaths.exportRootsForReading.first.path}/$name');
+  Future<Directory> subDir(String name) async => Directory(
+    '${(await AppStoragePaths.exportDirectories()).first.path}/$name',
+  );
 
   Future<bool> exists(Directory dir) => dir.exists();
 
@@ -124,6 +130,12 @@ class LocalFileSource {
   Future<List<LocalFileEntry>> list(Directory dir) async {
     final entries = <LocalFileEntry>[];
     await for (final entity in dir.list()) {
+      if (Platform.isIOS &&
+          (entity.path.endsWith('.file-storage-part') ||
+              entity.path.endsWith('.file-storage-write') ||
+              entity.path.endsWith('.file-storage-connection.lock'))) {
+        continue;
+      }
       final stat = await entity.stat();
       entries.add(
         LocalFileEntry(
@@ -464,6 +476,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
     if (result.type == ResultType.noAppToOpen && mounted) {
       await SharePlus.instance.share(
         ShareParams(
+          sharePositionOrigin: IosFileTransfer.anchor(context),
           files: [XFile(file.path)],
           subject: file.path.split('/').last,
         ),
@@ -566,7 +579,11 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
     final name = f.name;
     try {
       await SharePlus.instance.share(
-        ShareParams(files: [XFile(f.path)], subject: name),
+        ShareParams(
+          sharePositionOrigin: IosFileTransfer.anchor(context),
+          files: [XFile(f.path)],
+          subject: name,
+        ),
       );
     } catch (e) {
       if (!mounted) return;
@@ -581,6 +598,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
     try {
       await SharePlus.instance.share(
         ShareParams(
+          sharePositionOrigin: IosFileTransfer.anchor(context),
           files: files.map((file) => XFile(file.path)).toList(),
           subject: files.length == 1 ? files.first.name : '${files.length}개 파일',
         ),
