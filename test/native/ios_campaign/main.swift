@@ -33,7 +33,7 @@ while let line = readLine() {
     else if op == "latchRelease" { try SessionOperationFence.release(root:root,id:cmd.s("id")); reply = ["ok":true] }
     else if op == "capacity" {
       let receipts = saved!.row("operation_receipt")!
-      for i in 0..<20000 { receipts["fixture-\(i)"] = Row(dictionary:["id":"fixture-\(i)"]) }
+      for i in 0..<max(0,20000-receipts.count) { receipts["fixture-\(i)"] = Row(dictionary:["id":"fixture-\(i)"]) }
       reply = ["ok":true]
     }
     else if op == "fault" { failSave = true; reply = ["ok":true] }

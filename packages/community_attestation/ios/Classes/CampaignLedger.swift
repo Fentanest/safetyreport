@@ -89,6 +89,7 @@ final class CampaignLedger {
   let processEpoch: String
   private var fault = false
   private var pressure = false
+  private var maintenanceTicks = 0
   private var c: Row { state.row("control")! }
   init(saved: Row?, processEpoch: String = ccUUID(), elapsed: @escaping () -> Int64, wall: @escaping () -> Int64, ownerValid: @escaping () -> Bool, persist: @escaping (Row) throws -> Void) throws {
     self.processEpoch = processEpoch; self.elapsed = elapsed; self.wall = wall; self.ownerValid = ownerValid; self.persist = persist
@@ -245,11 +246,11 @@ final class CampaignLedger {
           r = prior.mutableCopy() as! Row; r["grant"] = false; r["replayed"] = true
         } else {
           r = try executeWithCapacity(m,a,e)
-          if m != "unitRetry" && !pressure { try put("operation_receipt",req,["id":req,"digest":hash,"result":try ccCopy(r),"processEpoch":processEpoch,"engineId":e]) }
+          if m != "unitRetry" && !pressure { try put("operation_receipt",req,["id":req,"digest":hash,"result":try ccCopy(r),"processEpoch":processEpoch,"engineId":e]); maintenanceTicks = (maintenanceTicks+1)%32; if maintenanceTicks == 0 { collect() } }
         }
       }
       let reply = try ccCopy(r) // No live row may cross the asynchronous main-queue reply boundary.
-      collect(); try persist(state); return reply
+      try persist(state); return reply
     } catch {
       state = try JSONSerialization.jsonObject(with:backup,options:.mutableContainers) as! Row
       if case CampaignFailure.code(let code) = error, code != "Fault" { throw error }
@@ -258,6 +259,8 @@ final class CampaignLedger {
   }
   private let cleanup: Set<String> = ["end","revoke","actualTxnEnd","abandonWrite","closeProtected","releaseStop","releasePlanner","finishDriverWithoutPlan","dbResetComplete","bootstrapDbVerified","bootstrapActualEnd"]
   private func executeWithCapacity(_ m: String, _ a: Row, _ e: String) throws -> Row {
+    // Android returns this read before receipts and capacity admission.
+    if m == "unitRetry" { return try execute(m,a,e) }
     if pressure || all("operation_receipt").count >= 20000 {
       pressure = true
       if m == "enterUnit" {

@@ -1,6 +1,8 @@
-"""Android CampaignLedger boundary assertions against production iOS native core.
+"""iOS-only Swift state/IO scenarios derived from the contract review.
 
-No Flutter channel fake and no replacement lock/durability implementation.
+These are not Android Kotlin/JUnit tests. The separate compare_retry_pressure.py
+executes the same assertions against unchanged Kotlin and Swift ledger code.
+No Flutter channel fake or replacement iOS lock/durability implementation.
 """
 import json
 from pathlib import Path
@@ -18,6 +20,7 @@ def uid(): return str(uuid.uuid4())
 class Backend:
     def __init__(self, root):
         self.p = subprocess.Popen([str(out/'campaign-host'),root],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+        self.root = Path(root)
         self.engine = uid(); self.db=uid()
         self.status=self.call('status')
     def raw(self, cmd):
@@ -155,6 +158,21 @@ def fault(b):
     h=b.driver(); b.raw({'op':'fault'})
     assert b.call('beginWrite',handle=h,dbUuid=b.db)['error']=='Fault'
     assert b.call('status')['error']=='Fault'
+
+def unchanged_observation(b):
+    path=b.root/'campaign_control_v1.json'
+    before=path.read_bytes(); inode=path.stat().st_ino
+    for _ in range(4):
+        assert b.call('status')['code']=='Ready'
+        assert b.call('unitRetry',dbUuid=b.db,unit='U-R',workIdentity='absent')['code']=='Ready'
+    assert path.read_bytes()==before and path.stat().st_ino==inode
+    b.stop(1000); inode=path.stat().st_ino
+    b.raw({'op':'clock','by':1001})
+    assert b.call('status')['barrier']['state']=='Stale'
+    assert path.stat().st_ino!=inode
+    assert next(iter(json.loads(path.read_text())['barrier'].values()))['state']=='Stale'
+
+scenario('unchangedReadsDoNotReplaceSnapshotButExpiryPersists',unchanged_observation)
 
 def reply_isolation(b):
     b.stop(1000)

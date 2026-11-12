@@ -5,13 +5,14 @@ import Darwin
 @_silgen_name("sr_sync") private func syncFile(_ h: UInt64) -> Int32
 @_silgen_name("sr_rename") private func renameFile(_ r: UInt64, _ a: UnsafePointer<UInt8>, _ an: UInt64, _ b: UnsafePointer<UInt8>, _ bn: UInt64) -> Int32
 
-/// Process-life owner + control-only snapshot. Every success flushes contents
+/// Process-life owner + control-only snapshot. Every changed state flushes contents
 /// and namespace through S1's checked FULLFSYNC/protection/no-follow core.
 final class CampaignDurableStore {
   private var root: UInt64 = 0
   private var owner: UInt64 = 0
   private var current: UInt64 = 0
   private var failed = false
+  private var committed: Data?
   private let ledgerName = "campaign_control_v1.json"
   private let ownerName = "campaign_owner.lock"
   private func bytes<T>(_ s: String, _ body: (UnsafePointer<UInt8>,UInt64) throws -> T) rethrows -> T {
@@ -57,11 +58,13 @@ final class CampaignDurableStore {
       try checked(syncFile(root)); return nil
     }
     // Semantic/future-version errors are Fault, never a fresh ledger.
-    try CampaignLedger.validateSaved(row); return row
+    try CampaignLedger.validateSaved(row); committed = data; return row
   }
   func save(_ row: Row) throws {
     guard valid() else { try ccError("Fault") }
     let data = try JSONSerialization.data(withJSONObject:row,options:[.sortedKeys])
+    // Still checked owner/inode above. Unchanged observations need no disk write.
+    if committed == data { return }
     let stage = "campaign-stage-\(ccUUID()).json"
     var h: UInt64 = 0
     try bytes(stage) { try checked(fileOpen(root,$0,$1,2,&h)) }
@@ -72,7 +75,7 @@ final class CampaignDurableStore {
       // checked on the next call; no stale FD can authorize another snapshot.
       try bytes(stage) { a,an in try bytes(ledgerName) { b,bn in try checked(renameFile(root,a,an,b,bn)) } }
       try checked(syncFile(root))
-      if current != 0 { try checked(fileClose(current)) }; current = h
+      if current != 0 { try checked(fileClose(current)) }; current = h; committed = data
     } catch { _ = fileClose(h); failed = true; throw error }
   }
 }
