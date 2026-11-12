@@ -9,6 +9,8 @@ import 'package:http/io_client.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'app_prefs_keys.dart';
 import 'official_session.dart';
+import 'official_ios_transport.dart';
+import 'app_platform_capabilities.dart';
 import 'native_video_tokens.dart';
 import 'safepeople_adapter.dart';
 import 'safepeople_client_identity.dart';
@@ -87,7 +89,7 @@ class SafepeopleApiService {
     _loginFuture = null;
     _loginScope = null;
     sendTimeout = const Duration(seconds: 10);
-    _dropSharedClient();
+    unawaited(_dropSharedClient());
     SafepeopleClientIdentity.resetForTest();
   }
 
@@ -144,15 +146,18 @@ class SafepeopleApiService {
   @visibleForTesting
   static Duration sendTimeout = const Duration(seconds: 10);
 
-  static http.Client _sharedClient() => _client ??= IOClient(
-    HttpClient()
-      ..connectionTimeout = const Duration(seconds: 5)
-      ..idleTimeout = const Duration(seconds: 15),
-  );
+  static http.Client _sharedClient() => _client ??= isIosApp
+      ? OfficialIosClient()
+      : IOClient(
+          HttpClient()
+            ..connectionTimeout = const Duration(seconds: 5)
+            ..idleTimeout = const Duration(seconds: 15),
+        );
 
-  static void _dropSharedClient() {
-    _client?.close();
+  static Future<void> _dropSharedClient({bool timeout = false}) async {
+    final old = _client;
     _client = null;
+    if (old != null) await closeOfficialClient(old, timeout: timeout);
   }
 
   /// 앱용 요청 하나가 지나가는 관문: 앞 요청이 끝나고 [requestInterval]이 지나야 다음 요청을 보낸다.
@@ -199,6 +204,19 @@ class SafepeopleApiService {
           () async {
             final testClient = httpClientFactoryForTest?.call();
             final client = testClient ?? _sharedClient();
+            Timer? activeStop;
+            Future<void>? stopping;
+            if (isIosApp && stop != null) {
+              activeStop = Timer.periodic(const Duration(milliseconds: 100), (
+                timer,
+              ) {
+                if (stop()) {
+                  timer.cancel();
+                  if (identical(_client, client)) _client = null;
+                  stopping = closeOfficialClient(client);
+                }
+              });
+            }
             try {
               final request = http.Request('POST', Uri.parse('$_base/$path'))
                 ..followRedirects = false
@@ -215,25 +233,30 @@ class SafepeopleApiService {
                 await client.send(request).timeout(sendTimeout),
               ).timeout(const Duration(seconds: 20));
             } on SocketException catch (e) {
-              _dropSharedClient();
+              await _dropSharedClient();
               throw NativeUnavailable(
                 'native_network',
                 'SocketException:${e.osError?.errorCode ?? '-'}',
               );
             } on TimeoutException {
-              _dropSharedClient();
+              await _dropSharedClient(timeout: true);
+              if (isIosApp) {
+                throw const OfficialIosTransportException('timeout');
+              }
               throw const NativeUnavailable(
                 'native_network',
                 'TimeoutException',
               );
             } on http.ClientException catch (e) {
-              _dropSharedClient();
+              await _dropSharedClient();
               throw NativeUnavailable(
                 'native_network',
                 e.runtimeType.toString(),
               );
             } finally {
-              testClient?.close();
+              activeStop?.cancel();
+              if (stopping != null) await stopping;
+              if (testClient != null) await closeOfficialClient(testClient);
             }
           },
           scope: scope,
@@ -540,6 +563,10 @@ class SafepeopleApiService {
         } on SocketException {
           throw const OfficialNetworkException();
         } on TimeoutException {
+          if (isIosApp) {
+            await closeOfficialClient(client, timeout: true);
+            throw const OfficialIosTransportException('timeout');
+          }
           throw const OfficialNetworkException();
         } on http.ClientException {
           throw const OfficialNetworkException();
@@ -553,6 +580,9 @@ class SafepeopleApiService {
           session,
           setCookie,
         );
+      }
+      if (isIosApp && [401, 403, 429].contains(response.statusCode)) {
+        await response.stream.listen(null).cancel();
       }
       if (response.statusCode == 429) {
         _nextAt = _now().add(_retryDelay(response, 10));
@@ -575,35 +605,57 @@ class SafepeopleApiService {
     try {
       if (isNativeFileUri(uri)) {
         final scope = await StandaloneAuthService.nativeCredentials();
+        if (isIosApp && scope == null) throw const TokenExpiredException();
         final session = scope == null
             ? null
+            : isIosApp
+            ? await _session(scope)
             : await StandaloneAuthService.readNativeSession(scope);
         return SafepeopleClientIdentity.fileHeaders(
           session?.cookieHeader ?? '',
         );
       }
       if (uri.scheme == 'https' && uri.host == 'www.safetyreport.go.kr') {
-        final cookie = await StandaloneAuthService.portalCookieHeader();
-        return cookie.isEmpty ? null : {'Cookie': cookie};
+        final cookie = isIosApp
+            ? (await StandaloneAuthService.ensureValidSession()).cookieHeader
+            : await StandaloneAuthService.portalCookieHeader();
+        return isIosApp
+            ? {
+                'User-Agent': SafepeopleClientIdentity.portalUserAgent,
+                if (cookie.isNotEmpty) 'Cookie': cookie,
+              }
+            : (cookie.isEmpty ? null : {'Cookie': cookie});
       }
-    } catch (_) {}
+    } on OfficialMemberInfoException {
+      rethrow;
+    } catch (_) {
+      if (isIosApp) rethrow;
+    }
     return null;
   }
 
   /// Native file links use the native cookie session, never the portal token.
   static Future<http.Response> fetchAttachment(Uri uri) async {
-    final client = httpClientFactoryForTest?.call() ?? http.Client();
+    final client =
+        httpClientFactoryForTest?.call() ??
+        (isIosApp
+            ? OfficialIosClient(limit: 0x7fffffffffffffff)
+            : http.Client());
     try {
       final streamed = await openAttachment(uri, client);
       return await http.Response.fromStream(
         streamed,
       ).timeout(const Duration(seconds: 20));
     } on TimeoutException {
+      if (isIosApp) {
+        await closeOfficialClient(client, timeout: true);
+        throw const OfficialIosTransportException('timeout');
+      }
       throw const OfficialNetworkException();
     } on http.ClientException {
       throw const OfficialNetworkException();
     } finally {
-      client.close();
+      await closeOfficialClient(client);
     }
   }
 

@@ -916,6 +916,24 @@ void main() {
     },
   );
 
+  test(
+    'credential read failure is not absence and sends neither native nor portal',
+    () async {
+      StandaloneAuthService.passwordReaderOverride = () async =>
+          throw StateError('fixture read failure');
+      try {
+        await expectLater(
+          StandaloneApiService.fetchReportDetail('SYN1'),
+          throwsA(isA<AuthTemporarilyUnavailableException>()),
+        );
+        expect(paths, isEmpty);
+        expect(portalCalls, 0);
+      } finally {
+        StandaloneAuthService.passwordReaderOverride = null;
+      }
+    },
+  );
+
   test('late cookie cannot replace a refreshed native token', () async {
     final scope = (await StandaloneAuthService.nativeCredentials())!;
     final old = OfficialSession(

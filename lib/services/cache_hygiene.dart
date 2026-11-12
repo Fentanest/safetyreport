@@ -1,3 +1,5 @@
+import 'ios_video_download.dart';
+import 'app_platform_capabilities.dart';
 import 'dart:async';
 import 'dart:io';
 import 'file_storage.dart';
@@ -114,7 +116,14 @@ class CacheHygiene {
       final name = p.basename(entity.path);
       try {
         if (entity is Directory) {
-          if (name == '.app-file-storage') {
+          if (isIosApp && name.startsWith(IosVideoDownload.directoryPrefix)) {
+            // Preview lifetimes never survive a process restart. Active previews
+            // hold a cross-engine private-file activity lease and are preserved.
+            final usage = await _usage(entity);
+            if (await PrivateFiles.removeIfInactive(entity, recursive: true)) {
+              report += CacheHygieneReport(1, usage.bytes);
+            }
+          } else if (name == '.app-file-storage') {
             await for (final transfer in entity.list(followLinks: false)) {
               if (transfer is! Directory ||
                   !p.basename(transfer.path).startsWith('transfer-')) {

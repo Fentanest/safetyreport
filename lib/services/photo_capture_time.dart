@@ -1,3 +1,5 @@
+import 'official_ios_transport.dart';
+import 'app_platform_capabilities.dart';
 import 'safepeople_client_identity.dart';
 // 주정차 신고 사진의 촬영 시각(EXIF). 서버 services/photo_capture_time.py 와 같은 규칙 —
 // 같은 입력이면 같은 결과(contracts/exif-vectors.json 으로 양쪽 테스트).
@@ -151,7 +153,17 @@ String? parseExifDateTime(Uint8List data) {
 /// 쿠키(2026-10-24 사용자 결정): 앱용 주소(`m.safetyreport.go.kr`)는 앱용 세션 쿠키·UA로 앱용 관문(0.5초 간격)을 거치고,
 /// 포털 주소(`www.safetyreport.go.kr`)는 포털 세션 쿠키를 붙인다. 그 밖의 주소에는 쿠키를 보내지 않는다.
 Future<String?> fetchCaptureTime(String url, {http.Client? client}) async {
-  final c = client ?? http.Client();
+  final target = Uri.parse(url);
+  SafepeopleClientIdentity.requireSupportedUri(target);
+  final official = [
+    'm.safetyreport.go.kr',
+    'www.safetyreport.go.kr',
+  ].contains(target.host);
+  final c =
+      client ??
+      (isIosApp && official
+          ? OfficialIosClient(limit: photoCaptureMaxBytes + 256 * 1024)
+          : http.Client());
   try {
     final uri = Uri.parse(url);
     SafepeopleClientIdentity.requireSupportedUri(uri);
@@ -160,7 +172,9 @@ Future<String?> fetchCaptureTime(String url, {http.Client? client}) async {
       res = await SafepeopleApiService.openAttachment(uri, c);
     } else {
       final req = http.Request('GET', uri)
-        ..headers['User-Agent'] = 'Mozilla/5.0';
+        ..headers['User-Agent'] = isIosApp && official
+            ? SafepeopleClientIdentity.portalUserAgent
+            : 'Mozilla/5.0';
       if (uri.scheme == 'https' && uri.host == 'www.safetyreport.go.kr') {
         final cookie = await StandaloneAuthService.portalCookieHeader();
         if (cookie.isNotEmpty) req.headers['Cookie'] = cookie;
@@ -176,8 +190,14 @@ Future<String?> fetchCaptureTime(String url, {http.Client? client}) async {
       if (buf.length >= photoCaptureMaxBytes) break;
     }
     return parseExifDateTime(buf.takeBytes());
+  } on TimeoutException {
+    if (isIosApp && official) {
+      await closeOfficialClient(c, timeout: true);
+      throw const OfficialIosTransportException('timeout');
+    }
+    rethrow;
   } finally {
-    if (client == null) c.close();
+    if (client == null) await closeOfficialClient(c);
   }
 }
 

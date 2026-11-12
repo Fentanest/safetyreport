@@ -4,6 +4,8 @@ import 'server_error_message.dart';
 import 'app_storage_scope.dart';
 import 'official_session.dart';
 import 'official_portal_auth_transport.dart';
+import 'safepeople_client_identity.dart';
+import 'official_ios_transport.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -151,9 +153,8 @@ class StandaloneAuthService {
   static HttpClient Function()? httpClientFactoryForTest;
   static OfficialPortalAuthTransport _newClient() {
     if (isIosApp) {
-      throw const AuthTemporarilyUnavailableException(
-        '이 기기에서는 안전신문고 연결을 아직 지원하지 않아요.',
-      );
+      SafepeopleClientIdentity.requireSupported();
+      return IosOfficialPortalAuthTransport();
     }
     return IoOfficialPortalAuthTransport(
       (httpClientFactoryForTest?.call() ?? HttpClient())
@@ -162,7 +163,11 @@ class StandaloneAuthService {
   }
 
   // 서버가 Referer·X-Requested-With·User-Agent 없으면 연결을 차단함 (errno 104)
-  static const _commonHeaders = {
+  static Map<String, String> get _commonHeaders => {
+    ..._androidCommonHeaders,
+    if (isIosApp) 'User-Agent': SafepeopleClientIdentity.portalUserAgent,
+  };
+  static const _androidCommonHeaders = {
     'User-Agent':
         'Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 '
         '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
@@ -178,6 +183,7 @@ class StandaloneAuthService {
   /// RSA 공개키 조회 → 비밀번호 암호화(hex) → OAuth2 토큰 발급
   /// [saveCredentials] true이면 재로그인용 비밀번호를 secure storage에 저장
   static int _credentialGeneration = 0;
+  static int get operationGeneration => _credentialGeneration;
   static final _activeClients = <OfficialPortalAuthTransport>{};
   static Future<void>? _credentialWrites;
   static Future<T> _writeCredentials<T>(Future<T> Function() body) {
@@ -206,7 +212,9 @@ class StandaloneAuthService {
     }
   }
 
+  static Future<void> _iosDrain = Future<void>.value();
   static void invalidateOperations() {
+    if (isIosApp) _iosDrain = OfficialIosTransport.cancelAll();
     _credentialGeneration++;
     _reloginInFlight = null;
     for (final client in _activeClients.toList()) {
@@ -224,6 +232,7 @@ class StandaloneAuthService {
     if (saveCredentials) invalidateOperations();
     final generation = _credentialGeneration;
     void checkCurrent() {
+      if (isIosApp) SafepeopleClientIdentity.requireSupported();
       if (generation != _credentialGeneration) {
         throw const AuthTemporarilyUnavailableException(
           '로그인하는 사이 계정이나 설정이 바뀌어 멈췄어요. 다시 시도해 주세요.',
@@ -234,6 +243,7 @@ class StandaloneAuthService {
     final sessionPrefs = await SharedPreferences.getInstance();
     await sessionPrefs.reload();
     final sessionEpoch = sessionPrefs.getString(_sessionEpochKey) ?? '';
+    if (isIosApp) await _iosDrain;
     var client = _newClient();
     _activeClients.add(client);
 
@@ -246,7 +256,7 @@ class StandaloneAuthService {
         final owned = client;
         final deadline = Timer(
           const Duration(seconds: 30),
-          () => owned.close(force: true),
+          () => owned.close(force: true, timeout: true),
         );
         try {
           keyRes = await client.get(
@@ -257,7 +267,8 @@ class StandaloneAuthService {
           break;
         } catch (e) {
           checkCurrent();
-          client.close(force: true);
+          if (e is OfficialIosTransportException) rethrow;
+          await client.closeAndWait();
           _activeClients.remove(client);
           client = _newClient();
           _activeClients.add(client);
@@ -323,7 +334,7 @@ class StandaloneAuthService {
         final owned = client;
         final deadline = Timer(
           const Duration(seconds: 30),
-          () => owned.close(force: true),
+          () => owned.close(force: true, timeout: true),
         );
         try {
           tokenRes = await client.post(
@@ -337,7 +348,8 @@ class StandaloneAuthService {
           break;
         } catch (e) {
           checkCurrent();
-          client.close(force: true);
+          if (e is OfficialIosTransportException) rethrow;
+          await client.closeAndWait();
           _activeClients.remove(client);
           client = _newClient();
           _activeClients.add(client);
@@ -454,7 +466,7 @@ class StandaloneAuthService {
       );
     } finally {
       _activeClients.remove(client);
-      client.close(force: true);
+      await client.closeAndWait();
     }
   }
 
@@ -517,7 +529,7 @@ class StandaloneAuthService {
     _activeClients.add(client);
     final deadline = Timer(
       const Duration(seconds: 30),
-      () => client.close(force: true),
+      () => client.close(force: true, timeout: true),
     );
     try {
       const body = 'client_id=web&grant_type=refresh_token';
@@ -548,6 +560,7 @@ class StandaloneAuthService {
       if (token == null || cookies['JSESSIONID']?.isNotEmpty != true) {
         return null;
       }
+      if (isIosApp) SafepeopleClientIdentity.requireSupported();
       await saveToken(
         token,
         expiresAt: issued.expiresAt,
@@ -564,12 +577,13 @@ class StandaloneAuthService {
       );
       return token;
     } catch (e) {
+      if (e is OfficialIosTransportException) rethrow;
       debugPrint('[auth] portal_refresh_failed ${e.runtimeType}');
       return null;
     } finally {
       deadline.cancel();
       _activeClients.remove(client);
-      client.close(force: true);
+      await client.closeAndWait();
     }
   }
 
@@ -720,7 +734,9 @@ class StandaloneAuthService {
           await (passwordReaderOverride?.call() ??
               _secureStorage.read(key: _securePasswordKey));
     } catch (_) {
-      return null;
+      throw const AuthTemporarilyUnavailableException(
+        '저장한 로그인 정보를 읽지 못해 조회를 멈췄어요. 다시 시도해 주세요.',
+      );
     }
     if (username.isEmpty || password == null || password.isEmpty) return null;
     final scope = OfficialCredentialScope(
@@ -734,6 +750,10 @@ class StandaloneAuthService {
   }
 
   static Future<void> checkNativeScope(OfficialCredentialScope scope) async {
+    if (isIosApp) {
+      await _iosDrain;
+      SafepeopleClientIdentity.requireSupported();
+    }
     _checkGeneration(scope.generation);
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();
@@ -996,6 +1016,7 @@ class StandaloneAuthService {
           httpStatus: e.httpStatus,
         );
       } catch (e) {
+        if (isIosApp && e is OfficialIosTransportException) rethrow;
         lastError = e;
         if (attempt < 2) await Future.delayed(transientRetryDelay);
       }

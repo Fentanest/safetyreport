@@ -199,7 +199,9 @@ class OfficialSession {
       final m = jsonDecode(raw!) as Map;
       final cookies = (m['cookies'] as Map).cast<String, String>();
       final phone = allCookies ? m['member_phone'] : null;
-      if (phone != null && (phone is! String || !_validPhone(phone))) {
+      if (allCookies &&
+          m.containsKey('member_phone') &&
+          (phone is! String || !_validPhone(phone))) {
         throw const OfficialMemberInfoException();
       }
       return OfficialSession(

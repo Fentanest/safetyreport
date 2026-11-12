@@ -1,3 +1,6 @@
+import 'safepeople_client_identity.dart';
+import 'official_ios_transport.dart';
+import 'app_platform_capabilities.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show HttpException, SocketException;
@@ -26,7 +29,14 @@ class SunwiService {
   static const _allCsvFileName = 'sunwi_category_all_latest.csv';
   static const _top5CsvFileName = 'sunwi_category_top5_latest.csv';
   static const _batchSize = 8;
-  static const _headers = <String, String>{
+  static Map<String, String> get _headers => isIosApp
+      ? {
+          for (final entry in _androidHeaders.entries)
+            if (entry.key != 'Connection') entry.key: entry.value,
+          'User-Agent': SafepeopleClientIdentity.portalUserAgent,
+        }
+      : _androidHeaders;
+  static const _androidHeaders = <String, String>{
     'User-Agent':
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36',
     'Accept': 'application/json, text/plain, */*',
@@ -59,7 +69,8 @@ class SunwiService {
     final queue = _buildRegionQueue();
     var completed = 0;
 
-    final client = http.Client();
+    SafepeopleClientIdentity.requireSupportedUri(Uri.parse(_baseUrl));
+    final client = isIosApp ? OfficialIosClient() : http.Client();
     try {
       for (var i = 0; i < queue.length; i += _batchSize) {
         final batch = queue.skip(i).take(_batchSize).toList();
@@ -115,7 +126,7 @@ class SunwiService {
         }
       }
     } finally {
-      client.close();
+      await closeOfficialClient(client);
     }
 
     final builtTop5 = _buildTop5Rows(categoryRanking);
@@ -187,7 +198,8 @@ class SunwiService {
     try {
       final items = await _fetchStats(client, request, targetYyyymm);
       return _SunwiRegionResponse(request: request, items: items);
-    } catch (_) {
+    } catch (error) {
+      if (isIosApp && error is OfficialIosTransportException) rethrow;
       return _SunwiRegionResponse(request: request, items: null);
     }
   }
@@ -199,8 +211,9 @@ class SunwiService {
   ) async {
     Object? lastError;
     for (var attempt = 1; attempt <= 4; attempt++) {
+      final owned = isIosApp ? OfficialIosClient() : null;
       try {
-        final response = await client
+        final response = await (owned ?? client)
             .get(
               Uri.parse(_baseUrl).replace(
                 queryParameters: {
@@ -215,11 +228,16 @@ class SunwiService {
               headers: _headers,
             )
             .timeout(const Duration(seconds: 30));
+        SafepeopleClientIdentity.requireSupportedUri(Uri.parse(_baseUrl));
         if (response.statusCode != 200) {
           throw HttpException('HTTP ${response.statusCode}');
         }
         return resultListOrThrow(jsonDecode(utf8.decode(response.bodyBytes)));
       } on TimeoutException catch (e) {
+        if (owned != null) {
+          await owned.closeAndWait(timeout: true);
+          throw const OfficialIosTransportException('timeout');
+        }
         lastError = e;
       } on SocketException catch (e) {
         lastError = e;
@@ -227,6 +245,8 @@ class SunwiService {
         lastError = e;
       } on FormatException catch (e) {
         lastError = e;
+      } finally {
+        if (owned != null) await owned.closeAndWait();
       }
       if (attempt < 4) {
         await Future.delayed(Duration(seconds: attempt + 1));

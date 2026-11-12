@@ -1,6 +1,10 @@
 import 'dart:typed_data';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:http/http.dart' as http;
+import 'official_ios_transport.dart';
+import 'official_session.dart';
 
 /// 인증 응답만 담는다. 요청/계정/식별정보를 저장 원본으로 전달하지 않는다.
 class OfficialPortalAuthResponse {
@@ -18,7 +22,7 @@ abstract class OfficialPortalAuthTransport {
     String body,
     Iterable<Cookie> cookies,
   );
-  void close({bool force = false});
+  void close({bool force = false, bool timeout = false});
   Future<void> closeAndWait();
 }
 
@@ -83,7 +87,62 @@ class IoOfficialPortalAuthTransport implements OfficialPortalAuthTransport {
   }
 
   @override
-  void close({bool force = false}) => client.close(force: force);
+  void close({bool force = false, bool timeout = false}) =>
+      client.close(force: force);
   @override
   Future<void> closeAndWait() async => close(force: true);
+}
+
+/// iOS implementation is connected only behind the identity fixture gate.
+
+class IosOfficialPortalAuthTransport implements OfficialPortalAuthTransport {
+  final _client = OfficialIosClient(limit: 1024 * 1024);
+  @override
+  Future<OfficialPortalAuthResponse> get(
+    Uri uri,
+    Map<String, String> headers,
+  ) => _send(http.Request('GET', uri)..headers.addAll(headers));
+  @override
+  Future<OfficialPortalAuthResponse> post(
+    Uri uri,
+    Map<String, String> headers,
+    String body,
+    Iterable<Cookie> cookies,
+  ) => _send(
+    http.Request('POST', uri)
+      ..headers.addAll(headers)
+      ..headers['Content-Type'] =
+          'application/x-www-form-urlencoded; charset=utf-8'
+      ..headers['Cookie'] = cookies
+          .map((c) => '${c.name}=${c.value}')
+          .join('; ')
+      ..body = body,
+  );
+  Future<OfficialPortalAuthResponse> _send(http.Request request) async {
+    request.followRedirects = false;
+    try {
+      final response = await _client
+          .send(request)
+          .timeout(const Duration(seconds: 15));
+      final bytes = await response.stream.toBytes().timeout(
+        const Duration(seconds: 15),
+      );
+      return OfficialPortalAuthResponse(
+        response.statusCode,
+        OfficialSession.parseSetCookie(response.headers['set-cookie']).toList(),
+        utf8.decode(bytes),
+      );
+    } on TimeoutException {
+      await _client.closeAndWait(timeout: true);
+      throw const OfficialIosTransportException('timeout');
+    }
+  }
+
+  @override
+  void close({bool force = false, bool timeout = false}) {
+    unawaited(_client.closeAndWait(timeout: timeout));
+  }
+
+  @override
+  Future<void> closeAndWait() => _client.closeAndWait();
 }

@@ -1,3 +1,5 @@
+import 'official_ios_transport.dart';
+import 'app_platform_capabilities.dart';
 import 'safepeople_client_identity.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -92,22 +94,46 @@ class AttachmentCache {
       } catch (_) {
         previous = null;
       }
-      final client = (clientFactory ?? http.Client.new)();
+      final client =
+          clientFactory?.call() ??
+          (isIosApp &&
+                  [
+                    'm.safetyreport.go.kr',
+                    'www.safetyreport.go.kr',
+                  ].contains(uri.host)
+              ? OfficialIosClient(limit: 0x7fffffffffffffff)
+              : http.Client());
       var expired = false;
       final abort = Completer<void>();
-      void cancel() {
+      void cancel({bool timeout = false}) {
         if (!abort.isCompleted) abort.complete();
-        client.close();
+        if (client is OfficialIosClient) {
+          unawaited(client.closeAndWait(timeout: timeout));
+        } else {
+          client.close();
+        }
       }
 
       final timer = Timer(deadline, () {
         expired = true;
-        cancel();
+        cancel(timeout: true);
       });
       final poll = Timer.periodic(const Duration(milliseconds: 100), (_) {
         if (isCancelled()) cancel();
       });
       final elapsed = Stopwatch()..start();
+      void check() {
+        if (expired &&
+            isIosApp &&
+            [
+              'm.safetyreport.go.kr',
+              'www.safetyreport.go.kr',
+            ].contains(uri.host)) {
+          throw const OfficialIosTransportException('timeout');
+        }
+        if (expired || isCancelled()) throw AttachmentCancelled();
+      }
+
       try {
         if (isCancelled()) throw AttachmentCancelled();
         final request = http.AbortableRequest(
@@ -127,7 +153,7 @@ class AttachmentCache {
         onStatus?.call(response.statusCode);
         if (response.statusCode == 304 && previous != null) {
           await response.stream.drain<void>();
-          if (expired || isCancelled()) throw AttachmentCancelled();
+          check();
           return previousFile!;
         }
         if (response.statusCode != 200) {
@@ -135,10 +161,6 @@ class AttachmentCache {
         }
         return await PrivateFiles.withStagingFile(folder, (stage) async {
           final head = <int>[];
-          void check() {
-            if (expired || isCancelled()) throw AttachmentCancelled();
-          }
-
           Stream<List<int>> boundedResponse() async* {
             final iterator = StreamIterator(response.stream);
             try {
@@ -188,10 +210,20 @@ class AttachmentCache {
           );
           return ready;
         });
+      } on TimeoutException {
+        if (isIosApp &&
+            [
+              'm.safetyreport.go.kr',
+              'www.safetyreport.go.kr',
+            ].contains(uri.host)) {
+          await closeOfficialClient(client, timeout: true);
+          throw const OfficialIosTransportException('timeout');
+        }
+        rethrow;
       } finally {
         timer.cancel();
         poll.cancel();
-        client.close();
+        await closeOfficialClient(client);
       }
     });
   }
