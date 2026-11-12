@@ -761,7 +761,10 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
           ),
           const SizedBox(height: 16),
           if (gateState == 'config_invalid' ||
-              gateState == 'verification_required' ||
+              (gateState == 'verification_required' &&
+                  // 동의 카드가 같은 사실을 이미 알린다(같은 글이 두 번 나오지 않게).
+                  !(_savedAwaitingConfirm &&
+                      gate!.state.reasons.contains('consent_record_pending'))) ||
               gate?.state.state == 'suspended')
             _recoveryBox(context, gate!),
           if (gateState == 'db_owner_mismatch') _ownerMismatchBox(context),

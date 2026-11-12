@@ -301,6 +301,7 @@ void main() {
     expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, '다음')).enabled, isFalse);
     expect(setup.gate.canEnter, isFalse);
     expect(setup.gate.state.reasons, contains('consent_record_pending'));
+    expect(find.textContaining('이 휴대폰에 동의 기록을 남기지 못했어요'), findsNothing, reason: 'the card already says it; no second box');
     // The intent survives: it is stored durably, so a later check records it even without this screen.
     expect(await tester.runAsync(() => store.meta('consent_record_pending_v1')), 'fp-32hex');
 
