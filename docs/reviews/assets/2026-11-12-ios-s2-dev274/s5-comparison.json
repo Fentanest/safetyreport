@@ -1,0 +1,13 @@
+{
+  "counts": {
+    "success": 140,
+    "error": 4
+  },
+  "failed": [
+    "C2 production exclusion refuses a second isolate until actual release",
+    "document search and compact sort remain readable at large scales",
+    "folder selection sheet light dark scales no overflow and accessibility",
+    "home categories, location badges and conditional other with real renders"
+  ],
+  "new_failures": []
+}

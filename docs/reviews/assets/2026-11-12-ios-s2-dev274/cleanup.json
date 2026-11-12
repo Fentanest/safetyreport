@@ -1,0 +1,30 @@
+{
+  "gh_5s": "PASS",
+  "heavy_lock": "released",
+  "own_simulators": [
+    {
+      "runtime": "com.apple.CoreSimulator.SimRuntime.iOS-26-5",
+      "name": "IOS-S2-merge-clean-iPhone",
+      "udid": "19E0EB01-4D13-4F59-96B0-2352ED7F6DCB",
+      "state": "Shutdown"
+    },
+    {
+      "runtime": "com.apple.CoreSimulator.SimRuntime.iOS-26-5",
+      "name": "iPhone 17 Pro",
+      "udid": "9AB2D095-951B-4309-96C5-948DA2F605CC",
+      "state": "Shutdown"
+    },
+    {
+      "runtime": "com.apple.CoreSimulator.SimRuntime.iOS-26-5",
+      "name": "iPhone 17",
+      "udid": "E0B0988D-387A-4ED9-BD73-0E8F1FCFA49A",
+      "state": "Shutdown"
+    },
+    {
+      "runtime": "com.apple.CoreSimulator.SimRuntime.iOS-26-5",
+      "name": "iPad Pro 11-inch (M5)",
+      "udid": "C6CB8F44-CE1C-4DF4-8A0C-606027DB788D",
+      "state": "Shutdown"
+    }
+  ]
+}

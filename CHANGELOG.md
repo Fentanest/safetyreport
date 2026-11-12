@@ -1,3 +1,9 @@
+## 2026-11-12 — IOS-S2 dev 2.7.4·스키마19 병합 검증
+
+- dev 2ccd95de(Android2.7.4·모바일 DB19·보완 첨부·알림 출처 설정)를 S2에 merge했다. 양쪽 CHANGELOG와 상세 미디어 분기를 보존했고 요청 범위 Android/Linux 네이티브 diff0을 확인했다.
+- 일반 main·실제 Demo·설정 화면의 제품 fixture와 framebuffer 캡처 도구를 추가했다. iPhone·iPad 밝은 화면에서 공식/카카오 비활성·문자 기본켬·지정 안내문 전체 표시와 실제 설정 키의 off/on 저장·reload를 확인했다.
+- 스키마19에서 S1 전체 storage host448·제품88+core12, S2 회귀668·Android 채널60·entry_order24·native23/fence12·Kotlin/Swift 압력 동등·세션1, 같은 앱 native 인증3+복사12·S5 제품 파일2·Mac native 복사12+정리1이 통과했다. analyze 지적0. S5 host는140 PASS/기존4 FAIL·새 실패0이며 사용자 지정 유예를 유지했다. 제품은 Debug Simulator ad-hoc 조건이며 push·출고 없음.
+
 ## 2026-11-12 — IOS-S2 dev/S5 병합 준비·통합 검증
 
 - dev 2765c26d(Android2.7.3·S5 파일/복원/공유·규칙)를 S2에 병합했다. CHANGELOG 양쪽 이력과 두 iOS pod 항목을 보존했고 S2 복귀/보호·S5 문서 복사/공유를 같은 앱에서 확인했다.
