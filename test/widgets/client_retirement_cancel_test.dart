@@ -1,3 +1,4 @@
+import '../support/pump_until.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -100,7 +101,7 @@ void main() {
     }
   }
 
-  Future<void> open(WidgetTester tester) async {
+  Future<void> open(WidgetTester tester, bool Function() ready) async {
     await tester.pumpWidget(
       ChangeNotifierProvider<ReportProvider>.value(
         value: provider,
@@ -108,7 +109,11 @@ void main() {
       ),
     );
     await tester.tap(find.widgetWithText(FilledButton, '확인'));
-    await tick(tester);
+    await pumpUntil(
+      tester,
+      ready,
+      reason: 'retirement operation reached its checkpoint',
+    );
   }
 
   Future<void> unchanged() async {
@@ -127,7 +132,7 @@ void main() {
               normalizedUrl: url,
               statusCode: status,
             );
-        await open(tester);
+        await open(tester, () => find.text('다시 시도').evaluate().isNotEmpty);
         expect(find.text('서버 오류가 났어요. ($status)'), findsOneWidget);
         expect(find.text('다시 시도'), findsOneWidget);
         expect(find.text('나중에 하기'), findsOneWidget);
@@ -143,8 +148,12 @@ void main() {
         final blocked = Completer<void>();
         String? target;
         var downloads = 0;
+        var entered = false;
         ClientRetirementScreen.connectionCheckOverride = (url, _) async {
-          if (stage == 'connection') await blocked.future;
+          if (stage == 'connection') {
+            entered = true;
+            await blocked.future;
+          }
           return ServerConnectionResult.ok(normalizedUrl: url);
         };
         ClientRetirementScreen.downloadOverride = (path) async {
@@ -152,18 +161,25 @@ void main() {
           target = path;
           await File(path).writeAsString('partial fixture');
           if (stage == 'download') {
+            entered = true;
             await blocked.future;
             await File(path).writeAsString('late completed fixture');
           }
         };
         ClientRetirementScreen.detectKindOverride = (_) async {
-          if (stage == 'detect') await blocked.future;
+          if (stage == 'detect') {
+            entered = true;
+            await blocked.future;
+          }
           return 'server';
         };
         ClientRetirementScreen.preflightOverride = (_) async {
-          if (stage == 'preflight') await blocked.future;
+          if (stage == 'preflight') {
+            entered = true;
+            await blocked.future;
+          }
         };
-        await open(tester);
+        await open(tester, () => entered);
         expect(find.text('취소'), findsOneWidget);
         await tester.tap(find.text('취소'));
         await tester.pump();
@@ -180,9 +196,12 @@ void main() {
           expect(downloads, 0);
         } else {
           expect(target, isNotNull);
-          for (var i = 0; i < 500 && File(target!).existsSync(); i++) {
-            await tick(tester, 1);
-          }
+          await pumpUntil(
+            tester,
+            () => !File(target!).existsSync(),
+            reason: 'cancelled partial file removed',
+          );
+
           expect(
             File(target!).existsSync(),
             isFalse,
@@ -205,7 +224,7 @@ void main() {
       ClientRetirementScreen.downloadOverride = (_) async {
         downloads++;
       };
-      await open(tester);
+      await open(tester, () => calls == 1);
       await tester.tap(find.text('취소'));
       await tester.pump();
       await tester.tap(find.text('다시 시도'));
@@ -236,7 +255,7 @@ void main() {
     ClientRetirementScreen.downloadOverride = (_) async {};
     ClientRetirementScreen.detectKindOverride = (_) async => 'server';
     ClientRetirementScreen.preflightOverride = (_) async {};
-    await open(tester);
+    await open(tester, () => paused.saving.isCompleted);
     expect(paused.saving.isCompleted, isTrue);
     expect(provider.resets, 0);
     expect(find.text('취소'), findsNothing);
@@ -244,7 +263,11 @@ void main() {
     expect(find.text('취소'), findsNothing);
     expect(find.text('다시 시도'), findsNothing);
     paused.resume.complete();
-    await tick(tester);
+    await pumpUntil(
+      tester,
+      () => provider.resets == 1,
+      reason: 'pending save handed off',
+    );
     expect(provider.resets, 1);
     provider.reset.complete();
     await tick(tester);
@@ -259,8 +282,7 @@ void main() {
           File(path).writeAsString('fixture');
       ClientRetirementScreen.detectKindOverride = (_) async => 'server';
       ClientRetirementScreen.preflightOverride = (_) async {};
-      await open(tester);
-      await tick(tester, 20);
+      await open(tester, () => provider.resets == 1);
       expect(provider.resets, 1);
       expect(find.text('취소'), findsNothing);
       expect(find.text('다시 시도'), findsNothing);

@@ -1,3 +1,4 @@
+import '../support/pump_until.dart';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -130,12 +131,11 @@ void main() {
         ),
       );
       Future<void> waitFor(Finder finder) async {
-        for (var i = 0; i < 100 && finder.evaluate().isEmpty; i++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 20)),
-          );
-          await tester.pump(const Duration(milliseconds: 20));
-        }
+        await pumpUntil(
+          tester,
+          () => finder.evaluate().isNotEmpty && !LocalDbService.hasBackgroundWork,
+          reason: 'bounded list loaded',
+        );
         expect(finder, findsOneWidget);
       }
 

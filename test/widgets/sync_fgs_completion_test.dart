@@ -1,3 +1,4 @@
+import '../support/pump_until.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -317,10 +318,15 @@ void main() {
 
 Future<void> settleIo(WidgetTester tester) async {
   // SQLite runs outside FakeAsync; allow screen info reloads to finish.
-  for (var i = 0; i < 5; i++) {
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 10)),
-    );
-    await tester.pump(const Duration(milliseconds: 100));
-  }
+  await pumpUntil(
+    tester,
+    () =>
+        find.byType(CircularProgressIndicator).evaluate().isEmpty &&
+        tester
+            .state<CrawlScreenState>(
+              find.byType(CrawlScreen, skipOffstage: false),
+            )
+            .infoLoadsIdleForTest,
+    reason: 'sync screen loaded',
+  );
 }

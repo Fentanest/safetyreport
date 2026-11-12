@@ -1,3 +1,4 @@
+import '../support/pump_until.dart';
 // ignore_for_file: depend_on_referenced_packages
 import 'dart:async';
 import 'dart:convert';
@@ -336,12 +337,11 @@ void main() {
     // Let all preference work finish in this widget's clock before teardown.
     var drained = false;
     notificationsIdle().then((_) => drained = true);
-    for (var i = 0; i < 100 && !drained; i++) {
-      await tester.pump(const Duration(milliseconds: 100));
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 10)),
-      );
-    }
+    await pumpUntil(
+      tester,
+      () => drained,
+      reason: 'reconnect notifications drained',
+    );
     expect(drained, isTrue);
   });
 

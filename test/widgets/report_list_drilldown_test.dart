@@ -1,3 +1,4 @@
+import '../support/pump_until.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -45,7 +46,8 @@ Report _report(String number, {String manager = '담당자 가'}) => Report(
 class _ClientProvider extends ReportProvider {
   // This fixture deliberately models the pre-search server contract.
   @override
-  Future<bool> supportsServerSearch({bool Function()? isCancelled}) async => false;
+  Future<bool> supportsServerSearch({bool Function()? isCancelled}) async =>
+      false;
 
   final List<Report> traffic = [
     _report('SPP-2608-0000001'),
@@ -119,12 +121,11 @@ Future<void> _pumpApp(
 
 /// 실제 sqflite(ffi) 조회는 runAsync 안에서만 진행된다.
 Future<void> _waitFor(WidgetTester tester, Finder finder) async {
-  for (var i = 0; i < 150 && finder.evaluate().isEmpty; i++) {
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 20)),
-    );
-    await tester.pump(const Duration(milliseconds: 20));
-  }
+  await pumpUntil(
+    tester,
+    () => finder.evaluate().isNotEmpty && !LocalDbService.hasBackgroundWork,
+    reason: 'drilldown loaded',
+  );
   expect(finder, findsWidgets);
 }
 
@@ -184,12 +185,9 @@ void main() {
 
       // 다른 분류 탭으로 넘기면 그 탭의 전체 건수로 바뀐다.
       await tester.tap(find.text('주정차'));
-      for (var i = 0; i < 20; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 20)),
-        );
-        await tester.pump(const Duration(milliseconds: 50));
-      }
+      await tester.pump(
+        const Duration(seconds: 1),
+      ); // Original tab animation interval; SQL completion is observed below.
       await _waitFor(tester, _loadedBody);
       expect(_loadedBody, findsOneWidget, reason: '전환이 끝나면 주정차 페이지만 남는다');
       final parkingTotal = _bodyTotal(tester);
@@ -221,41 +219,32 @@ void main() {
       expect(_inAppBar(find.text('1,234건')), findsOneWidget);
     });
 
-    testWidgets(
-      '2026-10-11 5분류: 6탭이 순서대로 있고 안전신고·생활불편 탭은 그 분류 목록을 연다',
-      (tester) async {
-        final p = _ClientProvider();
-        addTearDown(p.dispose);
-        await _pumpApp(tester, p, const ReportListScreen());
-        await tester.pump();
-        await tester.pump();
+    testWidgets('2026-10-11 5분류: 6탭이 순서대로 있고 안전신고·생활불편 탭은 그 분류 목록을 연다', (
+      tester,
+    ) async {
+      final p = _ClientProvider();
+      addTearDown(p.dispose);
+      await _pumpApp(tester, p, const ReportListScreen());
+      await tester.pump();
+      await tester.pump();
 
-        final bar = find.byType(TabBar);
-        expect(bar, findsOneWidget);
-        for (final label in const [
-          '교통위반',
-          '주정차',
-          '안전신고',
-          '생활불편',
-          '기타',
-          '중복차량',
-        ]) {
-          expect(
+      final bar = find.byType(TabBar);
+      expect(bar, findsOneWidget);
+      for (final label in const ['교통위반', '주정차', '안전신고', '생활불편', '기타', '중복차량']) {
+        expect(
             find.descendant(of: bar, matching: find.text(label)),
             findsOneWidget,
             reason: '탭 "$label" 이 있어야 한다',
           );
-        }
+      }
 
-        for (final (label, category) in const [
-          ('안전신고', 'safety'),
-          ('생활불편', 'living'),
-        ]) {
-          await tester.tap(
-            find.descendant(of: bar, matching: find.text(label)),
-          );
-          await tester.pumpAndSettle();
-          expect(
+      for (final (label, category) in const [
+        ('안전신고', 'safety'),
+        ('생활불편', 'living'),
+      ]) {
+        await tester.tap(find.descendant(of: bar, matching: find.text(label)));
+        await tester.pumpAndSettle();
+        expect(
             tester.widget<LocalPagedReportList>(
               find.byKey(ValueKey('page-$category')),
             ),
@@ -266,9 +255,8 @@ void main() {
             ),
             reason: '"$label" 탭은 /data/$category 와 같은 분류의 목록을 연다',
           );
-        }
-      },
-    );
+      }
+    });
 
     testWidgets('중복차량 탭: 배지·선택·일괄 선택이 그 탭의 목록을 쓴다', (tester) async {
       final p = _ClientProvider();
@@ -393,12 +381,23 @@ void main() {
       await tester.pump();
       final agency = tester.widget<Text>(card.first).data!;
       // 카드의 '총 N건' = 답변 완료 신고 수. 목록도 같은 모집단이어야 한다(웹 status=완료와 같음).
-      final cardTotal = int.parse(RegExp(r'^총 (\d+)건$').firstMatch(tester
-          .widgetList<RichText>(find.descendant(
-              of: find.ancestor(of: card.first, matching: find.byType(Card)).first,
-              matching: find.byType(RichText)))
-          .map((t) => t.text.toPlainText())
-          .firstWhere((t) => RegExp(r'^총 \d+건$').hasMatch(t)))!.group(1)!);
+      final cardTotal = int.parse(
+        RegExp(r'^총 (\d+)건$')
+            .firstMatch(
+              tester
+                  .widgetList<RichText>(
+                    find.descendant(
+                      of: find
+                          .ancestor(of: card.first, matching: find.byType(Card))
+                          .first,
+                      matching: find.byType(RichText),
+                    ),
+                  )
+                  .map((t) => t.text.toPlainText())
+                  .firstWhere((t) => RegExp(r'^총 \d+건$').hasMatch(t)),
+            )!
+            .group(1)!,
+      );
       await tester.tap(card.first);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));

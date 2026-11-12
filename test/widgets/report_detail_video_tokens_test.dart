@@ -1,3 +1,4 @@
+import '../support/pump_until.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -352,12 +353,7 @@ void main() {
         await tester.tap(find.text('다른 앱으로 열기').first);
         // 세션 mock은 fake async, 파일 캐시는 실제 I/O: 두 실행 영역을 모두 진행한다.
         // 고정 횟수(300ms)만 기다리면 CI 부하에서 파일 쓰기가 끝나기 전에 단언했다 — 끝날 때까지(최대 약 5초) 진행한다.
-        for (var i = 0; i < 500 && !done(); i++) {
-          await tester.pump();
-          await tester.runAsync(
-            () async => Future<void>.delayed(const Duration(milliseconds: 10)),
-          );
-        }
+        await pumpUntil(tester, done, reason: 'external video file opened');
       }
 
       await tapExternal(() => opened != null);

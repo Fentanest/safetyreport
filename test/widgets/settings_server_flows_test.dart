@@ -1,3 +1,4 @@
+import '../support/pump_until.dart';
 // 설정 화면(Client) 흐름 회귀:
 // - SQ-B06: 서버 DB 다운로드 진행 창을 Android 뒤로가기로 닫으면 다운로드가 계속되고, 끝나면 "진행 창 닫기" pop 이
 //   설정 화면을 닫았다. 이제 뒤로가기 = 다운로드 취소, 진행 창은 자기 route 로만 닫는다.
@@ -156,14 +157,24 @@ void main() {
             await tester.tap(find.text('변경'));
             await tester.pumpAndSettle();
             await tester.tap(find.text('연결된 기기에서 신고 내역 받기'));
-            await settle(tester);
+            await pumpUntil(
+              tester,
+              () =>
+                  dbRequests == 1 &&
+                  find.textContaining('서버 DB 다운로드 중').evaluate().isNotEmpty,
+              reason: 'download request entered',
+            );
             expect(find.textContaining('서버 DB 다운로드 중'), findsOneWidget);
             expect(dbRequests, 1);
 
             // Android 뒤로가기
             await tester.binding.handlePopRoute();
             if (!release.isCompleted) release.complete();
-            await settle(tester);
+            await pumpUntil(
+              tester,
+              () => find.textContaining('취소했어요').evaluate().isNotEmpty && find.textContaining('서버 DB 다운로드 중').evaluate().isEmpty,
+              reason: 'download cancellation completed',
+            );
 
             expect(find.textContaining('서버 DB 다운로드 중'), findsNothing);
             expect(
