@@ -130,6 +130,9 @@ void main() {
       )!;
       expect(anchor.width, greaterThan(0));
       expect(anchor.height, greaterThan(0));
+      final view = tester.binding.platformDispatcher.implicitView!;
+      final size = view.physicalSize / view.devicePixelRatio;
+      expect(IosFileTransfer.anchor()!.center, size.center(Offset.zero));
       expect(IosFileTransfer.anchor()!.size.isEmpty, isFalse);
     } finally {
       for (final file in files) {

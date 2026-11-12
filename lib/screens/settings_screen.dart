@@ -737,11 +737,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (!Platform.isIOS) return FilePicker.pickFiles(type: FileType.any);
     try {
       return await IosFileTransfer.pickDatabaseFiles();
-    } on PlatformException catch (error) {
+    } catch (error) {
       if (mounted) {
         showSrSnack(
           context,
-          error.message ?? '파일을 가져오지 못했어요. 파일 앱에서 내려받은 뒤 다시 선택해 주세요.',
+          (error is PlatformException ? error.message : null) ??
+              '파일을 가져오지 못했어요. 파일 앱에서 내려받은 뒤 다시 선택해 주세요.',
           kind: SrSnackKind.error,
         );
       }
