@@ -178,6 +178,13 @@ class SafepeopleClientIdentity {
             (host == 'www.safetyreport.go.kr' ||
                 host == 'safetyreport.go.kr'))) {
       requireSupported();
+      if (isIosApp &&
+          (uri.scheme != 'https' ||
+              uri.host != host ||
+              uri.port != 443 ||
+              uri.userInfo.isNotEmpty)) {
+        throw const OfficialIosTransportException('invalid_request');
+      }
     }
   }
 

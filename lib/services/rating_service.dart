@@ -1,4 +1,6 @@
 import 'work_log.dart';
+import 'app_platform_capabilities.dart';
+import 'official_ios_transport.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -233,6 +235,7 @@ class RatingService {
             }
             throw Exception('제출한 뒤 안전신문고에서 점수를 확인하지 못했어요');
           } catch (e) {
+            if (isIosApp && e is OfficialIosTransportException) rethrow;
             lastError = e;
           }
         }

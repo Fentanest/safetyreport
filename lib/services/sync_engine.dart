@@ -1,4 +1,6 @@
 import 'safepeople_adapter.dart';
+import 'app_platform_capabilities.dart';
+import 'official_ios_transport.dart';
 import 'server_error_message.dart';
 import 'official_api_error.dart';
 import 'work_log.dart';
@@ -615,6 +617,7 @@ class SyncEngine {
     } on AuthTemporarilyUnavailableException {
       rethrow; // 네트워크·점검 — '토큰 만료'로 보이지 않게 그대로 전달
     } catch (e) {
+      if (isIosApp && e is OfficialIosTransportException) rethrow;
       final status = errorHttpStatus(e);
       if (status != null) errorStatuses.add(status);
       throw Exception(
@@ -740,6 +743,7 @@ class SyncEngine {
         } on AuthTemporarilyUnavailableException {
           rethrow;
         } catch (e) {
+          if (isIosApp && e is OfficialIosTransportException) rethrow;
           listPageErrors++;
           _log(
             '[오류] ${userErrorMessage(e, fallback: '목록을 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.')}',
@@ -962,6 +966,7 @@ class SyncEngine {
             _log('휴대폰 저장소에 계속 저장하지 못해 동기화를 멈췄어요: $e');
             rethrow;
           } catch (e) {
+            if (isIosApp && e is OfficialIosTransportException) rethrow;
             if (_stopping) {
               rethrow; // Cancellation is not a failed detail attempt.
             }

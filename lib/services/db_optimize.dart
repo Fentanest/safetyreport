@@ -25,6 +25,8 @@
 // `blocksSync` 로 순서를 맞춘다(실제로 처리하는 동안의 시작 요청만 대기열 뒤에 붙는다).
 // 크롤링 상태 UI(크롤 창의 진행/중지 버튼, 크롤 run 상태)에는 넣지 않는다.
 import 'safepeople_adapter.dart';
+import 'app_platform_capabilities.dart';
+import 'official_ios_transport.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -627,6 +629,7 @@ class DbOptimize {
         }
         return (envelope: null, outcome: outcome, note: lastNote);
       } catch (e) {
+        if (isIosApp && e is OfficialIosTransportException) rethrow;
         final outcome = classifyFetchError(e);
         lastNote = _fetchFailureNote(e, outcome);
         if (outcome == 'auth') {
@@ -2118,14 +2121,17 @@ class DbOptimize {
             });
           } catch (e) {
             // 로그를 먼저 남기고 상태를 바꾼다 — 표시줄이 error 스냅샷에 로그를 함께 싣게.
-            DbOptimizeState.appendLog('오류로 멈춤(${e.runtimeType})');
+            final message = isIosApp && e is OfficialIosTransportException
+                ? e.userMessage
+                : e.runtimeType.toString();
+            DbOptimizeState.appendLog('오류로 멈춤($message)');
             DbOptimizeState.update(
               state: 'error',
               stage: 'error',
-              message: e.runtimeType.toString(),
+              message: message,
             );
             // 새 프로세스에서도 표시줄에 보이도록 마지막 오류를 영속한다.
-            await persistLastError(e.runtimeType.toString());
+            await persistLastError(message);
             // 작업 예외(error) 뒤 동기화 보류를 풀어 대기 요청을 실행한다(서버 _after_error 와 같음).
             // 최적화는 다음 기회에 다시 시도한다. 표시줄은 error 를 '작업 완료'가 아닌 '오류'로 보인다.
             try {

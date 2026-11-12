@@ -1462,6 +1462,9 @@ class _RetryableImageState extends State<_RetryableImage> {
 
   Future<void> _prepareHeaders() async {
     _supportWait = null;
+    final generation = StandaloneAuthService.operationGeneration;
+    final connectionGeneration =
+        SafepeopleClientIdentity.iosConnectionGeneration;
     try {
       _headers = await _mediaHeaders(context, widget.url);
       final uri = Uri.parse(widget.url);
@@ -1470,7 +1473,16 @@ class _RetryableImageState extends State<_RetryableImage> {
             'm.safetyreport.go.kr',
             'www.safetyreport.go.kr',
           ].contains(uri.host)) {
+        if (!mounted) return;
         final scope = await StandaloneAuthService.nativeCredentials();
+        if (!mounted) return;
+        if (generation != StandaloneAuthService.operationGeneration ||
+            connectionGeneration !=
+                SafepeopleClientIdentity.iosConnectionGeneration) {
+          throw const OfficialIosTransportException('cancelled');
+        }
+        if (scope != null) await StandaloneAuthService.checkNativeScope(scope);
+        if (!mounted) return;
         final client = OfficialIosClient(limit: 0x7fffffffffffffff);
         _iosImageClient = client;
         try {

@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:safetyreport/services/sunwi_service.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -150,6 +151,46 @@ void main() {
       expect(sent, 0);
     },
   );
+  test(
+    'unprepared public portal photos ratings and nationwide statistics never send',
+    () async {
+      var sent = 0;
+      final client = MockClient((_) async {
+        sent++;
+        return http.Response('{}', 200);
+      });
+      StandaloneApiService.httpClientFactoryForTest = () => client;
+      final uri = Uri.https('www.safetyreport.go.kr', '/fileDown/restored.jpg');
+      try {
+        await expectLater(
+          fetchCaptureTime(uri.toString(), client: client),
+          throwsA(isA<OfficialIosIdentityPending>()),
+        );
+        await expectLater(
+          StandaloneApiService.fetchOfficialAttachment(uri),
+          throwsA(isA<OfficialIosIdentityPending>()),
+        );
+        await expectLater(
+          SunwiService.fetchStandalone(),
+          throwsA(isA<OfficialIosIdentityPending>()),
+        );
+        expect(
+          () => SafepeopleClientIdentity.requireSupportedUri(
+            Uri.https(
+              'www.safetyreport.go.kr',
+              '/api/v1/portal/statistics/satisfactionstatistics',
+            ),
+          ),
+          throwsA(isA<OfficialIosIdentityPending>()),
+        );
+        expect(sent, 0);
+      } finally {
+        StandaloneApiService.httpClientFactoryForTest = null;
+        client.close();
+      }
+    },
+  );
+
   test('Android official identity remains byte-for-byte unchanged', () {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     expect(SafepeopleClientIdentity.fileHeaders('cookie=synthetic'), {
