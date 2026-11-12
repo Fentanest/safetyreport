@@ -288,6 +288,7 @@ class SafetyReportApp extends StatefulWidget {
 
 class _SafetyReportAppState extends State<SafetyReportApp>
     with WidgetsBindingObserver {
+  final _snackOwner = SrSnackOwner();
   late final CommunityGate _gate;
 
   /// 첫 Standalone 로그인 입력값(메모리 전용). 게이트·권한 뒤 자동 로그인에 한 번 쓰고 비운다.
@@ -483,6 +484,7 @@ class _SafetyReportAppState extends State<SafetyReportApp>
 
   @override
   void dispose() {
+    _snackOwner.dispose();
     _credentialsExpiry?.cancel();
     _pendingCredentials.clear();
     WidgetsBinding.instance.removeObserver(this);
@@ -506,14 +508,16 @@ class _SafetyReportAppState extends State<SafetyReportApp>
       // 커뮤니티 로그인 복귀 뒤 계정 확인 창·안내를 어느 화면에서든 띄우기 위한 루트 키.
       navigatorKey: communityAuthNavigatorKey,
       scaffoldMessengerKey: communityAuthMessengerKey,
-      builder: (context, child) =>
-          context.select<ReportProvider, bool>((p) => p.isStandaloneDemo)
-          ? (child ?? const SizedBox.shrink())
-          : ClientNoticeHost(
-              child: CommunityAuthPrompt(
-                child: child ?? const SizedBox.shrink(),
+      builder: (context, child) => SrSnackHost(
+        owner: _snackOwner,
+        child: context.select<ReportProvider, bool>((p) => p.isStandaloneDemo)
+            ? (child ?? const SizedBox.shrink())
+            : ClientNoticeHost(
+                child: CommunityAuthPrompt(
+                  child: child ?? const SizedBox.shrink(),
+                ),
               ),
-            ),
+      ),
       theme: AppTheme.light(),
       darkTheme: AppTheme.dark(),
       themeMode: themeMode,

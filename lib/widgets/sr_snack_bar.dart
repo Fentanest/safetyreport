@@ -1,9 +1,15 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 
 import '../theme/sr_colors.dart';
 
 /// SnackBar 종류. [info] 는 테마 기본(inverseSurface 배경), 나머지는 의미색 채움 + 흰 글자.
+// Invariants: only this module mutates the SDK snack queue. One app owner keeps
+// all pending notices outside it and hands over at most one observed attempt.
+// A critical notice completes on user action/close, normal visible timeout, or
+// its declared foreground display exposure; an earlier external loss is replayed.
+// Information may be coalesced or skipped only by its explicit relevance rule.
 enum SrSnackKind { info, success, warning, error }
 
 /// 앱 공통 SnackBar(SQ-U23). 오류 SnackBar 가 `srSnackError` 와 `colorScheme.error` 로 갈리고,
@@ -141,19 +147,226 @@ final _queues = Expando<_SnackQueue>();
 /// Keep our pending notices outside ScaffoldMessenger so urgent notices can
 /// overtake information without deleting an earlier error from its FIFO queue.
 class _Notice {
-  _Notice(this.snack, this.urgent, this.infoKey, this.isInfoRelevant);
+  _Notice(
+    this.snack,
+    this.urgent,
+    this.infoKey,
+    this.isInfoRelevant, {
+    this.forceFront = false,
+  });
   final SnackBar snack;
   final bool urgent;
+  final bool forceFront;
   final String? infoKey;
   final bool Function()? isInfoRelevant;
   final handle = SrSnackHandle();
+  Duration exposure = Duration.zero;
 }
 
-class _SnackQueue {
-  _SnackQueue(this.messenger);
-  final ScaffoldMessengerState messenger;
+/// An app owns one queue across changes of its root ScaffoldMessenger.
+class SrSnackOwner {
+  _SnackQueue? _queue;
+  bool _disposed = false;
+
+  void _bind(ScaffoldMessengerState messenger) {
+    if (_disposed) throw StateError('Cannot bind a disposed notice owner');
+    _queue ??= _queues[messenger] ?? _SnackQueue(messenger);
+    final existing = _queues[messenger];
+    if (existing != null && !identical(existing, _queue)) {
+      throw StateError('A ScaffoldMessenger already has another notice owner');
+    }
+    _queue!._persistent = true;
+    _queue!._bind(messenger);
+  }
+
+  /// Frame observations do not request frames and disappear when work is done.
+  @visibleForTesting
+  int get debugObservationCount => _queue?.debugObservationCount ?? 0;
+  @visibleForTesting
+  int get debugNoticeCount => _queue?.debugNoticeCount ?? 0;
+
+  void dispose() {
+    _disposed = true;
+    _queue?._dispose();
+  }
+}
+
+/// Compose inside MaterialApp.builder, retaining [owner] in the app's State.
+/// This binding is the identity used to move unread critical notices to a new
+/// messenger. Separate apps/tests must use separate owners.
+class SrSnackHost extends StatefulWidget {
+  const SrSnackHost({super.key, required this.owner, required this.child});
+  final SrSnackOwner owner;
+  final Widget child;
+  @override
+  State<SrSnackHost> createState() => _SrSnackHostState();
+}
+
+class _SrSnackHostState extends State<SrSnackHost> {
+  ScaffoldMessengerState? _messenger;
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _messenger = ScaffoldMessenger.maybeOf(context);
+    if (_messenger != null) widget.owner._bind(_messenger!);
+  }
+
+  @override
+  void didUpdateWidget(SrSnackHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.owner != widget.owner && _messenger != null) {
+      oldWidget.owner._queue?._unbind(_messenger!);
+      widget.owner._bind(_messenger!);
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_messenger != null) widget.owner._queue?._unbind(_messenger!);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
+class _Attempt {
+  _Attempt(this.notice);
+  final _Notice notice;
+  final token = Object();
+  Duration? visibleSince;
+  SnackBarClosedReason? sdkClosedReason;
+  bool cancelled = false;
+  bool unverifiedHandoff = false;
+}
+
+class _Presence extends StatelessWidget {
+  const _Presence({required this.token, required this.child});
+  final Object token;
+  final Widget child;
+  @override
+  Widget build(BuildContext context) => child;
+}
+
+class _Surface {
+  bool hasScaffold = false;
+  final bars = <Object?>[];
+  final fullyVisible = <Object>{};
+  bool hasBarExcept(Set<Object> ignored) =>
+      bars.any((token) => !ignored.contains(token));
+}
+
+/// Observe only this messenger's active subtree. No SDK private queue/state is
+/// read. Offstage routes and nested messengers are different display surfaces.
+_Surface _surface(ScaffoldMessengerState messenger) {
+  final result = _Surface();
+  if (!messenger.mounted) return result;
+  void visit(Element element) {
+    final widget = element.widget;
+    if (widget is ScaffoldMessenger ||
+        (widget is Offstage && widget.offstage)) {
+      return;
+    }
+    if (widget is Scaffold) {
+      final route = ModalRoute.of(element);
+      if (route != null && !route.isCurrent) return;
+      result.hasScaffold = true;
+    }
+    if (widget is SnackBar) {
+      Object? token;
+      void identify(Element child) {
+        if (child.widget case _Presence(token: final found)) {
+          token = found;
+          if (widget.animation?.isCompleted == true) {
+            result.fullyVisible.add(found);
+          }
+        }
+        child.visitChildElements(identify);
+      }
+
+      element.visitChildElements(identify);
+      result.bars.add(token);
+      return;
+    }
+    element.visitChildElements(visit);
+  }
+
+  (messenger.context as Element).visitChildElements(visit);
+  return result;
+}
+
+SnackBar _observed(SnackBar source, Object token) => SnackBar(
+  key: source.key,
+  content: _Presence(token: token, child: source.content),
+  backgroundColor: source.backgroundColor,
+  elevation: source.elevation,
+  margin: source.margin,
+  padding: source.padding,
+  width: source.width,
+  shape: source.shape,
+  hitTestBehavior: source.hitTestBehavior,
+  behavior: source.behavior,
+  action: source.action,
+  actionOverflowThreshold: source.actionOverflowThreshold,
+  showCloseIcon: source.showCloseIcon,
+  closeIconColor: source.closeIconColor,
+  duration: source.duration,
+  persist: source.persist,
+  animation: source.animation,
+  onVisible: source.onVisible,
+  dismissDirection: source.dismissDirection,
+  clipBehavior: source.clipBehavior,
+);
+
+class _SnackQueue with WidgetsBindingObserver {
+  _SnackQueue(this._messenger);
+  ScaffoldMessengerState? _messenger;
+  bool _persistent = false;
+  bool _disposed = false;
+  bool _watchingLifecycle = false;
   final _pending = <_Notice>[];
-  _Notice? _current;
+  _Attempt? _current;
+  final _retiredTokens = <Object>{};
+  int? _frameCallback;
+  bool _postFramePending = false;
+  bool get _foreground =>
+      WidgetsBinding.instance.lifecycleState == null ||
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+  int get debugObservationCount =>
+      (_frameCallback == null ? 0 : 1) + (_postFramePending ? 1 : 0);
+  int get debugNoticeCount => _pending.length + (_current == null ? 0 : 1);
+  bool get _hasWork => _pending.isNotEmpty || _current != null;
+
+  void _bind(ScaffoldMessengerState messenger) {
+    if (_disposed) return;
+    if (!identical(_messenger, messenger)) {
+      _detachAttempt();
+      _messenger = messenger;
+    }
+    _queues[messenger] = this;
+    _syncObservation();
+  }
+
+  void _unbind(ScaffoldMessengerState messenger) {
+    if (!identical(messenger, _messenger)) return;
+    _detachAttempt();
+    _messenger = null;
+    _syncObservation();
+  }
+
+  void _detachAttempt() {
+    final attempt = _current;
+    if (attempt == null) return;
+    _exposure(attempt, visible: false);
+    _retiredTokens.add(attempt.token);
+    _current = null; // Late SDK futures from this messenger are now obsolete.
+    if (!attempt.cancelled &&
+        attempt.notice.exposure < attempt.notice.snack.duration) {
+      _putBack(attempt.notice);
+    } else {
+      attempt.notice.handle._finish(SnackBarClosedReason.remove);
+    }
+  }
 
   SrSnackHandle add(
     SnackBar snack, {
@@ -164,17 +377,27 @@ class _SnackQueue {
   }) {
     assert(infoKey == null || !urgent);
     assert(isInfoRelevant == null || infoKey != null);
-    final notice = _Notice(snack, urgent, infoKey, isInfoRelevant);
+    final notice = _Notice(
+      snack,
+      urgent,
+      infoKey,
+      isInfoRelevant,
+      forceFront: replaceCurrent,
+    );
     notice.handle._close = () => _close(notice);
+    if (_disposed || (!_persistent && _messenger?.mounted == false)) {
+      _dispose();
+      notice.handle._finish(SnackBarClosedReason.remove);
+      return notice.handle;
+    }
     final previous = infoKey == null
         ? -1
-        : _pending.indexWhere((n) => n.infoKey == infoKey);
+        : _pending.indexWhere((n) => !n.urgent && n.infoKey == infoKey);
     final replacingInfo =
-        infoKey != null && _current != null && !_current!.urgent;
+        infoKey != null && _current != null && !_current!.notice.urgent;
     if (replaceCurrent) {
       _pending.insert(0, notice);
     } else if (previous >= 0 && !replacingInfo) {
-      // Keep the stream's position relative to every other pending notice.
       _pending[previous].handle._finish(SnackBarClosedReason.remove);
       _pending[previous] = notice;
     } else if (urgent || replacingInfo) {
@@ -188,43 +411,240 @@ class _SnackQueue {
     }
     if (_current != null &&
         (replaceCurrent ||
-            (!_current!.urgent && (urgent || infoKey != null)))) {
-      // Close without an exit animation: a refusal must be visible now.
-      messenger.removeCurrentSnackBar();
+            (!_current!.notice.urgent && (urgent || infoKey != null)))) {
+      _interrupt(_current!, SnackBarClosedReason.remove);
     }
-    _showNext();
+    _drain();
+    _syncObservation();
     return notice.handle;
   }
 
   void hideInfo() {
-    final notice = _current;
-    if (notice != null && !notice.urgent) _close(notice);
+    if (_current != null && !_current!.notice.urgent) _close(_current!.notice);
   }
 
   void _close(_Notice notice) {
     if (_pending.remove(notice)) {
       notice.handle._finish(SnackBarClosedReason.hide);
-    } else if (identical(_current, notice)) {
-      messenger.removeCurrentSnackBar();
+    } else if (identical(_current?.notice, notice)) {
+      _interrupt(_current!, SnackBarClosedReason.hide);
     }
+    _syncObservation();
   }
 
-  void _showNext() {
-    if (_current != null || _pending.isEmpty || !messenger.mounted) return;
+  void _interrupt(
+    _Attempt attempt,
+    SnackBarClosedReason reason, {
+    bool redisplay = false,
+  }) {
+    final messenger = _messenger;
+    if (messenger == null || !messenger.mounted) {
+      _detachAttempt();
+      return;
+    }
+    final phase = WidgetsBinding.instance.schedulerPhase;
+    if (phase != SchedulerPhase.idle &&
+        phase != SchedulerPhase.postFrameCallbacks) {
+      // Screen.dispose/read callbacks can cancel a handle while Flutter is
+      // finalizing its tree. Record that decision now; inspect/mutate only at
+      // the already-observed frame boundary.
+      _exposure(attempt, visible: false);
+      if (!redisplay) {
+        attempt.cancelled = true;
+        attempt.notice.handle._finish(reason);
+      }
+      return;
+    }
+    final surface = _surface(messenger);
+    if (surface.hasBarExcept({attempt.token, ..._retiredTokens}) ||
+        (attempt.unverifiedHandoff && !surface.bars.contains(attempt.token))) {
+      // A foreign SDK bar is ahead of this attempt. Never close that controller
+      // as though it belonged to us. Finish cancellation when ours is observed.
+      _exposure(attempt, visible: false);
+      if (!redisplay) {
+        attempt.cancelled = true;
+        attempt.notice.handle._finish(reason);
+      }
+      return;
+    }
+    _exposure(attempt, visible: false);
+    _retiredTokens.add(attempt.token);
+    _current = null;
+    if (redisplay) {
+      _putBack(attempt.notice);
+    } else {
+      attempt.notice.handle._finish(reason);
+    }
+    if (attempt.sdkClosedReason == null) {
+      messenger.removeCurrentSnackBar(reason: reason);
+    }
+    // The old rendered element survives until this scheduled frame. The SDK
+    // removal above is authoritative; ignore only this exact obsolete token.
+    if (!redisplay) _drain(afterFrame: true, ignored: {attempt.token});
+  }
+
+  void _putBack(_Notice notice) {
+    if (!_pending.contains(notice)) _pending.insert(0, notice);
+  }
+
+  void _drain({bool afterFrame = false, Set<Object> ignored = const {}}) {
+    if (_disposed || _current != null || _pending.isEmpty || !_foreground) {
+      return;
+    }
+    final messenger = _messenger;
+    if (messenger == null || !messenger.mounted) return;
+    final scheduler = WidgetsBinding.instance;
+    if (!afterFrame &&
+        scheduler.schedulerPhase != SchedulerPhase.idle &&
+        scheduler.schedulerPhase != SchedulerPhase.postFrameCallbacks) {
+      return;
+    }
+    final surface = _surface(messenger);
+    if (!surface.hasScaffold ||
+        surface.hasBarExcept({...ignored, ..._retiredTokens})) {
+      return;
+    }
     while (_pending.isNotEmpty) {
       final notice = _pending.removeAt(0);
       if (!notice.urgent && notice.isInfoRelevant?.call() == false) {
         notice.handle._finish(SnackBarClosedReason.remove);
         continue;
       }
-      _current = notice;
-      messenger.showSnackBar(notice.snack).closed.then((reason) {
-        notice.handle._finish(reason);
-        _current = null;
-        _showNext();
-      });
+      final attempt = _Attempt(notice)
+        ..unverifiedHandoff = WidgetsBinding.instance.hasScheduledFrame;
+      _current = attempt;
+      messenger
+          .showSnackBar(_observed(notice.snack, attempt.token))
+          .closed
+          .then((reason) {
+            if (_disposed || !identical(_current, attempt)) return;
+            attempt.sdkClosedReason = reason;
+            _syncObservation();
+          });
       return;
     }
+  }
+
+  void _exposure(_Attempt attempt, {required bool visible}) {
+    final now = WidgetsBinding.instance.currentSystemFrameTimeStamp;
+    final since = attempt.visibleSince;
+    if (since != null && now >= since) attempt.notice.exposure += now - since;
+    attempt.visibleSince = visible && _foreground ? now : null;
+  }
+
+  void _observe() {
+    if (_disposed) return;
+    final messenger = _messenger;
+    if (messenger == null) return;
+    if (!messenger.mounted) {
+      if (_persistent) {
+        _detachAttempt();
+        _messenger = null;
+      } else {
+        _dispose();
+      }
+      return;
+    }
+    final surface = _surface(messenger);
+    _retiredTokens.removeWhere((token) => !surface.bars.contains(token));
+    final attempt = _current;
+    if (attempt != null) {
+      final present = surface.bars.contains(attempt.token);
+      if (present) attempt.unverifiedHandoff = false;
+      _exposure(attempt, visible: surface.fullyVisible.contains(attempt.token));
+      if (attempt.cancelled && present) {
+        _interrupt(attempt, SnackBarClosedReason.hide);
+      } else if (attempt.sdkClosedReason != null ||
+          (!present && surface.bars.isEmpty)) {
+        // A missing marker AND no SDK bar is concrete evidence that this
+        // attempt is no longer current or queued; closed need not resolve.
+        final reason = attempt.sdkClosedReason ?? SnackBarClosedReason.remove;
+        _current = null;
+        if (attempt.sdkClosedReason == null) messenger.removeCurrentSnackBar();
+        final userClosed =
+            reason == SnackBarClosedReason.action ||
+            reason == SnackBarClosedReason.dismiss ||
+            reason == SnackBarClosedReason.swipe;
+        final needsRedisplay =
+            (attempt.notice.urgent || !surface.hasScaffold) &&
+            !attempt.cancelled &&
+            !userClosed &&
+            attempt.notice.exposure < attempt.notice.snack.duration;
+        if (needsRedisplay) {
+          _putBack(attempt.notice);
+        } else {
+          attempt.notice.handle._finish(reason);
+        }
+      } else if (present &&
+          !attempt.notice.urgent &&
+          !attempt.notice.forceFront &&
+          _pending.isNotEmpty &&
+          _pending.first.urgent) {
+        _interrupt(attempt, SnackBarClosedReason.remove);
+      }
+    }
+    _drain(afterFrame: true);
+  }
+
+  void _syncObservation() {
+    final active = !_disposed && _hasWork && _messenger != null;
+    if (active && !_watchingLifecycle) {
+      WidgetsBinding.instance.addObserver(this);
+      _watchingLifecycle = true;
+    } else if (!active && _watchingLifecycle) {
+      WidgetsBinding.instance.removeObserver(this);
+      _watchingLifecycle = false;
+    }
+    if (!active || !_foreground) {
+      if (_frameCallback != null) {
+        WidgetsBinding.instance.cancelFrameCallbackWithId(_frameCallback!);
+      }
+      _frameCallback = null;
+      return;
+    }
+    if (_frameCallback != null || _postFramePending) return;
+    void postFrame() {
+      _postFramePending = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _postFramePending = false;
+        _observe();
+        _syncObservation();
+      }, debugLabel: 'sr notice presence');
+    }
+
+    if (WidgetsBinding.instance.schedulerPhase ==
+            SchedulerPhase.persistentCallbacks ||
+        WidgetsBinding.instance.schedulerPhase ==
+            SchedulerPhase.midFrameMicrotasks) {
+      postFrame();
+    } else {
+      _frameCallback = WidgetsBinding.instance.scheduleFrameCallback((_) {
+        _frameCallback = null;
+        postFrame();
+      }, scheduleNewFrame: false);
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed && _current?.notice.urgent == true) {
+      _interrupt(_current!, SnackBarClosedReason.remove, redisplay: true);
+    }
+    if (state == AppLifecycleState.resumed) _drain();
+    _syncObservation();
+  }
+
+  void _dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    _current?.notice.handle._finish(SnackBarClosedReason.remove);
+    _current = null;
+    for (final notice in _pending) {
+      notice.handle._finish(SnackBarClosedReason.remove);
+    }
+    _pending.clear();
+    _retiredTokens.clear();
+    _syncObservation();
   }
 }
 
