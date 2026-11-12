@@ -153,7 +153,6 @@ class RuntimeDiagnostics {
 
   static const _codes = {
     ..._nativeInstallWaits,
-    'native_Unsupported',
     'Ready',
     'Recovering',
     'Reserved',
@@ -335,7 +334,11 @@ class RuntimeDiagnostics {
         value('trigger', callerTag['trigger'] as String, _triggers);
         count('run', callerTag['run'] as int);
       }
-      value('code', code, _codes);
+      value(
+        'code',
+        code,
+        isIosApp ? {..._codes, 'native_Unsupported'} : _codes,
+      );
       value('target', target, _codes);
       value('phase', phase, _codes);
       value('unit', unit, _units);

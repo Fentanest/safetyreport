@@ -297,6 +297,14 @@ void main() {
           records.last.containsKey('error'),
           platform == TargetPlatform.android,
         );
+        expect(
+          records.last['code'],
+          platform == TargetPlatform.iOS ? 'native_Unsupported' : 'other',
+        );
+        expect(
+          records.last.containsKey('code_ref'),
+          platform == TargetPlatform.android,
+        );
         expect(AuthCommitFenceBindings.sessionTransitions, isNull);
       },
     );
