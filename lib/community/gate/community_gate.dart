@@ -645,10 +645,60 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     return true;
   }
 
+  static const String _consentRecordPendingKey = 'consent_record_pending_v1';
+
+  /// 동의 저장이 서버에서 받아들여진 직후, 이 기기에서 사용자가 직접 동의했다는 기록을 남긴다
+  /// (`ConsentHistory.acceptedExplicitly`: 로컬 철회 표시를 풀고, 같은 동의가 이미 있던 계정의 소급 공유를 이어 준다).
+  /// "기록해야 한다"를 먼저 DB에 남기므로, 기록이 실패하거나 앱이 죽어도 다음 확인이 다시 남긴다
+  /// ([_flushConsentRecord]). 실패하면 예외를 그대로 낸다 — 화면이 사실대로 알린다.
   Future<void> recordConsentAccepted() async {
+    // 끝까지 가기 전에는 "못 남김"이다(지문을 못 읽거나 의도를 못 남겨도 포함).
+    _consentRecordLost = true;
     final account = await _auth.sessionFingerprint();
-    if (_store != null && account != null) {
-      await ConsentHistory(_store).acceptedExplicitly(account);
+    final store = _store;
+    if (store == null || account == null) {
+      _consentRecordLost = false;
+      return;
+    }
+    await store.setMeta(_consentRecordPendingKey, account);
+    await ConsentHistory(store).acceptedExplicitly(account);
+    await _clearConsentRecordPending(store);
+    _consentRecordLost = false;
+  }
+
+  bool _consentRecordLost = false;
+
+  /// 동의 기록이 아직 남지 않았다(저장 직후 실패했고 아직 다시 남기지 못함).
+  bool get consentRecordOutstanding =>
+      _consentRecordLost || _state.reasons.contains('consent_record_pending');
+
+  Future<void> _clearConsentRecordPending(CommunityStore store) =>
+      store.transaction(
+        (tx) => tx.delete(
+          'meta',
+          where: 'key=?',
+          whereArgs: [_consentRecordPendingKey],
+        ),
+      );
+
+  /// 남기지 못한 동의 기록이 있으면 다시 남긴다. 계정이 바뀌었으면 그 기록은 버린다. 남기지 못하면 false —
+  /// 이 경우 게이트는 열리지 않고 다음 확인 때 다시 시도한다(기록 없이 들어가면 철회 표시가 남거나 소급 공유가 빠진다).
+  Future<bool> _flushConsentRecord(String account) async {
+    final store = _store;
+    if (store == null) return true;
+    try {
+      final pending = await store.meta(_consentRecordPendingKey);
+      if (pending == null) return true;
+      if (pending != account) {
+        await _clearConsentRecordPending(store);
+        return true;
+      }
+      await ConsentHistory(store).acceptedExplicitly(account);
+      await _clearConsentRecordPending(store);
+      _consentRecordLost = false;
+      return true;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -1596,6 +1646,24 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           _notifyIfChanged();
           return _state;
         }
+      }
+      if (_store != null &&
+          account != null &&
+          !await _flushConsentRecord(account)) {
+        _assertCurrent(authGen, checkedMode);
+        _localAllowed = false;
+        _notice = null;
+        _apply(
+          const GateState(
+            state: 'verification_required',
+            canEnter: false,
+            reasons: ['consent_record_pending'],
+          ),
+        );
+        await _deactivate('gate:verification_required');
+        _checked = true;
+        _notifyIfChanged();
+        return _state;
       }
       if (_store != null && account != null) {
         await ConsentHistory(_store).event(

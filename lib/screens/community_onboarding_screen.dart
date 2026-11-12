@@ -110,8 +110,15 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
   /// 로그아웃·계정 변경으로 다른 계정이 되면 이전 계정의 '저장됨' 표식을 버린다.
   Future<void> _dropSavedMarksIfAccountChanged() async {
     if (!_consentAccepted && !_consentSaved) return;
-    final stale =
-        !_kakaoOk || await _auth.sessionFingerprint() != _acceptedFingerprint;
+    var stale = !_kakaoOk;
+    if (!stale) {
+      try {
+        stale = await _auth.sessionFingerprint() != _acceptedFingerprint;
+      } catch (_) {
+        // 계정을 확인하지 못하면 '저장됨' 표식을 믿지 않고 비운다(안전한 쪽). 실제 상태는 서버 확인이 다시 알려 준다.
+        stale = true;
+      }
+    }
     if (stale && mounted) setState(_resetSavedMarks);
   }
 
@@ -203,8 +210,12 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
         st.grantConsentTextSha256 == st.consentTextSha256;
   }
 
+  /// 이 휴대폰의 동의 기록을 남기지 못했으면 서버에 동의가 보여도 끝난 것이 아니다 — 기록이 없으면 로컬 철회 표시가
+  /// 남거나 소급 공유가 빠진다(게이트도 같은 이유로 열리지 않는다, `community_gate.dart` `_flushConsentRecord`).
   bool get _consentDone =>
-      _kakaoOk && (_consentSaved || _consentActiveOnServer);
+      _kakaoOk &&
+      !_localRecordFailed &&
+      (_consentSaved || _consentActiveOnServer);
 
   /// 저장은 받아들여졌지만 게이트가 아직 동의를 확인하지 못했다.
   bool get _savedAwaitingConfirm => _kakaoOk && _consentAccepted && !_consentDone;
@@ -344,8 +355,10 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
       final recorded = await _recordLocal(gate);
       if (mounted) setState(() => _localRecordFailed = !recorded);
       gate.claimForThisDevice();
+      // 읽기 때 게이트가 기록을 한 번 더 시도한다. 아직 못 남겼으면 게이트는 열리지 않는다.
       final read = await gate.refreshAfterChange();
       if (!mounted) return;
+      setState(() => _localRecordFailed = gate.consentRecordOutstanding);
       await _applyPostSaveRead(gate, read, recheck: false);
     } on V3Failure catch (e) {
       if (mounted) {
@@ -414,11 +427,13 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
     }
   }
 
+  /// 남은 시간(`00:26 뒤`)과 헷갈리지 않게 '오전/오후 N:MM'으로 쓴다.
   String _clockNote(String tail) {
     final now = TimeOfDay.now();
-    final hh = now.hour.toString().padLeft(2, '0');
+    final h12 = now.hourOfPeriod == 0 ? 12 : now.hourOfPeriod;
     final mm = now.minute.toString().padLeft(2, '0');
-    return '$hh:$mm에 $tail';
+    final period = now.period == DayPeriod.am ? '오전' : '오후';
+    return '$period $h12:$mm에 $tail';
   }
 
   /// 저장은 받아들여졌는데 아직 확인이 안 됐을 때 사용자가 누르는 다시 확인.
@@ -439,10 +454,15 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
       widget.accountClient?.statusReads?.invalidate();
       final read = await gate.refreshAfterChange();
       if (!mounted) return;
+      setState(() => _localRecordFailed = gate.consentRecordOutstanding);
       await _applyPostSaveRead(gate, read, recheck: true);
-      if (mounted && _savedAwaitingConfirm && !read) {
+      if (mounted && _savedAwaitingConfirm && (!read || _localRecordFailed)) {
         setState(
-          () => _retryNote = _clockNote('다시 확인했지만 서버에서 아직 확인하지 못했어요.'),
+          () => _retryNote = _clockNote(
+            _localRecordFailed
+                ? '다시 기록했지만 아직 남기지 못했어요.'
+                : '다시 확인했지만 서버에서 아직 확인하지 못했어요.',
+          ),
         );
       }
     } catch (_) {
@@ -497,10 +517,7 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
     try {
       final result = await gate.refreshNow();
       if (!result.canEnter) {
-        final now = TimeOfDay.now();
-        final hh = now.hour.toString().padLeft(2, '0');
-        final mm = now.minute.toString().padLeft(2, '0');
-        note = '$hh:$mm에 다시 확인했지만 아직 해결되지 않았어요.';
+        note = _clockNote('다시 확인했지만 아직 해결되지 않았어요.');
       }
     } catch (_) {
       note = '다시 확인하지 못했어요. 잠시 뒤 다시 눌러 주세요.';
@@ -1350,6 +1367,9 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
     }
     if (reasons.contains('local_check_failed')) {
       return '이 휴대폰에서 확인하는 중 문제가 생겼어요. 재시도를 눌러 주세요. (local_check_failed)';
+    }
+    if (reasons.contains('consent_record_pending')) {
+      return '이 휴대폰에 동의 기록을 남기지 못했어요. 재시도를 눌러 주세요.';
     }
     if (!gate.isChecked) return '필요한 설정을 확인하고 있어요. 잠시만 기다려 주세요.';
     if (reasons.contains('data_owner_unverified')) {

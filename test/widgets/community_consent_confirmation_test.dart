@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:safetyreport/community/cloud_availability.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/consent_history.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/gate/status_read_cache.dart';
@@ -29,6 +32,7 @@ class _ServerWait extends CloudAvailability {
 }
 
 void main() {
+  sqfliteFfiInit();
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     setUpSecureStorage();
@@ -44,6 +48,7 @@ void main() {
     StubAuthService auth,
     FakeAccountServer server, {
     bool initialRead = true,
+    CommunityStore? store,
   }) async {
     final client = CommunityAccountClient(
       supabaseUrl: 'https://proj.supabase.test',
@@ -56,6 +61,7 @@ void main() {
       config: testAuthConfig(),
       auth: auth,
       accountClient: client,
+      store: store,
       configStatus: () => 'ok',
       appMode: () => 'standalone',
       officialAccountId: () async => null,
@@ -184,8 +190,8 @@ void main() {
     await tester.pump();
   }
 
-  Future<void> pumpReal(WidgetTester tester) async {
-    for (var i = 0; i < 4; i++) {
+  Future<void> pumpReal(WidgetTester tester, [int rounds = 4]) async {
+    for (var i = 0; i < rounds; i++) {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 200)));
       await tester.pump(const Duration(seconds: 1));
     }
@@ -267,6 +273,59 @@ void main() {
     expect(find.text('서버 확인이 끝나면 다음으로 넘어갈 수 있어요.'), findsOneWidget);
     await finish(tester, setup.gate, server);
   });
+
+  testWidgets('record failure while the server shows consent at once: gate stays closed, failure is shown, retry records and opens', (tester) async {
+    final auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);
+    var accepted = false;
+    final server = FakeAccountServer(status: () => accepted ? statusJson() : statusJson(consentState: 'none', consentPolicy: null));
+    final tmp = Directory.systemTemp.createTempSync('consent_record_');
+    final dbPath = '${tmp.path}/community.db';
+    final store = (await tester.runAsync(() => CommunityStore.open(path: dbPath, factory: databaseFactoryFfi)))!;
+    addTearDown(() async {
+      ConsentHistory.failAcceptedWritesForTest = false;
+      await CommunityStore.closeForTest(dbPath);
+      tmp.deleteSync(recursive: true);
+    });
+    final setup = await open(tester, auth, server, store: store);
+    server.onConsent = () {
+      accepted = true;
+      ConsentHistory.failAcceptedWritesForTest = true;
+    };
+    await save(tester);
+    await pumpReal(tester, 20); // store-backed gate checks need real I/O time
+    expect(server.count('/consent'), 1);
+    expect(find.textContaining('동의를 저장하지 못했어요'), findsNothing, reason: 'the server accepted it');
+    expect(find.textContaining('동의는 서버에 저장됐어요. 이 휴대폰에 기록하지 못했어요.'), findsOneWidget);
+    expect(find.byType(CheckboxListTile), findsNothing);
+    expect(find.text('동의 완료'), findsNothing);
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, '다음')).enabled, isFalse);
+    expect(setup.gate.canEnter, isFalse);
+    expect(setup.gate.state.reasons, contains('consent_record_pending'));
+    // The intent survives: it is stored durably, so a later check records it even without this screen.
+    expect(await tester.runAsync(() => store.meta('consent_record_pending_v1')), 'fp-32hex');
+
+    ConsentHistory.failAcceptedWritesForTest = false;
+    await tester.tap(find.byKey(const Key('consentRecheck')));
+    await pumpReal(tester, 20);
+    expect(server.count('/consent'), 1, reason: 'recording again never saves the consent again');
+    expect(await tester.runAsync(() => store.meta('consent_record_pending_v1')), isNull);
+    expect(setup.gate.state.reasons, isNot(contains('consent_record_pending')));
+    expect(setup.gate.consentRecordOutstanding, isFalse);
+    expect(find.text('동의 완료'), findsOneWidget);
+  });
+
+  testWidgets('a fingerprint error while checking the account clears the saved marks', (tester) async {
+    final auth = _ThrowingFingerprintAuth()..setPhase(CommunityAccountPhase.connected);
+    final server = FakeAccountServer(status: () => statusJson(consentState: 'none', consentPolicy: null));
+    await open(tester, auth, server);
+    await save(tester);
+    expect(find.textContaining('동의는 저장됐'), findsOneWidget);
+    auth.throwNow = true;
+    auth.setPhase(CommunityAccountPhase.connected, name: '다시 연결');
+    await pumpReal(tester);
+    expect(find.textContaining('동의는 저장됐'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 }
 
 class _FailingFingerprintAuth extends StubAuthService {
@@ -278,6 +337,15 @@ class _FailingFingerprintAuth extends StubAuthService {
       failNext--;
       throw StateError('storage unavailable');
     }
+    return super.sessionFingerprint();
+  }
+}
+
+class _ThrowingFingerprintAuth extends StubAuthService {
+  bool throwNow = false;
+  @override
+  Future<String?> sessionFingerprint() async {
+    if (throwNow) throw StateError('fingerprint unavailable');
     return super.sessionFingerprint();
   }
 }
