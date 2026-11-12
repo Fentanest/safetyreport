@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'dart:typed_data';
 import 'dart:async';
 import 'dart:convert';
@@ -110,14 +111,23 @@ class IosOfficialPortalAuthTransport implements OfficialPortalAuthTransport {
     Iterable<Cookie> cookies,
   ) => _send(
     http.Request('POST', uri)
-      ..headers.addAll(headers)
-      ..headers['Content-Type'] =
-          'application/x-www-form-urlencoded; charset=utf-8'
-      ..headers['Cookie'] = cookies
-          .map((c) => '${c.name}=${c.value}')
-          .join('; ')
+      ..headers.addAll(postHeaders(headers, cookies))
       ..body = body,
   );
+
+  /// 쿠키가 없으면 Cookie 헤더를 아예 넣지 않는다(빈 값을 보내지 않는다).
+  @visibleForTesting
+  static Map<String, String> postHeaders(
+    Map<String, String> headers,
+    Iterable<Cookie> cookies,
+  ) {
+    final cookie = cookies.map((c) => '${c.name}=${c.value}').join('; ');
+    return {
+      ...headers,
+      'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8',
+      if (cookie.isNotEmpty) 'Cookie': cookie,
+    };
+  }
   Future<OfficialPortalAuthResponse> _send(http.Request request) async {
     request.followRedirects = false;
     try {

@@ -127,6 +127,18 @@ void main() {
     },
   );
 
+  test('iOS portal POST omits the Cookie header when there are no cookies', () {
+    final none = IosOfficialPortalAuthTransport.postHeaders(const {
+      'User-Agent': 'ua',
+    }, const []);
+    expect(none.containsKey('Cookie'), isFalse);
+    final some = IosOfficialPortalAuthTransport.postHeaders(const {}, [
+      Cookie('WMONID', 'a'),
+      Cookie('JSESSIONID', 'b'),
+    ]);
+    expect(some['Cookie'], 'WMONID=a; JSESSIONID=b');
+  });
+
   test('body limit and invalid UTF8 retain the same typed failure', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     server.listen((req) async {

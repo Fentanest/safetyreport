@@ -62,6 +62,19 @@ final class OfficialIosConnectionTests: XCTestCase {
     let deleted = try await invoke(channel, "deleteAllCredentials")
     XCTAssertEqual(deleted as? Bool, true)
     XCTAssertTrue(try OfficialIosConnectionPlugin.deviceID() == before)
+    // The stored item itself: this-device-only after first unlock, never synchronized.
+    let attrs: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: OfficialIosConnectionPlugin.deviceService,
+      kSecAttrAccount as String: OfficialIosConnectionPlugin.deviceAccount,
+      kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
+      kSecReturnAttributes as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
+    var found: CFTypeRef?
+    XCTAssertEqual(SecItemCopyMatching(attrs as CFDictionary, &found), errSecSuccess)
+    let item = found as? [String: Any]
+    XCTAssertEqual(item?[kSecAttrAccessible as String] as? String,
+      kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
+    let sync = item?[kSecAttrSynchronizable as String]
+    XCTAssertTrue(sync == nil || (sync as? NSNumber)?.boolValue == false)
   }
   func testActualEngineDetachCompletesPendingTaskAndPortalMultiCookies() async throws {
     var engine: FlutterEngine?
