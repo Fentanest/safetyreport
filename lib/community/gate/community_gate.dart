@@ -1274,6 +1274,23 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     ).whenComplete(() => _inFlight = null);
   }
 
+  /// 서버 상태를 바꾸는 요청(동의 저장 등)이 성공한 **뒤** 상태를 읽는다. 진행 중이던 확인은 저장 전에
+  /// 시작했을 수 있어 그 결과에 합류하지 않고, 끝나길 기다린 뒤 새로 읽는다. 서버가 지시한 대기 중이면
+  /// 읽지 않는다. 돌려주는 값: 저장 뒤에 시작한 읽기가 실제로 서버 응답을 받았는가.
+  Future<bool> refreshAfterChange() async {
+    final pending = _inFlight;
+    if (pending != null) {
+      try {
+        await pending;
+      } catch (_) {}
+    }
+    final before = _statusReadCount;
+    await refreshNow();
+    return _statusReadCount > before;
+  }
+
+  int _statusReadCount = 0;
+
   Future<GateState> _refresh({bool silent = false}) async {
     final authGen = _authGen;
     final checkedMode = appMode;
@@ -1499,6 +1516,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         }
       }
       _lastStatus = status;
+      _statusReadCount++;
       if (_store != null) {
         await saveIngestStatus(_store, status.raw);
         _assertCurrent(authGen, checkedMode);

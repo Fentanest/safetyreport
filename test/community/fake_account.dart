@@ -164,6 +164,9 @@ class FakeAccountServer {
   /// 설정하면 status 응답이 이 Future 가 끝날 때까지 늦게 온다(늦게 도착한 이전 세션 응답 흉내).
   Future<void>? statusDelay;
 
+  /// Capture the response when submitted, before an intentionally delayed reply.
+  bool snapshotStatusBeforeDelay = false;
+
   late final MockClient client = MockClient((req) async {
     requests.add(req);
     final path = req.url.path;
@@ -173,9 +176,10 @@ class FakeAccountServer {
         statusFailures--;
         return http.Response('{"error":{"code":"busy","retryable":true}}', 503);
       }
+      final snapshot = snapshotStatusBeforeDelay ? statusFn() : null;
       final delay = statusDelay;
       if (delay != null) await delay;
-      return http.Response.bytes(utf8.encode(jsonEncode(statusFn())), 200);
+      return http.Response.bytes(utf8.encode(jsonEncode(snapshot ?? statusFn())), 200);
     }
     if (path.endsWith('/contributions-delete')) {
       onDelete?.call();
