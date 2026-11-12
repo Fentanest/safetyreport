@@ -93,7 +93,9 @@ class _CloudDelayBannerState extends State<CloudDelayBanner> {
             width: double.infinity,
             child: Text(
               // The app's own wait for another check is not a server failure (review notifbackoff P2).
-              gate.localCheckPending
+              gate.rateLimited
+                  ? '잠시 뒤 공유 상태를 다시 확인해요.'
+                  : gate.localCheckPending
                   ? '${CommunityGate.localCheckNotice}${_pending > 0 ? ' 아직 못 보낸 신고 $_pending건' : ''}'
                   : '서버에 연결하지 못했어요. $checking ${_pending > 0 ? '아직 못 보낸 신고 $_pending건' : '연결되면 공유 상태를 다시 확인해요.'}',
               style: Theme.of(context).textTheme.bodySmall,

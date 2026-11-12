@@ -11,6 +11,7 @@ import 'wire.dart';
 import 'metadata.dart';
 
 const v3PendingStorageKey = 'community_v3_attestation_pending';
+const v3UploadSessionStorageKey = 'community_v3_upload_session';
 
 /// lane·세대별 head namespace. normal lane은 '' 그대로 쓴다.
 /// campaign은 generation까지 포함해 lane·세대가 다르면 head/event_id를
@@ -853,33 +854,103 @@ Future<DateTime?> v3NextDue(V3State state, {required DateTime now}) async {
 }
 
 class SecureAttestationPending implements AttestationPendingStore {
-  const SecureAttestationPending();
+  const SecureAttestationPending({
+    this.storageKey = v3PendingStorageKey,
+    this.recoverReadErrors = false,
+  });
+  final bool recoverReadErrors;
+  final String storageKey;
+
+  static const uploadSessions = SecureAttestationPending(
+    storageKey: v3UploadSessionStorageKey,
+    recoverReadErrors: true,
+  );
+
+  static SecureAttestationPending cooldownFor(String account) =>
+      SecureAttestationPending(
+        storageKey: 'community_v3_session_wait_${v3Hash(account)}',
+        recoverReadErrors: true,
+      );
+
+  static SecureAttestationPending rejectionFor(String session) =>
+      SecureAttestationPending(
+        storageKey: 'community_v3_session_rejected_${v3Hash(session)}',
+        recoverReadErrors: true,
+      );
+
+  static final _rejectedInMemory = <String>{};
+  static Future<void> rejectUploadSession(String session) async {
+    _rejectedInMemory.add(session);
+    try {
+      await rejectionFor(session).save(session, {'rejected': true});
+    } catch (_) {
+      // The denial must keep its original classification; never log the value.
+    }
+  }
+
   static const storage = FlutterSecureStorage(
     aOptions: appSecureStorageOptions,
   );
+  Future<void> _discard() async {
+    try {
+      await storage.delete(key: storageKey);
+    } catch (_) {
+      // A failed keystore cleanup must not block a fresh exchange.
+    }
+  }
+
   @override
   Future<Map<String, Object?>?> load(String scope) async {
-    final raw = await storage.read(key: v3PendingStorageKey);
-    if (raw == null) return null;
-    final row = jsonDecode(raw) as Map;
-    if (row['scope'] != scope) {
-      await storage.delete(key: v3PendingStorageKey);
-      return null;
+    try {
+      final raw = await storage.read(key: storageKey);
+      if (raw == null) return null;
+      final row = jsonDecode(raw) as Map;
+      if (row['scope'] != scope) {
+        await storage.delete(key: storageKey);
+        return null;
+      }
+      return Map<String, Object?>.from(row['value'] as Map);
+    } catch (_) {
+      if (!recoverReadErrors) rethrow;
+      await _discard();
+      // Let the cache treat this as a miss, including an unknown rejection.
+      throw const FormatException('attestation_cache_read_unavailable');
     }
-    return (row['value'] as Map).cast<String, Object?>();
   }
 
   @override
   Future<void> save(String scope, Map<String, Object?> request) =>
       storage.write(
-        key: v3PendingStorageKey,
+        key: storageKey,
         value: jsonEncode({'scope': scope, 'value': request}),
       );
   @override
   Future<void> clear(String scope) async {
-    final raw = await storage.read(key: v3PendingStorageKey);
-    if (raw != null && (jsonDecode(raw) as Map)['scope'] == scope) {
-      await storage.delete(key: v3PendingStorageKey);
+    try {
+      final raw = await storage.read(key: storageKey);
+      if (raw != null && (jsonDecode(raw) as Map)['scope'] == scope) {
+        await storage.delete(key: storageKey);
+      }
+    } catch (_) {
+      if (!recoverReadErrors) rethrow;
+      await _discard();
     }
   }
+}
+
+/// Each rejection has its own key so an old in-flight denial cannot erase a
+/// newer session or overwrite a concurrent denial for another session.
+class SecureSessionRejections implements AttestationPendingStore {
+  const SecureSessionRejections();
+  @override
+  Future<Map<String, Object?>?> load(String scope) async =>
+      SecureAttestationPending._rejectedInMemory.contains(scope)
+      ? {'rejected': true}
+      : await SecureAttestationPending.rejectionFor(scope).load(scope);
+  @override
+  Future<void> save(String scope, Map<String, Object?> request) =>
+      SecureAttestationPending.rejectionFor(scope).save(scope, request);
+  @override
+  Future<void> clear(String scope) =>
+      SecureAttestationPending.rejectionFor(scope).clear(scope);
 }

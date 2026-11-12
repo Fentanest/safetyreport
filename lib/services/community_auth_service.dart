@@ -1,3 +1,4 @@
+import '../community/gate/status_read_cache.dart';
 import 'app_storage_scope.dart';
 import '../community/auth/auth_commit_fence.dart';
 import 'sync_operation_admission.dart';
@@ -254,11 +255,16 @@ class CommunityAuthService {
     if (transitions == null) {
       throw const AuthFenceWait('transition_provider_unavailable');
     }
-    await transitions.apply(
-      change,
-      effect: effect,
-      readSession: externalAuthSession,
-    );
+    StatusReadCache.shared.invalidate();
+    try {
+      await transitions.apply(
+        change,
+        effect: effect,
+        readSession: externalAuthSession,
+      );
+    } finally {
+      StatusReadCache.shared.invalidate();
+    }
   }
 
   /// Single strict external snapshot. connectedAt hash is diagnostics only.
@@ -725,6 +731,26 @@ class CommunityAuthService {
     );
   }
 
+  /// Stable across JWT refreshes; never uses/logs the bearer itself as a key.
+  Future<String?> uploadAttestationSessionIdentity() async {
+    final s = await _readSession();
+    if (s == null || s.loginInstance == null || !s.isActive) return null;
+    try {
+      final parts = s.accessToken.split('.');
+      if (parts.length != 3) return null;
+      final payload = jsonDecode(
+        utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))),
+      );
+      final session = payload is Map ? payload['session_id'] : null;
+      if (session is! String || session.isEmpty) return null;
+      return sha256
+          .convert(utf8.encode('${s.loginInstance}|$session'))
+          .toString();
+    } on FormatException {
+      return null;
+    }
+  }
+
   /// 이 세션을 만든(로그인 확정) 시각. 철회 요청 뒤 새로 로그인한 세션을 구별하는 데 쓴다(PC `connected_at` 과 같은 뜻). 없으면 null.
   Future<String?> sessionConnectedAt() async =>
       (await _readSession())?.connectedAt?.toUtc().toIso8601String();
@@ -983,10 +1009,13 @@ class CommunityAuthService {
         final current = await _readSession();
         retiredAccess = current?.accessToken;
         await _storage.delete(key: 'community_v3_attestation_pending');
+        await _storage.delete(key: 'community_v3_upload_session');
         await _storage.delete(key: sessionKey);
       },
-      whenNoSession: () =>
-          _storage.delete(key: 'community_v3_attestation_pending'),
+      whenNoSession: () async {
+        await _storage.delete(key: 'community_v3_attestation_pending');
+        await _storage.delete(key: 'community_v3_upload_session');
+      },
     );
     if (retiredAccess != null && retiredAccess!.isNotEmpty) {
       confirmed = await _logoutLocal(retiredAccess!);
@@ -1018,12 +1047,14 @@ class CommunityAuthService {
       ),
       () async {
         await _storage.delete(key: 'community_v3_attestation_pending');
+        await _storage.delete(key: 'community_v3_upload_session');
         await _storage.delete(key: sessionKey);
         await _storage.delete(key: pendingLoginKey);
         await _storage.delete(key: consumedCallbackKey);
       },
       whenNoSession: () async {
         await _storage.delete(key: 'community_v3_attestation_pending');
+        await _storage.delete(key: 'community_v3_upload_session');
         await _storage.delete(key: pendingLoginKey);
         await _storage.delete(key: consumedCallbackKey);
       },

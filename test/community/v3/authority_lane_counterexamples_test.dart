@@ -51,7 +51,7 @@ void main() {
       CommunityAuthService.sessionKey: jsonEncode({
         'user_id': owner,
         'login_instance': 'fixed-login',
-        'access_token': 'synthetic',
+        'access_token': 'synthetic.${base64Url.encode(utf8.encode(jsonEncode({'session_id': '77777777-7777-4777-8777-777777777777', 'iss': 'https://proj.supabase.test/auth/v1'}))).replaceAll('=', '')}.signature',
         'refresh_token': 'synthetic-refresh',
         'expires_at': 4102444800,
         'connected_at': '2026-10-01T00:00:00Z',
@@ -136,6 +136,7 @@ void main() {
     );
     store = await CommunityStore.open();
     await store.setMeta('local_dataset_id', 'local');
+    await store.setMeta('db_incarnation', 'test-db');
     await store.setContext({
       'contributor_fingerprint': sha256
           .convert(utf8.encode('sr-community-account|v1|$owner'))

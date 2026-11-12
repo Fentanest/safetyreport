@@ -1,4 +1,6 @@
 import '../attestation/session_contract.dart';
+import '../attestation/upload_session_cache.dart';
+import 'persistence.dart' show SecureAttestationPending;
 import 'client.dart';
 
 enum V3UploadOperation { canIssueUploadSession, canUploadBatch }
@@ -72,6 +74,8 @@ Future<IssuedUploadSession> prepareV3UploadSession({
   required String owner,
   required Future<Map<String, Object?>> Function() prove,
   required Future<bool> Function() current,
+  Future<Map<String, Object?>> Function(Map<String, Object?> binding)?
+  proveBound,
 }) async {
   final binding = Map<String, Object?>.unmodifiable(context);
   Future<void> fence() async {
@@ -92,7 +96,17 @@ Future<IssuedUploadSession> prepareV3UploadSession({
     throw const V3Failure('capability_unavailable', retryable: true);
   }
   await fence();
-  final issued = IssuedUploadSession.fromJson(await prove());
+  final proofBinding = {
+    for (final key in IssuedUploadScope.keys)
+      key: key == 'account_id'
+          ? owner
+          : key == 'consent_epoch'
+          ? epoch
+          : binding[key],
+  };
+  final issued = IssuedUploadSession.fromJson(
+    await (proveBound == null ? prove() : proveBound(proofBinding)),
+  );
   await fence();
   if (issued.scope.fields['account_id'] != owner ||
       issued.scope.fields['consent_epoch'] != epoch ||
@@ -107,11 +121,22 @@ Future<IssuedUploadSession> prepareV3UploadSession({
   }
   // Status derives batch permission from the newly committed session for this
   // JWT auth-session + connection. It does not supply or replace signing scope.
-  await requireV3UploadOperation(
-    api,
-    issued.scope.fields,
-    V3UploadOperation.canUploadBatch,
-  );
+  try {
+    await requireV3UploadOperation(
+      api,
+      issued.scope.fields,
+      V3UploadOperation.canUploadBatch,
+    );
+  } on V3Failure catch (error) {
+    if (uploadSessionRejected(
+      error.code,
+      status: error.httpStatus,
+      mode: error.mode,
+    )) {
+      await SecureAttestationPending.rejectUploadSession(issued.sessionId);
+    }
+    rethrow;
+  }
   await fence();
   return issued;
 }

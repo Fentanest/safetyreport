@@ -1,3 +1,5 @@
+import 'package:safetyreport/community/gate/status_read_cache.dart';
+import 'support_summary_test.dart' show blocked;
 // ignore_for_file: avoid_print, empty_catches, unused_import
 import 'package:safetyreport/community/ownership/send_coordinator.dart';
 import 'dart:async';
@@ -36,6 +38,23 @@ void main() {
   tearDown(() async { await CommunityStore.closeForTest(store.path); await dir.delete(recursive: true); });
   V3Upload uploader(f.Memory state, V3Api api) => V3Upload(runId: () async => '11111111-1111-4111-8111-111111111111', state: state, api: api, session: () async => f.issued(), sequence: (_) async => 1, sign: (_) async => Uint8List.fromList([0x30,6,2,1,1,2,1,1]), current: () async => true);
   OwnershipSnapshot snapshot(String rev, bool excluded) => OwnershipSnapshot(rev, c.allowedCtl('9'), [if (excluded) OwnershipExclusion.parse(c.exJson(c.e1, v3SourceKey('r')))], const []);
+
+  test('a warm status from another transport still applies a new ownership hold', () async {
+    await gate.acceptSnapshot(snapshot('1', false));
+    final cache = StatusReadCache();
+    final response = {'account_upload': {...blocked(), 'revision': '10'}};
+    await cache.read(origin: 'https://r3.invalid', publicKey: 'public',
+      token: 'synthetic', connection: null, load: () async => response);
+    var sends = 0;
+    final api = V3Http(origin: 'https://r3.invalid', publicKey: 'public',
+      client: MockClient((r) async { sends++; return http.Response('{}', 200); }),
+      token: ({rejected}) async => 'synthetic', current: () async => true,
+      statusReads: cache, ownershipGate: gate);
+    await api.post('community-account/status', {'protocol': 1});
+    expect(sends, 0);
+    expect((await gate.read())!.blocked, true);
+    await expectLater(gate.requireAllowed(), throwsA(isA<OwnershipUploadHold>()));
+  });
 
   for (final failure in ['503', 'not-ready']) {
     test('R3 cold snapshot $failure must hold raw while no snapshot is applied', () async {

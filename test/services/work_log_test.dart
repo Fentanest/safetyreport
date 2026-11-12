@@ -43,6 +43,7 @@ void main() {
           if (call.method == 'workLogFinish' && failFinish) {
             throw PlatformException(code: 'work_log_unavailable');
           }
+          if (call.method == 'scheduleWork') return {'registered': true};
           return null;
         });
   });
@@ -82,6 +83,25 @@ void main() {
     );
   }
 
+  test(
+    'delivery keeps its nested records and never schedules itself',
+    () async {
+      await WorkLog.duringDelivery(
+        () => WorkLog.track(
+          WorkCategory.schedule,
+          WorkStage.schedule,
+          () async => true,
+        ),
+      );
+      expect(calls.where((c) => c.method == 'workLogBegin'), hasLength(1));
+      expect(calls.where((c) => c.method == 'workLogFinish'), hasLength(1));
+      expect(calls.where((c) => c.method == 'scheduleWork'), isEmpty);
+      await WorkLog.wake();
+      final scheduled =
+          calls.lastWhere((c) => c.method == 'scheduleWork').arguments as Map;
+      expect(scheduled['delay_ms'], diagnosticsInterval.inMilliseconds);
+    },
+  );
   test(
     'existing uncorrelated begin returns accepted native handle and finishes E',
     () async {

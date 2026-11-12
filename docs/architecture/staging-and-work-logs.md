@@ -94,3 +94,26 @@ staging entry에서만 고정 10개 ID와 원문 bytes/hash를 검사한 뒤 현
 정상 staging internal 업로드와 재시도는 같은 artifact 검증 도구를 쓴다. build/verify 성공·source SHA·AAB SHA·release 서명을 확인한 뒤 internal만 갱신한다. R8 mapping은 [공식 deobfuscation 업로드 API](https://developers.google.com/android-publisher/api-ref/rest/v3/edits.deobfuscationfiles/upload)로 같은 edit에 보낸다. commit 전후 alpha/production 전체 응답을 비교하고 API lifecycle을 보존한다. Console 검토 전송은 하지 않는다.
 
 Upload session 응답의 최상위 `policy_version`/`policy_sha256`은 null일 수 있다. 서명 정책은 반드시 검증된 `upload_scope.policy_version`에서 가져온다. 최상위 정책이 nonnull이면 scope와 일치해야 하며, null은 scope 검사를 생략한다는 뜻이 아니다. Consent proof의 정책/version hash는 계속 필수 nonnull이다. `test/fixtures/v3/upload-session-null-policy.json`은 실제 응답 형상을 보존하되 식별자와 시각은 합성 값으로 바꾼 회귀 자료다.
+
+## 상태 조회와 진단 전송 간격
+
+`StatusReadCache`는 같은 서버·공개 키·인증 토큰·연결의 정상 status 결과를 한 isolate 안에서 30초 공유하고 진행 중인 조회에 합류한다. 일반 계정 클라이언트와 V3 권한 검사·캠페인 activation이 같은 인스턴스를 쓴다. 무연결 시작 조회와 연결된 조회를 구분하므로 정상적인 한 연결은 최대 4회/분(각 2회)을 사용하며, 계정 API의 30회/분 한도에 다른 동작의 여유를 둔다. 엔진 간 status 결과를 디스크에 저장하지 않는다. 백그라운드 status는 기존 15분 주기를 유지하고, 진단 전송은 status를 요청하지 않는다.
+
+동의·철회·연결 등록/전환/해제·자료 삭제·실제 세션 발급의 시작과 종료, 로그인 세대 전이, 게이트 무효화, 401/403, 서버가 알려 준 소유권 제어 변경은 캐시를 버린다. 토큰·연결이 바뀌어도 재사용하지 않는다. 세션 캐시 hit에도 동의·발급·묶음 권한 검사를 유지하고, V3는 캐시에서 받은 status도 현재 소유권 gate에 반영한 뒤 판정한다. 캐시 TTL은 서버에서 아직 알려 주지 않은 변경의 최대 관찰 지연이며 서버의 실제 업로드 권한 검증·로컬 최종 전송 fence는 그대로다. 오류를 성공 결과로 보관하지 않으며, 합류한 오류는 각 호출자의 오류 타입으로 전달한다. status 429/503은 기존 영속 대기를 존중하고, 429의 안내는 “잠시 뒤 공유 상태를 다시 확인해요.”다.
+
+연결 요청 실패의 구체적인 안내는 status 재확인 안내보다 우선한다. `CloudDelayBanner`는 `writerConnectionDelayed`이면 gate의 코드별 안내를 보존하고, 서버 대기 중에는 “잠시 후 다시 시도할 수 있어요.”를 붙이며 재시도를 비활성화한다.
+
+| 실패 경로 | 배너 안내 | 대기·복구 |
+|---|---|---|
+| 네트워크 단절·5xx | status 실패는 “서버에 연결하지 못했어요.”와 다음 확인·미전송 건수 안내. 연결 실패는 timeout/서버 일시 오류 코드별 안내(“서버 응답이 늦어요.”/“지금은 서버에 연결하기 어려워요.”) | 일반 단절/500은 gate의 30초 재확인, 연결 실패의 수동 재시도 유지. 실제 503은 공통 서버 대기 |
+| status 429 | “잠시 뒤 공유 상태를 다시 확인해요.” | 영속 대기, 대기 중 추가 요청·마감 연장 없음 |
+| 연결 등록·재연결 429 (`rate_limited`) | “요청이 너무 많아요. 잠시 뒤 다시 시도해 주세요.” + 대기 안내 | 기존 로컬 열람 유지, 재시도 비활성화, 마감 뒤 연결 재시도 |
+| 업로드 429 | CloudAvailability 변경으로 gate 재확인 후 `cloud_unavailable`이면 status 429와 같은 공유 상태 재확인 안내. 연결 실패가 이미 있으면 그 구체적 안내 우선 | 실제 429의 공통 영속 대기, 원 전송·대기열 증거 보존 |
+
+캠페인 예산은 D100 결정대로 업무 `maxRequests=4`와 own-snapshot control `maxControl=8`을 분리하며 전체 wire 상한은 합계 12회, 전체 deadline은 하나다(`SliceSendBudget`). 계정 status는 업무 예산에 포함된다. 캐시 hit는 실제 요청을 보내지 않으므로 예산을 차감하지 않는다. 재동의 첫 slice는 status 1회 + ingest/receipt/manifest 3회와 control 1회 뒤 중단한다. takeover에서 정상 status가 따뜻하면 ingest/receipt/manifest/commit 4회로 완료할 수 있다. 통합 시험은 기본 예산의 실제 요청 수를 확인하는 경우와 takeover 예산을 3회로 명시해 고정 commit 재개를 확인하는 경우를 함께 실행한다. 서버 분당 제한·공통 429 대기·실제 전송 직전 예산 검사는 바꾸지 않는다.
+
+진단의 정기 주기는 기존 `WorkLog.initialize`의 15분이다. 작업 완료·로그인 상태 변화의 단발 wake와 실패 뒤 재예약도 최소 15분으로 맞춘다. 네이티브 예약은 KEEP으로 합치며 기존에 저장된 짧은 예약이 실행되더라도 최근 엔진 실행 뒤 15분 이내면 Flutter 엔진을 열지 않는다. 송신자는 기존 계정별 네이티브 전송 lease 아래에서 마지막 전송 시도를 prefs에 저장해 엔진이 바뀌어도 15분 간격을 지킨다. 간격 때문에 보류할 때는 큐 조회·ACK·행 삭제를 하지 않는다. 실제 전송의 기존 최대 2묶음·묶음당 32행/16KiB·ACK·보관 정책은 유지한다. 진단 실행 scope에서 생긴 작업 기록도 저장하되 wake는 억제해 다음 정기 전송에 포함한다. 사용자 화면의 로그 조회·내보내기에는 빠른 자동 전송을 켜는 별도 설정이 없다.
+
+### 코드 대조 정정
+
+`SR_U2`는 stdout 관찰이며 native 작업 로그 큐에 쓰지 않는다. 진단 task는 이미 `WorkLog.track`에서 제외됐고 `DiagnosticsDelivery`에도 계정 status 호출은 없다. 따라서 같은 시간대의 backgroundCheck와 진단 Worker 실행을 일대일 인과로 해석하지 않는다. 짧은 재예약 경로는 일반 `WorkLogRun.finish → wake(15초)`와 `deferred → 1분 재시도`였다. Gateway의 Dart UA 집계만으로 여러 요청이 한 기기에서 발생했는지 확정할 수 없다.

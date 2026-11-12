@@ -3,6 +3,7 @@ import '../challenge/challenge_join.dart';
 import 'dart:convert';
 import 'dart:typed_data';
 import '../attestation/session_contract.dart';
+import '../attestation/upload_session_cache.dart';
 import '../community_store.dart' show newUuidV4;
 import 'client.dart';
 import 'persistence.dart';
@@ -43,6 +44,7 @@ class V3Upload {
     required this.current,
     required this.runId,
     this.headNamespace = '',
+    this.renewRejectedSession = false,
     this.journalEvidence,
     this.legacyCurrent,
     this.challenge,
@@ -62,6 +64,7 @@ class V3Upload {
   /// Null keeps the lane exactly as before (tests, tools).
   final V3ChallengeJoin? challenge;
   final LegacySelectionExecutor? legacySelection;
+  final bool renewRejectedSession;
   final V3Api api;
   final V3State state;
   final Future<IssuedUploadSession> Function() session;
@@ -511,20 +514,36 @@ class V3Upload {
     String? accountId,
   }) async {
     try {
-      return await _run(
-        inputs: inputs,
-        version: version,
-        trigger: trigger,
-        datasetKey: datasetKey,
-        binding: binding,
-        purpose: purpose,
-        campaignGeneration: campaignGeneration,
-        manifestVersion: manifestVersion,
-        revisionOverrides: revisionOverrides,
-        pollStoredReceipts: pollStoredReceipts,
-        observations: observations,
-        accountId: accountId,
-      );
+      for (var renewal = 0; ; renewal++) {
+        try {
+          return await _run(
+            inputs: inputs,
+            version: version,
+            trigger: trigger,
+            datasetKey: datasetKey,
+            binding: binding,
+            purpose: purpose,
+            campaignGeneration: campaignGeneration,
+            manifestVersion: manifestVersion,
+            revisionOverrides: revisionOverrides,
+            pollStoredReceipts: pollStoredReceipts,
+            observations: observations,
+            accountId: accountId,
+          );
+        } on V3Failure catch (error) {
+          if (!renewRejectedSession ||
+              renewal != 0 ||
+              !uploadSessionRejected(
+                error.code,
+                status: error.httpStatus,
+                mode: error.mode,
+              )) {
+            rethrow;
+          }
+          // The rejected batch was moved to renewal by _run. Rebuild from that
+          // preserved origin once; never patch an already signed request.
+        }
+      }
     } on V3Failure catch (error) {
       if ((error.retryable || error.queueHold) && error.code != 'cooldown') {
         try {
@@ -1956,14 +1975,7 @@ class _ResumeDecision {
 String _failureTransition(V3Failure error) {
   final status = error.httpStatus;
   if (status == 429 || (status != null && status >= 500)) return 'wait';
-  if ([
-        'upload_session_expired',
-        'session_expired',
-        'session_invalid',
-        'attestation_required',
-      ].contains(error.code) &&
-      (status == null || [401, 403].contains(status)) &&
-      (error.mode == null || error.mode == AttestationRetryMode.reattest)) {
+  if (uploadSessionRejected(error.code, status: status, mode: error.mode)) {
     return 'renew';
   }
   if (['signature_invalid', 'request_conflict'].contains(error.code) &&

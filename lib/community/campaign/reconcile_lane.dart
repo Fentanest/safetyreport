@@ -5,6 +5,8 @@
 // UploadPause(로컬)이면 **세션 발급·store 열기 이전에** 반환한다(D54).
 library;
 
+import '../gate/status_read_cache.dart';
+
 import 'dart:typed_data';
 
 import 'package:community_attestation/community_attestation.dart'
@@ -67,6 +69,7 @@ Future<StepResult> runReconcileStep({
     await RecStore.init(tx);
   });
   final session = await sessionFactory();
+  Future<StepResult> stepWith(IssuedUploadSession session) async {
   final sessionScope = Map<String, Object?>.from(session.signingScope);
   final alloc =
       sequenceAllocator ??
@@ -79,6 +82,7 @@ Future<StepResult> runReconcileStep({
         final config = CommunityAuthConfig.fromEnvironment;
         final auth = CommunityAuthService.instance;
         return V3Http(
+          statusReads: StatusReadCache.shared,
           origin: config.supabaseUrl,
           publicKey: config.publishableKey,
           client: httpClient ?? http.Client(),
@@ -121,4 +125,11 @@ Future<StepResult> runReconcileStep({
     uploadPause: uploadPause,
     guard: guard,
   );
+  }
+  final result = await stepWith(session);
+  if (result is StepNotReady && result.reason == 'session_renewal' && await current()) {
+    final renewed = await sessionFactory();
+    if (renewed.sessionId != session.sessionId) return stepWith(renewed);
+  }
+  return result;
 }

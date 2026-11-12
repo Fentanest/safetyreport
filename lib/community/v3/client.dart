@@ -1,7 +1,11 @@
+import '../gate/status_read_cache.dart';
+import '../cloud_availability.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../attestation/handshake.dart';
+import '../attestation/upload_session_cache.dart';
+import 'persistence.dart' show SecureAttestationPending;
 import '../attestation/session_contract.dart';
 import '../attestation/attestation_issue.dart';
 import '../ownership/upload_gate.dart';
@@ -24,6 +28,8 @@ class V3Failure extends AttestationExchangeFailure {
     this.queueHold = false,
     this.definitiveOwnershipRejection = false,
   });
+  @override
+  bool get rateLimited => httpStatus == 429 || super.rateLimited;
   final String? reason;
   final int? httpStatus;
   final bool queueHold;
@@ -79,15 +85,18 @@ class V3Http
     this.sendGate,
     this.sendBudget,
     this.ownershipGate,
+    this.statusReads,
   }) : _client = client;
 
   /// Reservation/consumption budget (D95 §4). Every real HTTP attempt of this
   /// transport — business requests AND the own-snapshot/status reads — reserves
   /// here and is consumed only when it reaches the raw sink.
+  final StatusReadCache? statusReads;
   final SendBudget? sendBudget;
   final _stampByRequest = <String, String>{};
   bool _pinsEvicted = false;
   final String origin, publicKey;
+
   /// Private: only handed to the egress (never exposed, EM-P3-B).
   final http.Client _client;
   final Future<String?> Function({String? rejected}) token;
@@ -150,7 +159,8 @@ class V3Http
     final gate = _ownership();
     if (gate == null) return;
     // Receipt/manifest-only recovery must not spend a fresh batch status on
-    // every slice. Each actual raw batch below still requires live status.
+    // every slice. Each actual raw batch still evaluates authenticated status;
+    // production readers share it for at most 30s and invalidate known changes.
     if (!refresh && (await gate.read())?.blocked != true) return;
     // A cached restriction never becomes an auth/DB-owner verdict.
     if (!await gate.beginStatusProbe()) {
@@ -225,6 +235,95 @@ class V3Http
     Map<String, Object?> body, {
     bool compressed = false,
   }) async {
+    final cache = statusReads;
+    if (cache == null) return _post(route, body, compressed: compressed);
+    if (!await current()) {
+      throw const V3Failure('context_mismatch', retryable: false);
+    }
+    if (route == 'community-account/status') {
+      final access = await token();
+      if (access == null || access.isEmpty) {
+        throw const V3Failure('auth_required', retryable: false);
+      }
+      final cloud = CloudAvailability.shared;
+      if (await cloud?.coolingDown() ?? false) {
+        throw V3Failure(
+          'cloud_cooldown',
+          retryable: true,
+          httpStatus: cloud!.rateLimited ? 429 : 503,
+          retryAfter:
+              cloud.nextAttemptAt?.difference(cloud.now()) ??
+              const Duration(seconds: 60),
+        );
+      }
+      final Map<String, Object?> value;
+      try {
+        value = await cache.read(
+          origin: origin,
+          publicKey: publicKey,
+          token: access,
+          connection: body['connection_id'] as String?,
+          load: () async {
+            try {
+              return await _post(route, body, compressed: compressed);
+            } on V3Failure catch (e) {
+              throw StatusReadError(
+                e,
+                e.code,
+                e.httpStatus,
+                e.retryable,
+                e.retryAfter,
+              );
+            }
+          },
+        );
+      } on StatusReadError catch (e) {
+        if (e.source is V3Failure) throw e.source;
+        throw V3Failure(
+          e.code,
+          httpStatus: e.status,
+          retryable: e.retryable,
+          retryAfter: e.wait ?? const Duration(seconds: 60),
+          queueHold: e.status == 403,
+        );
+      }
+      if (!await current()) {
+        throw const V3Failure('context_mismatch', retryable: false);
+      }
+      try {
+        await _ownership()?.acceptStatus(
+          value,
+          _ownershipSnapshot,
+          refreshWhileAllowed: false,
+        );
+      } on FormatException {
+        throw const V3Failure(
+          'ownership_control_unavailable',
+          retryable: true,
+          queueHold: true,
+          retryAfter: Duration(seconds: 60),
+        );
+      }
+      return value;
+    }
+    final changes = StatusReadCache.changesStatus(route);
+    if (changes) cache.invalidate();
+    try {
+      return await _post(route, body, compressed: compressed);
+    } finally {
+      if (changes) cache.invalidate();
+    }
+  }
+
+  Future<Map<String, Object?>> _post(
+    String route,
+    Map<String, Object?> body, {
+    bool compressed = false,
+  }) async {
+    final cloud = route == 'community-account/status'
+        ? CloudAvailability.shared
+        : null;
+    final observedWait = await cloud?.deadline();
     final kind = RoutePolicy.classify(route);
     if (kind == null) throw ArgumentError('route');
     if (route == 'community-ingest-v3') {
@@ -287,8 +386,12 @@ class V3Http
         }
       })().timeout(const Duration(seconds: 30));
       if (response.statusCode == 401 && attempt == 0) {
+        statusReads?.invalidate();
         rejected = access;
         continue;
+      }
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        statusReads?.invalidate();
       }
       Object? value;
       try {
@@ -334,11 +437,13 @@ class V3Http
             // Per-batch status keeps its fixed request sequence: it only fetches the
             // snapshot to RELEASE a block. Refreshing an allowed account's lists
             // is done by the uploader/background/gate entrances (and the card).
-            await _ownership()?.acceptStatus(
-              value,
-              _ownershipSnapshot,
-              refreshWhileAllowed: false,
-            );
+            if (statusReads == null) {
+              await _ownership()?.acceptStatus(
+                value,
+                _ownershipSnapshot,
+                refreshWhileAllowed: false,
+              );
+            }
           } else {
             await _ownership()?.accept(value, controlSource);
           }
@@ -354,6 +459,33 @@ class V3Http
           // An unrecognised 403 still keeps its original pending evidence.
         }
       }
+      if (route == 'community-account/status' &&
+          (response.statusCode == 429 || response.statusCode == 503)) {
+        var hint = retryAfter(
+          response.headers['retry-after'],
+          cloud?.now() ?? DateTime.now(),
+        );
+        final error = value['error'];
+        if (error is Map) {
+          for (final field in ['retryAfterSeconds', 'retry_after_seconds']) {
+            final seconds = error[field];
+            if (seconds is num &&
+                seconds.isFinite &&
+                seconds >= 0 &&
+                seconds > (hint ?? 0)) {
+              hint = seconds.toDouble();
+            }
+          }
+        }
+        await cloud?.failed(
+          statusCode: response.statusCode,
+          retryAfterSeconds: hint,
+        );
+      }
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        await cloud?.recovered(observedWait);
+      }
+      statusReads?.observeControl(value);
       if (response.statusCode < 200 || response.statusCode >= 300) {
         final e = value['error'] is Map ? value['error'] as Map : const {};
         final code = e['code'];
@@ -385,6 +517,18 @@ class V3Http
             publicCode == 'ownership_refresh_required') {
           await _ownership()?.markRefreshNeeded();
         }
+        final mode = attestationRetryMode(e['retry_mode']);
+        final rejectedSession = body['session_id'];
+        if (rejectedSession is String &&
+            uploadSessionRejected(
+              publicCode,
+              status: response.statusCode,
+              mode: mode,
+            )) {
+          // A marker is matched to the cached session under the issuance lease.
+          // A late denial for S0 cannot clear the newly issued S1.
+          await SecureAttestationPending.rejectUploadSession(rejectedSession);
+        }
         throw V3Failure(
           publicCode,
           definitiveOwnershipRejection: definitiveOwnership,
@@ -393,10 +537,12 @@ class V3Http
               response.statusCode == 403 &&
               !const {
                 'signature_invalid',
+                'upload_session_required',
                 'upload_session_expired',
                 'session_expired',
                 'session_invalid',
                 'attestation_required',
+                'reattest_required',
               }.contains(publicCode),
           retryable:
               e['retryable'] == true ||

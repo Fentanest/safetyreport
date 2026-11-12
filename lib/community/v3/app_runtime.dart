@@ -1,4 +1,6 @@
+import '../gate/status_read_cache.dart';
 import 'dart:async';
+import '../attestation/upload_session_cache.dart';
 import '../auth/authorized_sql.dart' as authsql;
 import '../auth/product_auth_fence.dart'
     show authorizedV3State, authorizedV3StateRoot;
@@ -246,6 +248,7 @@ Future<IssuedUploadSession> issueV3UploadSession({
   required String owner,
   required Future<Map<String, Object?>> Function(
     void Function(String attemptId) onAttemptId,
+    Map<String, Object?> binding,
   )
   prove,
   required Future<bool> Function() current,
@@ -256,9 +259,10 @@ Future<IssuedUploadSession> issueV3UploadSession({
     api: api,
     context: context,
     owner: owner,
-    prove: () => prove((id) {
+    prove: () => throw StateError('bound_proof_required'),
+    proveBound: (binding) => prove((id) {
       attemptId = id;
-    }),
+    }, binding),
     current: current,
   );
   final aid = attemptId;
@@ -326,10 +330,11 @@ Future<IssuedUploadSession> issueCampaignSliceSession({
     state: state,
     context: context,
     owner: key.accountId,
-    prove: (onAttemptId) => runtime.prove(
+    prove: (onAttemptId, binding) => runtime.prove(
       'upload',
       context: context,
       writeRunner: unit.write,
+      sessionBinding: binding,
       onAttemptId: onAttemptId,
     ),
     current: current,
@@ -388,6 +393,7 @@ class V3AppRuntime {
     final store = await CommunityStore.open();
     final ownership = await OwnershipUploadGate.forStore(store);
     final api = V3Http(
+      statusReads: StatusReadCache.shared,
       ownershipGate: ownership,
       origin: config.supabaseUrl,
       publicKey: config.publishableKey,
@@ -405,6 +411,7 @@ class V3AppRuntime {
     authsql.UnitSqlRunner? writeRunner,
     Map<String, Object?>? context,
     void Function(String attemptId)? onAttemptId,
+    Map<String, Object?>? sessionBinding,
   }) async {
     Future<T> sql<T>(Future<T> Function(Transaction) action) async {
       try {
@@ -424,7 +431,8 @@ class V3AppRuntime {
     }
 
     final lease = newUuidV4();
-    if (!await sql(
+    final waitUntil = DateTime.now().add(const Duration(minutes: 5));
+    while (!await sql(
       (tx) => store.acquireLease(
         'v3-attestation',
         lease,
@@ -432,11 +440,28 @@ class V3AppRuntime {
         executor: tx,
       ),
     )) {
-      throw const V3Failure('attestation_busy', retryable: true);
+      if (!await scopeCurrent() || await auth.workLogIdentity() != identity) {
+        throw const V3Failure('context_mismatch', retryable: false);
+      }
+      if (!DateTime.now().isBefore(waitUntil)) {
+        throw const V3Failure('attestation_busy', retryable: true);
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 100));
     }
     try {
       final info = await provider.deviceInfo();
-      final response = await WorkLog.track(
+      Future<bool> current() async =>
+          await auth.workLogIdentity() == identity &&
+          await scopeCurrent() &&
+          await sql(
+            (tx) => store.renewLease(
+              'v3-attestation',
+              lease,
+              const Duration(minutes: 5),
+              tx,
+            ),
+          );
+      Future<Map<String, Object?>> handshake() => WorkLog.track(
         WorkCategory.attestation,
         WorkStage.attestation,
         () =>
@@ -444,17 +469,7 @@ class V3AppRuntime {
               provider: provider,
               transport: api,
               pending: const SecureAttestationPending(),
-              current: () async =>
-                  await auth.workLogIdentity() == identity &&
-                  await scopeCurrent() &&
-                  await sql(
-                    (tx) => store.renewLease(
-                      'v3-attestation',
-                      lease,
-                      const Duration(minutes: 5),
-                      tx,
-                    ),
-                  ),
+              current: current,
               delay: (d) => Future<void>.delayed(d),
             ).run(
               onRequest: (request) async {
@@ -539,6 +554,63 @@ class V3AppRuntime {
               maxAttempts: 2,
             ),
       );
+      Map<String, Object?> response;
+      if (purpose == 'upload') {
+        final authSession = await auth.uploadAttestationSessionIdentity();
+        if (authSession == null || sessionBinding == null) {
+          throw const V3Failure('context_mismatch', retryable: false);
+        }
+        final publicKey = (await provider.key())['public_key_jwk'];
+        final dbId = await store.db.query(
+          'meta',
+          columns: ['value'],
+          where: 'key=?',
+          whereArgs: ['db_incarnation'],
+        );
+        if (publicKey is! Map ||
+            dbId.length != 1 ||
+            dbId.single['value'] is! String) {
+          throw const V3Failure('context_mismatch', retryable: false);
+        }
+        final environment = {'origin': api.origin, 'project': v3CloudProject};
+        final localDataset = await store.localDatasetId();
+        final scope = v3Hash({
+          ...environment,
+          'account': identity.owner,
+          'auth_session': authSession,
+          'key_fingerprint': v3Hash(publicKey),
+          'purpose': 'upload',
+          'binding': sessionBinding,
+          'local_dataset': localDataset,
+          'db_incarnation': dbId.single['value'],
+        });
+        final account = v3Hash({...environment, 'account': identity.owner});
+        response =
+            await UploadSessionCache(
+              sessions: SecureAttestationPending.uploadSessions,
+              cooldown: SecureAttestationPending.cooldownFor(account),
+              rejections: const SecureSessionRejections(),
+              waitFailure: (duration) => V3Failure(
+                'rate_limited',
+                retryable: true,
+                httpStatus: 429,
+                retryAfter: duration,
+              ),
+            ).get(
+              scope: scope,
+              account: account,
+              binding: sessionBinding,
+              current: () async =>
+                  await current() &&
+                  await auth.uploadAttestationSessionIdentity() ==
+                      authSession &&
+                  await store.localDatasetId() == localDataset &&
+                  await store.meta('db_incarnation') == dbId.single['value'],
+              issue: handshake,
+            );
+      } else {
+        response = await handshake();
+      }
       await AttestationIssueStore.save(identity.owner, null);
       return response;
     } on V3Failure catch (e) {
@@ -796,6 +868,7 @@ class V3AppRuntime {
         );
     final result =
         await V3Upload(
+          renewRejectedSession: true,
           api: api,
           state: state,
           legacySelection: legacySelection,
@@ -815,8 +888,12 @@ class V3AppRuntime {
             state: state,
             context: context,
             owner: identity.owner,
-            prove: (onAttemptId) =>
-                prove('upload', context: context, onAttemptId: onAttemptId),
+            prove: (onAttemptId, binding) => prove(
+              'upload',
+              context: context,
+              sessionBinding: binding,
+              onAttemptId: onAttemptId,
+            ),
             current: current,
             runId: runId,
           ),

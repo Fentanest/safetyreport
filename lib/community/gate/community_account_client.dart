@@ -1,3 +1,4 @@
+import 'status_read_cache.dart';
 import '../../services/server_error_message.dart';
 import '../ownership/common_status.dart';
 import '../ownership/support_summary.dart';
@@ -28,8 +29,10 @@ class CommunityAccountClient {
     http.Client? client,
     this.timeout = const Duration(seconds: 30),
     this.onActualRequest,
+    this.statusReads,
   }) : _client = client;
 
+  final StatusReadCache? statusReads;
   final String supabaseUrl;
   final String publishableKey;
   final http.Client? _client;
@@ -68,7 +71,7 @@ class CommunityAccountClient {
     String? connectionId,
     void Function()? onSubmitted,
   }) async {
-    final json = await _post(
+    Future<Map<String, Object?>> load() => _post(
       'status',
       {
         if (connectionId != null && connectionId.isNotEmpty)
@@ -77,6 +80,46 @@ class CommunityAccountClient {
       accessToken,
       onSubmitted: onSubmitted,
     );
+    final Map<String, Object?> json;
+    try {
+      json = statusReads == null
+          ? await load()
+          : await statusReads!.read(
+              origin: supabaseUrl,
+              publicKey: publishableKey,
+              token: accessToken,
+              connection: connectionId,
+              load: () async {
+                try {
+                  return await load();
+                } on CommunityAccountError catch (e) {
+                  throw StatusReadError(
+                    e,
+                    e.code,
+                    e.httpStatus,
+                    e.transient,
+                    e.retryAfterSeconds == null
+                        ? null
+                        : Duration(
+                            milliseconds: (e.retryAfterSeconds! * 1000).ceil(),
+                          ),
+                  );
+                }
+              },
+            );
+    } on StatusReadError catch (e) {
+      if (e.source is CommunityAccountError) throw e.source;
+      throw CommunityAccountError(
+        code: e.code,
+        message: serverErrorMessage(e.code),
+        httpStatus: e.status,
+        transient: e.retryable,
+        retryAfterSeconds: e.wait == null
+            ? null
+            : e.wait!.inMilliseconds / 1000,
+      );
+    }
+    statusReads?.observeControl(json);
     return CommunityAccountStatus.parse(json);
   }
 
@@ -276,6 +319,8 @@ class CommunityAccountClient {
     int? maxResponseBytes,
     void Function()? onSubmitted,
   }) async {
+    final changesStatus = StatusReadCache.changesStatus(route);
+    if (changesStatus) statusReads?.invalidate();
     final version = await versionHeaders();
     final owned = _client ?? http.Client();
     try {
@@ -303,6 +348,9 @@ class CommunityAccountClient {
           message: '요약 크기를 확인하지 못했어요.',
         );
       }
+      if (res.statusCode == 401 || res.statusCode == 403) {
+        statusReads?.invalidate();
+      }
       return _decode(
         res.statusCode,
         utf8.decode(res.bodyBytes, allowMalformed: true),
@@ -323,6 +371,7 @@ class CommunityAccountClient {
         transient: true,
       );
     } finally {
+      if (changesStatus) statusReads?.invalidate();
       if (_client == null) owned.close();
     }
   }

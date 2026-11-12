@@ -1,3 +1,4 @@
+import '../community/gate/status_read_cache.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
@@ -175,6 +176,7 @@ class _OwnershipUploadCardHostState extends State<OwnershipUploadCardHost> {
   CommunityAccountClient _client() {
     final config = CommunityAuthConfig.fromEnvironment;
     return CommunityAccountClient(
+      statusReads: StatusReadCache.shared,
       supabaseUrl: config.supabaseUrl,
       publishableKey: config.publishableKey,
     );
