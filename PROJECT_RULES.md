@@ -18,7 +18,7 @@
 - 진입점 라벨은 `동기화`다. '크롤링'은 Client(PC) 용어였으므로 모바일 일원화 뒤 앱 화면에 새로 쓰지 않는다.
 - 정부 정보 출처 링크(`https://www.safetyreport.go.kr/`)와 비공식 고지는 신고 상세 시트와 설정 > 앱 정보 두 곳에 유지한다.
 - 공식 안전신문고 **앱용 API**(`m.safetyreport.go.kr`) 요청은 공식 앱과 같은 요청 식별정보(UA·JSON `head`·쿠키·토큰·버전 표식의 전송 방식)를 쓴다
-  (2026-10-24 사용자 결정, `docs/architecture/official-app-request-identity-and-session.md`). `device_id`는 `UNKNOWN`. 요청마다 식별값을 바꾸는 회전,
+  (2026-10-24 사용자 결정, `docs/architecture/official-app-request-identity-and-session.md`). Android `device_id`는 `UNKNOWN`, iPhone 시험 프로필은 기기 전용 키체인 UUID다(D160, 배포 연결은 지원 대기). 요청마다 식별값을 바꾸는 회전,
   IP·계정 회전, 다른 경로 순환으로 제한을 피하지 않는다. 429에는 기다리거나 멈춘다.
 - 서버 API/WS 계약(`server_contract.dart`, `ServerContract.kt`), 한국어 DB 컬럼, 로그인/보안 저장, 별점 제출, 중복 대표건, 백그라운드 동작(FGS/큐/WS)을 UI 미관 때문에 바꾸지 않는다.
 - Provider → 다른 상태관리, Navigator → 새 라우터, Flutter → Compose/웹 재작성, 광범위 SDK/패키지/AGP 업그레이드는 별도 승인 없이 하지 않는다.

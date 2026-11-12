@@ -509,3 +509,29 @@ Cookie: <저장된 쿠키 문자열; 존재 시>
 | 포털 별점 | 기존 설정 번호 정책 유지, 이번 변경 없음 |
 
 401 재인증은 새 세션으로 body를 다시 만들며 쿠키 갱신은 번호 상태를 보존한다. 번호는 앱용 암호화 세션 외 DB/raw/백업/커뮤니티/로그에 추가하지 않는다. 로그아웃·계정 변경은 기존 세대 fence와 세션 삭제를 따른다. Android의 승인된 차이는 회원 상세 번호 한 가지이며 UA/head/UNKNOWN/간격/쿠키/토큰/전송·재시도는 유지한다. iOS 제품 연결은 여전히 지원 대기이며 이 절은 연결 개방 기록이 아니다.
+
+## iPhone 공식 프로필과 시험 전송 경계 (2026-11-12)
+
+출처는 `.team/reports/ios-official-capture-20261112/README.md`와 가린 캡처 `flows.jsonl`이다. 공식 앱 UI 버전 `head.app_version=2.5.4`와 Morpheus 전송 UA 버전 `MobileClient/2.1.5.5`는 서로 독립이며 우리 앱 버전으로 계산하지 않는다. Android의 3.2.9/TECH_REAL/UNKNOWN은 유지한다. iOS `head`는 MobileClient/iOS/iPhone, 빈 screen_id·phone_no·callback_function·callback_request_data_flag, 기존 appid/service_id/action을 쓴다. system_version은 UIDevice, CFNetwork는 시스템 Bundle, Darwin은 uname에서 읽으며 읽기 실패를 추정 숫자로 대체하지 않는다. 공식 iPad `device_md`는 미확인으로 네이티브 프로필과 전송 모두 지원 대기다.
+
+UUID는 별도 Keychain service `com.fentanest.mysafetyreport.official-device` / account `device-id-v1` / generic password이며 `AfterFirstUnlockThisDeviceOnly`, synchronizable=false이다. 정확한 item-not-found에서만 새 대문자 UUID를 저장하고 duplicate-item은 승자 재읽기, 읽기 오류·형식 손상·잠금은 오류로 멈춘다. 로그아웃·계정 교체·일반 자격 deleteAll 범위와 분리하며 안전신문고 요청 이외에는 전달하지 않는다. 실기기 재부팅/재설치/다른 기기 백업 복원 수명은 별도 검증 대상이다.
+
+포털 UA는 main engine의 비영속 WKWebView에서 외부 URL 로드 없이 navigator.userAgent로 얻는다. 동시 준비를 합치고 실패 Future를 영구 캐시하지 않는다. 시스템 Safari 버전을 조립하거나 Android UA/이전 UA로 대신하지 않는다. 현재는 백그라운드 예약이나 headless engine 연결을 지원하지 않는다.
+
+배포 기본값은 계속 닫혀 있다. Dart는 `SR_OFFICIAL_IOS_TEST=true`인 시험 빌드·release=false·준비 성공의 결합을 요구하고, 네이티브는 DEBUG가 아닌 제품에서 전송/준비 명령을 거절한다. Debug Swift 조건은 Debug xcconfig에만 있다. 시험 플래그는 제품의 연결 개방 결정이 아니다. m 및 www의 공용 진입(복원 첨부·사진 시각·별점·전국 현황)도 같은 미준비 가드를 쓴다. 외부 지도 이미지는 별도이며 안전신문고 자격을 붙이지 않는다. 준비 후에도 공식 호스트의 HTTP·다른 포트·userinfo·끝점 별칭은 무전송으로 거절해 일반 이미지 IO 경로로 빠지지 않게 한다. 사진은 헤더 준비 뒤 화면 생존과 계정/프로필 세대를 다시 확인한다.
+
+URLSession은 ephemeral, 자동 쿠키·자격 저장소·캐시·리다이렉트를 끈다. 인증서 검증과 ATS는 시스템 기본 그대로이며 HTTPS만 허용한다. Cookie는 선택한 세션에서만 명시한다. JSON과 파일의 Content-Type/Accept는 분리하고 사진·파일 GET에 Range를 추가하지 않는다.
+
+Dart 타이머가 시간 제한을 소유한다. native timeout은86400초로 Dart의10초~5분(영상 전체) 타이머보다 충분히 크게 두며, OS timedOut과 Dart timeout은 같은 typed 오류로 분류한다. 취소/엔진 불가/백그라운드 중단/TLS/미분류 오류는 네트워크 재전송으로 낮추지 않는다. 요청별 task registry의 didCompleteWithError 이후에만 cancel-and-wait ACK를 돌려준다. 본문 단일 구독 취소·클라이언트 종료·계정 교체는 이 ACK를 기다리고 늦은 계정 응답 저장은 기존 generation/scope fence가 거절한다.
+
+URLSession이 해제한 본문을 전달한다. compressed 응답은 wire Content-Length를 decoded contentLength로 쓰지 않으며 null을 전달한다. 비압축은 알려진 길이를 유지하고 단절/불일치를 거절한다. JSON은 해제 후8MiB, 인증은1MiB, 네이티브 대기 버퍼는256KiB 상한이다. 첨부 캐시는 원래 누적 파일 크기 상한이 없는 스트리밍 경로로, 큐 상한과 파일 길이·해시 검사를 유지한다. suspend 뒤 추가 callback도 큐 상한에 포함하고 초과하면 취소 후 완료를 기다린다.
+
+공식 업데이트 때에는 UA·head 버전 각각, 시스템 CFNetwork 취득, 헤더 이름/값, loginList 계정/번호 모양, WMONID 출처·다중 Set-Cookie, JWT/Capability 표식, 상세·차량·보완·영상 재조회 목적별 본문을 재확인한다. 새 프로필 필드를 DB/raw/v3에 추가하지 않는다. 과거 파일403의 단일 원인은 아직 미확정이며 이번 로컬 시험으로 원인이 해소됐다고 판정하지 않는다.
+
+### iOS 영상 미리보기 수명
+
+공식 캡처는 앱 URLSession UA로 약47MB 파일 전체를 한 번 GET하며 Range가 없다. 로컬 AVURLAsset 시험에서는 다른 호스트로 redirect될 때 Cookie 전달을 관측했다. 총괄 승인에 따라 iOS는 같은 네이티브 어댑터로 파일을 먼저 받고 `VideoPlayerController.file`로 재생한다. Android의 네트워크 플레이어 분기는 유지한다. 사진 미리보기·촬영 시각·첨부 캐시도 iOS 공식 호스트에서는 같은 어댑터를 쓰며 네트워크 AVPlayer로 전달하지 않는다.
+
+다운로드는 진행 표시·취소와 cancel-and-wait를 제공한다. 기존 토큰 재조회 흐름과 빈 전화번호 정책을 재사용한다. 상한100MiB는 공식 서버 제한이 아니라 앱 미리보기 정책으로, 캡처 파일의 두 배 이상이며 기존 첨부 캐시 예산300MiB보다 작다. 길이 없는 응답도 누적 크기를 검사한다. 헤더·본문 idle20초/전체5분을 Dart가 관리한다.
+
+파일은 PrivateFiles가 보호하는 앱 임시 영역의 무작위 `ios_video_` 폴더에 두고 백업에서 제외한다. 주소·토큰을 이름이나 메타데이터로 쓰지 않는다. 재생 종료·화면 이탈·계정/프로필 변경에 삭제하고, 다음 시작의 CacheHygiene은 활성 lease가 없는 잔여 폴더를 지운다. 공간 부족·큰 파일·재생 불가 형식은 쉬운 안내를 제공한다. 공식 앱에서 소리만 나왔던 실제 파일의 코덱 확인은 실기기 NOT_RUN이다.
