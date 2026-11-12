@@ -170,8 +170,114 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
     }
     expect(server.count('/consent'), 1, reason: 'recheck never saves again');
-    expect(find.textContaining('서버에 동의가 저장되지 않았어요. 다시 동의해 주세요.'), findsOneWidget);
+    expect(server.statusCalls, 3, reason: 'the recheck must be a real new read, not the cached reply');
+    expect(find.textContaining('서버에서 동의가 확인되지 않았어요. 다시 동의해 주세요.'), findsOneWidget);
     expect(find.byType(CheckboxListTile), findsOneWidget);
     expect(setup.gate.canEnter, isFalse);
   });
+
+  // Leave no gate retry timer behind: clear the wait and let one real read finish.
+  Future<void> finish(WidgetTester tester, CommunityGate gate, FakeAccountServer server) async {
+    CloudAvailability.shared = null;
+    server.statusFailures = 0;
+    await tester.runAsync(gate.refreshNow);
+    await tester.pump();
+  }
+
+  Future<void> pumpReal(WidgetTester tester) async {
+    for (var i = 0; i < 4; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 200)));
+      await tester.pump(const Duration(seconds: 1));
+    }
+  }
+
+  testWidgets('another account after logout does not inherit the saved notice', (tester) async {
+    final auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);
+    final server = FakeAccountServer(status: () => statusJson(consentState: 'none', consentPolicy: null));
+    await open(tester, auth, server);
+    await save(tester);
+    expect(find.textContaining('동의는 저장됐'), findsOneWidget);
+    auth.setPhase(CommunityAccountPhase.disconnected);
+    await tester.pump();
+    auth.setPhase(CommunityAccountPhase.connected, name: '다른 사람');
+    await pumpReal(tester);
+    expect(find.textContaining('동의는 저장됐'), findsNothing);
+    expect(find.byKey(const Key('consentWaitCard')), findsNothing);
+    expect(find.byType(CheckboxListTile), findsOneWidget);
+  });
+
+  testWidgets('server wait during recheck does not read and shows the wait, not a re-consent', (tester) async {
+    final auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);
+    final server = FakeAccountServer(status: () => statusJson(consentState: 'none', consentPolicy: null));
+    final setup = await open(tester, auth, server);
+    await save(tester);
+    expect(find.textContaining('아직 동의가 보이지 않아요'), findsOneWidget);
+    CloudAvailability.shared = _ServerWait();
+    final before = server.statusCalls;
+    await tester.tap(find.byKey(const Key('consentRecheck')));
+    await pumpReal(tester);
+    expect(server.statusCalls, before, reason: 'server wait forbids a read');
+    expect(find.byType(CheckboxListTile), findsNothing);
+    expect(find.textContaining('뒤 다시 확인해요.'), findsOneWidget);
+    expect(find.byKey(const Key('consentRecheckNote')), findsOneWidget);
+    expect(setup.gate.canEnter, isFalse);
+    await finish(tester, setup.gate, server);
+  });
+
+  testWidgets('consent for an older policy after save asks for the new document instead of completing', (tester) async {
+    final auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);
+    final server = FakeAccountServer(status: () => statusJson(consentState: 'none', consentPolicy: null));
+    final setup = await open(tester, auth, server);
+    server.onConsent = () {
+      server.statusFn = () => statusJson(consentPolicy: '2026-01-01.1');
+    };
+    await save(tester);
+    expect(find.text('동의 완료'), findsNothing);
+    expect(find.textContaining('동의 문서가 바뀌었어요'), findsOneWidget);
+    expect(find.byType(CheckboxListTile), findsOneWidget);
+    expect(setup.gate.canEnter, isFalse);
+  });
+
+  testWidgets('a failed local consent record is not reported as a failed save', (tester) async {
+    final auth = _FailingFingerprintAuth()..setPhase(CommunityAccountPhase.connected);
+    var accepted = false;
+    final server = FakeAccountServer(status: () => accepted ? statusJson() : statusJson(consentState: 'none', consentPolicy: null));
+    await open(tester, auth, server);
+    server.onConsent = () => auth.failNext = 1;
+    await save(tester);
+    expect(server.count('/consent'), 1);
+    expect(find.textContaining('동의를 저장하지 못했어요'), findsNothing);
+    expect(find.byType(CheckboxListTile), findsNothing);
+    expect(find.textContaining('동의는 서버에 저장됐어요. 이 휴대폰에 기록하지 못했어요.'), findsOneWidget);
+    accepted = true; // the server now shows the consent
+    await tester.tap(find.byKey(const Key('consentRecheck')));
+    await pumpReal(tester);
+    expect(server.count('/consent'), 1);
+    expect(find.text('동의 완료'), findsOneWidget);
+  });
+
+  testWidgets('unknown status: recheck that stays unresolved says so inside the card', (tester) async {
+    final auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);
+    final server = FakeAccountServer()..statusFailures = 3;
+    final setup = await open(tester, auth, server);
+    await tester.tap(find.byKey(const Key('consentRecheck')));
+    await pumpReal(tester);
+    expect(find.textContaining('아직 해결되지 않았어요'), findsOneWidget);
+    expect(find.byType(CheckboxListTile), findsNothing);
+    expect(find.text('서버 확인이 끝나면 다음으로 넘어갈 수 있어요.'), findsOneWidget);
+    await finish(tester, setup.gate, server);
+  });
+}
+
+class _FailingFingerprintAuth extends StubAuthService {
+  int failNext = 0;
+  @override
+  Future<String?> sessionFingerprint() async {
+    // Only the consent-record call fails; every other caller keeps working.
+    if (failNext > 0 && StackTrace.current.toString().contains('recordConsentAccepted')) {
+      failNext--;
+      throw StateError('storage unavailable');
+    }
+    return super.sessionFingerprint();
+  }
 }

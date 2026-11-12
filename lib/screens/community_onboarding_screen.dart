@@ -91,6 +91,38 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
   /// 저장 뒤에 서버 응답을 받아 읽은 횟수 중 '동의가 안 보인' 횟수.
   int _unseenAfterSave = 0;
   bool _recheckBusy = false;
+
+  /// 저장을 받아들인 계정의 지문. 계정이 바뀌면 '저장됨' 표식을 비우는 기준이다.
+  String? _acceptedFingerprint;
+
+  /// 서버는 저장을 받아들였지만 이 휴대폰의 동의 기록을 남기지 못했다(다시 확인 때 다시 남긴다).
+  bool _localRecordFailed = false;
+
+  void _resetSavedMarks() {
+    _consentAccepted = false;
+    _consentSaved = false;
+    _unseenAfterSave = 0;
+    _localRecordFailed = false;
+    _acceptedFingerprint = null;
+    _retryNote = null;
+  }
+
+  /// 로그아웃·계정 변경으로 다른 계정이 되면 이전 계정의 '저장됨' 표식을 버린다.
+  Future<void> _dropSavedMarksIfAccountChanged() async {
+    if (!_consentAccepted && !_consentSaved) return;
+    final stale =
+        !_kakaoOk || await _auth.sessionFingerprint() != _acceptedFingerprint;
+    if (stale && mounted) setState(_resetSavedMarks);
+  }
+
+  Future<bool> _recordLocal(CommunityGate gate) async {
+    try {
+      await gate.recordConsentAccepted();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
   bool _consentBusy = false;
   String? _consentError;
 
@@ -121,6 +153,7 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
 
   void _onAuthChanged() {
     if (_kakaoOk && _policy == null && !_policyLoading) _loadPolicy();
+    unawaited(_dropSavedMarksIfAccountChanged());
   }
 
   /// 동의문은 앱에 넣어 두지 않고 중앙 `policy` 로 받는다. 카카오 인증 전에는 안내만 보인다.
@@ -187,16 +220,6 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
         gate.state.state == 'cloud_unavailable';
   }
 
-  /// 기존 배너와 같은 말씨의 다음 확인 안내. 대기 시각을 모르면 빈 문자열.
-  String get _nextCheckText {
-    final at = widget.gate?.nextCloudAttempt;
-    if (at == null) return '';
-    final seconds = at.difference(DateTime.now()).inSeconds;
-    if (seconds <= 0) return ' 잠시 뒤 다시 확인해요.';
-    final minutes = (seconds / 60).ceil();
-    return ' 약 $minutes분 뒤 다시 확인해요.';
-  }
-
   String get _docText {
     if (!_kakaoOk) return '카카오 인증을 마치면 동의 문서를 불러와요.';
     if (_policy != null) return _policy!.consentText;
@@ -214,6 +237,9 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
   String? get _blockedReason {
     if (_revokePending) {
       return '철회가 끝나면 카카오 로그인부터 다시 시작할 수 있어요.';
+    }
+    if (_kakaoOk && (_savedAwaitingConfirm || _consentUnknown)) {
+      return '서버 확인이 끝나면 다음으로 넘어갈 수 있어요.';
     }
     if (!_kakaoOk && !_consentDone) {
       return '카카오 인증과 신고내용 공유 동의를 모두 마치면 다음으로 넘어갈 수 있어요.';
@@ -257,6 +283,7 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
           message: '지금은 동의를 저장할 수 없어요. 안내에 따라 먼저 계정을 맞춰 주세요.',
         );
       }
+      final fingerprintAtSave = await _auth.sessionFingerprint();
       final policy = _policy;
       if (policy == null) {
         throw const CommunityAccountError(
@@ -305,22 +332,21 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
         );
       }
       // 이 기기에서 동의했다 — 업로드 연결이 다른 기기에 있으면 이 기기로 가져온다(2026-09-28).
-      await gate.recordConsentAccepted();
-      gate.claimForThisDevice();
       // 서버가 저장을 받아들였다. 이 뒤로는 동의를 다시 요구하지 않고, 저장 뒤의 상태를 새로 읽어 확인한다.
+      // 이 휴대폰의 기록이 실패해도 저장 실패로 알리지 않는다 — 실패는 따로 알리고 다시 확인 때 다시 남긴다.
       if (mounted) {
         setState(() {
           _consentAccepted = true;
           _unseenAfterSave = 0;
+          _acceptedFingerprint = fingerprintAtSave;
         });
       }
+      final recorded = await _recordLocal(gate);
+      if (mounted) setState(() => _localRecordFailed = !recorded);
+      gate.claimForThisDevice();
       final read = await gate.refreshAfterChange();
       if (!mounted) return;
-      if (gate.lastStatus?.consentState == 'active') {
-        setState(() => _consentSaved = true);
-      } else if (read) {
-        setState(() => _unseenAfterSave = 1);
-      }
+      await _applyPostSaveRead(gate, read, recheck: false);
     } on V3Failure catch (e) {
       if (mounted) {
         setState(
@@ -350,31 +376,79 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
     }
   }
 
+  /// 저장 뒤에 읽은 결과를 화면 상태로 옮긴다. 동의 완료 판정은 정책 버전·동의문 해시까지 맞아야 한다.
+  Future<void> _applyPostSaveRead(
+    CommunityGate gate,
+    bool read, {
+    required bool recheck,
+  }) async {
+    if (!mounted) return;
+    if (_consentActiveOnServer) {
+      setState(() => _consentSaved = true);
+      return;
+    }
+    if (!read) return;
+    final st = gate.lastStatus;
+    if (st != null && st.consentState == 'active') {
+      // 서버에는 동의가 있지만 지금 정책의 것이 아니다 — 그 사이 동의문이 바뀌었다. 새 문서를 보인다.
+      setState(() {
+        _consentAccepted = false;
+        _unseenAfterSave = 0;
+        _consentChecked = false;
+        _policy = null;
+        _consentError = '동의 문서가 바뀌었어요. 새 문서를 확인한 뒤 다시 동의해 주세요.';
+      });
+      await _loadPolicy();
+      return;
+    }
+    if (recheck && _unseenAfterSave + 1 >= 2) {
+      // 저장 뒤 두 번 새로 읽었는데도 서버에 동의가 없다 — 서버의 최신 상태가 사실이다. 다시 동의를 받는다.
+      setState(() {
+        _consentAccepted = false;
+        _unseenAfterSave = 0;
+        _consentChecked = false;
+        _consentError = '서버에서 동의가 확인되지 않았어요. 다시 동의해 주세요.';
+      });
+    } else {
+      setState(() => _unseenAfterSave = recheck ? _unseenAfterSave + 1 : 1);
+    }
+  }
+
+  String _clockNote(String tail) {
+    final now = TimeOfDay.now();
+    final hh = now.hour.toString().padLeft(2, '0');
+    final mm = now.minute.toString().padLeft(2, '0');
+    return '$hh:$mm에 $tail';
+  }
+
   /// 저장은 받아들여졌는데 아직 확인이 안 됐을 때 사용자가 누르는 다시 확인.
-  /// 저장 뒤 두 번째로 실제로 읽었는데도 서버에 동의가 없으면 서버의 최신 상태가 사실이다 — 다시 동의를 받는다.
+  /// 저장 뒤 두 번째로 **실제로 새로 읽었는데도** 서버에 동의가 없으면 다시 동의를 받는다.
+  /// 공유 읽기 캐시를 비우고 읽으므로 캐시 응답을 읽기로 세지 않는다. 서버 대기 중이면 읽지 않는다.
   Future<void> _recheckSaved() async {
     final gate = widget.gate;
     if (gate == null || _recheckBusy) return;
-    setState(() => _recheckBusy = true);
+    setState(() {
+      _recheckBusy = true;
+      _retryNote = null;
+    });
     try {
+      if (_localRecordFailed) {
+        final recorded = await _recordLocal(gate);
+        if (mounted) setState(() => _localRecordFailed = !recorded);
+      }
+      widget.accountClient?.statusReads?.invalidate();
       final read = await gate.refreshAfterChange();
       if (!mounted) return;
-      if (gate.lastStatus?.consentState == 'active') {
-        setState(() => _consentSaved = true);
-      } else if (read) {
-        if (_unseenAfterSave + 1 >= 2) {
-          setState(() {
-            _consentAccepted = false;
-            _unseenAfterSave = 0;
-            _consentChecked = false;
-            _consentError = '서버에 동의가 저장되지 않았어요. 다시 동의해 주세요.';
-          });
-        } else {
-          setState(() => _unseenAfterSave++);
-        }
+      await _applyPostSaveRead(gate, read, recheck: true);
+      if (mounted && _savedAwaitingConfirm && !read) {
+        setState(
+          () => _retryNote = _clockNote('다시 확인했지만 서버에서 아직 확인하지 못했어요.'),
+        );
       }
     } catch (_) {
-      // 읽지 못한 것은 '동의 없음'이 아니다. 안내는 그대로 두고 다시 누를 수 있게 한다.
+      if (mounted) {
+        setState(() => _retryNote = _clockNote('다시 확인하지 못했어요. 잠시 뒤 다시 눌러 주세요.'));
+      }
     } finally {
       if (mounted) setState(() => _recheckBusy = false);
     }
@@ -534,7 +608,7 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
     );
     if (done && mounted) {
       setState(() {
-        _consentSaved = false;
+        _resetSavedMarks();
         _consentChecked = false;
       });
     }
@@ -954,19 +1028,22 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
   }
 
   Widget _consentWaitCard(BuildContext context) {
+    final gate = widget.gate!;
     final saved = _consentAccepted;
+    final busy = _consentBusy || _recheckBusy || _retrying;
     final String text;
-    if (saved && (_consentBusy || _recheckBusy)) {
+    if (saved && busy) {
       text = '동의는 저장됐어요. 서버에서 확인하는 중이에요. 다시 동의하지 않아도 돼요.';
-    } else if (saved && _unseenAfterSave > 0) {
+    } else if (saved && _localRecordFailed) {
+      text = '동의는 서버에 저장됐어요. 이 휴대폰에 기록하지 못했어요. 다시 확인을 눌러 주세요.';
+    } else if (saved && !gate.serverWaitActive && _unseenAfterSave > 0) {
       text = '동의는 저장됐지만 서버에서 아직 동의가 보이지 않아요. 잠시 뒤 다시 확인을 눌러 주세요.';
     } else if (saved) {
-      text = '동의는 저장됐어요. 서버 확인이 늦어지고 있어요.$_nextCheckText 다시 동의하지 않아도 돼요.';
+      text = '동의는 저장됐어요. 서버 확인이 늦어지고 있어요. 다시 동의하지 않아도 돼요.';
     } else {
       text =
-          '공유 동의 상태를 지금 확인하지 못했어요. 이미 동의하셨다면 다시 동의하지 않아도 돼요. 연결되면 다음 단계가 이어져요.$_nextCheckText';
+          '공유 동의 상태를 지금 확인하지 못했어요. 이미 동의하셨다면 다시 동의하지 않아도 돼요. 연결되면 자동으로 이어져요.';
     }
-    final busy = _consentBusy || _recheckBusy || _retrying;
     return Card(
       key: const Key('consentWaitCard'),
       child: Padding(
@@ -988,6 +1065,16 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
             ),
             const SizedBox(height: 8),
             Text(text, style: const TextStyle(fontSize: 13, height: 1.4)),
+            if (!busy && gate.state.state == 'cloud_unavailable')
+              _NextCheckLine(gate: gate),
+            if (_retryNote != null && !busy) ...[
+              const SizedBox(height: 4),
+              Text(
+                _retryNote!,
+                key: const Key('consentRecheckNote'),
+                style: const TextStyle(fontSize: 12.5),
+              ),
+            ],
             const SizedBox(height: 8),
             OutlinedButton(
               key: const Key('consentRecheck'),
@@ -995,7 +1082,7 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
                   ? null
                   : saved
                   ? _recheckSaved
-                  : () => _retry(widget.gate!),
+                  : () => _retry(gate),
               child: Text(busy ? '확인 중…' : '다시 확인'),
             ),
           ],
@@ -1276,5 +1363,47 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
       return '이 휴대폰의 신고가 로그인한 계정의 것인지 확인하지 못했어요. 다시 시도해 주세요.';
     }
     return '서버에서 필수 설정을 확인하지 못했어요. 다시 시도해 주세요.';
+  }
+}
+
+/// 다음 확인까지 남은 시간. 기존 배너와 같은 형식이고, 1초마다 화면만 다시 그린다(서버 요청 없음).
+class _NextCheckLine extends StatefulWidget {
+  const _NextCheckLine({required this.gate});
+  final CommunityGate gate;
+  @override
+  State<_NextCheckLine> createState() => _NextCheckLineState();
+}
+
+class _NextCheckLineState extends State<_NextCheckLine> {
+  Timer? _tick;
+
+  @override
+  void initState() {
+    super.initState();
+    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _tick?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final at = widget.gate.nextCloudAttempt;
+    if (at == null) return const SizedBox.shrink();
+    final seconds = at.difference(DateTime.now()).inSeconds.clamp(0, 8640000);
+    final clock =
+        '${(seconds ~/ 60).toString().padLeft(2, '0')}:${(seconds % 60).toString().padLeft(2, '0')}';
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Text(
+        seconds == 0 ? '잠시 뒤 다시 확인해요.' : '$clock 뒤 다시 확인해요.',
+        style: const TextStyle(fontSize: 12.5),
+      ),
+    );
   }
 }

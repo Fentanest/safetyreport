@@ -126,7 +126,7 @@ class FakeAccountServer {
     this.registerThrows,
   }) : statusFn = status ?? statusJson;
 
-  final Map<String, Object?> Function() statusFn;
+  Map<String, Object?> Function() statusFn;
   final Map<String, Object?>? consentResponse;
   final Map<String, Object?>? connectionsResponse;
   final Map<String, Object?>? rebindResponse;
