@@ -272,7 +272,21 @@ class AppTheme {
         ),
       ),
       switchTheme: SwitchThemeData(
-        trackOutlineColor: WidgetStatePropertyAll(t.border),
+        // A tappable off switch must remain distinct from a disabled switch.
+        thumbColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.disabled) ||
+              states.contains(WidgetState.selected)) {
+            return null;
+          }
+          return t.textSecondary;
+        }),
+        trackOutlineColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.disabled) ||
+              states.contains(WidgetState.selected)) {
+            return t.border;
+          }
+          return t.textSecondary;
+        }),
       ),
     );
   }

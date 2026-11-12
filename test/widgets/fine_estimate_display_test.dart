@@ -332,17 +332,18 @@ void main() {
   });
 
   group('엑셀 내보내기 — 추정 금액/추정 근거 열', () {
-    test('추정 대상이면 끝 두 열에 금액·근거가 들어간다', () {
+    test('추정 대상이면 기존 25·26번 위치에 금액·근거가 들어간다', () {
       final values = excelExportRowValues(_wasteTarget());
-      expect(values.length, 27);
+      expect(values.length, 29);
       expect(values[25], '50000');
       expect(values[26], contains('폐기물관리법'));
       expect(values[26], contains('차종 무관'));
+      expect(values.sublist(27), ['', ''], reason: '보완 자료 두 칸은 추정 칸 뒤에 붙인다');
       // 확정 열(범칙금_과태료, 인덱스 8)은 원문 그대로 — 추정과 섞지 않는다.
       expect(values[8], '과태료');
     });
 
-    test('비대상이면 끝 두 열이 비어 있다', () {
+    test('비대상이면 기존 25·26번 추정 칸이 비어 있다', () {
       for (final report in [
         _confirmedAmount(),
         _penalty(),
@@ -351,7 +352,7 @@ void main() {
         _noFineInfo(),
       ]) {
         final values = excelExportRowValues(report);
-        expect(values.length, 27);
+        expect(values.length, 29);
         expect(values[25], '', reason: report.fineInfo);
         expect(values[26], '', reason: report.fineInfo);
       }

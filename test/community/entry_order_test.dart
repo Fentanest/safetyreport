@@ -1,4 +1,5 @@
 // 진입 순서·게이트 가드 — F01·F05·F06·F12·F18, S-21 순서.
+import 'dart:async';
 import 'dart:io';
 
 // ignore: depend_on_referenced_packages
@@ -91,13 +92,57 @@ Widget _app(
 );
 
 final class _WritablePublicFixture extends IOOverrides {
-  _WritablePublicFixture(this.root);
+  _WritablePublicFixture(this.root, {this.preparedDelay = Duration.zero});
   final Directory root;
+  final Duration preparedDelay;
   @override
-  Directory createDirectory(String path) =>
-      path.startsWith('/storage/emulated/0/')
-      ? root
-      : super.createDirectory(path);
+  Directory createDirectory(String path) {
+    final directory = path.startsWith('/storage/emulated/0/')
+        ? root
+        : super.createDirectory(path);
+    return path.endsWith('/prepared-imports') && preparedDelay > Duration.zero
+        ? _SlowDirectory(directory, preparedDelay)
+        : directory;
+  }
+}
+
+/// Delay real host I/O, independently of WidgetTester's fake clock.
+class _SlowDirectory implements Directory {
+  _SlowDirectory(this.directory, this.delay);
+  final Directory directory;
+  final Duration delay;
+  @override
+  String get path => directory.path;
+  @override
+  Directory get absolute => directory.absolute;
+  @override
+  Future<Directory> create({bool recursive = false}) async {
+    await Zone.root.run(() => Future<void>.delayed(delay));
+    return directory.create(recursive: recursive);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// pump advances fake timers, not the host filesystem. Wait for the actual
+/// observable outcome, with a real-time bound that still fails broken flows.
+Future<void> _pumpUntil(
+  WidgetTester tester,
+  bool Function() ready, {
+  required String reason,
+}) async {
+  final realTime = Stopwatch()..start();
+  while (true) {
+    if (realTime.elapsed >= const Duration(seconds: 10)) {
+      fail('Timed out waiting for $reason (${realTime.elapsedMilliseconds}ms)');
+    }
+    if (ready()) return;
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+  }
 }
 
 class _PrivatePaths extends PathProviderPlatform {
@@ -345,12 +390,15 @@ void main() {
           },
         ),
       );
-      for (var i = 0; i < 10; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
-        await tester.pump(const Duration(milliseconds: 100));
-      }
+      await _pumpUntil(
+        tester,
+        () => find
+            .widgetWithText(FilledButton, '확인')
+            .hitTestable()
+            .evaluate()
+            .isNotEmpty,
+        reason: 'Client 전환 화면의 확인 버튼',
+      );
       expect(find.byType(ClientRetirementScreen), findsOneWidget);
       expect(find.textContaining('이제 끝났어요'), findsOneWidget);
       expect(find.widgetWithText(FilledButton, '확인'), findsOneWidget);
@@ -396,12 +444,15 @@ void main() {
       final gate = StubGate(enter: false);
       addTearDown(gate.dispose);
       await tester.pumpWidget(_app(provider, gate));
-      for (var i = 0; i < 5; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
-        await tester.pump(const Duration(milliseconds: 100));
-      }
+      await _pumpUntil(
+        tester,
+        () => find
+            .widgetWithText(FilledButton, '확인')
+            .hitTestable()
+            .evaluate()
+            .isNotEmpty,
+        reason: 'Client 전환 화면의 확인 버튼',
+      );
       await tester.tap(find.widgetWithText(OutlinedButton, '나중에 하기'));
       await tester.pumpAndSettle();
       expect(find.textContaining('DB 복원으로 가져와 주세요'), findsOneWidget);
@@ -436,20 +487,21 @@ void main() {
           );
       addTearDown(() => ClientRetirementScreen.connectionCheckOverride = null);
       await tester.pumpWidget(_app(provider, gate));
-      for (var i = 0; i < 5; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
-        await tester.pump(const Duration(milliseconds: 100));
-      }
+      await _pumpUntil(
+        tester,
+        () => find
+            .widgetWithText(FilledButton, '확인')
+            .hitTestable()
+            .evaluate()
+            .isNotEmpty,
+        reason: 'Client 전환 화면의 확인 버튼',
+      );
       await tester.tap(find.widgetWithText(FilledButton, '확인'));
-      for (var i = 0; i < 20; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
-        await tester.pump(const Duration(milliseconds: 100));
-        if (find.text('다시 시도').evaluate().isNotEmpty) break;
-      }
+      await _pumpUntil(
+        tester,
+        () => find.text('다시 시도').evaluate().isNotEmpty,
+        reason: 'Client 전환 실패 안내',
+      );
       expect(find.widgetWithText(FilledButton, '다시 시도'), findsOneWidget);
       expect(find.widgetWithText(OutlinedButton, '나중에 하기'), findsOneWidget);
       expect(provider.isConfigured, isTrue);
@@ -459,53 +511,66 @@ void main() {
     },
   );
 
+  Future<void> confirmDownloadFlow(WidgetTester tester) async {
+    final provider = await clientProvider();
+    final gate = StubGate(enter: true);
+    addTearDown(gate.dispose);
+    final saved = <String>[];
+    ClientRetirementScreen.connectionCheckOverride = (url, _) async =>
+        ServerConnectionResult.ok(normalizedUrl: url);
+    ClientRetirementScreen.downloadOverride = (path) async => saved.add(path);
+    ClientRetirementScreen.detectKindOverride = (_) async => 'server';
+    final preflighted = <String>[];
+    ClientRetirementScreen.preflightOverride = (path) async =>
+        preflighted.add(path);
+    addTearDown(() {
+      ClientRetirementScreen.connectionCheckOverride = null;
+      ClientRetirementScreen.downloadOverride = null;
+      ClientRetirementScreen.detectKindOverride = null;
+      ClientRetirementScreen.preflightOverride = null;
+    });
+    await tester.pumpWidget(_app(provider, gate));
+    await _pumpUntil(
+      tester,
+      () => find
+          .widgetWithText(FilledButton, '확인')
+          .hitTestable()
+          .evaluate()
+          .isNotEmpty,
+      reason: 'Client 전환 화면의 확인 버튼',
+    );
+    await tester.tap(find.widgetWithText(FilledButton, '확인'));
+    await _pumpUntil(
+      tester,
+      () => find.byType(ClientRetirementScreen).evaluate().isEmpty,
+      reason: 'Client 전환 완료',
+    );
+    expect(saved, hasLength(1));
+    expect(preflighted, saved, reason: '설정을 지우기 전에 가져오기 사전 검사를 끝낸다');
+    final prefs = await SharedPreferences.getInstance();
+    // 변환·탑재는 로그인 직후 기존 대기 작업 경로에서 한다.
+    expect(
+      prefs.getString(AppPrefsKeys.pendingDbImport),
+      'convert:${saved.single}',
+    );
+    expect(prefs.getBool(AppPrefsKeys.pcRestoreHintPending), isFalse);
+    expect(provider.isConfigured, isFalse);
+    expect(find.byType(ClientRetirementScreen), findsNothing);
+    expect(find.widgetWithText(TextField, '아이디'), findsOneWidget);
+  }
+
   testWidgets(
     'Confirm downloads the PC DB, keeps conversion for after login and opens login',
+    confirmDownloadFlow,
+  );
+  testWidgets(
+    'Confirm waits for real slow preparation I/O before checking the handoff',
     (tester) async {
-      final provider = await clientProvider();
-      final gate = StubGate(enter: true);
-      addTearDown(gate.dispose);
-      final saved = <String>[];
-      ClientRetirementScreen.connectionCheckOverride = (url, _) async =>
-          ServerConnectionResult.ok(normalizedUrl: url);
-      ClientRetirementScreen.downloadOverride = (path) async => saved.add(path);
-      ClientRetirementScreen.detectKindOverride = (_) async => 'server';
-      final preflighted = <String>[];
-      ClientRetirementScreen.preflightOverride = (path) async =>
-          preflighted.add(path);
-      addTearDown(() {
-        ClientRetirementScreen.connectionCheckOverride = null;
-        ClientRetirementScreen.downloadOverride = null;
-        ClientRetirementScreen.detectKindOverride = null;
-        ClientRetirementScreen.preflightOverride = null;
-      });
-      await tester.pumpWidget(_app(provider, gate));
-      for (var i = 0; i < 5; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
-        await tester.pump(const Duration(milliseconds: 100));
-      }
-      await tester.tap(find.widgetWithText(FilledButton, '확인'));
-      for (var i = 0; i < 20; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
-        await tester.pump(const Duration(milliseconds: 100));
-        if (find.byType(ClientRetirementScreen).evaluate().isEmpty) break;
-      }
-      expect(saved, hasLength(1));
-      expect(preflighted, saved, reason: '설정을 지우기 전에 가져오기 사전 검사를 끝낸다');
-      final prefs = await SharedPreferences.getInstance();
-      // 변환·탑재는 로그인 직후 기존 대기 작업 경로에서 한다.
-      expect(
-        prefs.getString(AppPrefsKeys.pendingDbImport),
-        'convert:${saved.single}',
+      IOOverrides.global = _WritablePublicFixture(
+        writableExports,
+        preparedDelay: const Duration(milliseconds: 500),
       );
-      expect(prefs.getBool(AppPrefsKeys.pcRestoreHintPending), isFalse);
-      expect(provider.isConfigured, isFalse);
-      expect(find.byType(ClientRetirementScreen), findsNothing);
-      expect(find.widgetWithText(TextField, '아이디'), findsOneWidget);
+      await confirmDownloadFlow(tester);
     },
   );
 
@@ -533,20 +598,21 @@ void main() {
         ClientRetirementScreen.preflightOverride = null;
       });
       await tester.pumpWidget(_app(provider, gate));
-      for (var i = 0; i < 5; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
-        await tester.pump(const Duration(milliseconds: 100));
-      }
+      await _pumpUntil(
+        tester,
+        () => find
+            .widgetWithText(FilledButton, '확인')
+            .hitTestable()
+            .evaluate()
+            .isNotEmpty,
+        reason: 'Client 전환 화면의 확인 버튼',
+      );
       await tester.tap(find.widgetWithText(FilledButton, '확인'));
-      for (var i = 0; i < 20; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
-        await tester.pump(const Duration(milliseconds: 100));
-        if (find.text('다시 시도').evaluate().isNotEmpty) break;
-      }
+      await _pumpUntil(
+        tester,
+        () => find.text('다시 시도').evaluate().isNotEmpty,
+        reason: 'Client 전환 실패 안내',
+      );
       expect(find.textContaining('설정 저장 실패'), findsOneWidget);
       expect(
         (await SharedPreferences.getInstance()).getString(
@@ -574,20 +640,21 @@ void main() {
       ClientRetirementScreen.detectKindOverride = null;
     });
     await tester.pumpWidget(_app(provider, gate));
-    for (var i = 0; i < 5; i++) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 10)),
-      );
-      await tester.pump(const Duration(milliseconds: 100));
-    }
+    await _pumpUntil(
+      tester,
+      () => find
+          .widgetWithText(FilledButton, '확인')
+          .hitTestable()
+          .evaluate()
+          .isNotEmpty,
+      reason: 'Client 전환 화면의 확인 버튼',
+    );
     await tester.tap(find.widgetWithText(FilledButton, '확인'));
-    for (var i = 0; i < 20; i++) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 10)),
-      );
-      await tester.pump(const Duration(milliseconds: 100));
-      if (find.text('다시 시도').evaluate().isNotEmpty) break;
-    }
+    await _pumpUntil(
+      tester,
+      () => find.text('다시 시도').evaluate().isNotEmpty,
+      reason: 'Client 전환 실패 안내',
+    );
     expect(find.textContaining('신고 자료 파일이 아니에요'), findsOneWidget);
     expect(provider.isConfigured, isTrue);
     expect(
@@ -617,20 +684,21 @@ void main() {
         ClientRetirementScreen.preflightOverride = null;
       });
       await tester.pumpWidget(_app(provider, gate));
-      for (var i = 0; i < 5; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
-        await tester.pump(const Duration(milliseconds: 100));
-      }
+      await _pumpUntil(
+        tester,
+        () => find
+            .widgetWithText(FilledButton, '확인')
+            .hitTestable()
+            .evaluate()
+            .isNotEmpty,
+        reason: 'Client 전환 화면의 확인 버튼',
+      );
       await tester.tap(find.widgetWithText(FilledButton, '확인'));
-      for (var i = 0; i < 20; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
-        await tester.pump(const Duration(milliseconds: 100));
-        if (find.text('다시 시도').evaluate().isNotEmpty) break;
-      }
+      await _pumpUntil(
+        tester,
+        () => find.text('다시 시도').evaluate().isNotEmpty,
+        reason: 'Client 전환 실패 안내',
+      );
       expect(find.textContaining('스키마 99'), findsOneWidget);
       expect(provider.isConfigured, isTrue);
       expect(provider.baseUrl, 'http://pc-server');
@@ -650,12 +718,15 @@ void main() {
     final gate = StubGate(enter: false);
     addTearDown(gate.dispose);
     await tester.pumpWidget(_app(provider, gate));
-    for (var i = 0; i < 5; i++) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 10)),
-      );
-      await tester.pump(const Duration(milliseconds: 100));
-    }
+    await _pumpUntil(
+      tester,
+      () => find
+          .widgetWithText(FilledButton, '확인')
+          .hitTestable()
+          .evaluate()
+          .isNotEmpty,
+      reason: 'Client 전환 화면의 확인 버튼',
+    );
     expect(find.byType(ClientRetirementScreen), findsOneWidget);
     expect(find.byType(CommunityOnboardingScreen), findsNothing);
     expect(find.byType(MainNavigationScreen), findsNothing);

@@ -455,7 +455,17 @@ void main() {
           'report_override',
           'sync_meta',
         ]) {
-          before[table] = await historicalPersonal.query(table);
+          before[table] = [
+            for (final row in await historicalPersonal.query(table))
+              {
+                ...row,
+                // v18→v19는 기존 값과 원본 BLOB을 보존하고 두 칸만 NULL로 추가한다.
+                if (table == 'reports') ...{
+                  '보완_첨부사진': null,
+                  '보완_첨부파일': null,
+                },
+              },
+          ];
         }
         await historicalPersonal.close();
         final old = await oldDatabase(label);

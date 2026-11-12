@@ -61,13 +61,9 @@ class _PlayVersionRowState extends State<PlayVersionRow>
             children: [
               const Text('앱 버전'),
               Text(widget.version.isEmpty ? '...' : 'v${widget.version}'),
-              Text(status.label),
+              if (status.state != PlayVersionState.unavailable)
+                Text(status.label),
             ],
-          ),
-          const SizedBox(height: 4),
-          Text(
-            'Google Play에서 이 휴대폰에 제공하는 버전을 확인해요.',
-            style: Theme.of(context).textTheme.bodySmall,
           ),
           if (status.message != null) Text(status.message!),
           if (status.state == PlayVersionState.available)

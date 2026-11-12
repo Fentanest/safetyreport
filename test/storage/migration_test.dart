@@ -555,7 +555,7 @@ void main() {
     await backup.close();
 
     final db = await openDatabase(path, singleInstance: false);
-    expect(await db.getVersion(), LocalDbService.dbVersion);
+    expect(await db.getVersion(), 18);
     expect(
       (await db.rawQuery('PRAGMA table_info("report_detail_raw")'))
           .map((r) => r['name'] as String)
