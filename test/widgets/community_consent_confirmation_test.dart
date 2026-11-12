@@ -1,0 +1,156 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:safetyreport/community/cloud_availability.dart';
+import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/gate/community_account_client.dart';
+import 'package:safetyreport/community/gate/community_gate.dart';
+import 'package:safetyreport/community/gate/status_read_cache.dart';
+import 'package:safetyreport/screens/community_onboarding_screen.dart';
+import 'package:safetyreport/services/community_auth_service.dart';
+
+import '../community/fake_account.dart';
+
+// Only the shared wait signal is injected; the real gate/client/screen run.
+class _UnusedStore implements CommunityStore {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _ServerWait extends CloudAvailability {
+  _ServerWait() : super(_UnusedStore(), 'https://proj.supabase.test') {
+    nextAttemptAt = DateTime.now().add(const Duration(minutes: 10));
+    rateLimited = true;
+  }
+  @override
+  Future<bool> coolingDown() async => nextAttemptAt!.isAfter(DateTime.now());
+}
+
+void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    setUpSecureStorage();
+    CommunityOnboardingScreen.proofForTest = (_) async => 'test-proof';
+  });
+  tearDown(() {
+    CloudAvailability.shared = null;
+    CommunityOnboardingScreen.proofForTest = null;
+  });
+
+  Future<({CommunityGate gate, CommunityAccountClient client})> open(
+    WidgetTester tester,
+    StubAuthService auth,
+    FakeAccountServer server, {
+    bool initialRead = true,
+  }) async {
+    final client = CommunityAccountClient(
+      supabaseUrl: 'https://proj.supabase.test',
+      publishableKey: 'sb_publishable_test',
+      client: server.client,
+      statusReads: StatusReadCache(),
+    );
+    final gate = CommunityGate(
+      checkDataOwner: ownerOk,
+      config: testAuthConfig(),
+      auth: auth,
+      accountClient: client,
+      configStatus: () => 'ok',
+      appMode: () => 'standalone',
+      officialAccountId: () async => null,
+    );
+    addTearDown(gate.dispose);
+    if (initialRead) await tester.runAsync(gate.refreshNow);
+    await tester.pumpWidget(MaterialApp(home: CommunityOnboardingScreen(
+      gate: gate, auth: auth, accountClient: client,
+    )));
+    await tester.pumpAndSettle();
+    return (gate: gate, client: client);
+  }
+
+  Future<void> save(WidgetTester tester) async {
+    await tester.ensureVisible(find.byType(CheckboxListTile));
+    await tester.tap(find.byType(CheckboxListTile));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.widgetWithText(FilledButton, '동의하고 계속'));
+    await tester.tap(find.widgetWithText(FilledButton, '동의하고 계속'));
+    await tester.pump(const Duration(milliseconds: 200));
+    // 저장 뒤 확인은 실제 비동기 I/O를 거친다 — 끝날 시간을 준 뒤 화면을 다시 그린다.
+    for (var i = 0; i < 4; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 200)));
+      await tester.pump(const Duration(seconds: 1));
+    }
+  }
+
+  testWidgets('saved consent during a server wait stays saved, blocks entry, then confirms without another consent', (tester) async {
+    final auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);
+    var accepted = false;
+    final server = FakeAccountServer(status: () => accepted ? statusJson() : statusJson(consentState: 'none', consentPolicy: null));
+    final setup = await open(tester, auth, server);
+    final wait = _ServerWait();
+    server.onConsent = () {
+      accepted = true;
+      CloudAvailability.shared = wait; // Concurrent server instruction when save finishes.
+    };
+    await save(tester);
+    expect(server.count('/consent'), 1);
+    expect(server.statusCalls, 1, reason: 'server wait forbids a new read');
+    expect(setup.gate.canEnter, isFalse);
+    expect(find.textContaining('동의는 저장됐어요.'), findsOneWidget);
+    expect(find.byType(CheckboxListTile), findsNothing);
+    expect(find.textContaining('뒤 다시 확인해요.'), findsOneWidget);
+    expect(find.textContaining('동의를 저장한 뒤 서버에서 확인하지 못했어요.'), findsNothing);
+    expect(find.widgetWithText(FilledButton, '동의하고 계속'), findsNothing);
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, '다음')).enabled, isFalse);
+    await tester.pump(const Duration(seconds: 1));
+    expect(server.count('/consent'), 1);
+    expect(wait.nextAttemptAt!.isAfter(DateTime.now()), isTrue);
+    CloudAvailability.shared = null;
+    await setup.gate.refreshNow();
+    await tester.pumpAndSettle();
+    expect(find.text('동의 완료'), findsOneWidget);
+    expect(server.statusCalls, 2, reason: 'mutation invalidates warm pre-consent cache');
+    expect(server.count('/consent'), 1);
+  });
+
+  testWidgets('save waits for an older read and obtains a post-save status instead of joining the older result', (tester) async {
+    final auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);
+    var accepted = false;
+    final server = FakeAccountServer(status: () => accepted ? statusJson() : statusJson(consentState: 'none', consentPolicy: null))
+      ..snapshotStatusBeforeDelay = true
+      ..onConsent = () => accepted = true;
+    final setup = await open(tester, auth, server);
+    setup.client.statusReads!.invalidate();
+    final oldReply = Completer<void>();
+    server.statusDelay = oldReply.future;
+    final pending = setup.gate.refreshNow();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(server.statusCalls, 2);
+    await save(tester);
+    expect(server.count('/consent'), 1);
+    server.statusDelay = null;
+    oldReply.complete();
+    await pending;
+    await tester.pumpAndSettle();
+    expect(server.statusCalls, 3, reason: 'the final read must start after save');
+    expect(find.text('동의 완료'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, '동의하고 계속'), findsNothing);
+    expect(find.textContaining('동의를 저장한 뒤 서버에서 확인하지 못했어요.'), findsNothing);
+    expect(server.count('/consent'), 1);
+  });
+
+  testWidgets('unknown status after startup failure offers confirmation, never a new consent', (tester) async {
+    final auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);
+    final server = FakeAccountServer()..statusFailures = 1;
+    final setup = await open(tester, auth, server);
+    expect(setup.gate.canBrowse, isFalse, reason: 'no verified owner/history grace at startup');
+    expect(server.statusCalls, 1);
+    expect(server.count('/consent'), 0);
+    expect(find.byType(CheckboxListTile), findsNothing);
+    expect(find.widgetWithText(FilledButton, '동의하고 계속'), findsNothing);
+    expect(find.textContaining('공유 동의 상태를 지금 확인하지 못했어요.'), findsOneWidget);
+    expect(find.text('다시 확인'), findsOneWidget);
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, '다음')).enabled, isFalse);
+  });
+}

@@ -1,3 +1,9 @@
+## 2026-11-13 — 동의 저장 뒤 확인 수리 (fix/consent-confirm)
+
+- 원인: 동의 저장 뒤 `gate.refreshNow()`가 저장 전에 시작한 읽기에 합류하거나 서버 지시 대기로 읽기를 건너뛰어, 화면이 옛 상태로 '확인 못 함'이라 안내하고 동의 버튼을 되살렸다(`community_gate.dart` `refreshNow`, `community_onboarding_screen.dart` `_saveConsent`). 온보딩 화면은 `cloud_unavailable`·상태 미확인을 '동의 안 됨'으로 보고 동의 카드를 보였다.
+- 수리: 게이트에 `refreshAfterChange()`(진행 중 읽기가 끝난 뒤 새로 읽고, 저장 뒤 읽기가 실제로 끝났는지 돌려줌) 추가. 서버 지시 대기는 풀지 않는다. 화면은 '저장됨·확인 대기'·'확인 불가'를 따로 보이고 동의 체크·버튼을 숨긴다. 저장 뒤 두 번 읽었는데도 서버에 동의가 없을 때만 다시 동의를 받는다.
+- 시험: `test/widgets/community_consent_confirmation_test.dart` 3건(대기 중 저장, 진행 중 읽기 합류, 상태 미확인 기존 사용자).
+
 ## 2026-11-12 — IOS-S2 dev 2.7.4·스키마19 병합 검증
 
 - dev 2ccd95de(Android2.7.4·모바일 DB19·보완 첨부·알림 출처 설정)를 S2에 merge했다. 양쪽 CHANGELOG와 상세 미디어 분기를 보존했고 요청 범위 Android/Linux 네이티브 diff0을 확인했다.
