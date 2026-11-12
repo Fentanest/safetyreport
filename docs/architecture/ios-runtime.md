@@ -53,3 +53,13 @@ Implicit engine의 앱 채널 messenger는 `engineBridge.applicationRegistrar.me
 
 - `DatabaseStorage`의 기존 coordinator 메시지는 플랫폼 adapter로 전달한다. Android는 같은 채널·payload·drain handler를 사용하며, Linux `_Slot`/`_LinuxLocks`는 `linux_storage_platform.dart`로 본문 그대로 이동했다. 기존 PosixIo와 파일 커널 본문은 변경하지 않았다. Linux의 명시적 recovery 채널 호출도 기존대로 남긴다.
 - iOS `resolve`는 OS root의 alias만 canonical spelling으로 바꾸고 descendant traversal/앱 private root 이탈을 거절한다. 최종 파일 IO는 C의 no-follow 검사로 수행한다. root가 다른 copy는 아직 거절하며 독립 checked snapshot 복사를 연결해야 한다. first-unlock 관찰이 false일 때는 root worker 생성 전에 작업을 거절한다. 이 관찰은 S1b의 atomic admission/engine barrier를 대체하지 않는다.
+
+## S5 파일 경계 — 코드 대조 정정
+
+phase 0의 ‘파일 내보내기 Android 채널 공백’은 S5에서 대체한다. `PublicFileStorage`의 iOS 분기는 Application Support의 `exports/mysafetyreport`(시험 환경은 `mysafetyreport-staging`)에 완성된 명시적 사본만 게시한다. 파일 화면은 이 폴더와 기존 private 원본 JSON만 읽는다. live DB가 Documents에 있으므로 `UIFileSharingEnabled`·`LSSupportsOpeningDocumentsInPlace`는 켜지 않는다. 파일 앱 저장은 공유 시트의 사용자 선택으로 처리한다.
+
+`IOSDocumentImport`는 외부 문서 URL의 security scope와 NSFileCoordinator 안에서 `IOSDocumentCopy`로 초기 사본을 만든다. 원본의 전후 dev/inode·길이·수정/변경 시각과 SHA-256, 사본의 길이·SHA-256·경로 식별을 비교한 뒤에만 반환한다. 파일이 바뀌거나 읽기/비교가 실패하면 사본을 버리고 재선택을 안내한다. iOS는 한 파일로 완성된 백업만 받는다. 부속 파일 존재/조회 실패, SQLite WAL 형식, 복수 선택은 거절한다. 서로 다른 시점의 DB 본체/부속 파일을 합치지 않는다. Android의 선택·snapshot 동작은 변경하지 않는다.
+
+초기 사본은 OS temporary의 `ios-document-import-v2/<UUID>/data/`에 둔다. 생성 표식과 `.lease`를 만들고 복사·확인창·Dart staging 동안 flock을 유지한다. 다음 plugin 등록 시 생성 표식이 확인되고 활성 lease가 없는 사본만 정리한다. 다른 engine/process의 진행 중 사본, 생성 표식이 없거나 불명확한 자료는 보존한다. 이전 v1의 표식 없는 scratch도 임의로 삭제하지 않는다. 이 임시 lease는 초기 문서 사본 전용이며 S1 live DB 잠금과 독립이다. 초기 사본 경로는 pending action에 저장하지 않고 prepared-imports의 새 사본만 넘긴다. prepared-imports/S1의 미확정 복구 자료·영속 잠금·완료 표식 정책은 바꾸지 않는다. 처리 완료/취소의 초기 사본은 네이티브 소유권 확인 후 정리하고, 백업 사본·파일 목록 DB 삭제는 기존 S1 exchange/DatabaseFiles 경로를 쓴다. 내보내기 중단의 준비 파일과 내부 lock 파일은 목록에서 숨긴다.
+
+`share_plus 13.3.1`의 중앙 앵커 fallback은 그대로 존재하며, S5는 앱의 기존 파일 공유 호출에도 명시적 iOS 앵커를 준다. 화면 문맥이 없는 API는 화면 가운데의 비어 있지 않은 작은 rect를 쓴다. 첨부 preview는 기존 open_filex Darwin 구현을 유지한다. 시험 및 미확인 범위는 [S5 검증 기록](../reviews/2026-11-12-ios-s5-files.md)을 따른다.

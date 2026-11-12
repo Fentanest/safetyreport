@@ -1,0 +1,55 @@
+{
+  "tested_commit": "ccc46b68",
+  "source_sha256": "e42539d2a8ee08116bf2f9390671fe0f36e4b57360cbe1971cde84553481f358",
+  "note": "Original absolute simulator fixture paths replaced with case names; local raw evidence retained.",
+  "cases": [
+    {
+      "command": "recover",
+      "phase": "copy_chunk",
+      "ok": true,
+      "winner": "old",
+      "dataset": "old-dataset",
+      "integrity": "ok",
+      "all_columns": true,
+      "idempotent": true,
+      "source_preserved": true,
+      "actual_sigkill": true,
+      "native_gate": false,
+      "independent_live_fds": 5,
+      "protection_class": 3,
+      "case": "1794462718_0_copy_chunk"
+    },
+    {
+      "command": "recover",
+      "phase": "prepared",
+      "ok": true,
+      "winner": "old",
+      "dataset": "old-dataset",
+      "integrity": "ok",
+      "all_columns": true,
+      "idempotent": true,
+      "source_preserved": true,
+      "actual_sigkill": true,
+      "native_gate": false,
+      "independent_live_fds": 3,
+      "protection_class": 3,
+      "case": "1794462737_1_prepared"
+    },
+    {
+      "command": "recover",
+      "phase": "published",
+      "ok": true,
+      "winner": "new",
+      "dataset": "55f3da12-f9df-4631-a500-798ced98dab8",
+      "integrity": "ok",
+      "all_columns": true,
+      "idempotent": true,
+      "source_preserved": true,
+      "actual_sigkill": true,
+      "native_gate": false,
+      "independent_live_fds": 3,
+      "protection_class": 3,
+      "case": "1794462755_2_published"
+    }
+  ]
+}

@@ -1,0 +1,132 @@
+{
+  "code_commit": "f977803c",
+  "tests_commit": "fb563d4a",
+  "host_native_cases": 12,
+  "host_native_actual_sigkill_copy_cleanup": 1,
+  "ios_xctest": {
+    "passed": 12,
+    "failed": 0
+  },
+  "comparison": {
+    "host-comparison.json": {
+      "before": {
+        "counts": {
+          "success": 140,
+          "error": 4
+        },
+        "failed": [
+          "C2 production exclusion refuses a second isolate until actual release",
+          "document search and compact sort remain readable at large scales",
+          "folder selection sheet light dark scales no overflow and accessibility",
+          "home categories, location badges and conditional other with real renders"
+        ]
+      },
+      "after": {
+        "counts": {
+          "success": 140,
+          "error": 4
+        },
+        "failed": [
+          "C2 production exclusion refuses a second isolate until actual release",
+          "document search and compact sort remain readable at large scales",
+          "folder selection sheet light dark scales no overflow and accessibility",
+          "home categories, location badges and conditional other with real renders"
+        ]
+      },
+      "added_failures": [],
+      "removed_failures": []
+    },
+    "reviewer-comparison.json": {
+      "summary": "+86 -24",
+      "current_failed": [
+        "test/services/file_storage_b_regression_test.dart: automatic CSV failure records a notice without a Download retry",
+        "test/services/file_storage_b_regression_test.dart: raw sharing removes its owned scope including storage bookkeeping",
+        "test/services/file_storage_c1_contract_test.dart: automatic removal guidance is queued once across repeated synchronizations",
+        "test/services/file_storage_c1_contract_test.dart: private account File survives public cache failure/cleanup and old v1 File reader",
+        "test/services/file_storage_c1_contract_test.dart: whole SQLite logical fingerprint fixes types NULL rowid sequence schema and WAL snapshot",
+        "test/services/file_storage_c1_coordinator_need_test.dart: C2 production exclusion refuses a second isolate until actual release",
+        "test/services/file_storage_private_test.dart: killed child leaves incomplete stage; restart recovers without corrupting final",
+        "test/services/file_storage_private_test.dart: legacy tmp recovery is conditional on complete object: []",
+        "test/services/file_storage_private_test.dart: legacy tmp recovery is conditional on complete object: null",
+        "test/services/file_storage_private_test.dart: legacy tmp recovery is conditional on complete object: {broken",
+        "test/services/file_storage_private_test.dart: legacy tmp recovery is conditional on complete object: {}",
+        "test/services/file_storage_private_test.dart: raw write sanitizes, overwrites atomically and leaves no temp files",
+        "test/services/file_storage_private_test.dart: rename failure preserves complete previous file and cleans partial data",
+        "test/services/file_storage_private_test.dart: same-ID concurrent writers produce one complete JSON and no temp",
+        "test/services/file_storage_private_test.dart: write failure preserves complete previous file and cleans partial data",
+        "test/services/file_storage_stream_test.dart: bounded streaming publishes only after validation and reports chunks",
+        "test/widgets/file_manager_screen_test.dart: document search and compact sort remain readable at large scales",
+        "test/widgets/file_manager_screen_test.dart: folder selection sheet light dark scales no overflow and accessibility",
+        "test/widgets/file_manager_screen_test.dart: home categories, location badges and conditional other with real renders",
+        "test/widgets/raw_detail_sol_p4_test.dart: 공유 임시 파일 정리 동시에 두 번 공유해도 각자 파일이 준비 중 삭제되지 않고 끝나면 모두 정리",
+        "test/widgets/raw_detail_sol_p4_test.dart: 공유 임시 파일 정리 성공·취소·실패 모두 자기 <ID>.json 과 하위 폴더를 지운다",
+        "test/widgets/raw_detail_sol_p4_test.dart: 실제 진입 경로(source 미주입) (setUpAll)",
+        "test/widgets/raw_detail_sol_p4_test.dart: 진행 중 공유와 화면 종료 (setUpAll)",
+        "test/widgets/settings_backup_busy_test.dart: backup UI preserves a DB Busy reason instead of a generic save failure"
+      ],
+      "baseline_failed": [
+        "test/services/file_storage_b_regression_test.dart: automatic CSV failure records a notice without a Download retry",
+        "test/services/file_storage_b_regression_test.dart: raw sharing removes its owned scope including storage bookkeeping",
+        "test/services/file_storage_c1_contract_test.dart: automatic removal guidance is queued once across repeated synchronizations",
+        "test/services/file_storage_c1_contract_test.dart: private account File survives public cache failure/cleanup and old v1 File reader",
+        "test/services/file_storage_c1_contract_test.dart: whole SQLite logical fingerprint fixes types NULL rowid sequence schema and WAL snapshot",
+        "test/services/file_storage_c1_coordinator_need_test.dart: C2 production exclusion refuses a second isolate until actual release",
+        "test/services/file_storage_private_test.dart: killed child leaves incomplete stage; restart recovers without corrupting final",
+        "test/services/file_storage_private_test.dart: legacy tmp recovery is conditional on complete object: []",
+        "test/services/file_storage_private_test.dart: legacy tmp recovery is conditional on complete object: null",
+        "test/services/file_storage_private_test.dart: legacy tmp recovery is conditional on complete object: {broken",
+        "test/services/file_storage_private_test.dart: legacy tmp recovery is conditional on complete object: {}",
+        "test/services/file_storage_private_test.dart: raw write sanitizes, overwrites atomically and leaves no temp files",
+        "test/services/file_storage_private_test.dart: rename failure preserves complete previous file and cleans partial data",
+        "test/services/file_storage_private_test.dart: same-ID concurrent writers produce one complete JSON and no temp",
+        "test/services/file_storage_private_test.dart: write failure preserves complete previous file and cleans partial data",
+        "test/services/file_storage_stream_test.dart: bounded streaming publishes only after validation and reports chunks",
+        "test/widgets/file_manager_screen_test.dart: document search and compact sort remain readable at large scales",
+        "test/widgets/file_manager_screen_test.dart: folder selection sheet light dark scales no overflow and accessibility",
+        "test/widgets/file_manager_screen_test.dart: home categories, location badges and conditional other with real renders",
+        "test/widgets/raw_detail_sol_p4_test.dart: 공유 임시 파일 정리 동시에 두 번 공유해도 각자 파일이 준비 중 삭제되지 않고 끝나면 모두 정리",
+        "test/widgets/raw_detail_sol_p4_test.dart: 공유 임시 파일 정리 성공·취소·실패 모두 자기 <ID>.json 과 하위 폴더를 지운다",
+        "test/widgets/raw_detail_sol_p4_test.dart: 실제 진입 경로(source 미주입) (setUpAll)",
+        "test/widgets/raw_detail_sol_p4_test.dart: 진행 중 공유와 화면 종료 (setUpAll)",
+        "test/widgets/settings_backup_busy_test.dart: backup UI preserves a DB Busy reason instead of a generic save failure"
+      ],
+      "added": [],
+      "removed": []
+    },
+    "reviewer-fixture-summary.json": {
+      "counts": {
+        "success": 107,
+        "error": 4
+      },
+      "failed": [
+        "C2 production exclusion refuses a second isolate until actual release",
+        "document search and compact sort remain readable at large scales",
+        "folder selection sheet light dark scales no overflow and accessibility",
+        "home categories, location badges and conditional other with real renders"
+      ],
+      "fixture": "IOS_S1_DARWIN_HOST=1; run_storage_host.sh; configureDarwinHostForTest per main test isolate"
+    }
+  },
+  "raw_log_sha256": {
+    "host-native-final.log": "fb34442e491cf6d01f14a916da3efe98e2f8a7e2d34b6d9e43ce8d30d55d22df",
+    "product-native.log": "c4a06143e2a42ff7e17c80195513523b6c91eeb1117db2a34b6e4e9c053dcc4a",
+    "host-files.jsonl": "34668c693aa22a50f7e0aa49fbc5be7ebf47a2c3f5183e2b62ed9adab644d14b",
+    "reviewer-files.log": "88510c82fbec5a4136a196281098e9c4f9d0f27f7b65aee01c200d1980ad44b7",
+    "reviewer-fixture.jsonl": "688e7575422e5eced757bcfe322be0843193274cf623d6416b3388bff0cddabe",
+    "analyze-final.log": "467a1a8005197a252555b8c09a09cdbbc65cf402e3a2367e86bdb8d19f2b6ba4",
+    "product-files.log": "a4f4a4f9de26f34087f26c11f58f35e2ed71d715cda2a400c3804584deebbd14",
+    "sheet-share.log": "667fb09725494b679ac44014476a6bb7dede58d1f6eaa3bb278ed2cb553a29f6"
+  },
+  "analyze_issues": 0,
+  "product_files": {
+    "passed": 2,
+    "failed": 0
+  },
+  "source_sha256": {
+    "packages/app_file_storage/ios/Classes/IOSDocumentCopy.m": "55988836d5729cca39743024cb48f0795460ce2e769db163f213201ceddf2f0e",
+    "tool/ios_s5/document_copy_cases.h": "2a2f760fa097a374f64b6b0c319bbd4137b9f8fc493fdb12652863bb02e14f54",
+    "ios/RunnerTests/IOSDocumentCopyTests.m": "47593f2fa3ea28fc0fafa8ad59d546b5dfeadf8f63fcd3200d8018ea519f56f1",
+    "lib/services/ios_file_transfer.dart": "952b259827dd905525526dcfcac2ac7fa3565936382408bcd56698c1cde01d63"
+  },
+  "center_share_visual_verified": true
+}

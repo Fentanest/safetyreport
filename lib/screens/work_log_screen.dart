@@ -1,7 +1,11 @@
+import '../services/ios_file_transfer.dart';
+
 import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
+
 import '../services/community_auth_service.dart';
 import '../services/work_log.dart';
 
@@ -164,6 +168,7 @@ class _WorkLogScreenState extends State<WorkLogScreen>
       }
       await SharePlus.instance.share(
         ShareParams(
+          sharePositionOrigin: IosFileTransfer.anchor(),
           files: [XFile(path, mimeType: 'application/x-ndjson')],
           subject: '작업 로그 $date',
         ),
