@@ -1,3 +1,10 @@
+## 2026-11-12 — IOS-S1 r6 검수 보완
+
+- Darwin 디렉터리 namespace 변경에도 fsync 뒤 F_FULLFSYNC를 요구하고, 지원되지 않는 경우 오류를 반환한다. SQLite xDelete(syncDir)에도 checked 부모 FULLFSYNC를 연결했다. Android/Linux 구현은 수정하지 않았다.
+- VFS 개방 뒤 검사 실패 시 실제 파일을 닫고 lease를 정리한다. drain 등록/handler 오류를 보고하고 이후 admission을 거절한다. 오류 경로 제품 회귀 2개를 추가했다.
+- 세 거절 DB API의 제품 호출처를 전수 대조하고, 보호 목록의 기준 차이·영구 root 목록의 상한 부재·기준/현재 b23 10회 비교와 중간 실행 실패를 검수 문서 r6절에 기록했다.
+- 최종 Mac438개·제품100개·FULL VFS 및 오류 회귀3개·rename 관련 외부 SIGKILL4경계가 실패/skip 없이 통과했고 analyze 지적0이다. Android mock 마지막 묶음14개 통과, 10회 비교의 별개 timeout1회는 숨기지 않고 기록했다. 모든 단계/kill경계 gh 카나리아가 통과했다.
+
 ## 2026-11-12 — IOS-S1 S1c 시험·캡처 확정
 
 - Documents 예약 키 수정이 포함된 최종 코드에서 generated88+core12=100개, FULL VFS1개, 실제 두 engine XCTest2개, 실제 외부 SIGKILL14경계, iPhone/iPad 실제 Demo 각1개를 모두 통과했다. 모든 시험 종료/kill경계 카나리아PASS, 실패·skip0이다.

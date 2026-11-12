@@ -142,3 +142,71 @@ python3 tool/ios_s1/capture_demo.py --device C6CB8F44-CE1C-4DF4-8A0C-606027DB788
 두 Simulator 모두 실제 main과 Demo 버튼으로 기본 Documents 경로의 Demo DB를 열었다. 합성 신고100건과 integrity=ok를 확인한 후 host가 실제 framebuffer를 캡처했고 두 이미지를 직접 확인했다.
 
 [iPhone 대시보드](assets/2026-11-12-ios-s1/iphone-dashboard.png) · [iPad 대시보드](assets/2026-11-12-ios-s1/ipad-dashboard.png)
+
+
+## r6 Sonnet 검수 보완 (2026-11-12)
+
+정식 검수 고정 커밋 `14d642e2`, 기준 `3d00f9a1`의 pass(P1 0/P2 1/P3 5)에 대한 한정 보완이다. 이번 자체 검증을 새 정식 검수로 세지 않는다.
+
+### P2 디렉터리 내구성
+
+- Darwin 전용 C `sr_sync`는 파일/디렉터리에 모두 fsync 뒤 F_FULLFSYNC를 요구한다. `sr_mkdir`의 새 디렉터리와 부모, `sr_rename`의 양쪽 부모, `sr_unlink`의 부모가 같은 함수를 사용한다. EINTR만 재시도하고 ENOTSUP 등 다른 오류는 그대로 반환한다. 약한 sync로의 fallback은 없다.
+- Mac 임시 디렉터리의 O_RDONLY fd와 일반 파일 fd에서 fsync/F_FULLFSYNC 명령(51)을 직접 실행해 둘 다 0을 확인했다. native 계약 시험에서 FULLFSYNC=ENOTSUP 주입 시 파일·디렉터리 sync/mkdir/rename/unlink가 모두 ENOTSUP임을 확인했다. namespace 변경 뒤 sync 실패는 이미 일어난 변경을 취소했다는 뜻이 아니며, 성공 ACK 없이 기존 교환/복구 판단을 유지한다.
+- SQLite VFS `xDelete(syncDir)`도 기본 VFS 성공 뒤 checked 부모 fd의 `sr_sync`를 요구한다. 실패는 SQLITE_IOERR_DELETE로 전파된다. Android/Linux 구현과 공유 SQLite C 소스는 수정하지 않았다. simulator 성공은 실기기 전원 손실 시험이나 iOS15 runtime 증거가 아니다.
+
+### 세 거절 함수의 제품 호출처 전수 대조
+
+`lib/`, `packages/app_file_storage/lib/`, `third_party/sqflite_common_ffi/lib/`에서 함수명·상위 API명·method 상수·onDowngrade를 검색했다(`db-api-callers-r6.txt`). 제품 lib의 일치는 Darwin handler 정의 3개뿐이고, deleteDatabase/readDatabaseBytes/writeDatabaseBytes API 호출이나 동적 method 전송, onDatabaseDowngradeDelete 설정은 없다.
+
+| 함수 | 직접 호출하는 FFI 경로 | 일반 iOS 제품 도달 여부와 동작 |
+|---|---|---|
+| deleteDatabasePlatform | `sqflite_ffi_impl.dart:handleDeleteDatabase` → handler | (a) 제품 호출 없음. 일반 화면/동기화는 SQL open/query/insert/update/delete만 사용. `LocalDbService.clearAll`은 report_raw/report_detail_raw/geocode_cache/중복 projection/reports/sync_meta 테이블 SQL DELETE이며 DB 파일 삭제 API가 아니다. |
+| writeDatabaseBytesPlatform | `handleWriteDatabaseBytes` → handler | (a) 제품 호출 없음. 복원은 `replaceFromBackup` → checked snapshot/staging → `LocalDatabaseExchange.publish`; PC DB 가져오기도 같은 교환 계층을 거친다. raw bytes 쓰기 API를 사용하지 않는다. |
+| readDatabaseBytesPlatform | `handleReadDatabaseBytes` → handler | (a) 제품 호출 없음. 백업은 `exportBackup` → `copyDatabaseConsistent`, 외부 DB 검사는 `_prepareExternalDbSnapshot` → `copyReadOnlyDatabaseSnapshot`이다. |
+
+로그아웃은 `ReportProvider.resetConfig` → 세션·설정 정리 + `LocalDbService.closeDb`이며 세 거절 함수를 부르지 않는다. 알림 초기화는 NotificationHistoryProvider 저장 경로, 합성 Demo 초기화는 위 clearAll이다. 그러므로 이번 조사에서 (b) 도달하는 호출처는 없다. 이는 **이 세 거절 API 때문에 막히지 않는다**는 판정이며, iOS 제품 화면·동기화·공유·백업·복원 전체가 출시 가능하다는 판정이 아니다. 해당 기능의 다른 플랫폼 채널/제품 연결은 후속 iOS 제품 통합 갈래에서 별도 검증해야 한다.
+
+FFI 공개 API 자체는 남아 있다. 미래에 직접 호출하면 읽기/쓰기는 StateError가 전파되고, 삭제는 기존 공통 handleDeleteDatabase의 catch 때문에 거절이 삼켜져 파일이 남을 수 있다. 현재 제품에서 도달하지 않는 이 API를 지원 기능으로 표시하지 않는다. 후속 제품 통합에서 새 호출을 추가할 때 checked snapshot/교환을 사용해야 하며, 현재 거절을 우회해서는 안 된다.
+
+### P3 처리와 남은 한계
+
+- base xOpen 성공 뒤 후검사가 예외를 내면 SQLite에 실패를 반환하기 전에 실제 xClose를 호출하고 pMethods를 비운다. wrapper의 실제 close가 FD/family lease를 정리한다. close 실패는 health uncertain을 유지하며 성공 receipt를 만들지 않는다. 시험 전용 base xOpen callback에서 열린 파일을 rename+symlink로 교체해 후검사 실패를 강제하는 회귀를 추가했다.
+- drain 등록 future를 admission에서 기다린다. 등록 실패와 handler의 동기/비동기 예외는 FlutterError로 보고하고 실패를 저장해 이후 admission에 명시 오류를 낸다. 포트 등록 충돌 회귀는 오류 보고·admission 거절·기존 포트 유지 여부를 확인한다. 빈 catch로 handler 오류를 삼키지 않는다.
+- 보호 목록 121개는 전체 Android/Linux 동작의 증명이 아니다. 기존 JSON의 기준은 `0e4f0010`이며, 이번에 `14d642e2`와 비교한 121개는 모두 byte 동일이다. `3d00f9a1`과 비교하면 119개 동일, `linux_storage_platform.dart`는 당시 존재하지 않고, `database_file_kernel.dart`는 어노테이션 등의 차이가 있다(`r6-platform-bytes-*.json`). 공용 Dart/VFS 변경은 보호 목록 밖이며 diff 검토와 회귀 결과가 근거다.
+- root_bindings는 경로별 device/inode를 기억하는 프로세스 수명 영구 목록이며 free하지 않는다. 제품의 고정 OS root 사용에서는 작지만, 서로 다른 root를 계속 등록하면 늘고 코드상 상한은 없다. 수가 강제로 제한된다고 주장하지 않는다. 이번에는 회수 정책을 바꾸지 않았다.
+
+검증 최종 수치는 아래 확정 기록을 따른다. 모든 로그는 로컬 비추적 `.agent-runs/ios-s1/`에 보존한다.
+
+### 실행 중 발생한 실패의 보존
+
+- `native-r6.log`: 추가한 fault 시험의 디렉터리를 정리하지 않아 마지막 rmdir 단언 실패. 시험 정리 코드를 수정한 `native-r6-second.log`는 ASan/UBSan 전 계약 및 두 SDK object compile PASS다.
+- `host-r6.jsonl`: 검증자가 둔 전체 600초 제한으로 종료(342개 성공/시험 오류0 시점). 이는 전체 묶음 통과가 아니다. 다음 전체 실행은 1800초 제한이며 assertion/시험 목록은 동일하다.
+- `product-r6.log`: 기본 시험별 30초 제한에서 복수 복원·되돌리기 시나리오가 timeout, 계속 실행 중인 작업과 tearDown이 겹쳐 DATABASE_BUSY 및 후속 No element가 발생했다. generated 최종87 성공/실패2(정리 포함)이며 core 빌드 중 전체900초 제한도 만났다. 성공으로 치환하지 않는다. 최종 재실행은 CLI `--timeout 2m`, 전체2400초로 실행하며 FULLFSYNC/무결성 단언/시나리오는 그대로다.
+- analyze 중 첫 brace lint, 새 FFI callback의 타입 누락, 테스트 import lint는 각각 수정했다. 최종 `analyze-r6-last.log`는 No issues found다. 동일 미해결 오류를 세 번 고친 사례는 없다.
+
+### b23 10회 비교 확정
+
+동일 SDK·동일 Android mock 9파일/14개 묶음·기본30초·같은 파일 순서로 각10회 실행했다. 기준은 분리된 detached worktree의 `3d00f9a1`, 현재는 제품 코드 `aaf377b2`와 동일 bytes다.
+
+| 대상 | b23_native_branch_review 실패 실행 수 | 묶음 전체 실패 실행 수 | 관측 원인 |
+|---|---:|---:|---|
+| 기준 3d00f9a1 | 10/10 | 10/10 | 첫 borrowed raw 시험의 `/proc/self/fd` Directory.listSync → PathNotFoundException(기준의 Linux 전용 FD 열거). 매회13성공/1실패. |
+| 현재 aaf377b2 | 0/10 | 1/10 | 8회차에 별개 `b23_fix2`가 기본30초 timeout(13성공/1실패). 나머지9회는 각14성공이며 마지막10회차도14성공. |
+
+근거 `android-{baseline,current}-r6-{01..10}.log`, `b23-repetitions-r6.json`; 기준 카나리아 로그는 `baseline-guard-r6.jsonl`로 회수했다. 이번에 만든 baseline worktree만 시험 후 제거했다. 기준의 실패는 재현했지만 검수자가 본 단1회 실패와 같은 원인이었는지는 원본 실패 로그 없이 단정하지 않는다. 현재의 별개 timeout 역시 숨기지 않으며, mock 경로에는 이번 Darwin 수정이 실행되지 않는다. CPU 부하가 원인이라는 확정 증거도 없으므로 timeout 관측 사실로 남긴다.
+
+### r6 확정 검증
+
+| 검사 | 결과 | 증거 |
+|---|---|---|
+| native ASan/UBSan + iOS15 simulator/device SDK object compile | PASS(실기기 runtime 아님) | `native-r6-second.log` |
+| Mac host, interruption 제외63파일 | **438 PASS / 실패0 / skip0**, 종료0/카나리아PASS | `host-r6-final.jsonl`, `r6-guard.jsonl` |
+| flutter analyze --no-pub | **No issues found**, 종료0/카나리아PASS | `analyze-r6-last.log` |
+| Android 채널 mock 9파일 | 마지막10회차 **14 PASS**, 반복 전체 결과는 위10회 비교 참조 | `android-current-r6-10.log` |
+| 제품 simulator generated88 + core12 | **100 PASS / 실패0 / skip0**, 종료0/카나리아PASS, CLI --timeout 2m | `product-r6-final.log`, `generated-r6-final.log` |
+| FULL VFS + 후검사 실패 close + drain 등록 충돌 | **3 PASS / 실패0 / skip0**, 종료0/카나리아PASS | `vfs-r6.log` |
+| 외부 SIGKILL rename 관련4경계만 | **4 PASS**, actual_sigkill/native_gate/all_columns/idempotent=true, 독립 live FD 각5/class3, rename_before=old·나머지=new | `kills-r6.log`, `simulator-kills/results.json` |
+
+네 경계는 rename_before/rename_after/parent_sync_before/parent_sync_after다. SIGKILL은 전원 손실 시험이 아니며 parent sync 경계는 기존 native fsync gate 기준이다. 이번에는 약한 sync 성공을 허용하지 않는 실제 FULLFSYNC 구현을 링크해 재빌드했다(reuse 옵션 없음). 이전 r5의 14경계 JSON·재사용 증명·build 로그는 `simulator-kills/*-before-r6.*`로 보존했다. 각 단계/kill경계 gh5초 카나리아 및 마지막 wrapper 종료0을 확인했으며 Mac 차단은 없었다.
+
+요청된 r6 보완과 검증은 완료했다. 실기기/최소OS runtime/서명/push는 하지 않았다. ledger·decisions·HANDOFF는 수정하지 않았다. 실기기 전원 손실·보호 class 강제와 첫 잠금 해제·최소 OS 검증은 기존의 미검증으로 남는다.
