@@ -1,12 +1,15 @@
 import 'dart:convert';
 import 'dart:async';
 import 'dart:io';
+
 import 'package:community_attestation/community_attestation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+
 import '../../services/community_auth_config.dart';
 import '../../services/community_auth_service.dart';
 import '../../services/work_log.dart';
+import '../../services/native_work_scheduler.dart';
 import '../community_store.dart' show newUuidV4;
 import '../v3/run_identity.dart'
     show healthAttemptIdFromCorr, v3CorrelationPrefsKey;
@@ -147,12 +150,37 @@ class DiagnosticsDelivery {
         queue: NativeDiagnosticsQueue(),
         client: client,
         device: const AndroidAttestationProvider().deviceInfo,
-      ).flush();
+      ).flushAndScheduleRetry();
     } catch (_) {
       return 'deferred';
     } finally {
       client.close();
     }
+  }
+
+  /// Preserve pending payloads and retry at the persisted attempt deadline.
+  /// A separate unique name retires the old one-minute APPEND chain natively.
+  Future<String> flushAndScheduleRetry() async {
+    final result = await flush();
+    if (result == 'deferred') {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      final at = now().millisecondsSinceEpoch;
+      final last = _owner == null
+          ? null
+          : prefs.getInt('diagnostics_last_attempt:$_owner');
+      final remaining = last != null && at >= last
+          ? diagnosticsInterval.inMilliseconds - (at - last)
+          : 0;
+      await const NativeWorkScheduler().registerOneOffTask(
+        'community-diagnostics-retry-v2',
+        diagnosticsTaskName,
+        initialDelay: remaining > 0
+            ? Duration(milliseconds: remaining)
+            : diagnosticsInterval,
+      );
+    }
+    return result;
   }
 
   Future<bool> _takeQuota(String kind) async {
@@ -342,16 +370,16 @@ class DiagnosticsDelivery {
         // lane publishes the current pair through the prefs bridge; absent
         // means no upload session yet (null, exactly as before).
         'attempt_id': healthAttemptIdFromCorr(
-            _prefs.getString(v3CorrelationPrefsKey(initial.owner))),
+          _prefs.getString(v3CorrelationPrefsKey(initial.owner)),
+        ),
         'client_reported_device': {
           'manufacturer': text('manufacturer', 80),
           'model': text('model', 80),
           'android_version': text('android_version', 32),
           'sdk': info['sdk'],
           'security_patch_date':
-              RegExp(
-                r'^\d{4}-\d{2}-\d{2}$',
-              ).hasMatch('${info['security_patch'] ?? ''}')
+              RegExp(r'^\d{4}-\d{2}-\d{2}$')
+                  .hasMatch('${info['security_patch'] ?? ''}')
               ? info['security_patch']
               : null,
         },

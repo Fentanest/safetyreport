@@ -23,6 +23,7 @@ class LegacyCallbackWorker(context: Context, params: WorkerParameters) : Worker(
 class CommunityBackgroundWorkerTest {
     private val app get()=RuntimeEnvironment.getApplication()
     @Before fun setup() {
+        app.getSharedPreferences("community_native_work",Context.MODE_PRIVATE).edit().clear().commit()
         WorkManagerTestInitHelper.initializeTestWorkManager(app,Configuration.Builder()
             .setExecutor(SynchronousExecutor()).setTaskExecutor(SynchronousExecutor()).build())
     }
@@ -39,11 +40,79 @@ class CommunityBackgroundWorkerTest {
         assertEquals(first.id,manager.getWorkInfosForUniqueWork(unique).get().single().id)
     }
     @Test fun oldQueuedDiagnosticIsDeferredBeforeCreatingAnEngine() {
+        val before=System.currentTimeMillis()
         app.getSharedPreferences("community_native_work",Context.MODE_PRIVATE).edit()
             .putLong("diagnostics_last_engine",System.currentTimeMillis()).commit()
         val worker=TestListenableWorkerBuilder<CommunityBackgroundWorker>(app)
             .setInputData(Data.Builder().putString("task",CommunityBackgroundWorker.DIAGNOSTICS_TASK).build()).build()
         assertEquals(ListenableWorker.Result.success(),worker.startWork().get(5,TimeUnit.SECONDS))
+        val next=WorkManager.getInstance(app).getWorkInfosByTag("community-task:${CommunityBackgroundWorker.DIAGNOSTICS_TASK}").get().single { !it.state.isFinished }
+        assertTrue(next.nextScheduleTimeMillis >= before+TimeUnit.MINUTES.toMillis(15))
+    }
+    @Test fun twentyEarlyCallsCoalesceAtTheRemainingDeadline() {
+        val now=System.currentTimeMillis()
+        val interval=TimeUnit.MINUTES.toMillis(15)
+        var executions=0
+        if(CommunityBackgroundWorker.admitDiagnostics(app,now))executions++
+        val prefs=app.getSharedPreferences("community_native_work",Context.MODE_PRIVATE)
+        repeat(20) {
+            val at=System.currentTimeMillis()
+            val remaining=CommunityBackgroundWorker.diagnosticsRemaining(now,at)
+            if(CommunityBackgroundWorker.admitDiagnostics(app,at))executions++
+            val next=WorkManager.getInstance(app).getWorkInfosForUniqueWork("community-diagnostics-next-v2:$now").get().single()
+            assertTrue(next.nextScheduleTimeMillis >= at+remaining)
+        }
+        assertEquals(1,executions)
+        assertEquals(now,prefs.getLong("diagnostics_last_engine",0))
+        val manager=WorkManager.getInstance(app)
+        val pending=manager.getWorkInfosForUniqueWork("community-diagnostics-next-v2:$now").get().filter { !it.state.isFinished }
+        assertEquals(1,pending.size)
+        assertTrue(pending.single().nextScheduleTimeMillis >= now+interval)
+        assertTrue(CommunityBackgroundWorker.admitDiagnostics(app,now+interval))
+    }
+    @Test fun upgradeCancelsEveryOldMinuteChildAndKeepsReplacement() {
+        val manager=WorkManager.getInstance(app)
+        val unique="community-diagnostics-retry-v1"
+        repeat(20) {
+            val request=OneTimeWorkRequest.Builder(LegacyCallbackWorker::class.java)
+                .setInitialDelay(1,TimeUnit.MINUTES).build()
+            manager.enqueueUniqueWork(unique,ExistingWorkPolicy.APPEND_OR_REPLACE,request).result.get()
+        }
+        assertEquals(20,manager.getWorkInfosForUniqueWork(unique).get().size)
+        val now=System.currentTimeMillis()
+        app.getSharedPreferences("community_native_work",Context.MODE_PRIVATE).edit()
+            .putLong("diagnostics_last_engine",now-TimeUnit.MINUTES.toMillis(5)).commit()
+        assertFalse(CommunityBackgroundWorker.admitDiagnostics(app,now))
+        assertEquals(20,manager.getWorkInfosForUniqueWork(unique).get().size)
+        assertTrue(manager.getWorkInfosForUniqueWork(unique).get().all { it.state==WorkInfo.State.CANCELLED })
+        val next=manager.getWorkInfosByTag("community-task:${CommunityBackgroundWorker.DIAGNOSTICS_TASK}").get().single { !it.state.isFinished }
+        assertTrue(next.nextScheduleTimeMillis >= now+TimeUnit.MINUTES.toMillis(10))
+    }
+    @Test fun diagnosticRegistrationUsesRemainingTimeAndNeverAppends() {
+        val manager=WorkManager.getInstance(app)
+        val now=System.currentTimeMillis()
+        app.getSharedPreferences("community_native_work",Context.MODE_PRIVATE).edit()
+            .putLong("diagnostics_last_engine",now-TimeUnit.MINUTES.toMillis(5)).commit()
+        repeat(20) {
+            CommunityBackgroundWorker.schedule(app,"community-diagnostics-retry-v2",CommunityBackgroundWorker.DIAGNOSTICS_TASK,
+                null,0,"update",false)
+        }
+        val next=manager.getWorkInfosForUniqueWork("community-diagnostics-retry-v2").get().single()
+        assertTrue(next.nextScheduleTimeMillis>=now+TimeUnit.MINUTES.toMillis(10))
+        assertTrue(next.nextScheduleTimeMillis<now+TimeUnit.MINUTES.toMillis(11))
+    }
+    @Test fun registrationRetiresLegacyChainButOtherTasksKeepTheirDelay() {
+        val manager=WorkManager.getInstance(app)
+        val old=OneTimeWorkRequest.Builder(LegacyCallbackWorker::class.java).setInitialDelay(1,TimeUnit.HOURS).build()
+        manager.enqueueUniqueWork("community-diagnostics-retry-v1",ExistingWorkPolicy.KEEP,old).result.get()
+        CommunityBackgroundWorker.schedule(app,"community-diagnostics-periodic-v1",CommunityBackgroundWorker.DIAGNOSTICS_TASK,
+            TimeUnit.MINUTES.toMillis(15),0,"keep",false)
+        assertEquals(WorkInfo.State.CANCELLED,manager.getWorkInfoById(old.id).get()!!.state)
+        val before=System.currentTimeMillis()
+        CommunityBackgroundWorker.schedule(app,"other-task","community-cloud-recovery",null,60000,"keep",false)
+        val next=manager.getWorkInfosForUniqueWork("other-task").get().single().nextScheduleTimeMillis
+        assertTrue(next>=before+60000)
+        assertTrue(next<before+TimeUnit.MINUTES.toMillis(2))
     }
     @Test fun repeatedRegistrationPreservesWorkAndCancellationCanRecover() {
         val unique="test-${UUID.randomUUID()}"
