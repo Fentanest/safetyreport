@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/rendering.dart';
@@ -482,8 +483,9 @@ _Surface _surface(ScaffoldMessengerState messenger) {
 SnackBar _observed(
   SnackBar source,
   _Attempt attempt,
-  void Function(VoidCallback) onAction,
-) => SnackBar(
+  void Function(VoidCallback) onAction, {
+  Duration shown = Duration.zero,
+}) => SnackBar(
   key: source.key,
   content: _Presence(attempt: attempt, child: source.content),
   backgroundColor: source.backgroundColor,
@@ -508,7 +510,8 @@ SnackBar _observed(
   actionOverflowThreshold: source.actionOverflowThreshold,
   showCloseIcon: source.showCloseIcon,
   closeIconColor: source.closeIconColor,
-  duration: source.duration,
+  // A replay shows only what is left of the declared time.
+  duration: shown >= source.duration ? Duration.zero : source.duration - shown,
   persist: source.persist,
   animation: source.animation,
   onVisible: source.onVisible,
@@ -519,6 +522,12 @@ SnackBar _observed(
 class _SnackQueue with WidgetsBindingObserver {
   _SnackQueue(this._messenger);
   ScaffoldMessengerState? _messenger;
+
+  /// Exposure is measured on one monotonic clock that keeps running while the
+  /// display idles. Frame timestamps stop when no frame is made, which this
+  /// module avoids on purpose, so they cannot time a still notice. Tests drive
+  /// it with `package:clock` (`withClock` / fake async), not real waiting.
+  final Stopwatch _clock = clock.stopwatch()..start();
   bool _persistent = false;
   bool _disposed = false;
   bool _watchingLifecycle = false;
@@ -738,6 +747,7 @@ class _SnackQueue with WidgetsBindingObserver {
               notice.snack,
               attempt,
               (callback) => _runAction(attempt, callback),
+              shown: notice.exposure,
             ),
           )
           .closed
@@ -775,7 +785,7 @@ class _SnackQueue with WidgetsBindingObserver {
   }
 
   void _exposure(_Attempt attempt, {required bool visible}) {
-    final now = WidgetsBinding.instance.currentSystemFrameTimeStamp;
+    final now = _clock.elapsed;
     final since = attempt.visibleSince;
     if (since != null && now >= since) attempt.notice.exposure += now - since;
     attempt.visibleSince = visible && _foreground ? now : null;
