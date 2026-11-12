@@ -26,11 +26,13 @@ Host 없이 기존 helper를 쓰는 화면·시험은 messenger별 독립 큐를
 - 정보 교체 키는 같은 흐름의 최신 한 건만 남긴다. 중요한 안내 뒤에서 기다릴 때는 같은 슬롯에서 바꾼다. 현재 정보 안내를 바꿀 때는 새 정보를 먼저 보여 주되 나머지 항목 사이의 순서는 보존한다.
 - 정보의 `isInfoRelevant`가 표시 직전 false면 생략한다. 동기화 안내는 원래 화면·동기화 상태, 계정 안내는 noticeSerial/phase/문구를 확인한다.
 - 그 notice의 추적된 action callback, 실제 scene에 나왔던 notice의 swipe/dismiss, 앱 handle의 명시 close, 정상 표시 뒤 duration 만료는 완료다. 이를 다시 넣지 않는다. SDK의 닫기 사유 열거값만으로 아직 그려지지 않은 다른 오류를 사용자가 확인했다고 치지 않는다.
-- 외부 hide/remove/clear나 표시 대상 소실로 오류·경고가 일찍 지워졌으면 같은 객체 한 건만 다시 넣는다. '보았다'의 기준은 임의 유예시간이 아니라 그 안내에 지정된 duration 전체다. Offstage가 아닌 실제 렌더 Scaffold에 완전히 펼쳐진 marker가 foreground에 붙어 있던 프레임 시간만 누적한다. pause·미표시 구간은 세지 않는다. Scaffold 자체가 없는 구간은 정보도 넘기지 않고 기다리며, 이미 넘겼던 안내도 돌아온 표시 대상에서 유효성을 다시 확인한다.
+- 외부 hide/remove/clear나 표시 대상 소실로 오류·경고가 일찍 지워졌으면 같은 객체 한 건만 다시 넣는다. '보았다'의 기준은 임의 유예시간이 아니라 그 안내에 지정된 duration 전체다. Offstage가 아닌 실제 렌더 Scaffold에 완전히 펼쳐진 marker가 foreground에 붙어 있던 시간만 누적한다. 시간은 프레임이 없어도 흐르는 단조 시계(`package:clock`의 Stopwatch, 시험은 가짜 시간으로 주입) 하나로 `visibleSince`와 "지금"을 함께 읽는다. 프레임 시각은 "이 프레임에 합성됐다"는 식별에만 쓴다. 다시 넘길 때는 지정 시간에서 이미 누적한 노출을 뺀 나머지만 SDK에 준다. pause·미표시 구간은 세지 않는다. Scaffold 자체가 없는 구간은 정보도 넘기지 않고 기다리며, 이미 넘겼던 안내도 돌아온 표시 대상에서 유효성을 다시 확인한다.
 
 ## closed 외의 실제 관측
 
 SnackBar.content에 크기·제약을 그대로 전달하는 작은 RenderProxyBox marker를 둔다. marker 자신이 paint 호출을 기록한다. marker는 한 개의 repaint boundary/OffsetLayer를 사용하고, 공개 Layer.addCompositionCallback으로 그 layer가 실제 scene에 합성되거나 분리된 프레임을 기록한다. 이 API는 조상이 addRetained로 재사용되어 paint가 다시 불리지 않아도 합성 callback을 보장한다. 따라서 “이번에 paint가 안 불렸다”만으로 숨김이라고 오인하지 않는다. Opacity0/빈 clip/첫 paint 없음/현재 scene 합성 없음은 표시 증거가 아니다.
+
+SnackBar는 Flutter가 `Hero`로 싸기 때문에 화면 전환 중에는 marker가 Overlay 비행 쪽에서 다시 만들어져 SnackBar 조상이 없다. SDK 펼침 애니메이션은 SnackBar 하나에 컨트롤러 하나이므로, 조상에서 읽은 값을 시도(attempt)가 쥐고 있다가 비행 중 marker가 같은 애니메이션을 읽는다. 이 경우에도 paint·합성 증거는 그대로 요구하므로 다른 route가 실제로 가리면 세지 않는다.
 
 노출 시간에 쓰는 함수는 `_hasDisplayEvidence` 하나다: foreground이고, marker 자신의 paint 사실·현재 프레임의 scene 합성·SDK 펼침 완료가 함께 있어야 true다. `closed` 하나나 바깥 tree의 예측만으로 보았다고 세지 않는다. SDK private queue/State·debug 전용 API에 접근하지 않고, 자체 RenderProxyBox의 보호된 layer와 공개 Layer 속성만 사용한다.
 
