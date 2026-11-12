@@ -1,3 +1,10 @@
+## 2026-11-13 — 대화상자 안내와 실제 paint 증거 보완
+
+- 비불투명 대화상자 아래 Scaffold가 그려지면 기존 SDK처럼 오류를 바로 표시한다. route.isCurrent로 표시 대상을 거르던 후퇴를 수리하고, 실제 저장 위치 대화상자의 파일 열기·공유 실패2개를 red→green으로 확인했다. 정말 그릴 Scaffold가 없는 dialog/opaque route는 보류한다.
+- marker의 paint와 retained layer 합성 callback으로 실제 표시 증거를 기록한다. 사전 검사/SDK 펼침 상태만으로 보였다고 치지 않으며, 사전 검사가 틀린 paint 억제 fixture에서도 오류를 미완료 한 건으로 보존하고 프레임 루프 없이 실제 표면 복귀 때 표시한다. 직접 증거를 뺀 대조는 실패한다.
+- SDK action은 앱 callback 뒤 current를 자동으로 닫으므로 callback 도중의 SDK 인계를 microtask 경계까지 보류한다. 자기 handle 닫기 뒤 다음 오류가 지워지는 1건과 미표시 오류의 잘못된 SDK 사용자 닫기3건을 red→green으로 수리했다. 기존 action 모양·기능은 유지한다.
+- 안내 관련88개와 실제 앱 화면191개를 통과했고 기존 theme 파일은 그대로다. 렌더/사전 검사 역할과 네 가지 표시 조건을 architecture 문서에 명시했다.
+
 ## 2026-11-13 — 안내 소실 뒤 대기열 정지 수리
 
 - 외부 SDK clear가 대기 controller의 closed를 끝내지 않아 앱 안내가 영구 정지하는 재현을 추가하고 수리했다. 실제 활성 Scaffold/SnackBar/표식을 자연 발생 프레임 뒤 관측해 소실을 알고, 지정 표시 시간을 못 채운 오류·주의는 같은 항목 한 건으로 다시 표시한다. 시간 상한으로 큐를 풀지 않는다.

@@ -161,13 +161,15 @@ void main() {
 
   for (final dialog in [false, true]) {
     testWidgets(
-      'unseen critical notice survives a ${dialog ? 'dialog' : 'route'} without Scaffold',
+      'unseen critical notice survives ${dialog ? 'a dialog with no underlying Scaffold' : 'an opaque route without Scaffold'}',
       (tester) async {
         final owner = SrSnackOwner();
         addTearDown(owner.dispose);
         final key = GlobalKey<ScaffoldMessengerState>();
         final navigator = GlobalKey<NavigatorState>();
-        await tester.pumpWidget(app(owner, key, navigator: navigator));
+        await tester.pumpWidget(
+          app(owner, key, scaffold: !dialog, navigator: navigator),
+        );
         final handle = showSrSnackOn(
           key.currentState!,
           'critical',
@@ -189,6 +191,10 @@ void main() {
         expect(owner.debugNoticeCount, 1);
         navigator.currentState!.pop();
         await tester.pumpAndSettle();
+        if (dialog) {
+          await tester.pumpWidget(app(owner, key, navigator: navigator));
+          await tester.pumpAndSettle();
+        }
         expect(find.text('critical'), findsOneWidget);
         expect(owner.debugNoticeCount, 1);
         handle.close();

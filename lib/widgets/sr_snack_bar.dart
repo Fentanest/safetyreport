@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/rendering.dart';
 
 import '../theme/sr_colors.dart';
 
@@ -9,7 +10,9 @@ import '../theme/sr_colors.dart';
 // all pending notices outside it and hands over at most one observed attempt.
 // A critical notice completes on user action/close, normal visible timeout, or
 // its declared foreground display exposure; an earlier external loss is replayed.
-// Information may be coalesced or skipped only by its explicit relevance rule.
+// Information may coalesce, expire or be cancelled; stale keyed information
+// is skipped only by its explicit relevance rule. SDK user-close reasons must
+// belong to the notice being acknowledged, not the next SDK current item.
 enum SrSnackKind { info, success, warning, error }
 
 /// 앱 공통 SnackBar(SQ-U23). 오류 SnackBar 가 `srSnackError` 와 `colorScheme.error` 로 갈리고,
@@ -111,12 +114,16 @@ SrSnackHandle showSrSnackOn(
 /// A handle belongs to one app notice, including while it is still waiting.
 /// Closing a waiting native notification must not close an unrelated error.
 class SrSnackHandle {
+  SrSnackHandle._();
   final _finished = Completer<SnackBarClosedReason>();
   late VoidCallback _close;
   Future<SnackBarClosedReason> get closed => _finished.future;
   void close() => _close();
   void _finish(SnackBarClosedReason reason) {
-    if (!_finished.isCompleted) _finished.complete(reason);
+    if (!_finished.isCompleted) {
+      _close = () {};
+      _finished.complete(reason);
+    }
   }
 }
 
@@ -157,10 +164,14 @@ class _Notice {
   final SnackBar snack;
   final bool urgent;
   final bool forceFront;
+  bool wasPresented = false;
+  bool actionInvoked = false;
   final String? infoKey;
   final bool Function()? isInfoRelevant;
-  final handle = SrSnackHandle();
+  final handle = SrSnackHandle._();
   Duration exposure = Duration.zero;
+  List<Object>? failedSurface;
+  int? failedInput;
 }
 
 /// An app owns one queue across changes of its root ScaffoldMessenger.
@@ -237,49 +248,209 @@ class _Attempt {
   Duration? visibleSince;
   SnackBarClosedReason? sdkClosedReason;
   bool cancelled = false;
+  SnackBarClosedReason? cancelReason;
   bool unverifiedHandoff = false;
+  final probes = <_NoticePaint>{};
+  Duration? lastPaintFrame;
 }
 
 class _Presence extends StatelessWidget {
-  const _Presence({required this.token, required this.child});
-  final Object token;
+  const _Presence({required this.attempt, required this.child});
+  final _Attempt attempt;
   final Widget child;
+  Object get token => attempt.token;
   @override
-  Widget build(BuildContext context) => child;
+  Widget build(BuildContext context) => _PaintMarker(
+    attempt: attempt,
+    animation: context.findAncestorWidgetOfExactType<SnackBar>()?.animation,
+    child: child,
+  );
+}
+
+class _PaintMarker extends SingleChildRenderObjectWidget {
+  const _PaintMarker({
+    required this.attempt,
+    required this.animation,
+    required super.child,
+  });
+  final _Attempt attempt;
+  final Animation<double>? animation;
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _NoticePaint(attempt, animation);
+  @override
+  void updateRenderObject(BuildContext context, _NoticePaint renderObject) =>
+      renderObject.update(attempt, animation);
+}
+
+/// Direct evidence, not a prediction from widget/semantic presence. A small
+/// retained layer keeps composition callbacks working even without repaint.
+class _NoticePaint extends RenderProxyBox {
+  _NoticePaint(this.attempt, this.animation) {
+    attempt.probes.add(this);
+  }
+  _Attempt attempt;
+  Animation<double>? animation;
+  bool _painted = false;
+  Duration? _composedAt;
+  Layer? _observedLayer;
+  VoidCallback? _cancelComposition;
+  @override
+  bool get isRepaintBoundary => true;
+
+  void update(_Attempt next, Animation<double>? nextAnimation) {
+    if (!identical(attempt, next)) {
+      attempt.probes.remove(this);
+      attempt = next;
+      attempt.probes.add(this);
+      _painted = false;
+      _composedAt = null;
+      markNeedsPaint();
+    }
+    animation = nextAnimation;
+  }
+
+  bool evidenceAt(Duration frame) =>
+      attached &&
+      _painted &&
+      _composedAt == frame &&
+      animation?.isCompleted == true;
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    super.paint(context, offset);
+    _painted = true;
+    attempt.lastPaintFrame =
+        WidgetsBinding.instance.currentSystemFrameTimeStamp;
+    if (!identical(_observedLayer, layer)) {
+      _cancelComposition?.call();
+      _observedLayer = layer;
+      _cancelComposition = layer?.addCompositionCallback((composed) {
+        var visible = _painted && composed.attached && hasSize && !size.isEmpty;
+        for (
+          Layer? ancestor = composed;
+          visible && ancestor != null;
+          ancestor = ancestor.parent
+        ) {
+          if (ancestor is OpacityLayer && ancestor.alpha == 0) visible = false;
+          final clip = ancestor.describeClipBounds();
+          if (clip != null && clip.isEmpty) visible = false;
+        }
+        _composedAt = visible
+            ? WidgetsBinding.instance.currentSystemFrameTimeStamp
+            : null;
+        if (visible &&
+            (WidgetsBinding.instance.lifecycleState == null ||
+                WidgetsBinding.instance.lifecycleState ==
+                    AppLifecycleState.resumed)) {
+          attempt.notice.wasPresented = true;
+        }
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _cancelComposition?.call();
+    _cancelComposition = null;
+    attempt.probes.remove(this);
+    super.dispose();
+  }
+}
+
+bool _sameSurface(List<Object> previous, List<Object> current) {
+  if (previous.length != current.length) return false;
+  for (var i = 0; i < previous.length; i++) {
+    final before = previous[i];
+    final after = current[i];
+    if (before is Size && after is Size) {
+      if (before != after) return false;
+    } else if (!identical(before, after)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 class _Surface {
   bool hasScaffold = false;
   final bars = <Object?>[];
-  final fullyVisible = <Object>{};
+  final revision = <Object>[];
+
   bool hasBarExcept(Set<Object> ignored) =>
       bars.any((token) => !ignored.contains(token));
 }
 
-/// Observe only this messenger's active subtree. No SDK private queue/state is
-/// read. Offstage routes and nested messengers are different display surfaces.
+/// Read only this messenger's notice subtree. Render ancestry determines whether
+/// a surface is painted, including Overlay's retained opaque-route children.
+/// Overlay's public semantic child visitor is used only at Overlay render roots
+/// (not through arbitrary ExcludeSemantics widgets).
 _Surface _surface(ScaffoldMessengerState messenger) {
   final result = _Surface();
   if (!messenger.mounted) return result;
+  final overlayChildren = <RenderObject, Set<RenderObject>>{};
+  void registerOverlay(Element element) {
+    if (element.widget is! Overlay) return;
+    final render = element.findRenderObject();
+    if (render == null) return;
+    final onstage = <RenderObject>{};
+    render.visitChildrenForSemantics(onstage.add);
+    overlayChildren[render] = onstage;
+  }
+
+  // A nested messenger may itself live inside an Overlay entry. Inspect only
+  // its render ancestry; never collect another messenger's notices.
+  messenger.context.visitAncestorElements((element) {
+    registerOverlay(element);
+    return true;
+  });
+  bool painted(Element element) {
+    final render = element.findRenderObject();
+    if (render == null || !render.attached) return false;
+    if (render is RenderBox && (!render.hasSize || render.size.isEmpty)) {
+      return false;
+    }
+    var child = render;
+    while (child.parent != null) {
+      final parent = child.parent!;
+      if (!parent.paintsChild(child)) return false;
+      final onstage = overlayChildren[parent];
+      if (onstage != null && !onstage.contains(child)) return false;
+      final clip = parent.describeApproximatePaintClip(child);
+      if (clip != null && clip.isEmpty) return false;
+      child = parent;
+    }
+    return true;
+  }
+
   void visit(Element element) {
     final widget = element.widget;
     if (widget is ScaffoldMessenger ||
         (widget is Offstage && widget.offstage)) {
       return;
     }
+    registerOverlay(element);
     if (widget is Scaffold) {
-      final route = ModalRoute.of(element);
-      if (route != null && !route.isCurrent) return;
+      if (!painted(element)) return;
       result.hasScaffold = true;
+      result.revision.add(element);
+      final geometry = element.findRenderObject();
+      if (geometry is RenderBox && geometry.hasSize) {
+        result.revision.add(geometry.size);
+      }
+      element.visitAncestorElements((ancestor) {
+        if (identical(ancestor, messenger.context)) return false;
+        if (ancestor.widget is RenderObjectWidget) {
+          result.revision.add(ancestor.widget);
+        }
+        return true;
+      });
     }
     if (widget is SnackBar) {
       Object? token;
       void identify(Element child) {
         if (child.widget case _Presence(token: final found)) {
           token = found;
-          if (widget.animation?.isCompleted == true) {
-            result.fullyVisible.add(found);
-          }
         }
         child.visitChildElements(identify);
       }
@@ -295,9 +466,13 @@ _Surface _surface(ScaffoldMessengerState messenger) {
   return result;
 }
 
-SnackBar _observed(SnackBar source, Object token) => SnackBar(
+SnackBar _observed(
+  SnackBar source,
+  _Attempt attempt,
+  void Function(VoidCallback) onAction,
+) => SnackBar(
   key: source.key,
-  content: _Presence(token: token, child: source.content),
+  content: _Presence(attempt: attempt, child: source.content),
   backgroundColor: source.backgroundColor,
   elevation: source.elevation,
   margin: source.margin,
@@ -306,7 +481,17 @@ SnackBar _observed(SnackBar source, Object token) => SnackBar(
   shape: source.shape,
   hitTestBehavior: source.hitTestBehavior,
   behavior: source.behavior,
-  action: source.action,
+  action: source.action == null
+      ? null
+      : SnackBarAction(
+          key: source.action!.key,
+          label: source.action!.label,
+          textColor: source.action!.textColor,
+          disabledTextColor: source.action!.disabledTextColor,
+          backgroundColor: source.action!.backgroundColor,
+          disabledBackgroundColor: source.action!.disabledBackgroundColor,
+          onPressed: () => onAction(source.action!.onPressed),
+        ),
   actionOverflowThreshold: source.actionOverflowThreshold,
   showCloseIcon: source.showCloseIcon,
   closeIconColor: source.closeIconColor,
@@ -329,6 +514,8 @@ class _SnackQueue with WidgetsBindingObserver {
   final _retiredTokens = <Object>{};
   int? _frameCallback;
   bool _postFramePending = false;
+  int _inputEpoch = 0;
+  int _actionDepth = 0;
   bool get _foreground =>
       WidgetsBinding.instance.lifecycleState == null ||
       WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
@@ -344,6 +531,7 @@ class _SnackQueue with WidgetsBindingObserver {
       _messenger = messenger;
     }
     _queues[messenger] = this;
+    _inputEpoch++;
     _syncObservation();
   }
 
@@ -390,6 +578,7 @@ class _SnackQueue with WidgetsBindingObserver {
       notice.handle._finish(SnackBarClosedReason.remove);
       return notice.handle;
     }
+    _inputEpoch++;
     final previous = infoKey == null
         ? -1
         : _pending.indexWhere((n) => !n.urgent && n.infoKey == infoKey);
@@ -443,14 +632,16 @@ class _SnackQueue with WidgetsBindingObserver {
       return;
     }
     final phase = WidgetsBinding.instance.schedulerPhase;
-    if (phase != SchedulerPhase.idle &&
-        phase != SchedulerPhase.postFrameCallbacks) {
+    if (_actionDepth > 0 ||
+        (phase != SchedulerPhase.idle &&
+            phase != SchedulerPhase.postFrameCallbacks)) {
       // Screen.dispose/read callbacks can cancel a handle while Flutter is
       // finalizing its tree. Record that decision now; inspect/mutate only at
       // the already-observed frame boundary.
       _exposure(attempt, visible: false);
       if (!redisplay) {
         attempt.cancelled = true;
+        attempt.cancelReason = reason;
         attempt.notice.handle._finish(reason);
       }
       return;
@@ -463,6 +654,7 @@ class _SnackQueue with WidgetsBindingObserver {
       _exposure(attempt, visible: false);
       if (!redisplay) {
         attempt.cancelled = true;
+        attempt.cancelReason = reason;
         attempt.notice.handle._finish(reason);
       }
       return;
@@ -488,7 +680,11 @@ class _SnackQueue with WidgetsBindingObserver {
   }
 
   void _drain({bool afterFrame = false, Set<Object> ignored = const {}}) {
-    if (_disposed || _current != null || _pending.isEmpty || !_foreground) {
+    if (_disposed ||
+        _actionDepth > 0 ||
+        _current != null ||
+        _pending.isEmpty ||
+        !_foreground) {
       return;
     }
     final messenger = _messenger;
@@ -505,16 +701,32 @@ class _SnackQueue with WidgetsBindingObserver {
       return;
     }
     while (_pending.isNotEmpty) {
-      final notice = _pending.removeAt(0);
+      final notice = _pending.first;
       if (!notice.urgent && notice.isInfoRelevant?.call() == false) {
+        _pending.removeAt(0);
         notice.handle._finish(SnackBarClosedReason.remove);
         continue;
       }
+      final failed = notice.failedSurface;
+      if (notice.failedInput == _inputEpoch &&
+          failed != null &&
+          _sameSurface(failed, surface.revision)) {
+        return; // No blind repaint loop on an unproven, unchanged surface.
+      }
+      _pending.removeAt(0);
+      notice.failedSurface = null;
+      notice.failedInput = null;
       final attempt = _Attempt(notice)
         ..unverifiedHandoff = WidgetsBinding.instance.hasScheduledFrame;
       _current = attempt;
       messenger
-          .showSnackBar(_observed(notice.snack, attempt.token))
+          .showSnackBar(
+            _observed(
+              notice.snack,
+              attempt,
+              (callback) => _runAction(attempt, callback),
+            ),
+          )
           .closed
           .then((reason) {
             if (_disposed || !identical(_current, attempt)) return;
@@ -525,12 +737,44 @@ class _SnackQueue with WidgetsBindingObserver {
     }
   }
 
+  void _runAction(_Attempt attempt, VoidCallback callback) {
+    attempt.notice.actionInvoked = true;
+    _actionDepth++;
+    try {
+      callback();
+    } finally {
+      // SDK SnackBarAction calls hideCurrentSnackBar AFTER this callback.
+      // Do not hand it a different current item before that stack unwinds.
+      scheduleMicrotask(() {
+        _actionDepth--;
+        if (_disposed) return;
+        final current = _current;
+        if (_actionDepth == 0 && current?.cancelled == true) {
+          _interrupt(
+            current!,
+            current.cancelReason ?? SnackBarClosedReason.hide,
+          );
+        }
+        _drain();
+        _syncObservation();
+      });
+    }
+  }
+
   void _exposure(_Attempt attempt, {required bool visible}) {
     final now = WidgetsBinding.instance.currentSystemFrameTimeStamp;
     final since = attempt.visibleSince;
     if (since != null && now >= since) attempt.notice.exposure += now - since;
     attempt.visibleSince = visible && _foreground ? now : null;
   }
+
+  bool _hasDisplayEvidence(_Attempt attempt) =>
+      _foreground &&
+      attempt.probes.any(
+        (probe) => probe.evidenceAt(
+          WidgetsBinding.instance.currentSystemFrameTimeStamp,
+        ),
+      );
 
   void _observe() {
     if (_disposed) return;
@@ -551,9 +795,23 @@ class _SnackQueue with WidgetsBindingObserver {
     if (attempt != null) {
       final present = surface.bars.contains(attempt.token);
       if (present) attempt.unverifiedHandoff = false;
-      _exposure(attempt, visible: surface.fullyVisible.contains(attempt.token));
-      if (attempt.cancelled && present) {
-        _interrupt(attempt, SnackBarClosedReason.hide);
+      final painted = _hasDisplayEvidence(attempt);
+      final expanded = attempt.probes.any(
+        (probe) => probe.animation?.isCompleted == true,
+      );
+      _exposure(attempt, visible: painted);
+      if (!attempt.cancelled &&
+          present &&
+          expanded &&
+          !painted &&
+          _foreground) {
+        // Preflight is not evidence. Preserve an unpainted attempt, but do not
+        // keep handing it to the same unproven surface and waking the display.
+        attempt.notice.failedSurface = List.of(surface.revision);
+        attempt.notice.failedInput = _inputEpoch;
+        _interrupt(attempt, SnackBarClosedReason.remove, redisplay: true);
+      } else if (attempt.cancelled && present) {
+        _interrupt(attempt, attempt.cancelReason ?? SnackBarClosedReason.hide);
       } else if (attempt.sdkClosedReason != null ||
           (!present && surface.bars.isEmpty)) {
         // A missing marker AND no SDK bar is concrete evidence that this
@@ -561,12 +819,17 @@ class _SnackQueue with WidgetsBindingObserver {
         final reason = attempt.sdkClosedReason ?? SnackBarClosedReason.remove;
         _current = null;
         if (attempt.sdkClosedReason == null) messenger.removeCurrentSnackBar();
-        final userClosed =
+        final userReason =
             reason == SnackBarClosedReason.action ||
             reason == SnackBarClosedReason.dismiss ||
             reason == SnackBarClosedReason.swipe;
+        final userClosed = reason == SnackBarClosedReason.action
+            ? attempt.notice.actionInvoked
+            : userReason && attempt.notice.wasPresented;
         final needsRedisplay =
-            (attempt.notice.urgent || !surface.hasScaffold) &&
+            (attempt.notice.urgent ||
+                !surface.hasScaffold ||
+                (userReason && !userClosed)) &&
             !attempt.cancelled &&
             !userClosed &&
             attempt.notice.exposure < attempt.notice.snack.duration;
@@ -630,7 +893,10 @@ class _SnackQueue with WidgetsBindingObserver {
     if (state != AppLifecycleState.resumed && _current?.notice.urgent == true) {
       _interrupt(_current!, SnackBarClosedReason.remove, redisplay: true);
     }
-    if (state == AppLifecycleState.resumed) _drain();
+    if (state == AppLifecycleState.resumed) {
+      _inputEpoch++;
+      _drain();
+    }
     _syncObservation();
   }
 
