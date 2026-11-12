@@ -1,5 +1,5 @@
 #!/bin/bash
-# One product build/test stage. Caller owns /tmp/ios-heavy.lock and shuts down
+# One merged product build/test stage: S2 auth3 + S5 native copy12. Caller owns /tmp/ios-heavy.lock and shuts down
 # its simulator/releases the lock immediately on exit. Native host/session tests
 # run in their own stages; do not hold this lock while editing or writing docs.
 set -euo pipefail
@@ -24,15 +24,17 @@ fi
 python3 - <<'PY'
 from pathlib import Path
 import subprocess
-assert Path('/tmp/ios-heavy.lock/owner').read_text().startswith('sol-ios-s2')
+assert Path('/tmp/ios-heavy.lock/owner').read_text().strip(), 'acquire a stage lock and record its owner first'
 subprocess.run(['/usr/local/bin/gh','--version'],check=True,capture_output=True,timeout=5)
 PY
 flutter build ios --simulator --debug --no-pub --config-only --target=integration_test/ios_auth_control_host.dart > "$TASK_LOG/configure-product.log" 2>&1
+# New local pod sources need a regenerated source list even if the podspec hash is unchanged.
+(cd ios && pod install --no-repo-update) > "$TASK_LOG/pods-product.log" 2>&1
 python3 - <<'PY'
 import subprocess
 subprocess.run(['/usr/local/bin/gh','--version'],check=True,capture_output=True,timeout=5)
 PY
-SWIFTPM_MAX_CONCURRENT_OPERATIONS=2 xcodebuild -disableAutomaticPackageResolution -skipPackageUpdates -workspace ios/Runner.xcworkspace -scheme Runner -configuration Debug -sdk iphonesimulator -destination "platform=iOS Simulator,id=$TASK_SIM" -jobs 2 -parallel-testing-enabled NO -only-testing:RunnerTests/IOSAuthControlTests "${TASK_SIGNING[@]}" FLUTTER_TARGET=integration_test/ios_auth_control_host.dart COMPILER_INDEX_STORE_ENABLE=NO test > "$TASK_LOG/product-xctest.log" 2>&1
+SWIFTPM_MAX_CONCURRENT_OPERATIONS=2 xcodebuild -disableAutomaticPackageResolution -skipPackageUpdates -workspace ios/Runner.xcworkspace -scheme Runner -configuration Debug -sdk iphonesimulator -destination "platform=iOS Simulator,id=$TASK_SIM" -jobs 2 -parallel-testing-enabled NO -only-testing:RunnerTests/IOSAuthControlTests -only-testing:RunnerTests/IOSDocumentCopyTests "${TASK_SIGNING[@]}" FLUTTER_TARGET=integration_test/ios_auth_control_host.dart COMPILER_INDEX_STORE_ENABLE=NO test > "$TASK_LOG/product-xctest.log" 2>&1
 python3 - <<'PY'
 import subprocess
 subprocess.run(['/usr/local/bin/gh','--version'],check=True,capture_output=True,timeout=5)

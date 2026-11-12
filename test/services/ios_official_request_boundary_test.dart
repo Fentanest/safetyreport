@@ -9,6 +9,7 @@ import 'package:safetyreport/services/safepeople_api_service.dart';
 import 'package:safetyreport/services/safepeople_client_identity.dart';
 import 'package:safetyreport/services/standalone_api_service.dart';
 import 'package:safetyreport/services/server_error_message.dart';
+import 'package:safetyreport/services/db_optimize.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -34,6 +35,26 @@ void main() {
         caught.toString(),
       );
       expect(caught.toString(), '이 기기에서는 안전신문고 연결을 아직 지원하지 않아요.');
+    },
+  );
+  test(
+    'optimization detail tear-off preserves support guidance without a request',
+    () async {
+      var sent = 0;
+      SafepeopleApiService.httpClientFactoryForTest = () =>
+          MockClient((_) async {
+            sent++;
+            return http.Response('{}', 200);
+          });
+      final result = await DbOptimize.fetchEnvelope(
+        'synthetic',
+        attempts: 1,
+        interval: Duration.zero,
+      );
+      expect(result.envelope, isNull);
+      expect(result.outcome, isNot('ok'));
+      expect(result.note, OfficialIosIdentityPending().message);
+      expect(sent, 0);
     },
   );
   test(
