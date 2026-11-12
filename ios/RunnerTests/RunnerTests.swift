@@ -133,3 +133,112 @@ final class RunnerTests: XCTestCase {
   }
 
 }
+
+@MainActor
+final class IOSAuthControlTests: XCTestCase {
+  private var engines: [FlutterEngine] = []
+  private func start(_ name: String) async throws -> FlutterMethodChannel {
+    let engine = FlutterEngine(name:name,project:nil,allowHeadlessExecution:true)
+    XCTAssertTrue(engine.run(withEntrypoint:"iosAuthEngineMain"))
+    GeneratedPluginRegistrant.register(with:engine)
+    engines.append(engine)
+    let channel = FlutterMethodChannel(name:"sr.auth.engine-test",binaryMessenger:engine.binaryMessenger)
+    let ready = expectation(description:"\(name) ready")
+    channel.setMethodCallHandler { call,result in
+      if call.method == "ready" { ready.fulfill(); result(nil) } else { result(FlutterMethodNotImplemented) }
+    }
+    await fulfillment(of:[ready],timeout:30)
+    return channel
+  }
+  private func invoke(_ c: FlutterMethodChannel,_ method: String,_ a: [String:Any] = [:]) async throws -> Any? {
+    try await withCheckedThrowingContinuation { continuation in
+      c.invokeMethod(method,arguments:a) { r in
+        if let error = r as? FlutterError { continuation.resume(throwing:NSError(domain:error.code,code:(error.details as? NSNumber)?.intValue ?? 1,userInfo:[NSLocalizedDescriptionKey:error.message ?? error.code])) }
+        else { continuation.resume(returning:r) }
+      }
+    }
+  }
+  private func control(_ ch: FlutterMethodChannel,_ method: String,_ args: [String:Any]) async throws -> [String:Any] {
+    let r = try await invoke(ch,"control",["method":method,"args":args]); return try XCTUnwrap(r as? [String:Any])
+  }
+  func testControlTwoEnginesAndDetachRetainsProtectedPermit() async throws {
+    defer { for engine in engines { engine.destroyContext() } }
+    let a = try await start("s2-auth-A"), b = try await start("s2-auth-B")
+    let support = try FileManager.default.url(for:.applicationSupportDirectory,in:.userDomainMask,appropriateFor:nil,create:false).appendingPathComponent("community-control")
+    func snapshot() throws -> [String:Data] {
+      guard FileManager.default.fileExists(atPath:support.path) else { return [:] }
+      var r: [String:Data] = [:]
+      for url in try FileManager.default.contentsOfDirectory(at:support,includingPropertiesForKeys:nil) { r[url.lastPathComponent] = try Data(contentsOf:url) }
+      return r
+    }
+    let beforeInvalid = try snapshot()
+    do { _ = try await control(b,"status",["protocol":2]); XCTFail("invalid protocol accepted") }
+    catch { XCTAssertEqual((error as NSError).domain,"Invalid") }
+    XCTAssertEqual(try snapshot(),beforeInvalid,"G0 must not mutate or initialize native files")
+    let common = try await invoke(b,"contract")
+    XCTAssertEqual(common as? Bool,true,"shared Android/iOS contract on product native")
+    let aid = UUID().uuidString.lowercased(), bid = UUID().uuidString.lowercased()
+    let first = try await invoke(a,"latchAcquire",["id":aid])
+    XCTAssertEqual(first as? Bool,true)
+    let blocked = try await invoke(b,"latchAcquire",["id":bid])
+    XCTAssertEqual(blocked as? Bool,false)
+    _ = try await invoke(b,"latchRelease",["id":bid])
+    let stillBlocked = try await invoke(b,"latchAcquire",["id":bid])
+    XCTAssertEqual(stillBlocked as? Bool,false)
+    _ = try await invoke(a,"latchRelease",["id":aid])
+    let next = try await invoke(b,"latchAcquire",["id":bid])
+    XCTAssertEqual(next as? Bool,true)
+    _ = try await invoke(b,"latchRelease",["id":bid])
+    let st = try await control(a,"status",["protocol":1])
+    let sb = try await control(b,"status",["protocol":1])
+    XCTAssertEqual(st["processEpoch"] as? String,sb["processEpoch"] as? String)
+    XCTAssertNotEqual(st["engineId"] as? String,sb["engineId"] as? String)
+    func args(_ values: [String:Any] = [:], bootstrap: Bool = false) -> [String:Any] {
+      var a: [String:Any] = ["protocol":1,"requestId":UUID().uuidString.lowercased()]
+      if !bootstrap { a["ledgerEpoch"] = st["ledgerEpoch"]; a["processEpoch"] = st["processEpoch"] }
+      a.merge(values) { _,new in new }; return a
+    }
+    let db = st["boundDbUuid"] as? String ?? UUID().uuidString.lowercased()
+    if st["code"] as? String == "Recovering" {
+      let boot = try await control(a,"beginBootstrap",args(bootstrap:true))
+      let verified = try await control(a,"bootstrapDbVerified",args(["capability":boot["capability"]!,"dbUuid":db]))
+      XCTAssertEqual(verified["code"] as? String,"Ready")
+    }
+    let stop = try await control(a,"acquireStop",args(["ownerId":"s2-xctest","ttlMs":1000]))
+    let begin = try await control(a,"beginProtected",args(["barrierId":stop["barrierId"]!,"ownerId":"s2-xctest","generation":stop["generation"]!,"dbUuid":db,"kind":"personal_destructive"]))
+    let request = args(["permitId":begin["permitId"]!])
+    let entered = try await control(a,"enterProtected",request)
+    XCTAssertEqual(entered["grant"] as? Bool,true)
+    let replay = try await control(a,"enterProtected",request)
+    XCTAssertEqual(replay["grant"] as? Bool,false); XCTAssertEqual(replay["replayed"] as? Bool,true)
+    engines.removeFirst().destroyContext()
+    try await Task.sleep(nanoseconds:1_100_000_000)
+    let takeover = try await control(b,"acquireStop",args(["ownerId":"s2-B","ttlMs":30000]))
+    XCTAssertEqual(takeover["code"] as? String,"Busy","engine destruction/TTL cannot close actual callback obligation")
+
+  }
+  func testKeychainOriginalLifecycle() async throws {
+    defer { for engine in engines { engine.destroyContext() } }
+    let b = try await start("s2-keychain")
+    let value = try await invoke(b,"keychain")
+    XCTAssertEqual(value as? Bool,true)
+  }
+  func testWriterActualKeychainCallbackLifetimeAndDetach() async throws {
+    defer { for engine in engines { engine.destroyContext() } }
+    let a = try await start("s2-writer-A"), b = try await start("s2-writer-B")
+    let id = UUID().uuidString.lowercased()
+    _ = try await invoke(a,"holdWriter")
+    let held = try await invoke(b,"latchAcquire",["id":id])
+    XCTAssertEqual(held as? Bool,false,"observer returned, actual callback still holds writer")
+    _ = try await invoke(a,"releaseWriter")
+    let next = try await invoke(b,"latchAcquire",["id":id])
+    XCTAssertEqual(next as? Bool,true,"actual callback completion releases writer")
+    _ = try await invoke(b,"latchRelease",["id":id])
+    _ = try await invoke(a,"holdWriter")
+    engines.removeFirst().destroyContext()
+    let detached = try await invoke(b,"latchAcquire",["id":id])
+    XCTAssertEqual(detached as? Bool,false,"detach cannot release callback's non-expiring fence")
+    _ = try await invoke(b,"cleanupWriterProbe")
+  }
+
+}

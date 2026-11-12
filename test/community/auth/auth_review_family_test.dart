@@ -392,7 +392,7 @@ void main() {
       expect((await f.fence.readAuthority())!.phase, AuthPhase.loggedOut);
     },
   );
-  for (final platform in [TargetPlatform.iOS, TargetPlatform.linux]) {
+  for (final platform in [TargetPlatform.macOS, TargetPlatform.linux]) {
     test(
       'P3-1 $platform explicitly unsupported; no MethodChannel/credential effect',
       () async {

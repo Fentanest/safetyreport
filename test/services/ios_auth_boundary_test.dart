@@ -37,7 +37,6 @@ void main() {
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     for (final name in [
-      campaignControlChannelName,
       'com.fentanest.mysafetyreport/permissions',
       'com.fentanest.mysafetyreport/attestation',
     ]) {
@@ -49,10 +48,6 @@ void main() {
         () => messenger.setMockMethodCallHandler(MethodChannel(name), null),
       );
     }
-    expect(
-      () => methodChannelInvoker()('status', {}),
-      throwsA(isA<ControlError>()),
-    );
     await expectLater(
       NativeWorkScheduler.ensureStatusCheck(),
       throwsUnsupportedError,
@@ -65,6 +60,28 @@ void main() {
     await NativeCallRouter.instance.start();
     expect(await CommunityDeviceLabel.read(), '이 기기');
     expect(calls, isEmpty);
+  });
+
+  test('iOS control uses its native contract channel', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      const MethodChannel(campaignControlChannelName),
+      (call) async {
+        expect(call.method, 'status');
+        return {'code': 'Recovering', 'grant': false};
+      },
+    );
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(
+        const MethodChannel(campaignControlChannelName),
+        null,
+      ),
+    );
+    expect(
+      (await methodChannelInvoker()('status', {'protocol': 1}))?['code'],
+      'Recovering',
+    );
   });
 
   test('iOS does not reuse Android official app identity', () async {

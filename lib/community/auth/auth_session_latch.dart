@@ -12,7 +12,9 @@ final class AuthSessionWriterLatch {
   Future<T> run<T>(Future<T> Function() body) async {
     AuthCommitFence.requireOutsideSql();
     _require(
-      !kIsWeb && defaultTargetPlatform == TargetPlatform.android,
+      !kIsWeb &&
+          (defaultTargetPlatform == TargetPlatform.android ||
+              defaultTargetPlatform == TargetPlatform.iOS),
       'session_latch_unsupported_platform',
     );
     final existing = Zone.current[_zone];

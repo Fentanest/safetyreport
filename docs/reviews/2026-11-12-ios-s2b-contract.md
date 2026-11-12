@@ -40,3 +40,8 @@
 writer latch는 DB와 다른 파일의 비만료 OS lock이다. lease_id는 callback 소유권이며 observer timeout/stop TTL과 무관하다. 같은 callback zone만 재진입한다. 실제 finally에서만 release, detach는 release하지 않는다. 여러 engine에서 공용 registry+OS lock, process death에서만 OS가 자동 해제한다. iOS 대응: 별도 native fence, fd/path inode 검증, S1 C IO/lock 사용. 제품 attestation의 나머지 미구현 메서드는 명시 Unsupported이며 가짜 기기 grant를 만들지 않는다.
 
 공식 iOS 요청 식별정보는 이번 변경 범위 밖이며 앞 세션의 지원 대기를 유지한다.
+
+
+## 구현 후 대조
+
+최종 대응은 `CampaignLedger.swift`(상태·receipt·G0·engine), `CampaignDurableStore.swift`(프로세스 owner·단일 snapshot의 S1 durable IO), `SessionOperationFence.swift`(독립 비만료 OS writer lock), `CommunityAttestationPlugin.swift`(공용 native queue·engine attach/detach)에 있다. 위 표의 손상 제어 DB 격리는 iOS의 **단일 snapshot 원본 보존 후 재생성**으로 대응했다. 미래 schema/상태 의미 오류는 새 원장으로 바꾸지 않고 Fault다. 원래 Android SQLite trigger·WorkManager 내부 fixture를 Swift에서 실행했다는 뜻이 아니다. 같은 공개 채널 단언은 `test/support/native_campaign_contract.dart`를 Mac Swift와 제품 iOS에서 실행했다. 최종 시험/한계는 S2 인증 검수 문서의 S2B 절을 따른다.
