@@ -84,11 +84,12 @@ void main() {
     ('timeout', 408, false, false, '서버 응답이 늦어요. 다시 시도해 주세요.'),
     ('server_error', 503, false, false, '지금은 서버에 연결하기 어려워요. 잠시 뒤 다시 시도해 주세요.'),
     ('busy', 503, true, false, '지금은 서버에 연결하기 어려워요. 잠시 뒤 다시 시도해 주세요.'),
+    ('rate_limited', 429, false, false, '요청이 너무 많아요. 잠시 뒤 다시 시도해 주세요.'),
     ('rate_limited', 429, true, false, '요청이 너무 많아요. 잠시 뒤 다시 시도해 주세요.'),
     ('server_error', 503, false, true, '지금은 서버에 연결하기 어려워요. 잠시 뒤 다시 시도해 주세요.'),
   ]) {
     testWidgets(
-      '$code keeps reports open (owned=$owned) until connection retry succeeds',
+      '$code keeps reports open (owned=$owned, rebind=$rebind) until connection retry succeeds',
       (tester) async {
         if (owned) {
           await tester.runAsync(

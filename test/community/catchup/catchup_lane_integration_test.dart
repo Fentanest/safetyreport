@@ -43,9 +43,9 @@ IssuedUploadSession sessionFor(String grant) => IssuedUploadSession.fromJson({
 });
 
 void main() {
-  test(
-    '재동의 → rebind → board → 실제 lane 전송 → takeover → a2 namespace 전송',
-    () async {
+  for (final preserveBoundary in [true, false]) {
+    test('재동의 → rebind → board → 실제 lane 전송 → takeover → a2 namespace 전송 '
+        '(frozen boundary=$preserveBoundary)', () async {
       final lane = await fixture.openLane();
       final store = lane.store;
       final owner = lane.key.accountId;
@@ -124,89 +124,124 @@ void main() {
         ),
       );
 
-      Future<CampaignSendResult> sendSlice(String grant, List items, int attempt) =>
-          laneBody(
-            (session) => runCampaignLane(
-              writeRunner: session.write,
-              key: lane.key,
-              status: directive.status,
-              liveAdvertisement: const {
-                'ingest': {
-                  'contracts': [3],
-                },
-              },
-              isStaging: false,
-              listItems: () => items.cast(),
-              now: DateTime.now().toUtc().add(Duration(minutes: 16 * attempt)),
-              sessionFactory: () async => sessionFor(grant),
-              sign: (bytes) async => fixture.fakeDer(),
-              sequenceAllocator: () async => ++sequence,
-              loadRaw: (_) async =>
-                  RawSnapshotLoad(RawSnapshotState.ready, lane.snapshot),
-              store: store,
-              httpClient: lane.counting,
-              token: ({rejected}) async => 'tok-test',
-              sessionOwner: () async => owner,
-              sessionLoginEpoch: () async => 'e1',
-              current: () async => true,
-            ),
-          );
-
-    var snapshotRead = false;
-    Future<CampaignSendResult> send(
-      String grant,
-      List items,
-      int attempt,
-    ) async {
-      final start = lane.requests.length;
-      final partial = await sendSlice(grant, items, attempt * 2);
-      expect(partial.decision, CampaignSendDecision.budgetExhausted);
-      // D88/D90: 4 budgeted requests (default maxRequests unchanged) + the one
-      // uncounted own-snapshot read of the FIRST slice (applied afterwards).
-      expect(lane.requests.length - start, snapshotRead ? 4 : 5);
-      snapshotRead = true;
-      final fixed = (await CampaignStore(
-        store.db,
-      ).loadRun(lane.key))!.checkpoint;
-      expect(fixed['commit_acked'], isNot(true));
-      final evidence = await store.db.rawQuery(
-        "SELECT scope,key,value FROM v3_client_state WHERE key LIKE 'ack:%' OR key LIKE 'receipt:%' ORDER BY scope,key",
-      );
-      expect(evidence, isNotEmpty);
-      final next = lane.requests.length;
-      final complete = await sendSlice(grant, items, attempt * 2 + 1);
-      expect(complete.committed, isTrue);
-      final live = (await CampaignStore(
-        store.db,
-      ).loadRun(lane.key))!.checkpoint;
-      for (final k in [
-        'run_id',
-        'manifest_version',
-        'manifest_sha256',
-        'page_shas',
-        'page_request_ids',
-        'commit_request_id',
-        'reserved_sequences',
-      ]) {
-        expect(live[k], fixed[k], reason: 'same frozen commit $k');
-      }
-      expect(
-        await store.db.rawQuery(
-          "SELECT scope,key,value FROM v3_client_state WHERE key LIKE 'ack:%' OR key LIKE 'receipt:%' ORDER BY scope,key",
+      Future<CampaignSendResult> sendSlice(
+        String grant,
+        List items,
+        int attempt,
+      ) => laneBody(
+        (session) => runCampaignLane(
+          writeRunner: session.write,
+          key: lane.key,
+          status: directive.status,
+          liveAdvertisement: const {
+            'ingest': {
+              'contracts': [3],
+            },
+          },
+          isStaging: false,
+          listItems: () => items.cast(),
+          now: DateTime.now().toUtc().add(Duration(minutes: 16 * attempt)),
+          // Warm status saves one request on takeover. One variant keeps
+          // the frozen-commit boundary; the other keeps the default cap.
+          budget: preserveBoundary && attempt >= 2
+              ? const CampaignSliceBudget(maxRequests: 3)
+              : null,
+          sessionFactory: () async => sessionFor(grant),
+          sign: (bytes) async => fixture.fakeDer(),
+          sequenceAllocator: () async => ++sequence,
+          loadRaw: (_) async =>
+              RawSnapshotLoad(RawSnapshotState.ready, lane.snapshot),
+          store: store,
+          httpClient: lane.counting,
+          token: ({rejected}) async => 'tok-test',
+          sessionOwner: () async => owner,
+          sessionLoginEpoch: () async => 'e1',
+          current: () async => true,
         ),
-        evidence,
       );
-      final requests = lane.requests.skip(next).toList();
-      expect(requests, hasLength(1));
-      expect(requests.single.url.path, endsWith('/campaign/manifest/commit'));
-      expect(
-        fixture.decodeBody(requests.single)['request_id'],
-        fixed['commit_request_id'],
-      );
-      return complete;
-    }
 
-    // 재동의 1: 옛 grant 행(rev 1) → 새 grant 로 rebind
+      var snapshotRead = false;
+      Future<CampaignSendResult> send(
+        String grant,
+        List items,
+        int attempt,
+      ) async {
+        final start = lane.requests.length;
+        final partial = await sendSlice(grant, items, attempt * 2);
+        final requestsInSlice = lane.requests.skip(start).toList();
+        final control = requestsInSlice.where(
+          (r) => r.url.path.endsWith('/community-ingest-v3/ownership-status'),
+        );
+        final business = requestsInSlice.where(
+          (r) => !r.url.path.endsWith('/community-ingest-v3/ownership-status'),
+        );
+        final maxRequests = preserveBoundary && snapshotRead ? 3 : 4;
+        // D88/D90 retain the business cap; D100 separately caps own-snapshot
+        // reads at eight (total <= maxRequests + 8). A cache hit spends no wire
+        // request, so takeover can finish in the unchanged default slice.
+        expect(business, hasLength(maxRequests));
+        expect(control, hasLength(snapshotRead ? 0 : 1));
+        expect(requestsInSlice.length, lessThanOrEqualTo(maxRequests + 8));
+        expect(
+          business.where(
+            (r) => r.url.path.endsWith('/community-account/status'),
+          ),
+          hasLength(snapshotRead ? 0 : 1),
+        );
+        final finishesInSlice = snapshotRead && !preserveBoundary;
+        snapshotRead = true;
+        if (finishesInSlice) {
+          expect(partial.decision, CampaignSendDecision.sent);
+          expect(partial.committed, isTrue);
+          expect(
+            requestsInSlice.last.url.path,
+            endsWith('/campaign/manifest/commit'),
+          );
+          return partial;
+        }
+        expect(partial.decision, CampaignSendDecision.budgetExhausted);
+        final fixed = (await CampaignStore(
+          store.db,
+        ).loadRun(lane.key))!.checkpoint;
+        expect(fixed['commit_acked'], isNot(true));
+        final evidence = await store.db.rawQuery(
+          "SELECT scope,key,value FROM v3_client_state WHERE key LIKE 'ack:%' OR key LIKE 'receipt:%' ORDER BY scope,key",
+        );
+        expect(evidence, isNotEmpty);
+        final next = lane.requests.length;
+        final complete = await sendSlice(grant, items, attempt * 2 + 1);
+        expect(complete.committed, isTrue);
+        final live = (await CampaignStore(
+          store.db,
+        ).loadRun(lane.key))!.checkpoint;
+        for (final k in [
+          'run_id',
+          'manifest_version',
+          'manifest_sha256',
+          'page_shas',
+          'page_request_ids',
+          'commit_request_id',
+          'reserved_sequences',
+        ]) {
+          expect(live[k], fixed[k], reason: 'same frozen commit $k');
+        }
+        expect(
+          await store.db.rawQuery(
+            "SELECT scope,key,value FROM v3_client_state WHERE key LIKE 'ack:%' OR key LIKE 'receipt:%' ORDER BY scope,key",
+          ),
+          evidence,
+        );
+        final requests = lane.requests.skip(next).toList();
+        expect(requests, hasLength(1));
+        expect(requests.single.url.path, endsWith('/campaign/manifest/commit'));
+        expect(
+          fixture.decodeBody(requests.single)['request_id'],
+          fixed['commit_request_id'],
+        );
+        return complete;
+      }
+
+      // 재동의 1: 옛 grant 행(rev 1) → 새 grant 로 rebind
       await reconsent('77777777-7777-4777-8777-777777777777');
       final r1 = await runEngine(directive);
       expect(r1.trace, containsAllInOrder(['X1', 'X2', 'X3']), reason: '$r1');
@@ -284,8 +319,8 @@ void main() {
       );
       expect(await store.db.query('outbox'), isEmpty);
       expect(await store.db.query('report_latest'), isEmpty);
-    },
-  );
+    });
+  }
 }
 
 class CampaignStoreFacade {
