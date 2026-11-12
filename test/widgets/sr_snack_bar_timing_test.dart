@@ -58,4 +58,26 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('queued info'), findsOneWidget);
   });
+
+  testWidgets(
+    'explicit replacement interrupts an error and retains pending notices',
+    (tester) async {
+      await mount(tester);
+      showSrSnack(context, 'first error', kind: SrSnackKind.error);
+      await tester.pumpAndSettle();
+      showSrSnack(context, 'second error', kind: SrSnackKind.error);
+      showSrSnack(context, 'pending information');
+      showSrSnack(context, 'explicit replacement', hideCurrent: true);
+      await tester.pumpAndSettle();
+      expect(find.text('first error'), findsNothing);
+      expect(find.text('explicit replacement'), findsOneWidget);
+      expect(find.text('second error'), findsNothing);
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(find.text('second error'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(find.text('pending information'), findsOneWidget);
+    },
+  );
 }

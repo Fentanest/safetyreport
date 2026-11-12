@@ -43,7 +43,8 @@ SnackBar srSnackBar(
 
 /// [context] 의 ScaffoldMessenger 에 [srSnackBar] 를 띄운다. messenger 가 없으면 아무것도 하지 않는다.
 /// 오류·경고는 정보 안내보다 먼저 표시한다. 오류·경고끼리는 도착 순서를 지킨다.
-/// [hideCurrent] 는 앞의 정보 안내를 닫고 새 안내를 표시한다.
+/// [hideCurrent] 가 참이면 현재 안내(오류 포함)를 명시적으로 교체한다.
+/// 대기 중인 안내는 지우지 않고 새 안내 뒤에 이어 표시한다.
 void showSrSnack(
   BuildContext context,
   String message, {
@@ -85,7 +86,7 @@ void showSrSnackOn(
       icon: icon,
     ),
     urgent: kind == SrSnackKind.error || kind == SrSnackKind.warning,
-    replaceInfo: hideCurrent,
+    replaceCurrent: hideCurrent,
   );
 }
 
@@ -99,15 +100,21 @@ class _SnackQueue {
   final _pending = <({SnackBar snack, bool urgent})>[];
   ({SnackBar snack, bool urgent})? _current;
 
-  void add(SnackBar snack, {required bool urgent, required bool replaceInfo}) {
+  void add(
+    SnackBar snack, {
+    required bool urgent,
+    required bool replaceCurrent,
+  }) {
     final notice = (snack: snack, urgent: urgent);
-    if (urgent) {
+    if (replaceCurrent) {
+      _pending.insert(0, notice);
+    } else if (urgent) {
       final firstInfo = _pending.indexWhere((n) => !n.urgent);
       _pending.insert(firstInfo < 0 ? _pending.length : firstInfo, notice);
     } else {
       _pending.add(notice);
     }
-    if (_current != null && !_current!.urgent && (urgent || replaceInfo)) {
+    if (_current != null && (replaceCurrent || (!_current!.urgent && urgent))) {
       // Close without an exit animation: a refusal must be visible now.
       messenger.removeCurrentSnackBar();
     }
