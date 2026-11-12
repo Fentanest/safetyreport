@@ -41,6 +41,10 @@ class OfficialIosTransport {
   static StreamSubscription<dynamic>? _subscription;
   static Completer<void>? _ready;
   static int _next = 0;
+
+  /// cancelAll마다 올라간다. 이전 세대에 시작한 요청은 등록 직전에 거절해,
+  /// 취소 호출 뒤에 뒤늦게 네이티브로 나가는 요청이 없게 한다.
+  static int _cancelEpoch = 0;
   static final _tasks = <int, _IosTask>{};
 
   static Future<void> _listen() async {
@@ -107,6 +111,7 @@ class OfficialIosTransport {
   }
 
   static Future<void> cancelAll() async {
+    _cancelEpoch++;
     await Future.wait(_tasks.values.toList().map((t) => t.cancel()));
   }
 
@@ -129,6 +134,7 @@ class OfficialIosClient extends http.BaseClient {
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     if (_closed) throw const OfficialIosTransportException('cancelled');
+    final epoch = OfficialIosTransport._cancelEpoch;
     if (request.url.scheme != 'https' ||
         request.url.userInfo.isNotEmpty ||
         !['GET', 'POST'].contains(request.method)) {
@@ -153,7 +159,9 @@ class OfficialIosClient extends http.BaseClient {
     if (aborted) throw const OfficialIosTransportException('cancelled');
     await OfficialIosTransport._listen();
     if (aborted) throw const OfficialIosTransportException('cancelled');
-    if (_closed) throw const OfficialIosTransportException('cancelled');
+    if (_closed || epoch != OfficialIosTransport._cancelEpoch) {
+      throw const OfficialIosTransportException('cancelled');
+    }
     final task = _IosTask(OfficialIosTransport._next++);
     activeTask = task;
     _owned.add(task);

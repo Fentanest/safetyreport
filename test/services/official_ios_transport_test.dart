@@ -109,6 +109,38 @@ void main() {
     },
   );
 
+  test(
+    'a request still starting when cancelAll runs is rejected before native start',
+    () async {
+      final client = OfficialIosClient();
+      // send() is mid-flight (before its task is registered) when the cancel runs.
+      final pending = client.send(request());
+      final failure = expectLater(
+        pending,
+        throwsA(
+          isA<OfficialIosTransportException>().having(
+            (e) => e.code,
+            'code',
+            'cancelled',
+          ),
+        ),
+      );
+      await OfficialIosTransport.cancelAll();
+      await failure;
+      expect(starts, isEmpty, reason: 'must not start after the cancel');
+      // A request begun after the cancel is a new operation and starts normally.
+      final next = client.send(request());
+      await waitStarts(1);
+      await headers(starts.single['id'] as int);
+      await (await next).stream.drain<void>().timeout(
+        const Duration(milliseconds: 1),
+        onTimeout: () {},
+      );
+      await done(starts.single['id'] as int);
+      await client.closeAndWait();
+    },
+  );
+
   test('header timeout close waits for native completion ACK', () async {
     final client = OfficialIosClient();
     final pending = client.send(request());

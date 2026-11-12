@@ -214,7 +214,12 @@ class StandaloneAuthService {
 
   static Future<void> _iosDrain = Future<void>.value();
   static void invalidateOperations() {
-    if (isIosApp) _iosDrain = OfficialIosTransport.cancelAll();
+    if (isIosApp) {
+      _iosDrain = OfficialIosTransport.cancelAll();
+      // 다음 로그인·범위 확인이 이 Future를 기다리며 오류를 그대로 받는다. 기다리는 쪽이 아직
+      // 없을 때 처리되지 않은 오류가 되지 않게 관찰만 해 둔다(오류를 지우지 않는다).
+      unawaited(_iosDrain.then<void>((_) {}, onError: (Object _) {}));
+    }
     _credentialGeneration++;
     _reloginInFlight = null;
     for (final client in _activeClients.toList()) {
