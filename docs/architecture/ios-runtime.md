@@ -53,3 +53,11 @@ Implicit engine의 앱 채널 messenger는 `engineBridge.applicationRegistrar.me
 
 - `DatabaseStorage`의 기존 coordinator 메시지는 플랫폼 adapter로 전달한다. Android는 같은 채널·payload·drain handler를 사용하며, Linux `_Slot`/`_LinuxLocks`는 `linux_storage_platform.dart`로 본문 그대로 이동했다. 기존 PosixIo와 파일 커널 본문은 변경하지 않았다. Linux의 명시적 recovery 채널 호출도 기존대로 남긴다.
 - iOS `resolve`는 OS root의 alias만 canonical spelling으로 바꾸고 descendant traversal/앱 private root 이탈을 거절한다. 최종 파일 IO는 C의 no-follow 검사로 수행한다. root가 다른 copy는 아직 거절하며 독립 checked snapshot 복사를 연결해야 한다. first-unlock 관찰이 false일 때는 root worker 생성 전에 작업을 거절한다. 이 관찰은 S1b의 atomic admission/engine barrier를 대체하지 않는다.
+
+## S5 파일 경계 — 코드 대조 정정
+
+phase 0의 ‘파일 내보내기 Android 채널 공백’은 S5에서 대체한다. `PublicFileStorage`의 iOS 분기는 Application Support의 `exports/mysafetyreport`(시험 환경은 `mysafetyreport-staging`)에 완성된 명시적 사본만 게시한다. 파일 화면은 이 폴더와 기존 private 원본 JSON만 읽는다. live DB가 Documents에 있으므로 `UIFileSharingEnabled`·`LSSupportsOpeningDocumentsInPlace`는 켜지 않는다. 파일 앱 저장은 공유 시트의 사용자 선택으로 처리한다.
+
+`IOSDocumentImport`는 외부 문서 URL의 security scope와 NSFileCoordinator 안에서 전체 사본을 OS temporary에 만든 뒤 반환한다. Dart는 기존 prepared-imports → S1 검증·교환으로 넘기며 외부 URL을 SQLite로 직접 열지 않는다. 처리한 picker/백업 사본과 파일 목록의 DB 삭제는 S1 exchange/DatabaseFiles를 사용한다. 영속 잠금과 상태 미확정 준비 자료는 임의로 지우지 않고, 종료로 남은 최초 picker scratch는 OS temporary 정리 대상이다. 내보내기 중단의 `.file-storage-part`와 내부 lock 파일은 파일 목록에서 숨긴다.
+
+`share_plus 13.3.1`의 중앙 앵커 fallback은 그대로 존재하며, S5는 앱의 기존 파일 공유 호출에도 명시적 iOS 앵커를 준다. 화면 문맥이 없는 API는 source view 안의 비어 있지 않은 작은 rect를 쓴다. 첨부 preview는 기존 open_filex Darwin 구현을 유지한다. 시험 및 미확인 범위는 [S5 검증 기록](../reviews/2026-11-12-ios-s5-files.md)을 따른다.

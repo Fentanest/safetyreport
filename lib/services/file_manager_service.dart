@@ -55,6 +55,8 @@ class ManagedFile {
       : name;
   String get location => folder == FileFolder.raw
       ? '앱 내부'
+      : Platform.isIOS
+      ? '앱 안의 파일 목록'
       : p.split(path).contains('Download')
       ? '다운로드 폴더'
       : '문서 폴더';
@@ -103,9 +105,9 @@ class FileManagerSource {
   const FileManagerSource();
   Future<Directory> rawDirectory() => AppStoragePaths.rawDetailsDirectory();
   Future<Directory> exportsDirectory() async =>
-      AppStoragePaths.exportRootsForReading.first;
+      (await AppStoragePaths.exportDirectories()).first;
   Future<List<Directory>> backupDirectories() async =>
-      AppStoragePaths.exportRootsForReading;
+      AppStoragePaths.exportDirectories();
   Future<FileInventory> scan() async {
     try {
       await PublicFileStorage.cleanupLegacyRaw();
@@ -197,6 +199,12 @@ FileInventory scanFileInventory(
       for (final entity in entities) {
         final name = p.basename(entity.path);
         if (name == '.app-file-storage') continue;
+        if (Platform.isIOS &&
+            (name.endsWith('.file-storage-part') ||
+                name.endsWith('.file-storage-write') ||
+                name.endsWith('.file-storage-connection.lock'))) {
+          continue;
+        }
         if (root && name == AppStoragePaths.rawDetailsSubdir) continue;
         if (root &&
             RegExp(r'\.db-(wal|shm|journal)$').hasMatch(name) &&

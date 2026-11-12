@@ -1,6 +1,9 @@
+import '../services/ios_file_transfer.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+
 import '../services/file_storage.dart';
 
 import 'package:flutter/foundation.dart';
@@ -231,6 +234,7 @@ Future<void> sharePrettyRawJson(String reportId, String pretty) async {
       await PrivateFiles.writeText(file, pretty);
     }
     final params = ShareParams(
+      sharePositionOrigin: IosFileTransfer.anchor(),
       files: [XFile(file.path)],
       subject: '$reportId.json',
     );

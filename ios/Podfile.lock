@@ -24,7 +24,7 @@ EXTERNAL SOURCES:
     :path: ".symlinks/plugins/permission_handler_apple/ios"
 
 SPEC CHECKSUMS:
-  app_file_storage: 0c6142aef66afcff022f1a2e07ace305e78f7a35
+  app_file_storage: e5207d8ed5f9154d620325bf34070c5ce66ef411
   Flutter: 71a624a5bc0c04062bf19101d501e466baf2fb47
   open_filex: 432f3cd11432da3e39f47fcc0df2b1603854eff1
   permission_handler_apple: 4ed2196e43d0651e8ff7ca3483a069d469701f2d
