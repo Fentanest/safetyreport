@@ -91,7 +91,8 @@ void main() {
   });
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
-    dir = await Directory.systemTemp.createTemp('sr_single_changes_');
+    final created = await Directory.systemTemp.createTemp('sr_single_changes_');
+    dir = Directory(await created.resolveSymbolicLinks());
     originalPaths = PathProviderPlatform.instance;
     PathProviderPlatform.instance = _TempPaths(dir.path);
     await LocalDbService.closeDb();

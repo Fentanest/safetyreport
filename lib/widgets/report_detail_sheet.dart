@@ -1507,7 +1507,10 @@ class _RetryableImageState extends State<_RetryableImage> {
     }
     if (_failed) {
       return Container(
-        height: _supportWait == null ? 80 : 120,
+        height: _supportWait == null ? 80 : null,
+        constraints: _supportWait == null
+            ? null
+            : const BoxConstraints(minHeight: 120),
         decoration: BoxDecoration(
           color: context.sr.surfaceAlt,
           borderRadius: BorderRadius.circular(SrRadius.md),
@@ -1771,7 +1774,12 @@ class _VideoPlayerState extends State<_VideoPlayer>
     child: AspectRatio(
       aspectRatio: 16 / 9,
       // 사진·영상 뷰어 바탕은 테마와 무관하게 검정 고정(SQ-U23).
-      child: ColoredBox(color: Colors.black, child: child),
+      child: ColoredBox(
+        color: Colors.black,
+        child: _supportWait != null && _error
+            ? SingleChildScrollView(child: child)
+            : child,
+      ),
     ),
   );
 
