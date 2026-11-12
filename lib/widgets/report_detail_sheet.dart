@@ -284,6 +284,104 @@ class _ReportDetailSheetState extends State<ReportDetailSheet> {
         path.endsWith('.webp');
   }
 
+  List<Widget> _attachmentWidgets(
+    BuildContext context, {
+    required List<String> imageUrls,
+    required List<String> videoUrls,
+    required List<String> otherFiles,
+  }) => [
+    // 인라인 이미지
+    if (imageUrls.isNotEmpty) ...[
+      const SizedBox(height: 12),
+      _sectionLabel(context, '첨부 사진'),
+      const SizedBox(height: 8),
+      ...imageUrls.map(
+        (url) => Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _RetryableImage(url: url),
+              const SizedBox(height: 4),
+              OutlinedButton.icon(
+                icon: Icon(Icons.open_in_new, size: 14),
+                label: const Text('다른 앱으로 열기', style: TextStyle(fontSize: 12)),
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
+                ),
+                onPressed: () => _openExternal(context, url),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ],
+    // 인라인 동영상
+    if (videoUrls.isNotEmpty) ...[
+      const SizedBox(height: 12),
+      _sectionLabel(context, '첨부 동영상'),
+      const SizedBox(height: 8),
+      ...videoUrls.map(
+        (url) => Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _VideoPlayer(
+                key: ValueKey('video:${report.id}:$url'),
+                url: url,
+                resolveUri: ({bool refresh = false}) =>
+                    _videoUri(url, refresh: refresh),
+              ),
+              const SizedBox(height: 4),
+              OutlinedButton.icon(
+                icon: Icon(Icons.open_in_new, size: 14),
+                label: const Text('다른 앱으로 열기', style: TextStyle(fontSize: 12)),
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
+                ),
+                onPressed: () => _openExternal(context, url),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ],
+    // 기타 첨부파일 — 인라인 동영상 재생 시도
+    if (otherFiles.isNotEmpty) ...[
+      const SizedBox(height: 12),
+      _sectionLabel(context, '첨부파일'),
+      const SizedBox(height: 4),
+      ...otherFiles.asMap().entries.map((e) {
+        final url = e.value;
+        final idx = e.key + 1;
+        final fileName =
+            Uri.tryParse(
+              url,
+            )?.pathSegments.where((s) => s.isNotEmpty).lastOrNull ??
+            '첨부파일 $idx';
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: _VideoPlayer(
+            key: ValueKey('file:${report.id}:$url'),
+            url: url,
+            resolveUri: ({bool refresh = false}) =>
+                _videoUri(url, refresh: refresh),
+            label: fileName,
+          ),
+        );
+      }),
+    ],
+  ];
+
   @override
   Widget build(BuildContext context) {
     final labelWidth = _labelColumnWidth(context);
@@ -322,6 +420,30 @@ class _ReportDetailSheetState extends State<ReportDetailSheet> {
     final otherFiles = files
         .where((u) => !_isImage(u) && !_isVideo(u))
         .toList();
+
+    final originalUrls = {...imageUrls, ...videoUrls, ...otherFiles};
+    final supplementImages = <String>[];
+    final supplementVideos = <String>[];
+    final supplementOthers = <String>[];
+    void addSupplement(String url, {bool photo = false}) {
+      if (!originalUrls.add(url)) return;
+      if (_isVideo(url)) {
+        supplementVideos.add(url);
+      } else if (photo || _isImage(url)) {
+        supplementImages.add(url);
+      } else {
+        supplementOthers.add(url);
+      }
+    }
+
+    if (!expired) {
+      for (final url in _splitUrls(report.supplementPhotos)) {
+        addSupplement(url, photo: true);
+      }
+      for (final url in _splitUrls(report.supplementFiles)) {
+        addSupplement(url);
+      }
+    }
 
     return DraggableScrollableSheet(
       expand: false,
@@ -504,101 +626,23 @@ class _ReportDetailSheetState extends State<ReportDetailSheet> {
                 },
               ),
             ],
-            // 인라인 이미지
-            if (imageUrls.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              _sectionLabel(context, '첨부 사진'),
-              const SizedBox(height: 8),
-              ...imageUrls.map(
-                (url) => Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _RetryableImage(url: url),
-                      const SizedBox(height: 4),
-                      OutlinedButton.icon(
-                        icon: Icon(Icons.open_in_new, size: 14),
-                        label: const Text(
-                          '다른 앱으로 열기',
-                          style: TextStyle(fontSize: 12),
-                        ),
-                        style: OutlinedButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 4,
-                          ),
-                        ),
-                        onPressed: () => _openExternal(context, url),
-                      ),
-                    ],
-                  ),
-                ),
+            ..._attachmentWidgets(
+              context,
+              imageUrls: imageUrls,
+              videoUrls: videoUrls,
+              otherFiles: otherFiles,
+            ),
+            if (supplementImages.isNotEmpty ||
+                supplementVideos.isNotEmpty ||
+                supplementOthers.isNotEmpty) ...[
+              const Divider(height: 24),
+              _sectionLabel(context, '보완 때 추가한 자료'),
+              ..._attachmentWidgets(
+                context,
+                imageUrls: supplementImages,
+                videoUrls: supplementVideos,
+                otherFiles: supplementOthers,
               ),
-            ],
-            // 인라인 동영상
-            if (videoUrls.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              _sectionLabel(context, '첨부 동영상'),
-              const SizedBox(height: 8),
-              ...videoUrls.map(
-                (url) => Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _VideoPlayer(
-                        key: ValueKey('video:${report.id}:$url'),
-                        url: url,
-                        resolveUri: ({bool refresh = false}) =>
-                            _videoUri(url, refresh: refresh),
-                      ),
-                      const SizedBox(height: 4),
-                      OutlinedButton.icon(
-                        icon: Icon(Icons.open_in_new, size: 14),
-                        label: const Text(
-                          '다른 앱으로 열기',
-                          style: TextStyle(fontSize: 12),
-                        ),
-                        style: OutlinedButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 4,
-                          ),
-                        ),
-                        onPressed: () => _openExternal(context, url),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-            // 기타 첨부파일 — 인라인 동영상 재생 시도
-            if (otherFiles.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              _sectionLabel(context, '첨부파일'),
-              const SizedBox(height: 4),
-              ...otherFiles.asMap().entries.map((e) {
-                final url = e.value;
-                final idx = e.key + 1;
-                final fileName =
-                    Uri.tryParse(
-                      url,
-                    )?.pathSegments.where((s) => s.isNotEmpty).lastOrNull ??
-                    '첨부파일 $idx';
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: _VideoPlayer(
-                    key: ValueKey('file:${report.id}:$url'),
-                    url: url,
-                    resolveUri: ({bool refresh = false}) =>
-                        _videoUri(url, refresh: refresh),
-                    label: fileName,
-                  ),
-                );
-              }),
             ],
             const SizedBox(height: 20),
             // 안전신문고 앱으로 이동
@@ -1450,11 +1494,7 @@ class _RetryableImageState extends State<_RetryableImage> {
       if (error.statusCode == 409 &&
           _headers?.containsKey('X-SafetyReport-Protocol') == true) {
         final p = context.read<ReportProvider>();
-        ClientCompatibility.block(
-          p.baseUrl,
-          p.apiKey,
-          '앱을 최신 버전으로 업데이트해 주세요.',
-        );
+        ClientCompatibility.block(p.baseUrl, p.apiKey, '앱을 최신 버전으로 업데이트해 주세요.');
       }
       setState(() {
         _failed = true;

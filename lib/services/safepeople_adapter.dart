@@ -366,6 +366,53 @@ List<int> nativeAttachmentIndices(List names, List urls) {
   ];
 }
 
+/// 저장용 envelope는 바꾸지 않고, 앱용 보완 이력의 파일만 파서에 따로 건넨다.
+/// 모든 회차를 차수 순서로 읽으며 완료 여부는 파일 표시 조건이 아니다.
+List<Map<String, dynamic>> supplementAttachmentFiles(
+  Map<String, dynamic>? envelope,
+) {
+  if (envelope == null || envelope['source_api'] != safepeopleSourceApi) {
+    return const [];
+  }
+  final native = envelope['native'];
+  final detail = native is Map ? native['detail'] : null;
+  final report = detail is Map ? detail['singoList'] : null;
+  final result = envelope['result'];
+  if (report is! Map ||
+      result is! Map ||
+      _text(report['cNo']) != _text(result['C_NO'])) {
+    _fail('native_report_mismatch');
+  }
+  final history = detail['splmntList'];
+  if (history is! List) _fail('native_missing_supplements');
+  final rounds = <int, Map>{};
+  for (final row in history) {
+    if (row is! Map) _fail('native_invalid_supplement_round');
+    final number = int.tryParse(_text(row['splmntDmndNo']));
+    if (number == null || number < 1 || rounds.containsKey(number)) {
+      _fail('native_invalid_supplement_round');
+    }
+    rounds[number] = row;
+  }
+  final files = <Map<String, dynamic>>[];
+  for (final number in rounds.keys.toList()..sort()) {
+    final row = rounds[number]!;
+    final names = row['splmntCFilesArr'], urls = row['splmntUrlRfilesArr'];
+    if (names == null && urls == null) continue;
+    if (names is! List || urls is! List) _fail('native_attachment_mismatch');
+    // 보존 기간이 지난 파일은 이름만 남아 있어도 주소가 없으면 표시하지 않는다.
+    if (urls.isEmpty) continue;
+    final indices = nativeAttachmentIndices(names, urls);
+    for (var i = 0; i < names.length; i++) {
+      files.add({
+        'FILE_URL': _fileUrl(urls[indices[i]]),
+        'ORGINL_FILE_NM': _text(names[i]),
+      });
+    }
+  }
+  return files;
+}
+
 Map<String, dynamic> normalizeNativeDetail({
   required String reportId,
   required Map<String, dynamic> detail,

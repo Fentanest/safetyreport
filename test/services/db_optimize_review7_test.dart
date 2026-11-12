@@ -705,7 +705,7 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  test('8a. init 때 실제 DB 를 열어 17→18 변환을 수행한다', () async {
+  test('8a. init 때 실제 DB 를 열어 17→18→19 변환을 수행한다', () async {
     final path = await LocalDbService.getDbPath();
     await LocalDbService.closeDb();
     await deleteDatabase(path);
@@ -714,15 +714,22 @@ void main() {
     await LocalDbService.closeDb();
     final back = await databaseFactoryFfi.openDatabase(path);
     await back.execute('DROP TABLE IF EXISTS report_detail_raw');
+    await back.execute('DROP VIEW IF EXISTS reports_effective');
+    await back.execute('ALTER TABLE reports DROP COLUMN 보완_첨부사진');
+    await back.execute('ALTER TABLE reports DROP COLUMN 보완_첨부파일');
     await back.execute('PRAGMA user_version = 17');
     await back.close();
     LocalDbService.upgradeLog.clear();
     final provider = ReportProvider();
     await provider.init();
     expect(provider.isInitialized, isTrue);
-    expect(await (await LocalDbService.db).getVersion(), 18);
+    expect(await (await LocalDbService.db).getVersion(), LocalDbService.dbVersion);
     expect(
       LocalDbService.upgradeLog.any((line) => line.contains('새 표 생성(스키마 18)')),
+      isTrue,
+    );
+    expect(
+      LocalDbService.upgradeLog.any((line) => line.contains('보완 첨부 칸 추가(18→19)')),
       isTrue,
     );
   });

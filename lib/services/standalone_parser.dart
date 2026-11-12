@@ -190,11 +190,13 @@ int extractFineAmount(String fineInfo, [Map<String, dynamic>? record]) =>
 /// 안전신문고 상세 API 응답 JSON을 Report 객체로 파싱.
 /// [cNo]: 안전신문고 C_NO (내부 ID)
 /// [listData]: 목록 API 항목 (STTEMNT_NO, C_A_TITLE, C_DATE, STSFDG_SCORE)
-/// [detailData]: 상세 API 응답 전체
+/// [detailData]: 상세 API 응답의 result.
+/// [supplementFiles]: 원본 envelope에서 따로 읽은 보완 첨부. 저장 원본은 바꾸지 않는다.
 Report parseJsonToReport(
   Map<String, dynamic> listData,
-  Map<String, dynamic> detailData,
-) {
+  Map<String, dynamic> detailData, {
+  List<Map<String, dynamic>> supplementFiles = const [],
+}) {
   final cNo =
       detailData['C_NO']?.toString() ?? listData['C_NO']?.toString() ?? '';
 
@@ -508,6 +510,28 @@ Report parseJsonToReport(
     }
   }
 
+  final supplementImages = <String>[];
+  final supplementOthers = <String>[];
+  final seenAttachments = {
+    ...imgLinks,
+    ...otherLinks,
+    if (mapImage.isNotEmpty) mapImage,
+  };
+  for (final file in supplementFiles) {
+    final url = file['FILE_URL'] as String? ?? '';
+    if (url.isEmpty || !seenAttachments.add(url)) continue;
+    final name = (file['ORGINL_FILE_NM'] ?? '').toString().toLowerCase();
+    final ext = name.isNotEmpty
+        ? name.split('.').last
+        : Uri.tryParse(url)?.path.split('.').last.toLowerCase();
+    if (['1', '3', '8'].contains('${file['FILE_TY'] ?? ''}') ||
+        ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp'].contains(ext)) {
+      supplementImages.add(url);
+    } else {
+      supplementOthers.add(url);
+    }
+  }
+
   // ── 제목/신고번호 ─────────────────────────────────────────────────────────
   final titleRaw =
       (detailData['C_A_TITLE'] ?? listData['C_A_TITLE'] ?? '') as String;
@@ -579,6 +603,8 @@ Report parseJsonToReport(
     processContent: processingContent,
     attachedPhotos: imgLinks.join('\n'),
     attachedFiles: otherLinks.join('\n'),
+    supplementPhotos: supplementImages.join('\n'),
+    supplementFiles: supplementOthers.join('\n'),
     mapImage: mapImage,
     pollStatus: pollStatus,
     processingFinish: processingFinish,

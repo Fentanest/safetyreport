@@ -336,10 +336,11 @@ class LocalDbService {
   /// 앱 DB 스키마 버전. contracts/storage-contract.json 의 schema_version.mobile 과 같아야 한다(테스트가 확인).
   /// 17(2026-10-11): SSNPC 코드 열(ssnpc_cd·ssnpc_type), category 5분류(traffic·parking·safety·living·other).
   /// 18(2026-10-17): 상세 원본 표(report_detail_raw) 추가. 자료를 그대로 두는 추가만 하는 제자리 변환.
-  static const dbVersion = 18;
+  /// 19(2026-11-12): 보완 첨부 사진·파일 두 칸 추가(기존 행 NULL).
+  static const dbVersion = 19;
 
   /// 제자리 변환으로 올리는 하한. 이보다 낮은 DB 는 [resetLegacyDatabase] 가 백업 뒤 비운다.
-  /// 체인: 16→17([migrateInPlace])→18([migrate17To18]). 서버 database.MIGRATE_CHAIN(5→6→7)과 같은 뜻.
+  /// 체인: 16→17([migrateInPlace])→18([migrate17To18])→19([migrate18To19]). 서버 database.MIGRATE_CHAIN(5→6→7)과 같은 뜻.
   static const inPlaceFrom = 16;
 
   /// 제자리 변환으로 올려서 받는 모바일 DB 하한(2026-10-17 명세 2절). 17 미만은 지금처럼 거절한다.
@@ -364,7 +365,7 @@ class LocalDbService {
     if (ordinary != null) return ordinary;
     await DatabaseStorage.withExchange(path, () async {
       await LocalDatabaseExchange.recover(path);
-      // 이전 버전 DB 는 제자리 변환 체인으로 올린다(2026-10-17 명세 2절): 16→17→18.
+      // 이전 버전 DB 는 제자리 변환 체인으로 올린다(2026-10-17 명세 2절): 16→17→18→19.
       // 16 미만은 [resetLegacyDatabase] 가 백업 뒤 비운다(2026-09-26 초기화 크롤링 릴리스 규칙 유지).
       // 업그레이드 단계는 시작 화면 하단·최적화 작업 로그에 남긴다(명세 3-4, 서버 record_migration_event 와 같은 자리).
       upgradeRunning = true;
@@ -375,6 +376,7 @@ class LocalDbService {
         await migrateInPlace(path);
         // 버전 17 DB 는 상세 원본 표만 추가한다(백업 → 표 생성 → 버전 → 커밋, 실패하면 무변경).
         await migrate17To18(path);
+        await migrate18To19(path);
       } finally {
         upgradeRunning = false;
         DbOptimizeState.notifyChanged();
@@ -391,7 +393,7 @@ class LocalDbService {
         await db.rawQuery('PRAGMA journal_mode=WAL');
       },
       onCreate: _create,
-      // 제자리 변환은 [_open] 이 열기 전에 끝낸다(16→[migrateInPlace]→17→[migrate17To18]→18).
+      // 제자리 변환은 [_open] 이 열기 전에 끝낸다(16→[migrateInPlace]→17→[migrate17To18]→18→[migrate18To19]→19).
       // 체인을 거치지 않고 여기까지 옛 버전으로 오는 경로는 멈춘다.
       // onUpgrade: _migrateLocalDatabase,
       onUpgrade: _refuseLegacyUpgrade,
@@ -480,7 +482,7 @@ class LocalDbService {
     }
   }
 
-  /// 안전망: 제자리 변환 체인([migrateInPlace]→[migrate17To18])을 거치지 않은 옛 파일이 여기까지 오면 옮기지 않고 멈춘다.
+  /// 안전망: 제자리 변환 체인([migrateInPlace]→[migrate17To18]→[migrate18To19])을 거치지 않은 옛 파일이 여기까지 오면 옮기지 않고 멈춘다.
   /// sqflite 는 onUpgrade 가 없으면 옛 구조에 새 버전 번호만 적으므로 비워 두지 않는다.
   static Future<void> _refuseLegacyUpgrade(
     Database db,
@@ -940,6 +942,43 @@ class LocalDbService {
         _noteUpgrade('업그레이드 전 백업 완료(${info!['backup']})');
         _noteUpgrade('새 표 생성(스키마 18)');
         _noteUpgrade('버전 기록(17→18)');
+      }
+      return info;
+    } finally {
+      await db.close();
+    }
+  }
+
+  /// 보완 첨부 두 칸만 추가한다. 기존 행은 NULL, 원본 첨부·원본 JSON은 그대로 둔다.
+  /// Android와 Darwin 모두 공용 저장소 연결/교환 잠금 안에서 같은 Dart 변환을 쓴다.
+  @visibleForTesting
+  static Future<Map<String, Object?>?> migrate18To19(String path) async {
+    if (!File(path).existsSync()) return null;
+    final db = await openAppDatabase(
+      path,
+      singleInstance: false,
+      busyTimeoutMs: 30000,
+    );
+    try {
+      if (await db.getVersion() != 18) return null;
+      Map<String, Object?>? info;
+      await db.transaction((txn) async {
+        final version =
+            Sqflite.firstIntValue(await txn.rawQuery('PRAGMA user_version')) ??
+            0;
+        if (version != 18) return;
+        final backup =
+            '$path.before_v19.${DateTime.now().millisecondsSinceEpoch}.bak';
+        await copyReadOnlyDatabaseSnapshot(path, backup, sourceSnapshot: txn);
+        for (final column in const ['보완_첨부사진', '보완_첨부파일']) {
+          await addColumnIfMissing(txn, 'reports', column, 'TEXT');
+        }
+        await txn.execute('PRAGMA user_version = 19');
+        info = {'from_version': version, 'backup': backup};
+      });
+      if (info != null) {
+        _noteUpgrade('업그레이드 전 백업 완료(${info!['backup']})');
+        _noteUpgrade('보완 첨부 칸 추가(18→19)');
       }
       return info;
     } finally {
@@ -1570,7 +1609,7 @@ class LocalDbService {
       """);
   }
 
-  // 죽은 코드: onUpgrade 에 물리지 않는다. 제자리 변환은 [_open] 의 체인([migrateInPlace]→[migrate17To18])과
+  // 죽은 코드: onUpgrade 에 물리지 않는다. 제자리 변환은 [_open] 의 체인([migrateInPlace]→[migrate17To18]→[migrate18To19])과
   // 가져오기·복원의 스테이징 올리기가 맡는다. 2026-10-17 규칙에 맞게 설명만 남기고 본체는 다음 스키마 변경 때까지 둔다.
   // ignore: unused_element
   static Future<void> _migrateLocalDatabase(
@@ -1743,6 +1782,8 @@ class LocalDbService {
         지도             TEXT,
         첨부사진          TEXT,
         첨부파일          TEXT,
+        보완_첨부사진       TEXT,
+        보완_첨부파일       TEXT,
         category        TEXT,
         entry_value     TEXT DEFAULT '',
         ssnpc_cd        TEXT,
@@ -1922,6 +1963,8 @@ class LocalDbService {
     '지도',
     '첨부사진',
     '첨부파일',
+    '보완_첨부사진',
+    '보완_첨부파일',
     'category',
     'entry_value',
     '보완횟수',
@@ -2043,6 +2086,8 @@ class LocalDbService {
         '지도': r.mapImage,
         '첨부사진': r.attachedPhotos,
         '첨부파일': r.attachedFiles,
+        '보완_첨부사진': r.supplementPhotos,
+        '보완_첨부파일': r.supplementFiles,
         'category': resolvedCategory,
         'entry_value': entryValue,
         'ssnpc_cd': cd,
@@ -2275,6 +2320,8 @@ class LocalDbService {
         '지도': r.mapImage,
         '첨부사진': r.attachedPhotos,
         '첨부파일': r.attachedFiles,
+        '보완_첨부사진': r.supplementPhotos,
+        '보완_첨부파일': r.supplementFiles,
         'category': resolvedCategory,
         'entry_value': entryValue,
         'ssnpc_cd': cd,
@@ -3027,6 +3074,8 @@ class LocalDbService {
     '지도',
     '첨부사진',
     '첨부파일',
+    '보완_첨부사진',
+    '보완_첨부파일',
     '만족도조사여부',
     '별점',
     '별점사유',
@@ -4904,6 +4953,8 @@ class LocalDbService {
           '지도': '',
           '첨부사진': '',
           '첨부파일': '',
+          '보완_첨부사진': null,
+          '보완_첨부파일': null,
           'category': categories[categoryIndex],
           'entry_value': '',
           'raw_content': '',
@@ -5975,7 +6026,7 @@ class LocalDbService {
       if (version <= 0) {
         throw Exception('백업 파일의 DB 버전을 알 수 없어요.');
       }
-      // 지원 범위(모바일 17~18) 밖은 거절한다(2026-10-17 명세 2절).
+      // 지원 범위(모바일 17~19) 밖은 거절한다(2026-10-17 명세 2절).
       // 범위 안의 예전 백업(17)은 아래에서 같은 업그레이드 로직으로 올려서 받는다(원본 표는 비어 있다).
       _refuseOutOfRangeVersion(
         version,
@@ -5984,7 +6035,8 @@ class LocalDbService {
         label: '앱',
       );
       if (version < dbVersion) {
-        final upgraded = await migrate17To18(stagedPath);
+        await migrate17To18(stagedPath);
+        final upgraded = await migrate18To19(stagedPath);
         if (upgraded == null) {
           throw Exception(
             '예전 백업을 새 형식으로 바꾸지 못했어요. (DB 버전 $version) DB는 바꾸지 않았어요.',
@@ -6154,6 +6206,8 @@ class LocalDbService {
       processContent: r['처리내용'] as String? ?? '',
       attachedPhotos: r['첨부사진'] as String? ?? '',
       attachedFiles: r['첨부파일'] as String? ?? '',
+      supplementPhotos: r['보완_첨부사진'] as String? ?? '',
+      supplementFiles: r['보완_첨부파일'] as String? ?? '',
       mapImage: r['지도'] as String? ?? '',
       pollStatus: r['만족도조사여부'] as String? ?? '답변 대기',
       processingFinish: r['종결여부'] as String? ?? 'N',

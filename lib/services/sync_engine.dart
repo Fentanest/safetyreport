@@ -1,3 +1,4 @@
+import 'safepeople_adapter.dart';
 import 'server_error_message.dart';
 import 'official_api_error.dart';
 import 'work_log.dart';
@@ -1433,7 +1434,11 @@ class SyncEngine {
       // 공유 사본(journal) 없이 개인 저장을 하지 않는다 — 큐·재조회 대상은 그대로 남는다(H-01).
       throw CaptureStoreUnavailable('community_capture_unavailable: $cNo');
     }
-    var report = parseJsonToReport(item, detail);
+    var report = parseJsonToReport(
+      item,
+      detail,
+      supplementFiles: supplementAttachmentFiles(envelope),
+    );
     final ev = entryValueFromDetail(item, detail);
     final cat = categoryFromDetail(report, ev);
     // 본문 원문(서버와 같은 정규화) — 중복 해시·변경 판정이 서버와 같아진다
@@ -1851,6 +1856,8 @@ class SyncEngine {
       '처리내용': r.processContent,
       '첨부사진': r.attachedPhotos,
       '첨부파일': r.attachedFiles,
+      '보완_첨부사진': r.supplementPhotos,
+      '보완_첨부파일': r.supplementFiles,
       '지도': r.mapImage,
       '만족도조사여부': r.pollStatus,
       '종결여부': r.processingFinish,

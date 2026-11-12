@@ -1,7 +1,7 @@
 {
  "contract_version": 4,
- "updated": "2026-10-17",
- "description": "서버·모바일 저장 계약(PROJECT_RULES §3-1). 두 레포의 같은 경로 contracts/storage-contract.json 에 바이트 동일하게 둔다(scripts/dev/db_roundtrip_check.py 가 sha256 비교). R0 판은 현재 스키마를 그대로 적은 것이고, NULL·기본값 정렬은 R1 에서 한다.",
+ "updated": "2026-11-12",
+ "description": "서버·모바일 저장 계약(PROJECT_RULES §3-1). 모바일 일원화 전 두 레포의 같은 경로에 바이트 동일하게 두었다. 모바일 19의 보완 첨부는 모바일 추가 열(server: [])이며 PC는 배포 중단으로 갱신하지 않는다. R0 판은 현재 스키마를 그대로 적은 것이고, NULL·기본값 정렬은 R1 에서 한다.",
  "null_rule": "NULL = 모름/아직 안 해 봄. '' = 비어 있음이 확인됨. 정규화는 파서 출력 한 곳에서만 하고 저장·변환·API 는 값을 바꾸지 않는다.",
  "owners": {
   "site": "안전신문고가 원천. 크롤러만 쓴다.",
@@ -13,7 +13,7 @@
  },
  "schema_version": {
   "server": 7,
-  "mobile": 18,
+  "mobile": 19,
   "note": "서버는 PRAGMA user_version(core/database/database.py SCHEMA_VERSION), 모바일은 openDatabase version."
  },
  "change_tracked": {
@@ -36,6 +36,8 @@
    "지도",
    "첨부사진",
    "첨부파일",
+   "보완_첨부사진",
+   "보완_첨부파일",
    "보완횟수",
    "보완_미응답",
    "보완_요청자",
@@ -412,6 +414,24 @@
      ],
      "mobile": true,
      "exchange": true
+    },
+    {
+     "name": "보완_첨부사진",
+     "type": "text",
+     "owner": "site",
+     "server": [],
+     "mobile": true,
+     "exchange": true,
+     "note": "모바일 추가 열. PC 구버전 DB에서 없으면 NULL. 모바일 백업·복원에서 그대로 보존."
+    },
+    {
+     "name": "보완_첨부파일",
+     "type": "text",
+     "owner": "site",
+     "server": [],
+     "mobile": true,
+     "exchange": true,
+     "note": "모바일 추가 열. PC 구버전 DB에서 없으면 NULL. 모바일 백업·복원에서 그대로 보존."
     },
     {
      "name": "category",
