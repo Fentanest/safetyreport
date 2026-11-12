@@ -183,6 +183,12 @@ void main() {
           ),
           throwsA(isA<OfficialIosIdentityPending>()),
         );
+        expect(
+          () => SafepeopleClientIdentity.requireSupportedUri(
+            Uri.https('safetyreport.go.kr', '/fileDown/restored.jpg'),
+          ),
+          throwsA(isA<OfficialIosIdentityPending>()),
+        );
         expect(sent, 0);
       } finally {
         StandaloneApiService.httpClientFactoryForTest = null;

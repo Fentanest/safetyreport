@@ -13,6 +13,7 @@ import 'package:safetyreport/services/attachment_cache.dart';
 import 'package:safetyreport/services/official_ios_transport.dart';
 import 'package:safetyreport/services/safepeople_client_identity.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
+import 'package:safetyreport/services/safepeople_api_service.dart';
 import 'package:safetyreport/services/sunwi_service.dart';
 import 'package:safetyreport/services/db_optimize.dart';
 import 'package:safetyreport/services/rating_service.dart';
@@ -237,6 +238,93 @@ void main() {
       }
     },
   );
+  Report photoReport(String url) => Report(
+    id: 'synthetic',
+    reportNumber: 'synthetic',
+    name: '',
+    date: '',
+    responseDate: '',
+    agency: '',
+    manager: '',
+    status: '답변완료',
+    result: '',
+    fineInfo: '',
+    penaltyPoints: '',
+    carNumber: '',
+    law: '',
+    location: '',
+    occurrenceDate: '',
+    occurrenceTime: '',
+    reportContent: '',
+    processContent: '',
+    attachedFiles: url,
+  );
+  bool hasNetworkImage(WidgetTester tester) => tester
+      .widgetList<Image>(find.byType(Image))
+      .any((i) {
+        var provider = i.image;
+        if (provider is ResizeImage) provider = provider.imageProvider;
+        return provider is NetworkImage;
+      });
+  testWidgets(
+    'iPhone: bare official host photo starts no native request and no NetworkImage',
+    (tester) async {
+      try {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ReportDetailSheet(
+              report: photoReport('https://safetyreport.go.kr/fileDown/a.jpg'),
+            ),
+          ),
+        ),
+      );
+      for (var i = 0; i < 30; i++) {
+        await tester.pump(const Duration(milliseconds: 10));
+      }
+      expect(starts, 0);
+      expect(hasNetworkImage(tester), isFalse);
+      expect(find.text('이 파일은 아이폰에서 아직 불러올 수 없어요.'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    },
+  );
+  testWidgets('iPhone: www and m photos are not rejected as unsupported', (
+    tester,
+  ) async {
+    try {
+    for (final host in ['www.safetyreport.go.kr', 'm.safetyreport.go.kr']) {
+      SafepeopleClientIdentity.requireSupportedUri(
+        Uri.https(host, '/fileDown/a.jpg'),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ReportDetailSheet(
+              report: photoReport('https://$host/fileDown/a.jpg'),
+            ),
+          ),
+        ),
+      );
+      for (var i = 0; i < 30; i++) {
+        await tester.pump(const Duration(milliseconds: 10));
+      }
+      expect(find.text('이 파일은 아이폰에서 아직 불러올 수 없어요.'), findsNothing);
+      expect(hasNetworkImage(tester), isFalse, reason: host);
+      await tester.pumpWidget(const SizedBox());
+    }
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+  test('Android: bare official host is unchanged (no iPhone rejection)', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    final uri = Uri.https('safetyreport.go.kr', '/fileDown/a.jpg');
+    SafepeopleClientIdentity.requireSupportedUri(uri);
+    expect(await SafepeopleApiService.officialFileHeaders(uri), isNull);
+  });
   test('optimizer cancellation never becomes another detail attempt', () async {
     var calls = 0;
     await expectLater(

@@ -185,6 +185,11 @@ class SafepeopleClientIdentity {
               uri.userInfo.isNotEmpty)) {
         throw const OfficialIosTransportException('invalid_request');
       }
+      // 공식 아이폰 앱이 접속한 정부 호스트는 m·www·stream-ext뿐이다(2026-11-12 캡처).
+      // 기본 호스트는 확인된 적이 없으므로 아이폰에서는 어느 경로로도(전송·일반 이미지 IO) 보내지 않는다.
+      if (isIosApp && host == 'safetyreport.go.kr') {
+        throw const OfficialIosTransportException('unsupported_host');
+      }
     }
   }
 
