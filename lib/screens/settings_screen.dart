@@ -737,11 +737,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (!Platform.isIOS) return FilePicker.pickFiles(type: FileType.any);
     try {
       return await IosFileTransfer.pickDatabaseFiles();
-    } catch (_) {
+    } on PlatformException catch (error) {
       if (mounted) {
         showSrSnack(
           context,
-          '파일을 가져오지 못했어요. 파일 앱에서 내려받은 뒤 다시 선택해 주세요.',
+          error.message ?? '파일을 가져오지 못했어요. 파일 앱에서 내려받은 뒤 다시 선택해 주세요.',
           kind: SrSnackKind.error,
         );
       }
@@ -880,7 +880,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final dialogMsg = isStandalone
         ? '선택한 .db 파일의 형식을 자동으로 확인해요.\n'
               '이 앱에서 만든 백업 파일을 골라 주세요. 신고 자료를 그대로 되살려요.\n'
-              '${Platform.isIOS ? '백업과 함께 쓰는 -wal/-shm 파일이 있으면 함께 선택해 주세요.' : '같은 폴더에 -wal/-shm 파일이 있으면 함께 반영해요.'}\n'
+              '${Platform.isIOS ? '이 앱에서 백업해 만든 파일 하나만 선택해 주세요. 백업과 함께 쓰는 다른 자료가 있거나 사용 중인 파일은 가져오지 않아요.' : '같은 폴더에 -wal/-shm 파일이 있으면 함께 반영해요.'}\n'
               '계속할까요?'
         : '서버의 DB가 선택한 파일로 바뀌어요. (서버 DB와 앱 백업 모두 쓸 수 있어요)\n'
               '서버는 기존 DB를 자동으로 백업해요.\n계속할까요?';

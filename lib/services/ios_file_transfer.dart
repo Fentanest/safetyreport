@@ -5,8 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 
-import 'file_storage.dart';
-
 /// Platform boundary for document-provider grants and iPad popovers.
 class IosFileTransfer {
   static const channel = MethodChannel(
@@ -30,33 +28,9 @@ class IosFileTransfer {
   /// keep their existing completion-marker/recovery policy, including orphans.
   static Future<void> releaseSelection(List<PlatformFile> files) async {
     if (!Platform.isIOS) return;
-    for (final file in files) {
-      final path = file.path;
-      if (path == null) {
-        continue;
-      }
-      final parent = File(path).parent.parent;
-      if (!parent.uri.pathSegments
-          .where((s) => s.isNotEmpty)
-          .last
-          .startsWith('ios-documents-')) {
-        continue;
-      }
-      final selected = File(path);
-      if (await selected.exists()) {
-        await DatabaseStorage.withExchange(
-          path,
-          () => DatabaseFiles.remove(selected),
-        );
-      }
-      final slot = selected.parent;
-      if (await slot.exists() && await slot.list().isEmpty) {
-        await PrivateFiles.remove(slot);
-      }
-      if (await parent.exists() && await parent.list().isEmpty) {
-        await PrivateFiles.remove(parent);
-      }
-    }
+    await channel.invokeMethod<void>('release', {
+      'paths': files.map((file) => file.path).whereType<String>().toList(),
+    });
   }
 
   static Rect? anchor([BuildContext? context]) {
@@ -65,8 +39,14 @@ class IosFileTransfer {
     if (box is RenderBox && box.hasSize && !box.size.isEmpty) {
       return box.localToGlobal(Offset.zero) & box.size;
     }
-    // Context-free exports still need a nonempty rect inside the source view.
-    return const Rect.fromLTWH(1, 1, 1, 1);
+    final view = WidgetsBinding.instance.platformDispatcher.implicitView;
+    if (view == null) return null; // share_plus also centers a missing origin.
+    final size = view.physicalSize / view.devicePixelRatio;
+    return Rect.fromCenter(
+      center: size.center(Offset.zero),
+      width: 2,
+      height: 2,
+    );
   }
 
   static Future<ShareResult> share(
