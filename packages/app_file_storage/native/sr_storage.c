@@ -355,19 +355,21 @@ int32_t sr_write(uint64_t id, const uint8_t *buffer, uint64_t n) {
   }
   return finish_pin(id,fd,error);
 }
+/* Namespace changes need the same cache flush as file contents. Unsupported
+ * directory FULLFSYNC is an error, never an fsync-only success. */
+static int durable_sync(int fd) {
+  int r;
+  do { r = fsync(fd); } while (r && errno == EINTR);
+  if (r) return errno;
+  do { r = SR_FULL_SYNC(fd); } while (r && errno == EINTR);
+  return r ? errno : 0;
+}
 int32_t sr_sync(uint64_t id) {
   int fd; int error = pin(id, 0, &fd);
   if (error) return error;
   struct stat s;
   error = checked_stat(fd, &s);
-  if (!error) {
-    int r; do { r = fsync(fd); } while (r && errno == EINTR);
-    if (r) error = errno;
-    if (!error && S_ISREG(s.st_mode)) {
-      do { r = SR_FULL_SYNC(fd); } while (r && errno == EINTR);
-      if (r) error = errno; /* no capability downgrade */
-    }
-  }
+  if (!error) error = durable_sync(fd);
   return finish_pin(id,fd,error);
 }
 int32_t sr_range(uint64_t id, uint32_t offset, uint32_t mode) {
@@ -391,11 +393,11 @@ int32_t sr_mkdir(uint64_t root, const uint8_t *bytes, uint64_t n) {
     if (child < 0) error = errno;
     else {
       error = protect(child);
-      if (!error && fsync(child)) error = errno;
+      if (!error) error = durable_sync(child);
       int closed=checked_close(child);if(!error) error=closed;
     }
   }
-  if (!error && fsync(dir)) error = errno;
+  if (!error) error = durable_sync(dir);
   error=finish_pin(root,dir,error); free(storage); return error;
 }
 static int check_leaf(int dir, const char *leaf, int missing) {
@@ -414,8 +416,8 @@ int32_t sr_rename(uint64_t root, const uint8_t *from, uint64_t fn,
     error = check_leaf(ad, al, 0);
     if (!error) error = check_leaf(bd, bl, 1);
     if (!error && renameat(ad, al, bd, bl)) error = errno;
-    if (!error && fsync(bd)) error = errno;
-    if (!error && fsync(ad)) error = errno;
+    if (!error) error = durable_sync(bd);
+    if (!error) error = durable_sync(ad);
     error=finish_pin(root,bd,error); free(b);
   }
   error=finish_pin(root,ad,error); free(a); return error;
@@ -426,7 +428,7 @@ int32_t sr_unlink(uint64_t root, const uint8_t *bytes, uint64_t n) {
   if (error) return error;
   error = check_leaf(dir, leaf, 0);
   if (!error && unlinkat(dir, leaf, 0)) error = errno;
-  if (!error && fsync(dir)) error = errno;
+  if (!error) error = durable_sync(dir);
   error=finish_pin(root,dir,error); free(storage); return error;
 }
 

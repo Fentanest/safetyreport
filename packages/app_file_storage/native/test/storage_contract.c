@@ -300,6 +300,17 @@ int main(void) {
   write_fault = 4; assert(sr_write(file, BYTES("x")) == EIO); write_fault = 0;
   sync_fault = 1; assert(sr_sync(file) == EIO); sync_fault = 0;
   full_sync_fault = 1; assert(sr_sync(file) == ENOTSUP); full_sync_fault = 0;
+  full_sync_fault = 1;
+  assert(sr_sync(root) == ENOTSUP);
+  assert(sr_mkdir(root, BYTES("fullsync-failed-dir")) == ENOTSUP);
+  uint64_t sync_entry = open_file(root, "fullsync-source", SR_CREATE_EXCLUSIVE);
+  OK(sr_close(sync_entry));
+  assert(sr_rename(root, BYTES("fullsync-source"), BYTES("fullsync-target")) == ENOTSUP);
+  assert(sr_unlink(root, BYTES("fullsync-target")) == ENOTSUP);
+  full_sync_fault = 0;
+  char failed_dir[PATH_MAX];
+  snprintf(failed_dir, sizeof(failed_dir), "%s/fullsync-failed-dir", path);
+  assert(rmdir(failed_dir) == 0);
   OK(sr_sync(file)); OK(sr_sync(root));
   puts("PASS ENOSPC / zero write / sync failure / FULLFSYNC unsupported fails closed / directory fsync");
 
