@@ -175,6 +175,7 @@ class SafepeopleApiService {
     void Function(String)? notice,
     bool stopOnRateLimit = false,
   }) async {
+    SafepeopleClientIdentity.requireSupported();
     requireProductionSource();
     if (!_paths.contains(path)) throw ArgumentError('지원하지 않는 공식 읽기 경로입니다.');
     const waits = [10, 20, 30, 60, 180, 300];
@@ -455,6 +456,7 @@ class SafepeopleApiService {
     bool Function()? stop,
     void Function(String)? notice,
   }) async {
+    SafepeopleClientIdentity.requireSupported();
     if (enabledForTest == false) return null;
     final scope = await StandaloneAuthService.nativeCredentials();
     if (scope == null) return null;
@@ -481,6 +483,7 @@ class SafepeopleApiService {
     http.Client client, {
     Map<String, String> extraHeaders = const {},
   }) async {
+    SafepeopleClientIdentity.requireSupported();
     requireProductionSource();
     if (!isNativeFileUri(uri)) throw ArgumentError('공식 앱 첨부 주소가 아닙니다.');
     final scope = await StandaloneAuthService.nativeCredentials();
@@ -531,6 +534,8 @@ class SafepeopleApiService {
   /// 관문 없이 한 번 여는 첨부(다른 앱으로 열기 등)에 붙일 헤더. 앱용 주소는 저장된 앱용 세션 쿠키·UA,
   /// 포털 주소는 포털 세션 쿠키. 안전신문고가 아닌 주소(다음·카카오 지도 등)는 null — 쿠키를 보내지 않는다.
   static Future<Map<String, String>?> officialFileHeaders(Uri uri) async {
+    // Outside catch: support waiting must stop the caller, never become null headers.
+    SafepeopleClientIdentity.requireSupportedUri(uri);
     try {
       if (isNativeFileUri(uri)) {
         final scope = await StandaloneAuthService.nativeCredentials();

@@ -1,0 +1,232 @@
+[
+  {
+    "path": "CHANGELOG.md",
+    "unchanged_from_dev": false,
+    "sha256": "ef3e27996d75d9f1ecedf5be106e2013d928de98aa91e01539f89118998dc987"
+  },
+  {
+    "path": "VERSION",
+    "unchanged_from_dev": true,
+    "sha256": "77fda71ce0e347133b3e1b955b5644e38f27f23885acf6813730a82e0fd6d63d"
+  },
+  {
+    "path": "android/app/src/main/AndroidManifest.xml",
+    "unchanged_from_dev": true,
+    "sha256": "bfa0014c9e9c73063a3b62b9de554021d4194c34a9befb3a04bf5c17c05cefd9"
+  },
+  {
+    "path": "android/app/src/main/kotlin/com/fentanest/mysafetyreport/NotificationService.kt",
+    "unchanged_from_dev": true,
+    "sha256": "4af460bd09a975e8fd2838218ac98d3a1e5a68cd24d9b56314bac75424982469"
+  },
+  {
+    "path": "android/app/src/main/kotlin/com/fentanest/mysafetyreport/NotificationSources.kt",
+    "unchanged_from_dev": true,
+    "sha256": "1c54b3ab9b646d53a1d7c204a9e77b102c27eaf175e4b442dd36f2cf16123bb7"
+  },
+  {
+    "path": "android/app/src/main/kotlin/com/fentanest/mysafetyreport/ProcessingInboxStore.kt",
+    "unchanged_from_dev": true,
+    "sha256": "939b851171d109f5d0eebf43f98255f89c8fbcda5971434b82b6faf5ca53c2c6"
+  },
+  {
+    "path": "android/app/src/test/kotlin/com/fentanest/mysafetyreport/NotificationSourceAdmissionTest.kt",
+    "unchanged_from_dev": true,
+    "sha256": "df6d22646d05f95f687ceeffb21b60fe47bce1dee9e2125516c99e9a6060d66f"
+  },
+  {
+    "path": "android/app/src/test/kotlin/com/fentanest/mysafetyreport/NotificationSourcesTest.kt",
+    "unchanged_from_dev": true,
+    "sha256": "0d3a8816bc51f01b5828f8f4175543742916bc0700f00f1786d083acde7b8111"
+  },
+  {
+    "path": "contracts/storage-contract.json",
+    "unchanged_from_dev": true,
+    "sha256": "6028183592e897c2851c7daae4a853be193d14c3bda3004f5645174a31418866"
+  },
+  {
+    "path": "docs/architecture/android-runtime.md",
+    "unchanged_from_dev": true,
+    "sha256": "b993ed55e9527df68c31a61360d9fbaf27b723e803cd150183d1954c9fa7602c"
+  },
+  {
+    "path": "docs/architecture/data-contracts.md",
+    "unchanged_from_dev": true,
+    "sha256": "23c197999934acd1c98fed86540de2d7ec52fcac59448888da0d7569a45d30cf"
+  },
+  {
+    "path": "docs/architecture/official-app-read-api.md",
+    "unchanged_from_dev": true,
+    "sha256": "66d4e490c86cc57cfa0f9536f23b9eed2bced9eb80b46a60c4c16298c331bebe"
+  },
+  {
+    "path": "docs/releases/v2.7.4.md",
+    "unchanged_from_dev": true,
+    "sha256": "930a802a0c119d096e13ec033a1a4fee996a43683e0f6fd8de835566fa9102f5"
+  },
+  {
+    "path": "lib/community/raw_backfill_runtime.dart",
+    "unchanged_from_dev": true,
+    "sha256": "84a59248735815dc87e53f796f532401da0a7ceeb17e087df7b1d15c4308e6c7"
+  },
+  {
+    "path": "lib/models/duplicate_group.dart",
+    "unchanged_from_dev": true,
+    "sha256": "4ce3de8ce50740124ef6745400a00872f7d1ce96267daf649591db35e06f08ce"
+  },
+  {
+    "path": "lib/models/rating_batch_result.dart",
+    "unchanged_from_dev": true,
+    "sha256": "9963c956286fb0fdb2856d4bc880987e42ed906cc7da856c7ef5316d566bfc64"
+  },
+  {
+    "path": "lib/models/report.dart",
+    "unchanged_from_dev": true,
+    "sha256": "b6f6dc816633b6029d180f59bf2c2d3eb5c0240cadfcf1e8579929c615c1da9a"
+  },
+  {
+    "path": "lib/screens/permission_screen.dart",
+    "unchanged_from_dev": true,
+    "sha256": "ae8a8e587137ea973cb7e85b294f3db171d8f983f10c6968fe5b1b7f1246bcce"
+  },
+  {
+    "path": "lib/screens/settings_screen.dart",
+    "unchanged_from_dev": true,
+    "sha256": "9072e49ae985bd25907bf46d4197d7b198e9f234bc1cebfdef7b7e85c9fbe40e"
+  },
+  {
+    "path": "lib/services/app_prefs_keys.dart",
+    "unchanged_from_dev": true,
+    "sha256": "a612e2f3aa8454dee01b6ddd585a6af7fbcecb80cbabf1323662649b96c03d96"
+  },
+  {
+    "path": "lib/services/db_optimize.dart",
+    "unchanged_from_dev": true,
+    "sha256": "0636774d6e1264fe14496ec7ec3ddf8ca3265c954a2cba048b438543ca6b1ad7"
+  },
+  {
+    "path": "lib/services/excel_export_service.dart",
+    "unchanged_from_dev": true,
+    "sha256": "bd4dad0657736560708ba473ecc1154e8160cd306cc8d389a1559e65246c167e"
+  },
+  {
+    "path": "lib/services/local_db_service.dart",
+    "unchanged_from_dev": true,
+    "sha256": "716eb214e63afc87cba8b58bfc8e6de043ed70500d0965568aebcb942f733452"
+  },
+  {
+    "path": "lib/services/native_compatibility.dart",
+    "unchanged_from_dev": true,
+    "sha256": "bb4c354fa6ec9ce652510c85c3dba9ab348ea49e246e443a66b21421464fc5dd"
+  },
+  {
+    "path": "lib/services/notification_sources.dart",
+    "unchanged_from_dev": true,
+    "sha256": "7c453c3ce715dabd900248586d46db8c85cfcd05de5aa93684a89919f9fb36c1"
+  },
+  {
+    "path": "lib/services/safepeople_adapter.dart",
+    "unchanged_from_dev": true,
+    "sha256": "0dd70a4e426bbc4a80e83529e7a49d1eaaf1fad0e8d22095a6a50f7df3dbc8c1"
+  },
+  {
+    "path": "lib/services/standalone_parser.dart",
+    "unchanged_from_dev": true,
+    "sha256": "e39d9602a640313062febff101cd44c3bb796f213cac785d2aa893abcf7bc813"
+  },
+  {
+    "path": "lib/services/sync_engine.dart",
+    "unchanged_from_dev": true,
+    "sha256": "c883a3638884d9f134ff3c2f8986d466c720a62f222f16d8b2830bd20358332d"
+  },
+  {
+    "path": "lib/theme/app_theme.dart",
+    "unchanged_from_dev": true,
+    "sha256": "0cd7e953905283e3c09642715efdc1576cd886b8a74904fc9ec0d91ce19e3c44"
+  },
+  {
+    "path": "lib/widgets/notification_sources_card.dart",
+    "unchanged_from_dev": true,
+    "sha256": "f1bcbc0998c7dbda1d645c46f127b32c8794267bb0267313c6eabad0509ed1bb"
+  },
+  {
+    "path": "lib/widgets/play_version_row.dart",
+    "unchanged_from_dev": true,
+    "sha256": "17124873a9a3167fb3c2d9ff88aaca8ce7e82b9a9b616ef6ee41d44d98ea3b8b"
+  },
+  {
+    "path": "lib/widgets/report_detail_sheet.dart",
+    "unchanged_from_dev": false,
+    "sha256": "42556ca721a931b6a1069d524de55bb12b32a3ae81a1bb14557d97125c05d75f"
+  },
+  {
+    "path": "test/community/entry_order_test.dart",
+    "unchanged_from_dev": true,
+    "sha256": "006828952862c91112f242b32df401f40aa65d140bac64cc64856b718a480f62"
+  },
+  {
+    "path": "test/community/legacy_db/reupload_test.dart",
+    "unchanged_from_dev": true,
+    "sha256": "14b676531007cd2c23df32e5338f4f1c13fa110d81a9e5788db562a65ade533f"
+  },
+  {
+    "path": "test/services/db_optimize_review7_test.dart",
+    "unchanged_from_dev": true,
+    "sha256": "94a634cbedfc93f718a3567a3e44af372bd7bd48a3b9ea2a232a08aafbd12c9d"
+  },
+  {
+    "path": "test/services/supplement_attachments_test.dart",
+    "unchanged_from_dev": true,
+    "sha256": "9d22f1f5d608324409010d41ce2e6abbfac7a4f70e0068dac7ceba961252d2ae"
+  },
+  {
+    "path": "test/services/supplement_completion_test.dart",
+    "unchanged_from_dev": true,
+    "sha256": "b05dbc8a45a5b936ba72a490081ec1da77989a2c5772d08ae92b1c008e099632"
+  },
+  {
+    "path": "test/storage/migration_test.dart",
+    "unchanged_from_dev": true,
+    "sha256": "d537b38c41d49e3e4a6ac5b62791d8fc437e7064deeac87f1983725fcbeb21c3"
+  },
+  {
+    "path": "test/storage/supplement_attachments_storage_test.dart",
+    "unchanged_from_dev": true,
+    "sha256": "d0257bc34a253cf70bafce7364477f34c3524f69d4d4b0a3c6c75b179230e2ea"
+  },
+  {
+    "path": "test/theme/switch_state_contrast_test.dart",
+    "unchanged_from_dev": true,
+    "sha256": "f781073eca4b326e38e9c44961c6fd89a3d861a144ba431ffa5a3eb639f6fe88"
+  },
+  {
+    "path": "test/widgets/fine_estimate_display_test.dart",
+    "unchanged_from_dev": true,
+    "sha256": "fead39f1fba7d4dc0e9f8f7e0cb64c34b417b9be31f9ed2d03e7f5890d8c52f5"
+  },
+  {
+    "path": "test/widgets/notification_sources_card_test.dart",
+    "unchanged_from_dev": true,
+    "sha256": "e2da3f3270c145a289d7f6c2e69c555c43466b7cc2ecd1486c415f38da8ef870"
+  },
+  {
+    "path": "test/widgets/notification_sources_ios_render_test.dart",
+    "unchanged_from_dev": true,
+    "sha256": "709ef2ad023e633fef4d2be9174ad0b9de63d9a73c2732a4854214f9f74d482b"
+  },
+  {
+    "path": "test/widgets/play_version_row_test.dart",
+    "unchanged_from_dev": true,
+    "sha256": "09175db7e153371b02123e87e9fb8d2eda7b425a1ad22ffbafb067214edd4bf8"
+  },
+  {
+    "path": "test/widgets/report_detail_video_tokens_test.dart",
+    "unchanged_from_dev": false,
+    "sha256": "6764496fe2101e66e47c54f93a5acd51e46ef338c47e0c9ac03cf67d45b13273"
+  },
+  {
+    "path": "test/widgets/supplement_attachments_widget_test.dart",
+    "unchanged_from_dev": true,
+    "sha256": "aa382d6505250595c5e7db4a3cd80895433fe6bd0f177e4a2288081e90ebebae"
+  }
+]

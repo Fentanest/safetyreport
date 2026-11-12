@@ -1,3 +1,4 @@
+import 'app_platform_capabilities.dart';
 import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -48,6 +49,9 @@ class NativeWorkScheduler {
     String policy = 'keep',
   }) async {
     try {
+      if (isIosApp) {
+        throw UnsupportedError('이 기기에서는 백그라운드 동기화를 아직 지원하지 않아요.');
+      }
       final receipt = await channel
           .invokeMapMethod<String, Object?>('scheduleWork', {
             'unique': unique,
@@ -68,7 +72,9 @@ class NativeWorkScheduler {
           'community_schedule_failure',
           jsonEncode({
             'task': task,
-            'code': 'schedule_registration_failed',
+            'code': isIosApp
+                ? 'unsupported_ios'
+                : 'schedule_registration_failed',
             'at': DateTime.now().toUtc().toIso8601String(),
           }),
         );
@@ -77,8 +83,12 @@ class NativeWorkScheduler {
     }
   }
 
-  Future<void> cancelByUniqueName(String unique) =>
-      channel.invokeMethod<void>('cancelWork', {'unique': unique});
+  Future<void> cancelByUniqueName(String unique) async {
+    if (isIosApp) {
+      throw UnsupportedError('이 기기에서는 백그라운드 동기화를 아직 지원하지 않아요.');
+    }
+    await channel.invokeMethod<void>('cancelWork', {'unique': unique});
+  }
 
   static Future<void> ensureStatusCheck() =>
       const NativeWorkScheduler().registerPeriodicTask(

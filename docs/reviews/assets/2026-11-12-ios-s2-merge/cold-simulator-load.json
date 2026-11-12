@@ -1,0 +1,10 @@
+{
+  "owned_simulator": "19E0EB01-4D13-4F59-96B0-2352ED7F6DCB",
+  "parent_launchd_pid": 2123,
+  "mediaanalysisd_pid": 3367,
+  "observed_mediaanalysis_cpu_percent": 403.1,
+  "observed_global_decoder_cpu_percent": 148.2,
+  "action": "terminated own wait subprocess; owning script EXIT trap shuts down only its simulator",
+  "shared_daemons_modified": false,
+  "canary_failed": false
+}

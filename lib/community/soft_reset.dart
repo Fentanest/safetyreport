@@ -288,7 +288,10 @@ class CommunityReset {
       );
     });
     await (storage ??
-            const FlutterSecureStorage(aOptions: appSecureStorageOptions))
+            const FlutterSecureStorage(
+              aOptions: appSecureStorageOptions,
+              iOptions: appIosSecureStorageOptions,
+            ))
         .delete(key: 'community_connection_v1');
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(

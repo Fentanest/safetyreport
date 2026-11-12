@@ -1,3 +1,4 @@
+import 'safepeople_client_identity.dart';
 // 주정차 신고 사진의 촬영 시각(EXIF). 서버 services/photo_capture_time.py 와 같은 규칙 —
 // 같은 입력이면 같은 결과(contracts/exif-vectors.json 으로 양쪽 테스트).
 //
@@ -153,6 +154,7 @@ Future<String?> fetchCaptureTime(String url, {http.Client? client}) async {
   final c = client ?? http.Client();
   try {
     final uri = Uri.parse(url);
+    SafepeopleClientIdentity.requireSupportedUri(uri);
     final http.StreamedResponse res;
     if (SafepeopleApiService.isNativeFileUri(uri)) {
       res = await SafepeopleApiService.openAttachment(uri, c);

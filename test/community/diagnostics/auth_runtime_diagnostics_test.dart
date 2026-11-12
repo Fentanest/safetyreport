@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
@@ -272,6 +273,39 @@ void main() {
         expect(records.last['stage'], 'observed');
         expect(records.last['code'], code);
         expect(records.last.containsKey('error'), isFalse);
+      },
+    );
+  }
+
+  for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
+    test(
+      'native_Unsupported classification preserves $platform behavior',
+      () async {
+        debugDefaultTargetPlatformOverride = platform;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        const wait = AuthFenceWait('native_Unsupported');
+        AuthCommitFenceBindings.productBootstrap = () async => throw wait;
+        await expectLater(
+          AuthProductLifecycle.ensureInstalled(),
+          throwsA(same(wait)),
+        );
+        expect(
+          records.last['stage'],
+          platform == TargetPlatform.iOS ? 'observed' : 'error',
+        );
+        expect(
+          records.last.containsKey('error'),
+          platform == TargetPlatform.android,
+        );
+        expect(
+          records.last['code'],
+          platform == TargetPlatform.iOS ? 'native_Unsupported' : 'other',
+        );
+        expect(
+          records.last.containsKey('code_ref'),
+          platform == TargetPlatform.android,
+        );
+        expect(AuthCommitFenceBindings.sessionTransitions, isNull);
       },
     );
   }

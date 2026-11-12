@@ -15,3 +15,5 @@ flutter:
       android:
         package: com.fentanest.community_attestation
         pluginClass: CommunityAttestationPlugin
+      ios:
+        pluginClass: CommunityAttestationPlugin

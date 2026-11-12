@@ -322,15 +322,11 @@ class CampaignControlClient implements CampaignControlPort {
     required String requestId,
     required String ledgerEpoch,
     required String processEpoch,
-  }) => _call(
-    'bootstrapActualEnd',
-    {
-      'capability': capability,
-      'ledgerEpoch': ledgerEpoch,
-      'processEpoch': processEpoch,
-    },
-    requestId: requestId,
-  );
+  }) => _call('bootstrapActualEnd', {
+    'capability': capability,
+    'ledgerEpoch': ledgerEpoch,
+    'processEpoch': processEpoch,
+  }, requestId: requestId);
 
   Future<ControlReply> enterOrCoalesceDriver(
     String dbUuid, {

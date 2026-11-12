@@ -1,0 +1,9 @@
+{
+  "dashboard": true,
+  "demo": true,
+  "integrity": "ok",
+  "report_count": 100,
+  "device": "iPhone 17 ordinary-app Simulator / iOS26.5",
+  "database_path": "omitted; synthetic demo DB",
+  "screenshot_sha256": "163ec0fe27faa83bf3e9861be4881d0743fc4925abc3b8a11e6315bd245600f6"
+}

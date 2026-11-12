@@ -1,0 +1,16 @@
+test/community/auth
+test/community/campaign/control
+test/community/diagnostics
+test/community/diagnostics_contract_test.dart
+test/services/community_auth_service_test.dart
+test/services/community_auth_pkce_link_test.dart
+test/services/standalone_auth_relogin_test.dart
+test/services/secure_storage_migration_test.dart
+test/services/ios_auth_boundary_test.dart
+test/services/ios_official_request_boundary_test.dart
+test/services/safepeople_api_service_test.dart
+test/services/safepeople_adapter_test.dart
+test/services/photo_capture_time_test.dart
+test/services/attachment_policy_test.dart
+test/widgets/ios_official_media_boundary_test.dart
+test/widgets/report_detail_video_tokens_test.dart

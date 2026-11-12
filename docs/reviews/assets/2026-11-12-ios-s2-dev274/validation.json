@@ -1,0 +1,157 @@
+{
+  "dev": "2ccd95de88e0df403f8872ba83295d6335853be2",
+  "tested_source_commit": "2b8542e164515da2162878df5b2930dea5ee2c1f",
+  "results": {
+    "s2-regression": {
+      "passed": 668,
+      "failed": 0
+    },
+    "android-mocks": {
+      "passed": 60,
+      "failed": 0
+    },
+    "entry-order": {
+      "passed": 24,
+      "failed": 0
+    },
+    "session-flow": {
+      "passed": 1,
+      "failed": 0
+    },
+    "storage-generated": {
+      "passed": 88,
+      "failed": 0
+    },
+    "storage-core": {
+      "passed": 12,
+      "failed": 0
+    },
+    "product-files": {
+      "passed": 2,
+      "failed": 0
+    },
+    "iphone-app": {
+      "passed": 1,
+      "failed": 0
+    },
+    "ipad-app": {
+      "passed": 1,
+      "failed": 0
+    },
+    "s1-host": {
+      "passed": 448,
+      "failed": 0,
+      "skipped": 0
+    },
+    "s5-host": {
+      "passed": 140,
+      "failed": 4,
+      "skipped": 0
+    },
+    "supplement-host": {
+      "passed": 33,
+      "failed": 0,
+      "skipped": 0
+    },
+    "analyze": {
+      "issues": 0
+    },
+    "mac-native-copy": {
+      "passed": 12,
+      "actual_sigkill_cleanup": 1,
+      "failed": 0
+    },
+    "product-xctest": {
+      "passed": 15,
+      "failed": 0,
+      "cases": [
+        "RunnerTests.IOSAuthControlTests testControlTwoEnginesAndDetachRetainsProtectedPermit",
+        "RunnerTests.IOSAuthControlTests testKeychainOriginalLifecycle",
+        "RunnerTests.IOSAuthControlTests testWriterActualKeychainCallbackLifetimeAndDetach",
+        "IOSDocumentCopyTests testAccessDenied",
+        "IOSDocumentCopyTests testCompanionsRefused",
+        "IOSDocumentCopyTests testDirectoryRefused",
+        "IOSDocumentCopyTests testHashMismatch",
+        "IOSDocumentCopyTests testInterruptedCleanupAndLiveLease",
+        "IOSDocumentCopyTests testLengthMismatch",
+        "IOSDocumentCopyTests testMultipleFilesRefused",
+        "IOSDocumentCopyTests testNormalCopy",
+        "IOSDocumentCopyTests testSourceChangedDuringCopy",
+        "IOSDocumentCopyTests testSourceIdentityChanged",
+        "IOSDocumentCopyTests testSymlinkRefused",
+        "IOSDocumentCopyTests testWalHeaderRefused"
+      ],
+      "condition": "Debug iOS Simulator ad-hoc signing only"
+    },
+    "campaign": {
+      "passed": 23,
+      "failed": 0
+    },
+    "fence": {
+      "passed": 12,
+      "failed": 0
+    },
+    "kotlin-swift-pressure": {
+      "same_requests_and_complete_results_equal": true
+    }
+  },
+  "logs_sha256": {
+    "analyze-capture.log": "575739e83ab8c879766fd1496949deae9b2e0c3487c24a5e46f9d1bab73445d8",
+    "analyze-final.log": "2996dfb7b61cd3ad8a878c47f1f758602378db87548e8447d959278cb8ee72d1",
+    "analyze.log": "e3f1550cfa34f1e4fe6afe719acfbe726de48c3b3cb4cc078b21a8e14e1e214b",
+    "android-mocks.log": "4e9b5833edfd6aa7ce8acc29f82faa8a908c9700f23dd136f7d6bdeff8f9917f",
+    "boot-ipad.log": "d3d3a536acb156ff9bb2be9651a1b0a77d44ac8aa2e4a49f80d46799280f8287",
+    "boot-iphone.log": "8a1303ec80dd3d251fc876de04ef632267334dfb3a0fa4f686d9a20c56093834",
+    "campaign.log": "51712637167fffc904bfed37a03a5bff77b4f5b3546a4095187c446fe9ecb44f",
+    "capture-ipad.log": "5f3b00b1a4ff5209afb61e870bca0429ed09bf6767155db281e8464d453f4821",
+    "capture-iphone.log": "be8bd4472079ed0d7bc171ec5eef6fefa9b0b13c1f29a09d08a484b21ac892ec",
+    "entry-order.log": "0c6786477f17f557cdd601e0592dc0855153c8b205a54bba1443d15638675c5e",
+    "fence.log": "ce6ea81fa84e8ebf94d0576f85e285ad9a0fd79483760b1f14b13c2a5a9cacc8",
+    "ipad-app.log": "4168577cd0c8b33fcb8e9076f87061e5e6aebbc6a8b955a7e46333386301ee6e",
+    "iphone-app.log": "e96a36c1087be8b77f04ca28218f316a3fc5ea376185a6bb578dd5f6420bd485",
+    "kotlin-build.log": "579187146450e78432f77bc62564af6bb60db16d841357df81b3915ee0588b41",
+    "mac-native-copy.log": "5d9ae8d8928297a079083b1e3e8dedb8845c643229be5b45d58d8561cb88d561",
+    "pressure.log": "114338c80eaaf30b5a4e701d88f597ba626b4ce58a5be3b6565b93ddccd06d5d",
+    "product-files.log": "a8cabce28a9e107a883278187953e2a635e664b06d5b852ae44f2da11665291c",
+    "product-xctest.log": "8208849278f2da7bf7416bbeec071245ed849f6d32bb9f9ad75bc7497676526b",
+    "s1-host.log": "1bf722d361c2585df07787c2e51c00e22e4e965299a5b44ebf31cdaa459425d8",
+    "s2-regression.log": "cfdd860efbe8fcd024493ee92e93c4462b5a17b159aa44665191bb9f0d529afd",
+    "s5-host.log": "e789d66ed45a49f2be68bfe074d5049f8b01084767459fd11cc6061821fb3c8f",
+    "session-flow.log": "e00359d7cf9d46b769ed47ecb6b60eaa2e4404231188d28bfdeba27b822515f1",
+    "storage-core.log": "7980f3953f93d8965fbd522d68e6abcb3d862f7fcb4de970b1efddf0eae06eae",
+    "storage-generated.log": "3077a88098d4cd9fddf1a28094792af58ad6e1c73bba98581716630329de58c2",
+    "supplement-host.log": "766e5f12f95177e5cd7daeda5623c04450256304cd46657a4a23bfe22c184296"
+  },
+  "images": {
+    "iphone-dashboard.png": {
+      "sha256": "73e282b0267b727c6f117a7d1ce34407032320d409aa3eb920c9c991260657f1",
+      "native_pixels": [
+        1206,
+        2622
+      ]
+    },
+    "ipad-dashboard.png": {
+      "sha256": "1e78817bc852c8a2b7305db167d594ff3a33b27b92add9899d2846e2b99750ff",
+      "native_pixels": [
+        1668,
+        2420
+      ]
+    },
+    "iphone-settings-notifications-light.png": {
+      "sha256": "c976b51d6e628537c70312a009a536d4139a7f3aa0c3f5ed8b7cc36a015fffc5",
+      "native_pixels": [
+        1206,
+        2622
+      ]
+    },
+    "ipad-settings-notifications-light.png": {
+      "sha256": "9b96d82af38774ef66dda3e1b9ff7561d16ecfe68d10f792cb796d5398374bf4",
+      "native_pixels": [
+        1668,
+        2420
+      ]
+    }
+  },
+  "linux_full_ci": "NOT_RUN",
+  "real_device_and_accounts": "NOT_RUN"
+}

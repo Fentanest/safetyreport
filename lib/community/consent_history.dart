@@ -14,7 +14,10 @@ class ConsentHistory {
   ConsentHistory(this.store, {FlutterSecureStorage? storage})
     : storage =
           storage ??
-          const FlutterSecureStorage(aOptions: appSecureStorageOptions);
+          const FlutterSecureStorage(
+              aOptions: appSecureStorageOptions,
+              iOptions: appIosSecureStorageOptions,
+            );
   final CommunityStore store;
   final FlutterSecureStorage storage;
   static String key(String account) => 'community_consent_history_v1:$account';
