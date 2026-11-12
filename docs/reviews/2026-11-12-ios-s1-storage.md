@@ -210,3 +210,50 @@ FFI 공개 API 자체는 남아 있다. 미래에 직접 호출하면 읽기/쓰
 네 경계는 rename_before/rename_after/parent_sync_before/parent_sync_after다. SIGKILL은 전원 손실 시험이 아니며 parent sync 경계는 기존 native fsync gate 기준이다. 이번에는 약한 sync 성공을 허용하지 않는 실제 FULLFSYNC 구현을 링크해 재빌드했다(reuse 옵션 없음). 이전 r5의 14경계 JSON·재사용 증명·build 로그는 `simulator-kills/*-before-r6.*`로 보존했다. 각 단계/kill경계 gh5초 카나리아 및 마지막 wrapper 종료0을 확인했으며 Mac 차단은 없었다.
 
 요청된 r6 보완과 검증은 완료했다. 실기기/최소OS runtime/서명/push는 하지 않았다. ledger·decisions·HANDOFF는 수정하지 않았다. 실기기 전원 손실·보호 class 강제와 첫 잠금 해제·최소 OS 검증은 기존의 미검증으로 남는다.
+
+
+## r7 dev 병합 준비 — blocked (2026-11-12)
+
+### 완료한 변경과 범위
+
+- `git fetch origin` 후 `origin/dev=99f7e87f2cc74a3a5f9f7c219f08fc2de5d5e613`을 **merge**한 커밋 `f11168b5`. 기존 S1 HEAD `9dd31719` 대비 upstream 51파일 변경을 받았다. CHANGELOG 충돌은 양쪽 기록을 모두 보존했고, `test/flutter_test_config.dart` 자동 병합 결과는 Darwin host 설정과 status cache의 test별 invalidate를 함께 유지한다. rebase/push 없음.
+- P3-A 수정 `7d22da12`: `_drainRegistrationFailure`는 포트/owner 등록 실패에서만 설정한다. handler 예외는 기존 FlutterError 보고를 유지하되 admission을 영구 차단하지 않는다. 실패 시 기존 DB/lease 소유권을 임의 해제하거나 성공 close receipt로 바꾸지 않으며 다음 drain이 실제 close를 수행한다.
+- 제품 VFS 회귀에 handler 오류 보고 → 같은 엔진 INSERT → 다음 drain 실제 close → exchange → 재open/4행/integrity 확인을 추가했다. 기존 등록 충돌의 보고·admission 거절·기존 포트 보존 단언도 유지했다. **새 회귀는 아직 실행하지 못했으므로 P3-A 검증 완료 판정은 보류**한다.
+- `70f5e050`은 테스트 전용 외부 SIGKILL harness에 `drain_close_before/after`를 추가한다. 실제 열린 target DB를 drain handler가 닫기 직전/직후에 정지시키고, 독립 inode/FD 관측에서 각각 target FD>0/FD=0을 요구한다. 기존 class3·live FD·exact old/new·모든 컬럼·dataset·integrity·반복 복구 단언을 보존했다. 두 경계 모두 old가 정답이다. **미실행**이며 이전 14경계/4경계 결과를 r7 결과로 재사용하지 않는다.
+
+### P3-B 호출처 판정
+
+동일 엔진의 두 번째 isolate가 `DarwinStoragePlatform.listen`을 호출하는 제품 경로를 찾지 못했다. `DatabaseStorage._listen`은 isolate별 `_listening`으로 한 번만 등록하고, 호출 지점은 open/withExchange/withAdoptedExchange다. `LocalDbService._open`은 그 엔진의 onDrain을 closeDb에 연결한다. sqflite helper와 managed raw worker는 내부 FFI SQL을 수행하며 제품 DatabaseStorage.open/listen을 다시 호출하지 않는다. `PlateGroupSql._selectUnmanaged`는 바깥 isolate의 readActivity 안에서 Isolate.run의 raw select/closeAll만 수행한다. 파일 스캔·JSON decode·기관 snapshot·엑셀·중복 계산 worker도 데이터 계산/IO이며 listener를 등록하지 않는다. Android CommunityBackgroundWorker는 **새 FlutterEngine**으로 `communityBackgroundMain`을 실행한다. 이는 같은 엔진의 두 번째 listener가 아니다. 미래에 두 번째 제품 DB isolate를 추가하면 현 등록 충돌은 명시 실패하므로 별도 설계가 필요하다. P3-B 때문에 제품 코드를 바꾸지는 않았다.
+
+### dev의 새 경로와 후속 iOS 범위
+
+| 경로 | 코드 판정 / iOS 후속 범위 |
+|---|---|
+| `attestation/upload_session_cache.dart` → `v3/app_runtime.dart` | 캐시 자체는 Dart이며 기존 증명 경로에서 세션/발급 대기/거절 키를 재사용한다. provider.key/sign/token/nextSequence/deviceInfo는 기존 `com.fentanest.mysafetyreport/attestation` Android 채널이다. iOS 기기 증명/전송은 S2~S5에서 연결할 경계이며 이번에는 우회하지 않았다. |
+| `v3/persistence.dart` SecureAttestationPending | 새 세션 키도 FlutterSecureStorage를 사용한다. AndroidOptions는 Android 설정이며 Darwin 플러그인이 있는 공용 API다. 새 Android 전용 저장소 호출은 아니다. iOS keychain의 실제 운영 세션 저장은 이번에 검증하지 않았다. |
+| `gate/status_read_cache.dart`와 계정/V3/캠페인 소비자 | 30초 프로세스 메모리 캐시와 진행 중 요청 합류. 자체 native 채널/파일 저장 없음. 기존 하위 API·인증·소유권 경계는 그대로다. |
+| diagnostics_delivery / WorkLog | 계정별 15분 전송 시도 간격은 기존 WorkLog의 `attestation` 채널(workLogClaim/Owns/Ack/Release/Probe 등)에 이른다. iOS에서 구현되지 않은 기존 진단 경계이며 S1 저장소 연결로 해결됐다고 보지 않는다. |
+| CommunityBackgroundWorker.kt | 진단 예약/엔진 시작에도 15분 하한. Android Kotlin/WorkManager의 새 엔진 경로이며 iOS에서 이 Kotlin이 실행되지는 않는다. iOS 작업 예약/백그라운드 통합은 후속 범위다. |
+
+코드상 새 Demo 차단 설계 문제는 찾지 못했지만, **병합 후 iOS 빌드·Demo 실행을 하지 못했으므로 런타임 호환은 미검증**이다.
+
+### 실행 결과와 중단 근거
+
+`.agent-runs/ios-s1/`에 원본 보존. 각 시작/종료와 수동 중간 gh 5초 카나리아는 통과했다. gh 실패를 관측했다고 보고하지 않는다.
+
+| 단계 | r7 실제 결과 |
+|---|---|
+| `bash tool/verify_refactoring.sh`, verify.yml 기본 조건 | pinned Flutter 3.47.5, pub get --enforce-lockfile 성공, analyze 지적0. 기본 CI 태그 제외(`v3-external || perf`)로 전체 test 진입. **끝까지 완료하지 못함**: 마지막 진행 집계 4,338 PASS / 753 FAIL / 20 기존 skip, 112 실패 파일. 이 수치는 최종 완료 집계가 아니다. |
+| 호스트 중단 | `r7-guard.jsonl`의 `monitor_timeout: ps 15s`로 guard 종료82. 실제 경과 약30분, 외부 3600초 제한 도달은 아님. guard가 검증 process group에 SIGTERM하여 test runner의 SIGTERM·정리 PathNotFound 예외가 뒤따름. Mac/bash3 cleanup의 `created_wrappers[@]: unbound variable`도 원문 기록. |
+| 실패의 현재 근거 | 다수는 libc.so.6 부재, 일부 /proc·경로·파생 assertion·timeout. **origin/dev 대조 미실행**이므로 모든 실패가 baseline이라고 단정하지 않는다. `verify-r7.log`, `failed-files-r7.txt` 참고. |
+| perf | 대기 driver가 guard82를 놓쳐 별도 perf를 시작한 실행기 실수. 약2분 후 해당 Flutter PID93017의 U 상태를 직접 관측해 즉시 후속 중단. 완료/통과 아님(`perf-r7.log`). |
+| Gradle unit/lint | 직접 동일 task 명령 시도는 wrapper 부재로 exit127. CI script는 test 단계 이전 중단 때문에 wrapper 생성 단계에 도달하지 못함. Android SDK·Java Runtime도 없음. **NOT_RUN**. |
+| Mac host 저장소 묶음 | **NOT_RUN** |
+| 제품 generated88+core12 / FULL VFS+drain 회귀 / 두 engine XCTest | 모두 **NOT_RUN** |
+| 새 close 전후 외부 SIGKILL / iPhone·iPad Demo 재캡처 | 모두 **NOT_RUN** |
+| 최종 `flutter analyze --no-pub` | **NOT_RUN**. 앞선 CI analyze0은 harness 추가 이전 결과이며 최종 analyze로 세지 않음. |
+| Python harness 문법 | py_compile 성공. 실제 kill 실행 증거는 아님. |
+
+대기 driver는 `blocked` 문자열만 확인해 monitor_timeout(82)을 놓쳤다. 잘못 이어진 perf까지 포함해 결과를 보존하며 향후에는 guard의 종료코드를 직접 받아 비정상 종료 시 후속 발주를 막아야 한다. 작업자 대기 driver 2개와 monitor를 종료하고 **자신이 시작한 process group93017/83531에만 SIGTERM**했다. 다른 에이전트/daemon/기기는 건드리지 않았다. 재부팅·공용 프로세스 조작·실기기·서명·push 없음. 비교용으로 만든 깨끗한 r7-dev worktree만 정리했다.
+
+**판정: blocked.** 사용자의 Mac 재차 막힘 중단 조건에 따라 무거운 시험을 더 실행하지 않는다. 병합 자체와 수정 커밋은 있으나 dev 병합 준비 완료가 아니다. 재개 시 먼저 호스트 상태를 확인하고, 전체 test를 실제 끝까지 완료 및 dev 실패 대조, 누락된 모든 r7 단계, 최종 analyze를 수행해야 한다. r6 Sonnet pass를 r7 변경/미실행 검증의 승인으로 확대하지 않는다. `.team` ledger/decisions/HANDOFF는 수정하지 않았다.

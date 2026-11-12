@@ -1,3 +1,10 @@
+## 2026-11-12 — IOS-S1 r7 dev 병합 준비 (검증 중단)
+
+- iOS 저장소 브랜치에 2.7.2까지의 dev를 병합하고 양쪽 변경 이력과 공통 테스트 설정을 보존했다.
+- iOS drain handler 예외는 보고하되 다음 저장·drain을 다시 받도록 등록 실패 latch와 분리했다. 등록 실패의 admission 거절은 유지한다.
+- handler 오류 뒤 저장·재close 회귀와 외부 SIGKILL의 실제 close 전후 FD 경계 시험을 추가했다. 새 제품 시험은 아직 실행하지 못했다.
+- 전체 검증 중 Mac 감시 ps 응답 지연과 후속 Flutter U 상태로 중단했다. 최종 통과·iOS 빌드·Demo 재확인을 주장하지 않으며 미실행 항목과 로그는 r7 검수 문서에 기록했다. push·실기기·서명 없음.
+
 ## 2026-11-12 — IOS-S1 r6 검수 보완
 
 - Darwin 디렉터리 namespace 변경에도 fsync 뒤 F_FULLFSYNC를 요구하고, 지원되지 않는 경우 오류를 반환한다. SQLite xDelete(syncDir)에도 checked 부모 FULLFSYNC를 연결했다. Android/Linux 구현은 수정하지 않았다.
