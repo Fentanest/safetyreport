@@ -29,7 +29,7 @@
 - G0 입력 검증은 파일/lock/ledger 생성 전: protocol=1, 정확한 필드 집합·타입·소문자 UUID, 범위. 알 수 없는 메서드는 Unsupported.
 - ledgerEpoch/processEpoch/engineId를 모두 분리한다. process owner OS lock은 프로세스 죽음까지 유지, 경로 inode 교체는 sticky Fault. 다중 엔진은 같은 singleton을 사용한다. 앱 확장/다른 프로세스는 owner contention으로 거절한다.
 - requestId는 method+engine+canonical args digest와 묶는다. 같은 요청 재생은 grant=false/replayed=true, 다른 입력 재사용은 Invalid. 최초 실행 응답 손실은 실행권 재발급 근거가 아니다.
-- 영속 성공 전에 응답하지 않는다. iOS는 보호 class until-first-unlock, 백업 제외, F_FULLFSYNC 및 원자 교체+디렉터리 sync. 오류는 sticky Fault/Unavailable이며 빈 ledger 성공으로 바꾸지 않는다. Android의 손상 DB 격리 대응은 별도로 증명해야 하며 현재 iOS 구현은 없음.
+- 영속 성공 전에 응답하지 않는다. iOS는 보호 class until-first-unlock, 백업 제외, F_FULLFSYNC 및 원자 교체+디렉터리 sync. 오류는 sticky Fault/Unavailable이며 빈 ledger 성공으로 바꾸지 않는다. 최초 표 작성 때 손상 격리 대응은 미구현이었다. 현재 단일 snapshot 대응과 시험 범위는 아래 구현 후 대조 및 계약별 시험 대응표를 따른다.
 - 20,000행·16KiB 한도; receipt 압력에서 신규 실행을 막고 actual close/종료 cleanup 허용. 종료 이력 수집은 실행권 이력 삭제가 아니다.
 - 새 프로세스 owner만 이전 process 의무 종료를 증명한다. Recovering에서 실제 DB를 검증해야 Ready가 된다. 엔진 detach는 participant revoke만; InUse permit은 유지한다.
 
@@ -45,3 +45,8 @@ writer latch는 DB와 다른 파일의 비만료 OS lock이다. lease_id는 call
 ## 구현 후 대조
 
 최종 대응은 `CampaignLedger.swift`(상태·receipt·G0·engine), `CampaignDurableStore.swift`(프로세스 owner·단일 snapshot의 S1 durable IO), `SessionOperationFence.swift`(독립 비만료 OS writer lock), `CommunityAttestationPlugin.swift`(공용 native queue·engine attach/detach)에 있다. 위 표의 손상 제어 DB 격리는 iOS의 **단일 snapshot 원본 보존 후 재생성**으로 대응했다. 미래 schema/상태 의미 오류는 새 원장으로 바꾸지 않고 Fault다. 원래 Android SQLite trigger·WorkManager 내부 fixture를 Swift에서 실행했다는 뜻이 아니다. 같은 공개 채널 단언은 `test/support/native_campaign_contract.dart`를 Mac Swift와 제품 iOS에서 실행했다. 최종 시험/한계는 S2 인증 검수 문서의 S2B 절을 따른다.
+
+
+## 정식 검수 보완: 실행 범위
+
+이 표는 구현 계약이며 전체 동등 시험 통과표가 아니다. [계약별 시험 대응표](2026-11-12-ios-s2-contract-coverage.md)에 각 보장을 검사한 시험과 미실행을 구분했다. 기존 Kotlin JUnit을 Swift에 그대로 실행하지 않았다. 공개 Dart 시나리오는1개이며 Mac Swift/iOS에서만 실행됐다(Android 채널/기기는 NOT_RUN). 새 receipt 압력 시나리오만 같은 요청·같은 단언을 실제 원본 Kotlin 원장(JVM/JDBC host)과 Swift/S1 양쪽에 실행해 전체 JSON 동등성을 확인했다. Android OS/JNI/owner lock 시험으로 확대하지 않는다.

@@ -1,3 +1,10 @@
+## 2026-11-12 — IOS-S2 정식 검수 보완
+
+- iOS의 native Unsupported 지원 대기 분류를 플랫폼 안으로 한정해 Android의 오류·비식별화·재throw 기준 동작으로 되돌렸다. 공식 모바일 API와 복원된 사진·동영상·첨부 경로는 iOS에서 승인되지 않은 Android 식별값이나 식별정보 없는 요청을 보내기 전에 지원 대기로 막는다.
+- iOS `unitRetry`를 영수증 압력 admission에서 분리했다. 같은 입력을 원본 Android Kotlin/JDBC 원장과 Swift/S1 원장에 실행해 전체 조회 응답의 일치를 확인했다. 무변경 관측은 snapshot 교체·FULLFSYNC를 생략하고 정상 receipt 정리는32회 주기로 줄였다.
+- native campaign23·fence12, Kotlin/Swift 압력 비교, Flutter 회귀665·Android 채널60·실제 SQLite 인증 세션1, 제품 XCTest3이 통과했고 analyze 지적0이다. 제품 통과는 승인된 Debug Simulator ad-hoc 조건이며 실기기 통과가 아니다.
+- 공용 공개 채널 시나리오1개와 iOS 전용 시험·새 압력 비교의 범위를 구분하고 계약별 실행/미실행 대응표와 Mac 재현 명령을 추가했다. 최소 OS 실기기·큰 원장 성능·첫 unlock 전 배경 복구 정책의 미검증 범위는 검수 문서에 남겼다.
+
 ## 2026-11-12 — IOS-S2B 전환 보호·세션 writer 구현
 
 - iOS native campaign 제어 원장과 DB 밖의 비만료 세션 writer 잠금을 추가했다. 최초 실행권·stop/drain/protected·DB incarnation·실제 callback 종료·engine detach·프로세스 재시작의 소유권을 분리한다. 영속 저장은 기존 S1 C IO와 FULLFSYNC를 사용한다.

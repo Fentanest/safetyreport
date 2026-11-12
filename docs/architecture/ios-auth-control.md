@@ -7,6 +7,7 @@
 - 모든 Flutter engine은 같은 Swift singleton과 직렬 IO queue를 공유한다. engine UUID는 plugin 등록마다 다르다. `campaign_owner.lock`의 S1 OFD 잠금은 프로세스 수명 동안 유지한다. 확장 프로세스는 거절한다.
 - Application Support의 `community-control`은 백업에서 제외한다. `CampaignDurableStore`는 S1 C core의 no-follow·보호 class C·FULLFSYNC·원자 rename·디렉터리 sync를 사용한다. C core를 다시 링크하거나 별도 registry를 만들지 않는다.
 - 원장은 업무 DB와 다른 `campaign_control_v1.json` 단일 snapshot이다. `control`, 참가자, permit, barrier, request receipt, intent, delivery, retry/event를 한 번에 저장한 뒤 응답한다. 네이티브 제어 원장은 업무 DB 백업/교환 형식이 아니며 Android의 별도 제어 SQLite와 파일 형식을 교환하지 않는다.
+- 상태 직렬화 결과가 마지막 commit과 같으면 소유/inode 검사를 통과한 뒤 파일 교체·FULLFSYNC를 생략한다. 실제 expiry 등 상태 변경은 저장한다. receipt 정상 정리는 새 receipt 32회마다 실행하고 초기화·용량 압력에서는 즉시 정리한다. heartbeat/새 receipt 등 변경 호출은 여전히 전체 snapshot을 쓰므로 큰 원장의 실기기 지연·전력 측정은 S3 통합 때 필요하다.
 - 저장/소유 inode 검사 실패는 해당 프로세스에서 고정 실패다. 해석 불가능한 손상 snapshot은 닫힌 정확한 원본을 `campaign-corrupt-<UUID>.json`으로 옮기고 namespace를 FULL sync한 뒤에만 새 원장을 만든다. 남은 staging은 권한 근거가 아니다. 형식·버전·상태의 의미 오류는 새 원장으로 바꾸지 않고 고정 실패한다. 임의 파일 삭제나 업무 DB 복구는 하지 않는다.
 - 새 프로세스의 배타 owner 획득만 이전 프로세스 종료의 근거다. 이전 참가자·permit·barrier·receipt를 종료/수집하고 Recovering으로 시작한다. 실제 업무 DB incarnation을 bootstrap에서 검증해야 Ready가 된다. ledger epoch와 intent/retry는 보존한다.
 
@@ -25,7 +26,7 @@ intent/delivery 계획은 영속화한다. iOS OS 예약 backend는 S3 담당이
 - 계약 표: `docs/reviews/2026-11-12-ios-s2b-contract.md`.
 - Mac native: `python3 test/native/ios_session_fence/run.py`, `python3 test/native/ios_campaign/run.py`.
 - native+실제 SQLite+합성 인증: native host를 빌드한 뒤 `flutter test --no-pub --concurrency=2 test/native/ios_campaign/session_flow.dart`.
-- `test/support/native_campaign_contract.dart`의 같은 단언을 Mac Swift backend, iOS XCTest fixture, `integration_test/native_campaign_contract_test.dart`의 Android/iOS MethodChannel에서 사용한다. Android runtime 실행 여부는 결과 문서를 따른다.
+- `test/support/native_campaign_contract.dart`는 공개 채널 시나리오1개이며 Mac Swift backend와 iOS XCTest에서 실행했다. Android MethodChannel 실행은 NOT_RUN이다. 새 압력 비교만 원본 Kotlin/JDBC host와 Swift/S1에 같은 단언을 적용했다. 전체 Kotlin JUnit 이식이 아니며 [계약별 시험 대응표](../reviews/2026-11-12-ios-s2-contract-coverage.md)를 따른다.
 - 제품 XCTest target은 `integration_test/ios_auth_control_host.dart`, 테스트는 `RunnerTests/IOSAuthControlTests`다. 같은 fixture는 앞 세션의 키체인 lifecycle 검증도 호출한다.
 - 외부 종료 시험은 `tool/ios_s2/run_simulator_boundaries.py <UDID> <Runner.app>`이며 fixture의 latch/보호 예약/보호 진입 marker에서만 자기 앱 PID를 종료한다. 테스트 제어 채널과 환경 변수 처리는 제품 main에 포함되지 않는다.
 

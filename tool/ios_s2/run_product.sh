@@ -1,5 +1,7 @@
 #!/bin/bash
-# Caller owns /tmp/ios-heavy.lock. This script never acquires another lock.
+# One product build/test stage. Caller owns /tmp/ios-heavy.lock and shuts down
+# its simulator/releases the lock immediately on exit. Native host/session tests
+# run in their own stages; do not hold this lock while editing or writing docs.
 set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH"
 TASK_LOG="$PWD/.agent-runs/ios-s2b"
@@ -22,14 +24,7 @@ fi
 python3 - <<'PY'
 from pathlib import Path
 import subprocess
-assert Path('/tmp/ios-heavy.lock/owner').read_text().startswith('sol-ios-s2 ')
-subprocess.run(['/usr/local/bin/gh','--version'],check=True,capture_output=True,timeout=5)
-PY
-echo "sol-ios-s2 $$ $(date)" > /tmp/ios-heavy.lock/owner
-python3 test/native/ios_campaign/run.py > "$TASK_LOG/campaign-host-final.log" 2>&1
-flutter test --no-pub --concurrency=2 test/native/ios_campaign/session_flow.dart > "$TASK_LOG/native-session-flow.log" 2>&1
-python3 - <<'PY'
-import subprocess
+assert Path('/tmp/ios-heavy.lock/owner').read_text().startswith('sol-ios-s2')
 subprocess.run(['/usr/local/bin/gh','--version'],check=True,capture_output=True,timeout=5)
 PY
 flutter build ios --simulator --debug --no-pub --config-only --target=integration_test/ios_auth_control_host.dart > "$TASK_LOG/configure-product.log" 2>&1
@@ -37,18 +32,6 @@ python3 - <<'PY'
 import subprocess
 subprocess.run(['/usr/local/bin/gh','--version'],check=True,capture_output=True,timeout=5)
 PY
-TASK_STATE=$(xcrun simctl list devices booted)
-if [[ "$TASK_STATE" != *"$TASK_SIM"* ]]; then
-  xcrun simctl boot "$TASK_SIM"
-fi
-xcrun simctl bootstatus "$TASK_SIM" -b > "$TASK_LOG/simulator-boot.log" 2>&1
-# Boot and package planning have independent process pools. Let boot settle.
-python3 - <<'PYWAIT'
-import os, subprocess, time
-while os.getloadavg()[0] >= 8:
-    subprocess.run(['/usr/local/bin/gh','--version'],check=True,capture_output=True,timeout=5)
-    time.sleep(10)
-PYWAIT
 SWIFTPM_MAX_CONCURRENT_OPERATIONS=2 xcodebuild -disableAutomaticPackageResolution -skipPackageUpdates -workspace ios/Runner.xcworkspace -scheme Runner -configuration Debug -sdk iphonesimulator -destination "platform=iOS Simulator,id=$TASK_SIM" -jobs 2 -parallel-testing-enabled NO -only-testing:RunnerTests/IOSAuthControlTests "${TASK_SIGNING[@]}" FLUTTER_TARGET=integration_test/ios_auth_control_host.dart COMPILER_INDEX_STORE_ENABLE=NO test > "$TASK_LOG/product-xctest.log" 2>&1
 python3 - <<'PY'
 import subprocess

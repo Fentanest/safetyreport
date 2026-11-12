@@ -1,4 +1,5 @@
-// Same assertions for Android/iOS MethodChannel and the Mac Swift native host.
+// One portable public-channel scenario, executed on Mac Swift and iOS.
+// Android MethodChannel/device execution is NOT_RUN; not the Kotlin JUnit suite.
 import 'package:flutter/services.dart';
 
 // Runs from XCTest's root isolate as well as flutter_test: no test-zone state.

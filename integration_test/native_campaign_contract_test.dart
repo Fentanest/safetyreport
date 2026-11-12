@@ -5,7 +5,7 @@ import '../test/support/native_campaign_contract.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
-  testWidgets('shared Android and iOS native campaign contract', (_) async {
+  testWidgets('portable native channel scenario', (_) async {
     const channel = MethodChannel(
       'com.fentanest.mysafetyreport/campaign_control_v1',
     );
