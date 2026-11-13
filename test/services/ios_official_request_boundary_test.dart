@@ -47,14 +47,22 @@ void main() {
             sent++;
             return http.Response('{}', 200);
           });
-      final result = await DbOptimize.fetchEnvelope(
-        'synthetic',
-        attempts: 1,
-        interval: Duration.zero,
+      // 지원 대기는 결과 객체의 note 로 낮추지 않고(다음 신고로 넘어가게 됨) 같은 종류로 올려 마지막
+      // 경계(최적화 상태 문구)가 정해진 안내를 보이게 한다. 안내 보존·무전송 요구는 그대로다.
+      await expectLater(
+        DbOptimize.fetchEnvelope(
+          'synthetic',
+          attempts: 1,
+          interval: Duration.zero,
+        ),
+        throwsA(
+          isA<OfficialIosIdentityPending>().having(
+            (e) => e.message,
+            'guidance',
+            OfficialIosIdentityPending().message,
+          ),
+        ),
       );
-      expect(result.envelope, isNull);
-      expect(result.outcome, isNot('ok'));
-      expect(result.note, OfficialIosIdentityPending().message);
       expect(sent, 0);
     },
   );
