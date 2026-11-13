@@ -15,6 +15,7 @@ import 'package:safetyreport/screens/community_onboarding_screen.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 
 import '../community/fake_account.dart';
+import '../support/pump_until.dart';
 
 // Only the shared wait signal is injected; the real gate/client/screen run.
 class _UnusedStore implements CommunityStore {
@@ -43,6 +44,27 @@ void main() {
     CommunityOnboardingScreen.proofForTest = null;
   });
 
+  Future<void> consentActionFinished(WidgetTester tester) async {
+    final gate = tester
+        .widget<CommunityOnboardingScreen>(
+          find.byType(CommunityOnboardingScreen),
+        )
+        .gate!;
+    await pumpUntil(
+      tester,
+      () =>
+          !gate.isChecking &&
+          find.text('확인 중…').evaluate().isEmpty &&
+          find.byType(CircularProgressIndicator).evaluate().isEmpty,
+      reason: 'consent action and gate verification finished',
+    );
+    // _apply schedules a separate DB-backed cache write. Reading the DB from
+    // runAsync before its fake-Zone continuation runs can block that read.
+    var persisted = false;
+    unawaited(gate.persistForBackground().then((_) => persisted = true));
+    await pumpUntil(tester, () => persisted, reason: 'gate cache persisted');
+  }
+
   Future<({CommunityGate gate, CommunityAccountClient client})> open(
     WidgetTester tester,
     StubAuthService auth,
@@ -66,7 +88,26 @@ void main() {
       appMode: () => 'standalone',
       officialAccountId: () async => null,
     );
-    addTearDown(gate.dispose);
+    addTearDown(() async {
+      // A failed assertion can leave the tapped action in the fake async Zone.
+      // Pump its continuation before disposing the gate or closing its DB.
+      if (find.byType(CommunityOnboardingScreen).evaluate().isNotEmpty) {
+        await consentActionFinished(tester);
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+      gate.dispose();
+      var drained = false;
+      unawaited(() async {
+        await gate.idleForTest();
+        await gate.persistForBackground();
+        drained = true;
+      }());
+      await pumpUntil(
+        tester,
+        () => drained,
+        reason: 'gate and cache writes drained',
+      );
+    });
     if (initialRead) await tester.runAsync(gate.refreshNow);
     await tester.pumpWidget(MaterialApp(home: CommunityOnboardingScreen(
       gate: gate, auth: auth, accountClient: client,
@@ -75,18 +116,17 @@ void main() {
     return (gate: gate, client: client);
   }
 
-  Future<void> save(WidgetTester tester) async {
+  Future<void> save(
+    WidgetTester tester, {
+    bool waitForCompletion = true,
+  }) async {
     await tester.ensureVisible(find.byType(CheckboxListTile));
     await tester.tap(find.byType(CheckboxListTile));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.widgetWithText(FilledButton, '동의하고 계속'));
     await tester.tap(find.widgetWithText(FilledButton, '동의하고 계속'));
-    await tester.pump(const Duration(milliseconds: 200));
-    // 저장 뒤 확인은 실제 비동기 I/O를 거친다 — 끝날 시간을 준 뒤 화면을 다시 그린다.
-    for (var i = 0; i < 4; i++) {
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 200)));
-      await tester.pump(const Duration(seconds: 1));
-    }
+    await tester.pump();
+    if (waitForCompletion) await consentActionFinished(tester);
   }
 
   testWidgets('saved consent during a server wait stays saved, blocks entry, then confirms without another consent', (tester) async {
@@ -133,12 +173,13 @@ void main() {
     final pending = setup.gate.refreshNow();
     await tester.pump(const Duration(milliseconds: 100));
     expect(server.statusCalls, 2);
-    await save(tester);
+    await save(tester, waitForCompletion: false);
+    await pumpUntil(tester, () => server.count('/consent') == 1, reason: 'save accepted while the old read is held');
     expect(server.count('/consent'), 1);
     server.statusDelay = null;
     oldReply.complete();
     await pending;
-    await tester.pumpAndSettle();
+    await consentActionFinished(tester);
     expect(server.statusCalls, 3, reason: 'the final read must start after save');
     expect(find.text('동의 완료'), findsOneWidget);
     expect(find.widgetWithText(FilledButton, '동의하고 계속'), findsNothing);
@@ -171,10 +212,7 @@ void main() {
     expect(find.byType(CheckboxListTile), findsNothing);
     expect(find.widgetWithText(FilledButton, '동의하고 계속'), findsNothing);
     await tester.tap(find.byKey(const Key('consentRecheck')));
-    for (var i = 0; i < 4; i++) {
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 200)));
-      await tester.pump(const Duration(seconds: 1));
-    }
+    await consentActionFinished(tester);
     expect(server.count('/consent'), 1, reason: 'recheck never saves again');
     expect(server.statusCalls, 3, reason: 'the recheck must be a real new read, not the cached reply');
     expect(find.textContaining('서버에서 동의가 확인되지 않았어요. 다시 동의해 주세요.'), findsOneWidget);
@@ -190,13 +228,6 @@ void main() {
     await tester.pump();
   }
 
-  Future<void> pumpReal(WidgetTester tester, [int rounds = 4]) async {
-    for (var i = 0; i < rounds; i++) {
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 200)));
-      await tester.pump(const Duration(seconds: 1));
-    }
-  }
-
   testWidgets('another account after logout does not inherit the saved notice', (tester) async {
     final auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);
     final server = FakeAccountServer(status: () => statusJson(consentState: 'none', consentPolicy: null));
@@ -206,8 +237,7 @@ void main() {
     auth.setPhase(CommunityAccountPhase.disconnected);
     await tester.pump();
     auth.setPhase(CommunityAccountPhase.connected, name: '다른 사람');
-    await pumpReal(tester);
-    expect(find.textContaining('동의는 저장됐'), findsNothing);
+    await pumpUntil(tester, () => find.textContaining('동의는 저장됐').evaluate().isEmpty, reason: 'saved notice cleared after account change');
     expect(find.byKey(const Key('consentWaitCard')), findsNothing);
     expect(find.byType(CheckboxListTile), findsOneWidget);
   });
@@ -221,7 +251,7 @@ void main() {
     CloudAvailability.shared = _ServerWait();
     final before = server.statusCalls;
     await tester.tap(find.byKey(const Key('consentRecheck')));
-    await pumpReal(tester);
+    await consentActionFinished(tester);
     expect(server.statusCalls, before, reason: 'server wait forbids a read');
     expect(find.byType(CheckboxListTile), findsNothing);
     expect(find.textContaining('뒤 다시 확인해요.'), findsOneWidget);
@@ -257,7 +287,7 @@ void main() {
     expect(find.textContaining('동의는 서버에 저장됐어요. 이 휴대폰에 기록하지 못했어요.'), findsOneWidget);
     accepted = true; // the server now shows the consent
     await tester.tap(find.byKey(const Key('consentRecheck')));
-    await pumpReal(tester);
+    await consentActionFinished(tester);
     expect(server.count('/consent'), 1);
     expect(find.text('동의 완료'), findsOneWidget);
   });
@@ -267,53 +297,120 @@ void main() {
     final server = FakeAccountServer()..statusFailures = 3;
     final setup = await open(tester, auth, server);
     await tester.tap(find.byKey(const Key('consentRecheck')));
-    await pumpReal(tester);
+    await consentActionFinished(tester);
     expect(find.textContaining('아직 해결되지 않았어요'), findsOneWidget);
     expect(find.byType(CheckboxListTile), findsNothing);
     expect(find.text('서버 확인이 끝나면 다음으로 넘어갈 수 있어요.'), findsOneWidget);
     await finish(tester, setup.gate, server);
   });
 
-  testWidgets('record failure while the server shows consent at once: gate stays closed, failure is shown, retry records and opens', (tester) async {
-    final auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);
-    var accepted = false;
-    final server = FakeAccountServer(status: () => accepted ? statusJson() : statusJson(consentState: 'none', consentPolicy: null));
-    final tmp = Directory.systemTemp.createTempSync('consent_record_');
-    final dbPath = '${tmp.path}/community.db';
-    final store = (await tester.runAsync(() => CommunityStore.open(path: dbPath, factory: databaseFactoryFfi)))!;
-    addTearDown(() async {
-      ConsentHistory.failAcceptedWritesForTest = false;
-      await CommunityStore.closeForTest(dbPath);
-      tmp.deleteSync(recursive: true);
-    });
-    final setup = await open(tester, auth, server, store: store);
-    server.onConsent = () {
-      accepted = true;
-      ConsentHistory.failAcceptedWritesForTest = true;
-    };
-    await save(tester);
-    await pumpReal(tester, 20); // store-backed gate checks need real I/O time
-    expect(server.count('/consent'), 1);
-    expect(find.textContaining('동의를 저장하지 못했어요'), findsNothing, reason: 'the server accepted it');
-    expect(find.textContaining('동의는 서버에 저장됐어요. 이 휴대폰에 기록하지 못했어요.'), findsOneWidget);
-    expect(find.byType(CheckboxListTile), findsNothing);
-    expect(find.text('동의 완료'), findsNothing);
-    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, '다음')).enabled, isFalse);
-    expect(setup.gate.canEnter, isFalse);
-    expect(setup.gate.state.reasons, contains('consent_record_pending'));
-    expect(find.textContaining('이 휴대폰에 동의 기록을 남기지 못했어요'), findsNothing, reason: 'the card already says it; no second box');
-    // The intent survives: it is stored durably, so a later check records it even without this screen.
-    expect(await tester.runAsync(() => store.meta('consent_record_pending_v1')), 'fp-32hex');
+  for (final holdVerification in [false, true]) {
+    testWidgets(
+      'record failure while the server shows consent at once: gate stays closed, failure is shown, retry records and opens${holdVerification ? ' (verification held after intent deletion)' : ''}',
+      (tester) async {
+        final auth = _HeldG1Auth()..setPhase(CommunityAccountPhase.connected);
+        var accepted = false;
+        final server = FakeAccountServer(
+          status: () => accepted
+              ? statusJson()
+              : statusJson(consentState: 'none', consentPolicy: null),
+        );
+        final tmp = Directory.systemTemp.createTempSync('consent_record_');
+        final dbPath = '${tmp.path}/community.db';
+        final store = (await tester.runAsync(
+          () => CommunityStore.open(path: dbPath, factory: databaseFactoryFfi),
+        ))!;
+        addTearDown(() async {
+          ConsentHistory.failAcceptedWritesForTest = false;
+          await tester.runAsync(() => CommunityStore.closeForTest(dbPath));
+          tmp.deleteSync(recursive: true);
+        });
+        final setup = await open(tester, auth, server, store: store);
+        server.onConsent = () {
+          accepted = true;
+          ConsentHistory.failAcceptedWritesForTest = true;
+        };
+        await save(tester);
+        expect(server.count('/consent'), 1);
+        expect(
+          find.textContaining('동의를 저장하지 못했어요'),
+          findsNothing,
+          reason: 'the server accepted it',
+        );
+        expect(
+          find.textContaining('동의는 서버에 저장됐어요. 이 휴대폰에 기록하지 못했어요.'),
+          findsOneWidget,
+        );
+        expect(find.byType(CheckboxListTile), findsNothing);
+        expect(find.text('동의 완료'), findsNothing);
+        expect(
+          tester
+              .widget<FilledButton>(find.widgetWithText(FilledButton, '다음'))
+              .enabled,
+          isFalse,
+        );
+        expect(setup.gate.canEnter, isFalse);
+        expect(setup.gate.state.reasons, contains('consent_record_pending'));
+        expect(
+          find.textContaining('이 휴대폰에 동의 기록을 남기지 못했어요'),
+          findsNothing,
+          reason: 'the card already says it; no second box',
+        );
+        // The intent survives: it is stored durably, so a later check records it even without this screen.
+        expect(
+          await tester.runAsync(() => store.meta('consent_record_pending_v1')),
+          'fp-32hex',
+        );
 
-    ConsentHistory.failAcceptedWritesForTest = false;
-    await tester.tap(find.byKey(const Key('consentRecheck')));
-    await pumpReal(tester, 20);
-    expect(server.count('/consent'), 1, reason: 'recording again never saves the consent again');
-    expect(await tester.runAsync(() => store.meta('consent_record_pending_v1')), isNull);
-    expect(setup.gate.state.reasons, isNot(contains('consent_record_pending')));
-    expect(setup.gate.consentRecordOutstanding, isFalse);
-    expect(find.text('동의 완료'), findsOneWidget);
-  });
+        ConsentHistory.failAcceptedWritesForTest = false;
+        final releaseVerification = Completer<void>();
+        if (holdVerification) {
+          auth.beforeG1 = releaseVerification.future;
+          addTearDown(() {
+            if (!releaseVerification.isCompleted) {
+              releaseVerification.complete();
+            }
+          });
+        }
+        await tester.tap(find.byKey(const Key('consentRecheck')));
+        if (holdVerification) {
+          await pumpUntil(
+            tester,
+            () => auth.awaitingG1,
+            reason: 'post-record G1 verification reached',
+          );
+          // Intent deletion is an intermediate checkpoint, not a completed action.
+          expect(
+            await tester.runAsync(
+              () => store.meta('consent_record_pending_v1'),
+            ),
+            isNull,
+          );
+          expect(setup.gate.isChecking, isTrue);
+          expect(setup.gate.state.reasons, contains('consent_record_pending'));
+          expect(setup.gate.canEnter, isFalse);
+          releaseVerification.complete();
+        }
+        await consentActionFinished(tester);
+        expect(
+          server.count('/consent'),
+          1,
+          reason: 'recording again never saves the consent again',
+        );
+        expect(
+          await tester.runAsync(() => store.meta('consent_record_pending_v1')),
+          isNull,
+        );
+        expect(
+          setup.gate.state.reasons,
+          isNot(contains('consent_record_pending')),
+        );
+        expect(setup.gate.consentRecordOutstanding, isFalse);
+        expect(setup.gate.canEnter, isTrue);
+        expect(find.text('동의 완료'), findsOneWidget);
+      },
+    );
+  }
 
   testWidgets('a fingerprint error while checking the account clears the saved marks', (tester) async {
     final auth = _ThrowingFingerprintAuth()..setPhase(CommunityAccountPhase.connected);
@@ -323,8 +420,7 @@ void main() {
     expect(find.textContaining('동의는 저장됐'), findsOneWidget);
     auth.throwNow = true;
     auth.setPhase(CommunityAccountPhase.connected, name: '다시 연결');
-    await pumpReal(tester);
-    expect(find.textContaining('동의는 저장됐'), findsNothing);
+    await pumpUntil(tester, () => find.textContaining('동의는 저장됐').evaluate().isEmpty, reason: 'saved notice cleared after account change');
     expect(tester.takeException(), isNull);
   });
 }
@@ -348,5 +444,22 @@ class _ThrowingFingerprintAuth extends StubAuthService {
   Future<String?> sessionFingerprint() async {
     if (throwNow) throw StateError('fingerprint unavailable');
     return super.sessionFingerprint();
+  }
+}
+
+/// Hold the existing asynchronous session read immediately before markG1.
+/// No gate/storage behaviour is replaced: releasing it must finish the retry.
+class _HeldG1Auth extends StubAuthService {
+  Future<void>? beforeG1;
+  bool awaitingG1 = false;
+
+  @override
+  Future<String?> sessionConnectedAt() async {
+    final pending = beforeG1;
+    if (pending != null) {
+      awaitingG1 = true;
+      await pending;
+    }
+    return super.sessionConnectedAt();
   }
 }
