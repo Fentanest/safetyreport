@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../community/diagnostics/runtime_diagnostics.dart';
 import '../services/local_db_service.dart';
 import '../services/support_links.dart';
+import '../services/support_device_info.dart';
 import '../widgets/external_link.dart';
 
 /// 계정 변경 완료 안내는 앱이 종료돼도 다음 시작에 다시 표시한다.
@@ -174,15 +175,21 @@ class _ContactButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => TextButton(
-    onPressed: () => openExternalOrCopy(
-      context,
-      SupportLinks.bugReport(
-        appVersion: '',
-        buildNumber: '',
-        modeLabel: '',
-        osLabel: 'Android',
-      ),
-    ),
+    onPressed: () async {
+      final device = await SupportDeviceInfo.read();
+      if (!context.mounted) return;
+      await openExternalOrCopy(
+        context,
+        SupportLinks.bugReport(
+          appVersion: '',
+          buildNumber: '',
+          modeLabel: '',
+          platformLabel: device.platform,
+          osLabel: device.osLabel,
+          deviceModel: device.model,
+        ),
+      );
+    },
     child: const Text('문의하기'),
   );
 }

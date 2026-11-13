@@ -1,3 +1,4 @@
+import '../support/pump_until.dart';
 // 중복 그룹 편집 시트: Radio → RadioGroup, DropdownButtonFormField value → initialValue 이관(2026-09-26 감사)
 // 뒤에도 대표 후보를 고르면 "대표건 선정" 표시가 수동 고정으로 바뀌어야 한다(시트 상태가 바꾼 initialValue 를 드롭다운이 따라가는지).
 import 'dart:io';
@@ -91,16 +92,11 @@ void main() {
         ),
       ),
     );
-    for (
-      var i = 0;
-      i < 50 && find.textContaining('SPP-').evaluate().isEmpty;
-      i++
-    ) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 100)),
-      );
-      await tester.pump();
-    }
+    await pumpUntil(
+      tester,
+      () => find.textContaining('SPP-').evaluate().isNotEmpty,
+      reason: 'duplicate editor loaded',
+    );
     await tester.pumpAndSettle();
 
     await tester.tap(find.textContaining('SPP-').first);
@@ -167,16 +163,11 @@ void main() {
         ),
       ),
     );
-    for (
-      var i = 0;
-      i < 50 && find.textContaining('SPP-').evaluate().isEmpty;
-      i++
-    ) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 100)),
-      );
-      await tester.pump();
-    }
+    await pumpUntil(
+      tester,
+      () => find.textContaining('SPP-').evaluate().isNotEmpty,
+      reason: 'duplicate editor loaded',
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.textContaining('SPP-').first);
     await tester.pumpAndSettle();

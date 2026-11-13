@@ -1,3 +1,4 @@
+import '../support/pump_until.dart';
 // 진입 순서·게이트 가드 — F01·F05·F06·F12·F18, S-21 순서.
 import 'dart:async';
 import 'dart:io';
@@ -123,26 +124,6 @@ class _SlowDirectory implements Directory {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
-/// pump advances fake timers, not the host filesystem. Wait for the actual
-/// observable outcome, with a real-time bound that still fails broken flows.
-Future<void> _pumpUntil(
-  WidgetTester tester,
-  bool Function() ready, {
-  required String reason,
-}) async {
-  final realTime = Stopwatch()..start();
-  while (true) {
-    if (realTime.elapsed >= const Duration(seconds: 10)) {
-      fail('Timed out waiting for $reason (${realTime.elapsedMilliseconds}ms)');
-    }
-    if (ready()) return;
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 10)),
-    );
-    await tester.pump(const Duration(milliseconds: 100));
-  }
 }
 
 class _PrivatePaths extends PathProviderPlatform {
@@ -390,7 +371,7 @@ void main() {
           },
         ),
       );
-      await _pumpUntil(
+      await pumpUntil(
         tester,
         () => find
             .widgetWithText(FilledButton, '확인')
@@ -444,7 +425,7 @@ void main() {
       final gate = StubGate(enter: false);
       addTearDown(gate.dispose);
       await tester.pumpWidget(_app(provider, gate));
-      await _pumpUntil(
+      await pumpUntil(
         tester,
         () => find
             .widgetWithText(FilledButton, '확인')
@@ -487,7 +468,7 @@ void main() {
           );
       addTearDown(() => ClientRetirementScreen.connectionCheckOverride = null);
       await tester.pumpWidget(_app(provider, gate));
-      await _pumpUntil(
+      await pumpUntil(
         tester,
         () => find
             .widgetWithText(FilledButton, '확인')
@@ -497,7 +478,7 @@ void main() {
         reason: 'Client 전환 화면의 확인 버튼',
       );
       await tester.tap(find.widgetWithText(FilledButton, '확인'));
-      await _pumpUntil(
+      await pumpUntil(
         tester,
         () => find.text('다시 시도').evaluate().isNotEmpty,
         reason: 'Client 전환 실패 안내',
@@ -530,7 +511,7 @@ void main() {
       ClientRetirementScreen.preflightOverride = null;
     });
     await tester.pumpWidget(_app(provider, gate));
-    await _pumpUntil(
+    await pumpUntil(
       tester,
       () => find
           .widgetWithText(FilledButton, '확인')
@@ -540,7 +521,7 @@ void main() {
       reason: 'Client 전환 화면의 확인 버튼',
     );
     await tester.tap(find.widgetWithText(FilledButton, '확인'));
-    await _pumpUntil(
+    await pumpUntil(
       tester,
       () => find.byType(ClientRetirementScreen).evaluate().isEmpty,
       reason: 'Client 전환 완료',
@@ -598,7 +579,7 @@ void main() {
         ClientRetirementScreen.preflightOverride = null;
       });
       await tester.pumpWidget(_app(provider, gate));
-      await _pumpUntil(
+      await pumpUntil(
         tester,
         () => find
             .widgetWithText(FilledButton, '확인')
@@ -608,7 +589,7 @@ void main() {
         reason: 'Client 전환 화면의 확인 버튼',
       );
       await tester.tap(find.widgetWithText(FilledButton, '확인'));
-      await _pumpUntil(
+      await pumpUntil(
         tester,
         () => find.text('다시 시도').evaluate().isNotEmpty,
         reason: 'Client 전환 실패 안내',
@@ -640,7 +621,7 @@ void main() {
       ClientRetirementScreen.detectKindOverride = null;
     });
     await tester.pumpWidget(_app(provider, gate));
-    await _pumpUntil(
+    await pumpUntil(
       tester,
       () => find
           .widgetWithText(FilledButton, '확인')
@@ -650,7 +631,7 @@ void main() {
       reason: 'Client 전환 화면의 확인 버튼',
     );
     await tester.tap(find.widgetWithText(FilledButton, '확인'));
-    await _pumpUntil(
+    await pumpUntil(
       tester,
       () => find.text('다시 시도').evaluate().isNotEmpty,
       reason: 'Client 전환 실패 안내',
@@ -684,7 +665,7 @@ void main() {
         ClientRetirementScreen.preflightOverride = null;
       });
       await tester.pumpWidget(_app(provider, gate));
-      await _pumpUntil(
+      await pumpUntil(
         tester,
         () => find
             .widgetWithText(FilledButton, '확인')
@@ -694,7 +675,7 @@ void main() {
         reason: 'Client 전환 화면의 확인 버튼',
       );
       await tester.tap(find.widgetWithText(FilledButton, '확인'));
-      await _pumpUntil(
+      await pumpUntil(
         tester,
         () => find.text('다시 시도').evaluate().isNotEmpty,
         reason: 'Client 전환 실패 안내',
@@ -718,7 +699,7 @@ void main() {
     final gate = StubGate(enter: false);
     addTearDown(gate.dispose);
     await tester.pumpWidget(_app(provider, gate));
-    await _pumpUntil(
+    await pumpUntil(
       tester,
       () => find
           .widgetWithText(FilledButton, '확인')

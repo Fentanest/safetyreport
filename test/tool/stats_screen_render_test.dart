@@ -1,3 +1,4 @@
+import '../support/pump_until.dart';
 // 통계 화면 실제 렌더 캡처(검수용 도구). 환경변수가 있을 때만 실행하고, 일반 flutter test 에는 영향이 없다.
 //   SR_RENDER_OUT=<PNG 폴더>  SR_RENDER_MODE=standalone|client
 //   standalone: SR_RENDER_DB=<서버 fixture 를 가져온 모바일 DB>  (임시 폴더에 복사해서 쓴다)
@@ -74,12 +75,14 @@ void main() {
   });
 
   Future<void> settle(WidgetTester tester) async {
-    for (var i = 0; i < 12; i++) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 120)),
-      );
-      await tester.pump(const Duration(milliseconds: 50));
-    }
+    await pumpUntil(
+      tester,
+      () =>
+          find.byType(CircularProgressIndicator).evaluate().isEmpty &&
+          find.byType(LinearProgressIndicator).evaluate().isEmpty,
+      reason: 'statistics render data loaded',
+    );
+    await tester.pumpAndSettle();
   }
 
   Future<void> shot(WidgetTester tester, String name) async {

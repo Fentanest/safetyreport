@@ -1,3 +1,4 @@
+import '../support/pump_until.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -323,13 +324,11 @@ void main() {
         await tester.tap(find.text('다시 연결'));
         // Dialog completion starts in the widget clock; SQLite finishes in the
         // real event loop. Advance both clocks until the actual operation ends.
-        for (var i = 0; i < 100; i++) {
-          await tester.pump(const Duration(milliseconds: 100));
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 10)),
-          );
-          if (server.registerTakeovers.isNotEmpty && !gate.takingOver) break;
-        }
+        await pumpUntil(
+          tester,
+          () => server.registerTakeovers.isNotEmpty && !gate.takingOver,
+          reason: 'writer takeover completed',
+        );
         await tester.pumpAndSettle();
         expect(server.registerTakeovers, [true]);
         expect(
@@ -345,12 +344,11 @@ void main() {
         UserActionNotifier.setWriterSuperseded(
           false,
         ).then((_) => notificationsDrained = true);
-        for (var i = 0; i < 100 && !notificationsDrained; i++) {
-          await tester.pump(const Duration(milliseconds: 100));
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 10)),
-          );
-        }
+        await pumpUntil(
+          tester,
+          () => notificationsDrained,
+          reason: 'notifications drained',
+        );
         expect(notificationsDrained, isTrue);
       }
     },

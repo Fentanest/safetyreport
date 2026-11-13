@@ -40,10 +40,15 @@ class SyncExitGuard extends StatelessWidget {
         if (didPop) return;
         if (onBackBlocked?.call() == true) return;
         if (isRunning) {
+          final route = ModalRoute.of(context);
           showSrSnack(
             context,
             '동기화 중에는 앱을 종료할 수 없습니다. 중지 버튼으로 동기화를 멈춰 주세요.',
-            hideCurrent: true,
+            infoReplacementKey: 'sync-exit-blocked',
+            isInfoRelevant: () =>
+                context.mounted &&
+                (route?.isCurrent ?? true) &&
+                (running ?? SyncEngine.runningListenable).value,
           );
         }
       },

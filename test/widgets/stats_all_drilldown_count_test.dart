@@ -1,3 +1,4 @@
+import '../support/pump_until.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -17,12 +18,11 @@ import '../../tool/large_data_fixture.dart';
 /// 통계 계산의 정적 대기열이 위젯 시험 사이의 가짜 시간 영역을 넘지 못해, 다른 통계 위젯 시험과 파일을 나눈다.
 
 Future<void> _waitFor(WidgetTester tester, Finder finder) async {
-  for (var i = 0; i < 150 && finder.evaluate().isEmpty; i++) {
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 20)),
-    );
-    await tester.pump(const Duration(milliseconds: 20));
-  }
+  await pumpUntil(
+    tester,
+    () => finder.evaluate().isNotEmpty && !LocalDbService.hasBackgroundWork,
+    reason: 'statistics count loaded',
+  );
   expect(finder, findsWidgets);
 }
 

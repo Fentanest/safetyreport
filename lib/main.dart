@@ -1,3 +1,4 @@
+import 'widgets/sr_snack_bar.dart';
 import 'community/campaign/slice/auth_product_adapters.dart'
     show registerM1fAuthProduct, registerAuthProductConsumers;
 import 'community/upload/upload_background.dart'
@@ -287,6 +288,7 @@ class SafetyReportApp extends StatefulWidget {
 
 class _SafetyReportAppState extends State<SafetyReportApp>
     with WidgetsBindingObserver {
+  final _snackOwner = SrSnackOwner();
   late final CommunityGate _gate;
 
   /// 첫 Standalone 로그인 입력값(메모리 전용). 게이트·권한 뒤 자동 로그인에 한 번 쓰고 비운다.
@@ -482,6 +484,7 @@ class _SafetyReportAppState extends State<SafetyReportApp>
 
   @override
   void dispose() {
+    _snackOwner.dispose();
     _credentialsExpiry?.cancel();
     _pendingCredentials.clear();
     WidgetsBinding.instance.removeObserver(this);
@@ -505,14 +508,16 @@ class _SafetyReportAppState extends State<SafetyReportApp>
       // 커뮤니티 로그인 복귀 뒤 계정 확인 창·안내를 어느 화면에서든 띄우기 위한 루트 키.
       navigatorKey: communityAuthNavigatorKey,
       scaffoldMessengerKey: communityAuthMessengerKey,
-      builder: (context, child) =>
-          context.select<ReportProvider, bool>((p) => p.isStandaloneDemo)
-          ? (child ?? const SizedBox.shrink())
-          : ClientNoticeHost(
-              child: CommunityAuthPrompt(
-                child: child ?? const SizedBox.shrink(),
+      builder: (context, child) => SrSnackHost(
+        owner: _snackOwner,
+        child: context.select<ReportProvider, bool>((p) => p.isStandaloneDemo)
+            ? (child ?? const SizedBox.shrink())
+            : ClientNoticeHost(
+                child: CommunityAuthPrompt(
+                  child: child ?? const SizedBox.shrink(),
+                ),
               ),
-            ),
+      ),
       theme: AppTheme.light(),
       darkTheme: AppTheme.dark(),
       themeMode: themeMode,
@@ -1407,7 +1412,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
       DateTime.now().difference(_payloadNavAt!) < const Duration(seconds: 5);
 
   /// 지금 떠 있는 하단 알림(SnackBar)과 그것이 가리키는 변경. 그 변경을 어느 경로로든 읽으면 닫는다.
-  ScaffoldFeatureController<SnackBar, SnackBarClosedReason>? _noticeSnack;
+  SrSnackHandle? _noticeSnack;
   Map<String, dynamic>? _noticeSnackPayload;
   NotificationHistoryProvider? _historyListened;
 
@@ -1713,9 +1718,9 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
       }
     }
     final messenger = ScaffoldMessenger.of(context);
-    messenger.clearSnackBars();
     _noticeSnackPayload = payload;
-    final controller = messenger.showSnackBar(
+    final controller = showSrSnackBarOn(
+      messenger,
       SnackBar(
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1740,6 +1745,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
           },
         ),
       ),
+      infoReplacementKey: 'native-notification',
     );
     _noticeSnack = controller;
     unawaited(
