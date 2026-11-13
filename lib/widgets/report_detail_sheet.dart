@@ -1996,10 +1996,7 @@ class _VideoPlayerState extends State<_VideoPlayer>
           setState(() => _initialized = true);
         }
       } catch (error) {
-        if (isIosApp) {
-          await _closeIosController();
-          await _iosDownload?.cancelAndWait();
-        }
+        // 안내를 먼저 보인다: 정리(컨트롤러 닫기·받기 취소 기다리기)가 실패해도 1차 오류의 안내를 잃지 않는다.
         if (mounted) {
           setState(() {
             if (isIosApp) {
@@ -2013,6 +2010,22 @@ class _VideoPlayerState extends State<_VideoPlayer>
             }
             _error = true;
           });
+        }
+        if (isIosApp) {
+          try {
+            await _closeIosController();
+            await _iosDownload?.cancelAndWait();
+          } catch (cleanupError, stack) {
+            // 정리 실패는 1차 오류를 덮지 않고 따로 보고한다(처리되지 않은 오류로 큐에서 사라지지 않게).
+            FlutterError.reportError(
+              FlutterErrorDetails(
+                exception: cleanupError,
+                stack: stack,
+                library: 'report_detail_sheet',
+                context: ErrorDescription('while cleaning up a failed video load'),
+              ),
+            );
+          }
         }
       }
     });
