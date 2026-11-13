@@ -407,4 +407,48 @@ void main() {
       );
     });
   });
+  test(
+    'review: invalidation notice failure must still cancel the active download',
+    () async {
+      final subscribed = Completer<void>();
+      final stream = StreamController<List<int>>(
+        onListen: () => subscribed.complete(),
+      );
+      final started = Completer<void>();
+      final client = _Client((_) async {
+        started.complete();
+        return http.StreamedResponse(stream.stream, 200);
+      });
+      var invalid = false;
+      final owner = IosVideoDownload(
+        root: root,
+        resolve: () async => Uri.parse('https://fixture.invalid/video.mp4'),
+        headers: (_) async => selected,
+        isCancelled: () => invalid,
+        ensureCurrent: () async {},
+        clientFactory: () => client,
+        onInvalidated: (_) async =>
+            throw StateError('synthetic notice failure'),
+      );
+      await reported(() async {
+        final pending = owner.load();
+        unawaited(pending.then<void>((_) {}, onError: (Object _) {}));
+        await started.future;
+        await subscribed.future;
+        invalid = true;
+        try {
+          await Future<void>.delayed(const Duration(milliseconds: 350));
+          expect(
+            client.closed,
+            isTrue,
+            reason: 'notice failure must not skip cancelAndWait',
+          );
+        } finally {
+          await stream.close();
+          await pending.then<void>((_) {}, onError: (Object _) {});
+          await owner.cancelAndWait();
+        }
+      });
+    },
+  );
 }

@@ -121,9 +121,14 @@ class IosVideoDownload {
         // 처리되지 않은 오류로 사라지지 않게 따로 보고한다.
         try {
           await onInvalidated?.call(error);
-          await cancelAndWait();
-        } catch (cleanupError, stack) {
-          _reportCleanup(cleanupError, stack);
+        } catch (noticeError, stack) {
+          _reportCleanup(noticeError, stack);
+        } finally {
+          try {
+            await cancelAndWait();
+          } catch (cleanupError, stack) {
+            _reportCleanup(cleanupError, stack);
+          }
         }
       } finally {
         _checking = false;
