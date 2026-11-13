@@ -1,5 +1,6 @@
 """Restore gate host runner. Importable for tests; importing never invokes adb."""
 import argparse
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import subprocess
 import sys
 import time
 
+from restore_gate_host_state import ConsumedRun
 from restore_gate_install import install as install_apk
 
 PACKAGES = frozenset({"com.fentanest.mysafetyreport.restoregate",
@@ -117,8 +119,24 @@ class Device:
         self.shell("run-as", self.package, "sh", "-c",
                    f"mkdir -p files && cat > files/{name}", input=json.dumps(value))
 
+    def require_screen_awake(self):
+        power = self.shell('dumpsys', 'power')
+        # The first global wakefulness precedes per-display power groups.
+        match = re.search(r'^\s*mWakefulness=(\w+)\b', power, re.M)
+        state = match[1] if match else None
+        if state != 'Awake':
+            raise ScreenUnavailable('screen-off' if state else 'screen-unknown',
+                f'mWakefulness={state or "unavailable"}; screen must remain Awake; '
+                'Samsung may freeze the test app while the screen is off')
+
     def stop(self):
         self.shell("am", "force-stop", self.package)
+
+
+class ScreenUnavailable(ValueError):
+    def __init__(self, status, reason):
+        super().__init__(reason)
+        self.status = status
 
 
 def run_phase(device, phase, out, timeout, clear):
@@ -143,64 +161,88 @@ def run_phase(device, phase, out, timeout, clear):
         request["killEvidence"] = receipt
     else:
         receipt_path.unlink(missing_ok=True)
+    consumption = (ConsumedRun(device.serial, device.package, request['killEvidence']['request']['run'])
+                   if phase == 'verify' else nullcontext())
+    # Check the global consumed record (and lock this run) before ANY device call.
+    with consumption as record:
+        return execute_phase(device, request, out, timeout, clear, receipt_path, record)
+
+
+def execute_phase(device, request, out, timeout, clear, receipt_path, consumption):
+    phase = request['phase']
     log = out / f"{re.sub(r'[^A-Za-z0-9._-]', '_', phase)}-{request['run']}.log"
-    device.stop()
-    if clear:
-        if device.shell("pm", "clear", device.package) != "Success":
-            raise ValueError("test package data was not cleared")
-    device.private_write("sr_gate_request.json", request)
-    if json.loads(device.private_read("sr_gate_request.json")) != request:
-        raise ValueError("request file not written")
-    # Device clock and logcat's own timestamp use the same time zone. Nonce + PID
-    # also exclude stale/same-second messages without clearing the shared buffer.
-    since = device.shell("date", "+%m-%d %H:%M:%S.000")
-    device.shell("am", "start", "-W", "-n", f"{device.package}/com.fentanest.mysafetyreport.MainActivity")
-    started = time.monotonic()
     pids = set()
-    body, status, hit = "", "timeout", None
+    body, status, hit = '', 'failed', None
+    since, reason = None, None
+    started_app = False
     try:
+        device.require_screen_awake()  # no settings changes or automatic wake-up
+        device.stop()
+        if clear and device.shell('pm', 'clear', device.package) != 'Success':
+            raise ValueError('test package data was not cleared')
+        device.private_write('sr_gate_request.json', request)
+        if json.loads(device.private_read('sr_gate_request.json')) != request:
+            raise ValueError('request file not written')
+        since = device.shell('date', '+%m-%d %H:%M:%S.000')
+        device.shell('am', 'start', '-W', '-n', f'{device.package}/com.fentanest.mysafetyreport.MainActivity')
+        started_app = True
+        started = time.monotonic()
+        status = 'timeout'
         while time.monotonic() - started < timeout:
-            live = device.shell("pidof", device.package, check=False)
+            device.require_screen_awake()
+            live = device.shell('pidof', device.package, check=False)
             pids.update(int(x) for x in live.split() if x.isdigit())
-            body = device.shell("logcat", "-d", "-v", "threadtime", "-T", since)
-            pids.update(int(x) for x in re.findall(
-                rf"Start proc (\d+):{re.escape(device.package)}/", body))
-            # /proc confirms the PID is gone, even if Android auto-restarts it.
+            if not pids:
+                # A very early death can precede pidof. This dump discovers a
+                # PID only; it MUST NOT be used to adjudicate the death below.
+                discovery = device.shell('logcat', '-d', '-v', 'threadtime', '-T', since)
+                pids.update(int(x) for x in re.findall(
+                    rf'Start proc (\d+):{re.escape(device.package)}/', discovery))
             dead = {pid for pid in pids if device.shell(
-                "sh", "-c", f"if [ -d /proc/{pid} ]; then echo alive; else echo dead; fi") == "dead"}
+                'sh', '-c', f'if [ -d /proc/{pid} ]; then echo alive; else echo dead; fi') == 'dead'}
+            # Adjudication uses logs read AFTER observing process death. A
+            # checkpoint written between the prior dump and death is included.
+            body = device.shell('logcat', '-d', '-v', 'threadtime', '-T', since)
+            pids.update(int(x) for x in re.findall(
+                rf'Start proc (\d+):{re.escape(device.package)}/', body))
             status, hit = classify(body, request, pids, dead)
-            if status != "waiting":
+            if status != 'waiting':
                 break
             time.sleep(0.5)
-        if status == "waiting":
-            status = "timeout"
-        if status == "killed":
-            marker = json.loads(device.private_read("sr_gate_killed"))
+        if status == 'waiting':
+            status = 'timeout'
+        if status == 'killed':
+            marker = json.loads(device.private_read('sr_gate_killed'))
             validate_kill(marker, request, hit)
-            receipt_path.write_text(json.dumps({"package": device.package, "serial": device.serial,
-                "request": request, "event": hit, "marker": marker, "status": status,
-                "observed_dead": True}, indent=2))
-        if phase == "verify" and status == "done":
+            receipt_path.write_text(json.dumps({'package': device.package, 'serial': device.serial,
+                'request': request, 'event': hit, 'marker': marker, 'status': status,
+                'observed_dead': True}, indent=2))
+        if phase == 'verify' and status == 'done':
+            consumption.consume()
             receipt_path.unlink()  # the evidence cannot authorize a second verify
-    except Exception:
-        status = "failed"
+    except ScreenUnavailable as error:
+        status, reason = error.status, str(error)
+        print(f'{status}: {reason}', file=sys.stderr)
+    except Exception as error:
+        status, reason = 'failed', str(error)
         raise
     finally:
-        # Persist only this test package's logs, not other apps' messages.
         relevant = []
         for line in body.splitlines():
             match = PID_LINE.match(line)
             if (match and int(match[1]) in pids) or re.search(
-                    rf"Start proc (\d+):{re.escape(device.package)}/", line):
+                    rf'Start proc (\d+):{re.escape(device.package)}/', line):
                 relevant.append(line)
-        log.with_suffix(".log.full").write_text("\n".join(relevant) + "\n")
-        log.write_text(json.dumps({"request": request, "package": device.package,
-            "status": status, "since": since, "pids": sorted(pids)}) + "\n" +
-            "\n".join(json.dumps(e, ensure_ascii=False) for e in events(body, request, pids)) + "\n")
-        # A cleanup force-stop never counts as evidence: status was decided above.
-        device.stop()
-    print(f"{status} {log}")
-    return 0 if status in {"done", "killed"} else 1
+        log.with_suffix('.log.full').write_text('\n'.join(relevant) + '\n')
+        log.write_text(json.dumps({'request': request, 'package': device.package,
+            'status': status, 'reason': reason, 'since': since, 'pids': sorted(pids)}) + '\n' +
+            '\n'.join(json.dumps(e, ensure_ascii=False) for e in events(body, request, pids)) + '\n')
+        # Screen-off is a separate precondition failure, not elapsed timeout.
+        # Do not issue a potentially blocked force-stop to a frozen device.
+        if started_app and status not in {'screen-off', 'screen-unknown'}:
+            device.stop()
+    print(f'{status} {log}')
+    return 0 if status in {'done', 'killed'} else 1
 
 
 def main(argv=None):

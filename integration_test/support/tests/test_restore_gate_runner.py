@@ -1,5 +1,6 @@
 import itertools
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -64,6 +65,9 @@ class FakeDevice:
         self.stops = 0
         self.probes = 0
 
+    def require_screen_awake(self):
+        return None
+
     def stop(self):
         self.stops += 1
 
@@ -98,10 +102,57 @@ class FakeDevice:
         return ''
 
 
+class RaceDevice(FakeDevice):
+    def __init__(self, has_checkpoint):
+        super().__init__('survived')
+        self.has_checkpoint = has_checkpoint
+        self.alive = True
+        self.reads = 0
+
+    def shell(self, *args, **kwargs):
+        if args[0] == 'sh':
+            return 'alive' if self.alive else 'dead'
+        if args[0] == 'logcat':
+            self.reads += 1
+            request = self.files['sr_gate_request.json']
+            snapshot = line(request=request)
+            if self.reads == 1:
+                # Snapshot was taken, THEN the app writes its checkpoint and dies.
+                self.alive = False
+                return snapshot
+            if self.has_checkpoint:
+                marker = {**request, 'pid': 777, 'point': 'after-copy', 'path': '/db.exchange-good-x', 'nth': 1}
+                self.files['sr_gate_killed'] = marker
+                snapshot += '\n' + line('kill-reached', request=request, marker=marker)
+            return snapshot
+        return super().shell(*args, **kwargs)
+
+
+class ScreenDevice(FakeDevice):
+    require_screen_awake = gate.Device.require_screen_awake
+
+    def __init__(self, powers):
+        super().__init__('timeout')
+        self.powers = iter(powers)
+        self.commands = []
+
+    def shell(self, *args, **kwargs):
+        self.commands.append(args[0])
+        if args[0] == 'dumpsys':
+            state = next(self.powers)
+            return '' if state == 'missing' else f'  mWakefulness={state}\n'
+        return super().shell(*args, **kwargs)
+
+
 class RunnerContractTest(unittest.TestCase):
     def setUp(self):
         # Timeout cases advance virtual time; CI load and filesystem speed must
         # not consume a 10ms wall-clock budget before the first poll.
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        environment = patch.dict(os.environ, {'XDG_STATE_HOME': state.name})
+        environment.start()
+        self.addCleanup(environment.stop)
         clock = patch.object(gate.time, 'monotonic', side_effect=itertools.count(step=0.001))
         clock.start()
         self.addCleanup(clock.stop)
@@ -150,6 +201,53 @@ class RunnerContractTest(unittest.TestCase):
                 for method in (stop, write, read, shell):
                     method.assert_not_called()
             self.assertFalse(receipt.exists())
+
+    def test_restored_receipt_copy_is_rejected_even_in_a_new_output_folder(self):
+        with tempfile.TemporaryDirectory() as out:
+            receipt = Path(out) / f'kill-{PKG}.json'
+            self.assertEqual(gate.run_phase(FakeDevice('killed'),
+                'kill:after-copy:exchange-good:1', out, 1, True), 0)
+            saved = receipt.read_bytes()
+            self.assertEqual(gate.run_phase(FakeDevice('done'), 'verify', out, 1, False), 0)
+            # Restoring the same receipt, including under a new result folder,
+            # cannot undo the host's durable consumption record.
+            for folder in (Path(out), Path(out) / 'restored-copy'):
+                folder.mkdir(exist_ok=True)
+                (folder / receipt.name).write_bytes(saved)
+                device = FakeDevice('done')
+                with patch.object(device, 'require_screen_awake', wraps=device.require_screen_awake) as screen, \
+                        patch.object(device, 'stop', wraps=device.stop) as stop, \
+                        patch.object(device, 'private_write', wraps=device.private_write) as write, \
+                        patch.object(device, 'private_read', wraps=device.private_read) as read, \
+                        patch.object(device, 'shell', wraps=device.shell) as shell:
+                    with self.assertRaisesRegex(ValueError, 'already consumed'):
+                        gate.run_phase(device, 'verify', folder, 1, False)
+                    for method in (screen, stop, write, read, shell):
+                        method.assert_not_called()
+
+    def test_death_between_first_log_dump_and_proc_check_requires_fresh_logs(self):
+        for has_checkpoint in (True, False):
+            with self.subTest(checkpoint=has_checkpoint), tempfile.TemporaryDirectory() as out:
+                device = RaceDevice(has_checkpoint)
+                code = gate.run_phase(device, 'kill:after-copy:exchange-good:1', out, 1, True)
+                self.assertEqual(code, 0 if has_checkpoint else 1)
+                self.assertEqual((Path(out) / f'kill-{PKG}.json').exists(), has_checkpoint)
+                self.assertGreaterEqual(device.reads, 2)
+
+    def test_screen_off_is_reported_before_start_and_during_execution(self):
+        for powers, expected, started in ((['Dozing'], 'screen-off', False),
+                (['Awake', 'Awake', 'Asleep'], 'screen-off', True),
+                (['missing'], 'screen-unknown', False)):
+            with self.subTest(powers=powers), tempfile.TemporaryDirectory() as out:
+                device = ScreenDevice(powers)
+                self.assertEqual(gate.run_phase(device, 'suite', out, 1, True), 1)
+                result = json.loads(next(Path(out).glob('*.log')).read_text().splitlines()[0])
+                self.assertEqual(result['status'], expected)
+                self.assertIn('screen must remain Awake', result['reason'])
+                self.assertEqual('am' in device.commands, started)
+                self.assertEqual(device.stops, 1 if started else 0)
+                self.assertNotIn('input', device.commands)
+                self.assertNotIn('settings', device.commands)
 
     def test_invalid_phase_or_clear_contract_never_touches_device(self):
         for phase, clear in [('suite;bad', True), ('kill:x:y:0', True), ('verify', True), ('suite', False)]:
