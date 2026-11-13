@@ -11,6 +11,8 @@ import subprocess
 import sys
 import time
 
+from restore_gate_install import install as install_apk
+
 PACKAGES = frozenset({"com.fentanest.mysafetyreport.restoregate",
                       "com.fentanest.mysafetyreport.restorebase"})
 KILL = re.compile(r"kill:([A-Za-z0-9_.-]+):([A-Za-z0-9_./-]+):([1-9][0-9]*)\Z")
@@ -221,7 +223,7 @@ def main(argv=None):
         if args.command == "install":
             if apk_package(args.apk) != args.package:
                 raise ValueError("APK applicationId differs from requested test package")
-            device.call("install", "-r", "-t", str(Path(args.apk).resolve()))
+            print(install_apk(device.adb, device.serial, args.apk))
         elif args.command == "uninstall":
             device.call("uninstall", args.package)
         else:

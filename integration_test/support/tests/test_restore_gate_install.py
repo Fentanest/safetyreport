@@ -20,7 +20,7 @@ class InstallSafetyTest(unittest.TestCase):
         self.apk = self.root / "test.apk"
         self.apk.touch()
         self.adb = self.root / "fake-adb"
-        self.adb.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$CALLS"\n')
+        self.adb.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$CALLS"\nprintf "Success\\n"\n')
         self.adb.chmod(0o755)
         self.analyzer = self.root / "fake-apkanalyzer"
         self.analyzer.write_text('#!/bin/sh\n[ "$1 $2" = "manifest application-id" ] || exit 9\n[ "$MANIFEST" != "ERROR" ] || exit 1\nprintf "%s\\n" "$MANIFEST"\n')
