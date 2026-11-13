@@ -154,7 +154,7 @@ base SHA, 워크스페이스 경로(전용 worktree), 읽기/쓰기 허용 경�
 
 | 도구 | 출처 / 버전 | 설치 위치·범위 | 권한 | 검증 |
 |---|---|---|---|---|
-| Flutter 공식 Claude 플러그인 `dart-flutter@dart-flutter` | github `flutter/agent-plugins`, 1.0.5, marketplace commit `e89522a8` (2026-09-17) | `~/.claude/plugins/cache/dart-flutter/...`, **scope local**(`.claude/settings.local.json`, 전역 gitignore 대상) | 스킬 25개 + manifest 의 `dart-mcp-server` (`dart mcp-server`) | 설치·enabled 확인. `claude plugin details` 는 MCP 0개로 표시(manifest 에는 있음) → **이 세션에서 스킬/MCP 로드 NOT_RUN, 새 세션에서 확인 필요** |
+| Flutter 공식 Claude 플러그인 `dart-flutter@dart-flutter` (**2026-11-13부터 꺼 둠** — Dart MCP 서버가 띄우는 분석 서버가 메모리 부족을 일으킴. 다시 켜지 않는다) | github `flutter/agent-plugins`, 1.0.5, marketplace commit `e89522a8` (2026-09-17) | `~/.claude/plugins/cache/dart-flutter/...`, **scope local**(`.claude/settings.local.json`, 전역 gitignore 대상) | 스킬 25개 + manifest 의 `dart-mcp-server` (`dart mcp-server`) | 설치·enabled 확인. `claude plugin details` 는 MCP 0개로 표시(manifest 에는 있음) → **이 세션에서 스킬/MCP 로드 NOT_RUN, 새 세션에서 확인 필요** |
 | Dart 공식 skills | 위 플러그인에 포함(`dart-*` 14개 + primary-constructors) | 동일 | — | 별도 `npx skills add dart-lang/skills` 는 하지 않음(중복) |
 | Dart MCP (agy) | Dart SDK 3.11.4 내장 `dart mcp-server` | 프로젝트 `.agents/mcp_config.json` (`"dart": {"command":"dart","args":["mcp-server"]}`) | agy 에서 MCP 도구는 기본 Ask → headless 에서는 soft-deny | agy 가 25개 도구 노출 확인(서버 기동·핸드셰이크 PASS). **실제 도구 호출 NOT_RUN** |
 | 프로젝트 스킬 3종 (`sr-flutter-visual-qa`, `sr-statistics-semantics`, `sr-ui-contract-audit`) | 핸드오프 패키지 초안, sha256 은 패키지 manifest 와 동일 | 원문 `.agents/skills/<name>/SKILL.md`, Claude 용 `.claude/skills/<name>` → 심볼릭 링크 | 절차 문서, 권한 부여 없음 | agy `-p "/skills"`(`--add-dir`) 에서 3종 인식 PASS. **Claude 인식은 새 세션에서 확인 필요** |
