@@ -39,7 +39,20 @@ bash integration_test/support/restore_gate_device.sh install \
 
 무선 adb 설치는 APK 크기와 전송 상태에 따라 오래 걸린다. 실제 약 185MB APK에 61.6초가 걸렸다. 설치에는 공통 30초 완료 상한을 적용하지 않으며 **adb 종료 코드 0과 최종 `Success`**가 모두 있어야 성공이다. `Failure`, 비0 종료, `Success` 없는 종료는 실패다. 설치 완료 전에 같은 설치를 재시도하거나 직접 adb로 우회하지 않는다.
 
-설치 중에는 호스트 adb 클라이언트의 `/proc/<pid>/io`와 출력 변화를 별도로 관측한다. 30초간 관측된 변화가 없으면 `INSTALL_NO_OBSERVABLE_PROGRESS`에 경과 시간·마지막 활동 이후 시간·관측값을 보고한다. 이 30초는 기존 짧은 명령 응답 창을 쓴 **상태 알림 주기**이며 설치 실패 상한이 아니다. 출력 없는 원격 패키지 관리자가 실제로 멈췄는지는 호스트 I/O만으로 판정할 수 없다. 따라서 관측 불가를 성공이나 실패로 바꾸지 않고 명시적 adb 결과를 계속 기다린다. 응답 없는 설치를 중단할 때는 담당자가 Ctrl-C를 누른다. runner가 자신이 만든 adb 클라이언트만 정리하며 공유 adb 서버는 건드리지 않는다. 전체 실행 시간만 늘린 구현이 아니다.
+설치 중에는 호스트 adb 클라이언트의 `/proc/<pid>/io`와 출력 변화를 별도로 관측한다. 30초간 관측된 변화가 없으면 `INSTALL_NO_OBSERVABLE_PROGRESS`에 경과 시간·마지막 활동 이후 시간·관측값을 보고한다. 이 30초는 기존 짧은 명령 응답 창을 쓴 **상태 알림 주기**이며 설치 실패 상한이 아니다. 출력 없는 원격 패키지 관리자가 실제로 멈췄는지는 호스트 I/O만으로 판정할 수 없다. 따라서 관측 불가를 성공이나 실패로 바꾸지 않고 명시적 adb 결과를 계속 기다린다. 응답 없는 설치의 중단 방법은 아래와 같다. runner는 자신이 만든 adb 클라이언트만 정리하며 공유 adb 서버는 건드리지 않는다. 전체 실행 시간만 늘린 구현이 아니다.
+
+설치 시작의 `INSTALL_CLIENT` 줄에는 runner PID와 그 실행이 만든 클라이언트 PID가 나온다. 터미널 앞에서는 Ctrl-C로 끝낸다(종료 130). 백그라운드 작업자는 **runner PID에 SIGTERM**을 보낸다(종료 143). runner가 자기 클라이언트에 SIGTERM을 보내고, 5초 안에 끝나지 않으면 그 클라이언트만 SIGKILL한 뒤 회수한다. 아래는 설치를 백그라운드에서 실행·중단하는 예다.
+
+```sh
+bash integration_test/support/restore_gate_device.sh install \
+  build/app/outputs/flutter-apk/app-debug.apk "$SR_TEST_APPLICATION_ID" > /tmp/gate-install.log 2>&1 &
+runner_pid=$!
+# INSTALL_CLIENT 줄의 runner_pid와 같은지 확인한 뒤, 중단이 필요할 때만
+kill -TERM "$runner_pid"
+wait "$runner_pid"
+```
+
+셸의 `&` 실행은 SIGINT를 무시하는 상태를 물려줄 수 있다. 새 runner는 설치 대기에서 SIGINT·SIGTERM을 명시적으로 처리하지만, 백그라운드 중단은 위 SIGTERM 방법을 쓴다. 이전 runner를 쓰고 있어 runner 신호로 정리되지 않으면, `INSTALL_CLIENT`에서 확인한 **자기 클라이언트 PID에만** SIGTERM을 보낸다. 이 경우 adb 비0 종료로 runner는 종료 2를 낸다. 광범위한 pgrep/pkill이나 `adb kill-server`를 쓰지 않는다. 중단 뒤에는 runner와 자기 클라이언트가 끝났는지 확인하고 무진행 기록을 보고한다. Ctrl-C에서 실제 5.6초 정리가 관측됐지만 5초는 클라이언트 회수 유예이며 설치 전체 상한이 아니다.
 
 비교 버전은 총괄이 고정한 커밋의 별도 worktree에서 같은 시험 코드를 사용하고 `…restorebase`로 빌드한다. 스키마 18 비교도 지원한다. 스키마 19보다 새 변환이 생기면 기대 변환을 명시적으로 추가해야 한다.
 

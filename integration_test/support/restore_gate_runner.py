@@ -14,7 +14,7 @@ import time
 
 from restore_gate_host_state import ConsumedRun
 from restore_gate_artifacts import backup_filename, cleanup_record, collect_command
-from restore_gate_install import install as install_apk
+from restore_gate_install import install as install_apk, install_signal_handlers, InstallInterrupted
 
 PACKAGES = frozenset({"com.fentanest.mysafetyreport.restoregate",
                       "com.fentanest.mysafetyreport.restorebase"})
@@ -338,7 +338,8 @@ def main(argv=None):
         if args.command == "install":
             if apk_package(args.apk) != args.package:
                 raise ValueError("APK applicationId differs from requested test package")
-            print(install_apk(device.adb, device.serial, args.apk))
+            with install_signal_handlers():
+                print(install_apk(device.adb, device.serial, args.apk))
         elif args.command == 'collect':
             return collect_run(device, args.run, args.phase, args.out, args.stop)
         elif args.command == "uninstall":
@@ -346,6 +347,9 @@ def main(argv=None):
         else:
             return run_phase(device, args.phase, args.out, args.timeout, args.clear)
         return 0
+    except InstallInterrupted as error:
+        print(f'INSTALL_CANCELLED signal={error.signum}; owned adb client reaped', file=sys.stderr)
+        return 128 + error.signum
     except (ValueError, OSError, subprocess.SubprocessError, KeyError, TypeError) as error:
         print(f"restore gate failed: {error}", file=sys.stderr)
         return 2

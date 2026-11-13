@@ -1,5 +1,7 @@
 """Wait for adb's installation result, separately reporting observable activity."""
+from contextlib import contextmanager
 import os
+import signal
 from pathlib import Path
 import re
 import subprocess
@@ -11,6 +13,33 @@ import time
 # Reuse the short-command 30s response window to report silent client periods;
 # a silent remote package manager may still be working and must not fail on it.
 INSTALL_SILENCE_NOTICE_SECONDS = 30
+
+
+class InstallInterrupted(BaseException):
+    def __init__(self, signum):
+        self.signum = signum
+
+
+@contextmanager
+def install_signal_handlers():
+    # Background shells may inherit SIGINT ignored. Both explicit signals are
+    # handled here so termination always unwinds the owned client's cleanup.
+    signals = (signal.SIGINT, signal.SIGTERM)
+    previous = {sig: signal.getsignal(sig) for sig in signals}
+
+    def interrupted(signum, frame):
+        # Further cancellation must not interrupt terminate/wait/kill/reap.
+        for sig in signals:
+            signal.signal(sig, signal.SIG_IGN)
+        raise InstallInterrupted(signum)
+
+    try:
+        for sig in signals:
+            signal.signal(sig, interrupted)
+        yield
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
 
 
 def client_io(pid):
@@ -71,6 +100,7 @@ def install(adb, serial, apk):
                                     str(Path(apk).resolve())], stdin=subprocess.DEVNULL,
                                    stdout=output, stderr=subprocess.STDOUT)
         try:
+            print(f'INSTALL_CLIENT runner_pid={os.getpid()} client_pid={process.pid}', file=sys.stderr, flush=True)
             return wait_install(process, output)
         except BaseException:
             # Only the client we spawned; never stop the shared adb server.
