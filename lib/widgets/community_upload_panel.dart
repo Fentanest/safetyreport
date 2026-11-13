@@ -1,3 +1,4 @@
+import '../services/app_platform_capabilities.dart';
 import 'ownership_upload_card.dart';
 import 'writer_reconnect_notice.dart';
 import '../community/v3/legacy_outbox.dart';
@@ -552,6 +553,11 @@ String rawBackfillProgress(Map<String, dynamic> marker) {
     case 'holds':
     case 'paused':
     case 'failed':
+      if (isIosApp &&
+          marker['notice'] is String &&
+          (marker['notice'] as String).isNotEmpty) {
+        return marker['notice'] as String;
+      }
       return '일부 신고 내용을 보내지 못했어요';
     default:
       return '';
