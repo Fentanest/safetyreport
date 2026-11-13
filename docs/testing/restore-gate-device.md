@@ -52,7 +52,11 @@ kill -TERM "$runner_pid"
 wait "$runner_pid"
 ```
 
-셸의 `&` 실행은 SIGINT를 무시하는 상태를 물려줄 수 있다. 새 runner는 설치 대기에서 SIGINT·SIGTERM을 명시적으로 처리하지만, 백그라운드 중단은 위 SIGTERM 방법을 쓴다. 이전 runner를 쓰고 있어 runner 신호로 정리되지 않으면, `INSTALL_CLIENT`에서 확인한 **자기 클라이언트 PID에만** SIGTERM을 보낸다. 이 경우 adb 비0 종료로 runner는 종료 2를 낸다. 광범위한 pgrep/pkill이나 `adb kill-server`를 쓰지 않는다. 중단 뒤에는 runner와 자기 클라이언트가 끝났는지 확인하고 무진행 기록을 보고한다. Ctrl-C에서 실제 5.6초 정리가 관측됐지만 5초는 클라이언트 회수 유예이며 설치 전체 상한이 아니다.
+신호 처리는 install의 adb 대기뿐 아니라 **run·collect·uninstall의 adb 호출에도 적용된다.** 해당 runner PID에 SIGTERM을 보내면 실행 중인 자기 adb 클라이언트만 종료·회수하고 `RUNNER_CANCELLED command=…` 및 종료 143을 낸다(SIGINT는 130). 짧은 adb 호출의 기존 30초 응답 제한은 그대로이며, 중간 communicate 대기에서 취소를 확인한다. 표준 입력을 보내는 요청도 같은 클라이언트에서 이어 보내며 명령을 재실행하지 않는다.
+
+run 취소 시 확보된 로그와 cleanup JSON에 `cancelled` 및 앱의 계속 실행 가능성을 남긴다. collect 취소는 `collection-cancelled-<nonce>.json`에 `collection_complete=false`를 남기고 최종 수집으로 처리하지 않는다. **취소 뒤 새로운 adb 명령을 띄워 앱 종료·로그 수집을 계속하지 않는다.** 기기의 시험 앱은 계속 돌 수 있으므로 화면을 켜고 앞 절차의 collect --stop으로 정리한다. --stop 확인에서 앱이 여전히 running이거나 확인값이 없으면 최종 수집 파일을 만들지 않고 실패한다.
+
+셸의 `&` 실행은 SIGINT를 무시하는 상태를 물려줄 수 있다. 새 runner는 위 명령들의 adb 실행에서 SIGINT·SIGTERM을 명시적으로 처리하지만, 백그라운드 중단은 위 SIGTERM 방법을 쓴다. 이전 runner를 쓰고 있어 runner 신호로 정리되지 않으면, `INSTALL_CLIENT`에서 확인한 **자기 클라이언트 PID에만** SIGTERM을 보낸다. 이 경우 adb 비0 종료로 runner는 종료 2를 낸다. 광범위한 pgrep/pkill이나 `adb kill-server`를 쓰지 않는다. 중단 뒤에는 runner와 자기 클라이언트가 끝났는지 확인하고 무진행 기록을 보고한다. Ctrl-C에서 실제 5.6초 정리가 관측됐지만 5초는 클라이언트 회수 유예이며 설치 전체 상한이 아니다.
 
 비교 버전은 총괄이 고정한 커밋의 별도 worktree에서 같은 시험 코드를 사용하고 `…restorebase`로 빌드한다. 스키마 18 비교도 지원한다. 스키마 19보다 새 변환이 생기면 기대 변환을 명시적으로 추가해야 한다.
 

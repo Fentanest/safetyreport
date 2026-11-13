@@ -122,11 +122,56 @@ def install(adb, serial, apk, *, cancellation=None):
             return wait_install(process, output, cancellation=cancellation)
         except BaseException:
             # Only the client we spawned; never stop the shared adb server.
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
+            reap_owned_client(process)
             raise
+
+
+def reap_owned_client(process):
+    """Reap this Popen child only; never signal an adb server/process group."""
+    try:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+    finally:
+        for name in ('stdin', 'stdout', 'stderr'):
+            pipe = getattr(process, name, None)
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except BrokenPipeError:
+                    pass  # expected only when closing input to the reaped child
+
+
+def run_owned_command(args, *, input=None, check=True, timeout=30, cancellation=None):
+    """Short adb command with cancellable communicate and its existing deadline."""
+    if cancellation is not None:
+        cancellation.check()
+    process = subprocess.Popen(args, stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        deadline = time.monotonic() + timeout
+        pending_input = input
+        while True:
+            if cancellation is not None:
+                cancellation.check()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(args, timeout)
+            try:
+                stdout, stderr = process.communicate(pending_input, timeout=min(.25, remaining))
+            except subprocess.TimeoutExpired:
+                # communicate retains unwritten input across timeout retries.
+                pending_input = None
+                continue
+            if cancellation is not None:
+                cancellation.check()
+            if check and process.returncode:
+                raise subprocess.CalledProcessError(process.returncode, args, stdout, stderr)
+            return stdout.strip()
+    except BaseException:
+        reap_owned_client(process)
+        raise

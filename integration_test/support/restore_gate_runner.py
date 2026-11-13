@@ -14,7 +14,7 @@ import time
 
 from restore_gate_host_state import ConsumedRun
 from restore_gate_artifacts import backup_filename, cleanup_record, collect_command
-from restore_gate_install import install as install_apk, install_signal_handlers, InstallInterrupted
+from restore_gate_install import install as install_apk, install_signal_handlers, InstallInterrupted, run_owned_command
 
 PACKAGES = frozenset({"com.fentanest.mysafetyreport.restoregate",
                       "com.fentanest.mysafetyreport.restorebase"})
@@ -107,8 +107,9 @@ class Device:
 
     def call(self, *args, input=None, check=True):
         # All callers construct operations here, after the exact package allowlist.
-        return subprocess.run([self.adb, "-s", self.serial, *args], input=input,
-                              capture_output=True, text=True, check=check, timeout=30).stdout.strip()
+        return run_owned_command([self.adb, '-s', self.serial, *args], input=input,
+                                 check=check, timeout=30,
+                                 cancellation=getattr(self, 'cancellation', None))
 
     def shell(self, *args, **kwargs):
         return self.call("shell", shlex.join(args), **kwargs)
@@ -185,8 +186,8 @@ def execute_phase(device, request, out, timeout, clear, receipt_path, consumptio
         if json.loads(device.private_read('sr_gate_request.json')) != request:
             raise ValueError('request file not written')
         since = device.shell('date', '+%m-%d %H:%M:%S.000')
+        started_app = True  # launch may have reached Android even if its client is cancelled
         device.shell('am', 'start', '-W', '-n', f'{device.package}/com.fentanest.mysafetyreport.MainActivity')
-        started_app = True
         started = time.monotonic()
         status = 'timeout'
         while time.monotonic() - started < timeout:
@@ -221,6 +222,9 @@ def execute_phase(device, request, out, timeout, clear, receipt_path, consumptio
         if phase == 'verify' and status == 'done':
             consumption.consume()
             receipt_path.unlink()  # the evidence cannot authorize a second verify
+    except InstallInterrupted as error:
+        status, reason = 'cancelled', f'runner signal {error.signum}'
+        raise
     except ScreenUnavailable as error:
         status, reason = error.status, str(error)
         print(f'{status}: {reason}', file=sys.stderr)
@@ -229,18 +233,25 @@ def execute_phase(device, request, out, timeout, clear, receipt_path, consumptio
         raise
     finally:
         cleanup_errors = []
+        cancellation = getattr(device, 'cancellation', None)
+        if cancellation is not None and cancellation.signum is not None:
+            status, reason = 'cancelled', f'runner signal {cancellation.signum}'
         may_continue = started_app
-        if started_app and status not in {'screen-off', 'screen-unknown'}:
+        if started_app and status not in {'screen-off', 'screen-unknown', 'cancelled'}:
             try:
                 device.stop()
                 may_continue = False
+            except InstallInterrupted as error:
+                status, reason = 'cancelled', f'runner signal {error.signum}'
             except (OSError, subprocess.SubprocessError) as error:
                 cleanup_errors.append(f'stop: {error}')
-        if started_app and status not in {'done', 'killed'}:
+        if started_app and status not in {'done', 'killed', 'cancelled'}:
             try:
                 fresh = device.shell('logcat', '-d', '-v', 'threadtime', '-T', since)
                 # Do not change the outcome using these later cleanup records.
                 body = '\n'.join(dict.fromkeys((body + '\n' + fresh).splitlines()))
+            except InstallInterrupted as error:
+                status, reason = 'cancelled', f'runner signal {error.signum}'
             except (OSError, subprocess.SubprocessError) as error:
                 cleanup_errors.append(f'cleanup logcat: {error}')
         pids.update(int(x) for x in re.findall(
@@ -278,6 +289,17 @@ def collect_run(device, run, phase, out, stop=False):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     request = {'run': run, 'phase': phase}
+    try:
+        return collect_run_inner(device, request, out, stop)
+    except InstallInterrupted as error:
+        partial = cleanup_record(device, request, [], may_continue=True)
+        partial.update(collection_complete=False, cancel_signal=error.signum)
+        (out / f'collection-cancelled-{run}.json').write_text(json.dumps(partial, indent=2))
+        raise
+
+
+def collect_run_inner(device, request, out, stop):
+    run = request['run']
     if stop:
         device.require_screen_awake()
         device.stop()
@@ -351,20 +373,24 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         device = Device(args.package)  # guards every command before any adb call
-        if args.command == "install":
-            if apk_package(args.apk) != args.package:
-                raise ValueError("APK applicationId differs from requested test package")
-            with install_signal_handlers() as cancellation:
+        if args.command == 'install' and apk_package(args.apk) != args.package:
+            raise ValueError('APK applicationId differs from requested test package')
+        with install_signal_handlers() as cancellation:
+            device.cancellation = cancellation
+            if args.command == 'install':
                 print(install_apk(device.adb, device.serial, args.apk, cancellation=cancellation))
-        elif args.command == 'collect':
-            return collect_run(device, args.run, args.phase, args.out, args.stop)
-        elif args.command == "uninstall":
-            return uninstall_package(device)
-        else:
-            return run_phase(device, args.phase, args.out, args.timeout, args.clear)
-        return 0
+                result = 0
+            elif args.command == 'collect':
+                result = collect_run(device, args.run, args.phase, args.out, args.stop)
+            elif args.command == 'uninstall':
+                result = uninstall_package(device)
+            else:
+                result = run_phase(device, args.phase, args.out, args.timeout, args.clear)
+            cancellation.check()
+            return result
     except InstallInterrupted as error:
-        print(f'INSTALL_CANCELLED signal={error.signum}; owned adb client reaped', file=sys.stderr)
+        kind = 'INSTALL_CANCELLED' if args.command == 'install' else 'RUNNER_CANCELLED'
+        print(f'{kind} command={args.command} signal={error.signum}; owned adb client reaped', file=sys.stderr)
         return 128 + error.signum
     except (ValueError, OSError, subprocess.SubprocessError, KeyError, TypeError) as error:
         print(f"restore gate failed: {error}", file=sys.stderr)
