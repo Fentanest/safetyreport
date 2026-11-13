@@ -12,6 +12,8 @@
 
 ## 기기 없이 보호 로직부터 확인
 
+> **주의: `flutter test`에 `integration_test/` 아래 파일을 넘기면 Gradle 빌드와 기기 조회가 시작된다.** 수리 중 실제로 발생한 일이다. 기기 없이 검증할 때는 아래 `test/integration_support/`의 Flutter 호스트 시험과 Python 시험만 실행한다. `integration_test/` 경로를 `flutter test`에 넘기지 않는다.
+
 ```sh
 python3 -m unittest discover -s integration_test/support/tests -v
 /home/better0101/development/flutter-3.47.5/bin/flutter test \
@@ -19,7 +21,7 @@ python3 -m unittest discover -s integration_test/support/tests -v
   test/integration_support/restore_gate_protocol_host_test.dart --concurrency=1
 ```
 
-Python 시험의 adb·manifest 도구는 가짜 실행 파일이다. Flutter 호스트 시험은 `test/` 경로에 있다. `integration_test/` 아래 파일을 `flutter test`로 실행하면 기기 시험으로 해석되므로 호스트 시험 경로를 바꾸지 않는다.
+Python 시험은 `tool/verify_refactoring.sh`에 포함되어 러너 235의 `verify.yml`에서도 실행된다. 관문 코드를 고칠 때는 위 명령으로 먼저 확인한다. Python 시험의 adb·manifest 도구는 가짜 실행 파일이다. Flutter 호스트 시험은 `test/` 경로에 있다. `integration_test/` 아래 파일을 `flutter test`로 실행하면 기기 시험으로 해석되므로 호스트 시험 경로를 바꾸지 않는다.
 
 ## APK 만들기와 설치
 
