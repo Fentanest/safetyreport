@@ -222,10 +222,8 @@ class IosVideoDownload {
       if (classifyDbFailure(error) == DbFailureKind.storageFull) {
         throw const IosVideoException('storage_full');
       }
-      if (error is OfficialIosTransportException &&
-          error.code == 'body_limit') {
-        throw const IosVideoException('too_large');
-      }
+      // Native body_limit also covers a missing header; preserve that run-level
+      // kind. Only the definite Dart byte/length checks above become too_large.
       if (error is FileSystemException) {
         throw const IosVideoException('file_write');
       }

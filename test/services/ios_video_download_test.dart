@@ -517,4 +517,16 @@ void main() {
       expect(zones, isEmpty);
     },
   );
+  test(
+    'native body_limit retains its kind instead of claiming a known video size',
+    () async {
+      const failure = OfficialIosTransportException('body_limit');
+      final client = _Client((_) async => throw failure);
+      final owner = download(client);
+      await expectLater(owner.load(), throwsA(same(failure)));
+      expect(client.sends, 1);
+      expect(client.closed, isTrue);
+      expect(await root.list().isEmpty, isTrue);
+    },
+  );
 }
