@@ -122,3 +122,9 @@ C3는 sequence/installation/work-log/state/probe를 checked native facade로 연
 ## C5 최종 경계
 
 [파일 저장 C5](file-storage-c5.md)는 C 임시 허용 106개 소진과 실제 파일 IO/비파일 SQL 분류, 교차 읽기·실기기 probe의 범위와 한계를 기록한다. 임시 허용 목록은 0이며 다시 추가하면 경계 시험과 CLI가 실패한다. 저장 모듈 밖 새 직접 쓰기는 허용하지 않는다.
+
+## 코드 대조 정정 — D178 복원 입력과 내부 SQLite family (2026-11-13)
+
+외부 복원은 앱 형식 파일 하나만 받는다. 선택/서비스 개수 검증 뒤 본체만 새 private 경로로 복사하며 외부 WAL/SHM을 취합하지 않는다. Android picker가 원본 URI를 cache로 복사하므로 그 cache 옆 파일 부재를 원본 폴더 검사로 주장하지 않는다. 원본 옆 파일 탐색이나 새 원본 잠금 검사는 추가하지 않았다. Android의 옛 WAL 헤더 백업 허용과 iOS의 기존 거절 차이·출처 판별 한계는 [데이터 계약 D178 정정](data-contracts.md#코드-대조-정정--d178-단일-앱-백업-복원-2026-11-13)을 따른다.
+
+`PreparedDbImports`의 소유 준비 사본·완료 표식·pending/활동/미해결 복구 보호와 잔여 family 정리는 유지한다. 실제 DB의 checkpoint/snapshot, 교환·rollback 대상의 WAL/SHM/journal 정리도 유지한다. 파일 관리가 기존 DB와 딸린 파일을 묶어 삭제·공유·내보내는 동작은 복원 수용과 다르며 변경하지 않았다.

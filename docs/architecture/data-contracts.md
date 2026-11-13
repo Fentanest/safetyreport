@@ -1302,3 +1302,19 @@ community.db 스키마 4는 source_journal.raw_event_json을 추가한다. 개�
 - 저장된 옛 앱용 raw의 native 요약/완료값이 없거나, `parseStoredResult` 같은 함수가 envelope 없이 호출되면 이름 있는 요약 입력은 null이다. 앱용 표식이 있는 파서는 상세의 명시 Y/N을 읽고, 둘 다 없으면 기존의 보완 중 규칙을 쓴다. 원래 두 인자만 받던 파서 호출도 같은 동작을 보존한다.
 - 포털 보강/PC raw에는 native 요약이 없지만 앱용 표식도 없으므로 **기존 포털 두 플래그 규칙**을 적용한다. 앱용 우선순위를 포털 입력에 섞지 않는다.
 - API 수집의 기존 완전성 검증도 유지한다. 예를 들어 상세 N·요약 null인 fresh native 응답은 기존 `native_snapshot_changed` 판정/포털 보강 대상인 합성 계약이 있다. 파싱 단계의 옛 raw 읽기 우선순위 때문에 이 기존 수집 검증을 몰래 완화하지 않는다. 두 명시 값이 충돌하는 parser 직접 호출도 같은 오류로 거절한다.
+
+## 코드 대조 정정 — D178 단일 앱 백업 복원 (2026-11-13)
+
+이 절이 본문의 과거 PC→모바일 변환·Client DB 전환·서버6~7 지원 설명보다 우선한다.
+
+- 복원 계약은 **앱 형식의 파일 하나**다. `reports`+`category`가 있어야 하며, `mysafety`로 시작하는 표가 하나라도 있으면(대소문자·두 형식 혼합 포함) 거절한다. PC 변환 본체는 제거했고 과거 public import/preflight 이름은 거절만 하는 호환 입구다.
+- 기존 앱 지원 범위17~19, 동일 카카오 주인, 사본 migration17→18→19, 무결성 검사, 계정/설정 세대 재확인, 배타/닫힘 ACK·checkpoint, dataset+파일 교환 journal/hash·복구, 최근3개 undo/되돌리기는 유지한다. 내부 `.bak`도 같은 앱 형식·소유자·버전 검사로 복원한다.
+- 2.7.6 통합에서는 주인 확인 티켓(직전 직접 카카오 확인의 일회용 증표)을 그대로 요구한다. `replaceFromBackup`/`replaceFromBackupFiles`/`applyPending`의 `ticket`은 필수 인자이고, 티켓이 없거나 무효하면 적용하지 않는다. 설정 복원은 앱 백업이 아니면 카카오 확인을 묻기 전에 거절하고, 저장된 `convert:`는 카카오 확인·계정 준비 전에 거절한다. 그 밖의 대기 가져오기는 티켓 발급 → 입력 검사 → 계정 준비(한 번) → 티켓 검증·적용 순서다.
+- Android 선택기는 단일 선택이다. 준비·서비스의 목록 입구도 원래 입력 개수=1/유효 경로를 검사하며 여러 파일이면 사본 준비·SQLite 열기 전에 거절한다. 새 private 준비 경로에는 본체만 복사한다. 외부 WAL/SHM/journal을 찾거나 함께 복사하지 않는다. 기존 내부 DB의 WAL snapshot과 목적지 sidecar 정리는 별개의 무결성 보장으로 유지한다.
+- Android는 닫은 WAL DB를 복사한 옛 앱 백업(v2.6.4 방식, 헤더2/2)도 받는다. 원래 폴더 옆 파일 조사·원본 잠금/identity 재검증·새 checked-import는 추가하지 않았다. 파일 바이트만으로 생성 출처나 본체 밖 최신 행의 유무를 확증할 수 없다는 기존 한계는 남는다. 파일명은 출처 증명이 아니며 표식/manifest를 새로 요구하지 않는다.
+- iOS native 선택 경계는 그대로다: 입력1개, 옆 파일·WAL 헤더 거절, 원본/사본 변경 검증. **옛 방식 Android WAL 헤더 백업은 iPhone에서 열리지 않는다.** Android와 iOS의 이 차이를 공통 문구 일치와 혼동하지 않는다.
+- 기존 Client의 첫 실행은 자료 다운로드 없이 설정을 지우고 직접 로그인·동기화로 전환한다. `pcRestoreHintPending`은 폐기하며 나중에 복원하라는 안내를 만들지 않는다. 저장된 `convert:`는 해석해 명시적으로 거절하고 기존 실패/버리기 결정을 거친다. 조용히 삭제하지 않는다. `file:`/`copy:`도 입력 검사 뒤에만 계정 준비를 실행한다.
+- 설정의 서버 DB 백업·복원과 3-way DB 이관 경로는 닫았다. Client API/WS 전체를 삭제한 것은 아니다. 이미 모바일에 가져온 자료와 기준선 메타 reader는 유지한다.
+- 파일 관리의 묶음 삭제·공유·내보내기는 유지한다. 목록에 보이는 DB/딸린 파일이 복원 가능한 앱 백업이라는 보증은 하지 않는다. 공유 진단 `.db`도 복원 입력이 아니다.
+
+근거: `lib/services/local_db_service.dart`의 `requireSingleBackupFile`, `validateBackupFiles`, `_dbKind`, `_prepareExternalDbSnapshot`, `replaceFromBackupFiles`; `pending_db_import_action.dart`, `client_retirement_screen.dart`, `settings_screen.dart`, `setup_screen.dart`. 시험: `test/storage/single_backup_input_test.dart`, `server_import_test.dart`, `backup_restore_test.dart` 및 pending/전환/undo 회귀.
