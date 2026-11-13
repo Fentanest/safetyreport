@@ -5,7 +5,7 @@
 ## 시작 전에
 
 - 총괄에게 시험 기기를 배정받고 다른 작업자가 사용하지 않는 시간에 실행한다. 이 문서가 기기 사용 승인을 대신하지 않는다.
-- **시험 동안 화면을 켜고 잠금을 푼 상태를 유지한다.** 삼성 기기는 화면이 꺼지면 시험 앱을 동결할 수 있다. runner는 시작 전과 매 판정 회차에 `dumpsys power`의 전역 `mWakefulness=Awake`를 확인한다. 꺼짐은 `screen-off`, 판독 불가는 `screen-unknown`으로 바로 실패한다. 이는 전체 실행 `timeout`과 다르다. runner는 설정을 바꾸거나 자동으로 화면을 깨우지 않는다. 실패하면 담당자가 화면을 켜고 원인을 확인한다. 꺼진 상태에서는 종료용 force-stop도 생략하므로, 다시 실행하기 전에 화면이 켜진 상태에서 시험 앱 상태를 확인한다.
+- **시험 동안 화면을 켜고 잠금을 푼 상태를 유지한다.** 삼성 기기는 화면이 꺼지면 시험 앱을 동결할 수 있다. runner는 시작 전과 매 판정 회차에 `dumpsys power`의 전역 `mWakefulness=Awake`를 확인한다. **runner가 자동 확인하는 것은 화면 켜짐뿐이며 잠금 해제 여부는 확인하지 않는다.** 잠금 해제는 담당자가 직접 확인하는 실행 전제다. 화면이 Awake여도 잠금이 앱을 가릴 수 있다. 이번 S20에는 보안 잠금이 없어 보안 잠금 상태 실행은 NOT_RUN이며, 기기 설정을 바꿔 잠금을 만들지는 않았다. 꺼짐은 `screen-off`, 판독 불가는 `screen-unknown`으로 바로 실패한다. 이는 전체 실행 `timeout`과 다르다. runner는 설정을 바꾸거나 자동으로 화면을 깨우지 않는다. 실패하면 담당자가 화면을 켜고 원인을 확인한다. 꺼진 상태에서는 종료용 force-stop도 생략하므로, 다시 실행하기 전에 화면이 켜진 상태에서 시험 앱 상태를 확인한다.
 - Flutter는 `/home/better0101/development/flutter-3.47.5/bin/flutter`를 사용한다. Python 3, Android SDK의 `apkanalyzer`, adb가 필요하다.
 - 허용 패키지는 `com.fentanest.mysafetyreport.restoregate`(현재 코드)와 `com.fentanest.mysafetyreport.restorebase`(비교 코드) 두 개뿐이다. 운영 앱과 `…v3stagingprobe`에는 설치·종료·삭제·초기화를 하지 않는다.
 - 스크립트는 APK manifest의 실제 applicationId를 읽고 허용 목록 및 요청 패키지와 모두 일치해야 설치한다. APK 없음·추출 실패·불일치는 설치 전에 실패한다. `SR_GATE_APKANALYZER`로 SDK 실행 파일 경로를 지정할 수 있다.
