@@ -7,7 +7,10 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+// ignore: depend_on_referenced_packages
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:safetyreport/models/report.dart';
@@ -72,6 +75,17 @@ class _Client implements HttpClient {
 
 
 /// T는 현재 알려진 모든 코드 + 앞으로 추가될 미지 코드, P는 지원 대기.
+class _TempPaths extends PathProviderPlatform {
+  _TempPaths(this.path);
+  final String path;
+  @override
+  Future<String?> getTemporaryPath() async => path;
+  @override
+  Future<String?> getApplicationSupportPath() async => path;
+  @override
+  Future<String?> getApplicationDocumentsPath() async => path;
+}
+
 final failures = <String, Object Function()>{
   for (final code in [
     'cancelled', 'interrupted', 'engine_unavailable', 'timeout', 'network',
@@ -281,4 +295,63 @@ void main() {
       }
     });
   }
+
+  // ── 영상: 불러오기 실패 안내는 정리(cleanup) 실패가 있어도 보이고, 정리 실패는 따로 관찰된다 ──
+  for (final entry in failures.entries.where(
+    (e) => e.key == 'P' || e.key == 'T(tls)' || e.key == 'T(interrupted)',
+  )) {
+    testWidgets('video load failure ${entry.key} keeps its notice when cleanup also fails', (tester) async {
+      void Function()? restore;
+      try {
+        final seen = <FlutterErrorDetails>[];
+        final previous = FlutterError.onError;
+        FlutterError.onError = seen.add;
+        restore = () => FlutterError.onError = previous;
+        ReportDetailSheet.resetVideoLoadQueue();
+        await StandaloneAuthService.saveToken('synthetic-token',
+            username: 'synthetic', cookies: {'JSESSIONID': 'synthetic-session'});
+        final temp = Directory(
+          Directory.systemTemp.resolveSymbolicLinksSync(),
+        ).createTempSync('ios-video-widget-');
+        addTearDown(() => temp.deleteSync(recursive: true));
+        PathProviderPlatform.instance = _TempPaths(temp.path);
+        ReportDetailSheet.iosVideoClientFactoryForTest = () => _CleanupFailClient(entry.value);
+        addTearDown(() => ReportDetailSheet.iosVideoClientFactoryForTest = null);
+        await tester.pumpWidget(MaterialApp(
+          home: Scaffold(
+            body: ReportDetailSheet(
+              report: photoReport('https://www.safetyreport.go.kr/fileDown/a.mp4'),
+            ),
+          ),
+        ));
+        // 실제 파일 입출력이 끝나도록 실시간으로 기다리며 프레임을 돌린다.
+        for (var i = 0; i < 80; i++) {
+          await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 25)));
+          await tester.pump(const Duration(milliseconds: 25));
+          if (find.text(noticeOf(entry.value())).evaluate().isNotEmpty) break;
+        }
+        final notice = noticeOf(entry.value());
+        expect(find.text(notice), findsWidgets, reason: 'the fixed notice is on screen');
+        expect(find.text('이 동영상 형식은 재생할 수 없어요.'), findsNothing);
+        expect(
+          seen.where((d) => d.exception is StateError).isNotEmpty,
+          isTrue,
+          reason: 'the cleanup failure is reported separately, not swallowed',
+        );
+      } finally {
+        restore?.call();
+        await tester.pumpWidget(const SizedBox());
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
+  }
+}
+
+class _CleanupFailClient extends http.BaseClient {
+  _CleanupFailClient(this.failure);
+  final Object Function() failure;
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async => throw failure();
+  @override
+  void close() => throw StateError('synthetic cleanup failure');
 }

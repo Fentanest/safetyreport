@@ -29,6 +29,15 @@ class _Client extends http.BaseClient {
   }
 }
 
+class _CleanupFailClient extends _Client {
+  _CleanupFailClient(super.reply);
+  @override
+  void close() {
+    closed = true;
+    throw StateError('synthetic cleanup failure');
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory root;
@@ -293,4 +302,84 @@ void main() {
       expect(await other.exists(), isTrue);
     },
   );
+
+  // ── 정리(cleanup) 실패: 1차 오류를 덮지 않고, 관찰되며, 성공으로 치지 않는다 ──
+  Future<List<FlutterErrorDetails>> reported(Future<void> Function() body) async {
+    final seen = <FlutterErrorDetails>[];
+    final previous = FlutterError.onError;
+    FlutterError.onError = seen.add;
+    try {
+      await body();
+    } finally {
+      FlutterError.onError = previous;
+    }
+    return seen;
+  }
+
+  for (final stage in ['before headers', 'mid body']) {
+    test('cleanup failure $stage keeps the primary failure and is reported', () async {
+      final client = _CleanupFailClient((_) async {
+        if (stage == 'before headers') {
+          throw const OfficialIosTransportException('tls');
+        }
+        Stream<List<int>> body() async* {
+          yield [1, 2];
+          throw const OfficialIosTransportException('interrupted');
+        }
+
+        return http.StreamedResponse(body(), 200);
+      });
+      final owner = download(client);
+      final seen = await reported(() async {
+        await expectLater(
+          owner.load(),
+          throwsA(
+            isA<OfficialIosTransportException>().having(
+              (e) => e.code,
+              'primary stays',
+              stage == 'before headers' ? 'tls' : 'interrupted',
+            ),
+          ),
+        );
+      });
+      expect(seen.map((d) => d.exception), everyElement(isA<StateError>()));
+      expect(seen, isNotEmpty, reason: 'the cleanup failure is observable');
+      expect(client.sends, 1, reason: 'no hidden retry');
+    });
+  }
+  test('cleanup failure after a complete download is not treated as success', () async {
+    final client = _CleanupFailClient(
+      (_) async => http.StreamedResponse(Stream.value([1, 2, 3]), 200, contentLength: 3),
+    );
+    final owner = download(client);
+    await expectLater(owner.load(), throwsA(isA<StateError>()));
+  });
+  test('invalidation callback failure inside the poll timer is reported, not uncaught', () async {
+    final stream = StreamController<List<int>>();
+    final client = _Client((_) async => http.StreamedResponse(stream.stream, 200));
+    var invalid = false;
+    final owner = IosVideoDownload(
+      root: root,
+      resolve: () async => Uri.parse('https://fixture.invalid/video.mp4'),
+      headers: (_) async => selected,
+      isCancelled: () => invalid,
+      ensureCurrent: () async {},
+      clientFactory: () => client,
+      onInvalidated: (_) async => throw StateError('synthetic notice failure'),
+    );
+    final zoneErrors = <Object>[];
+    late List<FlutterErrorDetails> seen;
+    await runZonedGuarded(() async {
+      seen = await reported(() async {
+        final load = owner.load();
+        unawaited(load.then<void>((_) {}, onError: (Object _) {}));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        invalid = true;
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+        await stream.close().catchError((_) {});
+      });
+    }, (e, _) => zoneErrors.add(e));
+    expect(zoneErrors, isEmpty);
+    expect(seen.map((d) => d.exception), contains(isA<StateError>()));
+  });
 }

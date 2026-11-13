@@ -80,7 +80,7 @@ class IosVideoDownload {
     try {
       return await _download();
     } catch (error) {
-      await _remove();
+      await _removeKeepingPrimary();
       if (error is OfficialIosTransportException && error.code == 'cancelled') {
         throw const IosVideoException('cancelled');
       }
@@ -114,13 +114,19 @@ class IosVideoDownload {
         _check();
       } catch (error) {
         _cancelled = true;
-        await onInvalidated?.call(error);
-        await cancelAndWait();
+        // 이 Timer 콜백의 Future는 받는 곳이 없으므로 여기서 끝까지 소유한다: 안내 전달·정리 실패가
+        // 처리되지 않은 오류로 사라지지 않게 따로 보고한다.
+        try {
+          await onInvalidated?.call(error);
+          await cancelAndWait();
+        } catch (cleanupError, stack) {
+          _reportCleanup(cleanupError, stack);
+        }
       } finally {
         _checking = false;
       }
     });
-    var succeeded = false;
+    var succeeded = false, failing = false;
     final deadline = Timer(const Duration(minutes: 5), () {
       _timedOut = true;
       _cancelled = true;
@@ -188,9 +194,11 @@ class IosVideoDownload {
       succeeded = true;
       return file;
     } on TimeoutException {
+      failing = true;
       await closeOfficialClient(client, timeout: true);
       throw const OfficialIosTransportException('timeout');
     } catch (error) {
+      failing = true;
       if (classifyDbFailure(error) == DbFailureKind.storageFull) {
         throw const IosVideoException('storage_full');
       }
@@ -204,12 +212,39 @@ class IosVideoDownload {
       rethrow;
     } finally {
       deadline.cancel();
-      await closeOfficialClient(client);
       _client = null;
-      // A failed load owns no playable file. A successful one keeps its lease
-      // and account/route watcher until the player releases it.
-      if (!succeeded || _cancelled) await _remove();
+      try {
+        await closeOfficialClient(client);
+        // A failed load owns no playable file. A successful one keeps its lease
+        // and account/route watcher until the player releases it.
+        if (!succeeded || _cancelled) await _remove();
+      } catch (cleanupError, stack) {
+        // 정리 실패가 1차 오류를 덮지 않는다(1차 오류가 있으면 정리 실패는 따로 보고).
+        // 1차 오류가 없는 성공 경로의 정리 실패는 성공으로 치지 않고 그대로 올린다.
+        if (!failing) rethrow;
+        _reportCleanup(cleanupError, stack);
+      }
     }
+  }
+
+  /// 1차 오류를 유지한 채 정리 실패를 관찰 가능하게 남긴다.
+  Future<void> _removeKeepingPrimary() async {
+    try {
+      await _remove();
+    } catch (cleanupError, stack) {
+      _reportCleanup(cleanupError, stack);
+    }
+  }
+
+  static void _reportCleanup(Object error, StackTrace stack) {
+    FlutterError.reportError(
+      FlutterErrorDetails(
+        exception: error,
+        stack: stack,
+        library: 'ios_video_download',
+        context: ErrorDescription('while cleaning up a video download'),
+      ),
+    );
   }
 
   Future<void> cancelAndWait() => _closing ??= () async {

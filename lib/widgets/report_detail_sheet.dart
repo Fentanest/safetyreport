@@ -1759,6 +1759,28 @@ class _VideoPlayerState extends State<_VideoPlayer>
   Route<void>? _iosFullscreen;
   Future<void>? _iosControllerClose;
 
+  /// 아이폰 영상 정리(컨트롤러 닫기 → 받기 취소 기다리기). 호출하는 곳의 Future를 받는 곳이 없어도
+  /// 정리 실패가 처리되지 않은 오류로 사라지지 않고, 1차 오류의 안내를 덮지도 않는다.
+  Future<void> _iosCleanup({bool download = true}) async {
+    for (final step in [
+      _closeIosController,
+      if (download) () async => _iosDownload?.cancelAndWait(),
+    ]) {
+      try {
+        await step();
+      } catch (cleanupError, stack) {
+        FlutterError.reportError(
+          FlutterErrorDetails(
+            exception: cleanupError,
+            stack: stack,
+            library: 'report_detail_sheet',
+            context: ErrorDescription('while cleaning up an iPhone video'),
+          ),
+        );
+      }
+    }
+  }
+
   Future<void> _closeIosController() async {
     if (_iosControllerClose != null) return _iosControllerClose;
     final fullscreen = _iosFullscreen;
@@ -1779,8 +1801,7 @@ class _VideoPlayerState extends State<_VideoPlayer>
     if (_ctrl.value.hasError) {
       _iosFinishing = true;
       scheduleMicrotask(() async {
-        await _closeIosController();
-        await _iosDownload?.cancelAndWait();
+        await _iosCleanup();
         if (!mounted) return;
         setState(() {
           _error = true;
@@ -1793,8 +1814,7 @@ class _VideoPlayerState extends State<_VideoPlayer>
     if (_ctrl.value.isCompleted) {
       _iosFinishing = true;
       scheduleMicrotask(() async {
-        await _closeIosController();
-        await _iosDownload?.cancelAndWait();
+        await _iosCleanup();
         if (!mounted) return;
         setState(() {
           _requested = false;
@@ -1844,7 +1864,7 @@ class _VideoPlayerState extends State<_VideoPlayer>
         }
       },
       onInvalidated: (error) async {
-        await _closeIosController();
+        await _iosCleanup(download: false);
         if (mounted) {
           setState(() {
             _error = true;
@@ -1866,8 +1886,7 @@ class _VideoPlayerState extends State<_VideoPlayer>
   }
 
   Future<void> _cancelIosVideo() async {
-    await _closeIosController();
-    await _iosDownload?.cancelAndWait();
+    await _iosCleanup();
     if (mounted) {
       setState(() {
         _error = true;
@@ -2012,20 +2031,7 @@ class _VideoPlayerState extends State<_VideoPlayer>
           });
         }
         if (isIosApp) {
-          try {
-            await _closeIosController();
-            await _iosDownload?.cancelAndWait();
-          } catch (cleanupError, stack) {
-            // 정리 실패는 1차 오류를 덮지 않고 따로 보고한다(처리되지 않은 오류로 큐에서 사라지지 않게).
-            FlutterError.reportError(
-              FlutterErrorDetails(
-                exception: cleanupError,
-                stack: stack,
-                library: 'report_detail_sheet',
-                context: ErrorDescription('while cleaning up a failed video load'),
-              ),
-            );
-          }
+          await _iosCleanup();
         }
       }
     });
@@ -2055,10 +2061,8 @@ class _VideoPlayerState extends State<_VideoPlayer>
     _idleWaiter = null;
     _scrolling?.removeListener(_onScrollChanged);
     if (isIosApp) {
-      unawaited(() async {
-        await _closeIosController();
-        await _iosDownload?.cancelAndWait();
-      }());
+      // 화면이 닫혀도 정리 실패는 _iosCleanup 이 따로 보고한다(오류를 버리는 근거가 아니다).
+      unawaited(_iosCleanup());
     } else {
       if (_ctrlCreated) _ctrl.dispose();
     }
