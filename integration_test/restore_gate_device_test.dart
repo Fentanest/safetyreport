@@ -790,6 +790,10 @@ Future<void> _verify() async {
   }
   _log('verify failures ${_failures.length} ${_failures.join(', ')}');
   expect(_failures, isEmpty);
+  await File(p.join(support, _stateFile)).writeAsString(
+    jsonEncode({...state, 'verifiedRun': marker['run']}),
+    flush: true,
+  );
 }
 
 String _mixedDetail(Snap s, Map state) {

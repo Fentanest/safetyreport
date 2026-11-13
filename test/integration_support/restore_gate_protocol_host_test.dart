@@ -60,6 +60,11 @@ void main() {
         verifyPid: pid,
       );
       verify();
+      expect(
+        () => verify(savedState: {...state, 'verifiedRun': killRequest['run']}),
+        throwsStateError,
+      );
+      verify(savedState: {...state, 'verifiedRun': 'a-different-old-run'});
       expect(() => verify(req: {'run': 'b' * 32}), throwsStateError);
       expect(
         () => verify(

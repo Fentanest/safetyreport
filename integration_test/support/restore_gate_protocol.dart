@@ -42,6 +42,11 @@ void requireGateKillEvidence({
   final spec = GateKillSpec.parse(killRequest['phase'] as String);
   final run = killRequest['run'];
   final killedPid = marker['pid'];
+  if (state['verifiedRun'] == run) {
+    throw StateError(
+      'kill run already verified; restored receipts cannot be reused',
+    );
+  }
   if (run is! String ||
       run.isEmpty ||
       run == request['run'] ||
