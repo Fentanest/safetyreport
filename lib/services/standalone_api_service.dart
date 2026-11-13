@@ -188,6 +188,7 @@ class StandaloneApiService {
   ) async {
     SafepeopleClientIdentity.requireSupportedUri(uri);
     final client = _client();
+    Object? primary;
     try {
       final http.Response response;
       if (headers.containsKey('Authorization')) {
@@ -204,12 +205,22 @@ class StandaloneApiService {
       return response;
     } on TimeoutException {
       if (isIosApp) {
-        await closeOfficialClient(client, timeout: true);
+        primary = const OfficialIosTransportException('timeout');
+        await awaitOfficialIosCleanup(
+          () => closeOfficialClient(client, timeout: true),
+          primary: primary,
+        );
         throw const OfficialIosTransportException('timeout');
       }
       rethrow;
+    } catch (error) {
+      primary = error;
+      rethrow;
     } finally {
-      await closeOfficialClient(client);
+      await awaitOfficialIosCleanup(
+        () => closeOfficialClient(client),
+        primary: primary,
+      );
     }
   }
 
@@ -252,6 +263,7 @@ class StandaloneApiService {
     requireProductionSource();
     SafepeopleClientIdentity.requireSupportedUri(uri);
     final client = _client();
+    Object? primary;
     try {
       return await client
           .post(
@@ -268,12 +280,22 @@ class StandaloneApiService {
           .timeout(const Duration(seconds: 10));
     } on TimeoutException {
       if (isIosApp) {
-        await closeOfficialClient(client, timeout: true);
+        primary = const OfficialIosTransportException('timeout');
+        await awaitOfficialIosCleanup(
+          () => closeOfficialClient(client, timeout: true),
+          primary: primary,
+        );
         throw const OfficialIosTransportException('timeout');
       }
       rethrow;
+    } catch (error) {
+      primary = error;
+      rethrow;
     } finally {
-      await closeOfficialClient(client);
+      await awaitOfficialIosCleanup(
+        () => closeOfficialClient(client),
+        primary: primary,
+      );
     }
   }
 

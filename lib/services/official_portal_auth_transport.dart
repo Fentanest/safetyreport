@@ -1,11 +1,15 @@
 import 'package:flutter/foundation.dart' show visibleForTesting;
+
 import 'dart:typed_data';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+
 import 'package:http/http.dart' as http;
+
 import 'official_ios_transport.dart';
 import 'official_session.dart';
+import 'official_ios_failure.dart';
 
 /// 인증 응답만 담는다. 요청/계정/식별정보를 저장 원본으로 전달하지 않는다.
 class OfficialPortalAuthResponse {
@@ -66,9 +70,8 @@ class IoOfficialPortalAuthTransport implements OfficialPortalAuthTransport {
   static Future<OfficialPortalAuthResponse> _read(
     HttpClientResponse response,
   ) async {
-    final text = await _boundedBody(
-      response,
-    ).timeout(const Duration(seconds: 15));
+    final text = await _boundedBody(response)
+        .timeout(const Duration(seconds: 15));
     return OfficialPortalAuthResponse(
       response.statusCode,
       response.cookies,
@@ -128,6 +131,7 @@ class IosOfficialPortalAuthTransport implements OfficialPortalAuthTransport {
       if (cookie.isNotEmpty) 'Cookie': cookie,
     };
   }
+
   Future<OfficialPortalAuthResponse> _send(http.Request request) async {
     request.followRedirects = false;
     try {
@@ -143,7 +147,10 @@ class IosOfficialPortalAuthTransport implements OfficialPortalAuthTransport {
         utf8.decode(bytes),
       );
     } on TimeoutException {
-      await _client.closeAndWait(timeout: true);
+      await awaitOfficialIosCleanup(
+        () => _client.closeAndWait(timeout: true),
+        primary: const OfficialIosTransportException('timeout'),
+      );
       throw const OfficialIosTransportException('timeout');
     }
   }

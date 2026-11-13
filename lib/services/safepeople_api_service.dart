@@ -1,3 +1,4 @@
+import 'official_ios_failure.dart';
 import 'server_error_message.dart';
 import 'app_storage_scope.dart';
 import 'dart:async';
@@ -206,6 +207,7 @@ class SafepeopleApiService {
             final client = testClient ?? _sharedClient();
             Timer? activeStop;
             Future<void>? stopping;
+            Object? primary;
             if (isIosApp && stop != null) {
               activeStop = Timer.periodic(const Duration(milliseconds: 100), (
                 timer,
@@ -214,6 +216,9 @@ class SafepeopleApiService {
                   timer.cancel();
                   if (identical(_client, client)) _client = null;
                   stopping = closeOfficialClient(client);
+                  unawaited(
+                    stopping!.then<void>((_) {}, onError: (Object _) {}),
+                  );
                 }
               });
             }
@@ -233,13 +238,25 @@ class SafepeopleApiService {
                 await client.send(request).timeout(sendTimeout),
               ).timeout(const Duration(seconds: 20));
             } on SocketException catch (e) {
-              await _dropSharedClient();
+              primary = e;
+              await awaitOfficialIosCleanup(
+                _dropSharedClient,
+                primary: primary,
+              );
               throw NativeUnavailable(
                 'native_network',
                 'SocketException:${e.osError?.errorCode ?? '-'}',
               );
             } on TimeoutException {
-              await _dropSharedClient(timeout: true);
+              if (isIosApp) {
+                primary = const OfficialIosTransportException('timeout');
+                await awaitOfficialIosCleanup(
+                  () => _dropSharedClient(timeout: true),
+                  primary: primary,
+                );
+              } else {
+                await _dropSharedClient(timeout: true);
+              }
               if (isIosApp) {
                 throw const OfficialIosTransportException('timeout');
               }
@@ -248,15 +265,30 @@ class SafepeopleApiService {
                 'TimeoutException',
               );
             } on http.ClientException catch (e) {
-              await _dropSharedClient();
+              primary = e;
+              await awaitOfficialIosCleanup(
+                _dropSharedClient,
+                primary: primary,
+              );
               throw NativeUnavailable(
                 'native_network',
                 e.runtimeType.toString(),
               );
+            } catch (error) {
+              primary = error;
+              rethrow;
             } finally {
               activeStop?.cancel();
-              if (stopping != null) await stopping;
-              if (testClient != null) await closeOfficialClient(testClient);
+              if (stopping != null)
+                await awaitOfficialIosCleanup(
+                  () => stopping!,
+                  primary: primary,
+                );
+              if (testClient != null)
+                await awaitOfficialIosCleanup(
+                  () => closeOfficialClient(testClient),
+                  primary: primary,
+                );
             }
           },
           scope: scope,
@@ -571,7 +603,10 @@ class SafepeopleApiService {
           throw const OfficialNetworkException();
         } on TimeoutException {
           if (isIosApp) {
-            await closeOfficialClient(client, timeout: true);
+            await awaitOfficialIosCleanup(
+              () => closeOfficialClient(client, timeout: true),
+              primary: const OfficialIosTransportException('timeout'),
+            );
             throw const OfficialIosTransportException('timeout');
           }
           throw const OfficialNetworkException();
@@ -648,6 +683,7 @@ class SafepeopleApiService {
         (isIosApp
             ? OfficialIosClient(limit: 0x7fffffffffffffff)
             : http.Client());
+    Object? primary;
     try {
       final streamed = await openAttachment(uri, client);
       return await http.Response.fromStream(
@@ -655,14 +691,24 @@ class SafepeopleApiService {
       ).timeout(const Duration(seconds: 20));
     } on TimeoutException {
       if (isIosApp) {
-        await closeOfficialClient(client, timeout: true);
+        primary = const OfficialIosTransportException('timeout');
+        await awaitOfficialIosCleanup(
+          () => closeOfficialClient(client, timeout: true),
+          primary: primary,
+        );
         throw const OfficialIosTransportException('timeout');
       }
       throw const OfficialNetworkException();
     } on http.ClientException {
       throw const OfficialNetworkException();
+    } catch (error) {
+      primary = error;
+      rethrow;
     } finally {
-      await closeOfficialClient(client);
+      await awaitOfficialIosCleanup(
+        () => closeOfficialClient(client),
+        primary: primary,
+      );
     }
   }
 

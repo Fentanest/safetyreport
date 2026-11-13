@@ -165,6 +165,7 @@ Future<String?> fetchCaptureTime(String url, {http.Client? client}) async {
       (isIosApp && official
           ? OfficialIosClient(limit: photoCaptureMaxBytes + 256 * 1024)
           : http.Client());
+  Object? primary;
   try {
     final uri = Uri.parse(url);
     SafepeopleClientIdentity.requireSupportedUri(uri);
@@ -193,12 +194,23 @@ Future<String?> fetchCaptureTime(String url, {http.Client? client}) async {
     return parseExifDateTime(buf.takeBytes());
   } on TimeoutException {
     if (isIosApp && official) {
-      await closeOfficialClient(c, timeout: true);
+      primary = const OfficialIosTransportException('timeout');
+      await awaitOfficialIosCleanup(
+        () => closeOfficialClient(c, timeout: true),
+        primary: primary,
+      );
       throw const OfficialIosTransportException('timeout');
     }
     rethrow;
+  } catch (error) {
+    primary = error;
+    rethrow;
   } finally {
-    if (client == null) await closeOfficialClient(c);
+    if (client == null)
+      await awaitOfficialIosCleanup(
+        () => closeOfficialClient(c),
+        primary: primary,
+      );
   }
 }
 

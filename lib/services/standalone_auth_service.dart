@@ -252,6 +252,7 @@ class StandaloneAuthService {
     if (isIosApp) await _iosDrain;
     var client = _newClient();
     _activeClients.add(client);
+    Object? primary;
 
     try {
       // ── Step 1: RSA 키 조회 (최대 3회 재시도) ──
@@ -462,11 +463,14 @@ class StandaloneAuthService {
       }
 
       return token;
-    } on LoginRejectedException {
+    } on LoginRejectedException catch (error) {
+      primary = error;
       rethrow;
-    } on AuthTemporarilyUnavailableException {
+    } on AuthTemporarilyUnavailableException catch (error) {
+      primary = error;
       rethrow;
     } catch (e) {
+      primary = e;
       // 아이폰의 공식 연결 실패(전송 오류·지원 대기)는 종류와 정해진 안내를 잃지 않게 그대로 올린다.
       if (isOfficialIosFailure(e)) rethrow;
       throw const AuthTemporarilyUnavailableException(
@@ -474,7 +478,10 @@ class StandaloneAuthService {
       );
     } finally {
       _activeClients.remove(client);
-      await client.closeAndWait();
+      await awaitOfficialIosCleanup(
+        () => client.closeAndWait(),
+        primary: primary,
+      );
     }
   }
 
@@ -539,6 +546,7 @@ class StandaloneAuthService {
       const Duration(seconds: 30),
       () => client.close(force: true, timeout: true),
     );
+    Object? primary;
     try {
       const body = 'client_id=web&grant_type=refresh_token';
       final res = await client.post(
@@ -585,13 +593,17 @@ class StandaloneAuthService {
       );
       return token;
     } catch (e) {
+      primary = e;
       if (isOfficialIosFailure(e)) rethrow;
       debugPrint('[auth] portal_refresh_failed ${e.runtimeType}');
       return null;
     } finally {
       deadline.cancel();
       _activeClients.remove(client);
-      await client.closeAndWait();
+      await awaitOfficialIosCleanup(
+        () => client.closeAndWait(),
+        primary: primary,
+      );
     }
   }
 

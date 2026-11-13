@@ -1488,6 +1488,7 @@ class _RetryableImageState extends State<_RetryableImage> {
         if (!mounted) return;
         final client = OfficialIosClient(limit: 0x7fffffffffffffff);
         _iosImageClient = client;
+        Object? primary;
         try {
           final response = SafepeopleApiService.isNativeFileUri(uri)
               ? await SafepeopleApiService.openAttachment(uri, client)
@@ -1514,11 +1515,24 @@ class _RetryableImageState extends State<_RetryableImage> {
           if (!mounted) return;
           _officialBytes = bytes;
         } on TimeoutException {
-          await client.closeAndWait(timeout: true);
+          primary = const OfficialIosTransportException('timeout');
+          await awaitOfficialIosCleanup(
+            () => client.closeAndWait(timeout: true),
+            primary: primary,
+          );
           throw const OfficialIosTransportException('timeout');
+        } catch (error) {
+          primary = error;
+          rethrow;
         } finally {
-          await client.closeAndWait();
-          _iosImageClient = null;
+          try {
+            await awaitOfficialIosCleanup(
+              () => client.closeAndWait(),
+              primary: primary,
+            );
+          } finally {
+            _iosImageClient = null;
+          }
         }
       }
       _authRetried = false; // 첫 요청은 저장 쿠키로, 401/403 이면 세션을 새로 받아 한 번 더 읽는다.

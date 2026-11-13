@@ -1,14 +1,17 @@
 import 'dart:async';
 import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
+
 import 'file_storage.dart';
 import 'official_ios_transport.dart';
 import 'safepeople_api_service.dart';
 import 'safepeople_client_identity.dart';
 import 'server_error_message.dart';
 import 'db_failure.dart';
+import 'official_ios_failure.dart';
 
 class IosVideoException implements Exception, UserFacingError {
   const IosVideoException(this.code);
@@ -201,7 +204,10 @@ class IosVideoDownload {
       return file;
     } on TimeoutException {
       failing = true;
-      await closeOfficialClient(client, timeout: true);
+      await awaitOfficialIosCleanup(
+        () => closeOfficialClient(client, timeout: true),
+        primary: const OfficialIosTransportException('timeout'),
+      );
       throw const OfficialIosTransportException('timeout');
     } catch (error) {
       failing = true;

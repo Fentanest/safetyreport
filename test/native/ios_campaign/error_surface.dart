@@ -1,8 +1,16 @@
+import 'package:safetyreport/services/sync_engine.dart';
+import 'package:safetyreport/services/safepeople_api_service.dart';
+import 'package:safetyreport/services/official_session.dart';
+import 'package:safetyreport/services/photo_capture_time.dart';
+import 'package:safetyreport/services/attachment_cache.dart';
+import 'package:safetyreport/services/official_ios_failure.dart';
+
 // iPhone의 공식 연결 실패(전송 오류 T·지원 대기 P)가 중간 경계에서 종류를 잃지 않고 마지막 경계에서
 // 정해진 안내로 보이는지 실제 진입점에 주입해 확인한다. SR_OFFICIAL_IOS_TEST=true로 명시 실행한다.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -72,8 +80,6 @@ class _Client implements HttpClient {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-
-
 /// T는 현재 알려진 모든 코드 + 앞으로 추가될 미지 코드, P는 지원 대기.
 class _TempPaths extends PathProviderPlatform {
   _TempPaths(this.path);
@@ -88,10 +94,24 @@ class _TempPaths extends PathProviderPlatform {
 
 final failures = <String, Object Function()>{
   for (final code in [
-    'cancelled', 'interrupted', 'engine_unavailable', 'timeout', 'network',
-    'tls', 'protocol_error', 'unclassified', 'body_limit', 'buffer_limit',
-    'locked', 'identity_storage', 'profile_unavailable', 'ipad_pending',
-    'not_enabled', 'invalid_request', 'unsupported_host', 'future_unknown_code',
+    'cancelled',
+    'interrupted',
+    'engine_unavailable',
+    'timeout',
+    'network',
+    'tls',
+    'protocol_error',
+    'unclassified',
+    'body_limit',
+    'buffer_limit',
+    'locked',
+    'identity_storage',
+    'profile_unavailable',
+    'ipad_pending',
+    'not_enabled',
+    'invalid_request',
+    'unsupported_host',
+    'future_unknown_code',
   ])
     'T($code)': () => OfficialIosTransportException(code),
   'P': () => OfficialIosIdentityPending(),
@@ -119,7 +139,9 @@ void main() {
     starts = 0;
     startFailure = null;
     onStart = null;
-    messenger.setMockMethodCallHandler(OfficialIosTransport.channel, (call) async {
+    messenger.setMockMethodCallHandler(OfficialIosTransport.channel, (
+      call,
+    ) async {
       if (call.method == 'prepare') {
         return {
           'portalUA': 'synthetic-WK',
@@ -144,7 +166,9 @@ void main() {
           scheduleMicrotask(
             () => messenger.handlePlatformMessage(
               OfficialIosTransport.events.name,
-              const StandardMethodCodec().encodeSuccessEnvelope({'event': 'ready'}),
+              const StandardMethodCodec().encodeSuccessEnvelope({
+                'event': 'ready',
+              }),
               (_) {},
             ),
           );
@@ -170,180 +194,517 @@ void main() {
   });
 
   // ── 포털 로그인: 안쪽에서 다시 던진 오류가 바깥 catch에서 일반 인증 오류로 바뀌지 않는다 ──
-  for (final code in ['interrupted', 'tls', 'timeout', 'locked', 'future_unknown_code']) {
+  for (final code in [
+    'interrupted',
+    'tls',
+    'timeout',
+    'locked',
+    'future_unknown_code',
+  ]) {
     test('portal login RSA step preserves T($code) as the same kind', () async {
       startFailure = code;
       await expectLater(
-        StandaloneAuthService.login('synthetic', 'synthetic', saveCredentials: false),
+        StandaloneAuthService.login(
+          'synthetic',
+          'synthetic',
+          saveCredentials: false,
+        ),
         throwsA(
-          isA<OfficialIosTransportException>().having((e) => e.code, 'code', code),
+          isA<OfficialIosTransportException>().having(
+            (e) => e.code,
+            'code',
+            code,
+          ),
         ),
       );
       expect(starts, 1, reason: 'no hidden retry of the failed request');
     });
   }
-  test('portal login preserves P raised after the guard (inside the try)', () async {
-    // 가드(_newClient) 뒤, try 안쪽에서 준비가 철회되는 경우.
-    onStart = () async => unawaited(SafepeopleClientIdentity.revokeIosFixture());
-    await expectLater(
-      StandaloneAuthService.login('synthetic', 'synthetic', saveCredentials: false),
-      throwsA(isA<OfficialIosIdentityPending>()),
-    );
-  });
+  test(
+    'portal login preserves P raised after the guard (inside the try)',
+    () async {
+      // 가드(_newClient) 뒤, try 안쪽에서 준비가 철회되는 경우.
+      onStart = () async =>
+          unawaited(SafepeopleClientIdentity.revokeIosFixture());
+      await expectLater(
+        StandaloneAuthService.login(
+          'synthetic',
+          'synthetic',
+          saveCredentials: false,
+        ),
+        throwsA(isA<OfficialIosIdentityPending>()),
+      );
+    },
+  );
 
   // ── keepalive: 받는 곳이 없는 Future에서 사라지지 않고 계정 상태에 안내가 남는다 ──
   for (final entry in failures.entries.where(
     (e) => e.key == 'P' || e.key == 'T(interrupted)' || e.key == 'T(tls)',
   )) {
-    test('keepalive keeps ${entry.key} as the account status notice', () async {
-      final zoneErrors = <Object>[];
-      await runZonedGuarded(() async {
-        StandaloneAuthService.loginOverride = (_, _) async => throw entry.value();
-        StandaloneAuthService.status.value = null;
-        StandaloneAuthService.startKeepAlive();
-        for (var i = 0; i < 40 && StandaloneAuthService.status.value == null; i++) {
-          await Future<void>.delayed(const Duration(milliseconds: 10));
-        }
-      }, (e, _) => zoneErrors.add(e));
-      expect(zoneErrors, isEmpty);
-      expect(StandaloneAuthService.status.value?.message, noticeOf(entry.value()));
-    });
+    test(
+      entry.key == 'P'
+          ? 'keepalive preserves support pending in account status'
+          : 'keepalive keeps ${entry.key} as the account status notice',
+      () async {
+        final zoneErrors = <Object>[];
+        await runZonedGuarded(() async {
+          StandaloneAuthService.loginOverride = (_, _) async =>
+              throw entry.value();
+          StandaloneAuthService.status.value = null;
+          StandaloneAuthService.startKeepAlive();
+          for (
+            var i = 0;
+            i < 40 && StandaloneAuthService.status.value == null;
+            i++
+          ) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+        }, (e, _) => zoneErrors.add(e));
+        expect(zoneErrors, isEmpty);
+        expect(
+          StandaloneAuthService.status.value?.message,
+          noticeOf(entry.value()),
+        );
+      },
+    );
   }
 
   // ── 서비스 중간 경계: T뿐 아니라 P도 null·재시도·일반 오류로 바뀌지 않는다 ──
   for (final entry in failures.entries) {
-    test('services keep ${entry.key}: optimizer, public score, warmup, rating', () async {
-      var calls = 0;
-      await expectLater(
-        DbOptimize.fetchEnvelope('synthetic', attempts: 3, interval: Duration.zero,
-            fetchFn: (_) async {
-          calls++;
-          throw entry.value();
-        }),
-        throwsA(predicate((e) => e.runtimeType == entry.value().runtimeType)),
-      );
-      expect(calls, 1);
-      StandaloneApiService.httpClientFactoryForTest = () => MockClient((_) async {
-        calls++;
-        throw entry.value();
-      });
-      await expectLater(
-        StandaloneApiService.fetchSatisfaction('synthetic', '01011111111'),
-        throwsA(predicate((e) => e.runtimeType == entry.value().runtimeType)),
-      );
-      await expectLater(
-        StandaloneApiService.warmUpSatisfaction(),
-        throwsA(predicate((e) => e.runtimeType == entry.value().runtimeType)),
-      );
-      final report = Report(
-        id: 's', reportNumber: 's', name: '', date: '', responseDate: '', agency: '',
-        manager: '', status: '답변완료', result: '', fineInfo: '', penaltyPoints: '',
-        carNumber: '', law: '', location: '', occurrenceDate: '', occurrenceTime: '',
-        reportContent: '', processContent: '',
-      );
-      var posts = 0;
-      await expectLater(
-        RatingService.submitStandaloneForTest([report, report], 5, '',
-            lookup: (_) async => throw entry.value(), post: (_, _, _) async => posts++),
-        throwsA(predicate((e) => e.runtimeType == entry.value().runtimeType)),
-      );
-      expect(posts, 0);
-      await expectLater(
-        SunwiService.fetchStandalone(),
-        throwsA(predicate((e) => e is OfficialIosTransportException)),
-      );
-    });
+    test(
+      entry.key == 'P'
+          ? 'services preserve support pending through their public boundaries'
+          : 'services keep ${entry.key}: optimizer, public score, warmup, rating',
+      () async {
+        var calls = 0;
+        final optimized = DbOptimize.fetchEnvelope(
+          'synthetic',
+          attempts: 3,
+          interval: Duration.zero,
+          fetchFn: (_) async {
+            calls++;
+            throw entry.value();
+          },
+        );
+        if (isOfficialIosItemFailure(entry.value())) {
+          final result = await optimized;
+          expect(
+            result.outcome,
+            'official_item:${officialIosFailureKind(entry.value())}',
+          );
+          expect(result.note, noticeOf(entry.value()));
+        } else {
+          await expectLater(
+            optimized,
+            throwsA(
+              predicate((e) => e.runtimeType == entry.value().runtimeType),
+            ),
+          );
+        }
+        expect(calls, 1);
+        StandaloneApiService.httpClientFactoryForTest = () =>
+            MockClient((_) async {
+              calls++;
+              throw entry.value();
+            });
+        await expectLater(
+          StandaloneApiService.fetchSatisfaction('synthetic', '01011111111'),
+          throwsA(predicate((e) => e.runtimeType == entry.value().runtimeType)),
+        );
+        await expectLater(
+          StandaloneApiService.warmUpSatisfaction(),
+          throwsA(predicate((e) => e.runtimeType == entry.value().runtimeType)),
+        );
+        final report = Report(
+          id: 's',
+          reportNumber: 's',
+          name: '',
+          date: '',
+          responseDate: '',
+          agency: '',
+          manager: '',
+          status: '답변완료',
+          result: '',
+          fineInfo: '',
+          penaltyPoints: '',
+          carNumber: '',
+          law: '',
+          location: '',
+          occurrenceDate: '',
+          occurrenceTime: '',
+          reportContent: '',
+          processContent: '',
+        );
+        var posts = 0;
+        var lookedUp = 0;
+        final rating = RatingService.submitStandaloneForTest(
+          [report, report],
+          5,
+          '',
+          lookup: (_) async {
+            lookedUp++;
+            throw entry.value();
+          },
+          post: (_, _, _) async => posts++,
+        );
+        if (isOfficialIosItemFailure(entry.value())) {
+          final results = await rating;
+          expect(results.length, 2);
+          expect(lookedUp, 2, reason: 'each item fails once, without retries');
+          expect(
+            results.map((r) => r.message),
+            everyElement(noticeOf(entry.value())),
+          );
+        } else {
+          await expectLater(
+            rating,
+            throwsA(
+              predicate((e) => e.runtimeType == entry.value().runtimeType),
+            ),
+          );
+          expect(lookedUp, 1);
+        }
+        expect(posts, 0);
+        await expectLater(
+          SunwiService.fetchStandalone(),
+          throwsA(predicate((e) => e is OfficialIosTransportException)),
+        );
+      },
+    );
   }
 
   // ── 사진: 처음 준비와 401/403 뒤 인증 재조회가 같은 안내 경로를 쓴다 ──
   Report photoReport(String url) => Report(
-    id: 'synthetic', reportNumber: 'synthetic', name: '', date: '', responseDate: '',
-    agency: '', manager: '', status: '답변완료', result: '', fineInfo: '', penaltyPoints: '',
-    carNumber: '', law: '', location: '', occurrenceDate: '', occurrenceTime: '',
-    reportContent: '', processContent: '', attachedFiles: url,
+    id: 'synthetic',
+    reportNumber: 'synthetic',
+    name: '',
+    date: '',
+    responseDate: '',
+    agency: '',
+    manager: '',
+    status: '답변완료',
+    result: '',
+    fineInfo: '',
+    penaltyPoints: '',
+    carNumber: '',
+    law: '',
+    location: '',
+    occurrenceDate: '',
+    occurrenceTime: '',
+    reportContent: '',
+    processContent: '',
+    attachedFiles: url,
   );
-  for (final entry in failures.entries.where((e) => e.key != 'T(unsupported_host)')) {
-    testWidgets('photo auth retry shows the fixed notice for ${entry.key}', (tester) async {
+  test(
+    'rating warmup item failure does not prevent the report lookup',
+    () async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(AppPrefsKeys.standalonePhoneNumber, '01011111111');
+      var calls = 0;
+      const item = OfficialIosTransportException('buffer_limit');
+      const stop = OfficialIosTransportException('interrupted');
+      final seen = <Object?>[];
+      final sub = SyncEngine.events.listen((e) => seen.add(e.officialFailure));
+      StandaloneApiService.httpClientFactoryForTest = () =>
+          MockClient((_) async {
+            calls++;
+            throw calls == 1 ? item : stop;
+          });
       try {
-        await StandaloneAuthService.saveToken('synthetic-token',
-            username: 'synthetic', cookies: {'JSESSIONID': 'synthetic-session'});
-        var retries = 0;
-        StandaloneApiService.httpClientFactoryForTest = () => MockClient((request) async {
-          retries++;
-          throw entry.value();
-        });
-        debugNetworkImageHttpClientProvider = () => _Client((_) => 401);
-        await tester.pumpWidget(MaterialApp(
-          home: Scaffold(
-            body: ReportDetailSheet(
-              report: photoReport('https://stream-ext.safetyreport.go.kr/fileDown/synthetic.jpg'),
-            ),
-          ),
-        ));
-        for (var i = 0; i < 30; i++) {
-          await tester.pump(const Duration(milliseconds: 20));
-        }
-        expect(retries, 1, reason: 'the failure reached the auth-retry catch, no resend');
-        expect(starts, 0);
-        expect(find.text(noticeOf(entry.value())), findsOneWidget);
+        await expectLater(
+          RatingService.submitStandaloneForTest([photoReport('')], 5, ''),
+          throwsA(same(stop)),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(calls, 2);
+        expect(seen, contains(same(item)));
       } finally {
-        await tester.pumpWidget(const SizedBox());
-        debugNetworkImageHttpClientProvider = null;
-        PaintingBinding.instance.imageCache.clear();
-        PaintingBinding.instance.imageCache.clearLiveImages();
-        debugDefaultTargetPlatformOverride = null;
+        await sub.cancel();
       }
-    });
+    },
+  );
+
+  for (final entry in failures.entries.where(
+    (e) => e.key != 'T(unsupported_host)',
+  )) {
+    testWidgets(
+      entry.key == 'P'
+          ? 'photo auth retry shows support pending guidance'
+          : 'photo auth retry shows the fixed notice for ${entry.key}',
+      (tester) async {
+        try {
+          await StandaloneAuthService.saveToken(
+            'synthetic-token',
+            username: 'synthetic',
+            cookies: {'JSESSIONID': 'synthetic-session'},
+          );
+          var retries = 0;
+          StandaloneApiService.httpClientFactoryForTest = () =>
+              MockClient((request) async {
+                retries++;
+                throw entry.value();
+              });
+          debugNetworkImageHttpClientProvider = () => _Client((_) => 401);
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: ReportDetailSheet(
+                  report: photoReport(
+                    'https://stream-ext.safetyreport.go.kr/fileDown/synthetic.jpg',
+                  ),
+                ),
+              ),
+            ),
+          );
+          for (var i = 0; i < 30; i++) {
+            await tester.pump(const Duration(milliseconds: 20));
+          }
+          expect(
+            retries,
+            1,
+            reason: 'the failure reached the auth-retry catch, no resend',
+          );
+          expect(starts, 0);
+          expect(find.text(noticeOf(entry.value())), findsOneWidget);
+        } finally {
+          await tester.pumpWidget(const SizedBox());
+          debugNetworkImageHttpClientProvider = null;
+          PaintingBinding.instance.imageCache.clear();
+          PaintingBinding.instance.imageCache.clearLiveImages();
+          debugDefaultTargetPlatformOverride = null;
+        }
+      },
+    );
   }
 
   // ── 영상: 불러오기 실패 안내는 정리(cleanup) 실패가 있어도 보이고, 정리 실패는 따로 관찰된다 ──
   for (final entry in failures.entries.where(
     (e) => e.key == 'P' || e.key == 'T(tls)' || e.key == 'T(interrupted)',
   )) {
-    testWidgets('video load failure ${entry.key} keeps its notice when cleanup also fails', (tester) async {
-      void Function()? restore;
+    testWidgets(
+      'video load failure ${entry.key} keeps its notice when cleanup also fails',
+      (tester) async {
+        void Function()? restore;
+        try {
+          final seen = <FlutterErrorDetails>[];
+          final previous = FlutterError.onError;
+          FlutterError.onError = seen.add;
+          restore = () => FlutterError.onError = previous;
+          ReportDetailSheet.resetVideoLoadQueue();
+          await StandaloneAuthService.saveToken(
+            'synthetic-token',
+            username: 'synthetic',
+            cookies: {'JSESSIONID': 'synthetic-session'},
+          );
+          final temp = Directory(
+            Directory.systemTemp.resolveSymbolicLinksSync(),
+          ).createTempSync('ios-video-widget-');
+          addTearDown(() => temp.deleteSync(recursive: true));
+          PathProviderPlatform.instance = _TempPaths(temp.path);
+          ReportDetailSheet.iosVideoClientFactoryForTest = () =>
+              _CleanupFailClient(entry.value);
+          addTearDown(
+            () => ReportDetailSheet.iosVideoClientFactoryForTest = null,
+          );
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: ReportDetailSheet(
+                  report: photoReport(
+                    'https://www.safetyreport.go.kr/fileDown/a.mp4',
+                  ),
+                ),
+              ),
+            ),
+          );
+          // 실제 파일 입출력이 끝나도록 실시간으로 기다리며 프레임을 돌린다.
+          for (var i = 0; i < 80; i++) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 25)),
+            );
+            await tester.pump(const Duration(milliseconds: 25));
+            if (find.text(noticeOf(entry.value())).evaluate().isNotEmpty) break;
+          }
+          final notice = noticeOf(entry.value());
+          expect(
+            find.text(notice),
+            findsWidgets,
+            reason: 'the fixed notice is on screen',
+          );
+          expect(find.text('이 동영상 형식은 재생할 수 없어요.'), findsNothing);
+          expect(
+            seen.where((d) => d.exception is StateError).isNotEmpty,
+            isTrue,
+            reason: 'the cleanup failure is reported separately, not swallowed',
+          );
+        } finally {
+          restore?.call();
+          await tester.pumpWidget(const SizedBox());
+          debugDefaultTargetPlatformOverride = null;
+        }
+      },
+    );
+  }
+  test(
+    'regional statistics retain item failures and stop on unknown failures',
+    () async {
+      for (final item in [true, false]) {
+        var calls = 0;
+        final failure = OfficialIosTransportException(
+          item ? 'unsupported_host' : 'future_unknown_code',
+        );
+        SunwiService.officialClientFactoryForTest = () =>
+            _SyntheticOfficialClient(() async {
+              calls++;
+              if (calls == 1) throw failure;
+              return http.StreamedResponse(
+                Stream.value(utf8.encode('{"result":[]}')),
+                200,
+              );
+            });
+        try {
+          if (item) {
+            final result = await SunwiService.fetchStandalone();
+            expect(result.officialFailures.values, [same(failure)]);
+            expect(result.payload.error, failure.userMessage);
+            expect(result.payload.failedCount, 1);
+            expect(
+              calls,
+              greaterThan(8),
+              reason: 'the following batch still runs',
+            );
+          } else {
+            await expectLater(
+              SunwiService.fetchStandalone(),
+              throwsA(same(failure)),
+            );
+            expect(
+              calls,
+              lessThanOrEqualTo(8),
+              reason: 'only the already-started batch can finish',
+            );
+          }
+        } finally {
+          SunwiService.officialClientFactoryForTest = null;
+        }
+      }
+    },
+  );
+  test(
+    'regional timeout retains timeout when its owned client cannot close',
+    () async {
+      final previous = FlutterError.onError;
+      final seen = <FlutterErrorDetails>[];
+      FlutterError.onError = seen.add;
+      SunwiService.officialClientFactoryForTest = () =>
+          _SyntheticOfficialClient(
+            () async => throw TimeoutException('synthetic timeout'),
+            failClose: true,
+          );
       try {
+        await expectLater(
+          SunwiService.fetchStandalone(),
+          throwsA(
+            isA<OfficialIosTransportException>().having(
+              (e) => e.code,
+              'primary',
+              'timeout',
+            ),
+          ),
+        );
+        expect(seen.map((e) => e.exception), contains(isA<StateError>()));
+      } finally {
+        SunwiService.officialClientFactoryForTest = null;
+        FlutterError.onError = previous;
+      }
+    },
+  );
+
+  for (final boundary in [
+    'portal GET',
+    'EXIF',
+    'attachment cache',
+    'native attachment',
+  ]) {
+    test(
+      boundary == 'portal GET'
+          ? 'portal GET retains timeout plus cleanup failure'
+          : boundary == 'EXIF'
+          ? 'EXIF retains timeout plus cleanup failure'
+          : boundary == 'attachment cache'
+          ? 'attachment cache retains timeout plus cleanup failure'
+          : 'native attachment retains timeout plus cleanup failure',
+      () async {
         final seen = <FlutterErrorDetails>[];
         final previous = FlutterError.onError;
         FlutterError.onError = seen.add;
-        restore = () => FlutterError.onError = previous;
-        ReportDetailSheet.resetVideoLoadQueue();
-        await StandaloneAuthService.saveToken('synthetic-token',
-            username: 'synthetic', cookies: {'JSESSIONID': 'synthetic-session'});
-        final temp = Directory(
-          Directory.systemTemp.resolveSymbolicLinksSync(),
-        ).createTempSync('ios-video-widget-');
-        addTearDown(() => temp.deleteSync(recursive: true));
-        PathProviderPlatform.instance = _TempPaths(temp.path);
-        ReportDetailSheet.iosVideoClientFactoryForTest = () => _CleanupFailClient(entry.value);
-        addTearDown(() => ReportDetailSheet.iosVideoClientFactoryForTest = null);
-        await tester.pumpWidget(MaterialApp(
-          home: Scaffold(
-            body: ReportDetailSheet(
-              report: photoReport('https://www.safetyreport.go.kr/fileDown/a.mp4'),
-            ),
-          ),
-        ));
-        // 실제 파일 입출력이 끝나도록 실시간으로 기다리며 프레임을 돌린다.
-        for (var i = 0; i < 80; i++) {
-          await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 25)));
-          await tester.pump(const Duration(milliseconds: 25));
-          if (find.text(noticeOf(entry.value())).evaluate().isNotEmpty) break;
-        }
-        final notice = noticeOf(entry.value());
-        expect(find.text(notice), findsWidgets, reason: 'the fixed notice is on screen');
-        expect(find.text('이 동영상 형식은 재생할 수 없어요.'), findsNothing);
-        expect(
-          seen.where((d) => d.exception is StateError).isNotEmpty,
-          isTrue,
-          reason: 'the cleanup failure is reported separately, not swallowed',
+        final temp = Directory(Directory.systemTemp.resolveSymbolicLinksSync())
+            .createTempSync('ios-cleanup-');
+        final client = _CleanupFailClient(
+          () => TimeoutException('synthetic timeout'),
         );
-      } finally {
-        restore?.call();
-        await tester.pumpWidget(const SizedBox());
-        debugDefaultTargetPlatformOverride = null;
-      }
-    });
+        try {
+          await StandaloneAuthService.saveToken(
+            'synthetic-token',
+            username: 'synthetic',
+            cookies: {'JSESSIONID': 'synthetic'},
+          );
+          final uri = Uri.parse(
+            'https://www.safetyreport.go.kr/fileDown/a.jpg',
+          );
+          final Future<Object?> pending;
+          if (boundary == 'portal GET') {
+            StandaloneApiService.httpClientFactoryForTest = () => client;
+            pending = StandaloneApiService.fetchOfficialAttachment(uri);
+          } else if (boundary == 'EXIF') {
+            pending = fetchCaptureTime(uri.toString(), client: client);
+          } else if (boundary == 'attachment cache') {
+            pending = AttachmentCache.fetch(
+              root: temp,
+              uri: uri,
+              scope: 'synthetic',
+              isCancelled: () => false,
+              clientFactory: () => client,
+            );
+          } else {
+            final scope = (await StandaloneAuthService.nativeCredentials())!;
+            await StandaloneAuthService.saveNativeSession(
+              scope,
+              OfficialSession(
+                token: 'synthetic-token',
+                username: scope.username,
+                epoch: scope.epoch,
+                cookies: {'JSESSIONID': 'synthetic'},
+                allCookies: true,
+                expiresAt: DateTime.now()
+                    .add(const Duration(hours: 1))
+                    .millisecondsSinceEpoch,
+              ),
+            );
+            SafepeopleApiService.httpClientFactoryForTest = () => client;
+            pending = SafepeopleApiService.fetchAttachment(
+              Uri.parse('https://m.safetyreport.go.kr/fileDown/a.jpg'),
+            );
+          }
+          await expectLater(
+            pending,
+            throwsA(
+              isA<OfficialIosTransportException>().having(
+                (e) => e.code,
+                'primary',
+                'timeout',
+              ),
+            ),
+          );
+          expect(seen.map((e) => e.exception), contains(isA<StateError>()));
+        } finally {
+          FlutterError.onError = previous;
+          SafepeopleApiService.httpClientFactoryForTest = null;
+          StandaloneApiService.httpClientFactoryForTest = null;
+          await temp.delete(recursive: true);
+        }
+      },
+    );
   }
 }
 
@@ -351,7 +712,20 @@ class _CleanupFailClient extends http.BaseClient {
   _CleanupFailClient(this.failure);
   final Object Function() failure;
   @override
-  Future<http.StreamedResponse> send(http.BaseRequest request) async => throw failure();
+  Future<http.StreamedResponse> send(http.BaseRequest request) async =>
+      throw failure();
   @override
   void close() => throw StateError('synthetic cleanup failure');
+}
+
+class _SyntheticOfficialClient extends OfficialIosClient {
+  _SyntheticOfficialClient(this.reply, {this.failClose = false});
+  final Future<http.StreamedResponse> Function() reply;
+  final bool failClose;
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) => reply();
+  @override
+  Future<void> closeAndWait({bool timeout = false}) async {
+    if (failClose) throw StateError('synthetic cleanup failure');
+  }
 }
