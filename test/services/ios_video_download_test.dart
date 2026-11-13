@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -43,8 +42,9 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory root;
   setUp(() {
-    root = Directory(Directory.systemTemp.resolveSymbolicLinksSync())
-        .createTempSync('ios-video-unit-');
+    root = Directory(
+      Directory.systemTemp.resolveSymbolicLinksSync(),
+    ).createTempSync('ios-video-unit-');
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
   });
   tearDown(() {
@@ -135,34 +135,37 @@ void main() {
       expect(await root.list().isEmpty, isTrue);
     },
   );
-  test('one whole GET, private local file, progress, GC lease and explicit release', () async {
-    final progress = <int>[];
-    final client = _Client((request) async {
-      expect(request.method, 'GET');
-      expect(request.followRedirects, isFalse);
-      expect(request.headers, selected);
-      expect(request.headers.containsKey('Range'), isFalse);
-      expect(request.headers.containsKey('Content-Type'), isFalse);
-      return http.StreamedResponse(
-        Stream.value([1, 2, 3]),
-        200,
-        contentLength: 3,
-      );
-    });
-    final owner = download(client, progress: (n, _) => progress.add(n));
-    final file = await owner.load();
-    expect(await file.readAsBytes(), [1, 2, 3]);
-    expect(client.sends, 1);
-    expect(client.closed, isTrue);
-    expect(file.path, isNot(contains('uri-canary')));
-    expect(file.path, isNot(contains('fixture.invalid')));
-    expect(progress.last, 3);
-    await CacheHygiene.run(roots: [root]);
-    expect(await file.exists(), isTrue);
-    await owner.cancelAndWait();
-    expect(await file.exists(), isFalse);
-    expect(await root.list().isEmpty, isTrue);
-  });
+  test(
+    'one whole GET, private local file, progress, GC lease and explicit release',
+    () async {
+      final progress = <int>[];
+      final client = _Client((request) async {
+        expect(request.method, 'GET');
+        expect(request.followRedirects, isFalse);
+        expect(request.headers, selected);
+        expect(request.headers.containsKey('Range'), isFalse);
+        expect(request.headers.containsKey('Content-Type'), isFalse);
+        return http.StreamedResponse(
+          Stream.value([1, 2, 3]),
+          200,
+          contentLength: 3,
+        );
+      });
+      final owner = download(client, progress: (n, _) => progress.add(n));
+      final file = await owner.load();
+      expect(await file.readAsBytes(), [1, 2, 3]);
+      expect(client.sends, 1);
+      expect(client.closed, isTrue);
+      expect(file.path, isNot(contains('uri-canary')));
+      expect(file.path, isNot(contains('fixture.invalid')));
+      expect(progress.last, 3);
+      await CacheHygiene.run(roots: [root]);
+      expect(await file.exists(), isTrue);
+      await owner.cancelAndWait();
+      expect(await file.exists(), isFalse);
+      expect(await root.list().isEmpty, isTrue);
+    },
+  );
   for (final known in [true, false]) {
     test(
       'decoded limit rejects ${known ? 'known length' : 'chunked body'} and deletes partial file',
@@ -284,18 +287,21 @@ void main() {
       await owner.cancelAndWait();
     },
   );
-  test('startup removes even fresh abandoned previews and preserves unrelated files', () async {
-    final orphan = await PrivateFiles.ensureDirectory(
-      Directory('${root.path}/${IosVideoDownload.directoryPrefix}orphan'),
-    );
-    await PrivateFiles.writeBytes(File('${orphan.path}/video.mp4'), [1]);
-    final other = await PrivateFiles.ensureDirectory(
-      Directory('${root.path}/other'),
-    );
-    await CacheHygiene.run(roots: [root]);
-    expect(await orphan.exists(), isFalse);
-    expect(await other.exists(), isTrue);
-  });
+  test(
+    'startup removes even fresh abandoned previews and preserves unrelated files',
+    () async {
+      final orphan = await PrivateFiles.ensureDirectory(
+        Directory('${root.path}/${IosVideoDownload.directoryPrefix}orphan'),
+      );
+      await PrivateFiles.writeBytes(File('${orphan.path}/video.mp4'), [1]);
+      final other = await PrivateFiles.ensureDirectory(
+        Directory('${root.path}/other'),
+      );
+      await CacheHygiene.run(roots: [root]);
+      expect(await orphan.exists(), isFalse);
+      expect(await other.exists(), isTrue);
+    },
+  );
 
   // ── 정리(cleanup) 실패: 1차 오류를 덮지 않고, 관찰되며, 성공으로 치지 않는다 ──
   Future<List<FlutterErrorDetails>> reported(
@@ -360,36 +366,40 @@ void main() {
       await expectLater(owner.load(), throwsA(isA<StateError>()));
     },
   );
-  test('invalidation callback failure inside the poll timer is reported, not uncaught', () async {
-    final stream = StreamController<List<int>>();
-    final client = _Client(
-      (_) async => http.StreamedResponse(stream.stream, 200),
-    );
-    var invalid = false;
-    final owner = IosVideoDownload(
-      root: root,
-      resolve: () async => Uri.parse('https://fixture.invalid/video.mp4'),
-      headers: (_) async => selected,
-      isCancelled: () => invalid,
-      ensureCurrent: () async {},
-      clientFactory: () => client,
-      onInvalidated: (_) async => throw StateError('synthetic notice failure'),
-    );
-    final zoneErrors = <Object>[];
-    late List<FlutterErrorDetails> seen;
-    await runZonedGuarded(() async {
-      seen = await reported(() async {
-        final load = owner.load();
-        unawaited(load.then<void>((_) {}, onError: (Object _) {}));
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-        invalid = true;
-        await Future<void>.delayed(const Duration(milliseconds: 400));
-        await stream.close().catchError((_) {});
-      });
-    }, (e, _) => zoneErrors.add(e));
-    expect(zoneErrors, isEmpty);
-    expect(seen.map((d) => d.exception), contains(isA<StateError>()));
-  });
+  test(
+    'invalidation callback failure inside the poll timer is reported, not uncaught',
+    () async {
+      final stream = StreamController<List<int>>();
+      final client = _Client(
+        (_) async => http.StreamedResponse(stream.stream, 200),
+      );
+      var invalid = false;
+      final owner = IosVideoDownload(
+        root: root,
+        resolve: () async => Uri.parse('https://fixture.invalid/video.mp4'),
+        headers: (_) async => selected,
+        isCancelled: () => invalid,
+        ensureCurrent: () async {},
+        clientFactory: () => client,
+        onInvalidated: (_) async =>
+            throw StateError('synthetic notice failure'),
+      );
+      final zoneErrors = <Object>[];
+      late List<FlutterErrorDetails> seen;
+      await runZonedGuarded(() async {
+        seen = await reported(() async {
+          final load = owner.load();
+          unawaited(load.then<void>((_) {}, onError: (Object _) {}));
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          invalid = true;
+          await Future<void>.delayed(const Duration(milliseconds: 400));
+          await stream.close().catchError((_) {});
+        });
+      }, (e, _) => zoneErrors.add(e));
+      expect(zoneErrors, isEmpty);
+      expect(seen.map((d) => d.exception), contains(isA<StateError>()));
+    },
+  );
   test('review: header timeout plus failing close retains timeout', () async {
     final client = _CleanupFailClient(
       (_) async => throw TimeoutException('synthetic timer'),
@@ -449,6 +459,62 @@ void main() {
           await owner.cancelAndWait();
         }
       });
+    },
+  );
+  test(
+    'five-minute deadline retains timeout and observes a failing close',
+    () async {
+      void Function()? expire;
+      Duration? configured;
+      IosVideoDownload.deadlineTimerForTest = (duration, callback) {
+        configured = duration;
+        expire = callback;
+        return Timer(duration, callback);
+      };
+      addTearDown(() => IosVideoDownload.deadlineTimerForTest = null);
+      final subscribed = Completer<void>();
+      final body = StreamController<List<int>>(onListen: subscribed.complete);
+      final client = _CleanupFailClient(
+        (_) async => http.StreamedResponse(body.stream, 200),
+      );
+      final owner = download(client);
+      final zones = <Object>[];
+      final finished = Completer<void>();
+      unawaited(
+        runZonedGuarded(() async {
+          try {
+            final seen = await reported(() async {
+              final pending = owner.load();
+              final failed = expectLater(
+                pending,
+                throwsA(
+                  isA<OfficialIosTransportException>().having(
+                    (e) => e.code,
+                    'primary',
+                    'timeout',
+                  ),
+                ),
+              );
+              await subscribed.future;
+              expect(configured, const Duration(minutes: 5));
+              expire!();
+              body.add([1]);
+              await failed;
+              await body.close();
+            });
+            expect(client.closed, isTrue);
+            expect(client.sends, 1);
+            expect(owner.cancellationRequestedForTest, isTrue);
+            expect(seen.map((d) => d.exception), contains(isA<StateError>()));
+            expect(await root.list().isEmpty, isTrue);
+            finished.complete();
+          } catch (e, st) {
+            finished.completeError(e, st);
+          }
+        }, (e, _) => zones.add(e)),
+      );
+      await finished.future;
+      expect(zones, isEmpty);
     },
   );
 }

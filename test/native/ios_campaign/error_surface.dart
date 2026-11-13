@@ -3,14 +3,14 @@ import 'package:safetyreport/services/safepeople_api_service.dart';
 import 'package:safetyreport/services/official_session.dart';
 import 'package:safetyreport/services/photo_capture_time.dart';
 import 'package:safetyreport/services/attachment_cache.dart';
+import 'package:video_player/video_player.dart';
+import 'package:safetyreport/services/ios_video_download.dart';
 import 'package:safetyreport/services/official_ios_failure.dart';
-
 // iPhone의 공식 연결 실패(전송 오류 T·지원 대기 P)가 중간 경계에서 종류를 잃지 않고 마지막 경계에서
 // 정해진 안내로 보이는지 실제 진입점에 주입해 확인한다. SR_OFFICIAL_IOS_TEST=true로 명시 실행한다.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -638,8 +638,9 @@ void main() {
         final seen = <FlutterErrorDetails>[];
         final previous = FlutterError.onError;
         FlutterError.onError = seen.add;
-        final temp = Directory(Directory.systemTemp.resolveSymbolicLinksSync())
-            .createTempSync('ios-cleanup-');
+        final temp = Directory(
+          Directory.systemTemp.resolveSymbolicLinksSync(),
+        ).createTempSync('ios-cleanup-');
         final client = _CleanupFailClient(
           () => TimeoutException('synthetic timeout'),
         );
@@ -706,6 +707,114 @@ void main() {
       },
     );
   }
+
+  for (final event in ['dispose', 'cancel', 'complete']) {
+    testWidgets(
+      'video $event still releases its file when controller disposal fails',
+      (tester) async {
+        final previousFactory = ReportDetailSheet.videoFileControllerFactory;
+        final previousError = FlutterError.onError;
+        final seen = <FlutterErrorDetails>[];
+        final gate = event == 'cancel' ? Completer<void>() : null;
+        final controller = _FailingDisposeController(gate);
+        IosVideoDownload? owner;
+        File? file;
+        var sends = 0;
+        final temp = Directory(
+          Directory.systemTemp.resolveSymbolicLinksSync(),
+        ).createTempSync('ios-video-lifetime-');
+        PathProviderPlatform.instance = _TempPaths(temp.path);
+        FlutterError.onError = seen.add;
+        IosVideoDownload.createdForTest = (value) => owner = value;
+        ReportDetailSheet.videoFileControllerFactory = (value) {
+          file = value;
+          return controller;
+        };
+        ReportDetailSheet.iosVideoClientFactoryForTest = () =>
+            MockClient((_) async {
+              sends++;
+              return http.Response('synthetic video bytes', 200);
+            });
+        try {
+          ReportDetailSheet.resetVideoLoadQueue();
+          await StandaloneAuthService.saveToken(
+            'synthetic-token',
+            username: 'synthetic',
+            cookies: {'JSESSIONID': 'synthetic-session'},
+          );
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: ReportDetailSheet(
+                  report: photoReport(
+                    'https://www.safetyreport.go.kr/fileDown/a.mp4',
+                  ),
+                ),
+              ),
+            ),
+          );
+          for (var i = 0; i < 100 && file == null; i++) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 25)),
+            );
+            await tester.pump(const Duration(milliseconds: 25));
+          }
+          expect(file, isNotNull);
+          if (event == 'dispose') {
+            await tester.pumpWidget(const SizedBox());
+          } else if (event == 'cancel') {
+            expect(find.text('취소'), findsOneWidget);
+            await tester.pump(const Duration(seconds: 1));
+            await tester.pump();
+            await tester.ensureVisible(find.text('취소'));
+            await tester.pump();
+            expect(find.text('취소').hitTestable(), findsOneWidget);
+            await tester.tap(find.text('취소'));
+          } else {
+            for (var i = 0; i < 20 && !controller.listening; i++) {
+              await tester.runAsync(
+                () => Future<void>.delayed(const Duration(milliseconds: 25)),
+              );
+              await tester.pump(const Duration(milliseconds: 25));
+            }
+            controller.value = controller.value.copyWith(isCompleted: true);
+            await tester.pump();
+          }
+          for (
+            var i = 0;
+            i < 80 && await tester.runAsync(file!.exists) == true;
+            i++
+          ) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 25)),
+            );
+            await tester.pump(const Duration(milliseconds: 25));
+          }
+          expect(await tester.runAsync(file!.exists), isFalse);
+          expect(owner!.cancellationRequestedForTest, isTrue);
+          expect(controller.disposals, 1);
+          expect(sends, 1);
+          expect(seen.map((e) => e.exception), contains(isA<StateError>()));
+          if (event == 'cancel') {
+            expect(find.text('동영상 받기를 취소했어요.'), findsWidgets);
+          }
+        } finally {
+          await tester.pumpWidget(const SizedBox());
+          if (gate != null && !gate.isCompleted) gate.complete();
+          await tester.pump();
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 50)),
+          );
+          FlutterError.onError = previousError;
+          ReportDetailSheet.videoFileControllerFactory = previousFactory;
+          ReportDetailSheet.iosVideoClientFactoryForTest = null;
+          IosVideoDownload.createdForTest = null;
+          await tester.runAsync(() => temp.delete(recursive: true));
+          debugDefaultTargetPlatformOverride = null;
+        }
+      },
+    );
+  }
 }
 
 class _CleanupFailClient extends http.BaseClient {
@@ -716,6 +825,31 @@ class _CleanupFailClient extends http.BaseClient {
       throw failure();
   @override
   void close() => throw StateError('synthetic cleanup failure');
+}
+
+class _FailingDisposeController extends VideoPlayerController {
+  _FailingDisposeController(this.gate)
+    : super.file(File('/synthetic-unused-video'));
+  final Completer<void>? gate;
+  int disposals = 0;
+  bool get listening => hasListeners;
+  @override
+  Future<void> initialize() async {
+    value = value.copyWith(
+      duration: const Duration(seconds: 1),
+      size: const Size(320, 180),
+      isInitialized: true,
+    );
+    await gate?.future;
+  }
+
+  @override
+  // Simulate disposal failing before it can finish the base cleanup.
+  // ignore: must_call_super
+  Future<void> dispose() async {
+    disposals++;
+    throw StateError('synthetic controller cleanup failure');
+  }
 }
 
 class _SyntheticOfficialClient extends OfficialIosClient {

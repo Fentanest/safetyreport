@@ -1,10 +1,8 @@
 import 'dart:async';
 import 'dart:io';
-
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
-
 import 'file_storage.dart';
 import 'official_ios_transport.dart';
 import 'safepeople_api_service.dart';
@@ -36,6 +34,8 @@ class IosVideoException implements Exception, UserFacingError {
 class IosVideoDownload {
   @visibleForTesting
   static void Function(IosVideoDownload owner)? createdForTest;
+  @visibleForTesting
+  static Timer Function(Duration, void Function())? deadlineTimerForTest;
   @visibleForTesting
   bool get cancellationRequestedForTest => _cancelled;
   IosVideoDownload({
@@ -135,17 +135,20 @@ class IosVideoDownload {
       }
     });
     var succeeded = false, failing = false;
-    final deadline = Timer(const Duration(minutes: 5), () {
-      _timedOut = true;
-      _cancelled = true;
-      unawaited(
-        closeOfficialClient(client, timeout: true).then<void>(
-          (_) {},
-          onError: (Object error, StackTrace stack) =>
-              _reportCleanup(error, stack),
-        ),
-      );
-    });
+    final deadline = (deadlineTimerForTest ?? Timer.new)(
+      const Duration(minutes: 5),
+      () {
+        _timedOut = true;
+        _cancelled = true;
+        unawaited(
+          closeOfficialClient(client, timeout: true).then<void>(
+            (_) {},
+            onError: (Object error, StackTrace stack) =>
+                _reportCleanup(error, stack),
+          ),
+        );
+      },
+    );
     try {
       await ensureCurrent();
       _check();
