@@ -44,69 +44,100 @@ void main() {
   });
 
   final failures = <String, Object Function()>{
-    for (final code in ['interrupted', 'tls', 'locked', 'future_unknown_code'])
+    for (final code in [
+      'interrupted',
+      'tls',
+      'locked',
+      'future_unknown_code',
+      'invalid_request',
+      'body_limit',
+    ])
       'T($code)': () => OfficialIosTransportException(code),
     'P': () => OfficialIosIdentityPending(),
   };
   for (final entry in failures.entries) {
-    test('iPhone ${entry.key}: stops at the first report and shows the fixed notice', () async {
-      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-      final ids = ['90000001', '90000002', '90000003'];
+    test(
+      entry.key == 'P'
+          ? 'iOS optimizer pending stops at the first report'
+          : 'iPhone ${entry.key}: stops at the first report and shows the fixed notice',
+      () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+        final ids = ['90000001', '90000002', '90000003'];
+        await seedReports(ids);
+        DbOptimize.captureForTest = fakeCapture({}, []);
+        final calls = <String>[];
+        await DbOptimize.maybeStart(
+          fetchFn: (id) async {
+            calls.add(id);
+            throw entry.value();
+          },
+          isSyncing: () => false,
+          rebuildPending: () async => false,
+          wait: true,
+        );
+        final notice = (entry.value() as UserFacingError).userMessage;
+        expect(calls, [
+          ids.first,
+        ], reason: 'no next report, no resend of the same one');
+        final job = DbOptimizeState.jobForStatus()!;
+        expect(job['state'], 'error');
+        expect(job['message'], notice);
+        expect((job['log'] as List).any((l) => '$l'.contains(notice)), isTrue);
+        expect(job['message'], isNot(contains('Exception')));
+      },
+    );
+  }
+  test(
+    'Android: the same error is classified as before (retryable, next report continues)',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      final ids = ['90000001', '90000002'];
       await seedReports(ids);
       DbOptimize.captureForTest = fakeCapture({}, []);
       final calls = <String>[];
-      await DbOptimize.maybeStart(
+      final result = await DbOptimize.processAll(
         fetchFn: (id) async {
           calls.add(id);
-          throw entry.value();
+          throw const OfficialIosTransportException('tls');
         },
         isSyncing: () => false,
         rebuildPending: () async => false,
-        wait: true,
       );
-      final notice = (entry.value() as UserFacingError).userMessage;
-      expect(calls, [ids.first], reason: 'no next report, no resend of the same one');
-      final job = DbOptimizeState.jobForStatus()!;
-      expect(job['state'], 'error');
-      expect(job['message'], notice);
-      expect((job['log'] as List).any((l) => '$l'.contains(notice)), isTrue);
-      expect(job['message'], isNot(contains('Exception')));
-    });
-  }
-  test('Android: the same error is classified as before (retryable, next report continues)', () async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.android;
-    final ids = ['90000001', '90000002'];
-    await seedReports(ids);
-    DbOptimize.captureForTest = fakeCapture({}, []);
-    final calls = <String>[];
-    final result = await DbOptimize.processAll(
-      fetchFn: (id) async {
-        calls.add(id);
-        throw const OfficialIosTransportException('tls');
-      },
-      isSyncing: () => false,
-      rebuildPending: () async => false,
-    );
-    expect(calls.toSet(), ids.toSet(), reason: 'earlier behaviour: every report is tried');
-    expect(result, isNotNull);
-  });
-  test('iOS item failures advance the optimizer and retain each kind', () async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-    final ids = ['90000001', '90000002'];
-    await seedReports(ids);
-    DbOptimize.captureForTest = fakeCapture({}, []);
-    final calls = <String>[];
-    final result = await DbOptimize.processAll(
-      fetchFn: (id) async { calls.add(id); throw const OfficialIosTransportException('invalid_request'); },
-      isSyncing: () => false, rebuildPending: () async => false,
-    );
-    expect(calls, ids);
-    expect(result.finished, isTrue);
-    final failures = result.stats['official_failures'] as Map;
-    expect(failures.keys, ids);
-    for (final entry in failures.values) {
-      expect(entry['kind'], 'invalid_request');
-      expect(entry['notice'], const OfficialIosTransportException('invalid_request').userMessage);
-    }
-  });
+      expect(
+        calls.toSet(),
+        ids.toSet(),
+        reason: 'earlier behaviour: every report is tried',
+      );
+      expect(result, isNotNull);
+    },
+  );
+  test(
+    'iOS item failures advance the optimizer and retain each kind',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      final ids = ['90000001', '90000002'];
+      await seedReports(ids);
+      DbOptimize.captureForTest = fakeCapture({}, []);
+      final calls = <String>[];
+      final result = await DbOptimize.processAll(
+        fetchFn: (id) async {
+          calls.add(id);
+          throw const OfficialIosTransportException('buffer_limit');
+        },
+        isSyncing: () => false,
+        rebuildPending: () async => false,
+      );
+      expect(calls, ids);
+      expect(result.finished, isTrue);
+      final failures = result.stats['official_failures'] as Map;
+      expect(failures.keys, ids);
+      for (final entry in failures.values) {
+        expect(entry['kind'], 'buffer_limit');
+        expect(
+          entry['notice'],
+          const OfficialIosTransportException('buffer_limit').userMessage,
+        );
+      }
+    },
+  );
 }

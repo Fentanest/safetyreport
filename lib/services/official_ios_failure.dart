@@ -21,7 +21,9 @@ String officialFailureMessage(Object error, {required String fallback}) =>
     ? (error as UserFacingError).userMessage
     : userErrorMessage(error, fallback: fallback);
 
-/// 승인된 항목 한정 실패만 계속한다. 미지 코드와 지원 대기는 항상 실행을 멈춘다.
+/// 승인된 항목 한정 실패만 계속한다.
+/// invalid_request는 native의 중복 task ID도, body_limit은 헤더 없는 본문도 포함한다.
+/// 코드만으로 요청/자료 한정이라고 확정할 수 없는 두 종류는 보수적으로 실행을 멈춘다. 미지 코드와 지원 대기는 항상 실행을 멈춘다.
 enum OfficialIosFailureScope { run, item }
 
 const officialIosFailureScopes = <String, OfficialIosFailureScope>{
@@ -39,8 +41,8 @@ const officialIosFailureScopes = <String, OfficialIosFailureScope>{
   'protocol_error': OfficialIosFailureScope.run,
   'unclassified': OfficialIosFailureScope.run,
   'unsupported_host': OfficialIosFailureScope.item,
-  'invalid_request': OfficialIosFailureScope.item,
-  'body_limit': OfficialIosFailureScope.item,
+  'invalid_request': OfficialIosFailureScope.run,
+  'body_limit': OfficialIosFailureScope.run,
   'buffer_limit': OfficialIosFailureScope.item,
 };
 

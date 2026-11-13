@@ -67,60 +67,89 @@ void main() {
     await dir.delete(recursive: true);
   });
   final failures = <String, Object Function()>{
-    for (final code in ['interrupted', 'tls', 'locked', 'future_unknown_code'])
+    for (final code in [
+      'interrupted',
+      'tls',
+      'locked',
+      'future_unknown_code',
+      'invalid_request',
+      'body_limit',
+    ])
       'T($code)': () => OfficialIosTransportException(code),
     'P': () => OfficialIosIdentityPending(),
   };
   for (final stage in ['total', 'page', 'detail']) {
     for (final entry in failures.entries) {
-      test('iPhone ${entry.key} at $stage stops the run with its own notice', () async {
-        debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-        var listCalls = 0, detailCalls = 0;
-        StandaloneApiService.listForTest = (_, _) async {
-          listCalls++;
-          if (stage == 'total' || (stage == 'page' && listCalls > 1)) {
-            throw entry.value();
-          }
-          return {
-            'totalCnt': 2,
-            'result': [
-              {'C_NO': '002'},
-              {'C_NO': '003'},
-            ],
+      test(
+        entry.key == 'P' && stage == 'detail'
+            ? 'iOS detail pending stops before the following report'
+            : 'iPhone ${entry.key} at $stage stops the run with its own notice',
+        () async {
+          debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+          var listCalls = 0, detailCalls = 0;
+          StandaloneApiService.listForTest = (_, _) async {
+            listCalls++;
+            if (stage == 'total' || (stage == 'page' && listCalls > 1)) {
+              throw entry.value();
+            }
+            return {
+              'totalCnt': 2,
+              'result': [
+                {'C_NO': '002'},
+                {'C_NO': '003'},
+              ],
+            };
           };
-        };
-        StandaloneApiService.detailForTest = (_) async {
-          detailCalls++;
-          throw entry.value();
-        };
-        final result = await SyncEngine.start(backgroundWorker: true);
-        final notice = (entry.value() as UserFacingError).userMessage;
-        expect(result.failed, isTrue);
-        expect(result.errorMessage, contains(notice));
-        // 다음 쪽·다음 신고로 넘어가거나 같은 요청을 다시 보내지 않는다.
-        expect(detailCalls, stage == 'detail' ? 1 : 0);
-        expect(listCalls, stage == 'total' ? 1 : 2);
-      });
+          StandaloneApiService.detailForTest = (_) async {
+            detailCalls++;
+            throw entry.value();
+          };
+          final result = await SyncEngine.start(backgroundWorker: true);
+          final notice = (entry.value() as UserFacingError).userMessage;
+          expect(result.failed, isTrue);
+          expect(result.errorMessage, contains(notice));
+          expect(result.officialFailure.runtimeType, entry.value().runtimeType);
+          // 다음 쪽·다음 신고로 넘어가거나 같은 요청을 다시 보내지 않는다.
+          expect(detailCalls, stage == 'detail' ? 1 : 0);
+          expect(listCalls, stage == 'total' ? 1 : 2);
+        },
+      );
     }
   }
-  test('iOS item detail failures retain kinds and continue to the next report', () async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-    final calls = <String>[];
-    final failures = <Object>[];
-    final sub = SyncEngine.events.listen((e) {
-      if (e.officialFailure != null) failures.add(e.officialFailure!);
-    });
-    StandaloneApiService.listForTest = (_, _) async => {
-      'totalCnt': 2, 'result': [{'C_NO': '002'}, {'C_NO': '003'}],
-    };
-    const failure = OfficialIosTransportException('body_limit');
-    StandaloneApiService.detailForTest = (id) async { calls.add(id); throw failure; };
-    final result = await SyncEngine.start(backgroundWorker: true);
-    await Future<void>.delayed(Duration.zero);
-    await sub.cancel();
-    expect(calls, ['002', '003']);
-    expect(result.errors, 2);
-    expect(failures, [same(failure), same(failure)]);
-    expect(await (await LocalDbService.db).query('reports', where: "ID IN ('002','003')"), isEmpty);
-  });
+  test(
+    'iOS item detail failures retain kinds and continue to the next report',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      final calls = <String>[];
+      final failures = <Object>[];
+      final sub = SyncEngine.events.listen((e) {
+        if (e.officialFailure != null) failures.add(e.officialFailure!);
+      });
+      StandaloneApiService.listForTest = (_, _) async => {
+        'totalCnt': 2,
+        'result': [
+          {'C_NO': '002'},
+          {'C_NO': '003'},
+        ],
+      };
+      const failure = OfficialIosTransportException('buffer_limit');
+      StandaloneApiService.detailForTest = (id) async {
+        calls.add(id);
+        throw failure;
+      };
+      final result = await SyncEngine.start(backgroundWorker: true);
+      await Future<void>.delayed(Duration.zero);
+      await sub.cancel();
+      expect(calls, ['002', '003']);
+      expect(result.errors, 2);
+      expect(failures, [same(failure), same(failure)]);
+      expect(
+        await (await LocalDbService.db).query(
+          'reports',
+          where: "ID IN ('002','003')",
+        ),
+        isEmpty,
+      );
+    },
+  );
 }

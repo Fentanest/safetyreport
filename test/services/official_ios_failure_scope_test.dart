@@ -74,6 +74,23 @@ void main() {
       },
     );
   }
+  test('only unambiguous request-local kinds may continue', () {
+    expect(
+      officialIosFailureScopes.entries
+          .where((e) => e.value == OfficialIosFailureScope.item)
+          .map((e) => e.key)
+          .toSet(),
+      {'unsupported_host', 'buffer_limit'},
+    );
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    for (final code in [
+      'unclassified',
+      'future_unknown_code',
+      'protocol_error',
+    ]) {
+      expect(stopsOfficialIosRun(OfficialIosTransportException(code)), isTrue);
+    }
+  });
   test('unknown and support-pending failures always stop on iOS', () {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
     expect(

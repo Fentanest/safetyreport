@@ -87,6 +87,7 @@ class SyncRunResult {
     this.rebuildRunId,
     this.failed = false,
     this.errorMessage,
+    this.officialFailure,
     this.listComplete = false,
     this.cancelled = false,
     this.busy = false,
@@ -106,6 +107,7 @@ class SyncRunResult {
   final bool busy;
   final SyncAdmissionReason? admissionReason;
   final String? errorMessage;
+  final Object? officialFailure;
 
   /// 표시용 실제 응답 코드. 동기화 판정에는 사용하지 않는다.
   final Set<int> httpStatuses;
@@ -299,6 +301,10 @@ class SyncEngine {
   static String? projectNamespaceForTest;
   @visibleForTesting
   static Future<int> Function()? backfillForTest;
+
+  /// 목록 동기화와 대기 목록 확인이 같은 촬영 시각 보충 경계를 사용한다.
+  static Future<int> backfillMissingPhotos() =>
+      (backfillForTest ?? MaintenanceService.backfillMissing)();
 
   /// 중앙 manifest 신선도 확보 (T5 가 refreshServerCompleted 로 연결).
   /// null 이면 scope 검사를 건너뛴다(연결 전 — REQUESTS.md).
@@ -570,13 +576,21 @@ class SyncEngine {
         statuses: errorStatuses,
       );
       ReviewPromptService.markSessionError();
-      _emit(SyncEvent(type: SyncEventType.error, message: message));
+      final officialFailure = isOfficialIosFailure(e) ? e : null;
+      _emit(
+        SyncEvent(
+          type: SyncEventType.error,
+          message: message,
+          officialFailure: officialFailure,
+        ),
+      );
       return SyncRunResult(
         done: 0,
         errors: 0,
         rebuildRunId: rebuildRunId,
         failed: true,
         errorMessage: message,
+        officialFailure: officialFailure,
         httpStatuses: Set.unmodifiable(errorStatuses),
         cancelled: _stopping,
       );
@@ -1031,8 +1045,7 @@ class SyncEngine {
 
       if (!_stopping) {
         // 종결돼 다시 받지 않는 주정차 신고의 촬영 시각 재시도(서버 크롤링 끝 backfill_missing 과 같음)
-        final filled =
-            await (backfillForTest ?? MaintenanceService.backfillMissing)();
+        final filled = await backfillMissingPhotos();
         if (filled > 0) _log('사진 촬영 시각을 다시 확인해 $filled건을 채웠어요.');
       }
 

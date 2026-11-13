@@ -16,15 +16,19 @@ class SunwiDataset {
   final SunwiPayload payload;
   final List<Map<String, dynamic>> allRows;
   final List<Map<String, dynamic>> top5Rows;
+  final Map<String, Object> officialFailures;
 
   const SunwiDataset({
     required this.payload,
     required this.allRows,
     required this.top5Rows,
+    this.officialFailures = const {},
   });
 }
 
 class SunwiService {
+  @visibleForTesting
+  static OfficialIosClient Function()? officialClientFactoryForTest;
   static const _baseUrl =
       'https://www.safetyreport.go.kr/api/v1/portal/introduction/safeSingoStatistics';
   static const _allCsvFileName = 'sunwi_category_all_latest.csv';
@@ -67,11 +71,22 @@ class SunwiService {
         category: <Map<String, dynamic>>[],
     };
     final failed = <_SunwiRegionRequest>[];
+    final officialFailures = <String, Object>{};
+    void remember(_SunwiRegionResponse response) {
+      if (response.officialFailure != null) {
+        officialFailures['${response.request.sido} ${response.request.sigungu}'] =
+            response.officialFailure!;
+      } else {
+        failed.add(response.request);
+      }
+    }
+
     final queue = _buildRegionQueue();
     var completed = 0;
 
     SafepeopleClientIdentity.requireSupportedUri(Uri.parse(_baseUrl));
     final client = isIosApp ? OfficialIosClient() : http.Client();
+    Object? primary;
     try {
       for (var i = 0; i < queue.length; i += _batchSize) {
         final batch = queue.skip(i).take(_batchSize).toList();
@@ -86,7 +101,7 @@ class SunwiService {
             '${response.request.sido} ${response.request.sigungu}',
           );
           if (response.items == null) {
-            failed.add(response.request);
+            remember(response);
             continue;
           }
           _appendRows(
@@ -113,7 +128,7 @@ class SunwiService {
           );
           for (final response in responses) {
             if (response.items == null) {
-              failed.add(response.request);
+              remember(response);
               continue;
             }
             _appendRows(
@@ -126,8 +141,14 @@ class SunwiService {
           }
         }
       }
+    } catch (error) {
+      primary = error;
+      rethrow;
     } finally {
-      await closeOfficialClient(client);
+      await awaitOfficialIosCleanup(
+        () => closeOfficialClient(client),
+        primary: primary,
+      );
     }
 
     final builtTop5 = _buildTop5Rows(categoryRanking);
@@ -139,8 +160,10 @@ class SunwiService {
       periodLabel: _formatPeriodLabel(targetYyyymm),
       updatedAt: _formatTimestamp(DateTime.now()),
       categories: builtTop5.$2,
-      error: '',
-      failedCount: failed.length,
+      error: officialFailures.isEmpty
+          ? ''
+          : officialFailureMessage(officialFailures.values.first, fallback: ''),
+      failedCount: failed.length + officialFailures.length,
       csvDownloadUrl: '',
       allCsvDownloadUrl: '',
     );
@@ -149,6 +172,7 @@ class SunwiService {
       payload: payload,
       allRows: allRows,
       top5Rows: builtTop5.$1,
+      officialFailures: officialFailures,
     );
   }
 
@@ -200,8 +224,12 @@ class SunwiService {
       final items = await _fetchStats(client, request, targetYyyymm);
       return _SunwiRegionResponse(request: request, items: items);
     } catch (error) {
-      if (isOfficialIosFailure(error)) rethrow;
-      return _SunwiRegionResponse(request: request, items: null);
+      if (stopsOfficialIosRun(error)) rethrow;
+      return _SunwiRegionResponse(
+        request: request,
+        items: null,
+        officialFailure: isOfficialIosItemFailure(error) ? error : null,
+      );
     }
   }
 
@@ -212,7 +240,10 @@ class SunwiService {
   ) async {
     Object? lastError;
     for (var attempt = 1; attempt <= 4; attempt++) {
-      final owned = isIosApp ? OfficialIosClient() : null;
+      final owned = isIosApp
+          ? (officialClientFactoryForTest?.call() ?? OfficialIosClient())
+          : null;
+      Object? primary;
       try {
         final response = await (owned ?? client)
             .get(
@@ -236,7 +267,11 @@ class SunwiService {
         return resultListOrThrow(jsonDecode(utf8.decode(response.bodyBytes)));
       } on TimeoutException catch (e) {
         if (owned != null) {
-          await owned.closeAndWait(timeout: true);
+          primary = const OfficialIosTransportException('timeout');
+          await awaitOfficialIosCleanup(
+            () => owned.closeAndWait(timeout: true),
+            primary: primary,
+          );
           throw const OfficialIosTransportException('timeout');
         }
         lastError = e;
@@ -246,8 +281,16 @@ class SunwiService {
         lastError = e;
       } on FormatException catch (e) {
         lastError = e;
+      } catch (error) {
+        primary = error;
+        rethrow;
       } finally {
-        if (owned != null) await owned.closeAndWait();
+        if (owned != null) {
+          await awaitOfficialIosCleanup(
+            () => owned.closeAndWait(),
+            primary: primary,
+          );
+        }
       }
       if (attempt < 4) {
         await Future.delayed(Duration(seconds: attempt + 1));
@@ -433,7 +476,12 @@ class _SunwiRegionResponse {
   final _SunwiRegionRequest request;
   final List<dynamic>? items;
 
-  const _SunwiRegionResponse({required this.request, required this.items});
+  final Object? officialFailure;
+  const _SunwiRegionResponse({
+    required this.request,
+    required this.items,
+    this.officialFailure,
+  });
 }
 
 const _sunwiCategoryGroups = [

@@ -158,49 +158,103 @@ void main() {
   }
 
   final failures = <String, Object Function()>{
-    for (final code in ['interrupted', 'tls', 'timeout', 'locked', 'future_unknown_code'])
+    for (final code in [
+      'interrupted',
+      'tls',
+      'timeout',
+      'locked',
+      'future_unknown_code',
+      'invalid_request',
+      'body_limit',
+    ])
       'T($code)': () => OfficialIosTransportException(code),
     'P': () => OfficialIosIdentityPending(),
   };
   for (final entry in failures.entries) {
-    test('iPhone ${entry.key} keeps its notice in the result and stops the queue', () async {
+    test(
+      entry.key == 'P'
+          ? 'iOS queue pending preserves notice and leaves the current report'
+          : 'iPhone ${entry.key} keeps its notice in the result and stops the queue',
+      () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+        await enqueue([_old, _mine]);
+        final logs = <String>[];
+        final sub = SyncEngine.events.listen((e) => logs.add(e.message));
+        addTearDown(sub.cancel);
+        final fetched = <String>[];
+        StandaloneApiService.detailForTest = (id) async {
+          fetched.add(id);
+          throw entry.value();
+        };
+        final summary = await run();
+        final notice = (entry.value() as UserFacingError).userMessage;
+        expect(summary.problem, isTrue);
+        expect(summary.message, contains(notice));
+        expect(summary.message, isNot(contains('확인하는 중에 문제가 생겼어요')));
+        expect(logs.any((l) => l.contains(notice)), isTrue);
+        expect(fetched, [
+          _old.id,
+        ], reason: 'no next report after a connection failure');
+        expect(await queue(), [_old.number, _mine.number]);
+      },
+    );
+  }
+  test(
+    'Android keeps the earlier generic summary for the same error',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      await enqueue([_old, _mine]);
+      StandaloneApiService.detailForTest = (id) async =>
+          throw const OfficialIosTransportException('interrupted');
+      final summary = await run();
+      expect(summary.message, isNot(contains('앱이 화면에서 벗어나')));
+    },
+  );
+  test(
+    'iOS item queue failure keeps both pending and checks the next report',
+    () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       await enqueue([_old, _mine]);
-      final logs = <String>[];
-      final sub = SyncEngine.events.listen((e) => logs.add(e.message));
-      addTearDown(sub.cancel);
       final fetched = <String>[];
+      const failure = OfficialIosTransportException('unsupported_host');
       StandaloneApiService.detailForTest = (id) async {
         fetched.add(id);
-        throw entry.value();
+        throw failure;
       };
       final summary = await run();
-      final notice = (entry.value() as UserFacingError).userMessage;
-      expect(summary.problem, isTrue);
-      expect(summary.message, contains(notice));
-      expect(summary.message, isNot(contains('확인하는 중에 문제가 생겼어요')));
-      expect(logs.any((l) => l.contains(notice)), isTrue);
-      expect(fetched, [_old.id], reason: 'no next report after a connection failure');
+      expect(fetched, [_old.id, _mine.id]);
+      expect(summary.message, contains(failure.userMessage));
       expect(await queue(), [_old.number, _mine.number]);
-    });
-  }
-  test('Android keeps the earlier generic summary for the same error', () async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.android;
-    await enqueue([_old, _mine]);
-    StandaloneApiService.detailForTest = (id) async =>
-        throw const OfficialIosTransportException('interrupted');
-    final summary = await run();
-    expect(summary.message, isNot(contains('앱이 화면에서 벗어나')));
-  });
-  test('iOS item queue failure keeps both pending and checks the next report', () async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-    await enqueue([_old, _mine]);
-    final fetched = <String>[];
-    const failure = OfficialIosTransportException('unsupported_host');
-    StandaloneApiService.detailForTest = (id) async { fetched.add(id); throw failure; };
-    final summary = await run();
-    expect(fetched, [_old.id, _mine.id]);
-    expect(summary.message, contains(failure.userMessage));
-    expect(await queue(), [_old.number, _mine.number]);
-  });
+    },
+  );
+  test(
+    'iOS end-of-sync enrichment failure cannot emit a completed run',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      await enqueue([_old, _mine]);
+      final events = <SyncEvent>[];
+      final sub = SyncEngine.events.listen(events.add);
+      addTearDown(sub.cancel);
+      StandaloneApiService.detailForTest = (id) async => (
+        result: _detail(id, id == _old.id ? _old.number : _mine.number),
+        envelope: <String, dynamic>{
+          'result': _detail(id, id == _old.id ? _old.number : _mine.number),
+        },
+      );
+      const failure = OfficialIosTransportException('interrupted');
+      SyncEngine.backfillForTest = () async => throw failure;
+      await run();
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        events.where((e) => e.type == SyncEventType.done).map((e) => e.message),
+        isNot(contains('개별 동기화를 마쳤어요')),
+      );
+      expect(events.map((e) => e.officialFailure), contains(same(failure)));
+      expect(
+        await queue(),
+        isEmpty,
+        reason: 'earlier saved successes remain acknowledged',
+      );
+    },
+  );
 }

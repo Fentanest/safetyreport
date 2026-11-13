@@ -610,6 +610,7 @@ class RawBackfillRuntimeBackend
         throw BackfillPaused(
           'network',
           notice: officialFailureMessage(e, fallback: ''),
+          officialFailureKind: officialIosFailureKind(e),
         );
       }
       // The first request (total count) is inside this guard too: a failure is retried with the

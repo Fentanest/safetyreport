@@ -11,7 +11,6 @@ import 'db_optimize.dart';
 import 'db_optimize_state.dart';
 import 'duplicate_projection_service.dart';
 import 'local_db_service.dart';
-import 'maintenance_service.dart';
 import 'official_api_error.dart';
 import 'network_request_exception.dart';
 import 'standalone_api_service.dart';
@@ -374,7 +373,11 @@ class StandaloneAutoSyncService {
     } on SyncAdmissionDenied catch (e) {
       SyncEngine.emitLog(e.toString());
       return false;
-    } catch (_) {
+    } catch (error) {
+      if (isOfficialIosFailure(error)) {
+        SyncEngine.emitOfficialFailure(error);
+        return false;
+      }
       SyncEngine.emitLog(
         '휴대폰 저장소를 확인하지 못해 개별 동기화를 시작하지 않았어요. 대기 중인 신고는 그대로 남아 있어요.',
       );
@@ -432,6 +435,7 @@ class StandaloneAutoSyncService {
     final checkedYears = <String>{};
     bool fgsAcquired = false;
     bool preflightDone = false;
+    Object? primary;
     try {
       final prefs = await SharedPreferences.getInstance();
 
@@ -640,7 +644,7 @@ class StandaloneAutoSyncService {
           didAnyWork &&
           !didIncremental &&
           !LocalDbService.closeRequested) {
-        final filled = await MaintenanceService.backfillMissing();
+        final filled = await SyncEngine.backfillMissingPhotos();
         if (filled > 0) SyncEngine.emitLog('사진 촬영 시각을 다시 확인해 $filled건을 채웠어요.');
       }
 
@@ -650,8 +654,13 @@ class StandaloneAutoSyncService {
       if (_singleFetchChanges.isNotEmpty) {
         await SyncEngine.emitChanges(_singleFetchChanges);
       }
+    } catch (error) {
+      primary = error;
+      if (stopsOfficialIosRun(error)) completedAll = false;
+      rethrow;
     } finally {
       _lastRunStopped =
+          (primary != null && stopsOfficialIosRun(primary)) ||
           SyncEngine.stopRequested ||
           (backgroundWorker && DateTime.now().isAfter(deadline));
       _running = false;
@@ -662,7 +671,9 @@ class StandaloneAutoSyncService {
           completedAll ? '개별 동기화를 마쳤어요' : '개별 동기화를 잠시 미뤘어요 (대기 목록은 그대로)',
         );
       }
-      if (fgsAcquired) await SyncEngine.releaseFgs();
+      if (fgsAcquired) {
+        await awaitOfficialIosCleanup(SyncEngine.releaseFgs, primary: primary);
+      }
     }
     // 소유권을 잡고 실제 작업을 시작한 뒤에만 true — 보류 표시는 이때 지운다.
     return true;

@@ -128,42 +128,49 @@ void main() {
     const OfficialIosTransportException('interrupted'),
     OfficialIosIdentityPending(),
     const OfficialIosTransportException('future_unknown_code'),
+    const OfficialIosTransportException('invalid_request'),
+    const OfficialIosTransportException('body_limit'),
   ]) {
-    test('iOS photo job stops at the current row for $failure', () async {
-      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-      await seed();
-      final calls = <String>[];
-      await MaintenanceService.startPhotoBackfill(
-        fetch: (url) async {
-          calls.add(url);
-          throw failure;
-        },
-        interval: Duration.zero,
-        syncing: () => false,
-        wait: true,
-      );
-      expect(calls, ['https://x/c.jpg']);
-      final job = MaintenanceService.photoJob.value!;
-      expect(job.state, 'error');
-      expect(job.done, 0);
-      expect(job.current, 'SPP-2609-2');
-      expect(job.officialFailure, same(failure));
-      expect((await _row('2'))['사진_촬영수'], isNull);
-      await expectLater(
-        MaintenanceService.backfillMissing(fetch: (_) async => throw failure),
-        throwsA(same(failure)),
-      );
-      await expectLater(
-        MaintenanceService.prefetchForSave(
-          '2',
-          'parking',
-          '불법주정차신고-기타 불법주정차',
-          'https://x/c.jpg',
-          fetch: (_) async => throw failure,
-        ),
-        throwsA(same(failure)),
-      );
-    });
+    test(
+      failure is OfficialIosIdentityPending
+          ? 'iOS photo job preserves support pending and current row'
+          : 'iOS photo job stops at the current row for $failure',
+      () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+        await seed();
+        final calls = <String>[];
+        await MaintenanceService.startPhotoBackfill(
+          fetch: (url) async {
+            calls.add(url);
+            throw failure;
+          },
+          interval: Duration.zero,
+          syncing: () => false,
+          wait: true,
+        );
+        expect(calls, ['https://x/c.jpg']);
+        final job = MaintenanceService.photoJob.value!;
+        expect(job.state, 'error');
+        expect(job.done, 0);
+        expect(job.current, 'SPP-2609-2');
+        expect(job.officialFailure, same(failure));
+        expect((await _row('2'))['사진_촬영수'], isNull);
+        await expectLater(
+          MaintenanceService.backfillMissing(fetch: (_) async => throw failure),
+          throwsA(same(failure)),
+        );
+        await expectLater(
+          MaintenanceService.prefetchForSave(
+            '2',
+            'parking',
+            '불법주정차신고-기타 불법주정차',
+            'https://x/c.jpg',
+            fetch: (_) async => throw failure,
+          ),
+          throwsA(same(failure)),
+        );
+      },
+    );
   }
   test(
     'iOS item failure keeps its kind and continues to the next photo row',

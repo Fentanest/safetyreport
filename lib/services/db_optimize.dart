@@ -2168,6 +2168,7 @@ class DbOptimize {
               );
             });
           } catch (e) {
+            if (isOfficialIosFailure(e)) SyncEngine.emitOfficialFailure(e);
             // 로그를 먼저 남기고 상태를 바꾼다 — 표시줄이 error 스냅샷에 로그를 함께 싣게.
             final message = isOfficialIosFailure(e)
                 ? officialFailureMessage(e, fallback: '')

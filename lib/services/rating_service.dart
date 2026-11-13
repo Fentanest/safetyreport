@@ -196,7 +196,14 @@ class RatingService {
     final results = <RatingBatchItem>[];
     await SyncEngine.acquireFgs('별점 주는 중...');
     try {
-      if (lookup == null) await StandaloneApiService.warmUpSatisfaction();
+      if (lookup == null) {
+        try {
+          await StandaloneApiService.warmUpSatisfaction();
+        } catch (error) {
+          if (!isOfficialIosItemFailure(error)) rethrow;
+          SyncEngine.emitOfficialFailure(error);
+        }
+      }
       for (final report in reports) {
         final reportNumber = report.reportNumber;
         var posted = false;
@@ -294,10 +301,11 @@ class RatingService {
     List<Report> reports,
     int score,
     String cause, {
-    required Future<({int? score, String cause, bool confirmed, bool exists})>
-    Function(String spp)
+    Future<({int? score, String cause, bool confirmed, bool exists})> Function(
+      String spp,
+    )?
     lookup,
-    required Future<void> Function(String spp, int score, String cause) post,
+    Future<void> Function(String spp, int score, String cause)? post,
   }) => _submitStandalone(
     reports,
     score,

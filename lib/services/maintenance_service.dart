@@ -340,10 +340,28 @@ class MaintenanceService {
     int limit = 30,
     Future<String?> Function(String url)? fetch,
   }) async {
-    var filled = 0;
-    for (final row in await LocalDbService.pendingPhotoRows(limit: limit)) {
+    var filled = 0, processed = 0;
+    final rows = await LocalDbService.pendingPhotoRows(limit: limit);
+    for (final row in rows) {
       if (LocalDbService.closeRequested) break;
-      if (await _fillOne(row.id, row.photos, fetch)) filled++;
+      try {
+        if (await _fillOne(row.id, row.photos, fetch)) filled++;
+      } catch (error) {
+        if (stopsOfficialIosRun(error)) {
+          photoJob.value = MaintenanceJob(
+            key: photoJobKey,
+            label: photoJobLabel,
+            state: 'error',
+            total: rows.length,
+            done: processed,
+            current: row.reportNumber.isEmpty ? row.id : row.reportNumber,
+            message: officialFailureMessage(error, fallback: ''),
+            officialFailure: error,
+          );
+        }
+        rethrow;
+      }
+      processed++;
     }
     return filled;
   }

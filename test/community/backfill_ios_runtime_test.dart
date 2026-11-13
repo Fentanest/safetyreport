@@ -182,4 +182,51 @@ void main() {
       expect(asked, 1);
     },
   );
+  test(
+    'iOS runtime propagates pending before any unavailable marker or event',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      await seed('R1');
+      final pending = OfficialIosIdentityPending();
+      RawBackfillRuntimeBackend.satisfactionForTest = (_) async =>
+          throw pending;
+      final b = backend();
+      await b.scope();
+      await expectLater(b.prepare('R1'), throwsA(same(pending)));
+      expect(
+        await store.db.query(
+          'raw_backfill_supplements',
+          where: "report_id='R1'",
+        ),
+        isEmpty,
+      );
+      expect(
+        await store.db.query(
+          'source_journal',
+          where: "capture_trigger LIKE 'raw_backfill:%'",
+        ),
+        isEmpty,
+      );
+    },
+  );
+  test(
+    'iOS runtime item failure stores its kind and still permits the raw event',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      await seed('R1');
+      const failure = OfficialIosTransportException('buffer_limit');
+      RawBackfillRuntimeBackend.satisfactionForTest = (_) async =>
+          throw failure;
+      final b = backend();
+      await b.scope();
+      final result = await b.prepare('R1');
+      expect(result['eligible'], isTrue);
+      final markers = await store.db.query(
+        'raw_backfill_supplements',
+        where: "report_id='R1' AND kind='rating'",
+      );
+      expect(markers.single['status'], 'failure:buffer_limit');
+      expect(await b.enqueue('R1', 'run-1'), isNotNull);
+    },
+  );
 }

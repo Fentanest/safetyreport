@@ -1,3 +1,4 @@
+import '../services/app_platform_capabilities.dart' show isIosApp;
 import '../services/official_ios_failure.dart';
 import 'dart:convert';
 import 'dart:math';
@@ -551,12 +552,15 @@ class RawBackfill {
             rethrow;
           } catch (e) {
             if (isOfficialIosItemFailure(e)) {
+              // 이 기기의 진행 카드가 원인을 표시한다. 서버 report whitelist는 그대로다.
+              marker['notice'] = officialFailureMessage(e, fallback: '');
+              marker['official_failure_kind'] = officialIosFailureKind(e);
               item.addAll({
-                'state': 'hold',
-                'error': officialIosFailureKind(e),
+                'error': 'raw_unavailable',
+                'official_failure_kind': officialIosFailureKind(e),
                 'notice': officialFailureMessage(e, fallback: ''),
-                'eligible': false,
               });
+              holdItem(item, _whole);
               marker['cursor'] = index + 1;
               await repo.put(run, id, item);
               continue;
@@ -719,10 +723,14 @@ class RawBackfill {
       });
       if (e.notice != null) {
         marker['notice'] = e.notice;
-        marker['official_failure_kind'] = e.officialFailureKind;
+        if (isIosApp) {
+          marker['official_failure_kind'] = e.officialFailureKind;
+        }
       } else {
         marker.remove('notice');
-        marker.remove('official_failure_kind');
+        if (isIosApp) {
+          marker.remove('official_failure_kind');
+        }
       }
       if (newQueued > 0) await b.wakeUpload();
       await publish();
