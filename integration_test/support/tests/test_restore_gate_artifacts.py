@@ -102,6 +102,21 @@ class ArtifactRecoveryTest(unittest.TestCase):
             self.assertTrue(all(device.run in name for name in result['files_seen']))
             self.assertEqual(device.stops, 1)
 
+    def test_collect_cannot_claim_final_collection_when_stop_was_not_confirmed(self):
+        for response in ('running', ''):
+            with self.subTest(response=response), tempfile.TemporaryDirectory() as out:
+                device = Collector('a' * 32)
+                original = device.shell
+
+                def reply(*args, **kwargs):
+                    return response if args[0] == 'sh' else original(*args, **kwargs)
+
+                with patch.object(device, 'shell', side_effect=reply):
+                    with self.assertRaisesRegex(ValueError, 'did not stop'):
+                        gate.collect_run(device, device.run, 'suite', out, True)
+                self.assertFalse(list(Path(out).glob('collected-*.json')))
+                self.assertFalse(any(cmd[0] in ('logcat', 'ls') for cmd in device.commands))
+
     def test_invalid_nonce_or_phase_is_rejected_before_device_access(self):
         device = Collector('a' * 32)
         for run, phase in [('../bad', 'suite'), ('a' * 32, 'suite;bad')]:
