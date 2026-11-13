@@ -9,8 +9,10 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 OUT = Path.home() / 'projects/safetyreport/.team/status/sol-ios-s6'
 LOCK = Path('/tmp/ios-heavy.lock')
-STAGE = sys.argv[1]
-assert STAGE in ['host', 'iphone', 'ipad']
+REQUESTED = sys.argv[1]
+EXTRA = REQUESTED.startswith('extra-')
+STAGE = REQUESTED.removeprefix('extra-')
+assert STAGE in ['host', 'iphone', 'ipad', 'analyze']
 OUT.mkdir(parents=True, exist_ok=True)
 ENV = dict(os.environ, PATH=str(Path.home() / '.local/bin') + ':' + os.environ['PATH'])
 
@@ -27,6 +29,8 @@ def read(*args):
 
 
 def command(args, name, env=ENV):
+    if EXTRA:
+        name = 'extra-' + name
     canary()
     with (OUT / name).open('w') as log:
         subprocess.run(args, cwd=ROOT, env=env, stdout=log,
@@ -71,7 +75,8 @@ def simulator():
         command(['xcrun', 'simctl', 'boot', sim], STAGE + '-boot.log')
         command(['xcrun', 'simctl', 'bootstatus', sim, '-b'], STAGE + '-bootstatus.log')
         command(['flutter', 'build', 'ios', '--simulator', '--debug', '--no-pub',
-                 '--config-only', '--target=integration_test/ios_s6_screen_host.dart'],
+                 '--config-only', '--target=integration_test/ios_s6_screen_host.dart',
+                 *(['--dart-define=SR_S6_EXTRA=true'] if EXTRA else [])],
                 STAGE + '-configure.log')
         result = subprocess.run(['xcrun', 'simctl', 'get_app_container', sim,
                                  'com.fentanest.mysafetyreport', 'data'], text=True, capture_output=True)
@@ -148,14 +153,14 @@ def simulator():
             if complete.exists():
                 break
             time.sleep(.5)
-        assert len(captured) == 6, captured
+        assert len(captured) == (3 if EXTRA else 6), captured
         proof = json.loads(complete.read_text())
         assert proof['errors'] == [], proof
         proof['frames'] = frames
         assert proof['platform'] == 'iOS', proof
         assert proof['model'] == read('xcrun', 'simctl', 'getenv', sim, 'SIMULATOR_MODEL_IDENTIFIER'), proof
         assert proof['os'].startswith('iOS '), proof
-        (OUT / f'{STAGE}-proof.json').write_text(json.dumps(proof, ensure_ascii=False, indent=2) + '\n')
+        (OUT / f'{REQUESTED}-proof.json').write_text(json.dumps(proof, ensure_ascii=False, indent=2) + '\n')
         command(['xcrun', 'simctl', 'terminate', sim, 'com.fentanest.mysafetyreport'], STAGE + '-terminate.log')
         command([*args, 'test-without-building'], STAGE + '-xctest.log')
         print(STAGE, 'PASS', sorted(captured), proof, flush=True)
@@ -175,7 +180,15 @@ while True:
 (LOCK / 'owner').write_text(f'sol-ios-s6 {STAGE} pid={os.getpid()} {time.ctime()}\n')
 try:
     canary()
-    host() if STAGE == 'host' else simulator()
+    if STAGE == 'analyze':
+        assert not read('git', 'status', '--porcelain'), 'clean checkout required'
+        (OUT / 'analyze-head.txt').write_text(read('git', 'rev-parse', 'HEAD') + '\n')
+        command(['flutter', 'pub', 'get'], 'pub-get-final.log')
+        command(['flutter', 'analyze'], 'analyze-final.log')
+    elif STAGE == 'host':
+        host()
+    else:
+        simulator()
 finally:
     (LOCK / 'owner').unlink()
     LOCK.rmdir()
