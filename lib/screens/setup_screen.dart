@@ -194,9 +194,9 @@ class _SetupScreenState extends State<SetupScreen> {
       final proceed = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Text('서버 DB 가져오기 취소'),
+          title: const Text('백업 가져오기 취소'),
           content: const Text(
-            '받아 둔 서버 DB를 아직 가져오지 않았어요.\n'
+            '선택한 백업을 아직 가져오지 않았어요.\n'
             'Demo로 들어가면 가져오기가 취소돼요. '
             '필요 없어진 앱 사본은 정리하고, 직접 고른 원본은 남겨요.',
           ),
@@ -542,17 +542,16 @@ class _SetupScreenState extends State<SetupScreen> {
     final phoneNumber = rawPhone.replaceAll(RegExp(r'[^0-9]'), '');
     final provider = context.read<ReportProvider>();
     final messenger = ScaffoldMessenger.of(context);
-    // 모드 전환 시 settings_screen 이 저장한 pending_db_import 를 Standalone 모드를 켜기 **전에** 적용한다
-    // (Client → Standalone 의 '서버 DB 변환' 또는 '백업 파일 사용' 선택 결과, SQ-B03).
+    // 모드 전환 시 settings_screen 이 저장한 pending_db_import 를 Standalone 모드를 켜기 **전에** 적용한다.
+    // 가져올 입력을 먼저 검사한 뒤에야 개인 계정을 준비·변경한다.
     // setStandaloneConfig 가 먼저면 루트가 곧바로 게이트 통과 흐름(drain·자동 동기화·초기화 판정)을 시작해
     // 빈 DB 에 먼저 쓰거나 가져오기를 "작업 중"으로 거절시킬 수 있다. 모드가 꺼진 동안에는 그런 작업이 없다.
-    if (await PendingDbImportAction.read() != null) {
-      await provider.prepareStandaloneAccount(
+    final imported = await _applyPendingDbImport(
+      beforeApply: () => provider.prepareStandaloneAccount(
         username,
         confirmAccountReset: () => confirmOfficialAccountReset(context),
-      );
-    }
-    final imported = await _applyPendingDbImport();
+      ),
+    );
     if (imported.status == PendingDbImportStatus.kept) {
       // 결정을 받지 못했다(화면이 닫힘 등). 대기 작업을 남기고 모드도 켜지 않는다 — 다음 로그인에서 다시 시도.
       if (mounted) {
@@ -563,9 +562,10 @@ class _SetupScreenState extends State<SetupScreen> {
       }
       return;
     }
-    // 모바일 일원화: 전환 안내에서 '나중에 하기'를 고른 옛 Client 사용자에게, Standalone 을 켜서 동기화·대기열
-    // 처리가 시작되기 **전에** 한 번만 알린다(표시를 먼저 지워 다시 뜨지 않게).
-    await _maybeShowPcRestoreHint(imported.status);
+    // Retire old one-shot hints without sending users to an unsupported import.
+    await (await SharedPreferences.getInstance()).remove(
+      AppPrefsKeys.pcRestoreHintPending,
+    );
     if (!mounted) return;
     await provider.setStandaloneConfig(
       username,
@@ -580,57 +580,23 @@ class _SetupScreenState extends State<SetupScreen> {
     _finishSetup();
   }
 
-  Future<void> _maybeShowPcRestoreHint(
-    PendingDbImportStatus importStatus,
-  ) async {
-    final prefs = await SharedPreferences.getInstance();
-    if (prefs.getBool(AppPrefsKeys.pcRestoreHintPending) != true) return;
-    await prefs.remove(AppPrefsKeys.pcRestoreHintPending);
-    // 이번 로그인에서 PC DB를 이미 탑재했으면 안내할 필요가 없다.
-    if (importStatus == PendingDbImportStatus.applied || !mounted) return;
-    await showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        title: const Text('신고 자료 복원'),
-        content: const Text(
-          '백업해 둔 신고 자료를 되살릴 예정이면 동기화하기 전에 먼저 복원해 주세요.\n'
-          '설정 > 데이터 관리 > DB 복원에서 백업 파일을 고르면 돼요.',
-        ),
-        actions: [
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('확인'),
-          ),
-        ],
-      ),
-    );
-  }
-
   /// `pending_db_import` 키에 저장된 [PendingDbImportAction] 을 적용한다.
   /// 성공하거나 사용자가 버릴 때만 지운다. 실패하면 남긴 채 "다시 시도 / 버리기"를 묻는다(SQ-B03).
-  /// 대기 가져오기의 목적. Convert=서버, Copy=백업. Detect는 파일 종류를 먼저 본다.
-  Future<ImportPurpose> _pendingImportPurpose(
-    PendingDbImportAction action,
-  ) async {
-    switch (action) {
-      case ConvertServerDbAction():
-        return ImportPurpose.serverImport;
-      case CopyMobileBackupAction():
-        return ImportPurpose.backupRestore;
-      case DetectAndApplyDbFileAction(:final path):
-        final kind = await LocalDbService.detectDbKind(path);
-        if (kind == 'server') return ImportPurpose.serverImport;
-        // mobile·판별 불가면 백업 목적: 판별 불가는 적용에서 형식 오류로 막힌다.
-        return ImportPurpose.backupRestore;
-    }
-  }
-
-  Future<PendingDbImportOutcome> _applyPendingDbImport() async {
+  Future<PendingDbImportOutcome> _applyPendingDbImport({
+    Future<void> Function()? beforeApply,
+  }) async {
     if (mounted) setState(() => _importing = true);
+    // beforeApply(계정 준비)는 적용 시도 전체에서 한 번만 돈다(다시 시도해도 다시 준비하지 않는다).
+    var accountPrepared = false;
+    Future<void> prepareOnce() async {
+      if (accountPrepared) return;
+      accountPrepared = true;
+      await beforeApply?.call();
+    }
     // 티켓은 적용 직전에 민다(목적·원본 경로 확정 뒤). 일회용이라 적용 한 번에
     // 한 장을 쓴다: '다시 시도'는 다시 확인해 새 티켓으로 한 번 더 적용한다.
-    // 취소·실패면 적용하지 않고 대기를 유지한다(kept).
+    // 취소·실패면 적용하지 않고 대기를 유지한다(kept). 입력 검사와 계정 준비는
+    // applyPending 안에서 티켓 확인 전에 돈다(검사에 걸리면 계정을 건드리지 않는다).
     while (true) {
       final pending = await PendingDbImportAction.read();
       if (pending == null) {
@@ -640,12 +606,22 @@ class _SetupScreenState extends State<SetupScreen> {
           ticket: null,
         );
       }
+      // D178: 과거 convert 저장은 티켓 확인 없이 거절한다(계정 준비·티켓 소모 없음) —
+      // 명시적 폐기(discard)까지 대기를 유지한다.
+      if (pending is ConvertServerDbAction) {
+        return PendingDbImportAction.applyPending(
+          onFailure: (action, error) async =>
+              _askImportFailure(action, error),
+          ticket: null,
+        );
+      }
       final identity = _ownerIdentity;
       ImportOwnerTicket? ticket;
       String? note;
       try {
         ticket = await identity.verifyForImport(
-          purpose: await _pendingImportPurpose(pending),
+          // D178: 남은 대기 가져오기는 앱 백업 복원뿐이다(convert는 위에서 거절).
+          purpose: ImportPurpose.backupRestore,
           sourcePath: pending.path,
         );
       } on LocalOwnerFailure catch (e) {
@@ -669,6 +645,7 @@ class _SetupScreenState extends State<SetupScreen> {
       }
       var retry = false;
       final outcome = await PendingDbImportAction.applyPending(
+        beforeApply: prepareOnce,
         ticket: ticket,
         onFailure: (action, error) async {
           final choice = await _askImportFailure(action, error);
@@ -708,7 +685,7 @@ class _SetupScreenState extends State<SetupScreen> {
                 const SizedBox(height: 12),
                 const Text(
                   '다시 시도하면 카카오 확인을 한 번 더 하고 같은 파일로 다시 가져와요. '
-                  '버리면 빈 DB로 시작해요. '
+                  '버리면 이 파일을 가져오지 않고 계속해요. '
                   '필요 없어진 앱 사본은 정리하고, 직접 고른 원본은 남겨요.',
                 ),
               ],
@@ -718,7 +695,7 @@ class _SetupScreenState extends State<SetupScreen> {
             TextButton(
               onPressed: () =>
                   Navigator.pop(ctx, PendingDbImportFailureChoice.discard),
-              child: const Text('버리고 빈 DB로 시작'),
+              child: const Text('가져오지 않고 계속'),
             ),
             FilledButton(
               onPressed: () =>
@@ -750,7 +727,7 @@ class _SetupScreenState extends State<SetupScreen> {
       case PendingDbImportStatus.discarded:
         showSrSnackOn(
           messenger,
-          'DB 가져오기를 버리고 빈 DB로 시작해요. 파일: ${outcome.action?.path}',
+          '선택한 백업을 가져오지 않고 계속해요.',
           kind: SrSnackKind.warning,
           duration: const Duration(seconds: 8),
         );

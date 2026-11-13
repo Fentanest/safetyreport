@@ -255,7 +255,7 @@ void main() {
         });
 
         await expectLater(
-          importFreshDb(invalidServerDbPath),
+          LocalDbService.importFromServerDb(invalidServerDbPath),
           throwsException,
         );
 
@@ -266,24 +266,16 @@ void main() {
       },
     );
 
-    test('server db import drops stale map backfill sync state', () async {
+    test('D178 server import is refused without modifying sync metadata', () async {
       final serverDbPath = await _createServerDbWithSyncMeta();
       addTearDown(() async {
         await deleteDatabase(serverDbPath);
       });
 
-      final imported = await importFreshDb(serverDbPath);
-      expect(imported, 1);
+      final before = await (await LocalDbService.db).query('sync_meta', orderBy: 'key');
+      await expectLater(LocalDbService.importFromServerDb(serverDbPath), throwsA(isA<BackupInputException>()));
+      expect(await (await LocalDbService.db).query('sync_meta', orderBy: 'key'), before);
 
-      final db = await LocalDbService.db;
-      final rows = await db.query('sync_meta', orderBy: 'key ASC');
-      final keys = rows
-          .map((row) => row['key']?.toString() ?? '')
-          .where((key) => key.isNotEmpty)
-          .toSet();
-
-      expect(keys.contains('map_backfill_state'), isFalse);
-      expect(keys.contains('preserve_me'), isTrue);
     });
 
     test(

@@ -22,7 +22,6 @@ import '../services/local_db_service.dart';
 import '../services/local_owner/direct_kakao_owner.dart';
 import '../services/db_failure.dart';
 import '../widgets/official_account_reset_dialog.dart';
-import '../services/pending_db_import_action.dart';
 import '../services/prepared_db_imports.dart';
 import '../services/permission_service.dart';
 import '../services/server_connection_service.dart';
@@ -92,12 +91,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _wsToggling = false;
   bool _isBackingUpDb = false;
 
-  /// Client DB 백업 다운로드 진행(받은 바이트, 전체 — 모르면 null)과 취소. 받는 중이 아니면 null.
-  final ValueNotifier<(int, int?)> _dbDownloadProgress = ValueNotifier((
-    0,
-    null,
-  ));
-  DownloadCancel? _dbDownloadCancel;
   bool _isRestoringDb = false;
 
   // 기타 데이터 필터 세팅
@@ -319,8 +312,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   void dispose() {
-    _dbDownloadCancel?.cancel();
-    _dbDownloadProgress.dispose();
     _dbKeyProvider?.removeListener(_onDbTargetMaybeChanged);
     _urlController.dispose();
     _apiController.dispose();
@@ -653,6 +644,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _backupDb({bool sharingRecords = false}) async {
     if (_isBackingUpDb) return;
+    if (context.read<ReportProvider>().appMode != AppMode.standalone) {
+      showSrSnack(context, '이 휴대폰에서 직접 사용하는 방식으로 바꾼 뒤 다시 시도해 주세요.');
+      return;
+    }
     if (_blockedByRebuild('DB 백업을')) return;
     setState(() => _isBackingUpDb = true);
 
@@ -661,9 +656,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!await ExportStorageAccess.ensure(context: context) || !mounted) {
         return;
       }
-      final p = context.read<ReportProvider>();
-      final isStandalone = p.appMode == AppMode.standalone;
-
       final fileName =
           '${sharingRecords ? 'sharing_records' : 'backup_data'}_${DateTime.now().millisecondsSinceEpoch}.db';
       final targetFile = await DbExportLocation.stage(fileName);
@@ -671,22 +663,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
       if (sharingRecords) {
         await (await CommunityStore.open()).exportDiagnostics(targetFile.path);
-      } else if (isStandalone) {
-        await LocalDbService.exportBackup(targetFile.path);
       } else {
-        final api = ApiService(baseUrl: p.baseUrl, apiKey: p.apiKey);
-        // 화면이 닫혔으면 받지 않는다(dispose 가 취소할 수 없는 다운로드가 남는다).
-        if (!mounted) return;
-        final cancel = DownloadCancel();
-        _dbDownloadProgress.value = (0, null);
-        setState(() => _dbDownloadCancel = cancel);
-        await api.downloadDbToFile(
-          targetFile.path,
-          cancel: cancel,
-          onProgress: (received, total) {
-            if (mounted) _dbDownloadProgress.value = (received, total);
-          },
-        );
+        await LocalDbService.exportBackup(targetFile.path);
       }
 
       final saved = await DbExportLocation.publish(
@@ -730,20 +708,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
       } catch (_) {
         debugPrint('FILE_STORAGE backup_cache_cleanup_failed');
       }
-      _dbDownloadCancel = null;
       if (mounted) setState(() => _isBackingUpDb = false);
     }
   }
 
-  bool _isPrimaryDbFileName(String name) {
-    final lower = name.toLowerCase();
-    return lower.endsWith('.db') &&
-        !lower.endsWith('.db-wal') &&
-        !lower.endsWith('.db-shm');
+  String _selectedBackupPath(List<PlatformFile> files) {
+    final path = LocalDbService.requireSingleBackupFile(
+      files.map((f) => f.path).toList(),
+    );
+    if (!files.single.name.toLowerCase().endsWith('.db')) {
+      throw const BackupInputException();
+    }
+    return path;
   }
 
   Future<List<PlatformFile>> _pickDbFiles() async {
-    if (!Platform.isIOS) return FilePicker.pickFiles(type: FileType.any);
+    if (!Platform.isIOS) {
+      final file = await FilePicker.pickFile(type: FileType.any);
+      return file == null ? [] : [file];
+    }
     try {
       return await IosFileTransfer.pickDatabaseFiles();
     } catch (error) {
@@ -768,39 +751,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<String?> _stagePickedDbFilesInner(List<PlatformFile> result) async {
-    final files = result.where((file) => file.path != null).toList();
-    if (files.isEmpty) return null;
-
-    PlatformFile? mainDb;
-    for (final file in files) {
-      if (_isPrimaryDbFileName(file.name)) {
-        mainDb = file;
-        break;
-      }
-    }
-    if (mainDb == null || mainDb.path == null) {
-      throw Exception('.db 파일도 함께 선택해 주세요.');
-    }
-
+    final source = _selectedBackupPath(result);
     final stageDir = await PrivateFiles.preparedImportsDirectory();
     final stagedDbPath =
         '${stageDir.path}/picked_db_${DateTime.now().microsecondsSinceEpoch}.db';
     try {
-      await DatabaseFiles.copy(File(mainDb.path!), File(stagedDbPath));
-
-      final walName = '${mainDb.name}-wal'.toLowerCase();
-      final shmName = '${mainDb.name}-shm'.toLowerCase();
-
-      for (final file in files) {
-        final path = file.path;
-        if (path == null) continue;
-        final lowerName = file.name.toLowerCase();
-        if (lowerName == walName) {
-          await DatabaseFiles.copy(File(path), File('$stagedDbPath-wal'));
-        } else if (lowerName == shmName) {
-          await DatabaseFiles.copy(File(path), File('$stagedDbPath-shm'));
-        }
-      }
+      await DatabaseFiles.copy(File(source), File(stagedDbPath));
     } catch (_) {
       await PreparedDbImports.release(stagedDbPath);
       rethrow;
@@ -929,8 +885,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       return;
     }
     if (_blockedByRebuild('DB 복원을')) return;
-    final p = context.read<ReportProvider>();
-    final isStandalone = p.appMode == AppMode.standalone;
+    if (context.read<ReportProvider>().appMode != AppMode.standalone) {
+      showSrSnack(context, '이 휴대폰에서 직접 사용하는 방식으로 바꾼 뒤 다시 시도해 주세요.');
+      return;
+    }
 
     if (_isRestoringDb) return;
 
@@ -938,13 +896,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     if (result.isEmpty) return;
 
-    final dialogMsg = isStandalone
-        ? '선택한 .db 파일의 형식을 자동으로 확인해요.\n'
-              '이 앱에서 만든 백업 파일을 골라 주세요. 신고 자료를 그대로 되살려요.\n'
-              '${Platform.isIOS ? '이 앱에서 백업해 만든 파일 하나만 선택해 주세요. 백업과 함께 쓰는 다른 자료가 있거나 사용 중인 파일은 가져오지 않아요.' : '같은 폴더에 -wal/-shm 파일이 있으면 함께 반영해요.'}\n'
-              '계속할까요?'
-        : '서버의 DB가 선택한 파일로 바뀌어요. (서버 DB와 앱 백업 모두 쓸 수 있어요)\n'
-              '서버는 기존 DB를 자동으로 백업해요.\n계속할까요?';
+    try {
+      _selectedBackupPath(result);
+    } on BackupInputException catch (e) {
+      await IosFileTransfer.releaseSelection(result);
+      if (mounted) showSrSnack(context, e.toString(), kind: SrSnackKind.error);
+      return;
+    }
+    const dialogMsg = '이 앱에서 만든 백업 파일 하나로 신고 자료를 되살려요.\n계속할까요?';
 
     if (!mounted) {
       await IosFileTransfer.releaseSelection(result);
@@ -983,59 +942,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final selectedPath = await _stagePickedDbFiles(result);
       if (selectedPath == null || selectedPath.isEmpty) return;
 
-      if (isStandalone) {
-        final kind = await LocalDbService.detectDbKind(selectedPath);
-        if (kind != 'server' && kind != 'mobile') {
-          throw Exception('쓸 수 없는 파일이에요. 이 앱에서 만든 백업(.db) 파일을 골라 주세요.');
-        }
-        // 복원·가져오기는 그 자리에서 새로 한 직접 확인의 일회용 티켓으로 진입한다.
-        // 취소·실패면 진입하지 않는다. 206 세션 값을 대신 쓰지 않는다.
-        final restoreTicket = await _verifyImportTicket(
-          purpose: kind == 'server'
-              ? ImportPurpose.serverImport
-              : ImportPurpose.backupRestore,
-          sourcePath: selectedPath,
-        );
-        if (restoreTicket == null || !mounted) {
-          await IosFileTransfer.releaseSelection(result);
-          return;
-        }
-        if (kind == 'server') {
-          await LocalDbService.importFromServerDb(
-            selectedPath,
-            ticket: restoreTicket,
-          );
-        } else {
-          await LocalDbService.replaceFromBackup(
-            selectedPath,
-            ticket: restoreTicket,
-          );
-        }
-
+      // D178: 앱 형식 백업만 받는다. 카카오 확인을 묻기 전에 종류부터 거절한다
+      // (교체 경로도 같은 거절을 다시 한다).
+      if (await LocalDbService.detectDbKind(selectedPath) != 'mobile') {
+        throw const BackupInputException();
+      }
+      // 복원·가져오기는 그 자리에서 새로 한 직접 확인의 일회용 티켓으로 진입한다.
+      // 취소·실패면 진입하지 않는다. 206 세션 값을 대신 쓰지 않는다.
+      final restoreTicket = await _verifyImportTicket(
+        purpose: ImportPurpose.backupRestore,
+        sourcePath: selectedPath,
+      );
+      if (restoreTicket == null || !mounted) {
+        await IosFileTransfer.releaseSelection(result);
+        return;
+      }
+      await PreparedDbImports.applying(
+        selectedPath,
+        () => LocalDbService.replaceFromBackupFiles(
+          [selectedPath],
+          ticket: restoreTicket,
+        ),
+      );
+      if (mounted) {
+        await context.read<ReportProvider>().refreshAll();
         if (mounted) {
-          await context.read<ReportProvider>().refreshAll();
-          if (!mounted) return;
-          showSrSnack(
-            context,
-            kind == 'server' ? '백업 파일의 신고 자료를 복원했어요.' : '앱 백업을 복원했어요.',
-            kind: SrSnackKind.success,
-          );
-        }
-      } else {
-        // Client: 서버에 업로드 → 서버가 자동 감지/변환
-        final api = ApiService(baseUrl: p.baseUrl, apiKey: p.apiKey);
-        final res = await api.uploadDb(selectedPath);
-        if (mounted) {
-          final kind = res['kind'] as String? ?? '';
-          final imported = res['imported'];
-          showSrSnack(
-            context,
-            '서버 DB를 복원했어요 (${kind == 'mobile' ? '앱 백업을 서버 형식으로 변환' : '서버 DB'}, $imported건)',
-            kind: SrSnackKind.success,
-          );
+          showSrSnack(context, '백업을 복원했어요.', kind: SrSnackKind.success);
         }
       }
-      return; // 아래 standalone 전용 블록 스킵
     } catch (e) {
       if (mounted) {
         showSrSnack(context, 'DB를 복원하지 못했어요: $e', kind: SrSnackKind.error);
@@ -1054,7 +988,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   // ── 모드 변경 ─────────────────────────────────────────────────
   // Standalone → Client: 현재 모바일 DB 자동 백업 후 reset.
-  // Client → Standalone: 3-way 선택 (서버 DB 변환 / 백업 파일 선택 / 처음부터).
+  // Client → Standalone: reset settings only; no database handoff (D178).
 
   /// Documents/mysafetyreport (없으면 Download/mysafetyreport) 디렉토리 보장.
 
@@ -1064,10 +998,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final isStandalone = p.appMode == AppMode.standalone;
     if (isStandalone) {
       // 모바일 일원화(2026-10-24): PC 버전 서비스 종료로 Client 전환을 열지 않는다(코드는 남겨 둔다).
-      showSrSnack(context, '서버 연결 방식은 서비스가 끝나서 바꿀 수 없어요.');
+      showSrSnack(context, '이 휴대폰에서 직접 사용하는 방식만 지원해요.');
       return;
     } else {
-      await _confirmServerToStandalone();
+      await p.resetConfig();
+      if (mounted) Navigator.of(context).popUntil((route) => route.isFirst);
     }
   }
 
@@ -1142,182 +1077,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
           duration: const Duration(seconds: 4),
         );
       }
-      Navigator.of(context).popUntil((route) => route.isFirst);
-    }
-  }
-
-  /// Client → Standalone: 3-way 선택 (서버 DB 변환 / 백업 파일 선택 / 처음부터).
-  /// 선택 결과는 [PendingDbImportAction] 으로 직렬화돼 setup_screen 의
-  /// standalone 로그인 직후 [PendingDbImportAction.apply] 로 실행된다.
-  Future<void> _confirmServerToStandalone() async {
-    final p = context.read<ReportProvider>();
-
-    final choice = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('이 휴대폰에서 쓰는 방식으로 바꾸기'),
-        content: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text(
-                '기존 데이터를 어떻게 시작할지 골라 주세요.',
-                style: TextStyle(fontSize: 13),
-              ),
-              const SizedBox(height: 16),
-              _ChoiceTile(
-                icon: Icons.cloud_download,
-                title: '연결된 기기에서 신고 내역 받기',
-                subtitle:
-                    '연결해 쓰던 기기에서 신고 내역을 받아 앱 형식으로 바꿔요.\n'
-                    '받은 내역을 이 휴대폰으로 그대로 가져와요.',
-                onTap: () => Navigator.pop(ctx, 'server'),
-              ),
-              const SizedBox(height: 8),
-              _ChoiceTile(
-                icon: Icons.folder_open,
-                title: '백업 파일 선택',
-                subtitle:
-                    '.db 파일을 직접 찾아 선택해요.\n'
-                    '서버에서 쓰던 DB라면 같은 폴더의 -wal/-shm도 함께 반영해요.',
-                onTap: () => Navigator.pop(ctx, 'pick_backup'),
-              ),
-              const SizedBox(height: 8),
-              _ChoiceTile(
-                icon: Icons.add_circle_outline,
-                title: '처음부터 시작',
-                subtitle: '빈 DB로 시작해요. 로그인 후 첫 동기화로 안전신문고에서 모두 가져와요.',
-                onTap: () => Navigator.pop(ctx, 'fresh'),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('취소'),
-          ),
-        ],
-      ),
-    );
-
-    if (choice == null || !mounted) return;
-
-    PendingDbImportAction? pendingAction;
-    File? downloadedPreparation;
-
-    if (choice == 'server') {
-      // 서버 DB 다운로드 (지금) → 앱 내부 준비 폴더에 저장 → pending action 으로 표기.
-      // 다운로드는 모드 reset 전에 (Client 자격증명 살아있을 때) 해야 함.
-      // 화면이 닫혔으면 다운로드·모드 전환을 시작하지 않는다.
-      if (!mounted) return;
-      // 진행 다이얼로그(받은 크기·취소). 뒤로가기도 취소로 처리하고(SQ-B06),
-      // 닫을 때는 이 route 만 닫는다 — Navigator.of(context).pop() 은 그 사이 맨 위가 바뀌면 설정 화면을 닫는다.
-      final cancel = DownloadCancel();
-      final progress = ValueNotifier<(int, int?)>((0, null));
-      // showDialog 와 같은 설정(루트 navigator·테마 캡처·배경색)으로 route 를 직접 만들어 그 route 만 닫을 수 있게 한다.
-      final dialogNavigator = Navigator.of(context, rootNavigator: true);
-      final dialogRoute = DialogRoute<void>(
-        context: context,
-        themes: InheritedTheme.capture(
-          from: context,
-          to: dialogNavigator.context,
-        ),
-        barrierColor:
-            DialogTheme.of(context).barrierColor ??
-            Theme.of(context).dialogTheme.barrierColor ??
-            Colors.black54,
-        barrierDismissible: false,
-        traversalEdgeBehavior: TraversalEdgeBehavior.closedLoop,
-        builder: (ctx) => PopScope(
-          canPop: false,
-          onPopInvokedWithResult: (didPop, _) {
-            if (!didPop) cancel.cancel();
-          },
-          child: AlertDialog(
-            content: ValueListenableBuilder<(int, int?)>(
-              valueListenable: progress,
-              builder: (_, v, _) => DbDownloadProgressView(
-                title: '서버 DB 다운로드 중',
-                received: v.$1,
-                total: v.$2,
-              ),
-            ),
-            actions: [
-              TextButton(onPressed: cancel.cancel, child: const Text('취소')),
-            ],
-          ),
-        ),
-      );
-      unawaited(dialogNavigator.push(dialogRoute));
-      void closeDialog() {
-        if (!dialogRoute.isActive) return;
-        final navigator = dialogRoute.navigator;
-        if (navigator == null) return;
-        if (dialogRoute.isCurrent) {
-          navigator.pop();
-        } else {
-          navigator.removeRoute(dialogRoute);
-        }
-      }
-
-      try {
-        final api = ApiService(baseUrl: p.baseUrl, apiKey: p.apiKey);
-        final dir = await PrivateFiles.preparedImportsDirectory();
-        final fileName =
-            'server_db_${DateTime.now().millisecondsSinceEpoch}.db';
-        final target = File('${dir.path}/$fileName');
-        await api.downloadDbToFile(
-          target.path,
-          cancel: cancel,
-          onProgress: (received, total) => progress.value = (received, total),
-        );
-        downloadedPreparation = target;
-        pendingAction = ConvertServerDbAction(target.path);
-      } on DownloadCancelled {
-        if (mounted) {
-          showSrSnack(context, '서버 DB 받기를 취소했어요. 모드는 바꾸지 않았어요.');
-        }
-        return;
-      } catch (e) {
-        if (mounted) {
-          showSrSnack(context, '서버 DB를 받지 못했어요: $e', kind: SrSnackKind.error);
-        }
-        return;
-      } finally {
-        closeDialog();
-        progress.dispose();
-      }
-    } else if (choice == 'pick_backup') {
-      try {
-        final result = await _pickDbFiles();
-        if (result.isEmpty) return;
-        final selectedPath = await _stagePickedDbFiles(result);
-        if (selectedPath == null || selectedPath.isEmpty) return;
-        pendingAction = DetectAndApplyDbFileAction(selectedPath);
-        downloadedPreparation = File(selectedPath);
-      } catch (e) {
-        if (mounted) {
-          showSrSnack(context, '백업 파일을 선택하지 못했어요: $e', kind: SrSnackKind.error);
-        }
-        return;
-      }
-    }
-    // 'fresh' 는 pendingAction = null
-
-    // 대기 작업 저장과 모드 초기화는 함께 하거나 둘 다 하지 않는다(SQ-B06). 다운로드·파일 선택 중 화면이
-    // 사라졌으면 여기서 멈춘다 — 대기 작업만 남으면 나중에 엉뚱한 Standalone 로그인에서 적용된다.
-    // 사용자가 고른 원본은 보존한다. 아직 대기 작업에 연결하지 않은 내부 다운로드 사본만 정리한다.
-    if (!mounted) {
-      if (downloadedPreparation != null) {
-        await PreparedDbImports.release(downloadedPreparation.path);
-      }
-      return;
-    }
-    await PendingDbImportAction.save(pendingAction);
-    await p.resetConfig();
-    if (mounted) {
       Navigator.of(context).popUntil((route) => route.isFirst);
     }
   }
@@ -1956,27 +1715,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     const SizedBox(height: 14),
                     SizedBox(
                       width: double.infinity,
-                      child: _isBackingUpDb && _dbDownloadCancel != null
-                          ? ValueListenableBuilder<(int, int?)>(
-                              valueListenable: _dbDownloadProgress,
-                              builder: (_, v, _) => Row(
-                                children: [
-                                  Expanded(
-                                    child: DbDownloadProgressView(
-                                      title: '서버 DB 받는 중',
-                                      received: v.$1,
-                                      total: v.$2,
-                                    ),
-                                  ),
-                                  TextButton(
-                                    key: const Key('dbBackupCancel'),
-                                    onPressed: _dbDownloadCancel?.cancel,
-                                    child: const Text('취소'),
-                                  ),
-                                ],
-                              ),
-                            )
-                          : _isBackingUpDb
+                      child: _isBackingUpDb
                           ? const Center(
                               child: Padding(
                                 padding: EdgeInsets.all(8),
@@ -2547,63 +2286,6 @@ class _SettingsSectionHeader extends StatelessWidget {
       ),
     ),
   );
-}
-
-/// Server → Standalone 전환 시 3-way 선택 다이얼로그용 타일.
-class _ChoiceTile extends StatelessWidget {
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final VoidCallback onTap;
-  const _ChoiceTile({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(SrRadius.lg),
-      child: Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          border: Border.all(color: cs.primary.withValues(alpha: 0.4)),
-          borderRadius: BorderRadius.circular(SrRadius.lg),
-          color: cs.primary.withValues(alpha: 0.04),
-        ),
-        child: Row(
-          children: [
-            Icon(icon, color: cs.primary, size: 28),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    subtitle,
-                    style: TextStyle(
-                      fontSize: SrFontSize.caption,
-                      color: cs.onSurfaceVariant,
-                      height: 1.3,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
 }
 
 /// 설정 맨 위 도움·문의 카드. 버그 제보는 설정에서 이 카드 한 곳에만 있다(2026-09-24 결정, SQ-U17).

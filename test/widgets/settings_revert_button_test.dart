@@ -15,7 +15,6 @@ import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../support/kakao_owner.dart';
-import '../support/server_db_fixture.dart';
 
 class _Provider extends ReportProvider {
   bool demo = false;
@@ -47,17 +46,19 @@ class _Provider extends ReportProvider {
   void reevaluateDbOptimize() {}
 }
 
-Future<void> _makeServerDb(String path, String name) async {
-  final db = await openServerSchemaDb(path);
-  await stampOwner(db, table: 'mysafety_sync_meta');
-  await insertServerReport(db, {
+/// 이 앱의 백업(주인 = 시험 계정, 신고 s1 이름 [name]). D178 뒤 남은 입력은 앱 백업뿐이다.
+Future<void> _makeMobileBackup(String path, String name) async {
+  final db = await LocalDbService.db;
+  await db.delete('reports');
+  await stampOwner(db);
+  await db.insert('reports', {
     'ID': 's1',
     '신고번호': 'SPP-1',
     '신고명': name,
     '위반장소': '서울',
     'category': 'traffic',
   });
-  await db.close();
+  await LocalDbService.exportBackup(path);
 }
 
 void main() {
@@ -89,11 +90,11 @@ void main() {
         f.deleteSync();
       }
       final a = '${dir.path}/a.db', b = '${dir.path}/b.db';
-      await _makeServerDb(a, 'A');
-      await _makeServerDb(b, 'B');
-      await importFreshDb(a);
+      await _makeMobileBackup(a, 'A');
+      await _makeMobileBackup(b, 'B');
+      await restoreFreshDb(a);
       await Future<void>.delayed(const Duration(milliseconds: 5));
-      await importFreshDb(b);
+      await restoreFreshDb(b);
     });
     final provider = _Provider();
     addTearDown(provider.dispose);

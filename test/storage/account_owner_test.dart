@@ -14,6 +14,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../support/server_db_fixture.dart';
 import '../support/kakao_owner.dart';
 import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 
 Report _report(int i) => Report(
   id: 'm-$i',
@@ -231,16 +232,17 @@ void main() {
       for (final (owner, current) in [('910002', '910001'), (null, '910001'), ('910001', null)]) {
         LocalDbService.currentKakaoId = () async => current;
         final path = await _serverDb(dir, owner);
-        await expectLater(importFreshDb(path), throwsA(isA<ForeignDatabaseException>()),
+        await expectLater(LocalDbService.importFromServerDb(path), throwsA(isA<BackupInputException>()),
             reason: '$owner/$current');
         expect(await _count('reports'), 3);
         expect(await LocalDbService.dbOwner(), '910001');
       }
     });
 
-    test('a server DB of the same account is imported and keeps the owner', () async {
+    test('D178 same-account server DB is refused and keeps existing owner', () async {
       final path = await _serverDb(dir, '910001');
-      expect(await importFreshDb(path), 1);
+      await expectLater(LocalDbService.importFromServerDb(path), throwsA(isA<BackupInputException>()));
+      expect(await _count('reports'), 3);
       expect(await LocalDbService.dbOwner(), '910001');
     });
 
@@ -265,20 +267,41 @@ void main() {
       final same = '${dir.path}/backup_same.db';
       await LocalDbService.closeDb();
       await File(live).copy(same);
+      // 로그인한 카카오 계정을 모르면 같은 주인의 백업도 받지 않는다(서버 DB 시험에서 옮긴 경우).
+      LocalDbService.currentKakaoId = () async => null;
+      await expectLater(restoreFreshDb(same), throwsA(isA<ForeignDatabaseException>()));
+      expect(await LocalDbService.dbOwner(), '910001');
+      LocalDbService.currentKakaoId = () async => testKakaoId;
       await restoreFreshDb(same);
       expect(await _count('reports'), 3);
       expect(await LocalDbService.dbOwner(), '910001');
     });
   });
 
+  // 티켓 요구(직전 직접 확인 1회분, 개정 묶음, 1회 소모)는 D178 뒤 남은 진입인
+  // 앱 백업 복원으로 값 단언한다(예전에는 서버 DB 가져오기로 단언했다).
   group('fresh verify ticket', () {
     setUp(() async => LocalDbService.adoptOwnerIfEmpty('910001'));
 
+    /// 지금 DB(주인 910001, 신고 3건)를 복사해 신고를 [keep]건만 남긴 앱 백업.
+    /// 복원되면 신고 수가 [keep]으로 바뀌므로 적용 여부를 값으로 본다.
+    Future<String> appBackup(String name, int keep) async {
+      final live = await LocalDbService.getDbPath();
+      await LocalDbService.closeDb();
+      final path = '${dir.path}/$name.db';
+      await File(live).copy(path);
+      final db = await openDatabase(path, singleInstance: false);
+      await db.delete('reports', where: 'ID NOT IN (${List.filled(keep, '?').join(',')})',
+          whereArgs: [for (var i = 1; i <= keep; i++) 'm-$i']);
+      await db.close();
+      return path;
+    }
+
     test('no ticket (verify never called) refuses even with matching owner', () async {
       await DirectKakaoOwner.instance.forgetForTest();
-      final path = await _serverDb(dir, '910001');
+      final path = await appBackup('no_ticket', 1);
       await expectLater(
-        LocalDbService.importFromServerDb(path, ticket: null, scopeRoot: '$path.scope'),
+        LocalDbService.replaceFromBackup(path, ticket: null, scopeRoot: '$path.scope'),
         throwsA(
           isA<ForeignDatabaseException>().having(
             (e) => e.toString(),
@@ -291,29 +314,34 @@ void main() {
     });
 
     test('generation changed after verify refuses until re-verified', () async {
-      final path = await _serverDb(dir, '910001');
-      final stale = await freshTicketForTest(path);
+      final path = await appBackup('generation', 1);
+      final stale = await freshTicketForTest(path, purpose: ImportPurpose.backupRestore);
       final prefs = await SharedPreferences.getInstance();
       await prefs.setInt('native_config_generation', 1);
       await expectLater(
-        LocalDbService.importFromServerDb(path, ticket: stale, scopeRoot: '$path.scope'),
+        LocalDbService.replaceFromBackup(path, ticket: stale, scopeRoot: '$path.scope'),
         throwsA(isA<ForeignDatabaseException>()),
       );
-      final fresh = await freshTicketForTest(path);
-      expect(await LocalDbService.importFromServerDb(path, ticket: fresh, scopeRoot: '$path.scope'), 1);
+      expect(await _count('reports'), 3);
+      final fresh = await freshTicketForTest(path, purpose: ImportPurpose.backupRestore);
+      await LocalDbService.replaceFromBackup(path, ticket: fresh, scopeRoot: '$path.scope');
+      expect(await _count('reports'), 1);
     });
 
     test('one success consumes the ticket; a second entry needs a new verify', () async {
-      final first = await _serverDb(dir, '910001', id: 's1');
-      final used = await freshTicketForTest(first);
-      expect(await LocalDbService.importFromServerDb(first, ticket: used, scopeRoot: '$first.scope'), 1);
-      final second = await _serverDb(dir, '910001', id: 's2');
+      final first = await appBackup('first', 2);
+      final second = await appBackup('second', 1);
+      final used = await freshTicketForTest(first, purpose: ImportPurpose.backupRestore);
+      await LocalDbService.replaceFromBackup(first, ticket: used, scopeRoot: '$first.scope');
+      expect(await _count('reports'), 2);
       await expectLater(
-        LocalDbService.importFromServerDb(second, ticket: used, scopeRoot: '$second.scope'),
+        LocalDbService.replaceFromBackup(second, ticket: used, scopeRoot: '$second.scope'),
         throwsA(isA<ForeignDatabaseException>()),
       );
-      final fresh = await freshTicketForTest(second);
-      expect(await LocalDbService.importFromServerDb(second, ticket: fresh, scopeRoot: '$second.scope'), 1);
+      expect(await _count('reports'), 2);
+      final fresh = await freshTicketForTest(second, purpose: ImportPurpose.backupRestore);
+      await LocalDbService.replaceFromBackup(second, ticket: fresh, scopeRoot: '$second.scope');
+      expect(await _count('reports'), 1);
     });
   });
 }

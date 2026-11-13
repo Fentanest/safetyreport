@@ -271,11 +271,11 @@ void main() {
     for (final name in [
       'backup_data_${date.millisecondsSinceEpoch}.db',
       'standalone_backup_${date.microsecondsSinceEpoch}.db',
-      'server_db_${date.millisecondsSinceEpoch}.db',
     ]) {
       expect(backupTitle(name), '2026년 9월 27일 17:00 백업');
     }
     expect(backupTitle('custom.db'), 'custom.db');
+    expect(backupTitle('server_db_${date.millisecondsSinceEpoch}.db'), 'server_db_${date.millisecondsSinceEpoch}.db');
   });
   test(
     'sort, date groups, case-insensitive filename search and share cap including companions',

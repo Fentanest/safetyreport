@@ -30,7 +30,7 @@ import 'work_log_screen.dart';
 
 const _rawNotice = '신고 상세를 받을 때마다 자동으로 저장돼요. 앱을 지우면 함께 지워지니, 남겨 둘 파일은 내보내 두세요.';
 const _documentsNotice =
-    '다른 앱이나 예전에 설치한 앱이 만든 파일은 이 화면에 보이지 않을 수 있어요. 백업 복원은 설정 > DB 복원에서 파일을 직접 골라 주세요.';
+    '다른 앱이나 예전에 설치한 앱이 만든 파일은 이 화면에 보이지 않을 수 있어요. 설정 > DB 복원에서는 이 앱에서 만든 백업 파일 하나만 골라 주세요.';
 
 class FileManagerScreen extends StatefulWidget {
   const FileManagerScreen({
@@ -329,7 +329,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
             if (raw) '앱에 저장된 신고 원본은 남아 있어서 언제든 다시 만들 수 있어요.',
             if (documents) '삭제한 파일은 되돌릴 수 없어요.',
             if (files.any((f) => f.companions.isNotEmpty))
-              'DB 백업과 함께 쓰는 파일(-wal/-shm)도 같이 삭제돼요.',
+              '선택한 DB 파일에 딸린 파일도 같이 삭제돼요.',
           ].join('\n\n'),
         ),
         actions: [

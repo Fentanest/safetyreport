@@ -63,10 +63,6 @@ void main() {
         probe.path,
         purpose: ImportPurpose.backupRestore,
       );
-      final serverTicket = await freshTicketForTest(
-        probe.path,
-        purpose: ImportPurpose.serverImport,
-      );
       final gate = Completer<void>();
       final work = LocalDbService.runBackgroundWork(() => gate.future);
       final target = '${dir.path}/backup.db';
@@ -76,7 +72,8 @@ void main() {
         throwsBusy,
       );
       await expectLater(
-        LocalDbService.importFromServerDb(target, ticket: serverTicket, scopeRoot: '$target.scope'),
+        // D178: 은퇴한 입력도 작업 중이면 같은 바쁨 거절이 먼저다.
+        LocalDbService.importFromServerDb(target),
         throwsBusy,
       );
       expect(File(target).existsSync(), isFalse);

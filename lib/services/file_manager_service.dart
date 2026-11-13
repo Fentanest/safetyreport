@@ -25,7 +25,7 @@ extension FileFolderLabel on FileFolder {
   };
   String get description => switch (this) {
     FileFolder.raw => '신고 상세 원본',
-    FileFolder.backup => '복원에 쓰는 백업 파일',
+    FileFolder.backup => '저장한 DB 파일',
     FileFolder.excel => '신고 목록 xlsx',
     FileFolder.sunwi => '통계 순위 CSV',
     FileFolder.other => '그 밖의 파일과 폴더',
@@ -69,7 +69,7 @@ bool isSharingRecordsFile(String name) =>
 
 String backupTitle(String name) {
   final match = RegExp(
-    r'^(?:backup_data|standalone_backup|server_db)_(\d{13}|\d{16})\.db$',
+    r'^(?:backup_data|standalone_backup)_(\d{13}|\d{16})\.db$',
   ).firstMatch(name);
   if (match == null) return name;
   final stamp = int.parse(match[1]!);

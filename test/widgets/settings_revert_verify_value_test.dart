@@ -39,17 +39,21 @@ class _Provider extends ReportProvider {
   void reevaluateDbOptimize() {}
 }
 
-Future<void> _makeServerDb(String path, String name) async {
-  final db = await openServerSchemaDb(path);
-  await stampOwner(db, table: 'mysafety_sync_meta');
-  await insertServerReport(db, {
+/// 이 앱의 백업 파일(주인 = 시험 계정, 신고 s1 이름 [name]). D178 뒤 남은 입력은
+/// 앱 백업뿐이다. 지금 DB는 주인 표식 말고는 바꾸지 않는다(백업 사본만 고친다).
+Future<void> _makeMobileBackup(String path, String name) async {
+  await stampOwner(await LocalDbService.db);
+  await LocalDbService.exportBackup(path);
+  final backup = await openDatabase(path, singleInstance: false);
+  await backup.delete('reports');
+  await backup.insert('reports', {
     'ID': 's1',
     '신고번호': 'SPP-1',
     '신고명': name,
     '위반장소': '서울',
     'category': 'traffic',
   });
-  await db.close();
+  await backup.close();
 }
 
 /// 시험 동안 한 번이라도 보인 화면 문구. 안내(스낵바)는 몇 초 뒤 사라지고 앞 안내 뒤에
@@ -93,11 +97,12 @@ class _Paths extends PathProviderPlatform {
 }
 
 /// 플랫폼 파일 고르기 시험 구현: 파일 하나를 고른다(제품 코드는 그대로 FilePicker를 부른다).
+/// D178 뒤 복원은 한 파일 고르기(pickFile)만 쓴다.
 class _OnePicker extends FilePickerPlatform {
   _OnePicker(this.path);
   final String path;
   @override
-  Future<List<PlatformFile>> pickFiles({
+  Future<PlatformFile?> pickFile({
     String? dialogTitle,
     String? initialDirectory,
     FileType type = FileType.any,
@@ -109,7 +114,7 @@ class _OnePicker extends FilePickerPlatform {
     WindowsOptions windowsOptions = const WindowsOptions(),
     LinuxOptions linuxOptions = const LinuxOptions(),
     WebOptions webOptions = const WebOptions(),
-  }) async => [_PickedFile(path)];
+  }) async => _PickedFile(path);
 }
 
 /// 디스크의 실제 파일 하나(화면은 이름·경로만 쓴다).
@@ -173,11 +178,11 @@ void main() {
         f.deleteSync();
       }
       final a = '${dir.path}/a.db', b = '${dir.path}/b.db';
-      await _makeServerDb(a, 'A');
-      await _makeServerDb(b, 'B');
-      await importFreshDb(a);
+      await _makeMobileBackup(a, 'A');
+      await _makeMobileBackup(b, 'B');
+      await restoreFreshDb(a);
       await Future<void>.delayed(const Duration(milliseconds: 5));
-      await importFreshDb(b);
+      await restoreFreshDb(b);
     });
     final provider = _Provider();
     addTearDown(provider.dispose);
@@ -280,10 +285,11 @@ void main() {
   Future<_Provider> pumpRestore(
     WidgetTester tester, {
     required LocalOwnerIdentity identity,
+    Future<void> Function(String path)? makeInput,
   }) async {
     final provider = await pumpScreenOnly(tester, identity: identity);
     final c = '${dir.path}/c.db';
-    await tester.runAsync(() => _makeServerDb(c, 'C'));
+    await tester.runAsync(() => (makeInput ?? (p) => _makeMobileBackup(p, 'C'))(c));
     final previousPicker = FilePickerPlatform.instance;
     final previousPaths = PathProviderPlatform.instance;
     FilePickerPlatform.instance = _OnePicker(c);
@@ -337,6 +343,34 @@ void main() {
     expect(provider.refreshes, 0, reason: '실패면 가져오기를 부르지 않는다');
     expect(await _reportName(tester), 'B');
     expect(_sawText('DB를 복원하지 못했어요'), isFalse);
+  });
+
+  // D178: 앱 백업이 아닌 파일(예전 PC DB)은 카카오 확인을 묻기 전에 거절한다.
+  testWidgets('restore: a PC DB is refused before Kakao verification', (
+    tester,
+  ) async {
+    final backend = FakeDirectKakaoBackend()
+      ..loginError = StateError('verify must not be asked');
+    final provider = await pumpRestore(
+      tester,
+      identity: _owner(backend),
+      makeInput: (path) async {
+        final pc = await openServerSchemaDb(path);
+        await stampOwner(pc, table: 'mysafety_sync_meta');
+        await insertServerReport(pc, {
+          'ID': 's1',
+          '신고번호': 'SPP-1',
+          '신고명': 'PC',
+          'category': 'traffic',
+        });
+        await pc.close();
+      },
+    );
+    await tapRestore(tester);
+    expect(provider.refreshes, 0);
+    expect(await _reportName(tester), 'B', reason: 'DB는 그대로다');
+    expect(_sawText('이 앱에서 만든 백업 파일만 가져올 수 있어요'), isTrue);
+    expect(_sawText('verify must not be asked'), isFalse, reason: '확인을 묻지 않았다');
   });
 
   testWidgets('restore: retry after a cancel verifies again and imports once', (

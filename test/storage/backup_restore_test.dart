@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:safetyreport/community/creation_scope_record.dart';
 import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/services/raw_detail.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -205,6 +206,104 @@ void main() {
       } finally {
         await CommunityStore.closeForTest(store.path);
       }
+    },
+  );
+
+  // SOL-05: 가져오기·복원 직전 사본과 되돌리기. D178 전에는 서버 DB 가져오기로
+  // 단언했다(server_import_test). 같은 요구를 남은 진입인 앱 백업 복원으로 값 단언한다.
+  Future<String> ownedBackup(String id) async {
+    await stampOwner(await LocalDbService.db);
+    return makeBackup(id);
+  }
+
+  Future<void> clearUndoCopies() async {
+    final dbFile = File(await LocalDbService.getDbPath());
+    for (final f in dbFile.parent.listSync().whereType<File>()) {
+      if (f.uri.pathSegments.last.contains('.before_import.')) f.deleteSync();
+    }
+  }
+
+  test(
+    'a successful restore keeps the previous DB as a backup, newest three only (SOL-05)',
+    () async {
+      await clearUndoCopies();
+      final backups = [for (var i = 0; i < 5; i++) await ownedBackup('r$i')];
+      for (final path in backups) {
+        await restoreFreshDb(path);
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(await _ids(), contains('r4'));
+      final latest = await LocalDbService.latestImportBackup();
+      expect(latest, isNotNull);
+      final copy = await openDatabase(
+        latest!,
+        readOnly: true,
+        singleInstance: false,
+      );
+      final ids = (await copy.query('reports', columns: ['ID']))
+          .map((r) => r['ID'] as String)
+          .toSet();
+      await copy.close();
+      expect(ids, contains('r3'), reason: '마지막 복원 직전 DB');
+      expect(ids, isNot(contains('r4')));
+      final dbPath = await LocalDbService.getDbPath();
+      final base = File(dbPath).uri.pathSegments.last;
+      final kept = File(dbPath).parent
+          .listSync()
+          .whereType<File>()
+          .where(
+            (f) => f.uri.pathSegments.last.startsWith('$base.before_import.'),
+          )
+          .length;
+      expect(kept, LocalDbService.importBackupKeep);
+    },
+  );
+
+  test(
+    'the settings revert brings back the DB from before the last restore, and can be undone (SOL-05 recheck)',
+    () async {
+      await clearUndoCopies();
+      expect(
+        await LocalDbService.revertToPreviousImport(ticket: null),
+        isFalse,
+        reason: '사본이 없으면 아무것도 하지 않는다',
+      );
+      final a = await ownedBackup('A');
+      final b = await ownedBackup('B');
+      await restoreFreshDb(a);
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      await restoreFreshDb(b);
+      expect(await _ids(), allOf(contains('B'), isNot(contains('A'))));
+      final before = await LocalDbService.latestImportBackup();
+      expect(before, isNotNull);
+      await expectLater(
+        LocalDbService.revertToPreviousImport(ticket: null),
+        throwsA(isA<ForeignDatabaseException>()),
+        reason: '사본이 있어도 티켓 없이는 되돌리지 않는다',
+      );
+      expect(await _ids(), allOf(contains('B'), isNot(contains('A'))));
+      final revertTicket = await freshTicketForTest(
+        before!,
+        purpose: ImportPurpose.revertPrevious,
+      );
+      expect(
+        await LocalDbService.revertToPreviousImport(ticket: revertTicket),
+        isTrue,
+      );
+      expect(await _ids(), allOf(contains('A'), isNot(contains('B'))));
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      final latest = await LocalDbService.latestImportBackup();
+      expect(latest, isNotNull);
+      final revertAgain = await freshTicketForTest(
+        latest!,
+        purpose: ImportPurpose.revertPrevious,
+      );
+      expect(
+        await LocalDbService.revertToPreviousImport(ticket: revertAgain),
+        isTrue,
+        reason: '되돌리기 직전 DB(B)도 사본으로 남는다',
+      );
+      expect(await _ids(), allOf(contains('B'), isNot(contains('A'))));
     },
   );
 
