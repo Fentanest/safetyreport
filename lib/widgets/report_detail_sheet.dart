@@ -796,6 +796,11 @@ class _ReportDetailSheetState extends State<ReportDetailSheet> {
           context,
           error is OfficialIosIdentityPending
               ? error.message
+              // 아이폰이 지원하지 않는 호스트는 다시 눌러도 같으므로 정해진 안내를 그대로 보인다.
+              : (isIosApp &&
+                    error is OfficialIosTransportException &&
+                    error.code == 'unsupported_host')
+              ? error.userMessage
               : '파일을 열지 못했습니다. 다시 시도해 주세요.',
           kind: SrSnackKind.error,
         );

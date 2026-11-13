@@ -18,7 +18,9 @@ import 'package:safetyreport/services/sunwi_service.dart';
 import 'package:safetyreport/services/db_optimize.dart';
 import 'package:safetyreport/services/rating_service.dart';
 import 'package:safetyreport/services/standalone_api_service.dart';
+import 'package:provider/provider.dart';
 import 'package:safetyreport/models/report.dart';
+import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/services/official_session.dart';
 import 'package:safetyreport/widgets/report_detail_sheet.dart';
 
@@ -286,6 +288,49 @@ void main() {
       expect(hasNetworkImage(tester), isFalse);
       expect(find.text('이 파일은 아이폰에서 아직 불러올 수 없어요.'), findsOneWidget);
       expect(tester.takeException(), isNull);
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    },
+  );
+  testWidgets(
+    'iPhone: open-in-other-app on the bare official host shows the unsupported notice',
+    (tester) async {
+      try {
+        await tester.pumpWidget(
+          ChangeNotifierProvider<ReportProvider>(
+            create: (_) => ReportProvider(),
+            child: MaterialApp(
+              home: Scaffold(
+                body: ReportDetailSheet(
+                  report: photoReport(
+                    'https://safetyreport.go.kr/fileDown/a.jpg',
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        for (var i = 0; i < 30; i++) {
+          await tester.pump(const Duration(milliseconds: 10));
+        }
+        final button = find.text('다른 앱으로 열기');
+        await tester.ensureVisible(button.first);
+        await tester.tap(button.first);
+        for (var i = 0; i < 30; i++) {
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        expect(starts, 0);
+        // 아이콘 아래 안내(인라인)와 별개로 눌린 뒤 스낵바에 같은 안내가 보인다.
+        expect(find.byType(SnackBar), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(SnackBar),
+            matching: find.text('이 파일은 아이폰에서 아직 불러올 수 없어요.'),
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('파일을 열지 못했습니다. 다시 시도해 주세요.'), findsNothing);
       } finally {
         debugDefaultTargetPlatformOverride = null;
       }

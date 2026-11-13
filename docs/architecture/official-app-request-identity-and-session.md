@@ -564,3 +564,7 @@ URLSession이 해제한 본문을 전달한다. compressed 응답은 wire Conten
 Android는 바꾸지 않았다. 기본 호스트 첫 요청은 헤더 없이 나가고, 401/403이면 포털 세션의 Authorization·Cookie를 붙여 한 번 다시 요청한다. 아이폰에서 이 재시도를 구현하지 않은 이유는 공식 아이폰 앱이 보낸다고 확인된 요청이 아니기 때문이다.
 
 실계정 E2E 전에 확인할 것: **실제 자료에 기본 호스트 주소가 있는가(건수만 센다), 있다면 공식 아이폰 앱이 그 자료를 어떻게 여는가.** 있다고 확인되면 그때 아이폰 지원 방식을 다시 정한다.
+
+### 승인된 Android 차이에 딸린 로그인 한 번 (2026-11-13)
+
+번호를 수집하기 전에 저장된 Android 옛 세션에는 `member_checked`가 없다. 목록에서 여는 상세(`mySingoDetail`)는 번호가 필요한 요청이라 `_session`이 이 세션을 재사용하지 못하고(`safepeople_api_service.dart:392`, `!requireMemberPhone || old.memberPhoneChecked`) 로그인을 한 번 더 한다. 이 로그인은 응답을 확인했다는 표시(`memberPhoneChecked`, 번호가 없어도 true)를 저장하므로 **사용자당 업데이트 직후 첫 목록 상세에서 한 번뿐**이고, 번호를 확인하지 못하는 계정(로그인 응답에 회원 목록이 없는 원래 모양 등)에서도 상세를 열 때마다 반복되지 않는다. 차량·보완·영상 토큰 재조회·첨부는 번호가 필요하지 않아 이 로그인을 일으키지 않는다. 시험: `safepeople_api_service_test.dart`의 "legacy Android session: one extra login…", "original login response shape…". 위 "Android의 승인된 차이"에 이 로그인 한 번이 포함된다.

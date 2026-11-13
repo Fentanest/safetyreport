@@ -1083,6 +1083,70 @@ void main() {
     );
   });
 
+  // 번호를 확인하지 못하는 계정(로그인 응답에 회원 목록이 없는 원래 모양)에서도
+  // Android는 이전과 같은 요청을 내고, 상세를 열 때마다 로그인이 반복되지 않는다.
+  Future<http.Response?> Function(http.Request) originalShapeLogin() {
+    return (r) async {
+      if (r.url.path == '/api/usr/login') {
+        logins++;
+        return response(
+          {'resCd': '0', 'accessToken': 'native-secret-$logins'},
+          headers: {'set-cookie': 'JSESSIONID=native-cookie-secret; Path=/'},
+        );
+      }
+      return null;
+    };
+  }
+
+  test(
+    'original login response shape: Android sends the earlier empty phone, one login',
+    () async {
+      handler = originalShapeLogin();
+      await StandaloneApiService.fetchReportDetail('SYN1');
+      await StandaloneApiService.fetchReportDetail('SYN1');
+      expect(logins, 1);
+      final details = requests.where((r) => r.url.path.endsWith('mySingoDetail'));
+      expect(details, isNotEmpty);
+      expect(details.map((r) => requestBody(r)['cPhoneNumber']), everyElement(''));
+      expect(
+        requests.where((r) => r.url.path.endsWith('selectVhclSafeReport')),
+        isNotEmpty,
+      );
+    },
+  );
+
+  test(
+    'legacy Android session: one extra login at the first member detail, never repeated',
+    () async {
+      final scope = (await StandaloneAuthService.nativeCredentials())!;
+      Future<void> saveLegacy() => StandaloneAuthService.saveNativeSession(
+        scope,
+        OfficialSession(
+          token: 'native-secret-0',
+          username: 'tester',
+          epoch: '',
+          allCookies: true,
+          expiresAt: now.add(const Duration(hours: 1)).millisecondsSinceEpoch,
+          cookies: const {},
+        ),
+      );
+      // 1) 번호가 확인되는 계정: 첫 상세에서 로그인 1회, 이후 0회.
+      await saveLegacy();
+      await StandaloneApiService.fetchReportDetail('SYN1');
+      await StandaloneApiService.fetchReportDetail('SYN1');
+      await StandaloneApiService.fetchReportDetail('SYN1');
+      expect(logins, 1);
+      // 2) 번호를 확인하지 못하는 계정: 마찬가지로 1회, 상세를 열 때마다 반복되지 않는다.
+      logins = 0;
+      handler = originalShapeLogin();
+      await saveLegacy();
+      await StandaloneApiService.fetchReportDetail('SYN1');
+      await StandaloneApiService.fetchReportDetail('SYN1');
+      await StandaloneApiService.fetchReportDetail('SYN1');
+      expect(logins, 1);
+    },
+  );
+
   test(
     'supplement and vehicle keep explicit empty phone with collected member',
     () async {
