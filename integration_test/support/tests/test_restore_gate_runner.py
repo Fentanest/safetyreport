@@ -1,0 +1,132 @@
+import importlib.util
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+SUPPORT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SUPPORT))
+import restore_gate_runner as gate
+
+PKG = 'com.fentanest.mysafetyreport.restoregate'
+REQUEST = {'run': 'a' * 32, 'phase': 'suite'}
+
+
+def line(event='start', pid=777, request=REQUEST, **extra):
+    return '11-13 12:34:56.123 %5d %5d I flutter : SR_GATE %s' % (
+        pid, pid, json.dumps({**request, 'pid': pid, 'event': event, **extra}))
+
+
+class LogContractTest(unittest.TestCase):
+    def test_success_needs_same_nonce_phase_and_target_process(self):
+        for request, pid in (({**REQUEST, 'run': 'b' * 32}, 777),
+                             ({**REQUEST, 'phase': 'trace'}, 777), (REQUEST, 888)):
+            body = line() + '\n' + line('done', pid, request)
+            self.assertEqual(gate.classify(body, REQUEST, {777}, set())[0], 'waiting')
+        self.assertEqual(gate.classify(line() + '\n' + line('done'), REQUEST, {777}, set())[0], 'done')
+        self.assertEqual(gate.classify(line('done'), REQUEST, {777}, set())[0], 'waiting')
+
+    def test_failure_wins_over_other_process_or_own_success(self):
+        for body in (line() + '\n' + line('failed') + '\n' + line('done', 888),
+                     line() + '\n' + line('done') + '\n' + line('failed'),
+                     line() + '\n' + line('log', message='FAIL data lost')):
+            self.assertEqual(gate.classify(body, REQUEST, {777}, set())[0], 'failed')
+
+    def test_forged_pid_and_bare_flutter_success_cannot_pass(self):
+        body = line() + '\nAll tests passed!\n' + line('done').replace('"pid": 777', '"pid": 888')
+        self.assertEqual(gate.classify(body, REQUEST, {777}, set())[0], 'waiting')
+
+    def test_kill_requires_checkpoint_and_actual_death(self):
+        request = {**REQUEST, 'phase': 'kill:after-copy:exchange-good:1'}
+        marker = {**request, 'pid': 777, 'point': 'after-copy', 'path': '/db.exchange-good-x', 'nth': 1}
+        event = {**request, 'pid': 777, 'event': 'kill-reached', 'marker': marker}
+        body = line(request=request) + '\n' + line('kill-reached', request=request, marker=marker)
+        self.assertEqual(gate.classify(body, request, {777}, set())[0], 'waiting')
+        self.assertEqual(gate.classify(line(request=request), request, {777}, {777})[0], 'failed')
+        self.assertEqual(gate.classify(body, request, {777}, {777})[0], 'killed')
+        self.assertEqual(gate.validate_kill(marker, request, event), marker)
+        for change in ({'run': 'old'}, {'phase': 'kill:other:exchange-good:1'}, {'pid': 888},
+                       {'point': 'other'}, {'nth': 2}, {'path': '/wrong-file'}):
+            with self.assertRaises(ValueError):
+                gate.validate_kill({**marker, **change}, request, event)
+        self.assertEqual(gate.classify(line(request=request) + '\n' + line('done', request=request), request, {777}, set())[0], 'failed')
+
+
+class FakeDevice:
+    package = PKG
+    serial = 'NO_DEVICE_STUB'
+
+    def __init__(self, mode):
+        self.mode = mode
+        self.files = {}
+        self.stops = 0
+        self.probes = 0
+
+    def stop(self):
+        self.stops += 1
+
+    def private_read(self, name):
+        return json.dumps(self.files[name])
+
+    def private_write(self, name, value):
+        self.files[name] = value
+
+    def shell(self, *args, **kwargs):
+        request = self.files.get('sr_gate_request.json', REQUEST)
+        if args[0] == 'pm':
+            return 'Success'
+        if args[0] == 'date':
+            return '11-13 12:34:56.000'
+        if args[0] == 'pidof':
+            return '777'
+        if args[0] == 'sh':
+            self.probes += 1
+            return 'dead' if self.mode == 'killed' else 'alive'
+        if args[0] == 'logcat':
+            start = line(request=request)
+            if self.mode == 'timeout':
+                return start
+            if self.mode in ('killed', 'survived'):
+                marker = {**request, 'pid': 777, 'point': 'after-copy', 'path': '/db.exchange-good-x', 'nth': 1}
+                self.files['sr_gate_killed'] = marker
+                return start + '\n' + line('kill-reached', request=request, marker=marker)
+            if self.mode == 'foreign':
+                return start + '\n' + line('failed', request=request) + '\n' + line('done', 888, request)
+            return start + '\n' + line('done', request=request)
+        return ''
+
+
+class RunnerContractTest(unittest.TestCase):
+    def test_done_failed_timeout_propagate_exit_status(self):
+        for mode, code in (('done', 0), ('foreign', 1), ('timeout', 1)):
+            with tempfile.TemporaryDirectory() as out, patch.object(gate.time, 'sleep'):
+                self.assertEqual(gate.run_phase(FakeDevice(mode), 'suite', out, 0.01, True), code)
+
+    def test_only_observed_death_writes_receipt_and_cleanup_is_not_evidence(self):
+        for mode, code in (('killed', 0), ('survived', 1)):
+            with tempfile.TemporaryDirectory() as out, patch.object(gate.time, 'sleep'):
+                device = FakeDevice(mode)
+                self.assertEqual(gate.run_phase(device, 'kill:after-copy:exchange-good:1', out, 0.01, True), code)
+                self.assertEqual((Path(out) / f'kill-{PKG}.json').exists(), mode == 'killed')
+                self.assertGreater(device.probes, 0)
+                self.assertEqual(device.stops, 2)
+
+    def test_verify_requires_receipt_before_touching_device(self):
+        with tempfile.TemporaryDirectory() as out:
+            device = FakeDevice('done')
+            with self.assertRaises(FileNotFoundError):
+                gate.run_phase(device, 'verify', out, 1, False)
+            self.assertEqual(device.stops, 0)
+
+    def test_invalid_phase_or_clear_contract_never_touches_device(self):
+        for phase, clear in [('suite;bad', True), ('kill:x:y:0', True), ('verify', True), ('suite', False)]:
+            device = FakeDevice('done')
+            with self.assertRaises(ValueError):
+                gate.run_phase(device, phase, '/not-used', 1, clear)
+            self.assertEqual(device.stops, 0)
+
+
+if __name__ == '__main__':
+    unittest.main()

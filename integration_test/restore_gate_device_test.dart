@@ -10,12 +10,12 @@
 // Product code used as-is: BundledSqlite (Android SQLite engine), exportBackup,
 // DbExportLocation.stage/publish, PrivateFiles.preparedImportsDirectory +
 // DatabaseFiles.copy (what the settings screen does with a picked file),
-// detectDbKind, replaceFromBackup (snapshot -> owner check -> 17->18 upgrade ->
+// detectDbKind, replaceFromBackup (snapshot -> owner check -> 17->18->19 upgrade ->
 // integrity check -> community dataset rotation -> exchange journal -> publish),
 // and LocalDbService.db (startup recovery of an interrupted exchange).
 //
-// Phase: the file `<app support>/sr_gate_phase` (written by the host script via
-// run-as) or --dart-define=SR_GATE_PHASE=...; default `suite`.
+// Phase and fresh run nonce: `<app support>/sr_gate_request.json`, written by
+// the host runner via run-as. See docs/testing/restore-gate-device.md.
 //   suite                   all non-kill checks (main round trip, a, c, d)
 //   trace                   one restore, logs every file-storage step
 //   kill:<point>:<substr>:<n>  restore, SIGKILL at the n-th <point> on a path
@@ -24,6 +24,7 @@
 //   verify                  next launch after a kill: startup recovery, then
 //                           state must be exactly the old or the new state
 // Results are logged as single `SR_GATE ...` lines (logcat tag flutter).
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -49,16 +50,21 @@ import 'package:safetyreport/services/sqlite_connection.dart';
 import 'support/restore_gate_v264_schema.dart';
 import 'support/restore_gate_data.dart';
 import 'support/restore_gate_seed.dart';
+import 'support/restore_gate_protocol.dart';
 
 const _kakao = '910001'; // synthetic Kakao member number (same as host tests)
 const _reports = 400;
-const _phaseFile = 'sr_gate_phase';
+const _requestFile = 'sr_gate_request.json';
+late Map<String, dynamic> _request;
+late String _runPhase;
 const _stateFile = 'sr_gate_state.json';
 const _backupFile = 'sr_gate_backup.db';
 
 void _log(String line) {
   // ignore: avoid_print
-  print('SR_GATE $line');
+  print(
+    'SR_GATE ${jsonEncode({..._identity, 'event': 'log', 'message': line})}',
+  );
 }
 
 late String _dataRoot; // /data/user/0/<pkg>
@@ -72,7 +78,15 @@ String _rel(String path) {
   return r.replaceAll(RegExp(r'\d{10,}'), '<n>');
 }
 
-// ── value encoding / snapshots ─────────────────────────────────────────────
+Map<String, Object?> get _identity => {
+  'run': _request['run'],
+  'phase': _runPhase,
+  'pid': pid,
+};
+void _event(String event, [Map<String, Object?> fields = const {}]) {
+  // ignore: avoid_print
+  print('SR_GATE ${jsonEncode({..._identity, 'event': event, ...fields})}');
+}
 
 // ── synthetic data ─────────────────────────────────────────────────────────
 
@@ -188,9 +202,14 @@ Future<void> _boot({bool clean = false}) async {
 }
 
 Future<String> _phase() async {
-  final f = File(p.join((await _support()).path, _phaseFile));
-  if (await f.exists()) return (await f.readAsString()).trim();
-  return const String.fromEnvironment('SR_GATE_PHASE', defaultValue: 'suite');
+  final f = File(p.join((await _support()).path, _requestFile));
+  _request = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
+  if (_request['run'] is! String ||
+      !RegExp(r'^[0-9a-f]{32}$').hasMatch(_request['run'] as String)) {
+    throw StateError('missing/invalid host run nonce');
+  }
+  _runPhase = _request['phase'] as String;
+  return _runPhase;
 }
 
 /// What the settings screen does with a picked file: copy into
@@ -245,25 +264,36 @@ Future<String> _datasetId() async =>
 // ── test ───────────────────────────────────────────────────────────────────
 
 void main() {
-  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  // A body returning is not the framework's final result (teardown may fail).
+  unawaited(
+    binding.allTestsPassed.future.then((passed) {
+      _event(passed ? 'done' : 'failed');
+    }),
+  );
 
   testWidgets('GATE-RESTORE-DEVICE', (tester) async {
     final phase = await _phase();
-    _log('phase $phase pid $pid');
-    if (phase == 'suite') {
-      await _suite();
-    } else if (phase == 'trace') {
-      await _trace();
-    } else if (phase.startsWith('kill:')) {
-      await _kill(phase);
-    } else if (phase == 'idle') {
-      _log('idle (a relaunch after a kill does nothing)');
-    } else if (phase == 'verify') {
-      await _verify();
-    } else {
-      fail('unknown phase $phase');
+    _event('start');
+    try {
+      if (phase == 'suite') {
+        await _suite();
+      } else if (phase == 'trace') {
+        await _trace();
+      } else if (phase.startsWith('kill:')) {
+        await _kill(phase);
+      } else if (phase == 'idle') {
+        _log('idle (a relaunch after a kill does nothing)');
+      } else if (phase == 'verify') {
+        await _verify();
+      } else {
+        fail('unknown phase $phase');
+      }
+      _event('body-done');
+    } catch (error) {
+      _event('failed', {'message': shortenGateValue('$error')});
+      rethrow;
     }
-    _log('phase-done $phase');
   }, timeout: const Timeout(Duration(minutes: 40)));
 }
 
@@ -613,7 +643,12 @@ Future<(String, Snap, Snap)> _prepareKillState() async {
   await LocalDbService.closeDb();
   final dataset = await _datasetId();
   await File(p.join((await _support()).path, _stateFile)).writeAsString(
-    jsonEncode({'A': a.digest(), 'M': m.digest(), 'dataset': dataset}),
+    jsonEncode({
+      ..._identity,
+      'A': a.digest(),
+      'M': m.digest(),
+      'dataset': dataset,
+    }),
     flush: true,
   );
   return (backup, a, m);
@@ -646,47 +681,60 @@ Future<void> _trace() async {
   expect(_failures, isEmpty);
 }
 
-Future<void> _kill(String spec) async {
-  final parts = spec.split(':');
-  final point = parts[1], sub = parts[2], nth = int.parse(parts[3]);
-  final (backup, _, _) = await _prepareKillState();
-  await _setIdle(); // if Android relaunches the activity, do not re-seed
-  var seen = 0;
+Future<void> _kill(String phase) async {
+  final spec = GateKillSpec.parse(phase);
   final marker = File(p.join((await _support()).path, 'sr_gate_killed'));
-  DatabaseFiles.faultForTest = (pt, path) {
-    if (pt != point || !_rel(path).contains(sub)) return;
+  if (await marker.exists()) await marker.delete();
+  final (backup, _, _) = await _prepareKillState();
+  await _setIdle(); // a system relaunch must not seed or claim kill success
+  var seen = 0;
+  DatabaseFiles.faultForTest = (point, path) {
+    if (point != spec.point || !_rel(path).contains(spec.pathPart)) return;
     seen++;
-    if (seen != nth) return;
-    marker.writeAsStringSync('$pt ${_rel(path)} #$seen', flush: true);
-    _log('KILL at $pt ${_rel(path)} #$seen');
-    Process.killPid(pid, ProcessSignal.sigkill);
+    if (seen != spec.nth) return;
+    final reached = {
+      ..._identity,
+      'point': point,
+      'path': _rel(path),
+      'nth': seen,
+    };
+    marker.writeAsStringSync(jsonEncode(reached), flush: true);
+    _event('kill-reached', {'marker': reached});
+    if (!Process.killPid(pid, ProcessSignal.sigkill)) {
+      throw StateError('SIGKILL was rejected');
+    }
     sleep(const Duration(seconds: 5));
+    throw StateError('NOKILL: process survived SIGKILL');
   };
   try {
-    await _restoreLikeSettings(backup);
-    _log('NOKILL restore finished; step seen $seen times');
-  } catch (e) {
-    _log('NOKILL restore threw: ${shortenGateValue('$e')}');
+    await requireGateInterruption(() => _restoreLikeSettings(backup));
   } finally {
     DatabaseFiles.faultForTest = null;
   }
 }
 
-Future<void> _setIdle() async => File(
-  p.join((await _support()).path, _phaseFile),
-).writeAsString('idle', flush: true);
+Future<void> _setIdle() async =>
+    File(p.join((await _support()).path, _requestFile)).writeAsString(
+      jsonEncode({'run': _request['run'], 'phase': 'idle'}),
+      flush: true,
+    );
 
 Future<void> _verify() async {
   await _boot();
   await _setIdle();
   final support = (await _support()).path;
   final killed = File(p.join(support, 'sr_gate_killed'));
-  _log(
-    'verify killed-at ${await killed.exists() ? await killed.readAsString() : 'none'}',
-  );
-  await _logTree('after-kill-before-open');
   final state =
       jsonDecode(await File(p.join(support, _stateFile)).readAsString()) as Map;
+  final marker = jsonDecode(await killed.readAsString()) as Map;
+  requireGateKillEvidence(
+    request: _request,
+    state: state,
+    marker: marker,
+    verifyPid: pid,
+  );
+  _log('verify confirmed kill ${jsonEncode(marker)}');
+  await _logTree('after-kill-before-open');
   Snap? s;
   Object? openError;
   try {
@@ -700,9 +748,8 @@ Future<void> _verify() async {
     '${openError ?? ''}',
   );
   if (s != null) {
-    final dg = jsonEncode(s.digest()['tables']);
-    final isA = dg == jsonEncode((state['A'] as Map)['tables']);
-    final isM = dg == jsonEncode((state['M'] as Map)['tables']);
+    final isA = matchesGateState(state['A'] as Map, s);
+    final isM = matchesGateState(state['M'] as Map, s);
     final dataset = await _datasetId();
     final rotated = dataset != state['dataset'];
     _log(
@@ -735,9 +782,7 @@ Future<void> _verify() async {
     _check('verify restore again works', again == null, '${again ?? ''}');
     if (again == null) {
       final r = await _liveSnap();
-      final ok =
-          jsonEncode(r.digest()['tables']) ==
-          jsonEncode((state['A'] as Map)['tables']);
+      final ok = matchesGateState(state['A'] as Map, r);
       _check('verify restore again == A', ok);
     }
     await LocalDbService.closeDb();
