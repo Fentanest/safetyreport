@@ -33,6 +33,8 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         detached = false
         app = binding.applicationContext
+        // Complete the process's orphan sweep before any channel can reply.
+        StartupPartCleanup.process.ensure(app)
         channel = MethodChannel(binding.binaryMessenger, "com.fentanest.app_file_storage/files")
         databaseChannels.add(channel)
         // ENGINE-ORPHAN B1: the engine's own BinaryMessenger object proves which control attachment this owner is.
