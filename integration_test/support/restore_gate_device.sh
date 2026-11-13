@@ -26,6 +26,11 @@ cmd=$1; shift
 case "$cmd" in
   install)
     apk=$1 pkg=$2; guard "$pkg"
+    [ -f "$apk" ] || { echo "APK does not exist: $apk" >&2; exit 2; }
+    analyzer=${SR_GATE_APKANALYZER:-${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Android/Sdk}}/cmdline-tools/latest/bin/apkanalyzer}
+    actual=$("$analyzer" manifest application-id "$apk")
+    guard "$actual"
+    [ "$actual" = "$pkg" ] || { echo "APK applicationId differs from requested test package" >&2; exit 2; }
     a install -r -t "$apk"
     ;;
   uninstall)
