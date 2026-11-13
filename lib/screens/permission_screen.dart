@@ -341,7 +341,11 @@ class _PermissionScreenState extends State<PermissionScreen>
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    _allGranted
+                    PermissionService.isIOS
+                        ? (_allGranted
+                              ? '동기화 결과를 알림으로 받을 수 있도록 권한을 허용했어요.'
+                              : '알림 표시 권한이 꺼져 있어 동기화 결과 알림을 받을 수 없어요.')
+                        : _allGranted
                         ? '필수 권한이 모두 허용됐어요. 알림 자동 처리가 켜집니다.'
                         : '허용되지 않은 권한이 있어 알림 자동 처리가 제한될 수 있어요.',
                     style: TextStyle(
