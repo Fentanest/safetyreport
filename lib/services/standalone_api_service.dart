@@ -1,3 +1,4 @@
+import 'official_ios_failure.dart';
 import 'safepeople_client_identity.dart';
 import 'official_ios_transport.dart';
 import 'app_platform_capabilities.dart';
@@ -562,7 +563,7 @@ class StandaloneApiService {
       } on OfficialRateLimitedException {
         rethrow; // 중지·마감으로 기다림이 끊긴 것 — 네트워크 오류로 바꾸지 않는다.
       } catch (error) {
-        if (isIosApp && error is OfficialIosTransportException) rethrow;
+        if (isOfficialIosFailure(error)) rethrow;
         debugPrint('[official_api] status=none retry=1 format=none');
         throw const OfficialNetworkException();
       }
@@ -865,7 +866,7 @@ class StandaloneApiService {
         exists: true,
       );
     } catch (error) {
-      if (isIosApp && error is OfficialIosTransportException) rethrow;
+      if (isOfficialIosFailure(error)) rethrow;
       return (score: null, cause: '', confirmed: false, exists: false);
     }
   }
@@ -874,7 +875,7 @@ class StandaloneApiService {
     try {
       await _getPublicWithRetry(Uri.parse(_base));
     } catch (error) {
-      if (isIosApp && error is OfficialIosTransportException) rethrow;
+      if (isOfficialIosFailure(error)) rethrow;
     }
   }
 

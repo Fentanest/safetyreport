@@ -1,3 +1,4 @@
+import 'official_ios_failure.dart';
 import 'safepeople_client_identity.dart';
 import 'official_ios_transport.dart';
 import 'app_platform_capabilities.dart';
@@ -199,7 +200,7 @@ class SunwiService {
       final items = await _fetchStats(client, request, targetYyyymm);
       return _SunwiRegionResponse(request: request, items: items);
     } catch (error) {
-      if (isIosApp && error is OfficialIosTransportException) rethrow;
+      if (isOfficialIosFailure(error)) rethrow;
       return _SunwiRegionResponse(request: request, items: null);
     }
   }

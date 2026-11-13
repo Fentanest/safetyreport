@@ -1,3 +1,4 @@
+import 'official_ios_failure.dart';
 import 'app_platform_capabilities.dart';
 import '../community/notify/user_action_notifier.dart';
 import 'server_error_message.dart';
@@ -272,7 +273,7 @@ class StandaloneAuthService {
           break;
         } catch (e) {
           checkCurrent();
-          if (e is OfficialIosTransportException) rethrow;
+          if (isOfficialIosFailure(e)) rethrow;
           await client.closeAndWait();
           _activeClients.remove(client);
           client = _newClient();
@@ -353,7 +354,7 @@ class StandaloneAuthService {
           break;
         } catch (e) {
           checkCurrent();
-          if (e is OfficialIosTransportException) rethrow;
+          if (isOfficialIosFailure(e)) rethrow;
           await client.closeAndWait();
           _activeClients.remove(client);
           client = _newClient();
@@ -465,7 +466,9 @@ class StandaloneAuthService {
       rethrow;
     } on AuthTemporarilyUnavailableException {
       rethrow;
-    } catch (_) {
+    } catch (e) {
+      // 아이폰의 공식 연결 실패(전송 오류·지원 대기)는 종류와 정해진 안내를 잃지 않게 그대로 올린다.
+      if (isOfficialIosFailure(e)) rethrow;
       throw const AuthTemporarilyUnavailableException(
         '안전신문고 로그인을 확인하지 못했어요. 잠시 후 다시 시도해 주세요.',
       );
@@ -582,7 +585,7 @@ class StandaloneAuthService {
       );
       return token;
     } catch (e) {
-      if (e is OfficialIosTransportException) rethrow;
+      if (isOfficialIosFailure(e)) rethrow;
       debugPrint('[auth] portal_refresh_failed ${e.runtimeType}');
       return null;
     } finally {
@@ -904,12 +907,27 @@ class StandaloneAuthService {
     Duration interval = const Duration(minutes: 55),
   }) {
     if (_keepAliveTimer?.isActive ?? false) return;
-    () async {
-      await refreshSessionIfNeeded();
-    }();
-    _keepAliveTimer = Timer.periodic(interval, (_) async {
-      await refreshSessionIfNeeded(force: true);
-    });
+    unawaited(_keepAliveTick());
+    _keepAliveTimer = Timer.periodic(
+      interval,
+      (_) => unawaited(_keepAliveTick(force: true)),
+    );
+  }
+
+  /// 갱신 한 번. 아이폰의 공식 연결 실패(전송 오류·지원 대기)는 받는 곳이 없는 Future에서 사라지지 않게
+  /// 마지막 로그인 결과(설정의 계정 상태)에 정해진 안내로 남긴다. 그 밖의 오류는 이전과 같이 그대로 올린다.
+  static Future<void> _keepAliveTick({bool force = false}) async {
+    try {
+      await refreshSessionIfNeeded(force: force);
+    } catch (e) {
+      if (!isOfficialIosFailure(e)) rethrow;
+      await _recordResult(
+        ReloginResult(
+          ReloginOutcome.transient,
+          message: officialFailureMessage(e, fallback: ''),
+        ),
+      );
+    }
   }
 
   static void stopKeepAlive() {
@@ -1029,7 +1047,7 @@ class StandaloneAuthService {
           httpStatus: e.httpStatus,
         );
       } catch (e) {
-        if (isIosApp && e is OfficialIosTransportException) rethrow;
+        if (isOfficialIosFailure(e)) rethrow;
         lastError = e;
         if (attempt < 2) await Future.delayed(transientRetryDelay);
       }

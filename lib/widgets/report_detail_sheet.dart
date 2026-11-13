@@ -10,6 +10,7 @@ import '../utils/report_display_text.dart';
 import '../services/attachment_policy.dart';
 import '../services/attachment_cache.dart';
 import 'dart:async';
+import '../services/official_ios_failure.dart';
 import 'package:flutter/foundation.dart'
     show ValueListenable, visibleForTesting;
 import 'package:flutter/material.dart';
@@ -794,13 +795,10 @@ class _ReportDetailSheetState extends State<ReportDetailSheet> {
         // 네트워크 예외에는 일시적인 영상 자격 주소가 포함될 수 있다.
         showSrSnack(
           context,
-          error is OfficialIosIdentityPending
-              ? error.message
-              // 아이폰이 지원하지 않는 호스트는 다시 눌러도 같으므로 정해진 안내를 그대로 보인다.
-              : (isIosApp &&
-                    error is OfficialIosTransportException &&
-                    error.code == 'unsupported_host')
-              ? error.userMessage
+          // 아이폰의 공식 연결 실패는 종류별로 정해진 안내를 그대로 보인다(주소·토큰이 섞일 수 있는
+          // 오류 원문은 쓰지 않는다). Android와 그 밖의 오류는 기존 문구다.
+          isOfficialIosFailure(error)
+              ? officialFailureMessage(error, fallback: '')
               : '파일을 열지 못했습니다. 다시 시도해 주세요.',
           kind: SrSnackKind.error,
         );
@@ -1526,17 +1524,23 @@ class _RetryableImageState extends State<_RetryableImage> {
       _authRetried = false; // 첫 요청은 저장 쿠키로, 401/403 이면 세션을 새로 받아 한 번 더 읽는다.
       if (mounted) setState(() => _headersReady = true);
     } catch (error) {
-      if (mounted) {
-        setState(() {
-          if (error is OfficialIosIdentityPending) _supportWait = error.message;
-          if (isIosApp && error is UserFacingError) {
-            _supportWait = error.userMessage;
-          }
-          _failed = true;
-          _headersReady = true;
-        });
-      }
+      _setFailure(error);
     }
+  }
+
+  /// 사진을 끝내 못 불러온 상태로 바꾼다. 준비·인증 재조회 두 경로가 같은 곳을 지나
+  /// 아이폰의 정해진 안내(`_supportWait`)가 어느 경로에서도 사라지지 않는다.
+  void _setFailure(Object error) {
+    if (!mounted) return;
+    setState(() {
+      if (error is OfficialIosIdentityPending) _supportWait = error.message;
+      if (isIosApp && error is UserFacingError) {
+        _supportWait = error.userMessage;
+      }
+      _failed = true;
+      _retrying = false;
+      _headersReady = true;
+    });
   }
 
   @override
@@ -1569,7 +1573,13 @@ class _RetryableImageState extends State<_RetryableImage> {
           });
           return;
         }
-      } catch (_) {}
+      } catch (error) {
+        // 아이폰의 공식 연결 실패는 원래의 401/403으로 덮지 않고 그 안내를 보이며 멈춘다(재시도 없음).
+        if (isOfficialIosFailure(error)) {
+          _setFailure(error);
+          return;
+        }
+      }
       if (!mounted) return;
       _retrying = false;
     }
