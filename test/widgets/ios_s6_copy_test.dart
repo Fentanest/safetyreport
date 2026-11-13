@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/permission_screen.dart';
 import 'package:safetyreport/screens/setup_screen.dart';
+import 'package:safetyreport/screens/work_log_screen.dart';
 import 'package:safetyreport/services/app_store_links.dart';
 import 'package:safetyreport/services/permission_service.dart';
 import 'package:safetyreport/services/official_ios_transport.dart';
@@ -168,6 +169,27 @@ void main() {
       );
     });
   }
+  testWidgets(
+    'iOS work log explicitly unsupported without calling Android channel',
+    (tester) async {
+      PermissionService.platformOverrideForTest = TargetPlatform.iOS;
+      var ownerReads = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: WorkLogScreen(
+            owner: () async {
+              ownerReads++;
+              return 'synthetic';
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('이 기기에서는 작동 기록을 아직 지원하지 않아요.'), findsOneWidget);
+      expect(find.textContaining('최근 14일'), findsNothing);
+      expect(ownerReads, 0);
+    },
+  );
   test('unsupported file guidance fits iPhone and iPad', () {
     expect(
       const OfficialIosTransportException('unsupported_host').userMessage,

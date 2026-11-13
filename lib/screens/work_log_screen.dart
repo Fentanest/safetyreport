@@ -8,6 +8,7 @@ import 'package:share_plus/share_plus.dart';
 
 import '../services/community_auth_service.dart';
 import '../services/work_log.dart';
+import '../services/permission_service.dart';
 
 class WorkLogScreen extends StatefulWidget {
   const WorkLogScreen({super.key, this.owner});
@@ -47,6 +48,7 @@ class _WorkLogScreenState extends State<WorkLogScreen>
   }
 
   Future<void> _reload() async {
+    if (PermissionService.isIOS) return;
     final generation = ++_generation;
     final previousDate = _date;
     setState(() {
@@ -179,117 +181,140 @@ class _WorkLogScreenState extends State<WorkLogScreen>
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: const Text('작업 로그'),
-      actions: [
-        IconButton(
-          onPressed: _busy || _date == null ? null : _export,
-          icon: const Icon(Icons.ios_share),
-          tooltip: '선택 날짜·종류 내보내기',
-        ),
-      ],
-    ),
-    body: Column(
-      children: [
-        const Padding(
-          padding: EdgeInsets.all(16),
-          child: Text(
-            '휴대폰에 최근 14일 치, 최대 20MB까지 보관해요. 현재 계정에서 고른 날짜·종류만 파일로 내보내요.',
+  Widget build(BuildContext context) => PermissionService.isIOS
+      ? Scaffold(
+          appBar: AppBar(title: const Text('작업 로그')),
+          body: const Center(
+            child: Padding(
+              padding: EdgeInsets.all(20),
+              child: Text('이 기기에서는 작동 기록을 아직 지원하지 않아요.'),
+            ),
           ),
-        ),
-        if (_owner == null && !_busy)
-          const Padding(
-            padding: EdgeInsets.all(16),
-            child: Text('커뮤니티에 로그인하면 이 계정의 작업 로그가 보여요.'),
+        )
+      : Scaffold(
+          appBar: AppBar(
+            title: const Text('작업 로그'),
+            actions: [
+              IconButton(
+                onPressed: _busy || _date == null ? null : _export,
+                icon: const Icon(Icons.ios_share),
+                tooltip: '선택 날짜·종류 내보내기',
+              ),
+            ],
           ),
-        if (_dates.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                DropdownButton<String>(
-                  isExpanded: true,
-                  value: _date,
-                  items: _dates
-                      .map((d) => DropdownMenuItem(value: d, child: Text(d)))
-                      .toList(),
-                  onChanged: (v) {
-                    setState(() => _date = v);
-                    _loadRows(reset: true);
-                  },
+          body: Column(
+            children: [
+              const Padding(
+                padding: EdgeInsets.all(16),
+                child: Text(
+                  '휴대폰에 최근 14일 치, 최대 20MB까지 보관해요. 현재 계정에서 고른 날짜·종류만 파일로 내보내요.',
                 ),
-                DropdownButton<String>(
-                  isExpanded: true,
-                  value: _category ?? 'all',
-                  items: [
-                    const DropdownMenuItem(value: 'all', child: Text('모든 종류')),
-                    for (final c in WorkCategory.values)
-                      DropdownMenuItem(
-                        value: c.name,
-                        child: Text(_labels['categories:${c.name}'] ?? c.name),
+              ),
+              if (_owner == null && !_busy)
+                const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Text('커뮤니티에 로그인하면 이 계정의 작업 로그가 보여요.'),
+                ),
+              if (_dates.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      DropdownButton<String>(
+                        isExpanded: true,
+                        value: _date,
+                        items: _dates
+                            .map(
+                              (d) => DropdownMenuItem(value: d, child: Text(d)),
+                            )
+                            .toList(),
+                        onChanged: (v) {
+                          setState(() => _date = v);
+                          _loadRows(reset: true);
+                        },
                       ),
-                  ],
-                  onChanged: (v) {
-                    setState(() => _category = v == 'all' ? null : v);
-                    _loadRows(reset: true);
+                      DropdownButton<String>(
+                        isExpanded: true,
+                        value: _category ?? 'all',
+                        items: [
+                          const DropdownMenuItem(
+                            value: 'all',
+                            child: Text('모든 종류'),
+                          ),
+                          for (final c in WorkCategory.values)
+                            DropdownMenuItem(
+                              value: c.name,
+                              child: Text(
+                                _labels['categories:${c.name}'] ?? c.name,
+                              ),
+                            ),
+                        ],
+                        onChanged: (v) {
+                          setState(() => _category = v == 'all' ? null : v);
+                          _loadRows(reset: true);
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              if (_busy) const LinearProgressIndicator(),
+              if (_error != null)
+                Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Text(
+                    _error!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ),
+              if (_owner != null && !_busy && _dates.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Text('아직 작업 로그가 없어요.'),
+                ),
+              Expanded(
+                child: ListView.builder(
+                  itemCount: _rows.length + (_more ? 1 : 0),
+                  itemBuilder: (context, index) {
+                    if (index == _rows.length) {
+                      return TextButton(
+                        onPressed: () => _loadRows(reset: false),
+                        child: const Text('더 보기'),
+                      );
+                    }
+                    final row = _rows[index];
+                    final code = row['result_code'] as String;
+                    final failed = [
+                      'request_failed',
+                      'bootstrap_failed',
+                      'invalid_payload',
+                      'ack_conflict',
+                      'stream_conflict',
+                      'interrupted',
+                    ].contains(code);
+                    return ListTile(
+                      leading: Icon(
+                        failed
+                            ? Icons.error_outline
+                            : Icons.description_outlined,
+                        color: failed
+                            ? Theme.of(context).colorScheme.error
+                            : null,
+                      ),
+                      title: Text(
+                        '${_labels['categories:${row['category']}'] ?? row['category']} · ${_labels['result_codes:$code'] ?? code}',
+                      ),
+                      subtitle: Text(
+                        '${_time(row['occurred_at_client'])} · ${_labels['stages:${row['stage']}'] ?? row['stage']}\n${_counts(row['counts'])}',
+                      ),
+                      isThreeLine: true,
+                    );
                   },
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
-        if (_busy) const LinearProgressIndicator(),
-        if (_error != null)
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: Text(
-              _error!,
-              style: TextStyle(color: Theme.of(context).colorScheme.error),
-            ),
-          ),
-        if (_owner != null && !_busy && _dates.isEmpty)
-          const Padding(
-            padding: EdgeInsets.all(16),
-            child: Text('아직 작업 로그가 없어요.'),
-          ),
-        Expanded(
-          child: ListView.builder(
-            itemCount: _rows.length + (_more ? 1 : 0),
-            itemBuilder: (context, index) {
-              if (index == _rows.length) {
-                return TextButton(
-                  onPressed: () => _loadRows(reset: false),
-                  child: const Text('더 보기'),
-                );
-              }
-              final row = _rows[index];
-              final code = row['result_code'] as String;
-              final failed = [
-                'request_failed',
-                'bootstrap_failed',
-                'invalid_payload',
-                'ack_conflict',
-                'stream_conflict',
-                'interrupted',
-              ].contains(code);
-              return ListTile(
-                leading: Icon(
-                  failed ? Icons.error_outline : Icons.description_outlined,
-                  color: failed ? Theme.of(context).colorScheme.error : null,
-                ),
-                title: Text(
-                  '${_labels['categories:${row['category']}'] ?? row['category']} · ${_labels['result_codes:$code'] ?? code}',
-                ),
-                subtitle: Text(
-                  '${_time(row['occurred_at_client'])} · ${_labels['stages:${row['stage']}'] ?? row['stage']}\n${_counts(row['counts'])}',
-                ),
-                isThreeLine: true,
-              );
-            },
-          ),
-        ),
-      ],
-    ),
-  );
+        );
 }
