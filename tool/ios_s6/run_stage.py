@@ -153,10 +153,11 @@ def simulator():
             if complete.exists():
                 break
             time.sleep(.5)
-        assert len(captured) == (3 if EXTRA else 6), captured
         proof = json.loads(complete.read_text())
-        assert proof['errors'] == [], proof
         proof['frames'] = frames
+        (OUT / f'{REQUESTED}-proof.json').write_text(json.dumps(proof, ensure_ascii=False, indent=2) + '\n')
+        assert proof['errors'] == [], proof
+        assert len(captured) == (3 if EXTRA else 6), captured
         assert proof['platform'] == 'iOS', proof
         assert proof['model'] == read('xcrun', 'simctl', 'getenv', sim, 'SIMULATOR_MODEL_IDENTIFIER'), proof
         assert proof['os'].startswith('iOS '), proof

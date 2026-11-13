@@ -47,7 +47,7 @@ void main() async {
           : [DeviceOrientation.portraitUp],
     );
     runApp(
-      ChangeNotifierProvider(
+      ChangeNotifierProvider<ReportProvider>(
         create: (_) => _DemoProvider(),
         child: MaterialApp(
           navigatorKey: nav,
