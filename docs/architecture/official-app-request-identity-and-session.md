@@ -568,3 +568,16 @@ Android는 바꾸지 않았다. 기본 호스트 첫 요청은 헤더 없이 나
 ### 승인된 Android 차이에 딸린 로그인 한 번 (2026-11-13)
 
 번호를 수집하기 전에 저장된 Android 옛 세션에는 `member_checked`가 없다. 목록에서 여는 상세(`mySingoDetail`)는 번호가 필요한 요청이라 `_session`이 이 세션을 재사용하지 못하고(`safepeople_api_service.dart:392`, `!requireMemberPhone || old.memberPhoneChecked`) 로그인을 한 번 더 한다. 이 로그인은 응답을 확인했다는 표시(`memberPhoneChecked`, 번호가 없어도 true)를 저장하므로 **사용자당 업데이트 직후 첫 목록 상세에서 한 번뿐**이고, 번호를 확인하지 못하는 계정(로그인 응답에 회원 목록이 없는 원래 모양 등)에서도 상세를 열 때마다 반복되지 않는다. 차량·보완·영상 토큰 재조회·첨부는 번호가 필요하지 않아 이 로그인을 일으키지 않는다. 시험: `safepeople_api_service_test.dart`의 "legacy Android session: one extra login…", "original login response shape…". 위 "Android의 승인된 차이"에 이 로그인 한 번이 포함된다.
+
+### 아이폰 공식 연결 실패의 전달 계약 (2026-11-13, 3회 규칙 설계)
+
+아이폰의 공식 연결 실패는 두 종류다: 전송 오류(`OfficialIosTransportException`, 종류 코드 있음)와 지원 대기(`OfficialIosIdentityPending`). 같은 유형의 누락(전송 경계 → 외부 열기 → 사진 인증 재조회)이 세 번 지적된 원인은, 소비처마다 사람이 기억으로 점검했고 서비스의 넓은 catch가 T만 알아 P를 놓쳤으며 마지막 표시 경계가 제각각이었던 것이다.
+
+- **판정과 표시는 한 곳:** `lib/services/official_ios_failure.dart`의 `isOfficialIosFailure`(아이폰 조건 안에서만 참)와 `officialFailureMessage`(정해진 `userMessage`, URL·토큰·원문 없음). 중간 서비스의 넓은 catch는 다른 분기보다 먼저 이것을 그대로 다시 던진다(재시도·null·다음 항목 진행·일반 오류로 바꾸기 금지). 마지막 경계(화면·결과·상태·로그)만 안내 문구로 바꾼다. 새 종류는 `userMessage`에만 추가하면 모든 소비처에 반영된다.
+- **사진:** 처음 준비와 401/403 뒤 인증 재조회가 `_setFailure` 한 함수를 지난다. 원래의 401/403으로 덮거나 자동 재시도하지 않는다. 원본 열기도 같은 정해진 안내(지난 "unsupported_host만" 제한은 총괄 결정으로 이 계약으로 통일).
+- **로그인:** 포털 로그인의 바깥 catch가 안쪽에서 다시 던진 전송 오류를 일반 인증 예외로 바꾸던 것을 고쳤다. keepalive(앱 시작·55분 주기)는 받는 곳이 없는 Future 대신 `_keepAliveTick`이 아이폰 실패를 마지막 로그인 결과(계정 상태)에 안내로 남긴다. 그 밖의 오류는 이전처럼 올린다.
+- **동기화·최적화·별점·전국 현황:** T-only rethrow를 T/P로. 목록·상세 반복은 첫 실패에서 멈추고 다음 쪽·다음 신고로 넘어가지 않는다.
+- **대기 목록 확인:** 결과 안내(`SingleSyncOutcome.notice`)와 작업 로그에 정해진 안내를 남기고 큐는 그대로 둔 채 멈춘다.
+- **원본 1회 전송(backfill):** 신고별 시도 횟수·보류에 넣지 않고 서버가 아는 기존 사유 코드(`network`)로 멈추며 정해진 안내는 이 기기의 진행 상태에만 남긴다(서버 보고 형식 불변). 별점·촬영 시각 같은 부가 값을 읽다 연결이 끊긴 것은 "얻을 수 없는 값" 표시를 남기지 않아 다음 실행이 다시 시도한다(원본 전송은 막지 않는다). 촬영 시각 읽기는 연결 실패를 "촬영 시각 없음"으로 낮추지 않는다.
+- **재고 검사(`test/tool/official_failure_inventory_test.dart`, 기본 시험 묶음):** 공식 연결 모듈을 import 하는 `lib` 파일의 넓은 catch·`catchError`·async Timer 콜백이 try 안에서 공식 연결을 부르는데 오류 종류를 보존하지 않으면 실패한다. 예외는 지점별(파일+선언+종류+순번+본문 해시) 이유·owner·검증 시험과 함께만 둔다. 한계: 구문만 본다(형식 해석·호출 그래프 없음), 공식 연결 식별자 목록을 새 진입점마다 넓혀야 한다.
+- **미결·한계:** 실패한 영상 불러오기의 정리(`cancelAndWait`) 실패는 안내를 먼저 보이고 `FlutterError`로 따로 보고하도록 고쳤으나 위젯 주입 시험은 아직 없다. Android의 같은 best-effort·로그인 정책, 전체 API의 결과 타입 전환은 이번 범위 밖이다.
