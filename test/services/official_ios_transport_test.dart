@@ -13,7 +13,7 @@ void main() {
   final ended = <int>{};
   final cancelStarted = <int>{};
   Completer<void>? startRelease;
-  var cancelFails = false, eventsCancelFails = false;
+  var cancelFails = false, eventsCancelFails = false, ackFails = false;
   Future<void> emit(Map<String, Object?> value) =>
       messenger.handlePlatformMessage(
         OfficialIosTransport.events.name,
@@ -37,6 +37,7 @@ void main() {
     startRelease = null;
     cancelFails = false;
     eventsCancelFails = false;
+    ackFails = false;
     ended.clear();
     cancelStarted.clear();
     messenger.setMockMethodCallHandler(
@@ -58,6 +59,9 @@ void main() {
       if (call.method == 'start') {
         starts.add(a);
         await startRelease?.future;
+      }
+      if (call.method == 'ack' && ackFails) {
+        throw PlatformException(code: 'locked');
       }
       if (call.method == 'cancel' && cancelFails) {
         throw PlatformException(code: 'locked');
@@ -454,5 +458,22 @@ void main() {
     }, (e, _) => zoneErrors.add(e)));
     await finished.future;
     expect(zoneErrors, isEmpty);
+  });
+  test('a failing body acknowledgement reaches the body consumer as the same kind', () async {
+    final client = OfficialIosClient();
+    final pending = client.send(request());
+    await waitStarts(1);
+    final id = starts.single['id'] as int;
+    await headers(id);
+    final response = await pending;
+    final body = response.stream.toList();
+    final failure = expectLater(
+      body,
+      throwsA(isA<OfficialIosTransportException>().having((e) => e.code, 'code', 'locked')),
+    );
+    ackFails = true;
+    await emit({'id': id, 'event': 'data', 'data': Uint8List.fromList([1])});
+    await failure;
+    await client.closeAndWait();
   });
 }
