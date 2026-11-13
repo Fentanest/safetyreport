@@ -131,7 +131,7 @@ class _ClientNoticeHostState extends State<ClientNoticeHost>
 
   void _openStore(Map<String, Object?> notice) {
     final urls = notice['url'];
-    final uri = AppStoreLinks.updateTarget(
+    final uri = AppStoreLinks.noticeTarget(
       ((urls is Map ? urls['mobile'] : null) ??
               (ClientNotice.fallback['url'] as Map)['mobile'])
           as String,

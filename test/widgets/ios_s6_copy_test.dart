@@ -54,6 +54,17 @@ void main() {
         ).toString(),
         'https://example.com/update',
       );
+      expect(
+        AppStoreLinks.noticeTarget(
+          'javascript:x',
+          platform: TargetPlatform.android,
+        )?.scheme,
+        'javascript',
+      );
+      expect(
+        AppStoreLinks.noticeTarget(play, platform: TargetPlatform.iOS),
+        isNull,
+      );
       for (final url in [null, play, 'https://example.com/update']) {
         expect(
           AppStoreLinks.updateTarget(url, platform: TargetPlatform.iOS),

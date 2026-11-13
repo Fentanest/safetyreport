@@ -53,12 +53,29 @@ void main() async {
     await WidgetsBinding.instance.endOfFrame;
     final release = File('${root.path}/s6-$name-captured');
     if (await release.exists()) await release.delete();
-    await File('${root.path}/s6-ready.json').writeAsString(
-      jsonEncode({'screen': name, 'errors': errors}),
-      flush: true,
-    );
+    Size? publishedSize;
+    Future<void> publishFrame() async {
+      final view = WidgetsBinding.instance.platformDispatcher.views.first;
+      final size = view.physicalSize / view.devicePixelRatio;
+      if (publishedSize == size) return;
+      final temporary = File('${root.path}/s6-ready.tmp');
+      await temporary.writeAsString(
+        jsonEncode({
+          'screen': name,
+          'errors': errors,
+          'width': size.width,
+          'height': size.height,
+        }),
+        flush: true,
+      );
+      await temporary.rename('${root.path}/s6-ready.json');
+      publishedSize = size;
+    }
+
+    await publishFrame();
     final end = DateTime.now().add(const Duration(seconds: 90));
     while (!await release.exists() && DateTime.now().isBefore(end)) {
+      await publishFrame();
       await Future<void>.delayed(const Duration(milliseconds: 200));
     }
     if (!await release.exists()) throw StateError('Host did not capture $name');

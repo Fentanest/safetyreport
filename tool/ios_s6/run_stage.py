@@ -91,11 +91,25 @@ def simulator():
         settings = json.loads(read(*args, '-showBuildSettings', '-json'))
         runner = next(item['buildSettings'] for item in settings if item['target'] == 'Runner')
         app = str(Path(runner['TARGET_BUILD_DIR']) / runner['FULL_PRODUCT_NAME'])
+        rotation_args = None
+        if STAGE == 'ipad':
+            ruby_env = dict(ENV, GEM_HOME=str(Path.home() / '.local/share/cocoapods-gems'),
+                            GEM_PATH=str(Path.home() / '.local/share/cocoapods-gems'))
+            command([str(Path.home() / '.local/share/portable-ruby-4.0.9/bin/ruby'),
+                     str(ROOT / 'tool/ios_s6/prepare_rotation.rb'), str(OUT / 'rotation')],
+                    'rotation-prepare.log', ruby_env)
+            rotation_args = ['xcodebuild', '-project', str(OUT / 'rotation/Rotation.xcodeproj'),
+                             '-scheme', 'Rotation', '-sdk', 'iphonesimulator',
+                             '-destination', f'platform=iOS Simulator,id={sim}', '-jobs', '2',
+                             '-parallel-testing-enabled', 'NO', 'CODE_SIGNING_ALLOWED=NO']
+            command([*rotation_args, 'build-for-testing'], 'rotation-build.log')
         command(['xcrun', 'simctl', 'install', sim, app], STAGE + '-install.log')
         command(['xcrun', 'simctl', 'launch', '--terminate-running-process', sim,
                  'com.fentanest.mysafetyreport'], STAGE + '-launch.log')
         captured = set()
-        deadline = time.monotonic() + 180
+        orientation = None
+        frames = []
+        deadline = time.monotonic() + 300
         next_canary = 0
         while time.monotonic() < deadline:
             if time.monotonic() > next_canary:
@@ -109,6 +123,23 @@ def simulator():
                 screen = proof['screen']
                 if screen not in captured:
                     assert proof['errors'] == [], proof
+                    landscape = 'landscape' in screen
+                    if rotation_args and orientation != landscape:
+                        method = 'testLandscape' if landscape else 'testPortrait'
+                        command([*rotation_args, '-only-testing:Rotation/Rotation/' + method,
+                                 'test-without-building'], 'rotation-' + screen + '.log')
+                        # Resumes the same running app after the UI test controller exits.
+                        command(['xcrun', 'simctl', 'launch', sim,
+                                 'com.fentanest.mysafetyreport'], screen + '-resume.log')
+                        orientation = landscape
+                    layout_deadline = time.monotonic() + 10
+                    while time.monotonic() < layout_deadline:
+                        proof = json.loads(ready.read_text())
+                        if (proof['width'] > proof['height']) == landscape:
+                            break
+                        time.sleep(.2)
+                    assert (proof['width'] > proof['height']) == landscape, proof
+                    frames.append(proof)
                     command(['xcrun', 'simctl', 'io', sim, 'screenshot',
                              str(OUT / f'{STAGE}-{screen}.png')], f'{STAGE}-{screen}-capture.log')
                     (support / f's6-{screen}-captured').write_text('captured\n')
@@ -120,6 +151,7 @@ def simulator():
         assert len(captured) == 6, captured
         proof = json.loads(complete.read_text())
         assert proof['errors'] == [], proof
+        proof['frames'] = frames
         assert proof['platform'] == 'iOS', proof
         assert proof['model'] == read('xcrun', 'simctl', 'getenv', sim, 'SIMULATOR_MODEL_IDENTIFIER'), proof
         assert proof['os'].startswith('iOS '), proof

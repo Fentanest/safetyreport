@@ -6,6 +6,14 @@ abstract final class AppStoreLinks {
       'https://play.google.com/store/apps/details?id=com.fentanest.mysafetyreport';
   static const String? appStore = null;
 
+  /// Notices used to ignore invalid destinations on Android; keep that rule.
+  static Uri? noticeTarget(String target, {TargetPlatform? platform}) {
+    if ((platform ?? defaultTargetPlatform) == TargetPlatform.iOS) {
+      return appStore == null ? null : Uri.parse(appStore!);
+    }
+    return Uri.tryParse(target);
+  }
+
   static Uri? updateTarget(String? server, {TargetPlatform? platform}) {
     if ((platform ?? defaultTargetPlatform) == TargetPlatform.iOS) {
       return appStore == null ? null : Uri.parse(appStore!);
