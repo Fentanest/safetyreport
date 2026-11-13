@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/permission_screen.dart';
+import 'package:safetyreport/screens/setup_screen.dart';
 import 'package:safetyreport/services/app_store_links.dart';
 import 'package:safetyreport/services/permission_service.dart';
 import 'package:safetyreport/services/official_ios_transport.dart';
@@ -112,6 +113,35 @@ void main() {
         expect(tester.takeException(), isNull);
       });
     }
+  }
+  for (final size in [
+    const Size(390, 844),
+    const Size(834, 1194),
+    const Size(1194, 834),
+  ]) {
+    testWidgets('iOS login input width at $size', (tester) async {
+      PermissionService.platformOverrideForTest = TargetPlatform.iOS;
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        ChangeNotifierProvider(
+          create: (_) => ReportProvider(),
+          child: const MaterialApp(home: SetupScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(TextField), findsNWidgets(3));
+      for (final field in find.byType(TextField).evaluate()) {
+        final box = field.renderObject! as RenderBox;
+        expect(box.size.width, lessThanOrEqualTo(560));
+        expect(
+          box.size.width,
+          closeTo(size.width < 608 ? size.width - 48 : 560, 1),
+        );
+      }
+      expect(tester.takeException(), isNull);
+    });
   }
   for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
     testWidgets('$platform account backup guide', (tester) async {

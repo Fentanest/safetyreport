@@ -286,7 +286,7 @@ void main() {
       }
       expect(starts, 0);
       expect(hasNetworkImage(tester), isFalse);
-      expect(find.text('이 파일은 아이폰에서 아직 불러올 수 없어요.'), findsOneWidget);
+      expect(find.text('이 파일은 이 기기에서 아직 불러올 수 없어요.'), findsOneWidget);
       expect(tester.takeException(), isNull);
       } finally {
         debugDefaultTargetPlatformOverride = null;
@@ -326,7 +326,7 @@ void main() {
         expect(
           find.descendant(
             of: find.byType(SnackBar),
-            matching: find.text('이 파일은 아이폰에서 아직 불러올 수 없어요.'),
+            matching: find.text('이 파일은 이 기기에서 아직 불러올 수 없어요.'),
           ),
           findsOneWidget,
         );
@@ -356,7 +356,7 @@ void main() {
       for (var i = 0; i < 30; i++) {
         await tester.pump(const Duration(milliseconds: 10));
       }
-      expect(find.text('이 파일은 아이폰에서 아직 불러올 수 없어요.'), findsNothing);
+      expect(find.text('이 파일은 이 기기에서 아직 불러올 수 없어요.'), findsNothing);
       expect(hasNetworkImage(tester), isFalse, reason: host);
       await tester.pumpWidget(const SizedBox());
     }
