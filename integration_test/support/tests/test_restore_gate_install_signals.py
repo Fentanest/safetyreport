@@ -18,14 +18,24 @@ import restore_gate_runner as gate
 class InstallSignalTest(unittest.TestCase):
     def test_signal_during_client_creation_cannot_bypass_owned_client_cleanup(self):
         client = Mock(pid=424242)
-        client.poll.return_value = None
+        polls = 0
+
+        def poll():
+            nonlocal polls
+            polls += 1
+            if polls > 3:
+                raise AssertionError('test poll budget exceeded: installer did not observe cancellation')
+            return None
+
+        client.poll.side_effect = poll
 
         def create(*args, **kwargs):
             os.kill(os.getpid(), signal.SIGTERM)
             return client
 
         with patch.object(gate, 'apk_package', return_value=PKG), \
-                patch('restore_gate_install.subprocess.Popen', side_effect=create):
+                patch('restore_gate_install.subprocess.Popen', side_effect=create), \
+                patch('restore_gate_install.time.sleep'):
             self.assertEqual(gate.main(['install', '/fake/checked.apk', PKG]), 143)
         client.terminate.assert_called_once()
         client.wait.assert_called_once_with(timeout=5)
