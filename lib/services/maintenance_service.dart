@@ -29,6 +29,7 @@ class MaintenanceJob {
     this.stage = '',
     this.log = const [],
     this.finishedAt = '',
+    this.officialFailure,
   });
 
   final String key;
@@ -47,6 +48,7 @@ class MaintenanceJob {
   /// 단계 로그(최근 최대 50줄, 시각+문구, 서버와 같음). 탭하면 로그 시트로 보인다.
   final List<String> log;
   final String finishedAt;
+  final Object? officialFailure;
 
   bool get active => state == 'running' || state == 'paused';
 
@@ -59,9 +61,7 @@ class MaintenanceJob {
     current: '${j['current'] ?? ''}',
     message: '${j['message'] ?? ''}',
     stage: '${j['stage'] ?? ''}',
-    log: [
-      for (final line in (j['log'] as List? ?? const [])) '$line',
-    ],
+    log: [for (final line in (j['log'] as List? ?? const [])) '$line'],
     finishedAt: '${j['finished_at'] ?? ''}',
   );
 
@@ -146,7 +146,21 @@ class MaintenanceService {
             syncWait,
             syncing ?? () => _syncing,
           ),
-        ).catchError((Object _) {
+        ).catchError((Object error) {
+          if (stopsOfficialIosRun(error)) {
+            final job = photoJob.value!;
+            photoJob.value = MaintenanceJob(
+              key: job.key,
+              label: job.label,
+              state: 'error',
+              total: job.total,
+              done: job.done,
+              current: job.current,
+              message: officialFailureMessage(error, fallback: ''),
+              officialFailure: error,
+            );
+            return;
+          }
           photoJob.value = null; // DB 를 닫는 중이면 다음 새로고침 때 다시
         });
     _running = future;
@@ -262,10 +276,8 @@ class MaintenanceService {
         return false;
       }
     } catch (e) {
-      // 다음 훑기에서 다시 시도한다(표시를 남기지 않는다). 아이폰의 연결 실패는 이유를 작업 로그에 남긴다.
-      if (isOfficialIosFailure(e)) {
-        SyncEngine.emitLog(officialFailureMessage(e, fallback: ''));
-      }
+      if (stopsOfficialIosRun(e)) rethrow;
+      if (isOfficialIosItemFailure(e)) SyncEngine.emitOfficialFailure(e);
       return false;
     }
     if (await _refreshSharedEstimate(id)) return true;
@@ -316,9 +328,8 @@ class MaintenanceService {
       if (!await LocalDbService.needsPhotoCapture(id)) return null;
       return await collectPhotoCapture(attachedPhotos, fetch: fetch);
     } catch (e) {
-      if (isOfficialIosFailure(e)) {
-        SyncEngine.emitLog(officialFailureMessage(e, fallback: ''));
-      }
+      if (stopsOfficialIosRun(e)) rethrow;
+      if (isOfficialIosItemFailure(e)) SyncEngine.emitOfficialFailure(e);
       return null;
     }
   }
@@ -354,8 +365,7 @@ class MaintenanceService {
           message: '${optimize['message'] ?? ''}',
           stage: '${optimize['stage'] ?? ''}',
           log: [
-            for (final line in (optimize['log'] as List? ?? const []))
-              '$line',
+            for (final line in (optimize['log'] as List? ?? const [])) '$line',
           ],
           finishedAt: '${optimize['finished_at'] ?? ''}',
         ),

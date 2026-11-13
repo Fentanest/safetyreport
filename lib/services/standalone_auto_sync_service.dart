@@ -37,6 +37,7 @@ enum SingleSyncFailure { storage, login, connection, notFound, other }
 class SingleSyncOutcome {
   const SingleSyncOutcome.done({required this.changed})
     : httpStatus = null,
+      officialFailure = null,
       notice = null,
       failure = null,
       reached = true,
@@ -45,6 +46,7 @@ class SingleSyncOutcome {
     SingleSyncFailure this.failure, {
     this.httpStatus,
     this.notice,
+    this.officialFailure,
   }) : changed = false,
        reached = true,
        stopped = false;
@@ -52,6 +54,7 @@ class SingleSyncOutcome {
   /// 이번 확인이 끝날 때까지 이 신고의 차례가 오지 않았다(대기 목록에는 남아 있다).
   const SingleSyncOutcome.notReached()
     : httpStatus = null,
+      officialFailure = null,
       notice = null,
       changed = false,
       failure = null,
@@ -61,6 +64,7 @@ class SingleSyncOutcome {
   /// 사용자가 동기화를 멈췄거나(알림의 중지 포함) 실행 시간이 끝나 확인하지 않았다. 항목 실패가 아니다.
   const SingleSyncOutcome.stopped()
     : httpStatus = null,
+      officialFailure = null,
       notice = null,
       changed = false,
       failure = null,
@@ -71,6 +75,7 @@ class SingleSyncOutcome {
   /// 아이폰의 공식 연결 실패가 정해 준 안내(종류 있는 오류의 `userMessage`). 있으면 결과 안내가
   /// 일반 사유 대신 이것을 보인다. URL·토큰·원문은 담지 않는다.
   final String? notice;
+  final Object? officialFailure;
   final bool changed;
   final SingleSyncFailure? failure;
   final bool reached;
@@ -554,6 +559,7 @@ class StandaloneAutoSyncService {
                 SingleSyncOutcome.failed(
                   SingleSyncFailure.connection,
                   notice: notice,
+                  officialFailure: e,
                 ),
               );
             }
@@ -843,9 +849,12 @@ class StandaloneAutoSyncService {
           SingleSyncOutcome.failed(
             SingleSyncFailure.connection,
             notice: notice,
+            officialFailure: e,
           ),
         );
-        return _FetchResult.networkError;
+        return stopsOfficialIosRun(e)
+            ? _FetchResult.networkError
+            : _FetchResult.itemFailure;
       }
       // 401·419는 즉시 로그인 안내. 포털 403은 항목 실패로 남기고 연속 상한에서 판단한다.
       if (e is OfficialApiException && e.requiresImmediateLogin) {

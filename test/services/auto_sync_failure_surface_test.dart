@@ -192,4 +192,15 @@ void main() {
     final summary = await run();
     expect(summary.message, isNot(contains('앱이 화면에서 벗어나')));
   });
+  test('iOS item queue failure keeps both pending and checks the next report', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    await enqueue([_old, _mine]);
+    final fetched = <String>[];
+    const failure = OfficialIosTransportException('unsupported_host');
+    StandaloneApiService.detailForTest = (id) async { fetched.add(id); throw failure; };
+    final summary = await run();
+    expect(fetched, [_old.id, _mine.id]);
+    expect(summary.message, contains(failure.userMessage));
+    expect(await queue(), [_old.number, _mine.number]);
+  });
 }

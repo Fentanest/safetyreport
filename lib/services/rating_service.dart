@@ -209,7 +209,10 @@ class RatingService {
             if (!site.confirmed) throw Exception('만족도 조사 상태를 확인하지 못했어요');
             if (!site.exists) {
               // 서버와 같음: 대상이 없으면 제출하지 않고 실패(재시도 의미 없음)
-              outcome = _failureItem(report, '안전신문고에서 신고를 찾지 못했거나 휴대폰 번호가 맞지 않아요.');
+              outcome = _failureItem(
+                report,
+                '안전신문고에서 신고를 찾지 못했거나 휴대폰 번호가 맞지 않아요.',
+              );
               break;
             }
             if (site.score != null && site.score! > 0) {
@@ -234,7 +237,15 @@ class RatingService {
             }
             throw Exception('제출한 뒤 안전신문고에서 점수를 확인하지 못했어요');
           } catch (e) {
-            if (isOfficialIosFailure(e)) rethrow;
+            if (stopsOfficialIosRun(e)) rethrow;
+            if (isOfficialIosItemFailure(e)) {
+              SyncEngine.emitOfficialFailure(e);
+              outcome = _failureItem(
+                report,
+                officialFailureMessage(e, fallback: ''),
+              );
+              break;
+            }
             lastError = e;
           }
         }

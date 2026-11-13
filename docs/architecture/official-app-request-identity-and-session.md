@@ -573,11 +573,15 @@ Android는 바꾸지 않았다. 기본 호스트 첫 요청은 헤더 없이 나
 
 아이폰의 공식 연결 실패는 두 종류다: 전송 오류(`OfficialIosTransportException`, 종류 코드 있음)와 지원 대기(`OfficialIosIdentityPending`). 같은 유형의 누락(전송 경계 → 외부 열기 → 사진 인증 재조회)이 세 번 지적된 원인은, 소비처마다 사람이 기억으로 점검했고 서비스의 넓은 catch가 T만 알아 P를 놓쳤으며 마지막 표시 경계가 제각각이었던 것이다.
 
-- **판정과 표시는 한 곳:** `lib/services/official_ios_failure.dart`의 `isOfficialIosFailure`(아이폰 조건 안에서만 참)와 `officialFailureMessage`(정해진 `userMessage`, URL·토큰·원문 없음). 중간 서비스의 넓은 catch는 다른 분기보다 먼저 이것을 그대로 다시 던진다(재시도·null·다음 항목 진행·일반 오류로 바꾸기 금지). 마지막 경계(화면·결과·상태·로그)만 안내 문구로 바꾼다. 새 종류는 `userMessage`에만 추가하면 모든 소비처에 반영된다.
+- **판정과 표시는 한 곳:** `lib/services/official_ios_failure.dart`의 `isOfficialIosFailure`(아이폰 조건 안에서만 참)와 `officialFailureMessage`(정해진 `userMessage`, URL·토큰·원문 없음). 중간 서비스는 T/P를 그대로 올리고, 반복 작업의 소유 경계가 아래 분류에 따라 중단 또는 항목 실패로 기록한다. 화면·결과·상태·로그는 안전한 안내를 쓴다. 새 코드는 명시 분류 전까지 실행 중단이다.
 - **사진:** 처음 준비와 401/403 뒤 인증 재조회가 `_setFailure` 한 함수를 지난다. 원래의 401/403으로 덮거나 자동 재시도하지 않는다. 원본 열기도 같은 정해진 안내(지난 "unsupported_host만" 제한은 총괄 결정으로 이 계약으로 통일).
 - **로그인:** 포털 로그인의 바깥 catch가 안쪽에서 다시 던진 전송 오류를 일반 인증 예외로 바꾸던 것을 고쳤다. keepalive(앱 시작·55분 주기)는 받는 곳이 없는 Future 대신 `_keepAliveTick`이 아이폰 실패를 마지막 로그인 결과(계정 상태)에 안내로 남긴다. 그 밖의 오류는 이전처럼 올린다.
-- **동기화·최적화·별점·전국 현황:** T-only rethrow를 T/P로. 목록·상세 반복은 첫 실패에서 멈추고 다음 쪽·다음 신고로 넘어가지 않는다.
-- **대기 목록 확인:** 결과 안내(`SingleSyncOutcome.notice`)와 작업 로그에 정해진 안내를 남기고 큐는 그대로 둔 채 멈춘다.
-- **원본 1회 전송(backfill):** 신고별 시도 횟수·보류에 넣지 않고 서버가 아는 기존 사유 코드(`network`)로 멈추며 정해진 안내는 이 기기의 진행 상태에만 남긴다(서버 보고 형식 불변). 별점·촬영 시각 같은 부가 값을 읽다 연결이 끊긴 것은 "얻을 수 없는 값" 표시를 남기지 않아 다음 실행이 다시 시도한다(원본 전송은 막지 않는다). 촬영 시각 읽기는 연결 실패를 "촬영 시각 없음"으로 낮추지 않는다.
+- **실행 중단(run-level):** cancelled/interrupted/engine_unavailable/timeout/network/tls/locked/identity_storage/profile_unavailable/ipad_pending/not_enabled/protocol_error/unclassified와 지원 대기 P, 미지의 새 code. 다음 항목 진행·완료 표시·신고별 실패 횟수 증가 없이 종류·안내·현재 재개 위치를 보존한다. 확실하지 않으면 멈춘다.
+- **항목 실패(item-level):** unsupported_host/invalid_request/body_limit/buffer_limit만 해당한다. Native의 invalid_request는 해당 요청 인자 검증, buffer_limit은 요청별 미소비 버퍼 상한이다. 그 파일·부가 값·신고의 실패 종류와 안내를 남기고 다음 항목은 진행한다. 보강에서는 부가 값 없이 저장하는 기존 순서를 따른다. 전체 목록 건수처럼 진행에 필요한 정보 자체를 얻지 못하면 계속할 근거가 없으므로 중단한다.
+- **저장 순서:** 보강 → 공유 capture → 개인 DB 저장 → personal-save 확인을 유지한다. 실행 중단 보강 실패에서는 현재 미저장 상세 응답은 저장하지 않고 현재 신고에서 멈춘다(부분 원본·unavailable 표시·공유 event 없음). 이미 저장한 신고·부가 값은 그대로다. 다음 실행이 현재 상세를 1회 다시 받는 비용은 받아들인다. 중간 보관이나 원본 우선 저장은 하지 않는다. Android 순서·best-effort는 그대로다.
+- **대기 목록 확인:** 원래 오류 객체·결과 안내(`SingleSyncOutcome.notice`)와 작업 로그를 보존한다. run-level은 큐를 그대로 두고 중단, item-level은 해당 신고를 큐에 남기고 다음 신고를 확인한다.
+- **원본 1회 전송(backfill):** 신고별 시도 횟수·보류에 넣지 않고 서버가 아는 기존 사유 코드(`network`)로 멈추며 정해진 안내는 이 기기의 진행 상태에만 남긴다(서버 보고 형식 불변). 별점·촬영 시각의 run-level은 unavailable 표시 없이 현재 신고에서 멈춘다. item-level은 로컬 부가 marker에 failure:<kind>와 작업 안내를 남기고 원본 전송을 계속한다. 진행 카드의 notice는 로컬용이며 서버 보고 whitelist에는 넣지 않는다.
 - **재고 검사(`test/tool/official_failure_inventory_test.dart`, 기본 시험 묶음):** 공식 연결 모듈을 import 하는 `lib` 파일의 넓은 catch·`catchError`·async Timer 콜백이 try 안에서 공식 연결을 부르는데 오류 종류를 보존하지 않으면 실패한다. 예외는 지점별(파일+선언+종류+순번+본문 해시) 이유·owner·검증 시험과 함께만 둔다. 한계: 구문만 본다(형식 해석·호출 그래프 없음), 공식 연결 식별자 목록을 새 진입점마다 넓혀야 한다.
 - **미결·한계:** 실패한 영상 불러오기의 정리(`cancelAndWait`) 실패는 안내를 먼저 보이고 `FlutterError`로 따로 보고하도록 고쳤으나 위젯 주입 시험은 아직 없다. Android의 같은 best-effort·로그인 정책, 전체 API의 결과 타입 전환은 이번 범위 밖이다.
+
+실계정 E2E 전 확인: 미지 code/protocol_error 같은 불확실한 실패는 같은 신고에서 매번 멈출 수 있다. 사용자는 그때마다 같은 안전한 안내를 보게 되며, 원인을 확인하기 전 다음 항목 진행으로 자동 완화하지 않는다.

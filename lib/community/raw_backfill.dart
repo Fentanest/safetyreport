@@ -6,13 +6,19 @@ import 'backfill_errors.dart';
 import 'backfill_failure.dart';
 
 class BackfillPaused implements Exception {
-  BackfillPaused(this.reason, {this.retrySeconds = 300, this.notice});
+  BackfillPaused(
+    this.reason, {
+    this.retrySeconds = 300,
+    this.notice,
+    this.officialFailureKind,
+  });
   final String reason;
   final int retrySeconds;
 
   /// 아이폰의 공식 연결 실패가 정해 준 안내. 이 기기의 진행 상태(marker)에만 남고 서버 보고에는
   /// 싣지 않는다(서버가 아는 `reason` 코드는 그대로).
   final String? notice;
+  final String? officialFailureKind;
 }
 
 class BackfillCancelled implements Exception {}
@@ -134,7 +140,8 @@ class MemoryBackfillItems implements BackfillItems {
   Future<Map<String, int>> summary(String run) async =>
       summarizeBackfill(items.values);
   @override
-  Future<Map<String, int>> failureCounts(String run) async => countBackfillFailures(items.values);
+  Future<Map<String, int>> failureCounts(String run) async =>
+      countBackfillFailures(items.values);
   Map<String, dynamic> get holds => {
     for (final e in items.entries)
       if (e.value['state'] == 'hold')
@@ -498,11 +505,13 @@ class RawBackfill {
                 ).toJson(),
               });
               holdItem(item, _whole);
-            } else if (item['eligible'] != true && item['raw_state'] != 'ready') {
+            } else if (item['eligible'] != true &&
+                item['raw_state'] != 'ready') {
               item['state'] = 'not_eligible';
               item['server_state'] = 'not_eligible';
             } else {
-              item['eligible'] = true; // Raw transport eligibility is decided by the server.
+              item['eligible'] =
+                  true; // Raw transport eligibility is decided by the server.
               item['raw_state'] = 'ready';
               item['event_id'] = await b.enqueue(id, run);
               if (item['event_id'] == null) {
@@ -541,12 +550,24 @@ class RawBackfill {
           } on BackfillCancelled {
             rethrow;
           } catch (e) {
-            if (isOfficialIosFailure(e)) {
+            if (isOfficialIosItemFailure(e)) {
+              item.addAll({
+                'state': 'hold',
+                'error': officialIosFailureKind(e),
+                'notice': officialFailureMessage(e, fallback: ''),
+                'eligible': false,
+              });
+              marker['cursor'] = index + 1;
+              await repo.put(run, id, item);
+              continue;
+            }
+            if (stopsOfficialIosRun(e)) {
               // 아이폰의 공식 연결 실패: 이 신고의 시도 횟수·보류에 넣지 않고 그 자리에서 쉰다(커서 그대로).
               marker['cursor'] = index;
               throw BackfillPaused(
                 'network',
                 notice: officialFailureMessage(e, fallback: ''),
+                officialFailureKind: officialIosFailureKind(e),
               );
             }
             final transient = transientBackfillReason(e);
@@ -698,8 +719,10 @@ class RawBackfill {
       });
       if (e.notice != null) {
         marker['notice'] = e.notice;
+        marker['official_failure_kind'] = e.officialFailureKind;
       } else {
         marker.remove('notice');
+        marker.remove('official_failure_kind');
       }
       if (newQueued > 0) await b.wakeUpload();
       await publish();

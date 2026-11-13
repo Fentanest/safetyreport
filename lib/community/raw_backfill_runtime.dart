@@ -247,7 +247,8 @@ class RawBackfillRuntime {
     final context = await store.activeContext();
     if (context == null) return false;
     return marker['local_dataset_id'] == await store.localDatasetId() &&
-        marker['contributor_fingerprint'] == context['contributor_fingerprint'] &&
+        marker['contributor_fingerprint'] ==
+            context['contributor_fingerprint'] &&
         marker['dataset_key'] == context['dataset_key'];
   }
 
@@ -794,13 +795,12 @@ class RawBackfillRuntimeBackend
       };
     }
 
-    // C: supplements. Whatever happens here is recorded as a marker and NEVER blocks the raw event:
-    // a value that cannot be had stays empty and the raw body is still sent.
+    // C: run-level 실패는 현재 신고에서 중단한다. item-level만 종류를 기록하고 계속한다.
+    // 앞서 저장한 원본·성공한 부가 값은 그대로 두며, 실패한 값을 unavailable로 낮추지 않는다.
     if (row['만족도조사여부'] == '참여 완료' &&
         (row['별점'] == null || (row['별점사유'] ?? '') == '') &&
         await _marker('rating', id) == null) {
       var outcome = 'unavailable';
-      var skipMark = false;
       try {
         final number = (row['신고번호'] ?? '').toString();
         final score =
@@ -835,15 +835,14 @@ class RawBackfillRuntimeBackend
       } catch (e) {
         if (e is BackfillCancelled) rethrow;
         if (e is BackfillPaused && e.reason == 'sync_busy') rethrow;
-        if (isOfficialIosFailure(e)) {
-          // 연결 실패는 '얻을 수 없는 값'이 아니다. 표시를 남기지 않아 다음 실행이 다시 시도하고,
-          // 원문 전송은 막지 않는다. 이유는 작업 로그에 정해진 안내로 남긴다.
-          SyncEngine.emitLog(officialFailureMessage(e, fallback: ''));
-          skipMark = true;
+        if (stopsOfficialIosRun(e)) rethrow;
+        if (isOfficialIosItemFailure(e)) {
+          SyncEngine.emitOfficialFailure(e);
+          outcome = 'failure:${officialIosFailureKind(e)}';
         }
         unfilled++;
       }
-      if (!skipMark) await _mark('rating', id, outcome);
+      await _mark('rating', id, outcome);
     }
     final photoRow = row!;
     final photos = (photoRow['첨부사진'] ?? '').toString();
@@ -851,7 +850,6 @@ class RawBackfillRuntimeBackend
         photoRow['사진_촬영수'] == null &&
         await _marker('photo', id) == null) {
       var outcome = 'unavailable';
-      var skipMark = false;
       if (attachmentsExpired((photoRow['신고일'] ?? '').toString())) {
         unfilled++;
         photoUnavailable = 'expired';
@@ -888,14 +886,15 @@ class RawBackfillRuntimeBackend
         } catch (e) {
           if (e is BackfillCancelled) rethrow;
           if (e is BackfillPaused && e.reason == 'sync_busy') rethrow;
-          if (isOfficialIosFailure(e)) {
-            SyncEngine.emitLog(officialFailureMessage(e, fallback: ''));
-            skipMark = true;
+          if (stopsOfficialIosRun(e)) rethrow;
+          if (isOfficialIosItemFailure(e)) {
+            SyncEngine.emitOfficialFailure(e);
+            outcome = 'failure:${officialIosFailureKind(e)}';
           }
           unfilled++;
         }
       }
-      if (!skipMark) await _mark('photo', id, outcome);
+      await _mark('photo', id, outcome);
     }
     await check();
     return {
@@ -1028,14 +1027,20 @@ class RawBackfillRuntimeBackend
   ) {
     final body = (snapshot['raw'] as Map)['body'] as String;
     final envelope = jsonDecode(body) as Map;
-    return parseJsonToReport({
-      'C_NO': id,
-      'C_A_TITLE': row['신고명'],
-      'C_DATE': row['신고일'],
-      'STTEMNT_NO': row['신고번호'],
-    }, (envelope['result'] as Map).cast<String, dynamic>(),
-      nativeSupplementCompletion: nativeSupplementCompletionFromEnvelope(envelope.cast<String, dynamic>()),
-      supplementFiles: supplementAttachmentFiles(envelope.cast<String, dynamic>()),
+    return parseJsonToReport(
+      {
+        'C_NO': id,
+        'C_A_TITLE': row['신고명'],
+        'C_DATE': row['신고일'],
+        'STTEMNT_NO': row['신고번호'],
+      },
+      (envelope['result'] as Map).cast<String, dynamic>(),
+      nativeSupplementCompletion: nativeSupplementCompletionFromEnvelope(
+        envelope.cast<String, dynamic>(),
+      ),
+      supplementFiles: supplementAttachmentFiles(
+        envelope.cast<String, dynamic>(),
+      ),
     );
   }
 

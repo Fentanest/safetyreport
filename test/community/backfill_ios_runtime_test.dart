@@ -47,13 +47,18 @@ void main() {
           'grant_id': ctx['consent_grant_id'],
           'policy_version': ctx['policy_version'],
         },
-        'ingest': {'contracts': [1, 2], 'raw_policy_version': ctx['policy_version']},
+        'ingest': {
+          'contracts': [1, 2],
+          'raw_policy_version': ctx['policy_version'],
+        },
       }),
     );
   }
 
   setUp(() async {
-    SharedPreferences.setMockInitialValues({AppPrefsKeys.appMode: 'standalone'});
+    SharedPreferences.setMockInitialValues({
+      AppPrefsKeys.appMode: 'standalone',
+    });
     await LocalDbService.closeDb();
     await deleteDatabase(await LocalDbService.getDbPath());
     store = await u.openStore();
@@ -89,66 +94,92 @@ void main() {
     'P': () => OfficialIosIdentityPending(),
   };
   for (final entry in failures.entries) {
-    test('iPhone ${entry.key} in the list step pauses with its notice', () async {
-      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-      RawBackfillRuntimeBackend.totalCountForTest = () async => throw entry.value();
-      final b = backend();
-      await b.scope();
-      await expectLater(
-        b.inventory(),
-        throwsA(
-          isA<BackfillPaused>()
-              .having((e) => e.reason, 'reason', 'network')
-              .having((e) => e.notice, 'notice', (entry.value() as UserFacingError).userMessage),
-        ),
-      );
-    });
+    test(
+      'iPhone ${entry.key} in the list step pauses with its notice',
+      () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+        RawBackfillRuntimeBackend.totalCountForTest = () async =>
+            throw entry.value();
+        final b = backend();
+        await b.scope();
+        await expectLater(
+          b.inventory(),
+          throwsA(
+            isA<BackfillPaused>()
+                .having((e) => e.reason, 'reason', 'network')
+                .having(
+                  (e) => e.notice,
+                  'notice',
+                  (entry.value() as UserFacingError).userMessage,
+                ),
+          ),
+        );
+      },
+    );
   }
   test('Android: the same list error is still a quiet list_ok:false', () async {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
-    RawBackfillRuntimeBackend.totalCountForTest =
-        () async => throw const OfficialIosTransportException('tls');
+    RawBackfillRuntimeBackend.totalCountForTest = () async =>
+        throw const OfficialIosTransportException('tls');
     final b = backend();
     await b.scope();
     final result = await b.inventory();
     expect(result['list_ok'], false);
   });
   for (final entry in failures.entries) {
-    test('iPhone ${entry.key} while reading the rating is not remembered as "unavailable"', () async {
-      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    test(
+      'iPhone ${entry.key} while reading the rating is not remembered as "unavailable"',
+      () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+        await seed('R1');
+        var asked = 0;
+        RawBackfillRuntimeBackend.satisfactionForTest = (_) async {
+          asked++;
+          throw entry.value();
+        };
+        final b = backend();
+        await b.scope();
+        final failure = entry.value();
+        RawBackfillRuntimeBackend.satisfactionForTest = (_) async {
+          asked++;
+          throw failure;
+        };
+        await expectLater(b.prepare('R1'), throwsA(same(failure)));
+        expect(
+          await store.db.query(
+            'raw_backfill_supplements',
+            where: "report_id='R1' AND kind='rating'",
+          ),
+          isEmpty,
+          reason: 'a connection failure is not a value that cannot be had',
+        );
+        await expectLater(b.prepare('R1'), throwsA(same(failure)));
+        expect(asked, 2, reason: 'the next run asks again');
+        expect(
+          await store.db.query(
+            'source_journal',
+            where: "capture_trigger='raw_backfill:run-1'",
+          ),
+          isEmpty,
+        );
+      },
+    );
+  }
+  test(
+    'Android: a failed rating lookup is still remembered as before',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
       await seed('R1');
       var asked = 0;
       RawBackfillRuntimeBackend.satisfactionForTest = (_) async {
         asked++;
-        throw entry.value();
+        throw const OfficialIosTransportException('tls');
       };
       final b = backend();
       await b.scope();
-      final first = await b.prepare('R1');
-      expect(first['eligible'], true);
-      expect(first['unfilled'], 1, reason: 'still does not block the raw event');
-      expect(
-        await store.db.query('raw_backfill_supplements', where: "report_id='R1' AND kind='rating'"),
-        isEmpty,
-        reason: 'a connection failure is not a value that cannot be had',
-      );
       await b.prepare('R1');
-      expect(asked, 2, reason: 'the next run asks again');
-      expect(await b.enqueue('R1', 'run-1'), isNotNull);
-    });
-  }
-  test('Android: a failed rating lookup is still remembered as before', () async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.android;
-    await seed('R1');
-    var asked = 0;
-    RawBackfillRuntimeBackend.satisfactionForTest = (_) async {
-      asked++;
-      throw const OfficialIosTransportException('tls');
-    };
-    final b = backend();
-    await b.scope();
-    await b.prepare('R1');
-    await b.prepare('R1');
-    expect(asked, 1);
-  });
+      await b.prepare('R1');
+      expect(asked, 1);
+    },
+  );
 }

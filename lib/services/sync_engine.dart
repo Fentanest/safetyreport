@@ -68,9 +68,11 @@ class SyncEvent {
   final String message;
   final int current;
   final int total;
+  final Object? officialFailure;
   SyncEvent({
     required this.type,
     this.message = '',
+    this.officialFailure,
     this.current = 0,
     this.total = 0,
   });
@@ -264,6 +266,15 @@ class SyncEngine {
   /// 외부에서 sync 로그 emit (StandaloneAutoSyncService 개별 fetch 등).
   /// CrawlScreen 이 SyncEngine.events 를 구독하므로 동일 채널로 표시됨.
   static void emitLog(String msg) => _log(msg);
+
+  /// 로컬 로그의 안내와 오류 종류를 함께 보존한다. 서버 payload에는 싣지 않는다.
+  static void emitOfficialFailure(Object error) => _emit(
+    SyncEvent(
+      type: SyncEventType.log,
+      message: officialFailureMessage(error, fallback: ''),
+      officialFailure: error,
+    ),
+  );
 
   static DateTime? _workerDeadline;
 
@@ -742,7 +753,8 @@ class SyncEngine {
         } on AuthTemporarilyUnavailableException {
           rethrow;
         } catch (e) {
-          if (isOfficialIosFailure(e)) rethrow;
+          if (stopsOfficialIosRun(e)) rethrow;
+          if (isOfficialIosItemFailure(e)) emitOfficialFailure(e);
           listPageErrors++;
           _log(
             '[오류] ${userErrorMessage(e, fallback: '목록을 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.')}',
@@ -965,7 +977,8 @@ class SyncEngine {
             _log('휴대폰 저장소에 계속 저장하지 못해 동기화를 멈췄어요: $e');
             rethrow;
           } catch (e) {
-            if (isOfficialIosFailure(e)) rethrow;
+            if (stopsOfficialIosRun(e)) rethrow;
+            if (isOfficialIosItemFailure(e)) emitOfficialFailure(e);
             if (_stopping) {
               rethrow; // Cancellation is not a failed detail attempt.
             }
@@ -1441,7 +1454,9 @@ class SyncEngine {
     var report = parseJsonToReport(
       item,
       detail,
-      nativeSupplementCompletion: nativeSupplementCompletionFromEnvelope(envelope),
+      nativeSupplementCompletion: nativeSupplementCompletionFromEnvelope(
+        envelope,
+      ),
       supplementFiles: supplementAttachmentFiles(envelope),
     );
     final ev = entryValueFromDetail(item, detail);
@@ -1468,7 +1483,13 @@ class SyncEngine {
     // v2 보조 필드(rawFields)에만 쓴다.
     final dtoReport = report;
     // 별점이 있는 신고 한정으로 사유 추가 fetch (인증 불필요 별도 API)
-    final augmented = await _augmentRatingCause(report);
+    var augmented = (report: report, lookup: RatingLookup.failed);
+    try {
+      augmented = await _augmentRatingCause(report);
+    } catch (error) {
+      if (!isOfficialIosItemFailure(error)) rethrow;
+      emitOfficialFailure(error);
+    }
     checkCancel();
     report = augmented.report;
 

@@ -103,4 +103,24 @@ void main() {
       });
     }
   }
+  test('iOS item detail failures retain kinds and continue to the next report', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    final calls = <String>[];
+    final failures = <Object>[];
+    final sub = SyncEngine.events.listen((e) {
+      if (e.officialFailure != null) failures.add(e.officialFailure!);
+    });
+    StandaloneApiService.listForTest = (_, _) async => {
+      'totalCnt': 2, 'result': [{'C_NO': '002'}, {'C_NO': '003'}],
+    };
+    const failure = OfficialIosTransportException('body_limit');
+    StandaloneApiService.detailForTest = (id) async { calls.add(id); throw failure; };
+    final result = await SyncEngine.start(backgroundWorker: true);
+    await Future<void>.delayed(Duration.zero);
+    await sub.cancel();
+    expect(calls, ['002', '003']);
+    expect(result.errors, 2);
+    expect(failures, [same(failure), same(failure)]);
+    expect(await (await LocalDbService.db).query('reports', where: "ID IN ('002','003')"), isEmpty);
+  });
 }

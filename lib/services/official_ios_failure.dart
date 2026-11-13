@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'app_platform_capabilities.dart';
 import 'official_ios_transport.dart';
 import 'safepeople_client_identity.dart';
@@ -19,3 +20,67 @@ String officialFailureMessage(Object error, {required String fallback}) =>
     isOfficialIosFailure(error)
     ? (error as UserFacingError).userMessage
     : userErrorMessage(error, fallback: fallback);
+
+/// 승인된 항목 한정 실패만 계속한다. 미지 코드와 지원 대기는 항상 실행을 멈춘다.
+enum OfficialIosFailureScope { run, item }
+
+const officialIosFailureScopes = <String, OfficialIosFailureScope>{
+  'cancelled': OfficialIosFailureScope.run,
+  'interrupted': OfficialIosFailureScope.run,
+  'engine_unavailable': OfficialIosFailureScope.run,
+  'timeout': OfficialIosFailureScope.run,
+  'network': OfficialIosFailureScope.run,
+  'tls': OfficialIosFailureScope.run,
+  'locked': OfficialIosFailureScope.run,
+  'identity_storage': OfficialIosFailureScope.run,
+  'ipad_pending': OfficialIosFailureScope.run,
+  'not_enabled': OfficialIosFailureScope.run,
+  'profile_unavailable': OfficialIosFailureScope.run,
+  'protocol_error': OfficialIosFailureScope.run,
+  'unclassified': OfficialIosFailureScope.run,
+  'unsupported_host': OfficialIosFailureScope.item,
+  'invalid_request': OfficialIosFailureScope.item,
+  'body_limit': OfficialIosFailureScope.item,
+  'buffer_limit': OfficialIosFailureScope.item,
+};
+
+OfficialIosFailureScope? officialIosFailureScope(Object error) {
+  if (!isOfficialIosFailure(error)) return null;
+  if (error is OfficialIosTransportException) {
+    return officialIosFailureScopes[error.code] ?? OfficialIosFailureScope.run;
+  }
+  return OfficialIosFailureScope.run;
+}
+
+bool stopsOfficialIosRun(Object error) =>
+    officialIosFailureScope(error) == OfficialIosFailureScope.run;
+bool isOfficialIosItemFailure(Object error) =>
+    officialIosFailureScope(error) == OfficialIosFailureScope.item;
+
+/// 로컬 상태에 남기는 종류. 원문·주소·인증 값은 포함하지 않는다.
+String officialIosFailureKind(Object error) => switch (error) {
+  OfficialIosTransportException(:final code) => code,
+  OfficialIosIdentityPending() => 'identity_pending',
+  _ => throw ArgumentError('not an official iOS failure'),
+};
+
+/// 정리 완료는 기다리되, 이미 실패한 작업의 원인은 정리 오류로 바꾸지 않는다.
+/// 정리 오류의 별도 owner는 FlutterError 보고 경계다. 성공 뒤 정리 실패는 그대로 올린다.
+Future<void> awaitOfficialIosCleanup(
+  Future<void> Function() cleanup, {
+  Object? primary,
+}) async {
+  try {
+    await cleanup();
+  } catch (error, stack) {
+    if (!isIosApp || primary == null) rethrow;
+    FlutterError.reportError(
+      FlutterErrorDetails(
+        exception: error,
+        stack: stack,
+        library: 'official_ios_cleanup',
+        context: ErrorDescription('while ending an official request'),
+      ),
+    );
+  }
+}

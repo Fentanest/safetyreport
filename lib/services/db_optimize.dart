@@ -1,3 +1,5 @@
+import 'app_platform_capabilities.dart';
+import 'sync_engine.dart';
 // DB 최적화 작업: 상세 원본 기반 재파싱 (2026-10-17 명세 3절·7절, 서버 services/db_optimize.py 와 같은 역할).
 //
 // 파서 버전이 오르면 Standalone 앱 실행 때 한 번, 신고 ID 순으로 훑는다. 원본 표에 행이 있고
@@ -160,8 +162,7 @@ class DbOptimize {
   /// `login_required`·`outage`·`partial`·대기 상태에서는 false — 수동·알림 동기화를
   /// 바로 실행하고, 동기화 성공 뒤 최적화를 재판단한다.
   static bool get blocksSync =>
-      DbOptimizeState.state == 'running' &&
-      DbOptimizeState.stage == 'running';
+      DbOptimizeState.state == 'running' && DbOptimizeState.stage == 'running';
 
   /// 별도 엔진(알림 백그라운드)이 보는 처리 중 영속 표시가 살아 있으면 true.
   static Future<bool> isProcessingPersisted() async {
@@ -235,7 +236,10 @@ class DbOptimize {
   fetchDetailForTest;
 
   @visibleForTesting
-  static Future<CaptureResult?> Function(Map<String, Object?> adapterInput, String id)?
+  static Future<CaptureResult?> Function(
+    Map<String, Object?> adapterInput,
+    String id,
+  )?
   captureForTest;
 
   @visibleForTesting
@@ -427,10 +431,7 @@ class DbOptimize {
   }
 
   static Future<void> writeMeta(Map<String, dynamic> payload) =>
-      LocalDbService.setMeta(
-        DbOptimizeState.metaKey,
-        jsonEncode(payload),
-      );
+      LocalDbService.setMeta(DbOptimizeState.metaKey, jsonEncode(payload));
 
   /// `target != 현재 파서 버전` 이거나 `done` 이 아니면 시작/이어서 한다(서버와 같음).
   /// target 비교는 [sameTarget] 세대 비교다 — 서버(`pc-parser-13`) 메타를 가져와도
@@ -548,7 +549,9 @@ class DbOptimize {
     if (blob is! Uint8List && blob is! List<int>) return (null, 'corrupt');
     try {
       final payload = decompressAndVerifyRawDetail(
-        blob is Uint8List ? blob : Uint8List.fromList(List<int>.from(blob as List)),
+        blob is Uint8List
+            ? blob
+            : Uint8List.fromList(List<int>.from(blob as List)),
         sha,
       );
       final envelope = jsonDecode(utf8.decode(payload));
@@ -628,7 +631,15 @@ class DbOptimize {
         }
         return (envelope: null, outcome: outcome, note: lastNote);
       } catch (e) {
-        if (isOfficialIosFailure(e)) rethrow;
+        if (stopsOfficialIosRun(e)) rethrow;
+        if (isOfficialIosItemFailure(e)) {
+          SyncEngine.emitOfficialFailure(e);
+          return (
+            envelope: null,
+            outcome: 'official_item:${officialIosFailureKind(e)}',
+            note: officialFailureMessage(e, fallback: ''),
+          );
+        }
         final outcome = classifyFetchError(e);
         lastNote = _fetchFailureNote(e, outcome);
         if (outcome == 'auth') {
@@ -656,12 +667,17 @@ class DbOptimize {
     try {
       // 파서 입력은 지금처럼 `result` 이다. 목록 값은 상세에서 읽는다(재파싱은 목록 열을 쓰지 않음).
       return parseJsonToReport(
-        const {}, result,
-        nativeSupplementCompletion: nativeSupplementCompletionFromEnvelope(envelope),
+        const {},
+        result,
+        nativeSupplementCompletion: nativeSupplementCompletionFromEnvelope(
+          envelope,
+        ),
         supplementFiles: supplementAttachmentFiles(envelope),
       );
     } catch (e) {
-      DbOptimizeState.appendLog('$reportId 건너뜀(parse_failed: ${e.runtimeType})');
+      DbOptimizeState.appendLog(
+        '$reportId 건너뜀(parse_failed: ${e.runtimeType})',
+      );
       return null;
     }
   }
@@ -692,7 +708,10 @@ class DbOptimize {
     String rawContent = '',
     Map<String, int>? tallyChanged,
     Map<String, int>? tallyEvents,
-    Future<CaptureResult?> Function(Map<String, Object?> adapterInput, String id)?
+    Future<CaptureResult?> Function(
+      Map<String, Object?> adapterInput,
+      String id,
+    )?
     captureFn,
     Future<CommunityStore?> Function()? openStore,
     String? projectNamespace,
@@ -708,11 +727,15 @@ class DbOptimize {
                 ? await openStoreForTest!()
                 : await CommunityStore.open());
     } catch (e) {
-      DbOptimizeState.appendLog('${report.id} 저장 실패(community_store_unavailable)');
+      DbOptimizeState.appendLog(
+        '${report.id} 저장 실패(community_store_unavailable)',
+      );
       throw SaveTransient('community_store_unavailable: $e');
     }
     if (store == null) {
-      DbOptimizeState.appendLog('${report.id} 저장 실패(community_store_unavailable)');
+      DbOptimizeState.appendLog(
+        '${report.id} 저장 실패(community_store_unavailable)',
+      );
       throw SaveTransient('community_store_unavailable');
     }
     final leaseStore = store;
@@ -766,7 +789,9 @@ class DbOptimize {
                   inner = await capture(adapterInput, report.id);
                 } else {
                   final ns =
-                      projectNamespace ?? namespaceForTest ?? _projectNamespace();
+                      projectNamespace ??
+                      namespaceForTest ??
+                      _projectNamespace();
                   inner = await captureReal(
                     adapterInput,
                     report.id,
@@ -786,8 +811,7 @@ class DbOptimize {
           },
           (ran: false, changed: false),
           openStore: () async => leaseStore,
-          stopRequested: () =>
-              _stopRequested || LocalDbService.closeRequested,
+          stopRequested: () => _stopRequested || LocalDbService.closeRequested,
         );
         if (outcome.ran) break;
         if (!DateTime.now().isBefore(leaseDeadline)) {
@@ -844,7 +868,10 @@ class DbOptimize {
     Map<String, Object?> rawFields = const {},
   }) async => capture(
     adapterInput,
-    scope: await UploadScope.read(projectNamespace: projectNamespace, store: store),
+    scope: await UploadScope.read(
+      projectNamespace: projectNamespace,
+      store: store,
+    ),
     sourceReportId: id,
     trigger: DbOptimizeState.reparseTrigger,
     rawDetailSnapshot: await rawSnapshotIfReady(store, rawDetail, rawFields),
@@ -929,16 +956,13 @@ class DbOptimize {
     } else {
       stats = Map<String, dynamic>.from(meta['stats'] as Map? ?? {});
       final rawRound = meta['round'];
-      round = rawRound is int
-          ? rawRound
-          : int.tryParse('$rawRound') ?? 0;
+      round = rawRound is int ? rawRound : int.tryParse('$rawRound') ?? 0;
     }
     // 시도 횟수는 회차마다 초기화한다(명세 7-1). 커서가 남은 채 중단된 같은 회차를
     // 이어서 할 때만 메타의 시도 횟수를 살린다(보류만 남은 partial 다음 회차는 초기화).
     final attempts = <String, int>{};
     // 보류만 남은 채 끝난 회차 다음에는 보류 목록만 다시 시도한다(서버와 같음).
-    final bool holdsOnly =
-        !targetChanged && cursor.isEmpty && holds.isNotEmpty;
+    final bool holdsOnly = !targetChanged && cursor.isEmpty && holds.isNotEmpty;
     if (!targetChanged && cursor.isNotEmpty) {
       final rawAttempts = meta['attempts'];
       if (rawAttempts is Map) {
@@ -977,14 +1001,18 @@ class DbOptimize {
     }) {
       for (final target in [stats, run]) {
         if (reused) target['reused'] = (target['reused'] as int? ?? 0) + 1;
-        if (refetched) target['refetched'] = (target['refetched'] as int? ?? 0) + 1;
+        if (refetched) {
+          target['refetched'] = (target['refetched'] as int? ?? 0) + 1;
+        }
         if (changed) target['changed'] = (target['changed'] as int? ?? 0) + 1;
         if (event) target['events'] = (target['events'] as int? ?? 0) + 1;
         if (forwarded) {
           target['forwarded'] = (target['forwarded'] as int? ?? 0) + 1;
         }
         if (skipped != null) {
-          final missing = Map<String, dynamic>.from(target['skipped'] as Map? ?? {});
+          final missing = Map<String, dynamic>.from(
+            target['skipped'] as Map? ?? {},
+          );
           missing[skipped] = (missing[skipped] as int? ?? 0) + 1;
           target['skipped'] = missing;
         }
@@ -1022,9 +1050,7 @@ class DbOptimize {
     /// 처리 완료로 세지 않는다 — 보류에 남겨 다음 회차에 다시 시도한다.
     void carryNext(String reportId, String note) {
       holds.add(reportId);
-      DbOptimizeState.appendLog(
-        '$reportId 다음 회차에 다시 시도해요($note)',
-      );
+      DbOptimizeState.appendLog('$reportId 다음 회차에 다시 시도해요($note)');
     }
 
     Future<void> writeProgress(String cursorId) => writeMeta({
@@ -1138,6 +1164,21 @@ class DbOptimize {
         );
         return 'auth';
       }
+      if (isIosApp && fetched.outcome.startsWith('official_item:')) {
+        final failures = Map<String, dynamic>.from(
+          stats['official_failures'] as Map? ?? {},
+        );
+        failures[reportId] = {
+          'kind': fetched.outcome.substring('official_item:'.length),
+          'notice': fetched.note,
+        };
+        stats['official_failures'] = failures;
+        run['official_failures'] = failures;
+        tally(skipped: 'official_item_failure');
+        DbOptimizeState.appendLog('$reportId: ${fetched.note}');
+        recordResolved(reportId);
+        return 'resolved';
+      }
       if (fetched.outcome == 'permanent') {
         tally(skipped: 'not_found');
         DbOptimizeState.appendLog(
@@ -1147,7 +1188,10 @@ class DbOptimize {
         return 'resolved';
       }
       if (fetched.outcome == 'retryable') {
-        recordTransient(reportId, fetched.note.isEmpty ? 'fetch_failed' : fetched.note);
+        recordTransient(
+          reportId,
+          fetched.note.isEmpty ? 'fetch_failed' : fetched.note,
+        );
         return 'deferred';
       }
       if (fetched.outcome != 'ok' || fetched.envelope == null) {
@@ -1185,7 +1229,9 @@ class DbOptimize {
           // 신고번호 없는 행의 새 활동은 저장하지 않고(원본·파서 열·파일)
           // 대기열에도 넣지 않는다. 다음 일반 크롤에서 처리하도록 두고
           // 처리 완료로 센다(명세 P5).
-          DbOptimizeState.appendLog('$reportId 새 답변이 있어요. 신고번호가 없어 다음 동기화에서 처리해요.');
+          DbOptimizeState.appendLog(
+            '$reportId 새 답변이 있어요. 신고번호가 없어 다음 동기화에서 처리해요.',
+          );
           recordResolved(reportId);
           return 'resolved';
         }
@@ -1408,11 +1454,7 @@ class DbOptimize {
           '보류 ${sortedHolds.length}건이 남았어요. 다음 실행이나 동기화가 성공한 뒤 이 건만 다시 시도해요(다음 재시도 $text)',
         );
       } else {
-        DbOptimizeState.update(
-          state: 'paused',
-          stage: stage,
-          message: message,
-        );
+        DbOptimizeState.update(state: 'paused', stage: stage, message: message);
         DbOptimizeState.appendLog(log);
       }
       await runDeferredStarters();
@@ -1446,7 +1488,11 @@ class DbOptimize {
         if (stoppedReason != null) break;
         if (DbOptimizeState.stage == 'waiting_crawl' ||
             DbOptimizeState.stage == 'waiting_rebuild') {
-          DbOptimizeState.update(state: 'running', stage: 'running', message: '');
+          DbOptimizeState.update(
+            state: 'running',
+            stage: 'running',
+            message: '',
+          );
         }
         final reportId = sweep[index];
         await touchProcessingMarker(reportId);
@@ -1504,7 +1550,9 @@ class DbOptimize {
       }
 
       // 이번 회차 끝 재시도: 일시 실패분 중 아직 3회 미만인 것만 같은 회차에서 다시 시도한다.
-      while (stoppedReason == null && restAbort == null && pendingRetry.isNotEmpty) {
+      while (stoppedReason == null &&
+          restAbort == null &&
+          pendingRetry.isNotEmpty) {
         final current = [
           for (final id in pendingRetry)
             if (retryable(id)) id,
@@ -2001,7 +2049,8 @@ class DbOptimize {
   }) {
     _retryTimer?.cancel();
     final delay =
-        due.difference(DateTime.now().toUtc()) + const Duration(milliseconds: 500);
+        due.difference(DateTime.now().toUtc()) +
+        const Duration(milliseconds: 500);
     void fire() {
       if (_stopRequested || !_startAllowedNow) return;
       // 다른 판단(보류 배출 등)이 아직 돌면 끝난 뒤 다시 본다 — 돌려받은 future 에
@@ -2146,7 +2195,9 @@ class DbOptimize {
           if (result.rest == 'partial') {
             // partial 은 메타에 남긴 회차 기준 재시도 시각을 따른다(재실행·교환 뒤에도 같은 값).
             try {
-              final due = parseNextRetryAt((await readMeta())?['next_retry_at']);
+              final due = parseNextRetryAt(
+                (await readMeta())?['next_retry_at'],
+              );
               if (due != null) {
                 final left = due.difference(DateTime.now().toUtc());
                 backoff = left.isNegative ? Duration.zero : left;

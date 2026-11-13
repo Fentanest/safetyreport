@@ -90,4 +90,23 @@ void main() {
     expect(calls.toSet(), ids.toSet(), reason: 'earlier behaviour: every report is tried');
     expect(result, isNotNull);
   });
+  test('iOS item failures advance the optimizer and retain each kind', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    final ids = ['90000001', '90000002'];
+    await seedReports(ids);
+    DbOptimize.captureForTest = fakeCapture({}, []);
+    final calls = <String>[];
+    final result = await DbOptimize.processAll(
+      fetchFn: (id) async { calls.add(id); throw const OfficialIosTransportException('invalid_request'); },
+      isSyncing: () => false, rebuildPending: () async => false,
+    );
+    expect(calls, ids);
+    expect(result.finished, isTrue);
+    final failures = result.stats['official_failures'] as Map;
+    expect(failures.keys, ids);
+    for (final entry in failures.values) {
+      expect(entry['kind'], 'invalid_request');
+      expect(entry['notice'], const OfficialIosTransportException('invalid_request').userMessage);
+    }
+  });
 }
