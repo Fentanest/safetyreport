@@ -805,6 +805,9 @@ void main() {
           await tester.runAsync(
             () => Future<void>.delayed(const Duration(milliseconds: 50)),
           );
+          // Assertions above test the product event. Only now release a fixture owner
+          // left alive by a deliberately broken mutation, so a failed test cannot leak IO.
+          if (owner != null) await tester.runAsync(owner!.cancelAndWait);
           FlutterError.onError = previousError;
           ReportDetailSheet.videoFileControllerFactory = previousFactory;
           ReportDetailSheet.iosVideoClientFactoryForTest = null;
