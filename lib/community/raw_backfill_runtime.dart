@@ -1,3 +1,4 @@
+import '../services/official_ios_failure.dart';
 import '../services/safepeople_adapter.dart';
 import '../services/native_work_scheduler.dart';
 import 'dart:async';
@@ -603,6 +604,13 @@ class RawBackfillRuntimeBackend
       };
     } catch (e) {
       if (e is BackfillCancelled || e is BackfillPaused) rethrow;
+      if (isOfficialIosFailure(e)) {
+        // 목록 실패로 낮추지 않고 이유(정해진 안내)와 함께 멈춘다.
+        throw BackfillPaused(
+          'network',
+          notice: officialFailureMessage(e, fallback: ''),
+        );
+      }
       // The first request (total count) is inside this guard too: a failure is retried with the
       // pause back-off, and a login problem pauses as "official login required".
       if (DbOptimize.classifyFetchError(e) == 'auth') {
@@ -792,6 +800,7 @@ class RawBackfillRuntimeBackend
         (row['별점'] == null || (row['별점사유'] ?? '') == '') &&
         await _marker('rating', id) == null) {
       var outcome = 'unavailable';
+      var skipMark = false;
       try {
         final number = (row['신고번호'] ?? '').toString();
         final score =
@@ -826,9 +835,15 @@ class RawBackfillRuntimeBackend
       } catch (e) {
         if (e is BackfillCancelled) rethrow;
         if (e is BackfillPaused && e.reason == 'sync_busy') rethrow;
+        if (isOfficialIosFailure(e)) {
+          // 연결 실패는 '얻을 수 없는 값'이 아니다. 표시를 남기지 않아 다음 실행이 다시 시도하고,
+          // 원문 전송은 막지 않는다. 이유는 작업 로그에 정해진 안내로 남긴다.
+          SyncEngine.emitLog(officialFailureMessage(e, fallback: ''));
+          skipMark = true;
+        }
         unfilled++;
       }
-      await _mark('rating', id, outcome);
+      if (!skipMark) await _mark('rating', id, outcome);
     }
     final photoRow = row!;
     final photos = (photoRow['첨부사진'] ?? '').toString();
@@ -836,6 +851,7 @@ class RawBackfillRuntimeBackend
         photoRow['사진_촬영수'] == null &&
         await _marker('photo', id) == null) {
       var outcome = 'unavailable';
+      var skipMark = false;
       if (attachmentsExpired((photoRow['신고일'] ?? '').toString())) {
         unfilled++;
         photoUnavailable = 'expired';
@@ -872,10 +888,14 @@ class RawBackfillRuntimeBackend
         } catch (e) {
           if (e is BackfillCancelled) rethrow;
           if (e is BackfillPaused && e.reason == 'sync_busy') rethrow;
+          if (isOfficialIosFailure(e)) {
+            SyncEngine.emitLog(officialFailureMessage(e, fallback: ''));
+            skipMark = true;
+          }
           unfilled++;
         }
       }
-      await _mark('photo', id, outcome);
+      if (!skipMark) await _mark('photo', id, outcome);
     }
     await check();
     return {

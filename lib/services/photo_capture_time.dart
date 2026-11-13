@@ -1,3 +1,4 @@
+import 'official_ios_failure.dart';
 import 'official_ios_transport.dart';
 import 'app_platform_capabilities.dart';
 import 'safepeople_client_identity.dart';
@@ -215,7 +216,10 @@ Future<PhotoCapture?> collectPhotoCapture(
     try {
       final v = await get(url);
       if (v != null && v.isNotEmpty) times.add(v);
-    } catch (_) {
+    } catch (e) {
+      // 아이폰의 공식 연결 실패(전송 오류·지원 대기)를 '촬영 시각 없음'으로 낮추지 않는다. 부르는 쪽이
+      // 그 이유를 알고 다시 시도할 수 있게 그대로 올린다. 그 밖의 오류는 이전처럼 null이다.
+      if (isOfficialIosFailure(e)) rethrow;
       return null;
     }
   }

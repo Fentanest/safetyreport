@@ -1,11 +1,9 @@
 // 아이폰의 공식 연결 실패가 대기 목록 확인의 결과 안내에 정해진 문구로 남고, 다음 신고로 넘어가지 않으며
 // 대기 목록이 그대로인지 확인한다. 합성 응답·실제 SQLite만 쓴다(pending_queue_skip_test 와 같은 틀).
-import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:http/http.dart' as http;
 import 'package:flutter_test/flutter_test.dart';
 // Test-only adapter from the existing path_provider dependency.
 // ignore: depend_on_referenced_packages
@@ -13,14 +11,10 @@ import 'package:path_provider_platform_interface/path_provider_platform_interfac
 import 'package:safetyreport/community/capture/capture_retry_store.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/services/local_db_service.dart';
-import 'package:safetyreport/services/official_api_error.dart';
 import 'package:safetyreport/services/official_ios_transport.dart';
 import 'package:safetyreport/services/safepeople_client_identity.dart';
 import 'package:safetyreport/services/server_error_message.dart';
-import 'package:safetyreport/services/network_request_exception.dart';
 import 'package:safetyreport/services/prefs_inbox.dart';
-import 'package:safetyreport/services/standalone_auth_service.dart';
-import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'package:safetyreport/services/standalone_api_service.dart';
 import 'package:safetyreport/services/standalone_auto_sync_service.dart';
 import 'package:safetyreport/services/standalone_pending_queue_store.dart';
@@ -140,9 +134,6 @@ void main() {
     await prefs.reload();
     return StandalonePendingQueueStore.read(prefs);
   }
-
-  Future<String> statusOf(String number) async =>
-      (await LocalDbService.getReportByNumber(number))!.status;
 
   Future<void> enqueue(List<({String id, String number})> reports) async {
     for (final r in reports) {

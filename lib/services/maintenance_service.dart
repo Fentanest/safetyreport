@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart';
 
 import '../community/capture/fine_estimate_resend.dart';
 import 'db_optimize_state.dart';
+import 'official_ios_failure.dart';
 import 'local_db_service.dart';
 import 'photo_capture_time.dart';
 import 'attachment_policy.dart';
@@ -260,7 +261,11 @@ class MaintenanceService {
       )) {
         return false;
       }
-    } catch (_) {
+    } catch (e) {
+      // 다음 훑기에서 다시 시도한다(표시를 남기지 않는다). 아이폰의 연결 실패는 이유를 작업 로그에 남긴다.
+      if (isOfficialIosFailure(e)) {
+        SyncEngine.emitLog(officialFailureMessage(e, fallback: ''));
+      }
       return false;
     }
     if (await _refreshSharedEstimate(id)) return true;
@@ -310,7 +315,10 @@ class MaintenanceService {
     try {
       if (!await LocalDbService.needsPhotoCapture(id)) return null;
       return await collectPhotoCapture(attachedPhotos, fetch: fetch);
-    } catch (_) {
+    } catch (e) {
+      if (isOfficialIosFailure(e)) {
+        SyncEngine.emitLog(officialFailureMessage(e, fallback: ''));
+      }
       return null;
     }
   }

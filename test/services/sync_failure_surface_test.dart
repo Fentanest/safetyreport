@@ -1,19 +1,9 @@
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
-import 'package:safetyreport/community/gate/gate_state.dart'
-    show datasetKeyForOfficialId;
-import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/official_ios_transport.dart';
 import 'package:safetyreport/services/safepeople_client_identity.dart';
 import 'package:safetyreport/services/server_error_message.dart';
-import 'package:safetyreport/services/standalone_auto_sync_service.dart';
-import 'package:safetyreport/services/standalone_pending_queue_store.dart';
 import 'dart:io';
-import 'dart:convert';
-import 'package:safetyreport/community/capture/community_capture.dart'
-    as capture;
 import '../community/upload_control_test.dart' as fixture;
-import 'dart:async';
 import '../support/kakao_owner.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -21,10 +11,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/standalone_api_service.dart';
-import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:safetyreport/services/sync_engine.dart';
-import 'package:safetyreport/community/upload_hooks.dart';
-import 'package:safetyreport/community/rebuild/community_rebuild.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
