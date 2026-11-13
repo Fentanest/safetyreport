@@ -2,6 +2,15 @@ import 'package:flutter_test/flutter_test.dart';
 import '../../integration_test/support/restore_gate_protocol.dart';
 
 void main() {
+  test('public backup filename identifies exactly the host run', () {
+    final run = 'a' * 32;
+    expect(gatePublicBackupFilename(run), 'backup_data_gate_$run.db');
+    expect(
+      gatePublicBackupFilename('b' * 32),
+      isNot(gatePublicBackupFilename(run)),
+    );
+    expect(() => gatePublicBackupFilename('../other'), throwsStateError);
+  });
   test(
     'checkpoint not reached and restore error both fail kill phase',
     () async {

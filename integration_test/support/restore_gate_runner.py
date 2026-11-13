@@ -13,6 +13,7 @@ import sys
 import time
 
 from restore_gate_host_state import ConsumedRun
+from restore_gate_artifacts import backup_filename, cleanup_record, collect_command
 from restore_gate_install import install as install_apk
 
 PACKAGES = frozenset({"com.fentanest.mysafetyreport.restoregate",
@@ -227,6 +228,23 @@ def execute_phase(device, request, out, timeout, clear, receipt_path, consumptio
         status, reason = 'failed', str(error)
         raise
     finally:
+        cleanup_errors = []
+        may_continue = started_app
+        if started_app and status not in {'screen-off', 'screen-unknown'}:
+            try:
+                device.stop()
+                may_continue = False
+            except (OSError, subprocess.SubprocessError) as error:
+                cleanup_errors.append(f'stop: {error}')
+        if started_app and status not in {'done', 'killed'}:
+            try:
+                fresh = device.shell('logcat', '-d', '-v', 'threadtime', '-T', since)
+                # Do not change the outcome using these later cleanup records.
+                body = '\n'.join(dict.fromkeys((body + '\n' + fresh).splitlines()))
+            except (OSError, subprocess.SubprocessError) as error:
+                cleanup_errors.append(f'cleanup logcat: {error}')
+        pids.update(int(x) for x in re.findall(
+            rf'Start proc (\d+):{re.escape(device.package)}/', body))
         relevant = []
         for line in body.splitlines():
             match = PID_LINE.match(line)
@@ -234,15 +252,64 @@ def execute_phase(device, request, out, timeout, clear, receipt_path, consumptio
                     rf'Start proc (\d+):{re.escape(device.package)}/', line):
                 relevant.append(line)
         log.with_suffix('.log.full').write_text('\n'.join(relevant) + '\n')
+        current_events = events(body, request, pids)
+        recovery = cleanup_record(device, request, current_events, may_continue=may_continue)
+        recovery['collect_command'] = collect_command(device, request, out)
+        recovery['errors'] = cleanup_errors
+        log.with_suffix('.cleanup.json').write_text(json.dumps(recovery, ensure_ascii=False, indent=2))
         log.write_text(json.dumps({'request': request, 'package': device.package,
-            'status': status, 'reason': reason, 'since': since, 'pids': sorted(pids)}) + '\n' +
-            '\n'.join(json.dumps(e, ensure_ascii=False) for e in events(body, request, pids)) + '\n')
-        # Screen-off is a separate precondition failure, not elapsed timeout.
-        # Do not issue a potentially blocked force-stop to a frozen device.
-        if started_app and status not in {'screen-off', 'screen-unknown'}:
-            device.stop()
+            'status': status, 'reason': reason, 'since': since, 'pids': sorted(pids),
+            'cleanup_errors': cleanup_errors}) + '\n' +
+            '\n'.join(json.dumps(e, ensure_ascii=False) for e in current_events) + '\n')
+        if started_app and status not in {'done', 'killed'}:
+            print(f"RUN_CLEANUP run={request['run']} app_may_continue={may_continue} "
+                  f"expected={recovery['expected_filename']} published={recovery['published']} "
+                  f"after waking the device: {recovery['collect_command']}", file=sys.stderr)
+        if cleanup_errors:
+            raise ValueError('cleanup evidence incomplete: ' + '; '.join(cleanup_errors))
     print(f'{status} {log}')
     return 0 if status in {'done', 'killed'} else 1
+
+
+def collect_run(device, run, phase, out, stop=False):
+    backup_filename(run)  # validates before any device access
+    if phase not in {'suite', 'trace', 'verify'} and not KILL.fullmatch(phase):
+        raise ValueError('invalid collection phase')
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    request = {'run': run, 'phase': phase}
+    if stop:
+        device.require_screen_awake()
+        device.stop()
+        stopped = device.shell('sh', '-c',
+            f'if pidof {device.package} >/dev/null; then echo running; else echo stopped; fi')
+        if stopped != 'stopped':
+            raise ValueError('test package did not stop; collection is not final')
+    body = device.shell('logcat', '-d', '-v', 'threadtime')
+    pids = {int(x) for x in device.shell('pidof', device.package, check=False).split() if x.isdigit()}
+    pids.update(int(x) for x in re.findall(rf'Start proc (\d+):{re.escape(device.package)}/', body))
+    # Previously recorded PIDs remain useful after Android evicts Start proc.
+    for old in out.glob('*.log'):
+        try:
+            header = json.loads(old.read_text().splitlines()[0])
+            if header.get('request') == request and header.get('package') == device.package:
+                pids.update(header['pids'])
+        except (ValueError, KeyError, IndexError):
+            continue
+    current = events(body, request, pids)
+    record = cleanup_record(device, request, current, may_continue=not stop)
+    for prior in out.glob('*.cleanup.json'):
+        saved = json.loads(prior.read_text())
+        if all(saved.get(k) == record[k] for k in ('run', 'phase', 'package', 'serial')):
+            record['published'] = sorted(set(record['published'] + saved['published']))
+    listing = device.shell('ls', '-1', '/sdcard/Documents/mysafetyreport')
+    pattern = re.compile(r'backup_data_gate_' + run + r'(?: \(\d+\))?\.db')
+    record['files_seen'] = [name for name in listing.splitlines() if pattern.fullmatch(name)]
+    record['events'] = current
+    target = out / f'collected-{run}.json'
+    target.write_text(json.dumps(record, ensure_ascii=False, indent=2))
+    print(f'COLLECTED run={run} app_may_continue={not stop} {target}')
+    return 0
 
 
 def main(argv=None):
@@ -259,6 +326,12 @@ def main(argv=None):
     run.add_argument("out")
     run.add_argument("timeout", type=int, nargs="?", default=900)
     run.add_argument("--clear", action="store_true")
+    collect = commands.add_parser('collect')
+    collect.add_argument('package')
+    collect.add_argument('run')
+    collect.add_argument('phase')
+    collect.add_argument('out')
+    collect.add_argument('--stop', action='store_true')
     args = parser.parse_args(argv)
     try:
         device = Device(args.package)  # guards every command before any adb call
@@ -266,6 +339,8 @@ def main(argv=None):
             if apk_package(args.apk) != args.package:
                 raise ValueError("APK applicationId differs from requested test package")
             print(install_apk(device.adb, device.serial, args.apk))
+        elif args.command == 'collect':
+            return collect_run(device, args.run, args.phase, args.out, args.stop)
         elif args.command == "uninstall":
             device.call("uninstall", args.package)
         else:

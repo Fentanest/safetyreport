@@ -341,12 +341,15 @@ Future<void> _suite() async {
   _log('A null/empty/long ${jsonEncode(nulls.first)}');
 
   // Backup exactly as the settings screen does: stage -> exportBackup -> publish.
-  final staged = await DbExportLocation.stage(
-    'backup_data_${DateTime.now().millisecondsSinceEpoch}.db',
-  );
+  final filename = gatePublicBackupFilename(_request['run'] as String);
+  _event('backup-intent', {'filename': filename});
+  final staged = await DbExportLocation.stage(filename);
   await LocalDbService.exportBackup(staged.path);
   final stagedHash = sha256.convert(await staged.readAsBytes()).toString();
   final saved = await DbExportLocation.publish(staged);
+  if (saved != null) {
+    _event('backup-published', {'filename': saved.filename});
+  }
   _log(
     'published ${saved?.filename} uri ${saved?.uri} location ${saved?.location}',
   );

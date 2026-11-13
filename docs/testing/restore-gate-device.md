@@ -78,7 +78,19 @@ bash "$runner" run "$pkg" verify "$out/K01" 1200
 
 ## 정리
 
-suite 로그의 `published` 줄에 기록된 **이번 시험의 정확한 파일명만** 확인해 `Documents/mysafetyreport/`에서 지운다. 기존 백업 전체나 파일명 패턴 전체를 지우지 않는다. 이 공개 파일 정리는 자동화되어 있지 않으며 기기 담당자가 시험 파일만 골라 정리한다.
+정상 suite는 `published` 줄의 **이번 시험의 정확한 파일명만** 확인해 `Documents/mysafetyreport/`에서 지운다. 새 시험 APK의 공개 파일 이름은 `backup_data_gate_<실행 nonce>.db`라서, 공개 직후 로그를 못 읽고 runner가 중단되어도 실행 번호로 찾을 수 있다. 이름 충돌 시 Android가 붙인 번호도 같은 nonce를 가진다.
+
+**screen-off로 runner가 끝나도 앱은 계속 돌거나, 화면을 켠 뒤 이어서 공개 백업을 만들 수 있다.** runner는 꺼진 기기에서 막힐 수 있는 force-stop을 자동으로 걸지 않는다. 중단 시 stderr의 `RUN_CLEANUP` 및 `<실행 로그>.cleanup.json`에 nonce·예정 파일명·현재까지 읽은 published 이름·`app_may_continue`·회수 명령을 남긴다. timeout 등에서는 시험 패키지 종료 후 로그를 한 번 더 회수한다. 늦게 읽은 done이 있어도 원래 실패 판정을 바꾸지 않는다.
+
+화면을 켜고 앱 상태를 확인한 뒤, 출력된 회수 명령을 실행한다. 예시는 다음과 같다(실제 nonce로 바꾼다).
+
+```sh
+bash "$runner" collect "$pkg" '<32자리 실행 nonce>' suite "$out/suite" --stop
+```
+
+`--stop`은 화면 켜짐을 확인한 뒤 **허용된 시험 패키지만** force-stop하고 종료를 확인한다. 이후 해당 nonce의 logcat 및 공개 폴더 파일명을 읽어 `collected-<nonce>.json`에 남긴다. `published`는 로그 증거, `files_seen`은 nonce를 포함하는 실제 파일 목록이다. 이 명령은 파일을 삭제하지 않는다. 같은 결과 폴더의 이전 기록도 합치므로 로그 버퍼에서 줄이 사라져도 보존된 이름을 잃지 않는다. `--stop` 없이 모으면 앱이 아직 파일을 만들 수 있어 `app_may_continue=true`이며 최종 정리가 아니다.
+
+확인된 **정확한 파일만** 지운다. 기존 백업 전체나 파일명 패턴 전체를 지우지 않는다. 새 nonce 파일명은 수정한 시험 APK에만 적용되며, 과거 timestamp 이름의 APK는 남은 nonce logcat/기존 결과에 있는 published 이름을 확인해야 한다. 증거가 없으면 추측해서 지우지 않는다.
 
 ```sh
 bash "$runner" uninstall com.fentanest.mysafetyreport.restoregate

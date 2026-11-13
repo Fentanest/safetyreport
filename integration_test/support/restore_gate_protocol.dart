@@ -77,3 +77,11 @@ void requireGateKillEvidence({
     throw StateError('stale or mismatched checkpoint marker');
   }
 }
+
+/// Stable public-file intent survives missing/evicted logcat publication lines.
+String gatePublicBackupFilename(String run) {
+  if (!RegExp(r'^[0-9a-f]{32}$').hasMatch(run)) {
+    throw StateError('invalid run nonce');
+  }
+  return 'backup_data_gate_$run.db';
+}

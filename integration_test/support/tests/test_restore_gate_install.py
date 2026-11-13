@@ -51,7 +51,8 @@ class InstallSafetyTest(unittest.TestCase):
     def test_protected_package_rejected_before_all_operations(self):
         for package in (*PROTECTED, GATE + ";echo injected"):
             for args in (("install", self.apk, package), ("uninstall", package),
-                         ("run", package, "suite", self.root, "1", "--clear")):
+                         ("run", package, "suite", self.root, "1", "--clear"),
+                         ("collect", package, "a" * 32, "suite", self.root, "--stop")):
                 with self.subTest(args=args):
                     self.assertNotEqual(self.invoke(GATE, *args).returncode, 0)
                     self.assertFalse(self.calls.exists())
