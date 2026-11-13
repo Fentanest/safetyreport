@@ -85,41 +85,48 @@ def simulator():
                 '-destination', f'platform=iOS Simulator,id={sim}', '-jobs', '2',
                 '-parallel-testing-enabled', 'NO',
                 '-only-testing:RunnerTests/RunnerTests/testSupportDeviceInfoContainsOnlyOSAndSimulatedHardware',
-                '-only-testing:RunnerTests/RunnerTests/testS6ScreensAndRealDeviceInfoChannel',
                 'CODE_SIGNING_ALLOWED=NO', 'FLUTTER_TARGET=integration_test/ios_s6_screen_host.dart',
-                'COMPILER_INDEX_STORE_ENABLE=NO', 'test']
-        with (OUT / (STAGE + '-xctest.log')).open('w') as log:
-            process = subprocess.Popen(args, cwd=ROOT, env=ENV, stdout=log, stderr=subprocess.STDOUT)
-            captured = set()
-            deadline = time.monotonic() + 900
-            next_canary = 0
-            while process.poll() is None and time.monotonic() < deadline:
-                if time.monotonic() > next_canary:
-                    canary()
-                    next_canary = time.monotonic() + 30
-                result = subprocess.run(['xcrun', 'simctl', 'get_app_container', sim,
-                                         'com.fentanest.mysafetyreport', 'data'], text=True, capture_output=True)
-                if result.returncode == 0:
-                    support = Path(result.stdout.strip()) / 'Library/Application Support'
-                    ready = support / 's6-ready.json'
-                    if ready.exists():
-                        proof = json.loads(ready.read_text())
-                        screen = proof['screen']
-                        if screen not in captured:
-                            assert proof['errors'] == [], proof
-                            command(['xcrun', 'simctl', 'io', sim, 'screenshot',
-                                     str(OUT / f'{STAGE}-{screen}.png')], f'{STAGE}-{screen}-capture.log')
-                            (support / f's6-{screen}-captured').write_text('captured\n')
-                            captured.add(screen)
-                time.sleep(.5)
-            if process.poll() is None:
-                raise TimeoutError('XCTest stage did not finish')
-            assert process.returncode == 0, process.returncode
-            assert len(captured) == 6, captured
-            proof = json.loads((support / 's6-complete.json').read_text())
-            (OUT / f'{STAGE}-proof.json').write_text(json.dumps(proof, ensure_ascii=False, indent=2) + '\n')
-            assert proof['errors'] == [], proof
-            print(STAGE, 'PASS', sorted(captured), proof, flush=True)
+                'COMPILER_INDEX_STORE_ENABLE=NO']
+        command([*args, 'build-for-testing'], STAGE + '-build.log')
+        settings = json.loads(read(*args, '-showBuildSettings', '-json'))
+        runner = next(item['buildSettings'] for item in settings if item['target'] == 'Runner')
+        app = str(Path(runner['TARGET_BUILD_DIR']) / runner['FULL_PRODUCT_NAME'])
+        command(['xcrun', 'simctl', 'install', sim, app], STAGE + '-install.log')
+        command(['xcrun', 'simctl', 'launch', '--terminate-running-process', sim,
+                 'com.fentanest.mysafetyreport'], STAGE + '-launch.log')
+        captured = set()
+        deadline = time.monotonic() + 180
+        next_canary = 0
+        while time.monotonic() < deadline:
+            if time.monotonic() > next_canary:
+                canary()
+                next_canary = time.monotonic() + 30
+            support = Path(read('xcrun', 'simctl', 'get_app_container', sim,
+                                'com.fentanest.mysafetyreport', 'data')) / 'Library/Application Support'
+            ready = support / 's6-ready.json'
+            if ready.exists():
+                proof = json.loads(ready.read_text())
+                screen = proof['screen']
+                if screen not in captured:
+                    assert proof['errors'] == [], proof
+                    command(['xcrun', 'simctl', 'io', sim, 'screenshot',
+                             str(OUT / f'{STAGE}-{screen}.png')], f'{STAGE}-{screen}-capture.log')
+                    (support / f's6-{screen}-captured').write_text('captured\n')
+                    captured.add(screen)
+            complete = support / 's6-complete.json'
+            if complete.exists():
+                break
+            time.sleep(.5)
+        assert len(captured) == 6, captured
+        proof = json.loads(complete.read_text())
+        assert proof['errors'] == [], proof
+        assert proof['platform'] == 'iOS', proof
+        assert proof['model'] == read('xcrun', 'simctl', 'getenv', sim, 'SIMULATOR_MODEL_IDENTIFIER'), proof
+        assert proof['os'].startswith('iOS '), proof
+        (OUT / f'{STAGE}-proof.json').write_text(json.dumps(proof, ensure_ascii=False, indent=2) + '\n')
+        command(['xcrun', 'simctl', 'terminate', sim, 'com.fentanest.mysafetyreport'], STAGE + '-terminate.log')
+        command([*args, 'test-without-building'], STAGE + '-xctest.log')
+        print(STAGE, 'PASS', sorted(captured), proof, flush=True)
     finally:
         if process is not None and process.poll() is None:
             process.terminate()

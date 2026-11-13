@@ -7,23 +7,6 @@ import XCTest
 // Only compiled into the XCTest bundle. The product registers no test channel.
 @MainActor
 final class RunnerTests: XCTestCase {
-  func testS6ScreensAndRealDeviceInfoChannel() async throws {
-    let support = try FileManager.default.url(for: .applicationSupportDirectory,
-      in: .userDomainMask, appropriateFor: nil, create: true)
-    let complete = support.appendingPathComponent("s6-complete.json")
-    let deadline = Date().addingTimeInterval(180)
-    while !FileManager.default.fileExists(atPath: complete.path) && Date() < deadline {
-      try await Task.sleep(nanoseconds: 200_000_000)
-    }
-    let data = try Data(contentsOf: complete)
-    let result = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-    XCTAssertEqual(result["errors"] as? [String], [])
-    XCTAssertEqual(result["platform"] as? String, "iOS")
-    XCTAssertEqual(result["os"] as? String, "iOS " + UIDevice.current.systemVersion)
-    XCTAssertEqual(result["model"] as? String,
-      ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"])
-  }
-
   func testSupportDeviceInfoContainsOnlyOSAndSimulatedHardware() {
     let info = AppDelegate.supportDeviceInfo()
     XCTAssertEqual(info["release"], UIDevice.current.systemVersion)
