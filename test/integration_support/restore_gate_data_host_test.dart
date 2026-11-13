@@ -33,8 +33,9 @@ void main() {
         final path = '${temp.path}/v$sourceVersion.db';
         var db = await openDatabase(path, singleInstance: false);
         for (final ddl in v264PersonalDdl) {
-          if (sourceVersion == 17 && ddl.contains('report_detail_raw'))
+          if (sourceVersion == 17 && ddl.contains('report_detail_raw')) {
             continue;
+          }
           await db.execute(ddl);
         }
         final columns = {

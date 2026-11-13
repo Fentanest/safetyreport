@@ -223,8 +223,9 @@ Future<void> requireGateSeedCoverage(DatabaseExecutor db) async {
       if (count == null || count == 0) missing.add('$name.$col');
     }
   }
-  if (missing.isNotEmpty)
+  if (missing.isNotEmpty) {
     throw StateError('Unseeded columns: ${missing.join(', ')}');
+  }
 }
 
 /// Canonical values plus every persistent column definition and schema version.
