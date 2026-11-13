@@ -620,6 +620,225 @@ void main() {
     },
   );
 
+  for (final ios in [true, false]) {
+    testWidgets(
+      ios
+          ? 'iOS video queue waits for its owner beyond the old slot timeout'
+          : 'Android video queue retains the original thirty-second slot timeout',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = ios
+            ? TargetPlatform.iOS
+            : TargetPlatform.android;
+        ReportDetailSheet.resetVideoLoadQueue();
+        final ended = Completer<void>();
+        final started = <int>[];
+        try {
+          ReportDetailSheet.runVideoOwnerForTest(() async {
+            started.add(1);
+            await ended.future;
+          });
+          ReportDetailSheet.runVideoOwnerForTest(() async {
+            started.add(2);
+          });
+          await tester.pump();
+          expect(started, [1]);
+          await tester.pump(const Duration(seconds: 31));
+          expect(
+            started,
+            ios ? [1] : [1, 2],
+            reason: 'an iOS queue slot cannot bypass a pending owner/ACK',
+          );
+          ended.complete();
+          await tester.pump();
+          expect(started, [1, 2]);
+        } finally {
+          if (!ended.isCompleted) ended.complete();
+          await tester.pump();
+          ReportDetailSheet.resetVideoLoadQueue();
+          debugDefaultTargetPlatformOverride = null;
+        }
+      },
+    );
+  }
+
+  test('login outer cleanup preserves body timeout', () async {
+    final previous = FlutterError.onError;
+    final seen = <FlutterErrorDetails>[];
+    final started = Completer<void>();
+    int? active;
+    var cancels = 0;
+    FlutterError.onError = seen.add;
+    Future<void> emit(Map<String, Object?> event) =>
+        messenger.handlePlatformMessage(
+          OfficialIosTransport.events.name,
+          const StandardMethodCodec().encodeSuccessEnvelope(event),
+          (_) {},
+        );
+    try {
+      await StandaloneAuthService.saveToken(
+        'synthetic-token',
+        username: 'synthetic',
+        cookies: {'JSESSIONID': 'synthetic'},
+      );
+      messenger.setMockMethodCallHandler(OfficialIosTransport.channel, (
+        call,
+      ) async {
+        if (call.method == 'start') {
+          starts++;
+          active = (call.arguments as Map)['id'] as int;
+          unawaited(
+            emit({
+              'id': active!,
+              'event': 'headers',
+              'status': 200,
+              'length': -1,
+              'headers': <String, String>{},
+            }),
+          );
+          if (!started.isCompleted) started.complete();
+        }
+        if (call.method == 'cancel') {
+          cancels++;
+          throw PlatformException(code: 'locked');
+        }
+        return null;
+      });
+      final observed = expectLater(
+        StandaloneAuthService.login(
+          'synthetic',
+          'synthetic',
+          saveCredentials: false,
+        ),
+        throwsA(
+          isA<OfficialIosTransportException>().having(
+            (e) => e.code,
+            'primary',
+            'timeout',
+          ),
+        ),
+      );
+      await started.future;
+      await observed;
+      expect(starts, 1);
+      expect(cancels, greaterThan(0));
+      expect(
+        seen.map((e) => e.exception),
+        contains(
+          isA<OfficialIosTransportException>().having(
+            (e) => e.code,
+            'cleanup',
+            'locked',
+          ),
+        ),
+      );
+    } finally {
+      if (active != null)
+        await emit({'id': active!, 'event': 'done', 'code': 'cancelled'});
+      FlutterError.onError = previous;
+    }
+  });
+
+  {
+    testWidgets('photo cleanup preserves body timeout notice', (tester) async {
+      final previous = FlutterError.onError;
+      final seen = <FlutterErrorDetails>[];
+      int? active;
+      var cancels = 0;
+      FlutterError.onError = seen.add;
+      Future<void> emit(Map<String, Object?> event) =>
+          messenger.handlePlatformMessage(
+            OfficialIosTransport.events.name,
+            const StandardMethodCodec().encodeSuccessEnvelope(event),
+            (_) {},
+          );
+      try {
+        await StandaloneAuthService.saveToken(
+          'synthetic-token',
+          username: 'synthetic',
+          cookies: {'JSESSIONID': 'synthetic'},
+        );
+        messenger.setMockMethodCallHandler(OfficialIosTransport.channel, (
+          call,
+        ) async {
+          if (call.method == 'start') {
+            starts++;
+            active = (call.arguments as Map)['id'] as int;
+            scheduleMicrotask(() {
+              unawaited(
+                emit({
+                  'id': active!,
+                  'event': 'headers',
+                  'status': 200,
+                  'length': -1,
+                  'headers': <String, String>{},
+                }),
+              );
+            });
+          }
+          if (call.method == 'cancel') {
+            cancels++;
+            throw PlatformException(code: 'locked');
+          }
+          return null;
+        });
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: ReportDetailSheet(
+                report: photoReport(
+                  'https://www.safetyreport.go.kr/fileDown/a.jpg',
+                ),
+              ),
+            ),
+          ),
+        );
+        for (var i = 0; i < 100 && active == null; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)),
+          );
+          await tester.pump(const Duration(milliseconds: 1));
+        }
+        expect(active, isNotNull);
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 21));
+        await tester.pump();
+        {
+          expect(
+            find.text(
+              const OfficialIosTransportException('timeout').userMessage,
+            ),
+            findsWidgets,
+          );
+          expect(
+            find.text(
+              const OfficialIosTransportException('locked').userMessage,
+            ),
+            findsNothing,
+          );
+        }
+        expect(starts, 1);
+        expect(cancels, greaterThan(0));
+        expect(
+          seen.map((e) => e.exception),
+          contains(
+            isA<OfficialIosTransportException>().having(
+              (e) => e.code,
+              'cleanup',
+              'locked',
+            ),
+          ),
+        );
+      } finally {
+        if (active != null)
+          await emit({'id': active!, 'event': 'done', 'code': 'cancelled'});
+        await tester.pump();
+        await tester.pumpWidget(const SizedBox());
+        FlutterError.onError = previous;
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
+  }
+
   for (final boundary in [
     'portal GET',
     'EXIF',

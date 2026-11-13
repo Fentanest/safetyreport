@@ -148,6 +148,10 @@ class ReportDetailSheet extends StatefulWidget {
 
   /// 첨부 동영상 컨트롤러 생성(테스트에서 가짜로 바꿔 끼운다).
   @visibleForTesting
+  static void runVideoOwnerForTest(Future<void> Function() task) =>
+      _VideoLoadQueue.run(task);
+
+  @visibleForTesting
   static VideoPlayerController Function(Uri url) videoControllerFactory =
       VideoPlayerController.networkUrl;
   @visibleForTesting
@@ -2576,6 +2580,24 @@ class _VideoLoadQueue {
   static void reset() => _tail = Future.value();
 
   static void run(Future<void> Function() task) {
+    if (isIosApp) {
+      // The request owner must finish cancellation/close ACK before the next
+      // iPhone task starts. Transfer deadlines belong to that owner.
+      _tail = _tail.then((_) => task()).catchError((
+        Object error,
+        StackTrace stack,
+      ) {
+        FlutterError.reportError(
+          FlutterErrorDetails(
+            exception: error,
+            stack: stack,
+            library: 'report_detail_sheet',
+            context: ErrorDescription('while finishing an iPhone video task'),
+          ),
+        );
+      });
+      return;
+    }
     _tail = _tail
         .then((_) => task())
         // 응답 없는 동영상 하나가 뒤 순서를 영영 막지 않게 한다(불러오기 자체는 계속된다).
