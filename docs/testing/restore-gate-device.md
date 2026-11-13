@@ -6,12 +6,16 @@
 
 - 총괄에게 시험 기기를 배정받고 다른 작업자가 사용하지 않는 시간에 실행한다. 이 문서가 기기 사용 승인을 대신하지 않는다.
 - **시험 동안 화면을 켜고 잠금을 푼 상태를 유지한다.** 삼성 기기는 화면이 꺼지면 시험 앱을 동결할 수 있다. runner는 시작 전과 매 판정 회차에 `dumpsys power`의 전역 `mWakefulness=Awake`를 확인한다. **runner가 자동 확인하는 것은 화면 켜짐뿐이며 잠금 해제 여부는 확인하지 않는다.** 잠금 해제는 담당자가 직접 확인하는 실행 전제다. 화면이 Awake여도 잠금이 앱을 가릴 수 있다. 이번 S20에는 보안 잠금이 없어 보안 잠금 상태 실행은 NOT_RUN이며, 기기 설정을 바꿔 잠금을 만들지는 않았다. 꺼짐은 `screen-off`, 판독 불가는 `screen-unknown`으로 바로 실패한다. 이는 전체 실행 `timeout`과 다르다. runner는 설정을 바꾸거나 자동으로 화면을 깨우지 않는다. 실패하면 담당자가 화면을 켜고 원인을 확인한다. 꺼진 상태에서는 종료용 force-stop도 생략하므로, 다시 실행하기 전에 화면이 켜진 상태에서 시험 앱 상태를 확인한다.
-- Flutter는 `/home/better0101/development/flutter-3.47.5/bin/flutter`를 사용한다. Python 3, Android SDK의 `apkanalyzer`, adb가 필요하다.
+- Flutter는 `/home/better0101/development/flutter-3.47.5/bin/flutter`를 사용한다. Linux 호스트의 **Python 3.12 이상**, Android SDK의 `apkanalyzer`, adb가 필요하다.
 - 허용 패키지는 `com.fentanest.mysafetyreport.restoregate`(현재 코드)와 `com.fentanest.mysafetyreport.restorebase`(비교 코드) 두 개뿐이다. 운영 앱과 `…v3stagingprobe`에는 설치·종료·삭제·초기화를 하지 않는다.
 - 스크립트는 APK manifest의 실제 applicationId를 읽고 허용 목록 및 요청 패키지와 모두 일치해야 설치한다. APK 없음·추출 실패·불일치는 설치 전에 실패한다. `SR_GATE_APKANALYZER`로 SDK 실행 파일 경로를 지정할 수 있다.
 - 실계정·개인 DB를 넣지 않는다. 로그인 관문은 합성 카카오 번호로 주입하며 실제 로그인·서버 동기화·별점 제출은 하지 않는다.
 
 ## 기기 없이 보호 로직부터 확인
+
+먼저 `python3 --version`으로 버전을 확인한다. 기준은 Python 3.12 계열이며 3.14도 지원한다. 여러 버전이 있으면 원하는 Python의 bin 디렉터리를 PATH 앞에 둔다. 호스트 시험의 부모만 python3.12로 실행해도 셸 진입점은 PATH의 python3를 쓰므로, 부모와 하위 runner 모두 같은 버전인지 확인한다. 작업 공간 안의 Python을 사용할 수 있으며 전역 설치는 필요 없다.
+
+입력 전달은 익명 임시 파일의 UTF-8 바이트를 사용한다. Python 3.12에서 시간 초과 뒤 communicate(None)을 반복할 때 남은 stdin이 전송되지 않던 차이를 피하며, 취소 가능한 communicate 대기는 출력에만 쓴다. 빈 입력/EOF와 원래 640KB 지연 입력도 같은 계약으로 검사한다.
 
 > **주의: `flutter test`에 `integration_test/` 아래 파일을 넘기면 Gradle 빌드와 기기 조회가 시작된다.** 수리 중 실제로 발생한 일이다. 기기 없이 검증할 때는 아래 `test/integration_support/`의 Flutter 호스트 시험과 Python 시험만 실행한다. `integration_test/` 경로를 `flutter test`에 넘기지 않는다.
 
