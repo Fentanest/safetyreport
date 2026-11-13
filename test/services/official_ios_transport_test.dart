@@ -1,9 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:safetyreport/services/official_portal_auth_transport.dart';
-
 import 'dart:isolate';
 import 'dart:async';
-
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -126,34 +124,37 @@ void main() {
     },
   );
 
-  test('a request still starting when cancelAll runs is rejected before native start', () async {
-    final client = OfficialIosClient();
-    // send() is mid-flight (before its task is registered) when the cancel runs.
-    final pending = client.send(request());
-    final failure = expectLater(
-      pending,
-      throwsA(
-        isA<OfficialIosTransportException>().having(
-          (e) => e.code,
-          'code',
-          'cancelled',
+  test(
+    'a request still starting when cancelAll runs is rejected before native start',
+    () async {
+      final client = OfficialIosClient();
+      // send() is mid-flight (before its task is registered) when the cancel runs.
+      final pending = client.send(request());
+      final failure = expectLater(
+        pending,
+        throwsA(
+          isA<OfficialIosTransportException>().having(
+            (e) => e.code,
+            'code',
+            'cancelled',
+          ),
         ),
-      ),
-    );
-    await OfficialIosTransport.cancelAll();
-    await failure;
-    expect(starts, isEmpty, reason: 'must not start after the cancel');
-    // A request begun after the cancel is a new operation and starts normally.
-    final next = client.send(request());
-    await waitStarts(1);
-    await headers(starts.single['id'] as int);
-    await (await next).stream.drain<void>().timeout(
-      const Duration(milliseconds: 1),
-      onTimeout: () {},
-    );
-    await done(starts.single['id'] as int);
-    await client.closeAndWait();
-  });
+      );
+      await OfficialIosTransport.cancelAll();
+      await failure;
+      expect(starts, isEmpty, reason: 'must not start after the cancel');
+      // A request begun after the cancel is a new operation and starts normally.
+      final next = client.send(request());
+      await waitStarts(1);
+      await headers(starts.single['id'] as int);
+      await (await next).stream.drain<void>().timeout(
+        const Duration(milliseconds: 1),
+        onTimeout: () {},
+      );
+      await done(starts.single['id'] as int);
+      await client.closeAndWait();
+    },
+  );
 
   test('header timeout close waits for native completion ACK', () async {
     final client = OfficialIosClient();
@@ -332,29 +333,32 @@ void main() {
     await client.closeAndWait();
   });
 
-  test('secondary isolate gets typed unavailability before event subscription or send', () async {
-    final result = await Isolate.run(() async {
-      final codes = <String>[];
-      try {
-        await OfficialIosTransport.prepare();
-      } on OfficialIosTransportException catch (e) {
-        codes.add(e.code);
-      }
-      final client = OfficialIosClient();
-      try {
-        await client.send(
-          http.Request('GET', Uri.parse('https://fixture.invalid/')),
-        );
-      } on OfficialIosTransportException catch (e) {
-        codes.add(e.code);
-      } finally {
-        await client.closeAndWait();
-      }
-      return codes;
-    });
-    expect(result, ['engine_unavailable', 'engine_unavailable']);
-    expect(starts, isEmpty);
-  });
+  test(
+    'secondary isolate gets typed unavailability before event subscription or send',
+    () async {
+      final result = await Isolate.run(() async {
+        final codes = <String>[];
+        try {
+          await OfficialIosTransport.prepare();
+        } on OfficialIosTransportException catch (e) {
+          codes.add(e.code);
+        }
+        final client = OfficialIosClient();
+        try {
+          await client.send(
+            http.Request('GET', Uri.parse('https://fixture.invalid/')),
+          );
+        } on OfficialIosTransportException catch (e) {
+          codes.add(e.code);
+        } finally {
+          await client.closeAndWait();
+        }
+        return codes;
+      });
+      expect(result, ['engine_unavailable', 'engine_unavailable']);
+      expect(starts, isEmpty);
+    },
+  );
 
   test('HTTP and credential URLs are rejected before native start', () async {
     final client = OfficialIosClient();
@@ -372,70 +376,76 @@ void main() {
   });
 
   // ── 기다리지 않는 Future의 오류 소유자 ──
-  test('close() with a failing cancel leaves no uncaught error; closeAndWait() still reports it', () async {
-    final zoneErrors = <Object>[];
-    final finished = Completer<void>();
-    unawaited(
-      runZonedGuarded(() async {
-        try {
-          final client = OfficialIosClient();
-          final pending = client.send(request());
-          unawaited(pending.then<void>((_) {}, onError: (Object _) {}));
-          await waitStarts(1);
-          cancelFails = true;
-          client.close();
-          await Future<void>.delayed(const Duration(milliseconds: 50));
-          await expectLater(
-            client.closeAndWait(),
-            throwsA(
-              isA<OfficialIosTransportException>().having(
-                (e) => e.code,
-                'code',
-                'locked',
+  test(
+    'close() with a failing cancel leaves no uncaught error; closeAndWait() still reports it',
+    () async {
+      final zoneErrors = <Object>[];
+      final finished = Completer<void>();
+      unawaited(
+        runZonedGuarded(() async {
+          try {
+            final client = OfficialIosClient();
+            final pending = client.send(request());
+            unawaited(pending.then<void>((_) {}, onError: (Object _) {}));
+            await waitStarts(1);
+            cancelFails = true;
+            client.close();
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+            await expectLater(
+              client.closeAndWait(),
+              throwsA(
+                isA<OfficialIosTransportException>().having(
+                  (e) => e.code,
+                  'code',
+                  'locked',
+                ),
               ),
-            ),
-          );
-          cancelFails = false;
-          await done(
-            starts.single['id'] as int,
-            'cancelled',
-          ); // 시험 정리: 남은 작업을 끝낸다
-          finished.complete();
-        } catch (e) {
-          finished.completeError(e);
-        }
-      }, (e, _) => zoneErrors.add(e)),
-    );
-    await finished.future;
-    expect(zoneErrors, isEmpty);
-  });
-  test('an abort whose cancel fails reaches the request consumer instead of vanishing', () async {
-    final abort = Completer<void>();
-    final client = OfficialIosClient();
-    final pending = client.send(
-      http.AbortableRequest(
-        'GET',
-        Uri.parse('https://fixture.invalid/image'),
-        abortTrigger: abort.future,
-      ),
-    );
-    final failure = expectLater(
-      pending,
-      throwsA(
-        isA<OfficialIosTransportException>().having(
-          (e) => e.code,
-          'code',
-          'locked',
+            );
+            cancelFails = false;
+            await done(
+              starts.single['id'] as int,
+              'cancelled',
+            ); // 시험 정리: 남은 작업을 끝낸다
+            finished.complete();
+          } catch (e) {
+            finished.completeError(e);
+          }
+        }, (e, _) => zoneErrors.add(e)),
+      );
+      await finished.future;
+      expect(zoneErrors, isEmpty);
+    },
+  );
+  test(
+    'an abort whose cancel fails reaches the request consumer instead of vanishing',
+    () async {
+      final abort = Completer<void>();
+      final client = OfficialIosClient();
+      final pending = client.send(
+        http.AbortableRequest(
+          'GET',
+          Uri.parse('https://fixture.invalid/image'),
+          abortTrigger: abort.future,
         ),
-      ),
-    );
-    await waitStarts(1);
-    cancelFails = true;
-    abort.complete();
-    await failure;
-    cancelFails = false;
-    await done(starts.single['id'] as int, 'cancelled');
-  });
+      );
+      final failure = expectLater(
+        pending,
+        throwsA(
+          isA<OfficialIosTransportException>().having(
+            (e) => e.code,
+            'code',
+            'locked',
+          ),
+        ),
+      );
+      await waitStarts(1);
+      cancelFails = true;
+      abort.complete();
+      await failure;
+      cancelFails = false;
+      await done(starts.single['id'] as int, 'cancelled');
+    },
+  );
   test(
     'a protocol violation whose cancel fails reaches the consumer',
     () async {
@@ -463,44 +473,47 @@ void main() {
       await done(starts.single['id'] as int, 'cancelled');
     },
   );
-  test('failing the engine with a failing subscription cancel leaves no uncaught error', () async {
-    final zoneErrors = <Object>[];
-    final finished = Completer<void>();
-    unawaited(
-      runZonedGuarded(() async {
-        try {
-          final client = OfficialIosClient();
-          final pending = client.send(request());
-          final failure = expectLater(
-            pending,
-            throwsA(
-              isA<OfficialIosTransportException>().having(
-                (e) => e.code,
-                'code',
-                'engine_unavailable',
+  test(
+    'failing the engine with a failing subscription cancel leaves no uncaught error',
+    () async {
+      final zoneErrors = <Object>[];
+      final finished = Completer<void>();
+      unawaited(
+        runZonedGuarded(() async {
+          try {
+            final client = OfficialIosClient();
+            final pending = client.send(request());
+            final failure = expectLater(
+              pending,
+              throwsA(
+                isA<OfficialIosTransportException>().having(
+                  (e) => e.code,
+                  'code',
+                  'engine_unavailable',
+                ),
               ),
-            ),
-          );
-          await waitStarts(1);
-          eventsCancelFails = true;
-          await messenger.handlePlatformMessage(
-            OfficialIosTransport.events.name,
-            const StandardMethodCodec().encodeSuccessEnvelope(
-              42,
-            ), // Map 이 아닌 값 → 엔진 실패
-            (_) {},
-          );
-          await failure;
-          await Future<void>.delayed(const Duration(milliseconds: 50));
-          finished.complete();
-        } catch (e) {
-          finished.completeError(e);
-        }
-      }, (e, _) => zoneErrors.add(e)),
-    );
-    await finished.future;
-    expect(zoneErrors, isEmpty);
-  });
+            );
+            await waitStarts(1);
+            eventsCancelFails = true;
+            await messenger.handlePlatformMessage(
+              OfficialIosTransport.events.name,
+              const StandardMethodCodec().encodeSuccessEnvelope(
+                42,
+              ), // Map 이 아닌 값 → 엔진 실패
+              (_) {},
+            );
+            await failure;
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+            finished.complete();
+          } catch (e) {
+            finished.completeError(e);
+          }
+        }, (e, _) => zoneErrors.add(e)),
+      );
+      await finished.future;
+      expect(zoneErrors, isEmpty);
+    },
+  );
   test(
     'a failing body acknowledgement reaches the body consumer as the same kind',
     () async {
@@ -529,6 +542,49 @@ void main() {
       });
       await failure;
       await client.closeAndWait();
+    },
+  );
+  test(
+    'review: portal wrapper close keeps its cleanup Future observed',
+    () async {
+      final zoneErrors = <Object>[];
+      final finished = Completer<void>();
+      unawaited(
+        runZonedGuarded(() async {
+          try {
+            final client = IosOfficialPortalAuthTransport();
+            final pending = client.get(
+              Uri.parse('https://fixture.invalid/login'),
+              {},
+            );
+            unawaited(pending.then<void>((_) {}, onError: (Object _) {}));
+            await waitStarts(1);
+            cancelFails = true;
+            client.close();
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+            await expectLater(
+              client.closeAndWait(),
+              throwsA(
+                isA<OfficialIosTransportException>().having(
+                  (e) => e.code,
+                  'code',
+                  'locked',
+                ),
+              ),
+            );
+            cancelFails = false;
+            await done(
+              starts.single['id'] as int,
+              'cancelled',
+            ); // 시험 정리: 남은 작업을 끝낸다
+            finished.complete();
+          } catch (e) {
+            finished.completeError(e);
+          }
+        }, (e, _) => zoneErrors.add(e)),
+      );
+      await finished.future;
+      expect(zoneErrors, isEmpty);
     },
   );
   testWidgets('portal body timeout survives a simultaneous cancel failure', (

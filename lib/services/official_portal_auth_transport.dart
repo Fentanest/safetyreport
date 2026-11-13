@@ -1,12 +1,9 @@
 import 'package:flutter/foundation.dart' show visibleForTesting;
-
 import 'dart:typed_data';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-
 import 'package:http/http.dart' as http;
-
 import 'official_ios_transport.dart';
 import 'official_session.dart';
 import 'official_ios_failure.dart';
@@ -70,8 +67,9 @@ class IoOfficialPortalAuthTransport implements OfficialPortalAuthTransport {
   static Future<OfficialPortalAuthResponse> _read(
     HttpClientResponse response,
   ) async {
-    final text = await _boundedBody(response)
-        .timeout(const Duration(seconds: 15));
+    final text = await _boundedBody(
+      response,
+    ).timeout(const Duration(seconds: 15));
     return OfficialPortalAuthResponse(
       response.statusCode,
       response.cookies,
@@ -157,7 +155,12 @@ class IosOfficialPortalAuthTransport implements OfficialPortalAuthTransport {
 
   @override
   void close({bool force = false, bool timeout = false}) {
-    unawaited(_client.closeAndWait(timeout: timeout));
+    // 동일한 cached 종료 Future를 최종 closeAndWait 소유자에게 남긴 채 즉시 관찰한다.
+    unawaited(
+      _client
+          .closeAndWait(timeout: timeout)
+          .then<void>((_) {}, onError: (Object _) {}),
+    );
   }
 
   @override
