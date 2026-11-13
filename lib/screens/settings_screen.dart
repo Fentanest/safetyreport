@@ -2216,7 +2216,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             ),
                             const SizedBox(height: 2),
                             Text(
-                              '알림 접근, 배터리 최적화 제외, 백그라운드 서비스 등 권한을 관리합니다.',
+                              PermissionService.isIOS
+                                  ? '알림 표시와 위치 권한을 관리합니다.'
+                                  : '알림 접근, 배터리 최적화 제외, 백그라운드 서비스 등 권한을 관리합니다.',
                               style: TextStyle(color: mutedColor, fontSize: 13),
                             ),
                           ],

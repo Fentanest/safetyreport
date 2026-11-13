@@ -135,20 +135,19 @@ Future<void> shot(WidgetTester tester, String name) async {
 
 void main() {
   setUpAll(() async {
-    if (!File(
-      '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',
-    ).existsSync()) {
-      return;
+    final koreanFont = File(
+      Platform.environment['TEST_KOREAN_FONT'] ??
+          '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',
+    );
+    if (!koreanFont.existsSync()) {
+      throw StateError(
+        'Set TEST_KOREAN_FONT to NotoSansCJK-Regular.ttc; '
+        'layout assertions require the same Korean font on every host.',
+      );
     }
     final font = FontLoader('Roboto')
       ..addFont(
-        Future.value(
-          ByteData.sublistView(
-            File(
-              '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',
-            ).readAsBytesSync(),
-          ),
-        ),
+        Future.value(ByteData.sublistView(koreanFont.readAsBytesSync())),
       );
     await font.load();
     if (Platform.environment['FLUTTER_ROOT'] == null) return;

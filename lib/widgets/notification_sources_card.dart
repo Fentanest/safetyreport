@@ -116,7 +116,7 @@ class _NotificationSourcesCardState extends State<NotificationSourcesCard>
             const Text('선택한 곳의 알림에서 신고번호를 찾아 해당 신고를 동기화합니다.'),
             if (isIOS) ...[
               const SizedBox(height: 8),
-              const Text('아이폰에서는 공식 앱과 카카오톡 알림을 읽을 수 없어요.'),
+              const Text('이 기기에서는 공식 앱과 카카오톡 알림을 읽을 수 없어요.'),
             ],
             if (!isIOS && _access == false) ...[
               const SizedBox(height: 8),

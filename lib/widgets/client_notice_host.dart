@@ -1,3 +1,4 @@
+import '../services/app_store_links.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -130,7 +131,7 @@ class _ClientNoticeHostState extends State<ClientNoticeHost>
 
   void _openStore(Map<String, Object?> notice) {
     final urls = notice['url'];
-    final uri = Uri.tryParse(
+    final uri = AppStoreLinks.updateTarget(
       ((urls is Map ? urls['mobile'] : null) ??
               (ClientNotice.fallback['url'] as Map)['mobile'])
           as String,

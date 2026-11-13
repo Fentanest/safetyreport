@@ -10,6 +10,7 @@ import '../models/app_mode.dart';
 import '../services/app_prefs_keys.dart';
 import '../services/community_auth_service.dart';
 import '../services/local_db_service.dart';
+import '../services/permission_service.dart';
 import '../services/db_failure.dart';
 import '../widgets/app_splash.dart';
 import '../widgets/community_candidate_confirmation.dart';
@@ -645,7 +646,7 @@ class _SetupScreenState extends State<SetupScreen> {
   }
 
   Widget _buildStandaloneConfig() {
-    return SingleChildScrollView(
+    final form = SingleChildScrollView(
       key: const ValueKey('standaloneConfig'),
       padding: const EdgeInsets.all(24),
       child: Column(
@@ -818,6 +819,14 @@ class _SetupScreenState extends State<SetupScreen> {
         ],
       ),
     );
+    return PermissionService.isIOS
+        ? Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 608),
+              child: form,
+            ),
+          )
+        : form;
   }
 
   Widget _buildError() {

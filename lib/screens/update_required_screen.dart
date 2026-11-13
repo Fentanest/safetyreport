@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../community/update_requirement.dart';
 import '../services/community_auth_service.dart';
 import '../services/app_exit.dart';
+import '../services/app_store_links.dart';
 
 /// 필수 버전 잠금 화면(CLIENT-RULES 6절·11절 문구). 로컬 자료는 지우지 않는다.
 ///
@@ -42,12 +43,13 @@ const _playInstaller = 'com.android.vending';
 
 /// 업데이트 주소 고르기(시험 가능하게 뺀 순수 함수).
 /// 2026-10-25 사용자 결정으로 배포는 Google Play 하나다(GitHub 레포 비공개 전환, APK 배포 중단) —
-/// 설치 출처와 관계없이 Play 주소로 보낸다. [installer] 는 호출부 호환을 위해 남긴다.
+/// Android는 설치 출처와 관계없이 Play 주소로 보낸다. iOS 주소는 발급 전이다. [installer] 는 호출부 호환을 위해 남긴다.
 Uri updateTarget(UpdateRequirement requirement, String? installer) {
-  final server = requirement.url;
-  final parsed = server == null ? null : Uri.tryParse(server);
-  if (parsed != null && parsed.scheme == 'https') return parsed;
-  return Uri.parse(playStoreUrl);
+  final uri = AppStoreLinks.updateTarget(requirement.url);
+  if (uri == null) {
+    throw UnsupportedError('App Store address is not configured');
+  }
+  return uri;
 }
 
 class _UpdateRequiredScreenState extends State<UpdateRequiredScreen> {

@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/app_version.dart';
+import '../services/app_store_links.dart';
 
 /// `contracts/community-ingest-v2/version-vectors.json` 규칙:
 /// `[v]N[.N[.N[.N]]][+build]`, N 은 1~6자리, 빠진 자리 0, 앞뒤 ASCII 공백만 잘라 40자 이하. 그 밖은 해석 불가(null).
@@ -36,8 +37,7 @@ int? compareAppVersions(Object? a, Object? b) {
 }
 
 /// Play 스토어 주소(서버 `url.mobile` 이 없을 때).
-const playStoreUrl =
-    'https://play.google.com/store/apps/details?id=com.fentanest.mysafetyreport';
+const playStoreUrl = AppStoreLinks.play;
 
 class UpdateRequirement {
   const UpdateRequirement({

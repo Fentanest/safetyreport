@@ -22,7 +22,7 @@ class OfficialIosTransportException implements Exception, UserFacingError {
     'body_limit' => '받은 자료가 너무 커서 조회를 멈췄어요.',
     'locked' => '기기 잠금을 해제한 뒤 다시 시도해 주세요.',
     'identity_storage' => '기기 확인 정보를 읽지 못해 연결을 멈췄어요.',
-    'unsupported_host' => '이 파일은 아이폰에서 아직 불러올 수 없어요.',
+    'unsupported_host' => '이 파일은 이 기기에서 아직 불러올 수 없어요.',
     'ipad_pending' || 'not_enabled' => '이 기기에서는 안전신문고 연결을 아직 지원하지 않아요.',
     'profile_unavailable' => '기기 연결 정보를 확인하지 못했어요. 다시 시도해 주세요.',
     _ => '안전신문고 응답을 확인하지 못해 조회를 멈췄어요.',

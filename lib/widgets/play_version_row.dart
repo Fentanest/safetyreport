@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
-import '../community/update_requirement.dart' show playStoreUrl;
+import '../services/app_store_links.dart';
 import '../services/play_update_status.dart';
 
 class PlayVersionRow extends StatefulWidget {
@@ -74,12 +74,14 @@ class _PlayVersionRowState extends State<PlayVersionRow>
                       if (status.flexibleAllowed) {
                         await status.startDownload();
                       } else {
-                        await status.openStore(
-                          () => launchUrl(
-                            Uri.parse(playStoreUrl),
-                            mode: LaunchMode.externalApplication,
-                          ),
-                        );
+                        await status.openStore(() async {
+                          final uri = AppStoreLinks.updateTarget(null);
+                          return uri != null &&
+                              await launchUrl(
+                                uri,
+                                mode: LaunchMode.externalApplication,
+                              );
+                        });
                       }
                     },
               child: const Text('업데이트'),

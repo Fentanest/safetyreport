@@ -3,6 +3,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'capture/canonical_json.dart';
+import '../services/app_store_links.dart';
 import 'community_store.dart';
 
 /// Central update notice (`client_notice`) and the 426 `client_upgrade_required` flag.
@@ -19,11 +20,7 @@ class ClientNotice {
     'level': 'required',
     'message': '앱을 최신 버전으로 업데이트해 주세요.',
     'min_version': {'pc': null, 'mobile': null},
-    'url': {
-      'pc': null,
-      'mobile':
-          'https://play.google.com/store/apps/details?id=com.fentanest.mysafetyreport',
-    },
+    'url': {'pc': null, 'mobile': AppStoreLinks.play},
     'deadline': null,
   };
 
