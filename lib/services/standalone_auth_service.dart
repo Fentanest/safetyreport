@@ -7,6 +7,7 @@ import 'official_session.dart';
 import 'official_portal_auth_transport.dart';
 import 'safepeople_client_identity.dart';
 import 'official_ios_transport.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -18,6 +19,7 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:pointycastle/export.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
 import 'app_prefs_keys.dart';
 import 'review_prompt_service.dart';
 import 'network_retry_config.dart';
@@ -803,8 +805,8 @@ class StandaloneAuthService {
         session.username == scope.username &&
         session.epoch == scope.epoch;
     if (matches) return session;
-    // 손상·다른 계정 세션: iOS는 오류로 멈추고, Android는 이전처럼 세션 없음(새 로그인)이다.
-    if (raw != null && isIosApp) throw const OfficialMemberInfoException();
+    // 저장값 손상·계정/세대 불일치는 재사용하지 않고 기존 새 로그인 경로로 보낸다.
+    // 새 로그인 검증과 저장 실패는 호출자에게 그대로 전파한다(D177).
     return null;
   }
 

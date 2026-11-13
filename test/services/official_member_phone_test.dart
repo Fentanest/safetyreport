@@ -74,15 +74,12 @@ void main() {
     },
   );
   test(
-    'corrupt collected phone is rejected rather than treated as uncollected',
+    'corrupt collected phone invalidates stored iOS session for relogin',
     () {
       final raw = session(
         '01012345678',
       ).encode().replaceFirst('01012345678', 'bad');
-      expect(
-        () => OfficialSession.decode(raw, allCookies: true),
-        throwsA(isA<OfficialMemberInfoException>()),
-      );
+      expect(OfficialSession.decode(raw, allCookies: true), isNull);
       // Android는 번호 저장 전과 같게 번호만 모르는 세션으로 본다.
       final lenient = OfficialSession.decode(
         raw,

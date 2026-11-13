@@ -211,8 +211,9 @@ class OfficialSession {
       if (allCookies &&
           m.containsKey('member_phone') &&
           (phone is! String || !_validPhone(phone))) {
-        // 손상된 번호는 iOS에서만 오류다. Android는 번호 저장 전과 같게 번호만 모르는 것으로 본다.
-        if (strictMember) throw const OfficialMemberInfoException();
+        // iOS는 손상된 저장 세션 전체를 버리고 새 로그인한다(D177).
+        // Android는 번호 저장 전과 같게 번호만 모르는 것으로 본다.
+        if (strictMember) return null;
         phone = null;
         corrupt = true;
       }

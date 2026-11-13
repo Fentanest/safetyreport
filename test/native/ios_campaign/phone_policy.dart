@@ -1,9 +1,13 @@
 // Explicit two-platform session fixture; run with SR_OFFICIAL_IOS_TEST=true.
 import 'dart:convert';
 import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_secure_storage/test/test_flutter_secure_storage_platform.dart';
+// ignore: depend_on_referenced_packages
+import 'package:flutter_secure_storage_platform_interface/flutter_secure_storage_platform_interface.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -270,22 +274,116 @@ void main() {
           isNotEmpty,
         );
       });
-      test('${platform.name}: corrupt stored native session', () async {
-        await const FlutterSecureStorage().write(
-          key: StandaloneAuthService.nativeSessionStorageKey,
-          value: '{broken',
+      Map<String, dynamic> stored() => {
+        'token': 'old-token',
+        'username': 'member',
+        'epoch': '',
+        'expires_at': DateTime.now()
+            .add(const Duration(hours: 1))
+            .millisecondsSinceEpoch,
+        'cookies': {'WMONID': 'old-cookie'},
+        'member_phone': '01011111111',
+        'member_checked': true,
+      };
+      for (final kind in [
+        'broken JSON',
+        'wrong account',
+        'wrong epoch',
+        'broken phone',
+      ]) {
+        test(
+          '${platform.name}: $kind stored session logs in once and persists',
+          () async {
+            final data = stored();
+            if (kind == 'wrong account') data['username'] = 'other';
+            if (kind == 'wrong epoch') data['epoch'] = 'old';
+            if (kind == 'broken phone') data['member_phone'] = 'bad';
+            await const FlutterSecureStorage().write(
+              key: StandaloneAuthService.nativeSessionStorageKey,
+              value: kind == 'broken JSON' ? '{broken' : jsonEncode(data),
+            );
+            await detail();
+            await detail();
+            expect(logins, 1);
+            expect(sent.first.url.path, endsWith('/login'));
+            // Android의 손상 번호 세션은 기존 쿠키를 유지한다. iOS는 전체를 거절한다.
+            expect(
+              sent.first.headers['cookie'] ?? '',
+              platform == TargetPlatform.android && kind == 'broken phone'
+                  ? contains('old-cookie')
+                  : isNot(contains('old-cookie')),
+            );
+            final scope = (await StandaloneAuthService.nativeCredentials())!;
+            final session = (await StandaloneAuthService.readNativeSession(
+              scope,
+            ))!;
+            expect(session.token, 'token-1');
+            expect(session.username, scope.username);
+            expect(session.epoch, scope.epoch);
+            expect(session.memberPhone, '01011111111');
+            expect(session.memberPhoneChecked, isTrue);
+            expect(
+              sent
+                  .where((r) => r.url.path.endsWith('mySingoDetail'))
+                  .map((r) => body(r)['cPhoneNumber']),
+              everyElement('01011111111'),
+            );
+          },
         );
-        if (platform == TargetPlatform.iOS) {
-          await expectLater(
-            detail(),
-            throwsA(isA<OfficialMemberInfoException>()),
+      }
+      for (final invalid in ['account', 'phone', 'shape']) {
+        test(
+          '${platform.name}: replacement login $invalid still validates member without repeating',
+          () async {
+            await const FlutterSecureStorage().write(
+              key: StandaloneAuthService.nativeSessionStorageKey,
+              value: '{broken',
+            );
+            if (invalid == 'account') wrongAccount = true;
+            if (invalid == 'phone') phone = 'bad';
+            if (invalid == 'shape') oldShape = true;
+            if (platform == TargetPlatform.iOS) {
+              await expectLater(
+                detail(),
+                throwsA(isA<OfficialMemberInfoException>()),
+              );
+              await expectLater(
+                detail(),
+                throwsA(isA<OfficialMemberInfoException>()),
+              );
+              expect(logins, 1);
+              expect(sent, hasLength(1));
+            } else {
+              await detail();
+              await detail();
+              expect(logins, 1);
+            }
+          },
+        );
+      }
+      test(
+        '${platform.name}: replacement session write failure stops after one login',
+        () async {
+          final failure = StateError('synthetic session write failure');
+          FlutterSecureStoragePlatform.instance = _FailSessionWrite({
+            AppPrefsKeys.standalonePassword: 'synthetic-password',
+            StandaloneAuthService.nativeSessionStorageKey: '{broken',
+          }, failure);
+          await expectLater(detail(), throwsA(same(failure)));
+          expect(logins, 1);
+          expect(
+            sent,
+            hasLength(1),
+            reason: 'no detail or hidden login retry after failed save',
           );
-          expect(sent, isEmpty);
-        } else {
-          await detail();
-          expect(sent.first.url.path, endsWith('/login'));
-        }
-      });
+          expect(
+            await const FlutterSecureStorage().read(
+              key: StandaloneAuthService.nativeSessionStorageKey,
+            ),
+            '{broken',
+          );
+        },
+      );
       test('${platform.name}: credential read failure', () async {
         StandaloneAuthService.passwordReaderOverride = () async =>
             throw StateError('fixture read failure');
@@ -303,40 +401,43 @@ void main() {
           StandaloneAuthService.passwordReaderOverride = null;
         }
       });
-      test('${platform.name}: same-named WMONID never crosses m and www', () async {
-        if (platform != TargetPlatform.iOS) return;
-        final future = DateTime.now()
-            .add(const Duration(hours: 1))
-            .millisecondsSinceEpoch;
-        OfficialSession session(String wmonid, bool all) => OfficialSession(
-          token: 'tok-$wmonid',
-          username: 'member',
-          epoch: '',
-          allCookies: all,
-          expiresAt: future,
-          memberPhone: all ? '' : null,
-          cookies: {'JSESSIONID': 'sess-$wmonid', 'WMONID': wmonid},
-        );
-        await const FlutterSecureStorage().write(
-          key: StandaloneAuthService.nativeSessionStorageKey,
-          value: session('native-m', true).encode(),
-        );
-        await const FlutterSecureStorage().write(
-          key: StandaloneAuthService.sessionStorageKey,
-          value: session('portal-www', false).encode(),
-        );
-        final m = await SafepeopleApiService.officialFileHeaders(
-          Uri.https('m.safetyreport.go.kr', '/fileDown/a.jpg'),
-        );
-        final www = await SafepeopleApiService.officialFileHeaders(
-          Uri.https('www.safetyreport.go.kr', '/fileDown/a.jpg'),
-        );
-        expect(m!['Cookie'], contains('WMONID=native-m'));
-        expect(m['Cookie'], isNot(contains('portal-www')));
-        expect(www!['Cookie'], contains('WMONID=portal-www'));
-        expect(www['Cookie'], isNot(contains('native-m')));
-        expect(sent, isEmpty);
-      });
+      test(
+        '${platform.name}: same-named WMONID never crosses m and www',
+        () async {
+          if (platform != TargetPlatform.iOS) return;
+          final future = DateTime.now()
+              .add(const Duration(hours: 1))
+              .millisecondsSinceEpoch;
+          OfficialSession session(String wmonid, bool all) => OfficialSession(
+            token: 'tok-$wmonid',
+            username: 'member',
+            epoch: '',
+            allCookies: all,
+            expiresAt: future,
+            memberPhone: all ? '' : null,
+            cookies: {'JSESSIONID': 'sess-$wmonid', 'WMONID': wmonid},
+          );
+          await const FlutterSecureStorage().write(
+            key: StandaloneAuthService.nativeSessionStorageKey,
+            value: session('native-m', true).encode(),
+          );
+          await const FlutterSecureStorage().write(
+            key: StandaloneAuthService.sessionStorageKey,
+            value: session('portal-www', false).encode(),
+          );
+          final m = await SafepeopleApiService.officialFileHeaders(
+            Uri.https('m.safetyreport.go.kr', '/fileDown/a.jpg'),
+          );
+          final www = await SafepeopleApiService.officialFileHeaders(
+            Uri.https('www.safetyreport.go.kr', '/fileDown/a.jpg'),
+          );
+          expect(m!['Cookie'], contains('WMONID=native-m'));
+          expect(m['Cookie'], isNot(contains('portal-www')));
+          expect(www!['Cookie'], contains('WMONID=portal-www'));
+          expect(www['Cookie'], isNot(contains('native-m')));
+          expect(sent, isEmpty);
+        },
+      );
       test(
         '${platform.name}: late account A response cannot save after B takes over',
         () async {
@@ -355,5 +456,19 @@ void main() {
         },
       );
     });
+  }
+}
+
+class _FailSessionWrite extends TestFlutterSecureStoragePlatform {
+  _FailSessionWrite(super.data, this.failure);
+  final Object failure;
+  @override
+  Future<void> write({
+    required String key,
+    required String value,
+    required Map<String, String> options,
+  }) async {
+    if (key == StandaloneAuthService.nativeSessionStorageKey) throw failure;
+    await super.write(key: key, value: value, options: options);
   }
 }
