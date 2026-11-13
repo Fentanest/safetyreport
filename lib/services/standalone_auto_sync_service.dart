@@ -1,3 +1,4 @@
+import 'official_ios_failure.dart';
 import 'server_error_message.dart';
 import 'dart:async';
 import 'dart:io';
@@ -36,12 +37,14 @@ enum SingleSyncFailure { storage, login, connection, notFound, other }
 class SingleSyncOutcome {
   const SingleSyncOutcome.done({required this.changed})
     : httpStatus = null,
+      notice = null,
       failure = null,
       reached = true,
       stopped = false;
   const SingleSyncOutcome.failed(
     SingleSyncFailure this.failure, {
     this.httpStatus,
+    this.notice,
   }) : changed = false,
        reached = true,
        stopped = false;
@@ -49,6 +52,7 @@ class SingleSyncOutcome {
   /// 이번 확인이 끝날 때까지 이 신고의 차례가 오지 않았다(대기 목록에는 남아 있다).
   const SingleSyncOutcome.notReached()
     : httpStatus = null,
+      notice = null,
       changed = false,
       failure = null,
       reached = false,
@@ -57,11 +61,16 @@ class SingleSyncOutcome {
   /// 사용자가 동기화를 멈췄거나(알림의 중지 포함) 실행 시간이 끝나 확인하지 않았다. 항목 실패가 아니다.
   const SingleSyncOutcome.stopped()
     : httpStatus = null,
+      notice = null,
       changed = false,
       failure = null,
       reached = false,
       stopped = true;
   final int? httpStatus;
+
+  /// 아이폰의 공식 연결 실패가 정해 준 안내(종류 있는 오류의 `userMessage`). 있으면 결과 안내가
+  /// 일반 사유 대신 이것을 보인다. URL·토큰·원문은 담지 않는다.
+  final String? notice;
   final bool changed;
   final SingleSyncFailure? failure;
   final bool reached;
@@ -118,7 +127,7 @@ class SingleSyncSummary {
     if (failed.isNotEmpty) {
       return SingleSyncSummary(
         httpStatusMessage(
-          '신고를 확인하지 못했어요: ${_reason(failed.first.failure!)}. 대기 목록에 남겨 두고 다음에 다시 확인해요.',
+          '신고를 확인하지 못했어요: ${failed.first.notice ?? _reason(failed.first.failure!)}. 대기 목록에 남겨 두고 다음에 다시 확인해요.',
           null,
           statuses: failed.map((r) => r.httpStatus).whereType<int>(),
         ),
@@ -534,9 +543,21 @@ class StandaloneAutoSyncService {
               break;
             }
           } catch (e) {
-            SyncEngine.emitLog(
-              userErrorMessage(e, fallback: '새 신고 확인에 실패했어요. 잠시 뒤 다시 시도해 주세요.'),
+            final notice = officialFailureMessage(
+              e,
+              fallback: '새 신고 확인에 실패했어요. 잠시 뒤 다시 시도해 주세요.',
             );
+            if (isOfficialIosFailure(e)) {
+              // 아이폰의 공식 연결 실패: 어떤 이유로 멈췄는지 결과 안내에 남기고 큐는 그대로 둔다.
+              _record(
+                spp,
+                SingleSyncOutcome.failed(
+                  SingleSyncFailure.connection,
+                  notice: notice,
+                ),
+              );
+            }
+            SyncEngine.emitLog(notice);
             break;
           }
         }
@@ -812,6 +833,20 @@ class StandaloneAutoSyncService {
       );
       return _FetchResult.networkError;
     } catch (e) {
+      if (isOfficialIosFailure(e)) {
+        // 아이폰의 공식 연결 실패는 항목 실패로 낮추지 않는다. 이 신고의 결과 안내에 이유를 남기고
+        // 다음 신고로 넘어가지 않는다(대기 목록은 그대로).
+        final notice = officialFailureMessage(e, fallback: '');
+        SyncEngine.emitLog(notice);
+        _record(
+          reportNumber,
+          SingleSyncOutcome.failed(
+            SingleSyncFailure.connection,
+            notice: notice,
+          ),
+        );
+        return _FetchResult.networkError;
+      }
       // 401·419는 즉시 로그인 안내. 포털 403은 항목 실패로 남기고 연속 상한에서 판단한다.
       if (e is OfficialApiException && e.requiresImmediateLogin) {
         SyncEngine.emitLog(
