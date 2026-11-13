@@ -5,6 +5,7 @@
 ## 시작 전에
 
 - 총괄에게 시험 기기를 배정받고 다른 작업자가 사용하지 않는 시간에 실행한다. 이 문서가 기기 사용 승인을 대신하지 않는다.
+- **시험 동안 화면을 켜고 잠금을 푼 상태를 유지한다.** 삼성 기기는 화면이 꺼지면 시험 앱을 동결할 수 있다. runner는 시작 전과 매 판정 회차에 `dumpsys power`의 전역 `mWakefulness=Awake`를 확인한다. 꺼짐은 `screen-off`, 판독 불가는 `screen-unknown`으로 바로 실패한다. 이는 전체 실행 `timeout`과 다르다. runner는 설정을 바꾸거나 자동으로 화면을 깨우지 않는다. 실패하면 담당자가 화면을 켜고 원인을 확인한다. 꺼진 상태에서는 종료용 force-stop도 생략하므로, 다시 실행하기 전에 화면이 켜진 상태에서 시험 앱 상태를 확인한다.
 - Flutter는 `/home/better0101/development/flutter-3.47.5/bin/flutter`를 사용한다. Python 3, Android SDK의 `apkanalyzer`, adb가 필요하다.
 - 허용 패키지는 `com.fentanest.mysafetyreport.restoregate`(현재 코드)와 `com.fentanest.mysafetyreport.restorebase`(비교 코드) 두 개뿐이다. 운영 앱과 `…v3stagingprobe`에는 설치·종료·삭제·초기화를 하지 않는다.
 - 스크립트는 APK manifest의 실제 applicationId를 읽고 허용 목록 및 요청 패키지와 모두 일치해야 설치한다. APK 없음·추출 실패·불일치는 설치 전에 실패한다. `SR_GATE_APKANALYZER`로 SDK 실행 파일 경로를 지정할 수 있다.
@@ -36,6 +37,10 @@ bash integration_test/support/restore_gate_device.sh install \
   build/app/outputs/flutter-apk/app-debug.apk "$SR_TEST_APPLICATION_ID"
 ```
 
+무선 adb 설치는 APK 크기와 전송 상태에 따라 오래 걸린다. 실제 약 185MB APK에 61.6초가 걸렸다. 설치에는 공통 30초 완료 상한을 적용하지 않으며 **adb 종료 코드 0과 최종 `Success`**가 모두 있어야 성공이다. `Failure`, 비0 종료, `Success` 없는 종료는 실패다. 설치 완료 전에 같은 설치를 재시도하거나 직접 adb로 우회하지 않는다.
+
+설치 중에는 호스트 adb 클라이언트의 `/proc/<pid>/io`와 출력 변화를 별도로 관측한다. 30초간 관측된 변화가 없으면 `INSTALL_NO_OBSERVABLE_PROGRESS`에 경과 시간·마지막 활동 이후 시간·관측값을 보고한다. 이 30초는 기존 짧은 명령 응답 창을 쓴 **상태 알림 주기**이며 설치 실패 상한이 아니다. 출력 없는 원격 패키지 관리자가 실제로 멈췄는지는 호스트 I/O만으로 판정할 수 없다. 따라서 관측 불가를 성공이나 실패로 바꾸지 않고 명시적 adb 결과를 계속 기다린다. 응답 없는 설치를 중단할 때는 담당자가 Ctrl-C를 누른다. runner가 자신이 만든 adb 클라이언트만 정리하며 공유 adb 서버는 건드리지 않는다. 전체 실행 시간만 늘린 구현이 아니다.
+
 비교 버전은 총괄이 고정한 커밋의 별도 worktree에서 같은 시험 코드를 사용하고 `…restorebase`로 빌드한다. 스키마 18 비교도 지원한다. 스키마 19보다 새 변환이 생기면 기대 변환을 명시적으로 추가해야 한다.
 
 ## 왕복 → 단계 기록 → 강제 종료 → 복구 확인
@@ -50,11 +55,11 @@ bash "$runner" run "$pkg" trace "$out/trace" 1200 --clear
 
 `suite`는 400건 합성 자료를 만들고 현재 모든 표·모든 칸에 NULL 아닌 값이 있는지 검사한다. 첨부 두 칸에는 NULL·빈 문자열·한글·줄바꿈·긴 JSON이 들어간다. 공개 폴더 백업, 현재 스키마 왕복·연속 복원·되돌리기, 손상 파일 거절, v2.6.4의 v18 및 같은 DDL의 v17 변환을 확인한다. 옛 백업은 별도 기대 DB에 설계된 변경(상세 원본 빈 표, NULL인 TEXT 첨부 두 칸, 버전)만 적용한 결과와 모든 기존 값을 대조한다.
 
-`trace` 로그의 JSON `message`에서 `trace <순서> <point> <경로> #<횟수>`를 찾는다. 현재 코드에서 실제 관측된 point·경로의 고유 부분·횟수로 `kill:<point>:<경로 일부>:<횟수>`를 만든다. 예전 18개 지점을 무조건 재사용하지 말고 교환 기록 전·교환 중·교환 직후 경계를 다시 선정한다. 예시는 실제 trace에 같은 지점이 있을 때만 쓴다.
+`trace` 로그의 JSON `message`에서 `trace <순서> <point> <경로> #<횟수>`를 찾는다. 현재 코드에서 실제 관측된 point·경로의 고유 부분·횟수로 `kill:<point>:<경로 일부>:<횟수>`를 만든다. 지점 수를 고정하지 말고 교환 기록 전·교환 중·교환 직후 경계를 다시 선정한다. 이번 스키마19 실기기 trace에서는 22개 지점을 골랐다. 예전 18개나 이번 22개 목록을 새 코드에 그대로 승계하지 않는다. 예시는 실제 trace에 같은 지점이 있을 때만 쓴다.
 
 ```sh
-# trace에 after-copy / exchange-good / 첫 번째 일치가 있을 때의 예
-bash "$runner" run "$pkg" 'kill:after-copy:exchange-good:1' "$out/K01" 1200 --clear
+# trace에 published / exchange-good / 첫 번째 일치가 있을 때의 예
+bash "$runner" run "$pkg" 'kill:published:exchange-good:1' "$out/K01" 1200 --clear
 bash "$runner" run "$pkg" verify "$out/K01" 1200
 ```
 
@@ -62,8 +67,8 @@ bash "$runner" run "$pkg" verify "$out/K01" 1200
 - verify에는 `--clear`를 쓰면 안 된다. 중단된 DB를 그대로 열어야 한다.
 - kill과 verify에는 **같은 결과 폴더·패키지·기기**를 쓴다. 지점마다 K01, K02처럼 다른 폴더를 쓴다.
 - 매 실행의 새 nonce·단계·실제 PID가 일치하는 로그만 판정한다. 정상 단계는 Flutter 바인딩의 최종 성공이 있어야 `done`이다. 실패·프로세스 죽음·시간 초과는 종료 코드가 0이 아니다.
-- kill은 이번 지점 도달 로그, 이번 marker, 해당 PID의 `/proc` 소멸을 모두 확인해야 `killed` 및 종료 0이다. 마지막 정리용 force-stop은 종료 증거가 될 수 없다. 지점 미도달·복원 예외·프로세스 생존은 실패다.
-- verify는 호스트가 쓴 이번 kill 영수증과 앱 안 state·marker가 같은 실행·지점·PID인지 먼저 확인한다. 없거나 오래된 증거면 실패한다. 온전한 옛 상태 또는 새 상태인지, 버전·칸 정의·무결성·데이터셋 회전, 이후 재복원까지 확인한다. 성공한 영수증은 재사용하지 않는다.
+- kill 판정용 logcat은 `/proc` 소멸 확인 뒤에 새로 읽는다. 첫 덤프와 종료 확인 사이에 기록된 지점도 포함하며, 도달 기록 없이 죽은 경우는 실패다. kill은 이번 지점 도달 로그, 이번 marker, 해당 PID의 `/proc` 소멸을 모두 확인해야 `killed` 및 종료 0이다. 마지막 정리용 force-stop은 종료 증거가 될 수 없다. 지점 미도달·복원 예외·프로세스 생존은 실패다.
+- verify는 호스트가 쓴 이번 kill 영수증과 앱 안 state·marker가 같은 실행·지점·PID인지 먼저 확인한다. 없거나 오래된 증거면 실패한다. 온전한 옛 상태 또는 새 상태인지, 버전·칸 정의·무결성·데이터셋 회전, 이후 재복원까지 확인한다. 성공한 영수증은 재사용하지 않는다. 결과 폴더 밖 `${XDG_STATE_HOME:-$HOME/.local/state}/safetyreport/restore-gate/consumed-runs/`에 기기·패키지·kill 실행 식별자별 소비 기록을 fsync하여 남기므로, 영수증 사본을 같은 폴더나 새 폴더로 되돌려도 기기 접근 전에 거절한다. 같은 실행의 동시 verify도 잠금으로 막는다. 앱 역시 성공한 kill 실행 식별자를 state에 남겨 재검증을 거절한다.
 
 ## 결과와 비교 기준
 
@@ -81,4 +86,6 @@ bash "$runner" uninstall com.fentanest.mysafetyreport.restoregate
 bash "$runner" uninstall com.fentanest.mysafetyreport.restorebase
 ```
 
-시험 결과를 회수한 뒤 호스트 결과 폴더를 정리한다. 운영 앱 두 개의 버전·설치 시각이 전후 그대로인지 확인해 보고한다. adb 서버 재시작·네트워크 설정 변경은 하지 않는다.
+여러 지점을 `while read`로 실행할 때는 각 runner 호출에 `</dev/null`을 붙여 adb가 지점 목록의 표준 입력을 소비하지 않게 한다.
+
+시험 결과를 회수한 뒤 호스트 결과 폴더를 정리한다. 위 consumed-runs 기록은 결과 폴더와 함께 지우거나 되돌리지 않는다(영수증 사본의 재사용 방지 기록이다). 운영 앱 두 개의 버전·설치 시각이 전후 그대로인지 확인해 보고한다. adb 서버 재시작·네트워크 설정 변경은 하지 않는다.
