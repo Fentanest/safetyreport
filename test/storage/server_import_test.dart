@@ -49,7 +49,14 @@ void main() {
       'D178 $shape is refused by restore, preflight, direct import and pending without exchange',
       () async {
         final path = '${root.path}/renamed-backup.db';
-        if (['v6', 'v7', 'newer'].contains(shape)) {
+        if (shape == 'mixed') {
+          // A fully valid, owned current app backup plus one legacy table.
+          // Without the legacy-table gate this would be accepted and exchanged.
+          await LocalDbService.exportBackup(path);
+          final source = await openDatabase(path);
+          await source.execute('CREATE TABLE mysafety_report(ID TEXT)');
+          await source.close();
+        } else if (['v6', 'v7', 'newer'].contains(shape)) {
           final source = await openServerSchemaDb(
             path,
             version: shape == 'v6'
@@ -67,12 +74,7 @@ void main() {
           await source.close();
         } else {
           final source = await openDatabase(path);
-          if (shape == 'mixed') {
-            await source.execute(
-              'CREATE TABLE reports(ID TEXT PRIMARY KEY, category TEXT)',
-            );
-            await source.execute('CREATE TABLE mysafety_report(ID TEXT)');
-          } else if (shape == 'old-merge') {
+          if (shape == 'old-merge') {
             await source.execute('CREATE TABLE mysafety(ID TEXT)');
             await source.execute('CREATE TABLE mysafetymerge_traffic(ID TEXT)');
           } else {
