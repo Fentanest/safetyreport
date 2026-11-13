@@ -81,7 +81,7 @@ bash "$runner" run "$pkg" verify "$out/K01" 1200
 - kill과 verify에는 **같은 결과 폴더·패키지·기기**를 쓴다. 지점마다 K01, K02처럼 다른 폴더를 쓴다.
 - 매 실행의 새 nonce·단계·실제 PID가 일치하는 로그만 판정한다. 정상 단계는 Flutter 바인딩의 최종 성공이 있어야 `done`이다. 실패·프로세스 죽음·시간 초과는 종료 코드가 0이 아니다.
 - kill 판정용 logcat은 `/proc` 소멸 확인 뒤에 새로 읽는다. 첫 덤프와 종료 확인 사이에 기록된 지점도 포함하며, 도달 기록 없이 죽은 경우는 실패다. kill은 이번 지점 도달 로그, 이번 marker, 해당 PID의 `/proc` 소멸을 모두 확인해야 `killed` 및 종료 0이다. 마지막 정리용 force-stop은 종료 증거가 될 수 없다. 지점 미도달·복원 예외·프로세스 생존은 실패다.
-- verify는 호스트가 쓴 이번 kill 영수증과 앱 안 state·marker가 같은 실행·지점·PID인지 먼저 확인한다. 없거나 오래된 증거면 실패한다. 온전한 옛 상태 또는 새 상태인지, 버전·칸 정의·무결성·데이터셋 회전, 이후 재복원까지 확인한다. 성공한 영수증은 재사용하지 않는다. 결과 폴더 밖 `${XDG_STATE_HOME:-$HOME/.local/state}/safetyreport/restore-gate/consumed-runs/`에 기기·패키지·kill 실행 식별자별 소비 기록을 fsync하여 남기므로, 영수증 사본을 같은 폴더나 새 폴더로 되돌려도 기기 접근 전에 거절한다. 같은 실행의 동시 verify도 잠금으로 막는다. 앱 역시 성공한 kill 실행 식별자를 state에 남겨 재검증을 거절한다.
+- verify는 호스트가 쓴 이번 kill 영수증과 앱 안 state·marker가 같은 실행·지점·PID인지 먼저 확인한다. 없거나 오래된 증거면 실패한다. 온전한 옛 상태 또는 새 상태인지, 버전·칸 정의·무결성·데이터셋 회전, 이후 재복원까지 확인한다. 성공한 영수증은 재사용하지 않는다. 결과 폴더 밖 `${XDG_STATE_HOME:-$HOME/.local/state}/safetyreport/restore-gate/consumed-runs/`에 기기·패키지·kill 실행 식별자별 소비 기록을 fsync하여 남기므로, 영수증 사본을 같은 폴더나 새 폴더로 되돌려도 기기 접근 전에 거절한다. 같은 실행의 동시 verify도 잠금으로 막는다. 앱 역시 성공한 kill 실행 식별자를 state에 남겨 재검증을 거절한다. 호스트 소비 기록은 verify를 `done`으로 판정할 때만 추가한다. failed·timeout에는 호스트 소비 기록을 추가하지 않고 영수증을 남긴다. 이것이 이미 변경된 DB를 같은 중단 상태로 다시 시험할 수 있다는 보장은 아니다. `XDG_STATE_HOME`을 바꾸거나 consumed-runs 폴더를 지우면 호스트 쪽 사본 거절은 비켜 갈 수 있다. 그때 **앱의 `sr_gate_state.json.verifiedRun`이 두 번째 방어선**으로 같은 kill run을 DB 열기 전에 거절한다. Opus가 S20에서 빈 XDG_STATE_HOME으로 호스트 기록을 비켜 갔을 때도 이 앱 쪽 거절을 확인했다. 호스트 기록을 운영자가 보존한다는 전제와 앱의 별도 표식을 구분한다.
 
 ## 결과와 비교 기준
 
