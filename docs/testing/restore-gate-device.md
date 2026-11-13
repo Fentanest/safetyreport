@@ -111,6 +111,8 @@ bash "$runner" uninstall com.fentanest.mysafetyreport.restoregate
 bash "$runner" uninstall com.fentanest.mysafetyreport.restorebase
 ```
 
+uninstall은 adb의 `Success`를 출력한 뒤 `pm list packages --user 0`에서 시험 패키지의 정확한 이름이 없음을 확인해야 `UNINSTALL_CONFIRMED … user=0`과 종료 0을 낸다. Samsung 기기에서 `--user 0`을 생략하지 않는다. Success가 없거나 목록이 판독되지 않거나 패키지가 남으면 실패다. 운영·프로브 패키지는 기존 허용 목록 검사에서 기기에 닿기 전에 거절한다.
+
 여러 지점을 `while read`로 실행할 때는 각 runner 호출에 `</dev/null`을 붙여 adb가 지점 목록의 표준 입력을 소비하지 않게 한다.
 
 시험 결과를 회수한 뒤 호스트 결과 폴더를 정리한다. 위 consumed-runs 기록은 결과 폴더와 함께 지우거나 되돌리지 않는다(영수증 사본의 재사용 방지 기록이다). 운영 앱 두 개의 버전·설치 시각이 전후 그대로인지 확인해 보고한다. adb 서버 재시작·네트워크 설정 변경은 하지 않는다.

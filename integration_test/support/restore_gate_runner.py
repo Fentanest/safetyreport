@@ -312,6 +312,22 @@ def collect_run(device, run, phase, out, stop=False):
     return 0
 
 
+def uninstall_package(device):
+    guard(device.package)
+    reply = device.call('uninstall', device.package)
+    print(reply)
+    if reply != 'Success':
+        raise ValueError('uninstall did not report Success')
+    listing = device.shell('pm', 'list', 'packages', '--user', '0')
+    packages = listing.splitlines()
+    if not packages or any(not name.startswith('package:') for name in packages):
+        raise ValueError('cannot confirm uninstall from user 0 package list')
+    if f'package:{device.package}' in packages:
+        raise ValueError('test package is still installed for user 0')
+    print(f'UNINSTALL_CONFIRMED package={device.package} user=0')
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -343,7 +359,7 @@ def main(argv=None):
         elif args.command == 'collect':
             return collect_run(device, args.run, args.phase, args.out, args.stop)
         elif args.command == "uninstall":
-            device.call("uninstall", args.package)
+            return uninstall_package(device)
         else:
             return run_phase(device, args.phase, args.out, args.timeout, args.clear)
         return 0
