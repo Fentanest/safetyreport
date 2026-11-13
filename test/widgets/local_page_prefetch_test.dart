@@ -1,3 +1,4 @@
+import '../support/pump_until.dart';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -55,12 +56,7 @@ void main() {
         ),
       );
       Future<void> waitUntil(bool Function() ready) async {
-        for (var i = 0; i < 200 && !ready(); i++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 10)),
-          );
-          await tester.pump();
-        }
+        await pumpUntil(tester, () => ready(), reason: 'prefetch completed');
         expect(ready(), isTrue);
       }
 

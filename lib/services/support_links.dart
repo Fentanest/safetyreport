@@ -54,8 +54,9 @@ class SupportLinks {
 
     /// 기기 모델명(예: `Build.MODEL`). 모르면 빈 값 — 양식에서 직접 적는다.
     String deviceModel = '',
+    String? platformLabel,
   }) {
-    final platform = formPlatform(osLabel);
+    final platform = formPlatform(platformLabel ?? osLabel);
     final mode = formMode(modeLabel);
     final os = osLabel.trim();
     final model = deviceModel.trim();

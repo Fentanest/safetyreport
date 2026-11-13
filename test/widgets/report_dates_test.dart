@@ -1,3 +1,4 @@
+import '../support/pump_until.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -73,13 +74,13 @@ Future<void> _pumpList(
       ),
     ),
   );
-  for (var i = 0; i < 100 && find.text('소요 15일').evaluate().isEmpty; i++) {
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 10)),
-    );
-    await tester.pump(const Duration(milliseconds: 20));
-    if (find.text('SPP-FIXTURE-16').evaluate().isNotEmpty) break;
-  }
+  await pumpUntil(
+    tester,
+    () =>
+        find.text('소요 15일').evaluate().isNotEmpty ||
+        find.text('SPP-FIXTURE-16').evaluate().isNotEmpty,
+    reason: 'report dates loaded',
+  );
   expect(tester.takeException(), isNull);
 }
 

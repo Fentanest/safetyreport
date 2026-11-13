@@ -1,3 +1,4 @@
+import '../support/pump_until.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -69,12 +70,11 @@ void main() {
             child: const MaterialApp(home: SettingsScreen()),
           ),
         );
-        for (var i = 0; i < 30; i++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 10)),
-          );
-          await tester.pump(const Duration(milliseconds: 20));
-        }
+        await pumpUntil(
+          tester,
+          () => find.byType(CircularProgressIndicator).evaluate().isEmpty,
+          reason: 'initial connection request finished',
+        );
         for (final label in [
           '취하 데이터 숨기기',
           '중복 신고 대표건만 반영',
@@ -87,13 +87,11 @@ void main() {
           await tester.tap(toggle);
           await tester.pump();
           expect(tester.widget<SwitchListTile>(toggle).value, before);
-          for (var i = 0; i < 100; i++) {
-            await tester.runAsync(
-              () => Future<void>.delayed(const Duration(milliseconds: 10)),
-            );
-            await tester.pump(const Duration(milliseconds: 20));
-            if (tester.widget<SwitchListTile>(toggle).onChanged != null) break;
-          }
+          await pumpUntil(
+            tester,
+            () => tester.widget<SwitchListTile>(toggle).onChanged != null,
+            reason: 'failed settings save completed',
+          );
           expect(tester.widget<SwitchListTile>(toggle).value, before);
           expect(tester.widget<SwitchListTile>(toggle).onChanged, isNotNull);
           expect(find.textContaining('설정을 저장하지 못했어요'), findsWidgets);

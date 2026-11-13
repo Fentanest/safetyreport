@@ -12,6 +12,8 @@
 | [official-app-request-identity-and-session.md](official-app-request-identity-and-session.md) | 공식 앱의 경로별 UA·앱/기기 식별정보·쿠키·JWT, 업로드 Play Integrity preflight·자동로그인·OTP·푸시 CUID, 우리 앱의 앱용/포털 인증 비교 및 미검증 범위 | API 요청 식별정보·세션 동작을 확인할 때 |
 | [data-contracts.md](data-contracts.md) | Client 서버 계약, 중복 projection, 재시도, 중복 알림, 인증, SQLite, 모드 전환 DB 이관, errno 104, refreshAll 직렬화, CRLF regex, API 엔드포인트 | 데이터/네트워크/집계 작업 전 |
 | [community-account.md](community-account.md) | 커뮤니티 계정(카카오, Supabase Auth) — Standalone PKCE·딥링크·보안 저장, Client 서버 API 카드 (2026-09-25 신규) | 커뮤니티 로그인·딥링크·토큰 저장 작업 전 |
+| [in-app-notices.md](in-app-notices.md) | 앱 안 안내의 단일 소유·소실 관측·오류 보존·SDK 직접 호출 이관 | 배너·SnackBar·네이티브 안내 작업 전 |
+| [support-device-info.md](support-device-info.md) | 문의 양식 기기 정보와 iOS native 구현 계약 | 플랫폼 표시·GitHub 문의·iMac 구현 전 |
 | [legacy-claude-reference.md](legacy-claude-reference.md) | 원문 보관 | 이관 누락 의심 시 대조 |
 
 ## 제목별 대응표 (원문 줄 번호 → 새 위치)

@@ -1,3 +1,4 @@
+import '../support/pump_until.dart';
 // 2026-10-26 사용자 보고: 동기화가 끝난 뒤 신고관리 > 중복 신고 탭이 당겨서 새로고침하기 전까지 옛 자료를 보였다.
 // 패널이 처음 한 번만 읽고 자료 변경 신호(dataRevision)를 보지 않았다. 변경 신호가 오면 보이는 패널은 바로,
 // 숨은 패널(TickerMode 꺼짐)은 다시 보일 때 한 번 다시 읽어야 한다.
@@ -71,12 +72,11 @@ void main() {
   });
 
   Future<void> settle(WidgetTester tester, bool Function() done) async {
-    for (var i = 0; i < 50 && !done(); i++) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 100)),
-      );
-      await tester.pump();
-    }
+    await pumpUntil(
+      tester,
+      () => done(),
+      reason: 'duplicate refresh completed',
+    );
   }
 
   Finder groups() => find.textContaining('대표 신고번호');
@@ -109,10 +109,7 @@ void main() {
           ),
         ),
       );
-      await settle(
-        tester,
-        () => groups().evaluate().length == 1,
-      );
+      await settle(tester, () => groups().evaluate().length == 1);
       expect(groups(), findsOneWidget);
 
       // 동기화가 새 중복군을 만들었다.
@@ -125,19 +122,24 @@ void main() {
       }
       provider.markDataChanged();
       await tester.pump();
-      await settle(
-        tester,
-        () => groups().evaluate().length == 2,
-      );
+      if (hidden) {
+        // Observe the original full window: a hidden panel must not reload.
+        for (var i = 0; i < 50; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 100)),
+          );
+          await tester.pump();
+        }
+      } else {
+        await settle(tester, () => groups().evaluate().length == 2);
+      }
+
       if (hidden) {
         // 숨은 동안은 읽지 않는다.
         expect(groups(), findsOneWidget);
         visible.value = true;
         await tester.pump();
-        await settle(
-          tester,
-          () => groups().evaluate().length == 2,
-        );
+        await settle(tester, () => groups().evaluate().length == 2);
       }
       expect(groups(), findsNWidgets(2));
       // 조용히 다시 읽어 기존 목록이 로딩 표시로 바뀌지 않는다.

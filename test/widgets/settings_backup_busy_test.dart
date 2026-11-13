@@ -1,3 +1,4 @@
+import '../support/pump_until.dart';
 // Reviewer(sol) gatedb-3995fa40 P3: a connection left open by another engine makes the personal backup
 // refuse with DatabaseStorageBusy. The settings screen must keep that plain reason ("지금은 자료를 사용 중이라 이 작업을 할 수 없어요.")
 // instead of the generic file-save failure.
@@ -98,13 +99,11 @@ void main() {
         await t.ensureVisible(button);
         await t.tap(button);
         await t.pump();
-        for (var i = 0; i < 30; i++) {
-          await t.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 20)),
-          );
-          await t.pump(const Duration(milliseconds: 20));
-          if (lines.any((s) => s.contains('step=personalBackup'))) break;
-        }
+        await pumpUntil(
+          t,
+          () => lines.any((s) => s.contains('step=personalBackup')),
+          reason: 'backup service completed',
+        );
         expect(
           lines.any((s) => s.contains('step=personalBackup')),
           isTrue,

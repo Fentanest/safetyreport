@@ -1,3 +1,4 @@
+import '../support/pump_until.dart';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -70,17 +71,13 @@ void main() {
         ),
       );
       Future<void> ready() async {
-        for (var i = 0; i < 300; i++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 10)),
-          );
-          await tester.pump();
-          if (find.byType(LinearProgressIndicator).evaluate().isEmpty &&
-              find.byType(CustomScrollView).evaluate().isNotEmpty) {
-            return;
-          }
-        }
-        fail('list not ready');
+        await pumpUntil(
+          tester,
+          () =>
+              find.byType(LinearProgressIndicator).evaluate().isEmpty &&
+              find.byType(CustomScrollView).evaluate().isNotEmpty,
+          reason: 'list loaded',
+        );
       }
 
       await ready();

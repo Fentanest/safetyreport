@@ -1,3 +1,4 @@
+import '../support/pump_until.dart';
 // Sol 모바일 P4 검수 5건 회귀 시험(명세 4절 원본 응답).
 //
 // 1. source 미주입 실제 진입 경로(Provider 해결 → Standalone 로컬 DB·Client API)로 JSON 표시.
@@ -123,18 +124,13 @@ Report _minimalReport() => Report(
   processContent: '',
 );
 
-/// 비동기 로드가 끝날 때까지(최대 ~2초) 기다린다.
-Future<void> _waitFor(
-  WidgetTester tester,
-  Finder finder, {
-  int rounds = 200,
-}) async {
-  for (var i = 0; i < rounds && finder.evaluate().isEmpty; i++) {
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 10)),
-    );
-    await tester.pump(const Duration(milliseconds: 10));
-  }
+/// 실제 비동기 로드 완료를 기다린다.
+Future<void> _waitFor(WidgetTester tester, Finder finder) async {
+  await pumpUntil(
+    tester,
+    () => finder.evaluate().isNotEmpty,
+    reason: 'raw detail loaded',
+  );
 }
 
 void main() {
@@ -157,17 +153,19 @@ void main() {
   });
 
   group('RawDetailSource.of', () {
-    testWidgets('standalone이면 로컬 DB 원본, client면 서버 API 원본', (
-      tester,
-    ) async {
+    testWidgets('standalone이면 로컬 DB 원본, client면 서버 API 원본', (tester) async {
       RawDetailSource? fromStandalone;
       await tester.pumpWidget(
         ChangeNotifierProvider<ReportProvider>.value(
           value: _StandaloneProvider(),
-          child: MaterialApp(home: Builder(builder: (context) {
-            fromStandalone = RawDetailSource.of(context);
-            return const SizedBox();
-          })),
+          child: MaterialApp(
+            home: Builder(
+              builder: (context) {
+                fromStandalone = RawDetailSource.of(context);
+                return const SizedBox();
+              },
+            ),
+          ),
         ),
       );
       RawDetailSource? fromClient;
@@ -176,10 +174,14 @@ void main() {
       await tester.pumpWidget(
         ChangeNotifierProvider<ReportProvider>.value(
           value: server,
-          child: MaterialApp(home: Builder(builder: (context) {
-            fromClient = RawDetailSource.of(context);
-            return const SizedBox();
-          })),
+          child: MaterialApp(
+            home: Builder(
+              builder: (context) {
+                fromClient = RawDetailSource.of(context);
+                return const SizedBox();
+              },
+            ),
+          ),
         ),
       );
       expect(fromStandalone, isA<StandaloneRawDetailSource>());
@@ -522,7 +524,11 @@ void main() {
       await tester.pump();
       await tester.pumpWidget(Container());
       await tester.pump();
-      await _waitFor(tester, find.text('절대 없음'), rounds: 20);
+      await pumpUntil(
+        tester,
+        () => !leftover.existsSync(),
+        reason: 'temporary raw file removed',
+      );
       expect(leftover.existsSync(), isFalse);
     });
   });
@@ -557,9 +563,7 @@ void main() {
       dbDir.deleteSync(recursive: true);
     });
 
-    testWidgets('화면을 떠나도 진행 중인 공유 파일은 지우지 않고 끝나면 정리한다', (
-      tester,
-    ) async {
+    testWidgets('화면을 떠나도 진행 중인 공유 파일은 지우지 않고 끝나면 정리한다', (tester) async {
       final dir = Directory.systemTemp.createTempSync('sr_sol_final_share_');
       addTearDown(() {
         if (dir.existsSync()) dir.deleteSync(recursive: true);
@@ -588,12 +592,11 @@ void main() {
       );
       await _waitFor(tester, find.textContaining('note_a'));
       await tester.tap(find.byTooltip('공유'));
-      for (var i = 0; i < 200 && sharedPath == null; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
-        await tester.pump(const Duration(milliseconds: 10));
-      }
+      await pumpUntil(
+        tester,
+        () => sharedPath != null,
+        reason: 'share file prepared',
+      );
       expect(sharedPath, isNotNull);
       expect(File(sharedPath!).existsSync(), isTrue);
       // 화면을 떠나면 dispose 정리가 돌지만 진행 중인 공유 파일은 남는다.
@@ -606,17 +609,17 @@ void main() {
       expect(File(sharedPath!).existsSync(), isTrue);
       // 공유가 끝나면 자기 파일이 정리된다.
       gate.complete(const ShareResult('', ShareResultStatus.success));
-      for (var i = 0; i < 200 && File(sharedPath!).existsSync(); i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
-        await tester.pump(const Duration(milliseconds: 10));
-      }
+      await pumpUntil(
+        tester,
+        () => !File(sharedPath!).existsSync(),
+        reason: 'shared file removed',
+      );
       expect(File(sharedPath!).existsSync(), isFalse);
     });
   });
 
-  group('원본 폴더 대체 경로', () {    testWidgets('Download 대체 경로의 raw_details 를 연다', (tester) async {
+  group('원본 폴더 대체 경로', () {
+    testWidgets('Download 대체 경로의 raw_details 를 연다', (tester) async {
       final source = _FallbackFiles([
         LocalFileEntry(
           path: '/fake/Download/mysafetyreport/raw_details/90000001.json',
@@ -665,8 +668,7 @@ class _FallbackFiles extends LocalFileSource {
   String listed = '';
 
   @override
-  Future<Directory> root() async =>
-      Directory('/fake/Documents/mysafetyreport');
+  Future<Directory> root() async => Directory('/fake/Documents/mysafetyreport');
 
   @override
   Future<Directory> subDir(String name) async =>
