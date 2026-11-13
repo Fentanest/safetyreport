@@ -1102,7 +1102,7 @@
     "test": "concurrent callers share one reclaim run"
   },
   {
-    "id": "lib/services/photo_capture_time.dart#<library>.fetchCaptureTime#finally#0#26d84184f74c",
+    "id": "lib/services/photo_capture_time.dart#<library>.fetchCaptureTime#finally#0#97c15e22b06a",
     "disposition": "reviewed_owner",
     "reason": "collect는 T/P 그대로 전파해 terminal에서 scope 판단. fetch timeout은 T(timeout), ACK/정리 실패가 primary를 덮지 않음. 정상 EXIF 부재와 전송 실패 구별.",
     "owner": "<library>.fetchCaptureTime",
@@ -1110,7 +1110,7 @@
     "test": "EXIF retains timeout plus cleanup failure"
   },
   {
-    "id": "lib/services/photo_capture_time.dart#<library>.fetchCaptureTime#catch#0#26d84184f74c",
+    "id": "lib/services/photo_capture_time.dart#<library>.fetchCaptureTime#catch#0#97c15e22b06a",
     "disposition": "reviewed_owner",
     "reason": "collect는 T/P 그대로 전파해 terminal에서 scope 판단. fetch timeout은 T(timeout), ACK/정리 실패가 primary를 덮지 않음. 정상 EXIF 부재와 전송 실패 구별.",
     "owner": "<library>.fetchCaptureTime",
@@ -1118,7 +1118,7 @@
     "test": "EXIF retains timeout plus cleanup failure"
   },
   {
-    "id": "lib/services/photo_capture_time.dart#<library>.fetchCaptureTime#catch#1#26d84184f74c",
+    "id": "lib/services/photo_capture_time.dart#<library>.fetchCaptureTime#catch#1#97c15e22b06a",
     "disposition": "reviewed_owner",
     "reason": "collect는 T/P 그대로 전파해 terminal에서 scope 판단. fetch timeout은 T(timeout), ACK/정리 실패가 primary를 덮지 않음. 정상 EXIF 부재와 전송 실패 구별.",
     "owner": "<library>.fetchCaptureTime",
@@ -1166,7 +1166,7 @@
     "test": "automatic CSV failure records a notice without a Download retry"
   },
   {
-    "id": "lib/services/safepeople_api_service.dart#SafepeopleApiService._post#finally#0#c7b6434298ab",
+    "id": "lib/services/safepeople_api_service.dart#SafepeopleApiService._post#finally#0#5b9d144527ed",
     "disposition": "reviewed_owner",
     "reason": "공식 공통 POST/GET/첨부의 typed 전파 및 timeout 변환. iOS 정리 Future는 primary와 별도 관찰. agency 로컬 해석/명시 native fallback 타입은 T/P를 잡지 않음.",
     "owner": "SafepeopleApiService._post",
@@ -1174,7 +1174,7 @@
     "test": "native attachment retains timeout plus cleanup failure"
   },
   {
-    "id": "lib/services/safepeople_api_service.dart#SafepeopleApiService._post#catch#0#c7b6434298ab",
+    "id": "lib/services/safepeople_api_service.dart#SafepeopleApiService._post#catch#0#5b9d144527ed",
     "disposition": "reviewed_owner",
     "reason": "공식 공통 POST/GET/첨부의 typed 전파 및 timeout 변환. iOS 정리 Future는 primary와 별도 관찰. agency 로컬 해석/명시 native fallback 타입은 T/P를 잡지 않음.",
     "owner": "SafepeopleApiService._post",
@@ -1182,7 +1182,7 @@
     "test": "native attachment retains timeout plus cleanup failure"
   },
   {
-    "id": "lib/services/safepeople_api_service.dart#SafepeopleApiService._post#catch#1#c7b6434298ab",
+    "id": "lib/services/safepeople_api_service.dart#SafepeopleApiService._post#catch#1#5b9d144527ed",
     "disposition": "reviewed_owner",
     "reason": "공식 공통 POST/GET/첨부의 typed 전파 및 timeout 변환. iOS 정리 Future는 primary와 별도 관찰. agency 로컬 해석/명시 native fallback 타입은 T/P를 잡지 않음.",
     "owner": "SafepeopleApiService._post",
@@ -1190,7 +1190,7 @@
     "test": "native attachment retains timeout plus cleanup failure"
   },
   {
-    "id": "lib/services/safepeople_api_service.dart#SafepeopleApiService._post#catch#2#c7b6434298ab",
+    "id": "lib/services/safepeople_api_service.dart#SafepeopleApiService._post#catch#2#5b9d144527ed",
     "disposition": "reviewed_owner",
     "reason": "공식 공통 POST/GET/첨부의 typed 전파 및 timeout 변환. iOS 정리 Future는 primary와 별도 관찰. agency 로컬 해석/명시 native fallback 타입은 T/P를 잡지 않음.",
     "owner": "SafepeopleApiService._post",
@@ -1198,7 +1198,7 @@
     "test": "native attachment retains timeout plus cleanup failure"
   },
   {
-    "id": "lib/services/safepeople_api_service.dart#SafepeopleApiService._post#catch#3#c7b6434298ab",
+    "id": "lib/services/safepeople_api_service.dart#SafepeopleApiService._post#catch#3#5b9d144527ed",
     "disposition": "reviewed_owner",
     "reason": "공식 공통 POST/GET/첨부의 typed 전파 및 timeout 변환. iOS 정리 Future는 primary와 별도 관찰. agency 로컬 해석/명시 native fallback 타입은 T/P를 잡지 않음.",
     "owner": "SafepeopleApiService._post",
@@ -1206,7 +1206,7 @@
     "test": "native attachment retains timeout plus cleanup failure"
   },
   {
-    "id": "lib/services/safepeople_api_service.dart#SafepeopleApiService._post#catch#4#0604b7ba584e",
+    "id": "lib/services/safepeople_api_service.dart#SafepeopleApiService._post#catch#4#5d8edc7641fd",
     "disposition": "reviewed_owner",
     "reason": "공식 공통 POST/GET/첨부의 typed 전파 및 timeout 변환. iOS 정리 Future는 primary와 별도 관찰. agency 로컬 해석/명시 native fallback 타입은 T/P를 잡지 않음.",
     "owner": "SafepeopleApiService._post",

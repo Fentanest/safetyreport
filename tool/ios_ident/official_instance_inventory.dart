@@ -83,8 +83,9 @@ Future<void> main() async {
         .contextFor(path)
         .currentSession
         .getResolvedUnit(path);
-    if (result is! ResolvedUnitResult)
+    if (result is! ResolvedUnitResult) {
       throw StateError('cannot resolve ${f.path}: $result');
+    }
     result.unit.accept(Calls(f.path, result.lineInfo));
   }
 }

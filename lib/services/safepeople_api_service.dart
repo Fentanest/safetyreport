@@ -279,16 +279,18 @@ class SafepeopleApiService {
               rethrow;
             } finally {
               activeStop?.cancel();
-              if (stopping != null)
+              if (stopping != null) {
                 await awaitOfficialIosCleanup(
                   () => stopping!,
                   primary: primary,
                 );
-              if (testClient != null)
+              }
+              if (testClient != null) {
                 await awaitOfficialIosCleanup(
                   () => closeOfficialClient(testClient),
                   primary: primary,
                 );
+              }
             }
           },
           scope: scope,

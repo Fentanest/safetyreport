@@ -732,8 +732,9 @@ void main() {
         ),
       );
     } finally {
-      if (active != null)
+      if (active != null) {
         await emit({'id': active!, 'event': 'done', 'code': 'cancelled'});
+      }
       FlutterError.onError = previous;
     }
   });
@@ -829,8 +830,9 @@ void main() {
           ),
         );
       } finally {
-        if (active != null)
+        if (active != null) {
           await emit({'id': active!, 'event': 'done', 'code': 'cancelled'});
+        }
         await tester.pump();
         await tester.pumpWidget(const SizedBox());
         FlutterError.onError = previous;

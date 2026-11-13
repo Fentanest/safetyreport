@@ -206,11 +206,12 @@ Future<String?> fetchCaptureTime(String url, {http.Client? client}) async {
     primary = error;
     rethrow;
   } finally {
-    if (client == null)
+    if (client == null) {
       await awaitOfficialIosCleanup(
         () => closeOfficialClient(c),
         primary: primary,
       );
+    }
   }
 }
 
