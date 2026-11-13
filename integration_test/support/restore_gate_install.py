@@ -20,23 +20,35 @@ class InstallInterrupted(BaseException):
         self.signum = signum
 
 
+class InstallCancellation:
+    def __init__(self):
+        self.signum = None
+
+    def check(self):
+        if self.signum is not None:
+            raise InstallInterrupted(self.signum)
+
+
 @contextmanager
 def install_signal_handlers():
     # Background shells may inherit SIGINT ignored. Both explicit signals are
     # handled here so termination always unwinds the owned client's cleanup.
     signals = (signal.SIGINT, signal.SIGTERM)
     previous = {sig: signal.getsignal(sig) for sig in signals}
+    cancellation = InstallCancellation()
 
     def interrupted(signum, frame):
         # Further cancellation must not interrupt terminate/wait/kill/reap.
         for sig in signals:
             signal.signal(sig, signal.SIG_IGN)
-        raise InstallInterrupted(signum)
+        # Defer raising until Popen has returned and the client is owned by the
+        # cleanup block. A signal during process creation must not orphan it.
+        cancellation.signum = signum
 
     try:
         for sig in signals:
             signal.signal(sig, interrupted)
-        yield
+        yield cancellation
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
@@ -50,7 +62,7 @@ def client_io(pid):
         return None  # not evidence of activity or of a stopped installation
 
 
-def wait_install(process, output, *, observe=client_io, report=None):
+def wait_install(process, output, *, observe=client_io, report=None, cancellation=None):
     if report is None:
         report = lambda text: print(text, file=sys.stderr, flush=True)
     start = last_activity = last_notice = time.monotonic()
@@ -59,6 +71,8 @@ def wait_install(process, output, *, observe=client_io, report=None):
     body = ''
     report('INSTALL_WAITING_RESULT: no total deadline; waiting for adb Success/Failure')
     while True:
+        if cancellation is not None:
+            cancellation.check()
         code = process.poll()
         chunks = []
         while True:
@@ -77,6 +91,8 @@ def wait_install(process, output, *, observe=client_io, report=None):
             last_activity = now
         if activity is not None:
             previous = activity
+        if cancellation is not None:
+            cancellation.check()
         if code is not None:
             # Exit 0 without a terminal Success is not an installed APK.
             if code != 0 or re.search(r'^Failure\b', body, re.M):
@@ -93,15 +109,17 @@ def wait_install(process, output, *, observe=client_io, report=None):
         time.sleep(0.5)
 
 
-def install(adb, serial, apk):
+def install(adb, serial, apk, *, cancellation=None):
     # A file avoids pipe back-pressure while observing a long wireless transfer.
+    if cancellation is not None:
+        cancellation.check()
     with tempfile.TemporaryFile(mode='w+b') as output:
         process = subprocess.Popen([adb, '-s', serial, 'install', '-r', '-t',
                                     str(Path(apk).resolve())], stdin=subprocess.DEVNULL,
                                    stdout=output, stderr=subprocess.STDOUT)
         try:
             print(f'INSTALL_CLIENT runner_pid={os.getpid()} client_pid={process.pid}', file=sys.stderr, flush=True)
-            return wait_install(process, output)
+            return wait_install(process, output, cancellation=cancellation)
         except BaseException:
             # Only the client we spawned; never stop the shared adb server.
             if process.poll() is None:

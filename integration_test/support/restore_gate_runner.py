@@ -354,8 +354,8 @@ def main(argv=None):
         if args.command == "install":
             if apk_package(args.apk) != args.package:
                 raise ValueError("APK applicationId differs from requested test package")
-            with install_signal_handlers():
-                print(install_apk(device.adb, device.serial, args.apk))
+            with install_signal_handlers() as cancellation:
+                print(install_apk(device.adb, device.serial, args.apk, cancellation=cancellation))
         elif args.command == 'collect':
             return collect_run(device, args.run, args.phase, args.out, args.stop)
         elif args.command == "uninstall":

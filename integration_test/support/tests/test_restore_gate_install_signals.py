@@ -7,12 +7,29 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import Mock, patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'restore_gate_device.sh'
 PKG = 'com.fentanest.mysafetyreport.restoregate'
+sys.path.insert(0, str(SCRIPT.parent))
+import restore_gate_runner as gate
 
 
 class InstallSignalTest(unittest.TestCase):
+    def test_signal_during_client_creation_cannot_bypass_owned_client_cleanup(self):
+        client = Mock(pid=424242)
+        client.poll.return_value = None
+
+        def create(*args, **kwargs):
+            os.kill(os.getpid(), signal.SIGTERM)
+            return client
+
+        with patch.object(gate, 'apk_package', return_value=PKG), \
+                patch('restore_gate_install.subprocess.Popen', side_effect=create):
+            self.assertEqual(gate.main(['install', '/fake/checked.apk', PKG]), 143)
+        client.terminate.assert_called_once()
+        client.wait.assert_called_once_with(timeout=5)
+
     def test_background_runner_signals_reap_only_the_owned_stopped_client(self):
         # One stopped client exercises the 5-second terminate->kill escalation;
         # the second, live client verifies normal interrupt cleanup immediately.
