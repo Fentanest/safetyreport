@@ -124,7 +124,7 @@ class _Collector extends RecursiveAstVisitor<void> {
     if (n.methodName.name == 'catchError') {
       final text = n.toSource();
       final target = n.target?.toSource() ?? '';
-      if (_officialCall.hasMatch(target)) {
+      if (_officialCall.hasMatch(target) || _officialCall.hasMatch(text)) {
         _add(n, 'catchError', text);
       }
     }
@@ -295,10 +295,27 @@ class _ReachCollector extends RecursiveAstVisitor<void> {
         name == 'userMessage' &&
         (file.endsWith('/official_ios_transport.dart') ||
             file.endsWith('/safepeople_client_identity.dart'));
-    if (explicit.contains(name) || typedMessage) {
+    final futureOwner =
+        (file.endsWith('/maintenance_service.dart') &&
+            name == 'startPhotoBackfill') ||
+        (file.endsWith('/standalone_auth_service.dart') &&
+            {'invalidateOperations', '_writeCredentials'}.contains(name)) ||
+        (file.endsWith('/official_ios_transport.dart') &&
+            {'_listen', '_failEngine', 'fail', 'cancel'}.contains(name)) ||
+        (_enclosingClass(node) == '_VideoLoadQueue' && name == 'run');
+    if (explicit.contains(name) || typedMessage || futureOwner) {
       _add(node.body, 'handler', node.toSource());
     }
     super.visitMethodDeclaration(node);
+  }
+
+  @override
+  void visitConstructorDeclaration(ConstructorDeclaration node) {
+    if (file.endsWith('/official_ios_transport.dart') &&
+        _enclosingClass(node) == '_IosTask') {
+      _add(node.body, 'handler', node.toSource());
+    }
+    super.visitConstructorDeclaration(node);
   }
 
   @override

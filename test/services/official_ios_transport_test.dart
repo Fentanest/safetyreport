@@ -595,6 +595,7 @@ void main() {
     final seen = <FlutterErrorDetails>[];
     FlutterError.onError = seen.add;
     final client = IosOfficialPortalAuthTransport();
+    int? active;
     try {
       final pending = client.get(
         Uri.parse('https://fixture.invalid/login'),
@@ -615,6 +616,7 @@ void main() {
       }
       expect(starts, hasLength(1));
       final id = starts.single['id'] as int;
+      active = id;
       await headers(id);
       await tester.pump();
       cancelFails = true;
@@ -628,9 +630,11 @@ void main() {
         client.closeAndWait(),
         throwsA(isA<OfficialIosTransportException>()),
       );
-      cancelFails = false;
-      await done(id, 'cancelled');
     } finally {
+      // Release the synthetic native task even if a mutation makes an assertion fail.
+      cancelFails = false;
+      if (active != null) await done(active, 'cancelled');
+      await tester.pump();
       FlutterError.onError = previous;
       debugDefaultTargetPlatformOverride = null;
     }

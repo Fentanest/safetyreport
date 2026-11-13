@@ -692,7 +692,7 @@
     "test2": "review: header timeout plus failing close retains timeout"
   },
   {
-    "id": "lib/services/ios_video_download.dart#IosVideoDownload._download#finally#0#9dd01187319c",
+    "id": "lib/services/ios_video_download.dart#IosVideoDownload._download#finally#0#e47c7fa93e88",
     "disposition": "reviewed_owner",
     "reason": "영상 owner: primary 안내 보존, timeout 뒤 close 실패 별도 보고, poll 안내 실패와 실제 cancel 독립, deadline cleanup Future 관찰. 성공 뒤 close 실패는 성공으로 낮추지 않음.",
     "owner": "IosVideoDownload._download",
@@ -702,7 +702,7 @@
     "test2": "review: header timeout plus failing close retains timeout"
   },
   {
-    "id": "lib/services/ios_video_download.dart#IosVideoDownload._download#catch#0#9dd01187319c",
+    "id": "lib/services/ios_video_download.dart#IosVideoDownload._download#catch#0#e47c7fa93e88",
     "disposition": "reviewed_owner",
     "reason": "영상 owner: primary 안내 보존, timeout 뒤 close 실패 별도 보고, poll 안내 실패와 실제 cancel 독립, deadline cleanup Future 관찰. 성공 뒤 close 실패는 성공으로 낮추지 않음.",
     "owner": "IosVideoDownload._download",
@@ -712,7 +712,7 @@
     "test2": "review: header timeout plus failing close retains timeout"
   },
   {
-    "id": "lib/services/ios_video_download.dart#IosVideoDownload._download#catch#1#9dd01187319c",
+    "id": "lib/services/ios_video_download.dart#IosVideoDownload._download#catch#1#e47c7fa93e88",
     "disposition": "reviewed_owner",
     "reason": "영상 owner: primary 안내 보존, timeout 뒤 close 실패 별도 보고, poll 안내 실패와 실제 cancel 독립, deadline cleanup Future 관찰. 성공 뒤 close 실패는 성공으로 낮추지 않음.",
     "owner": "IosVideoDownload._download",
@@ -722,7 +722,7 @@
     "test2": "review: header timeout plus failing close retains timeout"
   },
   {
-    "id": "lib/services/ios_video_download.dart#IosVideoDownload._download#reach-timer-async#0#2bd86672833b",
+    "id": "lib/services/ios_video_download.dart#IosVideoDownload._download#reach-timer-async#0#56626147b0b0",
     "disposition": "reviewed_owner",
     "reason": "영상 owner: primary 안내 보존, timeout 뒤 close 실패 별도 보고, poll 안내 실패와 실제 cancel 독립, deadline cleanup Future 관찰. 성공 뒤 close 실패는 성공으로 낮추지 않음.",
     "owner": "IosVideoDownload._download",
@@ -732,7 +732,7 @@
     "test2": "review: header timeout plus failing close retains timeout"
   },
   {
-    "id": "lib/services/ios_video_download.dart#IosVideoDownload._download#reach-catch#0#841181400001",
+    "id": "lib/services/ios_video_download.dart#IosVideoDownload._download#reach-catch#0#5cee81d150fa",
     "disposition": "reviewed_owner",
     "reason": "영상 owner: primary 안내 보존, timeout 뒤 close 실패 별도 보고, poll 안내 실패와 실제 cancel 독립, deadline cleanup Future 관찰. 성공 뒤 close 실패는 성공으로 낮추지 않음.",
     "owner": "IosVideoDownload._download",
@@ -742,7 +742,7 @@
     "test2": "review: header timeout plus failing close retains timeout"
   },
   {
-    "id": "lib/services/ios_video_download.dart#IosVideoDownload._download#reach-unawaited#0#8617b7ef4f50",
+    "id": "lib/services/ios_video_download.dart#IosVideoDownload._download#reach-unawaited#0#821e410c6408",
     "disposition": "reviewed_owner",
     "reason": "영상 owner: primary 안내 보존, timeout 뒤 close 실패 별도 보고, poll 안내 실패와 실제 cancel 독립, deadline cleanup Future 관찰. 성공 뒤 close 실패는 성공으로 낮추지 않음.",
     "owner": "IosVideoDownload._download",
@@ -752,7 +752,7 @@
     "test2": "review: header timeout plus failing close retains timeout"
   },
   {
-    "id": "lib/services/ios_video_download.dart#IosVideoDownload._download#reach-onError#0#38faa4761432",
+    "id": "lib/services/ios_video_download.dart#IosVideoDownload._download#reach-onError#0#4977a10c3703",
     "disposition": "reviewed_owner",
     "reason": "영상 owner: primary 안내 보존, timeout 뒤 close 실패 별도 보고, poll 안내 실패와 실제 cancel 독립, deadline cleanup Future 관찰. 성공 뒤 close 실패는 성공으로 낮추지 않음.",
     "owner": "IosVideoDownload._download",
@@ -762,7 +762,7 @@
     "test2": "review: header timeout plus failing close retains timeout"
   },
   {
-    "id": "lib/services/ios_video_download.dart#IosVideoDownload._download#reach-catch#3#a0d55e602c9c",
+    "id": "lib/services/ios_video_download.dart#IosVideoDownload._download#reach-catch#3#be32977ac234",
     "disposition": "reviewed_owner",
     "reason": "영상 owner: primary 안내 보존, timeout 뒤 close 실패 별도 보고, poll 안내 실패와 실제 cancel 독립, deadline cleanup Future 관찰. 성공 뒤 close 실패는 성공으로 낮추지 않음.",
     "owner": "IosVideoDownload._download",
@@ -780,6 +780,16 @@
     "test": "review: invalidation notice failure must still cancel the active download",
     "testFile2": "test/services/ios_video_download_test.dart",
     "test2": "review: header timeout plus failing close retains timeout"
+  },
+  {
+    "id": "lib/services/maintenance_service.dart#MaintenanceService.startPhotoBackfill#catchError#0#472c0a4471b8",
+    "disposition": "reviewed_owner",
+    "reason": "보강 중간은 run 전파, item은 원래 객체/안내 로컬 이벤트. 백그라운드 terminal은 현재 행/done/종류/안내 error 상태. 다음 실행은 미완료 행 재조회.",
+    "owner": "MaintenanceService.startPhotoBackfill",
+    "testFile": "test/services/maintenance_service_test.dart",
+    "test": "iOS item failure keeps its kind and continues to the next photo row",
+    "testFile2": "test/services/maintenance_service_test.dart",
+    "test2": "iOS photo job preserves support pending and current row"
   },
   {
     "id": "lib/services/maintenance_service.dart#MaintenanceService._fillOne#catch#0#0241363052c8",
@@ -806,6 +816,16 @@
     "disposition": "reviewed_owner",
     "reason": "보강 중간은 run 전파, item은 원래 객체/안내 로컬 이벤트. 백그라운드 terminal은 현재 행/done/종류/안내 error 상태. 다음 실행은 미완료 행 재조회.",
     "owner": "MaintenanceService.backfillMissing",
+    "testFile": "test/services/maintenance_service_test.dart",
+    "test": "iOS item failure keeps its kind and continues to the next photo row",
+    "testFile2": "test/services/maintenance_service_test.dart",
+    "test2": "iOS photo job preserves support pending and current row"
+  },
+  {
+    "id": "lib/services/maintenance_service.dart#MaintenanceService.startPhotoBackfill#handler#0#cd33106bea7f",
+    "disposition": "reviewed_owner",
+    "reason": "보강 중간은 run 전파, item은 원래 객체/안내 로컬 이벤트. 백그라운드 terminal은 현재 행/done/종류/안내 error 상태. 다음 실행은 미완료 행 재조회.",
+    "owner": "MaintenanceService.startPhotoBackfill",
     "testFile": "test/services/maintenance_service_test.dart",
     "test": "iOS item failure keeps its kind and continues to the next photo row",
     "testFile2": "test/services/maintenance_service_test.dart",
@@ -900,6 +920,22 @@
     "test": "close() with a failing cancel leaves no uncaught error; closeAndWait() still reports it"
   },
   {
+    "id": "lib/services/official_ios_transport.dart#OfficialIosTransport._listen#handler#0#fd453e619e2e",
+    "disposition": "reviewed_owner",
+    "reason": "send 원본 headers/body가 실패 owner. close observer는 cached _closing을 보존; cancel/ACK 실패는 fail(error)로 요청 소비자. done은 오류를 던지지 않는 join.",
+    "owner": "OfficialIosTransport._listen",
+    "testFile": "test/services/official_ios_transport_test.dart",
+    "test": "close() with a failing cancel leaves no uncaught error; closeAndWait() still reports it"
+  },
+  {
+    "id": "lib/services/official_ios_transport.dart#OfficialIosTransport._failEngine#handler#0#1d0a84607e27",
+    "disposition": "reviewed_owner",
+    "reason": "send 원본 headers/body가 실패 owner. close observer는 cached _closing을 보존; cancel/ACK 실패는 fail(error)로 요청 소비자. done은 오류를 던지지 않는 join.",
+    "owner": "OfficialIosTransport._failEngine",
+    "testFile": "test/services/official_ios_transport_test.dart",
+    "test": "close() with a failing cancel leaves no uncaught error; closeAndWait() still reports it"
+  },
+  {
     "id": "lib/services/official_ios_transport.dart#OfficialIosClient.send#reach-catch#0#ba3c07671ad4",
     "disposition": "reviewed_owner",
     "reason": "send 원본 headers/body가 실패 owner. close observer는 cached _closing을 보존; cancel/ACK 실패는 fail(error)로 요청 소비자. done은 오류를 던지지 않는 join.",
@@ -920,6 +956,14 @@
     "disposition": "reviewed_owner",
     "reason": "send 원본 headers/body가 실패 owner. close observer는 cached _closing을 보존; cancel/ACK 실패는 fail(error)로 요청 소비자. done은 오류를 던지지 않는 join.",
     "owner": "OfficialIosClient.close",
+    "testFile": "test/services/official_ios_transport_test.dart",
+    "test": "close() with a failing cancel leaves no uncaught error; closeAndWait() still reports it"
+  },
+  {
+    "id": "lib/services/official_ios_transport.dart#_IosTask.<new>#handler#0#f2239b5a688e",
+    "disposition": "reviewed_owner",
+    "reason": "send 원본 headers/body가 실패 owner. close observer는 cached _closing을 보존; cancel/ACK 실패는 fail(error)로 요청 소비자. done은 오류를 던지지 않는 join.",
+    "owner": "_IosTask.<new>",
     "testFile": "test/services/official_ios_transport_test.dart",
     "test": "close() with a failing cancel leaves no uncaught error; closeAndWait() still reports it"
   },
@@ -952,6 +996,22 @@
     "disposition": "reviewed_owner",
     "reason": "send 원본 headers/body가 실패 owner. close observer는 cached _closing을 보존; cancel/ACK 실패는 fail(error)로 요청 소비자. done은 오류를 던지지 않는 join.",
     "owner": "_IosTask._cancelOrFail",
+    "testFile": "test/services/official_ios_transport_test.dart",
+    "test": "close() with a failing cancel leaves no uncaught error; closeAndWait() still reports it"
+  },
+  {
+    "id": "lib/services/official_ios_transport.dart#_IosTask.fail#handler#0#bb23ac1895ac",
+    "disposition": "reviewed_owner",
+    "reason": "send 원본 headers/body가 실패 owner. close observer는 cached _closing을 보존; cancel/ACK 실패는 fail(error)로 요청 소비자. done은 오류를 던지지 않는 join.",
+    "owner": "_IosTask.fail",
+    "testFile": "test/services/official_ios_transport_test.dart",
+    "test": "close() with a failing cancel leaves no uncaught error; closeAndWait() still reports it"
+  },
+  {
+    "id": "lib/services/official_ios_transport.dart#_IosTask.cancel#handler#0#bb15af013a7f",
+    "disposition": "reviewed_owner",
+    "reason": "send 원본 headers/body가 실패 owner. close observer는 cached _closing을 보존; cancel/ACK 실패는 fail(error)로 요청 소비자. done은 오류를 던지지 않는 join.",
+    "owner": "_IosTask.cancel",
     "testFile": "test/services/official_ios_transport_test.dart",
     "test": "close() with a failing cancel leaves no uncaught error; closeAndWait() still reports it"
   },
@@ -1468,130 +1528,182 @@
   {
     "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService.login#finally#0#887cecbd7a29",
     "disposition": "reviewed_owner",
-    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
+    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
     "owner": "StandaloneAuthService.login",
     "testFile": "test/native/ios_campaign/error_surface.dart",
-    "test": "portal login preserves P raised after the guard (inside the try)"
+    "test": "portal login preserves P raised after the guard (inside the try)",
+    "testFile2": "test/native/ios_campaign/error_surface.dart",
+    "test2": "login outer cleanup preserves body timeout"
   },
   {
     "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService.login#finally#1#13e5ca959c7a",
     "disposition": "reviewed_owner",
-    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
+    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
     "owner": "StandaloneAuthService.login",
     "testFile": "test/native/ios_campaign/error_surface.dart",
-    "test": "portal login preserves P raised after the guard (inside the try)"
+    "test": "portal login preserves P raised after the guard (inside the try)",
+    "testFile2": "test/native/ios_campaign/error_surface.dart",
+    "test2": "login outer cleanup preserves body timeout"
   },
   {
     "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService.login#catch#0#13e5ca959c7a",
     "disposition": "reviewed_owner",
-    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
+    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
     "owner": "StandaloneAuthService.login",
     "testFile": "test/native/ios_campaign/error_surface.dart",
-    "test": "portal login preserves P raised after the guard (inside the try)"
+    "test": "portal login preserves P raised after the guard (inside the try)",
+    "testFile2": "test/native/ios_campaign/error_surface.dart",
+    "test2": "login outer cleanup preserves body timeout"
   },
   {
     "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService.login#finally#2#dacd46cb9bc0",
     "disposition": "reviewed_owner",
-    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
+    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
     "owner": "StandaloneAuthService.login",
     "testFile": "test/native/ios_campaign/error_surface.dart",
-    "test": "portal login preserves P raised after the guard (inside the try)"
+    "test": "portal login preserves P raised after the guard (inside the try)",
+    "testFile2": "test/native/ios_campaign/error_surface.dart",
+    "test2": "login outer cleanup preserves body timeout"
   },
   {
     "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService.login#catch#1#dacd46cb9bc0",
     "disposition": "reviewed_owner",
-    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
+    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
     "owner": "StandaloneAuthService.login",
     "testFile": "test/native/ios_campaign/error_surface.dart",
-    "test": "portal login preserves P raised after the guard (inside the try)"
+    "test": "portal login preserves P raised after the guard (inside the try)",
+    "testFile2": "test/native/ios_campaign/error_surface.dart",
+    "test2": "login outer cleanup preserves body timeout"
   },
   {
     "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService.login#catch#2#887cecbd7a29",
     "disposition": "reviewed_owner",
-    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
+    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
     "owner": "StandaloneAuthService.login",
     "testFile": "test/native/ios_campaign/error_surface.dart",
-    "test": "portal login preserves P raised after the guard (inside the try)"
+    "test": "portal login preserves P raised after the guard (inside the try)",
+    "testFile2": "test/native/ios_campaign/error_surface.dart",
+    "test2": "login outer cleanup preserves body timeout"
   },
   {
     "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService.login#catch#3#887cecbd7a29",
     "disposition": "reviewed_owner",
-    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
+    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
     "owner": "StandaloneAuthService.login",
     "testFile": "test/native/ios_campaign/error_surface.dart",
-    "test": "portal login preserves P raised after the guard (inside the try)"
+    "test": "portal login preserves P raised after the guard (inside the try)",
+    "testFile2": "test/native/ios_campaign/error_surface.dart",
+    "test2": "login outer cleanup preserves body timeout"
   },
   {
     "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService.login#catch#4#887cecbd7a29",
     "disposition": "reviewed_owner",
-    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
+    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
     "owner": "StandaloneAuthService.login",
     "testFile": "test/native/ios_campaign/error_surface.dart",
-    "test": "portal login preserves P raised after the guard (inside the try)"
+    "test": "portal login preserves P raised after the guard (inside the try)",
+    "testFile2": "test/native/ios_campaign/error_surface.dart",
+    "test2": "login outer cleanup preserves body timeout"
   },
   {
     "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._refreshWithCookie#finally#0#13a74a83abc8",
     "disposition": "reviewed_owner",
-    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
+    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
     "owner": "StandaloneAuthService._refreshWithCookie",
     "testFile": "test/native/ios_campaign/error_surface.dart",
-    "test": "portal login preserves P raised after the guard (inside the try)"
+    "test": "portal login preserves P raised after the guard (inside the try)",
+    "testFile2": "test/native/ios_campaign/error_surface.dart",
+    "test2": "login outer cleanup preserves body timeout"
   },
   {
     "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._refreshWithCookie#catch#0#13a74a83abc8",
     "disposition": "reviewed_owner",
-    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
+    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
     "owner": "StandaloneAuthService._refreshWithCookie",
     "testFile": "test/native/ios_campaign/error_surface.dart",
-    "test": "portal login preserves P raised after the guard (inside the try)"
+    "test": "portal login preserves P raised after the guard (inside the try)",
+    "testFile2": "test/native/ios_campaign/error_surface.dart",
+    "test2": "login outer cleanup preserves body timeout"
   },
   {
     "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._keepAliveTick#catch#0#a01e252db047",
     "disposition": "reviewed_owner",
-    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
+    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
     "owner": "StandaloneAuthService._keepAliveTick",
     "testFile": "test/native/ios_campaign/error_surface.dart",
-    "test": "portal login preserves P raised after the guard (inside the try)"
+    "test": "portal login preserves P raised after the guard (inside the try)",
+    "testFile2": "test/native/ios_campaign/error_surface.dart",
+    "test2": "login outer cleanup preserves body timeout"
   },
   {
     "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._loginWithRetry#catch#0#a22b857d46c1",
     "disposition": "reviewed_owner",
-    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
+    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
     "owner": "StandaloneAuthService._loginWithRetry",
     "testFile": "test/native/ios_campaign/error_surface.dart",
-    "test": "portal login preserves P raised after the guard (inside the try)"
+    "test": "portal login preserves P raised after the guard (inside the try)",
+    "testFile2": "test/native/ios_campaign/error_surface.dart",
+    "test2": "login outer cleanup preserves body timeout"
+  },
+  {
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._writeCredentials#handler#0#9d482a74d6f2",
+    "disposition": "reviewed_owner",
+    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
+    "owner": "StandaloneAuthService._writeCredentials",
+    "testFile": "test/native/ios_campaign/error_surface.dart",
+    "test": "portal login preserves P raised after the guard (inside the try)",
+    "testFile2": "test/native/ios_campaign/error_surface.dart",
+    "test2": "login outer cleanup preserves body timeout"
+  },
+  {
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService.invalidateOperations#handler#0#fcf80c572baf",
+    "disposition": "reviewed_owner",
+    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
+    "owner": "StandaloneAuthService.invalidateOperations",
+    "testFile": "test/native/ios_campaign/error_surface.dart",
+    "test": "portal login preserves P raised after the guard (inside the try)",
+    "testFile2": "test/native/ios_campaign/error_surface.dart",
+    "test2": "login outer cleanup preserves body timeout"
   },
   {
     "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._refreshWithCookie#reach-catch#0#5cc0dc93cbeb",
     "disposition": "reviewed_owner",
-    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
+    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
     "owner": "StandaloneAuthService._refreshWithCookie",
     "testFile": "test/native/ios_campaign/error_surface.dart",
-    "test": "portal login preserves P raised after the guard (inside the try)"
+    "test": "portal login preserves P raised after the guard (inside the try)",
+    "testFile2": "test/native/ios_campaign/error_surface.dart",
+    "test2": "login outer cleanup preserves body timeout"
   },
   {
     "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService.portalCookieHeader#reach-catch#0#50e9bff465db",
     "disposition": "reviewed_owner",
-    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
+    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
     "owner": "StandaloneAuthService.portalCookieHeader",
     "testFile": "test/native/ios_campaign/error_surface.dart",
-    "test": "portal login preserves P raised after the guard (inside the try)"
+    "test": "portal login preserves P raised after the guard (inside the try)",
+    "testFile2": "test/native/ios_campaign/error_surface.dart",
+    "test2": "login outer cleanup preserves body timeout"
   },
   {
     "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._keepAliveTick#handler#0#ea10789a00b6",
     "disposition": "reviewed_owner",
-    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
+    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
     "owner": "StandaloneAuthService._keepAliveTick",
     "testFile": "test/native/ios_campaign/error_surface.dart",
-    "test": "portal login preserves P raised after the guard (inside the try)"
+    "test": "portal login preserves P raised after the guard (inside the try)",
+    "testFile2": "test/native/ios_campaign/error_surface.dart",
+    "test2": "login outer cleanup preserves body timeout"
   },
   {
     "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._loginWithRetry#reach-catch#0#a22b857d46c1",
     "disposition": "reviewed_owner",
-    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
+    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
     "owner": "StandaloneAuthService._loginWithRetry",
     "testFile": "test/native/ios_campaign/error_surface.dart",
-    "test": "portal login preserves P raised after the guard (inside the try)"
+    "test": "portal login preserves P raised after the guard (inside the try)",
+    "testFile2": "test/native/ios_campaign/error_surface.dart",
+    "test2": "login outer cleanup preserves body timeout"
   },
   {
     "id": "lib/services/standalone_auto_sync_service.dart#StandaloneAutoSyncService._admittedDrain#catch#0#1917d6d7e30b",
@@ -1928,81 +2040,111 @@
   {
     "id": "lib/widgets/report_detail_sheet.dart#_ReportDetailSheetState._openExternal#catch#0#49d6b19aba72",
     "disposition": "reviewed_owner",
-    "reason": "사진 초기/인증 재조회는 _setFailure terminal 안내. 영상 load/cleanup은 _iosCleanup owner와 별도 FlutterError. 외부 열기는 모든 typed 안내 통일. 이미 폐기된 화면도 정리 Future owner 유지.",
+    "reason": "사진 초기/인증 재조회는 _setFailure terminal 안내. 영상 load/cleanup은 _iosCleanup owner와 별도 FlutterError. _VideoLoadQueue는 iOS 실제 owner 종료/ACK 뒤 다음 작업으로 진행하고 catchError owner가 관찰; Android 30초 slot 유지. 외부 열기는 모든 typed 안내 통일. 이미 폐기된 화면도 정리 Future owner 유지.",
     "owner": "_ReportDetailSheetState._openExternal",
     "testFile": "test/native/ios_campaign/error_surface.dart",
-    "test": "photo auth retry shows support pending guidance"
+    "test": "photo auth retry shows support pending guidance",
+    "testFile2": "test/native/ios_campaign/error_surface.dart",
+    "test2": "photo cleanup preserves body timeout notice"
   },
   {
     "id": "lib/widgets/report_detail_sheet.dart#_RetryableImageState._prepareHeaders#finally#0#deddc01e355b",
     "disposition": "reviewed_owner",
-    "reason": "사진 초기/인증 재조회는 _setFailure terminal 안내. 영상 load/cleanup은 _iosCleanup owner와 별도 FlutterError. 외부 열기는 모든 typed 안내 통일. 이미 폐기된 화면도 정리 Future owner 유지.",
+    "reason": "사진 초기/인증 재조회는 _setFailure terminal 안내. 영상 load/cleanup은 _iosCleanup owner와 별도 FlutterError. _VideoLoadQueue는 iOS 실제 owner 종료/ACK 뒤 다음 작업으로 진행하고 catchError owner가 관찰; Android 30초 slot 유지. 외부 열기는 모든 typed 안내 통일. 이미 폐기된 화면도 정리 Future owner 유지.",
     "owner": "_RetryableImageState._prepareHeaders",
     "testFile": "test/native/ios_campaign/error_surface.dart",
-    "test": "photo auth retry shows support pending guidance"
+    "test": "photo auth retry shows support pending guidance",
+    "testFile2": "test/native/ios_campaign/error_surface.dart",
+    "test2": "photo cleanup preserves body timeout notice"
   },
   {
     "id": "lib/widgets/report_detail_sheet.dart#_RetryableImageState._prepareHeaders#catch#0#deddc01e355b",
     "disposition": "reviewed_owner",
-    "reason": "사진 초기/인증 재조회는 _setFailure terminal 안내. 영상 load/cleanup은 _iosCleanup owner와 별도 FlutterError. 외부 열기는 모든 typed 안내 통일. 이미 폐기된 화면도 정리 Future owner 유지.",
+    "reason": "사진 초기/인증 재조회는 _setFailure terminal 안내. 영상 load/cleanup은 _iosCleanup owner와 별도 FlutterError. _VideoLoadQueue는 iOS 실제 owner 종료/ACK 뒤 다음 작업으로 진행하고 catchError owner가 관찰; Android 30초 slot 유지. 외부 열기는 모든 typed 안내 통일. 이미 폐기된 화면도 정리 Future owner 유지.",
     "owner": "_RetryableImageState._prepareHeaders",
     "testFile": "test/native/ios_campaign/error_surface.dart",
-    "test": "photo auth retry shows support pending guidance"
+    "test": "photo auth retry shows support pending guidance",
+    "testFile2": "test/native/ios_campaign/error_surface.dart",
+    "test2": "photo cleanup preserves body timeout notice"
   },
   {
     "id": "lib/widgets/report_detail_sheet.dart#_RetryableImageState._prepareHeaders#catch#1#deddc01e355b",
     "disposition": "reviewed_owner",
-    "reason": "사진 초기/인증 재조회는 _setFailure terminal 안내. 영상 load/cleanup은 _iosCleanup owner와 별도 FlutterError. 외부 열기는 모든 typed 안내 통일. 이미 폐기된 화면도 정리 Future owner 유지.",
+    "reason": "사진 초기/인증 재조회는 _setFailure terminal 안내. 영상 load/cleanup은 _iosCleanup owner와 별도 FlutterError. _VideoLoadQueue는 iOS 실제 owner 종료/ACK 뒤 다음 작업으로 진행하고 catchError owner가 관찰; Android 30초 slot 유지. 외부 열기는 모든 typed 안내 통일. 이미 폐기된 화면도 정리 Future owner 유지.",
     "owner": "_RetryableImageState._prepareHeaders",
     "testFile": "test/native/ios_campaign/error_surface.dart",
-    "test": "photo auth retry shows support pending guidance"
+    "test": "photo auth retry shows support pending guidance",
+    "testFile2": "test/native/ios_campaign/error_surface.dart",
+    "test2": "photo cleanup preserves body timeout notice"
   },
   {
     "id": "lib/widgets/report_detail_sheet.dart#_RetryableImageState._prepareHeaders#finally#1#31fc1c9aa63d",
     "disposition": "reviewed_owner",
-    "reason": "사진 초기/인증 재조회는 _setFailure terminal 안내. 영상 load/cleanup은 _iosCleanup owner와 별도 FlutterError. 외부 열기는 모든 typed 안내 통일. 이미 폐기된 화면도 정리 Future owner 유지.",
+    "reason": "사진 초기/인증 재조회는 _setFailure terminal 안내. 영상 load/cleanup은 _iosCleanup owner와 별도 FlutterError. _VideoLoadQueue는 iOS 실제 owner 종료/ACK 뒤 다음 작업으로 진행하고 catchError owner가 관찰; Android 30초 slot 유지. 외부 열기는 모든 typed 안내 통일. 이미 폐기된 화면도 정리 Future owner 유지.",
     "owner": "_RetryableImageState._prepareHeaders",
     "testFile": "test/native/ios_campaign/error_surface.dart",
-    "test": "photo auth retry shows support pending guidance"
+    "test": "photo auth retry shows support pending guidance",
+    "testFile2": "test/native/ios_campaign/error_surface.dart",
+    "test2": "photo cleanup preserves body timeout notice"
   },
   {
     "id": "lib/widgets/report_detail_sheet.dart#_RetryableImageState._prepareHeaders#catch#2#b161fe1c8e20",
     "disposition": "reviewed_owner",
-    "reason": "사진 초기/인증 재조회는 _setFailure terminal 안내. 영상 load/cleanup은 _iosCleanup owner와 별도 FlutterError. 외부 열기는 모든 typed 안내 통일. 이미 폐기된 화면도 정리 Future owner 유지.",
+    "reason": "사진 초기/인증 재조회는 _setFailure terminal 안내. 영상 load/cleanup은 _iosCleanup owner와 별도 FlutterError. _VideoLoadQueue는 iOS 실제 owner 종료/ACK 뒤 다음 작업으로 진행하고 catchError owner가 관찰; Android 30초 slot 유지. 외부 열기는 모든 typed 안내 통일. 이미 폐기된 화면도 정리 Future owner 유지.",
     "owner": "_RetryableImageState._prepareHeaders",
     "testFile": "test/native/ios_campaign/error_surface.dart",
-    "test": "photo auth retry shows support pending guidance"
+    "test": "photo auth retry shows support pending guidance",
+    "testFile2": "test/native/ios_campaign/error_surface.dart",
+    "test2": "photo cleanup preserves body timeout notice"
   },
   {
     "id": "lib/widgets/report_detail_sheet.dart#_RetryableImageState._onError#catch#0#86a372628448",
     "disposition": "reviewed_owner",
-    "reason": "사진 초기/인증 재조회는 _setFailure terminal 안내. 영상 load/cleanup은 _iosCleanup owner와 별도 FlutterError. 외부 열기는 모든 typed 안내 통일. 이미 폐기된 화면도 정리 Future owner 유지.",
+    "reason": "사진 초기/인증 재조회는 _setFailure terminal 안내. 영상 load/cleanup은 _iosCleanup owner와 별도 FlutterError. _VideoLoadQueue는 iOS 실제 owner 종료/ACK 뒤 다음 작업으로 진행하고 catchError owner가 관찰; Android 30초 slot 유지. 외부 열기는 모든 typed 안내 통일. 이미 폐기된 화면도 정리 Future owner 유지.",
     "owner": "_RetryableImageState._onError",
     "testFile": "test/native/ios_campaign/error_surface.dart",
-    "test": "photo auth retry shows support pending guidance"
+    "test": "photo auth retry shows support pending guidance",
+    "testFile2": "test/native/ios_campaign/error_surface.dart",
+    "test2": "photo cleanup preserves body timeout notice"
   },
   {
     "id": "lib/widgets/report_detail_sheet.dart#_VideoPlayerState._initController#catch#0#4fdff4e23566",
     "disposition": "reviewed_owner",
-    "reason": "사진 초기/인증 재조회는 _setFailure terminal 안내. 영상 load/cleanup은 _iosCleanup owner와 별도 FlutterError. 외부 열기는 모든 typed 안내 통일. 이미 폐기된 화면도 정리 Future owner 유지.",
+    "reason": "사진 초기/인증 재조회는 _setFailure terminal 안내. 영상 load/cleanup은 _iosCleanup owner와 별도 FlutterError. _VideoLoadQueue는 iOS 실제 owner 종료/ACK 뒤 다음 작업으로 진행하고 catchError owner가 관찰; Android 30초 slot 유지. 외부 열기는 모든 typed 안내 통일. 이미 폐기된 화면도 정리 Future owner 유지.",
     "owner": "_VideoPlayerState._initController",
     "testFile": "test/native/ios_campaign/error_surface.dart",
-    "test": "photo auth retry shows support pending guidance"
+    "test": "photo auth retry shows support pending guidance",
+    "testFile2": "test/native/ios_campaign/error_surface.dart",
+    "test2": "photo cleanup preserves body timeout notice"
   },
   {
     "id": "lib/widgets/report_detail_sheet.dart#_RetryableImageState._setFailure#handler#0#d6d3bf0520ed",
     "disposition": "reviewed_owner",
-    "reason": "사진 초기/인증 재조회는 _setFailure terminal 안내. 영상 load/cleanup은 _iosCleanup owner와 별도 FlutterError. 외부 열기는 모든 typed 안내 통일. 이미 폐기된 화면도 정리 Future owner 유지.",
+    "reason": "사진 초기/인증 재조회는 _setFailure terminal 안내. 영상 load/cleanup은 _iosCleanup owner와 별도 FlutterError. _VideoLoadQueue는 iOS 실제 owner 종료/ACK 뒤 다음 작업으로 진행하고 catchError owner가 관찰; Android 30초 slot 유지. 외부 열기는 모든 typed 안내 통일. 이미 폐기된 화면도 정리 Future owner 유지.",
     "owner": "_RetryableImageState._setFailure",
     "testFile": "test/native/ios_campaign/error_surface.dart",
-    "test": "photo auth retry shows support pending guidance"
+    "test": "photo auth retry shows support pending guidance",
+    "testFile2": "test/native/ios_campaign/error_surface.dart",
+    "test2": "photo cleanup preserves body timeout notice"
   },
   {
     "id": "lib/widgets/report_detail_sheet.dart#_VideoPlayerState._iosCleanup#handler#0#efb45a0fe614",
     "disposition": "reviewed_owner",
-    "reason": "사진 초기/인증 재조회는 _setFailure terminal 안내. 영상 load/cleanup은 _iosCleanup owner와 별도 FlutterError. 외부 열기는 모든 typed 안내 통일. 이미 폐기된 화면도 정리 Future owner 유지.",
+    "reason": "사진 초기/인증 재조회는 _setFailure terminal 안내. 영상 load/cleanup은 _iosCleanup owner와 별도 FlutterError. _VideoLoadQueue는 iOS 실제 owner 종료/ACK 뒤 다음 작업으로 진행하고 catchError owner가 관찰; Android 30초 slot 유지. 외부 열기는 모든 typed 안내 통일. 이미 폐기된 화면도 정리 Future owner 유지.",
     "owner": "_VideoPlayerState._iosCleanup",
     "testFile": "test/native/ios_campaign/error_surface.dart",
-    "test": "photo auth retry shows support pending guidance"
+    "test": "photo auth retry shows support pending guidance",
+    "testFile2": "test/native/ios_campaign/error_surface.dart",
+    "test2": "photo cleanup preserves body timeout notice"
+  },
+  {
+    "id": "lib/widgets/report_detail_sheet.dart#_VideoLoadQueue.run#handler#0#bd70d2460bc8",
+    "disposition": "reviewed_owner",
+    "reason": "사진 초기/인증 재조회는 _setFailure terminal 안내. 영상 load/cleanup은 _iosCleanup owner와 별도 FlutterError. _VideoLoadQueue는 iOS 실제 owner 종료/ACK 뒤 다음 작업으로 진행하고 catchError owner가 관찰; Android 30초 slot 유지. 외부 열기는 모든 typed 안내 통일. 이미 폐기된 화면도 정리 Future owner 유지.",
+    "owner": "_VideoLoadQueue.run",
+    "testFile": "test/native/ios_campaign/error_surface.dart",
+    "test": "iOS video queue waits for its owner beyond the old slot timeout",
+    "testFile2": "test/native/ios_campaign/error_surface.dart",
+    "test2": "Android video queue retains the original thirty-second slot timeout"
   }
 ]

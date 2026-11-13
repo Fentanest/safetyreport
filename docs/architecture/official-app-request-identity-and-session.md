@@ -577,7 +577,7 @@ Android는 바꾸지 않았다. 기본 호스트 첫 요청은 헤더 없이 나
 - **사진:** 처음 준비와 401/403 뒤 인증 재조회가 `_setFailure` 한 함수를 지난다. 원래의 401/403으로 덮거나 자동 재시도하지 않는다. 원본 열기도 같은 정해진 안내(지난 "unsupported_host만" 제한은 총괄 결정으로 이 계약으로 통일).
 - **로그인:** 포털 로그인의 바깥 catch가 안쪽에서 다시 던진 전송 오류를 일반 인증 예외로 바꾸던 것을 고쳤다. keepalive(앱 시작·55분 주기)는 받는 곳이 없는 Future 대신 `_keepAliveTick`이 아이폰 실패를 마지막 로그인 결과(계정 상태)에 안내로 남긴다. 그 밖의 오류는 이전처럼 올린다.
 - **실행 중단(run-level):** cancelled/interrupted/engine_unavailable/timeout/network/tls/locked/identity_storage/profile_unavailable/ipad_pending/not_enabled/protocol_error/unclassified/invalid_request/body_limit와 지원 대기 P, 미지의 새 code. 다음 항목 진행·완료 표시·신고별 실패 횟수 증가 없이 종류·안내·현재 재개 위치를 보존한다. 확실하지 않으면 멈춘다.
-- **항목 실패(item-level):** unsupported_host/buffer_limit만 해당한다. buffer_limit은 요청별 미소비 버퍼 상한이다. 총괄의 초기 item 후보 중 invalid_request는 native의 중복 task ID도 포함하고, body_limit은 헤더 없는 본문도 포함하므로(프로토콜/실행 상태 여부 불확실) 이 둘은 run-level로 보수적으로 올린다. 그 파일·부가 값·신고의 실패 종류와 안내를 남기고 다음 항목은 진행한다. 보강에서는 부가 값 없이 저장하는 기존 순서를 따른다. 전체 목록 건수처럼 진행에 필요한 정보 자체를 얻지 못하면 계속할 근거가 없으므로 중단한다.
+- **항목 실패(item-level):** unsupported_host/buffer_limit만 해당한다. buffer_limit은 요청별 미소비 버퍼 상한이다. 총괄의 초기 item 후보 중 invalid_request는 native의 중복 task ID도 포함하고, body_limit은 헤더 없는 본문도 포함하므로(프로토콜/실행 상태 여부 불확실) 이 둘은 run-level로 보수적으로 올린다. 영상도 native body_limit을 크기가 확정된 영상 오류로 바꾸지 않고 원래 종류를 올린다. 실제 Dart 길이/누적 바이트 검사에서 확인한 크기 초과는 기존 영상 크기 안내를 유지한다. 그 파일·부가 값·신고의 실패 종류와 안내를 남기고 다음 항목은 진행한다. 보강에서는 부가 값 없이 저장하는 기존 순서를 따른다. 전체 목록 건수처럼 진행에 필요한 정보 자체를 얻지 못하면 계속할 근거가 없으므로 중단한다.
 - **저장 순서:** 보강 → 공유 capture → 개인 DB 저장 → personal-save 확인을 유지한다. 실행 중단 보강 실패에서는 현재 미저장 상세 응답은 저장하지 않고 현재 신고에서 멈춘다(부분 원본·unavailable 표시·공유 event 없음). 이미 저장한 신고·부가 값은 그대로다. 다음 실행이 현재 상세를 1회 다시 받는 비용은 받아들인다. 중간 보관이나 원본 우선 저장은 하지 않는다. Android 순서·best-effort는 그대로다.
 - **대기 목록 확인:** 원래 오류 객체·결과 안내(`SingleSyncOutcome.notice`)와 작업 로그를 보존한다. run-level은 큐를 그대로 두고 중단, item-level은 해당 신고를 큐에 남기고 다음 신고를 확인한다.
 - **원본 1회 전송(backfill):** 신고별 시도 횟수·보류에 넣지 않고 서버가 아는 기존 사유 코드(`network`)로 멈추며 정해진 안내는 이 기기의 진행 상태에만 남긴다(서버 보고 형식 불변). 별점·촬영 시각의 run-level은 unavailable 표시 없이 현재 신고에서 멈춘다. item-level은 로컬 부가 marker에 failure:<kind>와 작업 안내를 남기고 원본 전송을 계속한다. 진행 카드의 notice는 로컬용이며 서버 보고 whitelist에는 넣지 않는다.
@@ -588,3 +588,5 @@ Android는 바꾸지 않았다. 기본 호스트 첫 요청은 헤더 없이 나
 - **한계:** Android의 같은 best-effort·로그인 정책과 전체 API의 결과 타입 전환은 범위 밖이다. 실계정 도달 빈도·기기별 Foundation 동작은 합성 시험으로 확인한 것으로 쓰지 않는다.
 
 실계정 E2E 전 확인: 미지 code/protocol_error 같은 불확실한 실패는 같은 신고에서 매번 멈출 수 있다. 사용자는 그때마다 같은 안전한 안내를 보게 되며, 원인을 확인하기 전 다음 항목 진행으로 자동 완화하지 않는다.
+
+- iOS 영상 대기열은 다운로드 owner의 실제 종료/취소 ACK까지 기다린다. 대기열 자체의 30초 해제로 다음 요청을 앞당기지 않는다. 헤더/본문 및 5분 전송 제한은 다운로드 owner가 계속 책임진다. Android의 기존 30초 대기열 동작은 유지한다.
