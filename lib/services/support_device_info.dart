@@ -27,8 +27,7 @@ class SupportDeviceInfo {
         TargetPlatform.fuchsia => 'Fuchsia',
       };
 
-  /// Android implements this contract today. iOS may omit the method until its
-  /// native implementation is verified on macOS; unavailable fields stay blank.
+  /// Android and iOS implement this contract; unavailable fields stay blank.
   static Future<SupportDeviceInfo> read({TargetPlatform? platform}) async {
     final target = platform ?? PermissionService.platform;
     final label = platformLabel(target);

@@ -133,7 +133,7 @@ void main() {
         platform == TargetPlatform.android ? findsOneWidget : findsNothing,
       );
       expect(
-        find.textContaining('저장할 위치를 고릅니다.'),
+        find.textContaining('앱 안의 파일 목록에 백업합니다.'),
         platform == TargetPlatform.iOS ? findsOneWidget : findsNothing,
       );
     });

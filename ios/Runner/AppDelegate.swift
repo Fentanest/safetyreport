@@ -1,5 +1,6 @@
 import Flutter
 import UIKit
+import Darwin
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
@@ -11,6 +12,7 @@ import UIKit
   /// Dart 가 `takePendingLink`·`getInitialLink` 를 부르기 전에 도착한 링크 보관함.
   private var pendingCommunityAuthLink: String?
   private var communityAuthChannelRef: FlutterMethodChannel?
+  private var permissionsChannelRef: FlutterMethodChannel?
 
   override func application(
     _ application: UIApplication,
@@ -29,6 +31,17 @@ import UIKit
       OfficialIosConnectionPlugin.register(with: registrar)
     }
     let messenger = engineBridge.applicationRegistrar.messenger()
+    let permissions = FlutterMethodChannel(
+      name: "com.fentanest.mysafetyreport/permissions", binaryMessenger: messenger)
+    permissionsChannelRef = permissions
+    permissions.setMethodCallHandler { call, result in
+      if call.method == "getDeviceModel" {
+        result(Self.supportDeviceInfo())
+      } else {
+        result(FlutterMethodNotImplemented)
+      }
+    }
+
     let channel = FlutterMethodChannel(
       name: Self.communityAuthChannel,
       binaryMessenger: messenger
@@ -63,6 +76,28 @@ import UIKit
     pendingCommunityAuthLink = url.absoluteString
     communityAuthChannelRef?.invokeMethod("onCommunityAuthLink", arguments: nil)
     return true
+  }
+
+  /// Public support forms receive OS version and hardware model only.
+  /// Never query the user's device name or any device/account identifier.
+  static func supportDeviceInfo() -> [String: String] {
+    var info = ["release": UIDevice.current.systemVersion]
+    #if targetEnvironment(simulator)
+    // uname on Simulator describes the Mac CPU, not the simulated iPhone/iPad.
+    if let model = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"],
+       model.hasPrefix("iPhone") || model.hasPrefix("iPad") {
+      info["model"] = model
+    }
+    #else
+    var hardware = utsname()
+    if uname(&hardware) == 0 {
+      let model = withUnsafeBytes(of: &hardware.machine) { raw in
+        String(decoding: raw.prefix(while: { $0 != 0 }), as: UTF8.self)
+      }
+      if !model.isEmpty { info["model"] = model }
+    }
+    #endif
+    return info
   }
 
   static func isCommunityAuthLink(_ url: URL) -> Bool {

@@ -15,9 +15,9 @@
 - Android: 기존 MainActivity가 `Build.VERSION.RELEASE`·`Build.MODEL`을 반환한다.
 - 없음/실패: MissingPlugin/null은 미구현으로, PlatformException/형식 오류는 진단 후 값 없는 정보로 취급한다. 실제 platform은 유지하고 없는 OS·모델 쿼리 칸은 생략한다. 사용자가 양식에서 적는다. Android 값·Darwin 커널·기기 이름으로 대신 채우지 않는다.
 
-## iMac 작업자 구현 계약 — iOS native는 아직 미구현
+## iOS native 구현
 
-이 변경은 공용 Dart·주소·시험 준비까지다. Swift/Info.plist는 수정하지 않았으며 iOS의 실제 버전·기종 자동 채움은 Mac 구현과 기기 검증 전까지 미완료다.
+AppDelegate의 기존 엔진 등록에서 permissions 채널의 getDeviceModel을 처리한다. release는 UIDevice.current.systemVersion, 실기기 model은 uname().machine이다. Simulator는 SIMULATOR_MODEL_IDENTIFIER가 iPhone/iPad 기종일 때만 model을 돌려주며, 없으면 model 키를 생략한다. 호스트 CPU를 대신 쓰지 않는다. 기종 조회 실패도 빈 문자열로 덮지 않고 키를 생략한다. Android와 같은 두 항목만 제공하며 개인 이름·식별자는 없다. 실기기 검증은 미뤄 둔 시험 목록에 남긴다.
 
 기존 Flutter 채널 등록 위치에서 위 메서드를 처리한다. `UIDevice.current.systemVersion`을 release에, `uname().machine`의 실제 하드웨어 종류 문자열을 model에 넣는다. 검증된 대응표가 있으면 `iPhone 11` 같은 모델명을 사용할 수 있지만 모르는 새 기종은 실제 machine 문자열을 유지한다. Simulator는 실제 simulator model identifier를 확인하거나 model을 비운다. Mac 호스트를 iPhone으로 표시하지 않는다.
 
