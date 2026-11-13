@@ -13,7 +13,7 @@ final class RunnerTests: XCTestCase {
     let complete = support.appendingPathComponent("s6-complete.json")
     let deadline = Date().addingTimeInterval(180)
     while !FileManager.default.fileExists(atPath: complete.path) && Date() < deadline {
-      try await Task.sleep(for: .milliseconds(200))
+      try await Task.sleep(nanoseconds: 200_000_000)
     }
     let data = try Data(contentsOf: complete)
     let result = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])

@@ -1,0 +1,142 @@
+"""S6 bounded stages. Evidence lives outside /tmp; one shared lock per stage."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[2]
+OUT = Path.home() / 'projects/safetyreport/.team/status/sol-ios-s6'
+LOCK = Path('/tmp/ios-heavy.lock')
+STAGE = sys.argv[1]
+assert STAGE in ['host', 'iphone', 'ipad']
+OUT.mkdir(parents=True, exist_ok=True)
+ENV = dict(os.environ, PATH=str(Path.home() / '.local/bin') + ':' + os.environ['PATH'])
+
+
+def canary():
+    subprocess.run(['/usr/local/bin/gh', '--version'], check=True, timeout=5,
+                   stdout=subprocess.DEVNULL)
+    with (OUT / 'canary.log').open('a') as log:
+        log.write(f'{time.ctime()} {STAGE} PASS\n')
+
+
+def read(*args):
+    return subprocess.check_output(args, text=True, cwd=ROOT, env=ENV).strip()
+
+
+def command(args, name, env=ENV):
+    canary()
+    with (OUT / name).open('w') as log:
+        subprocess.run(args, cwd=ROOT, env=env, stdout=log,
+                       stderr=subprocess.STDOUT, check=True)
+    canary()
+
+
+def host():
+    assert not read('git', 'status', '--porcelain'), 'clean checkout required'
+    (OUT / 'host-head.txt').write_text(read('git', 'rev-parse', 'HEAD') + '\n')
+    command(['flutter', 'pub', 'get'], 'pub-get.log')
+    command(['flutter', 'analyze'], 'analyze.log')
+    files = ['test/widgets/' + name + '.dart' for name in [
+        'file_manager_screen_test', 'ios_s6_copy_test', 'permission_grant_all_test',
+        'notification_sources_card_test', 'notification_sources_ios_render_test',
+        'settings_platform_test', 'work_log_screen_test', 'play_version_row_test',
+        'setup_pending_db_import_test', 'settings_layout_test']]
+    files += ['test/community/pause_update_test.dart',
+              'test/services/support_device_info_test.dart',
+              'test/services/support_links_test.dart']
+    env = dict(ENV, TEST_KOREAN_FONT=str(ROOT / '.agent-runs/ios-s6/fonts/NotoSansCJK-Regular.ttc'))
+    command(['flutter', 'test', '--no-pub', '--concurrency=2', *files], 'final-host.log', env)
+    command(['flutter', 'test', '--no-pub', '--concurrency=2',
+             '--dart-define=SR_OFFICIAL_IOS_TEST=true',
+             'test/native/ios_campaign/transport_owners.dart'], 'transport-owners.log')
+
+
+def simulator():
+    devices = json.loads(read('xcrun', 'simctl', 'list', 'devices', '--json'))['devices']
+    owned = [d for group in devices.values() for d in group if d['name'] == 'IOS-S6-' + STAGE]
+    if owned:
+        sim = owned[0]['udid']
+    else:
+        types = json.loads(read('xcrun', 'simctl', 'list', 'devicetypes', '--json'))['devicetypes']
+        model = 'iPhone 17' if STAGE == 'iphone' else 'iPad Pro 11-inch (M5)'
+        kind = next(d for d in types if d['name'] == model)['identifier']
+        sim = read('xcrun', 'simctl', 'create', 'IOS-S6-' + STAGE, kind,
+                   'com.apple.CoreSimulator.SimRuntime.iOS-26-5')
+    (OUT / (STAGE + '-udid.txt')).write_text(sim + '\n')
+    process = None
+    try:
+        command(['xcrun', 'simctl', 'boot', sim], STAGE + '-boot.log')
+        command(['xcrun', 'simctl', 'bootstatus', sim, '-b'], STAGE + '-bootstatus.log')
+        command(['flutter', 'build', 'ios', '--simulator', '--debug', '--no-pub',
+                 '--config-only', '--target=integration_test/ios_s6_screen_host.dart'],
+                STAGE + '-configure.log')
+        result = subprocess.run(['xcrun', 'simctl', 'get_app_container', sim,
+                                 'com.fentanest.mysafetyreport', 'data'], text=True, capture_output=True)
+        if result.returncode == 0:
+            support = Path(result.stdout.strip()) / 'Library/Application Support'
+            for marker in support.glob('s6-*'):
+                marker.unlink()
+        args = ['xcodebuild', '-disableAutomaticPackageResolution', '-skipPackageUpdates',
+                '-workspace', 'ios/Runner.xcworkspace', '-scheme', 'Runner',
+                '-configuration', 'Debug', '-sdk', 'iphonesimulator',
+                '-destination', f'platform=iOS Simulator,id={sim}', '-jobs', '2',
+                '-parallel-testing-enabled', 'NO',
+                '-only-testing:RunnerTests/RunnerTests/testSupportDeviceInfoContainsOnlyOSAndSimulatedHardware',
+                '-only-testing:RunnerTests/RunnerTests/testS6ScreensAndRealDeviceInfoChannel',
+                'CODE_SIGNING_ALLOWED=NO', 'FLUTTER_TARGET=integration_test/ios_s6_screen_host.dart',
+                'COMPILER_INDEX_STORE_ENABLE=NO', 'test']
+        with (OUT / (STAGE + '-xctest.log')).open('w') as log:
+            process = subprocess.Popen(args, cwd=ROOT, env=ENV, stdout=log, stderr=subprocess.STDOUT)
+            captured = set()
+            deadline = time.monotonic() + 900
+            next_canary = 0
+            while process.poll() is None and time.monotonic() < deadline:
+                if time.monotonic() > next_canary:
+                    canary()
+                    next_canary = time.monotonic() + 30
+                result = subprocess.run(['xcrun', 'simctl', 'get_app_container', sim,
+                                         'com.fentanest.mysafetyreport', 'data'], text=True, capture_output=True)
+                if result.returncode == 0:
+                    support = Path(result.stdout.strip()) / 'Library/Application Support'
+                    ready = support / 's6-ready.json'
+                    if ready.exists():
+                        proof = json.loads(ready.read_text())
+                        screen = proof['screen']
+                        if screen not in captured:
+                            assert proof['errors'] == [], proof
+                            command(['xcrun', 'simctl', 'io', sim, 'screenshot',
+                                     str(OUT / f'{STAGE}-{screen}.png')], f'{STAGE}-{screen}-capture.log')
+                            (support / f's6-{screen}-captured').write_text('captured\n')
+                            captured.add(screen)
+                time.sleep(.5)
+            if process.poll() is None:
+                raise TimeoutError('XCTest stage did not finish')
+            assert process.returncode == 0, process.returncode
+            assert len(captured) == 6, captured
+            proof = json.loads((support / 's6-complete.json').read_text())
+            (OUT / f'{STAGE}-proof.json').write_text(json.dumps(proof, ensure_ascii=False, indent=2) + '\n')
+            assert proof['errors'] == [], proof
+            print(STAGE, 'PASS', sorted(captured), proof, flush=True)
+    finally:
+        if process is not None and process.poll() is None:
+            process.terminate()
+            process.wait(timeout=30)
+        command(['xcrun', 'simctl', 'shutdown', sim], STAGE + '-shutdown.log')
+
+
+while True:
+    try:
+        LOCK.mkdir()
+        break
+    except FileExistsError:
+        time.sleep(30)
+(LOCK / 'owner').write_text(f'sol-ios-s6 {STAGE} pid={os.getpid()} {time.ctime()}\n')
+try:
+    canary()
+    host() if STAGE == 'host' else simulator()
+finally:
+    (LOCK / 'owner').unlink()
+    LOCK.rmdir()
