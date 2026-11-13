@@ -105,6 +105,19 @@ class OwnedCommandContractTest(unittest.TestCase):
         reply = run_owned_command([sys.executable, '-c', program], input=payload)
         self.assertEqual(reply, f'{len(payload)} {hashlib.sha256(payload.encode()).hexdigest()}')
 
+    def test_utf8_and_empty_input_have_exact_bytes_and_eof(self):
+        program = ('import sys,time,hashlib; time.sleep(.4); data=sys.stdin.buffer.read(); '
+                   'print(len(data),hashlib.sha256(data).hexdigest()); '
+                   'sys.stderr.write("진단\\n"); raise SystemExit(7)')
+        for payload in ('', '한글🙂\n' * 40000):
+            with self.subTest(empty=not payload), self.assertRaises(subprocess.CalledProcessError) as caught:
+                run_owned_command([sys.executable, '-c', program], input=payload)
+            encoded = payload.encode('utf-8')
+            self.assertEqual(caught.exception.output.strip(),
+                f'{len(encoded)} {hashlib.sha256(encoded).hexdigest()}')
+            self.assertEqual(caught.exception.stderr, '진단\n')
+            self.assertEqual(caught.exception.returncode, 7)
+
     def test_short_command_nonzero_check_contract_is_preserved(self):
         command = [sys.executable, '-c', 'print("absent"); raise SystemExit(1)']
         self.assertEqual(run_owned_command(command, check=False), 'absent')

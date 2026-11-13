@@ -1,5 +1,5 @@
 """Wait for adb's installation result, separately reporting observable activity."""
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import os
 import signal
 from pathlib import Path
@@ -150,28 +150,39 @@ def run_owned_command(args, *, input=None, check=True, timeout=30, cancellation=
     """Short adb command with cancellable communicate and its existing deadline."""
     if cancellation is not None:
         cancellation.check()
-    process = subprocess.Popen(args, stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    try:
-        deadline = time.monotonic() + timeout
-        pending_input = input
-        while True:
-            if cancellation is not None:
-                cancellation.check()
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise subprocess.TimeoutExpired(args, timeout)
-            try:
-                stdout, stderr = process.communicate(pending_input, timeout=min(.25, remaining))
-            except subprocess.TimeoutExpired:
-                # communicate retains unwritten input across timeout retries.
-                pending_input = None
-                continue
-            if cancellation is not None:
-                cancellation.check()
-            if check and process.returncode:
-                raise subprocess.CalledProcessError(process.returncode, args, stdout, stderr)
-            return stdout.strip()
-    except BaseException:
-        reap_owned_client(process)
-        raise
+    with ExitStack() as resources:
+        stdin = subprocess.DEVNULL
+        if input is not None:
+            # CPython 3.12 does not resume a timed-out communicate(stdin_data)
+            # write when retried with None. Retrying with the same input is not
+            # portable either. Give this child a complete, private UTF-8 source
+            # instead: stdin EOF is independent of communicate's retry state.
+            stdin = resources.enter_context(tempfile.TemporaryFile())
+            stdin.write(input.encode('utf-8'))
+            stdin.seek(0)
+        if cancellation is not None:
+            cancellation.check()
+        process = subprocess.Popen(args, stdin=stdin, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, text=True, encoding='utf-8')
+        try:
+            deadline = time.monotonic() + timeout
+            while True:
+                if cancellation is not None:
+                    cancellation.check()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(args, timeout)
+                try:
+                    # Only output is polled; input ownership and byte delivery
+                    # no longer depend on version-specific communicate retries.
+                    stdout, stderr = process.communicate(timeout=min(.25, remaining))
+                except subprocess.TimeoutExpired:
+                    continue
+                if cancellation is not None:
+                    cancellation.check()
+                if check and process.returncode:
+                    raise subprocess.CalledProcessError(process.returncode, args, stdout, stderr)
+                return stdout.strip()
+        except BaseException:
+            reap_owned_client(process)
+            raise
