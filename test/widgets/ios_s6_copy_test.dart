@@ -98,6 +98,14 @@ void main() {
             findsOneWidget,
           );
         }
+        expect(
+          find.text(
+            platform == TargetPlatform.iOS
+                ? '알림 표시 권한이 꺼져 있어 동기화 결과 알림을 받을 수 없어요.'
+                : '허용되지 않은 권한이 있어 알림 자동 처리가 제한될 수 있어요.',
+          ),
+          findsOneWidget,
+        );
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(
           const MaterialApp(
@@ -108,8 +116,16 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(
-          find.text('이 기기에서는 공식 앱과 카카오톡 알림을 읽을 수 없어요.'),
+          find.text('이 기기에서는 다른 앱의 알림을 직접 읽을 수 없어요.'),
           platform == TargetPlatform.iOS ? findsOneWidget : findsNothing,
+        );
+        expect(
+          find.text(
+            platform == TargetPlatform.iOS
+                ? '알림에서 찾은 신고번호를 받아 동기화할 때 사용할 설정입니다.'
+                : '선택한 곳의 알림에서 신고번호를 찾아 해당 신고를 동기화합니다.',
+          ),
+          findsOneWidget,
         );
         expect(tester.takeException(), isNull);
       });
@@ -190,6 +206,24 @@ void main() {
       expect(ownerReads, 0);
     },
   );
+  testWidgets('iOS granted notification copy describes display permission', (
+    tester,
+  ) async {
+    PermissionService.platformOverrideForTest = TargetPlatform.iOS;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('flutter.baseflow.com/permissions/methods'),
+      (call) async => call.method == 'checkPermissionStatus' ? 1 : null,
+    );
+    await tester.pumpWidget(
+      ChangeNotifierProvider(
+        create: (_) => ReportProvider(),
+        child: const MaterialApp(home: PermissionScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('동기화 결과를 알림으로 받을 수 있도록 권한을 허용했어요.'), findsOneWidget);
+    expect(find.text('필수 권한이 모두 허용됐어요. 알림 자동 처리가 켜집니다.'), findsNothing);
+  });
   test('unsupported file guidance fits iPhone and iPad', () {
     expect(
       const OfficialIosTransportException('unsupported_host').userMessage,
