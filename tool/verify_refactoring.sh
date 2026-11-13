@@ -35,6 +35,9 @@ if actual - allowed or ('issues found.' not in text and 'No issues found!' not i
 if int(sys.argv[2]) not in (0, 1):
     raise SystemExit('Analyzer process failed')
 PY
+# Restore gate host safety checks use fake adb/manifest tools, never a device.
+python3 --version
+python3 -m unittest discover -s integration_test/support/tests
 # perf 태그: 벽시계 시간 단언(5초 이내 등)이 있는 시험. 병렬 실행의 CPU 경합에서 흔들리므로 기본 단계에서는 빼고
 # 아래 별도 단계에서 --concurrency=1 로 실행한다(한도값은 시험 안에서 바꾸지 않았다).
 test_args=()
