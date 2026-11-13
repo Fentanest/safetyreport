@@ -1,4 +1,4 @@
-import importlib.util
+import itertools
 import json
 from pathlib import Path
 import sys
@@ -99,14 +99,24 @@ class FakeDevice:
 
 
 class RunnerContractTest(unittest.TestCase):
+    def setUp(self):
+        # Timeout cases advance virtual time; CI load and filesystem speed must
+        # not consume a 10ms wall-clock budget before the first poll.
+        clock = patch.object(gate.time, 'monotonic', side_effect=itertools.count(step=0.001))
+        clock.start()
+        self.addCleanup(clock.stop)
+        sleep = patch.object(gate.time, 'sleep')
+        sleep.start()
+        self.addCleanup(sleep.stop)
+
     def test_done_failed_timeout_propagate_exit_status(self):
         for mode, code in (('done', 0), ('foreign', 1), ('timeout', 1)):
-            with tempfile.TemporaryDirectory() as out, patch.object(gate.time, 'sleep'):
+            with tempfile.TemporaryDirectory() as out:
                 self.assertEqual(gate.run_phase(FakeDevice(mode), 'suite', out, 0.01, True), code)
 
     def test_only_observed_death_writes_receipt_and_cleanup_is_not_evidence(self):
         for mode, code in (('killed', 0), ('survived', 1)):
-            with tempfile.TemporaryDirectory() as out, patch.object(gate.time, 'sleep'):
+            with tempfile.TemporaryDirectory() as out:
                 device = FakeDevice(mode)
                 self.assertEqual(gate.run_phase(device, 'kill:after-copy:exchange-good:1', out, 0.01, True), code)
                 self.assertEqual((Path(out) / f'kill-{PKG}.json').exists(), mode == 'killed')
@@ -119,6 +129,27 @@ class RunnerContractTest(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 gate.run_phase(device, 'verify', out, 1, False)
             self.assertEqual(device.stops, 0)
+
+    def test_successful_verify_consumes_receipt_and_rejects_reuse_before_device_access(self):
+        with tempfile.TemporaryDirectory() as out:
+            receipt = Path(out) / f'kill-{PKG}.json'
+            self.assertEqual(gate.run_phase(FakeDevice('killed'),
+                'kill:after-copy:exchange-good:1', out, 1, True), 0)
+            self.assertTrue(receipt.is_file())
+
+            device = FakeDevice('done')
+            self.assertEqual(gate.run_phase(device, 'verify', out, 1, False), 0)
+            # Exercise the second verify itself as well as the file lifecycle:
+            # it must reject the consumed evidence before any device method.
+            with patch.object(device, 'stop', wraps=device.stop) as stop, \
+                    patch.object(device, 'private_write', wraps=device.private_write) as write, \
+                    patch.object(device, 'private_read', wraps=device.private_read) as read, \
+                    patch.object(device, 'shell', wraps=device.shell) as shell:
+                with self.assertRaises(FileNotFoundError):
+                    gate.run_phase(device, 'verify', out, 1, False)
+                for method in (stop, write, read, shell):
+                    method.assert_not_called()
+            self.assertFalse(receipt.exists())
 
     def test_invalid_phase_or_clear_contract_never_touches_device(self):
         for phase, clear in [('suite;bad', True), ('kill:x:y:0', True), ('verify', True), ('suite', False)]:
