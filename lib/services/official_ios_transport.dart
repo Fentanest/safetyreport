@@ -84,7 +84,9 @@ class OfficialIosTransport {
     _ready = null;
     final old = _subscription;
     _subscription = null;
-    if (old != null) unawaited(old.cancel());
+    // 이미 모든 작업을 engine_unavailable 로 끝낸 뒤의 구독 정리다. 이 취소 Future의 실패가 바꿀 수 있는
+    // 작업 결과가 없으므로 오류를 관찰만 하고 버린다(의도된 무시, 시험: failEngine 구독 취소 실패).
+    if (old != null) unawaited(old.cancel().then<void>((_) {}, onError: (Object _) {}));
   }
 
   static Future<dynamic> invoke(
@@ -150,7 +152,13 @@ class OfficialIosClient extends http.BaseClient {
           abort.then((_) async {
             aborted = true;
             final task = activeTask;
-            if (task != null) await task.cancel();
+            if (task == null) return;
+            try {
+              await task.cancel();
+            } catch (error) {
+              // 취소 요청 실패를 이 요청의 소비자(헤더·본문 Future)에게 전달한다.
+              task.fail(error);
+            }
           }),
         );
       }
@@ -200,7 +208,9 @@ class OfficialIosClient extends http.BaseClient {
 
   @override
   void close() {
-    unawaited(closeAndWait());
+    // 오류는 기억된 `_closing` Future가 가지고 있어, 같은 클라이언트의 closeAndWait() 를 기다리는
+    // 소유자가 그대로 받는다. 여기서는 받는 곳 없는 Future의 처리되지 않은 오류만 막는다.
+    unawaited(closeAndWait().then<void>((_) {}, onError: (Object _) {}));
   }
 }
 
@@ -229,7 +239,7 @@ class _IosTask {
     switch (e['event']) {
       case 'headers':
         if (receivedHeaders) {
-          unawaited(cancel());
+          _cancelOrFail();
           return;
         }
         receivedHeaders = true;
@@ -261,7 +271,7 @@ class _IosTask {
         );
       case 'data':
         if (!receivedHeaders) {
-          unawaited(cancel());
+          _cancelOrFail();
           return;
         }
         final chunk = e['data'] as Uint8List;
@@ -280,6 +290,11 @@ class _IosTask {
       default:
         fail(const OfficialIosTransportException('protocol_error'));
     }
+  }
+
+  /// 규약 위반(헤더 두 번·헤더 전 본문)으로 취소할 때, 취소 요청의 실패를 소비자에게 전달한다.
+  void _cancelOrFail() {
+    unawaited(cancel().then<void>((_) {}, onError: (Object error) => fail(error)));
   }
 
   void fail(Object error) {

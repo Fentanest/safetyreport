@@ -13,6 +13,7 @@ void main() {
   final ended = <int>{};
   final cancelStarted = <int>{};
   Completer<void>? startRelease;
+  var cancelFails = false, eventsCancelFails = false;
   Future<void> emit(Map<String, Object?> value) =>
       messenger.handlePlatformMessage(
         OfficialIosTransport.events.name,
@@ -34,6 +35,8 @@ void main() {
   setUp(() {
     starts.clear();
     startRelease = null;
+    cancelFails = false;
+    eventsCancelFails = false;
     ended.clear();
     cancelStarted.clear();
     messenger.setMockMethodCallHandler(
@@ -41,6 +44,9 @@ void main() {
       (call) async {
         if (call.method == 'listen') {
           scheduleMicrotask(() => emit({'event': 'ready'}));
+        }
+        if (call.method == 'cancel' && eventsCancelFails) {
+          throw PlatformException(code: 'synthetic_events_cancel_failure');
         }
         return null;
       },
@@ -52,6 +58,9 @@ void main() {
       if (call.method == 'start') {
         starts.add(a);
         await startRelease?.future;
+      }
+      if (call.method == 'cancel' && cancelFails) {
+        throw PlatformException(code: 'locked');
       }
       if (call.method == 'cancel') {
         final id = a['id'] as int;
@@ -358,5 +367,92 @@ void main() {
     }
     expect(starts, isEmpty);
     await client.closeAndWait();
+  });
+
+  // ── 기다리지 않는 Future의 오류 소유자 ──
+  test('close() with a failing cancel leaves no uncaught error; closeAndWait() still reports it', () async {
+    final zoneErrors = <Object>[];
+    final finished = Completer<void>();
+    unawaited(runZonedGuarded(() async {
+      try {
+        final client = OfficialIosClient();
+        final pending = client.send(request());
+        unawaited(pending.then<void>((_) {}, onError: (Object _) {}));
+        await waitStarts(1);
+        cancelFails = true;
+        client.close();
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        await expectLater(
+          client.closeAndWait(),
+          throwsA(isA<OfficialIosTransportException>().having((e) => e.code, 'code', 'locked')),
+        );
+        cancelFails = false;
+        await done(starts.single['id'] as int, 'cancelled'); // 시험 정리: 남은 작업을 끝낸다
+        finished.complete();
+      } catch (e) {
+        finished.completeError(e);
+      }
+    }, (e, _) => zoneErrors.add(e)));
+    await finished.future;
+    expect(zoneErrors, isEmpty);
+  });
+  test('an abort whose cancel fails reaches the request consumer instead of vanishing', () async {
+    final abort = Completer<void>();
+    final client = OfficialIosClient();
+    final pending = client.send(
+      http.AbortableRequest('GET', Uri.parse('https://fixture.invalid/image'), abortTrigger: abort.future),
+    );
+    final failure = expectLater(
+      pending,
+      throwsA(isA<OfficialIosTransportException>().having((e) => e.code, 'code', 'locked')),
+    );
+    await waitStarts(1);
+    cancelFails = true;
+    abort.complete();
+    await failure;
+    cancelFails = false;
+    await done(starts.single['id'] as int, 'cancelled');
+  });
+  test('a protocol violation whose cancel fails reaches the consumer', () async {
+    final client = OfficialIosClient();
+    final pending = client.send(request());
+    final failure = expectLater(
+      pending,
+      throwsA(isA<OfficialIosTransportException>().having((e) => e.code, 'code', 'locked')),
+    );
+    await waitStarts(1);
+    cancelFails = true;
+    await emit({'id': starts.single['id'], 'event': 'data', 'data': Uint8List.fromList([1])});
+    await failure;
+    cancelFails = false;
+    await done(starts.single['id'] as int, 'cancelled');
+  });
+  test('failing the engine with a failing subscription cancel leaves no uncaught error', () async {
+    final zoneErrors = <Object>[];
+    final finished = Completer<void>();
+    unawaited(runZonedGuarded(() async {
+      try {
+        final client = OfficialIosClient();
+        final pending = client.send(request());
+        final failure = expectLater(
+          pending,
+          throwsA(isA<OfficialIosTransportException>().having((e) => e.code, 'code', 'engine_unavailable')),
+        );
+        await waitStarts(1);
+        eventsCancelFails = true;
+        await messenger.handlePlatformMessage(
+          OfficialIosTransport.events.name,
+          const StandardMethodCodec().encodeSuccessEnvelope(42), // Map 이 아닌 값 → 엔진 실패
+          (_) {},
+        );
+        await failure;
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        finished.complete();
+      } catch (e) {
+        finished.completeError(e);
+      }
+    }, (e, _) => zoneErrors.add(e)));
+    await finished.future;
+    expect(zoneErrors, isEmpty);
   });
 }

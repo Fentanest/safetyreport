@@ -130,7 +130,13 @@ class IosVideoDownload {
     final deadline = Timer(const Duration(minutes: 5), () {
       _timedOut = true;
       _cancelled = true;
-      unawaited(closeOfficialClient(client, timeout: true));
+      unawaited(
+        closeOfficialClient(client, timeout: true).then<void>(
+          (_) {},
+          onError: (Object error, StackTrace stack) =>
+              _reportCleanup(error, stack),
+        ),
+      );
     });
     try {
       await ensureCurrent();
