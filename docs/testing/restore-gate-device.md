@@ -56,6 +56,20 @@ wait "$runner_pid"
 
 비교 버전은 총괄이 고정한 커밋의 별도 worktree에서 같은 시험 코드를 사용하고 `…restorebase`로 빌드한다. 스키마 18 비교도 지원한다. 스키마 19보다 새 변환이 생기면 기대 변환을 명시적으로 추가해야 한다.
 
+## 긴 실행에서 화면을 켜 두는 방법
+
+배정받은 기기를 독점하는 담당자가 **각 suite·trace·kill·verify 호출 직전**, 앱이 실행되기 전에 아래 입력을 보낸다. 기기 설정이나 화면 꺼짐 시간을 바꾸지 않는다.
+
+```sh
+# 처음 화면이 꺼져 있을 때 켜고, 잠금은 담당자가 직접 해제한다.
+"$ADB" -s "$SR_GATE_SERIAL" shell input keyevent KEYCODE_WAKEUP
+# 각 호출 직전 사용자 활동 시각을 갱신한다.
+"$ADB" -s "$SR_GATE_SERIAL" shell input keyevent KEYCODE_SHIFT_LEFT
+# 그 뒤 해당 runner run 명령을 실행한다.
+```
+
+이번 S20 실측에서 KEYCODE_WAKEUP은 이미 켜진 화면의 lastUserActivityTime을 바꾸지 않았고 SHIFT_LEFT는 바꿨다. Opus는 화면 꺼짐 시간 600초를 그대로 두고, 30분짜리 여러 단계 실행에서 각 호출 직전 SHIFT_LEFT를 사용했다. 앱 실행 중에는 입력하지 않았다. 한 호출 자체가 화면 꺼짐 시간보다 길면 이 사전 입력만으로 화면 유지가 보장되지 않는다. 담당자가 전제를 유지해야 하며, 화면이 꺼지면 runner는 실패로 기록한다. runner가 입력을 자동으로 대신 보내거나 기기 설정을 변경하지 않는다.
+
 ## 왕복 → 단계 기록 → 강제 종료 → 복구 확인
 
 ```sh
