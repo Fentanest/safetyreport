@@ -134,7 +134,7 @@ void main() {
       final prevPath = await databaseFactory.getDatabasesPath();
       await databaseFactory.setDatabasesPath(dir.path);
       SharedPreferences.setMockInitialValues({});
-      try {
+        try {
         // 현재 DB: 최소 reports 한 건 (마이그레이션으로 생성).
         final db = await LocalDbService.db;
         final version = await db.getVersion();
@@ -153,7 +153,7 @@ void main() {
         final beforeId = await before.localDatasetId();
         await CommunityStore.closeForTest(before.path);
 
-        await LocalDbService.replaceFromBackup(backupPath);
+        await restoreFreshDb(backupPath);
 
         final after = await CommunityStore.open();
         final afterId = await after.localDatasetId();
@@ -231,7 +231,7 @@ void main() {
       final prevPath = await databaseFactory.getDatabasesPath();
       await databaseFactory.setDatabasesPath(dir.path);
       SharedPreferences.setMockInitialValues({});
-      try {
+        try {
         final db = await LocalDbService.db;
         await db.insert('reports', {'ID': 'live1', '신고번호': 'SPP-live1', 'category': 'parking'});
         await stampOwner(db);
@@ -243,7 +243,7 @@ void main() {
         await LocalDbService.closeDb();
         // 커뮤니티 저장소 파일 자리를 폴더로 막아 열기 실패를 만든다.
         await Directory('${dir.path}/$communityStoreFileName').create();
-        await expectLater(LocalDbService.replaceFromBackup(backupPath), throwsA(isA<Exception>()));
+        await expectLater(restoreFreshDb(backupPath), throwsA(isA<Exception>()));
         final after = await LocalDbService.db;
         final rows = await after.rawQuery("SELECT ID FROM reports WHERE ID='live2'");
         expect(rows, hasLength(1), reason: '교체되지 않았다');

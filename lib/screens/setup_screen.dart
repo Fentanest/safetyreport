@@ -17,6 +17,7 @@ import '../widgets/app_splash.dart';
 import '../widgets/community_candidate_confirmation.dart';
 import '../widgets/official_account_reset_dialog.dart';
 import '../services/pending_db_import_action.dart';
+import '../services/local_owner/direct_kakao_owner.dart';
 import '../services/pending_standalone_credentials.dart';
 import '../services/server_connection_service.dart';
 import '../services/standalone_auth_service.dart';
@@ -632,8 +633,59 @@ class _SetupScreenState extends State<SetupScreen> {
 
   /// `pending_db_import` 키에 저장된 [PendingDbImportAction] 을 적용한다.
   /// 성공하거나 사용자가 버릴 때만 지운다. 실패하면 남긴 채 "다시 시도 / 버리기"를 묻는다(SQ-B03).
+  /// 대기 가져오기의 목적. Convert=서버, Copy=백업. Detect는 파일 종류를 먼저 본다.
+  Future<ImportPurpose> _pendingImportPurpose(
+    PendingDbImportAction action,
+  ) async {
+    switch (action) {
+      case ConvertServerDbAction():
+        return ImportPurpose.serverImport;
+      case CopyMobileBackupAction():
+        return ImportPurpose.backupRestore;
+      case DetectAndApplyDbFileAction(:final path):
+        final kind = await LocalDbService.detectDbKind(path);
+        if (kind == 'server') return ImportPurpose.serverImport;
+        // mobile·판별 불가면 백업 목적: 판별 불가는 적용에서 형식 오류로 막힌다.
+        return ImportPurpose.backupRestore;
+    }
+  }
+
   Future<PendingDbImportOutcome> _applyPendingDbImport() async {
     if (mounted) setState(() => _importing = true);
+    // 티켓은 적용 직전에 민다(목적·원본 경로 확정 뒤). 취소·실패면 적용하지 않고
+    // 대기를 유지한다(kept) — 진입 거절(noTicket)이 부작용 없이 kept로 닫는다.
+    final pending = await PendingDbImportAction.read();
+    ImportOwnerTicket? ticket;
+    if (pending != null) {
+      final identity =
+          widget.localOwnerIdentity ??
+          SetupScreen.localOwnerOverride ??
+          DirectKakaoOwner.instance;
+      String? note;
+      try {
+        ticket = await identity.verifyForImport(
+          purpose: await _pendingImportPurpose(pending),
+          sourcePath: pending.path,
+        );
+      } on LocalOwnerFailure catch (e) {
+        note = e.kind == LocalOwnerFailureKind.network
+            ? '카카오에 연결하지 못했어요. 다음 로그인에서 다시 시도해 주세요.'
+            : '자료 주인을 확인하지 못했어요. 다음 로그인에서 다시 시도해 주세요.';
+      }
+      if (ticket == null) {
+        if (mounted) {
+          showSrSnack(
+            context,
+            note ?? '카카오 로그인을 취소했어요. 다음 로그인에서 다시 시도해 주세요.',
+            kind: SrSnackKind.error,
+          );
+        }
+        return PendingDbImportAction.applyPending(
+          onFailure: (_, _) async => null,
+          ticket: null,
+        );
+      }
+    }
     return PendingDbImportAction.applyPending(
       onFailure: (action, error) async {
         if (!mounted) return null;

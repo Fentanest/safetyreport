@@ -64,6 +64,8 @@
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
 		<string>appsafetyreport</string>
+		<!-- 직접 카카오 로그인: 카카오톡 설치 확인용. 공유 기능이 아니라 폰 DB 주인 확인용이다. -->
+		<string>kakaokompassauth</string>
 	</array>
 	<key>CFBundleURLTypes</key>
 	<array>
@@ -75,6 +77,19 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>com.fentanest.mysafetyreport</string>
+			</array>
+		</dict>
+		<!-- 직접 카카오 로그인 복귀(kakao<네이티브 앱 키>://oauth). 키 값은 코드·레포에 두지 않고
+		     Xcode 빌드 설정 KAKAO_NATIVE_APP_KEY에서 받는다(없으면 빈 값, 실행 시 '설정되지 않음'으로 실패).
+		     기존 com.fentanest.mysafetyreport scheme과 달라 기존 복귀 처들과 겹치지 않는다. -->
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>com.fentanest.mysafetyreport.kakao-oauth</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>kakao$(KAKAO_NATIVE_APP_KEY)</string>
 			</array>
 		</dict>
 	</array>

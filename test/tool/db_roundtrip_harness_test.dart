@@ -9,6 +9,8 @@ import 'package:safetyreport/services/local_db_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../support/kakao_owner.dart';
+
 void main() {
   final env = Platform.environment;
   final mode = env['SR_RT_MODE'];
@@ -26,8 +28,9 @@ void main() {
       LocalDbService.currentKakaoId = () async => kakaoId;
 
       try {
-        final imported = await LocalDbService.importFromServerDb(
+        final imported = await importFreshDb(
           env['SR_RT_SERVER_DB']!,
+          kakaoId ?? testKakaoId,
         );
         expect(imported, greaterThan(0));
         await LocalDbService.closeDb();

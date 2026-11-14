@@ -22,6 +22,7 @@ import '../community/gate/community_account_client.dart';
 import '../services/api_service.dart';
 import '../services/app_prefs_keys.dart';
 import '../services/community_auth_service.dart';
+import '../community/community_wiring.dart';
 import '../services/db_optimize.dart';
 import '../services/db_failure.dart';
 import '../services/sync_operation_admission.dart';
@@ -1429,6 +1430,12 @@ class ReportProvider with ChangeNotifier {
         checkMemoryScope: checkScope,
         releaseBinding: releaseOfficialAccount,
         confirmReset: confirmAccountReset,
+        // 공유 판정용 scopeReader: OWNER 공용 로컬 증거 + 엄격 세션 읽기.
+        // 없으면 계정 변경이 거절되는 것이 올바른 동작(조용히 통과 금지).
+        scopeReader: (store) => CommunityWiring.sharedScopeReaderFor(
+          store,
+          readLocal: LocalDbService.readLocalSharedEvidence,
+        ),
       );
       if (localReset) {
         await StandaloneAuthService.clearOtherAccountSession(username);
