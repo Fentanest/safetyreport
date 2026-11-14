@@ -53,7 +53,7 @@ class CampaignControlV2Test {
         val r=rpc("executeRequest",obj("handle" to h)).getJSONObject("reply").getJSONObject("result")
         consumeAck(h);return r
     }
-    private fun bind(){l.v2RecoveryRegistered=true;val b=command("beginBootstrap");command("bootstrapDbVerified",obj("capability" to b.text("capability"),"dbUuid" to database))}
+    private fun bind(){val b=command("beginBootstrap");command("bootstrapDbVerified",obj("capability" to b.text("capability"),"dbUuid" to database))}
     private fun rejected(code:String,body:()->Unit) {try {body();fail("expected $code")}catch(e:ControlError){assertEquals(code,e.code)}}
     @Test fun firstVerticalLostStageReplyExecuteReplyAndAckNeverExecuteTwice() {
         bind();val before=status().number("evaluationReqSeq");val t=ticket();val h=stage(t,"requestEvaluation",obj("dbUuid" to database)).getJSONObject("handle")
@@ -80,7 +80,7 @@ class CampaignControlV2Test {
         rejected("IntentOwnerMismatch"){rpc("issueIntentTicket",JSONObject(t.toString()).apply {remove("intentTicket");put("intentNonce",uuid())})}
         rpc("executeRequest",obj("handle" to h))
         rejected("IntentOwnerMismatch"){rpc("consumeRequest",obj("handle" to JSONObject(h.toString()).put("lane","settle"),"consumption" to "observed"))}
-        assertEquals(1,count("operation_receipt"));assertEquals(6,count("request_producer"));assertEquals(3,count("request_stream"))
+        assertEquals(1,count("operation_receipt"));assertEquals(2,count("request_producer"));assertEquals(1,count("request_stream"))
     }
     @Test fun invalidInputCannotInitializeLedgerAndRealMethodChannelCompletesSqliteRoundtrip() {
         val messenger=Messenger();val channel=CampaignControlChannel(RuntimeEnvironment.getApplication(),messenger)
@@ -90,7 +90,7 @@ class CampaignControlV2Test {
             assertEquals(0,opens)
             val s=messenger.invoke("status",mapOf("protocol" to 2))
             assertTrue(controlV2Matches(controlV2Schemas.getJSONObject("args_status"),obj("protocol" to 2)))
-            assertEquals(4,count("request_stream"));assertEquals("Recovering",s["code"])
+            assertEquals(2,count("request_stream"));assertEquals("Recovering",s["code"])
             val issue=mutableMapOf<String,Any?>("protocol" to 2,"ledgerEpoch" to s["ledgerEpoch"],"processEpoch" to s["processEpoch"],"rootId" to s["rootId"],
                 "producer" to "dartRoot","producerCapability" to s["producerCapability"],"intentOrdinal" to 1L,"intentNonce" to uuid(),"consumerOwner" to uuid(),"lane" to "work")
             val t=messenger.invoke("issueIntentTicket",issue)["ticket"]

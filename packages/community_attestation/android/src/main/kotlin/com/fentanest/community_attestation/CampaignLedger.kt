@@ -88,7 +88,6 @@ internal class CampaignLedger(
         }
     }
     internal var v2AfterCommit:(()->Unit)?=null
-    @Volatile internal var v2RecoveryRegistered=false
     internal val v2 by lazy {CampaignControlV2(this)}
     internal fun v2Read(table:String,id:String)=get(table,id)
     internal fun v2Write(table:String,id:String,value:JSONObject)=put(table,id,value)
@@ -98,7 +97,6 @@ internal class CampaignLedger(
     /** Executed inside the same tx as result + lane watermark. No nested v1 receipt path. */
     internal fun v2Execute(method:String,payload:JSONObject,engine:String,handle:JSONObject):JSONObject {
         val c=control()
-        if(method in setOf("enterOrCoalesceDriver","reserveUnit","enterUnit","beginWrite","enterWrite","beginProtected","enterProtected") && !v2RecoveryRegistered)throw ControlError("SchedulerUnavailable")
         val a=JSONObject(payload.toString()).put("requestId",handle.text("requestId"))
         val previousMode=executingV2;executingV2=true
         val r=try {when(method) {
@@ -131,23 +129,6 @@ internal class CampaignLedger(
     }
     @Synchronized internal fun retainDeliveryEffect(id:String) {deliveryEffects[id]=(deliveryEffects[id] ?: 0)+1}
     @Synchronized internal fun releaseDeliveryEffect(id:String) {val n=(deliveryEffects[id] ?: throw ControlError("Fault"))-1;if(n==0)deliveryEffects.remove(id)else deliveryEffects[id]=n}
-    internal fun ensureEvaluationDelivery(a:CampaignAttachment):JSONObject=v2Transaction {
-        if(a !== v2.schedulerAttachment)throw ControlError("Foreign")
-        v2.checkNativeAdmission(a)
-        val c=control();ready(c)
-        if(!v2RecoveryRegistered)throw ControlError("SchedulerUnavailable")
-        if(stopped() || c.has("activeDriver") || c.number("evaluationReqSeq")<=c.number("evaluationDoneSeq") || !c.has("evaluationDueMs"))return@v2Transaction obj("blocked" to true)
-        if(all("pending_outcome").any {it.optString("state")=="unreported"})return@v2Transaction obj("blocked" to true)
-        v2Collect()
-        val previous=executingV2;executingV2=true
-        val value=try {plan(c,"At",c.number("evaluationDueMs"),wall(),obj("batteryNotLow" to false),c.text("boundDbUuid"))}finally {executingV2=previous}
-        value.put("demandSeq",c.number("evaluationReqSeq"))
-    }
-    internal fun evaluationScheduled(ticket:JSONObject,demand:Long)=v2Transaction {
-        val d=get("delivery",ticket.number("seq").toString()) ?: throw ControlError("Foreign")
-        if(d.text("requestUuid")!=ticket.text("requestUuid") || d.text("state") !in setOf("Applied","Claimed","Finished"))throw ControlError("InvalidTransition")
-        val c=control();c.put("evaluationScheduledThrough",maxOf(c.optLong("evaluationScheduledThrough"),minOf(demand,c.number("evaluationReqSeq"))));save(c)
-    }
     internal fun v2UnitRetry(a:JSONObject):JSONObject {
         val c=control();ready(c);bound(a,c)
         val row=get("unit_retry",digest(a.text("dbUuid")+"|"+a.text("unit")+"|"+a.text("workIdentity")))
@@ -732,7 +713,6 @@ internal class CampaignLedger(
         validateCampaignTicket(t)
         return v2Transaction {
             v2.checkNativeAdmission(attachment)
-            if(!v2RecoveryRegistered)throw ControlError("SchedulerUnavailable")
             v2Collect()
             claimInTransaction(t,attachment.engineId)
         }

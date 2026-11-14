@@ -77,44 +77,10 @@ internal object CampaignControl {
                 openLedger()
             }
             instance=ledger
-            CampaignEvaluationScheduler.install(app,ledger)
             return ledger
         } catch(e:Exception) {failed=(e as? ControlError)?.code ?: "Unavailable";throw ControlError(failed!!)}
     }
     @Synchronized fun detached(engine:String) { instance?.detached(engine) }
-    internal fun repairV2(context:Context,l:CampaignLedger,a:CampaignAttachment,h:JSONObject):JSONObject {
-        val ids=l.v2.takeRepair(a,h) ?: throw ControlError("StorageWait")
-        try {
-            val adapter=CampaignDeliveryAdapter(l,AndroidCampaignWork(context.applicationContext))
-            val effects=ids.map {id ->
-                l.retainDeliveryEffect(id)
-                try {
-                    val effect=adapter.repair(id)
-                    if(effect in setOf("Busy","Suspended")) {
-                        val terminal=l.v2Transaction {l.v2Read("delivery",id)?.optString("state") in setOf("Retired","Finished")}
-                        if(terminal)"RejectedObsolete" else throw ControlError("StorageWait")
-                    }else effect
-                }finally {l.releaseDeliveryEffect(id)}
-            }
-            val value=obj("code" to when {effects.isEmpty()->"Ready";effects.all {it=="Applied"}->"Applied";else->"ScheduleWait"},
-                "grant" to false,"replayed" to false,"tickets" to org.json.JSONArray(ids),"effects" to org.json.JSONArray(effects))
-            return l.v2.completeRepair(a,h,value)
-        }finally {l.v2.releaseRepair(a,h)}
-    }
-    fun repair(context:Context,l:CampaignLedger,engine:String):List<String> {
-        val owner=if(engine=="legacy")l.v2.legacyAttachment else l.v2.attach(engine)
-        val result=l.v2.nativeRequest(owner,"repairPendingDeliveries",obj("limit" to 20),finalize={handle,_ ->repairV2(context,l,owner,handle)})
-        val effects=result.optJSONArray("effects") ?: org.json.JSONArray()
-        return (0 until effects.length()).map {effects.getString(it)}
-    }
-    fun legacyWake(context:Context):Boolean {
-        val l=get(context);val a=l.v2.legacyAttachment
-        val status=l.v2.call(a,"status",obj("protocol" to 2),"nativeDispatcher")
-        if(status.text("health")!="Ready")return false
-        l.v2.nativeRequest(a,"requestEvaluation",obj("dbUuid" to status.text("boundDbUuid")))
-        CampaignEvaluationScheduler.kick(context,l)
-        return CampaignEvaluationScheduler.drain(context,l)
-    }
 
 }
 
@@ -147,14 +113,6 @@ internal class CampaignControlChannel(private val app:Context, messenger:BinaryM
                 val ledger=ledger()
                 val owner=attachment ?: ledger.v2.attach(engineId).also {attachment=it}
                 val value=ledger.v2.call(owner,call.method,input)
-                if(call.method=="executeRequest" && value.optJSONObject("reply")?.optString("businessMethod")=="repairPendingDeliveries") {
-                    val handle=input.getJSONObject("handle")
-                    CampaignControl.io.execute {
-                        try {CampaignControl.repairV2(app,ledger,owner,handle)}catch(e:ControlError) {
-                            if(e.code!="StorageWait")throw e // uncertainty remains pinned and visible; never synthesize final success
-                        }
-                    }
-                }
                 main.post {result.success(codec(value))}
             }catch(e:Exception) {
                 val code=(e as? ControlError)?.code ?: "Fault"

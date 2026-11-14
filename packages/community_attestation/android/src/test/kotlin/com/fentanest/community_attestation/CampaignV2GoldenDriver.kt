@@ -28,7 +28,6 @@ internal class CampaignV2GoldenDriver(private val vectors:JSONObject):AutoClosea
                 .put("boundDbUuid",ids.text("db")).put("evaluationReqSeq",seed.optLong("evaluationReqSeq")).put("evaluationDoneSeq",0L)
             ledger.v2Write("control","1",control)
         }
-        ledger.v2RecoveryRegistered=true // explicit native harness registration fixture; OS scheduling is tested separately
         owner=ledger.v2.attach(uuid())
         for(lane in listOf("work","settle"))issued[lane]=issue("dartRoot",lane,ids.text("nonce"),ids.text("consumer"))
     }

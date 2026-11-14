@@ -78,7 +78,7 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
             return mapOf("last_at_ms" to latest?.optLong("at_ms"),"last_outcome" to latest?.optString("outcome"),"next_at_ms" to next)
         }
         fun schedule(context: Context, unique: String, task: String, frequency: Long?, delay: Long, policy: String, batteryNotLow: Boolean): Map<String, Any> {
-            require(task != "community-campaign-wake" && !unique.startsWith("ccw:")) { "campaign_control_required" }
+            require(!RetiredCampaignWork.isRetiredRegistration(unique,task)) { "feature_retired" }
             require(Regex("^[a-zA-Z0-9_.:-]{1,100}$").matches(unique) && Regex("^[a-zA-Z0-9_.:-]{1,100}$").matches(task))
             require(delay >= 0 && (frequency == null || frequency >= TimeUnit.MINUTES.toMillis(15)))
             val manager = WorkManager.getInstance(context)
@@ -113,15 +113,10 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
     }
     override fun startWork(): ListenableFuture<Result> = CallbackToFutureAdapter.getFuture { completion ->
         val task = inputData.getString("task") ?: "unknown"
-        if(task=="community-campaign-wake") {
-            CampaignControl.io.execute {
-                try {completion.set(if(CampaignControl.legacyWake(applicationContext))Result.success() else Result.retry())}
-                catch(e:Exception) {
-                    record(applicationContext,task,id.toString(),"control_"+((e as? ControlError)?.code ?: "Fault"))
-                    completion.set(Result.retry())
-                }
-            }
-            return@getFuture "legacy-campaign-rejected"
+        // Must precede registration, record(), ledger access and engine construction.
+        if(RetiredCampaignWork.isRetiredTask(task)) {
+            completion.set(Result.success())
+            return@getFuture "retired-campaign"
         }
         fun launchEngine() {
             fun finish(outcome: String) {
@@ -183,9 +178,10 @@ class CommunityPackageUpdatedReceiver : BroadcastReceiver() {
         val pending=goAsync()
         io.execute {
             try {
-                CommunityBackgroundWorker.schedule(context,CommunityBackgroundWorker.STATUS_TASK,CommunityBackgroundWorker.STATUS_TASK,TimeUnit.MINUTES.toMillis(15),0,"keep",false)
-                CommunityBackgroundWorker.schedule(context,"community-status-bootstrap-v3",CommunityBackgroundWorker.STATUS_TASK,null,0,"replace",false)
-            } catch(_:Exception) { CommunityBackgroundWorker.record(context,"bootstrap","package_update","bootstrap_failed") }
+                RetiredCampaignWork.cancelExisting(context)
+                // Existing normal jobs remain registered. New shared jobs are registered only
+                // by the sharing entry after its local choice/server checks, never by package update.
+            } catch(_:Exception) { android.util.Log.e("RetiredCampaignWork","retired work cancellation not confirmed") }
             finally {pending.finish()}
         }
     }

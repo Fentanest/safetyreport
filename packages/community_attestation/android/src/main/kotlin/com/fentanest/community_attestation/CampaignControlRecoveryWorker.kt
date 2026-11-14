@@ -4,10 +4,7 @@ import android.content.Context
 import androidx.work.Worker
 import androidx.work.WorkerParameters
 
-/** Flutter-free persisted demand/delivery recovery. Never changes Recovering to Ready. */
+/** Compatibility tombstone for development builds that persisted the retired recovery class. */
 class CampaignControlRecoveryWorker(context:Context,params:WorkerParameters):Worker(context,params) {
-    override fun doWork():Result=try {
-        val ledger=CampaignControl.get(applicationContext)
-        if(CampaignEvaluationScheduler.drain(applicationContext,ledger))Result.success() else Result.retry()
-    }catch(e:Exception) {Result.retry()}
+    override fun doWork():Result=Result.success()
 }

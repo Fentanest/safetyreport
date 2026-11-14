@@ -47,8 +47,6 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
     private fun slot(root:String,lane:String)="$root:$lane"
     private fun read(table:String,id:String)=ledger.v2Read(table,id)
     private fun write(table:String,id:String,value:JSONObject)=ledger.v2Write(table,id,value)
-    val legacyAttachment=attach(uuid())
-    val schedulerAttachment=attach(uuid()) // process-fixed roots, reserved before engines
     private fun copy(v:JSONObject)=JSONObject(v.toString())
     private fun control()=read("control","1") ?: throw ControlError("Fault")
     private fun next(n:Long):Long {if(n==Long.MAX_VALUE)throw ControlError("SequenceExhausted");return n+1}
