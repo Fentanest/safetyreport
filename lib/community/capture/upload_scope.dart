@@ -148,8 +148,11 @@ class UploadScope {
       // Shared admission rejects this same persisted denial even while the
       // historical grant row remains. Personal admission deliberately ignores
       // it (D185): stop only this draft, including a denial during the fetch.
-      if (await s.meta('access_explicit_denial_v1', tx) != null) {
-        throw const LocalDraftRevoked('sharing_denied');
+      final denial = await s.meta('access_explicit_denial_v1', tx);
+      if (denial != null) {
+        throw LocalDraftRevoked(
+          denial == 'consent_revoked' ? 'sharing_changed' : 'sharing_denied',
+        );
       }
       final rows = await tx.query('context', where: 'id=1');
       if (rows.isNotEmpty) {

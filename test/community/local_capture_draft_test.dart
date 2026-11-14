@@ -264,6 +264,14 @@ void main() {
           await evidence.reject('consent_revoked');
         }
         final fixed = await origin();
+        if (boundary == 'before-fetch') {
+          expect(
+            fixed.sharingStopReason,
+            'sharing_changed',
+            reason:
+                'known revocation is settled in the D235 consumer; other sharing holds remain undetermined',
+          );
+        }
         if (boundary == 'during-response') {
           await evidence.reject('consent_revoked');
         }
