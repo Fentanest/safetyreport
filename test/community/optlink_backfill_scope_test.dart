@@ -995,6 +995,41 @@ void main() {
       expect(await store.db.query('source_journal'), isEmpty);
     });
 
+    test('앞 grant에서 새로 받은 근거는 다른 grant 범위로 바뀐 뒤 쓰이지 않는다', () async {
+      await seedPersonalOnly('R9');
+      await writeOrigin(grant: _kGrant);
+      armSession();
+      final envelope = _envelopeFor('R9');
+      RawBackfillRuntimeBackend.fetchDetailForTest = (id) async => (
+        result: (envelope['result'] as Map).cast<String, dynamic>(),
+        envelope: envelope,
+      );
+      final b = backend(liveSharing());
+      await b.scope();
+      await b.prepare('R9'); // G1으로 새로 받음.
+      // 같은 백엔드에서 문맥·원본이 다른 grant(G2)로 바뀌고 범위를 다시 잡았다.
+      final ctx = (await store.activeContext())!;
+      await store.setContext({
+        for (final k in contextFields)
+          if (ctx.containsKey(k)) k: ctx[k],
+        'consent_grant_id': _kOtherGrant,
+      });
+      await _markIngestReady(store);
+      await writeOrigin(grant: _kOtherGrant);
+      expect(await b.scope(), isNotNull);
+      await expectLater(
+        b.enqueue('R9', 'run-2'),
+        throwsA(
+          isA<BackfillBlocked>().having(
+            (e) => e.reason,
+            'reason',
+            'no_prior_observation',
+          ),
+        ),
+      );
+      expect(await store.db.query('source_journal'), isEmpty);
+    });
+
     test('고정 뒤 철회가 기록되면 발급 트랜잭션 안에서 막혀 아무것도 쓰지 않는다', () async {
       await _seedRaw('R1');
       await seedSameGrantEvidence(store, 'R1');

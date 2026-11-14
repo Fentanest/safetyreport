@@ -13,6 +13,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/community/capture/community_capture.dart';
 import 'package:safetyreport/community/capture/fine_estimate_resend.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/services/fine_estimate.dart' as fine_estimate;
 import 'package:safetyreport/services/local_db_service.dart';
@@ -269,53 +270,103 @@ void main() {
       }
     });
 
-    test('$saveState 개인 저장 상태로 추정 갱신을 막지 않고 나머지 최신 필드를 보존한다', () async {
-      final store = await _openStore();
-      try {
-        await seedReports();
-        await _seedOldJournal(store, 'R1', revision: 1);
-        final old = (await store.db.query('source_journal')).single;
-        final payload =
-            jsonDecode(old['payload_json'] as String) as Map<String, dynamic>;
-        payload.addAll({
-          'agency_name': '최신 기관',
-          'completed_date': '2026-10-13',
-          'vehicle_raw': '99나9999',
-          'violation_law': '최신 법규',
-          'rating': 5,
-          'source_agency_code': '000123',
-          'location': {'lat': '37.1', 'lng': '127.1', 'source': 'geocode'},
-        });
-        final canonical = canonicalJson(payload);
-        final sha = sha256.convert(utf8.encode(canonical)).toString();
-        await store.db.update('source_journal', {
-          'payload_json': canonical,
-          'payload_sha256': sha,
-          'personal_save_state': saveState,
-          'report_number': 'SPP-NEW-R1',
-        });
-        await store.db.update('report_latest', {'payload_sha256': sha});
-        expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test', sharing: await sharingFor(store)), 1);
-        final events = await store.db.query(
-          'source_journal',
-          orderBy: 'source_revision',
-        );
-        final updated =
-            jsonDecode(events.last['payload_json'] as String)
-                as Map<String, dynamic>;
-        expect(updated.remove('fine_estimate'), {
-          'won': 100000,
-          'rule': 'disabled_parking',
-          'rule_version': fine_estimate.ruleVersion,
-        });
-        expect(updated, payload);
-        expect(events.last['report_number'], 'SPP-NEW-R1');
-        expect(events.first['personal_save_state'], saveState);
-        expect((await store.db.query('outbox')).length, 1);
-      } finally {
-        await _closeStore(store);
-      }
-    });
+    // D234: 공유 재전송은 개인 저장이 확인된 관측만 보낸다. (옛 기대 "failed/pending이어도
+    // 즉시 journal 1/outbox 1"의 대체 — 지금은 보류, 개인 저장 확인 뒤 한 번 보낸다.)
+    test(
+      '$saveState 개인 저장이면 공유 재전송을 보류하고, 개인 저장 확인 뒤 나머지 최신 필드를 보존해 한 번 보낸다',
+      () async {
+        final store = await _openStore();
+        try {
+          await seedReports();
+          await _seedOldJournal(store, 'R1', revision: 1);
+          final old = (await store.db.query('source_journal')).single;
+          final payload =
+              jsonDecode(old['payload_json'] as String) as Map<String, dynamic>;
+          payload.addAll({
+            'agency_name': '최신 기관',
+            'completed_date': '2026-10-13',
+            'vehicle_raw': '99나9999',
+            'violation_law': '최신 법규',
+            'rating': 5,
+            'source_agency_code': '000123',
+            'location': {'lat': '37.1', 'lng': '127.1', 'source': 'geocode'},
+          });
+          final canonical = canonicalJson(payload);
+          final sha = sha256.convert(utf8.encode(canonical)).toString();
+          await store.db.update('source_journal', {
+            'payload_json': canonical,
+            'payload_sha256': sha,
+            'personal_save_state': saveState,
+            'report_number': 'SPP-NEW-R1',
+          });
+          await store.db.update('report_latest', {'payload_sha256': sha});
+
+          // 지금: 보내지 않고 보류한다(journal 그대로, outbox 0, 완료 표시 없음).
+          expect(
+            await resendFineEstimateIfNeeded(
+              store: store,
+              projectNamespaceOverride: 'test',
+              sharing: await sharingFor(store),
+            ),
+            0,
+          );
+          expect((await store.db.query('source_journal')).length, 1);
+          expect(await store.db.query('outbox'), isEmpty);
+          expect(await store.meta('fine_estimate_resend_done'), isNull);
+          // 단건(사진 보충 뒤)도 보내지 않고 보류를 알린다(호출자가 다시 시도한다).
+          await expectLater(
+            refreshFineEstimateFor(
+              'R1',
+              store: store,
+              projectNamespaceOverride: 'test',
+              sharing: await sharingFor(store),
+            ),
+            throwsA(isA<ResendHeldUntilPersonalSave>()),
+          );
+          expect((await store.db.query('source_journal')).length, 1);
+
+          // 개인 저장이 확인되면(exact 개인 commit) 다음 실행이 한 번 보낸다.
+          await markPersonalSave(old['event_id'] as String, true, store: store);
+          expect(
+            await resendFineEstimateIfNeeded(
+              store: store,
+              projectNamespaceOverride: 'test',
+              sharing: await sharingFor(store),
+            ),
+            1,
+          );
+          final events = await store.db.query(
+            'source_journal',
+            orderBy: 'source_revision',
+          );
+          expect(events, hasLength(2));
+          final updated =
+              jsonDecode(events.last['payload_json'] as String)
+                  as Map<String, dynamic>;
+          expect(updated.remove('fine_estimate'), {
+            'won': 100000,
+            'rule': 'disabled_parking',
+            'rule_version': fine_estimate.ruleVersion,
+          });
+          expect(updated, payload);
+          expect(events.last['report_number'], 'SPP-NEW-R1');
+          expect(events.last['personal_save_state'], 'saved');
+          expect((await store.db.query('outbox')).length, 1);
+          expect(await store.meta('fine_estimate_resend_done'), isNotNull);
+          // 한 번만: 다시 돌려도 더 보내지 않는다.
+          expect(
+            await resendFineEstimateIfNeeded(
+              store: store,
+              projectNamespaceOverride: 'test',
+              sharing: await sharingFor(store),
+            ),
+            0,
+          );
+        } finally {
+          await _closeStore(store);
+        }
+      },
+    );
   }
 
   test('개인 DB 원문이 journal 금액 판정과 다르면 추정을 싣지 않는다(PC와 같음)', () async {
@@ -338,60 +389,132 @@ void main() {
     }
   });
 
-  test('재공유 이력은 계정별 과거 payload가 아닌 신고의 최신 journal을 기준으로 한다', () async {
-    final store = await _openStore();
-    try {
-      await seedReports();
-      await _seedOldJournal(store, 'R1', revision: 1);
-      final original = (await store.db.query('source_journal')).single;
-      final latestPayload =
-          jsonDecode(original['payload_json'] as String)
-              as Map<String, dynamic>;
-      latestPayload['agency_name'] = '재공유 최신 기관';
-      latestPayload['fine_estimate'] = {
-        'won': 100000,
-        'rule': 'disabled_parking',
-        'rule_version': fine_estimate.ruleVersion,
-      };
-      final canonical = canonicalJson(latestPayload);
-      final sha = sha256.convert(utf8.encode(canonical)).toString();
-      await store.db.insert('source_journal', {
-        ...original,
-        'event_id': 'reshared-R1',
-        'source_revision': 2,
-        'dataset_key': 'ds2',
-        'contributor_fingerprint': 'fp2',
-        'payload_json': canonical,
-        'payload_sha256': sha,
-      });
-      await store.setMeta('next_revision', '3');
-      // report_latest/현 계정 이력은 예전 관측을 가리켜도 최신 revision을 읽는다.
-      expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test', sharing: await sharingFor(store)), 0);
-      expect((await store.db.query('source_journal')).length, 2);
-      expect(await store.db.query('outbox'), isEmpty);
-      await LocalDbService.upsertReport(
-        _report(id: 'R1', fineInfo: '과태료'),
-        'parking',
-        '불법주정차신고',
-      );
-      await store.setMeta('fine_estimate_resend_done', 'old');
-      await store.setMeta('fine_estimate_resend_cursor_version', 'old');
-      expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test', sharing: await sharingFor(store)), 1);
-      final events = await store.db.query(
-        'source_journal',
-        orderBy: 'source_revision',
-      );
-      final updated =
-          jsonDecode(events.last['payload_json'] as String)
-              as Map<String, dynamic>;
-      expect((updated.remove('fine_estimate') as Map)['won'], 40000);
-      latestPayload.remove('fine_estimate');
-      expect(updated, latestPayload);
-      expect(events.last['dataset_key'], 'ds1');
-    } finally {
-      await _closeStore(store);
-    }
-  });
+  // D234: 사전 확인 뒤 발급 트랜잭션 사이에 원 관측의 개인 저장이 미확인으로 바뀌어도
+  // 발급 트랜잭션 안의 대조가 마지막으로 막는다(capture의 재전송 대조를 직접 부른다).
+  for (final saveState in ['failed', 'pending']) {
+    test('발급 트랜잭션: 원 관측 개인 저장이 $saveState면 재전송 이벤트를 만들지 않는다', () async {
+      final store = await _openStore();
+      try {
+        await seedReports();
+        await _seedOldJournal(store, 'R1', revision: 1);
+        await store.db.update('source_journal', {
+          'personal_save_state': saveState,
+        });
+        final row = (await LocalDbService.communityResendRows(['R1'])).single;
+        final cap = await capture(
+          adapterInputFromResendRow(row),
+          scope: await UploadScope.read(projectNamespace: 'test', store: store),
+          sourceReportId: 'R1',
+          trigger: 'fine_estimate_resend',
+          store: store,
+        );
+        expect(cap.eventId, isNull);
+        expect((await store.db.query('source_journal')).length, 1);
+        expect(await store.db.query('outbox'), isEmpty);
+        // 같은 관측이 saved면 그대로 발급한다(대조가 재전송 자체를 막지 않는다).
+        await store.db.update('source_journal', {'personal_save_state': 'saved'});
+        final ok = await capture(
+          adapterInputFromResendRow(row),
+          scope: await UploadScope.read(projectNamespace: 'test', store: store),
+          sourceReportId: 'R1',
+          trigger: 'fine_estimate_resend',
+          store: store,
+        );
+        expect(ok.eventId, isNotNull);
+      } finally {
+        await _closeStore(store);
+      }
+    });
+  }
+
+  // D234: 다른 scope(ds2/fp2)의 최신 payload를 현재 ds1/fp1로 새로 발급하던 옛 기대는
+  // 재라벨 금지(D206·D212·D215)로 대체 — 다른 scope는 발급 0, 같은 scope의 최신 보존은 유지.
+  test(
+    '다른 scope의 최신 관측은 현재 scope로 재발급하지 않고, 같은 scope의 최신 관측은 그대로 보존한다',
+    () async {
+      final store = await _openStore();
+      try {
+        await seedReports();
+        await _seedOldJournal(store, 'R1', revision: 1);
+        final original = (await store.db.query('source_journal')).single;
+        final latestPayload =
+            jsonDecode(original['payload_json'] as String)
+                as Map<String, dynamic>;
+        latestPayload['agency_name'] = '재공유 최신 기관';
+        final canonical = canonicalJson(latestPayload);
+        final sha = sha256.convert(utf8.encode(canonical)).toString();
+        await store.db.insert('source_journal', {
+          ...original,
+          'event_id': 'reshared-R1',
+          'source_revision': 2,
+          'dataset_key': 'ds2',
+          'contributor_fingerprint': 'fp2',
+          'payload_json': canonical,
+          'payload_sha256': sha,
+        });
+        await store.setMeta('next_revision', '3');
+        await LocalDbService.upsertReport(
+          _report(id: 'R1', fineInfo: '과태료'),
+          'parking',
+          '불법주정차신고',
+        );
+        // 다른 scope가 최신이면 발급 0(다른 계정·grant 자료를 현재로 옮기지 않는다).
+        expect(
+          await resendFineEstimateIfNeeded(
+            store: store,
+            projectNamespaceOverride: 'test',
+            sharing: await sharingFor(store),
+          ),
+          0,
+        );
+        expect((await store.db.query('source_journal')).length, 2);
+        expect(await store.db.query('outbox'), isEmpty);
+        expect(
+          await refreshFineEstimateFor(
+            'R1',
+            store: store,
+            projectNamespaceOverride: 'test',
+            sharing: await sharingFor(store),
+          ),
+          isNull,
+        );
+        expect((await store.db.query('source_journal')).length, 2);
+
+        // 같은 scope의 최신 관측(revision 3)이 생기면 그 최신 payload를 보존해 추정만 바꾼다.
+        await store.db.insert('source_journal', {
+          ...original,
+          'event_id': 'same-latest-R1',
+          'source_revision': 3,
+          'payload_json': canonical,
+          'payload_sha256': sha,
+        });
+        await store.setMeta('next_revision', '4');
+        await store.setMeta('fine_estimate_resend_done', 'old');
+        await store.setMeta('fine_estimate_resend_cursor_version', 'old');
+        expect(
+          await resendFineEstimateIfNeeded(
+            store: store,
+            projectNamespaceOverride: 'test',
+            sharing: await sharingFor(store),
+          ),
+          1,
+        );
+        final events = await store.db.query(
+          'source_journal',
+          orderBy: 'source_revision',
+        );
+        final updated =
+            jsonDecode(events.last['payload_json'] as String)
+                as Map<String, dynamic>;
+        expect((updated.remove('fine_estimate') as Map)['won'], 40000);
+        expect(updated, latestPayload);
+        expect(events.last['dataset_key'], 'ds1');
+        expect(events.last['contributor_fingerprint'], 'fp1');
+      } finally {
+        await _closeStore(store);
+      }
+    },
+  );
 
   for (final scenario in ['confirmed', 'zero', 'penalty', 'no_rule']) {
     test('$scenario 최신 관측의 낡은 추정 필드만 제거한다', () async {
@@ -914,23 +1037,97 @@ void main() {
     }
   });
 
-  test('동의·계정 문맥 없음: journal 은 쌓여도 outbox 로 보내지 않는다', () async {
+  // D234 ⑤: 문맥 없음은 세 경우를 나눈다.
+  test('문맥 없음 · 동의 근거 없음(none — 미선택·최종 동의 전·철회): 공유 관측 0', () async {
     final store = await _openStore(activeContext: false);
     try {
       await seedReports();
       await _seedOldJournal(store, 'R1', revision: 1);
+      final resent = await resendFineEstimateIfNeeded(
+        store: store,
+        projectNamespaceOverride: 'test',
+        sharing: FakeBackfillSharing(mayQuery: true),
+      );
+      expect(resent, 0);
+      expect((await store.db.query('source_journal')).length, 1);
+      expect(await store.db.query('outbox'), isEmpty);
+    } finally {
+      await _closeStore(store);
+    }
+  });
 
-      final resent = await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test', sharing: await sharingFor(store));
-      expect(resent, equals(1));
-      final journal = await store.db.rawQuery(
-        "SELECT * FROM source_journal WHERE source_report_id='R1' ORDER BY source_revision DESC LIMIT 1",
+  test(
+    '문맥 없음 · 원 grant를 로컬로 확인할 수 있음(knownGrant): 원 grant의 로컬 관측만 만들고 보내지 않는다',
+    () async {
+      final store = await _openStore(activeContext: false);
+      try {
+        await seedReports();
+        await _seedOldJournal(store, 'R1', revision: 1);
+        // 제품 저장 검증과 같은 실제 형태의 원 근거(계정 지문은 owner에서 유도, DB incarnation 기록).
+        final fp = fingerprintForOwner('owner-1');
+        await store.db.update('source_journal', {
+          'contributor_fingerprint': fp,
+        });
+        await store.setMeta('db_incarnation', 'fer-db-1');
+        final origin = originFor(
+          grant: '22222222-2222-4222-8222-222222222222',
+          owner: 'owner-1',
+          contributor: fp,
+          dataset: 'ds1',
+          local: await store.localDatasetId(),
+          dbIncarnation: 'fer-db-1',
+        );
+        final resent = await resendFineEstimateIfNeeded(
+          store: store,
+          projectNamespaceOverride: 'test',
+          sharing: FakeBackfillSharing(
+            active: true,
+            mayQuery: true,
+            origin: origin,
+          ),
+        );
+        expect(resent, 1);
+        final journal = await store.db.rawQuery(
+          "SELECT * FROM source_journal WHERE source_report_id='R1' ORDER BY source_revision DESC LIMIT 1",
+        );
+        expect(journal.single['event_id'], isNot('old-R1'));
+        expect(
+          journal.single['consent_grant_id'],
+          '22222222-2222-4222-8222-222222222222',
+        );
+        expect(journal.single['dataset_key'], 'ds1');
+        expect(journal.single['contributor_fingerprint'], fp);
+        expect(
+          await store.db.query('outbox'),
+          isEmpty,
+          reason: '연결 전에는 보내지 않는다',
+        );
+      } finally {
+        await _closeStore(store);
+      }
+    },
+  );
+
+  test('문맥 없음 · 동의 근거를 읽지 못함(unavailable): none으로 보지 않고 오류로 낸다', () async {
+    final store = await _openStore(activeContext: false);
+    try {
+      await seedReports();
+      await _seedOldJournal(store, 'R1', revision: 1);
+      await expectLater(
+        resendFineEstimateIfNeeded(
+          store: store,
+          projectNamespaceOverride: 'test',
+          sharing: FakeBackfillSharing(
+            active: true,
+            mayQuery: true,
+            origin: const LocalCaptureOrigin.unavailable(),
+          ),
+        ),
+        throwsA(isA<SharingOriginUnavailable>()),
       );
-      expect(journal.single['blocked_reason'], equals('no_active_context'));
-      final outbox = await store.db.rawQuery(
-        "SELECT * FROM outbox WHERE event_id=?",
-        [journal.single['event_id']],
-      );
-      expect(outbox, isEmpty);
+      expect((await store.db.query('source_journal')).length, 1);
+      expect(await store.db.query('outbox'), isEmpty);
+      expect(await store.meta('fine_estimate_resend_done'), isNull);
     } finally {
       await _closeStore(store);
     }

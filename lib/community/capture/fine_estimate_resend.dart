@@ -9,6 +9,8 @@
 // capture 실패 등) 커서를 남겨 다음 실행이 이어간다. Client 모드는 PC 서버가 올리므로 호출하지
 // 않는다(ReportProvider 쪽에서 Standalone 일 때만 부른다).
 
+import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
+
 import '../../services/community_auth_config.dart';
 import '../../services/fine_estimate.dart' as fine_estimate;
 import '../../services/law_values.dart';
@@ -27,6 +29,57 @@ class SharingOriginUnavailable implements Exception {
   const SharingOriginUnavailable();
   @override
   String toString() => 'SharingOriginUnavailable(local_capture_origin_unavailable)';
+}
+
+/// 재해석할 최신 관측의 개인 저장이 아직 확인되지 않았다(pending/failed). 공유 재전송은
+/// 개인 저장이 확인된 관측만 보낸다(D212·D214·D234) — 보류하고, 개인 저장이 확인된 뒤
+/// 다시 시도한다. 사진 보충은 이 오류를 받으면 재시도 의도를 남긴다.
+class ResendHeldUntilPersonalSave implements Exception {
+  const ResendHeldUntilPersonalSave(this.sourceReportId);
+  final String sourceReportId;
+  @override
+  String toString() => 'ResendHeldUntilPersonalSave($sourceReportId)';
+}
+
+/// 그 신고의 최신 관측(같은 로컬 dataset)의 개인 저장 상태. 없으면 null.
+Future<String?> _latestPersonalSaveState(
+  DatabaseExecutor db,
+  String localDatasetId,
+  String id,
+) async {
+  final rows = await db.rawQuery(
+    'SELECT personal_save_state FROM source_journal WHERE local_dataset_id=? AND source_report_id=? ORDER BY source_revision DESC LIMIT 1',
+    [localDatasetId, id],
+  );
+  return rows.isEmpty ? null : rows.first['personal_save_state'] as String?;
+}
+
+/// 재전송 capture 한 번. 발급 트랜잭션 안에서 원 관측의 개인 저장이 확인됐을 때만
+/// 새 이벤트를 saved로 둔다(무조건 saved로 표시하지 않는다 — 미확인 pending 우회 금지).
+Future<CaptureResult> _resendCapture(
+  CommunityStore s,
+  String id,
+  Map<String, Object?> row,
+  UploadScope scope,
+) async {
+  var sourceSaved = false;
+  final localDatasetId = await s.localDatasetId();
+  final cap = await capture(
+    adapterInputFromResendRow(row),
+    scope: scope,
+    sourceReportId: id,
+    trigger: 'fine_estimate_resend',
+    store: s,
+    beforeWrite: (tx) async {
+      await SyncOperationAdmission.checkOwnership(executor: tx);
+      sourceSaved =
+          await _latestPersonalSaveState(tx, localDatasetId, id) == 'saved';
+    },
+  );
+  if (cap.eventId != null && sourceSaved) {
+    await markPersonalSave(cap.eventId, true, store: s);
+  }
+  return cap;
 }
 
 const String _metaDoneKey = 'fine_estimate_resend_done';
@@ -119,18 +172,22 @@ Future<CaptureResult?> refreshFineEstimateFor(
     },
   );
   if (!observedSame) return null;
+  // 개인 저장이 확인되지 않은 관측은 지금 보내지 않는다(D234) — 호출자가 다시 시도한다.
+  if (await _latestPersonalSaveState(s.db, await s.localDatasetId(), id) !=
+      'saved') {
+    throw ResendHeldUntilPersonalSave(id);
+  }
   final rows = await LocalDbService.communityResendRows([id]);
   if (rows.isEmpty) return null;
-  final cap = await capture(
-    adapterInputFromResendRow(rows.first),
-    scope: await UploadScope.read(projectNamespace: projectNamespaceOverride ?? _projectNamespace(), store: s),
-    sourceReportId: id,
-    trigger: 'fine_estimate_resend',
-    store: s,
-    beforeWrite: (tx) => SyncOperationAdmission.checkOwnership(executor: tx),
+  final cap = await _resendCapture(
+    s,
+    id,
+    rows.first,
+    await UploadScope.read(
+      projectNamespace: projectNamespaceOverride ?? _projectNamespace(),
+      store: s,
+    ),
   );
-  // 개인 DB 는 이미 커밋돼 있다(사진 시각 저장 뒤) — PC 와 같이 saved 로 표시한다.
-  await markPersonalSave(cap.eventId, true, store: s);
   if (cap.eventId != null) {
     CommunityUploadHooks.wakeUploadNow('fine_estimate_resend');
   }
@@ -163,7 +220,8 @@ Future<int> resendFineEstimateIfNeeded({
   // 값 대조는 전송 담당과 같은 helper로 한다. 비어 있으면 같은 것으로 추정하지
   // 않고 닫는다(helper가 빈 값을 false로 본다).
   // 현재 context의 grant가 원본과 다르면(교체 중) 실행하지 않는다.
-  // context 자체가 없으면 기존대로 journal-only로 둔다(업로드 불가 표시).
+  // 서버 context가 없어도 원 grant를 로컬로 확인할 수 있으면(knownGrant) 원 grant의
+  // 로컬 관측으로 만든다(보내지 않음 — 연결이 다시 생기면 기존 경로가 올린다, D234).
   final ctx = await s.activeContext();
   if (ctx != null && ctx['consent_grant_id'] != read.consentGrantId) {
     return 0;
@@ -198,6 +256,9 @@ Future<int> resendFineEstimateIfNeeded({
         var afterId = cursorVersion == target
             ? (await s.meta(_metaCursorKey) ?? '')
             : ''; // 버전이 바뀌었으면 이전 커서는 의미가 없다 — 처음부터.
+        // 개인 저장 미확인으로 보류한 첫 신고 직전 커서. 있으면 완료로 표시하지 않고
+        // 다음 실행이 거기서부터 다시 본다(D234).
+        String? heldFrom;
 
         while (true) {
           if (LocalDbService.closeRequested) return resent;
@@ -245,24 +306,35 @@ Future<int> resendFineEstimateIfNeeded({
           for (final id in batchIds) {
             final row = byId[id];
             if (row != null) {
+              if (await _latestPersonalSaveState(s.db, datasetId, id) !=
+                  'saved') {
+                // 개인 저장 미확인: 지금 보내지 않고 보류한다(D234).
+                heldFrom ??= afterId;
+                afterId = id;
+                continue;
+              }
               try {
-                final cap = await capture(
-                  adapterInputFromResendRow(row),
-                  scope: await UploadScope.read(projectNamespace: ns, store: s),
-                  sourceReportId: id,
-                  trigger: 'fine_estimate_resend',
-                  store: s,
-                  beforeWrite: (tx) =>
-                      SyncOperationAdmission.checkOwnership(executor: tx),
+                final live = await s.activeContext();
+                final cap = await _resendCapture(
+                  s,
+                  id,
+                  row,
+                  live == null
+                      ? await UploadScope.localDraft(
+                          projectNamespace: ns,
+                          store: s,
+                          sharing: gate,
+                          origin: read,
+                        )
+                      : await UploadScope.read(projectNamespace: ns, store: s),
                 );
-                // PC resend_fine_estimate_updates 와 같이 개인 DB 가 이미 있는 재해석 관측은 saved 로 둔다.
-                await markPersonalSave(cap.eventId, true, store: s);
                 if (cap.eventId != null) resent++;
               } catch (_) {
                 // 이 신고에서 멈춘다 — 다음 실행이 같은 커서(이 ID 이전)부터 다시 본다.
-                await s.setMeta(_metaCursorKey, afterId);
+                // 오류는 삼키지 않고 호출자에게 낸다.
+                await s.setMeta(_metaCursorKey, heldFrom ?? afterId);
                 await s.setMeta(_metaCursorVersionKey, target);
-                return resent;
+                rethrow;
               }
             }
             afterId = id;
@@ -270,10 +342,17 @@ Future<int> resendFineEstimateIfNeeded({
           await s.setMeta(_metaCursorKey, afterId);
           await s.setMeta(_metaCursorVersionKey, target);
         }
-        await s.transaction((tx) async {
-          await SyncOperationAdmission.checkOwnership(executor: tx);
-          await s.setMeta(_metaDoneKey, target, tx);
-        });
+        final held = heldFrom;
+        if (held != null) {
+          // 보류가 남았다: 완료로 표시하지 않고 첫 보류 자리부터 다시 보게 한다.
+          await s.setMeta(_metaCursorKey, held);
+          await s.setMeta(_metaCursorVersionKey, target);
+        } else {
+          await s.transaction((tx) async {
+            await SyncOperationAdmission.checkOwnership(executor: tx);
+            await s.setMeta(_metaDoneKey, target, tx);
+          });
+        }
         if (resent > 0) {
           CommunityUploadHooks.wakeUploadNow('fine_estimate_resend');
         }
