@@ -42,18 +42,19 @@ class CampaignNativeGoldenTest {
             val processDriver=if(scenario.number("caseId")==38L)BarrierProcessScenario() else null
             val corruptDriver=if(scenario.number("caseId") in setOf(42L,45L))CorruptNativeGoldenDriver() else null
             val callbackDriver=if(scenario.number("caseId")==60L)ActualCallbackNativeGoldenDriver() else null
-            val driver=if(platformOnly || barrierDriver!=null || processDriver!=null || corruptDriver!=null || callbackDriver!=null)null else CampaignV2GoldenDriver(v).also {it.reset(seed)}
+            val coldOwnerDriver=if(scenario.number("caseId")==51L)RecoveryColdOwnerGoldenDriver() else null
+            val driver=if(platformOnly || barrierDriver!=null || processDriver!=null || corruptDriver!=null || callbackDriver!=null || coldOwnerDriver!=null)null else CampaignV2GoldenDriver(v).also {it.reset(seed)}
             try {
                 for(j in 0 until steps.length()) {
                     val step=steps.getJSONObject(j)
-                    val actual=if(platformOnly)deliverRemovedVariants(step.getJSONObject("args")) else barrierDriver?.act(step.text("action"),step.getJSONObject("args")) ?: processDriver?.act(step.text("action"),step.getJSONObject("args")) ?: corruptDriver?.act(step.text("action"),step.getJSONObject("args")) ?: callbackDriver?.act(step.text("action"),step.getJSONObject("args")) ?: driver!!.act(step.text("action"),step.getJSONObject("args"))
+                    val actual=if(platformOnly)deliverRemovedVariants(step.getJSONObject("args")) else barrierDriver?.act(step.text("action"),step.getJSONObject("args")) ?: processDriver?.act(step.text("action"),step.getJSONObject("args")) ?: corruptDriver?.act(step.text("action"),step.getJSONObject("args")) ?: callbackDriver?.act(step.text("action"),step.getJSONObject("args")) ?: coldOwnerDriver?.act(step.text("action"),step.getJSONObject("args")) ?: driver!!.act(step.text("action"),step.getJSONObject("args"))
                     val expected=step.getJSONObject("expect")
                     if(actual.optString("error")=="Unsupported" && !expected.has("error")) {
                         fail("NOT_IMPLEMENTED native case ${scenario.number("caseId")}/${step.text("action")}; completed=$executed/28, remaining cases NOT_RUN")
                     }
                     expected.keys().forEach {key ->assertEquals("case ${scenario.number("caseId")}/${step.text("action")}/$key",expected.get(key).toString(),actual.get(key).toString())}
                 }
-            }finally {driver?.close();barrierDriver?.close();processDriver?.close();corruptDriver?.close()}
+            }finally {driver?.close();barrierDriver?.close();processDriver?.close();corruptDriver?.close();coldOwnerDriver?.close()}
             executed++
             println("native case ${scenario.number("caseId")}: PASS ($executed/28)")
         }

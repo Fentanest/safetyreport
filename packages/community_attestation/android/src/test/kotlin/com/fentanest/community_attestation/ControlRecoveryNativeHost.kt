@@ -98,6 +98,7 @@ class ControlRecoveryNativeHostFixture {
                         "use_session"->{selected.set(sessions[command.text("sessionId")] ?: throw ControlError("Foreign"));snapshot()}
                         "snapshot","currentSession","current_session"->snapshot()
                         "stop_admission"->serial {current().session.stopAdmission();snapshot()}
+                        "clock"->{shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(command.number("by")));obj("advanced" to command.number("by"))}
                         "counts"->published()?.let {l ->JSONObject().apply {CampaignLedger.tables.forEach {put(it,l.v2Count(it))}}} ?: obj("initialized" to false,"rows" to null)
                         "worker.ready","worker_ready"->{lifecycle=true;serial {current().session.ready(current().task ?: throw ControlError("CompletionMismatch"))}}
                         "worker.finish","worker_finish"->{lifecycle=true;serial {current().session.workerFinish(command.getJSONObject("args"))}}
