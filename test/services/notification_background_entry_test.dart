@@ -9,7 +9,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:safetyreport/community/sharing/sharing_status.dart';
+import 'package:safetyreport/community/sharing/sharing_assembly.dart';
 import 'package:crypto/crypto.dart';
 import 'package:safetyreport/services/sync_engine.dart';
 import 'package:safetyreport/services/background_login_check.dart';
@@ -284,6 +284,22 @@ void main() {
     expect(await store.db.query('outbox'), isEmpty, reason: '보내지 않는다');
     expect(sawActualHttp, isFalse);
   });
+
+  test('P2-16: unreadable sharing record after the personal drain keeps the personal outcome', () async {
+    // 이 isolate에 공유 판정이 설치돼 있지만 로컬 선택 기록을 읽지 못한다.
+    SharingScope.resetForTest();
+    SharingScope.install(_UnreadableSharing());
+    addTearDown(SharingScope.resetForTest);
+    await seedPendingReport();
+    expect(await entry(), 'drained', reason: '공유 판정 실패가 개인 결과를 retry로 바꾸지 않는다');
+    expect(await personalResult(), '수용');
+  });
+}
+
+/// 로컬 선택 기록 읽기가 실패하는 판정.
+class _UnreadableSharing extends SharingStatusService {
+  @override
+  Future<bool> mayQueryServer() async => throw StateError('prefs broken');
 }
 
 class _Cooling extends CloudAvailability {

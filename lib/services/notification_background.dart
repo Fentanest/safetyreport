@@ -165,7 +165,21 @@ Future<void> runNotificationBackground() async {
       }
 
       if (!await runPersonalNotifications()) return;
-      if (await SharingScope.mayQueryServer()) {
+      // 공유 판정(로컬 선택 기록)을 읽지 못하면 개인 결과를 바꾸지 않고 이번 공유 확인만
+      // 다음 기회로 미룬다(D225: 모름은 비활성이 아니다). 원 오류는 진단에 남긴다.
+      bool sharingSelected;
+      try {
+        sharingSelected = await SharingScope.mayQueryServer();
+      } catch (error) {
+        RuntimeDiagnostics.emit(
+          RuntimeDiagEvent.channel,
+          RuntimeDiagStage.error,
+          code: 'sharing_status_unknown',
+          error: error,
+        );
+        sharingSelected = false;
+      }
+      if (sharingSelected) {
         // 공유를 선택한 폰: 개인 수집 뒤에 공유 확인을 별도로 한다.
         // 206 요청은 여기서만 난다. 실패해도 개인 결과는 바꾸지 않고 tail로 간다.
         String? bindingFailure;

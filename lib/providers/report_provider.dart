@@ -16,6 +16,7 @@ import '../models/app_theme_mode.dart';
 import '../models/rating_batch_result.dart';
 import '../models/report.dart';
 import '../community/upload_hooks.dart';
+import '../community/diagnostics/runtime_diagnostics.dart';
 import '../community/sharing/sharing_assembly.dart';
 import '../community/rebuild/community_rebuild.dart' show CommunityRebuildGuard;
 import '../community/gate/community_account_client.dart';
@@ -1211,7 +1212,21 @@ class ReportProvider with ChangeNotifier {
       }
       // 업로드·자정 작업은 공유가 실제로 동작할 때만 시작한다(선택 + 서버 허용).
       // 미선택·철회 뒤에는 예약하지 않는다. 개인 시작은 공유와 무관하게 돈다.
-      if (await SharingScope.isSharingActive()) {
+      // 공유 판정을 읽지 못하면(로컬 기록 읽기 실패) 개인 시작 오류로 바꾸지 않는다:
+      // 모름은 비활성이 아니므로(D225) 예약을 켜지도 끄지도 않고 원 오류를 진단에 남긴다.
+      final bool sharingActive;
+      try {
+        sharingActive = await SharingScope.isSharingActive();
+      } catch (error) {
+        RuntimeDiagnostics.emit(
+          RuntimeDiagEvent.channel,
+          RuntimeDiagStage.error,
+          code: 'sharing_status_unknown',
+          error: error,
+        );
+        return;
+      }
+      if (sharingActive) {
         await CommunityUploadHooks.registerBackgroundJobsNow();
         await CommunityUploadHooks.catchUpNow('gate-passed');
         // fine_estimate(observation-v5(fine_estimate 추가)) 기존 신고 다시 보내기 — 크롤링 없이 로컬 DB 로 한 번만.
