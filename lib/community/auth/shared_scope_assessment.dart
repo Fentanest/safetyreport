@@ -1,0 +1,357 @@
+import 'dart:convert';
+import 'package:crypto/crypto.dart';
+import 'package:sqflite/sqflite.dart';
+import '../../services/sync_operation_admission.dart';
+import '../community_store.dart';
+import 'auth_commit_fence.dart';
+import 'shared_scope_types.dart';
+export 'shared_scope_types.dart';
+part 'local_official_scope.dart';
+
+/// One bounded local change receipt + unresolved remote scope references, in
+/// existing meta. It is NOT another auth authority, queue or execution ledger.
+const sharedScopeChangeRecordKey = 'official_account_change_shared_scope_v1';
+const sharedScopeAccessReason = 'official_account_change_required';
+
+String _scopeStamp(Object? value) =>
+    sha256.convert(utf8.encode(jsonEncode(value))).toString();
+String _scopeOwnerFingerprint(String owner) => sha256
+    .convert(utf8.encode('sr-community-account|v1|$owner'))
+    .toString()
+    .substring(0, 32);
+bool _nonempty(Object? value) => value is String && value.isNotEmpty;
+
+final class _ExternalScope {
+  _ExternalScope(this.session, this.local, this.selection, this.activity);
+  final SharedSessionInspection session;
+  final SharedLocalEvidence local;
+  final SharedSelectionEvidence selection;
+  final SharedOwnedActivity activity;
+  Map<String, Object?> get values => {
+    'session': session.values,
+    'local': local.values,
+    'selection': selection.values,
+    'activity': activity.name,
+  };
+}
+
+final class _SqlScope {
+  _SqlScope(
+    this.auth,
+    this.preparation,
+    this.context,
+    this.meta,
+    this.changeRecord,
+  );
+  final AuthAuthoritySnapshot? auth;
+  final Map<String, Object?>? preparation, context, changeRecord;
+  final Map<String, String?> meta;
+  Map<String, Object?> get values => {
+    'auth': auth?.row,
+    'preparation': preparation,
+    'context': context,
+    'meta': meta,
+  };
+}
+
+final class SharedScopeAssessment {
+  SharedScopeAssessment._(
+    this._reader,
+    this.kind,
+    this.reason,
+    this._external,
+    this._sql,
+  );
+  final SharedScopeReader _reader;
+  final SharedScopeKind kind;
+
+  /// Fixed diagnostic code only; never an exception message/session payload.
+  final String? reason;
+  final _ExternalScope? _external;
+  final _SqlScope? _sql;
+  SharedSessionInspection? get session => _external?.session;
+  SharedLocalEvidence? get local => _external?.local;
+  bool get mayQueryServer => _external?.selection.mayQueryServer ?? false;
+  bool get sessionUsable => session?.kind == SharedSessionKind.usable;
+  AuthPhase? get authorityPhase => _sql?.auth?.phase;
+  int? get authorityGeneration => _sql?.auth?.generation;
+  String? get sharedOwnerId => _sql?.auth?.ownerId ?? session?.ownerId;
+  bool get authenticatedScopeMatches =>
+      kind == SharedScopeKind.presentStable &&
+      sessionUsable &&
+      _sql?.auth?.phase == AuthPhase.stable &&
+      _sql?.auth?.ownerId == session?.ownerId &&
+      _sql?.auth?.loginInstance == session?.loginInstance &&
+      (_sql?.context == null ||
+          (_sql!.context!['state'] == 'active' &&
+              _sql.context!['contributor_fingerprint'] ==
+                  _scopeOwnerFingerprint(session!.ownerId!)));
+  String get scopeStamp =>
+      _scopeStamp({'external': _external?.values, 'sql': _sql?.values});
+  @override
+  String toString() => 'SharedScopeAssessment(${kind.name})';
+}
+
+/// OWNER supplies its independently verified local owner/file/config/phase
+/// snapshot. FLOW supplies its assembled selection/history observation. The
+/// session reader must be strict, and known activity is local memory only.
+/// No reader performs native get/bootstrap, token refresh, HTTP or mutation.
+final class SharedScopeReader {
+  SharedScopeReader({
+    required this.store,
+    required this.sessions,
+    required this.readLocal,
+    required this.readSelection,
+    required this.readOwnedActivity,
+  });
+  final CommunityStore store;
+  final SharedScopeSessionReader sessions;
+  final Future<SharedLocalEvidence> Function() readLocal;
+  final Future<SharedSelectionEvidence> Function() readSelection;
+  final Future<SharedOwnedActivity> Function() readOwnedActivity;
+
+  Future<_ExternalScope> _readExternal() async => _ExternalScope(
+    await sessions.inspectSharedSessionStrict(),
+    await readLocal(),
+    await readSelection(),
+    await readOwnedActivity(),
+  );
+
+  Future<SharedScopeAssessment> assess() async {
+    try {
+      final before = await _readExternal();
+      final sql = await store.db.transaction(_readSql);
+      final after = await _readExternal();
+      if (_scopeStamp(before.values) != _scopeStamp(after.values)) {
+        return SharedScopeAssessment._(
+          this,
+          SharedScopeKind.unavailable,
+          'source_changed',
+          after,
+          sql,
+        );
+      }
+      return _classify(after, sql);
+    } on Exception catch (error) {
+      return SharedScopeAssessment._(
+        this,
+        SharedScopeKind.unavailable,
+        error is AuthFenceWait ? error.code : 'source_unreadable',
+        null,
+        null,
+      );
+    }
+  }
+
+  Future<_SqlScope> _readSql(Transaction tx) async {
+    final meta = <String, String?>{};
+    for (final key in [
+      'db_incarnation',
+      'local_dataset_id',
+      'work_generation',
+      'access_denial_revision_v1',
+      'access_explicit_denial_v1',
+      'revoke_pending',
+      sharedScopeChangeRecordKey,
+    ]) {
+      meta[key] = await store.meta(key, tx);
+    }
+    final authorityTable = await tx.rawQuery(
+      "SELECT 1 FROM sqlite_master WHERE type='table' AND name='auth_authority'",
+    );
+    AuthAuthoritySnapshot? auth;
+    if (authorityTable.isNotEmpty &&
+        (await tx.query('auth_authority')).isNotEmpty) {
+      final uuid = meta['db_incarnation'];
+      if (!_nonempty(uuid)) {
+        throw const AuthFenceWait('db_incarnation_unavailable');
+      }
+      final rows = await tx.query('auth_authority');
+      if (rows.length != 1 || rows.single['id'] != 1) {
+        throw const AuthFenceWait('auth_row_invalid');
+      }
+      auth = await AuthCommitFence(
+        store: store,
+        dbUuid: uuid!,
+      ).readAuthority(tx);
+      if (auth == null || auth.dbUuid != uuid) {
+        throw const AuthFenceWait('auth_scope_inconsistent');
+      }
+    }
+    final prepTable = await tx.rawQuery(
+      "SELECT 1 FROM sqlite_master WHERE type='table' AND name='auth_transition_preparation'",
+    );
+    Map<String, Object?>? preparation;
+    if (prepTable.isNotEmpty) {
+      final rows = await tx.query('auth_transition_preparation');
+      if (rows.length > 1) {
+        throw const AuthFenceWait('auth_preparation_invalid');
+      }
+      if (rows.isNotEmpty) {
+        final row = rows.single;
+        if (row['id'] != 1 ||
+            row['producer_version'] != 1 ||
+            row['auth_generation'] is! int ||
+            (row['auth_generation'] as int) <= 0 ||
+            !_nonempty(row['operation_id']) ||
+            !_nonempty(row['descriptor']) ||
+            row['db_incarnation'] != meta['db_incarnation'] ||
+            auth == null) {
+          throw const AuthFenceWait('auth_preparation_invalid');
+        }
+        preparation = Map.unmodifiable(row);
+      }
+    }
+    final contexts = await tx.query('context');
+    if (contexts.length > 1 ||
+        (contexts.isNotEmpty && contexts.single['id'] != 1)) {
+      throw const AuthFenceWait('context_inconsistent');
+    }
+    final context = contexts.isEmpty
+        ? null
+        : Map<String, Object?>.unmodifiable(contexts.single);
+    if (context != null) {
+      if (!const ['active', 'inactive'].contains(context['state'])) {
+        throw const AuthFenceWait('context_inconsistent');
+      }
+      final bindings = [
+        'dataset_key',
+        'contributor_fingerprint',
+        'connection_id',
+        'consent_grant_id',
+        'writer_epoch',
+      ];
+      if (bindings
+              .where((key) => key != 'writer_epoch')
+              .any((key) => context[key] != null && !_nonempty(context[key])) ||
+          (context['writer_epoch'] != null &&
+              (context['writer_epoch'] is! int ||
+                  (context['writer_epoch'] as int) <= 0))) {
+        throw const AuthFenceWait('context_inconsistent');
+      }
+      if (context['state'] == 'active' &&
+          bindings.any((key) => context[key] == null)) {
+        throw const AuthFenceWait('context_inconsistent');
+      }
+      if (context['state'] == 'active' &&
+          auth?.ownerId != null &&
+          context['contributor_fingerprint'] !=
+              _scopeOwnerFingerprint(auth!.ownerId!)) {
+        throw const AuthFenceWait('shared_scope_inconsistent');
+      }
+    }
+    Map<String, Object?>? record;
+    final raw = meta[sharedScopeChangeRecordKey];
+    if (raw != null) {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map ||
+          decoded['v'] != 1 ||
+          !_nonempty(decoded['change_id']) ||
+          !_nonempty(decoded['target_digest']) ||
+          decoded['remote_scopes'] is! List ||
+          (decoded['remote_scopes'] as List).any((s) => s is! Map) ||
+          !_nonempty(decoded['external_stamp']) ||
+          !_nonempty(decoded['fenced_sql_stamp']) ||
+          !const [
+            'not_applicable',
+            'pending',
+            'confirmed',
+          ].contains(decoded['remote_disposition'])) {
+        throw const AuthFenceWait('shared_change_record_invalid');
+      }
+      record = Map<String, Object?>.unmodifiable(
+        decoded.cast<String, Object?>(),
+      );
+    }
+    return _SqlScope(
+      auth,
+      preparation,
+      context,
+      Map.unmodifiable(meta),
+      record,
+    );
+  }
+
+  SharedScopeAssessment _classify(_ExternalScope external, _SqlScope sql) {
+    SharedScopeAssessment value(SharedScopeKind kind, [String? reason]) =>
+        SharedScopeAssessment._(this, kind, reason, external, sql);
+    if (external.session.sourceStamp.isEmpty ||
+        (external.session.kind == SharedSessionKind.usable &&
+            (!_nonempty(external.session.ownerId) ||
+                !_nonempty(external.session.loginInstance))) ||
+        external.session.kind == SharedSessionKind.unreadable ||
+        external.session.kind == SharedSessionKind.invalid) {
+      return value(SharedScopeKind.unavailable, 'session_unreadable');
+    }
+    final local = external.local;
+    if ([
+          _nonempty(local.memberId),
+          _nonempty(local.ownerRevision),
+          _nonempty(local.databasePath),
+          _nonempty(local.databaseIdentity),
+        ].contains(false) ||
+        local.configurationRevision < 0 ||
+        local.personalChangeState == PersonalChangeState.unreadable ||
+        external.activity == SharedOwnedActivity.unreadable) {
+      return value(SharedScopeKind.unavailable, 'local_scope_unreadable');
+    }
+    if (external.session.kakaoMemberId != null &&
+        external.session.kakaoMemberId != local.memberId) {
+      return value(SharedScopeKind.unavailable, 'shared_owner_mismatch');
+    }
+    final auth = sql.auth;
+    if (auth?.phase == AuthPhase.transitioning ||
+        auth?.pendingOpId != null ||
+        external.session.identityPending ||
+        external.activity == SharedOwnedActivity.identityTransition ||
+        external.activity == SharedOwnedActivity.destructiveUnknown) {
+      return value(SharedScopeKind.pending, 'identity_transition_pending');
+    }
+    if (local.personalChangeState == PersonalChangeState.pending) {
+      return value(SharedScopeKind.pending, 'personal_change_pending');
+    }
+    final prep = sql.preparation;
+    if (prep != null &&
+        (auth!.row['last_completed_op_id'] != prep['operation_id'] ||
+            auth.row['last_completed_descriptor'] != prep['descriptor'] ||
+            auth.row['last_completed_generation'] != prep['auth_generation'])) {
+      return value(SharedScopeKind.pending, 'identity_preparation_pending');
+    }
+    if (sql.meta['revoke_pending'] != null) {
+      return value(SharedScopeKind.pending, 'identity_cleanup_pending');
+    }
+    if (external.session.ownerId != null &&
+        auth?.ownerId != null &&
+        external.session.ownerId != auth!.ownerId) {
+      return value(SharedScopeKind.unavailable, 'shared_scope_inconsistent');
+    }
+    if (external.session.kind == SharedSessionKind.usable &&
+        auth?.phase == AuthPhase.stable &&
+        external.session.loginInstance != auth!.loginInstance) {
+      return value(SharedScopeKind.unavailable, 'shared_scope_inconsistent');
+    }
+    final relatedHistory = external.session.history
+        .where(
+          (history) =>
+              history.localMemberId == null ||
+              history.localMemberId == local.memberId ||
+              history.accountFingerprint ==
+                  sql.context?['contributor_fingerprint'],
+        )
+        .isNotEmpty;
+    final present =
+        auth != null ||
+        sql.context != null ||
+        external.session.hasSession ||
+        external.session.bindingPresent ||
+        relatedHistory ||
+        sql.changeRecord != null ||
+        external.activity == SharedOwnedActivity.ordinary;
+    if (!present && external.selection.hadValidConsent) {
+      return value(SharedScopeKind.unavailable, 'sharing_history_inconsistent');
+    }
+    return value(
+      present ? SharedScopeKind.presentStable : SharedScopeKind.provenAbsent,
+    );
+  }
+}
