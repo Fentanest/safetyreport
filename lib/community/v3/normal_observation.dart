@@ -268,7 +268,8 @@ Future<Map<String, Object?>?> normalCompletionReference({
       return null;
     }
     binding = compactV3Binding(batch);
-    receipt = (recovered['receipt'] as Map).cast<String, Object?>();
+    receipt = validatedRecoveredReceipt(batch, recovered, id);
+    if (receipt == null) return null;
     originKey = 'batch:$id';
     receiptKey = 'binding_recovery:$id';
     requestId = batch['request_id'] as String?;

@@ -1,3 +1,10 @@
+## 2026-11-14 — 정상 원문 복구·개인 재파싱과 큰 저장 상태 읽기
+
+- 저장된 head/receipt를 한꺼번에 Map으로 읽지 않고 SQL due 조회와 고정 크기 page를 사용한다. 2만·10만 행 규모에서 page20/전체 Map 읽기0/HTTP0/쓰기0을 직접 확인했다.
+- 같은 grant의 원 응답 유실 완료는 원 receipt로 정확한 큐 alias만 닫는다. 다른 신고의 최신 JSON이 먼저 나가며 A→B→A·명시 재전송 의무·원 body/ACK 보존을 유지한다. journal 최신 후보 옆에 가장 오래된 미연결 source 한 자리를 남긴다.
+- 완료 참조의 원 증거가 사라지면 미확인 수로 표시하고, 재파싱의 실제 로컬 기록 실패는 개인 저장 여부와 구분해 재시도한다. private commit witness로 정확한 pending을 회복하고 지연 수동/알림 재개에도 주입된 공유 상태를 전달한다.
+- 표준 concurrency=2의 실제 SQLite/개인 진입/전송·진행 묶음104건 통과, 변경21파일 분석0. 원 tx 밖 읽기를 되살리는 변이가 실패했다. 41건 반례는 같은 묶음에서10.8초, timeout 변경0.
+
 ## 2026-11-14 — 업로드 복구 근거의 읽기 전용 검사 API
 
 - 정상 resume·receipt·queue settlement의 원 검증을 읽기 전용으로 공유하고, 기존 SQL과 secure 두 슬롯의 원 bytes를 변경하지 않는 frozen snapshot·재검사·원 서명 payload stream을 추가했다.

@@ -1,4 +1,5 @@
 import 'frozen_read_validation.dart';
+import 'state_due_sql.dart';
 import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
 import 'dart:convert';
 import 'dart:typed_data';
@@ -767,7 +768,6 @@ class V3Upload {
     final renewalOrigins = <String, Map<String, Object?>>{};
     final waitingSources = <String>{};
     final countedInactive = <String>{};
-    final batches = await state.entries('batch:');
     final deferredBinding =
         <
           ({String id, Map<String, Object?> body, Map<String, Object?>? event})
@@ -790,7 +790,7 @@ class V3Upload {
         });
       } else {
         final source = originalEvent?['source_report_id'];
-        final changedInput = inputs.any(
+        final changedBytes = inputs.any(
           (input) =>
               input['source_report_id'] == source &&
               ((input['raw'] as Map?)?['sha256'] !=
@@ -798,6 +798,48 @@ class V3Upload {
                   input['supplement_sha256'] !=
                       originalEvent?['supplement_sha256']),
         );
+        final head = source is String ? await state.read('head:$source') : null;
+        final headEvent = head?['event'];
+        final newerHead =
+            headEvent is Map &&
+            headEvent['event_id'] != originalEvent?['event_id'] &&
+            headEvent['source_revision'] is int &&
+            originalEvent?['source_revision'] is int &&
+            (headEvent['source_revision'] as int) >
+                (originalEvent!['source_revision'] as int);
+        final owed = source is String
+            ? _reuploadOwed[v3SourceKey(source)]
+            : null;
+        final owedFresh =
+            owed != null &&
+            await state.read('reupload_event:${owed.token}') == null;
+        final changedInput = changedBytes || newerHead || owedFresh;
+        if (recovered.disposition == V3BindingDisposition.complete &&
+            !changedInput &&
+            originalEvent != null) {
+          await fence();
+          await v3Atomic(state, (tx) async {
+            final original = await tx.read('batch:$id');
+            if (original == null ||
+                validatedRecoveredReceipt(
+                      original,
+                      await tx.read('binding_recovery:$id'),
+                      id,
+                    ) ==
+                    null) {
+              return;
+            }
+            // This settles only an EXISTING alias of the original event. No
+            // ACK, head, identity or current-binding success is manufactured.
+            await settleEvent(
+              tx,
+              originalEvent,
+              id,
+              'delivered',
+              'binding_recovery:$id',
+            );
+          });
+        }
         if (source is String &&
             (!changedInput ||
                 recovered.disposition == V3BindingDisposition.unresolved)) {
@@ -809,13 +851,13 @@ class V3Upload {
       }
     }
 
-    for (final entry in (await state.entries('quarantined:')).entries) {
+    await for (final entry in v3Entries(state, 'quarantined:')) {
       final id = entry.key.substring('quarantined:'.length);
       await fence();
       await v3Atomic(state, (tx) async {
         final marker = await tx.read(entry.key);
         if (marker == null) return;
-        if (!batches.containsKey('batch:$id')) {
+        if (await tx.read('batch:$id') == null) {
           // I3/I8: orphan legacy markers still supply unresolved membership.
           // The repair tombstone is authoritative even without an active batch.
           await quarantineEntry(
@@ -839,7 +881,7 @@ class V3Upload {
       countedInactive.add(id);
       result['quarantined'] = result['quarantined']! + 1;
     }
-    for (final entry in batches.entries) {
+    await for (final entry in v3Entries(state, 'batch:')) {
       await fence();
       final id = entry.key.substring('batch:'.length), body = entry.value;
       if (body['purpose'] == 'campaign') continue;
@@ -866,8 +908,8 @@ class V3Upload {
           !await v3IsInactive(state, id) &&
           eventAllowed(id)) {
         final source = originalEvent?['source_report_id'];
-        if (inputs.isNotEmpty &&
-            !inputs.any((input) => input['source_report_id'] == source)) {
+        if (inputs.isNotEmpty && inputs.first['source_report_id'] != source) {
+          if (source is String) waitingSources.add(source);
           // A different source's unresolved request cannot put receipt HTTP
           // ahead of this newly saved JSON. Its original obligation remains
           // durable and is recovered below, after fresh sends in THIS run.
@@ -951,9 +993,9 @@ class V3Upload {
     }
     // Definitive session renewal is durable work too. It must not depend on
     // fresh inputs or a mutable head to recover the original event/origin.
-    for (final entry in (await state.entries('renewal:')).entries) {
+    await for (final entry in v3Entries(state, 'renewal:')) {
       final id = entry.key.substring('renewal:'.length);
-      if (batches.containsKey('batch:$id') ||
+      if (await state.read('batch:$id') != null ||
           await v3IsInactive(state, id) ||
           await state.read('ack:$id') != null) {
         continue;
@@ -1639,6 +1681,41 @@ class V3Upload {
   /// Repair legacy receipt/due splits and new tracking work in one scan.
   /// Only rows requiring a change enter a transaction and recheck live state.
   Future<void> _repairReceiptWork() async {
+    if (state is SqlBacked) {
+      for (final id in await sqlV3ReceiptRepairs(state as SqlBacked)) {
+        await fence();
+        await v3Atomic(state, (tx) async {
+          final receipt = await tx.read('receipt:$id'),
+              tracking = await tx.read('tracking:$id');
+          final rows = (tracking?['ack'] as Map?)?['results'];
+          final rejected =
+              rows is List &&
+              rows.length == 1 &&
+              rows.single is Map &&
+              (rows.single as Map)['status'] == 'rejected';
+          final retired =
+              tracking?['purpose'] == 'campaign' ||
+              (receipt?['_head_namespace'] is String &&
+                  (receipt!['_head_namespace'] as String).startsWith(
+                    'campaign:',
+                  )) ||
+              await tx.read('campaign_target_for:$id') != null;
+          if (await v3IsInactive(tx, id) ||
+              _terminalPublished(receipt) ||
+              rejected ||
+              retired) {
+            await tx.remove('receipt_due:$id');
+          } else if (await tx.read('receipt_due:$id') == null) {
+            await tx.write('receipt_due:$id', {
+              'ms':
+                  receipt?['_next_poll_ms'] as int? ??
+                  now().millisecondsSinceEpoch,
+            });
+          }
+        });
+      }
+      return;
+    }
     final receipts = await state.entries('receipt:');
     final tracking = await state.entries('tracking:');
     final due = await state.entries('receipt_due:');
@@ -1797,13 +1874,24 @@ class V3Upload {
     bool Function(String id)? eventAllowed,
   }) async {
     final nowMs = now().millisecondsSinceEpoch;
-    final due = (await state.entries('receipt_due:')).entries.toList()
-      ..sort(
-        (a, b) =>
-            (a.value['ms'] as int? ?? 0).compareTo(b.value['ms'] as int? ?? 0),
+    late final Stream<MapEntry<String, Map<String, Object?>>> due;
+    if (state is SqlBacked) {
+      due = sqlV3ReceiptDueEntries(
+        state as SqlBacked,
+        nowMs: nowMs,
+        freshIds: freshIds,
       );
+    } else {
+      final rows = (await state.entries('receipt_due:')).entries.toList()
+        ..sort(
+          (a, b) => (a.value['ms'] as int? ?? 0).compareTo(
+            b.value['ms'] as int? ?? 0,
+          ),
+        );
+      due = Stream.fromIterable(rows);
+    }
     final fresh = <_ReceiptQuery>[], repolled = <_ReceiptQuery>[];
-    for (final entry in due) {
+    await for (final entry in due) {
       if (fresh.length + repolled.length >= 20) break;
       final id = entry.key.substring('receipt_due:'.length);
       // I10e: do not allocate a receipt request for an unresolved target either.
