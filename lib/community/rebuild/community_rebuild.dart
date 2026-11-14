@@ -1,3 +1,4 @@
+import '../../services/db_failure.dart';
 import '../capture/original_observation_scope.dart';
 import '../v3/normal_observation.dart';
 import '../v3/persistence.dart';
@@ -164,16 +165,74 @@ class RebuildRunOutcome {
   });
 }
 
+enum RebuildBackupFailureKind {
+  storageFull,
+  inUse,
+  readWrite,
+  validation,
+  sourceUnavailable,
+  unknown,
+}
+
+String rebuildBackupFailureMessage(
+  RebuildBackupFailureKind kind,
+) => switch (kind) {
+  RebuildBackupFailureKind.storageFull =>
+    '휴대폰 저장공간이 부족해 백업을 만들지 못했어요. 공간을 확보한 뒤 다시 시도해 주세요.',
+  RebuildBackupFailureKind.inUse =>
+    '다른 작업이 자료를 사용 중이라 백업을 만들지 못했어요. 그 작업이 끝난 뒤 다시 시도해 주세요.',
+  RebuildBackupFailureKind.readWrite =>
+    '신고 내용을 읽거나 백업에 저장하지 못해 시작하지 않았어요. 다시 시도해도 같으면 오류 내용과 함께 문의해 주세요.',
+  RebuildBackupFailureKind.validation =>
+    '백업을 제대로 확인하지 못해 시작하지 않았어요. 기존 자료와 백업은 그대로 두었어요. 다시 시도해도 같으면 오류 내용과 함께 문의해 주세요.',
+  RebuildBackupFailureKind.sourceUnavailable =>
+    '백업할 신고 내용을 확인하지 못해 시작하지 않았어요. 다시 확인해 주세요. 계속 같으면 오류 내용과 함께 문의해 주세요.',
+  RebuildBackupFailureKind.unknown =>
+    '백업을 만들지 못해 다시 불러오기를 시작하지 않았어요. 기존 신고는 그대로예요. 다시 시도해도 같으면 오류 내용과 함께 문의해 주세요.',
+};
+
+String? _storedBackupFailureNotice(Object? error) {
+  if (error is! String || !error.startsWith('backup_failure:')) return null;
+  final name = error.substring('backup_failure:'.length);
+  final kind =
+      RebuildBackupFailureKind.values
+          .where((kind) => kind.name == name)
+          .firstOrNull ??
+      RebuildBackupFailureKind.unknown;
+  return rebuildBackupFailureMessage(kind);
+}
+
 class RebuildBackupResult {
   final bool ok;
   final String? ref;
   final String? check;
   final String? error;
+  final Object? cause;
+  RebuildBackupFailureKind get failureKind {
+    switch (classifyDbFailure(cause ?? error)) {
+      case DbFailureKind.storageFull:
+        return RebuildBackupFailureKind.storageFull;
+      case DbFailureKind.inUse || DbFailureKind.locked:
+        return RebuildBackupFailureKind.inUse;
+      case DbFailureKind.other:
+        break;
+    }
+    if (error == 'backup_missing_or_invalid' || cause is FormatException)
+      return RebuildBackupFailureKind.validation;
+    if (error == 'no_personal_db' ||
+        (cause is StateError &&
+            (cause as StateError).message == 'rebuild_personal_db_changed'))
+      return RebuildBackupFailureKind.sourceUnavailable;
+    if (cause is FileSystemException) return RebuildBackupFailureKind.readWrite;
+    return RebuildBackupFailureKind.unknown;
+  }
+
   const RebuildBackupResult({
     required this.ok,
     this.ref,
     this.check,
     this.error,
+    this.cause,
   });
 }
 
@@ -305,6 +364,7 @@ class CommunityRebuild extends ChangeNotifier {
   String? get notice =>
       _notice ??
       manifestFailure?.message ??
+      _storedBackupFailureNotice(_job?['last_error']) ??
       switch (_job?['last_error']) {
         null => null,
         'interrupted' => '이전 초기화가 중단됐어요. 저장된 자료부터 이어서 진행할 수 있어요.',
@@ -888,9 +948,9 @@ class CommunityRebuild extends ChangeNotifier {
     if (!backup.ok) {
       await _save({
         'state': RebuildStates.failed,
-        'last_error': backup.error ?? 'backup_failed',
+        'last_error': 'backup_failure:${backup.failureKind.name}',
       });
-      _notice = '백업을 만들지 못해 시작하지 않았어요. 저장 공간을 확인해 주세요.';
+      _notice = rebuildBackupFailureMessage(backup.failureKind);
       notifyListeners();
       return;
     }
@@ -1253,7 +1313,7 @@ class CommunityRebuild extends ChangeNotifier {
       try {
         return await backupOverride(runId);
       } catch (e) {
-        return RebuildBackupResult(ok: false, error: '$e');
+        return RebuildBackupResult(ok: false, error: 'backup_failed', cause: e);
       }
     }
     try {
@@ -1302,11 +1362,11 @@ class CommunityRebuild extends ChangeNotifier {
           );
         });
       } catch (e) {
-        return RebuildBackupResult(ok: false, error: 'backup_failed: $e');
+        return RebuildBackupResult(ok: false, error: 'backup_failed', cause: e);
       }
       return RebuildBackupResult(ok: true, ref: dest, check: 'ok');
     } catch (e) {
-      return RebuildBackupResult(ok: false, error: '$e');
+      return RebuildBackupResult(ok: false, error: 'backup_failed', cause: e);
     }
   }
 
