@@ -1,3 +1,8 @@
+## 2026-11-15 — H와 원 관측·event의 상관검사 공유
+
+- bindSelected가 H를 event_bound/sealed_history로 판정하는 기존 journal·hash·binding 비교를 순수 함수로 추출했다. 역사 H 읽기에서도 현재 queue alias를 원 참조로 바꿔치지 않고 같은 원 상관검사를 쓴다.
+- pure 비교와 실제 기존 예약→전송→재개2건 통과·분석0. 정상 상관검사 호출을 제거하면 event_bound 대신 sealed_history가 되어 기존 시험이 실패한다.
+
 ## 2026-11-15 — 4.3 사용 흔적과 frozen 검증 집합 분리
 
 - 계약 optlink-4.3 2414d5c8에 맞춰 실제 cursor·scan·queue·classification 행을 서명/ACK 없이도 사용 흔적으로 읽는다. observedUseTraceRows를 노출하고 이를 empty나 과거 native binding 증명으로 오해하지 않게 구분한다.

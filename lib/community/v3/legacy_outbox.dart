@@ -37,6 +37,26 @@ Map<String, Object?> readLegacyHandoffMetadata(
   return value;
 }
 
+/// Original bindSelected H/observation/event correlation. Readonly history
+/// uses the original H reference, not a current queue alias or a new grant.
+bool legacyHandoffObservationMatches({
+  required Map? observation,
+  required Map event,
+  required Map proof,
+}) =>
+    !(observation == null ||
+        observation['journal_event_id'] != proof['journal_event_id'] ||
+        observation['journal_revision'] != proof['journal_revision'] ||
+        event['source_report_id'] != proof['source_report_id'] ||
+        (event['raw'] as Map?)?['sha256'] != proof['raw_sha256'] ||
+        event['supplement_sha256'] != proof['supplement_sha256'] ||
+        observation['binding'] is! Map ||
+        ![
+          'connection_id',
+          'consent_grant_id',
+          'writer_epoch',
+        ].every((k) => (observation['binding'] as Map)[k] == proof[k]));
+
 /// Original full/compact raw content check. No owner inference, queue/adoption,
 /// signed request manufacture, or mutation of the original journal is made.
 Map<String, Object?>? readLegacyContentEvidence(Map row) {
@@ -1763,19 +1783,11 @@ class LegacyOutbox {
       }
       final proof = h['proof'] as Map;
       final observation = await state.read('observation:${event['event_id']}');
-      final proofMatches =
-          !(observation == null ||
-              observation['journal_event_id'] != proof['journal_event_id'] ||
-              observation['journal_revision'] != proof['journal_revision'] ||
-              event['source_report_id'] != proof['source_report_id'] ||
-              (event['raw'] as Map?)?['sha256'] != proof['raw_sha256'] ||
-              event['supplement_sha256'] != proof['supplement_sha256'] ||
-              observation['binding'] is! Map ||
-              ![
-                'connection_id',
-                'consent_grant_id',
-                'writer_epoch',
-              ].every((k) => (observation['binding'] as Map)[k] == proof[k]));
+      final proofMatches = legacyHandoffObservationMatches(
+        observation: observation,
+        event: event,
+        proof: proof,
+      );
       final updated = {
         ...h,
         'stage': proofMatches ? 'event_bound' : 'sealed_history',
