@@ -41,8 +41,9 @@ abstract interface class AuthTransitionProtectionPort {
     AuthProtectionKind kind,
     String requestId,
   );
-  Future<void> actualProtectedEnd(AuthProtectedGrant grant, String requestId);
-  Future<void> releaseBarrier(AuthProtectedGrant grant, String requestId);
+  Future<T> runActual<T>(AuthProtectedGrant grant, Future<T> Function() start);
+  Future<void> actualProtectedEnd(AuthProtectedGrant grant);
+  Future<void> releaseBarrier(AuthProtectedGrant grant);
 }
 
 enum AuthTransitionKind {
@@ -441,65 +442,70 @@ class AuthTransitionController {
       'protected_observation_only',
     );
     try {
-      if (beforeBegin != null && !await beforeBegin()) {
-        return const AuthTransitionResult(AuthTransitionStatus.cancelled, null);
-      }
-      return await sessionLatch.run(() async {
-        final begun = await _begin(request, admission!, grant);
-        if (begun is AuthTransitionResult) {
+      return await native.runActual(grant, () async {
+        if (beforeBegin != null && !await beforeBegin()) {
+          return const AuthTransitionResult(
+            AuthTransitionStatus.cancelled,
+            null,
+          );
+        }
+        return sessionLatch.run(() async {
+          final begun = await _begin(request, admission!, grant);
+          if (begun is AuthTransitionResult) {
+            _diagnose(
+              request,
+              RuntimeDiagStage.observed,
+              code: begun.status.name,
+              generation: begun.authority?.generation,
+            );
+            if (begun.complete) {
+              _require(
+                _sessionMatches(request.target, await readSession()),
+                'auth_session_mismatch',
+              );
+            }
+            return begun;
+          }
+          final capability = begun as AuthTransitionCapability;
           _diagnose(
             request,
-            RuntimeDiagStage.observed,
-            code: begun.status.name,
-            generation: begun.authority?.generation,
+            RuntimeDiagStage.tBegin,
+            generation: capability.generation,
+            phase: 'transitioning',
           );
-          if (begun.complete) {
+          try {
+            _diagnose(
+              request,
+              RuntimeDiagStage.effectStart,
+              generation: capability.generation,
+            );
+            await runZoned(
+              () => effect(capability),
+              zoneValues: {AuthTransitionCapability._zone: capability},
+            ); // outside tx
+            _diagnose(
+              request,
+              RuntimeDiagStage.effectDone,
+              generation: capability.generation,
+            );
+            final session = await readSession();
             _require(
-              _sessionMatches(request.target, await readSession()),
+              _sessionMatches(request.target, session),
               'auth_session_mismatch',
             );
+            final result = await _finish(capability);
+            _diagnose(
+              request,
+              RuntimeDiagStage.finishCommitted,
+              code: result.status.name,
+              generation: capability.generation,
+              phase: authPhaseName(request.target.phase),
+            );
+            return result;
+          } finally {
+            capability._open = false;
           }
-          return begun;
-        }
-        final capability = begun as AuthTransitionCapability;
-        _diagnose(
-          request,
-          RuntimeDiagStage.tBegin,
-          generation: capability.generation,
-          phase: 'transitioning',
-        );
-        try {
-          _diagnose(
-            request,
-            RuntimeDiagStage.effectStart,
-            generation: capability.generation,
-          );
-          await runZoned(
-            () => effect(capability),
-            zoneValues: {AuthTransitionCapability._zone: capability},
-          ); // outside tx
-          _diagnose(
-            request,
-            RuntimeDiagStage.effectDone,
-            generation: capability.generation,
-          );
-          final session = await readSession();
-          _require(
-            _sessionMatches(request.target, session),
-            'auth_session_mismatch',
-          );
-          final result = await _finish(capability);
-          _diagnose(
-            request,
-            RuntimeDiagStage.finishCommitted,
-            code: result.status.name,
-            generation: capability.generation,
-            phase: authPhaseName(request.target.phase),
-          );
-          return result;
-        } finally {
-          capability._open = false;
-        }
+        });
       });
     } catch (e) {
       _diagnose(
@@ -510,8 +516,8 @@ class AuthTransitionController {
       );
       rethrow;
     } finally {
-      await native.actualProtectedEnd(grant, fence.newId());
-      await native.releaseBarrier(grant, fence.newId());
+      await native.actualProtectedEnd(grant);
+      await native.releaseBarrier(grant);
     }
   }
 
@@ -748,48 +754,51 @@ class AuthTransitionController {
               'protected_observation_only',
             );
             try {
-              return await sessionLatch.run(() async {
-                final row = await fence.readAuthority();
-                _require(
-                  row?.phase == AuthPhase.transitioning &&
-                      row?.pendingOpId == r.operationId &&
-                      row?.row['target_descriptor'] == r.target.descriptor,
-                  'stale_transition',
-                );
-                final c = AuthTransitionCapability._(
-                  this,
-                  r,
-                  row!.generation,
-                  admission!,
-                  grant,
-                );
-                try {
+              return await protection!.runActual(
+                grant,
+                () => sessionLatch.run(() async {
+                  final row = await fence.readAuthority();
                   _require(
-                    _sessionMatches(r.target, await readSession()),
-                    'auth_session_mismatch',
+                    row?.phase == AuthPhase.transitioning &&
+                        row?.pendingOpId == r.operationId &&
+                        row?.row['target_descriptor'] == r.target.descriptor,
+                    'stale_transition',
                   );
-                  await verifyPreparation(c);
-                  _diagnose(
+                  final c = AuthTransitionCapability._(
+                    this,
                     r,
-                    RuntimeDiagStage.sessionVerified,
-                    generation: c.generation,
+                    row!.generation,
+                    admission!,
+                    grant,
                   );
-                  final result = await _finish(c);
-                  _diagnose(
-                    r,
-                    RuntimeDiagStage.finishCommitted,
-                    code: result.status.name,
-                    generation: c.generation,
-                    phase: authPhaseName(r.target.phase),
-                  );
-                  return result;
-                } finally {
-                  c._open = false;
-                }
-              });
+                  try {
+                    _require(
+                      _sessionMatches(r.target, await readSession()),
+                      'auth_session_mismatch',
+                    );
+                    await verifyPreparation(c);
+                    _diagnose(
+                      r,
+                      RuntimeDiagStage.sessionVerified,
+                      generation: c.generation,
+                    );
+                    final result = await _finish(c);
+                    _diagnose(
+                      r,
+                      RuntimeDiagStage.finishCommitted,
+                      code: result.status.name,
+                      generation: c.generation,
+                      phase: authPhaseName(r.target.phase),
+                    );
+                    return result;
+                  } finally {
+                    c._open = false;
+                  }
+                }),
+              );
             } finally {
-              await protection!.actualProtectedEnd(grant, fence.newId());
-              await protection!.releaseBarrier(grant, fence.newId());
+              await protection!.actualProtectedEnd(grant);
+              await protection!.releaseBarrier(grant);
             }
           },
           null,

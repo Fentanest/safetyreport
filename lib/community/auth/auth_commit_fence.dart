@@ -160,9 +160,10 @@ class AuthPermitEntry {
 /// state into native. Null provider and observation/replay never execute SQL.
 abstract interface class AuthNativeWritePort {
   AuthExecutionIdentity get identity;
-  Future<AuthPermitReservation> beginWrite(String requestId);
-  Future<AuthPermitEntry> enterWrite(String permitId, String requestId);
-  Future<void> actualTxnEnd(String permitId, String requestId);
+  Future<AuthPermitReservation> beginWrite();
+  Future<AuthPermitEntry> enterWrite(String permitId);
+  Future<void> actualTxnEnd(String permitId);
+  Future<T> runActual<T>(String permitId, Future<T> Function() start);
 }
 
 class AuthExecutionContext {
@@ -528,9 +529,7 @@ class AuthCommitFence {
     final execution = ticket!.execution;
     final port = execution.port;
     _require(execution.identity.same(port.identity), 'stale_execution');
-    final reserved = await port.beginWrite(
-      newId(),
-    ); // never pass auth generation
+    final reserved = await port.beginWrite(); // never pass auth generation
     _require(
       reserved.granted &&
           !reserved.replayed &&
@@ -538,7 +537,7 @@ class AuthCommitFence {
           reserved.execution.same(execution.identity),
       'write_not_granted',
     );
-    final entered = await port.enterWrite(reserved.permitId, newId());
+    final entered = await port.enterWrite(reserved.permitId);
     _require(
       entered.grant == AuthNativeGrant.firstExecution &&
           !entered.replayed &&
@@ -549,27 +548,30 @@ class AuthCommitFence {
     // Actual Future includes synchronous transaction-open failure. No timeout or
     // unrelated observation may close the permit before this Future settles.
     final actual = Future<T>.sync(
-      () => store.db.transaction((tx) async {
-        final context = AuthWriteContext._(
-          this,
-          tx,
-          execution,
-          reserved.permitId,
-        );
-        try {
-          return await runZoned(() async {
-            await requireAuthInTx(tx, ticket, context);
-            await rules.before?.call(tx, context);
-            final value = await action(tx, context);
-            _require(value != false, 'write_declined');
-            await rules.after?.call(tx, context);
-            await requireAuthInTx(tx, ticket, context);
-            return value;
-          }, zoneValues: {AuthWriteContext._zone: context, _sqlZone: true});
-        } finally {
-          context._open = false;
-        }
-      }, exclusive: true),
+      () => port.runActual<T>(
+        reserved.permitId,
+        () => store.db.transaction((tx) async {
+          final context = AuthWriteContext._(
+            this,
+            tx,
+            execution,
+            reserved.permitId,
+          );
+          try {
+            return await runZoned(() async {
+              await requireAuthInTx(tx, ticket, context);
+              await rules.before?.call(tx, context);
+              final value = await action(tx, context);
+              _require(value != false, 'write_declined');
+              await rules.after?.call(tx, context);
+              await requireAuthInTx(tx, ticket, context);
+              return value;
+            }, zoneValues: {AuthWriteContext._zone: context, _sqlZone: true});
+          } finally {
+            context._open = false;
+          }
+        }, exclusive: true),
+      ),
     );
     try {
       return await actual;
@@ -577,7 +579,7 @@ class AuthCommitFence {
       throw const AuthStorageWait();
     } finally {
       await actual.then<void>((_) {}, onError: (_) {});
-      await port.actualTxnEnd(reserved.permitId, newId());
+      await port.actualTxnEnd(reserved.permitId);
     }
   }
 }

@@ -300,7 +300,7 @@ void main() {
       expect(p.open, 1);
       expect(await f.base.keys, isEmpty);
       p.failClose = false;
-      await p.actualTxnEnd('permit-1', 'cleanup');
+      await p.actualTxnEnd('permit-1');
     },
   );
   test(

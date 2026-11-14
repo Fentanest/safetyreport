@@ -502,6 +502,14 @@ final class ControlV2Transport {
     return result;
   }
 
+  /// Retry only the immutable original consumers. No new nonce/sequence or
+  /// transfer of a pending owner's obligation is possible through this entry.
+  Future<void> retryPendingRequests() async {
+    for (final intent in List<ControlRequestIntent>.of(_pending.values)) {
+      await execute(intent);
+    }
+  }
+
   void _owns(ControlRequestIntent intent) {
     if (!identical(intent._transport, this)) {
       throw const ControlV2ProtocolError('foreign_local_consumer');
