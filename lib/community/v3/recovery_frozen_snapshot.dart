@@ -14,7 +14,14 @@ import 'settlement.dart';
 import 'frozen_read_validation.dart';
 import 'metadata.dart' show compactV3Binding;
 import 'normal_observation.dart';
-import 'legacy_outbox.dart' show readLegacyOwnedMetadata;
+import 'legacy_outbox.dart'
+    show
+        readLegacyOwnedMetadata,
+        readLegacyHandoffMetadata,
+        readLegacyContentEvidence,
+        legacyOriginalOriginKey,
+        legacyOriginalProofMatches,
+        legacyHandoffObservationMatches;
 import 'client.dart' show V3Failure;
 import '../upload/share_upload_service.dart';
 
@@ -301,6 +308,7 @@ class _FrozenInspector {
   final DatabaseExecutor db;
   final RecoveryFrozenSecureReadSet? secure;
   final secureDigests = <String, String>{};
+  final legacyOrigins = <String, bool>{};
   final refs = <String, _Reference>{};
   final bounds = <String, RecoveryFrozenSequenceBound>{};
   final bodies = <_BodyAddress>[];
@@ -442,6 +450,246 @@ class _FrozenInspector {
     }
   }
 
+  Future<bool> legacyHandoffRoot(String origin) async {
+    if (legacyOrigins.containsKey(origin)) return legacyOrigins[origin]!;
+    legacyOrigins[origin] = false;
+    if (!tables.contains('legacy_outbox_handoff') ||
+        !tables.contains('source_journal')) {
+      issue('unsupported_legacy_origin_missing');
+      return false;
+    }
+    final found = await rows('legacy_outbox_handoff', 'origin=?', [origin]);
+    if (found.length != 1) {
+      issue('unsupported_legacy_origin_missing');
+      return false;
+    }
+    try {
+      final preliminary = readLegacyOwnedMetadata(found.single['value']);
+      final proof = (preliminary['proof'] as Map).cast<String, Object?>();
+      final journal = await rows('source_journal', 'event_id=?', [
+        proof['journal_event_id'],
+      ]);
+      if (journal.length != 1) {
+        issue('unsupported_legacy_journal_missing');
+        return false;
+      }
+      final j = journal.single,
+          content = readLegacyContentEvidence(j),
+          owner = proof['owner'];
+      if (owner is! String ||
+          owner.isEmpty ||
+          content == null ||
+          !legacyOriginalProofMatches(
+            owner: owner,
+            row: j,
+            proof: proof,
+            content: content,
+          ) ||
+          legacyOriginalOriginKey(proof) != origin) {
+        issue('legacy_origin_invalid');
+        return false;
+      }
+      final scope = v3StateScope(
+        owner: owner,
+        dataset: j['dataset_key'],
+        local: '${j['local_dataset_id']}',
+      );
+      final item = preliminary['item_id'];
+      if (item is! String || item.isEmpty) {
+        issue('legacy_handoff_invalid');
+        return false;
+      }
+      final h = readLegacyHandoffMetadata(
+        found.single['value'],
+        expectedStorageScope: scope,
+        itemIds: [item],
+      );
+      final queueScope = '$owner/${j['dataset_key']}/${j['local_dataset_id']}';
+      final identity = v3SourceIdentity(
+        sourceId: j['source_report_id'] as String,
+        state: 'ready',
+        rawSha256: content['raw_sha256'],
+        supplementSha256: content['supplement_sha256'],
+      );
+      if (h['origin'] != origin ||
+          h['queue_scope'] != queueScope ||
+          h['identity'] != identity) {
+        issue('legacy_handoff_invalid');
+        return false;
+      }
+      if (tables.contains('legacy_outbox_handoff_items')) {
+        final index = await rows('legacy_outbox_handoff_items', 'origin=?', [
+          origin,
+        ]);
+        if (index.length != 1 ||
+            index.single['item_id'] != item ||
+            index.single['storage_scope'] != scope ||
+            index.single['stage'] != h['stage']) {
+          issue('legacy_index_invalid');
+          return false;
+        }
+      }
+      final view = _FrozenReadState(db, scope, this), eventId = h['event_id'];
+      if (eventId is String) {
+        Map<String, Object?>? body;
+        for (final key in [
+          'batch:$eventId',
+          'qbatch:$eventId',
+          'superseded:$eventId',
+        ]) {
+          final candidate = await view.read(key);
+          if (candidate?['events'] is List) {
+            body = candidate;
+            break;
+          }
+        }
+        final tracking = await view.read('tracking:$eventId');
+        final event = body == null
+            ? (tracking?['event'] as Map?)?.cast<String, Object?>()
+            : v3SingleFrozenEvent(body);
+        final observation = await view.read('observation:$eventId');
+        if (event == null ||
+            event['event_id'] != eventId ||
+            !legacyHandoffObservationMatches(
+              observation: observation,
+              event: event,
+              proof: proof,
+            )) {
+          issue('unsupported_legacy_target_missing');
+          return false;
+        }
+        final binding =
+            body ?? ((tracking?['binding'] as Map?)?.cast<String, Object?>());
+        if ((body ?? tracking)?['account_id'] != owner ||
+            (body ?? tracking)?['dataset_key'] != j['dataset_key'] ||
+            binding == null ||
+            [
+              'connection_id',
+              'consent_grant_id',
+              'writer_epoch',
+            ].any((key) => binding[key] != proof[key])) {
+          issue('legacy_target_scope_invalid');
+          return false;
+        }
+        // Global body/tracking roots validate raw/ACK/receipt and expose the
+        // ORIGINAL signing bytes. This historical H is never a current alias.
+        if (body == null) await trackingRoot(scope, eventId);
+      } else if (h['stage'] == 'event_bound') {
+        issue('legacy_target_invalid');
+        return false;
+      }
+      if (tables.contains('v3_source_queue')) {
+        final q = await rows(
+          'v3_source_queue',
+          'scope=? AND item_id=?',
+          [queueScope, item],
+          columns: [
+            'scope',
+            'item_id',
+            'source_id',
+            'identity',
+            'source_state',
+          ],
+        );
+        if (q.isNotEmpty &&
+            (q.single['source_id'] != j['source_report_id'] ||
+                q.single['identity'] != identity ||
+                q.single['source_state'] != 'ready')) {
+          issue('legacy_queue_invalid');
+          return false;
+        }
+        if (q.isEmpty && eventId == null && h['stage'] == 'reserved') {
+          issue('unsupported_legacy_reservation_missing');
+          return false;
+        }
+      }
+      legacyOrigins[origin] = true;
+      return true;
+    } on V3Failure {
+      issue('unsupported_legacy_format');
+    } on FormatException {
+      issue('legacy_handoff_invalid');
+    } on TypeError {
+      issue('legacy_handoff_invalid');
+    }
+    return false;
+  }
+
+  Future<void> legacyRow(String table, Map<String, Object?> row) async {
+    if (table == 'legacy_outbox_handoff') {
+      final origin = row['origin'];
+      if (origin is String) {
+        await legacyHandoffRoot(origin);
+        return;
+      }
+    } else if (table == 'legacy_outbox_handoff_items') {
+      final origin = row['origin'];
+      if (origin is String) {
+        await legacyHandoffRoot(origin);
+        return;
+      }
+    } else if (table == 'legacy_outbox_history' ||
+        table == 'legacy_outbox_disposition') {
+      try {
+        final value = readLegacyOwnedMetadata(row['value']);
+        if (value['id'] != row['id'] ||
+            value['version'] != row['version'] ||
+            ![
+              'sealed',
+              'waiting',
+              'transferred',
+              'closed_stored',
+              'closed_unsent',
+            ].contains(value['decision'])) {
+          issue('legacy_classification_invalid');
+          return;
+        }
+        final origin = value['origin'];
+        if (origin is String) {
+          if (!await legacyHandoffRoot(origin)) return;
+          final h = (await rows('legacy_outbox_handoff', 'origin=?', [
+            origin,
+          ])).single;
+          final proof = readLegacyOwnedMetadata(h['value'])['proof'] as Map;
+          final descriptor = value['descriptor'];
+          final original = await rows('source_journal', 'event_id=?', [
+            proof['journal_event_id'],
+          ]);
+          final content = original.length == 1
+              ? readLegacyContentEvidence(original.single)
+              : null;
+          // reserve() deliberately stores a descriptor without content hashes;
+          // the original H proof + actual journal supply those facts. Optional
+          // hashes in later projections must still agree; nothing is rewritten.
+          if (descriptor is! Map ||
+              content == null ||
+              ['raw_sha256', 'supplement_sha256'].any(
+                (key) => value.containsKey(key) && value[key] != content[key],
+              ) ||
+              !legacyOriginalProofMatches(
+                owner: proof['owner'] as String,
+                row: descriptor,
+                proof: proof,
+                content: content,
+              )) {
+            issue('legacy_history_origin_invalid');
+          }
+        }
+        return;
+      } on V3Failure {
+        issue('unsupported_legacy_format');
+        return;
+      } on FormatException {
+        issue('legacy_classification_invalid');
+        return;
+      } on TypeError {
+        issue('legacy_classification_invalid');
+        return;
+      }
+    }
+    issue('unsupported_retained_proof');
+  }
+
   Future<void> retainedEvidenceInventory() async {
     // Empty schemas and unsigned scan cursors are not proof. These original
     // request/proof stores ARE proof-bearing, including an orphan on its own.
@@ -469,9 +717,11 @@ class _FrozenInspector {
         );
         if (page.isEmpty) break;
         for (final row in page) {
-          await rows(entry.key, 'rowid=?', [row['rid']]);
+          final actual = await rows(entry.key, 'rowid=?', [row['rid']]);
+          for (final original in actual) {
+            await legacyRow(entry.key, original);
+          }
         }
-        issue('unsupported_retained_proof');
         after = page.last['rid'] as int;
       }
     }

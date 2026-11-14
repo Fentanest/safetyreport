@@ -1,3 +1,9 @@
+## 2026-11-15 — 원 H/proof·이력의 복구 읽기 연결
+
+- 실제 legacy 처리에서 만든 H·index·disposition·history를 원 순수 validator로 연결해 지원한다. 예약이면 event/서명을 만들지 않고, 현재 alias/head가 옮겨가도 원 H 관측과 원 서명 본문을 그대로 비교한다.
+- 예약 projection에 원래 생략된 hash는 검증된 원 H/journal에서 확인하고, 나중 projection에 있는 hash는 같은지 검사한다. 원 행·queue·이력·서명 입력을 바꾸지 않으며 손상된 journal proof는 거절한다.
+- 실제 H 세 형태와 기존 upload/legacy/2만 행 이관 포함132건 통과, 별도 proof 손상1건 통과·분석0. resolution/deferred·v1 ACK/remaining metadata 연결은 계속한다.
+
 ## 2026-11-15 — H와 원 관측·event의 상관검사 공유
 
 - bindSelected가 H를 event_bound/sealed_history로 판정하는 기존 journal·hash·binding 비교를 순수 함수로 추출했다. 역사 H 읽기에서도 현재 queue alias를 원 참조로 바꿔치지 않고 같은 원 상관검사를 쓴다.
