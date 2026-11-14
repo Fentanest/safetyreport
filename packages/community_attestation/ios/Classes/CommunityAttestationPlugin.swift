@@ -4,8 +4,8 @@ import Foundation
 public final class CommunityAttestationPlugin: NSObject, FlutterPlugin {
   // Shared serial boundary; method results are always delivered on main.
   private static let io = DispatchQueue(label: "com.fentanest.community-auth-session", autoreleaseFrequency: .workItem)
-  private var attachment: CampaignControlV2Attachment?
-  private var detached = false
+  private let completionSession = CampaignControlV2Session()
+  private lazy var engineChannel = CampaignControlV2EngineChannel(session:completionSession,provider:Self.control)
   private static var ledger: CampaignLedger?
   private static var store: CampaignDurableStore?
   private static var bootFailure: String?
@@ -22,7 +22,7 @@ public final class CommunityAttestationPlugin: NSObject, FlutterPlugin {
     if let ledger = ledger { return ledger }
     do {
       let store = try CampaignDurableStore(url: privateRoot()); Self.store = store
-      let ledger = try CampaignLedger(saved: store.load(), elapsed: { ccElapsedMilliseconds() }, wall: { Int64(Date().timeIntervalSince1970 * 1000) }, ownerValid: { store.valid() }, persist: { try store.save($0) })
+      let ledger = try CampaignLedger(saved: store.load(), elapsed: { ccElapsedMilliseconds() }, ownerValid: { store.valid() }, persist: { try store.save($0) })
       Self.ledger = ledger; return ledger
     } catch {
       if case CampaignFailure.code(let code) = error { bootFailure = code } else { bootFailure = "Unavailable" }
@@ -37,41 +37,22 @@ public final class CommunityAttestationPlugin: NSObject, FlutterPlugin {
     legacy.setMethodCallHandler { _, result in result(FlutterError(code:"Unsupported",message:nil,details:ccErrorEnvelope(CampaignFailure.code("Unsupported")))) }
     let campaign = FlutterMethodChannel(name: "com.fentanest.mysafetyreport/campaign_control_v2", binaryMessenger: registrar.messenger())
     campaign.setMethodCallHandler { [instance] call, result in
-      guard let args = call.arguments as? [String: Any] else { result(FlutterError(code:"Invalid", message:nil, details:ccErrorEnvelope(CampaignFailure.code("Invalid")))); return }
+      guard let args = call.arguments as? [String: Any] else { result(FlutterError(code:"Invalid", message:nil, details:ccErrorEnvelope(call.method == "finishOwnedScope" ? CampaignFailure.lifecycle("Invalid") : CampaignFailure.code("Invalid")))); return }
       let raw = Row(dictionary:args)
       let input: Row
       // G0 precedes privateRoot, singleton, lock, and file access.
       do {
         // Validate the original NSNumber types before JSON deep-copying. A
         // floating 2.0 must not be normalized into an integer protocol value.
-        try CampaignLedger.validate(call.method,raw)
+        try CampaignControlV2EngineChannel.validate(call.method,raw)
         input = try ccCopy(raw)
       }
       catch { Self.reply(error,result); return }
+      do { try instance.completionSession.enqueue(completion:call.method == "finishOwnedScope") } catch { Self.reply(error,result); return }
       Self.io.async {
         do {
-          guard !instance.detached else { try ccError("Foreign") }
-          let ledger = try Self.control()
-          if instance.attachment == nil { instance.attachment = try ledger.attach() }
-          let value = try ledger.call(call.method,input,attachment:instance.attachment!)
+          let value = try instance.engineChannel.call(call.method,input,queuedCall:true)
           DispatchQueue.main.async { result(value) }
-          // Foreground native maintenance is separate from the committed settle
-          // transaction. It creates no timer/background/WorkManager registration.
-          if let business = value.row("reply"), ["bootstrapDbVerified","requestEvaluation","finishDriverWithoutPlan","releaseStop"].contains(business.s("businessMethod")) {
-            Self.io.async {
-              do { try ledger.foregroundDrain() }
-              catch {
-                if case CampaignFailure.code("CapacityWait") = error {
-                  // Demand remains uncompleted, not scheduled/done. ACK/space or
-                  // the next supported foreground request retries maintenance.
-                  return
-                }
-                // Unexpected maintenance/storage failure fails the process
-                // control boundary; no successful wake/close is manufactured.
-                Self.bootFailure = "Fault"
-              }
-            }
-          }
         } catch { DispatchQueue.main.async { Self.reply(error,result) } }
       }
     }
@@ -83,11 +64,7 @@ public final class CommunityAttestationPlugin: NSObject, FlutterPlugin {
 
   public func detachFromEngine(for registrar: FlutterPluginRegistrar) {
     Self.io.async {
-      self.detached = true
-      self.attachment?.sealAdmission()
-      if let attachment = self.attachment {
-        do { try Self.ledger?.detached(attachment.id) } catch { Self.bootFailure = "Fault" }
-      }
+      do { try self.completionSession.detach() } catch { Self.bootFailure = "Fault" }
     }
     // SessionOperationFence is intentionally untouched.
   }
@@ -101,17 +78,21 @@ public final class CommunityAttestationPlugin: NSObject, FlutterPlugin {
     if call.method == "authLockSessionAcquire", !SessionOperationFence.validId(id) {
       result(FlutterError(code:"Invalid",message:nil,details:nil)); return
     }
+    do { try completionSession.enqueue() } catch { Self.reply(error,result); return }
     Self.io.async {
+      self.completionSession.perform(queuedCall:true) {
       do {
+        if call.method == "authLockSessionAcquire" { try self.completionSession.requireAdmission() }
         let root = try Self.privateRoot()
         let value: Bool
-        if call.method == "authLockSessionAcquire" { value = try SessionOperationFence.acquire(root: root, id: id) }
-        else { try SessionOperationFence.release(root: root, id: id); value = true }
+        if call.method == "authLockSessionAcquire" { value = try SessionOperationFence.acquire(root: root, id: id); if value { self.completionSession.acquired(id) } }
+        else { try SessionOperationFence.release(root: root, id: id); self.completionSession.released(id); value = true }
         DispatchQueue.main.async { result(value) }
       } catch {
         let code: String
         if case SessionOperationFence.Failure.invalid = error { code = "Invalid" } else { code = "Unavailable" }
         DispatchQueue.main.async { result(FlutterError(code: code, message: code, details: nil)) }
+      }
       }
     }
   }
