@@ -865,11 +865,15 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         if (history['local_revoke'] == true) return;
       }
       // 이번 실행에서 새로 로그인한 세션은 공유 설정 진행 중일 수 있어 손대지 않는다.
+      // 시계 오차·같은 실행 내 로그인을 위해 5분 여유를 둔다(늦어도 다음 확인에 정리됨).
       final connectedAt = await _auth.sessionConnectedAt();
       final connected = connectedAt == null
           ? null
           : DateTime.tryParse(connectedAt);
-      if (connected != null && !connected.isBefore(_bornAt)) return;
+      if (connected != null &&
+          !connected.isBefore(_bornAt.subtract(const Duration(minutes: 5)))) {
+        return;
+      }
       await _auth.disconnect();
       await _clearSharingSelectionMarks();
     } catch (_) {

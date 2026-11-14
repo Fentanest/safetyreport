@@ -167,6 +167,8 @@ void main() {
     test(
       'a new device (no G1 evidence) with a revoked account sees the consent screen at once',
       () async {
+        // 새 기기에서 막 로그인한 세션은 정리하지 않는다(D216: 이번 실행의 새 로그인 보호).
+        auth.connectedAt = DateTime.now().toUtc().toIso8601String();
         final gate = makeGate(
           FakeAccountServer(status: () => status(consent: 'revoked')),
         );

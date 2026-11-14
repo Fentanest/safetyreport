@@ -264,6 +264,7 @@ void main() {
     await _configureOfficial();
     expect(await LocalDbService.adoptOwnerIfEmpty('12345'), 'ok');
     auth.setPhase(CommunityAccountPhase.connected);
+    auth.connectedAt = '2026-10-21T01:00:00.000Z'; // 묵은 세션으로 둔다.
     server = FakeAccountServer(
       status: () => statusJson(consentState: 'none', consentPolicy: null),
     );

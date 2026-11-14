@@ -31,12 +31,16 @@ class StubAuthService extends CommunityAuthService {
 
   String? tokenResult = 'test-access-token';
 
-  /// 시험용 세션 확정 시각(새 로그인은 값을 바꾼다).
-  String? connectedAt = '2026-10-21T01:00:00.000Z';
+  /// 시험용 세션 확정 시각. null이면 "지금"(새 로그인)으로 본다 — setPhase로
+  /// 연결하는 시험은 대부분 새 로그인을 뜻한다. 묵은 세션을 뜻할 때만 옛 시각을
+  /// 직접 넣는다(D216 dormant 판정용).
+  String? connectedAt;
 
   @override
-  Future<String?> sessionConnectedAt() async =>
-      state.value.phase == CommunityAccountPhase.disconnected ? null : connectedAt;
+  Future<String?> sessionConnectedAt() async {
+    if (state.value.phase == CommunityAccountPhase.disconnected) return null;
+    return connectedAt ?? DateTime.now().toUtc().toIso8601String();
+  }
 
   void setPhase(CommunityAccountPhase phase, {String name = '테스터'}) {
     state.value = CommunityAuthState(
