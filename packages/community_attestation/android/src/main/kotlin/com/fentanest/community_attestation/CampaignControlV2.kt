@@ -88,6 +88,7 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
     /** Called only while the ledger serial is held. No session lock acquisition. */
     internal class Callback internal constructor(internal val owner:CampaignAttachment,internal val revision:Long,internal val newAttachment:Boolean) {
         internal var provenReadonly=false
+        internal var progressEligible=true
     }
     private val callbacks=linkedSetOf<Callback>()
     internal fun hasUncertainNativeControl():Boolean=callbacks.any {!it.provenReadonly} || attachments.values.any {a ->a.callbacksInFlight!=callbacks.count {it.owner===a}}
@@ -97,11 +98,16 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
         checkAttachment(a);if(a.callbacksInFlight==Int.MAX_VALUE)throw ControlError("Fault")
         a.callbacksInFlight++;Callback(a,ledger.callbackMutationRevision(),newAttachment).also {callbacks.add(it)}
     }
-    internal fun completeCallbackExecution(effect:Callback,observationalResult:Boolean)=ledger.callbackAdmission {
+    internal fun completeCallbackExecution(effect:Callback,observationalResult:Boolean,replayed:Boolean=false)=ledger.callbackAdmission {
         check(effect in callbacks)
+        effect.progressEligible=!replayed
         // The method name alone is never proof. Include admission/attachment and all
         // actual ledger mutations (including expire before the observed method body).
         if(observationalResult && !effect.newAttachment && ledger.callbackMutationRevision()==effect.revision)effect.provenReadonly=true
+    }
+    internal fun classifyFailedCallback(effect:Callback,replayed:Boolean)=synchronized(ledger) {
+        // Error delivery/ref rundown must also work after the store became Fault.
+        if(effect in callbacks)effect.progressEligible=!replayed
     }
     internal fun endCallback(a:CampaignAttachment) {
         val effect=synchronized(ledger){callbacks.firstOrNull {it.owner===a} ?: throw ControlError("Fault")}
@@ -111,15 +117,18 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
         val a=releaseCallbackReference(effect)
         // After the real callback decrement, enqueue on the existing owner serial,
         // outside the ledger monitor. A queued owned finish also performs this collect.
-        try {a.completionSession.submit {
+        try {a.completionSession.submitBookkeeping {
             try {ledger.v2Transaction {ledger.v2Collect()}}catch(_:Exception){ledger.nativeCollectionFault()}
         }}catch(e:java.util.concurrent.RejectedExecutionException) {
             if(!a.closed) {ledger.nativeCollectionFault();throw ControlError("Fault")}
         }
     }
-    internal fun releaseCallbackReference(effect:Callback):CampaignAttachment = synchronized(ledger) {
-        check(callbacks.remove(effect));val a=effect.owner;check(a.callbacksInFlight>0);a.callbacksInFlight--;a
+    internal fun releaseCallbackReference(effect:Callback):CampaignAttachment {
+        val a=synchronized(ledger) {check(callbacks.remove(effect));val owner=effect.owner;check(owner.callbacksInFlight>0);owner.callbacksInFlight--;owner}
+        if(effect.progressEligible)a.completionSession.progressAfterLedger(ledger)
+        return a
     }
+    internal fun progressAfterCommit(rootId:String){attachments[rootId]?.completionSession?.progressAfterLedger(ledger)} // ledger hint only, no session lock
     internal fun closeActualRoot(a:CampaignAttachment,source:CampaignOriginalCompletionSource):Boolean {
         if(source.attachment !== a)throw ControlError("Foreign")
         closeAdmission(a)
@@ -217,6 +226,7 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
         if(ordinal<=state.number("retired"))throw ControlError("Retired")
         if(current!=null) {
             if(canonical(core(current))!=canonical(core(t)))throw ControlError("IntentOwnerMismatch")
+            a.completionSession.noteCachedReply()
             return reply("IssuedMine","ticket" to current)
         }
         if(state.has("unassignedCancel") && !state.getJSONObject("unassignedCancel").flag("acked"))throw ControlError("InvalidTransition")
@@ -244,8 +254,9 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
             if(ordinal>state.number("retired") || state.has("assignedSeq") || matchingRows.isNotEmpty() || state.has("current"))throw ControlError("UnknownDisposition")
             if(phase=="ack" && !cache.flag("acked")) {
                 cache.put("acked",true);write("request_producer","${a.rootId}:$caller",producer)
+                ledger.progressRoot(a.rootId)
                 beforeUnassignedCommitForTest?.invoke(phase)
-            }
+            }else a.completionSession.noteCachedReply()
             return response()
         }
         if(ordinal<=state.number("retired"))throw ControlError("Retired")
@@ -268,7 +279,7 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
     }
     private fun stage(a:CampaignAttachment,args:JSONObject,caller:String,resolve:Boolean):JSONObject {
         val t=args.getJSONObject("ticket");val p=authenticate(a,t,caller);val lane=t.text("lane");val state=p.getJSONObject(lane)
-        if(t.number("intentOrdinal")<=state.number("retired"))return reply("RetiredMine","intentState" to "retired")
+        if(t.number("intentOrdinal")<=state.number("retired")){a.completionSession.noteCachedReply();return reply("RetiredMine","intentState" to "retired")}
         val current=state.optJSONObject("current") ?: return reply("UnknownDisposition","intentState" to "unknown")
         if(!sameTicket(t,current))throw ControlError("IntentOwnerMismatch")
         val id=slot(a.rootId,lane);val head=read("request_head",id);val receipt=read("operation_receipt",id)
@@ -276,6 +287,7 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
         if(owned!=null) {
             if(!resolve && digest(canonical(obj("ticketCore" to core(t),"seq" to owned.getJSONObject("handle").number("seq"),"command" to args.getJSONObject("command"))))!=owned.getJSONObject("handle").text("digest"))throw ControlError("IntentPayloadChanged")
             if(args.number("expectedNext")!=owned.getJSONObject("handle").number("seq"))throw ControlError("Gap")
+            a.completionSession.noteCachedReply()
             return if(receipt!=null)accepted(receipt,true) else reply("PreparedMine","handle" to head!!.getJSONObject("handle"),"accepted" to false)
         }
         if(state.has("assignedSeq"))return reply("UnknownDisposition","intentState" to "unknown")
@@ -306,6 +318,7 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
         val seq=h.number("seq");val ordinal=h.number("intentOrdinal");val id=slot(a.rootId,lane)
         if(h.text("requestId")!="r2:${a.rootId}:${if(lane=="work")"w" else "s"}:$seq")invalid()
         if(ordinal<=state.number("retired")) {
+            a.completionSession.noteCachedReply()
             if(m=="executeRequest")throw ControlError("Retired")
             return reply(if(m=="ackRequest")"AlreadyAcked" else "RetiredMine","intentState" to "retired")
         }
@@ -313,7 +326,7 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
         if(canonical(row.getJSONObject("handle"))!=canonical(h))throw ControlError("IntentOwnerMismatch")
         when(m) {
             "executeRequest","cancelUnaccepted" -> {
-                if(r!=null)return accepted(r,true)
+                if(r!=null){a.completionSession.noteCachedReply();return accepted(r,true)}
                 if(a.admissionClosed && lane=="work" && m!="cancelUnaccepted")throw ControlError("InvalidTransition")
                 val command=row.getJSONObject("command")
                 val active=if(recoveryClosed())recoveryGate ?: throw ControlError("StorageWait") else null
@@ -338,14 +351,16 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
                 if(r==null)throw ControlError("InvalidTransition")
                 val consumption=args.text("consumption")
                 if(r.has("consumption") && r.text("consumption")!=consumption)throw ControlError("IntentOwnerMismatch")
+                if(r.optBoolean("consumed")){a.completionSession.noteCachedReply();return reply("Consumed","accepted" to true)}
                 write("operation_receipt",id,r.put("consumed",true).put("consumption",consumption))
                 return reply("Consumed","accepted" to true)
             }
             "ackRequest" -> {
                 if(r==null || !r.flag("consumed"))throw ControlError("InvalidTransition")
-                if(r.flag("pinned"))return reply("AckDeferred","accepted" to true)
+                if(r.flag("pinned")){a.completionSession.noteCachedReply();return reply("AckDeferred","accepted" to true)}
                 ledger.v2Delete("operation_receipt",id)
                 state.put("retired",ordinal).remove("current");state.remove("assignedSeq");write("request_producer","${a.rootId}:$caller",p)
+                ledger.progressRoot(a.rootId)
                 ledger.v2Collect()
                 beforeAckCommitForTest?.invoke()
                 return reply("Acked","accepted" to true)

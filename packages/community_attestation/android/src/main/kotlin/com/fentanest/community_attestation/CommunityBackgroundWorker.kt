@@ -181,9 +181,12 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
                                     reply.success(codec(value))
                                     if(call.method=="finish") {
                                         val args=call.arguments as Map<*,*>
-                                        report(args["outcome"] as String)
-                                        // The matching completion ACK is sent before engine teardown.
-                                        destroyConfirmed()
+                                        // Native commit is not source receipt. Keep this original
+                                        // engine/result alive until its fixed result is actually ACKed.
+                                        session.whenCompletionResultReceived {main.post {
+                                            report(args["outcome"] as String)
+                                            destroyConfirmed()
+                                        }}
                                     }
                                 }
                             }catch(e:Exception) {

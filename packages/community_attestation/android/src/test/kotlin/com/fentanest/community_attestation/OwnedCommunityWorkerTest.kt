@@ -193,11 +193,13 @@ class OwnedCommunityWorkerTest {
     }
     private class Messenger:BinaryMessenger {
         val handlers=mutableMapOf<String,BinaryMessenger.BinaryMessageHandler>()
+        private val progress=TestCompletionReceiver()
         var replied=false;var lastReplyPrecededDestroy=false
         override fun send(channel:String,message:ByteBuffer?){fail()}
-        override fun send(channel:String,message:ByteBuffer?,callback:BinaryMessenger.BinaryReply?){fail()}
+        override fun send(channel:String,message:ByteBuffer?,callback:BinaryMessenger.BinaryReply?){progress.receive(message,callback)}
         override fun setMessageHandler(channel:String,handler:BinaryMessenger.BinaryMessageHandler?){if(handler==null)handlers.remove(channel)else handlers[channel]=handler}
         @Suppress("UNCHECKED_CAST") fun invoke(channel:String,method:String,args:Map<String,Any?>?):Map<String,Any?> {
+            progress.remember(method,args)
             val input=StandardMethodCodec.INSTANCE.encodeMethodCall(MethodCall(method,args));input.flip();val responses=LinkedBlockingQueue<ByteBuffer>();replied=false
             handlers.getValue(channel).onMessage(input) {reply ->reply!!.flip();replied=true;responses.add(reply)}
             val deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10)
