@@ -18,6 +18,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:app_file_storage/app_file_storage.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
@@ -545,12 +546,43 @@ void main() {
         newRequestId: controlV2NewNonce,
         broker: broker,
       );
-      final directory = await Directory.systemTemp.createTemp('int14-w-');
-      var store = await CommunityStore.open(
-        path: '${directory.path}/community.db',
-        factory: databaseFactoryFfi,
-      );
+      var finishes = 0;
+      final packets = <Map<String, Object?>>[];
+      const channel =
+          MethodChannel('com.fentanest.mysafetyreport/community_work');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'finish') {
+          finishes++;
+          packets.add(Map<String, Object?>.from(call.arguments as Map));
+        }
+        return host.process.command({
+          'op': 'worker.${call.method}',
+          if (call.arguments != null) 'args': call.arguments,
+        });
+      });
+      final directory = await Directory.systemTemp.createTemp('int14-w24-');
+      CommunityStore? store;
       try {
+        await host.process.command({
+          'op': 'new_session',
+          'kind': 'worker',
+          'task': 'community-upload-wake-v3',
+        });
+        broker.observeWorkerReady(
+          (await channel.invokeMapMethod<String, Object?>('ready'))!,
+        );
+        expect(broker.nativeCompletionBinding, isNotNull);
+        expect((await host.snapshot())['rows'], isNull,
+            reason: 'controlGetCount 0: ready initialized no SQLite');
+        final worker = broker.bindWorkerSession(WorkerMode.legacy);
+        expect(worker, isNotNull);
+        final session = worker!;
+        store = await CommunityStore.open(
+          path: '${directory.path}/community.db',
+          factory: databaseFactoryFfi,
+        );
         await store.db.execute(AuthCommitFence.schema);
         await store.db.execute('CREATE TABLE probe(k TEXT PRIMARY KEY)');
         await store.db.insert('auth_authority', {
@@ -562,70 +594,55 @@ void main() {
           'owner_id': 'A',
           'login_instance': 'A-1',
         });
-        // The worker session binds in native memory without any DB get.
-        final created = await host.process.command({
-          'op': 'new_session',
-          'kind': 'worker',
-          'task': 'community-upload-wake-v3',
-        });
-        final current =
-            (created['currentSession'] as Map).cast<String, Object?>();
-        expect(current['kind'], 'worker');
-        final ready = await host.process.command({'op': 'worker.ready'});
-        broker.observeWorkerReady(ready.cast<String, Object?>());
-        expect(broker.nativeCompletionBinding, isNotNull);
-        expect((await host.snapshot())['rows'], isNull,
-            reason: 'controlGetCount 0: ready initialized no SQLite');
-        final worker = broker.bindWorkerSession(WorkerMode.legacy);
-        expect(worker, isNotNull);
-        // The worker engine bootstraps and runs its own owned auth write
-        // through the real product path.
         final bootstrapped = await AuthControlBootstrap(
           client: client,
           broker: broker,
           newId: controlV2NewNonce,
           bootstrapDb: () async {
-            await store.setMeta('db_incarnation', _database);
+            await store!.setMeta('db_incarnation', _database);
             return _database;
           },
         ).run(endCapabilityOnFailure: true);
         expect(bootstrapped.status, ControlBootstrapStatus.ran);
         await writeOnce(client, broker, store, 'w24');
-        final result = await broker.prepareOwnedCompletion(
-          broker.nativeCompletionBinding,
-          worker: worker,
+        // The production sole encoder: worker ready re-observation, the
+        // original source/collector, finishOwnedScope ACK and the exact
+        // workerFinish packet to the real host worker facade.
+        final result = await sendWorkerFinish(
+          channel,
+          session,
+          const OwnedDispatchOutcome('executed'),
+          broker: broker,
         );
-        expect(result.state, OwnedCompletionState.ready, reason: result.reason);
-        final proof = result.proof!;
-        expect(proof.unused, isFalse);
-        // Same proof retried: the transport singleflight/cache keeps one
-        // lifecycle (completionIdChangedOnRetry 0).
-        final firstClose = client.transport.finishOwnedScope(proof);
-        final joinedClose = client.transport.finishOwnedScope(proof);
-        expect(identical(firstClose, joinedClose), isTrue);
-        final ack = await firstClose;
-        expect(ack.completionId, proof.completionId);
+        expect(result, OwnedWorkerFinishState.sent);
+        expect(session.finishSent, isTrue);
+        expect(packets, hasLength(1));
+        expect(packets.single.containsKey('resourcesEnded'), isFalse);
+        expect((packets.single['completion'] as Map)['control'], 'closed');
         expect(Int14Host.intField(await host.snapshot(), 'rootCount'), 0,
             reason: 'golden rootGcCount: 1');
-        // The sealed proof encodes the real worker.finish packet; the actual
-        // host worker facade closes the worker session with it.
-        final packet = proof.workerFinishArgs('executed');
-        final reply = await host.process.command({
-          'op': 'worker.finish',
-          'args': packet,
-        });
-        expect(reply['control'], 'closed');
-        expect(reply['sessionId'], proof.binding.sessionId);
-        expect(reply['completionId'], proof.completionId);
-        // The production sole encoder (sendWorkerFinish) and the real engine
-        // destroy / WM result are the next Dart SHA — the tail of this case
-        // (engineDestroyCount, workResultCount) cannot be completed here.
+        // A second finish reuses the exact packet: one lifecycle.
+        expect(
+          await sendWorkerFinish(
+            channel,
+            worker,
+            const OwnedDispatchOutcome('executed'),
+            broker: broker,
+          ),
+          OwnedWorkerFinishState.sent,
+        );
+        expect(finishes, 1, reason: 'golden completionIdChangedOnRetry: 0');
+        // The real engine destroy and the WM work result belong to the
+        // production worker teardown — no real engine exists in this harness.
         markTestSkipped(
-          'NOT_IMPLEMENTED: production sendWorkerFinish/worker disposal 연결 대기 — '
-          'engineDestroyCount/workResultCount 미관측 (rootGc·동일 ID 재시도·reply tuple은 실측)',
+          'NOT_IMPLEMENTED: production worker/engine teardown 연결 대기 — '
+          'engineDestroyCount/workResultCount 미관측 (sole encoder·rootGc·동일 패킷 재시도·reply tuple은 실측)',
         );
       } finally {
-        if (store.db.isOpen) await CommunityStore.closeForTest(store.path);
+        messenger.setMockMethodCallHandler(channel, null);
+        if (store != null && store.db.isOpen) {
+          await CommunityStore.closeForTest(store.path);
+        }
         await directory.delete(recursive: true);
         AuthControlSharing.unbind();
       }
@@ -748,53 +765,55 @@ void main() {
       // No broker transport is created on purpose: the unused path must
       // prove non-use without any v2 ledger call at all.
       final broker = OwnershipBroker();
+      var finishes = 0;
+      final packets = <Map<String, Object?>>[];
+      const channel =
+          MethodChannel('com.fentanest.mysafetyreport/community_work');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'finish') {
+          finishes++;
+          packets.add(Map<String, Object?>.from(call.arguments as Map));
+        }
+        return host.process.command({
+          'op': 'worker.${call.method}',
+          if (call.arguments != null) 'args': call.arguments,
+        });
+      });
       try {
-        // A worker that never attaches: ready binds the native session in
-        // memory, and the Dart collector proves non-use without any v2 call.
-        final created = await host.process.command({
+        await host.process.command({
           'op': 'new_session',
           'kind': 'worker',
           'task': 'community-upload-wake-v3',
         });
-        expect((created['currentSession'] as Map)['kind'], 'worker');
-        final ready = await host.process.command({'op': 'worker.ready'});
-        broker.observeWorkerReady(ready.cast<String, Object?>());
+        broker.observeWorkerReady(
+          (await channel.invokeMapMethod<String, Object?>('ready'))!,
+        );
         final worker = broker.bindWorkerSession(WorkerMode.legacy);
         expect(worker, isNotNull);
-        final result = await broker.prepareOwnedCompletion(
-          broker.nativeCompletionBinding,
-          worker: worker,
+        final session = worker!;
+        // The production sole encoder proves the unused scope and sends the
+        // exact unused packet without any v2 ledger call.
+        final result = await sendWorkerFinish(
+          channel,
+          session,
+          const OwnedDispatchOutcome('not_eligible'),
+          broker: broker,
         );
-        expect(result.state, OwnedCompletionState.noControlScope);
-        expect(result.proof, isNotNull);
-        expect(result.proof!.unused, isTrue);
-        // No v2 finish call for the unused scope (golden controlRpc 0).
+        expect(result, OwnedWorkerFinishState.sent);
+        expect(session.finishSent, isTrue);
+        expect(packets, hasLength(1));
+        expect(packets.single.containsKey('resourcesEnded'), isFalse);
         expect(
-          wire.methods.where((m) => m == 'finishOwnedScope'),
-          isEmpty,
+          (packets.single['completion'] as Map)['control'],
+          'unused',
         );
         expect(wire.methods, isEmpty, reason: 'golden controlRpcCount: 0');
-        // The private proof encodes the real worker.finish packet; the
-        // actual host worker facade accepts the unused completion.
-        var reply = await host.process.command({
-          'op': 'worker.finish',
-          'args': result.proof!.workerFinishArgs('not_eligible'),
-        });
-        if (reply['code'] == 'CompletionPending') {
-          await host.process.command({'op': 'currentSession'});
-          reply = await host.process.command({
-            'op': 'worker.finish',
-            'args': result.proof!.workerFinishArgs('not_eligible'),
-          });
-        }
-        expect(reply['control'], 'unused');
-        expect(reply['sessionId'], result.proof!.binding.sessionId);
-        expect(reply['completionId'], result.proof!.completionId);
         // Ready performed no get/attach and created no control rows, no
         // roots, no database file (golden controlGet/rootRows 0).
         final snap = await host.snapshot();
-        expect(snap['rows'], isNull,
-            reason: 'golden controlGetCount: 0');
+        expect(snap['rows'], isNull, reason: 'golden controlGetCount: 0');
         expect(Int14Host.intField(snap, 'rootCount'), -1,
             reason: 'golden rootRowsCreated: 0');
         expect(
@@ -804,13 +823,25 @@ void main() {
           isEmpty,
           reason: 'no SQLite file was ever created',
         );
-        // Engine destroy belongs to the production worker disposal wiring
-        // (next Dart SHA) — no real engine exists in this harness.
+        // A second finish sends nothing new: the unused completion is one
+        // lifecycle. Engine destroy belongs to the production worker
+        // teardown — no real engine exists in this harness.
+        expect(
+          await sendWorkerFinish(
+            channel,
+            worker,
+            const OwnedDispatchOutcome('not_eligible'),
+            broker: broker,
+          ),
+          OwnedWorkerFinishState.sent,
+        );
+        expect(finishes, 1);
         markTestSkipped(
-          'NOT_IMPLEMENTED: production worker disposal 연결 대기 — '
-          'engineDestroyCount 미관측 (control 0 계열·unused reply tuple은 실측)',
+          'NOT_IMPLEMENTED: production worker/engine teardown 연결 대기 — '
+          'engineDestroyCount 미관측 (sole encoder·control 0 계열·unused reply tuple은 실측)',
         );
       } finally {
+        messenger.setMockMethodCallHandler(channel, null);
         AuthControlSharing.unbind();
       }
     });
