@@ -220,7 +220,7 @@ void main() {
     ]);
   });
 
-  test('서비스 없는 isolate · 선택 기록 읽기 실패: 연동 안 함으로 보지 않고 의도를 남긴다', () async {
+  test('서비스 없는 isolate · 선택 기록 읽기 실패: 연동 여부를 추정하지 않고 중립 의도만 남긴다', () async {
     await _seed();
     final w = watchShare();
     MaintenanceService.mayQueryWithoutServiceForTest = () async =>
@@ -229,9 +229,15 @@ void main() {
       fetch: _fetch,
       share: PhotoShareGate.of(null),
     );
-    expect(result.sharePendingWithoutService, 2);
-    expect(w.refreshed, isEmpty);
-    expect(w.queued, hasLength(2));
+    // 연동한 폰으로 세지 않는다(추정 금지) — 판정 못 함으로 따로 센다.
+    expect(result.sharePendingWithoutService, 0);
+    expect(result.shareUndetermined, 2);
+    expect(w.refreshed, isEmpty, reason: '관측 발급 0');
+    // 연동과 무관한 중립 재시도 의도만 남는다(다음 동기화가 그때의 판정으로 정한다).
+    expect(w.queued, [
+      '2:${MaintenanceService.photoBackfillRetryReason}',
+      '1:${MaintenanceService.photoBackfillRetryReason}',
+    ]);
   });
 
   test('서비스 없는 isolate: 기본 선택 판정(로컬 기록)으로 연동 안 한 폰을 가린다', () async {

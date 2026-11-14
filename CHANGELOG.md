@@ -4,7 +4,7 @@
 - 원문 보충(`run`·`retry`·`start`·백엔드)과 과태료 재전송 2종은 판정을 필수 인자로 받는다. `SharingUninstalled`와 `WakeResult.noSharing`은 도달할 수 없어 지웠다. start가 보관하는 진입은 저장소·게이트 확인·판정을 한 덩어리로 들고, stop은 셋을 함께 비운다.
 - `run()`은 예외를 삼키지 않는다. lease 해제·다음 조각 예약·진행 보고를 마친 뒤 다시 던진다. 예약·깨우기로 띄운 run의 오류는 Flutter 오류 보고로 낸다. 판정 읽기 실패를 비활성으로 바꾸지 않는다. 재전송은 동의 근거를 읽지 못하면 0/null 대신 `SharingOriginUnavailable`을 던진다(D225).
 - 원문 보충 `enqueue`는 고정한 grant와 저장할 scope를 값으로 대조하고, 발급 트랜잭션 안에서 고정 원본을 다시 대조한다(그 사이 철회되면 쓰기 0). B단계는 개인 저장만 하고, 이번 run에서 고정 grant로 새로 받은 사실을 근거로 enqueue가 공유 이벤트를 한 번 만든다.
-- 사진 채움(`startPhotoBackfill`·`backfillMissing`)은 `PhotoShareGate`가 필수 인자다. 호출부는 그 isolate에 설치된 서비스를 넘긴다. 서비스가 없는 isolate에서는 폰의 선택 기록을 직접 읽는다. 연동 안 한 폰은 공유 흔적 0, 연동한 폰은 재시도 의도만 남긴다. 결과는 정적 값이 아니라 `PhotoBackfillResult`로 돌려준다.
+- 사진 채움(`startPhotoBackfill`·`backfillMissing`)은 `PhotoShareGate`가 필수 인자다. 호출부는 그 isolate에 설치된 서비스를 넘긴다. 서비스가 없는 isolate에서는 폰의 선택 기록을 직접 읽는다. 연동 안 한 폰은 공유 흔적 0, 연동한 폰은 재시도 의도만 남긴다. 선택 기록을 읽지 못하면 어느 쪽으로도 추정하지 않고, 중립 재시도 의도만 남겨 '판정 못 함'으로 따로 센다(D225). 결과는 정적 값이 아니라 `PhotoBackfillResult`로 돌려준다.
 - 문구: "공유 N건 실패(전체 재동기화에서 다시 시도)"를 "공유 N건은 올리지 못했어요. '전체 재동기화'를 누르면 다시 올려요"로 바꿨다. "공유 N건 확인 안 됨"은 없앴다.
 - 호출부 배선: `background_login_check`(예약 작업 isolate 서비스), `main`·업로드 패널(`retry`), `community_wiring`(재전송), `report_provider`·`sync_engine`·`standalone_auto_sync_service`(사진 채움).
 

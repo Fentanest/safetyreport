@@ -9,7 +9,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../community/capture/fine_estimate_resend.dart';
-import '../community/sharing/sharing_assembly.dart' show mayQuerySharingBackground;
+import '../community/sharing/sharing_assembly.dart'
+    show mayQuerySharingBackground;
 import '../community/sharing/sharing_status.dart';
 import 'db_optimize_state.dart';
 import 'local_db_service.dart';
@@ -60,9 +61,7 @@ class MaintenanceJob {
     current: '${j['current'] ?? ''}',
     message: '${j['message'] ?? ''}',
     stage: '${j['stage'] ?? ''}',
-    log: [
-      for (final line in (j['log'] as List? ?? const [])) '$line',
-    ],
+    log: [for (final line in (j['log'] as List? ?? const [])) '$line'],
     finishedAt: '${j['finished_at'] ?? ''}',
   );
 
@@ -88,7 +87,8 @@ sealed class PhotoShareGate {
   const PhotoShareGate();
 
   /// 이 isolate에 설치된 서비스가 있으면 그것으로, 없으면 [PhotoShareWithoutService].
-  factory PhotoShareGate.of(SharingStatusService? installed) => installed == null
+  factory PhotoShareGate.of(SharingStatusService? installed) =>
+      installed == null
       ? const PhotoShareWithoutService()
       : PhotoShareWithService(installed);
 }
@@ -114,6 +114,8 @@ enum _ShareVerdict { active, inactive, unavailable }
 /// - 개인 저장이 끝나면 성공으로 센다. 공유 쪽은 `sharedOk`(갱신됨)/
 ///   `sharedPending`(재시도 의도 기록 — 다음 동기화가 실제로 다시 시도한다)/
 ///   `sharedPendingWithoutService`(서비스 없는 isolate에서 연동한 폰 — 의도 기록)/
+///   `sharedPendingUndetermined`(서비스 없는 isolate에서 선택 기록을 읽지 못함 — 연동 여부를
+///   추정하지 않고 중립 재시도 의도만 남긴다)/
 ///   `sharedFailed`(갱신·의도 기록 모두 실패 — 스스로 다시 시도하지 않는다)/
 ///   `sharedSkipped`(연동 안 함 — 시도하지 않았고 공유 쪽 흔적 0)로 구분된다.
 /// 판정 읽기 실패(unavailable)는 갱신을 시도하지 않고 재시도 의도 기록만 시도한다.
@@ -124,6 +126,7 @@ enum _PhotoFillOutcome {
   sharedOk,
   sharedPending,
   sharedPendingWithoutService,
+  sharedPendingUndetermined,
   sharedFailed,
   sharedSkipped,
 }
@@ -136,6 +139,7 @@ class PhotoBackfillResult {
     this.personalFailed = 0,
     this.shareFailed = 0,
     this.sharePendingWithoutService = 0,
+    this.shareUndetermined = 0,
   });
 
   /// 개인 DB에 촬영 시각을 저장한 신고 수.
@@ -149,6 +153,12 @@ class PhotoBackfillResult {
 
   /// 서비스가 없는 isolate에서 연동한 폰이라 재시도 의도만 남긴 수.
   final int sharePendingWithoutService;
+
+  /// 서비스가 없는 isolate에서 폰의 선택 기록을 읽지 못한 수. 연동 여부를 추정하지
+  /// 않고 중립 재시도 의도만 남겼다(의도 파일은 연동과 무관하게 모든 상세 저장이 쓰는
+  /// 개인 재조회 기록이다 — `SyncEngine.captureAndSaveDetail`의 `recordCaptureIntent`).
+  /// 다음 동기화가 그때의 공유 판정 서비스로 다시 정한다.
+  final int shareUndetermined;
 }
 
 class MaintenanceService {
@@ -292,6 +302,7 @@ class MaintenanceService {
           case _PhotoFillOutcome.sharedOk:
           case _PhotoFillOutcome.sharedPending:
           case _PhotoFillOutcome.sharedPendingWithoutService:
+          case _PhotoFillOutcome.sharedPendingUndetermined:
           case _PhotoFillOutcome.sharedSkipped:
             filled++;
         }
@@ -405,13 +416,15 @@ class MaintenanceService {
       case PhotoShareWithoutService():
         // 서비스가 없는 isolate: 관측을 새로 발급하지 않는다. 폰의 선택 기록을 직접
         // 읽어(로컬만, 206 요청 0) 연동 안 한 폰이면 공유 쪽 흔적을 남기지 않는다.
-        // 읽지 못하면 연동 안 함으로 추정하지 않는다(D225) — 의도만 남긴다.
-        bool selected;
+        // 읽지 못하면 연동한 폰으로도 안 한 폰으로도 추정하지 않는다(D225): 연동과
+        // 무관한 중립 재시도 의도만 남기고 "판정 못 함"으로 따로 센다.
+        final bool selected;
         try {
-          selected = await (mayQueryWithoutServiceForTest ??
-              mayQuerySharingBackground)();
+          selected =
+              await (mayQueryWithoutServiceForTest ??
+                  mayQuerySharingBackground)();
         } catch (_) {
-          selected = true;
+          return _queueRetry(id, _PhotoFillOutcome.sharedPendingUndetermined);
         }
         if (!selected) return _PhotoFillOutcome.sharedSkipped;
         return _queueRetry(id, _PhotoFillOutcome.sharedPendingWithoutService);
@@ -501,7 +514,8 @@ class MaintenanceService {
     Future<String?> Function(String url)? fetch,
     required PhotoShareGate share,
   }) async {
-    var filled = 0, personalFailed = 0, shareFailed = 0, withoutService = 0;
+    var filled = 0, personalFailed = 0, shareFailed = 0;
+    var withoutService = 0, undetermined = 0;
     for (final row in await LocalDbService.pendingPhotoRows(limit: limit)) {
       if (LocalDbService.closeRequested) break;
       switch (await _fillOne(row.id, row.photos, fetch, share: share)) {
@@ -513,6 +527,9 @@ class MaintenanceService {
         case _PhotoFillOutcome.sharedPendingWithoutService:
           filled++;
           withoutService++;
+        case _PhotoFillOutcome.sharedPendingUndetermined:
+          filled++;
+          undetermined++;
         case _PhotoFillOutcome.sharedOk:
         case _PhotoFillOutcome.sharedPending:
         case _PhotoFillOutcome.sharedSkipped:
@@ -524,6 +541,7 @@ class MaintenanceService {
       personalFailed: personalFailed,
       shareFailed: shareFailed,
       sharePendingWithoutService: withoutService,
+      shareUndetermined: undetermined,
     );
   }
 
@@ -544,8 +562,7 @@ class MaintenanceService {
           message: '${optimize['message'] ?? ''}',
           stage: '${optimize['stage'] ?? ''}',
           log: [
-            for (final line in (optimize['log'] as List? ?? const []))
-              '$line',
+            for (final line in (optimize['log'] as List? ?? const [])) '$line',
           ],
           finishedAt: '${optimize['finished_at'] ?? ''}',
         ),
