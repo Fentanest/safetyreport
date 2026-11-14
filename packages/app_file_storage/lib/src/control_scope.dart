@@ -85,8 +85,10 @@ final class _ControlDatabase {
 /// or database format is replaced here. Independently opened connections remain
 /// borrowed and are never force-closed by this scope.
 final class ControlStorageScope {
-  ControlStorageScope._();
-  static ControlStorageScope create() => ControlStorageScope._();
+  ControlStorageScope._(this._onCompletionProgress);
+  static ControlStorageScope create({void Function()? onCompletionProgress}) =>
+      ControlStorageScope._(onCompletionProgress);
+  final void Function()? _onCompletionProgress;
   static ControlStorageScope? get _current =>
       Zone.current[_controlStorageKey] as ControlStorageScope?;
   final Set<Future<void>> _pending = {};
@@ -117,7 +119,18 @@ final class ControlStorageScope {
     return _observe(rawStart);
   }
 
-  Future<T> _observe<T>(Future<T> Function() rawStart, {bool cleanup = false}) {
+  /// Enroll a completion attempt's compatibility finalizer without treating its
+  /// own completion as an external retry trigger. Real token releases still do.
+  Future<T> runCompletionFinalizer<T>(Future<T> Function() rawStart) {
+    _admit();
+    return _observe(rawStart, notifyCompletion: false);
+  }
+
+  Future<T> _observe<T>(
+    Future<T> Function() rawStart, {
+    bool cleanup = false,
+    bool notifyCompletion = true,
+  }) {
     if (_closed) throw const DatabaseStorageBusy();
     if (!cleanup) _admit(continuation: true);
     final done = Completer<void>();
@@ -136,6 +149,7 @@ final class ControlStorageScope {
       _pending.remove(done.future);
       _revision++;
       done.complete();
+      if (!cleanup && notifyCompletion) _onCompletionProgress?.call();
     });
   }
 
@@ -145,7 +159,10 @@ final class ControlStorageScope {
   }
 
   void _released(_Token token) {
-    if (_tokens.remove(token)) _revision++;
+    if (_tokens.remove(token)) {
+      _revision++;
+      _onCompletionProgress?.call();
+    }
   }
 
   void _database(Database db, _Handle? handle, DatabaseFactory? backend) {
@@ -207,6 +224,7 @@ final class ControlStorageScope {
         );
         _databases.remove(database.db);
         _revision++;
+        _onCompletionProgress?.call();
       }
     }
     while (_pending.isNotEmpty) {

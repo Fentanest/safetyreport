@@ -1,3 +1,9 @@
+## 2026-11-15 — 원 worker의 실제 cleanup 진행 뒤 자동 재진입
+
+- 원 session에 listener를 선등록하고 실제 source/manager/cleanup·요청 ACK 진행이 오면 같은 worker finish를 single-flight로 재시도한다. 진행 중 사건은 revision으로 보존하고 다음 시도에 넘기며 타이머·polling·새 작업은 쓰지 않는다.
+- 새 isolate의 메모리 pending 재조회 방어 분기를 제거했다. 실패한 completion finalizer 자체는 재시도 사건으로 세지 않고, 성공한 원 extra-close는 재실행하지 않는다. 실제 manager receipt와 원 proof 검증은 유지한다.
+- 실제 Native rollback 해소·stop 뒤 회복·자기 spin 방지·성공 후 늦은 전송 방지를 포함한 관련71건 통과, 진행 listener 제거 변이2건 검출, 선택 분석0. Native 진행 통지·terminal 결과 전달의 4.6 연결은 별도 후속이다.
+
 ## 2026-11-15 — 원 worker cleanup 해소 뒤 finish 재진입의 실패 회귀
 
 - 실제 Kotlin worker Session/SQLite에서 원 releaseStop의 before-receipt rollback으로 cleanup을 보류하고, 그 뒤 같은 원 intent의 release를 실제 성공시키는 회귀를 추가했다.
