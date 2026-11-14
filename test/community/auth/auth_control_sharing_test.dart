@@ -1,19 +1,36 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/auth/auth_control_adapters.dart';
 import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
 import 'package:safetyreport/community/auth/auth_control_sharing.dart';
+import 'package:safetyreport/community/campaign/control/control_v2_transport.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
-import '../campaign/control/control_harness.dart';
-import '../campaign/control/fake_native.dart';
+import '../../support/control_v2_native_process.dart';
 import 'auth_fence_fixture.dart';
+
+// Counting delegate to the real host: these tests assert that NO native
+// traffic (or no NEW traffic) happens on gated paths. The host is real;
+// the counter only observes.
+class _CountingHost {
+  _CountingHost(this.host);
+  final ControlV2NativeProcess host;
+  final calls = <String>[];
+  Future<Map<Object?, Object?>?> call(
+    String method,
+    Map<String, Object?> args,
+  ) async {
+    calls.add(method);
+    return host.invoke(method, args);
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late FenceFixture fixture;
-  late CH control;
-  late FakeNative native;
+  late ControlV2NativeProcess host;
+  late _CountingHost native;
   var opens = 0, activeChecks = 0;
   setUp(() async {
     OwnershipBroker.resetEngineForTest();
@@ -23,9 +40,15 @@ void main() {
     AuthCommitFenceBindings.sessionTransitions = null;
     fixture = FenceFixture();
     await fixture.open();
-    control = await CH.createUnbound();
-    native = FakeNative(control);
-    AuthControlWiring.invoker = native.invoke;
+    final executable = Platform.environment['SR_CONTROL_V2_HOST'];
+    if (executable == null || !File(executable).existsSync()) {
+      throw StateError(
+        'SR_CONTROL_V2_HOST must name the actual retained Kotlin host',
+      );
+    }
+    host = await ControlV2NativeProcess.start(executable);
+    native = _CountingHost(host);
+    AuthControlWiring.invoker = native.call;
     opens = 0;
     activeChecks = 0;
     registerM1fAuthProduct(
@@ -41,7 +64,7 @@ void main() {
     AuthCommitFenceBindings.productBootstrap = null;
     AuthCommitFenceBindings.businessUnits = null;
     AuthCommitFenceBindings.sessionTransitions = null;
-    await control.dispose();
+    await host.close();
     await fixture.close();
   });
 
@@ -73,6 +96,10 @@ void main() {
   test(
     'chosen auth preparation does not query active sharing and cannot deadlock it',
     () async {
+      // The typed contract requires real v4 UUIDs; the shared seeded
+      // fixture value is only valid for the retired v1 double.
+      final uuid = controlV2NewNonce();
+      await fixture.store.setMeta('db_incarnation', uuid);
       AuthControlSharing.bind(
         service: Object(),
         mayQueryServer: () async => true,

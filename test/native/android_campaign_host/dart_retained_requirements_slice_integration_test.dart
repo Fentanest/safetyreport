@@ -260,6 +260,59 @@ void main() {
   );
 
   test(
+    'receipts do not grow with shared entries: consumed and acked work leaves no rows',
+    () async {
+      // d124's old-ledger receipt pile-up is structurally gone: the typed
+      // transport retires intents on ack and the native host deletes the
+      // receipt rows, with the contract rowLimit as the backstop.
+      expect((await bootstrap()).status, ControlBootstrapStatus.ran);
+      await store!.db.execute(AuthCommitFence.schema);
+      await store!.db.execute('CREATE TABLE probe(k TEXT PRIMARY KEY)');
+      await store!.db.insert('auth_authority', {
+        'id': 1,
+        'format_version': 1,
+        'db_incarnation': _uuid,
+        'auth_generation': 1,
+        'phase': 'stable',
+        'owner_id': 'A',
+        'login_instance': 'A-1',
+      });
+      final units = M1fAuthBusinessUnits(
+        client: client,
+        newId: controlV2NewNonce,
+        broker: broker,
+      );
+      for (var i = 0; i < 20; i++) {
+        await units.withUnit(_uuid, (execution) async {
+          final fence = AuthCommitFence(store: store!, dbUuid: _uuid);
+          final ticket = await fence.captureTicket(
+            readSession: () async => const ExternalAuthSession(
+              ownerId: 'A',
+              loginInstance: 'A-1',
+              usable: true,
+            ),
+            execution: execution,
+          );
+          await fence.withAuthWrite(
+            ticket: ticket,
+            action: (tx, _) async {
+              await tx.insert('probe', {'k': 'k-$i'});
+            },
+          );
+        });
+      }
+      expect(await store!.db.query('probe'), hasLength(20));
+      final rows = await snapshotRows();
+      expect(rows['participant'], 0);
+      expect(rows['permit'], 0);
+      expect(rows['operation_receipt'], 0);
+      expect(rows['request_head'], 0);
+      expect(broker.pendingCleanups, isEmpty);
+      expect(client.transport.pendingCount, 0);
+    },
+  );
+
+  test(
     'a second owner coalesces while the first driver runs',
     () async {
       expect((await bootstrap()).status, ControlBootstrapStatus.ran);
