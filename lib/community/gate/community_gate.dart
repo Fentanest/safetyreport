@@ -723,11 +723,16 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     // 끝까지 가기 전에는 "못 남김"이다(지문을 못 읽거나 의도를 못 남겨도 포함).
     // D210: null은 부재가 아니다 — 계정을 읽지 못하면 조용히 성공하지 않고
     // 보호 쪽(대기)으로 실패한다. 호출자는 예외를 보고 다음 확인에 맡긴다.
+    // 저장소 자체가 없으면 남길 곳이 없어 성공으로 둔다(서버가 정본).
     _consentRecordLost = true;
     final account = await _auth.sessionFingerprint();
-    final store = _store;
-    if (store == null || account == null || account.isEmpty) {
+    if (account == null || account.isEmpty) {
       throw StateError('동의 기록을 남길 수 없습니다.');
+    }
+    final store = _store;
+    if (store == null) {
+      _consentRecordLost = false;
+      return;
     }
     await store.setMeta(_consentRecordPendingKey, account);
     await ConsentHistory(store).acceptedExplicitly(account);
