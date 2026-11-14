@@ -87,7 +87,6 @@ Future<NormalObservation?> readNormalObservation(
   if (rows.isEmpty) return null;
   final row = rows.single;
   if (row['personal_save_state'] != 'saved' ||
-      row['eligible'] != 1 ||
       row['blocked_reason'] != null ||
       row['raw_sha256'] == null ||
       row['raw_fetched_at'] == null ||
@@ -183,7 +182,7 @@ Future<Map<String, Object?>?> normalCompletionReference({
   final journal = await db.rawQuery(
     '''SELECT j.event_id FROM source_journal j WHERE
     $normalJournalScope AND j.event_id=? AND j.source_revision=?
-    AND j.source_report_id=? AND j.personal_save_state='saved' AND j.eligible=1 AND j.blocked_reason IS NULL
+    AND j.source_report_id=? AND j.personal_save_state='saved' AND j.blocked_reason IS NULL
     AND json_extract(j.raw_event_json,'\$.raw.sha256')=?
     AND json_extract(j.raw_event_json,'\$.supplement_sha256')=?''',
     [

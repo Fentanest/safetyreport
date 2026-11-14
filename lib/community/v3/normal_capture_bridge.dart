@@ -93,7 +93,7 @@ class NormalCaptureBridge {
       '''SELECT $normalObservationColumns,
       COALESCE(json_extract(r.value,'\$.retries'),0) retries
       FROM source_journal j LEFT JOIN v3_client_state r ON r.scope=? AND r.key=?||j.event_id
-      WHERE $normalJournalScope AND j.personal_save_state='saved' AND j.eligible=1
+      WHERE $normalJournalScope AND j.personal_save_state='saved'
       AND j.blocked_reason IS NULL AND j.raw_event_json IS NOT NULL
       AND COALESCE(json_extract(r.value,'\$.next_retry_ms'),0)<=?
       AND NOT EXISTS(SELECT 1 FROM source_journal newer WHERE
@@ -292,7 +292,7 @@ class NormalCaptureBridge {
     await _active();
     final rows = await queue.db.rawQuery('''SELECT $normalObservationColumns
       FROM source_journal j WHERE $normalJournalScope
-      AND j.personal_save_state='pending' AND j.eligible=1
+      AND j.personal_save_state='pending'
       AND j.capture_trigger IN ('realtime','rebuild')
       AND j.blocked_reason IS NULL AND j.raw_event_json IS NOT NULL
       AND NOT EXISTS(SELECT 1 FROM source_journal newer WHERE

@@ -1,3 +1,8 @@
+## 2026-11-14 — 정상 raw 대상에 v1 DTO 적격성을 적용하지 않음
+
+- 출시본 v2.7.5의 실시간 raw 경로도 eligible을 보지 않았음을 대조했다. 정상 saved 원문 연결·완료참조·영속잔량에서 v1 DTO eligible 필터를 제거하고 실제 blocked/raw_required/삭제/격리/주인 보호는 유지한다. 서버의 형식·공개 품질 판정은 그대로다.
+- v1 비적격+ready raw가 전송되고 not_public 확정 receipt를 M으로 세며 N/M/K/미확인을 유지하는 시험과 실제 차단7종 전송0, 합계8건 통과. 필터를 되살리는 변이가 값 단언에 걸렸다. v1/v2 호환 재공유 경로의 eligible은 유지한다.
+
 ## 2026-11-14 — 개인 commit의 관측 nonce 기록
 
 - 실제 DB 반례에서 원문·보충값·수집시각·출처가 모두 같은 새 pending은 이전 개인 저장과 구별되지 않았다. 기존 개인 upsert와 재파싱 transaction에 원 event UUID/local dataset witness를 함께 기록하고, exact recovery가 이를 대조하도록 고쳤다.
