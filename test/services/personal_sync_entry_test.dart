@@ -1,4 +1,8 @@
 import 'dart:async';
+import 'package:safetyreport/community/capture/community_capture.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
+import 'package:safetyreport/services/file_storage.dart'
+    show DatabaseStorageBusy;
 import 'package:safetyreport/community/rebuild/community_rebuild.dart';
 import 'package:safetyreport/services/db_optimize.dart';
 import 'package:safetyreport/services/db_optimize_state.dart';
@@ -40,6 +44,15 @@ class _HeldSession implements auth.AuthSessionReader {
         owner: '33333333-3333-4333-8333-333333333333',
         loginInstance: 'hold-login',
       );
+}
+
+class _StartDbFailure extends DatabaseException {
+  _StartDbFailure(this.resultCode) : super('SECRET account/path/SQL');
+  final int resultCode;
+  @override
+  int? getResultCode() => resultCode;
+  @override
+  Object? get result => null;
 }
 
 class _Paths extends PathProviderPlatform {
@@ -194,6 +207,107 @@ void main() {
         "SELECT key FROM sync_meta WHERE key GLOB 'community_capture_commit_v1:*'",
       ),
       isEmpty,
+    );
+  }
+
+  for (final scenario in [
+    (
+      error: CaptureStoreUnavailable('local_capture_scope_unavailable'),
+      code: 'preparation_unverified',
+      kind: 'state',
+      message: '개별 확인을 시작하지 못했어요. 잠시 뒤 다시 시도해 주세요. 대기 중인 신고는 그대로 남아 있어요.',
+    ),
+    (
+      error: StateError('SECRET account/path/SQL'),
+      code: 'unavailable',
+      kind: 'state',
+      message: '개별 확인을 시작하지 못했어요. 잠시 뒤 다시 시도해 주세요. 대기 중인 신고는 그대로 남아 있어요.',
+    ),
+    (
+      error: const AuthFenceWait('auth_session_mismatch'),
+      code: 'auth_session_mismatch',
+      kind: 'other',
+      message: '개별 확인을 시작하지 못했어요. 잠시 뒤 다시 시도해 주세요. 대기 중인 신고는 그대로 남아 있어요.',
+    ),
+    (
+      error: _StartDbFailure(13),
+      code: 'store_unavailable',
+      kind: 'sqlite',
+      message:
+          '휴대폰 저장공간이 부족해 개별 확인을 시작하지 못했어요. 공간을 비운 뒤 다시 시도해 주세요. 대기 중인 신고는 그대로 남아 있어요.',
+    ),
+    (
+      error: _StartDbFailure(5),
+      code: 'StorageWait',
+      kind: 'sqlite',
+      message:
+          '다른 작업이 자료를 사용 중이라 개별 확인을 시작하지 못했어요. 그 작업이 끝난 뒤 다시 시도해 주세요. 대기 중인 신고는 그대로 남아 있어요.',
+    ),
+    (
+      error: const DatabaseStorageBusy(),
+      code: 'StorageWait',
+      kind: 'other',
+      message:
+          '다른 작업이 자료를 사용 중이라 개별 확인을 시작하지 못했어요. 그 작업이 끝난 뒤 다시 시도해 주세요. 대기 중인 신고는 그대로 남아 있어요.',
+    ),
+    (
+      error: _StartDbFailure(10),
+      code: 'store_unavailable',
+      kind: 'sqlite',
+      message:
+          '휴대폰 저장소에서 읽거나 쓰는 중 오류가 났어요. 개별 확인을 시작하지 않았어요. 다시 시도해 주세요. 대기 중인 신고는 그대로 남아 있어요.',
+    ),
+  ]) {
+    test(
+      'actual drain start failure records ${scenario.code}/${scenario.kind} without private details: ${scenario.error.runtimeType}/${scenario.error is DatabaseException ? (scenario.error as DatabaseException).getResultCode() : ''}',
+      () async {
+        final diagnostics = <String>[];
+        final events = <SyncEvent>[];
+        RuntimeDiagnostics.sink = diagnostics.add;
+        final subscription = SyncEngine.events.listen(events.add);
+        addTearDown(() async {
+          RuntimeDiagnostics.sink = null;
+          await subscription.cancel();
+        });
+        SyncEngine.openCommunityStoreForTest = () async => throw scenario.error;
+        await StandalonePendingQueueStore.append([number(ids.first)]);
+        expect(
+          await StandaloneAutoSyncService.drainIfPending(
+            backgroundWorker: true,
+          ),
+          false,
+        );
+        await Future<void>.delayed(Duration.zero);
+        final records = diagnostics
+            .map(
+              (line) =>
+                  jsonDecode(line.substring(RuntimeDiagnostics.tag.length + 1))
+                      as Map,
+            )
+            .where(
+              (row) =>
+                  row['event'] == 'backgroundCheck' && row['stage'] == 'error',
+            );
+        expect(records, hasLength(1));
+        expect(records.single['code'], scenario.code);
+        expect(records.single['error'], scenario.kind);
+        expect(
+          events
+              .where((e) => e.type == SyncEventType.log)
+              .map((e) => e.message),
+          contains(scenario.message),
+        );
+        expect(diagnostics.join(), isNot(contains('SECRET')));
+        expect(events.map((e) => e.message).join(), isNot(contains('SECRET')));
+        expect(
+          StandalonePendingQueueStore.read(
+            await SharedPreferences.getInstance(),
+          ),
+          [number(ids.first)],
+        );
+        expect(details, 0);
+        expect(await store.db.query('source_journal'), isEmpty);
+      },
     );
   }
 
