@@ -24,6 +24,8 @@ import 'legacy_outbox.dart'
         legacyHandoffObservationMatches;
 import 'client.dart' show V3Failure;
 import '../upload/share_upload_service.dart';
+import '../upload/upload_policy.dart' show HistoricalUploadAckProjection;
+import '../capture/raw_ingest.dart' show rawEventContentProjection;
 
 /// NONE of these values approves native recovery. CONTROL must independently
 /// validate authority/pending/exchange, existing key/counter, closed writers
@@ -616,6 +618,116 @@ class _FrozenInspector {
   }
 
   Future<void> legacyRow(String table, Map<String, Object?> row) async {
+    if (table == 'source_journal') {
+      try {
+        HistoricalUploadAckProjection.fromJournal(row);
+        final raw = row['raw_event_json'];
+        if (raw != null) {
+          final original = (jsonDecode(raw as String) as Map);
+          final content = rawEventContentProjection(original);
+          final keys = [
+            (content['raw'] as Map)['sha256'],
+            content['supplement_sha256'],
+            content['client_observation_sha256'],
+          ];
+          if (keys.any(
+            (value) =>
+                value != null &&
+                (value is! String ||
+                    !RegExp(r'^[0-9a-f]{64}$').hasMatch(value)),
+          )) {
+            issue('historical_raw_projection_invalid');
+          }
+        }
+        // This is ONLY the original locally stored projection. In particular,
+        // a v1 DTO ACK does not become JSON receipt, v3 ACK, signature, or M.
+      } on FormatException {
+        issue('historical_ack_invalid');
+      } on TypeError {
+        issue('historical_ack_invalid');
+      }
+      return;
+    }
+    if (table == 'outbox') {
+      final id = row['event_id'], request = row['last_request_id'];
+      if (id is! String ||
+          request is! String ||
+          request.isEmpty ||
+          ![
+            'pending',
+            'in_flight',
+            'retry_wait',
+            'auth_required',
+            'blocked',
+            'dead_letter',
+          ].contains(row['state']) ||
+          row['attempt_count'] is! int ||
+          (row['attempt_count'] as int) < 0) {
+        issue('legacy_request_invalid');
+        return;
+      }
+      final original = await rows('source_journal', 'event_id=?', [id]);
+      if (original.length != 1) {
+        issue('unsupported_legacy_request_origin_missing');
+        return;
+      }
+      unknown++; // immutable original request UNKNOWN, never inferred absent
+      return;
+    }
+    if (table == 'legacy_outbox_resolution') {
+      final origin = row['origin'],
+          sequence = row['seq'],
+          digest = row['digest'];
+      if (origin is! String ||
+          sequence is! int ||
+          sequence < 1 ||
+          row['id'] is! String ||
+          digest is! String ||
+          !RegExp(r'^[0-9a-f]{64}$').hasMatch(digest)) {
+        issue('legacy_resolution_invalid');
+        return;
+      }
+      if (!await legacyHandoffRoot(origin)) return;
+      final current = await rows('legacy_outbox_disposition', 'origin=?', [
+        origin,
+      ]);
+      var referenced = false;
+      for (final projection in current) {
+        final value = readLegacyOwnedMetadata(projection['value']);
+        if (value['resolution_seq'] is int &&
+            (value['resolution_seq'] as int) >= sequence) {
+          referenced = true;
+        }
+      }
+      if (!referenced) issue('unsupported_legacy_resolution_origin_missing');
+      // This is the ORIGINAL consumed-operation projection, not a recreated
+      // resolution request and never a reason to consume/adopt/replay again.
+      return;
+    }
+    if (table == 'legacy_outbox_deferred_scan') {
+      try {
+        final value = readLegacyOwnedMetadata(row['value']);
+        final instance = await rows('meta', 'key=?', ['legacy_db_instance']);
+        if (instance.length != 1 ||
+            value['instance'] != instance.single['value'] ||
+            value['scope'] != row['scope'] ||
+            value['rowid'] != row['physical_id'] ||
+            value['fingerprint'] != row['fingerprint'] ||
+            value['reason'] != 1 ||
+            value['version'] != 1 ||
+            ![1, 2].contains(row['reason']) ||
+            row['next_retry_ms'] is! int) {
+          issue('legacy_deferred_invalid');
+        }
+      } on V3Failure {
+        issue('unsupported_legacy_format');
+      } on FormatException {
+        issue('legacy_deferred_invalid');
+      } on TypeError {
+        issue('legacy_deferred_invalid');
+      }
+      return;
+    }
     if (table == 'legacy_outbox_handoff') {
       final origin = row['origin'];
       if (origin is String) {

@@ -1,3 +1,9 @@
+## 2026-11-15 — 역사 ACK·v1 미확정 요청·resolution/deferred 읽기 지원
+
+- journal ACK는 원 field/compact projection validator로 읽되 전체 v3 ACK·JSON 수신·서명을 만들지 않는다. v1 미확정 outbox는 원 journal과 함께 remoteUnknown으로 보존한다.
+- 소비된 resolution은 H origin과 저장 sequence로 이력만 확인하고 다시 소비하지 않는다. deferred hole도 원 instance/scope/row/fingerprint로 읽으며 retry/cursor를 건드리지 않는다.
+- ACK/outbox 두 반례와 실제 resolution/deferred 두 반례를 실패 고정한 뒤 관련55건 및 실제 legacy읽기5건 통과·분석0. 원 ACK field 검사 제거 변이는 손상 receipt를 coherent로 오판해 실패했다. standalone remaining state 지원은 계속한다.
+
 ## 2026-11-15 — 원 raw compact projection 공유
 
 - compactRawEvent의 기존 raw/supplement/client-observation hash projection을 순수 함수로 추출했다. 정상 ACK 뒤 compaction과 역사 읽기가 같은 field projection을 사용하며 원문이나 성공 기록을 만들어내지 않는다.

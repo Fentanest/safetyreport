@@ -587,6 +587,88 @@ void main() {
   );
 
   test(
+    'readonly snapshot supports real resolution projection without consuming it again',
+    () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      final physical = await seed(1);
+      const oldId = '11111111-1111-4111-8111-111111111114',
+          newId = '11111111-1111-4111-8111-111111111115';
+      final old = await target(1, oldId, inactive: true);
+      final first = await signV3Batch(
+        v3Envelope(
+          session: fixture.issued(overrides: binding),
+          events: [old],
+          sequence: 1,
+          runId: 'old',
+          version: '2.7.5',
+          trigger: 'sync',
+        ),
+        (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
+      );
+      await state.write('qbatch:$oldId', first.body);
+      expect(await legacy.process(physical), 'sealed');
+      final before = (await legacy.disposition(physical))!,
+          h = (await legacy.handoff(store.db, before['origin'] as String))!;
+      final fresh = await target(1, newId, revision: 11);
+      final second = await signV3Batch(
+        v3Envelope(
+          session: fixture.issued(overrides: binding),
+          events: [fresh],
+          sequence: 2,
+          runId: 'new',
+          version: '2.7.5',
+          trigger: 'sync',
+        ),
+        (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
+      );
+      await state.write('batch:$newId', second.body);
+      await repairQuarantined(state, oldId);
+      expect(
+        await legacy.consumeResolution(physical, {
+          'id': 'original-resolution',
+          'seq': 1,
+          'policy_version': 1,
+          'origin': before['origin'],
+          'legacy_id': before['id'],
+          'base_version': before['version'],
+          'handoff_version': h['version'],
+          'generation': h['generation'],
+          'old_event': oldId,
+          'new_event': newId,
+          'repair_ref': 'repair:$oldId',
+        }),
+        true,
+      );
+      final resolutions = await store.db.query('legacy_outbox_resolution'),
+          beforeH = await store.db.query('legacy_outbox_handoff');
+      expect(
+        (await inspectRecoveryFrozenSnapshot(store.db)).disposition,
+        RecoveryFrozenDisposition.remoteUnknown,
+      );
+      expect(await store.db.query('legacy_outbox_resolution'), resolutions);
+      expect(await store.db.query('legacy_outbox_handoff'), beforeH);
+    },
+  );
+  test(
+    'readonly actual deferred scan hole is positive history and inspection never retries or advances it',
+    () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      await seed(1, source: '가' * 6000);
+      await seed(2, missing: true);
+      await legacy.scan();
+      final holes = await store.db.query('legacy_outbox_deferred_scan'),
+          scan = await store.db.query('legacy_outbox_scan');
+      expect(holes, hasLength(1));
+      expect(
+        (await inspectRecoveryFrozenSnapshot(store.db)).disposition,
+        RecoveryFrozenDisposition.coherent,
+      );
+      expect(await store.db.query('legacy_outbox_deferred_scan'), holes);
+      expect(await store.db.query('legacy_outbox_scan'), scan);
+    },
+  );
+
+  test(
     'legacy_handoff_has_one_transmission_owner: two initial callers',
     () async {
       final row = await seed(1);

@@ -696,6 +696,61 @@ void main() {
       expect(result.frozenDigest, before.frozenDigest);
     },
   );
+  test(
+    'old DTO journal ACK is readable local history without inventing v3 body, receipt or signing proof',
+    () async {
+      await db.execute(
+        'CREATE TABLE source_journal(event_id TEXT PRIMARY KEY,ack_status TEXT,receipt_id TEXT,acked_at TEXT,projection_status TEXT,raw_event_json TEXT)',
+      );
+      final row = {
+        'event_id': 'old-journal',
+        'ack_status': 'accepted',
+        'receipt_id': '22222222-2222-4222-8222-222222222222',
+        'acked_at': '2026-10-01T00:00:00Z',
+        'projection_status': 'published',
+        'raw_event_json': null,
+      };
+      await db.insert('source_journal', row);
+      final before = await bytes(), snapshot = await inspect();
+      expect(snapshot.disposition, RecoveryFrozenDisposition.coherent);
+      expect(snapshot.frozenRequestCount, 0);
+      expect(
+        await readRecoveryFrozenSigningPayloads(db, snapshot).toList(),
+        isEmpty,
+      );
+      expect(await bytes(), before);
+      expect((await db.query('source_journal')).single, row);
+      await db.update('source_journal', {'receipt_id': 'broken'});
+      expect((await inspect()).disposition, RecoveryFrozenDisposition.invalid);
+    },
+  );
+  test(
+    'old v1 outbox request remains remoteUnknown with original journal, never definite non-receipt',
+    () async {
+      await db.execute(
+        'CREATE TABLE source_journal(event_id TEXT PRIMARY KEY,ack_status TEXT,receipt_id TEXT,acked_at TEXT,payload_json TEXT)',
+      );
+      await db.execute(
+        'CREATE TABLE outbox(event_id TEXT PRIMARY KEY,state TEXT,attempt_count INTEGER,last_request_id TEXT)',
+      );
+      await db.insert('source_journal', {
+        'event_id': 'old-journal',
+        'payload_json': '{"original":"dto"}',
+      });
+      await db.insert('outbox', {
+        'event_id': 'old-journal',
+        'state': 'in_flight',
+        'attempt_count': 1,
+        'last_request_id': 'original-request',
+      });
+      final before = await bytes(), snapshot = await inspect();
+      expect(snapshot.disposition, RecoveryFrozenDisposition.remoteUnknown);
+      expect(snapshot.frozenRequestCount, 0);
+      expect(snapshot.remoteUnknownCount, 1);
+      expect(await bytes(), before);
+      expect((await db.query('outbox')).single['state'], 'in_flight');
+    },
+  );
   for (final address in [('', ''), ('old-scope', '')]) {
     test(
       'malformed empty state address $address is invalid even below scan lower bound',
