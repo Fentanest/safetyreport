@@ -9,6 +9,8 @@ import 'package:safetyreport/community/v3/wire.dart';
 import 'upload_test.dart' as wire;
 import 'package:safetyreport/community/upload/share_upload_service.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:safetyreport/community/v3/recovery_frozen_snapshot.dart';
 import 'package:safetyreport/community/v3/normal_observation.dart';
 import 'normal_source_fixture.dart';
 
@@ -25,6 +27,21 @@ class _TraceServer extends wire.Api {
   }
 }
 
+class _InvalidProtocolReply extends wire.Api {
+  @override
+  Future<Map<String, Object?>> post(
+    String route,
+    Map<String, Object?> body, {
+    bool compressed = false,
+  }) async {
+    if (!route.endsWith('/receipts')) {
+      sent.add(body);
+      throw const FormatException('response_invalid');
+    }
+    return super.post(route, body, compressed: compressed);
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late NormalSourceFixture fixture;
@@ -33,6 +50,77 @@ void main() {
     await fixture.open();
   });
   tearDown(() async => fixture.close());
+
+  test(
+    'readonly actual normal pipeline keeps capture link and handoff references coherent without HTTP or mutation',
+    () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      await fixture.seed(1);
+      await fixture.observe(1, 'new');
+      await fixture.drainAll();
+      final before = await fixture.store.db.query('v3_client_state'),
+          queue = await fixture.store.db.query('v3_source_queue'),
+          sent = fixture.server.sent.length;
+      final snapshot = await inspectRecoveryFrozenSnapshot(fixture.store.db);
+      expect(
+        snapshot.disposition,
+        RecoveryFrozenDisposition.coherent,
+        reason: snapshot.issues.map((e) => e.code).join(','),
+      );
+      expect(await fixture.store.db.query('v3_client_state'), before);
+      expect(await fixture.store.db.query('v3_source_queue'), queue);
+      expect(fixture.server.sent.length, sent);
+    },
+  );
+
+  test(
+    'readonly actual invalid-response wait preserves exact body and remoteUnknown obligation',
+    () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      await fixture.seed(1);
+      await fixture.observe(1, 'new');
+      fixture.server = _InvalidProtocolReply();
+      await fixture.send(await fixture.collect());
+      expect(fixture.server.sent.length, 1);
+      final before = await fixture.store.db.query('v3_client_state');
+      final snapshot = await inspectRecoveryFrozenSnapshot(fixture.store.db);
+      expect(
+        snapshot.disposition,
+        RecoveryFrozenDisposition.remoteUnknown,
+        reason: snapshot.issues.map((e) => e.code).join(','),
+      );
+      expect(await fixture.store.db.query('v3_client_state'), before);
+      expect(fixture.server.sent.length, 1);
+    },
+  );
+
+  test(
+    'readonly real capture retry preserves known journal obligation when private raw is temporarily absent',
+    () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      await fixture.seed(1);
+      await fixture.observe(1, 'new');
+      await fixture.personal.delete(
+        'report_detail_raw',
+        where: 'ID=?',
+        whereArgs: [fixture.id(1)],
+      );
+      expect(await fixture.bridge.link(), 0);
+      expect(
+        await fixture.state.entries(fixture.bridge.retryPrefix),
+        isNotEmpty,
+      );
+      final before = await fixture.store.db.query('v3_client_state');
+      final snapshot = await inspectRecoveryFrozenSnapshot(fixture.store.db);
+      expect(
+        snapshot.disposition,
+        RecoveryFrozenDisposition.coherent,
+        reason: snapshot.issues.map((e) => e.code).join(','),
+      );
+      expect(fixture.server.sent, isEmpty);
+      expect(await fixture.store.db.query('v3_client_state'), before);
+    },
+  );
 
   test(
     '41: the changed last report is in the NEXT HTTP with its exact new hashes',
@@ -74,7 +162,9 @@ void main() {
       expect(receipt!['_validated'], isTrue);
       expect(receipt['state'], 'published');
       // ignore: avoid_print
-      print('41 phases seed=$seedMs observe=$observeMs drain=$drainMs changed=${phaseClock.elapsedMilliseconds-seedMs-observeMs-drainMs} total=${phaseClock.elapsedMilliseconds}ms');
+      print(
+        '41 phases seed=$seedMs observe=$observeMs drain=$drainMs changed=${phaseClock.elapsedMilliseconds - seedMs - observeMs - drainMs} total=${phaseClock.elapsedMilliseconds}ms',
+      );
     },
   );
 
@@ -510,6 +600,19 @@ void main() {
         (await fixture.state.read('head:${fixture.id(1)}'))!['event'],
         containsPair('event_id', oldId),
       );
+      FlutterSecureStorage.setMockInitialValues({});
+      final frozenRows = await fixture.store.db.query('v3_client_state'),
+          http = server.calls.length;
+      final recoveredSnapshot = await inspectRecoveryFrozenSnapshot(
+        fixture.store.db,
+      );
+      expect(
+        recoveredSnapshot.disposition,
+        RecoveryFrozenDisposition.coherent,
+        reason: recoveredSnapshot.issues.map((e) => e.code).join(','),
+      );
+      expect(await fixture.store.db.query('v3_client_state'), frozenRows);
+      expect(server.calls.length, http);
     },
   );
   for (final cut in ['journal', 'mark']) {

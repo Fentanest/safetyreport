@@ -1,3 +1,9 @@
+## 2026-11-15 — 정상 관측·handoff·guard·C 참조의 읽기 연결
+
+- 실제 normal 저장→JSON ACK 후 capture-link/handoff, protocol wait, quarantine/repair, source retry, binding recovery·late 결과의 원 참조를 검사한다. 정상 원 helper/typed identity를 재사용하며 쓰기·HTTP·새 ACK/서명·현재 alias 채택은 하지 않는다.
+- C 완료 참조와 옛 queue ID가 같이 남는 정상 형태를 고립 queue로 오판하던 검사 결함을 실제 bridge 반례로 수리했다. 알려진 marker와 고립/미지/손상 상태를 구분해 empty로 숨기지 않는다.
+- 실제 source/normal/binding/barrier 묶음85건 표준 concurrency2 통과·분석0. 전체 catalog 조립 및 별도 광역 회귀는 계속한다.
+
 ## 2026-11-15 — 원 binding recovery receipt 검사 공유
 
 - 기존 C 복구의 receipt/event/content 검사 closure를 순수 함수로 추출했다. 정상 재조회·원 결과 확인과 readonly 원문 검사가 같은 함수를 사용하며 unknown을 미수신으로 바꾸지 않는다.
