@@ -153,28 +153,28 @@ void srQuiesceHost() {
 /// app's exit observer: every handle id this helper ever had and the state of each reservation.
 Future<Map<String, Object?>>
 srSelfClose() => _globalHandlerLock.synchronized(() async {
-  srQuiesceHost();
-  final targets = [
-    for (final db in ffiDbs.values)
-      if (!db._srClosed) db,
-  ];
-  final failed = <int>[];
-  final closedNow = await _srCloseTargets(targets, failed);
-  return <String, Object?>{
-    'hostId': srHostId,
-    // P10d: only what is closed; a handle whose close failed is listed apart.
-    'closedIds': [
-      for (final e in ffiDbs.entries)
-        if (e.value._srClosed) e.key,
-    ],
-    'closeFailed': failed,
-    'closedNow': closedNow,
-    'reservations': {
-      for (final e in _srReservations.entries) '${e.key}': e.value.state,
-    },
+    srQuiesceHost();
+    final targets = [
+      for (final db in ffiDbs.values)
+        if (!db._srClosed) db,
+    ];
+    final failed = <int>[];
+    final closedNow = await _srCloseTargets(targets, failed);
+    return <String, Object?>{
+      'hostId': srHostId,
+      // P10d: only what is closed; a handle whose close failed is listed apart.
+      'closedIds': [
+        for (final e in ffiDbs.entries)
+          if (e.value._srClosed) e.key,
+      ],
+      'closeFailed': failed,
+      'closedNow': closedNow,
+      'reservations': {
+        for (final e in _srReservations.entries) '${e.key}': e.value.state,
+      },
     // P11: a scope is terminated only when nothing it owns is still open and nothing runs.
     'scopes': _srScopeEvidence(),
-  };
+    };
 });
 
 Map<String, String> _srScopeEvidence() => {
@@ -1095,8 +1095,9 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
     // A transaction that ended (commit, rollback or SQLite's automatic rollback) has no owner any more.
     if (before != null && now != before) {
       final owner = _srTxnOwner.remove((database.id, before));
-      if (owner != null)
+      if (owner != null) {
         _srScopes[owner]?.transactions.remove((database.id, before));
+      }
     }
     if (scope == null) return;
     if (before == null && now != null) {
@@ -1354,8 +1355,9 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
           scope.transactions.remove(t);
           _srTxnOwner.remove(t);
         });
-        if (db._currentTransactionId == null)
+        if (db._currentTransactionId == null) {
           unawaited(db._runQueuedHandlers());
+        }
       }
       for (final c in scope.cursors.toList()) {
         final db = ffiDbs[c.$1];
