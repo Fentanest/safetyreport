@@ -142,6 +142,64 @@ void main() {
       );
     },
   );
+  for (final retained in ['empty', 'same-scope', 'foreign-scope']) {
+    test(
+      'inactive $retained context cannot stop private save or authorize transmission',
+      () async {
+        await f.store.setMeta(localCaptureOriginMetaKey, jsonEncode(recorded));
+        if (retained == 'empty') {
+          await f.store.db.delete('context');
+        } else if (retained == 'foreign-scope') {
+          await f.store.setContext({
+            ...f.context,
+            'dataset_key': 'foreign-dataset',
+          });
+        }
+        await f.store.deactivateContext('gate:needs_foreground');
+        final inactive = (await f.store.context())!;
+        expect(inactive['state'], 'inactive');
+        expect(
+          inactive['dataset_key'],
+          retained == 'empty'
+              ? isNull
+              : retained == 'foreign-scope'
+              ? 'foreign-dataset'
+              : recorded['dataset_key'],
+        );
+        final fixed = await origin();
+        final result = await save(fixed);
+        expect(result.rawReady, true);
+        expect(await f.personal.query('reports'), hasLength(1));
+        expect(await f.personal.query('report_detail_raw'), hasLength(1));
+        final journals = await f.store.db.query('source_journal');
+        if (retained == 'foreign-scope') {
+          expect(fixed.hasKnownGrant, false);
+          expect(journals, isEmpty);
+        } else {
+          expect(fixed.hasKnownGrant, true);
+          expect(journals.single['personal_save_state'], 'saved');
+          expect(journals.single['consent_grant_id'], recorded['grant_id']);
+        }
+        expect(await f.store.db.query('outbox'), isEmpty);
+        expect(await f.store.db.query('v3_source_queue'), isEmpty);
+        expect(server, 0);
+      },
+    );
+  }
+  test(
+    'active context identity mismatch still rejects a draft before private save',
+    () async {
+      await f.store.setMeta(localCaptureOriginMetaKey, jsonEncode(recorded));
+      await f.store.setContext({
+        ...f.context,
+        'dataset_key': 'foreign-dataset',
+      });
+      await expectLater(origin(), throwsA(isA<CaptureStoreUnavailable>()));
+      expect(await f.personal.query('reports'), isEmpty);
+      expect(await f.store.db.query('source_journal'), isEmpty);
+      expect(server, 0);
+    },
+  );
   test(
     'mid-response consent cannot relabel the original scope-less response',
     () async {

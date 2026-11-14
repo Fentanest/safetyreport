@@ -148,12 +148,19 @@ class UploadScope {
       final rows = await tx.query('context', where: 'id=1');
       if (rows.isNotEmpty) {
         final context = rows.single;
-        if (context['dataset_key'] != origin.datasetKey ||
-            context['contributor_fingerprint'] !=
-                origin.contributorFingerprint) {
+        // A failed fresh gate can create an inactive row with no binding.
+        // That is not a conflicting account and cannot stop personal saving.
+        // deactivateContext also retains old non-null fields: a contradictory
+        // retained binding is held for sharing, never adopted as a new origin.
+        final inactive = context['state'] == 'inactive';
+        bool differs(String key, Object? expected) =>
+            (!inactive || context[key] != null) && context[key] != expected;
+        if (differs('dataset_key', origin.datasetKey) ||
+            differs('contributor_fingerprint', origin.contributorFingerprint)) {
+          if (inactive) throw const LocalDraftRevoked('context_mismatch');
           throw const UploadScopeChanged();
         }
-        if (context['consent_grant_id'] != origin.consentGrantId) {
+        if (differs('consent_grant_id', origin.consentGrantId)) {
           throw const LocalDraftRevoked();
         }
       }
