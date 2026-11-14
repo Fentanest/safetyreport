@@ -1,0 +1,137 @@
+{
+  "contractVersion": 2,
+  "revision": 5,
+  "owner": "na_dart_storage_bridge",
+  "consumers": [
+    "ga_kotlin",
+    "da_swift"
+  ],
+  "scopeIdentity": [
+    "processEpoch",
+    "rootId",
+    "generation",
+    "scopeKind",
+    "operationId"
+  ],
+  "domains": [
+    "campaign",
+    "personalStorage",
+    "communityStorage",
+    "http",
+    "nativeEffects",
+    "inbox"
+  ],
+  "android": {
+    "facade": "com.fentanest.app_file_storage.ControlResourceObservationPort",
+    "newFile": "packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/ControlResourceObservationPort.kt",
+    "readHooks": [
+      "DatabaseBridge.holders(owner)",
+      "DatabaseCoordinator reservations/borrow/activity",
+      "PrivateFiles/ManagedFiles actual activity",
+      "raw worker actual completion/exit"
+    ]
+  },
+  "ios": {
+    "facade": "sr_control_resource_observe / sr_control_resource_seal",
+    "newFiles": [
+      "packages/app_file_storage/ios/Classes/ControlResourceObservationPort.h",
+      "packages/app_file_storage/ios/Classes/ControlResourceObservationPort.m"
+    ],
+    "readHooks": [
+      "S1 live owner/connection/borrow leases",
+      "Darwin actual worker completion/observed exit",
+      "private-file actual activity"
+    ],
+    "backgroundScheduling": "unsupported_unchanged",
+    "abiHeader": "resource_observation_port.h"
+  },
+  "functions": [
+    {
+      "name": "bindRoot",
+      "caller": "native attachment before any Dart I/O",
+      "args": [
+        "scopeIdentity",
+        "storageEngineOwner",
+        "registeredObservationOwners"
+      ],
+      "result": "coverage per domain; no caller-provided counts"
+    },
+    {
+      "name": "bindOperation",
+      "caller": "native allocation/claim -> same original consumer",
+      "args": [
+        "scopeIdentity",
+        "operationCapability",
+        "consumerOwner",
+        "resourceId",
+        "parentOperationId"
+      ],
+      "result": "native operation binding; nativeBodyLatch=neverStarted"
+    },
+    {
+      "name": "beginActivity",
+      "caller": "actual storage/HTTP/native/inbox owner before invocation",
+      "args": [
+        "scopeIdentity",
+        "observationOwnerCapability",
+        "activityKind"
+      ],
+      "result": "opaque activity token; increments authoritative owner registry"
+    },
+    {
+      "name": "endActivity",
+      "caller": "original observation owner after raw Future/close/observed exit settles",
+      "args": [
+        "activityToken",
+        "observationOwnerCapability",
+        "ownerEvent"
+      ],
+      "result": "native token retirement once; no counts accepted from closeRoot caller"
+    },
+    {
+      "name": "seal",
+      "caller": "native scope finalizer",
+      "args": [
+        "scopeIdentity"
+      ],
+      "result": "native admission fence/revision; forbid new activity except finalizers"
+    },
+    {
+      "name": "snapshot",
+      "caller": "native proof verifier",
+      "args": [
+        "scopeIdentity"
+      ],
+      "result": "resourceSnapshotReply native domain observations; no inferred zero"
+    },
+    {
+      "name": "verifyCurrent",
+      "caller": "endUnitWithOutcome/closeRoot under native serial boundary",
+      "args": [
+        "scopeIdentity",
+        "observationReceipt"
+      ],
+      "result": "MAC/scope/revision/current owner registry validation; false on unknown/failed/not_ready"
+    }
+  ],
+  "trustedOwnerEvents": [
+    "raw_future_settled",
+    "cancel_confirmed",
+    "storage_close_confirmed",
+    "borrow_released",
+    "worker_exit_observed",
+    "inbox_callback_settled"
+  ],
+  "forbiddenEvidence": [
+    "finishWorkerAfterDbClose returned",
+    "engine destroyed",
+    "WorkManager success",
+    "proof caller says closed",
+    "timeout wrapper settled",
+    "campaign counter alone",
+    "missing owner treated zero"
+  ],
+  "notReadyPolicy": "integration blocker, not an alternative final implementation; no new operation grants until required owner coverage is ready; genuine unknown live roots remain cleanupOnly; normal supported paths require actual owner proof and bounded repeated-root tests",
+  "signingOwner": "community_attestation native verifier mints ro2 from verified app_file_storage snapshot; storage port never trusts closeRoot DTO",
+  "unknownCounters": "explicit null, never default0"
+}
