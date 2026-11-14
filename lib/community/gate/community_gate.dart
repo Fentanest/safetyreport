@@ -1,5 +1,6 @@
 import 'status_read_cache.dart';
 import 'access_evidence.dart';
+import '../sharing/sharing_assembly.dart';
 import '../capture/latest_uploads.dart';
 import '../../services/app_storage_scope.dart';
 import '../upload/community_schedule.dart' as schedule;
@@ -96,6 +97,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     String Function()? projectNamespace,
     Future<String> Function(String? kakaoId)? checkDataOwner,
     Future<CommunityGateLinkResult> Function()? serverGate,
+    Future<bool> Function()? mayQuerySharingOverride,
   }) : _config = config ?? CommunityAuthConfig.fromEnvironment,
        _authOverride = auth,
        _store = store,
@@ -116,7 +118,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
        _platformNameOverride = platformName,
        _projectNamespaceOverride = projectNamespace,
        _checkDataOwnerOverride = checkDataOwner,
-       _serverGateOverride = serverGate {
+       _serverGateOverride = serverGate,
+       _mayQuerySharingOverride = mayQuerySharingOverride {
     unawaited(OwnershipSupportExport().cleanup().catchError((_) {}));
     _observedDatasetGeneration = _datasetGeneration?.call();
     _observedAppMode = this.appMode;
@@ -172,6 +175,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   final Future<CommunityGateLinkResult> Function()? _serverGateOverride;
+  final Future<bool> Function()? _mayQuerySharingOverride;
   int _lastServerLock = 0;
   bool _clientWaiting = false;
   Future<void> _clientRefused() async {
@@ -245,11 +249,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       return false;
     }
     if (canEnter) return true;
-    if (!canBrowse) return false;
+    // 개인 사용은 로컬 판정(공식 계정·주인·DB 범위). 서버 동의·세션과 무관하다.
     try {
-      return await _prepareLocalUse(
-        consentDenied: _state.state == 'consent_required',
-      );
+      return await refreshPersonal();
     } catch (_) {
       return false;
     }
@@ -322,6 +324,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       _state.state,
       _state.canEnter,
       _localAllowed,
+      _personalAllowed,
+      _personalStatus.name,
       nextCloudAttempt?.toIso8601String(),
       _state.reasons,
       _passedMode,
@@ -441,10 +445,49 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   // Local use during outages is limited to the last verified owner and seven days.
   bool _localAllowed = false;
   String? _hardLocalBlock;
+
+  /// 개인 사용 허용(공식 계정·로컬 주인·DB 범위 — 서버 동의·세션과 무관).
+  /// 서버 확인·공유 상태와 별도로 로컬 판정만으로 갱신한다.
+  bool _personalAllowed = false;
+  PersonalAccessStatus _personalStatus = PersonalAccessStatus.locked;
+
+  bool get personalAllowed => _personalAllowed;
+  PersonalAccessStatus get personalStatus => _personalStatus;
+  String get personalMessage => personalAccessMessage(_personalStatus);
+
+  /// 개인 접근을 로컬 판정으로 갱신한다(네트워크 0). 실패하면 허용하지 않는다.
+  Future<bool> refreshPersonal() async {
+    try {
+      final result = await checkPersonalAccess(
+        officialAccountId: () async => _officialAccountId?.call(),
+      );
+      _personalAllowed = result.allowed;
+      _personalStatus = result.status;
+    } catch (_) {
+      _personalAllowed = false;
+    }
+    _notifyIfChanged();
+    return _personalAllowed;
+  }
+
+  /// 공유를 위해 서버(206)를 물어도 되는가. 선택·과거 동의 기록이 없으면 false —
+  /// 미선택 폰의 206 요청·공유 worker 예약·native 제어 시작을 막는다.
+  Future<bool> mayQuerySharing() async {
+    final override = _mayQuerySharingOverride;
+    if (override != null) return override();
+    return SharingStatusService(
+      priorConsentEvidence: () => sharingConsentEvidence(
+        store: _store,
+        dbOwner: LocalDbService.dbOwner,
+        sessionFingerprint: () => _auth.sessionFingerprint(),
+      ),
+    ).mayQueryServer();
+  }
+
   bool get canBrowse =>
       !UpdateRequirement.isLocked &&
       ClientNotice.current.value?['level'] != 'required' &&
-      (canEnter || _localAllowed);
+      (canEnter || _personalAllowed);
   bool _localGraceExpired = false;
   bool get localGraceExpired => _localGraceExpired;
   bool get rateLimited => CloudAvailability.shared?.rateLimited ?? false;
@@ -960,6 +1003,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   /// 로컬 철회·로그아웃·401/403 수신 뒤 status 를 다시 받기 전까지 진입 불가.
   void invalidate(String reason) {
     StatusReadCache.shared.invalidate();
+    _personalAllowed = false;
     if (reason == 'writer_superseded' || reason == 'connection_superseded') {
       _invalidated = true;
       _setWriterSuperseded(true);
@@ -1371,6 +1415,20 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       return _state;
     }
     if (_changingOfficialAccount) return _state;
+    // 개인 접근은 로컬 판정(네트워크 0). 공유를 선택하지 않은 폰은 서버 상태·
+    // 정책·진단을 묻지 않는다 — 206 요청·공유 worker 예약·native 제어 시작 금지.
+    await refreshPersonal();
+    if (!await mayQuerySharing()) {
+      _invalidated = true;
+      _lastStatus = null;
+      _verifiedAt = null;
+      _notice = null;
+      _apply(const GateState(state: 'sharing_unselected', canEnter: false));
+      await _deactivate('sharing_unselected');
+      _checked = true;
+      _notifyIfChanged();
+      return _state;
+    }
     if (!silent) {
       _checking = true;
       _notifyIfChanged();

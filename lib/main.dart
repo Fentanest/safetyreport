@@ -42,7 +42,6 @@ import 'screens/rebuild_prepare_failure_screen.dart';
 import 'screens/official_account_start_screen.dart';
 import 'screens/notifications_screen.dart';
 import 'screens/permission_screen.dart';
-import 'screens/community_onboarding_screen.dart';
 import 'screens/community_rebuild_screen.dart';
 import 'models/app_mode.dart';
 import 'models/app_theme_mode.dart';
@@ -62,6 +61,7 @@ import 'services/server_connection_service.dart';
 import 'community/community_store.dart';
 import 'community/community_wiring.dart';
 import 'community/gate/community_gate.dart';
+import 'community/sharing/sharing_assembly.dart';
 import 'community/gate/first_run_mode.dart';
 import 'community/update_requirement.dart';
 import 'services/app_version.dart';
@@ -256,6 +256,14 @@ Future<void> _mainWithoutWorkLog() async {
   LocalDbService.onDatabaseReplaced = reportProvider.reevaluateDbOptimize;
   if (communityStore != null) {
     CommunityWiring.wire(communityGate: gate, store: communityStore);
+    // 공유 상태 조립(FLOW): gate의 새 판정을 서버 확인으로 잇는다.
+    // 전송·제어 갈래는 조립된 서비스를 읽기만 한다.
+    SharingScope.install(
+      assembleSharingStatus(
+        requireFreshSharing: () => gate.requireFresh(),
+        store: communityStore,
+      ),
+    );
     // 앱 시작: 사용자 조치 알림 판단(8절)과 진행 보고 start(4-1, 연결이 있고 중지·잠금이 아닐 때만 보낸다).
     unawaited(BackfillProgress.report(communityStore, start: true));
   }
@@ -599,21 +607,15 @@ class _SafetyReportAppState extends State<SafetyReportApp>
         initialNotice: gate.notice ?? LocalDbService.officialResetMessage,
       );
     }
-    if (!gate.canBrowse) {
-      return CommunityOnboardingScreen(
-        gate: gate,
-        // 없으면 동의를 저장하지 못한다("커뮤니티 서버 설정이 없어 동의를 저장할 수 없습니다", 2026-09-27 dev 빌드에서 발견)
-        accountClient: gate.accountClient,
-        onReportsWiped: provider.refreshAll,
-        clientServer:
-            provider.appMode == AppMode.server && serverVersion?.isOk == true
-            ? (baseUrl: provider.baseUrl, apiKey: provider.apiKey)
-            : null,
-        onNext: () async {
-          await gate.requireFresh();
-        },
-        onBackToModeSelection: !provider.isConfigured
-            ? () => setState(() => _initialModeChoice = null)
+    if (!gate.canBrowse && provider.isConfigured) {
+      // 개인 접근이 막혔다(공식 계정·주인·DB 범위). 공유 동의 화면으로 가두지 않고
+      // 공식 로그인·주인 확인부터 다시 한다. 서버 동의·세션 문제는 공유만 제한한다.
+      return SetupScreen(
+        key: const ValueKey('personal-access-recovery'),
+        initialMode: AppMode.standalone,
+        accountRecovery: true,
+        initialNotice: gate.personalMessage.isNotEmpty
+            ? gate.personalMessage
             : null,
       );
     }
@@ -917,7 +919,8 @@ class _PostGateFlowState extends State<_PostGateFlow> {
   Future<void> _startVerifiedServices() async {
     final gate = context.read<CommunityGate>();
     await gate.persistForBackground();
-    if (mounted && gate.canEnter) {
+    // 개인 접근이면 시작한다(공유 시작은 onGatePassed 안에서 따로 판단).
+    if (mounted && gate.canBrowse) {
       await context.read<ReportProvider>().onGatePassed();
     }
   }

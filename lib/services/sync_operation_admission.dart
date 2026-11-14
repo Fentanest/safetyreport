@@ -302,6 +302,45 @@ class SyncOperationAdmission {
     bool Function()? stopRequested,
     Future<void> Function()? validateScope,
     void Function()? onProgress,
+  }) => _run(
+    body,
+    busy,
+    personalOnly: false,
+    openStore: openStore,
+    stopRequested: stopRequested,
+    validateScope: validateScope,
+    onProgress: onProgress,
+  );
+
+  /// 개인 수집·저장용 입장. 공유 서버의 명시적 거부(`access_explicit_denial_v1`)는
+  /// 개인 작업을 거절하지 않는다(서버 세션·동의·공유 정지는 공유만 제한).
+  /// 개인 작업의 중복 실행·DB 범위·공식 계정 변경 방지는 그대로 둔다.
+  /// 소유권 확인(확정된 중복 차단)은 양쪽에 둔다 — 서버에 묻지 않고 로컬 판정만 쓴다.
+  static Future<T> runPersonal<T>(
+    Future<T> Function() body,
+    T busy, {
+    Future<CommunityStore> Function()? openStore,
+    bool Function()? stopRequested,
+    Future<void> Function()? validateScope,
+    void Function()? onProgress,
+  }) => _run(
+    body,
+    busy,
+    personalOnly: true,
+    openStore: openStore,
+    stopRequested: stopRequested,
+    validateScope: validateScope,
+    onProgress: onProgress,
+  );
+
+  static Future<T> _run<T>(
+    Future<T> Function() body,
+    T busy, {
+    required bool personalOnly,
+    Future<CommunityStore> Function()? openStore,
+    bool Function()? stopRequested,
+    Future<void> Function()? validateScope,
+    void Function()? onProgress,
   }) async {
     if (_owner != null) {
       if (identical(Zone.current[_ownerKey], _owner)) {
@@ -321,7 +360,8 @@ class SyncOperationAdmission {
     try {
       store = await (openStore?.call() ?? CommunityStore.open());
       owner.store = store;
-      if (await store.meta('access_explicit_denial_v1') != null) {
+      if (!personalOnly &&
+          await store.meta('access_explicit_denial_v1') != null) {
         throw const SyncAdmissionDenied(SyncAdmissionReason.communityBlocked);
       }
       if (await _ownershipBlocked(store)) {

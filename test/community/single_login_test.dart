@@ -154,6 +154,7 @@ void main() {
   Future<void> passGateAndPermissions(WidgetTester tester) async {
     gate.setEnter(true);
     await tester.pumpAndSettle();
+    // 게이트와 무관하게 권한 화면이 먼저 나온다(개인 흐름은 공유 동의를 거치지 않는다).
     expect(find.byType(PermissionScreen), findsOneWidget);
     final later = find.widgetWithText(FilledButton, '나중에 설정하기');
     await tester.ensureVisible(later);
@@ -166,10 +167,10 @@ void main() {
   ) async {
     await firstLogin(tester);
     // 새 순서: 첫 버튼에서 실제 공식 로그인 + 주인 확인까지 마친다. 설정 적용은
-    // 게이트·권한 뒤에 한 번만 실행된다.
+    // 게이트·권한 뒤에 한 번만 실행된다. 공유 동의 화면은 거치지 않는다.
     expect(events, ['login:user:pw1']);
     expect(memoryOwner, 'k1');
-    expect(find.byType(CommunityOnboardingScreen), findsOneWidget);
+    expect(find.byType(PermissionScreen), findsOneWidget);
 
     await passGateAndPermissions(tester);
     await _settle(tester);
@@ -243,42 +244,20 @@ void main() {
       'login:user:wrong',
       'login:user:right',
     ]);
-    expect(find.byType(CommunityOnboardingScreen), findsOneWidget);
+    expect(find.byType(PermissionScreen), findsOneWidget);
     await passGateAndPermissions(tester);
     await _settle(tester);
     expect(events.last, 'activate:user:01012345678:demo=false');
   });
 
-  testWidgets('going back drops the verified carry and re-logs in', (
+  testWidgets('going back is gone with the onboarding gate', (
     tester,
   ) async {
+    // 공유 동의 화면이 앱 진입을 막지 않으므로 "돌아가기" 경로가 없다.
+    // 첫 화면은 성공하면 다음 단계로만 나간다.
     await firstLogin(tester);
-    expect(find.byType(CommunityOnboardingScreen), findsOneWidget);
-    tester
-        .widget<IconButton>(
-          find.ancestor(
-            of: find.byTooltip('로그인으로 돌아가기'),
-            matching: find.byType(IconButton),
-          ),
-        )
-        .onPressed!();
-    await tester.pumpAndSettle();
-    // 돌아가면 입력이 비어 있다 — 확인된 메모리 자격을 다시 쓰지 않는다.
-    expect(find.text('Demo 보기'), findsOneWidget);
-    expect(_text(tester, '아이디'), isEmpty);
-    await tester.enterText(find.widgetWithText(TextField, '아이디'), 'other');
-    await tester.enterText(find.widgetWithText(TextField, '비밀번호'), 'pw2');
-    await tester.enterText(
-      find.widgetWithText(TextField, '휴대폰번호'),
-      '01099998888',
-    );
-    await tester.tap(find.text('로그인'));
-    await _settle(tester);
-    // 돌아가면 메모리 자격이 비어 있어 다시 로그인한다.
-    expect(events, ['login:user:pw1', 'login:other:pw2']);
-    await passGateAndPermissions(tester);
-    await _settle(tester);
-    expect(events.last, 'activate:other:01099998888:demo=false');
+    expect(find.byType(PermissionScreen), findsOneWidget);
+    expect(find.byType(CommunityOnboardingScreen), findsNothing);
   });
 
   testWidgets('incomplete first login is rejected before the gate', (

@@ -12,6 +12,7 @@ import 'package:safetyreport/models/app_mode.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/setup_screen.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:safetyreport/services/pending_db_import_action.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -59,6 +60,16 @@ void main() {
       AppPrefsKeys.pendingDbImport: 'convert:$_path',
     });
     SetupScreen.standaloneLoginOverride = (u, p) async => events.add('login');
+    // 직접 주인 확인·기록은 메모리로: 실제 DB I/O는 account_owner_test가 맡는다.
+    SetupScreen.localOwnerOverride = FakeLocalOwnerIdentity(
+      memberId: 'k1',
+    );
+    var owner = false;
+    SetupScreen.ownerCheckOverride = (_) async => owner ? 'ok' : 'empty';
+    SetupScreen.ownerAdoptOverride = (_) async {
+      owner = true;
+      return 'ok';
+    };
     PendingDbImportAction.applyOverride = (action) async {
       attempts++;
       events.add('import#$attempts');
@@ -69,6 +80,9 @@ void main() {
 
   tearDown(() {
     SetupScreen.standaloneLoginOverride = null;
+    SetupScreen.localOwnerOverride = null;
+    SetupScreen.ownerCheckOverride = null;
+    SetupScreen.ownerAdoptOverride = null;
     PendingDbImportAction.applyOverride = null;
   });
 
