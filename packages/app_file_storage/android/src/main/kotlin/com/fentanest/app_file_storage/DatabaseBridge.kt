@@ -252,6 +252,7 @@ internal object DatabaseBridge {
                 val journalArg=File(args["journal"] as String)
                 val targetArg=File(args["target"] as String)
                 check(journalArg.parentFile==targetArg.parentFile){"publish_journal_scope"}
+                val proof=PublishOwnerProofs.channel(owner) { owner in attached }
                 val outcome=NativeStorage.publishNoReplace(
                     context,
                     PublishEntry(
@@ -267,7 +268,7 @@ internal object DatabaseBridge {
                         File(args["journal"] as String),
                         NativeStorage.effectivePublishSyscalls(),
                     ),
-                    owner,
+                    proof,
                 )
                 when(outcome){
                     is PublishOutcome.Published -> "published"

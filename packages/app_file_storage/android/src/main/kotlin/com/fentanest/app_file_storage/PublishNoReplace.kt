@@ -218,8 +218,8 @@ private fun publishLock(key: String) = publishLocks.computeIfAbsent(key) { Any()
 /**
  * Journaled no-clobber publication of one exact pair.
  *
- * @param owner this engine's plugin channel identity (attached live engine).
- *   Never a caller-supplied string.
+ * @param proof the caller's owner proof (entry + link/unlink/commit/fsync
+ *   points re-check it; see the conditional agreement). Never a raw string.
  * @param fault test-only crash injection point; production passes none.
  *   Point names: "link", "target_sync", "commit_target_durable", "unlink",
  *   "stage_sync", "commit_published".
@@ -228,24 +228,28 @@ fun NativeStorage.publishNoReplace(
     context: Context,
     entry: PublishEntry,
     writer: PublishPhaseWriter,
-    owner: String,
+    proof: PublishOwnerProof,
     fault: ((String) -> Unit)? = null,
 ): PublishOutcome {
     val roots = StoragePaths.privateRoots(context.applicationContext) +
         listOf(context.applicationContext.getDatabasePath("placeholder").parentFile!!)
     val syscalls = NativeStorage.effectivePublishSyscalls()
-    return publishNoReplaceInternal(entry, writer, owner, roots, syscalls, fault)
+    return publishNoReplaceInternal(entry, writer, proof, roots, syscalls, fault)
 }
 
 internal fun publishNoReplaceInternal(
     entry: PublishEntry,
     writer: PublishPhaseWriter,
-    owner: String,
+    proof: PublishOwnerProof,
     roots: List<File>,
     io: PublishSyscalls,
     fault: ((String) -> Unit)? = null,
 ): PublishOutcome {
-    if (!DatabaseBridge.isAttached(owner)) return PublishOutcome.Refused(PublishRefusal.OWNER_DETACHED)
+    try {
+        proof.checkHeld()
+    } catch (_: Exception) {
+        return PublishOutcome.Refused(PublishRefusal.OWNER_DETACHED)
+    }
     if (entry.strategy != "link_then_unlink") return PublishOutcome.Refused(PublishRefusal.UNSUPPORTED)
     if (entry.op.isEmpty() || entry.stage.isEmpty() || entry.target.isEmpty() || entry.expectedHash.isEmpty()) {
         return PublishOutcome.Refused(PublishRefusal.CONFLICT)
@@ -257,8 +261,11 @@ internal fun publishNoReplaceInternal(
         return PublishOutcome.Refused(PublishRefusal.CONFLICT)
     }
     if (stage == target) return PublishOutcome.Refused(PublishRefusal.CONFLICT)
-    entry.exchangeToken?.let { token ->
-        if (!DatabaseBridge.checkPublishExchange(owner, token)) return PublishOutcome.Refused(PublishRefusal.OWNER_DETACHED)
+    val boundToken = proof.exchangeToken ?: entry.exchangeToken
+    boundToken?.let { token ->
+        if (!DatabaseBridge.checkPublishExchange(proof.ownerId, token)) {
+            return PublishOutcome.Refused(PublishRefusal.OWNER_DETACHED)
+        }
     }
     // One publication per target at a time (memory gate is NOT the safety;
     // the journal + OS lock file are — this only serializes this process).

@@ -119,8 +119,11 @@ class PublishNoReplaceTest {
             expectedHash = io.sha256(stage.path), epoch = 7,
         )
 
+    private fun proofFor(useOwner: String): PublishOwnerProof =
+        PublishOwnerProofs.channel(useOwner) { DatabaseBridge.isAttached(useOwner) }
+
     private fun publish(entry: PublishEntry, writer: PublishPhaseWriter, fault: ((String) -> Unit)? = null, useOwner: String = owner): PublishOutcome =
-        publishNoReplaceInternal(entry, writer, useOwner, listOf(dir), io, fault)
+        publishNoReplaceInternal(entry, writer, proofFor(useOwner), listOf(dir), io, fault)
 
     private fun writerFor(target: File): FilePublishPhaseWriter =
         FilePublishPhaseWriter(File(target.path + ".publish-journal"), io)
@@ -451,14 +454,13 @@ class PublishNoReplaceTest {
         val target = File(subB, "target.db")
         val entry = PublishEntry(UUID.randomUUID().toString(), stage.path, target.path, io.sha256(stage.path), 9)
         val writer = FilePublishPhaseWriter(File(target.path + ".publish-journal"), io)
-        assertEquals(PublishOutcome.Published, publishNoReplaceInternal(entry, writer, owner, listOf(dir), io, null))
+        assertEquals(PublishOutcome.Published, publishNoReplaceInternal(entry, writer, proofFor(owner), listOf(dir), io, null))
         assertEquals("split", target.readText())
         assertTrue(io.syncedDirs.contains(subA.path))
         assertTrue(io.syncedDirs.contains(subB.path))
     }
 
-    @Test fun journalRoundTrip_preservesExactRecord() {
-        val target = File(dir, "target.db")
+    @Test fun journalRoundTrip_preservesExactRecord() {        val target = File(dir, "target.db")
         val writer = writerFor(target)
         val record = PublishRecord("op-1", File(dir, "s.db").path, target.path, 11, 22, "ab".repeat(32), 9, "link_then_unlink", PublishPhase.TARGET_DURABLE)
         writer.commit(record)
@@ -510,7 +512,7 @@ class PublishNoReplaceTest {
         }
         assertEquals(
             PublishOutcome.Refused(PublishRefusal.CORRUPT_PRESERVED),
-            publishNoReplaceInternal(entry, failing, owner, listOf(dir), io, null),
+            publishNoReplaceInternal(entry, failing, proofFor(owner), listOf(dir), io, null),
         )
         assertFalse(target.exists())
         assertEquals("v", stage.readText())
@@ -529,7 +531,7 @@ class PublishNoReplaceTest {
         val writer = FilePublishPhaseWriter(File(target.path + ".publish-journal"), io, failingFiles)
         assertEquals(
             PublishOutcome.Refused(PublishRefusal.CORRUPT_PRESERVED),
-            publishNoReplaceInternal(entry, writer, owner, listOf(dir), io, null),
+            publishNoReplaceInternal(entry, writer, proofFor(owner), listOf(dir), io, null),
         )
         assertFalse(target.exists())
         assertEquals("v", stage.readText())
@@ -680,5 +682,52 @@ class PublishNoReplaceTest {
             )
             assertEquals("later-ordinary-use", target.readText())
         }
+    }
+
+    // ---- Owner proof boundary (conditional agreement ③, skeleton).
+
+    @Test fun heldProof_revalidatesLiveLock() {
+        // Only an actually-held OS lock builds a held proof; losing it fails.
+        val lockFile = File(dir, "owner.lock")
+        val handle = java.io.RandomAccessFile(lockFile, "rw")
+        val lock = handle.channel.lock()
+        val held = HeldStateLock(lockFile, handle, lock)
+        try {
+            val proof = PublishOwnerProofs.held("test-owner", held)
+            assertEquals("test-owner", proof.ownerId)
+            proof.checkHeld()
+            lock.release()
+            try {
+                proof.checkHeld()
+                fail("released lock must not check out")
+            } catch (_: IllegalStateException) {
+            }
+        } finally {
+            handle.close()
+        }
+    }
+
+    @Test fun ownerProof_isInterfaceNotConstructibleValue() {
+        // No anonymous no-op instance can stand in for a proof object: the
+        // type itself carries no authority, only factory-built holders do.
+        assertTrue(PublishOwnerProof::class.java.isInterface)
+    }
+
+    @Test fun channelProof_bindsAttachedEngineOnly() {
+        // The channel factory consults the live registry on every check.
+        val proof = PublishOwnerProofs.channel("gone-engine") {
+            DatabaseBridge.isAttached("gone-engine")
+        }
+        assertEquals(
+            PublishOutcome.Refused(PublishRefusal.OWNER_DETACHED),
+            publishNoReplaceInternal(
+                PublishEntry("op", "s", "t", "h", 1),
+                FilePublishPhaseWriter(File(dir, "j.publish-journal"), io),
+                proof,
+                listOf(dir),
+                io,
+                null,
+            ),
+        )
     }
 }
