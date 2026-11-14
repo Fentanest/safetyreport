@@ -300,3 +300,14 @@ actual_captureNext_cursor_only and actual_legacy_scan_cursor_only→present/reje
 Their seed shapes follow original producer cursor commits,not a shape-only virgin
 claim. supported_empty_schema_cursor_absent→absent/allow remains explicit. No
 pre-use initialization-only sentinel has been proven by current code.
+
+## optlink-4.5 publication program/owner binding
+
+CORRECTION-45.md is normative for private entry.programRef {recoveryId,sourceCheckId,
+candidateEpoch}:native original authorization/ref is persisted before publish and
+never replaced by rotating current IDs. Entry.epoch(Long) is independent of native
+candidateEpoch(UUID);immutable original plan/entry mapping is checked. Null cannot
+classify a control target as personal. Actual held proof from private storage factory,
+checks before phase commits/after fsync and alias recheck under target lock required.
+Personal needs original creator/op/receipt/target lock,not isAttached alone. Q2 phase
+matrix and PUBLISHED identity-only semantics remain. No control wire definitions change.
