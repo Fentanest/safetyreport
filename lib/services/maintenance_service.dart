@@ -75,6 +75,9 @@ class MaintenanceJob {
   ].join(' · ');
 }
 
+/// 주입된 공유 판정의 세 갈래(OPTLINK-BACKFILL-SCOPE).
+enum _ShareVerdict { active, inactive, unavailable }
+
 class MaintenanceService {
   static bool _accountStopped = false;
   static int _accountGeneration = 0;
@@ -241,8 +244,10 @@ class MaintenanceService {
   /// 저장한 뒤 그 신고의 공유 추정(fine_estimate)만 다시 계산한다(서버와 같은 자리, 재전송 완료 표시와 무관).
   /// 촬영 시각 저장은 공유 캡처 성공과 묶지 않는다: 캡처가 실패해도 촬영 시각은 남기고(같은 사진을 다시 받지
   /// 않음) 재시도 의도(S-03)에 넣어 다음 증분 동기화가 공식 상세를 다시 읽어 전체 캡처하게 한다.
-  /// 재시도 의도까지 못 남기면 촬영 시각을 되돌리고 false — 재전송 완료 표시가 있는 종결 신고는 달리 공유 추정을
-  /// 고칠 경로가 없으므로 다음 훑기에서 사진부터 다시 시도한다(PC `fill_one` 의 롤백과 같음).
+  /// 공유 판정이 주입됐으면(새 동작): 비활성에서는 공유 갱신을 시도하지 않고(사진 저장 확정),
+  /// 갱신·재시도 의도 기록이 모두 실패해도 촬영 시각을 되돌리지 않는다(공유 실패는 공유 pending으로만 남는다).
+  /// 주입이 없으면 기존 동작(둘 다 실패하면 되돌리고 false).
+  /// 개인 저장 자체의 실패는 지금처럼 false다(삼키지 않는다).
   static Future<bool> _fillOne(
     String id,
     String photos,
@@ -268,6 +273,13 @@ class MaintenanceService {
     } catch (_) {
       return false;
     }
+    if (sharing != null) {
+      // 새 동작: 개인 저장은 확정. 비활성이면 공유 실행 0, 판정 실패면 실패로 닫는다.
+      final verdict = await _sharingVerdict(sharing);
+      if (verdict == _ShareVerdict.inactive) return true;
+      if (verdict == _ShareVerdict.unavailable) return false;
+      return _refreshSharedEstimate(id, sharing: sharing);
+    }
     if (await _refreshSharedEstimate(id, sharing: sharing)) return true;
     try {
       await LocalDbService.clearPhotoCapture(
@@ -277,6 +289,18 @@ class MaintenanceService {
       );
     } catch (_) {}
     return false;
+  }
+
+  /// 주입된 공유 판정의 세 갈래. 판정 읽기 실패는 비활성으로 추정하지 않는다.
+  static Future<_ShareVerdict> _sharingVerdict(
+    SharingStatusService sharing,
+  ) async {
+    try {
+      if (!await sharing.mayQueryServer()) return _ShareVerdict.inactive;
+    } catch (_) {
+      return _ShareVerdict.unavailable;
+    }
+    return _ShareVerdict.active;
   }
 
   /// 공유 추정을 갱신했거나 재시도 의도를 남겼으면 true, 둘 다 실패하면 false.
