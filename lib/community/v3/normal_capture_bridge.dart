@@ -1,0 +1,376 @@
+import 'package:sqflite/sqflite.dart';
+import '../capture/raw_capture_source.dart';
+import '../capture/raw_ingest.dart';
+import '../sharing/sharing_status.dart';
+import '../upload/share_upload_service.dart';
+import 'client.dart';
+import 'normal_observation.dart';
+import 'persistence.dart';
+import 'source_queue.dart';
+import 'wire.dart';
+
+/// Saved normal journal -> the one v3 queue, before any historical ID scan.
+/// Receives the ORIGINAL admitted writer/tx from the queue. No writer fallback,
+/// payload copy, new journal event or current-binding overwrite is made here.
+class NormalCaptureBridge {
+  NormalCaptureBridge({
+    required this.queue,
+    required this.source,
+    required this.state,
+    required this.stateIn,
+    required this.scope,
+    required this.context,
+    required this.sharing,
+  }) {
+    if (queue.writeExecutor == null) {
+      throw ArgumentError('normal_queue_writer_required');
+    }
+    if (queue.scope !=
+        v3NormalQueueScope(
+          namespace: scope.projectNamespace,
+          owner: scope.ownerId,
+          local: scope.localDatasetId,
+          context: context,
+        )) {
+      throw ArgumentError('normal_queue_scope_mismatch');
+    }
+  }
+  final V3SourceQueue queue;
+  final V3StoredSource source;
+  final SqlV3State state;
+  final SqlV3State Function(Transaction) stateIn;
+  final ShareUploadScope scope;
+  final Map<String, Object?> context;
+  final SharingStatusService sharing;
+  String get linkPrefix => 'capture_link:${queue.scope}:';
+  String get retryPrefix => 'capture_retry:${normalObligationScope(scope)}:';
+  String completionKey(String id) =>
+      'completion_ref:${normalObligationScope(scope)}:${v3SourceKey(id)}';
+
+  Future<void> _active() async {
+    if (!await sharing.isSharingActive()) {
+      throw const V3Failure('sharing_not_allowed', retryable: false);
+    }
+    if (!await source.current()) {
+      throw const V3Failure('context_mismatch', retryable: false);
+    }
+  }
+
+  Future<T> _write<T>(Future<T> Function(Transaction) action) =>
+      queue.writeExecutor!<T>((tx) async {
+        if (!await queue.current(tx)) {
+          throw const V3Failure('context_mismatch', retryable: false);
+        }
+        final result = await action(tx);
+        if (!await queue.current(tx)) {
+          throw const V3Failure('context_mismatch', retryable: false);
+        }
+        return result;
+      });
+
+  Future<void> initialize() async {
+    await _active();
+    await _write<void>((tx) async {
+      await queue.initialize(executor: tx);
+      await stateIn(tx).initialize();
+      await tx.execute(
+        'CREATE INDEX IF NOT EXISTS normal_journal_source ON source_journal(project_namespace,local_dataset_id,dataset_key,contributor_fingerprint,consent_grant_id,source_report_id,source_revision DESC)',
+      );
+      await tx.execute(
+        'CREATE INDEX IF NOT EXISTS normal_journal_recent ON source_journal(project_namespace,local_dataset_id,dataset_key,contributor_fingerprint,consent_grant_id,personal_save_state,source_revision DESC)',
+      );
+    });
+  }
+
+  Future<List<Map<String, Object?>>> candidates({
+    int limit = 20,
+    required int nowMs,
+  }) {
+    if (limit < 1 || limit > 20) throw ArgumentError('normal_candidate_limit');
+    return queue.db.rawQuery(
+      '''SELECT $normalObservationColumns,
+      COALESCE(json_extract(r.value,'\$.retries'),0) retries
+      FROM source_journal j LEFT JOIN v3_client_state r ON r.scope=? AND r.key=?||j.event_id
+      WHERE $normalJournalScope AND j.personal_save_state='saved' AND j.eligible=1
+      AND j.blocked_reason IS NULL AND j.raw_event_json IS NOT NULL
+      AND COALESCE(json_extract(r.value,'\$.next_retry_ms'),0)<=?
+      AND NOT EXISTS(SELECT 1 FROM source_journal newer WHERE
+        newer.project_namespace=j.project_namespace AND newer.local_dataset_id=j.local_dataset_id
+        AND newer.dataset_key=j.dataset_key AND newer.contributor_fingerprint=j.contributor_fingerprint
+        AND newer.consent_grant_id=j.consent_grant_id AND newer.source_report_id=j.source_report_id
+        AND newer.source_revision>j.source_revision)
+      AND NOT EXISTS(SELECT 1 FROM v3_client_state link WHERE link.scope=? AND link.key=?||j.event_id)
+      ORDER BY j.source_revision DESC LIMIT ?''',
+      [
+        state.scope,
+        retryPrefix,
+        ...normalJournalArgs(scope),
+        nowMs,
+        state.scope,
+        linkPrefix,
+        limit,
+      ],
+    );
+  }
+
+  Future<bool> _samePersonal(
+    NormalObservation observation, {
+    bool exactSave = false,
+  }) async {
+    // Body verification/decompression already happened OUTSIDE the writer.
+    // Recheck its small stored hash + supplement source fields before publish.
+    final raw = await source.db.query(
+      'report_detail_raw',
+      columns: ['raw_sha256', 'fetched_at', 'source'],
+      where: 'ID=?',
+      whereArgs: [observation.sourceId],
+    );
+    final report = await source.db.query(
+      'reports',
+      where: 'ID=?',
+      whereArgs: [observation.sourceId],
+    );
+    if (raw.isEmpty ||
+        report.isEmpty ||
+        raw.single['raw_sha256'] != observation.rawSha ||
+        (exactSave &&
+            (raw.single['fetched_at'] != observation.fetchedAt ||
+                raw.single['source'] != observation.rawSource))) {
+      return false;
+    }
+    return rawSnapshot(
+          '{"result":{}}',
+          '',
+          '',
+          report.single,
+        )['supplement_sha256'] ==
+        observation.supplementSha;
+  }
+
+  Future<int> link({DateTime? now, int pageBudget = 5}) async {
+    await _active();
+    if (pageBudget < 1 || pageBudget > 5) {
+      throw ArgumentError('normal_page_budget');
+    }
+    final at = now ?? DateTime.now();
+    await recoverPending(now: at);
+    var linked = 0;
+    for (var page = 0; page < pageBudget; page++) {
+      final rows = await candidates(nowMs: at.millisecondsSinceEpoch);
+      if (rows.isEmpty) break;
+      // At most twenty bodies are alive. Nothing is duplicated into community DB.
+      final prepared =
+          <
+            (
+              Map<String, Object?>,
+              NormalObservation,
+              Map<String, Object?>?,
+              String?,
+            )
+          >[];
+      for (final row in rows) {
+        final observation = NormalObservation.fromRow(row);
+        final loaded = await source.load(observation.sourceId);
+        final snapshot = loaded.snapshot;
+        final reason =
+            loaded.state != RawSnapshotState.ready || snapshot == null
+            ? loaded.state.name
+            : (snapshot['raw'] as Map)['sha256'] != observation.rawSha ||
+                  snapshot['supplement_sha256'] != observation.supplementSha
+            ? 'raw_observation_mismatch'
+            : null;
+        prepared.add((
+          row,
+          observation,
+          reason == null ? snapshot : null,
+          reason,
+        ));
+      }
+      linked += await _write<int>((tx) async {
+        final durable = stateIn(tx);
+        var count = 0;
+        for (final (row, observation, snapshot, reason) in prepared) {
+          final latest = await readNormalObservation(
+            tx,
+            scope,
+            observation.sourceId,
+          );
+          if (latest == null ||
+              latest.eventId != observation.eventId ||
+              latest.revision != observation.revision) {
+            continue;
+          }
+          final key = '$linkPrefix${observation.eventId}';
+          if (await durable.read(key) != null) continue;
+          if (reason != null || !await _samePersonal(observation)) {
+            final retries = (row['retries'] as int) + 1;
+            await durable.write('$retryPrefix${observation.eventId}', {
+              'source_id': observation.sourceId,
+              'journal_event_id': observation.eventId,
+              'retries': retries,
+              'reason': reason ?? 'personal_snapshot_changed',
+              'next_retry_ms': at
+                  .add(const Duration(minutes: 1))
+                  .millisecondsSinceEpoch,
+            });
+            continue;
+          }
+          final complete = await normalCompletionReference(
+            db: tx,
+            state: durable,
+            scope: scope,
+            observation: observation,
+          );
+          final Map<String, Object?> link = {
+            'journal_event_id': observation.eventId,
+            'journal_revision': observation.revision,
+            'source_id': observation.sourceId,
+            'raw_sha256': observation.rawSha,
+            'supplement_sha256': observation.supplementSha,
+            'original_binding': observation.binding,
+            'captured_at': observation.capturedAt,
+            'capture_trigger': observation.trigger,
+            'scope': normalObligationScope(scope),
+          };
+          if (complete != null) {
+            await durable.write(completionKey(observation.sourceId), complete);
+            link['completion_key'] = completionKey(observation.sourceId);
+          } else {
+            final item = V3SourceItem(
+              observation.sourceId,
+              'ready',
+              v3ReadyInput(
+                observation.sourceId,
+                snapshot!,
+                DateTime.parse(observation.capturedAt),
+              ),
+            );
+            final queued = await queue.enqueueIn(
+              tx,
+              item,
+              priority: observation.revision,
+              retryDelivered: true,
+            );
+            link['queue_item_id'] = queued.itemId;
+          }
+          await durable.write(key, link);
+          await durable.remove('$retryPrefix${observation.eventId}');
+          count++;
+        }
+        return count;
+      });
+      if (rows.length < 20) break;
+    }
+    return linked;
+  }
+
+  /// Exact raw recovery of the personal-save -> saved marker crash cut.
+  /// Original journal scope/binding/timestamp are never rewritten.
+  Future<int> recoverPending({required DateTime now}) async {
+    await _active();
+    final rows = await queue.db.rawQuery('''SELECT $normalObservationColumns
+      FROM source_journal j WHERE $normalJournalScope
+      AND j.personal_save_state='pending' AND j.eligible=1
+      AND j.capture_trigger IN ('realtime','rebuild')
+      AND j.blocked_reason IS NULL AND j.raw_event_json IS NOT NULL
+      AND NOT EXISTS(SELECT 1 FROM source_journal newer WHERE
+        newer.local_dataset_id=j.local_dataset_id AND newer.source_report_id=j.source_report_id
+        AND newer.source_revision>j.source_revision)
+      ORDER BY j.source_revision DESC LIMIT 20''', normalJournalArgs(scope));
+    final matching = <NormalObservation>[];
+    for (final row in rows) {
+      final observation = NormalObservation.fromRow(row);
+      final loaded = await source.load(observation.sourceId);
+      if (loaded.state == RawSnapshotState.ready &&
+          loaded.snapshot != null &&
+          (loaded.snapshot!['raw'] as Map)['sha256'] == observation.rawSha &&
+          loaded.snapshot!['supplement_sha256'] == observation.supplementSha &&
+          (loaded.snapshot!['raw'] as Map)['fetched_at'] ==
+              observation.fetchedAt &&
+          (loaded.snapshot!['raw'] as Map)['source'] == observation.rawSource) {
+        matching.add(observation);
+      }
+    }
+    if (matching.isEmpty) return 0;
+    return _write<int>((tx) async {
+      var fixed = 0;
+      for (final observation in matching) {
+        if (!await _samePersonal(observation, exactSave: true)) continue;
+        // Same original candidate, still latest; no external status string test.
+        fixed += await tx.rawUpdate(
+          '''UPDATE source_journal SET personal_save_state='saved'
+          WHERE event_id=? AND source_revision=? AND personal_save_state='pending'
+          AND NOT EXISTS(SELECT 1 FROM source_journal newer WHERE newer.local_dataset_id=?
+            AND newer.source_report_id=? AND newer.source_revision>?)''',
+          [
+            observation.eventId,
+            observation.revision,
+            scope.localDatasetId,
+            observation.sourceId,
+            observation.revision,
+          ],
+        );
+      }
+      return fixed;
+    });
+  }
+
+  Future<Map<String, Object?>> inputFor(
+    String id,
+    Map<String, Object?> snapshot,
+  ) async {
+    final observation = await readNormalObservation(queue.db, scope, id);
+    if (observation == null ||
+        (snapshot['raw'] as Map)['sha256'] != observation.rawSha ||
+        snapshot['supplement_sha256'] != observation.supplementSha) {
+      throw const V3Failure('normal_observation_changed', retryable: true);
+    }
+    final input = v3ReadyInput(
+      id,
+      snapshot,
+      DateTime.parse(observation.capturedAt),
+    );
+    final sameBinding = [
+      'connection_id',
+      'consent_grant_id',
+      'writer_epoch',
+    ].every((key) => observation.binding[key] == context[key]);
+    return {
+      ...input,
+      'metadata': {
+        'collection_purpose': sameBinding ? 'sync' : 'recovery',
+        'freshly_fetched':
+            sameBinding &&
+            {'realtime', 'rebuild'}.contains(observation.trigger),
+        'original_client_version': null,
+        'collected_at': (snapshot['raw'] as Map)['fetched_at'],
+      },
+    };
+  }
+
+  Future<Map<String, Object?>?> journalEvidence(
+    Map<String, Object?> input,
+  ) async {
+    final observation = await readNormalObservation(
+      queue.db,
+      scope,
+      input['source_report_id'] as String,
+    );
+    if (observation == null ||
+        observation.rawSha != (input['raw'] as Map)['sha256'] ||
+        observation.supplementSha != input['supplement_sha256']) {
+      return null;
+    }
+    final head = await state.read('head:${observation.sourceId}');
+    final id = (head?['event'] as Map?)?['event_id'];
+    return {
+      'journal_event_id': observation.eventId,
+      'journal_revision': observation.revision,
+      'raw_sha256': observation.rawSha,
+      'supplement_sha256': observation.supplementSha,
+      '_lineage_changed':
+          id is String &&
+          await normalLineageChanged(queue.db, state, scope, observation, id),
+    };
+  }
+}

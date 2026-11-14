@@ -1,3 +1,15 @@
+## 2026-11-14 — 정상 저장 journal과 binding 큐 연결
+
+- 같은 grant의 최신 saved 원문 관측을 ID 스캔보다 먼저 정상 큐에 연결한다. 큐/link는 주입된 원 writer의 한 transaction에서 게시하고 원 관측 시각·binding을 보존한다.
+- 완료 참조는 원 ACK·요청 digest·원 receipt·현재 revision·journal 계보를 매번 대조한다. 새 grant/계정/namespace/local과 A→B→A에 과거 성공을 재사용하지 않는다. pending 저장은 실제 원문 해시·보충값·수집 시각·출처가 모두 일치할 때만 복구하며 이미 실패한 저장은 복구하지 않는다.
+- 실제 개인/community DB와 production loader·queue·V3Upload를 사용하는 41건·3,240건 최신 우선 및 증거 손상/다른 scope/저장 절단점 14건 통과. 이 helper는 runtime 배선 전 단계다.
+- D206에 따라 선별 상세조회는 구현하지 않았다. 동의 때 기존 전체 동기화를 수행하고 전송 중복만 막는다.
+
+## 2026-11-14 — 기존 동의의 업데이트 이행 시작 사유
+- V3 HTTP의 원 헤더·본문 Future를 native 실행 수명에 등록하고 호출자 timeout에서 실제 취소를 요청한다. 늦은 응답은 원 권한을 다시 검사하며 원 batch를 보존한다.
+
+- D200에 따라 ShareUploadStartReason.existingConsentAfterUpdate를 추가했다. 기존 유효 동의의 이번 원문 JSON 이행을 같은 scope/grant job 하나로 시작하는 계약이며 반복 업데이트/재개가 새 전체조회를 만들지 않도록 명시했다. 실제 job/once 표식 구현은 진행 중이고 신고별 선별 필터는 아직 넣지 않았다.
+
 ## 2026-11-14 — 원 HTTP 응답 Future 노출
 
 - OwnershipEgress Submission에 timeout 전 actualResponse를 노출하고 기존 response 30초 view를 lazy getter로 유지했다. publication/ownership/permit/budget/abort 동작과 raw sink 한 곳은 그대로다. 사용하지 않는 timed Future의 오류가 생기지 않고 caller timeout 뒤에도 원 Future가 실제 종료까지 살아 있음을 fake clock으로 확인했다.
