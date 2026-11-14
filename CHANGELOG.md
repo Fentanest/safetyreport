@@ -1,3 +1,8 @@
+## 2026-11-14 — 새 신고 JSON과 다른 신고의 응답 유실 복구 순서
+
+- 같은 grant의 옛 binding 응답 유실 복구가 관련 없는 새 신고 JSON보다 먼저 receipt HTTP를 보내던 순서를 고쳤다. 같은 신고의 원 요청 결과는 계속 먼저 확인하고, 다른 신고의 원 복구는 새 JSON 뒤 같은 실행에서 처리한다.
+- 원 요청 본문·binding·ACK/receipt 보존과 중복 효과 방지는 유지한다. 실제 다음 HTTP의 source/raw/supplement hash를 단언하는 반례를 먼저 실패시킨 뒤 기존 v3 전송·binding·41건 bridge 묶음58건 통과, 분석0.
+
 ## 2026-11-14 — 다시 불러오기의 개인 완료와 공유 결과 분리
 
 - 다시 불러오기 전체 수명을 개인 admission으로 옮기고 공유 gate·manifest 대기를 분리했다. 실제 개인 commit/raw와 원 run checkpoint로 완료를 검증하며 공유 staging/detail_status를 개인 저장 증거로 쓰지 않는다. 소유 보류 중에도 개인 재수집은 가능하고 공유만 보류한다.

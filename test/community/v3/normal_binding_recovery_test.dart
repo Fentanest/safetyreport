@@ -13,6 +13,19 @@ import 'package:safetyreport/community/v3/persistence.dart';
 import 'package:safetyreport/community/v3/upload.dart';
 import 'upload_test.dart' as fixture;
 
+class _TraceApi extends fixture.Api {
+  final calls = <({String route, Map<String, Object?> body})>[];
+  @override
+  Future<Map<String, Object?>> post(
+    String route,
+    Map<String, Object?> body, {
+    bool compressed = false,
+  }) {
+    calls.add((route: route, body: body));
+    return super.post(route, body, compressed: compressed);
+  }
+}
+
 /// Models the existing RPC order: cached request lookup, active original
 /// session, then binding under the account lock. A delayed original may commit
 /// after the first lookup miss; the recovery must inspect its result again.
@@ -324,6 +337,48 @@ void main() {
       await state.write('binding_recovery:$id', saved);
       await expectLater(recover(id, peer.transport()), throwsFormatException);
       expect(await state.read('ack:$id'), isNull);
+    },
+  );
+  test(
+    'unrelated saved change sends its exact next JSON before old binding C receipt recovery',
+    () async {
+      final trace = _TraceApi()
+        ..lose = true
+        ..receiptState = 'published';
+      api = trace;
+      final (oldId, oldBody) = await lost();
+      final original = jsonEncode(oldBody);
+      trace.lose = false;
+      trace.calls.clear();
+      final fresh = fixture.input('fresh-unrelated', 31);
+      await V3Upload(
+        api: trace,
+        state: state,
+        session: () async => fixture.issued(overrides: nextBinding),
+        sequence: (_) async => 2,
+        sign: (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
+        current: () async => true,
+        runId: () async => '11111111-1111-4111-8111-111111111111',
+      ).run(
+        inputs: [fresh],
+        version: '2.7.6',
+        trigger: 'sync',
+        datasetKey: 'a' * 64,
+        binding: nextBinding,
+      );
+      expect(trace.calls.first.route, 'community-ingest-v3');
+      final sent = (trace.calls.first.body['events'] as List).single as Map;
+      expect(sent['source_report_id'], 'fresh-unrelated');
+      expect((sent['raw'] as Map)['sha256'], (fresh['raw'] as Map)['sha256']);
+      expect(sent['supplement_sha256'], fresh['supplement_sha256']);
+      expect(trace.calls.any((c) => c.route.endsWith('/receipts')), isTrue);
+      expect(trace.sent, hasLength(2));
+      expect(jsonEncode(await state.read('batch:$oldId')), original);
+      expect(await state.read('superseded:$oldId'), isNull);
+      expect(
+        (await state.read('binding_recovery:$oldId'))!['receipt'],
+        containsPair('_validated', true),
+      );
     },
   );
 }

@@ -767,6 +767,47 @@ class V3Upload {
     final waitingSources = <String>{};
     final countedInactive = <String>{};
     final batches = await state.entries('batch:');
+    final deferredBinding =
+        <
+          ({String id, Map<String, Object?> body, Map<String, Object?>? event})
+        >[];
+    Future<void> recoverBinding(
+      String id,
+      Map<String, Object?> body,
+      Map<String, Object?>? originalEvent,
+    ) async {
+      final recovered = await V3BindingRecovery(
+        state: state,
+        api: api,
+        current: current,
+        now: now,
+      ).resolve(id, dataset: datasetKey, owner: accountId, binding: binding!);
+      if (recovered.disposition == V3BindingDisposition.notReceived) {
+        await _transition(id, body, await state.read('ack:$id'), (tx) async {
+          await tx.write('superseded:$id', body);
+          await tx.remove('batch:$id');
+        });
+      } else {
+        final source = originalEvent?['source_report_id'];
+        final changedInput = inputs.any(
+          (input) =>
+              input['source_report_id'] == source &&
+              ((input['raw'] as Map?)?['sha256'] !=
+                      (originalEvent?['raw'] as Map?)?['sha256'] ||
+                  input['supplement_sha256'] !=
+                      originalEvent?['supplement_sha256']),
+        );
+        if (source is String &&
+            (!changedInput ||
+                recovered.disposition == V3BindingDisposition.unresolved)) {
+          waitingSources.add(source);
+        }
+        if (recovered.disposition != V3BindingDisposition.complete) {
+          result['waiting'] = result['waiting']! + 1;
+        }
+      }
+    }
+
     for (final entry in (await state.entries('quarantined:')).entries) {
       final id = entry.key.substring('quarantined:'.length);
       await fence();
@@ -805,8 +846,14 @@ class V3Upload {
       // Recovery changes binding policy only. It cannot grant malformed old
       // request bytes permission to make even a receipt HTTP request. Apply
       // the original scope/shape/ACK classifier with the ORIGINAL binding first.
-      final originalDecision = await _decide(id, body, await state.read('ack:$id'),
-          datasetKey, compactV3Binding(body), accountId);
+      final originalDecision = await _decide(
+        id,
+        body,
+        await state.read('ack:$id'),
+        datasetKey,
+        compactV3Binding(body),
+        accountId,
+      );
       if (['resend', 'finalize'].contains(originalDecision.kind) &&
           purpose == 'upload' &&
           headNamespace.isEmpty &&
@@ -817,35 +864,15 @@ class V3Upload {
               body['writer_epoch'] != binding['writer_epoch']) &&
           !await v3IsInactive(state, id) &&
           eventAllowed(id)) {
-        final recovered = await V3BindingRecovery(
-          state: state,
-          api: api,
-          current: current,
-          now: now,
-        ).resolve(id, dataset: datasetKey, owner: accountId, binding: binding);
-        if (recovered.disposition == V3BindingDisposition.notReceived) {
-          await _transition(id, body, await state.read('ack:$id'), (tx) async {
-            await tx.write('superseded:$id', body);
-            await tx.remove('batch:$id');
-          });
+        final source = originalEvent?['source_report_id'];
+        if (inputs.isNotEmpty &&
+            !inputs.any((input) => input['source_report_id'] == source)) {
+          // A different source's unresolved request cannot put receipt HTTP
+          // ahead of this newly saved JSON. Its original obligation remains
+          // durable and is recovered below, after fresh sends in THIS run.
+          deferredBinding.add((id: id, body: body, event: originalEvent));
         } else {
-          final source = originalEvent?['source_report_id'];
-          final changedInput = inputs.any(
-            (input) =>
-                input['source_report_id'] == source &&
-                ((input['raw'] as Map?)?['sha256'] !=
-                        (originalEvent?['raw'] as Map?)?['sha256'] ||
-                    input['supplement_sha256'] !=
-                        originalEvent?['supplement_sha256']),
-          );
-          if (source is String &&
-              (!changedInput ||
-                  recovered.disposition == V3BindingDisposition.unresolved)) {
-            waitingSources.add(source);
-          }
-          if (recovered.disposition != V3BindingDisposition.complete) {
-            result['waiting'] = result['waiting']! + 1;
-          }
+          await recoverBinding(id, body, originalEvent);
         }
         continue;
       }
@@ -1350,6 +1377,13 @@ class V3Upload {
           state,
           (tx) => settleEvent(tx, e, id, 'delivered', 'tracking:$id'),
         );
+      }
+    }
+    for (final pending in deferredBinding) {
+      if (await networkAllowed()) {
+        await recoverBinding(pending.id, pending.body, pending.event);
+      } else {
+        result['waiting'] = result['waiting']! + 1;
       }
     }
     await fence();
