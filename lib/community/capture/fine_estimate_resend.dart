@@ -177,6 +177,12 @@ Future<int> resendFineEstimateIfNeeded({CommunityStore? store, String? projectNa
   }
   // 값 대조는 전송 담당과 같은 helper로 한다. 비어 있으면 같은 것으로 추정하지
   // 않고 닫는다(helper가 빈 값을 false로 본다).
+  // 현재 context의 grant가 원본과 다르면(교체 중) 실행하지 않는다.
+  // context 자체가 없으면 기존대로 journal-only로 둔다(업로드 불가 표시).
+  final ctx = await s.activeContext();
+  if (ctx != null && ctx['consent_grant_id'] != read.consentGrantId) {
+    return 0;
+  }
   final grant = read.consentGrantId;
   final owner = read.contributorFingerprint ?? read.ownerId;
   final dataset = read.datasetKey;

@@ -619,6 +619,52 @@ void main() {
       );
       expect(cap?.eventId, isNotNull);
     });
+
+    test('교체 중(context grant 불일치)에는 bulk·단건 모두 실행하지 않는다', () async {
+      await _seedOldJournal(
+        store,
+        'R1',
+        revision: 1,
+        fineInfo: '과태료',
+        entryValue: '불법주정차신고-장애인 전용구역 불법주차',
+      );
+      // 현재 context는 새 grant, 원본은 옛 grant인 교체 중 상태.
+      await store.setContext({
+        'contributor_fingerprint': _kFp,
+        'connection_id': '11111111-1111-4111-8111-111111111111',
+        'writer_epoch': 1,
+        'dataset_key': 'ds1',
+        'consent_grant_id': _kOtherGrant,
+        'policy_version': '2026-09-28.1',
+        'consent_text_sha256': 'abc',
+        'source_app': 'safetyreport-mobile',
+        'source_mode': 'standalone',
+      });
+      final sharing = FakeBackfillSharing(
+        active: true,
+        mayQuery: true,
+        origin: await _originWithLocal(store),
+      );
+      expect(
+        await resendFineEstimateIfNeeded(
+          store: store,
+          projectNamespaceOverride: 'test',
+          sharing: sharing,
+        ),
+        0,
+      );
+      expect(
+        await refreshFineEstimateFor(
+          'R1',
+          store: store,
+          projectNamespaceOverride: 'test',
+          sharing: sharing,
+        ),
+        isNull,
+      );
+      expect((await store.db.query('source_journal')).length, 1);
+      expect(await store.db.query('outbox'), isEmpty);
+    });
   });
 
   group('B step fixes origin before fetch and rechecks before save (P2)', () {
