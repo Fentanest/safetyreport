@@ -183,6 +183,17 @@ class OperationRecord {
   bool get isOwner => phase != OpPhase.observer && phase != OpPhase.unknown;
 }
 
+/// Read-only view of the EXISTING original bootstrap source. Observation creates
+/// neither a request nor an I/O lifetime; absent pre-grant slots stay absent.
+final class BootstrapSourceObservation {
+  BootstrapSourceObservation._(this._source);
+  final OperationRecord _source;
+  ControlRequestIntent? get originalRequest => _source.allocationIntent;
+  Future<void>? get actual => _source.actual;
+  int get actualWorkCount => _source.pendingWork;
+  bool get closed => _source.closed;
+}
+
 enum WorkerFinishPhase {
   active,
   completionReady,
@@ -573,6 +584,8 @@ class OwnershipBroker {
       _worker?.finishPhase == WorkerFinishPhase.finishPending ? _worker : null;
   Map<String, String?> nativeIdentity = const {};
   final Set<OperationRecord> _bootstraps = {};
+  List<BootstrapSourceObservation> get bootstrapSources =>
+      List.unmodifiable(_bootstraps.map(BootstrapSourceObservation._));
   final Map<String, RequestRecord> _requests = {};
 
   /// Method, immutable arguments (including native identity), and original owner are fixed

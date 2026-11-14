@@ -1,3 +1,9 @@
+## 2026-11-15 — 남은 R8의 typed 관측·wire 요구 이식
+
+- 기존 bootstrap source의 원 request와 actual future를 읽기 전용으로 관찰한다. pre-grant에는 I/O slot을 만들지 않고, 실제 source가 등록된 동안 premature completion을 막는다. ACK와 실제 I/O 끝의 수명을 분리했다.
+- v1 FakeNative 문법의 R8 원문을 reference로 보존하고, wire 오류7종을 실제 native 응답 전달 단계에서만 변조해 typed ProtocolUnknown/body0·원 intent 복구·새 같은lane 요청·최종 cleanup0으로 단언했다. 실제 source 수명2건을 포함해9건 통과, 선택 분석0.
+- import/호출0인 옛 product helper도 reference로 보존했다. 기존 lazy auth fence는 유지한다. 전체 분석은50건으로 줄었으며 남은 갈래 통합 전 출시 가능 판정은 아니다.
+
 ## 2026-11-15 — 이식 시험의 원 cleanup·다음 lane 요청 보강
 
 - native483 pin에서 자동 Ended와 원 cleanup 확인을 구분하도록 예약 관측3곳을 바꿨다. 원 row를 남긴 뒤 같은 소비자의 end·ACK로0이 되는 전이를 추가했다. 계약 CORRECTION-45 item4에 따른 변경 전후표를 보존했다.
