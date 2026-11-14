@@ -9,9 +9,6 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:safetyreport/community/cloud_availability.dart';
 import 'package:safetyreport/community/consent_history.dart';
-import 'package:safetyreport/community/consent_catchup.dart';
-import 'package:safetyreport/community/capture/community_capture.dart'
-    as capture;
 import 'package:safetyreport/community/gate/community_client_rules.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
@@ -321,137 +318,11 @@ void main() {
       );
     },
   );
-  test(
-    'offline denial collection, restart, reconsent reshare and exactly-once successful catch-up',
-    () async {
-      final ctx = u.ctxA;
-      final history = ConsentHistory(h.store);
-      await history.event(
-        ctx['contributor_fingerprint'] as String,
-        'consent_required',
-        'server',
-        grant: ctx['consent_grant_id'] as String,
-        status: statusJson(consentState: 'revoked'),
-      );
-      await history.pauseCapture(
-        ctx['contributor_fingerprint'] as String,
-        ctx['dataset_key'] as String,
-        consentDenied: true,
-      );
-      await h.store.deactivateContext('consent_required');
-      final event = await capture.capture(
-        u.adapter(),
-        scope: await capture.UploadScope.read(
-          projectNamespace: u.kNs,
-          store: h.store,
-        ),
-        sourceReportId: 'offline',
-        trigger: 'realtime',
-        store: h.store,
-      );
-      await capture.markPersonalSave(event.eventId, true, store: h.store);
-      expect(await h.store.db.query('outbox'), isEmpty);
-      final source = (await h.store.db.query('source_journal')).single;
-      expect(source['contributor_fingerprint'], ctx['contributor_fingerprint']);
-      expect(source['blocked_reason'], 'consent_denied');
-      await h.restart();
-      await h.store.setContext({
-        ...ctx,
-        'consent_grant_id': '33333333-3333-4333-8333-333333333333',
-      });
-      final job = ConsentCatchup(h.store);
-      await job.schedule((await h.store.activeContext())!);
-      var collections = 0;
-      expect(
-        await job.run(
-          verify: () async => true,
-          manifest: () async => false,
-          collectAll: () async {
-            collections++;
-            return true;
-          },
-        ),
-        isFalse,
-      );
-      expect(await h.store.db.query('outbox'), isEmpty);
-      expect(
-        await job.run(
-          verify: () async => true,
-          manifest: () async => true,
-          collectAll: () async {
-            collections++;
-            return false;
-          },
-        ),
-        isFalse,
-      );
-      await h.restart();
-      final resumed = ConsentCatchup(h.store);
-      expect(
-        await resumed.run(
-          verify: () async => true,
-          manifest: () async => true,
-          collectAll: () async {
-            collections++;
-            return true;
-          },
-        ),
-        isTrue,
-      );
-      expect(
-        await resumed.run(
-          verify: () async => true,
-          manifest: () async => true,
-          collectAll: () async {
-            collections++;
-            return true;
-          },
-        ),
-        isFalse,
-      );
-      expect(collections, 2);
-      final queued = await h.store.db.query('outbox');
-      expect(queued.length, 1);
-      final id = queued.single['event_id'];
-      h.now = h.now.add(const Duration(days: 20));
-      expect(await h.upload('recovery'), 'sent');
-      expect(h.requests.single.$2['trigger'], 'reshare');
-      expect((h.requests.single.$2['events'] as List).single['event_id'], id);
-      expect(await h.store.db.query('outbox'), isEmpty);
-      expect(await h.upload('recovery'), 'no_pending');
-    },
-  );
-  test(
-    'account switch and explicit deletion never reshare foreign/deleted records',
-    () async {
-      final old = await h.capture('old');
-      await capture.markPersonalSave(old, true, store: h.store);
-      await h.store.db.update(
-        'source_journal',
-        {'blocked_reason': 'deleted_by_user'},
-        where: 'event_id=?',
-        whereArgs: [old],
-      );
-      await h.store.setContext({
-        ...u.ctxA,
-        'contributor_fingerprint': 'different-account',
-        'consent_grant_id': 'new',
-      });
-      expect(
-        await ConsentCatchup(
-          h.store,
-        ).reshareMissing((await h.store.activeContext())!),
-        0,
-      );
-      await h.store.setContext({...u.ctxA, 'consent_grant_id': 'new'});
-      expect(
-        await ConsentCatchup(
-          h.store,
-        ).reshareMissing((await h.store.activeContext())!),
-        0,
-      );
-    },
-  );
+  // 'offline denial collection, restart, reconsent reshare...' 시험은
+  // _retained_requirements/emergency_offline_catchup_test.dart.reference로 옮겼다.
+  // 요구(재동의 후 미전송분 전송)는 남고 UPLOAD full-sync 커버리지를 기다린다(대기).
+  // 'account switch and explicit deletion...' 시험은
+  // reshare_account_guard_test.dart로 이식했다(같은 값 0/0).
   for (final denied in ['none', 'revoked']) {
     test('consent $denied then 503 stays locked', () async {
       final auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);

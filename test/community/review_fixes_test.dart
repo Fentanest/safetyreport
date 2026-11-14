@@ -12,7 +12,6 @@ import 'package:safetyreport/community/capture/raw_ingest.dart';
 import 'package:safetyreport/community/client_notice.dart';
 import 'package:safetyreport/community/capture/raw_capture_source.dart';
 import 'package:safetyreport/community/community_store.dart';
-import 'package:safetyreport/community/consent_catchup.dart';
 import 'package:safetyreport/community/soft_reset.dart';
 import 'package:safetyreport/services/raw_detail.dart';
 import 'fake_account.dart' show StubAuthService;
@@ -498,7 +497,14 @@ void main() {
 
   group('unsent rows survive a reset and the v1 catch-up resends them', () {
     test(
-      'reset keeps the journal; re-consent catch-up issues a new pending v1 event',
+      // 재동의 뒤의 재전송(reshare) 절반은 UPLOAD full-sync 영역이다. 옛 catch-up
+      // 엔진(ConsentCatchup.schedule/run/reshareMissing)은 d3ce2091에서
+      // 삭제됐고, 새 설계는 옛 grant 행을 새 grant로 relabel하지 않는다
+      // ("new-grant entry never copies...", consent_collection_entry_test).
+      // 재동의 후 미전송분 exactly-once 전송 요구는 남는다(COMMON D4 전체
+      // 크롤링) — UPLOAD full-sync 커버리지 대기. 원문은
+      // _retained_requirements/review_unsent_rows_test.dart.reference에 보존.
+      'reset keeps the journal while the row waits as consent_revoked',
       () async {
         FlutterSecureStorage.setMockInitialValues({});
         final v1 = (await capture(
@@ -532,46 +538,6 @@ void main() {
           isNull,
           reason: '신고 자료·journal 은 남는다',
         );
-
-        // Same account consents again with a new grant.
-        await store.setContext({
-          ...ctx
-            ..remove('id')
-            ..remove('state')
-            ..remove('verified_at')
-            ..remove('inactive_reason'),
-          'consent_grant_id': '33333333-3333-4333-8333-333333333333',
-        });
-        final fresh = (await store.activeContext())!;
-        final made = await ConsentCatchup(store).reshareMissing(fresh);
-        expect(made, 1);
-        final pending = await store.db.rawQuery(
-          "SELECT o.state, j.raw_event_json FROM outbox o JOIN source_journal j ON j.event_id=o.event_id WHERE j.source_report_id='KEEP1' AND o.state='pending'",
-        );
-        expect(pending.length, 1);
-        expect(
-          pending.single['raw_event_json'],
-          isNull,
-          reason: 'v2 전환 전이므로 v1 행',
-        );
-      },
-    );
-
-    test(
-      'with v2 ready the v1 catch-up job is handed over (completed), not left scheduled',
-      () async {
-        await store.setMeta('ingest_status', jsonEncode(v2Status(ctx)));
-        await ConsentCatchup(store).schedule(ctx);
-        final ran = await ConsentCatchup(store).run(
-          verify: () async => true,
-          manifest: () async => true,
-          collectAll: () async => true,
-        );
-        expect(ran, isFalse);
-        final job =
-            jsonDecode((await store.meta(ConsentCatchup.jobKey(ctx)))!) as Map;
-        expect(job['phase'], 'completed');
-        expect(job['handoff'], 'raw_backfill');
       },
     );
   });
