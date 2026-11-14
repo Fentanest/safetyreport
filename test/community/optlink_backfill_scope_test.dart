@@ -365,6 +365,69 @@ void main() {
     });
   });
 
+  group('no injection is fail-closed, not legacy', () {
+    test('run without sharing throws and never asks the gate', () async {
+      SharedPreferences.setMockInitialValues({'appMode': 'standalone'});
+      var verified = 0;
+      await expectLater(
+        RawBackfillRuntime.run(
+          store: store,
+          verify: () async {
+            verified++;
+            return true;
+          },
+        ),
+        throwsA(isA<SharingUninstalled>()),
+      );
+      expect(verified, 0);
+      expect(await store.db.query('source_journal'), isEmpty);
+      expect(await store.db.query('outbox'), isEmpty);
+    });
+
+    test('prepare/enqueue without sharing throw', () async {
+      await _seedRaw('R1');
+      final b = backend();
+      expect(await b.scope(), isNotNull);
+      await expectLater(
+        b.prepare('R1'),
+        throwsA(isA<SharingUninstalled>()),
+      );
+      await expectLater(
+        b.enqueue('R1', 'run-1'),
+        throwsA(isA<SharingUninstalled>()),
+      );
+      expect(await store.db.query('source_journal'), isEmpty);
+      expect(await store.db.query('outbox'), isEmpty);
+    });
+
+    test('bulk/single resend without sharing throw', () async {
+      await _seedOldJournal(
+        store,
+        'R1',
+        revision: 1,
+        fineInfo: '과태료',
+        entryValue: '불법주정차신고-장애인 전용구역 불법주차',
+      );
+      await expectLater(
+        resendFineEstimateIfNeeded(
+          store: store,
+          projectNamespaceOverride: 'test',
+        ),
+        throwsA(isA<SharingUninstalled>()),
+      );
+      await expectLater(
+        refreshFineEstimateFor(
+          'R1',
+          store: store,
+          projectNamespaceOverride: 'test',
+        ),
+        throwsA(isA<SharingUninstalled>()),
+      );
+      expect((await store.db.query('source_journal')).length, 1);
+      expect(await store.db.query('outbox'), isEmpty);
+    });
+  });
+
   group('fine_estimate_resend grant/owner filter', () {
     test('다른 grant의 journal을 현재 grant로 재발급하지 않는다', () async {
       await _seedOldJournal(

@@ -5,6 +5,8 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/capture/fine_estimate_resend.dart'
+    show SharingUninstalled;
 import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/maintenance_service.dart';
@@ -152,5 +154,16 @@ void main() {
     );
     expect(refreshed, isEmpty, reason: '비활성에서는 공유 경로 실행 0');
     expect((await _row('1'))['사진_촬영수'], isNotNull);
+  });
+
+  test('주입 없음: 공유 후처리는 던지고 개인 사진은 확정된다', () async {
+    await _seed();
+    await expectLater(
+      MaintenanceService.backfillMissing(fetch: _fetch),
+      throwsA(isA<SharingUninstalled>()),
+    );
+    // 첫 신고의 개인 저장은 throw 전에 확정된다. 나머지는 다음 호출 몫이다.
+    expect((await _row('2'))['사진_첫촬영'], isNotNull);
+    expect((await _row('2'))['사진_촬영수'], isNotNull);
   });
 }

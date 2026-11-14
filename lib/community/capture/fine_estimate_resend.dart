@@ -19,6 +19,17 @@ import '../sharing/sharing_status.dart';
 import '../upload_hooks.dart';
 import 'community_capture.dart';
 
+/// 공유 판정 주입이 없을 때 모든 공유 보충 진입이 내는 fail-closed 오류(D213 선례).
+///
+/// "연동 안 함"(미선택·동의 없음·철회 — 조용한 0/null/false)과 다르다.
+/// 배선이 빠졌다는 뜻이며, 호출자는 이 경로를 실행하지 않은 것으로 다룬다.
+/// 개인 저장은 이 오류와 무관하게 확정된다(사진 촬영시각 등 개인 쓰기는 throw 전에 끝낸다).
+class SharingUninstalled implements Exception {
+  const SharingUninstalled();
+  @override
+  String toString() => 'SharingUninstalled(SharingStatusService 미주입)';
+}
+
 const String _metaDoneKey = 'fine_estimate_resend_done';
 const String _metaCursorKey = 'fine_estimate_resend_cursor';
 const String _metaCursorVersionKey = 'fine_estimate_resend_cursor_version';
