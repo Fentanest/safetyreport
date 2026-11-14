@@ -202,4 +202,93 @@ void main() {
       );
     },
   );
+  test(
+    'normal reservations and pure H metadata preserve all three stages, format error and no index migration',
+    () async {
+      const item = 'actual-item';
+      final scope = normal.scope.stateScope;
+      for (final stage in ['reserved', 'event_bound', 'sealed_history']) {
+        final raw = jsonEncode({
+          'format_version': 1,
+          'storage_scope': scope,
+          'item_id': item,
+          'stage': stage,
+        });
+        await db.insert('legacy_outbox_handoff', {
+          'origin': 'original',
+          'value': raw,
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+        final before = await File('${dir.path}/original.db').readAsBytes();
+        final pure = readLegacyHandoffMetadata(
+          raw,
+          expectedStorageScope: scope,
+          itemIds: [item],
+        );
+        expect(pure['stage'], stage);
+        final normalRows = await db.transaction(
+          (tx) => LegacyOutbox.reservationsFor(SqlV3State.readOnly(tx, scope), [
+            item,
+          ], allowMigration: false),
+        );
+        expect(normalRows.keys, stage == 'reserved' ? ['original'] : isEmpty);
+        expect(await File('${dir.path}/original.db').readAsBytes(), before);
+        expect(
+          await db.rawQuery(
+            "SELECT 1 FROM sqlite_master WHERE name='legacy_outbox_handoff_items'",
+          ),
+          isEmpty,
+        );
+      }
+      final future = jsonEncode({
+        'format_version': 2,
+        'storage_scope': scope,
+        'item_id': item,
+        'stage': 'reserved',
+      });
+      await db.update('legacy_outbox_handoff', {'value': future});
+      final error = isA<V3Failure>().having(
+        (e) => e.code,
+        'original error',
+        'legacy_format_unavailable',
+      );
+      expect(
+        () => readLegacyHandoffMetadata(
+          future,
+          expectedStorageScope: scope,
+          itemIds: [item],
+        ),
+        throwsA(error),
+      );
+      await expectLater(
+        db.transaction(
+          (tx) => LegacyOutbox.reservationsFor(SqlV3State.readOnly(tx, scope), [
+            item,
+          ], allowMigration: false),
+        ),
+        throwsA(error),
+      );
+      final supported = jsonEncode({
+        'format_version': 1,
+        'storage_scope': scope,
+        'item_id': item,
+        'stage': 'reserved',
+      });
+      expect(
+        () => readLegacyHandoffMetadata(
+          supported,
+          expectedStorageScope: 'foreign',
+          itemIds: [item],
+        ),
+        throwsA(error),
+      );
+      expect(
+        () => readLegacyHandoffMetadata(
+          supported,
+          expectedStorageScope: scope,
+          itemIds: ['foreign'],
+        ),
+        throwsA(error),
+      );
+    },
+  );
 }

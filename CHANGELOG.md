@@ -1,3 +1,8 @@
+## 2026-11-15 — H metadata 세 stage의 원 검증 추출
+
+- reservationsFor의 format·storage scope·item ID·reserved/event_bound/sealed_history 검사를 readLegacyHandoffMetadata로 추출했다. 정상 선택과 읽기 전용 검사가 같은 원 predicate를 사용하며 오류·반환·거절 순서는 유지한다.
+- 실제 원 SQL view의 stage/미래형식/다른scope·item 거절과 allowMigration=false일 때 index 생성0, 기존 2만 행 index 회귀 포함6건 통과·분석0. 정상 호출 제거 변이는 미래형식 수락을 잡았다.
+
 ## 2026-11-15 — legacy 원 target/crosswalk 읽기 전용 검사 추출
 
 - 원 journal·owner/binding·event/raw content·queue alias/보존 handoff·ACK를 대조하는 기존 target 검사를 그대로 공개했다. 정상 이관도 같은 함수를 부르며 SQL 쓰기·예약·cursor 변경·HTTP는 하지 않는다.

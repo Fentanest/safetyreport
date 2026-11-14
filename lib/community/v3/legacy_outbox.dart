@@ -21,6 +21,22 @@ Map<String, Object?> readLegacyOwnedMetadata(Object? value) {
   return decoded;
 }
 
+/// Original H metadata predicate shared by reservation selection and readonly
+/// history inspection. A known stage is not a grant or an adoption operation.
+Map<String, Object?> readLegacyHandoffMetadata(
+  Object? raw, {
+  required String expectedStorageScope,
+  required Iterable<String> itemIds,
+}) {
+  final value = readLegacyOwnedMetadata(raw);
+  if (value['storage_scope'] != expectedStorageScope ||
+      !itemIds.contains(value['item_id']) ||
+      !['reserved', 'event_bound', 'sealed_history'].contains(value['stage'])) {
+    throw const V3Failure('legacy_format_unavailable', retryable: true);
+  }
+  return value;
+}
+
 /// Original full/compact raw content check. No owner inference, queue/adoption,
 /// signed request manufacture, or mutation of the original journal is made.
 Map<String, Object?>? readLegacyContentEvidence(Map row) {
@@ -1705,17 +1721,11 @@ class LegacyOutbox {
       );
       for (final row in rows) {
         if (row['value'] is! String) throw const V3StorageWait();
-        final value = (jsonDecode(row['value'] as String) as Map);
-        if (value['format_version'] != 1 ||
-            value['storage_scope'] != state.scope ||
-            !chunk.contains(value['item_id']) ||
-            ![
-              'reserved',
-              'event_bound',
-              'sealed_history',
-            ].contains(value['stage'])) {
-          throw const V3Failure('legacy_format_unavailable', retryable: true);
-        }
+        final value = readLegacyHandoffMetadata(
+          row['value'],
+          expectedStorageScope: state.scope,
+          itemIds: chunk,
+        );
         if (value['stage'] == 'reserved') found[row['origin'] as String] = row;
       }
     }
