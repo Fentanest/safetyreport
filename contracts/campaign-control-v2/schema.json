@@ -60,6 +60,16 @@
         },
         "childrenEnded": {
           "const": true
+        },
+        "operationCapability": {
+          "type": "string",
+          "pattern": "^co2\\.[A-Za-z0-9_-]+\\.[0-9a-f]{64}$"
+        },
+        "bodyDecisionReceipt": {
+          "$ref": "#/$defs/bodyDecisionReceipt"
+        },
+        "nativeObservationReceipt": {
+          "$ref": "#/$defs/resourceReceipt"
         }
       },
       "required": [
@@ -68,7 +78,10 @@
         "nativeAdmission",
         "businessBodyLatch",
         "preparationEnded",
-        "childrenEnded"
+        "childrenEnded",
+        "operationCapability",
+        "bodyDecisionReceipt",
+        "nativeObservationReceipt"
       ],
       "additionalProperties": false
     },
@@ -298,6 +311,13 @@
         },
         "capability": {
           "$ref": "#/$defs/uuid"
+        },
+        "operationId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "operationCapability": {
+          "type": "string",
+          "pattern": "^co2\\.[A-Za-z0-9_-]+\\.[0-9a-f]{64}$"
         }
       },
       "required": [
@@ -337,6 +357,21 @@
           "then": {
             "required": [
               "capability"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "Granted"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "operationId",
+              "operationCapability"
             ]
           }
         }
@@ -492,6 +527,13 @@
         },
         "handle": {
           "$ref": "#/$defs/uuid"
+        },
+        "operationId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "operationCapability": {
+          "type": "string",
+          "pattern": "^co2\\.[A-Za-z0-9_-]+\\.[0-9a-f]{64}$"
         }
       },
       "required": [
@@ -531,6 +573,21 @@
           "then": {
             "required": [
               "handle"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "Reserved"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "operationId",
+              "operationCapability"
             ]
           }
         }
@@ -589,6 +646,13 @@
         },
         "handle": {
           "$ref": "#/$defs/uuid"
+        },
+        "operationId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "operationCapability": {
+          "type": "string",
+          "pattern": "^co2\\.[A-Za-z0-9_-]+\\.[0-9a-f]{64}$"
         }
       },
       "required": [
@@ -630,6 +694,21 @@
               "handle"
             ]
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "Reserved"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "operationId",
+              "operationCapability"
+            ]
+          }
         }
       ]
     },
@@ -667,6 +746,13 @@
         },
         "handle": {
           "$ref": "#/$defs/uuid"
+        },
+        "operationId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "operationCapability": {
+          "type": "string",
+          "pattern": "^co2\\.[A-Za-z0-9_-]+\\.[0-9a-f]{64}$"
         }
       },
       "required": [
@@ -693,6 +779,21 @@
                 "const": false
               }
             }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "grant": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "operationId",
+              "operationCapability"
+            ]
           }
         }
       ]
@@ -907,6 +1008,13 @@
         },
         "permitId": {
           "$ref": "#/$defs/uuid"
+        },
+        "operationId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "operationCapability": {
+          "type": "string",
+          "pattern": "^co2\\.[A-Za-z0-9_-]+\\.[0-9a-f]{64}$"
         }
       },
       "required": [
@@ -946,6 +1054,21 @@
           "then": {
             "required": [
               "permitId"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "Granted"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "operationId",
+              "operationCapability"
             ]
           }
         }
@@ -1457,6 +1580,13 @@
         },
         "permitId": {
           "$ref": "#/$defs/uuid"
+        },
+        "operationId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "operationCapability": {
+          "type": "string",
+          "pattern": "^co2\\.[A-Za-z0-9_-]+\\.[0-9a-f]{64}$"
         }
       },
       "required": [
@@ -1496,6 +1626,21 @@
           "then": {
             "required": [
               "permitId"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "Granted"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "operationId",
+              "operationCapability"
             ]
           }
         }
@@ -3684,6 +3829,9 @@
             "inbox"
           ],
           "additionalProperties": false
+        },
+        "nativeObservationReceipt": {
+          "$ref": "#/$defs/resourceReceipt"
         }
       },
       "required": [
@@ -3691,7 +3839,8 @@
         "scopeRevision",
         "admissionSealed",
         "neverStarted",
-        "domains"
+        "domains",
+        "nativeObservationReceipt"
       ],
       "additionalProperties": false
     },
@@ -3924,13 +4073,38 @@
             "metadata_registered",
             "bootstrap_owned"
           ]
+        },
+        "operation": {
+          "$ref": "#/$defs/operationRef"
         }
       },
       "required": [
         "handle",
         "consumption"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "consumption": {
+                "enum": [
+                  "reservation_owned",
+                  "fresh_enter_owned",
+                  "replay_suppressed",
+                  "join_original",
+                  "bootstrap_owned"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "operation"
+            ]
+          }
+        }
+      ]
     },
     "args_ackRequest": {
       "type": "object",
@@ -4237,6 +4411,54 @@
             "args"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "const": "decideBusinessBody"
+            },
+            "args": {
+              "$ref": "#/$defs/args_decideBusinessBody"
+            }
+          },
+          "required": [
+            "method",
+            "args"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "const": "sealResourceScope"
+            },
+            "args": {
+              "$ref": "#/$defs/args_sealResourceScope"
+            }
+          },
+          "required": [
+            "method",
+            "args"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "const": "resourceSnapshot"
+            },
+            "args": {
+              "$ref": "#/$defs/args_resourceSnapshot"
+            }
+          },
+          "required": [
+            "method",
+            "args"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -4258,7 +4480,8 @@
             "Cancelled",
             "AckDeferred",
             "Closed",
-            "CleanupOnly"
+            "CleanupOnly",
+            "ResourcesSealed"
           ]
         },
         "grant": {
@@ -4342,6 +4565,12 @@
             "retired",
             "unknown"
           ]
+        },
+        "scopeRevision": {
+          "$ref": "#/$defs/uint"
+        },
+        "generation": {
+          "$ref": "#/$defs/positive"
         }
       },
       "required": [
@@ -4370,6 +4599,21 @@
               }
             }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "disposition": {
+                "const": "ResourcesSealed"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "generation",
+              "scopeRevision"
+            ]
+          }
         }
       ]
     },
@@ -4394,7 +4638,11 @@
             "IntentOwnerMismatch",
             "IntentPayloadChanged",
             "UnknownDisposition",
-            "SchedulerUnavailable"
+            "SchedulerUnavailable",
+            "ProofUnavailable",
+            "ProofStale",
+            "BodyDecisionConflict",
+            "UnregisteredOperation"
           ]
         },
         "accepted": {
@@ -4696,6 +4944,429 @@
         "lane"
       ],
       "additionalProperties": false
+    },
+    "operationRef": {
+      "type": "object",
+      "properties": {
+        "operationId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "operationCapability": {
+          "type": "string",
+          "pattern": "^co2\\.[A-Za-z0-9_-]+\\.[0-9a-f]{64}$"
+        }
+      },
+      "required": [
+        "operationId",
+        "operationCapability"
+      ],
+      "additionalProperties": false
+    },
+    "resourceScope": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "root"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "operation"
+            },
+            "operationId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "operationCapability": {
+              "type": "string",
+              "pattern": "^co2\\.[A-Za-z0-9_-]+\\.[0-9a-f]{64}$"
+            }
+          },
+          "required": [
+            "kind",
+            "operationId",
+            "operationCapability"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "resourceReceipt": {
+      "type": "string",
+      "pattern": "^ro2\\.[A-Za-z0-9_-]+\\.[0-9a-f]{64}$"
+    },
+    "bodyDecisionReceipt": {
+      "type": "string",
+      "pattern": "^bd2\\.[A-Za-z0-9_-]+\\.[0-9a-f]{64}$"
+    },
+    "args_decideBusinessBody": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": 2
+        },
+        "ledgerEpoch": {
+          "$ref": "#/$defs/uuid"
+        },
+        "processEpoch": {
+          "$ref": "#/$defs/uuid"
+        },
+        "rootId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "operationId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "operationCapability": {
+          "type": "string",
+          "pattern": "^co2\\.[A-Za-z0-9_-]+\\.[0-9a-f]{64}$"
+        },
+        "consumerOwner": {
+          "$ref": "#/$defs/uuid"
+        },
+        "decisionNonce": {
+          "$ref": "#/$defs/uuid"
+        },
+        "lane": {
+          "enum": [
+            "work",
+            "settle"
+          ]
+        },
+        "decision": {
+          "enum": [
+            "start",
+            "suppress"
+          ]
+        }
+      },
+      "required": [
+        "protocol",
+        "ledgerEpoch",
+        "processEpoch",
+        "rootId",
+        "operationId",
+        "operationCapability",
+        "consumerOwner",
+        "decisionNonce",
+        "lane",
+        "decision"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "decision": {
+                "const": "start"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "lane": {
+                "const": "work"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "lane": {
+                "const": "settle"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "args_sealResourceScope": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": 2
+        },
+        "ledgerEpoch": {
+          "$ref": "#/$defs/uuid"
+        },
+        "processEpoch": {
+          "$ref": "#/$defs/uuid"
+        },
+        "rootId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "scope": {
+          "$ref": "#/$defs/resourceScope"
+        },
+        "brokerDisposition": {
+          "enum": [
+            "actual_futures_settled",
+            "never_started"
+          ]
+        }
+      },
+      "required": [
+        "protocol",
+        "ledgerEpoch",
+        "processEpoch",
+        "rootId",
+        "scope",
+        "brokerDisposition"
+      ],
+      "additionalProperties": false
+    },
+    "args_resourceSnapshot": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": 2
+        },
+        "ledgerEpoch": {
+          "$ref": "#/$defs/uuid"
+        },
+        "processEpoch": {
+          "$ref": "#/$defs/uuid"
+        },
+        "rootId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "scope": {
+          "$ref": "#/$defs/resourceScope"
+        }
+      },
+      "required": [
+        "protocol",
+        "ledgerEpoch",
+        "processEpoch",
+        "rootId",
+        "scope"
+      ],
+      "additionalProperties": false
+    },
+    "bodyDecisionReply": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "enum": [
+            "BodyStarted",
+            "BodySuppressed",
+            "AlreadyStarted",
+            "AlreadySuppressed"
+          ]
+        },
+        "grant": {
+          "type": "boolean"
+        },
+        "replayed": {
+          "type": "boolean"
+        },
+        "operationId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "decisionRevision": {
+          "$ref": "#/$defs/positive"
+        },
+        "bodyDecisionReceipt": {
+          "$ref": "#/$defs/bodyDecisionReceipt"
+        }
+      },
+      "required": [
+        "code",
+        "grant",
+        "replayed",
+        "operationId",
+        "decisionRevision",
+        "bodyDecisionReceipt"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "grant": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "code": {
+                "const": "BodyStarted"
+              },
+              "replayed": {
+                "const": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "resourceDomainObservation": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "enum": [
+            "native_campaign",
+            "native_storage",
+            "managed_http_owner",
+            "native_inbox",
+            "unsupported_policy",
+            "unavailable"
+          ]
+        },
+        "coverage": {
+          "enum": [
+            "ready",
+            "not_ready"
+          ]
+        },
+        "state": {
+          "enum": [
+            "closed",
+            "idle",
+            "neverOpened",
+            "failed",
+            "unknown"
+          ]
+        },
+        "revision": {
+          "$ref": "#/$defs/uint"
+        },
+        "activeActivities": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/uint"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ownedConnections": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/uint"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "borrowedActivities": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/uint"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pendingClose": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/uint"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "source",
+        "coverage",
+        "state",
+        "revision",
+        "activeActivities",
+        "ownedConnections",
+        "borrowedActivities",
+        "pendingClose"
+      ],
+      "additionalProperties": false
+    },
+    "resourceSnapshotReply": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": 2
+        },
+        "ledgerEpoch": {
+          "$ref": "#/$defs/uuid"
+        },
+        "processEpoch": {
+          "$ref": "#/$defs/uuid"
+        },
+        "rootId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "scope": {
+          "$ref": "#/$defs/resourceScope"
+        },
+        "generation": {
+          "$ref": "#/$defs/positive"
+        },
+        "scopeRevision": {
+          "$ref": "#/$defs/uint"
+        },
+        "admissionSealed": {
+          "type": "boolean"
+        },
+        "domains": {
+          "type": "object",
+          "properties": {
+            "campaign": {
+              "$ref": "#/$defs/resourceDomainObservation"
+            },
+            "personalStorage": {
+              "$ref": "#/$defs/resourceDomainObservation"
+            },
+            "communityStorage": {
+              "$ref": "#/$defs/resourceDomainObservation"
+            },
+            "http": {
+              "$ref": "#/$defs/resourceDomainObservation"
+            },
+            "nativeEffects": {
+              "$ref": "#/$defs/resourceDomainObservation"
+            },
+            "inbox": {
+              "$ref": "#/$defs/resourceDomainObservation"
+            }
+          },
+          "required": [
+            "campaign",
+            "personalStorage",
+            "communityStorage",
+            "http",
+            "nativeEffects",
+            "inbox"
+          ],
+          "additionalProperties": false
+        },
+        "nativeObservationReceipt": {
+          "$ref": "#/$defs/resourceReceipt"
+        }
+      },
+      "required": [
+        "protocol",
+        "ledgerEpoch",
+        "processEpoch",
+        "rootId",
+        "scope",
+        "generation",
+        "scopeRevision",
+        "admissionSealed",
+        "domains"
+      ],
+      "additionalProperties": false
     }
   },
   "oneOf": [
@@ -4719,6 +5390,12 @@
     },
     {
       "$ref": "#/$defs/laneSnapshotReply"
+    },
+    {
+      "$ref": "#/$defs/bodyDecisionReply"
+    },
+    {
+      "$ref": "#/$defs/resourceSnapshotReply"
     }
   ],
   "x-businessMethods": {
@@ -5047,7 +5724,8 @@
     "status",
     "processIncarnation",
     "unitRetry",
-    "laneSnapshot"
+    "laneSnapshot",
+    "resourceSnapshot"
   ],
   "x-nativeActions": [
     "claimDelivery",
@@ -5057,7 +5735,14 @@
     "observeWorkRegistration",
     "attachRoot",
     "closeAdmission",
-    "processGoneRecovery"
+    "processGoneRecovery",
+    "registerResourceOperation",
+    "businessBodyDecisionCas",
+    "bindClaimConsumer",
+    "resourceOwnerBegin",
+    "resourceOwnerEnd",
+    "resourceOwnerSeal",
+    "resourceOwnerSnapshot"
   ],
   "x-errors": [
     "Invalid",
@@ -5076,7 +5761,11 @@
     "IntentOwnerMismatch",
     "IntentPayloadChanged",
     "UnknownDisposition",
-    "SchedulerUnavailable"
+    "SchedulerUnavailable",
+    "ProofUnavailable",
+    "ProofStale",
+    "BodyDecisionConflict",
+    "UnregisteredOperation"
   ],
   "x-rules": {
     "channel": "com.fentanest.mysafetyreport/campaign_control_v2",
@@ -5130,7 +5819,19 @@
     ],
     "ackPrerequisite": "exact consumer accepted consumption; grant never transferred",
     "authoritativeSequence": "status.lanes[lane].nextSeq or laneSnapshot.state.nextSeq; never producer intentOrdinal",
-    "staleExpectedNext": "NotPreparedThisIntent only with native unassigned proof; re-observe lane then first-stage same ticket/nonce; assigned/unknown never rebind"
+    "staleExpectedNext": "NotPreparedThisIntent only with native unassigned proof; re-observe lane then first-stage same ticket/nonce; assigned/unknown never rebind",
+    "proofTrustBoundary": "broker semantic latch/future ownership plus native operation/body-CAS and authoritative resource-owner observations; caller domain strings are never authority",
+    "wireOperationId": "native-issued UUID at resource allocation/claim; local op-N remains local only",
+    "bodyCasIdentity": "epoch/root/operation/consumer/lane/decisionNonce; per-operation monotonic CAS, no operation_receipt row or general mutation escape",
+    "resourceObservationPort": "resource-observation-port.json; owner (na) Dart/storage, consumers Kotlin/Swift",
+    "proofBoundaryDocument": "PROOF-BOUNDARY.md",
+    "auxiliaryControlMethods": [
+      "decideBusinessBody",
+      "sealResourceScope",
+      "resourceSnapshot"
+    ],
+    "bodyStartAdmission": "Ready/reset/stop/root-scope and normal work admission required; suppression uses reserved settle path; never registration from caller bool",
+    "resourceProofReady": "all six sources covered/sealed, exact original binding and concrete safe counters; unknown/null/failed/not_ready forbids ro2/Closed"
   },
   "x-platformPolicies": {
     "android": {

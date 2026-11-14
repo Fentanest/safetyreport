@@ -4,8 +4,8 @@ Normative inputs for Kotlin/Dart/Swift: `schema.json` and `golden-transitions.js
 These describe the new implementation; they do not claim that v2 currently runs.
 The schema is JSON Schema 2020-12. `x-businessMethods` fixes 32 mutating business
 methods (31 existing plus `endUnitWithOutcome`), their exact payload/result fields,
-lane and sole fresh-grant code. The three existing observations plus laneSnapshot are outside the
-receipt protocol. Twelve channel methods implement observation/transport/closure.
+lane and sole fresh-grant code. The three existing observations plus laneSnapshot/resourceSnapshot are outside the
+receipt protocol. Fifteen channel methods implement observation/transport/closure.
 Native-only actions are listed separately; old WM tickets are not old RPCs.
 
 All maps reject unknown fields. Validators must additionally enforce relationships:
@@ -152,3 +152,24 @@ wake is fabricated and scheduled/done do not advance without supported execution
 This matches the existing Swift ledger's repairPendingDeliveries unsupported
 policy; schema fixes that exact unsupportedReason too. Native actions test policy
 at the actual Swift boundary, never by invoking a fictional iOS WorkManager.
+
+## Revision 5: authoritative proof boundary
+
+Normative PROOF-BOUNDARY.md and resource-observation-port.json define Android/iOS
+issuer/consumer/operation registration, native business-body CAS and storage reads.
+The 32 business mutations remain; auxiliary decideBusinessBody is a fixed monotonic
+per-operation gate (no general execute/receipt bypass). sealResourceScope and
+resourceSnapshot expose native scope fencing/observations. Their exact args/replies
+are in schema. Total channel methods are now 15; observations include resourceSnapshot.
+
+Allocation/fresh enter replies carry native operationId(UUID)/co2 capability. Local
+op-N stays local. NotRun needs native bd2 suppression plus current ro2 operation
+observation, not wire bools alone. closeRoot requires a current ro2 root observation;
+caller closed/idle strings cannot retire storage/HTTP/native activity. The read-hook
+facade on **both** Android/iOS belongs to (나), native consumers to (가)/(다).
+The native body start/suppress latch belongs to the native ledger, while the actual
+product body gateway/real Future join belongs to the private Dart broker. Missing
+coverage is not an acceptable release solution. Golden 20–26 fix suppression/CAS,
+forged/stale/foreign proof denial, normal-root collection and local op-N rejection.
+finishPlan terminal consumption confirms planner release and skips finally release;
+nonterminal release remains pinned through its own ACK.

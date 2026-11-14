@@ -1,3 +1,14 @@
+## 2026-11-14 — 제어 v2 proof 신뢰 경계 계약
+
+- native 발급 operation UUID/consumer 결합, 별도 product-body start/suppress CAS, scope seal·authoritative 관측 receipt를 계약에 고정했다. caller의 NotRun bool/closeRoot 상태 문자열만으로 종료를 승인하지 않는다.
+- Android/iOS storage manager 읽기 hook·관측 bridge 소유를 Dart/storage 담당으로 고정하고 native 소비 API·등록 순서·proof 위조/경합/정상 root 회수 golden 20~26을 추가했다. 실제 bridge/CAS 구현은 각 담당자의 후속 작업이다.
+
+## 2026-11-14 — 원장 용량 로컬 진단 DTO
+
+- 원장 표·live/terminal/pinned/reclaimable·엔진 종류별 누적 수·한도 원인·최초 관측 시각의 고정 타입/허용 필드를 추가했다. 없는 native 값은 0으로 채우지 않는다.
+- SR_U2 snapshot은 검증된 DTO만 출력한다. 임의 계정·토큰·신고번호·표 이름/오류 문자열은 내보내지 않고 원 process/engine 참조는 기존 hash만 쓴다. native 카운터 생성이나 서버 진단 계약은 바꾸지 않았다.
+- 시험: DTO의 누락/0 구분·원문 가림·불변성 및 기존 runtime/control 진단 회귀를 검증했다.
+
 ## 2026-11-14 — 제어 v2 계약 보완
 
 - status/laneSnapshot에 native의 lane acceptedThrough·nextSeq·head 상태를 명시하고 다른 생산자 선행/조회 경합 벡터를 추가했다. 생산자 ordinal로 공유 순번을 대신하지 않는다.
