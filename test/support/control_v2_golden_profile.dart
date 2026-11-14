@@ -15,9 +15,9 @@ final class ControlV2SelectedProfile {
     required Map schema,
     required Map vectors,
   }) {
-    if (schema['contractRevision'] != 'optlink-4.3' ||
-        vectors['contractRevision'] != 'optlink-4.3' ||
-        schema['x-reviewStatus'] != 'FROZEN_Q1_SOURCE_COVERAGE') {
+    if (schema['contractRevision'] != 'optlink-4.4' ||
+        vectors['contractRevision'] != 'optlink-4.4' ||
+        schema['x-reviewStatus'] != 'FROZEN_UNASSIGNED_TICKET_CANCEL') {
       _invalid();
     }
     final a = _map(schema['x-policyDecisions']),
@@ -230,7 +230,7 @@ final class ControlV2GoldenReport {
   }
 
   Map<String, Object?> toJson() => {
-    'contractRevision': 'optlink-4.3',
+    'contractRevision': 'optlink-4.4',
     'platform': assignment.platform,
     'executor': assignment.executor,
     'assigned': assignment.assignedIds,

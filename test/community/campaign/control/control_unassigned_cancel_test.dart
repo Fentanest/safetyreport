@@ -9,6 +9,7 @@ final class _ClosingNative {
   final native = ControlV2TestNative();
   bool closing = true, dropCancel = false, dropAck = false, wrongTicket = false;
   int cancels = 0, acks = 0;
+  bool acked = false, rejectAck = false;
   final Map<String, Object?> cache = {};
   Future<Map<Object?, Object?>?> invoke(
     String method,
@@ -37,13 +38,25 @@ final class _ClosingNative {
           cancels++;
         }
       } else {
-        if (cache.isEmpty)
+        if (cache.isEmpty) {
           return {
             'code': 'InvalidTransition',
             'accepted': false,
             'retryable': false,
           };
-        acks++;
+        }
+        if (rejectAck) {
+          rejectAck = false;
+          return {
+            'code': 'InvalidTransition',
+            'accepted': false,
+            'retryable': false,
+          };
+        }
+        if (!acked) {
+          acks++;
+          acked = true;
+        }
       }
       final reply = {
         'disposition': phase == 'cancel' ? 'Cancelled' : 'Acked',
@@ -135,7 +148,10 @@ void main() {
           (intent.nonce, intent.sequence, intent.cancelled),
           (nonce, null, true),
         );
-        expect((local, n.cancels, transport.pendingCount), (1, 1, 0));
+        expect(
+          (local, n.cancels, n.acks, transport.pendingCount),
+          (1, 1, 1, 0),
+        );
         expect(n.native.heartbeats, 0);
         expect(n.native.calls.where((m) => m == 'stageRequest'), hasLength(1));
       },
@@ -190,6 +206,82 @@ void main() {
       n.wrongTicket = false;
       await transport.retryPendingRequests();
       expect((local, n.acks, transport.pendingCount), (1, 1, 0));
+    },
+  );
+  test(
+    'ACK rejection cannot masquerade as a stage winner or erase its pin',
+    () async {
+      final n = _ClosingNative()..rejectAck = true;
+      final transport = ControlV2Transport(n.invoke, newNonce: n.native.nonce);
+      var local = 0;
+      final intent = transport.intent(
+        method: 'heartbeat',
+        payload: {'handle': v2Participant},
+        consumerOwner: v2Consumer,
+        consume: (_, _) => ControlConsumption.metadataRegistered,
+        onCancelled: (_) => local++,
+      );
+      await expectLater(
+        transport.executeOwned(intent),
+        throwsA(isA<ControlV2NativeError>()),
+      );
+      expect((local, n.cancels, n.acks, intent.retired), (1, 1, 0, false));
+      expect(n.native.calls, isNot(contains('resolveRequest')));
+      await transport.retryPendingRequests();
+      expect((local, n.cancels, n.acks, intent.cancelled), (1, 1, 1, true));
+    },
+  );
+
+  test(
+    'local never-issued intent can be suppressed without touching another lane head',
+    () async {
+      final n = _ClosingNative();
+      final transport = ControlV2Transport(n.invoke, newNonce: n.native.nonce);
+      var local = 0;
+      final intent = transport.intent(
+        method: 'heartbeat',
+        payload: {'handle': v2Participant},
+        consumerOwner: v2Consumer,
+        consume: (_, _) => ControlConsumption.metadataRegistered,
+        onCancelled: (_) => local++,
+      );
+      await transport.cancelUnaccepted(intent);
+      expect((local, intent.cancelled, transport.pendingCount), (1, true, 0));
+      expect(n.native.calls, isEmpty);
+    },
+  );
+  test(
+    'execute winner is consumed as original replay, never discarded or regranted',
+    () async {
+      final n = _ClosingNative()..closing = false;
+      n.native.dropReply = 'stageRequest';
+      final transport = ControlV2Transport(n.invoke, newNonce: n.native.nonce);
+      var local = 0, results = 0;
+      final intent = transport.intent(
+        method: 'heartbeat',
+        payload: {'handle': v2Participant},
+        consumerOwner: v2Consumer,
+        consume: (_, result) {
+          results++;
+          expect(result.replayed, true);
+          expect(result.grant, false);
+          return ControlConsumption.metadataRegistered;
+        },
+        onCancelled: (_) => local++,
+      );
+      await expectLater(transport.executeOwned(intent), throwsStateError);
+      await n.native.invoke('executeRequest', {
+        'handle': n.native.heads['work']!,
+      });
+      n.closing = true;
+      final result = await transport.cancelUnaccepted(intent);
+      expect((result!.replayed, result.grant), (true, false));
+      expect(
+        (local, results, n.native.heartbeats, transport.pendingCount),
+        (0, 1, 1, 0),
+      );
+      expect(intent.cancelled, false);
+      expect(intent.retired, true);
     },
   );
 }

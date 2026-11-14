@@ -1,3 +1,9 @@
+## 2026-11-15 — 원 ticket의 live-closing 취소·ACK 연결
+
+- 배정 전 원 ticket은 stage를 다시 시도하지 않고 기존 취소 채널의 cancel/ack 두 phase로 정리한다. 원 소비자가 취소 결과를 등록한 뒤에만 ACK하며, 응답 유실·rollback·다른 ticket 응답은 원 pending을 보존한다.
+- stage/execute가 먼저 이겼다면 원 sequence를 resolve해 기존 handle 취소 또는 committed replay 소비·ACK로 잇는다. ticket 취소를 business grant·결과 폐기로 바꾸지 않는다. 발급 전 입증된 로컬 요청은 native 호출 없이 억제한다.
+- 프로토콜 대역 8건과 관련 회귀를 합쳐 87건 통과, 변경 분석0 및 ACK 전 pending 제거 변이를 검출했다. 새 실제 Kotlin stopAdmission 통합과 engine 소실 후 처분은 미실행·미구현 범위로 구분한다.
+
 ## 2026-11-15 — unassigned 취소의 live-closing 프로토콜 실패 회귀
 
 - 기존 요청이 발급됐지만 배정되지 않은 채 native admission이 닫히는 경우의 원 ticket cancel/ack와 응답 유실·stage 승자·다른 ticket 응답 거절을 프로토콜 대역 시험으로 고정했다. 현 구현에서 5건이 실패한다.
