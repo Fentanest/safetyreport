@@ -1,3 +1,4 @@
+import '../capture/rebuild_helpers.dart' show mergeNormalRebuildStaging;
 import 'normal_personal_commit.dart';
 import 'package:sqflite/sqflite.dart';
 import '../capture/raw_capture_source.dart';
@@ -79,6 +80,7 @@ class NormalCaptureBridge {
       await tx.execute(
         'CREATE INDEX IF NOT EXISTS normal_journal_recent ON source_journal(project_namespace,local_dataset_id,dataset_key,contributor_fingerprint,consent_grant_id,personal_save_state,source_revision DESC)',
       );
+      await mergeNormalRebuildStaging(tx,scope);
     });
   }
 

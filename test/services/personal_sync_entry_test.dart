@@ -663,30 +663,213 @@ void main() {
       },
     );
   }
-  test('D217 actual rebuild backup and private raw finish without shared gate or manifest',() async {
-    StandaloneApiService.detailForTest=(id) async {details++;final response=detail(id);return(result:response,envelope:{'result':response});};
-    var gates=0;
-    final rebuild=CommunityRebuild(store:store,localDatasetId:store.localDatasetId,sourceNamespace:() async=>'official-synthetic',
-      personalCheck:() async=>RebuildPersonalAccess.ready,
-      gateFresh:() async {gates++;return false;},gateCheck:() async {gates++;return const ManifestResult(ManifestStatus.auth);},
-      manifestCheck:() async {manifests++;return const ManifestResult(ManifestStatus.network);},
-      personalDbPath:LocalDbService.getDbPath,
-    );
-    addTearDown(rebuild.dispose);
-    final result=await rebuild.start(confirmedBy:'test');
-    expect(result,isTrue,reason:'${rebuild.state} ${rebuild.job?["last_error"]}');
-    expect(rebuild.result.personalComplete,isTrue);
-    expect(rebuild.sharingProgress.phase,RebuildSharingPhase.notSelected);
-    expect(gates,0);expect(details,3);expect(manifests,0);
-    expect(await (await LocalDbService.db).query('report_detail_raw'),hasLength(3));
-    expect(await store.db.query('source_journal'),isEmpty);
-    expect(await store.db.query('report_latest_staging'),isEmpty);
-    expect(await store.meta('source_generation'),isNull);
-    final backup=File(rebuild.job!['backup_ref'] as String);
-    expect(await backup.exists(),isTrue);
-    final first=await backup.readAsBytes();
-    await rebuild.resume();
-    expect(details,3);expect(await backup.readAsBytes(),first);
-  });
+  test(
+    'D217 actual rebuild backup and private raw finish without shared gate or manifest',
+    () async {
+      StandaloneApiService.detailForTest = (id) async {
+        details++;
+        final response = detail(id);
+        return (result: response, envelope: {'result': response});
+      };
+      var gates = 0;
+      final rebuild = CommunityRebuild(
+        store: store,
+        sharing: SharingStatusService(store: store),
+        localDatasetId: store.localDatasetId,
+        sourceNamespace: () async => 'official-synthetic',
+        personalCheck: () async => RebuildPersonalAccess.ready,
+        gateFresh: () async {
+          gates++;
+          return false;
+        },
+        gateCheck: () async {
+          gates++;
+          return const ManifestResult(ManifestStatus.auth);
+        },
+        manifestCheck: () async {
+          manifests++;
+          return const ManifestResult(ManifestStatus.network);
+        },
+        personalDbPath: LocalDbService.getDbPath,
+      );
+      addTearDown(rebuild.dispose);
+      final result = await rebuild.start(confirmedBy: 'test');
+      expect(
+        result,
+        isTrue,
+        reason: '${rebuild.state} ${rebuild.job?["last_error"]}',
+      );
+      expect(rebuild.result.personalComplete, isTrue);
+      expect(rebuild.sharingProgress.phase, RebuildSharingPhase.notSelected);
+      expect(gates, 0);
+      expect(details, 3);
+      expect(manifests, 0);
+      expect(
+        await (await LocalDbService.db).query('report_detail_raw'),
+        hasLength(3),
+      );
+      expect(await store.db.query('source_journal'), isEmpty);
+      expect(await store.db.query('report_latest_staging'), isEmpty);
+      expect(await store.meta('source_generation'), isNull);
+      final backup = File(rebuild.job!['backup_ref'] as String);
+      expect(await backup.exists(), isTrue);
+      final first = await backup.readAsBytes();
+      await rebuild.resume();
+      expect(details, 3);
+      expect(await backup.readAsBytes(), first);
+    },
+  );
 
+  for (final mode in [
+    'selected-only',
+    'revoked',
+    'held',
+    'server-pending',
+    'missing-proof',
+    'checkpoint-crash',
+  ]) {
+    test('D217 actual private rebuild boundary $mode', () async {
+      SharingStatusService? sharing;
+      if (['revoked', 'held', 'server-pending'].contains(mode)) {
+        final row = await knownGrant();
+        await store.setMeta(localCaptureOriginMetaKey, jsonEncode(row));
+        if (mode == 'revoked') {
+          await store.setMeta(
+            localCaptureOriginMetaKey,
+            jsonEncode({'revocation_revision': 1}),
+          );
+        }
+        if (mode == 'held') {
+          await store.setMeta(
+            ownershipUploadKey('draft-db', row['owner_id'] as String),
+            jsonEncode({
+              'state': 'blocked',
+              'reason': 'ownership_conflict',
+              'inquiry_id': 'OB1-ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+              'revision': '7',
+              'blocked_at': '2026-11-03T08:00:00Z',
+            }),
+          );
+        }
+      }
+      if (mode == 'selected-only') {
+        await (await SharedPreferences.getInstance()).setBool(
+          'sharing_selected_v1',
+          true,
+        );
+      }
+      var checks = 0, gates = 0;
+      final never = Completer<SharingServerDecision>();
+      sharing = SharingStatusService(
+        store: store,
+        serverCheck: () {
+          checks++;
+          return never.future;
+        },
+      );
+      StandaloneApiService.detailForTest = (id) async {
+        details++;
+        final response = detail(id);
+        return (result: response, envelope: {'result': response});
+      };
+      if (mode == 'checkpoint-crash') {
+        await store.db.execute(
+          "CREATE TRIGGER fail_rebuild_cp BEFORE INSERT ON meta WHEN NEW.key GLOB 'rebuild_personal_commit_v1:*:personal-2' BEGIN SELECT RAISE(ABORT,'fixture checkpoint crash'); END",
+        );
+      }
+      final rebuild = CommunityRebuild(
+        store: store,
+        localDatasetId: store.localDatasetId,
+        sourceNamespace: () async => 'official-synthetic',
+        personalCheck: () async => RebuildPersonalAccess.ready,
+        sharing: sharing,
+        gateFresh: () {
+          gates++;
+          return Completer<bool>().future;
+        },
+        manifestCheck: () {
+          manifests++;
+          return Completer<ManifestResult>().future;
+        },
+        personalDbPath: LocalDbService.getDbPath,
+      );
+      addTearDown(rebuild.dispose);
+      final success = await rebuild
+          .start(confirmedBy: 'test')
+          .timeout(const Duration(seconds: 10));
+      final backup = File(rebuild.job!['backup_ref'] as String);
+      final original = await backup.readAsBytes();
+      expect(details, 3);
+      expect(checks, 0);
+      expect(gates, 0);
+      expect(manifests, 0);
+      expect(
+        await (await LocalDbService.db).query('report_detail_raw'),
+        hasLength(3),
+      );
+      if (mode == 'checkpoint-crash') {
+        expect(success, isFalse);
+        expect(rebuild.result.personalComplete, isFalse);
+        expect(
+          (await store.db.query(
+            'rebuild_items',
+            where: "state='failed_retryable'",
+          )).single['source_report_id'],
+          ids[1],
+        );
+        await store.db.execute('DROP TRIGGER fail_rebuild_cp');
+        await rebuild.resume();
+        expect(rebuild.result.personalComplete, isTrue);
+        expect(details, 4);
+        expect(await backup.readAsBytes(), original);
+      } else {
+        expect(
+          success,
+          isTrue,
+          reason: '${rebuild.state} ${rebuild.job?["last_error"]}',
+        );
+      }
+      if (mode == 'missing-proof') {
+        final run = rebuild.job!['run_id'] as String;
+        await store.db.delete(
+          'meta',
+          where: 'key=?',
+          whereArgs: ['rebuild_personal_commit_v1:$run:${ids.first}'],
+        );
+        await store.db.update(
+          'rebuild_jobs',
+          {'state': RebuildStates.validating, 'phase': 'validate'},
+          where: 'run_id=?',
+          whereArgs: [run],
+        );
+        await rebuild.resume();
+        expect(rebuild.result.personalComplete, isFalse);
+        expect(details, 3);
+        expect(
+          rebuild.job!['last_error'],
+          contains('rebuild_personal_commit_missing'),
+        );
+        expect(await backup.readAsBytes(), original);
+      }
+      if (mode == 'held') {
+        expect(rebuild.sharingProgress.phase, RebuildSharingPhase.blocked);
+        expect(rebuild.sharingProgress.reasonCode, 'ownership_blocked');
+      }
+      expect(
+        await store.db.query('source_journal'),
+        hasLength(mode == 'server-pending' ? 3 : 0),
+      );
+      expect(await store.db.query('outbox'), isEmpty);
+      expect(await store.meta('source_generation'), isNull);
+      if (mode == 'server-pending') {
+        expect(rebuild.sharingProgress.phase, RebuildSharingPhase.pending);
+        expect(
+          await store.meta(
+            'rebuild_shared_pending_v1:${rebuild.job!["run_id"]}',
+          ),
+          isNotNull,
+        );
+      }
+    });
+  }
 }

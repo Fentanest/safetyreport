@@ -1,3 +1,10 @@
+import '../upload/share_upload_service.dart';
+import '../v3/normal_observation.dart';
+import 'dart:convert';
+import 'dart:typed_data';
+import 'package:crypto/crypto.dart';
+import '../../services/raw_detail.dart' show decompressAndVerifyRawDetail;
+import 'canonical_json.dart';
 // rebuild 모드 상세 오류 분류 + staging 병합 (rebuild.md).
 //
 // - 네트워크·5xx·타임아웃 → failed_retryable (최대 5회, 그 뒤 permanent)
@@ -16,38 +23,117 @@ class PermanentDetailFailure implements Exception {
   String toString() => 'PermanentDetailFailure($code)';
 }
 
-String classifyDetailError(Object error) => error is PermanentDetailFailure
-    ? 'failed_permanent' : 'failed_retryable';
+String classifyDetailError(Object error) =>
+    error is PermanentDetailFailure ? 'failed_permanent' : 'failed_retryable';
 
-String nextItemStateAfterFailure(int attemptsAfterIncrement) => 'failed_retryable';
+String nextItemStateAfterFailure(int attemptsAfterIncrement) =>
+    'failed_retryable';
 
-/// committing: staging 행을 report_latest 에 upsert 병합 (한 트랜잭션).
-///
-/// staging 에 없는 신고(영구 실패·목록 부재)는 기존 행을 그대로 둔다
-/// (carry-forward, 삭제 없음). 병합된 건수를 반환한다.
-Future<int> mergeRebuildStaging(String runId, {CommunityStore? store, DatabaseExecutor? executor}) async {
-  final s = store ?? await CommunityStore.open();
-  Future<int> merge(DatabaseExecutor tx) async {
-    final localDatasetId = await s.meta('local_dataset_id', tx) ?? '';
-    final generation =
-        (int.tryParse(await s.meta('source_generation', tx) ?? '0') ?? 0) + 1;
-    await s.setMeta('source_generation', '$generation', tx);
-    final rows = await tx.rawQuery(
-      'SELECT source_report_id, event_id, payload_sha256, eligible '
-      'FROM report_latest_staging WHERE run_id=?',
-      [runId],
-    );
-    for (final row in rows) {
-      await tx.insert('report_latest', {
-        'local_dataset_id': localDatasetId,
-        'source_report_id': row['source_report_id'],
-        'event_id': row['event_id'],
-        'payload_sha256': row['payload_sha256'],
-        'eligible': row['eligible'],
-        'source_generation': generation,
-      }, conflictAlgorithm: ConflictAlgorithm.replace);
-    }
-    return rows.length;
+/// Retired unscoped merge entry. The normal pump uses
+/// mergeNormalRebuildStaging with its original authenticated transaction.
+/// Preserving this signature gives old callers an explicit error, no scope
+/// relabel, fake merge success or raw-writer fallback.
+Future<int> mergeRebuildStaging(
+  String runId, {
+  CommunityStore? store,
+  DatabaseExecutor? executor,
+}) async {
+  throw UnsupportedError('rebuild_merge_requires_original_normal_writer');
+}
+
+/// Rebuild-only checkpoint evidence, recorded AFTER the real private commit.
+/// This is not a sharing observation, receipt, or permission. Ordinary saves
+/// without a rebuild run add no record. A cut before checkpoint is refetched.
+String rebuildPersonalCommitKey(String run, String source) =>
+    'rebuild_personal_commit_v1:$run:$source';
+
+Future<Map<String, Object?>> readRebuildPersonalCommit(
+  Database personal,
+  String source,
+) async {
+  final rows = await personal.query(
+    'reports',
+    where: 'ID=?',
+    whereArgs: [source],
+  );
+  final raw = await personal.query(
+    'report_detail_raw',
+    columns: ['raw_sha256', 'raw_zlib', 'raw_size', 'fetched_at', 'source'],
+    where: 'ID=?',
+    whereArgs: [source],
+  );
+  if (rows.length != 1 || raw.length != 1) {
+    throw StateError('rebuild_personal_commit_missing');
   }
-  return executor == null ? s.transaction(merge) : merge(executor);
+  final r = raw.single;
+  final bytes = decompressAndVerifyRawDetail(
+    Uint8List.fromList((r['raw_zlib'] as List).cast<int>()),
+    r['raw_sha256'] as String,
+  );
+  if (bytes.length != r['raw_size'] || r['source'] != 'rebuild') {
+    throw StateError('rebuild_personal_raw_invalid');
+  }
+  return {
+    'source': source,
+    'personal_db': personal.path,
+    'report_sha256': sha256
+        .convert(utf8.encode(canonicalJson(rows.single)))
+        .toString(),
+    'raw_sha256': r['raw_sha256'],
+    'fetched_at': r['fetched_at'],
+    'raw_source': r['source'],
+  };
+}
+
+/// Detached normal pump only, inside its ORIGINAL authenticated writer tx.
+/// A private completed job is never reopened or failed by this merge. Every
+/// row keeps its original grant/owner/local provenance; a new grant imports 0.
+Future<int> mergeNormalRebuildStaging(
+  Transaction tx,
+  ShareUploadScope scope,
+) async {
+  final rows = await tx.rawQuery(
+    '''SELECT s.*,j.source_revision FROM report_latest_staging s
+    JOIN rebuild_jobs job ON job.run_id=s.run_id
+    JOIN source_journal j ON j.event_id=s.event_id
+    WHERE job.state IN ('completed','completed_with_gaps') AND $normalJournalScope
+      AND j.personal_save_state='saved' AND j.blocked_reason IS NULL
+      AND j.raw_event_json IS NOT NULL
+      AND NOT EXISTS(SELECT 1 FROM report_latest l JOIN source_journal current ON current.event_id=l.event_id
+        WHERE l.local_dataset_id=j.local_dataset_id AND l.source_report_id=j.source_report_id
+          AND current.source_revision>=j.source_revision)
+      AND NOT EXISTS(SELECT 1 FROM source_journal newer WHERE newer.local_dataset_id=j.local_dataset_id
+        AND newer.source_report_id=j.source_report_id AND newer.source_revision>j.source_revision)
+    ORDER BY s.run_id,s.source_report_id LIMIT 20''',
+    normalJournalArgs(scope),
+  );
+  if (rows.isEmpty) return 0;
+  final generation =
+      (int.tryParse(
+            (await tx.query(
+                      'meta',
+                      columns: ['value'],
+                      where: 'key=?',
+                      whereArgs: ['source_generation'],
+                    )).firstOrNull?['value']
+                    as String? ??
+                '0',
+          ) ??
+          0) +
+      1;
+  await tx.insert('meta', {
+    'key': 'source_generation',
+    'value': '$generation',
+  }, conflictAlgorithm: ConflictAlgorithm.replace);
+  for (final row in rows) {
+    await tx.insert('report_latest', {
+      'local_dataset_id': scope.localDatasetId,
+      'source_report_id': row['source_report_id'],
+      'event_id': row['event_id'],
+      'payload_sha256': row['payload_sha256'],
+      'eligible': row['eligible'],
+      'source_generation': generation,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+  return rows.length;
 }

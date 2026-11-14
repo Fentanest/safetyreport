@@ -1,3 +1,17 @@
+## 2026-11-14 — 다시 불러오기의 개인 완료와 공유 결과 분리
+
+- 다시 불러오기 전체 수명을 개인 admission으로 옮기고 공유 gate·manifest 대기를 분리했다. 실제 개인 commit/raw와 원 run checkpoint로 완료를 검증하며 공유 staging/detail_status를 개인 저장 증거로 쓰지 않는다. 소유 보류 중에도 개인 재수집은 가능하고 공유만 보류한다.
+- 출시본에도 있던 live managed source의 backup exchange 충돌을 실제 v2.7.5에서 재현했다. 원 read snapshot과 기존 값·타입·행 수·integrity 검증 복사를 사용하고 백업 목적지만 exchange한다. 원 백업을 재시도 때 덮지 않는다.
+- 공유 staging은 개인 완료 뒤 원 grant normal pump의 원 tx에서 bounded 병합하며, 원 범위 없는 옛 병합은 명시적으로 거절한다. 병합 실패·새 grant가 개인 완료나 원 증거를 바꾸지 않는다. 공유 완료는 공통 원 receipt validator로만 확인한다.
+- 실제 core/개인 수집과 기존 rebuild 회귀120건, 별도 pending merge/호환거절 묶음12건 통과. 개인 admission·개인 증거·백업 잠금·같은grant 검사를 제거한 변이4개를 행동 단언으로 잡았다. FLOW main/background factory 연결과 해당 통합 시험은 다른 갈래 연결 후 확인한다.
+
+## 2026-11-14 — 개인 수집·재파싱과 선택 공유 분리
+
+- 정부 상세 fetch 전에 로컬 최종 동의 출처를 고정하고, 공유 서버 확인·manifest·전송은 detached pump로 옮겼다. 미선택·철회·소유 보류 중 개인 저장은 진행하며 새로운 공유 기록은 만들지 않는다.
+- 실제 전체 동기화 factory가 원 grant job checkpoint/lease와 기존 SyncEngine을 연결한다. 같은 작업 재개·업데이트 1회 표식과 전송 중복 방지를 구분하고 기존 due/timer로 재개한다.
+- D220 개인 admission을 반영하고 재파싱의 원 grant 관측과 수동 full 회전 origin을 검증한다. 미배선 공유는 개인 저장과 구별해 표시하며, 새 grant에 저장 원문을 소급 부여하지 않는다.
+- 실제 동기화/알림/원문/기존 upload·controller·witness/bridge115건, D220·재파싱·수동회전52건 통과. 기기·서버·배포 시험은 하지 않았다.
+
 ## 2026-11-14 — 같은 grant의 호환 보충만 허용
 
 - 호환 재공유는 원 local dataset·dataset·owner fingerprint·grant를 값으로 대조한다. 다른 grant의 cached raw/payload를 현재 동의로 복제하지 않고 typed ReshareGrantMismatch를 돌려준다. 전체 후보를 먼저 확인해 혼합 grant의 부분 복제도 막는다.

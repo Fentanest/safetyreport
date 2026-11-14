@@ -1,3 +1,4 @@
+import 'package:safetyreport/community/capture/rebuild_helpers.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/v3/normal_due.dart';
 import 'package:safetyreport/community/v3/normal_observation.dart';
@@ -9,7 +10,7 @@ void main() {
   setUp(() async {
     f = NormalSourceFixture();
     await f.open();
-    f.now=DateTime.utc(2026,11,14);
+    f.now = DateTime.utc(2026, 11, 14);
   });
   tearDown(() => f.close());
   Future<DateTime?> due() => normalJournalNextDue(
@@ -73,6 +74,88 @@ void main() {
         'consent_grant_id': 'foreign',
       });
       expect(await due(), isNull);
+    },
+  );
+  Future<void> stageCompleted() async {
+    final j = (await f.store.db.query(
+      'source_journal',
+      where: 'source_report_id=?',
+      whereArgs: [f.id(1)],
+    )).single;
+    await f.store.db.insert('rebuild_jobs', {
+      'run_id': 'original-rebuild',
+      'required_version': 'test',
+      'local_dataset_id': f.scope.localDatasetId,
+      'source_account_namespace': 'synthetic-official',
+      'state': 'completed',
+      'list_complete': 1,
+      'updated_at': f.now.toIso8601String(),
+    });
+    await f.store.db.insert('report_latest_staging', {
+      'run_id': 'original-rebuild',
+      'source_report_id': f.id(1),
+      'event_id': j['event_id'],
+      'payload_sha256': j['payload_sha256'],
+      'eligible': j['eligible'],
+    });
+    await f.store.db.delete(
+      'report_latest',
+      where: 'source_report_id=?',
+      whereArgs: [f.id(1)],
+    );
+  }
+
+  test(
+    'completed private rebuild staging merges only on original grant pump and is independently durable due',
+    () async {
+      await f.seed(2);
+      await f.observe(1, 'new');
+      await f.observe(2, 'carry');
+      await f.drainAll();
+      await stageCompleted();
+      final journal = await f.store.db.query('source_journal');
+      expect(await due(), f.now);
+      await expectLater(
+        f.store.transaction((tx) async {
+          expect(await mergeNormalRebuildStaging(tx, f.scope), 1);
+          throw StateError('original transaction failed');
+        }),
+        throwsStateError,
+      );
+      expect(
+        (await f.store.db.query('report_latest')).single['source_report_id'],
+        f.id(2),
+      );
+      expect(await f.store.meta('source_generation'), isNull);
+      expect(
+        (await f.store.db.query('rebuild_jobs')).single['state'],
+        'completed',
+      );
+      await f.bridge.initialize();
+      expect(await f.store.db.query('report_latest'), hasLength(2));
+      expect(await f.store.meta('source_generation'), '1');
+      expect(await due(), isNull);
+      await f.bridge.initialize();
+      expect(await f.store.meta('source_generation'), '1');
+      expect(await f.store.db.query('source_journal'), journal);
+      expect(f.server.sent, hasLength(2));
+    },
+  );
+  test(
+    'new grant cannot merge original rebuild staging or treat it as new work',
+    () async {
+      await f.seed(1);
+      await f.observe(1, 'new');
+      await f.drainAll();
+      await stageCompleted();
+      f.context = {...f.context, 'consent_grant_id': 'new-grant'};
+      await f.bind();
+      expect(await due(), isNull);
+      await f.bridge.initialize();
+      expect(await f.store.db.query('report_latest'), isEmpty);
+      expect(await f.store.meta('source_generation'), isNull);
+      expect(await f.store.db.query('report_latest_staging'), hasLength(1));
+      expect(f.server.sent, hasLength(1));
     },
   );
 }

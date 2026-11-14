@@ -1836,13 +1836,36 @@ class SyncEngine {
     String? error,
   ) async {
     await SyncOperationAdmission.checkOwnership();
-    try {
-      await store.db.rawUpdate(
+    final personal = await LocalDbService.db;
+    final proof = state == 'fetched'
+        ? await readRebuildPersonalCommit(personal, cNo)
+        : null;
+    await store.transaction((tx) async {
+      await SyncOperationAdmission.checkOwnership(executor: tx);
+      if (proof != null) {
+        await store.setMeta(
+          rebuildPersonalCommitKey(runId, cNo),
+          jsonEncode({
+            'run_id': runId,
+            'local_dataset_id': await store.localDatasetId(tx),
+            ...proof,
+          }),
+          tx,
+        );
+      }
+      final changed = await tx.rawUpdate(
         'UPDATE rebuild_items SET state=?, attempts=attempts+1, last_error=? WHERE run_id=? AND source_report_id=?',
         [state, error, runId, cNo],
       );
-      await _touchRebuildProgress(store, runId);
-    } catch (_) {}
+      if (changed != 1) throw StateError('rebuild_item_checkpoint_missing');
+      await tx.update(
+        'rebuild_jobs',
+        {'updated_at': isoUtc(DateTime.now())},
+        where: 'run_id=?',
+        whereArgs: [runId],
+      );
+      await SyncOperationAdmission.checkOwnership(executor: tx);
+    });
   }
 
   static Future<void> _markRebuildItemFailed(
