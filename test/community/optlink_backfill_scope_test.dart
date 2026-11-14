@@ -710,6 +710,66 @@ void main() {
     });
   });
 
+  group('real SharingStatusService gate (P3)', () {
+    test('no selection and no evidence: run stops before verify', () async {
+      SharedPreferences.setMockInitialValues({
+        'appMode': 'standalone',
+      });
+      await _markIngestReady(store);
+      var verified = 0;
+      expect(
+        await RawBackfillRuntime.run(
+          store: store,
+          verify: () async {
+            verified++;
+            return false;
+          },
+          sharing: SharingStatusService(),
+        ),
+        isNull,
+      );
+      expect(verified, 0);
+    });
+
+    test('evidence plus allowed server check: run reaches verify', () async {
+      SharedPreferences.setMockInitialValues({
+        'appMode': 'standalone',
+      });
+      await _markIngestReady(store);
+      var verified = 0;
+      expect(
+        await RawBackfillRuntime.run(
+          store: store,
+          verify: () async {
+            verified++;
+            return false;
+          },
+          sharing: SharingStatusService(
+            priorConsentEvidence: () async => true,
+            serverCheck: () async => SharingServerDecision.allowed,
+          ),
+        ),
+        isNull,
+      );
+      expect(verified, 1);
+    });
+
+    test('backend reads a real stored origin', () async {
+      final origin = await _originWithLocal(store);
+      await store.setMeta(
+        localCaptureOriginMetaKey,
+        jsonEncode(origin.toJson()),
+      );
+      final sharing = SharingStatusService(
+        captureOriginReader: () => readLocalCaptureOriginFrom(store.db),
+      );
+      await _seedRaw('R1');
+      final b = backend(sharing);
+      expect(await b.scope(), isNotNull);
+      expect((await b.prepare('R1'))['eligible'], true);
+    });
+  });
+
   group('fine_estimate_resend grant/owner filter', () {
     test('다른 grant의 journal을 현재 grant로 재발급하지 않는다', () async {
       await _seedOldJournal(
