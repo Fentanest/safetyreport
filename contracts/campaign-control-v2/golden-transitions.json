@@ -4130,7 +4130,7 @@
     "receiptCount": 0,
     "newAllocationCount": 0
   },
-  "contractRevision": "optlink-4.7",
+  "contractRevision": "optlink-4.8",
   "lifecycleExamples": [
     {
       "definition": "workerReadyReply",

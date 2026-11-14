@@ -54,7 +54,7 @@ def validate_decisions(s, v):
         policy = decisions[name]
         assert policy['selected'] == choice and choice in policy['choices'], (name, policy['selected'])
         assert policy['status'] == 'SELECTED' and policy['decision'] == decision
-    assert s['contractRevision'] == v['contractRevision'] == 'optlink-4.7'
+    assert s['contractRevision'] == v['contractRevision'] == 'optlink-4.8'
     assert s['x-reviewStatus'] == 'REVIEW_REQUIRED_P1_P2_ENGINE_ORPHAN_L1'
     assert v['recoveryDecision']['pendingIds'] == []
 
@@ -322,7 +322,7 @@ for name in ['closeRoot','decideBusinessBody','sealResourceScope','resourceSnaps
     assert not validator.is_valid({'method': name, 'args': {'protocol': 2}}), name
 assert 'outcomeRequired' not in schema['$defs']['payload_reserveUnit']['properties']
 assert not any(p.exists() for p in [folder / 'resource-observation-port.json', folder / 'resource_observation_port.h'])
-# optlink-4.7 ENGINE-ORPHAN: no control wire; storage-lease binding; L1 resolved in the doc.
+# optlink-4.8 ENGINE-ORPHAN: no control wire; storage-lease binding; L1 resolved in the doc.
 orphan = schema['x-engineOrphan']
 assert orphan['controlWireChange'] is False and orphan['iosDeferred'] is False
 assert orphan['bootstrapIoStates'] == ['ReservedNoIo', 'ActiveIo', 'IoDrained']

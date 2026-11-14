@@ -370,7 +370,7 @@ delivery armed independently of event Received/Closed/root closure. No timer fin
 state polling,new decision/grant/release/revision. Fault/Pending without terminal
 reply waits for actual progress. Handler never awaits finish. L1 stays unresolved.
 
-## optlink-4.7 engine loss holding the original bootstrap
+## optlink-4.8 engine loss holding the original bootstrap
 
 [ENGINE-ORPHAN.md](ENGINE-ORPHAN.md) is normative. Detach seals admission only; native
 BootstrapIoOwner (ReservedNoIo/ActiveIo/IoDrained) binds the capability to the actual

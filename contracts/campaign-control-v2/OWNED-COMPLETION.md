@@ -370,7 +370,7 @@ delivery armed independently of event Received/Closed/root closure. No timer fin
 state polling,new decision/grant/release/revision. Fault/Pending without terminal
 reply waits for actual progress. Handler never awaits finish. L1 stays unresolved.
 
-## optlink-4.7 controlled return/pop/onTaskStopped and bootstrap rundown
+## optlink-4.8 controlled return/pop/onTaskStopped and bootstrap rundown
 
 ENGINE-ORPHAN.md sections 2–6 add: legacy dispatcher never returns false/exception while
 owned cleanup is Pending; executeTask registers onTaskStopped to seal and await the same
