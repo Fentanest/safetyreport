@@ -59,6 +59,42 @@ class AttestationRecoveryInspectionTest {
         marker.writeText(obj("format_version" to 1,"writer" to "checked-return-v1","role" to "sequence","file" to base.name,"operation_id" to uuid(),"phase" to "publish_started").toString())
         val before=files();assertThrows(ControlError::class.java){runtime.inspectExistingSequence(scope)};assertEquals(before,files())
     }
+    @Test fun wireIdentityUsesTheFrozenCanonicalJwkDomainAndNeverTheServerUuidOrSpki() {
+        val repo=generateSequence(File(System.getProperty("user.dir")!!)){it.parentFile}.first {File(it,"contracts/campaign-control-v2").isDirectory}
+        val vectors=org.json.JSONObject(File(repo,"contracts/campaign-control-v2/frozen-key-vectors.json").readText())
+        val jwk=vectors.getJSONObject("publicKeyJwk")
+        val params=java.security.AlgorithmParameters.getInstance("EC").apply {init(java.security.spec.ECGenParameterSpec("secp256r1"))}.getParameterSpec(java.security.spec.ECParameterSpec::class.java)
+        fun integer(name:String)=java.math.BigInteger(1,java.util.Base64.getUrlDecoder().decode(jwk.text(name)))
+        val publicKey=java.security.KeyFactory.getInstance("EC").generatePublic(java.security.spec.ECPublicKeySpec(java.security.spec.ECPoint(integer("x"),integer("y")),params))
+        store.setCertificateEntry("community_attestation_ec_v1",PublicFixtureCertificate(publicKey))
+        val found=runtime.inspectExistingSequence(scope);val reply=found.reply(uuid(),scope)
+        assertEquals(vectors.text("canonicalJwkSha256"),reply.text("existingKeyId"))
+        assertEquals(vectors.text("spkiSha256"),found.key!!.spkiSha256)
+        assertEquals(canonical(jwk),canonical(reply.getJSONObject("existingPublicKeyJwk")))
+        assertNull(found.current);assertEquals("absent",reply.text("state"));assertEquals("present",reply.text("keyState"))
+    }
+    @Test fun a256BitFieldAloneCannotApproveWrongCurveParametersOrAnInvalidPoint() {
+        val certificate=javaClass.classLoader!!.getResourceAsStream("recovery-ec-cert.pem")!!.use {CertificateFactory.getInstance("X.509").generateCertificate(it)}
+        val key=certificate.publicKey as java.security.interfaces.ECPublicKey
+        for(kind in listOf("wrong_order","invalid_point")) {
+            val altered=object:java.security.interfaces.ECPublicKey {
+                override fun getAlgorithm()="EC"
+                override fun getFormat()="X.509"
+                override fun getEncoded()=key.encoded
+                override fun getW()=if(kind=="invalid_point")java.security.spec.ECPoint(java.math.BigInteger.ZERO,java.math.BigInteger.ZERO) else key.w
+                override fun getParams()=if(kind=="wrong_order")java.security.spec.ECParameterSpec(key.params.curve,key.params.generator,key.params.order.add(java.math.BigInteger.ONE),key.params.cofactor) else key.params
+            }
+            store.setCertificateEntry("community_attestation_ec_v1",PublicFixtureCertificate(altered))
+            val before=files();assertThrows(Exception::class.java){runtime.inspectExistingSequence(scope)};assertEquals(before,files())
+        }
+    }
+    private class PublicFixtureCertificate(private val key:java.security.PublicKey):java.security.cert.Certificate("X.509") {
+        override fun getEncoded()=key.encoded
+        override fun verify(key:java.security.PublicKey) {throw AssertionError("not certificate-chain validation")}
+        override fun verify(key:java.security.PublicKey,provider:String) {throw AssertionError("not certificate-chain validation")}
+        override fun getPublicKey()=key
+        override fun toString()="synthetic native public key fixture"
+    }
     @Test fun keyReadFailureAndUnsafeScopeAreErrorsWithoutAllocation() {
         val before=files();runtime.inspectionKeyStoreForTest={throw java.security.KeyStoreException("actual source read unavailable")}
         assertThrows(java.security.KeyStoreException::class.java){runtime.inspectExistingSequence(scope)};assertEquals(before,files())

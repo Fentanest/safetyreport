@@ -17,7 +17,7 @@ internal data class ControlRecoveryProfile private constructor(val legacy:String
                 val legacy=selection(schema,"legacyUnprovenEmpty","x-policyDecisions")
                 val ios=selection(schema,"iosRecoveryTiming","x-policyDecisions")
                 if(legacy!=selection(vectors,"legacyUnprovenEmpty","policyDecisions") || ios!=selection(vectors,"iosRecoveryTiming","policyDecisions"))throw ControlError("Fault")
-                if(legacy!=frozen.legacy || ios!=frozen.ios || schema.getString("contractRevision")!="optlink-4" || vectors.getString("contractRevision")!="optlink-4")throw ControlError("Fault")
+                if(legacy!=frozen.legacy || ios!=frozen.ios || schema.getString("contractRevision")!=controlV2ContractRevision || vectors.getString("contractRevision")!=controlV2ContractRevision)throw ControlError("Fault")
                 return ControlRecoveryProfile(legacy,ios)
             }catch(_:Exception){throw ControlError("Fault")}
         }
@@ -50,9 +50,9 @@ internal data class ControlRecoveryRequest(val action:RecoveryAction,val payload
     }
 }
 internal data class ControlRecoveryReply(val session:JSONObject,val state:RecoveryState,val phase:RecoveryPhase,val reason:RecoveryReason,
-    val recoveryId:String?=null,val candidateEpoch:String?=null,val challenge:String?=null,val consumer:String?=null,val sourceCheckId:String?=null,val origin:RecoveryOrigin=RecoveryOrigin.NONE) {
+    val recoveryId:String?=null,val candidateEpoch:String?=null,val challenge:String?=null,val consumer:String?=null,val sourceCheckId:String?=null,val origin:RecoveryOrigin=RecoveryOrigin.NONE,val nativeIntake:JSONObject?=null) {
     fun json():JSONObject=obj("kind" to "controlRecovery","protocol" to 2,"completionSession" to JSONObject(session.toString()),"state" to state.wire,"phase" to phase.wire,"reason" to reason.wire,
-        "recoveryId" to recoveryId,"candidateEpoch" to candidateEpoch,"challenge" to challenge,"recoveryConsumerOwner" to consumer,"sourceCheckId" to sourceCheckId,"origin" to origin.wire).also {
+        "recoveryId" to recoveryId,"candidateEpoch" to candidateEpoch,"challenge" to challenge,"recoveryConsumerOwner" to consumer,"sourceCheckId" to sourceCheckId,"origin" to origin.wire,"nativeIntake" to nativeIntake?.let {JSONObject(it.toString())}).also {
         check(controlV2Matches(controlV2Schemas.getJSONObject("recoveryReply"),it)){"invalid native recovery DTO"}
     }
     companion object {

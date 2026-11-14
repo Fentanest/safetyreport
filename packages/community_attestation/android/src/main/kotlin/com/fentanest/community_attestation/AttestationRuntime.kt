@@ -69,8 +69,14 @@ class AttestationRuntime private constructor(context: Context) {
         val store = keys(); ensureKey(store)
         publicKeyMetadata(store.getCertificate(alias).publicKey as ECPublicKey)
     }
-    internal data class ExistingKeyIdentity(val spkiSha256:String,val canonicalJwkSha256:String)
-    internal data class ExistingSequence(val current:Long?,val key:ExistingKeyIdentity?)
+    internal data class ExistingKeyIdentity(val spkiSha256:String,val canonicalJwkSha256:String,val publicKeyJwk:Map<String,String>)
+    internal data class ExistingSequence(val current:Long?,val key:ExistingKeyIdentity?) {
+        /** Call only after the coordinator checks current recovery/session binding. Never diagnostic data. */
+        fun reply(recoveryId:String,scopeHash:String):org.json.JSONObject = obj("kind" to "controlRecoverySequence","state" to if(current==null)"absent" else "present","recoveryId" to recoveryId,"scopeHash" to scopeHash,
+            "current" to current,"keyState" to if(key==null)"absent" else "present","existingKeyId" to key?.canonicalJwkSha256,"existingPublicKeyJwk" to key?.let {org.json.JSONObject(it.publicKeyJwk)}).also {
+            check(controlV2Matches(controlV2Schemas.getJSONObject("recoverySequenceReply"),it))
+        }
+    }
     internal var inspectionKeyStoreForTest:(()->KeyStore)?=null
     /** Read only: no key()/ensureKey, checked-state recovery, nextSequence or sign. */
     internal fun inspectExistingSequence(scopeHash:String):ExistingSequence = locked {
@@ -98,12 +104,23 @@ class AttestationRuntime private constructor(context: Context) {
         val store=inspectionKeyStoreForTest?.invoke() ?: keys()
         val key=if(!store.containsAlias(alias))null else {
             val publicKey=store.getCertificate(alias)?.publicKey as? ECPublicKey ?: throw ControlError("Fault")
-            require(publicKey.params.curve.field.fieldSize==256)
+            validateExistingP256(publicKey)
             val metadata=publicKeyMetadata(publicKey)
             @Suppress("UNCHECKED_CAST") val jwk=metadata.getValue("public_key_jwk") as Map<String,String>
-            ExistingKeyIdentity(metadata.getValue("spki_sha256") as String,sha256(canonical(org.json.JSONObject(jwk)).toByteArray(Charsets.UTF_8)))
+            ExistingKeyIdentity(metadata.getValue("spki_sha256") as String,sha256(canonical(org.json.JSONObject(jwk)).toByteArray(Charsets.UTF_8)),jwk.toMap())
         }
         ExistingSequence(current,key)
+    }
+    private fun validateExistingP256(key:ECPublicKey) {
+        val parameters=java.security.AlgorithmParameters.getInstance("EC").apply {init(ECGenParameterSpec("secp256r1"))}.getParameterSpec(java.security.spec.ECParameterSpec::class.java)
+        val actual=key.params
+        require(actual.curve==parameters.curve && actual.generator==parameters.generator && actual.order==parameters.order && actual.cofactor==parameters.cofactor){"existing_key_curve_invalid"}
+        val point=key.w;val x=point.affineX ?: throw ControlError("Fault");val y=point.affineY ?: throw ControlError("Fault")
+        val p=(parameters.curve.field as java.security.spec.ECFieldFp).p
+        require(x.signum()>=0 && y.signum()>=0 && x<p && y<p){"existing_key_point_invalid"}
+        require(y.multiply(y).mod(p)==x.multiply(x).multiply(x).add(parameters.curve.a.multiply(x)).add(parameters.curve.b).mod(p)){"existing_key_point_invalid"}
+        val decoded=java.security.KeyFactory.getInstance("EC").generatePublic(java.security.spec.X509EncodedKeySpec(key.encoded)) as? ECPublicKey ?: throw ControlError("Fault")
+        require(decoded.w==point && decoded.params.curve==parameters.curve && decoded.params.order==parameters.order){"existing_key_encoding_invalid"}
     }
     private fun validateSequenceBytes(bytes:ByteArray) {
         val text=bytes.toString(Charsets.US_ASCII)

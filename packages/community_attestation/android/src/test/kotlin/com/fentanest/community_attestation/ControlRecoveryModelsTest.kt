@@ -35,7 +35,7 @@ class ControlRecoveryModelsTest {
     @Test fun programAndRequestRejectBroaderCallerProofAndPreserveTargetBinding() {
         val program=RecoveryProgram(RecoveryProgramKind.DB_RESET,uuid(),"original-operation","a".repeat(64),null,uuid())
         assertEquals(program,RecoveryProgram.parse(program.json()))
-        val request=obj("protocol" to 2,"action" to "sourceVerified","sessionId" to uuid(),"recoveryId" to uuid(),"candidateEpoch" to uuid(),"challenge" to uuid(),"sourceCheckId" to uuid(),"sourceRevision" to uuid(),"program" to program.json())
+        val request=obj("protocol" to 2,"action" to "sourceVerified","sessionId" to uuid(),"recoveryId" to uuid(),"candidateEpoch" to uuid(),"challenge" to uuid(),"sourceCheckId" to uuid(),"sourceRevision" to uuid(),"program" to program.json(),"sourceEvidence" to obj("kind" to "verified_control_only"))
         assertEquals(RecoveryAction.SOURCE_VERIFIED,ControlRecoveryRequest.parse(request).action)
         assertThrows(ControlError::class.java){ControlRecoveryRequest.parse(JSONObject(request.toString()).put("verified",true))}
         assertThrows(ControlError::class.java){RecoveryProgram.parse(program.json().put("targetDbUuid",JSONObject.NULL))}

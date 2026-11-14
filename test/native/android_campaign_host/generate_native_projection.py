@@ -14,7 +14,10 @@ for name, value in sorted(schema['$defs'].items()):
     assert '"""' not in raw
     raw = raw.replace('$', "${'$'}")
     lines.append('    put(' + json.dumps(name) + ',JSONObject("""' + raw + '"""))')
-lines.append('}}\n')
+lines.append('}}')
+lines.append('internal const val controlV2ContractRevision = ' + json.dumps(schema['contractRevision']))
+rules = json.dumps(schema['x-sourceEvidenceRules'], ensure_ascii=False, separators=(',', ':')).replace('$', "${'$'}")
+lines.append('internal val controlV2SourceEvidenceRules:JSONObject by lazy {JSONObject(\"\"\"' + rules + '\"\"\")}\n')
 result = source[:start] + '\n'.join(lines) + source[end:]
 parser = argparse.ArgumentParser();parser.add_argument('--check', action='store_true');args = parser.parse_args()
 if args.check:
