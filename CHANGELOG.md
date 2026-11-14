@@ -1,3 +1,8 @@
+## 2026-11-15 — 원 worker cleanup 해소 뒤 finish 재진입의 실패 회귀
+
+- 실제 Kotlin worker Session/SQLite에서 원 releaseStop의 before-receipt rollback으로 cleanup을 보류하고, 그 뒤 같은 원 intent의 release를 실제 성공시키는 회귀를 추가했다.
+- 원 cleanup0·native barrier0으로 해소돼도 finish 전송0, Dart finishPending·native root1/scopeClosed=false로 남는 현재 결손을 실패 상태로 고정했다. native 큐 통지와 별개인 Dart 원 진행 사건의 자동 재진입 수리는 후속이다.
+
 ## 2026-11-15 — native 원 cleanup 확인 수리의 실제 통합 재검증
 
 - 고정 native 48394ea7에서 앞서 실패하던 execute 승자 경합을 같은 Dart 시험으로 재실행했다. participant는 stop 뒤1, 원 결과 ACK 뒤1로 보존되고 원 cleanup ACK 뒤0으로 회수된다. root·pending도0이다.
