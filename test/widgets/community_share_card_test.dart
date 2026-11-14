@@ -54,8 +54,13 @@ class _FakeGate extends CommunityGate {
     invalidate('revoked');
   }
 
+  int refreshes = 0;
+
   @override
-  Future<GateState> refreshNow({bool silent = false}) async => state;
+  Future<GateState> refreshNow({bool silent = false}) async {
+    refreshes++;
+    return state;
+  }
 }
 
 void main() {
@@ -143,10 +148,10 @@ void main() {
     await tester.tap(find.text('동의 철회'));
     await tester.pumpAndSettle();
     // 새 동작 문구. 옛 "카카오 로그인부터 다시 시작"이 없다.
-    expect(find.text('공유를 끊을까요?'), findsOneWidget);
+    expect(find.text('동의를 철회할까요?'), findsOneWidget);
     expect(find.textContaining('앱도 계속 쓸 수 있어요'), findsOneWidget);
     expect(find.textContaining('카카오 로그인부터 다시 시작'), findsNothing);
-    await tester.tap(find.text('끊기'));
+    await tester.tap(find.text('철회'));
     await tester.pumpAndSettle();
     expect(gate.records, 1);
     expect(gate.retries, 1);
@@ -163,7 +168,7 @@ void main() {
     await pumpCard(tester);
     await tester.tap(find.text('동의 철회'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('끊기'));
+    await tester.tap(find.text('철회'));
     await tester.pumpAndSettle();
     expect(
       find.textContaining('공유 끊기에 실패했어요'),
@@ -186,12 +191,32 @@ void main() {
     await pumpCard(tester);
     await tester.tap(find.text('동의 철회'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('끊기'));
+    await tester.tap(find.text('철회'));
     await tester.pumpAndSettle();
     expect(
       find.text('공유 끊기에 실패했어요. 인터넷을 확인하고 다시 시도해 주세요.'),
       findsOneWidget,
     );
+  });
+
+  testWidgets('missing consent info refreshes once and shows no pointless retry', (
+    tester,
+  ) async {
+    gate.enter = true;
+    gate.forcedState = 'ok';
+    final json = statusJson();
+    (json['consent'] as Map).remove('grant_id');
+    gate.canned = CommunityAccountStatus.parse(json);
+    expect(gate.canned!.consentGrantId, anyOf(isNull, isEmpty));
+    await pumpCard(tester);
+    final before = gate.refreshes;
+    await tester.tap(find.text('동의 철회'));
+    await tester.pumpAndSettle();
+    expect(gate.refreshes, before + 1, reason: '동의 정보를 다시 받아 본다');
+    expect(find.text('동의를 철회할까요?'), findsNothing);
+    expect(find.textContaining('동의 정보를 불러오지 못했어요'), findsOneWidget);
+    expect(find.text('다시 시도'), findsNothing, reason: '다시 시도할 철회가 없다');
+    expect(gate.records, 0);
   });
 
   test('settings card has no login or consent entry points', () {

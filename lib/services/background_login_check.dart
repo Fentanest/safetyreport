@@ -1,3 +1,4 @@
+import 'dart:async';
 import '../community/notify/user_action_notifier.dart';
 import 'native_work_scheduler.dart';
 import '../community/diagnostics/runtime_diagnostics.dart';
@@ -539,12 +540,23 @@ Future<bool> headlessRebuildRequired(
     onSharingPending:
         onSharingPending ??
         (_) {
-          try {
-            const NativeWorkScheduler().registerOneOffTask(
-              'community-upload-wake-v3',
-              communityPeriodicTaskName,
-            );
-          } catch (_) {}
+          // 예약은 기다리지 않지만 실패는 버리지 않는다(P3-14): 원 오류를 진단에 남긴다.
+          // 공유 대기는 영속 기록이라 다음 주기 작업이 다시 깨운다.
+          unawaited(
+            Future<void>.sync(
+              () => const NativeWorkScheduler().registerOneOffTask(
+                'community-upload-wake-v3',
+                communityPeriodicTaskName,
+              ),
+            ).catchError((Object error) {
+              RuntimeDiagnostics.emit(
+                RuntimeDiagEvent.channel,
+                RuntimeDiagStage.error,
+                code: 'upload_wake_schedule_failed',
+                error: error,
+              );
+            }),
+          );
         },
     personalDbPath: LocalDbService.getDbPath,
     personalDbFacts: personalDbFacts ?? LocalDbService.personalDbFacts,

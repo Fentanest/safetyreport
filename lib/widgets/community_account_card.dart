@@ -286,18 +286,32 @@ class _CommunityShareSectionState extends State<_CommunityShareSection> {
   }
 
   Future<void> _revoke() async {
-    final grantId = _gate.lastStatus?.consentGrantId;
+    var grantId = _gate.lastStatus?.consentGrantId;
     if (grantId == null || grantId.isEmpty) {
-      setState(() {
-        _message = '철회할 동의 정보를 찾지 못했어요.';
-        _revokeFailed = true;
-      });
-      return;
+      // 동의 정보를 아직 받지 못했다: 다시 시도할 철회가 없으니 '다시 시도'를 띄우지 않는다
+      // (P3-13). 상태를 한 번 다시 받아 보고, 받으면 그대로 철회를 이어 간다.
+      try {
+        await _gate.refreshNow(silent: true);
+      } catch (error) {
+        if (mounted) setState(() => _message = _revokeFailureText(error));
+        return;
+      }
+      grantId = _gate.lastStatus?.consentGrantId;
+      if (grantId == null || grantId.isEmpty) {
+        if (mounted) {
+          setState(() {
+            _message = '동의 정보를 불러오지 못했어요. 잠시 뒤 다시 눌러 주세요.';
+            _revokeFailed = false;
+          });
+        }
+        return;
+      }
+      if (!mounted) return;
     }
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('공유를 끊을까요?'),
+        title: const Text('동의를 철회할까요?'),
         content: const Text(
           '철회하면 지도 서비스에 보낸 신고 내용이 지워져요. 휴대폰에 저장된 신고는 그대로 남고, 앱도 계속 쓸 수 있어요. 다시 공유하려면 지도 탭에서 다시 시작하면 돼요.',
         ),
@@ -308,7 +322,7 @@ class _CommunityShareSectionState extends State<_CommunityShareSection> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('끊기'),
+            child: const Text('철회'),
           ),
         ],
       ),

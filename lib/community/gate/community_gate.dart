@@ -1230,9 +1230,12 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  /// 철회 revision 올리기. 3번까지 다시 시도하고, 그래도 안 되면 같은 계정에
-  /// 로컬 철회 기록을 남겨 이후 공유 생성을 막는 쪽으로 닫는다(보호).
-  /// 둘 다 안 되면 다음 확인에 맡긴다 — 조용히 넘어가지 않는다.
+  /// 철회 revision 올리기. 3번까지 다시 시도한다(깨진 관측 근거 행은 더 이상 실패 원인이
+  /// 아니다 — bumpSharingRevocation이 더 큰 revision으로 남긴다). 그래도 안 되면(DB 쓰기
+  /// 실패) 같은 계정의 로컬 철회 기록(ConsentHistory)을 남긴다. 이 기록은 "전에 유효 동의가
+  /// 있었다"는 근거를 끄는 것이고, 폰에 기록된 관측 근거(capture origin)는 revision이 실제로
+  /// 오를 때까지 원 grant로 남는다(P3-11: 공유 생성을 다 막는다고 주장하지 않는다). 다음
+  /// 서버 확인이 다시 올린다. 마지막 기록마저 실패하면 원 오류를 진단에 남긴다.
   Future<void> _bumpRevocationGuarded(CommunityStore store) async {
     for (var attempt = 0; attempt < 3; attempt++) {
       try {
@@ -1254,7 +1257,14 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           localRevoke: true,
         );
       }
-    } catch (_) {}
+    } catch (error) {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.channel,
+        RuntimeDiagStage.error,
+        code: 'revocation_bump_failed',
+        error: error,
+      );
+    }
   }
 
   /// [fromSyntheticCooldown]: 이번 호출의 원인이 로컬 `cloud_cooldown` 합성 503(다른 isolate가

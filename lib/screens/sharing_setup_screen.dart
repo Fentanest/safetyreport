@@ -109,6 +109,9 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
   /// 서버는 동의 저장을 받았지만 이 휴대폰의 동의 기록을 남기지 못했다(P3-1).
   /// 조용히 삼키지 않고 화면에 알린다. 다음 확인 때 게이트가 다시 남긴다.
   bool _localRecordFailed = false;
+
+  /// 이미 공유 중이라 진행 화면으로 들어왔다(진행값을 아직 못 읽었어도 동의 화면으로 돌아가지 않는다).
+  bool _alreadySharing = false;
   CommunityPolicy? _policy;
   String? _policyError;
   bool _policyLoading = false;
@@ -471,12 +474,15 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     try {
       progress = await reader?.call(scope);
     } catch (_) {
+      // 진행을 읽지 못했다: 이미 공유 중인 사용자에게 동의 화면을 다시 보이지 않고
+      // "진행을 불러오지 못함"을 따로 보인다(P3-10). 다음 확인에서 다시 읽는다.
       progress = null;
     }
     if (!mounted) return;
     setState(() {
       _scope = scope;
       _progress = progress;
+      _alreadySharing = true;
     });
     _startProgressPoll();
   }
@@ -518,6 +524,8 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     // 진행값이 실제로 있을 때만 진행 화면을 보인다. scope만 있거나 서버 허용만으로는
     // "공유하고 있어요."를 보이지 않는다(가짜 성공 금지, P2-1).
     final showProgress = _progress != null;
+    // 이미 공유 중인데 진행값을 아직 못 읽었으면 동의 화면 대신 안내를 보인다(P3-10).
+    final showProgressUnavailable = !showProgress && _alreadySharing;
     return Scaffold(
       appBar: AppBar(title: const Text('지도에 자료 공유하기')),
       body: SafeArea(
@@ -528,6 +536,12 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
             children: [
               if (showProgress)
                 _buildProgress()
+              else if (showProgressUnavailable)
+                Text(
+                  '이미 공유하고 있어요. 진행 상황을 지금 불러오지 못했어요. 잠시 뒤 다시 확인해요.',
+                  key: const Key('sharingSetupProgressUnavailable'),
+                  style: Theme.of(context).textTheme.bodyMedium,
+                )
               else if (phase == CommunityAccountPhase.confirmRequired)
                 _buildOwnerCheck()
               else if (!_kakaoOk)

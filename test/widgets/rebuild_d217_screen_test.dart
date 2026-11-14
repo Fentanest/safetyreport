@@ -122,8 +122,8 @@ void main() {
   testWidgets('unselected phone shows no sharing line', (tester) async {
     await pump(tester, done: false);
     await tester.pump(const Duration(seconds: 1));
-    expect(find.text('개인 다시 불러오는 중이에요.'), findsOneWidget);
-    expect(find.text('개인 다시 불러오기가 끝났어요.'), findsNothing);
+    expect(find.text('내 신고를 다시 불러오는 중이에요.'), findsOneWidget);
+    expect(find.text('내 신고를 다시 불러왔어요.'), findsNothing);
     // 공유 줄 없음(안내 카드의 "공유 대기 자료" 문구는 대상이 아니다).
     expect(find.text('공유 상태를 확인하는 중이에요.'), findsNothing);
     expect(find.text('공유를 준비하고 있어요.'), findsNothing);
@@ -139,7 +139,7 @@ void main() {
     await pump(tester, sharing: SharingScope.service, done: true);
     await tester.pump(const Duration(seconds: 1));
     // 공유가 대기여도 개인은 "끝났어요"다. 공유 성공을 꾸미지 않는다.
-    expect(find.text('개인 다시 불러오기가 끝났어요.'), findsOneWidget);
+    expect(find.text('내 신고를 다시 불러왔어요.'), findsOneWidget);
     expect(find.text('공유 상태를 확인하는 중이에요.'), findsOneWidget);
     expect(find.text('공유도 확인됐어요.'), findsNothing);
   });
@@ -155,7 +155,7 @@ void main() {
       phase: RebuildSharingPhase.blocked,
       done: true,
     );
-    expect(find.text('개인 다시 불러오기가 끝났어요.'), findsOneWidget);
+    expect(find.text('내 신고를 다시 불러왔어요.'), findsOneWidget);
     expect(find.textContaining('공유가 막혀 있어요'), findsOneWidget);
     expect(find.text('공유도 확인됐어요.'), findsNothing);
   });

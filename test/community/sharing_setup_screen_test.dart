@@ -377,4 +377,20 @@ void main() {
     expect(progressReads, greaterThan(0));
     await tester.pumpWidget(Container());
   });
+
+  testWidgets('already sharing with an unreadable progress does not show consent again (P3-10)', (
+    tester,
+  ) async {
+    auth.setPhase(CommunityAccountPhase.connected);
+    gate.enter = true;
+    gate.cannedStatus = CommunityAccountStatus.parse(statusJson());
+    await tester.pumpWidget(
+      app(progressFor: (_) => throw StateError('progress unavailable')),
+    );
+    await _settle(tester);
+    expect(find.byKey(const Key('sharingSetupProgressUnavailable')), findsOneWidget);
+    expect(find.text('최종 동의하고 공유 시작'), findsNothing);
+    expect(find.text('카카오로 로그인하고 계속하기'), findsNothing);
+    await tester.pumpWidget(Container());
+  });
 }

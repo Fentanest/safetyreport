@@ -465,8 +465,8 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
                       children: [
                         Text(
                           result.personalComplete
-                              ? '개인 다시 불러오기가 끝났어요.'
-                              : '개인 다시 불러오는 중이에요.',
+                              ? '내 신고를 다시 불러왔어요.'
+                              : '내 신고를 다시 불러오는 중이에요.',
                           style: const TextStyle(fontSize: 12.5),
                         ),
                         if (showSharing)
