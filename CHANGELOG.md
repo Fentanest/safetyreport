@@ -1,3 +1,8 @@
+## 2026-11-14 — 선택 공유용 공통 제어 계약 축소
+
+- Astra 조건부 GO에 맞춰 기존 v2를 공통 auth/write용 24개 mutation·10개 채널 메서드로 축소했다. 캠페인 계획/평가/repair/outcome·NotRun RPC와 넓은 proof port/ABI를 제거하고 generated Dart schema도 같은 원본에서 다시 만든다. 새 protocol/server API는 만들지 않았다.
+- 공통 fixture는 Coalesced·auth/write·원 cleanup intent·실제 종료·미선택0·폐지 task0과 normal writer 원 세대/잠금 경계로 정리했다. private gateway·기존 manager 종료 확인·native admission/참조검사는 유지하며 실제 runtime 통과와 자산 검증을 구분한다.
+
 ## 2026-11-14 — 독립 알림 진입점의 인증 보호 등록
 
 - 원인: notificationBackgroundMain이 실행하는 독립 isolate에는 foreground main의 M1f/consumer 등록이 없었다. invalid_grant·foreign issuer 때문에 저장 세션을 보호된 전환으로 정리해야 할 때 provider 없음으로 중단됐다.

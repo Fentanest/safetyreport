@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:safetyreport:campaign-control:v2",
-  "title": "Campaign control v2; normative wire assets",
+  "title": "Campaign control v2: optional-link retained auth/write contract",
   "contractVersion": 2,
   "$defs": {
     "uuid": {
@@ -22,190 +22,6 @@
       "type": "integer",
       "minimum": 1,
       "maximum": 9223372036854775807
-    },
-    "constraints": {
-      "type": "object",
-      "properties": {
-        "batteryNotLow": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "batteryNotLow"
-      ],
-      "additionalProperties": false
-    },
-    "notRunProof": {
-      "type": "object",
-      "properties": {
-        "operationId": {
-          "$ref": "#/$defs/uuid"
-        },
-        "consumerOwner": {
-          "$ref": "#/$defs/uuid"
-        },
-        "nativeAdmission": {
-          "enum": [
-            "reserved",
-            "entered"
-          ]
-        },
-        "businessBodyLatch": {
-          "enum": [
-            "suppressed"
-          ]
-        },
-        "preparationEnded": {
-          "const": true
-        },
-        "childrenEnded": {
-          "const": true
-        },
-        "operationCapability": {
-          "type": "string",
-          "pattern": "^co2\\.[A-Za-z0-9_-]+\\.[0-9a-f]{64}$"
-        },
-        "bodyDecisionReceipt": {
-          "$ref": "#/$defs/bodyDecisionReceipt"
-        },
-        "nativeObservationReceipt": {
-          "$ref": "#/$defs/resourceReceipt"
-        }
-      },
-      "required": [
-        "operationId",
-        "consumerOwner",
-        "nativeAdmission",
-        "businessBodyLatch",
-        "preparationEnded",
-        "childrenEnded",
-        "operationCapability",
-        "bodyDecisionReceipt",
-        "nativeObservationReceipt"
-      ],
-      "additionalProperties": false
-    },
-    "ranDisposition": {
-      "type": "object",
-      "properties": {
-        "kind": {
-          "const": "Ran"
-        },
-        "workIdentity": {
-          "$ref": "#/$defs/text"
-        },
-        "outcomeId": {
-          "$ref": "#/$defs/uuid"
-        },
-        "outcome": {
-          "enum": [
-            "Progress",
-            "Yield",
-            "NoProgress",
-            "WaitExternal",
-            "Blocked"
-          ]
-        },
-        "nowMs": {
-          "$ref": "#/$defs/uint"
-        }
-      },
-      "required": [
-        "kind",
-        "workIdentity",
-        "outcomeId",
-        "outcome",
-        "nowMs"
-      ],
-      "additionalProperties": false
-    },
-    "notRunDisposition": {
-      "type": "object",
-      "properties": {
-        "kind": {
-          "const": "NotRun"
-        },
-        "reason": {
-          "enum": [
-            "reservation_unused",
-            "prepared_skip",
-            "cancelled_before_body",
-            "preparation_failed_before_body"
-          ]
-        },
-        "proof": {
-          "$ref": "#/$defs/notRunProof"
-        }
-      },
-      "required": [
-        "kind",
-        "reason",
-        "proof"
-      ],
-      "additionalProperties": false
-    },
-    "unknownDisposition": {
-      "type": "object",
-      "properties": {
-        "kind": {
-          "const": "Unknown"
-        },
-        "reason": {
-          "enum": [
-            "body_start_unknown",
-            "body_result_unavailable"
-          ]
-        },
-        "preparationEnded": {
-          "const": true
-        },
-        "childrenEnded": {
-          "const": true
-        }
-      },
-      "required": [
-        "kind",
-        "reason",
-        "preparationEnded",
-        "childrenEnded"
-      ],
-      "additionalProperties": false
-    },
-    "workTicket": {
-      "type": "object",
-      "properties": {
-        "ledgerEpoch": {
-          "$ref": "#/$defs/uuid"
-        },
-        "seq": {
-          "$ref": "#/$defs/positive"
-        },
-        "intentId": {
-          "$ref": "#/$defs/uuid"
-        },
-        "requestUuid": {
-          "$ref": "#/$defs/uuid"
-        },
-        "uniqueName": {
-          "$ref": "#/$defs/text"
-        },
-        "absDueMs": {
-          "$ref": "#/$defs/uint"
-        },
-        "constraints": {
-          "$ref": "#/$defs/constraints"
-        }
-      },
-      "required": [
-        "ledgerEpoch",
-        "seq",
-        "intentId",
-        "requestUuid",
-        "uniqueName",
-        "absDueMs",
-        "constraints"
-      ],
-      "additionalProperties": false
     },
     "capability": {
       "type": "string",
@@ -311,13 +127,6 @@
         },
         "capability": {
           "$ref": "#/$defs/uuid"
-        },
-        "operationId": {
-          "$ref": "#/$defs/uuid"
-        },
-        "operationCapability": {
-          "type": "string",
-          "pattern": "^co2\\.[A-Za-z0-9_-]+\\.[0-9a-f]{64}$"
         }
       },
       "required": [
@@ -357,21 +166,6 @@
           "then": {
             "required": [
               "capability"
-            ]
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "code": {
-                "const": "Granted"
-              }
-            }
-          },
-          "then": {
-            "required": [
-              "operationId",
-              "operationCapability"
             ]
           }
         }
@@ -527,13 +321,6 @@
         },
         "handle": {
           "$ref": "#/$defs/uuid"
-        },
-        "operationId": {
-          "$ref": "#/$defs/uuid"
-        },
-        "operationCapability": {
-          "type": "string",
-          "pattern": "^co2\\.[A-Za-z0-9_-]+\\.[0-9a-f]{64}$"
         }
       },
       "required": [
@@ -573,21 +360,6 @@
           "then": {
             "required": [
               "handle"
-            ]
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "code": {
-                "const": "Reserved"
-              }
-            }
-          },
-          "then": {
-            "required": [
-              "operationId",
-              "operationCapability"
             ]
           }
         }
@@ -605,17 +377,10 @@
         "unit": {
           "enum": [
             "U-M2",
-            "U-N",
-            "U-R",
-            "U-C.recv",
-            "U-C.local",
-            "U-G"
+            "U-C.local"
           ]
         },
         "covered": {
-          "type": "boolean"
-        },
-        "outcomeRequired": {
           "type": "boolean"
         }
       },
@@ -623,8 +388,7 @@
         "dbUuid",
         "parentHandle",
         "unit",
-        "covered",
-        "outcomeRequired"
+        "covered"
       ],
       "additionalProperties": false
     },
@@ -634,8 +398,7 @@
         "code": {
           "enum": [
             "Reserved",
-            "Stopped",
-            "OutcomePending"
+            "Stopped"
           ]
         },
         "grant": {
@@ -646,13 +409,6 @@
         },
         "handle": {
           "$ref": "#/$defs/uuid"
-        },
-        "operationId": {
-          "$ref": "#/$defs/uuid"
-        },
-        "operationCapability": {
-          "type": "string",
-          "pattern": "^co2\\.[A-Za-z0-9_-]+\\.[0-9a-f]{64}$"
         }
       },
       "required": [
@@ -692,21 +448,6 @@
           "then": {
             "required": [
               "handle"
-            ]
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "code": {
-                "const": "Reserved"
-              }
-            }
-          },
-          "then": {
-            "required": [
-              "operationId",
-              "operationCapability"
             ]
           }
         }
@@ -734,8 +475,7 @@
             "Stopped",
             "Revoking",
             "Fenced",
-            "Ended",
-            "OutcomePending"
+            "Ended"
           ]
         },
         "grant": {
@@ -746,13 +486,6 @@
         },
         "handle": {
           "$ref": "#/$defs/uuid"
-        },
-        "operationId": {
-          "$ref": "#/$defs/uuid"
-        },
-        "operationCapability": {
-          "type": "string",
-          "pattern": "^co2\\.[A-Za-z0-9_-]+\\.[0-9a-f]{64}$"
         }
       },
       "required": [
@@ -779,21 +512,6 @@
                 "const": false
               }
             }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "grant": {
-                "const": true
-              }
-            }
-          },
-          "then": {
-            "required": [
-              "operationId",
-              "operationCapability"
-            ]
           }
         }
       ]
@@ -1008,13 +726,6 @@
         },
         "permitId": {
           "$ref": "#/$defs/uuid"
-        },
-        "operationId": {
-          "$ref": "#/$defs/uuid"
-        },
-        "operationCapability": {
-          "type": "string",
-          "pattern": "^co2\\.[A-Za-z0-9_-]+\\.[0-9a-f]{64}$"
         }
       },
       "required": [
@@ -1054,21 +765,6 @@
           "then": {
             "required": [
               "permitId"
-            ]
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "code": {
-                "const": "Granted"
-              }
-            }
-          },
-          "then": {
-            "required": [
-              "operationId",
-              "operationCapability"
             ]
           }
         }
@@ -1580,13 +1276,6 @@
         },
         "permitId": {
           "$ref": "#/$defs/uuid"
-        },
-        "operationId": {
-          "$ref": "#/$defs/uuid"
-        },
-        "operationCapability": {
-          "type": "string",
-          "pattern": "^co2\\.[A-Za-z0-9_-]+\\.[0-9a-f]{64}$"
         }
       },
       "required": [
@@ -1626,21 +1315,6 @@
           "then": {
             "required": [
               "permitId"
-            ]
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "code": {
-                "const": "Granted"
-              }
-            }
-          },
-          "then": {
-            "required": [
-              "operationId",
-              "operationCapability"
             ]
           }
         }
@@ -1948,450 +1622,6 @@
         }
       ]
     },
-    "payload_requestEvaluation": {
-      "type": "object",
-      "properties": {
-        "dbUuid": {
-          "$ref": "#/$defs/uuid"
-        }
-      },
-      "required": [
-        "dbUuid"
-      ],
-      "additionalProperties": false
-    },
-    "result_requestEvaluation": {
-      "type": "object",
-      "properties": {
-        "code": {
-          "enum": [
-            "Ready",
-            "Suspended"
-          ]
-        },
-        "grant": {
-          "type": "boolean"
-        },
-        "replayed": {
-          "type": "boolean"
-        },
-        "evaluationReqSeq": {
-          "$ref": "#/$defs/uint"
-        },
-        "evaluationDueMs": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/uint"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "required": [
-        "code",
-        "grant",
-        "replayed"
-      ],
-      "additionalProperties": false,
-      "allOf": [
-        {
-          "if": {
-            "properties": {
-              "grant": {
-                "const": true
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "code": {
-                "not": {}
-              },
-              "replayed": {
-                "const": false
-              }
-            }
-          }
-        }
-      ]
-    },
-    "payload_acquirePlanner": {
-      "type": "object",
-      "properties": {
-        "handle": {
-          "$ref": "#/$defs/uuid"
-        }
-      },
-      "required": [
-        "handle"
-      ],
-      "additionalProperties": false
-    },
-    "result_acquirePlanner": {
-      "type": "object",
-      "properties": {
-        "code": {
-          "enum": [
-            "Granted",
-            "Busy",
-            "Stopped",
-            "OutcomePending"
-          ]
-        },
-        "grant": {
-          "type": "boolean"
-        },
-        "replayed": {
-          "type": "boolean"
-        },
-        "plannerHandle": {
-          "$ref": "#/$defs/uuid"
-        },
-        "sampleRevision": {
-          "$ref": "#/$defs/uint"
-        }
-      },
-      "required": [
-        "code",
-        "grant",
-        "replayed"
-      ],
-      "additionalProperties": false,
-      "allOf": [
-        {
-          "if": {
-            "properties": {
-              "grant": {
-                "const": true
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "code": {
-                "not": {}
-              },
-              "replayed": {
-                "const": false
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "code": {
-                "const": "Granted"
-              }
-            }
-          },
-          "then": {
-            "required": [
-              "plannerHandle",
-              "sampleRevision"
-            ]
-          }
-        }
-      ]
-    },
-    "payload_releasePlanner": {
-      "type": "object",
-      "properties": {
-        "handle": {
-          "$ref": "#/$defs/uuid"
-        }
-      },
-      "required": [
-        "handle"
-      ],
-      "additionalProperties": false
-    },
-    "result_releasePlanner": {
-      "type": "object",
-      "properties": {
-        "code": {
-          "enum": [
-            "Released"
-          ]
-        },
-        "grant": {
-          "type": "boolean"
-        },
-        "replayed": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "code",
-        "grant",
-        "replayed"
-      ],
-      "additionalProperties": false,
-      "allOf": [
-        {
-          "if": {
-            "properties": {
-              "grant": {
-                "const": true
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "code": {
-                "not": {}
-              },
-              "replayed": {
-                "const": false
-              }
-            }
-          }
-        }
-      ]
-    },
-    "payload_publishPlan": {
-      "type": "object",
-      "properties": {
-        "handle": {
-          "$ref": "#/$defs/uuid"
-        },
-        "dbUuid": {
-          "$ref": "#/$defs/uuid"
-        },
-        "semantic": {
-          "enum": [
-            "Ready",
-            "At",
-            "None"
-          ]
-        },
-        "sampleNowMs": {
-          "$ref": "#/$defs/uint"
-        },
-        "constraints": {
-          "$ref": "#/$defs/constraints"
-        },
-        "absDueMs": {
-          "$ref": "#/$defs/uint"
-        }
-      },
-      "required": [
-        "handle",
-        "dbUuid",
-        "semantic",
-        "sampleNowMs",
-        "constraints"
-      ],
-      "additionalProperties": false,
-      "allOf": [
-        {
-          "if": {
-            "properties": {
-              "semantic": {
-                "const": "At"
-              }
-            }
-          },
-          "then": {
-            "required": [
-              "absDueMs"
-            ]
-          },
-          "else": {
-            "not": {
-              "required": [
-                "absDueMs"
-              ]
-            }
-          }
-        }
-      ]
-    },
-    "result_publishPlan": {
-      "type": "object",
-      "properties": {
-        "code": {
-          "enum": [
-            "Published",
-            "RetryPlan",
-            "ScheduleWait",
-            "OutcomePending"
-          ]
-        },
-        "grant": {
-          "type": "boolean"
-        },
-        "replayed": {
-          "type": "boolean"
-        },
-        "intentId": {
-          "$ref": "#/$defs/uuid"
-        },
-        "ticket": {
-          "$ref": "#/$defs/workTicket"
-        },
-        "ended": {
-          "type": "boolean"
-        },
-        "capacityWait": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "code",
-        "grant",
-        "replayed"
-      ],
-      "additionalProperties": false,
-      "allOf": [
-        {
-          "if": {
-            "properties": {
-              "grant": {
-                "const": true
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "code": {
-                "not": {}
-              },
-              "replayed": {
-                "const": false
-              }
-            }
-          }
-        }
-      ]
-    },
-    "payload_finishDriverWithPlan": {
-      "type": "object",
-      "properties": {
-        "handle": {
-          "$ref": "#/$defs/uuid"
-        },
-        "dbUuid": {
-          "$ref": "#/$defs/uuid"
-        },
-        "semantic": {
-          "enum": [
-            "Ready",
-            "At",
-            "None"
-          ]
-        },
-        "sampleNowMs": {
-          "$ref": "#/$defs/uint"
-        },
-        "constraints": {
-          "$ref": "#/$defs/constraints"
-        },
-        "absDueMs": {
-          "$ref": "#/$defs/uint"
-        },
-        "sampleRevision": {
-          "$ref": "#/$defs/uint"
-        },
-        "resourcesEnded": {
-          "const": true
-        }
-      },
-      "required": [
-        "handle",
-        "dbUuid",
-        "semantic",
-        "sampleNowMs",
-        "constraints",
-        "sampleRevision",
-        "resourcesEnded"
-      ],
-      "additionalProperties": false,
-      "allOf": [
-        {
-          "if": {
-            "properties": {
-              "semantic": {
-                "const": "At"
-              }
-            }
-          },
-          "then": {
-            "required": [
-              "absDueMs"
-            ]
-          },
-          "else": {
-            "not": {
-              "required": [
-                "absDueMs"
-              ]
-            }
-          }
-        }
-      ]
-    },
-    "result_finishDriverWithPlan": {
-      "type": "object",
-      "properties": {
-        "code": {
-          "enum": [
-            "Published",
-            "RetryPlan",
-            "ScheduleWait",
-            "Busy",
-            "OutcomePending"
-          ]
-        },
-        "grant": {
-          "type": "boolean"
-        },
-        "replayed": {
-          "type": "boolean"
-        },
-        "intentId": {
-          "$ref": "#/$defs/uuid"
-        },
-        "ticket": {
-          "$ref": "#/$defs/workTicket"
-        },
-        "ended": {
-          "type": "boolean"
-        },
-        "capacityWait": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "code",
-        "grant",
-        "replayed"
-      ],
-      "additionalProperties": false,
-      "allOf": [
-        {
-          "if": {
-            "properties": {
-              "grant": {
-                "const": true
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "code": {
-                "not": {}
-              },
-              "replayed": {
-                "const": false
-              }
-            }
-          }
-        }
-      ]
-    },
     "payload_finishDriverWithoutPlan": {
       "type": "object",
       "properties": {
@@ -2456,261 +1686,6 @@
                 "const": false
               }
             }
-          }
-        }
-      ]
-    },
-    "payload_recordUnitOutcome": {
-      "type": "object",
-      "properties": {
-        "handle": {
-          "$ref": "#/$defs/uuid"
-        },
-        "outcomeId": {
-          "$ref": "#/$defs/uuid"
-        }
-      },
-      "required": [
-        "handle",
-        "outcomeId"
-      ],
-      "additionalProperties": false
-    },
-    "result_recordUnitOutcome": {
-      "type": "object",
-      "properties": {
-        "code": {
-          "enum": [
-            "Ready",
-            "OutcomePending"
-          ]
-        },
-        "grant": {
-          "type": "boolean"
-        },
-        "replayed": {
-          "type": "boolean"
-        },
-        "noProgressCount": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 6
-        },
-        "retryAtMs": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/uint"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "semanticState": {
-          "enum": [
-            "applied",
-            "explicitly_obsolete",
-            "not_run",
-            "unreported"
-          ]
-        }
-      },
-      "required": [
-        "code",
-        "grant",
-        "replayed"
-      ],
-      "additionalProperties": false,
-      "allOf": [
-        {
-          "if": {
-            "properties": {
-              "grant": {
-                "const": true
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "code": {
-                "not": {}
-              },
-              "replayed": {
-                "const": false
-              }
-            }
-          }
-        }
-      ]
-    },
-    "payload_repairPendingDeliveries": {
-      "type": "object",
-      "properties": {
-        "limit": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 20
-        }
-      },
-      "required": [
-        "limit"
-      ],
-      "additionalProperties": false
-    },
-    "result_repairPendingDeliveries": {
-      "type": "object",
-      "properties": {
-        "code": {
-          "enum": [
-            "Applied",
-            "Ready",
-            "ScheduleWait",
-            "InProgress"
-          ]
-        },
-        "grant": {
-          "type": "boolean"
-        },
-        "replayed": {
-          "type": "boolean"
-        },
-        "tickets": {
-          "type": "array",
-          "maxItems": 20,
-          "items": {
-            "type": "string",
-            "pattern": "^[1-9][0-9]{0,18}$"
-          }
-        },
-        "effects": {
-          "type": "array",
-          "maxItems": 20,
-          "items": {
-            "enum": [
-              "Applied",
-              "ScheduleWait",
-              "RejectedObsolete"
-            ]
-          }
-        },
-        "unsupportedReason": {
-          "const": "이 기기에서는 앱을 닫은 뒤 자동 실행을 아직 지원하지 않아요."
-        }
-      },
-      "required": [
-        "code",
-        "grant",
-        "replayed"
-      ],
-      "additionalProperties": false,
-      "allOf": [
-        {
-          "if": {
-            "properties": {
-              "grant": {
-                "const": true
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "code": {
-                "not": {}
-              },
-              "replayed": {
-                "const": false
-              }
-            }
-          }
-        }
-      ]
-    },
-    "payload_endUnitWithOutcome": {
-      "type": "object",
-      "properties": {
-        "handle": {
-          "$ref": "#/$defs/uuid"
-        },
-        "disposition": {
-          "oneOf": [
-            {
-              "$ref": "#/$defs/ranDisposition"
-            },
-            {
-              "$ref": "#/$defs/notRunDisposition"
-            },
-            {
-              "$ref": "#/$defs/unknownDisposition"
-            }
-          ]
-        }
-      },
-      "required": [
-        "handle",
-        "disposition"
-      ],
-      "additionalProperties": false
-    },
-    "result_endUnitWithOutcome": {
-      "type": "object",
-      "properties": {
-        "code": {
-          "enum": [
-            "Ended",
-            "Busy"
-          ]
-        },
-        "grant": {
-          "type": "boolean"
-        },
-        "replayed": {
-          "type": "boolean"
-        },
-        "semanticState": {
-          "enum": [
-            "unreported",
-            "not_run"
-          ]
-        }
-      },
-      "required": [
-        "code",
-        "grant",
-        "replayed"
-      ],
-      "additionalProperties": false,
-      "allOf": [
-        {
-          "if": {
-            "properties": {
-              "grant": {
-                "const": true
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "code": {
-                "not": {}
-              },
-              "replayed": {
-                "const": false
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "code": {
-                "const": "Ended"
-              }
-            }
-          },
-          "then": {
-            "required": [
-              "semanticState"
-            ]
           }
         }
       ]
@@ -3089,138 +2064,10 @@
           "type": "object",
           "properties": {
             "businessMethod": {
-              "const": "requestEvaluation"
-            },
-            "payload": {
-              "$ref": "#/$defs/payload_requestEvaluation"
-            }
-          },
-          "required": [
-            "businessMethod",
-            "payload"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "businessMethod": {
-              "const": "acquirePlanner"
-            },
-            "payload": {
-              "$ref": "#/$defs/payload_acquirePlanner"
-            }
-          },
-          "required": [
-            "businessMethod",
-            "payload"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "businessMethod": {
-              "const": "releasePlanner"
-            },
-            "payload": {
-              "$ref": "#/$defs/payload_releasePlanner"
-            }
-          },
-          "required": [
-            "businessMethod",
-            "payload"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "businessMethod": {
-              "const": "publishPlan"
-            },
-            "payload": {
-              "$ref": "#/$defs/payload_publishPlan"
-            }
-          },
-          "required": [
-            "businessMethod",
-            "payload"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "businessMethod": {
-              "const": "finishDriverWithPlan"
-            },
-            "payload": {
-              "$ref": "#/$defs/payload_finishDriverWithPlan"
-            }
-          },
-          "required": [
-            "businessMethod",
-            "payload"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "businessMethod": {
               "const": "finishDriverWithoutPlan"
             },
             "payload": {
               "$ref": "#/$defs/payload_finishDriverWithoutPlan"
-            }
-          },
-          "required": [
-            "businessMethod",
-            "payload"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "businessMethod": {
-              "const": "recordUnitOutcome"
-            },
-            "payload": {
-              "$ref": "#/$defs/payload_recordUnitOutcome"
-            }
-          },
-          "required": [
-            "businessMethod",
-            "payload"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "businessMethod": {
-              "const": "repairPendingDeliveries"
-            },
-            "payload": {
-              "$ref": "#/$defs/payload_repairPendingDeliveries"
-            }
-          },
-          "required": [
-            "businessMethod",
-            "payload"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "businessMethod": {
-              "const": "endUnitWithOutcome"
-            },
-            "payload": {
-              "$ref": "#/$defs/payload_endUnitWithOutcome"
             }
           },
           "required": [
@@ -3605,86 +2452,6 @@
           "type": "object",
           "properties": {
             "businessMethod": {
-              "const": "requestEvaluation"
-            },
-            "result": {
-              "$ref": "#/$defs/result_requestEvaluation"
-            }
-          },
-          "required": [
-            "businessMethod",
-            "result"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "businessMethod": {
-              "const": "acquirePlanner"
-            },
-            "result": {
-              "$ref": "#/$defs/result_acquirePlanner"
-            }
-          },
-          "required": [
-            "businessMethod",
-            "result"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "businessMethod": {
-              "const": "releasePlanner"
-            },
-            "result": {
-              "$ref": "#/$defs/result_releasePlanner"
-            }
-          },
-          "required": [
-            "businessMethod",
-            "result"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "businessMethod": {
-              "const": "publishPlan"
-            },
-            "result": {
-              "$ref": "#/$defs/result_publishPlan"
-            }
-          },
-          "required": [
-            "businessMethod",
-            "result"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "businessMethod": {
-              "const": "finishDriverWithPlan"
-            },
-            "result": {
-              "$ref": "#/$defs/result_finishDriverWithPlan"
-            }
-          },
-          "required": [
-            "businessMethod",
-            "result"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "businessMethod": {
               "const": "finishDriverWithoutPlan"
             },
             "result": {
@@ -3696,153 +2463,8 @@
             "result"
           ],
           "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "businessMethod": {
-              "const": "recordUnitOutcome"
-            },
-            "result": {
-              "$ref": "#/$defs/result_recordUnitOutcome"
-            }
-          },
-          "required": [
-            "businessMethod",
-            "result"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "businessMethod": {
-              "const": "repairPendingDeliveries"
-            },
-            "result": {
-              "$ref": "#/$defs/result_repairPendingDeliveries"
-            }
-          },
-          "required": [
-            "businessMethod",
-            "result"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "businessMethod": {
-              "const": "endUnitWithOutcome"
-            },
-            "result": {
-              "$ref": "#/$defs/result_endUnitWithOutcome"
-            }
-          },
-          "required": [
-            "businessMethod",
-            "result"
-          ],
-          "additionalProperties": false
         }
       ]
-    },
-    "actualResourcesEndedProof": {
-      "type": "object",
-      "properties": {
-        "generation": {
-          "$ref": "#/$defs/positive"
-        },
-        "scopeRevision": {
-          "$ref": "#/$defs/uint"
-        },
-        "admissionSealed": {
-          "const": true
-        },
-        "neverStarted": {
-          "type": "boolean"
-        },
-        "domains": {
-          "type": "object",
-          "properties": {
-            "campaign": {
-              "enum": [
-                "closed",
-                "idle",
-                "neverOpened",
-                "failed",
-                "unknown"
-              ]
-            },
-            "personalStorage": {
-              "enum": [
-                "closed",
-                "idle",
-                "neverOpened",
-                "failed",
-                "unknown"
-              ]
-            },
-            "communityStorage": {
-              "enum": [
-                "closed",
-                "idle",
-                "neverOpened",
-                "failed",
-                "unknown"
-              ]
-            },
-            "http": {
-              "enum": [
-                "closed",
-                "idle",
-                "neverOpened",
-                "failed",
-                "unknown"
-              ]
-            },
-            "nativeEffects": {
-              "enum": [
-                "closed",
-                "idle",
-                "neverOpened",
-                "failed",
-                "unknown"
-              ]
-            },
-            "inbox": {
-              "enum": [
-                "closed",
-                "idle",
-                "neverOpened",
-                "failed",
-                "unknown"
-              ]
-            }
-          },
-          "required": [
-            "campaign",
-            "personalStorage",
-            "communityStorage",
-            "http",
-            "nativeEffects",
-            "inbox"
-          ],
-          "additionalProperties": false
-        },
-        "nativeObservationReceipt": {
-          "$ref": "#/$defs/resourceReceipt"
-        }
-      },
-      "required": [
-        "generation",
-        "scopeRevision",
-        "admissionSealed",
-        "neverStarted",
-        "domains",
-        "nativeObservationReceipt"
-      ],
-      "additionalProperties": false
     },
     "args_issueIntentTicket": {
       "type": "object",
@@ -4073,38 +2695,13 @@
             "metadata_registered",
             "bootstrap_owned"
           ]
-        },
-        "operation": {
-          "$ref": "#/$defs/operationRef"
         }
       },
       "required": [
         "handle",
         "consumption"
       ],
-      "additionalProperties": false,
-      "allOf": [
-        {
-          "if": {
-            "properties": {
-              "consumption": {
-                "enum": [
-                  "reservation_owned",
-                  "fresh_enter_owned",
-                  "replay_suppressed",
-                  "join_original",
-                  "bootstrap_owned"
-                ]
-              }
-            }
-          },
-          "then": {
-            "required": [
-              "operation"
-            ]
-          }
-        }
-      ]
+      "additionalProperties": false
     },
     "args_ackRequest": {
       "type": "object",
@@ -4151,70 +2748,6 @@
       },
       "required": [
         "protocol"
-      ],
-      "additionalProperties": false
-    },
-    "args_unitRetry": {
-      "type": "object",
-      "properties": {
-        "protocol": {
-          "const": 2
-        },
-        "ledgerEpoch": {
-          "$ref": "#/$defs/uuid"
-        },
-        "processEpoch": {
-          "$ref": "#/$defs/uuid"
-        },
-        "rootId": {
-          "$ref": "#/$defs/uuid"
-        },
-        "dbUuid": {
-          "$ref": "#/$defs/uuid"
-        },
-        "unit": {
-          "$ref": "#/$defs/text"
-        },
-        "workIdentity": {
-          "$ref": "#/$defs/text"
-        }
-      },
-      "required": [
-        "protocol",
-        "ledgerEpoch",
-        "processEpoch",
-        "rootId",
-        "dbUuid",
-        "unit",
-        "workIdentity"
-      ],
-      "additionalProperties": false
-    },
-    "args_closeRoot": {
-      "type": "object",
-      "properties": {
-        "protocol": {
-          "const": 2
-        },
-        "ledgerEpoch": {
-          "$ref": "#/$defs/uuid"
-        },
-        "processEpoch": {
-          "$ref": "#/$defs/uuid"
-        },
-        "rootId": {
-          "$ref": "#/$defs/uuid"
-        },
-        "proof": {
-          "$ref": "#/$defs/actualResourcesEndedProof"
-        }
-      },
-      "required": [
-        "protocol",
-        "ledgerEpoch",
-        "processEpoch",
-        "rootId",
-        "proof"
       ],
       "additionalProperties": false
     },
@@ -4368,90 +2901,10 @@
           "type": "object",
           "properties": {
             "method": {
-              "const": "unitRetry"
-            },
-            "args": {
-              "$ref": "#/$defs/args_unitRetry"
-            }
-          },
-          "required": [
-            "method",
-            "args"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "method": {
-              "const": "closeRoot"
-            },
-            "args": {
-              "$ref": "#/$defs/args_closeRoot"
-            }
-          },
-          "required": [
-            "method",
-            "args"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "method": {
               "const": "laneSnapshot"
             },
             "args": {
               "$ref": "#/$defs/args_laneSnapshot"
-            }
-          },
-          "required": [
-            "method",
-            "args"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "method": {
-              "const": "decideBusinessBody"
-            },
-            "args": {
-              "$ref": "#/$defs/args_decideBusinessBody"
-            }
-          },
-          "required": [
-            "method",
-            "args"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "method": {
-              "const": "sealResourceScope"
-            },
-            "args": {
-              "$ref": "#/$defs/args_sealResourceScope"
-            }
-          },
-          "required": [
-            "method",
-            "args"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "method": {
-              "const": "resourceSnapshot"
-            },
-            "args": {
-              "$ref": "#/$defs/args_resourceSnapshot"
             }
           },
           "required": [
@@ -4477,11 +2930,7 @@
             "Consumed",
             "Acked",
             "AlreadyAcked",
-            "Cancelled",
-            "AckDeferred",
-            "Closed",
-            "CleanupOnly",
-            "ResourcesSealed"
+            "Cancelled"
           ]
         },
         "grant": {
@@ -4565,12 +3014,6 @@
             "retired",
             "unknown"
           ]
-        },
-        "scopeRevision": {
-          "$ref": "#/$defs/uint"
-        },
-        "generation": {
-          "$ref": "#/$defs/positive"
         }
       },
       "required": [
@@ -4599,21 +3042,6 @@
               }
             }
           }
-        },
-        {
-          "if": {
-            "properties": {
-              "disposition": {
-                "const": "ResourcesSealed"
-              }
-            }
-          },
-          "then": {
-            "required": [
-              "generation",
-              "scopeRevision"
-            ]
-          }
         }
       ]
     },
@@ -4637,12 +3065,7 @@
             "SequenceExhausted",
             "IntentOwnerMismatch",
             "IntentPayloadChanged",
-            "UnknownDisposition",
-            "SchedulerUnavailable",
-            "ProofUnavailable",
-            "ProofStale",
-            "BodyDecisionConflict",
-            "UnregisteredOperation"
+            "UnknownDisposition"
           ]
         },
         "accepted": {
@@ -4711,28 +3134,6 @@
             "InProgress"
           ]
         },
-        "needsEvaluation": {
-          "type": "boolean"
-        },
-        "evaluationReqSeq": {
-          "$ref": "#/$defs/uint"
-        },
-        "evaluationScheduledThrough": {
-          "$ref": "#/$defs/uint"
-        },
-        "evaluationDoneSeq": {
-          "$ref": "#/$defs/uint"
-        },
-        "evaluationDueMs": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/uint"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "capacityWait": {
           "type": "boolean"
         },
@@ -4783,52 +3184,10 @@
         "generation",
         "boundDbUuid",
         "resetState",
-        "needsEvaluation",
-        "evaluationReqSeq",
-        "evaluationScheduledThrough",
-        "evaluationDoneSeq",
-        "evaluationDueMs",
         "capacityWait",
         "producerCapability",
         "nextIntentOrdinal",
         "lanes"
-      ],
-      "additionalProperties": false
-    },
-    "unitRetryReply": {
-      "type": "object",
-      "properties": {
-        "code": {
-          "const": "Ready"
-        },
-        "grant": {
-          "const": false
-        },
-        "noProgressCount": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 6
-        },
-        "retryAtMs": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/uint"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "outcomePending": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "code",
-        "grant",
-        "noProgressCount",
-        "retryAtMs",
-        "outcomePending"
       ],
       "additionalProperties": false
     },
@@ -4944,429 +3303,6 @@
         "lane"
       ],
       "additionalProperties": false
-    },
-    "operationRef": {
-      "type": "object",
-      "properties": {
-        "operationId": {
-          "$ref": "#/$defs/uuid"
-        },
-        "operationCapability": {
-          "type": "string",
-          "pattern": "^co2\\.[A-Za-z0-9_-]+\\.[0-9a-f]{64}$"
-        }
-      },
-      "required": [
-        "operationId",
-        "operationCapability"
-      ],
-      "additionalProperties": false
-    },
-    "resourceScope": {
-      "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "const": "root"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "const": "operation"
-            },
-            "operationId": {
-              "$ref": "#/$defs/uuid"
-            },
-            "operationCapability": {
-              "type": "string",
-              "pattern": "^co2\\.[A-Za-z0-9_-]+\\.[0-9a-f]{64}$"
-            }
-          },
-          "required": [
-            "kind",
-            "operationId",
-            "operationCapability"
-          ],
-          "additionalProperties": false
-        }
-      ]
-    },
-    "resourceReceipt": {
-      "type": "string",
-      "pattern": "^ro2\\.[A-Za-z0-9_-]+\\.[0-9a-f]{64}$"
-    },
-    "bodyDecisionReceipt": {
-      "type": "string",
-      "pattern": "^bd2\\.[A-Za-z0-9_-]+\\.[0-9a-f]{64}$"
-    },
-    "args_decideBusinessBody": {
-      "type": "object",
-      "properties": {
-        "protocol": {
-          "const": 2
-        },
-        "ledgerEpoch": {
-          "$ref": "#/$defs/uuid"
-        },
-        "processEpoch": {
-          "$ref": "#/$defs/uuid"
-        },
-        "rootId": {
-          "$ref": "#/$defs/uuid"
-        },
-        "operationId": {
-          "$ref": "#/$defs/uuid"
-        },
-        "operationCapability": {
-          "type": "string",
-          "pattern": "^co2\\.[A-Za-z0-9_-]+\\.[0-9a-f]{64}$"
-        },
-        "consumerOwner": {
-          "$ref": "#/$defs/uuid"
-        },
-        "decisionNonce": {
-          "$ref": "#/$defs/uuid"
-        },
-        "lane": {
-          "enum": [
-            "work",
-            "settle"
-          ]
-        },
-        "decision": {
-          "enum": [
-            "start",
-            "suppress"
-          ]
-        }
-      },
-      "required": [
-        "protocol",
-        "ledgerEpoch",
-        "processEpoch",
-        "rootId",
-        "operationId",
-        "operationCapability",
-        "consumerOwner",
-        "decisionNonce",
-        "lane",
-        "decision"
-      ],
-      "additionalProperties": false,
-      "allOf": [
-        {
-          "if": {
-            "properties": {
-              "decision": {
-                "const": "start"
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "lane": {
-                "const": "work"
-              }
-            }
-          },
-          "else": {
-            "properties": {
-              "lane": {
-                "const": "settle"
-              }
-            }
-          }
-        }
-      ]
-    },
-    "args_sealResourceScope": {
-      "type": "object",
-      "properties": {
-        "protocol": {
-          "const": 2
-        },
-        "ledgerEpoch": {
-          "$ref": "#/$defs/uuid"
-        },
-        "processEpoch": {
-          "$ref": "#/$defs/uuid"
-        },
-        "rootId": {
-          "$ref": "#/$defs/uuid"
-        },
-        "scope": {
-          "$ref": "#/$defs/resourceScope"
-        },
-        "brokerDisposition": {
-          "enum": [
-            "actual_futures_settled",
-            "never_started"
-          ]
-        }
-      },
-      "required": [
-        "protocol",
-        "ledgerEpoch",
-        "processEpoch",
-        "rootId",
-        "scope",
-        "brokerDisposition"
-      ],
-      "additionalProperties": false
-    },
-    "args_resourceSnapshot": {
-      "type": "object",
-      "properties": {
-        "protocol": {
-          "const": 2
-        },
-        "ledgerEpoch": {
-          "$ref": "#/$defs/uuid"
-        },
-        "processEpoch": {
-          "$ref": "#/$defs/uuid"
-        },
-        "rootId": {
-          "$ref": "#/$defs/uuid"
-        },
-        "scope": {
-          "$ref": "#/$defs/resourceScope"
-        }
-      },
-      "required": [
-        "protocol",
-        "ledgerEpoch",
-        "processEpoch",
-        "rootId",
-        "scope"
-      ],
-      "additionalProperties": false
-    },
-    "bodyDecisionReply": {
-      "type": "object",
-      "properties": {
-        "code": {
-          "enum": [
-            "BodyStarted",
-            "BodySuppressed",
-            "AlreadyStarted",
-            "AlreadySuppressed"
-          ]
-        },
-        "grant": {
-          "type": "boolean"
-        },
-        "replayed": {
-          "type": "boolean"
-        },
-        "operationId": {
-          "$ref": "#/$defs/uuid"
-        },
-        "decisionRevision": {
-          "$ref": "#/$defs/positive"
-        },
-        "bodyDecisionReceipt": {
-          "$ref": "#/$defs/bodyDecisionReceipt"
-        }
-      },
-      "required": [
-        "code",
-        "grant",
-        "replayed",
-        "operationId",
-        "decisionRevision",
-        "bodyDecisionReceipt"
-      ],
-      "additionalProperties": false,
-      "allOf": [
-        {
-          "if": {
-            "properties": {
-              "grant": {
-                "const": true
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "code": {
-                "const": "BodyStarted"
-              },
-              "replayed": {
-                "const": false
-              }
-            }
-          }
-        }
-      ]
-    },
-    "resourceDomainObservation": {
-      "type": "object",
-      "properties": {
-        "source": {
-          "enum": [
-            "native_campaign",
-            "native_storage",
-            "managed_http_owner",
-            "native_inbox",
-            "unsupported_policy",
-            "unavailable"
-          ]
-        },
-        "coverage": {
-          "enum": [
-            "ready",
-            "not_ready"
-          ]
-        },
-        "state": {
-          "enum": [
-            "closed",
-            "idle",
-            "neverOpened",
-            "failed",
-            "unknown"
-          ]
-        },
-        "revision": {
-          "$ref": "#/$defs/uint"
-        },
-        "activeActivities": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/uint"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "ownedConnections": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/uint"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "borrowedActivities": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/uint"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "pendingClose": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/uint"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "required": [
-        "source",
-        "coverage",
-        "state",
-        "revision",
-        "activeActivities",
-        "ownedConnections",
-        "borrowedActivities",
-        "pendingClose"
-      ],
-      "additionalProperties": false
-    },
-    "resourceSnapshotReply": {
-      "type": "object",
-      "properties": {
-        "protocol": {
-          "const": 2
-        },
-        "ledgerEpoch": {
-          "$ref": "#/$defs/uuid"
-        },
-        "processEpoch": {
-          "$ref": "#/$defs/uuid"
-        },
-        "rootId": {
-          "$ref": "#/$defs/uuid"
-        },
-        "scope": {
-          "$ref": "#/$defs/resourceScope"
-        },
-        "generation": {
-          "$ref": "#/$defs/positive"
-        },
-        "scopeRevision": {
-          "$ref": "#/$defs/uint"
-        },
-        "admissionSealed": {
-          "type": "boolean"
-        },
-        "domains": {
-          "type": "object",
-          "properties": {
-            "campaign": {
-              "$ref": "#/$defs/resourceDomainObservation"
-            },
-            "personalStorage": {
-              "$ref": "#/$defs/resourceDomainObservation"
-            },
-            "communityStorage": {
-              "$ref": "#/$defs/resourceDomainObservation"
-            },
-            "http": {
-              "$ref": "#/$defs/resourceDomainObservation"
-            },
-            "nativeEffects": {
-              "$ref": "#/$defs/resourceDomainObservation"
-            },
-            "inbox": {
-              "$ref": "#/$defs/resourceDomainObservation"
-            }
-          },
-          "required": [
-            "campaign",
-            "personalStorage",
-            "communityStorage",
-            "http",
-            "nativeEffects",
-            "inbox"
-          ],
-          "additionalProperties": false
-        },
-        "nativeObservationReceipt": {
-          "$ref": "#/$defs/resourceReceipt"
-        }
-      },
-      "required": [
-        "protocol",
-        "ledgerEpoch",
-        "processEpoch",
-        "rootId",
-        "scope",
-        "generation",
-        "scopeRevision",
-        "admissionSealed",
-        "domains"
-      ],
-      "additionalProperties": false
     }
   },
   "oneOf": [
@@ -5386,16 +3322,7 @@
       "$ref": "#/$defs/observationReply"
     },
     {
-      "$ref": "#/$defs/unitRetryReply"
-    },
-    {
       "$ref": "#/$defs/laneSnapshotReply"
-    },
-    {
-      "$ref": "#/$defs/bodyDecisionReply"
-    },
-    {
-      "$ref": "#/$defs/resourceSnapshotReply"
     }
   ],
   "x-businessMethods": {
@@ -5629,56 +3556,6 @@
       },
       "freshGrantCode": null
     },
-    "requestEvaluation": {
-      "lane": "work",
-      "payload": {
-        "$ref": "#/$defs/payload_requestEvaluation"
-      },
-      "result": {
-        "$ref": "#/$defs/result_requestEvaluation"
-      },
-      "freshGrantCode": null
-    },
-    "acquirePlanner": {
-      "lane": "work",
-      "payload": {
-        "$ref": "#/$defs/payload_acquirePlanner"
-      },
-      "result": {
-        "$ref": "#/$defs/result_acquirePlanner"
-      },
-      "freshGrantCode": null
-    },
-    "releasePlanner": {
-      "lane": "settle",
-      "payload": {
-        "$ref": "#/$defs/payload_releasePlanner"
-      },
-      "result": {
-        "$ref": "#/$defs/result_releasePlanner"
-      },
-      "freshGrantCode": null
-    },
-    "publishPlan": {
-      "lane": "work",
-      "payload": {
-        "$ref": "#/$defs/payload_publishPlan"
-      },
-      "result": {
-        "$ref": "#/$defs/result_publishPlan"
-      },
-      "freshGrantCode": null
-    },
-    "finishDriverWithPlan": {
-      "lane": "work",
-      "payload": {
-        "$ref": "#/$defs/payload_finishDriverWithPlan"
-      },
-      "result": {
-        "$ref": "#/$defs/result_finishDriverWithPlan"
-      },
-      "freshGrantCode": null
-    },
     "finishDriverWithoutPlan": {
       "lane": "settle",
       "payload": {
@@ -5688,61 +3565,20 @@
         "$ref": "#/$defs/result_finishDriverWithoutPlan"
       },
       "freshGrantCode": null
-    },
-    "recordUnitOutcome": {
-      "lane": "work",
-      "payload": {
-        "$ref": "#/$defs/payload_recordUnitOutcome"
-      },
-      "result": {
-        "$ref": "#/$defs/result_recordUnitOutcome"
-      },
-      "freshGrantCode": null
-    },
-    "repairPendingDeliveries": {
-      "lane": "work",
-      "payload": {
-        "$ref": "#/$defs/payload_repairPendingDeliveries"
-      },
-      "result": {
-        "$ref": "#/$defs/result_repairPendingDeliveries"
-      },
-      "freshGrantCode": null
-    },
-    "endUnitWithOutcome": {
-      "lane": "settle",
-      "payload": {
-        "$ref": "#/$defs/payload_endUnitWithOutcome"
-      },
-      "result": {
-        "$ref": "#/$defs/result_endUnitWithOutcome"
-      },
-      "freshGrantCode": null
     }
   },
   "x-observations": [
     "status",
     "processIncarnation",
-    "unitRetry",
-    "laneSnapshot",
-    "resourceSnapshot"
+    "laneSnapshot"
   ],
   "x-nativeActions": [
-    "claimDelivery",
-    "bootstrapActualEndOwned",
-    "applyPendingOutcome",
-    "ensureEvaluationDelivery",
-    "observeWorkRegistration",
-    "attachRoot",
+    "attachRootLazy",
     "closeAdmission",
-    "processGoneRecovery",
-    "registerResourceOperation",
-    "businessBodyDecisionCas",
-    "bindClaimConsumer",
-    "resourceOwnerBegin",
-    "resourceOwnerEnd",
-    "resourceOwnerSeal",
-    "resourceOwnerSnapshot"
+    "closeActualRoot",
+    "collectTerminalHistory",
+    "bootstrapActualEndOwned",
+    "processGoneRecovery"
   ],
   "x-errors": [
     "Invalid",
@@ -5760,12 +3596,7 @@
     "SequenceExhausted",
     "IntentOwnerMismatch",
     "IntentPayloadChanged",
-    "UnknownDisposition",
-    "SchedulerUnavailable",
-    "ProofUnavailable",
-    "ProofStale",
-    "BodyDecisionConflict",
-    "UnregisteredOperation"
+    "UnknownDisposition"
   ],
   "x-rules": {
     "channel": "com.fentanest.mysafetyreport/campaign_control_v2",
@@ -5782,16 +3613,6 @@
     "refsByteLimit": 2048,
     "metadataByteLimit": 4096,
     "counterMax": "9223372036854775807",
-    "semanticStates": [
-      "unreported",
-      "applied",
-      "explicitly_obsolete",
-      "not_run"
-    ],
-    "scopeInvalidationEvidence": [
-      "verified_db_reset",
-      "verified_work_scope_closure"
-    ],
     "retiredBehavior": "never_execute",
     "unknownCommitAccepted": null,
     "ticketSigningTuple": [
@@ -5810,40 +3631,49 @@
       "seq",
       "command"
     ],
-    "notRunRules": [
-      "business_body_latch_suppressed",
-      "actual_preparation_ended",
-      "actual_children_ended",
-      "original_consumer_only",
-      "retry_mutation_zero"
-    ],
     "ackPrerequisite": "exact consumer accepted consumption; grant never transferred",
     "authoritativeSequence": "status.lanes[lane].nextSeq or laneSnapshot.state.nextSeq; never producer intentOrdinal",
     "staleExpectedNext": "NotPreparedThisIntent only with native unassigned proof; re-observe lane then first-stage same ticket/nonce; assigned/unknown never rebind",
-    "proofTrustBoundary": "broker semantic latch/future ownership plus native operation/body-CAS and authoritative resource-owner observations; caller domain strings are never authority",
-    "wireOperationId": "native-issued UUID at resource allocation/claim; local op-N remains local only",
-    "bodyCasIdentity": "epoch/root/operation/consumer/lane/decisionNonce; per-operation monotonic CAS, no operation_receipt row or general mutation escape",
-    "resourceObservationPort": "resource-observation-port.json; owner (na) Dart/storage, consumers Kotlin/Swift",
-    "proofBoundaryDocument": "PROOF-BOUNDARY.md",
-    "auxiliaryControlMethods": [
-      "decideBusinessBody",
-      "sealResourceScope",
-      "resourceSnapshot"
-    ],
-    "bodyStartAdmission": "Ready/reset/stop/root-scope and normal work admission required; suppression uses reserved settle path; never registration from caller bool",
-    "resourceProofReady": "all six sources covered/sealed, exact original binding and concrete safe counters; unknown/null/failed/not_ready forbids ro2/Closed"
+    "purpose": "retained_shared_auth_and_write_only",
+    "fixedCampaignRoots": 0,
+    "rootClose": "native original-owner lifecycle action; private actual join + existing related lease/close confirmation + native drain, admission fence held through final check and GC",
+    "gatewayAuthority": "original private Dart single start/suppress latch; no second native body CAS",
+    "sharingGate": "auth preparation uses mayQueryServer; normal shared work uses isSharingActive plus immutable original auth/DB revisions",
+    "cleanupRetry": "same typed intent and original owner until confirmed; failure keeps CleanupPending",
+    "diagnostics": "local SR_U2 closed vocabulary only; never implicit 206 delivery; no fields added to strict RPC",
+    "legacyV1Fallback": false
   },
   "x-platformPolicies": {
     "android": {
-      "workManagerClaim": "supported",
-      "durableBackgroundRecovery": "supported"
+      "retiredCampaignTask": "terminal_no_body_no_control_init_no_app_rows_no_retry",
+      "commonAuthControl": "supported_with_existing_platform_limits",
+      "backgroundCampaignScheduling": "removed"
     },
     "ios": {
-      "workManagerClaim": "unsupported",
-      "durableBackgroundRecovery": "unsupported",
-      "unsupportedResult": "ScheduleWait",
-      "evaluationDemand": "preserve; foreground bootstrap and native drain attempt; scheduled watermark stays until actual supported delivery is proven",
-      "oldClaimedTicket": "ProcessGone terminal or collected; never start a body"
+      "retiredCampaignTask": "terminal_no_body_no_control_init_no_app_rows_no_retry",
+      "commonAuthControl": "supported_with_existing_platform_limits",
+      "backgroundCampaignScheduling": "removed",
+      "playIntegritySharing": "existing_unsupported_policy_unchanged"
     }
-  }
+  },
+  "x-retiredBusinessMethods": [
+    "acquirePlanner",
+    "endUnitWithOutcome",
+    "finishDriverWithPlan",
+    "publishPlan",
+    "recordUnitOutcome",
+    "releasePlanner",
+    "repairPendingDeliveries",
+    "requestEvaluation",
+    "unitRetry"
+  ],
+  "x-unexpandedCommonHelpers": [
+    "heartbeat",
+    "renewStop",
+    "dbResetBegin",
+    "dbResetComplete",
+    "dbResetObserved"
+  ],
+  "x-unexpandedCommonHelpersRule": "existing safety primitives remain; no new caller/scheduler/extension is created to justify them; remove dead wrappers after caller audit",
+  "contractRevision": "optlink-1"
 }
