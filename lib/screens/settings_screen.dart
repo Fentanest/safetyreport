@@ -75,10 +75,6 @@ class SettingsScreen extends StatefulWidget {
     this.localOwnerIdentity,
   });
 
-  /// 테스트에서 실제 직접 확인 대신 쓰는 가짜. null 이면 [localOwnerIdentity].
-  @visibleForTesting
-  static LocalOwnerIdentity? localOwnerOverride;
-
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
@@ -832,9 +828,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     required String sourcePath,
   }) async {
     final identity =
-        widget.localOwnerIdentity ??
-        SettingsScreen.localOwnerOverride ??
-        DirectKakaoOwner.instance;
+        widget.localOwnerIdentity ?? DirectKakaoOwner.instance;
     ImportOwnerTicket? ticket;
     try {
       ticket = await identity.verifyForImport(
