@@ -181,6 +181,7 @@ class WorkLog {
   static Future<T> duringDelivery<T>(Future<T> Function() body) =>
       runZoned(body, zoneValues: {_deliveryZone: true});
 
+  static const _schedulingZone = #sharingDiagnosticsScheduling;
   static bool _watchingAuth = false;
   static SharingStatusService? _diagnosticsBinding;
   static bool _periodicInstalled = false;
@@ -215,12 +216,18 @@ class WorkLog {
   }
 
   static Future<void> wake() async {
-    if (Zone.current[_deliveryZone] == true) return;
+    if (Zone.current[_deliveryZone] == true ||
+        Zone.current[_schedulingZone] == true) {
+      return;
+    }
     await _queueDiagnosticsSchedule();
   }
 
   static Future<void> _queueDiagnosticsSchedule() {
-    final next = _scheduleTail.then((_) => _scheduleDiagnostics());
+    final next = _scheduleTail.then(
+      (_) =>
+          runZoned(_scheduleDiagnostics, zoneValues: {_schedulingZone: true}),
+    );
     // The scheduling routine reports its own failure. Retain an explicit state
     // even if a programming error escapes; never turn it into inactive.
     _scheduleTail = next.then<void>(

@@ -117,6 +117,29 @@ void main() {
     },
   );
   test(
+    'auth notification produced by the sharing check cannot enqueue its own decision',
+    () async {
+      await sharing.markSharingSelected();
+      sharing = SharingStatusService(
+        serverCheck: () async {
+          server++;
+          await WorkLog.wake();
+          return SharingServerDecision.allowed;
+        },
+      );
+      await bind().timeout(const Duration(seconds: 5));
+      expect(server, 1);
+      expect(registrations(), hasLength(2));
+      await WorkLog.wake();
+      expect(
+        server,
+        2,
+        reason: 'independent subsequent wake is still processed',
+      );
+      expect(registrations(), hasLength(3));
+    },
+  );
+  test(
     'known withdrawal cancels exact fixed diagnostic jobs and adds none',
     () async {
       await sharing.markSharingSelected();
