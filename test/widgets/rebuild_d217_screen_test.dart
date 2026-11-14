@@ -14,17 +14,15 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 class _MemoryRebuild extends CommunityRebuild {
-  _MemoryRebuild(
-    CommunityStore store, {
-    SharingStatusService? sharing,
+  _MemoryRebuild({
+    required super.store,
+    super.sharing,
     this.phase = RebuildSharingPhase.unknown,
     this.done = false,
   }) : super(
-         store: store,
          localDatasetId: () async => 'local-1',
          sourceNamespace: () async => 'ns',
          gateFresh: () async => true,
-         sharing: sharing,
        );
 
   RebuildSharingPhase phase;
@@ -108,7 +106,7 @@ void main() {
     bool done = false,
   }) async {
     final rebuild = _MemoryRebuild(
-      store,
+      store: store,
       sharing: sharing,
       phase: phase,
       done: done,
