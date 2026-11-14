@@ -80,10 +80,32 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
     private fun checkAttachment(a:CampaignAttachment) {
         if(a.closed || attachments[a.rootId] !== a)throw ControlError("Foreign")
     }
+    /** Called only while the ledger serial is held. No session lock acquisition. */
+    internal fun hasUncertainNativeControl():Boolean=attachments.values.any {it.nativeEffectsInFlight!=0 || it.callbacksInFlight!=0 || it.nativePending.isNotEmpty()}
+    internal fun nativeCleanupValues():List<JSONObject> = attachments.values.flatMap {a ->a.nativePending.values.mapNotNull {it.optJSONObject("command")}}
+    internal class NativeEffect internal constructor(internal val owner:CampaignAttachment) {internal var ended=false}
+    internal fun beginNativeEffect(a:CampaignAttachment):NativeEffect=ledger.v2Transaction {
+        checkNativeAdmission(a)
+        if(a.nativeEffectsInFlight==Int.MAX_VALUE)throw ControlError("Fault")
+        a.nativeEffectsInFlight++;NativeEffect(a)
+    }
+    internal fun endNativeEffect(effect:NativeEffect)=ledger.v2Transaction {
+        if(!effect.ended) {checkAttachment(effect.owner);check(effect.owner.nativeEffectsInFlight>0);effect.owner.nativeEffectsInFlight--;effect.ended=true}
+        ledger.v2Collect()
+    }
     internal fun checkNativeAdmission(a:CampaignAttachment) {checkAttachment(a);if(a.admissionClosed)throw ControlError("InvalidTransition")}
     fun closeAdmission(a:CampaignAttachment)=ledger.v2Transaction {checkAttachment(a);a.admissionClosed=true}
     internal fun beginCallback(a:CampaignAttachment)=ledger.v2Transaction {checkAttachment(a);if(a.callbacksInFlight==Int.MAX_VALUE)throw ControlError("Fault");a.callbacksInFlight++}
-    internal fun endCallback(a:CampaignAttachment)=synchronized(ledger) {check(a.callbacksInFlight>0);a.callbacksInFlight--}
+    internal fun endCallback(a:CampaignAttachment) {
+        synchronized(ledger) {check(a.callbacksInFlight>0);a.callbacksInFlight--}
+        // After the real callback decrement, enqueue on the existing owner serial,
+        // outside the ledger monitor. A queued owned finish also performs this collect.
+        try {a.completionSession.submit {
+            try {ledger.v2Transaction {ledger.v2Collect()}}catch(_:Exception){ledger.nativeCollectionFault()}
+        }}catch(e:java.util.concurrent.RejectedExecutionException) {
+            if(!a.closed) {ledger.nativeCollectionFault();throw ControlError("Fault")}
+        }
+    }
     internal fun closeActualRoot(a:CampaignAttachment,source:CampaignOriginalCompletionSource):Boolean {
         if(source.attachment !== a)throw ControlError("Foreign")
         closeAdmission(a)
@@ -205,6 +227,7 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
             val ack=call(a,"ackRequest",obj("handle" to handle),"nativeDispatcher")
             if(ack.text("disposition")=="AckDeferred")throw ControlError("StorageWait")
             a.nativePending.remove(lane)
+            ledger.v2Transaction {ledger.v2Collect()}
             copy(p.getJSONObject("value"))
         }
     }

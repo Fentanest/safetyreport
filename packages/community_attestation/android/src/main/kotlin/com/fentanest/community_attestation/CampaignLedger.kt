@@ -119,6 +119,7 @@ internal class CampaignLedger(
         return listOf("participant","permit","barrier").all {table ->all(table).none {it.optString("engineId")==a.engineId}}
     }
     internal fun v2Collect() {
+        releaseQuiescentInternalStops()
         if(listOf("participant","permit","barrier").all {count(it)==0L})return
         val refs=mutableSetOf<String>()
         fun collect(value:Any?) {
@@ -128,13 +129,14 @@ internal class CampaignLedger(
                 is String -> refs.add(value)
             }
         }
+        v2.nativeCleanupValues().forEach {collect(it)}
         all("request_head").forEach {collect(it.opt("command"))}
         all("operation_receipt").forEach {collect(it.opt("refs"));collect(it.opt("result"))}
         val c=control();listOf("activeDriver").forEach {c.optString(it).takeIf(String::isNotEmpty)?.let(refs::add)}
         val permits=all("permit")
         permits.filter {it.text("state")=="Closed" && it.text("id") !in refs}.forEach {v2Delete("permit",it.text("id"))}
         val remainingPermits=all("permit")
-        all("barrier").filter {b -> b.text("state")=="Released" && b.text("id") !in refs && remainingPermits.none {it.optString("barrierId")==b.text("id")}}.forEach {v2Delete("barrier",it.text("id"))}
+        all("barrier").filter {b -> b.text("state")=="Released" && b.optBoolean("actualReleaseConfirmed",false) && b.text("id") !in refs && remainingPermits.none {it.optString("barrierId")==b.text("id")}}.forEach {v2Delete("barrier",it.text("id"))}
         val participants=all("participant").associateBy {it.text("id")}.toMutableMap()
         var changed=true
         while(changed) {
@@ -147,6 +149,16 @@ internal class CampaignLedger(
             terminal.forEach {p ->v2Delete("participant",p.text("id"));participants.remove(p.text("id"));changed=true}
         }
     }
+    /** Only our native-origin stop can be confirmed without its issuing consumer.
+     * Reads are ledger-owned data only: never acquire a session monitor here. */
+    private fun releaseQuiescentInternalStops() {
+        val candidates=all("barrier").filter {it.optString("origin","unknown")=="native_db_reset" && !it.optBoolean("actualReleaseConfirmed",false)}
+        if(candidates.isEmpty())return
+        if(all("participant").any {it.text("state") !in setOf("Ended","Fenced")} || openPermits().isNotEmpty() || v2.hasUncertainNativeControl())return
+        for(b in candidates)put("barrier",b.text("id"),b.put("state","Released").put("actualReleaseConfirmed",true))
+        // Deliberately no writes to resetState, boundDbUuid or resetTargetUuid.
+    }
+    @Synchronized internal fun nativeCollectionFault() {fault=true}
     private fun inc(v:Long):Long { if(v==Long.MAX_VALUE) throw ControlError("Fault"); return v+1 }
     private fun stored(table:String,raw:String):JSONObject {
         try {
@@ -158,6 +170,12 @@ internal class CampaignLedger(
                 else->null
             }
             if(states!=null && r.text("state") !in states)throw ControlError("Fault")
+            if(table=="barrier") {
+                if(!r.has("origin"))r.put("origin","unknown")
+                if(r.text("origin") !in setOf("native_db_reset","ordinary_owner","unknown"))throw ControlError("Fault")
+                if(!r.has("actualReleaseConfirmed"))r.put("actualReleaseConfirmed",false)
+                r.flag("actualReleaseConfirmed")
+            }
             if(table=="participant")r.flag("covered")
             if(table=="permit" && r.text("kind") !in setOf("business_write","community_prepare","personal_destructive","db_reset"))throw ControlError("Fault")
             return r
@@ -363,7 +381,7 @@ internal class CampaignLedger(
                 }
                 old?.let {put("barrier",it.text("id"),it.put("state","Released"))}
                 val id=uuid();val gen=inc(c.number("barrierGeneration"));c.put("barrierGeneration",gen);save(c)
-                val b=obj("id" to id,"engineId" to e,"processEpoch" to processEpoch,"ownerId" to owner,"generation" to gen,"state" to "Held","deadlineElapsedMs" to elapsed()+ttl)
+                val b=obj("id" to id,"engineId" to e,"processEpoch" to processEpoch,"ownerId" to owner,"generation" to gen,"state" to "Held","deadlineElapsedMs" to elapsed()+ttl,"origin" to "ordinary_owner","actualReleaseConfirmed" to false)
                 bindOriginal(b)
                 put("barrier",id,b);all("participant").forEach {revokeRow(it)}
                 result("Held",false,"barrierId" to id,"generation" to gen,"deadlineElapsedMs" to b.number("deadlineElapsedMs"))
@@ -374,9 +392,8 @@ internal class CampaignLedger(
             }
             "releaseStop" -> {
                 val b=barrierOwned(a,e,false)
-                if(b.text("state")=="Released")return result("Released")
                 if(openPermits(protection=true).any {it.optString("barrierId")==b.text("id")}) result("Busy") else {
-                    put("barrier",b.text("id"),b.put("state","Released"));result("Released")
+                    put("barrier",b.text("id"),b.put("state","Released").put("actualReleaseConfirmed",true));result("Released")
                 }
             }
             "drain" -> {val b=barrierOwned(a,e,false);result(if(b.text("state")=="Held")drained() else "NotHeld")}
@@ -414,7 +431,7 @@ internal class CampaignLedger(
                 c.put("resetState","InProgress");save(c)
                 if(!stopped()) {
                     val id=uuid();val gen=inc(c.number("barrierGeneration"));c.put("barrierGeneration",gen);save(c)
-                    put("barrier",id,bindOriginal(obj("id" to id,"engineId" to e,"processEpoch" to processEpoch,"ownerId" to "db_reset_observed","generation" to gen,"state" to "Held","deadlineElapsedMs" to elapsed()+30000)))
+                    put("barrier",id,bindOriginal(obj("id" to id,"engineId" to e,"processEpoch" to processEpoch,"ownerId" to "db_reset_observed","generation" to gen,"state" to "Held","deadlineElapsedMs" to elapsed()+30000,"origin" to "native_db_reset","actualReleaseConfirmed" to false)))
                 }
                 val neverEntered=p.text("state")=="Reserved"
                 all("participant").forEach {revokeRow(it)}
