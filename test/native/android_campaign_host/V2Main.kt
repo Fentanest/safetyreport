@@ -23,6 +23,7 @@ object CampaignV2Host {
                         "new_session"->{state.newSession(c.text("kind"),c.optString("task").takeIf {it.isNotEmpty()});state.snapshot()}
                         "use_session"->{state.useSession(c.text("sessionId"));state.snapshot()}
                         "currentSession","current_session","snapshot"->state.snapshot()
+                        "stop_admission"->state.serial {state.session.stopAdmission();state.snapshot()}
                         "worker.ready","worker_ready"->{
                             lifecycle=true
                             val args=c.opt("args") ?: JSONObject.NULL
@@ -120,7 +121,8 @@ private class CampaignHostStorage(private val path:String,private val now:()->Lo
         }else null
         return obj("initialized" to initialized,"controlFilePresent" to File(path).exists(),"rows" to rows(),"lanes" to lanes,
             "currentSession" to session.describe(),"controlBinding" to session.currentBinding(),"scopeClosed" to session.scopeClosed,
-            "activeSessionCount" to sessions.size,"rootCount" to if(initialized)ledger.v2Count("request_stream") else null)
+            "activeSessionCount" to sessions.size,"rootCount" to if(initialized)ledger.v2Count("request_stream") else null,
+            "controlState" to session.nativeControlSnapshot())
     }
     fun restart(){close();session=NativeCompletionSession.engine();sessions[session.sessionId]=session}
     override fun close(){sessions.values.forEach {it.serial.shutdownNow()};sessions.clear();tasks.clear();opened?.close();opened=null;current=null}

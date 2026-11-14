@@ -49,6 +49,7 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
     internal var beforeCursorForTest:(()->Unit)?=null
     internal var beforeCommitForTest:(()->Unit)?=null
     internal var beforeAckCommitForTest:(()->Unit)?=null
+    internal var beforeUnassignedCommitForTest:((String)->Unit)?=null
     private val key=ByteArray(32).also {SecureRandom().nextBytes(it)}
     private val attachments=mutableMapOf<String,CampaignAttachment>()
     private var recoveryGate:ControlRecoveryGate?=null
@@ -132,7 +133,10 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
                     if(listOf("work","settle").any {lane ->read("request_head",slot(a.rootId,lane))!=null || read("operation_receipt",slot(a.rootId,lane))!=null})return@v2Transaction false
                     for(producer in listOf("dartRoot","nativeDispatcher")) {
                         val p=read("request_producer","${a.rootId}:$producer") ?: throw ControlError("Fault")
-                        if(listOf("work","settle").any {p.getJSONObject(it).has("current")})return@v2Transaction false
+                        if(listOf("work","settle").any {lane ->
+                            val state=p.getJSONObject(lane)
+                            state.has("current") || (state.has("unassignedCancel") && !state.getJSONObject("unassignedCancel").flag("acked"))
+                        })return@v2Transaction false
                     }
                     for(producer in listOf("dartRoot","nativeDispatcher"))ledger.v2Delete("request_producer","${a.rootId}:$producer")
                     ledger.v2Delete("request_stream",a.rootId)
@@ -165,6 +169,11 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
         if(!MessageDigest.isEqual(sign(core(t)).toByteArray(Charsets.US_ASCII),t.getString("intentTicket").toByteArray(Charsets.US_ASCII)))throw ControlError("IntentOwnerMismatch")
         return p
     }
+    internal fun isCurrentIssueReplay(a:CampaignAttachment,args:JSONObject):Boolean=ledger.callbackAdmission {
+        if(!controlV2Matches(controlV2Schemas.getJSONObject("args_issueIntentTicket"),args))return@callbackAdmission false
+        val p=producer(a,args,args.text("producer"));val current=p.getJSONObject(args.text("lane")).optJSONObject("current") ?: return@callbackAdmission false
+        canonical(copy(current).apply {remove("intentTicket")})==canonical(args)
+    }
     private fun stream(a:CampaignAttachment)=read("request_stream",a.rootId) ?: throw ControlError("Fault")
     private fun laneState(a:CampaignAttachment,lane:String):JSONObject {
         val through=stream(a).number(lane);val id=slot(a.rootId,lane)
@@ -195,7 +204,8 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
                     "rootId" to a.rootId,"code" to control().text("health"),"grant" to false,"lane" to args.text("lane"),"state" to laneState(a,args.text("lane")))}
                 "issueIntentTicket" -> issue(a,args,caller)
                 "stageRequest","resolveRequest" -> stage(a,args,caller,method=="resolveRequest")
-                "executeRequest","cancelUnaccepted","consumeRequest","ackRequest" -> handle(a,method,args,caller)
+                "cancelUnaccepted" -> if(args.has("ticket"))cancelUnassigned(a,args,caller) else handle(a,method,args,caller)
+                "executeRequest","consumeRequest","ackRequest" -> handle(a,method,args,caller)
                 else -> throw ControlError("Unsupported")
             }
         }
@@ -209,14 +219,53 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
             if(canonical(core(current))!=canonical(core(t)))throw ControlError("IntentOwnerMismatch")
             return reply("IssuedMine","ticket" to current)
         }
+        if(state.has("unassignedCancel") && !state.getJSONObject("unassignedCancel").flag("acked"))throw ControlError("InvalidTransition")
         if(a.admissionClosed && lane=="work")throw ControlError("InvalidTransition")
         if(ordinal!=next(state.number("issued")))throw ControlError("Gap")
         val ticket=copy(t).put("intentTicket",sign(core(t)))
+        // Keep exact ACK replay until this new issue actually commits. Failed issue
+        // attempts never collect the original cancellation evidence.
+        state.remove("unassignedCancel")
         state.put("issued",ordinal).put("current",ticket);write("request_producer","${a.rootId}:$caller",p)
         return reply("IssuedMine","ticket" to ticket)
     }
     private fun unassigned(a:CampaignAttachment,t:JSONObject)=reply("NotPreparedThisIntent","ticket" to t,"intentState" to "unassigned","laneState" to laneState(a,t.text("lane")))
     private fun sameTicket(x:JSONObject,y:JSONObject)=canonical(core(x))==canonical(core(y))
+    private fun cancelUnassigned(a:CampaignAttachment,args:JSONObject,caller:String):JSONObject {
+        val ticket=args.getJSONObject("ticket");val producer=authenticate(a,ticket,caller)
+        val lane=ticket.text("lane");val state=producer.getJSONObject(lane);val ordinal=ticket.number("intentOrdinal")
+        val phase=args.text("unassignedPhase");val cache=state.optJSONObject("unassignedCancel")
+        fun response()=reply(if(phase=="cancel")"Cancelled" else "Acked","accepted" to true,"ticket" to ticket,"intentState" to "retired")
+        val id=slot(a.rootId,lane)
+        val matchingRows=listOfNotNull(read("request_head",id),read("operation_receipt",id)).filter {sameTicket(it.getJSONObject("handle"),ticket)}
+        if(cache!=null && canonical(cache.getJSONObject("ticket"))==canonical(ticket)) {
+            // Replay is authenticated above and is bound to the entire original
+            // ticket. Never turn an inconsistent stored cancellation into proof.
+            if(ordinal>state.number("retired") || state.has("assignedSeq") || matchingRows.isNotEmpty() || state.has("current"))throw ControlError("UnknownDisposition")
+            if(phase=="ack" && !cache.flag("acked")) {
+                cache.put("acked",true);write("request_producer","${a.rootId}:$caller",producer)
+                beforeUnassignedCommitForTest?.invoke(phase)
+            }
+            return response()
+        }
+        if(ordinal<=state.number("retired"))throw ControlError("Retired")
+        if(phase=="ack")throw ControlError("InvalidTransition")
+        val current=state.optJSONObject("current") ?: throw ControlError("UnknownDisposition")
+        if(canonical(current)!=canonical(ticket))throw ControlError("IntentOwnerMismatch")
+        if(state.has("assignedSeq") || matchingRows.isNotEmpty()) {
+            val assigned=state.optLong("assignedSeq",-1L)
+            if(matchingRows.size==1 && assigned>0 && matchingRows.single().getJSONObject("handle").number("seq")==assigned)throw ControlError("InvalidTransition")
+            throw ControlError("UnknownDisposition")
+        }
+        if(cache!=null)throw ControlError("UnknownDisposition")
+        // The same SQLite transaction arbitrates against stage/execute. This one
+        // fixed producer/lane slot pins root closure until the original source ACK.
+        state.put("retired",ordinal).remove("current")
+        state.put("unassignedCancel",obj("ticket" to copy(ticket),"acked" to false))
+        write("request_producer","${a.rootId}:$caller",producer)
+        beforeUnassignedCommitForTest?.invoke(phase)
+        return response()
+    }
     private fun stage(a:CampaignAttachment,args:JSONObject,caller:String,resolve:Boolean):JSONObject {
         val t=args.getJSONObject("ticket");val p=authenticate(a,t,caller);val lane=t.text("lane");val state=p.getJSONObject(lane)
         if(t.number("intentOrdinal")<=state.number("retired"))return reply("RetiredMine","intentState" to "retired")

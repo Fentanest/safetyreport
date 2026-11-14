@@ -15,6 +15,21 @@ private object NativeDispatchTestState {
 internal val CampaignAttachment.nativeLocks get()=NativeDispatchTestState.state(this).locks
 internal val CampaignAttachment.nativePending get()=NativeDispatchTestState.state(this).pending
 internal class NativeTestEffect internal constructor(internal val callback:CampaignControlV2.Callback){internal var ended=false}
+/** Observation only: does not attach, allocate, collect or claim source completion. */
+internal fun NativeCompletionSession.nativeControlSnapshot():JSONObject {
+    val ledger=boundLedger;val a=root
+    val producers=if(ledger==null || a==null || a.closed)null else synchronized(ledger) {
+        JSONObject().apply {for(producer in listOf("dartRoot","nativeDispatcher")) {
+            val row=ledger.v2Read("request_producer","${a.rootId}:$producer") ?: throw ControlError("Fault")
+            put(producer,JSONObject().apply {for(lane in listOf("work","settle")) {
+                val state=row.getJSONObject(lane);val cancellation=state.optJSONObject("unassignedCancel")
+                put(lane,obj("issued" to state.number("issued"),"retired" to state.number("retired"),"current" to state.has("current"),
+                    "assignedSeq" to state.opt("assignedSeq"),"pendingCancel" to (cancellation!=null && !cancellation.flag("acked")),"cancelCache" to (cancellation!=null)))
+            }})
+        }}
+    }
+    return obj("closing" to closing,"detached" to detached,"scopeClosed" to scopeClosed,"admissionClosed" to a?.admissionClosed,"producers" to producers)
+}
 internal fun CampaignControlV2.beginNativeEffect(a:CampaignAttachment)=NativeTestEffect(beginCallback(a))
 internal fun CampaignControlV2.endNativeEffect(effect:NativeTestEffect) {
     if(effect.ended)return

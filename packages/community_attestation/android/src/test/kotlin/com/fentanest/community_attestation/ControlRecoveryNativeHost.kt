@@ -76,7 +76,7 @@ class ControlRecoveryNativeHostFixture {
         fun snapshot():JSONObject {
             val ledger=published()
             val rows=ledger?.let {l ->JSONObject().apply {CampaignLedger.tables.forEach {put(it,l.v2Count(it))}}}
-            return obj("initialized" to (ledger!=null),"rows" to rows,"rootCount" to (rows?.number("request_stream") ?: 0L),"currentSession" to current.session.describe(),"activeSessionCount" to sessions.size)
+            return obj("initialized" to (ledger!=null),"rows" to rows,"rootCount" to (rows?.number("request_stream") ?: 0L),"currentSession" to current.session.describe(),"activeSessionCount" to sessions.size,"controlState" to current.session.nativeControlSnapshot())
         }
         fun serial(body:()->JSONObject):JSONObject {
             val reply=java.util.concurrent.CompletableFuture<JSONObject>();current.session.submit {try{reply.complete(body())}catch(e:Throwable){reply.completeExceptionally(e)}}
@@ -94,6 +94,7 @@ class ControlRecoveryNativeHostFixture {
                         }
                         "use_session"->{current=sessions[command.text("sessionId")] ?: throw ControlError("Foreign");snapshot()}
                         "snapshot","currentSession","current_session"->snapshot()
+                        "stop_admission"->serial {current.session.stopAdmission();snapshot()}
                         "counts"->published()?.let {l ->JSONObject().apply {CampaignLedger.tables.forEach {put(it,l.v2Count(it))}}} ?: obj("initialized" to false,"rows" to null)
                         "worker.ready","worker_ready"->{lifecycle=true;serial {current.session.ready(current.task ?: throw ControlError("CompletionMismatch"))}}
                         "worker.finish","worker_finish"->{lifecycle=true;serial {current.session.workerFinish(command.getJSONObject("args"))}}

@@ -63,7 +63,7 @@ internal class NativeCompletionSession private constructor(val engineId:String,v
         if(root==null)throw ControlError("CompletionUnavailable")
         val allowed=when(method) {
             "status","processIncarnation","laneSnapshot","resolveRequest","consumeRequest","ackRequest","cancelUnaccepted","executeRequest"->true
-            "issueIntentTicket"->args.optString("lane")=="settle"
+            "issueIntentTicket"->args.optString("lane")=="settle" || boundLedger!!.v2.isCurrentIssueReplay(root!!,args)
             "stageRequest"->args.optJSONObject("ticket")?.optString("lane")=="settle"
             else->false
         }
