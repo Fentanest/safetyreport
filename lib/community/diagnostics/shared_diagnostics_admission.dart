@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+import '../sharing/sharing_status.dart';
 
 /// D204: the phone's sharing decision is made by Dart first; native never
 /// decides it. This helper admits a diagnostics reservation only after the
@@ -9,29 +10,11 @@ import 'package:flutter/services.dart';
 /// `admitDiagnostics`, args null, reply `{admitted: bool}`. The
 /// `sharing`/`purpose`/`now` parameters are never sent.
 ///
-/// [isSharingActive] is required: the FLOW single sharing service tear-off
-/// is wired in by the caller. No default, no optional callback, no global
-/// lookup — omitting it is a compile error.
-///
-/// Result kinds (all typed, no string codes):
-/// - [SharedDiagnosticsAdmitted]: sharing is active and native admitted.
-/// - [SharedDiagnosticsSharingInactive]: sharing is inactive. Native was not
-///   called. Normal termination, not an error and not a retry.
-/// - [SharedDiagnosticsBudgetDenied]: sharing is active but native answered
-///   `admitted: false`. Not an error and not a retry.
-/// - [SharedDiagnosticsFormatViolation]: the native reply was null, not a
-///   map, had no `admitted` key, or the value was not exactly `bool`.
-///   Neither admission nor denial is assumed.
-/// - [SharedDiagnosticsChannelFailure]: the channel threw
-///   ([PlatformException]/[MissingPluginException]). The original error is
-///   preserved in [error]; it is never re-mapped to inactive or denied.
-/// - [SharedDiagnosticsSharingCheckFailure]: [isSharingActive] itself threw.
-///   Native was not called. The original error is preserved in [error];
-///   it is never treated as inactive.
-///
-/// This helper performs no reservation, no 206 request and no control
-/// (campaign/ledger) call. Only one channel method is ever invoked, and
-/// only when sharing is active.
+/// D225: [checkSharing] is the same FLOW service's `check` tear-off.
+/// Unknown is separate from inactive: it creates no native call and grants no
+/// admission, while preserving a distinct result for the next normal wake.
+/// Exceptions retain their original object. Only exact native bool replies are
+/// admission/denial; format/channel failures never become inactive.
 sealed class SharedDiagnosticsAdmission {
   const SharedDiagnosticsAdmission();
 }
@@ -44,6 +27,11 @@ class SharedDiagnosticsAdmitted extends SharedDiagnosticsAdmission {
 /// Sharing is inactive. Native was not called.
 class SharedDiagnosticsSharingInactive extends SharedDiagnosticsAdmission {
   const SharedDiagnosticsSharingInactive();
+}
+
+/// Sharing may be queried but its server decision is unknown.
+class SharedDiagnosticsSharingUnknown extends SharedDiagnosticsAdmission {
+  const SharedDiagnosticsSharingUnknown();
 }
 
 /// Sharing is active but native answered `admitted: false`.
@@ -71,24 +59,27 @@ class SharedDiagnosticsSharingCheckFailure extends SharedDiagnosticsAdmission {
 
 class SharedDiagnosticsAdmissionGate {
   SharedDiagnosticsAdmissionGate({
-    required Future<bool> Function() isSharingActive,
-  }) : _isSharingActive = isSharingActive;
+    required Future<SharingStatus> Function() checkSharing,
+  }) : _checkSharing = checkSharing;
 
-  final Future<bool> Function() _isSharingActive;
+  final Future<SharingStatus> Function() _checkSharing;
 
-  static const String channelName =
-      'com.fentanest.mysafetyreport/attestation';
+  static const String channelName = 'com.fentanest.mysafetyreport/attestation';
   static const String methodName = 'admitDiagnostics';
   static const MethodChannel channel = MethodChannel(channelName);
 
   Future<SharedDiagnosticsAdmission> admit() async {
-    final bool active;
+    final SharingStatus status;
     try {
-      active = await _isSharingActive();
+      status = await _checkSharing();
     } catch (error) {
       return SharedDiagnosticsSharingCheckFailure(error);
     }
-    if (!active) {
+    if (status.mayQueryServer &&
+        status.server == SharingServerDecision.unknown) {
+      return const SharedDiagnosticsSharingUnknown();
+    }
+    if (!status.isSharingActive) {
       return const SharedDiagnosticsSharingInactive();
     }
     final Object? reply;

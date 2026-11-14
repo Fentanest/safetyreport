@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/work_log.dart';
+import 'package:safetyreport/community/sharing/sharing_assembly.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -22,6 +23,8 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     FlutterSecureStorage.setMockInitialValues({});
     calls.clear();
+    WorkLog.resetDiagnosticsForTest();
+    SharingScope.resetForTest();
     WorkLog.enabledForTest = true;
     failBegin = failFinish = false;
     beginReply = <String, Object?>{
@@ -48,6 +51,8 @@ void main() {
         });
   });
   tearDown(() {
+    WorkLog.resetDiagnosticsForTest();
+    SharingScope.resetForTest();
     WorkLog.enabledForTest = null;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(WorkLog.channel, null);
@@ -97,6 +102,17 @@ void main() {
       expect(calls.where((c) => c.method == 'workLogFinish'), hasLength(1));
       expect(calls.where((c) => c.method == 'scheduleWork'), isEmpty);
       await WorkLog.wake();
+      expect(calls.where((c) => c.method == 'scheduleWork'), isEmpty);
+      expect(
+        WorkLog.diagnosticsScheduling.value.state,
+        DiagnosticsSchedulingState.unbound,
+      );
+      final sharing = SharingStatusService(
+        serverCheck: () async => SharingServerDecision.allowed,
+      );
+      await sharing.markSharingSelected();
+      SharingScope.install(sharing);
+      await WorkLog.bindSharingDiagnostics(sharing);
       final scheduled =
           calls.lastWhere((c) => c.method == 'scheduleWork').arguments as Map;
       expect(scheduled['delay_ms'], diagnosticsInterval.inMilliseconds);

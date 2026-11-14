@@ -1,4 +1,5 @@
 import 'diagnostics/runtime_diagnostics.dart';
+import '../services/work_log.dart';
 import 'upload/share_upload_defaults.dart';
 import 'upload/persistent_share_upload_service.dart';
 import 'v3/persistence.dart' show V3WriteExecutor;
@@ -99,6 +100,7 @@ class CommunityWiring {
       SharingScope.install(assembledSharingStatus);
     }
     final service = SharingScope.service;
+    if (service != null) unawaited(WorkLog.bindSharingDiagnostics(service));
     final controller = CommunityUploadController.instance;
     controller.stop();
     final localWrites = SharingJobWrites(store);
