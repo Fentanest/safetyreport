@@ -18,6 +18,7 @@ import '../community_store.dart';
 import '../sharing/sharing_status.dart';
 import '../upload_hooks.dart';
 import 'community_capture.dart';
+import 'original_observation_scope.dart';
 
 /// 공유 판정 주입이 없을 때 모든 공유 보충 진입이 내는 fail-closed 오류(D213 선례).
 ///
@@ -73,28 +74,44 @@ Future<CaptureResult?> refreshFineEstimateFor(
   SharingStatusService? sharing,
 }) async {
   final s = store ?? await CommunityStore.open();
-  // 공유 판정이 주입됐으면: 미선택·근거 없음·현재 grant 불일치에서는 실행하지 않는다.
-  // 판정·읽기 실패도 실패로 닫는다. 미주입이면 기존 동작 그대로.
-  if (sharing != null) {
-    bool mayQuery;
-    try {
-      mayQuery = await sharing.mayQueryServer();
-    } catch (_) {
-      return null;
-    }
-    if (!mayQuery) return null;
-    LocalCaptureOrigin origin;
-    try {
-      origin = await sharing.readLocalCaptureOrigin();
-    } catch (_) {
-      return null;
-    }
-    if (!origin.isKnownGrant) return null;
-    final ctx = await s.activeContext();
-    if (ctx == null || ctx['consent_grant_id'] != origin.consentGrantId) {
-      return null;
-    }
+  // 미주입은 SharingUninstalled(연동 안 함과 구분). 미선택·근거 없음·현재 grant
+  // 불일치는 조용한 null(연동 안 함)이다.
+  final gate = sharing;
+  if (gate == null) throw const SharingUninstalled();
+  bool mayQuery;
+  try {
+    mayQuery = await gate.mayQueryServer();
+  } catch (_) {
+    return null;
   }
+  if (!mayQuery) return null;
+  LocalCaptureOrigin origin;
+  try {
+    origin = await gate.readLocalCaptureOrigin();
+  } catch (_) {
+    return null;
+  }
+  if (!origin.isKnownGrant) return null;
+  final ctx = await s.activeContext();
+  // 값 대조는 전송 담당과 같은 helper로 한다. 현재 context 관측이 원본 grant
+  // 범위와 값으로 같을 때만 재해석한다.
+  final scopeSame = ctx != null &&
+      sameGrantObservationScope(
+        observation: {
+          'local_dataset_id': await s.localDatasetId(),
+          'dataset_key': ctx['dataset_key'],
+          'contributor_fingerprint': ctx['contributor_fingerprint'],
+          'consent_grant_id': ctx['consent_grant_id'],
+        },
+        localDatasetId: origin.localDatasetId ?? '',
+        context: {
+          'dataset_key': origin.datasetKey,
+          'contributor_fingerprint':
+              origin.contributorFingerprint ?? origin.ownerId,
+          'consent_grant_id': origin.consentGrantId,
+        },
+      );
+  if (!scopeSame) return null;
   final rows = await LocalDbService.communityResendRows([id]);
   if (rows.isEmpty) return null;
   final cap = await capture(
@@ -118,35 +135,46 @@ Future<CaptureResult?> refreshFineEstimateFor(
 /// 반환값 = 새 이벤트를 만든(=payload 가 바뀐) 신고 수.
 Future<int> resendFineEstimateIfNeeded({CommunityStore? store, String? projectNamespaceOverride, SharingStatusService? sharing}) async {
   final s = store ?? await CommunityStore.open();
-  // 공유 판정이 주입됐으면: 미선택·근거 없음·로컬 DB 불일치에서는 실행하지 않는다.
-  // 판정·읽기 실패도 실패로 닫는다. 미주입이면 기존 동작 그대로.
-  ({String grant, String owner, String dataset})? filter;
-  if (sharing != null) {
-    bool mayQuery;
-    try {
-      mayQuery = await sharing.mayQueryServer();
-    } catch (_) {
-      return 0;
-    }
-    if (!mayQuery) return 0;
-    LocalCaptureOrigin read;
-    try {
-      read = await sharing.readLocalCaptureOrigin();
-    } catch (_) {
-      return 0;
-    }
-    if (!read.isKnownGrant) return 0;
-    if (read.localDatasetId != null &&
-        read.localDatasetId != await s.localDatasetId()) {
-      return 0;
-    }
-    final grant = read.consentGrantId;
-    final owner = read.contributorFingerprint ?? read.ownerId;
-    final dataset = read.datasetKey;
-    // 원본 근거가 비어 있으면 같은 것으로 추정하지 않고 닫는다.
-    if (grant == null || owner == null || dataset == null) return 0;
-    filter = (grant: grant, owner: owner, dataset: dataset);
+  // 미주입은 SharingUninstalled(연동 안 함과 구분). 미선택·근거 없음·로컬 DB
+  // 불일치는 조용한 0(연동 안 함)이다.
+  final gate = sharing;
+  if (gate == null) throw const SharingUninstalled();
+  bool mayQuery;
+  try {
+    mayQuery = await gate.mayQueryServer();
+  } catch (_) {
+    return 0;
   }
+  if (!mayQuery) return 0;
+  LocalCaptureOrigin read;
+  try {
+    read = await gate.readLocalCaptureOrigin();
+  } catch (_) {
+    return 0;
+  }
+  if (!read.isKnownGrant) return 0;
+  if (read.localDatasetId != null &&
+      read.localDatasetId != await s.localDatasetId()) {
+    return 0;
+  }
+  // 값 대조는 전송 담당과 같은 helper로 한다. 비어 있으면 같은 것으로 추정하지
+  // 않고 닫는다(helper가 빈 값을 false로 본다).
+  final grant = read.consentGrantId;
+  final owner = read.contributorFingerprint ?? read.ownerId;
+  final dataset = read.datasetKey;
+  if (grant == null ||
+      grant.isEmpty ||
+      owner == null ||
+      owner.isEmpty ||
+      dataset == null ||
+      dataset.isEmpty) {
+    return 0;
+  }
+  final expectedContext = {
+    'dataset_key': dataset,
+    'contributor_fingerprint': owner,
+    'consent_grant_id': grant,
+  };
   final target = _targetVersion();
   if (await s.meta(_metaDoneKey) == target) return 0;
 
@@ -165,39 +193,39 @@ Future<int> resendFineEstimateIfNeeded({CommunityStore? store, String? projectNa
         while (true) {
           if (LocalDbService.closeRequested) return resent;
           await SyncOperationAdmission.checkOwnership();
-          // 같은 owner·같은 grant의 것만 본다(Astra §4). 주입 없으면 기존 조회 그대로.
-          // owner 자리는 원 관측의 contributor 지문(없으면 서버 계정 지문)을 쓴다.
-          final baseArgs = [datasetId, afterId];
-          final idRows = filter == null
-              ? await s.db.rawQuery(
-                  'SELECT l.source_report_id FROM report_latest l '
-                  'JOIN source_journal j ON j.event_id=l.event_id '
-                  "WHERE l.local_dataset_id=? AND l.source_report_id>? AND "
-                  "(j.blocked_reason IS NULL OR j.blocked_reason!='deleted_by_user') "
-                  'ORDER BY l.source_report_id LIMIT ?',
-                  [...baseArgs, _batchSize],
-                )
-              : await s.db.rawQuery(
-                  'SELECT l.source_report_id FROM report_latest l '
-                  'JOIN source_journal j ON j.event_id=l.event_id '
-                  "WHERE l.local_dataset_id=? AND l.source_report_id>? AND "
-                  "(j.blocked_reason IS NULL OR j.blocked_reason!='deleted_by_user') "
-                  'AND j.consent_grant_id=? '
-                  'AND j.contributor_fingerprint=? '
-                  'AND j.dataset_key=? '
-                  'ORDER BY l.source_report_id LIMIT ?',
-                  [
-                    ...baseArgs,
-                    filter.grant,
-                    filter.owner,
-                    filter.dataset,
-                    _batchSize,
-                  ],
-                );
+          // 같은 owner·같은 grant의 것만 본다(Astra §4). 값 대조는 전송 담당과
+          // 같은 helper로 후보 행마다 직접 한다(SQL ELSE 분기 없음).
+          final idRows = await s.db.rawQuery(
+            'SELECT l.source_report_id, l.local_dataset_id, j.dataset_key, j.contributor_fingerprint, j.consent_grant_id FROM report_latest l '
+            'JOIN source_journal j ON j.event_id=l.event_id '
+            "WHERE l.local_dataset_id=? AND l.source_report_id>? AND "
+            "(j.blocked_reason IS NULL OR j.blocked_reason!='deleted_by_user') "
+            'ORDER BY l.source_report_id LIMIT ?',
+            [datasetId, afterId, _batchSize],
+          );
           if (idRows.isEmpty) break;
-          final batchIds = [
-            for (final r in idRows) r['source_report_id'] as String,
-          ];
+          final batchIds = <String>[];
+          for (final r in idRows) {
+            if (sameGrantObservationScope(
+              observation: {
+                'local_dataset_id': r['local_dataset_id'],
+                'dataset_key': r['dataset_key'],
+                'contributor_fingerprint': r['contributor_fingerprint'],
+                'consent_grant_id': r['consent_grant_id'],
+              },
+              localDatasetId: datasetId,
+              context: expectedContext,
+            )) {
+              batchIds.add(r['source_report_id'] as String);
+            }
+          }
+          if (batchIds.isEmpty) {
+            // 전부 걸러짐: 읽은 만큼 커서를 진행하고 다음 묶음으로(멈추지 않는다).
+            afterId = idRows.last['source_report_id'] as String;
+            await s.setMeta(_metaCursorKey, afterId);
+            await s.setMeta(_metaCursorVersionKey, target);
+            continue;
+          }
           final rows = await LocalDbService.communityResendRows(batchIds);
           final byId = {for (final r in rows) r['ID'] as String: r};
 

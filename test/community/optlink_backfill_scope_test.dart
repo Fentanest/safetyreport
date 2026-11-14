@@ -310,17 +310,47 @@ void main() {
 
     test('같은 grant의 기존 보충은 그대로 된다(채택)', () async {
       await _seedRaw('R1');
-      final plain = backend();
-      await plain.scope();
-      expect((await plain.prepare('R1'))['eligible'], true);
-      final first = await plain.enqueue('R1', 'run-1');
-      expect(first, isNotNull);
+      // B단계의 일반 상세 저장이 남긴 것 같은 같은 grant 관측을 둔다.
+      final localId = await store.localDatasetId();
+      await store.db.insert('source_journal', {
+        'event_id': 'seed-R1',
+        'project_namespace': u.kNs,
+        'local_dataset_id': localId,
+        'dataset_key': 'ds1',
+        'source_report_id': 'R1',
+        'report_number': 'SPP-2512-R1',
+        'source_revision': 1,
+        'event_type': 'completed_observation',
+        'captured_at': '2026-10-01T00:00:00.000Z',
+        'capture_trigger': 'realtime',
+        'schema_version': 1,
+        'parser_version': 'mobile-parser-5',
+        'payload_json': '{}',
+        'payload_sha256': 'seed',
+        'eligible': 1,
+        'contributor_fingerprint': _kFp,
+        'connection_id': '11111111-1111-4111-8111-111111111111',
+        'writer_epoch': 1,
+        'consent_grant_id': _kGrant,
+        'personal_save_state': 'saved',
+      });
+      await store.setMeta('next_revision', '2');
+      final firstGate = FakeBackfillSharing(
+        active: true,
+        mayQuery: true,
+        origin: await _originWithLocal(store),
+      );
+      final first = backend(firstGate);
+      await first.scope();
+      expect((await first.prepare('R1'))['eligible'], true);
+      final event = await first.enqueue('R1', 'run-1');
+      expect(event, isNotNull);
       // B단계의 일반 상세 저장이 달아 두는 표시 그대로 돌려놓는다.
       await store.db.update(
         'source_journal',
         {'capture_trigger': 'raw_backfill'},
         where: 'event_id=?',
-        whereArgs: [first],
+        whereArgs: [event],
       );
       final gated = backend(
         FakeBackfillSharing(
@@ -330,7 +360,7 @@ void main() {
         ),
       );
       await gated.scope();
-      expect(await gated.enqueue('R1', 'run-2'), first);
+      expect(await gated.enqueue('R1', 'run-2'), event);
     });
 
     test('연동하지 않은 폰에서는 run이 게이트 확인도 하지 않는다', () async {

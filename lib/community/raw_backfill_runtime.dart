@@ -29,6 +29,8 @@ import 'backfill_progress.dart';
 import 'backfill_store.dart';
 import 'capture/capture_retry_store.dart';
 import 'capture/community_capture.dart';
+import 'capture/fine_estimate_resend.dart' show SharingUninstalled;
+import 'capture/original_observation_scope.dart';
 import 'capture/raw_capture_source.dart';
 import 'capture/raw_ingest.dart';
 import 'capture/report_adapter.dart';
@@ -71,7 +73,14 @@ class RawBackfillRuntime {
   static Future<bool> Function()? _verify;
   static CommunityStore? _store;
 
-  /// 주입된 공유 판정(OPTLINK-BACKFILL-SCOPE). 없으면 기존 동작 그대로.
+  /// 주입된 공유 판정(OPTLINK-BACKFILL-SCOPE).
+  ///
+  /// 새 전역 holder가 아니다: 이 파일의 기존 `_store`·`_verify` 보관과 같은 비공개
+  /// 인자 보관이며, `start`·`run`·`retry`·`wake`가 받은 값을 그대로 들고 있는 것뿐이다.
+  /// 읽는 곳은 이 파일뿐이고, FLOW의 단일 서비스 바깥에서 판정을 만들지 않는다.
+  /// 수명: non-null 인자를 받은 호출이 들어올 때만 갱신, `stop()`에서 청소.
+  /// 교체: 새 호출이 덮어쓴다. null이면 fail-closed(`SharingUninstalled`) —
+  /// 옛 동작으로 돌아가지 않는다.
   static SharingStatusService? _sharing;
 
   /// Bumped whenever the marker changes; the progress card reloads on it instead of polling.
@@ -88,6 +97,7 @@ class RawBackfillRuntime {
     Future<bool> Function() verify, {
     SharingStatusService? sharing,
   }) async {
+    if ((sharing ?? _sharing) == null) throw const SharingUninstalled();
     _store = store;
     _verify = verify;
     if (sharing != null) _sharing = sharing;
@@ -140,7 +150,10 @@ class RawBackfillRuntime {
   }
 
   /// 중지가 풀렸거나(점검 끝) 잠금이 풀렸을 때 포그라운드 run 을 바로 깨운다.
-  static void wake() {
+  /// best-effort다: 보관된 진입이 없으면 조용히 끝낸다(기존 의미 유지).
+  /// run()의 fail-closed는 wake의 catchError에 걸려 조용히 끝난다.
+  static void wake({SharingStatusService? sharing}) {
+    if (sharing != null) _sharing = sharing;
     final store = _store, verify = _verify;
     if (store == null || verify == null) return;
     _cancelTimer();
@@ -238,6 +251,7 @@ class RawBackfillRuntime {
   }
 
   static Future<void> retry({SharingStatusService? sharing}) async {
+    if ((sharing ?? _sharing) == null) throw const SharingUninstalled();
     final s = _store ?? await CommunityStore.open();
     if (sharing != null) _sharing = sharing;
     await s.setMeta('raw_backfill_retry', 'true');
@@ -264,6 +278,8 @@ class RawBackfillRuntime {
     bool background = false,
     SharingStatusService? sharing,
   }) async {
+    final gate = sharing ?? _sharing;
+    if (gate == null) throw const SharingUninstalled();
     if (sharing != null) _sharing = sharing;
     if (_running) return null;
     await _unstick(store);
@@ -307,18 +323,15 @@ class RawBackfillRuntime {
       await BackfillProgress.report(store, background: background);
       return null;
     }
-    // 공유 판정이 주입됐으면 비활성에서는 실행하지 않는다(verify=게이트 확인도 묻지 않음).
-    // 판정 실패도 실패로 닫는다. 미주입이면 기존 동작 그대로.
-    final gate = _sharing;
-    if (gate != null) {
-      bool allowed;
-      try {
-        allowed = await gate.isSharingActive();
-      } catch (_) {
-        allowed = false;
-      }
-      if (!allowed) return null;
+    // 공유 판정 비활성에서는 실행하지 않는다(verify=게이트 확인도 묻지 않음).
+    // 미주입은 위에서 이미 SharingUninstalled로 끝냈다.
+    bool allowed;
+    try {
+      allowed = await gate.isSharingActive();
+    } catch (_) {
+      allowed = false;
     }
+    if (!allowed) return null;
     if (_running || !await verify() || _running) return null;
     _running = true;
     final generation = _generation, owner = 'raw-backfill:${newUuidV4()}';
@@ -442,7 +455,7 @@ class RawBackfillRuntimeBackend
   final CommunityStore store;
   final bool Function() allowed;
 
-  /// 주입된 공유 판정(OPTLINK-BACKFILL-SCOPE). 없으면 기존 동작 그대로.
+  /// 주입된 공유 판정. 없으면 모든 공유 보충 진입이 SharingUninstalled로 닫힌다.
   final SharingStatusService? sharing;
 
   /// 슬라이스가 끝나면 항목 사이에서 양보한다([yieldRequested]). 항목·목록 요청 도중에는 끊지 않는다 —
@@ -463,12 +476,10 @@ class RawBackfillRuntimeBackend
   }
 
   /// 보충은 "그 원문을 관측했던 원 grant와 지금 grant가 같을 때만" 재개한다.
-  /// 미주입이면 기존 동작(검사 없음). 판정·읽기 실패, 근거 없음(none/unavailable),
-  /// grant·dataset·owner 지문 불일치는 모두 BackfillBlocked(보충하지 않는 쪽으로 닫는다).
-  /// ownerId(서버 계정 지문 자리)는 폰 context 지문과 이름공간이 달라 대조하지 않는다.
-  Future<void> _requireSameGrant() async {
-    final gate = sharing;
-    if (gate == null) return;
+  /// 값 대조는 전송 담당과 같은 helper(`sameGrantObservationScope`)로 한다.
+  /// 판정·읽기 실패, 근거 없음(none/unavailable)은 `origin_unavailable`,
+  /// helper 불일치는 `grant_changed`로 닫는다(항목은 hold, 완료로 치지 않는다).
+  Future<void> _requireSameGrant(SharingStatusService gate) async {
     LocalCaptureOrigin origin;
     try {
       origin = await gate.readLocalCaptureOrigin();
@@ -477,23 +488,22 @@ class RawBackfillRuntimeBackend
     }
     if (!origin.isKnownGrant) throw BackfillBlocked('origin_unavailable');
     final scope = activeScope;
-    if (scope == null ||
-        origin.consentGrantId != scope['consent_grant_id']) {
-      throw BackfillBlocked('grant_changed');
-    }
-    final localId = origin.localDatasetId;
-    if (localId != null && localId != scope['local_dataset_id']) {
-      throw BackfillBlocked('grant_changed');
-    }
-    final dataset = origin.datasetKey;
-    if (dataset != null && dataset != scope['dataset_key']) {
-      throw BackfillBlocked('grant_changed');
-    }
-    final fingerprint = origin.contributorFingerprint;
-    if (fingerprint != null &&
-        fingerprint != scope['contributor_fingerprint']) {
-      throw BackfillBlocked('grant_changed');
-    }
+    final same = scope != null &&
+        sameGrantObservationScope(
+          observation: {
+            'local_dataset_id': origin.localDatasetId,
+            'dataset_key': origin.datasetKey,
+            'contributor_fingerprint': origin.contributorFingerprint,
+            'consent_grant_id': origin.consentGrantId,
+          },
+          localDatasetId: scope['local_dataset_id'] as String? ?? '',
+          context: {
+            'dataset_key': scope['dataset_key'],
+            'contributor_fingerprint': scope['contributor_fingerprint'],
+            'consent_grant_id': scope['consent_grant_id'],
+          },
+        );
+    if (!same) throw BackfillBlocked('grant_changed');
   }
 
   Future<void> pause() async {
@@ -762,7 +772,9 @@ class RawBackfillRuntimeBackend
   @override
   Future<Map<String, dynamic>> prepare(String id) async {
     await check();
-    await _requireSameGrant();
+    final gate = sharing;
+    if (gate == null) throw const SharingUninstalled();
+    await _requireSameGrant(gate);
     final deleted = await store.db.rawQuery(
       "SELECT 1 FROM source_journal WHERE source_report_id=? AND dataset_key IS ? AND contributor_fingerprint IS ? AND blocked_reason IN ('deleted_by_user','deleted','blocked:deleted') LIMIT 1",
       [
@@ -952,7 +964,9 @@ class RawBackfillRuntimeBackend
   @override
   Future<String?> enqueue(String id, String run) async {
     await check();
-    await _requireSameGrant();
+    final gate = sharing;
+    if (gate == null) throw const SharingUninstalled();
+    await _requireSameGrant(gate);
     final row = await LocalDbService.readReparseBase(id);
     if (row == null) throw StateError('missing_report');
     final loaded = await loadStoredRawSnapshot(id);
@@ -1027,20 +1041,25 @@ class RawBackfillRuntimeBackend
     }
     // 근거 없는 stored raw는 새 grant로 강제 enqueue하지 않는다: 같은 grant의
     // 기존 관측·요청이 있을 때만(채택·보충·receipt 복구) 진행하고, 없으면 막는다.
-    // 새 grant의 자료는 D206 전체 동기화의 새 관측으로만 만든다. 미주입이면 기존 동작.
-    if (sharing != null) {
+    // 값 대조는 전송 담당과 같은 helper로 한다. 새 grant의 자료는 D206 전체
+    // 동기화의 새 관측으로만 만든다.
+    {
       final scope = activeScope!;
-      final evidenced = await store.db.rawQuery(
-        'SELECT 1 FROM source_journal WHERE source_report_id=? AND consent_grant_id=? AND local_dataset_id=? AND contributor_fingerprint=? AND dataset_key=? LIMIT 1',
-        [
-          id,
-          scope['consent_grant_id'],
-          scope['local_dataset_id'],
-          scope['contributor_fingerprint'],
-          scope['dataset_key'],
-        ],
+      final latest = await store.db.rawQuery(
+        'SELECT local_dataset_id, dataset_key, contributor_fingerprint, consent_grant_id FROM source_journal WHERE source_report_id=? ORDER BY source_revision DESC LIMIT 1',
+        [id],
       );
-      if (evidenced.isEmpty) throw BackfillBlocked('no_prior_observation');
+      final evidenced = latest.isNotEmpty &&
+          sameGrantObservationScope(
+            observation: latest.first,
+            localDatasetId: scope['local_dataset_id'] as String? ?? '',
+            context: {
+              'dataset_key': scope['dataset_key'],
+              'contributor_fingerprint': scope['contributor_fingerprint'],
+              'consent_grant_id': scope['consent_grant_id'],
+            },
+          );
+      if (!evidenced) throw BackfillBlocked('no_prior_observation');
     }
     final result = await local(
       () async => capture(
