@@ -166,30 +166,73 @@ abstract interface class AuthNativeWritePort {
 }
 
 class AuthExecutionContext {
-  AuthExecutionContext._(this.port, this.identity);
+  AuthExecutionContext._(this.port, this.identity, this._actualChildren);
   final AuthNativeWritePort port;
   final AuthExecutionIdentity identity;
+  final List<Future<Object?>> _actualChildren;
   bool _active = true;
   static final _zone = Object();
   static AuthExecutionContext? get current =>
       Zone.current[_zone] as AuthExecutionContext?;
 
+  /// The actual I/O owner calls this BEFORE invoking raw HTTP/stream/cancel.
+  /// A timeout on the returned Future cannot settle the enrolled completion.
+  /// This tracks only this original unit's work; it mints no SQL authority.
+  Future<T> runActual<T>(Future<T> Function() start) {
+    _require(_active && identical(current, this), 'execution_unavailable');
+    final settled = Completer<Object?>();
+    _actualChildren.add(settled.future);
+    final raw = Future<T>.sync(start);
+    raw.then<void>(
+      (_) {
+        settled.complete();
+      },
+      onError: (Object _, StackTrace _) {
+        settled.complete();
+      },
+    );
+    return raw;
+  }
+
   /// Wrap the actual unit/resource Future, including joined children. An outer
   /// timeout must not replace this Future or native unit termination.
   static Future<T> run<T>(
     AuthNativeWritePort? port,
-    Future<T> Function(AuthExecutionContext execution) body,
-  ) async {
+    Future<T> Function(AuthExecutionContext execution) body, {
+    List<Future<Object?>>? actualChildren,
+  }) async {
     _require(
       port != null && port.identity.valid,
       'native_execution_unavailable',
     );
-    final context = AuthExecutionContext._(port!, port.identity);
+    final context = AuthExecutionContext._(
+      port!,
+      port.identity,
+      actualChildren ?? [],
+    );
+    T? value;
+    Object? failure;
+    StackTrace? failureStack;
     try {
-      return await runZoned(() => body(context), zoneValues: {_zone: context});
+      value = await runZoned(() => body(context), zoneValues: {_zone: context});
+    } catch (error, stack) {
+      failure = error;
+      failureStack = stack;
     } finally {
       context._active = false;
+      // Seal late enrollment first. A timed-out caller may have returned while
+      // raw I/O remains; join every original child before the unit can End.
+      for (var i = 0; i < context._actualChildren.length; i++) {
+        try {
+          await context._actualChildren[i];
+        } catch (error, stack) {
+          failure ??= error;
+          failureStack ??= stack;
+        }
+      }
     }
+    if (failure != null) Error.throwWithStackTrace(failure, failureStack!);
+    return value as T;
   }
 }
 
