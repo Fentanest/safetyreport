@@ -5,6 +5,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/community/v3/legacy_outbox.dart';
 import 'package:safetyreport/community/v3/persistence.dart';
 import 'package:safetyreport/community/v3/client.dart';
+import 'upload_test.dart' as fixture;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -86,6 +87,58 @@ void main() {
       await db.update('legacy_outbox_handoff', {'value': '{'});
       expect(() => readLegacyOwnedMetadata('{'), throwsFormatException);
       await expectLater(normal.handoff(db, 'original'), throwsFormatException);
+    },
+  );
+  test(
+    'original full/compact raw proof preserves hash/body/client-observation distinctions and source bytes',
+    () {
+      final input = fixture.input('original-source');
+      final raw = jsonEncode(input);
+      final expected = {
+        'raw_sha256': (input['raw'] as Map)['sha256'],
+        'supplement_sha256': input['supplement_sha256'],
+      };
+      expect(readLegacyContentEvidence({'raw_event_json': raw}), expected);
+      expect(jsonEncode(input), raw);
+      expect(
+        readLegacyContentEvidence({
+          'raw_event_json': jsonEncode({
+            ...input,
+            'raw': {...(input['raw'] as Map), 'body': 'tampered'},
+          }),
+        }),
+        isNull,
+      );
+      expect(
+        readLegacyContentEvidence({
+          'raw_event_json': jsonEncode({
+            ...input,
+            'supplement_sha256': '0' * 64,
+          }),
+        }),
+        isNull,
+      );
+      expect(
+        readLegacyContentEvidence({
+          'raw_event_json': jsonEncode({
+            ...input,
+            'client_observation': {'legacy_only': true},
+          }),
+        }),
+        isNull,
+      );
+      final compact = jsonEncode({
+        'compact': true,
+        'raw': {'sha256': expected['raw_sha256']},
+        'supplement_sha256': expected['supplement_sha256'],
+      });
+      expect(readLegacyContentEvidence({'raw_event_json': compact}), expected);
+      for (final malformed in ['{', '{}', '{"raw":[]}']) {
+        expect(
+          readLegacyContentEvidence({'raw_event_json': malformed}),
+          isNull,
+        );
+      }
     },
   );
 }

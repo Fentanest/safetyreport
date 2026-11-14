@@ -21,6 +21,39 @@ Map<String, Object?> readLegacyOwnedMetadata(Object? value) {
   return decoded;
 }
 
+/// Original full/compact raw content check. No owner inference, queue/adoption,
+/// signed request manufacture, or mutation of the original journal is made.
+Map<String, Object?>? readLegacyContentEvidence(Map row) {
+  try {
+    final raw = decodeLegacyMetadata(row['raw_event_json']);
+    if (raw['client_observation'] != null ||
+        raw['client_observation_sha256'] != null) {
+      return null; // no v3 representation proof for legacy-only semantics
+    }
+    final r = raw['raw'];
+    if (r is! Map ||
+        r['sha256'] is! String ||
+        raw['supplement_sha256'] is! String) {
+      return null;
+    }
+    if (raw['compact'] != true) {
+      if (r['body'] is! String || raw['supplement'] is! Map) return null;
+      final bytes = utf8.encode(r['body'] as String);
+      if (bytes.length != r['size'] ||
+          sha256.convert(bytes).toString() != r['sha256'] ||
+          v3Hash(raw['supplement']) != raw['supplement_sha256']) {
+        return null;
+      }
+    }
+    return {
+      'raw_sha256': r['sha256'],
+      'supplement_sha256': raw['supplement_sha256'],
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
 class _DigestSink implements Sink<Digest> {
   Digest? value;
   @override
@@ -434,36 +467,7 @@ class LegacyOutbox {
   Map<String, Object?> _descriptor(Map row) => {
     for (final k in _columns.where((k) => k != 'raw_event_json')) k: row[k],
   };
-  Map<String, Object?>? _content(Map row) {
-    try {
-      final raw = _decode(row['raw_event_json']);
-      if (raw['client_observation'] != null ||
-          raw['client_observation_sha256'] != null) {
-        return null; // no v3 representation proof for legacy-only semantics
-      }
-      final r = raw['raw'];
-      if (r is! Map ||
-          r['sha256'] is! String ||
-          raw['supplement_sha256'] is! String) {
-        return null;
-      }
-      if (raw['compact'] != true) {
-        if (r['body'] is! String || raw['supplement'] is! Map) return null;
-        final bytes = utf8.encode(r['body'] as String);
-        if (bytes.length != r['size'] ||
-            sha256.convert(bytes).toString() != r['sha256'] ||
-            v3Hash(raw['supplement']) != raw['supplement_sha256']) {
-          return null;
-        }
-      }
-      return {
-        'raw_sha256': r['sha256'],
-        'supplement_sha256': raw['supplement_sha256'],
-      };
-    } catch (_) {
-      return null;
-    }
-  }
+  Map<String, Object?>? _content(Map row) => readLegacyContentEvidence(row);
 
   String _originKey(Map proof) => v3Hash({
     for (final k in [

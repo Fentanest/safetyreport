@@ -1,3 +1,8 @@
+## 2026-11-15 — legacy 원 raw content 검증 추출
+
+- full/compact 원문의 raw·supplement hash와 legacy-only 관측 구분을 기존 검증 함수에서 그대로 추출했다. 정상 legacy consumer가 같은 순수 함수를 호출한다.
+- 원 hash/본문 변조·compact 구분과 기존 정상 H 채택 재개2건 통과, 분석0. 정상 content 검증 호출을 빼면 기존 H 채택 시험이 실패한다. H/proof 복구 지원 연결은 후속 작업이다.
+
 ## 2026-11-15 — legacy 원 metadata decoder 추출
 
 - H/disposition의 기존 JSON·format1 판독을 읽기 전용 공개 함수로 추출하고 정상 경로도 같은 함수를 호출한다. 원 legacy_format_unavailable 오류·retryable 값과 저장 변화는 유지한다.
