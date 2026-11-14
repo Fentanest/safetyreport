@@ -24,12 +24,17 @@ void main() {
   );
   Future<String?> incarnation() =>
       f.base.store.meta('db_incarnation');
+  Future<List<Map<String, Object?>>> authority() =>
+      f.base.store.db.rawQuery(
+        'SELECT * FROM auth_authority ORDER BY id',
+      );
 
   test(
     'prepared ticket then DB replacement immediately before writer is denied, storage preserved',
     () async {
       await f.base.store.db.insert('probe', {'k': 'keep', 'v': 'v1'});
       final before = await journal();
+      final beforeAuthority = await authority();
       expect(before, hasLength(1));
       // capture 전에 교체: capture 경로 거부.
       await f.base.store.setMeta('db_incarnation', 'replacement');
@@ -47,6 +52,7 @@ void main() {
       });
       expect(await incarnation(), 'replacement');
       expect(await journal(), before);
+      expect(await authority(), beforeAuthority);
     },
   );
 
@@ -55,6 +61,7 @@ void main() {
     () async {
       await f.base.store.db.insert('probe', {'k': 'keep', 'v': 'v1'});
       final before = await journal();
+      final beforeAuthority = await authority();
       // capture 뒤·쓰기 직전 교체: checkInTx 경로 거부. 같은 execution에서 수행한다.
       await f.inUnit('w', (e) async {
         final ticket = await f.capture(e);
@@ -74,6 +81,7 @@ void main() {
       });
       expect(await incarnation(), 'replacement');
       expect(await journal(), before);
+      expect(await authority(), beforeAuthority);
     },
   );
 }
