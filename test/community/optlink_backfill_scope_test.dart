@@ -432,6 +432,17 @@ void main() {
       expect(await store.db.query('outbox'), isEmpty);
     });
 
+    test('start/retry without sharing throw instead of running legacy', () async {
+      await expectLater(
+        RawBackfillRuntime.start(store, () async => true),
+        throwsA(isA<SharingUninstalled>()),
+      );
+      await expectLater(
+        RawBackfillRuntime.retry(),
+        throwsA(isA<SharingUninstalled>()),
+      );
+    });
+
     test('bulk/single resend without sharing throw', () async {
       await _seedOldJournal(
         store,
