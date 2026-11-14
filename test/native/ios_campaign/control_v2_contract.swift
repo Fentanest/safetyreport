@@ -21,7 +21,7 @@ func verifyControlV2Codec(_ root: URL) throws {
   }
   let key = SymmetricKey(data: Data(keyBytes))
   for c in v["codec"] as! [[String: Any]] {
-    let raw = try ccCanonical(c["core"] ?? c["value"]!)
+    let raw = try CampaignControlV2Codec.canonical(c["core"] ?? c["value"]!)
     precondition(raw == c["canonical"] as! String)
     let bytes = Data(raw.utf8)
     if let expected = c["hmacSha256"] as? String {
