@@ -1,3 +1,9 @@
+## 2026-11-15 — 옛 campaign 원문이 normal alias로 전송되지 않게 수리
+
+- RetiredProductOrigins가 batch-only/renewal-only의 원 purpose/generation/manifest도 읽도록 고쳤다. normal처럼 보이는 head가 옛 campaign ID를 가리켜도 재사용하지 않고 새 normal ID·단조 revision으로 한 번 전송하며 원 signed body는 보존한다.
+- 실제 HTTP 직전에도 cached body의 retired purpose를 거절한다. 원 inventory 뒤 body가 바뀌는 경합에서 옛 본문 전송0·새 서명0을 단언한다.
+- 기존 두 실제 반례 실패→SQL/Memory 네 형태와 전송직전 경합 포함9건, 기존upload/normal bridge 포함앞선61건 통과·분석0. origin 거부 제거 및 최종 gate 제거 변이 각각 실패했다.
+
 ## 2026-11-15 — upload lease-in-tx 잔존 요구의 normal writer 시험
 
 - 삭제된 campaign 차량의 lease acquire/renew/다른 owner release 무효/자기 owner release 요구를 실제 NormalV3Writer·원 AuthWriteContext·같은 SQL tx로 이식했다.
