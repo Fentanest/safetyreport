@@ -44,6 +44,12 @@ class PublishRefused implements Exception {
 
 /// Typed entry for one journaled no-clobber publication (optlink-4.1 Q2).
 /// All fields are identity: a re-entry with any changed field is refused.
+///
+/// The journal path is NOT caller-chosen: it is always
+/// [PublishPaths.journalFor] of the target (contract optlink-4.7: custom
+/// sibling journal paths are closed, so "no journal here" is enumerable).
+/// The stage path follows [PublishPaths.stageFor] for community creations;
+/// the primitive re-verifies the exact pair before link/unlink.
 final class PublishEntry {
   const PublishEntry({
     required this.op,
@@ -53,8 +59,7 @@ final class PublishEntry {
     required this.epoch,
     this.strategy = 'link_then_unlink',
     this.exchangeToken,
-    String? journal,
-  }) : journal = journal ?? '$target.publish-journal';
+  });
 
   final String op;
   final String stage;
@@ -70,7 +75,7 @@ final class PublishEntry {
   final String? exchangeToken;
 
   /// Durable phase journal. Same convention on Dart and Kotlin.
-  final String journal;
+  String get journal => PublishPaths.journalFor(target);
 
   Map<String, Object?> toArgs() => {
     'op': op,
@@ -82,6 +87,26 @@ final class PublishEntry {
     if (exchangeToken != null) 'exchangeToken': exchangeToken,
     'journal': journal,
   };
+}
+
+/// Fixed publication file layout (contract optlink-4.7 namespace table).
+/// One source of truth: the creator boundary, the open journal check, the
+/// Kotlin dispatch check, and the strict reader all derive names from here.
+/// No other journal/stage paths exist in product code (grep-verified).
+abstract final class PublishPaths {
+  /// `<target>.publish-journal`: the only durable phase journal location.
+  static String journalFor(String target) => '$target.publish-journal';
+
+  /// `<target>.publish-journal.tmp`: journal commit staging file.
+  static String journalTmpFor(String target) =>
+      '${journalFor(target)}.tmp';
+
+  /// `<target>.publish-stage`: the only stage location community creations
+  /// may use (single fixed name; one publication per target at a time).
+  static String stageFor(String target) => '$target.publish-stage';
+
+  /// `<target>.publish-lock`: the per-target OS lock file (transient).
+  static String lockFor(String target) => '$target.publish-lock';
 }
 
 class _Token {

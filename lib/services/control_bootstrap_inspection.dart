@@ -310,6 +310,8 @@ final class OwnerBootstrapInspection {
     required this.context,
     required this.sharedChangeRecord,
     required this.creationReceipt,
+    required this.activationTrace,
+    required this.currentGenerationTrace,
     required this.secureConsentHistory,
     required this.secureSession,
     required this.securePendingLogin,
@@ -367,11 +369,30 @@ final class OwnerBootstrapInspection {
   /// 빈 값·형식 위반은 malformed다 (계약 4.3 meta.shared_change).
   final BootstrapItem sharedChangeRecord;
 
-  /// 최초 생성 기록(`meta.creation_receipt` + `control_creation_v1`). 값은
-  /// creator·operation·created_at과 읽힌 키 이름만 담는다. 둘 다 없으면
-  /// absent, 무효한 기록이 하나라도 있으면 malformed다
-  /// (계약 4.3 owner.creation).
+  /// 최초 생성 기록(`meta.creation_receipt`).
+  /// 계약 4.7: `control_creation_v1`은 writer 없는 오기 locator라, 같은 이름의
+  /// 실제 행이 나오면 unknown alias로 거절한다(지원 receipt로 읽지 않음).
+  /// 값은 creator·operation·created_at과 읽힌 키 이름만 담는다.
+  /// 둘 다 없으면 absent, 무효한 기록이 하나라도 있으면 malformed,
+  /// 조회 실패는 unreadable이다 (계약 4.3 owner.creation + 4.7).
   final BootstrapItem creationReceipt;
+
+  /// 원 creator/publication inventory의 보수적 중복 집계
+  /// (계약 4.7: owner.activation + owner.current_generation).
+  /// `meta.creation_receipt` raw + 원 creator/publication inventory
+  /// (`<target>.publish-journal`, `.publish-journal.tmp`, 원 record의
+  /// stage/target)를 한 번의 불변 snapshot으로 읽는다. 독립
+  /// activation/generation 저장소가 아니다.
+  /// 지원 원 흔적이 하나라도 있으면 present, 필수 판독이 전부 성공하고
+  /// 실제 부재일 때만 absent, 읽기 실패는 unreadable, 미지원 version/alias·
+  /// 고립 tmp·binding 불일치·지원 없음은 malformed다.
+  /// 값은 항목별 상태와 receipt 값만 담는다(원문 없음).
+  /// `native_config_generation`은 기존 configurationRevision 관찰 그대로 두며
+  /// receipt/native generation 연결을 만들지 않는다.
+  /// raw 검사 중 loader/migrate/resume/cleanup을 호출하지 않는다
+  /// (community_store open을 부르면 중단 게시가 재개되므로 금지).
+  final BootstrapItem activationTrace;
+  final BootstrapItem currentGenerationTrace;
 
   /// 공유 접근 증거 묶음(secure storage 원 raw read, loader 미사용).
   /// `community_consent_history_v1:*` 전 계정: 유효 슬롯 1개라도 있으면
@@ -483,6 +504,8 @@ final class OwnerBootstrapInspection {
     'context': context.values,
     'shared_change_record': sharedChangeRecord.values,
     'creation_receipt': creationReceipt.values,
+    'activation_trace': activationTrace.values,
+    'current_generation_trace': currentGenerationTrace.values,
     'secure_consent_history': secureConsentHistory.values,
     'secure_session': secureSession.values,
     'secure_pending_login': securePendingLogin.values,
@@ -537,6 +560,8 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
   var context = _unreadable;
   var sharedChangeRecord = _unreadable;
   var creationReceipt = _unreadable;
+  var activationTrace = _unreadable;
+  var currentGenerationTrace = _unreadable;
   var metaAccess = _unreadable;
   var sharedLeases = _unreadable;
   var datasetExchangeCommunity = _unreadable;
@@ -679,18 +704,24 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
         sharedChangeRecord = _unreadable;
       }
 
-      // 계약 4.3 owner.creation: creation_receipt와 control_creation_v1 중
-      // 어느 쪽이든 유효한 현행 receipt면 positive다. 둘 다 없으면 absent,
-      // 무효한 기록이 하나라도 있으면 malformed, 읽기 실패는 unreadable이다.
-      // control_creation_v1을 쓰는 코드는 없으므로(QUESTION Q-owner-creation-key)
-      // 같은 v1 모양으로만 읽는다.
-      Future<BootstrapItem> receiptItem(String key) async {
+      // 계약 4.7 owner.creation/owner.activation/owner.current_generation:
+      // 원 creator/publication inventory의 보수적 중복 집계. receipt +
+      // journal + tmp + stage를 한 번의 불변 snapshot으로 읽고 세 행에 같은
+      // 판정을 둔다(독립 activation/generation 저장소가 아니다).
+      // control_creation_v1은 writer 없는 오기 locator라, 같은 이름의 실제
+      // 행이 나오면 unknown alias로 거절한다.
+      // 지원 원 흔적이 하나라도 있으면 present, 필수 판독이 전부 성공하고
+      // 실제 부재일 때만 absent, 읽기 실패는 unreadable, 미지원 version/
+      // alias·고립 tmp·binding 불일치·지원 없음은 malformed다.
+      // raw 검사 중 loader/migrate/resume/cleanup을 호출하지 않는다
+      // (community_store open을 부르면 중단 게시가 재개되므로 금지).
+      Future<BootstrapItem> receiptItem() async {
         try {
           final rows = await db!.query(
             'meta',
             columns: ['value'],
             where: 'key = ?',
-            whereArgs: [key],
+            whereArgs: ['creation_receipt'],
           );
           if (rows.isEmpty) return _absent;
           final raw = rows.single['value'];
@@ -699,27 +730,116 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
           if (receipt == null) return _malformed;
           return BootstrapItem(
             BootstrapItemState.present,
-            {...receipt.toValues(), 'key': key},
+            receipt.toValues(),
           );
         } catch (_) {
           return _unreadable;
         }
       }
 
-      final primaryReceipt = await receiptItem('creation_receipt');
-      final secondaryReceipt = await receiptItem('control_creation_v1');
-      if (primaryReceipt.state == BootstrapItemState.present) {
-        creationReceipt = primaryReceipt;
-      } else if (secondaryReceipt.state == BootstrapItemState.present) {
-        creationReceipt = secondaryReceipt;
-      } else if (primaryReceipt.state == BootstrapItemState.malformed ||
-          secondaryReceipt.state == BootstrapItemState.malformed) {
-        creationReceipt = _malformed;
-      } else if (primaryReceipt.state == BootstrapItemState.unreadable ||
-          secondaryReceipt.state == BootstrapItemState.unreadable) {
-        creationReceipt = _unreadable;
+      Future<BootstrapItem> controlAliasItem() async {
+        try {
+          final rows = await db!.query(
+            'meta',
+            columns: ['value'],
+            where: 'key = ?',
+            whereArgs: ['control_creation_v1'],
+          );
+          // writer가 없는 오기 locator: 실제 행 자체가 unknown alias다.
+          return rows.isEmpty ? _absent : _malformed;
+        } catch (_) {
+          return _unreadable;
+        }
+      }
+
+      final journalPath = PublishPaths.journalFor(communityPath);
+      final journalTmpPath = PublishPaths.journalTmpFor(communityPath);
+      final stagePath = PublishPaths.stageFor(communityPath);
+
+      BootstrapItem journalItem;
+      try {
+        final raw = File(journalPath).readAsStringSync();
+        try {
+          final parsed = PublicationJournal.parse(raw);
+          // binding: journal이 가리키는 target·stage는 고정 namespace여야
+          // 한다. 다르면 이 journal이 이 파일의 것이 아니다.
+          if (parsed.target != communityPath ||
+              parsed.stage != stagePath) {
+            journalItem = _malformed;
+          } else {
+            journalItem = BootstrapItem(
+              BootstrapItemState.present,
+              {'phase': parsed.phase.name},
+            );
+          }
+        } on PublicationJournalCorrupt {
+          journalItem = _malformed;
+        } catch (_) {
+          journalItem = _unreadable;
+        }
+      } on PathNotFoundException {
+        journalItem = _absent;
+      } catch (_) {
+        journalItem = _unreadable;
+      }
+
+      // 고립 tmp: journal 없이 tmp만 있으면 중단된 게시의 흔적이라 malformed.
+      // journal이 있으면 journal 판정을 따른다(tmp는 비권위 잔재).
+      // FileStat은 오류를 던지므로, 없음과 읽기 실패를 구분한다.
+      BootstrapItem tmpItem;
+      BootstrapItem stageItem;
+      try {
+        final tmpType = FileStat.statSync(journalTmpPath).type;
+        if (tmpType == FileSystemEntityType.notFound) {
+          tmpItem = _absent;
+        } else if (tmpType != FileSystemEntityType.file) {
+          tmpItem = _malformed;
+        } else if (journalItem.state == BootstrapItemState.absent) {
+          tmpItem = _malformed;
+        } else {
+          tmpItem = _absent;
+        }
+      } catch (_) {
+        tmpItem = _unreadable;
+      }
+      try {
+        final stageType = FileStat.statSync(stagePath).type;
+        if (stageType == FileSystemEntityType.notFound) {
+          stageItem = _absent;
+        } else if (stageType != FileSystemEntityType.file) {
+          // 고정 stage 자리의 디렉터리 등은 예상 밖 alias다.
+          stageItem = _malformed;
+        } else {
+          stageItem = _present;
+        }
+      } catch (_) {
+        stageItem = _unreadable;
+      }
+
+      final receiptPart = await receiptItem();
+      final aliasPart = await controlAliasItem();
+      final combined = _combineEvidence({
+        'receipt': receiptPart,
+        'control_alias': aliasPart,
+        'journal': journalItem,
+        'journal_tmp': tmpItem,
+        'stage': stageItem,
+      });
+      // 세 행은 같은 snapshot의 보수적 중복 집계다(독립 저장소가 아니다).
+      if (combined.state == BootstrapItemState.present &&
+          receiptPart.state == BootstrapItemState.present) {
+        final receiptValue =
+            (receiptPart.value as Map<String, Object?>?) ?? {};
+        creationReceipt = BootstrapItem(BootstrapItemState.present, {
+          ...receiptValue,
+          'inventory': combined.value,
+        });
+        activationTrace = combined;
+        currentGenerationTrace = combined;
       } else {
-        creationReceipt = _absent;
+        creationReceipt = combined;
+        activationTrace = combined;
+        currentGenerationTrace = combined;
       }
 
       // 계약 4.3 meta.access: community meta 6키 묶음. 값은 키별 상태만
@@ -1364,6 +1484,8 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
     'context': context.values,
     'shared_change_record': sharedChangeRecord.values,
     'creation_receipt': creationReceipt.values,
+    'activation_trace': activationTrace.values,
+    'current_generation_trace': currentGenerationTrace.values,
     'secure_consent_history': secureConsentHistory.values,
     'secure_session': secureSession.values,
     'secure_pending_login': securePendingLogin.values,
@@ -1402,6 +1524,8 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
     context: context,
     sharedChangeRecord: sharedChangeRecord,
     creationReceipt: creationReceipt,
+    activationTrace: activationTrace,
+    currentGenerationTrace: currentGenerationTrace,
     secureConsentHistory: secureConsentHistory,
     secureSession: secureSession,
     securePendingLogin: securePendingLogin,

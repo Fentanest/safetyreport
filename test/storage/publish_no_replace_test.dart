@@ -22,13 +22,13 @@ void main() {
         .setMockMethodCallHandler(DatabaseStorage.channel, null);
   });
 
-  PublishEntry entry({String? journal}) => PublishEntry(
+  PublishEntry entry() => const PublishEntry(
     op: 'op-1',
     stage: '/d/stage.db',
     target: '/d/target.db',
-    expectedHash: 'a' * 64,
+    expectedHash:
+        'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
     epoch: 7,
-    journal: journal ?? '/d/target.db.publish-journal',
   );
 
   test('entry serializes the exact bridge shape', () {
@@ -42,6 +42,12 @@ void main() {
       'strategy': 'link_then_unlink',
       'journal': '/d/target.db.publish-journal',
     });
+    // journal 경로는 고정(호출자가 바꿀 수 없다).
+    expect(entry().journal, '/d/target.db.publish-journal');
+    expect(
+      PublishPaths.journalFor('/d/t.db'),
+      '/d/t.db.publish-journal',
+    );
     final withToken = PublishEntry(
       op: 'op-1',
       stage: '/d/s.db',
@@ -49,7 +55,6 @@ void main() {
       expectedHash: 'b' * 64,
       epoch: 9,
       exchangeToken: 'tok',
-      journal: '/d/t.db.publish-journal',
     ).toArgs();
     expect(withToken['exchangeToken'], 'tok');
   });

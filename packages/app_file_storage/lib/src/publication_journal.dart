@@ -67,6 +67,12 @@ abstract final class PublicationJournal {
     } catch (e) {
       throw PublicationJournalCorrupt(e);
     }
+    return parse(raw);
+  }
+
+  /// 원 raw를 파싱한다. 형식 위반은 [PublicationJournalCorrupt].
+  /// 읽기 실패(없음/읽기 오류) 구분은 호출자가 한다.
+  static PublicationRecord parse(String raw) {
     try {
       final decoded = jsonDecode(raw);
       if (decoded is! Map) throw const FormatException('not an object');

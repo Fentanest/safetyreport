@@ -247,11 +247,13 @@ internal object DatabaseBridge {
                 val tag=if(args["role"]=="activity") activityTag(args) else pendingTag(args) ?: "borrowed"
                 add(t.path,Borrowed(),args["token"] as String).also { held[it]!!.tag=tag }}
             "dbPublishNoReplace" -> {
-                // The journal is the target's sibling by convention; a caller
-                // must not redirect it anywhere else.
+                // journal은 target에서 파생된 고정 경로만 받는다. 임의 sibling
+                // journal 경로는 존재할 수 없으므로(계약 4.7 namespace),
+                // 다르면 거절한다.
                 val journalArg=File(args["journal"] as String)
                 val targetArg=File(args["target"] as String)
                 check(journalArg.parentFile==targetArg.parentFile){"publish_journal_scope"}
+                check(journalArg.path==targetArg.path+".publish-journal"){"publish_journal_scope"}
                 val proof=PublishOwnerProofs.channel(owner) { owner in attached }
                 val outcome=NativeStorage.publishNoReplace(
                     context,

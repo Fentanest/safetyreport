@@ -623,6 +623,24 @@ class PublishNoReplaceTest {
         assertFalse(target.exists())
     }
 
+    @Test fun dispatch_refusesRenamedJournalInSameDir() {
+        // 같은 디렉터리라도 고정 이름이 아니면 고정 namespace가 아니다.
+        val home = File(app.filesDir, "pub-scope-name").apply { mkdirs() }
+        val stage = File(home, "stage.db").apply { writeText("x") }
+        val target = File(home, "target.db")
+        val renamed = File(home, "other.publish-journal")
+        val hash = MessageDigest.getInstance("SHA-256").digest("x".toByteArray()).joinToString("") { "%02x".format(it) }
+        withSeam(home) {
+            try {
+                DatabaseBridge.call(app, "dbPublishNoReplace", dispatchArgs(stage, target, renamed, hash), owner)
+                fail("renamed journal must refuse")
+            } catch (e: IllegalStateException) {
+                assertEquals("publish_journal_scope", e.message)
+            }
+        }
+        assertFalse(target.exists())
+    }
+
     @Test fun dispatch_mapsJournalCorruptToTypedRefusal() {
         val home = File(app.filesDir, "pub-corrupt").apply { mkdirs() }
         val stage = File(home, "stage.db").apply { writeText("x") }
