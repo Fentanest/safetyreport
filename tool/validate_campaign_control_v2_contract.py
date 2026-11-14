@@ -22,7 +22,7 @@ schema = json.loads((folder / 'schema.json').read_text())
 vectors = json.loads((folder / 'golden-transitions.json').read_text())
 jsonschema.Draft202012Validator.check_schema(schema)
 validator = jsonschema.Draft202012Validator(schema)
-for wire in vectors['wireExamples'] + vectors.get('recoveryWireExamples', []):
+for wire in vectors['wireExamples'] + vectors.get('recoveryWireExamples', []) + vectors.get('ticketCancellationWireExamples', []):
     validator.validate(wire)
 for sample in vectors.get('lifecycleExamples', []):
     jsonschema.Draft202012Validator({'$defs': schema['$defs'], '$ref': '#/$defs/' + sample['definition']}).validate(sample['value'])
@@ -37,8 +37,8 @@ def validate_decisions(s, v):
         policy = decisions[name]
         assert policy['selected'] == choice and choice in policy['choices'], (name, policy['selected'])
         assert policy['status'] == 'SELECTED' and policy['decision'] == decision
-    assert s['contractRevision'] == v['contractRevision'] == 'optlink-4.3'
-    assert s['x-reviewStatus'] == 'FROZEN_Q1_SOURCE_COVERAGE'
+    assert s['contractRevision'] == v['contractRevision'] == 'optlink-4.4'
+    assert s['x-reviewStatus'] == 'FROZEN_UNASSIGNED_TICKET_CANCEL'
     assert v['recoveryDecision']['pendingIds'] == []
 
 validate_decisions(schema, vectors)
@@ -51,8 +51,15 @@ assert baseline['baseCommit'] == '1a92ac902148015dcbf0c17aa4a05c52576b6b8b'
 assert baseline['newDefinitionNames'] == sorted(['args_recoverControl','recoveryRpc',
     'recoveryReply','recoverySequenceReply','recoveryProgram', 'intakeReadSet',
     'recoverySourceEvidence','existingPublicKeyJwk','nativeIntakeReadSet'])
-assert asset_digest({k:v for k,v in schema['$defs'].items()
-    if k not in baseline['newDefinitionNames']}) == baseline['oldDefinitionsSha256']
+old_defs = {k:copy.deepcopy(v) for k,v in schema['$defs'].items()
+    if k not in baseline['newDefinitionNames']}
+# optlink-4.4 authorizes exactly one old definition extension. Restore its exact
+# original handle branch before the unchanged-core compatibility digest.
+cancel_args = old_defs['args_cancelUnaccepted']
+assert len(cancel_args['oneOf']) == 2
+old_defs['args_cancelUnaccepted'] = cancel_args['oneOf'][0]
+assert asset_digest(old_defs['args_cancelUnaccepted']) == baseline['changedDefinitions']['args_cancelUnaccepted']['originalSha256']
+assert asset_digest(old_defs) == baseline['oldDefinitionsSha256']
 assert asset_digest(vectors['wireExamples']) == baseline['oldWireExamplesSha256']
 assert asset_digest(vectors['scenarios'][:45]) == baseline['original45Sha256']
 # A missing/unknown/mismatched policy must fail the actual profile validator.
@@ -104,7 +111,7 @@ for case in vectors['scenarios']:
         else: validate_steps(case, policy.get('steps', base_steps))
 
 supplements = vectors['executionSupplements']
-assert len({s['id'] for s in supplements}) == len(supplements) == 9
+assert len({s['id'] for s in supplements}) == len(supplements) == 10
 for supplement in supplements:
     assert supplement['executor'] in ['native_only','dart_native']
     assert all(1 <= n <= 60 for n in supplement['caseIds'])
@@ -159,6 +166,15 @@ for state in ['unsupported','invalid','unknown',None]:
     assert not legacy_eligible(aggregate(coverage,{**baseline_reads,source_ids[0]:state},read_keys))
 assert schema['$defs']['intakeReadSet']['properties']['version']['const']==1
 assert len(read_keys)==14  # mapping correction, no required-wire/version2 change
+new_cancel = vectors['ticketCancellationWireExamples'][0]
+assert validator.is_valid(new_cancel)
+for fault in ['missing_phase','unknown_phase','mixed_handle','extra_payload']:
+    bad=copy.deepcopy(new_cancel)
+    if fault=='missing_phase':bad['args'].pop('unassignedPhase')
+    elif fault=='unknown_phase':bad['args']['unassignedPhase']='force'
+    elif fault=='mixed_handle':bad['args']['handle']=vectors['wireExamples'][1]['args']['handle']
+    else:bad['args']['command']={}
+    assert not validator.is_valid(bad),fault
 # Concrete minimum counterexamples using isolated SQL/raw secure fixtures. These
 # are contract reference readers, NOT claims about runtime OWNER/UPLOAD adapters.
 by_fixture = {f['sourceId']:f for f in fixtures}

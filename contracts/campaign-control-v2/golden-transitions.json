@@ -4130,7 +4130,7 @@
     "receiptCount": 0,
     "newAllocationCount": 0
   },
-  "contractRevision": "optlink-4.3",
+  "contractRevision": "optlink-4.4",
   "lifecycleExamples": [
     {
       "definition": "workerReadyReply",
@@ -4790,6 +4790,175 @@
           }
         }
       ]
+    },
+    {
+      "id": "unassigned-ticket-closing",
+      "caseIds": [
+        5,
+        10,
+        29
+      ],
+      "executor": "dart_native",
+      "android": "runtime",
+      "ios": "runtime_existing_lifetime_not_D227_deferred",
+      "nativeEvidenceRequired": "native-only exact ticket/phase race/binding/tx checks PLUS actual sealed Dart cleanup/collector;both evidence sets required,not additional numbered case",
+      "steps": [
+        {
+          "action": "ticket44_issue_then_native_stop_admission",
+          "args": {
+            "stopCauses": [
+              "worker_deadline",
+              "wm_onStopped"
+            ],
+            "hostAction": "stop_admission"
+          },
+          "expect": {
+            "ordinaryWorkStageAllowedCount": 0,
+            "sourceDartStillAlive": true
+          }
+        },
+        {
+          "action": "ticket44_cancel_original_unassigned_then_ack_and_finish",
+          "args": {},
+          "expect": {
+            "producerCurrentCount": 0,
+            "pendingCancelBeforeAckCount": 1,
+            "rootClosedBeforeCancelAckCount": 0,
+            "pendingCancelAfterAckCount": 0,
+            "ownedFinishCount": 1,
+            "newWorkGrantCount": 0,
+            "laneSequenceDelta": 0
+          }
+        },
+        {
+          "action": "ticket44_assigned_and_execute_race",
+          "args": {
+            "winners": [
+              "stage",
+              "execute",
+              "cancel"
+            ]
+          },
+          "expect": {
+            "assignedTicketVariantAcceptedCount": 0,
+            "committedResultLostCount": 0,
+            "lateStageExecuteAfterCancelCount": 0
+          }
+        },
+        {
+          "action": "ticket44_foreign_and_changed_ticket",
+          "args": {
+            "fields": [
+              "session",
+              "root",
+              "producer",
+              "consumer",
+              "nonce",
+              "capability",
+              "extra_payload"
+            ]
+          },
+          "expect": {
+            "foreignCancellationCount": 0,
+            "changedReplayAcceptedCount": 0
+          }
+        },
+        {
+          "action": "ticket44_reply_loss_cancel_ack_replay",
+          "args": {
+            "losses": [
+              "cancel_after_commit",
+              "ack_after_commit",
+              "rollback_before_cancel_commit"
+            ]
+          },
+          "expect": {
+            "cancelLogicalTicketCount": 1,
+            "freshIdOnUnknownCount": 0,
+            "cachedOriginalReplyCountPerCommittedPhase": 1,
+            "unknownTreatedConfirmedCount": 0,
+            "rootOrProducerRecreatedCount": 0
+          }
+        }
+      ]
+    }
+  ],
+  "ticketCancellationWireExamples": [
+    {
+      "method": "cancelUnaccepted",
+      "args": {
+        "ticket": {
+          "protocol": 2,
+          "ledgerEpoch": "00000000-0000-4000-8000-000000000001",
+          "processEpoch": "00000000-0000-4000-8000-000000000002",
+          "rootId": "00000000-0000-4000-8000-000000000003",
+          "producer": "dartRoot",
+          "intentOrdinal": 1,
+          "intentNonce": "00000000-0000-4000-8000-000000000004",
+          "consumerOwner": "00000000-0000-4000-8000-000000000005",
+          "lane": "work",
+          "producerCapability": "synthetic-producer-capability",
+          "intentTicket": "ct2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiaW50ZW50Tm9uY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJpbnRlbnRPcmRpbmFsIjoxLCJsYW5lIjoid29yayIsImxlZGdlckVwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwicHJvY2Vzc0Vwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicHJvZHVjZXIiOiJkYXJ0Um9vdCIsInByb3RvY29sIjoyLCJyb290SWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDMifQ.2cae8e0abf59eb9496e6a55b3b89dfde9b55b38b5287ae9ddf7d1f79e604ecd1"
+        },
+        "unassignedPhase": "cancel"
+      }
+    },
+    {
+      "method": "cancelUnaccepted",
+      "args": {
+        "ticket": {
+          "protocol": 2,
+          "ledgerEpoch": "00000000-0000-4000-8000-000000000001",
+          "processEpoch": "00000000-0000-4000-8000-000000000002",
+          "rootId": "00000000-0000-4000-8000-000000000003",
+          "producer": "dartRoot",
+          "intentOrdinal": 1,
+          "intentNonce": "00000000-0000-4000-8000-000000000004",
+          "consumerOwner": "00000000-0000-4000-8000-000000000005",
+          "lane": "work",
+          "producerCapability": "synthetic-producer-capability",
+          "intentTicket": "ct2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiaW50ZW50Tm9uY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJpbnRlbnRPcmRpbmFsIjoxLCJsYW5lIjoid29yayIsImxlZGdlckVwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwicHJvY2Vzc0Vwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicHJvZHVjZXIiOiJkYXJ0Um9vdCIsInByb3RvY29sIjoyLCJyb290SWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDMifQ.2cae8e0abf59eb9496e6a55b3b89dfde9b55b38b5287ae9ddf7d1f79e604ecd1"
+        },
+        "unassignedPhase": "ack"
+      }
+    },
+    {
+      "disposition": "Cancelled",
+      "grant": false,
+      "accepted": true,
+      "ticket": {
+        "protocol": 2,
+        "ledgerEpoch": "00000000-0000-4000-8000-000000000001",
+        "processEpoch": "00000000-0000-4000-8000-000000000002",
+        "rootId": "00000000-0000-4000-8000-000000000003",
+        "producer": "dartRoot",
+        "intentOrdinal": 1,
+        "intentNonce": "00000000-0000-4000-8000-000000000004",
+        "consumerOwner": "00000000-0000-4000-8000-000000000005",
+        "lane": "work",
+        "producerCapability": "synthetic-producer-capability",
+        "intentTicket": "ct2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiaW50ZW50Tm9uY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJpbnRlbnRPcmRpbmFsIjoxLCJsYW5lIjoid29yayIsImxlZGdlckVwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwicHJvY2Vzc0Vwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicHJvZHVjZXIiOiJkYXJ0Um9vdCIsInByb3RvY29sIjoyLCJyb290SWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDMifQ.2cae8e0abf59eb9496e6a55b3b89dfde9b55b38b5287ae9ddf7d1f79e604ecd1"
+      },
+      "intentState": "retired"
+    },
+    {
+      "disposition": "Acked",
+      "grant": false,
+      "accepted": true,
+      "ticket": {
+        "protocol": 2,
+        "ledgerEpoch": "00000000-0000-4000-8000-000000000001",
+        "processEpoch": "00000000-0000-4000-8000-000000000002",
+        "rootId": "00000000-0000-4000-8000-000000000003",
+        "producer": "dartRoot",
+        "intentOrdinal": 1,
+        "intentNonce": "00000000-0000-4000-8000-000000000004",
+        "consumerOwner": "00000000-0000-4000-8000-000000000005",
+        "lane": "work",
+        "producerCapability": "synthetic-producer-capability",
+        "intentTicket": "ct2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiaW50ZW50Tm9uY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJpbnRlbnRPcmRpbmFsIjoxLCJsYW5lIjoid29yayIsImxlZGdlckVwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwicHJvY2Vzc0Vwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicHJvZHVjZXIiOiJkYXJ0Um9vdCIsInByb3RvY29sIjoyLCJyb290SWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDMifQ.2cae8e0abf59eb9496e6a55b3b89dfde9b55b38b5287ae9ddf7d1f79e604ecd1"
+      },
+      "intentState": "retired"
     }
   ]
 }
