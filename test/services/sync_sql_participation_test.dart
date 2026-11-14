@@ -240,6 +240,30 @@ void main() {
     expect(errors, isEmpty);
   });
 
+  test('synchronous callback throw settles the slot and propagates', () async {
+    final errors = <Object>[];
+    await runZonedGuarded(() async {
+      final result = await collect(() async {
+        final participation =
+            SyncOperationAdmission.issueSqlParticipation()!;
+        // 동기 throw도 caller가 같은 오류로 받고 zone에 새지 않는다.
+        await expectLater(
+          participation.runSql(() => throw StateError('sync-boom')),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              'sync-boom',
+            ),
+          ),
+        );
+        return 'continued';
+      });
+      expect(result, 'continued');
+    }, (Object e, StackTrace _) => errors.add(e));
+    expect(errors, isEmpty);
+  });
+
   test('personal collection can also issue participation', () async {
     final result = await SyncOperationAdmission.runPersonal(
       () async {
