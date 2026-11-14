@@ -1,0 +1,1454 @@
+{
+  "formatVersion": 1,
+  "fixtureKind": "mandatory actual-source producer plans plus asset reference aggregation;not runtime proof",
+  "cases": [
+    {
+      "sourceId": "sql.uuid",
+      "artifactLocator": "community.meta:db_incarnation",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_sql_uuid"
+    },
+    {
+      "sourceId": "personal.phase",
+      "artifactLocator": "personal.sync_meta:official_account_change_phase_v1",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_personal_phase"
+    },
+    {
+      "sourceId": "personal.restart",
+      "artifactLocator": "personal.sync_meta:official_account_restart_required",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_personal_restart"
+    },
+    {
+      "sourceId": "personal.pending",
+      "artifactLocator": "personal.sync_meta:official_account_change_pending",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_personal_pending"
+    },
+    {
+      "sourceId": "sql.source_journal",
+      "artifactLocator": "community.sql:source_journal",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_sql_source_journal"
+    },
+    {
+      "sourceId": "sql.outbox",
+      "artifactLocator": "community.sql:outbox",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_sql_outbox"
+    },
+    {
+      "sourceId": "sql.report_latest",
+      "artifactLocator": "community.sql:report_latest",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_sql_report_latest"
+    },
+    {
+      "sourceId": "sql.report_latest_staging",
+      "artifactLocator": "community.sql:report_latest_staging",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_sql_report_latest_staging"
+    },
+    {
+      "sourceId": "sql.detail_status",
+      "artifactLocator": "community.sql:detail_status",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_sql_detail_status"
+    },
+    {
+      "sourceId": "sql.upload_runs",
+      "artifactLocator": "community.sql:upload_runs",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_sql_upload_runs"
+    },
+    {
+      "sourceId": "sql.schedule_runs",
+      "artifactLocator": "community.sql:schedule_runs",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_sql_schedule_runs"
+    },
+    {
+      "sourceId": "sql.rebuild_jobs",
+      "artifactLocator": "community.sql:rebuild_jobs",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_sql_rebuild_jobs"
+    },
+    {
+      "sourceId": "sql.rebuild_items",
+      "artifactLocator": "community.sql:rebuild_items",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_sql_rebuild_items"
+    },
+    {
+      "sourceId": "sql.upload_control",
+      "artifactLocator": "community.sql:upload_control",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_sql_upload_control"
+    },
+    {
+      "sourceId": "sql.raw_backfill_items",
+      "artifactLocator": "community.sql:raw_backfill_items",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_sql_raw_backfill_items"
+    },
+    {
+      "sourceId": "sql.raw_backfill_supplements",
+      "artifactLocator": "community.sql:raw_backfill_supplements",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_sql_raw_backfill_supplements"
+    },
+    {
+      "sourceId": "sql.raw_body_blobs",
+      "artifactLocator": "community.sql:raw_body_blobs",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_sql_raw_body_blobs"
+    },
+    {
+      "sourceId": "sql.v3_batch_head",
+      "artifactLocator": "community.v3_client_state:batch:*,qbatch:*,superseded:*,renewal:*,head:* including quarantined/retired signed campaign bodies;ALL scopes",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_sql_v3_batch_head"
+    },
+    {
+      "sourceId": "sql.v3_queue",
+      "artifactLocator": "community.v3_source_queue:all rows/scopes",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_sql_v3_queue"
+    },
+    {
+      "sourceId": "sql.v3_cursor",
+      "artifactLocator": "community.v3_source_cursor:all scopes",
+      "producer": "execute actual captureNext/scan under original shared producer,retain emitted cursor unchanged and remove other fixture traces;runtime shape-only row seed is not producer evidence",
+      "singleton": {
+        "variant": "actual_captureNext_cursor_only",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_sql_v3_cursor",
+      "retainedCursorSingleton": {
+        "variant": "actual_captureNext_cursor_only",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "emptySchemaNoCursor": {
+        "variant": "supported_empty_schema_cursor_absent",
+        "sourceStatus": "absent",
+        "expectedLegacyApproval": true
+      },
+      "seedRaw": {
+        "kind": "sqlite",
+        "table": "v3_source_cursor",
+        "row": {
+          "scope": "synthetic-old-scope",
+          "after_id": "fixture-source-1",
+          "upper_id": "fixture-source-1",
+          "complete": 1
+        },
+        "originalProducer": "V3SourceQueue.captureNext: actual source.page and enqueueIn then cursor commit; retain actual emitted cursor,remove other fixture traces",
+        "producerRef": "U:lib/community/v3/source_queue.dart:297"
+      }
+    },
+    {
+      "sourceId": "sql.legacy_outbox_disposition",
+      "artifactLocator": "community.sql:legacy_outbox_disposition;all old scopes",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_sql_legacy_outbox_disposition"
+    },
+    {
+      "sourceId": "sql.legacy_outbox_handoff",
+      "artifactLocator": "community.sql:legacy_outbox_handoff;all old scopes",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_sql_legacy_outbox_handoff"
+    },
+    {
+      "sourceId": "sql.legacy_outbox_handoff_items",
+      "artifactLocator": "community.sql:legacy_outbox_handoff_items;all old scopes",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_sql_legacy_outbox_handoff_items"
+    },
+    {
+      "sourceId": "sql.legacy_outbox_deferred_scan",
+      "artifactLocator": "community.sql:legacy_outbox_deferred_scan;all old scopes",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_sql_legacy_outbox_deferred_scan"
+    },
+    {
+      "sourceId": "sql.legacy_outbox_scan",
+      "artifactLocator": "community.sql:legacy_outbox_scan;all old scopes",
+      "producer": "execute actual captureNext/scan under original shared producer,retain emitted cursor unchanged and remove other fixture traces;runtime shape-only row seed is not producer evidence",
+      "singleton": {
+        "variant": "actual_legacy_scan_cursor_only",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_sql_legacy_outbox_scan",
+      "retainedCursorSingleton": {
+        "variant": "actual_legacy_scan_cursor_only",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "emptySchemaNoCursor": {
+        "variant": "supported_empty_schema_cursor_absent",
+        "sourceStatus": "absent",
+        "expectedLegacyApproval": true
+      },
+      "seedRaw": {
+        "kind": "sqlite",
+        "table": "legacy_outbox_scan",
+        "row": {
+          "scope": "synthetic-old-scope",
+          "cursor": 0,
+          "upper_id": 0,
+          "version": 1,
+          "complete": 0,
+          "sweep": "00000000-0000-4000-8000-000000000301"
+        },
+        "originalProducer": "LegacyOutbox.scan under actual shared writer: retain cursor emitted by original first atomic scan commit (before later page completion);remove other fixture traces",
+        "producerRef": "U:lib/community/v3/legacy_outbox.dart:1450"
+      }
+    },
+    {
+      "sourceId": "sql.legacy_outbox_history",
+      "artifactLocator": "community.sql:legacy_outbox_history;all versions/scopes",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_sql_legacy_outbox_history"
+    },
+    {
+      "sourceId": "sql.legacy_outbox_resolution",
+      "artifactLocator": "community.sql:legacy_outbox_resolution;all versions/scopes",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_sql_legacy_outbox_resolution"
+    },
+    {
+      "sourceId": "sql.v3_ack_receipt",
+      "artifactLocator": "v3_client_state:ack:*,qack:*,late_ack:*,receipt:*,receipt_due:*,tracking:*,completion_ref:*;orphan references also included",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "seedRaw": {
+        "kind": "sqlite",
+        "table": "v3_client_state",
+        "row": {
+          "scope": "old-unselected-scope",
+          "key": "ack:orphan-fixture",
+          "value": "{\"protocol\":3,\"request_id\":\"synthetic-orphan\",\"results\":[]}"
+        },
+        "classification": "orphan remains trace/unsupported,not absent"
+      },
+      "runtimeSeedAction": "seed_only_sql_v3_ack_receipt"
+    },
+    {
+      "sourceId": "meta.receipts",
+      "artifactLocator": "community.meta:raw_receipt:*,deletion_pending:*",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_meta_receipts"
+    },
+    {
+      "sourceId": "sql.context",
+      "artifactLocator": "community.sql:context(all ids)",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_sql_context"
+    },
+    {
+      "sourceId": "sql.auth_authority",
+      "artifactLocator": "community.sql:auth_authority",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_sql_auth_authority"
+    },
+    {
+      "sourceId": "sql.auth_preparation",
+      "artifactLocator": "community.sql:auth_transition_preparation",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "seedRaw": {
+        "kind": "sqlite",
+        "table": "auth_transition_preparation",
+        "row": {
+          "id": 1,
+          "producer_version": 1,
+          "db_incarnation": "00000000-0000-4000-8000-000000000007",
+          "auth_generation": 1,
+          "operation_id": "op-coverage",
+          "descriptor": "coverage-fixture"
+        },
+        "otherTables": "no auth_authority row/UUID/history; actual native legacy control input empty"
+      },
+      "runtimeSeedAction": "seed_only_sql_auth_preparation"
+    },
+    {
+      "sourceId": "meta.shared_change",
+      "artifactLocator": "community.meta:official_account_change_shared_scope_v1",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_meta_shared_change"
+    },
+    {
+      "sourceId": "secure.consent_history",
+      "artifactLocator": "secure:community_consent_history_v1:* (all accounts)",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "seedRaw": {
+        "kind": "secure_raw",
+        "key": "community_consent_history_v1:synthetic-other-account",
+        "value": {
+          "result": "consent_required",
+          "consent_state": "revoked",
+          "grant_id": null,
+          "local_revoke": true,
+          "suspended": false,
+          "transitions": [
+            {
+              "state": "consent_required",
+              "source": "fixture",
+              "at": "2026-01-01T00:00:00Z",
+              "grant_id": null
+            }
+          ]
+        },
+        "otherSources": "empty supported legacy input"
+      },
+      "runtimeSeedAction": "seed_only_secure_consent_history"
+    },
+    {
+      "sourceId": "secure.session",
+      "artifactLocator": "secure:community_session_v1",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_secure_session"
+    },
+    {
+      "sourceId": "secure.pending_login",
+      "artifactLocator": "secure:community_pending_login_v1",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_secure_pending_login"
+    },
+    {
+      "sourceId": "secure.consumed_callback",
+      "artifactLocator": "secure:community_consumed_callback_v1",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_secure_consumed_callback"
+    },
+    {
+      "sourceId": "secure.connection",
+      "artifactLocator": "secure:community_connection_v1",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_secure_connection"
+    },
+    {
+      "sourceId": "secure.attestation_pending",
+      "artifactLocator": "secure:community_v3_attestation_pending;raw SINGLE {scope,value} slot per key;all namespaces",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "seedRaw": {
+        "kind": "secure_raw",
+        "key": "community_v3_attestation_pending",
+        "value": {
+          "scope": "synthetic-other-scope",
+          "value": {
+            "purpose": "upload",
+            "request_id": "00000000-0000-4000-8000-000000000201",
+            "request_hash": "0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        },
+        "classification": "nonempty remoteUnknown;never delete for scope mismatch"
+      },
+      "runtimeSeedAction": "seed_only_secure_attestation_pending"
+    },
+    {
+      "sourceId": "secure.upload_session",
+      "artifactLocator": "secure:community_v3_upload_session;raw SINGLE {scope,value} slot per key;all namespaces",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_secure_upload_session"
+    },
+    {
+      "sourceId": "secure.session_wait",
+      "artifactLocator": "secure:community_v3_session_wait_*;raw SINGLE {scope,value} slot per key;all namespaces",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_secure_session_wait"
+    },
+    {
+      "sourceId": "secure.session_rejected",
+      "artifactLocator": "secure:community_v3_session_rejected_*;raw SINGLE {scope,value} slot per key;all namespaces",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_secure_session_rejected"
+    },
+    {
+      "sourceId": "prefs.shared_access",
+      "artifactLocator": "prefs:community_gate_cache_v1,community_processing_identity_v1,community_access_revision_v1,community_server_consent_lock,community_client_account_lock_v1,communityOwnerQuarantined",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_prefs_shared_access"
+    },
+    {
+      "sourceId": "meta.access",
+      "artifactLocator": "meta:access_explicit_denial_v1,access_denial_revision_v1,revoke_pending,work_generation,source_generation,sharing_capture_origin_v1",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_meta_access"
+    },
+    {
+      "sourceId": "meta.capture_processing",
+      "artifactLocator": "meta:raw_backfill,raw_backfill_retry,raw_login_manual,raw_login_pauses,offline_capture,ingest_status,raw_contract_scope,writer_reconnect_pending_v1,consent_catchup:*,ccm:*,v3_status:*,manifest_scope,fine_estimate_resend_*,rebuild_*",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_meta_capture_processing"
+    },
+    {
+      "sourceId": "meta.progress",
+      "artifactLocator": "meta:progress_report.last,progress_report.maintenance,progress_report.result,client_notice",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_meta_progress"
+    },
+    {
+      "sourceId": "file.exchange",
+      "artifactLocator": "personal DB .exchange.json/.tmp,.exchange-good-*,.exchange-recovery*;owner account-change referenced recovery artifacts",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_file_exchange"
+    },
+    {
+      "sourceId": "meta.dataset_exchange",
+      "artifactLocator": "community.meta:dataset_history,next_revision;personal sync_meta:pc_import_current:*,legacy_reset,change receipts/witnesses",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_meta_dataset_exchange"
+    },
+    {
+      "sourceId": "sql.shared_leases",
+      "artifactLocator": "community.sql:leases",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_sql_shared_leases"
+    },
+    {
+      "sourceId": "sql.retired_campaign",
+      "artifactLocator": "supported old campaign_runs/attempts/attempt_items/attempt_source/campaign_reconcile_rec;old control-feature SQL/state",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_sql_retired_campaign"
+    },
+    {
+      "sourceId": "sql.v3_remaining",
+      "artifactLocator": "v3_client_state:ALL keys not assigned batch/head/ACK/receipt/tracking groups;all scopes",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_sql_v3_remaining"
+    },
+    {
+      "sourceId": "file.control_history",
+      "artifactLocator": "native control original family/quarantine manifests/.new/.bak/.complete/intake/recovery journal and stage histories",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_file_control_history"
+    },
+    {
+      "sourceId": "owner.creation",
+      "artifactLocator": "OWNER community SQL meta creation_receipt/control_creation_v1 and no-backup creation-scope/journal/sidecars/stage",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_owner_creation"
+    },
+    {
+      "sourceId": "native.creation",
+      "artifactLocator": "native control first-creation/publication/recovery lineage markers in native namespace",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_native_creation"
+    },
+    {
+      "sourceId": "owner.activation",
+      "artifactLocator": "OWNER SQL/external activation receipts and immutable native-generation link",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_owner_activation"
+    },
+    {
+      "sourceId": "native.activation",
+      "artifactLocator": "native original activation/approved candidate/source approval lineage",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_native_activation"
+    },
+    {
+      "sourceId": "native.attestation_key",
+      "artifactLocator": "AndroidKeyStore community_attestation_ec_v1(+supported app storage namespace aliases)",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_native_attestation_key"
+    },
+    {
+      "sourceId": "native.sequence_inventory",
+      "artifactLocator": "noBackup/community_attestation/sequence-* ALL scopes + .bak/.new/.creation.json*/.unacknowledged-*",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "seedRaw": {
+        "kind": "native_file",
+        "relativePath": "community_attestation/sequence-0000000000000000000000000000000000000000000000000000000000000000",
+        "contentsAscii": "17",
+        "frozenInventory": "no SQL batch/queue rows;still trace;then corrupt this file to assert F0 cannot hide failure"
+      },
+      "runtimeSeedAction": "seed_only_native_sequence_inventory"
+    },
+    {
+      "sourceId": "native.issuance_probe",
+      "artifactLocator": "files/attestation_spike.{config.json,outbox.json,result.json,token,hash};prefs attestation_spike/work_id",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_native_issuance_probe"
+    },
+    {
+      "sourceId": "native.shared_work",
+      "artifactLocator": "community_native_work prefs definition:*/schema:*/result/task rows/diagnostics_last_engine;known community-task WorkManager registrations",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_native_shared_work"
+    },
+    {
+      "sourceId": "native.shared_worklogs",
+      "artifactLocator": "work_logs/state.json(+bak/new),YYYY-MM-DD.jsonl:explicit sharing/attestation/task categories only",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_native_shared_worklogs"
+    },
+    {
+      "sourceId": "owner.current_generation",
+      "artifactLocator": "OWNER creation-scope/native config generation linked to THIS receipt version;restore/import lineage",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_owner_current_generation"
+    },
+    {
+      "sourceId": "native.current_generation",
+      "artifactLocator": "native original creator/recovery/candidate version/epoch intake markers",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_native_current_generation"
+    },
+    {
+      "sourceId": "native.control_valid_row",
+      "artifactLocator": "original control main+committed WAL supported row1(snapshot for iOS)",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_native_control_valid_row"
+    },
+    {
+      "sourceId": "inventory.unclassified",
+      "artifactLocator": "whole community SQL catalog/meta + secure community_* remaining keys (OWNER namespaces only)",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "malformed_cursor_or_unknown_format",
+        "sourceStatus": "malformed",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_inventory_unclassified"
+    },
+    {
+      "sourceId": "native.original_control_rows",
+      "artifactLocator": "original control SQLite participant/permit/barrier/operation_receipt/request_head/request_stream/request_producer/intent/delivery/unit_retry/pending_outcome/evaluation_event BEFORE ProcessGone clearing",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "positive_bound_or_obligation_artifact",
+        "sourceStatus": "present",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_native_original_control_rows"
+    },
+    {
+      "sourceId": "native.unclassified",
+      "artifactLocator": "remaining original native control/attestation/shared-work namespaces; unknown files/aliases/unsupported remnants",
+      "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
+      "singleton": {
+        "variant": "malformed_cursor_or_unknown_format",
+        "sourceStatus": "malformed",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw read/enumeration for this source only",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove actual raw reader for this mandatory source; never default absent",
+        "expectedLegacyApproval": false
+      },
+      "runtimeSeedAction": "seed_only_native_unclassified"
+    }
+  ]
+}

@@ -1,4 +1,15 @@
-# Current frozen optlink-4 boundary
+> **Current Q1 correction: optlink-4.3** — see [INTAKE-COVERAGE.md](INTAKE-COVERAGE.md)
+> and RECOVERY-QA.md fixed coverage/aggregation section. Same14/version1 wire fields;
+> required67 subsource reads,all scopes/raw secure slots/native key-counter inventory.
+> Unsupported/read failure is never absent. CONTROL Dart consumer ACTUALLY verifies
+> JWK signatures; UPLOAD supplies pure inputs. Accepted4.1 key/Q2/platform rules stay.
+
+> **Current correction: optlink-4.1.** [RECOVERY-QA.md](RECOVERY-QA.md) is normative
+> for required sourceEvidence/intakeReadSet, phase×alias publication, platform24/28,
+> case29's split and all-affected-root checks, and exact frozen-key verification.
+> Old3386e34d source notice without evidence is rejected; no implicit fallback.
+
+# Current frozen optlink-4.1 boundary
 
 D221 Android recovery + D228 case59 limited exception + D227 iOS B are authoritative.
 Business24/channel12. Old boundary sections below remain; historical decision-pending
@@ -262,7 +273,7 @@ Android verified reconstruction is required by D221; old unknown/failure safety 
 remain intact. D228 case59 is the only selected legacy-empty exception; iOS execution
 is D227 deferred, with required DTO/build behavior now.
 
-## D221 durable recovery lifecycle — frozen optlink-4
+## D221 durable recovery lifecycle — frozen optlink-4.1
 
 recoverControl.observe does not require a prior status session descriptor; its
 actual channel memory session is authoritative. Recovery is eligible only before
@@ -305,3 +316,17 @@ Local redacted policy event only, no identifiers/206. This narrow rule takes pre
 over earlier blanket ambiguous-legacy denial. Other unknown/corrupt states stay Fault.
 D227 defers iOS46–53/55–59 as13 iOS release blockers; actual DTO54/build and case60/core45
 are required now. Android PASS does not establish iOS PASS. See README/EXECUTORS.
+
+## optlink-4.1 execution/source correction
+
+See RECOVERY-QA.md Q1/Q2/platform/execution/key sections and machine-readable
+executionSupplements. SourceEvidence is REQUIRED in both source notices; initial
+legacy vector is durably pinned and repeated unchanged after own adoption. OWNER
+owns the exact-pair publication primitive; generic S1 nlink guards stay. Every common
+open checks its publication journal. App min24 is separate from control28. iOS34/60
+all-root barrier repair and29 native negative are NOT deferred; only recovery13 are.
+case29 step5 is native_only; integration complete needs both fixed-source evidence
+sets. ExistingKeyId is canonical-JWK SHA256,never server UUID or SPKI; use returned
+existingPublicKeyJwk to actually verify retained P1363 frozen signatures. Missing
+verification/mandatory supplement is incomplete,not PASS. Business24/channel12/case60
+and old core definitions/examples/first45 objects remain; four actions unchanged.

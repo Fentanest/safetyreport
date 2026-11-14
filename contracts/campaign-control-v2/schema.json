@@ -3693,6 +3693,9 @@
             },
             "program": {
               "$ref": "#/$defs/recoveryProgram"
+            },
+            "sourceEvidence": {
+              "$ref": "#/$defs/recoverySourceEvidence"
             }
           },
           "required": [
@@ -3704,7 +3707,8 @@
             "candidateEpoch",
             "sourceCheckId",
             "sourceRevision",
-            "program"
+            "program",
+            "sourceEvidence"
           ],
           "additionalProperties": false
         },
@@ -3737,6 +3741,32 @@
             },
             "program": {
               "$ref": "#/$defs/recoveryProgram"
+            },
+            "sourceEvidence": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/recoverySourceEvidence"
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "original_creation",
+                          "legacy_empty_exception_D228"
+                        ]
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "phase": {
+                        "const": "activated"
+                      }
+                    }
+                  }
+                }
+              ]
             }
           },
           "required": [
@@ -3748,7 +3778,8 @@
             "candidateEpoch",
             "sourceCheckId",
             "sourceRevision",
-            "program"
+            "program",
+            "sourceEvidence"
           ],
           "additionalProperties": false
         }
@@ -3879,6 +3910,16 @@
             "legacy_empty_exception_D228",
             "deferred_ios"
           ]
+        },
+        "nativeIntake": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nativeIntakeReadSet"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -3893,7 +3934,8 @@
         "challenge",
         "recoveryConsumerOwner",
         "sourceCheckId",
-        "origin"
+        "origin",
+        "nativeIntake"
       ],
       "additionalProperties": false,
       "allOf": [
@@ -4084,8 +4126,17 @@
               "anyOf": [
                 {
                   "type": "string",
-                  "minLength": 1,
-                  "maxLength": 256
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "existingPublicKeyJwk": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/existingPublicKeyJwk"
                 },
                 {
                   "type": "null"
@@ -4100,7 +4151,8 @@
             "scopeHash",
             "current",
             "keyState",
-            "existingKeyId"
+            "existingKeyId",
+            "existingPublicKeyJwk"
           ],
           "additionalProperties": false,
           "allOf": [
@@ -4115,6 +4167,9 @@
               "then": {
                 "properties": {
                   "existingKeyId": {
+                    "type": "null"
+                  },
+                  "existingPublicKeyJwk": {
                     "type": "null"
                   }
                 }
@@ -4132,8 +4187,10 @@
                 "properties": {
                   "existingKeyId": {
                     "type": "string",
-                    "minLength": 1,
-                    "maxLength": 256
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "existingPublicKeyJwk": {
+                    "$ref": "#/$defs/existingPublicKeyJwk"
                   }
                 }
               }
@@ -4169,8 +4226,17 @@
               "anyOf": [
                 {
                   "type": "string",
-                  "minLength": 1,
-                  "maxLength": 256
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "existingPublicKeyJwk": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/existingPublicKeyJwk"
                 },
                 {
                   "type": "null"
@@ -4185,7 +4251,8 @@
             "scopeHash",
             "current",
             "keyState",
-            "existingKeyId"
+            "existingKeyId",
+            "existingPublicKeyJwk"
           ],
           "additionalProperties": false,
           "allOf": [
@@ -4200,6 +4267,9 @@
               "then": {
                 "properties": {
                   "existingKeyId": {
+                    "type": "null"
+                  },
+                  "existingPublicKeyJwk": {
                     "type": "null"
                   }
                 }
@@ -4217,8 +4287,10 @@
                 "properties": {
                   "existingKeyId": {
                     "type": "string",
-                    "minLength": 1,
-                    "maxLength": 256
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "existingPublicKeyJwk": {
+                    "$ref": "#/$defs/existingPublicKeyJwk"
                   }
                 }
               }
@@ -4377,6 +4449,383 @@
           }
         }
       ]
+    },
+    "intakeReadSet": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "reads": {
+          "type": "object",
+          "properties": {
+            "canonicalUuid": {
+              "enum": [
+                "present",
+                "absent",
+                "unreadable",
+                "malformed"
+              ]
+            },
+            "personalAccountChangePhase": {
+              "enum": [
+                "present",
+                "absent",
+                "unreadable",
+                "malformed"
+              ]
+            },
+            "personalAccountChangePending": {
+              "enum": [
+                "present",
+                "absent",
+                "unreadable",
+                "malformed"
+              ]
+            },
+            "sharedJournal": {
+              "enum": [
+                "present",
+                "absent",
+                "unreadable",
+                "malformed"
+              ]
+            },
+            "sharedReceipt": {
+              "enum": [
+                "present",
+                "absent",
+                "unreadable",
+                "malformed"
+              ]
+            },
+            "sharedContext": {
+              "enum": [
+                "present",
+                "absent",
+                "unreadable",
+                "malformed"
+              ]
+            },
+            "sharedAuthAuthority": {
+              "enum": [
+                "present",
+                "absent",
+                "unreadable",
+                "malformed"
+              ]
+            },
+            "sharedAccessEvidence": {
+              "enum": [
+                "present",
+                "absent",
+                "unreadable",
+                "malformed"
+              ]
+            },
+            "exchangeHistory": {
+              "enum": [
+                "present",
+                "absent",
+                "unreadable",
+                "malformed"
+              ]
+            },
+            "recoveryHistory": {
+              "enum": [
+                "present",
+                "absent",
+                "unreadable",
+                "malformed"
+              ]
+            },
+            "creatorReceipt": {
+              "enum": [
+                "present",
+                "absent",
+                "unreadable",
+                "malformed"
+              ]
+            },
+            "activationTrace": {
+              "enum": [
+                "present",
+                "absent",
+                "unreadable",
+                "malformed"
+              ]
+            },
+            "currentGenerationTrace": {
+              "enum": [
+                "present",
+                "absent",
+                "unreadable",
+                "malformed"
+              ]
+            },
+            "nativeValidControlRow": {
+              "enum": [
+                "present",
+                "absent",
+                "unreadable",
+                "malformed"
+              ]
+            }
+          },
+          "required": [
+            "canonicalUuid",
+            "personalAccountChangePhase",
+            "personalAccountChangePending",
+            "sharedJournal",
+            "sharedReceipt",
+            "sharedContext",
+            "sharedAuthAuthority",
+            "sharedAccessEvidence",
+            "exchangeHistory",
+            "recoveryHistory",
+            "creatorReceipt",
+            "activationTrace",
+            "currentGenerationTrace",
+            "nativeValidControlRow"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "version",
+        "reads"
+      ],
+      "additionalProperties": false
+    },
+    "recoverySourceEvidence": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "verified_control_only"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "original_creation"
+            },
+            "creationOperationId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "creationScopeId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "dbUuid": {
+              "$ref": "#/$defs/uuid"
+            },
+            "phase": {
+              "enum": [
+                "published",
+                "activated"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "creationOperationId",
+            "creationScopeId",
+            "dbUuid",
+            "phase"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "legacy_empty_exception_D228"
+            },
+            "legacyIntakeId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "adoptionOperationId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "creationScopeId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "dbUuid": {
+              "$ref": "#/$defs/uuid"
+            },
+            "phase": {
+              "enum": [
+                "eligible_input",
+                "activated"
+              ]
+            },
+            "intakeReadSet": {
+              "$ref": "#/$defs/intakeReadSet"
+            },
+            "intakeRecordSha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          },
+          "required": [
+            "kind",
+            "legacyIntakeId",
+            "adoptionOperationId",
+            "creationScopeId",
+            "dbUuid",
+            "phase",
+            "intakeReadSet",
+            "intakeRecordSha256"
+          ],
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "properties": {
+                "intakeReadSet": {
+                  "properties": {
+                    "reads": {
+                      "properties": {
+                        "canonicalUuid": {
+                          "const": "absent"
+                        },
+                        "personalAccountChangePhase": {
+                          "const": "absent"
+                        },
+                        "personalAccountChangePending": {
+                          "const": "absent"
+                        },
+                        "sharedJournal": {
+                          "const": "absent"
+                        },
+                        "sharedReceipt": {
+                          "const": "absent"
+                        },
+                        "sharedContext": {
+                          "const": "absent"
+                        },
+                        "sharedAuthAuthority": {
+                          "const": "absent"
+                        },
+                        "sharedAccessEvidence": {
+                          "const": "absent"
+                        },
+                        "exchangeHistory": {
+                          "const": "absent"
+                        },
+                        "recoveryHistory": {
+                          "const": "absent"
+                        },
+                        "creatorReceipt": {
+                          "const": "absent"
+                        },
+                        "activationTrace": {
+                          "const": "absent"
+                        },
+                        "currentGenerationTrace": {
+                          "const": "absent"
+                        },
+                        "nativeValidControlRow": {
+                          "const": "absent"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "existingPublicKeyJwk": {
+      "type": "object",
+      "properties": {
+        "kty": {
+          "const": "EC"
+        },
+        "crv": {
+          "const": "P-256"
+        },
+        "x": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{43}$"
+        },
+        "y": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{43}$"
+        }
+      },
+      "required": [
+        "kty",
+        "crv",
+        "x",
+        "y"
+      ],
+      "additionalProperties": false
+    },
+    "nativeIntakeReadSet": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "reads": {
+          "type": "object",
+          "properties": {
+            "nativeValidControlRow": {
+              "enum": [
+                "present",
+                "absent",
+                "unreadable",
+                "malformed"
+              ]
+            },
+            "creatorReceipt": {
+              "enum": [
+                "present",
+                "absent",
+                "unreadable",
+                "malformed"
+              ]
+            },
+            "activationTrace": {
+              "enum": [
+                "present",
+                "absent",
+                "unreadable",
+                "malformed"
+              ]
+            },
+            "currentGenerationTrace": {
+              "enum": [
+                "present",
+                "absent",
+                "unreadable",
+                "malformed"
+              ]
+            }
+          },
+          "required": [
+            "nativeValidControlRow",
+            "creatorReceipt",
+            "activationTrace",
+            "currentGenerationTrace"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "version",
+        "reads"
+      ],
+      "additionalProperties": false
     }
   },
   "oneOf": [
@@ -4793,7 +5242,7 @@
     "dbResetComplete"
   ],
   "x-unexpandedCommonHelpersRule": "existing safety primitives remain; no new caller/scheduler/extension is created to justify them; remove dead wrappers after caller audit",
-  "contractRevision": "optlink-4",
+  "contractRevision": "optlink-4.3",
   "x-workerLifecycle": {
     "channel": "com.fentanest.mysafetyreport/community_work",
     "ready": {
@@ -5229,7 +5678,7 @@
       "caseId": 45
     }
   },
-  "x-reviewStatus": "FROZEN_SELECTED_PROFILES",
+  "x-reviewStatus": "FROZEN_Q1_SOURCE_COVERAGE",
   "x-recoveryLifecycle": {
     "method": "recoverControl",
     "status": "FROZEN",
@@ -5959,7 +6408,9 @@
         "policy",
         "origin",
         "outcome",
-        "reason"
+        "reason",
+        "source",
+        "readStatus"
       ],
       "policy": "legacy_empty_first_binding_D228",
       "stages": [
@@ -5967,7 +6418,30 @@
         "approved",
         "blocked"
       ],
-      "forbidden": "no account/token/phone/UUID/path/body/digest or other identifying values; unknown optional values omitted"
+      "forbidden": "no account/token/phone/UUID/path/body/digest or other identifying values; unknown optional values omitted",
+      "sourceEnum": [
+        "canonicalUuid",
+        "personalAccountChangePhase",
+        "personalAccountChangePending",
+        "sharedJournal",
+        "sharedReceipt",
+        "sharedContext",
+        "sharedAuthAuthority",
+        "sharedAccessEvidence",
+        "exchangeHistory",
+        "recoveryHistory",
+        "creatorReceipt",
+        "activationTrace",
+        "currentGenerationTrace",
+        "nativeValidControlRow"
+      ],
+      "readStatusEnum": [
+        "present",
+        "absent",
+        "unreadable",
+        "malformed"
+      ],
+      "emission": "only necessary fixed blocked source/status enum; never bulk detailed vector or arbitrary string/JSON"
     },
     "guarantee": "user accepted that fully lost prior obligations cannot be reconstructed; this is an explicit first-binding policy exception, not verified control-only recovery"
   },
@@ -5975,13 +6449,674 @@
     "baseCommit": "1a92ac902148015dcbf0c17aa4a05c52576b6b8b",
     "newDefinitionNames": [
       "args_recoverControl",
+      "existingPublicKeyJwk",
+      "intakeReadSet",
+      "nativeIntakeReadSet",
       "recoveryProgram",
       "recoveryReply",
       "recoveryRpc",
-      "recoverySequenceReply"
+      "recoverySequenceReply",
+      "recoverySourceEvidence"
     ],
     "oldDefinitionsSha256": "5d91c37fe1ad7b57c469910b17e858c5329b6258c0965f51e51d1687485af408",
     "oldWireExamplesSha256": "8756a63a3c324fc6765d6257156777fd00bba2f1f8273aeaef9297721a7e5b4b",
     "original45Sha256": "fce84b006e44e34c8244925458d3bb0e1d3415b6b0589cd091f45f6b99adf1c1"
+  },
+  "x-sourceEvidenceRules": {
+    "authority": "OWNER actual strict local evidence -> CONTROL private verifier/encoder; native does not read OWNER creation journals or inspect Dart heap",
+    "required": "both source notices require sourceEvidence;3386e34d missing field never implicitly accepted",
+    "readSetVersion": 1,
+    "readKeys": [
+      "canonicalUuid",
+      "personalAccountChangePhase",
+      "personalAccountChangePending",
+      "sharedJournal",
+      "sharedReceipt",
+      "sharedContext",
+      "sharedAuthAuthority",
+      "sharedAccessEvidence",
+      "exchangeHistory",
+      "recoveryHistory",
+      "creatorReceipt",
+      "activationTrace",
+      "currentGenerationTrace",
+      "nativeValidControlRow"
+    ],
+    "nativeLegacyApproval": "all fixed reads absent, no missing/extra key, known version, no unreadable/malformed/present; own inventory cross-check independently",
+    "record": "persist original intake identity and initial read vector before sourceVerified in original local intake record; bind record SHA, full notice digest, native journal/candidate lineage",
+    "recordDigest": "SHA256 canonical control JSON {formatVersion:1,recoveryId,candidateEpoch,legacyIntakeId,adoptionOperationId,creationScopeId,dbUuid,intakeReadSet}; phase/checkId/revision excluded so original intake stays immutable",
+    "replay": "same checkId+same entire payload returns original result; changed evidence rejects; phase progresses only under newly issued next checkId",
+    "pendingResolved": "kind/intake/op/scope/D/original vector/digest immutable; phase activated and actual same-adoption expected current transitions only; current D/receipt/activation may be present from that adoption, never rewrite initial reads",
+    "diagnostics": "D229 closed policy/origin/stage/outcome/reason and fixed source/status enums only; detailed vector/UUID/path/digest stays authoritative local journal, never SR_U2",
+    "nativeReplyFacts": "observe returns immutable nativeIntake snapshot (or null while no original inspection is ready); source uses it, never guesses native read status. Owner/native creator/current evidence combines conservatively: any present/failure excludes legacy. Native rechecks against stored ORIGINAL facts, not own later candidate/adoption effects.",
+    "coverage": {
+      "coverageRevision": 1,
+      "wireVersion": 1,
+      "wireKeyCount": 14,
+      "catalogFile": "intake-source-coverage.json",
+      "catalogSha256": "608dde6d6b2437d5476ce832f2c727cf0ce385c4ef42b32f1b57a43d47527aa9",
+      "byReadKey": {
+        "canonicalUuid": [
+          {
+            "id": "sql.uuid",
+            "locator": "community.meta:db_incarnation"
+          }
+        ],
+        "personalAccountChangePhase": [
+          {
+            "id": "personal.phase",
+            "locator": "personal.sync_meta:official_account_change_phase_v1"
+          },
+          {
+            "id": "personal.restart",
+            "locator": "personal.sync_meta:official_account_restart_required"
+          }
+        ],
+        "personalAccountChangePending": [
+          {
+            "id": "personal.pending",
+            "locator": "personal.sync_meta:official_account_change_pending"
+          },
+          {
+            "id": "meta.shared_change",
+            "locator": "community.meta:official_account_change_shared_scope_v1"
+          }
+        ],
+        "sharedJournal": [
+          {
+            "id": "sql.source_journal",
+            "locator": "community.sql:source_journal"
+          },
+          {
+            "id": "sql.outbox",
+            "locator": "community.sql:outbox"
+          },
+          {
+            "id": "sql.report_latest",
+            "locator": "community.sql:report_latest"
+          },
+          {
+            "id": "sql.report_latest_staging",
+            "locator": "community.sql:report_latest_staging"
+          },
+          {
+            "id": "sql.detail_status",
+            "locator": "community.sql:detail_status"
+          },
+          {
+            "id": "sql.upload_runs",
+            "locator": "community.sql:upload_runs"
+          },
+          {
+            "id": "sql.schedule_runs",
+            "locator": "community.sql:schedule_runs"
+          },
+          {
+            "id": "sql.rebuild_jobs",
+            "locator": "community.sql:rebuild_jobs"
+          },
+          {
+            "id": "sql.rebuild_items",
+            "locator": "community.sql:rebuild_items"
+          },
+          {
+            "id": "sql.upload_control",
+            "locator": "community.sql:upload_control"
+          },
+          {
+            "id": "sql.raw_backfill_items",
+            "locator": "community.sql:raw_backfill_items"
+          },
+          {
+            "id": "sql.raw_backfill_supplements",
+            "locator": "community.sql:raw_backfill_supplements"
+          },
+          {
+            "id": "sql.raw_body_blobs",
+            "locator": "community.sql:raw_body_blobs"
+          },
+          {
+            "id": "sql.v3_batch_head",
+            "locator": "community.v3_client_state:batch:*,qbatch:*,superseded:*,renewal:*,head:* including quarantined/retired signed campaign bodies;ALL scopes"
+          },
+          {
+            "id": "sql.v3_queue",
+            "locator": "community.v3_source_queue:all rows/scopes"
+          },
+          {
+            "id": "sql.v3_cursor",
+            "locator": "community.v3_source_cursor:all scopes"
+          },
+          {
+            "id": "sql.legacy_outbox_disposition",
+            "locator": "community.sql:legacy_outbox_disposition;all old scopes"
+          },
+          {
+            "id": "sql.legacy_outbox_handoff",
+            "locator": "community.sql:legacy_outbox_handoff;all old scopes"
+          },
+          {
+            "id": "sql.legacy_outbox_handoff_items",
+            "locator": "community.sql:legacy_outbox_handoff_items;all old scopes"
+          },
+          {
+            "id": "sql.legacy_outbox_deferred_scan",
+            "locator": "community.sql:legacy_outbox_deferred_scan;all old scopes"
+          },
+          {
+            "id": "sql.legacy_outbox_scan",
+            "locator": "community.sql:legacy_outbox_scan;all old scopes"
+          },
+          {
+            "id": "meta.capture_processing",
+            "locator": "meta:raw_backfill,raw_backfill_retry,raw_login_manual,raw_login_pauses,offline_capture,ingest_status,raw_contract_scope,writer_reconnect_pending_v1,consent_catchup:*,ccm:*,v3_status:*,manifest_scope,fine_estimate_resend_*,rebuild_*"
+          }
+        ],
+        "sharedReceipt": [
+          {
+            "id": "sql.legacy_outbox_history",
+            "locator": "community.sql:legacy_outbox_history;all versions/scopes"
+          },
+          {
+            "id": "sql.legacy_outbox_resolution",
+            "locator": "community.sql:legacy_outbox_resolution;all versions/scopes"
+          },
+          {
+            "id": "sql.v3_ack_receipt",
+            "locator": "v3_client_state:ack:*,qack:*,late_ack:*,receipt:*,receipt_due:*,tracking:*,completion_ref:*;orphan references also included"
+          },
+          {
+            "id": "meta.receipts",
+            "locator": "community.meta:raw_receipt:*,deletion_pending:*"
+          }
+        ],
+        "sharedContext": [
+          {
+            "id": "sql.context",
+            "locator": "community.sql:context(all ids)"
+          },
+          {
+            "id": "secure.connection",
+            "locator": "secure:community_connection_v1"
+          }
+        ],
+        "sharedAuthAuthority": [
+          {
+            "id": "sql.auth_authority",
+            "locator": "community.sql:auth_authority"
+          },
+          {
+            "id": "sql.auth_preparation",
+            "locator": "community.sql:auth_transition_preparation"
+          }
+        ],
+        "sharedAccessEvidence": [
+          {
+            "id": "secure.consent_history",
+            "locator": "secure:community_consent_history_v1:* (all accounts)"
+          },
+          {
+            "id": "secure.session",
+            "locator": "secure:community_session_v1"
+          },
+          {
+            "id": "secure.pending_login",
+            "locator": "secure:community_pending_login_v1"
+          },
+          {
+            "id": "secure.consumed_callback",
+            "locator": "secure:community_consumed_callback_v1"
+          },
+          {
+            "id": "secure.attestation_pending",
+            "locator": "secure:community_v3_attestation_pending;raw SINGLE {scope,value} slot per key;all namespaces"
+          },
+          {
+            "id": "secure.upload_session",
+            "locator": "secure:community_v3_upload_session;raw SINGLE {scope,value} slot per key;all namespaces"
+          },
+          {
+            "id": "secure.session_wait",
+            "locator": "secure:community_v3_session_wait_*;raw SINGLE {scope,value} slot per key;all namespaces"
+          },
+          {
+            "id": "secure.session_rejected",
+            "locator": "secure:community_v3_session_rejected_*;raw SINGLE {scope,value} slot per key;all namespaces"
+          },
+          {
+            "id": "prefs.shared_access",
+            "locator": "prefs:community_gate_cache_v1,community_processing_identity_v1,community_access_revision_v1,community_server_consent_lock,community_client_account_lock_v1,communityOwnerQuarantined"
+          },
+          {
+            "id": "meta.access",
+            "locator": "meta:access_explicit_denial_v1,access_denial_revision_v1,revoke_pending,work_generation,source_generation,sharing_capture_origin_v1"
+          },
+          {
+            "id": "meta.progress",
+            "locator": "meta:progress_report.last,progress_report.maintenance,progress_report.result,client_notice"
+          }
+        ],
+        "exchangeHistory": [
+          {
+            "id": "file.exchange",
+            "locator": "personal DB .exchange.json/.tmp,.exchange-good-*,.exchange-recovery*;owner account-change referenced recovery artifacts"
+          },
+          {
+            "id": "meta.dataset_exchange",
+            "locator": "community.meta:dataset_history,next_revision;personal sync_meta:pc_import_current:*,legacy_reset,change receipts/witnesses"
+          }
+        ],
+        "recoveryHistory": [
+          {
+            "id": "sql.shared_leases",
+            "locator": "community.sql:leases"
+          },
+          {
+            "id": "sql.retired_campaign",
+            "locator": "supported old campaign_runs/attempts/attempt_items/attempt_source/campaign_reconcile_rec;old control-feature SQL/state"
+          },
+          {
+            "id": "sql.v3_remaining",
+            "locator": "v3_client_state:ALL keys not assigned batch/head/ACK/receipt/tracking groups;all scopes"
+          },
+          {
+            "id": "inventory.unclassified",
+            "locator": "whole community SQL catalog/meta + secure community_* remaining keys (OWNER namespaces only)"
+          }
+        ],
+        "creatorReceipt": [
+          {
+            "id": "owner.creation",
+            "locator": "OWNER community SQL meta creation_receipt/control_creation_v1 and no-backup creation-scope/journal/sidecars/stage"
+          },
+          {
+            "id": "native.creation",
+            "locator": "native control first-creation/publication/recovery lineage markers in native namespace"
+          }
+        ],
+        "activationTrace": [
+          {
+            "id": "file.control_history",
+            "locator": "native control original family/quarantine manifests/.new/.bak/.complete/intake/recovery journal and stage histories"
+          },
+          {
+            "id": "owner.activation",
+            "locator": "OWNER SQL/external activation receipts and immutable native-generation link"
+          },
+          {
+            "id": "native.activation",
+            "locator": "native original activation/approved candidate/source approval lineage"
+          },
+          {
+            "id": "native.attestation_key",
+            "locator": "AndroidKeyStore community_attestation_ec_v1(+supported app storage namespace aliases)"
+          },
+          {
+            "id": "native.sequence_inventory",
+            "locator": "noBackup/community_attestation/sequence-* ALL scopes + .bak/.new/.creation.json*/.unacknowledged-*"
+          },
+          {
+            "id": "native.issuance_probe",
+            "locator": "files/attestation_spike.{config.json,outbox.json,result.json,token,hash};prefs attestation_spike/work_id"
+          },
+          {
+            "id": "native.shared_work",
+            "locator": "community_native_work prefs definition:*/schema:*/result/task rows/diagnostics_last_engine;known community-task WorkManager registrations"
+          },
+          {
+            "id": "native.shared_worklogs",
+            "locator": "work_logs/state.json(+bak/new),YYYY-MM-DD.jsonl:explicit sharing/attestation/task categories only"
+          },
+          {
+            "id": "native.original_control_rows",
+            "locator": "original control SQLite participant/permit/barrier/operation_receipt/request_head/request_stream/request_producer/intent/delivery/unit_retry/pending_outcome/evaluation_event BEFORE ProcessGone clearing"
+          },
+          {
+            "id": "native.unclassified",
+            "locator": "remaining original native control/attestation/shared-work namespaces; unknown files/aliases/unsupported remnants"
+          }
+        ],
+        "currentGenerationTrace": [
+          {
+            "id": "owner.current_generation",
+            "locator": "OWNER creation-scope/native config generation linked to THIS receipt version;restore/import lineage"
+          },
+          {
+            "id": "native.current_generation",
+            "locator": "native original creator/recovery/candidate version/epoch intake markers"
+          }
+        ],
+        "nativeValidControlRow": [
+          {
+            "id": "native.control_valid_row",
+            "locator": "original control main+committed WAL supported row1(snapshot for iOS)"
+          }
+        ]
+      },
+      "aggregation": {
+        "required": "every required subsource must be observed; absent only when every mandatory subsource successfully establishes neutral/absent",
+        "precedence": [
+          "malformed",
+          "unreadable",
+          "present",
+          "absent"
+        ],
+        "present": "any positive evidence yields present if no rejecting read error; positive is attempt/history/obligation,NOT proof of past native binding",
+        "unsupported": "map unsupported/unclassified residual to malformed/reject; never absent",
+        "enumeration": "read complete catalog/meta and secure namespace/native inventory before filtering; all old accounts/scopes,orphan refs included",
+        "unknown": "missing reader/partial page/readAll failure/unknown persisted namespace is rejection; never synthesize absent",
+        "ownEffects": "initial pre-side-effect input remains immutable; later original adoption markers excluded only by same op/id/expected transition; never blanket-ignore current-generation artifacts",
+        "audit": "before proof, persist coverageRevision1/catalog hash/source IDs+observed statuses beside immutable intake, bound to same intakeRecordSha256; no secrets/raw secure payloads in audit or diagnostics",
+        "compatibility": "wire14/version1 unchanged; no proof from an incomplete4.1 coverage audit; re-audit only provable original input snapshots under same intake or remain Fault"
+      },
+      "frozenEmptyRules": {
+        "allRead": "all-scope batch/qbatch/superseded/renewal/head including retired signed bodies;ACK/qack/late_ack/receipt/receipt_due/tracking/completion_ref including orphans;legacy handoff/event_bound/proof/history;queue/cursor plus raw secure pending/cache slots must be read coherently",
+        "secure": "each key is SINGLE raw {scope,value} slot,not map of scopes; other-scope slot is retained evidence;read2 raw slots outside SQL tx via private RecoveryFrozenSecureReadSet;pending request => nonempty remoteUnknown",
+        "reject": "unreadable/invalid/unsupported/remoteUnknown is NOT F0; counter damage cannot be hidden by empty queue;retained actual-scan unsigned cursor is attempt/history;neither unsigned nor absence of bound ref proves no use;empty schema/absent cursor alone is not complete F0 proof",
+        "verifier": "UPLOAD private hook exposes serverKeyId(UUID),sequenceScopeHash=v3Hash(session_id),original signingBytes/P1363/digest/refs;CONTROL Dart PRIVATE CONSUMER actually verifies JWK. UPLOAD hook does not perform crypto and native never compares server UUID to key fingerprint.",
+        "zero": "actual complete supported F0 permits no hypothetical past-key proof while other control-only authorities validate;D228 still reads key/counter inventory and excludes its traces",
+        "postRecovery": "recovered is local control recovery only,not upload permission;current server reject never authorizes frozen re-sign/new key_id replacement",
+        "publicJwk": "existing certificate EC/P256 parameters and valid point;current recovery/session only,SR_U2/external diagnostics0,unselected call0,ensureKey0",
+        "classification": "invalid/unsupported/unreadable => rejecting status;coherent remoteUnknown stays NONEMPTY and may be preserved only through full normal frozen-key/source validation,not F0 bypass;valid response cache is access history,not invented request absence"
+      },
+      "nativeReplyAggregation": {
+        "version": 1,
+        "wireKeys": [
+          "nativeValidControlRow",
+          "creatorReceipt",
+          "activationTrace",
+          "currentGenerationTrace"
+        ],
+        "rule": "each is native-namespace-only complete required-reader aggregate; activationTrace conservatively includes original native control/recovery rows,attestation key/counter/issuance/shared-work traces,NOT proof ever activated/bound;native detailed per-source audit stays local,OWNER combines its aggregate conservatively",
+        "byReadKey": {
+          "nativeValidControlRow": [
+            "native.control_valid_row"
+          ],
+          "creatorReceipt": [
+            "native.creation"
+          ],
+          "activationTrace": [
+            "file.control_history",
+            "native.activation",
+            "native.attestation_key",
+            "native.sequence_inventory",
+            "native.issuance_probe",
+            "native.shared_work",
+            "native.shared_worklogs",
+            "native.original_control_rows",
+            "native.unclassified"
+          ],
+          "currentGenerationTrace": [
+            "native.current_generation"
+          ]
+        }
+      },
+      "cursorAttemptRule": "Supported empty schema and an absent cursor are neutral. A retained cursor/sweep/classification row produced by an actual shared scan/capture is positive attempt/history even without signature, event_bound or ACK. A specific initialization-only sentinel may be neutral only when its actual pre-use producer and exact immutable shape are documented; unknown provenance/format rejects. Lack of a bound reference does not prove lack of prior shared use."
+    }
+  },
+  "x-publicationContract": {
+    "version": 1,
+    "strategy": "link_then_unlink",
+    "owner": "OWNER alone edits packages/app_file_storage; Kotlin consumes typed publish entry and phase writer",
+    "scope": "same-filesystem regular file, actual held process-owner or Exchange; no arbitrary public paths/UUID-as-owner",
+    "minSdk": 24,
+    "controlMinSdk": 28,
+    "raiseMinSdk": false,
+    "openBoundary": "all common open callers inspect owned publication journal before opening target; memory recovery gate alone insufficient",
+    "phases": [
+      "planned",
+      "target_durable",
+      "published"
+    ],
+    "stageBeforePlan": false,
+    "unlinkPrerequisite": "target_durable checked durable commit",
+    "directoryFsync": "target parent after link, stage parent after unlink; both where distinct",
+    "genericS1": "sr_storage.c checked_stat/check_leaf/sr_unlink nlink protections stay; only new original-owner primitive handles exact expected pair",
+    "fallback": "EEXIST requires same-op pair validation; EXDEV/EPERM/unsupported never replace/copy/delete",
+    "platforms": "storage creator bridge supports app API24-27 independently of control28; iOS/host capability checked before new-create side effects; existing open must not fail MissingPluginException",
+    "deviceFsSupport": "NOT_RUN; actual internal FS/SELinux/permission/fsync/same-volume testing required before device support claim",
+    "resumeMatrix": [
+      {
+        "phase": "planned",
+        "aliases": "stage_only",
+        "result": "verify original op/identity/hash/actual close then link; unbuilt stage only through original unpublished-creation rule"
+      },
+      {
+        "phase": "planned_or_target_durable_in_progress",
+        "aliases": "both_exact_same_inode_expected_pair",
+        "result": "verify op/content/only expected aliases; target-dir-fsync;commit target_durable;unlink only stage;stage-dir-fsync;commit published"
+      },
+      {
+        "phase": "target_durable_or_published",
+        "aliases": "target_only",
+        "result": "confirm original target/op;required directory sync;confirm published;normal published mutations not rejected by old stage hash"
+      },
+      {
+        "phase": "planned",
+        "aliases": "target_only",
+        "result": "REJECT unless checked interrupted journal restores actual original target_durable commit;never infer completion from target"
+      },
+      {
+        "phase": "target_durable_or_published",
+        "aliases": "stage_only",
+        "result": "REJECT;durable target disappeared;no repost"
+      },
+      {
+        "phase": "any",
+        "aliases": "different_inode_or_op_unexpected_alias_corrupt_or_neither",
+        "result": "REJECT no choose/overwrite/delete;only planned-before-any-stage proven may resume original creation"
+      }
+    ]
+  },
+  "x-frozenKeyVerification": {
+    "existingKeyId": "lowercase SHA256(UTF8(canonicalV3(existingPublicKeyJwk))); NOT SPKI SHA and NOT server UUID",
+    "serverKeyId": "frozen body.key_id is IssuedUploadSession server UUID;never compare to native fingerprint",
+    "nativeReader": "read existing P-256 certificate/public key without ensureKey or creating alias/counter; existing public JWK + its canonical fingerprint;final recheck stable key outside ledger lock",
+    "verifier": "CONTROL private source consumes UPLOAD pure frozen-signature inputs and actually verifies each retained frozen signature with returned existing JWK using ECDSA-P256/SHA256",
+    "bytes": "exact signingBytes(POST,/community-ingest-v3,body):omit signature and each events[].raw.body only;raw body size/SHA checked independently;body.key_id remains signed",
+    "signature": "strict base64url-no-padding 64-byte IEEE-P1363 r||s with0<r,s<P256.n;convert or use ECSignature;do not DER-decode P1363 or double-hash digest",
+    "scope": "verify sessionScopeHash=v3Hash(session_id), current counter>=maxFrozenSequence, requestDigest=SHA256(signingBytes), fingerprint=canonical JWK hash;server UUID not used as key identity",
+    "guarantee": "proves retained bytes verify under same public key presently readable from native;does not independently recover server UUID registry or prove current server authorization/receipt",
+    "failure": "missing/unreadable/rotated key, invalid bytes/signature/fingerprint/scope/counter => approval0 preserve frozen and source;no ensureKey/nextSequence/sign/POST/network/replace-key retry",
+    "emptyF": "no retained signed scope means no invented old-key proof is needed;absence never filled with0",
+    "privacy": "public JWK/fingerprint/signature/key UUID are identifying material;not diagnostic SR_U2 fields"
+  },
+  "x-stepExecutorSupplements": [
+    {
+      "id": "case29-native-step5",
+      "caseId": 29,
+      "action": "send_old_completion_from_new_session",
+      "executor": "native_only",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "requires": "actual source-A packet through native sessionB;CompletionMismatch/rootRecreated0;not case25 PASS copied"
+    },
+    {
+      "id": "case29-sealed-source",
+      "caseId": 29,
+      "executor": "dart_native",
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "requires": "steps1-4 actual source;local deny/cache old proof, new native completion call0/root recreate0"
+    },
+    {
+      "id": "case29-completion",
+      "caseId": 29,
+      "rule": "COMPLETE only both executor evidence matching contract revision and fixed source fingerprints;missing side INCOMPLETE,never skip/PASS"
+    }
+  ],
+  "x-runtimeSupplementsRequired": true,
+  "x-supplementActions": {
+    "qa_reject_incomplete_or_nonabsent_intake": {
+      "args": {
+        "const": {
+          "requiredSources": [
+            "canonicalUuid",
+            "personalAccountChangePhase",
+            "personalAccountChangePending",
+            "sharedJournal",
+            "sharedReceipt",
+            "sharedContext",
+            "sharedAuthAuthority",
+            "sharedAccessEvidence",
+            "exchangeHistory",
+            "recoveryHistory",
+            "creatorReceipt",
+            "activationTrace",
+            "currentGenerationTrace",
+            "nativeValidControlRow"
+          ],
+          "faults": [
+            "missing_key",
+            "extra_key",
+            "unknown_version",
+            "present",
+            "unreadable",
+            "malformed",
+            "current_receipt",
+            "intake_swap",
+            "missing_sourceEvidence",
+            "wrong_record_digest",
+            "native_intake_conflict"
+          ]
+        }
+      }
+    },
+    "qa_replay_original_source_evidence": {
+      "args": {
+        "const": {
+          "notices": [
+            "sourceVerified",
+            "pendingResolved"
+          ]
+        }
+      }
+    },
+    "qa_source_read_failure_never_mints_proof": {
+      "args": {
+        "const": {
+          "failures": [
+            "reader_exception",
+            "malformed",
+            "close_failed",
+            "validator_not_run"
+          ]
+        }
+      }
+    },
+    "qa_same_adoption_expected_positive_transition": {
+      "args": {
+        "const": {}
+      }
+    },
+    "qa_publish_phase_alias_matrix": {
+      "args": {
+        "const": {
+          "allowed": [
+            "stage_only_planned",
+            "same_inode_pair_planned",
+            "same_inode_pair_target_durable",
+            "target_only_target_durable",
+            "target_only_published"
+          ],
+          "rejected": [
+            "target_only_planned_no_durable_commit",
+            "stage_only_target_durable",
+            "stage_only_published",
+            "different_inode",
+            "different_op",
+            "unexpected_alias",
+            "both_missing_except_proven_precreate"
+          ]
+        }
+      }
+    },
+    "qa_publication_fault_and_common_open_matrix": {
+      "args": {
+        "const": {
+          "cuts": [
+            "link_before_after",
+            "target_dir_fsync_before_after",
+            "target_durable_commit_before_after",
+            "unlink_before_after",
+            "stage_dir_fsync_before_after",
+            "published_commit_before_after"
+          ],
+          "faults": [
+            "EEXIST",
+            "EXDEV",
+            "EPERM",
+            "unsupported",
+            "symlink",
+            "owner_lost",
+            "restore_race",
+            "two_open_race",
+            "actual_close_failed"
+          ]
+        }
+      }
+    },
+    "qa_creator_platform_capability_matrix": {
+      "args": {
+        "const": {
+          "platforms": [
+            "android_api24_27",
+            "android_api28_plus",
+            "ios_existing_open",
+            "host_existing_open"
+          ]
+        }
+      }
+    },
+    "qa_sealed_old_completion_never_encodes_for_new_owner": {
+      "args": {
+        "const": {}
+      }
+    },
+    "qa_internal_release_all_affected_roots": {
+      "args": {
+        "const": {
+          "placements": [
+            "creating_root",
+            "other_affected_root",
+            "unclassified_root",
+            "proven_unrelated_root"
+          ]
+        }
+      }
+    },
+    "qa_verify_frozen_actual_signature_with_existing_jwk": {
+      "args": {
+        "const": {
+          "vectorsFile": "contracts/campaign-control-v2/frozen-key-vectors.json"
+        }
+      }
+    },
+    "qa_every_subsource_singleton_error_and_reader_omission": {
+      "args": {
+        "const": {
+          "catalogFile": "contracts/campaign-control-v2/intake-source-coverage.json",
+          "fixturesFile": "contracts/campaign-control-v2/intake-coverage-fixtures.json"
+        }
+      }
+    },
+    "qa_complete_F0_and_CONTROL_consumer_verification": {
+      "args": {
+        "const": {
+          "include": [
+            "qbatch",
+            "superseded",
+            "retired_campaign_signed",
+            "orphan_ack_receipt_tracking",
+            "legacy_handoff",
+            "secure_remoteUnknown"
+          ]
+        }
+      }
+    }
   }
 }
