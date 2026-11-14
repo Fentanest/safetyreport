@@ -16,6 +16,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/sharing/sharing_status.dart';
+import 'package:safetyreport/community/v3/normal_observation.dart'
+    show normalContributor;
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/standalone_api_service.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
@@ -306,6 +309,38 @@ void main() {
       await prefs.setString(AppPrefsKeys.standaloneUsername, account);
       final namespace = datasetKeyForOfficialId(account);
       final old = await store.localDatasetId();
+      // Rotation is a sharing operation. These retained baseline cases model
+      // a known same-grant phone; unselected phones do not rotate (D185/D212).
+      const owner = '33333333-3333-4333-8333-333333333333';
+      const grant = '66666666-6666-4666-8666-666666666666';
+      const connection = '55555555-5555-4555-8555-555555555555';
+      await prefs.setBool('sharing_selected_v1', true);
+      await store.setMeta('db_incarnation', 'full-resync-db');
+      await store.setContext({
+        'dataset_key': namespace,
+        'contributor_fingerprint': normalContributor(owner),
+        'consent_grant_id': grant,
+        'connection_id': connection,
+        'writer_epoch': 7,
+      });
+      await store.setMeta(
+        localCaptureOriginMetaKey,
+        jsonEncode({
+          'owner_id': owner,
+          'dataset_key': namespace,
+          'contributor_fingerprint': normalContributor(owner),
+          'grant_id': grant,
+          'connection_id': connection,
+          'writer_epoch': 7,
+          'local_dataset_id': old,
+          'db_incarnation': 'full-resync-db',
+          'revocation_revision': 0,
+        }),
+      );
+      final sharing = SharingStatusService(
+        store: store,
+        serverCheck: () async => SharingServerDecision.allowed,
+      );
       if (scenario != 'unfinished') {
         await store.db.insert('rebuild_jobs', {
           'run_id': 'previous-completion',
@@ -350,6 +385,7 @@ void main() {
       final result = await SyncEngine.start(
         fullSync: true,
         preserveDataset: scenario == 'preserve',
+        sharing: sharing,
       );
       expect(result.cancelled, scenario == 'stop');
       if (scenario != 'stop') {

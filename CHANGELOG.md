@@ -1,3 +1,9 @@
+## 2026-11-15 — headless pump·전체 회전·대기 재개 시험의 공유 주입
+
+- headless collector fixture에 같은 isolate의 실제 SharingStatusService·로컬 원 grant·DB 세션을 주입해 SQL 참가·detached HTTP·개인 저장 진행·seal 뒤 late SQL0 요구를 실행했다. 미배선/미선택 builder·timer0도 유지한다.
+- 수동 전체 동기화의 회전/기준선5경우를 이미 연동한 동일 grant fixture로 연결했다. 원 회전·중단·미완료·preserve 값 단언을 유지하며 미연동 폰의 회전0을 바꾸지 않는다.
+- 점검 대기 재개 시험도 실제 선택/공유 서비스를 controller에 연결해 hot loop0·다음시도≥60초를 유지했다. pump/inventory/참가/개인입장82건 및 점검6건 통과·변경3파일 분석0. 제품 코드 변경0.
+
 ## 2026-11-15 — capture 의도 시험의 원 grant 근거 연결
 
 - 옛 captureActive 값만 주던 세 실패 fixture를 D212의 실제 final-consent origin·owner 지문·DB/local·철회 revision과 LocalCaptureDraft에 연결했다. 공유 서버 확인을 capture에서 호출하면 시험이 실패한다.
