@@ -289,19 +289,6 @@ class CampaignSliceWiring {
   /// native 정본(status)의 bound DB identity로만 요청한다.
   static Future<void> requestEvaluationOnly() async {
     if (!available) return;
-    final client = CampaignControlClient(
-      invoker ?? methodChannelInvoker(),
-      newRequestId: newUuidV4,
-    );
-    try {
-      final st = await client.status();
-      final db = st.data['boundDbUuid'] as String?;
-      if (db == null) return;
-      await client.requestEvaluation(dbUuid: db, eventId: newUuidV4());
-    } on MissingPluginException {
-      return;
-    } on ControlError {
-      return;
-    }
+    await OwnershipBroker.engine.evaluationRequester(invoke: invoker).request();
   }
 }

@@ -14,6 +14,7 @@ import '../../diagnostics/runtime_diagnostics.dart';
 
 import 'control_types.dart';
 import 'control_v2_transport.dart';
+import 'control_evaluation.dart';
 
 enum OpKind { unit, driver, write, protected, bootstrap }
 
@@ -247,6 +248,12 @@ class OwnershipBroker {
   static void resetEngineForTest() => engine = OwnershipBroker();
 
   ControlV2Transport? _transport;
+  ControlEvaluationRequester? _evaluationRequester;
+
+  ControlEvaluationRequester evaluationRequester({ControlV2Invoker? invoke}) =>
+      _evaluationRequester ??= ControlEvaluationRequester(
+        controlTransport(invoke: invoke),
+      );
 
   /// Every client in this engine uses the same two lane queues and unresolved
   /// intent registry. NativeDispatcher shares the native arbiter, not this map.

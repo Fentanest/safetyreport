@@ -33,6 +33,7 @@ final class ControlV2TestNative {
   bool wrongUnassignedProof = false;
   String? resolveDisposition;
   int evaluations = 0;
+  String? boundDbUuid = v2Db;
   int bodies = 0;
   int _nonce = 10;
 
@@ -76,7 +77,7 @@ final class ControlV2TestNative {
         'engineId': v2Root,
         'rootId': v2Root,
         'generation': 1,
-        'boundDbUuid': v2Db,
+        'boundDbUuid': boundDbUuid,
         'resetState': 'Ready',
         'needsEvaluation': evaluations > 0,
         'evaluationReqSeq': evaluations,

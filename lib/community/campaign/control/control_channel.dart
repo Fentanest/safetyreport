@@ -512,11 +512,6 @@ class CampaignControlClient
         'observedDbUuid': observedDbUuid,
       });
 
-  Future<ControlReply> requestEvaluation({
-    required String dbUuid,
-    required String eventId,
-  }) => _call('requestEvaluation', {'dbUuid': dbUuid, 'eventId': eventId});
-
   Future<ControlReply> acquirePlanner(String handle) =>
       _call('acquirePlanner', {'handle': handle});
 

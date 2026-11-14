@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:safetyreport/community/campaign/control/control_v2_transport.dart';
+import 'package:safetyreport/community/campaign/control/control_evaluation.dart';
 
 import '../../support/control_v2_native_process.dart';
 
@@ -310,6 +311,21 @@ void main() {
       expect(denied['code'], 'IntentOwnerMismatch');
       expect((await transport.status())['evaluationReqSeq'], before);
       expect(count('operation_receipt'), 0);
+    },
+  );
+
+  test(
+    'real native wake source resumes its original uncertain evaluation',
+    () async {
+      await bind();
+      final before = (await transport.status())['evaluationReqSeq'] as int;
+      final source = ControlEvaluationRequester(transport);
+      host.dropReply = 'executeRequest';
+      await expectLater(source.request(), throwsStateError);
+      await source.request();
+      expect((await transport.status())['evaluationReqSeq'], before + 1);
+      expect(count('operation_receipt'), 0);
+      expect(transport.pendingCount, 0);
     },
   );
 }

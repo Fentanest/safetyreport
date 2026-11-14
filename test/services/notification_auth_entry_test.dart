@@ -156,7 +156,15 @@ void main() {
   test(
     'fresh token and normal rotation need no identity retirement or fabricated grant',
     () async {
+      final broker = OwnershipBroker.engine;
+      final v2 = broker.controlTransport();
       await runNotificationBackground();
+      expect(identical(OwnershipBroker.engine, broker), isTrue);
+      expect(
+        identical(OwnershipBroker.engine.controlTransport(), v2),
+        isTrue,
+        reason: 'entry registration must retain the engine-shared v2 broker',
+      );
       final auth = service('fresh');
       expect(
         (await auth.getAccessTokenResult()).status,
