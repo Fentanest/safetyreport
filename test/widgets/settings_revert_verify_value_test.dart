@@ -52,12 +52,37 @@ Future<void> _makeServerDb(String path, String name) async {
   await db.close();
 }
 
-Future<String> _reportName(WidgetTester tester) async =>
-    (await tester.runAsync(() async => (await (await LocalDbService.db).query(
+/// 시험 동안 한 번이라도 보인 화면 문구. 안내(스낵바)는 몇 초 뒤 사라지고 앞 안내 뒤에
+/// 줄을 서므로, 기다리는 루프마다 모은다.
+final _seen = <String>{};
+void _collectTexts(WidgetTester tester) {
+  for (final t in tester.widgetList<Text>(find.byType(Text))) {
+    final d = t.data;
+    if (d != null) _seen.add(d);
+  }
+}
+
+bool _sawText(String part) => _seen.any((d) => d.contains(part));
+
+/// 화면이 시작한 DB 교체가 있으면 먼저 끝나게 한 뒤 읽는다. 교체는 화면 영역(가짜 시간)에서
+/// 파일 잠금을 쥐므로, 화면을 그리지 않고 곧바로 DB를 열면 서로 기다려 시험이 멈춘다.
+/// (확인 결과를 무시하는 변이가 실제 교체를 시작해도 멈추지 않고 값으로 떨어지게 한다.)
+Future<String> _reportName(WidgetTester tester) async {
+  for (var i = 0; i < 100; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 20)),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    _collectTexts(tester);
+  }
+  return (await tester.runAsync(
+    () async => (await (await LocalDbService.db).query(
       'reports',
       where: 'ID = ?',
       whereArgs: ['s1'],
-    )).single['신고명'] as String))!;
+    )).single['신고명'] as String,
+  ))!;
+}
 
 /// 앱 지원 폴더(가져오기 준비 사본 자리)만 시험 폴더로 준다.
 class _Paths extends PathProviderPlatform {
@@ -186,8 +211,10 @@ void main() {
   }
 
   Future<void> confirmDialog(WidgetTester tester) async {
+    _seen.clear();
     await tester.tap(find.widgetWithText(FilledButton, '되돌리기'));
     for (var i = 0; i < 40; i++) {
+      _collectTexts(tester);
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 10)),
       );
@@ -217,9 +244,9 @@ void main() {
     );
     await confirmDialog(tester);
     expect(provider.refreshes, 0, reason: '취소면 되돌리기를 부르지 않는다');
-    expect(await _reportName(tester), 'B', reason: 'DB는 그대로다');
     // guard 제거 변이면 티켓 없이 진입해 거절 오류가 뜬다 — 진입 시도 자체가 없어야 한다.
-    expect(find.textContaining('되돌리지 못했어요'), findsNothing);
+    expect(await _reportName(tester), 'B', reason: 'DB는 그대로다');
+    expect(_sawText('되돌리지 못했어요'), isFalse);
   });
 
   testWidgets('failed verify performs no revert', (tester) async {
@@ -232,7 +259,7 @@ void main() {
     await confirmDialog(tester);
     expect(provider.refreshes, 0, reason: '실패면 되돌리기를 부르지 않는다');
     expect(await _reportName(tester), 'B', reason: 'DB는 그대로다');
-    expect(find.textContaining('되돌리지 못했어요'), findsNothing);
+    expect(_sawText('되돌리지 못했어요'), isFalse);
   });
 
   testWidgets('verified owner performs the revert once', (tester) async {
@@ -280,8 +307,10 @@ void main() {
       // 실제 I/O와 함께 가짜 시간도 보낸다(화면 작업의 타이머가 깨어나게).
       await tester.pump(const Duration(milliseconds: 100));
     }
+    _seen.clear();
     await tester.tap(find.widgetWithText(FilledButton, '복원 시작'));
     for (var i = 0; i < 60; i++) {
+      _collectTexts(tester);
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 10)),
       );
@@ -297,7 +326,7 @@ void main() {
     await tapRestore(tester);
     expect(provider.refreshes, 0, reason: '취소면 가져오기를 부르지 않는다');
     expect(await _reportName(tester), 'B', reason: 'DB는 그대로다');
-    expect(find.textContaining('DB를 복원하지 못했어요'), findsNothing);
+    expect(_sawText('DB를 복원하지 못했어요'), isFalse);
   });
 
   testWidgets('restore: failed verify imports nothing', (tester) async {
@@ -307,7 +336,7 @@ void main() {
     await tapRestore(tester);
     expect(provider.refreshes, 0, reason: '실패면 가져오기를 부르지 않는다');
     expect(await _reportName(tester), 'B');
-    expect(find.textContaining('DB를 복원하지 못했어요'), findsNothing);
+    expect(_sawText('DB를 복원하지 못했어요'), isFalse);
   });
 
   testWidgets('restore: retry after a cancel verifies again and imports once', (
