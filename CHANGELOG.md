@@ -1,8 +1,8 @@
-## 2026-11-14 — 재시작·복구 시험 13개의 실제 host 이전 (10개 이식·1개 폐지·2개 질의)
+## 2026-11-14 — 재시작·복구 시험 13개의 실제 host 이전 (13개 이식·1개 폐지·질의 0)
 
-- `authprod_restart_recovering`의 옛 v1 가짜 대역 의존을 실제 Kotlin v2 host·SQLite로 옮겼다. 재시작은 실제 OS 프로세스 교체 + Dart 엔진/인증 초기화로 만든다. 끝 의무는 원래 ticket(nonce·소비자·capability·seq) 그대로 재시도하고, 알 수 없는 답을 종료로 삼지 않는다.
+- `authprod_restart_recovering`의 옛 v1 가짜 대역 의존을 실제 Kotlin v2 host·SQLite로 옮겼다. 재시작은 실제 OS 프로세스 교체 + Dart 엔진/인증 초기화로 만든다. 끝 의무는 원래 ticket(nonce·소비자·capability·seq) 그대로 재시도하고, 알 수 없는 답을 종료로 삼지 않는다. 미확인 end 보류는 Dart 메모리에만 있어 전체 재시작은 새 broker(보류 0)로 시작하고, 끝내지 못한 일은 native가 회수한다.
 - D124 호출자 구분 시험은 폐지했다(슬라이스 실행 경로 제거·channel 줄 방출 호출자 0). 원문은 baseline `.reference`로 보존했다.
-- 프로세스 소실 뒤 자동 회복 단언 2건(옛 10·11번)과 외국 engine end 1건(옛 9번 일부)은 아직 계약 확정 전이라 단언하지 않고 총괄에 질의했다. 외국 소비자 end는 조용 성공이 아니라 명시 거절(`IntentOwnerMismatch`)임을 확인했다.
+- 외국 engine의 end는 명시 `Foreign` 거절이며 capability를 바꾸지 않는다(실제 두 세션 순차 바인딩으로 확인). malformed status 6종은 실제 응답 수신 뒤 전달 단계에서만 깨뜨려 각각 준비 유지를 확인한다.
 
 ## 2026-11-14 — 남는 인증 준비 시험의 typed 전송 이행
 

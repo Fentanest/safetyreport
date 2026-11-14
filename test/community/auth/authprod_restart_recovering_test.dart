@@ -500,4 +500,208 @@ void main() {
       expect(requests, 0);
     },
   );
+
+  test(
+    'restart_process_gone_recovers_with_fresh_bootstrap',
+    () async {
+      // A real unconfirmed end obligation, made by actual calls.
+      await appRestart();
+      control.failBusiness = 'bootstrapActualEnd';
+      control.failBeforeNative = 1;
+      registerM1fAuthProduct(openStore: () async => null);
+      await auth.load();
+      expect(auth.state.value.phase, CommunityAccountPhase.preparing);
+      expect(OwnershipBroker.engine.bootstrapCleanupPending, isTrue);
+      final oldNonce = control.noncesFor('bootstrapActualEnd').single;
+      final oldEpoch =
+          (await statusClient().status()).data['processEpoch'] as String;
+      final callsBeforeRestart = control.calls.length;
+
+      // The whole app restarts: the real OS process is replaced and the Dart
+      // broker/auth session starts fresh with zero pending. Nothing old is
+      // re-sent; the native side has already reclaimed the unfinished work.
+      await appRestart();
+      expect(OwnershipBroker.engine.pendingCleanups, isEmpty);
+      expect(OwnershipBroker.engine.bootstrapCleanupPending, isFalse);
+      final revived = await statusClient().status();
+      expect(revived.code, isNot('Ready'));
+      expect(revived.data['boundDbUuid'], AuthProductRestartFixture.dbUuid);
+      expect(revived.data['processEpoch'], isNot(oldEpoch));
+
+      // The new load bootstraps fresh and connects. The old ticket is never
+      // re-sent: every post-restart bootstrap RPC carries a new ticket.
+      registerM1fAuthProduct(openStore: () async => f.store);
+      await auth.load();
+      expect(auth.state.value.phase, CommunityAccountPhase.connected);
+      final ready = await statusClient().status();
+      expect(ready.code, 'Ready');
+      expect(ready.data['boundDbUuid'], AuthProductRestartFixture.dbUuid);
+      expect(OwnershipBroker.engine.pendingCleanups, isEmpty);
+      final freshNonces = {
+        for (final c in control.calls.skip(callsBeforeRestart))
+          if (c['nonce'] is String) c['nonce'] as String,
+      };
+      expect(freshNonces, isNot(contains(oldNonce)));
+      expect(
+        control.callsFor('executeRequest', 'bootstrapActualEnd'),
+        hasLength(1),
+        reason:
+            'only the pre-restart end was ever attempted; the native side had already reclaimed the rest',
+      );
+      expect(requests, 0);
+    },
+  );
+
+  test(
+    'restart_malformed_status_stays_pending_until_healthy',
+    () async {
+      await appRestart();
+      var opens = 0;
+      registerM1fAuthProduct(
+        openStore: () async {
+          opens++;
+          return f.store;
+        },
+      );
+      Map<String, Object?> dropEpochs(Map<String, Object?> real) {
+        final shaped = Map<String, Object?>.of(real)
+          ..remove('ledgerEpoch')
+          ..remove('processEpoch')
+          ..remove('rootId');
+        return shaped;
+      }
+
+      final malformed = <Map<String, Object?>? Function(Map<String, Object?>)>[
+        (real) => null, // lost reply
+        dropEpochs, // epochs missing
+        (real) => Map<String, Object?>.of(real)..['processEpoch'] = 7,
+        (real) => Map<String, Object?>.of(real)..['processEpoch'] = '',
+        (real) => Map<String, Object?>.of(real)
+          ..['processEpoch'] = 'not-a-uuid',
+        (real) => Map<String, Object?>.of(real)..['code'] = 'Bogus',
+      ];
+      for (final corrupt in malformed) {
+        control.statusReplies.add(corrupt);
+        await auth.load();
+        expect(
+          auth.state.value.phase,
+          CommunityAccountPhase.preparing,
+          reason: 'malformed status is not process-gone',
+        );
+      }
+      expect(
+        opens,
+        0,
+        reason: 'no new bootstrap DB I/O while status is unconfirmed',
+      );
+      expect(
+        control.callsFor('stageRequest', 'beginBootstrap'),
+        isEmpty,
+        reason: 'no bootstrap entered on malformed status',
+      );
+
+      // A healthy status proceeds and connects.
+      await auth.load();
+      expect(auth.state.value.phase, CommunityAccountPhase.connected);
+      expect((await statusClient().status()).code, 'Ready');
+      expect(OwnershipBroker.engine.pendingCleanups, isEmpty);
+      expect(requests, 0);
+    },
+  );
+
+  test(
+    'restart_foreign_engine_end_rejected_and_changes_nothing',
+    () async {
+      // A Recovering native with one held capability, made by actual calls.
+      await appRestart();
+      final attach = await statusClient().status();
+      expect(attach.code, isNot('Ready'));
+      final sessionA =
+          ((await control.hostCommand({'op': 'snapshot'}))['currentSession']
+              as Map)['sessionId'] as String;
+      final consumerA = controlV2NewNonce();
+
+      Future<String?> beginWith(
+        CampaignControlClient client,
+        String consumer,
+      ) async {
+        String? capability;
+        final intent = client.request(
+          method: 'beginBootstrap',
+          payload: const {},
+          consumerOwner: consumer,
+          consume: (request, reply) {
+            if (reply.code == 'Granted') {
+              capability = reply.data['capability'] as String?;
+            }
+            return ControlConsumption.observed;
+          },
+        );
+        final reply = await client.executeRequest(intent);
+        expect(reply.code, anyOf(['Granted', 'Busy']));
+        return reply.code == 'Granted' ? capability : null;
+      }
+
+      Future<String> endWith(
+        CampaignControlClient client,
+        String consumer,
+        String capability,
+      ) async {
+        final intent = client.request(
+          method: 'bootstrapActualEnd',
+          payload: {'capability': capability},
+          consumerOwner: consumer,
+          consume: (request, reply) => ControlConsumption.cleanupConfirmed,
+        );
+        return (await client.executeRequest(intent)).code;
+      }
+
+      final capA = await beginWith(statusClient(), consumerA);
+      expect(capA, isNotNull);
+
+      // A real second engine session. Its end of the owner's capability is
+      // rejected and changes nothing: the capability survives.
+      await control.hostCommand({'op': 'new_session', 'kind': 'engine'});
+      final foreign = CampaignControlClient(
+        control.invoke,
+        newRequestId: controlV2NewNonce,
+        broker: OwnershipBroker(),
+      );
+      final foreignEnd = foreign.request(
+        method: 'bootstrapActualEnd',
+        payload: {'capability': capA},
+        consumerOwner: controlV2NewNonce(),
+        consume: (request, reply) => ControlConsumption.cleanupConfirmed,
+      );
+      await expectLater(
+        foreign.executeRequest(foreignEnd),
+        throwsA(
+          predicate(
+            (e) => (e as dynamic).code == 'Foreign',
+            'a different engine cannot end the current capability',
+          ),
+        ),
+      );
+      expect(
+        await beginWith(foreign, controlV2NewNonce()),
+        isNull,
+        reason: 'the capability survived the foreign end',
+      );
+
+      // Back on the owning engine, the same-consumer end removes it.
+      await control.hostCommand({
+        'op': 'use_session',
+        'sessionId': sessionA,
+      });
+      expect(await endWith(statusClient(), consumerA, capA!), 'Ended');
+      final consumerB = controlV2NewNonce();
+      final capB = await beginWith(statusClient(), consumerB);
+      expect(
+        capB,
+        isNotNull,
+        reason: 'a new capability after the confirmed end',
+      );
+      expect(await endWith(statusClient(), consumerB, capB!), 'Ended');
+    },
+  );
 }

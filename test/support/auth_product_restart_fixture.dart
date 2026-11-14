@@ -50,7 +50,10 @@ final class AuthProductRestartFixture {
   int verifiedCalls = 0;
 
   /// Queued raw status replies (null = lost reply, maps may be malformed).
-  final statusReplies = <Object?>[];
+  /// Each entry is applied to the REAL host reply first: the host always runs,
+  /// then delivery corrupts the received reply. Fabricating a reply without
+  /// calling the host is prohibited.
+  final statusReplies = <Map<String, Object?>? Function(Map<String, Object?>)>[];
 
   /// Optional delay before a matching business executeRequest (overlap tests).
   Duration? delay;
@@ -75,15 +78,17 @@ final class AuthProductRestartFixture {
     }
     final nonce = _nonceOf(method, args);
     if (method == 'status' && statusReplies.isNotEmpty) {
-      final queued = statusReplies.removeAt(0);
+      final corrupt = statusReplies.removeAt(0);
+      final real = await _host.invoke(method, args);
+      final shaped = corrupt(real!.cast<String, Object?>());
       calls.add({
         'rpc': 'status',
         'business': null,
         'nonce': null,
         'seq': null,
-        'disposition': 'injected',
+        'disposition': shaped == null ? 'injected-loss' : 'injected-malformed',
       });
-      return queued as Map<Object?, Object?>?;
+      return shaped as Map<Object?, Object?>?;
     }
     if (failBeforeNative > 0 &&
         method == failRpc &&
@@ -268,6 +273,10 @@ final class AuthProductRestartFixture {
   }
 
   Future<void> dispose() => _host.close();
+
+  /// Direct host ops (new_session/use_session/snapshot) for session tests.
+  Future<Map<String, Object?>> hostCommand(Map<String, Object?> input) =>
+      _host.command(input);
 }
 
 /// Minimal JSON-lines adapter to the actual Kotlin host process. Owns its
