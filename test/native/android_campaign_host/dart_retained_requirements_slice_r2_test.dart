@@ -11,7 +11,6 @@ import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
 import 'package:safetyreport/community/auth/auth_control_sharing.dart';
 import 'package:safetyreport/community/campaign/control/control_channel.dart';
 import 'package:safetyreport/community/campaign/control/control_executor.dart';
-import 'package:safetyreport/community/campaign/control/control_types.dart';
 import 'package:safetyreport/community/campaign/control/control_v2_transport.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/community_store.dart';
@@ -948,45 +947,105 @@ void main() {
     },
   );
 
-  group('confirmClosed strictness (Busy is never success)', () {
-    test('only Closed confirms; everything else does not', () {
-      expect(confirmClosed(const Res('Closed', {})), isTrue);
-      for (final code in [
-        'Busy',
-        'Ended',
-        'Granted',
-        'Running',
-        'Released',
-        'Stopped',
-      ]) {
-        expect(
-          confirmClosed(Res(code, const {})),
-          isFalse,
-          reason: code,
-        );
-        expect(confirmEnded(Res(code, const {})), code == 'Ended');
-      }
-    });
-
-    test('retryConfirmed retries a throw and confirms only on Closed', () async {
-      var calls = 0;
-      final result = await retryConfirmed(() async {
-        calls++;
-        if (calls == 1) throw StateError('lost');
-        return const Res('Closed', {});
-      }, confirmClosed);
-      expect(result, isNull);
-      expect(calls, 2);
-    });
-
-    test('retryConfirmed never confirms Busy', () async {
-      var calls = 0;
-      final result = await retryConfirmed(() async {
-        calls++;
-        return const Res('Busy', {});
-      }, confirmClosed);
-      expect(result, 'unconfirmed:Busy');
-      expect(calls, 1);
-    });
-  });
+  test(
+    'releaseStop Busy is not released: barrier stays Held until the permit closes',
+    () async {
+      expect((await bootstrap()).status, ControlBootstrapStatus.ran);
+      final protection = M1fAuthProtection(client: client, broker: broker);
+      final consumer = controlV2NewNonce();
+      final grant = await protection.enterProtection(
+        _uuid,
+        AuthProtectionKind.communityPrepare,
+        consumer,
+      );
+      // An untracked second protection permit keeps the native barrier busy.
+      // Same barrier owner/generation/consumer so the native side accepts it.
+      // The tracked permit is closed first: only one protection permit can
+      // be open at a time.
+      var bodies = 0;
+      await protection.runActual(grant, () async {
+        bodies++;
+      });
+      await protection.actualProtectedEnd(grant);
+      String? rawPermit;
+      final begin = await client.execute(
+        client.request(
+          method: 'beginProtected',
+          payload: {
+            'barrierId': grant.barrierId,
+            'ownerId': grant.ownerId,
+            'generation': grant.barrierGeneration,
+            'dbUuid': _uuid,
+            'kind': 'community_prepare',
+          },
+          consumerOwner: consumer,
+          consume: (_, reply) {
+            if (reply.code == 'Granted') {
+              rawPermit = reply.data['permitId'] as String;
+            }
+            return ControlConsumption.observed;
+          },
+        ),
+      );
+      expect(begin.code, 'Granted');
+      expect(rawPermit, isNotNull);
+      final enterRaw = await client.execute(
+        client.request(
+          method: 'enterProtected',
+          payload: {'permitId': rawPermit!},
+          consumerOwner: consumer,
+          consume: (_, _) => ControlConsumption.observed,
+        ),
+      );
+      expect(enterRaw.code, 'InUse');
+      // The tracked permit is closed but the native barrier still sees the
+      // raw open permit: a real Busy, not a Dart-side refusal.
+      await expectLater(
+        protection.releaseBarrier(grant),
+        throwsA(
+          isA<AuthFenceWait>().having(
+            (e) => e.code,
+            'code',
+            'barrier_release_pending',
+          ),
+        ),
+      );
+      expect((await snapshotRows())['barrier'], 1);
+      // Same intent retried by _original: no fresh intent was minted.
+      expect(
+        businessByNonce.values.where((m) => m == 'releaseStop'),
+        hasLength(1),
+      );
+      expect(broker.pendingCleanups, isEmpty);
+      // Close the raw permit and record it the way the tracked close does, so
+      // the barrier version invalidates the stale Busy intent.
+      final barrierOp = broker.active(grant.barrierId);
+      expect(barrierOp, isNotNull);
+      final rawOp = broker.adoptReservation(
+        rawPermit!,
+        _uuid,
+        OpKind.protected,
+        parent: barrierOp,
+        consumerOwner: consumer,
+      );
+      expect(rawOp, isNotNull);
+      final closeRaw = await client.execute(
+        client.request(
+          method: 'closeProtected',
+          payload: {'permitId': rawPermit!},
+          consumerOwner: consumer,
+          consume: (_, _) => ControlConsumption.observed,
+        ),
+      );
+      expect(closeRaw.code, 'Closed');
+      broker.markClosed(rawOp!);
+      await protection.releaseBarrier(grant);
+      expect(bodies, 1);
+      final rows = await snapshotRows();
+      expect(rows['barrier'], 0);
+      expect(rows['permit'], 0);
+      expect(broker.pendingCleanups, isEmpty);
+      expect(client.transport.pendingCount, 0);
+    },
+  );
 }

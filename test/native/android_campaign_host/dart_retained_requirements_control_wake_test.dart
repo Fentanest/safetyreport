@@ -162,7 +162,7 @@ void main() {
     });
 
     test(
-      'an exclusive OS lock excludes a second live process; release re-admits',
+      'an exclusive OS lock excludes a second live process while held',
       () async {
         final lockPath = '${directory.path}/life.lock';
         final workdir = Directory.current.path;
