@@ -40,6 +40,17 @@ class ControlFaultProcessFixture {
             override fun getNoBackupFilesDir()=directory
         }
         installStorageHostIo();ShadowApplication.setProcessName(context.packageName)
+        if(System.getProperty("control.fault.mode")=="seed_manifest") {
+            com.fentanest.app_file_storage.NativeFileLocks.acquire(directory,"campaign_owner.lock").use {lock ->
+                com.fentanest.app_file_storage.NativeStorage.withIoFaultForTest({point,_ ->
+                    if(point=="quarantine_prepared") {
+                        output.writeText(obj("manifestPrepared" to true).toString())
+                        Runtime.getRuntime().halt(0) // existing production prepared-manifest crash, no move
+                    }
+                }) {com.fentanest.app_file_storage.NativeStorage.quarantineFiles(context,File(directory,"campaign_control_v1.db").path).quarantineForOwner(lock.stateProof())}
+            }
+            error("prepared manifest boundary was not reached")
+        }
         var writeOpens=0;var closeCuts=0;var unsafeMoves=0;var ownerCuts=0;var held:SQLiteDatabase?=null
         CampaignControl.afterOpenForTest={writeOpens++}
         CampaignControl.afterOwnerForTest=if(cut=="owner_loss")({
@@ -93,6 +104,20 @@ internal object ControlFaultProcessRunner {
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[28],manifest=Config.NONE)
 class ControlFaultActualProcessTest {
+    @Test fun actualIndependentRestartsPreserveAnExistingPreparedManifestAndOriginalFamily() {
+        val directory=java.nio.file.Files.createTempDirectory("control-manifest-cold-").toFile()
+        File(directory,"campaign_control_v1.db").writeText("original corrupt bytes with an interrupted prepared manifest")
+        try {
+            check(ControlFaultProcessRunner.invoke(directory,mode="seed_manifest").flag("manifestPrepared"))
+            fun files()=directory.walkTopDown().filter {it.isFile && it.name!="campaign_owner.lock"}.associate {it.relativeTo(directory).path to it.readBytes().toList()}
+            val before=files();check(before.keys.any {it.contains("quarantine") || it.contains("manifest")})
+            repeat(3) {
+                val facts=ControlFaultProcessRunner.invoke(directory)
+                check(facts.text("first")=="Fault" && facts.text("second")=="Fault" && facts.number("writeOpens")==0L)
+                check(files()==before)
+            }
+        }finally {directory.deleteRecursively()}
+    }
     @Test fun actualIndependentRestartPreservesCorruptBytesAndNeverCreatesAFreshControl() {
         val directory=java.nio.file.Files.createTempDirectory("control-fault-cold-").toFile()
         val file=File(directory,"campaign_control_v1.db");file.writeText("synthetic unsupported corrupt control")

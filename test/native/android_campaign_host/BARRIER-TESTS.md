@@ -42,6 +42,11 @@ fixtures, not authority verdicts. Extra intact subvariants cover WAL header/no W
 and existing WAL with uncheckpointed frames. Native never reconstructs from them.
 Main/existing WAL/independent authority/manifest bytes are pinned. Only a new empty
 WAL (0B) absent in the original and a new SHM (32768B) are permitted sidecars.
+The additional `ControlFaultActualProcessTest` constructs an existing prepared
+manifest through the original NativeStorage producer, halts that actual process at
+`quarantine_prepared`, then verifies the original family/manifest byte-for-byte in
+three independent startup processes. This is an interrupted-store fixture, not a
+new automatic control reconstruction path.
 
 | Case45 boundary | Runtime check in current safe-Fault branch | Optional reconstruction crash path |
 | --- | --- | --- |
