@@ -5,6 +5,40 @@ import 'metadata.dart';
 import 'persistence.dart';
 import 'wire.dart';
 
+/// Original receipt/content check, without discovery, replay, publication or
+/// promotion. Unknown is null, never a proof of non-receipt.
+Map<String, Object?>? validateBindingRecoveryReceipt(
+  Map<String, Object?> row, {
+  required String id,
+  required Map<String, Object?> event,
+}) {
+  if (row['event_id'] != id || row['attested'] is! bool) {
+    throw const FormatException('receipt_invalid');
+  }
+  if (row['state'] == 'unknown') {
+    if (row['receipt_id'] != null ||
+        row['content'] != null ||
+        row['attested'] != false) {
+      throw const FormatException('receipt_invalid');
+    }
+    return null;
+  }
+  final content = row['content'];
+  if (row['receipt_id'] is! String ||
+      !RegExp(
+        r'^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+      ).hasMatch(row['receipt_id'] as String) ||
+      content is! Map ||
+      content['source_report_key'] !=
+          v3SourceKey(event['source_report_id'] as String) ||
+      content['raw_sha256'] != (event['raw'] as Map)['sha256'] ||
+      content['supplement_sha256'] != event['supplement_sha256'] ||
+      content['content_revision'] != event['source_revision']) {
+    throw const FormatException('receipt_content_mismatch');
+  }
+  return row;
+}
+
 enum V3BindingDisposition { complete, received, notReceived, unresolved }
 
 class V3BindingRecoveryResult {
@@ -100,33 +134,8 @@ class V3BindingRecovery {
           .add(const Duration(minutes: 15))
           .millisecondsSinceEpoch,
     };
-    Map<String, Object?>? checkedReceipt(Map<String, Object?> row) {
-      if (row['event_id'] != id || row['attested'] is! bool) {
-        throw const FormatException('receipt_invalid');
-      }
-      if (row['state'] == 'unknown') {
-        if (row['receipt_id'] != null ||
-            row['content'] != null ||
-            row['attested'] != false) {
-          throw const FormatException('receipt_invalid');
-        }
-        return null;
-      }
-      final content = row['content'];
-      if (row['receipt_id'] is! String ||
-          !RegExp(
-            r'^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
-          ).hasMatch(row['receipt_id'] as String) ||
-          content is! Map ||
-          content['source_report_key'] !=
-              v3SourceKey(event['source_report_id'] as String) ||
-          content['raw_sha256'] != (event['raw'] as Map)['sha256'] ||
-          content['supplement_sha256'] != event['supplement_sha256'] ||
-          content['content_revision'] != event['source_revision']) {
-        throw const FormatException('receipt_content_mismatch');
-      }
-      return row;
-    }
+    Map<String, Object?>? checkedReceipt(Map<String, Object?> row) =>
+        validateBindingRecoveryReceipt(row, id: id, event: event);
 
     Future<Map<String, Object?>?> discover() async {
       await _fence();

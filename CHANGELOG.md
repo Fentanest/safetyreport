@@ -1,3 +1,8 @@
+## 2026-11-15 — 원 binding recovery receipt 검사 공유
+
+- 기존 C 복구의 receipt/event/content 검사 closure를 순수 함수로 추출했다. 정상 재조회·원 결과 확인과 readonly 원문 검사가 같은 함수를 사용하며 unknown을 미수신으로 바꾸지 않는다.
+- 기존 binding 경합·원문 보존·만료/unknown 구분10건 통과·분석0. 정상 receipt 검사 호출을 빼는 변이는 재시작 후 손상된 content 재검증 시험을 실패시켰다.
+
 ## 2026-11-15 — 원 quarantine barrier projection 읽기 공유
 
 - 기존 격리 intent의 source/content/binding/관측 revision/floor barrier를 만드는 순수 함수를 공개하고 정상 경로도 같은 함수를 사용한다. 격리 해제나 새 전송 허가를 만들지 않는다.
