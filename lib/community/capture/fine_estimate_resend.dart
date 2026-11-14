@@ -193,30 +193,34 @@ Future<int> resendFineEstimateIfNeeded({CommunityStore? store, String? projectNa
         while (true) {
           if (LocalDbService.closeRequested) return resent;
           await SyncOperationAdmission.checkOwnership();
-          // 같은 owner·같은 grant의 것만 본다(Astra §4). 값 대조는 전송 담당과
-          // 같은 helper로 후보 행마다 직접 한다(SQL ELSE 분기 없음).
+          // 같은 owner·같은 grant의 관측이 있는 신고만 본다(Astra §4).
+          // 값 대조는 전송 담당과 같은 helper로 증거 행마다 직접 한다.
+          // 최신 행(join)은 삭제 검사용, EXISTS는 같은 grant 행 존재용,
+          // helper는 그 증거 행의 값 대조용이다(빈 값은 false로 닫는다).
           final idRows = await s.db.rawQuery(
-            'SELECT l.source_report_id, l.local_dataset_id, j.dataset_key, j.contributor_fingerprint, j.consent_grant_id FROM report_latest l '
+            'SELECT l.source_report_id, l.local_dataset_id FROM report_latest l '
             'JOIN source_journal j ON j.event_id=l.event_id '
             "WHERE l.local_dataset_id=? AND l.source_report_id>? AND "
             "(j.blocked_reason IS NULL OR j.blocked_reason!='deleted_by_user') "
+            'AND EXISTS (SELECT 1 FROM source_journal e WHERE e.source_report_id=l.source_report_id AND e.local_dataset_id=l.local_dataset_id AND e.consent_grant_id=? AND e.contributor_fingerprint=? AND e.dataset_key=?) '
             'ORDER BY l.source_report_id LIMIT ?',
-            [datasetId, afterId, _batchSize],
+            [datasetId, afterId, grant, owner, dataset, _batchSize],
           );
           if (idRows.isEmpty) break;
           final batchIds = <String>[];
           for (final r in idRows) {
-            if (sameGrantObservationScope(
-              observation: {
-                'local_dataset_id': r['local_dataset_id'],
-                'dataset_key': r['dataset_key'],
-                'contributor_fingerprint': r['contributor_fingerprint'],
-                'consent_grant_id': r['consent_grant_id'],
-              },
-              localDatasetId: datasetId,
-              context: expectedContext,
-            )) {
-              batchIds.add(r['source_report_id'] as String);
+            final id = r['source_report_id'] as String;
+            final evidence = await s.db.rawQuery(
+              'SELECT local_dataset_id, dataset_key, contributor_fingerprint, consent_grant_id FROM source_journal WHERE source_report_id=? AND local_dataset_id=? AND consent_grant_id=? AND contributor_fingerprint=? AND dataset_key=? ORDER BY source_revision DESC LIMIT 1',
+              [id, datasetId, grant, owner, dataset],
+            );
+            if (evidence.isNotEmpty &&
+                sameGrantObservationScope(
+                  observation: evidence.first,
+                  localDatasetId: datasetId,
+                  context: expectedContext,
+                )) {
+              batchIds.add(id);
             }
           }
           if (batchIds.isEmpty) {

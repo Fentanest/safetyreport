@@ -4,6 +4,8 @@
 // 기존 시험·미배선 호출부 보존). 판정·읽기 실패는 실패로 닫는다(보충하지 않음).
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:async';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -455,6 +457,100 @@ void main() {
       );
       expect((await store.db.query('source_journal')).length, 1);
       expect(await store.db.query('outbox'), isEmpty);
+    });
+  });
+
+  group('wake result and static sharing lifecycle', () {
+    test('fresh isolate: wake has no entry and retry has no sharing', () async {
+      expect(
+        await Isolate.run(() => RawBackfillRuntime.wake()),
+        WakeResult.noEntry,
+      );
+      await expectLater(
+        Isolate.run(() => RawBackfillRuntime.retry()),
+        throwsA(isA<SharingUninstalled>()),
+      );
+    });
+
+    test('stored entry is replaced by the explicit argument', () async {
+      SharedPreferences.setMockInitialValues({'appMode': 'standalone'});
+      var verified = 0;
+      Future<bool> verify() async {
+        verified++;
+        return false;
+      }
+
+      await RawBackfillRuntime.run(
+        store: store,
+        verify: verify,
+        sharing: FakeBackfillSharing(active: true, mayQuery: true),
+      );
+      expect(verified, 1);
+      // 같은 호출에 다른 판정을 넘기면 보관된 것이 아니라 넘긴 것을 쓴다.
+      await RawBackfillRuntime.run(
+        store: store,
+        verify: verify,
+        sharing: FakeBackfillSharing(),
+      );
+      expect(verified, 1, reason: '비활성 판정이 보관된 활성을 덮어쓴다');
+      // 인자 없으면 보관된 것(비활성)을 쓴다.
+      expect(
+        await RawBackfillRuntime.run(store: store, verify: verify),
+        isNull,
+      );
+      expect(verified, 1);
+      // stop 뒤에는 보관도 없어 throw다.
+      RawBackfillRuntime.stop();
+      await expectLater(
+        RawBackfillRuntime.run(store: store, verify: verify),
+        throwsA(isA<SharingUninstalled>()),
+      );
+    });
+
+    test('wake after stop reserves nothing and reports uninstalled loudly', () async {
+      SharedPreferences.setMockInitialValues({'appMode': 'standalone'});
+      await RawBackfillRuntime.start(
+        store,
+        () async => false,
+        sharing: FakeBackfillSharing(active: true, mayQuery: true),
+      );
+      RawBackfillRuntime.stop();
+      Object? caught;
+      WakeResult? result;
+      await runZonedGuarded(
+        () async {
+          result = RawBackfillRuntime.wake();
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        },
+        (e, _) {
+          caught = e;
+        },
+      );
+      expect(result, WakeResult.scheduled);
+      expect(caught, isA<SharingUninstalled>());
+    });
+
+    test('wake schedules when an entry is stored', () async {
+      SharedPreferences.setMockInitialValues({'appMode': 'standalone'});
+      await RawBackfillRuntime.start(
+        store,
+        () async => false,
+        sharing: FakeBackfillSharing(active: true, mayQuery: true),
+      );
+      Object? caught;
+      WakeResult? result;
+      await runZonedGuarded(
+        () async {
+          result = RawBackfillRuntime.wake();
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        },
+        (e, _) {
+          caught = e;
+        },
+      );
+      expect(result, WakeResult.scheduled);
+      expect(caught, isNull);
+      RawBackfillRuntime.stop();
     });
   });
 

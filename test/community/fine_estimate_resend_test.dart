@@ -17,6 +17,8 @@ import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/services/fine_estimate.dart' as fine_estimate;
 import 'package:safetyreport/services/local_db_service.dart';
 
+import 'optlink_sharing_fake.dart';
+
 Report _report({
   required String id,
   required String fineInfo,
@@ -166,6 +168,20 @@ Future<void> _closeStore(CommunityStore store) async {
   } catch (_) {}
 }
 
+/// 같은 grant의 관측 근거를 주입한다(단언은 그대로 — 주입만으로 옛 동작을 되살린다).
+Future<FakeBackfillSharing> sharingFor(CommunityStore store) async =>
+    FakeBackfillSharing(
+      active: true,
+      mayQuery: true,
+      origin: originFor(
+        grant: '22222222-2222-4222-8222-222222222222',
+        owner: 'owner-1',
+        contributor: 'fp1',
+        dataset: 'ds1',
+        local: await store.localDatasetId(),
+      ),
+    );
+
 void main() {
   late Directory tempDbDir;
 
@@ -239,7 +255,7 @@ void main() {
         );
         final detail = await store.db.query('detail_status');
         final outbox = await store.db.query('outbox');
-        expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test'), 0);
+        expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test', sharing: await sharingFor(store)), 0);
         expect(
           await store.db.query('source_journal', orderBy: 'source_revision'),
           before,
@@ -277,7 +293,7 @@ void main() {
           'report_number': 'SPP-NEW-R1',
         });
         await store.db.update('report_latest', {'payload_sha256': sha});
-        expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test'), 1);
+        expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test', sharing: await sharingFor(store)), 1);
         final events = await store.db.query(
           'source_journal',
           orderBy: 'source_revision',
@@ -312,7 +328,7 @@ void main() {
         _entryValue,
       );
       final before = await store.db.query('source_journal');
-      expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test'), 0);
+      expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test', sharing: await sharingFor(store)), 0);
       expect(await store.db.query('source_journal'), before);
       expect(await store.db.query('outbox'), isEmpty);
     } finally {
@@ -348,7 +364,7 @@ void main() {
       });
       await store.setMeta('next_revision', '3');
       // report_latest/현 계정 이력은 예전 관측을 가리켜도 최신 revision을 읽는다.
-      expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test'), 0);
+      expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test', sharing: await sharingFor(store)), 0);
       expect((await store.db.query('source_journal')).length, 2);
       expect(await store.db.query('outbox'), isEmpty);
       await LocalDbService.upsertReport(
@@ -358,7 +374,7 @@ void main() {
       );
       await store.setMeta('fine_estimate_resend_done', 'old');
       await store.setMeta('fine_estimate_resend_cursor_version', 'old');
-      expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test'), 1);
+      expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test', sharing: await sharingFor(store)), 1);
       final events = await store.db.query(
         'source_journal',
         orderBy: 'source_revision',
@@ -416,14 +432,14 @@ void main() {
           'payload_sha256': sha,
         });
         await store.db.update('report_latest', {'payload_sha256': sha});
-        expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test'), 1);
+        expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test', sharing: await sharingFor(store)), 1);
         final events = await store.db.query(
           'source_journal',
           orderBy: 'source_revision',
         );
         payload.remove('fine_estimate');
         expect(jsonDecode(events.last['payload_json'] as String), payload);
-        expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test'), 0);
+        expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test', sharing: await sharingFor(store)), 0);
       } finally {
         await _closeStore(store);
       }
@@ -517,7 +533,7 @@ void main() {
       await store.db.update('source_journal', {
         'blocked_reason': 'deleted_by_user',
       });
-      expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test'), 0);
+      expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test', sharing: await sharingFor(store)), 0);
       expect((await store.db.query('source_journal')).length, 1);
       expect(await store.db.query('outbox'), isEmpty);
     } finally {
@@ -563,7 +579,7 @@ void main() {
         'sync-owner',
         const Duration(minutes: 10),
       );
-      expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test'), 0);
+      expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test', sharing: await sharingFor(store)), 0);
       expect(await store.meta('fine_estimate_resend_done'), isNull);
       await capture(
         {...await _observationInput('R1'), 'penalty_amount': '과태료: 200,000원'},
@@ -578,7 +594,7 @@ void main() {
         _entryValue,
       );
       await store.releaseLease('personal_sync', 'sync-owner');
-      expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test'), 0);
+      expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test', sharing: await sharingFor(store)), 0);
       final events = await store.db.query(
         'source_journal',
         orderBy: 'source_revision',
@@ -628,7 +644,7 @@ void main() {
           where: 'source_report_id=?', whereArgs: [id]);
       }
       await store.setMeta('fine_estimate_resend_done', '2026-10-12.1|$mobileParserVersion');
-      expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test'), 2);
+      expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test', sharing: await sharingFor(store)), 2);
       for (final id in ['M1', 'M2']) {
         final events = await store.db.query('source_journal',
           where: 'source_report_id=?', whereArgs: [id], orderBy: 'source_revision');
@@ -645,7 +661,7 @@ void main() {
         oldPayloads[id]!.remove('fine_estimate');
         expect(updated, oldPayloads[id], reason: '추정 외 원문은 보존한다');
       }
-      expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test'), 0);
+      expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test', sharing: await sharingFor(store)), 0);
     } finally {
       await _closeStore(store);
     }
@@ -689,7 +705,7 @@ void main() {
         'fine_estimate_resend_done',
         '${fine_estimate.ruleVersion}|mobile-parser-6',
       );
-      expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test'), 1);
+      expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test', sharing: await sharingFor(store)), 1);
       final events = await store.db.rawQuery(
         "SELECT * FROM source_journal WHERE source_report_id='T1' ORDER BY source_revision",
       );
@@ -700,7 +716,7 @@ void main() {
       expect(updated.containsKey('fine_estimate'), isFalse);
       old.remove('fine_estimate');
       expect(updated, old);
-      expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test'), 0);
+      expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test', sharing: await sharingFor(store)), 0);
       expect(
         (await _observationInput('T1'))['penalty_amount'],
         '과태료: 40,0000원',
@@ -717,7 +733,7 @@ void main() {
       await _seedOldJournal(store, 'R1', revision: 1);
       await _seedOldJournal(store, 'R2', revision: 2);
 
-      final resent = await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test');
+      final resent = await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test', sharing: await sharingFor(store));
       expect(resent, equals(1));
 
       final r1 = await store.db.rawQuery(
@@ -755,13 +771,13 @@ void main() {
       await seedReports();
       await _seedOldJournal(store, 'R1', revision: 1);
 
-      final first = await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test');
+      final first = await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test', sharing: await sharingFor(store));
       expect(first, equals(1));
       final afterFirst = await store.db.rawQuery(
         "SELECT COUNT(*) AS n FROM source_journal WHERE source_report_id='R1'",
       );
 
-      final second = await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test');
+      final second = await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test', sharing: await sharingFor(store));
       expect(second, equals(0));
       final afterSecond = await store.db.rawQuery(
         "SELECT COUNT(*) AS n FROM source_journal WHERE source_report_id='R1'",
@@ -791,7 +807,7 @@ void main() {
       await store.setMeta('fine_estimate_resend_cursor', 'R1');
       await store.setMeta('fine_estimate_resend_cursor_version', target);
 
-      final resent = await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test');
+      final resent = await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test', sharing: await sharingFor(store));
       expect(resent, equals(1), reason: 'R1 은 건너뛰고 R2 만 다시 보낸다');
       final r1 = await store.db.rawQuery(
         "SELECT COUNT(*) AS n FROM source_journal WHERE source_report_id='R1'",
@@ -815,7 +831,7 @@ void main() {
         '불법주정차신고',
       );
       await _seedOldJournal(store, 'P1', revision: 1);
-      expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test'), 1);
+      expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test', sharing: await sharingFor(store)), 1);
       final before = await store.db.query(
         'source_journal',
         orderBy: 'source_revision',
@@ -836,7 +852,7 @@ void main() {
         where: 'ID=?',
         whereArgs: ['P1'],
       );
-      final cap = await refreshFineEstimateFor('P1', store: store, projectNamespaceOverride: 'test');
+      final cap = await refreshFineEstimateFor('P1', store: store, projectNamespaceOverride: 'test', sharing: await sharingFor(store));
       expect(cap?.eventId, isNotNull);
       final events = await store.db.query(
         'source_journal',
@@ -852,10 +868,10 @@ void main() {
       expect((await store.db.query('outbox')).length, 2);
       // 같은 입력으로 다시 불러도 이벤트가 없다.
       expect(
-        (await refreshFineEstimateFor('P1', store: store, projectNamespaceOverride: 'test'))?.eventId,
+        (await refreshFineEstimateFor('P1', store: store, projectNamespaceOverride: 'test', sharing: await sharingFor(store)))?.eventId,
         isNull,
       );
-      expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test'), 0);
+      expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test', sharing: await sharingFor(store)), 0);
     } finally {
       await _closeStore(store);
     }
@@ -885,10 +901,10 @@ void main() {
         'source_mode': 'standalone',
       });
       expect(
-        (await refreshFineEstimateFor('P1', store: store, projectNamespaceOverride: 'test'))?.eventId,
+        (await refreshFineEstimateFor('P1', store: store, projectNamespaceOverride: 'test', sharing: await sharingFor(store)))?.eventId,
         isNull,
       );
-      expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test'), 0);
+      expect(await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test', sharing: await sharingFor(store)), 0);
       expect((await store.db.query('source_journal')).length, 1);
       expect(await store.db.query('outbox'), isEmpty);
     } finally {
@@ -902,7 +918,7 @@ void main() {
       await seedReports();
       await _seedOldJournal(store, 'R1', revision: 1);
 
-      final resent = await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test');
+      final resent = await resendFineEstimateIfNeeded(store: store, projectNamespaceOverride: 'test', sharing: await sharingFor(store));
       expect(resent, equals(1));
       final journal = await store.db.rawQuery(
         "SELECT * FROM source_journal WHERE source_report_id='R1' ORDER BY source_revision DESC LIMIT 1",
