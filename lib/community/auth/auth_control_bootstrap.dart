@@ -58,6 +58,7 @@ class AuthControlBootstrap {
     }
     final consumer = controlV2NewNonce();
     op.consumerOwner = consumer;
+    RuntimeDiagnostics.emit(RuntimeDiagEvent.bootstrap, RuntimeDiagStage.start);
     String? capability;
     ControlRequestIntent? endIntent;
     var fresh = false, abandoned = false, verified = false;
@@ -91,6 +92,8 @@ class AuthControlBootstrap {
         method: 'bootstrapActualEnd',
         payload: {'capability': capability},
         consumerOwner: consumer,
+        onCancelled: (_) =>
+            broker.markCleanupPending(op, 'bootstrap_end_cancelled'),
         consume: (_, reply) {
           if (reply.code == 'Ended') op.terminalConfirmed = true;
           return reply.code == 'Ended'
@@ -131,6 +134,10 @@ class AuthControlBootstrap {
         method: 'beginBootstrap',
         payload: {},
         consumerOwner: consumer,
+        onCancelled: (_) {
+          abandoned = true;
+          broker.trySuppress(op);
+        },
         consume: (request, reply) {
           op.allocationIntent = request;
           if (reply.code != 'Granted') return ControlConsumption.observed;
@@ -171,6 +178,12 @@ class AuthControlBootstrap {
       late String uuid;
       try {
         uuid = await broker.runRelatedActual(open);
+        RuntimeDiagnostics.emit(
+          RuntimeDiagEvent.bootstrap,
+          RuntimeDiagStage.observed,
+          code: 'db_local_verified',
+          db: uuid,
+        );
       } finally {
         await settleIo();
         session?.bootstrapIoEnded = true;
@@ -179,6 +192,8 @@ class AuthControlBootstrap {
         method: 'bootstrapDbVerified',
         payload: {'capability': capability, 'dbUuid': uuid},
         consumerOwner: consumer,
+        onCancelled: (_) =>
+            broker.markCleanupPending(op, 'bootstrap_verify_cancelled'),
         consume: (_, reply) {
           if (reply.code == 'Ready') verified = true;
           return ControlConsumption.cleanupConfirmed;
@@ -190,11 +205,23 @@ class AuthControlBootstrap {
         broker.markCleanupPending(op, 'bootstrap_not_verified');
         return result(ControlBootstrapStatus.waiting, 'Recovering');
       }
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.bootstrap,
+        RuntimeDiagStage.observed,
+        code: confirmed.code,
+        db: uuid,
+      );
       final live = await client.status();
       if (live.code != 'Ready' || live.data['boundDbUuid'] != uuid) {
         throw ControlError('Stale', 'bootstrap_db_changed');
       }
       broker.endBootstrapScope(op);
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.bootstrap,
+        RuntimeDiagStage.result,
+        code: 'BootstrapReady',
+        db: uuid,
+      );
       return result(ControlBootstrapStatus.ran, 'BootstrapReady');
     } catch (error) {
       RuntimeDiagnostics.emit(
@@ -208,6 +235,22 @@ class AuthControlBootstrap {
       session?.bootstrapIoEnded = true;
       // No response is not proof that native never allocated. Keep the original
       // request/consumer registered and let the next entrance resolve it.
+      if (capability == null && op.allocationIntent?.cancelled == true) {
+        broker.endBootstrapScope(op);
+        if (error is ControlError && error.code == 'InvalidTransition') {
+          final live = await client.status();
+          if (live.code == 'Ready' && live.data['boundDbUuid'] != null) {
+            return result(
+              ControlBootstrapStatus.waiting,
+              'bootstrap_ready_observed',
+            );
+          }
+        }
+        return result(
+          ControlBootstrapStatus.unavailable,
+          error is ControlError ? error.code : 'bootstrap_failed',
+        );
+      }
       if (capability == null &&
           op.allocationIntent != null &&
           !op.allocationIntent!.retired) {

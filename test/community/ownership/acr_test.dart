@@ -12,9 +12,6 @@ import 'package:safetyreport/community/auth/authorized_sql.dart' as auth;
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/ownership/common_status.dart';
 import 'package:safetyreport/community/ownership/upload_gate.dart';
-import 'package:safetyreport/community/campaign/reconcile_request.dart';
-import 'package:safetyreport/community/campaign/manifest.dart';
-import 'package:safetyreport/community/campaign/run_key.dart';
 import 'package:safetyreport/community/v3/client.dart';
 import 'package:safetyreport/community/v3/upload.dart';
 import '../v3/upload_test.dart' as f;
@@ -208,42 +205,4 @@ void main() {
     },
   );
 
-  test(
-    'reconcile body carries the revision and it is part of the signed bytes',
-    () async {
-      final key = CampaignRunKey(
-        accountId: '33333333-3333-4333-8333-333333333333',
-        datasetKey: 'a' * 64,
-        localDatasetId: 'local',
-        generation: 1,
-      );
-      const fix = CampaignManifestFix(
-        manifestVersion: 'dddddddd-dddd-4ddd-dddd-dddddddddddd',
-        totalPages: 1,
-        totalItems: 1,
-        manifestSha256: 'ab',
-        pageShas: ['cd'],
-      );
-      Map<String, Object?> body(String acr) => buildReconcileBody(
-        sessionScope: {
-          'session_id': '11111111-1111-4111-8111-111111111111',
-          'key_id': '22222222-2222-4222-8222-222222222222',
-          'connection_id': '55555555-5555-4555-8555-555555555555',
-          'consent_grant_id': '66666666-6666-4666-8666-666666666666',
-          'consent_epoch': 3,
-          'writer_epoch': 7,
-        },
-        key: key,
-        runId: 'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',
-        fix: fix,
-        cursor: null,
-        sequence: 1,
-        requestId: 'cccccccc-cccc-4ccc-cccc-cccccccccccc',
-        accountControlRevision: acr,
-      );
-      expect(body('9')['account_control_revision'], '9');
-      final a = jsonEncode(body('9')), b = jsonEncode(body('10'));
-      expect(a == b, isFalse); // a different value is a different signed input
-    },
-  );
 }

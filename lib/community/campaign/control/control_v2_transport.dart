@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter/services.dart';
 
 import 'control_v2_codec.dart';
+import '../../diagnostics/runtime_diagnostics.dart';
 import 'ownership.dart'
     show OwnedScopeCompletionProof, OriginalDbObservationPermit;
 
@@ -118,9 +119,11 @@ final class ControlRequestIntent {
   bool _consumedNative = false;
   ControlConsumption? _consumption;
   ControlV2Result? _result;
+  ControlV2NativeError? _rejection;
 
   String get method => command['businessMethod'] as String;
   bool get retired => _retired;
+  bool get cancelled => _retired && _consumption != null && _result == null;
   int? get sequence => _handle?['seq'] as int?;
   String? get requestId => _handle?['requestId'] as String?;
   // Avoid capability/ticket disclosure via toString or diagnostics.
@@ -163,6 +166,11 @@ final class ControlV2Transport {
       _controlAttempted = false;
   final Set<Future<void>> _activeCalls = {};
   int get activeCallCount => _activeCalls.length;
+
+  /// Snapshot of the immutable original local intents, never reconstructed IDs.
+  /// Exposes no capability/handle or reducer and confers no new execution grant.
+  List<ControlRequestIntent> get pendingIntents =>
+      List.unmodifiable(_pending.values);
   bool get controlAttempted => _controlAttempted;
   void sealCompletion() {
     _completionSealed = true;
@@ -356,41 +364,65 @@ final class ControlV2Transport {
     if (intent._cancel == null) {
       throw const ControlV2ProtocolError('cancellation_consumer_required');
     }
-    return _serial(intent, () async {
-      if (intent._retired) return intent._result?._replay();
-      if (intent._consumption != null) {
-        await _consumeAndAck(intent);
-        return intent._result?._replay();
-      }
-      final current = _pending[intent.lane];
-      if (current != null && !identical(current, intent)) {
-        throw const ControlV2Wait('unresolved_lane_head');
-      }
-      _pending[intent.lane] = intent;
-      await _issue(intent);
-      final resolved = await _prepare(intent);
-      final reply =
-          resolved ??
-          await _rpc('cancelUnaccepted', {
-            'handle': intent._handle!,
-          }, 'transportReply');
-      if (reply['disposition'] == 'Cancelled') {
-        _adoptHandle(intent, reply);
-        intent._cancel(intent);
-        intent._consumption = ControlConsumption.observed;
-      } else {
-        // Execute won the race. Preserve the actual committed result instead
-        // of claiming cancellation/NotRun. Native replay cannot grant a body.
-        final result = _businessResult(intent, reply);
-        if (result.grant || !result.replayed) {
-          throw const ControlV2ProtocolError('cancel_replay_grant');
-        }
-        intent._consumption = intent._reduce(intent, result);
-        intent._result = result;
-      }
+    return _serial(intent, () => _cancelOriginal(intent));
+  }
+
+  Future<ControlV2Result?> _cancelOriginal(ControlRequestIntent intent) async {
+    if (intent._retired) return intent._result?._replay();
+    if (intent._consumption != null) {
       await _consumeAndAck(intent);
-      return intent._result;
-    });
+      return intent._result?._replay();
+    }
+    final current = _pending[intent.lane];
+    if (current != null && !identical(current, intent)) {
+      throw const ControlV2Wait('unresolved_lane_head');
+    }
+    _pending[intent.lane] = intent;
+    await _issue(intent);
+    final resolved = await _prepare(intent);
+    final reply =
+        resolved ??
+        await _rpc('cancelUnaccepted', {
+          'handle': intent._handle!,
+        }, 'transportReply');
+    if (reply['disposition'] == 'Cancelled') {
+      _adoptHandle(intent, reply);
+      intent._cancel!(intent);
+      intent._consumption = ControlConsumption.observed;
+    } else {
+      // Execute won the race. Preserve the actual committed result instead
+      // of claiming cancellation/NotRun. Native replay cannot grant a body.
+      final result = _businessResult(intent, reply);
+      if (result.grant || !result.replayed) {
+        throw const ControlV2ProtocolError('cancel_replay_grant');
+      }
+      intent._consumption = intent._reduce(intent, result);
+      intent._result = result;
+    }
+    await _consumeAndAck(intent);
+    return intent._result;
+  }
+
+  /// A product source explicitly provides its semantic cancellation consumer.
+  /// Only a non-retryable, confirmed rollback of an assigned request can switch
+  /// to cancellation. Ambiguous commit and transient storage failures resolve
+  /// the immutable original request instead.
+  Future<ControlV2Result> executeOwned(ControlRequestIntent intent) async {
+    try {
+      return await execute(intent);
+    } on ControlV2NativeError catch (error) {
+      if (intent._cancel == null ||
+          intent._handle == null ||
+          intent._consumption != null ||
+          error.accepted != false ||
+          error.retryable) {
+        rethrow;
+      }
+      intent._rejection ??= error;
+      final committed = await cancelUnaccepted(intent);
+      if (committed != null) return committed;
+      rethrow;
+    }
   }
 
   Future<T> _serial<T>(ControlRequestIntent intent, Future<T> Function() run) {
@@ -412,6 +444,11 @@ final class ControlV2Transport {
   }
 
   Future<ControlV2Result> _execute(ControlRequestIntent intent) async {
+    if (intent._rejection != null) {
+      final committed = await _cancelOriginal(intent);
+      if (committed != null) return committed._replay();
+      throw intent._rejection!;
+    }
     if (intent._retired) {
       final result = intent._result;
       if (result == null) throw const ControlV2Wait('retired_without_result');
@@ -635,6 +672,50 @@ final class ControlV2Transport {
     String? replyDefinition,
   ) async {
     _contract.validate('args_$method', args);
+    final call = RuntimeDiagnostics.nextCall();
+    RuntimeDiagnostics.emit(
+      RuntimeDiagEvent.channel,
+      RuntimeDiagStage.call,
+      channel: RuntimeDiagChannel.campaignControlV2,
+      method: method,
+      call: call,
+    );
+    try {
+      final reply = await _rpcWire(method, args, replyDefinition);
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.channel,
+        RuntimeDiagStage.reply,
+        channel: RuntimeDiagChannel.campaignControlV2,
+        method: method,
+        call: call,
+        code: reply['code'] is String ? reply['code'] as String : null,
+      );
+      return reply;
+    } catch (error) {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.channel,
+        RuntimeDiagStage.error,
+        channel: RuntimeDiagChannel.campaignControlV2,
+        method: method,
+        call: call,
+        code: error is ControlV2NativeError
+            ? error.code
+            : error is PlatformException
+            ? error.code
+            : error is ControlV2ProtocolError
+            ? 'ProtocolUnknown'
+            : null,
+        error: error,
+      );
+      rethrow;
+    }
+  }
+
+  Future<Map<String, Object?>> _rpcWire(
+    String method,
+    Map<String, Object?> args,
+    String? replyDefinition,
+  ) async {
     Map<Object?, Object?>? raw;
     try {
       raw = await _invoke(method, args);
@@ -672,9 +753,20 @@ final class ControlV2Transport {
   /// Retry only the immutable original consumers. No new nonce/sequence or
   /// transfer of a pending owner's obligation is possible through this entry.
   Future<void> retryPendingRequests() async {
+    Object? failure;
+    StackTrace? trace;
     for (final intent in List<ControlRequestIntent>.of(_pending.values)) {
-      await execute(intent);
+      try {
+        await executeOwned(intent);
+      } catch (error, stack) {
+        // Confirmed semantic cancellation has delivered its error to the
+        // original caller. An unrelated entrance must not replay that failure.
+        if (intent.cancelled && intent._rejection != null) continue;
+        failure ??= error;
+        trace ??= stack;
+      }
     }
+    if (failure != null) Error.throwWithStackTrace(failure, trace!);
   }
 
   void _owns(ControlRequestIntent intent) {

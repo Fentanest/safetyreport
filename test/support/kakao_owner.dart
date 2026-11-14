@@ -2,15 +2,98 @@
 // 교환 규칙을 보는 기존 시험은 모두 이 계정의 DB 로 한다 — 주인 검사 자체는 test/storage/account_owner_test.dart.
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 const testKakaoId = '910001';
 
 /// 이 파일의 시험 동안 "지금 로그인한 카카오 계정"을 [testKakaoId] 로 둔다.
+/// 가져오기·복원 진입은 직전 직접 확인의 일회용 티켓을 요구한다.
+/// 시험은 [importFreshDb]/[restoreFreshDb]로 확인+진입을 한 번에 한다.
 void useTestKakaoAccount() {
   final original = LocalDbService.currentKakaoId;
   setUp(() => LocalDbService.currentKakaoId = () async => testKakaoId);
   tearDown(() => LocalDbService.currentKakaoId = original);
+}
+
+/// 직접 카카오 로그인의 시험용 뒷면. 실제 SDK·206을 쓰지 않고,
+/// 실제 `DirectKakaoOwner.verifyForImport`로 진짜 티켓을 만든다.
+class FakeDirectKakaoBackend implements DirectKakaoBackend {
+  FakeDirectKakaoBackend({this.memberId = 910001});
+
+  int memberId;
+  bool talkInstalled = true;
+
+  /// 던지게 할 로그인 오류(없으면 성공). 취소 흉내는 호출부가 만든다.
+  Object? loginError;
+
+  @override
+  Future<void> ensureInitialized(String nativeAppKey) async {}
+
+  @override
+  Future<bool> isKakaoTalkInstalled() async => talkInstalled;
+
+  @override
+  Future<void> loginWithTalk() async {
+    final error = loginError;
+    if (error != null) throw error;
+  }
+
+  @override
+  Future<void> loginWithAccount() async {
+    final error = loginError;
+    if (error != null) throw error;
+  }
+
+  @override
+  Future<int> myMemberId() async => memberId;
+}
+
+/// 직전 확인처럼 일회용 티켓을 만든다(실제 issuer 사용, 가짜 backend).
+/// 번호가 바뀌면 다시 부른다. 성공한 진입이 티켓 1개를 소모한다.
+Future<ImportOwnerTicket> freshTicketForTest(
+  String sourcePath, {
+  String memberId = testKakaoId,
+  ImportPurpose purpose = ImportPurpose.serverImport,
+}) async {
+  final owner = DirectKakaoOwner(
+    backend: FakeDirectKakaoBackend(memberId: int.parse(memberId)),
+    nativeAppKey: 'test-key',
+  );
+  final ticket = await owner.verifyForImport(
+    purpose: purpose,
+    sourcePath: sourcePath,
+  );
+  assert(ticket != null, 'test backend must verify');
+  return ticket!;
+}
+
+/// 새 확인처럼 티켓을 만들고 바로 가져온다. 소모성이라 호출마다 확인한다.
+Future<int> importFreshDb(String path, [String memberId = testKakaoId]) async {
+  return LocalDbService.importFromServerDb(
+    path,
+    ticket: await freshTicketForTest(
+      path,
+      memberId: memberId,
+      purpose: ImportPurpose.serverImport,
+    ),
+  );
+}
+
+/// 새 확인처럼 티켓을 만들고 바로 복원한다. 소모성이라 호출마다 확인한다.
+Future<void> restoreFreshDb(
+  String backupPath, [
+  String memberId = testKakaoId,
+]) async {
+  return LocalDbService.replaceFromBackup(
+    backupPath,
+    ticket: await freshTicketForTest(
+      backupPath,
+      memberId: memberId,
+      purpose: ImportPurpose.backupRestore,
+    ),
+  );
 }
 
 /// DB 에 주인을 적는다. 서버 DB 는 `mysafety_sync_meta`, 모바일 DB 는 `sync_meta`.

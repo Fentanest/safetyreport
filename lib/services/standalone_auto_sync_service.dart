@@ -350,7 +350,8 @@ class StandaloneAutoSyncService {
     // 알림 대기열 자체는 기존 영속 큐가 맡는다. 소유권을 잡기 전에 판단해 큐를 막지 않는다.
     if (DbOptimize.blocksSync || await DbOptimize.isProcessingPersisted()) {
       SyncEngine.emitLog(DbOptimizeState.deferLogLine);
-      DbOptimize.drainStarter ??= StandaloneAutoSyncService.runDeferredDrain;
+      DbOptimize.drainStarter = () =>
+          StandaloneAutoSyncService.runDeferredDrain(sharing: sharing);
       await DbOptimize.markDrainDeferred();
       return false;
     }
@@ -388,7 +389,7 @@ class StandaloneAutoSyncService {
     // 재확인한다(재진입 가드 유지 — 이중 시작 금지).
     try {
       if (started) {
-        await DbOptimize.notifySyncSucceeded();
+        await DbOptimize.notifySyncSucceeded(sharing: sharing);
       } else {
         await DbOptimize.notifySyncFinished();
       }
@@ -397,9 +398,9 @@ class StandaloneAutoSyncService {
   }
 
   /// 최적화가 끝난·오류 난 뒤 보류한 drain 을 한 번 시작한다. 실제로 시작했을 때만 true.
-  static Future<bool> runDeferredDrain() async {
+  static Future<bool> runDeferredDrain({SharingStatusService? sharing}) async {
     if (!await DbOptimize.isDrainDeferred()) return true;
-    return drainIfPending();
+    return drainIfPending(sharing: sharing);
   }
 
   static Future<bool> _drainIfPending({
@@ -413,7 +414,8 @@ class StandaloneAutoSyncService {
     // 별도 엔진에서는 메모리 상태가 보이지 않으므로 영속 표시도 본다(명세 7-4).
     if (DbOptimize.blocksSync || await DbOptimize.isProcessingPersisted()) {
       SyncEngine.emitLog(DbOptimizeState.deferLogLine);
-      DbOptimize.drainStarter ??= StandaloneAutoSyncService.runDeferredDrain;
+      DbOptimize.drainStarter = () =>
+          StandaloneAutoSyncService.runDeferredDrain(sharing: sharing);
       await DbOptimize.markDrainDeferred();
       return false;
     }

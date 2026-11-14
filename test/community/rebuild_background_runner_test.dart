@@ -247,6 +247,8 @@ void main() {
         throwsA(isA<DbBusyException>()),
       );
       await expectLater(
+        // busy 거절이 티켓 검사보다 먼저라 원시 호출로 충분하다
+        // (이 파일은 바인딩 없이 돌아가므로 prefs를 건드리지 않는다).
         LocalDbService.replaceFromBackup('${tmp.path}/x.db'),
         throwsA(isA<DbBusyException>()),
       );

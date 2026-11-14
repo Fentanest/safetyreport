@@ -24,14 +24,18 @@ final class AuthProductHostFixture {
     return host.invoke(method, args);
   }
 
-  static Future<AuthProductHostFixture> create() async {
+  static Future<AuthProductHostFixture> createUnbound() async {
     final executable = Platform.environment['SR_CONTROL_V2_HOST'];
     if (executable == null || !File(executable).existsSync()) {
       throw StateError('actual_native_host_required');
     }
-    final fixture = AuthProductHostFixture._(
+    return AuthProductHostFixture._(
       await ControlV2NativeProcess.start(executable),
     );
+  }
+
+  static Future<AuthProductHostFixture> create() async {
+    final fixture = await createUnbound();
     try {
       final result = await AuthControlBootstrap(
         client: fixture.client,

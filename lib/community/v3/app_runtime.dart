@@ -936,6 +936,7 @@ class V3AppRuntime {
       ),
       context: context,
       sharing: sharing,
+      reuploadRequiredSourceKeys: rules?.owed.keys.toSet() ?? const {},
     );
     await bridge.initialize();
     await bridge.link();

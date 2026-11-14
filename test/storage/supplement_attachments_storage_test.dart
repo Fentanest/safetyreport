@@ -145,7 +145,7 @@ void main() {
         });
         final sourceRows = await server.query('mysafety_report', orderBy: 'ID');
         await server.close();
-        expect(await LocalDbService.importFromServerDb(sourcePath), 3);
+        expect(await importFreshDb(sourcePath), 3);
         final imported = await LocalDbService.db;
         final importedRows = await imported.query('reports', orderBy: 'ID');
         for (var i = 0; i < 3; i++) {
@@ -165,7 +165,7 @@ void main() {
         final before = await snapshot(imported);
         final backupPath = '${dir.path}/backup-$withColumns.db';
         await LocalDbService.exportBackup(backupPath);
-        await LocalDbService.replaceFromBackup(backupPath);
+        await restoreFreshDb(backupPath);
         final after = await snapshot(await LocalDbService.db);
         expect(after, before);
       },

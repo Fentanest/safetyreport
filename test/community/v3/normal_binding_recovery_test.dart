@@ -379,6 +379,13 @@ void main() {
         (await state.read('binding_recovery:$oldId'))!['receipt'],
         containsPair('_validated', true),
       );
+      expect(await v3NextDue(state, now: DateTime.now()), isNull);
+      final proof = (await state.read('binding_recovery:$oldId'))!;
+      await state.write('binding_recovery:$oldId', {
+        ...proof,
+        'request_digest': 'damaged',
+      });
+      expect(await v3NextDue(state, now: DateTime.now()), isNotNull);
     },
   );
 }

@@ -874,4 +874,82 @@ void main() {
       }
     });
   }
+  for (final automatic in [false, true]) {
+    test(
+      'deferred ${automatic ? "notification" : "manual"} retains injected sharing through real queue resume',
+      () async {
+        final row = await knownGrant();
+        await store.setMeta(localCaptureOriginMetaKey, jsonEncode(row));
+        final sharing = SharingStatusService(
+          store: store,
+          serverCheck: () async => SharingServerDecision.allowed,
+        );
+        StandaloneApiService.detailForTest = (id) async {
+          details++;
+          final response = detail(id);
+          return (result: response, envelope: {'result': response});
+        };
+        DbOptimizeState.update(state: 'running', stage: 'running');
+        if (automatic) {
+          for (final id in ids) {
+            await LocalDbService.upsertReport(
+              Report.fromJson({'ID': id, '신고번호': number(id)}),
+              'other',
+              '',
+            );
+          }
+          await StandalonePendingQueueStore.append([
+            for (final id in ids) number(id),
+          ]);
+          expect(
+            await StandaloneAutoSyncService.drainIfPending(
+              backgroundWorker: true,
+              sharing: sharing,
+            ),
+            isFalse,
+          );
+        } else {
+          expect(
+            (await SyncEngine.start(
+              fullSync: true,
+              preserveDataset: true,
+              backgroundWorker: true,
+              sharing: sharing,
+            )).busy,
+            isTrue,
+          );
+        }
+        expect(details, 0);
+        expect(await store.db.query('source_journal'), isEmpty);
+        DbOptimizeState.update(state: 'idle', stage: '');
+        await DbOptimize.runDeferredStarters();
+        expect(details, 3);
+        expect(
+          await (await LocalDbService.db).query('report_detail_raw'),
+          hasLength(3),
+        );
+        final rows = await store.db.query('source_journal');
+        expect(rows, hasLength(3));
+        expect(
+          rows.every(
+            (r) =>
+                r['personal_save_state'] == 'saved' &&
+                r['consent_grant_id'] == row['grant_id'],
+          ),
+          isTrue,
+        );
+        expect(await store.db.query('outbox'), isEmpty);
+        if (automatic) {
+          expect(
+            StandalonePendingQueueStore.read(
+              await SharedPreferences.getInstance(),
+            ),
+            isEmpty,
+          );
+        } else {
+          expect(await DbOptimize.peekManualSync(), isNull);
+        }
+      },
+    );
+  }
 }

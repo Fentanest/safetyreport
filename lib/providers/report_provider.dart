@@ -22,6 +22,8 @@ import '../community/gate/community_account_client.dart';
 import '../services/api_service.dart';
 import '../services/app_prefs_keys.dart';
 import '../services/community_auth_service.dart';
+import '../community/community_wiring.dart';
+import '../community/auth/auth_commit_fence.dart';
 import '../services/db_optimize.dart';
 import '../services/db_failure.dart';
 import '../services/sync_operation_admission.dart';
@@ -1429,6 +1431,20 @@ class ReportProvider with ChangeNotifier {
         checkMemoryScope: checkScope,
         releaseBinding: releaseOfficialAccount,
         confirmReset: confirmAccountReset,
+        // 공유 판정용 scopeReader: OWNER 공용 로컬 증거 + 엄격 세션 읽기.
+        // 조립 없이는 진입 게이트의 거절 문구로 닫는다(조용히 통과 금지).
+        // AuthFenceWait를 그대로 두지 않는 이유: 계정 변경 호출부는 거절을
+        // ForeignDatabaseException 문구로 보여 주기로 돼 있다.
+        scopeReader: (store) {
+          try {
+            return CommunityWiring.sharedScopeReaderFor(
+              store,
+              readLocal: LocalDbService.readLocalSharedEvidence,
+            );
+          } on AuthFenceWait {
+            throw ForeignDatabaseException('공유 상태를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.');
+          }
+        },
       );
       if (localReset) {
         await StandaloneAuthService.clearOtherAccountSession(username);

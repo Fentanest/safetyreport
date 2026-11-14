@@ -3,6 +3,7 @@
 // - 실패하면 대기 작업을 남기고 "다시 시도 / 버리기"를 묻는다. 받은 파일 위치를 보여 준다.
 // - 성공하거나 사용자가 버렸을 때만 대기 작업을 지운다.
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -12,13 +13,17 @@ import 'package:safetyreport/models/app_mode.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/setup_screen.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
+import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
 import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:safetyreport/services/pending_db_import_action.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../support/kakao_owner.dart';
 import '../support/selfhost_client_fixture.dart';
+import '../support/server_db_fixture.dart';
 
-const _path = '/storage/emulated/0/Documents/mysafetyreport/server_db_1.db';
+late String _path;
+late Directory _fixtureDir;
 
 class _RecordingProvider extends ReportProvider {
   _RecordingProvider(this.events);
@@ -56,13 +61,19 @@ void main() {
     events = [];
     attempts = 0;
     failUntil = 0;
+    // 티켓 발급은 원본 파일 다이제스트를 읽고, convert 목적은 서버 DB 종류를 본다.
+    // 실제 서버 DB 파일을 둔다.
+    _fixtureDir = Directory.systemTemp.createTempSync('setup-import-');
+    _path = '${_fixtureDir.path}/server_db_1.db';
+    File(_path).writeAsBytesSync([1, 2, 3, 4]);
     SharedPreferences.setMockInitialValues({
       AppPrefsKeys.pendingDbImport: 'convert:$_path',
     });
     SetupScreen.standaloneLoginOverride = (u, p) async => events.add('login');
-    // 직접 주인 확인·기록은 메모리로: 실제 DB I/O는 account_owner_test가 맡는다.
-    SetupScreen.localOwnerOverride = FakeLocalOwnerIdentity(
-      memberId: 'k1',
+    // 직접 확인은 실제 issuer + 가짜 backend로 민다(티켓 흐름).
+    SetupScreen.localOwnerOverride = DirectKakaoOwner(
+      backend: FakeDirectKakaoBackend(),
+      nativeAppKey: 'test-key',
     );
     var owner = false;
     SetupScreen.ownerCheckOverride = (_) async => owner ? 'ok' : 'empty';
@@ -79,6 +90,9 @@ void main() {
   });
 
   tearDown(() {
+    try {
+      _fixtureDir.deleteSync(recursive: true);
+    } catch (_) {}
     SetupScreen.standaloneLoginOverride = null;
     SetupScreen.localOwnerOverride = null;
     SetupScreen.ownerCheckOverride = null;
@@ -92,8 +106,26 @@ void main() {
   }
 
   // 로그인 버튼의 진행 표시가 도는 동안에는 pumpAndSettle 이 끝나지 않는다.
+  // 티켓 발급의 파일 다이제스트 등 실제 I/O는 runAsync 양보가 있어야 끝난다.
   Future<void> settle(WidgetTester tester) async {
     for (var i = 0; i < 10; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+  }
+
+  // 가져오기 시도(성공·실패 대화상자)가 끝날 때까지 실제 루프를 섞어 기다린다.
+  Future<void> settleImport(WidgetTester tester) async {
+    for (var i = 0; i < 300; i++) {
+      if (events.any((e) => e.startsWith('import#')) ||
+          find.text('DB 가져오기 실패').evaluate().isNotEmpty) {
+        break;
+      }
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
       await tester.pump(const Duration(milliseconds: 100));
     }
   }
@@ -116,6 +148,7 @@ void main() {
       '010-1234-5678',
     );
     await tester.tap(find.text('로그인'));
+    await settleImport(tester);
     await settle(tester);
   }
 

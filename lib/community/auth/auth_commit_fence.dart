@@ -38,8 +38,13 @@ final class AuthDbObservation {
 }
 
 final class AuthDbObservedMismatch extends AuthFenceWait {
-  AuthDbObservedMismatch._(this.observation) : super('db_replaced');
+  AuthDbObservedMismatch._(this.observation, {this.notificationFailure})
+    : super('db_replaced');
   final AuthDbObservation observation;
+
+  /// A failed native notification is still pending in the original source.
+  /// Preserve the SQL mismatch as the primary failure instead of replacing it.
+  final Object? notificationFailure;
 }
 
 class AuthCapacityWait extends AuthFenceWait {
@@ -481,6 +486,26 @@ class AuthCommitFence {
     return _requireDbIdentity(tx, execution); // emits no RPC while SQL is open
   }
 
+  Future<void> _notifyDbMismatch(
+    AuthNativeWritePort port,
+    AuthDbObservedMismatch mismatch,
+  ) async {
+    try {
+      await port.observeDbIdentity(mismatch.observation);
+    } catch (error) {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.authPreparation,
+        RuntimeDiagStage.cleanupPending,
+        code: 'db_replaced',
+        error: error,
+      );
+      throw AuthDbObservedMismatch._(
+        mismatch.observation,
+        notificationFailure: error,
+      );
+    }
+  }
+
   /// Read-only preparation under the original native execution. Notify only
   /// after the actual transaction has rolled back/settled, before scope End.
   Future<void> verifyExecutionDb(AuthExecutionContext execution) async {
@@ -491,7 +516,7 @@ class AuthCommitFence {
     try {
       await store.db.transaction((tx) => _requireDbIdentity(tx, execution));
     } on AuthDbObservedMismatch catch (error) {
-      await execution.port.observeDbIdentity(error.observation);
+      await _notifyDbMismatch(execution.port, error);
       rethrow;
     }
   }
@@ -538,7 +563,7 @@ class AuthCommitFence {
         );
       }, exclusive: true);
     } on AuthDbObservedMismatch catch (error) {
-      await execution.port.observeDbIdentity(error.observation);
+      await _notifyDbMismatch(execution.port, error);
       rethrow;
     } on AuthFenceWait {
       rethrow;
@@ -649,7 +674,7 @@ class AuthCommitFence {
       return await actual;
     } on AuthDbObservedMismatch catch (error) {
       // actual is the SQL driver's real transaction future, including rollback.
-      await port.observeDbIdentity(error.observation);
+      await _notifyDbMismatch(port, error);
       rethrow;
     } on DatabaseException {
       throw const AuthStorageWait();

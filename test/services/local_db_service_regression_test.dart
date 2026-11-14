@@ -255,7 +255,7 @@ void main() {
         });
 
         await expectLater(
-          LocalDbService.importFromServerDb(invalidServerDbPath),
+          importFreshDb(invalidServerDbPath),
           throwsException,
         );
 
@@ -272,7 +272,7 @@ void main() {
         await deleteDatabase(serverDbPath);
       });
 
-      final imported = await LocalDbService.importFromServerDb(serverDbPath);
+      final imported = await importFreshDb(serverDbPath);
       expect(imported, 1);
 
       final db = await LocalDbService.db;
@@ -297,7 +297,7 @@ void main() {
           }
         });
 
-        await LocalDbService.replaceFromBackup(backupPath);
+        await restoreFreshDb(backupPath);
 
         final db = await LocalDbService.db;
         final rows = await db.query('sync_meta', orderBy: 'key ASC');
