@@ -1,3 +1,4 @@
+import '../community/upload_hooks.dart';
 import '../community/sharing/sharing_status.dart';
 import '../community/capture/local_capture_draft.dart';
 import '../community/capture/original_observation_scope.dart';
@@ -74,8 +75,10 @@ class OptimizeRunResult {
 
 /// 일시 저장 실패 — 신고별 시도 횟수를 남기고 나중에 다시 시도하라는 신호(서버 _SaveTransient 와 같음).
 class SaveTransient implements Exception {
-  SaveTransient(this.note);
+  SaveTransient(this.note, {this.personalSaved = false, this.cause});
   final String note;
+  final bool personalSaved;
+  final Object? cause;
   @override
   String toString() => 'SaveTransient($note)';
 }
@@ -837,11 +840,29 @@ class DbOptimize {
           store: store,
         );
       } catch (_) {}
-      throw SaveTransient('${e.runtimeType}: $e');
+      throw SaveTransient(
+        'local_reparse_record_failed:${e.runtimeType}',
+        cause: e,
+      );
     }
     try {
       await markPersonalSave(cap?.eventId, true, store: store);
-    } catch (_) {}
+    } catch (error) {
+      DbOptimizeState.appendLog(
+        '${report.id} 개인 내용은 저장했어요. 공유 저장 확인에 실패해 다시 확인해야 해요. (${error.runtimeType})',
+      );
+      if (cap?.eventId != null) {
+        CommunityUploadHooks.wakeCollectionUpload(trigger: 'realtime');
+      }
+      throw SaveTransient(
+        'personal_saved_sharing_mark_pending',
+        personalSaved: true,
+        cause: error,
+      );
+    }
+    if (cap?.eventId != null) {
+      CommunityUploadHooks.wakeCollectionUpload(trigger: 'realtime');
+    }
     if (changed && tallyChanged != null) {
       tallyChanged['changed'] = (tallyChanged['changed'] ?? 0) + 1;
     }
@@ -862,7 +883,7 @@ class DbOptimize {
     Map<String, Object?> rawFields = const {},
   }) async {
     void pending(String reason) =>
-        DbOptimizeState.appendLog('$id 개인 재파싱 저장 · 공유 준비 필요($reason)');
+        DbOptimizeState.appendLog('$id 공유 준비가 필요해 개인 재파싱만 진행해요. ($reason)');
     if (sharing == null) {
       pending('sharing_unwired');
       return null;
@@ -897,7 +918,10 @@ class DbOptimize {
       }
       final original =
           jsonDecode(prior.single['raw_event_json'] as String) as Map;
-      final effectiveFields=<String,Object?>{...rawFields,...?((adapterInput['_raw_fields'] as Map?)?.cast<String,Object?>())};
+      final effectiveFields = <String, Object?>{
+        ...rawFields,
+        ...?((adapterInput['_raw_fields'] as Map?)?.cast<String, Object?>()),
+      };
       final snapshot = rawDetail == null
           ? (await loadStoredRawSnapshot(id, fields: effectiveFields)).snapshot
           : await rawSnapshotIfReady(store, rawDetail, effectiveFields);
@@ -918,10 +942,13 @@ class DbOptimize {
             SyncOperationAdmission.checkOwnership(executor: tx),
       );
     } catch (error) {
-      // Sharing preparation never rolls back an already available private
-      // reparse. Keep the error visible and retain the original observation.
-      pending('sharing_error:${error.runtimeType}');
-      return null;
+      // This path does LOCAL recording only, never shared HTTP. A real local
+      // record failure remains an error/retry, not an unavailable-server skip.
+      // No-selection/revocation/hold above are ordinary private-only saves.
+      DbOptimizeState.appendLog(
+        '$id 공유 관측을 휴대폰에 기록하지 못해 이 신고의 재파싱을 다시 시도해야 해요. (${error.runtimeType})',
+      );
+      rethrow;
     }
   }
 
@@ -1849,7 +1876,9 @@ class DbOptimize {
   static bool Function()? _lastIsSyncing;
   static Future<bool> Function()? _lastRebuildPending;
 
-  static Future<void> notifySyncSucceeded() async {
+  static Future<void> notifySyncSucceeded({
+    SharingStatusService? sharing,
+  }) async {
     _syncSuccessWake = true;
     try {
       await LocalDbService.setMeta(
@@ -1869,6 +1898,7 @@ class DbOptimize {
       if (need) {
         unawaited(
           maybeStart(
+                sharing: sharing,
                 isSyncing: _lastIsSyncing,
                 rebuildPending: _lastRebuildPending,
                 ignoreBackoff: true,

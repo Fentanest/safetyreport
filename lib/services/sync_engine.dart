@@ -377,7 +377,8 @@ class SyncEngine {
           errorMessage: 'db_optimize_running',
         );
       }
-      DbOptimize.manualStarter ??= SyncEngine.runDeferredManual;
+      DbOptimize.manualStarter = () =>
+          SyncEngine.runDeferredManual(sharing: sharing);
       await DbOptimize.deferManualSync(
         fullSync: fullSync,
         preserveDataset: preserveDataset,
@@ -453,7 +454,7 @@ class SyncEngine {
     final succeeded = !result.failed && !result.busy && !result.cancelled;
     try {
       if (succeeded) {
-        await DbOptimize.notifySyncSucceeded();
+        await DbOptimize.notifySyncSucceeded(sharing: sharing);
       } else {
         await DbOptimize.notifySyncFinished();
       }
@@ -465,7 +466,7 @@ class SyncEngine {
   /// 반환: 실제로 시작했으면 true. 소유권을 얻지 못해 시작하지 못했으면 false — 보류를 유지한다(유실 금지).
   /// 거절(게이트·초기화 대기)·취소도 시작하지 못한 것이므로 false — 보류를 유지한다.
   /// DbOptimize 가 true 일 때만 보류를 지운다.
-  static Future<bool> runDeferredManual() async {
+  static Future<bool> runDeferredManual({SharingStatusService? sharing}) async {
     final params = await DbOptimize.peekManualSync();
     if (params == null) return true;
     final result = await SyncEngine.start(
@@ -473,6 +474,7 @@ class SyncEngine {
       preserveDataset: params['preserveDataset'] == true,
       catchupKey: params['catchupKey']?.toString(),
       backgroundWorker: params['backgroundWorker'] != false,
+      sharing: sharing,
     );
     // 소유권 경쟁으로 시작하지 못했으면(sync_busy) 보류를 유지하고 다음 기회에 다시.
     if (result.busy || result.admissionReason != null) return false;
@@ -563,7 +565,8 @@ class SyncEngine {
           errorMessage: 'db_optimize_running',
         );
       }
-      DbOptimize.manualStarter ??= SyncEngine.runDeferredManual;
+      DbOptimize.manualStarter = () =>
+          SyncEngine.runDeferredManual(sharing: sharing);
       await DbOptimize.deferManualSync(
         fullSync: fullSync,
         preserveDataset: preserveDataset,

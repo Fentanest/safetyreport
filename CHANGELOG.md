@@ -101,6 +101,68 @@
 
 - 제어 원장 v2 공통 계약 자산: lane-bound ticket·NotRun schema, 공통 golden 전이 벡터와 Kotlin/Dart/Swift 검증 연결부·파일 소유 경계를 추가했다. 제품 제어 동작은 아직 변경하지 않았다.
 - 검증: JSON schema·codec·wire 자산 검사 및 Dart 자산 시험 2건 통과. Kotlin/Swift와 B 실제 상태전이 시험은 아직 실행하지 않았다.
+
+## 2026-11-15 — 4.3 사용 흔적과 frozen 검증 집합 분리
+
+- 계약 optlink-4.3 2414d5c8에 맞춰 실제 cursor·scan·queue·classification 행을 서명/ACK 없이도 사용 흔적으로 읽는다. observedUseTraceRows를 노출하고 이를 empty나 과거 native binding 증명으로 오해하지 않게 구분한다.
+- 개인 unsigned 진행값은 frozen digest에서 계속 제외하므로 cursor 증가가 원 frozen 재검증을 흔들지 않는다. 빈 schema/행 없음과 실제 진행 행을 별도 값으로 확인했다.
+- 새 계약 반례3건을 이전 HEAD에서 실패 고정한 뒤 관련56건 통과·분석0. 실제 흔적 읽기를 빼는 변이가 empty 오판으로 실패했다. H/proof/v1 전체 연결과 Native/OWNER의14 source 최종 조립은 계속한다.
+
+## 2026-11-15 — H metadata 세 stage의 원 검증 추출
+
+- reservationsFor의 format·storage scope·item ID·reserved/event_bound/sealed_history 검사를 readLegacyHandoffMetadata로 추출했다. 정상 선택과 읽기 전용 검사가 같은 원 predicate를 사용하며 오류·반환·거절 순서는 유지한다.
+- 실제 원 SQL view의 stage/미래형식/다른scope·item 거절과 allowMigration=false일 때 index 생성0, 기존 2만 행 index 회귀 포함6건 통과·분석0. 정상 호출 제거 변이는 미래형식 수락을 잡았다.
+
+## 2026-11-15 — legacy 원 target/crosswalk 읽기 전용 검사 추출
+
+- 원 journal·owner/binding·event/raw content·queue alias/보존 handoff·ACK를 대조하는 기존 target 검사를 그대로 공개했다. 정상 이관도 같은 함수를 부르며 SQL 쓰기·예약·cursor 변경·HTTP는 하지 않는다.
+- 실제 SQLite snapshot에서 rows/cursor/DB bytes 불변과 다른 read scope 거절·원 관측 revision 불일치를 확인했다. 기존 crosswalk·ACK·pruned queue 재개 포함9건 통과·분석0. 정상 경로의 검사 호출을 빼는 변이는 기존 채택 값으로 실패했다.
+
+## 2026-11-15 — 복구 source의 전체 key·고립 queue 흔적 열거
+
+- 계약 optlink-4.2 c5ec3cb1을 대조해 모든 scope의 v3 state key를 읽는다. 원 validator에 연결되지 않거나 미지원인 잔존/미래 prefix를 empty·neutral로 숨기지 않고 원 bytes를 보존해 거절한다.
+- delivered/superseded queue만 남은 경우도 원 참조가 없으면 미확인이다. 개인 cursor·revision 제외 시험은 실제 표/meta를 사용하고, 미참조 pending queue append만 계속 별도로 허용한다.
+- 고립 prefix10종·고립 queue2종의 기존 false-empty 반례를 고정했다. 원 거절 열거를 빼는 변이는 실패하며, 관련 읽기/순수검증53건 통과·분석0. legacy 지원 확대와 전체14 source 통합은 계속한다.
+
+## 2026-11-15 — legacy 원 owner·grant·관측 identity 검증 추출
+
+- 과거 owner·grant·DB·journal revision·content를 값으로 대조하는 원 proof 검사와 origin hash를 순수 함수로 추출했다. 현재 로그인으로 원 주인을 추정하지 않으며 정상 consumer도 같은 함수를 사용한다.
+- pure proof/identity·실제 다른 원주인 거절·기존 채택·두 원 관측 H 분리4건 통과, 분석0. normal proof 호출 제거와 origin hash 상수 대체 변이는 각각 대기/봉인 값과 H 분리 실패를 잡았다.
+
+## 2026-11-15 — legacy 원 raw content 검증 추출
+
+- full/compact 원문의 raw·supplement hash와 legacy-only 관측 구분을 기존 검증 함수에서 그대로 추출했다. 정상 legacy consumer가 같은 순수 함수를 호출한다.
+- 원 hash/본문 변조·compact 구분과 기존 정상 H 채택 재개2건 통과, 분석0. 정상 content 검증 호출을 빼면 기존 H 채택 시험이 실패한다. H/proof 복구 지원 연결은 후속 작업이다.
+
+## 2026-11-15 — legacy 원 metadata decoder 추출
+
+- H/disposition의 기존 JSON·format1 판독을 읽기 전용 공개 함수로 추출하고 정상 경로도 같은 함수를 호출한다. 원 legacy_format_unavailable 오류·retryable 값과 저장 변화는 유지한다.
+- 실제 H 읽기와 pure decoder의 성공·미래형식·손상 오류/DB bytes 보존 시험1건 통과, 분석0. 정상 H 경로의 format validator 호출을 빼는 변이가 미래형식 수락을 잡았다. 역사 proof 전체 지원은 후속 연결 중이다.
+
+## 2026-11-15 — 역사 원 서명·완료 근거의 읽기 전용 지원
+
+- 온전한 campaign·격리 qbatch·superseded 원 서명 본문을 정상 경로와 같은 순수 validator로 검사한다. 완료된 역사 tracking/ACK/receipt/head도 원 correlation을 검사하며 정상 전송/M으로 재채택하지 않는다.
+- batch가 제거되고 superseded 본문만 남은 실제 형태를 놓쳐 empty가 되던 hook 결함을 반례로 고정해 수리했다. 모든 head·qack·quarantine 원 참조를 읽고, 서명 본문 행 수0을 전체 증거 없음으로 해석하지 않는다.
+- 원 bytes·서명·sequence·SQL 보존과 기존 upload를 포함72건 통과, 분석0. superseded root를 빼는 변이는 empty 오판으로 실패했다. legacy H/proof·v1 역사 ACK 지원 추출은 계속 진행한다.
+
+## 2026-11-14 — inactive 상태와 독립된 원 서명 본문 검증 추출
+
+- 기존 resume의 marker 우선 순서를 유지하면서 body·binding·ACK 판정을 순수 함수로 분리했다. 정상 경로와 역사 원문 읽기 검사가 같은 규칙을 사용하며 전송·저장 변화는 없다.
+- 원 거절 순서/값·역사 campaign 구조와 기존 upload 묶음45건 통과. 정상 resume에서 추출 호출을 빼는 변이는 기존 ACK 분류 시험을 실패시켰다. 형식 지원 확대 배선은 후속 덩어리다.
+
+## 2026-11-14 — 정상 원문 복구·개인 재파싱과 큰 저장 상태 읽기
+
+- 저장된 head/receipt를 한꺼번에 Map으로 읽지 않고 SQL due 조회와 고정 크기 page를 사용한다. 2만·10만 행 규모에서 page20/전체 Map 읽기0/HTTP0/쓰기0을 직접 확인했다.
+- 같은 grant의 원 응답 유실 완료는 원 receipt로 정확한 큐 alias만 닫는다. 다른 신고의 최신 JSON이 먼저 나가며 A→B→A·명시 재전송 의무·원 body/ACK 보존을 유지한다. journal 최신 후보 옆에 가장 오래된 미연결 source 한 자리를 남긴다.
+- 완료 참조의 원 증거가 사라지면 미확인 수로 표시하고, 재파싱의 실제 로컬 기록 실패는 개인 저장 여부와 구분해 재시도한다. private commit witness로 정확한 pending을 회복하고 지연 수동/알림 재개에도 주입된 공유 상태를 전달한다.
+- 표준 concurrency=2의 실제 SQLite/개인 진입/전송·진행 묶음104건 통과, 변경21파일 분석0. 원 tx 밖 읽기를 되살리는 변이가 실패했다. 41건 반례는 같은 묶음에서10.8초, timeout 변경0.
+
+## 2026-11-14 — 업로드 복구 근거의 읽기 전용 검사 API
+
+- 정상 resume·receipt·queue settlement의 원 검증을 읽기 전용으로 공유하고, 기존 SQL과 secure 두 슬롯의 원 bytes를 변경하지 않는 frozen snapshot·재검사·원 서명 payload stream을 추가했다.
+- ACK 없는 원 요청은 remoteUnknown으로 보존한다. 개인 draft·cursor 증가와 원 frozen 변경을 구분하고, 지원하지 못하는 역사 근거·파손·읽기 실패를 빈 상태나 승인으로 바꾸지 않는다.
+- 원 signing bytes·P1363 signature·서버 key UUID·session hash·최대 sequence를 분리해 전달한다. 실제 기존 JWK 서명 검증과 native 복구 승인은 통합 CONTROL source가 맡는다.
+
 ## 2026-11-14 — 백그라운드 공유 확인의 중복 수집 예약 제거
 
 - headless 공유 허용 확인에서 옛 ConsentCatchup.schedule을 호출하지 않는다. 동의·업데이트 진입과 기존 D206 작업 회복이 단일 작업을 소유하며, 공유 확인이 별도 수집을 만들거나 서비스 확인으로 재귀하지 않는다.

@@ -1002,7 +1002,7 @@ class CommunityUploader {
         states['pending'] = backlog.pending;
         states['in_flight'] = 0;
         states['retry_wait'] = 0;
-        states['blocked'] = backlog.blocked;
+        states['blocked'] = backlog.blocked + backlog.unconfirmed;
         stored = backlog.completed;
         published = backlog.published;
         lastAck = v3.ackedAt;

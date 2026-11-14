@@ -92,10 +92,9 @@ class SignedV3Batch {
   final List<int> gzipBytes;
 }
 
-Future<SignedV3Batch> signV3Batch(
-  Map<String, Object?> body,
-  Future<Uint8List> Function(Uint8List) sign,
-) async {
+/// Pure original pre-sign validation. No signer/key/sequence, request rewrite
+/// or storage is touched. Reused by normal signing and readonly recovery.
+void validateV3RawEvents(Map<String, Object?> body) {
   final events = body['events'] as List;
   if (events.isEmpty || events.length > 20) {
     throw const FormatException('event_limit');
@@ -109,6 +108,13 @@ Future<SignedV3Batch> signV3Batch(
       throw const FormatException('raw_hash_mismatch');
     }
   }
+}
+
+Future<SignedV3Batch> signV3Batch(
+  Map<String, Object?> body,
+  Future<Uint8List> Function(Uint8List) sign,
+) async {
+  validateV3RawEvents(body);
   final signed = signingBytes('POST', '/community-ingest-v3', body);
   final signature = p1363FromDer(await sign(Uint8List.fromList(signed)));
   final result = {
