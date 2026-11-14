@@ -317,7 +317,7 @@ class SyncEngine {
     bool backgroundWorker = false,
     String? rebuildRunId,
     Set<int>? listYears,
-    SharingStatusService? sharing,
+    LocalCaptureJudge? sharing,
     Future<bool> Function()? continueCollection,
     Future<void> Function(String sourceId, SavedDetail detail)? collectionSaved,
     bool Function()? stopCollection,
@@ -357,7 +357,7 @@ class SyncEngine {
     bool backgroundWorker = false,
     String? rebuildRunId,
     Set<int>? listYears,
-    SharingStatusService? sharing,
+    LocalCaptureJudge? sharing,
     Future<bool> Function()? continueCollection,
     Future<void> Function(String sourceId, SavedDetail detail)? collectionSaved,
     bool Function()? stopCollection,
@@ -466,7 +466,9 @@ class SyncEngine {
   /// 반환: 실제로 시작했으면 true. 소유권을 얻지 못해 시작하지 못했으면 false — 보류를 유지한다(유실 금지).
   /// 거절(게이트·초기화 대기)·취소도 시작하지 못한 것이므로 false — 보류를 유지한다.
   /// DbOptimize 가 true 일 때만 보류를 지운다.
-  static Future<bool> runDeferredManual({SharingStatusService? sharing}) async {
+  static Future<bool> runDeferredManual({
+    required LocalCaptureJudge? sharing,
+  }) async {
     final params = await DbOptimize.peekManualSync();
     if (params == null) return true;
     final result = await SyncEngine.start(
@@ -490,7 +492,7 @@ class SyncEngine {
     return true;
   }
 
-  static Future<bool> _hasSharingDraft(SharingStatusService sharing) async {
+  static Future<bool> _hasSharingDraft(LocalCaptureJudge sharing) async {
     final session = await openCommunitySession();
     return (await LocalCaptureDraft.beforeFetch(
       sharing: sharing,
@@ -506,7 +508,7 @@ class SyncEngine {
   /// pump removes only FLOW's private owner zone before starting HTTP.
   static Future<T> withCollectionUploadPump<T>(
     Future<T> Function() body, {
-    SharingStatusService? sharing,
+    LocalCaptureJudge? sharing,
   }) async {
     final participation = SyncOperationAdmission.issueSqlParticipation();
     if (sharing != null && await _hasSharingDraft(sharing)) {
@@ -529,7 +531,7 @@ class SyncEngine {
     bool backgroundWorker = false,
     String? rebuildRunId,
     Set<int>? listYears,
-    SharingStatusService? sharing,
+    LocalCaptureJudge? sharing,
     Future<bool> Function()? continueCollection,
     Future<void> Function(String sourceId, SavedDetail detail)? collectionSaved,
     bool Function()? stopCollection,
@@ -681,7 +683,7 @@ class SyncEngine {
     bool backgroundWorker = false,
     String? rebuildRunId,
     Set<int>? listYears,
-    SharingStatusService? sharing,
+    LocalCaptureJudge? sharing,
     Future<bool> Function()? continueCollection,
     Future<void> Function(String sourceId, SavedDetail detail)? collectionSaved,
     bool Function()? stopCollection,
@@ -1459,7 +1461,7 @@ class SyncEngine {
   /// scope 가 다르면 [ensureManifestFresh](T5 연결)로 새로 받는다.
   static Future<bool> communityCaptureReady(
     CommunityStore store, {
-    SharingStatusService? sharing,
+    LocalCaptureJudge? sharing,
   }) async => (await LocalCaptureDraft.beforeFetch(
     sharing: sharing,
     store: store,
@@ -1689,6 +1691,7 @@ class SyncEngine {
     rawFields['사진_끝촬영'] = photoForEstimate.last;
     if (photo != null) rawFields['사진_촬영수'] = photo.count;
     CaptureResult? cap;
+    var revokedDuringCapture = false;
     // This file is a PRIVATE fetch/save retry intent, never a grant/proof or a
     // queue producer. A read/write failure remains an observable local error.
     await recordCaptureIntent(retryFile, cNo);
@@ -1720,7 +1723,9 @@ class SyncEngine {
         );
       } on LocalDraftRevoked {
         // Shared-only transition; the same private response is still saved.
+        // 철회·교체가 원 결정으로 확인됐다 — 공유 쪽은 정해졌다(D235).
         cap = null;
+        revokedDuringCapture = true;
       } catch (_) {
         if (tracker.recordFailure()) {
           throw CaptureStoreUnavailable(
@@ -1800,7 +1805,13 @@ class SyncEngine {
     }
     // 개인 저장 완료 뒤에 깨운다. pending 상태에서 먼저 돌면 업로더가 보낼 행을 찾지 못할 수 있다.
     if (localDraft.hasKnownGrant && cap != null) _wakeCollectionUpload();
-    if (rawDetail != null && !sharingPending) {
+    // 재시도 의도는 개인 저장이 끝나고 공유 쪽도 끝났을 때만 지운다(D235): 공유 관측을
+    // 만들었거나, 연동 안 함·철회가 원 결정으로 정해졌을 때. 판정 서비스가 없거나(개인만
+    // 돈 실행 포함) 판정을 읽지 못한 실행은 공유 재시도 의도를 남긴다 — 이미 연동 중인
+    // 폰에서 그 신고의 공유 관측을 다시 만드는 길이 이 의도뿐이다(D206 job은 grant당 한 번).
+    final sharingDone =
+        cap != null || revokedDuringCapture || localDraft.sharingSettled;
+    if (rawDetail != null && !sharingPending && sharingDone) {
       await CaptureRetryStore.removeIntent(retryFile, cNo);
     }
     tracker.recordSuccess();

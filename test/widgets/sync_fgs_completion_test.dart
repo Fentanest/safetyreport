@@ -190,7 +190,7 @@ void main() {
       // The real next drain must fetch and ACK its queue, rather than stop early.
       await tester.runAsync(() async {
         await StandalonePendingQueueStore.append([_number]);
-        expect(await StandaloneAutoSyncService.drainIfPending(), isTrue);
+        expect(await StandaloneAutoSyncService.drainIfPending(sharing: null), isTrue);
         final prefs = await SharedPreferences.getInstance();
         await prefs.reload();
         expect(StandalonePendingQueueStore.read(prefs), isEmpty);

@@ -327,7 +327,7 @@ void main() {
       backgroundWorker: false,
     );
     SyncEngine.localAccessAllowed = () async => false;
-    final started = await SyncEngine.runDeferredManual();
+    final started = await SyncEngine.runDeferredManual(sharing: null);
     expect(started, isFalse);
     expect(await DbOptimize.peekManualSync(), isNotNull);
   });
@@ -351,7 +351,7 @@ void main() {
       busyResult,
     );
     try {
-      final started = await SyncEngine.runDeferredManual();
+      final started = await SyncEngine.runDeferredManual(sharing: null);
       expect(started, isFalse);
       expect(await DbOptimize.peekManualSync(), isNotNull);
     } finally {
@@ -368,7 +368,7 @@ void main() {
     );
     // 같은 소유권 구역에서 중지 요청 — 실제 취소 경로(_stopping)로 끝난다.
     final started = await SyncOperationAdmission.run<bool>(
-      () => SyncEngine.runDeferredManual(),
+      () => SyncEngine.runDeferredManual(sharing: null),
       false,
       stopRequested: () => true,
     );

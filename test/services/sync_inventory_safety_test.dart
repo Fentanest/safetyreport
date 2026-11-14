@@ -412,7 +412,7 @@ void main() {
         calls++;
         throw const SocketException('synthetic offline');
       };
-      await StandaloneAutoSyncService.drainIfPending(
+      await StandaloneAutoSyncService.drainIfPending(sharing: null, 
         backgroundWorker: true,
         validateScope: () async {},
       );
@@ -441,7 +441,7 @@ void main() {
           listCalls++;
           return {'totalCnt': 0, 'result': []};
         };
-        await StandaloneAutoSyncService.drainIfPending(
+        await StandaloneAutoSyncService.drainIfPending(sharing: null, 
           backgroundWorker: true,
           validateScope: () async {},
         );
@@ -472,7 +472,7 @@ void main() {
         calls++;
         throw StateError('must not fetch');
       };
-      await StandaloneAutoSyncService.drainIfPending(
+      await StandaloneAutoSyncService.drainIfPending(sharing: null, 
         backgroundWorker: true,
         validateScope: () async => throw StateError('scope changed'),
       );

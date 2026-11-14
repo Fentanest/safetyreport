@@ -37,7 +37,7 @@ void main() {
           run: const UploadRunResult(runId: 'failed', result: 'cooldown', errorCode: 'offline'),
           remaining: 1,
         );
-    await StandaloneAutoSyncService.drainIfPending();
+    await StandaloneAutoSyncService.drainIfPending(sharing: null);
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();
     expect(StandalonePendingQueueStore.read(prefs), ['R1']);

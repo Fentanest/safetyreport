@@ -146,6 +146,9 @@ Future<void> runNotificationBackground() async {
         await StandaloneAutoSyncService.drainIfPending(
           backgroundWorker: true,
           validateScope: checkPersonalScope,
+          // 수집 판정(D235): 이 isolate에 설치된 공유 판정 서비스, 없으면 로컬 전용 판정.
+          // 서버 요청 0 — 연동한 폰의 알림 수집도 원 grant의 공유 관측(보내지 않음)을 만든다.
+          sharing: await collectionCaptureJudge(openStore: () async => store),
         );
         await checkPersonalScope();
         await StandaloneAuthService.reloadStatus();
@@ -242,6 +245,9 @@ Future<void> runNotificationBackground() async {
         await StandaloneAutoSyncService.drainIfPending(
           backgroundWorker: true,
           validateScope: checkDrainScope,
+          // 수집 판정(D235): 이 isolate에 설치된 공유 판정 서비스, 없으면 로컬 전용 판정.
+          // 서버 요청 0 — 연동한 폰의 알림 수집도 원 grant의 공유 관측(보내지 않음)을 만든다.
+          sharing: await collectionCaptureJudge(openStore: () async => store),
         );
         await checkDrainScope();
         await StandaloneAuthService.reloadStatus();

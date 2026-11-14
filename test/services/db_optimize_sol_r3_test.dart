@@ -151,7 +151,7 @@ void main() {
     SyncEngine.openCommunityStoreForTest = () async =>
         throw Exception('sol_r3_ownership_lost');
     try {
-      final ok = await StandaloneAutoSyncService.drainIfPending();
+      final ok = await StandaloneAutoSyncService.drainIfPending(sharing: null);
       expect(ok, isFalse);
     } finally {
       SyncEngine.openCommunityStoreForTest = null;
@@ -169,7 +169,7 @@ void main() {
     var starts = 0;
     DbOptimize.manualStarter = () async {
       starts++;
-      return SyncEngine.runDeferredManual();
+      return SyncEngine.runDeferredManual(sharing: null);
     };
     // 저장소 확인 실패 → SyncEngine.start 예외 종료를 재현한다.
     SyncEngine.openCommunityStoreForTest = () async =>

@@ -239,7 +239,27 @@ typedef SharingServerCheck = Future<SharingServerDecision> Function();
 /// 기존 동의 사용자(업데이트만으로 재동의 없음)는 [priorConsentEvidence]로
 /// 이미 있던 동의 증거(예: ConsentHistory)를 읽는다. 값을 전부 ok로 바꾸는
 /// migration은 하지 않는다.
-class SharingStatusService {
+/// 수집 판정에 필요한 로컬 읽기만 가진 좁은 형(D235).
+///
+/// 공식 상세를 받기 전에 "이 관측을 어느 원 grant로 남길까"를 정하는 데만 쓴다:
+/// 서버를 물어도 되는가(로컬 선택 기록), 폰에 기록된 최종 동의 근거, 저장 트랜잭션
+/// 안의 재대조. 서버 판정(`check()`)·전송 허가가 없으므로 이 형으로는 전송·업로드
+/// 경로(`SharingStatusService`를 받는 곳)에 넘길 수 없다.
+abstract interface class LocalCaptureJudge {
+  Future<bool> mayQueryServer();
+
+  Future<LocalCaptureOrigin> readLocalCaptureOrigin({
+    String? currentOwnerId,
+    String? currentLocalDatasetId,
+  });
+
+  Future<LocalCaptureOrigin> recheckLocalCaptureOrigin(
+    LocalCaptureOrigin original, {
+    DatabaseExecutor? executor,
+  });
+}
+
+class SharingStatusService implements LocalCaptureJudge {
   SharingStatusService({
     SharingServerCheck? serverCheck,
     Future<bool> Function()? priorConsentEvidence,
@@ -272,6 +292,7 @@ class SharingStatusService {
   /// 서버(206)에 물어도 되는가. 선택했거나, 전에 유효 동의가 있었을 때만 true.
   /// 로컬 증거를 읽지 못하면 예외를 그대로 낸다 — 조용히 false로 덮지 않는다.
   /// 호출자는 DB 고장 보호(다른 주인·격리·파일 손상)의 기존 경로로 다룬다.
+  @override
   Future<bool> mayQueryServer() async {
     final prefs = await SharedPreferences.getInstance();
     if (prefs.getBool(AppPrefsKeys.sharingSelected) == true) return true;
@@ -335,6 +356,7 @@ class SharingStatusService {
   /// [mayQueryServer]로는 이 판정을 대신하지 않는다(지도 버튼만 눌러도
   /// mayQuery는 true가 된다). 전송 갈래가 정부 fetch 전에 이 값을 고정해
   /// 저장 경로에 넘긴다.
+  @override
   Future<LocalCaptureOrigin> readLocalCaptureOrigin({
     String? currentOwnerId,
     String? currentLocalDatasetId,
@@ -371,6 +393,7 @@ class SharingStatusService {
   ///   (scope 없는 관측을 새 grant로 재라벨하지 않는다).
   /// - 로컬을 읽지 못하면 `unavailable`(none으로 치환하지 않는다).
   /// - 연결·epoch만 갱신됐으면 원 grant를 유지한다(새 binding으로 덮지 않는다).
+  @override
   Future<LocalCaptureOrigin> recheckLocalCaptureOrigin(
     LocalCaptureOrigin original, {
     DatabaseExecutor? executor,

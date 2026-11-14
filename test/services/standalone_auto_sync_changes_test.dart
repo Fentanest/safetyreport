@@ -158,7 +158,7 @@ void main() {
 
   Future<void> drainQueued() async {
     expect(
-      await StandaloneAutoSyncService.drainIfPending(backgroundWorker: true),
+      await StandaloneAutoSyncService.drainIfPending(sharing: null, backgroundWorker: true),
       isTrue,
     );
   }
@@ -435,12 +435,12 @@ void main() {
       return (result: detail, envelope: {'result': detail});
     };
     await StandalonePendingQueueStore.append([_number]);
-    final background = StandaloneAutoSyncService.drainIfPending(
+    final background = StandaloneAutoSyncService.drainIfPending(sharing: null, 
       backgroundWorker: true,
     );
     await entered.future;
     try {
-      expect(await StandaloneAutoSyncService.drainIfPending(), isFalse);
+      expect(await StandaloneAutoSyncService.drainIfPending(sharing: null), isFalse);
     } finally {
       release.complete();
       expect(await background, isTrue);
@@ -681,7 +681,7 @@ void main() {
           await StandalonePendingQueueStore.append([_number]);
           StandaloneApiService.detailForTest = (_) async =>
               throw const AuthTemporarilyUnavailableException('synthetic');
-          await StandaloneAutoSyncService.drainIfPending(
+          await StandaloneAutoSyncService.drainIfPending(sharing: null, 
             backgroundWorker: true,
           );
           expect(StandalonePendingQueueStore.read(prefs), isNotEmpty);
@@ -706,7 +706,7 @@ void main() {
             await evidence.reject('consent_revoked');
             return (result: _detail(), envelope: {'result': _detail()});
           };
-          await StandaloneAutoSyncService.drainIfPending(
+          await StandaloneAutoSyncService.drainIfPending(sharing: null, 
             backgroundWorker: true,
           );
           expect(StandalonePendingQueueStore.read(prefs), isNotEmpty);

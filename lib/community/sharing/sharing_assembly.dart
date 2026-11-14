@@ -223,6 +223,10 @@ Future<bool> mayQuerySharingBackground({
 /// unknown으로 닫히므로 전송·업로드에는 쓰지 않는다. 실제 전송용 service는
 /// [installSharingScopeForBackground]가 설치한다.
 SharingStatusService backgroundPrecheckSharing({required CommunityStore store}) {
+  return _precheckService(store);
+}
+
+SharingStatusService _precheckService(CommunityStore store) {
   return SharingStatusService(
     store: store,
     priorConsentEvidence: () => sharingConsentEvidence(
@@ -232,6 +236,55 @@ SharingStatusService backgroundPrecheckSharing({required CommunityStore store}) 
           CommunityAuthService.instance.sessionFingerprint(),
     ),
   );
+}
+
+/// 공유 판정 서비스가 설치되지 않은 isolate의 **수집 판정** 전용(D235).
+///
+/// 로컬 선택 기록·폰에 기록된 최종 동의 근거만 읽는다(서버 요청 0). 돌려주는 값은
+/// [LocalCaptureJudge]만 구현하는 위임 객체라 `SharingStatusService`가 아니다 —
+/// 전송·업로드 경로에는 형으로 넘길 수 없다. 수집 결과는 local draft(보내지 않음)이고,
+/// 전송 여부는 업로드 쪽이 서버 판정으로 정한다.
+LocalCaptureJudge backgroundCaptureJudge({required CommunityStore store}) =>
+    _LocalOnlyCaptureJudge(_precheckService(store));
+
+final class _LocalOnlyCaptureJudge implements LocalCaptureJudge {
+  _LocalOnlyCaptureJudge(this._service);
+  final SharingStatusService _service;
+
+  @override
+  Future<bool> mayQueryServer() => _service.mayQueryServer();
+
+  @override
+  Future<LocalCaptureOrigin> readLocalCaptureOrigin({
+    String? currentOwnerId,
+    String? currentLocalDatasetId,
+  }) => _service.readLocalCaptureOrigin(
+    currentOwnerId: currentOwnerId,
+    currentLocalDatasetId: currentLocalDatasetId,
+  );
+
+  @override
+  Future<LocalCaptureOrigin> recheckLocalCaptureOrigin(
+    LocalCaptureOrigin original, {
+    DatabaseExecutor? executor,
+  }) => _service.recheckLocalCaptureOrigin(original, executor: executor);
+}
+
+/// 수집(drain·동기화)에 넘길 판정: 이 isolate에 설치된 서비스가 있으면 그것, 없으면
+/// [backgroundCaptureJudge]. community 저장소를 열지 못하면 null — 판정 불가라
+/// 연동 여부를 추정하지 않는다(그 실행은 개인만 저장하고 공유 재시도 의도를 남긴다, D235).
+Future<LocalCaptureJudge?> collectionCaptureJudge({
+  Future<CommunityStore?> Function()? openStore,
+}) async {
+  final installed = SharingScope.service;
+  if (installed != null) return installed;
+  final CommunityStore? store;
+  try {
+    store = await (openStore?.call() ?? CommunityStore.open());
+  } catch (_) {
+    return null;
+  }
+  return store == null ? null : backgroundCaptureJudge(store: store);
 }
 
 /// worker isolate 진입에서 공유 service를 얻는 단일 접점. 순서를 지킨다:

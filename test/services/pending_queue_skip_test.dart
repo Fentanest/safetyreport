@@ -151,7 +151,7 @@ void main() {
     Set<String> prefer = const {},
     bool backgroundWorker = true,
   }) async {
-    final drain = StandaloneAutoSyncService.drainIfPending(
+    final drain = StandaloneAutoSyncService.drainIfPending(sharing: null, 
       backgroundWorker: backgroundWorker,
       prefer: prefer,
     );
@@ -280,7 +280,7 @@ void main() {
           );
         };
         StandaloneAutoSyncService.forgetOutcomes(reports.map((r) => r.number));
-        final drain = StandaloneAutoSyncService.drainIfPending(
+        final drain = StandaloneAutoSyncService.drainIfPending(sharing: null, 
           backgroundWorker: true,
           prefer: preferred ? reports.map((r) => r.number).toSet() : {},
         );

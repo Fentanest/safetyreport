@@ -5,9 +5,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:safetyreport/community/capture/local_capture_draft.dart';
 import 'package:safetyreport/community/capture/community_capture.dart';
-import 'package:safetyreport/community/sharing/sharing_status.dart';
+import 'package:safetyreport/community/sharing/sharing_assembly.dart';
 import 'package:safetyreport/services/sync_engine.dart';
 import 'v3/normal_source_fixture.dart';
+
+/// 로컬 선택 기록 읽기가 실패하는 판정.
+class _UnreadableSelection extends SharingStatusService {
+  @override
+  Future<bool> mayQueryServer() async => throw StateError('prefs broken');
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -201,4 +207,124 @@ void main() {
       expect(server, 0);
     },
   );
+
+  // D235: 공유 쪽이 정해졌는가에 따라 재시도 의도를 지우거나 남긴다.
+  group('D235 sharing settled vs undetermined', () {
+    File retryFile() => File('${f.dir.path}/retry.json');
+    Future<Set<String>> intents() =>
+        CaptureRetryStore.captureRetryIds(retryFile());
+
+    test('연동 안 함(원 결정 none): 개인 저장 뒤 의도를 지운다', () async {
+      SharedPreferences.setMockInitialValues({});
+      final draft = await origin();
+      expect(draft.hasKnownGrant, isFalse);
+      expect(draft.sharingSettled, isTrue);
+      await save(draft);
+      expect(await f.personal.query('reports'), hasLength(1));
+      expect(await intents(), isEmpty);
+      expect(await f.store.db.query('source_journal'), isEmpty);
+    });
+
+    test('판정 서비스 없음(개인만 돈 실행): 개인 저장은 하고 의도를 남긴다 → 다음 수집이 소비해 공유 관측을 만든다', () async {
+      await f.store.setMeta(localCaptureOriginMetaKey, jsonEncode(recorded));
+      final personalOnly = await LocalCaptureDraft.beforeFetch(
+        sharing: null,
+        store: f.store,
+        projectNamespace: f.scope.projectNamespace,
+      );
+      expect(personalOnly.sharingSettled, isFalse);
+      await save(personalOnly);
+      expect(await f.personal.query('reports'), hasLength(1));
+      expect(await f.store.db.query('source_journal'), isEmpty);
+      expect(await intents(), contains('draft-report'),
+          reason: '연동한 폰의 공유 관측을 다시 만들 길은 이 의도뿐이다');
+      // 다음 수집(같은 원 grant로 가져오기 전에 고정, 새 응답으로 저장)이 의도를 소비한다.
+      final next = await origin();
+      expect(next.hasKnownGrant, isTrue);
+      final saved = await save(next);
+      expect(saved.capture?.eventId, isNotNull);
+      final row = (await f.store.db.query('source_journal')).single;
+      expect(row['consent_grant_id'], recorded['grant_id']);
+      expect(await intents(), isEmpty);
+      expect(await f.store.db.query('outbox'), isEmpty);
+      expect(server, 0);
+    });
+
+    test('로컬 선택 기록을 읽지 못함: 연동 안 함으로 보지 않고 의도를 남긴다', () async {
+      final unreadable = _UnreadableSelection();
+      final draft = await LocalCaptureDraft.beforeFetch(
+        sharing: unreadable,
+        store: f.store,
+        projectNamespace: f.scope.projectNamespace,
+      );
+      expect(draft.hasKnownGrant, isFalse);
+      expect(draft.sharingSettled, isFalse);
+      await save(draft);
+      expect(await f.personal.query('reports'), hasLength(1));
+      expect(await intents(), contains('draft-report'));
+    });
+
+    test('저장 중 철회(원 결정): 공유 쪽이 정해져 의도를 지운다', () async {
+      await f.store.setMeta(localCaptureOriginMetaKey, jsonEncode(recorded));
+      final fixed = await origin();
+      await f.store.setMeta(
+        localCaptureOriginMetaKey,
+        jsonEncode({'revocation_revision': 1}),
+      );
+      final result = await save(fixed);
+      expect(result.capture, isNull);
+      expect(await intents(), isEmpty);
+    });
+
+    test('서비스 없는 isolate의 좁은 판정: SharingStatusService가 아니고 로컬만 읽는다', () async {
+      final judge = backgroundCaptureJudge(store: f.store);
+      expect(judge, isNot(isA<SharingStatusService>()),
+          reason: '전송·업로드 경로에 넘길 수 없다');
+      // 고르지 않은 폰: 공유 흔적 0, 의도 지움.
+      SharedPreferences.setMockInitialValues({});
+      final none = await LocalCaptureDraft.beforeFetch(
+        sharing: judge,
+        store: f.store,
+        projectNamespace: f.scope.projectNamespace,
+      );
+      expect(none.hasKnownGrant, isFalse);
+      expect(none.sharingSettled, isTrue);
+      await save(none);
+      expect(await f.store.db.query('source_journal'), isEmpty);
+      expect(await intents(), isEmpty);
+      // 고른 폰(서버 판정 없이): 원 grant의 로컬 관측만(보내지 않음).
+      SharedPreferences.setMockInitialValues({'sharing_selected_v1': true});
+      await f.store.setMeta(localCaptureOriginMetaKey, jsonEncode(recorded));
+      final known = await LocalCaptureDraft.beforeFetch(
+        sharing: judge,
+        store: f.store,
+        projectNamespace: f.scope.projectNamespace,
+      );
+      expect(known.hasKnownGrant, isTrue);
+      await save(known);
+      final row = (await f.store.db.query('source_journal')).single;
+      expect(row['consent_grant_id'], recorded['grant_id']);
+      expect(await f.store.db.query('outbox'), isEmpty);
+      expect(server, 0);
+    });
+
+    test('collectionCaptureJudge: 설치된 서비스 우선, 없으면 좁은 판정, 저장소를 못 열면 null', () async {
+      SharingScope.resetForTest();
+      addTearDown(SharingScope.resetForTest);
+      SharingScope.install(sharing);
+      expect(identical(await collectionCaptureJudge(), sharing), isTrue);
+      SharingScope.resetForTest();
+      final narrow = await collectionCaptureJudge(
+        openStore: () async => f.store,
+      );
+      expect(narrow, isNotNull);
+      expect(narrow, isNot(isA<SharingStatusService>()));
+      expect(
+        await collectionCaptureJudge(
+          openStore: () async => throw StateError('store broken'),
+        ),
+        isNull,
+      );
+    });
+  });
 }

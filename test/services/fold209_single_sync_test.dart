@@ -150,7 +150,7 @@ void main() {
     await StandalonePendingQueueStore.append([_old.number]);
     await StandalonePendingQueueStore.append([_mine.number]);
 
-    final drain = StandaloneAutoSyncService.drainIfPending(
+    final drain = StandaloneAutoSyncService.drainIfPending(sharing: null, 
       backgroundWorker: true,
       prefer: {_mine.number},
     );
@@ -176,7 +176,7 @@ void main() {
     };
     await StandalonePendingQueueStore.append([_old.number]);
     await StandalonePendingQueueStore.append([_mine.number]);
-    await StandaloneAutoSyncService.drainIfPending(backgroundWorker: true);
+    await StandaloneAutoSyncService.drainIfPending(sharing: null, backgroundWorker: true);
     expect(fetched, [_old.id]);
     expect(await queue(), [_old.number, _mine.number]);
   });
@@ -194,7 +194,7 @@ void main() {
     final sub = SyncEngine.events.listen((e) => logs.add(e.message));
     addTearDown(sub.cancel);
     await StandalonePendingQueueStore.append([_mine.number]);
-    final drain = StandaloneAutoSyncService.drainIfPending(
+    final drain = StandaloneAutoSyncService.drainIfPending(sharing: null, 
       backgroundWorker: true,
       prefer: {_mine.number},
     );
@@ -254,7 +254,7 @@ void main() {
       throw const SocketException('cut off by the stop');
     };
     await StandalonePendingQueueStore.append([_mine.number]);
-    final drain = StandaloneAutoSyncService.drainIfPending(
+    final drain = StandaloneAutoSyncService.drainIfPending(sharing: null, 
       prefer: {_mine.number},
     );
     await entered.future.timeout(const Duration(seconds: 10));
@@ -286,10 +286,10 @@ void main() {
       return (result: d, envelope: {'result': d});
     };
     await StandalonePendingQueueStore.append([_old.number]);
-    final active = StandaloneAutoSyncService.drainIfPending();
+    final active = StandaloneAutoSyncService.drainIfPending(sharing: null);
     await entered.future.timeout(const Duration(seconds: 10));
     await StandalonePendingQueueStore.append([_mine.number]);
-    final handed = StandaloneAutoSyncService.drainIfPending(
+    final handed = StandaloneAutoSyncService.drainIfPending(sharing: null, 
       prefer: {_mine.number},
     );
     final first = await StandaloneAutoSyncService.waitForOutcomes([

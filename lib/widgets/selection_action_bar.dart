@@ -1,3 +1,4 @@
+import '../community/sharing/sharing_assembly.dart' show collectionCaptureJudge;
 import 'rating_dialog.dart';
 import 'dart:async';
 
@@ -80,9 +81,15 @@ class _SelectionActionBarState extends State<SelectionActionBar> {
       if (!mounted) return;
       _snack('동기화 요청: ${reportNumbers.length}건', icon: Icons.sync);
       // 백그라운드 drain 시작 — 완료되면 refreshAll
-      final drain = StandaloneAutoSyncService.drainIfPending(
-        prefer: reportNumbers.toSet(),
-      ).then((_) => provider.refreshAll());
+      // 수집 판정은 이 isolate의 공유 판정 서비스(D235).
+      final drain = collectionCaptureJudge()
+          .then(
+            (judge) => StandaloneAutoSyncService.drainIfPending(
+              prefer: reportNumbers.toSet(),
+              sharing: judge,
+            ),
+          )
+          .then((_) => provider.refreshAll());
       // 결과를 알린다(선택 막대가 닫혀도 화면의 안내 줄로). 예전에는 요청 안내 뒤에 아무 결과가 없었다.
       // 다른 확인이 넘겨받았으면 그 확인(이어서 하는 확인 포함)이 끝난 뒤 실제 결과를 한 번 더 알린다.
       unawaited(() async {

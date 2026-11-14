@@ -228,7 +228,7 @@ void main() {
         for (final id in ids) number(id),
       ]);
       expect(
-        await StandaloneAutoSyncService.drainIfPending(backgroundWorker: true),
+        await StandaloneAutoSyncService.drainIfPending(sharing: null, backgroundWorker: true),
         isTrue,
       );
       final prefs = await SharedPreferences.getInstance();

@@ -289,9 +289,13 @@ class StandaloneAutoSyncService {
   /// 이미 돌고 있으면 그 drain 이 넘겨받는다: 다음 항목으로 이것을 먼저 꺼내고, 그 전에 끝나면 끝난 뒤 한 번 더
   /// 확인한다(검수 fold209-7060def4 — 예전에는 바쁘면 그냥 false 로 끝나 선택이 사라졌다). 차례가 끝내 오지 않은
   /// 신고는 [SingleSyncOutcome.notReached] 로 남긴다.
+  ///
+  /// [sharing]은 수집 판정(D235)이다 — 호출부가 반드시 정한다. 그 isolate의 판정
+  /// (`collectionCaptureJudge`)을 넘기고, null은 "판정 없음"(개인만 저장, 공유 재시도
+  /// 의도 보존)이다. 연동 안 함과 다르다.
   static Future<bool> drainIfPending({
     bool backgroundWorker = false,
-    SharingStatusService? sharing,
+    required LocalCaptureJudge? sharing,
     Future<void> Function()? validateScope,
     Set<String> prefer = const {},
   }) async {
@@ -340,7 +344,7 @@ class StandaloneAutoSyncService {
 
   static Future<bool> _admittedDrain({
     required bool backgroundWorker,
-    SharingStatusService? sharing,
+    LocalCaptureJudge? sharing,
     Future<void> Function()? validateScope,
   }) async {
     SyncEngine.wireOfficialApiHooks();
@@ -398,14 +402,16 @@ class StandaloneAutoSyncService {
   }
 
   /// 최적화가 끝난·오류 난 뒤 보류한 drain 을 한 번 시작한다. 실제로 시작했을 때만 true.
-  static Future<bool> runDeferredDrain({SharingStatusService? sharing}) async {
+  static Future<bool> runDeferredDrain({
+    required LocalCaptureJudge? sharing,
+  }) async {
     if (!await DbOptimize.isDrainDeferred()) return true;
     return drainIfPending(sharing: sharing);
   }
 
   static Future<bool> _drainIfPending({
     bool backgroundWorker = false,
-    SharingStatusService? sharing,
+    LocalCaptureJudge? sharing,
   }) async {
     final deadline = DateTime.now().add(const Duration(minutes: 6));
     if (_running || SyncEngine.isRunning) return false;
@@ -675,7 +681,7 @@ class StandaloneAutoSyncService {
   /// 실제 저장 변경만 알린다. 변화 없는 조회도 큐를 완료 처리하고 로그·done 으로 완료를 알린다.
   static Future<_FetchResult> _tryFetchSingle(
     String reportNumber, {
-    SharingStatusService? sharing,
+    LocalCaptureJudge? sharing,
   }) async {
     _displayHttpStatuses.remove(reportNumber);
     SyncEngine.emitLog('개별 동기화: $reportNumber 확인 중...');

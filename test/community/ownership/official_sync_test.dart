@@ -146,7 +146,7 @@ void main() {
         reason: 'D220: 보류는 공유만 막고 개인 동기화는 그대로 돈다',
       );
       expect(
-        await StandaloneAutoSyncService.drainIfPending(backgroundWorker: true),
+        await StandaloneAutoSyncService.drainIfPending(sharing: null, backgroundWorker: true),
         isTrue,
         reason: 'D220: 자동 수집도 개인은 돈다',
       );
@@ -181,7 +181,7 @@ void main() {
         throw const SocketException('offline fixture');
       };
       var ended = false;
-      final future = StandaloneAutoSyncService.drainIfPending(
+      final future = StandaloneAutoSyncService.drainIfPending(sharing: null, 
         backgroundWorker: true,
       ).whenComplete(() => ended = true);
       await entered.future;
@@ -216,7 +216,7 @@ void main() {
         details++;
         throw const SocketException('offline fixture');
       };
-      await StandaloneAutoSyncService.drainIfPending(backgroundWorker: true);
+      await StandaloneAutoSyncService.drainIfPending(sharing: null, backgroundWorker: true);
       expect(details, 2); // original queue entry is retried, not replaced/reset
       expect(await LocalDbService.getMeta('last_sync'), '2026-10-31T10:00:00');
       expect(await store.meta('sync-cursor-fixture'), 'original-cursor');
@@ -300,14 +300,14 @@ void main() {
         'auth_generation': 2,
       });
       await control('A', false);
-      await StandaloneAutoSyncService.drainIfPending(backgroundWorker: true);
+      await StandaloneAutoSyncService.drainIfPending(sharing: null, backgroundWorker: true);
       expect(details, 1);
       await store.db.delete(
         'meta',
         where: 'key=?',
         whereArgs: [ownershipUploadKey('db-sync', 'A')],
       );
-      await StandaloneAutoSyncService.drainIfPending(backgroundWorker: true);
+      await StandaloneAutoSyncService.drainIfPending(sharing: null, backgroundWorker: true);
       expect(details, 2);
       expect(
         (await store.meta(ownershipUploadKey('db-sync', 'B')))!,

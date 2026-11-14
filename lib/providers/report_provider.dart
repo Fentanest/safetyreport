@@ -1269,7 +1269,10 @@ class ReportProvider with ChangeNotifier {
       await drainAndRefreshHook!();
       return;
     }
-    await StandaloneAutoSyncService.drainIfPending();
+    // 수집 판정은 이 isolate의 공유 판정 서비스(D235). 연동한 폰의 자동 수집도 공유 관측을 만든다.
+    await StandaloneAutoSyncService.drainIfPending(
+      sharing: await collectionCaptureJudge(),
+    );
     if (_appMode == AppMode.standalone) await refreshAll();
   }
 
@@ -1309,8 +1312,13 @@ class ReportProvider with ChangeNotifier {
         _appMode == AppMode.standalone && !_isStandaloneDemo;
     // 보류 starter 는 미리 등록한다 — 앱 재시작 뒤(정적 상태 초기화)에도 기동 경로에서
     // 영속 보류를 꺼내 시작할 수 있게(서버 maybe_start 의 재시작 복구와 같음).
-    DbOptimize.manualStarter ??= SyncEngine.runDeferredManual;
-    DbOptimize.drainStarter ??= StandaloneAutoSyncService.runDeferredDrain;
+    DbOptimize.manualStarter ??= () async => SyncEngine.runDeferredManual(
+      sharing: await collectionCaptureJudge(),
+    );
+    DbOptimize.drainStarter ??= () async =>
+        StandaloneAutoSyncService.runDeferredDrain(
+          sharing: await collectionCaptureJudge(),
+        );
     if (!_dbOptimizeWired) {
       _dbOptimizeWired = true;
       DbOptimize.addAfterFinishHook(() async {

@@ -36,7 +36,7 @@ class UploadScope {
   final String? sourceGeneration;
   final String? campaignGeneration;
   final LocalCaptureOrigin? localOrigin;
-  final SharingStatusService? sharing;
+  final LocalCaptureJudge? sharing;
   bool get isLocalDraft => localOrigin != null;
 
   /// Local final-consent provenance, pinned BEFORE the government response.
@@ -44,7 +44,7 @@ class UploadScope {
   static Future<UploadScope> localDraft({
     required String projectNamespace,
     required CommunityStore store,
-    required SharingStatusService sharing,
+    required LocalCaptureJudge sharing,
     required LocalCaptureOrigin origin,
   }) async {
     if (!origin.isKnownGrant ||

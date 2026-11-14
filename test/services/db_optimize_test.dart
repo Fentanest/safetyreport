@@ -687,7 +687,7 @@ void main() {
     );
     // 큐를 비워 둬도 defer 판단이 먼저다 — 로그 한 줄과 함께 표시만 남기고 그냥 돌아온다.
     // 알림 대기열 자체는 기존 영속 큐가 맡는다.
-    final started = await StandaloneAutoSyncService.drainIfPending();
+    final started = await StandaloneAutoSyncService.drainIfPending(sharing: null);
     expect(started, isFalse);
     expect(DbOptimize.isRunning, isTrue);
     expect(await DbOptimize.isDrainDeferred(), isTrue);

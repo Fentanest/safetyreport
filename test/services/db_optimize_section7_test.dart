@@ -418,7 +418,7 @@ void main() {
     expect(DbOptimize.blocksSync, isFalse);
     expect(await DbOptimize.isProcessingPersisted(), isFalse);
     // 알림 동기화(빈 큐)는 바로 실행된다.
-    expect(await StandaloneAutoSyncService.drainIfPending(), isTrue);
+    expect(await StandaloneAutoSyncService.drainIfPending(sharing: null), isTrue);
     // 로그인(동기화 성공) 뒤 재개 — drain 성공이 wake 을 남겼으므로 재판단하면 끝난다.
     expired = false;
     await DbOptimize.notifySyncSucceeded();
