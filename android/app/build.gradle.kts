@@ -56,6 +56,9 @@ android {
     defaultConfig {
         // Fixture/profile APK uses a separate sandbox on the test emulator.
         applicationId = System.getenv("SR_TEST_APPLICATION_ID") ?: "com.fentanest.mysafetyreport"
+        // 직접 카카오 로그인 복귀 scheme(kakao<키>://oauth). 키 값은 환경 변수로만 받고 코드·레포에 두지 않는다.
+        // 없으면 빈 값으로 빌드되고, 실행 시 주인 확인이 '설정되지 않음'으로 명확히 실패한다.
+        manifestPlaceholders["KAKAO_NATIVE_APP_KEY"] = System.getenv("KAKAO_NATIVE_APP_KEY") ?: ""
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode

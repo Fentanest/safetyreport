@@ -7,6 +7,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
 import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -63,6 +64,13 @@ class _FakeBackend implements DirectKakaoBackend {
     if (e != null) throw e;
     return memberId;
   }
+}
+
+class _NoHttp {
+  static Future<T> run<T>(Future<T> Function() body) =>
+      HttpOverrides.runZoned(body, createHttpClient: (_) {
+        throw const SocketException('blocked: no network in owner check');
+      });
 }
 
 void main() {
@@ -203,6 +211,24 @@ void main() {
       );
       fake.answer(const LocalOwnerCancelled());
       expect(await fake.verify(), isA<LocalOwnerCancelled>());
+    });
+  });
+
+  group('LocalDbService default provider (206-free)', () {
+    test('no stored id → null without any HTTP', () async {
+      await DirectKakaoOwner.instance.forgetForTest();
+      await _NoHttp.run(() async {
+        expect(await LocalDbService.currentKakaoId(), isNull);
+      });
+    });
+
+    test('stored id → returned without any HTTP', () async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(DirectKakaoOwner.prefsMemberIdKey, '910001');
+      await _NoHttp.run(() async {
+        expect(await LocalDbService.currentKakaoId(), '910001');
+      });
+      await DirectKakaoOwner.instance.forgetForTest();
     });
   });
 }
