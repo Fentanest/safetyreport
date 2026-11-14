@@ -2661,8 +2661,9 @@ void main() {
     },
   );
 
-  // optlink-3 additions (contract 1a92ac90 merged via dcf1cb38): 39 is
-  // implemented above; the rest stay NOT_IMPLEMENTED with the missing piece.
+  // optlink-3 additions: 36/37/39/41/44 are implemented above (41/44 keep a
+  // terminal NOT_IMPLEMENTED for the missing OWNER/provenance fence
+  // resolution); only 43 waits here for FLOW/OWNER integration.
   for (final entry in const [
     (43, 'corrupt_control_unselected_zero_and_personal_separation',
         'NOT_IMPLEMENTED: FLOW/OWNER 진입점 + lazy native 경계 필요 — FLOW·OWNER 갈래 몫'),
