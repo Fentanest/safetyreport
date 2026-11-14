@@ -97,6 +97,7 @@ void main() {
   late _FakeGate gate;
   late List<(ShareUploadScope, ShareUploadStartReason)> starts;
   late Map<String, ShareUploadProgress> jobs;
+  late Directory personalDir;
 
   Future<ShareUploadProgress?> starter(
     ShareUploadScope scope, {
@@ -112,6 +113,8 @@ void main() {
     SharingScope.resetForTest();
     SharingStarter.resetForTest();
     SharingScope.install(SharingStatusService());
+    personalDir = await Directory.systemTemp.createTemp('recovery-personal-');
+    await databaseFactory.setDatabasesPath(personalDir.path);
     await _resetPersonalDb();
     dir = await Directory.systemTemp.createTemp('recovery-');
     store = await CommunityStore.open(
@@ -134,6 +137,9 @@ void main() {
       await dir.delete(recursive: true);
     } catch (_) {}
     await _resetPersonalDb();
+    try {
+      await personalDir.delete(recursive: true);
+    } catch (_) {}
     SharingStarter.resetForTest();
   });
 

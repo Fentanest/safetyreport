@@ -721,12 +721,13 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   /// ([_flushConsentRecord]). 실패하면 예외를 그대로 낸다 — 화면이 사실대로 알린다.
   Future<void> recordConsentAccepted() async {
     // 끝까지 가기 전에는 "못 남김"이다(지문을 못 읽거나 의도를 못 남겨도 포함).
+    // D210: null은 부재가 아니다 — 계정을 읽지 못하면 조용히 성공하지 않고
+    // 보호 쪽(대기)으로 실패한다. 호출자는 예외를 보고 다음 확인에 맡긴다.
     _consentRecordLost = true;
     final account = await _auth.sessionFingerprint();
     final store = _store;
-    if (store == null || account == null) {
-      _consentRecordLost = false;
-      return;
+    if (store == null || account == null || account.isEmpty) {
+      throw StateError('동의 기록을 남길 수 없습니다.');
     }
     await store.setMeta(_consentRecordPendingKey, account);
     await ConsentHistory(store).acceptedExplicitly(account);
@@ -751,13 +752,15 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 남기지 못한 동의 기록이 있으면 다시 남긴다. 계정이 바뀌었으면 그 기록은 버린다. 남기지 못하면 false —
   /// 이 경우 게이트는 열리지 않고 다음 확인 때 다시 시도한다(기록 없이 들어가면 철회 표시가 남거나 소급 공유가 빠진다).
+  /// D210: 영속 의도(pending 행)가 없어도 메모리에 못 남김이 남아 있으면 같은 계정으로 지금 남긴다.
   Future<bool> _flushConsentRecord(String account) async {
     final store = _store;
     if (store == null) return true;
     try {
       final pending = await store.meta(_consentRecordPendingKey);
-      if (pending == null) return true;
-      if (pending != account) {
+      final target = pending ?? (_consentRecordLost ? account : null);
+      if (target == null) return true;
+      if (target != account) {
         await _clearConsentRecordPending(store);
         return true;
       }

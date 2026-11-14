@@ -28,6 +28,14 @@ Future<void> _resetPersonalDb() async {
   }
 }
 
+/// 개인 DB 파일을 이 묶음 전용 임시 폴더로 둔다. 기본 DB 경로는 다른 시험
+/// 파일과 함께 쓰면 OS 파일 잠금이 걸려 실패한다.
+Future<Directory> _isolatePersonalDb() async {
+  final dir = await Directory.systemTemp.createTemp('personal-db-');
+  await databaseFactory.setDatabasesPath(dir.path);
+  return dir;
+}
+
 Future<void> _configureOfficial({String username = 'user1'}) async {
   final prefs = await SharedPreferences.getInstance();
   await prefs.setString(AppPrefsKeys.appMode, 'standalone');
@@ -54,10 +62,12 @@ void main() {
   late FakeAccountServer server;
   late Directory dir;
   late CommunityStore store;
+  late Directory personalDir;
 
   setUp(() async {
     FlutterSecureStorage.setMockInitialValues({});
     SharedPreferences.setMockInitialValues({});
+    personalDir = await _isolatePersonalDb();
     await _resetPersonalDb();
     auth = StubAuthService()..setPhase(CommunityAccountPhase.disconnected);
     server = FakeAccountServer(status: () => statusJson());
@@ -76,6 +86,9 @@ void main() {
       await dir.delete(recursive: true);
     } catch (_) {}
     await _resetPersonalDb();
+    try {
+      await personalDir.delete(recursive: true);
+    } catch (_) {}
   });
 
   CommunityGate gate() {

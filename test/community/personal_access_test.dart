@@ -45,6 +45,11 @@ void main() {
   setUp(() async {
     FlutterSecureStorage.setMockInitialValues({});
     SharedPreferences.setMockInitialValues({});
+    final personalDir = await Directory.systemTemp.createTemp(
+      'personal-access-',
+    );
+    addTearDown(() => personalDir.delete(recursive: true));
+    await databaseFactory.setDatabasesPath(personalDir.path);
     await _resetDb();
   });
 
