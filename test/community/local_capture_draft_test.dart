@@ -86,7 +86,7 @@ void main() {
         if (state == 'revoked') {
           await f.store.setMeta(
             localCaptureOriginMetaKey,
-            jsonEncode({'grant_id': null, 'revocation_revision': 1}),
+            jsonEncode({'revocation_revision': 1}),
           );
         }
         final fixed = await origin();
@@ -157,7 +157,7 @@ void main() {
           localCaptureOriginMetaKey,
           jsonEncode(
             transition == 'revoke'
-                ? {'grant_id': null, 'revocation_revision': 1}
+                ? {'revocation_revision': 1}
                 : {
                     ...recorded,
                     'grant_id': 'different-grant',

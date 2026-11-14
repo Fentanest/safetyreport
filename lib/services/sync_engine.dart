@@ -1,3 +1,5 @@
+import '../community/sharing/sharing_assembly.dart'
+    show CaptureDatasetMoveResult, moveLocalCaptureDataset;
 import '../community/capture/local_capture_draft.dart';
 import '../community/sharing/sharing_status.dart';
 import 'safepeople_adapter.dart';
@@ -406,6 +408,7 @@ class SyncEngine {
             collectionSaved: collectionSaved,
             stopCollection: stopCollection,
           ),
+          sharing: sharing,
         ),
         const SyncRunResult(
           done: 0,
@@ -441,7 +444,10 @@ class SyncEngine {
     // The final HTTP drain belongs to the uploader, after personal admission.
     // Collection completion never joins its remote wait. A surrounding caller
     // (notification drain) still owning admission only receives a durable wake.
-    if (sharing != null && rebuildRunId == null && !result.busy) {
+    if (sharing != null &&
+        rebuildRunId == null &&
+        !result.busy &&
+        await _hasSharingDraft(sharing)) {
       unawaited(finishCollectionUpload(isRebuild: false));
     }
     final succeeded = !result.failed && !result.busy && !result.cancelled;
@@ -482,16 +488,28 @@ class SyncEngine {
     return true;
   }
 
+  static Future<bool> _hasSharingDraft(SharingStatusService sharing) async {
+    final session = await openCommunitySession();
+    return (await LocalCaptureDraft.beforeFetch(
+      sharing: sharing,
+      store: session.store,
+      projectNamespace: session.projectNamespace,
+    )).hasKnownGrant;
+  }
+
   static final _collectionUploadKey = Object();
 
   /// Used by normal and headless collectors inside THEIR real admission.
   /// Only FLOW can mint the permit. Keep it process-local and explicit; the
   /// pump removes only FLOW's private owner zone before starting HTTP.
   static Future<T> withCollectionUploadPump<T>(
-    Future<T> Function() body,
-  ) async {
+    Future<T> Function() body, {
+    SharingStatusService? sharing,
+  }) async {
     final participation = SyncOperationAdmission.issueSqlParticipation();
-    await CommunityUploadHooks.prepareCollectionUploadPump?.call();
+    if (sharing != null && await _hasSharingDraft(sharing)) {
+      await CommunityUploadHooks.prepareCollectionUploadPump?.call();
+    }
     return runZoned(body, zoneValues: {_collectionUploadKey: participation});
   }
 
@@ -666,6 +684,7 @@ class SyncEngine {
     bool Function()? stopCollection,
     required Set<int> errorStatuses,
   }) async {
+    var collectionSharing = sharing;
     var collectionStopped = false;
     Future<bool> proceed() async {
       if (_stopping) return false;
@@ -733,8 +752,12 @@ class SyncEngine {
     if (community.store == null) {
       throw CaptureStoreUnavailable('local_control_store_unavailable');
     }
-    if (sharing != null &&
-        (await sharing.readLocalCaptureOrigin()).isKnownGrant) {
+    if (collectionSharing != null &&
+        (await LocalCaptureDraft.beforeFetch(
+          sharing: collectionSharing,
+          store: community.store,
+          projectNamespace: community.projectNamespace,
+        )).hasKnownGrant) {
       await flushPendingUploadBeforeSync();
     }
     if (_stopping) {
@@ -750,16 +773,18 @@ class SyncEngine {
       if (fullSync &&
           !isRebuild &&
           !preserveDataset &&
-          sharing != null &&
+          collectionSharing != null &&
           (await LocalCaptureDraft.beforeFetch(
-            sharing: sharing,
+            sharing: collectionSharing,
             store: community.store,
             projectNamespace: community.projectNamespace,
           )).hasKnownGrant &&
           await community.store!.meta('offline_capture') == null) {
         // 새 로컬 사본에서 전 건을 다시 capture 한다. 이전 journal/outbox 는 이미 보낸 사실과
         // 미전송 수정 기록을 잃지 않도록 보존하고, 중앙 manifest 도 그대로 둔다.
-        await _rotateFullResyncDataset(community.store!);
+        if (!await _rotateFullResyncDataset(community.store!)) {
+          collectionSharing = null;
+        }
         _log('공유할 사본을 새로 만들어요. 이전에 보낸 기록과 서버에 공유한 자료는 그대로 남아 있어요.');
       }
 
@@ -770,8 +795,12 @@ class SyncEngine {
         await markRebuildListComplete(community.store!, rebuildRunId);
       }
       if (listYears == null) await _saveSyncTime();
-      if (sharing != null &&
-          (await sharing.readLocalCaptureOrigin()).isKnownGrant) {
+      if (collectionSharing != null &&
+          (await LocalCaptureDraft.beforeFetch(
+            sharing: collectionSharing,
+            store: community.store,
+            projectNamespace: community.projectNamespace,
+          )).hasKnownGrant) {
         await finishCollectionUpload(isRebuild: isRebuild);
       }
       _emit(SyncEvent(type: SyncEventType.done, total: 0));
@@ -856,16 +885,18 @@ class SyncEngine {
       if (fullSync &&
           !isRebuild &&
           !preserveDataset &&
-          sharing != null &&
+          collectionSharing != null &&
           (await LocalCaptureDraft.beforeFetch(
-            sharing: sharing,
+            sharing: collectionSharing,
             store: community.store,
             projectNamespace: community.projectNamespace,
           )).hasKnownGrant &&
           await community.store!.meta('offline_capture') == null) {
         // 새 로컬 사본에서 전 건을 다시 capture 한다. 이전 journal/outbox 는 이미 보낸 사실과
         // 미전송 수정 기록을 잃지 않도록 보존하고, 중앙 manifest 도 그대로 둔다.
-        await _rotateFullResyncDataset(community.store!);
+        if (!await _rotateFullResyncDataset(community.store!)) {
+          collectionSharing = null;
+        }
         _log('공유할 사본을 새로 만들어요. 이전에 보낸 기록과 서버에 공유한 자료는 그대로 남아 있어요.');
       }
 
@@ -991,7 +1022,7 @@ class SyncEngine {
             await SyncOperationAdmission.checkOwnership();
             if (!await proceed()) break;
             final localDraft = await LocalCaptureDraft.beforeFetch(
-              sharing: sharing,
+              sharing: collectionSharing,
               store: community.store,
               projectNamespace: community.projectNamespace,
             );
@@ -1182,8 +1213,12 @@ class SyncEngine {
         null,
         statuses: errorStatuses,
       );
-      if (sharing != null &&
-          (await sharing.readLocalCaptureOrigin()).isKnownGrant) {
+      if (collectionSharing != null &&
+          (await LocalCaptureDraft.beforeFetch(
+            sharing: collectionSharing,
+            store: community.store,
+            projectNamespace: community.projectNamespace,
+          )).hasKnownGrant) {
         await finishCollectionUpload(isRebuild: isRebuild);
       }
       await reportProgress();
@@ -1425,13 +1460,38 @@ class SyncEngine {
         projectNamespace(CommunityAuthConfig.fromEnvironment.supabaseUrl),
   )).hasKnownGrant;
 
-  static Future<void> _rotateFullResyncDataset(CommunityStore store) async {
+  static Future<bool> _rotateFullResyncDataset(CommunityStore store) async {
     final prefs = await SharedPreferences.getInstance();
     final id = prefs.getString(AppPrefsKeys.standaloneUsername) ?? '';
-    await CommunityRebuild.rotateForFullResync(
-      store,
-      sourceNamespace: id.isEmpty ? '' : datasetKeyForOfficialId(id),
-    );
+    try {
+      await CommunityRebuild.rotateForFullResync(
+        store,
+        sourceNamespace: id.isEmpty ? '' : datasetKeyForOfficialId(id),
+        onRotate: (tx, from, to) async {
+          final result = await moveLocalCaptureDataset(
+            db: tx,
+            from: from ?? '',
+            to: to,
+          );
+          if (result != CaptureDatasetMoveResult.moved) {
+            throw _CaptureRotationStopped(result);
+          }
+        },
+      );
+      return true;
+    } on _CaptureRotationStopped catch (error) {
+      // Roll back only the sharing rotation. Personal full collection stays
+      // in its original local dataset, with an explicit sharing-pending fact.
+      await store.setMeta(
+        'capture_preparation_failure_v1',
+        jsonEncode({
+          'code': 'capture_dataset_move_${error.result.name}',
+          'at': isoUtc(DateTime.now()),
+        }),
+      );
+      _log('개인 전체 동기화는 계속해요. 공유 준비를 다시 확인해야 해요.');
+      return false;
+    }
   }
 
   static Future<Map<String, String>> _detailStatusLabels(
@@ -2080,4 +2140,9 @@ class DetailFailed implements Exception {
   final String message;
   @override
   String toString() => message;
+}
+
+class _CaptureRotationStopped implements Exception {
+  const _CaptureRotationStopped(this.result);
+  final CaptureDatasetMoveResult result;
 }

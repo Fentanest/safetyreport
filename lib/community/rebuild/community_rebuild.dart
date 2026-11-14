@@ -375,9 +375,11 @@ class CommunityRebuild extends ChangeNotifier {
   static Future<String> rotateForFullResync(
     CommunityStore store, {
     required String sourceNamespace,
+    Future<void> Function(Transaction tx,String? from,String to)? onRotate,
   }) => store.rotateDataset(
     'full_resync',
     onRotate: (tx, oldId, newId) async {
+      await onRotate?.call(tx,oldId,newId);
       if (sourceNamespace.isEmpty || oldId == null || oldId == newId) return;
       final scope = {
         'required_version': communityRebuildRequiredVersion,

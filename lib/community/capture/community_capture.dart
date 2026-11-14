@@ -1,3 +1,4 @@
+import 'original_observation_scope.dart';
 // 커뮤니티 capture (contracts/community-ingest/observation.md 4절, local-store.md).
 //
 // 인터페이스 계약 interfaces.md 모바일 절의 Dart 동등 이름:
@@ -224,6 +225,30 @@ Future<CaptureResult> capture(
     await beforeWrite?.call(tx);
     await scope.validate(s, tx);
     final localDatasetId = await s.meta('local_dataset_id', tx) ?? '';
+    if (guardDeleted || resend) {
+      final original = await tx.rawQuery(
+        'SELECT * FROM source_journal WHERE local_dataset_id=? AND source_report_id=? ORDER BY source_revision DESC LIMIT 1',
+        [localDatasetId, sourceReportId],
+      );
+      if (original.isEmpty ||
+          !sameGrantObservationScope(
+            observation: original.single,
+            localDatasetId: localDatasetId,
+            context: scope.context,
+            projectNamespace: scope.projectNamespace,
+          ) ||
+          original.single['personal_save_state'] != 'saved' ||
+          original.single['blocked_reason'] != null) {
+        return CaptureResult(
+          eventId: null,
+          eventType: null,
+          eligible: false,
+          payloadSha256: sha,
+          sourceRevision: null,
+        );
+      }
+    }
+
     // Resend is a reinterpretation of an old observation, not a new collection.
     // Recheck under the publishing transaction: deletion may follow candidate selection.
     // 재파싱도 되살리면 안 된다: 사용자가 지운 공유 관측은 새 completed_observation 을

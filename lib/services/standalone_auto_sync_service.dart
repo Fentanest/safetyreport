@@ -362,6 +362,7 @@ class StandaloneAutoSyncService {
               backgroundWorker: backgroundWorker,
               sharing: sharing,
             ),
+            sharing: sharing,
           ),
         ),
         false,
