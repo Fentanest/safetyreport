@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:safetyreport/community/rebuild/community_rebuild.dart';
 import 'package:safetyreport/services/db_optimize.dart';
 import 'package:safetyreport/services/db_optimize_state.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
@@ -662,5 +663,30 @@ void main() {
       },
     );
   }
+  test('D217 actual rebuild backup and private raw finish without shared gate or manifest',() async {
+    StandaloneApiService.detailForTest=(id) async {details++;final response=detail(id);return(result:response,envelope:{'result':response});};
+    var gates=0;
+    final rebuild=CommunityRebuild(store:store,localDatasetId:store.localDatasetId,sourceNamespace:() async=>'official-synthetic',
+      personalCheck:() async=>RebuildPersonalAccess.ready,
+      gateFresh:() async {gates++;return false;},gateCheck:() async {gates++;return const ManifestResult(ManifestStatus.auth);},
+      manifestCheck:() async {manifests++;return const ManifestResult(ManifestStatus.network);},
+      personalDbPath:LocalDbService.getDbPath,
+    );
+    addTearDown(rebuild.dispose);
+    final result=await rebuild.start(confirmedBy:'test');
+    expect(result,isTrue,reason:'${rebuild.state} ${rebuild.job?["last_error"]}');
+    expect(rebuild.result.personalComplete,isTrue);
+    expect(rebuild.sharingProgress.phase,RebuildSharingPhase.notSelected);
+    expect(gates,0);expect(details,3);expect(manifests,0);
+    expect(await (await LocalDbService.db).query('report_detail_raw'),hasLength(3));
+    expect(await store.db.query('source_journal'),isEmpty);
+    expect(await store.db.query('report_latest_staging'),isEmpty);
+    expect(await store.meta('source_generation'),isNull);
+    final backup=File(rebuild.job!['backup_ref'] as String);
+    expect(await backup.exists(),isTrue);
+    final first=await backup.readAsBytes();
+    await rebuild.resume();
+    expect(details,3);expect(await backup.readAsBytes(),first);
+  });
 
 }
