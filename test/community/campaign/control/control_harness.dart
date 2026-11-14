@@ -10,6 +10,8 @@
 //   mid-migration auth_product_adapters; the same pattern is inlined in
 //   test/native/android_campaign_host/dart_retained_requirements_*.dart)
 // - FakeNative v1 protocol double (see fake_native.dart tombstone)
+// - FakeWm work-manager double (CampaignWorkPort/WorkObs retired in 3028ad57;
+//   nothing referenced it — removed with the types)
 library;
 
 import 'dart:io';
@@ -17,7 +19,6 @@ import 'dart:io';
 import 'package:safetyreport/community/campaign/control/control_channel.dart';
 import 'package:safetyreport/community/campaign/control/control_executor.dart';
 import 'package:safetyreport/community/campaign/control/control_ports.dart';
-import 'package:safetyreport/community/campaign/control/control_types.dart';
 import 'package:safetyreport/community/campaign/control/control_v2_transport.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/community_store.dart';
@@ -30,36 +31,6 @@ class FakeLock implements ProcessLifeLock {
   bool ok;
   @override
   Future<bool> tryAcquire() async => ok;
-}
-
-class FakeWm implements CampaignWorkPort {
-  final calls = <String>[]; // 'get:<uuid>' / 'enqueue:<requestUuid>:<unique>:<delay>'
-  final enqueued = <String, Map<String, Object?>>{};
-  WorkObs Function(String uuid)? obsOf;
-  bool failEnqueue = false;
-  @override
-  Future<WorkObs> getWorkInfo(String uuid) async {
-    calls.add('get:$uuid');
-    if (obsOf != null) return obsOf!(uuid);
-    return enqueued.containsKey(uuid) ? WorkObs.enqueued : WorkObs.absent;
-  }
-
-  @override
-  Future<void> enqueueKeep({
-    required String requestUuid,
-    required String uniqueName,
-    required int delayMs,
-    required Map<String, Object?> input,
-  }) async {
-    if (failEnqueue) throw StateError('wm down');
-    calls.add('enqueue:$requestUuid:$uniqueName:$delayMs');
-    enqueued.putIfAbsent(
-      requestUuid,
-      () => {'unique': uniqueName, 'delay': delayMs},
-    );
-  }
-
-  int get enqueueCount => calls.where((c) => c.startsWith('enqueue:')).length;
 }
 
 /// Delivery-loss injector for retained tests: the real native reply is
