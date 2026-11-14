@@ -31,7 +31,7 @@ assert java, 'Java17+ required'
 cp = os.pathsep.join(str(OUT / name) for name in manifest if name.endswith('.jar'))
 native = ROOT / 'packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation'
 here = Path(__file__).parent
-sources = [here / n for n in ['ContentValues.kt', 'Cursor.kt', 'SQLiteDatabase.kt', 'V2Main.kt']]
+sources = [here / n for n in ['ContentValues.kt', 'Cursor.kt', 'SQLiteDatabase.kt', 'V2Main.kt', 'V2LongRun.kt']]
 sources.extend(native / n for n in ['CampaignLedger.kt', 'CampaignInput.kt', 'CampaignControlV2.kt', 'CampaignControlV2Input.kt'])
 jar = OUT / 'control-v2-host.jar'
 subprocess.run([java, '-XX:ActiveProcessorCount=2', '-Xmx512m', '-cp', cp, 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler',
@@ -40,4 +40,8 @@ launcher = OUT / 'campaign-v2-host'
 launcher.write_text('#!/bin/sh\nexec ' + shlex.join([java, '-XX:ActiveProcessorCount=2', '-Xmx256m', '-cp', str(jar) + os.pathsep + cp,
     'com.fentanest.community_attestation.CampaignV2Host']) + ' "$@"\n')
 launcher.chmod(0o755)
+long_run = OUT / 'campaign-v2-long-run'
+long_run.write_text('#!/bin/sh\nexec ' + shlex.join([java, '-XX:ActiveProcessorCount=2', '-Xmx256m', '-cp', str(jar) + os.pathsep + cp,
+    'com.fentanest.community_attestation.CampaignV2LongRun']) + ' "$@"\n')
+long_run.chmod(0o755)
 print(launcher)

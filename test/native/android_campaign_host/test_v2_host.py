@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory(prefix='campaign-v2-host-') as directory:
         assert rpc('consumeRequest', dict(handle=h, consumption='metadata_registered'))['disposition'] == 'Consumed'
         assert rpc('ackRequest', dict(handle=h))['disposition'] == 'Acked'
         assert rpc('ackRequest', dict(handle=h))['disposition'] == 'AlreadyAcked'
-        assert rpc('executeRequest', dict(handle=h))['disposition'] == 'RetiredMine'
+        assert send(dict(method='executeRequest', args=dict(handle=h))) == dict(code='Retired', accepted=False, retryable=False)
         return reply['reply']['result']
     try:
         bad = send(dict(method='status', args=dict(protocol=1)))

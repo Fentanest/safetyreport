@@ -50,7 +50,8 @@ internal class CampaignLedger(
     private val ownerValid: () -> Boolean = { true },
 ) {
     private var fault=false
-    private var receiptPressure=false
+    private val receiptPressure:Boolean get()=count("operation_receipt")>=20000
+    private var executingV2=false
     private var maintenanceTicks=0
     private val cleanupMethods=setOf("end","revoke","actualTxnEnd","abandonWrite","closeProtected","releaseStop","releasePlanner","finishDriverWithoutPlan","dbResetComplete","bootstrapDbVerified","bootstrapActualEnd")
     private val actualEndsDuringFault=mutableSetOf<String>()
@@ -61,14 +62,16 @@ internal class CampaignLedger(
     }
     init {
         db.execSQL("PRAGMA synchronous=FULL")
-        tables.forEach { db.execSQL("CREATE TABLE IF NOT EXISTS $it(id TEXT PRIMARY KEY NOT NULL,body TEXT NOT NULL)") }
         tx {
+            tables.forEach { db.execSQL("CREATE TABLE IF NOT EXISTS $it(id TEXT PRIMARY KEY NOT NULL,body TEXT NOT NULL)") }
             var c=get("control","1")
             if(c==null) {
                 c=obj("schemaVersion" to 1,"ledgerEpoch" to uuid(),"nextSeq" to 1L,"barrierGeneration" to 0L,
                     "evaluationReqSeq" to 0L,"evaluationDoneSeq" to 0L,"controlRetryCount" to 0L,"resetState" to "Ready")
             }
-            if(c.number("schemaVersion")!=1L) throw ControlError("Fault")
+            if(c.number("schemaVersion") !in 1L..2L) throw ControlError("Fault")
+            c.put("previousSchema",c.number("schemaVersion")).put("schemaVersion",2)
+            if(!c.has("evaluationScheduledThrough"))c.put("evaluationScheduledThrough",0L)
             c.put("processEpoch",processEpoch).put("health","Recovering").remove("bootstrap")
             c.remove("activeDriver"); c.remove("planner")
             // ProcessGone proves these obligations ended. Their terminal state
@@ -83,6 +86,8 @@ internal class CampaignLedger(
             put("control","1",c)
         }
     }
+    internal var v2AfterCommit:(()->Unit)?=null
+    @Volatile internal var v2RecoveryRegistered=false
     internal val v2 by lazy {CampaignControlV2(this)}
     internal fun v2Read(table:String,id:String)=get(table,id)
     internal fun v2Write(table:String,id:String,value:JSONObject)=put(table,id,value)
@@ -92,8 +97,10 @@ internal class CampaignLedger(
     /** Executed inside the same tx as result + lane watermark. No nested v1 receipt path. */
     internal fun v2Execute(method:String,payload:JSONObject,engine:String,handle:JSONObject):JSONObject {
         val c=control()
+        if(method in setOf("enterOrCoalesceDriver","reserveUnit","enterUnit","beginWrite","enterWrite","beginProtected","enterProtected") && !v2RecoveryRegistered)throw ControlError("SchedulerUnavailable")
         val a=JSONObject(payload.toString()).put("requestId",handle.text("requestId"))
-        val r=when(method) {
+        val previousMode=executingV2;executingV2=true
+        val r=try {when(method) {
             "requestEvaluation" -> {
                 ready(c);bound(a,c);evaluation(c,handle.text("requestId"),record=false)
                 result("Ready",false,"evaluationReqSeq" to c.number("evaluationReqSeq"),"evaluationDueMs" to c.opt("evaluationDueMs"))
@@ -103,10 +110,78 @@ internal class CampaignLedger(
                 execute(method,a,engine,c)
                 result("Ready",false,"boundDbUuid" to c.text("boundDbUuid"),"health" to c.text("health"))
             }
-            else -> throw ControlError("Unsupported") // other business migrations follow the first vertical integration
-        }.put("replayed",false)
+            "reserveUnit" -> {
+                if(a.flag("outcomeRequired"))throw ControlError("InvalidTransition") // R2 proof contract integration pending
+                execute(method,a,engine,c).also {r ->
+                    if(r.text("code")=="Reserved") {
+                        val p=get("participant",r.text("handle"))!!;p.put("outcomeRequired",false);put("participant",p.text("id"),p)
+                    }
+                }
+            }
+            "endUnitWithOutcome","recordUnitOutcome" -> throw ControlError("InvalidTransition") // R2 semantic protocol follows
+            "repairPendingDeliveries" -> execute(method,a,engine,c).put("code","InProgress")
+            else -> execute(method,a,engine,c).also {r ->
+                if(method=="finishDriverWithPlan" && r.text("code")=="Published")r.put("ended",true)
+            }
+        }}finally {executingV2=previousMode}
+        r.put("replayed",false)
         if(!controlV2Matches(controlV2Schemas.getJSONObject("result_$method"),r))throw ControlError("Fault")
         return r
+    }
+    internal fun ensureEvaluationDelivery(a:CampaignAttachment):JSONObject=v2Transaction {
+        if(a !== v2.schedulerAttachment)throw ControlError("Foreign")
+        v2.checkNativeAdmission(a)
+        val c=control();ready(c)
+        if(!v2RecoveryRegistered)throw ControlError("SchedulerUnavailable")
+        if(stopped() || c.has("activeDriver") || c.number("evaluationReqSeq")<=c.number("evaluationDoneSeq") || !c.has("evaluationDueMs"))return@v2Transaction obj("blocked" to true)
+        if(all("pending_outcome").any {it.optString("state")=="unreported"})return@v2Transaction obj("blocked" to true)
+        v2Collect()
+        val previous=executingV2;executingV2=true
+        val value=try {plan(c,"At",c.number("evaluationDueMs"),wall(),obj("batteryNotLow" to false),c.text("boundDbUuid"))}finally {executingV2=previous}
+        value.put("demandSeq",c.number("evaluationReqSeq"))
+    }
+    internal fun evaluationScheduled(ticket:JSONObject,demand:Long)=v2Transaction {
+        val d=get("delivery",ticket.number("seq").toString()) ?: throw ControlError("Foreign")
+        if(d.text("requestUuid")!=ticket.text("requestUuid") || d.text("state") !in setOf("Applied","Claimed","Finished"))throw ControlError("InvalidTransition")
+        val c=control();c.put("evaluationScheduledThrough",maxOf(c.optLong("evaluationScheduledThrough"),minOf(demand,c.number("evaluationReqSeq"))));save(c)
+    }
+    internal fun v2UnitRetry(a:JSONObject):JSONObject {
+        val c=control();ready(c);bound(a,c)
+        val row=get("unit_retry",digest(a.text("dbUuid")+"|"+a.text("unit")+"|"+a.text("workIdentity")))
+        val pending=all("pending_outcome").any {it.optString("state")=="unreported" && it.optString("dbUuid")==a.text("dbUuid") && it.optString("workIdentity")==a.text("workIdentity")}
+        return obj("code" to "Ready","grant" to false,"noProgressCount" to (row?.optLong("noProgressCount") ?: 0L),"retryAtMs" to row?.opt("retryAtMs"),"outcomePending" to pending)
+    }
+    internal fun v2Collect() {
+        if(listOf("participant","permit","barrier","intent","delivery","unit_retry").all {count(it)==0L})return
+        val refs=mutableSetOf<String>()
+        fun collect(value:Any?) {
+            when(value) {
+                is JSONObject -> value.keys().forEach {collect(value.opt(it))}
+                is JSONArray -> (0 until value.length()).forEach {collect(value.opt(it))}
+                is String -> refs.add(value)
+            }
+        }
+        all("request_head").forEach {collect(it.opt("command"))}
+        all("operation_receipt").forEach {collect(it.opt("refs"));collect(it.opt("result"))}
+        all("pending_outcome").forEach {collect(it)}
+        val c=control();listOf("activeDriver","planner").forEach {c.optString(it).takeIf(String::isNotEmpty)?.let(refs::add)}
+        val permits=all("permit")
+        permits.filter {it.text("state")=="Closed" && it.text("id") !in refs}.forEach {v2Delete("permit",it.text("id"))}
+        val remainingPermits=all("permit")
+        all("barrier").filter {b -> b.text("state")=="Released" && b.text("id") !in refs && remainingPermits.none {it.optString("barrierId")==b.text("id")}}.forEach {v2Delete("barrier",it.text("id"))}
+        val participants=all("participant").associateBy {it.text("id")}.toMutableMap()
+        var changed=true
+        while(changed) {
+            changed=false
+            val terminal=participants.values.filter {p ->
+                p.text("state")=="Ended" && p.text("id") !in refs &&
+                    (!p.optBoolean("outcomeRequired") || p.optString("semanticState") in setOf("applied","explicitly_obsolete","not_run")) &&
+                    participants.values.none {it.optString("parentHandle")==p.text("id")} &&
+                    remainingPermits.none {it.optString("holderHandle")==p.text("id")}
+            }
+            terminal.forEach {p ->v2Delete("participant",p.text("id"));participants.remove(p.text("id"));changed=true}
+        }
+        collectTerminalHistory()
     }
     private fun inc(v:Long):Long { if(v==Long.MAX_VALUE) throw ControlError("Fault"); return v+1 }
     private fun stored(table:String,raw:String):JSONObject {
@@ -311,12 +386,18 @@ internal class CampaignLedger(
         return result("Published",false,"intentId" to i.text("id"),"ticket" to ticket(chosen,i))
     }
     private fun evaluation(c:JSONObject,event:String,delay:Long=30000, record:Boolean=true) {
-        if(record && get("evaluation_event",event)!=null)return
-        if(record)put("evaluation_event",event,obj("id" to event))
+        if(record && !executingV2 && get("evaluation_event",event)!=null)return
+        if(record && !executingV2)put("evaluation_event",event,obj("id" to event))
+        if(executingV2 && event.startsWith("consumed:")) {
+            val driver=get("participant",c.optString("activeDriver")) ?: throw ControlError("InvalidTransition")
+            if(driver.optString("consumedEvaluation")==event)return
+            put("participant",driver.text("id"),driver.put("consumedEvaluation",event))
+        }
         c.put("evaluationReqSeq",inc(c.number("evaluationReqSeq")))
         val due=wall()+delay;c.put("evaluationDueMs",if(c.has("evaluationDueMs")) minOf(c.number("evaluationDueMs"),due) else due);save(c)
     }
     private fun scheduleEvaluation(c:JSONObject) {
+        if(executingV2)return // settle records demand only; the fixed native scheduler allocates later
         if(receiptPressure || c.text("health")!="Ready" || c.text("resetState")!="Ready" || stopped() || c.has("activeDriver") || !c.has("evaluationDueMs"))return
         val old=get("intent",c.optString("currentIntent"));val due=c.number("evaluationDueMs")
         if(old?.optString("state")=="Current" && old.text("semantic")!="None" && old.number("absDueMs")<=due)return
@@ -343,7 +424,7 @@ internal class CampaignLedger(
             }
             val full=receiptPressure || count("operation_receipt")>=20000
             if(full) {
-                receiptPressure=true
+                // pressure is derived from the current table, never latched
                 if(method=="enterUnit") {
                     val p=participant(a,engine)
                     if(p.text("state")=="Reserved")revokeRow(p)
@@ -639,22 +720,33 @@ internal class CampaignLedger(
             if(d.text("state")=="Retired" || c.optString("currentIntent")!=i.text("id") || i.text("state")!="Current" || i.text("semantic")=="None")"RejectedObsolete" else "Eligible"
         }
     }
-    @Synchronized fun claim(t:JSONObject,engine:String):JSONObject {validateCampaignTicket(t);checkOwner();return tx {
+    @Synchronized fun claim(t:JSONObject,engine:String):JSONObject {validateCampaignTicket(t);checkOwner();return tx {claimInTransaction(t,engine)}}
+    /** Durable WorkManager identity is separate from old RPC identities. New root authority is mandatory. */
+    @Synchronized fun claimV2(t:JSONObject,attachment:CampaignAttachment):JSONObject {
+        validateCampaignTicket(t)
+        return v2Transaction {
+            v2.checkNativeAdmission(attachment)
+            v2Collect()
+            claimInTransaction(t,attachment.engineId)
+        }
+    }
+    private fun claimInTransaction(t:JSONObject,engine:String):JSONObject {
         expire();val c=control();ready(c)
         if(receiptPressure || count("operation_receipt")>=20000)throw ControlError("CapacityWait")
-        if(t.text("ledgerEpoch")!=c.text("ledgerEpoch"))return@tx result("RejectedObsolete")
-        val d=get("delivery",t.number("seq").toString()) ?: return@tx result("RejectedObsolete")
-        if(d.text("requestUuid")!=t.text("requestUuid") || d.text("intentId")!=t.text("intentId"))return@tx result("RejectedObsolete")
-        if(d.text("state") in setOf("Claimed","Finished"))return@tx result(if(d.text("state")=="Claimed")"AlreadyClaimed" else "AlreadyFinished")
-        val i=get("intent",d.text("intentId")) ?: return@tx result("RejectedObsolete")
-        if(d.text("state")=="Retired" || c.optString("currentIntent")!=i.text("id") || i.text("state")!="Current")return@tx result("RejectedObsolete")
+        if(t.text("ledgerEpoch")!=c.text("ledgerEpoch"))return result("RejectedObsolete")
+        val d=get("delivery",t.number("seq").toString()) ?: return result("RejectedObsolete")
+        if(d.text("requestUuid")!=t.text("requestUuid") || d.text("intentId")!=t.text("intentId"))return result("RejectedObsolete")
+        if(d.text("state") in setOf("Claimed","Finished"))return result(if(d.text("state")=="Claimed")"AlreadyClaimed" else "AlreadyFinished")
+        val i=get("intent",d.text("intentId")) ?: return result("RejectedObsolete")
+        if(d.text("state")=="Retired" || c.optString("currentIntent")!=i.text("id") || i.text("state")!="Current")return result("RejectedObsolete")
         put("intent",i.text("id"),i.put("state","Consumed"))
         if(stopped() || c.has("activeDriver")) {
-            put("delivery",d.text("id"),d.put("state","Finished").put("finishReason",if(stopped())"blocked" else "coalesced"));evaluation(c,"claim:${d.text("id")}",record=false);return@tx result(if(stopped())"Stopped" else "Coalesced")
+            put("delivery",d.text("id"),d.put("state","Finished").put("finishReason",if(stopped())"blocked" else "coalesced"));evaluation(c,"claim:${d.text("id")}",record=false);return result(if(stopped())"Stopped" else "Coalesced")
         }
         val p=reserve(engine,c.text("boundDbUuid"),"driver",null,true)
         put("delivery",d.text("id"),d.put("state","Claimed").put("driverHandle",p.text("id")).put("processEpochOfClaim",processEpoch))
         c.put("activeDriver",p.text("id"));save(c)
-        result("Reserved",false,"handle" to p.text("id"),"dbUuid" to p.text("dbUuid"),"ledgerEpoch" to c.text("ledgerEpoch"),"processEpoch" to processEpoch,"processIncarnation" to processEpoch,"engineId" to engine,"ticket" to t)
-    } }
+        return result("Reserved",false,"handle" to p.text("id"),"dbUuid" to p.text("dbUuid"),"ledgerEpoch" to c.text("ledgerEpoch"),"processEpoch" to processEpoch,"processIncarnation" to processEpoch,"engineId" to engine,"ticket" to t)
+    }
+
 }

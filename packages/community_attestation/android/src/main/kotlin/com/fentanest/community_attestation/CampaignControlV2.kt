@@ -13,6 +13,8 @@ internal class CampaignAttachment internal constructor(val engineId:String, val 
         internal set
     var closed=false
         internal set
+    internal val nativeLocks=mapOf("work" to Any(),"settle" to Any())
+    internal val nativePending=mutableMapOf<String,JSONObject>()
     internal val capabilities=mapOf("dartRoot" to secret(), "nativeDispatcher" to secret())
     companion object {
         private fun secret()=Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32).also {SecureRandom().nextBytes(it)})
@@ -21,17 +23,20 @@ internal class CampaignAttachment internal constructor(val engineId:String, val 
 
 /** Two heads per root, four issuer slots. All state access runs on the ledger's SQLite boundary. */
 internal class CampaignControlV2(private val ledger:CampaignLedger) {
+    internal var beforeReceiptForTest:(()->Unit)?=null
     private val key=ByteArray(32).also {SecureRandom().nextBytes(it)}
     private val attachments=mutableMapOf<String,CampaignAttachment>()
     private fun reply(disposition:String,vararg fields:Pair<String,Any?>)=obj("disposition" to disposition,"grant" to false,*fields)
     private fun slot(root:String,lane:String)="$root:$lane"
     private fun read(table:String,id:String)=ledger.v2Read(table,id)
     private fun write(table:String,id:String,value:JSONObject)=ledger.v2Write(table,id,value)
+    val legacyAttachment=attach(uuid())
+    val schedulerAttachment=attach(uuid()) // process-fixed roots, reserved before engines
     private fun copy(v:JSONObject)=JSONObject(v.toString())
     private fun control()=read("control","1") ?: throw ControlError("Fault")
     private fun next(n:Long):Long {if(n==Long.MAX_VALUE)throw ControlError("SequenceExhausted");return n+1}
     fun attach(engineId:String):CampaignAttachment=ledger.v2Transaction {
-        if(ledger.v2Count("request_stream")>=9998)throw ControlError("CapacityWait") // fixed legacy/scheduler reservation
+        if(ledger.v2Count("request_stream")>=10000)throw ControlError("CapacityWait") // two lane slots per root in each 20k table
         val c=control();val gen=next(c.optLong("attachmentGeneration"));c.put("attachmentGeneration",gen);write("control","1",c)
         val a=CampaignAttachment(engineId,uuid(),gen)
         write("request_stream",a.rootId,obj("id" to a.rootId,"engineId" to engineId,"generation" to gen,
@@ -44,6 +49,7 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
     private fun checkAttachment(a:CampaignAttachment) {
         if(a.closed || attachments[a.rootId] !== a)throw ControlError("Foreign")
     }
+    internal fun checkNativeAdmission(a:CampaignAttachment) {checkAttachment(a);if(a.admissionClosed)throw ControlError("InvalidTransition")}
     fun closeAdmission(a:CampaignAttachment)=ledger.v2Transaction {checkAttachment(a);a.admissionClosed=true}
     private fun identity(a:CampaignAttachment,v:JSONObject) {
         checkAttachment(a)
@@ -95,12 +101,65 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
                 "status","processIncarnation" -> status(a,caller)
                 "laneSnapshot" -> {identity(a,args);obj("protocol" to 2,"ledgerEpoch" to args.get("ledgerEpoch"),"processEpoch" to ledger.processEpoch,
                     "rootId" to a.rootId,"code" to control().text("health"),"grant" to false,"lane" to args.text("lane"),"state" to laneState(a,args.text("lane")))}
+                "unitRetry" -> {identity(a,args);ledger.v2UnitRetry(args)}
                 "issueIntentTicket" -> issue(a,args,caller)
                 "stageRequest","resolveRequest" -> stage(a,args,caller,method=="resolveRequest")
                 "executeRequest","cancelUnaccepted","consumeRequest","ackRequest" -> handle(a,method,args,caller)
                 else -> throw ControlError("Unsupported")
             }
+        }.also {if(method in setOf("executeRequest","cancelUnaccepted","ackRequest"))ledger.v2AfterCommit?.invoke()}
+    }
+    /** Native producers share the same two heads. Failed/uncertain intentions stay bound in their fixed slot. */
+    fun nativeRequest(a:CampaignAttachment,method:String,payload:JSONObject,
+        consume:(JSONObject)->Unit={},finalize:((JSONObject,JSONObject)->JSONObject)?=null):JSONObject {
+        val lane=controlV2Lane(method)
+        return synchronized(a.nativeLocks.getValue(lane)) {
+            val command=obj("businessMethod" to method,"payload" to copy(payload))
+            var pending=a.nativePending[lane]
+            if(pending!=null && canonical(pending.getJSONObject("command"))!=canonical(command))throw ControlError("UnknownDisposition")
+            if(pending==null) {
+                val snapshot=call(a,"status",obj("protocol" to 2),"nativeDispatcher")
+                pending=obj("command" to command,"issue" to obj("protocol" to 2,"ledgerEpoch" to snapshot.text("ledgerEpoch"),"processEpoch" to ledger.processEpoch,
+                    "rootId" to a.rootId,"producer" to "nativeDispatcher","producerCapability" to a.capabilities.getValue("nativeDispatcher"),
+                    "intentOrdinal" to snapshot.getJSONObject("nextIntentOrdinal").number(lane),"intentNonce" to uuid(),"consumerOwner" to uuid(),"lane" to lane))
+                a.nativePending[lane]=pending
+            }
+            val p=pending
+            if(!p.has("ticket"))p.put("ticket",call(a,"issueIntentTicket",p.getJSONObject("issue"),"nativeDispatcher").getJSONObject("ticket"))
+            if(!p.has("handle")) {
+                val t=p.getJSONObject("ticket")
+                val seq=call(a,"status",obj("protocol" to 2),"nativeDispatcher").getJSONObject("lanes").getJSONObject(lane).number("nextSeq")
+                val resolved=call(a,"resolveRequest",obj("ticket" to t,"expectedNext" to seq),"nativeDispatcher")
+                val prepared=when(resolved.text("disposition")) {
+                    "PreparedMine","AcceptedMine" -> resolved
+                    "NotPreparedThisIntent" -> call(a,"stageRequest",obj("ticket" to t,"expectedNext" to resolved.getJSONObject("laneState").number("nextSeq"),"command" to command),"nativeDispatcher")
+                    else -> throw ControlError("UnknownDisposition")
+                }
+                if(!prepared.has("handle"))throw ControlError("StorageWait")
+                p.put("handle",prepared.getJSONObject("handle"))
+            }
+            val handle=p.getJSONObject("handle")
+            if(!p.optBoolean("consumed")) {
+                var value=call(a,"executeRequest",obj("handle" to handle),"nativeDispatcher").getJSONObject("reply").getJSONObject("result")
+                if(finalize!=null)value=finalize(handle,value)
+                consume(value) // synchronous original owner adoption before ACK
+                p.put("value",copy(value))
+                call(a,"consumeRequest",obj("handle" to handle,"consumption" to "metadata_registered"),"nativeDispatcher")
+                p.put("consumed",true)
+            }
+            val ack=call(a,"ackRequest",obj("handle" to handle),"nativeDispatcher")
+            if(ack.text("disposition")=="AckDeferred")throw ControlError("StorageWait")
+            a.nativePending.remove(lane)
+            copy(p.getJSONObject("value"))
         }
+    }
+    internal fun completeRepair(a:CampaignAttachment,h:JSONObject,value:JSONObject):JSONObject=ledger.v2Transaction {
+        checkAttachment(a)
+        val id=slot(a.rootId,h.text("lane"));val r=read("operation_receipt",id) ?: throw ControlError("Fault")
+        if(canonical(r.getJSONObject("handle"))!=canonical(h) || r.text("method")!="repairPendingDeliveries")throw ControlError("Foreign")
+        if(!controlV2Matches(controlV2Schemas.getJSONObject("result_repairPendingDeliveries"),value))invalid()
+        write("operation_receipt",id,r.put("result",copy(value)).put("pinned",false))
+        copy(value)
     }
     private fun issue(a:CampaignAttachment,t:JSONObject,caller:String):JSONObject {
         val p=producer(a,t,caller);val lane=t.text("lane");val state=p.getJSONObject(lane);val ordinal=t.number("intentOrdinal")
@@ -127,14 +186,18 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
         val owned=(receipt ?: head)?.takeIf {sameTicket(it.getJSONObject("handle"),t)}
         if(owned!=null) {
             if(!resolve && digest(canonical(obj("ticketCore" to core(t),"seq" to owned.getJSONObject("handle").number("seq"),"command" to args.getJSONObject("command"))))!=owned.getJSONObject("handle").text("digest"))throw ControlError("IntentPayloadChanged")
-            if(args.number("expectedNext")!=owned.getJSONObject("handle").number("seq"))throw ControlError("IntentPayloadChanged")
+            if(args.number("expectedNext")!=owned.getJSONObject("handle").number("seq"))throw ControlError("Gap")
             return if(receipt!=null)accepted(receipt,true) else reply("PreparedMine","handle" to head!!.getJSONObject("handle"),"accepted" to false)
         }
         if(state.has("assignedSeq"))return reply("UnknownDisposition","intentState" to "unknown")
         if(resolve)return unassigned(a,t)
-        if(args.number("expectedNext")!=laneState(a,lane).optLong("nextSeq"))return unassigned(a,t)
+        val nativeNext=laneState(a,lane)
+        if(nativeNext.flag("sequenceExhausted"))throw ControlError("SequenceExhausted")
+        if(args.number("expectedNext")>nativeNext.number("nextSeq"))throw ControlError("Gap")
+        if(args.number("expectedNext")<nativeNext.number("nextSeq"))return unassigned(a,t)
         if(head!=null || receipt!=null)return reply("HeadOwnedByOtherIntent","laneState" to laneState(a,lane))
         if(a.admissionClosed && lane=="work")throw ControlError("InvalidTransition")
+        ledger.v2Collect()
         val command=args.getJSONObject("command");if(controlV2Lane(command.text("businessMethod"))!=lane)invalid()
         val seq=args.number("expectedNext");val h=copy(t).put("seq",seq).put("requestId","r2:${a.rootId}:${if(lane=="work")"w" else "s"}:$seq")
             .put("digest",digest(canonical(obj("ticketCore" to core(t),"seq" to seq,"command" to command))))
@@ -152,7 +215,10 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
         val h=args.getJSONObject("handle");val p=authenticate(a,h,caller);val lane=h.text("lane");val state=p.getJSONObject(lane)
         val seq=h.number("seq");val ordinal=h.number("intentOrdinal");val id=slot(a.rootId,lane)
         if(h.text("requestId")!="r2:${a.rootId}:${if(lane=="work")"w" else "s"}:$seq")invalid()
-        if(ordinal<=state.number("retired"))return reply(if(m=="ackRequest")"AlreadyAcked" else "RetiredMine","intentState" to "retired")
+        if(ordinal<=state.number("retired")) {
+            if(m=="executeRequest")throw ControlError("Retired")
+            return reply(if(m=="ackRequest")"AlreadyAcked" else "RetiredMine","intentState" to "retired")
+        }
         val r=read("operation_receipt",id);val head=read("request_head",id);val row=r ?: head ?: throw ControlError("UnknownDisposition")
         if(canonical(row.getJSONObject("handle"))!=canonical(h))throw ControlError("IntentOwnerMismatch")
         when(m) {
@@ -163,7 +229,8 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
                 val value=if(m=="cancelUnaccepted")obj("code" to "Cancelled","grant" to false,"replayed" to false)
                     else ledger.v2Execute(command.text("businessMethod"),command.getJSONObject("payload"),a.engineId,h)
                 if(canonical(value).toByteArray(Charsets.UTF_8).size>8192)throw ControlError("CapacityWait")
-                val receipt=obj("id" to id,"handle" to h,"method" to command.text("businessMethod"),"result" to value,"consumed" to false,"pinned" to false,"cancelled" to (m=="cancelUnaccepted"))
+                beforeReceiptForTest?.invoke()
+                val receipt=obj("id" to id,"handle" to h,"method" to command.text("businessMethod"),"result" to value,"refs" to org.json.JSONArray(command.getJSONObject("payload").keys().asSequence().map {command.getJSONObject("payload").opt(it)}.filterIsInstance<String>().filter {runCatching {java.util.UUID.fromString(it).toString()==it}.getOrDefault(false)}.toList()),"consumed" to false,"pinned" to (command.text("businessMethod")=="repairPendingDeliveries" && m!="cancelUnaccepted"),"cancelled" to (m=="cancelUnaccepted"))
                 write("operation_receipt",id,receipt)
                 val s=stream(a);s.put(lane,seq);write("request_stream",a.rootId,s)
                 ledger.v2Delete("request_head",id)
@@ -181,6 +248,7 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
                 if(r.flag("pinned"))return reply("AckDeferred","accepted" to true)
                 ledger.v2Delete("operation_receipt",id)
                 state.put("retired",ordinal).remove("current");state.remove("assignedSeq");write("request_producer","${a.rootId}:$caller",p)
+                ledger.v2Collect()
                 return reply("Acked","accepted" to true)
             }
         }

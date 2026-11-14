@@ -19,6 +19,11 @@ internal fun validateControlV2Input(method:String,value:JSONObject) {
 }
 internal fun controlV2Matches(schema:JSONObject,value:Any?):Boolean {
     val ref=schema.optString("\$ref")
+    if(ref=="#/\$defs/businessCommand" && value is JSONObject) {
+        val method=value.optString("businessMethod")
+        return value.length()==2 && method in controlV2BusinessLanes && value.opt("payload") is JSONObject &&
+            controlV2Matches(controlV2Schemas.getJSONObject("payload_$method"),value.get("payload"))
+    }
     if(ref.isNotEmpty())return controlV2Matches(controlV2Schemas.getJSONObject(ref.substringAfterLast('/')),value)
     if(schema.has("not") && controlV2Matches(schema.getJSONObject("not"),value))return false
     if(schema.has("const") && canonical(schema.get("const"))!=canonical(value))return false

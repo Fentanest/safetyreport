@@ -13,7 +13,7 @@ import javax.crypto.spec.SecretKeySpec
 @org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
 @org.robolectric.annotation.Config(sdk=[28],manifest=org.robolectric.annotation.Config.NONE)
 class CampaignControlV2ContractTest {
-    private fun folder():File = generateSequence(File(System.getProperty("user.dir"))) { it.parentFile }
+    private fun folder():File = generateSequence(File(System.getProperty("user.dir")!!)) { it.parentFile }
         .map { File(it,"contracts/campaign-control-v2") }.first { it.isDirectory }
     private fun asset(name:String)=JSONObject(File(folder(),name).readText())
     @Test fun commonCodecBindsLaneAndExactUtf8Integer() {
