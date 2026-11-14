@@ -186,6 +186,10 @@ final class V2NativeBackend {
       case "barrier_public_owner_name_spoof": response = try v2BarrierSpoofStep(args)
       case "barrier_load_legacy_origin_absent_under_live_owner": response = try v2BarrierLegacyStep()
       case "barrier_release_original_ordinary_and_unknown": response = try v2BarrierReleaseOrdinaryUnknownStep()
+      case "native_hold_related_accepted_control_effect": response = try v2BarrierAffectedHoldRelated()
+      case "native_status_name_does_not_prove_readonly": response = try v2BarrierAffectedNoNameExclusion(args)
+      case "native_hold_unrelated_readonly_reply_after_related_end": response = try v2BarrierAffectedUnrelatedHold()
+      case "native_verify_production_callback_and_test_facade_separation": response = try v2BarrierAffectedFacadeCheck()
       case "barrier_start_actual_process_A_unconfirmed_owners": response = try v2Barrier38Step1(root:root,args:args)
       case "barrier_second_OS_process_tries_owner_while_A_alive": response = try v2Barrier38Step2(root:root)
       case "barrier_engine_detach_ttl_worker_success_in_live_A": response = try v2Barrier38Step3()
@@ -194,6 +198,7 @@ final class V2NativeBackend {
       case "corrupt_retry_in_live_process_then_actual_reboot": response = try v2CorruptStep2(root:root)
       case "corrupt_inject_actual_durable_faults": response = try v2FaultStep1(root:root,args:args)
       case "corrupt_restart_after_each_fault_verify_preserved_family": response = try v2FaultStep2(root:root)
+      case "ios_recovery_deferred_surface_and_personal_paths": response = try v2RecoveryDeferredSurface(args)
       default: throw NSError(domain:"Unimplemented native golden action: "+name,code:1)
       }
     } catch let e as CampaignFailure {
@@ -308,12 +313,13 @@ final class V2ProcessDriver: ControlV2GoldenDriver {
     let v = try controlV2Assets(repo,"golden-transitions.json")
     let driver = V2ProcessDriver(repo:repo,evidence:evidence)
     let selected = CommandLine.arguments.count > 4 && CommandLine.arguments[3] == "--scenario" ? CommandLine.arguments[4] : nil
-    var passed = 0, unavailable: [String] = []
+    var passed = 0, deferred = 0, unavailable: [String] = []
     for scenario in v["scenarios"] as! [[String:Any]] {
       let name = scenario["name"] as! String
       if let selected = selected, name != selected { continue }
       let ios = (scenario["platforms"] as! [String:[String:Any]])["ios"]!
       if (ios["executor"] ?? scenario["executor"]) as? String != "native_only" { print("DELEGATED \(scenario["caseId"]!) \(name)"); continue }
+      if (ios["mode"] as? String) == "DEFERRED_IOS" { deferred += 1; print("DEFERRED_IOS \(scenario["caseId"]!) \(name)"); continue }
       var seed = v["defaultSeed"] as! [String:Any]
       for source in [scenario["seed"],ios["seed"]] { for (key,value) in source as? [String:Any] ?? [:] { seed[key] = value } }
       try driver.reset(seed)
@@ -337,7 +343,7 @@ final class V2ProcessDriver: ControlV2GoldenDriver {
       }
     }
     driver.stop(); if !unavailable.isEmpty { throw NSError(domain:"assigned native adapters missing",code:1) }
-    print("Native runtime scenarios passed=\(passed); NOT_IMPLEMENTED=\(unavailable.count); total=\(passed+unavailable.count)")
+    print("Native runtime scenarios passed=\(passed); DEFERRED_IOS=\(deferred); NOT_IMPLEMENTED=\(unavailable.count); total=\(passed+unavailable.count+deferred)")
   }
 }
 #endif

@@ -108,9 +108,27 @@ final class CampaignControlV2EngineChannel {
       throw error
     }
   }
+  /// Methods the native side implements: the 24 retained business methods,
+  /// the transport framing and the three observations plus finishOwnedScope.
+  /// Anything else the schema knows (e.g. recoverControl) is rejected here,
+  /// BEFORE any lazy store/root side effect — the same posture as removed
+  /// entries. iOS defers automatic recovery (D227): no new wire is executed.
+  private static let implemented: Set<String> = {
+    var s = Set((CampaignControlV2Codec.schema["x-businessMethods"] as? [String:Any] ?? [:]).keys)
+    if let defs = CampaignControlV2Codec.schema["$defs"] as? [String:Any],
+       let rpc = defs["rpc"] as? [String:Any],
+       let oneOf = rpc["oneOf"] as? [[String:Any]] {
+      for m in oneOf {
+        if let method = (m["properties"] as? [String:Any])?["method"] as? [String:Any],
+           let c = method["const"] as? String { s.insert(c) }
+      }
+    }
+    return s
+  }()
   func call(_ method: String, _ input: Row, queuedCall: Bool = false) throws -> Row {
     try session.perform(queuedCall:queuedCall) {
       try Self.validate(method,input)
+      guard Self.implemented.contains(method) else { try ccError("Unsupported") }
       if method == "finishOwnedScope" { return try session.finish(input) }
       if let a = attachment { return try a.owner!.call(method,input,attachment:a) }
       guard !session.everAttached else { try ccError("Foreign") }

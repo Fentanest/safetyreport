@@ -70,7 +70,27 @@ func v2LifecycleSupplemental() throws {
   do { _ = try unused.call("finishOwnedScope",args); throw NSError(domain:"unused completion attached",code:1) }
   catch CampaignFailure.lifecycle("CompletionUnavailable") {}
   guard gets == 1 else { throw NSError(domain:"completion called lazy provider",code:1) }
+  try v2RecoveryPreAttachRejection()
   print("PASS native session/status, pending effect+queue, source notice, cached lost-ACK replay, mismatch, no resurrection, unused-no-get")
+}
+// optlink-4 recovery (D227): the channel knows the new wire (codec decodes
+// it) but never executes it. recoverControl is rejected as typed Unsupported
+// BEFORE any lazy store/root side effect, with no implicit defaults and no
+// silent success. Removing the implemented-guard must fail this test.
+func v2RecoveryPreAttachRejection() throws {
+  var gets = 0
+  let channel = CampaignControlV2EngineChannel(provider:{ gets += 1; return try CampaignLedger(saved:nil,elapsed:{1000},ownerValid:{true},persist:{_ in}) })
+  let base: Row = ["protocol":2,"action":"observe"]
+  do { _ = try channel.call("recoverControl",base); throw NSError(domain:"recoverControl executed",code:1) }
+  catch CampaignFailure.code("Unsupported") {}
+  guard gets == 0 && !channel.session.everAttached else { throw NSError(domain:"recoverControl opened storage",code:1) }
+  // A full sourceVerified-shaped call is equally rejected without side effects.
+  let full: Row = ["protocol":2,"action":"sourceVerified","sessionId":ccUUID(),"recoveryId":ccUUID(),"challenge":ccUUID(),"candidateEpoch":ccUUID(),"sourceCheckId":ccUUID(),"sourceRevision":ccUUID(),"program":["kind":"bootstrap_only","dbUuid":ccUUID() as Any,"pendingOperationId":NSNull(),"targetDigest":NSNull(),"authGeneration":NSNull(),"targetDbUuid":NSNull()],"sourceEvidence":["kind":"verified_control_only"]]
+  try CampaignControlV2Codec.validateRPC("recoverControl",full) // codec knows it
+  do { _ = try channel.call("recoverControl",full); throw NSError(domain:"recoverControl sourceVerified executed",code:1) }
+  catch CampaignFailure.code("Unsupported") {}
+  guard gets == 0 && !channel.session.everAttached else { throw NSError(domain:"recoverControl sourceVerified opened storage",code:1) }
+  print("PASS recoverControl pre-attach Unsupported, no store/root side effect")
 }
 // Each original-binding key (ledgerEpoch/processEpoch/rootId/producerCapability)
 // must reject finish with CompletionMismatch and keep the root. Every attempt

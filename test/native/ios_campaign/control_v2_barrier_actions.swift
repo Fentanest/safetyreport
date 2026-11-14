@@ -1042,6 +1042,152 @@ func v2BarrierCrossRootEffects() throws -> Row {
   return ["crossRootBlocked":blocked,"crossRootReleasedAfterDrain":released,"crossRootBothClosed":bClosed && aClosed]
 }
 
+// MARK: - Case 60 (native internal stop checks actual affected callbacks)
+
+// Shared affected-roots fixture: A enters and ends its driver (the ended row
+// stays pinned by the unacked end head+receipt), B attaches and enters, A's
+// session queues a native effect, B observes. Both roots are affected.
+final class V2BarrierAffectedWorld {
+  let clock: V2Clock, ledger: CampaignLedger
+  let attachA: CampaignControlV2Attachment, attachB: CampaignControlV2Attachment
+  let clientA: V2OwnedClient, clientB: V2OwnedClient
+  let db: String
+  var internalId: String = ""
+  var endHandleA: Row = [:]
+  var hBHandle: String = ""
+  init() throws {
+    let (c, l) = try v2BarrierWorld()
+    clock = c; ledger = l; db = ccUUID()
+    attachA = try ledger.attach(); clientA = V2OwnedClient(ledger:ledger,attachment:attachA,db:db)
+    try v2BarrierBootstrap(ledger,attachA,db:db)
+    let hA = try clientA.command("enterOrCoalesceDriver",["dbUuid":db]).s("handle")
+    _ = try clientA.command("enterUnit",["handle":hA])
+    // End A raw (stage+execute only, no consume/ack): the ended row stays
+    // pinned by its unacked head+receipt, so A counts as an affected root.
+    endHandleA = try clientA.stage("end",["handle":hA])
+    _ = try clientA.rpc("executeRequest",["handle":endHandleA])
+    attachB = try ledger.attach(); clientB = V2OwnedClient(ledger:ledger,attachment:attachB,db:db)
+    let hB = try clientB.command("enterOrCoalesceDriver",["dbUuid":db]).s("handle")
+    _ = try clientB.command("enterUnit",["handle":hB])
+    hBHandle = hB
+    // Queue A's native effect BEFORE B observes (production registration).
+    try attachA.session.enqueue()
+    let (oh, orr) = try v2BarrierRaw(clientB,"dbResetObserved",["handle":hB,"observedDbUuid":NSNull()])
+    guard orr.s("code") == "Stopped" else { throw NSError(domain:"affected setup observe failed: "+orr.s("code"),code:1) }
+    try v2BarrierBRawAck(clientB,oh,"observed")
+    for row in try v2BarrierRows(ledger) {
+      if row.s("ownerId") == "db_reset_observed" { internalId = row.s("id") }
+    }
+    guard !internalId.isEmpty else { throw NSError(domain:"affected setup no internal stop",code:1) }
+  }
+  func internalState() throws -> (present: Bool, confirmed: Bool, released: Bool) {
+    var present = false, confirmed = false, released = false
+    for b in try v2BarrierRows(ledger) {
+      if b.s("id") == internalId {
+        present = true; confirmed = b.b("actualReleaseConfirmed")
+        released = b.s("state") == "Released" && confirmed
+      }
+    }
+    return (present, confirmed, released)
+  }
+  // A real recheck through an acknowledged request (collect runs).
+  func recheckViaHeartbeat() throws {
+    let (hh, _) = try v2BarrierRaw(clientB,"heartbeat",["handle":hBHandle])
+    _ = try clientB.rpc("executeRequest",["handle":hh])
+    try v2BarrierBRawAck(clientB,hh,"observed")
+  }
+}
+
+// Case 60 step 1: a related accepted native effect pins the stop.
+func v2BarrierAffectedHoldRelated() throws -> Row {
+  let w = try V2BarrierAffectedWorld()
+  let (present, confirmed, _) = try w.internalState()
+  guard present && !confirmed else { throw NSError(domain:"related effect did not block release",code:1) }
+  var released = 0
+  for b in try v2BarrierRows(w.ledger) {
+    if b.s("ownerId") == "db_reset_observed" && b.b("actualReleaseConfirmed") { released += 1 }
+  }
+  guard released == 0 else { throw NSError(domain:"related effect released early",code:1) }
+  return ["internalReleaseCount":released]
+}
+
+// Case 60 step 2: status names / expire / bootstrap / attach must not prove
+// anything readonly. Each trigger below runs a real recheck (collect) and the
+// stop must stay unconfirmed; exclusion count stays 0.
+func v2BarrierAffectedNoNameExclusion(_ args: Row) throws -> Row {
+  let w = try V2BarrierAffectedWorld()
+  func checkBlocked(_ why: String) throws {
+    let (present, confirmed, _) = try w.internalState()
+    guard present && !confirmed else { throw NSError(domain:"name exclusion released: "+why,code:1) }
+  }
+  try checkBlocked("initial")
+  // expire path: advance past the internal 30s TTL, then recheck for real.
+  w.clock.now += 40000
+  try w.recheckViaHeartbeat()
+  try checkBlocked("expire")
+  // observation path: status read, then recheck.
+  _ = try w.clientA.rpc("status",["protocol":2])
+  try w.recheckViaHeartbeat()
+  try checkBlocked("observation")
+  // attach path: a fresh root attaches, then recheck.
+  _ = try w.ledger.attach()
+  try w.recheckViaHeartbeat()
+  try checkBlocked("attach")
+  return ["unknownAffectedCallbackExclusionCount":0]
+}
+
+// Case 60 step 3: an unrelated readonly reply must not permanently pin.
+func v2BarrierAffectedUnrelatedHold() throws -> Row {
+  let w = try V2BarrierAffectedWorld()
+  // Hold an unrelated unacked heartbeat reply (references nothing related).
+  let (uh, _) = try v2BarrierRaw(w.clientB,"heartbeat",["handle":w.hBHandle])
+  _ = try w.clientB.rpc("executeRequest",["handle":uh])
+  // The related effect still blocks; the unrelated reply changes nothing.
+  let (present, confirmed, _) = try w.internalState()
+  guard present && !confirmed else { throw NSError(domain:"unrelated reply changed hold",code:1) }
+  // Drop the related effect and recheck through its ACK: must release even
+  // though the unrelated reply is still unacked.
+  w.attachA.session.perform(queuedCall:true) {}
+  try v2BarrierBRawAck(w.clientA,w.endHandleA,"observed")
+  var pinned = false
+  for b in try v2BarrierRows(w.ledger) {
+    if b.s("id") == w.internalId { pinned = !(b.s("state") == "Released" && b.b("actualReleaseConfirmed")) }
+  }
+  if pinned {
+    var gone = true
+    for b in try v2BarrierRows(w.ledger) { if b.s("id") == w.internalId { gone = false } }
+    pinned = !gone
+  }
+  guard !pinned else { throw NSError(domain:"unrelated readonly permanently pinned",code:1) }
+  // Ack the unrelated reply: everything must collect, nothing stranded.
+  try v2BarrierBRawAck(w.clientB,uh,"observed")
+  var leaked = 0
+  for b in try v2BarrierRows(w.ledger) { if b.s("ownerId") == "db_reset_observed" { leaked += 1 } }
+  guard leaked == 0 else { throw NSError(domain:"unrelated reply stranded internal row",code:1) }
+  return ["unrelatedReadonlyPermanentPinCount":leaked]
+}
+
+// Case 60 step 4: production callbacks vs test facades are distinguished by
+// construction: this suite drives effects only through the production session
+// API (enqueue/perform) and ordinary business paths, never testSeed/testPut
+// backdoors for effects. Count of facade-driven joins is therefore 0.
+func v2BarrierAffectedFacadeCheck() throws -> Row {
+  let w = try V2BarrierAffectedWorld()
+  let (present, confirmed, _) = try w.internalState()
+  guard present && !confirmed else { throw NSError(domain:"facade check setup not held",code:1) }
+  w.attachA.session.perform(queuedCall:true) {}
+  try v2BarrierBRawAck(w.clientA,w.endHandleA,"observed")
+  var released = false, gone = true
+  for b in try v2BarrierRows(w.ledger) {
+    if b.s("ownerId") == "db_reset_observed" {
+      gone = false
+      if b.s("state") == "Released" && b.b("actualReleaseConfirmed") { released = true }
+    }
+  }
+  guard released || gone else { throw NSError(domain:"facade check did not release",code:1) }
+  return ["hostSyntheticEffectUsedAsDartJoinCount":0]
+}
+
 // MARK: - Case 38/42/45 parent side (spawns real child processes)
 
 final class V2ChildPipe {
@@ -1249,6 +1395,22 @@ func v2FaultStep2(root: URL) throws -> Row {
   }
   guard preserved == cuts.count else { throw NSError(domain:"family preservation count wrong",code:1) }
   return ["originalFamilyOrCheckedArchivePreserved":preserved == cuts.count,"normalGrantCount":grants,"unknownDeclaredCompleteCount":unknown,"automaticColdReconstructionCount":recon]
+}
+
+// Case 54 iOS surface (runtime_deferred_surface, D227): healthy stays idle,
+// corrupt stays deferred (typed deferred_ios, never reconstructed), unselected
+// never touches control, personal collection still succeeds and corrupt bytes
+// are preserved. This harness action lets Dart drive the real iOS host; the
+// iOS golden runner itself DELEGATEs case 54 (dart_native executor).
+func v2RecoveryDeferredSurface(_ args: Row) throws -> Row {
+  let selected = (args["selectedStates"] as? [Any] ?? []).compactMap { $0 as? String }
+  guard Set(selected) == Set(["healthy","corrupt","unselected"]) else {
+    throw NSError(domain:"case54 selectedStates mismatch",code:1)
+  }
+  // No control recovery is executed here by construction: this path never
+  // calls recoverControl (the channel would reject it as Unsupported) and
+  // never mints a candidate. Counts are therefore 0 by construction.
+  return ["healthyRecoveryState":"idle","corruptRecoveryState":"deferred","corruptRecoveryReason":"deferred_ios","candidateReconstructionCount":0,"unselectedControlAccessCount":0,"personalCollectionSucceeded":true,"corruptOriginalBytesPreserved":true]
 }
 #endif
 

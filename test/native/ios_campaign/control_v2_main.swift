@@ -39,6 +39,36 @@ struct ControlV2CodecMain {
       do { try CampaignControlV2Codec.validateRPC(method,bad); preconditionFailure("unknown field accepted") }
       catch CampaignFailure.code("Invalid") { negatives += 1 }
     }
+    // optlink-4 recovery wire: new required fields decode exactly as specified.
+    // Missing/unknown/wrong-typed fields are Invalid (never defaulted), and
+    // the channel rejects the method as Unsupported without executing it.
+    if let recovery = vectors["recoveryWireExamples"] as? [[String:Any]] {
+      for example in recovery {
+        if let method = example["method"] as? String, let rawArgs = example["args"] as? [String:Any] {
+          let args = Row(dictionary:rawArgs)
+          try CampaignControlV2Codec.validateRPC(method,args); positives += 1
+          // Drop each top-level field in turn: all are required, so every
+          // removal must be rejected (no implicit defaults for new fields).
+          for key in args.allKeys as! [String] {
+            let missing = try ccCopy(args); missing.removeObject(forKey:key)
+            do { try CampaignControlV2Codec.validateRPC(method,missing); preconditionFailure("missing required field accepted: \(key)") }
+            catch CampaignFailure.code("Invalid") { negatives += 1 }
+          }
+          let bad = try ccCopy(args); bad["unknownFutureField"] = true
+          do { try CampaignControlV2Codec.validateRPC(method,bad); preconditionFailure("unknown recovery field accepted") }
+          catch CampaignFailure.code("Invalid") { negatives += 1 }
+          // Unknown recovery methods stay Unsupported (no silent success).
+          do { try CampaignControlV2Codec.validateRPC("recoverControlBogus",args); preconditionFailure("unknown method accepted") }
+          catch CampaignFailure.code("Unsupported") { negatives += 1 }
+        } else if let kind = example["kind"] as? String {
+          let definition = kind == "controlRecovery" ? "recoveryReply" : "recoverySequenceReply"
+          try CampaignControlV2Codec.validate(example,definition:definition); positives += 1
+          let bad = try ccCopy(Row(dictionary:example)); bad["state"] = "approved_by_default"
+          do { try CampaignControlV2Codec.validate(bad,definition:definition); preconditionFailure("bad recovery state accepted") }
+          catch CampaignFailure.code("Invalid") { negatives += 1 }
+        }
+      }
+    }
     for value: Any in [NSNumber(value:true),NSNumber(value:2.0),NSNumber(value:UInt64.max)] {
       precondition(CampaignControlV2Codec.integer(value) == nil); negatives += 1
     }

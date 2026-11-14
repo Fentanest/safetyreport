@@ -84,6 +84,14 @@ def main():
         stage('storage-process', [sys.executable, str(native / 'control_v2_storage_checks.py'), str(run / 'runtime'), str(REPO), str(run)])
         stage('resources', [str(run / 'runtime'), '--resources'])
         stage('lifecycle', [str(run / 'runtime'), '--lifecycle'])
+        # Standalone regression probes that the golden scenarios do not cover:
+        # each must exit 0 (a mutation that weakens the guarded check fails
+        # the corresponding probe, hence this stage).
+        stage('barrier-probe-x7-uncovered', [str(run / 'runtime'), '--barrier-x7'])
+        stage('barrier-probe-xroot-cross', [str(run / 'runtime'), '--barrier-xroot'])
+        stage('barrier-probe-p2-1a-orphan', [str(run / 'runtime'), '--p2-1-probe'])
+        stage('barrier-probe-p2-1b-late-release', [str(run / 'runtime'), '--p2-1-b'])
+        stage('barrier-probe-p2-1c-fenced', [str(run / 'runtime'), '--p2-1-c'])
         stage('S1-compile', base + [str(classes / 'SessionOperationFence.swift'), str(REPO / 'test/native/ios_session_fence/main.swift'), str(run / 'storage.o'), '-o', str(run / 'fence')])
         stage('S1', [sys.executable, str(native / 'control_v2_fence_checks.py'), str(run / 'fence'), str(run)])
         stage('native-short-roots', [str(run / 'runtime'), '--short-roots', '1000'])
