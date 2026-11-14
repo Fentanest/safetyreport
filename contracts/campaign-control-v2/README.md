@@ -1,175 +1,129 @@
-# Campaign control v2 — shared contract
+# Retained control v2 — Optional Link contract
 
-Normative inputs for Kotlin/Dart/Swift: `schema.json` and `golden-transitions.json`.
-These describe the new implementation; they do not claim that v2 currently runs.
-The schema is JSON Schema 2020-12. `x-businessMethods` fixes 32 mutating business
-methods (31 existing plus `endUnitWithOutcome`), their exact payload/result fields,
-lane and sole fresh-grant code. The three existing observations plus laneSnapshot/resourceSnapshot are outside the
-receipt protocol. Fifteen channel methods implement observation/transport/closure.
-Native-only actions are listed separately; old WM tickets are not old RPCs.
+This bundle supersedes the stopped campaign/proof contract. It reuses the existing
+v2 channel, immutable requests, root/lane/producer identity, native sequence fencing,
+consumer result handling and ACK. No new protocol version/server API/worker/crawler.
+Schema/fixtures are implementation inputs, not a claim that the reduced runtime
+already passes. Old feature tables may remain inert; they grant no normal authority.
 
-All maps reject unknown fields. Validators must additionally enforce relationships:
-requestId = `r2:<rootId>:<w|s>:<seq>`; root/lane/seq match the issued handle;
-current attachment and issuer match the messenger/internal caller; all ticket
-nonce/consumer/ordinal fields match; an At deadline is later than sampleNowMs;
-outcomeId equals the originating child UUID; result grant=true is possible only
-for the declared first grant and never for a replay. Int64 overflow is Fault.
-`accepted=false` means confirmed rollback only. Ambiguous commit has accepted=null
-and requires Fault/resolve, never fresh issuance. No v1 mutation fallback.
+## Kept and removed
 
-## Canonical codec and tickets
+Kept: 24 existing common mutations, observations status/processIncarnation plus
+laneSnapshot, and the existing issue/stage/execute/resolve/cancel/consume/ACK framing
+(10 channel methods). Original native resource UUIDs bind to the original consumer.
+The five unused common safety helpers listed in x-unexpandedCommonHelpers are not
+an excuse to invent new callers; dead wrappers are removed after the caller audit.
+The native DB-incarnation/barrier safety checks themselves must not be weakened.
 
-Canonical bytes are UTF-8 JSON, ASCII-sorted object field names, no whitespace,
-no Unicode normalization, integers in exact base-10 (no float/exponent), booleans
-and null literal. Strings keep Unicode and `/`; escape quote/backslash, use
-`\b`, `\t`, `\n`, `\f`, `\r` and lowercase `\u00xx` for other controls.
-No non-ASCII object field names occur in production payloads. The extra Unicode
-codec fixture also fixes scalar field sorting (the existing ASCII names avoid
-platform UTF-16/scalar sort differences).
+Removed: requestEvaluation, planner/plan/delivery/repair, recordUnitOutcome,
+unitRetry and endUnitWithOutcome; campaign result/backoff/demand/scheduler state;
+Native body CAS/NotRun RPC; co2/ro2/bd2 and all six-domain observation wire/ABI.
+The old resource-observation-port files are deleted, not left as a missing-port
+fallback. Native closeActualRoot is an original-owner **lifecycle action**, not a
+public closeRoot RPC that trusts bool/closed strings. Native v1 mutation fallback0.
 
-`ticketCore` contains precisely the ordered-by-canonical-key fields in
-`x-rules.ticketSigningTuple`, **including lane**. Its HMAC-SHA256 uses a fresh
-32-byte process key; the key never leaves native and is not persisted/logged.
-`intentTicket = ct2.<unpadded-base64url(canonical(ticketCore))>.<lowercase-HMAC>`.
-Issuer capabilities are opaque native credentials bound to that root, producer
-and messenger/internal dispatcher; never print them. Constant-time MAC comparison.
-The synthetic key in vectors is test-only and must never become a runtime default.
-The request digest is SHA256(canonical({ticketCore, seq, command})). It excludes
-opaque producerCapability/ticket encodings but binds every semantic owner field.
-Stage returns the exact issued handle. Changing nonce, owner, lane or payload
-cannot resolve/cancel/consume/ACK another intent. Retired issuer ordinals cannot
-be reissued; UnknownDisposition cannot be silently moved to another sequence.
+reserveUnit no longer has outcomeRequired. Product descriptors are gone; retained
+common auth labels U-M2/U-C.local still name actual shared auth operations. They
+are not campaign/challenge execution. Query responses no longer expose campaign
+evaluation watermarks. No default zero or success replaces unknown data.
 
-## Consumption and semantic outcome
+## Codec and request ownership
 
-issueIntentTicket -> stageRequest -> executeRequest -> consumeRequest -> ackRequest.
-Only the issuing consumer can consume. Consume synchronously records ownership,
-start/suppress and cleanup obligations; it never awaits another RPC or body finish.
-An enter replay has grant=false and starts no new body. ACK loss repeats that ACK.
-Repair final/pin forbids ACK until completeRepair. A terminal receipt may be GC'd;
-watermark plus authenticated issuer ticket reject a delayed request without execute.
+Canonical bytes: UTF-8 JSON, sorted ASCII field names, compact separators,
+no Unicode normalization, exact decimal Int64 integers, no float/exponent. Keep
+Unicode and '/', escape quote/backslash and standard control escapes; use lowercase
+\\u00xx for other control characters. The existing codec golden is authoritative.
 
-`endUnitWithOutcome` has an exact tagged union:
+The existing ct2 intent ticket remains lane-bound to protocol, epochs, native root,
+producer, intentOrdinal, intentNonce and consumerOwner. Test HMAC key is synthetic,
+never a runtime fallback. The request digest is SHA256 of canonical
+{ticketCore,seq,command}. No native resource/body/storage HMAC proof is introduced.
+Original op-N is a Dart-local label; resource/permit/capability UUID is native-issued.
 
-- Ran: original workIdentity, child-bound outcomeId, result and original nowMs.
-  Actual End and durable unreported descriptor commit together. Applying retry
-  metadata CASes unreported -> applied once. Request cancel is not semantic discard.
-- NotRun: original operation/consumer, native admission phase and a private broker
-  proof of **business-body latch suppressed**, actual preparation and children
-  ended. Native entered does not imply business body started. No retryCount/at
-  mutation. Unentered unused reservations use the same explicit disposition.
-- Unknown: actual preparation/children ended but body start/result uncertain.
-  Actual resource may End; semantic duty stays pinned. Timeout/cancel alone never
-  manufactures NotRun. A started/unknown business latch cannot use NotRun.
+A native-issued ticket stays with one immutable intent. Identical payloads with
+different nonces do not coalesce. Work/settle share one engine root, not one root
+per client. status.lanes/laneSnapshot return authoritative acceptedThrough/nextSeq;
+producer ordinal is not a shared lane sequence. Native NotPreparedThisIntent plus
+unassigned proof permits re-observation and a **first** assignment of that same
+intent. Assigned/unknown intent never gets another sequence. Gap/foreign/old-epoch
+cannot execute. Execution/result/receipt/cursor commit together. Only a confirmed
+rollback is accepted=false; ambiguous commit remains Fault/resolve.
 
-Body start and suppression must be one CAS owned by the original operation.
-Preparing a native unit is a different latch from starting the product body.
-Pre-body preparation failures preserve control failure/re-evaluation duties, while
-NotRun changes no NoProgress/backoff. Required results survive actual parent End
-and restart; normal final plans wait for applied/explicitly_obsolete/not_run.
-Only verified scope closure can obsolete an outcome; stop/parent End is not proof.
+Only the original consumer records reservation/start/suppress/cleanup obligations,
+then consumes/ACKs. ACK is not body completion. ACK loss repeats ACK; no grant is
+issued from replay. Native keeps a cursor when deleting the confirmed receipt.
+All retained auth, protection and cleanup callers migrate to typed v2; the common
+_call protocol1 path must not remain as a fallback.
 
-## Capacity, resources and wake
+## Actual end and bounded collection
 
-Rows/head/result have fixed separate slots, never two 16KiB payloads inside root.
-20,000 rows/table, 16,384 UTF-8 bytes/row; payload/result <=8192, refs<=2048,
-metadata<=4096 and validate the final composed row. Terminal byte budget and
-pending-outcome slots are reserved before grants. E includes two fixed native
-roots (legacy and scheduler), 2E head/receipt slots and **4E producer ticket slots**
-(two producers x two lanes); producer metadata may use two rows holding two fixed
-slots each. Four ticket slots do not become four lane heads. No client-created root.
+The original private Dart gateway's single start/suppress latch is authoritative.
+Native Running does not mean the product body ran. An owned never-started
+reservation or prepared skip seals the original latch and joins actual preparation/
+children, then uses the ordinary end/finishDriverWithoutPlan. There is no durable
+campaign outcome or NotRun command. A started/uncertain body cannot be relabelled
+unused. Native cannot independently detect a buggy original broker's false claim;
+original-consumer/gateway race tests and existing admission checks are mandatory.
 
-Settle never indirectly allocates plan/delivery. Demand is durable; a fixed native
-scheduler and registered periodic recovery work drain it after commit/space/Ready/
-restart. WorkManager registration is independent of ledger Ready/bootstrap grants.
-Unregistered scheduler blocks new work, never actual close. Demand/scheduled/done
-are different watermarks. Swift keeps unsupported background wake explicit.
+Related raw SQL/HTTP/file continuations and close finalizers stay with that owner's
+actual Future/children/cleanup. A timeout wrapper, engine destroy, WM result or
+finishWorkerAfterDbClose Void return does not prove end. Read only existing related
+storage lease/close confirmation through a narrow adapter. Unrelated roots' HTTP,
+independent shared connections and global I/O are not enrolled in a new framework.
 
-ActualResourcesEndedProof contains all six domains. failed/unknown in any domain
-forbids Closed/GC. Void close wrapper, WM result, engine.destroy or campaign-only
-counter do not prove storage/HTTP/inbox quiescence. NotRun is not this whole-worker
-proof. Inbox item ACK and control ACK are different operations.
+Seal the original broker's starts/descendants and native attachment admission,
+drain accepted callbacks/native effects, then verify references and delete within
+the **same existing dispatcher/owner serial boundary**. New actual finalizer I/O
+cannot sneak between final check and GC: register it before starting and join it,
+or defer collection. Merely re-reading snapshot0 and deleting later is invalid.
+Original manager state/owner version must be stable at closure; no public bool-only
+bridge. Actual uncertainty keeps that obligation, not all normal roots forever.
 
-## Golden driver interfaces and test status
+ACK GC removes receipt/head; terminal resource GC requires Ended/Closed/Released,
+no unresolved command/result/child/permit/barrier/cleanup reference. Fenced/InUse/
+Revoking/Stale are live. Root/producer rows close only after irreversible admission
+closure and real join; late callbacks cannot recreate that attachment. Pressure is
+current per-operation row/slot/byte delta, never a latch. Keep 20k/16KiB and reserved
+settle capacity. Completed count grows cursors, not retained rows or Dart owner maps.
 
-Vectors contain concrete wire examples and native-test-only actions/seeds.
-`expect` is a projection of actual native/transport state; do not pass it into
-an adapter or synthesize state by editing expected JSON. `drop_next_reply` drops
-only delivery after the real commit. Fault injection rolls back the actual tx.
-20k seed must materialize real rows/reservations. Process restart reopens storage
-under a new owner epoch. Old valid tickets must run once under new v2 authority;
-old Claimed/obsolete/duplicate tickets run zero additional bodies.
+## Sharing and removed work
 
-Readers/adapter spines:
+FLOW SharingStatusService is the only selection source. Read local mayQueryServer
+before status/root/intent/native bootstrap. Auth/consent-policy preparation after
+the user's choice may use mayQueryServer plus original local owner/DB protection;
+normal JSON/shared work and reservations require actual isSharingActive/current
+immutable scope. Gating auth-preparation with isSharingActive reintroduces a cycle.
+Conversely, allowing all normal withUnit using mayQueryServer is forbidden.
+No caller-supplied purpose bool, per-component always-unknown service, or true cache
+migration. priorConsentEvidence must be local-only. Recheck auth/DB revisions after
+await; the bool does not replace an AuthTicket/SQL fence. Original cleanup remains
+permitted even when sharing is denied, without fresh bootstrap/work grants.
 
-- Dart: `test/community/campaign/control/control_v2_contract_assets_test.dart`
-  and `test/support/control_v2_golden_driver.dart`.
-- Kotlin: `packages/community_attestation/android/src/test/kotlin/com/fentanest/community_attestation/CampaignControlV2ContractTest.kt`.
-- Swift: `test/native/ios_campaign/control_v2_contract.swift` (iMac compile/run).
-- Host validation: `python3 tool/validate_campaign_control_v2_contract.py`.
+Unselected native0 requires lazy attachment, old-task classification before native
+get/logs, and personal secure reset separation (OWNER owns secure_storage_migration).
+Native campaign/recovery tombstones acknowledge removed work without body/claim/
+bootstrap/control rows/app success logs/retry. **All** old campaign tickets now
+run0, even valid ones; the previous run-once rule is removed. Ordinary upload/personal
+login/notification work stays. No global cancel or rewriting frozen campaign purpose.
 
-The first commit checks schema/codec/asset integrity and provides mandatory runtime
-adapter interfaces. It is **not** a PASS of unimplemented B/native state transitions.
-Runtime adapters must execute every applicable platform path, including explicit unsupported assertions, without skips once their platform is ready.
-One contract owner changes schema/vectors across all three consumers together.
-First vertical integration is root+both lanes, issue->stage->execute->consume->ACK,
-lost reply, lost ACK and retired replay against the real Kotlin channel. Then move
-all other callers; do not spend the entire implementation phase on separate fakes.
+## Fixtures, generation and verification
 
-## Revision 4: authoritative lane sequence and platform paths
+Shared native/Dart/Swift drivers read the same golden-transitions.json. Common
+transport cases now use enterOrCoalesceDriver -> Coalesced against a real busy
+other root, not evaluation. The adapter receives action/args, never expect. Faults
+roll back actual storage; counters come from real state. Unsupported fixture actions
+are reported NOT_IMPLEMENTED, never a runtime PASS.
 
-`status.lanes.{work,settle}` and `laneSnapshot(protocol,ledgerEpoch,processEpoch,
-rootId,lane)` return `{acceptedThrough,nextSeq,headState,sequenceExhausted}`.
-nextSeq is **acceptedThrough+1**, or null on Int64 exhaustion, not a producer's
-intentOrdinal. A prepared head still occupies nextSeq; an accepted/pinned result
-can block staging although nextSeq has advanced. Snapshot is observation, not a
-sequence lease. Native admission is authoritative at stage time.
+The auth/write soak is 11,112 cycles x 9 mutations = 100,008 controls, with actual
+SQL commits11,112. Native transport-only kernel proof and real Dart public-writer
+integration are reported separately. Reusing a former evaluation100k does not pass
+this soak. Normal1000 roots must leave engineRoots0 on both supported platforms.
+Generated Dart schema is deterministic; run tool/generate_control_v2_schema.py
+and --check. Consumers with an existing generated file regenerate it after merging
+this commit rather than resolving its derived contents by hand.
 
-If the other producer wins after an observation, an originally unassigned intent
-receives NotPreparedThisIntent **only with native issuer proof**, intentState=
-unassigned and laneState. Re-query laneSnapshot (or status), keep the same ticket,
-nonce/consumer/ordinal, and first-stage at the freshly observed nextSeq. Never
-rewrite a previously assigned/unknown request. HeadOwnedByOtherIntent alone does
-not prove mine was never assigned; resolve first. Neither caller locally increments
-the shared lane cursor to recover from a collision. Scenarios 18 and 19 fix the
-native seq1 / Dart ordinal1->seq2 trace and observation/stage race.
-
-Each scenario now has `platforms.android` and `platforms.ios`. mode=runtime uses
-common steps; overrides provide their own seed/steps. unsupported_assertions and
-foreground_only_assertions are **executed assertions**, not exemption/skip tags.
-Drivers select and merge the platform seed/path before executing, and never pass
-expected projections into the implementation.
-
-Scenarios 10/11 retain Android old WM claim behavior. iOS instead calls its real
-repair path: a valid old pending delivery remains Pending, result ScheduleWait
-with the fixed unsupportedReason, body/WM registrations0. Old Claimed is
-ProcessGone-terminal or collected and old obsolete never runs; empty repair may
-return Ready without implying background support. Scenario 15 on iOS asserts no
-background launch/ticket/registration after demand+process death, preserves demand
-and scheduled/done watermark0. The next supported foreground bootstrap/drain may
-create a local durable delivery, but repair remains ScheduleWait; no WM/background
-wake is fabricated and scheduled/done do not advance without supported execution.
-This matches the existing Swift ledger's repairPendingDeliveries unsupported
-policy; schema fixes that exact unsupportedReason too. Native actions test policy
-at the actual Swift boundary, never by invoking a fictional iOS WorkManager.
-
-## Revision 5: authoritative proof boundary
-
-Normative PROOF-BOUNDARY.md and resource-observation-port.json define Android/iOS
-issuer/consumer/operation registration, native business-body CAS and storage reads.
-The 32 business mutations remain; auxiliary decideBusinessBody is a fixed monotonic
-per-operation gate (no general execute/receipt bypass). sealResourceScope and
-resourceSnapshot expose native scope fencing/observations. Their exact args/replies
-are in schema. Total channel methods are now 15; observations include resourceSnapshot.
-
-Allocation/fresh enter replies carry native operationId(UUID)/co2 capability. Local
-op-N stays local. NotRun needs native bd2 suppression plus current ro2 operation
-observation, not wire bools alone. closeRoot requires a current ro2 root observation;
-caller closed/idle strings cannot retire storage/HTTP/native activity. The read-hook
-facade on **both** Android/iOS belongs to (나), native consumers to (가)/(다).
-The native body start/suppress latch belongs to the native ledger, while the actual
-product body gateway/real Future join belongs to the private Dart broker. Missing
-coverage is not an acceptable release solution. Golden 20–26 fix suppression/CAS,
-forged/stale/foreign proof denial, normal-root collection and local op-N rejection.
-finishPlan terminal consumption confirms planner release and skips finally release;
-nonterminal release remains pinned through its own ACK.
+Validation: tool/validate_campaign_control_v2_contract.py checks all refs/wire
+examples/codec/generated parity and negative retired-method examples. Asset tests
+are not B runtime PASS. Platform owners update old method-count assertions to24
+and retired-work expectations to0. No broad observation port is a release fallback.
+See PROOF-BOUNDARY.md (narrow source/lifecycle trust) and NORMAL-WRITER.md (§8 API).
