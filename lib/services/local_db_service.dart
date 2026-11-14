@@ -5330,7 +5330,11 @@ class LocalDbService {
   }) async {
     final latest = await latestImportBackup();
     if (latest == null) return false;
-    await replaceFromBackup(latest, ticket: ticket);
+    await replaceFromBackup(
+      latest,
+      ticket: ticket,
+      purpose: ImportPurpose.revertPrevious,
+    );
     return true;
   }
 
@@ -6205,11 +6209,16 @@ class LocalDbService {
   static Future<void> replaceFromBackup(
     String backupDbPath, {
     ImportOwnerTicket? ticket,
+    ImportPurpose purpose = ImportPurpose.backupRestore,
   }) async {
     _refuseDuringBackgroundWork('백업 복원을');
     try {
       await _withFileExclusive(
-        () => _replaceFromBackupLocked(backupDbPath, ticket: ticket),
+        () => _replaceFromBackupLocked(
+          backupDbPath,
+          ticket: ticket,
+          purpose: purpose,
+        ),
       );
       return;
     } finally {
@@ -6221,6 +6230,7 @@ class LocalDbService {
   static Future<void> _replaceFromBackupLocked(
     String backupDbPath, {
     required ImportOwnerTicket? ticket,
+    required ImportPurpose purpose,
   }) async {
     final destination = await getDbPath();
     final owner = await currentKakaoId();
@@ -6264,7 +6274,7 @@ class LocalDbService {
           // 직전 직접 확인의 일회용 티켓을 파일 잠금 안에서 검증·소모한다.
           await _claimImportTicket(
             ticket: ticket,
-            purpose: ImportPurpose.backupRestore,
+            purpose: purpose,
             entryPath: backupDbPath,
             stagedDbPath: stagedPath,
             fileOwner: fileOwner,

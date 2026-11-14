@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../support/kakao_owner.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 
 final throwsBusy = throwsA(isA<DbBusyException>());
 
@@ -54,12 +55,30 @@ void main() {
   test(
     'backup, restore and server import are refused while background work runs',
     () async {
+      // 티켓은 백그라운드 작업 전에 실제 경로로 민팅한다(검증은 파일 작업이
+      // 아니라서 작업 중에도 된다). 거부되는 것은 티켓이 아니라 진입이다.
+      final probe = File('${dir.path}/conn_probe.db');
+      await probe.writeAsString('probe');
+      final restoreTicket = await freshTicketForTest(
+        probe.path,
+        purpose: ImportPurpose.backupRestore,
+      );
+      final serverTicket = await freshTicketForTest(
+        probe.path,
+        purpose: ImportPurpose.serverImport,
+      );
       final gate = Completer<void>();
       final work = LocalDbService.runBackgroundWork(() => gate.future);
       final target = '${dir.path}/backup.db';
       await expectLater(LocalDbService.exportBackup(target), throwsBusy);
-      await expectLater(restoreFreshDb(target), throwsBusy);
-      await expectLater(importFreshDb(target), throwsBusy);
+      await expectLater(
+        LocalDbService.replaceFromBackup(target, ticket: restoreTicket),
+        throwsBusy,
+      );
+      await expectLater(
+        LocalDbService.importFromServerDb(target, ticket: serverTicket),
+        throwsBusy,
+      );
       expect(File(target).existsSync(), isFalse);
       gate.complete();
       await work;

@@ -316,6 +316,12 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
   /// 비교·소모 구간에 await가 없어 둘로 나뉘지 않는다. 검증에 통과한 티켓만
   /// 소모한다. 실패한 검증·소모된 티켓의 재시도는 새 확인이 필요하다.
   /// [ImportTicketRejected]를 던진다(진입이 사용자 문구로 바꾼다).
+  ///
+  /// 원본 대조는 진입 경로(entryPath)를 다시 읽어 확인 시점의 바이트와
+  /// 비교한다. 스테이징 복사본의 바이트와 비교하지 않는다 — 스테이징은 잠긴
+  /// 원본에서 읽어 새로 만드는 과정이라 파일 헤더 카운터 등이 달라질 수 있고,
+  /// 그걸 다르면 거절하면 정상 가져오기가 막힌다. 진입 파일 자체가 바뀌면
+  /// 여기서 걸린다(같은 파일 잠금 안에서 staging→claim이 이어진다).
   Future<void> claimImportTicket({
     required ImportOwnerTicket ticket,
     required ImportPurpose purpose,
@@ -326,11 +332,15 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
   }) async {
     final prefs = await SharedPreferences.getInstance();
     final generation = prefs.getInt('native_config_generation') ?? 0;
-    late final String stagedDigest;
+    late final String entryDigest;
     try {
-      stagedDigest = await _sha256HexOf(File(stagedDbPath));
+      entryDigest = await _sha256HexOf(File(entryPath));
     } on Exception catch (_) {
-      // 스테이징을 읽지 못하면 대조 자체가 불가 → 거절(원본 없음 취급).
+      // 진입 원본을 읽지 못하면 대조 자체가 불가 → 거절(원본 없음 취급).
+      throw const ImportTicketRejected(ImportTicketFailure.sourceMismatch);
+    }
+    if (!File(stagedDbPath).existsSync()) {
+      // 실제 가져올 스테이징이 없으면 진행하지 않는다.
       throw const ImportTicketRejected(ImportTicketFailure.sourceMismatch);
     }
     // ---- 원자 구간: 여기부터 슬롯 소모까지 await 없음 ----
@@ -357,7 +367,7 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
     } else if (_nowMs() - slot.issuedElapsedMs > maxTicketAge.inMilliseconds) {
       reject = ImportTicketFailure.expired;
     } else if (slot.sourcePath != entryPath ||
-        slot.sourceDigest != stagedDigest) {
+        slot.sourceDigest != entryDigest) {
       reject = ImportTicketFailure.sourceMismatch;
     }
     if (reject != null) {
