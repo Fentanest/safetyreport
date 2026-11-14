@@ -79,8 +79,18 @@ internal class CampaignLedger private constructor(
                 if(!r.has("actualReleaseConfirmed"))r.put("actualReleaseConfirmed",false)
                 r.flag("actualReleaseConfirmed")
             }
-            if(table=="participant")r.flag("covered")
-            if(table=="permit" && r.text("kind") !in setOf("business_write","community_prepare","personal_destructive","db_reset"))throw ControlError("Fault")
+            if(table=="participant") {
+                r.flag("covered")
+                if(r.has("originalEndConfirmed") && r.flag("originalEndConfirmed") && r.text("state")!="Ended")throw ControlError("Fault")
+            }
+            if(table=="permit") {
+                if(r.text("kind") !in setOf("business_write","community_prepare","personal_destructive","db_reset"))throw ControlError("Fault")
+                if(r.has("originalCloseConfirmed") && r.flag("originalCloseConfirmed") && r.text("state")!="Closed")throw ControlError("Fault")
+                if(r.has("entered")) {
+                    val entered=r.flag("entered")
+                    if((r.text("state")=="Granted" && entered) || (r.text("state")=="InUse" && !entered))throw ControlError("Fault")
+                }
+            }
             return r
         }
         /** Null in production. Observation-only crash cuts, never a recovery policy. */
@@ -186,7 +196,7 @@ internal class CampaignLedger private constructor(
         all("operation_receipt").forEach {collect(it.opt("refs"));collect(it.opt("result"))}
         val c=control();listOf("activeDriver").forEach {c.optString(it).takeIf(String::isNotEmpty)?.let(refs::add)}
         val permits=all("permit")
-        permits.filter {it.text("state")=="Closed" && it.text("id") !in refs}.forEach {v2Delete("permit",it.text("id"))}
+        permits.filter {it.text("state")=="Closed" && it.opt("originalCloseConfirmed")==true && it.text("id") !in refs}.forEach {v2Delete("permit",it.text("id"))}
         val remainingPermits=all("permit")
         all("barrier").filter {b -> b.text("state")=="Released" && b.optBoolean("actualReleaseConfirmed",false) && b.text("id") !in refs && remainingPermits.none {it.optString("barrierId")==b.text("id")}}.forEach {v2Delete("barrier",it.text("id"))}
         val participants=all("participant").associateBy {it.text("id")}.toMutableMap()
@@ -322,7 +332,14 @@ internal class CampaignLedger private constructor(
             "unit" to unit,"parentHandle" to parent,"covered" to covered,"state" to "Reserved","originalEndConfirmed" to false)
         bindOriginal(p);put("participant",id,p);return p
     }
-    private fun closePermit(p:JSONObject) { put("permit",p.text("id"),p.put("state","Closed"));p.optString("holderHandle").takeIf {it.isNotEmpty()}?.let {fenceAfterClose(it)} }
+    private fun closePermit(p:JSONObject,original:Boolean=false) {
+        // Native entry is not a semantic body-run proof. Retain it solely to
+        // distinguish an unused auto-close from an actual entered SQL end.
+        when(p.text("state")){"Granted"->p.put("entered",false);"InUse"->p.put("entered",true)}
+        p.put("state","Closed")
+        if(original)p.put("originalCloseConfirmed",true)
+        put("permit",p.text("id"),p);p.optString("holderHandle").takeIf {it.isNotEmpty()}?.let {fenceAfterClose(it)}
+    }
     private fun canEnd(p:JSONObject)=openPermits(p.text("id")).isEmpty() && children(p.text("id")).isEmpty()
     private fun endRow(p:JSONObject,reason:String) {
         // Only the original authenticated ordinary end path calls this helper.
@@ -402,7 +419,7 @@ internal class CampaignLedger private constructor(
             "beginWrite" -> {
                 val p=participant(a,e);bound(a,c)
                 if(stopped() || p.text("state")!="Running" || !p.flag("covered") || p.text("dbUuid")!=a.text("dbUuid"))return result("Stopped")
-                val id=uuid();put("permit",id,bindOriginal(obj("id" to id,"engineId" to e,"processEpoch" to processEpoch,"holderHandle" to p.text("id"),"dbUuid" to p.text("dbUuid"),"kind" to "business_write","state" to "Granted")));result("Granted",false,"permitId" to id)
+                val id=uuid();put("permit",id,bindOriginal(obj("id" to id,"engineId" to e,"processEpoch" to processEpoch,"holderHandle" to p.text("id"),"dbUuid" to p.text("dbUuid"),"kind" to "business_write","state" to "Granted","entered" to false,"originalCloseConfirmed" to false)));result("Granted",false,"permitId" to id)
             }
             "enterWrite","enterProtected" -> {
                 val p=permit(a,e);val business=p.text("kind")=="business_write"
@@ -411,13 +428,14 @@ internal class CampaignLedger private constructor(
                 val ok=if(business) !stopped() && c.text("resetState")=="Ready" && get("participant",p.text("holderHandle"))?.optString("state")=="Running" && p.text("dbUuid")==c.text("boundDbUuid") else {
                     val b=get("barrier",p.text("barrierId"));(c.text("resetState")=="Ready" || p.text("kind")=="db_reset") && b?.optString("state")=="Held" && b.optString("engineId")==e && b.number("generation")==p.number("generation") && p.text("dbUuid")==c.text("boundDbUuid")
                 }
-                if(!ok) {closePermit(p);result("Closed")} else {put("permit",p.text("id"),p.put("state","InUse"));result("InUse",true)}
+                if(!ok) {closePermit(p);result("Closed")} else {put("permit",p.text("id"),p.put("state","InUse").put("entered",true));result("InUse",true)}
             }
             "actualTxnEnd","closeProtected","abandonWrite" -> {
                 val p=permit(a,e);val state=p.text("state")
                 if((p.text("kind")=="business_write")!=(m!="closeProtected"))invalid()
-                if(state=="Closed")result("Closed") else if((m=="abandonWrite" && state!="Granted") || (m!="abandonWrite" && state!="InUse"))throw ControlError("InvalidTransition")
-                else {closePermit(p);result("Closed")}
+                val entered=when(state){"Granted"->false;"InUse"->true;"Closed"->p.opt("entered") as? Boolean ?: throw ControlError("UnknownDisposition");else->throw ControlError("Fault")}
+                if((m=="abandonWrite" && entered) || (m=="actualTxnEnd" && !entered))throw ControlError("InvalidTransition")
+                closePermit(p,original=true);result("Closed")
             }
             "acquireStop" -> {
                 val owner=a.text("ownerId");val ttl=a.number("ttlMs");if(ttl !in 1000..300000)invalid()
@@ -450,7 +468,7 @@ internal class CampaignLedger private constructor(
                 if(c.text("resetState")!="Ready" && kind!="db_reset")throw ControlError("StorageWait")
                 if(openPermits(protection=true).isNotEmpty())return result("Busy")
                 val d=drained();if(d!="Drained" && !(kind=="community_prepare" && d=="DrainedFenced"))return result("Busy")
-                val id=uuid();put("permit",id,bindOriginal(obj("id" to id,"engineId" to e,"processEpoch" to processEpoch,"dbUuid" to a.text("dbUuid"),"barrierId" to b.text("id"),"generation" to b.number("generation"),"kind" to kind,"state" to "Granted")));result("Granted",false,"permitId" to id)
+                val id=uuid();put("permit",id,bindOriginal(obj("id" to id,"engineId" to e,"processEpoch" to processEpoch,"dbUuid" to a.text("dbUuid"),"barrierId" to b.text("id"),"generation" to b.number("generation"),"kind" to kind,"state" to "Granted","entered" to false,"originalCloseConfirmed" to false)));result("Granted",false,"permitId" to id)
             }
             "dbResetBegin","dbResetComplete" -> {
                 val p=permit(a,e);if(p.text("state")!="InUse" || p.text("kind")!="db_reset")throw ControlError("InvalidTransition")

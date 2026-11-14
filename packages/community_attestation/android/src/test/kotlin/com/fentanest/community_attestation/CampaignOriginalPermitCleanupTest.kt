@@ -85,4 +85,22 @@ class CampaignOriginalPermitCleanupTest {
         error("StorageWait"){execute(h)};assertEquals(before,row(permit)!!.toString());ledger.v2.beforeReceiptForTest=null
         assertEquals("Closed",execute(h).text("code"));assertTrue(row(permit)!!.flag("originalCloseConfirmed"));assertNotNull(row(permit));ack(h);assertNull(row(permit))
     }
+    @Test fun anotherSessionProducerConsumerAndEpochCannotConfirmTheOriginalPermit() {
+        val (_,permit)=business();call("acquireStop","ownerId" to "stop","ttlMs" to 1000L)
+        val h=prepare("abandonWrite",obj("permitId" to permit));val other=ledger.v2.attach(uuid())
+        try {
+            error("Foreign"){ledger.v2.call(other,"executeRequest",obj("handle" to h))}
+            error("IntentOwnerMismatch"){ledger.v2.call(root,"executeRequest",obj("handle" to h),"nativeDispatcher")}
+            error("IntentOwnerMismatch"){execute(JSONObject(h.toString()).put("consumerOwner",uuid()))}
+            error("Stale"){execute(JSONObject(h.toString()).put("processEpoch",uuid()))}
+            assertFalse(row(permit)!!.flag("originalCloseConfirmed"));assertEquals("Closed",execute(h).text("code"));ack(h);assertNull(row(permit))
+        }finally {other.completionSession.serial.shutdownNow()}
+    }
+    @Test fun historicalAbsentConfirmationOrEntryFactsAreNotPromotedToConfirmed() {
+        val (_,permit)=business();call("revoke","handle" to row(permit)!!.text("holderHandle"))
+        val body=row(permit)!!;body.remove("originalCloseConfirmed");body.remove("entered")
+        ledger.v2Transaction {ledger.v2Write("permit",permit,body);ledger.v2Collect()}
+        assertNotNull(row(permit));rejected("abandonWrite",obj("permitId" to permit),"UnknownDisposition")
+        assertNotNull(row(permit));assertFalse(row(permit)!!.has("originalCloseConfirmed"))
+    }
 }
