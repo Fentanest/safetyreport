@@ -565,6 +565,57 @@ void main() {
     });
   });
 
+  group('single refresh grant check (P1)', () {
+    test('다른 grant의 관측을 단건으로 재발급하지 않는다', () async {
+      await _seedOldJournal(
+        store,
+        'R1',
+        revision: 1,
+        fineInfo: '과태료',
+        entryValue: '불법주정차신고-장애인 전용구역 불법주차',
+        grant: _kOtherGrant,
+      );
+      final sharing = FakeBackfillSharing(
+        active: true,
+        mayQuery: true,
+        origin: await _originWithLocal(store),
+      );
+      expect(
+        await refreshFineEstimateFor(
+          'R1',
+          store: store,
+          projectNamespaceOverride: 'test',
+          sharing: sharing,
+        ),
+        isNull,
+      );
+      expect((await store.db.query('source_journal')).length, 1);
+      expect(await store.db.query('outbox'), isEmpty);
+    });
+
+    test('같은 grant의 관측은 단건으로 그대로 갱신한다', () async {
+      await _seedOldJournal(
+        store,
+        'R1',
+        revision: 1,
+        fineInfo: '과태료',
+        entryValue: '불법주정차신고-장애인 전용구역 불법주차',
+      );
+      final sharing = FakeBackfillSharing(
+        active: true,
+        mayQuery: true,
+        origin: await _originWithLocal(store),
+      );
+      final cap = await refreshFineEstimateFor(
+        'R1',
+        store: store,
+        projectNamespaceOverride: 'test',
+        sharing: sharing,
+      );
+      expect(cap?.eventId, isNotNull);
+    });
+  });
+
   group('fine_estimate_resend grant/owner filter', () {
     test('다른 grant의 journal을 현재 grant로 재발급하지 않는다', () async {
       await _seedOldJournal(
