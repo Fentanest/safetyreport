@@ -21,11 +21,11 @@ import '../../consent_catchup.dart';
 import 'campaign_activation.dart';
 import 'product_slice_units.dart' show SliceProductIo;
 import '../../community_store.dart';
+import '../../auth/auth_control_bootstrap.dart';
 import '../control/control_channel.dart';
 import '../control/control_executor.dart';
 import '../control/control_types.dart' show Res;
 import '../control/ownership.dart';
-import 'slice_runner.dart';
 import 'slice_wiring.dart';
 
 class M1fAuthWritePort implements AuthNativeWritePort {
@@ -489,7 +489,7 @@ void registerM1fAuthProduct({
       Future<CommunityStore> open() async => store ??=
           await openStore() ?? (throw const AuthFenceWait('store_unavailable'));
       final client = CampaignControlClient(
-        CampaignSliceWiring.invoker ?? methodChannelInvoker(),
+        AuthControlWiring.invoker ?? methodChannelInvoker(),
         newRequestId: newUuidV4,
       );
       var st = await client.status();
@@ -499,18 +499,16 @@ void registerM1fAuthProduct({
       // status is Recovering; a Ready status / replay never opens the DB (runBootstrap's bootstrap_no_grant).
       final alreadyBound = st.data['boundDbUuid'] as String?;
       if (alreadyBound == null || st.code == 'Recovering') {
-        final r = await CampaignSliceRunner(
+        final r = await AuthControlBootstrap(
           client: client,
-          units: const [],
-          dbUuid: () async => throw StateError('unused'),
           bootstrapDb: () async {
             if (alreadyBound == null) {
               // canonical UUID를 만들 수 있는 유일한 지점.
-              return CampaignSliceWiring.ensureDbIncarnation(await open());
+              return AuthControlWiring.ensureDbIncarnation(await open());
             }
             // Re-bootstrap of an already bound DB only CONFIRMS it: the local incarnation must be the very
             // UUID native keeps. A missing/different one is a typed Wait; nothing is created or re-bound.
-            final local = await CampaignSliceWiring.readDbIncarnation(
+            final local = await AuthControlWiring.readDbIncarnation(
               await open(),
             );
             if (local == null || local != alreadyBound) {
@@ -518,9 +516,8 @@ void registerM1fAuthProduct({
             }
             return local;
           },
-          wallMs: () => DateTime.now().millisecondsSinceEpoch,
           newId: newUuidV4,
-        ).runBootstrap(endCapabilityOnFailure: true);
+        ).run(endCapabilityOnFailure: true);
         if (r.reason != 'BootstrapReady') {
           // cleanup_pending: the end of OUR failed bootstrap is not confirmed yet (typed, retried at the next entrance)
           throw AuthFenceWait('bootstrap_${r.reason}');
@@ -534,9 +531,7 @@ void registerM1fAuthProduct({
       final business = M1fAuthBusinessUnits(client: client, newId: newUuidV4);
       await RuntimeDiagnostics.scope(
         () => business.withUnit<void>(bound, (_) async {
-          final local = await CampaignSliceWiring.readDbIncarnation(
-            await open(),
-          );
+          final local = await AuthControlWiring.readDbIncarnation(await open());
           if (local == null || local != bound) {
             throw const AuthFenceWait('db_unverified');
           }

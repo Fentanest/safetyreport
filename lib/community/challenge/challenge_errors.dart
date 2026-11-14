@@ -7,14 +7,12 @@
 /// `error.code` matters; a bare HTTP status (a gateway 404, a 401) is a retry.
 library;
 
+export '../auth/sql_authority_errors.dart' show rethrowSqlAuthorityFailure;
+
 import 'package:sqflite/sqflite.dart' show Database, DatabaseExecutor;
 import '../auth/product_auth_fence.dart' show authorizedV3StateRoot;
 import '../v3/persistence.dart' show v3StateScope;
 import '../auth/authorized_sql.dart' as auth;
-import '../auth/auth_commit_fence.dart' as core;
-import '../campaign/control/control_channel.dart' show ControlError;
-import '../campaign/control/control_executor.dart' show UnitCleanupPending;
-import '../v3/client.dart' show V3Failure;
 
 /// A product body is already in its prepared unit zone. Algorithm fixtures
 /// enter their explicit SQL runner later and do not represent product bodies.
@@ -50,19 +48,7 @@ void requireChallengeUnitBody(DatabaseExecutor database, String scope) {
   }
 }
 
-/// Permission/lifetime failures belong to the unit owner. They are never SQL
-/// storage statistics or permission to compensate with another queue write.
-void rethrowSqlAuthorityFailure(Object error, StackTrace stack) {
-  if (error is auth.AuthStale ||
-      error is auth.AuthUnavailable ||
-      error is auth.AuthBusinessWriteDeclined ||
-      error is ControlError ||
-      error is UnitCleanupPending ||
-      (error is core.AuthFenceWait && error is! core.AuthStorageWait) ||
-      (error is V3Failure && error.code == 'context_mismatch')) {
-    Error.throwWithStackTrace(error, stack);
-  }
-}
+// Compatibility export until product challenge callers are removed.
 
 enum ChallengeErrorKind {
   finalized('challenge_finalized'),
