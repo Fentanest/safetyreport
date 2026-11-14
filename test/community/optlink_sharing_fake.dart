@@ -47,5 +47,5 @@ LocalCaptureOrigin originFor({
       'dataset_key': dataset,
       'local_dataset_id': local,
       'revocation_revision': 0,
-      if (contributor != null) 'contributor_fingerprint': contributor,
+      'contributor_fingerprint': ?contributor,
     })!;
