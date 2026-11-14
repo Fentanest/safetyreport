@@ -37,7 +37,7 @@ class CampaignBoundaryTest {
     @Test fun validationRejectsExtraArgumentsAndWrongNumberTypesBeforeAuthorityAccess() {
         val base=obj("protocol" to 1,"requestId" to uuid(),"ledgerEpoch" to uuid(),"processEpoch" to uuid(),"ownerId" to "owner","ttlMs" to 1000L)
         for(bad in listOf(JSONObjectCopy(base).put("ttlMs",1000.5),JSONObjectCopy(base).put("extra","untracked"))) {
-            try{validateControlInput("acquireStop",bad);fail()}catch(e:ControlError){assertEquals("Invalid",e.code)}
+            try{validateControlV2Input("status",bad);fail()}catch(e:ControlError){assertEquals("Invalid",e.code)}
         }
     }
     private fun JSONObjectCopy(v:org.json.JSONObject)=org.json.JSONObject(v.toString())

@@ -14,10 +14,10 @@ internal class CampaignV2GoldenDriver(private val vectors:JSONObject):AutoClosea
     private val issued=mutableMapOf<String,JSONObject>()
     private var lastStage:JSONObject?=null
     private var dropNext=false
+    private var initialAllocations=0L
     fun reset(seed:JSONObject) {
-        val supported=setOf("schemaVersion","health","rootAttached","fixedNativeRootsReserved","issuedTickets","acceptedThrough.work","acceptedThrough.settle","evaluationReqSeq","receiptCount")
-        if(seed.keys().asSequence().any {it !in supported} || seed.optLong("schemaVersion",2)!=2L || seed.optLong("receiptCount")!=0L ||
-            seed.optLong("acceptedThrough.work")!=0L || seed.optLong("acceptedThrough.settle")!=0L)throw ControlError("Unsupported")
+        val supported=setOf("schemaVersion","health","rootAttached","activeDriverOwnedByOtherRoot","fixedCampaignRoots","issuedTickets","acceptedThrough.work","acceptedThrough.settle","receiptCount","newAllocationCount")
+        if(seed.keys().asSequence().any {it !in supported} || seed.optLong("schemaVersion",2)!=2L || seed.optLong("receiptCount")!=0L)throw ControlError("Unsupported")
         if(::db.isInitialized)db.close()
         file?.delete()
         file=java.io.File.createTempFile("campaign-golden-",".db")
@@ -25,10 +25,16 @@ internal class CampaignV2GoldenDriver(private val vectors:JSONObject):AutoClosea
         ledger=CampaignLedger(db,ids.text("process"),{1000L},{1000000L})
         ledger.v2Transaction {
             val control=ledger.v2Read("control","1")!!.put("ledgerEpoch",ids.text("ledger")).put("health",seed.text("health"))
-                .put("boundDbUuid",ids.text("db")).put("evaluationReqSeq",seed.optLong("evaluationReqSeq")).put("evaluationDoneSeq",0L)
+                .put("boundDbUuid",ids.text("db"))
             ledger.v2Write("control","1",control)
         }
         owner=ledger.v2.attach(uuid())
+        if(seed.optBoolean("activeDriverOwnedByOtherRoot")) {
+            val busy=ledger.v2.attach(uuid())
+            val h=ledger.v2.nativeRequest(busy,"enterOrCoalesceDriver",obj("dbUuid" to ids.text("db"))).text("handle")
+            ledger.v2.nativeRequest(busy,"enterUnit",obj("handle" to h))
+        }
+        initialAllocations=count("participant")+count("permit")+count("barrier")
         for(lane in listOf("work","settle"))issued[lane]=issue("dartRoot",lane,ids.text("nonce"),ids.text("consumer"))
     }
     private fun status()=ledger.v2.call(owner,"status",obj("protocol" to 2))
@@ -49,7 +55,7 @@ internal class CampaignV2GoldenDriver(private val vectors:JSONObject):AutoClosea
                 "requestId"->"r2:${owner.rootId}:${if(value.text("lane")=="work")"w" else "s"}:${value.number("seq")}"
                 "digest"->{
                     val ticket=issued.getValue(value.text("lane"));val core=JSONObject(ticket.toString()).apply {remove("intentTicket");remove("producerCapability")}
-                    digest(canonical(obj("ticketCore" to core,"seq" to value.number("seq"),"command" to obj("businessMethod" to "requestEvaluation","payload" to obj("dbUuid" to ids.text("db"))))))
+                    digest(canonical(obj("ticketCore" to core,"seq" to value.number("seq"),"command" to obj("businessMethod" to "enterOrCoalesceDriver","payload" to obj("dbUuid" to ids.text("db"))))))
                 }
                 else->translate(value.opt(key))
             })}
@@ -66,8 +72,8 @@ internal class CampaignV2GoldenDriver(private val vectors:JSONObject):AutoClosea
             val current=state.getJSONObject("lanes").getJSONObject(lane)
             projected.put("acceptedThrough.$lane",current.get("acceptedThrough")).put("nextSeq.$lane",current.get("nextSeq"))
         }
-        projected.put("evaluationReqSeq",state.number("evaluationReqSeq")).put("receiptCount",count("operation_receipt"))
-            .put("newAllocationCount",count("participant")+count("permit")+count("barrier"))
+        projected.put("receiptCount",count("operation_receipt"))
+            .put("newAllocationCount",count("participant")+count("permit")+count("barrier")-initialAllocations)
             .put("producerIntentOrdinal",issued.getValue("work").number("intentOrdinal"))
             .put("assignedSeq",(reply.optJSONObject("handle")?.opt("seq") ?: JSONObject.NULL))
         return projected
@@ -90,12 +96,10 @@ internal class CampaignV2GoldenDriver(private val vectors:JSONObject):AutoClosea
             "stage_with_other_nonce"->{val ticket=issue("nativeDispatcher","work");rpc("stageRequest",obj("ticket" to ticket,"expectedNext" to status().getJSONObject("lanes").getJSONObject("work").number("nextSeq"),"command" to lastStage!!.getJSONObject("command")),"nativeDispatcher")}
             "legacy_rpc"->rejectLegacyControlV1()
             "gc"->{ledger.v2Transaction {ledger.v2Collect()};project(JSONObject())}
-            "native_complete_evaluation"->{ledger.v2.nativeRequest(owner,"requestEvaluation",obj("dbUuid" to ids.text("db")));project(JSONObject())}
+            "native_complete_coalesced_request"->{ledger.v2.nativeRequest(owner,"enterOrCoalesceDriver",obj("dbUuid" to ids.text("db")));project(JSONObject())}
             "cross_lane_consume"->{
-                val t=issued.getValue("work")
-                val staged=ledger.v2.call(owner,"stageRequest",obj("ticket" to t,"expectedNext" to 1L,"command" to obj("businessMethod" to "requestEvaluation","payload" to obj("dbUuid" to ids.text("db")))))
-                val h=staged.getJSONObject("handle");ledger.v2.call(owner,"executeRequest",obj("handle" to h))
-                rpc("consumeRequest",obj("handle" to JSONObject(h.toString()).put("lane",args.text("targetLane")),"consumption" to "observed"))
+                val h=JSONObject(issued.getValue("work").toString()).put("seq",1L).put("requestId","r2:${owner.rootId}:s:1").put("digest","0".repeat(64)).put("lane","settle")
+                rpc("consumeRequest",obj("handle" to h,"consumption" to "observed"))
             }
             else->throw ControlError("Unsupported")
         }

@@ -108,15 +108,18 @@ internal class CampaignControlChannel(private val app:Context, messenger:BinaryM
             result.error(code,code,codec(controlV2ErrorEnvelope(code)));return@setMethodCallHandler
         }
         serial.execute {
+            var callbackOwner:CampaignAttachment?=null
+            var callbackLedger:CampaignLedger?=null
             try {
                 if(detached)throw ControlError("Foreign")
                 val ledger=ledger()
                 val owner=attachment ?: ledger.v2.attach(engineId).also {attachment=it}
+                ledger.v2.beginCallback(owner);callbackOwner=owner;callbackLedger=ledger
                 val value=ledger.v2.call(owner,call.method,input)
-                main.post {result.success(codec(value))}
+                main.post {try {result.success(codec(value))}finally {ledger.v2.endCallback(owner)}}
             }catch(e:Exception) {
                 val code=(e as? ControlError)?.code ?: "Fault"
-                main.post {result.error(code,code,codec(controlV2ErrorEnvelope(code)))}
+                main.post {try {result.error(code,code,codec(controlV2ErrorEnvelope(code)))}finally {callbackOwner?.let {callbackLedger!!.v2.endCallback(it)}}}
             }
         }
     } }

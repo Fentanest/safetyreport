@@ -48,7 +48,7 @@ object CampaignV2Host {
                             val status=ledger.v2.call(a,"status",obj("protocol" to 2),"nativeDispatcher")
                             val issued=ledger.v2.call(a,"issueIntentTicket",obj("protocol" to 2,"ledgerEpoch" to status.text("ledgerEpoch"),"processEpoch" to ledger.processEpoch,
                                 "rootId" to a.rootId,"producer" to "nativeDispatcher","producerCapability" to a.capabilities.getValue("nativeDispatcher"),
-                                "intentOrdinal" to status.getJSONObject("nextIntentOrdinal").number(lane),"intentNonce" to uuid(),"consumerOwner" to uuid(),"lane" to lane),"nativeDispatcher")
+                                "intentOrdinal" to status.getJSONObject("nextIntentOrdinal").number(lane),"intentNonce" to uuid(),"consumerOwner" to (ledger.v2Transaction {ledger.nativeConsumer(a,business.getJSONObject("payload"))} ?: uuid()),"lane" to lane),"nativeDispatcher")
                             val staged=ledger.v2.call(a,"stageRequest",obj("ticket" to issued.getJSONObject("ticket"),"expectedNext" to status.getJSONObject("lanes").getJSONObject(lane).number("nextSeq"),"command" to business),"nativeDispatcher")
                             val handle=staged.getJSONObject("handle")
                             val value=ledger.v2.call(a,"executeRequest",obj("handle" to handle),"nativeDispatcher")

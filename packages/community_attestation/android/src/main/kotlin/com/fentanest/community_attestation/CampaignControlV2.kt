@@ -22,16 +22,23 @@ internal fun base64Url(bytes:ByteArray):String=buildString {
     }
 }
 
+/** Supplied only by the original private lifecycle adapter after actual join/confirmed close.
+ * This is not a MethodChannel DTO and cannot be manufactured by a public resourcesEnded bool. */
+internal interface CampaignOriginalCompletionSource {
+    val attachment:CampaignAttachment
+    fun withConfirmedOwnerClosure(closeNative:()->Boolean):Boolean
+}
+
 /** Native-created, object-bound authority. A caller's engine/root strings never create authority. */
 internal class CampaignAttachment internal constructor(val engineId:String, val rootId:String, val generation:Long) {
     var admissionClosed=false
         internal set
     var closed=false
         internal set
+    internal var callbacksInFlight=0
     internal var nativeEffectsInFlight=0
-    internal val repairJobs=mutableSetOf<String>()
     internal val nativeLocks=mapOf("work" to Any(),"settle" to Any())
-    internal val nativePending=mutableMapOf<String,JSONObject>()
+    internal val nativePending=java.util.concurrent.ConcurrentHashMap<String,JSONObject>()
     internal val capabilities=mapOf("dartRoot" to secret(), "nativeDispatcher" to secret())
     companion object {
         private fun secret()=base64Url(ByteArray(32).also {SecureRandom().nextBytes(it)})
@@ -67,6 +74,32 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
     }
     internal fun checkNativeAdmission(a:CampaignAttachment) {checkAttachment(a);if(a.admissionClosed)throw ControlError("InvalidTransition")}
     fun closeAdmission(a:CampaignAttachment)=ledger.v2Transaction {checkAttachment(a);a.admissionClosed=true}
+    internal fun beginCallback(a:CampaignAttachment)=ledger.v2Transaction {checkAttachment(a);if(a.callbacksInFlight==Int.MAX_VALUE)throw ControlError("Fault");a.callbacksInFlight++}
+    internal fun endCallback(a:CampaignAttachment)=synchronized(ledger) {check(a.callbacksInFlight>0);a.callbacksInFlight--}
+    internal fun closeActualRoot(a:CampaignAttachment,source:CampaignOriginalCompletionSource):Boolean {
+        if(source.attachment !== a)throw ControlError("Foreign")
+        closeAdmission(a)
+        return source.withConfirmedOwnerClosure {
+            synchronized(ledger) {
+                val closed=ledger.v2Transaction {
+                    checkAttachment(a)
+                    if(a.callbacksInFlight!=0 || a.nativeEffectsInFlight!=0 || a.nativePending.isNotEmpty())return@v2Transaction false
+                    ledger.v2Collect()
+                    if(!ledger.v2RootResourcesEnded(a))return@v2Transaction false
+                    if(listOf("work","settle").any {lane ->read("request_head",slot(a.rootId,lane))!=null || read("operation_receipt",slot(a.rootId,lane))!=null})return@v2Transaction false
+                    for(producer in listOf("dartRoot","nativeDispatcher")) {
+                        val p=read("request_producer","${a.rootId}:$producer") ?: throw ControlError("Fault")
+                        if(listOf("work","settle").any {p.getJSONObject(it).has("current")})return@v2Transaction false
+                    }
+                    for(producer in listOf("dartRoot","nativeDispatcher"))ledger.v2Delete("request_producer","${a.rootId}:$producer")
+                    ledger.v2Delete("request_stream",a.rootId)
+                    true
+                }
+                if(closed) {a.closed=true;attachments.remove(a.rootId)}
+                closed
+            }
+        }
+    }
     private fun identity(a:CampaignAttachment,v:JSONObject) {
         checkAttachment(a)
         if(v.number("protocol")!=2L)invalid()
@@ -102,9 +135,7 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
         return obj("code" to c.text("health"),"grant" to false,"health" to c.text("health"),"ledgerEpoch" to c.text("ledgerEpoch"),
             "processEpoch" to ledger.processEpoch,"engineId" to a.engineId,"rootId" to a.rootId,"generation" to a.generation,
             "boundDbUuid" to c.opt("boundDbUuid"),"resetState" to c.text("resetState"),
-            "needsEvaluation" to (c.number("evaluationReqSeq")>c.number("evaluationDoneSeq")),"evaluationReqSeq" to c.number("evaluationReqSeq"),
-            "evaluationScheduledThrough" to c.optLong("evaluationScheduledThrough"),"evaluationDoneSeq" to c.number("evaluationDoneSeq"),
-            "evaluationDueMs" to c.opt("evaluationDueMs"),"capacityWait" to (ledger.v2Count("operation_receipt")>=20000),
+            "capacityWait" to ledger.v2CapacityWait(),
             "producerCapability" to a.capabilities.getValue(caller),
             "nextIntentOrdinal" to obj("work" to next(p.getJSONObject("work").number("issued")),"settle" to next(p.getJSONObject("settle").number("issued"))),
             "lanes" to obj("work" to laneState(a,"work"),"settle" to laneState(a,"settle")))
@@ -117,17 +148,16 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
                 "status","processIncarnation" -> status(a,caller)
                 "laneSnapshot" -> {identity(a,args);obj("protocol" to 2,"ledgerEpoch" to args.get("ledgerEpoch"),"processEpoch" to ledger.processEpoch,
                     "rootId" to a.rootId,"code" to control().text("health"),"grant" to false,"lane" to args.text("lane"),"state" to laneState(a,args.text("lane")))}
-                "unitRetry" -> {identity(a,args);ledger.v2UnitRetry(args)}
                 "issueIntentTicket" -> issue(a,args,caller)
                 "stageRequest","resolveRequest" -> stage(a,args,caller,method=="resolveRequest")
                 "executeRequest","cancelUnaccepted","consumeRequest","ackRequest" -> handle(a,method,args,caller)
                 else -> throw ControlError("Unsupported")
             }
-        }.also {if(method in setOf("executeRequest","cancelUnaccepted","ackRequest"))ledger.v2AfterCommit?.invoke()}
+        }
     }
     /** Native producers share the same two heads. Failed/uncertain intentions stay bound in their fixed slot. */
     fun nativeRequest(a:CampaignAttachment,method:String,payload:JSONObject,
-        consume:(JSONObject)->Unit={},finalize:((JSONObject,JSONObject)->JSONObject)?=null):JSONObject {
+        consume:(JSONObject)->Unit={}):JSONObject {
         val lane=controlV2Lane(method)
         return synchronized(a.nativeLocks.getValue(lane)) {
             val command=obj("businessMethod" to method,"payload" to copy(payload))
@@ -137,7 +167,7 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
                 val snapshot=call(a,"status",obj("protocol" to 2),"nativeDispatcher")
                 pending=obj("command" to command,"issue" to obj("protocol" to 2,"ledgerEpoch" to snapshot.text("ledgerEpoch"),"processEpoch" to ledger.processEpoch,
                     "rootId" to a.rootId,"producer" to "nativeDispatcher","producerCapability" to a.capabilities.getValue("nativeDispatcher"),
-                    "intentOrdinal" to snapshot.getJSONObject("nextIntentOrdinal").number(lane),"intentNonce" to uuid(),"consumerOwner" to uuid(),"lane" to lane))
+                    "intentOrdinal" to snapshot.getJSONObject("nextIntentOrdinal").number(lane),"intentNonce" to uuid(),"consumerOwner" to (ledger.v2Transaction {ledger.nativeConsumer(a,payload)} ?: uuid()),"lane" to lane))
                 a.nativePending[lane]=pending
             }
             val p=pending
@@ -157,7 +187,6 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
             val handle=p.getJSONObject("handle")
             if(!p.optBoolean("consumed")) {
                 var value=call(a,"executeRequest",obj("handle" to handle),"nativeDispatcher").getJSONObject("reply").getJSONObject("result")
-                if(finalize!=null)value=finalize(handle,value)
                 consume(value) // synchronous original owner adoption before ACK
                 p.put("value",copy(value))
                 call(a,"consumeRequest",obj("handle" to handle,"consumption" to "metadata_registered"),"nativeDispatcher")
@@ -168,26 +197,6 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
             a.nativePending.remove(lane)
             copy(p.getJSONObject("value"))
         }
-    }
-    internal fun takeRepair(a:CampaignAttachment,h:JSONObject):List<String>?=ledger.v2Transaction {
-        checkAttachment(a)
-        val id=slot(a.rootId,h.text("lane"));val r=read("operation_receipt",id) ?: throw ControlError("Foreign")
-        if(canonical(r.getJSONObject("handle"))!=canonical(h) || r.text("method")!="repairPendingDeliveries")throw ControlError("Foreign")
-        if(!r.flag("pinned") || !a.repairJobs.add(id))return@v2Transaction null
-        a.nativeEffectsInFlight++
-        val tickets=r.getJSONObject("result").getJSONArray("tickets")
-        (0 until tickets.length()).map {tickets.getString(it)}
-    }
-    internal fun releaseRepair(a:CampaignAttachment,h:JSONObject)=ledger.v2Transaction {
-        if(a.repairJobs.remove(slot(a.rootId,h.text("lane"))))a.nativeEffectsInFlight--
-    }
-    internal fun completeRepair(a:CampaignAttachment,h:JSONObject,value:JSONObject):JSONObject=ledger.v2Transaction {
-        checkAttachment(a)
-        val id=slot(a.rootId,h.text("lane"));val r=read("operation_receipt",id) ?: throw ControlError("Fault")
-        if(canonical(r.getJSONObject("handle"))!=canonical(h) || r.text("method")!="repairPendingDeliveries")throw ControlError("Foreign")
-        if(!controlV2Matches(controlV2Schemas.getJSONObject("result_repairPendingDeliveries"),value))invalid()
-        write("operation_receipt",id,r.put("result",copy(value)).put("pinned",false))
-        copy(value)
     }
     private fun issue(a:CampaignAttachment,t:JSONObject,caller:String):JSONObject {
         val p=producer(a,t,caller);val lane=t.text("lane");val state=p.getJSONObject(lane);val ordinal=t.number("intentOrdinal")
@@ -258,7 +267,7 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
                     else ledger.v2Execute(command.text("businessMethod"),command.getJSONObject("payload"),a.engineId,h)
                 if(canonical(value).toByteArray(Charsets.UTF_8).size>8192)throw ControlError("CapacityWait")
                 beforeReceiptForTest?.invoke()
-                val receipt=obj("id" to id,"handle" to h,"method" to command.text("businessMethod"),"result" to value,"refs" to org.json.JSONArray(command.getJSONObject("payload").keys().asSequence().map {command.getJSONObject("payload").opt(it)}.filterIsInstance<String>().filter {runCatching {java.util.UUID.fromString(it).toString()==it}.getOrDefault(false)}.toList()),"consumed" to false,"pinned" to (command.text("businessMethod")=="repairPendingDeliveries" && m!="cancelUnaccepted"),"cancelled" to (m=="cancelUnaccepted"))
+                val receipt=obj("id" to id,"handle" to h,"method" to command.text("businessMethod"),"result" to value,"refs" to org.json.JSONArray(command.getJSONObject("payload").keys().asSequence().map {command.getJSONObject("payload").opt(it)}.filterIsInstance<String>().filter {runCatching {java.util.UUID.fromString(it).toString()==it}.getOrDefault(false)}.toList()),"consumed" to false,"pinned" to false,"cancelled" to (m=="cancelUnaccepted"))
                 write("operation_receipt",id,receipt)
                 val s=stream(a);s.put(lane,seq);write("request_stream",a.rootId,s)
                 ledger.v2Delete("request_head",id)

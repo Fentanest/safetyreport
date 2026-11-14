@@ -39,8 +39,8 @@ class CampaignControlV2ContractTest {
     }
     @Test fun exactMethodsAndSlots() {
         val s=asset("schema.json")
-        assertEquals(32,s.getJSONObject("x-businessMethods").length())
-        assertEquals("settle",s.getJSONObject("x-businessMethods").getJSONObject("endUnitWithOutcome").getString("lane"))
+        assertEquals(24,s.getJSONObject("x-businessMethods").length())
+        assertFalse(s.getJSONObject("x-businessMethods").has("endUnitWithOutcome"))
         assertEquals(4,s.getJSONObject("x-rules").getInt("producerSlotsPerRoot"))
         assertEquals(2,s.getJSONObject("x-rules").getInt("laneHeadsPerRoot"))
     }
