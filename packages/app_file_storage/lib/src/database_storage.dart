@@ -87,14 +87,23 @@ final class PublishEntry {
 }
 
 class _Token {
-  _Token(this.family, this.id, this.kind, {this.borrowed})
-    : controlOwner = ControlStorageScope._current {
+  _Token(
+    this.family,
+    this.id,
+    this.kind, {
+    this.borrowed,
+    this.bootstrapRecord = false,
+  }) : controlOwner = ControlStorageScope._current {
     controlOwner?._token(this);
   }
   final ControlStorageScope? controlOwner;
   final String family, kind;
   final Object? id;
   final _Exchange? borrowed;
+
+  /// ENGINE-ORPHAN 3.2: a native lock-free record fencing the original bootstrap I/O body. It has no
+  /// coordinator range, so no write guard is taken on it; it ends by its own release (raw body joined).
+  final bool bootstrapRecord;
   bool live = true;
   Future<void> check() async {
     if (!live) throw const DatabaseStorageBusy();
@@ -321,10 +330,18 @@ class DatabaseStorage {
     });
   }
 
-  static Future<({String path, String family})> resolve(String path) async {
+  static Future<({String path, String family})> resolve(
+    String path, {
+    String? controlBootstrap,
+  }) async {
     if (path == inMemoryDatabasePath) return (path: path, family: '');
     if (DatabaseStorage._native) {
-      final map = await _call('dbResolve', {'path': path}) as Map;
+      final map =
+          await _call('dbResolve', {
+                'path': path,
+                'controlBootstrap': ?controlBootstrap,
+              })
+              as Map;
       return (path: map['path'] as String, family: map['family'] as String);
     }
     final normalized = p.normalize(p.absolute(path));
@@ -349,7 +366,8 @@ class DatabaseStorage {
     String? role,
     Map<String, Object?> worker = const {},
   }) async {
-    final r = await resolve(path);
+    final controlBootstrap = worker['controlBootstrap'] as String?;
+    final r = await resolve(path, controlBootstrap: controlBootstrap);
     if (r.family.isEmpty) return _Token('', null, 'connection');
     final scope = _scopes[r.family];
     if (scope != null) {
@@ -371,6 +389,7 @@ class DatabaseStorage {
           if (Platform.isIOS && !debugNativeBridge) 'sqlitePath': r.path,
         }),
         'connection',
+        bootstrapRecord: controlBootstrap != null,
       );
     }
     final gate = DatabaseStorage.platform.acquire(r.family, 0, true);
@@ -402,7 +421,9 @@ class DatabaseStorage {
 
   static Future<_Token> _write(_Token connection) async {
     await connection.check();
-    if (connection.borrowed != null || connection.id == null) {
+    if (connection.borrowed != null ||
+        connection.id == null ||
+        connection.bootstrapRecord) {
       return _Token(
         connection.family,
         null,
@@ -632,6 +653,7 @@ class DatabaseStorage {
     int? workerId,
     String? scopeHost,
     int? scopeReservation,
+    String? controlBootstrap,
     void Function()? onReleased,
   }) {
     final scope = ControlStorageScope._current;
@@ -642,6 +664,7 @@ class DatabaseStorage {
       workerId: workerId,
       scopeHost: scopeHost,
       scopeReservation: scopeReservation,
+      controlBootstrap: controlBootstrap,
       onReleased: onReleased,
     );
     return scope == null ? start() : scope._observe(start);
@@ -654,6 +677,7 @@ class DatabaseStorage {
     int? workerId,
     String? scopeHost,
     int? scopeReservation,
+    String? controlBootstrap,
     void Function()? onReleased,
   }) async {
     final _Token connection;
@@ -664,8 +688,13 @@ class DatabaseStorage {
         worker: workerHost != null
             ? {'hostId': workerHost, 'workerId': workerId}
             : scopeHost != null
-            ? {'hostId': scopeHost, 'scopeReservation': scopeReservation}
-            : const {},
+            ? {
+                'hostId': scopeHost,
+                'scopeReservation': scopeReservation,
+                // ENGINE-ORPHAN 3.2: fence this original bootstrap body's I/O to its native capability.
+                'controlBootstrap': ?controlBootstrap,
+              }
+            : {'controlBootstrap': ?controlBootstrap},
       );
     } catch (_) {
       onReleased?.call(); // nothing was granted

@@ -35,7 +35,8 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
         app = binding.applicationContext
         channel = MethodChannel(binding.binaryMessenger, "com.fentanest.app_file_storage/files")
         databaseChannels.add(channel)
-        DatabaseBridge.attach(databaseOwner)
+        // ENGINE-ORPHAN B1: the engine's own BinaryMessenger object proves which control attachment this owner is.
+        DatabaseBridge.attach(databaseOwner, binding.binaryMessenger)
         channel.setMethodCallHandler { call, result ->
             if (call.method == "getAndroidSdkInt") { result.success(Build.VERSION.SDK_INT); return@setMethodCallHandler }
             if (call.method == "beginPrivateActivity" || call.method == "endPrivateActivity") {
