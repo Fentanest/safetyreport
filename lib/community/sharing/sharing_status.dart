@@ -98,6 +98,10 @@ final class LocalCaptureOrigin {
     'revocation_revision': revocationRevision,
   };
 
+  /// 저장 행 한 덩어리를 판정한다. 읽기와 옮기기가 같이 쓰는 유일한 검증기다.
+  /// - 정상 grant 행 → knownGrant.
+  /// - 정상 툼스톤(grant 없음 + revision 있음, 여분 키 없음) → none.
+  /// - 그 밖(파손·형식 위반) → null. 호출자는 unavailable로 둔다.
   static LocalCaptureOrigin? tryParse(Object? raw) {
     if (raw is! Map) return null;
     final m = raw.cast<String, Object?>();
@@ -106,7 +110,16 @@ final class LocalCaptureOrigin {
     final dataset = m['dataset_key'];
     final local = m['local_dataset_id'];
     final rev = m['revocation_revision'];
-    if (grant == null) return const LocalCaptureOrigin.none();
+    if (grant == null) {
+      // 정상 툼스톤: revision만 있고 여분 키가 없다. grant 없음 + revision
+      // 없음·형식 위반(여분 키 포함)은 파손이다 — 정상과 구분한다.
+      if (rev is! int) return null;
+      const allowedTombstoneKeys = {'revocation_revision', 'revoked_at'};
+      if (m.keys.any((k) => !allowedTombstoneKeys.contains(k))) return null;
+      final revokedAt = m['revoked_at'];
+      if (revokedAt != null && revokedAt is! String) return null;
+      return const LocalCaptureOrigin.none();
+    }
     if (grant is! String ||
         grant.isEmpty ||
         owner is! String ||
@@ -122,6 +135,13 @@ final class LocalCaptureOrigin {
     final contributor = m['contributor_fingerprint'];
     final connection = m['connection_id'];
     final epoch = m['writer_epoch'];
+    // 있는 선택값은 형식이 맞아야 한다. 형식 위반은 파손이다(추정하지 않음).
+    if (!_optionalTextOk(db) ||
+        !_optionalTextOk(contributor) ||
+        !_optionalTextOk(connection) ||
+        (epoch != null && epoch is! int)) {
+      return null;
+    }
     return LocalCaptureOrigin._(
       kind: LocalCaptureOriginKind.knownGrant,
       consentGrantId: grant,
@@ -139,10 +159,27 @@ final class LocalCaptureOrigin {
       revocationRevision: rev,
     );
   }
+
+  /// 선택 기록값: 없음·null이면 없음, 비어 있지 않은 문자열이면 둔다.
+  /// 그 밖(형식 위반)은 파손이다.
+  static bool _optionalTextOk(Object? value) =>
+      value == null || (value is String && value.isNotEmpty);
+
+  /// 저장 값 하나를 판정한다. null(파손)은 호출자가 unavailable로 둔다.
+  static LocalCaptureOrigin parseStored(Object? rawValue) {
+    if (rawValue is! String) return const LocalCaptureOrigin.unavailable();
+    try {
+      return tryParse(jsonDecode(rawValue)) ??
+          const LocalCaptureOrigin.unavailable();
+    } catch (_) {
+      return const LocalCaptureOrigin.unavailable();
+    }
+  }
 }
 
 /// community DB meta 행에서 로컬 관측 근거를 읽는다. 네트워크 0.
-/// 행 없음·grant 없음 → none. JSON 파손·필드 손상·읽기 실패 → unavailable.
+/// 행 없음·정상 툼스톤 → none. JSON 파손·필드 손상·읽기 실패 → unavailable.
+/// 판정은 옮기기와 같은 검증기([LocalCaptureOrigin.tryParse]) 하나만 쓴다.
 Future<LocalCaptureOrigin> readLocalCaptureOriginFrom(
   DatabaseExecutor db,
 ) async {
@@ -153,20 +190,8 @@ Future<LocalCaptureOrigin> readLocalCaptureOriginFrom(
     whereArgs: [localCaptureOriginMetaKey],
   );
   if (rows.isEmpty) return const LocalCaptureOrigin.none();
-  final value = rows.single['value'];
-  if (value is! String) return const LocalCaptureOrigin.unavailable();
-  try {
-    final parsed = LocalCaptureOrigin.tryParse(jsonDecode(value));
-    return parsed ?? const LocalCaptureOrigin.unavailable();
-  } catch (_) {
-    return const LocalCaptureOrigin.unavailable();
-  }
+  return LocalCaptureOrigin.parseStored(rows.single['value']);
 }
-///
-/// [mayQueryServer]가 false면 서버(206)에 물어서는 안 된다. 미선택 폰의
-/// 206 요청·공유 worker 예약·native 제어 시작을 막는 유일한 문이다.
-/// 로컬 표시만으로 업로드를 허용하지 않는다. [isSharingActive]는 서버 허용이
-/// 함께 있어야 true다.
 /// 공유 상태 판정 결과.
 ///
 /// [mayQueryServer]가 false면 서버(206)에 물어서는 안 된다. 미선택 폰의
