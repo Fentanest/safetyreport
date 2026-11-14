@@ -75,7 +75,10 @@ internal class NativeCompletionSession private constructor(val engineId:String,v
             if(canonical(candidate)!=canonical(args))throw ControlError("CompletionMismatch")
             return JSONObject(it.toString())
         }
-        if(detached)throw ControlError("CompletionUnavailable")
+        if(detached || scopeClosed)throw ControlError("CompletionUnavailable")
+        // Reject another actual session before asking for a root/binding. A foreign
+        // completion must never trigger an attachment merely to classify its error.
+        if(args.text("sessionId")!=sessionId)throw ControlError("CompletionMismatch")
         val b=binding ?: throw ControlError("CompletionUnavailable")
         if(args.text("sessionId")!=sessionId || listOf("ledgerEpoch","processEpoch","rootId","generation","producerCapability").any {canonical(args.opt(it))!=canonical(b.opt(it))})throw ControlError("CompletionMismatch")
         if(candidate!=null && canonical(candidate)!=canonical(args))throw ControlError("CompletionMismatch")
