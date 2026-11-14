@@ -383,14 +383,18 @@ orphan = schema['x-engineOrphan']
 assert orphan['controlWireChange'] is True and orphan['iosDeferred'] is False
 assert orphan['lifecycleMethodsAdded'] == ['awaitBootstrapAvailability']
 assert len(schema['$defs']['rpc']['oneOf']) == 11  # business transport unchanged; waiter is a separate lifecycle def
-for bad in [{'protocol': 2, 'waiterId': '00000000-0000-4000-8000-0000000000a1', 'capability': '00000000-0000-4000-8000-000000000000'}, {'protocol': 1, 'waiterId': '00000000-0000-4000-8000-0000000000a1'}, {}]:
+for bad in [{'protocol': 2, 'waiterId': '00000000-0000-4000-8000-0000000000a1', 'generation': 1, 'capability': '00000000-0000-4000-8000-000000000000'}, {'protocol': 1, 'waiterId': '00000000-0000-4000-8000-0000000000a1', 'generation': 1}, {'protocol': 2, 'waiterId': '00000000-0000-4000-8000-0000000000a1'}, {'protocol': 2, 'waiterId': '00000000-0000-4000-8000-0000000000a1', 'generation': 0}, {}]:
     assert not validator.is_valid({'method': 'awaitBootstrapAvailability', 'args': bad}), bad
-assert not validator.is_valid({'disposition': 'BootstrapAvailable', 'grant': True, 'waiterId': '00000000-0000-4000-8000-0000000000a1'})
-assert not validator.is_valid({'disposition': 'BootstrapAvailable', 'grant': False, 'waiterId': '00000000-0000-4000-8000-0000000000a1', 'capability': 'x'})
+assert not validator.is_valid({'disposition': 'BootstrapAvailable', 'grant': True, 'waiterId': '00000000-0000-4000-8000-0000000000a1', 'generation': 1})
+assert not validator.is_valid({'disposition': 'BootstrapAvailable', 'grant': False, 'waiterId': '00000000-0000-4000-8000-0000000000a1'})
+assert not validator.is_valid({'disposition': 'BootstrapAvailable', 'grant': False, 'waiterId': '00000000-0000-4000-8000-0000000000a1', 'generation': 1, 'capability': 'x'})
 assert orphan['storageBridge']['admissionProof'] == 'same_engine_binarymessenger_identity'
 assert orphan['openDecisions'] == [] and orphan['ticketPurpose']['decision'] == 'D240'
 assert orphan['ticketPurpose']['absent'] == 'UNKNOWN' and orphan['ticketPurpose']['stageAllowed'] == ['beginBootstrap', 'bootstrapDbVerified', 'bootstrapActualEnd']
 assert orphan['waiter']['identity'] == 'waiterId' and orphan['waiter']['lossRecovery'] == 'reobserve_retained_outcome'
+assert orphan['waiter']['generationFence'] == 'single_monotone_per_session' and orphan['waiter']['retiredOnLowerGeneration'] == 'Retired'
+assert orphan['ticketPurpose']['rootSummary'] == ['nonBootstrapUse', 'retiredUnknownLatch']
+assert orphan['coverageWaiting'] == 'INCOMPLETE_release_blocking'
 assert orphan['bootstrapIoStates'] == ['ReservedNoIo', 'ActiveIo', 'IoDrained']
 assert 'DetachedBootstrapDrained' in orphan['terminalTransitions']
 assert orphan['storageBridge']['argument'] == 'controlBootstrap' and orphan['storageBridge']['family'] == 'community.db'
@@ -400,7 +404,7 @@ assert orphan['sourceLostDisposition']['neverRecordedAs'] == 'Acked'
 assert orphan['sourceLostDisposition']['neverSets'] == ['originalCloseConfirmed', 'originalEndConfirmed']
 assert len(set(orphan['requiredMutations'])) == 8
 doc = (folder / orphan['document']).read_text()
-for anchor in ['DetachedBootstrapDrained', 'controlBootstrap', 'source_lost', 'ReservedNoIo', 'onTaskStopped', 'recoveryId', 'same actual native engine attachment', 'Seal and last release both atomically reevaluate', 'Absence of current resource rows is necessary, not', 'controlRecoverySource', 'awaitBootstrapAvailability', 'narrowing of', 'Absent = UNKNOWN', 'Exactly', 'Every issued recovery-source phase obtains its owner', 'R1 coverage']:
+for anchor in ['DetachedBootstrapDrained', 'controlBootstrap', 'source_lost', 'ReservedNoIo', 'onTaskStopped', 'recoveryId', 'same actual native engine attachment', 'Seal and last release both atomically reevaluate', 'Absence of current resource rows is necessary, not', 'controlRecoverySource', 'awaitBootstrapAvailability', 'narrowing of', 'Absent = UNKNOWN', 'Exactly', 'Every issued recovery-source phase obtains its owner', 'R1 coverage', 'One waiterId identifies one wait generation', 'Retired fence', 'Transport retry trigger', 'INCOMPLETE and a release-blocking', 'read-only result fenced/discarded', 'retiredUnknownLatch']:
     assert anchor in doc, anchor
 assert 'ENGINE-ORPHAN.md' in (folder / 'README.md').read_text()
 assert 'L1 is UNRESOLVED' not in (folder / 'UNASSIGNED-CANCEL.md').read_text()

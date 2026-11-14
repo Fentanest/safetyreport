@@ -5410,13 +5410,15 @@
       "method": "awaitBootstrapAvailability",
       "args": {
         "protocol": 2,
-        "waiterId": "00000000-0000-4000-8000-0000000000a1"
+        "waiterId": "00000000-0000-4000-8000-0000000000a1",
+        "generation": 1
       }
     },
     {
       "disposition": "BootstrapAvailable",
       "grant": false,
-      "waiterId": "00000000-0000-4000-8000-0000000000a1"
+      "waiterId": "00000000-0000-4000-8000-0000000000a1",
+      "generation": 1
     },
     {
       "method": "issueIntentTicket",

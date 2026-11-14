@@ -150,10 +150,13 @@ reclaim released > 0", which misses another claimant's or A's own late release).
 1. B's beginBootstrap returns Busy (unchanged wire).
 2. B's original bootstrap gateway runs the community family reclaim once (existing
    native-issued claim; a concurrent claimant's result is joined, never re-run).
-3. B calls the new lifecycle method `awaitBootstrapAvailability({protocol:2, waiterId})`
-   on its own v2 channel. `waiterId` is a UUID minted once by B's original private
-   bootstrap gateway for this preparation operation (single-flight) and reused on every
-   retry of that operation. Native, on B's session serial and under the ledger, checks
+3. B calls the new lifecycle method `awaitBootstrapAvailability({protocol:2, waiterId,
+   generation})` on its own v2 channel. **One waiterId identifies one wait generation
+   bound to one observed bootstrap row, not the whole preparation operation. Delivery
+   retries reuse that ID. Only after that outcome is consumed and a new beginBootstrap
+   observes Busy on a new row does the same preparation operation create the next
+   waiterId.** `generation` is the gateway's monotone counter of those wait generations
+   (1, 2, ...) for this session. Native, on B's session serial and under the ledger, checks
    the CURRENT bootstrap row: absent or drainable now → the waiter's outcome is recorded
    as available at once. Otherwise it registers ONE waiter `{session, waiterId, row id}`
    (check and registration in the same critical section, so no transition is lost); the
@@ -177,14 +180,28 @@ reclaim released > 0", which misses another claimant's or A's own late release).
    continues independently of B's waiter cancellation.
 7. **W3 delivery loss (method fixed: re-observation of the original result).** Exactly
    once refers to one logical waiter transition, not exactly-once IPC delivery. Native
-   retains the session-bound waiter outcome `{waiterId, available|unavailable}` (one slot
-   per session) until that session registers a different waiterId or ends. A duplicate/
-   retry from that original operation (same waiterId) joins the pending waiter (the newer
-   deferred response replaces the older one, which is completed CompletionUnavailable
-   outside locks) or retrieves the retained outcome immediately; it never becomes
-   permanent Busy or creates another waiter. A different waiterId while one is pending is
-   `Busy` (the gateway is single-flight). No timer queries bootstrap state or manufactures
-   progress.
+   keeps ONE slot per session `{generation, waiterId, row, outcome}` bound to that wait
+   generation; its reply/cache always names that generation.
+   - Same generation and waiterId: join the pending waiter (the newer deferred response
+     replaces the older delivery attempt, which is completed CompletionUnavailable outside
+     locks) or retrieve the retained outcome immediately. Never permanent Busy, never a
+     second waiter.
+   - **Retired fence (W3-b):** a generation lower than the slot's, or the slot's generation
+     with a different waiterId, is `Retired` and registers nothing; a late old request can
+     never become a fresh waiter or overwrite the newer result. A higher generation is
+     accepted only after the slot's outcome exists (consumed by the gateway); while the
+     slot is pending it is `Busy`. The fence is the single monotone number per session
+     (bounded), not a history of IDs.
+   - **Dart attempts (W3-b):** the gateway keeps the logical waiter (generation/waiterId)
+     apart from delivery attempts; a replaced attempt's late success or error (including
+     CompletionUnavailable) is ignored and never cancels the original operation. Only the
+     current attempt's outcome, or the session's own end (W2), completes the logical wait.
+   - **Transport retry trigger (W3-c):** if the current attempt's reply is lost or its
+     Future hangs, the gateway expires only that delivery attempt after a bounded backoff
+     (doubling from 30 s, capped at 10 min) and re-observes the SAME waiterId/generation.
+     This joins the same pending waiter; it is not bootstrap-state polling, creates no new
+     waiter, re-runs no work and grants nothing by time. Without such a trigger a lost last
+     reply would leave B with no basis to wake.
 8. If A's I/O ends while no B exists, the drain runs on the original/process serial and the
    next B's beginBootstrap observes it immediately.
 
@@ -213,8 +230,9 @@ Native positive coverage of a detached root is ALL of:
 - every request ever staged/executed on the root was `beginBootstrap`,
   `bootstrapDbVerified` or `bootstrapActualEnd` (native root latch `nonBootstrapUse`, set
   in the stage transaction of any other method and never cleared);
-- the root's `unclassifiedIssue` flag is false: every ticket ever issued on it carried
-  `purpose:"bootstrap"` (5.1) or was staged with a bootstrap-family method;
+- `retiredUnknownLatch` is false and the current ticket (if any) is classified: every
+  ticket ever issued on the root carried `purpose:"bootstrap"` (5.1) or was staged with a
+  bootstrap-family method;
 - every BootstrapIoOwner of the session is drained (or never admitted), no participant/
   permit/barrier row, no native pending/effect, and each remaining head/receipt is a
   bootstrap-family request whose effect native proves terminal from that exact request/
@@ -255,11 +273,17 @@ authority by which native restricts the methods the ticket may stage.**
    without the field for a downlevel consumer. Closing issue re-observation compares the
    whole original args including purpose.
 3. The root's `nonBootstrapUse` and unclassified-issue history is a bounded monotone
-   summary that cache GC never erases (two root flags in the request_stream row:
-   `nonBootstrapUse`, `unclassifiedIssue`). An unlabelled ticket later staged with a
-   bootstrap method becomes classifiable for that ticket only; an old UNKNOWN cancelled/
-   lost before stage is never retroactively promoted; a bootstrap label after
-   nonBootstrapUse never erases past use.
+   summary that cache GC never erases. Two different facts are kept apart:
+   - the CURRENT ticket's classification is read from the producer row (purpose present,
+     or staged with a bootstrap method) — it is a property of that live ticket, not a
+     latch;
+   - `retiredUnknownLatch` (request_stream row) is set when an unlabelled ticket is
+     retired/cancelled/lost WITHOUT having been staged with a bootstrap method; it never
+     goes true→false. `nonBootstrapUse` is set by any non-bootstrap stage and never clears.
+   An unlabelled ticket later staged with a bootstrap method becomes classifiable for that
+   ticket only; an already-lost old UNKNOWN is never erased by one bootstrap stage; a
+   bootstrap label after nonBootstrapUse never erases past use; and the conservative old
+   UNKNOWN latch is not counted as a residue of a new purpose ticket.
 4. Zero retention is guaranteed when every related ticket issued by the new-contract normal
    bootstrap gateway carries the purpose, every actual raw scope was registered and has
    drained, the original requests' effects are terminal, and no other resource or unknown
@@ -309,20 +333,22 @@ cancellation (session stop/detach) seals every owner of the session.
 
 **R1 coverage of D221 source I/O outside the community record.** Handoff requires every row
 below to be in its stated scope and drained; a row whose binding is not yet implemented
-and verified keeps §7 handoff WAITING (never reported as same-process recovery done):
+and verified keeps §7 handoff WAITING. **WAITING is a safe wait, not completion: an
+unimplemented row is INCOMPLETE and a release-blocking condition; a normal source left in
+permanent WAITING is never reported as D236 repaired or same-process recovery done.**
 
 | Source I/O (intake locators) | Actual owner scope | Drained when |
 |---|---|---|
 | community.db SQL/meta/v3_* reads, creator receipt rows | community record lease with `controlRecoverySource` (3.2) | 3.3 release of that record |
 | personal DB `sync_meta` reads | personal family activity record with `controlRecoverySource` (same record rule on the personal family; blocks exchange adopt while held) | 3.3 release |
-| personal exchange artifacts (`.exchange.json*`, `.exchange-*`) and Documents capture-retry files | Dart file reads in the source isolate; read-only, no write effect, results reach native only through the sealed original channel | ended with the isolate, or result rejected by the sealed channel; not counted as live I/O |
-| secure storage (`community_*`, consent/access), SharedPreferences | plugin reads on the source engine; read-only, results only through the sealed channel | same as above |
+| personal exchange artifacts (`.exchange.json*`, `.exchange-*`) and Documents capture-retry files | **read-only result fenced/discarded** (Dart file reads in the source isolate) | NOT a physical close: accepted only after actual-source verification that the original function has no side write (save, cache repair, migration, delete, shared-authority change) and its continuation cannot start a write through another open plugin channel; otherwise it moves to a registered owner row |
+| secure storage (`community_*`, consent/access), SharedPreferences | **read-only result fenced/discarded** (plugin reads on the source engine) | same condition as above |
 | native control family/quarantine/journal, key/counter (`AndroidKeyStore`, `sequence-*`), work logs | native reads executed inside recoverControl calls on the source session serial | serial drained up to `sealDetached` (seal runs after them) |
 | creator/publication writes (PublishNoReplace journal) | app_file_storage file queue + publish journal (OWNER) | storage owner left its `detachAfterQueue` barrier AND journal op terminal/resumable by the original op id |
 
-The two "read-only" rows are accepted only because their results cannot reach native
-except through the sealed original channel; any source step that writes moves to a scope
-row above.
+The two "read-only result fenced/discarded" rows never record that a file handle or lease
+closed because the source was lost; any source step with a side effect moves to a
+registered owner row above.
 
 If a recovery source engine is detached between candidate creation and approval, the SAME
 recoveryId/intake/candidate continues: after that source's storage scope drained by 3.3,
@@ -373,5 +399,13 @@ detach right after issue before stage; five cancel/ACK cuts; root history kept a
 GC; bootstrap-only 1000 roots → 0). Legacy dispatcher: dispatch result true, false and
 exception (Exception and Error) each return/rethrow only after the owned disposal
 `done` completed; `blocked` keeps the task without returning (native rundown is the
-recovery path). Real-device WM stop/JNI destroy/Activity recreation/FFI helper survival:
+recovery path). Astra re-check 3 additions: (1) A outcome consumed → C Busy → new wait
+generation; (2) old request/response arriving after the new waiter's cache; (3) same-
+waiter re-observation turns the old attempt CompletionUnavailable while the original
+operation stays alive; (4) last delayed reply lost / hanging Future → the same result is
+confirmed automatically; (5) cached/reused connection with an SQL latch: scope reservation
+cancelled/reused alone reclaims 0, actual body quiescence then reclaims 1; (6) a source
+read-only continuation's side write is refused. Each on the real helper/original source;
+a scalar state injection is not a substitute. Any coverage row still WAITING is reported
+INCOMPLETE (release blocked). Real-device WM stop/JNI destroy/Activity recreation/FFI helper survival:
 NOT_RUN until the orchestrator runs them.
