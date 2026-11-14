@@ -113,15 +113,19 @@ class ShareUploadProgress {
     required this.collectionComplete,
     required DateTime updatedAt,
     this.waitReason,
+    this.unconfirmedReports = 0,
     DateTime? nextRetryAt,
   }) : updatedAt = updatedAt.toUtc(),
        nextRetryAt = nextRetryAt?.toUtc() {
-    if (checkedReports < 0 ||
+    if (unconfirmedReports < 0 ||
+        checkedReports < 0 ||
         completedReports < 0 ||
         pendingReports < 0 ||
         completedReports + pendingReports > checkedReports ||
         (phase == ShareUploadPhase.complete &&
-            (!collectionComplete || pendingReports != 0))) {
+            (!collectionComplete ||
+                pendingReports != 0 ||
+                unconfirmedReports != 0))) {
       throw ArgumentError('share_upload_progress_invalid');
     }
   }
@@ -143,6 +147,10 @@ class ShareUploadProgress {
   /// waiting and action-required sources. Those groups are not added twice.
   /// Reports ineligible for sharing can belong to N without belonging to M/K.
   final int pendingReports;
+
+  /// Persisted checkpoint/source evidence could not be attributed or verified.
+  /// Kept outside N/M/K: it blocks completion without inventing a saved report.
+  final int unconfirmedReports;
 
   /// Collection can finish while K remains. It must not imply job completion.
   final bool collectionComplete;

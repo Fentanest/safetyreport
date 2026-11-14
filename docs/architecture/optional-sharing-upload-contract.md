@@ -64,3 +64,18 @@ job identity의 connection/session 제외는 그대로이며 같은 scope/grant�
 서버에서 폰 재설치까지 아우르는 전역 grant별 once를 보장하려면 서버 측 표식/확인이 필요하다.
 이 동작은 기존 job scope의 보호 경계이며 raw/cache 성공으로 skip하는 migration을 넣지 않는다.
 D206: 선별 상세 조회는 미채택이다. 동의 job은 기존 전체 동기화 그대로 모든 상세를 받으며 중단 시 기존 checkpoint로 이어간다. 이미 올린 자료의 추가 전송은 공통 receipt 검증으로 막는다. 전체 동기화의 상세 선택과 전송의 중복 방지는 별개다. 수동 전체조회/rebuild는 그대로다.
+
+## 영속 job 구현과 진행의 확인 불가
+
+`ShareFullSyncJobs`는 기존 meta/leases에 안정적인 job/attempt와 수집 checkpoint를 둔다.
+쓰기 executor는 원 공통 writer에서 주입하며 fallback transaction/native entry를 만들지 않는다.
+모든 checkpoint/heartbeat/finish는 token·generation·유효 lease를 같은 tx에서 검사한다.
+`PersistentShareUploadService`는 이 저장소와 실제 SyncEngine collector 및 기존 wake/schedule
+함수를 required로 받는다. 기본 성공 collector·별도 timer·별도 서비스 holder는 없다.
+실제 앱 factory 및 collector 원 writer/참가권 연결은 통합 배선 항목이다.
+
+진행은 job checkpoint와 같은 grant 최신 journal 및 **동일 원 completion validator**에서 읽는다.
+원 checkpoint 증거가 없거나 손상되면 `unconfirmedReports`에 남기고 complete를 막는다.
+N을 꾸미거나 이미 확인한 K를 지워 숫자를 맞추지 않는다. 이 값은 FLOW가 저장소 확인 상태를
+표시하기 위한 것으로 사용자에게 새 카운터를 추가할 요구는 아니다. D206이므로 정부 상세를
+수신 근거로 건너뛰는 신고는 없으며 N은 실제 개인 저장+checkpoint가 확인된 신고만 센다.
