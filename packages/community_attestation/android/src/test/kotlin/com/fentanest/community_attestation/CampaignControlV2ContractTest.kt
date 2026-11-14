@@ -47,12 +47,15 @@ class CampaignControlV2ContractTest {
         fun act(action:String,args:JSONObject):JSONObject
     }
     /** Called by the v2 native integration test; never provide expected state to Driver. */
-    fun runRuntimeVectors(driver:Driver) {
+    fun runRuntimeVectors(driver:Driver,platform:String="android") {
         val v=asset("golden-transitions.json");val cases=v.getJSONArray("scenarios")
         for(i in 0 until cases.length()) {
             val c=cases.getJSONObject(i);val seed=JSONObject(v.getJSONObject("defaultSeed").toString())
             c.optJSONObject("seed")?.let {extra -> extra.keys().forEach {seed.put(it,extra.get(it))}}
-            driver.reset(seed);val steps=c.getJSONArray("steps")
+            val policy=c.getJSONObject("platforms").getJSONObject(platform)
+            policy.optJSONObject("seed")?.let {extra -> extra.keys().forEach {seed.put(it,extra.get(it))}}
+            driver.reset(seed);val steps=policy.optJSONArray("steps") ?: c.getJSONArray("steps")
+            assertTrue("unsupported is a tested policy, never a skip",steps.length()>0)
             for(j in 0 until steps.length()) {
                 val st=steps.getJSONObject(j);val actual=driver.act(st.getString("action"),st.getJSONObject("args"))
                 val expected=st.getJSONObject("expect")

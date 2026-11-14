@@ -18,6 +18,11 @@ for case in vectors['scenarios']:
     for step in case['steps']:
         if step['action'] == 'rpc':
             validator.validate(step['args']['rpc'])
+    for platform in ['android', 'ios']:
+        policy = case['platforms'][platform]
+        assert policy.get('steps', case['steps']), (case['name'], platform)
+        for step in policy.get('steps', []):
+            if step['action'] == 'rpc': validator.validate(step['args']['rpc'])
 key = bytes.fromhex(vectors['syntheticHmacKeyHex'])
 for case in vectors['codec']:
     value = case.get('core', case.get('value'))

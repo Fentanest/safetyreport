@@ -1,3 +1,8 @@
+## 2026-11-14 — 제어 v2 계약 보완
+
+- status/laneSnapshot에 native의 lane acceptedThrough·nextSeq·head 상태를 명시하고 다른 생산자 선행/조회 경합 벡터를 추가했다. 생산자 ordinal로 공유 순번을 대신하지 않는다.
+- 공통 벡터에 플랫폼별 실행 경로를 넣었다. iOS old ticket·마지막 종료 후 crash는 예약 미지원/업무 미실행/평가 수요 보존·foreground 재진입을 실제로 단언하며 skip하지 않는다. iOS 백그라운드 기능은 늘리지 않았다.
+
 ## 2026-11-14 — 제어 원장 v2 공통 계약
 
 - 제어 원장 v2 공통 계약 자산: lane-bound ticket·NotRun schema, 공통 golden 전이 벡터와 Kotlin/Dart/Swift 검증 연결부·파일 소유 경계를 추가했다. 제품 제어 동작은 아직 변경하지 않았다.

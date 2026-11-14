@@ -14,15 +14,23 @@ Map<String, dynamic> loadControlV2Asset(String name) =>
             as Map)
         .cast<String, dynamic>();
 
-Future<void> runControlV2GoldenTransitions(ControlV2GoldenDriver driver) async {
+Future<void> runControlV2GoldenTransitions(
+  ControlV2GoldenDriver driver, {
+  required String platform,
+}) async {
+  expect(platform, isIn(['android', 'ios']));
   final vectors = loadControlV2Asset('golden-transitions.json');
   for (final value in vectors['scenarios'] as List) {
     final scenario = value as Map;
+    final policy = (scenario['platforms'] as Map)[platform] as Map;
+    final steps = (policy['steps'] ?? scenario['steps']) as List;
+    expect(steps, isNotEmpty); // unsupported means assertions, never skip
     await driver.reset({
       ...vectors['defaultSeed'] as Map<String, dynamic>,
       ...?scenario['seed'] as Map<String, dynamic>?,
+      ...?policy['seed'] as Map<String, dynamic>?,
     });
-    for (final value in scenario['steps'] as List) {
+    for (final value in steps) {
       final step = value as Map;
       final actual = await driver.act(
         step['action'] as String,

@@ -60,6 +60,21 @@ void main() {
       final names = scenarios.map((s) => s['name']).toSet();
       expect(names, hasLength(scenarios.length));
       expect(
+        schema[r'$defs']['observationReply']['properties']['lanes'],
+        isNotNull,
+      );
+      expect(schema[r'$defs']['args_laneSnapshot'], isNotNull);
+      for (final scenario in scenarios) {
+        for (final platform in ['android', 'ios']) {
+          final policy = scenario['platforms'][platform] as Map;
+          expect(policy['steps'] ?? scenario['steps'], isNotEmpty);
+        }
+      }
+      final iosDemand = scenarios.firstWhere(
+        (s) => s['name'] == 'last_settle_demand_crash_recovery',
+      )['platforms']['ios'];
+      expect(iosDemand['mode'], 'foreground_only_assertions');
+      expect(
         names,
         containsAll([
           'not_run_entered_prepared_skip',
@@ -67,6 +82,8 @@ void main() {
           'lane_bound_ticket_cannot_cross_consume',
           'old_valid_ticket_runs_once',
           'receipt_slots_20000_and_cleanup_reserved',
+          'native_producer_advances_before_first_dart_intent',
+          'other_producer_wins_between_snapshot_and_stage',
         ]),
       );
     },

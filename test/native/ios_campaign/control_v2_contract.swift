@@ -40,8 +40,12 @@ func runControlV2GoldenTransitions(_ root: URL, _ driver: ControlV2GoldenDriver)
   for c in v["scenarios"] as! [[String: Any]] {
     var seed = v["defaultSeed"] as! [String: Any]
     for (k, value) in (c["seed"] as? [String: Any] ?? [:]) { seed[k] = value }
+    let policy = (c["platforms"] as! [String: [String: Any]])["ios"]!
+    for (k, value) in (policy["seed"] as? [String: Any] ?? [:]) { seed[k] = value }
     try driver.reset(seed)
-    for st in c["steps"] as! [[String: Any]] {
+    let steps = (policy["steps"] ?? c["steps"]!) as! [[String: Any]]
+    precondition(!steps.isEmpty, "unsupported must be asserted, never skipped")
+    for st in steps {
       let actual = try driver.act(st["action"] as! String, st["args"] as! [String: Any])
       for (key, expected) in st["expect"] as! [String: Any] {
         precondition(NSDictionary(dictionary: [key: actual[key] ?? NSNull()]).isEqual(to: [key: expected]), "\(c["name"]!)/\(key)")

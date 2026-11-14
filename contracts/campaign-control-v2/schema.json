@@ -2433,7 +2433,8 @@
           "type": "array",
           "maxItems": 20,
           "items": {
-            "$ref": "#/$defs/positive"
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,18}$"
           }
         },
         "effects": {
@@ -2446,6 +2447,9 @@
               "RejectedObsolete"
             ]
           }
+        },
+        "unsupportedReason": {
+          "const": "이 기기에서는 앱을 닫은 뒤 자동 실행을 아직 지원하지 않아요."
         }
       },
       "required": [
@@ -4217,6 +4221,22 @@
             "args"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "const": "laneSnapshot"
+            },
+            "args": {
+              "$ref": "#/$defs/args_laneSnapshot"
+            }
+          },
+          "required": [
+            "method",
+            "args"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -4310,13 +4330,48 @@
         },
         "reply": {
           "$ref": "#/$defs/businessReply"
+        },
+        "laneState": {
+          "$ref": "#/$defs/laneState"
+        },
+        "intentState": {
+          "enum": [
+            "unassigned",
+            "prepared",
+            "accepted",
+            "retired",
+            "unknown"
+          ]
         }
       },
       "required": [
         "disposition",
         "grant"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "disposition": {
+                "const": "NotPreparedThisIntent"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "ticket",
+              "intentState",
+              "laneState"
+            ],
+            "properties": {
+              "intentState": {
+                "const": "unassigned"
+              }
+            }
+          }
+        }
+      ]
     },
     "error": {
       "type": "object",
@@ -4451,6 +4506,22 @@
             "settle"
           ],
           "additionalProperties": false
+        },
+        "lanes": {
+          "type": "object",
+          "properties": {
+            "work": {
+              "$ref": "#/$defs/laneState"
+            },
+            "settle": {
+              "$ref": "#/$defs/laneState"
+            }
+          },
+          "required": [
+            "work",
+            "settle"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [
@@ -4471,7 +4542,8 @@
         "evaluationDueMs",
         "capacityWait",
         "producerCapability",
-        "nextIntentOrdinal"
+        "nextIntentOrdinal",
+        "lanes"
       ],
       "additionalProperties": false
     },
@@ -4511,6 +4583,119 @@
         "outcomePending"
       ],
       "additionalProperties": false
+    },
+    "laneState": {
+      "type": "object",
+      "properties": {
+        "acceptedThrough": {
+          "$ref": "#/$defs/uint"
+        },
+        "nextSeq": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/positive"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "headState": {
+          "enum": [
+            "empty",
+            "prepared",
+            "accepted",
+            "pinned"
+          ]
+        },
+        "sequenceExhausted": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "acceptedThrough",
+        "nextSeq",
+        "headState",
+        "sequenceExhausted"
+      ],
+      "additionalProperties": false
+    },
+    "laneSnapshotReply": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": 2
+        },
+        "ledgerEpoch": {
+          "$ref": "#/$defs/uuid"
+        },
+        "processEpoch": {
+          "$ref": "#/$defs/uuid"
+        },
+        "rootId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "code": {
+          "enum": [
+            "Ready",
+            "Recovering"
+          ]
+        },
+        "grant": {
+          "const": false
+        },
+        "lane": {
+          "enum": [
+            "work",
+            "settle"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/laneState"
+        }
+      },
+      "required": [
+        "protocol",
+        "ledgerEpoch",
+        "processEpoch",
+        "rootId",
+        "code",
+        "grant",
+        "lane",
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "args_laneSnapshot": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": 2
+        },
+        "ledgerEpoch": {
+          "$ref": "#/$defs/uuid"
+        },
+        "processEpoch": {
+          "$ref": "#/$defs/uuid"
+        },
+        "rootId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "lane": {
+          "enum": [
+            "work",
+            "settle"
+          ]
+        }
+      },
+      "required": [
+        "protocol",
+        "ledgerEpoch",
+        "processEpoch",
+        "rootId",
+        "lane"
+      ],
+      "additionalProperties": false
     }
   },
   "oneOf": [
@@ -4531,6 +4716,9 @@
     },
     {
       "$ref": "#/$defs/unitRetryReply"
+    },
+    {
+      "$ref": "#/$defs/laneSnapshotReply"
     }
   ],
   "x-businessMethods": {
@@ -4858,7 +5046,8 @@
   "x-observations": [
     "status",
     "processIncarnation",
-    "unitRetry"
+    "unitRetry",
+    "laneSnapshot"
   ],
   "x-nativeActions": [
     "claimDelivery",
@@ -4939,6 +5128,21 @@
       "original_consumer_only",
       "retry_mutation_zero"
     ],
-    "ackPrerequisite": "exact consumer accepted consumption; grant never transferred"
+    "ackPrerequisite": "exact consumer accepted consumption; grant never transferred",
+    "authoritativeSequence": "status.lanes[lane].nextSeq or laneSnapshot.state.nextSeq; never producer intentOrdinal",
+    "staleExpectedNext": "NotPreparedThisIntent only with native unassigned proof; re-observe lane then first-stage same ticket/nonce; assigned/unknown never rebind"
+  },
+  "x-platformPolicies": {
+    "android": {
+      "workManagerClaim": "supported",
+      "durableBackgroundRecovery": "supported"
+    },
+    "ios": {
+      "workManagerClaim": "unsupported",
+      "durableBackgroundRecovery": "unsupported",
+      "unsupportedResult": "ScheduleWait",
+      "evaluationDemand": "preserve; foreground bootstrap and native drain attempt; scheduled watermark stays until actual supported delivery is proven",
+      "oldClaimedTicket": "ProcessGone terminal or collected; never start a body"
+    }
   }
 }

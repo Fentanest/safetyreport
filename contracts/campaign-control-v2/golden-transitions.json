@@ -167,12 +167,24 @@
           }
         }
       }
+    },
+    {
+      "method": "laneSnapshot",
+      "args": {
+        "protocol": 2,
+        "ledgerEpoch": "00000000-0000-4000-8000-000000000001",
+        "processEpoch": "00000000-0000-4000-8000-000000000002",
+        "rootId": "00000000-0000-4000-8000-000000000003",
+        "lane": "work"
+      }
     }
   ],
   "projectionKeys": [
     "accepted",
     "acceptedThrough.work",
     "actualClosed",
+    "assignedSeq",
+    "backgroundRegistrationCount",
     "backoffWrites",
     "capacityWait",
     "child",
@@ -182,6 +194,7 @@
     "durableTicketCount",
     "endAllowed",
     "error",
+    "evaluationDemandPreserved",
     "evaluationDoneSeq",
     "evaluationReqSeq",
     "evaluationScheduledThrough",
@@ -190,17 +203,23 @@
     "gcCount",
     "grant",
     "inboxAckCount",
+    "intentState",
     "newAllocationCount",
+    "nextSeq.work",
     "notRunAllowed",
+    "oldTicketTerminalOrCollected",
     "outcomeState",
     "parent",
     "pendingOutcomeCount",
     "pendingPreserved",
+    "platformSupport",
+    "producerIntentOrdinal",
     "receiptCount",
     "replayed",
     "retryAtMs",
     "retryCount",
     "root",
+    "schedulerResult",
     "schemaVersion"
   ],
   "scenarios": [
@@ -332,7 +351,15 @@
             "receiptCount": 0
           }
         }
-      ]
+      ],
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "runtime"
+        }
+      }
     },
     {
       "name": "lost_reply_replay_no_grant",
@@ -439,7 +466,15 @@
             "evaluationReqSeq": 1
           }
         }
-      ]
+      ],
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "runtime"
+        }
+      }
     },
     {
       "name": "lost_ack_retry",
@@ -604,7 +639,15 @@
             "receiptCount": 0
           }
         }
-      ]
+      ],
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "runtime"
+        }
+      }
     },
     {
       "name": "rollback_no_cursor_advance",
@@ -681,7 +724,15 @@
             "evaluationReqSeq": 0
           }
         }
-      ]
+      ],
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "runtime"
+        }
+      }
     },
     {
       "name": "gap_and_other_nonce",
@@ -737,7 +788,15 @@
             "newAllocationCount": 0
           }
         }
-      ]
+      ],
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "runtime"
+        }
+      }
     },
     {
       "name": "not_run_unused_reservation",
@@ -764,7 +823,15 @@
             "retryAtMs": 1234567
           }
         }
-      ]
+      ],
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "runtime"
+        }
+      }
     },
     {
       "name": "not_run_entered_prepared_skip",
@@ -792,7 +859,15 @@
             "retryAtMs": 1234567
           }
         }
-      ]
+      ],
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "runtime"
+        }
+      }
     },
     {
       "name": "not_run_start_cancel_race_and_open_preparation",
@@ -824,7 +899,15 @@
             "pendingPreserved": true
           }
         }
-      ]
+      ],
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "runtime"
+        }
+      }
     },
     {
       "name": "old_v1_rpc_rejected",
@@ -840,7 +923,15 @@
             "newAllocationCount": 0
           }
         }
-      ]
+      ],
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "runtime"
+        }
+      }
     },
     {
       "name": "old_valid_ticket_runs_once",
@@ -880,7 +971,39 @@
             "freshBodyCount": 1
           }
         }
-      ]
+      ],
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "unsupported_assertions",
+          "seed": {
+            "recoveryRegistered": false
+          },
+          "steps": [
+            {
+              "action": "process_restart_migrate",
+              "args": {},
+              "expect": {
+                "schemaVersion": 2
+              }
+            },
+            {
+              "action": "repair_old_ticket_without_wake",
+              "args": {},
+              "expect": {
+                "freshBodyCount": 0,
+                "durableTicketCount": 1,
+                "delivery": "Pending",
+                "schedulerResult": "ScheduleWait",
+                "platformSupport": "unsupported",
+                "backgroundRegistrationCount": 0
+              }
+            }
+          ]
+        }
+      }
     },
     {
       "name": "old_claimed_or_obsolete_ticket_does_not_run",
@@ -893,7 +1016,7 @@
           "action": "process_restart_migrate",
           "args": {},
           "expect": {
-            "delivery": "Finished"
+            "oldTicketTerminalOrCollected": true
           }
         },
         {
@@ -910,7 +1033,45 @@
             "freshBodyCount": 0
           }
         }
-      ]
+      ],
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "unsupported_assertions",
+          "seed": {
+            "recoveryRegistered": false
+          },
+          "steps": [
+            {
+              "action": "process_restart_migrate",
+              "args": {},
+              "expect": {
+                "oldTicketTerminalOrCollected": true
+              }
+            },
+            {
+              "action": "repair_old_ticket_without_wake",
+              "args": {},
+              "expect": {
+                "freshBodyCount": 0,
+                "schedulerResult": "Ready",
+                "platformSupport": "unsupported",
+                "backgroundRegistrationCount": 0
+              }
+            },
+            {
+              "action": "observe_obsolete_ticket_without_wake",
+              "args": {},
+              "expect": {
+                "freshBodyCount": 0,
+                "backgroundRegistrationCount": 0
+              }
+            }
+          ]
+        }
+      }
     },
     {
       "name": "receipt_slots_20000_and_cleanup_reserved",
@@ -950,7 +1111,15 @@
             "capacityWait": false
           }
         }
-      ]
+      ],
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "runtime"
+        }
+      }
     },
     {
       "name": "gc_replay_retired_never_reexecutes",
@@ -1118,7 +1287,15 @@
             "evaluationReqSeq": 1
           }
         }
-      ]
+      ],
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "runtime"
+        }
+      }
     },
     {
       "name": "outcome_rollback_cancel_parent_end_restart",
@@ -1176,7 +1353,15 @@
             "retryAtMs": 1030000
           }
         }
-      ]
+      ],
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "runtime"
+        }
+      }
     },
     {
       "name": "last_settle_demand_crash_recovery",
@@ -1208,7 +1393,56 @@
             "evaluationDoneSeq": 0
           }
         }
-      ]
+      ],
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "foreground_only_assertions",
+          "seed": {
+            "recoveryRegistered": false
+          },
+          "steps": [
+            {
+              "action": "settle_creates_demand",
+              "args": {},
+              "expect": {
+                "evaluationReqSeq": 1
+              }
+            },
+            {
+              "action": "crash_before_kick",
+              "args": {},
+              "expect": {}
+            },
+            {
+              "action": "observe_no_background_launch",
+              "args": {},
+              "expect": {
+                "durableTicketCount": 0,
+                "evaluationScheduledThrough": 0,
+                "evaluationDoneSeq": 0,
+                "evaluationDemandPreserved": true,
+                "backgroundRegistrationCount": 0,
+                "freshBodyCount": 0
+              }
+            },
+            {
+              "action": "foreground_resume_bootstrap_and_drain",
+              "args": {},
+              "expect": {
+                "durableTicketCount": 1,
+                "evaluationScheduledThrough": 0,
+                "evaluationDoneSeq": 0,
+                "evaluationDemandPreserved": true,
+                "schedulerResult": "ScheduleWait",
+                "backgroundRegistrationCount": 0
+              }
+            }
+          ]
+        }
+      }
     },
     {
       "name": "close_failure_is_not_resources_ended",
@@ -1227,7 +1461,15 @@
             "inboxAckCount": 0
           }
         }
-      ]
+      ],
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "runtime"
+        }
+      }
     },
     {
       "name": "lane_bound_ticket_cannot_cross_consume",
@@ -1244,6 +1486,283 @@
             "newAllocationCount": 0
           }
         }
+      ],
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "runtime"
+        }
+      }
+    },
+    {
+      "name": "native_producer_advances_before_first_dart_intent",
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "runtime"
+        }
+      },
+      "steps": [
+        {
+          "action": "native_complete_evaluation",
+          "args": {},
+          "expect": {
+            "acceptedThrough.work": 1,
+            "receiptCount": 0,
+            "evaluationReqSeq": 1
+          }
+        },
+        {
+          "action": "rpc",
+          "args": {
+            "rpc": {
+              "method": "laneSnapshot",
+              "args": {
+                "protocol": 2,
+                "ledgerEpoch": "00000000-0000-4000-8000-000000000001",
+                "processEpoch": "00000000-0000-4000-8000-000000000002",
+                "rootId": "00000000-0000-4000-8000-000000000003",
+                "lane": "work"
+              }
+            }
+          },
+          "expect": {
+            "acceptedThrough.work": 1,
+            "nextSeq.work": 2,
+            "producerIntentOrdinal": 1
+          }
+        },
+        {
+          "action": "rpc",
+          "args": {
+            "rpc": {
+              "method": "stageRequest",
+              "args": {
+                "ticket": {
+                  "protocol": 2,
+                  "ledgerEpoch": "00000000-0000-4000-8000-000000000001",
+                  "processEpoch": "00000000-0000-4000-8000-000000000002",
+                  "rootId": "00000000-0000-4000-8000-000000000003",
+                  "producer": "dartRoot",
+                  "intentOrdinal": 1,
+                  "intentNonce": "00000000-0000-4000-8000-000000000004",
+                  "consumerOwner": "00000000-0000-4000-8000-000000000005",
+                  "lane": "work",
+                  "producerCapability": "synthetic-producer-capability",
+                  "intentTicket": "ct2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiaW50ZW50Tm9uY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJpbnRlbnRPcmRpbmFsIjoxLCJsYW5lIjoid29yayIsImxlZGdlckVwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwicHJvY2Vzc0Vwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicHJvZHVjZXIiOiJkYXJ0Um9vdCIsInByb3RvY29sIjoyLCJyb290SWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDMifQ.2cae8e0abf59eb9496e6a55b3b89dfde9b55b38b5287ae9ddf7d1f79e604ecd1"
+                },
+                "expectedNext": 2,
+                "command": {
+                  "businessMethod": "requestEvaluation",
+                  "payload": {
+                    "dbUuid": "00000000-0000-4000-8000-000000000007"
+                  }
+                }
+              }
+            }
+          },
+          "expect": {
+            "disposition": "PreparedMine",
+            "assignedSeq": 2,
+            "producerIntentOrdinal": 1
+          }
+        },
+        {
+          "action": "rpc",
+          "args": {
+            "rpc": {
+              "method": "executeRequest",
+              "args": {
+                "handle": {
+                  "protocol": 2,
+                  "ledgerEpoch": "00000000-0000-4000-8000-000000000001",
+                  "processEpoch": "00000000-0000-4000-8000-000000000002",
+                  "rootId": "00000000-0000-4000-8000-000000000003",
+                  "producer": "dartRoot",
+                  "intentOrdinal": 1,
+                  "intentNonce": "00000000-0000-4000-8000-000000000004",
+                  "consumerOwner": "00000000-0000-4000-8000-000000000005",
+                  "lane": "work",
+                  "producerCapability": "synthetic-producer-capability",
+                  "intentTicket": "ct2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiaW50ZW50Tm9uY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJpbnRlbnRPcmRpbmFsIjoxLCJsYW5lIjoid29yayIsImxlZGdlckVwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwicHJvY2Vzc0Vwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicHJvZHVjZXIiOiJkYXJ0Um9vdCIsInByb3RvY29sIjoyLCJyb290SWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDMifQ.2cae8e0abf59eb9496e6a55b3b89dfde9b55b38b5287ae9ddf7d1f79e604ecd1",
+                  "seq": 2,
+                  "requestId": "r2:00000000-0000-4000-8000-000000000003:w:2",
+                  "digest": "53b584839927c4054253e6698f2f65dc428f0a08a451238435e2c2d89f847578"
+                }
+              }
+            }
+          },
+          "expect": {
+            "code": "Ready",
+            "acceptedThrough.work": 2,
+            "evaluationReqSeq": 2
+          }
+        }
+      ]
+    },
+    {
+      "name": "other_producer_wins_between_snapshot_and_stage",
+      "platforms": {
+        "android": {
+          "mode": "runtime"
+        },
+        "ios": {
+          "mode": "runtime"
+        }
+      },
+      "steps": [
+        {
+          "action": "rpc",
+          "args": {
+            "rpc": {
+              "method": "laneSnapshot",
+              "args": {
+                "protocol": 2,
+                "ledgerEpoch": "00000000-0000-4000-8000-000000000001",
+                "processEpoch": "00000000-0000-4000-8000-000000000002",
+                "rootId": "00000000-0000-4000-8000-000000000003",
+                "lane": "work"
+              }
+            }
+          },
+          "expect": {
+            "acceptedThrough.work": 0,
+            "nextSeq.work": 1
+          }
+        },
+        {
+          "action": "native_complete_evaluation",
+          "args": {},
+          "expect": {
+            "acceptedThrough.work": 1,
+            "receiptCount": 0
+          }
+        },
+        {
+          "action": "rpc",
+          "args": {
+            "rpc": {
+              "method": "stageRequest",
+              "args": {
+                "ticket": {
+                  "protocol": 2,
+                  "ledgerEpoch": "00000000-0000-4000-8000-000000000001",
+                  "processEpoch": "00000000-0000-4000-8000-000000000002",
+                  "rootId": "00000000-0000-4000-8000-000000000003",
+                  "producer": "dartRoot",
+                  "intentOrdinal": 1,
+                  "intentNonce": "00000000-0000-4000-8000-000000000004",
+                  "consumerOwner": "00000000-0000-4000-8000-000000000005",
+                  "lane": "work",
+                  "producerCapability": "synthetic-producer-capability",
+                  "intentTicket": "ct2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiaW50ZW50Tm9uY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJpbnRlbnRPcmRpbmFsIjoxLCJsYW5lIjoid29yayIsImxlZGdlckVwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwicHJvY2Vzc0Vwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicHJvZHVjZXIiOiJkYXJ0Um9vdCIsInByb3RvY29sIjoyLCJyb290SWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDMifQ.2cae8e0abf59eb9496e6a55b3b89dfde9b55b38b5287ae9ddf7d1f79e604ecd1"
+                },
+                "expectedNext": 1,
+                "command": {
+                  "businessMethod": "requestEvaluation",
+                  "payload": {
+                    "dbUuid": "00000000-0000-4000-8000-000000000007"
+                  }
+                }
+              }
+            }
+          },
+          "expect": {
+            "disposition": "NotPreparedThisIntent",
+            "intentState": "unassigned",
+            "assignedSeq": null
+          }
+        },
+        {
+          "action": "rpc",
+          "args": {
+            "rpc": {
+              "method": "laneSnapshot",
+              "args": {
+                "protocol": 2,
+                "ledgerEpoch": "00000000-0000-4000-8000-000000000001",
+                "processEpoch": "00000000-0000-4000-8000-000000000002",
+                "rootId": "00000000-0000-4000-8000-000000000003",
+                "lane": "work"
+              }
+            }
+          },
+          "expect": {
+            "acceptedThrough.work": 1,
+            "nextSeq.work": 2,
+            "producerIntentOrdinal": 1
+          }
+        },
+        {
+          "action": "rpc",
+          "args": {
+            "rpc": {
+              "method": "stageRequest",
+              "args": {
+                "ticket": {
+                  "protocol": 2,
+                  "ledgerEpoch": "00000000-0000-4000-8000-000000000001",
+                  "processEpoch": "00000000-0000-4000-8000-000000000002",
+                  "rootId": "00000000-0000-4000-8000-000000000003",
+                  "producer": "dartRoot",
+                  "intentOrdinal": 1,
+                  "intentNonce": "00000000-0000-4000-8000-000000000004",
+                  "consumerOwner": "00000000-0000-4000-8000-000000000005",
+                  "lane": "work",
+                  "producerCapability": "synthetic-producer-capability",
+                  "intentTicket": "ct2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiaW50ZW50Tm9uY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJpbnRlbnRPcmRpbmFsIjoxLCJsYW5lIjoid29yayIsImxlZGdlckVwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwicHJvY2Vzc0Vwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicHJvZHVjZXIiOiJkYXJ0Um9vdCIsInByb3RvY29sIjoyLCJyb290SWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDMifQ.2cae8e0abf59eb9496e6a55b3b89dfde9b55b38b5287ae9ddf7d1f79e604ecd1"
+                },
+                "expectedNext": 2,
+                "command": {
+                  "businessMethod": "requestEvaluation",
+                  "payload": {
+                    "dbUuid": "00000000-0000-4000-8000-000000000007"
+                  }
+                }
+              }
+            }
+          },
+          "expect": {
+            "disposition": "PreparedMine",
+            "assignedSeq": 2,
+            "producerIntentOrdinal": 1
+          }
+        },
+        {
+          "action": "rpc",
+          "args": {
+            "rpc": {
+              "method": "executeRequest",
+              "args": {
+                "handle": {
+                  "protocol": 2,
+                  "ledgerEpoch": "00000000-0000-4000-8000-000000000001",
+                  "processEpoch": "00000000-0000-4000-8000-000000000002",
+                  "rootId": "00000000-0000-4000-8000-000000000003",
+                  "producer": "dartRoot",
+                  "intentOrdinal": 1,
+                  "intentNonce": "00000000-0000-4000-8000-000000000004",
+                  "consumerOwner": "00000000-0000-4000-8000-000000000005",
+                  "lane": "work",
+                  "producerCapability": "synthetic-producer-capability",
+                  "intentTicket": "ct2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiaW50ZW50Tm9uY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJpbnRlbnRPcmRpbmFsIjoxLCJsYW5lIjoid29yayIsImxlZGdlckVwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwicHJvY2Vzc0Vwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicHJvZHVjZXIiOiJkYXJ0Um9vdCIsInByb3RvY29sIjoyLCJyb290SWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDMifQ.2cae8e0abf59eb9496e6a55b3b89dfde9b55b38b5287ae9ddf7d1f79e604ecd1",
+                  "seq": 2,
+                  "requestId": "r2:00000000-0000-4000-8000-000000000003:w:2",
+                  "digest": "53b584839927c4054253e6698f2f65dc428f0a08a451238435e2c2d89f847578"
+                }
+              }
+            }
+          },
+          "expect": {
+            "code": "Ready",
+            "acceptedThrough.work": 2,
+            "evaluationReqSeq": 2
+          }
+        }
       ]
     }
   ],
@@ -1257,5 +1776,6 @@
     "acceptedThrough.settle": 0,
     "evaluationReqSeq": 0,
     "receiptCount": 0
-  }
+  },
+  "contractRevision": 4
 }

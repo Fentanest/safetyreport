@@ -50,3 +50,17 @@ The mandatory adapter interfaces must run every scenario with no silent skips on
 connected. Host vectors may inject faults/seed storage, never feed expected values
 into the native implementation. Runtime and platform verification are reported
 separately from asset validation.
+
+## Revision 4 integration clarifications
+
+The native status/laneSnapshot replies include authoritative lane acceptedThrough,
+nextSeq/head state/exhaustion. Both producers observe these, never substitute an
+intentOrdinal/local ++seq. After native NotPreparedThisIntent with unassigned proof,
+Dart re-reads the lane and first-stages its same ticket/nonce at native nextSeq.
+Scenarios 18/19 are part of the early Kotlin/Dart vertical integration gate.
+
+All drivers consume scenario.platforms[android|ios], merge its seed and execute
+its override steps. iOS scenarios 10/11/15 explicitly assert unsupported ticket
+repair/no background wake/preserved demand and next foreground drain. No skips and
+no new iOS background capability. Kotlin owns Android recovery, Swift owns the
+existing unsupported-policy projection, common assets remain this contract owner.

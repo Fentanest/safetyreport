@@ -4,8 +4,8 @@ Normative inputs for Kotlin/Dart/Swift: `schema.json` and `golden-transitions.js
 These describe the new implementation; they do not claim that v2 currently runs.
 The schema is JSON Schema 2020-12. `x-businessMethods` fixes 32 mutating business
 methods (31 existing plus `endUnitWithOutcome`), their exact payload/result fields,
-lane and sole fresh-grant code. The three existing observations are outside the
-receipt protocol. Eleven channel methods implement observation/transport/closure.
+lane and sole fresh-grant code. The three existing observations plus laneSnapshot are outside the
+receipt protocol. Twelve channel methods implement observation/transport/closure.
 Native-only actions are listed separately; old WM tickets are not old RPCs.
 
 All maps reject unknown fields. Validators must additionally enforce relationships:
@@ -110,8 +110,45 @@ Readers/adapter spines:
 
 The first commit checks schema/codec/asset integrity and provides mandatory runtime
 adapter interfaces. It is **not** a PASS of unimplemented B/native state transitions.
-Runtime adapters must run every vector without skips once their platform is ready.
+Runtime adapters must execute every applicable platform path, including explicit unsupported assertions, without skips once their platform is ready.
 One contract owner changes schema/vectors across all three consumers together.
 First vertical integration is root+both lanes, issue->stage->execute->consume->ACK,
 lost reply, lost ACK and retired replay against the real Kotlin channel. Then move
 all other callers; do not spend the entire implementation phase on separate fakes.
+
+## Revision 4: authoritative lane sequence and platform paths
+
+`status.lanes.{work,settle}` and `laneSnapshot(protocol,ledgerEpoch,processEpoch,
+rootId,lane)` return `{acceptedThrough,nextSeq,headState,sequenceExhausted}`.
+nextSeq is **acceptedThrough+1**, or null on Int64 exhaustion, not a producer's
+intentOrdinal. A prepared head still occupies nextSeq; an accepted/pinned result
+can block staging although nextSeq has advanced. Snapshot is observation, not a
+sequence lease. Native admission is authoritative at stage time.
+
+If the other producer wins after an observation, an originally unassigned intent
+receives NotPreparedThisIntent **only with native issuer proof**, intentState=
+unassigned and laneState. Re-query laneSnapshot (or status), keep the same ticket,
+nonce/consumer/ordinal, and first-stage at the freshly observed nextSeq. Never
+rewrite a previously assigned/unknown request. HeadOwnedByOtherIntent alone does
+not prove mine was never assigned; resolve first. Neither caller locally increments
+the shared lane cursor to recover from a collision. Scenarios 18 and 19 fix the
+native seq1 / Dart ordinal1->seq2 trace and observation/stage race.
+
+Each scenario now has `platforms.android` and `platforms.ios`. mode=runtime uses
+common steps; overrides provide their own seed/steps. unsupported_assertions and
+foreground_only_assertions are **executed assertions**, not exemption/skip tags.
+Drivers select and merge the platform seed/path before executing, and never pass
+expected projections into the implementation.
+
+Scenarios 10/11 retain Android old WM claim behavior. iOS instead calls its real
+repair path: a valid old pending delivery remains Pending, result ScheduleWait
+with the fixed unsupportedReason, body/WM registrations0. Old Claimed is
+ProcessGone-terminal or collected and old obsolete never runs; empty repair may
+return Ready without implying background support. Scenario 15 on iOS asserts no
+background launch/ticket/registration after demand+process death, preserves demand
+and scheduled/done watermark0. The next supported foreground bootstrap/drain may
+create a local durable delivery, but repair remains ScheduleWait; no WM/background
+wake is fabricated and scheduled/done do not advance without supported execution.
+This matches the existing Swift ledger's repairPendingDeliveries unsupported
+policy; schema fixes that exact unsupportedReason too. Native actions test policy
+at the actual Swift boundary, never by invoking a fictional iOS WorkManager.
