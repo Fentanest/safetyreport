@@ -27,7 +27,7 @@ void main() {
       expect(AuthCommitFenceBindings.productBootstrap, isNotNull);
       for (final file in [
         'lib/main.dart',
-        'lib/services/background_login_check.dart',
+        'lib/services/notification_background.dart',
       ]) {
         final source = File(file).readAsStringSync();
         expect(
@@ -38,6 +38,23 @@ void main() {
         );
         expect(source, contains('registerAuthProductConsumers();'));
       }
+      // Staging registers through its own opener but keeps both calls.
+      final staging = File('lib/staging_main.dart').readAsStringSync();
+      expect(staging, contains('registerM1fAuthProduct('));
+      expect(staging, contains('registerAuthProductConsumers();'));
+      // background_login_check registers only the product factory: Dart's
+      // extraction 4 (aec58c30) deliberately removed the duplicate consumer
+      // scheduling from the headless path. The factory half is still wired.
+      final headless = File(
+        'lib/services/background_login_check.dart',
+      ).readAsStringSync();
+      expect(
+        headless,
+        contains(
+          'registerM1fAuthProduct(openStore: openCommunityStoreForBackground)',
+        ),
+      );
+      expect(headless, isNot(contains('registerAuthProductConsumers();')));
     },
   );
 }

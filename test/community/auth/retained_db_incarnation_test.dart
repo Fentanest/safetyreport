@@ -118,11 +118,14 @@ void main() {
                 },
               );
             }),
+            // dcf1cb38: the missing local UUID is reported as a replaced-DB
+            // observation (db_replaced) that also notifies the live control
+            // scope — still refused before any SQL, still creates nothing.
             throwsA(
               isA<AuthFenceWait>().having(
                 (e) => e.code,
                 'code',
-                'db_incarnation_unavailable',
+                'db_replaced',
               ),
             ),
           );
@@ -150,8 +153,52 @@ void main() {
     },
   );
 
-  group('Recovering bootstrap creation', () {
-    late ControlV2NativeProcess host;
+  test(
+    'installation writes no authority or business rows: keys stay 0',
+    () async {
+      final executable = Platform.environment['SR_CONTROL_V2_HOST'];
+      if (executable == null || !File(executable).existsSync()) {
+        throw StateError(
+          'SR_CONTROL_V2_HOST must name actual retained Kotlin host',
+        );
+      }
+      final host = await ControlV2NativeProcess.start(executable);
+      try {
+        AuthControlSharing.bind(
+          service: Object(),
+          mayQueryServer: () async => true,
+          isSharingActive: () async => true,
+        );
+        AuthControlWiring.invoker = (method, args) =>
+            host.invoke(method, args);
+        try {
+          final store = await _openStore(directory);
+          registerM1fAuthProduct(openStore: () async => store);
+          final resources =
+              await AuthCommitFenceBindings.productBootstrap!();
+          expect(resources.dbUuid, isNotEmpty);
+          final tables =
+              await store.db.rawQuery(
+                "SELECT name FROM sqlite_master WHERE type='table'",
+              );
+          final names = {
+            for (final row in tables) row['name'] as String,
+          };
+          expect(names.contains('auth_authority'), isFalse);
+          expect(names.contains('probe'), isFalse);
+          await CommunityStore.closeForTest(store.path);
+        } finally {
+          AuthControlWiring.invoker = null;
+          AuthCommitFenceBindings.productBootstrap = null;
+          AuthControlSharing.unbind();
+        }
+      } finally {
+        await host.close();
+      }
+    },
+  );
+
+  group('Recovering bootstrap creation', () {    late ControlV2NativeProcess host;
     late OwnershipBroker broker;
     late CampaignControlClient client;
     CommunityStore? store;

@@ -1048,4 +1048,110 @@ void main() {
       expect(client.transport.pendingCount, 0);
     },
   );
+
+  test(
+    'second enterWrite on the same permit is observed-only; a foreign permit is refused without native effect',
+    () async {
+      await bootstrap();
+      await authority();
+      await M1fAuthBusinessUnits(
+        client: client,
+        newId: controlV2NewNonce,
+        broker: broker,
+      ).withUnit(_uuid, (execution) async {
+        final port = execution.port;
+        final reserved = await port.beginWrite();
+        expect(reserved.granted, isTrue);
+        expect(reserved.replayed, isFalse);
+        final first = await port.enterWrite(reserved.permitId);
+        expect(first.grant, AuthNativeGrant.firstExecution);
+        expect(first.replayed, isFalse);
+        int enters() => businessByNonce.values
+            .where((m) => m == 'enterWrite')
+            .length;
+        expect(enters(), 1);
+        // The same permit entered again is Dart-side only: observed, replayed,
+        // body runs zero times, and no second native intent is minted.
+        final second = await port.enterWrite(reserved.permitId);
+        expect(second.grant, AuthNativeGrant.observed);
+        expect(second.replayed, isTrue);
+        expect(enters(), 1);
+        // A permit no owner holds is refused before any native call.
+        await expectLater(
+          port.enterWrite(controlV2NewNonce()),
+          throwsA(
+            isA<AuthFenceWait>().having(
+              (e) => e.code,
+              'code',
+              'permit_not_owned',
+            ),
+          ),
+        );
+        expect(enters(), 1);
+        // The original entry still owns the close: one actual end, permit gone.
+        await port.runActual(reserved.permitId, () async => 7);
+        await port.actualTxnEnd(reserved.permitId);
+      });
+      final rows = await snapshotRows();
+      expect(rows['permit'], 0);
+      expect(broker.pendingCleanups, isEmpty);
+      expect(client.transport.pendingCount, 0);
+    },
+  );
+
+  test(
+    'revoke keeps the earlier write: next write refused, prior rows stay',
+    () async {
+      await bootstrap();
+      await authority();
+      // The refusal half (raw beginWrite on the fenced driver -> Stopped,
+      // tx 0) is pinned by the integration test 'revoked driver refuses the
+      // next write'. Here: a committed write survives the revoke and the
+      // teardown keeps the unit duty instead of masking it.
+      Object? err;
+      try {
+        await M1fAuthBusinessUnits(
+          client: client,
+          newId: controlV2NewNonce,
+          broker: broker,
+        ).withUnit(_uuid, (execution) async {
+          final fence = AuthCommitFence(store: store!, dbUuid: _uuid);
+          final ticket = await fence.captureTicket(
+            readSession: () async => const ExternalAuthSession(
+              ownerId: 'A',
+              loginInstance: 'A-1',
+              usable: true,
+            ),
+            execution: execution,
+          );
+          await fence.withAuthWrite(
+            ticket: ticket,
+            action: (tx, _) async {
+              await tx.insert('probe', {'k': 'kept'});
+            },
+          );
+          expect(await store!.db.query('probe'), hasLength(1));
+          final unitOp = broker.active(execution.identity.handle)!;
+          final consumer = unitOp.consumerOwner!;
+          final driverHandle = unitOp.parent!.resourceId!;
+          final revoked = await client.execute(
+            client.request(
+              method: 'revoke',
+              payload: {'handle': driverHandle},
+              consumerOwner: consumer,
+              consume: (_, _) => ControlConsumption.observed,
+            ),
+          );
+          expect(revoked.code, 'Fenced');
+        });
+      } catch (e) {
+        err = e;
+      }
+      expect(err, isA<UnitCleanupPending>());
+      final probe = await store!.db.query('probe');
+      expect(probe, hasLength(1));
+      expect(probe.single['k'], 'kept');
+      expect(broker.pendingCleanups.any((op) => op.kind == OpKind.unit), isTrue);
+    },
+  );
 }

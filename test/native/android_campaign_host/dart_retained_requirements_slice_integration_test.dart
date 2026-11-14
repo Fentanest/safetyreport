@@ -261,8 +261,7 @@ void main() {
 
   test(
     'receipts do not grow with shared entries: consumed and acked work leaves no rows',
-    () async {
-      // d124's old-ledger receipt pile-up is structurally gone: the typed
+    () async {      // d124's old-ledger receipt pile-up is structurally gone: the typed
       // transport retires intents on ack and the native host deletes the
       // receipt rows, with the contract rowLimit as the backstop.
       expect((await bootstrap()).status, ControlBootstrapStatus.ran);
@@ -310,6 +309,9 @@ void main() {
       expect(broker.pendingCleanups, isEmpty);
       expect(client.transport.pendingCount, 0);
     },
+    // Twenty sequential full-stack writes take ~40s on the real host; the
+    // default 30s test timeout is too short for this volume by design.
+    timeout: const Timeout(Duration(minutes: 2)),
   );
 
   test(

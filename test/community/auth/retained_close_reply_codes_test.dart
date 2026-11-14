@@ -40,6 +40,28 @@ void main() {
           );
         });
       }
+      // §6 C: malformed grant/replayed types reach the strict decoder —
+      // they throw instead of being coerced to false.
+      for (final bad in ['true', 1, 0, null]) {
+        test('$method rejects grant=$bad without coercion', () {
+          expect(
+            () => ControlV2Contract.instance.validate('businessReply', {
+              'businessMethod': method,
+              'result': {'code': 'Closed', 'grant': bad, 'replayed': false},
+            }),
+            throwsA(isA<ControlV2ProtocolError>()),
+          );
+        });
+        test('$method rejects replayed=$bad without coercion', () {
+          expect(
+            () => ControlV2Contract.instance.validate('businessReply', {
+              'businessMethod': method,
+              'result': {'code': 'Closed', 'grant': false, 'replayed': bad},
+            }),
+            throwsA(isA<ControlV2ProtocolError>()),
+          );
+        });
+      }
     }
   });
 }
