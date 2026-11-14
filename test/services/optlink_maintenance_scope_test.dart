@@ -162,7 +162,7 @@ void main() {
     expect((await _row('1'))['사진_촬영수'], isNotNull);
   });
 
-  test('주입 없음: 공유를 건너뛰고 개인 사진은 확정한다', () async {
+  test('주입 없음: 비활성과 구분되는 결과로 공유를 건너뛰고 개인 사진은 확정한다', () async {
     await _seed();
     final refreshed = <String>[];
     MaintenanceService.refreshSharedEstimateForTest = (id) async {
@@ -174,12 +174,30 @@ void main() {
     // 개인 저장은 끝나므로 채움으로 센다. 공유 후크는 호출하지 않는다.
     expect(await MaintenanceService.backfillMissing(fetch: _fetch), 2);
     expect(refreshed, isEmpty);
+    // 비활성(0)과 구분되는 배선 누락 수.
+    expect(MaintenanceService.lastSharedUninstalled, 2);
     expect((await _row('1'))['사진_촬영수'], isNotNull);
     expect((await _row('2'))['사진_촬영수'], isNotNull);
     expect(await LocalDbService.pendingPhotoRows(), isEmpty);
   });
 
-  test('판정 읽기 실패: 사진은 확정하고 공유 실패로 구분한다', () async {
+  test('주입 없음: 작업은 완료되고 문구에 확인 안 됨이 남는다', () async {
+    await _seed();
+    await MaintenanceService.startPhotoBackfill(
+      fetch: _fetch,
+      interval: Duration.zero,
+      syncing: () => false,
+      wait: true,
+    );
+    final job = MaintenanceService.photoJob.value!;
+    expect(job.state, 'completed');
+    expect(job.message, contains('2건 채움'));
+    expect(job.message, contains('확인 안 됨'));
+    expect(job.message, isNot(contains('다음에 다시')));
+    expect((await _row('1'))['사진_촬영수'], isNotNull);
+  });
+
+  test('공유 비활성: 건너뜀은 배선 누락과 구분된다', () async {
     await _seed();
     final refreshed = <String>[];
     MaintenanceService.refreshSharedEstimateForTest = (id) async {
@@ -191,12 +209,39 @@ void main() {
     expect(
       await MaintenanceService.backfillMissing(
         fetch: _fetch,
+        sharing: FakeBackfillSharing(),
+      ),
+      2,
+    );
+    expect(refreshed, isEmpty);
+    expect(MaintenanceService.lastSharedUninstalled, 0);
+    expect((await _row('1'))['사진_촬영수'], isNotNull);
+  });
+
+  test('판정 읽기 실패: 재시도 의도를 기록하고 사진은 확정한다', () async {
+    await _seed();
+    final refreshed = <String>[];
+    final queued = <String>[];
+    MaintenanceService.refreshSharedEstimateForTest = (id) async {
+      refreshed.add(id);
+    };
+    MaintenanceService.queueRetryForTest = (id, reason) async {
+      queued.add('$id:$reason');
+    };
+    expect(
+      await MaintenanceService.backfillMissing(
+        fetch: _fetch,
         sharing: _UnreadableSharing(),
       ),
       2,
     );
-    // 공유를 시도하지 않았으므로 후크 호출 0. 사진은 확정.
+    // 갱신은 시도하지 않고 의도만 기록한다(다음 동기화가 실제로 다시 시도).
     expect(refreshed, isEmpty);
+    expect(queued, [
+      '2:${MaintenanceService.photoBackfillRetryReason}',
+      '1:${MaintenanceService.photoBackfillRetryReason}',
+    ]);
     expect((await _row('1'))['사진_촬영수'], isNotNull);
+    expect(MaintenanceService.lastSharedUninstalled, 0);
   });
 }

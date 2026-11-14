@@ -754,6 +754,37 @@ void main() {
       expect(journals.length, 1);
       expect(journals.single['consent_grant_id'], _kGrant);
     });
+
+    test('받는 도중 원본을 읽지 못하면 공유 발급 0(origin_unavailable)', () async {
+      await seedPersonalOnly('R9');
+      await writeOrigin(grant: _kGrant);
+      armSession();
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      RawBackfillRuntimeBackend.fetchDetailForTest = (id) async {
+        entered.complete();
+        await release.future;
+        final envelope = _envelopeFor(id);
+        return (
+          result: (envelope['result'] as Map).cast<String, dynamic>(),
+          envelope: envelope,
+        );
+      };
+      final b = backend(liveSharing());
+      expect(await b.scope(), isNotNull);
+      final future = b.prepare('R9');
+      await entered.future;
+      await store.setMeta(localCaptureOriginMetaKey, '{깨진 원본}');
+      release.complete();
+      await expectLater(
+        future,
+        throwsA(
+          isA<BackfillBlocked>().having((e) => e.reason, 'reason', 'origin_unavailable'),
+        ),
+      );
+      expect(await store.db.query('source_journal'), isEmpty);
+      expect(await store.db.query('outbox'), isEmpty);
+    });
   });
 
   group('real SharingStatusService gate (P3)', () {

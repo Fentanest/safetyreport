@@ -501,7 +501,7 @@ void main() {
         final job = MaintenanceService.photoJob.value!;
         expect(job.done, 2, reason: '둘 다 처리했고 둘 다 공유 실패다');
         expect(job.message, contains('2건 채움'));
-        expect(job.message, contains('공유 2건 실패'));
+        expect(job.message, contains('공유 2건 실패(전체 재동기화에서 다시 시도)'));
         expect(job.message, isNot(contains('다음에 다시')));
         // 저장됐으므로 다음 훑기 대상이 아니다.
         expect(await LocalDbService.pendingPhotoRows(), isEmpty);
