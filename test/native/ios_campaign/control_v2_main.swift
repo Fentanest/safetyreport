@@ -46,17 +46,15 @@ struct ControlV2CodecMain {
       do { try CampaignControlV2Codec.validateRPC("beginBootstrap",bad); preconditionFailure("v1 accepted") }
       catch CampaignFailure.code("Unsupported") { negatives += 1 }
     }
-    // Native validator must reject started/open-preparation NotRun DTOs, rather
-    // than replacing them with the suppressed/ended literals in the schema.
+    precondition(CampaignControlV2Codec.businessMethods.count == 24)
+    precondition((CampaignControlV2Codec.defs["rpc"] as! [String:Any])["oneOf"] is [[String:Any]])
     let id = ccUUID()
-    let proof: Row = ["operationId":id,"consumerOwner":id,"nativeAdmission":"entered","businessBodyLatch":"suppressed","preparationEnded":true,"childrenEnded":true]
-    try CampaignControlV2Codec.validate(proof,definition:"notRunProof"); positives += 1
-    for (key,value) in [("businessBodyLatch","started" as Any),("preparationEnded",false as Any),("childrenEnded",false as Any)] {
-      let bad = try ccCopy(proof); bad[key] = value
-      do { try CampaignControlV2Codec.validate(bad,definition:"notRunProof"); preconditionFailure("invalid NotRun shape accepted") }
-      catch CampaignFailure.code("Invalid") { negatives += 1 }
-    }
+    let unit: Row = ["dbUuid":id,"parentHandle":ccUUID(),"unit":"U-M2","covered":true]
+    try CampaignControlV2Codec.validate(unit,definition:"payload_reserveUnit"); positives += 1
+    let retired = try ccCopy(unit); retired["outcomeRequired"] = true
+    do { try CampaignControlV2Codec.validate(retired,definition:"payload_reserveUnit"); preconditionFailure("retired outcomeRequired accepted") }
+    catch CampaignFailure.code("Invalid") { negatives += 1 }
     print("PASS 4 canonical/HMAC/digest fixtures, embedded schema identity, \(positives) valid shapes, \(negatives) invalid shapes")
-    print("NOT_RUN 19 runtime golden scenarios: adapter/proof authority integration pending")
+    print("PASS retained 24 business mutations / 11 channel methods; no campaign proof/plan wrappers")
   }
 }

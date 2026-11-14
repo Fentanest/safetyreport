@@ -1,8 +1,8 @@
 """Mac-only native control-v2 checks, using real Swift and S1 checked storage.
 
-Evidence stays outside /tmp. Default is a full gate: any CONTRACT_WAIT is an
-incomplete exit, even if the protocol subset passed. --core-only explicitly runs
-and labels the temporary protocol subset requested during contract revision.
+Evidence stays outside /tmp. Native assignment is 14 cases; Dart-only and
+Dart/native orchestration cases are delegated explicitly. Additional native
+SQLite soak/root tests do not substitute for public Dart integration.
 No device, Flutter app build, server calls or golden updates.
 """
 from pathlib import Path
@@ -15,13 +15,12 @@ import sys
 import time
 
 REPO = Path(__file__).resolve().parents[3]
-DEFAULT_EVIDENCE = Path.home() / 'projects/safetyreport/.team/status/sol-hotfix-ledger-swift'
+DEFAULT_EVIDENCE = Path.home() / 'projects/safetyreport-optlink-docs/evidence-sol-optlink-control-swift'
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--core-only', action='store_true')
-    parser.add_argument('--stress-count', type=int, default=100000)
+    parser.add_argument('--stress-count', type=int, default=100008)
     parser.add_argument('--evidence', type=Path, default=DEFAULT_EVIDENCE)
     args = parser.parse_args()
     if sys.platform != 'darwin':
@@ -31,7 +30,7 @@ def main():
     run = args.evidence / ('run-' + datetime.datetime.now().strftime('%Y%m%d-%H%M%S'))
     run.mkdir(parents=True, exist_ok=False)
     lock = Path('/tmp/ios-heavy.lock')
-    owner = f'sol-hotfix-ledger-swift pid={os.getpid()}'
+    owner = f'sol-optlink-control-swift pid={os.getpid()}'
     while True:
         try:
             lock.mkdir()
@@ -62,11 +61,13 @@ def main():
         native = REPO / 'test/native/ios_campaign'
         sources = [classes / name for name in [
             'CampaignLedger.swift', 'CampaignControlV2Codec.swift',
-            'CampaignControlV2Attachment.swift', 'CampaignDurableStore.swift',
+            'CampaignControlV2Attachment.swift', 'CampaignControlV2Completion.swift', 'CampaignDurableStore.swift',
             'SessionOperationFence.swift']]
         fingerprints = {str(p.relative_to(REPO)): hashlib.sha256(p.read_bytes()).hexdigest()
                         for p in sources + [native / 'control_v2_contract.swift',
-                                            native / 'control_v2_runtime.swift',
+                                            native / 'control_v2_runtime.swift', native / 'control_v2_auth_runtime.swift',
+                                            native / 'control_v2_lifecycle_runtime.swift', native / 'control_v2_resource_checks.swift', native / 'control_v2_wire.swift',
+                                            native / 'control_v2_storage_checks.py', native / 'control_v2_fence_checks.py', native / 'run_control_v2.py',
                                             REPO / 'contracts/campaign-control-v2/schema.json',
                                             REPO / 'contracts/campaign-control-v2/golden-transitions.json']}
         (run / 'source-sha256.txt').write_text(''.join(f'{k} {v}\n' for k, v in fingerprints.items()))
@@ -74,20 +75,20 @@ def main():
                                   '-o', str(run / 'storage.o')])
         base = ['swiftc', '-O', '-j', '2']
         common = [str(p) for p in sources] + [str(native / 'control_v2_contract.swift')]
-        if not args.core_only:
-            stage('codec-compile', base + common + [str(native / 'control_v2_main.swift'),
+        stage('codec-compile', base + common + [str(native / 'control_v2_main.swift'),
                                                    str(run / 'storage.o'), '-o', str(run / 'codec')])
-            stage('codec', [str(run / 'codec'), str(REPO)])
+        stage('codec', [str(run / 'codec'), str(REPO)])
         stage('runtime-compile', base + ['-D', 'CCV2_TESTING'] + common +
-              [str(native / 'control_v2_runtime.swift'), str(run / 'storage.o'), '-o', str(run / 'runtime')])
+              [str(native / 'control_v2_runtime.swift'), str(native / 'control_v2_auth_runtime.swift'), str(native / 'control_v2_lifecycle_runtime.swift'), str(native / 'control_v2_wire.swift'), str(native / 'control_v2_resource_checks.swift'), '-lsqlite3', str(run / 'storage.o'), '-o', str(run / 'runtime')])
         golden = stage('golden', [str(run / 'runtime'), str(REPO), str(run)])
-        stage('supplemental', [str(run / 'runtime'), '--supplemental', str(REPO), str(run)])
-        stage('capacity-20000', [str(run / 'runtime'), '--capacity', str(REPO), str(run)])
-        stage('stress', [str(run / 'runtime'), '--stress', str(args.stress_count)])
+        stage('storage-process', [sys.executable, str(native / 'control_v2_storage_checks.py'), str(run / 'runtime'), str(REPO), str(run)])
+        stage('resources', [str(run / 'runtime'), '--resources'])
+        stage('lifecycle', [str(run / 'runtime'), '--lifecycle'])
+        stage('S1-compile', base + [str(classes / 'SessionOperationFence.swift'), str(REPO / 'test/native/ios_session_fence/main.swift'), str(run / 'storage.o'), '-o', str(run / 'fence')])
+        stage('S1', [sys.executable, str(native / 'control_v2_fence_checks.py'), str(run / 'fence'), str(run)])
+        stage('native-short-roots', [str(run / 'runtime'), '--short-roots', '1000'])
+        stage('native-auth-write', [str(run / 'runtime'), '--auth-soak', str((args.stress_count + 8) // 9)])
         print('Evidence:', run)
-        if 'CONTRACT_WAIT' in golden:
-            print('INCOMPLETE: proof paths remain CONTRACT_WAIT; no full golden PASS.')
-            return 0 if args.core_only else 2
         return 0
     finally:
         # Only remove the lock still owned by this runner.

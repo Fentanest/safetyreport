@@ -41,6 +41,7 @@ func runControlV2GoldenTransitions(_ root: URL, _ driver: ControlV2GoldenDriver)
     var seed = v["defaultSeed"] as! [String: Any]
     for (k, value) in (c["seed"] as? [String: Any] ?? [:]) { seed[k] = value }
     let policy = (c["platforms"] as! [String: [String: Any]])["ios"]!
+    if (policy["executor"] ?? c["executor"]) as? String != "native_only" { continue }
     for (k, value) in (policy["seed"] as? [String: Any] ?? [:]) { seed[k] = value }
     try driver.reset(seed)
     let steps = (policy["steps"] ?? c["steps"]!) as! [[String: Any]]
