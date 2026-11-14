@@ -1,3 +1,9 @@
+## 2026-11-14 — 원장 용량 로컬 진단 DTO
+
+- 원장 표·live/terminal/pinned/reclaimable·엔진 종류별 누적 수·한도 원인·최초 관측 시각의 고정 타입/허용 필드를 추가했다. 없는 native 값은 0으로 채우지 않는다.
+- SR_U2 snapshot은 검증된 DTO만 출력한다. 임의 계정·토큰·신고번호·표 이름/오류 문자열은 내보내지 않고 원 process/engine 참조는 기존 hash만 쓴다. native 카운터 생성이나 서버 진단 계약은 바꾸지 않았다.
+- 시험: DTO의 누락/0 구분·원문 가림·불변성 및 기존 runtime/control 진단 회귀를 검증했다.
+
 ## 2026-11-14 — 제어 v2 계약 보완
 
 - status/laneSnapshot에 native의 lane acceptedThrough·nextSeq·head 상태를 명시하고 다른 생산자 선행/조회 경합 벡터를 추가했다. 생산자 ordinal로 공유 순번을 대신하지 않는다.
