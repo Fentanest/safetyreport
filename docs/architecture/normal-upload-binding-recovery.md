@@ -39,3 +39,11 @@ unknown만으로 미수신을 판정하지 않는다. 원 body/request ID/digest
 signed body·binding을 그대로 두고 raw HTTP 추가0·가짜 ACK0을 단언한다. 실제 미수신
 전환, 지연 원 commit, local 거절, 일반403/retention 소실은 별도 실제 store 시험이다.
 이 분기는 새 protocol/서버 API/서명 형식을 만들지 않는다.
+
+## D211 과거 제품 경로
+
+과거 캠페인 경로의 수신 기록은 완료 근거로 쓰지 않는다 — 해당 신고는 정상 경로로 한 번 다시 전송된다.
+그 뒤에는 정상 원 head/request/ACK/receipt와 현재 journal 계보로 중복 전송을 막는다.
+옛 campaign receipt와 정상 ACK에 들어 있던 challenge 원 내용은 보존하며 실행/소비하지 않는다.
+D211 fixture는 과거 캠페인 receipt가 있어도 normal upload 1회, 다음 실행 추가 0회와
+원 tracking/receipt 불변을 함께 검사한다. 서버에서 현재 본문이 남아 있다는 보장은 아니다.

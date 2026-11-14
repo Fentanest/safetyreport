@@ -1,3 +1,7 @@
+import 'package:safetyreport/community/community_store.dart' show newUuidV4;
+import 'dart:typed_data';
+import 'package:safetyreport/community/v3/wire.dart';
+import 'upload_test.dart' as wire;
 import 'package:safetyreport/community/upload/share_upload_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/v3/normal_observation.dart';
@@ -307,6 +311,103 @@ void main() {
         )).single['personal_save_state'],
         'failed',
       );
+    },
+  );
+  test(
+    'D211: historical campaign receipt is preserved but normal sends once, then never repeats',
+    () async {
+      await fixture.seed(1);
+      await fixture.observe(1, 'A');
+      final observation = (await readNormalObservation(
+        fixture.store.db,
+        fixture.scope,
+        fixture.id(1),
+      ))!;
+      final snapshot = (await fixture.source.load(fixture.id(1))).snapshot!;
+      final input = await fixture.bridge.inputFor(fixture.id(1), snapshot);
+      final event = {
+        ...input,
+        'event_id': newUuidV4(),
+        'source_revision': 9,
+        'metadata': {
+          ...(input['metadata'] as Map).cast<String, Object?>(),
+          'collection_purpose': 'campaign',
+        },
+      };
+      final signed = await signV3Batch(
+        v3Envelope(
+          session: wire.issued(),
+          events: [event],
+          sequence: 1,
+          runId: '11111111-1111-4111-8111-111111111111',
+          version: '2.7.5',
+          trigger: 'manual',
+          purpose: 'campaign',
+          campaignGeneration: 2,
+          manifestVersion: '77777777-7777-4777-8777-777777777777',
+        ),
+        (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
+      );
+      final ack = await fixture.server.post(
+        'community-ingest-v3',
+        signed.body,
+        compressed: true,
+      );
+      final response = await fixture.server.post(
+        'community-ingest-v3/receipts',
+        {
+          'event_ids': [event['event_id']],
+        },
+      );
+      final receipt = {
+        ...(response['results'] as List).single as Map,
+        '_validated': true,
+        '_ack_bound': true,
+      };
+      await fixture.state.write('head:campaign:2:${fixture.id(1)}', {
+        'revision': 9,
+        'event': event,
+      });
+      await fixture.state.write('rev:${fixture.id(1)}', {'max': 9});
+      await fixture.state.write('observation:${event['event_id']}', {
+        'journal_event_id': observation.eventId,
+        'journal_revision': observation.revision,
+      });
+      final tracking = <String, Object?>{
+        'purpose': 'campaign',
+        'account_id': NormalSourceFixture.owner,
+        'dataset_key': fixture.scope.datasetKey,
+        'binding': observation.binding,
+        'event': event,
+        'request_id': signed.body['request_id'],
+        'request_digest': v3HashForRequest(signed.body),
+        'ack': ack,
+      };
+      await fixture.state.write('tracking:${event['event_id']}', tracking);
+      await fixture.state.write(
+        'receipt:${event['event_id']}',
+        receipt.cast<String, Object?>(),
+      );
+      expect(
+        await normalCompletionReference(
+          db: fixture.store.db,
+          state: fixture.state,
+          scope: fixture.scope,
+          observation: observation,
+        ),
+        isNull,
+      );
+      await fixture.send(await fixture.collect());
+      await fixture.send(await fixture.collect());
+      expect(
+        fixture.server.sent.where((body) => body['purpose'] == 'upload'),
+        hasLength(1),
+      );
+      expect(
+        await fixture.state.read('tracking:${event['event_id']}'),
+        tracking,
+      );
+      expect(await fixture.state.read('receipt:${event['event_id']}'), receipt);
     },
   );
 }
