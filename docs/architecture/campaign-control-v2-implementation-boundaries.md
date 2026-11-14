@@ -48,3 +48,19 @@ sharing is denied, without fresh auth bootstrap/normal execution grants.
 Before final integration each owner compares its **final** diff with v2.7.5 and
 explains every retained change. Sonnet reviews a fixed commit in a separate worktree.
 The shared asset check is not a Native runtime/soak/iMac PASS.
+
+## Original engine/Worker completion connection
+
+OWNED-COMPLETION.md/schema optlink-2 define native memory CompletionSession binding,
+ready/status plus one finishOwnedScope lifecycle notification. Kotlin supplies
+NativeCompletionSession and one shared channel/Worker serial barrier; CONTROL Dart
+collects actual private proof after related close confirmation (legacy mode included)
+and supplies the finish encoder. Swift consumes the same engine-mode completion.
+FLOW alone wires the supplied before-engine-dispose callback in AppExit/main; no
+contract-owner edits to those files. Native timeout/destroy/outcome do not authorize GC.
+
+Native treats session/capability/epoch mismatches, live/pending resources and queue
+barriers independently; never-attached worker completion must prove native root absence
+without get(). A root stays across ordinary auth/protection/write units. See EXECUTORS.md:
+native owner executes native-only cases; Dart owns all true integration cases. No scalar
+host verdict substitutes for SharingStatusService/NormalProductAuthority/gateway.

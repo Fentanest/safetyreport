@@ -1,3 +1,8 @@
+## 2026-11-14 — 원 worker 완료 소스의 연결 계약
+
+- 현재 Dart/Kotlin 경로에 없던 native 메모리 session binding과 원 private collector의 실제 join/related close 완료 통지를 고정했다. 기존 v2의 lifecycle 알림 finishOwnedScope 1개와 기존 worker ready/finish typed payload를 명시하며 bool/void-close만으로 root를 지우지 않는다. 구현은 각 담당자의 후속 작업이다.
+- 기존23 fixture를 native-only13/Dart-only1/실제 통합9로 분담하고 lifecycle6개를 추가했다. Native 단독 seed로 Dart 판정을 PASS 만들지 않고 통합은 Dart 담당이 실제 host를 상대로 실행한다.
+
 ## 2026-11-14 — 선택 공유용 공통 제어 계약 축소
 
 - Astra 조건부 GO에 맞춰 기존 v2를 공통 auth/write용 24개 mutation·10개 채널 메서드로 축소했다. 캠페인 계획/평가/repair/outcome·NotRun RPC와 넓은 proof port/ABI를 제거하고 generated Dart schema도 같은 원본에서 다시 만든다. 새 protocol/server API는 만들지 않았다.
