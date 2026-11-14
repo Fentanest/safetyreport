@@ -1,3 +1,9 @@
+## 2026-11-14 — 같은 grant의 호환 보충만 허용
+
+- 호환 재공유는 원 local dataset·dataset·owner fingerprint·grant를 값으로 대조한다. 다른 grant의 cached raw/payload를 현재 동의로 복제하지 않고 typed ReshareGrantMismatch를 돌려준다. 전체 후보를 먼저 확인해 혼합 grant의 부분 복제도 막는다.
+- 같은 grant의 payload·관측시각 보존은 유지했다. 실제 raw/완료·Native 권한은 별도 원 검증을 그대로 거친다. 공통 scope 비교 helper를 보충 경로에도 재사용할 수 있게 공개했다.
+- oldG→newG journal/queue0·동일grant 원행불변·혼합grant partial clone0과 기존 capture/uploader49건 통과. 직접 guard와 전체 preflight를 각각 빼는 변이가 실패했다. 화면에는 실제 다시공유 버튼이 없고 호환 API만 남아 있다.
+
 ## 2026-11-14 — 정상 raw 대상에 v1 DTO 적격성을 적용하지 않음
 
 - 출시본 v2.7.5의 실시간 raw 경로도 eligible을 보지 않았음을 대조했다. 정상 saved 원문 연결·완료참조·영속잔량에서 v1 DTO eligible 필터를 제거하고 실제 blocked/raw_required/삭제/격리/주인 보호는 유지한다. 서버의 형식·공개 품질 판정은 그대로다.

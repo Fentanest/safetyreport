@@ -1101,7 +1101,9 @@ class CommunityUploader {
 SELECT rl.source_report_id AS id FROM report_latest rl
 JOIN source_journal j ON j.event_id = rl.event_id
 WHERE j.eligible = 1 AND j.blocked_reason IS NULL
+ORDER BY rl.source_report_id
 ''');
+    await verifyReshareSourceGrants(store, latest.map((row) => row['id'] as String));
     var issued = 0;
     for (final row in latest) {
       final id = await issueReshare(row['id'] as String, store: store);
