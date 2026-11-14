@@ -5409,12 +5409,51 @@
     {
       "method": "awaitBootstrapAvailability",
       "args": {
-        "protocol": 2
+        "protocol": 2,
+        "waiterId": "00000000-0000-4000-8000-0000000000a1"
       }
     },
     {
       "disposition": "BootstrapAvailable",
-      "grant": false
+      "grant": false,
+      "waiterId": "00000000-0000-4000-8000-0000000000a1"
+    },
+    {
+      "method": "issueIntentTicket",
+      "args": {
+        "protocol": 2,
+        "ledgerEpoch": "00000000-0000-4000-8000-000000000001",
+        "processEpoch": "00000000-0000-4000-8000-000000000002",
+        "rootId": "00000000-0000-4000-8000-000000000003",
+        "producer": "dartRoot",
+        "intentOrdinal": 1,
+        "intentNonce": "00000000-0000-4000-8000-000000000004",
+        "consumerOwner": "00000000-0000-4000-8000-000000000005",
+        "lane": "work",
+        "producerCapability": "synthetic-producer-capability",
+        "purpose": "bootstrap"
+      }
+    }
+  ],
+  "purposeCodec": [
+    {
+      "name": "ticket_work_bootstrap_purpose",
+      "core": {
+        "protocol": 2,
+        "ledgerEpoch": "00000000-0000-4000-8000-000000000001",
+        "processEpoch": "00000000-0000-4000-8000-000000000002",
+        "rootId": "00000000-0000-4000-8000-000000000003",
+        "producer": "dartRoot",
+        "intentOrdinal": 1,
+        "intentNonce": "00000000-0000-4000-8000-000000000004",
+        "consumerOwner": "00000000-0000-4000-8000-000000000005",
+        "lane": "work",
+        "purpose": "bootstrap"
+      },
+      "canonical": "{\"consumerOwner\":\"00000000-0000-4000-8000-000000000005\",\"intentNonce\":\"00000000-0000-4000-8000-000000000004\",\"intentOrdinal\":1,\"lane\":\"work\",\"ledgerEpoch\":\"00000000-0000-4000-8000-000000000001\",\"processEpoch\":\"00000000-0000-4000-8000-000000000002\",\"producer\":\"dartRoot\",\"protocol\":2,\"purpose\":\"bootstrap\",\"rootId\":\"00000000-0000-4000-8000-000000000003\"}",
+      "hmacSha256": "c555496ae1de647f980e3017d6c8278d8a499dbd35f911a08ea88ee7d31f9219",
+      "ticket": "ct2.eyJjb25zdW1lck93bmVyIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwiaW50ZW50Tm9uY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJpbnRlbnRPcmRpbmFsIjoxLCJsYW5lIjoid29yayIsImxlZGdlckVwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwicHJvY2Vzc0Vwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwicHJvZHVjZXIiOiJkYXJ0Um9vdCIsInByb3RvY29sIjoyLCJwdXJwb3NlIjoiYm9vdHN0cmFwIiwicm9vdElkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAzIn0.c555496ae1de647f980e3017d6c8278d8a499dbd35f911a08ea88ee7d31f9219",
+      "absentEquals": "ticket_work"
     }
   ]
 }

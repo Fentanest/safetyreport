@@ -69,9 +69,30 @@ assert baseline['newDefinitionNames'] == sorted(['args_recoverControl','recovery
     'recoveryReply','recoverySequenceReply','recoveryProgram', 'intakeReadSet',
     'recoverySourceEvidence','existingPublicKeyJwk','nativeIntakeReadSet',
     'completionProgressEvent','completionProgressAck',
-    'args_awaitBootstrapAvailability','bootstrapAvailabilityRpc','bootstrapAvailabilityReply'])
+    'args_awaitBootstrapAvailability','bootstrapAvailabilityRpc','bootstrapAvailabilityReply','intentPurpose'])
 old_defs = {k:copy.deepcopy(v) for k,v in schema['$defs'].items()
     if k not in baseline['newDefinitionNames']}
+# optlink-4.8 D240: the ONLY change to old ticket-shaped definitions is an optional
+# properties.purpose -> intentPurpose. Strip exactly that and the old digests must hold.
+def strip_purpose(o, found):
+    if isinstance(o, dict):
+        props = o.get('properties')
+        if isinstance(props, dict) and 'intentNonce' in props and 'purpose' in props:
+            assert props['purpose'] == {'$ref': '#/$defs/intentPurpose'}, props['purpose']
+            assert 'purpose' not in o.get('required', []), 'purpose must stay optional'
+            del props['purpose']; found.append(1)
+        for value in o.values(): strip_purpose(value, found)
+    elif isinstance(o, list):
+        for value in o: strip_purpose(value, found)
+purpose_defs = []
+for name, value in old_defs.items():
+    hits = []
+    strip_purpose(value, hits)
+    if hits: purpose_defs.append(name)
+assert sorted(purpose_defs) == schema['x-engineOrphan']['ticketPurpose']['changedDefinitions'], purpose_defs
+for name in purpose_defs:
+    if name != 'args_cancelUnaccepted':
+        assert asset_digest(old_defs[name]) == baseline['changedDefinitions'][name]['originalSha256'], name
 # optlink-4.4 authorizes exactly one old definition extension. Restore its exact
 # original handle branch before the unchanged-core compatibility digest.
 cancel_args = old_defs['args_cancelUnaccepted']
@@ -292,6 +313,25 @@ for vector in keys['cases']:
     assert eligible==vector['eligible'],vector['name']
     if 'signatureValid' in vector: assert verified==vector['signatureValid'],vector['name']
 key = bytes.fromhex(vectors['syntheticHmacKeyHex'])
+# D240: a purpose-bearing core is a NEW vector; old codec/HMAC vectors are untouched and the
+# absent-purpose core is byte-identical to the old canonical core.
+for case in vectors['purposeCodec']:
+    raw = json.dumps(case['core'], ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()
+    assert raw.decode() == case['canonical']
+    mac = hmac.new(bytes.fromhex(vectors['syntheticHmacKeyHex']), raw, hashlib.sha256).hexdigest()
+    assert mac == case['hmacSha256'] and case['ticket'] == 'ct2.' + base64.urlsafe_b64encode(raw).decode().rstrip('=') + '.' + mac
+    old = next(c for c in vectors['codec'] if c['name'] == case['absentEquals'])
+    stripped = {k: x for k, x in case['core'].items() if k != 'purpose'}
+    assert stripped == old['core'] and json.dumps(stripped, ensure_ascii=False, sort_keys=True, separators=(',', ':')) == old['canonical']
+    assert case['hmacSha256'] != old['hmacSha256'], 'purpose must be inside the signed core'
+issue_with_purpose = next(w for w in vectors['engineOrphanWireExamples'] if w.get('method') == 'issueIntentTicket')
+assert issue_with_purpose['args']['purpose'] == 'bootstrap'
+for bad in ['other', '', None, True]:
+    probe = copy.deepcopy(issue_with_purpose); probe['args']['purpose'] = bad
+    assert not validator.is_valid(probe), bad
+assert validator.is_valid({'method': 'issueIntentTicket', 'args': {k: x for k, x in issue_with_purpose['args'].items() if k != 'purpose'}})
+assert not validator.is_valid({'method': 'awaitBootstrapAvailability', 'args': {'protocol': 2}})
+assert not validator.is_valid({'disposition': 'BootstrapAvailable', 'grant': False})
 for case in vectors['codec']:
     value = case.get('core', case.get('value'))
     raw = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()
@@ -343,13 +383,14 @@ orphan = schema['x-engineOrphan']
 assert orphan['controlWireChange'] is True and orphan['iosDeferred'] is False
 assert orphan['lifecycleMethodsAdded'] == ['awaitBootstrapAvailability']
 assert len(schema['$defs']['rpc']['oneOf']) == 11  # business transport unchanged; waiter is a separate lifecycle def
-assert validator.is_valid({'method': 'awaitBootstrapAvailability', 'args': {'protocol': 2}})
-for bad in [{'protocol': 2, 'capability': '00000000-0000-4000-8000-000000000000'}, {'protocol': 1}, {}]:
+for bad in [{'protocol': 2, 'waiterId': '00000000-0000-4000-8000-0000000000a1', 'capability': '00000000-0000-4000-8000-000000000000'}, {'protocol': 1, 'waiterId': '00000000-0000-4000-8000-0000000000a1'}, {}]:
     assert not validator.is_valid({'method': 'awaitBootstrapAvailability', 'args': bad}), bad
-assert not validator.is_valid({'disposition': 'BootstrapAvailable', 'grant': True})
-assert not validator.is_valid({'disposition': 'BootstrapAvailable', 'grant': False, 'capability': 'x'})
+assert not validator.is_valid({'disposition': 'BootstrapAvailable', 'grant': True, 'waiterId': '00000000-0000-4000-8000-0000000000a1'})
+assert not validator.is_valid({'disposition': 'BootstrapAvailable', 'grant': False, 'waiterId': '00000000-0000-4000-8000-0000000000a1', 'capability': 'x'})
 assert orphan['storageBridge']['admissionProof'] == 'same_engine_binarymessenger_identity'
-assert orphan['openDecisions'] == ['ticket_purpose_binding_5_1']
+assert orphan['openDecisions'] == [] and orphan['ticketPurpose']['decision'] == 'D240'
+assert orphan['ticketPurpose']['absent'] == 'UNKNOWN' and orphan['ticketPurpose']['stageAllowed'] == ['beginBootstrap', 'bootstrapDbVerified', 'bootstrapActualEnd']
+assert orphan['waiter']['identity'] == 'waiterId' and orphan['waiter']['lossRecovery'] == 'reobserve_retained_outcome'
 assert orphan['bootstrapIoStates'] == ['ReservedNoIo', 'ActiveIo', 'IoDrained']
 assert 'DetachedBootstrapDrained' in orphan['terminalTransitions']
 assert orphan['storageBridge']['argument'] == 'controlBootstrap' and orphan['storageBridge']['family'] == 'community.db'
@@ -359,7 +400,7 @@ assert orphan['sourceLostDisposition']['neverRecordedAs'] == 'Acked'
 assert orphan['sourceLostDisposition']['neverSets'] == ['originalCloseConfirmed', 'originalEndConfirmed']
 assert len(set(orphan['requiredMutations'])) == 8
 doc = (folder / orphan['document']).read_text()
-for anchor in ['DetachedBootstrapDrained', 'controlBootstrap', 'source_lost', 'ReservedNoIo', 'onTaskStopped', 'recoveryId', 'same actual native engine attachment', 'Seal and last release both atomically reevaluate', 'Absence of current resource rows is necessary, not', 'controlRecoverySource', 'awaitBootstrapAvailability']:
+for anchor in ['DetachedBootstrapDrained', 'controlBootstrap', 'source_lost', 'ReservedNoIo', 'onTaskStopped', 'recoveryId', 'same actual native engine attachment', 'Seal and last release both atomically reevaluate', 'Absence of current resource rows is necessary, not', 'controlRecoverySource', 'awaitBootstrapAvailability', 'narrowing of', 'Absent = UNKNOWN', 'Exactly', 'Every issued recovery-source phase obtains its owner', 'R1 coverage']:
     assert anchor in doc, anchor
 assert 'ENGINE-ORPHAN.md' in (folder / 'README.md').read_text()
 assert 'L1 is UNRESOLVED' not in (folder / 'UNASSIGNED-CANCEL.md').read_text()

@@ -84,6 +84,9 @@
         "digest": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
+        },
+        "purpose": {
+          "$ref": "#/$defs/intentPurpose"
         }
       },
       "required": [
@@ -2508,6 +2511,9 @@
             "work",
             "settle"
           ]
+        },
+        "purpose": {
+          "$ref": "#/$defs/intentPurpose"
         }
       },
       "required": [
@@ -2568,6 +2574,9 @@
             },
             "intentTicket": {
               "$ref": "#/$defs/intentTicket"
+            },
+            "purpose": {
+              "$ref": "#/$defs/intentPurpose"
             }
           },
           "required": [
@@ -2655,6 +2664,9 @@
             },
             "intentTicket": {
               "$ref": "#/$defs/intentTicket"
+            },
+            "purpose": {
+              "$ref": "#/$defs/intentPurpose"
             }
           },
           "required": [
@@ -2777,6 +2789,9 @@
                 },
                 "intentTicket": {
                   "$ref": "#/$defs/intentTicket"
+                },
+                "purpose": {
+                  "$ref": "#/$defs/intentPurpose"
                 }
               },
               "required": [
@@ -3081,6 +3096,9 @@
             },
             "intentTicket": {
               "$ref": "#/$defs/intentTicket"
+            },
+            "purpose": {
+              "$ref": "#/$defs/intentPurpose"
             }
           },
           "required": [
@@ -5091,10 +5109,14 @@
       "properties": {
         "protocol": {
           "const": 2
+        },
+        "waiterId": {
+          "$ref": "#/$defs/uuid"
         }
       },
       "required": [
-        "protocol"
+        "protocol",
+        "waiterId"
       ],
       "additionalProperties": false,
       "description": "optlink-4.8 ENGINE-ORPHAN 4.1: wake-only waiter on the current bootstrap row of THIS session's ledger; grants nothing."
@@ -5123,14 +5145,24 @@
         },
         "grant": {
           "const": false
+        },
+        "waiterId": {
+          "$ref": "#/$defs/uuid"
         }
       },
       "required": [
         "disposition",
-        "grant"
+        "grant",
+        "waiterId"
       ],
       "additionalProperties": false,
       "description": "Wake only: retry the original preparation operation once. No capability, no grant, no proof."
+    },
+    "intentPurpose": {
+      "enum": [
+        "bootstrap"
+      ],
+      "description": "optlink-4.8 D240: narrows the ticket to beginBootstrap/bootstrapDbVerified/bootstrapActualEnd; absent = UNKNOWN; signed in the ct2 core only when present."
     }
   },
   "oneOf": [
@@ -6773,6 +6805,7 @@
       "completionProgressEvent",
       "existingPublicKeyJwk",
       "intakeReadSet",
+      "intentPurpose",
       "nativeIntakeReadSet",
       "recoveryProgram",
       "recoveryReply",
@@ -6786,7 +6819,28 @@
     "changedDefinitions": {
       "args_cancelUnaccepted": {
         "originalSha256": "7822de53bf6d92ba01e8cbf4d694b1e3ff37c893eb925186b3294f5808646fbe",
-        "rule": "oneOf[0] is original handle variant byte-equivalent object; only oneOf[1] adds original ticket/unassignedPhase"
+        "rule": "oneOf[0] is original handle variant byte-equivalent object; only oneOf[1] adds original ticket/unassignedPhase; optlink-4.8 adds optional ticket purpose (strip it to compare)",
+        "purposeStrippedSha256": "8b48341aa33aaa888382c24a4442597f77479f5b3e0cfbcac22bfeded9990656"
+      },
+      "requestHandle": {
+        "originalSha256": "4fe3c0741997b3fda5f67ac5be733f81f5f016d47c4072124f9da6f779206648",
+        "rule": "optlink-4.8 D240: only an optional properties.purpose ($ref intentPurpose) added to ticket-shaped objects; strip it to compare"
+      },
+      "args_issueIntentTicket": {
+        "originalSha256": "f78732d1066568186ae56f4675cb9baea8ee6bfd57e035178e2bbfa90de07858",
+        "rule": "optlink-4.8 D240: only an optional properties.purpose ($ref intentPurpose) added to ticket-shaped objects; strip it to compare"
+      },
+      "args_stageRequest": {
+        "originalSha256": "65ae84d4c1d1da46347792b7629f2b97f8f81531e5e6981e06aee3843fb4506a",
+        "rule": "optlink-4.8 D240: only an optional properties.purpose ($ref intentPurpose) added to ticket-shaped objects; strip it to compare"
+      },
+      "args_resolveRequest": {
+        "originalSha256": "a145f30584b3fdf6405dca1854230fd9889ee934384cde34e255a7bea23d539c",
+        "rule": "optlink-4.8 D240: only an optional properties.purpose ($ref intentPurpose) added to ticket-shaped objects; strip it to compare"
+      },
+      "transportReply": {
+        "originalSha256": "ef3d4394ba56439265478b1812fc16030c6041f4b30864e7ab9756bbdcd2ebfc",
+        "rule": "optlink-4.8 D240: only an optional properties.purpose ($ref intentPurpose) added to ticket-shaped objects; strip it to compare"
       }
     }
   },
@@ -7855,13 +7909,44 @@
     ],
     "bootstrapOnlyEligibility": [
       "nonBootstrapUse_false",
-      "every_ticket_bootstrap_bound_or_staged_bootstrap",
+      "unclassifiedIssue_false",
       "owners_drained",
       "no_resource_rows",
       "heads_receipts_terminal_proven"
     ],
-    "openDecisions": [
-      "ticket_purpose_binding_5_1"
-    ]
+    "openDecisions": [],
+    "ticketPurpose": {
+      "decision": "D240",
+      "field": "purpose",
+      "values": [
+        "bootstrap"
+      ],
+      "absent": "UNKNOWN",
+      "signedCoreOnlyWhenPresent": true,
+      "stageAllowed": [
+        "beginBootstrap",
+        "bootstrapDbVerified",
+        "bootstrapActualEnd"
+      ],
+      "rootSummary": [
+        "nonBootstrapUse",
+        "unclassifiedIssue"
+      ],
+      "changedDefinitions": [
+        "args_cancelUnaccepted",
+        "args_issueIntentTicket",
+        "args_resolveRequest",
+        "args_stageRequest",
+        "requestHandle",
+        "transportReply"
+      ]
+    },
+    "waiter": {
+      "method": "awaitBootstrapAvailability",
+      "identity": "waiterId",
+      "lossRecovery": "reobserve_retained_outcome",
+      "slotsPerSession": 1
+    },
+    "recoverySourceCoverageRows": 6
   }
 }

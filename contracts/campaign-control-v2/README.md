@@ -380,5 +380,7 @@ Native DetachedBootstrapDrained CAS-removes it after real release; B continues i
 process/epochs and waits through ONE wake-only lifecycle method awaitBootstrapAvailability
 (channel 12→13, business24/case60 unchanged; control wire0 was never the goal). Source-lost
 root disposition needs positive bootstrap coverage (rows0 is not sufficient); L1 closes
-under it, unassigned-ticket purpose binding (5.1) is an open decision. D221 sources bind
-by controlRecoverySource=sourceCheckId before first source I/O.
+under it with D240's optional signed ticket `purpose:"bootstrap"` (narrows stage to the
+three bootstrap methods; absent=UNKNOWN; old signed bytes unchanged). The waiter carries a
+gateway waiterId; a lost reply re-observes the same retained outcome. D221 sources bind
+every phase's owner by controlRecoverySource=sourceCheckId before its first I/O (R1 table).

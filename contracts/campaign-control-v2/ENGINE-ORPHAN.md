@@ -1,11 +1,16 @@
 # optlink-4.8 — engine loss while holding the original bootstrap (ENGINE-ORPHAN)
 
-Implements Astra RV-ENGINE-ORPHAN adopted option (다) and RV-LANE-44 L1. Normative for
-Android now and for iOS (Darwin rules below, not Android names). Business24/channel12,
-numbered60, key/coverage assets and every older definition are unchanged. "Control wire
-0" is a **result, not a goal**: the app_file_storage lease API DOES change (section 3.2),
-and section 4.1 adds one lifecycle method because a waiting engine cannot otherwise be
-woken without polling. No bool proof replaces an actual registration or release.
+Implements Astra RV-ENGINE-ORPHAN adopted option (다), RV-LANE-44 L1 and RV-CORRECTION-48
+(B1–B4, W1–W3, R1) with decision D240. Normative for Android now and for iOS (Darwin rules
+below, not Android names). Changes, stated plainly ("control wire 0" was never a goal):
+- **Channel 12→13:** one wake-only lifecycle method `awaitBootstrapAvailability` (4.1).
+- **Ticket core:** optional signed `purpose:"bootstrap"` (5.1, D240) added to every ticket-
+  shaped definition (issue args, stage/resolve/cancel ticket, requestHandle, transportReply
+  ticket/handle). Absent → byte-identical old canonical core, old codec/HMAC vectors and
+  old wire examples unchanged (validator proves both).
+- **Storage API:** `controlBootstrap`/`controlRecoverySource` on app_file_storage `dbConnect`.
+- Unchanged: business24, numbered60, frozen key vectors, intake catalog/hash, every other
+  definition. No bool proof replaces an actual registration or release.
 
 ## 1. Fact being fixed
 
@@ -55,15 +60,23 @@ control RPC carrying `ioStarted`/`ioEnded` would be a caller bool and is forbidd
 
 ### 3.2 Exact storage payload (app_file_storage channel, OWNER)
 
-`dbConnect` and `dbBorrow` accept ONE optional argument `controlBootstrap: <capability
-UUID string>`. Absent → unchanged behavior. Present:
-- `path` must resolve to the community family (`community.db`, its `-wal/-shm/-journal`
-  and creator stage names of that family). The managed-family whitelist gains this family
-  for leases/reclaim only; personal exchange/restore semantics do not apply to it.
-- `role` must be `pending` (open reservation `pending:<host>:<rid>`) or `activity` with
-  `scopeReservation` (borrowed work on an already-open shared connection,
-  `scope:<host>:<rid>`). A plain untagged/unprovable lease with `controlBootstrap` is
-  rejected (`database_bootstrap_unprovable`), never accepted as unknown.
+`dbConnect` accepts ONE optional argument `controlBootstrap: <capability UUID string>`
+(or, for D221 sources, `controlRecoverySource: <sourceCheckId>`; the two are mutually
+exclusive). Absent → unchanged behavior. Present:
+- `role` must be `activity` with the helper's `scopeReservation` and `hostId` (tag
+  `scope:<host>:<rid>`): ONE lock-free record lease that fences the whole original
+  bootstrap I/O body (open, migration, creator, UUID) run inside
+  `DatabaseStorage.readActivity(..., controlBootstrap)`. It takes no coordinator range and
+  opens no file. Opens inside that body keep their ordinary (unfenced) behavior, so the
+  cached shared connection's later lifetime is not the bootstrap's. Anything else
+  (no helper reservation, `pending`/plain role, untagged) is `database_bootstrap_unprovable`.
+- `path` must resolve to the community family (`community.db` and its `-wal/-shm/-journal`
+  names); `controlRecoverySource` additionally allows the personal family (R1 table).
+  These families are recognized with the argument only for record leases and their
+  reclaim (`dbResolve`, `dbReclaimClaim/Finish/Result`, `dbDetachedOwners`); personal
+  exchange/drain/restore semantics never apply to the community family.
+- `dbBorrow` with either argument is `database_bootstrap_unprovable` (an exchange-borrowed
+  record cannot fence a bootstrap).
 - Admission (`BootstrapIoGate.admit(capability, storageOwner, leaseId, engineBinding)`) runs
   inside the storage lease critical section BEFORE the lease is recorded and before the
   helper open is sent. **First admission must prove that the storage channel owner and
@@ -83,13 +96,14 @@ UUID string>`. Absent → unchanged behavior. Present:
   which removes exactly that never-started registration (not a release; may drain a sealed
   owner because no I/O started). Reply loss after recording keeps the lease; it ends only
   by 3.3 (helper reservation evidence), never by being "unknown to Dart".
-- Omission is not a bypass on the bootstrap path: the original bootstrap gateway runs its
-  open/migration/UUID I/O inside its ControlStorageScope, and that scope attaches
-  `controlBootstrap` to every lease created in its zone (not a per-call option). Ordinary
-  non-bootstrap callers keep the absent behavior. Native cannot inspect the Dart heap to
+- Omission is not a bypass on the bootstrap path: the original bootstrap gateway has ONE
+  I/O entry, which obtains the helper reservation and runs the whole body inside the
+  fenced `readActivity`; without a reservation/record it fails closed before any I/O
+  (no unfenced fallback). Ordinary non-bootstrap callers keep the absent behavior. Native cannot inspect the Dart heap to
   detect a defective original gateway that opens outside its scope (PROOF-BOUNDARY limit).
-- Replay: the same call is a new lease (leases are not idempotent today); Dart keeps one
-  reservation per bootstrap open/scope and releases it with the existing `dbRelease`.
+- Replay: the same call is a new record (leases are not idempotent); the gateway takes one
+  record per bootstrap body and releases it with the existing `dbRelease` after the body's
+  raw futures joined.
 - No other storage method changes. `dbRelease`, `dbReclaimFinish` and detach notify the
   gate after they actually remove a bound lease (section 3.3), outside the storage lock.
 
@@ -136,18 +150,42 @@ reclaim released > 0", which misses another claimant's or A's own late release).
 1. B's beginBootstrap returns Busy (unchanged wire).
 2. B's original bootstrap gateway runs the community family reclaim once (existing
    native-issued claim; a concurrent claimant's result is joined, never re-run).
-3. B calls the new lifecycle method `awaitBootstrapAvailability({protocol:2})` on its own
-   v2 channel. Native, on B's session serial and under the ledger, checks the CURRENT
-   bootstrap row: absent or drainable now → immediate reply. Otherwise it registers ONE
-   waiter for B's session on that row (registration and check in the same critical
-   section, so no transition is lost) and replies later, exactly once, when that row is
-   removed by any path (verify, actualEnd, DetachedBootstrapDrained, B-side CAS).
-4. Reply `{disposition:"BootstrapAvailable",grant:false}` is a wake only: B then retries
-   the ORIGINAL preparation operation once (a new beginBootstrap may be Busy again if
-   another engine won; then B waits again). It grants nothing, carries no capability,
-   and no timer, poll or count ends the wait. B's own detach completes its waiter with
-   `CompletionUnavailable`; a second concurrent waiter of the same session is `Busy`.
-5. If A's I/O ends while no B exists, the drain runs on the original/process serial and the
+3. B calls the new lifecycle method `awaitBootstrapAvailability({protocol:2, waiterId})`
+   on its own v2 channel. `waiterId` is a UUID minted once by B's original private
+   bootstrap gateway for this preparation operation (single-flight) and reused on every
+   retry of that operation. Native, on B's session serial and under the ledger, checks
+   the CURRENT bootstrap row: absent or drainable now → the waiter's outcome is recorded
+   as available at once. Otherwise it registers ONE waiter `{session, waiterId, row id}`
+   (check and registration in the same critical section, so no transition is lost); the
+   waiter becomes available when that exact row is removed by a committed transition
+   (verify, actualEnd, DetachedBootstrapDrained, B-side CAS). A later row of another
+   engine C is a different row; B's retry then registers a new waiter for it.
+4. Reply `{disposition:"BootstrapAvailable",grant:false,waiterId}` is a wake only: B then
+   retries the ORIGINAL preparation operation once (a new beginBootstrap may be Busy again
+   if another engine won). It grants nothing, carries no capability, is not a reservation,
+   and no timer, poll or count ends the wait.
+5. **W1 non-blocking registration.** Register/check on the serial, then return that serial
+   task immediately; the deferred MethodChannel result is not a counted owner task, held
+   ledger/session lock, native effect, or finish-blocking callback reference. Deliver after
+   successful commit and outside locks. Removal/rollback never emits a false availability
+   (the outcome is recorded from the committed removal only, via afterCommit).
+6. **W2 B's end.** B's stopAdmission/controlled source cancellation, detach, and channel
+   disposal atomically unregister the exact waiter; best-effort complete its original
+   response with CompletionUnavailable outside locks. An already unavailable/detached
+   session cannot register. Row removal and cancellation race through one winner; no
+   waiter survives only because Dart cannot receive its final reply. A's actual cleanup
+   continues independently of B's waiter cancellation.
+7. **W3 delivery loss (method fixed: re-observation of the original result).** Exactly
+   once refers to one logical waiter transition, not exactly-once IPC delivery. Native
+   retains the session-bound waiter outcome `{waiterId, available|unavailable}` (one slot
+   per session) until that session registers a different waiterId or ends. A duplicate/
+   retry from that original operation (same waiterId) joins the pending waiter (the newer
+   deferred response replaces the older one, which is completed CompletionUnavailable
+   outside locks) or retrieves the retained outcome immediately; it never becomes
+   permanent Busy or creates another waiter. A different waiterId while one is pending is
+   `Busy` (the gateway is single-flight). No timer queries bootstrap state or manufactures
+   progress.
+8. If A's I/O ends while no B exists, the drain runs on the original/process serial and the
    next B's beginBootstrap observes it immediately.
 
 Why a method and not a native→Dart callback: the 4.5/4.6 completionProgress callback is the
@@ -175,8 +213,8 @@ Native positive coverage of a detached root is ALL of:
 - every request ever staged/executed on the root was `beginBootstrap`,
   `bootstrapDbVerified` or `bootstrapActualEnd` (native root latch `nonBootstrapUse`, set
   in the stage transaction of any other method and never cleared);
-- every ticket ever issued on the root is bound to the bootstrap purpose (section 5.1) or
-  was staged with a bootstrap-family method;
+- the root's `unclassifiedIssue` flag is false: every ticket ever issued on it carried
+  `purpose:"bootstrap"` (5.1) or was staged with a bootstrap-family method;
 - every BootstrapIoOwner of the session is drained (or never admitted), no participant/
   permit/barrier row, no native pending/effect, and each remaining head/receipt is a
   bootstrap-family request whose effect native proves terminal from that exact request/
@@ -199,19 +237,35 @@ Any other live reference (SQL/HTTP/permit/barrier/assigned head/unknown commit) 
 root and the obligation; this disposition is not widened to it. Bootstrap-only orphan
 roots left by repeated engines must reach root/head/receipt/permit/bootstrap rows 0.
 
-### 5.1 Purpose binding of an unassigned ticket (OPEN — orchestrator/Astra decision)
+### 5.1 Ticket purpose (decided: D240 option 가)
 
-Native learns a ticket's method only at stage. An issued-but-unstaged ticket therefore has
-no native-known purpose, and under the eligibility rule above it is UNKNOWN: its root is
-retained (its pin too), which does not block B (B uses its own root) but leaves one
-retained root per such orphan. Closing the five L1 cut points for bootstrap tickets needs
-a native purpose binding at issue. Proposed: an optional signed ticket-core field
-`purpose:"bootstrap"` on `issueIntentTicket` (old args unchanged when absent), recorded in
-the producer row, accepted only while the session holds no non-bootstrap use, and a
-bootstrap-purpose ticket may only stage bootstrap-family methods. This changes the
-issue/ticket definition and therefore needs explicit approval; until then L1 closes ONLY
-for tickets native saw staged with a bootstrap-family method, and other unassigned
-tickets keep their root (never auto-released).
+`purpose:"bootstrap"` is **not a bool stating that anything ended; it is a narrowing of
+authority by which native restricts the methods the ticket may stage.**
+1. Native records it at issue, after authenticating the original session/consumer/
+   capability, into the original current and into the ct2 signed core exactly as given.
+   Such a ticket can stage only `beginBootstrap`, `bootstrapDbVerified`,
+   `bootstrapActualEnd`; any other stage is rejected natively (InvalidTransition, no
+   sequence/head). An unknown purpose value is rejected (Invalid). A changed or removed
+   purpose fails the signature and exact replay, so an altered purpose cannot pass the
+   original cancel/ACK/resolve/cache. Only the original bootstrap private gateway requests
+   it; actual I/O still goes through 3.2 registration, sealing and actual drain. Being
+   signed is never recognition that any I/O ended.
+2. **Absent = UNKNOWN** (no bootstrap default). Old tickets keep their existing canonical
+   signed bytes: `purpose` is in the core only when present. No fallback that retries
+   without the field for a downlevel consumer. Closing issue re-observation compares the
+   whole original args including purpose.
+3. The root's `nonBootstrapUse` and unclassified-issue history is a bounded monotone
+   summary that cache GC never erases (two root flags in the request_stream row:
+   `nonBootstrapUse`, `unclassifiedIssue`). An unlabelled ticket later staged with a
+   bootstrap method becomes classifiable for that ticket only; an old UNKNOWN cancelled/
+   lost before stage is never retroactively promoted; a bootstrap label after
+   nonBootstrapUse never erases past use.
+4. Zero retention is guaranteed when every related ticket issued by the new-contract normal
+   bootstrap gateway carries the purpose, every actual raw scope was registered and has
+   drained, the original requests' effects are terminal, and no other resource or unknown
+   reference exists. Then issued-before-stage and the five cancel cuts all reach
+   source_lost retirement/disposition with root 0. A label with unknown source coverage
+   releases nothing. Earlier unclassified live tickets are never deleted to reach 0.
 
 L1 cut points (cancel commit before/after, cancel reply lost, local disposition before
 ack, ack commit reply lost): after production detach, disposition happens only under the
@@ -243,6 +297,32 @@ lease calls of that original source carry the separate optional argument
 `controlRecoverySource: <sourceCheckId>` (same admission, engine proof, atomicity and
 release rules as 3.2/3.3; `controlBootstrap` is never filled with a recovery id and the
 two arguments are mutually exclusive). Its drain does NOT touch `control.bootstrap`.
+
+**R1 owner lifetime.** Every issued recovery-source phase obtains its owner before that
+phase's first I/O. Rotation never drops the preceding owner's live registrations; each old
+phase is sealed and retained through actual drain, then retired. Handoff waits for all
+owners of the original source, not merely its latest checkId. Replay of an existing check
+does not allocate another owner. Source success, rejection and cancellation each have
+explicit seal/drain/retirement paths: success and rejection seal that phase's owner when
+native commits the step result (no new I/O for that checkId) and retire it after drain;
+cancellation (session stop/detach) seals every owner of the session.
+
+**R1 coverage of D221 source I/O outside the community record.** Handoff requires every row
+below to be in its stated scope and drained; a row whose binding is not yet implemented
+and verified keeps §7 handoff WAITING (never reported as same-process recovery done):
+
+| Source I/O (intake locators) | Actual owner scope | Drained when |
+|---|---|---|
+| community.db SQL/meta/v3_* reads, creator receipt rows | community record lease with `controlRecoverySource` (3.2) | 3.3 release of that record |
+| personal DB `sync_meta` reads | personal family activity record with `controlRecoverySource` (same record rule on the personal family; blocks exchange adopt while held) | 3.3 release |
+| personal exchange artifacts (`.exchange.json*`, `.exchange-*`) and Documents capture-retry files | Dart file reads in the source isolate; read-only, no write effect, results reach native only through the sealed original channel | ended with the isolate, or result rejected by the sealed channel; not counted as live I/O |
+| secure storage (`community_*`, consent/access), SharedPreferences | plugin reads on the source engine; read-only, results only through the sealed channel | same as above |
+| native control family/quarantine/journal, key/counter (`AndroidKeyStore`, `sequence-*`), work logs | native reads executed inside recoverControl calls on the source session serial | serial drained up to `sealDetached` (seal runs after them) |
+| creator/publication writes (PublishNoReplace journal) | app_file_storage file queue + publish journal (OWNER) | storage owner left its `detachAfterQueue` barrier AND journal op terminal/resumable by the original op id |
+
+The two "read-only" rows are accepted only because their results cannot reach native
+except through the sealed original channel; any source step that writes moves to a scope
+row above.
 
 If a recovery source engine is detached between candidate creation and approval, the SAME
 recoveryId/intake/candidate continues: after that source's storage scope drained by 3.3,
@@ -284,5 +364,14 @@ preparation latch (nonBootstrapUse or unbound ticket) keeps the root; L1 five cu
 0 only with bootstrap coverage + actual drain. (B4) engine loss during D221 source I/O
 before sourceVerified/first bootstrap → same candidate continues only after actual
 drain + A/F revalidation. Keep wrong-owner/CAS/real helper/1000 roots/late-call tests.
-Real-device WM stop/JNI destroy/Activity recreation/FFI helper survival:
+Astra re-check (54d9071d) minimum tests: waiter registration before/after A's CAS; B
+stop/detach/channel disposal racing A's removal; reply loss → same waiter re-observed, no
+double wake, no second waiter; sourceCheck rotation while the old phase's I/O latch is
+held; purpose matrix (bootstrap ticket → non-bootstrap stage rejected; absent/unknown/
+altered/removed purpose and other consumer; issue reply loss then closing re-observation;
+detach right after issue before stage; five cancel/ACK cuts; root history kept after cache
+GC; bootstrap-only 1000 roots → 0). Legacy dispatcher: dispatch result true, false and
+exception (Exception and Error) each return/rethrow only after the owned disposal
+`done` completed; `blocked` keeps the task without returning (native rundown is the
+recovery path). Real-device WM stop/JNI destroy/Activity recreation/FFI helper survival:
 NOT_RUN until the orchestrator runs them.
