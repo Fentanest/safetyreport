@@ -1,3 +1,8 @@
+## 2026-11-15 — native 원 cleanup 확인 수리의 실제 통합 재검증
+
+- 고정 native 48394ea7에서 앞서 실패하던 execute 승자 경합을 같은 Dart 시험으로 재실행했다. participant는 stop 뒤1, 원 결과 ACK 뒤1로 보존되고 원 cleanup ACK 뒤0으로 회수된다. root·pending도0이다.
+- 실제7경로 모두 통과했고, 재시작14·owned completion·lane/transport를 포함한 관련81건이 기존 기대값 그대로 통과했다. worker pending 뒤 재진입과 engine 소실 처분은 별도 미완료 범위다.
+
 ## 2026-11-15 — 실제 live-closing 통합과 실행 승자의 cleanup 실패 재현
 
 - 고정 Kotlin 7ab34e01 host와 실제 Dart 제품 경로로 원 ticket·issue 응답 유실·취소/ACK 유실·stage 승자·변경 replay 거절 여섯 경로의 root·pending·body/SQL0을 확인했다. 원 소비자 callback 반환 뒤 ACK가 실행됨을 관찰했다.
