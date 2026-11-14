@@ -1,0 +1,1181 @@
+{
+  "coverageRevision": 1,
+  "wireReadSetVersion": 1,
+  "wireReadKeysUnchanged": true,
+  "scopePolicy": "no current account/project/queue scope filtering; all supported old/inactive references included",
+  "sources": [
+    {
+      "id": "sql.uuid",
+      "readKey": "canonicalUuid",
+      "locator": "community.meta:db_incarnation",
+      "readerOwner": "OWNER",
+      "positive": "any valid existing canonical UUID",
+      "neutral": "supported virgin schema with no UUID; missing required-existing UUID is malformed",
+      "references": [
+        "O:lib/services/control_bootstrap_inspection.dart:234",
+        "D:lib/community/auth/auth_commit_fence.dart:332"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "personal.phase",
+      "readKey": "personalAccountChangePhase",
+      "locator": "personal.sync_meta:official_account_change_phase_v1",
+      "readerOwner": "OWNER",
+      "positive": "valid nonempty phase/op/target, including completed retained receipt",
+      "neutral": "key truly absent only",
+      "references": [
+        "O:lib/services/local_db_service.dart:570"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "personal.restart",
+      "readKey": "personalAccountChangePhase",
+      "locator": "personal.sync_meta:official_account_restart_required",
+      "readerOwner": "OWNER",
+      "positive": "actual restart-required transition marker",
+      "neutral": "absent or supported false/no-operation default only",
+      "references": [
+        "O:lib/services/local_db_service.dart:551"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "personal.pending",
+      "readKey": "personalAccountChangePending",
+      "locator": "personal.sync_meta:official_account_change_pending",
+      "readerOwner": "OWNER",
+      "positive": "nonempty supported pending",
+      "neutral": "absent only",
+      "references": [
+        "O:lib/services/local_db_service.dart:552"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "sql.source_journal",
+      "readKey": "sharedJournal",
+      "locator": "community.sql:source_journal",
+      "readerOwner": "UPLOAD pure reader",
+      "positive": "any valid retained capture/attempt/reference/job/control row; not proof native ever bound",
+      "neutral": "empty supported table/schema only",
+      "references": [
+        "U:lib/community/community_store.dart:29"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "sql.outbox",
+      "readKey": "sharedJournal",
+      "locator": "community.sql:outbox",
+      "readerOwner": "UPLOAD pure reader",
+      "positive": "any valid retained capture/attempt/reference/job/control row; not proof native ever bound",
+      "neutral": "empty supported table/schema only",
+      "references": [
+        "U:lib/community/community_store.dart:41"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "sql.report_latest",
+      "readKey": "sharedJournal",
+      "locator": "community.sql:report_latest",
+      "readerOwner": "UPLOAD pure reader",
+      "positive": "any valid retained capture/attempt/reference/job/control row; not proof native ever bound",
+      "neutral": "empty supported table/schema only",
+      "references": [
+        "U:lib/community/community_store.dart:47"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "sql.report_latest_staging",
+      "readKey": "sharedJournal",
+      "locator": "community.sql:report_latest_staging",
+      "readerOwner": "UPLOAD pure reader",
+      "positive": "any valid retained capture/attempt/reference/job/control row; not proof native ever bound",
+      "neutral": "empty supported table/schema only",
+      "references": [
+        "U:lib/community/community_store.dart:51"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "sql.detail_status",
+      "readKey": "sharedJournal",
+      "locator": "community.sql:detail_status",
+      "readerOwner": "UPLOAD pure reader",
+      "positive": "any valid retained capture/attempt/reference/job/control row; not proof native ever bound",
+      "neutral": "empty supported table/schema only",
+      "references": [
+        "U:lib/community/community_store.dart:54"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "sql.upload_runs",
+      "readKey": "sharedJournal",
+      "locator": "community.sql:upload_runs",
+      "readerOwner": "UPLOAD pure reader",
+      "positive": "any valid retained capture/attempt/reference/job/control row; not proof native ever bound",
+      "neutral": "empty supported table/schema only",
+      "references": [
+        "U:lib/community/community_store.dart:59"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "sql.schedule_runs",
+      "readKey": "sharedJournal",
+      "locator": "community.sql:schedule_runs",
+      "readerOwner": "UPLOAD pure reader",
+      "positive": "any valid retained capture/attempt/reference/job/control row; not proof native ever bound",
+      "neutral": "empty supported table/schema only",
+      "references": [
+        "U:lib/community/community_store.dart:65"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "sql.rebuild_jobs",
+      "readKey": "sharedJournal",
+      "locator": "community.sql:rebuild_jobs",
+      "readerOwner": "UPLOAD pure reader",
+      "positive": "any valid retained capture/attempt/reference/job/control row; not proof native ever bound",
+      "neutral": "empty supported table/schema only",
+      "references": [
+        "U:lib/community/community_store.dart:73"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "sql.rebuild_items",
+      "readKey": "sharedJournal",
+      "locator": "community.sql:rebuild_items",
+      "readerOwner": "UPLOAD pure reader",
+      "positive": "any valid retained capture/attempt/reference/job/control row; not proof native ever bound",
+      "neutral": "empty supported table/schema only",
+      "references": [
+        "U:lib/community/community_store.dart:81"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "sql.upload_control",
+      "readKey": "sharedJournal",
+      "locator": "community.sql:upload_control",
+      "readerOwner": "UPLOAD pure reader",
+      "positive": "any valid retained capture/attempt/reference/job/control row; not proof native ever bound",
+      "neutral": "empty supported table/schema only",
+      "references": [
+        "U:lib/community/community_store.dart:108"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "sql.raw_backfill_items",
+      "readKey": "sharedJournal",
+      "locator": "community.sql:raw_backfill_items",
+      "readerOwner": "UPLOAD pure reader",
+      "positive": "any retained backfill/capture artifact row; malformed or orphan linkage rejects",
+      "neutral": "empty supported table only",
+      "references": [
+        "U:lib/community/backfill_store.dart:6"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "sql.raw_backfill_supplements",
+      "readKey": "sharedJournal",
+      "locator": "community.sql:raw_backfill_supplements",
+      "readerOwner": "UPLOAD pure reader",
+      "positive": "any retained backfill/capture artifact row; malformed or orphan linkage rejects",
+      "neutral": "empty supported table only",
+      "references": [
+        "U:lib/community/backfill_store.dart:9"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "sql.raw_body_blobs",
+      "readKey": "sharedJournal",
+      "locator": "community.sql:raw_body_blobs",
+      "readerOwner": "UPLOAD pure reader",
+      "positive": "any retained backfill/capture artifact row; malformed or orphan linkage rejects",
+      "neutral": "empty supported table only",
+      "references": [
+        "U:lib/community/backfill_store.dart:10"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "sql.v3_batch_head",
+      "readKey": "sharedJournal",
+      "locator": "community.v3_client_state:batch:*,qbatch:*,superseded:*,renewal:*,head:* including quarantined/retired signed campaign bodies;ALL scopes",
+      "readerOwner": "UPLOAD pure reader",
+      "positive": "signed/frozen body or event/head reference; unknown/decode-error rejects",
+      "neutral": "no matching rows; positively decoded unsigned-local drafts are not F but remain captured use where other sources show it",
+      "references": [
+        "U:lib/community/v3/persistence.dart:261",
+        "U:lib/community/v3/upload.dart:768",
+        "U:lib/community/v3/upload.dart:788",
+        "U:lib/community/v3/recovery_frozen_snapshot.dart:576"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "sql.v3_queue",
+      "readKey": "sharedJournal",
+      "locator": "community.v3_source_queue:all rows/scopes",
+      "readerOwner": "UPLOAD pure reader",
+      "positive": "event-bound/handoff/delivered/ACK/grant/original-proof reference or actual retained capture row",
+      "neutral": "empty table; mere table declaration not use",
+      "references": [
+        "U:lib/community/v3/source_queue.dart:263"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "sql.v3_cursor",
+      "readKey": "sharedJournal",
+      "locator": "community.v3_source_cursor:all scopes",
+      "readerOwner": "UPLOAD pure reader",
+      "positive": "any retained cursor/sweep/classification/handoff/history row produced by actual shared scan/capture/outbox processing, even unsigned and without signature,event_bound or ACK; attempt/history,not proof past bound",
+      "neutral": "supported empty schema and row absent ONLY; no code-proven initialization-only row sentinel exists; unknown provenance/format rejects",
+      "references": [
+        "U:lib/community/v3/source_queue.dart:263",
+        "U:lib/community/v3/source_queue.dart:297"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "sql.legacy_outbox_disposition",
+      "readKey": "sharedJournal",
+      "locator": "community.sql:legacy_outbox_disposition;all old scopes",
+      "readerOwner": "UPLOAD pure reader",
+      "positive": "any retained cursor/sweep/classification/handoff/history row produced by actual shared scan/capture/outbox processing, even unsigned and without signature,event_bound or ACK; attempt/history,not proof past bound",
+      "neutral": "supported empty schema and row absent ONLY; no code-proven initialization-only row sentinel exists; unknown provenance/format rejects",
+      "references": [
+        "U:lib/community/v3/legacy_outbox.dart:221",
+        "U:lib/community/v3/legacy_outbox.dart:1372",
+        "U:lib/community/v3/legacy_outbox.dart:1617"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "sql.legacy_outbox_handoff",
+      "readKey": "sharedJournal",
+      "locator": "community.sql:legacy_outbox_handoff;all old scopes",
+      "readerOwner": "UPLOAD pure reader",
+      "positive": "any retained cursor/sweep/classification/handoff/history row produced by actual shared scan/capture/outbox processing, even unsigned and without signature,event_bound or ACK; attempt/history,not proof past bound",
+      "neutral": "supported empty schema and row absent ONLY; no code-proven initialization-only row sentinel exists; unknown provenance/format rejects",
+      "references": [
+        "U:lib/community/v3/legacy_outbox.dart:224",
+        "U:lib/community/v3/legacy_outbox.dart:1372",
+        "U:lib/community/v3/legacy_outbox.dart:1617"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "sql.legacy_outbox_handoff_items",
+      "readKey": "sharedJournal",
+      "locator": "community.sql:legacy_outbox_handoff_items;all old scopes",
+      "readerOwner": "UPLOAD pure reader",
+      "positive": "any retained cursor/sweep/classification/handoff/history row produced by actual shared scan/capture/outbox processing, even unsigned and without signature,event_bound or ACK; attempt/history,not proof past bound",
+      "neutral": "supported empty schema and row absent ONLY; no code-proven initialization-only row sentinel exists; unknown provenance/format rejects",
+      "references": [
+        "U:lib/community/v3/legacy_outbox.dart:1596",
+        "U:lib/community/v3/legacy_outbox.dart:1372",
+        "U:lib/community/v3/legacy_outbox.dart:1617"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "sql.legacy_outbox_deferred_scan",
+      "readKey": "sharedJournal",
+      "locator": "community.sql:legacy_outbox_deferred_scan;all old scopes",
+      "readerOwner": "UPLOAD pure reader",
+      "positive": "any retained cursor/sweep/classification/handoff/history row produced by actual shared scan/capture/outbox processing, even unsigned and without signature,event_bound or ACK; attempt/history,not proof past bound",
+      "neutral": "supported empty schema and row absent ONLY; no code-proven initialization-only row sentinel exists; unknown provenance/format rejects",
+      "references": [
+        "U:lib/community/v3/legacy_outbox.dart:228",
+        "U:lib/community/v3/legacy_outbox.dart:1372",
+        "U:lib/community/v3/legacy_outbox.dart:1617"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "sql.legacy_outbox_scan",
+      "readKey": "sharedJournal",
+      "locator": "community.sql:legacy_outbox_scan;all old scopes",
+      "readerOwner": "UPLOAD pure reader",
+      "positive": "any retained cursor/sweep/classification/handoff/history row produced by actual shared scan/capture/outbox processing, even unsigned and without signature,event_bound or ACK; attempt/history,not proof past bound",
+      "neutral": "supported empty schema and row absent ONLY; no code-proven initialization-only row sentinel exists; unknown provenance/format rejects",
+      "references": [
+        "U:lib/community/v3/legacy_outbox.dart:227",
+        "U:lib/community/v3/legacy_outbox.dart:1372",
+        "U:lib/community/v3/legacy_outbox.dart:1617",
+        "U:lib/community/v3/legacy_outbox.dart:1429",
+        "U:lib/community/v3/legacy_outbox.dart:1450"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "sql.legacy_outbox_history",
+      "readKey": "sharedReceipt",
+      "locator": "community.sql:legacy_outbox_history;all versions/scopes",
+      "readerOwner": "UPLOAD pure reader",
+      "positive": "any retained cursor/sweep/classification/handoff/history row produced by actual shared scan/capture/outbox processing, even unsigned and without signature,event_bound or ACK; attempt/history,not proof past bound",
+      "neutral": "supported empty schema and row absent ONLY; no code-proven initialization-only row sentinel exists; unknown provenance/format rejects",
+      "references": [
+        "U:lib/community/v3/legacy_outbox.dart:225"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "sql.legacy_outbox_resolution",
+      "readKey": "sharedReceipt",
+      "locator": "community.sql:legacy_outbox_resolution;all versions/scopes",
+      "readerOwner": "UPLOAD pure reader",
+      "positive": "any retained cursor/sweep/classification/handoff/history row produced by actual shared scan/capture/outbox processing, even unsigned and without signature,event_bound or ACK; attempt/history,not proof past bound",
+      "neutral": "supported empty schema and row absent ONLY; no code-proven initialization-only row sentinel exists; unknown provenance/format rejects",
+      "references": [
+        "U:lib/community/v3/legacy_outbox.dart:226"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "sql.v3_ack_receipt",
+      "readKey": "sharedReceipt",
+      "locator": "v3_client_state:ack:*,qack:*,late_ack:*,receipt:*,receipt_due:*,tracking:*,completion_ref:*;orphan references also included",
+      "readerOwner": "UPLOAD pure reader",
+      "positive": "any ACK/receipt/tracking/debt/reference, including inactive old scope",
+      "neutral": "no matching rows; never hide old scope or inactive marker",
+      "references": [
+        "U:lib/community/v3/metadata.dart:65",
+        "U:lib/community/v3/upload.dart:768",
+        "U:lib/community/v3/recovery_frozen_snapshot.dart:868"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "meta.receipts",
+      "readKey": "sharedReceipt",
+      "locator": "community.meta:raw_receipt:*,deletion_pending:*",
+      "readerOwner": "UPLOAD pure reader",
+      "positive": "actual acknowledgement/deletion obligation",
+      "neutral": "no matching rows",
+      "references": [
+        "U:lib/community/raw_backfill_runtime.dart:1090",
+        "U:lib/community/capture/server_completed.dart:145"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "sql.context",
+      "readKey": "sharedContext",
+      "locator": "community.sql:context(all ids)",
+      "readerOwner": "OWNER",
+      "positive": "any actual active/inactive context/binding history row",
+      "neutral": "no rows; schema alone not context",
+      "references": [
+        "U:lib/community/community_store.dart:23",
+        "O:lib/community/auth/shared_scope_assessment.dart:206"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "sql.auth_authority",
+      "readKey": "sharedAuthAuthority",
+      "locator": "community.sql:auth_authority",
+      "readerOwner": "OWNER",
+      "positive": "any supported authority row, including logged_out/reauth/transitioning/last_completed",
+      "neutral": "absence allowed only by supported virgin schema; required-existing missing is malformed",
+      "references": [
+        "D:lib/community/auth/auth_commit_fence.dart:322"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "sql.auth_preparation",
+      "readKey": "sharedAuthAuthority",
+      "locator": "community.sql:auth_transition_preparation",
+      "readerOwner": "OWNER",
+      "positive": "any preparation op/descriptor/generation row even without auth_authority",
+      "neutral": "empty/normal not-yet-created table for supported version only",
+      "references": [
+        "D:lib/community/auth/auth_product_lifecycle.dart:164",
+        "O:lib/services/control_bootstrap_inspection.dart:264"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "meta.shared_change",
+      "readKey": "personalAccountChangePending",
+      "locator": "community.meta:official_account_change_shared_scope_v1",
+      "readerOwner": "OWNER",
+      "positive": "change_id/target/remote disposition or retained change receipt; must not ignore when personal phase absent",
+      "neutral": "absent only",
+      "references": [
+        "O:lib/services/control_bootstrap_inspection.dart:292",
+        "O:lib/community/auth/shared_scope_assessment.dart:13"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "secure.consent_history",
+      "readKey": "sharedAccessEvidence",
+      "locator": "secure:community_consent_history_v1:* (all accounts)",
+      "readerOwner": "OWNER",
+      "positive": "any valid consent/denial/revoke/grant history slot",
+      "neutral": "no matching keys only",
+      "references": [
+        "U:lib/community/consent_history.dart:25"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "secure.session",
+      "readKey": "sharedAccessEvidence",
+      "locator": "secure:community_session_v1",
+      "readerOwner": "OWNER",
+      "positive": "any valid retained session/login/callback record (not a native-bound assertion)",
+      "neutral": "raw key absent only",
+      "references": [
+        "O:lib/services/app_prefs_keys.dart:54",
+        "O:lib/services/community_auth_service.dart:155"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "secure.pending_login",
+      "readKey": "sharedAccessEvidence",
+      "locator": "secure:community_pending_login_v1",
+      "readerOwner": "OWNER",
+      "positive": "any valid retained session/login/callback record (not a native-bound assertion)",
+      "neutral": "raw key absent only",
+      "references": [
+        "O:lib/services/app_prefs_keys.dart:54",
+        "O:lib/services/community_auth_service.dart:155"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "secure.consumed_callback",
+      "readKey": "sharedAccessEvidence",
+      "locator": "secure:community_consumed_callback_v1",
+      "readerOwner": "OWNER",
+      "positive": "any valid retained session/login/callback record (not a native-bound assertion)",
+      "neutral": "raw key absent only",
+      "references": [
+        "O:lib/services/app_prefs_keys.dart:54",
+        "O:lib/services/community_auth_service.dart:155"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "secure.connection",
+      "readKey": "sharedContext",
+      "locator": "secure:community_connection_v1",
+      "readerOwner": "OWNER",
+      "positive": "any supported connection record",
+      "neutral": "raw key absent only",
+      "references": [
+        "U:lib/community/gate/community_gate.dart:411"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "secure.attestation_pending",
+      "readKey": "sharedAccessEvidence",
+      "locator": "secure:community_v3_attestation_pending;raw SINGLE {scope,value} slot per key;all namespaces",
+      "readerOwner": "UPLOAD pure reader",
+      "positive": "any valid slot even different scope; pending request = nonempty remoteUnknown; invalid slot rejects",
+      "neutral": "raw key absent only; do not load(currentScope),discard or recoverReadErrors",
+      "references": [
+        "U:lib/community/v3/persistence.dart:14",
+        "U:lib/community/v3/persistence.dart:905",
+        "U:lib/community/v3/persistence.dart:947"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "secure.upload_session",
+      "readKey": "sharedAccessEvidence",
+      "locator": "secure:community_v3_upload_session;raw SINGLE {scope,value} slot per key;all namespaces",
+      "readerOwner": "UPLOAD pure reader",
+      "positive": "any valid slot even different scope; pending request = nonempty remoteUnknown; invalid slot rejects",
+      "neutral": "raw key absent only; do not load(currentScope),discard or recoverReadErrors",
+      "references": [
+        "U:lib/community/v3/persistence.dart:14",
+        "U:lib/community/v3/persistence.dart:905",
+        "U:lib/community/v3/persistence.dart:947"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "secure.session_wait",
+      "readKey": "sharedAccessEvidence",
+      "locator": "secure:community_v3_session_wait_*;raw SINGLE {scope,value} slot per key;all namespaces",
+      "readerOwner": "OWNER",
+      "positive": "any valid slot even different scope; pending request = nonempty remoteUnknown; invalid slot rejects",
+      "neutral": "raw key absent only; do not load(currentScope),discard or recoverReadErrors",
+      "references": [
+        "U:lib/community/v3/persistence.dart:14",
+        "U:lib/community/v3/persistence.dart:905",
+        "U:lib/community/v3/persistence.dart:947"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "secure.session_rejected",
+      "readKey": "sharedAccessEvidence",
+      "locator": "secure:community_v3_session_rejected_*;raw SINGLE {scope,value} slot per key;all namespaces",
+      "readerOwner": "OWNER",
+      "positive": "any valid slot even different scope; pending request = nonempty remoteUnknown; invalid slot rejects",
+      "neutral": "raw key absent only; do not load(currentScope),discard or recoverReadErrors",
+      "references": [
+        "U:lib/community/v3/persistence.dart:14",
+        "U:lib/community/v3/persistence.dart:905",
+        "U:lib/community/v3/persistence.dart:947"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "prefs.shared_access",
+      "readKey": "sharedAccessEvidence",
+      "locator": "prefs:community_gate_cache_v1,community_processing_identity_v1,community_access_revision_v1,community_server_consent_lock,community_client_account_lock_v1,communityOwnerQuarantined",
+      "readerOwner": "OWNER",
+      "positive": "valid actual binding/decision/tombstone/denial or positive revision/lock; retained revoke counts",
+      "neutral": "absent/supported zero revision or false default only; invalid cache not absence",
+      "references": [
+        "U:lib/community/gate/access_evidence.dart:17",
+        "U:lib/community/gate/community_gate.dart:2012",
+        "O:lib/services/app_prefs_keys.dart:63"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "meta.access",
+      "readKey": "sharedAccessEvidence",
+      "locator": "meta:access_explicit_denial_v1,access_denial_revision_v1,revoke_pending,work_generation,source_generation,sharing_capture_origin_v1",
+      "readerOwner": "OWNER",
+      "positive": "actual denial/revoke/bound capture origin or advanced generation; a stored revocation tombstone is history even if LocalCaptureOrigin.none for current-use API",
+      "neutral": "absent/valid zero numeric revision or proven initial unbound-local default ONLY; revocation tombstone is NOT absent",
+      "references": [
+        "U:lib/community/gate/access_evidence.dart:21",
+        "U:lib/community/soft_reset.dart:164",
+        "U:lib/community/sharing/sharing_status.dart:20",
+        "U:lib/community/sharing/sharing_status.dart:111",
+        "U:lib/community/sharing/sharing_assembly.dart:378"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "meta.capture_processing",
+      "readKey": "sharedJournal",
+      "locator": "meta:raw_backfill,raw_backfill_retry,raw_login_manual,raw_login_pauses,offline_capture,ingest_status,raw_contract_scope,writer_reconnect_pending_v1,consent_catchup:*,ccm:*,v3_status:*,manifest_scope,fine_estimate_resend_*,rebuild_*",
+      "readerOwner": "UPLOAD pure reader",
+      "positive": "actual job/status/attempt/scope/reconnect/debt with referenced records; old scopes included",
+      "neutral": "absent; only exact supported no-job initialized state with no reference may be neutral",
+      "references": [
+        "U:lib/community/capture/reconnect_outbox.dart:6",
+        "U:lib/community/capture/fine_estimate_resend.dart:21",
+        "U:lib/community/consent_catchup.dart:145",
+        "U:lib/community/raw_backfill_runtime.dart:145"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "meta.progress",
+      "readKey": "sharedAccessEvidence",
+      "locator": "meta:progress_report.last,progress_report.maintenance,progress_report.result,client_notice",
+      "readerOwner": "UPLOAD pure reader",
+      "positive": "actual sharing/progress/report request/result/maintenance obligation or server notice",
+      "neutral": "absent; exact no-work default only when code format proves it, no generic empty JSON fallback",
+      "references": [
+        "U:lib/community/report/progress_reporter.dart:19",
+        "U:lib/community/client_notice.dart:93"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "file.exchange",
+      "readKey": "exchangeHistory",
+      "locator": "personal DB .exchange.json/.tmp,.exchange-good-*,.exchange-recovery*;owner account-change referenced recovery artifacts",
+      "readerOwner": "OWNER",
+      "positive": "actual publish/rollback/recovery intent,target/hash/result or orphan original op",
+      "neutral": "no artifacts; automatic ordinary pre-upgrade personal backup alone excluded",
+      "references": [
+        "O:lib/services/local_database_exchange.dart:46",
+        "O:lib/services/local_database_exchange.dart:103",
+        "O:lib/services/local_database_exchange.dart:201"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "meta.dataset_exchange",
+      "readKey": "exchangeHistory",
+      "locator": "community.meta:dataset_history,next_revision;personal sync_meta:pc_import_current:*,legacy_reset,change receipts/witnesses",
+      "readerOwner": "OWNER",
+      "positive": "nonempty dataset rotation/history,advanced source revision,actual imported/changed dataset or change receipt/witness",
+      "neutral": "initial dataset_history=[],next_revision=1,plain personal owner/login/report rows not shared-use evidence",
+      "references": [
+        "U:lib/community/community_store.dart:233",
+        "O:lib/services/local_db_service.dart:523",
+        "O:lib/services/local_db_service.dart:527",
+        "O:lib/services/official_account_change.dart:524"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "sql.shared_leases",
+      "readKey": "recoveryHistory",
+      "locator": "community.sql:leases",
+      "readerOwner": "OWNER",
+      "positive": "recognized shared/consent/upload/change/recovery lease or its pending obligation",
+      "neutral": "empty table; proven pure personal_sync lease not sharing trace but actual owner exclusion still enforced; unknown lease role rejects",
+      "references": [
+        "U:lib/community/community_store.dart:72",
+        "U:lib/community/consent_history.dart:41"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "sql.retired_campaign",
+      "readKey": "recoveryHistory",
+      "locator": "supported old campaign_runs/attempts/attempt_items/attempt_source/campaign_reconcile_rec;old control-feature SQL/state",
+      "readerOwner": "UPLOAD pure reader",
+      "positive": "any retained execution/rec/proof/outcome/reference row; retained does not reactivate removed features",
+      "neutral": "empty supported old schema only; unknown retired format rejects",
+      "references": [
+        "U:lib/community/campaign/campaign_store.dart:121",
+        "U:lib/community/campaign/reconcile_rec_store.dart:18"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "sql.v3_remaining",
+      "readKey": "recoveryHistory",
+      "locator": "v3_client_state:ALL keys not assigned batch/head/ACK/receipt/tracking groups;all scopes",
+      "readerOwner": "UPLOAD pure reader",
+      "positive": "known ownership/hold/quarantine/resume/signing/request/debt/old campaign state row",
+      "neutral": "no rows; unsupported key/value rejects rather than empty",
+      "references": [
+        "U:lib/community/v3/persistence.dart:261",
+        "U:lib/community/v3/upload.dart:154"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "file.control_history",
+      "readKey": "activationTrace",
+      "locator": "native control original family/quarantine manifests/.new/.bak/.complete/intake/recovery journal and stage histories",
+      "readerOwner": "Kotlin native inventory",
+      "positive": "prior actual recovery/quarantine/intake/commit/generation trace,including old op; corrupt inventory rejects",
+      "neutral": "no prior artifacts; exact present recovery own op excluded only by original pre-side-effect snapshot",
+      "references": [
+        "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/ControlRecoveryJournal.kt:56",
+        "K:packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/QuarantineManifest.kt:153"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "owner.creation",
+      "readKey": "creatorReceipt",
+      "locator": "OWNER community SQL meta creation_receipt/control_creation_v1 and no-backup creation-scope/journal/sidecars/stage",
+      "readerOwner": "OWNER",
+      "positive": "any current creator receipt/lineage marker even unactivated; invalid/mismatched rejects",
+      "neutral": "no original creator artifact; SQL receipt-only restore never fresh",
+      "references": [
+        "O:lib/community/community_creation.dart:41",
+        "O:lib/services/control_bootstrap_inspection.dart:188"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "native.creation",
+      "readKey": "creatorReceipt",
+      "locator": "native control first-creation/publication/recovery lineage markers in native namespace",
+      "readerOwner": "Kotlin native inventory",
+      "positive": "native original creation receipt/current creator trace",
+      "neutral": "no original marker; own current candidate excluded only by exact original intake snapshot",
+      "references": [
+        "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/ControlRecoveryModels.kt:94"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "owner.activation",
+      "readKey": "activationTrace",
+      "locator": "OWNER SQL/external activation receipts and immutable native-generation link",
+      "readerOwner": "OWNER",
+      "positive": "original activated or possible-normal-grant phase,including stale restore conflict",
+      "neutral": "not activated and no prior activation evidence,strict original journal proof",
+      "references": [
+        "O:lib/community/community_creation.dart:41"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "native.activation",
+      "readKey": "activationTrace",
+      "locator": "native original activation/approved candidate/source approval lineage",
+      "readerOwner": "Kotlin native inventory",
+      "positive": "original activation/approval evidence; original snapshot not current self-adoption",
+      "neutral": "no original activation evidence",
+      "references": [
+        "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/ControlRecoveryCandidate.kt:25",
+        "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/ControlRecoveryModels.kt:96"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "native.attestation_key",
+      "readKey": "activationTrace",
+      "locator": "AndroidKeyStore community_attestation_ec_v1(+supported app storage namespace aliases)",
+      "readerOwner": "Kotlin native inventory",
+      "positive": "existing P256 key/certificate or issuance attempt,not proof native was bound",
+      "neutral": "all relevant aliases successfully enumerated/checked absent; no ensureKey/create",
+      "references": [
+        "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/AttestationRuntime.kt:26",
+        "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/AttestationRuntime.kt:98"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "native.sequence_inventory",
+      "readKey": "activationTrace",
+      "locator": "noBackup/community_attestation/sequence-* ALL scopes + .bak/.new/.creation.json*/.unacknowledged-*",
+      "readerOwner": "Kotlin native inventory",
+      "positive": "any prior counter or allocation/creation artifact (even0/aborted),not native-bound proof; corrupt/unknown marker rejects",
+      "neutral": "entire inventory successfully read absent; F empty never skips this reader",
+      "references": [
+        "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/AttestationRuntime.kt:79"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "native.issuance_probe",
+      "readKey": "activationTrace",
+      "locator": "files/attestation_spike.{config.json,outbox.json,result.json,token,hash};prefs attestation_spike/work_id",
+      "readerOwner": "Kotlin native inventory",
+      "positive": "retained signed/issued/probe/work attempt artifact; no secret values exported",
+      "neutral": "no artifacts; directory/lock alone neutral",
+      "references": [
+        "K:packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/NativeStorage.kt:78",
+        "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/AttestationSpikeWorker.kt:33"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "native.shared_work",
+      "readKey": "activationTrace",
+      "locator": "community_native_work prefs definition:*/schema:*/result/task rows/diagnostics_last_engine;known community-task WorkManager registrations",
+      "readerOwner": "Kotlin native inventory",
+      "positive": "actual shared task definition/run/issued operation or positive diagnostics admission; retired task rows still history",
+      "neutral": "empty prefs; false retry-retired administrative marker alone neutral; WorkManager DB existence not shared-use proof",
+      "references": [
+        "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:37",
+        "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:63",
+        "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:111"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "native.shared_worklogs",
+      "readKey": "activationTrace",
+      "locator": "work_logs/state.json(+bak/new),YYYY-MM-DD.jsonl:explicit sharing/attestation/task categories only",
+      "readerOwner": "Kotlin native inventory",
+      "positive": "actual explicit shared/attestation task/issued operation row; parse original RO,not loader-repair",
+      "neutral": "generic personal work-log rows/initialized stream headers alone not sharing evidence; unknown/unreadable domain rejects",
+      "references": [
+        "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt:45",
+        "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt:156"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "owner.current_generation",
+      "readKey": "currentGenerationTrace",
+      "locator": "OWNER creation-scope/native config generation linked to THIS receipt version;restore/import lineage",
+      "readerOwner": "OWNER",
+      "positive": "positive current creator/intake version/generation,not merely config default",
+      "neutral": "initial neutral config value0/prefs migration markers alone not current control generation",
+      "references": [
+        "O:lib/services/control_bootstrap_inspection.dart:471",
+        "O:lib/community/community_creation.dart:41"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "native.current_generation",
+      "readKey": "currentGenerationTrace",
+      "locator": "native original creator/recovery/candidate version/epoch intake markers",
+      "readerOwner": "Kotlin native inventory",
+      "positive": "original known current-version attempt/generation marker",
+      "neutral": "no original marker; exact new current recovery records distinguished by op,never blanket ignored",
+      "references": [
+        "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/ControlRecoveryModels.kt:94"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "native.control_valid_row",
+      "readKey": "nativeValidControlRow",
+      "locator": "original control main+committed WAL supported row1(snapshot for iOS)",
+      "readerOwner": "Kotlin native inventory",
+      "positive": "valid original native control row",
+      "neutral": "proven absent in original empty/supported partial input; malformed/unreadable never absent",
+      "references": [
+        "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignControl.kt:98"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "inventory.unclassified",
+      "readKey": "recoveryHistory",
+      "locator": "whole community SQL catalog/meta + secure community_* remaining keys (OWNER namespaces only)",
+      "readerOwner": "OWNER + UPLOAD strict inventory",
+      "positive": "never infer positive history from unknown format; UNKNOWN IS A REJECT STATUS",
+      "neutral": "no unclassified entries after full supported inventory; known defaults/exclusions listed below",
+      "references": [
+        "D:lib/community/community_store.dart:218"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "native.original_control_rows",
+      "readKey": "activationTrace",
+      "locator": "original control SQLite participant/permit/barrier/operation_receipt/request_head/request_stream/request_producer/intent/delivery/unit_retry/pending_outcome/evaluation_event BEFORE ProcessGone clearing",
+      "readerOwner": "Kotlin native inventory",
+      "positive": "any prior owned/control-request/execution/debt row; malformed rows reject; does NOT prove DB ever bound",
+      "neutral": "supported empty tables/schema only; never inspect after startup deletes history",
+      "references": [
+        "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/ControlRecoveryProbe.kt:12",
+        "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignLedger.kt:84"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    },
+    {
+      "id": "native.unclassified",
+      "readKey": "activationTrace",
+      "locator": "remaining original native control/attestation/shared-work namespaces; unknown files/aliases/unsupported remnants",
+      "readerOwner": "Kotlin native inventory",
+      "positive": "never infer positive history from unknown format; UNKNOWN IS A REJECT STATUS",
+      "neutral": "no unclassified entries after full supported inventory; known defaults/exclusions listed below",
+      "references": [
+        "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/ControlRecoveryProbe.kt:12"
+      ],
+      "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
+      "onReadFailure": "unreadable",
+      "onUnsupportedOrMalformed": "malformed"
+    }
+  ],
+  "exclusions": [
+    {
+      "locator": "sqlite schema declarations/indexes/android_metadata/pragma user_version",
+      "reason": "empty supported schema/system metadata is creation,not use; unsupported schema/read error still rejects",
+      "references": [
+        "U:lib/community/community_store.dart:218"
+      ]
+    },
+    {
+      "locator": "meta schema_version,initial local_dataset_id,next_revision=1,dataset_history=[],legacy_db_instance",
+      "reason": "normal initialize writes these before binding; neutral only with valid initial values; advanced next_revision/nonempty history assigned exchangeHistory",
+      "references": [
+        "U:lib/community/community_store.dart:225",
+        "U:lib/community/v3/legacy_outbox.dart:233"
+      ]
+    },
+    {
+      "locator": "prefs secureStorageV10Migrated/secureStorageV11Initialized and default personal UI/config",
+      "reason": "migration/initial setup,not proof of sharing; no positive use from mere presence",
+      "references": [
+        "O:lib/services/control_bootstrap_inspection.dart:450",
+        "O:lib/services/app_prefs_keys.dart:23"
+      ]
+    },
+    {
+      "locator": "personal reports/watchlist/geocode/login credentials/kakao_member_id alone",
+      "reason": "personal app functionality occurs without sharing; account-change phase/pending/actual exchange witness are separately required",
+      "references": [
+        "O:lib/services/local_db_service.dart:549"
+      ]
+    },
+    {
+      "locator": "community_install.id and ordinary owner/runtime lock files/directories only",
+      "reason": "installation/locking also used by generic work logs; not sharing/binding proof; corrupt required identity/lock ownership still fails",
+      "references": [
+        "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeInstallation.kt:14",
+        "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt:45"
+      ]
+    },
+    {
+      "locator": "supported empty cursor/classification schema and absent row ONLY",
+      "reason": "Supported empty schema and an absent cursor are neutral. A retained cursor/sweep/classification row produced by an actual shared scan/capture is positive attempt/history even without signature, event_bound or ACK. A specific initialization-only sentinel may be neutral only when its actual pre-use producer and exact immutable shape are documented; unknown provenance/format rejects. Lack of a bound reference does not prove lack of prior shared use.",
+      "references": [
+        "U:lib/community/v3/source_queue.dart:263",
+        "U:lib/community/v3/source_queue.dart:297",
+        "U:lib/community/v3/legacy_outbox.dart:1429"
+      ]
+    },
+    {
+      "locator": "ordinary automatic personal DB pre-upgrade backups; unrelated generic personal work logs",
+      "reason": "not shared history by existence; explicit exchange/change/ref/shared task rows read separately; opaque/unclassifiable records reject",
+      "references": [
+        "O:lib/services/local_db_service.dart:1604",
+        "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt:218"
+      ]
+    }
+  ],
+  "auditedHeads": {
+    "O": "9ddd66c3e972f9c2caecd715bab74566a818ad76",
+    "U": "9337ef9d2b2bcc8e2bc292f853deeabb241c6899",
+    "D": "c8f770597063c29ffd1b2805cf7a856b7169fa67",
+    "K": "c374f63becd01addd3aaffea5cfdd77a7a06e054"
+  },
+  "neutralOnlySources": [],
+  "aggregation": {
+    "required": "every required subsource must be observed; absent only when every mandatory subsource successfully establishes neutral/absent",
+    "precedence": [
+      "malformed",
+      "unreadable",
+      "present",
+      "absent"
+    ],
+    "present": "any positive evidence yields present if no rejecting read error; positive is attempt/history/obligation,NOT proof of past native binding",
+    "unsupported": "map unsupported/unclassified residual to malformed/reject; never absent",
+    "enumeration": "read complete catalog/meta and secure namespace/native inventory before filtering; all old accounts/scopes,orphan refs included",
+    "unknown": "missing reader/partial page/readAll failure/unknown persisted namespace is rejection; never synthesize absent",
+    "ownEffects": "initial pre-side-effect input remains immutable; later original adoption markers excluded only by same op/id/expected transition; never blanket-ignore current-generation artifacts",
+    "audit": "before proof, persist coverageRevision1/catalog hash/source IDs+observed statuses beside immutable intake, bound to same intakeRecordSha256; no secrets/raw secure payloads in audit or diagnostics",
+    "compatibility": "wire14/version1 unchanged; no proof from an incomplete4.1 coverage audit; re-audit only provable original input snapshots under same intake or remain Fault"
+  },
+  "frozenEmptyRules": {
+    "allRead": "all-scope batch/qbatch/superseded/renewal/head including retired signed bodies;ACK/qack/late_ack/receipt/receipt_due/tracking/completion_ref including orphans;legacy handoff/event_bound/proof/history;queue/cursor plus raw secure pending/cache slots must be read coherently",
+    "secure": "each key is SINGLE raw {scope,value} slot,not map of scopes; other-scope slot is retained evidence;read2 raw slots outside SQL tx via private RecoveryFrozenSecureReadSet;pending request => nonempty remoteUnknown",
+    "reject": "unreadable/invalid/unsupported/remoteUnknown is NOT F0; counter damage cannot be hidden by empty queue;retained actual-scan unsigned cursor is attempt/history;neither unsigned nor absence of bound ref proves no use;empty schema/absent cursor alone is not complete F0 proof",
+    "verifier": "UPLOAD private hook exposes serverKeyId(UUID),sequenceScopeHash=v3Hash(session_id),original signingBytes/P1363/digest/refs;CONTROL Dart PRIVATE CONSUMER actually verifies JWK. UPLOAD hook does not perform crypto and native never compares server UUID to key fingerprint.",
+    "zero": "actual complete supported F0 permits no hypothetical past-key proof while other control-only authorities validate;D228 still reads key/counter inventory and excludes its traces",
+    "postRecovery": "recovered is local control recovery only,not upload permission;current server reject never authorizes frozen re-sign/new key_id replacement",
+    "publicJwk": "existing certificate EC/P256 parameters and valid point;current recovery/session only,SR_U2/external diagnostics0,unselected call0,ensureKey0",
+    "classification": "invalid/unsupported/unreadable => rejecting status;coherent remoteUnknown stays NONEMPTY and may be preserved only through full normal frozen-key/source validation,not F0 bypass;valid response cache is access history,not invented request absence"
+  },
+  "auditedFileSha256": {
+    "O:lib/services/control_bootstrap_inspection.dart": "56c5cd52b96633c215d834ec1cd701fc32cd8ccaa654a02fca177666f6d7a5ab",
+    "D:lib/community/auth/auth_commit_fence.dart": "475c9a984b6e5974da67f8f0fb278732b0579c36769bead4f21ff3b734eefe32",
+    "O:lib/services/local_db_service.dart": "f2d4e2fbd95f4f0bdf6b4f08cc451bcbd4cf1117891a1fffec903cd34b49a990",
+    "U:lib/community/community_store.dart": "e50314cf1eb2cfc5f0be5cddc8a3129be60f9f3c912b502009fbd4b0dc3a8dac",
+    "U:lib/community/backfill_store.dart": "6ded522a66bf38412fcb2b461cab98cdac1fbe9f3b6228e2acd6687a20770a84",
+    "U:lib/community/v3/persistence.dart": "ee4f8c7dfbd8d978277234e4473ddf129a35b2f2409539629016211e1d89941e",
+    "U:lib/community/v3/upload.dart": "208ae62111355af7f207ea8f1a21a981e8c4fa6337a3b84b86c00e661f11a52c",
+    "U:lib/community/v3/recovery_frozen_snapshot.dart": "f0a96bb12744d52864808487801e6384f2a756655acb83b94f47f6993a48f07f",
+    "U:lib/community/v3/source_queue.dart": "5b5b3b3b0794979f4103d50cfbd24cf86255b2c60f1dc7cb7c7fd03ed7256043",
+    "U:lib/community/v3/legacy_outbox.dart": "9587dc440c4268778dc00833f1447dc3f4732769bf6e2cbfd140123960a23937",
+    "U:lib/community/v3/metadata.dart": "ed90376c4f0512b27898182481f5f41cf05b59d242c5d6425d54feb1a5d4b3cb",
+    "U:lib/community/raw_backfill_runtime.dart": "84a59248735815dc87e53f796f532401da0a7ceeb17e087df7b1d15c4308e6c7",
+    "U:lib/community/capture/server_completed.dart": "b6940e5a9003c021abecd730dcc6d404e2258478306132eb2a4c1b64ace03fe6",
+    "O:lib/community/auth/shared_scope_assessment.dart": "a06504a95e2d5cd91acb567e4ec7dd834b8c56d4cc7a27e4d03214d61bc6454f",
+    "D:lib/community/auth/auth_product_lifecycle.dart": "8e5bb3d31509149eb6f85c8124f0fbbbae24eeec14b863dcf6f07b0ac11b0b5e",
+    "U:lib/community/consent_history.dart": "c77fbaa029052c7555805b702f8740a31c42cb27a90b2c708a3bbd7de361a843",
+    "O:lib/services/app_prefs_keys.dart": "a612e2f3aa8454dee01b6ddd585a6af7fbcecb80cbabf1323662649b96c03d96",
+    "O:lib/services/community_auth_service.dart": "0942c855ff07037480f95c27c4f6694b6074e5becca0edeb2ed954ab8dc2df2e",
+    "U:lib/community/gate/community_gate.dart": "e9c3385d7b3ce7810a9f8e1173d1fed653d5c1f2a212e928a6e0164c2d3c2e54",
+    "U:lib/community/gate/access_evidence.dart": "cbc6e790b2b8828c86582a35e366e98a98eb7d1d612934708bb80048756d7806",
+    "U:lib/community/soft_reset.dart": "01568d5591d501d2661cec7c2cd71f5550ff798e14f782b3ab6a804f029e70f4",
+    "U:lib/community/sharing/sharing_status.dart": "10edbc36a173343540d7048940d06afa6896fbe628f1309880291e02e1c02816",
+    "U:lib/community/capture/reconnect_outbox.dart": "924a0b908befcdc58ab9ac3d7b52c349753135040877c9b9cd6a10b86c3a3870",
+    "U:lib/community/capture/fine_estimate_resend.dart": "1815ac6dbcb155109e2b668ec08f0e8bfefe43740bb8863f4982a96207c027da",
+    "U:lib/community/consent_catchup.dart": "99f092aeba2de40c6c7fb417981141d27f670c0f5255ccb47aca8863b693d35d",
+    "U:lib/community/report/progress_reporter.dart": "cea37ae045e4f0afe2c63651ab1202fcfabecc54ce82b2d0c9dc421da9d4883a",
+    "U:lib/community/client_notice.dart": "cbaf025674328ee76fa37babd48d5628b829c9b1f5a3b19012c43b98fbebdeb5",
+    "O:lib/services/local_database_exchange.dart": "f802d2857fd88c978acb10ac0ca90fe4da2e60ad594caf075e9605c019023807",
+    "O:lib/services/official_account_change.dart": "b8ee15c987171f4246b4a6df61747dec510d79da005cff44bb646f513c17ba4b",
+    "U:lib/community/campaign/campaign_store.dart": "c1c8555e5283864ca3b86288a13257a3eb761cd6a105a3b7b4513ff9f2eddb70",
+    "U:lib/community/campaign/reconcile_rec_store.dart": "45ee730d9eb74a947696189da0078e0e432c1e83def766c366051e917f7565de",
+    "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/ControlRecoveryJournal.kt": "dd6b2672ffa6ad5f42a139c32d6d5248caa681ad5c3c6e166bcac6e281ddd970",
+    "K:packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/QuarantineManifest.kt": "36f3b823daba9ed14ae3a894598e24f7a32306a20485aebe4cc80f416f130534",
+    "O:lib/community/community_creation.dart": "c81c5e4e859e1ef220c2f3d58783d2c0119550c9016062ae9016e16c41c554b8",
+    "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/ControlRecoveryModels.kt": "00712993e9b6ccfc9fbd7419680c66aa43a501e467868c5a37e0f249d4af0cdd",
+    "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/ControlRecoveryCandidate.kt": "36aef2a77a77ce99c53bcf2aa7ed9222f5171510048ca246d5bb720e760c8360",
+    "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/AttestationRuntime.kt": "6d230d52616805cd28c65e9693de541f9ac3b3e409151136f674558e80d78894",
+    "K:packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/NativeStorage.kt": "cb54502c667fe08cdceee195204ae477128a5d3dc07fb9a597b811bda9fd630c",
+    "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/AttestationSpikeWorker.kt": "9c53cc59a1b9b332250b6c16d51f8f6718434abfeebb38028ea2843424b9a89a",
+    "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt": "30904d3bb0e9ae06bf3bbca2eef6b66f535b97239453d3f5e001cce3fe38ee0e",
+    "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt": "83f81b6571879a95205b7a46493ab5275034945e695077c95db3b32cdb7d6b92",
+    "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignControl.kt": "5efcbda73ac8b10925c1820ab18e60339a12676902e25a70701196cacc997930",
+    "D:lib/community/community_store.dart": "e50314cf1eb2cfc5f0be5cddc8a3129be60f9f3c912b502009fbd4b0dc3a8dac",
+    "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeInstallation.kt": "a4874dae89c305c4c4d312a61613cb149ba8c0b7f71c8f13105404dfced950e6",
+    "U:lib/community/sharing/sharing_assembly.dart": "d863915cc3f00c38a9cd308fbd95792d1472d8edef3f873820887afa9eeeac28",
+    "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CampaignLedger.kt": "29693e228dd7a42ebd16654fe41341635f2ab662e1e7e6ee0ee13c1c1e1aba86",
+    "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/ControlRecoveryProbe.kt": "b555d8814c00a8c384286538af24fafdf35bdc009a007b19dde10dc6e2dc59b1"
+  },
+  "nativeReplyAggregation": {
+    "version": 1,
+    "wireKeys": [
+      "nativeValidControlRow",
+      "creatorReceipt",
+      "activationTrace",
+      "currentGenerationTrace"
+    ],
+    "rule": "each is native-namespace-only complete required-reader aggregate; activationTrace conservatively includes original native control/recovery rows,attestation key/counter/issuance/shared-work traces,NOT proof ever activated/bound;native detailed per-source audit stays local,OWNER combines its aggregate conservatively",
+    "byReadKey": {
+      "nativeValidControlRow": [
+        "native.control_valid_row"
+      ],
+      "creatorReceipt": [
+        "native.creation"
+      ],
+      "activationTrace": [
+        "file.control_history",
+        "native.activation",
+        "native.attestation_key",
+        "native.sequence_inventory",
+        "native.issuance_probe",
+        "native.shared_work",
+        "native.shared_worklogs",
+        "native.original_control_rows",
+        "native.unclassified"
+      ],
+      "currentGenerationTrace": [
+        "native.current_generation"
+      ]
+    }
+  },
+  "initializationOnlyCursorSentinels": [],
+  "cursorAttemptRule": "Supported empty schema and an absent cursor are neutral. A retained cursor/sweep/classification row produced by an actual shared scan/capture is positive attempt/history even without signature, event_bound or ACK. A specific initialization-only sentinel may be neutral only when its actual pre-use producer and exact immutable shape are documented; unknown provenance/format rejects. Lack of a bound reference does not prove lack of prior shared use."
+}

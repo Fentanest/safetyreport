@@ -1,4 +1,20 @@
-# Original owned completion → native lifecycle (optlink-2)
+> **Current Q1 correction: optlink-4.3** — see [INTAKE-COVERAGE.md](INTAKE-COVERAGE.md)
+> and RECOVERY-QA.md fixed coverage/aggregation section. Same14/version1 wire fields;
+> required67 subsource reads,all scopes/raw secure slots/native key-counter inventory.
+> Unsupported/read failure is never absent. CONTROL Dart consumer ACTUALLY verifies
+> JWK signatures; UPLOAD supplies pure inputs. Accepted4.1 key/Q2/platform rules stay.
+
+> **Current correction: optlink-4.1.** [RECOVERY-QA.md](RECOVERY-QA.md) is normative
+> for required sourceEvidence/intakeReadSet, phase×alias publication, platform24/28,
+> case29's split and all-affected-root checks, and exact frozen-key verification.
+> Old3386e34d source notice without evidence is rejected; no implicit fallback.
+
+# Current frozen optlink-4.1 boundary
+
+D221 Android recovery + D228 case59 limited exception + D227 iOS B are authoritative.
+Business24/channel12. Old boundary sections below remain; historical decision-pending
+labels are superseded by these selected policies. No generic unknown-fresh permission.
+
 
 ## The missing link in the inspected code
 
@@ -253,5 +269,64 @@ Every bootstrap uses README's strict provenance source. Missing native bound is
 not permission to create a UUID. Restricted original bootstrap/read/auth-pending
 recovery may proceed through its existing protection while ordinary upload/new
 account work is blocked. Never make recovery wait on its own normal admission.
-Automatic corruption reconstruction remains USER DECISION PENDING/NOT IMPLEMENTED;
-required preservation/Fault/individual-personal separation tests do not depend on it.
+Android verified reconstruction is required by D221; old unknown/failure safety cases
+remain intact. D228 case59 is the only selected legacy-empty exception; iOS execution
+is D227 deferred, with required DTO/build behavior now.
+
+## D221 durable recovery lifecycle — frozen optlink-4.1
+
+recoverControl.observe does not require a prior status session descriptor; its
+actual channel memory session is authoritative. Recovery is eligible only before
+ordinary ledger publication in a newly owned OS process. Source verification opens
+only the native-issued original recovery-consumer chain; normal admission remains
+closed even after the existing bootstrapDbVerified makes the candidate health Ready.
+Original auth pending finishes with the same operation/target/generation under its
+actual protection. No source can wait for normal admission to perform that recovery.
+
+Final source lease/revision and native effect/ref checks precede candidate approval
+stamp; matching approved journal is flushed next; normal admission opens last.
+A crash between stamps forces revalidation, never an unchecked cached completion.
+First creation separately writes owner intent before target creation, SQL UUID/meta
+receipt together, actual close/no-replace publication, and activates creation evidence
+before the first possible normal grant. No generic empty-file fresh or UUID fallback.
+
+### Revision1 durable/source ordering
+
+Persist planned stage name/epoch/archive identity first; only its UNPUBLISHED partial
+stage may rebuild. Published candidate damage cannot become first-create. Actual
+no-clobber publish is required. Cache each sourceVerified/pendingResolved applied
+checkId+payload digest+result/next IDs in the same serial transition, before returning
+or advancing visible challenge. New-process replay revalidates with new actual binding.
+Source snapshot holds authority A/existing frozen F, not personal unsigned append P.
+SQL transaction closes before native await; short final A/F recheck retains only its
+shared-authority boundary. Actual source/read/close errors remain pending/Fault.
+Activation-before-first-binding crash resumes with intact never-bound candidate and
+original SQL D/op, never activation rollback. Selected profiles are D228 first_binding_exception/D227 defer_ios. The runner
+executes only materialized selected steps and reports exact deferred obligations.
+
+## Selected policy precedence (D228 / D227)
+
+Case59 alone may admit the D228 pre-current-creator legacy empty/no-valid-control-row
+with no receipt and successful reads showing no positive canonical UUID/account-change/
+shared journal/receipt/context/auth/access/exchange/recovery trace. Any positive trace,
+unreadable/malformed/close failure, valid control row, current creation/activation or
+receipt mismatch excludes it. Preserve bytes and record LegacyEmptyException policy
+lineage; never claim unknown old obligations restored or forge positive creation proof.
+Local redacted policy event only, no identifiers/206. This narrow rule takes precedence
+over earlier blanket ambiguous-legacy denial. Other unknown/corrupt states stay Fault.
+D227 defers iOS46–53/55–59 as13 iOS release blockers; actual DTO54/build and case60/core45
+are required now. Android PASS does not establish iOS PASS. See README/EXECUTORS.
+
+## optlink-4.1 execution/source correction
+
+See RECOVERY-QA.md Q1/Q2/platform/execution/key sections and machine-readable
+executionSupplements. SourceEvidence is REQUIRED in both source notices; initial
+legacy vector is durably pinned and repeated unchanged after own adoption. OWNER
+owns the exact-pair publication primitive; generic S1 nlink guards stay. Every common
+open checks its publication journal. App min24 is separate from control28. iOS34/60
+all-root barrier repair and29 native negative are NOT deferred; only recovery13 are.
+case29 step5 is native_only; integration complete needs both fixed-source evidence
+sets. ExistingKeyId is canonical-JWK SHA256,never server UUID or SPKI; use returned
+existingPublicKeyJwk to actually verify retained P1363 frozen signatures. Missing
+verification/mandatory supplement is incomplete,not PASS. Business24/channel12/case60
+and old core definitions/examples/first45 objects remain; four actions unchanged.
