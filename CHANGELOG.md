@@ -46,6 +46,11 @@
 
 - 제어 원장 v2 공통 계약 자산: lane-bound ticket·NotRun schema, 공통 golden 전이 벡터와 Kotlin/Dart/Swift 검증 연결부·파일 소유 경계를 추가했다. 제품 제어 동작은 아직 변경하지 않았다.
 - 검증: JSON schema·codec·wire 자산 검사 및 Dart 자산 시험 2건 통과. Kotlin/Swift와 B 실제 상태전이 시험은 아직 실행하지 않았다.
+## 2026-11-14 — 역사 미분류 전송 근거를 0건 완료로 숨기지 않음
+
+- 출시본의 grant/namespace 없는 옛 큐가 delivered였다는 이유만으로 새 동의 작업을 완료로 보지 않는다. 원 body/tracking의 다른 grant·폐지 제품은 구분하고, 아직 현재 정상 관측으로 귀속되지 않은 source는 별도 미확인 수에 남긴다.
+- 분류는 SQL의 source/범위 메타만 읽으며 옛 큐·body·receipt는 바꾸지 않는다. N/M/K를 늘리거나 성공표를 만들지 않는다. 원 grant의 새 실제 관측이 생기면 같은 source의 정상 완료 검증으로 집계한다.
+- 실제 옛 큐·개인 loader·SQLite와 정상 전송으로 미확인2→1→0, N2/M0/K2→N2/M2/K0 및 다른 grant 성공 재사용0을 확인했다.
 
 ## 2026-11-14 — 새 신고 JSON과 다른 신고의 응답 유실 복구 순서
 
