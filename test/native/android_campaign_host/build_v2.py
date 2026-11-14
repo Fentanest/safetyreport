@@ -7,6 +7,7 @@ import shlex
 import shutil
 import subprocess
 import urllib.request
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[3]
 OUT = Path(os.environ.get('CAMPAIGN_HOST_OUT', str(ROOT / '.agent-runs/control-v2-host')))
@@ -31,13 +32,21 @@ assert java, 'Java17+ required'
 cp = os.pathsep.join(str(OUT / name) for name in manifest if name.endswith('.jar'))
 native = Path(os.environ.get('CAMPAIGN_NATIVE_SOURCE', str(ROOT / 'packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation')))
 here = Path(__file__).parent
-sources = [here / n for n in ['ContentValues.kt', 'Cursor.kt', 'SQLiteDatabase.kt', 'V2Main.kt', 'V2LongRun.kt', 'BarrierMutationMain.kt']]
-sources.extend(native / n for n in ['CampaignLedger.kt', 'CampaignInput.kt', 'CampaignControlV2.kt', 'CampaignControlV2Input.kt', 'NativeCompletionSession.kt'])
-sources.append(ROOT / 'packages/community_attestation/android/src/test/kotlin/com/fentanest/community_attestation/CampaignV2GoldenDriver.kt')
-sources.append(ROOT / 'packages/community_attestation/android/src/test/kotlin/com/fentanest/community_attestation/BarrierNativeGoldenDriver.kt')
+inputs = json.loads((here / 'host-inputs.json').read_text())
+source_prefix = 'packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/'
+def input_file(name):
+    return native / name[len(source_prefix):] if name.startswith(source_prefix) else ROOT / name
+sources = [input_file(name) for name in inputs['kotlin']]
+fingerprints = {name: hashlib.sha256(input_file(name).read_bytes()).hexdigest() for name in inputs['kotlin'] + inputs['metadata']}
 jar = OUT / 'control-v2-host.jar'
 subprocess.run([java, '-XX:ActiveProcessorCount=2', '-Xmx512m', '-cp', cp, 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler',
     '-no-stdlib', '-no-reflect', '-jvm-target', '17', '-classpath', cp, '-d', str(jar), *map(str, sources)], check=True)
+# Tie the actual artifact to every compiler input and frozen runtime asset. Legacy
+# or stale jars fail before an Android child JVM is spawned, never by JSON drift.
+source_manifest = dict(version=1, sources=fingerprints)
+with zipfile.ZipFile(jar, 'a') as archive:
+    archive.writestr('META-INF/campaign-host-sources.json', json.dumps(source_manifest, sort_keys=True))
+(OUT / 'build-manifest.json').write_text(json.dumps(dict(source_manifest, jarSha256=hashlib.sha256(jar.read_bytes()).hexdigest()), indent=2) + '\n')
 launcher = OUT / 'campaign-v2-host'
 launcher.write_text('#!/bin/sh\nexec ' + shlex.join([java, '-XX:ActiveProcessorCount=2', '-Xmx256m', '-Dcampaign.control.vectors=' + str(ROOT / 'contracts/campaign-control-v2/golden-transitions.json'), '-cp', str(jar) + os.pathsep + cp,
     'com.fentanest.community_attestation.CampaignV2Host']) + ' "$@"\n')

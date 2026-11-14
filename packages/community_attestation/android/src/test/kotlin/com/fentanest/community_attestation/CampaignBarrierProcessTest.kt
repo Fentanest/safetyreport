@@ -74,10 +74,11 @@ object CampaignBarrierOwnerProcess {
 internal class BarrierProcessScenario:AutoCloseable {
     private data class Run(val dir:File,val a:Process,val reader:java.io.BufferedReader,val ready:JSONObject)
     private val runs=mutableListOf<Run>()
-    private val root=generateSequence(File(System.getProperty("user.dir")!!)) {it.parentFile}.first {File(it,".agent-runs/control-v2-host/control-v2-host.jar").isFile}
+    private val root=generateSequence(File(System.getProperty("user.dir")!!)) {it.parentFile}.first {File(it,"test/native/android_campaign_host/build_v2.py").isFile}
     private val host=File(root,".agent-runs/control-v2-host")
     private val cp:String
     init {
+        CampaignHostArtifact.requireCurrent(root,host)
         val classDirs=listOf("build/community_attestation/tmp/kotlin-classes/debugUnitTest","build/community_attestation/tmp/kotlin-classes/debug",
             "build/community_attestation/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes",
             "build/app_file_storage/intermediates/javac/debug/compileDebugJavaWithJavac/classes","build/app_file_storage/tmp/kotlin-classes/debug").map {File(root,it).path}
