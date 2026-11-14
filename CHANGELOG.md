@@ -1,3 +1,8 @@
+## 2026-11-15 — capture 의도 시험의 원 grant 근거 연결
+
+- 옛 captureActive 값만 주던 세 실패 fixture를 D212의 실제 final-consent origin·owner 지문·DB/local·철회 revision과 LocalCaptureDraft에 연결했다. 공유 서버 확인을 capture에서 호출하면 시험이 실패한다.
+- 의도 파일 기록 실패의 개인 저장 보류, 저장 뒤 의도 제거, markSaved 뒤 wake, 보완 좌표의 개인/공유 일치 값 단언은 그대로다. 기존3실패→로컬 draft 포함17건 통과·분석0. 제품 코드 변경0.
+
 ## 2026-11-15 — 재동의 전체 동기화의 중단·재개 전송 1회 시험
 
 - 오프라인/공유 거부 중 개인으로 저장한3건은 공유 journal/outbox0으로 남는다. 재동의 뒤 실제 기본 grant job factory와 SyncEngine 전체 동기화가 새 정부 응답을 받고, 첫 commit checkpoint에서 pause한 뒤 resume한다.
