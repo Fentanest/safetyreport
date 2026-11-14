@@ -81,8 +81,10 @@ Future<void> runNotificationBackground() async {
     }
     final store = await CommunityStore.open();
     if (standalone) {
-      // 공유 상태 조립(백그라운드 단일 입구). 206 확인은 선택·과거 동의가 있을 때만 한다.
-      await installSharingScope(
+      // 공유 상태 조립(백그라운드 단일 입구). 미연동이면 설치 없이 끝난다(206 요청 0).
+      // 판정 실패·서버 장애는 비활성으로 추정하지 않는다 — 개인 수집은 아래에서
+      // 무관하게 돌고, 공유 확인은 그 뒤 별도 단계가 다시 본다.
+      await installSharingScopeForBackground(
         store: store,
         requireFreshSharing: () =>
             _headlessSharingState(store, prefs, checkNativeScope),

@@ -217,6 +217,89 @@ Future<bool> mayQuerySharingBackground({
   return service.mayQueryServer();
 }
 
+/// worker isolate 진입에서 공유 service를 얻는 단일 접점. 순서를 지킨다:
+/// 1. `mayQuery`(로컬만) — 미연동이면 여기서 끝난다(206 요청 0, 미설치).
+/// 2. 될 때만 headless gate로 서버 판정을 받는다.
+/// 3. 그 결과로 실제 service를 설치한다(앱 isolate의 `main.dart` 설치와 같은
+///    조립 — 조립 방식을 두 벌 만들지 않는다. 첫 확인은 판정 때 받은 값을
+///    그대로 쓰고, 그 뒤부터는 새로 묻는다).
+/// 판정 실패·서버 장애는 "비활성"으로 추정하지 않고 [HeadlessSharingOutcome.failed]
+/// 로 구분한다(그 예약 작업은 이번에는 하지 않되 실패 사유는 호출자가 남긴다).
+/// 개인 작업(알림의 개인 수집 등)은 이것과 무관하게 돈다.
+/// 호출자: 백그라운드 진입점(알림·진단·예약). 받은 service로
+/// `isSharingActive` tear-off를 넘긴다(D204).
+enum HeadlessSharingOutcome {
+  /// 서버가 공유 허용을 확인함. service 설치됨.
+  installedActive,
+
+  /// 서버가 공유 거부(동의 없음·철회·정지)를 확인함. service 설치됨.
+  installedInactive,
+
+  /// 선택·과거 동의 없음. 묻지 않았고 설치하지 않음.
+  notSelected,
+
+  /// 판정 읽기 실패·서버 장애. 설치하지 않음. 비활성이 아님.
+  failed,
+}
+
+/// 서버가 공유를 거부했다고 확정하는 상태(그 밖의 미진입은 확인 못 함 쪽이다).
+const _headlessDeniedStates = {
+  'consent_required',
+  'revoke_pending',
+  'suspended',
+  'server_consent_required',
+};
+
+Future<HeadlessSharingOutcome> installSharingScopeForBackground({
+  required CommunityStore store,
+  required Future<GateState> Function() requireFreshSharing,
+  Future<String?> Function()? dbOwner,
+  Future<String?> Function()? sessionFingerprint,
+}) async {
+  // 1. 로컬만 본다. 여기서 막히면 서버에 묻지 않고 설치하지 않는다.
+  final bool mayQuery;
+  try {
+    mayQuery = await SharingStatusService(
+      priorConsentEvidence: () => sharingConsentEvidence(
+        store: store,
+        dbOwner: dbOwner ?? LocalDbService.dbOwner,
+        sessionFingerprint:
+            sessionFingerprint ??
+            CommunityAuthService.instance.sessionFingerprint,
+      ),
+    ).mayQueryServer();
+  } catch (_) {
+    return HeadlessSharingOutcome.failed;
+  }
+  if (!mayQuery) return HeadlessSharingOutcome.notSelected;
+  // 2. 서버 판정. 실패·장애는 비활성으로 추정하지 않는다.
+  late final GateState verdict;
+  try {
+    verdict = await requireFreshSharing();
+  } catch (_) {
+    return HeadlessSharingOutcome.failed;
+  }
+  // 3. 실제 service 설치. 첫 확인은 판정값을 그대로 쓴다.
+  var first = true;
+  await installSharingScope(
+    store: store,
+    requireFreshSharing: () async {
+      if (first) {
+        first = false;
+        return verdict;
+      }
+      return requireFreshSharing();
+    },
+    dbOwner: dbOwner,
+    sessionFingerprint: sessionFingerprint,
+  );
+  if (verdict.canEnter) return HeadlessSharingOutcome.installedActive;
+  if (_headlessDeniedStates.contains(verdict.state)) {
+    return HeadlessSharingOutcome.installedInactive;
+  }
+  return HeadlessSharingOutcome.failed;
+}
+
 /// 조립된 공유 상태(앱 전역). 설치 전 읽으면 실패로 닫는다(null을 성공으로 보지 않음).
 class SharingScope {
   SharingScope._();
