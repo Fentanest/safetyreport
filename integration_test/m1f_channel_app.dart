@@ -25,6 +25,8 @@ import 'package:safetyreport/services/background_login_check.dart';
 import 'package:safetyreport/services/bundled_sqlite.dart';
 import 'package:safetyreport/services/owned_control_disposal.dart';
 import 'package:safetyreport/services/retired_community_work.dart';
+import 'package:safetyreport/services/worker_finish.dart'
+    show readWorkerReady;
 
 class _Offline extends HttpOverrides {
   @override
@@ -46,11 +48,13 @@ Future<void> _trace(Map<String, Object?> data) async {
 }
 
 int _opens = 0;
+CommunityStore? _lastStore;
 Future<CommunityStore> _store() async {
   await BundledSqlite.initialize();
   final d = await _dir();
   _opens++;
-  return CommunityStore.open(path: '${d.path}/m1f-join-business.db');
+  _lastStore = await CommunityStore.open(path: '${d.path}/m1f-join-business.db');
+  return _lastStore!;
 }
 
 void _check(bool condition, String message) {
@@ -110,20 +114,10 @@ CampaignControlClient _client(_CountingInvoker counting, {OwnershipBroker? broke
   );
 }
 
-/// The real worker entrypoint. Production dispatch owns ready/bind/dispatch/
-/// finish; this probe only traces the outcome. Campaign wakes are retired, so
-/// a campaign payload here ends without control work (see retired path below).
-@pragma('vm:entry-point')
-Future<void> communityBackgroundMain() async {
-  WidgetsFlutterBinding.ensureInitialized();
-  HttpOverrides.global = _Offline();
-  try {
-    await runFixedCommunityBackground();
-    await _trace({'event': 'wake-done'});
-  } catch (e) {
-    await _trace({'event': 'wake-error', 'error': e.toString()});
-  }
-}
+/// The campaign headless wake is retired: native retires before any session
+/// (`retiredBeforeSession`), so no worker entrypoint is registered here.
+/// Worker completion is verified below through the sole production encoder
+/// (`sendWorkerFinish`) against the real channel.
 
 Future<List<Map<String, dynamic>>> _traces() async {
   final f = File('${(await _dir()).path}/m1f-join-trace.jsonl');
@@ -214,6 +208,33 @@ class _LoseOnceAfterReply {
   }
 }
 
+/// Real worker channel with observation only: every call is delegated to the
+/// actual native implementation. `finish` calls are counted and their packets
+/// recorded; an optional single post-reply loss exercises the encoder retry.
+class _WorkerChannel extends MethodChannel {
+  _WorkerChannel() : super('com.fentanest.mysafetyreport/community_work');
+  int finishCalls = 0;
+  final finishPackets = <Map<String, Object?>>[];
+  var loseFinishOnce = false;
+  @override
+  Future<T?> invokeMethod<T>(String method, [dynamic arguments]) async {
+    if (method == 'finish') {
+      finishCalls++;
+      finishPackets.add(Map<String, Object?>.from(arguments as Map));
+      final reply = await super.invokeMethod<T>(method, arguments);
+      if (loseFinishOnce) {
+        loseFinishOnce = false;
+        throw PlatformException(code: 'test_delivery_lost');
+      }
+      return reply;
+    }
+    return super.invokeMethod<T>(method, arguments);
+  }
+}
+
+/// Synthetic local fixture rows for the auth fence (owner/session/scope).
+/// This is app SQLite test data, not a product path and not native state:
+/// native state is created only by real bootstrap calls.
 Future<void> _prepareAuthRows(CommunityStore store, String db) async {
   await store.db.execute(AuthCommitFence.schema);
   await store.db.rawInsert(
@@ -348,6 +369,7 @@ Future<void> main() async {
             'SELECT count(*) n FROM join_auth_rows',
           )).single['n'] as int;
           final beforeCalls = counting.nativeCalls;
+          final window = counting.executes.length;
           AuthTicket? seen;
           await M1fAuthBusinessUnits(client: c, newId: controlV2NewNonce)
               .withUnit<void>(currentDb, (execution) async {
@@ -382,6 +404,16 @@ Future<void> main() async {
                 .isNotEmpty,
             'real actual end',
           );
+          for (final business in ['beginWrite', 'enterWrite', 'actualTxnEnd']) {
+            final nonces = {
+              for (final e in counting.executes.sublist(window))
+                if (e['business'] == business) e['nonce']!,
+            };
+            _check(
+              nonces.length == 1,
+              'one $business intent per owner (${nonces.length})',
+            );
+          }
           _check(broker.pendingCleanups.isEmpty, 'no pending cleanups');
           _check(c.transport.pendingCount == 0, 'transport settled');
         },
@@ -393,6 +425,7 @@ Future<void> main() async {
           final rowsBefore = (await store.db.rawQuery(
             'SELECT count(*) n FROM join_auth_rows',
           )).single['n'] as int;
+          final opensBefore = _opens;
           bindSharing(active: false);
           final deniedCalls = counting.nativeCalls;
           var bodies = 0;
@@ -436,6 +469,10 @@ Future<void> main() async {
                 )
                 .isEmpty,
             'no fresh permits for denied runs',
+          );
+          _check(
+            _opens == opensBefore,
+            'denied runs open zero stores',
           );
           _check(broker.pendingCleanups.isEmpty, 'no pending cleanups');
         },
@@ -481,17 +518,19 @@ Future<void> main() async {
           } catch (e) {
             firstError = e;
           }
-          _check(
-            firstError is StateError &&
-                firstError.toString().contains('delivery_lost_after_actual_native'),
-            'first attempt loses delivery only ($firstError)',
-          );
-          _check(lossy.attempts.length == 1, 'one lost execute staged');
-          _check(bodies == 1, 'body ran once before the loss');
+          // Clean the lane up however the attempt ended, so no residue can
+          // reach the next case; the error type is asserted afterwards.
           await faultBroker.retryPendingCleanups();
           _check(
             faultBroker.pendingCleanups.isEmpty,
             'retry confirms the intent',
+          );
+          _check(lossy.attempts.length == 1, 'one lost execute staged');
+          _check(bodies == 1, 'body ran once before the loss');
+          _check(
+            firstError is StateError &&
+                firstError.toString().contains('delivery_lost_after_actual_native'),
+            'first attempt loses delivery only ($firstError)',
           );
           final endExecutes = counting.executes
               .sublist(execBefore)
@@ -561,6 +600,8 @@ Future<void> main() async {
           );
           final workDone = Completer<void>();
           final started = Completer<String>();
+          final driverDone = Completer<void>();
+          Object? driverError;
           unawaited(
             executor
                 .withDriver<void>(
@@ -570,9 +611,14 @@ Future<void> main() async {
                     await workDone.future;
                   },
                 )
-                .then<void>((_) {}, onError: (Object e, StackTrace st) {
-                  if (!started.isCompleted) started.completeError(e, st);
-                }),
+                .then<void>(
+                  (_) => driverDone.complete(),
+                  onError: (Object e, StackTrace st) {
+                    if (!started.isCompleted) started.completeError(e, st);
+                    driverError = e;
+                    driverDone.complete();
+                  },
+                ),
           );
           final parent = await started.future.timeout(
             const Duration(seconds: 30),
@@ -599,15 +645,87 @@ Future<void> main() async {
           );
           _check(bodies == 0, 'malformed body zero');
           workDone.complete();
+          await driverDone.future.timeout(const Duration(seconds: 30));
+          _check(driverError == null, 'driver ends cleanly ($driverError)');
           final rowsAfter = (await store.db.rawQuery(
             'SELECT count(*) n FROM join_auth_rows',
           )).single['n'] as int;
           _check(rowsAfter == rowsBefore, 'malformed writes zero rows');
+          // The next product write must proceed on the same lane.
+          var followBodies = 0;
+          await M1fAuthBusinessUnits(client: c, newId: controlV2NewNonce)
+              .withUnit<void>(currentDb, (execution) async {
+                final ticket = await _capture(store, currentDb, execution);
+                final fence = AuthCommitFence(store: store, dbUuid: currentDb);
+                await fence.withAuthWrite(
+                  ticket: ticket,
+                  action: (tx, _) async {
+                    followBodies++;
+                    await tx.insert('join_auth_rows', {
+                      'k': 'after-malformed-${controlV2NewNonce()}',
+                    });
+                  },
+                );
+              });
+          _check(followBodies == 1, 'lane released after rejection');
           await _trace({
             'event': 'malformed-rejected',
             'grant': grant,
             'bodyCount': bodies,
           });
+        },
+      );
+      await test(
+        'invalid intent cancels through its consumer with zero replays',
+        () async {
+          bindSharing(active: true);
+          var cancelled = 0;
+          final bad = c.request(
+            method: 'reserveUnit',
+            payload: {
+              'dbUuid': currentDb,
+              'parentHandle': controlV2NewNonce(),
+              'unit': 'U-C.local',
+              'covered': true,
+            },
+            consumerOwner: controlV2NewNonce(),
+            consume: (_, _) => ControlConsumption.observed,
+            onCancelled: (_) {
+              cancelled++;
+            },
+          );
+          Object? error;
+          try {
+            await c.execute(bad);
+          } catch (e) {
+            error = e;
+          }
+          _check(error is ControlError, 'typed invalid rejected ($error)');
+          await _trace({
+            'event': 'invalid-rejected',
+            'code': (error as ControlError).code,
+          });
+          _check(
+            cancelled == 1 && bad.cancelled,
+            'original consumer cancels the rejection',
+          );
+          _check(
+            counting.executes
+                .where((e) => e['nonce'] == bad.nonce)
+                .length ==
+                1,
+            'rejected intent executed exactly once',
+          );
+          _check(c.transport.pendingCount == 0, 'lane settled');
+          var bodies = 0;
+          await ControlExecutor(control: c, newRequestId: controlV2NewNonce)
+              .withDriver<void>(
+                dbUuid: currentDb,
+                body: (_, _) async {
+                  bodies++;
+                },
+              );
+          _check(bodies == 1, 'next driver proceeds on the same lane');
         },
       );
       await test(
@@ -679,6 +797,7 @@ Future<void> main() async {
             'control recovery task is retired',
           );
           final before = counting.nativeCalls;
+          final opensBefore = _opens;
           _check(
             await runLegacyBackgroundTask('community-campaign-wake'),
             'retired task ends true',
@@ -686,6 +805,14 @@ Future<void> main() async {
           _check(
             counting.nativeCalls == before,
             'retired task makes zero native calls',
+          );
+          _check(
+            _opens == opensBefore,
+            'retired task opens zero stores',
+          );
+          _check(
+            c.transport.pendingCount == 0,
+            'retired task leaves zero reservations',
           );
           final plain = OwnershipBroker();
           var forbidden = 0;
@@ -727,13 +854,27 @@ Future<void> main() async {
         () async {
           bindSharing(active: true);
           final before = _opens;
-          registerM1fAuthProduct(openStore: _store);
-          _check(
-            AuthCommitFenceBindings.productBootstrap != null,
-            'default installation registered',
-          );
-          await AuthCommitFenceBindings.productBootstrap!();
+          final callsBeforeInstall = counting.nativeCalls;
+          var firstOpenCalls = -1;
+          AuthControlWiring.invoker = counting.call;
+          registerM1fAuthProduct(openStore: () async {
+            firstOpenCalls = counting.nativeCalls;
+            return _store();
+          });
+          try {
+            _check(
+              AuthCommitFenceBindings.productBootstrap != null,
+              'default installation registered',
+            );
+            await AuthCommitFenceBindings.productBootstrap!();
+          } finally {
+            AuthControlWiring.invoker = null;
+          }
           _check(_opens == before + 1, 'installation opens the store once');
+          _check(
+            firstOpenCalls > callsBeforeInstall,
+            'product open tracked before the actual store open',
+          );
           final st = await c.status();
           _check(st.code == 'Ready', 'still Ready ${st.code}');
           _check(
@@ -743,14 +884,164 @@ Future<void> main() async {
         },
       );
       await test(
+        'changed DB identity notifies one observation intent before any end',
+        () async {
+          bindSharing(active: true);
+          final store = await _store();
+          final rowsBefore = (await store.db.rawQuery(
+            'SELECT count(*) n FROM join_auth_rows',
+          )).single['n'] as int;
+          await store.setMeta('db_incarnation', controlV2NewNonce());
+          Object? error;
+          final window = counting.executes.length;
+          try {
+            await M1fAuthBusinessUnits(client: c, newId: controlV2NewNonce)
+                .withUnit<void>(currentDb, (execution) async {
+                  await _capture(store, currentDb, execution);
+                });
+            throw StateError('changed DB must not verify');
+          } catch (e) {
+            error = e;
+          } finally {
+            await store.setMeta('db_incarnation', currentDb);
+          }
+          _check(
+            error is AuthDbObservedMismatch,
+            'mismatch observed, never verified ($error)',
+          );
+          final observed = counting.executes
+              .sublist(window)
+              .where((e) => e['business'] == 'dbResetObserved')
+              .toList();
+          _check(
+            observed.length == 1,
+            'exactly one observation intent (${observed.length})',
+          );
+          _check(
+            observed.single['consumer']!.isNotEmpty,
+            'original consumer kept',
+          );
+          final rowsAfter = (await store.db.rawQuery(
+            'SELECT count(*) n FROM join_auth_rows',
+          )).single['n'] as int;
+          _check(rowsAfter == rowsBefore, 'mismatch writes zero rows');
+          var bodies = 0;
+          await M1fAuthBusinessUnits(client: c, newId: controlV2NewNonce)
+              .withUnit<void>(currentDb, (execution) async {
+                final ticket = await _capture(store, currentDb, execution);
+                final fence = AuthCommitFence(store: store, dbUuid: currentDb);
+                await fence.withAuthWrite(
+                  ticket: ticket,
+                  action: (tx, _) async {
+                    bodies++;
+                    await tx.insert('join_auth_rows', {
+                      'k': 'after-observed-${controlV2NewNonce()}',
+                    });
+                  },
+                );
+              });
+          _check(bodies == 1, 'lane released after observation');
+        },
+      );
+      await test(
+        'stage a driver handle for the post-restart rejection check',
+        () async {
+          bindSharing(active: true);
+          String? handle;
+          await ControlExecutor(control: c, newRequestId: controlV2NewNonce)
+              .withDriver<void>(
+                dbUuid: currentDb,
+                body: (fence, _) async {
+                  handle = fence.handle;
+                },
+              );
+          _check(handle != null && handle!.isNotEmpty, 'driver handle staged');
+          state['oldHandle'] = handle;
+        },
+      );
+      await test(
+        'worker owned finish closes the used scope after the actual end',
+        () async {
+          bindSharing(active: true);
+          final workerChannel = _WorkerChannel();
+          final ready = await readWorkerReady(workerChannel);
+          broker.observeWorkerReady(ready);
+          final binding = broker.nativeCompletionBinding;
+          _check(binding != null, 'native binding observed');
+          _check(binding!.hasControlScope, 'used scope is bound');
+          final session = broker.bindWorkerSession(WorkerMode.legacy)!;
+          try {
+            workerChannel.loseFinishOnce = true;
+            final result = await sendWorkerFinish(
+              workerChannel,
+              session,
+              const OwnedDispatchOutcome('executed'),
+              broker: broker,
+            );
+            _check(result == OwnedWorkerFinishState.sent, 'owned finish sent');
+            _check(session.finishSent, 'finish recorded on the session');
+            _check(
+              workerChannel.finishCalls == 2,
+              'lost reply retried once (${workerChannel.finishCalls})',
+            );
+            _check(
+              workerChannel.finishPackets.length == 2 &&
+                  jsonEncode(workerChannel.finishPackets[0]) ==
+                      jsonEncode(workerChannel.finishPackets[1]),
+              'same completion packet retried',
+            );
+            final again = await sendWorkerFinish(
+              workerChannel,
+              session,
+              const OwnedDispatchOutcome('executed'),
+              broker: broker,
+            );
+            _check(
+              again == OwnedWorkerFinishState.sent &&
+                  workerChannel.finishCalls == 2,
+              'late resend makes no new call',
+            );
+            final next = broker.bindWorkerSession(WorkerMode.legacy)!;
+            try {
+              final stale = await sendWorkerFinish(
+                workerChannel,
+                session,
+                const OwnedDispatchOutcome('executed'),
+                broker: broker,
+              );
+              _check(
+                stale == OwnedWorkerFinishState.observer &&
+                    workerChannel.finishCalls == 2,
+                'replaced session finishes nothing',
+              );
+            } finally {
+              broker.releaseWorkerSession(next);
+            }
+            _check(
+              _lastStore != null && !_lastStore!.db.isOpen,
+              'related store closed',
+            );
+            Object? sealedError;
+            try {
+              await c.status();
+            } catch (e) {
+              sealedError = e;
+            }
+            _check(
+              sealedError is ControlV2Wait,
+              'engine sealed after owned finish ($sealedError)',
+            );
+          } finally {
+            broker.releaseWorkerSession(session);
+          }
+        },
+      );
+      await test(
         'prepare persistent state for an actual process death',
         () async {
-          final st = await c.status();
           state.addAll({
             'stage': 'restart-ready',
-            'dbUuid': st.data['boundDbUuid'],
-            'ledgerEpoch': st.data['ledgerEpoch'],
-            'processEpoch': st.data['processEpoch'],
+            'dbUuid': currentDb,
             'beforePid': pid,
           });
           await stateFile.writeAsString(jsonEncode(state), flush: true);
@@ -763,6 +1054,13 @@ Future<void> main() async {
                 (e['state'] as Map?)?['dbUuid'] == state['dbUuid'],
             seconds: 5,
           );
+        },
+      );
+    } else {
+      await test(
+        'db-bound cases skipped for lack of binding',
+        () async {
+          throw StateError('bootstrap produced no boundDbUuid');
         },
       );
     }
@@ -788,6 +1086,40 @@ Future<void> main() async {
           'committed SQL survives (${rows.single['n']} vs ${state['authRows']})',
         );
         report['nativeStatus'] = st.data;
+      },
+    );
+    await test(
+      'old driver handle is rejected after the process change',
+      () async {
+        var cancelled = 0;
+        final retry = c.request(
+          method: 'reserveUnit',
+          payload: {
+            'dbUuid': state['dbUuid'],
+            'parentHandle': state['oldHandle'],
+            'unit': 'U-C.local',
+            'covered': true,
+          },
+          consumerOwner: controlV2NewNonce(),
+          consume: (_, _) => ControlConsumption.observed,
+          onCancelled: (_) {
+            cancelled++;
+          },
+        );
+        Object? error;
+        try {
+          await c.execute(retry);
+        } catch (e) {
+          error = e;
+        }
+        _check(error is ControlError, 'old handle rejected ($error)');
+        final code = (error as ControlError).code;
+        _check(
+          code == 'Foreign' || code == 'Stale',
+          'old epoch rejected as Foreign/Stale ($code)',
+        );
+        _check(cancelled == 1 && retry.cancelled, 'rejection cancels cleanly');
+        _check(c.transport.pendingCount == 0, 'no residue from rejection');
       },
     );
     await test(

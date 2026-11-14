@@ -62,11 +62,13 @@ try:
                 'authRowsPreserved':after_cases.get('actual process restart preserves ledger DB identity and business SQL') is True}
     (OUT/'continuity.json').write_text(json.dumps(continuity,indent=2))
     cases=before.get('cases',[])+after.get('cases',[])
+    EXPECTED=16
+    missing=[c for c in cases if not isinstance(c,dict) or 'passed' not in c]
     summary={'serial':a.serial,'package':PKG,'passed':sum(c['passed'] for c in cases),'failed':sum(not c['passed'] for c in cases),
-             'cases':cases,'continuity':continuity}
+             'cases':cases,'continuity':continuity,'expected':EXPECTED}
     (OUT/'summary.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2))
     print(json.dumps({'passed':summary['passed'],'failed':summary['failed'],'output':str(OUT)},ensure_ascii=False),flush=True)
-    if summary['failed'] or not all(continuity.values()):raise SystemExit(1)
+    if summary['failed'] or len(cases)!=EXPECTED or missing or not all(continuity.values()):raise SystemExit(1)
 except BaseException:
     (OUT/'last-report.json').write_text(json.dumps(report(),ensure_ascii=False,indent=2))
     (OUT/'trace.jsonl').write_text(private('files/m1f-join-trace.jsonl'))
