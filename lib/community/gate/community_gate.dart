@@ -153,13 +153,16 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         if (pendingReset != null || reason != null) {
           _localAllowed = false;
           _invalidated = true;
+          // 'logout'은 gate 계약에 없는 상태다. 세션이 끊긴 것이므로
+          // kakao_required로 알린다(기록은 _deactivate가 이미 남겼다).
+          final normalized = reason == 'logout' ? 'kakao_required' : reason!;
           final state = pendingReset != null
               ? 'revoke_pending'
-              : reason!.contains('consent') || reason.contains('revoke')
+              : normalized.contains('consent') || normalized.contains('revoke')
               ? 'consent_required'
-              : reason == 'needs_foreground'
+              : normalized == 'needs_foreground'
               ? 'verification_required'
-              : reason;
+              : normalized;
           // Preserve the actionable owner/quarantine reasons already shown by
           // this gate; the cross-isolate signal only tightens permission.
           if (_state.state != state || _state.canEnter) {
@@ -249,6 +252,17 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       return false;
     }
     if (canEnter) return true;
+    if (appMode == 'server') {
+      // Client(퇴역 모드): 기존 유예 판정을 그대로 쓴다.
+      if (!canBrowse) return false;
+      try {
+        return await _prepareLocalUse(
+          consentDenied: _state.state == 'consent_required',
+        );
+      } catch (_) {
+        return false;
+      }
+    }
     // 개인 사용은 로컬 판정(공식 계정·주인·DB 범위). 서버 동의·세션과 무관하다.
     try {
       return await refreshPersonal();
@@ -472,22 +486,33 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 공유를 위해 서버(206)를 물어도 되는가. 선택·과거 동의 기록이 없으면 false —
   /// 미선택 폰의 206 요청·공유 worker 예약·native 제어 시작을 막는다.
+  /// 현재 연결된 세션이 있으면 true다(연동했다는 증거 — 서버에 새로 만드는 것이
+  /// 아니라 지금 상태를 읽는다. 토큰이 없으면 읽지 않고 돌아온다).
+  /// 로컬 읽기가 실패하면 false로 닫는다(게이트 확인을 멈추지 않는다).
   Future<bool> mayQuerySharing() async {
-    final override = _mayQuerySharingOverride;
-    if (override != null) return override();
-    return SharingStatusService(
-      priorConsentEvidence: () => sharingConsentEvidence(
-        store: _store,
-        dbOwner: LocalDbService.dbOwner,
-        sessionFingerprint: () => _auth.sessionFingerprint(),
-      ),
-    ).mayQueryServer();
+    try {
+      final override = _mayQuerySharingOverride;
+      if (override != null) return await override();
+      if (sessionStatus() != 'none') return true;
+      return await SharingStatusService(
+        priorConsentEvidence: () => sharingConsentEvidence(
+          store: _store,
+          dbOwner: LocalDbService.dbOwner,
+          sessionFingerprint: () => _auth.sessionFingerprint(),
+        ),
+      ).mayQueryServer();
+    } catch (_) {
+      return false;
+    }
   }
 
   bool get canBrowse =>
       !UpdateRequirement.isLocked &&
       ClientNotice.current.value?['level'] != 'required' &&
-      (canEnter || _personalAllowed);
+      (canEnter ||
+          _personalAllowed ||
+          // Client(퇴역 모드): PC 자료는 서버 게이트+유예로만 본다. 기존 동작 유지.
+          (appMode == 'server' && _localAllowed));
   bool _localGraceExpired = false;
   bool get localGraceExpired => _localGraceExpired;
   bool get rateLimited => CloudAvailability.shared?.rateLimited ?? false;
@@ -1426,20 +1451,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       return _state;
     }
     if (_changingOfficialAccount) return _state;
-    // 개인 접근은 로컬 판정(네트워크 0). 공유를 선택하지 않은 폰은 서버 상태·
-    // 정책·진단을 묻지 않는다 — 206 요청·공유 worker 예약·native 제어 시작 금지.
+    // 개인 접근은 로컬 판정(네트워크 0). 서버 확인과 무관하게 항상 갱신한다.
     await refreshPersonal();
-    if (!await mayQuerySharing()) {
-      _invalidated = true;
-      _lastStatus = null;
-      _verifiedAt = null;
-      _notice = null;
-      _apply(const GateState(state: 'sharing_unselected', canEnter: false));
-      await _deactivate('sharing_unselected');
-      _checked = true;
-      _notifyIfChanged();
-      return _state;
-    }
     if (!silent) {
       _checking = true;
       _notifyIfChanged();
@@ -1473,6 +1486,19 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         final next = evaluateGate(config: config, session: session);
         _apply(next);
         await _deactivate('gate:${next.state}');
+        _checked = true;
+        _notifyIfChanged();
+        return _state;
+      }
+      // 공유를 선택하지 않은 폰은 서버 상태·정책·진단을 묻지 않는다 —
+      // 206 요청·공유 worker 예약·native 제어 시작 금지. 여기까지는 HTTP 0이다.
+      if (!await mayQuerySharing()) {
+        _invalidated = true;
+        _lastStatus = null;
+        _verifiedAt = null;
+        _notice = null;
+        _apply(const GateState(state: 'sharing_unselected', canEnter: false));
+        await _deactivate('sharing_unselected');
         _checked = true;
         _notifyIfChanged();
         return _state;
@@ -1666,7 +1692,12 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         status: status.toGateInput(),
         ageSeconds: 0,
       );
-      if (next.canEnter) _hardLocalBlock = null;
+      if (next.canEnter) {
+        _hardLocalBlock = null;
+        // 서버가 유효 동의를 확인했다 — "전에 유효 동의가 있었음"으로 기록한다.
+        // 세션이 끊겨도 서버 재확인 대상으로 남는다(전부 ok migration 아님).
+        unawaited(SharingScope.service?.markHadValidConsent());
+      }
       final account = await _auth.sessionFingerprint();
       final member = await _auth.sessionKakaoId();
       final prior = _store != null && account != null

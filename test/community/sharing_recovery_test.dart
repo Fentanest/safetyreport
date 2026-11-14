@@ -145,12 +145,15 @@ void main() {
     officialUsername: 'user1',
   );
 
-  Future<SharingRecoveryOutcome> doConfirm() => SharingRecovery.confirm(
+  Future<SharingRecoveryOutcome> doConfirm({
+    String member = 'fp-32hex',
+    String owner = '12345',
+  }) => SharingRecovery.confirm(
     gate: gate,
     store: store,
     officialUsername: 'user1',
     starter: starter,
-    sessionFingerprint: () async => 'fp-32hex',
+    sessionFingerprint: () async => member,
   );
 
   Future<void> seedConsentHistory() async {
@@ -280,6 +283,24 @@ void main() {
         sessionFingerprint: () async => 'fp-32hex',
       );
       expect(starts, isEmpty);
+    });
+
+    test('re-consent after revocation starts a new-grant job', () async {
+      // 옛 grant로 시작한 기록이 있어도 새 동의(새 grant)는 새 작업을 만든다.
+      // 옛 grant의 ACK·미전송을 새 허가로 재사용하지 않는다.
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(SharingRecovery.grantKey, 'grant-old');
+      gate.enter = true;
+      gate.cannedStatus = CommunityAccountStatus.parse(
+        statusJson(),
+      );
+      await seedConsentHistory();
+      final outcome = await doConfirm(member: '12345', owner: '12345');
+      expect(outcome, SharingRecoveryOutcome.started);
+      expect(starts, hasLength(1));
+      expect(starts.single.$1.consentGrantId, 'grant-1');
+      expect(starts.single.$1.consentGrantId, isNot('grant-old'));
+      expect(prefs.getString(SharingRecovery.grantKey), 'grant-1');
     });
   });
 

@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/consent_history.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
@@ -15,6 +16,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'fake_account.dart';
+import '../support/auth_protocol_adapter.dart';
 
 Future<void> _resetPersonalDb() async {
   await LocalDbService.closeDb();
@@ -94,8 +96,9 @@ void main() {
     await _configureOfficial();
     expect(await LocalDbService.adoptOwnerIfEmpty('12345'), 'ok');
     final g = gate();
+    // 세션 없음 → kakao_required(서버 상태 읽기 전). 어느 쪽도 206을 부르지 않는다.
     final state = await g.refreshNow();
-    expect(state.state, 'sharing_unselected');
+    expect(state.state, 'kakao_required');
     expect(state.canEnter, isFalse);
     expect(server.statusCalls, 0, reason: '미선택 폰의 206 요청 0');
     expect(g.personalAllowed, isTrue);
@@ -133,12 +136,53 @@ void main() {
     expect(server.statusCalls, greaterThan(0));
   });
 
+  test('legacy install with past selection may query the server', () async {
+    // v2.6.4 이하·owner 없는 기존 DB와 달리, 과거 선택이 입증된 설치는
+    // 서버 재확인으로 이어진다(전부 ok migration 없음).
+    installAuthProtocolAdapter();
+    addTearDown(clearAuthProtocolAdapter);
+    await _configureOfficial();
+    await LocalDbService.adoptOwnerIfEmpty('12345');
+    auth.setPhase(CommunityAccountPhase.connected);
+    auth.kakaoId = '12345';
+    await ConsentHistory(store).event(
+      'fp-32hex',
+      'ok',
+      'server-status',
+      status: {
+        'consent': {'state': 'active'},
+      },
+      grant: 'grant-1',
+    );
+    final g = gate();
+    final state = await g.refreshNow();
+    expect(state.canEnter, isTrue);
+    expect(server.statusCalls, greaterThan(0));
+    expect(await g.requireLocalAccess(), isTrue);
+  });
+
   test('fresh install with nothing configured queries nothing', () async {
     final g = gate();
     final state = await g.refreshNow();
-    expect(state.state, 'sharing_unselected');
+    // 세션·설정 없음 → kakao_required(서버 상태 읽기 전). 206 요청 0.
+    expect(state.state, 'kakao_required');
     expect(server.statusCalls, 0);
     expect(g.personalAllowed, isFalse);
     expect(g.canBrowse, isFalse);
+  });
+
+  test('mayQuerySharing is the 206 choke point', () async {
+    // 신선 설치: 묻지 않는다.
+    expect(await gate().mayQuerySharing(), isFalse);
+    // 선택: 묻는다.
+    var prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(AppPrefsKeys.sharingSelected, true);
+    expect(await gate().mayQuerySharing(), isTrue);
+    // 연결된 세션: 묻는다(기록이 없어도 현재 연결의 상태를 읽는다).
+    SharedPreferences.setMockInitialValues({});
+    auth.setPhase(CommunityAccountPhase.connected);
+    expect(await gate().mayQuerySharing(), isTrue);
+    // 과거 동의 기록 증거는 조립 단위 시험이 맡는다
+    // (sharing_assembly_test: recorded grant is evidence).
   });
 }
