@@ -48,13 +48,10 @@ void main() {
       final participation = SyncOperationAdmission.issueSqlParticipation();
       expect(participation, isNotNull);
       expect(participation!.isLive, isTrue);
-      final out = await SyncOperationAdmission.runSql(
-        participation,
-        (tx) async {
-          await tx.insert('meta', {'key': 'p1', 'value': 'v'});
-          return 'sql-ok';
-        },
-      );
+      final out = await participation.runSql(() async {
+        await store.db.insert('meta', {'key': 'p1', 'value': 'v'});
+        return 'sql-ok';
+      });
       expect(out, 'sql-ok');
       return 'done';
     });
@@ -84,10 +81,7 @@ void main() {
       await store.setMeta('access_denial_revision_v1', '7');
       await store.setMeta('access_explicit_denial_v1', 'consent_required');
       await expectLater(
-        SyncOperationAdmission.runSql(
-          participation!,
-          (tx) async => 'unreached',
-        ),
+        participation!.runSql(() async => 'unreached'),
         throwsA(
           isA<StateError>().having(
             (e) => e.message,
@@ -103,18 +97,41 @@ void main() {
         where: 'key=?',
         whereArgs: ['access_explicit_denial_v1'],
       );
-      final out = await SyncOperationAdmission.runSql(
-        participation,
-        (tx) async {
-          await tx.insert('meta', {'key': 'p2', 'value': 'v'});
-          return 'sql-ok-again';
-        },
-      );
+      final out = await participation.runSql(() async {
+        await store.db.insert('meta', {'key': 'p2', 'value': 'v'});
+        return 'sql-ok-again';
+      });
       expect(out, 'sql-ok-again');
       await SyncOperationAdmission.checkOwnership();
       return 'continued';
     });
     expect(result, 'continued');
+  });
+
+  test('requireInTx validates inside the caller transaction', () async {
+    await collect(() async {
+      final participation = SyncOperationAdmission.issueSqlParticipation()!;
+      await store.transaction((tx) async {
+        await participation.requireInTx(tx);
+        await tx.insert('meta', {'key': 'p4', 'value': 'v'});
+      });
+      expect(await store.meta('p4'), 'v');
+      await store.setMeta('access_denial_revision_v1', '9');
+      await store.transaction((tx) async {
+        await expectLater(
+          participation.requireInTx(tx),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              'sync_participation_scope_changed',
+            ),
+          ),
+        );
+      });
+      await store.setMeta('access_denial_revision_v1', '0');
+      return 'done';
+    });
   });
 
   test('ended collection rejects new participation', () async {
@@ -126,7 +143,7 @@ void main() {
     expect(held, isNotNull);
     expect(held!.isLive, isFalse);
     await expectLater(
-      SyncOperationAdmission.runSql(held!, (tx) async => 'unreached'),
+      held!.runSql(() async => 'unreached'),
       throwsA(
         isA<StateError>().having(
           (e) => e.message,
@@ -168,10 +185,10 @@ void main() {
       final participation = SyncOperationAdmission.issueSqlParticipation()!;
       final started = Completer<void>();
       unawaited(
-        SyncOperationAdmission.runSql(participation, (tx) async {
+        participation.runSql(() async {
           started.complete();
           await release.future;
-          await tx.insert('meta', {'key': 'p3', 'value': 'v'});
+          await store.db.insert('meta', {'key': 'p3', 'value': 'v'});
           sqlDone = true;
           return 'late-sql';
         }).then<void>((_) {}),

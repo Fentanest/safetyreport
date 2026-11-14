@@ -74,6 +74,73 @@ final class SyncSqlParticipation {
       identical(SyncOperationAdmission._owner, _owner) &&
       !_owner.lost &&
       !_owner.sealed;
+
+  /// 참가권의 짧은 SQL만 원 owner zone에서 실행한다. HTTP는 참가하지 않는다.
+  ///
+  /// 실행 전에 원 owner·lease·세대·revision·scope가 현재인지 확인하고, 짧은
+  /// 참가 Future를 등록한 뒤 CONTROL의 검증된 SQL만 실행한다. 현재 uploader의
+  /// AuthExecutionContext zone 값은 보존하고 원 sync-owner key만 교체한다.
+  /// 원 token으로 lease를 갱신·해제하거나 일반 수집을 시작할 권한은 없다.
+  /// 실패는 그대로 호출자에게 전달한다(공유 서버 거절을 개인 수집 취소로 바꾸지
+  /// 않는다 — owner.lost를 세우지 않는다).
+  /// 참가 callback은 SQL-only 계약이다. 임의 async body를 owner zone에 넣는
+  /// 공개 escape가 아니다 — CONTROL의 preflight/atomic 경로만 소비한다.
+  /// 무효(stale) 참가권은 다른 owner나 독립 입장으로 자동 fallback하지 않는다.
+  /// 모든 실패는 비동기로 전달한다(호출자는 await 자리에 try/catch를 둔다).
+  Future<T> runSql<T>(Future<T> Function() sqlOnly) {
+    final owner = _owner;
+    return Future(() => _runSqlAsync(owner, sqlOnly));
+  }
+
+  Future<T> _runSqlAsync<T>(
+    _SyncOwner owner,
+    Future<T> Function() sqlOnly,
+  ) async {
+    final store = owner.store;
+    if (store == null ||
+        !identical(SyncOperationAdmission._owner, owner) ||
+        owner.lost ||
+        owner.sealed ||
+        !owner.collectionZone) {
+      throw StateError('sync_participation_ended');
+    }
+    await SyncOperationAdmission._requireParticipationScope(owner, this, null);
+    // 여기부터 등록까지 await이 없다 — 같은 isolate에서 원자적이다.
+    // 봉쇄 뒤의 신규 참가는 막고, 이미 시작된 실행은 반드시 등록한다.
+    if (owner.sealed ||
+        owner.lost ||
+        !identical(SyncOperationAdmission._owner, owner)) {
+      throw StateError('sync_participation_ended');
+    }
+    late final Future<T> execution;
+    execution = runZoned(
+      sqlOnly,
+      zoneValues: {SyncOperationAdmission._ownerKey: owner},
+    );
+    final tracked = execution.then<void>((_) {});
+    owner.pendingSql.add(tracked);
+    try {
+      return await execution;
+    } finally {
+      owner.pendingSql.remove(tracked);
+    }
+  }
+
+  /// 원 DB·원 owner·취소·work_generation·접근거절 revision·공유 scope를 그 tx
+  /// 안에서 검증한다. 새 owner의 현재값으로 원 evidence를 바꾸지 않으며,
+  /// 실패해도 owner.lost를 세우지 않는다.
+  Future<void> requireInTx(Transaction tx) {
+    final owner = _owner;
+    if (!identical(SyncOperationAdmission._owner, owner) ||
+        owner.lost ||
+        !owner.collectionZone) {
+      throw StateError('sync_participation_ended');
+    }
+    if (SyncOperationAdmission.cancelled) {
+      throw StateError('sync_cancelled');
+    }
+    return SyncOperationAdmission._requireParticipationScope(owner, this, tx);
+  }
 }
 
 /// 개인 수집도 중단시키는 거부 사유(DB·local·안전신문고 계정·주인·버전 잠금).
