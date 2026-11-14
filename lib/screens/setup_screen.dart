@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../community/report/setup_progress_reporter.dart';
+import '../community/sharing/sharing_assembly.dart';
 import '../providers/report_provider.dart';
 import '../models/app_mode.dart';
 import '../services/app_prefs_keys.dart';
@@ -339,6 +340,22 @@ class _SetupScreenState extends State<SetupScreen> {
     }
   }
 
+  /// 설정 단계 보고(공식 로그인 시작·실패·성공). 공유 판정 문 뒤에만 둔다 —
+  /// 미선택 폰에서는 옛 206 세션(토큰)이 남아 있어도 206 요청 0(P2-4).
+  /// 판정을 읽지 못하면 보내지 않는다(false로 덮지 않음).
+  Future<void> _reportSetupStage(String stage, {String? reason}) async {
+    try {
+      if (!await SharingScope.mayQueryServer()) return;
+    } catch (_) {
+      return;
+    }
+    await SetupProgressReporter.report(
+      stage: stage,
+      reason: reason,
+      mode: 'standalone',
+    );
+  }
+
   /// 실제 안전신문고 로그인 한 번(토큰·암호 저장 포함). 성공·실패를 설정 단계 보고에 남긴다.
   /// 새 로그인 후보가 기존 설정과 섞이지 않게, 이어지는 주인 확인·설정 적용은
   /// 기존 credentialGeneration·계정 변경 보호 구간(`prepareStandaloneAccount`) 안에서
@@ -346,11 +363,9 @@ class _SetupScreenState extends State<SetupScreen> {
   Future<void> _doOfficialLogin(String username, String password) async {
     final loginOverride = SetupScreen.standaloneLoginOverride;
     // 설정 단계 보고(4-2): 공식 로그인 시작·실패(사유 코드)·성공. 아이디·비밀번호는 넣지 않는다.
+    // 공유 판정 문 뒤에만 보낸다(P2-4a).
     unawaited(
-      SetupProgressReporter.report(
-        stage: 'official_login_started',
-        mode: 'standalone',
-      ),
+      _reportSetupStage('official_login_started'),
     );
     try {
       if (loginOverride != null) {
@@ -360,19 +375,15 @@ class _SetupScreenState extends State<SetupScreen> {
       }
     } catch (e) {
       unawaited(
-        SetupProgressReporter.report(
-          stage: 'official_login_failed',
+        _reportSetupStage(
+          'official_login_failed',
           reason: officialLoginFailureReason(e),
-          mode: 'standalone',
         ),
       );
       rethrow;
     }
     unawaited(
-      SetupProgressReporter.report(
-        stage: 'official_login_ok',
-        mode: 'standalone',
-      ),
+      _reportSetupStage('official_login_ok'),
     );
   }
 

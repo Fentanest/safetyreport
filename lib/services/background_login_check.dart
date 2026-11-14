@@ -457,6 +457,18 @@ Future<bool> runCommunityUploadTask(
     if (!await SecureStorageMigration.isDone(prefs)) return true;
     final store = await (openStore ?? openCommunityStoreForBackground)();
     if (store == null) return false; // community.db 를 열지 못함 — 저장 전 실패
+    // 공유를 선택하지 않은 폰은 주기·자정·복구·재개·원본 보충·철회 재시도를
+    // 시작하지 않는다(206 요청 0, P2-4b). 진단·상태 확인과 같은 문이다.
+    // 읽기 실패(unknown)는 재시도 쪽으로 닫는다(false 반환 → deferred).
+    final bool mayQuery;
+    try {
+      mayQuery = await mayQuerySharingBackground(
+        openStore: () async => store,
+      );
+    } catch (_) {
+      return false;
+    }
+    if (!mayQuery) return true;
     if (task == communityMidnightTaskName) await registerMidnightTask(now: now);
     // M1f: 업로드용 gate·잠금·pause의 조기 반환과 **분리**해 먼저 한 번 slice를 시도한다.
     // 로컬 유닛(U-C.local·U-G: C0/C1/C5)은 이 입장만으로 실행되고, 네트워크 유닛(U-N·U-R·U-C.recv·
