@@ -20,14 +20,16 @@ class _OfficialAccountChange {
     if (SyncOperationAdmission.hasOwner) {
       throw DbBusyException(SyncOperationAdmission.busyMessage(null));
     }
-    // Retry a failed startup installation before admission/native protection.
-    // Installation must not wait for its own account-change unit to drain.
-    await AuthProductLifecycle.ensureInstalled();
-    // This compatibility/backfill lookup may do HTTP and persist a missing ID.
-    // It is deliberately BEFORE admission and every community transaction.
     // 대조 규칙은 [LocalDbService.requireLocalOwnerForChange]에 있다.
-    final (:kakao, :identity) =
+    // 로컬 주인(직접 번호 + 폰 DB 표식)이 기준이고, 206 세션은 있을 때만 대조한다.
+    final (:kakao, :identity, :localOnly) =
         await LocalDbService.requireLocalOwnerForChange();
+    if (!localOnly) {
+      // Retry a failed startup installation before admission/native protection.
+      // Installation must not wait for its own account-change unit to drain.
+      // 연동 안 한 폰의 로컬 변경은 native 설치에 묶지 않는다(206 요청 0).
+      await AuthProductLifecycle.ensureInstalled();
+    }
     final auth = CommunityAuthService.instance;
     final authState = auth.state.value;
     final authRevision = auth.accountIdentityRevision;
@@ -45,14 +47,18 @@ class _OfficialAccountChange {
 
     Future<void> refresh() async {
       memory();
-      if (await LocalDbService.accountChangeIdentity() != identity ||
+      if (await LocalDbService.currentChangeIdentity() != identity ||
           await LocalDbService.getDbPath() != path) {
         throw const AccountChangeFailure('identity_changed');
       }
       memory();
     }
 
-    final remote = await remoteResetRequired?.call() ?? false;
+    // 원격 binding 변경은 공유가 켜져 있을 때의 별도 의무다.
+    // 세션 없는 로컬 변경은 서버에 묻지 않고 끝까지 간다.
+    final remote = localOnly
+        ? false
+        : await remoteResetRequired?.call() ?? false;
     await refresh();
     final initialPending = await LocalDbService.getMeta(
       LocalDbService.officialChangePendingKey,
@@ -113,7 +119,7 @@ class _OfficialAccountChange {
           throw ForeignDatabaseException(LocalDbService.officialResetMessage);
         }
         await refresh();
-        if (releaseBinding == null) {
+        if (releaseBinding == null && !localOnly) {
           throw ForeignDatabaseException('계정 변경을 준비하지 못했어요.');
         }
         final prepared =
@@ -121,15 +127,8 @@ class _OfficialAccountChange {
               AccountChangePreparation?
             >(
               (guard) async {
-                final transitions = auth.sessionTransitions;
-                if (transitions == null) {
-                  throw const AuthFenceWait('transition_provider_unavailable');
-                }
-                return transitions.officialScope(
-                  guard,
-                  target,
-                  readSession: auth.externalAuthSession,
-                  effect: () => LocalDbService._withFileExclusive(() async {
+                Future<AccountChangePreparation?> runEffect() =>
+                    LocalDbService._withFileExclusive(() async {
                     try {
                       await guard.check();
                       final d = await LocalDbService.db;
@@ -190,7 +189,12 @@ class _OfficialAccountChange {
                     } finally {
                       await LocalDbService.closeDb();
                     }
-                  }),
+                    });
+                return _scopedEffect(
+                  localOnly: localOnly,
+                  guard: guard,
+                  digest: target,
+                  effect: runEffect,
                 );
               },
               null,
@@ -230,15 +234,8 @@ class _OfficialAccountChange {
 
       final result = await SyncOperationAdmission.runAccountChange<bool?>(
         (guard) async {
-          final transitions = auth.sessionTransitions;
-          if (transitions == null) {
-            throw const AuthFenceWait('transition_provider_unavailable');
-          }
-          return transitions.officialScope(
-            guard,
-            target,
-            readSession: auth.externalAuthSession,
-            effect: () => LocalDbService._withFileExclusive(() async {
+          Future<bool?> runEffect() =>
+              LocalDbService._withFileExclusive(() async {
               Database? openedForCleanup;
               try {
                 await guard.check();
@@ -365,14 +362,18 @@ class _OfficialAccountChange {
                   await guard.check();
                 }
                 if (phase['stage'] == 'prepared') {
-                  if (releaseBinding == null) {
+                  if (releaseBinding == null && !localOnly) {
                     throw ForeignDatabaseException('계정 변경이 끝났는지 다시 확인해 주세요.');
                   }
                   await guard.check();
-                  await releaseBinding(
-                    guard: guard,
-                  ); // HTTP/secure storage outside tx.
-                  await guard.check();
+                  if (!localOnly) {
+                    await releaseBinding!(
+                      guard: guard,
+                    ); // HTTP/secure storage outside tx.
+                    await guard.check();
+                  }
+                  // 로컬 모드에서는 원격 해제를 건너뛰고 단계를 넘긴다.
+                  // 서버 binding 갱신은 공유 쪽 별도 의무다.
                   phase = {
                     ...phase,
                     'stage': 'central_released',
@@ -500,7 +501,12 @@ class _OfficialAccountChange {
                 }
                 await LocalDbService.closeDb();
               }
-            }),
+              });
+          return _scopedEffect(
+            localOnly: localOnly,
+            guard: guard,
+            digest: target,
+            effect: runEffect,
           );
         },
         null,
@@ -519,6 +525,29 @@ class _OfficialAccountChange {
     } finally {
       await recoveryAttempt?.close();
     }
+  }
+
+  /// 세션 있을 때는 공유 officialScope를, 없으면 효과만 직접 실행한다.
+  /// 로컬 경로는 admission·파일 잠금·세대 검사를 그대로 쓰고, 206 세션 증명과
+  /// 원격 해제를 건너뛴다. 효과 본문은 호출부가 그대로 둔다.
+  static Future<T> _scopedEffect<T>({
+    required bool localOnly,
+    required AccountChangeGuard guard,
+    required String digest,
+    required Future<T> Function() effect,
+  }) {
+    if (localOnly) return effect();
+    final auth = CommunityAuthService.instance;
+    final transitions = auth.sessionTransitions;
+    if (transitions == null) {
+      throw const AuthFenceWait('transition_provider_unavailable');
+    }
+    return transitions.officialScope(
+      guard,
+      digest,
+      readSession: auth.externalAuthSession,
+      effect: effect,
+    );
   }
 
   static Future<String?> _readMeta(

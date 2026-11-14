@@ -7,6 +7,8 @@ import 'package:safetyreport/services/local_db_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../support/kakao_owner.dart';
+
 final throwsBusy = throwsA(isA<DbBusyException>());
 
 void main() {
@@ -56,8 +58,8 @@ void main() {
       final work = LocalDbService.runBackgroundWork(() => gate.future);
       final target = '${dir.path}/backup.db';
       await expectLater(LocalDbService.exportBackup(target), throwsBusy);
-      await expectLater(LocalDbService.replaceFromBackup(target), throwsBusy);
-      await expectLater(LocalDbService.importFromServerDb(target), throwsBusy);
+      await expectLater(restoreFreshDb(target), throwsBusy);
+      await expectLater(importFreshDb(target), throwsBusy);
       expect(File(target).existsSync(), isFalse);
       gate.complete();
       await work;

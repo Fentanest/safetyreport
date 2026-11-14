@@ -1,5 +1,6 @@
 import '../support/darwin_host_storage.dart';
 import '../support/auth_protocol_adapter.dart';
+import '../support/kakao_owner.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -79,6 +80,7 @@ void main() {
       );
       return kakao;
     };
+    await noteFreshVerifyForTest('910001');
     LocalDbService.accountChangeIdentity = () async {
       expect(
         AccountChangeGuard.current?.insideWriteForTest ?? false,
@@ -1062,7 +1064,7 @@ void main() {
       });
       final backup = '${dir.path}/import-completed-b.db';
       await LocalDbService.exportBackup(backup);
-      await LocalDbService.replaceFromBackup(backup);
+      await restoreFreshDb(backup);
       final importedDigest = await digest(await LocalDbService.db);
       final previous = (await phase())!;
       final provider = ReportProvider();

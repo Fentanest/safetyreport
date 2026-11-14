@@ -568,11 +568,38 @@ class LocalDbService {
   static const officialChangePhaseKey = 'official_account_change_phase_v1';
 
   /// Reads only local session identity. Tests may supply a synthetic identity.
+  /// 206 세션이 없으면 null이다(로컬 폴백은 하지 않는다 — 폴백은 게이트와
+  /// refresh가 명시적으로 한다).
   @visibleForTesting
   static Future<({String kakaoId, String fingerprint, String connectedAt})?>
   Function()
   accountChangeIdentity = () =>
       CommunityAuthService.instance.readAccountChangeIdentity();
+
+  /// 206 세션 없이 직접 확인만 있는 폰의 계정 변경 identity. 세션의
+  /// connected_at 같은 시각이 없으므로 계정 귀속 지문을 그대로 쓴다(형식은
+  /// 비어 있지 않은 문자열이기만 하면 되고, 파싱하지 않는다). 직접 확인이
+  /// 없으면 null이다.
+  static Future<({String kakaoId, String fingerprint, String connectedAt})?>
+  readLocalOwnerChangeIdentity() async {
+    final kakao = await currentKakaoId();
+    if (kakao == null || kakao.isEmpty) return null;
+    final fingerprint = crypto.sha256
+        .convert(utf8.encode('sr-local-owner|v1|$kakao'))
+        .toString()
+        .substring(0, 32);
+    return (
+      kakaoId: kakao,
+      fingerprint: fingerprint,
+      connectedAt: fingerprint,
+    );
+  }
+
+  /// 세션 identity(합성 포함, 없으면 로컬 폴백). 게이트와 refresh가
+  /// 같은 기준으로 비교한다.
+  static Future<({String kakaoId, String fingerprint, String connectedAt})?>
+  currentChangeIdentity() async =>
+      await accountChangeIdentity() ?? await readLocalOwnerChangeIdentity();
 
   static Future<bool> prepareOfficialAccountChange({
     Future<bool> Function()? confirmReset,
@@ -636,27 +663,40 @@ class LocalDbService {
   }
 
   /// 공식 계정 변경 진입 전 주인 대조. 시험용으로 분리한 게이트다.
-  /// v2.7.5 조건(identity·kakao 일치)을 그대로 두고 폰 DB 주인 표식 대조만
-  /// 더한다. 좁아질 뿐 넓어지지 않는다. 통과하면 직접 번호와 세션 identity를
-  /// 돌려준다. 거절은 모두 ForeignDatabaseException(카카오 확인 문구).
+  /// 로컬 주인(직접 확인 번호 + 폰 DB 표식)을 기준으로 하고, 206 세션
+  /// identity는 세션이 있을 때만 추가로 대조한다. 세션이 없어도 로컬 대조만으로
+  /// 통과하며 [localOnly]로 알린다. 세션 불일치·표식 불일치는 그대로 거절한다.
   @visibleForTesting
   static Future<
     ({
       String kakao,
       ({String kakaoId, String fingerprint, String connectedAt}) identity,
+      bool localOnly,
     })
   >
   requireLocalOwnerForChange() async {
     final kakao = await currentKakaoId();
-    final identity = await accountChangeIdentity();
-    final owner = await dbOwner();
-    if (identity == null ||
-        kakao == null ||
-        identity.kakaoId != kakao ||
-        (owner != null && owner != kakao)) {
+    if (kakao == null) {
       throw ForeignDatabaseException('카카오 계정을 확인하지 못했어요. 다시 로그인해 주세요.');
     }
-    return (kakao: kakao, identity: identity);
+    final owner = await dbOwner();
+    if (owner != null && owner != kakao) {
+      throw ForeignDatabaseException('카카오 계정을 확인하지 못했어요. 다시 로그인해 주세요.');
+    }
+    // 206 세션은 있을 때만 대조한다(합성 identity 포함). 없으면 로컬 대조만으로
+    // 통과하고 localOnly로 알린다.
+    final session = await accountChangeIdentity();
+    if (session != null) {
+      if (session.kakaoId != kakao) {
+        throw ForeignDatabaseException('카카오 계정을 확인하지 못했어요. 다시 로그인해 주세요.');
+      }
+      return (kakao: kakao, identity: session, localOnly: false);
+    }
+    final local = await readLocalOwnerChangeIdentity();
+    if (local == null) {
+      throw ForeignDatabaseException('카카오 계정을 확인하지 못했어요. 다시 로그인해 주세요.');
+    }
+    return (kakao: kakao, identity: local, localOnly: true);
   }
 
   /// 가져올 DB 파일의 주인 카카오 회원번호. 서버 DB 는 mysafety_sync_meta, 모바일 DB 는 sync_meta.
@@ -691,6 +731,28 @@ class LocalDbService {
     if (owner != current) {
       throw ForeignDatabaseException(
         '다른 카카오 계정의 DB는 가져올 수 없어요. 지금 로그인한 계정으로 만든 DB만 가져올 수 있어요.',
+      );
+    }
+    await _requireFreshVerify(owner, current);
+  }
+
+  /// 저장 번호만으로 통과하지 않는다. 직전 직접 확인의 일회용 티켓이
+  /// 지금 범위(계정·DB 교체마다 오르는 개정)와 같은지 대조한다.
+  /// 티켓이 없거나·다른 번호거나·개정이 바뀌었으면 거절한다(FLOW가 verify를
+  /// 부르지 않으면 진입 자체가 안 된다). 소모는 성공한 진입이 1회만 한다.
+  static Future<void> _requireFreshVerify(String owner, String current) async {
+    final ticket = await DirectKakaoOwner.instance.peekImportTicket();
+    final generation =
+        (await SharedPreferences.getInstance()).getInt(
+          'native_config_generation',
+        ) ??
+        0;
+    if (ticket == null ||
+        ticket.memberId != current ||
+        ticket.memberId != owner ||
+        ticket.generation != generation) {
+      throw ForeignDatabaseException(
+        '카카오 로그인을 확인하지 못해 DB를 가져올 수 없어요. 다시 로그인한 뒤 시도해 주세요.',
       );
     }
   }
@@ -5557,9 +5619,12 @@ class LocalDbService {
     requireProductionSource();
     _refuseDuringBackgroundWork('서버 DB 가져오기를');
     try {
-      return await _withFileExclusive(
+      final imported = await _withFileExclusive(
         () => _importFromServerDbLocked(serverDbPath),
       );
+      // 일회용 티켓 소모: 다음 가져오기·복원은 새 직접 확인이 필요.
+      await DirectKakaoOwner.instance.consumeImportTicket();
+      return imported;
     } finally {
       // 파일 잠금이 풀린 뒤 — 성공·실패 공통 종료에서 새 DB 의 최적화를 재판단한다.
       _notifyDatabaseReplaced();
@@ -5995,9 +6060,12 @@ class LocalDbService {
   static Future<void> replaceFromBackup(String backupDbPath) async {
     _refuseDuringBackgroundWork('백업 복원을');
     try {
-      return await _withFileExclusive(
+      await _withFileExclusive(
         () => _replaceFromBackupLocked(backupDbPath),
       );
+      // 일회용 티켓 소모: 다음 가져오기·복원은 새 직접 확인이 필요.
+      await DirectKakaoOwner.instance.consumeImportTicket();
+      return;
     } finally {
       // 파일 잠금이 풀린 뒤 — 성공·실패 공통 종료에서 새 DB 의 최적화를 재판단한다.
       _notifyDatabaseReplaced();

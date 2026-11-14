@@ -101,7 +101,7 @@ void main() {
           'ID': 'preserved',
           'category': 'traffic',
         });
-        expect(await LocalDbService.importFromServerDb(path), 2);
+        expect(await importFreshDb(path), 2);
         expect(
           (await (await LocalDbService.db).query(
             'reports',
@@ -120,6 +120,7 @@ void main() {
   });
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
+    await noteFreshVerifyForTest();
     await LocalDbService.closeDb();
     await deleteDatabase(await LocalDbService.getDbPath());
   });
@@ -168,7 +169,7 @@ void main() {
         }
         await source.close();
         await expectLater(
-          LocalDbService.importFromServerDb(path),
+          importFreshDb(path),
           throwsA(isA<FormatException>()),
         );
         expect((await _row('retained'))['신고명'], '원래 자료');
@@ -197,7 +198,7 @@ void main() {
         whereArgs: ['s1'],
       );
       await source.close();
-      expect(await LocalDbService.importFromServerDb(path), 2);
+      expect(await importFreshDb(path), 2);
       final row = await _row('s1');
       expect(row['신고명'], '001 한글\r\n줄바꿈');
       expect(row['담당자'], '');
@@ -214,7 +215,7 @@ void main() {
         watchlist: [],
         staleMetaWatchlist: 'SPP-1',
       );
-      await LocalDbService.importFromServerDb(path);
+      await importFreshDb(path);
       expect((await _row('s1'))['감시목록'], 'N');
       expect(await LocalDbService.getWatchlistNumbers(), isEmpty);
       expect(await LocalDbService.getMeta('watchlist'), '');
@@ -223,7 +224,7 @@ void main() {
 
   test('watch flag is derived from the server watchlist table', () async {
     final path = await _serverDb(dir, watchlist: ['SPP-2']);
-    await LocalDbService.importFromServerDb(path);
+    await importFreshDb(path);
     expect((await _row('s1'))['감시목록'], 'N');
     expect((await _row('s2'))['감시목록'], 'Y');
     expect(await LocalDbService.getWatchlistNumbers(), {'SPP-2'});
@@ -233,7 +234,7 @@ void main() {
     'values keep NULL and numeric columns get numbers or NULL (M-9, M-10)',
     () async {
       final path = await _serverDb(dir, watchlist: []);
-      await LocalDbService.importFromServerDb(path);
+      await importFreshDb(path);
       final row = await _row('s1');
       expect(row['synced_at'], isNull);
       expect(row['담당자'], isNull);
@@ -259,7 +260,7 @@ void main() {
       await source.close();
       final before = await (await LocalDbService.db).query('reports');
       await expectLater(
-        LocalDbService.importFromServerDb(path),
+        importFreshDb(path),
         throwsA(
           isA<FormatException>().having(
             (e) => e.message,
@@ -286,7 +287,7 @@ void main() {
       'saved_at': 1,
     });
     await source.close();
-    expect(await LocalDbService.importFromServerDb(path), 2);
+    expect(await importFreshDb(path), 2);
     expect(
       (await (await LocalDbService.db).query('reports')).map((r) => r['ID']),
       unorderedEquals(['s1', 's2']),
@@ -306,7 +307,7 @@ void main() {
     test(
       'server DB of schema $version is refused before replacing the DB',
       () async {
-        await LocalDbService.importFromServerDb(
+        await importFreshDb(
           await _serverDb(dir, watchlist: []),
         );
         final path = await _serverDb(dir, watchlist: []);
@@ -315,7 +316,7 @@ void main() {
         await db.update('mysafety_report', {'신고명': '바뀌면 안 됨'});
         await db.close();
         await expectLater(
-          LocalDbService.importFromServerDb(path),
+          importFreshDb(path),
           throwsA(
             isA<LegacyDatabaseException>().having(
               (e) => e.toString(),
@@ -389,7 +390,7 @@ void main() {
     final path = await _serverDb(dir, watchlist: []);
     await insertServerDetail(path, 's1');
     await insertServerDetail(path, 's2');
-    expect(await LocalDbService.importFromServerDb(path), 2);
+    expect(await importFreshDb(path), 2);
     expect(await pcCurrentMark(), isNotNull);
   });
 
@@ -403,7 +404,7 @@ void main() {
       if (s2FetchedAt != null) {
         await insertServerDetail(path, 's2', fetchedAt: s2FetchedAt);
       }
-      expect(await LocalDbService.importFromServerDb(path), 2);
+      expect(await importFreshDb(path), 2);
       expect(await pcCurrentMark(), isNull);
     });
   }
@@ -416,7 +417,7 @@ void main() {
       'value': '{"backup":"/app/data/backups/legacy_v0_x.db"}',
     });
     await source.close();
-    expect(await LocalDbService.importFromServerDb(path), 2);
+    expect(await importFreshDb(path), 2);
     expect(
       await (await LocalDbService.db).query(
         'sync_meta',
@@ -435,7 +436,7 @@ void main() {
       version: 6,
       withDetailRaw: false,
     );
-    expect(await LocalDbService.importFromServerDb(path), 2);
+    expect(await importFreshDb(path), 2);
     expect(
       (await (await LocalDbService.db).query(
         'reports',
@@ -451,7 +452,7 @@ void main() {
       's1': await insertServerDetail(path, 's1'),
       's2': await insertServerDetail(path, 's2'),
     };
-    expect(await LocalDbService.importFromServerDb(path), 2);
+    expect(await importFreshDb(path), 2);
     final db = await LocalDbService.db;
     for (final id in ['s1', 's2']) {
       final row =
@@ -493,7 +494,7 @@ void main() {
     );
     await source.close();
     await expectLater(
-      LocalDbService.importFromServerDb(path),
+      importFreshDb(path),
       throwsA(
         isA<UnknownColumnsException>().having(
           (e) => e.toString(),
@@ -518,7 +519,7 @@ void main() {
     });
     await db.close();
     await expectLater(
-      LocalDbService.importFromServerDb(path),
+      importFreshDb(path),
       throwsA(
         isA<FormatException>().having(
           (e) => e.toString(),
@@ -536,7 +537,7 @@ void main() {
       's1': await insertServerDetail(path, 's1'),
       's2': await insertServerDetail(path, 's2'),
     };
-    expect(await LocalDbService.importFromServerDb(path), 2);
+    expect(await importFreshDb(path), 2);
     final db = await LocalDbService.db;
     for (final id in ['s1', 's2']) {
       final row =
@@ -577,7 +578,7 @@ void main() {
     'unknown server column with a value refuses before replacing the DB (SOL-02)',
     () async {
       final first = await _serverDb(dir, watchlist: []);
-      await LocalDbService.importFromServerDb(first);
+      await importFreshDb(first);
       final path = await _serverDb(dir, watchlist: []);
       await alter(path, [
         'ALTER TABLE mysafety_report ADD COLUMN 미래열 TEXT',
@@ -585,7 +586,7 @@ void main() {
         "UPDATE mysafety_report SET 신고명 = '바뀌면 안 됨'",
       ]);
       await expectLater(
-        LocalDbService.importFromServerDb(path),
+        importFreshDb(path),
         throwsA(
           isA<UnknownColumnsException>().having(
             (e) => e.toString(),
@@ -605,7 +606,7 @@ void main() {
       await alter(path, [
         'ALTER TABLE mysafety_report ADD COLUMN 미래열 TEXT',
       ]);
-      expect(await LocalDbService.importFromServerDb(path), 2);
+      expect(await importFreshDb(path), 2);
     },
   );
 
@@ -616,7 +617,7 @@ void main() {
       // 사이드카 표는 없다) — 다른 TEXT 열과 같은 경로로 원본 그대로 복사된다.
       final path = await _serverDb(dir, watchlist: []);
       await alter(path, ["UPDATE mysafety_report SET entry_value = '' WHERE ID = 's1'"]);
-      await LocalDbService.importFromServerDb(path);
+      await importFreshDb(path);
       expect((await _row('s1'))['entry_value'], '');
       expect((await _row('s2'))['entry_value'], isNull);
 
@@ -624,7 +625,7 @@ void main() {
       await alter(filled, [
         "UPDATE mysafety_report SET entry_value = '자동차·교통위반-신호위반' WHERE ID = 's2'",
       ]);
-      await LocalDbService.importFromServerDb(filled);
+      await importFreshDb(filled);
       expect((await _row('s2'))['entry_value'], '자동차·교통위반-신호위반');
       expect((await _row('s1'))['entry_value'], isNull);
     },
@@ -635,7 +636,7 @@ void main() {
     () async {
       // 2026-10-11 전 구조(표 여러 개로 나뉜 병합 레이아웃)는 지금 가져오기가 더는 지원하지 않는다.
       // 구조를 읽기 전에 버전만으로 거절된다(같은 버전 백업만 받는다는 사용자 결정) — mysafety_report 가 없어도 상관없다.
-      await LocalDbService.importFromServerDb(
+      await importFreshDb(
         await _serverDb(dir, watchlist: []),
       );
       final path =
@@ -661,7 +662,7 @@ void main() {
       });
       await db.close();
       await expectLater(
-        LocalDbService.importFromServerDb(path),
+        importFreshDb(path),
         throwsA(
           isA<LegacyDatabaseException>().having(
             (e) => e.toString(),
@@ -690,7 +691,7 @@ void main() {
         if (f.uri.pathSegments.last.contains('.before_import.')) f.deleteSync();
       }
       final first = await _serverDb(dir, watchlist: []);
-      await LocalDbService.importFromServerDb(first);
+      await importFreshDb(first);
       expect(
         await LocalDbService.latestImportBackup(),
         isNull,
@@ -699,7 +700,7 @@ void main() {
       for (var i = 0; i < 4; i++) {
         final next = await _serverDb(dir, watchlist: []);
         await alter(next, ["UPDATE mysafety_report SET 신고명 = '가져오기 $i' WHERE ID='s1'"]);
-        await LocalDbService.importFromServerDb(next);
+        await importFreshDb(next);
         await Future<void>.delayed(const Duration(milliseconds: 5));
       }
       final latest = await LocalDbService.latestImportBackup();
@@ -743,14 +744,16 @@ void main() {
       );
       final a = await _serverDb(dir, watchlist: []);
       await alter(a, ["UPDATE mysafety_report SET 신고명 = 'A' WHERE ID='s1'"]);
-      await LocalDbService.importFromServerDb(a);
+      await importFreshDb(a);
       final b = await _serverDb(dir, watchlist: []);
       await alter(b, ["UPDATE mysafety_report SET 신고명 = 'B' WHERE ID='s1'"]);
-      await LocalDbService.importFromServerDb(b);
+      await importFreshDb(b);
       expect((await _row('s1'))['신고명'], 'B');
+      await noteFreshVerifyForTest();
       expect(await LocalDbService.revertToPreviousImport(), isTrue);
       expect((await _row('s1'))['신고명'], 'A');
       await Future<void>.delayed(const Duration(milliseconds: 5));
+      await noteFreshVerifyForTest();
       expect(
         await LocalDbService.revertToPreviousImport(),
         isTrue,

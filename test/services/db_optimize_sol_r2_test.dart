@@ -26,6 +26,8 @@ import 'package:safetyreport/widgets/maintenance_status_bar.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../support/kakao_owner.dart';
+
 Map<String, dynamic> envelopeFor(String id) => {
   'resultCode': '0000',
   'result': {
@@ -214,12 +216,12 @@ void main() {
       calls++;
     };
     await expectLater(
-      LocalDbService.replaceFromBackup('/nonexistent/sol_r2_backup.db'),
+      restoreFreshDb('/nonexistent/sol_r2_backup.db'),
       throwsA(anything),
     );
     expect(calls, 1);
     await expectLater(
-      LocalDbService.importFromServerDb('/nonexistent/sol_r2_server.db'),
+      importFreshDb('/nonexistent/sol_r2_server.db'),
       throwsA(anything),
     );
     expect(calls, 2);
@@ -245,6 +247,7 @@ void main() {
     });
     final ownerOfDb = LocalDbService.currentKakaoId;
     LocalDbService.currentKakaoId = () async => 'kakao-solr2';
+    await noteFreshVerifyForTest('kakao-solr2');
     try {
       await LocalDbService.setMeta(
         LocalDbService.kakaoMemberMetaKey,
@@ -261,7 +264,7 @@ void main() {
       };
       DbOptimize.captureForTest = fakeCapture();
       // 실제 복원 경로(성공).
-      await LocalDbService.replaceFromBackup(backupPath);
+      await restoreFreshDb(backupPath, 'kakao-solr2');
       expect(hookCalls, 1);
       // 재판단으로 최적화가 돌아 done 이 된다(네트워크 없이 저장된 원본만으로).
       await waitForCondition(

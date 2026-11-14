@@ -1,4 +1,5 @@
 import '../support/auth_protocol_adapter.dart';
+import '../support/kakao_owner.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -43,6 +44,7 @@ void main() {
     });
     FlutterSecureStorage.setMockInitialValues({});
     LocalDbService.currentKakaoId = () async => '910001';
+    await noteFreshVerifyForTest('910001');
     LocalDbService.accountChangeIdentity = () async {
       final id = await LocalDbService.currentKakaoId();
       return id == null
@@ -208,7 +210,7 @@ void main() {
           'ID': 'newer',
           'category': 'other',
         });
-        await LocalDbService.replaceFromBackup(file);
+        await restoreFreshDb(file);
         expect(await ids(), ['a-1']);
         expect(await store.localDatasetId(), isNot(dataset));
         expect(await store.activeContext(), isNull);
@@ -225,11 +227,11 @@ void main() {
         'ID': 'a-2',
         'category': 'other',
       });
-      await LocalDbService.replaceFromBackup(file);
+      await restoreFreshDb(file);
       expect(await ids(), ['a-1']);
       final before = await LocalDbService.latestImportBackup();
       expect(before, isNotNull);
-      await LocalDbService.replaceFromBackup(before!);
+      await restoreFreshDb(before!);
       expect(await ids(), containsAll(['a-1', 'a-2']));
     },
   );
@@ -240,7 +242,7 @@ void main() {
     LocalDbService.currentKakaoId = () async =>
         ++checks <= 2 ? '910001' : '910002';
     await expectLater(
-      LocalDbService.replaceFromBackup(file),
+      restoreFreshDb(file),
       throwsA(isA<ForeignDatabaseException>()),
     );
     expect(await ids(), ['a-1']);
@@ -612,6 +614,7 @@ void main() {
       expect(refused.status, PendingDbImportStatus.kept);
       // The root's onboarding precedes Setup. Model its successful reauthentication.
       LocalDbService.currentKakaoId = () async => '910001';
+      await noteFreshVerifyForTest('910001');
       expect(
         (await SharedPreferences.getInstance()).getString(
           AppPrefsKeys.standaloneUsername,

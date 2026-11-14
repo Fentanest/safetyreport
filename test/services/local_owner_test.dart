@@ -197,6 +197,29 @@ void main() {
     });
   });
 
+  group('import ticket', () {
+    test('verify mints a ticket bound to member and generation', () async {
+      final owner = DirectKakaoOwner(
+        backend: _FakeBackend(),
+        nativeAppKey: 'test-key',
+      );
+      expect(await DirectKakaoOwner.instance.peekImportTicket(), isNull);
+      expect(await owner.verify(), isA<LocalOwnerVerified>());
+      final ticket = await DirectKakaoOwner.instance.peekImportTicket();
+      expect(ticket, isNotNull);
+      expect(ticket!.memberId, '910001');
+      expect(ticket.nonce, isNotEmpty);
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        ticket.generation,
+        prefs.getInt('native_config_generation') ?? 0,
+      );
+      await DirectKakaoOwner.instance.consumeImportTicket();
+      expect(await DirectKakaoOwner.instance.peekImportTicket(), isNull);
+      await DirectKakaoOwner.instance.forgetForTest();
+    });
+  });
+
   group('sameLocalOwner', () {
     test('equal non-empty only', () {
       expect(sameLocalOwner('910001', '910001'), isTrue);

@@ -78,13 +78,38 @@ void main() {
     ),
   );
 
-  test('identity 없음 → 거절 (v2.7.5 동일)', () async {
+  test('identity 없음 + 직접 확인 있음 → 로컬로 통과 (세션 없는 폰)', () async {
     stub(kakao: '910001', identityKakao: null);
+    final checked = await LocalDbService.requireLocalOwnerForChange();
+    expect(checked.kakao, '910001');
+    expect(checked.localOnly, isTrue);
+    expect(checked.identity.kakaoId, '910001');
+    // 로컬 identity는 결정적이라 재시작·재개 비교가 안정적이다.
+    final again = await LocalDbService.requireLocalOwnerForChange();
+    expect(again.identity, checked.identity);
+  });
+
+  test('identity 없음 + 주인 표식 일치 → 로컬로 통과', () async {
+    stub(kakao: '910001', identityKakao: null);
+    await _setOwner('910001');
+    final checked = await LocalDbService.requireLocalOwnerForChange();
+    expect(checked.localOnly, isTrue);
+    expect(checked.identity.kakaoId, '910001');
+  });
+
+  test('identity 없음 + 주인 표식 다름 → 거절', () async {
+    stub(kakao: '910001', identityKakao: null);
+    await _setOwner('910002');
     await expectRefused();
   });
 
   test('kakao 확인 불가 → 거절 (v2.7.5 동일)', () async {
     stub(kakao: null, identityKakao: '910001');
+    await expectRefused();
+  });
+
+  test('kakao 확인 불가 + 세션 없음 → 거절', () async {
+    stub(kakao: null, identityKakao: null);
     await expectRefused();
   });
 
@@ -111,6 +136,7 @@ void main() {
     final checked = await LocalDbService.requireLocalOwnerForChange();
     expect(checked.kakao, '910001');
     expect(checked.identity.kakaoId, '910001');
+    expect(checked.localOnly, isFalse);
   });
 
   test('주인 없음 + 세션 일치 → 통과 (v2.7.5 동일, 뒤에서 기록)', () async {
@@ -118,5 +144,6 @@ void main() {
     expect(await LocalDbService.dbOwner(), isNull);
     final checked = await LocalDbService.requireLocalOwnerForChange();
     expect(checked.kakao, '910001');
+    expect(checked.localOnly, isFalse);
   });
 }

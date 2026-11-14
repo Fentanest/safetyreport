@@ -13,7 +13,9 @@ library;
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:kakao_flutter_sdk_user/kakao_flutter_sdk_user.dart'
@@ -92,6 +94,12 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
 
   static const prefsMemberIdKey = 'local_owner_kakao_member_id_v1';
 
+  /// 직전 직접 확인이 남긴 가져오기·복원 일회용 티켓. 확인 때 만들고
+  /// 진입 1회가 성공하면 지운다. FLOW가 만들거나 재사용할 수 없다.
+  static const prefsTicketKey = 'local_owner_import_ticket_v1';
+  static const prefsTicketOwnerKey = 'local_owner_import_ticket_owner_v1';
+  static const prefsTicketGenKey = 'local_owner_import_ticket_gen_v1';
+
   static final DirectKakaoOwner instance = DirectKakaoOwner();
 
   final DirectKakaoBackend _backend;
@@ -112,6 +120,46 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
     _memberId = memberId;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(prefsMemberIdKey, memberId);
+  }
+
+  /// 직전 직접 확인의 일회용 티켓(번호+개정+난수). 없으면 null.
+  /// 가져오기·복원 진입이 검증·소모한다.
+  Future<({String nonce, String memberId, int generation})?> peekImportTicket() async {
+    final prefs = await SharedPreferences.getInstance();
+    final nonce = prefs.getString(prefsTicketKey);
+    final memberId = prefs.getString(prefsTicketOwnerKey);
+    final generation = prefs.getInt(prefsTicketGenKey);
+    if (nonce == null ||
+        nonce.isEmpty ||
+        memberId == null ||
+        memberId.isEmpty ||
+        generation == null) {
+      return null;
+    }
+    return (nonce: nonce, memberId: memberId, generation: generation);
+  }
+
+  /// 가져오기·복원 1회가 성공하면 티켓을 소모한다. 다음 진입은 새 확인이 필요.
+  Future<void> consumeImportTicket() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(prefsTicketKey);
+    await prefs.remove(prefsTicketOwnerKey);
+    await prefs.remove(prefsTicketGenKey);
+  }
+
+  /// 확인 성공 때 일회용 티켓을 민다. 번호·개정·난수를 묶는다.
+  Future<void> _mintImportTicket(String memberId) async {
+    final prefs = await SharedPreferences.getInstance();
+    final random = Random.secure();
+    final nonce = crypto.sha256
+        .convert(List<int>.generate(32, (_) => random.nextInt(256)))
+        .toString();
+    await prefs.setString(prefsTicketKey, nonce);
+    await prefs.setString(prefsTicketOwnerKey, memberId);
+    await prefs.setInt(
+      prefsTicketGenKey,
+      prefs.getInt('native_config_generation') ?? 0,
+    );
   }
 
   @override
@@ -204,6 +252,8 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
       );
     }
     await _storeId(memberId);
+    // 가져오기·복원 1회분의 일회용 티켓을 민다. 번호·개정·난수를 묶는다.
+    await _mintImportTicket(memberId);
     return LocalOwnerVerified(memberId);
   }
 
@@ -216,6 +266,7 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
     _memberId = null;
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(prefsMemberIdKey);
+    await consumeImportTicket();
   }
 
   static bool _isCancel(PlatformException e) {

@@ -81,6 +81,7 @@ void main() {
 
   testWidgets('shows the revert only for a DB that has a pre-import copy, follows demo switches, and reverts', (tester) async {
     SharedPreferences.setMockInitialValues({});
+    await noteFreshVerifyForTest();
     // 실 DB: A 가져온 뒤 B 가져오기 → 직전 사본(A) 있음. 데모 DB: 사본 없음.
     await tester.runAsync(() async {
       await LocalDbService.closeDb();
@@ -90,9 +91,10 @@ void main() {
       final a = '${dir.path}/a.db', b = '${dir.path}/b.db';
       await _makeServerDb(a, 'A');
       await _makeServerDb(b, 'B');
-      await LocalDbService.importFromServerDb(a);
+      await importFreshDb(a);
       await Future<void>.delayed(const Duration(milliseconds: 5));
-      await LocalDbService.importFromServerDb(b);
+      await noteFreshVerifyForTest();
+      await importFreshDb(b);
     });
     final provider = _Provider();
     addTearDown(provider.dispose);
@@ -116,6 +118,8 @@ void main() {
     await tester.pump();
     expect(revertButton(), findsOneWidget);
 
+    // 되돌리기도 복원이라 일회용 티켓이 필요하다(가져오기 2회가 소모함).
+    await tester.runAsync(() => noteFreshVerifyForTest());
     await tester.ensureVisible(revertButton());
     await tester.tap(revertButton());
     await tester.pumpAndSettle();
