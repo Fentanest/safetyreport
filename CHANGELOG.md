@@ -1,3 +1,9 @@
+## 2026-11-15 — 개인 저장 경계·삭제 재파싱의 요구 대조
+
+- 공유 저장소가 사라졌을 때 원 grant 관측은 개인 저장 전에 실패하고, 미연동 개인 관측은 공유 저장소 없이 원문·신고를 저장한다는 D185/D212 경계를 실제 DB로 대조했다. 옛 무조건 개인 차단 기대는 reference에 보존했다.
+- 삭제된 공유 관측의 재파싱 시험은 같은 grant의 실제 앞선 정부 관측을 먼저 저장한다. 삭제 뒤 개인 답변은 갱신되지만 공유 journal 증가0·재공유0이라는 값은 유지한다. cached raw를 새 grant로 재라벨하지 않는다.
+- integration/reparse review/capture 의도/local draft53건 표준 concurrency2 통과·변경시험2파일 분석0. 제품 코드 변경0.
+
 ## 2026-11-15 — headless pump·전체 회전·대기 재개 시험의 공유 주입
 
 - headless collector fixture에 같은 isolate의 실제 SharingStatusService·로컬 원 grant·DB 세션을 주입해 SQL 참가·detached HTTP·개인 저장 진행·seal 뒤 late SQL0 요구를 실행했다. 미배선/미선택 builder·timer0도 유지한다.
