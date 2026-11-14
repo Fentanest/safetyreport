@@ -1,4 +1,4 @@
-// optlink-4.2 c5ec3cb1, 4.1 2e137089 and 4 3386e34d, R4/R6. Transport evidence only, never a recovery grant.
+// optlink-4.3 2414d5c8 (4.2 c5ec3cb1, 4.1 2e137089, 4 3386e34d), R4/R6. Transport evidence only, never a recovery grant.
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
@@ -14,6 +14,8 @@ import 'settlement.dart';
 import 'frozen_read_validation.dart';
 import 'metadata.dart' show compactV3Binding;
 import 'normal_observation.dart';
+import 'legacy_outbox.dart' show readLegacyOwnedMetadata;
+import 'client.dart' show V3Failure;
 import '../upload/share_upload_service.dart';
 
 /// NONE of these values approves native recovery. CONTROL must independently
@@ -122,6 +124,7 @@ final class RecoveryFrozenSnapshot {
     required this.remoteUnknownCount,
     required this.preservedInactiveCount,
     required this.observedStateRowCount,
+    required this.observedUseTraceRows,
     required Map<String, String> secureReferenceDigests,
   }) : secureReferenceDigests = Map.unmodifiable(secureReferenceDigests),
        _references = Map.unmodifiable(references),
@@ -139,6 +142,10 @@ final class RecoveryFrozenSnapshot {
   /// NOT empty/F0: completed tracking, heads, secure or legacy proof may remain.
   final int frozenRequestCount;
   final int remoteUnknownCount, preservedInactiveCount, observedStateRowCount;
+
+  /// Actual capture/scan/queue/classification rows: positive USE HISTORY, not
+  /// native-bound proof. Their unsigned progress values are outside F digest.
+  final int observedUseTraceRows;
   final Map<String, _Reference> _references;
   final List<_BodyAddress> _bodies;
   final Map<String, RecoveryFrozenSequenceBound> scopeSequenceBounds;
@@ -300,7 +307,7 @@ class _FrozenInspector {
   final issues = <RecoveryFrozenIssue>[];
   final roots = <String>{};
   final tables = <String>{};
-  int requests = 0, unknown = 0, inactive = 0, rowCount = 0;
+  int requests = 0, unknown = 0, inactive = 0, rowCount = 0, useRows = 0;
   bool statePresent = false;
   String authority = '';
   void issue(String code, [String? id]) =>
@@ -454,11 +461,11 @@ class _FrozenInspector {
     };
     for (final entry in predicates.entries) {
       if (!tables.contains(entry.key)) continue;
-      var after = 0;
+      int? after;
       while (true) {
         final page = await db.rawQuery(
-          'SELECT rowid rid FROM ${entry.key} WHERE (${entry.value}) AND rowid>? ORDER BY rowid LIMIT 20',
-          [after],
+          'SELECT rowid rid FROM ${entry.key} WHERE (${entry.value}) AND (? IS NULL OR rowid>?) ORDER BY rowid LIMIT 20',
+          [after, after],
         );
         if (page.isEmpty) break;
         for (final row in page) {
@@ -528,6 +535,118 @@ class _FrozenInspector {
         }
       }
       after = page.last['position'] as int;
+    }
+  }
+
+  Future<void> captureUseHistory() async {
+    // optlink-4.3: actual processing rows are positive even WITHOUT any signed
+    // request. Presence is separate from F: cursor/sweep progress may continue.
+    final fields = <String, List<String>>{
+      'v3_source_cursor': ['scope', 'after_id', 'upper_id', 'complete'],
+      'legacy_outbox_scan': [
+        'scope',
+        'cursor',
+        'upper_id',
+        'version',
+        'complete',
+        'sweep',
+      ],
+      'v3_source_queue': [
+        'scope',
+        'item_id',
+        'source_id',
+        'identity',
+        'source_state',
+        'delivery',
+      ],
+      'legacy_outbox_disposition': ['origin', 'decision', 'version', 'value'],
+    };
+    for (final entry in fields.entries) {
+      if (!tables.contains(entry.key)) continue;
+      final info = await db.rawQuery('PRAGMA table_info(${entry.key})');
+      if (!entry.value.every((key) => info.any((row) => row['name'] == key))) {
+        issue('unsupported_use_history_schema');
+        continue;
+      }
+      int? after;
+      while (true) {
+        final page = await db.rawQuery(
+          'SELECT rowid rid,* FROM ${entry.key} WHERE ? IS NULL OR rowid>? ORDER BY rowid LIMIT 20',
+          [after, after],
+        );
+        if (page.isEmpty) break;
+        for (final row in page) {
+          try {
+            bool text(String key) => row[key] is String;
+            if (entry.key == 'v3_source_cursor') {
+              if (!text('scope') ||
+                  (row['scope'] as String).isEmpty ||
+                  !text('after_id') ||
+                  !text('upper_id') ||
+                  ![0, 1].contains(row['complete'])) {
+                throw const FormatException('cursor');
+              }
+            } else if (entry.key == 'legacy_outbox_scan') {
+              if (!text('scope') ||
+                  !text('sweep') ||
+                  (row['sweep'] as String).isEmpty ||
+                  row['cursor'] is! int ||
+                  row['upper_id'] is! int ||
+                  row['version'] is! int ||
+                  (row['cursor'] as int) < 0 ||
+                  (row['upper_id'] as int) < 0 ||
+                  (row['version'] as int) < 1 ||
+                  ![0, 1].contains(row['complete'])) {
+                throw const FormatException('scan');
+              }
+            } else if (entry.key == 'v3_source_queue') {
+              if (![
+                    'scope',
+                    'item_id',
+                    'source_id',
+                    'identity',
+                    'source_state',
+                    'delivery',
+                  ].every(
+                    (key) => text(key) && (row[key] as String).isNotEmpty,
+                  ) ||
+                  ![
+                    'pending',
+                    'delivered',
+                    'superseded',
+                  ].contains(row['delivery']) ||
+                  ![
+                    'ready',
+                    'unavailable',
+                    ...v3FinalSourceStates,
+                  ].contains(row['source_state'])) {
+                throw const FormatException('queue');
+              }
+            } else {
+              final value = readLegacyOwnedMetadata(row['value']);
+              if (![
+                    'sealed',
+                    'waiting',
+                    'transferred',
+                    'closed_stored',
+                    'closed_unsent',
+                  ].contains(value['decision']) ||
+                  value['decision'] != row['decision'] ||
+                  value['version'] != row['version']) {
+                throw const FormatException('classification');
+              }
+            }
+            useRows++;
+          } on V3Failure {
+            issue('unsupported_use_history_format');
+          } on FormatException {
+            issue('use_history_invalid');
+          } on TypeError {
+            issue('use_history_invalid');
+          }
+        }
+        after = page.last['rid'] as int;
+      }
     }
   }
 
@@ -1020,6 +1139,7 @@ class _FrozenInspector {
     try {
       secureInventory();
       await authorityTuple();
+      await captureUseHistory();
       await retainedEvidenceInventory();
       statePresent = tables.contains('v3_client_state');
       if (statePresent) {
@@ -1135,7 +1255,9 @@ class _FrozenInspector {
         ? RecoveryFrozenDisposition.invalid
         : unknown > 0
         ? RecoveryFrozenDisposition.remoteUnknown
-        : refs.isEmpty && secure!._raw.values.every((v) => v == null)
+        : refs.isEmpty &&
+              useRows == 0 &&
+              secure!._raw.values.every((v) => v == null)
         ? RecoveryFrozenDisposition.empty
         : RecoveryFrozenDisposition.coherent;
     return RecoveryFrozenSnapshot._(
@@ -1158,6 +1280,7 @@ class _FrozenInspector {
       remoteUnknownCount: unknown,
       preservedInactiveCount: inactive,
       observedStateRowCount: rowCount,
+      observedUseTraceRows: useRows,
     );
   }
 }

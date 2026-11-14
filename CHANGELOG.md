@@ -1,3 +1,9 @@
+## 2026-11-15 — 4.3 사용 흔적과 frozen 검증 집합 분리
+
+- 계약 optlink-4.3 2414d5c8에 맞춰 실제 cursor·scan·queue·classification 행을 서명/ACK 없이도 사용 흔적으로 읽는다. observedUseTraceRows를 노출하고 이를 empty나 과거 native binding 증명으로 오해하지 않게 구분한다.
+- 개인 unsigned 진행값은 frozen digest에서 계속 제외하므로 cursor 증가가 원 frozen 재검증을 흔들지 않는다. 빈 schema/행 없음과 실제 진행 행을 별도 값으로 확인했다.
+- 새 계약 반례3건을 이전 HEAD에서 실패 고정한 뒤 관련56건 통과·분석0. 실제 흔적 읽기를 빼는 변이가 empty 오판으로 실패했다. H/proof/v1 전체 연결과 Native/OWNER의14 source 최종 조립은 계속한다.
+
 ## 2026-11-15 — H metadata 세 stage의 원 검증 추출
 
 - reservationsFor의 format·storage scope·item ID·reserved/event_bound/sealed_history 검사를 readLegacyHandoffMetadata로 추출했다. 정상 선택과 읽기 전용 검사가 같은 원 predicate를 사용하며 오류·반환·거절 순서는 유지한다.

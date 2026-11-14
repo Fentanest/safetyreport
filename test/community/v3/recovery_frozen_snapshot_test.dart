@@ -91,13 +91,7 @@ void main() {
       await db.execute(
         'CREATE TABLE v3_source_cursor(scope TEXT PRIMARY KEY,after_id TEXT,upper_id TEXT,complete INTEGER)',
       );
-      await db.insert('v3_source_cursor', {
-        'scope': 'personal',
-        'after_id': 'personal',
-        'upper_id': 'upper',
-        'complete': 0,
-      });
-      await db.insert('meta', {'key': 'next_revision', 'value': '91'});
+      await db.insert('meta', {'key': 'next_revision', 'value': '1'});
       final before = await bytes(), rows = await db.query('v3_client_state');
       final s = await inspect();
       expect(s.disposition, RecoveryFrozenDisposition.empty);
@@ -615,6 +609,93 @@ void main() {
       );
     },
   );
+  for (final table in ['v3_source_cursor', 'legacy_outbox_scan']) {
+    test(
+      '4.3 actual $table row is positive history while unsigned progress remains outside F digest',
+      () async {
+        if (table == 'v3_source_cursor') {
+          await V3SourceQueue(
+            db,
+            'actual-scope',
+            current: (_) async => true,
+          ).initialize();
+        } else {
+          await db.execute(
+            'CREATE TABLE legacy_outbox_scan(scope TEXT PRIMARY KEY,cursor INTEGER,upper_id INTEGER,version INTEGER,complete INTEGER,sweep TEXT)',
+          );
+        }
+        final empty = await inspect();
+        expect(empty.disposition, RecoveryFrozenDisposition.empty);
+        final row = table == 'v3_source_cursor'
+            ? {
+                'scope': 'actual-scope',
+                'after_id': '',
+                'upper_id': 'last',
+                'complete': 0,
+              }
+            : {
+                'scope': 'actual-scope',
+                'cursor': 0,
+                'upper_id': 9,
+                'version': 1,
+                'complete': 0,
+                'sweep': 'original-sweep',
+              };
+        await db.insert(table, row);
+        final history = await inspect();
+        expect(history.disposition, RecoveryFrozenDisposition.coherent);
+        expect(history.observedUseTraceRows, 1);
+        expect(history.frozenRequestCount, 0);
+        expect(history.frozenDigest, empty.frozenDigest);
+        await db.update(
+          table,
+          table == 'v3_source_cursor'
+              ? {'after_id': 'last', 'complete': 1}
+              : {'cursor': 9, 'version': 2, 'complete': 1},
+        );
+        expect(
+          await recheckRecoveryFrozenSnapshot(db, history),
+          RecoveryFrozenRecheck.unchanged,
+        );
+        expect(
+          (await inspect()).disposition,
+          RecoveryFrozenDisposition.coherent,
+        );
+      },
+    );
+  }
+  test(
+    '4.3 actual unsigned classification without origin or ACK is positive history',
+    () async {
+      await db.execute(
+        'CREATE TABLE legacy_outbox_disposition(id TEXT PRIMARY KEY,physical_id INTEGER,fingerprint TEXT,scan_scope TEXT,audience TEXT,origin TEXT,decision TEXT,version INTEGER,retry_ms INTEGER,value TEXT)',
+      );
+      final before = await inspect();
+      expect(before.disposition, RecoveryFrozenDisposition.empty);
+      await db.insert('legacy_outbox_disposition', {
+        'id': 'actual-row',
+        'physical_id': 1,
+        'fingerprint': 'original-fingerprint',
+        'scan_scope': 'actual-scope',
+        'origin': null,
+        'decision': 'sealed',
+        'version': 1,
+        'value': jsonEncode({
+          'format_version': 1,
+          'id': 'actual-row',
+          'physical_id': 1,
+          'decision': 'sealed',
+          'reason': 'origin_evidence_missing',
+          'version': 1,
+        }),
+      });
+      final result = await inspect();
+      expect(result.disposition, RecoveryFrozenDisposition.coherent);
+      expect(result.observedUseTraceRows, 1);
+      expect(result.frozenRequestCount, 0);
+      expect(result.frozenDigest, before.frozenDigest);
+    },
+  );
   for (final address in [('', ''), ('old-scope', '')]) {
     test(
       'malformed empty state address $address is invalid even below scan lower bound',
@@ -690,13 +771,20 @@ void main() {
     );
   }
   test(
-    'retained legacy proof on its own is preserved and unsupported, never empty; unsigned scan alone is not proof',
+    'retained legacy proof on its own is preserved and unsupported, never empty; unsigned scan remains positive use history without proving native binding',
     () async {
       await db.execute(
-        'CREATE TABLE legacy_outbox_scan(scope TEXT,cursor INTEGER)',
+        'CREATE TABLE legacy_outbox_scan(scope TEXT PRIMARY KEY,cursor INTEGER,upper_id INTEGER,version INTEGER,complete INTEGER,sweep TEXT)',
       );
-      await db.insert('legacy_outbox_scan', {'scope': 'old', 'cursor': 7});
-      expect((await inspect()).disposition, RecoveryFrozenDisposition.empty);
+      await db.insert('legacy_outbox_scan', {
+        'scope': 'old',
+        'cursor': 7,
+        'upper_id': 9,
+        'version': 1,
+        'complete': 0,
+        'sweep': 'original-sweep',
+      });
+      expect((await inspect()).disposition, RecoveryFrozenDisposition.coherent);
       await db.execute(
         'CREATE TABLE legacy_outbox_handoff(origin TEXT PRIMARY KEY,value TEXT)',
       );
