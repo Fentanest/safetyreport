@@ -1,7 +1,12 @@
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart'
+    show ValueListenable, ValueNotifier, visibleForTesting;
 import 'package:flutter/services.dart' show SystemNavigator;
 
 import 'local_db_service.dart';
+import 'owned_control_disposal.dart';
+
+/// What the app shows while it closes itself (ENGINE-ORPHAN 6). null = nothing to show.
+enum AppExitCleanup { cleaning, blocked }
 
 /// The app closing itself (first-screen back/X, update-required back, storage-recovery exit, main exit).
 /// Close the personal DB first and wait for the real close ACK, so the engine is not destroyed while its
@@ -29,7 +34,52 @@ class AppExit {
     }
   }
 
+  /// Plain on-screen text for [cleanup] (user-facing; no internal terms).
+  static const cleaningText = '정리하는 중이에요. 잠시만 기다려 주세요.';
+  static const blockedText = '정리를 마치지 못해 아직 앱을 닫지 않았어요. 잠시 뒤 다시 닫아 주세요.';
+
+  static final ValueNotifier<AppExitCleanup?> _cleanup = ValueNotifier(null);
+
+  /// Drives the "정리 중" display while the app closes itself.
+  static ValueListenable<AppExitCleanup?> get cleanup => _cleanup;
+
+  /// Waits for the original owned control cleanup of this engine and reports whether it ACTUALLY completed;
+  /// [onStage] receives each progress stage. Test seam; production uses the CONTROL operation (same broker →
+  /// same operation, `done` succeeds only on actual completion, blocked keeps it pending).
+  @visibleForTesting
+  static Future<bool> Function(void Function(OwnedControlDisposalStage) onStage)
+  ownedControlDisposal = _ownedControlDisposal;
+
+  static Future<bool> _ownedControlDisposal(
+    void Function(OwnedControlDisposalStage) onStage,
+  ) async {
+    final operation = beginOwnedControlDisposal();
+    void report() => onStage(operation.status.value.stage);
+    operation.status.addListener(report);
+    report();
+    try {
+      return (await operation.done).complete;
+    } finally {
+      operation.status.removeListener(report);
+    }
+  }
+
+  /// The engine is disposed only after the original owned control cleanup actually completed. While it
+  /// runs, [cleanup] says so; if it cannot finish, the app stays open (no time limit turns it into done).
+  /// The 3-second personal DB close below is NOT control completion.
   static Future<void> closeThenPop() async {
+    final complete = await ownedControlDisposal((stage) {
+      _cleanup.value = switch (stage) {
+        OwnedControlDisposalStage.complete => null,
+        OwnedControlDisposalStage.blocked => AppExitCleanup.blocked,
+        _ => AppExitCleanup.cleaning,
+      };
+    });
+    if (!complete) {
+      _cleanup.value = AppExitCleanup.blocked;
+      return;
+    }
+    _cleanup.value = null;
     await closeDatabaseBeforeExit();
     await pop();
   }
