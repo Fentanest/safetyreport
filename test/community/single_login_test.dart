@@ -13,6 +13,7 @@ import 'package:safetyreport/screens/community_onboarding_screen.dart';
 import 'package:safetyreport/screens/permission_screen.dart';
 import 'package:safetyreport/screens/setup_screen.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:safetyreport/services/pending_standalone_credentials.dart';
 import 'package:safetyreport/services/server_connection_service.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
@@ -90,6 +91,7 @@ void main() {
   late List<String> events;
   late _Provider provider;
   late _Gate gate;
+  late String? memoryOwner;
 
   setUp(() async {
     FlutterSecureStorage.setMockInitialValues({});
@@ -98,8 +100,20 @@ void main() {
     provider = _Provider(events);
     await provider.init();
     gate = _Gate();
+    memoryOwner = null;
     SetupScreen.standaloneLoginOverride = (u, p) async =>
         events.add('login:$u:$p');
+    // 주인 확인·기록은 메모리로: 실제 DB I/O는 account_owner_test가 맡는다.
+    SetupScreen.localOwnerOverride = FakeLocalOwnerIdentity(memberId: 'k1');
+    SetupScreen.ownerCheckOverride = (m) async =>
+        memoryOwner == null ? 'empty' : (memoryOwner == m ? 'ok' : 'mismatch');
+    SetupScreen.ownerAdoptOverride = (m) async {
+      if (memoryOwner == null) {
+        memoryOwner = m;
+        return 'ok';
+      }
+      return memoryOwner == m ? 'ok' : 'mismatch';
+    };
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
           const MethodChannel('com.fentanest.mysafetyreport/permissions'),
@@ -109,6 +123,9 @@ void main() {
 
   tearDown(() {
     SetupScreen.standaloneLoginOverride = null;
+    SetupScreen.localOwnerOverride = null;
+    SetupScreen.ownerCheckOverride = null;
+    SetupScreen.ownerAdoptOverride = null;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
           const MethodChannel('com.fentanest.mysafetyreport/permissions'),
@@ -144,13 +161,15 @@ void main() {
     tester.widget<FilledButton>(later).onPressed!();
   }
 
-  testWidgets('credentials typed once are used after gate and permissions', (
+  testWidgets('first screen logs in for real; activation still waits for gate', (
     tester,
   ) async {
     await firstLogin(tester);
+    // 새 순서: 첫 버튼에서 실제 공식 로그인 + 주인 확인까지 마친다. 설정 적용은
+    // 게이트·권한 뒤에 한 번만 실행된다.
+    expect(events, ['login:user:pw1']);
+    expect(memoryOwner, 'k1');
     expect(find.byType(CommunityOnboardingScreen), findsOneWidget);
-    expect(events, isEmpty, reason: '게이트 전에는 로그인·저장 없음');
-    expect((await SharedPreferences.getInstance()).getKeys(), isEmpty);
 
     await passGateAndPermissions(tester);
     await _settle(tester);
@@ -158,10 +177,7 @@ void main() {
     expect(events, [
       'login:user:pw1',
       'activate:user:01012345678:demo=false',
-    ], reason: '처음 입력한 값으로 로그인 경로가 정확히 한 번 실행된다');
-    // 비어 있는 두 번째 로그인 폼이 아니다.
-    expect(_text(tester, '아이디'), 'user');
-    expect(_text(tester, '비밀번호'), 'pw1');
+    ], reason: '처음 입력한 값으로 설정 적용이 정확히 한 번 실행된다');
   });
 
   testWidgets(
@@ -187,15 +203,22 @@ void main() {
     },
   );
 
-  testWidgets('failure shows the form prefilled with the error', (
+  testWidgets('first-screen failure keeps the form prefilled with the error', (
     tester,
   ) async {
     SetupScreen.standaloneLoginOverride = (u, p) async {
       events.add('login:$u:$p');
       throw Exception('비밀번호가 올바르지 않습니다');
     };
-    await firstLogin(tester, pw: 'wrong');
-    await passGateAndPermissions(tester);
+    await tester.pumpWidget(_app(provider, gate));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, '아이디'), 'user');
+    await tester.enterText(find.widgetWithText(TextField, '비밀번호'), 'wrong');
+    await tester.enterText(
+      find.widgetWithText(TextField, '휴대폰번호'),
+      '010-1234-5678',
+    );
+    await tester.tap(find.text('로그인'));
     await _settle(tester);
 
     expect(events, ['login:user:wrong']);
@@ -210,7 +233,7 @@ void main() {
       isTrue,
     );
 
-    // 고쳐서 한 번 제출하면 성공한다. 이전 값은 다시 자동 실행되지 않는다.
+    // 고쳐서 한 번 제출하면 성공한다. 공식 로그인은 바뀐 값으로 한 번 더 돈다.
     SetupScreen.standaloneLoginOverride = (u, p) async =>
         events.add('login:$u:$p');
     await tester.enterText(find.widgetWithText(TextField, '비밀번호'), 'right');
@@ -219,11 +242,14 @@ void main() {
     expect(events, [
       'login:user:wrong',
       'login:user:right',
-      'activate:user:01012345678:demo=false',
     ]);
+    expect(find.byType(CommunityOnboardingScreen), findsOneWidget);
+    await passGateAndPermissions(tester);
+    await _settle(tester);
+    expect(events.last, 'activate:user:01012345678:demo=false');
   });
 
-  testWidgets('going back to the login screen drops the carried credentials', (
+  testWidgets('going back drops the verified carry and re-logs in', (
     tester,
   ) async {
     await firstLogin(tester);
@@ -237,6 +263,7 @@ void main() {
         )
         .onPressed!();
     await tester.pumpAndSettle();
+    // 돌아가면 입력이 비어 있다 — 확인된 메모리 자격을 다시 쓰지 않는다.
     expect(find.text('Demo 보기'), findsOneWidget);
     expect(_text(tester, '아이디'), isEmpty);
     await tester.enterText(find.widgetWithText(TextField, '아이디'), 'other');
@@ -246,11 +273,12 @@ void main() {
       '01099998888',
     );
     await tester.tap(find.text('로그인'));
-    await tester.pumpAndSettle();
+    await _settle(tester);
+    // 돌아가면 메모리 자격이 비어 있어 다시 로그인한다.
+    expect(events, ['login:user:pw1', 'login:other:pw2']);
     await passGateAndPermissions(tester);
     await _settle(tester);
-    expect(events.first, 'login:other:pw2');
-    expect(events.where((e) => e.startsWith('login:')).length, 1);
+    expect(events.last, 'activate:other:01099998888:demo=false');
   });
 
   testWidgets('incomplete first login is rejected before the gate', (
