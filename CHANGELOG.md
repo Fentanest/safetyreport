@@ -1,3 +1,8 @@
+## 2026-11-14 — 제어 v2 proof 신뢰 경계 계약
+
+- native 발급 operation UUID/consumer 결합, 별도 product-body start/suppress CAS, scope seal·authoritative 관측 receipt를 계약에 고정했다. caller의 NotRun bool/closeRoot 상태 문자열만으로 종료를 승인하지 않는다.
+- Android/iOS storage manager 읽기 hook·관측 bridge 소유를 Dart/storage 담당으로 고정하고 native 소비 API·등록 순서·proof 위조/경합/정상 root 회수 golden 20~26을 추가했다. 실제 bridge/CAS 구현은 각 담당자의 후속 작업이다.
+
 ## 2026-11-14 — 원장 용량 로컬 진단 DTO
 
 - 원장 표·live/terminal/pinned/reclaimable·엔진 종류별 누적 수·한도 원인·최초 관측 시각의 고정 타입/허용 필드를 추가했다. 없는 native 값은 0으로 채우지 않는다.
