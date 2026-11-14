@@ -1,0 +1,270 @@
+// HOTFIX-276 T1/T2/T10: real file databases and production stored-raw loader.
+// No government/server/device access. Only HTTP/signing is deterministic.
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:safetyreport/community/capture/community_capture.dart';
+import 'package:safetyreport/community/capture/raw_capture_source.dart';
+import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/v3/app_runtime.dart';
+import 'package:safetyreport/community/v3/source_queue.dart';
+import 'package:safetyreport/community/v3/persistence.dart';
+import 'package:safetyreport/community/v3/upload.dart';
+import 'package:safetyreport/community/upload/community_uploader.dart';
+import 'package:safetyreport/models/app_mode.dart';
+import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/raw_detail.dart';
+import '../uploader_test.dart' as legacy;
+import 'upload_test.dart' as wire;
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory dir;
+  late CommunityStore store;
+  late Database personal;
+  late V3SourceQueue queue;
+  late SqlV3State state;
+  late Map<String, Object?> ctx;
+  const owner = '33333333-3333-4333-8333-333333333333';
+  const local = 'fresh-local';
+  final clock = DateTime.utc(2026, 10, 28);
+  String id(int n) => n.toString().padLeft(4, '0');
+
+  setUp(() async {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+    SharedPreferences.setMockInitialValues({});
+    await LocalDbService.closeDb();
+    dir = await Directory.systemTemp.createTemp('fresh-capture-');
+    await databaseFactory.setDatabasesPath(dir.path);
+    personal = await LocalDbService.db;
+    store = await CommunityStore.open(
+      path: '${dir.path}/community.db',
+      factory: databaseFactoryFfi,
+    );
+    ctx = {
+      'contributor_fingerprint': 'fp1',
+      'dataset_key': 'a' * 64,
+      'connection_id': '55555555-5555-4555-8555-555555555555',
+      'consent_grant_id': '66666666-6666-4666-8666-666666666666',
+      'writer_epoch': 7,
+      'policy_version': 'test',
+    };
+    await store.setMeta('local_dataset_id', local);
+    await store.setContext(ctx);
+    await store.acquireLease(
+      'upload',
+      'test-lease',
+      const Duration(minutes: 5),
+    );
+    await store.setMeta(
+      'ingest_status',
+      jsonEncode({
+        'consent': {'state': 'active', 'policy_version': 'test'},
+        'ingest': {
+          'contracts': [2],
+          'raw_policy_version': 'test',
+        },
+      }),
+    );
+    queue = V3SourceQueue(
+      store.db,
+      '$owner/${ctx['dataset_key']}/$local',
+      current: v3QueueFence(store: store, local: local, context: ctx),
+    );
+    await queue.initialize();
+    state = SqlV3State(
+      store.db,
+      v3StateScope(owner: owner, dataset: ctx['dataset_key'], local: local),
+    );
+    await state.initialize();
+  });
+  tearDown(() async {
+    await LocalDbService.closeDb();
+    await CommunityStore.closeForTest(store.path);
+    await dir.delete(recursive: true);
+  });
+  Future<void> raw(int n, {String text = 'old'}) async {
+    final prepared = prepareRawDetail({
+      'result': {'C_NO': id(n), 'text': text},
+    });
+    await personal.insert('report_detail_raw', {
+      'ID': id(n),
+      'raw_zlib': compressRawDetail(prepared.canonical),
+      'raw_sha256': prepared.sha256,
+      'raw_size': prepared.canonical.length,
+      'fetched_at': clock.toIso8601String(),
+      'source': 'crawl',
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<void> seed(int count) async {
+    final batch = personal.batch();
+    for (var n = 1; n <= count; n++) {
+      batch.insert('reports', {'ID': id(n)});
+    }
+    await batch.commit(noResult: true);
+    for (var n = 1; n <= count; n++) {
+      await raw(n);
+    }
+  }
+
+  V3StoredSource source() =>
+      V3StoredSource(db: personal, current: () async => true, now: () => clock);
+  Future<V3OutboxDrain> collect() =>
+      collectV3OutboxInputs(source: source(), queue: queue, now: () => clock);
+  Future<void> fresh(int n) async {
+    await raw(n, text: 'new-$n');
+    final saved = (await loadStoredRawSnapshot(id(n))).snapshot!;
+    final cap = await capture(
+      legacy.adapter('처리완료'),
+      sourceReportId: id(n),
+      trigger: 'sync',
+      store: store,
+      scope: await UploadScope.read(projectNamespace: legacy.kNs, store: store),
+      rawDetailSnapshot: saved,
+      now: clock,
+    );
+    expect(cap.eventId, isNotNull);
+    await markPersonalSave(cap.eventId, true, store: store);
+  }
+
+  Future<wire.Api> send(V3OutboxDrain drain) async {
+    final api = wire.Api();
+    final result =
+        await V3Upload(
+          state: state,
+          api: api,
+          runId: () async => "11111111-1111-4111-8111-111111111111",
+          session: () async => wire.issued(),
+          sequence: (_) async => 1,
+          sign: (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
+          current: () async => true,
+          now: () => clock,
+        ).run(
+          inputs: drain.inputs,
+          observations: drain.observations,
+          accountId: owner,
+          version: '2.7.5',
+          trigger: 'sync',
+          datasetKey: ctx['dataset_key'] as String,
+          binding: {
+            for (final k in [
+              'connection_id',
+              'consent_grant_id',
+              'writer_epoch',
+            ])
+              k: ctx[k],
+          },
+        );
+    await queue.acknowledgeSettlements(result.settlements, state: state);
+    return api;
+  }
+
+  test(
+    'T1: 41st changed raw is reached without resetting an unfinished pass',
+    () async {
+      await seed(41);
+      for (var page = 0; page < 3; page++) {
+        await queue.captureNext(source());
+        await queue.acknowledge(
+          (await queue.pending()).map((r) => r['item_id'] as String),
+        );
+      }
+      await raw(41, text: 'changed-at-tail');
+      await store.db.update('v3_source_cursor', {
+        'after_id': id(20),
+        'complete': 0,
+      });
+      final cursors = <String>[];
+      final seen = <String>{};
+      for (var run = 0; run < 10; run++) {
+        final drain = await collect();
+        cursors.add(
+          (await store.db.query('v3_source_cursor')).single['after_id']
+              as String,
+        );
+        seen.addAll(drain.inputs.map((i) => i['source_report_id'] as String));
+        await queue.acknowledge(drain.deliveredIds);
+      }
+      // v2.7.5 fixed point: ten runs all end at 0020, never reaching 0041.
+      // The repeatable reset transition, rather than ten samples alone, explains starvation.
+      // ignore: avoid_print
+      print('T1 cursor trace=$cursors source41=${seen.contains(id(41))}');
+      expect(seen, contains(id(41)));
+    },
+  );
+
+  for (final after in ['', '1600', '3240']) {
+    test('T2: four saved changes precede history (cursor=$after)', () async {
+      await seed(3240);
+      await queue.captureNext(source()); // twenty historical pending rows
+      await store.db.update('v3_source_cursor', {
+        'after_id': after,
+        'complete': after == '3240' ? 1 : 0,
+      });
+      for (var n = 3237; n <= 3240; n++) {
+        await fresh(n);
+      }
+      final drain = await collect();
+      final expected = [for (var n = 3240; n >= 3237; n--) id(n)];
+      expect(drain.inputs.take(4).map((i) => i['source_report_id']), expected);
+      final api = await send(drain);
+      expect(
+        api.sent
+            .take(4)
+            .map(
+              (b) => ((b['events'] as List).single as Map)['source_report_id'],
+            ),
+        expected,
+      );
+      for (final b in api.sent.take(4)) {
+        final e = (b['events'] as List).single as Map;
+        final raw =
+            (await loadStoredRawSnapshot(
+                  e['source_report_id'] as String,
+                )).snapshot!['raw']
+                as Map;
+        expect((e['raw'] as Map)['sha256'], raw['sha256']);
+      }
+    });
+  }
+
+  test(
+    'T10: an empty last run cannot erase four durable saved obligations',
+    () async {
+      await seed(4);
+      for (var n = 1; n <= 4; n++) {
+        await fresh(n);
+      }
+      await store.setMeta(
+        'v3_status:fp1',
+        jsonEncode({
+          'context': ctx,
+          'counts': {
+            'sent': 0,
+            'acked': 0,
+            'waiting': 0,
+            'published': 0,
+            'blocked': 0,
+          },
+        }),
+      );
+      final uploader = CommunityUploader(
+        gate: legacy.FakeGate(),
+        tokens: legacy.FakeTokens(),
+        appMode: () async => AppMode.standalone,
+        supabaseUrl: 'https://example.supabase.co',
+        publishableKey: 'test',
+        clientVersion: '2.7.5',
+        openStore: () async => store,
+      );
+      final status = await uploader.uploadStatus();
+      expect(status.pending, 4);
+    },
+  );
+}
