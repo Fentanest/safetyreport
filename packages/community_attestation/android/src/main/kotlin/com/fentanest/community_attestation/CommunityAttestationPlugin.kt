@@ -74,7 +74,7 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
             }
             return
         }
-        if (call.method !in setOf("key", "sign", "token", "nextSequence", "deviceInfo", "scheduleSpike", "verify", "spikeStatus", "persistSpikeToken", "loadSpikeState", "saveSpikeState", "scheduleWork", "cancelWork", "workStatus", "authLockAcquire", "authLockRelease", "authLockSessionAcquire", "authLockSessionRelease", "ownershipPublicationAcquire", "ownershipPublicationRelease") && call.method !in logMethods) {
+        if (call.method !in setOf("key", "sign", "token", "nextSequence", "deviceInfo", "scheduleSpike", "verify", "spikeStatus", "persistSpikeToken", "loadSpikeState", "saveSpikeState", "scheduleWork", "cancelWork", "cancelDiagnostics", "workStatus", "authLockAcquire", "authLockRelease", "authLockSessionAcquire", "authLockSessionRelease", "ownershipPublicationAcquire", "ownershipPublicationRelease") && call.method !in logMethods) {
             result.notImplemented(); return
         }
         (if(call.method.startsWith("authLock") || call.method.startsWith("ownershipPublication"))lockIo else if(call.method in logMethods) logIo else io).execute {
@@ -107,6 +107,11 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
                         call.argument<Number>("frequency_ms")?.toLong(), call.argument<Number>("delay_ms")?.toLong() ?: 0,
                         call.argument<String>("policy") ?: "keep", call.argument<Boolean>("battery_not_low") ?: false)
                     "cancelWork" -> { require(!(call.argument<String>("unique") ?: "").startsWith("ccw:")) { "campaign_control_required" }; androidx.work.WorkManager.getInstance(app).cancelUniqueWork(call.argument<String>("unique") ?: "").result.get(); null }
+                    "cancelDiagnostics" -> {
+                        val args=call.arguments
+                        require(args==null || args is Map<*,*> && args.isEmpty()) { "diagnostics_cancel_args_invalid" }
+                        CommunityBackgroundWorker.cancelDiagnostics(app)
+                    }
                     "key" -> runtime.key()
                     "sign" -> runtime.sign(call.argument<ByteArray>("bytes") ?: error("bytes_required"))
                     "token" -> runtime.token(
