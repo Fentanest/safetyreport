@@ -158,7 +158,7 @@ internal class CampaignControlChannel(private val app:Context, private val messe
             result.error(code,code,codec(controlV2ErrorEnvelope(code,call.method in setOf("finishOwnedScope","recoverControl"))));return@setMethodCallHandler
         }
         completionSession.submit {
-            var callbackOwner:CampaignAttachment?=null
+            var callbackEffect:CampaignControlV2.Callback?=null
             var callbackLedger:CampaignLedger?=null
             try {
                 if(detached)throw ControlError("Foreign")
@@ -175,16 +175,19 @@ internal class CampaignControlChannel(private val app:Context, private val messe
                 completionSession.assertOrdinary(call.method,input)
                 if(completionSession.root==null && call.method !in setOf("status","processIncarnation"))throw ControlError("CompletionUnavailable")
                 val ledger=completionSession.boundLedger ?: ledger()
+                val createdAttachment=attachment==null
                 val owner=attachment ?: run {
                     completionSession.markAttachAttempt()
                     ledger.v2.attach(engineId,completionSession).also {attachment=it}
                 }
-                ledger.v2.beginCallback(owner);callbackOwner=owner;callbackLedger=ledger
+                val effect=ledger.v2.beginCallback(owner,createdAttachment);callbackEffect=effect;callbackLedger=ledger
                 val value=ledger.v2.call(owner,call.method,input)
-                main.post {try {result.success(codec(value))}finally {ledger.v2.endCallback(owner)}}
+                val observation=call.method in setOf("status","processIncarnation","laneSnapshot")
+                ledger.v2.completeCallbackExecution(effect,observation)
+                main.post {try {result.success(codec(value))}finally {ledger.v2.endCallback(effect)}}
             }catch(e:Exception) {
                 val code=(e as? ControlError)?.code ?: "Fault"
-                main.post {try {result.error(code,code,codec(controlV2ErrorEnvelope(code,call.method in setOf("finishOwnedScope","recoverControl"))))}finally {callbackOwner?.let {callbackLedger!!.v2.endCallback(it)}}}
+                main.post {try {result.error(code,code,codec(controlV2ErrorEnvelope(code,call.method in setOf("finishOwnedScope","recoverControl"))))}finally {callbackEffect?.let {callbackLedger!!.v2.endCallback(it)}}}
             }
         }
     } }

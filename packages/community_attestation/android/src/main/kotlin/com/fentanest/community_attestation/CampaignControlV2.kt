@@ -81,7 +81,11 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
         if(a.closed || attachments[a.rootId] !== a)throw ControlError("Foreign")
     }
     /** Called only while the ledger serial is held. No session lock acquisition. */
-    internal fun hasUncertainNativeControl():Boolean=attachments.values.any {it.nativeEffectsInFlight!=0 || it.callbacksInFlight!=0 || it.nativePending.isNotEmpty()}
+    internal class Callback internal constructor(internal val owner:CampaignAttachment,internal val revision:Long,internal val newAttachment:Boolean) {
+        internal var provenReadonly=false
+    }
+    private val callbacks=linkedSetOf<Callback>()
+    internal fun hasUncertainNativeControl():Boolean=attachments.values.any {it.nativeEffectsInFlight!=0 || it.nativePending.isNotEmpty()} || callbacks.any {!it.provenReadonly}
     internal fun nativeCleanupValues():List<JSONObject> = attachments.values.flatMap {a ->a.nativePending.values.mapNotNull {it.optJSONObject("command")}}
     internal class NativeEffect internal constructor(internal val owner:CampaignAttachment) {internal var ended=false}
     internal fun beginNativeEffect(a:CampaignAttachment):NativeEffect=ledger.v2Transaction {
@@ -95,9 +99,23 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
     }
     internal fun checkNativeAdmission(a:CampaignAttachment) {checkAttachment(a);if(a.admissionClosed)throw ControlError("InvalidTransition")}
     fun closeAdmission(a:CampaignAttachment)=ledger.v2Transaction {checkAttachment(a);a.admissionClosed=true}
-    internal fun beginCallback(a:CampaignAttachment)=ledger.v2Transaction {checkAttachment(a);if(a.callbacksInFlight==Int.MAX_VALUE)throw ControlError("Fault");a.callbacksInFlight++}
+    internal fun beginCallback(a:CampaignAttachment,newAttachment:Boolean=false):Callback=ledger.callbackAdmission {
+        checkAttachment(a);if(a.callbacksInFlight==Int.MAX_VALUE)throw ControlError("Fault")
+        a.callbacksInFlight++;Callback(a,ledger.callbackMutationRevision(),newAttachment).also {callbacks.add(it)}
+    }
+    internal fun completeCallbackExecution(effect:Callback,observationalResult:Boolean)=ledger.callbackAdmission {
+        check(effect in callbacks)
+        // The method name alone is never proof. Include admission/attachment and all
+        // actual ledger mutations (including expire before the observed method body).
+        if(observationalResult && !effect.newAttachment && ledger.callbackMutationRevision()==effect.revision)effect.provenReadonly=true
+    }
     internal fun endCallback(a:CampaignAttachment) {
-        synchronized(ledger) {check(a.callbacksInFlight>0);a.callbacksInFlight--}
+        val effect=synchronized(ledger){callbacks.firstOrNull {it.owner===a} ?: throw ControlError("Fault")}
+        endCallback(effect)
+    }
+    internal fun endCallback(effect:Callback) {
+        val a=effect.owner
+        synchronized(ledger) {check(callbacks.remove(effect));check(a.callbacksInFlight>0);a.callbacksInFlight--}
         // After the real callback decrement, enqueue on the existing owner serial,
         // outside the ledger monitor. A queued owned finish also performs this collect.
         try {a.completionSession.submit {

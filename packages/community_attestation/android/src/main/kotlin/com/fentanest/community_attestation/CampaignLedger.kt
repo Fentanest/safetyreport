@@ -52,6 +52,9 @@ internal class CampaignLedger private constructor(
 ) {
     constructor(db:SQLiteDatabase,processEpoch:String,elapsed:()->Long,wall:()->Long,ownerValid:()->Boolean={true}):this(db,processEpoch,elapsed,wall,ownerValid,null)
     private var fault=false
+    private var mutationRevision=0L
+    @Synchronized internal fun <T> callbackAdmission(body:()->T):T {checkOwner();return body()}
+    internal fun callbackMutationRevision():Long=mutationRevision // ledger monitor required
     private var originalRequest:JSONObject?=null
     internal fun v2CapacityWait()=listOf("operation_receipt","participant","permit","barrier").any {count(it)>=20000}
     private val receiptPressure:Boolean get()=count("operation_receipt")>=20000
@@ -134,7 +137,7 @@ internal class CampaignLedger private constructor(
     internal val v2 by lazy {CampaignControlV2(this)}
     internal fun v2Read(table:String,id:String)=get(table,id)
     internal fun v2Write(table:String,id:String,value:JSONObject)=put(table,id,value)
-    internal fun v2Delete(table:String,id:String) {db.delete(table,"id=?",arrayOf(id))}
+    internal fun v2Delete(table:String,id:String) {if(db.delete(table,"id=?",arrayOf(id))>0)mutationRevision=inc(mutationRevision)}
     internal fun v2Count(table:String)=count(table)
     @Synchronized internal fun <T> v2Transaction(body:()->T):T {checkOwner();return tx {expire();body()}}
     /** Executed inside the same tx as result + lane watermark. No nested v1 receipt path. */
@@ -231,6 +234,7 @@ internal class CampaignLedger private constructor(
         }
         val cv=android.content.ContentValues().apply { put("id",id);put("body",v.toString()) }
         db.insertWithOnConflict(table,null,cv,SQLiteDatabase.CONFLICT_REPLACE).also { if(it<0) throw ControlError("Fault") }
+        mutationRevision=inc(mutationRevision)
     }
     private fun control()=get("control","1") ?: throw ControlError("Fault")
     private fun save(c:JSONObject)=put("control","1",c)
