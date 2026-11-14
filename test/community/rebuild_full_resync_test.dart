@@ -26,6 +26,7 @@ void main() {
 
   CommunityRebuild rebuild({String account = namespace}) {
     final result = CommunityRebuild(
+      personalCheck: () async => RebuildPersonalAccess.ready,
       store: store,
       localDatasetId: store.localDatasetId,
       sourceNamespace: () async => account,

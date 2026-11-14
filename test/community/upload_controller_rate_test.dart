@@ -1,3 +1,4 @@
+import 'sharing_fixture.dart';
 // D124 (U2 S20): the upload controller must not re-run at once when the next-due time computed from state is
 // already past after a run that could not act on it (observed ~143 runs/min on the device).
 // ignore_for_file: depend_on_referenced_packages
@@ -37,7 +38,7 @@ void main() {
         final controller = CommunityUploadController(
           now: () => base.add(fa.elapsed),
         );
-        controller.start(() async => uploader);
+        controller.start(() async => uploader, sharing:AllowedSharing());
         fa.flushMicrotasks();
         expect(controller.scheduledAt, isNull);
         fa.elapse(const Duration(days: 1));
@@ -60,7 +61,7 @@ void main() {
         if (uploader.runs > 400) controller.stop(); // the pre-fix loop would spin forever
       });
       controller = CommunityUploadController(now: now);
-      controller.start(() async => uploader);
+      controller.start(() async => uploader, sharing:AllowedSharing());
       fa.elapse(const Duration(hours: 1));
       controller.stop();
       expect(uploader.runs, lessThan(20), reason: 'was ~143/min on the device');
@@ -82,7 +83,7 @@ void main() {
         if (uploader.runs > 400) controller.stop();
       });
       controller = CommunityUploadController(now: now);
-      controller.start(() async => uploader);
+      controller.start(() async => uploader, sharing:AllowedSharing());
       fa.elapse(const Duration(hours: 3));
       controller.stop();
       expect(gaps.first, const Duration(seconds: 30));
@@ -105,7 +106,7 @@ void main() {
         if (uploader.runs > 400) controller.stop();
       });
       controller = CommunityUploadController(now: now);
-      controller.start(() async => uploader);
+      controller.start(() async => uploader, sharing:AllowedSharing());
       fa.elapse(const Duration(hours: 1));
       controller.stop();
       expect(uploader.runs, inInclusiveRange(40, 60), reason: '30 s after a past due, then exactly the 2 minutes asked');

@@ -1,3 +1,4 @@
+import 'sharing_fixture.dart';
 import '../support/auth_protocol_adapter.dart';
 // 모바일(Standalone) 커뮤니티 경로 — 실제 로컬 통합 스택(합성 Supabase ci0926-int) 수직 테스트. 기본은 건너뛴다.
 //
@@ -140,7 +141,7 @@ void main() {
     scope: await UploadScope.read(projectNamespace: ns, store: store), sourceReportId: reportId, trigger: 'realtime', store: store,);
     expect(captured.eventId, isNotNull);
 
-    final uploader = CommunityUploader(gate: _Gate(), tokens: _Tokens(token), appMode: () async => AppMode.standalone,
+    final uploader = CommunityUploader(sharing: AllowedSharing(), gate: _Gate(), tokens: _Tokens(token), appMode: () async => AppMode.standalone,
         supabaseUrl: api, publishableKey: key, clientVersion: 'it', openStore: () async => store);
     final run = await uploader.requestCommunityUpload('manual');
     expect(run.result, 'sent', reason: '${run.result} ${run.errorCode} ${run.counts}');

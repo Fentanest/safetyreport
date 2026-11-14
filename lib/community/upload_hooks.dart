@@ -35,6 +35,15 @@ class CommunityUploadHooks {
   /// 수집(capture) 직후 실시간 업로드 깨우기(앱 isolate 의 업로드 제어기). 백그라운드 isolate 에서는 비어 있다.
   static void Function(String trigger)? wakeUpload;
 
+  /// Normal same-isolate pump; real process-local collector participation only.
+  /// CONTROL wiring installs the controller's typed entry (no status holder).
+  static void Function(String trigger, {SyncSqlParticipation? participation})?
+  wakeParticipatingUpload;
+
+  /// Local-only construction of a pump in THIS collector isolate. No server
+  /// check/HTTP/native bootstrap is awaited under the personal admission.
+  static Future<void> Function()? prepareCollectionUploadPump;
+
   /// 새 동기화 전에 이전 공유 자료를 실제로 전송하고 남은 건수를 확인한다.
   static Future<({UploadRunResult run, int remaining})> Function()?
   uploadBeforeSync;
@@ -145,6 +154,21 @@ class CommunityUploadHooks {
   }
 
   static void wakeUploadNow([String trigger = 'realtime']) {
+    wakeCollectionUpload(trigger: trigger);
+  }
+
+  static void wakeCollectionUpload({
+    String trigger = 'realtime',
+    SyncSqlParticipation? participation,
+  }) {
+    final normal = wakeParticipatingUpload;
+    if (normal != null) {
+      normal(trigger, participation: participation);
+      return;
+    }
+    // A missing participant-aware pump cannot grant an old generic wake the
+    // opaque SQL capability. The journal remains durable for later recovery.
+    if (participation != null) return;
     try {
       wakeUpload?.call(trigger);
     } catch (_) {}

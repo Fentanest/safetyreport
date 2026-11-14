@@ -1,3 +1,4 @@
+import '../sharing_fixture.dart';
 // D88 §5 "A 정지·공유 신고 삭제": server sessions are gone (401) and the
 // contributor is suspended (403 contributor_suspended). The app shows the
 // existing re-login / suspended notice and NEVER treats a 401 as an Auth-user
@@ -93,8 +94,7 @@ void main() {
   test(
     '401 after the server deleted the sessions = re-login, not a reset',
     () async {
-      final r = await refreshGateHeadless(
-        store,
+      final r = await refreshGateHeadless(store, sharing: AllowedSharing(),
         config: config,
         tokens: _Tokens(),
         client: client(401, {
@@ -110,8 +110,7 @@ void main() {
   test(
     '403 contributor_suspended = suspended notice, local data untouched',
     () async {
-      final r = await refreshGateHeadless(
-        store,
+      final r = await refreshGateHeadless(store, sharing: AllowedSharing(),
         config: config,
         tokens: _Tokens(),
         client: client(403, {
@@ -125,8 +124,7 @@ void main() {
   );
 
   test('suspended status body in a 200 is also the suspended notice', () async {
-    final r = await refreshGateHeadless(
-      store,
+    final r = await refreshGateHeadless(store, sharing: AllowedSharing(),
       config: config,
       tokens: _Tokens(),
       client: client(200, {

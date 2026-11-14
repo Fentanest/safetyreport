@@ -409,7 +409,7 @@ class M1fAuthProtection implements AuthTransitionProtectionPort {
   final Set<OperationRecord> _entryGrants = {};
   @override
   Future<T> runOwnedSource<T>(Future<T> Function() body) =>
-      broker.runOwnedSource(body);
+      broker.runIdentitySource(body);
 
   @override
   Future<AuthProtectedGrant> enterProtection(

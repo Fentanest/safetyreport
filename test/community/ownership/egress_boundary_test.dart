@@ -70,6 +70,7 @@ void main() {
       const expected = <String, (int, String)>{
         'lib/community/ownership/send_coordinator.dart': (1, 'SINK'),
         'lib/community/v3/upload.dart': (2, 'DOMAIN'),
+        'lib/community/v3/binding_recovery.dart': (2, 'DOMAIN exact receipt/request recovery'),
         'lib/community/v3/upload_gate.dart': (1, 'DOMAIN'),
         'lib/community/campaign/reconcile_transport.dart': (1, 'DOMAIN'),
         'lib/community/campaign/campaign_sender.dart': (6, 'DOMAIN+FACTORY'),

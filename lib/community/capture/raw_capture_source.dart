@@ -89,14 +89,15 @@ Future<bool> rawModeReady(CommunityStore? store) async {
   }
 }
 
-/// Raw snapshot of a freshly saved body for the capture call — only in v2 mode, and never able to
-/// fail the caller: on any error the capture simply has no raw (v1 path), the personal save goes on.
+/// Preserve the exact freshly prepared body independently of cached server
+/// capability. This grants no sharing authority. A preparation failure returns
+/// null; the draft stays raw_required/retry, never an old-body/v1 success.
 Future<Map<String, Object?>?> rawSnapshotIfReady(
   CommunityStore? store,
   stored.RawDetailUpsert? detail,
   Map<String, Object?> fields,
 ) async {
-  if (detail == null || !await rawModeReady(store)) return null;
+  if (detail == null) return null;
   try {
     return rawSnapshot(
       utf8.decode(

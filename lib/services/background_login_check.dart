@@ -3,6 +3,8 @@ import 'native_work_scheduler.dart';
 import '../community/diagnostics/runtime_diagnostics.dart';
 import 'work_log.dart';
 import '../community/diagnostics/diagnostics_delivery.dart';
+import '../community/diagnostics/shared_diagnostics_dispatch.dart';
+import '../community/sharing/sharing_assembly.dart';
 import 'bundled_sqlite.dart';
 import 'worker_finish.dart';
 import 'owned_control_disposal.dart';
@@ -197,8 +199,12 @@ Future<String> _dispatchFixedBackgroundTask(String task) async {
     await AppVersion.load();
     if (!await SecureStorageMigration.isDone()) return 'bootstrap_required';
     if (task == diagnosticsTaskName) {
-      final result = await DiagnosticsDelivery.runForApp();
-      return result == 'waiting_auth' ? 'deferred' : result;
+      final sharing = SharingScope.service;
+      if (sharing == null) throw StateError('sharing_scope_not_installed');
+      return await dispatchSharedDiagnostics(
+        sharing: sharing,
+        deliver: DiagnosticsDelivery.runForApp,
+      );
     }
     if (task == communityStatusTaskName) return await runCommunityStatusTask();
     if (task == CommunityReset.retryTask) {
@@ -212,6 +218,9 @@ Future<String> _dispatchFixedBackgroundTask(String task) async {
     }
     return await runCommunityUploadTask(task) ? 'executed' : 'deferred';
   } catch (_) {
+    // The outer entry records the original error and reports task failure.
+    // Format/channel/check failures must never become inactive or budget false.
+    if (task == diagnosticsTaskName) rethrow;
     return 'bootstrap_failed';
   }
 }

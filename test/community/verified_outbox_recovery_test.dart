@@ -1,3 +1,4 @@
+import 'sharing_fixture.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -246,7 +247,7 @@ void main() {
           200,
         );
       });
-      final uploader = CommunityUploader(
+      final uploader = CommunityUploader(sharing: AllowedSharing(),
         gate: u.FakeGate(),
         tokens: u.FakeTokens(),
         appMode: () async => AppMode.standalone,

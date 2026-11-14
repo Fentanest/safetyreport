@@ -473,8 +473,14 @@ class PreparedAttempt {
 
 /// The raw submission: the original response Future lives OUTSIDE the fence.
 class Submission {
-  Submission._(this.response, this.permit);
-  final Future<http.StreamedResponse> response;
+  Submission._(this.actualResponse, this.permit);
+  /// Unwrapped header Future. A caller tracking a full HTTP lifetime must also
+  /// include consumption/cancellation of the returned response body stream.
+  final Future<http.StreamedResponse> actualResponse;
+  /// Legacy caller view. Do not create an unused timed Future when a consumer
+  /// needs actualResponse: its timeout would otherwise be an unhandled error.
+  Future<http.StreamedResponse> get response =>
+      actualResponse.timeout(const Duration(seconds: 30));
   final CommitPermit permit;
 }
 
@@ -672,7 +678,7 @@ class OwnershipEgress {
     debugActivePermit = permit;
     if (debugRecordSubmissions) debugSubmitted.add(permit);
     try {
-      return _sink.send(request).timeout(const Duration(seconds: 30));
+      return _sink.send(request);
     } finally {
       debugActivePermit = null;
     }

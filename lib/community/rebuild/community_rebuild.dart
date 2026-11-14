@@ -1,3 +1,14 @@
+import '../../services/db_failure.dart';
+import '../capture/original_observation_scope.dart';
+import '../v3/normal_observation.dart';
+import '../v3/persistence.dart';
+import '../upload/share_upload_service.dart';
+import '../../services/database_snapshot.dart';
+import '../capture/local_capture_draft.dart';
+import '../capture/canonical_json.dart';
+import 'rebuild_contract.dart';
+export 'rebuild_contract.dart';
+import '../sharing/sharing_status.dart';
 import '../../services/file_storage.dart';
 import '../manifest_result.dart';
 import '../../services/sqlite_connection.dart';
@@ -13,7 +24,6 @@ import '../../services/local_db_service.dart';
 import '../../services/sync_engine.dart';
 import '../../services/sync_operation_admission.dart';
 import '../community_store.dart';
-import '../upload_hooks.dart';
 import '../capture/rebuild_helpers.dart';
 
 /// 1회 초기화 크롤링 범위 키 (`contracts/community-ingest/rebuild.md`).
@@ -94,14 +104,20 @@ const String communityRebuildGuideAckPrefix = 'rebuild_guide_ack:';
 /// 실제 수집 엔진 자리. 기본값은 `SyncEngine.start(fullSync: true)` — T6 가
 /// `start(fullSync:rebuildRunId:)` 시그니처를 제공하면 그 호출로 교체한다(REQUESTS.md).
 class RebuildEngine {
-  const RebuildEngine();
+  const RebuildEngine({this.sharing, CommunityStore? store}) : _store = store;
+  final SharingStatusService? sharing;
+  final CommunityStore? _store;
 
   void cancel() => SyncEngine.stop();
 
   /// rebuild 모드 전체 수집(T6): 목록 부재 행을 지우지 않고 rebuild_items 에 checkpoint 를 남긴다.
   /// 실패(목록 일부 실패·로그인 실패 포함)는 성공으로 보지 않는다(G12).
   Future<RebuildRunOutcome> run({required String runId}) async {
-    final result = await SyncEngine.start(fullSync: true, rebuildRunId: runId);
+    final result = await SyncEngine.start(
+      fullSync: true,
+      rebuildRunId: runId,
+      sharing: sharing,
+    );
     if (result.cancelled) {
       throw StateError('paused: ${result.errorMessage ?? 'sync_cancelled'}');
     }
@@ -109,7 +125,7 @@ class RebuildEngine {
         (!result.listComplete || result.cancelled || result.busy)) {
       throw StateError(result.errorMessage ?? 'rebuild_sync_failed');
     }
-    final store = await CommunityStore.open();
+    final store = _store ?? await CommunityStore.open();
     final permanent = await store.db.rawQuery(
       "SELECT source_report_id FROM rebuild_items WHERE run_id=? AND state='failed_permanent'",
       [runId],
@@ -149,16 +165,76 @@ class RebuildRunOutcome {
   });
 }
 
+enum RebuildBackupFailureKind {
+  storageFull,
+  inUse,
+  readWrite,
+  validation,
+  sourceUnavailable,
+  unknown,
+}
+
+String rebuildBackupFailureMessage(
+  RebuildBackupFailureKind kind,
+) => switch (kind) {
+  RebuildBackupFailureKind.storageFull =>
+    '휴대폰 저장공간이 부족해 백업을 만들지 못했어요. 공간을 확보한 뒤 다시 시도해 주세요.',
+  RebuildBackupFailureKind.inUse =>
+    '다른 작업이 자료를 사용 중이라 백업을 만들지 못했어요. 그 작업이 끝난 뒤 다시 시도해 주세요.',
+  RebuildBackupFailureKind.readWrite =>
+    '신고 내용을 읽거나 백업에 저장하지 못해 시작하지 않았어요. 다시 시도해도 같으면 오류 내용과 함께 문의해 주세요.',
+  RebuildBackupFailureKind.validation =>
+    '백업을 제대로 확인하지 못해 시작하지 않았어요. 기존 자료와 백업은 그대로 두었어요. 다시 시도해도 같으면 오류 내용과 함께 문의해 주세요.',
+  RebuildBackupFailureKind.sourceUnavailable =>
+    '백업할 신고 내용을 확인하지 못해 시작하지 않았어요. 다시 확인해 주세요. 계속 같으면 오류 내용과 함께 문의해 주세요.',
+  RebuildBackupFailureKind.unknown =>
+    '백업을 만들지 못해 다시 불러오기를 시작하지 않았어요. 기존 신고는 그대로예요. 다시 시도해도 같으면 오류 내용과 함께 문의해 주세요.',
+};
+
+String? _storedBackupFailureNotice(Object? error) {
+  if (error is! String || !error.startsWith('backup_failure:')) return null;
+  final name = error.substring('backup_failure:'.length);
+  final kind =
+      RebuildBackupFailureKind.values
+          .where((kind) => kind.name == name)
+          .firstOrNull ??
+      RebuildBackupFailureKind.unknown;
+  return rebuildBackupFailureMessage(kind);
+}
+
 class RebuildBackupResult {
   final bool ok;
   final String? ref;
   final String? check;
   final String? error;
+  final Object? cause;
+  RebuildBackupFailureKind get failureKind {
+    switch (classifyDbFailure(cause ?? error)) {
+      case DbFailureKind.storageFull:
+        return RebuildBackupFailureKind.storageFull;
+      case DbFailureKind.inUse || DbFailureKind.locked:
+        return RebuildBackupFailureKind.inUse;
+      case DbFailureKind.other:
+        break;
+    }
+    if (error == 'backup_missing_or_invalid' || cause is FormatException) {
+      return RebuildBackupFailureKind.validation;
+    }
+    if (error == 'no_personal_db' ||
+        (cause is StateError &&
+            (cause as StateError).message == 'rebuild_personal_db_changed')) {
+      return RebuildBackupFailureKind.sourceUnavailable;
+    }
+    if (cause is FileSystemException) return RebuildBackupFailureKind.readWrite;
+    return RebuildBackupFailureKind.unknown;
+  }
+
   const RebuildBackupResult({
     required this.ok,
     this.ref,
     this.check,
     this.error,
+    this.cause,
   });
 }
 
@@ -169,7 +245,10 @@ class CommunityRebuild extends ChangeNotifier {
     required Future<String> Function() localDatasetId,
     required Future<String?> Function() sourceNamespace,
     required Future<bool> Function() gateFresh,
-    RebuildEngine engine = const RebuildEngine(),
+    this.personalCheck,
+    this.sharing,
+    this.onSharingPending,
+    RebuildEngine? engine,
     Future<RebuildBackupResult> Function(String runId)? backup,
     Future<ManifestResult> Function()? manifestCheck,
     Future<ManifestResult> Function()? gateCheck,
@@ -185,12 +264,26 @@ class CommunityRebuild extends ChangeNotifier {
        _personalDbFacts = personalDbFacts,
        _localDatasetId = localDatasetId,
        _sourceNamespace = sourceNamespace,
-       _gateFresh = gateFresh,
-       _engine = engine,
+       _engine = engine ?? RebuildEngine(sharing: sharing, store: store),
        _backupOverride = backup,
-       _manifestCheck = manifestCheck ?? CommunityUploadHooks.checkManifest,
-       _gateCheck = gateCheck,
        _personalDbPath = personalDbPath;
+
+  /// Local-only injection from FLOW. Missing wiring is not a ready result.
+  final RebuildPersonalCheck? personalCheck;
+  final SharingStatusService? sharing;
+  final RebuildSharingWake? onSharingPending;
+  RebuildSharingProgress _sharingProgress = const RebuildSharingProgress(
+    RebuildSharingPhase.unknown,
+  );
+  RebuildSharingProgress get sharingProgress => _sharingProgress;
+  RebuildResult get result => RebuildResult(
+    personal: state == RebuildStates.completed
+        ? RebuildPersonalOutcome.completed
+        : state == RebuildStates.completedWithGaps
+        ? RebuildPersonalOutcome.completedWithGaps
+        : RebuildPersonalOutcome.incomplete,
+    sharing: _sharingProgress,
+  );
 
   final Duration stallTimeout;
   final Duration pollInterval;
@@ -198,11 +291,8 @@ class CommunityRebuild extends ChangeNotifier {
   final CommunityStore _store;
   final Future<String> Function() _localDatasetId;
   final Future<String?> Function() _sourceNamespace;
-  final Future<bool> Function() _gateFresh;
   final RebuildEngine _engine;
   final Future<RebuildBackupResult> Function(String runId)? _backupOverride;
-  final Future<ManifestResult> Function() _manifestCheck;
-  final Future<ManifestResult> Function()? _gateCheck;
   final Future<String> Function()? _personalDbPath;
   final Future<PersonalDbFacts> Function()? _personalDbFacts;
 
@@ -276,6 +366,7 @@ class CommunityRebuild extends ChangeNotifier {
   String? get notice =>
       _notice ??
       manifestFailure?.message ??
+      _storedBackupFailureNotice(_job?['last_error']) ??
       switch (_job?['last_error']) {
         null => null,
         'interrupted' => '이전 초기화가 중단됐어요. 저장된 자료부터 이어서 진행할 수 있어요.',
@@ -357,9 +448,11 @@ class CommunityRebuild extends ChangeNotifier {
   static Future<String> rotateForFullResync(
     CommunityStore store, {
     required String sourceNamespace,
+    Future<void> Function(Transaction tx, String? from, String to)? onRotate,
   }) => store.rotateDataset(
     'full_resync',
     onRotate: (tx, oldId, newId) async {
+      await onRotate?.call(tx, oldId, newId);
       if (sourceNamespace.isEmpty || oldId == null || oldId == newId) return;
       final scope = {
         'required_version': communityRebuildRequiredVersion,
@@ -520,6 +613,9 @@ class CommunityRebuild extends ChangeNotifier {
       } catch (_) {
         pendingUploads = null;
       }
+    }
+    if (RebuildStates.terminalOk.contains(state)) {
+      await _refreshSharingProgress();
     }
     if (isExecuting &&
         (previousAt != _job?['updated_at'] ||
@@ -688,7 +784,7 @@ class CommunityRebuild extends ChangeNotifier {
     var admitted = false;
     try {
       _executionScope = await _scope();
-      return await SyncOperationAdmission.run(
+      return await SyncOperationAdmission.runPersonal(
         () async {
           admitted = true;
           if (!await _store.acquireLease(
@@ -705,27 +801,14 @@ class CommunityRebuild extends ChangeNotifier {
           await load();
           if (RebuildStates.terminalOk.contains(state)) return true;
           await SyncOperationAdmission.checkOwnership();
-          ManifestResult gateResult;
-          try {
-            final checkGate =
-                _gateCheck ?? CommunityUploadHooks.rebuildGateCheck;
-            gateResult =
-                await (checkGate != null
-                        ? checkGate()
-                        : _gateFresh().then(
-                            (ok) => ManifestResult(
-                              ok ? ManifestStatus.ok : ManifestStatus.auth,
-                            ),
-                          ))
-                    .timeout(const Duration(seconds: 45));
-          } catch (_) {
-            gateResult = const ManifestResult(ManifestStatus.network);
-          }
-          if (!gateResult.isOk) {
-            await _saveManifestFailure(gateResult);
+          final localAccess = await personalCheck?.call();
+          if (localAccess != RebuildPersonalAccess.ready) {
+            _notice = localAccess == null
+                ? '개인 재수집 확인이 연결되지 않았어요.'
+                : '개인 자료 범위를 확인하지 못했어요 (${localAccess.name}).';
             return false;
           }
-          await SyncOperationAdmission.checkOwnership();
+          await _refreshSharingProgress();
           if (acceptGaps) {
             if (state != RebuildStates.validating) return false;
             await _commit(finishedWithGaps: true);
@@ -744,20 +827,6 @@ class CommunityRebuild extends ChangeNotifier {
             if (validateOnly) {
               await _finishCollected(await _storedOutcome());
             } else {
-              ManifestResult manifestResult;
-              try {
-                manifestResult = await _manifestCheck().timeout(
-                  const Duration(minutes: 2),
-                );
-              } catch (_) {
-                manifestResult = const ManifestResult(ManifestStatus.network);
-              }
-              await SyncOperationAdmission.checkOwnership();
-              if (!manifestResult.isOk) {
-                await _saveManifestFailure(manifestResult);
-                return false;
-              }
-              await SyncOperationAdmission.checkOwnership();
               if (_job == null || state == 'abandoned') await _insertRow();
               await _save({
                 'state': RebuildStates.awaitingConfirmation,
@@ -818,19 +887,6 @@ class CommunityRebuild extends ChangeNotifier {
       }
       notifyListeners();
     }
-  }
-
-  Future<void> _saveManifestFailure(ManifestResult result) async {
-    await _ensureRow(
-      state: result.retryable
-          ? RebuildStates.waitingRetry
-          : RebuildStates.prerequisitesRequired,
-      error: result.jobError,
-    );
-    await _store.setMeta(
-      'rebuild_manifest:${_job!['run_id']}',
-      jsonEncode(result.diagnostics),
-    );
   }
 
   /// Do not publish paused until the old future drains. Late responses cannot
@@ -894,9 +950,9 @@ class CommunityRebuild extends ChangeNotifier {
     if (!backup.ok) {
       await _save({
         'state': RebuildStates.failed,
-        'last_error': backup.error ?? 'backup_failed',
+        'last_error': 'backup_failure:${backup.failureKind.name}',
       });
-      _notice = '백업을 만들지 못해 시작하지 않았어요. 저장 공간을 확인해 주세요.';
+      _notice = rebuildBackupFailureMessage(backup.failureKind);
       notifyListeners();
       return;
     }
@@ -946,6 +1002,17 @@ class CommunityRebuild extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    final fetchedCount = (await _store.db.rawQuery(
+      "SELECT COUNT(*) n FROM rebuild_items WHERE run_id=? AND state='fetched'",
+      [runId],
+    )).single['n'];
+    if (fetchedCount != outcome.fetched) {
+      await _save({
+        'state': RebuildStates.paused,
+        'last_error': 'rebuild_personal_count_mismatch',
+      });
+      return;
+    }
     final unfinished = await _store.db.rawQuery(
       "SELECT COUNT(*) AS n FROM rebuild_items WHERE run_id=? AND state NOT IN ('fetched','failed_permanent')",
       [runId],
@@ -986,10 +1053,6 @@ class CommunityRebuild extends ChangeNotifier {
     final generation = _scopeGeneration?.call();
     await SyncOperationAdmission.checkOwnership();
     final runId = _job!['run_id'] as String;
-    if (!await _gateFresh().timeout(const Duration(seconds: 45))) {
-      await pause('gate_not_fresh');
-      return;
-    }
     final scope = await _scope();
     await SyncOperationAdmission.checkOwnership();
     try {
@@ -1038,17 +1101,28 @@ class CommunityRebuild extends ChangeNotifier {
                 (ids.isEmpty || jsonEncode(ids) != jsonEncode(offered)))) {
           throw StateError('rebuild_gaps_changed');
         }
-        final dangling = await tx.rawQuery(
-          "SELECT COUNT(*) n FROM rebuild_items i LEFT JOIN report_latest_staging s ON s.run_id=i.run_id AND s.source_report_id=i.source_report_id LEFT JOIN source_journal j ON j.event_id=s.event_id WHERE i.run_id=? AND i.state='fetched' AND ((s.source_report_id IS NOT NULL AND j.event_id IS NULL) OR (s.source_report_id IS NULL AND NOT EXISTS (SELECT 1 FROM detail_status ds WHERE ds.local_dataset_id=? AND ds.source_report_id=i.source_report_id)))",
-          [runId, scope['local_dataset_id']],
-        );
-        if (dangling.single['n'] != 0) {
-          throw StateError('rebuild_staging_incomplete');
-        }
+        await _requirePersonalCommits(tx, runId, scope);
         if (generation != _scopeGeneration?.call()) {
           throw StateError('rebuild_generation_changed');
         }
-        await mergeRebuildStaging(runId, store: _store, executor: tx);
+        final staging =
+            (await tx.rawQuery(
+                  'SELECT COUNT(*) n FROM report_latest_staging WHERE run_id=?',
+                  [runId],
+                )).single['n']
+                as int;
+        if (staging > 0) {
+          await _store.setMeta(
+            'rebuild_shared_pending_v1:$runId',
+            jsonEncode({
+              'run_id': runId,
+              'local_dataset_id': scope['local_dataset_id'],
+              'state': 'pending',
+              'updated_at': isoUtc(DateTime.now()),
+            }),
+            tx,
+          );
+        }
         final now = isoUtc(DateTime.now());
         await tx.update(
           'rebuild_jobs',
@@ -1066,12 +1140,163 @@ class CommunityRebuild extends ChangeNotifier {
         );
       });
       await load();
+      await _refreshSharingProgress();
+      if (await _store.meta('rebuild_shared_pending_v1:$runId') != null) {
+        onSharingPending?.call(runId);
+      }
       _notice = null;
     } catch (e) {
       await pause('$e');
-      _notice = '가져온 결과를 저장하지 못했어요. 기존 자료는 그대로예요. 이어서 진행해 주세요.';
+      _notice = '가져온 개인 자료는 저장돼 있어요. 완료 확인을 마치지 못했어요. 이어서 진행해 주세요.';
     }
     notifyListeners();
+  }
+
+  Future<void> _requirePersonalCommits(
+    DatabaseExecutor tx,
+    String run,
+    Map<String, Object?> scope,
+  ) async {
+    Database? personal;
+    var after = '';
+    while (true) {
+      final items = await tx.rawQuery(
+        "SELECT source_report_id FROM rebuild_items WHERE run_id=? AND state='fetched' AND source_report_id>? ORDER BY source_report_id LIMIT 200",
+        [run, after],
+      );
+      if (items.isEmpty) break;
+      for (final item in items) {
+        final id = item['source_report_id'] as String;
+        final proof = await _store.meta(rebuildPersonalCommitKey(run, id), tx);
+        if (proof == null) throw StateError('rebuild_personal_commit_missing');
+        final expected = {
+          'run_id': run,
+          'local_dataset_id': scope['local_dataset_id'],
+          ...await readRebuildPersonalCommit(
+            personal ??= await LocalDbService.db,
+            id,
+          ),
+        };
+        if (canonicalJson(jsonDecode(proof)) != canonicalJson(expected)) {
+          throw StateError('rebuild_personal_commit_changed');
+        }
+      }
+      after = items.last['source_report_id'] as String;
+    }
+  }
+
+  Future<void> _refreshSharingProgress() async {
+    try {
+      await _readSharingProgress();
+    } catch (error) {
+      _sharingProgress = RebuildSharingProgress(
+        RebuildSharingPhase.unknown,
+        reasonCode: 'sharing_state_unavailable:${error.runtimeType}',
+      );
+    }
+  }
+
+  Future<void> _readSharingProgress() async {
+    final service = sharing;
+    if (service == null) {
+      _sharingProgress = const RebuildSharingProgress(
+        RebuildSharingPhase.unknown,
+        reasonCode: 'sharing_unwired',
+      );
+      return;
+    }
+    final session = await SyncEngine.openCommunitySession();
+    final draft = await LocalCaptureDraft.beforeFetch(
+      sharing: service,
+      store: _store,
+      projectNamespace: session.projectNamespace,
+    );
+    if (!draft.hasKnownGrant) {
+      _sharingProgress = RebuildSharingProgress(
+        draft.sharingStopReason == 'ownership_blocked'
+            ? RebuildSharingPhase.blocked
+            : RebuildSharingPhase.notSelected,
+        reasonCode: draft.sharingStopReason,
+      );
+    } else {
+      _sharingProgress = const RebuildSharingProgress(
+        RebuildSharingPhase.pending,
+        reasonCode: 'normal_receipt_pending',
+      );
+      if (!RebuildStates.terminalOk.contains(state) || _job == null) return;
+      final local = draft.scope!, origin = local.localOrigin!;
+      final scope = ShareUploadScope(
+        projectNamespace: local.projectNamespace,
+        ownerId: origin.ownerId!,
+        datasetKey: origin.datasetKey!,
+        localDatasetId: local.localDatasetId,
+        consentGrantId: origin.consentGrantId!,
+      );
+      final hasState = (await _store.db.rawQuery(
+        "SELECT 1 FROM sqlite_master WHERE name='v3_client_state'",
+      )).isNotEmpty;
+      final sqlState = SqlV3State.readOnly(
+        _store.db,
+        v3StateScope(
+          owner: scope.ownerId,
+          dataset: scope.datasetKey,
+          local: scope.localDatasetId,
+        ),
+      );
+      var after = '', total = 0, confirmed = 0;
+      while (true) {
+        final rows = await _store.db.rawQuery(
+          'SELECT j.* FROM report_latest_staging s JOIN source_journal j ON j.event_id=s.event_id WHERE s.run_id=? AND s.source_report_id>? ORDER BY s.source_report_id LIMIT 200',
+          [_job!['run_id'], after],
+        );
+        if (rows.isEmpty) break;
+        for (final row in rows) {
+          total++;
+          if (!sameGrantObservationScope(
+            observation: row,
+            localDatasetId: scope.localDatasetId,
+            context: local.context,
+            projectNamespace: scope.projectNamespace,
+          )) {
+            pendingUploads = null;
+            _sharingProgress = const RebuildSharingProgress(
+              RebuildSharingPhase.blocked,
+              reasonCode: 'original_grant_changed',
+            );
+            return;
+          }
+          final observation = await readNormalObservation(
+            _store.db,
+            scope,
+            row['source_report_id'] as String,
+          );
+          if (hasState &&
+              observation != null &&
+              await normalCompletionReference(
+                    db: _store.db,
+                    state: sqlState,
+                    scope: scope,
+                    observation: observation,
+                  ) !=
+                  null) {
+            confirmed++;
+          }
+        }
+        after = rows.last['source_report_id'] as String;
+      }
+      pendingUploads = total - confirmed;
+      if (total > 0 && confirmed == total) {
+        _sharingProgress = const RebuildSharingProgress(
+          RebuildSharingPhase.confirmed,
+        );
+      }
+      if (total == 0) {
+        _sharingProgress = const RebuildSharingProgress(
+          RebuildSharingPhase.notSelected,
+          reasonCode: 'no_original_grant_observations',
+        );
+      }
+    }
   }
 
   Future<RebuildBackupResult> _doBackup(String runId) async {
@@ -1090,7 +1315,7 @@ class CommunityRebuild extends ChangeNotifier {
       try {
         return await backupOverride(runId);
       } catch (e) {
-        return RebuildBackupResult(ok: false, error: '$e');
+        return RebuildBackupResult(ok: false, error: 'backup_failed', cause: e);
       }
     }
     try {
@@ -1099,10 +1324,7 @@ class CommunityRebuild extends ChangeNotifier {
         return const RebuildBackupResult(ok: false, error: 'no_personal_db');
       }
       final dir = p.join(p.dirname(personalPath), 'backups');
-      await DatabaseStorage.withExchange(
-        personalPath,
-        () => DatabaseFiles.ensureDirectory(Directory(dir)),
-      );
+      await DatabaseFiles.ensureDirectory(Directory(dir));
       final dest = p.join(dir, 'pre-rebuild-$runId.db');
       // Recover a completed snapshot whose job update was interrupted. Never
       // overwrite it with an already partially rebuilt personal database.
@@ -1116,22 +1338,37 @@ class CommunityRebuild extends ChangeNotifier {
       }
       final temporary = '$dest.${newUuidV4()}.tmp';
       try {
-        await LocalDbService.copyDatabaseConsistent(personalPath, temporary);
+        final personal = await LocalDbService.db;
+        if (File(personal.path).absolute.path !=
+            File(personalPath).absolute.path) {
+          throw StateError('rebuild_personal_db_changed');
+        }
+        // Keep the original managed source connection/file lease alive and
+        // copy one read snapshot. Exchanging the live source would conflict
+        // with this very rebuild's background-work guard.
+        await personal.transaction(
+          (snapshot) => copyReadOnlyDatabaseSnapshot(
+            personalPath,
+            temporary,
+            sourceSnapshot: snapshot,
+          ),
+          exclusive: false,
+        );
         await SyncOperationAdmission.protectWrite(() async {
           if (await File(dest).exists()) {
             throw StateError('backup_already_exists');
           }
           await DatabaseStorage.withExchange(
-            personalPath,
+            dest,
             () => DatabaseFiles.rename(File(temporary), File(dest)),
           );
         });
       } catch (e) {
-        return RebuildBackupResult(ok: false, error: 'backup_failed: $e');
+        return RebuildBackupResult(ok: false, error: 'backup_failed', cause: e);
       }
       return RebuildBackupResult(ok: true, ref: dest, check: 'ok');
     } catch (e) {
-      return RebuildBackupResult(ok: false, error: '$e');
+      return RebuildBackupResult(ok: false, error: 'backup_failed', cause: e);
     }
   }
 

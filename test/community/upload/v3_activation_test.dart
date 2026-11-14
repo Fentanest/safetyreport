@@ -1,3 +1,4 @@
+import '../sharing_fixture.dart';
 import 'dart:io';
 import 'dart:math';
 
@@ -68,7 +69,7 @@ void main() {
   });
 
   test('v3 decided never falls back to the legacy v2 lane', () async {
-    final uploader = CommunityUploader(
+    final uploader = CommunityUploader(sharing: AllowedSharing(),
       gate: _Gate(),
       tokens: _Tokens(),
       appMode: () async => AppMode.standalone,
