@@ -1,3 +1,8 @@
+## 2026-11-15 — legacy 원 metadata decoder 추출
+
+- H/disposition의 기존 JSON·format1 판독을 읽기 전용 공개 함수로 추출하고 정상 경로도 같은 함수를 호출한다. 원 legacy_format_unavailable 오류·retryable 값과 저장 변화는 유지한다.
+- 실제 H 읽기와 pure decoder의 성공·미래형식·손상 오류/DB bytes 보존 시험1건 통과, 분석0. 정상 H 경로의 format validator 호출을 빼는 변이가 미래형식 수락을 잡았다. 역사 proof 전체 지원은 후속 연결 중이다.
+
 ## 2026-11-15 — 역사 원 서명·완료 근거의 읽기 전용 지원
 
 - 온전한 campaign·격리 qbatch·superseded 원 서명 본문을 정상 경로와 같은 순수 validator로 검사한다. 완료된 역사 tracking/ACK/receipt/head도 원 correlation을 검사하며 정상 전송/M으로 재채택하지 않는다.

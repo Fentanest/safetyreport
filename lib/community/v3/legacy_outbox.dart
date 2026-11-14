@@ -9,6 +9,18 @@ import 'persistence.dart';
 import 'source_queue.dart';
 import 'wire.dart';
 
+/// Original legacy JSON/format decoder, without migration, discard or writes.
+Map<String, Object?> decodeLegacyMetadata(Object? value) =>
+    (jsonDecode(value as String) as Map).cast<String, Object?>();
+
+Map<String, Object?> readLegacyOwnedMetadata(Object? value) {
+  final decoded = decodeLegacyMetadata(value);
+  if (decoded['format_version'] != 1) {
+    throw const V3Failure('legacy_format_unavailable', retryable: true);
+  }
+  return decoded;
+}
+
 class _DigestSink implements Sink<Digest> {
   Digest? value;
   @override
@@ -277,15 +289,8 @@ class LegacyOutbox {
     return json;
   }
 
-  Map<String, Object?> _decode(Object? v) =>
-      (jsonDecode(v as String) as Map).cast<String, Object?>();
-  Map<String, Object?> _owned(Object? value) {
-    final decoded = _decode(value);
-    if (decoded['format_version'] != 1) {
-      throw const V3Failure('legacy_format_unavailable', retryable: true);
-    }
-    return decoded;
-  }
+  Map<String, Object?> _decode(Object? v) => decodeLegacyMetadata(v);
+  Map<String, Object?> _owned(Object? value) => readLegacyOwnedMetadata(value);
 
   Future<Map<String, Object?>?> _one(
     DatabaseExecutor ex,
