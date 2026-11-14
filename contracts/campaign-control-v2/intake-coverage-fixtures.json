@@ -1449,6 +1449,36 @@
         "expectedLegacyApproval": false
       },
       "runtimeSeedAction": "seed_only_native_unclassified"
+    },
+    {
+      "sourceId": "file.capture_retry",
+      "artifactLocator": "Documents/community_capture_retry.json (legacy list),community_capture_retry.json.events-v1/*.json (immutable add/ack),related incomplete publication remnants",
+      "producer": "original personal detail save/refetch producer without sharing;raw inspection only",
+      "runtimeSeedAction": "seed_only_file_capture_retry",
+      "singleton": {
+        "variant": "malformed_or_unknown_retry_frame",
+        "sourceStatus": "malformed",
+        "expectedLegacyApproval": false
+      },
+      "readFailure": {
+        "fault": "fail raw legacy/events read",
+        "sourceStatus": "unreadable",
+        "expectedLegacyApproval": false
+      },
+      "omitReaderMutation": {
+        "mutation": "remove mandatory raw retry reader",
+        "expectedLegacyApproval": false
+      },
+      "personalRetrySingleton": {
+        "variant": "valid_unselected_personal_capture_retry",
+        "reasons": [
+          "capture_pending",
+          "photo_backfill_capture_failed",
+          "rating_confirmed_refetch"
+        ],
+        "sourceStatus": "absent",
+        "expectedLegacyApproval": true
+      }
     }
   ]
 }

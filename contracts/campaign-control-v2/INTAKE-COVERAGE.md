@@ -136,3 +136,18 @@ sentinel is currently code-proven. They never by themselves prove F0. No data is
 ## optlink-4.3 exclusion6 correction
 
 Supported empty schema and an absent cursor are neutral. A retained cursor/sweep/classification row produced by an actual shared scan/capture is positive attempt/history even without signature, event_bound or ACK. A specific initialization-only sentinel may be neutral only when its actual pre-use producer and exact immutable shape are documented; unknown provenance/format rejects. Lack of a bound reference does not prove lack of prior shared use.
+
+## optlink-4.5 L3 — one additional personal retry reader
+
+`file.capture_retry` → sharedJournal,CONTROL Dart raw reader:Documents/community_capture_retry
+.json plus .events-v1 add/ack records and incomplete publication remnants. sync_engine:
+1689 records BEFORE hasKnownGrant;rating_service:248–259 and maintenance_service:278–292
+can queue reasons without sharing. Supported personal intent frames are neutral,
+including capture_pending/photo_backfill_capture_failed/rating_confirmed_refetch.
+Unknown binding fields/format/reason or unreadable/malformed rejects. Read all raw
+records,never fold pending IDs/retire ACKs. Source catalog now68;previous67 unchanged.
+Neutral exclusion8 is this personal retry file,NOT a neutral exception for shared cursors.
+
+| Source / aggregate | Read scope | Classification | Producer evidence |
+|---|---|---|---|
+| file.capture_retry → sharedJournal | legacy list + entire events-v1 add/ack/publication remnants,raw-only | recognized personal retry neutral;unknown binding/frame/reason/read failure rejects;no current exclusive shared-positive format | D sync_engine:1689 before grant;capture_retry_store:219;rating_service:248–259;maintenance_service:278–292 |
