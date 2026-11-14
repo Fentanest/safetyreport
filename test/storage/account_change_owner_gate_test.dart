@@ -1,4 +1,7 @@
 // P2: 공식 계정 변경 진입 게이트(`requireLocalOwnerForChange`) 진리표 고정.
+// D213: 게이트는 로컬 주인(직접 번호 + DB 표식 + 세션 대조)만 고정하고
+// 실행 모드(localOnly 표식)는 돌려주지 않는다. 경로는 SharedScopeAssessment가
+// 정한다. 세션 유무 셀은 대조(통과/거절)만 고정한다.
 //
 // v2.7.5 조건(identity·kakao 일치)을 그대로 두고 폰 DB 주인 표식 대조만
 // 더했다. 넓어진 셀은 없고, 좁아진 셀은 1개(표식 불일치 거절)다.
@@ -78,11 +81,10 @@ void main() {
     ),
   );
 
-  test('identity 없음 + 직접 확인 있음 → 로컬로 통과 (세션 없는 폰)', () async {
+  test('identity 없음 + 직접 확인 있음 → 통과 (세션 없는 폰)', () async {
     stub(kakao: '910001', identityKakao: null);
     final checked = await LocalDbService.requireLocalOwnerForChange();
     expect(checked.kakao, '910001');
-    expect(checked.localOnly, isTrue);
     expect(checked.identity.kakaoId, '910001');
     // 로컬 identity는 결정적이라 재시작·재개 비교가 안정적이다.
     final again = await LocalDbService.requireLocalOwnerForChange();
@@ -93,7 +95,6 @@ void main() {
     stub(kakao: '910001', identityKakao: null);
     await _setOwner('910001');
     final checked = await LocalDbService.requireLocalOwnerForChange();
-    expect(checked.localOnly, isTrue);
     expect(checked.identity.kakaoId, '910001');
   });
 
@@ -136,7 +137,6 @@ void main() {
     final checked = await LocalDbService.requireLocalOwnerForChange();
     expect(checked.kakao, '910001');
     expect(checked.identity.kakaoId, '910001');
-    expect(checked.localOnly, isFalse);
   });
 
   test('주인 없음 + 세션 일치 → 통과 (v2.7.5 동일, 뒤에서 기록)', () async {
@@ -144,6 +144,5 @@ void main() {
     expect(await LocalDbService.dbOwner(), isNull);
     final checked = await LocalDbService.requireLocalOwnerForChange();
     expect(checked.kakao, '910001');
-    expect(checked.localOnly, isFalse);
   });
 }

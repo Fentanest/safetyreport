@@ -1,33 +1,28 @@
-// 계정 변경이 낡은 공유 잔재를 plain local로 덮지 않는지 검증한다.
+// 계정 변경이 낡은 공유 잔재를 plain local로 덮지 않는지 검증한다 (D213 재작성 뒤).
 //
-// 아래 두 시험은 지금 실패한다(설계 3X §1의 구멍을 그대로 둔다):
-// - legacy 세션 JSON + stable auth row가 있어도 로컬 경로로 완결된다.
-// - 보안 저장소 읽기가 실패해도(세션 없음으로) 로컬 경로로 완결된다.
-// SharedScopeAssessment 연결 뒤에는 로컬 전용 경로가 아니라
-// revocation-only fence나 대기로 처리되어야 한다.
-import 'dart:convert';
+// - legacy 세션 + stable auth row: 판정이 inconsistent로 닫아 로컬 변경을
+//   거절한다(무시하고 덮지 않는다).
+// - 보안 저장소 읽기 실패(strict 판독 throw): unavailable으로 닫아 거절한다.
+// - no-reset + 잔재 없음: revocation fence 확인 뒤 로컬로 완결한다. auth 표는
+//   만들지 않고, 공유 변경 기록만 not_applicable로 남긴다.
+// - 판정기 미주입: fail-closed 거절(옛 nullable 경로로 떨어지지 않는다).
 import 'dart:io';
 
-import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/auth/shared_scope_assessment.dart';
 import 'package:safetyreport/community/community_store.dart';
-import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
-
-const _secureChannel = MethodChannel(
-  'plugins.it_nomads.com/flutter_secure_storage',
-);
+import '../support/scope_reader_fake.dart';
 
 /// 이 파일 안의 직접 HTTP는 전부 막는다. 206 요청 0의 guard.
 class _DenyHttp extends HttpOverrides {
   @override
   HttpClient createHttpClient(SecurityContext? context) =>
-      throw const SocketException('blocked: no network in scope guard test');
+      throw const SocketException('blocked: no scope guard network');
 }
 
 void main() {
@@ -52,15 +47,22 @@ void main() {
     final community = await CommunityStore.open();
     try {
       await community.db.execute('DROP TABLE IF EXISTS auth_authority');
-      await community.db.delete('meta', where: 'key = ?', whereArgs: ['db_incarnation']);
+      await community.db.delete(
+        'meta',
+        where: 'key = ?',
+        whereArgs: const ['db_incarnation'],
+      );
+      await community.db.delete(
+        'meta',
+        where: 'key = ?',
+        whereArgs: const [sharedScopeChangeRecordKey],
+      );
     } finally {
       await CommunityStore.closeForTest(community.path);
     }
   });
 
   tearDown(() async {
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(_secureChannel, null);
     FlutterSecureStorage.setMockInitialValues({});
     LocalDbService.accountChangeHeartbeatInterval = const Duration(minutes: 1);
     LocalDbService.currentKakaoId = realKakao;
@@ -71,21 +73,6 @@ void main() {
     HttpOverrides.global = null;
     dir.deleteSync(recursive: true);
   });
-
-  Future<void> writeLegacySession() async {
-    FlutterSecureStorage.setMockInitialValues({
-      AppPrefsKeys.communitySession: jsonEncode({
-        'v': 1,
-        'access_token': 'legacy-access',
-        'refresh_token': 'legacy-refresh',
-        'expires_at': 4102444800,
-        'user_id': 'legacy-user',
-        'display_name': '옛 연결',
-        'has_email': false,
-        'state': 'active',
-      }),
-    });
-  }
 
   Future<void> writeStableAuthRow() async {
     final community = await CommunityStore.open();
@@ -119,11 +106,14 @@ void main() {
     }
   }
 
-  Future<bool> tryChange() async {
+  Future<bool> tryChange({
+    SharedScopeReader Function(CommunityStore store)? scopeReader,
+  }) async {
     try {
       await LocalDbService.prepareOfficialAccountChange(
         resetRequired: false,
         targetUsername: 'account-local',
+        scopeReader: scopeReader,
       );
       return true;
     } catch (_) {
@@ -131,55 +121,80 @@ void main() {
     }
   }
 
-  test(
-    'legacy 세션 + stable auth row가 있어도 plain local로 완결하지 않는다',
-    () async {
-      await writeLegacySession();
-      await writeStableAuthRow();
-      // 지금은 로컬 경로로 완결되어 버린다(구멍). assessment 연결 뒤에는
-      // revocation-only fence나 대기로 처리되어야 한다.
-      final completed = await tryChange();
-      expect(
-        completed && await LocalDbService.dbOwner() == '910001',
-        isFalse,
-        reason: '옛 공유 잔재를 무시한 로컬 변경 금지',
-      );
-    },
-    timeout: const Timeout(Duration(seconds: 60)),
-  );
+  test('판정기 없이 부르면 fail-closed로 거절한다', () async {
+    await expectLater(
+      LocalDbService.prepareOfficialAccountChange(
+        resetRequired: false,
+        targetUsername: 'account-local',
+      ),
+      throwsA(
+        isA<ForeignDatabaseException>().having(
+          (e) => e.toString(),
+          'message',
+          contains('공유 상태'),
+        ),
+      ),
+    );
+    expect(await LocalDbService.dbOwner(), isNull);
+  }, timeout: const Timeout(Duration(seconds: 60)));
 
-  test(
-    '보안 저장소 읽기 실패를 세션 없음으로 취급하지 않는다',
-    () async {
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(_secureChannel, (_) async {
-              throw PlatformException(code: 'keystore_locked');
-            });
-        final completed = await tryChange();
-        expect(
-          completed && await LocalDbService.dbOwner() == '910001',
-          isFalse,
-          reason: '읽기 실패는 대기로 처리하고 로컬로 진행하지 않는다',
-        );
-    },
-    timeout: const Timeout(Duration(seconds: 60)),
-  );
+  test('legacy 세션 + stable auth row를 무시하고 덮지 않는다', () async {
+    await writeStableAuthRow();
+    final sessions = FakeStrictSessionReader()
+      ..inspection = legacyInspection(
+        sourceStamp: 'legacy-stamp-1',
+        ownerId: 'legacy-user',
+        loginInstance: 'legacy-instance',
+      );
+    // 세션 주인(legacy-user)과 안정 권한 주인(legacy-owner)이 달라
+    // inconsistent로 닫힌다. 로컬 변경은 나가지 않는다.
+    final completed = await tryChange(
+      scopeReader: fakeScopeReader(sessions: sessions),
+    );
+    expect(
+      completed && await LocalDbService.dbOwner() == '910001',
+      isFalse,
+      reason: '옛 공유 잔재를 무시한 로컬 변경 금지',
+    );
+  }, timeout: const Timeout(Duration(seconds: 60)));
+
+  test('보안 저장소 읽기 실패를 세션 없음으로 취급하지 않는다', () async {
+    final sessions = FakeStrictSessionReader()..throwOnRead = true;
+    final completed = await tryChange(
+      scopeReader: fakeScopeReader(sessions: sessions),
+    );
+    expect(
+      completed && await LocalDbService.dbOwner() == '910001',
+      isFalse,
+      reason: '읽기 실패는 대기로 처리하고 로컬로 진행하지 않는다',
+    );
+  }, timeout: const Timeout(Duration(seconds: 60)));
 
   test('no-reset 로컬 변경은 공유 인증 표를 만들지 않는다', () async {
-    final completed = await tryChange();
+    final completed = await tryChange(scopeReader: fakeScopeReader());
     expect(completed, isTrue);
+    expect(await LocalDbService.dbOwner(), '910001');
     final community = await CommunityStore.open();
     try {
       final tables = await community.db.rawQuery(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='auth_authority'",
       );
       expect(tables, isEmpty, reason: '로컬 경로는 auth row를 만들지 않는다');
-      final meta = await community.db.query(
-        'meta',
-        where: 'key = ?',
-        whereArgs: const [sharedScopeChangeRecordKey],
-      );
-      expect(meta, isEmpty, reason: '로컬 경로는 공유 변경 기록을 남기지 않는다');
+      final record = await community.meta(sharedScopeChangeRecordKey);
+      expect(record, isNotNull, reason: 'revocation 확인 기록은 남긴다');
+    } finally {
+      await CommunityStore.closeForTest(community.path);
+    }
+  }, timeout: const Timeout(Duration(seconds: 60)));
+
+  test('no-reset 기록의 원격 처분은 not_applicable이다', () async {
+    final completed = await tryChange(scopeReader: fakeScopeReader());
+    expect(completed, isTrue);
+    final community = await CommunityStore.open();
+    try {
+      final record = await community.meta(sharedScopeChangeRecordKey);
+      expect(record, isNotNull);
+      expect(record, contains('"remote_disposition":"not_applicable"'));
     } finally {
       await CommunityStore.closeForTest(community.path);
     }

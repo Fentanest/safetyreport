@@ -1,6 +1,7 @@
 import 'file_storage.dart';
 import 'app_storage_scope.dart';
 import '../community/auth/auth_commit_fence.dart';
+import '../community/auth/shared_scope_assessment.dart';
 import '../models/report_sort.dart';
 import 'report_sort_store.dart';
 import 'law_values.dart';
@@ -606,6 +607,104 @@ class LocalDbService {
     return (memberId: kakao, verifySeq: DirectKakaoOwner.lastVerifySeq);
   }
 
+  /// 공유 판정용 로컬 증거(제품 정본 — 통합 wiring이 가져다 쓴다).
+  ///
+  /// - memberId: 직접 확인 번호와 실제 개인 DB owner가 일치할 때만 그 번호.
+  ///   DB owner가 따로 있으면 거절 사유다(206 세션으로 메우지 않는다).
+  /// - ownerRevision: 같은 상태면 안정적인 검증 순번. 재검증·A→B→A·교체 때
+  ///   바뀐다(프로세스 내 순번이라 재시작하면 0부터 다시 센다 — 재시작은 DB
+  ///   경로·identity 대조와 함께 보므로 되돌림으로 오인하지 않는다).
+  /// - databasePath/databaseIdentity: 현재 canonical 개인 DB 경로와 실제
+  ///   파일·manager identity. community UUID·경로 문자열로 대신하지 않는다.
+  /// - configurationRevision: reload 뒤 `native_config_generation`.
+  ///   키 없음(=virgin)일 때만 0이다. 잘못된 타입·음수·읽기 실패를 0으로
+  ///   치환하지 않고 unreadable로 돌린다.
+  /// - personalChangeState: phase·journal 판독 성공 기준. 없음→none,
+  ///   종결→completed, 미완료→pending(+원 fence_change_id/target).
+  ///   손상은 unreadable. pending은 queue·HTTP와 무관하다.
+  /// 읽기에 실패하면 throw 대신 unreadable 증거를 돌려준다. assessment가
+  /// unavailable으로 닫으므로 이번 변경만 대기하고 평소 사용은 잠그지 않는다.
+  static Future<SharedLocalEvidence> readLocalSharedEvidence() async {
+    SharedLocalEvidence unreadable() => const SharedLocalEvidence(
+      memberId: '',
+      ownerRevision: '',
+      databasePath: '',
+      databaseIdentity: '',
+      configurationRevision: -1,
+      personalChangeState: PersonalChangeState.unreadable,
+    );
+    try {
+      final kakao = await currentKakaoId();
+      if (kakao == null || kakao.isEmpty) return unreadable();
+      final owner = await dbOwner();
+      if (owner != null && owner != kakao) return unreadable();
+      final snapshot = await assessLocalOwner();
+      if (snapshot == null || snapshot.memberId != kakao) return unreadable();
+      final path = await getDbPath();
+      final String identity;
+      try {
+        identity = await DatabaseFiles.identity(File(path));
+      } catch (_) {
+        return unreadable();
+      }
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      var configurationRevision = 0;
+      try {
+        final stored = prefs.getInt('native_config_generation');
+        if (stored == null) {
+          // virgin(키 없음)일 때만 0. 키는 있는데 정수가 아니면 손상이다.
+          if (prefs.containsKey('native_config_generation')) {
+            return unreadable();
+          }
+        } else if (stored < 0) {
+          return unreadable();
+        } else {
+          configurationRevision = stored;
+        }
+      } catch (_) {
+        return unreadable();
+      }
+      Map<String, dynamic>? phase;
+      try {
+        phase = await _OfficialAccountChange.phaseForEvidence();
+      } catch (_) {
+        return unreadable();
+      }
+      final pending = await getMeta(officialChangePendingKey);
+      PersonalChangeState state;
+      if (phase == null) {
+        state = pending != null
+            ? PersonalChangeState.pending
+            : PersonalChangeState.none;
+      } else if (phase['stage'] == 'completed') {
+        state = PersonalChangeState.completed;
+      } else {
+        state = PersonalChangeState.pending;
+      }
+      String? changeId;
+      String? targetDigest;
+      final fenceId = phase?['fence_change_id'];
+      if (fenceId is String && fenceId.isNotEmpty) changeId = fenceId;
+      final phaseTarget = phase?['target'];
+      if (phaseTarget is String && phaseTarget.isNotEmpty) {
+        targetDigest = phaseTarget;
+      }
+      return SharedLocalEvidence(
+        memberId: kakao,
+        ownerRevision: '${snapshot.verifySeq}',
+        databasePath: path,
+        databaseIdentity: identity,
+        configurationRevision: configurationRevision,
+        personalChangeState: state,
+        personalChangeId: changeId,
+        personalTargetDigest: targetDigest,
+      );
+    } catch (_) {
+      return unreadable();
+    }
+  }
+
   static Future<bool> prepareOfficialAccountChange({
     Future<bool> Function()? confirmReset,
     required bool resetRequired,
@@ -615,6 +714,7 @@ class LocalDbService {
     Future<bool> Function()? remoteResetRequired,
     void Function()? checkMemoryScope,
     Future<void> Function({AccountChangeGuard? guard})? releaseBinding,
+    SharedScopeReader Function(CommunityStore store)? scopeReader,
   }) => runZoned(
     () => _OfficialAccountChange.run(
       resetRequired: resetRequired,
@@ -625,6 +725,7 @@ class LocalDbService {
       remoteResetRequired: remoteResetRequired,
       checkMemoryScope: checkMemoryScope,
       releaseBinding: releaseBinding,
+      scopeReader: scopeReader,
     ),
     zoneValues: {_realDatabaseKey: true},
   );
@@ -654,7 +755,7 @@ class LocalDbService {
   }
 
   /// 지금 로그인한 카카오 회원번호(가져오기 검사용). 시험은 바꿔 끼운다. 확인할 수 없으면 null(→ 거절).
-  @visibleForTesting
+  /// D210부터 로그아웃 판정도 이 접점을 쓴다(세션 대신 직접 확인 기준).
   static Future<String?> Function() currentKakaoId = _defaultCurrentKakaoId;
 
   static Future<String?> _defaultCurrentKakaoId() async {
@@ -670,15 +771,16 @@ class LocalDbService {
   /// 공식 계정 변경 진입 전 주인 대조. 시험용으로 분리한 게이트다.
   /// 로컬 주인(직접 확인 번호 + 폰 DB 표식)을 기준으로 하고, 206 세션
   /// identity는 세션이 있을 때만 추가로 대조한다. 세션이 없어도 로컬 대조만으로
-  /// 통과하며 [localOnly]로 알린다. 세션 불일치·표식 불일치는 그대로 거절한다.
+  /// 통과한다. 세션 불일치·표식 불일치는 그대로 거절한다.
   /// [snapshot]은 게이트 시점의 로컬 주인 고정값이다. refresh가 같은 값인지
   /// 대조해 도중 계정·확인 변경(A→B→A 포함)을 버린다.
+  /// 실행 모드 선택은 판정의 몫이다. 이 게이트는 localOnly 같은 경로 표식을
+  /// 돌려주지 않는다(D213 — 경로는 assessment가 정한다).
   @visibleForTesting
   static Future<
     ({
       String kakao,
       ({String kakaoId, String fingerprint, String connectedAt}) identity,
-      bool localOnly,
       ({String memberId, int verifySeq}) snapshot,
     })
   >
@@ -693,24 +795,19 @@ class LocalDbService {
       throw ForeignDatabaseException('카카오 계정을 확인하지 못했어요. 다시 로그인해 주세요.');
     }
     // 206 세션은 있을 때만 대조한다(합성 identity 포함). 없으면 로컬 대조만으로
-    // 통과하고 localOnly로 알린다. 경로는 게이트에서 한 번만 정한다.
+    // 통과한다. 판정은 이 세션 유무가 아니라 SharedScopeAssessment가 정한다.
     final session = await accountChangeIdentity();
     if (session != null) {
       if (session.kakaoId != kakao) {
         throw ForeignDatabaseException('카카오 계정을 확인하지 못했어요. 다시 로그인해 주세요.');
       }
-      return (
-        kakao: kakao,
-        identity: session,
-        localOnly: false,
-        snapshot: snapshot,
-      );
+      return (kakao: kakao, identity: session, snapshot: snapshot);
     }
     final local = await readLocalOwnerChangeIdentity();
     if (local == null) {
       throw ForeignDatabaseException('카카오 계정을 확인하지 못했어요. 다시 로그인해 주세요.');
     }
-    return (kakao: kakao, identity: local, localOnly: true, snapshot: snapshot);
+    return (kakao: kakao, identity: local, snapshot: snapshot);
   }
 
   /// 가져올 DB 파일의 주인 카카오 회원번호. 서버 DB 는 mysafety_sync_meta, 모바일 DB 는 sync_meta.
