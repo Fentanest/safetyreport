@@ -174,37 +174,39 @@ Future<String> _dispatchFixedBackgroundTask(String task) async {
     BackgroundLoginCheck.taskName,
   };
   if (!known.contains(task)) return 'unknown_task';
-  try {
-    DartPluginRegistrant.ensureInitialized();
-    await BundledSqlite.initialize();
-    await AppVersion.load();
-    if (!await SecureStorageMigration.isDone()) return 'bootstrap_required';
-    if (task == diagnosticsTaskName) {
-      final sharing = SharingScope.service;
-      if (sharing == null) throw StateError('sharing_scope_not_installed');
-      return await dispatchSharedDiagnostics(
-        sharing: sharing,
-        deliver: DiagnosticsDelivery.runForApp,
-      );
-    }
-    if (task == communityStatusTaskName) return await runCommunityStatusTask();
-    if (task == CommunityReset.retryTask) {
-      final store = await CommunityStore.open();
-      await CommunityReset.attempt(store, fromWorker: true);
-      return 'executed';
-    }
-    if (task == BackgroundLoginCheck.taskName) {
-      await BackgroundLoginCheck.run();
-      return 'executed';
-    }
-    return await runCommunityUploadTask(task) ? 'executed' : 'deferred';
-  } catch (_) {
-    // The outer entry records the original error and reports task failure.
-    // Format/channel/check failures must never become inactive or budget false.
-    if (task == diagnosticsTaskName) rethrow;
-    return 'bootstrap_failed';
+  // 예외는 여기서 바꾸지 않고 그대로 올린다: [runLegacyBackgroundTask]가 원 오류를
+  // dispatch_exception으로 기록하고 실패로 보고한다(진단 작업과 같다, 삼키지 않는다).
+  DartPluginRegistrant.ensureInitialized();
+  await BundledSqlite.initialize();
+  await AppVersion.load();
+  if (!await SecureStorageMigration.isDone()) return 'bootstrap_required';
+  if (task == diagnosticsTaskName) {
+    final sharing = SharingScope.service;
+    if (sharing == null) throw StateError('sharing_scope_not_installed');
+    return await dispatchSharedDiagnostics(
+      sharing: sharing,
+      deliver: DiagnosticsDelivery.runForApp,
+    );
   }
+  if (task == communityStatusTaskName) return await runCommunityStatusTask();
+  if (task == CommunityReset.retryTask) {
+    final store = await CommunityStore.open();
+    await CommunityReset.attempt(store, fromWorker: true);
+    return 'executed';
+  }
+  if (task == BackgroundLoginCheck.taskName) {
+    await BackgroundLoginCheck.run();
+    return 'executed';
+  }
+  return await (communityUploadTaskForTest ?? runCommunityUploadTask)(task)
+      ? 'executed'
+      : 'deferred';
 }
+
+/// 시험용: 디스패처가 부르는 공유 업로드 작업(기본 [runCommunityUploadTask]).
+/// 디스패처 전체(오류 기록·실패 보고)를 실제로 타는 시험이 작업 안의 예외를 만든다.
+@visibleForTesting
+Future<bool> Function(String task)? communityUploadTaskForTest;
 
 /// Status discovery persists independently of upload gates and never collects reports.
 Future<String> runCommunityStatusTask({
@@ -269,110 +271,108 @@ Future<bool> runCommunityUploadTask(
   @visibleForTesting
   Future<bool> Function(CommunityStore store, {DateTime? now})? recoveryCheck,
 }) async {
-  try {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.reload();
-    final mode = AppModeX.fromString(prefs.getString(AppPrefsKeys.appMode));
-    if (mode != AppMode.standalone) return true;
-    if (prefs.getBool(AppPrefsKeys.standaloneDemoMode) ?? false) return true;
-    // v10 이관 또는 v11 신규 설치 준비 표시 전에는 백그라운드가 보안 저장소를 열지 않는다.
-    if (!await SecureStorageMigration.isDone(prefs)) return true;
-    final store = await (openStore ?? openCommunityStoreForBackground)();
-    if (store == null) return false; // community.db 를 열지 못함 — 저장 전 실패
-    if (task == communityMidnightTaskName) await registerMidnightTask(now: now);
-    // Inactive context must still get a bounded opportunity to recover.
-    final gate =
-        await (verifyGate?.call(store, prefs) ??
-            refreshGateHeadless(store, prefs: prefs));
-    final backgroundCache = CacheGateCheck(
-      store: store,
-      background: true,
-      now: () => now ?? DateTime.now(),
-    );
-    final cachedUpload =
-        gate == HeadlessGate.transient &&
-        await backgroundCache.allowStatusFailure();
-    if (gate != HeadlessGate.ok && !cachedUpload) {
-      if (gate == HeadlessGate.transient) {
-        // 과거(지난) nextAttemptAt 을 받아도 scheduleCloudRecovery 가 최소 지연을 둔다(결함 2:
-        // probe 진행 중 로컬 재실행 루프 방지). PC·모바일 공용 원칙 cloud-retry-brief 참조.
-        await scheduleCloudRecovery(
-          CloudAvailability.shared?.nextAttemptAt ??
-              (now ?? DateTime.now()).add(const Duration(minutes: 5)),
-          now: () => now ?? DateTime.now(),
-        );
-      }
-      return true;
-    }
-    // 필수 버전 잠금(6절): 업로드·1회 전송·진행 보고를 하지 않는다. status 는 위 게이트 확인에서 이미 다시 봤다.
-    if ((await UpdateRequirement.load(prefs)).locked) {
-      await BackfillProgress.report(store, background: true);
-      return true;
-    }
-    // 업로드 일시 중지(5절): 업로드 시도 0회. 재개 시각이 있으면 그 시각(+지터)에 한 번만 다시 깨운다.
-    final pause = await UploadPause.read(store);
-    if (pause != null) {
-      await UploadPause.scheduleResumeWake(pause, now: now);
-      await RawBackfillRuntime.run(
-        store: store,
-        verify: () async => true,
-        background: true,
+  // 예기치 못한 예외는 삼키지 않는다: 디스패처가 원 오류를 기록하고 실패로 보고한다
+  // (예전에는 false → 'deferred' → WorkManager 성공으로 보고돼 원인이 사라졌다).
+  final prefs = await SharedPreferences.getInstance();
+  await prefs.reload();
+  final mode = AppModeX.fromString(prefs.getString(AppPrefsKeys.appMode));
+  if (mode != AppMode.standalone) return true;
+  if (prefs.getBool(AppPrefsKeys.standaloneDemoMode) ?? false) return true;
+  // v10 이관 또는 v11 신규 설치 준비 표시 전에는 백그라운드가 보안 저장소를 열지 않는다.
+  if (!await SecureStorageMigration.isDone(prefs)) return true;
+  final store = await (openStore ?? openCommunityStoreForBackground)();
+  if (store == null) return false; // community.db 를 열지 못함 — 저장 전 실패
+  if (task == communityMidnightTaskName) await registerMidnightTask(now: now);
+  // Inactive context must still get a bounded opportunity to recover.
+  final gate =
+      await (verifyGate?.call(store, prefs) ??
+          refreshGateHeadless(store, prefs: prefs));
+  final backgroundCache = CacheGateCheck(
+    store: store,
+    background: true,
+    now: () => now ?? DateTime.now(),
+  );
+  final cachedUpload =
+      gate == HeadlessGate.transient &&
+      await backgroundCache.allowStatusFailure();
+  if (gate != HeadlessGate.ok && !cachedUpload) {
+    if (gate == HeadlessGate.transient) {
+      // 과거(지난) nextAttemptAt 을 받아도 scheduleCloudRecovery 가 최소 지연을 둔다(결함 2:
+      // probe 진행 중 로컬 재실행 루프 방지). PC·모바일 공용 원칙 cloud-retry-brief 참조.
+      await scheduleCloudRecovery(
+        CloudAvailability.shared?.nextAttemptAt ??
+            (now ?? DateTime.now()).add(const Duration(minutes: 5)),
+        now: () => now ?? DateTime.now(),
       );
-      return true;
     }
-    if (cachedUpload) {
-      // This fallback is ordinary upload only. It cannot start backfill,
-      // consent catch-up, campaign/challenge work or 851 reissue.
-      final runCached =
-          upload ?? ((String trigger) => uploadFromBackground(store, trigger));
-      await catchUp('os', store: store, runUpload: runCached, now: now);
-      if (await (recoveryCheck ?? recoveryDue)(store, now: now)) {
-        await runCached('recovery');
-      }
-      await backgroundCache.flush();
-      return true;
-    }
-    // 백그라운드 isolate 에는 main.dart 의 SyncEngine.rebuildBlocks 가 없다 — 다시 불러오기가 필요하거나 진행·일시정지 중이면
-    // 동의 후 전체 수집(SyncEngine.start)이 그보다 먼저 돌지 않게 같은 판정을 여기서 건다(포그라운드와 같은 규칙).
-    SyncEngine.rebuildBlocks ??= () => headlessRebuildRequired(store, prefs);
-    final Future<UploadRunResult> Function(String) run =
-        upload ?? ((String trigger) => uploadFromBackground(store, trigger));
-    await catchUp('os', store: store, runUpload: run, now: now);
-    // The gate was verified a moment ago at the top of this task; the runtime itself looks at the
-    // local state first (v2 ready? already done?) and never asks the server again just to find out.
+    return true;
+  }
+  // 필수 버전 잠금(6절): 업로드·1회 전송·진행 보고를 하지 않는다. status 는 위 게이트 확인에서 이미 다시 봤다.
+  if ((await UpdateRequirement.load(prefs)).locked) {
+    await BackfillProgress.report(store, background: true);
+    return true;
+  }
+  // 업로드 일시 중지(5절): 업로드 시도 0회. 재개 시각이 있으면 그 시각(+지터)에 한 번만 다시 깨운다.
+  final pause = await UploadPause.read(store);
+  if (pause != null) {
+    await UploadPause.scheduleResumeWake(pause, now: now);
     await RawBackfillRuntime.run(
       store: store,
       verify: () async => true,
       background: true,
     );
-    await ConsentCatchup(store).dispatch(
-      verify: () async =>
-          await refreshGateHeadless(store, prefs: prefs) == HeadlessGate.ok,
-      manifest: () async => (await CommunityWiring.refreshManifest(store)).isOk,
-      collectAll: () async {
-        await StandaloneAuthService.reloadStatus();
-        final ctx = await store.activeContext();
-        if (ctx == null) return false;
-        final result = await SyncEngine.start(
-          fullSync: true,
-          preserveDataset: true,
-          catchupKey: ConsentCatchup.jobKey(ctx),
-          backgroundWorker: true,
-        );
-        return !result.failed && !result.busy && !result.cancelled;
-      },
-    );
-    // 복구는 자정 결과와 별개다(자정 key 가 다른 실행에 잡혀 deferred 여도 재시도 시각이 된 행은 보낸다)
-    if ((task == communityPeriodicTaskName ||
-            task == communityRecoveryTaskName ||
-            task == uploadResumeTaskName) &&
-        await (recoveryCheck ?? recoveryDue)(store, now: now)) {
-      await run('recovery');
-    }
     return true;
-  } catch (_) {
-    return false;
   }
+  if (cachedUpload) {
+    // This fallback is ordinary upload only. It cannot start backfill,
+    // consent catch-up, campaign/challenge work or 851 reissue.
+    final runCached =
+        upload ?? ((String trigger) => uploadFromBackground(store, trigger));
+    await catchUp('os', store: store, runUpload: runCached, now: now);
+    if (await (recoveryCheck ?? recoveryDue)(store, now: now)) {
+      await runCached('recovery');
+    }
+    await backgroundCache.flush();
+    return true;
+  }
+  // 백그라운드 isolate 에는 main.dart 의 SyncEngine.rebuildBlocks 가 없다 — 다시 불러오기가 필요하거나 진행·일시정지 중이면
+  // 동의 후 전체 수집(SyncEngine.start)이 그보다 먼저 돌지 않게 같은 판정을 여기서 건다(포그라운드와 같은 규칙).
+  SyncEngine.rebuildBlocks ??= () => headlessRebuildRequired(store, prefs);
+  final Future<UploadRunResult> Function(String) run =
+      upload ?? ((String trigger) => uploadFromBackground(store, trigger));
+  await catchUp('os', store: store, runUpload: run, now: now);
+  // The gate was verified a moment ago at the top of this task; the runtime itself looks at the
+  // local state first (v2 ready? already done?) and never asks the server again just to find out.
+  await RawBackfillRuntime.run(
+    store: store,
+    verify: () async => true,
+    background: true,
+  );
+  await ConsentCatchup(store).dispatch(
+    verify: () async =>
+        await refreshGateHeadless(store, prefs: prefs) == HeadlessGate.ok,
+    manifest: () async => (await CommunityWiring.refreshManifest(store)).isOk,
+    collectAll: () async {
+      await StandaloneAuthService.reloadStatus();
+      final ctx = await store.activeContext();
+      if (ctx == null) return false;
+      final result = await SyncEngine.start(
+        fullSync: true,
+        preserveDataset: true,
+        catchupKey: ConsentCatchup.jobKey(ctx),
+        backgroundWorker: true,
+      );
+      return !result.failed && !result.busy && !result.cancelled;
+    },
+  );
+  // 복구는 자정 결과와 별개다(자정 key 가 다른 실행에 잡혀 deferred 여도 재시도 시각이 된 행은 보낸다)
+  if ((task == communityPeriodicTaskName ||
+          task == communityRecoveryTaskName ||
+          task == uploadResumeTaskName) &&
+      await (recoveryCheck ?? recoveryDue)(store, now: now)) {
+    await run('recovery');
+  }
+  return true;
 }
 
 /// 백그라운드 isolate 용 초기화(신고 내역 다시 불러오기) 필요 판정 — main.dart `standaloneRebuild(...).required()` 와 같은
