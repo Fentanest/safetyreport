@@ -149,6 +149,9 @@ class NotificationSourceAdmissionTest {
         assertEquals(0, count())
         assertEquals(1L, prefs.getLong("flutter.smsRecognitionCount.storage_failed", 0))
         assertFalse(prefs.contains(SmsRecognitionDiagnostics.LAST_AT))
+        val notices = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        assertEquals(1, notices.activeNotifications.size)
+        assertTrue(NativeProcessingRecovery.required(context))
     }
 
     @Test fun formattedPartialNameAndPersonalNameAreStillRejectedBeforeBodyRead() {
@@ -160,6 +163,18 @@ class NotificationSourceAdmissionTest {
         assertEquals(0L, prefs.getLong("flutter.smsRecognitionCount.accepted_normalized_sender", 0))
         assertFalse(context.getDatabasePath("processing_inbox.db").exists())
         ShadowLog.getLogsForTag("SR_U2").forEach { assertFalse(it.msg.contains("fields")); assertFalse(it.msg.contains("홍길동")) }
+    }
+
+    @Test fun unverifiedSenderParseFailureIsQuietAndCreatesNoRecoveryObligation() {
+        prefs.edit().putString(NotificationSources.KEY, "1:sms").commit()
+        val n = smsNotification(text = SmsNotificationTest.PoisonText())
+        n.extras.putCharSequence(Notification.EXTRA_TITLE, SmsNotificationTest.PoisonText())
+        postNotification(n)
+        assertEquals(1L, prefs.getLong("flutter.smsRecognitionCount.parse_failed", 0))
+        val notices = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        assertTrue(notices.activeNotifications.isEmpty())
+        assertFalse(NativeProcessingRecovery.required(context))
+        assertFalse(context.getDatabasePath("processing_inbox.db").exists())
     }
 
 }

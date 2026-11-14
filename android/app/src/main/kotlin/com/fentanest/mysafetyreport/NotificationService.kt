@@ -17,6 +17,7 @@ class NotificationService : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         val prefs = getSharedPreferences("FlutterSharedPreferences", MODE_PRIVATE)
         var isSms = false
+        var smsSenderVerified = false
         var failure = "parse_failed"
         try {
             val smsPackage = Telephony.Sms.getDefaultSmsPackage(this)
@@ -27,7 +28,7 @@ class NotificationService : NotificationListenerService() {
                 if (isSms) SmsRecognitionDiagnostics.record(prefs, "disabled")
                 return
             }
-            val sms = if (isSms) SmsNotification.read(sbn.notification) else null
+            val sms = if (isSms) SmsNotification.read(sbn.notification) { smsSenderVerified = true } else null
             if (sms != null && !sms.accepted) {
                 SmsRecognitionDiagnostics.record(prefs, if (sms.sender == SmsNotification.Sender.PARTIAL_NAME) "sender_partial_name" else "sender_other")
                 return
@@ -39,7 +40,7 @@ class NotificationService : NotificationListenerService() {
                 extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
                 extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.joinToString(" "),
             )
-            val reports = sms?.reports ?: sources.reports(sbn.packageName, smsPackage, parts)
+            val reports = sms?.reports ?: sources.reports(sbn.packageName, parts)
             if (reports.isEmpty()) {
                 if (sms != null) SmsRecognitionDiagnostics.record(prefs, if (sms.redactionMarker) "redaction_marker" else "no_report_number", sms)
                 return
@@ -59,6 +60,9 @@ class NotificationService : NotificationListenerService() {
             NotificationWork.scheduleFresh(this)
         } catch (_: Exception) {
             if (isSms) runCatching { SmsRecognitionDiagnostics.record(prefs, failure) }
+            // v2.7.5 also warned for unverified/private parse failures. Such a
+            // notification creates no processing obligation: diagnose it quietly.
+            if (isSms && !smsSenderVerified) return
             runCatching { NativeProcessingRecovery.mark(this) }
             NotificationWork.notice(this, "알림을 확인해 주세요", "답변 알림을 저장하거나 확인을 예약하지 못했어요. 앱을 열어 확인해 주세요.")
             Log.w("SafetyReportNS", "notification processing could not be scheduled")

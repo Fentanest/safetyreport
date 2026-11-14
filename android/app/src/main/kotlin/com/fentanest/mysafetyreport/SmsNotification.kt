@@ -20,9 +20,9 @@ object SmsNotification {
     ) {
         val accepted get() = sender == Sender.NUMBER || sender == Sender.EXACT_NAME
     }
-    // Digit boundaries exclude longer numbers. Spaces/hyphens and optional +82
-    // change presentation only; a body mention is never passed to this matcher.
-    private val number = Regex("(?<![0-9])(?:\\+82[ \\s-]*)?1600[ \\s-]*7395(?![0-9])")
+    // The whole label (or the whole tel: URI payload) must be this number.
+    // A personal name/longer phone containing these digits is not sender evidence.
+    private val number = Regex("(?:\\+82[ \\s-]*)?1600[ \\s-]*7395")
     /** Strip only presentation controls observed in sender labels or defined as
      * non-rendering separators. Do NOT remove every Cf: ZWJ/ZWNJ, soft hyphen,
      * Mongolian shaping controls, mathematical operators and emoji tag characters
@@ -43,9 +43,14 @@ object SmsNotification {
 
     fun sender(labels: List<String?>): Sender {
         val normalized = labels.filterNotNull().map { stripSenderFormatting(it).trim() }
+            .filter { it.isNotEmpty() }
+        if (normalized.isEmpty()) return Sender.OTHER
+        fun isNumber(label: String): Boolean {
+            val phone = if (label.startsWith("tel:", ignoreCase = true)) label.substring(4) else label
+            return number.matches(phone)
+        }
         return when {
-            normalized.any { number.containsMatchIn(it) } -> Sender.NUMBER
-            normalized.any { it.startsWith("tel:", ignoreCase = true) } -> Sender.OTHER
+            normalized.any(::isNumber) -> Sender.NUMBER
             normalized.any { it == "안전신문고" } -> Sender.EXACT_NAME
             normalized.any { it.contains("안전신문고") } -> Sender.PARTIAL_NAME
             else -> Sender.OTHER
@@ -66,32 +71,28 @@ object SmsNotification {
             person.name?.toString(),
         ) else emptyList()
     @Suppress("DEPRECATION")
-    fun read(notification: Notification): Result {
+    fun read(notification: Notification, onSenderVerified: () -> Unit = {}): Result {
         val extras = notification.extras
         val messages = bundles(extras, Notification.EXTRA_MESSAGES)
         val historic = bundles(extras, HISTORIC_MESSAGES)
-        val titleLabels = listOf(extras.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
-            extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString(),
-            extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString())
-        val people = if (Build.VERSION.SDK_INT >= 28) extras.getParcelableArrayList<Parcelable>(Notification.EXTRA_PEOPLE_LIST).orEmpty() else emptyList()
-        val legacyPeople = extras.getStringArray(Notification.EXTRA_PEOPLE).orEmpty()
-            .filter { stripSenderFormatting(it).startsWith("tel:", ignoreCase = true) }
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
         fun labels(message: Bundle) = personLabels(message.getParcelable("sender_person")) + message.getCharSequence("sender")?.toString()
-        val peopleLabels = people.map(::personLabels)
-        val senderLabels = titleLabels + peopleLabels.flatten() + legacyPeople
-        val currentLabels = senderLabels + messages.flatMap(::labels)
-        val currentVerified = sender(currentLabels) in setOf(Sender.NUMBER, Sender.EXACT_NAME)
-        val allLabels = currentLabels + historic.flatMap(::labels)
-        val sender = sender(allLabels)
-        if (sender != Sender.NUMBER && sender != Sender.EXACT_NAME) return Result(sender, emptySet())
-        // A mixed/private group must not borrow one participant's trusted identity.
-        // Unknown nonempty message senders must not leak through aggregate EXTRA_TEXT.
-        if (extras.getBoolean("android.isGroupConversation", false) || peopleLabels.any {
-            it.any { label -> !label.isNullOrBlank() } && sender(it) !in setOf(Sender.NUMBER, Sender.EXACT_NAME)
-        } || legacyPeople.any { sender(listOf(it)) != Sender.NUMBER } || (messages + historic).any {
-            val peer = labels(it)
-            peer.any { label -> !label.isNullOrBlank() } && sender(peer) !in setOf(Sender.NUMBER, Sender.EXACT_NAME)
-        }) return Result(Sender.OTHER, emptySet())
+        val trustedKinds = setOf(Sender.NUMBER, Sender.EXACT_NAME)
+        val titleSender = sender(listOf(title))
+        // Identity never crosses body ownership boundaries. A shared PEOPLE_LIST,
+        // conversation title or self display is not the sender of aggregate TEXT.
+        val currentSenders = messages.map { labels(it) }
+        val historicSenders = historic.map { labels(it) }
+        val trustedMessageLabels = (currentSenders + historicSenders).filter { sender(it) in trustedKinds }
+        val scopedLabels = (if (titleSender in trustedKinds) listOf(title) else emptyList()) + trustedMessageLabels.flatten()
+        val identity = sender(scopedLabels)
+        if (identity !in trustedKinds) {
+            val partial = titleSender == Sender.PARTIAL_NAME ||
+                (currentSenders + historicSenders).any { sender(it) == Sender.PARTIAL_NAME }
+            return Result(if (partial) Sender.PARTIAL_NAME else Sender.OTHER, emptySet())
+        }
+        onSenderVerified()
+        val readAggregate = titleSender in trustedKinds
         val parts = mutableListOf<String?>()
         val historicParts = mutableListOf<String?>()
         var present = 0
@@ -102,23 +103,24 @@ object SmsNotification {
             Notification.EXTRA_SUB_TEXT, Notification.EXTRA_SUMMARY_TEXT,
             Notification.EXTRA_TEXT_LINES, Notification.EXTRA_MESSAGES, HISTORIC_MESSAGES)
         keys.forEachIndexed { index, key ->
-            if (extras.containsKey(key)) present = present or (1 shl index)
+            val owned = if (index < 8) readAggregate else
+                (if (index == 8) currentSenders else historicSenders).any { sender(it) in trustedKinds }
+            if (owned && extras.containsKey(key)) present = present or (1 shl index)
             if (index < 7) {
-                // A trusted historical sender cannot authorize today's unrelated body.
-                val text = if (currentVerified) extras.getCharSequence(key)?.toString() else null
+                // Only the title's sender can authorize notification-level body fields.
+                val text = if (readAggregate) extras.getCharSequence(key)?.toString() else null
                 if (!text.isNullOrBlank()) nonempty = nonempty or (1 shl index)
                 parts.add(text)
             }
         }
-        (if (currentVerified) extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES) else null)?.let {
+        (if (readAggregate) extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES) else null)?.let {
             if (it.any { line -> line.isNotBlank() }) nonempty = nonempty or (1 shl 7)
             parts.addAll(it.map { line -> line.toString() })
         }
         for ((index, entries) in listOf(messages, historic).withIndex()) {
             entries.forEach { message ->
                 val peer = labels(message)
-                if (sender(peer) in setOf(Sender.NUMBER, Sender.EXACT_NAME) ||
-                    (peer.all { it.isNullOrBlank() } && sender(senderLabels) in setOf(Sender.NUMBER, Sender.EXACT_NAME))) {
+                if (sender(peer) in setOf(Sender.NUMBER, Sender.EXACT_NAME)) {
                     val text = message.getCharSequence("text")?.toString()
                     if (!text.isNullOrBlank()) nonempty = nonempty or (1 shl (8 + index))
                     if (index == 0) parts.add(text) else historicParts.add(text)
@@ -130,10 +132,10 @@ object SmsNotification {
         // A visible current report number remains usable; never substitute an old
         // report number for the current message whose content was removed.
         val readable = parts + if (currentRedacted) emptyList() else historicParts
-        val formattingRemoved = allLabels.filterNotNull().any {
+        val formattingRemoved = scopedLabels.filterNotNull().any {
             stripSenderFormatting(it) != it && sender(listOf(it)) in setOf(Sender.NUMBER, Sender.EXACT_NAME)
         }
-        return Result(sender, NotificationReports.extract(readable), present, nonempty,
+        return Result(identity, NotificationReports.extract(readable), present, nonempty,
             redactionMarker, notification.flags and Notification.FLAG_GROUP_SUMMARY != 0, formattingRemoved)
     }
 }

@@ -12,14 +12,9 @@ data class NotificationSources(val official: Boolean = true, val message: String
         else -> message == "sms" && !defaultSmsPackage.isNullOrBlank() && packageName == defaultSmsPackage
     }
 
-    fun reports(packageName: String, defaultSmsPackage: String?, parts: List<String?>): Set<String> {
-        if (!acceptsPackage(packageName, defaultSmsPackage)) return emptySet()
-        if (packageName != "kr.go.safepeople" && packageName != "com.kakao.talk") {
-            // EXTRA_TITLE is the sender/conversation label. Body mentions alone
-            // must not turn a private conversation into a SafetyReport message.
-            val sender = SmsNotification.sender(listOf(parts.firstOrNull()))
-            if (sender !in setOf(SmsNotification.Sender.NUMBER, SmsNotification.Sender.EXACT_NAME)) return emptySet()
-        }
+    /** Only the existing official/Kakao extraction path. SMS uses SmsNotification. */
+    fun reports(packageName: String, parts: List<String?>): Set<String> {
+        if (!NotificationReports.accepts(packageName) || !acceptsPackage(packageName, null)) return emptySet()
         return NotificationReports.extract(parts)
     }
 

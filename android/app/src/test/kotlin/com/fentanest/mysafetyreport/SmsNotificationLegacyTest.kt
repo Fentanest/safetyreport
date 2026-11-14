@@ -22,7 +22,7 @@ class SmsNotificationLegacyTest {
     }
     @Test fun minimumApiReadsLegacyMessagingSender() {
         val n = Notification().apply { extras = Bundle().apply {
-            putCharSequence(Notification.EXTRA_TITLE, "업체")
+            putCharSequence(Notification.EXTRA_TITLE, "안전신문고")
             putParcelableArray(Notification.EXTRA_MESSAGES, arrayOf(Bundle().apply {
                 putCharSequence("sender", "1600-7395"); putCharSequence("text", "처리결과 $report")
             }))
