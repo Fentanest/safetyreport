@@ -92,6 +92,11 @@ void main() {
           vector['expectedLegacyApproval'],
         );
       }
+      for (final vector in (fixture['owner47Variants'] as List? ?? [])) {
+        final reads = {...baseline, id: vector['sourceStatus'] as String};
+        expect(_eligible(_aggregate(catalog, reads, keys)), isFalse,
+            reason: vector['name'] as String);
+      }
       final missing = {...baseline}..remove(id);
       expect(
         _eligible(_aggregate(catalog, missing, keys)),
