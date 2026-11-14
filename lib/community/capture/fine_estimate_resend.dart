@@ -61,9 +61,31 @@ Future<CaptureResult?> refreshFineEstimateFor(
   String? projectNamespaceOverride,
   SharingStatusService? sharing,
 }) async {
+  final s = store ?? await CommunityStore.open();
+  // 공유 판정이 주입됐으면: 미선택·근거 없음·현재 grant 불일치에서는 실행하지 않는다.
+  // 판정·읽기 실패도 실패로 닫는다. 미주입이면 기존 동작 그대로.
+  if (sharing != null) {
+    bool mayQuery;
+    try {
+      mayQuery = await sharing.mayQueryServer();
+    } catch (_) {
+      return null;
+    }
+    if (!mayQuery) return null;
+    LocalCaptureOrigin origin;
+    try {
+      origin = await sharing.readLocalCaptureOrigin();
+    } catch (_) {
+      return null;
+    }
+    if (!origin.isKnownGrant) return null;
+    final ctx = await s.activeContext();
+    if (ctx == null || ctx['consent_grant_id'] != origin.consentGrantId) {
+      return null;
+    }
+  }
   final rows = await LocalDbService.communityResendRows([id]);
   if (rows.isEmpty) return null;
-  final s = store ?? await CommunityStore.open();
   final cap = await capture(
     adapterInputFromResendRow(rows.first),
     scope: await UploadScope.read(projectNamespace: projectNamespaceOverride ?? _projectNamespace(), store: s),
@@ -85,6 +107,28 @@ Future<CaptureResult?> refreshFineEstimateFor(
 /// 반환값 = 새 이벤트를 만든(=payload 가 바뀐) 신고 수.
 Future<int> resendFineEstimateIfNeeded({CommunityStore? store, String? projectNamespaceOverride, SharingStatusService? sharing}) async {
   final s = store ?? await CommunityStore.open();
+  // 공유 판정이 주입됐으면: 미선택·근거 없음·로컬 DB 불일치에서는 실행하지 않는다.
+  // 판정·읽기 실패도 실패로 닫는다. 미주입이면 기존 동작 그대로.
+  LocalCaptureOrigin? origin;
+  if (sharing != null) {
+    bool mayQuery;
+    try {
+      mayQuery = await sharing.mayQueryServer();
+    } catch (_) {
+      return 0;
+    }
+    if (!mayQuery) return 0;
+    try {
+      origin = await sharing.readLocalCaptureOrigin();
+    } catch (_) {
+      return 0;
+    }
+    if (origin == null || !origin.isKnownGrant) return 0;
+    if (origin.localDatasetId != null &&
+        origin.localDatasetId != await s.localDatasetId()) {
+      return 0;
+    }
+  }
   final target = _targetVersion();
   if (await s.meta(_metaDoneKey) == target) return 0;
 
@@ -103,13 +147,29 @@ Future<int> resendFineEstimateIfNeeded({CommunityStore? store, String? projectNa
         while (true) {
           if (LocalDbService.closeRequested) return resent;
           await SyncOperationAdmission.checkOwnership();
+          // 같은 owner·같은 grant의 것만 본다(Astra §4). 주입 없으면 기존 조회 그대로.
+          // owner 자리는 원 관측의 contributor 지문(없으면 서버 계정 지문)을 쓴다.
+          final filterGrant = origin?.consentGrantId;
+          final filterOwner =
+              origin?.contributorFingerprint ?? origin?.ownerId;
+          final filterDataset = origin?.datasetKey;
           final idRows = await s.db.rawQuery(
             'SELECT l.source_report_id FROM report_latest l '
             'JOIN source_journal j ON j.event_id=l.event_id '
             "WHERE l.local_dataset_id=? AND l.source_report_id>? AND "
             "(j.blocked_reason IS NULL OR j.blocked_reason!='deleted_by_user') "
+            "${filterGrant == null ? '' : 'AND j.consent_grant_id=? '}"
+            "${filterOwner == null ? '' : 'AND j.contributor_fingerprint=? '}"
+            "${filterDataset == null ? '' : 'AND j.dataset_key=? '}"
             'ORDER BY l.source_report_id LIMIT ?',
-            [datasetId, afterId, _batchSize],
+            [
+              datasetId,
+              afterId,
+              if (filterGrant != null) filterGrant,
+              if (filterOwner != null) filterOwner,
+              if (filterDataset != null) filterDataset,
+              _batchSize,
+            ],
           );
           if (idRows.isEmpty) break;
           final batchIds = [
