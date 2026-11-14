@@ -33,6 +33,59 @@ class DatabaseStorageBusy implements Exception {
   String toString() => '지금은 자료를 사용 중이라 이 작업을 할 수 없어요.';
 }
 
+/// Typed refusal from journaled no-clobber publication: every byte is
+/// preserved, no replace/copy/delete happened. [code] is a closed value
+/// (`stage_missing`, `stage_changed`, `target_exists`, `conflict`,
+/// `corrupt_preserved`, `journal_corrupt`, `unsupported`, `owner_detached`).
+class PublishRefused implements Exception {
+  const PublishRefused(this.code);
+  final String code;
+  @override
+  String toString() => '파일을 저장하지 못했어요. ($code)';
+}
+
+/// Typed entry for one journaled no-clobber publication (optlink-4.1 Q2).
+/// All fields are identity: a re-entry with any changed field is refused.
+final class PublishEntry {
+  const PublishEntry({
+    required this.op,
+    required this.stage,
+    required this.target,
+    required this.expectedHash,
+    required this.epoch,
+    this.strategy = 'link_then_unlink',
+    this.exchangeToken,
+    String? journal,
+  }) : journal = journal ?? '$target.publish-journal';
+
+  final String op;
+  final String stage;
+  final String target;
+
+  /// SHA-256 hex of the complete stage content.
+  final String expectedHash;
+  final int epoch;
+  final String strategy;
+
+  /// Optional held-exchange token, validated against the actual ownership
+  /// registry. Absent for first-creation (no family lease exists yet).
+  final String? exchangeToken;
+
+  /// Durable phase journal. Same convention on Dart and Kotlin.
+  final String journal;
+
+  Map<String, Object?> toArgs() => {
+    'op': op,
+    'stage': stage,
+    'target': target,
+    'expectedHash': expectedHash,
+    'epoch': epoch,
+    'strategy': strategy,
+    if (exchangeToken != null) 'exchangeToken': exchangeToken,
+    'journal': journal,
+  };
+}
+
 class _Token {
   _Token(this.family, this.id, this.kind, {this.borrowed})
     : controlOwner = ControlStorageScope._current {
@@ -109,6 +162,25 @@ final _darwinCalls = Expando<_DarwinCalls>();
 
 class DatabaseStorage {
   static const channel = storageChannel;
+
+  /// Journaled no-clobber publication of one exact stage→target pair
+  /// (optlink-4.1 Q2). The owner primitive lives in Kotlin
+  /// (`NativeStorage.publishNoReplace`); this bridge only carries the typed
+  /// entry and maps the typed refusal. Throws [PublishRefused] (every byte
+  /// preserved — no replace/copy/delete happened) or [UnsupportedError] when
+  /// this platform has no owner backend (iOS/host): the refusal happens
+  /// BEFORE any mutation, never as a missing-plugin read of "no journal".
+  static Future<void> publishNoReplace(PublishEntry entry) async {
+    if (!DatabaseStorage._native) {
+      throw UnsupportedError('publish_no_replace_unsupported');
+    }
+    try {
+      await _call('dbPublishNoReplace', entry.toArgs());
+    } on PlatformException catch (e) {
+      if (e.code == 'PUBLISH_REFUSED') throw PublishRefused('${e.details}');
+      rethrow;
+    }
+  }
 
   /// Host tests only: take the native-bridge branches (Android) against a mocked [channel].
   @visibleForTesting

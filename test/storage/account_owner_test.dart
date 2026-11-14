@@ -12,6 +12,8 @@ import 'package:safetyreport/services/local_db_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../support/server_db_fixture.dart';
+import '../support/kakao_owner.dart';
+import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
 
 Report _report(int i) => Report(
   id: 'm-$i',
@@ -63,13 +65,13 @@ Future<int> _count(String table) async =>
     (await (await LocalDbService.db).rawQuery('SELECT count(*) AS n FROM $table')).first['n'] as int;
 
 /// 지금 스키마(6)의 서버 DB — 주인 [owner] 를 mysafety_sync_meta 에 적는다.
-Future<String> _serverDb(Directory dir, String? owner) async {
+Future<String> _serverDb(Directory dir, String? owner, {String id = 's1'}) async {
   final path = '${dir.path}/server_${DateTime.now().microsecondsSinceEpoch}.db';
   final db = await openServerSchemaDb(path);
   await insertServerReport(db, {
-    'ID': 's1',
+    'ID': id,
     '상태': '수용',
-    '신고번호': 'SPP-S1',
+    '신고번호': 'SPP-$id',
     '신고명': '신호위반',
     '신고일': '2026-09-01',
     '감시목록': 'N',
@@ -229,7 +231,7 @@ void main() {
       for (final (owner, current) in [('910002', '910001'), (null, '910001'), ('910001', null)]) {
         LocalDbService.currentKakaoId = () async => current;
         final path = await _serverDb(dir, owner);
-        await expectLater(LocalDbService.importFromServerDb(path), throwsA(isA<ForeignDatabaseException>()),
+        await expectLater(importFreshDb(path), throwsA(isA<ForeignDatabaseException>()),
             reason: '$owner/$current');
         expect(await _count('reports'), 3);
         expect(await LocalDbService.dbOwner(), '910001');
@@ -238,7 +240,7 @@ void main() {
 
     test('a server DB of the same account is imported and keeps the owner', () async {
       final path = await _serverDb(dir, '910001');
-      expect(await LocalDbService.importFromServerDb(path), 1);
+      expect(await importFreshDb(path), 1);
       expect(await LocalDbService.dbOwner(), '910001');
     });
 
@@ -255,7 +257,7 @@ void main() {
           await db.update('sync_meta', {'value': owner}, where: 'key = ?', whereArgs: [LocalDbService.kakaoMemberMetaKey]);
         }
         await db.close();
-        await expectLater(LocalDbService.replaceFromBackup(copy), throwsA(isA<ForeignDatabaseException>()),
+        await expectLater(restoreFreshDb(copy), throwsA(isA<ForeignDatabaseException>()),
             reason: '$owner');
         expect(await _count('reports'), 3);
         expect(await LocalDbService.dbOwner(), '910001');
@@ -263,9 +265,55 @@ void main() {
       final same = '${dir.path}/backup_same.db';
       await LocalDbService.closeDb();
       await File(live).copy(same);
-      await LocalDbService.replaceFromBackup(same);
+      await restoreFreshDb(same);
       expect(await _count('reports'), 3);
       expect(await LocalDbService.dbOwner(), '910001');
+    });
+  });
+
+  group('fresh verify ticket', () {
+    setUp(() async => LocalDbService.adoptOwnerIfEmpty('910001'));
+
+    test('no ticket (verify never called) refuses even with matching owner', () async {
+      await DirectKakaoOwner.instance.forgetForTest();
+      final path = await _serverDb(dir, '910001');
+      await expectLater(
+        LocalDbService.importFromServerDb(path, ticket: null),
+        throwsA(
+          isA<ForeignDatabaseException>().having(
+            (e) => e.toString(),
+            'message',
+            contains('다시 로그인'),
+          ),
+        ),
+      );
+      expect(await _count('reports'), 3);
+    });
+
+    test('generation changed after verify refuses until re-verified', () async {
+      final path = await _serverDb(dir, '910001');
+      final stale = await freshTicketForTest(path);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt('native_config_generation', 1);
+      await expectLater(
+        LocalDbService.importFromServerDb(path, ticket: stale),
+        throwsA(isA<ForeignDatabaseException>()),
+      );
+      final fresh = await freshTicketForTest(path);
+      expect(await LocalDbService.importFromServerDb(path, ticket: fresh), 1);
+    });
+
+    test('one success consumes the ticket; a second entry needs a new verify', () async {
+      final first = await _serverDb(dir, '910001', id: 's1');
+      final used = await freshTicketForTest(first);
+      expect(await LocalDbService.importFromServerDb(first, ticket: used), 1);
+      final second = await _serverDb(dir, '910001', id: 's2');
+      await expectLater(
+        LocalDbService.importFromServerDb(second, ticket: used),
+        throwsA(isA<ForeignDatabaseException>()),
+      );
+      final fresh = await freshTicketForTest(second);
+      expect(await LocalDbService.importFromServerDb(second, ticket: fresh), 1);
     });
   });
 }

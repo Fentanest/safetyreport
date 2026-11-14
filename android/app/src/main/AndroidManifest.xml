@@ -67,6 +67,22 @@
                 android:name="flutter_deeplinking_enabled"
                 android:value="false" />
         </activity>
+        <!-- 직접 카카오 로그인 복귀: 카카오톡·카카오계정 로그인 뒤 `kakao<네이티브 앱 키>://oauth` 로 돌아온다.
+             키 값은 코드에 두지 않고 Gradle manifestPlaceholders(KAKAO_NATIVE_APP_KEY 환경 변수)에서 받는다.
+             기존 `com.fentanest.mysafetyreport://auth/callback`(지도 공유 206 OAuth)과는 scheme/host 가 달라 겹치지 않는다.
+             클래스·형식은 공식 Flutter 안내 그대로(com.kakao.sdk.flutter.auth.AuthCodeHandlerActivity, exported). -->
+        <activity
+            android:name="com.kakao.sdk.flutter.auth.AuthCodeHandlerActivity"
+            android:exported="true">
+            <intent-filter android:label="flutter_web_auth">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="kakao${KAKAO_NATIVE_APP_KEY}"
+                    android:host="oauth" />
+            </intent-filter>
+        </activity>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

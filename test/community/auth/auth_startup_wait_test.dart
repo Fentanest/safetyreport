@@ -9,11 +9,14 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
+import 'package:safetyreport/community/auth/shared_scope_assessment.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/community_auth_config.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'auth_fence_fixture.dart';
+import '../../support/scope_reader_fake.dart';
 
 class _Units implements AuthBusinessUnitProvider {
   _Units(this.f);
@@ -153,6 +156,26 @@ void main() {
     await LocalDbService.closeDb();
     await f.close();
   });
+  SharedScopeReader Function(CommunityStore) sharedReader() {
+    final sessions = FakeStrictSessionReader()
+      ..inspection = usableInspection(
+        sourceStamp: 'startup-wait-usable',
+        ownerId: 'A',
+        loginInstance: 'A-1',
+        kakaoMemberId: '910001',
+      );
+    return (CommunityStore ignored) => SharedScopeReader(
+      store: f.store,
+      sessions: sessions,
+      readLocal: LocalDbService.readLocalSharedEvidence,
+      readSelection: () async => const SharedSelectionEvidence(
+        mayQueryServer: false,
+        hadValidConsent: false,
+      ),
+      readOwnedActivity: () async => SharedOwnedActivity.none,
+    );
+  }
+
   Future<void> expectUntouched(String before, String stamp) async {
     expect(await storage.read(key: CommunityAuthService.sessionKey), before);
     expect(storage.mutations, isEmpty);
@@ -365,6 +388,7 @@ void main() {
         LocalDbService.prepareOfficialAccountChange(
           resetRequired: false,
           targetUsername: 'synthetic-a',
+          scopeReader: sharedReader(),
         ),
         throwsA(waitCode('store_unavailable')),
       );
@@ -379,6 +403,7 @@ void main() {
       final restartRequired = await LocalDbService.prepareOfficialAccountChange(
         resetRequired: false,
         targetUsername: 'synthetic-a',
+        scopeReader: sharedReader(),
       );
       expect(
         restartRequired,

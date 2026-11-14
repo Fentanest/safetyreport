@@ -393,6 +393,9 @@ class _SetupScreenState extends State<SetupScreen> {
   Future<PendingDbImportOutcome> _applyPendingDbImport() async {
     if (mounted) setState(() => _importing = true);
     return PendingDbImportAction.applyPending(
+      // TODO(Opus, 통합): 진입 직전에 verifyForImport로 티켓을 민팅해 넘긴다.
+      // 지금은 명시적 null로 예전과 같이 거절된다(생략 불가 — required).
+      ticket: null,
       onFailure: (action, error) async {
         if (!mounted) return null;
         return showDialog<PendingDbImportFailureChoice>(

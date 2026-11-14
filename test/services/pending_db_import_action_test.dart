@@ -92,6 +92,7 @@ void main() {
     test('no pending action does nothing', () async {
       SharedPreferences.setMockInitialValues({});
       final outcome = await PendingDbImportAction.applyPending(
+        ticket: null,
         onFailure: (_, _) async => fail('no failure expected'),
       );
       expect(outcome.status, PendingDbImportStatus.none);
@@ -100,6 +101,7 @@ void main() {
 
     test('success removes the action', () async {
       final outcome = await PendingDbImportAction.applyPending(
+        ticket: null,
         onFailure: (_, _) async => fail('no failure expected'),
       );
       expect(outcome.status, PendingDbImportStatus.applied);
@@ -111,6 +113,7 @@ void main() {
       failUntil = 1;
       final asked = <String?>[];
       final outcome = await PendingDbImportAction.applyPending(
+        ticket: null,
         onFailure: (action, error) async {
           asked.add(await stored());
           expect(action.path, '/tmp/server_db_1.db');
@@ -127,6 +130,7 @@ void main() {
     test('discard removes the action', () async {
       failUntil = 99;
       final outcome = await PendingDbImportAction.applyPending(
+        ticket: null,
         onFailure: (_, _) async => PendingDbImportFailureChoice.discard,
       );
       expect(outcome.status, PendingDbImportStatus.discarded);
@@ -137,6 +141,7 @@ void main() {
     test('no decision keeps the action for the next login', () async {
       failUntil = 99;
       final outcome = await PendingDbImportAction.applyPending(
+        ticket: null,
         onFailure: (_, _) async => null,
       );
       expect(outcome.status, PendingDbImportStatus.kept);
@@ -150,7 +155,10 @@ void main() {
         );
         return null;
       };
-      await PendingDbImportAction.applyPending(onFailure: (_, _) async => null);
+      await PendingDbImportAction.applyPending(
+      ticket: null,
+      onFailure: (_, _) async => null,
+    );
       expect(await stored(), 'copy:/tmp/newer.db');
     });
   });

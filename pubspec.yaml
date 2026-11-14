@@ -71,6 +71,8 @@ dependencies:
   html: 0.15.6
   unorm_dart: ^0.3.3
   in_app_update: ^5.0.0
+  # 206을 거치지 않는 폰 DB 주인 확인용(직접 카카오 로그인·me id만 사용).
+  kakao_flutter_sdk_user: ^2.1.0
 
 dev_dependencies:
   analyzer: 10.2.0
@@ -78,6 +80,8 @@ dev_dependencies:
     sdk: flutter
   flutter_test:
     sdk: flutter
+  # 실제 KakaoSdkBackend 시험의 SharedPreferencesAsync 메모리 저장소용.
+  shared_preferences_platform_interface: ^2.4.2
 
   # The "flutter_lints" package below contains a set of recommended lints to
   # encourage good coding practices. The lint set provided by the package is

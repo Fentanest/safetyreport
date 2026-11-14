@@ -128,7 +128,7 @@ void main() {
         );
         expect(await _ids(), {'live'});
         await expectLater(
-          LocalDbService.replaceFromBackup(path),
+          restoreFreshDb(path),
           throwsA(
             isA<LegacyDatabaseException>().having(
               (e) => e.toString(),
@@ -169,7 +169,7 @@ void main() {
         );
         for (var i = 0; i < 3; i++) {
           await expectLater(
-            LocalDbService.replaceFromBackup(incoming),
+            restoreFreshDb(incoming),
             throwsException,
           );
           final actual = File(main).parent
@@ -187,7 +187,7 @@ void main() {
           }
         }
         await store.db.execute('DROP TRIGGER fail_import_dataset');
-        await LocalDbService.replaceFromBackup(incoming);
+        await restoreFreshDb(incoming);
         expect(await _ids(), {'next'});
         final actual = File(main).parent
             .listSync()
@@ -209,7 +209,7 @@ void main() {
 
   test('a backup from this app version is swapped in', () async {
     final path = await makeBackup('cur-1');
-    await LocalDbService.replaceFromBackup(path);
+    await restoreFreshDb(path);
     expect(await _ids(), {'cur-1'});
   });
 
@@ -221,7 +221,7 @@ void main() {
         version: LocalDbService.dbVersion + 1,
       );
       await expectLater(
-        LocalDbService.replaceFromBackup(path),
+        restoreFreshDb(path),
         throwsException,
       );
       expect(await _ids(), {'live'});
@@ -249,7 +249,7 @@ void main() {
       'traffic',
       '자동차·교통위반-신호위반',
     );
-    await LocalDbService.replaceFromBackup(path);
+    await restoreFreshDb(path);
     expect(await _ids(), {'old-17'});
     expect(
       await (await LocalDbService.db).getVersion(),
@@ -287,7 +287,7 @@ void main() {
     final path = '${files.path}/backup_raw.db';
     await LocalDbService.exportBackup(path);
     await deleteDatabase(await LocalDbService.getDbPath());
-    await LocalDbService.replaceFromBackup(path);
+    await restoreFreshDb(path);
     final d = await LocalDbService.db;
     final row =
         (await d.query(
@@ -315,7 +315,7 @@ void main() {
     final path = '${files.path}/multilaw.db';
     await LocalDbService.exportBackup(path);
     await deleteDatabase(await LocalDbService.getDbPath());
-    await LocalDbService.replaceFromBackup(path);
+    await restoreFreshDb(path);
     final d = await LocalDbService.db;
     expect((await d.query('reports', columns: ['위반법규'])).single['위반법규'], raw);
     expect(
@@ -346,7 +346,7 @@ void main() {
       'traffic',
       '자동차·교통위반-신호위반',
     );
-    await expectLater(LocalDbService.replaceFromBackup(path), throwsException);
+    await expectLater(restoreFreshDb(path), throwsException);
     expect(await _ids(), {'live'});
   });
 
@@ -360,10 +360,10 @@ void main() {
         .toSet();
     final before = staging();
     final path = await makeBackup('cur-2');
-    await LocalDbService.replaceFromBackup(path);
+    await restoreFreshDb(path);
     final refused = await makeBackup('old-2', version: 11, dropColumns: []);
     await expectLater(
-      LocalDbService.replaceFromBackup(refused),
+      restoreFreshDb(refused),
       throwsA(isA<LegacyDatabaseException>()),
     );
     var leftovers = staging().difference(before);

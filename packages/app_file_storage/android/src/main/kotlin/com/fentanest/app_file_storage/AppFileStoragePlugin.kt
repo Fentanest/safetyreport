@@ -75,7 +75,7 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
             }
             worker.execute {
                 try {
-                    val value: Any? = if (call.method in setOf("dbCheckExclusiveOpen","dbIdentity","dbResolve","dbConnect","dbDrain","dbExchange","dbWrite","dbCheck","dbRelease","dbValidateFile","dbTag","dbOwner","dbDetachedOwners","dbReferencedHosts","dbReclaimClaim","dbReclaimDone","dbReclaimResult","dbReclaimFinish","dbExchangeAdopt","dbBorrow")) {
+                    val value: Any? = if (call.method in setOf("dbCheckExclusiveOpen","dbIdentity","dbResolve","dbConnect","dbDrain","dbExchange","dbWrite","dbCheck","dbRelease","dbValidateFile","dbTag","dbOwner","dbDetachedOwners","dbReferencedHosts","dbReclaimClaim","dbReclaimDone","dbReclaimResult","dbReclaimFinish","dbExchangeAdopt","dbBorrow","dbPublishNoReplace")) {
                         val value = DatabaseBridge.call(app,call.method,call.arguments as Map<*,*>,databaseOwner)
                         if(call.method=="dbDrain") main.post { databaseChannels.filter { it !== channel }.forEach { it.invokeMethod("databaseDrain",mapOf("path" to call.argument<String>("path"))) } }
                         value
@@ -106,6 +106,8 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
                 } catch (error: Exception) {
                     // Busy carries who holds the leases (kinds/ages only, no paths or ids) so the next stuck
                     // report names the holder: self / other live engine / detached engine.
+                    // A publication refusal is a typed value (every byte preserved), not a generic failure.
+                    if (error is PublishRefused) { main.post { result.error("PUBLISH_REFUSED", "파일을 저장하지 못했어요.", error.code) }; return@execute }
                     val details: Any? = if (error is DatabaseCoordinator.Busy) runCatching { DatabaseBridge.holders(databaseOwner) + mapOf("range" to error.range, "method" to call.method) }.getOrNull() else null
                     main.post { result.error(if (error is DatabaseCoordinator.Busy) "DATABASE_BUSY" else if (error is OwnedAutomaticFiles.Unavailable) "AUTO_EXPORT_REQUIRES_REMOVAL" else if (error is PublicFiles.LocationRequired) "EXPORT_LOCATION_REQUIRED" else "FILE_STORAGE", "파일을 저장하지 못했어요.", details) }
                 }
