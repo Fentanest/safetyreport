@@ -273,7 +273,7 @@ internal fun publishNoReplaceInternal(
     synchronized(publishLock(target.canonicalPath)) {
         RandomAccessFile(lockFile, "rw").use { handle ->
             handle.channel.lock().use {
-                return runPublish(entry, writer, stage, target, io, fault)
+                return runPublish(entry, writer, stage, target, io, proof, fault)
             }
         }
     }
@@ -285,6 +285,7 @@ private fun runPublish(
     stage: File,
     target: File,
     io: PublishSyscalls,
+    proof: PublishOwnerProof,
     fault: ((String) -> Unit)?,
 ): PublishOutcome {
     val journal = try { writer.read() } catch (_: PublishJournalCorrupt) {
@@ -307,9 +308,9 @@ private fun runPublish(
     if (journal == null) {
         if (stageId == null) return PublishOutcome.Refused(PublishRefusal.STAGE_MISSING)
         if (targetId != null) return PublishOutcome.Refused(PublishRefusal.TARGET_EXISTS)
-        return freshPublish(entry, writer, stage, target, stageId, io, fault)
+        return freshPublish(entry, writer, stage, target, stageId, io, proof, fault)
     }
-    return reenter(entry, writer, journal, stage, target, stageId, targetId, io, fault)
+    return reenter(entry, writer, journal, stage, target, stageId, targetId, io, proof, fault)
 }
 
 private fun freshPublish(
@@ -319,6 +320,7 @@ private fun freshPublish(
     target: File,
     stageId: PublishSyscalls.Identity,
     io: PublishSyscalls,
+    proof: PublishOwnerProof,
     fault: ((String) -> Unit)?,
 ): PublishOutcome {
     // Stage must be complete and unlinked before it can be published.
@@ -329,14 +331,20 @@ private fun freshPublish(
         dev = stageId.dev, ino = stageId.ino, hash = entry.expectedHash,
         epoch = entry.epoch, strategy = entry.strategy, phase = PublishPhase.PLANNED,
     )
-    commitPhase(writer, record)?.let { return it }
-    return linkThenUnlink(entry, writer, record, stage, target, io, fault)
+    commitPhase(writer, record, proof)?.let { return it }
+    return linkThenUnlink(entry, writer, record, stage, target, io, proof, fault)
 }
 
-/** Journal commit with a typed refusal: an I/O failure preserves every byte
- * and stays retryable (the phase did not advance), so it refuses as
- * corrupt-preserved instead of throwing. Programming errors propagate. */
-private fun commitPhase(writer: PublishPhaseWriter, record: PublishRecord): PublishOutcome? {
+/** Journal commit with a typed refusal: the hold is rechecked first, then an
+ * I/O failure preserves every byte and stays retryable (the phase did not
+ * advance), so it refuses as corrupt-preserved instead of throwing.
+ * Programming errors propagate. */
+private fun commitPhase(
+    writer: PublishPhaseWriter,
+    record: PublishRecord,
+    proof: PublishOwnerProof,
+): PublishOutcome? {
+    checkOwner(proof)?.let { return it }
     return try {
         writer.commit(record)
         null
@@ -345,7 +353,20 @@ private fun commitPhase(writer: PublishPhaseWriter, record: PublishRecord): Publ
     }
 }
 
-/** Shared tail: link (no-clobber) -> target fsync -> TARGET_DURABLE -> unlink stage -> PUBLISHED. */
+/** Owner hold recheck at a gate point. Lost hold halts with preservation
+ * (OWNER_DETACHED), never completes by boolean. */
+private fun checkOwner(proof: PublishOwnerProof): PublishOutcome? {
+    return try {
+        proof.checkHeld()
+        null
+    } catch (_: Exception) {
+        PublishOutcome.Refused(PublishRefusal.OWNER_DETACHED)
+    }
+}
+
+/** Shared tail: link (no-clobber) -> target fsync -> TARGET_DURABLE -> unlink stage -> PUBLISHED.
+ * The owner hold is rechecked before the link and after the target-dir fsync
+ * (same target OS lock held throughout). */
 private fun linkThenUnlink(
     entry: PublishEntry,
     writer: PublishPhaseWriter,
@@ -353,17 +374,19 @@ private fun linkThenUnlink(
     stage: File,
     target: File,
     io: PublishSyscalls,
+    proof: PublishOwnerProof,
     fault: ((String) -> Unit)?,
 ): PublishOutcome {
+    checkOwner(proof)?.let { return it }
     try {
         io.link(stage.path, target.path)
     } catch (e: android.system.ErrnoException) {
-        return linkErrno(entry, writer, planned, stage, target, e.errno, io, fault)
+        return linkErrno(entry, writer, planned, stage, target, e.errno, io, proof, fault)
     } catch (e: PublishErrno) {
-        return linkErrno(entry, writer, planned, stage, target, e.errno, io, fault)
+        return linkErrno(entry, writer, planned, stage, target, e.errno, io, proof, fault)
     }
     fault?.invoke("link")
-    return afterLink(entry, writer, planned, stage, target, io, fault)
+    return afterLink(entry, writer, planned, stage, target, io, proof, fault)
 }
 
 private fun linkErrno(
@@ -374,6 +397,7 @@ private fun linkErrno(
     target: File,
     errno: Int,
     io: PublishSyscalls,
+    proof: PublishOwnerProof,
     fault: ((String) -> Unit)?,
 ): PublishOutcome {
     // EEXIST without exact same-op proof is not success: only our own pair
@@ -386,7 +410,7 @@ private fun linkErrno(
             io.sha256(stage.path) == planned.hash
         ) {
             fault?.invoke("link")
-            return afterLink(entry, writer, planned, stage, target, io, fault)
+            return afterLink(entry, writer, planned, stage, target, io, proof, fault)
         }
         return PublishOutcome.Refused(PublishRefusal.TARGET_EXISTS)
     }
@@ -406,6 +430,7 @@ private fun afterLink(
     stage: File,
     target: File,
     io: PublishSyscalls,
+    proof: PublishOwnerProof,
     fault: ((String) -> Unit)?,
 ): PublishOutcome {
     // The pair must be exactly ours: same device/inode on both names, two
@@ -420,10 +445,11 @@ private fun afterLink(
         return PublishOutcome.Refused(PublishRefusal.CONFLICT)
     }
     io.syncDir(target.parentFile!!.path)
+    checkOwner(proof)?.let { return it }
     fault?.invoke("target_sync")
-    commitPhase(writer, planned.copy(phase = PublishPhase.TARGET_DURABLE))?.let { return it }
+    commitPhase(writer, planned.copy(phase = PublishPhase.TARGET_DURABLE), proof)?.let { return it }
     fault?.invoke("commit_target_durable")
-    return afterTargetDurable(entry, writer, planned, stage, target, io, fault)
+    return afterTargetDurable(entry, writer, planned, stage, target, io, proof, fault)
 }
 
 private fun afterTargetDurable(
@@ -433,6 +459,7 @@ private fun afterTargetDurable(
     stage: File,
     target: File,
     io: PublishSyscalls,
+    proof: PublishOwnerProof,
     fault: ((String) -> Unit)?,
 ): PublishOutcome {
     // Unlink ONLY the original stage alias; the target alias is never touched.
@@ -444,11 +471,13 @@ private fun afterTargetDurable(
     ) {
         return PublishOutcome.Refused(PublishRefusal.CONFLICT)
     }
+    checkOwner(proof)?.let { return it }
     io.unlink(stage.path)
     fault?.invoke("unlink")
     io.syncDir(stage.parentFile!!.path)
+    checkOwner(proof)?.let { return it }
     fault?.invoke("stage_sync")
-    commitPhase(writer, planned.copy(phase = PublishPhase.PUBLISHED))?.let { return it }
+    commitPhase(writer, planned.copy(phase = PublishPhase.PUBLISHED), proof)?.let { return it }
     fault?.invoke("commit_published")
     return PublishOutcome.Published
 }
@@ -462,6 +491,7 @@ private fun reenter(
     stageId: PublishSyscalls.Identity?,
     targetId: PublishSyscalls.Identity?,
     io: PublishSyscalls,
+    proof: PublishOwnerProof,
     fault: ((String) -> Unit)?,
 ): PublishOutcome {
     val pair = stageId != null && targetId != null &&
@@ -475,7 +505,7 @@ private fun reenter(
                 ) {
                     PublishOutcome.Refused(PublishRefusal.STAGE_CHANGED)
                 } else {
-                    linkThenUnlink(entry, writer, journal, stage, target, io, fault)
+                    linkThenUnlink(entry, writer, journal, stage, target, io, proof, fault)
                 }
             }
             // Planned/target_durable publication in progress + exact pair.
@@ -484,9 +514,9 @@ private fun reenter(
                 stageId.nlink == 2L && targetId.nlink == 2L &&
                 io.sha256(stage.path) == journal.hash -> {
                 if (journal.phase == PublishPhase.PLANNED) {
-                    afterLink(entry, writer, journal, stage, target, io, fault)
+                    afterLink(entry, writer, journal, stage, target, io, proof, fault)
                 } else {
-                    afterTargetDurable(entry, writer, journal, stage, target, io, fault)
+                    afterTargetDurable(entry, writer, journal, stage, target, io, proof, fault)
                 }
             }
             // Planned + target only: never inferred completion.
@@ -500,7 +530,7 @@ private fun reenter(
                 stageId.dev == journal.dev && stageId.ino == journal.ino &&
                 stageId.nlink == 2L && targetId.nlink == 2L &&
                 io.sha256(stage.path) == journal.hash ->
-                afterTargetDurable(entry, writer, journal, stage, target, io, fault)
+                afterTargetDurable(entry, writer, journal, stage, target, io, proof, fault)
             // Verified target_durable + target only: confirm the original
             // identity with a single alias. Content is not re-hashed: ordinary
             // use after publication may change it. Anything else is refused.
@@ -509,7 +539,8 @@ private fun reenter(
                 targetId.nlink == 1L &&
                 io.sha256(target.path) == journal.hash -> {
                 io.syncDir(target.parentFile!!.path)
-                commitPhase(writer, journal.copy(phase = PublishPhase.PUBLISHED))?.let { return it }
+                checkOwner(proof)?.let { return it }
+                commitPhase(writer, journal.copy(phase = PublishPhase.PUBLISHED), proof)?.let { return it }
                 PublishOutcome.Published
             }
             // Durable target lost while stage remains: no re-publication.

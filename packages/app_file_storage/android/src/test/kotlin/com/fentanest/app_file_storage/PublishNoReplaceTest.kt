@@ -713,8 +713,7 @@ class PublishNoReplaceTest {
         assertTrue(PublishOwnerProof::class.java.isInterface)
     }
 
-    @Test fun channelProof_bindsAttachedEngineOnly() {
-        // The channel factory consults the live registry on every check.
+    @Test fun channelProof_bindsAttachedEngineOnly() {        // The channel factory consults the live registry on every check.
         val proof = PublishOwnerProofs.channel("gone-engine") {
             DatabaseBridge.isAttached("gone-engine")
         }
@@ -729,5 +728,77 @@ class PublishNoReplaceTest {
                 null,
             ),
         )
+    }
+
+    // ---- Per-point hold rechecks (conditional agreement ① + ff7905b8).
+
+    private class RecordingProof(val events: MutableList<String>, var live: Boolean = true) : PublishOwnerProof {
+        override val ownerId = "recording"
+        override val exchangeToken: String? = null
+        override fun checkHeld() {
+            events.add("check")
+            check(live) { "owner lost" }
+        }
+    }
+
+    @Test fun checkPoints_fireInContractOrder() {
+        val events = mutableListOf<String>()
+        val fakeIo = FakeSyscalls(dir, events)
+        val stage = stageWith("order")
+        val target = File(dir, "target.db")
+        val entry = entryFor(stage)
+        val journal = File(target.path + ".publish-journal")
+        val writer = FilePublishPhaseWriter(journal, fakeIo, RecordingFileOps(events))
+        val proof = RecordingProof(events)
+        val faults = mutableListOf<String>()
+        val outcome = publishNoReplaceInternal(entry, writer, proof, listOf(dir), fakeIo) { faults.add(it) }
+        assertEquals(PublishOutcome.Published, outcome)
+        val d = dir.path
+        assertEquals(
+            listOf(
+                "check", // entry
+                "check", // pre-PLANNED-commit
+                "write", "fileSync", "syncDir:$d", "rename", "syncDir:$d", // journal commit
+                "check", // pre-link
+                // link (real syscall, silent)
+                "syncDir:$d", // target parent
+                "check", // post-target-sync
+                "check", // pre-TARGET_DURABLE-commit
+                "write", "fileSync", "syncDir:$d", "rename", "syncDir:$d", // journal commit
+                "check", // pre-unlink
+                // unlink (silent)
+                "syncDir:$d", // stage parent
+                "check", // post-stage-sync
+                "check", // pre-PUBLISHED-commit
+                "write", "fileSync", "syncDir:$d", "rename", "syncDir:$d", // journal commit
+            ),
+            events,
+        )
+        assertEquals(
+            listOf("link", "target_sync", "commit_target_durable", "unlink", "stage_sync", "commit_published"),
+            faults,
+        )
+    }
+
+    @Test fun detachedMidFlight_haltsWithJournalUnadvanced() {
+        val events = mutableListOf<String>()
+        val fakeIo = FakeSyscalls(dir, events)
+        val stage = stageWith("halt")
+        val target = File(dir, "target.db")
+        val entry = entryFor(stage)
+        val writer = FilePublishPhaseWriter(File(target.path + ".publish-journal"), fakeIo)
+        val proof = RecordingProof(events, live = true)
+        // Detach right after the link: the next gate (post-target-sync
+        // check) must halt instead of committing TARGET_DURABLE.
+        val halted = publishNoReplaceInternal(entry, writer, proof, listOf(dir), fakeIo) { point ->
+            events.add("fault:$point")
+            if (point == "link") proof.live = false
+        }
+        assertEquals(PublishOutcome.Refused(PublishRefusal.OWNER_DETACHED), halted)
+        assertEquals(PublishPhase.PLANNED, writer.read()!!.phase)
+        assertTrue(stage.exists())
+        assertTrue(target.exists())
+        // Both aliases are still ours; nothing was unlinked or advanced.
+        assertEquals(2L, fakeIo.stat(stage.path)!!.nlink)
     }
 }
