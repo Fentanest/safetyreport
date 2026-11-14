@@ -16,7 +16,8 @@ import tempfile
 import uuid
 
 ROOT = Path(__file__).resolve().parents[3]
-launcher = ROOT / '.agent-runs/control-recovery-host/campaign-recovery-host'
+import os
+launcher = Path(os.environ.get('ENGINE_ORPHAN_LAUNCHER', str(ROOT / '.agent-runs/control-recovery-host/campaign-recovery-host')))
 HOST_ID = 'abcdef12'
 RID = 7
 
@@ -90,15 +91,19 @@ with tempfile.TemporaryDirectory(prefix='engine-orphan-activeio-') as directory,
         by_scope = storage('dbReclaimFinish', claimId=claim_id, owner=a_owner, path=community, hostId=HOST_ID, closedIds=[], closedScopes=[RID])['value']
         storage('dbReclaimDone', claimId=claim_id, released=by_scope)
         after = begin_bootstrap()
+        # A late/stale drain of A's capability (e.g. A's serial task arriving after B's grant) leaves B's row.
+        send(dict(op='stale_drain', engineId=a_engine, capability=capability))
         final = send(dict(op='snapshot'))
         observed = dict(busyBeforeEvidence=busy1, busyAfterOneHour=busy2, releasedByReservation=by_reservation, busyAfterReservationEvidence=busy3,
                         releasedByScope=by_scope, bAfterScopeEvidence=after['code'], bootstrapOwnerIsB=final['ledger']['bootstrapEngineId'] == b_engine,
-                        sameProcessEpoch=final['ledger']['processEpoch'] == a['ledger']['processEpoch'] if a['ledger'] else True,
+                        sameProcessEpoch=final['ledger']['processEpoch'] == detached['ledger']['processEpoch'],
+                        sameLedgerEpoch=final['ledger']['ledgerEpoch'] == detached['ledger']['ledgerEpoch'],
                         hostPidSame=final['hostPid'] == a['hostPid'])
         print('OBSERVED ' + json.dumps(observed, sort_keys=True), flush=True)
         assert busy1 == busy2 == busy3 == 'Busy', observed
         assert by_reservation == 0 and by_scope == 1, observed
         assert after['code'] == 'Granted' and observed['bootstrapOwnerIsB'] and observed['hostPidSame'], observed
+        assert observed['sameProcessEpoch'] and observed['sameLedgerEpoch'], observed
         print('PASS android ActiveIo: record held through detach/1h/reservation evidence; scope evidence released it; B Granted same process', flush=True)
     finally:
         process.stdin.close()

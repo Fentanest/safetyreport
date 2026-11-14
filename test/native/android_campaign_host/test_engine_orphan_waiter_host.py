@@ -17,7 +17,8 @@ import tempfile
 import uuid
 
 ROOT = Path(__file__).resolve().parents[3]
-launcher = ROOT / '.agent-runs/control-recovery-host/campaign-recovery-host'
+import os
+launcher = Path(os.environ.get('ENGINE_ORPHAN_LAUNCHER', str(ROOT / '.agent-runs/control-recovery-host/campaign-recovery-host')))
 HOST_ID = 'abcdef12'
 RID = 11
 

@@ -125,6 +125,8 @@ class ControlRecoveryNativeHostFixture {
                         "storage_detach"->{
                             current.storage!!.onDetachedFromEngine(current.storageBinding!!);current.storage=null;obj("detached" to true)
                         }
+                        // A late drain of an OLD capability must never touch the current row (exact CAS).
+                        "stale_drain"->{published()!!.detachedBootstrapDrained(command.text("engineId"),command.text("capability"));snapshot()}
                         "db_path"->obj("path" to File(context.getDatabasePath("standalone_reports.db").parentFile,command.text("name")).path)
                         "clock"->{org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(command.number("by")));snapshot()}
                         "counts"->published()?.let {l ->JSONObject().apply {CampaignLedger.tables.forEach {put(it,l.v2Count(it))}}} ?: obj("initialized" to false,"rows" to null)

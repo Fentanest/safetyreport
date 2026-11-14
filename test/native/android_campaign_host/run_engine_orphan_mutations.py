@@ -1,0 +1,85 @@
+"""ENGINE-ORPHAN native mutations (optlink-4.8 section 9): each mutated production source is compiled into an
+isolated overlay jar placed BEFORE the real Robolectric host classes; the worktree is never modified. The real
+host vertical tests (real control channel + real app_file_storage plugin) must PASS on baseline and FAIL on every
+mutation. Not covered here (reported separately): pending-false return / legacy stop handler (Dart), root refs
+(source_lost disposition not implemented yet).
+"""
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[3]
+HOST = ROOT / '.agent-runs/control-recovery-host'
+LOG = Path(os.environ.get('ENGINE_ORPHAN_MUTATION_LOG', str(ROOT / '.agent-runs/engine-orphan-mutations')))
+LOG.mkdir(parents=True, exist_ok=True)
+cp = (HOST / 'runtime-classpath.txt').read_text()
+host_jar = HOST / 'control-v2-host.jar'
+java = str(Path(os.environ['JAVA_HOME']) / 'bin/java')
+cache = Path.home() / '.gradle/caches/modules-2/files-2.1'
+compiler = next((cache / 'org.jetbrains.kotlin/kotlin-compiler-embeddable/2.4.0').rglob('*.jar'))
+tools = [str(p) for p in (ROOT / '.agent-runs/control-v2-host').glob('*.jar') if p.name not in {'compiler.jar', 'control-v2-host.jar'}]
+compiler_cp = os.pathsep.join([str(compiler), cp, *tools])
+CA = 'packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/'
+FS = 'packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/'
+MODULES = {CA: ('com.fentanest.community_attestation_community_attestation_debug', 'build/community_attestation/tmp/kotlin-classes/debug'),
+           FS: ('com.fentanest.app_file_storage_app_file_storage_debug', 'build/app_file_storage/tmp/kotlin-classes/debug')}
+TESTS = ['test_engine_orphan_host.py', 'test_engine_orphan_activeio_host.py', 'test_engine_orphan_waiter_host.py']
+variants = {
+    'detach_deletes_capability': [(CA + 'NativeCompletionSession.kt', 'boundLedger?.bootstrapGate?.seal(engineId) {task ->submit(task)}', 'boundLedger?.bootstrapActualEnd(engineId)')],
+    'skip_storage_registration': [(FS + 'DatabaseBridge.kt', '        gate.admit(capability,owner,id,binding)\n', '')],
+    'drained_before_actual_close': [(FS + 'DatabaseBridge.kt', '(if(h.bootstrap!=null) (p[0]=="scope" && p[2].toIntOrNull() in closedScopes) else', '(if(h.bootstrap!=null) (p[0]=="scope" && (p[2].toIntOrNull() in closedScopes || p[2].toIntOrNull() in closedReservations)) else')],
+    'remove_original_capability_cas': [(CA + 'CampaignLedger.kt', 'if(c.text("health")=="Recovering" && b!=null && b.optString("id")==capability && b.optString("engineId")==engine &&\n            bootstrapGate.drainedOrphan(capability,engine))', 'if(c.text("health")=="Recovering" && b!=null)')],
+    'epoch_rewrite': [(CA + 'CampaignLedger.kt', 'if(!bootstrapGate.drainedOrphan(held.text("id"),held.text("engineId")))return result("Busy")', 'c.put("ledgerEpoch",uuid())')],
+}
+summary = []
+for variant in ['baseline', *variants]:
+    with tempfile.TemporaryDirectory(prefix='engine-orphan-overlay-') as tmp:
+        directory = Path(tmp)
+        jars = []
+        for prefix, (module, classes) in MODULES.items():
+            changes = [c for c in variants.get(variant, []) if c[0].startswith(prefix)]
+            if not changes:
+                continue
+            sources = []
+            for name in sorted({c[0] for c in changes}):
+                text = (ROOT / name).read_text()
+                for file, before, after in changes:
+                    if file == name:
+                        assert text.count(before) == 1, (variant, name, text.count(before))
+                        text = text.replace(before, after)
+                out = directory / Path(name).name
+                out.write_text(text)
+                sources.append(str(out))
+            jar = directory / (module + '.jar')
+            compile_cp = str(ROOT / classes) + os.pathsep + str(host_jar) + os.pathsep + cp
+            friends = ','.join(str(ROOT / c) for _, c in MODULES.values())
+            cmd = [java, '-XX:ActiveProcessorCount=2', '-Xmx768m', '-cp', compiler_cp, 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-no-stdlib', '-no-reflect',
+                   '-jvm-target', '17', '-module-name', module, '-classpath', compile_cp, '-Xfriend-paths=' + friends, '-d', str(jar), *sources]
+            with (LOG / f'{variant}-compile.log').open('a') as log:
+                result = subprocess.run(cmd, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+            assert result.returncode == 0, (variant, 'compilation failure is not a killed mutation')
+            jars.append(str(jar))
+        launcher = directory / 'host'
+        command = [java, '--add-opens=java.base/java.io=ALL-UNNAMED', '-XX:ActiveProcessorCount=2', '-Xmx768m', '-Drobolectric.offline=true',
+                   '-Drobolectric.dependency.dir=/tmp/gatedb-review-robolectric', '-cp', os.pathsep.join([*jars, str(host_jar), cp]),
+                   'com.fentanest.community_attestation.ControlRecoveryNativeHostMain']
+        launcher.write_text('#!/usr/bin/env python3\nimport os,sys\ntarget=os.path.abspath(sys.argv[1])\nos.chdir(' + repr(str(ROOT / 'packages/community_attestation/android')) +
+                            ')\ncommand=' + repr(command) + '+[target,' + repr(str(HOST)) + ']\nos.execv(command[0],command)\n')
+        launcher.chmod(0o755)
+        failures = []
+        for test in TESTS:
+            with (LOG / f'{variant}-{test}.log').open('w') as log:
+                result = subprocess.run(['python3', str(ROOT / 'test/native/android_campaign_host' / test)], env=dict(os.environ, ENGINE_ORPHAN_LAUNCHER=str(launcher)),
+                                        stdout=log, stderr=subprocess.STDOUT, timeout=600)
+            if result.returncode != 0:
+                failures.append(test)
+        killed = bool(failures)
+        item = dict(variant=variant, result='KILLED' if killed else 'PASS', failedTests=failures)
+        summary.append(item)
+        print(json.dumps(item), flush=True)
+        assert killed == (variant != 'baseline'), (variant, 'baseline failed or mutation survived')
+(LOG / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
+print('PASS engine-orphan native mutations: baseline PASS, every mutation KILLED', flush=True)

@@ -16,7 +16,8 @@ import tempfile
 import uuid
 
 ROOT = Path(__file__).resolve().parents[3]
-launcher = ROOT / '.agent-runs/control-recovery-host/campaign-recovery-host'
+import os
+launcher = Path(os.environ.get('ENGINE_ORPHAN_LAUNCHER', str(ROOT / '.agent-runs/control-recovery-host/campaign-recovery-host')))
 
 with tempfile.TemporaryDirectory(prefix='engine-orphan-host-') as directory, tempfile.TemporaryFile(mode='w+') as errors:
     process = subprocess.Popen([str(launcher), directory], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, text=True)
