@@ -766,7 +766,6 @@ class StandaloneAutoSyncService {
           communityStore: community.store,
           retryFile: community.retryFile,
           projectNamespace: community.projectNamespace,
-          captureActive: localDraft.hasKnownGrant,
           localDraft: localDraft,
           isCancelled: () => SyncEngine.stopRequested,
         );

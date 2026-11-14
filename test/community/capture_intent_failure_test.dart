@@ -96,7 +96,6 @@ void main() {
         communityStore: store,
         retryFile: retry,
         projectNamespace: projectNamespace('https://example.supabase.co'),
-        captureActive: true,
         localDraft: await LocalCaptureDraft.beforeFetch(
           sharing: SharingStatusService(
             store: store,

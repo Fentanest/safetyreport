@@ -149,7 +149,6 @@ void main() {
         communityStore: store,
         retryFile: SyncEngine.retryFileForTest!,
         projectNamespace: 'diagnosis',
-        captureActive: true,
       );
 
   void respondWith(Map<String, dynamic> detail) {

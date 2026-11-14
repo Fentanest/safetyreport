@@ -749,7 +749,6 @@ class RawBackfillRuntimeBackend
             communityStore: store,
             retryFile: session.retryFile,
             projectNamespace: session.projectNamespace,
-            captureActive: true,
             isCancelled: () => !allowed(),
           ),
         );

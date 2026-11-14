@@ -122,7 +122,6 @@ void main() {
         communityStore: store,
         retryFile: SyncEngine.retryFileForTest!,
         projectNamespace: 'fold209',
-        captureActive: true,
       );
 
   Future<List<String>> queue() async {

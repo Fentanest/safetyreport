@@ -181,7 +181,6 @@ void main() {
       communityStore: store,
       retryFile: File('${dir.path}/community_capture_retry.json'),
       projectNamespace: projectNamespace('https://example.supabase.co'),
-      captureActive: true,
     );
     expect(saved.saved.isNew, isTrue);
 

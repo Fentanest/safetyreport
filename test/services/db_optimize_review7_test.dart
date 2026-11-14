@@ -547,7 +547,6 @@ void main() {
           retryFile: File('${tempRawDir.path}/reparse-retry.json'),
           rawFileDir: tempRawDir,
           projectNamespace: 'ns1',
-          captureActive: true,
           localDraft: draft,
         );
       }

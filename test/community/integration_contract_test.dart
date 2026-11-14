@@ -284,7 +284,6 @@ void main() {
           retryFile: retry,
           rawFileDir: f.dir,
           projectNamespace: f.scope.projectNamespace,
-          captureActive: draft.hasKnownGrant,
           localDraft: draft,
         );
     test(

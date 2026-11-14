@@ -74,7 +74,6 @@ void main() {
       communityStore: f.store,
       retryFile: File('${f.dir.path}/retry.json'),
       projectNamespace: f.scope.projectNamespace,
-      captureActive: draft.hasKnownGrant,
       localDraft: draft,
     );
   }
