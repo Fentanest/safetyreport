@@ -63,4 +63,4 @@ job identity의 connection/session 제외는 그대로이며 같은 scope/grant�
 현재 owner/동의 확인 뒤 새 local scope에서 보수적으로 1회 다시 확인하는 것이 기본안이다.
 서버에서 폰 재설치까지 아우르는 전역 grant별 once를 보장하려면 서버 측 표식/확인이 필요하다.
 이 동작은 기존 job scope의 보호 경계이며 raw/cache 성공으로 skip하는 migration을 넣지 않는다.
-D205: 이 job만 전체 목록을 확인하고 현재 grant·현재 관측의 원 JSON 수신 근거가 없는 신고를 상세 조회한다. 신규·목록변경·미종결·보완·수집 retry는 증거/checkpoint보다 우선한다. 수동 전체조회/rebuild는 선별하지 않는다. 수신 이력은 서버 본문의 현재 보존을 보장하지 않는다.
+D206: 선별 상세 조회는 미채택이다. 동의 job은 기존 전체 동기화 그대로 모든 상세를 받으며 중단 시 기존 checkpoint로 이어간다. 이미 올린 자료의 추가 전송은 공통 receipt 검증으로 막는다. 전체 동기화의 상세 선택과 전송의 중복 방지는 별개다. 수동 전체조회/rebuild는 그대로다.
