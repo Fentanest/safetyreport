@@ -46,7 +46,7 @@ enum RuntimeDiagStage {
   error,
 }
 
-enum RuntimeDiagChannel { campaignControl, communityWork }
+enum RuntimeDiagChannel { campaignControl, communityWork, campaignControlV2 }
 
 /// A closed vocabulary and hashed references keep untrusted native responses,
 /// exception messages, credentials and file paths out of release logcat.
@@ -106,6 +106,18 @@ class RuntimeDiagnostics {
   static const _methods = {
     'status',
     'processIncarnation',
+    'issueIntentTicket',
+    'laneSnapshot',
+    'stageRequest',
+    'executeRequest',
+    'resolveRequest',
+    'consumeApplied',
+    'consumeRequest',
+    'ackRequest',
+    'cancelUnaccepted',
+    'ackApplied',
+    'finishOwnedScope',
+    'bootstrapActualEnd',
     'beginBootstrap',
     'bootstrapDbVerified',
     'enterOrCoalesceDriver',
@@ -128,15 +140,7 @@ class RuntimeDiagnostics {
     'dbResetBegin',
     'dbResetComplete',
     'dbResetObserved',
-    'requestEvaluation',
-    'acquirePlanner',
-    'releasePlanner',
-    'publishPlan',
-    'finishDriverWithPlan',
     'finishDriverWithoutPlan',
-    'recordUnitOutcome',
-    'unitRetry',
-    'repairPendingDeliveries',
     'ready',
     'finish',
   };
@@ -360,9 +364,11 @@ class RuntimeDiagnostics {
       count('permits', permits);
       count('barriers', barriers);
       if (channel != null) {
-        record['channel'] = channel == RuntimeDiagChannel.campaignControl
-            ? 'campaign_control_v1'
-            : 'community_work';
+        record['channel'] = switch (channel) {
+          RuntimeDiagChannel.campaignControl => 'campaign_control_v1',
+          RuntimeDiagChannel.communityWork => 'community_work',
+          RuntimeDiagChannel.campaignControlV2 => 'campaign_control_v2',
+        };
       }
       if (grant != null) record['grant'] = grant;
       if (replayed != null) record['replayed'] = replayed;

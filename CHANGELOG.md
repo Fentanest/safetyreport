@@ -1,3 +1,37 @@
+## 2026-11-15 — 확정 거절 뒤 공통 lane과 인증 준비의 회복
+
+- 원 소비자의 의미 취소를 등록해 재시도 불가로 확정된 assigned 거절을 원 ticket·nonce·handle의 취소/consume/ACK로 끝낸다. 응답 유실과 재시도 가능한 저장소 rollback은 원 intent를 유지하며, 취소를 자원 종료나 새 body grant로 바꾸지 않는다.
+- bootstrap 경합에서 원 요청 취소를 확인한 뒤 현재 Ready와 원 DB 출처를 검증해 같은 프로세스에서 준비를 이어간다. 한 lane 실패에도 다른 lane과 다른 owner의 정리를 시도하며 같은 end를 한 sweep에서 중복 전송하지 않는다.
+- 원 DB mismatch를 native 통지·정리 실패가 가리지 않게 원인과 cleanup 의무를 함께 보존했다. 관련 119건 통과, 재시작 14건의 기존 횟수·single-flight 값 유지 및 replay grant 방어 변이 검출을 확인했다. issued-unassigned+closing 경계는 계약 보정 후속이다.
+
+## 2026-11-15 — 원 lane 거절과 bootstrap 경합의 실패 회귀
+
+- 실제 Kotlin host의 확정 거절 뒤 원 소비자 취소·ACK와 다음 lane 요청 진행을 요구하는 회귀를 추가했다. 두 engine의 실제 bootstrap 경합에서 뒤늦은 인증 준비가 같은 프로세스 안에서 connected로 회복해야 함을 단언한다.
+- 수정 전 두 요구가 실패하는 것을 확인했다. 이 커밋은 fail-first 시험이며 제품 수리는 후속이다. 재시작 시험의 기존 호출 횟수·single-flight 기대값은 바꾸지 않았다.
+
+## 2026-11-14 — 복구 DTO와 선택된 플랫폼 시험 집계
+
+- 동결 optlink-4의 복구 상태·원 program·읽기 전용 sequence/key 응답을 typed 모델로 디코딩한다. 관찰 DTO는 실행 권한이나 source 검증 proof를 발급하지 않으며, 부재를 sequence 0으로 바꾸지 않는다.
+- 시험 profile은 schema/golden의 D227·D228 선택값 일치를 필수로 확인한다. Android 60개, iOS 실행 47개와 미구현 보류 13개를 구분하고, case59는 선택된 예외 분기만 실행한다. 보류를 표현할 수 없는 옛 void runner는 조용히 통과하지 않는다.
+- DTO·profile·자산 시험 37건과 변경 5파일 분석 0건을 확인했다. 실제 source 승인·복구 실행·절단점 시험은 후속 구현 항목이다.
+
+## 2026-11-14 — typed 제어·worker 관측의 상관 기록 복구
+
+- v2 전송에서 빠졌던 call/reply/error의 상관 기록을 복구하고 실제 채널 이름을 구분했다. worker ready/finish도 각 시도마다 같은 call ID로 짝을 남기며 원 codec 검증·completion ACK 조건을 유지한다.
+- bootstrap의 실제 I/O/검증과 unit body/child/실제 End 관측을 분리했다. token·capability·nonce·session/계정/신고 원값은 로그에 싣지 않는다. SR_U2는 기존 로컬 stdout만 사용하며 206 payload는 바꾸지 않는다.
+- 실제 typed/native·SQL·worker와 전송의 관련 85건 통과. 관측 제거 변이가 검출됐고, disabled/실패한 sink에서도 원 SQL과 종료가 유지됨을 확인했다.
+
+## 2026-11-14 — 재시작·복구 시험 13개의 실제 host 이전 (13개 이식·1개 폐지·질의 0)
+
+- `authprod_restart_recovering`의 옛 v1 가짜 대역 의존을 실제 Kotlin v2 host·SQLite로 옮겼다. 재시작은 실제 OS 프로세스 교체 + Dart 엔진/인증 초기화로 만든다. 끝 의무는 원래 ticket(nonce·소비자·capability·seq) 그대로 재시도하고, 알 수 없는 답을 종료로 삼지 않는다. 미확인 end 보류는 Dart 메모리에만 있어 전체 재시작은 새 broker(보류 0)로 시작하고, 끝내지 못한 일은 native가 회수한다.
+- D124 호출자 구분 시험은 폐지했다(슬라이스 실행 경로 제거·channel 줄 방출 호출자 0). 원문은 baseline `.reference`로 보존했다.
+- 외국 engine의 end는 명시 `Foreign` 거절이며 capability를 바꾸지 않는다(실제 두 세션 순차 바인딩으로 확인). malformed status 6종은 실제 응답 수신 뒤 전달 단계에서만 깨뜨려 각각 준비 유지를 확인한다.
+
+## 2026-11-14 — 남는 인증 준비 시험의 typed 전송 이행
+
+- 저장소 읽기 실패/재개와 연결 준비 상태의 회복 시험을 실제 Kotlin v2 host·SQLite로 옮겼다. v1 FakeNative와 폐지 slice 조립에 의존하지 않는다.
+- 원 화면 재확인 시험은 별도 위젯 시험으로 보존했다. 이 시험의 실행은 FLOW 호출부 통합 전 로드 차단 상태로 기록하며, 모델 시험 통과와 구분한다.
+
 ## 2026-11-14 — 남는 공통 제어 코드의 제품 잔재 제거
 
 - 실제 호출이 없는 평가 requester와 broker 접근자, 계획·outcome due 값 및 WorkManager 제품 포트를 제거했다. 실제 auth/write/보호·두 lane 전송·원 완료 collector는 보존한다.

@@ -9,6 +9,7 @@ import '../campaign/control/ownership.dart';
 import 'auth_commit_fence.dart';
 import 'auth_control_bootstrap.dart';
 import 'auth_control_sharing.dart';
+import '../diagnostics/runtime_diagnostics.dart';
 
 Future<ControlReply> _original(
   CampaignControlClient client,
@@ -20,6 +21,7 @@ Future<ControlReply> _original(
       return await client.execute(intent);
     } catch (error) {
       failure = error;
+      if (intent.retired) rethrow;
     }
   }
   throw failure!;
@@ -103,6 +105,10 @@ class M1fAuthWritePort implements AuthNativeWritePort {
       method: 'beginWrite',
       payload: {'handle': identity.handle, 'dbUuid': identity.dbUuid},
       consumerOwner: parent.consumerOwner!,
+      onCancelled: (_) {
+        abandoned = true;
+        if (owner != null) broker.markCleanupPending(owner!, 'write_cancelled');
+      },
       consume: (intent, reply) {
         if (reply.code != 'Granted') return ControlConsumption.observed;
         owner ??= broker.adoptReservation(
@@ -180,6 +186,11 @@ class M1fAuthWritePort implements AuthNativeWritePort {
       method: 'enterWrite',
       payload: {'permitId': permitId},
       consumerOwner: op.consumerOwner!,
+      onCancelled: (_) {
+        abandoned = true;
+        broker.trySuppress(op);
+        broker.markCleanupPending(op, 'write_enter_cancelled');
+      },
       consume: (_, reply) {
         if (reply.code == 'InUse') {
           op.nativeEntered = true;
@@ -268,7 +279,11 @@ class M1fAuthWritePort implements AuthNativeWritePort {
       broker.markClosed(op);
       return true;
     }
-    if (!op.nativeEntered && op.enterIntent != null) return false;
+    if (!op.nativeEntered &&
+        op.enterIntent != null &&
+        !op.enterIntent!.cancelled) {
+      return false;
+    }
     if (op.startLatch == StartLatch.neverStarted) {
       broker.sealUnusedReservation(op);
     }
@@ -276,6 +291,8 @@ class M1fAuthWritePort implements AuthNativeWritePort {
       method: op.nativeEntered ? 'actualTxnEnd' : 'abandonWrite',
       payload: {'permitId': op.resourceId},
       consumerOwner: op.consumerOwner!,
+      onCancelled: (_) =>
+          broker.markCleanupPending(op, 'write_close_cancelled'),
       consume: (_, reply) {
         if (reply.code == 'Closed') op.terminalConfirmed = true;
         return reply.code == 'Closed'
@@ -328,10 +345,22 @@ class M1fAuthBusinessUnits implements AuthBusinessUnitProvider {
     String dbUuid,
     Future<T> Function(AuthExecutionContext) body,
   ) async {
-    if (_preparation) {
-      await AuthControlSharing.requirePreparation();
-    } else {
-      await AuthControlSharing.requireBusiness();
+    try {
+      if (_preparation) {
+        await AuthControlSharing.requirePreparation();
+      } else {
+        await AuthControlSharing.requireBusiness();
+      }
+    } on AuthFenceWait catch (error) {
+      if (error.code == 'sharing_not_allowed') {
+        RuntimeDiagnostics.emit(
+          RuntimeDiagEvent.unit,
+          RuntimeDiagStage.skipped,
+          code: 'gate_closed',
+          unit: unit,
+        );
+      }
+      rethrow;
     }
     await broker.retryPendingCleanups();
     if (broker.pendingCleanups.isNotEmpty ||
@@ -436,6 +465,9 @@ class M1fAuthProtection implements AuthTransitionProtectionPort {
       method: 'acquireStop',
       payload: {'ownerId': ownerId, 'ttlMs': ttlMs},
       consumerOwner: consumer,
+      onCancelled: (_) {
+        abandoned = true;
+      },
       consume: (intent, reply) {
         if (reply.code != 'Held') return ControlConsumption.observed;
         final id = reply.data['barrierId'] as String;
@@ -478,6 +510,8 @@ class M1fAuthProtection implements AuthTransitionProtectionPort {
             'generation': barrier.generation,
           },
           consumerOwner: consumer,
+          onCancelled: (_) =>
+              broker.markCleanupPending(barrier.operation, 'drain_cancelled'),
           consume: (_, _) => ControlConsumption.observed,
         );
         drain = (await _original(client, request)).code;
@@ -502,6 +536,12 @@ class M1fAuthProtection implements AuthTransitionProtectionPort {
           },
         },
         consumerOwner: consumer,
+        onCancelled: (_) {
+          abandoned = true;
+          if (permit != null) {
+            broker.markCleanupPending(permit!, 'protected_cancelled');
+          }
+        },
         consume: (intent, reply) {
           if (reply.code != 'Granted') return ControlConsumption.observed;
           permit ??= broker.adoptReservation(
@@ -531,6 +571,11 @@ class M1fAuthProtection implements AuthTransitionProtectionPort {
         method: 'enterProtected',
         payload: {'permitId': op.resourceId},
         consumerOwner: consumer,
+        onCancelled: (_) {
+          abandoned = true;
+          broker.trySuppress(op);
+          broker.markCleanupPending(op, 'protected_enter_cancelled');
+        },
         consume: (_, reply) {
           if (reply.code == 'InUse') {
             op.nativeEntered = true;
@@ -626,6 +671,8 @@ class M1fAuthProtection implements AuthTransitionProtectionPort {
       method: 'closeProtected',
       payload: {'permitId': op.resourceId},
       consumerOwner: op.consumerOwner!,
+      onCancelled: (_) =>
+          broker.markCleanupPending(op, 'protected_close_cancelled'),
       consume: (_, reply) {
         if (reply.code == 'Closed') op.terminalConfirmed = true;
         return reply.code == 'Closed'
@@ -664,6 +711,8 @@ class M1fAuthProtection implements AuthTransitionProtectionPort {
         'generation': barrier.generation,
       },
       consumerOwner: op.consumerOwner!,
+      onCancelled: (_) =>
+          broker.markCleanupPending(op, 'barrier_release_cancelled'),
       consume: (_, reply) {
         if (reply.code == 'Released') op.terminalConfirmed = true;
         return reply.code == 'Released'
@@ -747,12 +796,16 @@ void registerM1fAuthProduct({
             return local!;
           },
         ).run(endCapabilityOnFailure: true);
-        if (result.reason != 'BootstrapReady') {
+        if (result.reason != 'BootstrapReady' &&
+            result.reason != 'bootstrap_ready_observed') {
           throw AuthFenceWait('bootstrap_${result.reason}');
         }
         status = await client.status();
       }
       final bound = status.data['boundDbUuid'] as String?;
+      if (old != null && old != bound) {
+        throw const AuthFenceWait('db_unverified');
+      }
       if (bound == null) throw const AuthFenceWait('db_unverified');
       final preparation = M1fAuthBusinessUnits._preparation(
         client: client,
@@ -765,8 +818,8 @@ void registerM1fAuthProduct({
             store: await open(),
             dbUuid: bound,
           ).verifyExecutionDb(execution);
-        } on AuthDbObservedMismatch {
-          throw const AuthFenceWait('db_unverified');
+        } on AuthDbObservedMismatch catch (error) {
+          throw AuthControlInstallationWait('db_unverified', error);
         }
       });
       return AuthProductResources(
@@ -777,7 +830,14 @@ void registerM1fAuthProduct({
         preparationUnits: preparation,
       );
     } on UnitCleanupPending catch (error) {
-      throw AuthControlInstallationWait('native_cleanup_pending', error);
+      Object primary = error;
+      while (primary is UnitCleanupPending) {
+        primary = primary.primaryCause ?? primary.cause;
+      }
+      throw AuthControlInstallationWait(
+        primary is AuthFenceWait ? primary.code : 'native_cleanup_pending',
+        error,
+      );
     } on ControlError catch (error) {
       throw AuthControlInstallationWait('native_${error.code}', error);
     } on MissingPluginException catch (error) {
