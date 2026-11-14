@@ -14,6 +14,9 @@ import java.util.UUID
  * engine for diagnostics. Ordinary opens take only shared connection leases, so such
  * an orphan does not stop another engine from opening the DB (LocalDbService._open).
  */
+/** Typed refusal from journaled no-clobber publication. Every byte is preserved. */
+class PublishRefused(val code: String) : IllegalStateException("publish_refused:$code")
+
 internal object DatabaseBridge {
     /** [parent]: for a write, the connection token it was taken on; for an exchange, its drain.
      * [tag] — connection: "handle:<helperHostId>:<helper db id>" (set by dbTag after the open reply),
@@ -46,6 +49,15 @@ internal object DatabaseBridge {
     fun detachAfterQueue(queue:java.util.concurrent.Executor,owner:String,report:(Int)->Unit={}) {
         markDetaching(owner)
         queue.execute { report(runCatching { detach(owner) }.getOrDefault(-1)) }
+    }
+    /** Live-engine check for publication ownership (optlink-4.1 Q2). The owner
+     * is the plugin channel identity, never a caller-supplied string. */
+    @Synchronized fun isAttached(owner:String)=owner in attached
+    /** A held-exchange token binds the publication to actual registry state:
+     * it must name a live Exchange owned by [owner]. False refuses. */
+    @Synchronized fun checkPublishExchange(owner:String,token:String):Boolean {
+        val h=held[token]?:return false
+        return h.owner==owner&&h.value is DatabaseCoordinator.Exchange
     }
 
     /** Helper hosts any lease still names (Reviewer(sol) b24-62b8e296 P2) — of every owner, attached or not, every
@@ -234,6 +246,34 @@ internal object DatabaseBridge {
                 // or — without a helper identity — an unprovable record that only its live owner can release.
                 val tag=if(args["role"]=="activity") activityTag(args) else pendingTag(args) ?: "borrowed"
                 add(t.path,Borrowed(),args["token"] as String).also { held[it]!!.tag=tag }}
+            "dbPublishNoReplace" -> {
+                // The journal is the target's sibling by convention; a caller
+                // must not redirect it anywhere else.
+                val journalArg=File(args["journal"] as String)
+                val targetArg=File(args["target"] as String)
+                check(journalArg.parentFile==targetArg.parentFile){"publish_journal_scope"}
+                val outcome=NativeStorage.publishNoReplace(
+                    context,
+                    PublishEntry(
+                        op=args["op"] as String,
+                        stage=args["stage"] as String,
+                        target=args["target"] as String,
+                        expectedHash=args["expectedHash"] as String,
+                        epoch=(args["epoch"] as Number).toLong(),
+                        strategy=(args["strategy"] as String?) ?: "link_then_unlink",
+                        exchangeToken=args["exchangeToken"] as String?,
+                    ),
+                    FilePublishPhaseWriter(
+                        File(args["journal"] as String),
+                        NativeStorage.effectivePublishSyscalls(),
+                    ),
+                    owner,
+                )
+                when(outcome){
+                    is PublishOutcome.Published -> "published"
+                    is PublishOutcome.Refused -> throw PublishRefused(outcome.code)
+                }
+            }
             "dbOwner" -> owner
             "dbDetachedOwners" -> {val p=family(context,path().path)?:error("database_scope");detachedOwners(p)}
             "dbReferencedHosts" -> referencedHosts()

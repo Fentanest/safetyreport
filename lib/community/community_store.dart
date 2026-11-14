@@ -13,6 +13,7 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 import '../services/sqlite_connection.dart';
+import '../services/file_storage.dart';
 import '../services/database_snapshot.dart';
 import '../services/db_export_diagnostics.dart';
 
@@ -179,6 +180,10 @@ class CommunityStore {
   /// [creation]은 이 파일을 처음 만드는 주체·작업의 기술자다. 파일이 실제로
   /// 처음 만들어질 때만 같은 단계 트랜잭션 안에서 receipt로 남고, 이미 있던
   /// 파일에는 절대 사후 부착하지 않는다. 넘기지 않으면 unspecified로 남는다.
+  /// 열기 전에는 `<path>.publish-journal`을 확인한다. 끊긴 게시
+  /// (PLANNED·TARGET_DURABLE)가 있으면 owner primitive로 같은 작업을
+  /// 이어서 끝낸 뒤에 연다. 거절·파손된 기록이면 fail-closed로 열지 않고
+  /// 그대로 둔다(읽지 못한 것을 "없음"으로 치지 않는다).
   static Future<CommunityStore> open({
     String? path,
     DatabaseFactory? factory,
@@ -190,6 +195,7 @@ class CommunityStore {
       // openAppDatabase가 파일을 만들기 전에 선재 여부를 확정한다.
       // 이 값이 true이면 receipt를 민팅하지 않는다(기존 파일 사후 부착 금지).
       final filePreExists = File(resolved).existsSync();
+      await _recoverInterruptedPublication(resolved);
       final f = factory ?? databaseFactory;
       final db = await openAppDatabase(
         resolved,
@@ -226,6 +232,28 @@ class CommunityStore {
   static Future<void> closeForTest(String path) async {
     final pending = _open.remove(path);
     if (pending != null) await (await pending).db.close();
+  }
+
+  /// 끊긴 no-clobber 게시를 이어서 끝낸다. 기록이 없거나 이미 끝난
+  /// 게시(PUBLISHED)는 그대로 둔다. 끊긴 게시가 있으면 같은 작업의 기록대로
+  /// owner primitive에 이어하기를 맡기고, 파손된 기록·거절이면 그대로
+  /// throw한다(열지 않는다). 이 검사는 읽기 전용이며, 게시의 마무리는
+  /// primitive가 같은 작업 기록으로만 한다.
+  static Future<void> _recoverInterruptedPublication(String resolved) async {
+    final journalPath = '$resolved.publish-journal';
+    final record = await PublicationJournal.read(journalPath);
+    if (record == null || record.phase == PublicationPhase.published) return;
+    await DatabaseStorage.publishNoReplace(
+      PublishEntry(
+        op: record.op,
+        stage: record.stage,
+        target: record.target,
+        expectedHash: record.hash,
+        epoch: record.epoch,
+        strategy: record.strategy,
+        journal: journalPath,
+      ),
+    );
   }
 
   /// v1 표를 만든 뒤 번호 붙은 단계로 올린다(각 단계 한 트랜잭션, 기존 행 보존).

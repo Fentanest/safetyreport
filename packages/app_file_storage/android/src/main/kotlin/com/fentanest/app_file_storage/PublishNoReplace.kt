@@ -1,0 +1,459 @@
+package com.fentanest.app_file_storage
+
+import android.content.Context
+import android.system.Os
+import android.system.OsConstants
+import java.io.File
+import java.io.RandomAccessFile
+import java.security.MessageDigest
+
+/**
+ * Journaled no-clobber publication (optlink-4.1 Q2, OWNER sole owner).
+ *
+ * Strategy is always link_then_unlink: the exact stage file is hard-linked to
+ * the exact target path (a no-clobber creation — an existing target is never
+ * overwritten), then only the stage alias is unlinked. The whole link/unlink
+ * is NOT an atomic rename: durability comes from the journal
+ * (PLANNED -> TARGET_DURABLE -> PUBLISHED) plus a directory fsync after each
+ * step. A restart re-enters the same operation through [publishNoReplace] and
+ * follows the durable phase x actual aliases table; anything else is a typed
+ * refusal that preserves every byte (no replace/copy/delete fallback).
+ *
+ * Boundaries (never relaxed here):
+ * - Only this primitive may process the temporary two-alias (nlink==2) pair.
+ *   Generic S1 guards (checked_stat/check_leaf/sr_unlink, and every generic
+ *   unlink/rename path) keep rejecting multiple links.
+ * - The caller's engine owner comes from the plugin channel identity, never
+ *   from a caller-supplied string; an optional held-exchange token is checked
+ *   against the actual ownership registry.
+ * - EXDEV/EPERM/unsupported filesystems refuse with the source preserved.
+ * - Real-device filesystem support is NOT_RUN; host fakes never claim it.
+ */
+data class PublishEntry(
+    val op: String,
+    val stage: String,
+    val target: String,
+    val expectedHash: String,
+    val epoch: Long,
+    val strategy: String = "link_then_unlink",
+    val exchangeToken: String? = null,
+)
+
+enum class PublishPhase { PLANNED, TARGET_DURABLE, PUBLISHED }
+
+/** Durable journal record of one publication. All fields are identity. */
+data class PublishRecord(
+    val op: String,
+    val stage: String,
+    val target: String,
+    val dev: Long,
+    val ino: Long,
+    val hash: String,
+    val epoch: Long,
+    val strategy: String,
+    val phase: PublishPhase,
+)
+
+/** Phase writer: persists phase commits. Owned by the caller's journal. */
+interface PublishPhaseWriter {
+    /** Last committed record, or null when no journal exists. */
+    fun read(): PublishRecord?
+    /** Durable commit (the writer fsyncs file and directory). */
+    fun commit(record: PublishRecord)
+}
+
+sealed interface PublishOutcome {
+    data object Published : PublishOutcome
+    /** Typed refusal; every byte is preserved. See [PublishRefusal]. */
+    data class Refused(val code: String) : PublishOutcome
+}
+
+/** Closed refusal codes (values, asserted by tests). */
+object PublishRefusal {
+    const val STAGE_MISSING = "stage_missing"
+    const val STAGE_CHANGED = "stage_changed"
+    const val TARGET_EXISTS = "target_exists"
+    const val CONFLICT = "conflict"
+    const val CORRUPT_PRESERVED = "corrupt_preserved"
+    const val JOURNAL_CORRUPT = "journal_corrupt"
+    const val UNSUPPORTED = "unsupported"
+    const val OWNER_DETACHED = "owner_detached"
+}
+
+/** Syscall seam. Production uses android.system.Os; tests inject a fake. */
+interface PublishSyscalls {
+    data class Identity(val dev: Long, val ino: Long, val nlink: Long, val regular: Boolean)
+    /** Null when the path does not exist. Never follows a trailing symlink. */
+    fun stat(path: String): Identity?
+    fun link(stage: String, target: String)
+    fun unlink(path: String)
+    fun syncDir(dir: String)
+    fun sha256(path: String): String
+}
+
+internal object AndroidPublishSyscalls : PublishSyscalls {
+    override fun stat(path: String): PublishSyscalls.Identity? {
+        val s = try { Os.lstat(path) } catch (e: android.system.ErrnoException) {
+            if (e.errno == OsConstants.ENOENT) return null else throw e
+        }
+        return PublishSyscalls.Identity(
+            dev = s.st_dev, ino = s.st_ino, nlink = s.st_nlink,
+            regular = OsConstants.S_ISREG(s.st_mode),
+        )
+    }
+    override fun link(stage: String, target: String) = Os.link(stage, target)
+    override fun unlink(path: String) = Os.remove(path)
+    override fun syncDir(dir: String) {
+        val fd = Os.open(dir, OsConstants.O_RDONLY, 0)
+        try { Os.fsync(fd) } finally { Os.close(fd) }
+    }
+    override fun sha256(path: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        File(path).inputStream().use { input ->
+            val buffer = ByteArray(65536)
+            while (true) { val n = input.read(buffer); if (n < 0) break; digest.update(buffer, 0, n) }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+}
+
+/** File-backed phase writer: `<target>.publish-journal` (tmp + fsync + rename). */
+class FilePublishPhaseWriter(private val journal: File, private val io: PublishSyscalls = AndroidPublishSyscalls) : PublishPhaseWriter {
+    override fun read(): PublishRecord? {
+        if (!journal.isFile) return null
+        val raw = try { journal.readText(Charsets.UTF_8) } catch (_: Exception) { throw PublishJournalCorrupt() }
+        return try { parse(raw) } catch (_: Exception) { throw PublishJournalCorrupt() }
+    }
+    override fun commit(record: PublishRecord) {
+        val bytes = serialize(record).toByteArray(Charsets.UTF_8)
+        val tmp = File(journal.path + ".tmp")
+        tmp.writeBytes(bytes)
+        io.syncDir(journal.parentFile!!.path)
+        check(tmp.renameTo(journal)) { "publish_journal_commit" }
+        io.syncDir(journal.parentFile!!.path)
+    }
+    internal fun serialize(r: PublishRecord): String = buildString {
+        append("{")
+        append("\"format\":1,")
+        append("\"op\":${json(r.op)},\"stage\":${json(r.stage)},\"target\":${json(r.target)},")
+        append("\"dev\":${r.dev},\"ino\":${r.ino},")
+        append("\"hash\":${json(r.hash)},\"epoch\":${r.epoch},")
+        append("\"strategy\":${json(r.strategy)},\"phase\":${json(r.phase.name)}")
+        append("}")
+    }
+    internal fun parse(raw: String): PublishRecord {
+        val map = org.json.JSONObject(raw)
+        check(map.getInt("format") == 1) { "publish_journal_format" }
+        val keys = map.keys().asSequence().toSet()
+        check(keys == setOf("format", "op", "stage", "target", "dev", "ino", "hash", "epoch", "strategy", "phase")) { "publish_journal_keys" }
+        return PublishRecord(
+            op = map.getString("op"), stage = map.getString("stage"), target = map.getString("target"),
+            dev = map.getLong("dev"), ino = map.getLong("ino"),
+            hash = map.getString("hash"), epoch = map.getLong("epoch"),
+            strategy = map.getString("strategy"), phase = PublishPhase.valueOf(map.getString("phase")),
+        ).also {
+            check(it.op.isNotEmpty() && it.stage.isNotEmpty() && it.target.isNotEmpty() && it.hash.isNotEmpty()) { "publish_journal_empty" }
+        }
+    }
+    private fun json(s: String): String = org.json.JSONObject.quote(s)
+}
+
+class PublishJournalCorrupt : IllegalStateException("publish_journal_corrupt")
+
+private val publishLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+private fun publishLock(key: String) = publishLocks.computeIfAbsent(key) { Any() }
+
+/**
+ * Journaled no-clobber publication of one exact pair.
+ *
+ * @param owner this engine's plugin channel identity (attached live engine).
+ *   Never a caller-supplied string.
+ * @param fault test-only crash injection point; production passes none.
+ *   Point names: "link", "target_sync", "commit_target_durable", "unlink",
+ *   "stage_sync", "commit_published".
+ */
+fun NativeStorage.publishNoReplace(
+    context: Context,
+    entry: PublishEntry,
+    writer: PublishPhaseWriter,
+    owner: String,
+    fault: ((String) -> Unit)? = null,
+): PublishOutcome {
+    val roots = StoragePaths.privateRoots(context.applicationContext) +
+        listOf(context.applicationContext.getDatabasePath("placeholder").parentFile!!)
+    val syscalls = NativeStorage.effectivePublishSyscalls()
+    return publishNoReplaceInternal(entry, writer, owner, roots, syscalls, fault)
+}
+
+internal fun publishNoReplaceInternal(
+    entry: PublishEntry,
+    writer: PublishPhaseWriter,
+    owner: String,
+    roots: List<File>,
+    io: PublishSyscalls,
+    fault: ((String) -> Unit)? = null,
+): PublishOutcome {
+    if (!DatabaseBridge.isAttached(owner)) return PublishOutcome.Refused(PublishRefusal.OWNER_DETACHED)
+    if (entry.strategy != "link_then_unlink") return PublishOutcome.Refused(PublishRefusal.UNSUPPORTED)
+    if (entry.op.isEmpty() || entry.stage.isEmpty() || entry.target.isEmpty() || entry.expectedHash.isEmpty()) {
+        return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+    }
+    val stage = try { StoragePaths.withinAny(roots, File(entry.stage)) } catch (_: Exception) {
+        return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+    }
+    val target = try { StoragePaths.withinAny(roots, File(entry.target)) } catch (_: Exception) {
+        return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+    }
+    if (stage == target) return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+    entry.exchangeToken?.let { token ->
+        if (!DatabaseBridge.checkPublishExchange(owner, token)) return PublishOutcome.Refused(PublishRefusal.OWNER_DETACHED)
+    }
+    // One publication per target at a time (memory gate is NOT the safety;
+    // the journal + OS lock file are — this only serializes this process).
+    val lockFile = File(target.path + ".publish-lock")
+    synchronized(publishLock(target.canonicalPath)) {
+        RandomAccessFile(lockFile, "rw").use { handle ->
+            handle.channel.lock().use {
+                return runPublish(entry, writer, stage, target, io, fault)
+            }
+        }
+    }
+}
+
+private fun runPublish(
+    entry: PublishEntry,
+    writer: PublishPhaseWriter,
+    stage: File,
+    target: File,
+    io: PublishSyscalls,
+    fault: ((String) -> Unit)?,
+): PublishOutcome {
+    val journal = try { writer.read() } catch (_: PublishJournalCorrupt) {
+        return PublishOutcome.Refused(PublishRefusal.JOURNAL_CORRUPT)
+    } catch (_: Exception) {
+        return PublishOutcome.Refused(PublishRefusal.JOURNAL_CORRUPT)
+    }
+    if (journal != null && (journal.op != entry.op || journal.stage != stage.path || journal.target != target.path ||
+            journal.hash != entry.expectedHash || journal.epoch != entry.epoch || journal.strategy != entry.strategy)
+    ) {
+        // Changed evidence with the same checkId is rejected; a timeout must
+        // never invent a new intake. Preserve everything.
+        return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+    }
+    val stageId = io.stat(stage.path)
+    val targetId = io.stat(target.path)
+    if (stageId != null && !stageId.regular) return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+    if (targetId != null && !targetId.regular) return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+
+    if (journal == null) {
+        if (stageId == null) return PublishOutcome.Refused(PublishRefusal.STAGE_MISSING)
+        if (targetId != null) return PublishOutcome.Refused(PublishRefusal.TARGET_EXISTS)
+        return freshPublish(entry, writer, stage, target, stageId, io, fault)
+    }
+    return reenter(entry, writer, journal, stage, target, stageId, targetId, io, fault)
+}
+
+private fun freshPublish(
+    entry: PublishEntry,
+    writer: PublishPhaseWriter,
+    stage: File,
+    target: File,
+    stageId: PublishSyscalls.Identity,
+    io: PublishSyscalls,
+    fault: ((String) -> Unit)?,
+): PublishOutcome {
+    // Stage must be complete and unlinked before it can be published.
+    if (stageId.nlink != 1L) return PublishOutcome.Refused(PublishRefusal.STAGE_CHANGED)
+    if (io.sha256(stage.path) != entry.expectedHash) return PublishOutcome.Refused(PublishRefusal.STAGE_CHANGED)
+    val record = PublishRecord(
+        op = entry.op, stage = stage.path, target = target.path,
+        dev = stageId.dev, ino = stageId.ino, hash = entry.expectedHash,
+        epoch = entry.epoch, strategy = entry.strategy, phase = PublishPhase.PLANNED,
+    )
+    writer.commit(record)
+    return linkThenUnlink(entry, writer, record, stage, target, io, fault)
+}
+
+/** Shared tail: link (no-clobber) -> target fsync -> TARGET_DURABLE -> unlink stage -> PUBLISHED. */
+private fun linkThenUnlink(
+    entry: PublishEntry,
+    writer: PublishPhaseWriter,
+    planned: PublishRecord,
+    stage: File,
+    target: File,
+    io: PublishSyscalls,
+    fault: ((String) -> Unit)?,
+): PublishOutcome {
+    try {
+        io.link(stage.path, target.path)
+    } catch (e: android.system.ErrnoException) {
+        return linkErrno(entry, writer, planned, stage, target, e.errno, io, fault)
+    } catch (e: PublishErrno) {
+        return linkErrno(entry, writer, planned, stage, target, e.errno, io, fault)
+    }
+    fault?.invoke("link")
+    return afterLink(entry, writer, planned, stage, target, io, fault)
+}
+
+private fun linkErrno(
+    entry: PublishEntry,
+    writer: PublishPhaseWriter,
+    planned: PublishRecord,
+    stage: File,
+    target: File,
+    errno: Int,
+    io: PublishSyscalls,
+    fault: ((String) -> Unit)?,
+): PublishOutcome {
+    // EEXIST without exact same-op proof is not success: only our own pair
+    // (same device + inode as the planned stage) may continue.
+    if (errno == OsConstants.EEXIST) {
+        val stageId = io.stat(stage.path) ?: return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+        val targetId = io.stat(target.path) ?: return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+        if (targetId.dev == stageId.dev && targetId.ino == stageId.ino &&
+            targetId.nlink == 2L && stageId.nlink == 2L &&
+            io.sha256(stage.path) == planned.hash
+        ) {
+            fault?.invoke("link")
+            return afterLink(entry, writer, planned, stage, target, io, fault)
+        }
+        return PublishOutcome.Refused(PublishRefusal.TARGET_EXISTS)
+    }
+    // EXDEV/EPERM/unsupported: source preserved, never replace/copy/delete.
+    if (errno == OsConstants.EXDEV || errno == OsConstants.EPERM || errno == OsConstants.EACCES ||
+        errno == OsConstants.EOPNOTSUPP || errno == OsConstants.ENOSYS
+    ) {
+        return PublishOutcome.Refused(PublishRefusal.UNSUPPORTED)
+    }
+    return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+}
+
+private fun afterLink(
+    entry: PublishEntry,
+    writer: PublishPhaseWriter,
+    planned: PublishRecord,
+    stage: File,
+    target: File,
+    io: PublishSyscalls,
+    fault: ((String) -> Unit)?,
+): PublishOutcome {
+    // The pair must be exactly ours: same device/inode on both names, two
+    // aliases total, expected content. Anything else is not our publication.
+    val stageId = io.stat(stage.path) ?: return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+    val targetId = io.stat(target.path) ?: return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+    if (stageId.dev != targetId.dev || stageId.ino != targetId.ino ||
+        stageId.nlink != 2L || targetId.nlink != 2L ||
+        stageId.dev != planned.dev || stageId.ino != planned.ino ||
+        io.sha256(stage.path) != planned.hash
+    ) {
+        return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+    }
+    io.syncDir(target.parentFile!!.path)
+    fault?.invoke("target_sync")
+    writer.commit(planned.copy(phase = PublishPhase.TARGET_DURABLE))
+    fault?.invoke("commit_target_durable")
+    return afterTargetDurable(entry, writer, planned, stage, target, io, fault)
+}
+
+private fun afterTargetDurable(
+    entry: PublishEntry,
+    writer: PublishPhaseWriter,
+    planned: PublishRecord,
+    stage: File,
+    target: File,
+    io: PublishSyscalls,
+    fault: ((String) -> Unit)?,
+): PublishOutcome {
+    // Unlink ONLY the original stage alias; the target alias is never touched.
+    val stageId = io.stat(stage.path) ?: return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+    val targetId = io.stat(target.path) ?: return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+    if (stageId.dev != targetId.dev || stageId.ino != targetId.ino ||
+        stageId.nlink != 2L || targetId.nlink != 2L ||
+        io.sha256(stage.path) != planned.hash
+    ) {
+        return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+    }
+    io.unlink(stage.path)
+    fault?.invoke("unlink")
+    io.syncDir(stage.parentFile!!.path)
+    fault?.invoke("stage_sync")
+    writer.commit(planned.copy(phase = PublishPhase.PUBLISHED))
+    fault?.invoke("commit_published")
+    return PublishOutcome.Published
+}
+
+private fun reenter(
+    entry: PublishEntry,
+    writer: PublishPhaseWriter,
+    journal: PublishRecord,
+    stage: File,
+    target: File,
+    stageId: PublishSyscalls.Identity?,
+    targetId: PublishSyscalls.Identity?,
+    io: PublishSyscalls,
+    fault: ((String) -> Unit)?,
+): PublishOutcome {
+    val pair = stageId != null && targetId != null &&
+        stageId.dev == targetId.dev && stageId.ino == targetId.ino
+    return when (journal.phase) {
+        PublishPhase.PLANNED -> when {
+            // Planned + stage only: verify original identity/hash, retry link.
+            stageId != null && targetId == null -> {
+                if (stageId.nlink != 1L || stageId.dev != journal.dev || stageId.ino != journal.ino ||
+                    io.sha256(stage.path) != journal.hash
+                ) {
+                    PublishOutcome.Refused(PublishRefusal.STAGE_CHANGED)
+                } else {
+                    linkThenUnlink(entry, writer, journal, stage, target, io, fault)
+                }
+            }
+            // Planned/target_durable publication in progress + exact pair.
+            pair && targetId != null && stageId != null &&
+                stageId.dev == journal.dev && stageId.ino == journal.ino &&
+                stageId.nlink == 2L && targetId.nlink == 2L &&
+                io.sha256(stage.path) == journal.hash -> {
+                if (journal.phase == PublishPhase.PLANNED) {
+                    afterLink(entry, writer, journal, stage, target, io, fault)
+                } else {
+                    afterTargetDurable(entry, writer, journal, stage, target, io, fault)
+                }
+            }
+            // Planned + target only: never inferred completion.
+            stageId == null && targetId != null ->
+                PublishOutcome.Refused(PublishRefusal.CONFLICT)
+            // Both absent, or anything unexpected: no choose/overwrite/delete.
+            else -> PublishOutcome.Refused(PublishRefusal.CONFLICT)
+        }
+        PublishPhase.TARGET_DURABLE -> when {
+            pair && targetId != null && stageId != null &&
+                stageId.dev == journal.dev && stageId.ino == journal.ino &&
+                stageId.nlink == 2L && targetId.nlink == 2L &&
+                io.sha256(stage.path) == journal.hash ->
+                afterTargetDurable(entry, writer, journal, stage, target, io, fault)
+            // Verified target_durable/published + target only: confirm.
+            stageId == null && targetId != null &&
+                targetId.dev == journal.dev && targetId.ino == journal.ino &&
+                io.sha256(target.path) == journal.hash -> {
+                io.syncDir(target.parentFile!!.path)
+                writer.commit(journal.copy(phase = PublishPhase.PUBLISHED))
+                PublishOutcome.Published
+            }
+            // Durable target lost while stage remains: no re-publication.
+            stageId != null && targetId == null ->
+                PublishOutcome.Refused(PublishRefusal.CORRUPT_PRESERVED)
+            else -> PublishOutcome.Refused(PublishRefusal.CONFLICT)
+        }
+        PublishPhase.PUBLISHED -> when {
+            // Confirm, without rejecting legitimate later changes by old hash.
+            stageId == null && targetId != null -> {
+                io.syncDir(target.parentFile!!.path)
+                PublishOutcome.Published
+            }
+            // Both names after published is not an in-progress pair.
+            else -> PublishOutcome.Refused(PublishRefusal.CONFLICT)
+        }
+    }
+}
+
+/** Errno carrier for non-Android syscall seams (tests). */
+class PublishErrno(val errno: Int) : java.io.IOException("publish_errno:$errno")

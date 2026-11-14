@@ -16,6 +16,11 @@ object NativeStorage {
     /** Robolectric's ShadowLinux cannot open directory FDs. Tests may supply
      * a checked host syscall; Android production always uses the null default. */
     @Volatile var systemCallsForTest:StorageSystemCalls?=null
+    /** Test seam for the publication syscalls (same reason as above).
+     * Android production always uses the null default. */
+    @Volatile var publishSyscallsForTest:PublishSyscalls?=null
+    internal fun effectivePublishSyscalls():PublishSyscalls =
+        publishSyscallsForTest ?: AndroidPublishSyscalls
     @JvmStatic fun <T> withIoFaultForTest(fault:(String,File)->Unit,body:()->T):T {
         val previous=StorageIoFaults.current.get();StorageIoFaults.current.set(fault)
         try{return body()}finally{StorageIoFaults.current.set(previous)}
