@@ -16,7 +16,7 @@ import 'control_types.dart';
 import 'control_v2_transport.dart';
 import 'control_evaluation.dart';
 
-enum OpKind { unit, driver, write, protected, bootstrap }
+enum OpKind { unit, driver, write, protected, bootstrap, barrier }
 
 enum OpOrigin { createdHere, importedClaim, childOf }
 
@@ -126,6 +126,12 @@ class OperationRecord {
   final String dbUuid;
   final OperationRecord? parent;
   final Map<String, String?> nativeIdentity;
+  String? consumerOwner;
+  bool admissionsSealed = false,
+      terminalConfirmed = false,
+      nativeEntered = false;
+  int? closeWorkVersion;
+  ControlRequestIntent? allocationIntent, enterIntent, closeIntent;
 
   OpPhase phase = OpPhase.awaitAllocation;
   StartLatch startLatch = StartLatch.neverStarted;
@@ -427,7 +433,9 @@ class OwnershipBroker {
   /// Business phases exclude the outer orchestration Future. Register before action
   /// invocation, including synchronous re-entry, and invalidate every earlier proof.
   Future<T> runWork<T>(OperationRecord op, Future<T> Function() action) async {
-    if (op.closed || op.terminalByPlan) throw StateError('work_after_terminal');
+    if (op.closed || op.admissionsSealed || admissionsSealed) {
+      throw StateError('work_after_terminal');
+    }
     op.pendingWork++;
     op.workVersion++;
     op.phase = OpPhase.actualRunning;
@@ -503,6 +511,7 @@ class OwnershipBroker {
     String dbUuid,
     OpKind kind, {
     OperationRecord? parent,
+    String? consumerOwner,
   }) {
     if (_byResource[resourceId] != null) return null;
     final op = OperationRecord._(
@@ -515,6 +524,7 @@ class OwnershipBroker {
       parent: parent,
     );
     op.reservation = ReservationCapability._(op.opId);
+    op.consumerOwner = consumerOwner;
     op.phase = OpPhase.reservedOwned;
     _byResource[resourceId] = op;
     parent?.childOps.add(op);
@@ -624,7 +634,12 @@ class OwnershipBroker {
 
   /// start ↔ suppress 상호 배타 CAS.
   bool tryStart(OperationRecord op) {
-    if (op.startLatch != StartLatch.neverStarted) return false;
+    if (op.closed ||
+        op.startLatch != StartLatch.neverStarted ||
+        op.admissionsSealed ||
+        admissionsSealed) {
+      return false;
+    }
     op.startLatch = StartLatch.started;
     op.phase = OpPhase.actualRunning;
     return true;
@@ -680,11 +695,15 @@ class OwnershipBroker {
   // -- 종료 상태 -------------------------------------------------------------
 
   void markClosed(OperationRecord op) {
+    if (op.closed) return;
     op.phase = OpPhase.closedOwned;
     if (op.resourceId != null && identical(_byResource[op.resourceId], op)) {
       _byResource.remove(op.resourceId);
     }
     _pending.remove(op);
+    op.parent?.childOps.remove(op);
+    if (op.parent != null) op.parent!.workVersion++;
+    _worker?.ownedOps.remove(op);
     if (!op.ownerDone.isCompleted) op.ownerDone.complete();
     RuntimeDiagnostics.emit(
       RuntimeDiagEvent.owner,
@@ -752,10 +771,11 @@ class OwnershipBroker {
   WorkerCompletionProof? completionProof(WorkerSession s) {
     if (!identical(_worker, s) || s.finishSent) return null;
     if (s.finishProof != null) return s.finishProof;
-    if (s.mode != WorkerMode.legacy &&
-        (_unresolvedAdmission ||
-            _bootstraps.isNotEmpty ||
-            _byResource.values.any((o) => o.isOwner))) {
+    if (_unresolvedAdmission ||
+        (_transport?.pendingCount ?? 0) != 0 ||
+        _pending.isNotEmpty ||
+        _bootstraps.isNotEmpty ||
+        _byResource.values.any((o) => o.isOwner)) {
       return null;
     }
     switch (s.mode) {
@@ -771,6 +791,7 @@ class OwnershipBroker {
       case WorkerMode.legacy:
         break;
     }
+    _transport?.sealAdmission();
     s.finishPhase = WorkerFinishPhase.completionReady;
     return WorkerCompletionProof._(s.key, s.mode, s.claimedHandle);
   }
@@ -833,6 +854,7 @@ class OwnershipBroker {
 
   /// 소유자가 남긴 정리 의무를 다시 시도한다(관찰자 호출은 하지 않는다). 확인된 것만 닫는다.
   Future<void> retryPendingCleanups() async {
+    await _transport?.retryPendingRequests();
     for (final op in List.of(_pending)) {
       if (op.kind == OpKind.bootstrap) {
         await runBootstrapCleanup(op);

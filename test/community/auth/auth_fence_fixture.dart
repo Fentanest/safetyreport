@@ -20,7 +20,7 @@ class WritePort implements AuthNativeWritePort {
     dbUuid: uuid,
   );
   @override
-  Future<AuthPermitReservation> beginWrite(String requestId) async {
+  Future<AuthPermitReservation> beginWrite() async {
     AuthCommitFence.requireOutsideSql();
     begin++;
     events.add('begin');
@@ -32,7 +32,7 @@ class WritePort implements AuthNativeWritePort {
   }
 
   @override
-  Future<AuthPermitEntry> enterWrite(String permitId, String requestId) async {
+  Future<AuthPermitEntry> enterWrite(String permitId) async {
     AuthCommitFence.requireOutsideSql();
     enter++;
     events.add('enter');
@@ -50,7 +50,11 @@ class WritePort implements AuthNativeWritePort {
   }
 
   @override
-  Future<void> actualTxnEnd(String permitId, String requestId) async {
+  Future<T> runActual<T>(String permitId, Future<T> Function() start) =>
+      Future<T>.sync(start);
+
+  @override
+  Future<void> actualTxnEnd(String permitId) async {
     AuthCommitFence.requireOutsideSql();
     end++;
     open--;
@@ -62,6 +66,11 @@ class ProtectionPort implements AuthTransitionProtectionPort {
   int open = 0, enters = 0, ends = 0, releases = 0;
   bool deny = false, strict = true;
   final events = <String>[];
+  @override
+  Future<T> runActual<T>(
+    AuthProtectedGrant grant,
+    Future<T> Function() start,
+  ) => Future<T>.sync(start);
   @override
   Future<AuthProtectedGrant> enterProtection(
     String dbUuid,
@@ -92,7 +101,6 @@ class ProtectionPort implements AuthTransitionProtectionPort {
   @override
   Future<void> actualProtectedEnd(
     AuthProtectedGrant grant,
-    String requestId,
   ) async {
     AuthCommitFence.requireOutsideSql();
     ends++;
@@ -103,7 +111,6 @@ class ProtectionPort implements AuthTransitionProtectionPort {
   @override
   Future<void> releaseBarrier(
     AuthProtectedGrant grant,
-    String requestId,
   ) async {
     AuthCommitFence.requireOutsideSql();
     releases++;

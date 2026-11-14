@@ -27,7 +27,8 @@ SqlV3State legacyAuthorizedSqlState({
 );
 
 /// Normal upload uses the original unit/ticket for its whole attempt, including
-/// raw HTTP. The personal_sync lease and SQL permit exist only during atomic().
+/// raw HTTP. Independent uploads acquire personal_sync only for SQL. A collector
+/// participation joins its original lease for SQL only; HTTP stays detached.
 /// UPLOAD supplies the SAME SharingStatusService.isSharingActive tear-off used
 /// by its entry; this deny gate does not replace native/auth/scope authority.
 class NormalProductAuthority {
@@ -37,12 +38,14 @@ class NormalProductAuthority {
     this.ticket,
     this._operation,
     this._isSharingActive,
+    this._participation,
   );
   final CommunityStore store;
   final AuthCommitFence fence;
   final AuthTicket ticket;
   final _NormalOperation _operation;
   final Future<bool> Function() _isSharingActive;
+  final SyncSqlParticipation? _participation;
   bool _ended = false;
   bool _atomicPending = false;
 
@@ -52,25 +55,40 @@ class NormalProductAuthority {
     required Future<ExternalAuthSession?> Function() readSession,
     required Future<bool> Function() isSharingActive,
     required Future<T> Function(NormalProductAuthority) body,
+    SyncSqlParticipation? participation,
   }) async {
     AuthCommitFence.requireOutsideSql();
-    // Joining a surrounding personal_sync would retain its lease across HTTP.
-    if (SyncOperationAdmission.ownsCurrentSync) {
+    // A caller cannot inherit an ambient collector zone as authority. Only the
+    // original opaque SQL participant can join it, without retaining HTTP.
+    if (participation == null && SyncOperationAdmission.ownsCurrentSync) {
       throw const V3Failure('normal_admission_busy', retryable: true);
     }
     if (!await isSharingActive()) {
       throw const V3Failure('sharing_not_allowed', retryable: false);
     }
-    final operation = await SyncOperationAdmission.run<_NormalOperation?>(
-      () => store.db.transaction(
-        (tx) => _NormalOperation.capture(store, tx, owner),
-      ),
-      null,
-      openStore: () async => store,
-    );
+    Future<_NormalOperation> capture() => store.db.transaction((tx) async {
+      await participation?.requireInTx(tx);
+      final original = await _NormalOperation.capture(store, tx, owner);
+      await participation?.requireInTx(tx);
+      return original;
+    });
+    // Stale participant errors propagate. Never fall back to a new admission.
+    final operation = participation == null
+        ? await SyncOperationAdmission.run<_NormalOperation?>(
+            capture,
+            null,
+            openStore: () async => store,
+          )
+        : await participation.runSql(capture);
     if (operation == null) {
       throw const V3Failure('normal_admission_busy', retryable: true);
     }
+    void requireParticipant() {
+      if (participation != null && !participation.isLive) {
+        throw StateError('sync_participation_ended');
+      }
+    }
+
     Future<T> entered(AuthExecutionContext execution) async {
       final fence = AuthCommitFence(store: store, dbUuid: operation.dbUuid);
       final ticket = await fence.captureTicket(
@@ -78,12 +96,14 @@ class NormalProductAuthority {
         execution: execution,
       );
       await operation.requireCurrent(fence, ticket, store.db);
+      requireParticipant();
       final authority = NormalProductAuthority._(
         store,
         fence,
         ticket,
         operation,
         isSharingActive,
+        participation,
       );
       try {
         return await body(authority);
@@ -92,66 +112,79 @@ class NormalProductAuthority {
       }
     }
 
-    final existing = AuthExecutionContext.current;
-    if (existing != null) return entered(existing);
-    final provider = AuthCommitFenceBindings.businessUnits;
-    if (provider == null) {
-      throw const V3Failure('native_execution_unavailable', retryable: true);
-    }
-    return provider.withUnit(operation.dbUuid, entered);
+    return SyncOperationAdmission.runDetached(() {
+      requireParticipant();
+      // Detach only the sync-owner key. Keep the uploader's actual unit zone.
+      final existing = AuthExecutionContext.current;
+      if (existing != null) return entered(existing);
+      final provider = AuthCommitFenceBindings.businessUnits;
+      if (provider == null) {
+        throw const V3Failure('native_execution_unavailable', retryable: true);
+      }
+      return provider.withUnit(operation.dbUuid, entered);
+    });
   }
 
   Future<T> atomic<T>(Future<T> Function(Transaction) action) async {
     AuthCommitFence.requireOutsideSql();
     if (_ended) throw const V3Failure('normal_writer_closed', retryable: true);
-    if (_atomicPending || SyncOperationAdmission.ownsCurrentSync) {
+    if (_atomicPending ||
+        (_participation == null && SyncOperationAdmission.ownsCurrentSync)) {
       throw const V3Failure('normal_admission_busy', retryable: true);
     }
     _atomicPending = true;
     try {
-      // An account change owns personal_sync before native drain. Never wait
-      // for it with our original native unit held: fail this attempt as busy.
-      if (SyncOperationAdmission.hasOwner) {
-        throw const V3Failure('normal_admission_busy', retryable: true);
-      }
-      final lease = await store.leaseRow('personal_sync');
-      if (lease != null &&
-          (lease['until'] as String).compareTo(isoUtc(DateTime.now())) > 0) {
-        throw const V3Failure('normal_admission_busy', retryable: true);
+      // Independent uploads fail busy and unwind the original native unit.
+      // A valid participant already names the live collector; it acquires,
+      // renews and releases no lease of its own.
+      if (_participation == null) {
+        if (SyncOperationAdmission.hasOwner) {
+          throw const V3Failure('normal_admission_busy', retryable: true);
+        }
+        final lease = await store.leaseRow('personal_sync');
+        if (lease != null &&
+            (lease['until'] as String).compareTo(isoUtc(DateTime.now())) > 0) {
+          throw const V3Failure('normal_admission_busy', retryable: true);
+        }
       }
       await _operation.requireCurrent(fence, ticket, store.db);
       if (!await _isSharingActive()) {
         throw const V3Failure('sharing_not_allowed', retryable: false);
       }
-      // run() attempts admission once; a race lost to another owner returns
-      // busy. It does not wait/retry a lease while holding the native unit.
-      final result = await SyncOperationAdmission.run<_Result<T>?>(
-        () async {
-          final admission = SyncOperationAdmission.accountFence(
-            store,
-            fence,
-            ticket,
+      Future<_Result<T>> write() async {
+        // Fresh live-zone fence for EACH DB segment; the original operation and
+        // ticket remain immutable across all HTTP and SQL segments.
+        final admission = SyncOperationAdmission.accountFence(
+          store,
+          fence,
+          ticket,
+        );
+        if (admission == null) {
+          throw const V3Failure(
+            'normal_admission_unavailable',
+            retryable: true,
           );
-          if (admission == null) {
-            throw const V3Failure(
-              'normal_admission_unavailable',
-              retryable: true,
-            );
-          }
-          Future<void> guard(Transaction tx, AuthWriteContext context) async {
-            await _operation.requireCurrent(fence, ticket, tx);
+        }
+        Future<void> guard(Transaction tx, AuthWriteContext context) async {
+          await _participation?.requireInTx(tx);
+          await _operation.requireCurrent(fence, ticket, tx);
           await admission.requireInTx(tx, context);
-          }
+        }
 
-          return fence.withAuthWrite<_Result<T>>(
-            ticket: ticket,
-            rules: AuthWriteRules(before: guard, after: guard),
-            action: (tx, _) async => _Result(await action(tx)),
-          );
-        },
-        null,
-        openStore: () async => store,
-      );
+        return fence.withAuthWrite<_Result<T>>(
+          ticket: ticket,
+          rules: AuthWriteRules(before: guard, after: guard),
+          action: (tx, _) async => _Result(await action(tx)),
+        );
+      }
+
+      final result = _participation == null
+          ? await SyncOperationAdmission.run<_Result<T>?>(
+              write,
+              null,
+              openStore: () async => store,
+            )
+          : await _participation.runSql(write);
       if (result == null) {
         throw const V3Failure('normal_admission_busy', retryable: true);
       }
@@ -166,6 +199,7 @@ class NormalProductAuthority {
     final context = AuthWriteContext.current;
     final admission = SyncOperationAdmission.accountFence(store, fence, ticket);
     if (context == null || admission == null) return false;
+    await _participation?.requireInTx(executor);
     await _operation.requireCurrent(fence, ticket, executor);
     await admission.requireInTx(executor, context);
     return true;

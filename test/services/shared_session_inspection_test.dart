@@ -5,6 +5,8 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/testing.dart';
 import 'package:safetyreport/community/auth/shared_scope_assessment.dart';
+import 'package:safetyreport/community/community_store.dart'
+    show projectNamespace;
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
@@ -138,6 +140,10 @@ void main() {
       expect(result.kind, SharedSessionKind.usable);
       expect(result.kakaoMemberId, '910001');
       expect(result.ownerId, 'A');
+      expect(
+        result.projectNamespace,
+        projectNamespace(testAuthConfig().supabaseUrl),
+      );
       expect(storage.reads, 2);
       expect(storage.all, 2);
       expect(jsonEncode(result.values), isNot(contains('private-access')));

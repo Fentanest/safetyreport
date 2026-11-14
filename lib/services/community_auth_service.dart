@@ -486,7 +486,9 @@ class CommunityAuthService implements SharedScopeSessionReader {
         loginInstance: login,
         kakaoMemberId: member,
         connectedAt: connected,
-        projectNamespace: config.isConfigured ? config.supabaseUrl : null,
+        projectNamespace: config.isConfigured
+            ? projectNamespace(config.supabaseUrl)
+            : null,
         identityPending: identityPending,
         bindingPresent: bindingPresent,
         history: history,

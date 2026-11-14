@@ -234,23 +234,7 @@ final class ControlV2Contract {
       validate('laneState', value['laneState']);
     }
     if (definition == 'businessCommand') {
-      final payload = value['payload'] as Map;
-      if (payload['semantic'] == 'At' &&
-          (payload['absDueMs'] as int) <= (payload['sampleNowMs'] as int)) {
-        throw const ControlV2ProtocolError('deadline');
-      }
-      if (value['businessMethod'] == 'endUnitWithOutcome') {
-        final disposition = payload['disposition'] as Map;
-        if (disposition['kind'] == 'Ran' &&
-            disposition['outcomeId'] != payload['handle']) {
-          throw const ControlV2ProtocolError('outcome_child');
-        }
-      }
-      if (value['businessMethod'] == 'recordUnitOutcome' &&
-          payload['outcomeId'] != payload['handle']) {
-        throw const ControlV2ProtocolError('outcome_child');
-      }
-      _byteLimit(payload, 'payloadByteLimit');
+      _byteLimit(value['payload'], 'payloadByteLimit');
     }
     if (definition == 'businessReply') {
       _byteLimit(value['result'], 'resultByteLimit');
