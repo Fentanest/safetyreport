@@ -20,6 +20,7 @@ final class V2NativeBackend {
   var capacityPermit = "", capacityChild = "", capacityDriver = ""
   var capacityWork: Row?, capacitySettle: Row?
   var capacitySql: V2FixtureSQL?
+  var barrierAWorlds: [V2BarrierAWorld] = []
   init(root: URL, repo: URL) throws {
     self.root = root; vectors = try controlV2Assets(repo,"golden-transitions.json")
     ids = Row(dictionary:vectors["ids"] as! [String:Any])
@@ -168,6 +169,31 @@ final class V2NativeBackend {
         let wire = try ccCopy(Row(dictionary:(vectors["wireExamples"] as! [[String:Any]])[1])); let h = try ccCopy(wire.row("args")!.row("handle")!)
         h["lane"] = args.s("targetLane"); response = try rpc("consumeRequest",["handle":h,"consumption":"observed"])
       case "gc": response = [:] // ACK already collected terminal history in the real transaction.
+      case "barrier_A_bootstrap_enter_observe_end_ack": response = try v2BarrierARunStep1(args,stash:&barrierAWorlds)
+      case "barrier_A_drain_last_native_pending_and_finish": response = try v2BarrierARunStep2(barrierAWorlds)
+      case "barrier_A_new_scope_try_all_normal_admissions": response = try v2BarrierARunStep3(barrierAWorlds)
+      case "barrier_B_A_acquire_expire_B_acquire_ack": response = try v2BarrierBRunStep1(args)
+      case "barrier_B_wrong_binding_release": response = try v2BarrierBRunStep2(args)
+      case "barrier_B_original_release_before_ack": response = try v2BarrierBRunStep3()
+      case "barrier_B_original_consume_ack_and_B_release": response = try v2BarrierBRunStep4()
+      case "barrier_C_stop_then_original_mismatch": response = try v2BarrierCRunStep1(args)
+      case "barrier_C_finish_real_permits_release_B_try_new_work": response = try v2BarrierCRunStep2()
+      case "barrier_observation_same_uuid": response = try v2BarrierSameUuidStep(args)
+      case "barrier_observation_after_legitimate_db_exchange": response = try v2BarrierOldExchangeStep()
+      case "barrier_observation_ended_and_missing_handle": response = try v2BarrierEndedMissingStep()
+      case "barrier_hold_open_permits_or_native_effect": response = try v2BarrierHoldStep1(args)
+      case "barrier_close_actual_permits_effect_and_recheck": response = try v2BarrierHoldStep2()
+      case "barrier_public_owner_name_spoof": response = try v2BarrierSpoofStep(args)
+      case "barrier_load_legacy_origin_absent_under_live_owner": response = try v2BarrierLegacyStep()
+      case "barrier_release_original_ordinary_and_unknown": response = try v2BarrierReleaseOrdinaryUnknownStep()
+      case "barrier_start_actual_process_A_unconfirmed_owners": response = try v2Barrier38Step1(root:root,args:args)
+      case "barrier_second_OS_process_tries_owner_while_A_alive": response = try v2Barrier38Step2(root:root)
+      case "barrier_engine_detach_ttl_worker_success_in_live_A": response = try v2Barrier38Step3()
+      case "barrier_exit_A_start_actual_process_B_recover": response = try v2Barrier38Step4()
+      case "corrupt_control_with_independent_authority_variants": response = try v2CorruptStep1(root:root,args:args)
+      case "corrupt_retry_in_live_process_then_actual_reboot": response = try v2CorruptStep2(root:root)
+      case "corrupt_inject_actual_durable_faults": response = try v2FaultStep1(root:root,args:args)
+      case "corrupt_restart_after_each_fault_verify_preserved_family": response = try v2FaultStep2(root:root)
       default: throw NSError(domain:"Unimplemented native golden action: "+name,code:1)
       }
     } catch let e as CampaignFailure {
@@ -246,6 +272,8 @@ final class V2ProcessDriver: ControlV2GoldenDriver {
     if CommandLine.arguments[1] == "--p2-1-probe" { try v2DbResetBarrierOrphanProbe(); return }
     if CommandLine.arguments[1] == "--p2-1-b" { try v2BarrierCaseBLateRelease(); return }
     if CommandLine.arguments[1] == "--p2-1-c" { try v2BarrierCaseCFencedObserved(); return }
+    if CommandLine.arguments[1] == "--barrier38" { try v2Barrier38Child(URL(fileURLWithPath:CommandLine.arguments[2]),Array(CommandLine.arguments.dropFirst(3))); return }
+    if CommandLine.arguments[1] == "--corrupt-child" { try v2CorruptChild(URL(fileURLWithPath:CommandLine.arguments[2]),Array(CommandLine.arguments.dropFirst(3))); return }
     if CommandLine.arguments[1] == "--auth-soak" {
       let result = try v2RunAuthWriteCycles(Int(CommandLine.arguments[2])!)
       print(try ccCanonical(result)); return

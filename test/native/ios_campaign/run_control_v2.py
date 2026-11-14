@@ -66,7 +66,7 @@ def main():
         fingerprints = {str(p.relative_to(REPO)): hashlib.sha256(p.read_bytes()).hexdigest()
                         for p in sources + [native / 'control_v2_contract.swift',
                                             native / 'control_v2_runtime.swift', native / 'control_v2_auth_runtime.swift',
-                                            native / 'control_v2_lifecycle_runtime.swift', native / 'control_v2_resource_checks.swift', native / 'control_v2_wire.swift',
+                                            native / 'control_v2_lifecycle_runtime.swift', native / 'control_v2_resource_checks.swift', native / 'control_v2_barrier_actions.swift', native / 'control_v2_process_actions.swift', native / 'control_v2_wire.swift',
                                             native / 'control_v2_storage_checks.py', native / 'control_v2_fence_checks.py', native / 'run_control_v2.py',
                                             REPO / 'contracts/campaign-control-v2/schema.json',
                                             REPO / 'contracts/campaign-control-v2/golden-transitions.json']}
@@ -79,7 +79,7 @@ def main():
                                                    str(run / 'storage.o'), '-o', str(run / 'codec')])
         stage('codec', [str(run / 'codec'), str(REPO)])
         stage('runtime-compile', base + ['-D', 'CCV2_TESTING'] + common +
-              [str(native / 'control_v2_runtime.swift'), str(native / 'control_v2_auth_runtime.swift'), str(native / 'control_v2_lifecycle_runtime.swift'), str(native / 'control_v2_wire.swift'), str(native / 'control_v2_resource_checks.swift'), '-lsqlite3', str(run / 'storage.o'), '-o', str(run / 'runtime')])
+              [str(native / 'control_v2_runtime.swift'), str(native / 'control_v2_auth_runtime.swift'), str(native / 'control_v2_lifecycle_runtime.swift'), str(native / 'control_v2_wire.swift'), str(native / 'control_v2_resource_checks.swift'), str(native / 'control_v2_barrier_actions.swift'), str(native / 'control_v2_process_actions.swift'), '-lsqlite3', str(run / 'storage.o'), '-o', str(run / 'runtime')])
         golden = stage('golden', [str(run / 'runtime'), str(REPO), str(run)])
         stage('storage-process', [sys.executable, str(native / 'control_v2_storage_checks.py'), str(run / 'runtime'), str(REPO), str(run)])
         stage('resources', [str(run / 'runtime'), '--resources'])

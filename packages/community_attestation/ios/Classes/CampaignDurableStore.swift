@@ -15,6 +15,13 @@ final class CampaignDurableStore {
   private var committed: Data?
   private let ledgerName = "campaign_control_v1.json"
   private let ownerName = "campaign_owner.lock"
+#if CCV2_TESTING
+  /// Test-only durable fault injection, armed per child process. Each name
+  /// models a persistent environment failure at an existing storage boundary:
+  /// close_failure, owner_loss, rename_failure, file_fsync_failure,
+  /// directory_fsync_failure, manifest_commit_crash (real mid-save exit).
+  static var testCut: String? = nil
+#endif
   private func bytes<T>(_ s: String, _ body: (UnsafePointer<UInt8>,UInt64) throws -> T) rethrows -> T {
     try Array(s.utf8).withUnsafeBufferPointer { try body($0.baseAddress!,UInt64($0.count)) }
   }
@@ -28,6 +35,9 @@ final class CampaignDurableStore {
   }
   func valid() -> Bool {
     if failed { return false }
+#if CCV2_TESTING
+    if Self.testCut == "owner_loss" { failed = true; return false }
+#endif
     let ownerOk = bytes(ownerName) { fileMatches(root,$0,$1,owner) == 0 }
     let fileOk = current == 0 || bytes(ledgerName) { fileMatches(root,$0,$1,current) == 0 }
     if !ownerOk || !fileOk { failed = true }
@@ -67,11 +77,25 @@ final class CampaignDurableStore {
     try bytes(stage) { try checked(fileOpen(root,$0,$1,2,&h)) }
     do {
       try data.withUnsafeBytes { p in try checked(writeFile(h,p.bindMemory(to:UInt8.self).baseAddress!,UInt64(data.count))) }
+#if CCV2_TESTING
+      if Self.testCut == "file_fsync_failure" { failed = true; _ = fileClose(h); throw CampaignFailure.code("Fault") }
+#endif
       try checked(syncFile(h))
       // Keep the new descriptor pinned across replacement. Its path identity is
       // checked on the next call; no stale FD can authorize another snapshot.
+#if CCV2_TESTING
+      if Self.testCut == "rename_failure" { failed = true; _ = fileClose(h); throw CampaignFailure.code("Fault") }
+#endif
       try bytes(stage) { a,an in try bytes(ledgerName) { b,bn in try checked(renameFile(root,a,an,b,bn)) } }
+#if CCV2_TESTING
+      // A real mid-save process death: renamed but never directory-synced.
+      if Self.testCut == "manifest_commit_crash" { fflush(stdout); fflush(stderr); Darwin.exit(42) }
+      if Self.testCut == "directory_fsync_failure" { failed = true; throw CampaignFailure.code("Fault") }
+#endif
       try checked(syncFile(root))
+#if CCV2_TESTING
+      if Self.testCut == "close_failure" { failed = true; throw CampaignFailure.code("Fault") }
+#endif
       if current != 0 { try checked(fileClose(current)) }; current = h; committed = data
     } catch { _ = fileClose(h); failed = true; throw error }
   }

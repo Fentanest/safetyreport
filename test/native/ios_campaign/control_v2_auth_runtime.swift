@@ -40,6 +40,7 @@ final class V2OwnedClient {
   let consumer: String
   let db: String
   private(set) var completed = 0
+  var producer = "dartRoot"
   init(ledger: CampaignLedger, attachment: CampaignControlV2Attachment, db: String, consumer: String = ccUUID()) {
     self.ledger = ledger; self.attachment = attachment; self.db = db; self.consumer = consumer
   }
@@ -47,11 +48,11 @@ final class V2OwnedClient {
   func stage(_ m: String, _ p: Row) throws -> Row {
     let status = try rpc("status",["protocol":2])
     let lane = CampaignControlV2Codec.businessMethods[m]!["lane"] as! String
-    let issuer = try ledger.testState().row("request_ticket")!.row(attachment.id+":dartRoot")!.row(lane)!
+    let issuer = try ledger.testState().row("request_ticket")!.row(attachment.id+":"+producer)!.row(lane)!
     let t: Row
     if issuer.s("state") == "unassigned", let ticket = issuer.row("ticket"), ticket.s("consumerOwner") == consumer { t = try ccCopy(ticket) }
     else {
-      t = try rpc("issueIntentTicket",["protocol":2,"ledgerEpoch":status.s("ledgerEpoch"),"processEpoch":status.s("processEpoch"),"rootId":attachment.id,"producer":"dartRoot","producerCapability":attachment.dartCapability,"intentOrdinal":status.row("nextIntentOrdinal")!.n(lane),"intentNonce":ccUUID(),"consumerOwner":consumer,"lane":lane]).row("ticket")!
+      t = try rpc("issueIntentTicket",["protocol":2,"ledgerEpoch":status.s("ledgerEpoch"),"processEpoch":status.s("processEpoch"),"rootId":attachment.id,"producer":producer,"producerCapability":attachment.capability(producer),"intentOrdinal":status.row("nextIntentOrdinal")!.n(lane),"intentNonce":ccUUID(),"consumerOwner":consumer,"lane":lane]).row("ticket")!
     }
     return try rpc("stageRequest",["ticket":t,"expectedNext":status.row("lanes")!.row(lane)!.n("nextSeq"),"command":Row(dictionary:["businessMethod":m,"payload":p])]).row("handle")!
   }
