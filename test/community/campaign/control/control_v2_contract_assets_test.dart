@@ -87,7 +87,7 @@ void main() {
       expect(names, hasLength(scenarios.length));
       expect(
         scenarios.where((c) => c['executor'] == 'native_only'),
-        hasLength(23),
+        hasLength(28),
       );
       expect(
         scenarios.where((c) => c['executor'] == 'dart_only'),
@@ -95,7 +95,7 @@ void main() {
       );
       expect(
         scenarios.where((c) => c['executor'] == 'dart_native'),
-        hasLength(20),
+        hasLength(30),
       );
       expect(
         (schema[r'$defs']['args_finishOwnedScope']['properties'] as Map)
@@ -128,9 +128,38 @@ void main() {
         hasLength(1),
       );
       for (final scenario in scenarios) {
+        final common = scenario['commonSteps'] ?? scenario['steps'];
+        expect(common, isNotEmpty);
+        for (final decision in scenario['decisionBranches'] ?? []) {
+          expect(decision['selected'], 'first_binding_exception');
+          expect(scenario['steps'], [
+            ...common as List,
+            ...decision['variants'][decision['selected']]['steps'] as List,
+          ]);
+          for (final branch in (decision['variants'] as Map).values) {
+            expect(branch['steps'], isNotEmpty);
+          }
+        }
         for (final platform in ['android', 'ios']) {
           final policy = scenario['platforms'][platform] as Map;
-          expect(policy['steps'] ?? scenario['steps'], isNotEmpty);
+          if (policy['mode'] == 'DEFERRED_IOS') {
+            expect(policy['steps'], isEmpty);
+            expect(policy['releaseBlocker'], isTrue);
+            expect(policy['requiredBeforeIosRelease'], isTrue);
+            expect(policy['decision'], 'D227');
+          } else if (policy['mode'] == 'decision_pending') {
+            expect(policy['steps'], isEmpty);
+            for (final branch in (policy['variants'] as Map).values) {
+              if (branch['mode'] == 'DEFERRED_IOS') {
+                expect(branch['releaseBlocker'], isTrue);
+                expect(branch['requiredBeforeIosRelease'], isTrue);
+              } else {
+                expect(branch['steps'] ?? common, isNotEmpty);
+              }
+            }
+          } else {
+            expect(policy['steps'] ?? common, isNotEmpty);
+          }
         }
       }
       expect(

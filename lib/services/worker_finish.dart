@@ -23,6 +23,57 @@ Future<void> finishWorkerAfterDbClose(
   await finish();
 }
 
+/// Memory-only ready observation; logging cannot attach a control root or
+/// authorize completion. The original broker still checks the returned binding.
+Future<Map<String, Object?>> readWorkerReady(MethodChannel channel) =>
+    _workerRpc(channel, 'ready', null, 'workerReadyReply');
+
+Future<Map<String, Object?>> _workerRpc(
+  MethodChannel channel,
+  String method,
+  Map<String, Object?>? args,
+  String definition, {
+  void Function(Map<String, Object?>)? verify,
+}) async {
+  final call = RuntimeDiagnostics.nextCall();
+  RuntimeDiagnostics.emit(
+    RuntimeDiagEvent.channel,
+    RuntimeDiagStage.call,
+    channel: RuntimeDiagChannel.communityWork,
+    method: method,
+    call: call,
+  );
+  try {
+    final reply = await channel.invokeMapMethod<String, Object?>(method, args);
+    if (reply == null) throw const ControlV2Wait('worker_reply_unconfirmed');
+    ControlV2Contract.instance.validate(definition, reply);
+    verify?.call(reply);
+    if (method == 'ready') {
+      RuntimeDiagnostics.workerReady(call, reply);
+    } else {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.channel,
+        RuntimeDiagStage.reply,
+        channel: RuntimeDiagChannel.communityWork,
+        method: method,
+        call: call,
+      );
+    }
+    return reply;
+  } catch (error) {
+    RuntimeDiagnostics.emit(
+      RuntimeDiagEvent.channel,
+      RuntimeDiagStage.error,
+      channel: RuntimeDiagChannel.communityWork,
+      method: method,
+      call: call,
+      code: error is PlatformException ? error.code : null,
+      error: error,
+    );
+    rethrow;
+  }
+}
+
 enum OwnedWorkerFinishState { sent, pending, observer }
 
 final _workerFlights = Expando<Future<OwnedWorkerFinishState>>();
@@ -90,8 +141,7 @@ Future<OwnedWorkerFinishState> _finishOwnedWorker(
     if (packet == null) {
       // Memory-only ready re-observation resolves a lost first status response.
       // It must name this original worker; a failed ready is never unused proof.
-      final ready = await channel.invokeMapMethod<String, Object?>('ready');
-      if (ready == null) throw const ControlV2Wait('worker_ready_unconfirmed');
+      final ready = await readWorkerReady(channel);
       broker.observeWorkerReady(ready);
       if (extraClose != null) {
         // Compatibility extra finalizer: actual Future is joined, but its Void
@@ -105,10 +155,8 @@ Future<OwnedWorkerFinishState> _finishOwnedWorker(
       if (!disposed.complete || disposed.proof == null) {
         broker.deferFinish(session);
         RuntimeDiagnostics.emit(
-          RuntimeDiagEvent.channel,
-          RuntimeDiagStage.error,
-          channel: RuntimeDiagChannel.communityWork,
-          method: 'finish',
+          RuntimeDiagEvent.owner,
+          RuntimeDiagStage.cleanupPending,
           code: disposed.reason ?? 'owned_completion_pending',
           error: disposed.cause,
         );
@@ -127,20 +175,20 @@ Future<OwnedWorkerFinishState> _finishOwnedWorker(
     Object? failure;
     for (var attempt = 0; attempt < 3; attempt++) {
       try {
-        final reply = await channel.invokeMapMethod<String, Object?>(
+        await _workerRpc(
+          channel,
           'finish',
           packet,
+          'workerFinishReply',
+          verify: (reply) {
+            final completion = packet!['completion'] as Map;
+            if (reply['sessionId'] != completion['sessionId'] ||
+                reply['completionId'] != completion['completionId'] ||
+                reply['control'] != completion['control']) {
+              throw const ControlV2Wait('worker_finish_mismatch');
+            }
+          },
         );
-        if (reply == null) {
-          throw const ControlV2Wait('worker_finish_unconfirmed');
-        }
-        ControlV2Contract.instance.validate('workerFinishReply', reply);
-        final completion = packet['completion'] as Map;
-        if (reply['sessionId'] != completion['sessionId'] ||
-            reply['completionId'] != completion['completionId'] ||
-            reply['control'] != completion['control']) {
-          throw const ControlV2Wait('worker_finish_mismatch');
-        }
         broker.acknowledgeFinish(session);
         return OwnedWorkerFinishState.sent;
       } on Error {
@@ -151,10 +199,8 @@ Future<OwnedWorkerFinishState> _finishOwnedWorker(
     }
     broker.deferFinish(session);
     RuntimeDiagnostics.emit(
-      RuntimeDiagEvent.channel,
-      RuntimeDiagStage.error,
-      channel: RuntimeDiagChannel.communityWork,
-      method: 'finish',
+      RuntimeDiagEvent.owner,
+      RuntimeDiagStage.cleanupPending,
       code: failure is PlatformException
           ? failure.code
           : 'worker_finish_unconfirmed',
@@ -165,10 +211,8 @@ Future<OwnedWorkerFinishState> _finishOwnedWorker(
     broker.deferFinish(session);
     if (error is Error) rethrow;
     RuntimeDiagnostics.emit(
-      RuntimeDiagEvent.channel,
-      RuntimeDiagStage.error,
-      channel: RuntimeDiagChannel.communityWork,
-      method: 'finish',
+      RuntimeDiagEvent.owner,
+      RuntimeDiagStage.cleanupPending,
       code: error is PlatformException
           ? error.code
           : 'owned_completion_pending',

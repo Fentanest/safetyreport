@@ -1,4 +1,9 @@
-# Retained original-owner boundary (Optional Link)
+# Current frozen optlink-4 boundary
+
+D221 Android recovery + D228 case59 limited exception + D227 iOS B are authoritative.
+Business24/channel12. Old boundary sections below remain; historical decision-pending
+labels are superseded by these selected policies. No generic unknown-fresh permission.
+
 
 Astra RV-DESIGN-OPTLINK-CONTROL and the selected smaller model replace the former
 native-proof plan. No native second body CAS, co2/ro2/bd2, NotRun command, six-domain
@@ -134,3 +139,53 @@ or converts Fenced→Ended. All normal reserve/enter/write paths and non-db_rese
 protected admissions continue checking the reset fence. Only existing db_reset
 recovery uses its limited drain/permit/target checks. See README for private
 bootstrap and original auth-pending recovery versus ordinary business admission.
+
+## D221 recovery source boundary — frozen optlink-4
+
+Recovery reuses original-source trust, not native independent Dart-heap inspection.
+The creator/DB/auth/normal validator alone constructs a sealed source proof after
+actual read/lease/revision verification. Native's issued binding and independent
+cold owner/archive/facts/candidate checks are also mandatory. An arbitrary public
+ID/enum/bool is not an alternative source implementation. inspectSequence reads the
+existing checked counter without creating keys, allocating a sequence or filling
+absent with0. Source failure or missing validator is Fault/unsupported_source.
+
+New creation evidence belongs to the actual open/create/publish operation before
+target creation, not generic schema migration after open. Receipt and incarnation
+commit in one staged SQL transaction. Healthy legacy canonical UUIDs continue as
+ExistingVerified without a fabricated new receipt; ambiguous lost UUID/empty native
+state cannot be relabelled fresh EXCEPT selected D228 case59 under all strict readable
+no-positive-history/legacy guards in README. It is recorded as a policy exception. Normal recovery requires preserving original
+control continuity, original pending target and frozen body. Current-source proof
+and matching candidate+journal approval are required before normal admission.
+
+### Revision1 source limits and current observations
+
+All actual DB creators, including unselected personal callers, share the original
+OWNER creation boundary. Local provenance is allowed; unselected control/recovery0.
+No retroactive fresh receipt. Restore/import of meta/journal does not authenticate
+first creation: original no-backup install/storage scope and current lineage must match.
+Activated never retreats; intact never-bound candidate can resume first binding.
+A/F authority/frozen stability does not freeze personal unsigned P append. Pure
+UPLOAD read validators cannot call normal loader/migration/discard/cursor movement.
+Key identity uses existing-key read, never ensureKey; counter read never increments.
+Strict close/read/malformed cannot become absent or proof success. SourceCheckId is
+native-issued; sourceRevision names private current evidence, not cryptographic proof.
+Recovery consumer alone cannot authorize arbitrary writes/new account intents: actual
+bound program and original parent/kind/permit chain also gate it. InProgress cannot
+be opened for community_prepare to break a cycle. Current status/observation can
+expire/attach: method name alone never proves an unrelated read-only callback.
+D228 case59 and D227 B are selected; frozen metadata is not runtime implementation.
+
+## Selected policy precedence (D228 / D227)
+
+Case59 alone may admit the D228 pre-current-creator legacy empty/no-valid-control-row
+with no receipt and successful reads showing no positive canonical UUID/account-change/
+shared journal/receipt/context/auth/access/exchange/recovery trace. Any positive trace,
+unreadable/malformed/close failure, valid control row, current creation/activation or
+receipt mismatch excludes it. Preserve bytes and record LegacyEmptyException policy
+lineage; never claim unknown old obligations restored or forge positive creation proof.
+Local redacted policy event only, no identifiers/206. This narrow rule takes precedence
+over earlier blanket ambiguous-legacy denial. Other unknown/corrupt states stay Fault.
+D227 defers iOS46–53/55–59 as13 iOS release blockers; actual DTO54/build and case60/core45
+are required now. Android PASS does not establish iOS PASS. See README/EXECUTORS.
