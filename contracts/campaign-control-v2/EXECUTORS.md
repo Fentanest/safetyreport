@@ -54,3 +54,121 @@ session validation. Case24 additionally requires Native worker identity injectio
 and shared serial-queue tests. Integration cases involving worker ready/finish use
 the Android production session class and its channel/host facade; Swift runs the
 explicit engine-mode variant. A JSON-lines fake Worker result is not Worker evidence.
+
+## Barrier/DB integrity correction assignments (optlink-3)
+
+The optlink-2 counts above describe cases1–29 only. Append the following mandatory
+cases, on **both** platforms; no WorkManager/background scheduling is added on iOS.
+Android totals: native23 / Dart2 / integration20 =45. iOS case28's existing override
+still applies: native23 / Dart3 / integration19 =45. Old IDs/steps are unchanged.
+
+| ID | Case | Executor | Evidence / owner |
+|---|---|---|---|
+| 30 | A: internal release without another owner | native_only | Kotlin + Swift actual lifecycle/rows, all TTL/replacement variants |
+| 31 | B: retirement is not original release/ACK | native_only | Kotlin + Swift original bindings, real receipt/GC |
+| 32 | C: Fenced/Revoking/Reserved valid mismatch | native_only | Kotlin + Swift real stop/revoke/permit transitions |
+| 33 | Same/old-DB/ended observation cannot alter current DB | native_only | Kotlin + Swift legitimate exchange then old observation |
+| 34 | Open business/protected/native effect prevents internal release | native_only | Kotlin + Swift actual permits/production pending boundary |
+| 35 | Spoofed owner name and legacy unknown origin | native_only | Kotlin + Swift actual acquire; legacy serialized fixture only for missing origin |
+| 36 | Actual Fenced Future + last native pending delay root | dart_native | CONTROL Dart raw Future/real host; Swift foreground host |
+| 37 | Original release response/ACK loss, rollback, B race | dart_native | CONTROL Dart original intent/private broker + actual host |
+| 38 | Real ProcessGone versus live-engine uncertainty | native_only | Each platform's actual independent OS processes/owner lock/store |
+| 39 | UUID observation outside SQL, before original end | dart_native | CONTROL Dart actual SQLite scope + native; null/different/same and fenced variants |
+| 40 | Existing provenance vs proven first creation | dart_only | CONTROL Dart actual bootstrap adapter/SQLite; OWNER provides existing source hook |
+| 41 | Limited original recovery never waits for normal admission | dart_native | CONTROL Dart auth lifecycle/pending source + native protection |
+| 42 | Corrupt store safety, explained preserved Fault | native_only | Each native durable open/process harness, no automatic reconstruction |
+| 43 | Corrupt control with unselected/selected personal use | dart_native | CONTROL Dart orchestrates actual FLOW/OWNER entrypoints and lazy native boundary |
+| 44 | Normal1000 + DB-observed1000 actual root lifetimes | dart_native | CONTROL Dart collector/native host; supported foreground-only Swift |
+| 45 | Close/owner/rename/fsync/manifest fault cuts | native_only | Each production storage boundary/independent process durable harness |
+
+Required-before-fix failures are A/B/C (30/31/32), not only another old soak.
+The seven `killsMutations` mappings are mutation **requirements**, not claims that
+mutation tests have executed. Owners must report surviving mutations/NOT_RUN honestly.
+Swift's existing pressure and finish-binding negative/mutation tests remain required;
+these new cases do not replace them. Missing harness actions are NOT_IMPLEMENTED,
+not delegated PASS. Integration owners request native action support via orchestrator.
+
+### Action semantics and actual projections
+
+All new actions are declared under schema.x-barrierFixtureActions with exact input
+arguments. No output/expect enters an action. Names mean real procedures below,
+not a license to directly set a verdict. A matrix action runs every listed variant
+with isolated real owners/state; each projected asserted value must hold in **every**
+variant, not just the last. Counts marked count-per-variant are per run, not a sum;
+testedVariantCount is the actual number run. The driver may compare actual per-run
+values for equality to form a common projection, without receiving expected values;
+it must fail/report differing values, never hide a variant. Logs retain per-run facts.
+
+- 30: bootstrap D, enter H, observe null, actual native end and consume/ACK. Run
+  elapsed0/40000 × absent/present replacement owner. Drain final native pending,
+  finish original session, inspect real SQL/native rows. A new owned session must
+  try actual normal reserve/enter/begin/enterWrite and non-db_reset protected paths;
+  their grants stay0 under persistent DB fence. Do not create a different ready DB.
+- 31: A acquire1000ms; actual elapsed+2000; B acquire/ACK; inspect A Released but
+  unconfirmed. Attempt each wrong binding, then original A release with real intent;
+  inspect before ACK and after consume/ACK. Clean up B. No Foreign-as-success.
+- 32: independently create each participant state using real reserve/enter/stop and
+  InUse permit for Revoking. For each observation send original dbResetObserved
+  while original D==bound; inspect fence/target. Close real permits, release B and
+  try normal paths. Reserved ends never_entered. resetTarget preservation compares actual before/after (including absence). If a
+  target-bearing combination is reachable, build it through legitimate reset;
+  never invent an unreachable target/state combination as a product seed. No
+  direct scalar Fenced/state seed.
+- 33: same UUID under each state changes nothing; independently perform legitimate
+  protected DB exchange to D2 before old D mismatch; a live valid old-D handle, if still reachable under the actual drain rules,
+  returns Stale; if the exchange required its actual End/GC, Ended/Foreign is correct.
+  Assert zero DB changes/grants in every reachable path and record exact codes.
+  Do not keep a live participant by bypassing drain or fake D2 in control. Ended
+  and absent observations never fabricate an admission.
+- 34: independent runs keep actual business InUse, protected InUse, or production
+  native uncertain-effect registration. Observe mismatch and attempt collect. Close
+  the actual held thing, drop pending via production completion, recheck. Project
+  release count **per variant**; do not require a new owner/status to trigger it.
+- 35: public acquire with the special text is ordinary. Load an actual supported
+  old serialized row without origin under a still-live owned fixture; classification
+  is unknown. This specific migration fixture may inject historical bytes, never
+  a fake automatic-confirm result. Only original release or case38 ProcessGone ends it.
+- 36: hold a real original Dart HTTP/raw Future before fencing; internal token may
+  retire while source remains pending. Completion cannot close the root. Complete
+  Future, actual end/ACK, hold final cleanup callback/pending, then drop it through
+  production decrement path and finish. No Native pending0=>Dart HTTP-ended proof.
+- 37: use actual commit-reply drop, ACK drop, before-receipt rollback and a controlled
+  B acquire/A release interleaving. Count original Dart intent objects, retain and
+  resolve them, then actual completion; no native scalar cleanup verdicts.
+- 38: launch actual owner process A, create each unconfirmed origin in independent
+  variants (a single global stop does not mean three simultaneously Held stops).
+  Projection unconfirmedBarrierCount3 is aggregate across those three real runs.
+  Process B cannot acquire while A lives. Detach/TTL/worker return cannot end A.
+  Exit A, acquire from B, run real startup recovery; previous epochs never execute.
+- 39: real SQL observes null/different/same; let transaction rollback/end, hold
+  original scope, notify same intent (with reply loss), consume/ACK, then end. Record
+  actual event ordering/intent IDs/SQL calls per variant. No native await inside tx.
+- 40: inspect real DB and original creation/exchange evidence with missing native
+  bound supplied only as control observation. All existing-history variants create0.
+  A positive first-creation transaction creates1; crash after that creation commits but before verification, then re-entry verifies
+  it without another UUID. Unknown absence is never used as positive new-install evidence.
+- 41: run independent actual auth-pending/verified-DB and DB-reset/InProgress-target
+  variants, verify each through original source, run its restricted bootstrap/read/
+  protected recovery and retry
+  its existing operation ID. Hold normal writer concurrently: body0 until auth
+  recovery and canonical validation complete, then body1 with original request.
+  This is existing source recovery, not optional corrupt-store reconstruction.
+- 42/45: corrupt real production control bytes/family. Required result before a user
+  decision is explained Fault with original or checked archive intact, never fresh
+  reconstruction. Inject faults at **existing** storage close/owner/rename/fsync/
+  manifest boundaries. A branch with no quarantine path must reject before invoking
+  a move; its corresponding fault case asserts that hook/move was never reached
+  and bytes remain, not a fake successful manifest recovery. Actual restart verifies
+  preservation under each cut. Independent authority variants are real serialized
+  DB/auth/exchange fixtures; none supplies a recovery verdict to native.
+- 43: use real SharingStatusService and lazy plugin boundary before touching the
+  corrupt file. Actual personal entrypoints use their personal sources; selected
+  shared Fault must not trigger global logout/reset. OWNER/FLOW provide their
+  current adapter, not a CONTROL reimplementation. A ledger instantiated as the
+  setup of an unselected variant invalidates its native-file0 claim.
+- 44: actual original source closure, 1000 normal roots plus1000 reset-observed
+  roots, with verified DB recovery/new independent lifetime as needed between
+  iterations. Do not force Ready or wipe unrelated authority to prepare a loop.
+
+Automatic corrupt-control cold reconstruction is separately decisionPending; it
+is not an unexecuted mandatory golden case and cannot be reported as implemented.
