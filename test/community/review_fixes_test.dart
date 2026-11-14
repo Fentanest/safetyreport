@@ -226,6 +226,9 @@ void main() {
       'an ACKed raw event keeps only its content keys in the journal',
       () async {
         final v2 = (await capV2('CMP1'))!;
+        // The compaction subject is an observation whose personal save has
+        // finished. D212 deliberately reissues pending/failed observations.
+        await markPersonalSave(v2, true, store: store);
         final client = MockClient((req) async {
           return http.Response(
             jsonEncode({

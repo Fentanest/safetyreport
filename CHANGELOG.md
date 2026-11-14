@@ -1,3 +1,9 @@
+## 2026-11-15 — 실제 capture 실패·legacy compaction fixture 정합
+
+- 대기열의 실제 journal 저장 실패 시험에 선택·원 grant/owner/DB 근거와 공유 판정을 주입했다. 첫 신고는 DetailFailed로 남고 다음 신고는 저장·ACK된다는 기존 값 단언을 유지한다.
+- legacy ACK compaction 시험은 개인 저장을 끝낸 관측으로 고정했다. pending/failed의 같은 바이트를 새 관측으로 재발급하는 D212 보호를 compaction 회귀로 오인하지 않는다. 원 content key 보존·불필요한 새 event0은 그대로다.
+- pending queue 전체49건·review 원 파일16건 통과·변경2파일 분석0. review의 옛 catchup 그룹은 통합의 legacy 정리 갈래가 D206으로 분리/대체하며, 이 변경은 그 옛 재동의 요구를 되살리지 않는다. 제품 코드 변경0.
+
 ## 2026-11-15 — 추정 재전송 훅의 미배선·확인 실패 진단
 
 - 개인 편집 뒤 선택 공유 훅의 예외를 버리지 않고, 기존 안전한 진단의 허용 코드·형 분류와 호출지점 ref로 남긴다. 미배선은 unavailable이며 정상 미선택 반환과 구분한다.

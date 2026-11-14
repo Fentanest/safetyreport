@@ -1,6 +1,7 @@
 // N3-QUEUESKIP: synthetic API responses with real SQLite, capture, queue and ACK paths.
 import 'dart:async';
 import 'dart:io';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -10,6 +11,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:safetyreport/community/capture/capture_retry_store.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/sharing/sharing_status.dart';
+import 'package:safetyreport/community/v3/normal_observation.dart'
+    show normalContributor;
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/official_api_error.dart';
 import 'package:safetyreport/services/network_request_exception.dart';
@@ -148,10 +152,12 @@ void main() {
   Future<SingleSyncSummary> run({
     Set<String> prefer = const {},
     bool backgroundWorker = true,
+    SharingStatusService? sharing,
   }) async {
     final drain = StandaloneAutoSyncService.drainIfPending(
       backgroundWorker: backgroundWorker,
       prefer: prefer,
+      sharing: sharing,
     );
     final summary = await StandaloneAutoSyncService.waitForOutcomes([
       _old.number,
@@ -462,6 +468,37 @@ void main() {
     'a real capture failure becomes DetailFailed and the next report is saved',
     () async {
       await enqueue([_old, _mine]);
+      const owner = '33333333-3333-4333-8333-333333333333';
+      const grant = '66666666-6666-4666-8666-666666666666';
+      const connection = '55555555-5555-4555-8555-555555555555';
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('sharing_selected_v1', true);
+      await store.setMeta('db_incarnation', 'queue-capture-db');
+      await store.setContext({
+        'dataset_key': 'a' * 64,
+        'contributor_fingerprint': normalContributor(owner),
+        'consent_grant_id': grant,
+        'connection_id': connection,
+        'writer_epoch': 7,
+      });
+      await store.setMeta(
+        localCaptureOriginMetaKey,
+        jsonEncode({
+          'owner_id': owner,
+          'dataset_key': 'a' * 64,
+          'contributor_fingerprint': normalContributor(owner),
+          'grant_id': grant,
+          'connection_id': connection,
+          'writer_epoch': 7,
+          'local_dataset_id': await store.localDatasetId(),
+          'db_incarnation': 'queue-capture-db',
+          'revocation_revision': 0,
+        }),
+      );
+      final sharing = SharingStatusService(
+        store: store,
+        serverCheck: () async => throw StateError('capture must stay local'),
+      );
       final before = await statusOf(_old.number);
       await store.db.execute("""
       CREATE TRIGGER reject_one_capture BEFORE INSERT ON source_journal
@@ -475,7 +512,7 @@ void main() {
         final d = _detail(r.id, r.number);
         return (result: d, envelope: {'result': d});
       };
-      final summary = await run();
+      final summary = await run(sharing: sharing);
       expect(fetched, [_old.id, _mine.id]);
       expect(await queue(), [_old.number]);
       expect(await statusOf(_old.number), before);
