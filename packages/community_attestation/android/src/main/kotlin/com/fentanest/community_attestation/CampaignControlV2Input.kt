@@ -57,3 +57,8 @@ internal fun controlV2Matches(schema:JSONObject,value:Any?):Boolean {
     }
     return true
 }
+
+/** Fault/unknown disposition never assert rollback. Only a known non-commit returns false. */
+internal fun controlV2ErrorEnvelope(code:String)=obj("code" to code,
+    "accepted" to if(code in setOf("Fault","UnknownDisposition"))null else false,
+    "retryable" to (code in setOf("CapacityWait","StorageWait","Unavailable","SchedulerUnavailable")))

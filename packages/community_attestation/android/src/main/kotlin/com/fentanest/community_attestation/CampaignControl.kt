@@ -120,7 +120,7 @@ internal class CampaignControlChannel(private val app:Context, messenger:BinaryM
             JSONObject(args).also {validateControlV2Input(call.method,it)}
         }catch(e:Exception) {
             val code=(e as? ControlError)?.code ?: "Invalid"
-            result.error(code,code,null);return@setMethodCallHandler
+            result.error(code,code,codec(controlV2ErrorEnvelope(code)));return@setMethodCallHandler
         }
         serial.execute {
             try {
@@ -131,7 +131,7 @@ internal class CampaignControlChannel(private val app:Context, messenger:BinaryM
                 main.post {result.success(codec(value))}
             }catch(e:Exception) {
                 val code=(e as? ControlError)?.code ?: "Fault"
-                main.post {result.error(code,code,null)}
+                main.post {result.error(code,code,codec(controlV2ErrorEnvelope(code)))}
             }
         }
     } }
