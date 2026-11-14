@@ -181,7 +181,6 @@ internal class CampaignLedger private constructor(
                 is String -> refs.add(value)
             }
         }
-        v2.nativeCleanupValues().forEach {collect(it)}
         all("request_head").forEach {collect(it.opt("command"))}
         all("operation_receipt").forEach {collect(it.opt("refs"));collect(it.opt("result"))}
         val c=control();listOf("activeDriver").forEach {c.optString(it).takeIf(String::isNotEmpty)?.let(refs::add)}

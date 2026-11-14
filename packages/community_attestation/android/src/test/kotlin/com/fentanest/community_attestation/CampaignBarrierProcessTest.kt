@@ -27,7 +27,8 @@ object CampaignBarrierOwnerProcess {
         val sessionType=Class.forName("com.fentanest.community_attestation.NativeCompletionSession")
         val a=protocol.javaClass.getMethod("attach",String::class.java,sessionType).invoke(protocol,uuid(),null)
         fun rpc(method:String,value:JSONObject)=protocol.javaClass.getMethod("call",attachmentType,String::class.java,JSONObject::class.java,String::class.java).invoke(protocol,a,method,value,"nativeDispatcher") as JSONObject
-        fun native(method:String,value:JSONObject=JSONObject()):JSONObject=protocol.javaClass.methods.single {it.name=="nativeRequest" && it.parameterCount==4}.invoke(protocol,a,method,value,{_:JSONObject ->Unit}) as JSONObject
+        val facade=Class.forName("com.fentanest.community_attestation.CampaignNativeTestFacadeKt")
+        fun native(method:String,value:JSONObject=JSONObject()):JSONObject=facade.methods.single {it.name=="nativeRequest" && it.parameterCount==5}.invoke(null,protocol,a,method,value,{_:JSONObject ->Unit}) as JSONObject
         fun count(table:String):Long {
             val cursor=sqlite.getMethod("rawQuery",String::class.java,Array<String>::class.java).invoke(db,"SELECT count(*) FROM $table",null)
             try {cursor.javaClass.getMethod("moveToFirst").invoke(cursor);return cursor.javaClass.getMethod("getLong",Int::class.javaPrimitiveType).invoke(cursor,0) as Long}finally {(cursor as AutoCloseable).close()}
@@ -41,7 +42,7 @@ object CampaignBarrierOwnerProcess {
         val origin=args[2];val database=uuid();val b=native("beginBootstrap");native("bootstrapDbVerified",obj("capability" to b.text("capability"),"dbUuid" to database))
         if(origin=="native_db_reset") {
             val h=native("enterOrCoalesceDriver",obj("dbUuid" to database)).text("handle");native("enterUnit",obj("handle" to h))
-            protocol.javaClass.methods.single {it.name.startsWith("beginNativeEffect")}.invoke(protocol,a) // real held native effect, released only by actual process death
+            facade.methods.single {it.name=="beginNativeEffect"}.invoke(null,protocol,a) // real held native effect, released only by actual process death
             native("dbResetObserved",obj("handle" to h,"observedDbUuid" to null))
         }else {
             val stop=native("acquireStop",obj("ownerId" to "original-owner","ttlMs" to 1000L))

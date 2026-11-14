@@ -25,7 +25,11 @@ for variant in variants:
     with tempfile.TemporaryDirectory(prefix='callback-native-overlay-') as tmp:
         directory=Path(tmp);sources=[]
         for name in files:
-            source=subprocess.check_output(['git','show','f2c79bdb:'+prefix+name],cwd=ROOT,text=True) if variant=='old_global_pin' else (ROOT/prefix/name).read_text()
+            source=(ROOT/prefix/name).read_text()
+            if name=='CampaignControlV2.kt' and variant=='old_global_pin':
+                before='callbacks.any {!it.provenReadonly}'
+                assert source.count(before)==1
+                source=source.replace(before,'callbacks.isNotEmpty()')
             if name=='CampaignControlV2.kt' and variant=='method_name_readonly':
                 before='observationalResult && !effect.newAttachment && ledger.callbackMutationRevision()==effect.revision'
                 assert source.count(before)==1

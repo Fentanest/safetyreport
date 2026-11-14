@@ -15,7 +15,7 @@ internal class BarrierNativeGoldenDriver:AutoCloseable {
         val a=ledger.v2.attach(uuid());val database=uuid()
         var parent:String?=null;var permit:String?=null
         var b:CampaignAttachment?=null;var stop:JSONObject?=null
-        var effect:CampaignControlV2.NativeEffect?=null
+        var effect:NativeTestEffect?=null
         var pendingRelease:JSONObject?=null
         var reservedEnded=false;var wasReserved=false
         init {val boot=call("beginBootstrap");call("bootstrapDbVerified","capability" to boot.text("capability"),"dbUuid" to database)}
