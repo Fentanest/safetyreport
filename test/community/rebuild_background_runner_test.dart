@@ -102,6 +102,7 @@ void main() {
   CommunityRebuild make(_Engine engine, {String namespace = 'ns-1'}) {
     engine.store = store;
     final rebuild = CommunityRebuild(
+      personalCheck: () async => RebuildPersonalAccess.ready,
       store: store,
       localDatasetId: store.localDatasetId,
       sourceNamespace: () async => namespace,

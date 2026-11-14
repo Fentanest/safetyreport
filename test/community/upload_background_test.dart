@@ -1,3 +1,4 @@
+import 'sharing_fixture.dart';
 // 백그라운드·앱 업로드 제어 (요청서 §12-B): 헤드리스 게이트 재확인, 캐시 무효화 공유, WorkManager 결과, 데모·Client 가드,
 // 앱 제어기의 깨우기(실행 중 알림 보존)·재시도 타이머.
 import 'dart:async';
@@ -65,7 +66,7 @@ class Tokens implements CommunityTokenSource {
 
 class CountingUploader extends CommunityUploader {
   CountingUploader(this.onRun)
-    : super(
+    : super(sharing: AllowedSharing(),
         gate: CacheGateCheck(),
         tokens: Tokens(
           const CommunityTokenResult(CommunityTokenStatus.ok, 't'),
@@ -157,8 +158,7 @@ void main() {
           return reply.future;
         }),
       );
-      final result = refreshGateHeadless(
-        store,
+      final result = refreshGateHeadless(store, sharing: AllowedSharing(),
         config: config,
         tokens: Tokens(
           const CommunityTokenResult(CommunityTokenStatus.ok, 'synthetic'),
@@ -182,8 +182,7 @@ void main() {
         'community_gate_cache_v1',
         jsonEncode({'state': 'ok', 'owner': 'fp1', 'verified_at': 1}),
       );
-      final result = await refreshGateHeadless(
-        store,
+      final result = await refreshGateHeadless(store, sharing: AllowedSharing(),
         config: config,
         tokens: Tokens(
           const CommunityTokenResult(CommunityTokenStatus.ok, 'acc'),
@@ -205,8 +204,7 @@ void main() {
           const CommunityTokenResult(CommunityTokenStatus.ok, 'acc'),
         );
         expect(
-          await refreshGateHeadless(
-            store,
+          await refreshGateHeadless(store, sharing: AllowedSharing(),
             config: config,
             tokens: tokens,
             client: client(() => (200, status())),
@@ -218,8 +216,7 @@ void main() {
         );
         expect((await cache())!['state'], 'db_owner_mismatch');
         await expectLater(
-          refreshGateHeadless(
-            store,
+          refreshGateHeadless(store, sharing: AllowedSharing(),
             config: config,
             tokens: tokens,
             client: client(() => (200, status())),
@@ -235,8 +232,7 @@ void main() {
 
     test('Client consent refusal stays blocked', () async {
       expect(
-        await refreshGateHeadless(
-          store,
+        await refreshGateHeadless(store, sharing: AllowedSharing(),
           config: config,
           tokens: Tokens(
             const CommunityTokenResult(CommunityTokenStatus.ok, 'acc'),
@@ -259,8 +255,7 @@ void main() {
           AppPrefsKeys.apiKey: 'synthetic',
           AppPrefsKeys.standaloneUsername: 'User@Example.com',
         });
-        Future<HeadlessGate> run() => refreshGateHeadless(
-          store,
+        Future<HeadlessGate> run() => refreshGateHeadless(store, sharing: AllowedSharing(),
           config: config,
           tokens: Tokens(
             const CommunityTokenResult(CommunityTokenStatus.ok, 'acc'),
@@ -271,6 +266,7 @@ void main() {
         expect(await run(), HeadlessGate.ok);
         final expected = datasetKeyForOfficialId('User@Example.com');
         var history = await ConsentHistory(store).latest('fp1');
+        expect(await store.db.rawQuery("SELECT key FROM meta WHERE key GLOB 'consent_catchup:*' OR key GLOB 'share_full_sync:v1:*'"),isEmpty,reason:'a sharing check must not create a second consent collector or recurse into its service');
         expect((history!['last_g1'] as Map)['dataset'], expected);
         expect((history['last_g1'] as Map)['member'], '910001');
         // The id is gone (e.g. prefs cleared): the known dataset is kept, never overwritten with null.
@@ -294,8 +290,7 @@ void main() {
           'contributor': {'status': 'suspended'},
         };
         // No G1 evidence on this device: revoked is the consent screen (G4), never a reset.
-        final first = await refreshGateHeadless(
-          store,
+        final first = await refreshGateHeadless(store, sharing: AllowedSharing(),
           config: config,
           tokens: Tokens(
             const CommunityTokenResult(CommunityTokenStatus.ok, 'acc'),
@@ -314,8 +309,7 @@ void main() {
           grant: 'grant-1',
         );
         await ConsentHistory(store).markG1('fp1', '910001', 'ds1');
-        final second = await refreshGateHeadless(
-          store,
+        final second = await refreshGateHeadless(store, sharing: AllowedSharing(),
           config: config,
           tokens: Tokens(
             const CommunityTokenResult(CommunityTokenStatus.ok, 'acc'),
@@ -335,8 +329,7 @@ void main() {
     test(
       'ok: same judgement as the app gate + bound active connection matching the context → cache refreshed',
       () async {
-        final r = await refreshGateHeadless(
-          store,
+        final r = await refreshGateHeadless(store, sharing: AllowedSharing(),
           config: config,
           tokens: Tokens(
             const CommunityTokenResult(CommunityTokenStatus.ok, 'acc'),
@@ -375,8 +368,7 @@ void main() {
           const CommunityTokenResult(CommunityTokenStatus.ok, 'acc'),
         );
         expect(
-          await refreshGateHeadless(
-            store,
+          await refreshGateHeadless(store, sharing: AllowedSharing(),
             config: config,
             tokens: tokens,
             client: mock,
@@ -388,8 +380,7 @@ void main() {
         expect(observations.single.actualHttp, false);
         time = time.add(const Duration(seconds: 901));
         expect(
-          await refreshGateHeadless(
-            store,
+          await refreshGateHeadless(store, sharing: AllowedSharing(),
             config: config,
             tokens: tokens,
             client: mock,
@@ -429,8 +420,7 @@ void main() {
             ),
           ),
         ]) {
-          final r = await refreshGateHeadless(
-            store,
+          final r = await refreshGateHeadless(store, sharing: AllowedSharing(),
             config: config,
             tokens: tokens,
             client: client(reply),
@@ -445,8 +435,7 @@ void main() {
     test(
       'explicit refusal (consent revoked · re-login needed) is recorded and the context is turned off',
       () async {
-        final r = await refreshGateHeadless(
-          store,
+        final r = await refreshGateHeadless(store, sharing: AllowedSharing(),
           config: config,
           tokens: Tokens(
             const CommunityTokenResult(CommunityTokenStatus.ok, 'acc'),
@@ -463,8 +452,7 @@ void main() {
             ..remove('verified_at')
             ..remove('inactive_reason'),
         });
-        final r2 = await refreshGateHeadless(
-          store,
+        final r2 = await refreshGateHeadless(store, sharing: AllowedSharing(),
           config: config,
           tokens: Tokens(
             const CommunityTokenResult(CommunityTokenStatus.reauthRequired),
@@ -478,8 +466,7 @@ void main() {
     test(
       'rebind stays foreground-only and unusable shared context cannot authorize cached work',
       () async {
-        final r = await refreshGateHeadless(
-          store,
+        final r = await refreshGateHeadless(store, sharing: AllowedSharing(),
           config: config,
           tokens: Tokens(
             const CommunityTokenResult(CommunityTokenStatus.ok, 'acc'),
@@ -505,8 +492,7 @@ void main() {
         );
         var calls = 0;
         HeadlessObservation? observation;
-        final result = await refreshGateHeadless(
-          store,
+        final result = await refreshGateHeadless(store, sharing: AllowedSharing(),
           config: config,
           tokens: Tokens(
             const CommunityTokenResult(CommunityTokenStatus.ok, 'synthetic'),
@@ -655,7 +641,7 @@ void main() {
           return UploadRunResult(runId: 'r', result: 'sent');
         });
         controller = CommunityUploadController();
-        controller.start(() async => uploader); // recovery
+        controller.start(() async => uploader, sharing:AllowedSharing()); // recovery
         await pumpEventQueue();
         controller.wake(); // realtime while running
         controller.wake('manual');
@@ -677,7 +663,7 @@ void main() {
           (t) async => UploadRunResult(runId: 'r', result: result),
         );
         uploader.due = now.add(const Duration(minutes: 3));
-        controller.start(() async => uploader);
+        controller.start(() async => uploader, sharing:AllowedSharing());
         await controller.idle();
         expect(controller.scheduledAt, now.add(const Duration(minutes: 3)));
         for (final r in ['needs_auth', 'needs_consent', 'blocked_gate']) {

@@ -1,0 +1,135 @@
+import 'dart:async';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/sharing/sharing_status.dart';
+import 'package:safetyreport/community/upload/community_uploader.dart';
+import 'package:safetyreport/community/upload/upload_controller.dart';
+import 'package:safetyreport/community/upload_hooks.dart';
+import 'package:safetyreport/services/sync_engine.dart';
+import 'package:safetyreport/services/sync_operation_admission.dart';
+import 'sharing_fixture.dart';
+import 'v3/normal_source_fixture.dart';
+
+class _Probe implements CommunityUploader {
+  _Probe(this.run);
+  final Future<void> Function() run;
+  @override
+  Future<UploadRunResult> requestCommunityUpload(String trigger) async {
+    await run();
+    return const UploadRunResult(runId: 'synthetic', result: 'no_pending');
+  }
+
+  @override
+  Future<DateTime?> nextDueAt() async => null;
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  tearDown(() {
+    CommunityUploadHooks.wakeUpload = null;
+    CommunityUploadHooks.wakeParticipatingUpload = null;
+    CommunityUploadHooks.prepareCollectionUploadPump = null;
+  });
+  test(
+    'unassembled or unselected pump has no builder, upload or timer',
+    () async {
+      var builds = 0;
+      final controller = CommunityUploadController();
+      controller.start(() async {
+        builds++;
+        return _Probe(() async {});
+      });
+      await controller.idle();
+      expect(builds, 0);
+      expect(controller.isStarted, isFalse);
+      controller.start(() async {
+        builds++;
+        return _Probe(() async {});
+      }, sharing: SharingStatusService());
+      await controller.idle();
+      expect(builds, 0);
+      expect(controller.scheduledAt, isNull);
+      controller.stop();
+    },
+  );
+  test(
+    'headless collector gets same-isolate pump and real permit; HTTP is detached and seal rejects late SQL',
+    () async {
+      final f = NormalSourceFixture();
+      await f.open();
+      addTearDown(f.close);
+      final controller = CommunityUploadController();
+      addTearDown(controller.stop);
+      final rawStarted = Completer<void>(),
+          rawRelease = Completer<void>(),
+          lateDenied = Completer<void>();
+      SyncSqlParticipation? original;
+      int raw = 0, joined = 0, lateWrites = 0, prepared = 0;
+      CommunityUploadHooks.prepareCollectionUploadPump = () async {
+        prepared++;
+        if (controller.isStarted) return;
+        controller.start(
+          () async => _Probe(() async {}),
+          sharing: AllowedSharing(),
+          buildParticipating: (permit) async => _Probe(() async {
+            if (permit == null) return;
+            original = permit;
+            expect(SyncOperationAdmission.ownsCurrentSync, isFalse);
+            expect(SyncOperationAdmission.hasOwner, isTrue);
+            await permit.runSql(() async {
+              expect(SyncOperationAdmission.ownsCurrentSync, isTrue);
+              joined++;
+            });
+            raw++;
+            rawStarted.complete();
+            await rawRelease.future;
+            try {
+              await permit.runSql(() async {
+                lateWrites++;
+              });
+            } on StateError {
+              lateDenied.complete();
+            }
+          }),
+        );
+        CommunityUploadHooks.wakeParticipatingUpload =
+            controller.wakeWithParticipation;
+      };
+      CommunityUploadHooks.wakeUpload = (_) =>
+          throw StateError('legacy fallback forbidden');
+      await SyncOperationAdmission.runPersonal(
+        () => SyncEngine.withCollectionUploadPump(() async {
+          final lease = await f.store.leaseRow('personal_sync');
+          // This is the normal store boundary's wake hook. The real permit comes
+          // from the wrapper's FLOW owner, never a caller-created token.
+          await SyncEngine.finishCollectionUpload(isRebuild: true);
+          await rawStarted.future;
+          expect(raw, 1);
+          expect(joined, 1);
+          expect(original!.isLive, isTrue);
+          await f.personal.insert('reports', {
+            'ID': 'private-saved-during-raw-http',
+          });
+          expect(
+            await f.store.leaseRow('personal_sync'),
+            lease,
+            reason: 'uploader acquires/renews/releases no extra personal lease',
+          );
+          expect(lateWrites, 0);
+        }),
+        null,
+        openStore: () async => f.store,
+      );
+      expect(prepared, 1);
+      expect(original!.isLive, isFalse);
+      expect(await f.store.leaseRow('personal_sync'), isNull);
+      rawRelease.complete();
+      await lateDenied.future;
+      await controller.idle();
+      expect(lateWrites, 0);
+      expect(raw, 1);
+      expect(await f.personal.query('reports'), hasLength(1));
+    },
+  );
+}

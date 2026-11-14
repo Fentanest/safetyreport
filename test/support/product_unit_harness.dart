@@ -1,3 +1,4 @@
+import 'sharing_fixture.dart';
 // Actual product bridge/core/SQLite + the existing native control reference
 // model. A whole entered unit owns capture, HTTP, SQL, Close and End lifetime.
 import 'dart:async';
@@ -29,6 +30,7 @@ class ProductUnitHarness {
     required String owner,
     required Map<String, Object?> context,
   }) async {
+    bindSelectedSharingFixture();
     OwnershipBroker.resetEngineForTest();
     await auth.open();
     native = await CH.create();

@@ -1,3 +1,4 @@
+import 'sharing_fixture.dart';
 // Real legacy uploader + auth authority + complete ownership snapshot. Only the
 // external principal store, personal-DB binding and HTTP peer are fixtures.
 import 'dart:convert';
@@ -197,7 +198,7 @@ void main() {
           }
           throw StateError('unexpected fixture route');
         });
-        final uploader = CommunityUploader(
+        final uploader = CommunityUploader(sharing: AllowedSharing(),
           gate: gate,
           tokens: u.FakeTokens(),
           appMode: () async => AppMode.standalone,
@@ -245,7 +246,7 @@ void main() {
         readBinding: () async => binding,
       );
       var ingests = 0;
-      final uploader = CommunityUploader(
+      final uploader = CommunityUploader(sharing: AllowedSharing(),
         gate: gate,
         tokens: u.FakeTokens(),
         appMode: () async => AppMode.standalone,
@@ -306,7 +307,7 @@ void main() {
         readBinding: () async => binding,
       );
       var ingests = 0;
-      final uploader = CommunityUploader(
+      final uploader = CommunityUploader(sharing: AllowedSharing(),
         gate: gate,
         tokens: u.FakeTokens(),
         appMode: () async => AppMode.standalone,

@@ -1,3 +1,8 @@
+import '../v3/normal_due.dart';
+import 'share_upload_service.dart';
+import '../sharing/sharing_status.dart';
+import '../../services/sync_operation_admission.dart' show SyncSqlParticipation;
+import '../v3/normal_backlog.dart';
 import '../gate/status_read_cache.dart';
 import '../capture/latest_uploads.dart';
 import '../gate/community_account_client.dart';
@@ -603,6 +608,8 @@ class CommunityUploader {
   }
 
   CommunityUploader({
+    required this.sharing,
+    this.participation,
     required this.gate,
     required this.tokens,
     required this.appMode,
@@ -631,6 +638,8 @@ class CommunityUploader {
                : Future<void>.value()),
        _monotonicFn = monotonicMs ?? _stopwatchMs;
 
+  final SharingStatusService sharing;
+  final SyncSqlParticipation? participation;
   final CommunityGateCheck gate;
   final CommunityTokenSource tokens;
   final CommunityAppModeSource appMode;
@@ -681,6 +690,9 @@ class CommunityUploader {
   /// 업로드 1회 실행. 같은 isolate 의 동시 호출은 진행 중 실행에 합류한다. 합류한 호출이 manual/midnight/recovery/reshare 면
   /// 진행 중 실행이 끝난 뒤 자기 실행을 하고 그 결과를 돌려준다(enqueue 가 빠지지 않게, PC 와 같음).
   Future<UploadRunResult> requestCommunityUpload(String trigger) async {
+    if (!await sharing.isSharingActive()) {
+      return const UploadRunResult(runId:'',result:'blocked_gate',errorCode:'sharing_not_allowed',runIdKeyed:false);
+    }
     final arrived = _runSeq; // 내가 도착하기 전까지 시작된 실행 수
     final waits = _enqueueTriggers.contains(trigger);
     if (waits) _waitingEnqueue[trigger] = (_waitingEnqueue[trigger] ?? 0) + 1;
@@ -825,6 +837,7 @@ class CommunityUploader {
   /// 다음에 깨어날 시각: 신고별 가장 앞 대기 행의 next_retry_at 과 전송 제어 next_attempt_at 중 가장 이른 것.
   /// 전송 제어가 cooling_down 이면 그 시각 전에는 깨지 않는다. 보낼 것이 없으면 null.
   Future<DateTime?> nextDueAt() async {
+    if (!await sharing.mayQueryServer()) return null;
     final store = await _openStore();
     final ctx = await store.activeContext();
     if (ctx == null) return null;
@@ -843,7 +856,10 @@ class CommunityUploader {
           local: await store.localDatasetId(),
         ),
       );
-      return v3NextDue(state, now: DateTime.now().toUtc());
+      final now=DateTime.now().toUtc();
+      final journalDue=await normalJournalNextDue(db:store.db,scope:ShareUploadScope(projectNamespace:projectNamespace(supabaseUrl),ownerId:owner,datasetKey:ctx['dataset_key'] as String,localDatasetId:await store.localDatasetId(),consentGrantId:ctx['consent_grant_id'] as String),context:ctx,now:now);
+      final requestDue=await v3NextDue(state,now:now);
+      return journalDue==null ? requestDue : requestDue==null || journalDue.isBefore(requestDue) ? journalDue : requestDue;
     }
     final (control, waitUntil, _) = await _controlGate(store, _scopes(ctx));
     if (control == 'cooldown') return waitUntil;
@@ -977,20 +993,24 @@ class CommunityUploader {
         activeCtx: ctx,
       );
       if (v3 != null) {
-        countsAreReports = false;
-        states['pending'] = 0;
+        final backlog = await readNormalUploadBacklog(
+          db: store.db, namespace: projectNamespace(supabaseUrl),
+          local: await store.localDatasetId(), context: ctx,
+          owner: await CommunityAuthService.instance.sessionUserId(),
+        );
+        countsAreReports = true;
+        states['pending'] = backlog.pending;
         states['in_flight'] = 0;
-        states['retry_wait'] = v3.retryWait;
-        states['blocked'] = v3.blocked;
-        stored = v3.stored;
-        published = v3.published;
+        states['retry_wait'] = 0;
+        states['blocked'] = backlog.blocked;
+        stored = backlog.completed;
+        published = backlog.published;
         lastAck = v3.ackedAt;
-        lastAckUnknown = v3.timeUnknown;
         lastAckUnknown = v3.timeUnknown;
         // 대기 관련 시각도 v3 한 곳에서 온다. legacy outbox 행은 v3 runtime이
         // 다시 보내지 않는 유령이므로 MIN(captured_at)·MIN(next_retry_at)을
         // 쓰지 않는다. v3 queue에는 확인 시각 열이 없어 oldest는 비운다.
-        oldest = null;
+        oldest = backlog.oldest;
         nextRetry = v3.nextRetryAt;
         // legacy 전용 필드는 v3 활성 문맥에서 0·빈 값으로 둔다.
         states['auth_required'] = 0;
@@ -1064,6 +1084,7 @@ class CommunityUploader {
 
   /// 재동의·takeover 뒤 사용자가 명시적으로 요청한 reshare.
   Future<UploadRunResult> requestReshare() async {
+    if (!await sharing.isSharingActive()) return const UploadRunResult(runId:'',result:'blocked_gate',errorCode:'sharing_not_allowed',runIdKeyed:false);
     final store = await _openStore();
     if (await appMode() != AppMode.standalone || await _demoMode()) {
       return UploadRunResult(
@@ -1085,7 +1106,9 @@ class CommunityUploader {
 SELECT rl.source_report_id AS id FROM report_latest rl
 JOIN source_journal j ON j.event_id = rl.event_id
 WHERE j.eligible = 1 AND j.blocked_reason IS NULL
+ORDER BY rl.source_report_id
 ''');
+    await verifyReshareSourceGrants(store, latest.map((row) => row['id'] as String));
     var issued = 0;
     for (final row in latest) {
       final id = await issueReshare(row['id'] as String, store: store);
@@ -1374,7 +1397,7 @@ WHERE j.eligible = 1 AND j.blocked_reason IS NULL
           outcome = await runtimeHook(
               ctx, trigger, owner, runId, runSnapshot);
         } else {
-          runtime = await V3AppRuntime.open();
+          runtime = await V3AppRuntime.open(sharing:sharing,participation:participation);
           // open()은 호출 시점의 새 identity를 잡는다. keyed work_log를 시작한
           // 실행이라면 그 identity가 고정한 것과 같아야 한다(다르면 중단).
           if (pinned != null &&

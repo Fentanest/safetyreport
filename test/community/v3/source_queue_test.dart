@@ -580,45 +580,36 @@ void main() {
   test('P3-1 missing at send time does not stall; restore resends', () async {
     await rows(1);
     var tick = DateTime.utc(2026, 10, 28);
-    var calls = 0;
     var missing = true;
-    V3StoredSource flap() => V3StoredSource(
-          db: personal,
-          current: () async => true,
-          load: (id) async {
-            calls++;
-            // 홀수 번째 호출(capture 쪽)은 ready, 짝수 번째(drain 재조회)는 missing.
-            if (calls.isOdd || !missing) {
-              return RawSnapshotLoad(
-                  RawSnapshotState.ready, fixture.input(id));
-            }
-            return const RawSnapshotLoad(RawSnapshotState.missing);
-          },
-        );
+    // Fix the actual cut: discovery succeeds, then send-time reads are missing.
+    // Odd/even callback counts are not a source state; bounded pass scheduling
+    // must not accidentally make the fake report a successful restoration.
+    await queue.captureNext(source());
+    V3StoredSource flap() => source(load: (id) async => missing
+        ? const RawSnapshotLoad(RawSnapshotState.missing)
+        : RawSnapshotLoad(RawSnapshotState.ready, fixture.input(id)));
     Future<V3OutboxDrain> collect() => collectV3OutboxInputs(
-          source: flap(),
-          queue: queue,
-          now: () => tick,
+          source: flap(), queue: queue, now: () => tick, discoverStored: false,
         );
-    // 삭제된 동안에는 전송 없이 끝나고(pending 0), missing 관찰이 쌓인다.
     for (var i = 0; i < 6; i++) {
       tick = tick.add(const Duration(hours: 3));
       final drain = await collect();
       expect(drain.inputs, isEmpty);
       await queue.acknowledge(drain.deliveredIds);
     }
-    // 내용이 돌아오면 새 identity로 다시 들어와 전송된다.
+    final pending = (await queue.pending()).single;
+    expect(pending['source_state'], 'unavailable_exhausted');
+    expect(pending['retry_count'], 3);
+    // Restoration respects the persisted retry time, rather than forcing reset.
     missing = false;
-    V3OutboxDrain drain = await collect();
-    for (var i = 0; i < 4 && drain.inputs.isEmpty; i++) {
-      tick = tick.add(const Duration(hours: 1));
-      drain = await collect();
-    }
+    final due = DateTime.fromMillisecondsSinceEpoch(pending['next_retry_ms'] as int);
+    if (tick.isBefore(due)) tick = due;
+    final drain = await collect();
     expect(drain.inputs.map((e) => e['source_report_id']), ['0001']);
     await queue.acknowledge(drain.deliveredIds);
-    expect(await queue.pendingActionableCount(
-        tick.millisecondsSinceEpoch), 0);
+    expect(await queue.pendingCount(), 0);
   });
+
   test('resume_settles_only_durable_queue_observations', () async {
     await rows(3);
     final state = SqlV3State(queueDb, 'v3scope');

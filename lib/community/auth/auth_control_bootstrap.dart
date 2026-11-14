@@ -1,0 +1,256 @@
+import 'dart:async';
+// Common auth bootstrap. A DB is opened only by the original fresh grant;
+// failed/uncertain requests and their end obligations retain one typed intent.
+import '../community_store.dart';
+import '../diagnostics/runtime_diagnostics.dart';
+import '../campaign/control/control_channel.dart';
+import '../campaign/control/control_v2_transport.dart';
+import '../campaign/control/ownership.dart';
+
+enum ControlBootstrapStatus { ran, waiting, unavailable }
+
+class ControlBootstrapResult {
+  ControlBootstrapResult(this.status, this.reason, this.trace);
+  final ControlBootstrapStatus status;
+  final String reason;
+  final List<String> trace;
+  WorkerCompletionProof? completion;
+}
+
+class AuthControlBootstrap {
+  AuthControlBootstrap({
+    required this.client,
+    required this.bootstrapDb,
+    required this.newId,
+    OwnershipBroker? broker,
+  }) : broker = broker ?? client.broker;
+  final CampaignControlClient client;
+  final Future<String> Function()? bootstrapDb;
+  final String Function() newId;
+  final OwnershipBroker broker;
+
+  Future<ControlBootstrapResult> run({
+    WorkerSession? session,
+    bool endCapabilityOnFailure = false,
+  }) => broker.runOwnedSource(
+    () =>
+        _run(session: session, endCapabilityOnFailure: endCapabilityOnFailure),
+  );
+  Future<ControlBootstrapResult> _run({
+    WorkerSession? session,
+    bool endCapabilityOnFailure = false,
+  }) async {
+    final open = bootstrapDb;
+    if (open == null) {
+      return ControlBootstrapResult(
+        ControlBootstrapStatus.waiting,
+        'bootstrap_unavailable',
+        [],
+      );
+    }
+    final op = broker.beginBootstrapScope();
+    if (op == null) {
+      return ControlBootstrapResult(
+        ControlBootstrapStatus.waiting,
+        'bootstrap_observed',
+        [],
+      );
+    }
+    final consumer = controlV2NewNonce();
+    op.consumerOwner = consumer;
+    String? capability;
+    ControlRequestIntent? endIntent;
+    var fresh = false, abandoned = false, verified = false;
+    Future<void>? registered;
+    Completer<void>? io;
+    Future<void> settleIo() async {
+      if (io != null && !io!.isCompleted) io!.complete();
+      await registered;
+    }
+
+    Future<bool> cleanup() async {
+      if (op.closed) return true;
+      if (op.pendingWork != 0) return false;
+      // Resolve the original allocation/verification and their ACK before
+      // classifying no-capability. Lost replies never prove allocation absence.
+      final allocation = op.allocationIntent;
+      if (allocation != null && !allocation.retired) {
+        await client.execute(allocation);
+      }
+      final verifying = op.closeIntent;
+      if (verifying != null &&
+          !identical(verifying, endIntent) &&
+          !verifying.retired) {
+        await client.execute(verifying);
+      }
+      if (capability == null || verified) {
+        broker.endBootstrapScope(op);
+        return true;
+      }
+      endIntent ??= client.request(
+        method: 'bootstrapActualEnd',
+        payload: {'capability': capability},
+        consumerOwner: consumer,
+        consume: (_, reply) {
+          if (reply.code == 'Ended') op.terminalConfirmed = true;
+          return reply.code == 'Ended'
+              ? ControlConsumption.cleanupConfirmed
+              : ControlConsumption.observed;
+        },
+      );
+      op.closeIntent = endIntent;
+      try {
+        final reply = await client.execute(endIntent!);
+        if (reply.code != 'Ended') return false;
+        broker.endBootstrapScope(op);
+        return true;
+      } catch (error) {
+        broker.markCleanupPending(op, error);
+        rethrow;
+      }
+    }
+
+    op.cleanup = cleanup;
+    ControlBootstrapResult result(
+      ControlBootstrapStatus status,
+      String reason,
+    ) {
+      final value = ControlBootstrapResult(status, reason, []);
+      if (session != null) value.completion = broker.completionProof(session);
+      return value;
+    }
+
+    try {
+      final initial = await client.status();
+      if (initial.code == 'Ready' && initial.data['boundDbUuid'] != null) {
+        session?.bootstrapEmptyScope = true;
+        broker.endBootstrapScope(op);
+        return result(ControlBootstrapStatus.waiting, 'bootstrap_no_grant');
+      }
+      final begin = client.request(
+        method: 'beginBootstrap',
+        payload: {},
+        consumerOwner: consumer,
+        consume: (request, reply) {
+          op.allocationIntent = request;
+          if (reply.code != 'Granted') return ControlConsumption.observed;
+          capability = reply.data['capability'] as String;
+          if (reply.grant &&
+              !reply.replayed &&
+              !abandoned &&
+              !op.admissionsSealed &&
+              !broker.admissionsSealed) {
+            fresh = true;
+            io = Completer<void>();
+            op.actual = io!.future;
+            registered = broker.runWork<void>(op, () => io!.future);
+          } else {
+            broker.trySuppress(op);
+          }
+          if (abandoned) {
+            broker.markCleanupPending(op, 'bootstrap_reply_unconfirmed');
+          }
+          return ControlConsumption.bootstrapOwned;
+        },
+      );
+      op.allocationIntent = begin;
+      final granted = await client.execute(begin);
+      if (!fresh || !broker.tryStart(op)) {
+        broker.trySuppress(op);
+        await settleIo();
+        session?.bootstrapEmptyScope = true;
+        if (!await cleanup()) {
+          return result(ControlBootstrapStatus.unavailable, 'cleanup_pending');
+        }
+        return result(
+          ControlBootstrapStatus.waiting,
+          granted.code == 'Busy' ? 'bootstrap_no_grant' : 'bootstrap_observed',
+        );
+      }
+      session?.bootstrapIoStarted = true;
+      late String uuid;
+      try {
+        uuid = await broker.runRelatedActual(open);
+      } finally {
+        await settleIo();
+        session?.bootstrapIoEnded = true;
+      }
+      final confirm = client.request(
+        method: 'bootstrapDbVerified',
+        payload: {'capability': capability, 'dbUuid': uuid},
+        consumerOwner: consumer,
+        consume: (_, reply) {
+          if (reply.code == 'Ready') verified = true;
+          return ControlConsumption.cleanupConfirmed;
+        },
+      );
+      op.closeIntent = confirm;
+      final confirmed = await client.execute(confirm);
+      if (confirmed.code != 'Ready') {
+        broker.markCleanupPending(op, 'bootstrap_not_verified');
+        return result(ControlBootstrapStatus.waiting, 'Recovering');
+      }
+      final live = await client.status();
+      if (live.code != 'Ready' || live.data['boundDbUuid'] != uuid) {
+        throw ControlError('Stale', 'bootstrap_db_changed');
+      }
+      broker.endBootstrapScope(op);
+      return result(ControlBootstrapStatus.ran, 'BootstrapReady');
+    } catch (error) {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.bootstrap,
+        RuntimeDiagStage.error,
+        code: error is ControlError ? error.code : 'bootstrap_failed',
+        error: error,
+      );
+      abandoned = true;
+      await settleIo();
+      session?.bootstrapIoEnded = true;
+      // No response is not proof that native never allocated. Keep the original
+      // request/consumer registered and let the next entrance resolve it.
+      if (capability == null &&
+          op.allocationIntent != null &&
+          !op.allocationIntent!.retired) {
+        broker.markCleanupPending(op, error);
+        return result(ControlBootstrapStatus.unavailable, 'cleanup_pending');
+      }
+      if (capability != null && !verified && endCapabilityOnFailure) {
+        try {
+          if (!await cleanup()) {
+            return result(
+              ControlBootstrapStatus.unavailable,
+              'cleanup_pending',
+            );
+          }
+        } catch (_) {
+          return result(ControlBootstrapStatus.unavailable, 'cleanup_pending');
+        }
+      } else if (verified || capability == null) {
+        broker.endBootstrapScope(op);
+      } else {
+        broker.markCleanupPending(op, error);
+      }
+      return result(
+        ControlBootstrapStatus.unavailable,
+        error is ControlError ? error.code : 'bootstrap_failed',
+      );
+    }
+  }
+}
+
+class AuthControlWiring {
+  static ControlInvoker? invoker;
+  static Future<String> ensureDbIncarnation(CommunityStore store) =>
+      store.transaction((tx) async {
+        final current = await store.meta('db_incarnation', tx);
+        if (current != null && current.isNotEmpty) return current;
+        final id = newUuidV4();
+        await store.setMeta('db_incarnation', id, tx);
+        return id;
+      });
+  static Future<String?> readDbIncarnation(CommunityStore store) =>
+      store.transaction((tx) async {
+        final current = await store.meta('db_incarnation', tx);
+        return current == null || current.isEmpty ? null : current;
+      });
+}
