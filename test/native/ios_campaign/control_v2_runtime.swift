@@ -243,6 +243,9 @@ final class V2ProcessDriver: ControlV2GoldenDriver {
     if CommandLine.arguments[1] == "--resources" { try v2ResourceChecks(); return }
     if CommandLine.arguments[1] == "--legacy-seed" { try v2LegacySeed(URL(fileURLWithPath:CommandLine.arguments[2])); return }
     if CommandLine.arguments[1] == "--lifecycle" { try v2LifecycleSupplemental(); return }
+    if CommandLine.arguments[1] == "--p2-1-probe" { try v2DbResetBarrierOrphanProbe(); return }
+    if CommandLine.arguments[1] == "--p2-1-b" { try v2BarrierCaseBLateRelease(); return }
+    if CommandLine.arguments[1] == "--p2-1-c" { try v2BarrierCaseCFencedObserved(); return }
     if CommandLine.arguments[1] == "--auth-soak" {
       let result = try v2RunAuthWriteCycles(Int(CommandLine.arguments[2])!)
       print(try ccCanonical(result)); return

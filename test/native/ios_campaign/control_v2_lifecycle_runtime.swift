@@ -54,6 +54,7 @@ func v2LifecycleSupplemental() throws {
   catch CampaignFailure.lifecycle("CompletionPending") {}
   s.released("owned-lease")
   if try ledger.testState().row("request_root")!.count != 1 { throw NSError(domain:"pending root missing",code:1) }
+  try v2FinishBindingMismatchChecks()
   let reply = try channel.call("finishOwnedScope",args)
   guard reply.s("disposition") == "OwnedScopeClosed", gets == 1 else { throw NSError(domain:"normal lifecycle failed",code:1) }
   try s.enqueue(completion:true)
@@ -71,6 +72,34 @@ func v2LifecycleSupplemental() throws {
   guard gets == 1 else { throw NSError(domain:"completion called lazy provider",code:1) }
   print("PASS native session/status, pending effect+queue, source notice, cached lost-ACK replay, mismatch, no resurrection, unused-no-get")
 }
+// Each original-binding key (ledgerEpoch/processEpoch/rootId/producerCapability)
+// must reject finish with CompletionMismatch and keep the root. Every attempt
+// uses a fresh channel so no earlier candidate digest can mask the binding
+// check; removing the 4-key check must fail these tests (mutation M4).
+func v2FinishBindingMismatchChecks() throws {
+  func attempt(_ key: String, _ mutate: (Row) -> Void) throws {
+    let ledger = try CampaignLedger(saved:nil,elapsed:{1000},ownerValid:{true},persist:{_ in})
+    var gets = 0
+    let channel = CampaignControlV2EngineChannel(provider:{ gets += 1; return ledger })
+    let status = try channel.call("status",["protocol":2])
+    let makeArgs: () throws -> Row = {
+      ["protocol":2,"ledgerEpoch":status.s("ledgerEpoch"),"processEpoch":status.s("processEpoch"),"rootId":status.s("rootId"),"generation":status.n("generation"),"producer":"dartRoot","producerCapability":status.s("producerCapability"),"sessionId":channel.session.sessionId,"completionId":ccUUID(),"ownerRevision":1]
+    }
+    let mutated = try makeArgs(); mutate(mutated)
+    do { _ = try channel.call("finishOwnedScope",mutated); throw NSError(domain:"mutated "+key+" finish accepted",code:1) }
+    catch CampaignFailure.lifecycle("CompletionMismatch") {}
+    guard try ledger.testState().row("request_root")!.count == 1 else { throw NSError(domain:"root lost after "+key+" mismatch",code:1) }
+    // The rejection must not poison the session: a correct finish still closes.
+    let reply = try channel.call("finishOwnedScope",try makeArgs())
+    guard reply.s("disposition") == "OwnedScopeClosed", try ledger.testState().row("request_root")!.count == 0 else { throw NSError(domain:"recovery after "+key+" mismatch failed",code:1) }
+  }
+  try attempt("ledgerEpoch") { $0["ledgerEpoch"] = ccUUID() }
+  try attempt("processEpoch") { $0["processEpoch"] = ccUUID() }
+  try attempt("rootId") { $0["rootId"] = ccUUID() }
+  try attempt("producerCapability") { $0["producerCapability"] = "mutated-capability" }
+  print("PASS finishOwnedScope rejects per-key binding mismatch, root retained, recovery closes")
+}
+
 extension V2NativeBackend {
   func seedCapacity() throws {
     let source = owner()
@@ -105,5 +134,98 @@ extension V2NativeBackend {
     }
     try ledger.testSeed(state)
   }
+}
+
+// P2-1 (decision pending — this test FAILS now): dbResetObserved creates an
+// ownerless barrier that nothing can release, so the root stays
+// CompletionPending forever. Adapted from the reviewer's rv_probe.swift.
+// Kept out of the default bundle (run only via --p2-1-probe) so it does not
+// gate other stages. DO NOT fix by forcing actualReleaseConfirmed to true.
+func v2DbResetBarrierOrphanProbe() throws {
+  var clock: Int64 = 1000
+  let ledger = try CampaignLedger(saved:nil,elapsed:{clock},ownerValid:{true},persist:{_ in})
+  let a = try ledger.attach(), db = ccUUID(), sql = try V2FixtureSQL()
+  let c = V2OwnedClient(ledger:ledger,attachment:a,db:db)
+  try c.bootstrap { _ = try sql.rowCount() }
+  let driver = try c.command("enterOrCoalesceDriver",["dbUuid":db]).s("handle")
+  _ = try c.command("enterUnit",["handle":driver])
+  let observed = try c.command("dbResetObserved",["handle":driver,"observedDbUuid":ccUUID()])
+  guard ["Reserved","Running","Revoking","Fenced","Ended","Stopped"].contains(observed.s("code")) else { throw NSError(domain:"dbResetObserved unexpected",code:1) }
+  _ = try c.command("end",["handle":driver])
+  clock += 40000 // expire the 30s barrier, then let another owner acquire
+  let b = try c.command("acquireStop",["ownerId":"synthetic-second-owner","ttlMs":1000])
+  _ = try c.command("releaseStop",["barrierId":b.s("barrierId"),"generation":b.n("generation"),"ownerId":"synthetic-second-owner"])
+  try sql.close()
+  let reply = try a.session.finish(v2CompletionArgs(ledger,a))
+  guard reply.s("disposition") == "OwnedScopeClosed" else { throw NSError(domain:"unexpected disposition",code:1) }
+  let state = try ledger.testState()
+  guard (state.row("request_root")?.count ?? 0) == 0, (state.row("barrier")?.count ?? 0) == 0 else { throw NSError(domain:"root/barrier retained",code:1) }
+  print("PASS dbResetObserved barrier collected, root closed")
+}
+
+// P2-1 case B (characterization — record Swift values even if they match the
+// desired end state): normal owner A acquires, expiry passes, B acquires
+// (retires A's stop), then A's late release with its original
+// barrierId/ownerId/generation must record confirmation and answer Released,
+// and both barriers must be collectable so both roots close.
+func v2BarrierCaseBLateRelease() throws {
+  var clock: Int64 = 1000
+  let ledger = try CampaignLedger(saved:nil,elapsed:{clock},ownerValid:{true},persist:{_ in})
+  let attachA = try ledger.attach(), attachB = try ledger.attach(), db = ccUUID()
+  let clientA = V2OwnedClient(ledger:ledger,attachment:attachA,db:db)
+  let clientB = V2OwnedClient(ledger:ledger,attachment:attachB,db:db)
+  let sql = try V2FixtureSQL()
+  try clientA.bootstrap { _ = try sql.rowCount() }
+  try sql.close()
+  let a = try clientA.command("acquireStop",["ownerId":"owner-a","ttlMs":1000])
+  guard a.s("code") == "Held", try ledger.testState().row("barrier")?.count == 1 else { throw NSError(domain:"A acquire failed",code:1) }
+  clock += 2000 // expire A's stop; no other owner present yet
+  let b = try clientB.command("acquireStop",["ownerId":"owner-b","ttlMs":30000])
+  guard b.s("code") == "Held" else { throw NSError(domain:"B acquire failed",code:1) }
+  var states: [String:String] = [:], confirmed: [String:Bool] = [:]
+  for row in (try ledger.testState()).row("barrier")?.allValues as? [Row] ?? [] {
+    states[row.s("ownerId")] = row.s("state"); confirmed[row.s("ownerId")] = row.b("actualReleaseConfirmed")
+  }
+  print("barrier states after B acquire:",states,"confirmed:",confirmed)
+  guard states["owner-a"] == "Released", confirmed["owner-a"] == false else { throw NSError(domain:"A stop not retired",code:1) }
+  // A's late release with its original ids must confirm and answer Released.
+  let late = try clientA.command("releaseStop",["barrierId":a.s("barrierId"),"generation":a.n("generation"),"ownerId":"owner-a"])
+  guard late.s("code") == "Released" else { throw NSError(domain:"A late release not Released: "+late.s("code"),code:1) }
+  _ = try clientB.command("releaseStop",["barrierId":b.s("barrierId"),"generation":b.n("generation"),"ownerId":"owner-b"])
+  let replyA = try attachA.session.finish(v2CompletionArgs(ledger,attachA))
+  let replyB = try attachB.session.finish(v2CompletionArgs(ledger,attachB))
+  guard replyA.s("disposition") == "OwnedScopeClosed", replyB.s("disposition") == "OwnedScopeClosed" else { throw NSError(domain:"roots did not close",code:1) }
+  let state = try ledger.testState()
+  guard (state.row("barrier")?.count ?? -1) == 0, (state.row("request_root")?.count ?? -1) == 0 else { throw NSError(domain:"barrier/root retained",code:1) }
+  print("PASS B late release confirms Released, both barriers/roots collected")
+}
+
+// P2-1 case C (FAILS now — decision pending, do not repair before contract SHA):
+// A driver Running, B acquires (A Fenced), A reports DB loss with its original
+// handle (observedDbUuid null). The valid mismatch must reach the DB fence even
+// though the participant is Fenced: resetState InProgress and no new general
+// grant afterwards. DO NOT fix by forcing reset Ready or Ended mapping.
+func v2BarrierCaseCFencedObserved() throws {
+  let clock: Int64 = 1000
+  let ledger = try CampaignLedger(saved:nil,elapsed:{clock},ownerValid:{true},persist:{_ in})
+  let attachA = try ledger.attach(), attachB = try ledger.attach(), db = ccUUID(), sql = try V2FixtureSQL()
+  let clientA = V2OwnedClient(ledger:ledger,attachment:attachA,db:db)
+  let clientB = V2OwnedClient(ledger:ledger,attachment:attachB,db:db)
+  try clientA.bootstrap { _ = try sql.rowCount() }
+  let driver = try clientA.command("enterOrCoalesceDriver",["dbUuid":db]).s("handle")
+  _ = try clientA.command("enterUnit",["handle":driver])
+  let held = try clientB.command("acquireStop",["ownerId":"owner-b","ttlMs":30000])
+  guard held.s("code") == "Held" else { throw NSError(domain:"B acquire failed",code:1) }
+  let observed = try clientA.command("dbResetObserved",["handle":driver,"observedDbUuid":NSNull()])
+  print("observed response:",observed.s("code"),"resetState:",try ledger.testState().row("control")!.s("resetState"))
+  guard try ledger.testState().row("control")!.s("resetState") == "InProgress" else { throw NSError(domain:"fenced mismatch left resetState Ready",code:1) }
+  _ = try clientB.command("releaseStop",["barrierId":held.s("barrierId"),"generation":held.n("generation"),"ownerId":"owner-b"])
+  try sql.close()
+  let fresh = V2OwnedClient(ledger:ledger,attachment:try ledger.attach(),db:db)
+  do {
+    _ = try fresh.command("enterOrCoalesceDriver",["dbUuid":db])
+    throw NSError(domain:"new general grant after unrecovered DB loss",code:1)
+  } catch CampaignFailure.code("StorageWait") {}
+  print("PASS C fenced mismatch fenced the DB, no new general grant")
 }
 #endif
