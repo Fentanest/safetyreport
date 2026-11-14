@@ -1,3 +1,9 @@
+## 2026-11-15 — normal 준비 요청·캐시도 Cloud writer 필수
+
+- 정상 runtime의 account/status가 legacy Cloud 모드로 남던 경계를 실제 admission 벡터로 고정했다. normal body의 ownership/status 준비도 normal 역할로 처리하고, writer scope와 cache 앞의 SQL 가능 읽기를 먼저 검증한다.
+- hold 중 준비 HTTP/예산/sequence0, 주입 누락의 명시 오류, 원 Cloud 행의 검사 전후 불변을 단언한다. 역할 분류 제거는 HTTP1, cache 앞 검사 제거는 원 행 삭제, writer 감싸기 제거는 scope 오류로 각각 실패했다.
+- 원복 뒤 Cloud/실제 HTTP 수명/runtime/session/소유권9파일72건 통과·분석0. 비normal auth/status의 legacy 동작과 원 raw Future·서명/전송 bytes는 그대로다.
+
 ## 2026-11-15 — 원 grant가 남아도 확인된 공유 거부 뒤 관측 발급 금지
 
 - AccessEvidence의 명시적 거부 뒤 원 grant 행·matching inactive context가 남아 공유 journal이 만들어지던 실제 두 반례를 수리했다. 원 tx에서 기존 shared admission의 거부 meta를 확인해 shared draft만 보류한다.

@@ -99,6 +99,17 @@ class V3Http
         AttestationTransport,
         OwnershipAwareV3Api,
         OwnershipRulesV3Api {
+  static final _normalCloudRole = Object();
+
+  /// Transport role of an already admitted normal operation, including its
+  /// ownership/status preparation. This is not a writer or an auth permit.
+  static Future<T> withNormalCloud<T>(Future<T> Function() body) {
+    if (CloudAvailability.shared != null) {
+      CloudAvailability.requireWriteScope(CloudWriteRequirement.normalV3);
+    }
+    return runZoned(body, zoneValues: {_normalCloudRole: true});
+  }
+
   V3Http({
     required this.origin,
     required this.publicKey,
@@ -202,7 +213,7 @@ class V3Http
       'protocol': 1,
       if (context['connection_id'] != null)
         'connection_id': context['connection_id'],
-    });
+    }, cloudWriteRequirement: CloudWriteRequirement.normalV3);
     try {
       await gate.requireAllowed();
     } on OwnershipUploadHold {
@@ -261,9 +272,30 @@ class V3Http
     String route,
     Map<String, Object?> body, {
     bool compressed = false,
+    CloudWriteRequirement cloudWriteRequirement = CloudWriteRequirement.legacy,
   }) async {
+    // A status read used to admit a normal mutation is also a normal Cloud
+    // operation. Direct auth/status callers retain their explicit legacy mode.
+    final requirement =
+        Zone.current[_normalCloudRole] == true ||
+            route == 'community-ingest-v3' ||
+            route == 'community-ingest-v3/receipts' ||
+            (route.startsWith('community-ingest-v3/attestation/') &&
+                body['purpose'] == 'upload')
+        ? CloudWriteRequirement.normalV3
+        : cloudWriteRequirement;
+    if (CloudAvailability.shared != null) {
+      CloudAvailability.requireWriteScope(requirement);
+    }
     final cache = statusReads;
-    if (cache == null) return _post(route, body, compressed: compressed);
+    if (cache == null) {
+      return _post(
+        route,
+        body,
+        compressed: compressed,
+        requirement: requirement,
+      );
+    }
     if (!await current()) {
       throw const V3Failure('context_mismatch', retryable: false);
     }
@@ -292,7 +324,12 @@ class V3Http
           connection: body['connection_id'] as String?,
           load: () async {
             try {
-              return await _post(route, body, compressed: compressed);
+              return await _post(
+                route,
+                body,
+                compressed: compressed,
+                requirement: requirement,
+              );
             } on V3Failure catch (e) {
               throw StatusReadError(
                 e,
@@ -336,7 +373,12 @@ class V3Http
     final changes = StatusReadCache.changesStatus(route);
     if (changes) cache.invalidate();
     try {
-      return await _post(route, body, compressed: compressed);
+      return await _post(
+        route,
+        body,
+        compressed: compressed,
+        requirement: requirement,
+      );
     } finally {
       if (changes) cache.invalidate();
     }
@@ -346,13 +388,11 @@ class V3Http
     String route,
     Map<String, Object?> body, {
     bool compressed = false,
+    required CloudWriteRequirement requirement,
   }) async {
-    final normalCloud =
-        route == 'community-ingest-v3' ||
-        route == 'community-ingest-v3/receipts' ||
-        (route.startsWith('community-ingest-v3/attestation/') &&
-            body['purpose'] == 'upload');
-    final cloud = normalCloud || route == 'community-account/status'
+    final cloud =
+        requirement == CloudWriteRequirement.normalV3 ||
+            route == 'community-account/status'
         ? CloudAvailability.shared
         : null;
     final kind = RoutePolicy.classify(route);
@@ -379,12 +419,7 @@ class V3Http
           '${origin.replaceFirst(RegExp(r'/+$'), '')}/functions/v1/$route',
         ),
       );
-      final pass = await cloud?.admit(
-        probe,
-        requirement: normalCloud
-            ? CloudWriteRequirement.normalV3
-            : CloudWriteRequirement.legacy,
-      );
+      final pass = await cloud?.admit(probe, requirement: requirement);
       if (pass?.refusal != null) {
         throw V3Failure(
           'cloud_cooldown',

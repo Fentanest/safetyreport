@@ -34,6 +34,19 @@ class _Auth extends StubAuthService {
       );
 }
 
+class _CloudAdmissions extends CloudAvailability {
+  _CloudAdmissions(super.store, super.url, {super.now});
+  final modes = <(String, CloudWriteRequirement)>[];
+  @override
+  Future<CloudPass> admit(
+    http.BaseRequest request, {
+    CloudWriteRequirement requirement = CloudWriteRequirement.legacy,
+  }) {
+    modes.add((request.url.path, requirement));
+    return super.admit(request, requirement: requirement);
+  }
+}
+
 class _Units implements AuthBusinessUnitProvider {
   _Units(this.port);
   final WritePort port;
@@ -75,7 +88,7 @@ void main() {
   late _Units units;
   late V3Http api;
   late http.Client client;
-  int actual = 0, sequence = 0;
+  int actual = 0, sequence = 0, budgetCalls = 0;
   final routes = <String>[];
   String? lock;
   String? expectedCollector;
@@ -86,7 +99,7 @@ void main() {
     await f.open();
     auth = _Auth();
     units = _Units(WritePort());
-    actual = sequence = 0;
+    actual = sequence = budgetCalls = 0;
     routes.clear();
     lock = null;
     expectedCollector = null;
@@ -180,6 +193,10 @@ void main() {
       client: client,
       token: ({rejected}) async => 'synthetic',
       current: () async => true,
+      sendGate: () async {
+        budgetCalls++;
+        return true;
+      },
     );
   });
   tearDown(() async {
@@ -256,7 +273,7 @@ void main() {
   test(
     'normal runtime supplies original Cloud writer for expired probe SQL and actual JSON response',
     () async {
-      final cloud = CloudAvailability(
+      final cloud = _CloudAdmissions(
         f.store,
         'https://example.supabase.co',
         now: () => f.now,
@@ -275,6 +292,54 @@ void main() {
       expect(units.ended, 1);
       expect(units.port.begin, units.port.end);
       expect(units.port.open, 0);
+      expect(
+        cloud.modes.any(
+          (entry) => entry.$1.endsWith('/community-account/status'),
+        ),
+        true,
+      );
+      for (final entry in cloud.modes) {
+        expect(
+          entry.$2,
+          CloudWriteRequirement.normalV3,
+          reason:
+              'every Cloud SQL route inside normal runtime is explicitly normal: ${entry.$1}',
+        );
+      }
+    },
+  );
+  test(
+    'normal runtime hold blocks ownership preparation raw HTTP and budget before JSON',
+    () async {
+      final cloud = CloudAvailability(
+        f.store,
+        'https://example.supabase.co',
+        now: () => f.now,
+      );
+      CloudAvailability.shared = cloud;
+      await cloud.failed(statusCode: 503);
+      await f.seed(1);
+      await f.observe(1, 'held-normal-json');
+      final journal = await f.store.db.query('source_journal');
+      Map<String, int>? outcome;
+      V3Failure? refusal;
+      try {
+        outcome = await upload(runtime());
+      } on V3Failure catch (error) {
+        refusal = error;
+      }
+      expect(refusal?.code, anyOf(isNull, 'cloud_cooldown'));
+      if (outcome != null) {
+        expect(outcome['sent'], 0);
+        expect(outcome['waiting'], 1);
+      }
+      expect(actual, 0, reason: 'ownership preparation is normal traffic too');
+      expect(budgetCalls, 0);
+      expect(sequence, 0);
+      expect(f.server.sent, isEmpty);
+      expect(await f.store.db.query('source_journal'), journal);
+      expect(units.started, 1);
+      expect(units.ended, 1);
     },
   );
   test(

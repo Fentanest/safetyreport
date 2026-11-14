@@ -66,7 +66,9 @@ class CloudAvailability extends ChangeNotifier {
     CloudWriteExecutor writer,
     Future<T> Function() body,
   ) => runZoned(body, zoneValues: {_writeZone: writer});
-  static void _require(CloudWriteRequirement requirement) {
+
+  /// Check before cached status/deadline reads too: those can repair Cloud SQL.
+  static void requireWriteScope(CloudWriteRequirement requirement) {
     if (requirement == CloudWriteRequirement.normalV3 &&
         operationWriteExecutor == null) {
       throw const CloudWriteScopeMissing();
@@ -206,7 +208,7 @@ class CloudAvailability extends ChangeNotifier {
     http.BaseRequest request, {
     CloudWriteRequirement requirement = CloudWriteRequirement.legacy,
   }) async {
-    _require(requirement);
+    requireWriteScope(requirement);
     if (request.url.origin != Uri.parse(url).origin) {
       return CloudPass._(
         null,
@@ -277,7 +279,7 @@ class CloudAvailability extends ChangeNotifier {
   /// identity...): hands the probe lease back. Nothing was sent, so this is
   /// NOT a network failure and no cooldown/failure count is recorded.
   Future<void> abandon(CloudPass pass) async {
-    _require(pass.requirement);
+    requireWriteScope(pass.requirement);
     if (pass.external || pass.refusal != null || !pass.probe) return;
     await _write((tx) => store.releaseLease('$key:probe', pass.owner, tx));
   }
@@ -290,7 +292,7 @@ class CloudAvailability extends ChangeNotifier {
     http.StreamedResponse response,
     List<int> body,
   ) async {
-    _require(pass.requirement);
+    requireWriteScope(pass.requirement);
     if (pass.external) return;
     try {
       await _observeCompleted(pass, response, body);
@@ -357,7 +359,7 @@ class CloudAvailability extends ChangeNotifier {
     http.BaseRequest request,
     Future<http.StreamedResponse> Function() sending,
   ) async {
-    _require(pass.requirement);
+    requireWriteScope(pass.requirement);
     if (pass.external) return sending();
     try {
       final response = await sending().timeout(const Duration(seconds: 32));

@@ -748,7 +748,7 @@ class V3AppRuntime {
     String? fixedRunId,
     UploadRunSnapshot? fixedRunScope,
     LegacyOriginVerifier? legacyOriginVerifier,
-  }) async {
+  }) => V3Http.withNormalCloud(() async {
     final local = await store.localDatasetId();
     final scope = v3StateScope(
       owner: identity.owner,
@@ -1031,7 +1031,7 @@ class V3AppRuntime {
       });
     }
     return result;
-  }
+  });
 }
 
 /// Queue owed re-reads (`reupload_required`) through the normal source path.

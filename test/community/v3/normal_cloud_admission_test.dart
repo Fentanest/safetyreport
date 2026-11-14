@@ -7,6 +7,7 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart' show Transaction;
 import 'package:safetyreport/community/cloud_availability.dart';
+import 'package:safetyreport/community/gate/status_read_cache.dart';
 import 'package:safetyreport/community/v3/client.dart';
 import 'package:safetyreport/community/v3/upload.dart';
 import 'package:safetyreport/community/v3/persistence.dart';
@@ -154,6 +155,58 @@ void main() {
       client.close();
     },
   );
+  for (final cached in [false, true]) {
+    test(
+      'normal status cache=$cached rejects missing writer before token or Cloud repair SQL',
+      () async {
+        await h.store.setMeta('${cloud.key}:server_wait_v1', 'obsolete-policy');
+        final before = await h.store.db.query(
+          'meta',
+          where: 'key LIKE ?',
+          whereArgs: ['${cloud.key}%'],
+          orderBy: 'key',
+        );
+        var actual = 0, tokens = 0, budget = 0;
+        final client = MockClient((request) async {
+          actual++;
+          return http.Response('{}', 200);
+        });
+        addTearDown(client.close);
+        final api = V3Http(
+          origin: outer.url,
+          publicKey: 'test',
+          client: client,
+          statusReads: cached ? StatusReadCache() : null,
+          current: () async => true,
+          token: ({rejected}) async {
+            tokens++;
+            return 'synthetic';
+          },
+          sendGate: () async {
+            budget++;
+            return true;
+          },
+        );
+        await expectLater(
+          api.post('community-account/status', {
+            'protocol': 1,
+          }, cloudWriteRequirement: CloudWriteRequirement.normalV3),
+          throwsA(isA<CloudWriteScopeMissing>()),
+        );
+        expect(
+          await h.store.db.query(
+            'meta',
+            where: 'key LIKE ?',
+            whereArgs: ['${cloud.key}%'],
+            orderBy: 'key',
+          ),
+          before,
+        );
+        expect([actual, tokens, budget], [0, 0, 0]);
+        expect(await h.store.leaseRow('${cloud.key}:probe'), isNull);
+      },
+    );
+  }
   for (final status in [429, 503]) {
     test(
       'actual normal $status is observed once and blocks the next raw and budget',

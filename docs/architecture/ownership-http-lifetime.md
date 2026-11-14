@@ -61,3 +61,9 @@ runtime 전체가 unit 안에서만 실행되는 배선은 별도 작업으로 �
 취소를 무시한 sink에 대한 강제 End 시간 상한/추가 watchdog은 없다. caller timeout은
 있어도 account-change drain은 실제 HTTP가 끝나지 않으면 기다린다. 이 한계를 timeout으로
 실제 종료처럼 꾸미지 않는다. non-V3 adapter의 위 한계도 그대로다.
+
+## 정상 전송 Cloud 역할과 원 writer
+
+normal body는 `V3Http.withNormalCloud`로 ownership/status 준비까지 normal 역할을 명시한다. 이 역할은 권한이 아니며 원 `CloudAvailability.withWriteExecutor(writer.atomic, body)`가 빠졌으면 시작부터 오류다. 캐시 status가 deadline을 정리하기 전에도 같은 확인을 한다. normal 밖 unitless auth/status는 legacy 모드를 유지한다.
+
+Cloud는 원 raw response/body가 이미 끝난 뒤 관측한다. 기존 `runActual` Future를 Cloud.complete의 timed Future로 바꾸지 않는다. normal Cloud SQL은 원 writer의 짧은 atomic에만 참여하며 서버 대기가 개인 lease/SQL permit을 연장하지 않는다.
